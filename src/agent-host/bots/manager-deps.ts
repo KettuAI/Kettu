@@ -23,6 +23,7 @@ import type {
   BotWorkSessionState,
   BotWorkVisibility,
 } from '@shared/bots'
+import type { BotToolFields, BotToolItem } from '@shared/bot-tools'
 import type { ModeRank } from '@shared/permission-modes'
 import type { ComputerApp, ComputerSetupStep } from '@shared/computer-use'
 import type { MediaFile, MediaGrant } from '@shared/media'
@@ -184,6 +185,8 @@ export interface BotSessionBridge {
   }>
   /** Work was asked for in `sessionId`, whose desktop app its session opens pages in. */
   workAsked?(requestId: string, sessionId: string): void
+  /** A Bot's own skills and servers, or its switch, changed: its open sessions take the new set. */
+  botToolsChanged?(): void
   /** Sends user or Kettu system content to a local session. */
   sendMessage(
     sessionId: string,
@@ -582,6 +585,10 @@ export interface BotManagerDeps {
   memoryDir?(botId: string): string
   /** Turns off the Routines that name a deleted or moved Bot; they stay until the user picks another. */
   disableRoutines?(botId: string): Promise<void>
+  /** A Bot was given these: those switched off come on, for the Bots that have them alone. */
+  toolsGiven?(items: readonly BotToolItem[]): Promise<void>
+  /** A Bot let go of these: those nobody else has leave the computer. */
+  releaseTools?(items: readonly BotToolItem[], others: readonly BotToolFields[]): Promise<void>
   /** Resolves a Routine's current completion report policy, or null when it does not exist. */
   routineReportPolicy?(routineId: string): RoutineReportPolicy | null
   /** Shows a system notification about a Bot's work, opening its main conversation. */

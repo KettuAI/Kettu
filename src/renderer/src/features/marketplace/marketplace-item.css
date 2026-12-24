@@ -105,7 +105,6 @@
   font-size: calc(22px * var(--ui-scale));
   line-height: calc(28px * var(--ui-scale));
   font-weight: 600;
-  letter-spacing: -0.2px;
   color: var(--fill-ink);
   white-space: normal;
   overflow: visible;
@@ -454,6 +453,9 @@
   color: var(--fill-ink);
 }
 
+.mx-who-select + .mx-cardlist {
+  margin-top: 8px;
+}
 .mx-cardlist {
   border-radius: 12px;
   background: var(--card);

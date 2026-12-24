@@ -106,7 +106,7 @@ export function RemoteReadOnlyNote() {
     ? hostName
       ? 'remote.readOnly.noteDaemonWebAdmin'
       : 'remote.readOnly.noteDaemonWebAdminGeneric'
-    : isWeb && isDaemon
+    : isWeb && hostId === null && isDaemon
       ? hostName
         ? 'remote.readOnly.noteDaemonWebLocked'
         : 'remote.readOnly.noteDaemonWebLockedGeneric'
@@ -139,7 +139,7 @@ export function RemoteDevicesReadOnlyNote() {
     ? hostName
       ? 'remote.readOnly.devicesNoteDaemonPairable'
       : 'remote.readOnly.devicesNoteDaemonPairableGeneric'
-    : isWeb && isDaemon
+    : isWeb && hostId === null && isDaemon
       ? hostName
         ? 'remote.readOnly.removeOtherDaemon'
         : 'remote.readOnly.removeOtherDaemonGeneric'

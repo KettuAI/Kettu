@@ -70,6 +70,8 @@ export interface FailedOperation {
   /** git's or gh's output, or the host's message. */
   log: string
   busy: boolean
+  /** The commit the branch was at, so a refused push is not told of once the branch has moved. */
+  head?: string | null
 }
 
 /** A write to the repository, with what the host needs to run it. */
@@ -129,7 +131,7 @@ export type GitDialog =
   | { kind: 'log' }
 
 /** The Git pane's pages. */
-export type GitPaneTab = 'changes' | 'commits' | 'pr'
+export type GitPaneTab = 'changes' | 'history' | 'pr'
 
 /** A project's commit box, which keeps what is typed while the pane shows another page. */
 export interface CommitBox {
@@ -273,8 +275,6 @@ export interface GitStore {
   deepScan: Record<string, ProjectDeepScanProgress>
   /** By project primary path, the repository root explicitly selected in the Git pane. */
   selectedRepo: Record<string, string>
-  /** By panel, the repository root targeted by the Branch Graph tab. */
-  paneGraphRepo: Record<string, string>
   /** By project, monotonically incremented after stash writes so open views reload the stash stack. */
   stashRevision: Record<string, number>
 }
@@ -299,7 +299,6 @@ export const useGitStore = create<GitStore>()(() => ({
   repositoriesError: {},
   deepScan: {},
   selectedRepo: {},
-  paneGraphRepo: {},
   stashRevision: {},
 }))
 
@@ -1023,15 +1022,6 @@ export async function addProjectRepository(
   return result
 }
 
-/** Records which repository root a panel's Branch Graph tab should display. */
-export function setPaneGraphRepo(panel: string, repoRoot: string | null): void {
-  useGitStore.setState((s) => ({
-    paneGraphRepo: repoRoot
-      ? { ...s.paneGraphRepo, [panel]: repoRoot }
-      : without(s.paneGraphRepo, panel),
-  }))
-}
-
 const RETRY_MS = 60_000
 // Hovering a live card refreshes after 15s; active board cards check at 30s; background links stay cached for 5m.
 export const HOVER_STALE_MS = 15_000
@@ -1686,7 +1676,12 @@ export async function runGitOperation(
     useGitStore.setState((s) => ({
       failed: {
         ...s.failed,
-        [projectPath]: { kind, log: errorMessage(error), busy: errorCode(error) === 'busy' },
+        [projectPath]: {
+          kind,
+          log: errorMessage(error),
+          busy: errorCode(error) === 'busy',
+          head: s.status[projectPath]?.head.oid ?? null,
+        },
       },
     }))
     return null

@@ -2,6 +2,7 @@
 
 import { copyFile, link, open, readFile, rename, rm } from 'node:fs/promises'
 import path from 'node:path'
+import { parseBotToolSet, type BotToolSet } from '@shared/bot-tools'
 import {
   isPinnedProjectSortMode,
   isPinnedSessionSortMode,
@@ -715,6 +716,10 @@ export interface SessionRecord {
   botWorkPermission?: BotWorkPermissionRecord
   /** A Bot work session from another computer: what its home told it about delivering. */
   botContext?: string
+  /** The skills and servers of the Bot on another computer that sent the work. */
+  botTools?: BotToolSet
+  /** The titles of those this computer does not have. */
+  missingBotTools?: string[]
   /** That session's change as last reported, with the user's answers its home sent back. */
   botDelivery?: BotDelivery
   /** When the user last sent that session on, which its home counts as the work starting again. */
@@ -2111,6 +2116,7 @@ function parseRemoteStarter(value: unknown): RemoteStarterRef | null {
     hostId: value.hostId,
     sessionId: value.sessionId,
     ...(hostName !== undefined ? { hostName } : {}),
+    ...(parseBotToolSet(value.tools) ? { tools: parseBotToolSet(value.tools)! } : {}),
   }
 }
 
@@ -2212,6 +2218,10 @@ export function parseSessionsFile(
       ...botRefOf(item.bot),
       ...botWorkPermissionOf(item.botWorkPermission),
       ...(isString(item.botContext) ? { botContext: item.botContext } : {}),
+      ...(parseBotToolSet(item.botTools) ? { botTools: parseBotToolSet(item.botTools)! } : {}),
+      ...(Array.isArray(item.missingBotTools)
+        ? { missingBotTools: item.missingBotTools.filter(isString) }
+        : {}),
       ...(parseBotDelivery(item.botDelivery)
         ? { botDelivery: parseBotDelivery(item.botDelivery)! }
         : {}),

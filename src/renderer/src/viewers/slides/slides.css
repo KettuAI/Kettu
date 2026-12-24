@@ -29,7 +29,6 @@
   font-size: 50px;
   font-weight: 700;
   line-height: 1.15;
-  letter-spacing: -0.01em;
 }
 
 .slide-body {
@@ -121,7 +120,6 @@
   font-size: 71px;
   font-weight: 700;
   line-height: 1.08;
-  letter-spacing: -0.015em;
   white-space: pre-wrap;
 }
 .slide-section .slide-display {

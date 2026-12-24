@@ -1,7 +1,7 @@
 import { useShallow } from 'zustand/react/shallow'
 import type { SessionSummary } from '@shared/agent-host'
 import { subagentRunning } from '@renderer/features/session/subagent/progress'
-import { childSummaries, useSessionsStore } from '@renderer/stores/sessions'
+import { childSummaries, sessionSubagents, useSessionsStore } from '@renderer/stores/sessions'
 import { useViewStore } from '@renderer/stores/view'
 
 const NONE: SessionSummary[] = []
@@ -13,9 +13,7 @@ export function useBadgeSubagents(sessionIds: readonly string[], away: boolean):
       away
         ? NONE
         : sessionIds.flatMap((id) =>
-            childSummaries(s.byId, id).filter(
-              (child) => child.origin === 'subagent' && child.archivedAt === null,
-            ),
+            sessionSubagents((parentId) => childSummaries(s.byId, parentId), id),
           ),
     ),
   )

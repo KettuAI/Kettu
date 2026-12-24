@@ -1,6 +1,7 @@
 // Cross-session and cross-host dispatch in the agent host: finds paired hosts and their projects,
 // starts and messages sessions there, and keeps a persisted ledger that drives completion reports.
 
+import type { BotToolSet } from '@shared/bot-tools'
 import { randomUUID } from 'node:crypto'
 import { mkdir, readFile } from 'node:fs/promises'
 import path from 'node:path'
@@ -108,6 +109,8 @@ export interface SessionDispatcherDeps {
   platform: Platform
   hostId(): string
   hostName(): string
+  /** The skills and servers of the Bot a session belongs to, null for an ordinary one. */
+  toolsOf?(sessionId: string): BotToolSet | null
   projects(): readonly Project[]
   /** Optional scanned project list (ensures local multi-repo discovery before first list_targets). */
   projectsScanned?(): Promise<readonly Project[]>
@@ -846,6 +849,7 @@ export class SessionDispatcher {
     const localHostId = this.deps.hostId().trim() || 'local'
     const localHostName = this.deps.hostName().trim()
     const originTitle = this.deps.sessionTitle(params.originSessionId)
+    const tools = this.deps.toolsOf?.(params.originSessionId)
     const from: FromSession = {
       sessionId: params.originSessionId,
       title: originTitle,
@@ -891,6 +895,7 @@ export class SessionDispatcher {
               hostId: localHostId,
               ...(localHostName ? { hostName: localHostName } : {}),
               sessionId: params.originSessionId,
+              ...(tools ? { tools } : {}),
             },
           }),
     }

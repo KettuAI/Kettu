@@ -1119,6 +1119,7 @@
     "unknown": "Another host",
     "empty": "No sessions on this host yet.",
     "allInPinned": "Everything here is in Pinned above.",
+    "away": "Its sessions show here once it is connected.",
     "unread": "Could not load the sessions and projects of {{name}}.",
     "unreadAgents": "Could not load the agents of {{name}}.",
     "new": "New",

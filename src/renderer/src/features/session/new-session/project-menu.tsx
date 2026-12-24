@@ -33,7 +33,7 @@ import { NO_PROJECT_ICON } from '@renderer/features/shell/no-project-icon'
 import { ProjectMark } from '@renderer/features/shell/project-icon'
 import { useBotsStore } from '@renderer/stores/bots'
 import { useConfigSyncStore } from '@renderer/stores/config-sync'
-import { isAway, useOtherHost, useOtherHosts } from '@renderer/stores/hosts'
+import { isAway, useLocalHostLabel, useOtherHost, useOtherHosts } from '@renderer/stores/hosts'
 import { isProjectRepository } from '@renderer/stores/project-repos'
 import {
   activeProjects,
@@ -174,10 +174,9 @@ export function ProjectMenu({
   const Trigger = chip ? ComboboxPrimitive.Trigger : ComboboxTrigger
   const [browsing, setBrowsing] = useState<{ hostId: string; open: boolean } | null>(null)
   if (disabled && browsing?.open) setBrowsing((b) => (b ? { ...b, open: false } : b))
+  const selfName = useLocalHostLabel(t('newSession.thisComputer'))
   const hostName = (hostId: string | null) =>
-    hostId === null
-      ? t('newSession.thisComputer')
-      : (hosts.find((h) => h.id === hostId)?.name ?? hostId)
+    hostId === null ? selfName : (hosts.find((h) => h.id === hostId)?.name ?? hostId)
   const projectHost = project ? hostOfPath(project.path) : null
   const openProjectShortcut = useFormattedShortcut('openProject')
   const label = (value: string) => {
@@ -625,8 +624,9 @@ function HostProjects({
 }) {
   const { t } = useTranslation('session')
   const host = useOtherHost(group.hostId ?? null)
+  const selfName = useLocalHostLabel(t('newSession.thisComputer'))
   const away = isAway(host?.connection ?? null)
-  const name = group.hostId === null ? t('newSession.thisComputer') : (host?.name ?? '')
+  const name = group.hostId === null ? selfName : (host?.name ?? '')
   return (
     <ComboboxGroup items={group.items} className="flex min-h-0 flex-col">
       {showSeparator && <ComboboxSeparator className="shrink-0" />}

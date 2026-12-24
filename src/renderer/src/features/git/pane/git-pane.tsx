@@ -1,6 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import {
-  Alert02Icon,
   Cancel01Icon,
   FolderAddIcon,
   GitCompareIcon,
@@ -9,7 +8,7 @@ import {
   Search01Icon,
 } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
-import { pullRequestNumberPrefix } from '@shared/git'
+import { changedFileCount, GIT_CHANGES_LIMIT } from '@shared/git'
 import { emitAppEvent } from '@renderer/app/events'
 import { Button } from '@renderer/components/ui/button'
 import { Skeleton } from '@renderer/components/ui/skeleton'
@@ -19,7 +18,7 @@ import { HostFolderDialog } from '@renderer/features/session/new-session/host-fo
 import { LinkSessionContext } from '@renderer/features/session/open-link'
 import { TurnDots } from '@renderer/features/session/turn-dots'
 import { Glyph } from '@renderer/features/shell/glyph'
-import { PaneBody, PaneContext, PaneEmpty, PaneIcon } from '@renderer/features/shell/panel-button'
+import { PaneBody, PaneEmpty, PaneIcon } from '@renderer/features/shell/panel-button'
 import { errorMessage, host } from '@renderer/lib/host'
 import { hostOfPath, hostPath } from '@renderer/lib/host-paths'
 import { cn } from '@renderer/lib/utils'
@@ -56,22 +55,32 @@ import {
 import { useProjectsStore } from '@renderer/stores/projects'
 import { useSessionsStore } from '@renderer/stores/sessions'
 import { panelSession } from '@renderer/stores/view'
-import { PILL } from '../pr-part'
-import { BADGE } from '../pr-text'
+import { handOffText } from '../hand-off'
+import {
+  HistoryScopePicker,
+  HistorySearchBar,
+  HistorySearchButton,
+} from '../history/history-controls'
+import { HistoryPage } from '../history/history-page'
+import { useHistoryScope } from '../history/history-scope'
+import { useHistorySearch } from '../history/history-search'
+import { useHistoryGraph } from '../history/use-history-graph'
+import { GitBar, GitNotice } from '../parts/bar'
+import { cappedCount } from '../parts/capped-count'
+import { pushRefused } from '../sync'
 import { useChanges } from '../use-git-data'
 import { ChangesPage } from './changes-page'
 import { CommitBox } from './commit-box'
 import { committable, followChanges } from './commit-selection'
-import { CommitsPage } from './commits-page'
-import { Note } from './pane-ui'
-import { PaneTools, PaneTop, SyncStrip, type PaneTopRepoContext } from './pane-top'
+import { PaneHeader, type PaneRepoContext } from './pane-header'
+import { RefusedPush, SyncButton } from './pane-sync'
 import { PullRequestPage } from './pr-page'
 import { formatDeepScanProgress, notifyDeepScanResult } from './repo-discovery'
 import { StashSection } from './stash-section'
 
 /**
- * The side panel's Git pane: the repository & branch switcher, where the branch stands against its
- * remote, and three pages: working tree changes with commit box, commits and pull request.
+ * The side panel's Git pane: a header with the branch and how it stands to its remote, and three
+ * pages: working tree changes with commit box, history (graph + commits) and pull request.
  */
 export default function GitPane({ panel, projectPath }: { panel: string; projectPath: string }) {
   const { t } = useTranslation('git')
@@ -203,7 +212,7 @@ export default function GitPane({ panel, projectPath }: { panel: string; project
     activeRepoRoot !== null &&
     !repoItems.some((item) => sameRepoPath(item.root, activeRepoRoot))
 
-  const repoContext = useMemo<PaneTopRepoContext | null>(() => {
+  const repoContext = useMemo<PaneRepoContext | null>(() => {
     if (taskWorktree && worktreeRoot && session && activeRepoRoot && worktreeItems.length > 0) {
       return {
         projectPath: worktreeRoot,
@@ -269,6 +278,7 @@ export default function GitPane({ panel, projectPath }: { panel: string; project
   const glab = useGitStore((s) => glabStateOf(s, hostId, status?.remote?.gitlab))
   const isGitLab = !status?.remote?.github && !!status?.remote?.gitlab
   const tab = useGitStore((s) => s.paneTab[panel] ?? 'changes')
+  const failed = useGitStore((s) => (activeRepoRoot ? (s.failed[activeRepoRoot] ?? null) : null))
   const textarea = useRef<HTMLTextAreaElement>(null)
   const [rescanning, setRescanning] = useState(false)
   const [deepScanPending, setDeepScanPending] = useState(false)
@@ -282,6 +292,17 @@ export default function GitPane({ panel, projectPath }: { panel: string; project
   const repo = !!status?.repo
   const changesPath = status?.projectPath ?? activeRepoRoot ?? ''
   const changes = useChanges(changesPath, repo)
+  const [historyScope, setHistoryScope] = useHistoryScope()
+  const historyGraph = useHistoryGraph({
+    projectPath: changesPath,
+    scope: historyScope,
+    status,
+    enabled: repo && tab === 'history',
+  })
+  const historySearch = useHistorySearch(historyGraph.commits)
+  const historyEmpty =
+    status?.head.oid === null || (historyGraph.loaded && historyGraph.commits.length === 0)
+  const historySearchOpen = tab === 'history' && historySearch.open && !historyEmpty
 
   // Files left out of the commit stay left out while they are staged, unstaged or renamed.
   useEffect(() => {
@@ -311,6 +332,17 @@ export default function GitPane({ panel, projectPath }: { panel: string; project
   }
   const files = changes.data
   const tickable = files ? committable(files).length : 0
+  // The list stops at its limit, so what lies past it is counted by the status.
+  const count = status
+    ? files && files.length < GIT_CHANGES_LIMIT
+      ? files.length
+      : changedFileCount(status.changes)
+    : 0
+  const refused = !!status && pushRefused(status, failed)
+  const askToRebase = (): void => {
+    const text = status && handOffText('handOffRebase', status, pr, files, t)
+    if (text) handOff(text)
+  }
 
   const handleEmptyRescan = async (): Promise<void> => {
     if (!ownerPath || rescanning || isDeepScanning) return
@@ -493,39 +525,71 @@ export default function GitPane({ panel, projectPath }: { panel: string; project
         ) : (
           <Tabs
             value={tab}
-            onValueChange={(next) => setGitPaneTab(panel, next as GitPaneTab)}
+            onValueChange={(next) => {
+              const nextTab = next as GitPaneTab
+              if (nextTab !== 'history' && historySearch.open) historySearch.closeSearch()
+              setGitPaneTab(panel, nextTab)
+            }}
             className="min-h-0 flex-1 gap-0"
           >
-            <PaneContext tools={<PaneTools status={status} />}>
-              <TabsList variant="line" className="h-full justify-start px-0 pt-0 pb-1.25">
-                <TabsTrigger value="changes" className="flex-none">
-                  {t('pane.tab.changes')}
-                  {tickable > 0 && <span className="text-tertiary tabular">{tickable}</span>}
-                </TabsTrigger>
-                <TabsTrigger value="commits" className="flex-none">
-                  {t('pane.tab.commits')}
-                </TabsTrigger>
-                <TabsTrigger value="pr" className="flex-none">
-                  {t(isGitLab ? 'pane.tab.mr' : 'pane.tab.pr')}
-                  {pr && (
-                    <span className={cn(PILL, 'h-4 px-1.25 tabular', BADGE[pr.state])}>
-                      {pullRequestNumberPrefix(pr)}
-                      {pr.number}
-                    </span>
-                  )}
-                </TabsTrigger>
-              </TabsList>
-            </PaneContext>
-            <div className="flex min-h-0 flex-1 flex-col px-2.5 pt-2 pb-2.5">
-              <PaneTop status={status} panel={panel} repo={repoContext} />
-              {status.stale && (
-                <div className="pb-2">
-                  <Note icon={Alert02Icon} tone="warn">
-                    {t('pane.stale')}
-                  </Note>
-                </div>
-              )}
-              <SyncStrip status={status} pr={pr} gh={gh} files={files} onHandOff={handOff} />
+            <PaneHeader
+              status={status}
+              panel={panel}
+              repo={repoContext}
+              sync={
+                !refused && (
+                  <SyncButton
+                    status={status}
+                    gh={gh}
+                    primary={
+                      tab === 'history' || (tab === 'changes' && files !== null && count === 0)
+                    }
+                    onRebase={askToRebase}
+                  />
+                )
+              }
+              tabs={
+                historySearchOpen ? (
+                  <HistorySearchBar
+                    query={historySearch.query}
+                    activeIndex={historySearch.activeMatchPosition}
+                    matchCount={historySearch.matches.length}
+                    onQueryChange={historySearch.setQuery}
+                    onNext={historySearch.nextMatch}
+                    onPrev={historySearch.prevMatch}
+                    onClose={historySearch.closeSearch}
+                  />
+                ) : (
+                  <TabsList className="kg-tabs">
+                    <TabsTrigger value="changes" className="flex-none">
+                      {t('pane.tab.changes')}
+                      {count > 0 && (
+                        <span className="text-tertiary tabular">
+                          {cappedCount(count, GIT_CHANGES_LIMIT)}
+                        </span>
+                      )}
+                    </TabsTrigger>
+                    <TabsTrigger value="history" className="flex-none">
+                      {t('pane.tab.history')}
+                    </TabsTrigger>
+                    <TabsTrigger value="pr" className="flex-none">
+                      {t(isGitLab ? 'pane.tab.mr' : 'pane.tab.pr')}
+                    </TabsTrigger>
+                  </TabsList>
+                )
+              }
+              tools={
+                tab === 'history' && !historySearchOpen && !historyEmpty ? (
+                  <div className="flex h-(--control-height) items-center gap-0.5">
+                    <HistoryScopePicker scope={historyScope} onScopeChange={setHistoryScope} />
+                    <HistorySearchButton onClick={historySearch.openSearch} />
+                  </div>
+                ) : null
+              }
+            />
+            {refused && <RefusedPush status={status} onRebase={askToRebase} />}
+            {status.stale && <GitNotice tone="warn">{t('pane.stale')}</GitNotice>}
+            <div className="flex min-h-0 flex-1 flex-col">
               <TabsContent value="changes" className={PAGE}>
                 <ChangesPage
                   key={status.projectPath}
@@ -535,12 +599,20 @@ export default function GitPane({ panel, projectPath }: { panel: string; project
                   changes={changes}
                   textarea={textarea}
                   onRequestStash={() => setStashTrigger((n) => n + 1)}
+                  onHandOff={handOff}
                 />
               </TabsContent>
-              <TabsContent value="commits" className={PAGE}>
-                <CommitsPage status={status} panelProjectPath={projectPath} />
+              <TabsContent value="history" className="flex min-h-0 flex-1 flex-col overflow-hidden">
+                <HistoryPage
+                  status={status}
+                  panelProjectPath={projectPath}
+                  scope={historyScope}
+                  graph={historyGraph}
+                  search={historySearch}
+                  onOpenChanges={() => setGitPaneTab(panel, 'changes')}
+                />
               </TabsContent>
-              <TabsContent value="pr" className={PAGE}>
+              <TabsContent value="pr" className={cn(PAGE, 'px-2.5')}>
                 <PullRequestPage
                   status={status}
                   pr={pr}
@@ -594,15 +666,24 @@ export default function GitPane({ panel, projectPath }: { panel: string; project
   )
 }
 
-const PAGE = 'flex min-h-0 flex-1 flex-col overflow-y-auto overscroll-contain pt-1'
+const PAGE = 'flex min-h-0 flex-1 flex-col overflow-y-auto overscroll-contain pt-2'
 
 function Loading() {
   return (
-    <div className="flex flex-col gap-2.5 px-3.5" aria-busy="true">
-      <Skeleton className="h-7 w-44" />
-      <Skeleton className="h-9 w-full" />
-      <Skeleton className="h-6 w-56" />
-      <Skeleton className="h-32 w-full" />
+    <div aria-busy="true">
+      <GitBar dock="top" className="kg-head">
+        <div className="kg-head__top">
+          <Skeleton className="h-7 w-44" />
+        </div>
+        <div className="kg-head__views">
+          <Skeleton className="h-7 w-48" />
+        </div>
+      </GitBar>
+      <div className="flex flex-col gap-2.5 px-3.5 pt-3">
+        <Skeleton className="h-3 w-56" />
+        <Skeleton className="h-3 w-44" />
+        <Skeleton className="h-3 w-52" />
+      </div>
     </div>
   )
 }

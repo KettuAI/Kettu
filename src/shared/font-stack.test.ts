@@ -31,7 +31,9 @@ describe('userFontStack', () => {
     expect(userFontStack('prose', { prose: 'AnthropicSerif Text' })).toBe(
       '"AnthropicSerif Text", var(--user-prose-fallback)',
     )
-    expect(userFontStack('prose', { prose: 'Inter' })).toBe('"Inter", var(--user-prose-fallback)')
+    expect(userFontStack('prose', { prose: 'Inter' })).toBe(
+      '"Inter", "Inter Variable", var(--user-prose-fallback)',
+    )
     expect(userFontStack('code', { code: 'Fira Code' })).toBe(
       '"Fira Code", var(--user-code-fallback)',
     )
@@ -81,7 +83,7 @@ describe('userFontStack', () => {
       'var(--theme-prose-latin), "PingFang SC", var(--theme-prose-face)',
     )
     expect(userFontStack('prose', { prose: 'Inter', proseCjk: 'Bad"Font' })).toBe(
-      '"Inter", var(--user-prose-fallback)',
+      '"Inter", "Inter Variable", var(--user-prose-fallback)',
     )
   })
 })

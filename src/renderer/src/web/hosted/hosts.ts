@@ -2,6 +2,7 @@
 // signed in on the same browser never lists them; and how it reaches one, through the relays it
 // signs in to. The account's tokens go only to the project's relays.
 
+import type { Platform } from '@shared/platform'
 import type { RelayProblem } from '@shared/remote/hosts'
 import { trustedRelay, type HostRelay } from '@shared/remote/relay'
 import { dialRelay, type RelayAttempt, type RelayEndpoint } from '@shared/remote/relay-device'
@@ -23,6 +24,12 @@ export interface HostedHost {
   account?: string | null
   /** The host turned this browser away as another account's, until its next welcome. */
   otherAccount?: true
+  /** The name this browser shows for the host in place of its own. */
+  displayName?: string
+  /** As the last welcome said, and when; shown while the host is not connected. */
+  platform?: Platform
+  version?: string
+  lastOnlineAt?: number
 }
 
 /** Whether a host is folded away as another account's than the one signed in to now. */
@@ -33,7 +40,7 @@ export function foldedHosted(host: HostedHost, accountId: string): boolean {
 
 export interface AccountHosts {
   hosts: HostedHost[]
-  /** The relay id of the host the page shows, the last one chosen. */
+  /** The relay id of the home, the host the page opens with. */
   current: string | null
 }
 
@@ -66,13 +73,54 @@ export async function saveHosts(accountId: string, hosts: AccountHosts): Promise
   await run('readwrite', (store) => store.put(stored, recordOf(accountId)), HOSTED_STORE)
 }
 
-/** The hosts with `host` added, or put in place of the one with its relay id; shown from now on. */
-export function withHost(hosts: AccountHosts, host: HostedHost): AccountHosts {
-  const others = hosts.hosts.filter((h) => h.relay.id !== host.relay.id)
-  return { hosts: [...others, host], current: host.relay.id }
+let updating: Promise<unknown> = Promise.resolve()
+
+/**
+ * Changes what is kept now, one change after another, so a page never puts back what another tab
+ * added or removed since it read the list.
+ */
+export function updateHosts(
+  accountId: string,
+  change: (hosts: AccountHosts) => AccountHosts,
+): Promise<void> {
+  const updated = updating.then(async () =>
+    saveHosts(accountId, change(await loadHosts(accountId))),
+  )
+  updating = updated.catch(() => {})
+  return updated
 }
 
-/** The host the page shows: the one chosen last, else the first. */
+/** Whether both are the same computer, whatever its relay or name became. */
+export function sameHost(a: HostedHost, b: HostedHost): boolean {
+  return (
+    a.hostKey.length === b.hostKey.length && a.hostKey.every((byte, i) => byte === b.hostKey[i])
+  )
+}
+
+/** The hosts with `host` added, or put in place of the same one; the page's home stays. */
+export function withHost(hosts: AccountHosts, host: HostedHost): AccountHosts {
+  const others = hosts.hosts.filter((h) => h.relay.id !== host.relay.id && !sameHost(h, host))
+  const home = currentHost(hosts)
+  return { hosts: [...others, host], current: home?.relay.id ?? host.relay.id }
+}
+
+/** The hosts with what is known of `host` in its place. */
+export function replacedHost(hosts: AccountHosts, host: HostedHost): AccountHosts {
+  const was = hosts.hosts.find((h) => sameHost(h, host))
+  return {
+    hosts: hosts.hosts.map((h) => (h === was ? host : h)),
+    current: was && hosts.current === was.relay.id ? host.relay.id : hosts.current,
+  }
+}
+
+/** The hosts without `host`; the first of the rest is the home when it was. */
+export function withoutHost(hosts: AccountHosts, host: HostedHost): AccountHosts {
+  const rest = hosts.hosts.filter((h) => !sameHost(h, host))
+  const current = rest.some((h) => h.relay.id === hosts.current) ? hosts.current : null
+  return { hosts: rest, current: current ?? rest[0]?.relay.id ?? null }
+}
+
+/** The home: the one chosen last, else the first. */
 export function currentHost(hosts: AccountHosts): HostedHost | null {
   return hosts.hosts.find((h) => h.relay.id === hosts.current) ?? hosts.hosts[0] ?? null
 }

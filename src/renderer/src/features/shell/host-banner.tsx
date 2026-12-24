@@ -11,7 +11,10 @@ import { isWeb } from '@renderer/lib/platform'
 import { cn } from '@renderer/lib/utils'
 import { useConnectionStore } from '@renderer/stores/connection'
 import { openReport } from '@renderer/stores/report'
+import { useOtherHosts } from '@renderer/stores/hosts'
 import { useSettingsStore } from '@renderer/stores/settings'
+import { useWebHostStore } from '@renderer/stores/web-host'
+import { useActiveHostId } from '@renderer/stores/window-host'
 import { RefreshCacheButton } from '@renderer/web/refresh-cache-action'
 import { Glyph } from './glyph'
 import { isHostReturning, setHostNoticeRoom, useHostAwaySaid } from './host-notice'
@@ -31,6 +34,13 @@ const GAP = 9
 export function HostBanner() {
   const { t } = useTranslation('shell')
   const state = useConnectionStore((s) => s.agentHost)
+  // In a browser it is the connection that went, and to which of several computers matters.
+  const away = useWebHostStore((s) =>
+    isWeb && s.host && s.host.connection.state !== 'online' ? s.host.name : null,
+  )
+  // While another one is connected and shows, the sidebar says enough: the page goes on.
+  const others = useOtherHosts().some((host) => host.connection.state === 'online')
+  const elsewhere = useActiveHostId() !== null
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string | null>(null)
   const said = useHostAwaySaid()
@@ -38,7 +48,8 @@ export function HostBanner() {
   const sidebarStyle = useSettingsStore((s) => s.settings.appearance.sidebarStyle)
   const waiting = isHostReturning(state)
   const revoked = state === 'revoked'
-  const shown = state !== 'connected' && !(waiting && said)
+  const shown =
+    state !== 'connected' && !(waiting && (said || (away !== null && others && elsewhere)))
   const root = useRef<HTMLDivElement>(null)
   const pill = useRef<HTMLDivElement>(null)
 
@@ -116,7 +127,9 @@ export function HostBanner() {
               <>
                 <Spinner className="size-3" />
                 <span className="pr-2">
-                  {t(state === 'resuming' ? 'hostBanner.reconnecting' : 'hostBanner.restarting')}
+                  {away
+                    ? t('hostBanner.reconnectingTo', { name: away })
+                    : t(state === 'resuming' ? 'hostBanner.reconnecting' : 'hostBanner.restarting')}
                 </span>
               </>
             ) : revoked ? (

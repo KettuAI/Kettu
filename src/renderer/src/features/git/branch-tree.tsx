@@ -31,7 +31,8 @@ import { cn } from '@renderer/lib/utils'
 import { ghStateOf, useGitStore } from '@renderer/stores/git'
 import { CopyButton } from './copy-button'
 import { disclosureKeys } from './popover-keys'
-import { ChangeRow, Count, ErrorRow, LineCounts, LoadingRows, PartHead, ROW } from './rows'
+import { LineCounts } from './parts/counts'
+import { ChangeRow, Count, ErrorRow, GIT_FOCUS_ROW, LoadingRows, PartHead, ROW } from './rows'
 import { pushFromPopover } from './steps'
 import { useCommitCards, type Cards } from './commit-cards'
 import { planSync, pushTargetOf, PUSH_LABEL, PUSHING, type OperationKind } from './sync'
@@ -249,6 +250,7 @@ export function PushLine({
   action,
   busy,
   label,
+  counted = true,
   onPush,
 }: {
   status: GitStatus
@@ -260,6 +262,8 @@ export function PushLine({
   action: OperationKind | null
   busy: boolean
   label: string
+  /** Off where another part of the view has the number already. */
+  counted?: boolean
   onPush: () => void
 }) {
   const { t } = useTranslation('git')
@@ -291,13 +295,15 @@ export function PushLine({
             <>
               <Glyph icon={CloudUploadIcon} size={12} className="shrink-0" />
               <span className="font-mono">{remote}</span>
-              <span className="truncate">· {t('tree.onlyHere', { count: localCount })}</span>
+              {counted && (
+                <span className="truncate">· {t('tree.onlyHere', { count: localCount })}</span>
+              )}
             </>
           ) : behind > 0 ? (
             <>
               <Glyph icon={CloudUploadIcon} size={12} className="shrink-0" />
               <span className="font-mono">{remote}</span>
-              <span className="truncate">· {t('tree.behind', { count: behind })}</span>
+              {counted && <span className="truncate">· {t('tree.behind', { count: behind })}</span>}
             </>
           ) : (
             <>
@@ -400,7 +406,7 @@ export function CommitRow({
                   className={cn(
                     ROW,
                     TREE_GRID,
-                    pane ? 'items-start py-1.25 focus:bg-hover' : 'min-h-7',
+                    pane ? cn('items-start py-1.25', GIT_FOCUS_ROW) : 'min-h-(--git-row-height)',
                   )}
                   aria-expanded={open}
                   onClick={toggle}

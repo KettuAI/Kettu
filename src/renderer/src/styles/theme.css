@@ -418,20 +418,17 @@
   /* A figure on the usage page, at weight 500 with tabular figures. */
   --text-figure: calc(24px * var(--type-scale-display) * var(--ui-scale));
   --text-figure--line-height: calc(30px * var(--type-scale-display) * var(--ui-scale));
-  --text-figure--letter-spacing: -0.01em;
   --text-title: calc(22px * var(--type-scale-display) * var(--ui-scale));
   --text-title--line-height: var(--line-height-title);
   --text-title--letter-spacing: calc(var(--letter-spacing-title) * 1em);
   --text-dialog-title: calc(17px * var(--type-scale-heading) * var(--ui-scale));
   --text-dialog-title--line-height: var(--line-height-tight);
-  --text-dialog-title--letter-spacing: -0.012em;
   --text-heading: calc(16.5px * var(--type-scale-heading) * var(--ui-scale));
   --text-heading--line-height: var(--line-height-heading);
   --text-heading--letter-spacing: calc(var(--letter-spacing-heading) * 1em);
   /* The session's title in its top bar, at weight 600. */
   --text-subheading: calc(15px * var(--type-scale-heading) * var(--ui-scale));
   --text-subheading--line-height: calc(20px * var(--ui-scale));
-  --text-subheading--letter-spacing: -0.006em;
   /* A sidebar row, and a settings row's label. */
   --text-row: var(--ui-size);
   --text-row--line-height: calc(20px * var(--ui-scale));
@@ -481,8 +478,7 @@
   /* A Settings section's title in the display face, and the 13.5 px of its list, its line under
      the title and its choices. */
   --text-section: calc(19px * var(--type-scale-display) * var(--ui-scale));
-  --text-section--line-height: normal;
-  --text-section--letter-spacing: -0.012em;
+  --text-section--line-height: calc(23px * var(--type-scale-display) * var(--ui-scale));
   --text-lede: calc(13.5px * var(--ui-scale));
   --text-lede--line-height: 1.5;
   /* Kettu's name on the About page. */
@@ -678,6 +674,10 @@
   --button-radius-sm: calc(var(--radius) * 7 / 6);
   --button-font-weight: var(--weight-medium);
   --button-shadow: none;
+  --git-row-height: calc(26px * var(--ui-scale));
+  --git-row-radius: calc(var(--radius) * 5 / 6);
+  --git-button-radius: calc(var(--radius) * 7 / 6);
+  --git-line-width: 1px;
   --switch-width: 32px;
   --switch-height: 20px;
   --switch-radius: var(--radius);
@@ -703,10 +703,10 @@
   --line-height-heading: 1.4;
   --line-height-title: 1.2;
   --line-height-tight: 1.35;
-  --letter-spacing-ui: -0.003;
+  --letter-spacing-ui: 0;
   --letter-spacing-prose: 0;
-  --letter-spacing-heading: -0.008;
-  --letter-spacing-title: -0.015;
+  --letter-spacing-heading: 0;
+  --letter-spacing-title: 0;
   --letter-spacing-code: 0;
 
   /* Base sizes stay user preferences (Settings > Appearance). */
@@ -724,8 +724,12 @@
       (var(--line-height-code) / 1.7)
   );
   /* Font files load only when text uses their face. */
+  /* The platform's interface font: SF Pro by the names Safari and Chromium know it by on Apple's
+     systems, Segoe UI on Windows, where a Chinese system answers `system-ui` with YaHei, and the
+     desktop's own on Linux. */
   --face-system:
-    system-ui, 'Platform Chinese', 'PingFang SC', 'Microsoft YaHei', 'Noto Sans CJK SC', sans-serif;
+    -apple-system, BlinkMacSystemFont, 'Segoe UI', system-ui, 'Platform Chinese', 'PingFang SC',
+    'Microsoft YaHei', 'Noto Sans CJK SC', sans-serif;
   --face-inter:
     'Inter Variable', 'Platform Chinese', 'PingFang SC', 'Microsoft YaHei', 'Noto Sans CJK SC',
     system-ui, sans-serif;
@@ -745,7 +749,7 @@
   /* Pure-Latin prefixes of the system faces, used only when a custom Chinese face is set while the
      primary face stays at the theme default so `system-ui` does not intercept Chinese glyphs. */
   --face-system-latin:
-    'SF Pro Text', 'Helvetica Neue', 'Segoe UI', 'Liberation Sans', 'DejaVu Sans';
+    -apple-system, BlinkMacSystemFont, 'Segoe UI', 'Liberation Sans', 'DejaVu Sans';
   --face-system-mono-latin:
     'SF Mono', 'Cascadia Code', Menlo, Consolas, 'Liberation Mono', 'DejaVu Sans Mono';
 
@@ -761,10 +765,13 @@
   --user-prose-fallback: var(--face-neutral-sans);
   --user-code-fallback: var(--theme-code-face);
 
-  --theme-ui-face: var(--face-inter);
-  --theme-ui-latin: 'Inter Variable';
-  --theme-prose-face: var(--face-inter);
-  --theme-prose-latin: 'Inter Variable';
+  --theme-ui-face: var(--face-system);
+  --theme-ui-latin: var(--face-system-latin);
+  --theme-prose-face: var(--face-system);
+  --theme-prose-latin: var(--face-system-latin);
+  /* The document reader is set like a page, in Inter, unless the theme or the user names a face. */
+  --theme-reader-face: var(--face-inter);
+  --theme-reader-label-face: var(--face-inter);
   --theme-heading-face: var(--ui-face);
   --theme-window-opacity: 1;
   --display-face: var(--theme-heading-face);
@@ -778,21 +785,22 @@
   --ui-face: var(--user-ui-face, var(--theme-ui-face));
   --prose-face: var(--user-prose-face, var(--theme-prose-face));
   --code-face: var(--user-code-face, var(--theme-code-face));
+  --reader-face: var(--user-prose-face, var(--theme-reader-face));
+  --reader-label-face: var(--user-ui-face, var(--theme-reader-label-face));
   /* Bridge affectUI font hooks to the app's interface and monospace faces. */
   --aui-font: var(--font-sans);
   --aui-font-mono: var(--font-mono);
-  /* Inter's single-storey a, where its files keep that variant: the bundled subsets do not, so
-     it draws Inter's default a. Another face keeps its own letters. */
-  --ui-features: 'cv11';
-  --prose-features: 'cv11';
+  /* A theme set in Inter asks for its single-storey a below; other faces keep their letters. */
+  --ui-features: normal;
+  --prose-features: normal;
   /* The serif reads about a size smaller than the sans faces at the same pixel size. */
   --prose-scale: 1;
   --weight-normal: 400;
   --weight-medium: 500;
   --weight-semibold: 600;
   --weight-bold: 700;
-  /* Diffs: code at the code step, separators in Inter. @pierre/diffs reads these in its shadow
-     root, where its own fallbacks are the platform's faces. */
+  /* Diffs: code at the code step, separators in the interface face. @pierre/diffs reads these in its
+     shadow root, where its own fallbacks are the platform's faces. */
   --diffs-font-family: var(--font-mono);
   --diffs-font-size: var(--code-size);
   --diffs-line-height: var(--code-line-height);
@@ -852,8 +860,11 @@
   --theme-ui-face: var(--face-jetbrains-mono);
   --theme-ui-latin: 'JetBrains Mono Variable';
 }
-:root[data-font-ui]:not([data-font-ui='inter']) {
-  --ui-features: normal;
+:root[data-font-ui='inter'] {
+  --ui-features: 'cv11';
+}
+:root[data-font-ui] {
+  --theme-reader-label-face: var(--theme-ui-face);
 }
 :root[data-font-prose='system'] {
   --theme-prose-face: var(--face-system);
@@ -872,8 +883,11 @@
   --theme-prose-face: var(--face-jetbrains-mono);
   --theme-prose-latin: 'JetBrains Mono Variable';
 }
-:root[data-font-prose]:not([data-font-prose='inter']) {
-  --prose-features: normal;
+:root[data-font-prose='inter'] {
+  --prose-features: 'cv11';
+}
+:root[data-font-prose] {
+  --theme-reader-face: var(--theme-prose-face);
 }
 :root[data-font-code='system'] {
   --theme-code-face: var(--face-system-mono);

@@ -359,7 +359,6 @@ export type SidePane =
   | 'terminal'
   | 'files'
   | 'git'
-  | 'gitGraph'
   | 'browser'
   | 'devices'
   | 'surfaces'
@@ -439,12 +438,13 @@ const RETIRED_PANES: ReadonlySet<string> = new Set([
   'botTasks',
   'botMemory',
   'botWorkspace',
+  'gitGraph',
+  'gitGraph:',
 ])
 
 const SINGLE_TABS: readonly SidePane[] = [
   'files',
   'git',
-  'gitGraph',
   'board',
   'sideChat',
   'swarm',
@@ -921,7 +921,8 @@ function savedPanels(from: Partial<Persisted>): SidePanels {
   }
   const held = (panel: string, pane: SidePane) =>
     !isDocKind(pane) || sideDoc[panel]?.startsWith(`${pane}:`)
-  const migratePane = (pane: SidePane): SidePane => (pane === 'file' ? 'files' : pane)
+  const migratePane = (pane: SidePane): SidePane =>
+    pane === 'file' ? 'files' : (pane as string) === 'gitGraph' ? 'git' : pane
   // A Bot's work and memory moved from side panel tabs to the Bot page's own panel.
   const retired = (pane: string) => RETIRED_PANES.has(pane)
   for (const [panel, order] of Object.entries(sideOrder)) {

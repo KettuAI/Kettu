@@ -14,7 +14,6 @@ import { Tooltip, TooltipContent, TooltipTrigger } from '@renderer/components/ui
 import { copyOrTell } from '@renderer/lib/clipboard'
 import { hostOfPath, hostPath } from '@renderer/lib/host-paths'
 import { glideRef } from '@renderer/lib/row-glide'
-import { useNow } from '@renderer/lib/use-now'
 import { ghStateOf, glabStateOf, useGitStore } from '@renderer/stores/git'
 import { BranchTree } from './branch-tree'
 import { handOffText } from './hand-off'
@@ -22,9 +21,11 @@ import { Journey, NextStepCard } from './next-step-card'
 import { asksMergeOptions } from './next-step'
 import type { OpenGitPane } from './pane/open-pane'
 import { FetchButton } from './fetch-button'
-import { branchName, fetchedText, isLinkedWorktree } from './popover-keys'
+import { branchName, isLinkedWorktree } from './popover-keys'
 import { PullRequestPart } from './pr-part'
-import { ChangeRow, Count, ErrorRow, LineCounts, LoadingRows, PartHead, ROW } from './rows'
+import { conflictsFirst } from './change-order'
+import { LineCounts } from './parts/counts'
+import { ChangeRow, Count, ErrorRow, LoadingRows, PartHead, ROW } from './rows'
 import { useChanges } from './use-git-data'
 import { useMergeState } from './use-merge-state'
 
@@ -130,14 +131,16 @@ function Header({
   onExpand: () => void
 }) {
   const { t } = useTranslation('git')
-  const now = useNow()
-  const running = useGitStore((s) => s.running[status.projectPath] ?? null)
   const { head, defaultBranch, remote, operation, upstream } = status
   const icon = head.detached ? GitCommitIcon : GitBranchIcon
   const fromBase = defaultBranch && head.branch !== defaultBranch
-  const fetched = running?.kind === 'fetch' ? t('sync.fetching') : fetchedText(status, now, t)
   const linked = isLinkedWorktree(status)
   const unpublished = !upstream && !head.detached && !!head.oid && !!remote
+  const place = [
+    fromBase && t('popover.fromBase', { base: defaultBranch }),
+    unpublished && t('popover.notPublished'),
+    !remote && t('sync.noRemote'),
+  ].filter(Boolean)
 
   return (
     <div className="flex items-start gap-2.5">
@@ -160,28 +163,21 @@ function Header({
           </TooltipTrigger>
           <TooltipContent>{t('popover.switchBranch')}</TooltipContent>
         </Tooltip>
-        <p className="mt-0.75 ml-5.25 flex min-w-0 items-center gap-1.5 text-small leading-snug whitespace-nowrap text-tertiary">
-          {linked && <WorktreeMark root={status.repo ? hostPath(status.repo.root) : ''} />}
-          <span className="min-w-0 truncate">
-            {operation ? (
-              <>
+        {(linked || operation || place.length > 0) && (
+          <p className="mt-0.75 ml-5.25 flex min-w-0 items-center gap-1.5 text-small leading-snug whitespace-nowrap text-tertiary">
+            {linked && <WorktreeMark root={status.repo ? hostPath(status.repo.root) : ''} />}
+            <span className="min-w-0 truncate">
+              {operation ? (
                 <span className="font-medium text-danger">
-                  {t(
-                    `status.operation.${operation.kind === 'cherry-pick' ? 'cherryPick' : operation.kind}`,
-                  )}
-                  {operation.step && ` ${operation.step[0]}/${operation.step[1]}`}
+                  {t(`next.operation.${operation.kind}`)}
+                  {operation.step && ` ${operation.step[0]} / ${operation.step[1]}`}
                 </span>
-                {' · '}
-                {fetched}
-              </>
-            ) : (
-              <>
-                {fromBase ? t('popover.fromBase', { base: defaultBranch, fetched }) : fetched}
-                {unpublished && ` · ${t('popover.notPublished')}`}
-              </>
-            )}
-          </span>
-        </p>
+              ) : (
+                place.join(' · ')
+              )}
+            </span>
+          </p>
+        )}
       </div>
       <FetchButton status={status} />
       <Tooltip>
@@ -253,11 +249,7 @@ function ChangesPart({
   const { t } = useTranslation('git')
   const { changes } = status
   const { data, error } = loaded
-  const files = useMemo(
-    () =>
-      (data ?? []).toSorted((a, b) => +(b.status === 'conflicted') - +(a.status === 'conflicted')),
-    [data],
-  )
+  const files = useMemo(() => conflictsFirst(data ?? []), [data])
   if (count === 0) return null
   const more = files.length - CHANGES_SHOWN
   const conflicts = changes.conflicted > 0
@@ -303,7 +295,7 @@ function ChangesPart({
             tabIndex={-1}
             data-git-row=""
             data-git-line=""
-            className={`${ROW} h-6.5 text-small text-tertiary`}
+            className={`${ROW} h-(--git-row-height) text-small text-tertiary`}
             onClick={onViewAll}
           >
             {t('timeline.more', { count: more })}

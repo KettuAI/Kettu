@@ -41,6 +41,23 @@ function middleTruncate(text: string, max: number): string {
  * The project's branch and its state on the composer's tray; it opens the branch's popover (sync,
  * changes, commits and the pull request), and Option-click opens the branch switcher.
  */
+/** The branch where nothing can be handed to an agent: shown, without the popover. */
+export function BranchTrayTag({ projectPath }: { projectPath: string }) {
+  const { t } = useTranslation('git')
+  const status = useGitStore((s) => s.status[projectPath])
+  if (!status?.repo) return null
+  return (
+    <span
+      className="ui-as-tray-link kettu-branch"
+      data-static=""
+      role="img"
+      aria-label={branchLabel(status, t)}
+    >
+      <BranchSummary status={status} />
+    </span>
+  )
+}
+
 export function BranchTrayLink({
   projectPath,
   sessionId,
@@ -170,11 +187,9 @@ export function BranchTrayLink({
 }
 
 function branchLabel(status: GitStatus, t: TFunction<'git'>): string {
-  if (status.head.detached) {
-    return t('status.detachedAt', { ref: status.head.oid?.slice(0, 7) ?? 'HEAD' })
-  }
+  if (status.head.detached && !status.operation?.branch) return branchName(status)
   if (!status.head.oid && !status.head.branch) return t('popover.unborn')
-  return t('status.branch', { name: status.head.branch ?? '' })
+  return t('status.branch', { name: branchName(status) })
 }
 
 const RUNNING_KEY = {
@@ -211,10 +226,8 @@ function BranchSummary({ status }: { status: GitStatus }) {
       ) : (
         <>
           {/* The name truncates first. */}
-          <span className="kettu-branch__name" title={head.branch ?? undefined}>
-            {head.detached
-              ? (head.oid?.slice(0, 7) ?? 'HEAD')
-              : middleTruncate(head.branch ?? 'HEAD', 28)}
+          <span className="kettu-branch__name" title={branchName(status)}>
+            {middleTruncate(branchName(status), 28)}
           </span>
           {unborn && !head.detached && (
             <span className="kettu-branch__dim">{t('status.noCommits')}</span>

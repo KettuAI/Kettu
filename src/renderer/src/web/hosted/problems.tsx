@@ -15,6 +15,8 @@ export type { ProblemOptions }
 export function showProblems(options: ProblemOptions): {
   report(problem: HostedProblem | null): void
   follow(link: HostLink): void
+  /** The other computers came or went, which the card stands back for. */
+  refresh(): void
 } {
   let shown: ShownProblem = { problem: null, connected: false }
   let link: HostLink | null = null
@@ -43,6 +45,7 @@ export function showProblems(options: ProblemOptions): {
   }
   return {
     report: (problem) => set({ problem }),
+    refresh: () => set({}),
     follow: (followed) => {
       link = followed
       followed.onState((state) => set({ connected: state.kind === 'connected' }))

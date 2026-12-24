@@ -7,7 +7,6 @@ import type { SkillRepository } from '@shared/marketplace'
 import { ArrowLeft01Icon, ArrowRight01Icon, RefreshIcon } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
 import type { PublishableKind } from '@shared/market-publish'
-import { PROTOCOL_BRIDGE_PLUGIN_ID } from '@shared/native-plugins'
 import { EmptyState, Icon } from '@renderer/components/affect/app-shell'
 import { Button } from '@renderer/components/affect/button'
 import {
@@ -17,7 +16,7 @@ import {
 import { mediumAgo } from '@renderer/lib/format'
 import { isWeb } from '@renderer/lib/platform'
 import { useAccountStore } from '@renderer/stores/account'
-import { loadHostThemes, LOCAL_SCOPE, useHostScope } from '@renderer/stores/host-scope'
+import { loadHostThemes, useHostScope } from '@renderer/stores/host-scope'
 import {
   SEARCH_MAX,
   SEARCH_MIN,
@@ -44,6 +43,7 @@ import {
   type SearchBuckets,
   type ThemeModeFilter,
 } from './discover-model'
+import { useDiscoverSources } from './discover-sources'
 import {
   DiscoverRowColumns,
   DiscoverSearchView,
@@ -56,8 +56,7 @@ import {
   WorkflowsKindPage,
 } from './discover-views'
 import { MarketPageHead, MarketRailToggleButton } from './market-rail'
-import { useMarketplaceScopeInfo } from './multi-host'
-import { useNativePlugins, useNativePluginsStore } from './native-plugin-hooks'
+import { useNativePluginsStore } from './native-plugin-hooks'
 import { notifyMarketUpdateCheckCompleted } from './needs-inbox-store'
 import { InstalledView, YourListingsPage } from './lazy-views'
 import { useListMemory } from './list-memory'
@@ -88,89 +87,6 @@ function communityScopeFor(tab: MarketplaceTab, query: string): CommunityScope {
   // Search always loads the unified community scope so kind filters show true counts across all kinds.
   if (q) return { q }
   return kind ? { kind } : {}
-}
-
-const EMPTY_COMMUNITY_PAGES: DiscoverSources['communityPages'] = {}
-
-function useDiscoverSources(): DiscoverSources {
-  const { hostId, useMarketplaceStore } = useHostScope()
-  const { hasMultipleComputers } = useMarketplaceScopeInfo()
-  const catalogOff = useMarketplaceCatalogOffHere()
-  const scopedCatalog = useMarketplaceStore((s) => s.catalog)
-  const scopedCatalogError = useMarketplaceStore((s) => s.catalogError)
-  const localCatalog = LOCAL_SCOPE.useMarketplaceStore((s) => s.catalog)
-  const localCatalogError = LOCAL_SCOPE.useMarketplaceStore((s) => s.catalogError)
-  const catalog = scopedCatalog ?? (hostId !== null ? localCatalog : null)
-  const catalogPending = !catalog && !scopedCatalogError && (hostId === null || !localCatalogError)
-
-  const scopedSkills = useMarketplaceStore((s) => s.skills)
-  const scopedSkillsError = useMarketplaceStore((s) => s.skillsError)
-  const localSkills = LOCAL_SCOPE.useMarketplaceStore((s) => s.skills)
-  const localSkillsError = LOCAL_SCOPE.useMarketplaceStore((s) => s.skillsError)
-  const skills = scopedSkills ?? (hostId !== null ? localSkills : null)
-  const skillsPending = !skills && !scopedSkillsError && (hostId === null || !localSkillsError)
-
-  const scopedSearch = useMarketplaceStore((s) => s.search)
-  const localSearch = LOCAL_SCOPE.useMarketplaceStore((s) => s.search)
-  const search = scopedSearch ?? (hostId !== null ? localSearch : null)
-
-  const { entries: workflows, loaded: workflowsLoaded } = useWorkflows()
-  const workflowsPending = !workflowsLoaded
-  const nativeAll = useNativePlugins()
-  const nativePlugins = useMemo(
-    // The protocol converter installs itself when a provider needs it, so it is never offered.
-    // With 2+ computers, keep desktop native plugins visible on remote targets so rows can show
-    // "Not on <platform>" or "Install on <name> itself" instead of disappearing.
-    () =>
-      !isWeb
-        ? hostId === null
-          ? nativeAll.plugins.filter((p) => p.compatible && p.id !== PROTOCOL_BRIDGE_PLUGIN_ID)
-          : hasMultipleComputers
-            ? nativeAll.plugins.filter((p) => p.id !== PROTOCOL_BRIDGE_PLUGIN_ID)
-            : []
-        : [],
-    [hostId, hasMultipleComputers, nativeAll.plugins],
-  )
-  const featuredPicks = useMarketplaceStore((s) => s.featuredPicks)
-  useEffect(() => {
-    if (!catalogOff) void useMarketplaceStore.getState().loadFeatured()
-  }, [catalogOff, useMarketplaceStore])
-  const rawCommunityPages = useMarketplaceStore((s) => s.communityPages)
-  const localCommunityPages = LOCAL_SCOPE.useMarketplaceStore((s) => s.communityPages)
-  const mergedCommunityPages = useMemo(() => {
-    if (catalogOff) return EMPTY_COMMUNITY_PAGES
-    if (hostId === null) return rawCommunityPages
-    return { ...localCommunityPages, ...rawCommunityPages }
-  }, [catalogOff, hostId, localCommunityPages, rawCommunityPages])
-
-  return useMemo(
-    () => ({
-      catalog,
-      catalogPending,
-      skills,
-      skillsPending,
-      workflows,
-      workflowsPending,
-      nativePlugins,
-      search,
-      communityPages: mergedCommunityPages,
-      catalogOff,
-      ...(featuredPicks && !catalogOff ? { featuredPicks } : {}),
-    }),
-    [
-      featuredPicks,
-      catalog,
-      catalogPending,
-      skills,
-      skillsPending,
-      workflows,
-      workflowsPending,
-      nativePlugins,
-      search,
-      mergedCommunityPages,
-      catalogOff,
-    ],
-  )
 }
 
 export function Directory({

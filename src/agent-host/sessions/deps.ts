@@ -70,6 +70,7 @@ import type { OutsideReader } from '../outside-sessions'
 import type { CacheTtlReader } from '../prompt-cache'
 import type { PromptPrefixStore } from '../prompt-prefix-store'
 import type { ModelRequestsReader } from '../model-requests/reader'
+import type { SubagentRecordReader } from '../claude/subagent-record'
 import type { IdleRelease } from '../idle-release'
 import type { RoutineSessionHooksRef } from '../routines/hooks'
 import type { SessionStart } from '../turn-origin'
@@ -93,6 +94,7 @@ import type { ScratchFolders } from '../scratch'
 import type { WorktreeManager } from '../worktrees/manager'
 import type { JsonFile, ReturnedFile, SessionRecord, SessionsFile } from '../storage'
 import type { RunningSessionsFile } from './running-file'
+import type { SessionToolSets } from './session-tool-sets'
 import type { ServiceSuggestMode } from '../artifacts/service'
 import type { MapperEffect } from '../session-updates'
 import type { TurnUsage } from '@shared/turn-usage'
@@ -340,8 +342,12 @@ export interface SessionCommands {
    * none, or with a name the agent has itself. Throws when the command cannot go.
    */
   expand(text: string, agentOwn: ReadonlySet<string>): Promise<CommandExpansion | null>
-  /** What of `needs` the agent is not handed anyway, which its session must be given. */
-  extra(agentId: AgentId, needs: CommandNeeds): CommandNeeds
+  /** What of `needs` the session `of` is not handed anyway, which it must be given. */
+  extra(
+    agentId: AgentId,
+    needs: CommandNeeds,
+    of?: Pick<SessionRecord, 'bot' | 'startedBy' | 'parentId'> | null,
+  ): CommandNeeds
 }
 
 /** Kettu's own events as plugins hear of them, and the hooks that may act. */
@@ -486,6 +492,8 @@ export interface BotWorkPermissionSnapshot {
 }
 
 export interface SessionManagerDeps {
+  /** The skills and servers Bots have of their own. */
+  botTools?: Pick<SessionToolSets, 'arrived' | 'leavesOwnOut'>
   platform: Platform
   /** Why no run may start now, as while a project's folder is changed; null when they may. */
   runsHeld?(): string | null
@@ -602,6 +610,8 @@ export interface SessionManagerDeps {
   }
   /** Reads how long a session's prompt cache lasts from the agent's own transcript. */
   cacheTtl?: CacheTtlReader
+  /** Reads a subagent's effort and speed from the agent's own record of it. */
+  subagentRecord?: SubagentRecordReader
   /** Reads a session's requests to its model from the agent's own record of the session. */
   modelRequests?: ModelRequestsReader
   /**

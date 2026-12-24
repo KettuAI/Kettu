@@ -115,7 +115,6 @@ const BoardPane = lazyPart(() => import('@renderer/features/board/board-pane'))
 const SwarmPane = lazyPart(() => import('@renderer/features/swarm/swarm-pane'))
 const SideChatPane = lazyPart(() => import('@renderer/features/side-chat/side-chat-rail'))
 const GitPane = lazyPart(() => import('@renderer/features/git/pane/git-pane'))
-const BranchGraphPane = lazyPart(() => import('@renderer/features/git/pane/branch-graph-pane'))
 const ArtifactsListPane = lazyPart(() => import('@renderer/features/artifacts/side-list'))
 const PluginPane = lazyPart(() => import('@renderer/features/plugin-views/plugin-pane'))
 const BrowserPane = lazyPart(() =>
@@ -131,7 +130,6 @@ const SIDE_PANE_ATTR: Record<SidePane, string> = {
   file: 'files',
   diff: 'diff',
   git: 'git',
-  gitGraph: 'git-graph',
   browser: 'browser',
   devices: 'devices',
   surfaces: 'surfaces',
@@ -948,12 +946,6 @@ export function SidePanelArea({
                             <GitPane panel={renderPanel} projectPath={renderProjectPath} />
                           ) : (
                             <UnavailablePane kind="git" reason="noProject" />
-                          )
-                        ) : held === 'gitGraph' ? (
-                          renderProjectPath ? (
-                            <BranchGraphPane panel={renderPanel} projectPath={renderProjectPath} />
-                          ) : (
-                            <UnavailablePane kind="gitGraph" reason="noProject" />
                           )
                         ) : held === 'browser' ? (
                           <BrowserPane panel={renderPanel} maximized={maximized} />

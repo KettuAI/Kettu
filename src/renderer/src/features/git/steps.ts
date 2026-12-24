@@ -27,7 +27,14 @@ import { useSessionsStore } from '@renderer/stores/sessions'
 import { shownLayoutSessions, useViewStore } from '@renderer/stores/view'
 import { failureNote, successNote, type NextStep, type ResultNote } from './results'
 import { openGitPane } from './pane/open-pane'
-import { failureOf, pushesToDefault, pushRequest, pushTargetOf, type OperationKind } from './sync'
+import {
+  failureOf,
+  pushesToDefault,
+  pushRequest,
+  pushTargetOf,
+  refusedForNewCommits,
+  type OperationKind,
+} from './sync'
 
 const LABEL = {
   pull: 'git:sync.pull',
@@ -83,7 +90,11 @@ export async function runStep(
  */
 export async function pushNow(
   projectPath: string,
-  options?: { onBeforeDialog?: () => void },
+  options?: {
+    onBeforeDialog?: () => void
+    /** The caller tells itself of a push the remote refused for having newer commits. */
+    quietRefusal?: boolean
+  },
 ): Promise<void> {
   const state = useGitStore.getState()
   const status = state.status[projectPath]
@@ -142,7 +153,12 @@ export async function pushNow(
     })
     return
   }
-  await runStep(projectPath, request)
+  const quiet = options?.quietRefusal ?? false
+  if (await runStep(projectPath, request, { quietFailure: quiet })) return
+  const failed = useGitStore.getState().failed[projectPath]
+  if (quiet && failed && (failed.busy || !refusedForNewCommits(failed.log))) {
+    show(projectPath, failureNote(request, failed.log, failed.busy))
+  }
 }
 
 /**

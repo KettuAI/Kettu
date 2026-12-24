@@ -3,6 +3,7 @@ import { useTranslation } from 'react-i18next'
 import { Dropdown, Icon } from '@renderer/components/affect/app-shell'
 import {
   isAway,
+  useHomeHost,
   useHostsStore,
   useLocalHostLabel,
   useOtherHosts,
@@ -20,6 +21,7 @@ import { HostIcon } from './remote-parts'
 export function HostPicker({ hostId }: { hostId: string | null }) {
   const { t } = useTranslation('settings')
   const hosts = useOtherHosts()
+  const home = useHomeHost()
   const self = useHostsStore((s) => s.status?.self ?? null)
   const relayNodes = useHostsStore((s) => s.status?.relayNodes ?? null)
   const selfTriggerLabel = useLocalHostLabel(t('hostPicker.selfUnnamed'))
@@ -36,7 +38,8 @@ export function HostPicker({ hostId }: { hostId: string | null }) {
         items={[
           {
             label: self?.name ?? t('hostPicker.selfUnnamed'),
-            description: t('hostPicker.selfUnnamed'),
+            // In a browser it is one more computer, not the one the user is at.
+            description: home ? state(home) : t('hostPicker.selfUnnamed'),
             ...(self ? { logo: <HostIcon platform={self.platform} className="size-4" /> } : {}),
             checked: hostId === null,
             onSelect: () => openHostSettings(null),

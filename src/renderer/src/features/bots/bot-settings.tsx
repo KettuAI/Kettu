@@ -33,6 +33,7 @@ import {
   SparklesIcon,
   SquareLock01Icon,
   TimeScheduleIcon,
+  ToolsIcon,
   UserSquareIcon,
   ZapIcon,
 } from '@hugeicons/core-free-icons'
@@ -140,6 +141,7 @@ import { BotAvatar } from './bot-avatar'
 import { BotDescriptionField } from './bot-description-field'
 import { mergeGrants, useBotChannels, useBotTargets, useSshServers } from './bot-page-model'
 import { formatBotCreator } from './bot-provenance'
+import { BotToolsAdd, BotToolsPage } from './bot-tools-page'
 import { BotSettingsStyles } from './bot-settings-styles'
 import { ChannelEntryPage, ChannelEntryRows } from './channel-entries'
 import { Fact, PlainRow, Section } from './entry-rows'
@@ -158,6 +160,7 @@ import './bot-pages.css'
 const PAGE_ICON: Record<BotSettingsPageId, IconSvgElement> = {
   role: UserSquareIcon,
   agent: SparklesIcon,
+  tools: ToolsIcon,
   projects: Folder02Icon,
   ssh: ServerStack01Icon,
   space: InboxIcon,
@@ -336,6 +339,7 @@ export default function BotSettings({ botId, page }: { botId: string; page: BotM
   const pageBody: Record<BotSettingsPageId, () => ReactNode> = {
     role: () => <RoleSection bot={bot} homeName={homeName} homePlatform={homePlatform} />,
     agent: () => <ModelSection bot={bot} home={home} />,
+    tools: () => <BotToolsPage bot={bot} home={home} />,
     projects: () => <ProjectsPage bot={bot} home={home} targets={targets} />,
     ssh: () => <SshPage bot={bot} home={home} targets={targets} />,
     space: () => <SpacePage bot={bot} home={home} />,
@@ -443,10 +447,13 @@ export default function BotSettings({ botId, page }: { botId: string; page: BotM
               aria-labelledby={`bot-settings-heading-${activePage}`}
               className="kbs-sec"
             >
-              <header className="k-page-head">
+              <header
+                className={activePage === 'tools' ? 'k-page-head kbs-head--act' : 'k-page-head'}
+              >
                 <h1 id={`bot-settings-heading-${activePage}`} className="ui-as-page-title">
                   {t(`manage.pages.${activePage}`)}
                 </h1>
+                {activePage === 'tools' && <BotToolsAdd bot={bot} home={home} />}
                 <p className="ui-as-page-sub k-page-sub">
                   {t(`manage.pageSubs.${activePage}`, { name })}
                 </p>

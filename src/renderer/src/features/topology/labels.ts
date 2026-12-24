@@ -10,6 +10,7 @@ import {
   type TopoRelay,
   type Topology,
 } from '@shared/remote/topology'
+import { isWeb } from '@renderer/lib/platform'
 import { relayHostName } from '../settings/relay-text'
 
 export type T = TFunction<'settings'>
@@ -111,7 +112,7 @@ export function directionText(t: T, topology: Topology, link: TopoLink): string 
 /** The name of the computer at the center when that is another one than this. */
 export function otherCenter(topology: Topology): string | null {
   const center = topology.ends.find((end) => end.id === topology.center)
-  return center && !center.self ? center.name : null
+  return center && (isWeb || !center.self) ? center.name : null
 }
 
 /** What the left column says while the computer at the center has remote access off. */

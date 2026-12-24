@@ -355,6 +355,7 @@ export const HOST_METHODS_OPEN = {
     'git.pullRequestDraft',
     'git.incoming',
     'git.fileDiff',
+    'git.diffImages',
     'git.branches',
     'git.graph',
     'git.stashes',

@@ -310,6 +310,11 @@ export interface ApiUsage {
   output_tokens?: number | null
   cache_read_input_tokens?: number | null
   cache_creation_input_tokens?: number | null
+  /** What of the written tokens is kept for five minutes and for an hour. */
+  cache_creation?: {
+    ephemeral_5m_input_tokens?: number | null
+    ephemeral_1h_input_tokens?: number | null
+  } | null
 }
 
 export interface ModelUsage {

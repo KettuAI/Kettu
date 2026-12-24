@@ -3,7 +3,6 @@
     "repository": "Repository",
     "pullRequestState": "Pull request #{{number}} · {{state}}",
     "mergeRequestState": "Merge request !{{number}} · {{state}}",
-    "detachedAt": "Detached at {{ref}}",
     "branch": "Branch {{name}}",
     "noCommits": "no commits",
     "notPublished": "Not published",
@@ -129,10 +128,9 @@
   },
   "popover": {
     "notPublished": "not published",
-    "detached": "Detached HEAD",
     "unborn": "No commits yet",
     "switchBranch": "Switch branch",
-    "fromBase": "from {{base}} · {{fetched}}",
+    "fromBase": "from {{base}}",
     "changes": "Changes",
     "commit": "Commit…",
     "onBranch": "On this branch",
@@ -144,9 +142,13 @@
     "openInPane": "Open in the Git pane"
   },
   "pane": {
-    "branchGraph": "Branch graph",
     "more": "More",
     "copyBranch": "Copy branch name",
+    "copyPath": "Copy path",
+    "newFile": "New",
+    "fetchFailed": "Fetch failed",
+    "copyContinue": "Copy command",
+    "continueHint": "The conflicts are resolved. Run {{command}} in the terminal to carry on.",
     "openRepository": "Open repository on GitHub",
     "openRepositoryGitLab": "Open repository on GitLab",
     "notRepoTitle": "Not a Git repository",
@@ -154,26 +156,29 @@
     "stale": "Couldn’t refresh just now. This is the last state Kettu read.",
     "tab": {
       "changes": "Changes",
-      "commits": "Commits",
-      "pr": "Pull request",
-      "mr": "Merge request"
+      "history": "History",
+      "pr": "PR",
+      "mr": "MR"
     },
     "sync": {
       "notPublished": "This branch isn’t on {{remote}} yet.",
       "diverged": "Diverged: {{ahead}} to push and {{behind}} to pull",
+      "push": "Push {{count}}",
       "toPush_one": "{{count}} commit to push to {{upstream}}",
       "toPush_other": "{{count}} commits to push to {{upstream}}",
       "toPull_one": "{{count}} commit to pull from {{upstream}}",
       "toPull_other": "{{count}} commits to pull from {{upstream}}",
-      "inSync": "In sync with {{upstream}} · {{fetched}}"
+      "refused_one": "Push refused: the remote has {{count}} new commit",
+      "refused_other": "Push refused: the remote has {{count}} new commits",
+      "refusedUnknown": "Push refused: the remote has new commits"
     },
     "changes": {
       "emptyTitle": "No changes",
       "emptyText": "Files you or the agent change show up here, ready to commit.",
       "conflicts": "Conflicts",
       "tickAll": "Select all files",
+      "selectAll": "Select all",
       "tick": "Include {{name}} in the commit",
-      "discard": "Discard…",
       "discardBlocked": "Finish the operation in progress first",
       "discardTicked": "Discard the changes of the ticked files",
       "openInFiles": "Open file",
@@ -233,13 +238,24 @@
       "commitPushAndPr": "Commit, push and open a pull request"
     },
     "commits": {
-      "emptyTitle": "No commits on this branch",
-      "emptyFrom": "Commits made after branching from {{base}} show up here.",
-      "emptyText": "Commits on this branch show up here.",
-      "toPull": "To pull",
-      "notPushed": "Not pushed",
-      "pushed": "Pushed",
       "recentLimit": "Latest {{count}} shown"
+    },
+    "history": {
+      "thisBranch": "This branch",
+      "allBranches": "All branches",
+      "scopeLabel": "History scope",
+      "listLabel": "Commit history",
+      "searchCommits": "Search commits",
+      "searchPlaceholder": "Search commits",
+      "previousMatch": "Previous match",
+      "nextMatch": "Next match",
+      "closeSearch": "Close search",
+      "uncommittedChanges": "Uncommitted changes",
+      "empty": "No commits yet",
+      "loadFailed": "Couldn’t load commit history.",
+      "loadingMore": "Loading more commits…",
+      "loadMore": "Load more commits",
+      "noChangedFiles": "No file changes in this commit."
     },
     "pr": {
       "notGitHub": "This repository’s remote isn’t on a supported GitHub or GitLab host, so there is no pull or merge request page.",
@@ -299,13 +315,13 @@
     "label": "Merge request"
   },
   "sync": {
-    "fetched": "fetched {{when}}",
-    "neverFetched": "never fetched",
+    "fetched": "Fetched {{when}}",
+    "neverFetched": "Never fetched",
     "noRemote": "No remote",
     "fetch": "Fetch",
     "pull": "Pull",
     "push": "Push",
-    "publishRepo": "Publish…",
+    "publishRepo": "Publish repository…",
     "waiting": "Waits for the running operation",
     "step": {
       "merge": "Finish the merge first.",
@@ -313,8 +329,7 @@
       "cherryPick": "Finish the cherry-pick first.",
       "revert": "Finish the revert first.",
       "conflicts": "Resolve the conflicts first."
-    },
-    "fetching": "fetching…"
+    }
   },
   "reason": {
     "noBranch": "Not on a branch",
@@ -499,8 +514,8 @@
       "placeholderForRepo": "Commit message for {{name}}",
       "write": "Write the message with AI",
       "writing": "Writing the message…",
-      "filesChosen_one": "{{chosen}} of {{count}} file",
-      "filesChosen_other": "{{chosen}} of {{count}} files",
+      "filesChosen_one": "{{chosen}} selected",
+      "filesChosen_other": "{{chosen}} selected",
       "commit": "Commit",
       "commitAndPush": "Commit and push"
     },
@@ -751,7 +766,7 @@
     "action": {
       "commitAndPublish": "Commit and publish branch",
       "handOffConflicts": "Ask the agent to resolve",
-      "handOffRebase": "Ask the agent to rebase",
+      "handOffRebase": "Let the agent rebase",
       "handOffFix": "Ask the agent to fix",
       "copyCommand": "Copy {{command}}",
       "pullCount": "Pull {{count}}",
@@ -845,27 +860,6 @@
     "loose": "{{branch}} has conflicts. Please resolve them.",
     "looseIn": "{{branch}} has conflicts in {{files}}. Please resolve them.",
     "rebase": "{{branch}} and {{upstream}} have each gained commits. Please rebase {{branch}} onto {{upstream}} and resolve any conflicts."
-  },
-  "graph": {
-    "title": "Branch graph",
-    "listLabel": "Commit history graph",
-    "refresh": "Refresh branch graph",
-    "readOnly": "Read-only",
-    "loadedCount_one": "{{count}} commit",
-    "loadedCount_other": "{{count}} commits",
-    "loadedMoreCount": "{{count}}+ commits",
-    "loadMore": "Load more commits",
-    "loadingMore": "Loading more commits…",
-    "loadFailed": "Couldn’t load the branch graph.",
-    "emptyTitle": "No commits yet",
-    "emptyText": "Commits, branches and merges will show up here once this repository has history.",
-    "noChangedFiles": "No file changes in this commit.",
-    "parent": "Parent",
-    "parents": "Parents",
-    "rootCommit": "Initial commit",
-    "jumpToParent": "Select parent commit {{oid}}",
-    "closeDetails": "Close commit details",
-    "moreRefs": "+{{count}}"
   },
   "repos": {
     "heading": "Repositories",

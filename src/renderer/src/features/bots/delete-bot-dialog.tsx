@@ -35,6 +35,7 @@ import { useBotsStore } from '@renderer/stores/bots'
 import { useRoutinesStore } from '@renderer/stores/routines'
 import { sessionArchived, useSessionsStore } from '@renderer/stores/sessions'
 import { useBotChannels } from './bot-page-model'
+import { useUninstalledWith } from './bot-tools-model'
 import './bot-pages.css'
 
 const SHOWN_PROJECTS = 2
@@ -105,6 +106,7 @@ export function DeleteBotDialog({
     }),
   )
   const channels = useBotChannels(bot.id)
+  const toolCount = useUninstalledWith(bot, botHome)
   const [spaceBytes, setSpaceBytes] = useState<number | null>(null)
   // The host counts every request; this window may have loaded only the newest.
   const [keptWork, setKeptWork] = useState<BotKeptWork | null>(null)
@@ -233,6 +235,9 @@ export function DeleteBotDialog({
                 components={bold}
               />,
             ]
+          : []),
+        ...(toolCount > 0
+          ? [<Trans key="tools" t={t} i18nKey="delete.tools" count={toolCount} components={bold} />]
           : []),
       ],
     },

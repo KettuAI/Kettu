@@ -53,7 +53,13 @@ import { createCoalescer, type Coalescer } from './coalesce'
 import { readCommitContext } from './commit-context'
 import { readPullRequestContext, resolvePullRequestBaseRef } from './pull-request-context'
 import { NO_CHOICE } from '../text-encoding/decode'
-import { readChanges, readCommitDetails, readFileDiff, readIncoming } from './details'
+import {
+  readChanges,
+  readCommitDetails,
+  readDiffImages,
+  readFileDiff,
+  readIncoming,
+} from './details'
 import {
   normalizeBranchGraphOptions,
   readBranchGraph,
@@ -414,6 +420,7 @@ function summaryPartFromStatus(status: GitStatus, changedCount: number): Reposit
     github: status.remote?.github ?? null,
     gitlab: status.remote?.gitlab ?? null,
     ...(unborn ? { unborn: true as const } : {}),
+    ...(status.head.detached && status.head.oid !== null ? { detachedAt: status.head.oid } : {}),
   }
 }
 
@@ -3049,6 +3056,12 @@ export function createGitService(
       return dedupeInFlight(active.fileDiffLoads, loadKey, () =>
         readFileDiff(exec, status.repo!.root, path, oldPath, null, unborn, choice),
       )
+    },
+
+    async diffImages(projectPath, path, oldPath, ref) {
+      const status = await knownStatus(await resolveProject(projectPath))
+      if (!status.repo) throw new Error(t('git.notRepository'))
+      return readDiffImages(exec, status.repo.root, path, oldPath, ref, status.head.oid === null)
     },
 
     async branches(projectPath) {
