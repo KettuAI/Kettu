@@ -1,7 +1,7 @@
 // @vitest-environment happy-dom
 // What a window does when another host's first reads fail while its connection stays open (#10867).
 
-import { afterEach, beforeEach, expect, it, vi } from 'vitest'
+import { afterEach, beforeAll, beforeEach, expect, it, vi } from 'vitest'
 import type { HostSessionChange } from '@shared/host-sessions'
 
 const HOST_A = 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa'
@@ -28,6 +28,16 @@ const session = (id: string) => ({
 })
 
 const project = (name: string) => ({ path: `/${name}`, name, lastOpenedAt: 1, missing: false })
+
+const load = () =>
+  Promise.all([
+    import('./host-sessions'),
+    import('./list-reads'),
+    import('@renderer/stores/hosts'),
+    import('@renderer/stores/sessions'),
+    import('@renderer/stores/projects'),
+    import('@renderer/stores/agents'),
+  ])
 
 async function setup(answer: Answer) {
   vi.resetModules()
@@ -57,14 +67,7 @@ async function setup(answer: Answer) {
     },
   } as never
   const [lists, reads, { useHostsStore }, { useSessionsStore }, { useProjectsStore }, agents] =
-    await Promise.all([
-      import('./host-sessions'),
-      import('./list-reads'),
-      import('@renderer/stores/hosts'),
-      import('@renderer/stores/sessions'),
-      import('@renderer/stores/projects'),
-      import('@renderer/stores/agents'),
-    ])
+    await load()
   useHostsStore.setState({ status: status as never })
   const handlers = { event: vi.fn(), opened: vi.fn(), closed: vi.fn(), resync: vi.fn() }
   lists.initHostSessions(handlers)
@@ -87,6 +90,12 @@ async function setup(answer: Answer) {
 }
 
 const wait = (ms: number) => vi.advanceTimersByTimeAsync(ms)
+
+// The first load compiles the stores, which on a busy computer takes longer than a test may.
+beforeAll(async () => {
+  window.kettu = {} as never
+  await load()
+}, 60_000)
 
 beforeEach(() => {
   vi.useFakeTimers()
