@@ -546,6 +546,31 @@ export function DrivenDeck({
     })
   }, [mode, save])
 
+  // Cmd/Ctrl+Z reverts the active Edit run when focus is on the slide (not inside a text field).
+  useEffect(() => {
+    if (mode !== 'edit') return
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.defaultPrevented || event.isComposing || event.shiftKey || event.altKey) return
+      if (!(event.metaKey || event.ctrlKey) || event.key.toLowerCase() !== 'z') return
+      const target = event.target as HTMLElement | null
+      if (
+        target &&
+        (target.isContentEditable ||
+          target.tagName === 'INPUT' ||
+          target.tagName === 'TEXTAREA' ||
+          target.tagName === 'SELECT')
+      ) {
+        return
+      }
+      if (!run.current.before || run.current.busy || sourceRef.current.head !== version) return
+      event.preventDefault()
+      event.stopPropagation()
+      void undo()
+    }
+    window.addEventListener('keydown', onKeyDown, true)
+    return () => window.removeEventListener('keydown', onKeyDown, true)
+  }, [mode, version, undo])
+
   const keptAsked = state.kept
   const restoredKey = useRef<string | null>(null)
   useEffect(() => {

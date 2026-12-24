@@ -78,6 +78,16 @@ export function DiagramPicker({
   )
 }
 
+function nextDefaultTitle(base: string, existing: readonly { title: string }[]): string {
+  const taken = new Set(existing.map((item) => item.title.trim().toLowerCase()))
+  if (!taken.has(base.trim().toLowerCase())) return base
+  for (let n = 2; n < 10_000; n++) {
+    const candidate = `${base} ${n}`
+    if (!taken.has(candidate.toLowerCase())) return candidate
+  }
+  return base
+}
+
 function DiagramPickerBody({
   hostArtifactId,
   project,
@@ -89,7 +99,7 @@ function DiagramPickerBody({
   onClose: () => void
   onPick: (picked: PickedDiagram) => void
 }) {
-  const { t } = useTranslation(['artifacts', 'common'])
+  const { t, i18n } = useTranslation(['artifacts', 'common'])
   const hostId = artifactHost(hostArtifactId)
   const list = useArtifactsStore((s) => s.list)
 
@@ -118,9 +128,15 @@ function DiagramPickerBody({
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string | null>(null)
 
+  const defaultBaseTitle = t(`diagramPicker.starters.${starter}.defaultTitle`)
+  const defaultTitle = useMemo(
+    () => nextDefaultTitle(defaultBaseTitle, diagrams),
+    [defaultBaseTitle, diagrams],
+  )
   const trimmed = title.trim()
-  const tooLong = longer(trimmed, ARTIFACT_TITLE_CHARS)
-  const canCreate = trimmed.length > 0 && !tooLong && !busy
+  const resolvedTitle = trimmed || defaultTitle
+  const tooLong = longer(resolvedTitle, ARTIFACT_TITLE_CHARS)
+  const canCreate = !tooLong && !busy
 
   const filtered = useMemo(() => {
     const q = query.trim().toLowerCase()
@@ -171,10 +187,12 @@ function DiagramPickerBody({
     setBusy(true)
     setError(null)
     try {
+      const locale = i18n.language.toLowerCase().startsWith('zh') ? 'zh-CN' : 'en'
       const created = await hostAt(hostId, 'artifacts.createDiagram', {
         fromId: hostArtifactId,
-        title: trimmed,
+        title: resolvedTitle,
         starter,
+        locale,
       })
       if (hostId !== null) learnArtifactHost(created.id, hostId)
       onPick({ id: created.id, title: created.title })
@@ -323,7 +341,7 @@ function DiagramPickerBody({
                 setTitle(event.target.value)
                 setError(null)
               }}
-              placeholder={t('diagramPicker.namePlaceholder')}
+              placeholder={defaultTitle}
               autoFocus
             />
             {tooLong && (

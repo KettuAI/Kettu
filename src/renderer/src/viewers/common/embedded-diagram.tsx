@@ -5,11 +5,11 @@
 import { useEffect, useMemo, useRef, useState, type MouseEvent } from 'react'
 import {
   AlertCircleIcon,
+  ArrowExpand01Icon,
   ArrowUpRight01Icon,
   Copy01Icon,
   Delete02Icon,
   FlowchartIcon,
-  MaximizeScreenIcon,
   RefreshIcon,
   RotateClockwiseIcon,
   Tick02Icon,
@@ -151,6 +151,11 @@ export function EmbeddedDiagramFigure({
           title: t('embeddedDiagram.notFoundTitle'),
           desc: t('embeddedDiagram.notFoundDesc'),
         }
+      case 'too_many':
+        return {
+          title: t('embeddedDiagram.tooManyTitle'),
+          desc: t('embeddedDiagram.tooManyDesc'),
+        }
       case 'host_outdated':
         return {
           title: t('embeddedDiagram.hostOutdatedTitle'),
@@ -243,7 +248,7 @@ export function EmbeddedDiagramFigure({
         <div className="kd-embed-dg__title">
           <HugeiconsIcon
             icon={FlowchartIcon}
-            size={14}
+            size={16}
             strokeWidth={1.9}
             className="kd-embed-dg__icon"
             aria-hidden
@@ -266,7 +271,7 @@ export function EmbeddedDiagramFigure({
               aria-label={t('embeddedDiagram.open')}
               onClick={handleOpen}
             >
-              <HugeiconsIcon icon={ArrowUpRight01Icon} size={15} strokeWidth={1.9} aria-hidden />
+              <HugeiconsIcon icon={ArrowUpRight01Icon} size={16} strokeWidth={1.9} aria-hidden />
             </button>
           )}
           {status === 'ready' && onExpand && (
@@ -277,7 +282,7 @@ export function EmbeddedDiagramFigure({
               aria-label={t('embeddedDiagram.viewLarger')}
               onClick={handleExpand}
             >
-              <HugeiconsIcon icon={MaximizeScreenIcon} size={15} strokeWidth={1.9} aria-hidden />
+              <HugeiconsIcon icon={ArrowExpand01Icon} size={16} strokeWidth={1.9} aria-hidden />
             </button>
           )}
           {status === 'ready' && onCopyMermaid && (
@@ -293,7 +298,7 @@ export function EmbeddedDiagramFigure({
             >
               <HugeiconsIcon
                 icon={copied ? Tick02Icon : Copy01Icon}
-                size={15}
+                size={16}
                 strokeWidth={1.9}
                 aria-hidden
               />
@@ -307,7 +312,7 @@ export function EmbeddedDiagramFigure({
               aria-label={t('embeddedDiagram.remove')}
               onClick={handleRemove}
             >
-              <HugeiconsIcon icon={Delete02Icon} size={15} strokeWidth={1.9} aria-hidden />
+              <HugeiconsIcon icon={Delete02Icon} size={16} strokeWidth={1.9} aria-hidden />
             </button>
           )}
         </div>

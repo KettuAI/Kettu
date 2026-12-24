@@ -153,12 +153,14 @@
     "forbiddenDesc": "当前账号没有权限读取这张图。",
     "missingPageTitle": "找不到这一页",
     "missingPageDesc": "这张图里已经没有“{{page}}”这一页。",
-    "notDiagramTitle": "引用的产物不是图",
-    "notDiagramDesc": "请换成一张图产物的引用。",
+    "notDiagramTitle": "这里放的不是图",
+    "notDiagramDesc": "请换成一张图。",
     "notFoundTitle": "找不到这张图",
     "notFoundDesc": "这张图可能已被彻底删除或不存在。",
+    "tooManyTitle": "这一页里的图太多了",
+    "tooManyDesc": "一份内容最多显示 40 张图，删掉几张后就能正常显示。",
     "hostOutdatedTitle": "升级 Kettu 后才能查看这张图",
-    "hostOutdatedDesc": "这台主机上的 Kettu 版本较旧，暂不支持读取内嵌图。",
+    "hostOutdatedDesc": "对方电脑上的 Kettu 版本较旧，暂时显示不了这里的图。",
     "unavailableTitle": "暂时读不到这张图",
     "unavailableDesc": "请检查连接后重试。"
   }

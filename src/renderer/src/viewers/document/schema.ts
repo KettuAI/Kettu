@@ -11,7 +11,7 @@ import {
 } from '@tiptap/core'
 import type { DOMOutputSpec, Node as PMNode } from '@tiptap/pm/model'
 import { NodeSelection, Plugin } from '@tiptap/pm/state'
-import { Image } from '@tiptap/extension-image'
+import { Image, type ImageOptions } from '@tiptap/extension-image'
 import { TaskItem, TaskList } from '@tiptap/extension-list'
 import { BlockMath, InlineMath } from '@tiptap/extension-mathematics'
 import { TableKit } from '@tiptap/extension-table'
@@ -772,6 +772,22 @@ export const DiagramEmbed = Node.create<{ nodeView: NodeViewRenderer | null }>({
   },
 })
 
+const DocumentImage = Image.extend<ImageOptions & { nodeView: NodeViewRenderer | null }>({
+  addOptions() {
+    return {
+      ...this.parent?.(),
+      inline: false,
+      allowBase64: false,
+      HTMLAttributes: {},
+      resize: false,
+      nodeView: null,
+    }
+  },
+  addNodeView() {
+    return this.options.nodeView ?? null
+  },
+})
+
 /** What the editor adds to how nodes draw and answer clicks; the Markdown never sees it. */
 export interface DocumentViews {
   heads?: CalloutOptions['heads']
@@ -783,6 +799,8 @@ export interface DocumentViews {
   onMaths?: (node: PMNode, pos: number) => void
   /** Renders a live embedded diagram block in the document viewer. */
   diagramNodeView?: NodeViewRenderer
+  /** Renders a standalone image (used to give baked published diagrams wide/scroll framing). */
+  imageNodeView?: NodeViewRenderer
 }
 
 /** Every extension the document's schema is made of, with their Markdown. */
@@ -792,6 +810,7 @@ export function documentExtensions({
   drawRaw,
   rawSelectable = true,
   diagramNodeView,
+  imageNodeView,
 }: DocumentViews = {}): AnyExtension[] {
   return [
     DocumentStarterKit.configure({
@@ -809,7 +828,11 @@ export function documentExtensions({
     TableKit.configure({ table: { resizable: false } }),
     TaskList,
     TaskItem.configure({ nested: true }),
-    Image.configure({ inline: false, allowBase64: false }),
+    DocumentImage.configure({
+      inline: false,
+      allowBase64: false,
+      nodeView: imageNodeView ?? null,
+    }),
     DiagramEmbed.configure({ nodeView: diagramNodeView ?? null }),
     InlineMaths.configure({ onClick: onMaths, katexOptions: INLINE_KATEX_OPTIONS }),
     BlockMaths.configure({ onClick: onMaths, katexOptions: BLOCK_KATEX_OPTIONS }),

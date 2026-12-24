@@ -4,8 +4,12 @@ import path from 'node:path'
 import JSZip from 'jszip'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { CONTENT_ENTRIES } from '@shared/artifact-types'
-import { diagramRefKey, type DiagramExportPictures } from '@shared/diagram-embed'
-import { DIAGRAM_FILE, type Diagram } from '@shared/diagram/format'
+import {
+  MAX_EMBEDDED_DIAGRAMS,
+  diagramRefKey,
+  type DiagramExportPictures,
+} from '@shared/diagram-embed'
+import { DIAGRAM_FILE, parseDiagram, type Diagram } from '@shared/diagram/format'
 import { placeDiagram } from '@shared/diagram/update'
 import { startThreadService } from '../threads/service'
 import { ThreadStoreError, type ThreadStore } from '../threads/store'
@@ -313,17 +317,53 @@ describe('checkNewDiagramRefs and ArtifactTools validation', () => {
     })
     expect(addDeleted.isError).toBe(true)
   })
+
+  it('rejects agent writes exceeding 40 distinct diagram refs and marks overflow refs as too_many on read', async () => {
+    const diagram = await createDiagram(projectA, 'Big flow')
+    const refs = Array.from(
+      { length: MAX_EMBEDDED_DIAGRAMS + 2 },
+      (_, i) => `![P${i}](kettu://artifact/${diagram.id}/page/p${i + 1})`,
+    ).join('\n\n')
+
+    const problems = await checkNewDiagramRefs(store, projectA, 'document', refs, null)
+    expect(problems[0]).toContain(`at most ${MAX_EMBEDDED_DIAGRAMS}`)
+
+    const doc = await createDoc(projectA, 'Overflow doc', refs)
+    const found = await store.get(doc.id)
+    const resolved = await resolveEmbeddedDiagrams(store, found)
+    expect(
+      resolved.snapshots[diagramRefKey({ id: diagram.id, page: `p${MAX_EMBEDDED_DIAGRAMS + 1}` })]
+        ?.status,
+    ).toBe('too_many')
+    expect(
+      resolved.snapshots[diagramRefKey({ id: diagram.id, page: `p${MAX_EMBEDDED_DIAGRAMS + 2}` })]
+        ?.status,
+    ).toBe('too_many')
+  })
 })
 
 describe('createDiagramArtifact', () => {
-  it('inherits the exact project of a document or slide and refuses deleted or wrong-type sources', async () => {
+  it('inherits the exact project of a document or slide, localizes starter content, and refuses deleted or wrong-type sources', async () => {
     const doc = await createDoc(projectA, 'Design doc', '# Hello')
-    const created = await createDiagramArtifact(store, doc.id, ' Checkout flow ', 'lane')
-    expect(created.title).toBe('Checkout flow')
+    const created = await createDiagramArtifact(store, doc.id, ' 退款流程 ', 'flow', 'zh-CN')
+    expect(created.title).toBe('退款流程')
     expect(created.version).toBe(1)
     const loaded = await store.get(created.id)
     expect(loaded.artifact.project).toBe(projectA)
     expect(loaded.type?.name).toBe('diagram')
+    const parsed = parseDiagram(
+      (
+        await store.bytes(
+          loaded,
+          loaded.files.find((f) => f.path === DIAGRAM_FILE)!,
+        )
+      ).toString('utf8'),
+    )
+    expect('diagram' in parsed).toBe(true)
+    if ('diagram' in parsed) {
+      expect(parsed.diagram.pages[0]!.nodes.map((n) => n.text)).toContain('开始')
+      expect(parsed.diagram.pages[0]!.nodes.map((n) => n.text)).toContain('完成')
+    }
 
     // Refuses non-document/slides artifact.
     await expect(createDiagramArtifact(store, created.id, 'Nested', 'flow')).rejects.toThrow(

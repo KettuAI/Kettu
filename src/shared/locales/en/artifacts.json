@@ -668,6 +668,7 @@
     "newCodeHint": "Draw a new code. The old one stops working at once, even for people who entered it.",
     "codeLocked": "Too many wrong codes were entered, so the page takes none for now. A new code lets people in again.",
     "update": "Update to version {{version}}",
+    "updateDiagrams": "Update",
     "unpublishDescription": "Anyone with the link won’t be able to open it; the artifact itself stays here.",
     "cancel": "Cancel",
     "tryAgain": "Try again",
@@ -739,6 +740,8 @@
     "follows": "Updates to the newest version on its own",
     "newest": "Shows the newest version",
     "behind": "Shows version {{version}}",
+    "behindDiagrams": "A diagram changed",
+    "behindVersionAndDiagrams": "Shows version {{version}}; a diagram also changed",
     "failedStill": "{{reason}} {{still}}",
     "check": "Check",
     "pending": {
@@ -762,6 +765,7 @@
   },
   "anchor": {
     "element": "{{tag}} “{{text}}”",
+    "figure": "figure",
     "inPage": "{{page}} › {{element}}",
     "page": "The page",
     "node": "node “{{text}}”",
@@ -1512,7 +1516,7 @@
   },
   "diagramPicker": {
     "title": "Insert diagram",
-    "description": "Place a live reference to a diagram in this project. Changes to the diagram update here automatically.",
+    "description": "Pick a diagram from this project. When it changes, it updates here.",
     "existing": "Existing diagram",
     "new": "New diagram",
     "search": "Search diagrams…",
@@ -1522,26 +1526,30 @@
     "emptySearch": "No diagrams match your search.",
     "createFirst": "Create a diagram",
     "nameLabel": "Name",
-    "namePlaceholder": "System flow",
+    "namePlaceholder": "Flowchart",
     "starterLabel": "Start with",
     "creating": "Creating…",
     "createAndPlace": "Create and insert",
-    "hostOutdated": "Update Kettu on this computer to create a new diagram from here.",
+    "hostOutdated": "Update Kettu on the other computer to create a diagram here.",
     "starters": {
       "flow": {
         "name": "Flowchart",
+        "defaultTitle": "Flowchart",
         "desc": "Steps and a decision branch"
       },
       "lane": {
         "name": "Swimlanes",
+        "defaultTitle": "Swimlanes",
         "desc": "Handoffs across teams or roles"
       },
       "arch": {
         "name": "Architecture",
+        "defaultTitle": "Architecture",
         "desc": "Client, API and data store"
       },
       "blank": {
         "name": "Blank",
+        "defaultTitle": "Blank diagram",
         "desc": "Start from an empty canvas"
       }
     }

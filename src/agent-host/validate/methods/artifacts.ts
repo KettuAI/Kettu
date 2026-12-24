@@ -40,6 +40,7 @@ import { SHEET_LIMITS, type SheetResults } from '@shared/artifact-sheet'
 import {
   DIAGRAM_STARTERS,
   MAX_EMBEDDED_DIAGRAMS,
+  isStarterLocale,
   type DiagramExportPictures,
   type DiagramStarter,
 } from '@shared/diagram-embed'
@@ -463,7 +464,16 @@ export function artifactsValidators(platform: Platform): ValidatorsOf<'artifacts
       ) {
         throw invalidParams(`starter must be one of ${DIAGRAM_STARTERS.join(', ')}`)
       }
-      return { fromId, title, starter: starter as DiagramStarter }
+      const locale = o.locale
+      if (locale !== undefined && !isStarterLocale(locale)) {
+        throw invalidParams('locale must be a supported language')
+      }
+      return {
+        fromId,
+        title,
+        starter: starter as DiagramStarter,
+        ...(locale !== undefined ? { locale } : {}),
+      }
     },
   }
 }

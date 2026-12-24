@@ -6501,6 +6501,22 @@ describe('artifact export requests', () => {
     expect(
       posix['artifacts.createDiagram']({ fromId: id, title: 'Refund flow', starter: 'lane' }),
     ).toEqual({ fromId: id, title: 'Refund flow', starter: 'lane' })
+    expect(
+      posix['artifacts.createDiagram']({
+        fromId: id,
+        title: '退款流程',
+        starter: 'flow',
+        locale: 'zh-CN',
+      }),
+    ).toEqual({ fromId: id, title: '退款流程', starter: 'flow', locale: 'zh-CN' })
+    rejects(() =>
+      posix['artifacts.createDiagram']({
+        fromId: id,
+        title: 'Flow',
+        starter: 'flow',
+        locale: 'fr',
+      }),
+    )
     rejects(() =>
       posix['artifacts.createDiagram']({ fromId: 'bad', title: 'Flow', starter: 'flow' }),
     )

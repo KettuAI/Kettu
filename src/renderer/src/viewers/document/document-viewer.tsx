@@ -18,12 +18,13 @@ import {
   type NodeViewProps,
 } from '@tiptap/react'
 import { Placeholder } from '@tiptap/extensions'
-import { Extension } from '@tiptap/core'
+import { Extension, type NodeViewRenderer } from '@tiptap/core'
 import { DOMSerializer, type DOMOutputSpec, type Node as PMNode } from '@tiptap/pm/model'
-import type { Transaction } from '@tiptap/pm/state'
+import { TextSelection, type Transaction } from '@tiptap/pm/state'
 import {
   Alert02Icon,
   AlertDiamondIcon,
+  FlowchartIcon,
   Idea01Icon,
   InformationCircleIcon,
   StarIcon,
@@ -50,10 +51,12 @@ import {
 } from '@shared/artifact-runtime/document-sheet'
 import {
   EMBEDDED_DIAGRAMS_PATH,
+  MAX_EMBEDDED_DIAGRAMS,
   diagramRefKey,
   uniqueMarkdownDiagramRefs,
   type EmbeddedDiagramSnapshots,
 } from '@shared/diagram-embed'
+import { PNG_SCALE } from '@shared/diagram/svg'
 import type { ViewerConfig, ViewerView } from '@shared/artifact-types'
 import { Empty, EmptyDescription, EmptyHeader } from '@renderer/components/ui/empty'
 import { Skeleton } from '@renderer/components/ui/skeleton'
@@ -137,6 +140,181 @@ function DiagramEmbedNodeView({ node, deleteNode }: NodeViewProps) {
 }
 
 const diagramNodeView = ReactNodeViewRenderer(DiagramEmbedNodeView)
+
+const BAKED_DIAGRAM_SRC = /(?:^|\/)kettu-diagram-\d+\.png(?:[?#]|$)/
+const BAKED_WIDE_PX = 720
+
+function createIconSvg(icon: IconSvgElement, size: number, className?: string): SVGSVGElement {
+  const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg')
+  svg.setAttribute('viewBox', '0 0 24 24')
+  svg.setAttribute('width', String(size))
+  svg.setAttribute('height', String(size))
+  svg.setAttribute('fill', 'none')
+  svg.setAttribute('aria-hidden', 'true')
+  if (className) svg.setAttribute('class', className)
+  for (const [tag, attrs] of icon as unknown as [string, Record<string, string>][]) {
+    const child = document.createElementNS('http://www.w3.org/2000/svg', tag)
+    for (const [key, value] of Object.entries(attrs)) {
+      if (key === 'key') continue
+      child.setAttribute(
+        key.replace(/[A-Z]/g, (c) => `-${c.toLowerCase()}`),
+        String(value),
+      )
+    }
+    child.setAttribute('stroke', 'currentColor')
+    child.setAttribute('stroke-width', '1.9')
+    svg.append(child)
+  }
+  return svg
+}
+
+/**
+ * Renders baked diagram images in published documents with the same wide breakout on desktop and
+ * touch-scrollable inner stage on narrow phones as live embedded diagrams, while leaving ordinary
+ * document images untouched.
+ */
+const bakedDiagramImageNodeView: NodeViewRenderer = ({ node }) => {
+  const src = String(node.attrs.src ?? '')
+  const alt = String(node.attrs.alt ?? '')
+  const title = String(node.attrs.title ?? '')
+  if (!BAKED_DIAGRAM_SRC.test(src)) {
+    const img = document.createElement('img')
+    img.src = src
+    if (alt) img.alt = alt
+    if (title) img.title = title
+    return {
+      dom: img,
+      update: (updated) => {
+        if (updated.type !== node.type) return false
+        const nextSrc = String(updated.attrs.src ?? '')
+        if (BAKED_DIAGRAM_SRC.test(nextSrc)) return false
+        img.src = nextSrc
+        img.alt = String(updated.attrs.alt ?? '')
+        if (updated.attrs.title) img.title = String(updated.attrs.title)
+        else img.removeAttribute('title')
+        return true
+      },
+    }
+  }
+
+  const wrap = document.createElement('div')
+  wrap.className = 'kd-embed-dg-wrap'
+  const card = document.createElement('div')
+  card.className = 'kd-embed-dg kd-embed-dg--baked'
+
+  const head = document.createElement('div')
+  head.className = 'kd-embed-dg__head'
+  const titleBox = document.createElement('div')
+  titleBox.className = 'kd-embed-dg__title'
+  titleBox.append(createIconSvg(FlowchartIcon, 16, 'kd-embed-dg__icon'))
+  const name = document.createElement('span')
+  name.className = 'kd-embed-dg__name'
+  name.textContent = alt
+  if (alt) name.title = alt
+  titleBox.append(name)
+  head.append(titleBox)
+
+  const stage = document.createElement('div')
+  stage.className = 'kd-embed-dg__stage'
+  const canvas = document.createElement('div')
+  canvas.className = 'kd-embed-dg__canvas'
+  const img = document.createElement('img')
+  img.src = src
+  img.alt = alt
+  img.draggable = false
+  if (title) img.title = title
+
+  const applyDimensions = () => {
+    if (img.naturalWidth <= 0) return
+    // Baked diagram PNGs are rasterized at PNG_SCALE (2x); recover logical CSS width.
+    const naturalWidth = Math.round(img.naturalWidth / PNG_SCALE)
+    const isWide = naturalWidth > BAKED_WIDE_PX
+    if (isWide) {
+      card.dataset.wide = ''
+      const minScroll = Math.min(naturalWidth, Math.max(Math.round(naturalWidth * 0.65), 620))
+      canvas.style.width = '100%'
+      canvas.style.maxWidth = `${naturalWidth}px`
+      canvas.style.minWidth = `${minScroll}px`
+    } else {
+      delete card.dataset.wide
+      canvas.style.width = '100%'
+      canvas.style.maxWidth = `${naturalWidth}px`
+      canvas.style.minWidth = ''
+    }
+  }
+  img.addEventListener('load', applyDimensions)
+  if (img.complete && img.naturalWidth > 0) applyDimensions()
+
+  canvas.append(img)
+  stage.append(canvas)
+  card.append(head, stage)
+  wrap.append(card)
+  return {
+    dom: wrap,
+    update: (updated) => {
+      if (updated.type !== node.type) return false
+      const nextSrc = String(updated.attrs.src ?? '')
+      if (!BAKED_DIAGRAM_SRC.test(nextSrc)) return false
+      if (img.src !== nextSrc) img.src = nextSrc
+      const nextAlt = String(updated.attrs.alt ?? '')
+      img.alt = nextAlt
+      name.textContent = nextAlt
+      if (nextAlt) name.title = nextAlt
+      else name.removeAttribute('title')
+      return true
+    },
+    destroy: () => {
+      img.removeEventListener('load', applyDimensions)
+    },
+  }
+}
+
+/**
+ * Inserts a diagram block cleanly: replaces an empty top-level paragraph (such as after `/diagram`)
+ * instead of leaving an empty line above it, ensures a paragraph follows so typing can continue,
+ * and returns the document position of the inserted diagram node for scroll-into-view.
+ */
+function insertDiagramAtSelection(
+  editor: Editor,
+  ask: { id: string; page?: string; alt: string },
+): number | null {
+  const { state, view } = editor
+  const diagramType = state.schema.nodes.diagramEmbed
+  const paraType = state.schema.nodes.paragraph
+  if (!diagramType || !paraType) return null
+
+  const diagramNode = diagramType.create({
+    id: ask.id,
+    page: ask.page ?? '',
+    alt: ask.alt,
+  })
+  const tr = state.tr
+  const { $from } = tr.selection
+  const emptyTopParagraph =
+    $from.depth === 1 && $from.parent.type === paraType && $from.parent.content.size === 0
+
+  let diagramPos: number
+  if (emptyTopParagraph) {
+    const start = $from.before(1)
+    const end = $from.after(1)
+    const afterNode = tr.doc.nodeAt(end)
+    const hasEmptyNext = afterNode?.type === paraType && afterNode.content.size === 0
+    tr.replaceWith(start, end, hasEmptyNext ? [diagramNode] : [diagramNode, paraType.create()])
+    diagramPos = start
+  } else {
+    const insertAt = $from.depth >= 1 ? $from.after(1) : tr.doc.content.size
+    const afterNode = tr.doc.nodeAt(insertAt)
+    const hasEmptyNext = afterNode?.type === paraType && afterNode.content.size === 0
+    tr.insert(insertAt, hasEmptyNext ? [diagramNode] : [diagramNode, paraType.create()])
+    diagramPos = insertAt
+  }
+
+  const caretTarget = Math.min(diagramPos + diagramNode.nodeSize + 1, tr.doc.content.size)
+  tr.setSelection(TextSelection.near(tr.doc.resolve(caretTarget)))
+  view.dispatch(tr)
+  view.focus()
+  return diagramPos
+}
 
 // One codec for the page: its Markdown parser is set up once.
 const codec = new DocumentCodec()
@@ -460,10 +638,33 @@ export function DocumentViewer({ config, view }: { config: ViewerConfig; view: V
         return res.ok ? ((await res.json()) as EmbeddedDiagramSnapshots) : {}
       })
       .then((snapshots) => {
-        if (active) setServedDiagrams({ version: loaded.version, snapshots })
+        if (!active) return
+        const next: EmbeddedDiagramSnapshots = { ...snapshots }
+        for (const ref of docDiagramRefs.slice(MAX_EMBEDDED_DIAGRAMS)) {
+          const key = diagramRefKey(ref)
+          if (next[key]) continue
+          next[key] = {
+            key,
+            id: ref.id,
+            ...(ref.page ? { pageId: ref.page } : {}),
+            status: 'too_many',
+          }
+        }
+        setServedDiagrams({ version: loaded.version, snapshots: next })
       })
       .catch(() => {
-        if (active) setServedDiagrams({ version: loaded.version, snapshots: {} })
+        if (!active) return
+        const fallback: EmbeddedDiagramSnapshots = {}
+        for (const ref of docDiagramRefs.slice(MAX_EMBEDDED_DIAGRAMS)) {
+          const key = diagramRefKey(ref)
+          fallback[key] = {
+            key,
+            id: ref.id,
+            ...(ref.page ? { pageId: ref.page } : {}),
+            status: 'too_many',
+          }
+        }
+        setServedDiagrams({ version: loaded.version, snapshots: fallback })
       })
     return () => {
       active = false
@@ -530,6 +731,7 @@ export function DocumentViewer({ config, view }: { config: ViewerConfig; view: V
           if (live.typable) ui.maths(pos)
         },
         diagramNodeView,
+        imageNodeView: bakedDiagramImageNodeView,
         drawRaw: (source, kind) => {
           // Raw HTML is not shown; any other block the editor cannot write back is drawn as read.
           if (RAW_HIDDEN.has(kind) || !live.editor) return null
@@ -810,6 +1012,39 @@ export function DocumentViewer({ config, view }: { config: ViewerConfig; view: V
     }
   }, [save])
 
+  const pendingRevealRef = useRef<{ key: string; pos: number; until: number } | null>(null)
+  const revealDiagramAt = useCallback((editor: Editor, pos: number) => {
+    requestAnimationFrame(() => {
+      const dom = editor.view.nodeDOM(pos)
+      const card =
+        dom instanceof HTMLElement ? (dom.querySelector<HTMLElement>('.kd-embed-dg') ?? dom) : null
+      if (!card) return
+      const rect = card.getBoundingClientRect()
+      if (rect.height <= 0) return
+      if (live.driven) {
+        report({ t: 'reveal', box: docBox(rect) })
+      } else {
+        card.scrollIntoView({ block: 'nearest', behavior: 'smooth' })
+      }
+    })
+  }, [])
+
+  // Once a newly inserted diagram transitions from loading to ready, reveal its final height.
+  useEffect(() => {
+    const pending = pendingRevealRef.current
+    if (!pending) return
+    if (Date.now() > pending.until) {
+      pendingRevealRef.current = null
+      return
+    }
+    const snap = diagramSnapshots[pending.key]
+    const ed = live.editor
+    if (snap && snap.status !== 'loading' && ed) {
+      revealDiagramAt(ed, pending.pos)
+      pendingRevealRef.current = null
+    }
+  }, [diagramSnapshots, revealDiagramAt])
+
   useEffect(() => {
     asks.current = (ask) => {
       const editor = live.editor
@@ -818,14 +1053,12 @@ export function DocumentViewer({ config, view }: { config: ViewerConfig; view: V
       if (!live.typable) return
       if (typeof ask === 'object') {
         if (ask.op === 'insert-diagram') {
-          editor
-            .chain()
-            .focus()
-            .insertContent({
-              type: 'diagramEmbed',
-              attrs: { id: ask.id, page: ask.page ?? '', alt: ask.alt },
-            })
-            .run()
+          const insertedPos = insertDiagramAtSelection(editor, ask)
+          if (insertedPos !== null) {
+            const key = diagramRefKey({ id: ask.id, ...(ask.page ? { page: ask.page } : {}) })
+            pendingRevealRef.current = { key, pos: insertedPos, until: Date.now() + 2500 }
+            revealDiagramAt(editor, insertedPos)
+          }
         }
         return
       }
@@ -833,7 +1066,7 @@ export function DocumentViewer({ config, view }: { config: ViewerConfig; view: V
       else if (ask === 'redo') editor.chain().focus().redo().run()
       else runCommand(editor, ask, ui)
     }
-  }, [save])
+  }, [save, revealDiagramAt])
 
   // The version shown: the first as it loads, then each one the window asks for or an agent
   // writes, changing only the blocks that differ, merged with what was typed and not saved yet.

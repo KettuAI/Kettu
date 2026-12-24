@@ -2,22 +2,12 @@
 // talks to the target, so the renderer never names a URL and never sees a token. Pages go to
 // Kettu's own sharing service with the host's Kettu account, or to the user's Cloudflare account.
 
-import { readFile } from 'node:fs/promises'
-import { ARTIFACT_ENTRY, isHtmlPath } from '@shared/artifact-files'
-import { CANVAS_FILE } from '@shared/canvas-doc'
-import {
-  type ArtifactTypeInfo,
-  type ArtifactTypeName,
-  CONTENT_ENTRIES,
-  VIEWER_PREFIX,
-  viewerPage,
-} from '@shared/artifact-types'
+import type { ArtifactTypeName } from '@shared/artifact-types'
 import { ARTIFACT_ID } from '@shared/artifacts'
 import type { Locale } from '@shared/locale'
 import { randomId } from '@shared/random-id'
 import type {
   ArtifactBrief,
-  ArtifactContentFile,
   ArtifactContentResult,
   ArtifactEmbeddedDiagramsResult,
 } from '@shared/host-control'
@@ -44,20 +34,25 @@ import {
 } from '@shared/sharing'
 import { NotSignedIn } from '../account'
 import { AccountNetworkError } from '../account/service'
-import { canvasExportOf, type CanvasExportPlan } from '../artifacts/overview'
-import { isInside } from '../artifacts/protocol'
 import type { JsonFileFlushOptions } from '../json-file'
 import { createLogger } from '../log'
 import { planAuto, type AutoStep } from './auto'
-import { preparePublishedDiagrams, type DiagramRasterizer } from './bake-diagrams'
+import type { DiagramRasterizer } from './bake-diagrams'
 import { accountSubdomain, Cloudflare, findAccounts, workerName, type Fetch } from './cloudflare'
+import { readPublishedFiles, type PublishedContentResult } from './content-files'
+import {
+  DiagramStaleness,
+  isAutoStepSkipped,
+  needsDiagramUpdate,
+  withDiagramsDigest,
+} from './diagram-staleness'
 import {
   KettuShare,
   SETTLE_TIMEOUT_MS,
   type KettuAccess as PageAccess,
   type KettuPage,
 } from './kettu'
-import { pageHeaders, withMeta } from './page'
+import { pageHeaders } from './page'
 import {
   PublishRollbackError,
   SharingError,
@@ -219,6 +214,7 @@ const AUTO_OFFLINE_RETRY_MS = 60_000
 /** An artifact version left out of automatic publishing, until it changes or there is room. */
 interface Skipped {
   version: number
+  diagramsDigest?: string
   /** Shown to the user; null for a reason that is not. */
   reason: AutoBlock | null
 }
@@ -255,6 +251,7 @@ export class Sharing {
   /** Something waits for the one-time notice before it is uploaded. */
   private autoHeld = false
   private readonly skipped = new Map<string, Skipped>()
+  private readonly diagrams = new DiagramStaleness()
   /** Latest Kettu owner id reported by the host for each artifact, null for unowned local ones. */
   private readonly artifactOwners = new Map<string, string | null>()
   /** Why counting visitors last failed, so a poll that keeps failing logs it once. */
@@ -371,6 +368,7 @@ export class Sharing {
             code: page.code,
             codeLocked: this.isLocked(page),
             ...(page.unconfirmed ? { unconfirmed: page.unconfirmed } : {}),
+            ...(this.diagrams.isChanged(page) ? { diagramsChanged: true } : {}),
           }
         }),
       ...(unanswered.length > 0 ? { unanswered } : {}),
@@ -416,6 +414,7 @@ export class Sharing {
     if (cloudflare) {
       if (await this.drainPendingCleanups(cloudflare.id)) changed = true
     }
+    if (await this.checkDiagrams()) changed = true
     if (changed) this.deps.changed?.(this.status())
     return this.status()
   }
@@ -645,6 +644,7 @@ export class Sharing {
         await this.takeDown(page)
         // Already forgotten when a listing, after a lost answer, said the service has it no longer.
         if (this.store.page(page.id) && !this.store.forget(page)) return { status: this.status() }
+        this.diagrams.clear(page.id)
         this.clearLocked(page)
         this.markMutated(page.id)
         this.decline(page.id)
@@ -721,6 +721,11 @@ export class Sharing {
   /** The host made, changed, deleted or restored an artifact. */
   artifactsChanged(): void {
     this.scheduleAuto()
+    if (this.diagrams.hasTracked(this.store.published())) {
+      this.diagrams.schedule(AUTO_SETTLE_MS, this.now(), async () => {
+        if (await this.checkDiagrams()) this.deps.changed?.(this.status())
+      })
+    }
   }
 
   /**
@@ -839,8 +844,7 @@ export class Sharing {
   }
 
   private isSkipped(step: AutoStep): boolean {
-    const entry = this.skipped.get(step.id)
-    return entry !== undefined && entry.version >= step.version
+    return isAutoStepSkipped(this.skipped.get(step.id), step)
   }
 
   /** One look at the artifacts: publishes the new ones and brings every page on Kettu up to date. */
@@ -850,12 +854,14 @@ export class Sharing {
     if (!auto.enabled || !owner) return
     const artifacts = await this.deps.host.artifacts()
     if (!artifacts) return
+    const diagramsUpdated = await this.checkDiagrams()
     const plan = planAuto({
       artifacts,
       pages: this.store.published(),
       auto,
       accountId: owner.id,
       now: this.now(),
+      diagramChanges: this.diagrams.changes(),
     })
     const steps = plan.steps.filter((step) => !this.isSkipped(step))
     const held = steps.length > 0 && !auto.confirmed
@@ -884,7 +890,7 @@ export class Sharing {
         }
       }
     }
-    if (this.autoStatusKey() !== before) this.deps.changed?.(this.status())
+    if (diagramsUpdated || this.autoStatusKey() !== before) this.deps.changed?.(this.status())
     if (retry !== null) this.scheduleAuto(Math.max(retry, AUTO_SETTLE_MS))
   }
 
@@ -940,7 +946,7 @@ export class Sharing {
     rawAccess: ShareAccess,
     code?: string,
   ): Promise<SharingResult> {
-    const needsDeploy = page.version !== version
+    const needsDeploy = page.version !== version || this.diagrams.isChanged(page)
     const needsAccess =
       rawTarget === 'kettu' &&
       page.target === 'kettu' &&
@@ -1028,7 +1034,9 @@ export class Sharing {
           // What the target says, which a service from before levels gives as public.
           access: published.access,
           code: published.code,
+          ...(content.diagramsDigest ? { diagramsDigest: content.diagramsDigest } : {}),
         })
+        this.diagrams.clear(id)
         this.markMutated(id)
         if (manual) this.undecline(id)
         this.skipped.delete(id)
@@ -1047,6 +1055,7 @@ export class Sharing {
           bytes: content.files.reduce((sum, file) => sum + file.bytes.byteLength, 0),
           before:
             this.listed?.accountId === owner.id ? this.listed.pages.map((page) => page.id) : null,
+          ...(content.diagramsDigest ? { diagramsDigest: content.diagramsDigest } : {}),
         }
         await this.sendFirst(sent, async () =>
           commit(
@@ -1234,7 +1243,9 @@ export class Sharing {
       accountEmail: sent.accountEmail,
       access: page.access,
       code: page.code,
+      ...(sent.diagramsDigest ? { diagramsDigest: sent.diagramsDigest } : {}),
     })
+    this.diagrams.clear(sent.id)
     this.undecline(sent.id)
     this.skipped.delete(sent.id)
     this.takeLocked({ accountId: sent.accountId, ref: page.id }, page)
@@ -1254,7 +1265,7 @@ export class Sharing {
           this.skipped.delete(step.id)
           return null
         }
-        if (page.version >= step.version) {
+        if (page.version >= step.version && !needsDiagramUpdate(page, step)) {
           this.skipped.delete(step.id)
           return null
         }
@@ -1291,7 +1302,13 @@ export class Sharing {
     if (failure === 'signed_out' || failure === 'other_account') return null
     const reason: AutoBlock | null =
       failure === 'storage_full' || failure === 'page_too_large' ? failure : null
-    this.skipped.set(step.id, { version: step.version, reason })
+    this.skipped.set(step.id, {
+      version: step.version,
+      ...(step.kind === 'update' && step.diagramsDigest
+        ? { diagramsDigest: step.diagramsDigest }
+        : {}),
+      reason,
+    })
     return null
   }
 
@@ -1429,7 +1446,7 @@ export class Sharing {
   }
 
   private async deploy(page: PublishedPage, version: number): Promise<SharingResult> {
-    let content: { files: PageFile[]; version: number }
+    let content: { files: PageFile[]; version: number; diagramsDigest?: string }
     try {
       content = await this.readFiles(page.id, version)
     } catch (error) {
@@ -1440,18 +1457,21 @@ export class Sharing {
         provider.update(page.ref, content.files, pageHeaders()),
       )
       // Unpublished or replaced while the files were on their way: never clobber a newer record.
-      const updated = this.store.updatePage(page, (current) => ({
-        ...current,
-        version: content.version,
-        publishedAt: this.now(),
-      }))
+      const updated = this.store.updatePage(page, (current) =>
+        withDiagramsDigest(
+          { ...current, version: content.version, publishedAt: this.now() },
+          content.diagramsDigest,
+        ),
+      )
       if (!updated) return { status: this.status() }
+      this.diagrams.clear(page.id)
       this.markMutated(page.id)
       return await this.changedAt(page.target, page.id)
     } catch (error) {
       if (error instanceof SharingError && error.failure === 'not_found') {
         // Deleted at the target, as in Cloudflare's dashboard; forget only if still the same page.
         if (this.store.forget(page)) {
+          this.diagrams.clear(page.id)
           this.clearLocked(page)
           this.markMutated(page.id)
           this.deps.changed?.(this.status())
@@ -1545,6 +1565,7 @@ export class Sharing {
         log.warn(`Could not list the published Workers: ${(error as Error).message}`)
       }
     }
+    if (await this.checkDiagrams()) changed = true
     if (changed) this.deps.changed?.(this.status())
     this.scheduleAuto(0)
   }
@@ -1835,114 +1856,26 @@ export class Sharing {
   }
 
   /** The version's files as they are published: each HTML file with the policy in it. */
-  private async readFiles(
-    id: string,
-    version: number,
-  ): Promise<{ files: PageFile[]; version: number; ownerAccountId?: string | null }> {
-    const found = await this.deps.host.content(id, version)
-    if (found.kind === 'not_found') {
-      throw new SharingError('not_found', 'The agent host no longer has this version.')
-    }
-    if (found.kind === 'failed') {
-      throw new SharingError('unavailable', 'The agent host did not answer.')
-    }
-    const files: PageFile[] = []
-    if (found.type) files.push(...(await this.viewerOf(found.type, found.version, found.files)))
-    for (const file of found.files) {
-      if (!isInside(this.deps.contentDir, file.file)) {
-        throw new SharingError('failed', 'The artifact file is not in the artifacts folder.')
-      }
-    }
-    let canvasExport: CanvasExportPlan | null = null
-    if (!found.type) {
-      try {
-        canvasExport = await canvasExportOf(found.files, found.title)
-      } catch (error) {
-        throw new SharingError('failed', `Could not read the canvas: ${(error as Error).message}`)
-      }
-    }
-    const baked = await preparePublishedDiagrams({
+  private readFiles(id: string, version: number): Promise<PublishedContentResult> {
+    return readPublishedFiles({
       id,
-      version: found.version,
-      type: found.type,
-      files: found.files,
+      version,
+      contentDir: this.deps.contentDir,
+      content: (artId, ver) => this.deps.host.content(artId, ver),
       embeddedDiagrams: this.deps.host.embeddedDiagrams,
-      rasterize: this.deps.rasterizeDiagram,
+      rasterizeDiagram: this.deps.rasterizeDiagram,
+      viewerFiles: this.deps.viewerFiles,
+      locale: this.deps.locale?.(),
     })
-    for (const file of found.files) {
-      const outPath =
-        canvasExport?.remappedIndexPath && file.path === ARTIFACT_ENTRY
-          ? canvasExport.remappedIndexPath
-          : file.path
-      try {
-        const bytes =
-          baked && file.path === baked.entryPath
-            ? baked.entryBytes
-            : canvasExport?.canvasJson !== null &&
-                canvasExport?.canvasJson !== undefined &&
-                file.path === CANVAS_FILE
-              ? Buffer.from(canvasExport.canvasJson, 'utf8')
-              : isHtmlPath(outPath)
-                ? Buffer.from(withMeta(await readFile(file.file, 'utf8')), 'utf8')
-                : await readFile(file.file)
-        files.push({ path: outPath, bytes })
-      } catch (error) {
-        throw new SharingError('failed', `Could not read the artifact: ${(error as Error).message}`)
-      }
-    }
-    if (baked && baked.extraFiles.length > 0) files.push(...baked.extraFiles)
-    if (canvasExport) {
-      files.push({
-        path: ARTIFACT_ENTRY,
-        bytes: Buffer.from(withMeta(canvasExport.overview), 'utf8'),
-      })
-    }
-    return {
-      files,
-      version: found.version,
-      ...(found.ownerAccountId !== undefined ? { ownerAccountId: found.ownerAccountId } : {}),
-    }
   }
 
-  /**
-   * A typed version's page: its type's viewer, which reads the content files beside it as they
-   * are published, without the runtime, so it shows them and offers no editing.
-   */
-  private async viewerOf(
-    type: ArtifactTypeInfo,
-    version: number,
-    content: ArtifactContentFile[],
-  ): Promise<PageFile[]> {
-    const page = viewerPage(type, version, this.deps.locale?.() ?? 'en', '')
-    const viewers =
-      (await this.deps.viewerFiles?.(type.name, await this.codeLanguages(type, content))) ?? []
-    if (!page || viewers.length === 0) {
-      throw new SharingError('failed', 'This build has no viewer for the artifact’s type.')
-    }
-    const files: PageFile[] = [{ path: ARTIFACT_ENTRY, bytes: Buffer.from(withMeta(page), 'utf8') }]
-    for (const viewer of viewers) {
-      try {
-        files.push({ path: `${VIEWER_PREFIX}${viewer.path}`, bytes: await readFile(viewer.file) })
-      } catch (error) {
-        throw new SharingError('failed', `Could not read the viewer: ${(error as Error).message}`)
-      }
-    }
-    return files
-  }
-
-  /** The code languages a document's fences name, whose grammars its viewer loads. */
-  private async codeLanguages(
-    type: ArtifactTypeInfo,
-    content: ArtifactContentFile[],
-  ): Promise<string[]> {
-    const entry = content.find((file) => file.path === CONTENT_ENTRIES[type.name])
-    if (type.name !== 'document' || !entry || !isInside(this.deps.contentDir, entry.file)) return []
-    try {
-      const { fenceLanguages } = await import('@shared/artifact-document')
-      return fenceLanguages(await readFile(entry.file, 'utf8'))
-    } catch (error) {
-      throw new SharingError('failed', `Could not read the artifact: ${(error as Error).message}`)
-    }
+  private checkDiagrams(): Promise<boolean> {
+    return this.diagrams.refresh({
+      pages: this.store.published().filter((page) => this.isPageVisible(page)),
+      currentPage: (id) => this.store.page(id),
+      embeddedDiagrams: this.deps.host.embeddedDiagrams,
+      now: () => this.now(),
+    })
   }
 
   private async tokenOf(): Promise<string> {

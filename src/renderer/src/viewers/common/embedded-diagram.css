@@ -118,8 +118,8 @@ html[data-print] .kd-embed-dg__actions {
 .kd-embed-dg__btn {
   display: inline-grid;
   place-items: center;
-  width: 24px;
-  height: 24px;
+  width: 26px;
+  height: 26px;
   padding: 0;
   border: 0;
   border-radius: var(--radius-tile);
@@ -150,6 +150,7 @@ html[data-print] .kd-embed-dg__actions {
   --kdg-ground: var(--bg-surface);
   overflow-x: auto;
   overflow-y: hidden;
+  -webkit-overflow-scrolling: touch;
   overscroll-behavior-x: contain;
   padding: 18px 20px;
   background: var(--bg-surface);
@@ -168,6 +169,22 @@ html[data-print] .kd-embed-dg__actions {
   height: auto;
   max-width: none !important;
   max-height: none !important;
+}
+
+.kd-prose .kd-embed-dg--baked img {
+  display: block;
+  width: 100%;
+  height: auto;
+  max-width: none;
+  margin: 0;
+  border-radius: 0;
+}
+
+@container (max-width: 600px) {
+  .kd-page:not([data-driven]) .kd-doc {
+    --doc-pad: 20px;
+    padding: 36px var(--doc-pad) 80px;
+  }
 }
 
 .kd-embed-dg__placeholder {

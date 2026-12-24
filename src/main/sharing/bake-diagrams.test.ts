@@ -180,20 +180,101 @@ describe('publishing embedded diagrams without leaking diagram data', () => {
     expect(blankElements[1]).toMatchObject({ type: 'text', text: 'Missing chart' })
   })
 
-  it('refuses publishing when an older host cannot resolve embedded diagrams, while allowing documents with none', async () => {
+  it('localizes fallback copy when baking unavailable diagrams for zh-CN', async () => {
+    const md = `![](kettu://artifact/${FOREIGN_ID})\n`
+    const baked = await bakePublishedDiagrams({
+      type: 'document',
+      entryText: md,
+      existingPaths: new Set([CONTENT_ENTRIES.document]),
+      embedded: resolvedFor('public'),
+      rasterize: async () => PNG_BYTES,
+      locale: 'zh-CN',
+    })
+    expect(baked?.entryText).toBe('*(图暂不可用)*\n')
+
+    const deckJson = JSON.stringify({
+      theme: 'light',
+      slides: [{ layout: 'diagram', diagram: FOREIGN_ID }],
+    })
+    const bakedSlides = await bakePublishedDiagrams({
+      type: 'slides',
+      entryText: deckJson,
+      existingPaths: new Set([CONTENT_ENTRIES.slides]),
+      embedded: resolvedFor('public'),
+      rasterize: async () => PNG_BYTES,
+      locale: 'zh-CN',
+    })
+    expect(bakedSlides?.entryText).toContain('图暂不可用')
+    expect(bakedSlides?.entryText).not.toContain('Diagram unavailable')
+  })
+
+  it('refuses publishing whenever a document or deck has diagram refs and resolution/rasterization is missing, not_found, unsupported, or failed', async () => {
     const withRef = path.join(dir, 'with-ref.md')
     writeFileSync(withRef, `![Flow](kettu://artifact/${DIAGRAM_ID})\n`)
+    const docFile = [{ path: CONTENT_ENTRIES.document, file: withRef, size: 64 }]
+
+    // 1. Unsupported older host
     await expect(
       preparePublishedDiagrams({
         id: DOC_ID,
         version: 1,
         type: { name: 'document', format: 1 },
-        files: [{ path: CONTENT_ENTRIES.document, file: withRef, size: 64 }],
+        files: docFile,
         embeddedDiagrams: async () => ({ kind: 'unsupported' }),
         rasterize: async () => PNG_BYTES,
       }),
     ).rejects.toBeInstanceOf(SharingError)
 
+    // 2. Host returns not_found
+    await expect(
+      preparePublishedDiagrams({
+        id: DOC_ID,
+        version: 1,
+        type: { name: 'document', format: 1 },
+        files: docFile,
+        embeddedDiagrams: async () => ({ kind: 'not_found' }),
+        rasterize: async () => PNG_BYTES,
+      }),
+    ).rejects.toMatchObject({ failure: 'not_found' })
+
+    // 3. Missing embeddedDiagrams hook
+    await expect(
+      preparePublishedDiagrams({
+        id: DOC_ID,
+        version: 1,
+        type: { name: 'document', format: 1 },
+        files: docFile,
+        rasterize: async () => PNG_BYTES,
+      }),
+    ).rejects.toMatchObject({ failure: 'unavailable' })
+
+    // 4. Missing rasterize hook
+    await expect(
+      preparePublishedDiagrams({
+        id: DOC_ID,
+        version: 1,
+        type: { name: 'document', format: 1 },
+        files: docFile,
+        embeddedDiagrams: async () => ({ kind: 'resolved', resolved: resolvedFor('public') }),
+      }),
+    ).rejects.toMatchObject({ failure: 'unavailable' })
+
+    // 5. Slides with diagram ref and missing embeddedDiagrams hook
+    const slidesWithRef = path.join(dir, 'slides-with-ref.json')
+    writeFileSync(
+      slidesWithRef,
+      JSON.stringify({ slides: [{ layout: 'diagram', diagram: DIAGRAM_ID }] }),
+    )
+    await expect(
+      preparePublishedDiagrams({
+        id: DOC_ID,
+        version: 1,
+        type: { name: 'slides', format: 1 },
+        files: [{ path: CONTENT_ENTRIES.slides, file: slidesWithRef, size: 96 }],
+      }),
+    ).rejects.toMatchObject({ failure: 'unavailable' })
+
+    // 6. Plain document with no diagram refs still publishes cleanly even without hooks
     const plain = path.join(dir, 'plain.md')
     writeFileSync(plain, '# Plain document\n')
     const result = await preparePublishedDiagrams({
@@ -201,9 +282,18 @@ describe('publishing embedded diagrams without leaking diagram data', () => {
       version: 1,
       type: { name: 'document', format: 1 },
       files: [{ path: CONTENT_ENTRIES.document, file: plain, size: 17 }],
-      embeddedDiagrams: async () => ({ kind: 'unsupported' }),
-      rasterize: async () => PNG_BYTES,
     })
     expect(result).toBeNull()
+
+    // 7. Resolved document returns the embedded diagram digest
+    const prepared = await preparePublishedDiagrams({
+      id: DOC_ID,
+      version: 1,
+      type: { name: 'document', format: 1 },
+      files: docFile,
+      embeddedDiagrams: async () => ({ kind: 'resolved', resolved: resolvedFor('public') }),
+      rasterize: async () => PNG_BYTES,
+    })
+    expect(prepared?.diagramsDigest).toBe('digest-1')
   })
 })

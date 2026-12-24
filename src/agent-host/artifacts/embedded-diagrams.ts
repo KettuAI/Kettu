@@ -23,6 +23,7 @@ import { DIAGRAM_FILE, parseDiagram, type Diagram } from '@shared/diagram/format
 import { DARK_PALETTE, LIGHT_PALETTE } from '@shared/diagram/palette'
 import { diagramSvg } from '@shared/diagram/svg'
 import { invalidParams } from '../errors'
+import { currentLocale } from '../i18n'
 import { ArtifactError, type ArtifactStore, type FoundVersion } from './store'
 
 type TargetResult =
@@ -55,17 +56,19 @@ export async function resolveEmbeddedDiagrams(
   if (!entryFile) return emptyResolved()
   const text = (await store.bytes(found, entryFile)).toString('utf8')
 
-  let refs: DiagramRef[]
+  let allRefs: DiagramRef[]
   let palette = LIGHT_PALETTE
   if (typeName === 'document') {
-    refs = uniqueMarkdownDiagramRefs(text).slice(0, MAX_EMBEDDED_DIAGRAMS)
+    allRefs = uniqueMarkdownDiagramRefs(text)
   } else {
     const parsed = parseDeck(text)
     if ('problems' in parsed) return emptyResolved()
-    refs = deckDiagramRefs(parsed.deck).slice(0, MAX_EMBEDDED_DIAGRAMS)
+    allRefs = deckDiagramRefs(parsed.deck)
     palette = parsed.deck.theme === 'dark' ? DARK_PALETTE : LIGHT_PALETTE
   }
-  if (refs.length === 0) return emptyResolved()
+  if (allRefs.length === 0) return emptyResolved()
+  const refs = allRefs.slice(0, MAX_EMBEDDED_DIAGRAMS)
+  const overflowRefs = allRefs.slice(MAX_EMBEDDED_DIAGRAMS, MAX_EMBEDDED_DIAGRAMS + 200)
 
   const hidden = new Set(await store.hiddenIds().catch(() => []))
   const hostProject = found.artifact.project
@@ -173,6 +176,17 @@ export async function resolveEmbeddedDiagrams(
     )
   }
 
+  for (const ref of overflowRefs) {
+    const key = diagramRefKey(ref)
+    snapshots[key] = {
+      key,
+      id: ref.id,
+      ...(ref.page ? { pageId: ref.page } : {}),
+      status: 'too_many',
+    }
+    digestParts.push(`${key}\0too_many\x000\0\0`)
+  }
+
   digestParts.sort()
   const digest = createHash('sha256').update(digestParts.join('\n'), 'utf8').digest('hex')
   return { snapshots, svgs, digest }
@@ -200,9 +214,14 @@ export async function checkNewDiagramRefs(
   if (nextRefs.length === 0) return []
   const prevKeys = new Set(prevText ? refsOfEntry(type, prevText).map(diagramRefKey) : [])
   const added = nextRefs.filter((ref) => !prevKeys.has(diagramRefKey(ref)))
-  if (added.length === 0) return []
-
   const problems: string[] = []
+  if (nextRefs.length > MAX_EMBEDDED_DIAGRAMS && added.length > 0) {
+    problems.push(
+      `Too many embedded diagrams (${nextRefs.length}): a document or slide deck can hold at most ${MAX_EMBEDDED_DIAGRAMS} distinct diagram references.`,
+    )
+  }
+  if (added.length === 0) return problems
+
   const hidden = new Set(await store.hiddenIds().catch(() => []))
   const loaded = new Map<string, FoundVersion | 'deleted' | 'missing'>()
 
@@ -271,6 +290,7 @@ export async function createDiagramArtifact(
   fromId: string,
   title: string,
   starter: DiagramStarter,
+  locale?: string,
 ): Promise<CreatedDiagram> {
   const from = await store.get(fromId)
   store.refuseDeleted(from)
@@ -279,7 +299,7 @@ export async function createDiagramArtifact(
   }
   const cleanTitle = title.trim()
   const safeStarter = (DIAGRAM_STARTERS as readonly string[]).includes(starter) ? starter : 'flow'
-  const diagram = starterDiagram(safeStarter, cleanTitle)
+  const diagram = starterDiagram(safeStarter, cleanTitle, locale ?? currentLocale())
   const json = `${JSON.stringify(diagram, null, 2)}\n`
   const { id, version } = await store.create({
     project: from.artifact.project,

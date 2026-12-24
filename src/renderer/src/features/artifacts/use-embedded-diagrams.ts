@@ -77,6 +77,7 @@ export function useEmbeddedDiagrams(
   const hostsFailed = useArtifactsStore((s) => s.hostsFailed)
 
   const cappedRefs = useMemo(() => refs.slice(0, MAX_EMBEDDED_DIAGRAMS), [refs])
+  const overflowRefs = useMemo(() => refs.slice(MAX_EMBEDDED_DIAGRAMS), [refs])
   const uniqueIds = useMemo(() => {
     const ids = new Set<string>()
     for (const ref of cappedRefs) ids.add(ref.id)
@@ -275,9 +276,20 @@ export function useEmbeddedDiagrams(
         out[key] = { ...base, status: 'not_found' }
       }
     }
+    for (const ref of overflowRefs) {
+      const key = diagramRefKey(ref)
+      if (out[key]) continue
+      out[key] = {
+        key,
+        id: ref.id,
+        ...(ref.page ? { pageId: ref.page } : {}),
+        status: 'too_many',
+      }
+    }
     return out
   }, [
     cappedRefs,
+    overflowRefs,
     hidden,
     summaryById,
     deletedById,

@@ -571,13 +571,14 @@ export function DocumentSheet({
     latestTargetRef.current = scrollTarget
     skipInitialRestoreRef.current = skipInitialRestore
   })
+  const suppressCaretUntilRef = useRef(0)
   const followCaret = useCallback((box: DocBox) => {
     const sc = scroller.current
     const key = `${box.x}:${box.y}`
     if (!sc || key === caretSeen.current) return
     const initial = caretSeen.current === ''
     caretSeen.current = key
-    if (initial || restoreRef.current !== null) return
+    if (initial || restoreRef.current !== null || Date.now() < suppressCaretUntilRef.current) return
     if (box.y < sc.scrollTop + CARET_TOP) sc.scrollTop = Math.max(0, box.y - CARET_TOP)
     else if (box.y + box.height > sc.scrollTop + sc.clientHeight - CARET_BOTTOM) {
       sc.scrollTop = box.y + box.height - sc.clientHeight + CARET_BOTTOM
@@ -759,6 +760,26 @@ export function DocumentSheet({
         case 'retry-diagram':
           embeddedDiagrams.retry(doc.id)
           return
+        case 'reveal': {
+          const sc = scroller.current
+          if (!sc) return
+          suppressCaretUntilRef.current = Date.now() + 900
+          const topPad = CARET_TOP
+          const bottomPad = Math.max(CARET_BOTTOM, 92)
+          const avail = sc.clientHeight - topPad - bottomPad
+          let nextTop: number | null = null
+          if (doc.box.height > avail) {
+            nextTop = Math.max(0, doc.box.y - topPad)
+          } else if (doc.box.y < sc.scrollTop + topPad) {
+            nextTop = Math.max(0, doc.box.y - topPad)
+          } else if (doc.box.y + doc.box.height > sc.scrollTop + sc.clientHeight - bottomPad) {
+            nextTop = Math.max(0, doc.box.y + doc.box.height - sc.clientHeight + bottomPad)
+          }
+          if (nextTop !== null) {
+            sc.scrollTo({ top: nextTop, behavior: reduce ? 'auto' : 'smooth' })
+          }
+          return
+        }
       }
     }
   })

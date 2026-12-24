@@ -17,7 +17,12 @@ import {
   type SlideElement,
   type TextStyle,
 } from '@shared/artifact-slides'
-import { diagramRefKey, type DiagramExportPictures } from '@shared/diagram-embed'
+import {
+  diagramFallbackCopy,
+  diagramRefKey,
+  type DiagramExportPictures,
+} from '@shared/diagram-embed'
+import { currentLocale } from '../../i18n'
 import { t } from '../../i18n'
 import { imageInfo } from '@shared/image-info'
 
@@ -171,7 +176,7 @@ class Builder {
     const bytes = pic?.pngBase64 ? Buffer.from(pic.pngBase64, 'base64') : undefined
     const info = bytes ? imageInfo(bytes) : null
     if (!bytes || !info || info.width === 0 || info.height === 0) {
-      slide.addText(alt || pic?.title || 'Diagram unavailable', {
+      slide.addText(alt || pic?.title || diagramFallbackCopy(currentLocale()).unavailable, {
         ...box,
         fontFace: FONT,
         fontSize: 14,

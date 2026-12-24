@@ -19,11 +19,13 @@ import {
   isExportFormat,
 } from '@shared/artifact-types'
 import {
+  diagramFallbackCopy,
   diagramRefKey,
   markdownDiagramRefs,
   rewriteMarkdownDiagramRefs,
   type DiagramExportPictures,
 } from '@shared/diagram-embed'
+import { currentLocale } from '../../i18n'
 import { parseDiagram } from '@shared/diagram/format'
 import { writeMermaid } from '@shared/diagram/mermaid-write'
 import { diagramSvg } from '@shared/diagram/svg'
@@ -97,12 +99,13 @@ export async function exportVersion(
             if (!images.has(candidate)) return candidate
           }
         }
+        const copy = diagramFallbackCopy(currentLocale())
         exportedText = rewriteMarkdownDiagramRefs(text, (entry) => {
-          if (!entry.ref) return `*(${entry.alt || 'Diagram unavailable'})*`
+          if (!entry.ref) return `*(${entry.alt || copy.unavailable})*`
           const key = diagramRefKey(entry.ref)
           const existing = allocated.get(key)
           if (existing) {
-            const label = entry.alt || resolved.snapshots[key]?.title || 'Diagram'
+            const label = entry.alt || resolved.snapshots[key]?.title || copy.diagram
             return `![${label}](${existing})`
           }
           const pic = diagrams?.[key]
@@ -111,15 +114,15 @@ export async function exportVersion(
             const target = takePath('png')
             images.set(target, Buffer.from(pic.pngBase64, 'base64'))
             allocated.set(key, target)
-            return `![${entry.alt || pic.title || 'Diagram'}](${target})`
+            return `![${entry.alt || pic.title || copy.diagram}](${target})`
           }
           if (svgEntry) {
             const target = takePath('svg')
             images.set(target, Buffer.from(svgEntry.svg, 'utf8'))
             allocated.set(key, target)
-            return `![${entry.alt || svgEntry.title || 'Diagram'}](${target})`
+            return `![${entry.alt || svgEntry.title || copy.diagram}](${target})`
           }
-          const fallback = entry.alt || resolved.snapshots[key]?.title || 'Diagram unavailable'
+          const fallback = entry.alt || resolved.snapshots[key]?.title || copy.unavailable
           return `*(${fallback})*`
         })
       }

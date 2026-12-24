@@ -3,6 +3,7 @@ import { blockTag } from './artifact-document-anchors'
 import { deckDiagramRefs, parseDeck } from './artifact-slides'
 import {
   DIAGRAM_STARTERS,
+  diagramFallbackCopy,
   diagramRefKey,
   diagramRefUrl,
   formatDiagramMarkdown,
@@ -102,13 +103,45 @@ describe('diagram reference parsing and formatting', () => {
     expect(blockTag('Paragraph', 'Regular paragraph')).toBe('p')
   })
 
-  it('builds placed starter diagrams for every built-in starter kind', () => {
+  it('builds placed starter diagrams for every built-in starter kind in en and zh-CN', () => {
     for (const kind of DIAGRAM_STARTERS) {
-      const diagram = starterDiagram(kind, 'Refund flow')
-      expect(diagram.title).toBe('Refund flow')
-      expect(diagram.pages).toHaveLength(1)
-      expect(diagram.pages[0]!.nodes.every(isPlaced)).toBe(true)
+      const enDiagram = starterDiagram(kind, 'Refund flow', 'en')
+      expect(enDiagram.title).toBe('Refund flow')
+      expect(enDiagram.pages).toHaveLength(1)
+      expect(enDiagram.pages[0]!.nodes.every(isPlaced)).toBe(true)
+
+      const zhDiagram = starterDiagram(kind, '退款流程', 'zh-CN')
+      expect(zhDiagram.title).toBe('退款流程')
+      expect(zhDiagram.pages).toHaveLength(1)
+      expect(zhDiagram.pages[0]!.nodes.every(isPlaced)).toBe(true)
     }
+
+    const zhFlow = starterDiagram('flow', '退款流程', 'zh-CN').pages[0]!
+    expect(zhFlow.nodes.map((n) => n.text)).toEqual(['开始', '处理', '准备好了吗？', '完成'])
+    expect(zhFlow.edges.map((e) => e.text).filter(Boolean)).toEqual(['是', '否'])
+
+    const zhLane = starterDiagram('lane', '退款泳道', 'zh-CN').pages[0]!
+    expect(zhLane.nodes.map((n) => n.text)).toEqual([
+      '发起方',
+      '处理方',
+      '发起请求',
+      '处理任务',
+      '返回结果',
+    ])
+
+    const zhArch = starterDiagram('arch', '系统架构', 'zh-CN').pages[0]!
+    expect(zhArch.nodes.map((n) => n.text)).toEqual(['客户端', '接口', '数据库'])
+
+    expect(diagramFallbackCopy('zh-CN')).toEqual({
+      diagram: '图',
+      unavailable: '图暂不可用',
+      tooMany: '这一页里的图太多了',
+    })
+    expect(diagramFallbackCopy('en')).toEqual({
+      diagram: 'Diagram',
+      unavailable: 'Diagram unavailable',
+      tooMany: 'Too many diagrams here',
+    })
   })
 })
 

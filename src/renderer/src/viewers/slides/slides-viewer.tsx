@@ -5,6 +5,7 @@ import { useTranslation } from 'react-i18next'
 import { deckDiagramRefs, parseDeck, slideSize, type Deck } from '@shared/artifact-slides'
 import {
   EMBEDDED_DIAGRAMS_PATH,
+  MAX_EMBEDDED_DIAGRAMS,
   diagramRefKey,
   type EmbeddedDiagramSnapshots,
 } from '@shared/diagram-embed'
@@ -94,10 +95,33 @@ function PlayerDeck({ config, view }: { config: ViewerConfig; view: ViewerView }
         return res.ok ? ((await res.json()) as EmbeddedDiagramSnapshots) : {}
       })
       .then((snapshots) => {
-        if (active) setServedDiagrams(snapshots)
+        if (!active) return
+        const next: EmbeddedDiagramSnapshots = { ...snapshots }
+        for (const ref of slideDiagramRefs.slice(MAX_EMBEDDED_DIAGRAMS)) {
+          const key = diagramRefKey(ref)
+          if (next[key]) continue
+          next[key] = {
+            key,
+            id: ref.id,
+            ...(ref.page ? { pageId: ref.page } : {}),
+            status: 'too_many',
+          }
+        }
+        setServedDiagrams(next)
       })
       .catch(() => {
-        if (active) setServedDiagrams({})
+        if (!active) return
+        const fallback: EmbeddedDiagramSnapshots = {}
+        for (const ref of slideDiagramRefs.slice(MAX_EMBEDDED_DIAGRAMS)) {
+          const key = diagramRefKey(ref)
+          fallback[key] = {
+            key,
+            id: ref.id,
+            ...(ref.page ? { pageId: ref.page } : {}),
+            status: 'too_many',
+          }
+        }
+        setServedDiagrams(fallback)
       })
     return () => {
       active = false

@@ -7,6 +7,7 @@ import { ARTIFACT_LINK_PREFIX, parseArtifactLink } from './artifact-links'
 import { ARTIFACT_ID } from './artifacts'
 import { isDiagramId, type Diagram, type DiagramPage } from './diagram/format'
 import { placeDiagram } from './diagram/update'
+import { LOCALES, type Locale } from './locale'
 
 const markdown = parser.configure(GFM)
 
@@ -35,6 +36,7 @@ export type DiagramEmbedStatus =
   | 'not_found'
   | 'missing_page'
   | 'not_diagram'
+  | 'too_many'
   | 'host_outdated'
   | 'unavailable'
 
@@ -304,13 +306,35 @@ export function rewriteMarkdownDiagramRefs(
   return out
 }
 
+/** Localized fallback labels for exported or published embedded diagrams. */
+export function diagramFallbackCopy(locale?: string): {
+  diagram: string
+  unavailable: string
+  tooMany: string
+} {
+  if (locale && locale.toLowerCase().startsWith('zh')) {
+    return { diagram: '图', unavailable: '图暂不可用', tooMany: '这一页里的图太多了' }
+  }
+  return {
+    diagram: 'Diagram',
+    unavailable: 'Diagram unavailable',
+    tooMany: 'Too many diagrams here',
+  }
+}
+
+/** Whether `value` is a supported UI locale for starter diagrams. */
+export function isStarterLocale(value: unknown): value is Locale {
+  return typeof value === 'string' && (LOCALES as readonly string[]).includes(value)
+}
+
 /** Built-in starters offered when creating a new diagram from a document or slide. */
 export const DIAGRAM_STARTERS = ['flow', 'lane', 'arch', 'blank'] as const
 export type DiagramStarter = (typeof DIAGRAM_STARTERS)[number]
 
 /** Returns a valid laid-out `Diagram` ready to save as version 1 of a new diagram artifact. */
-export function starterDiagram(starter: DiagramStarter, title: string): Diagram {
-  const pageName = title.trim() || 'Page 1'
+export function starterDiagram(starter: DiagramStarter, title: string, locale?: string): Diagram {
+  const zh = Boolean(locale && locale.toLowerCase().startsWith('zh'))
+  const pageName = title.trim() || (zh ? '第 1 页' : 'Page 1')
   let raw: Diagram
   switch (starter) {
     case 'flow':
@@ -322,16 +346,16 @@ export function starterDiagram(starter: DiagramStarter, title: string): Diagram 
             name: pageName,
             direction: 'right',
             nodes: [
-              { id: 'start', shape: 'start-end', text: 'Start', color: 'blue' },
-              { id: 'step1', shape: 'step', text: 'Do work' },
-              { id: 'check', shape: 'decision', text: 'Ready?' },
-              { id: 'done', shape: 'start-end', text: 'Done', color: 'green' },
+              { id: 'start', shape: 'start-end', text: zh ? '开始' : 'Start', color: 'blue' },
+              { id: 'step1', shape: 'step', text: zh ? '处理' : 'Do work' },
+              { id: 'check', shape: 'decision', text: zh ? '准备好了吗？' : 'Ready?' },
+              { id: 'done', shape: 'start-end', text: zh ? '完成' : 'Done', color: 'green' },
             ],
             edges: [
               { from: 'start', to: 'step1' },
               { from: 'step1', to: 'check' },
-              { from: 'check', to: 'done', text: 'Yes' },
-              { from: 'check', to: 'step1', text: 'No', dashed: true },
+              { from: 'check', to: 'done', text: zh ? '是' : 'Yes' },
+              { from: 'check', to: 'step1', text: zh ? '否' : 'No', dashed: true },
             ],
           },
         ],
@@ -346,11 +370,23 @@ export function starterDiagram(starter: DiagramStarter, title: string): Diagram 
             name: pageName,
             direction: 'right',
             nodes: [
-              { id: 'lane1', shape: 'lane', text: 'Requester' },
-              { id: 'lane2', shape: 'lane', text: 'Owner' },
-              { id: 'req', shape: 'start-end', text: 'Request', color: 'blue', lane: 'lane1' },
-              { id: 'work', shape: 'step', text: 'Handle', lane: 'lane2' },
-              { id: 'reply', shape: 'start-end', text: 'Deliver', color: 'green', lane: 'lane1' },
+              { id: 'lane1', shape: 'lane', text: zh ? '发起方' : 'Requester' },
+              { id: 'lane2', shape: 'lane', text: zh ? '处理方' : 'Owner' },
+              {
+                id: 'req',
+                shape: 'start-end',
+                text: zh ? '发起请求' : 'Request',
+                color: 'blue',
+                lane: 'lane1',
+              },
+              { id: 'work', shape: 'step', text: zh ? '处理任务' : 'Handle', lane: 'lane2' },
+              {
+                id: 'reply',
+                shape: 'start-end',
+                text: zh ? '返回结果' : 'Deliver',
+                color: 'green',
+                lane: 'lane1',
+              },
             ],
             edges: [
               { from: 'req', to: 'work' },
@@ -369,9 +405,9 @@ export function starterDiagram(starter: DiagramStarter, title: string): Diagram 
             name: pageName,
             direction: 'right',
             nodes: [
-              { id: 'client', shape: 'step', text: 'Client', color: 'blue' },
-              { id: 'api', shape: 'step', text: 'API' },
-              { id: 'db', shape: 'data', text: 'Database', color: 'green' },
+              { id: 'client', shape: 'step', text: zh ? '客户端' : 'Client', color: 'blue' },
+              { id: 'api', shape: 'step', text: zh ? '接口' : 'API' },
+              { id: 'db', shape: 'data', text: zh ? '数据库' : 'Database', color: 'green' },
             ],
             edges: [
               { from: 'client', to: 'api' },
@@ -398,7 +434,7 @@ export interface DiagramEmbedContract {
     result: ResolvedEmbeddedDiagrams
   }
   'artifacts.createDiagram': {
-    params: { fromId: string; title: string; starter: DiagramStarter }
+    params: { fromId: string; title: string; starter: DiagramStarter; locale?: Locale }
     result: CreatedDiagram
   }
 }

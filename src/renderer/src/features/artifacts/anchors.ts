@@ -51,14 +51,15 @@ export function anchorLabel(anchor: CommentAnchor): string {
   const page = anchor.page
     ? (anchor.page.name ?? i18n.t('artifacts:canvas.page', { number: anchor.page.number }))
     : null
+  const tagLabel = anchor.tag === 'figure' ? i18n.t('artifacts:anchor.figure') : anchor.tag
   const element =
     anchor.tag === null
       ? null
       : anchor.nodes
         ? nodesLabel(anchor)
         : anchor.text
-          ? i18n.t('artifacts:anchor.element', { tag: anchor.tag, text: snippet(anchor.text) })
-          : anchor.tag
+          ? i18n.t('artifacts:anchor.element', { tag: tagLabel, text: snippet(anchor.text) })
+          : tagLabel
   if (page && element) return i18n.t('artifacts:anchor.inPage', { page, element })
   return element ?? page ?? i18n.t('artifacts:anchor.page')
 }

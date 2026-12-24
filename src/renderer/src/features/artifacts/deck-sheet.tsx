@@ -684,6 +684,14 @@ export function DeckSheet({
   const carded = shellInsets.left > 0 || shellInsets.right > 0
   const cols = narrow ? 2 : tier === 'middle' || carded ? 3 : 4
   const keys = useRef<(key: string, shift: boolean) => boolean>(() => false)
+  const undoKey = useRef<() => boolean>(() => false)
+  useEffect(() => {
+    undoKey.current = () => {
+      if (mode !== 'edit' || !latest || grid || !deck || !save?.undo) return false
+      link.post({ v: RUNTIME_VERSION, kind: 'select-deck-do', do: 'undo' })
+      return true
+    }
+  })
   useEffect(() => {
     keys.current = (key, shift) => {
       if (!deck) return false
@@ -733,7 +741,7 @@ export function DeckSheet({
   })
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
-      if (event.defaultPrevented || event.metaKey || event.ctrlKey || event.altKey) return
+      if (event.defaultPrevented) return
       if (isEditable(event.target)) return
       const target = event.target as Element | null
       if (
@@ -746,6 +754,20 @@ export function DeckSheet({
         !!shell &&
         (shell.contains(active) || (where === 'main' && (!active || active === document.body)))
       if (!mine) return
+      if (
+        (event.metaKey || event.ctrlKey) &&
+        !event.shiftKey &&
+        !event.altKey &&
+        !event.isComposing &&
+        event.key.toLowerCase() === 'z'
+      ) {
+        if (undoKey.current()) {
+          event.preventDefault()
+          event.stopPropagation()
+        }
+        return
+      }
+      if (event.metaKey || event.ctrlKey || event.altKey) return
       // Buttons and rows take Enter and Space themselves.
       if (
         (event.key === 'Enter' || event.key === ' ') &&

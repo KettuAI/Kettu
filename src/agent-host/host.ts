@@ -12840,8 +12840,8 @@ export class AgentHost {
         const found = await artifacts.get(id, version === undefined ? {} : { version })
         return resolveEmbeddedDiagrams(artifacts, found)
       },
-      'artifacts.createDiagram': ({ fromId, title, starter }) =>
-        createDiagramArtifact(artifacts, fromId, title, starter),
+      'artifacts.createDiagram': ({ fromId, title, starter, locale }) =>
+        createDiagramArtifact(artifacts, fromId, title, starter, locale),
       'artifacts.unwatch': ({ id }, { portId }) => artifacts.unwatch(id, portId),
       'artifacts.comments': ({ id }) => artifacts.threads(id),
       'artifacts.comment': ({ id, anchor, body }) =>

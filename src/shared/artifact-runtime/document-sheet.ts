@@ -190,6 +190,8 @@ export type DocReport =
   | { t: 'restore-diagram'; id: string }
   /** The user clicked Retry on an unavailable diagram placeholder. */
   | { t: 'retry-diagram'; id: string }
+  /** Asks the host scroller to reveal a newly inserted block (e.g. a diagram) in view. */
+  | { t: 'reveal'; box: DocBox }
 
 /**
  * An agent writing the document: the section it holds, by its slug, or null for all of it, the
@@ -629,6 +631,10 @@ export function parseDocReport(value: unknown): DocReport | null {
     case 'restore-diagram':
     case 'retry-diagram':
       return isValidDiagramId(value.id) ? { t: value.t, id: value.id } : null
+    case 'reveal': {
+      const where = box(value.box)
+      return where ? { t: 'reveal', box: where } : null
+    }
     default:
       return null
   }

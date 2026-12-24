@@ -22,7 +22,13 @@ import {
 } from 'docx'
 import { GFM, parser } from '@lezer/markdown'
 import { imagePathOf } from '@shared/artifact-document'
-import { diagramRefKey, parseDiagramRef, type DiagramExportPictures } from '@shared/diagram-embed'
+import {
+  diagramFallbackCopy,
+  diagramRefKey,
+  parseDiagramRef,
+  type DiagramExportPictures,
+} from '@shared/diagram-embed'
+import { currentLocale } from '../../i18n'
 import { imageInfo } from '@shared/image-info'
 
 const markdown = parser.configure(GFM)
@@ -202,10 +208,12 @@ class Converter {
       const logicalW = pic && pic.width > 0 ? pic.width : (info?.width ?? 0)
       const logicalH = pic && pic.height > 0 ? pic.height : (info?.height ?? 0)
       if (!bytes || !info || logicalW <= 0 || logicalH <= 0) {
-        const label = alt || pic?.title || 'Diagram unavailable'
+        const copy = diagramFallbackCopy(currentLocale())
+        const label = alt || pic?.title || copy.unavailable
         return new TextRun({ text: `[${label}]`, italics: true })
       }
       const scale = Math.min(1, PAGE_WIDTH_PX / logicalW)
+      const fallbackName = diagramFallbackCopy(currentLocale()).diagram
       return new ImageRun({
         type: info.type === 'jpeg' ? 'jpg' : info.type,
         data: bytes,
@@ -214,8 +222,8 @@ class Converter {
           height: Math.round(logicalH * scale),
         },
         altText: {
-          name: pic?.title || 'diagram',
-          description: alt || pic?.title || 'diagram',
+          name: pic?.title || fallbackName,
+          description: alt || pic?.title || fallbackName,
           title: pic?.title || alt || 'diagram',
         },
       })
