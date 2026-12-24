@@ -74,6 +74,8 @@ export interface PermissionRequest {
   nonBlocking?: true
   /** True when the adapter already passed this request through `checkPermissionPlugin`. */
   pluginChecked?: true
+  /** The agent says the work that asks is running, so it is no leftover of an old history. */
+  running?: true
   /** A plugin wants the user asked before the tool runs, so no permission mode answers it. */
   askedByPlugin?: true
 }
@@ -269,6 +271,8 @@ export interface AgentInit {
      * left unread when the turn ends or is stopped starts nothing.
      */
     quietSteering?: boolean
+    /** Reads a `betweenSteps` steer at its next step, where the others would stop or move work. */
+    stepSteering?: boolean
     /** Cuts a session's conversation before a turn, for an edit from a message. */
     rewind?: boolean
     /** The cut also takes back the files the agent changed since, staged as the edit goes back. */
@@ -670,6 +674,15 @@ export interface LatestTurnReply {
   promptText?: string | null
 }
 
+/** The steering of an agent that reads every message between two steps, once its version does. */
+export const steersInEveryWay = (
+  on: boolean,
+): { steering: boolean; quietSteering: boolean; stepSteering: boolean } => ({
+  steering: on,
+  quietSteering: on,
+  stepSteering: on,
+})
+
 /** Per-send options for `prompt` and `steer`. */
 export interface PromptOptions {
   /**
@@ -695,6 +708,16 @@ export interface PromptOptions {
   requeueContent?: readonly UserContent[]
   /** A note for the agent alone, which no user sees; only with the `quietSteering` capability. */
   quiet?: boolean
+  /**
+   * The message stops nothing the agent does: it reads it between two steps. Sent into work under
+   * way only to agents with the `stepSteering` capability.
+   */
+  betweenSteps?: true
+  /**
+   * Called as the agent takes a `betweenSteps` message, by those that can tell when they read it:
+   * resolves false when a stop or the end of the agent's process came before that.
+   */
+  read?(read: Promise<boolean>): void
 }
 
 /** What Kettu opens a session no thread shows for. */

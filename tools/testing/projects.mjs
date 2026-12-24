@@ -67,7 +67,8 @@ export const INTEGRATION_TESTS = [
   'src/remote-host/ssh-install.test.ts',
   'src/remote-host/user-forwards.test.ts',
   'src/remote-host/web.test.ts',
-  // Builds a page with Vite and opens it in Chrome.
+  // Build a page with Vite and open it in Chrome.
+  'src/renderer/src/smoke/context-popover.test.ts',
   'src/renderer/src/smoke/find-marks.test.ts',
   // Changes the process's time zone, which only takes effect outside a worker thread.
   'src/renderer/src/stores/usage-isolation.test.ts',
@@ -91,6 +92,7 @@ export const ISOLATED_UNIT_TESTS = [
   'src/agent-host/migration/migration.test.ts',
   'src/agent-host/omp/model-requests.test.ts',
   'src/agent-host/pi/extension.test.ts',
+  'src/agent-host/plugin-runtime/reused-numbers.test.ts',
   'src/agent-host/process-tree.test.ts',
   'src/agent-host/replace-folder.test.ts',
   'src/agent-host/providers/provider-extension.test.ts',
@@ -99,6 +101,7 @@ export const ISOLATED_UNIT_TESTS = [
   'src/agent-host/settings-file.test.ts',
   'src/agent-host/sqlite.test.ts',
   'src/agent-host/watch-until-gone.test.ts',
+  'src/daemon/control-socket.test.ts',
   'src/daemon/daemon.test.ts',
   'src/daemon/forked-host.test.ts',
   'src/daemon/package-download.test.ts',
@@ -145,6 +148,7 @@ export const ISOLATED_UNIT_TESTS = [
   'src/main/tray-panel.test.ts',
   'src/main/tray.test.ts',
   'src/main/unread-files.test.ts',
+  'src/main/updater-channel.test.ts',
   'src/main/updater-release-notes.test.ts',
   'src/main/update-provider.test.ts',
   'src/main/updater.test.ts',

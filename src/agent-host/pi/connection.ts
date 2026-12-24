@@ -47,6 +47,7 @@ import {
   type SessionOptions,
   type SessionSetup,
   type SessionTarget,
+  steersInEveryWay,
 } from '../connection'
 import type { HostedContext } from '../driver'
 import { t } from '../i18n'
@@ -725,8 +726,7 @@ export class PiConnection implements AgentConnection {
         branches: true,
         ownTitles: null,
         logout: false,
-        steering: this.since(STEERING_SINCE),
-        quietSteering: this.since(STEERING_SINCE),
+        ...steersInEveryWay(this.since(STEERING_SINCE)),
         // Pi takes MCP servers through Kettu's extension, which registers them with its own MCP.
         mcpHttp: tools,
         mcpSse: false,

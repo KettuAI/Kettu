@@ -9,6 +9,7 @@ import path from 'node:path'
 import { DatabaseSync, type SQLOutputValue, type StatementSync } from 'node:sqlite'
 import type { Platform } from '@shared/platform'
 import type { AgentId } from '@shared/thread'
+import { FailedReads } from '../failed-reads'
 import { unchanged } from '../lines'
 import {
   normalizeModel,
@@ -396,6 +397,9 @@ export function createOpenCodeStoreReader(
   store: OpenCodeStore,
   agentId: AgentId = store.agentId,
 ): LogReader {
+  const failed = new FailedReads()
+  // The databases with a session that could not be read.
+  const partly = new FailedReads()
   return {
     agentId,
     locations(env, home, platform = process.platform, extraPaths) {
@@ -419,6 +423,7 @@ export function createOpenCodeStoreReader(
         const rawCursor = context.cursor(cursorIdOf(store, agentId, file))
         const cursor = rawCursor && rawCursor.agentId === agentId ? rawCursor : null
         if (unchanged(cursor, change.size, change.mtimeNs)) continue
+        if (partly.waits(file, change)) continue
         pending.push({ file, change })
       }
       if (!foundAny) return false
@@ -431,16 +436,18 @@ export function createOpenCodeStoreReader(
       for (const { file, change } of pending) {
         context.signal.throwIfAborted()
         try {
+          failed.recall(file, change)
           if (readDatabase(file, agentId, context, store)) {
             context.commit([], {
               ...cursorOf(store, agentId, file, null),
               size: change.size,
               mtimeNs: change.mtimeNs,
             })
-          }
+          } else await partly.add(file, new Error('sessions left out'), change)
         } catch (error) {
+          if (!context.signal.aborted) await failed.add(file, error, change)
           if (!isBusy(error)) throw error
-          context.log('info', `The database is busy; it is read again at the next scan`)
+          context.log('info', `${file} is busy; it is read again later`)
         } finally {
           context.done(change.bytes)
         }

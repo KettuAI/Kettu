@@ -13,17 +13,20 @@ import { useTranslation } from 'react-i18next'
 import { Icon } from '@renderer/components/affect/app-shell'
 import { useCloudOff } from '@renderer/lib/cloud'
 import { useHostContext } from '@renderer/lib/host-features'
-import { isMac, isWeb } from '@renderer/lib/platform'
+import { useHostPlatform } from '@renderer/lib/host-platform'
+import { isWeb } from '@renderer/lib/platform'
 import { useSettingsStore } from '@renderer/stores/settings'
 import { openSettingsItem, type SettingsSection } from '@renderer/stores/view'
 import { useWebHostStore } from '@renderer/stores/web-host'
+import type { Platform } from '@shared/platform'
 import type { SettingId } from '@shared/settings-catalog'
 import { useAdvancedSection } from './advanced-section'
 import { useComputerUseSection } from './computer-section'
 import { useDevicesSection } from './devices-section'
 import { useMemorySection } from './memory-section'
 import { useMigrationSection } from './migration-section'
-import { entryText, type GroupDef, type RowDef, type SectionDef } from './model'
+import { HOST_SECTIONS } from './host-sections'
+import { entryText, systemHas, type GroupDef, type RowDef, type SectionDef } from './model'
 import { useProjectConfigSection } from './project-config-section'
 import { useProvidersSection } from './providers/providers-section'
 import { useRolesSection } from './roles/roles-section'
@@ -245,6 +248,24 @@ export function useClientParts() {
 export type ClientParts = ReturnType<typeof useClientParts>
 
 /**
+ * The clusters without the rows the set computer's system lacks, by the catalog's rule: for a
+ * host's section the host's system, and this computer's for everything else.
+ */
+function onTheirSystems(clusters: SectionDef[][], host: Platform): SectionDef[][] {
+  return clusters.map((cluster) =>
+    cluster.map((section) => {
+      const ofHost = HOST_SECTIONS.has(section.id)
+      const rows = section.rows.filter((row) =>
+        ofHost && !row.here && !row.ofWindow
+          ? systemHas(row.setting, host)
+          : systemHas(row.setting),
+      )
+      return rows.length === section.rows.length ? section : { ...section, rows }
+    }),
+  )
+}
+
+/**
  * Settings' sections, in clusters: this client's, the host's, then Updates & About. Each section
  * gathers the parts that set one thing, so the rows of a former section keep their own hooks. Read
  * under the host the picker chose, as the host's parts are.
@@ -290,7 +311,8 @@ export function useSettingsSections(client: ClientParts): SectionDef[][] {
     (s) => Object.keys(s.settings.thread.alwaysOpenIn).length,
   )
 
-  return useMemo(() => {
+  const hostSystem = useHostPlatform()
+  const clusters = useMemo(() => {
     const group = (
       id: string,
       label: string,
@@ -314,7 +336,7 @@ export function useSettingsSections(client: ClientParts): SectionDef[][] {
         ...under(
           // Keeps the note on what remote access and the tray icon rule out.
           {
-            ...general.rows.find((r) => r.id === (isMac ? 'background' : 'close-window'))?.group,
+            ...general.rows.find((r) => r.id === 'close-window')?.group,
             id: 'window',
             label: t('general.groups.window'),
           },
@@ -841,4 +863,5 @@ export function useSettingsSections(client: ClientParts): SectionDef[][] {
     advanced,
     rememberedSiteCount,
   ])
+  return useMemo(() => onTheirSystems(clusters, hostSystem), [clusters, hostSystem])
 }
