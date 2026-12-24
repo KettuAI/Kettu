@@ -2525,8 +2525,14 @@
   outline: none;
 }
 
+/* A card narrower than the table's least width scrolls it inside itself. */
+.k-mcp-calls-scroll {
+  overflow-x: auto;
+}
+
 .k-mcp-calls {
   width: 100%;
+  min-width: calc(38rem * var(--ui-scale));
   border-collapse: collapse;
   font-size: calc(0.8125rem * var(--ui-scale));
 }
@@ -2536,6 +2542,7 @@
   color: var(--text-secondary);
   font-weight: var(--weight-medium);
   text-align: start;
+  white-space: nowrap;
 }
 
 .k-mcp-calls td {
@@ -2549,11 +2556,19 @@
   text-align: end;
 }
 
+/* The tool and the session share what the other columns leave, however long their text is. */
+.k-mcp-calls .k-mcp-call-text {
+  width: 50%;
+  max-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
 .k-mcp-session {
   display: inline-flex;
   align-items: center;
   gap: 0.375rem;
-  max-width: 16rem;
+  max-width: 100%;
 }
 
 .k-mcp-session span {
@@ -2589,6 +2604,7 @@
   border-block-start: none;
   padding-block-end: 0.75rem;
   white-space: normal;
+  overflow-wrap: anywhere;
   color: var(--text-secondary);
 }
 
