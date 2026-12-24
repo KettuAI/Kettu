@@ -265,15 +265,17 @@ export function ReplyToSelection({
     setWriting(true)
   }
 
-  // The box hands the focus back to what had it, or else to the composer, never to nothing; a
-  // focus the user moved elsewhere stays there, and the Reply button alone never took it.
+  // The box hands the focus back to the control that had it, or else to the composer, where the
+  // comment waits to be sent: selecting with the mouse leaves the focus on the thread's scroll
+  // area. A focus the user moved elsewhere stays there, and the Reply button alone never took it.
   const returnFocus = () => {
     const back = opener.current
     opener.current = null
     const at = document.activeElement
     if (!back || (at && at !== document.body && !box.current?.contains(at))) return false
-    if (back.isConnected && back !== document.body) return back
-    emitAppEvent({ kind: 'focus-composer' })
+    const page = back === document.body || back.contains(viewport.current)
+    if (back.isConnected && !page) return back
+    emitAppEvent({ kind: 'focus-composer', sessionId, paneId })
     return false
   }
 
