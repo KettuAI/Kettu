@@ -11,8 +11,9 @@ import { generateKeyPair } from '@shared/remote/noise'
 import { rm } from 'node:fs/promises'
 import { isAccessKey } from '@shared/remote/own-relay'
 import { isOwnRelayId, newRelaySeed } from '@shared/remote/relay'
-import { quarantineFile, readJsonFile, writeFileAtomic } from './json-file'
+import { quarantineFile, readJsonFile, UnreadFileError, writeFileAtomic } from './json-file'
 import { createLogger } from './log'
+import { noteUnread } from './unread-files'
 
 const log = createLogger('remote-identity')
 
@@ -104,6 +105,8 @@ async function loadKey(
 ): Promise<RemoteIdentity> {
   const path = join(userDataPath, 'remote', name)
   const read = await readJsonFile(path)
+  // It is tried again when next asked for; a new one in its place would lose the one in the file.
+  if (read.kind === 'failed') throw new UnreadFileError(path, read.reason)
   if (read.kind === 'missing') return keep(path, await newKey(kind), cipher)
   if (read.kind === 'ok') {
     const version = (read.value as { version?: unknown } | null)?.version
@@ -234,6 +237,8 @@ export async function loadAccessKeys(
 ): Promise<Record<string, string>> {
   const path = join(userDataPath, 'remote', ACCESS_KEY_FILE)
   const read = await readJsonFile(path)
+  // It is tried again when next asked for; a new one in its place would lose the one in the file.
+  if (read.kind === 'failed') throw new UnreadFileError(path, read.reason)
   if (read.kind === 'missing') return {}
   if (read.kind === 'ok') {
     const version = (read.value as { version?: unknown } | null)?.version
@@ -390,7 +395,14 @@ export class OwnRelayAccessKeysStore {
       return new OwnRelayAccessKeysStore(userDataPath, cipher, keys, false)
     } catch (error) {
       onError?.(error)
-      return new OwnRelayAccessKeysStore(userDataPath, cipher, {}, true)
+      const store = new OwnRelayAccessKeysStore(userDataPath, cipher, {}, true)
+      if (error instanceof UnreadFileError) {
+        noteUnread(join(userDataPath, 'remote', ACCESS_KEY_FILE), async () => {
+          await store.readForSync()
+          return true
+        })
+      }
+      return store
     }
   }
 

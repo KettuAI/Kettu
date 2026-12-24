@@ -63,6 +63,8 @@ export class SkillUsageStore {
   constructor(
     private readonly file: JsonFile<SkillUsageFile>,
     now: () => number = Date.now,
+    /** The settings could not be read, so a skill they do not name is not gone. */
+    private readonly settingsUnread: () => boolean = () => false,
   ) {
     this.now = now
   }
@@ -93,6 +95,7 @@ export class SkillUsageStore {
     skills: readonly Pick<MarketSkill, 'id' | 'on'>[],
     at = this.now(),
   ): Promise<void> {
+    if (this.settingsUnread()) return
     const data = await this.load()
     const installedIds = new Set(skills.map((skill) => skill.id))
     let changed = false

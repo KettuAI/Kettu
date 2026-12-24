@@ -158,6 +158,7 @@ import type {
   RemoteDesktopRemoteMethod,
 } from './remote-desktop'
 import type * as screens from './screen-window'
+import type * as unread from './unread-files'
 import type { PreparedReport, ReportFileView, ReportRequest, ReportSubmitResult } from './report'
 import type {
   ThemePackageExportOptions,
@@ -457,7 +458,7 @@ export type AppIconBundleStatus =
 
 /** Request/response contract of every `ipcRenderer.invoke` channel, keyed by channel name. */
 export interface IpcInvokeContract
-  extends screens.ScreenWindowInvokes, SharingPageInvokes, CrashInvokes {
+  extends screens.ScreenWindowInvokes, unread.UnreadFilesInvokes, SharingPageInvokes, CrashInvokes {
   'app:get-info': { args: []; result: AppInfo }
   /** Whether the user is at the computer and the calling window is the one they look at. */
   'app:user-at-window': { args: []; result: boolean }
@@ -1233,7 +1234,7 @@ export type IpcInvokeArgs<C extends IpcInvokeChannel> = IpcInvokeContract[C]['ar
 export type IpcInvokeResult<C extends IpcInvokeChannel> = IpcInvokeContract[C]['result']
 
 /** Events main sends to the renderer, keyed by channel name. */
-export interface IpcEventContract extends screens.ScreenWindowEvents {
+export interface IpcEventContract extends screens.ScreenWindowEvents, unread.UnreadFilesEvents {
   'settings:changed': SettingsFile
   'themes:changed': ThemesState
   'power:changed': PowerState
@@ -1421,7 +1422,7 @@ export interface WebLockApi {
 }
 
 /** API the preload script exposes to the renderer as `window.kettu`. */
-export interface KettuApi {
+export interface KettuApi extends screens.ScreenWindowsPart, unread.UnreadFilesPart {
   /** The system of the device the page runs on, which picks the shortcuts' modifier. */
   platform: Platform
   /** The desktop app's window, or the web client in a browser, which has no main process. */
@@ -2345,6 +2346,4 @@ export interface KettuApi {
   }
   /** Local Remote Desktop host controls and permission probes (`sh.kettu.remote-desktop`). */
   remoteDesktop: RemoteDesktopApi
-  /** Computers' screens in windows of their own, which only the desktop app has. */
-  screenWindows?: screens.ScreenWindowsApi
 }

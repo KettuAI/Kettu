@@ -37,6 +37,13 @@
     "copyName": "原文件保留为 {{name}}",
     "show": "在文件夹中显示"
   },
+  "unread": {
+    "settings": "Kettu 没能读取你的设置",
+    "settingsKept": "设置文件没有改动。Kettu 暂时使用默认设置，这期间的更改不会保存。",
+    "files": "Kettu 有几个文件没能读取",
+    "filesKept": "这些文件没有改动。Kettu 暂时不使用它们，也不会往里保存：{{files}}",
+    "read": "Kettu 又能读取这些文件了"
+  },
   "openProjectFailed": "无法打开项目：{{error}}",
   "launch": {
     "loadFailed": "无法加载你的项目",

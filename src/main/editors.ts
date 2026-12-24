@@ -15,6 +15,7 @@ import { findCommand, isExecutableFile, type Env } from '../agent-host/find-comm
 import { t } from './i18n'
 import { JsonFileWriter, readJsonFile, type JsonFileFlushOptions } from './json-file'
 import { createLogger } from './log'
+import { holdUnread } from './unread-files'
 import { openLocalFile } from './open-file'
 
 const log = createLogger('editors')
@@ -852,6 +853,14 @@ export class Editors {
     this.state ??= readJsonFile(this.options.file).then((read) => {
       if (read.kind === 'ok') return parseState(read.value, this.platform)
       if (read.kind === 'unreadable') log.warn(`editors.json is unreadable: ${read.reason}`)
+      if (read.kind === 'failed')
+        holdUnread(this.options.file, read.reason, {
+          writer: this.writer,
+          log,
+          take: (value) => {
+            this.state = Promise.resolve(parseState(value, this.platform))
+          },
+        })
       return { last: null, custom: [] }
     })
     return this.state

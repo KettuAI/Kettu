@@ -8,6 +8,7 @@ import { utils as sshUtils } from 'ssh2'
 import type { SshCredentialSecret, SshSecretsPush } from '@shared/ssh-vault'
 import { quarantineFile, readJsonFile, writeFileAtomic } from './json-file'
 import { describeError, type Logger } from './log'
+import { noteUnread } from './unread-files'
 import type { IdentityCipher } from './remote-identity'
 
 const VERSION = 1
@@ -180,7 +181,7 @@ export class SshSecretsStore {
     _log: Logger,
     secrets: Record<string, SshCredentialSecret>,
     plainText: boolean,
-    private readonly readOnly: SshSecretsReadOnlyReason | null = null,
+    private readOnly: SshSecretsReadOnlyReason | null = null,
   ) {
     this.secrets = secrets
     this.plainText = plainText
@@ -237,15 +238,25 @@ export class SshSecretsStore {
     }
 
     if (read.kind === 'unreadable') {
-      // Preserve the file when OS-level read fails (e.g. EACCES/EPERM/EBUSY); only quarantine
-      // confirmed malformed JSON without quoting file content that may contain secrets.
-      if (read.reason.startsWith('Invalid JSON')) {
-        return quarantine('not JSON')
-      }
+      // The parser's message quotes the text, which may hold secrets.
+      return quarantine('not JSON')
+    }
+    if (read.kind === 'failed') {
       options.log.warn(
-        `Could not read ${options.file}: ${read.reason}; SSH credentials are read-only this run`,
+        `Could not read ${options.file}: ${read.reason}; SSH credentials are read-only until it reads`,
       )
-      return makeStore({}, defaultPlainText, 'unreadable')
+      const store = makeStore({}, defaultPlainText, 'unreadable')
+      const retry = async (): Promise<boolean> => {
+        const again = await SshSecretsStore.load(options)
+        if (again.readOnly === 'unreadable') return false
+        store.secrets = again.secrets
+        store.plainText = again.plainText
+        store.readOnly = again.readOnly
+        store.onChanged(store.pushPayload())
+        return true
+      }
+      noteUnread(options.file, retry)
+      return store
     }
 
     const raw = read.value
