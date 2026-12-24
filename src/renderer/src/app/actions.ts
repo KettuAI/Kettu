@@ -115,6 +115,7 @@ import {
   restoreAttachments,
   savedAttachmentsOf,
 } from '@renderer/features/session/composer/attachments'
+import { noteGoneSession, saysGone } from './gone-sessions'
 import { composeNewSessionDraftText } from '@renderer/features/session/new-session/first-prompt'
 import { loadMarkdown, preloadRenderers } from '@renderer/features/session/markdown/preload'
 import { refreshQueue, settleQueuedRequest } from '@renderer/features/session/queue-request'
@@ -1327,6 +1328,7 @@ export async function pinSession(
 export async function archiveSession(sessionId: string, subSessions = true): Promise<void> {
   const { byId } = useSessionsStore.getState()
   const summary = byId[sessionId]
+  const askedHost = sessionHost(sessionId)
   const left = subSessions ? [] : listedSubSessions(byId, sessionId).map((s) => s.id)
   const archived = archivedWith([sessionId], subSessions)
   // Its row leaves at once, and its view with it; the host closes it behind, and a failure brings
@@ -1336,6 +1338,7 @@ export async function archiveSession(sessionId: string, subSessions = true): Pro
     await host('sessions.archive', subSessions ? { sessionId } : { sessionId, subSessions })
   } catch (error) {
     settle(false)
+    if (saysGone(error, summary, askedHost)) return removeGone(sessionId)
     throw error
   }
   settle(true)
@@ -1384,11 +1387,17 @@ export async function archiveMany(
     .getState()
     .archiveMany(entries.map(({ sessionId, leaving }) => ({ sessionId, leaving })))
   const promiseById = new Map<string, Promise<void>>()
-  for (const { sessionId } of entries) {
+  const goneIds = new Set<string>()
+  for (const { sessionId, summary } of entries) {
+    const askedHost = sessionHost(sessionId)
     promiseById.set(
       sessionId,
       host('sessions.archive', subSessions ? { sessionId } : { sessionId, subSessions }).then(
         () => undefined,
+        (error: unknown) => {
+          if (!saysGone(error, summary, askedHost)) throw error
+          goneIds.add(sessionId)
+        },
       ),
     )
   }
@@ -1399,7 +1408,7 @@ export async function archiveMany(
   results.forEach((result, index) => {
     const sessionId = sessionIds[index]!
     if (!succeededById.has(sessionId)) {
-      succeededById.set(sessionId, result.status === 'fulfilled')
+      succeededById.set(sessionId, result.status === 'fulfilled' && !goneIds.has(sessionId))
     }
   })
   settle(
@@ -1408,6 +1417,7 @@ export async function archiveMany(
       archived: succeededById.get(sessionId) === true,
     })),
   )
+  for (const id of goneIds) removeGone(id)
   const archivedSet = new Set<string>()
   let leaveSummary: SessionSummary | undefined
   const { main, layout } = useViewStore.getState()
@@ -1700,6 +1710,7 @@ export async function deleteSession(
   options?: { onRestore?: () => void },
 ): Promise<void> {
   const targetHost = sessionHost(sessionId)
+  const summary = useSessionsStore.getState().byId[sessionId]
   const removed = treeIds(sessionId)
   const settle = useSessionsStore.getState().deleteNow(sessionId)
   try {
@@ -1707,6 +1718,8 @@ export async function deleteSession(
   } catch (error) {
     options?.onRestore?.()
     settle(false)
+    // Its sub-sessions come back: the host said nothing of them.
+    if (saysGone(error, summary, targetHost)) return removeGone(sessionId)
     throw error
   }
   settle(true)
@@ -1720,6 +1733,13 @@ export async function deleteSession(
 export function sessionRemoved(sessionId: string): void {
   useSessionsStore.getState().remove(sessionId)
   cleanupDeletedSession(sessionId)
+}
+
+/** Takes a session its own host no longer has off the list, as when the host removes it. */
+export function removeGone(sessionId: string): void {
+  noteGoneSession(sessionId)
+  sessionRemoved(sessionId)
+  forgetSessionHost(sessionId)
 }
 
 /**
