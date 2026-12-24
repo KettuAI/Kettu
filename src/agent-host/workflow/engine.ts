@@ -7021,7 +7021,7 @@ export class TaskEngine implements TaskSessionHooks {
     return {
       task: this.view(task),
       ...(result.removed ? {} : { kept: result.kept }),
-      ...(result.removed && result.saved ? { saved: result.saved } : {}),
+      ...(result.saved ? { saved: result.saved } : {}),
     }
   }
 

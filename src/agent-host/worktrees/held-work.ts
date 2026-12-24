@@ -75,7 +75,8 @@ function same(now: Checked, shown: Checked): boolean {
     now.unpushed === shown.unpushed &&
     // A client that does not know of these commits never showed them.
     Boolean(now.unsavedHead) === Boolean(shown.unsavedHead) &&
-    (shown.checkout === undefined || now.checkout === shown.checkout) &&
+    // Nor of what is checked out, unless it said there was nothing it could read.
+    (now.checkout === shown.checkout || (shown.checkout === undefined && !shown.unsavedHead)) &&
     (now.merged || !shown.merged)
   )
 }
@@ -87,10 +88,15 @@ export function sameWorktreeState(
   keyOf: (path: string) => string,
 ): boolean {
   if (!same(now, shown)) return false
-  if (!shown.repositories || !now.repositories) return true
-  const byPath = new Map(now.repositories.map((entry) => [keyOf(entry.path), entry]))
-  return shown.repositories.every((entry) => {
-    const current = byPath.get(keyOf(entry.path))
-    return current !== undefined && same(current, entry)
-  })
+  // An older client does not send the repositories.
+  if (!shown.repositories) return true
+  const byPath = new Map(shown.repositories.map((entry) => [keyOf(entry.path), entry]))
+  const current = now.repositories ?? []
+  return (
+    current.length === byPath.size &&
+    current.every((entry) => {
+      const before = byPath.get(keyOf(entry.path))
+      return before !== undefined && same(entry, before)
+    })
+  )
 }
