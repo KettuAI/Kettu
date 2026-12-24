@@ -448,6 +448,27 @@ export function queryProtectedEntryControl(
   return null
 }
 
+/** The thread entry an element belongs to, also from inside its protected surface. */
+export function entryIdAt(target: Element): string | null {
+  const root = target.getRootNode()
+  const inPage =
+    root instanceof ShadowRoot
+      ? [...registeredSurfaces].find((surface) => surface.shadowRoot === root)?.placeholder
+      : target
+  return (
+    (target.closest('[data-entry-id]') ?? inPage?.closest('[data-entry-id]'))?.getAttribute(
+      'data-entry-id',
+    ) ?? null
+  )
+}
+
+/** Sets a state attribute on the protected surfaces that stand in `container`. */
+export function markProtectedSurfaces(container: HTMLElement, attr: string, on: boolean): void {
+  for (const { placeholder, rootElement } of registeredSurfaces) {
+    if (placeholder && container.contains(placeholder)) rootElement?.toggleAttribute(attr, on)
+  }
+}
+
 // Tracks isolated overlays that are no trust surface, such as toasts over a protected dialog, so
 // browser overlay cover checks pierce them too.
 export function registerOverlayShadowRoot(shadowRoot: ShadowRoot): () => void {
