@@ -20,6 +20,9 @@ interface Answer {
 
 const NONE: Record<string, Answer> = {}
 
+/** A source on one computer: the same one on another finds other things. */
+const nameOf = ({ key, plugin }: PluginEntry): string => `${plugin.hostId ?? ''}|${key}`
+
 function rowsOf(entry: PluginEntry, { query, result }: Answer, failed: string): SearchEntry[] {
   const { hostId, title, surface } = entry.plugin
   const own = {
@@ -63,9 +66,12 @@ export function usePluginResults(query: string): { rows: SearchEntry[]; searchin
   const sources = useShownWindowEntries('search.source')
   const asked = useMemo(() => query.trim().slice(0, PLUGIN_SEARCH_LIMITS.query), [query])
   const [answers, setAnswers] = useState(NONE)
-  const ready = sources.filter(({ plugin }) => plugin.surface.missing.length === 0)
+  const ready = useMemo(
+    () => sources.filter(({ plugin }) => plugin.surface.missing.length === 0),
+    [sources],
+  )
   // The entries are made again on every render; what they are is in their names.
-  const names = ready.map(({ key, plugin }) => `${plugin.hostId ?? ''}|${key}`).join(',')
+  const names = ready.map(nameOf).join(',')
   useEffect(() => {
     if (!asked || !names) return
     let on = true
@@ -79,7 +85,7 @@ export function usePluginResults(query: string): { rows: SearchEntry[]; searchin
             error: { code: 'request_failed', detail: errorMessage(error) },
           }))
           .then((result) => {
-            if (on) setAnswers((now) => ({ ...now, [entry]: { query: asked, result } }))
+            if (on) setAnswers((now) => ({ ...now, [name]: { query: asked, result } }))
           })
       }
     }, DEBOUNCE_MS)
@@ -91,18 +97,18 @@ export function usePluginResults(query: string): { rows: SearchEntry[]; searchin
   const rows = useMemo(
     () =>
       asked
-        ? sources.flatMap((entry) => {
-            const answer = answers[entry.key]
+        ? ready.flatMap((entry) => {
+            const answer = answers[nameOf(entry)]
             // An answer to the query before is no result of this one, and must not be run.
             if (answer?.query !== asked) return []
             const failed = t('slots.failed', { plugin: entry.plugin.title })
             return rowsOf(entry, answer, failed)
           })
         : [],
-    [sources, answers, asked, t],
+    [ready, answers, asked, t],
   )
   return {
     rows,
-    searching: asked !== '' && ready.some(({ key }) => answers[key]?.query !== asked),
+    searching: asked !== '' && ready.some((entry) => answers[nameOf(entry)]?.query !== asked),
   }
 }
