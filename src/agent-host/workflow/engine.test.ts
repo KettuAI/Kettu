@@ -10179,6 +10179,63 @@ steps:
       h.engine.close()
     }
 
+    // 2b. A failed turn that also asks keeps its error; the note on a paused question answers it.
+    {
+      let nowMs = 1_000_000
+      const sends: string[] = []
+      const extra: { now: () => number; inspectReply: string; inspectError?: string } = {
+        now: () => nowMs,
+        inspectReply: '```kettu-step-report\n{"waiting_for_user":"May I publish 1.2?"}\n```',
+        inspectError: '429 Too Many Requests',
+      }
+      const h = await makeHarnessWithRemote(async (call) => {
+        sends.push(call.text)
+        return { ok: true, data: null }
+      }, extra)
+      const { id } = await h.engine.start({
+        projectPath: '/repo',
+        workflowId: h.workflowIds.remoteFlow!,
+        text: 'Breaker test',
+        agentId: 'claude-code',
+        options: { model: 'opus' },
+        maxDurationMinutes: 10,
+      })
+      await h.settle()
+      const turnEnds = async (endedAt: number) => {
+        h.engine.onRemoteEvent({
+          kind: 'session_update',
+          hostId: 'host-mini',
+          summary: {
+            id: 'remote-s-1',
+            status: 'ready',
+            permissionCount: 0,
+            projectPath: '/remote/repo',
+            lastTurn: { reason: 'completed', endedAt },
+          } as unknown as SessionSummary,
+        })
+        await h.settle()
+      }
+      await turnEnds(1_500)
+      expect(h.engine.get(id).rounds[0]!.stuck?.detail).toBe('429 Too Many Requests')
+
+      delete extra.inspectError
+      await h.engine.retry(id, 'remote-build', null)
+      await turnEnds(2_000)
+      expect(h.engine.get(id).rounds[0]!.question).toBe('May I publish 1.2?')
+      nowMs += 10 * 60_000
+      h.engine.checkCircuitBreakers()
+      await h.settle()
+      sends.length = 0
+      await h.engine.extendCircuitBreaker(id, { note: 'Yes, publish it.' })
+      await h.settle()
+      expect(sends).toEqual([expect.stringContaining('Yes, publish it.')])
+      expect(h.engine.get(id).rounds[0]!.question).toBeUndefined()
+      extra.inspectReply = '```kettu-step-report\n{"outcome":"Done","note":"Finished"}\n```'
+      await turnEnds(3_000)
+      expect(h.engine.get(id).status).toBe('done')
+      h.engine.close()
+    }
+
     // 3. reopenRound() on working remote round when send_session returns offline.
     {
       const h = await makeHarnessWithRemote(async () => ({
@@ -12522,5 +12579,107 @@ steps:
     })
     await h.settle()
     expect(h.engine.get(task.id)).toMatchObject({ status: 'done' })
+  })
+  it('keeps the error of a turn that failed with its question in the reply (#10591)', async () => {
+    const h = await harness({ workflows: { one: ONE }, usesStructuredReport: () => true })
+    const task = await h.start('one')
+    h.engine.turnEnded(h.sessionOf(task.id, 'ship'), {
+      byUser: false,
+      error: '429 Too Many Requests',
+      output: '```kettu-step-report\n{"waiting_for_user":"May I publish 1.2?"}\n```',
+      structuredReport: true,
+    })
+    await h.settle()
+    const round = h.engine.get(task.id).rounds[0]!
+    expect(round.stuck).toEqual({ reason: 'no_report', detail: '429 Too Many Requests' })
+    expect(round.question).toBeUndefined()
+  })
+
+  it('refuses picks until the user answers (#10590)', async () => {
+    const h = await harness({ workflows: { parallel: PARALLEL } })
+    const task = await h.start('parallel')
+    const id = h.sessionOf(task.id, 'split')
+    expect((await h.engine.report(id, done)).next.kind).toBe('pick')
+    const question = 'Which agent does the back end?'
+    expect((await h.engine.report(id, { ...ask, question })).accepted).toBe(true)
+    const picks = ['front', 'back'].map((step) => ({
+      step,
+      agent: 'codex',
+      model: 'gpt',
+      effort: null,
+      reason: 'ok',
+    }))
+    const refused = await h.engine.pick(id, picks)
+    expect(refused).toMatchObject({ accepted: false, next: { kind: 'retry' } })
+    const { detail } = refused.checks[0]!.lines[0]!
+    expect(detail).toContain(question)
+    expect(detail).toContain('before calling pick_step_agents')
+    expect(h.engine.get(task.id).rounds).toHaveLength(1)
+
+    h.engine.turnStarted(id, { byUser: true })
+    await h.settle()
+    expect((await h.engine.pick(id, picks)).accepted).toBe(true)
+    await h.settle()
+    expect(h.engine.get(task.id).rounds).toHaveLength(3)
+  })
+
+  describe('paused by the circuit breaker (#10587)', () => {
+    /** Both branches ask, then the time limit pauses the task. */
+    async function paused() {
+      let clock = 1_000_000
+      const h = await harness({ workflows: { parallel: PARALLEL }, now: () => clock })
+      const task = await h.engine.start({
+        projectPath: '/repo',
+        workflowId: h.workflowIds.parallel!,
+        text: 'Add an export button',
+        agentId: 'claude-code',
+        options: { model: 'opus' },
+        maxDurationMinutes: 10,
+      })
+      await h.settle()
+      const split = h.sessionOf(task.id, 'split')
+      await h.engine.report(split, done)
+      await h.engine.pick(
+        split,
+        ['front', 'back'].map((step) => ({
+          step,
+          agent: 'codex',
+          model: 'gpt',
+          effort: null,
+          reason: 'ok',
+        })),
+      )
+      await h.settle()
+      const ids = ['front', 'back'].map((step) => h.sessionOf(task.id, step))
+      for (const id of ids) {
+        expect((await h.engine.report(id, ask)).accepted).toBe(true)
+        h.engine.turnEnded(id, { byUser: false })
+      }
+      clock += 10 * 60_000
+      h.engine.checkCircuitBreakers()
+      await h.settle()
+      expect(h.engine.get(task.id).circuitBreaker?.tripped).toBeTruthy()
+      h.sent.length = 0
+      return { h, task, ids }
+    }
+
+    it('takes the note as the answer of every step that asked', async () => {
+      const { h, task, ids } = await paused()
+      await h.engine.extendCircuitBreaker(task.id, { note: 'Yes, publish it.' })
+      await h.settle()
+      expect(h.engine.get(task.id).needs).toEqual([])
+      expect(h.sent.map((message) => message.sessionId)).toEqual(ids)
+      for (const message of h.sent) expect(message.text).toContain('Yes, publish it.')
+      for (const id of ids) expect((await h.engine.report(id, done)).accepted).toBe(true)
+    })
+
+    it('goes on waiting for every answer without a note', async () => {
+      const { h, task, ids } = await paused()
+      await h.engine.extendCircuitBreaker(task.id, {})
+      await h.settle()
+      expect(h.sent).toEqual([])
+      expect(h.engine.get(task.id).needs).toHaveLength(2)
+      for (const id of ids) expect((await h.engine.report(id, done)).accepted).toBe(false)
+    })
   })
 })
