@@ -1,3 +1,5 @@
+import { lazySoon } from '@renderer/components/lazy-part'
+import { PartBoundary } from '@renderer/components/part-boundary'
 import { useState, type ReactNode } from 'react'
 import {
   Add01Icon,
@@ -20,7 +22,6 @@ import {
   DropdownMenuSeparator,
   DropdownMenuTrigger,
 } from '@renderer/components/ui/dropdown-menu'
-import { HostFolderDialog } from '@renderer/features/session/new-session/host-folder-dialog'
 import { HostIcon } from '@renderer/features/settings/remote-parts'
 import { Glyph, MenuGlyph } from '@renderer/features/shell/glyph'
 import { cn } from '@renderer/lib/utils'
@@ -33,6 +34,12 @@ import { useHostLabel } from './host-label'
 import { locateCurrentSession, useActiveSessionLocateState } from './reveal-session'
 import { setAllGroupsCollapsed } from './sidebar-group-actions'
 import { HeadingShowOnlySubMenu, HeadingSortSubMenu, type SortScope } from './sidebar-menu-parts'
+
+const HostFolderDialog = lazySoon(() =>
+  import('@renderer/features/session/new-session/host-folder-dialog').then((module) => ({
+    default: module.HostFolderDialog,
+  })),
+)
 
 /** Locate the session in front; off while the list cannot show it. */
 function LocateItem() {
@@ -255,22 +262,24 @@ export function ProjectsHeadingTools({
         </DropdownMenu>
       )}
       {browsing !== null && (
-        <HostFolderDialog
-          hostId={browsing}
-          open
-          onOpenChange={(next) => {
-            if (!next) setBrowsing(null)
-          }}
-          onOpened={(path) => {
-            setBrowsing(null)
-            newSession(path)
-          }}
-          onNoProject={() => {
-            const hostId = browsing
-            setBrowsing(null)
-            newSession(null, true, hostId)
-          }}
-        />
+        <PartBoundary>
+          <HostFolderDialog
+            hostId={browsing}
+            open
+            onOpenChange={(next) => {
+              if (!next) setBrowsing(null)
+            }}
+            onOpened={(path) => {
+              setBrowsing(null)
+              newSession(path)
+            }}
+            onNoProject={() => {
+              const hostId = browsing
+              setBrowsing(null)
+              newSession(null, true, hostId)
+            }}
+          />
+        </PartBoundary>
       )}
     </>
   )
