@@ -453,6 +453,91 @@ test('files, programs and Git work on a computer the test makes up', async () =>
   await assert.rejects(reader.call('process.run', { command: 'ls' }), /"process.run"/)
 })
 
+test('options Kettu refuses are refused with its words', async () => {
+  const { calls } = JSON.parse(
+    readFileSync(path.join(import.meta.dirname, 'capabilities.json'), 'utf8'),
+  )
+  const permissions = [
+    'files.read',
+    'files.write',
+    'process.run',
+    'git.read',
+    'git.write',
+    'sessions.summary',
+    'sessions.content',
+    'sessions.start',
+    'sessions.control',
+    'workspace.read',
+    'usage.read',
+  ]
+  const plugin = loadPluginFromSource(
+    {
+      manifest: { name: 'strict', extensions: { 'sh.kettu': { permissions } } },
+      source: '',
+    },
+    { files: { projects: { app: { 'a.txt': 'one', 'b.txt': 'two' } } } },
+  )
+  const app = { project: 'app' }
+  const text = 'must be non-blank text of at most'
+  /** @type {[string, unknown, string][]} */
+  const refused = [
+    ['files.list', { ...app, cursor: null }, `cursor ${text} 8192 characters`],
+    ['files.list', { ...app, limit: null }, 'limit must be a whole number from 1 to 5000'],
+    ['files.list', { ...app, recursive: 'yes' }, 'recursive must be true or false'],
+    [
+      'files.search',
+      { ...app, query: 'a', cursor: 'x' },
+      'cursor must be the nextCursor of the answer before',
+    ],
+    ['files.write', { ...app, path: 'a', base64: '?' }, 'base64 is not valid base64'],
+    ['process.run', { command: 'ls', env: { A: 1 } }, 'env.A must be text'],
+    ['git.log', { ...app, cursor: null }, `cursor ${text} 20 characters`],
+    [
+      'git.commit',
+      { ...app, message: 'x', paths: ['../a'] },
+      "paths[0] must be a path from the repository's top folder, as git.changes gives it",
+    ],
+    ['sessions.start', { prompt: 'Hi', project: 'app' }, "app is not a project of the user's"],
+    [
+      'sessions.start',
+      { prompt: 'Hi', project: 'github.com/a/b' },
+      "github.com/a/b is not a project of the user's",
+    ],
+    ['sessions.start', { project: '/code/app' }, `prompt ${text} 100000 characters`],
+    ['sessions.start', { prompt: 'Hi', model: 'x' }, 'The options has no option model'],
+    ['sessions.list', { limit: 1_000 }, 'limit must be a whole number from 1 to 200'],
+    [
+      'sessions.read',
+      { id: 's1', toolOutput: 1 },
+      'toolOutput cuts the output of tool calls; ask for them with tools: true',
+    ],
+    ['sessions.stop', {}, `id ${text} 200 characters`],
+    ['workspace.tasks', { cursor: null }, `cursor ${text} 200 characters`],
+    ['workspace.agents', { limit: 1 }, 'The options has no option limit'],
+    ['usage.buckets.list', { from: 0 }, 'to is missing: give a time in milliseconds'],
+  ]
+  for (const [call, options, message] of refused) {
+    await assert.rejects(plugin.call(call, options), { message }, call)
+  }
+  // No call that takes its options as one object lets a misspelled one through.
+  const checked = Object.keys(calls).filter(
+    (call) =>
+      /^(?:files|process|git|sessions|workspace)\./.test(call) &&
+      !['process.list', 'sessions.get', 'sessions.limits'].includes(call),
+  )
+  for (const call of [...checked, 'usage.buckets.list']) {
+    await assert.rejects(plugin.call(call, { misspelled: 1 }), /has no option misspelled/, call)
+  }
+
+  await plugin.call('sessions.start', { prompt: 'Hi', project: '/code/app' })
+  assert.equal(plugin.sessionActions.length, 1)
+  const first = /** @type {any} */ (await plugin.call('files.list', { ...app, limit: 1 }))
+  const { entries } = /** @type {any} */ (
+    await plugin.call('files.list', { ...app, limit: 1, cursor: first.nextCursor })
+  )
+  assert.equal(entries[0].path, 'b.txt')
+})
+
 test('every call of the plugin API has a stand-in', async () => {
   const { calls } = JSON.parse(
     readFileSync(path.join(import.meta.dirname, 'capabilities.json'), 'utf8'),

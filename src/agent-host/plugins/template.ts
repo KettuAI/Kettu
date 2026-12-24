@@ -5,6 +5,7 @@
 import apiPackage from '../../../packages/plugin-api/package.json?raw'
 import apiCapabilities from '../../../packages/plugin-api/capabilities.json?raw'
 import apiKettuTools from '../../../packages/plugin-api/kettu-tools.json?raw'
+import apiChecks from '../../../packages/plugin-api/checks.mjs?raw'
 import apiFiles from '../../../packages/plugin-api/files.d.ts?raw'
 import apiTypes from '../../../packages/plugin-api/index.d.ts?raw'
 import apiLicense from '../../../packages/plugin-api/LICENSE?raw'
@@ -37,6 +38,7 @@ export function apiFilesOf(): TemplateFile[] {
     { path: `${API}/files.d.ts`, text: apiFiles },
     { path: `${API}/capabilities.json`, text: apiCapabilities },
     { path: `${API}/kettu-tools.json`, text: apiKettuTools },
+    { path: `${API}/checks.mjs`, text: apiChecks },
     { path: `${API}/testing.mjs`, text: apiTesting },
     { path: `${API}/testing-background.mjs`, text: apiTestingBackground },
     { path: `${API}/testing-computer.mjs`, text: apiTestingComputer },
