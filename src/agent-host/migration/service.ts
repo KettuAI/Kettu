@@ -4,6 +4,7 @@
 // Memory, Routines, and ProjectScripts — without ever mutating external tool directories or
 // executing repo init scripts.
 
+import { append } from '@shared/append'
 import { randomUUID } from 'node:crypto'
 import { stat } from 'node:fs/promises'
 import path from 'node:path'
@@ -938,7 +939,7 @@ export class MigrationService {
             createdBotIds.push(created.id)
             if (workspace) {
               offlinePackage?.onRestored()
-              skippedItems.push(...workspace.skipped)
+              append(skippedItems, workspace.skipped)
             }
 
             if (workspace && workspace.files.length > 0) {
