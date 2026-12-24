@@ -49,9 +49,7 @@ import {
   type DocAsk,
   type DocBox,
   type DocHeading,
-  type DocKept,
   type DocReport,
-  type DocSaveState,
   type DocState,
   type DocWriting,
 } from '@shared/artifact-runtime/document-sheet'
@@ -75,13 +73,7 @@ import { DOC_SIZES, setDocSize, useDocSize } from '@renderer/stores/artifact-doc
 import { closeViewer, openViewer, useViewerStore } from '@renderer/stores/viewer'
 import { ArtifactIframe } from './artifact-iframe'
 import { useFollowScroll, type AgentFollow } from './agent-follow-model'
-import {
-  dropPendingDocument,
-  dropUnsaved,
-  keepPendingDocument,
-  keepUnsaved,
-  useArtifactUnsavedStore,
-} from '@renderer/stores/artifact-unsaved'
+import { dropUnsaved, useArtifactUnsavedStore } from '@renderer/stores/artifact-unsaved'
 import {
   saveArtifactScroll,
   savedArtifactScroll,
@@ -96,6 +88,8 @@ import type { SheetAgent } from './page-sheet'
 import { Waiting } from './page-frame'
 import { sheetSave } from './sheet-save'
 import { useSheetUnsaved } from './unsaved'
+import { CLIENT } from './viewer-edits'
+import { useFrameKept } from './use-frame-kept'
 import { useDocParagraphs } from './use-doc-paragraphs'
 import { SaveChip } from './tool-parts'
 import { framePageUrl, type ShownVersion } from './use-artifact'
@@ -334,13 +328,12 @@ export function DocumentSheet({
   }, [])
   const [format, setFormat] = useState<Format | null>(null)
   const [save, setSave] = useState<Save | null>(null)
-  const pendingKeptRef = useRef<DocKept | null>(null)
-  const saveStateRef = useRef<DocSaveState | null>(null)
+  const { place, frameKept, frame, renewFrame } = useFrameKept(id, 'document')
   const [loaded, setLoaded] = useState(false)
   // A change typed that did not confirm saved before the viewer was left, to verify or restore.
   const kept = useArtifactUnsavedStore((s) => {
     const failed = s.byId[id]?.document
-    if (failed?.kind === 'document') return failed.kept
+    if (failed?.kind === 'document') return failed.from === frame ? null : failed.kept
     return s.pendingDocuments[id] ?? null
   })
 
@@ -367,14 +360,16 @@ export function DocumentSheet({
     failed: !!save && ['failed', 'conflict', 'refused'].includes(save.state),
     onRetry: () => ask('retry'),
     onDiscard: () => {
-      pendingKeptRef.current = null
-      saveStateRef.current = null
+      frameKept.reset()
       setSave(null)
       dropUnsaved(id, 'document')
     },
   })
   const attachFrame = useCallback((el: HTMLIFrameElement | null) => link.attach(el), [link])
-  const handlePortReady = useCallback(() => link.loaded(), [link])
+  const handlePortReady = useCallback(() => {
+    renewFrame()
+    link.loaded()
+  }, [link, renewFrame])
   const handleLoaded = useCallback(() => setLoaded(true), [])
 
   // What changed, and Changes, which shows its earlier words in the text.
@@ -470,6 +465,7 @@ export function DocumentSheet({
   const bylineKey = byline.join('\n')
   useEffect(() => {
     const state: DocState = {
+      client: CLIENT,
       embed: embedded,
       pad,
       size,
@@ -560,20 +556,13 @@ export function DocumentSheet({
     }
   }, [])
 
-  // Keep any in-progress edit diff as an unmount/reload safety net in case the iframe's flush
-  // cannot complete before teardown (for example large documents or offline failures).
+  // An edit still on its way to be saved is kept as the frame goes or loads again, since its last
+  // save may not get through.
   useEffect(() => {
-    pendingKeptRef.current = null
-    saveStateRef.current = null
+    frameKept.reset()
     resetUnsaved()
-    return () => {
-      const pending = pendingKeptRef.current
-      const currentState = saveStateRef.current
-      if (pending && (currentState === 'editing' || currentState === 'saving')) {
-        keepPendingDocument(id, { ...pending, autoSave: true })
-      }
-    }
-  }, [id, reloads, resetUnsaved])
+    return () => frameKept.leave(place)
+  }, [frameKept, place, reloads, resetUnsaved])
 
   const typedOnce = useRef(false)
   const onReport = useRef<(doc: DocReport) => void>(() => {})
@@ -697,28 +686,15 @@ export function DocumentSheet({
               ? prev
               : doc,
           )
-          saveStateRef.current = doc.state
           if (!typedOnce.current && doc.state === 'saving') {
             typedOnce.current = true
             onTyped()
           }
-          if (doc.state === 'saved' || doc.kept === null) {
-            pendingKeptRef.current = null
-            dropUnsaved(id, 'document')
-          } else if (
-            doc.state === 'failed' ||
-            doc.state === 'conflict' ||
-            doc.state === 'refused'
-          ) {
-            const unsaved = doc.kept ?? pendingKeptRef.current
-            pendingKeptRef.current = unsaved
-            dropPendingDocument(id)
-            if (unsaved)
-              keepUnsaved(id, { kind: 'document', kept: { ...unsaved, autoSave: false } })
-          } else if (doc.kept !== undefined) {
-            pendingKeptRef.current = doc.kept
-          }
+          frameKept.report(place, doc)
           reportSaveState(doc.state)
+          return
+        case 'kept':
+          frameKept.long(place, doc.seq, doc.kept)
           return
         case 'copy': {
           // The frame may not write the clipboard, so its code blocks copy through this window.

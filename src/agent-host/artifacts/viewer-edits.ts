@@ -60,14 +60,12 @@ export class ViewerEdits {
     return this.holders.has(id)
   }
 
-  /** The user's save landed: a window that went away was saving as it did. */
-  versioned(id: string): void {
-    for (const [client, holder] of [...(this.holders.get(id) ?? [])]) {
-      if (!holder.left) continue
-      this.forget(id, client)
-      for (const [key, answer] of [...this.asked]) {
-        if (key.startsWith(`${id}\0${client}\0`)) answer(null)
-      }
+  /** A save of the window `client` landed: where it went away, it was saving as it did. */
+  landed(id: string, client: string): void {
+    if (!this.holders.get(id)?.get(client)?.left) return
+    this.forget(id, client)
+    for (const [key, answer] of [...this.asked]) {
+      if (key.startsWith(`${id}\0${client}\0`)) answer(null)
     }
   }
 

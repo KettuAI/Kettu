@@ -59,7 +59,7 @@ export function MarketRailToggleButton() {
   return (
     <button
       type="button"
-      className="ui-as-icon-btn mk4-rail-toggle app-region-no-drag"
+      className="ui-as-icon-btn mk4-rail-toggle"
       aria-label={t('rail.openSections')}
       aria-expanded={drawerOpen}
       onClick={() => openDrawer()}
@@ -99,7 +99,7 @@ export function RailAddButton({ disabled, onAdd }: { disabled: boolean; onAdd: (
   return (
     <button
       type="button"
-      className="ui-as-icon-btn mk4-rail__add app-region-no-drag"
+      className="ui-as-icon-btn mk4-rail__add"
       disabled={disabled}
       aria-label={t('add.button')}
       onClick={onAdd}
@@ -128,7 +128,7 @@ function RailSearchField({
   const filled = value.trim().length > 0
 
   return (
-    <label className="mk4-search app-region-no-drag" data-filled={filled || undefined}>
+    <label className="mk4-search" data-filled={filled || undefined}>
       <Icon icon={Search01Icon} size={15} />
       <input
         ref={inputRef}
@@ -184,7 +184,7 @@ function RailRow({ row, compact }: { row: RailRowDef; compact: boolean }) {
   const button = (
     <button
       type="button"
-      className="ui-as-side__item app-region-no-drag"
+      className="ui-as-side__item"
       data-market-tab={row.id}
       aria-current={row.selected ? 'page' : undefined}
       aria-label={compact ? tooltipText : undefined}
@@ -422,7 +422,7 @@ export function MarketRail({
                     render={
                       <button
                         type="button"
-                        className="mk4-railbtn app-region-no-drag"
+                        className="mk4-railbtn"
                         data-card=""
                         data-filled={searchQuery.trim().length > 0 || undefined}
                         aria-label={t('page.search')}
@@ -469,7 +469,7 @@ export function MarketRail({
               {onCloseOverlay && (
                 <button
                   type="button"
-                  className="ui-as-icon-btn app-region-no-drag"
+                  className="ui-as-icon-btn"
                   aria-label={t('rail.closeSections')}
                   onClick={onCloseOverlay}
                 >

@@ -11,6 +11,7 @@ import {
   RUNTIME_VERSION,
   type RuntimeAnswer,
 } from '@shared/artifact-capabilities'
+import { isContentWrite } from '@shared/artifact-runtime/content'
 import type { HostLink } from '@shared/remote/link'
 
 let relays = 0
@@ -48,12 +49,7 @@ export async function waitForFrameRuntimeWrites(frameUrl: string): Promise<void>
 }
 
 function isContentWriteMessage(message: unknown): boolean {
-  const payload = (typeof message === 'object' && message !== null ? message : {}) as {
-    kind?: unknown
-    cap?: unknown
-    op?: unknown
-  }
-  return payload.kind === 'call' && payload.cap === 'content' && payload.op === 'write'
+  return typeof message === 'object' && message !== null && isContentWrite(message)
 }
 
 /**

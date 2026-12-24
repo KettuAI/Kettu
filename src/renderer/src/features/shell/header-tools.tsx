@@ -62,7 +62,7 @@ import { usePhoneWindow } from './narrow'
 import { reopenSidePanel } from './open-surfaces'
 import { requestSurfaceListFocus, SURFACE_ICON } from './surface-rows'
 import { PaneIcon } from './panel-button'
-import { NoDrag } from './top-bar'
+import { BarGroup } from './top-bar'
 import {
   computeTopBarToolSlots,
   subscribeTopBarOuterMetrics,
@@ -138,7 +138,7 @@ export function HeaderTools({
   const hidden = tools.filter((tool) => !buttons.includes(tool))
   useGlideRows(ref, '.kp-tool')
   return (
-    <NoDrag ref={ref} className="kp-bar-tools ks-glide-zone">
+    <BarGroup ref={ref} className="kp-bar-tools ks-glide-zone">
       <GlideHighlight className="rounded-lg bg-hover" />
       {summary && onRename && onNewSubSession && (
         <SessionMoreMenu
@@ -164,7 +164,7 @@ export function HeaderTools({
       ))}
       <ClosePaneButton />
       <SidePanelButton panel={panel} projectPath={projectPath} hiddenTools={hidden} />
-    </NoDrag>
+    </BarGroup>
   )
 }
 

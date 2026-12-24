@@ -44,7 +44,6 @@
   align-items: center;
   gap: calc(6px * var(--spacing-scale));
   min-width: 0;
-  -webkit-app-region: no-drag;
 }
 .k-u__fresh {
   display: inline-flex;
@@ -468,7 +467,6 @@
   padding: 10px var(--k-u-side);
   background: var(--panel);
   transition: padding-left var(--duration-sm) ease;
-  -webkit-app-region: no-drag;
 }
 .k-u-bar[data-stuck]::after {
   content: '';
@@ -670,7 +668,6 @@
   min-width: 0;
   padding: 8px 0 0;
   transition: opacity var(--duration-sm) ease;
-  -webkit-app-region: no-drag;
 }
 .k-u__drill[data-away] {
   opacity: 0.5;

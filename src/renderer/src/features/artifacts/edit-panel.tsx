@@ -29,6 +29,7 @@ import { useEditorState, type ArtifactEditor, type Picked } from './editor'
 import { expectedDomText, isDomTextMismatch } from './edit-text'
 import { CardHead, KeptNote, Notice, SaveChip, UndoButton } from './tool-parts'
 import { useUnsaved } from './unsaved'
+import { CLIENT } from './viewer-edits'
 import { trackEdits, useViewerEdits } from './viewer-edits'
 import { useEditRun } from './use-edit-run'
 
@@ -453,6 +454,7 @@ export function EditPanel({
           offset: to.offset,
           style: Object.keys(change.style).length > 0 ? change.style : null,
           text: change.text,
+          client: CLIENT,
         })
         wrote.current = made
         landed.current = snapshot

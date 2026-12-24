@@ -48,6 +48,8 @@ export async function writeContent(
     id: string
     baseVersion: number
     text: string
+    /** The user's window that saves. */
+    client?: string
     files?: readonly { path: string; data: Uint8Array }[]
   },
 ): Promise<{ version: number }> {
@@ -111,6 +113,7 @@ export async function writeContent(
     author: null,
     note: null,
     type,
+    client: input.client,
   })
 }
 

@@ -130,7 +130,6 @@ function useActivityDrawing() {
       <ThemedControl
         of={themed}
         control={button}
-        keep="app-region-no-drag"
         data={{
           ...data,
           detail: data.detail ?? undefined,
