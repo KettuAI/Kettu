@@ -86,6 +86,7 @@ const everything = (name: string): boolean => {
 
 const MAX_DEPTH = 8
 const MAX_FOLDERS = 8
+const MAX_NAMES = 64
 
 /** A folder: from the root, from the user's home, or from one the text does not tell. */
 interface Place {
@@ -185,7 +186,8 @@ class Reading {
   }
 
   private from(folder: Place, path: string): Place {
-    return /^[$`]/.test(path) ? { from: '?', names: [] } : walk(folder, path)
+    const to = walk(folder, path)
+    return /^[$`]/.test(path) || to.names.length > MAX_NAMES ? { from: '?', names: [] } : to
   }
 
   read(text: string, certainty: Certainty, depth = 0): void {
