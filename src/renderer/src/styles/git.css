@@ -1011,6 +1011,145 @@
   flex: 0 1 calc(232px * var(--ui-scale));
   width: calc(232px * var(--ui-scale));
   min-width: calc(120px * var(--ui-scale));
+  transition:
+    width 160ms ease,
+    flex-basis 160ms ease;
+}
+.kg-max-search[data-expanded] {
+  flex: 0 1 calc(420px * var(--ui-scale));
+  width: min(calc(420px * var(--ui-scale)), 38vw);
+}
+@media (prefers-reduced-motion: reduce) {
+  .kg-max-search {
+    transition: none;
+  }
+}
+:root[data-reduce-motion='always'] .kg-max-search {
+  transition: none;
+}
+
+/* Unified single-field commit filter: chips + inline typing + floating suggestion menu. */
+.kg-filter-field {
+  gap: calc(5px * var(--spacing-scale));
+  padding-inline: calc(8px * var(--spacing-scale));
+  cursor: text;
+}
+.kg-filter-field__track {
+  display: flex;
+  flex: 1 1 0%;
+  align-items: center;
+  gap: calc(4px * var(--spacing-scale));
+  min-width: 0;
+  height: 100%;
+  overflow-x: auto;
+  scrollbar-width: none;
+}
+.kg-filter-field__track::-webkit-scrollbar {
+  display: none;
+}
+.kg-filter-tok {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  gap: calc(3px * var(--spacing-scale));
+  height: calc(18px * var(--ui-scale));
+  max-width: calc(180px * var(--ui-scale));
+  padding: 0 calc(3px * var(--spacing-scale)) 0 calc(5px * var(--spacing-scale));
+  border-radius: calc(4px * var(--ui-scale));
+  background: var(--primary-hover-from);
+  color: var(--primary-foreground);
+  font-size: calc(11.5px * var(--ui-scale));
+  line-height: calc(18px * var(--ui-scale));
+  font-weight: var(--weight-medium);
+  white-space: nowrap;
+}
+.kg-filter-tok__x {
+  display: inline-grid;
+  flex: none;
+  place-items: center;
+  width: calc(14px * var(--ui-scale));
+  height: calc(14px * var(--ui-scale));
+  border-radius: calc(3px * var(--ui-scale));
+  color: currentcolor;
+  opacity: 0.72;
+}
+.kg-filter-tok__x:hover {
+  opacity: 1;
+  background: color-mix(in srgb, currentcolor 14%, transparent);
+}
+.kg-filter-field__input {
+  flex: 1 0 calc(44px * var(--ui-scale));
+  min-width: calc(44px * var(--ui-scale));
+  height: 100%;
+  background: transparent;
+  font-size: var(--text-small);
+  color: var(--text-primary);
+  outline: none;
+}
+.kg-filter-field__input::placeholder {
+  color: var(--text-placeholder);
+}
+.kg-filter-field__clear {
+  display: inline-grid;
+  flex: none;
+  place-items: center;
+  width: calc(18px * var(--ui-scale));
+  height: calc(18px * var(--ui-scale));
+  margin-inline-end: calc(-2px * var(--spacing-scale));
+  border-radius: calc(4px * var(--ui-scale));
+  color: var(--text-tertiary);
+}
+.kg-filter-field__clear:hover {
+  color: var(--text-primary);
+  background: var(--bg-hover);
+}
+.kg-filter-menu {
+  position: relative;
+  isolation: isolate;
+  overflow-x: hidden;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  padding: calc(4px * var(--spacing-scale));
+  border-radius: calc(9px * var(--ui-scale));
+  pointer-events: auto;
+}
+.kg-filter-menu--inline {
+  margin-top: calc(4px * var(--spacing-scale));
+  padding: calc(4px * var(--spacing-scale)) 0 0;
+  border-top: var(--git-line-width) solid var(--git-line);
+  border-radius: 0;
+}
+.kg-filter-menu__head {
+  display: flex;
+  flex: none;
+  align-items: center;
+  height: calc(24px * var(--ui-scale));
+  padding-inline: calc(8px * var(--spacing-scale));
+  font-size: var(--text-caption);
+  font-weight: var(--weight-semibold);
+  color: var(--text-tertiary);
+  user-select: none;
+}
+.kg-filter-menu__item {
+  position: relative;
+  width: 100%;
+  font-size: var(--text-control);
+  color: var(--text-primary);
+  outline: none;
+}
+.kg-filter-av {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  justify-content: center;
+  width: calc(14px * var(--ui-scale));
+  height: calc(14px * var(--ui-scale));
+  overflow: hidden;
+  border-radius: 9999px;
+  font-size: calc(7.5px * var(--ui-scale));
+  outline: 1px solid
+    light-dark(rgb(from var(--fill-ink) r g b / 12%), rgb(from var(--fill-ink) r g b / 16%));
+  outline-offset: -1px;
 }
 .kg-max-bar__tabs {
   margin-inline-start: calc(4px * var(--spacing-scale));
@@ -1025,6 +1164,10 @@
   .kg-max-search {
     flex-basis: calc(164px * var(--ui-scale));
     width: calc(164px * var(--ui-scale));
+  }
+  .kg-max-search[data-expanded] {
+    flex-basis: calc(260px * var(--ui-scale));
+    width: min(calc(260px * var(--ui-scale)), 36vw);
   }
 }
 @container kg-max-bar (max-width: 660px) {

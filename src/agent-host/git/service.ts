@@ -57,12 +57,8 @@ import {
   readFileDiff,
   readIncoming,
 } from './details'
-import {
-  normalizeBranchGraphOptions,
-  readBranchGraph,
-  readBranchGraphRefs,
-  type BranchGraphRefsSnapshot,
-} from './graph'
+import type { BranchGraphRefsSnapshot } from './graph'
+import { executeBranchGraphRead, GraphRequestTracker } from './graph-requests'
 import {
   canChangeRepository,
   canMutateGitHubReference,
@@ -361,6 +357,7 @@ export function createGitService(
 
   const projects = new Map<string, ProjectState>()
   const revertUndoStore = new RevertUndoStore(now)
+  const graphRequests = new GraphRequestTracker()
   /** Canonical state by normalized repository root (`--show-toplevel`), shared across subfolders. */
   const repoStates = new Map<string, ProjectState>()
   const rootVerifications = new Map<string, Promise<ProjectState>>()
@@ -2271,6 +2268,7 @@ export function createGitService(
     referenceWatchers: references.referenceWatchers,
 
     releaseAll(subscriberId) {
+      graphRequests.cancelOwner(subscriberId)
       references.release(subscriberId)
       const prefix = `${subscriberId}\0`
       for (const state of uniqueStates()) {
@@ -2913,45 +2911,27 @@ export function createGitService(
       const status = await knownStatus(state)
       const active = resolveState(state)
       if (!status.repo) throw new Error(t('git.notRepository'))
-      const normalized = normalizeBranchGraphOptions(options)
-      const scopeKey = normalized.ref ? `ref:${normalized.ref}` : normalized.head ? 'head' : 'all'
-      const pageKey = `${normalized.limit}:${normalized.skip}:${scopeKey}:${normalized.stats ? 'stats' : 'plain'}`
-      const epoch = active.refsEpoch
-      if (active.watcher?.alive === true && active.graphCache.refsEpoch === epoch) {
-        const cached = lruGet(active.graphCache.pages, pageKey)
-        if (cached) return cached
-      }
-      return dedupeInFlight(active.graphLoads, `${epoch}:${pageKey}`, async () => {
-        const repoRoot = status.repo!.root
-        const cachedRefs =
-          active.watcher?.alive === true && active.graphCache.refsEpoch === epoch
-            ? active.graphCache.refs
-            : null
-        const refs =
-          cachedRefs ??
-          (await dedupeInFlight(active.graphRefsLoads, String(epoch), async () => {
-            const snapshot = await readBranchGraphRefs(exec, repoRoot)
-            if (active.refsEpoch === epoch) {
-              if (active.graphCache.refsEpoch !== epoch) {
-                active.graphCache.pages.clear()
-                active.graphCache.refsEpoch = epoch
-              }
-              active.graphCache.refs = snapshot
-            }
-            return snapshot
-          }))
-        const page = await readBranchGraph(exec, repoRoot, normalized, refs)
-        if (active.refsEpoch === epoch) {
-          if (active.graphCache.refsEpoch !== epoch) {
-            active.graphCache.pages.clear()
-            active.graphCache.refs = null
-            active.graphCache.refsEpoch = epoch
-          }
-          if (active.graphCache.refs === null) active.graphCache.refs = refs
-          lruSet(active.graphCache.pages, pageKey, page, GRAPH_CACHE_SIZE)
-        }
-        return page
-      })
+      return executeBranchGraphRead(
+        graphRequests,
+        {
+          exec,
+          repoRoot: status.repo.root,
+          watcherAlive: active.watcher?.alive === true,
+          getRefsEpoch: () => active.refsEpoch,
+          graphCache: active.graphCache,
+          graphRefsLoads: active.graphRefsLoads,
+          graphLoads: active.graphLoads,
+          cacheSize: GRAPH_CACHE_SIZE,
+          lruGet,
+          lruSet,
+          dedupe: dedupeInFlight,
+        },
+        options,
+      )
+    },
+
+    cancelGraph(ownerId, requestId) {
+      return graphRequests.cancel(ownerId, requestId)
     },
 
     pullRequest: references.pullRequest,
@@ -3139,6 +3119,7 @@ export function createGitService(
 
     async dispose() {
       disposed = true
+      graphRequests.abortAll()
       revertUndoStore.clear()
       references.stop()
       for (const entry of autoFixWatches.values()) clearAutoFixTimer(entry)

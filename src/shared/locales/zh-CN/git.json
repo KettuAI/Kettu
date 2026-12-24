@@ -352,6 +352,29 @@
         "two": "{{first}} 和 {{second}}",
         "many": "{{first}} 等 {{count}} 人",
         "separator": "、"
+      },
+      "filter": {
+        "sectionFilter": "筛选",
+        "sectionRecent": "最近用过",
+        "offerMessage": "说明里有“{{value}}”",
+        "offerPath": "路径里有“{{value}}”",
+        "offerText": "提交里加过或删过“{{value}}”",
+        "tokenMessage": "说明：{{value}}",
+        "tokenAuthor": "作者：{{value}}",
+        "tokenPath": "路径：{{value}}",
+        "tokenText": "改动：{{value}}",
+        "date7d": "最近 7 天",
+        "date30d": "最近 30 天",
+        "date90d": "最近 90 天",
+        "dateSince": "{{date}} 之后",
+        "removeToken": "移除筛选：{{label}}",
+        "clear": "清除筛选",
+        "noMatches": "没有符合的提交",
+        "searching": "正在筛选提交…",
+        "searchingContent": "正在搜索提交内容…",
+        "stop": "停止",
+        "stopped": "已停止搜索",
+        "retry": "重试"
       }
     },
     "maximized": {
