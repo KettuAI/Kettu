@@ -22,7 +22,6 @@ import type { CommentAnchor, CommentThread } from '@shared/artifact-comments'
 import { ARTIFACT_ENTRY } from '@shared/artifact-files'
 import { RUNTIME_VERSION } from '@shared/artifact-runtime/page-messages'
 import {
-  BOOK_INPUT_CHARS,
   BOOK_TRACKED,
   type BookBox,
   type BookFormat,
@@ -36,9 +35,8 @@ import {
   parseCell,
   parseRange,
   SHEET_FILLS,
-  SHEET_LIMITS,
 } from '@shared/artifact-sheet'
-import { editedCellText, shownCellText } from '@shared/cell-edit'
+import { editedCellText, overCell, shownCellText, type OverCell } from '@shared/cell-edit'
 import { Icon, type MenuItem } from '@renderer/components/affect/app-shell'
 import { dropUnsaved, useArtifactUnsavedStore } from '@renderer/stores/artifact-unsaved'
 import type { ViewerMode } from '@renderer/stores/artifact-viewer'
@@ -192,6 +190,36 @@ export function WorkbookSheet({
   const sayUnwritten = useCallback(
     (cell: string) => toast(t('sheet.unwritten', { cell }), undefined, { tone: 'warning' }),
     [t],
+  )
+  // What was typed in the bar and is too long for its cell, by sheet and cell, until it is shortened
+  // or dropped: the bar shows it again with the cell.
+  const [tooLong] = useState(() => new Map<string, { cell: string; text: string }>())
+  const sayTooLong = useCallback(
+    (cell: string, over: OverCell, dropped = false) =>
+      toast(
+        t(dropped ? 'sheet.typedTooLongDropped' : 'sheet.typedTooLong', {
+          cell,
+          length: numberText(over.length),
+          max: numberText(over.max),
+        }),
+        undefined,
+        { tone: 'warning' },
+      ),
+    [t],
+  )
+  const sayDropped = useRef(sayTooLong)
+  useEffect(() => {
+    sayDropped.current = sayTooLong
+  })
+  useEffect(
+    () => () => {
+      for (const { cell, text } of tooLong.values()) {
+        const over = overCell(text)
+        if (over) sayDropped.current(cell, over, true)
+      }
+      tooLong.clear()
+    },
+    [tooLong],
   )
   const { place, frameKept, frame, renewFrame } = useFrameKept(id, 'sheet')
   // A change edited in an earlier frame that failed or was flushed on unmount, to verify or restore.
@@ -563,12 +591,13 @@ export function WorkbookSheet({
   const [tall, setTall] = useState(false)
   // The sheet the bar's cell is on, which the sheet asked for is not until the frame shows it.
   const shownSheet = layout?.sheets[layout.sheet] ?? null
+  const barCell = `${shownSheet ?? ''}:${selection?.cell ?? ''}`
 
   return (
     <>
       <div className="awb" data-tier={tier}>
         <FormulaBar
-          key={`${unwritten}:${shownSheet ?? ''}:${selection?.cell ?? ''}:${selection?.input ?? ''}`}
+          key={`${unwritten}:${barCell}:${selection?.input ?? ''}`}
           cell={selection?.cell ?? null}
           input={selection?.input ?? ''}
           cut={selection?.cut ?? false}
@@ -587,6 +616,12 @@ export function WorkbookSheet({
             })
           }
           onUnwritten={sayUnwritten}
+          draft={tooLong.get(barCell)?.text ?? null}
+          onDraft={(cell, text) => {
+            if (text === null) tooLong.delete(barCell)
+            else tooLong.set(barCell, { cell, text })
+          }}
+          onTooLong={sayTooLong}
         />
         <div className="awb-grid">
           <ArtifactIframe
@@ -876,6 +911,9 @@ function FormulaBar({
   onGo,
   onInput,
   onUnwritten,
+  draft,
+  onDraft,
+  onTooLong,
 }: {
   cell: string | null
   input: string
@@ -888,12 +926,18 @@ function FormulaBar({
   onInput: (cell: string, text: string) => void
   /** What was typed for `cell` is gone, since another cell or text took its place in the bar. */
   onUnwritten: (cell: string) => void
+  /** What was typed for `cell` before and is too long for it. */
+  draft: string | null
+  /** Keeps what is typed for `cell` while it is too long, or lets go of it. */
+  onDraft: (cell: string, text: string | null) => void
+  onTooLong: (cell: string, over: OverCell) => void
 }) {
   const { t } = useTranslation('artifacts')
   const cutId = useId()
   const [address, setAddress] = useState(cell ?? '')
-  const [text, setText] = useState(() => shownCellText(input))
+  const [text, setText] = useState(() => draft ?? shownCellText(input))
   const writable = editable && !cut && cell !== null && parseCell(cell) !== null
+  const over = writable ? overCell(editedCellText(input, text)) : null
   // What the cell was last given, so leaving the bar after Enter does not write it again.
   const given = useRef(input)
   const cancelled = useRef(false)
@@ -902,13 +946,13 @@ function FormulaBar({
     const next = editedCellText(input, text)
     if (next === given.current) return
     given.current = next
-    if (next.length > (next.startsWith('=') ? SHEET_LIMITS.formula : BOOK_INPUT_CHARS)) {
-      toast(t('sheet.typedTooLong'), undefined, { tone: 'warning' })
-    } else onInput(cell, next)
+    if (over) onTooLong(cell, over)
+    else onInput(cell, next)
   }
   const cancel = (field: HTMLTextAreaElement) => {
     given.current = input
     setText(shownCellText(input))
+    if (cell) onDraft(cell, null)
     // Leaving the bar submits, and would still see the text just dropped.
     cancelled.current = true
     field.blur()
@@ -918,7 +962,7 @@ function FormulaBar({
   const dropped = useRef<(() => void) | null>(null)
   useEffect(() => {
     dropped.current = () => {
-      if (writable && editedCellText(input, text) !== given.current) onUnwritten(cell)
+      if (writable && !over && editedCellText(input, text) !== given.current) onUnwritten(cell)
     }
   })
   useEffect(() => () => dropped.current?.(), [])
@@ -951,14 +995,18 @@ function FormulaBar({
       </span>
       <textarea
         className="awb-formula"
-        value={text}
+        value={writable ? text : shownCellText(input)}
         rows={1}
         wrap={tall ? 'soft' : 'off'}
         readOnly={!writable}
         aria-label={t('sheet.formula')}
         spellCheck={false}
-        maxLength={BOOK_INPUT_CHARS}
-        onChange={(event) => setText(event.target.value)}
+        aria-invalid={over !== null || undefined}
+        onChange={(event) => {
+          const next = event.target.value
+          setText(next)
+          if (writable) onDraft(cell, overCell(editedCellText(input, next)) ? next : null)
+        }}
         onKeyDown={(event) => {
           // The Enter that picks what an input method offers, which Safari sends as 229.
           if (event.nativeEvent.isComposing || event.keyCode === 229) {
@@ -975,12 +1023,20 @@ function FormulaBar({
             cancel(event.currentTarget)
           }
         }}
-        aria-describedby={cut ? cutId : undefined}
+        aria-describedby={cut || over ? cutId : undefined}
         onBlur={submit}
       />
       {cut && (
         <span id={cutId} className="awb-cut" title={t('sheet.inputCut')}>
           {t('sheet.inputCut')}
+        </span>
+      )}
+      {over && (
+        <span id={cutId} role="status" className="awb-cut awb-over">
+          {t('sheet.typedLength', {
+            length: numberText(over.length),
+            max: numberText(over.max),
+          })}
         </span>
       )}
       <button

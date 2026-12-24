@@ -697,6 +697,43 @@ describe('artifact runtime select-pick behavior', () => {
     nowSpy.mockRestore()
   })
 
+  it('passes the mode keys on from an editable element only where the page takes no typing', () => {
+    const at = { left: 0, top: 0, right: 10, bottom: 10, width: 10, height: 10 }
+    const child = makeFakeElement('p', 'm:25', '', at)
+    const { sent, postDrive, listeners } = mountRuntime({
+      parent: child,
+      child,
+      hitAt: () => null,
+    })
+    const channel = 'channel-0001'
+    postDrive({ v: RUNTIME_VERSION, kind: 'select-keys', on: true, modes: true, channel })
+    /** The keys passed on when `key` is pressed in an element inside ones that match `inside`. */
+    const passed = (key: string, inside: string[]) => {
+      const was = sent.length
+      const target = {
+        closest: (selector: string) =>
+          selector.split(', ').some((part) => inside.some((each) => part.startsWith(each))) || null,
+      }
+      const code = key.length === 1 ? `Key${key.toUpperCase()}` : key
+      const taken = { preventDefault: vi.fn(), stopImmediatePropagation: vi.fn() }
+      const event = { key, code, isTrusted: true, target, ...taken }
+      for (const fn of listeners.get('keydown') ?? []) fn(event)
+      const keys = sent.slice(was).map((message) => message.key)
+      // What the element would type is not typed as well once the window has it.
+      const typing = inside.length > 0 && keys.length > 0 ? 1 : 0
+      expect(taken.preventDefault).toHaveBeenCalledTimes(typing)
+      expect(taken.stopImmediatePropagation).toHaveBeenCalledTimes(typing)
+      return keys
+    }
+    const marked = '[data-kettu-mode-keys]'
+    expect(passed('v', [])).toEqual(['v'])
+    expect(passed('v', ['[contenteditable]'])).toEqual([])
+    expect(passed('v', ['[contenteditable]', marked])).toEqual(['v'])
+    expect(passed('e', ['[contenteditable]', marked])).toEqual(['e'])
+    expect(passed('ArrowLeft', ['[contenteditable]', marked])).toEqual([])
+    expect(passed('e', ['input', marked])).toEqual([])
+  })
+
   it('keeps in-place text edits across preview-reset cycles and ends typing on blur', () => {
     const span = makeFakeElement('span', 'm:10', 'Original text', {
       left: 10,

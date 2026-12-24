@@ -938,13 +938,14 @@ export default function ArtifactViewer(place: ViewerPlace) {
     },
     [latest, summary, offline, editable, setMode],
   )
-  // In View the page owns its keys; in Comment and Edit it passes V, C and E on.
+  // In View the page owns its keys, but a sheet's has none; in Comment and Edit it passes V, C and
+  // E on.
   const pageModes = useMemo(
     () =>
-      mode === 'view'
+      mode === 'view' && kind !== 'sheet'
         ? null
         : (key: ModeKey) => void takeMode(key === 'v' ? 'view' : key === 'c' ? 'comment' : 'edit'),
-    [mode, takeMode],
+    [mode, kind, takeMode],
   )
 
   // Esc goes back one layer at a time: the pick, the opened frame or the selection, the right

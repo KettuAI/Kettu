@@ -51,6 +51,7 @@ import {
   type BookSelection,
   type BookStats,
 } from '@shared/artifact-runtime/workbook-sheet'
+import { limitCells, overlongTyping, type Overlong } from './cell-limit'
 import { copyOutside } from './copy'
 import { deferLongCells } from './long-cell'
 import {
@@ -82,6 +83,8 @@ export interface GridEvents {
   hovered: (at: CellAt | null) => void
   /** A long cell's text is about to be laid out for an edit, which blocks the page, or was. */
   opening: (now: boolean) => void
+  /** Text too long for a cell was typed or pasted; null once what is typed fits or is dropped. */
+  overlong: (over: Overlong | null) => void
   /** The user copied or cut cells; false leaves them to the grid to write to the clipboard. */
   copied: (text: string, html: string) => boolean
 }
@@ -111,6 +114,9 @@ export class Grid {
   private loading = 0
   private editable = false
   private longCells: IDisposable | null = null
+  private limit: IDisposable | null = null
+  /** Edit was left with too much typed in a cell: a read-only grid would drop it on closing. */
+  private keptOpen = false
   private disposed = false
   private highlights: IDisposable[] = []
   /** Who redraws what lies over the grid when it scrolls, switches sheet or recalculates. */
@@ -180,8 +186,15 @@ export class Grid {
       this.events.moved()
       this.notify()
     })
-    on('SheetEditChanging', () => this.events.typing(true))
-    on('SheetEditEnded', () => this.events.typing(false))
+    on('SheetEditChanging', () => {
+      this.events.typing(true)
+      this.events.overlong(overlongTyping(this.univer))
+    })
+    on('SheetEditEnded', () => {
+      this.keptOpen = false
+      this.events.typing(false)
+      this.events.overlong(null)
+    })
     on('CellPointerUp', () => this.events.released())
     const hover = (api.Event as unknown as Record<string, string>).CellHover
     if (hover) {
@@ -261,6 +274,11 @@ export class Grid {
         () => this.editable,
         (now) => this.events.opening(now),
       )
+      this.limit ??= limitCells(
+        this.univer,
+        () => this.keptOpen,
+        (over) => this.events.overlong(over),
+      )
       this.sheetsKept = new Map(book.sheets.map((s, i) => [sheetId(i), keptOfSheet(s)] as const))
       this.showSheet(sheet)
       if (keep?.selection) this.select(keep.selection, false)
@@ -284,6 +302,7 @@ export class Grid {
     }
     this.listeners.length = 0
     this.longCells?.dispose()
+    this.limit?.dispose()
     this.clearHighlights()
     this.univer.dispose()
   }
@@ -293,6 +312,7 @@ export class Grid {
   }
 
   setEditable(editable: boolean): void {
+    this.keptOpen = !editable && (this.keptOpen || overlongTyping(this.univer) !== null)
     this.editable = editable
     this.book?.setEditable(editable)
   }

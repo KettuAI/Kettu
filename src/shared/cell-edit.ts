@@ -1,6 +1,8 @@
 // What typing in the formula bar does to a cell's text. The bar's text box shows every line break
 // as a line feed, so an edit is put back into the text the cell holds rather than taken as it is.
 
+import { SHEET_LIMITS } from './artifact-sheet'
+
 /** Excel's plain number: no space around it, no plus, no leading zero, which an id would lose. */
 const PLAIN_NUMBER = /^-?(?:(?:0|[1-9]\d*)(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?$/
 const LINE_BREAK = /\r\n?|\n/g
@@ -36,6 +38,18 @@ export function editedCellText(held: string, typed: string): string {
     typed.slice(start, typed.length - end).replace(/\n/g, () => lineBreak) +
     held.slice(places[shown.length - end])
   )
+}
+
+/** Text longer than a cell holds: how long it is and the most it may be. */
+export interface OverCell {
+  length: number
+  max: number
+}
+
+/** How far text is past what a cell holds, a formula or any other text; null when it fits. */
+export function overCell(text: string): OverCell | null {
+  const max = text.startsWith('=') ? SHEET_LIMITS.formula : SHEET_LIMITS.text
+  return text.length > max ? { length: text.length, max } : null
 }
 
 /** The number typed text is; null when a cell keeps it as text so nothing of it is lost. */

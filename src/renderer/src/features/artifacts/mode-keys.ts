@@ -3,8 +3,8 @@ import type { ModeKey } from '@shared/artifact-runtime/page-messages'
 import type { FrameLink } from './frame-link'
 
 /**
- * Takes V, C and E pressed inside the artifact's own page. The viewer gives it in Comment and Edit
- * only: in View the page owns its keys, and this is null.
+ * Takes V, C and E pressed inside the artifact's own page. The viewer gives it in Comment and Edit,
+ * and for a sheet in View too: any other page owns its keys there, and this is null.
  */
 export const ModeKeysContext = createContext<((key: ModeKey) => void) | null>(null)
 
