@@ -91,3 +91,16 @@ export function useFindRevealGroupNonce(sessionId: string, entryIds: readonly st
     return reveal && entryIds.includes(reveal.entryId) ? reveal.nonce : 0
   })
 }
+
+/** The entry a search went to in the session, while `enabled`; null when there is none. */
+export function useFindRevealedId(sessionId: string, enabled: boolean): string | null {
+  return useFindStore((s) => (enabled ? (s.revealed[sessionId]?.entryId ?? null) : null))
+}
+
+/** What the session's open find bar has found, while `enabled`; null when there is nothing. */
+export function useFindMatches(
+  sessionId: string,
+  enabled: boolean,
+): readonly SessionFindMatch[] | null {
+  return useFindStore((s) => (enabled ? (s.shown[sessionId]?.matches ?? null) : null))
+}
