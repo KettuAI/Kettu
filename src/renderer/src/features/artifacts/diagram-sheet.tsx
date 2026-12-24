@@ -1,25 +1,12 @@
 // A diagram in the viewer: interactive editing, drawing, connecting, snapping, resizing,
-// inline text editing, floating context bar, Properties right card, agent-held node locks,
-// comment pins, and keyboard-first workflows in the shared artifact shell.
+// inline text editing, floating context bar, Properties & Mermaid right cards, empty-page
+// starter templates, agent-held node locks, comment pins, and keyboard-first workflows.
 
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
-import {
-  ArrowDataTransferHorizontalIcon,
-  Comment02Icon,
-  Copy01Icon,
-  Delete02Icon,
-  FlowConnectionIcon,
-  LayoutGridIcon,
-  SlidersHorizontalIcon,
-  SourceCodeIcon,
-  SparklesIcon,
-  TextIcon,
-} from '@hugeicons/core-free-icons'
 import { cubicBezier } from 'motion/react'
 import { useTranslation } from 'react-i18next'
 import { nodeKey } from '@shared/artifact-change-walk'
 import { NODES_PER_ANCHOR, type CommentAnchor } from '@shared/artifact-comments'
-import { isFocusWithinArtifactViewer } from '@shared/artifact-left-card-focus'
 import { boundsOf, nodeName, streamOf } from '@shared/diagram/drawing'
 import {
   isPlaced,
@@ -48,7 +35,6 @@ import {
   resizeNode,
   reverseEdge,
   rewireEdge,
-  SHAPE_DEFAULTS,
   tidyPage,
   updateEdge,
   updateNodeText,
@@ -56,17 +42,14 @@ import {
   type EdgePatch,
 } from '@shared/diagram/ops'
 import type { Point } from '@shared/diagram/ports'
-import { readingOrder } from '@shared/space-geometry'
 import type { MenuItem } from '@renderer/components/affect/app-shell'
 import type { ToastId } from '@renderer/components/affect/toaster'
 import { AgentMark } from '@renderer/components/agents/agent-mark'
 import { dismissToast, toast, undoToast } from '@renderer/components/ui/toast'
 import { viewerCard } from '@renderer/lib/motion'
-import { formatShortcut } from '@renderer/lib/platform'
 import { setViewerState, type RightCard, type ViewerMode } from '@renderer/stores/artifact-viewer'
 import type { EdgePreview } from '@renderer/viewers/diagram/page-drawing'
 import type { AreaDrag } from '@renderer/viewers/diagram/page-stage'
-import { nodeTowards } from '@renderer/viewers/diagram/towards'
 import { useDiagramCamera, type Insets } from '@renderer/viewers/diagram/use-camera'
 import { useFollowScroll, type AgentFollow } from './agent-follow-model'
 import type { Camera } from './camera'
@@ -76,12 +59,16 @@ import { matchingOpenThread, threadNumbers } from './comment-threads'
 import { DiagramCard } from './diagram-card'
 import { DiagramContextBar, DiagramPointMenu, type ScreenAnchor } from './diagram-ctx-bar'
 import { DiagramDock } from './diagram-dock'
-import { SHAPE_ICONS, type DiagramTool } from './diagram-tools'
+import { DiagramEmpty } from './diagram-empty'
 import { DiagramInlineEditor, type InlineTarget } from './diagram-inline-editor'
+import { buildDiagramContextMenu } from './diagram-menus'
+import { DiagramMermaidCard } from './diagram-mermaid-card'
 import { DiagramPropsCard, type DiagramHeldAgent } from './diagram-props-card'
 import { DiagramStage, type StageContextHit } from './diagram-stage'
+import { SHAPE_ICONS, type DiagramTool } from './diagram-tools'
 import { drawingOf, nodesAnchor, pageIndexOf, type ReadDiagram } from './use-diagram'
 import type { DiagramEditorState } from './use-diagram-editor'
+import { useDiagramKeys } from './use-diagram-keys'
 import type { Writer } from './use-present-agents'
 import { ViewerZoom, type DockAsk } from './viewer-dock'
 import { ViewerSlot } from './viewer-shell'
@@ -95,8 +82,6 @@ const POP_WIDTH = 320
 /** The dock lies over the page's foot. */
 const DOCK_ROOM = 24
 const FLASH_MS = 1_000
-const NUDGE_PX = 4
-const NUDGE_SHIFT_PX = 40
 const cardEase = cubicBezier(...viewerCard.ease)
 
 const DROP_SHAPES: readonly Exclude<NodeShape, 'lane' | 'text'>[] = [
@@ -106,41 +91,6 @@ const DROP_SHAPES: readonly Exclude<NodeShape, 'lane' | 'text'>[] = [
   'data',
   'note',
 ]
-
-const MENU_ADD_SHAPES: readonly NodeShape[] = [
-  'step',
-  'decision',
-  'start-end',
-  'data',
-  'note',
-  'text',
-  'lane',
-]
-
-const SPACE_CONTROL_SELECTOR =
-  'button, a[href], summary, [role="button"], [role="link"], [role="menuitem"], [role="menuitemcheckbox"], [role="menuitemradio"], [role="option"], [role="radio"], [role="checkbox"], [role="switch"], [role="tab"], [role="treeitem"]'
-
-const ARROW_WIDGET_SELECTOR =
-  '[role="tree"], [role="radiogroup"], [role="tablist"], [role="separator"]'
-
-function isEditableTarget(target: EventTarget | null): boolean {
-  if (!(target instanceof Element)) return false
-  return Boolean(
-    target.closest(
-      'input, textarea, select, [contenteditable="true"], [contenteditable=""], [role="dialog"], [role="menu"], [role="listbox"]',
-    ),
-  )
-}
-
-function isUiButtonTarget(target: EventTarget | null): boolean {
-  if (!(target instanceof Element)) return false
-  if (target.closest('.kdg-node, .kdg-lane__head')) return false
-  return Boolean(target.closest(SPACE_CONTROL_SELECTOR))
-}
-
-function isArrowWidgetTarget(target: EventTarget | null): boolean {
-  return target instanceof Element && Boolean(target.closest(ARROW_WIDGET_SELECTOR))
-}
 
 function onScreen(box: Box, { x, y, z }: Camera) {
   return { left: box.x * z + x, top: box.y * z + y, width: box.w * z, height: box.h * z }
@@ -291,12 +241,11 @@ export function DiagramSheet({
   const [area, setArea] = useState<AreaDrag | null>(null)
   const [landing, setLanding] = useState<Landing | null>(null)
   const [landed, setLanded] = useState(0)
-  const lastChainSideRef = useRef<Side | null>(null)
+  const [lastChainSide, setLastChainSide] = useState<Side | null>(null)
   const deleteToastsRef = useRef(new Map<number, ToastId>())
 
   const spot = landing?.flash && landing.box && landing.seq !== landed ? landing : null
 
-  // Resolve active selection scoped to the current page and still-existing ids/keys.
   const selectedIdsList = useMemo(
     () => (selection.page === page.id ? selection.ids.filter((nodeId) => boxes.has(nodeId)) : []),
     [selection, page.id, boxes],
@@ -323,7 +272,6 @@ export function DiagramSheet({
   const chosenHere = selectedIdsList.length === 1 ? selectedIdsList[0]! : null
   const draftHere = draft?.page === page.id ? draft : null
 
-  // Active inline editor target, keeping latest node box while typing.
   const activeInline = useMemo<InlineTarget | null>(() => {
     if (!editMode || !inline || inline.page !== page.id) return null
     const target = inline.target
@@ -366,7 +314,6 @@ export function DiagramSheet({
     setLanded(landing?.seq ?? 0)
   }, [landing, page.id])
 
-  // Reset transient overlays on mode change; keep selection and double-click inline edit when entering Edit.
   const [modeWas, setModeWas] = useState(mode)
   if (modeWas !== mode) {
     setModeWas(mode)
@@ -381,7 +328,6 @@ export function DiagramSheet({
     }
   }
 
-  // Dismiss any delete toast automatically when its step is undone via Mod+Z.
   useEffect(() => {
     if (!editor) return
     return editor.onStepUndone((stepId) => {
@@ -393,7 +339,6 @@ export function DiagramSheet({
     })
   }, [editor])
 
-  // All nodes held or actively written by an agent during its running turn.
   const heldByNodeKey = useMemo(() => {
     const map = new Map<string, HeldNodeEntry>()
     if (!writer || !latest) return map
@@ -541,7 +486,7 @@ export function DiagramSheet({
       if (!editMode || !editor) return
       const res = addConnectedNode(page, fromId, side, shape, defaultShapeText(shape), dropPoint)
       if (!res) return
-      lastChainSideRef.current = side
+      setLastChainSide(side)
       const nextDiagram = replacePage(diagram, res.page)
       editor.commit(nextDiagram, { pageId: page.id })
       setNodesSelected([res.node.id])
@@ -798,7 +743,6 @@ export function DiagramSheet({
     setViewerState(id, { right: 'props' })
   }, [id])
 
-  // Inline editor live height growth & commit.
   const handleInlineLiveHeight = useCallback(
     (nodeId: string, w: number, h: number) => {
       if (!editor) return
@@ -847,7 +791,7 @@ export function DiagramSheet({
       }
 
       if (action === 'chain' && isFlowShape(inline.target.node.shape)) {
-        const side = defaultChainSide(updated.page, lastChainSideRef.current)
+        const side = defaultChainSide(updated.page, lastChainSide)
         const chained = addConnectedNode(
           updated.page,
           nodeId,
@@ -856,7 +800,7 @@ export function DiagramSheet({
           defaultShapeText('step'),
         )
         if (chained) {
-          lastChainSideRef.current = side
+          setLastChainSide(side)
           const afterChainDiagram = replacePage(afterTextDiagram, chained.page)
           editor.commit(afterChainDiagram, { pageId: page.id, before: afterTextDiagram })
           setNodesSelected([chained.node.id])
@@ -865,7 +809,17 @@ export function DiagramSheet({
         }
       }
     },
-    [defaultShapeText, diagram, editor, inline, openInlineNode, page, setNodesSelected, show],
+    [
+      defaultShapeText,
+      diagram,
+      editor,
+      inline,
+      lastChainSide,
+      openInlineNode,
+      page,
+      setNodesSelected,
+      show,
+    ],
   )
 
   // ---------- Navigation, walk landings, comment pins ----------
@@ -988,7 +942,6 @@ export function DiagramSheet({
     pin(drawing.nodes.filter(({ node }) => touch(node, marked)).map(({ node }) => node.id))
   }
 
-  // Comment on currently selected nodes: switches to Comment mode and opens draft directly.
   const commentSelected = useCallback(() => {
     if (selectedIdsList.length === 0) return
     const ids = [...selectedIdsList]
@@ -1000,200 +953,50 @@ export function DiagramSheet({
     onAsk(selectedIdsList.length > 0 ? nodesAnchor(liveRead, at, selectedIdsList) : null)
   }, [at, liveRead, onAsk, selectedIdsList])
 
-  // ---------- Context menu builder ----------
-
   const handleStageContextMenu = useCallback(
     (screenPoint: { x: number; y: number }, pagePoint: Point, hit: StageContextHit) => {
-      if (hit.kind === 'node') {
-        const node = page.nodes.find((n) => n.id === hit.id)
-        if (!node) return
-        const isHeld = heldNodeIdsOnPage.has(hit.id)
-        if (!editMode) {
-          setPointMenu({
-            at: screenPoint,
-            items: [
-              ...(latest
-                ? [
-                    {
-                      label: t('viewer.modes.edit'),
-                      icon: TextIcon,
-                      onSelect: () => {
-                        openInlineNode(hit.id, false)
-                        onMode('edit')
-                      },
-                    },
-                  ]
-                : []),
-              {
-                label: t('viewer.modes.comment'),
-                icon: Comment02Icon,
-                onSelect: () => {
-                  onMode('comment')
-                  pin([hit.id])
-                },
-              },
-              ...(ask
-                ? [
-                    {
-                      label: ask.agent ? t('sheet.ask', { agent: ask.agent }) : t('ask.label'),
-                      icon: SparklesIcon,
-                      onSelect: () => onAsk(nodesAnchor(liveRead, at, [hit.id])),
-                    },
-                  ]
-                : []),
-            ],
-          })
-          return
-        }
-        setPointMenu({
-          at: screenPoint,
-          items: [
-            {
-              label: t('diagram.edit.editText'),
-              icon: TextIcon,
-              shortcut: '↵',
-              disabled: isHeld,
-              onSelect: () => openInlineNode(hit.id),
-            },
-            {
-              label: t('diagram.edit.duplicate'),
-              icon: Copy01Icon,
-              shortcut: formatShortcut('Mod+D'),
-              onSelect: handleDuplicate,
-            },
-            ...(node.shape !== 'lane'
-              ? [
-                  {
-                    label: t('diagram.edit.selectConnected'),
-                    icon: FlowConnectionIcon,
-                    onSelect: handleSelectConnected,
-                  },
-                ]
-              : []),
-            {
-              label: t('diagram.edit.props.title'),
-              icon: SlidersHorizontalIcon,
-              onSelect: openProps,
-            },
-            {
-              label: t('viewer.modes.comment'),
-              icon: Comment02Icon,
-              divider: true,
-              onSelect: commentSelected,
-            },
-            ...(ask
-              ? [
-                  {
-                    label: ask.agent ? t('sheet.ask', { agent: ask.agent }) : t('ask.label'),
-                    icon: SparklesIcon,
-                    onSelect: askSelected,
-                  },
-                ]
-              : []),
-            {
-              label: t('diagram.edit.delete'),
-              icon: Delete02Icon,
-              shortcut: '⌫',
-              danger: true,
-              divider: true,
-              disabled: isHeld,
-              onSelect: handleDelete,
-            },
-          ],
-        })
-        return
-      }
-
-      if (hit.kind === 'edge') {
-        const edge = drawing.edges.find((e) => e.key === hit.key)?.edge
-        if (!edge || !editMode) return
-        setPointMenu({
-          at: screenPoint,
-          items: [
-            {
-              label: edge.text ? t('diagram.edit.edge.editLabel') : t('diagram.edit.edge.addLabel'),
-              icon: TextIcon,
-              shortcut: '↵',
-              onSelect: () => openInlineEdge(hit.key),
-            },
-            {
-              label: t('diagram.edit.edge.reverse'),
-              icon: ArrowDataTransferHorizontalIcon,
-              onSelect: handleReverseEdge,
-            },
-            {
-              label: t('diagram.edit.props.title'),
-              icon: SlidersHorizontalIcon,
-              onSelect: openProps,
-            },
-            {
-              label: t('diagram.edit.delete'),
-              icon: Delete02Icon,
-              shortcut: '⌫',
-              danger: true,
-              divider: true,
-              onSelect: handleDelete,
-            },
-          ],
-        })
-        return
-      }
-
-      // Ground menu.
-      if (!editMode) {
-        setPointMenu({
-          at: screenPoint,
-          items: [
-            {
-              label: t('canvas.fitAll'),
-              onSelect: view.fit,
-            },
-            {
-              label: t('diagram.edit.mermaid'),
-              icon: SourceCodeIcon,
-              checked: right === 'mermaid',
-              onSelect: toggleMermaid,
-            },
-          ],
-        })
-        return
-      }
-      setPointMenu({
-        at: screenPoint,
-        heading: t('diagram.edit.addHere'),
-        items: [
-          ...MENU_ADD_SHAPES.map((shape) => ({
-            label: t(`diagram.edit.shapes.${shape}`),
-            icon: SHAPE_ICONS[shape],
-            onSelect: () => handleAddNodeAt(shape, { center: pagePoint }),
-          })),
-          {
-            label: t('diagram.edit.tidy'),
-            icon: LayoutGridIcon,
-            divider: true,
-            disabled: page.nodes.length === 0,
-            onSelect: () => handleTidy(),
-          },
-          {
-            label: t('diagram.edit.mermaid'),
-            icon: SourceCodeIcon,
-            checked: right === 'mermaid',
-            onSelect: toggleMermaid,
-          },
-          {
-            label: t('canvas.fitAll'),
-            divider: true,
-            onSelect: view.fit,
-          },
-        ],
+      const built = buildDiagramContextMenu({
+        t,
+        hit,
+        pagePoint,
+        page,
+        drawing,
+        editMode,
+        latest,
+        right,
+        heldNodeIds: heldNodeIdsOnPage,
+        ask,
+        onEditNodeFromView: (nodeId) => {
+          openInlineNode(nodeId, false)
+          onMode('edit')
+        },
+        onCommentNode: (nodeId) => {
+          onMode('comment')
+          pin([nodeId])
+        },
+        onAskNode: (nodeId) => onAsk(nodesAnchor(liveRead, at, [nodeId])),
+        onOpenInlineNode: (nodeId) => openInlineNode(nodeId),
+        onOpenInlineEdge: openInlineEdge,
+        onDuplicate: handleDuplicate,
+        onSelectConnected: handleSelectConnected,
+        onOpenProps: openProps,
+        onCommentSelected: commentSelected,
+        onAskSelected: askSelected,
+        onDelete: handleDelete,
+        onReverseEdge: handleReverseEdge,
+        onAddNodeAt: (shape, center) => handleAddNodeAt(shape, { center }),
+        onTidy: () => handleTidy(),
+        onToggleMermaid: toggleMermaid,
+        onFit: view.fit,
       })
+      if (built) setPointMenu({ at: screenPoint, ...built })
     },
     [
       ask,
       askSelected,
       at,
       commentSelected,
-      drawing.edges,
+      drawing,
       editMode,
       handleAddNodeAt,
       handleDelete,
@@ -1209,7 +1012,7 @@ export function DiagramSheet({
       openInlineEdge,
       openInlineNode,
       openProps,
-      page.nodes,
+      page,
       pin,
       right,
       t,
@@ -1218,382 +1021,42 @@ export function DiagramSheet({
     ],
   )
 
-  // ---------- Keyboard shortcuts & layered Escape ----------
-
-  const keyStateRef = useRef({
+  useDiagramKeys({
+    stage,
     editMode,
     tool,
     page,
     drawing,
     camera,
     size,
-    selectedIdsList,
-    selectedEdgeKey,
-    activeInline,
-    pointMenu,
-    draft,
-    openThread,
-    spot,
-    heldNodeIdsOnPage,
-  })
-  useEffect(() => {
-    keyStateRef.current = {
-      editMode,
-      tool,
-      page,
-      drawing,
-      camera,
-      size,
-      selectedIdsList,
-      selectedEdgeKey,
-      activeInline,
-      pointMenu,
-      draft,
-      openThread,
-      spot,
-      heldNodeIdsOnPage,
-    }
-  })
-
-  const keyActionsRef = useRef({
-    handleUndo,
-    handleRedo,
-    handleDelete,
-    handleDuplicate,
-    handleAddNodeAt,
-    handleClickPort,
-    openInlineNode,
-    openInlineEdge,
-    setNodesSelected,
-    setEdgeSelected,
-    letGo,
-    commitPage,
-    warnHeld,
+    selectedIds: selectedIdsList,
+    selectedEdge: selectedEdgeKey,
+    inlineOpen: activeInline !== null,
+    menuOpen: pointMenu !== null,
+    hasDraft: draft !== null,
+    hasOpenThread: openThread !== null,
+    spotSeq: spot?.seq ?? null,
+    heldNodeIds: heldNodeIdsOnPage,
+    lastChainSide,
+    setTool,
+    setSpacePan,
+    clearDraft: () => setDraft(null),
+    clearOpenThread: () => setOpenThread(null),
+    clearSpot: setLanded,
+    onUndo: handleUndo,
+    onRedo: handleRedo,
+    onDelete: handleDelete,
+    onDuplicate: handleDuplicate,
+    onAddNodeAt: handleAddNodeAt,
+    onChainNode: (fromId, side) => handleClickPort(fromId, side, 'step'),
+    onOpenInlineNode: (nodeId) => openInlineNode(nodeId),
+    onOpenInlineEdge: openInlineEdge,
+    onSelectNodes: setNodesSelected,
+    onCommitPage: (nextPage) => void commitPage(nextPage),
+    onWarnHeld: warnHeld,
     view,
     boundsOfIds,
   })
-  useEffect(() => {
-    keyActionsRef.current = {
-      handleUndo,
-      handleRedo,
-      handleDelete,
-      handleDuplicate,
-      handleAddNodeAt,
-      handleClickPort,
-      openInlineNode,
-      openInlineEdge,
-      setNodesSelected,
-      setEdgeSelected,
-      letGo,
-      commitPage,
-      warnHeld,
-      view,
-      boundsOfIds,
-    }
-  })
-
-  useEffect(() => {
-    const isFocusedHere = (): boolean => {
-      const root = stage?.closest<HTMLElement>('.avs-main, .avs-pane') ?? stage
-      if (!root) return false
-      const active = document.activeElement
-      return isFocusWithinArtifactViewer({
-        where: root.classList.contains('avs-main') ? 'main' : 'panel',
-        hasActive: active !== null,
-        activeIsBody: active === document.body,
-        activeInsideViewer: active !== null && root.contains(active),
-      })
-    }
-
-    const onKeyDown = (event: KeyboardEvent) => {
-      if (event.defaultPrevented) return
-      if (event.isComposing || event.keyCode === 229) return
-
-      const s = keyStateRef.current
-      const act = keyActionsRef.current
-
-      // Space holds temporary Hand pan in Edit mode (never hijacking focused buttons or inputs).
-      if (
-        event.code === 'Space' &&
-        s.editMode &&
-        !s.activeInline &&
-        !isEditableTarget(event.target) &&
-        !isUiButtonTarget(event.target) &&
-        isFocusedHere()
-      ) {
-        event.preventDefault()
-        setSpacePan(true)
-        return
-      }
-
-      // Layered Escape (bubble phase, after capture-phase gesture cancel and inline/menu Escape):
-      // typing -> menu -> comment draft/thread -> selection -> non-select tool -> right card (viewer).
-      if (event.key === 'Escape') {
-        if (!isFocusedHere() && !s.draft && !s.openThread) return
-        if (s.activeInline || s.pointMenu) return
-        if (s.draft) {
-          event.preventDefault()
-          setDraft(null)
-          return
-        }
-        if (s.openThread) {
-          event.preventDefault()
-          setOpenThread(null)
-          return
-        }
-        if (s.spot) {
-          event.preventDefault()
-          setLanded(s.spot.seq)
-          return
-        }
-        if (s.selectedIdsList.length > 0 || s.selectedEdgeKey !== null) {
-          event.preventDefault()
-          act.setNodesSelected([])
-          return
-        }
-        if (s.editMode && s.tool !== 'select') {
-          event.preventDefault()
-          setTool('select')
-          return
-        }
-        return
-      }
-
-      if (s.activeInline || s.pointMenu || isEditableTarget(event.target)) return
-      if (!isFocusedHere()) return
-
-      const mod = event.metaKey || event.ctrlKey
-      const lower = event.key.toLowerCase()
-
-      // Zoom shortcuts: Shift+1 (fit all), Shift+2 (fit selection).
-      if (event.shiftKey && !mod && !event.altKey) {
-        if (event.code === 'Digit1' || event.key === '!') {
-          event.preventDefault()
-          act.view.fit()
-          return
-        }
-        if (event.code === 'Digit2' || event.key === '@') {
-          const box = act.boundsOfIds(s.selectedIdsList)
-          if (box) {
-            event.preventDefault()
-            act.view.show(box)
-            return
-          }
-        }
-      }
-
-      if (!s.editMode) return
-
-      // Undo / Redo.
-      if (mod && !event.altKey && lower === 'z') {
-        event.preventDefault()
-        if (event.shiftKey) act.handleRedo()
-        else act.handleUndo()
-        return
-      }
-      if (event.ctrlKey && !event.metaKey && !event.altKey && lower === 'y') {
-        event.preventDefault()
-        act.handleRedo()
-        return
-      }
-      // Select all non-lane nodes.
-      if (mod && !event.altKey && !event.shiftKey && lower === 'a') {
-        event.preventDefault()
-        act.setNodesSelected(s.drawing.nodes.map((d) => d.node.id))
-        return
-      }
-      // Duplicate.
-      if (mod && !event.altKey && !event.shiftKey && lower === 'd') {
-        if (s.selectedIdsList.length > 0) {
-          event.preventDefault()
-          act.handleDuplicate()
-        }
-        return
-      }
-
-      // Delete / Backspace.
-      if (
-        (event.key === 'Backspace' || event.key === 'Delete') &&
-        !mod &&
-        !event.altKey &&
-        (s.selectedIdsList.length > 0 || s.selectedEdgeKey !== null)
-      ) {
-        event.preventDefault()
-        act.handleDelete()
-        return
-      }
-
-      // Single-letter tool shortcuts in Edit mode (V is Select, not View mode!).
-      if (!mod && !event.altKey && !event.shiftKey) {
-        const toolMap: Record<string, DiagramTool> = {
-          v: 'select',
-          h: 'hand',
-          r: 'step',
-          d: 'decision',
-          o: 'start-end',
-          b: 'data',
-          t: 'text',
-          n: 'note',
-          l: 'lane',
-        }
-        const nextTool = toolMap[lower]
-        if (nextTool) {
-          event.preventDefault()
-          setTool(nextTool)
-          if (nextTool !== 'select' && nextTool !== 'hand') {
-            act.setNodesSelected([])
-          }
-          return
-        }
-      }
-
-      // Enter: never hijack a focused UI button!
-      if (event.key === 'Enter' && !mod && !event.altKey && !event.shiftKey) {
-        if (isUiButtonTarget(event.target)) return
-        if (s.tool !== 'select' && s.tool !== 'hand' && s.camera && s.size) {
-          event.preventDefault()
-          // Place at viewport center, nudging slightly if overlapping an existing node.
-          let cx = (s.size.width / 2 - s.camera.x) / s.camera.z
-          let cy = (s.size.height / 2 - s.camera.y) / s.camera.z
-          const { w, h } = SHAPE_DEFAULTS[s.tool]
-          const solids = s.drawing.nodes.map((d) => d.node)
-          for (let tries = 0; tries < 12; tries++) {
-            const box: Box = { x: cx - w / 2, y: cy - h / 2, w, h }
-            if (!solids.some((other) => touch(box, other))) break
-            cx += 36
-            cy += 36
-          }
-          act.handleAddNodeAt(s.tool, { center: { x: cx, y: cy } })
-          return
-        }
-        if (s.selectedIdsList.length === 1) {
-          event.preventDefault()
-          act.openInlineNode(s.selectedIdsList[0]!)
-          return
-        }
-        if (s.selectedEdgeKey) {
-          event.preventDefault()
-          act.openInlineEdge(s.selectedEdgeKey)
-          return
-        }
-      }
-
-      // Tab / Shift+Tab for keyboard-only chaining and branch backtracking.
-      if (event.key === 'Tab' && !mod && !event.altKey && !isUiButtonTarget(event.target)) {
-        if (!event.shiftKey) {
-          if (s.selectedIdsList.length === 1) {
-            const node = s.page.nodes.find((n) => n.id === s.selectedIdsList[0])
-            if (node && isFlowShape(node.shape)) {
-              event.preventDefault()
-              const side = defaultChainSide(s.page, lastChainSideRef.current)
-              act.handleClickPort(node.id, side, 'step')
-              return
-            }
-          } else if (s.selectedIdsList.length === 0 && s.selectedEdgeKey === null) {
-            const flow = s.drawing.nodes.map((d) => d.node).filter((n) => isFlowShape(n.shape))
-            event.preventDefault()
-            if (flow.length > 0) {
-              const ordered = readingOrder(
-                flow.map((n) => ({ id: n.id, x: n.x, y: n.y, width: n.w, height: n.h })),
-              )
-              const firstId = ordered[0]!.id
-              act.setNodesSelected([firstId])
-              const firstNode = flow.find((n) => n.id === firstId)
-              if (firstNode) act.view.show(firstNode)
-            } else if (s.camera && s.size) {
-              act.handleAddNodeAt('step', {
-                center: {
-                  x: (s.size.width / 2 - s.camera.x) / s.camera.z,
-                  y: (s.size.height / 2 - s.camera.y) / s.camera.z,
-                },
-              })
-            }
-            return
-          }
-        } else if (s.selectedIdsList.length === 1) {
-          // Shift+Tab steps back to the upstream parent (or previous node in reading order) to branch cleanly.
-          const currentId = s.selectedIdsList[0]!
-          const incoming = s.page.edges.find((e) => e.to === currentId)
-          let targetId: string | null = incoming?.from ?? null
-          if (!targetId) {
-            const ordered = readingOrder(
-              s.drawing.nodes.map((d) => ({
-                id: d.node.id,
-                x: d.node.x,
-                y: d.node.y,
-                width: d.node.w,
-                height: d.node.h,
-              })),
-            )
-            const idx = ordered.findIndex((item) => item.id === currentId)
-            if (idx > 0) targetId = ordered[idx - 1]!.id
-          }
-          if (targetId) {
-            event.preventDefault()
-            act.setNodesSelected([targetId])
-            const targetNode = s.drawing.nodes.find((d) => d.node.id === targetId)?.node
-            if (targetNode) act.view.show(targetNode)
-            return
-          }
-        }
-      }
-
-      // Alt+Arrow jumps spatially to the nearest node in that direction.
-      if (event.altKey && !mod && event.key.startsWith('Arrow') && s.selectedIdsList.length === 1) {
-        const next = nodeTowards(
-          s.drawing.nodes.map((d) => d.node),
-          s.selectedIdsList[0]!,
-          event.key,
-        )
-        if (next) {
-          event.preventDefault()
-          act.setNodesSelected([next.id])
-          act.view.show(next)
-        }
-        return
-      }
-
-      // Arrow / Shift+Arrow nudges selected nodes (4px / 40px).
-      if (
-        !mod &&
-        !event.altKey &&
-        event.key.startsWith('Arrow') &&
-        s.selectedIdsList.length > 0 &&
-        !isArrowWidgetTarget(event.target)
-      ) {
-        const step = event.shiftKey ? NUDGE_SHIFT_PX : NUDGE_PX
-        const delta = {
-          ArrowLeft: [-step, 0],
-          ArrowRight: [step, 0],
-          ArrowUp: [0, -step],
-          ArrowDown: [0, step],
-        }[event.key]
-        if (delta) {
-          event.preventDefault()
-          const editableIds = s.selectedIdsList.filter((nodeId) => !s.heldNodeIdsOnPage.has(nodeId))
-          if (editableIds.length === 0) {
-            act.warnHeld()
-            return
-          }
-          act.commitPage(moveNodes(s.page, editableIds, delta[0]!, delta[1]!))
-        }
-      }
-    }
-
-    const onKeyUp = (event: KeyboardEvent) => {
-      if (event.code === 'Space') setSpacePan(false)
-    }
-    const onBlur = () => setSpacePan(false)
-
-    window.addEventListener('keydown', onKeyDown)
-    window.addEventListener('keyup', onKeyUp)
-    window.addEventListener('blur', onBlur)
-    return () => {
-      window.removeEventListener('keydown', onKeyDown)
-      window.removeEventListener('keyup', onKeyUp)
-      window.removeEventListener('blur', onBlur)
-    }
-  }, [stage])
 
   // ---------- Follow agent writing ----------
 
@@ -1688,7 +1151,6 @@ export function DiagramSheet({
   }
   const draftBox = draftHere ? boundsOfIds(draftHere.ids) : null
 
-  // Slide page gently sideways if the right card covers the selected element.
   const pickedBox = useRef<Box | null>(null)
   useEffect(() => {
     pickedBox.current = pickedKey ? boundsOfIds(pickedKey.split('/')) : null
@@ -1717,7 +1179,6 @@ export function DiagramSheet({
     if (by > 0) slide(-by, viewerCard.duration * 1000, cardEase)
   }, [card, pickedKey, slide])
 
-  // Floating context bar anchor when nodes or an edge are selected.
   const ctxAnchor = useMemo<ScreenAnchor | null>(() => {
     if (commenting || gestureBusy || activeInline || pointMenu || !camera || !size) return null
     if (selectedDrawnEdge) {
@@ -1736,7 +1197,6 @@ export function DiagramSheet({
       }
     }
     if (selectedIdsList.length === 0) return null
-    // Hide context bar if single selected node is held by an agent (Properties card / flag explains it).
     if (selectedIdsList.length === 1 && heldNodeIdsOnPage.has(selectedIdsList[0]!)) return null
     const b = boundsOfIds(selectedIdsList)
     if (!b) return null
@@ -1756,11 +1216,9 @@ export function DiagramSheet({
     size,
   ])
 
-  // Agent holding the currently selected node (if any), for Properties card.
   const selectedHeldAgent: DiagramHeldAgent | null =
     selectedIdsList.length === 1 ? (heldOnPage.get(selectedIdsList[0]!) ?? null) : null
 
-  // Held / writing boxes on the current page (deduplicated with follow).
   const heldOverlays = useMemo(() => {
     const entries: { id: string; box: Box; name: string; mark: ReactNode; live: boolean }[] = []
     for (const [nodeId, info] of heldOnPage) {
@@ -1780,6 +1238,8 @@ export function DiagramSheet({
   }, [agentBox, boxes, follow, heldOnPage, writesNode])
 
   const hasLanes = page.nodes.some((n) => n.shape === 'lane')
+  const showEmptyStarter =
+    page.nodes.length === 0 && latest && !commenting && tool === 'select' && !activeInline
   const zoom = camera?.z ?? 1
   const askLabel = ask?.agent ? t('sheet.ask', { agent: ask.agent }) : t('ask.label')
 
@@ -1930,6 +1390,26 @@ export function DiagramSheet({
                 onReverseEdge={handleReverseEdge}
               />
             )}
+            {showEmptyStarter && (
+              <DiagramEmpty
+                pageId={page.id}
+                pageName={page.name}
+                agentName={ask?.agent ?? null}
+                canAsk={Boolean(ask && !ask.off)}
+                onPickTemplate={(tplPage) => {
+                  if (!editor) return
+                  if (!editMode) onMode('edit')
+                  editor.commit(replacePage(diagram, tplPage), { pageId: page.id })
+                  requestAnimationFrame(() => view.fit())
+                }}
+                onAsk={() => onAsk(null)}
+                onPasteMermaid={() => setViewerState(id, { mode: 'edit', right: 'mermaid' })}
+                onDrawBlank={() => {
+                  if (!editMode) onMode('edit')
+                  setTool('step')
+                }}
+              />
+            )}
           </>
         )}
       </DiagramStage>
@@ -1981,6 +1461,24 @@ export function DiagramSheet({
           }}
         />
       </ViewerSlot>
+      {right === 'mermaid' && (
+        <ViewerSlot slot="right">
+          <DiagramMermaidCard
+            diagram={diagram}
+            page={page}
+            pageIndex={at}
+            editMode={editMode}
+            heldNodeIds={heldNodeIdsOnPage}
+            canUndo={editor?.canUndo ?? false}
+            onUndo={handleUndo}
+            onApplyDiagram={(next) => {
+              if (!editor) return
+              editor.commit(next, { pageId: page.id })
+            }}
+            onHeldBlocked={warnHeld}
+          />
+        </ViewerSlot>
+      )}
       {right === 'props' && (
         <ViewerSlot slot="right">
           <DiagramPropsCard

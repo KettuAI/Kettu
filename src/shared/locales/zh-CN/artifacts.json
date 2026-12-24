@@ -1552,6 +1552,43 @@
           "mind": "思维导图",
           "arch": "架构图"
         },
+        "words": {
+          "flow": {
+            "start": "开始",
+            "step": "处理步骤",
+            "check": "是否通过？",
+            "done": "完成",
+            "revise": "修改重试",
+            "yes": "是",
+            "no": "否"
+          },
+          "lane": {
+            "requester": "发起方",
+            "handler": "处理方",
+            "reviewer": "审核方",
+            "submit": "提交申请",
+            "handle": "经办处理",
+            "approve": "审核通过？",
+            "done": "办结",
+            "pass": "通过",
+            "return": "退回"
+          },
+          "mind": {
+            "topic": "中心主题",
+            "first": "分支一",
+            "second": "分支二",
+            "third": "分支三",
+            "detail1": "要点 1",
+            "detail2": "要点 2"
+          },
+          "arch": {
+            "client": "客户端",
+            "gateway": "网关",
+            "serviceA": "服务 A",
+            "serviceB": "服务 B",
+            "database": "数据库"
+          }
+        },
         "askAgent": "让 {{agent}} 画",
         "askGeneric": "让智能体画",
         "pasteMermaid": "粘贴 Mermaid",

@@ -1650,6 +1650,43 @@
           "mind": "Mind map",
           "arch": "Architecture"
         },
+        "words": {
+          "flow": {
+            "start": "Start",
+            "step": "Step",
+            "check": "Condition?",
+            "done": "Done",
+            "revise": "Revise",
+            "yes": "Yes",
+            "no": "No"
+          },
+          "lane": {
+            "requester": "Requester",
+            "handler": "Handler",
+            "reviewer": "Reviewer",
+            "submit": "Submit",
+            "handle": "Process",
+            "approve": "Approved?",
+            "done": "Done",
+            "pass": "Yes",
+            "return": "Return"
+          },
+          "mind": {
+            "topic": "Topic",
+            "first": "Branch 1",
+            "second": "Branch 2",
+            "third": "Branch 3",
+            "detail1": "Detail 1",
+            "detail2": "Detail 2"
+          },
+          "arch": {
+            "client": "Client",
+            "gateway": "Gateway",
+            "serviceA": "Service A",
+            "serviceB": "Service B",
+            "database": "Database"
+          }
+        },
         "askAgent": "Ask {{agent}} to draw",
         "askGeneric": "Ask an agent to draw",
         "pasteMermaid": "Paste Mermaid",

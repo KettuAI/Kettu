@@ -475,11 +475,187 @@
   border-top: var(--hairline) solid var(--border-subtle);
 }
 
+/* Mermaid source right card with synchronized gutter and invalid-line highlight. */
+.k-dgm-mmd {
+  display: flex;
+  flex-direction: column;
+  flex: 1;
+  min-height: 0;
+}
+.k-dgm-mmd__editor {
+  position: relative;
+  display: flex;
+  flex: 1;
+  min-height: 220px;
+  overflow: hidden;
+  font-family: var(--font-mono);
+  font-size: 12px;
+  line-height: 20px;
+}
+.k-dgm-mmd__gutter {
+  flex: none;
+  width: 36px;
+  padding: 10px 6px 10px 0;
+  overflow: hidden;
+  border-right: var(--hairline) solid var(--border-subtle);
+  background: var(--bg-subtle);
+  color: var(--text-tertiary);
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+  user-select: none;
+}
+.k-dgm-mmd__num {
+  height: 20px;
+}
+.k-dgm-mmd__num[data-error] {
+  color: var(--danger);
+  font-weight: var(--weight-semibold);
+}
+.k-dgm-mmd__code {
+  position: relative;
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+}
+.k-dgm-mmd__lines {
+  position: absolute;
+  inset: 0;
+  padding: 10px 0;
+  overflow: hidden;
+  pointer-events: none;
+}
+.k-dgm-mmd__line {
+  height: 20px;
+}
+.k-dgm-mmd__line[data-error] {
+  background: color-mix(in srgb, var(--danger) 14%, transparent);
+  box-shadow: inset 2px 0 0 var(--danger);
+}
+.k-dgm-mmd__src {
+  position: relative;
+  display: block;
+  width: 100%;
+  height: 100%;
+  margin: 0;
+  padding: 10px 12px;
+  border: 0;
+  background: transparent;
+  color: var(--text-primary);
+  font: inherit;
+  white-space: pre;
+  overflow: auto;
+  resize: none;
+  outline: none;
+  tab-size: 2;
+}
+.k-dgm-mmd__src::placeholder {
+  color: var(--text-tertiary);
+}
+.k-dgm-mmd__foot {
+  flex: none;
+  border-top: var(--hairline) solid var(--border-subtle);
+  padding: 8px 12px;
+  font-size: var(--text-caption);
+  min-height: 36px;
+}
+.k-dgm-mmd__foot:empty {
+  display: none;
+}
+.k-dgm-mmd__err {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+.k-dgm-mmd__err-line {
+  color: var(--danger);
+  font-weight: var(--weight-medium);
+}
+.k-dgm-mmd__err-hint,
+.k-dgm-mmd__note {
+  color: var(--text-secondary);
+}
+
+/* Empty diagram starter overlay (4 templates + Ask / Paste Mermaid / Draw blank). */
+.k-dgm-empty {
+  position: absolute;
+  inset: 0;
+  z-index: 3;
+  display: grid;
+  place-content: center;
+  justify-items: center;
+  gap: 18px;
+  padding: 24px 24px 72px;
+  pointer-events: none;
+}
+.k-dgm-empty > * {
+  pointer-events: auto;
+}
+.k-dgm-empty__title {
+  margin: 0;
+  font-size: 16px;
+  font-weight: var(--weight-semibold);
+  color: var(--text-primary);
+}
+.k-dgm-empty__grid {
+  display: grid;
+  grid-template-columns: repeat(4, 148px);
+  gap: 12px;
+}
+.k-dgm-empty[data-tier='narrow'] .k-dgm-empty__grid,
+.k-dgm-empty[data-tier='medium'] .k-dgm-empty__grid {
+  grid-template-columns: repeat(2, minmax(128px, 148px));
+}
+.k-dgm-tpl {
+  display: grid;
+  gap: 8px;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  text-align: left;
+  cursor: pointer;
+}
+.k-dgm-tpl__pv {
+  display: grid;
+  place-items: center;
+  height: 96px;
+  padding: 8px;
+  border-radius: var(--radius-lg);
+  background: var(--bg-surface);
+  border: var(--hairline) solid var(--border-default);
+  box-shadow: var(--elevation-card);
+  overflow: hidden;
+  transition:
+    border-color var(--duration-fast) ease,
+    box-shadow var(--duration-fast) ease;
+}
+.k-dgm-tpl:hover .k-dgm-tpl__pv,
+.k-dgm-tpl:focus-visible .k-dgm-tpl__pv {
+  border-color: var(--control-on);
+  box-shadow:
+    0 0 0 1px var(--control-on),
+    var(--elevation-card);
+}
+.k-dgm-tpl:focus-visible {
+  outline: none;
+}
+.k-dgm-tpl__name {
+  font-size: var(--text-small);
+  font-weight: var(--weight-medium);
+  color: var(--text-primary);
+}
+.k-dgm-empty__acts {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 6px;
+}
+
 @media (prefers-reduced-motion: reduce) {
   .k-dgm-flash,
   .k-dgm-port__dot,
   .k-dgm-ctx__btn,
-  .k-dgm-props__shape {
+  .k-dgm-props__shape,
+  .k-dgm-tpl__pv {
     animation: none;
     transition: none;
   }
@@ -487,7 +663,8 @@
 :root[data-reduce-motion='always'] .k-dgm-flash,
 :root[data-reduce-motion='always'] .k-dgm-port__dot,
 :root[data-reduce-motion='always'] .k-dgm-ctx__btn,
-:root[data-reduce-motion='always'] .k-dgm-props__shape {
+:root[data-reduce-motion='always'] .k-dgm-props__shape,
+:root[data-reduce-motion='always'] .k-dgm-tpl__pv {
   animation: none;
   transition: none;
 }
