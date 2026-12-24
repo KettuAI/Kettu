@@ -90,11 +90,16 @@ function formatPendingRequest(item: PendingSessionRequest): string {
   return `${ref}: "${clipped}"`
 }
 
-export function formatAskingRejection(items: readonly PendingSessionRequest[]): string {
-  if (items.length === 0) {
-    return 'A question or request is still waiting for the user. End your turn and wait for their reply before calling report_step.'
-  }
+/** Why `tool` is refused while the user owes an answer: to `question`, or to the pending `items`. */
+export function formatAskingRejection(
+  items: readonly PendingSessionRequest[],
+  tool = 'report_step',
+  question?: string,
+): string {
+  const wait = `End your turn and wait for their reply before calling ${tool}.`
+  if (question) return `Your question is still waiting for the user: "${question}". ${wait}`
+  if (items.length === 0) return `A question or request is still waiting for the user. ${wait}`
   const listed = items.slice(0, 3).map(formatPendingRequest).join('; ')
   const more = items.length > 3 ? ` (+${items.length - 3} more)` : ''
-  return `A question or request is still waiting for the user (${listed}${more}). End your turn and wait for their reply before calling report_step.`
+  return `A question or request is still waiting for the user (${listed}${more}). ${wait}`
 }
