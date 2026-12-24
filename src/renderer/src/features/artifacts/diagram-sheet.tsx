@@ -319,9 +319,11 @@ export function DiagramSheet({
     setModeWas(mode)
     setDraft(null)
     setArea(null)
-    setTool('select')
     setPointMenu(null)
-    if (mode !== 'edit') setInline(null)
+    if (mode !== 'edit') {
+      setTool('select')
+      setInline(null)
+    }
     if (mode === 'comment') {
       setSelection({ page: page.id, ids: [] })
       setSelectedEdgeState(null)
@@ -719,8 +721,9 @@ export function DiagramSheet({
         return
       }
       commitPage(tidyPage(page, direction))
+      requestAnimationFrame(() => view.fit())
     },
-    [commitPage, editMode, heldNodeIdsOnPage.size, page, warnHeld],
+    [commitPage, editMode, heldNodeIdsOnPage.size, page, view, warnHeld],
   )
 
   const handleUndo = useCallback(() => {

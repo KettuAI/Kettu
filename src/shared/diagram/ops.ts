@@ -925,9 +925,22 @@ export function drawPreviewConnection(
   return { line: drawn.line, heads: drawn.heads }
 }
 
+function segmentTouchesBox(a: Point, b: Point, box: Box, pad: number): boolean {
+  const minX = Math.min(a.x, b.x)
+  const maxX = Math.max(a.x, b.x)
+  const minY = Math.min(a.y, b.y)
+  const maxY = Math.max(a.y, b.y)
+  return (
+    minX <= box.x + box.w + pad &&
+    maxX >= box.x - pad &&
+    minY <= box.y + box.h + pad &&
+    maxY >= box.y - pad
+  )
+}
+
 /**
  * Returns the subset of edges touched by moving `movingIds` (connected to them, or whose current
- * path crosses any moved box), so 100-node pages only re-route a handful of edges per drag frame.
+ * polyline segments cross any moved box), so 100-node pages only re-route a handful of edges per drag frame.
  */
 export function affectedEdgesForDrag(
   drawing: PageDrawing,
@@ -940,20 +953,13 @@ export function affectedEdgesForDrag(
       out.push(edge)
       continue
     }
-    let minX = Infinity
-    let minY = Infinity
-    let maxX = -Infinity
-    let maxY = -Infinity
-    for (const pt of edge.points) {
-      if (pt.x < minX) minX = pt.x
-      if (pt.y < minY) minY = pt.y
-      if (pt.x > maxX) maxX = pt.x
-      if (pt.y > maxY) maxY = pt.y
+    let crossed = false
+    for (let i = 1; i < edge.points.length && !crossed; i++) {
+      const a = edge.points[i - 1]!
+      const b = edge.points[i]!
+      if (movedBoxes.some((box) => segmentTouchesBox(a, b, box, 10))) crossed = true
     }
-    const edgeBox: Box = { x: minX, y: minY, w: maxX - minX, h: maxY - minY }
-    if (movedBoxes.some((box) => boxesTouch(box, edgeBox, 10))) {
-      out.push(edge)
-    }
+    if (crossed) out.push(edge)
   }
   return out
 }

@@ -133,8 +133,8 @@ export function DiagramContextBar({
     const belowTop = anchor.top + anchor.height + pad
     const preferBelow = anchor.below || aboveTop < 8
     const top = preferBelow
-      ? Math.min(belowTop, stageBounds.height - height - 56)
-      : Math.max(8, aboveTop)
+      ? Math.min(belowTop, stageBounds.height - height - 76)
+      : Math.min(Math.max(8, aboveTop), stageBounds.height - height - 76)
     setPos({ left: Math.round(left), top: Math.round(Math.max(8, top)) })
   }, [
     anchor.left,

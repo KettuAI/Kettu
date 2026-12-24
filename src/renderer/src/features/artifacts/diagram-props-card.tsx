@@ -390,8 +390,8 @@ function SingleNodePropertiesBody({
       {placed && (
         <div className="k-dgm-props__sec">
           <span className="k-dgm-props__label">{t('diagram.edit.props.position')}</span>
-          <div className="k-ce-props__grid">
-            <label className="k-ce-field">
+          <div className="k-dgm-props__grid">
+            <label className="k-dgm-field">
               <span>X</span>
               <input
                 type="number"
@@ -403,7 +403,7 @@ function SingleNodePropertiesBody({
                 onKeyDown={onEnterBlur}
               />
             </label>
-            <label className="k-ce-field">
+            <label className="k-dgm-field">
               <span>Y</span>
               <input
                 type="number"
@@ -415,7 +415,7 @@ function SingleNodePropertiesBody({
                 onKeyDown={onEnterBlur}
               />
             </label>
-            <label className="k-ce-field">
+            <label className="k-dgm-field">
               <span>{t('canvas.props.widthShort')}</span>
               <input
                 type="number"
@@ -428,7 +428,7 @@ function SingleNodePropertiesBody({
                 onKeyDown={onEnterBlur}
               />
             </label>
-            <label className="k-ce-field">
+            <label className="k-dgm-field">
               <span>{t('canvas.props.heightShort')}</span>
               <input
                 type="number"

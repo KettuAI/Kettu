@@ -111,8 +111,11 @@ function toScreen(box: Box, c: Camera) {
   }
 }
 
-function setElementTransforms(elements: readonly SVGElement[], transform: string): void {
-  for (const el of elements) el.style.transform = transform
+function setSvgTransforms(elements: readonly SVGElement[], transform: string | null): void {
+  for (const el of elements) {
+    if (transform === null) el.removeAttribute('transform')
+    else el.setAttribute('transform', transform)
+  }
 }
 
 export type StageContextHit =
@@ -348,6 +351,13 @@ export function DiagramStage({
   const gestureRef = useRef<Gesture | null>(null)
   const fingersRef = useRef(new Map<number, { x: number; y: number }>())
   const draggedRef = useRef(false)
+  const dragRafRef = useRef(0)
+  const pendingDragRef = useRef<{
+    clientX: number
+    clientY: number
+    shiftKey: boolean
+    noSnap: boolean
+  } | null>(null)
 
   const clientToPage = useCallback(
     (clientX: number, clientY: number): Point => {
@@ -375,7 +385,13 @@ export function DiagramStage({
   /** Restores direct-DOM transforms & edge paths mutated during a live drag. */
   const restoreMoveDom = useCallback(
     (g: Extract<Gesture, { kind: 'move' }>, keepForCommit: boolean) => {
-      setElementTransforms(g.nodeEls, '')
+      if (dragRafRef.current) {
+        cancelAnimationFrame(dragRafRef.current)
+        dragRafRef.current = 0
+      }
+      pendingDragRef.current = null
+      delete rootRef.current?.dataset.dragging
+      setSvgTransforms(g.nodeEls, null)
       renderGuides(guidesRef.current, [])
       for (const key of g.touchedEdges) {
         const cache = g.edgeDom.get(key)
@@ -385,7 +401,7 @@ export function DiagramStage({
           cache.hitEl?.setAttribute('d', cache.origLine)
           if (cache.headEl) cache.headEl.setAttribute('d', cache.origHeads)
         }
-        if (cache.labelEl) cache.labelEl.style.transform = ''
+        if (cache.labelEl) cache.labelEl.removeAttribute('transform')
       }
     },
     [],
@@ -844,76 +860,93 @@ export function DiagramStage({
         g.moved = true
         draggedRef.current = true
         rootRef.current?.setPointerCapture(event.pointerId)
-        setGestureBusy(true)
+        if (rootRef.current) rootRef.current.dataset.dragging = ''
       }
-      let dx = (event.clientX - g.sx) / camera.z
-      let dy = (event.clientY - g.sy) / camera.z
-      if (event.shiftKey) {
-        const locked = constrainAxis(dx, dy)
-        dx = locked.x
-        dy = locked.y
+      pendingDragRef.current = {
+        clientX: event.clientX,
+        clientY: event.clientY,
+        shiftKey: event.shiftKey,
+        noSnap: event.metaKey || event.ctrlKey,
       }
-      if (!event.metaKey && !event.ctrlKey && g.staticBoxes.length > 0) {
-        const snap = snapBox(
-          {
-            ...g.startBounds,
-            x: g.startBounds.x + dx,
-            y: g.startBounds.y + dy,
-          },
-          g.staticBoxes,
-          SNAP_SCREEN_PX / camera.z,
-        )
-        dx += snap.dx
-        dy += snap.dy
-        renderGuides(guidesRef.current, snap.guides)
-      } else {
-        renderGuides(guidesRef.current, [])
-      }
-      g.dx = dx
-      g.dy = dy
-
-      // Direct-DOM node translation (zero React re-renders during drag).
-      setElementTransforms(g.nodeEls, `translate(${dx}px, ${dy}px)`)
-
-      // Fast O(1) edge updates ONLY for edges connected to or crossed by moved boxes.
-      const movedBoxes: Box[] = []
-      for (const orig of g.origins.values()) {
-        movedBoxes.push({ x: orig.x + dx, y: orig.y + dy, w: orig.w, h: orig.h })
-      }
-      const affected = affectedEdgesForDrag(drawing, g.movingIds, movedBoxes)
-      const affectedKeys = new Set(affected.map((e) => e.key))
-      // Restore any edge that is no longer crossed.
-      for (const prevKey of g.touchedEdges) {
-        if (affectedKeys.has(prevKey)) continue
-        const cache = g.edgeDom.get(prevKey)
-        if (!cache) continue
-        cache.lineEl?.setAttribute('d', cache.origLine)
-        cache.hitEl?.setAttribute('d', cache.origLine)
-        if (cache.headEl) cache.headEl.setAttribute('d', cache.origHeads)
-        if (cache.labelEl) cache.labelEl.style.transform = ''
-        g.touchedEdges.delete(prevKey)
-      }
-      for (const edge of affected) {
-        const fromOrig = g.allPlaced.get(edge.edge.from)
-        const toOrig = g.allPlaced.get(edge.edge.to)
-        if (!fromOrig || !toOrig) continue
-        const fromNode: PlacedNode = g.movingIds.has(fromOrig.id)
-          ? { ...fromOrig, x: fromOrig.x + dx, y: fromOrig.y + dy }
-          : fromOrig
-        const toNode: PlacedNode = g.movingIds.has(toOrig.id)
-          ? { ...toOrig, x: toOrig.x + dx, y: toOrig.y + dy }
-          : toOrig
-        const fast = fastDrawEdge(edge.key, edge.edge, fromNode, toNode, edge.label)
-        const cache = g.edgeDom.get(edge.key)
-        if (!cache) continue
-        cache.lineEl?.setAttribute('d', fast.line)
-        cache.hitEl?.setAttribute('d', fast.line)
-        if (cache.headEl) cache.headEl.setAttribute('d', fast.heads)
-        if (cache.labelEl && fast.label && edge.label) {
-          cache.labelEl.style.transform = `translate(${fast.label.x - edge.label.x}px, ${fast.label.y - edge.label.y}px)`
+      if (dragRafRef.current) return
+      const activeCamera = camera
+      const activeDrawing = drawing
+      dragRafRef.current = requestAnimationFrame(() => {
+        dragRafRef.current = 0
+        const cur = gestureRef.current
+        const pt = pendingDragRef.current
+        if (!cur || cur.kind !== 'move' || !pt) return
+        let dx = (pt.clientX - cur.sx) / activeCamera.z
+        let dy = (pt.clientY - cur.sy) / activeCamera.z
+        if (pt.shiftKey) {
+          const locked = constrainAxis(dx, dy)
+          dx = locked.x
+          dy = locked.y
         }
-        g.touchedEdges.add(edge.key)
-      }
+        if (!pt.noSnap && cur.staticBoxes.length > 0) {
+          const snap = snapBox(
+            {
+              ...cur.startBounds,
+              x: cur.startBounds.x + dx,
+              y: cur.startBounds.y + dy,
+            },
+            cur.staticBoxes,
+            SNAP_SCREEN_PX / activeCamera.z,
+          )
+          dx += snap.dx
+          dy += snap.dy
+          renderGuides(guidesRef.current, snap.guides)
+        } else {
+          renderGuides(guidesRef.current, [])
+        }
+        cur.dx = dx
+        cur.dy = dy
+
+        // Native SVG transform mutation (zero React re-renders during drag).
+        setSvgTransforms(cur.nodeEls, `translate(${dx} ${dy})`)
+
+        // Fast O(1) edge updates ONLY for edges connected to or crossed by moved boxes.
+        const movedBoxes: Box[] = []
+        for (const orig of cur.origins.values()) {
+          movedBoxes.push({ x: orig.x + dx, y: orig.y + dy, w: orig.w, h: orig.h })
+        }
+        const affected = affectedEdgesForDrag(activeDrawing, cur.movingIds, movedBoxes)
+        const affectedKeys = new Set(affected.map((e) => e.key))
+        for (const prevKey of cur.touchedEdges) {
+          if (affectedKeys.has(prevKey)) continue
+          const cache = cur.edgeDom.get(prevKey)
+          if (!cache) continue
+          cache.lineEl?.setAttribute('d', cache.origLine)
+          cache.hitEl?.setAttribute('d', cache.origLine)
+          if (cache.headEl) cache.headEl.setAttribute('d', cache.origHeads)
+          if (cache.labelEl) cache.labelEl.removeAttribute('transform')
+          cur.touchedEdges.delete(prevKey)
+        }
+        for (const edge of affected) {
+          const fromOrig = cur.allPlaced.get(edge.edge.from)
+          const toOrig = cur.allPlaced.get(edge.edge.to)
+          if (!fromOrig || !toOrig) continue
+          const fromNode: PlacedNode = cur.movingIds.has(fromOrig.id)
+            ? { ...fromOrig, x: fromOrig.x + dx, y: fromOrig.y + dy }
+            : fromOrig
+          const toNode: PlacedNode = cur.movingIds.has(toOrig.id)
+            ? { ...toOrig, x: toOrig.x + dx, y: toOrig.y + dy }
+            : toOrig
+          const fast = fastDrawEdge(edge.key, edge.edge, fromNode, toNode, edge.label)
+          const cache = cur.edgeDom.get(edge.key)
+          if (!cache) continue
+          cache.lineEl?.setAttribute('d', fast.line)
+          cache.hitEl?.setAttribute('d', fast.line)
+          if (cache.headEl) cache.headEl.setAttribute('d', fast.heads)
+          if (cache.labelEl && fast.label && edge.label) {
+            cache.labelEl.setAttribute(
+              'transform',
+              `translate(${fast.label.x - edge.label.x} ${fast.label.y - edge.label.y})`,
+            )
+          }
+          cur.touchedEdges.add(edge.key)
+        }
+      })
       return
     }
 
@@ -1044,8 +1077,29 @@ export function DiagramStage({
 
     if (g.kind === 'move') {
       if (g.moved) {
+        // Flush any final pending pointer delta before releasing.
+        const pt = pendingDragRef.current
+        if (pt && camera) {
+          let dx = (pt.clientX - g.sx) / camera.z
+          let dy = (pt.clientY - g.sy) / camera.z
+          if (pt.shiftKey) {
+            const locked = constrainAxis(dx, dy)
+            dx = locked.x
+            dy = locked.y
+          }
+          if (!pt.noSnap && g.staticBoxes.length > 0) {
+            const snap = snapBox(
+              { ...g.startBounds, x: g.startBounds.x + dx, y: g.startBounds.y + dy },
+              g.staticBoxes,
+              SNAP_SCREEN_PX / camera.z,
+            )
+            dx += snap.dx
+            dy += snap.dy
+          }
+          g.dx = dx
+          g.dy = dy
+        }
         restoreMoveDom(g, true)
-        setGestureBusy(false)
         if (Math.round(g.dx) !== 0 || Math.round(g.dy) !== 0) {
           onMoveNodes(g.dragIds, g.dx, g.dy, g.duplicate)
         }

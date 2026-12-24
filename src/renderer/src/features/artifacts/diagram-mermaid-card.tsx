@@ -198,16 +198,18 @@ export function DiagramMermaidCard({
   return (
     <aside aria-label={t('diagram.edit.mermaidCard.title')} className="k-av-side k-vt-card">
       <CardHead title={t('diagram.edit.mermaidCard.title')} line={summaryLine}>
-        <Button
-          variant="ghost"
-          size="sm"
-          icon={<Icon icon={copied ? Tick02Icon : Copy01Icon} size={14} />}
-          disabled={!draft && !canonical}
-          onClick={handleCopy}
-        >
-          {copied ? t('diagram.edit.mermaidCard.copied') : t('diagram.edit.mermaidCard.copy')}
-        </Button>
-        <UndoButton onUndo={editMode && canUndo ? onUndo : null} />
+        <span className="k-dgm-mmd__acts">
+          <Button
+            variant="ghost"
+            size="sm"
+            icon={<Icon icon={copied ? Tick02Icon : Copy01Icon} size={14} />}
+            disabled={!draft && !canonical}
+            onClick={handleCopy}
+          >
+            {copied ? t('diagram.edit.mermaidCard.copied') : t('diagram.edit.mermaidCard.copy')}
+          </Button>
+          <UndoButton onUndo={editMode && canUndo ? onUndo : null} />
+        </span>
       </CardHead>
       <div className="k-dgm-mmd">
         <div className="k-dgm-mmd__editor">

@@ -379,11 +379,53 @@
   box-shadow: 0 0 0 3px var(--control-on-tint);
 }
 
+/* Hide floating handles and context bar via CSS while dragging nodes (zero React re-renders). */
+.kdg-stage[data-dragging] :is(.k-dgm-port, .k-dgm-rz, .k-dgm-eh, .k-dgm-ctx) {
+  display: none;
+}
+
 /* Properties right card layout. */
 .k-dgm-props {
   display: flex;
   flex-direction: column;
   gap: var(--space-3);
+}
+.k-dgm-props__grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 6px;
+}
+.k-dgm-field {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  height: 30px;
+  padding: 0 8px;
+  border: var(--hairline) solid var(--border-default);
+  border-radius: var(--radius);
+  background: var(--bg-surface);
+  font-size: var(--text-small);
+}
+.k-dgm-field > span {
+  flex: none;
+  font-size: var(--text-caption);
+  color: var(--text-tertiary);
+}
+.k-dgm-field > input {
+  flex: 1;
+  min-width: 0;
+  width: 0;
+  border: 0;
+  background: transparent;
+  color: var(--text-primary);
+  font: inherit;
+  font-variant-numeric: tabular-nums;
+  text-align: right;
+  outline: none;
+}
+.k-dgm-field:focus-within {
+  border-color: var(--focus-ring-color);
+  box-shadow: 0 0 0 1px var(--focus-ring-color);
 }
 .k-dgm-props__sec {
   display: flex;
@@ -476,6 +518,12 @@
 }
 
 /* Mermaid source right card with synchronized gutter and invalid-line highlight. */
+.k-dgm-mmd__acts {
+  margin-left: auto;
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+}
 .k-dgm-mmd {
   display: flex;
   flex-direction: column;
@@ -542,6 +590,7 @@
   background: transparent;
   color: var(--text-primary);
   font: inherit;
+  font-variant-ligatures: none;
   white-space: pre;
   overflow: auto;
   resize: none;
