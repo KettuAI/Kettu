@@ -2,14 +2,21 @@
 // turn's reply says and changed.
 
 import path from 'node:path'
+import { MAX_BODY } from '@shared/attention'
 import { diffHunkStats } from '@shared/diff-hunks'
+import { hidesText } from '@shared/hidden-text'
+import type { AttentionRequest } from '@shared/host-control'
+import { mcpCallOf } from '@shared/mcp-call'
 import type { NotificationSoundScenario } from '@shared/notification-sounds'
 import { plainLine } from '@shared/plain-line'
 import { splitRecommended } from '@shared/recommended'
 import type { LiveQuickOptions } from '@shared/remote/push'
+import { textWidth } from '@shared/text-width'
 import { cutText } from '@shared/whole-text'
 import {
+  ONE_LINE_CELLS,
   previewsCommand,
+  type BotWorkRequestEntry,
   type PendingPermission,
   type PendingQuestion,
   type SessionView,
@@ -21,52 +28,146 @@ import { t } from './i18n'
 
 /** A path inside the project as relative to it; one elsewhere as it is. */
 function shown(file: string, projectPath: string): string {
+  if (!projectPath) return file
   const relative = path.relative(projectPath, file)
   return relative && !relative.startsWith('..') && !path.isAbsolute(relative) ? relative : file
 }
 
-/** A request's line under the session's title: what the agent wants to do. */
-export function requestText(tool: ToolEntry | undefined, projectPath: string): string {
-  if (!tool) return t('attention.permission')
-  if (tool.question !== undefined) return t('attention.asks', { question: tool.question })
-  const location = tool.locations[0]?.path
-  const target = location ? shown(location, projectPath) : tool.title
+/** The longest command kept before the words that say how many lines follow it. */
+const MAX_FIRST_LINE = 240
+const MAX_AGENT_WORDS = 200
+
+/** A request as a notification says it, and whether that line is all the request would do. */
+interface AskedLine {
+  text: string
+  whole: boolean
+}
+
+function commandLine(tool: ToolEntry): AskedLine {
+  const command = tool.rawInput?.trim() ?? ''
+  // Input with nothing in it is what an agent sends that keeps the command to itself.
+  if (command === '' || command === '{}' || command === '[]') {
+    // The title is the agent's own words, which may be anything but the command.
+    const title = cutText(tool.title.replace(/\s+/g, ' ').trim(), MAX_AGENT_WORDS)
+    return {
+      text: title ? t('attention.wantsToRunUnsaid', { title }) : t('attention.wantsToRunUnknown'),
+      whole: false,
+    }
+  }
+  const lines = command.split(/\r\n?|\n/).filter((line) => line.trim() !== '')
+  const first = lines[0]!.trim()
+  const more = lines.length - 1
+  return {
+    text: t('attention.wantsToRun', {
+      command:
+        more > 0
+          ? t('attention.moreLines', { line: cutText(first, MAX_FIRST_LINE), count: more })
+          : first,
+    }),
+    whole: !previewsCommand(tool.rawInput!) && !hidesText(tool.rawInput!),
+  }
+}
+
+function fileLine(
+  tool: ToolEntry,
+  key: 'attention.wantsToEdit' | 'attention.wantsToDelete' | 'attention.wantsToMove',
+  projectPath: string,
+): AskedLine {
+  const files = new Set(tool.locations.map((location) => location.path))
+  for (const item of tool.content) if (item.type === 'diff') files.add(item.path)
+  const [first] = files
+  if (first === undefined) return { text: t(key, { target: tool.title }), whole: false }
+  const file = shown(first, projectPath)
+  const more = files.size - 1
+  return {
+    text: t(key, { target: more > 0 ? t('attention.moreFiles', { file, count: more }) : file }),
+    whole: more === 0 && textWidth(file) <= ONE_LINE_CELLS && !hidesText(file),
+  }
+}
+
+function askedLine(tool: ToolEntry | undefined, projectPath: string): AskedLine {
+  if (!tool) return { text: t('attention.permission'), whole: false }
+  if (tool.question !== undefined) {
+    return { text: t('attention.asks', { question: tool.question }), whole: false }
+  }
   switch (tool.toolKind) {
     case 'execute':
-      return t('attention.wantsToRun', { command: (tool.rawInput ?? tool.title).split('\n')[0] })
+      // An MCP tool runs no command: its name says what it is, with input or without.
+      if (mcpCallOf(tool.title)) break
+      return commandLine(tool)
     case 'edit':
-      return t('attention.wantsToEdit', { target })
+      return fileLine(tool, 'attention.wantsToEdit', projectPath)
     case 'delete':
-      return t('attention.wantsToDelete', { target })
+      return fileLine(tool, 'attention.wantsToDelete', projectPath)
     case 'move':
-      return t('attention.wantsToMove', { target })
-    default:
-      return t('attention.wantsToUse', { tool: tool.title })
+      return fileLine(tool, 'attention.wantsToMove', projectPath)
   }
+  return { text: t('attention.wantsToUse', { tool: tool.title }), whole: false }
+}
+
+/** A request's line under the session's title: what it asks, or what the agent wants to do. */
+export function requestText(
+  tool: ToolEntry | undefined,
+  projectPath: string,
+  questions?: readonly PendingQuestion[],
+): string {
+  return questions?.[0]?.question || askedLine(tool, projectPath).text
 }
 
 /**
  * The option a notification's Allow once gives: a request's one-time allowing, only where the
- * notification's line says all it allows. A question, a command of several steps or too long for
- * the line, and a plan, mode or other request want the session's card.
+ * notification's line (`requestText`) says all it allows. A question, a command of several steps,
+ * too long for the line, with hidden characters or not known, several files, and a plan, mode or
+ * other request want the session's card.
  */
 export function allowOnceOption(
   tool: ToolEntry | undefined,
   options: PendingPermission['options'],
+  projectPath: string,
 ): string | null {
-  if (!tool || tool.question !== undefined) return null
-  switch (tool.toolKind) {
-    case 'execute':
-      if (previewsCommand(tool.rawInput ?? tool.title)) return null
-      break
-    case 'edit':
-    case 'delete':
-    case 'move':
-      break
-    default:
-      return null
-  }
+  const asks = tool?.permission
+  if (asks?.plan || asks?.questions || asks?.elicitation) return null
+  const asked = askedLine(tool, projectPath)
+  // Marks and joined emoji take few cells but many characters, which a notification cuts.
+  if (!asked.whole || asked.text.length > MAX_BODY) return null
   return options.find((option) => option.kind === 'allow_once')?.id ?? null
+}
+
+/** What a Bot's chat notifies of a request of its work session, and the answers it may give. */
+export function workRequestNotice(
+  draft: Omit<BotWorkRequestEntry, 'id' | 'after'>,
+  permission: PendingPermission,
+  projectPath: string,
+): { body: string; request: AttentionRequest } {
+  const tool: ToolEntry = {
+    kind: 'tool',
+    id: permission.requestId,
+    title: draft.toolTitle,
+    toolKind: draft.toolKind,
+    status: 'pending',
+    locations: draft.locations,
+    content: [],
+    ...(draft.rawInput !== undefined ? { rawInput: draft.rawInput } : {}),
+    permission,
+    permissionResult: null,
+  }
+  const acts =
+    !permission.plan &&
+    !permission.elicitation &&
+    ['execute', 'edit', 'delete', 'move'].includes(draft.toolKind)
+  const allowId = allowOnceOption(tool, permission.options, projectPath)
+  const allow = permission.options.find((option) => option.id === allowId)
+  const deny = permission.options.find((option) => option.kind === 'reject_once')
+  return {
+    body: acts
+      ? requestText(tool, projectPath, permission.questions)
+      : permission.questions?.[0]?.question || draft.toolTitle || draft.workSessionTitle,
+    request: {
+      id: permission.requestId,
+      ...(allow ? { allow: { optionId: allow.id, name: allow.name } } : {}),
+      ...(allow && deny ? { deny: { optionId: deny.id, name: deny.name } } : {}),
+    },
+  }
 }
 
 /** Computes added/removed line counts from a tool's diff content for mobile approval cards. */
@@ -136,6 +237,7 @@ export function liveQuickOptions(
   options: PendingPermission['options'],
   questions: readonly PendingQuestion[] | undefined,
   risky: boolean,
+  projectPath: string,
 ): { actionKind?: 'execute' | 'edit' | 'review' | 'question'; quickOptions?: LiveQuickOptions } {
   if (questions && questions.length > 0) {
     const first = questions[0]!
@@ -176,7 +278,7 @@ export function liveQuickOptions(
 
   const actionKind = permissionActionKind(tool)
   // Safe permission approval: when allowOnceOption approves and allow_always exists, offer 3-way options.
-  const allowOnceId = allowOnceOption(tool, options)
+  const allowOnceId = allowOnceOption(tool, options, projectPath)
   if (!risky && allowOnceId) {
     const allowOnce = options.find((o) => o.id === allowOnceId)
     const allowAlways = options.find((o) => o.kind === 'allow_always')

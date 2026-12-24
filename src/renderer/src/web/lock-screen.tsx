@@ -26,6 +26,7 @@ import { ProtectedSurface } from '@renderer/components/ui/protected-surface'
 import { Spinner } from '@renderer/components/ui/spinner'
 import { WebLockError, type WebLockManager } from './lock'
 import { RefreshCacheFooter } from './refresh-cache-action'
+import { clearBeat, setBeatInterval } from '@renderer/lib/beat'
 
 /**
  * Full-screen browser lock gate shown before the web client boots or immediately after locking.
@@ -60,10 +61,10 @@ export function WebLockScreen({
 
   useEffect(() => {
     if (cooldownMs <= 0) return
-    const timer = window.setInterval(() => {
+    const timer = setBeatInterval(() => {
       setCooldownMs((prev) => Math.max(0, prev - 1000))
     }, 1000)
-    return () => window.clearInterval(timer)
+    return () => clearBeat(timer)
   }, [cooldownMs])
 
   useEffect(() => {

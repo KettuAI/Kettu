@@ -355,7 +355,8 @@ export interface RoutineToolsDeps {
   create(draft: RoutineDraft, by: RoutineHold | null): Promise<RoutineView>
   update(routineId: string, changes: RoutineChanges, by: RoutineHold | null): Promise<RoutineView>
   delete(routineId: string): Promise<void>
-  runNow(routineId: string, by: RoutineHold | null): Promise<RoutineRun>
+  /** `sessionId` is the session whose agent asks for the run. */
+  runNow(routineId: string, by: RoutineHold | null, sessionId: string): Promise<RoutineRun>
   /** What a Routine keeps of the session's turn; null for one that is the owner's own. */
   holdOf?(sessionId: string): RoutineHold | null
   /** The agents of this host. */
@@ -1613,7 +1614,7 @@ export class RoutineTools {
         ...heldAsk(view, by),
       },
       apply: async () => {
-        const run = await this.deps.runNow(view.id, by)
+        const run = await this.deps.runNow(view.id, by, caller.sessionId)
         const queued =
           run.status === 'queued'
             ? ` It waits for a free slot, since at most ${WORKING_RUNS} runs work at once.`

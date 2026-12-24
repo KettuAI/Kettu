@@ -43,6 +43,8 @@ interface Known {
   signature: string
   at: number
   keys: Promise<Map<string, string>>
+  /** The address of a folder's repository, read once however many folders are compared with it. */
+  repoId(folder: string): Promise<string | null>
   /** The folders asked for that are no project of the user's any more. */
   others: Map<string, Promise<string>>
 }
@@ -85,7 +87,7 @@ export class PluginProjectRefs {
       other = resolvePortableProjectKey(
         { path: project?.path ?? folder, name },
         this.deps.projects(),
-        this.repoId,
+        known.repoId,
         platform,
       )
       known.others.set(id, other)
@@ -115,10 +117,17 @@ export class PluginProjectRefs {
 
   private read(projects: readonly NamedFolder[], signature: string, at: number): Known {
     const platform = this.deps.platform()
+    const read = new Map<string, Promise<string | null>>()
+    const repoId = (folder: string): Promise<string | null> => {
+      let id = read.get(folder)
+      if (!id) read.set(folder, (id = this.repoId(folder)))
+      return id
+    }
     return {
       signature,
       at,
-      keys: buildPortableProjectIdentities(projects, this.repoId, platform).then(
+      repoId,
+      keys: buildPortableProjectIdentities(projects, repoId, platform).then(
         (identities) =>
           new Map(identities.map((item) => [pathKey(item.project.path, platform), item.activeKey])),
       ),
