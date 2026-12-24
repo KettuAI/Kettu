@@ -195,6 +195,7 @@
 .ks-changes__repo-actions {
   display: flex;
   flex: none;
+  align-items: center;
   gap: var(--space-1);
   margin-left: auto;
 }
@@ -241,6 +242,7 @@
 }
 .ks-changes__actions {
   display: flex;
+  align-items: center;
   gap: var(--space-1);
   margin-left: auto;
 }

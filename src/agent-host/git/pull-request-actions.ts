@@ -24,6 +24,7 @@ import {
   replyToPullRequestDiscussion,
   resolvePullRequestDiscussion,
 } from './pull-request-discussions'
+import { committedBranch } from './service-helpers'
 
 const MAX_KNOWN_DISCUSSION_URLS = 24
 
@@ -88,7 +89,7 @@ export function createPullRequestActions(deps: PullRequestActionDeps): PullReque
   ): Promise<{ branch: string; cwd: string; target: MergeTarget; pr: PullRequest }> {
     const pr = await deps.currentPullRequest(projectPath)
     const status = deps.statusOf(projectPath)
-    const branch = status?.head.branch ?? null
+    const branch = committedBranch(status)
     const gitlab = pr?.provider === 'gitlab' ? (status?.remote?.gitlab ?? null) : null
     if (
       !pr ||

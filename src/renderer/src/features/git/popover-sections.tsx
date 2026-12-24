@@ -1,18 +1,30 @@
-import type { ReactNode } from 'react'
-import { ArrowDown01Icon } from '@hugeicons/core-free-icons'
+import { useState, type MouseEvent, type ReactNode } from 'react'
+import {
+  ArrowDown01Icon,
+  Copy01Icon,
+  GitCompareIcon,
+  LinkSquare02Icon,
+} from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
-import type { CommitSummary } from '@shared/git'
+import { remoteCommitUrl, remoteHostOf, type CommitSummary, type GitStatus } from '@shared/git'
 import { Button } from '@renderer/components/ui/button'
 import {
   DropdownMenu,
   DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuShortcut,
   DropdownMenuTrigger,
 } from '@renderer/components/ui/dropdown-menu'
 import { Skeleton } from '@renderer/components/ui/skeleton'
+import { sessionLinkProps, useLinkSessionId } from '@renderer/features/session/open-link'
 import { Glyph } from '@renderer/features/shell/glyph'
+import { copyOrTell } from '@renderer/lib/clipboard'
+import { formatShortcut } from '@renderer/lib/platform'
 import { cn } from '@renderer/lib/utils'
 import { GitButton } from './parts/button'
 import { gitButtonClass } from './parts/button-class'
+import { GitContextMenu } from './parts/context-menu'
+import { pointAnchor, type PointAnchor } from './parts/context-menu-anchor'
 import { GitRowMain } from './parts/list'
 import { gitRowsGlide } from './parts/list-rows'
 import { POPOVER_COMMITS_SHOWN } from './popover-model'
@@ -82,20 +94,38 @@ export function PopoverCommitRail({
   commits,
   totalCount,
   kind,
+  remote,
   onOpenCommits,
 }: {
   commits: readonly CommitSummary[]
   totalCount: number
   kind: 'local' | 'remote'
+  remote?: GitStatus['remote']
   onOpenCommits: () => void
 }) {
   const { t } = useTranslation('git')
+  const sessionId = useLinkSessionId()
+  const [menu, setMenu] = useState<{ commit: CommitSummary; anchor: PointAnchor } | null>(null)
+  const [menuOpen, setMenuOpen] = useState(false)
   const shown = commits.slice(0, POPOVER_COMMITS_SHOWN)
   const more = Math.max(0, totalCount - shown.length)
+  const remoteHost = remoteHostOf(remote ?? null)
+  const remoteUrl =
+    menu && (kind === 'remote' || menu.commit.pushed) && remoteHost
+      ? remoteCommitUrl(remote ?? null, menu.commit.oid)
+      : null
+
+  const openMenu = (event: MouseEvent<HTMLElement>, commit: CommitSummary): void => {
+    event.preventDefault()
+    event.stopPropagation()
+    setMenu({ commit, anchor: pointAnchor(event.clientX, event.clientY) })
+    setMenuOpen(true)
+  }
+
   return (
     <div ref={gitRowsGlide} className="kg-list">
       {shown.map((commit, index) => (
-        <div key={commit.oid} className="kg-row">
+        <div key={commit.oid} className="kg-row" onContextMenu={(e) => openMenu(e, commit)}>
           <GitRowMain
             data-git-row=""
             tabIndex={-1}
@@ -120,6 +150,37 @@ export function PopoverCommitRail({
             </span>
           </GitRowMain>
         </div>
+      )}
+      {menu && (
+        <GitContextMenu
+          open={menuOpen}
+          anchor={menu.anchor}
+          onOpenChange={setMenuOpen}
+          onClosed={() => setMenu(null)}
+        >
+          <DropdownMenuItem onClick={onOpenCommits}>
+            <Glyph icon={GitCompareIcon} size={14} />
+            <span className="min-w-0 flex-1 truncate">{t('pane.changes.openDiff')}</span>
+            <DropdownMenuShortcut>↩</DropdownMenuShortcut>
+          </DropdownMenuItem>
+          <DropdownMenuItem onClick={() => void copyOrTell(menu.commit.oid)}>
+            <Glyph icon={Copy01Icon} size={14} />
+            <span className="min-w-0 flex-1 truncate">{t('pane.history.menu.copyId')}</span>
+            <DropdownMenuShortcut>{formatShortcut('Mod+C')}</DropdownMenuShortcut>
+          </DropdownMenuItem>
+          {remoteUrl && remoteHost && (
+            <DropdownMenuItem render={<a {...sessionLinkProps(remoteUrl, sessionId)} />}>
+              <Glyph icon={LinkSquare02Icon} size={14} />
+              <span className="min-w-0 flex-1 truncate">
+                {t(
+                  remoteHost.provider === 'gitlab'
+                    ? 'timeline.openOnGitLab'
+                    : 'timeline.openOnGitHub',
+                )}
+              </span>
+            </DropdownMenuItem>
+          )}
+        </GitContextMenu>
       )}
     </div>
   )

@@ -1,6 +1,7 @@
 // The git service's interface, as the rest of the agent host uses it.
 
 import type { AutoFixContext } from '@shared/autofix'
+import type { DiffRevertOutcome, DiffUndoRevertOutcome } from '@shared/diff-change'
 import type {
   BranchGraphPage,
   BranchList,
@@ -11,7 +12,9 @@ import type {
   CommitDetails,
   DiffImages,
   FileDiff,
+  GitCommitActionResult,
   GitOperation,
+  GitResumableOperation,
   GitStatus,
   GitTools,
   IssueLookup,
@@ -41,6 +44,11 @@ import type { CommitContext } from './commit-context'
 import type { MergeRequest } from './merge'
 import type { PullRequestContext, PullRequestContextOptions } from './pull-request-context'
 import type { RepositoryTarget } from './repositories'
+import type {
+  FileWriteLock,
+  RevertDiffChangeRequest,
+  UndoRevertDiffChangeRequest,
+} from './revert-change'
 import type { StarCheck } from './star'
 
 type DistributiveOmit<T, K extends PropertyKey> = T extends unknown ? Omit<T, K> : never
@@ -117,6 +125,7 @@ export interface GitServiceApi {
     projectPath: string,
     params: {
       branch: string
+      from?: string
       bringChanges?: boolean
       stashMessage?: string
       createWorktree: (
@@ -133,6 +142,17 @@ export interface GitServiceApi {
    * root, with a rename's old path, and leaves every other change, staged or not, as it was.
    */
   commitChanges(projectPath: string, message: string, paths: string[]): Promise<GitOperation>
+  /**
+   * Amends HEAD with the working tree state of `paths`, after re-verifying inside the repository's
+   * exclusive lock that HEAD still matches `expectedHead`, is not pushed to any remote, and is not
+   * a merge commit. Refuses without touching any file if any check fails.
+   */
+  amendCommit(
+    projectPath: string,
+    message: string,
+    paths: string[],
+    expectedHead: string,
+  ): Promise<GitOperation>
   /** Runs `git init` in `projectPath` when it is not already inside a repository. */
   init(projectPath: string): Promise<GitOperation>
   /**
@@ -141,6 +161,29 @@ export interface GitServiceApi {
    * or an explicit `{ path, status }` selection.
    */
   discardChanges(projectPath: string, targets: readonly ChangeTarget[]): Promise<GitOperation>
+  /**
+   * Reverts one contiguous change in the working-tree file back to `HEAD` after verifying both
+   * sides still match what the user saw.
+   */
+  revertDiffChange(
+    projectPath: string,
+    request: RevertDiffChangeRequest,
+    options?: {
+      choiceOf?: (file: string) => Promise<EncodingChoice>
+      writer?: FileWriteLock
+      beforeCommit?: () => Promise<void>
+    },
+  ): Promise<{ status: GitStatus } & DiffRevertOutcome>
+  /** Undoes a recent single-change revert if neither `HEAD` nor the working-tree file changed. */
+  undoRevertDiffChange(
+    projectPath: string,
+    request: UndoRevertDiffChangeRequest,
+    options?: {
+      choiceOf?: (file: string) => Promise<EncodingChoice>
+      writer?: FileWriteLock
+      beforeCommit?: () => Promise<void>
+    },
+  ): Promise<{ status: GitStatus } & DiffUndoRevertOutcome>
   /** Lists stash entries for the repository, newest first (`stash@{0}` first). */
   stashes(projectPath: string): Promise<StashEntry[]>
   /** Saves working tree changes onto the stash stack. */
@@ -154,6 +197,28 @@ export interface GitServiceApi {
   stashPop(projectPath: string, ref: string, oid?: string): Promise<GitOperation>
   /** Permanently removes a stash entry from the stack. */
   stashDrop(projectPath: string, ref: string, oid?: string): Promise<GitOperation>
+  /** Creates a local branch at commit `from`, switching to it unless `checkout` is false. */
+  createBranch(
+    projectPath: string,
+    branch: string,
+    from: string,
+    checkout?: boolean,
+  ): Promise<GitOperation>
+  /** Creates a local tag on commit `oid`, annotated when `message` is non-blank. */
+  createTag(projectPath: string, name: string, oid: string, message?: string): Promise<GitOperation>
+  /** Cherry-picks commit `oid` onto HEAD as a new commit, or stops cleanly on conflicts. */
+  cherryPick(projectPath: string, oid: string): Promise<GitCommitActionResult>
+  /** Reverts commit `oid` as a new commit, or stops cleanly on conflicts. */
+  revert(projectPath: string, oid: string): Promise<GitCommitActionResult>
+  /** Continues a stopped cherry-pick or revert once conflicts are resolved. */
+  continueOperation(
+    projectPath: string,
+    kind?: GitResumableOperation,
+  ): Promise<GitCommitActionResult>
+  /** Aborts a stopped cherry-pick or revert, restoring the state before it began. */
+  abortOperation(projectPath: string, kind?: GitResumableOperation): Promise<GitOperation>
+  /** Lists files differing between commit `oid` and the working tree (including untracked). */
+  compareWorkingTree(projectPath: string, oid: string): Promise<ChangedFile[]>
   /** Opens a pull request, or finds the open one that stands in its way, with `existing` set. */
   createPullRequest(
     projectPath: string,
@@ -207,6 +272,7 @@ export interface GitServiceApi {
     /** The encoding the user chose for a file, by its absolute path. */
     choiceOf?: (file: string) => Promise<EncodingChoice>,
     baseRef?: string | null,
+    toWorkingTree?: boolean,
   ): Promise<FileDiff>
   /** Both sides of a changed picture, or null when either cannot be shown. */
   diffImages(
@@ -215,6 +281,7 @@ export interface GitServiceApi {
     oldPath: string | null,
     ref: string | null,
     baseRef?: string | null,
+    toWorkingTree?: boolean,
   ): Promise<DiffImages | null>
   /** The root of the repository `projectPath` is in, or null outside one. */
   repositoryRoot(projectPath: string): Promise<string | null>

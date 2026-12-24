@@ -504,9 +504,9 @@ export function buildSplitLayout(
       for (const block of hunk.hunkContent) {
         if (block.type !== 'change') continue
         rawChanges.push({
-          oldIndex: block.deletionLineIndex,
+          oldIndex: Math.max(0, block.deletionLineIndex),
           oldCount: block.deletions,
-          newIndex: block.additionLineIndex,
+          newIndex: Math.max(0, block.additionLineIndex),
           newCount: block.additions,
         })
       }
@@ -1272,4 +1272,235 @@ export function searchSplitDiff(
   }
 
   return { matches, capped, leftByLine, rightByLine }
+}
+
+const ZERO_WIDTH_RE = /\p{Mn}|\p{Me}|\p{Cf}/u
+const EXTENDED_PICTOGRAPHIC_RE = /\p{Extended_Pictographic}/u
+
+function isFullwidthCodePoint(cp: number): boolean {
+  return (
+    (cp >= 0x1100 && cp <= 0x115f) ||
+    cp === 0x231a ||
+    cp === 0x231b ||
+    cp === 0x2329 ||
+    cp === 0x232a ||
+    (cp >= 0x23e9 && cp <= 0x23ec) ||
+    cp === 0x23f0 ||
+    cp === 0x23f3 ||
+    cp === 0x25fd ||
+    cp === 0x25fe ||
+    cp === 0x2614 ||
+    cp === 0x2615 ||
+    (cp >= 0x2648 && cp <= 0x2653) ||
+    cp === 0x267f ||
+    cp === 0x2693 ||
+    cp === 0x26a1 ||
+    cp === 0x26aa ||
+    cp === 0x26ab ||
+    cp === 0x26bd ||
+    cp === 0x26be ||
+    cp === 0x26c4 ||
+    cp === 0x26c5 ||
+    cp === 0x26ce ||
+    cp === 0x26d4 ||
+    cp === 0x26ea ||
+    cp === 0x26f2 ||
+    cp === 0x26f3 ||
+    cp === 0x26f5 ||
+    cp === 0x26fa ||
+    cp === 0x26fd ||
+    cp === 0x2705 ||
+    cp === 0x270a ||
+    cp === 0x270b ||
+    cp === 0x2728 ||
+    cp === 0x274c ||
+    cp === 0x274e ||
+    (cp >= 0x2753 && cp <= 0x2755) ||
+    cp === 0x2757 ||
+    (cp >= 0x2795 && cp <= 0x2797) ||
+    cp === 0x27b0 ||
+    cp === 0x27bf ||
+    cp === 0x2b1b ||
+    cp === 0x2b1c ||
+    cp === 0x2b50 ||
+    cp === 0x2b55 ||
+    (cp >= 0x2e80 && cp <= 0x303e) ||
+    (cp >= 0x3041 && cp <= 0x33ff) ||
+    (cp >= 0x3400 && cp <= 0x4dbf) ||
+    (cp >= 0x4e00 && cp <= 0xa4cf) ||
+    (cp >= 0xa960 && cp <= 0xa97c) ||
+    (cp >= 0xac00 && cp <= 0xd7a3) ||
+    (cp >= 0xf900 && cp <= 0xfaff) ||
+    (cp >= 0xfe10 && cp <= 0xfe19) ||
+    (cp >= 0xfe30 && cp <= 0xfe6f) ||
+    (cp >= 0xff01 && cp <= 0xff60) ||
+    (cp >= 0xffe0 && cp <= 0xffe6) ||
+    (cp >= 0x16fe0 && cp <= 0x16fe4) ||
+    cp === 0x16ff0 ||
+    cp === 0x16ff1 ||
+    (cp >= 0x17000 && cp <= 0x187f7) ||
+    (cp >= 0x18800 && cp <= 0x18cd5) ||
+    (cp >= 0x18d00 && cp <= 0x18d08) ||
+    (cp >= 0x1aff0 && cp <= 0x1b2fb) ||
+    cp === 0x1f004 ||
+    cp === 0x1f0cf ||
+    cp === 0x1f18e ||
+    (cp >= 0x1f191 && cp <= 0x1f19a) ||
+    (cp >= 0x1f1e6 && cp <= 0x1f1ff) ||
+    (cp >= 0x1f200 && cp <= 0x1f2ff) ||
+    (cp >= 0x1f300 && cp <= 0x1f64f) ||
+    (cp >= 0x1f680 && cp <= 0x1f6ff) ||
+    (cp >= 0x1f7e0 && cp <= 0x1f7eb) ||
+    (cp >= 0x1f900 && cp <= 0x1f9ff) ||
+    (cp >= 0x1fa70 && cp <= 0x1faff) ||
+    (cp >= 0x20000 && cp <= 0x3fffd)
+  )
+}
+
+function isZeroWidthCodePoint(cp: number, ch: string): boolean {
+  if (cp < 0x20 || (cp >= 0x7f && cp <= 0x9f)) return true
+  if (
+    (cp >= 0x0300 && cp <= 0x036f) ||
+    (cp >= 0x1160 && cp <= 0x11ff) ||
+    (cp >= 0xd7b0 && cp <= 0xd7ff) ||
+    (cp >= 0xfe00 && cp <= 0xfe0f) ||
+    (cp >= 0xe0100 && cp <= 0xe01ef)
+  ) {
+    return true
+  }
+  return ZERO_WIDTH_RE.test(ch)
+}
+
+const isRegionalIndicator = (cp: number): boolean => cp >= 0x1f1e6 && cp <= 0x1f1ff
+const isSkinToneModifier = (cp: number): boolean => cp >= 0x1f3fb && cp <= 0x1f3ff
+
+/**
+ * Computes the monospace display column width of a single line (after stripping any trailing EOL):
+ * ASCII printable characters count as 1, CJK/fullwidth/emoji count as 2, combining and format
+ * characters count as 0 (handling ZWJ sequences, variation selectors, skin-tone modifiers, and
+ * regional indicator flag pairs), and tabs advance to the next `tabSize` tab stop.
+ */
+export function lineDisplayWidth(rawLine: string, tabSize = 8): number {
+  const line = stripLineEol(rawLine)
+  const step = tabSize > 0 ? tabSize : 8
+  let col = 0
+  let afterZwj = false
+  let pendingFlag = false
+  let prevWidth = 0
+
+  for (let i = 0; i < line.length;) {
+    const code = line.charCodeAt(i)
+    // Fast path for printable ASCII (the common case in source code).
+    if (code >= 0x20 && code <= 0x7e) {
+      col += 1
+      prevWidth = 1
+      afterZwj = false
+      pendingFlag = false
+      i += 1
+      continue
+    }
+    if (code === 0x09) {
+      const advance = step - (col % step)
+      col += advance
+      prevWidth = 0
+      afterZwj = false
+      pendingFlag = false
+      i += 1
+      continue
+    }
+
+    const cp = line.codePointAt(i)!
+    const len = cp > 0xffff ? 2 : 1
+    const ch = line.slice(i, i + len)
+    i += len
+
+    if (cp === 0x200d) {
+      afterZwj = true
+      pendingFlag = false
+      continue
+    }
+    if (cp === 0xfe0f) {
+      // Emoji presentation selector widens a 1-cell base symbol (e.g. U+2764 heart) to 2 cells.
+      if (prevWidth === 1) {
+        col += 1
+        prevWidth = 2
+      }
+      continue
+    }
+    if (cp === 0x20e3) {
+      // Combining enclosing keycap turns a preceding 1-cell digit/#/* into a 2-cell keycap glyph.
+      if (prevWidth === 1) {
+        col += 1
+        prevWidth = 2
+      }
+      continue
+    }
+    if (isSkinToneModifier(cp) && prevWidth > 0) {
+      afterZwj = false
+      pendingFlag = false
+      continue
+    }
+    if (isZeroWidthCodePoint(cp, ch)) {
+      continue
+    }
+
+    if (isRegionalIndicator(cp)) {
+      if (pendingFlag) {
+        pendingFlag = false
+      } else {
+        col += 2
+        prevWidth = 2
+        pendingFlag = true
+      }
+      afterZwj = false
+      continue
+    }
+    pendingFlag = false
+
+    const wide = isFullwidthCodePoint(cp) || (cp >= 0x80 && EXTENDED_PICTOGRAPHIC_RE.test(ch))
+    if (afterZwj) {
+      // A ZWJ-joined emoji combines into the preceding glyph cell without adding width.
+      afterZwj = false
+      if (wide) continue
+    }
+    const w = wide ? 2 : 1
+    col += w
+    prevWidth = w
+  }
+  return col
+}
+
+export interface WidestDiffLine {
+  width: number
+  line: string
+  /** Candidate with the most UTF-16 code units, in case a long ASCII line is wider in pixels than a CJK line of slightly larger column count. */
+  longestCharLine: string
+}
+
+/**
+ * Finds the maximum monospace display width (and candidate widest line) across both sides of a
+ * split diff without touching the DOM.
+ */
+export function maxDiffLineDisplayWidth(
+  oldLines: readonly string[],
+  newLines: readonly string[],
+  tabSize = 8,
+): WidestDiffLine {
+  let width = 0
+  let line = ''
+  let longestCharLine = ''
+  const scan = (lines: readonly string[]) => {
+    for (let i = 0; i < lines.length; i++) {
+      const stripped = stripLineEol(lines[i]!)
+      if (stripped.length > longestCharLine.length) longestCharLine = stripped
+      const w = lineDisplayWidth(stripped, tabSize)
+      if (w > width) {
+        width = w
+        line = stripped
+      }
+    }
+  }
+  scan(oldLines)
+  scan(newLines)
+  return { width, line, longestCharLine }
 }

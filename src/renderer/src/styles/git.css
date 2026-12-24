@@ -102,6 +102,14 @@
   + .kg-row__counts {
   opacity: 0;
 }
+@media (hover: none) {
+  .kg-row[data-selected] .kg-row__actions {
+    opacity: 1;
+  }
+  .kg-row[data-selected] .kg-row__actions:not(:empty) + .kg-row__counts {
+    opacity: 0;
+  }
+}
 .kg-row__counts {
   pointer-events: none;
 }
@@ -508,23 +516,11 @@
   box-shadow: inset 0 0 0 1.75px var(--git-graph-lane-0);
 }
 
-/* Split button in commit dock and popover section titles: action and method menu share one outline. */
+/* Split button in commit dock, branch popover, and changes card: action and menu share one outline. */
 .kg-split {
   display: inline-flex;
   flex: none;
   align-items: stretch;
-}
-.kg-split__caret {
-  position: relative;
-}
-.kg-split__caret::before {
-  content: '';
-  position: absolute;
-  inset-block: 0;
-  inset-inline-start: 0;
-  width: var(--git-line-width);
-  background: color-mix(in srgb, currentColor 22%, transparent);
-  pointer-events: none;
 }
 .kg-split__main {
   border-top-right-radius: 0;
@@ -902,4 +898,64 @@
 }
 .kg-disc-folded__btn:is(:hover, :focus-visible) {
   background: var(--bg-hover);
+}
+
+/* Edge-to-edge bottom ask bar inside Git diffs: line context, well input, primary send button. */
+.kg-diff-ask {
+  padding: calc(8px * var(--spacing-scale)) calc(10px * var(--spacing-scale))
+    calc(8px * var(--spacing-scale)) calc(12px * var(--spacing-scale));
+}
+.kg-diff-ask__row {
+  display: flex;
+  align-items: flex-end;
+  gap: calc(8px * var(--spacing-scale));
+}
+.kg-diff-ask__loc {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  height: var(--control-height);
+  font-size: var(--text-small);
+  line-height: calc(16px * var(--ui-scale));
+  color: var(--text-secondary);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+.kg-diff-ask__field {
+  flex: 1;
+  min-width: 0;
+  height: auto;
+  min-height: var(--control-height);
+  padding: calc(4px * var(--spacing-scale)) calc(8px * var(--spacing-scale));
+}
+.kg-diff-ask__input {
+  display: block;
+  width: 100%;
+  min-height: calc(18px * var(--ui-scale));
+  max-height: calc(96px * var(--ui-scale));
+  padding: 0;
+  border: 0;
+  background: transparent;
+  resize: none;
+  font: inherit;
+  font-size: var(--text-small);
+  line-height: calc(18px * var(--ui-scale));
+  color: var(--text-primary);
+  outline: none;
+}
+.kg-diff-ask__input::placeholder {
+  color: var(--text-tertiary);
+}
+.kg-diff-ask__input:disabled {
+  color: var(--text-disabled);
+  cursor: not-allowed;
+}
+.kg-diff-ask__feedback {
+  margin: calc(5px * var(--spacing-scale)) 0 0;
+  font-size: var(--text-caption);
+  line-height: calc(16px * var(--ui-scale));
+  color: var(--text-tertiary);
+}
+.kg-diff-ask__feedback[data-tone='error'] {
+  color: var(--danger);
 }

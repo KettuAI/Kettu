@@ -22,12 +22,22 @@ import {
   Layout2ColumnIcon,
   Layout2RowIcon,
   MoreHorizontalIcon,
+  SparklesIcon,
 } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
+import { DIFF_ASK_DISABLED_KEY, type DiffAskTarget } from '@shared/diff-ask'
+import { extractDiffChangeRefs, type DiffChangeRef } from '@shared/diff-change'
 import { prepareDiffTabView } from '@shared/inline-diff-model'
 import { mediaKindOfName } from '@shared/media'
 import type { PullRequest } from '@shared/git'
 import type { PullRequestDiscussionThread } from '@shared/git-discussions'
+import { buildSplitLayout } from '@shared/split-diff'
+import {
+  extractSplitSelectionText,
+  isSplitSelectionCollapsed,
+  normalizeSplitSelection,
+  type SplitTextSelection,
+} from '@shared/split-diff-selection'
 import type { ShownDiffEncoding } from '@shared/text-encoding'
 import { emitAppEvent } from '@renderer/app/events'
 import { SegmentedControl } from '@renderer/components/affect/segmented-control'
@@ -37,6 +47,7 @@ import {
   DropdownMenuContent,
   DropdownMenuTrigger,
 } from '@renderer/components/ui/dropdown-menu'
+import { Spinner } from '@renderer/components/ui/spinner'
 import { toast } from '@renderer/components/ui/toast'
 import { Tooltip, TooltipContent, TooltipTrigger } from '@renderer/components/ui/tooltip'
 import { handOffDiscussionText } from '@renderer/features/git/hand-off'
@@ -45,30 +56,35 @@ import {
   discussionsForFile,
   usePullRequestDiscussionsByUrl,
 } from '@renderer/features/git/pane/pr-discussions-data'
+import { GitNotice } from '@renderer/features/git/parts/bar'
 import { LineCounts } from '@renderer/features/git/parts/counts'
 import { LinkSessionContext } from '@renderer/features/session/open-link'
 import { useWideEnough } from '@renderer/features/session/markdown/use-wide-enough'
 import { PaneContext, PaneIcon, PanelButton } from '@renderer/features/shell/panel-button'
-import { isMac, isMod } from '@renderer/lib/platform'
+import { errorCode, errorMessage, host } from '@renderer/lib/host'
+import { isMac } from '@renderer/lib/platform'
 import { setFileDiffStyle, useFileDiffStyle, type DiffStyle } from '@renderer/stores/diff-style'
 import { useGitStore } from '@renderer/stores/git'
 import {
   diffId,
   diffKey,
   openFile,
+  reloadOpenDiff,
   showOpenDiff,
   useFilesStore,
   type DiffTarget,
   type DiffView,
+  type OpenFile,
 } from '@renderer/stores/files'
-import { addPreviewChatContext, usePreviewFloatingChat } from '@renderer/stores/preview-chat'
+import { receiveGitStatus, refreshGitProject } from '@renderer/stores/git'
 import type { EncodingTarget } from '@renderer/stores/text-encodings'
-import { panelSession, type DocTab } from '@renderer/stores/view'
+import { panelSession, useViewStore, type DocTab } from '@renderer/stores/view'
 import { EncodingPassedOver, EncodingSubmenu } from './encoding-menu'
 import { FileTypeIcon } from './file-type-icon'
 import { PathCopy } from './file-header'
-import type { AnchorRect } from './file-note-model'
-import { diffChanges } from './diff-changes'
+import { useNoteSendAvailability } from './file-note-send'
+import { DiffAskBar } from './diff-ask-bar'
+import { diffChanges, rowsOfChange } from './diff-changes'
 import {
   anchorFileDiscussions,
   discussionOverviewMarks,
@@ -82,8 +98,9 @@ import { onlyWhitespaceDiffers, useParsedDiffTab } from './diff-nav'
 import { DiffNotice, type DiffNoticeView } from './diff-notice'
 import { DiffOverview } from './diff-overview'
 import {
+  extractDiffChangeContext,
   extractDiffSelectionContext,
-  measureSelectedDiffLinesRect,
+  findHunkForRange,
   readDiffDomSelection,
   type DiffDomSelection,
 } from './diff-selection'
@@ -97,22 +114,80 @@ import {
   type StepDirection,
 } from './diff-stepper'
 import { FilesDiff } from './files-diff'
+import { hunkHeader } from './hunk-header'
 import {
   buildDomMarkdownFindIndex,
   buildDomMarkdownFindMatches,
   clearFileFindMarks,
   setFileFindMarks,
 } from './markdown-find-marks'
-import { SplitDiff, type SplitDiffHandle, type SplitDiffNoteSpec } from './split-diff'
+import {
+  SplitDiff,
+  type DiffRevertControl,
+  type SplitDiffHandle,
+  type SplitDiffNoteSpec,
+} from './split-diff'
+import { UnifiedDiffActions } from './unified-diff-actions'
 import { useDiffImages } from './use-diff-images'
-import { mentionLines, selectedLines, type MentionMiss } from './mention-lines'
-import { PreviewSelectionToolbar } from './preview-selection-toolbar'
+import { mentionLines } from './mention-lines'
 
 const UNREAD: DiffView = { result: null, error: null }
 const FROM_PANEL = { fromPanel: true }
+const NO_EXPANDED_FOLDS: ReadonlySet<string> = new Set()
 // Two columns of code need this much room; a narrower view has one, whatever was chosen.
 const SPLIT_MIN_WIDTH = 720
 const PREVIOUS_KEYS = isMac ? '\u21e7F7' : 'Shift+F7'
+const REVERT_UNDO_MS = 6_000
+
+interface RevertToastState {
+  key: string
+  undoToken: string
+  oldVersion: string
+  afterVersion: string
+  changeIndex: number
+  scrollTop: number
+  undoing: boolean
+}
+
+interface RevertNoticeState {
+  key: string
+  tone: 'warn' | 'bad'
+  message: string
+}
+
+interface RevertingState {
+  key: string
+  index: number
+}
+
+interface PendingPostMutation {
+  scrollTop: number
+  nextChange: number | null
+}
+
+function hasDirtyEditorForDiff(
+  openByProject: Record<string, OpenFile[]>,
+  projectPath: string,
+  diff: DiffTarget,
+): boolean {
+  const matchesEntry = (entry: OpenFile): boolean => {
+    if (!entry.dirty) return false
+    if (diff.projectFile !== null && !entry.root && entry.path === diff.projectFile) return true
+    if (diff.repoPath && entry.root === diff.repoPath && entry.relativePath === diff.path) {
+      return true
+    }
+    return false
+  }
+  const own = openByProject[projectPath]
+  if (own?.some(matchesEntry)) return true
+  if (diff.repoPath && diff.repoPath !== projectPath) {
+    const repoOpen = openByProject[diff.repoPath]
+    if (repoOpen?.some((entry) => entry.dirty && !entry.root && entry.path === diff.path)) {
+      return true
+    }
+  }
+  return false
+}
 
 /**
  * A diff tab's content: its context bar, then a file's change, uncommitted against `HEAD` or at a
@@ -122,18 +197,30 @@ export function DiffPreview({
   projectPath,
   panel,
   tab,
+  readOnly = false,
 }: {
   projectPath: string
   panel?: string
   tab: Extract<DocTab, { kind: 'diff' }>
+  readOnly?: boolean
 }) {
   const { t } = useTranslation('files')
-  const { path, oldPath, ref, projectFile, repoPath } = tab
-  const view = useFilesStore((s) => s.diffs[diffKey(projectPath, diffId(tab))] ?? UNREAD)
+  const { path, oldPath, ref, baseRef, projectFile, repoPath, toWorkingTree } = tab
+  const key = diffKey(projectPath, diffId(tab))
+  const view = useFilesStore((s) => s.diffs[key] ?? UNREAD)
+  const hasDirtyEditor = useFilesStore((s) => hasDirtyEditorForDiff(s.open, projectPath, tab))
   // Read as the tab shows: again after it was left, and after a restart brought it back.
   useEffect(() => {
-    showOpenDiff(projectPath, { path, oldPath, ref, projectFile, ...(repoPath && { repoPath }) })
-  }, [projectPath, path, oldPath, ref, projectFile, repoPath])
+    showOpenDiff(projectPath, {
+      path,
+      oldPath,
+      ref,
+      ...(baseRef && { baseRef }),
+      projectFile,
+      ...(repoPath && { repoPath }),
+      ...(toWorkingTree && { toWorkingTree }),
+    })
+  }, [projectPath, path, oldPath, ref, baseRef, projectFile, repoPath, toWorkingTree])
   const { result, error } = view
   const tabView = useMemo(() => prepareDiffTabView(result, error), [result, error])
   const parsed = useParsedDiffTab(result?.path ?? path, oldPath, tabView)
@@ -146,6 +233,181 @@ export function DiffPreview({
     [tabView],
   )
   const [showBlank, setShowBlank] = useState(false)
+  const [revertToastState, setRevertToast] = useState<RevertToastState | null>(null)
+  const [revertNoticeState, setRevertNotice] = useState<RevertNoticeState | null>(null)
+  const [revertingState, setRevertingState] = useState<RevertingState | null>(null)
+  const revertToast = revertToastState?.key === key ? revertToastState : null
+  const revertNotice = revertNoticeState?.key === key ? revertNoticeState : null
+  const revertingIndex = revertingState?.key === key ? revertingState.index : null
+  const pendingRestoreRef = useRef<PendingPostMutation | null>(null)
+  const toastTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
+  const mutationBusyRef = useRef(false)
+  const activeKeyRef = useRef(key)
+
+  const clearToastTimer = useCallback(() => {
+    if (toastTimerRef.current !== null) {
+      clearTimeout(toastTimerRef.current)
+      toastTimerRef.current = null
+    }
+  }, [])
+
+  const scheduleToastDismiss = useCallback(() => {
+    clearToastTimer()
+    toastTimerRef.current = setTimeout(() => {
+      toastTimerRef.current = null
+      setRevertToast((current) => (current?.undoing ? current : null))
+    }, REVERT_UNDO_MS)
+  }, [clearToastTimer])
+
+  useEffect(() => {
+    activeKeyRef.current = key
+    clearToastTimer()
+    pendingRestoreRef.current = null
+    mutationBusyRef.current = false
+  }, [key, clearToastTimer])
+
+  useEffect(() => clearToastTimer, [clearToastTimer])
+
+  const target = useMemo<DiffTarget>(
+    () => ({
+      path,
+      oldPath,
+      ref,
+      ...(baseRef && { baseRef }),
+      projectFile,
+      ...(repoPath && { repoPath }),
+      ...(toWorkingTree && { toWorkingTree }),
+    }),
+    [path, oldPath, ref, baseRef, projectFile, repoPath, toWorkingTree],
+  )
+
+  const handleRevertChange = useCallback(
+    async (changeIndex: number, change: DiffChangeRef, totalChanges: number, scrollTop: number) => {
+      if (
+        readOnly ||
+        ref !== null ||
+        baseRef ||
+        toWorkingTree ||
+        hasDirtyEditor ||
+        mutationBusyRef.current
+      )
+        return
+      const oldVersion = result?.oldVersion ?? null
+      const newVersion = result?.newVersion ?? null
+      if (!oldVersion || !newVersion) return
+      const runKey = activeKeyRef.current
+      mutationBusyRef.current = true
+      setRevertingState({ key: runKey, index: changeIndex })
+      setRevertNotice(null)
+      clearToastTimer()
+      try {
+        const outcome = await host('git.revertDiffChange', {
+          projectPath: repoPath ?? projectPath,
+          path,
+          oldPath,
+          oldVersion,
+          newVersion,
+          change,
+        })
+        if (activeKeyRef.current !== runKey) return
+        receiveGitStatus(outcome.status)
+        const remaining = totalChanges - 1
+        pendingRestoreRef.current = {
+          scrollTop,
+          nextChange: remaining > 0 ? Math.min(changeIndex, remaining - 1) : null,
+        }
+        await reloadOpenDiff(projectPath, target)
+        if (activeKeyRef.current !== runKey) return
+        setRevertToast({
+          key: runKey,
+          undoToken: outcome.undoToken,
+          oldVersion,
+          afterVersion: outcome.afterVersion,
+          changeIndex,
+          scrollTop,
+          undoing: false,
+        })
+        scheduleToastDismiss()
+      } catch (err) {
+        if (activeKeyRef.current !== runKey) return
+        setRevertToast(null)
+        if (errorCode(err) === 'conflict') {
+          await reloadOpenDiff(projectPath, target)
+          refreshGitProject(repoPath ?? projectPath)
+          if (activeKeyRef.current !== runKey) return
+          setRevertNotice({ key: runKey, tone: 'warn', message: t('diff.revertStale') })
+        } else {
+          setRevertNotice({ key: runKey, tone: 'bad', message: errorMessage(err) })
+        }
+      } finally {
+        if (activeKeyRef.current === runKey) {
+          mutationBusyRef.current = false
+          setRevertingState(null)
+        }
+      }
+    },
+    [
+      readOnly,
+      ref,
+      baseRef,
+      toWorkingTree,
+      hasDirtyEditor,
+      result?.oldVersion,
+      result?.newVersion,
+      clearToastTimer,
+      repoPath,
+      projectPath,
+      path,
+      oldPath,
+      target,
+      scheduleToastDismiss,
+      t,
+    ],
+  )
+
+  const handleUndoRevert = useCallback(async () => {
+    if (!revertToast || revertToast.undoing || mutationBusyRef.current) return
+    const snapshot = revertToast
+    const runKey = activeKeyRef.current
+    mutationBusyRef.current = true
+    clearToastTimer()
+    setRevertNotice(null)
+    setRevertToast((prev) => (prev ? { ...prev, undoing: true } : null))
+    try {
+      const outcome = await host('git.undoRevertDiffChange', {
+        projectPath: repoPath ?? projectPath,
+        path,
+        oldPath,
+        oldVersion: snapshot.oldVersion,
+        currentVersion: snapshot.afterVersion,
+        undoToken: snapshot.undoToken,
+      })
+      if (activeKeyRef.current !== runKey) return
+      receiveGitStatus(outcome.status)
+      pendingRestoreRef.current = {
+        scrollTop: snapshot.scrollTop,
+        nextChange: snapshot.changeIndex,
+      }
+      setRevertToast(null)
+      await reloadOpenDiff(projectPath, target)
+    } catch (err) {
+      if (activeKeyRef.current !== runKey) return
+      setRevertToast(null)
+      if (errorCode(err) === 'conflict') {
+        await reloadOpenDiff(projectPath, target)
+        refreshGitProject(repoPath ?? projectPath)
+        if (activeKeyRef.current !== runKey) return
+        setRevertNotice({ key: runKey, tone: 'warn', message: t('diff.undoRevertStale') })
+      } else {
+        setRevertNotice({ key: runKey, tone: 'bad', message: errorMessage(err) })
+      }
+    } finally {
+      if (activeKeyRef.current === runKey) {
+        mutationBusyRef.current = false
+      }
+    }
+  }, [revertToast, clearToastTimer, repoPath, projectPath, path, oldPath, target, t])
+
   // A change too large to show has no text to read in another encoding.
   const encoding = result && (result.binary || !result.tooLarge) ? result.encoding : undefined
   const notice: DiffNoticeView | null =
@@ -180,10 +442,33 @@ export function DiffPreview({
   useStepKeys(root, step)
   const settled = notice !== null && notice.kind !== 'loading'
   useEffect(() => {
-    if (settled) dropLanding(projectPath, { path, oldPath, ref, projectFile, repoPath })
-  }, [settled, projectPath, path, oldPath, ref, projectFile, repoPath])
+    if (settled) {
+      dropLanding(projectPath, {
+        path,
+        oldPath,
+        ref,
+        ...(baseRef && { baseRef }),
+        projectFile,
+        repoPath,
+        ...(toWorkingTree && { toWorkingTree }),
+      })
+    }
+  }, [settled, projectPath, path, oldPath, ref, baseRef, projectFile, repoPath, toWorkingTree])
 
-  const findTarget = diffKey(projectPath, diffId(tab))
+  const findTarget = key
+
+  const revertBanner = revertNotice ? (
+    <GitNotice
+      tone={revertNotice.tone}
+      action={
+        <Button variant="quiet" size="xs" onClick={() => setRevertNotice(null)}>
+          {t('diff.dismissNotice')}
+        </Button>
+      }
+    >
+      {revertNotice.message}
+    </GitNotice>
+  ) : null
 
   return (
     <div
@@ -191,11 +476,11 @@ export function DiffPreview({
       data-kettu-slot="diff-view"
       data-diff-tab=""
       data-diff-find-target={parsed && !notice ? findTarget : undefined}
-      className="kp-doc"
+      className="kp-doc relative"
     >
       {parsed && !notice ? (
         <Changes
-          key={`${result?.path ?? path}\0${ref ?? ''}`}
+          key={`${result?.path ?? path}\0${baseRef ?? ''}\0${ref ?? ''}\0${toWorkingTree ? 'wt' : ''}`}
           projectPath={projectPath}
           panel={panel}
           diff={tab}
@@ -206,6 +491,16 @@ export function DiffPreview({
           fileDiff={parsed.fileDiff}
           partialPatch={parsed.partialPatch}
           encoding={result?.encoding}
+          readOnly={readOnly}
+          hasVersions={
+            typeof result?.oldVersion === 'string' && typeof result?.newVersion === 'string'
+          }
+          hasDirtyEditor={hasDirtyEditor}
+          revertingIndex={revertingIndex}
+          onRevertChange={handleRevertChange}
+          pendingRestoreRef={pendingRestoreRef}
+          revertBanner={revertBanner}
+          hasRevertToast={revertToast !== null}
         />
       ) : (
         <>
@@ -235,6 +530,7 @@ export function DiffPreview({
             }
           />
           <PassedOver projectPath={projectPath} diff={tab} encoding={encoding} />
+          {revertBanner}
           <div className="kp-doc__body">
             {images !== null && images !== 'loading' ? (
               <DiffImagesView images={images} layout={imageLayout} />
@@ -256,6 +552,21 @@ export function DiffPreview({
             )}
           </div>
         </>
+      )}
+      {revertToast && (
+        <div role="status" aria-live="polite" className="kp-diff-toast" data-revert-toast="">
+          <span>{t('diff.reverted')}</span>
+          <button
+            type="button"
+            className="kp-diff-toast__undo"
+            data-revert-undo=""
+            disabled={revertToast.undoing}
+            onClick={() => void handleUndoRevert()}
+          >
+            {revertToast.undoing && <Spinner className="size-3" />}
+            {t('diff.undoRevert')}
+          </button>
+        </div>
       )}
     </div>
   )
@@ -294,6 +605,9 @@ function Bar({
   changes = 0,
   current = null,
   onStep,
+  askOpen = false,
+  askDisabledReason = null,
+  onToggleAsk,
 }: {
   projectPath: string
   diff: DiffTarget
@@ -308,17 +622,20 @@ function Bar({
   /** The change gone to last, from 0. */
   current?: number | null
   onStep: (direction: StepDirection) => void
+  askOpen?: boolean
+  askDisabledReason?: string | null
+  onToggleAsk?: () => void
 }) {
   const { t } = useTranslation('files')
   const inFile = (end: number) => changes > 0 && current !== end
   const back = inFile(0) || files.previous !== null
   const on = inFile(changes - 1) || files.next !== null
+  const hasStepper = changes > 0 || back || on
   return (
     <PaneContext
       tools={
         <>
-          {layout}
-          {(changes > 0 || back || on) && (
+          {hasStepper && (
             <span className="kp-doc__hunks">
               {changes > 0 && (
                 <span className="px-1.5 whitespace-nowrap tabular">
@@ -346,6 +663,22 @@ function Bar({
               </PanelButton>
             </span>
           )}
+          {onToggleAsk && (
+            <>
+              {hasStepper && <span className="kp-diff-sep" aria-hidden />}
+              <PanelButton
+                label={askDisabledReason ?? t('diff.askAction')}
+                pressed={askOpen}
+                unavailable={askDisabledReason !== null}
+                className="kp-diff-ask-btn"
+                onClick={onToggleAsk}
+              >
+                <PaneIcon icon={SparklesIcon} size={14} />
+              </PanelButton>
+              {layout && <span className="kp-diff-sep" aria-hidden />}
+            </>
+          )}
+          {layout}
           <PanelButton
             label={t('diff.openFile')}
             disabled={diff.projectFile === null}
@@ -367,10 +700,16 @@ function Bar({
       </PathCopy>
       {diff.ref && !hideRef && (
         <span className="kp-doc__ref">
-          {(diff.baseRef ?? files.parent) && (
-            <span>{(diff.baseRef ?? files.parent)!.slice(0, 7)} → </span>
+          {diff.toWorkingTree ? (
+            `${diff.ref.slice(0, 7)} → ${t('diff.workingTree')}`
+          ) : (
+            <>
+              {(diff.baseRef ?? files.parent) && (
+                <span>{(diff.baseRef ?? files.parent)!.slice(0, 7)} → </span>
+              )}
+              {diff.ref.slice(0, 7)}
+            </>
           )}
-          {diff.ref.slice(0, 7)}
         </span>
       )}
       {counts}
@@ -483,6 +822,14 @@ function Changes({
   fileDiff,
   partialPatch,
   encoding,
+  readOnly,
+  hasVersions,
+  hasDirtyEditor,
+  revertingIndex,
+  onRevertChange,
+  pendingRestoreRef,
+  revertBanner,
+  hasRevertToast,
 }: {
   projectPath: string
   panel?: string
@@ -495,14 +842,28 @@ function Changes({
   fileDiff: FileDiffMetadata
   partialPatch: boolean
   encoding?: ShownDiffEncoding
+  readOnly: boolean
+  hasVersions: boolean
+  hasDirtyEditor: boolean
+  revertingIndex: number | null
+  onRevertChange: (
+    changeIndex: number,
+    change: DiffChangeRef,
+    totalChanges: number,
+    scrollTop: number,
+  ) => void
+  pendingRestoreRef: RefObject<PendingPostMutation | null>
+  revertBanner: ReactNode
+  hasRevertToast: boolean
 }) {
   const { t } = useTranslation(['files', 'composer'])
   const { t: tGit } = useTranslation('git')
   const bodyRef = useRef<HTMLDivElement>(null)
   const scroller = useRef<HTMLDivElement>(null)
   const splitRef = useRef<SplitDiffHandle | null>(null)
-  const floatingChat = usePreviewFloatingChat()
   const sessionId = panel ? panelSession(panel) : null
+  const availability = useNoteSendAvailability(sessionId)
+  const maximized = useViewStore((s) => s.sidePaneMaximized)
   const repoPath = diff.repoPath ?? projectPath
   const prUrl = diff.prUrl ?? null
   const currentPr = useGitStore((s) => (prUrl ? (s.currentPr[repoPath] ?? null) : null))
@@ -513,18 +874,37 @@ function Changes({
     prUrl !== null,
   )
   const [selected, setSelected] = useState<SelectedLineRange | null>(null)
-  const [lineAnchor, setLineAnchor] = useState<AnchorRect | null>(null)
+  const [splitTextSelection, setSplitTextSelection] = useState<SplitTextSelection | null>(null)
   const [domSelection, setDomSelection] = useState<DiffDomSelection | null>(null)
-  const [miss, setMiss] = useState<MentionMiss | null>(null)
+  const [askOpen, setAskOpen] = useState(false)
+  const [askFocusTick, setAskFocusTick] = useState(0)
+  const [pinnedChange, setPinnedChange] = useState<number | null>(null)
   const [findQuery, setFindQuery] = useState('')
   const [findSummary, setFindSummary] = useState({ total: 0, capped: false })
   const [activeMatchIndex, setActiveMatchIndex] = useState(-1)
+  const [unifiedDrawTick, setUnifiedDrawTick] = useState(0)
   const unifiedFindOwnerRef = useRef({})
   const unifiedRangesRef = useRef<Range[]>([])
+  const lastFileDiffRef = useRef<FileDiffMetadata | null>(null)
+  const pendingUnifiedRestoreRef = useRef<PendingPostMutation | null>(null)
 
   const displayPath = diff.projectFile ?? diff.path
+  const askDraftKey = `${sessionId ?? ''}\0${findTarget}`
+  const askDisabledReason = !availability.canSend
+    ? t(`files:${DIFF_ASK_DISABLED_KEY[availability.reason]}`)
+    : null
 
   const changes = useMemo(() => diffChanges(fileDiff), [fileDiff])
+  const changeRefs = useMemo(
+    () =>
+      extractDiffChangeRefs({
+        oldLines: fileDiff.deletionLines,
+        newLines: fileDiff.additionLines,
+        hunks: fileDiff.hunks,
+        isPartial: fileDiff.isPartial,
+      }),
+    [fileDiff],
+  )
   const [box, setBox] = useState<HTMLDivElement | null>(null)
   const wide = useWideEnough(box, SPLIT_MIN_WIDTH)
   const chosen = useFileDiffStyle((s) => s.style)
@@ -679,6 +1059,71 @@ function Changes({
     }
   }, [stepper, stepperRef])
 
+  // Preserve scroll position and advance to the next change after a single-change revert or undo.
+  useLayoutEffect(() => {
+    if (lastFileDiffRef.current === fileDiff) return
+    lastFileDiffRef.current = fileDiff
+    const pending = pendingRestoreRef.current
+    if (!pending) return
+    pendingRestoreRef.current = null
+    if (isSplit) {
+      splitRef.current?.setScrollTop(pending.scrollTop)
+      if (pending.nextChange !== null && pending.nextChange < changes.list.length) {
+        stepper.select(pending.nextChange)
+      } else {
+        stepper.clear()
+      }
+      return
+    }
+    pendingUnifiedRestoreRef.current = pending
+  }, [fileDiff, isSplit, changes.list.length, pendingRestoreRef, stepper])
+
+  const handleUnifiedDrawn = useCallback(() => {
+    stepper.drawn()
+    const pending = pendingUnifiedRestoreRef.current
+    if (pending) {
+      pendingUnifiedRestoreRef.current = null
+      const boxEl = scroller.current
+      if (boxEl) boxEl.scrollTop = pending.scrollTop
+      if (pending.nextChange !== null && pending.nextChange < changes.list.length) {
+        stepper.select(pending.nextChange)
+      } else {
+        stepper.clear()
+      }
+    }
+    setUnifiedDrawTick((n) => n + 1)
+  }, [changes.list.length, stepper])
+
+  const canRevert =
+    !readOnly &&
+    diff.ref === null &&
+    !diff.baseRef &&
+    !diff.toWorkingTree &&
+    !partialPatch &&
+    !oneSided &&
+    hasVersions &&
+    changeRefs.length > 0 &&
+    changeRefs.length === changes.list.length
+
+  const handleTriggerRevert = useCallback(
+    (changeIndex: number, scrollTop: number) => {
+      const refItem = changeRefs[changeIndex]
+      if (!refItem) return
+      onRevertChange(changeIndex, refItem, changeRefs.length, scrollTop)
+    },
+    [changeRefs, onRevertChange],
+  )
+
+  const revertControl = useMemo<DiffRevertControl | null>(() => {
+    if (!canRevert) return null
+    return {
+      disabled: hasDirtyEditor,
+      disabledReason: hasDirtyEditor ? t('files:diff.revertUnsaved') : null,
+      busyIndex: revertingIndex,
+      onRevert: handleTriggerRevert,
+    }
+  }, [canRevert, hasDirtyEditor, t, revertingIndex, handleTriggerRevert])
+
   const commitHeader = useMemo(
     () =>
       isSplit && diff.ref !== null
@@ -745,56 +1190,26 @@ function Changes({
 
   const onSelect = useCallback((range: SelectedLineRange | null) => {
     setSelected(range)
-    if (range) setDomSelection(null)
-    setMiss(null)
+    if (range) {
+      setSplitTextSelection(null)
+      setDomSelection(null)
+    }
   }, [])
-  // Lines of a commit are not the file as it is now, so only the working tree's are mentioned.
-  const mentionable = diff.ref === null && diff.projectFile !== null
-  const lines = mentionable ? selectedLines(selected) : null
 
-  const lineContext = useMemo(
-    () =>
-      floatingChat.active && selected
-        ? extractDiffSelectionContext(fileDiff, selected, displayPath)
-        : null,
-    [floatingChat.active, selected, fileDiff, displayPath],
-  )
+  const currentStep = stepper.current
+  const [prevIsSplit, setPrevIsSplit] = useState(isSplit)
+  if (currentStep !== null && pinnedChange !== currentStep) {
+    setPinnedChange(currentStep)
+  }
+  if (prevIsSplit !== isSplit) {
+    setPrevIsSplit(isSplit)
+    if (isSplit) setDomSelection(null)
+    else setSplitTextSelection(null)
+  }
 
-  const activeToolbar = useMemo(() => {
-    if (!floatingChat.active || !floatingChat.sessionId) return null
-    if (lineContext && lineAnchor) {
-      return { context: lineContext, rect: lineAnchor }
-    }
-    if (domSelection) {
-      return { context: domSelection.context, rect: domSelection.rect }
-    }
-    return null
-  }, [floatingChat.active, floatingChat.sessionId, lineContext, lineAnchor, domSelection])
-
-  // Track the viewport position of `@pierre/diffs` gutter line selections across renders and scrolls.
+  // Track mouse/keyboard text selections inside `@pierre/diffs` shadow DOM in unified view.
   useEffect(() => {
-    if (!floatingChat.active || !selected) return
-    let frame = 0
-    const measure = () => {
-      cancelAnimationFrame(frame)
-      frame = requestAnimationFrame(() => {
-        setLineAnchor(measureSelectedDiffLinesRect(scroller.current))
-      })
-    }
-    measure()
-    const el = scroller.current
-    el?.addEventListener('scroll', measure, { passive: true })
-    window.addEventListener('resize', measure)
-    return () => {
-      cancelAnimationFrame(frame)
-      el?.removeEventListener('scroll', measure)
-      window.removeEventListener('resize', measure)
-    }
-  }, [floatingChat.active, selected, fileDiff, isSplit])
-
-  // Track mouse/keyboard text selections inside split view or `@pierre/diffs` shadow DOM while in fullscreen preview.
-  useEffect(() => {
-    if (!floatingChat.active) return
+    if (isSplit) return
     const el = scroller.current
     if (!el) return
     let frame = 0
@@ -803,6 +1218,7 @@ function Changes({
       frame = requestAnimationFrame(() => {
         const next = readDiffDomSelection(el, fileDiff, displayPath)
         setDomSelection(next)
+        if (next) setSelected(null)
       })
     }
     const onSelectionChange = () => {
@@ -811,79 +1227,280 @@ function Changes({
         setDomSelection(null)
       }
     }
-    const onScroll = () => {
-      setDomSelection((prev) => (prev ? readDiffDomSelection(el, fileDiff, displayPath) : null))
-    }
     el.addEventListener('mouseup', refresh)
     el.addEventListener('keyup', refresh)
-    el.addEventListener('scroll', onScroll, { passive: true })
     document.addEventListener('selectionchange', onSelectionChange)
     return () => {
       cancelAnimationFrame(frame)
       el.removeEventListener('mouseup', refresh)
       el.removeEventListener('keyup', refresh)
-      el.removeEventListener('scroll', onScroll)
       document.removeEventListener('selectionchange', onSelectionChange)
     }
-  }, [floatingChat.active, fileDiff, displayPath, isSplit])
+  }, [fileDiff, displayPath, isSplit])
 
   const clearSelection = useCallback(() => {
     setSelected(null)
-    setLineAnchor(null)
+    setSplitTextSelection(null)
     setDomSelection(null)
     window.getSelection()?.removeAllRanges()
   }, [])
 
-  const attachToFloatingChat = useCallback(
-    (expand: boolean) => {
-      if (!floatingChat.active || !floatingChat.sessionId || !activeToolbar) return
-      const { limitReached } = addPreviewChatContext(
-        floatingChat.sessionId,
-        activeToolbar.context,
-        {
-          panel: floatingChat.panel,
-          expand,
-          focus: true,
-        },
-      )
-      if (limitReached) toast(t('files:floatingChat.contextLimit'))
-      clearSelection()
-    },
-    [
-      floatingChat.active,
-      floatingChat.sessionId,
-      floatingChat.panel,
-      activeToolbar,
-      clearSelection,
-      t,
-    ],
-  )
-
-  // Support Mod+L to quote the active diff selection directly into the floating chat.
-  useEffect(() => {
-    if (!floatingChat.active || !activeToolbar) return
-    const onKeyDown = (event: KeyboardEvent) => {
-      if (event.isComposing || event.keyCode === 229) return
-      if (event.key === 'Escape') {
-        event.preventDefault()
-        clearSelection()
-        return
-      }
-      if (isMod(event) && !event.altKey && !event.shiftKey && event.key.toLowerCase() === 'l') {
-        event.preventDefault()
-        attachToFloatingChat(false)
+  const selectionTarget = useMemo<DiffAskTarget | null>(() => {
+    if (selected) {
+      const ctx = extractDiffSelectionContext(fileDiff, selected, displayPath)
+      if (!ctx) return null
+      return {
+        path: ctx.path,
+        lines: ctx.lines,
+        side: ctx.diffSide ?? 'additions',
+        commitRef: diff.ref,
+        hunkHeader: ctx.hunkHeader,
+        text: ctx.text,
+        source: 'selection',
       }
     }
-    document.addEventListener('keydown', onKeyDown)
-    return () => document.removeEventListener('keydown', onKeyDown)
-  }, [floatingChat.active, activeToolbar, attachToFloatingChat, clearSelection])
+    if (isSplit && splitTextSelection && !isSplitSelectionCollapsed(splitTextSelection)) {
+      const norm = normalizeSplitSelection(splitTextSelection)
+      const side = norm.side === 'left' ? 'deletions' : 'additions'
+      const sideLines = norm.side === 'left' ? fileDiff.deletionLines : fileDiff.additionLines
+      const partialLayout = fileDiff.isPartial
+        ? buildSplitLayout(
+            {
+              oldLines: fileDiff.deletionLines,
+              newLines: fileDiff.additionLines,
+              hunks: fileDiff.hunks,
+              isPartial: true,
+            },
+            NO_EXPANDED_FOLDS,
+          )
+        : undefined
+      const text =
+        extractSplitSelectionText(sideLines, splitTextSelection, {
+          layout: partialLayout,
+          isPartial: fileDiff.isPartial,
+        }) ?? ''
+      const hunk = findHunkForRange(fileDiff, norm.start.line, norm.end.line, side)
+      return {
+        path: displayPath,
+        lines: [norm.start.line, norm.end.line],
+        side,
+        commitRef: diff.ref,
+        hunkHeader: hunk ? hunkHeader(hunk) : null,
+        text,
+        source: 'selection',
+      }
+    }
+    if (!isSplit && domSelection) {
+      const ctx = domSelection.context
+      return {
+        path: ctx.path,
+        lines: ctx.lines,
+        side: ctx.diffSide ?? 'additions',
+        commitRef: diff.ref,
+        hunkHeader: ctx.hunkHeader,
+        text: ctx.text,
+        source: 'selection',
+      }
+    }
+    return null
+  }, [diff.ref, displayPath, domSelection, fileDiff, isSplit, selected, splitTextSelection])
 
-  const mention = (): void => {
-    if (!lines || diff.projectFile === null) return
-    const missed = mentionLines(projectPath, diff.projectFile, lines, panel)
-    setMiss(missed)
-    if (!missed) setSelected(null)
-  }
+  const activeChangeIdx = stepper.current ?? (askOpen ? pinnedChange : null)
+
+  const changeTarget = useMemo<DiffAskTarget | null>(() => {
+    if (activeChangeIdx === null) return null
+    const ctx = extractDiffChangeContext(fileDiff, activeChangeIdx, displayPath)
+    if (!ctx) return null
+    return {
+      path: ctx.path,
+      lines: ctx.lines,
+      side: ctx.diffSide ?? 'mixed',
+      commitRef: diff.ref,
+      hunkHeader: ctx.hunkHeader,
+      text: ctx.text,
+      source: 'change',
+    }
+  }, [activeChangeIdx, diff.ref, displayPath, fileDiff])
+
+  const askTarget = useMemo<DiffAskTarget>(
+    () =>
+      selectionTarget ??
+      changeTarget ?? {
+        path: displayPath,
+        lines: null,
+        side: 'additions',
+        commitRef: diff.ref,
+        text: '',
+        source: 'file',
+      },
+    [changeTarget, diff.ref, displayPath, selectionTarget],
+  )
+
+  const resolveUnifiedVisibleChange = useCallback((): number => {
+    if (changes.list.length === 0) return -1
+    const viewport = scroller.current
+    const shadowRoot = viewport?.querySelector(DIFFS_TAG_NAME)?.shadowRoot
+    if (!viewport || !shadowRoot) return 0
+    const bounds = viewport.getBoundingClientRect()
+    for (let i = 0; i < changes.list.length; i++) {
+      const sides = rowsOfChange(shadowRoot, changes.list[i]!)
+      if (sides.length === 0) continue
+      const top = Math.min(...sides.map((s) => s.first.getBoundingClientRect().top))
+      const bottom = Math.max(...sides.map((s) => s.last.getBoundingClientRect().bottom))
+      if (bottom > bounds.top + 8 && top < bounds.bottom - 8) return i
+    }
+    return 0
+  }, [changes.list])
+
+  const ensureAskTargetVisible = useCallback(() => {
+    const viewport = scroller.current
+    if (!viewport) return
+    if (selectionTarget?.lines) {
+      const [startLine, endLine] = selectionTarget.lines
+      if (isSplit) {
+        const side = selectionTarget.side === 'deletions' ? 'left' : 'right'
+        splitRef.current?.ensureLinesVisible(side, startLine, endLine)
+        return
+      }
+      const shadowRoot = viewport.querySelector(DIFFS_TAG_NAME)?.shadowRoot
+      if (!shadowRoot) return
+      const marked = Array.from(
+        shadowRoot.querySelectorAll<HTMLElement>('[data-line][data-selected-line]'),
+      )
+      const rows =
+        marked.length > 0
+          ? marked
+          : Array.from(shadowRoot.querySelectorAll<HTMLElement>('[data-line]')).filter((el) => {
+              const num = Number(el.getAttribute('data-line'))
+              return Number.isFinite(num) && num >= startLine && num <= endLine
+            })
+      if (rows.length === 0) return
+      const bounds = viewport.getBoundingClientRect()
+      let top = Infinity
+      let bottom = -Infinity
+      for (const row of rows) {
+        const rect = row.getBoundingClientRect()
+        if (rect.width === 0 && rect.height === 0) continue
+        top = Math.min(top, rect.top)
+        bottom = Math.max(bottom, rect.bottom)
+      }
+      if (!Number.isFinite(top)) return
+      const margin = 16
+      if (bottom > bounds.bottom - margin) {
+        const need = bottom - (bounds.bottom - margin)
+        const maxShift = Math.max(0, top - bounds.top - margin)
+        viewport.scrollTop += Math.min(need, maxShift)
+      } else if (top < bounds.top + margin) {
+        viewport.scrollTop = Math.max(0, viewport.scrollTop - (bounds.top + 48 - top))
+      }
+      return
+    }
+
+    if (activeChangeIdx !== null) {
+      if (isSplit) {
+        if (splitRef.current?.ensureChangeVisible(activeChangeIdx)) {
+          stepper.select(activeChangeIdx)
+        }
+        return
+      }
+      const shadowRoot = viewport.querySelector(DIFFS_TAG_NAME)?.shadowRoot
+      const change = changes.list[activeChangeIdx]
+      if (!shadowRoot || !change) return
+      const sides = rowsOfChange(shadowRoot, change)
+      if (sides.length === 0) return
+      const bounds = viewport.getBoundingClientRect()
+      let top = Infinity
+      let bottom = -Infinity
+      for (const { first, last } of sides) {
+        top = Math.min(top, first.getBoundingClientRect().top)
+        bottom = Math.max(bottom, last.getBoundingClientRect().bottom)
+      }
+      const margin = 16
+      if (bottom > bounds.bottom - margin) {
+        const need = bottom - (bounds.bottom - margin)
+        const maxShift = Math.max(0, top - bounds.top - margin)
+        viewport.scrollTop += Math.min(need, maxShift)
+        stepper.select(activeChangeIdx)
+      } else if (top < bounds.top + margin) {
+        viewport.scrollTop = Math.max(0, viewport.scrollTop - (bounds.top + 48 - top))
+        stepper.select(activeChangeIdx)
+      }
+    }
+  }, [activeChangeIdx, changes.list, isSplit, selectionTarget, stepper])
+
+  const ensureAskTargetVisibleRef = useRef(ensureAskTargetVisible)
+  useLayoutEffect(() => {
+    ensureAskTargetVisibleRef.current = ensureAskTargetVisible
+  })
+
+  // Whenever the ask bar opens, is re-focused onto a selection, or the user steps to another
+  // change while it is open, scroll after layout settles so the bottom bar never covers the lines.
+  useLayoutEffect(() => {
+    if (!askOpen) return
+    const frame = requestAnimationFrame(() => ensureAskTargetVisibleRef.current())
+    return () => cancelAnimationFrame(frame)
+  }, [askOpen, askFocusTick, currentStep])
+
+  const openAsk = useCallback(() => {
+    if (askDisabledReason !== null) return
+    if (!selectionTarget && stepper.current === null && changes.list.length > 0) {
+      const idx = isSplit
+        ? (splitRef.current?.visibleChangeIndex() ?? 0)
+        : resolveUnifiedVisibleChange()
+      if (idx >= 0 && idx < changes.list.length) {
+        setPinnedChange(idx)
+        stepper.select(idx)
+      }
+    }
+    setAskOpen(true)
+    setAskFocusTick((tick) => tick + 1)
+  }, [
+    askDisabledReason,
+    changes.list.length,
+    isSplit,
+    resolveUnifiedVisibleChange,
+    selectionTarget,
+    stepper,
+  ])
+
+  const closeAsk = useCallback(() => {
+    setAskOpen(false)
+    scroller.current?.focus({ preventScroll: true })
+  }, [])
+
+  const toggleAsk = useCallback(() => {
+    if (askOpen) closeAsk()
+    else openAsk()
+  }, [askOpen, closeAsk, openAsk])
+
+  const mention = useCallback(() => {
+    if (!selectionTarget?.lines) return
+    const missed = mentionLines(projectPath, displayPath, selectionTarget.lines, panel, {
+      commitRef: diff.ref,
+      side: selectionTarget.side,
+      attachFile: diff.ref === null && diff.projectFile !== null,
+    })
+    if (missed) {
+      toast(missed === 'full' ? t('composer:attachments.limit') : t('files:diff.noComposer'))
+      return
+    }
+    clearSelection()
+    if (maximized) toast(t('files:diff.mentionedInComposer'))
+  }, [
+    clearSelection,
+    diff.projectFile,
+    diff.ref,
+    displayPath,
+    maximized,
+    panel,
+    projectPath,
+    selectionTarget,
+    t,
+  ])
+
+  const hasAnySelection =
+    selected !== null ||
+    (isSplit ? !isSplitSelectionCollapsed(splitTextSelection) : domSelection !== null)
 
   return (
     <>
@@ -897,6 +1514,9 @@ function Changes({
         changes={changes.list.length}
         current={stepper.current}
         onStep={onStep}
+        askOpen={askOpen}
+        askDisabledReason={askDisabledReason}
+        onToggleAsk={toggleAsk}
         counts={
           <LineCounts
             insertions={fileDiff.hunks.reduce((sum, hunk) => sum + hunk.additionLines, 0)}
@@ -906,15 +1526,24 @@ function Changes({
         }
       />
       <PassedOver projectPath={projectPath} diff={diff} encoding={encoding} />
+      {revertBanner}
       <div
         ref={bodyRef}
         className="kp-doc__body flex flex-col"
         onKeyDown={(event) => {
           if (event.nativeEvent.isComposing || event.keyCode === 229) return
-          if (event.key === 'Escape' && (selected || domSelection)) {
-            // Handled here, so neither the session nor fullscreen exit takes this Esc.
-            event.preventDefault()
-            clearSelection()
+          if (event.key === 'Escape') {
+            if (askOpen) {
+              event.preventDefault()
+              event.stopPropagation()
+              closeAsk()
+              return
+            }
+            if (hasAnySelection) {
+              // Handled here, so neither the session nor fullscreen exit takes this Esc.
+              event.preventDefault()
+              clearSelection()
+            }
           }
         }}
       >
@@ -929,6 +1558,8 @@ function Changes({
               onScrollAway={stepper.onScroll}
               selected={selected}
               onSelect={onSelect}
+              textSelection={splitTextSelection}
+              onTextSelectionChange={setSplitTextSelection}
               findQuery={findQuery}
               activeMatchIndex={activeMatchIndex}
               onFindSummary={handleFindSummary}
@@ -936,6 +1567,7 @@ function Changes({
               scrollerRef={scroller}
               notes={splitNotes.length > 0 ? splitNotes : undefined}
               renderNote={splitNotes.length > 0 ? renderSplitNote : undefined}
+              revert={revertControl}
               overview={
                 <DiffOverview
                   changes={changes}
@@ -962,7 +1594,7 @@ function Changes({
                   diffStyle="unified"
                   selected={selected}
                   onSelect={onSelect}
-                  onDrawn={stepper.drawn}
+                  onDrawn={handleUnifiedDrawn}
                   lineAnnotations={
                     unifiedAnnotations && unifiedAnnotations.length > 0
                       ? unifiedAnnotations
@@ -975,6 +1607,15 @@ function Changes({
                   }
                   expandUnchanged={expandUnchangedForDiscussions}
                 />
+                {revertControl && (
+                  <UnifiedDiffActions
+                    scrollerRef={scroller}
+                    changes={changes.list}
+                    currentChange={stepper.current}
+                    drawnTick={unifiedDrawTick}
+                    revert={revertControl}
+                  />
+                )}
               </div>
               <DiffOverview
                 changes={changes}
@@ -1005,28 +1646,59 @@ function Changes({
             }}
             viewportRef={scroller}
           />
-          {!floatingChat.active &&
-            (miss ? (
-              <span className="kp-doc__hint" data-tone="error">
-                {miss === 'full' ? t('composer:attachments.limit') : t('diff.noComposer')}
-              </span>
-            ) : lines ? (
-              <button type="button" className="kp-lines" onClick={mention}>
-                <PaneIcon icon={AtIcon} size={13} />
-                {lines[0] === lines[1]
-                  ? t('diff.mentionLine', { line: lines[0] })
-                  : t('diff.mentionLines', { start: lines[0], end: lines[1] })}
+          {!askOpen && !hasRevertToast && selectionTarget?.lines && (
+            <div
+              role="toolbar"
+              aria-label={t('files:floatingChat.selectionToolbarLabel')}
+              className="kp-lines"
+              data-diff-selection-actions=""
+              onMouseDown={(event) => event.preventDefault()}
+            >
+              <button
+                type="button"
+                className="kp-lines__btn"
+                disabled={askDisabledReason !== null}
+                title={askDisabledReason ?? t('files:diff.askAction')}
+                data-diff-selection-ask=""
+                onClick={openAsk}
+              >
+                <PaneIcon icon={SparklesIcon} size={13} />
+                <span>{t('files:diff.askSelection')}</span>
               </button>
-            ) : (
-              mentionable && <span className="kp-doc__hint">{t('diff.selectHint')}</span>
-            ))}
+              <span className="kp-lines__sep" aria-hidden />
+              <button
+                type="button"
+                className="kp-lines__btn"
+                data-diff-selection-mention=""
+                onClick={mention}
+              >
+                <PaneIcon icon={AtIcon} size={13} />
+                <span>
+                  {selectionTarget.lines[0] === selectionTarget.lines[1]
+                    ? t('files:diff.mentionLine', { line: selectionTarget.lines[0] })
+                    : t('files:diff.mentionLines', {
+                        start: selectionTarget.lines[0],
+                        end: selectionTarget.lines[1],
+                      })}
+                </span>
+              </button>
+            </div>
+          )}
         </div>
-        {activeToolbar && (
-          <PreviewSelectionToolbar
-            rect={activeToolbar.rect}
-            containerRef={bodyRef}
-            onAskAgent={() => attachToFloatingChat(true)}
-            onQuoteToChat={() => attachToFloatingChat(false)}
+        {askOpen && (
+          <DiffAskBar
+            sessionId={sessionId}
+            draftKey={askDraftKey}
+            target={askTarget}
+            focusTick={askFocusTick}
+            maximized={maximized}
+            onClose={closeAsk}
+            onSent={() => {
+              clearSelection()
+              setAskOpen(false)
+              scroller.current?.focus({ preventScroll: true })
+            }}
+            onHeightChange={ensureAskTargetVisible}
           />
         )}
         {partialPatch && (

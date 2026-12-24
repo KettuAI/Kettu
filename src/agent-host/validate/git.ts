@@ -7,18 +7,24 @@ import {
 } from '@shared/git-discussions'
 import {
   changeEntryKey,
+  GIT_RESUMABLE_OPERATIONS,
   isChangeStatus,
   isProjectNewSessionWorkspace,
   isSetupMinutes,
+  isValidBranchName,
   isValidStashOid,
   isValidStashRef,
   isValidTagName,
+  MAX_BRANCH_NAME_LENGTH,
   MAX_PUSH_TAGS,
+  MAX_TAG_MESSAGE_LENGTH,
+  MAX_TAG_NAME_LENGTH,
   DEFAULT_WORKTREE_SETTINGS,
   GITHUB_PULL_REQUEST_URL,
   MERGE_METHODS,
   SETUP_MINUTES,
   type ChangeSelection,
+  type GitResumableOperation,
   type MergeMethod,
   type ProjectWorktreeSettings,
   type WorktreeInspection,
@@ -210,6 +216,45 @@ export function optionalTagNames(o: Fields, key: string): string[] | undefined {
     }
   }
   return out
+}
+
+/** A new local branch name checked against git ref-format rules and leading dashes. */
+export function branchName(o: Fields, key: string): string {
+  const value = string(o, key, MAX_BRANCH_NAME_LENGTH)
+  if (!isValidBranchName(value)) {
+    throw invalidParams(`${key} is not a valid branch name`)
+  }
+  return value
+}
+
+/** A local tag name checked against git ref-format rules and leading dashes. */
+export function tagName(o: Fields, key: string): string {
+  const value = string(o, key, MAX_TAG_NAME_LENGTH)
+  if (!isValidTagName(value)) {
+    throw invalidParams(`${key} is not a valid tag name`)
+  }
+  return value
+}
+
+/** An optional annotation message for a local tag; blank text normalizes to lightweight. */
+export function optionalTagMessage(o: Fields, key: string): string | undefined {
+  if (o[key] === undefined) return undefined
+  const raw = o[key] === '' ? '' : string(o, key, MAX_TAG_MESSAGE_LENGTH)
+  if (raw.includes('\0')) throw invalidParams(`${key} contains a NUL character`)
+  return raw.trim() === '' ? undefined : raw
+}
+
+/** An optional resumable git operation kind (`cherry-pick` or `revert`). */
+export function optionalResumableOperation(
+  o: Fields,
+  key: string,
+): GitResumableOperation | undefined {
+  if (o[key] === undefined) return undefined
+  const found = GIT_RESUMABLE_OPERATIONS.find((kind) => kind === o[key])
+  if (!found) {
+    throw invalidParams(`${key} must be one of ${GIT_RESUMABLE_OPERATIONS.join(', ')}`)
+  }
+  return found
 }
 
 const MAX_SETUP_COMMAND = 8192

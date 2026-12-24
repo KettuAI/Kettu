@@ -3918,6 +3918,174 @@ describe('computer use requests', () => {
     }
   })
 
+  it('validates commit action RPCs and rejects invalid commit ids, names, messages, and operation kinds', () => {
+    const oid = 'a'.repeat(40)
+    expect(
+      posix['git.createBranch']({
+        projectPath: '/p',
+        branch: 'feat/from-commit',
+        from: oid.slice(0, 7),
+        extra: 1,
+      }),
+    ).toEqual({
+      projectPath: '/p',
+      branch: 'feat/from-commit',
+      from: oid.slice(0, 7),
+    })
+    expect(
+      posix['git.createBranch']({
+        projectPath: '/p',
+        branch: 'feat/no-switch',
+        from: oid,
+        checkout: false,
+      }),
+    ).toEqual({
+      projectPath: '/p',
+      branch: 'feat/no-switch',
+      from: oid,
+      checkout: false,
+    })
+    rejects(() => posix['git.createBranch']({ projectPath: 'relative', branch: 'ok', from: oid }))
+    rejects(() => posix['git.createBranch']({ projectPath: '/p', branch: '-flag', from: oid }))
+    rejects(() => posix['git.createBranch']({ projectPath: '/p', branch: 'HEAD', from: oid }))
+    rejects(() => posix['git.createBranch']({ projectPath: '/p', branch: 'a..b', from: oid }))
+    rejects(() => posix['git.createBranch']({ projectPath: '/p', branch: 'ok', from: 'HEAD' }))
+    rejects(() => posix['git.createBranch']({ projectPath: '/p', branch: 'ok', from: '--all' }))
+    rejects(() => posix['git.createBranch']({ projectPath: '/p', branch: 'ok', from: 'abc' }))
+    rejects(() =>
+      posix['git.createBranch']({ projectPath: '/p', branch: 'ok', from: oid, checkout: 'no' }),
+    )
+
+    expect(posix['git.createTag']({ projectPath: '/p', name: 'v1.2.0', oid })).toEqual({
+      projectPath: '/p',
+      name: 'v1.2.0',
+      oid,
+    })
+    expect(
+      posix['git.createTag']({
+        projectPath: '/p',
+        name: 'release/v1.2.0',
+        oid: oid.slice(0, 8),
+        message: '#123 Release\n- line 2',
+      }),
+    ).toEqual({
+      projectPath: '/p',
+      name: 'release/v1.2.0',
+      oid: oid.slice(0, 8),
+      message: '#123 Release\n- line 2',
+    })
+    expect(posix['git.createTag']({ projectPath: '/p', name: 'v1.2.0', oid, message: '' })).toEqual(
+      { projectPath: '/p', name: 'v1.2.0', oid },
+    )
+    expect(
+      posix['git.createTag']({ projectPath: '/p', name: 'v1.2.0', oid, message: '   \n ' }),
+    ).toEqual({ projectPath: '/p', name: 'v1.2.0', oid })
+    rejects(() => posix['git.createTag']({ projectPath: '/p', name: '-a', oid }))
+    rejects(() => posix['git.createTag']({ projectPath: '/p', name: 'v1..2', oid }))
+    rejects(() => posix['git.createTag']({ projectPath: '/p', name: 'v1.0.lock', oid }))
+    rejects(() => posix['git.createTag']({ projectPath: '/p', name: 'v1.0', oid: 'main' }))
+    rejects(() =>
+      posix['git.createTag']({ projectPath: '/p', name: 'v1.0', oid, message: 'bad\0nul' }),
+    )
+    rejects(() =>
+      posix['git.createTag']({ projectPath: '/p', name: 'v1.0', oid, message: 'x'.repeat(65_537) }),
+    )
+    rejects(() => posix['git.createTag']({ projectPath: '/p', name: 'v1.0', oid, message: 123 }))
+
+    for (const method of ['git.cherryPick', 'git.revert'] as const) {
+      expect(posix[method]({ projectPath: '/p', oid: oid.slice(0, 7), extra: true })).toEqual({
+        projectPath: '/p',
+        oid: oid.slice(0, 7),
+      })
+      rejects(() => posix[method]({ projectPath: 'relative', oid }))
+      rejects(() => posix[method]({ projectPath: '/p', oid: '' }))
+      rejects(() => posix[method]({ projectPath: '/p', oid: '--abort' }))
+      rejects(() => posix[method]({ projectPath: '/p', oid: 'HEAD' }))
+      rejects(() => posix[method]({ projectPath: '/p', oid: `${oid}..${oid}` }))
+    }
+
+    for (const method of ['git.continueOperation', 'git.abortOperation'] as const) {
+      expect(posix[method]({ projectPath: '/p', extra: 1 })).toEqual({ projectPath: '/p' })
+      expect(posix[method]({ projectPath: '/p', kind: 'cherry-pick' })).toEqual({
+        projectPath: '/p',
+        kind: 'cherry-pick',
+      })
+      expect(posix[method]({ projectPath: '/p', kind: 'revert' })).toEqual({
+        projectPath: '/p',
+        kind: 'revert',
+      })
+      rejects(() => posix[method]({ projectPath: 'relative' }))
+      rejects(() => posix[method]({ projectPath: '/p', kind: 'rebase' }))
+      rejects(() => posix[method]({ projectPath: '/p', kind: 'merge' }))
+      rejects(() => posix[method]({ projectPath: '/p', kind: '' }))
+      rejects(() => posix[method]({ projectPath: '/p', kind: 1 }))
+    }
+
+    expect(posix['git.compareWorkingTree']({ projectPath: '/p', oid: oid.slice(0, 7) })).toEqual({
+      projectPath: '/p',
+      oid: oid.slice(0, 7),
+    })
+    rejects(() => posix['git.compareWorkingTree']({ projectPath: 'relative', oid }))
+    rejects(() => posix['git.compareWorkingTree']({ projectPath: '/p', oid: 'HEAD' }))
+    rejects(() => posix['git.compareWorkingTree']({ projectPath: '/p', oid: '--stat' }))
+
+    for (const method of ['git.fileDiff', 'git.diffImages'] as const) {
+      expect(
+        posix[method]({
+          projectPath: '/p',
+          path: 'a.txt',
+          oldPath: null,
+          ref: oid,
+          toWorkingTree: true,
+        }),
+      ).toEqual({
+        projectPath: '/p',
+        path: 'a.txt',
+        oldPath: null,
+        ref: oid,
+        toWorkingTree: true,
+      })
+      rejects(() =>
+        posix[method]({
+          projectPath: '/p',
+          path: 'a.txt',
+          oldPath: null,
+          ref: null,
+          toWorkingTree: true,
+        }),
+      )
+      rejects(() =>
+        posix[method]({
+          projectPath: '/p',
+          path: 'a.txt',
+          oldPath: null,
+          ref: oid,
+          baseRef: oid,
+          toWorkingTree: true,
+        }),
+      )
+    }
+
+    expect(
+      posix['git.createBranchWorktree']({
+        projectPath: '/p',
+        branch: 'feat/from-commit',
+        from: oid.slice(0, 7),
+      }),
+    ).toEqual({
+      projectPath: '/p',
+      branch: 'feat/from-commit',
+      from: oid.slice(0, 7),
+    })
+    rejects(() =>
+      posix['git.createBranchWorktree']({
+        projectPath: '/p',
+        branch: 'feat/from-commit',
+        from: '--all',
+      }),
+    )
+  })
+
   it('validates git.switchBranch options and git.createBranchWorktree parameters (#11087)', () => {
     expect(
       posix['git.switchBranch']({
@@ -7822,6 +7990,121 @@ describe('static model provider requests', () => {
     )
   })
 
+  it('validates git.revertDiffChange and git.undoRevertDiffChange (#11096)', () => {
+    const revert = posix['git.revertDiffChange']
+    const undo = posix['git.undoRevertDiffChange']
+    const shaA = 'a'.repeat(64)
+    const shaB = 'b'.repeat(64)
+    const shaC = 'c'.repeat(64)
+    const token = 'f'.repeat(32)
+    const validChange = {
+      oldStart: 2,
+      oldCount: 1,
+      newStart: 2,
+      newCount: 2,
+      contentHash: shaC,
+    }
+
+    expect(
+      revert({
+        projectPath: '/repo',
+        path: 'src/a.ts',
+        oldPath: null,
+        oldVersion: shaA,
+        newVersion: shaB,
+        change: { ...validChange, ignoredExtra: 123 },
+      }),
+    ).toEqual({
+      projectPath: '/repo',
+      path: 'src/a.ts',
+      oldPath: null,
+      oldVersion: shaA,
+      newVersion: shaB,
+      change: validChange,
+    })
+
+    expect(
+      revert({
+        projectPath: '/repo',
+        path: 'src/new.ts',
+        oldPath: 'src/old.ts',
+        oldVersion: shaA,
+        newVersion: shaB,
+        change: validChange,
+      }),
+    ).toMatchObject({ oldPath: 'src/old.ts' })
+
+    rejects(() =>
+      revert({
+        projectPath: '/repo',
+        path: '../escape.ts',
+        oldPath: null,
+        oldVersion: shaA,
+        newVersion: shaB,
+        change: validChange,
+      }),
+    )
+    rejects(() =>
+      revert({
+        projectPath: '/repo',
+        path: 'src/a.ts',
+        oldPath: null,
+        oldVersion: 'not-a-sha',
+        newVersion: shaB,
+        change: validChange,
+      }),
+    )
+    rejects(() =>
+      revert({
+        projectPath: '/repo',
+        path: 'src/a.ts',
+        oldPath: null,
+        oldVersion: shaA,
+        newVersion: shaB,
+        change: { ...validChange, oldCount: 0, newCount: 0 },
+      }),
+    )
+
+    expect(
+      undo({
+        projectPath: '/repo',
+        path: 'src/a.ts',
+        oldPath: null,
+        oldVersion: shaA,
+        currentVersion: shaB,
+        undoToken: token,
+      }),
+    ).toEqual({
+      projectPath: '/repo',
+      path: 'src/a.ts',
+      oldPath: null,
+      oldVersion: shaA,
+      currentVersion: shaB,
+      undoToken: token,
+    })
+
+    rejects(() =>
+      undo({
+        projectPath: '/repo',
+        path: 'src/a.ts',
+        oldPath: null,
+        oldVersion: shaA,
+        currentVersion: shaB,
+        undoToken: 'short',
+      }),
+    )
+    rejects(() =>
+      undo({
+        projectPath: '/repo',
+        path: 'src/a.ts',
+        oldPath: null,
+        oldVersion: shaA,
+        currentVersion: 'BAD',
+        undoToken: token,
+      }),
+    )
+  })
+
   it('validates sessions.toolSwitchAgent parameters and botUserSession invariants (#7573)', () => {
     const sw = posix['sessions.toolSwitchAgent']
     expect(
@@ -8322,5 +8605,34 @@ describe('static model provider requests', () => {
       },
     })
     rejects(() => apply({ plan: { schemaVersion: 99 }, options: {} }))
+  })
+
+  it('validates git.amendCommit parameters strictly', () => {
+    const amend = posix['git.amendCommit']
+    const head = 'a'.repeat(40)
+    expect(
+      amend({
+        projectPath: '/repo',
+        message: 'fix: amend',
+        paths: ['src/app.ts'],
+        expectedHead: head,
+        extra: 'ignored',
+      }),
+    ).toEqual({
+      projectPath: '/repo',
+      message: 'fix: amend',
+      paths: ['src/app.ts'],
+      expectedHead: head,
+    })
+    rejects(() => amend({ projectPath: '/repo', message: '   ', paths: ['a'], expectedHead: head }))
+    rejects(() =>
+      amend({ projectPath: '/repo', message: 'a\0b', paths: ['a'], expectedHead: head }),
+    )
+    rejects(() => amend({ projectPath: '/repo', message: 'ok', paths: [], expectedHead: head }))
+    rejects(() => amend({ projectPath: '/repo', message: 'ok', paths: ['a'], expectedHead: 'abc' }))
+    rejects(() => amend({ projectPath: '/repo', message: 'ok', paths: ['a'] }))
+    rejects(() =>
+      amend({ projectPath: 'relative', message: 'ok', paths: ['a'], expectedHead: head }),
+    )
   })
 })

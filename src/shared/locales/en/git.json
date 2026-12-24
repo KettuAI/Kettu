@@ -19,12 +19,18 @@
       "publish": "Publishing",
       "switch": "Switching branch",
       "commit": "Committing",
+      "amend": "Amending commit",
       "init": "Initializing Git",
       "discard": "Discarding changes",
       "stashPush": "Stashing changes",
       "stashApply": "Applying stash",
       "stashPop": "Popping stash",
-      "stashDrop": "Dropping stash"
+      "stashDrop": "Dropping stash",
+      "createTag": "Creating tag",
+      "cherryPick": "Cherry-picking",
+      "revert": "Reverting",
+      "continueOperation": "Continuing operation",
+      "abortOperation": "Aborting operation"
     },
     "initGit": "Initialize Git",
     "initGitHint": "Initialize a Git repository in this folder",
@@ -180,6 +186,13 @@
     "fetchFailed": "Fetch failed",
     "copyContinue": "Copy command",
     "continueHint": "The conflicts are resolved. Run {{command}} in the terminal to carry on.",
+    "operation": {
+      "continue": "Continue",
+      "abort": "Abort",
+      "resolveFirst": "Resolve the conflicts first",
+      "continueHint": "Continue the operation in progress",
+      "abortHint": "Abort and restore the state before"
+    },
     "openRepository": "Open repository on GitHub",
     "openRepositoryGitLab": "Open repository on GitLab",
     "notRepoTitle": "Not a Git repository",
@@ -298,6 +311,33 @@
       "loadingMore": "Loading more commits…",
       "loadMore": "Load more commits",
       "noChangedFiles": "No file changes in this commit.",
+      "noWorkingTreeDiff": "No differences with the working tree.",
+      "commitActions": "Commit actions",
+      "menu": {
+        "compareWorkingTree": "Compare with working tree",
+        "newBranchFromHere": "New branch from here…",
+        "tag": "Tag…",
+        "cherryPickOnto": "Cherry-pick onto {{branch}}",
+        "cherryPick": "Cherry-pick",
+        "revertCommit": "Revert this commit",
+        "copyId": "Copy ID",
+        "cherryPickReason": {
+          "merge": "Can’t cherry-pick a merge commit",
+          "onBranch": "Already on this branch",
+          "detached": "Not on a branch",
+          "operation": "Finish the operation in progress first",
+          "busy": "Waiting for the current operation"
+        },
+        "revertReason": {
+          "merge": "Can’t revert a merge commit",
+          "operation": "Finish the operation in progress first",
+          "busy": "Waiting for the current operation"
+        },
+        "actionReason": {
+          "operation": "Finish the operation in progress first",
+          "busy": "Waiting for the current operation"
+        }
+      },
       "authors": {
         "two": "{{first}} and {{second}}",
         "many": "{{first}} and {{others}} others",
@@ -481,12 +521,18 @@
       "publish": "Publish",
       "switch": "Switch",
       "commit": "Commit",
+      "amend": "Amend",
       "init": "Initialize Git",
       "discard": "Discard",
       "stash": "Stash",
       "stashApply": "Apply stash",
       "stashPop": "Pop stash",
-      "stashDrop": "Drop stash"
+      "stashDrop": "Drop stash",
+      "createTag": "Tag",
+      "cherryPick": "Cherry-pick",
+      "revert": "Revert",
+      "continueOperation": "Continue",
+      "abortOperation": "Abort"
     },
     "atomicUnsupported": "{{operation}} failed: the remote does not support atomic push. Push the branch alone instead.",
     "rejected": "{{operation}} was rejected: the remote has new commits.",
@@ -660,6 +706,25 @@
       "invalid": "Git can’t use this as a branch name.",
       "action": "Create branch"
     },
+    "createTag": {
+      "title": "Tag commit",
+      "description": "Create a local tag on {{oid}}. It stays local until pushed.",
+      "name": "Tag name",
+      "namePlaceholder": "e.g. v1.2.0",
+      "invalid": "Git can’t use this as a tag name.",
+      "message": "Message (optional)",
+      "messagePlaceholder": "Leave blank for a lightweight tag",
+      "action": "Create tag"
+    },
+    "commitOverwrite": {
+      "cherryPickTitle_one": "Cherry-pick stopped: 1 uncommitted file would be overwritten",
+      "cherryPickTitle_other": "Cherry-pick stopped: {{count}} uncommitted files would be overwritten",
+      "revertTitle_one": "Revert stopped: 1 uncommitted file would be overwritten",
+      "revertTitle_other": "Revert stopped: {{count}} uncommitted files would be overwritten",
+      "abortTitle_one": "Abort stopped: 1 uncommitted file would be overwritten",
+      "abortTitle_other": "Abort stopped: {{count}} uncommitted files would be overwritten",
+      "description": "Commit or stash these changes before trying again."
+    },
     "init": {
       "title": "Initialize Git in “{{name}}”?",
       "description": "Runs git init in {{path}} to create a new Git repository.",
@@ -676,6 +741,11 @@
     "newBranch": "New branch…",
     "createBranch": "Create branch “<name>{{name}}</name>”",
     "createTitle": "New branch",
+    "createFromCommitTitle": "New branch from {{oid}}",
+    "switchToBranch": "Switch to branch",
+    "checkoutLocally": "Check out locally",
+    "worktreeOptions": "Worktree options…",
+    "copyWorktreePath": "Copy worktree path",
     "branchNameLabel": "Branch name",
     "bringChanges": "Bring the uncommitted changes",
     "noChangesToBring": "No uncommitted changes to bring",
@@ -734,6 +804,10 @@
     "committed_other": "Committed {{count}} files to {{branch}}",
     "committedDetached_one": "Committed {{count}} file",
     "committedDetached_other": "Committed {{count}} files",
+    "amended_one": "Amended {{branch}} with {{count}} file",
+    "amended_other": "Amended {{branch}} with {{count}} files",
+    "amendedDetached_one": "Amended last commit with {{count}} file",
+    "amendedDetached_other": "Amended last commit with {{count}} files",
     "initialized": "Initialized Git in {{name}}",
     "discardedOne": "Discarded the changes to {{name}}",
     "discarded_one": "Discarded the changes to {{count}} file",
@@ -742,6 +816,17 @@
     "stashApplied": "Applied {{ref}}",
     "stashPopped": "Popped {{ref}}",
     "stashDropped": "Dropped {{ref}}",
+    "tagCreated": "Created tag {{tag}}",
+    "cherryPicked": "Cherry-picked {{oid}} onto {{branch}}",
+    "cherryPickConflict_one": "Cherry-pick stopped on 1 conflict",
+    "cherryPickConflict_other": "Cherry-pick stopped on {{count}} conflicts",
+    "cherryPickContinued": "Finished cherry-pick",
+    "cherryPickAborted": "Aborted cherry-pick and restored previous state",
+    "reverted": "Reverted {{oid}}",
+    "revertConflict_one": "Revert stopped on 1 conflict",
+    "revertConflict_other": "Revert stopped on {{count}} conflicts",
+    "revertContinued": "Finished revert",
+    "revertAborted": "Aborted revert and restored previous state",
     "stashedAndSwitched": "Stashed changes and switched to {{branch}}",
     "stashedAndCreated": "Stashed changes and created {{branch}}",
     "stashedAndPulled": "Stashed changes and pulled",
@@ -1074,5 +1159,45 @@
     "addedToWorktree": "Added {{name}} to this session's worktree",
     "emptyTitle": "No Git repositories found",
     "emptyText": "Neither {{name}} nor its nested folders contain a Git repository."
+  },
+  "commitAction": {
+    "menuLabel": "More commit actions",
+    "label": {
+      "commit": "Commit",
+      "push": "Commit and push",
+      "pr": "Commit and create PR",
+      "mr": "Commit and create MR",
+      "amend": "Amend last commit"
+    },
+    "open": {
+      "commit": "Commit…",
+      "push": "Commit and push…",
+      "pr": "Commit and create PR…",
+      "mr": "Commit and create MR…",
+      "amend": "Amend last commit…"
+    },
+    "reason": {
+      "noRepo": "Not a Git repository",
+      "operation": "Finish the operation in progress first",
+      "noBranch": "Not on a branch",
+      "noRemote": "This repository has no remote",
+      "unknownRemote": "No push remote is set for this branch",
+      "localUpstream": "Tracks a local branch, not a remote",
+      "otherName": "Tracks a differently named remote branch",
+      "diverged": "Branch has diverged from upstream",
+      "behind": "Branch is behind upstream; pull first",
+      "noPrHost": "Remote is not on GitHub or GitLab",
+      "prExists": "This branch already has a PR",
+      "mrExists": "This branch already has an MR",
+      "ghMissing": "Install GitHub CLI (gh) first",
+      "ghSignedOut": "Sign in to GitHub CLI (gh) first",
+      "glabMissing": "Install GitLab CLI (glab) first",
+      "glabSignedOut": "Sign in to GitLab CLI (glab) first",
+      "loadingTools": "Checking CLI sign-in…",
+      "defaultBranch": "On the default branch",
+      "noCommit": "No commits yet",
+      "mergeCommit": "Last commit is a merge commit",
+      "pushed": "Last commit is already pushed"
+    }
   }
 }

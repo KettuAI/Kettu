@@ -1,5 +1,6 @@
 // Repository status and pull requests, as the git service in the agent host reports them.
 
+import type { DiffChangeRef, DiffRevertOutcome, DiffUndoRevertOutcome } from './diff-change'
 import type { MediaImageType } from './media'
 import type { Platform } from './platform'
 import type { ShownDiffEncoding } from './text-encoding'
@@ -134,9 +135,13 @@ export interface GitStatus {
   projectPath: string
   repo: { root: string; gitDir: string } | null // null: not a repository
   head: {
-    branch: string | null // null when detached or unborn
+    branch: string | null // null when detached; unborn branches keep their name while oid is null
     oid: string | null // null on an unborn branch
     detached: boolean
+    /** True when HEAD is reachable from any remote ref (`refs/remotes/*`). Absent on older hosts or unborn branches. */
+    pushed?: boolean
+    /** True when HEAD is a merge commit (two or more parents). Absent on older hosts or unborn branches. */
+    merge?: boolean
   }
   upstream: { name: string; ahead: number; behind: number } | null // null: not published
   base: { name: string; ahead: number; behind: number } | null // against the default branch
@@ -527,6 +532,10 @@ export interface FileDiff {
   tooLargeReason?: FileDiffTooLargeReason
   /** How the text was read; an older host leaves it out. */
   encoding?: ShownDiffEncoding
+  /** SHA-256 hex digest of the old side's raw bytes when full text was read (null when absent). */
+  oldVersion?: string | null
+  /** SHA-256 hex digest of the new side's raw bytes when full text was read (null when absent). */
+  newVersion?: string | null
 }
 
 /** One side of a picture's change, its bytes in base64. */
@@ -648,6 +657,115 @@ export function isValidTagName(name: string): boolean {
     if (component.startsWith('.') || component.endsWith('.lock')) return false
   }
   return true
+}
+
+export const MAX_TAG_MESSAGE_LENGTH = 65_536
+
+/** Operations in progress that can be continued or aborted from Kettu. */
+export const GIT_RESUMABLE_OPERATIONS = ['cherry-pick', 'revert'] as const
+export type GitResumableOperation = (typeof GIT_RESUMABLE_OPERATIONS)[number]
+
+/** Result of a cherry-pick, revert, or continue that may stop on merge conflicts. */
+export interface GitCommitActionResult extends GitOperation {
+  conflicted: boolean
+  /** Repository-relative paths that still have unresolved merge conflicts. */
+  conflicts: string[]
+}
+
+/** Structured `data` on a HostError when a commit action or branch/tag write is refused. */
+export interface GitCommitActionFailure {
+  reason:
+    | 'commit-not-found'
+    | 'merge-commit'
+    | 'already-on-branch'
+    | 'branch-exists'
+    | 'tag-exists'
+    | 'would-overwrite'
+    | 'empty'
+    | 'no-commits'
+    | 'no-operation'
+    | 'unsupported-operation'
+    | 'operation-changed'
+    | 'conflicts-remaining'
+  /** Repository-relative files that would be overwritten or still have conflicts. */
+  files?: string[]
+  oid?: string
+  branch?: string
+  tag?: string
+  log?: string
+}
+
+export const GIT_COMMIT_ACTION_METHODS = [
+  'git.createBranch',
+  'git.createTag',
+  'git.cherryPick',
+  'git.revert',
+  'git.continueOperation',
+  'git.abortOperation',
+  'git.compareWorkingTree',
+] as const
+
+export interface GitStashContract {
+  // Lists stash entries, newest first (`stash@{0}` first).
+  'git.stashes': { params: { projectPath: string }; result: StashEntry[] }
+  // Saves working tree changes onto the stash stack.
+  'git.stashPush': {
+    params: { projectPath: string; message?: string; includeUntracked?: boolean }
+    result: GitOperation
+  }
+  // Applies a stash entry onto the working tree while keeping it on the stack.
+  'git.stashApply': {
+    params: { projectPath: string; ref: string; oid?: string }
+    result: GitOperation
+  }
+  // Applies a stash entry and removes it from the stack when it applies cleanly.
+  'git.stashPop': {
+    params: { projectPath: string; ref: string; oid?: string }
+    result: GitOperation
+  }
+  // Permanently removes a stash entry from the stack.
+  'git.stashDrop': {
+    params: { projectPath: string; ref: string; oid?: string }
+    result: GitOperation
+  }
+}
+
+export interface GitCommitActionContract {
+  // Creates a local branch at commit `from`, switching to it unless `checkout` is false.
+  'git.createBranch': {
+    params: { projectPath: string; branch: string; from: string; checkout?: boolean }
+    result: GitOperation
+  }
+  // Creates a local tag on commit `oid`, annotated when `message` is non-blank.
+  'git.createTag': {
+    params: { projectPath: string; name: string; oid: string; message?: string }
+    result: GitOperation
+  }
+  // Cherry-picks commit `oid` onto HEAD as a new commit, or stops on conflicts.
+  'git.cherryPick': {
+    params: { projectPath: string; oid: string }
+    result: GitCommitActionResult
+  }
+  // Reverts commit `oid` as a new commit, or stops on conflicts.
+  'git.revert': {
+    params: { projectPath: string; oid: string }
+    result: GitCommitActionResult
+  }
+  // Continues an in-progress cherry-pick or revert once conflicts are resolved.
+  'git.continueOperation': {
+    params: { projectPath: string; kind?: GitResumableOperation }
+    result: GitCommitActionResult
+  }
+  // Aborts an in-progress cherry-pick or revert, restoring the state before it began.
+  'git.abortOperation': {
+    params: { projectPath: string; kind?: GitResumableOperation }
+    result: GitOperation
+  }
+  // Lists files differing between commit `oid` and the working tree (including untracked files).
+  'git.compareWorkingTree': {
+    params: { projectPath: string; oid: string }
+    result: ChangedFile[]
+  }
 }
 
 export type RepositoryVisibility = 'private' | 'public'
@@ -1466,7 +1584,7 @@ export function mergeRequestTargetOf(
   status: Pick<GitStatus, 'remote' | 'push' | 'head'>,
 ): MergeRequestTarget | null {
   const project = status.remote?.gitlab
-  if (!project || status.head.branch === null) return null
+  if (!project || status.head.oid === null || status.head.branch === null) return null
   const pushed = pushedBranchOf(status)
   if (!pushed?.gitlab) return { project, branch: status.head.branch, crossProject: null }
   return {
@@ -1495,7 +1613,12 @@ function isCrossRepoForkPush(status: Pick<GitStatus, 'remote' | 'push'>): boolea
 export function isSameRepoDefaultBranch(
   status: Pick<GitStatus, 'head' | 'defaultBranch' | 'remote' | 'push'>,
 ): boolean {
-  if (status.head.detached || status.head.branch === null || status.defaultBranch === null) {
+  if (
+    status.head.detached ||
+    status.head.oid === null ||
+    status.head.branch === null ||
+    status.defaultBranch === null
+  ) {
     return false
   }
   if (isCrossRepoForkPush(status)) return false
@@ -1692,7 +1815,8 @@ export function planDefaultBranchPrSteps(
 }
 
 export interface GitDiffContract {
-  // ref null: the working tree against HEAD; otherwise ref against baseRef (or its first parent).
+  // ref null: the working tree against HEAD; otherwise ref against baseRef (or its first parent),
+  // or ref against the working tree when `toWorkingTree` is true.
   'git.fileDiff': {
     params: {
       projectPath: string
@@ -1700,6 +1824,7 @@ export interface GitDiffContract {
       oldPath: string | null
       ref: string | null
       baseRef?: string | null
+      toWorkingTree?: boolean
     }
     result: FileDiff
   }
@@ -1712,6 +1837,7 @@ export interface GitDiffContract {
       oldPath: string | null
       ref: string | null
       baseRef?: string | null
+      toWorkingTree?: boolean
     }
     result: DiffImages | null
   }
@@ -1737,5 +1863,29 @@ export interface GitDiffContract {
       deleteBranch?: boolean
     }
     result: PullRequest
+  }
+  // Puts one working-tree change back to HEAD, verifying both sides match what the user saw.
+  'git.revertDiffChange': {
+    params: {
+      projectPath: string
+      path: string
+      oldPath: string | null
+      oldVersion: string
+      newVersion: string
+      change: DiffChangeRef
+    }
+    result: { status: GitStatus } & DiffRevertOutcome
+  }
+  // Undoes a recent single-change revert while neither HEAD nor the working-tree file moved.
+  'git.undoRevertDiffChange': {
+    params: {
+      projectPath: string
+      path: string
+      oldPath: string | null
+      oldVersion: string
+      currentVersion: string
+      undoToken: string
+    }
+    result: { status: GitStatus } & DiffUndoRevertOutcome
   }
 }

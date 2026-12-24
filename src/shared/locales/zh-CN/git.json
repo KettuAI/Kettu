@@ -19,12 +19,18 @@
       "publish": "正在发布",
       "switch": "正在切换分支",
       "commit": "正在提交",
+      "amend": "正在并入提交",
       "init": "正在初始化 Git",
       "discard": "正在丢弃更改",
       "stashPush": "正在储藏更改",
       "stashApply": "正在应用储藏",
       "stashPop": "正在取出储藏",
-      "stashDrop": "正在删除储藏"
+      "stashDrop": "正在删除储藏",
+      "createTag": "正在打标签",
+      "cherryPick": "正在拣选",
+      "revert": "正在还原",
+      "continueOperation": "正在继续操作",
+      "abortOperation": "正在放弃操作"
     },
     "initGit": "初始化 Git",
     "initGitHint": "在此文件夹中初始化 Git 仓库",
@@ -173,6 +179,13 @@
     "fetchFailed": "抓取失败",
     "copyContinue": "复制继续命令",
     "continueHint": "冲突已经解决，在终端里运行 {{command}} 继续。",
+    "operation": {
+      "continue": "继续",
+      "abort": "放弃",
+      "resolveFirst": "请先解决冲突",
+      "continueHint": "继续当前正在进行的操作",
+      "abortHint": "放弃操作并回到操作前的状态"
+    },
     "openRepository": "在 GitHub 上打开仓库",
     "openRepositoryGitLab": "在 GitLab 上打开仓库",
     "notRepoTitle": "不是 Git 仓库",
@@ -288,6 +301,33 @@
       "loadingMore": "正在加载更多提交…",
       "loadMore": "加载更多提交",
       "noChangedFiles": "这个提交没有文件改动。",
+      "noWorkingTreeDiff": "和工作区没有差异。",
+      "commitActions": "提交操作",
+      "menu": {
+        "compareWorkingTree": "和工作区对比",
+        "newBranchFromHere": "从这里新建分支…",
+        "tag": "打标签…",
+        "cherryPickOnto": "拣选到 {{branch}}",
+        "cherryPick": "拣选",
+        "revertCommit": "还原这个提交",
+        "copyId": "复制哈希",
+        "cherryPickReason": {
+          "merge": "合并提交不能拣选",
+          "onBranch": "此分支已有这个提交",
+          "detached": "不在任何分支上",
+          "operation": "先完成正在进行的操作",
+          "busy": "等待正在进行的操作结束"
+        },
+        "revertReason": {
+          "merge": "合并提交不能还原",
+          "operation": "先完成正在进行的操作",
+          "busy": "等待正在进行的操作结束"
+        },
+        "actionReason": {
+          "operation": "先完成正在进行的操作",
+          "busy": "等待正在进行的操作结束"
+        }
+      },
       "authors": {
         "two": "{{first}} 和 {{second}}",
         "many": "{{first}} 等 {{count}} 人",
@@ -468,12 +508,18 @@
       "publish": "发布",
       "switch": "切换",
       "commit": "提交",
+      "amend": "并入提交",
       "init": "初始化 Git",
       "discard": "丢弃",
       "stash": "储藏",
       "stashApply": "应用储藏",
       "stashPop": "取出储藏",
-      "stashDrop": "删除储藏"
+      "stashDrop": "删除储藏",
+      "createTag": "打标签",
+      "cherryPick": "拣选",
+      "revert": "还原",
+      "continueOperation": "继续",
+      "abortOperation": "放弃"
     },
     "atomicUnsupported": "{{operation}}失败：远程仓库不支持原子推送，请改用仅推送分支。",
     "rejected": "{{operation}}被拒绝：远程仓库有新提交。",
@@ -636,6 +682,22 @@
       "invalid": "Git 不能用它作为分支名。",
       "action": "新建分支"
     },
+    "createTag": {
+      "title": "打标签",
+      "description": "在 {{oid}} 上创建本地标签，不会推送到远端。",
+      "name": "标签名",
+      "namePlaceholder": "例如 v1.2.0",
+      "invalid": "Git 不能用它作为标签名。",
+      "message": "说明（可选）",
+      "messagePlaceholder": "留空则创建轻量标签",
+      "action": "打标签"
+    },
+    "commitOverwrite": {
+      "cherryPickTitle_other": "拣选已停止：{{count}} 个未提交文件会被覆盖",
+      "revertTitle_other": "还原已停止：{{count}} 个未提交文件会被覆盖",
+      "abortTitle_other": "放弃已停止：{{count}} 个未提交文件会被覆盖",
+      "description": "请先提交或储藏这些更改，然后再重试。"
+    },
     "init": {
       "title": "在「{{name}}」中初始化 Git？",
       "description": "将在 {{path}} 中运行 git init，创建一个新的 Git 仓库。",
@@ -652,6 +714,11 @@
     "newBranch": "新建分支…",
     "createBranch": "新建分支 “<name>{{name}}</name>”",
     "createTitle": "新建分支",
+    "createFromCommitTitle": "从 {{oid}} 新建分支",
+    "switchToBranch": "切换到此分支",
+    "checkoutLocally": "检出到本地",
+    "worktreeOptions": "工作树选项…",
+    "copyWorktreePath": "复制工作树路径",
     "branchNameLabel": "分支名",
     "bringChanges": "带上未提交的更改",
     "noChangesToBring": "当前没有未提交的更改",
@@ -702,6 +769,8 @@
     "worktreeStashApplyFailed": "已在新的工作树里创建 {{branch}}，未提交的更改仍保存在储藏里",
     "committed_other": "已向 {{branch}} 提交 {{count}} 个文件",
     "committedDetached_other": "已提交 {{count}} 个文件",
+    "amended_other": "已将 {{count}} 个文件并入 {{branch}} 的上一次提交",
+    "amendedDetached_other": "已将 {{count}} 个文件并入上一次提交",
     "initialized": "已在 {{name}} 中初始化 Git",
     "discardedOne": "已丢弃 {{name}} 的更改",
     "discarded_other": "已丢弃 {{count}} 个文件的更改",
@@ -709,6 +778,15 @@
     "stashApplied": "已应用 {{ref}}",
     "stashPopped": "已取出 {{ref}}",
     "stashDropped": "已删除 {{ref}}",
+    "tagCreated": "已打标签 {{tag}}",
+    "cherryPicked": "已将 {{oid}} 拣选到 {{branch}}",
+    "cherryPickConflict_other": "拣选停在 {{count}} 个冲突上",
+    "cherryPickContinued": "已完成拣选",
+    "cherryPickAborted": "已放弃拣选，工作区已恢复",
+    "reverted": "已还原 {{oid}}",
+    "revertConflict_other": "还原停在 {{count}} 个冲突上",
+    "revertContinued": "已完成还原",
+    "revertAborted": "已放弃还原，工作区已恢复",
     "stashedAndSwitched": "已储藏更改并切换到 {{branch}}",
     "stashedAndCreated": "已储藏更改并新建 {{branch}}",
     "stashedAndPulled": "已储藏更改并完成拉取",
@@ -1021,5 +1099,45 @@
     "addedToWorktree": "已将 {{name}} 加入此会话的工作树",
     "emptyTitle": "未找到 Git 仓库",
     "emptyText": "{{name}} 及其子目录中都没有包含 Git 仓库。"
+  },
+  "commitAction": {
+    "menuLabel": "更多提交方式",
+    "label": {
+      "commit": "提交",
+      "push": "提交并推送",
+      "pr": "提交并创建 PR",
+      "mr": "提交并创建 MR",
+      "amend": "并入上一次提交"
+    },
+    "open": {
+      "commit": "提交…",
+      "push": "提交并推送…",
+      "pr": "提交并创建 PR…",
+      "mr": "提交并创建 MR…",
+      "amend": "并入上一次提交…"
+    },
+    "reason": {
+      "noRepo": "不是 Git 仓库",
+      "operation": "先完成正在进行的操作",
+      "noBranch": "当前不在任何分支上",
+      "noRemote": "此仓库没有远程仓库",
+      "unknownRemote": "未为此分支指定推送远端",
+      "localUpstream": "跟踪的是本地分支，无法推送",
+      "otherName": "跟踪的是不同名称的远端分支",
+      "diverged": "分支与上游已分叉",
+      "behind": "落后于上游，请先拉取",
+      "noPrHost": "远端不在 GitHub 或 GitLab 上",
+      "prExists": "此分支已有 PR",
+      "mrExists": "此分支已有 MR",
+      "ghMissing": "请先安装 GitHub CLI（gh）",
+      "ghSignedOut": "请先登录 GitHub CLI（gh）",
+      "glabMissing": "请先安装 GitLab CLI（glab）",
+      "glabSignedOut": "请先登录 GitLab CLI（glab）",
+      "loadingTools": "正在检查 CLI 登录状态…",
+      "defaultBranch": "当前在默认分支上",
+      "noCommit": "尚无提交",
+      "mergeCommit": "上一次是合并提交",
+      "pushed": "上一次提交已推送到远端"
+    }
   }
 }
