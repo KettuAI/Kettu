@@ -16,7 +16,7 @@ const BASE = [
   ':where(body){margin:0}',
   ':where(button,input,select,textarea){font:inherit;color:inherit}',
   ':where(code,pre,kbd){font-family:var(--font-mono,ui-monospace),monospace}',
-  ':where(a){color:var(--primary-foreground)}',
+  ':where(a){color:var(--link)}',
 ].join('')
 
 /** No frame is written into the page, not even by its own HTML, and no document for one. */

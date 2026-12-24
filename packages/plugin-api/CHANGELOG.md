@@ -2,6 +2,13 @@
 
 What a plugin's author may notice, by the version of Kettu that brings it.
 
+## Kettu 0.1.105
+
+- **A `cursor` of `null` is the first page**, in every call that pages: `files.list`,
+  `files.search`, `git.changes`, `git.log`, `workspace.tasks`, `workspace.artifacts` and
+  `usage.buckets.list`. A loop can start with `let cursor = null` and hand each `nextCursor` on.
+  Older versions of Kettu refuse it; leave the option out for the first page to work there too.
+
 ## Kettu 0.1.104
 
 - **`files.read` says when `length` is too short.** Reading text with a `length` of 1 to 3 bytes

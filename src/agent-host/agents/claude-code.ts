@@ -53,8 +53,8 @@ export const CLAUDE_CODE: AgentDefinition = {
     brewCask: 'claude-code',
     winget: 'Anthropic.ClaudeCode',
     npm: '@anthropic-ai/claude-code',
-    // On Windows, npm only writes a `claude.cmd` shim for `cli.js`, which the SDK cannot spawn
-    // directly without a native `claude.exe`.
+    // Older packages only have `cli.js` behind a `claude.cmd` shim on Windows, which the SDK cannot
+    // spawn; newer ones bring `bin/claude.exe`, which npm then updates.
     npmUnsupportedOnWindows: true,
     order: ['script', 'brew', 'winget', 'npm'],
   },
