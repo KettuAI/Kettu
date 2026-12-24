@@ -79,6 +79,8 @@ export function isProjectPinned(summary: PinnableSession): boolean {
 export interface SortableSidebarRow {
   id: string
   projectPinned: boolean
+  /** True when pinned globally (`pinScope === 'sidebar'`); orders before on-computer pins. */
+  sidebarPinned?: boolean
   pinnedAt: number
   updatedAt: number
   createdAt: number
@@ -139,8 +141,12 @@ export function compareSortableSidebarRows(
 ): (a: SortableSidebarRow, b: SortableSidebarRow) => number {
   const byIdTie = (a: SortableSidebarRow, b: SortableSidebarRow) =>
     a.id < b.id ? -1 : a.id > b.id ? 1 : 0
-  const byPinOrder = (a: SortableSidebarRow, b: SortableSidebarRow) =>
-    a.pinnedAt - b.pinnedAt || byIdTie(a, b)
+  const byPinOrder = (a: SortableSidebarRow, b: SortableSidebarRow) => {
+    const tierA = a.sidebarPinned ? 0 : 1
+    const tierB = b.sidebarPinned ? 0 : 1
+    if (tierA !== tierB) return tierA - tierB
+    return a.pinnedAt - b.pinnedAt || byIdTie(a, b)
+  }
 
   let rank: Map<string, number> | null = null
   if (mode === 'custom' && customOrder && customOrder.length > 0) {

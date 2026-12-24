@@ -1975,7 +1975,7 @@ export function MenuList({
             {mark}
             {label}
             {item.value && <span className="ui-as-menu__value">{item.value}</span>}
-            {item.shortcut && <kbd className="ui-as-menu__kbd">{item.shortcut}</kbd>}
+            {!item.checked && item.shortcut && <kbd className="ui-as-menu__kbd">{item.shortcut}</kbd>}
             {item.submenu && <Icon icon={ArrowRight01Icon} size={14} />}
             {item.checked && <Icon icon={Tick02Icon} size={14} />}
           </>

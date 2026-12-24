@@ -4,11 +4,11 @@ import {
   Delete02Icon,
   LinkSquare02Icon,
   PencilEdit02Icon,
-  PinIcon,
-  PinOffIcon,
   StopCircleIcon,
 } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
+import { sessionPinScope } from '@shared/session-pin'
+import { planPinMenu } from '@shared/sidebar-pin-model'
 import type { TaskSummary } from '@shared/workflow'
 import {
   AlertDialog,
@@ -27,10 +27,15 @@ import {
 } from '@renderer/components/ui/dropdown-menu'
 import { toast } from '@renderer/components/ui/toast'
 import { Glyph, MenuGlyph } from '@renderer/features/shell/glyph'
+import { useHostLabel } from '@renderer/features/sidebar/host-label'
+import { runPinTask, useHasHostLayer } from '@renderer/features/sidebar/pin-actions'
+import { PinMenuEntry } from '@renderer/features/sidebar/pin-menu'
 import { UnreadMenuItem } from '@renderer/features/sidebar/unread-menu-item'
 import { errorMessage, host, taskHost } from '@renderer/lib/host'
 import { useRenameCaret, type CaretPoint } from '@renderer/lib/rename-caret'
 import { cn } from '@renderer/lib/utils'
+import { isAway, useOtherHost } from '@renderer/stores/hosts'
+import { hostSupportsSidebarPins, useProjectsStore } from '@renderer/stores/projects'
 import { useTasksStore } from '@renderer/stores/tasks'
 import { openTask, useViewStore } from '@renderer/stores/view'
 import { archiveTask, updateTask } from './actions'
@@ -53,6 +58,19 @@ export function TaskMenuItems({
   onDelete: () => void
 }) {
   const { t } = useTranslation(['tasks', 'sidebar'])
+  const hostId = taskHost(task.id)
+  const hostLabel = useHostLabel(hostId)
+  const away = isAway(useOtherHost(hostId)?.connection ?? null)
+  const hasHostLayer = useHasHostLayer()
+  const supportsSidebarPins = useProjectsStore((s) => hostSupportsSidebarPins(s.noProjects, hostId))
+  const pinPlan = planPinMenu({
+    kind: 'task',
+    scope: sessionPinScope(task),
+    hasHostLayer,
+    hostSupportsSidebarPins: supportsSidebarPins,
+    canProjectPin: true,
+    away,
+  })
   const inFront = useViewStore(
     (s) => !s.settings.open && s.main.kind === 'task' && s.main.taskId === task.id,
   )
@@ -66,12 +84,11 @@ export function TaskMenuItems({
             {t('sidebar:row.open')}
           </DropdownMenuItem>
         )}
-        <DropdownMenuItem
-          onClick={() => void updateTask(task.id, { pinned: !task.pinnedAt }).catch(() => {})}
-        >
-          <MenuGlyph icon={task.pinnedAt ? PinOffIcon : PinIcon} />
-          {task.pinnedAt ? t('sidebar:row.unpin') : t('sidebar:row.pin')}
-        </DropdownMenuItem>
+        <PinMenuEntry
+          plan={pinPlan}
+          hostName={hostLabel}
+          onChoose={(nextPlace) => void runPinTask(task, nextPlace, hasHostLayer)}
+        />
         <UnreadMenuItem
           targets={[{ hostId: taskHost(task.id), shown: inFront }]}
           unread={!task.unread}

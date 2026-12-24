@@ -288,24 +288,24 @@ export function BranchSwitcher({
                                 className={ITEM}
                                 title={branch?.worktree ?? undefined}
                               >
-                                <span className="flex shrink-0 gap-2">
-                                  <span className="flex w-4 justify-center text-primary">
-                                    {name === current && (
-                                      <Glyph icon={Tick02Icon} className="size-3" />
-                                    )}
-                                  </span>
-                                  <span className="flex w-4 justify-center text-secondary">
-                                    {branch?.worktree ? (
-                                      <Glyph icon={FolderLinksIcon} className="size-3.5" />
-                                    ) : (
-                                      <Glyph icon={GitBranchIcon} className="size-3.5" />
-                                    )}
-                                  </span>
+                                <span className="flex w-4 shrink-0 justify-center text-secondary">
+                                  {branch?.worktree ? (
+                                    <Glyph icon={FolderLinksIcon} className="size-3.5" />
+                                  ) : (
+                                    <Glyph icon={GitBranchIcon} className="size-3.5" />
+                                  )}
                                 </span>
                                 <span className="min-w-0 truncate">{name}</span>
-                                {note && (
-                                  <span className="ml-auto shrink-0 pl-4 text-hint text-tertiary tabular">
-                                    {note}
+                                {(note || name === current) && (
+                                  <span className="ml-auto flex shrink-0 items-center gap-2 pl-4">
+                                    {note && (
+                                      <span className="text-hint text-tertiary tabular">
+                                        {note}
+                                      </span>
+                                    )}
+                                    {name === current && (
+                                      <Glyph icon={Tick02Icon} className="size-3 text-primary" />
+                                    )}
                                   </span>
                                 )}
                               </ComboboxItem>

@@ -146,6 +146,22 @@ describe('compareSortableSidebarRows', () => {
         .map((r) => r.id),
     ).toEqual(['g-2', 'g-1', 'g-3'])
   })
+
+  it('orders sidebar-pinned rows before on-computer rows in pin mode and for unlisted custom rows', () => {
+    const items = [
+      row('host-1', { pinnedAt: 10, sidebarPinned: false }),
+      row('side-2', { pinnedAt: 30, sidebarPinned: true }),
+      row('side-1', { pinnedAt: 20, sidebarPinned: true }),
+      row('host-2', { pinnedAt: 15, sidebarPinned: false }),
+    ]
+
+    expect(
+      [...items].sort(compareSortableSidebarRows('pin', undefined, 'bottom')).map((r) => r.id),
+    ).toEqual(['side-1', 'side-2', 'host-1', 'host-2'])
+    expect(
+      [...items].sort(compareSortableSidebarRows('custom', ['side-2'], 'bottom')).map((r) => r.id),
+    ).toEqual(['side-2', 'side-1', 'host-1', 'host-2'])
+  })
 })
 
 describe('reorderSectionRowIds', () => {

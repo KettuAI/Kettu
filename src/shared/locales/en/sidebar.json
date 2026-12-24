@@ -1007,7 +1007,29 @@
   },
   "pinned": {
     "label": "Pinned",
-    "sortLabel": "Sort pinned items"
+    "sortLabel": "Sort pinned items",
+    "pin": "Pin",
+    "unpin": "Unpin",
+    "pinInProject": "Pin in project",
+    "pinOnComputer": "Pin on this computer",
+    "pinGlobally": "Pin globally",
+    "updateHostFirst": "Update {{name}} first",
+    "sortProjects": "Sort projects",
+    "sortProjectsMode": {
+      "custom": "Manual",
+      "activity": "Recent activity",
+      "name": "Name"
+    },
+    "sortSessions": "Sort sessions",
+    "collapse": "Collapse",
+    "expand": "Expand",
+    "dropSlot": "Drop here to pin globally",
+    "toast": {
+      "sidebar": "Pinned globally",
+      "host": "Pinned on this computer",
+      "project": "Pinned in project",
+      "unpinned": "Unpinned"
+    }
   },
   "sort": {
     "pin": "Pin order",
@@ -1096,6 +1118,7 @@
     "thisComputer": "This computer",
     "unknown": "Another host",
     "empty": "No sessions on this host yet.",
+    "allInPinned": "Everything here is in Pinned above.",
     "unread": "Could not load the sessions and projects of {{name}}.",
     "unreadAgents": "Could not load the agents of {{name}}.",
     "new": "New",

@@ -18,6 +18,8 @@ import {
   FolderRemoveIcon,
   MoreHorizontalIcon,
   PencilEdit01Icon,
+  PinIcon,
+  PinOffIcon,
 } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
 import {
@@ -41,6 +43,7 @@ import {
 } from '@renderer/components/ui/dropdown-menu'
 import { Glyph, MenuGlyph } from '@renderer/features/shell/glyph'
 import { placeCaret } from '@renderer/lib/rename-caret'
+import { cn } from '@renderer/lib/utils'
 import {
   useGroupDragHandle,
   type DragSourceData,
@@ -117,6 +120,10 @@ export function GroupSection<T extends GroupItem>({
   addButton,
   renameLabel,
   emptyText,
+  pinned = false,
+  pinDisabled = false,
+  pinDisabledReason,
+  onTogglePin,
   onToggle,
   onRename,
   onDissolve,
@@ -144,6 +151,10 @@ export function GroupSection<T extends GroupItem>({
   addButton: ReactNode
   renameLabel: string
   emptyText: (key: ProjectGroupEmptyHintKey) => string
+  pinned?: boolean
+  pinDisabled?: boolean
+  pinDisabledReason?: string
+  onTogglePin?: () => void
   onToggle: () => void
   onRename: (name: string) => void
   onDissolve: () => void
@@ -240,6 +251,33 @@ export function GroupSection<T extends GroupItem>({
       <>
         {what}
         <DropdownMenuGroup>
+          {onTogglePin && (
+            <DropdownMenuItem
+              disabled={away || pinDisabled}
+              data-reason={!away && pinDisabled && pinDisabledReason ? '' : undefined}
+              className={
+                !away && pinDisabled && pinDisabledReason ? 'h-auto items-start py-1.5' : undefined
+              }
+              onClick={onTogglePin}
+            >
+              <Glyph
+                icon={pinned ? PinOffIcon : PinIcon}
+                size={15}
+                className={cn(
+                  'shrink-0 text-icon',
+                  !away && pinDisabled && pinDisabledReason && 'mt-0.5',
+                )}
+              />
+              <span className="flex min-w-0 flex-1 flex-col">
+                <span className="truncate">{t(pinned ? 'pinned.unpin' : 'pinned.pin')}</span>
+                {!away && pinDisabled && pinDisabledReason && (
+                  <span className="mt-0.5 text-caption leading-snug text-tertiary">
+                    {pinDisabledReason}
+                  </span>
+                )}
+              </span>
+            </DropdownMenuItem>
+          )}
           <DropdownMenuItem disabled={away} onClick={() => rename.menu.onRename()}>
             <MenuGlyph icon={PencilEdit01Icon} />
             {t('projectGroup.menu.rename')}
