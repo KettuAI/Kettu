@@ -3,6 +3,7 @@ import { STOP_TIMEOUT_MS } from '@shared/host-stop'
 import type { HostResetEvent } from '@shared/ipc'
 import { isInspectorMessage } from '@shared/log/debug-inspector'
 import { logEnvironment } from '@shared/log/process-log'
+import { flowAnswer } from '@shared/paced-port'
 import { createLogger, type Logger } from './log'
 import { onPageGone } from './page-cleanup'
 import { RestartPolicy } from './restart-policy'
@@ -470,6 +471,12 @@ export class UtilityHostCore<ToChild, FromChild extends { type: string }> {
   private receive(child: UtilityProcess, message: unknown): void {
     if (child !== this.child) return
     if (typeof message !== 'object' || message === null) return
+    // Whatever its state, or a process that is stopping would hold back its last messages.
+    const confirmed = flowAnswer(message)
+    if (confirmed) {
+      child.postMessage(confirmed)
+      return
+    }
     if (isInspectorMessage(message)) {
       this.runtime.onInspector(this.config.label, message.url)
       return

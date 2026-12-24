@@ -808,7 +808,7 @@ function idKey(kind: string, id: unknown): string | null {
 }
 
 /** What a message says the whole of, when the newest one makes the ones before it worthless. */
-function stateKey(value: unknown): string | null {
+export function stateKey(value: unknown): string | null {
   if (typeof value !== 'object' || value === null) return null
   const { type, event } = value as { type?: unknown; event?: unknown }
   if (typeof type === 'string' && CHANNEL_STATES.has(type)) return type
