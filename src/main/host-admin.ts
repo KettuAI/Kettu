@@ -705,6 +705,11 @@ export class HostAdmin {
         title,
         body,
         ...(message.parts ? { parts: message.parts } : {}),
+        ...(message.agentId !== undefined ? { agentId: message.agentId } : {}),
+        ...(message.changedFiles !== undefined ? { changedFiles: message.changedFiles } : {}),
+        ...(message.backgroundTasks !== undefined
+          ? { backgroundTasks: message.backgroundTasks }
+          : {}),
         ...(message.allowOnce ? { allowOnce: message.allowOnce } : {}),
         ...(message.reminder ? { reminder: message.reminder, soundScenario: 'approval' } : {}),
       }

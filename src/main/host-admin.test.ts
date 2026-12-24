@@ -619,6 +619,23 @@ describe('host-admin-remote', () => {
     return { admin, remote, events, status }
   }
 
+  it('tells devices what a turn that ended leaves running and changed (#10657)', async () => {
+    const { admin, events } = createAdmin(await SettingsStore.load(dir))
+    const ended = {
+      kind: 'turn-ended',
+      sessionId: 's1',
+      title: 'Fix the build',
+      body: 'Done',
+    } as const
+    const told = { agentId: 'claude-code', changedFiles: 3, backgroundTasks: 2 } as const
+    admin.attention({ type: 'host:attention', ...ended, ...told })
+    admin.attention({ type: 'host:attention', ...ended })
+    expect(events).toEqual([
+      { event: { type: 'attention', attention: { ...ended, ...told } }, deviceId: null },
+      { event: { type: 'attention', attention: ended }, deviceId: null },
+    ])
+  })
+
   describe('HostAdmin remote trust boundary', () => {
     it("answers the device sessions to the host's own devices alone", async () => {
       const settings = await SettingsStore.load(dir)

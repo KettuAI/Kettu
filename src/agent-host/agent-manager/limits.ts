@@ -118,6 +118,7 @@ import {
 } from './accounts'
 import {
   accountMoved,
+  awaitsRun,
   readForCurrentAccount,
   readForOther,
   runsOnOldAccount,
@@ -413,6 +414,7 @@ export class UsageLimits {
   }
 
   clearLimitsError(slot: Slot): void {
+    slot.limitsAwaitRun = false
     slot.limitsError = null
     slot.limitsErrorAction = null
   }
@@ -426,6 +428,7 @@ export class UsageLimits {
     const nextAction = error ? action : null
     const waited = slot.limitsPending
     slot.limitsPending = false
+    if (error) slot.limitsAwaitRun = false
     if (
       !waited &&
       slot.limitsError === error &&
@@ -1021,6 +1024,7 @@ export class UsageLimits {
       })
     } catch (error) {
       if (readForOther(slot, epoch)) return
+      if (awaitsRun(slot, error, now)) return this.host.emit(slot)
       if (error instanceof KeychainRefused) {
         throw new HostError('agent_error', t('agent.keychainRefused', { agent: slot.name }))
       }

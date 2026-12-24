@@ -1,4 +1,14 @@
-import { useEffect, useRef, useState, type ChangeEvent, type ReactNode } from 'react'
+import {
+  createContext,
+  use,
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+  type ChangeEvent,
+  type ReactNode,
+} from 'react'
 import {
   Alert02Icon,
   Attachment01Icon,
@@ -40,9 +50,11 @@ import { Markdown } from '@renderer/features/session/markdown'
 import { AutoModelPoolPicker } from '@renderer/features/session/new-session/workflow-auto-pool-picker'
 import { Glyph } from '@renderer/features/shell/glyph'
 import { useTokenUnit } from '@renderer/hooks/use-token-unit'
+import { AnswerPause, movedElsewhere, pauseHandlers } from '@renderer/lib/answer-pause'
 import { runningFor } from '@renderer/lib/format'
 import { errorMessage, host, hostAt, taskHost } from '@renderer/lib/host'
 import { hostOfPath } from '@renderer/lib/host-paths'
+import { isOwnAnswer, noteOwnAnswer } from '@renderer/lib/own-answers'
 import { useNow } from '@renderer/lib/use-now'
 import { cn } from '@renderer/lib/utils'
 import { agentName } from '@renderer/stores/agents'
@@ -68,15 +80,19 @@ import {
 } from './step-attachments'
 import { DocumentChip } from './timeline'
 
+/** What an answer from the card around is noted under. */
+const AnswerKeyContext = createContext('')
+
 /** A request to the task's host that returns its view, with its state for the card that sent it. */
 function useTaskRequest(taskId: string) {
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string | null>(null)
+  const answerKey = use(AnswerKeyContext)
   const run = async (request: () => Promise<TaskView>): Promise<boolean> => {
     setBusy(true)
     setError(null)
     try {
-      await useTasksStore.getState().request(taskHost(taskId), request)
+      await noteOwnAnswer(answerKey, useTasksStore.getState().request(taskHost(taskId), request))
       return true
     } catch (reason) {
       setError(errorMessage(reason))
@@ -90,11 +106,38 @@ function useTaskRequest(taskId: string) {
 
 /** What waits for you on the task, a card each, in the order it came. */
 export function NeedCards({ view }: { view: TaskView }) {
-  if (view.status !== 'running' || view.needs.length === 0) return null
+  return <Needs key={view.id} view={view} needs={view.needs} className="mt-2 flex flex-col gap-3" />
+}
+
+/** The cards pause when one handled elsewhere leaves and the ones below move to where it was. */
+function Needs({
+  view,
+  needs,
+  className,
+}: {
+  view: TaskView
+  needs: TaskNeed[]
+  className: string
+}) {
+  const root = useRef<HTMLDivElement>(null)
+  const [pause] = useState(() => new AnswerPause())
+  const handlers = useMemo(() => pauseHandlers(() => true, pause), [pause])
+  const shown = view.status === 'running' ? needs : []
+  const keys = shown.map((need) => `need:${view.id}:${needKey(need)}`)
+  const before = useRef(keys)
+  useLayoutEffect(() => {
+    const moved = movedElsewhere(before.current, keys, isOwnAnswer)
+    before.current = keys
+    if (moved.clicks) pause.start(root.current)
+  })
+  useLayoutEffect(() => () => pause.end(), [pause])
+  if (shown.length === 0) return null
   return (
-    <div className="mt-2 flex flex-col gap-3">
-      {view.needs.map((need) => (
-        <NeedCard key={needKey(need)} view={view} need={need} />
+    <div ref={root} className={className} {...handlers}>
+      {shown.map((need, i) => (
+        <AnswerKeyContext key={keys[i]} value={keys[i]!}>
+          <NeedCard view={view} need={need} />
+        </AnswerKeyContext>
       ))}
     </div>
   )
@@ -102,17 +145,16 @@ export function NeedCards({ view }: { view: TaskView }) {
 
 /** Need cards belonging specifically to `stepId` (plus global circuit-breaker pauses). */
 export function StepNeedCards({ view, stepId }: { view: TaskView; stepId: string }) {
-  if (view.status !== 'running') return null
   const matching = view.needs.filter(
     (need) => need.kind === 'circuit_breaker' || need.stepId === stepId,
   )
-  if (matching.length === 0) return null
   return (
-    <div className="flex flex-col gap-2.5">
-      {matching.map((need) => (
-        <NeedCard key={needKey(need)} view={view} need={need} />
-      ))}
-    </div>
+    <Needs
+      key={`${view.id}:${stepId}`}
+      view={view}
+      needs={matching}
+      className="flex flex-col gap-2.5"
+    />
   )
 }
 

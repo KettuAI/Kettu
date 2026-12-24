@@ -1412,6 +1412,7 @@ export class CodexConnection implements AgentConnection {
         logout: this.launch !== null,
         authStatus: true,
         steering: true,
+        quietSteering: true,
         rewind: true,
         additionalDirectories: true,
         mcpHttp: true,

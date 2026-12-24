@@ -1115,11 +1115,6 @@ export type MainToRemoteHost =
       sshPort?: number | null
       /** The Kettu relay, for serving devices through it and reaching other hosts. */
       relay?: RelayInit
-      /**
-       * The proxy setting, which `remote-host:proxy` changes, and how to run Node.js, which reads
-       * the login shell's proxy variables. Without it nothing takes a proxy.
-       */
-      network?: { proxy: ProxySettings; nodeRuntime: NodeRuntime }
       /** The push gateway's origin, which the devices' notifications go through. */
       push?: string
       /** What waits for the user and whether they are at the computer, as last told. */
@@ -1204,9 +1199,6 @@ export type MainToRemoteHost =
       masterKeyBase64?: string
     }
   | { type: 'remote-host:locale'; locale: Locale }
-  | { type: 'remote-host:proxy'; proxy: ProxySettings }
-  // The answer to remote-host:resolve-proxy, as the agent host's `proxy-result`.
-  | { type: 'remote-host:proxy-result'; callId: number; proxy: string | null }
   // Adds a device the parent vouches for: one that set up this host over SSH, or a computer this
   // computer was just added to; every other device hears it joined.
   | { type: 'remote-host:add-device'; device: NewDevice; via?: Exclude<PairedVia, 'account'> }
@@ -1648,8 +1640,6 @@ export type RemoteSyncHandoffResult =
 
 export type RemoteHostToMain =
   | { type: 'remote-host:ready' }
-  // Asks for the system's proxy for an http(s) address; answered by remote-host:proxy-result.
-  | { type: 'remote-host:resolve-proxy'; callId: number; url: string }
   | { type: 'remote-host:status'; status: RemoteHostStatus }
   // A port to the agent host for a device's session; answered by remote-host:port.
   | { type: 'remote-host:open-port'; requestId: number; device: PortDevice }

@@ -21,6 +21,7 @@ import {
   type PendingPermission,
   type PendingQuestion,
   type SessionView,
+  type StopReason,
   type ThreadEntry,
   type ThreadState,
   type ToolEntry,
@@ -396,6 +397,43 @@ export function changedFiles(thread: ThreadState): number {
     for (const item of entry.content) if (item.type === 'diff') paths.add(item.path)
   }
   return paths.size
+}
+
+/** A turn's end as its notification has it: the title here, and what a device writes its own of. */
+export function turnEndedNotice(
+  session: string,
+  stopReason: StopReason,
+  reply: string | null,
+  {
+    changed,
+    backgroundTasks,
+    soundScenario,
+  }: {
+    changed: number
+    backgroundTasks: number
+    soundScenario: NotificationSoundScenario | undefined
+  },
+) {
+  // With work left in the background the session is not done, and every surface shows this title.
+  const done = stopReason === 'end_turn' && backgroundTasks === 0
+  const counts = {
+    ...(changed > 0 ? { changedFiles: changed } : {}),
+    ...(backgroundTasks > 0 ? { backgroundTasks } : {}),
+  }
+  return {
+    title: done ? t('attention.done', { title: session }) : session,
+    meta: {
+      ...counts,
+      ...(soundScenario ? { soundScenario } : {}),
+      parts: clippedParts({
+        kind: 'turn-ended',
+        session,
+        ...(done ? { done } : {}),
+        ...(reply === null ? { reason: stopReason } : { reply }),
+        ...counts,
+      }),
+    },
+  }
 }
 
 /** Resolves the notification sound scenario override for a finished turn, if any. */
