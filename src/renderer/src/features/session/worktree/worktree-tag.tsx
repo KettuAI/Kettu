@@ -40,6 +40,36 @@ export function WorktreeTrayTag({
   )
 }
 
+/** The worktree an agent made for its sub-agent, on the tray, with its folder to copy. */
+export function AgentWorktreeTrayTag({
+  worktree,
+}: {
+  worktree: { path: string; branch: string | null }
+}) {
+  const { t } = useTranslation('session')
+  const path = hostPath(worktree.path)
+  return (
+    <span className="flex min-w-0 items-center">
+      {worktree.branch ? (
+        <WorktreeTrayTag worktree={{ path: worktree.path, branch: worktree.branch }} />
+      ) : (
+        <Tooltip>
+          <TooltipTrigger
+            render={<span className="ui-as-tray-link kettu-tray-link--branch" data-static="" />}
+          >
+            <Glyph icon={WORKTREE_ICON} size={13} />
+            <span className="kettu-tray-link__text">{t('worktree.agentWorktreeUnnamed')}</span>
+          </TooltipTrigger>
+          <TooltipContent>
+            <span className="font-mono break-all">{path}</span>
+          </TooltipContent>
+        </Tooltip>
+      )}
+      <CopyButton text={path} label={t('worktree.copyPath')} />
+    </span>
+  )
+}
+
 /** On a sidebar row: the mark alone, the branch and folder on hover. */
 export function WorktreeRowMark({
   worktree,

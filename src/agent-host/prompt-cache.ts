@@ -32,17 +32,17 @@ export type CacheTtlReader = (
   configDir: string | null,
 ) => Promise<number | null>
 
+interface WrittenUsage {
+  cache_creation?: {
+    ephemeral_5m_input_tokens?: unknown
+    ephemeral_1h_input_tokens?: unknown
+  } | null
+}
+
 interface Line {
   type?: unknown
   isSidechain?: unknown
-  message?: {
-    usage?: {
-      cache_creation?: {
-        ephemeral_5m_input_tokens?: unknown
-        ephemeral_1h_input_tokens?: unknown
-      } | null
-    } | null
-  } | null
+  message?: { usage?: WrittenUsage | null } | null
 }
 
 const tokenCount = (value: unknown): number =>
@@ -63,7 +63,12 @@ export function cacheTtlOfLine(json: string): number | null {
     return null
   }
   if (line?.type !== 'assistant' || line.isSidechain === true) return null
-  const split = line.message?.usage?.cache_creation
+  return cacheTtlOfUsage(line.message?.usage)
+}
+
+/** The lifetime of what a message with this usage wrote to the cache; null when it tells none. */
+export function cacheTtlOfUsage(usage: WrittenUsage | null | undefined): number | null {
+  const split = usage?.cache_creation
   if (typeof split !== 'object' || split === null) return null
   const tokens5m = tokenCount(split.ephemeral_5m_input_tokens)
   const tokens1h = tokenCount(split.ephemeral_1h_input_tokens)

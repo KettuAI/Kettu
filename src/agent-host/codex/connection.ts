@@ -959,6 +959,18 @@ export interface CodexConnectionTimings {
 const DEFAULT_RPC_STALL_PROBE_MS = 15_000
 const DEFAULT_LIVENESS_TIMEOUT_MS = 10_000
 
+/** The model and effort a subagent's thread names; it names none when it inherits its parent's. */
+function ranOn(thread: Pick<Thread, 'model' | 'reasoningEffort'> | null): {
+  model?: string
+  effort?: string
+} {
+  const model = thread?.model?.trim()
+  return {
+    ...(model ? { model } : {}),
+    ...(thread?.reasoningEffort ? { effort: thread.reasoningEffort } : {}),
+  }
+}
+
 export class CodexConnection implements AgentConnection {
   private readonly rpc: RpcPeer
   private readonly closeTransport: () => void
@@ -2073,7 +2085,13 @@ export class CodexConnection implements AgentConnection {
       if (title) {
         this.noteFormalSubagentTitle(response.thread.id, title, parentId)
         this.toParent(response.thread.id, [
-          { kind: 'subagent', sessionId: response.thread.id, canCancel: true, title },
+          {
+            kind: 'subagent',
+            sessionId: response.thread.id,
+            canCancel: true,
+            title,
+            ...ranOn(response),
+          },
         ])
       }
     }
@@ -2352,7 +2370,7 @@ export class CodexConnection implements AgentConnection {
     if (formal) {
       this.noteFormalSubagentTitle(childId, formal, parentId)
       this.toParent(childId, [
-        { kind: 'subagent', sessionId: childId, canCancel: true, title: formal },
+        { kind: 'subagent', sessionId: childId, canCancel: true, title: formal, ...ranOn(thread) },
       ])
       return
     }
@@ -2362,7 +2380,7 @@ export class CodexConnection implements AgentConnection {
     if (!fallback) return
     parentMapper?.noteSubagentTitled(childId)
     this.toParent(childId, [
-      { kind: 'subagent', sessionId: childId, canCancel: true, title: fallback },
+      { kind: 'subagent', sessionId: childId, canCancel: true, title: fallback, ...ranOn(thread) },
     ])
   }
 
@@ -3959,6 +3977,7 @@ export class CodexConnection implements AgentConnection {
         sessionId: thread.id,
         canCancel: true,
         ...(title ? { title } : {}),
+        ...ranOn(thread),
       },
     ])
   }

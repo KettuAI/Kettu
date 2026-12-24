@@ -124,6 +124,9 @@ export type MapperEffect =
       title?: string | null
       description?: string | null
       canCancel?: boolean
+      /** The model it runs on and the effort it runs at, when the agent tells. */
+      model?: string
+      effort?: string
       state?: SubagentState
       /** A worktree the agent made for the subagent itself, which Kettu only shows. */
       worktree?: AgentWorktree
@@ -195,6 +198,8 @@ export type MapperEffect =
   // The session's own thread sent a request to its model, which renews its prompt cache, with what
   // it read from and wrote to that cache when the agent says.
   | { kind: 'request'; cache?: RequestCache }
+  // A subagent got a response, whose effort and speed only the agent's own record of it tells.
+  | { kind: 'subagentRequest' }
   // A write to an artifact whose arguments stream: `json` is all of them that arrived so far.
   // `failed` when the call was refused or failed.
   | {

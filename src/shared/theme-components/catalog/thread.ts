@@ -143,9 +143,12 @@ export const THREAD_COMPONENTS = {
       name: text('Its title'),
       about: optional(text('What it was asked to do')),
       model: optional(text('Its model')),
+      effort: optional(text('How hard its model thinks, such as `High`')),
       tools: optional(number('Number of tool calls')),
       seconds: optional(number('Seconds it has worked')),
-      meta: text('The model, the tools and the time in one line, or that it waits for you'),
+      meta: text(
+        'The model with its effort, then the tools and the time, or that it waits for you, in one line',
+      ),
     },
     actions: { open: 'Opens it' },
     parts: { agent: 'Its mark, with the color of its agent' },
