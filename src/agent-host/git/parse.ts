@@ -1039,14 +1039,25 @@ function compareGraphRefs(a: BranchGraphRef, b: BranchGraphRef): number {
   return a.name.localeCompare(b.name)
 }
 
+function matchRemoteName(remoteRefRest: string, sortedRemotes: readonly string[]): string {
+  for (const remote of sortedRemotes) {
+    if (remoteRefRest.startsWith(`${remote}/`)) return remote
+  }
+  const slash = remoteRefRest.indexOf('/')
+  return slash > 0 ? remoteRefRest.slice(0, slash) : remoteRefRest
+}
+
 /**
- * Parses `git for-each-ref --format=%(refname)%00%(objectname)%00%(*objectname)%00%(symref)%00`
- * for `refs/heads`, `refs/remotes`, and `refs/tags`, grouping refs by their target commit OID.
+ * Parses `git for-each-ref` output formatted with
+ * `%(refname)%00%(objectname)%00%(*objectname)%00%(symref)%00` (optionally followed by
+ * `%(upstream)%00%(upstream:trackshort)%00`) for `refs/heads`, `refs/remotes`, and `refs/tags`,
+ * grouping refs by their target commit OID.
  */
 export function parseBranchGraphRefs(
   output: string,
   currentBranch: string | null,
   detachedHeadOid: string | null,
+  remotes: readonly string[] = [],
 ): Map<string, BranchGraphRef[]> {
   const byOid = new Map<string, BranchGraphRef[]>()
   const pushRef = (oid: string, ref: BranchGraphRef): void => {
@@ -1055,24 +1066,67 @@ export function parseBranchGraphRefs(
     else byOid.set(oid, [ref])
   }
 
+  interface ParsedRemoteRef {
+    fullRef: string
+    name: string
+    remote: string
+    branch: string
+    targetOid: string
+  }
+
+  const sortedRemotes = [...remotes].sort((a, b) => b.length - a.length)
+  const localByName = new Map<string, string>()
+  const coveredRemoteRefs = new Set<string>()
+  const upstreamByLocal = new Map<string, { upstream: string; localOid: string }>()
+  const parsedRemotes: ParsedRemoteRef[] = []
+
   for (const rawRecord of output.split(/\0\r?\n/)) {
     const record = rawRecord.replace(/^\r?\n+/, '')
     if (!record) continue
-    const [refname = '', oid = '', peeledOid = '', symref = ''] = record.split('\0')
+    const [refname = '', oid = '', peeledOid = '', symref = '', upstream = '', trackShort = ''] =
+      record.split('\0')
     if (symref !== '') continue
     const targetOid = (peeledOid || oid).trim()
     if (!OID_RE.test(targetOid)) continue
 
     if (refname.startsWith('refs/heads/')) {
       const name = refname.slice('refs/heads/'.length)
+      localByName.set(name, targetOid)
       pushRef(targetOid, { name, kind: 'local', current: name === currentBranch })
+      if (upstream.startsWith('refs/remotes/')) {
+        if (trackShort === '=' || trackShort === '>') {
+          coveredRemoteRefs.add(upstream)
+        } else {
+          upstreamByLocal.set(upstream, { upstream, localOid: targetOid })
+        }
+      }
     } else if (refname.startsWith('refs/remotes/')) {
       const name = refname.slice('refs/remotes/'.length)
-      pushRef(targetOid, { name, kind: 'remote', current: false })
+      const remote = matchRemoteName(name, sortedRemotes)
+      const branch = name.startsWith(`${remote}/`) ? name.slice(remote.length + 1) : name
+      parsedRemotes.push({ fullRef: refname, name, remote, branch, targetOid })
     } else if (refname.startsWith('refs/tags/')) {
       const name = refname.slice('refs/tags/'.length)
       pushRef(targetOid, { name, kind: 'tag', current: false })
     }
+  }
+
+  const remoteCount =
+    remotes.length > 0 ? remotes.length : new Set(parsedRemotes.map((entry) => entry.remote)).size
+
+  for (const entry of parsedRemotes) {
+    const tracked = upstreamByLocal.get(entry.fullRef)
+    const covered =
+      coveredRemoteRefs.has(entry.fullRef) ||
+      (tracked !== undefined && tracked.localOid === entry.targetOid) ||
+      (remoteCount <= 1 && localByName.get(entry.branch) === entry.targetOid)
+    pushRef(entry.targetOid, {
+      name: entry.name,
+      kind: 'remote',
+      current: false,
+      remote: entry.remote,
+      ...(covered ? { coveredByLocal: true } : {}),
+    })
   }
 
   if (detachedHeadOid && OID_RE.test(detachedHeadOid)) {

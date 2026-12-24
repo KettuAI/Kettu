@@ -192,6 +192,23 @@
   color: var(--text-primary);
 }
 
+/* A compact field sitting on the window gray, such as History's search bar. */
+.kg-field {
+  display: flex;
+  align-items: center;
+  gap: calc(6px * var(--spacing-scale));
+  height: var(--control-height);
+  padding-inline: calc(8px * var(--spacing-scale));
+  border: var(--git-line-width) solid var(--git-button-line);
+  border-radius: var(--git-button-radius);
+  background: var(--git-well);
+  color: var(--text-primary);
+}
+.kg-field:focus-within {
+  border-color: var(--control-on);
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--control-on) 22%, transparent);
+}
+
 /* Pull request and merge request page: one title, one list, one docked bottom edge. */
 .kg-pr-head {
   display: flex;
@@ -269,8 +286,8 @@
   box-shadow: none;
 }
 .kg-pr-input:focus-visible {
-  border-color: var(--focus-ring-color);
-  box-shadow: 0 0 0 2px color-mix(in srgb, var(--focus-ring-color) 20%, transparent);
+  border-color: var(--control-on);
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--control-on) 22%, transparent);
 }
 .kg-pr-base {
   display: inline-flex;

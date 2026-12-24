@@ -3493,6 +3493,16 @@ describe('computer use requests', () => {
       limit: 200,
       skip: 100_000,
     })
+    expect(posix['git.graph']({ projectPath: '/p', head: true })).toEqual({
+      projectPath: '/p',
+      head: true,
+    })
+    expect(posix['git.graph']({ projectPath: '/p', limit: 40, skip: 20, head: false })).toEqual({
+      projectPath: '/p',
+      limit: 40,
+      skip: 20,
+      head: false,
+    })
     rejects(() => posix['git.graph']({}))
     rejects(() => posix['git.graph']({ projectPath: 'relative/path' }))
     rejects(() => posix['git.graph']({ projectPath: '/p', limit: 0 }))
@@ -3504,6 +3514,8 @@ describe('computer use requests', () => {
     rejects(() => posix['git.graph']({ projectPath: '/p', skip: 100_001 }))
     rejects(() => posix['git.graph']({ projectPath: '/p', skip: 1.5 }))
     rejects(() => posix['git.graph']({ projectPath: '/p', skip: '0' }))
+    rejects(() => posix['git.graph']({ projectPath: '/p', head: 'true' }))
+    rejects(() => posix['git.graph']({ projectPath: '/p', head: 1 }))
   })
 
   it('takes a merge only with the full commit, target branch and method the user saw', () => {

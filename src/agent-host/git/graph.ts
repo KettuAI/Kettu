@@ -9,24 +9,32 @@ import {
   type BranchGraphRef,
 } from '@shared/git'
 import { expectOk, GIT_TIMEOUT_MS, type Exec, type ExecResult } from './exec'
-import { parseBranchGraphLog, parseBranchGraphRefs } from './parse'
+import { parseBranchGraphLog, parseBranchGraphRefs, parseOidLines } from './parse'
 
 const HEADS_PREFIX = 'refs/heads/'
 const NO_COMMITS_RE = /does not have any commits yet|bad default revision 'HEAD'/i
+// Covers the maximum paginatable depth so remote reachability stays exact across every page.
+const LOCAL_ONLY_MAX_COUNT = GIT_GRAPH_MAX_SKIP + GIT_GRAPH_MAX_LIMIT + 1
 
 export interface BranchGraphOptions {
   limit?: number
   skip?: number
-  /** Only the commits HEAD reaches, instead of those of every branch and tag. */
+  /** Only the first-parent commits of HEAD, instead of every branch and tag. */
   head?: boolean
 }
 
-/** Snapshot of HEAD and refs reused across paginated branch graph reads in the same refs epoch. */
+/** Snapshot of HEAD, refs, and remote reachability reused across pages in the same refs epoch. */
 export interface BranchGraphRefsSnapshot {
   headOid: string | null
   currentBranch: string | null
   detached: boolean
   refsByOid: ReadonlyMap<string, BranchGraphRef[]>
+  remotes: readonly string[]
+  /**
+   * Commit OIDs not reachable from any remote-tracking ref (`refs/remotes/*`), or null when the
+   * repository has no remote-tracking refs at all (every commit is local-only).
+   */
+  localOnlyOids: ReadonlySet<string> | null
 }
 
 function git(exec: Exec, cwd: string, args: readonly string[]): Promise<ExecResult> {
@@ -51,21 +59,31 @@ export function normalizeBranchGraphOptions(options: BranchGraphOptions = {}): {
   }
 }
 
-/** Reads HEAD, symbolic branch state, and all local/remote/tag refs grouped by target commit OID. */
+function hasAnyRemoteRef(refsByOid: ReadonlyMap<string, BranchGraphRef[]>): boolean {
+  for (const refs of refsByOid.values()) {
+    for (const ref of refs) {
+      if (ref.kind === 'remote') return true
+    }
+  }
+  return false
+}
+
+/** Reads HEAD, symbolic branch state, remotes, refs, and which commits exist only locally. */
 export async function readBranchGraphRefs(
   exec: Exec,
   root: string,
 ): Promise<BranchGraphRefsSnapshot> {
-  const [headRev, symbolicHead, rawRefs] = await Promise.all([
+  const [headRev, symbolicHead, rawRefs, rawRemotes] = await Promise.all([
     git(exec, root, ['rev-parse', '--verify', '--quiet', 'HEAD']),
     git(exec, root, ['symbolic-ref', '--quiet', 'HEAD']),
     git(exec, root, [
       'for-each-ref',
-      '--format=%(refname)%00%(objectname)%00%(*objectname)%00%(symref)%00',
+      '--format=%(refname)%00%(objectname)%00%(*objectname)%00%(symref)%00%(upstream)%00%(upstream:trackshort)%00',
       'refs/heads',
       'refs/remotes',
       'refs/tags',
     ]),
+    git(exec, root, ['remote']),
   ])
 
   // Exit code 1 means unborn HEAD (no commits yet); any other failure surfaces normally.
@@ -84,18 +102,34 @@ export async function readBranchGraphRefs(
     : null
   const detached = headOid !== null && currentBranch === null
 
+  const remotes = expectOk('git remote', rawRemotes)
+    .stdout.split(/\r?\n/)
+    .map((line) => line.trim())
+    .filter((line) => line.length > 0)
+
   const refsByOid = parseBranchGraphRefs(
     expectOk('git for-each-ref', rawRefs).stdout,
     currentBranch,
     detached ? headOid : null,
+    remotes,
   )
 
-  return { headOid, currentBranch, detached, refsByOid }
+  let localOnlyOids: Set<string> | null = null
+  if (hasAnyRemoteRef(refsByOid)) {
+    const revListArgs = ['rev-list', `--max-count=${LOCAL_ONLY_MAX_COUNT}`, '--branches', '--tags']
+    if (headOid !== null) revListArgs.push('HEAD')
+    revListArgs.push('--not', '--remotes')
+    const localOnly = await git(exec, root, revListArgs)
+    localOnlyOids = new Set(parseOidLines(expectOk('git rev-list', localOnly).stdout))
+  }
+
+  return { headOid, currentBranch, detached, refsByOid, remotes, localOnlyOids }
 }
 
 /**
  * Reads one page of commits across local branches, remote-tracking branches, tags, and HEAD in
- * topological order, along with each commit's refs and whether older commits remain.
+ * topological order (or HEAD's first-parent history when `head` is true), along with each
+ * commit's refs, whether a remote has it, and whether older commits remain.
  */
 export async function readBranchGraph(
   exec: Exec,
@@ -104,10 +138,10 @@ export async function readBranchGraph(
   refsSnapshot?: BranchGraphRefsSnapshot,
 ): Promise<BranchGraphPage> {
   const { limit, skip, head } = normalizeBranchGraphOptions(options)
-  const { headOid, currentBranch, detached, refsByOid } =
+  const { headOid, currentBranch, detached, refsByOid, remotes, localOnlyOids } =
     refsSnapshot ?? (await readBranchGraphRefs(exec, root))
 
-  // Empty repository with no commits on any branch/tag/remote.
+  // Empty repository with no commits on any branch/tag/remote (or unborn HEAD in `head` scope).
   if (headOid === null && (head || refsByOid.size === 0)) {
     return {
       commits: [],
@@ -116,11 +150,16 @@ export async function readBranchGraph(
       detached: false,
       hasMore: false,
       nextSkip: skip,
+      remotes: [...remotes],
     }
   }
 
   const everything = ['--branches', '--remotes', '--tags']
-  const revArgs = head ? ['HEAD'] : headOid !== null ? [...everything, 'HEAD'] : everything
+  const revArgs = head
+    ? ['HEAD', '--first-parent']
+    : headOid !== null
+      ? [...everything, 'HEAD']
+      : everything
   const log = await git(exec, root, [
     'log',
     ...revArgs,
@@ -140,6 +179,7 @@ export async function readBranchGraph(
       detached,
       hasMore: false,
       nextSkip: skip,
+      remotes: [...remotes],
     }
   }
 
@@ -155,6 +195,7 @@ export async function readBranchGraph(
     authorEmail: entry.authorEmail,
     authoredAt: entry.time * 1000,
     refs: refsByOid.get(entry.oid) ?? [],
+    onRemote: localOnlyOids !== null && !localOnlyOids.has(entry.oid),
   }))
 
   return {
@@ -164,5 +205,6 @@ export async function readBranchGraph(
     detached,
     hasMore,
     nextSkip: skip + commits.length,
+    remotes: [...remotes],
   }
 }

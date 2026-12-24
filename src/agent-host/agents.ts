@@ -23,7 +23,6 @@ import type {
   ClaudeSettings,
   CodebuddySettings,
   CodebuddySiteChange,
-  HarnessReason,
   InstallOffer,
   InstalledCli,
   McpStatus,
@@ -173,6 +172,7 @@ import {
   withCodexOriginator,
 } from './codex/originator'
 import type { CodexRequest } from './codex/rpc'
+import { holderText, threadHolder } from './codex/thread-holder'
 import { takesSkills } from './marketplace/skill-tools'
 import {
   brewCaskOf,
@@ -257,13 +257,7 @@ import {
 import { HostedRun, type HostedRunHooks } from './hosted-run'
 import { t } from './i18n'
 import { RefusedLightModels } from './light-refusals'
-import {
-  installOffer,
-  installsOnStart,
-  npmConfigKeys,
-  parseNpmConfig,
-  type NpmConfig,
-} from './install-offer'
+import { installOffer, npmConfigKeys, parseNpmConfig, type NpmConfig } from './install-offer'
 import { CliVersions, type CliProbeOptions, type CliVersion } from './installed-cli'
 import { installManifestBinary, manifestUpdateCommand } from './manifest-binary-update'
 import { OpenCodeClient } from './opencode/client'
@@ -330,6 +324,7 @@ import {
   rememberedEntry,
   updateEntry,
 } from './agent-manager/slot'
+import { startSpec } from './agent-manager/start-check'
 import {
   type AgentTimings,
   type AgentSessionHooks,
@@ -1306,56 +1301,42 @@ export class AgentManager {
     if (changed) this.emit(slot)
   }
 
-  /** Starts the agent if needed; rejects with `agent_unavailable` when it cannot run. */
+  /**
+   * Starts the agent if needed; rejects with `agent_unavailable` when it cannot run. Everything is
+   * checked again after each wait, so between the last check and `slot.starting` nothing else
+   * runs, and callers that waited together share one start.
+   */
   async ensureReady(agentId: AgentId): Promise<AgentRuntime> {
     // A session keeps its agent, which may have been removed since.
-    const slot = this.registeredSlot(agentId)
-    this.assertEnabled(agentId)
-    const { h } = slot
-    await this.detectAll()
-    if (slot.stopping) await slot.stopping
-    if (h.installing) await h.installing.catch(() => {})
     this.registeredSlot(agentId)
     this.assertEnabled(agentId)
-    if (slot.runtime && !slot.runtime.connection.isClosed) return slot.runtime
-    if (slot.runtime?.connection.isClosed) {
-      if (slot.stopping) await slot.stopping
-      else await this.stopProcess(slot)
-      this.registeredSlot(agentId)
+    await this.detectAll()
+    for (let detected = false; ;) {
+      const slot = this.registeredSlot(agentId)
       this.assertEnabled(agentId)
-      if (slot.runtime?.connection.isClosed) slot.runtime = null
-      if (slot.runtime) return slot.runtime
+      const { h } = slot
+      if (slot.stopping) await slot.stopping
+      else if (h.installing) await h.installing.catch(() => {})
+      else if (slot.runtime?.connection.isClosed) await this.clearClosed(slot)
+      else if (slot.runtime) return slot.runtime
+      else if (slot.starting) return slot.starting
+      else if (detected || slot.state === 'failed') {
+        return this.start(slot, startSpec(slot, this.stopped))
+      } else {
+        if (h.detection?.state !== 'available' || (await this.chosenLeft(h))) await this.detect(h)
+        detected = true
+      }
     }
-    if (slot.starting) return slot.starting
-    if (slot.state === 'failed') {
-      throw new HostError(
-        'agent_unavailable',
-        slot.detail ?? t('agent.failedToStart', { agent: slot.name }),
-        { agentId, state: 'failed' },
-      )
-    }
-    if (h.detection?.state !== 'available' || (await this.chosenLeft(h))) await this.detect(h)
-    const detection = h.detection
-    if (detection?.state !== 'available') {
-      throw new HostError(
-        'agent_unavailable',
-        detection?.detail ?? t('agent.notAvailable', { agent: slot.name }),
-        {
-          agentId,
-          state: detection?.state ?? 'not-installed',
-          reason: detection?.reason ?? { kind: 'not-installed' },
-        },
-      )
-    }
-    if (!detection.spec && !installsOnStart(h.def, detection.adapter)) {
-      // Kettu's own copy is gone, and a start no longer installs it unasked.
-      throw new HostError('agent_unavailable', t('agent.notInstalled', { agent: slot.name }), {
-        agentId,
-        state: 'not-installed',
-        reason: { kind: 'not-installed' } satisfies HarnessReason,
+  }
+
+  /** Stops a process whose connection closed, once for all who find it, and lets its runtime go. */
+  private clearClosed(slot: Slot): Promise<void> {
+    slot.clearing ??= this.stopProcess(slot)
+      .then(() => {
+        if (slot.runtime?.connection.isClosed) slot.runtime = null
       })
-    }
-    return this.start(slot, detection.spec)
+      .finally(() => (slot.clearing = null))
+    return slot.clearing
   }
 
   /** Whether the program picked in Settings has gone since it was detected, as after an update. */
@@ -1369,8 +1350,14 @@ export class AgentManager {
    * Launches `spec`, or installs the adapter first when it is null. A new version that does not
    * start gives way to the install that ran before it.
    */
-  private async start(slot: Slot, spec: LaunchSpec | null): Promise<AgentRuntime> {
-    const run = (async () => {
+  private start(slot: Slot, spec: LaunchSpec | null): Promise<AgentRuntime> {
+    const run = this.runStart(slot, spec).finally(() => (slot.starting = null))
+    slot.starting = run
+    return run
+  }
+
+  private async runStart(slot: Slot, spec: LaunchSpec | null): Promise<AgentRuntime> {
+    const launch = async (): Promise<AgentRuntime> => {
       const chosen = spec ?? (await this.installPackage(slot))
       slot.protocol = preferredProtocol(
         slot.def,
@@ -1386,10 +1373,9 @@ export class AgentManager {
         if (!previous) throw error
         return this.launch(slot, previous)
       }
-    })()
-    slot.starting = run
+    }
     try {
-      const runtime = await run
+      const runtime = await launch()
       this.ranVersion(slot)
       this.cleanUpVersions(slot)
       this.sessionsChanged(slot.id)
@@ -1430,8 +1416,6 @@ export class AgentManager {
         agentId: slot.id,
         state: slot.state,
       })
-    } finally {
-      slot.starting = null
     }
   }
 
@@ -5391,6 +5375,13 @@ export class AgentManager {
         return this.terminateUnresponsive(slot, launched, reason) !== null
       },
       log: (level, message, data) => diagnostics.log(level, `${slot.name}: ${message}`, data),
+      threadHeld: (threadId, codexHome) => {
+        const { trees } = this.deps
+        if (!trees) return
+        void threadHolder(codexHome, threadId, { trees, asker: slot.launched?.pid ?? null }).then(
+          (holder) => diagnostics.log('warn', holderText(threadId, holder)),
+        )
+      },
       accountRefused: () => {
         if (slot.accountRefused) return
         slot.accountRefused = true

@@ -653,10 +653,18 @@ export function projectsValidators(
         }
         skip = o.skip
       }
+      let head: boolean | undefined
+      if (o.head !== undefined) {
+        if (typeof o.head !== 'boolean') {
+          throw invalidParams('head must be a boolean')
+        }
+        head = o.head
+      }
       return {
         projectPath,
         ...(limit === undefined ? {} : { limit }),
         ...(skip === undefined ? {} : { skip }),
+        ...(head === undefined ? {} : { head }),
       }
     },
     'git.switchBranch': (params) => {

@@ -43,7 +43,19 @@ function status(projectPath: string, updatedAt = 1): GitStatus {
 Object.assign(window.kettu, {
   agents: {
     request: (method: string) =>
-      method === 'git.changes' ? Promise.resolve(FILES) : new Promise(() => {}),
+      method === 'git.changes'
+        ? Promise.resolve(FILES)
+        : method === 'git.graph'
+          ? Promise.resolve({
+              commits: [],
+              headOid: 'a'.repeat(40),
+              currentBranch: 'main',
+              detached: false,
+              hasMore: false,
+              nextSkip: 0,
+              remotes: [],
+            })
+          : new Promise(() => {}),
     onEvent: () => () => {},
     onConnection: () => () => {},
   },
@@ -70,7 +82,7 @@ it('keeps one stash bar across tab, repository and status changes', async () => 
     // Without the commit box beside it the bar never piled up, so the test would prove nothing.
     expect(container.querySelector('textarea')).not.toBeNull()
 
-    for (const tab of ['commits', 'pr'] as const) {
+    for (const tab of ['history', 'pr'] as const) {
       act(() => setGitPaneTab('panel', tab))
       await settle()
       expect(bars()).toBe(0)
