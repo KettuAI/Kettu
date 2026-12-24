@@ -1875,3 +1875,57 @@
   width: 100%;
   height: auto;
 }
+
+/* What an item's page and its install and update sheets only say can be selected and copied: the
+   introduction, what it adds, the update's notes and the permissions. Buttons, rows that open
+   something, headings and labels are left to be pressed. */
+.k-mkt-listing
+  :is(
+    .k-mkt-head__line,
+    .k-mkt-about,
+    .k-mkt-item > span,
+    .k-mkt-section-note,
+    .k-mkt-stale,
+    .k-native-alert__body,
+    .k-native-foot__hint,
+    .k-native-row__text,
+    .k-plug-banner > span,
+    .k-plug-missing,
+    .k-plug-sec__hint,
+    .k-plug-sec__lead,
+    .k-plug-sec__note,
+    .k-workflow-approve__head > :is(b, small),
+    .k-workflow-approve__notice,
+    .k-workflow-approve__replaces,
+    .k-workflow-flow,
+    .k-workflow-problems,
+    .k-workflow-steps__prompt,
+    .mx-can,
+    .mx-cardli__body,
+    .mx-fact > b,
+    .mx-happens__items,
+    .mx-hero__desc,
+    .mx-hero__state,
+    .mx-note__text,
+    .mx-prompt__text,
+    .mx-prose,
+    .mx-readme,
+    .mx-row__text,
+    .mx-side-caption,
+    .mx-step > :is(b, small),
+    .mx-theme-contrast-list,
+    .mx-tprev-note
+  ):not(button *, label *, [role='button'], [role='button'] *),
+:is(.k-plug-quiet, .mx-sheet-foot__note, .mx-sheet-li__s, .mx-sheet-li__t, .mx-sheet-note):not(
+  button *,
+  label *,
+  [role='button'] *
+) {
+  user-select: text;
+  -webkit-user-select: text;
+}
+
+.k-mkt-listing :is(button, [role='button']) {
+  user-select: none;
+  -webkit-user-select: none;
+}

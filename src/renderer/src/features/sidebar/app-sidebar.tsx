@@ -148,6 +148,7 @@ import {
   type SidebarRow,
   useSessionsStore,
 } from '@renderer/stores/sessions'
+import { openComputerSettings } from '@renderer/features/settings/host-sections'
 import { registerSidebarSortGroup } from '@renderer/features/split/sidebar-reorder'
 import { listedTasks, pinnedTasks, useTasksStore } from '@renderer/stores/tasks'
 import { isRunningTerminal, useTerminalsStore } from '@renderer/stores/terminals'
@@ -158,7 +159,6 @@ import {
   openAgentSettings,
   openBotEditor,
   openSettings,
-  openSettingsItem,
   PINNED_GROUP,
   showAllRows,
   THIS_COMPUTER,
@@ -1470,11 +1470,7 @@ export const HostSection = memo(function HostSection({
         </DropdownMenuItem>
       )}
       {hostId !== null && <RemoteDesktopMenuItem hostId={hostId} hostName={label} online={!away} />}
-      <DropdownMenuItem
-        onClick={() =>
-          hostId === null ? openSettings('hosts') : openSettingsItem('hosts', hostId)
-        }
-      >
+      <DropdownMenuItem onClick={() => openComputerSettings(hostId)}>
         <MenuGlyph icon={Settings02Icon} />
         {t('rowMenu.hostSettings')}
       </DropdownMenuItem>

@@ -47,6 +47,8 @@ import {
   type OverviewDecisionSource,
   type OverviewUndoableHold,
   type OverviewUndoTarget,
+  discardedDeliverySessions,
+  isRecentBotDelivery,
 } from './home-inbox'
 import enOverview from './locales/en/overview.json'
 import zhOverview from './locales/zh-CN/overview.json'
@@ -2087,5 +2089,36 @@ describe('Overview Stage 1 shared models: archiveReports, Bot deliveries, 3-tier
     expect(zhLive.cancelWorkflowAria).toContain('{{name}}')
     expect(enLive.cancelledToast).toContain('{{name}}')
     expect(zhLive.cancelledToast).toContain('{{name}}')
+  })
+})
+
+describe('Recent deliveries', () => {
+  const discarded = {
+    ...makeBotRequest({
+      id: 'discarded',
+      delivery: makeBotDelivery({
+        choice: 'discard',
+        steps: [{ kind: 'pr', state: 'done', pr: 12 }],
+      }),
+    }),
+    sessionId: 's-discarded',
+  }
+  const merged = {
+    ...makeBotRequest({
+      id: 'merged',
+      delivery: makeBotDelivery({ steps: [{ kind: 'merge', state: 'done', into: 'dev' }] }),
+    }),
+    sessionId: 's-merged',
+  }
+
+  it('leaves out a discarded delivery, with or without a pull request', () => {
+    const plain = makeBotRequest({ id: 'p', delivery: makeBotDelivery({ choice: 'discard' }) })
+    expect([merged, discarded, plain].filter(isRecentBotDelivery)).toEqual([merged])
+  })
+
+  it("leaves out a discarded change's session, unless it delivered something else", () => {
+    expect([...discardedDeliverySessions([discarded, merged])]).toEqual(['s-discarded'])
+    const again = { ...merged, sessionId: 's-discarded' }
+    expect(discardedDeliverySessions([discarded, again]).size).toBe(0)
   })
 })
