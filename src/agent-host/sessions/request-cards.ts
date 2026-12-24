@@ -1,3 +1,4 @@
+import type { BotToolReceipt, BotToolRef } from '@shared/bot-tools'
 import type { DeviceAccessAnswer, DeviceAccessDecision } from '@shared/device-agent'
 import type { PublishListingText, PublishVisibility } from '@shared/market-publish'
 import { ALREADY_ANSWERED } from '@shared/agent-host'
@@ -96,6 +97,9 @@ export interface RequestCardsHost {
   titleOf(live: Live): string
   stopWaiting(live: Live): void
 }
+
+/** A line that put an item on a Bot's list; null for any other line. */
+export type BotToolLine = { bot: BotToolReceipt; tool: BotToolRef } | null
 
 /** Cards that ask the user before an agent uses a site, a device or an app, or changes Kettu. */
 export class RequestCards {
@@ -868,6 +872,22 @@ export class RequestCards {
         changes: { outcome, ...(restore !== undefined ? { restore } : {}) },
       },
     ])
+  }
+
+  /**
+   * What a line put on a Bot's list, while Undo still takes it off. Every Undo of a library line
+   * asks this first, through a manager that brings back a session it had let go of.
+   */
+  botToolOn(sessionId: string, entryId: string): BotToolLine {
+    const entry = this.host.live.get(sessionId)?.thread.byId[entryId]
+    if (entry?.kind !== 'mcp_change' && entry?.kind !== 'extension_change') return null
+    const { bot, outcome } = entry
+    if (!bot || outcome?.kind !== 'done' || outcome.undone || outcome.stale) return null
+    const tool: BotToolRef = {
+      kind: entry.kind === 'mcp_change' ? 'mcp' : 'skill',
+      id: (entry.kind === 'mcp_change' ? entry.server?.serverId : entry.install?.installedId) ?? '',
+    }
+    return tool.id ? { bot, tool } : null
   }
 
   /** A switch line's change, for its undo: what it did, once it was made and not undone. */

@@ -6,10 +6,11 @@ import {
 } from './bot-settings-sections'
 
 describe('bot settings pages', () => {
-  it('lists the thirteen pages in nav order', () => {
+  it('lists the fourteen pages in nav order', () => {
     expect(BOT_SETTINGS_PAGES).toEqual([
       'role',
       'agent',
+      'tools',
       'projects',
       'ssh',
       'space',

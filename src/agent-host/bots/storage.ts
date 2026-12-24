@@ -96,6 +96,7 @@ import {
   type BotWorkspaceList,
   type DeviceBotWorkspaceFileContent,
 } from '@shared/bots'
+import { storedBotTools } from '@shared/bot-tools'
 import { isRequestCause } from '@shared/bot-webhook-answers'
 import { botChatCursor, botPageOf } from '@shared/bot-paging'
 import { startsWithSvg } from '@shared/leading-markup'
@@ -1331,6 +1332,7 @@ function parseBotJson(raw: unknown): Bot | null {
     ...(isDefaultBotCollab(collab) ? {} : { collab }),
     // Kept only when explicitly turned on so new and legacy Bots default to `bot_private`.
     ...(o.showWorkInProjects === true ? { showWorkInProjects: true } : {}),
+    ...storedBotTools(o),
     // Kept only when non-default (`replica`), so absent defaults to `single_host`.
     ...(syncMode === 'replica' ? { syncMode } : {}),
     ...(homeClaimedAt !== undefined ? { homeClaimedAt } : {}),
@@ -1458,6 +1460,9 @@ function parseRequest(raw: unknown): BotRequest | null {
     targetPlatform: platform,
     projectPath: o.projectPath,
     projectName: o.projectName,
+    ...(Array.isArray(o.missingTools) && o.missingTools.every((item) => typeof item === 'string')
+      ? { missingTools: o.missingTools }
+      : {}),
     ...(o.extraFolder === true ? { extraFolder: true } : {}),
     ...(isBotFolderAccess(o.folderAccess) ? { folderAccess: o.folderAccess } : {}),
     ...(Array.isArray(o.authorizedRoots) &&

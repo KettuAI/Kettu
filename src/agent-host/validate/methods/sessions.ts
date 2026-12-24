@@ -22,6 +22,7 @@ import {
   count,
   flag,
 } from '../fields'
+import { parseBotToolSet } from '@shared/bot-tools'
 import {
   type HostParams,
   MAX_ARCHIVED_LIST_LIMIT,
@@ -259,6 +260,7 @@ export function sessionsValidators(
           hostId: refHostId,
           sessionId: refSessionId,
           ...(refHostName !== undefined ? { hostName: refHostName } : {}),
+          ...(parseBotToolSet(ref.tools) ? { tools: parseBotToolSet(ref.tools)! } : {}),
         }
       }
       const registerProject = optionalFlag(o, 'registerProject')
@@ -324,6 +326,7 @@ export function sessionsValidators(
         ...(authorizedRoots !== undefined ? { authorizedRoots } : {}),
         ...(from !== undefined ? { from } : {}),
         ...(remoteStartedBy !== undefined ? { remoteStartedBy } : {}),
+        ...(bot && parseBotToolSet(o.botTools) ? { botTools: parseBotToolSet(o.botTools)! } : {}),
         ...(o.worktree !== undefined ? { worktree: worktreeRequest(o.worktree, platform) } : {}),
         ...(routable ? { routable: true as const } : {}),
         ...optionalRequestId(o),

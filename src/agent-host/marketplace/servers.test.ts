@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import type { AgentId } from '@shared/agents'
+import type { BotCarry } from '@shared/bot-tools'
 import type { MarketServer } from '@shared/marketplace'
 import { ALL_TRANSPORTS, libraryServers, type OwnServer } from './servers'
 
@@ -35,6 +36,23 @@ function names(
     ...rest,
   }).map((server) => server.name)
 }
+
+it("hands a Bot's session its own servers, which no other session gets", () => {
+  const list = [remote('everyone'), { ...remote('chosen'), agents: [] as AgentId[] }]
+  const given = (carry: BotCarry | null, also: string[] = []) =>
+    libraryServers(list, new Map(), 'pi', ALL_TRANSPORTS, {
+      platform: 'linux',
+      router,
+      carry,
+      also,
+    }).map((server) => server.name)
+  const carry = { skills: new Set<string>(), mcp: new Set(['manual:chosen']), missing: [] }
+  expect(given(null)).toEqual(['everyone'])
+  expect(given({ ...carry, installed: true })).toEqual(['everyone', 'chosen'])
+  expect(given({ ...carry, installed: false })).toEqual(['chosen'])
+  // One a Workflow step names is handed whatever the Bot has.
+  expect(given({ ...carry, mcp: new Set(), installed: false }, ['everyone'])).toEqual(['everyone'])
+})
 
 describe('the names servers are handed under', () => {
   it('leave out an mcp_ the agent adds itself, for an agent that does (#10025)', () => {

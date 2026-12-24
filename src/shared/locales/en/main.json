@@ -431,7 +431,7 @@
   },
   "daemon": {
     "noTrash": "This computer has no trash that Kettu can use.",
-    "noAccount": "The daemon cannot use an account.",
+    "noAccount": "The daemon cannot use an account: KETTU_ACCOUNT_URL is not valid.",
     "notSignedIn": "The daemon is not signed in to a Kettu account."
   },
   "fileAccess": {

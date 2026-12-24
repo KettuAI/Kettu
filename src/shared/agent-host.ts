@@ -4,6 +4,7 @@ import type {
   HarnessReason,
   UnusedProgramReason,
 } from './installed-program'
+import type { BotToolSet } from './bot-tools'
 import type {
   AvatarPackProblem,
   InstalledAvatarPack,
@@ -493,7 +494,7 @@ import type {
 import type { PortConnectionState } from './port-rpc'
 import type { PathCompletion, PathPlaces } from './remote/host-admin'
 import type { ReportOrigin } from './report'
-import type { RoutineChat, RoutineDelivery } from './routine-delivery'
+import type { RoutineChat, RoutineChats } from './routine-delivery'
 import type {
   KeptRunSessions,
   PermissionScope,
@@ -1791,6 +1792,7 @@ export interface SessionSummary {
   routine: RoutineRef | null // a routine's run, listed under its routine rather than its project
   task?: SessionTaskRef | null // a workflow step's session, listed under its task; absent from older hosts
   bot?: BotSessionRef | null // Owning Bot metadata for bot_main and bot_work sessions
+  missingBotTools?: string[] // The sending Bot's skills and servers this computer does not have
   /** A chat kept here, archived and read-only, whose Bot lives on another computer now. */
   botMoved?: true
   /** A webhook's work session whose permissions the owner never changed, so its calls may go on in it. */
@@ -3073,6 +3075,7 @@ export interface HostContract extends PluginContract, ArtifactEditsContract {
       from?: FromSession
       // 跨主机派生来源标识，用于在目标机限制最大跳数为 1，避免跨机环路套娃。
       remoteStartedBy?: RemoteStarterRef
+      botTools?: BotToolSet
       // Optional client-generated id of the start; a retry with the same one gets the session an
       // earlier request made or is making, as when its answer was lost, instead of a second one.
       requestId?: string
@@ -3090,7 +3093,7 @@ export interface HostContract extends PluginContract, ArtifactEditsContract {
   // The chats of a Bot that the owner may have its Routines send their results to.
   'routines.deliveryTargets': {
     params: { botId: string }
-    result: { targets: RoutineDelivery[] }
+    result: RoutineChats
   }
   // The owner's pick among them, or null for none. Only Kettu's own pages may set it.
   'routines.setDelivery': {

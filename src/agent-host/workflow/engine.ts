@@ -1524,7 +1524,10 @@ export class TaskEngine implements TaskSessionHooks {
       { kind: 'list_roles', hostId },
       this.remoteTargetsTimeoutMs(),
     )
-    if (!answer.ok) return { ...host, roles: answer.code === 'offline' ? 'offline' : 'failed' }
+    if (!answer.ok) {
+      const offline = answer.code === 'offline' && answer.remoteCode !== 'timeout'
+      return { ...host, roles: offline ? 'offline' : 'failed' }
+    }
     if (answer.data === null) return { ...host, roles: 'unsupported' }
     return { ...host, roles: Array.isArray(answer.data) ? (answer.data as KettuRole[]) : 'failed' }
   }

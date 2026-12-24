@@ -184,9 +184,11 @@ function useStands(
 
 function InstallRows({
   install,
+  bot,
   hostId,
 }: {
   install: ExtensionInstallPreview
+  bot: Entry['bot']
   hostId: string | null
 }) {
   const { t } = useTranslation(['session', 'marketplace'])
@@ -223,8 +225,9 @@ function InstallRows({
     }
     rows.push({
       label: t('session:extensionChange.agents'),
-      value:
-        !install.agents || install.agents === 'all'
+      value: bot
+        ? bot.name
+        : !install.agents || install.agents === 'all'
           ? t('session:mcpChange.everyAgent')
           : install.agents.map((id) => agentName(id, hostId)).join(', '),
     })
@@ -469,7 +472,7 @@ function ExtensionCard({
           }}
         >
           {isInstall && install ? (
-            <InstallRows install={install} hostId={hostId} />
+            <InstallRows install={install} bot={entry.bot} hostId={hostId} />
           ) : (
             <SwitchRows items={entry.items} />
           )}
@@ -507,16 +510,18 @@ function InstallLine({
   entry: Entry
   className?: string
 }) {
-  const { t } = useTranslation('session')
+  const { t } = useTranslation(['session', 'bots'])
   const { hostId, name } = useSessionHost(sessionId)
   const [undoing, setUndoing] = useState(false)
   const install = entry.install!
   const outcome = entry.outcome!
   const done = outcome.kind === 'done'
   const undone = done && outcome.undone === true
-  const live = done && !undone && outcome.stale !== true && entry.restore !== null
+  const { bot } = entry
+  const live = done && !undone && outcome.stale !== true && (entry.restore !== null || !!bot)
   const stands = useStands(hostId, entry.restore, live)
   const notes = useNotes(entry, name)
+  if (bot && done && !undone) notes.unshift(t('bots:tools.onlyFor', { name: bot.name }))
   const openTarget = done && !undone ? openTargetOfInstall(install) : null
 
   const undo = async (): Promise<void> => {

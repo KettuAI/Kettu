@@ -292,15 +292,17 @@ function LocalSkillPreviewBody({
                 </span>
               </div>
             )}
-            <div className="kettu-sd__field">
-              <span className="k-mkt-values__label">{t('install.useIn')}</span>
-              <AgentPicker
-                value={agents}
-                onChange={setAgents}
-                label={t('install.useIn')}
-                forSkills
-              />
-            </div>
+            {!scope.forBot && (
+              <div className="kettu-sd__field">
+                <span className="k-mkt-values__label">{t('install.useIn')}</span>
+                <AgentPicker
+                  value={agents}
+                  onChange={setAgents}
+                  label={t('install.useIn')}
+                  forSkills
+                />
+              </div>
+            )}
           </>
         )}
       </SettingsDialogBody>
@@ -708,7 +710,7 @@ function LocalSkillBatchPreviewBody({
               </div>
             )}
 
-            {readyItems.length > 0 && pendingItems.length > 0 && (
+            {!scope.forBot && readyItems.length > 0 && pendingItems.length > 0 && (
               <div className="kettu-sd__field">
                 <span className="k-mkt-values__label">{t('install.useIn')}</span>
                 <AgentPicker

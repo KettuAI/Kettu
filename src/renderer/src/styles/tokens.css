@@ -476,6 +476,11 @@
   --brand-opencode-frame: #17181c;
   /* Cloudflare's orange, on the account's tile in Settings › Sharing. */
   --brand-cloudflare: #f48120;
+  /* A partner's strip in the provider catalog: a night sky with northern lights in both themes. */
+  --brand-aurora: #04161d;
+  --brand-aurora-ink: #ffffff;
+  --brand-aurora-ticket: #00cc77;
+  --brand-aurora-ticket-ink: #04150d;
   --brand-opencode-fill: #e6e5e6;
   /* Pi keeps its three colors in both variants. */
   --brand-pi-coral: #f09082;
@@ -1435,6 +1440,11 @@
 
     --brand-opencode-frame: #ffffff;
     --brand-cloudflare: #f48120;
+    /* A partner's strip in the provider catalog: a night sky with northern lights in both themes. */
+    --brand-aurora: #04161d;
+    --brand-aurora-ink: #ffffff;
+    --brand-aurora-ticket: #00cc77;
+    --brand-aurora-ticket-ink: #04150d;
     --brand-opencode-fill: #5a5858;
     --brand-bob-violet: #bc93fd;
     --brand-bob-blue: #4587fd;
@@ -2177,6 +2187,11 @@
 
   --brand-opencode-frame: #ffffff;
   --brand-cloudflare: #f48120;
+  /* A partner's strip in the provider catalog: a night sky with northern lights in both themes. */
+  --brand-aurora: #04161d;
+  --brand-aurora-ink: #ffffff;
+  --brand-aurora-ticket: #00cc77;
+  --brand-aurora-ticket-ink: #04150d;
   --brand-opencode-fill: #5a5858;
   --brand-bob-violet: #bc93fd;
   --brand-bob-blue: #4587fd;

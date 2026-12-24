@@ -74,6 +74,8 @@ function syncedPart(event: HostEvent): { key: string; value: unknown } | null | 
           bot.notify,
           bot.collab,
           bot.showWorkInProjects,
+          bot.ownTools,
+          bot.installedTools,
           bot.syncMode,
           bot.homeClaimedAt,
           bot.roleHash ?? bot.roleMarkdown,

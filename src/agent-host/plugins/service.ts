@@ -127,6 +127,7 @@ import {
   type PluginRecord,
   type PluginsFile,
 } from './store'
+import { updateSends, updateSendsOf } from './update-channels'
 import { PluginSync, type PluginSyncResult } from './sync'
 
 export { pluginId }
@@ -252,6 +253,8 @@ export interface InstalledBotChannel {
   channel: PluginBotChannelDecl
   permissions: readonly string[]
   missingRequiredSettings: string[]
+  /** Whether an update of the plugin that waits can send where this version only answers. */
+  updateSends?: boolean
 }
 
 /** Installed memory backend declaration paired with its live host-evaluated readiness state. */
@@ -788,6 +791,7 @@ export class PluginsService {
           channel,
           permissions: [...record.contents.permissions],
           missingRequiredSettings,
+          updateSends: updateSends(record, channel.id),
         }))
       })
   }
@@ -1866,6 +1870,7 @@ export class PluginsService {
         ...(added.native ? { native: true } : {}),
         ...(added.native && added.nativeDigest ? { nativeDigest: added.nativeDigest } : {}),
         ...(added.allows ? { allows: added.allows } : {}),
+        ...updateSendsOf(fetched.pkg.contents),
         foundAt: shown?.revision === fetched.revision ? shown.foundAt : this.now(),
       }
       record.availableUpdate = null
@@ -1878,6 +1883,7 @@ export class PluginsService {
       record.availableUpdate = {
         version: fetched.pkg.contents.version,
         revision: fetched.revision ?? '',
+        ...updateSendsOf(fetched.pkg.contents),
         foundAt: prevAvail?.revision === fetched.revision ? prevAvail.foundAt : this.now(),
       }
       record.held = null

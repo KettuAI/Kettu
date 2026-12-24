@@ -95,7 +95,8 @@ export function Select<T extends string>({
 }: {
   label: string
   value: T
-  options: readonly { value: T; label: string }[]
+  /** One with a `blocked` reason is shown with it and cannot be picked. */
+  options: readonly { value: T; label: string; blocked?: string }[]
   icon?: IconSvgElement
   width?: number
   disabled?: boolean
@@ -108,6 +109,7 @@ export function Select<T extends string>({
       items={options.map((option) => ({
         label: option.label,
         checked: option.value === value,
+        ...(option.blocked ? { description: option.blocked, disabled: true } : {}),
         onSelect: () => {
           if (option.value !== value) onChange(option.value)
         },

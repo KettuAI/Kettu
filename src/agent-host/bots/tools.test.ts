@@ -2087,6 +2087,7 @@ describe('get_bot read-only inspection and list_bots model/effort summary (#5527
         timeLimitMinutes: 30,
       },
       showWorkInProjects: true,
+      ownTools: [],
       status: 'running',
       activeCount: 2,
       needsYouCount: 1,
@@ -2729,6 +2730,20 @@ describe('list_bot_channel_targets and send_bot_channel_message (#7500)', () => 
     expect(omittedRes.isError).toBe(true)
     expect(omittedRes.structuredContent).toMatchObject({ code: 'unauthorized' })
     expect(omitted.sendSpy).not.toHaveBeenCalled()
+  })
+
+  it('tells a Bot which of its chats take no message, and why (#10928)', async () => {
+    const list = async (over: Partial<ChannelPairedTarget>) => {
+      const targetsByBot = { 'bot-dev-1': [{ ...sampleTarget, ...over }] }
+      const { tools } = createChannelPushHarness({ callerBotId: 'bot-dev-1', targetsByBot })
+      const caller = { sessionId: 'bot-main-1', project: '' }
+      return resultText(await tools.call(caller, LIST_BOT_CHANNEL_TARGETS, {}))
+    }
+    expect(await list({})).not.toContain('cannotSend')
+    const replyOnly = { proactiveSend: null, cannotSend: 'reply_only' } as const
+    expect(await list(replyOnly)).toContain('cannotSend=this channel can only answer messages')
+    expect(await list({ ...replyOnly, updatePluginId: 'p1' })).toContain('an update of its plugin')
+    expect(await list({ cannotSend: 'needs_thread' })).toContain('threadId')
   })
 
   it('scopes Bot sessions to own Bot, requires bot in top-level user sessions, and validates arguments', async () => {

@@ -1259,6 +1259,27 @@ describe('updating a plugin', () => {
     })
   })
 
+  it('knows that a waiting update sends where the installed version only answers (#10928)', async () => {
+    const h = await host(emptyPluginsFile(), { autoUpdateSafeExtensions: false })
+    const channel = (capabilities: object) => ({
+      ...script,
+      permissions: ['bots.bridge'],
+      botChannels: [{ id: 'chat', title: 'Chat', capabilities: { direct: true, ...capabilities } }],
+    })
+    h.market.files = packageFiles(main, channel({}))
+    const { id } = await h.plugins.install((await h.plugins.inspect(fromMarket)).token)
+    const sends = () => h.plugins.botChannels().map((each) => each.updateSends)
+    expect(sends()).toEqual([false])
+
+    next(h, '1.1.0', packageFiles(main, channel({ proactiveSend: true })))
+    await h.plugins.checkUpdates(id)
+    expect(sends()).toEqual([true])
+    const stored = parsePluginsFile(JSON.parse(JSON.stringify(h.saved()))) as PluginsFile
+    expect((await host(stored)).plugins.botChannels()[0]!.updateSends).toBe(true)
+    await h.plugins.applyUpdate(id)
+    expect(sends()).toEqual([false])
+  })
+
   it('keeps what a script may do at the installed version while an update waits', async () => {
     const h = await host()
     h.market.files = packageFiles(main, {

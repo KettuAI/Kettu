@@ -11,6 +11,7 @@ import type {
 } from './agent-host'
 import { supportsModelProviders } from './agent-providers'
 import { harnessOf, type AgentId, type HarnessId } from './agents'
+import type { BotToolSet } from './bot-tools'
 import type { BotGrantLevel, BotWorkVisibility } from './bots'
 import type { PermissionScope } from './routines'
 import type {
@@ -22,6 +23,7 @@ import type {
 import { WORKTREE_DEFAULT_REPO_LIMIT, type ProjectWorktreeSettings } from './git'
 import type { Platform } from './platform'
 import type { PortErrorCode } from './port-rpc'
+import type { HostReach } from './host-reach'
 import type { ModeRank, WorkflowPermissionMode } from './permission-modes'
 import type { FromSession, SessionStatus, UserContent } from './thread'
 import { MAX_OUTSIDE_LISTED } from './workflow'
@@ -31,6 +33,8 @@ export interface RemoteStarterRef {
   hostId: string
   hostName?: string
   sessionId: string
+  /** The skills and servers of the Bot whose session it is; older computers ignore them. */
+  tools?: BotToolSet
 }
 
 /**
@@ -420,12 +424,11 @@ export interface HostTargetAgent {
 }
 
 /** The local host or a paired host as a dispatch target; paired hosts are open to each other. */
-export interface HostBridgeTarget {
+export interface HostBridgeTarget extends HostReach {
   /** Null for the local host. */
   hostId: string | null
   name: string
   platform: Platform
-  online: boolean
   self: boolean
   projects: HostTargetProject[]
   agents: HostTargetAgent[]
@@ -439,7 +442,7 @@ export interface HostBridgeTarget {
 /** Which computer a call goes to, without what runs there, so none has to be asked to name one. */
 export type HostBridgeRef = Pick<
   HostBridgeTarget,
-  'hostId' | 'name' | 'platform' | 'online' | 'self'
+  'hostId' | 'name' | 'platform' | 'online' | 'stale' | 'self'
 >
 
 /** A remote host's agent with its cached options, for cross-host list_agents and start_session. */

@@ -12,6 +12,7 @@ import { ProviderMark } from '@renderer/components/providers/provider-mark'
 import { useProviderModelFacts } from '@renderer/stores/provider-model-facts'
 import { filterProviderModels, type ModelPickerFilterTab } from './helpers'
 import { useModelHoverCard, type ModelHoverCard } from './model-hover-card'
+import { shownModelFacts } from './shown-model-facts'
 import { groupModelsByMaker, type ModelMaker } from './model-makers'
 import { attachModelListGlide } from './providers-glide'
 
@@ -65,11 +66,13 @@ function ModelChip({
   const { t } = useTranslation('settings')
   const facts = useProviderModelFacts()
   const gone = model.missingUpstream === true
+  const { price, listPrice } = shownModelFacts(model)
+  const priceText = facts.price ? formatInlineModelPrice(price) : null
   const meta = gone
     ? []
     : [
         facts.context ? formatContextWindowCompact(model.contextWindow) : null,
-        facts.price ? formatInlineModelPrice(model.price) : null,
+        priceText && listPrice ? `≈ ${priceText}` : priceText,
       ].filter(Boolean)
   return (
     <button

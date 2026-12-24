@@ -290,7 +290,7 @@ function HostPageBody({ host, onAddAgain }: { host: HostStatus; onAddAgain: () =
                       {activeRoute.isFailover && (
                         <Pill tone="warning">{t('hosts.page.failoverBadge')}</Pill>
                       )}
-                      <HostRoutePill host={host} showDual={false} />
+                      <HostRoutePill host={host} />
                     </span>
                   ) : host.connection.state === 'offline' && host.connection.disconnected ? (
                     <SetButton onClick={() => void window.kettu.hosts.reconnect(host.id)}>

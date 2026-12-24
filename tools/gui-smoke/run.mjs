@@ -179,6 +179,7 @@ try {
   await walkOnboarding()
   await walkPages()
   await walkMarketplace()
+  await walkBotSettings()
   await walkSessionImport()
   await walkComposerMenus()
   await walkSettings()
@@ -267,6 +268,33 @@ async function walkMarketplace() {
       page.locator('[role="tab"][data-installed-tab]').nth(index).click(),
     )
   }
+}
+
+/** A Bot's skills and MCP page and its add dialog, which only a Bot has. */
+async function walkBotSettings() {
+  await step('bot settings: skills and MCP', async () => {
+    await page.evaluate(() =>
+      /** @type {any} */ (window).kettu.agents.request('bots.create', {
+        name: 'Smoke',
+        handle: 'smoke',
+        agentId: 'claude-code',
+      }),
+    )
+    await page.locator('[data-bot-id]').first().click()
+    await page.locator('.kbw-ident').first().click()
+    await page.locator('[data-bot-settings-page="tools"]').click()
+    await page.locator('.kbt-row [role="switch"]').waitFor()
+  })
+  await step('bot settings: add skills and MCP', async () => {
+    await page.locator('.kbs-head--act button').click()
+    await page.locator('.kbt-dialog').waitFor()
+  })
+  await step('bot settings: close the add dialog', async () => {
+    // The first Escape only leaves the search field.
+    await page.keyboard.press('Escape')
+    await page.keyboard.press('Escape')
+    await page.locator('.kbt-dialog').waitFor({ state: 'detached' })
+  })
 }
 
 async function walkSessionImport() {

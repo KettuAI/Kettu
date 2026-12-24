@@ -71,6 +71,7 @@ import {
   type BotView,
   type BotWorkspaceEntry,
 } from '@shared/bots'
+import { hostReachable } from '@shared/host-reach'
 import type { TaskSummary } from '@shared/workflow'
 import { AgentMark } from '@renderer/components/agents/agent-mark'
 import { SegmentedControl } from '@renderer/components/affect/segmented-control'
@@ -170,6 +171,7 @@ import {
   needsCleanupConfirm,
   type BotDeliveryOutcome,
 } from './bot-tasks'
+import { useNotCarried } from './bot-not-carried'
 import { TaskUnlisted } from './task-unlisted'
 import { CopyWorkSessionDialog } from './copy-work-session-dialog'
 import { DeliveryMergeButton } from './delivery-merge-button'
@@ -955,7 +957,7 @@ function useTaskActions(bot: BotView, setCopy: (request: BotRequest) => void): T
     move: (request, hostId) => act(request.id, () => moveRequest(request.id, hostId)),
     moveTargets: (request) =>
       targets
-        .filter((target) => target.online && target.hostId !== request.targetHostId)
+        .filter((target) => hostReachable(target) && target.hostId !== request.targetHostId)
         .map((target) => ({ ...target, name: resolveTargetName(target.hostId, target.name) })),
     archive: (items, kind) => {
       const ids = items.filter(canArchiveBotRequest).map((item) => item.id)
@@ -2612,6 +2614,8 @@ function TaskDetail({
       detail: [request.branch, targetHostName].filter(Boolean).join(' · '),
     })
   }
+  const notCarried = useNotCarried(request, targetHostName)
+  if (notCarried) steps.push({ state: 'done', title: notCarried, detail: '' })
   const workingState: TimelineStep['state'] = !started
     ? 'todo'
     : live

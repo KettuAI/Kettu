@@ -1703,6 +1703,41 @@ describe('storing a thread again', () => {
 
   const storedIds = (db: ThreadDb) => db.load('s1')?.entries.map(({ entry }) => entry.id)
 
+  it('finds the install a Bot can undo in a session that left memory', async () => {
+    const { sessions, db } = await stored(() => null)
+    const line: ThreadEntry = {
+      kind: 'extension_change',
+      id: 'e:5',
+      action: 'install',
+      install: {
+        kind: 'skill',
+        installedId: 'notes',
+        listingId: null,
+        name: 'notes',
+        title: 'Notes',
+        publisher: null,
+        trust: 'official',
+        sourceKind: 'catalog',
+        sourceLabel: 'skills',
+        risk: 'low',
+        agents: [],
+      },
+      items: [],
+      bot: { id: 'bot-1', name: 'Ops' },
+      restore: null,
+      expiresAt: 0,
+      outcome: { kind: 'done' },
+      after: null,
+    }
+    db.write('s1', { head, entries: [{ pos: 4, entry: line }] })
+    expect(await sessions.botToolOn('s1', 'e:5')).toEqual({
+      bot: { id: 'bot-1', name: 'Ops' },
+      tool: { kind: 'skill', id: 'notes' },
+    })
+    expect(await sessions.botToolOn('s1', 'e:4')).toBeNull()
+    db.close()
+  })
+
   it('stores the head of a session its agent renewed, not its whole thread again', async () => {
     const newSession = vi.fn(async () => ({ sessionId: 'acp-2', config: [] }))
     const runtime = {
