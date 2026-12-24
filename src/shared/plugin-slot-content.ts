@@ -214,6 +214,9 @@ export type PluginViewAbout =
   | { kind: 'tool'; entry: string; sessionId: string; callId: string }
 
 /** What a view is shown for, as its script is told on `view.data` and `view.action`. */
+/** A file as plugins' `files.*` calls name it: a path in a project or in a session's folder. */
+export type PluginFilePlace = { project: string; path: string } | { session: string; path: string }
+
 export interface PluginViewSubject {
   slot: PluginSlotId
   /** The entry that holds the view. */
@@ -222,6 +225,8 @@ export interface PluginViewSubject {
     name: string
     /** Relative to the project. */
     path: string
+    /** The same file for `files.*`, where they can reach it. */
+    at?: PluginFilePlace
     size: number
     /** A text file's content, as text; a longer one is cut at its end, and `cut` says so. */
     text?: string

@@ -1158,3 +1158,29 @@ test("a plugin's own program is what the test says", async () => {
   assert.deepEqual([...outcomes], ['restarting', 'stopped'])
   await assert.rejects(plugin.call('native.start', 'Pulse.app'), /no arguments/)
 })
+
+test('a file preview reads its file where the subject says it is', async () => {
+  const plugin = loadPluginFromSource(
+    {
+      manifest: {
+        name: 'preview',
+        extensions: { 'sh.kettu': { permissions: ['files.read'] } },
+      },
+      source: `kettu.on('view.data', async ({ subject }) => {
+        const { text } = await kettu.call('files.read', subject.file.at)
+        return { markdown: text }
+      })`,
+    },
+    { files: { projects: { app: { 'a.csv': 'one' } }, sessions: { s1: { 'a.csv': 'two' } } } },
+  )
+  for (const [at, text] of [
+    [{ project: 'app', path: 'a.csv' }, 'one'],
+    [{ session: 's1', path: 'a.csv' }, 'two'],
+  ]) {
+    const file = { name: 'a.csv', path: 'a.csv', at, size: 3 }
+    const subject = { slot: 'file.preview', id: 'csv', file }
+    assert.deepEqual(await plugin.hook('view.data', { view: 'v', params: {}, subject }), {
+      markdown: text,
+    })
+  }
+})
