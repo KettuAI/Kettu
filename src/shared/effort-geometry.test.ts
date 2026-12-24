@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest'
 import {
   computeEqualSegments,
   computeThumbGeometry,
+  computeThumbGeometryAt,
   hitTestSegments,
   normalizeSegmentBounds,
   type SegmentBound,
@@ -34,6 +35,25 @@ describe('effort-geometry', () => {
       expect(computeThumbGeometry(localBounds, 99)).toEqual({ x: 236, width: 68 })
       expect(computeThumbGeometry([], 0)).toBeNull()
       expect(computeThumbGeometry([{ left: 0, width: 0 }], 0)).toBeNull()
+    })
+  })
+
+  describe('computeThumbGeometryAt', () => {
+    const localBounds = SEVEN_TIERS.map((s) => ({ left: s.left - 100, width: s.width }))
+
+    it('sits on a segment at a whole position and between two at a fraction', () => {
+      expect(computeThumbGeometryAt(localBounds, 1)).toEqual({ x: 32, width: 54 })
+      expect(computeThumbGeometryAt(localBounds, 0.5)).toEqual({ x: 16, width: 43 })
+      expect(computeThumbGeometryAt(localBounds, 9)).toEqual({ x: 236, width: 68 })
+      expect(computeThumbGeometryAt([], 0)).toBeNull()
+    })
+
+    it('keeps the thumb centered on a pointer dragged between the outer segments', () => {
+      for (const pointer of [120, 159, 204, 250, 301, 360]) {
+        const { floatPos } = hitTestSegments(SEVEN_TIERS, pointer)
+        const thumb = computeThumbGeometryAt(localBounds, floatPos)!
+        expect(thumb.x + thumb.width / 2).toBeCloseTo(pointer - 100)
+      }
     })
   })
 
