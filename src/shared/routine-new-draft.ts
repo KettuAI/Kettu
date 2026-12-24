@@ -315,43 +315,6 @@ export function putScopedNewRoutineDraft(
   return { ...drafts, [draft.key]: draft }
 }
 
-/** Removes a single draft by `key`, or clears every stored draft when `key` is omitted. */
-export function removeScopedNewRoutineDraft(
-  drafts: Readonly<Record<string, NewRoutineFormDraft>>,
-  key?: string,
-): Record<string, NewRoutineFormDraft> {
-  if (key === undefined) {
-    return Object.keys(drafts).length === 0 ? (drafts as Record<string, NewRoutineFormDraft>) : {}
-  }
-  if (!Object.hasOwn(drafts, key)) return drafts as Record<string, NewRoutineFormDraft>
-  const next = { ...drafts }
-  delete next[key]
-  return next
-}
-
-/** Removes drafts scoped to or referencing a remote host that has been unpaired/forgotten. */
-export function pruneHostNewRoutineDrafts(
-  drafts: Readonly<Record<string, NewRoutineFormDraft>>,
-  removedHostId: string,
-  hostOfPath: (path: string) => string | null = hostOfRoutinePath,
-): Record<string, NewRoutineFormDraft> {
-  const removedScope: NewRoutineHostScope = `host:${removedHostId}`
-  let changed = false
-  const next: Record<string, NewRoutineFormDraft> = {}
-  for (const [key, draft] of Object.entries(drafts)) {
-    const referencesRemoved =
-      draft.hostScope === removedScope ||
-      draft.hostId === removedHostId ||
-      (draft.projectPath !== null && hostOfPath(draft.projectPath) === removedHostId)
-    if (referencesRemoved) {
-      changed = true
-      continue
-    }
-    next[key] = draft
-  }
-  return changed ? next : (drafts as Record<string, NewRoutineFormDraft>)
-}
-
 function copyOptionValues(options: readonly RoutineOption[]): NewRoutineOptionValues {
   return Object.fromEntries(options.map((option) => [option.id, option.value]))
 }

@@ -48,6 +48,7 @@
     "find": "查找",
     "selectAll": "全选",
     "clear": "清屏",
+    "reconnecting": "正在重新连接",
     "stopped": "终端意外停止",
     "exited": "已退出，退出码 {{code}}",
     "restart": "重启"

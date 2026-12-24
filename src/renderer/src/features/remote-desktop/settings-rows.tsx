@@ -96,7 +96,7 @@ export function useRemoteDesktopRows(here: boolean): RowDef[] {
   ]
   return [
     allow,
-    ...(isMac ? permissions : []),
+    ...permissions,
     {
       id: 'remote-desktop-quality',
       setting: 'remote.remote-desktop-quality',

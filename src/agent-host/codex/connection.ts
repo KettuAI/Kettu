@@ -1422,7 +1422,6 @@ export class CodexConnection implements AgentConnection {
         // Codex speaks streamable HTTP and stdio to MCP servers; it has no SSE client.
         mcpSse: false,
         mcpStdio: true,
-        mcpMergesSameName: true,
         prompt: { image: true, audio: false, embeddedContext: true },
       },
       authMethods: this.authMethods(),
