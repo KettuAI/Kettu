@@ -56,6 +56,7 @@ const LONG_MS = 3 * 60_000
 /** How many conversations besides the main one are looked at while nobody asks. */
 const WATCHED = 5
 const WATCHED_MS = 14 * 24 * 60 * 60_000
+const BACKOFF_FIRST_MS = 10_000
 const BACKOFF_MOST_MS = 5 * 60_000
 
 export interface ExternalConnectionOptions {
@@ -841,11 +842,14 @@ export class ExternalConnection implements AgentConnection {
     this.timer = null
     if (this.ended) return
     const { idlePollMs, turnPollMs } = this.options.client
-    const working = this.failures === 0 && [...this.open.values()].some((one) => this.works(one))
-    const pace = working ? turnPollMs * 3 : idlePollMs
-    const wait =
-      ms ?? Math.min(pace * 2 ** Math.min(this.failures, 4), Math.max(pace, BACKOFF_MOST_MS))
-    this.timer = setTimeout(() => void this.look(), this.scaled(wait))
+    const working = [...this.open.values()].some((one) => this.works(one))
+    const pace =
+      this.failures > 0
+        ? Math.min(BACKOFF_FIRST_MS * 2 ** (this.failures - 1), BACKOFF_MOST_MS)
+        : working
+          ? turnPollMs * 3
+          : idlePollMs
+    this.timer = setTimeout(() => void this.look(), this.scaled(ms ?? pace))
     this.timer.unref()
   }
 

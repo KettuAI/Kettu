@@ -2121,7 +2121,8 @@
       "newNote": "会在你的 {{name}} 账号里新开一段，在 {{name}} App 里也看得到。",
       "sending": "正在发给 {{name}}…",
       "signedOut": "重新登录以后才能发消息",
-      "unreachable": "连上以后才能发消息"
+      "unreachable": "连上以后才能发消息",
+      "paused": "恢复以后才能发消息"
     },
     "away": {
       "signedOut": "<b>{{name}} 的登录过期了</b> · 重新登录就能接着聊，对话都还在。",
@@ -2132,7 +2133,8 @@
       "title": "重新登录「{{name}}」",
       "note": "用原来那个 {{name}} 账号登录，对话都还在。",
       "noteKey": "换一个新的 key，还是原来那个 {{name}} 账号，对话都还在。",
-      "done": "「{{name}}」已重新登录"
+      "done": "「{{name}}」已重新登录",
+      "paused": "这段时间的消息，恢复以后会补上。"
     },
     "status": {
       "ready": "已连接",

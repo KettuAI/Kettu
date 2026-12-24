@@ -2205,7 +2205,8 @@
       "newNote": "This starts a new conversation in your {{name}} account, which the {{name}} app shows too.",
       "sending": "Sending to {{name}}…",
       "signedOut": "Sign in again to send messages",
-      "unreachable": "You can send messages once it is connected"
+      "unreachable": "You can send messages once it is connected",
+      "paused": "Resume to send messages"
     },
     "away": {
       "signedOut": "<b>The sign-in to {{name}} ran out</b> · Sign in again to go on. Your conversations are still here.",
@@ -2216,7 +2217,8 @@
       "title": "Sign in to {{name}} again",
       "note": "Use the same {{name}} account. Your conversations are still here.",
       "noteKey": "Enter a new key of the same {{name}} account. Your conversations are still here.",
-      "done": "Signed in to {{name}} again"
+      "done": "Signed in to {{name}} again",
+      "paused": "Messages from this time arrive once you resume."
     },
     "status": {
       "ready": "Connected",

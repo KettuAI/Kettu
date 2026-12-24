@@ -739,7 +739,11 @@ export default function BotWorkbench({ botId }: { botId: string }) {
       )}
     />
   ) : bot.paused && chatIdle ? (
-    <BotLockedComposer placeholder={t('state.pausedComposer', { name: bot.name })} />
+    <BotLockedComposer
+      placeholder={
+        external ? t('external.composer.paused') : t('state.pausedComposer', { name: bot.name })
+      }
+    />
   ) : undefined
 
   let content: ReactNode
@@ -1109,7 +1113,7 @@ export function BotTopBar({
                 type="button"
                 variant="ghost"
                 size="sm"
-                disabled={newChat.busy || (!own && externalTrouble(bot) !== null)}
+                disabled={newChat.busy || (!own && (bot.paused || externalTrouble(bot) !== null))}
                 aria-label={t('newChat')}
                 title={t('newChat')}
                 className="kbw-bar-btn"
