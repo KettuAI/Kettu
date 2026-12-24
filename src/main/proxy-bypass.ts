@@ -1,9 +1,15 @@
-// The ranges of a bypass list in what Chromium takes. Its rules know a range but no port on one,
-// and drop a rule they cannot read, so a list with such a range becomes a PAC script that decides
-// the same way for every entry.
+// A bypass list in what Chromium takes. Its rules know a range but no port on one, and drop a rule
+// they cannot read, so a list with such a range becomes a PAC script that decides the same way for
+// every entry. They also read `example.com` as that host alone and `.example.com` as its subdomains
+// alone, where NO_PROXY and the agent host take either for both, so each is given as two rules.
 
 import type { ProxyConfig } from 'electron'
-import { bypassEntries, isBypassRange, parseBypassSubnet } from '@shared/proxy-bypass'
+import {
+  addressGroups,
+  bypassEntries,
+  isBypassRange,
+  parseBypassSubnet,
+} from '@shared/proxy-bypass'
 
 const PAC_TYPES: Readonly<Record<string, string>> = {
   http: 'PROXY',
@@ -90,11 +96,32 @@ function pacProxies(rules: string): { plain: string; secure: string } {
   return { plain: answer(by.get('http')), secure: answer(by.get('https')) }
 }
 
-/** A session's proxy with the ranges of its bypass list in a form Chromium applies. */
-export function withBypassRanges(config: ProxyConfig): ProxyConfig {
+/** The domain an entry names with nothing else: no scheme, port, pattern, address or `<local>`. */
+function plainDomain(entry: string): string | null {
+  const name = /^\.?([^\s.:/*<>[\]-][^\s:/*<>[\]]*?)\.?$/.exec(entry)?.[1]
+  return name && !addressGroups(name) ? name : null
+}
+
+/** The entries with a rule for each plain domain and one for its subdomains, none of them twice. */
+function withSubdomains(entries: readonly string[]): string[] {
+  const rules = new Map<string, string>()
+  for (const entry of entries) {
+    const domain = plainDomain(entry)
+    for (const rule of domain ? [domain, `*.${domain}`] : [entry]) {
+      const key = rule.toLowerCase()
+      if (!rules.has(key)) rules.set(key, rule)
+    }
+  }
+  return [...rules.values()]
+}
+
+/** A session's proxy with its bypass list in a form Chromium applies as the agent host does. */
+export function withBypassRules(config: ProxyConfig): ProxyConfig {
   const entries = bypassEntries(config.proxyBypassRules ?? '')
-  if (!config.proxyRules || !entries.some(isBypassRange)) return config
-  const kept = entries.filter((entry) => !isBypassRange(entry) || parseBypassSubnet(entry))
+  if (!config.proxyRules || entries.length === 0) return config
+  const kept = withSubdomains(entries).filter(
+    (entry) => !isBypassRange(entry) || parseBypassSubnet(entry),
+  )
   if (!kept.some((entry) => parseBypassSubnet(entry)?.port)) {
     const rules = kept.map((entry) => {
       const subnet = parseBypassSubnet(entry)

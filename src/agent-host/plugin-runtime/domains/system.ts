@@ -17,10 +17,10 @@ import {
 } from '@shared/plugin-system'
 import type { PluginHostParts } from '../../host/plugin-domains'
 import { t } from '../../i18n'
-import { optionalText, options, text } from '../args'
+import { optionalText, options, PATH_CHARS, text } from '../args'
 import type { PluginCallContext, PluginDomain } from '../call'
 import { placeEngine, type PlaceEngine } from '../place-engine'
-import { PATH_CHARS, within } from '../places'
+import { within } from '../places'
 import { UserActions } from '../user-actions'
 
 /** The most characters, as JSON, a notification hands back when it is clicked. */
