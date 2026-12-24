@@ -55,6 +55,12 @@
   },
   "agents": {
     "title": "Your agents are ready",
+    "foundTitle": "Found your agents",
+    "unstartedTitle": "{{agent}} couldn't start",
+    "unstartedTitleAll": "Your agents couldn't start",
+    "unstartedLead": "Kettu found it on this computer, but it didn't start. Try again, or skip for now and check Settings › Agents later.",
+    "unstartedLeadAll": "Kettu found these on this computer, but none of them started. Try again, or skip for now and check Settings › Agents later.",
+    "unstartedHint": "It gave no reason.",
     "lead": "Kettu found these on this computer and uses the sign-ins you already have in the terminal.",
     "ready": "Ready",
     "note": "Add or remove agents any time in Settings › Agents.",

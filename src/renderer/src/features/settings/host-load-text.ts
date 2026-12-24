@@ -1,5 +1,12 @@
 // The words and figures a host's load is shown in, shared by Settings and New session's host menu.
 
+import type { IconSvgElement } from '@hugeicons/react'
+import {
+  BatteryCharging01Icon,
+  BatteryEmptyIcon,
+  BatteryFullIcon,
+  BatteryLowIcon,
+} from '@hugeicons/core-free-icons'
 import {
   BATTERY_CRITICAL_PERCENT,
   BATTERY_WARN_PERCENT,
@@ -68,4 +75,11 @@ export function batteryLevel(battery: HostBattery): LimitLevel {
 export function wattsText(watts: number): string {
   const rounded = Math.round(watts * 10) / 10
   return `${(rounded === 0 ? 0 : rounded).toFixed(1).replace(/\.0$/, '')} W`
+}
+
+export function batteryIcon(battery: HostBattery): IconSvgElement {
+  if (battery.charging) return BatteryCharging01Icon
+  if (battery.percent === undefined) return BatteryFullIcon
+  if (battery.percent <= BATTERY_CRITICAL_PERCENT) return BatteryEmptyIcon
+  return battery.percent <= BATTERY_WARN_PERCENT ? BatteryLowIcon : BatteryFullIcon
 }

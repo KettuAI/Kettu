@@ -5,6 +5,7 @@
 // client closes it. Everything for one artifact runs in turn, so a version and an operation never
 // interleave.
 
+import { append } from '@shared/append'
 import {
   applyCanvasOps,
   CANVAS_FILE,
@@ -471,7 +472,7 @@ export class LiveCanvases {
         throw error
       }
       live.doc = doc
-      live.pending.push(...ops)
+      append(live.pending, ops)
       live.seq++
       live.saveFailures = 0
       live.closeAfterSave = false

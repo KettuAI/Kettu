@@ -62,6 +62,7 @@ import {
 } from './project-repositories'
 import { detectProjectIcons, prepareProjectIconImage, ProjectIconCache } from './project-icons'
 import { moveClientPath } from '@shared/client-moves'
+import { KeyedTurns, mergeDuplicateProjects } from './project-duplicates'
 import { folderGone } from './project-move/gone'
 import { newMoves, type ProjectFolderMove } from '@shared/project-move'
 import type { JsonFile, ProjectRecord, ProjectsFile } from './storage'
@@ -141,6 +142,7 @@ export class Projects {
   private readonly iconCache: ProjectIconCache | null
   private readonly iconDataUrls = new Map<string, string>()
   private readonly inFlightResolve = new Map<string, Promise<string>>()
+  private readonly adding = new KeyedTurns()
   private readonly activeDeepScans = new Map<
     string,
     { scanId: string; controller: AbortController }
@@ -206,7 +208,9 @@ export class Projects {
     const file = await this.deps.file.load()
     this.groups = parseProjectGroups(file.projectGroups)
     const validGroupIds = new Set(this.groups.map((group) => group.id))
-    this.records = file.projects.map((record) => {
+    const single = mergeDuplicateProjects(file.projects, (value) => this.key(value))
+    const merge = single.length < file.projects.length && (await this.deps.file.keepCopy('merge'))
+    this.records = (merge ? single : file.projects).map((record) => {
       const seen = new Set<string>([this.key(record.path)])
       const folders = (record.folders ?? []).filter((folder) => {
         const key = this.key(folder)
@@ -278,6 +282,7 @@ export class Projects {
     this.pinnedProjectOrder = loadedPinnedOrder.length > 0 ? loadedPinnedOrder : undefined
     this.followedMoves = [...(file.followedMoves ?? [])]
     this.botWorkspacesSorted = file.botWorkspacesSorted === true
+    if (merge) this.save()
     this.iconDataUrls.clear()
     await Promise.all([this.hydrateIcons(), this.refreshMissing(false)])
   }
@@ -1045,7 +1050,22 @@ export class Projects {
       }
     }
     const canonical = await this.resolveDirectory(value)
-    const asNew = options?.asNew === true && (await this.lostOwners(canonical)).length > 0
+    // One at a time for a folder, so the next finds the project this one makes.
+    const record = await this.adding.run(this.key(canonical), () =>
+      this.openOrCreate(canonical, trimmedName, options?.asNew === true),
+    )
+    this.missing.set(this.key(canonical), false)
+    await this.scan([record])
+    this.changed()
+    return this.toProject(record)
+  }
+
+  private async openOrCreate(
+    canonical: string,
+    trimmedName: string | undefined,
+    wantsNew: boolean,
+  ): Promise<ProjectRecord> {
+    const asNew = wantsNew && (await this.lostOwners(canonical)).length > 0
     const existing = asNew ? undefined : await this.projectToOpen(canonical)
     if (existing) {
       const wasArchived = existing.archivedAt !== undefined
@@ -1062,10 +1082,7 @@ export class Projects {
           existing.customName = true
         }
       }
-      this.missing.set(this.key(canonical), false)
-      await this.scan([existing])
-      this.changed()
-      return this.toProject(existing)
+      return existing
     }
     this.deps.checkFolder?.(canonical)
     const now = this.now()
@@ -1082,10 +1099,7 @@ export class Projects {
       ...(places.length > 0 ? { order: Math.max(...places) + 1 } : {}),
     }
     this.records.push(created)
-    this.missing.set(this.key(canonical), false)
-    await this.scan([created])
-    this.changed()
-    return this.toProject(created)
+    return created
   }
 
   /** The projects as they are stored, archived ones too. */
@@ -1728,6 +1742,11 @@ export class Projects {
   }
 
   private changed(): void {
+    this.save()
+    this.notify()
+  }
+
+  private save(): void {
     this.deps.file.save({
       version: 1,
       projects: this.records.map((record) => ({
@@ -1769,7 +1788,6 @@ export class Projects {
       ...(this.followedMoves.length > 0 ? { followedMoves: [...this.followedMoves] } : {}),
       ...(this.botWorkspacesSorted ? { botWorkspacesSorted: true } : {}),
     })
-    this.notify()
   }
 
   private notify(snapshot?: ProjectActivitySnapshot): void {

@@ -1,3 +1,5 @@
+import { lazySoon } from '@renderer/components/lazy-part'
+import { PartBoundary } from '@renderer/components/part-boundary'
 import {
   Fragment,
   useCallback,
@@ -53,7 +55,6 @@ import {
   ContextMenuTrigger,
 } from '@renderer/components/ui/context-menu'
 import { Tooltip, TooltipContent, TooltipTrigger } from '@renderer/components/ui/tooltip'
-import { AccountMenu } from '@renderer/features/account/account-menu'
 import { LockButton } from '@renderer/features/account/lock-button'
 import { identityOf } from '@renderer/features/account/model'
 import { PlanRing } from '@renderer/features/account/plan-ring'
@@ -97,6 +98,12 @@ import {
   togglePageVisibility,
 } from './sidebar-pages'
 import { SortableGroup, SortableList } from './sortable-list'
+
+const AccountMenu = lazySoon(() =>
+  import('@renderer/features/account/account-menu').then((module) => ({
+    default: module.AccountMenu,
+  })),
+)
 
 const MASK = '\u2022'.repeat(8)
 
@@ -709,7 +716,11 @@ function ActivityAccountButton({ tabIndex }: { tabIndex: number }) {
         side="right"
         className="ui-as-user-pop kettu-ab-pop kettu-ab-account-pop"
       >
-        {open && <AccountMenu identity={identity} close={close} />}
+        {open && (
+          <PartBoundary>
+            <AccountMenu identity={identity} close={close} />
+          </PartBoundary>
+        )}
       </Popover>
     </span>
   )

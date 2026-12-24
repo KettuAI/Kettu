@@ -122,7 +122,7 @@ import {
   settingsPlace,
   type SettingsPart,
   type SettingsSection,
-} from '@shared/settings-catalog'
+} from '@shared/settings-places'
 import type { UnsavedGuardScope } from '@shared/unsaved-guard'
 
 /** Pre-filled New Bot draft opened from "Edit first" on a create_bot proposal card. */
@@ -2192,7 +2192,7 @@ export function paneAgent(layout: Layout, paneId: string): AgentId | null {
 }
 
 /** Applies a resolved default agent to a New session pane without marking it as an explicit user pick. */
-export function applyDefaultPaneAgent(paneId: string, agentId: AgentId): void {
+export function applyDefaultPaneAgent(paneId: string, agentId: AgentId | null): void {
   const view = findPane(useViewStore.getState().layout, paneId)?.view
   if (view?.kind !== 'new') return
   const next: Extract<PaneView, { kind: 'new' }> = { ...view, agentId }

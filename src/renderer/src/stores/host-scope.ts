@@ -521,6 +521,7 @@ export function cachedHostSettingsStateOf(hostId: string | null): {
 /** Reactive read of the agent a target host's settings start new sessions with, and whether it is off. */
 export function useHostDefaultAgent(hostId: string | null): {
   defaultAgent: AgentId | null
+  chosen: boolean
   loaded: boolean
   disabled: boolean
 } {
@@ -530,6 +531,7 @@ export function useHostDefaultAgent(hostId: string | null): {
       const defaultAgent = startingAgent(s.settings.general)
       return {
         defaultAgent,
+        chosen: s.settings.general.defaultAgent !== null,
         loaded: s.loaded,
         disabled: defaultAgent !== null && s.settings.disabledAgents.includes(defaultAgent),
       }
