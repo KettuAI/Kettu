@@ -192,14 +192,15 @@ const RETRY_AFTER_KEYS = new Set([
   'retry_delay',
 ])
 
+// Spaces before a comma or an "and" and after it are apart, so that there is one way to read a list.
 const RELATIVE_DURATION_PHRASE_RE =
-  /\b(?:resets?|reset|try\s+again|retry|available\s+again)\s+(?:in|after)\s+(\d+(?:\.\d+)?\s*(?:days?|d|hours?|hrs?|hr|h|minutes?|mins?|min|m|seconds?|secs?|sec|s)(?:\s*(?:,|\band\b)?\s*\d+(?:\.\d+)?\s*(?:days?|d|hours?|hrs?|hr|h|minutes?|mins?|min|m|seconds?|secs?|sec|s))*)(?![a-z0-9])/i
+  /\b(?:resets?|reset|try\s+again|retry|available\s+again)\s+(?:in|after)\s+(\d+(?:\.\d+)?\s*(?:days?|d|hours?|hrs?|hr|h|minutes?|mins?|min|m|seconds?|secs?|sec|s)(?:\s*(?:(?:,|\band\b)\s*)?\d+(?:\.\d+)?\s*(?:days?|d|hours?|hrs?|hr|h|minutes?|mins?|min|m|seconds?|secs?|sec|s))*)(?![a-z0-9])/i
 
 const DURATION_TOKEN_RE =
   /(\d+(?:\.\d+)?)\s*(days?|d|hours?|hrs?|hr|h|minutes?|mins?|min|m|seconds?|secs?|sec|s)(?![a-z])/gi
 
 const STRICT_DURATION_STRING_RE =
-  /^\s*(\d+(?:\.\d+)?\s*(?:ms|milliseconds?|days?|d|hours?|hrs?|hr|h|minutes?|mins?|min|m|seconds?|secs?|sec|s)(?:\s*(?:,|\band\b)?\s*\d+(?:\.\d+)?\s*(?:ms|milliseconds?|days?|d|hours?|hrs?|hr|h|minutes?|mins?|min|m|seconds?|secs?|sec|s))*)\s*$/i
+  /^\s*(\d+(?:\.\d+)?\s*(?:ms|milliseconds?|days?|d|hours?|hrs?|hr|h|minutes?|mins?|min|m|seconds?|secs?|sec|s)(?:\s*(?:(?:,|\band\b)\s*)?\d+(?:\.\d+)?\s*(?:ms|milliseconds?|days?|d|hours?|hrs?|hr|h|minutes?|mins?|min|m|seconds?|secs?|sec|s))*)\s*$/i
 
 const STRICT_DURATION_PART_RE =
   /(\d+(?:\.\d+)?)\s*(ms|milliseconds?|days?|d|hours?|hrs?|hr|h|minutes?|mins?|min|m|seconds?|secs?|sec|s)(?![a-z])/gi

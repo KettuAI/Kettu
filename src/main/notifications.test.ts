@@ -434,6 +434,26 @@ describe('notification focus detection against auxiliary panel windows (#7516)',
     expect(mockPlay).toHaveBeenCalledWith('glass')
   })
 
+  it('notifies a new pairing request that has the number of one that ended', () => {
+    FakeBrowserWindow.focused = null
+    const settings = settingsWith({ sound: false })
+    const notify = (event: DiscoveryRequestEvent): void => notifyDiscovery(event, settings, vi.fn())
+    notify(discoveryConfirmEvent(1))
+    // Its device confirming the code sends the same request again.
+    notify(discoveryConfirmEvent(1))
+    expect(mockNotificationShow).toHaveBeenCalledTimes(1)
+
+    // The end of another request leaves the record alone.
+    notify({ requestId: 2, request: { state: 'closed', reason: 'cancelled' } })
+    notify(discoveryConfirmEvent(1))
+    expect(mockNotificationShow).toHaveBeenCalledTimes(1)
+
+    // The remote host stopped; the next one counts from 1 again.
+    notify({ requestId: 1, request: { state: 'closed', reason: 'stopped' } })
+    notify(discoveryConfirmEvent(1))
+    expect(mockNotificationShow).toHaveBeenCalledTimes(2)
+  })
+
   it('applies main-window-only focus checks in notifyNotice', () => {
     const mainWindow = new FakeBrowserWindow()
     const devtoolsWindow = createDevToolsWindow('DevTools') as unknown as FakeBrowserWindow

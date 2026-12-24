@@ -13,6 +13,10 @@ to `/bridge/<server>` asking to upgrade to `kettu-mcp`, with the token, the fold
 in and the agent; after Kettu answers `101 Switching Protocols`, the connection carries the
 client's newline-separated JSON-RPC both ways, unchanged.
 
+Without that environment, as in a terminal, it reads the address and the key from `mcp-bridge.txt` in
+the data folder of the Kettu that runs: the desktop app's, else the daemon's. `--data <folder>` names
+the only folder to look in.
+
 It connects only to a loopback address. When Kettu is not running, or refuses the connection, it
 writes one line to stderr and exits with status 1; it never starts Kettu.
 

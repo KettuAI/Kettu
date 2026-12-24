@@ -704,6 +704,7 @@ export class HostAdmin {
         sessionId: message.sessionId,
         title,
         body,
+        ...(message.parts ? { parts: message.parts } : {}),
         ...(message.agentId !== undefined ? { agentId: message.agentId } : {}),
         ...(message.changedFiles !== undefined ? { changedFiles: message.changedFiles } : {}),
         ...(message.backgroundTasks !== undefined

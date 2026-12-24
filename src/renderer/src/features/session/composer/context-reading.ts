@@ -1,12 +1,13 @@
 // What the context's button on the composer's tray reads, shared with a theme's own drawing of it.
 
-import { useState } from 'react'
-import type { ContextReport } from '@shared/context'
+import { useEffect, useState } from 'react'
+import type { ContextEstimates, ContextReport } from '@shared/context'
 import type { LastRequest } from '@shared/model-requests'
 import { shownCacheHitShare } from '@shared/prompt-cache'
 import type { SessionUsage } from '@shared/thread'
 import { usageTone, type UsageTone } from '@renderer/features/sidebar/plan-usage'
-import { useUsageStore } from '@renderer/stores/usage'
+import { errorMessage, host } from '@renderer/lib/host'
+import { answersContext, contextReadWait, loadContext, useUsageStore } from '@renderer/stores/usage'
 import { shownUsage } from './context-bar'
 
 /** The context's usage level, which colors its ring: see usageTone for the four. */
@@ -29,6 +30,60 @@ export function useContextReading(
   const read = pushed ?? (closed ? closedReport(context, cached) : cached)
   const shown = shownUsage(usage, read?.breakdown ?? null)
   return { pushed, read, shown, pending: Boolean(shown?.pending) }
+}
+
+/**
+ * Reads the context for `key` while `wanted`: once for each count, whatever the answer says, and no
+ * sooner than the pause after the last read.
+ */
+export function useContextRead(sessionId: string, key: string | null, wanted: boolean): void {
+  const due = useUsageStore((s) => {
+    const report = s.context[sessionId]
+    return wanted && key !== null && !report?.loading && !answersContext(report, key)
+  })
+  useEffect(() => {
+    if (!due || key === null) return
+    const wait = contextReadWait(sessionId)
+    if (wait === 0) {
+      loadContext(sessionId, key)
+      return
+    }
+    const timer = setTimeout(() => loadContext(sessionId, key), wait)
+    return () => clearTimeout(timer)
+  }, [due, sessionId, key])
+}
+
+type EstimateReading = { estimates: ContextEstimates | null } | { error: string }
+
+/**
+ * What the agent can load, read once it is first `wanted` and kept from then on, so that hiding
+ * the section and showing it again neither reads nor empties it.
+ */
+export function useContextEstimates(sessionId: string, closed: boolean, wanted: boolean) {
+  const [reading, setReading] = useState<EstimateReading | null>(null)
+  const [attempt, setAttempt] = useState(0)
+  const [started, setStarted] = useState(wanted)
+  if (wanted && !started) setStarted(true)
+  useEffect(() => {
+    if (closed || !started) return
+    let current = true
+    host('sessions.contextEstimates', { sessionId }).then(
+      (estimates) => {
+        if (current) setReading({ estimates })
+      },
+      (error: unknown) => {
+        if (current) setReading({ error: errorMessage(error) })
+      },
+    )
+    return () => {
+      current = false
+    }
+  }, [attempt, closed, sessionId, started])
+  const retry = () => {
+    setReading(null)
+    setAttempt((n) => n + 1)
+  }
+  return { reading, retry }
 }
 
 /** The share `shownCacheHitShare` gives for the session, remembering the one it gave before. */

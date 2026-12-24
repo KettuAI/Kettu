@@ -881,7 +881,10 @@ export type PluginSettingValue = keyof KettuSettings extends never
 export interface KettuCalls {
   /** The newest plugin API version this Kettu speaks. */
   'api.version': { args: []; result: number }
-  /** The interface language. */
+  /**
+   * The language set on the computer Kettu runs on. An app that is open on it may show another: what
+   * it asks for says so in the event's `locale`.
+   */
   'app.locale': { args: []; result: PluginLocale }
   /** The window's color mode; null where Kettu runs without a window. */
   'app.colorMode': { args: []; result: 'light' | 'dark' | null }
@@ -996,11 +999,12 @@ export interface KettuCalls {
   }
   /**
    * Needs `sessions.start` for a session this plugin started, or `sessions.control` for any session
-   * the user has in the sidebar. The thread shows the message under the plugin's name. A session
-   * that works gets it after its turn; with `now`, it joins the turn or, where the agent cannot
-   * take it in, stops the turn first. It never answers what a session asks the user: one that
-   * waits for an answer gets the message after it, `now` or not. `text` is at most 100,000
-   * characters.
+   * the user has in the sidebar. The thread shows the message under the plugin's name. It stops
+   * nothing: a session that works gets it between two steps or after its turn, once a call the user
+   * allowed has ended. With `now`, it joins the turn at once, which may stop what runs, or, where
+   * the agent cannot take it in, stops the turn first. It never answers what a session asks the
+   * user: one that waits for an answer gets the message after it, `now` or not. `text` is at most
+   * 100,000 characters.
    */
   'sessions.send': {
     args: [options: { id: string; text: string; now?: boolean }]
@@ -1264,7 +1268,7 @@ export interface KettuCalls {
    * the cursor names is gone, and the list is then read again from its start.
    */
   'workspace.tasks': {
-    args: [options?: { includeArchived?: boolean; limit?: number; cursor?: string }]
+    args: [options?: { includeArchived?: boolean; limit?: number; cursor?: string | null }]
     result: { tasks: WorkspaceTask[]; nextCursor: string | null }
   }
   /** Needs `workspace.read`: the workflows of the library, without their steps or instructions. */
@@ -1276,7 +1280,7 @@ export interface KettuCalls {
    * `workspace.tasks` is.
    */
   'workspace.artifacts': {
-    args: [options?: { limit?: number; cursor?: string }]
+    args: [options?: { limit?: number; cursor?: string | null }]
     result: { artifacts: WorkspaceArtifact[]; nextCursor: string | null }
   }
   /** Needs `workspace.read`: the agents a new session offers, without their accounts. */
@@ -2019,6 +2023,7 @@ export interface ViewRequest {
   view: string
   /** What the view was opened with, from an action's `open.params`; at most 8 entries of 200 characters. */
   params: Record<string, string>
+  /** The language of the app that asks, for this answer alone. */
   locale: PluginLocale
   /** With `sessions.summary`: what the view is shown beside. Left out without that permission. */
   context?: ViewContext
@@ -2106,6 +2111,7 @@ export interface UiMessage {
   /** The view the page is of, as the manifest names it. */
   view: string
   params: Record<string, string>
+  /** The language of the app that asks, for this answer alone. */
   locale: PluginLocale
   /** With `sessions.summary`: the session in front of the user and its project. */
   context?: ViewContext
@@ -2160,6 +2166,7 @@ export interface ViewActionRequest extends ViewRequest {
 export interface ActionRunRequest {
   /** The id the manifest declares the action by. */
   action: string
+  /** The language of the app that asks, for this answer alone. */
   locale: PluginLocale
   /** With `sessions.summary`: the session in front of the user and its project. */
   context?: ViewContext
@@ -2373,6 +2380,7 @@ export interface MentionSearchRequest {
   source: string
   /** What follows the `@`, at most 200 characters; empty right after the `@`. */
   query: string
+  /** The language of the app that asks, for this answer alone. */
   locale: PluginLocale
 }
 
@@ -2381,6 +2389,7 @@ export interface MentionContentRequest {
   source: string
   /** The `id` of the item. */
   item: string
+  /** The language of the app that asks, for this answer alone. */
   locale: PluginLocale
 }
 
@@ -2391,6 +2400,7 @@ export interface LinkCardRequest {
   url: string
   /** What the pattern's `{name}` parts matched, decoded, at most 200 characters each. */
   match: Record<string, string>
+  /** The language of the app that asks, for this answer alone. */
   locale: PluginLocale
 }
 
@@ -2570,6 +2580,7 @@ export interface TaskStepInfo {
  * than 100 events behind misses the next ones.
  */
 export interface KettuEvents {
+  /** The language set on the computer Kettu runs on changed. */
   'app.locale': { locale: PluginLocale }
   'app.colorMode': { colorMode: 'light' | 'dark' }
   /**
@@ -3944,7 +3955,7 @@ export interface UsageBucketsListOptions {
   source?: 'kettu' | 'log'
   /** Rows on a page, 500 by default and at most 2,000; more when one quarter hour has more. */
   limit?: number
-  cursor?: string
+  cursor?: string | null
 }
 
 /** What one agent used of one model in one project within a quarter of an hour. */
@@ -4786,6 +4797,7 @@ export interface SlotRunRequest {
   slot: SlotId
   /** The entry's `id` in the manifest. */
   id: string
+  /** The language of the app that asks, for this answer alone. */
   locale: PluginLocale
   /** For `menu.item`: the menu it was picked from. */
   in?: 'session' | 'project' | 'message' | 'composer'
@@ -4863,6 +4875,7 @@ export interface SlotItemRequest {
   slot: SlotId
   /** The entry's `id` in the manifest. */
   id: string
+  /** The language of the app that asks, for this answer alone. */
   locale: PluginLocale
   /** For `statusbar.item` and `board.status`, with `sessions.summary`: the session it shows in. */
   session?: SessionInfo
@@ -4873,6 +4886,7 @@ export interface SlotSearchRequest {
   id: string
   /** At most 500 characters. */
   query: string
+  /** The language of the app that asks, for this answer alone. */
   locale: PluginLocale
 }
 
@@ -4892,6 +4906,7 @@ export interface SlotSearchRow {
 export interface SlotExportRequest {
   /** The entry's `id` in the manifest. */
   id: string
+  /** The language of the app that asks, for this answer alone. */
   locale: PluginLocale
   of: 'conversation' | 'artifact'
   title: string

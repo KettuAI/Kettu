@@ -565,29 +565,31 @@ export function McpCallsTab({ server }: { server: MarketServer }) {
           {view === 'empty' ? (
             <p className="k-mcp-muted">{t(failed ? 'mcp.page.noFailed' : 'mcp.page.noCalls')}</p>
           ) : (
-            <table className="k-mcp-calls">
-              <thead>
-                <tr>
-                  <th>{t('mcp.page.col.time')}</th>
-                  <th>{t('mcp.page.col.tool')}</th>
-                  <th>{t('mcp.page.col.session')}</th>
-                  <th className="k-mcp-num">{t('mcp.page.col.duration')}</th>
-                  <th className="k-mcp-num">{t('mcp.page.col.size')}</th>
-                  <th>{t('mcp.page.col.result')}</th>
-                </tr>
-              </thead>
-              <tbody>
-                {calls!.map((call, i) => (
-                  <CallRow
-                    key={`${call.at}-${i}`}
-                    server={server}
-                    call={call}
-                    open={open === i}
-                    toggle={() => setOpen(open === i ? null : i)}
-                  />
-                ))}
-              </tbody>
-            </table>
+            <div className="k-mcp-calls-scroll">
+              <table className="k-mcp-calls">
+                <thead>
+                  <tr>
+                    <th>{t('mcp.page.col.time')}</th>
+                    <th>{t('mcp.page.col.tool')}</th>
+                    <th>{t('mcp.page.col.session')}</th>
+                    <th className="k-mcp-num">{t('mcp.page.col.duration')}</th>
+                    <th className="k-mcp-num">{t('mcp.page.col.size')}</th>
+                    <th>{t('mcp.page.col.result')}</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {calls!.map((call, i) => (
+                    <CallRow
+                      key={`${call.at}-${i}`}
+                      server={server}
+                      call={call}
+                      open={open === i}
+                      toggle={() => setOpen(open === i ? null : i)}
+                    />
+                  ))}
+                </tbody>
+              </table>
+            </div>
           )}
         </>
       )}
@@ -618,10 +620,10 @@ function CallRow({
     <Fragment>
       <tr data-failed={failed ? '' : undefined}>
         <td title={monthDayTime(call.at)}>{clockTime(call.at)}</td>
-        <td>
+        <td className="k-mcp-call-text" title={call.tool}>
           <code className="k-mkt-mono">{call.tool}</code>
         </td>
-        <td>
+        <td className="k-mcp-call-text">
           {call.sessionId ? (
             <button
               type="button"

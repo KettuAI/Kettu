@@ -20,6 +20,7 @@ export function useLiveJob(
       title: request.title,
       status: request.status,
       branch: request.branch,
+      agentId: request.agentId,
       ...(level ? { level } : {}),
       sessionId: request.sessionId,
     },

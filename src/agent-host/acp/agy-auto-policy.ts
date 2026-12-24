@@ -27,6 +27,8 @@ import {
 } from '../command-safety'
 import { t } from '../i18n'
 import { SERVICE_NAME } from '../service-name'
+import { withoutEnvironmentReads } from './agy-inline-env'
+import { ENV_ASSIGN, SAFE_ENV_VAR, withoutHarmlessAssignments } from './agy-shell-variables'
 import {
   agyMcpOrigin,
   agyOwnKettuToolName,
@@ -94,6 +96,8 @@ export interface AgyEvalContext {
   readonly agentHome?: string
   /** Non-default agy app_data_dir (e.g. 'antigravity' for imported IDE sessions). */
   readonly agyAppDataDir?: string
+  /** The shell exports every variable it sets, as `sh -ac` does. */
+  readonly exportsAssignments?: boolean
 }
 
 const OWN_PREFIX = `mcp_${SERVICE_NAME}_`
@@ -332,10 +336,6 @@ const SCRIPT_INTERPRETERS = new Set([
   'php',
 ])
 const PYTHON_CMD = /^(?:python|pypy)[\d.]*$|^py$/
-
-/** 仅允许在命令前缀中直接传递的无害环境变量名（PATH / LD_PRELOAD 等仍视为风险）。 */
-const SAFE_ENV_VAR =
-  /^(?:CI|NODE_ENV|DEBUG|PORT|HOST|TZ|LANG|LANGUAGE|LC_[A-Z0-9_]+|TERM|COLUMNS|LINES|FORCE_COLOR|NO_COLOR|CLICOLOR(?:_FORCE)?|VERBOSE|LOG_LEVEL|RUST_LOG|RUST_BACKTRACE|PYTHONUNBUFFERED|PYTHONDONTWRITEBYTECODE|NODE_NO_WARNINGS|GOOS|GOARCH|CGO_ENABLED|ELECTRON_RUN_AS_NODE|KETTU_[A-Z0-9_]+|(?:VITE|NEXT_PUBLIC|REACT_APP|PUBLIC)_[A-Z0-9_]+)$/
 
 /** 第三方 MCP 极高危破坏/不可逆词元（命中即标 destructive 且不提供本会话允许）。 */
 const MCP_DESTRUCTIVE_TOKENS = new Set([
@@ -1126,7 +1126,7 @@ export function buildSessionGrantOption(scope: AgySessionGrantScope): Permission
 
 type ClauseOperator = '&&' | '||' | ';' | '&' | '|'
 
-interface ParsedClause {
+export interface ParsedClause {
   words: string[]
   /** 文件写入重定向目标（已排除 /dev/null 和 fd 重定向）。 */
   writeRedirects: string[]
@@ -1138,9 +1138,11 @@ interface ParsedClause {
   pipedFromPrev: boolean
   /** The operator before this clause; a newline counts as `;`. */
   operator: ClauseOperator
+  /** A word looks like an assignment, but its quotes make it an ordinary word. */
+  quotedAssignment?: boolean
 }
 
-interface ParsedCommand {
+export interface ParsedCommand {
   clauses: ParsedClause[]
   /** 命令替换 `$(...)` 或反引号内部的子命令文本。 */
   substitutions: string[]
@@ -1175,6 +1177,9 @@ export function parseShellCommand(command: string, shell: Shell = 'posix'): Pars
   let heredocBody: string | null = null
   let word: string | null = null
   let wordQuoted = false
+  // The word had its first `=` before any quote.
+  let wordAssigns = false
+  let quotedAssignment = false
   let pipedFromPrev = false
   let operator: ClauseOperator = ';'
   let pendingRedirect: 'read' | 'write' | 'heredoc' | null = null
@@ -1211,9 +1216,11 @@ export function parseShellCommand(command: string, shell: Shell = 'posix'): Pars
 
   const endWord = (): void => {
     if (word !== null) {
+      if (!wordAssigns && ENV_ASSIGN.test(word)) quotedAssignment = true
       pushWord(word, wordQuoted)
       word = null
       wordQuoted = false
+      wordAssigns = false
     }
   }
 
@@ -1221,7 +1228,16 @@ export function parseShellCommand(command: string, shell: Shell = 'posix'): Pars
     endWord()
     if (pendingRedirect !== null) return false
     if (words.length > 0 || writeRedirects.length > 0 || readRedirects.length > 0) {
-      clauses.push({ words, writeRedirects, readRedirects, heredocBody, pipedFromPrev, operator })
+      clauses.push({
+        words,
+        writeRedirects,
+        readRedirects,
+        heredocBody,
+        pipedFromPrev,
+        operator,
+        ...(quotedAssignment ? { quotedAssignment } : {}),
+      })
+      quotedAssignment = false
       operator = nextOperator
       words = []
       writeRedirects = []
@@ -1738,6 +1754,7 @@ export function parseShellCommand(command: string, shell: Shell = 'posix'): Pars
       return unparseableResult()
     }
 
+    if (c === '=' && !wordQuoted) wordAssigns = true
     word = (word ?? '') + c
     i++
   }
@@ -1753,8 +1770,6 @@ function commandBaseName(word: string): string {
   const base = word.slice(Math.max(word.lastIndexOf('/'), word.lastIndexOf('\\')) + 1)
   return base.toLowerCase().replace(/\.(?:exe|cmd|bat|com|ps1)$/, '')
 }
-
-const ENV_ASSIGN = /^([A-Za-z_][A-Za-z0-9_]*)\+?=/
 
 /** 命令评估的内部结果。 */
 interface CommandVerdict {
@@ -2128,6 +2143,25 @@ export function evaluateAgyCommand(
     }
   }
 
+  const forms =
+    shell === 'posix' && !ctx.exportsAssignments
+      ? withoutHarmlessAssignments(
+          parsed,
+          ctx.platform ?? process.platform,
+          ctx.homeDir ?? os.homedir(),
+        )
+      : null
+  return (forms ?? [parsed])
+    .map((form) => evaluateParsedCommand(form, ctx, depth, shell))
+    .reduce(worseVerdict)
+}
+
+function evaluateParsedCommand(
+  parsed: ParsedCommand,
+  ctx: AgyEvalContext,
+  depth: number,
+  shell: Shell,
+): CommandVerdict {
   let verdict: CommandVerdict = SAFE_VERDICT
 
   // 1. 递归评估所有 $(...) 与反引号子命令。
@@ -2562,7 +2596,8 @@ function evaluateShellInterpreter(
   if (args.length === 1 && (args[0] === '--version' || args[0] === '-v')) return SAFE_VERDICT
   // sh -c "..." / bash -lc "..." / zsh -c "..."
   if (args.length >= 2 && /^-[A-Za-z]*c$/.test(args[0]!)) {
-    return evaluateAgyCommand(args[1]!, ctx, depth + 1)
+    const exportsAssignments = ctx.exportsAssignments || /[ak]/.test(args[0]!)
+    return evaluateAgyCommand(args[1]!, { ...ctx, exportsAssignments }, depth + 1)
   }
   if (heredocBody !== null) {
     return evaluateAgyCommand(heredocBody, ctx, depth + 1)
@@ -2604,7 +2639,11 @@ const NODE_VALUE_FLAGS = new Set([
 
 function evaluateInlineSnippets(head: string, snippets: readonly string[]): CommandVerdict {
   let verdict: CommandVerdict = SAFE_VERDICT
-  for (const code of snippets) {
+  for (const snippet of snippets) {
+    const code =
+      NODE_LIKE_INTERPRETERS.has(head) || head === 'deno'
+        ? withoutEnvironmentReads(snippet)
+        : snippet
     if (INLINE_DESTRUCTIVE.test(code)) {
       verdict = worseVerdict(verdict, {
         safe: false,

@@ -1,6 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import type { MainToRemoteHost, RemoteHostToMain } from '@shared/host-control'
 import { deviceId } from '@shared/remote/device'
+import type { DiscoveryRequestEvent } from '@shared/remote/discovery'
 import type { ClientRelayNodes, HostStatus } from '@shared/remote/hosts'
 import { importKeyPair } from '@shared/remote/noise'
 import type { UtilityHostConfig } from './utility-host'
@@ -1189,5 +1190,37 @@ describe('RemoteHost inbox requests (#8976)', () => {
     await host.stop()
     expect(host.pendingInboxAsks()).toEqual([])
     expect(shown.at(-1)).toEqual([])
+  })
+})
+
+describe('RemoteHost account pairing requests (#10809)', () => {
+  it('ends the open request when its process exits, as the next one numbers from 1 again', async () => {
+    const { host } = createRemoteHost()
+    const events: DiscoveryRequestEvent[] = []
+    const deps = (host as unknown as { deps: { discoveryChanged?: unknown } }).deps
+    deps.discoveryChanged = (event: DiscoveryRequestEvent) => events.push(event)
+    await host.setEnabled(true)
+    const child = fakeHosts.instances[0]!
+    const nonce = Buffer.alloc(32).toString('base64url')
+    child.emit({
+      type: 'remote-host:discovery',
+      event: {
+        requestId: 1,
+        request: {
+          state: 'confirm',
+          code: '123456',
+          device: { name: 'Phone', model: 'iPhone', kind: 'ios', platform: 'iOS 27', known: false },
+          startedAt: 1,
+          expiresAt: 60_001,
+          deviceConfirmed: false,
+          transcript: { hash: nonce, hostNonce: nonce, deviceNonce: nonce },
+        },
+      },
+    })
+    expect(events).toMatchObject([{ requestId: 1, request: { state: 'confirm' } }])
+
+    child.config.onExit?.(false)
+    expect(events[1]).toEqual({ requestId: 1, request: { state: 'closed', reason: 'stopped' } })
+    await host.stop()
   })
 })

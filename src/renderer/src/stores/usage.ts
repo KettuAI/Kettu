@@ -2,7 +2,7 @@ import { useMemo } from 'react'
 import { create } from 'zustand'
 import { useShallow } from 'zustand/react/shallow'
 import { BoundedMap } from '@renderer/lib/bounded-map'
-import { CONTEXT_REFRESH_MS, type ContextReport } from '@shared/context'
+import { CONTEXT_REFRESH_MS, contextKey, type ContextReport } from '@shared/context'
 export type { ContextReport } from '@shared/context'
 import type { ResetSpendCode } from '@shared/agent-host'
 import type { AgentId } from '@shared/thread'
@@ -168,9 +168,15 @@ function readUsageView(): UsageViewMode {
   return readJson<unknown>(USAGE_VIEW_STORAGE, 'usage') === 'quota' ? 'quota' : 'usage'
 }
 
+/** A report read on demand. */
+export interface ReadContextReport extends ContextReport {
+  /** The usage the last finished read was for, which the count it gave need not equal. */
+  asked?: string
+}
+
 interface UsageStore {
   /** Each session's last context breakdown. */
-  context: Record<string, ContextReport>
+  context: Record<string, ReadContextReport>
   status: UsageStatus | null
   /** Today's tokens on the window's hosts, for the sidebar; null until read. */
   today: number | null
@@ -305,14 +311,17 @@ export function setUsageHostFilter(hostFilter: string | null): void {
 
 let nextContextRequest = 0
 const contextInFlight = new Map<string, number>()
+/** When each session's last read began, then ended. */
+const contextReadAt = new Map<string, number>()
 
-function setReport(sessionId: string, report: ContextReport): void {
+function setReport(sessionId: string, report: ReadContextReport): void {
   useUsageStore.setState((s) => ({ context: { ...s.context, [sessionId]: report } }))
 }
 
 /** Drops a session's cached context breakdown and invalidates any in-flight context read. */
 export function clearSessionContext(sessionId: string): void {
   contextInFlight.delete(sessionId)
+  contextReadAt.delete(sessionId)
   useUsageStore.setState((s) => {
     if (!(sessionId in s.context)) return s
     const context = { ...s.context }
@@ -321,26 +330,41 @@ export function clearSessionContext(sessionId: string): void {
   })
 }
 
+/** Whether a finished read was for `key`, whatever count it gave. */
+export const answersContext = (report: ReadContextReport | undefined, key: string): boolean =>
+  report !== undefined && (report.key === key || report.asked === key)
+
+/** How long until a session's context may be read again without someone asking for it. */
+export function contextReadWait(sessionId: string): number {
+  const at = contextReadAt.get(sessionId)
+  return at === undefined ? 0 : Math.max(0, at + CONTEXT_REFRESH_MS - Date.now())
+}
+
 /** Reads a report on demand for hosts without a pushed snapshot, or retries a stale snapshot. */
 export function loadContext(sessionId: string, key: string, force = false): void {
   const current = useUsageStore.getState().context[sessionId]
-  const fresh = current?.breakdown && Date.now() - current.breakdown.observedAt < CONTEXT_REFRESH_MS
-  if (current && (current.loading || (!force && fresh && current.key === key && !current.error)))
+  const fresh = contextReadWait(sessionId) > 0
+  if (
+    current &&
+    (current.loading || (!force && fresh && answersContext(current, key) && !current.error))
+  )
     return
+  contextReadAt.set(sessionId, Date.now())
   const requestId = ++nextContextRequest
   contextInFlight.set(sessionId, requestId)
+  // What the last read gave stays as it was until this one ends, its failure included.
   setReport(sessionId, {
-    key,
-    breakdown: current?.breakdown ?? null,
+    ...(current ?? { key: '', breakdown: null, error: null }),
     loading: true,
-    error: null,
   })
   host('sessions.context', { sessionId })
     .then((breakdown) => {
       if (contextInFlight.get(sessionId) !== requestId) return
       contextInFlight.delete(sessionId)
+      contextReadAt.set(sessionId, Date.now())
       setReport(sessionId, {
-        key: breakdown ? `${breakdown.used}/${breakdown.size}` : key,
+        key: breakdown ? contextKey(breakdown) : key,
+        asked: key,
         breakdown,
         loading: false,
         error: null,
@@ -349,8 +373,10 @@ export function loadContext(sessionId: string, key: string, force = false): void
     .catch((error: unknown) => {
       if (contextInFlight.get(sessionId) !== requestId) return
       contextInFlight.delete(sessionId)
+      contextReadAt.set(sessionId, Date.now())
       setReport(sessionId, {
         key,
+        asked: key,
         breakdown: current?.breakdown ?? null,
         loading: false,
         error: errorMessage(error),

@@ -816,6 +816,8 @@ export class OpenCodeConnection implements AgentConnection {
           ownTitles: 'sent',
           logout: false,
           steering: true,
+          quietSteering: true,
+          stepSteering: true,
           rewind: true,
           rewindFiles: true,
           mcpHttp: true,
