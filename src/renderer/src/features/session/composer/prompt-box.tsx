@@ -2217,7 +2217,7 @@ export const PromptBox = memo(function PromptBox({
                     }
                   }}
                   className={cn(
-                    'relative isolate min-h-0 flex-1 scroll-fade-y overflow-y-auto overscroll-contain',
+                    'relative isolate min-h-0 flex-1 scroll-fade-y scrollbar-gutter-stable overflow-y-auto overscroll-contain pointer-fine:-mr-1.25',
                     // The names share a column, so every description starts on one line.
                     showing === 'slash' &&
                       'grid auto-rows-max grid-cols-[fit-content(42%)_minmax(0,1fr)_auto] content-start',
