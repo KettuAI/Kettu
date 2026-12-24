@@ -630,6 +630,8 @@ export interface ProjectsFile {
   pinnedProjectOrder?: string[]
   /** The moves on other hosts that `pinnedProjectOrder` has followed, by id. */
   followedMoves?: string[]
+  /** The Bots' own folders that were listed by mistake have been taken out. */
+  botWorkspacesSorted?: true
 }
 
 /** How many opened pull requests a session keeps; the oldest go first. */
@@ -1405,6 +1407,7 @@ export function parseProjectsFile(data: Record<string, unknown>): ProjectsFile |
     ...(pinnedSessionOrder.length > 0 ? { pinnedSessionOrder } : {}),
     ...(pinnedProjectOrder.length > 0 ? { pinnedProjectOrder } : {}),
     ...(followedMoves.length > 0 ? { followedMoves } : {}),
+    ...(data.botWorkspacesSorted === true ? { botWorkspacesSorted: true } : {}),
   }
 }
 

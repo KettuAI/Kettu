@@ -1,0 +1,291 @@
+// Stands in for how Windows watches folders: once one is deleted, its watch reports a rename under
+// the full path again and again until it is closed.
+import { EventEmitter } from 'node:events'
+import { existsSync, type FSWatcher } from 'node:fs'
+import { mkdir, mkdtemp, realpath, rm, writeFile } from 'node:fs/promises'
+import os from 'node:os'
+import path from 'node:path'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { watchThemeFolder } from '../main/theme-watch'
+import { FilesWatches } from './files-watch'
+import { McpDiscoveryService } from './marketplace/mcp-discovery'
+import { watchSettings } from './prepared'
+import { ProjectRepositoryIndex } from './project-repositories'
+import { UsageLogWatcher } from './usage/watcher'
+import {
+  RETURN_DELAYS_MS,
+  WatchedFolderGoneError,
+  watchUntilGone,
+  whenBack,
+} from './watch-until-gone'
+
+type Listener = (event: string, name: string | null) => void
+
+const { watches, fakeWatch } = vi.hoisted(() => ({
+  watches: [] as FakeWatch[],
+  fakeWatch: { open: null as unknown as (dir: string, listener: Listener) => unknown },
+}))
+
+vi.mock('node:fs', async (original) => ({
+  ...(await original<typeof import('node:fs')>()),
+  watch: (dir: string, _options: unknown, listener: Listener) => fakeWatch.open(dir, listener),
+}))
+
+class FakeWatch extends EventEmitter {
+  closed = false
+  /** How often it reported its own folder as deleted. */
+  storm = 0
+
+  constructor(
+    readonly dir: string,
+    readonly listener: Listener,
+  ) {
+    super()
+  }
+
+  close(): void {
+    this.closed = true
+  }
+
+  gone(): void {
+    if (this.closed) return
+    this.storm++
+    this.listener('rename', path.toNamespacedPath(this.dir))
+    setImmediate(() => this.gone())
+  }
+}
+
+const open = (dir: string): FakeWatch[] => watches.filter((w) => w.dir === dir && !w.closed)
+
+/** Deletes the folder as Windows reports it: to its parent's watch, and to its own for good. */
+async function remove(dir: string): Promise<FakeWatch[]> {
+  await rm(dir, { recursive: true })
+  const own = watches.filter(
+    (w) => !w.closed && (w.dir === dir || w.dir.startsWith(dir + path.sep)),
+  )
+  for (const w of open(path.dirname(dir))) w.listener('rename', path.basename(dir))
+  for (const w of own) w.gone()
+  return own
+}
+
+const pause = (ms: number): Promise<void> => new Promise((resolve) => setTimeout(resolve, ms))
+
+let root = ''
+beforeEach(async () => {
+  root = await realpath(await mkdtemp(path.join(os.tmpdir(), 'kettu-watch-gone-')))
+  fakeWatch.open = (dir, listener) => {
+    if (!existsSync(dir)) throw Object.assign(new Error(`no ${dir}`), { code: 'ENOENT' })
+    const created = new FakeWatch(dir, listener)
+    watches.push(created)
+    return created as unknown as FSWatcher
+  }
+})
+afterEach(async () => {
+  vi.useRealTimers()
+  for (const w of watches.splice(0)) w.close()
+  await rm(root, { recursive: true, force: true })
+})
+
+/** Every watch of the deleted folder ended with its first report. */
+async function ended(own: FakeWatch[]): Promise<void> {
+  expect(own.length).toBeGreaterThan(0)
+  await pause(20)
+  for (const w of own) {
+    expect(w.closed).toBe(true)
+    expect(w.storm).toBe(1)
+  }
+}
+
+describe('watchUntilGone', () => {
+  it('passes on what changes in the folder, and fails once with ENOENT when it is deleted', async () => {
+    const seen: (string | null)[] = []
+    const errors: Error[] = []
+    const watcher = watchUntilGone(root, {}, (_event, name) => seen.push(name))
+    watcher.on('error', (error) => errors.push(error))
+    const fake = watches[0]!
+    for (const name of ['a.txt', path.join('dist', 'b.js'), null, '']) {
+      fake.listener('rename', name)
+    }
+    expect(seen).toEqual(['a.txt', path.join('dist', 'b.js'), null, ''])
+    expect(fake.closed).toBe(false)
+
+    fake.gone()
+    // One that was already on its way when the watch closed.
+    fake.listener('rename', path.toNamespacedPath(root))
+    await ended([fake])
+    expect(seen).toHaveLength(4)
+    expect(errors).toHaveLength(1)
+    expect(errors[0]).toBeInstanceOf(WatchedFolderGoneError)
+    expect(errors[0]).toMatchObject({ code: 'ENOENT' })
+  })
+
+  it('takes the path Windows reports for an absolute one', () => {
+    expect(path.win32.isAbsolute('\\\\?\\C:\\work\\project\\dist')).toBe(true)
+    expect(path.win32.isAbsolute('dist\\index.js')).toBe(false)
+  })
+})
+
+describe('whenBack', () => {
+  it('looks at growing intervals and gives up after the last', async () => {
+    vi.useFakeTimers()
+    const wanted = vi.fn(() => true)
+    const back = vi.fn()
+    whenBack(path.join(root, 'never'), wanted, back)
+    for (const [index, delayMs] of RETURN_DELAYS_MS.entries()) {
+      if (index > 0) expect(delayMs).toBeGreaterThan(RETURN_DELAYS_MS[index - 1]!)
+      await vi.waitFor(() => expect(vi.getTimerCount()).toBe(1))
+      await vi.advanceTimersByTimeAsync(delayMs)
+      expect(wanted).toHaveBeenCalledTimes(index + 1)
+    }
+    vi.useRealTimers()
+    await pause(50)
+    expect(wanted).toHaveBeenCalledTimes(RETURN_DELAYS_MS.length)
+    expect(back).not.toHaveBeenCalled()
+  })
+})
+
+describe('a watched folder that is deleted and created again', () => {
+  it('is followed again by the Files pane', async () => {
+    const project = path.join(root, 'project')
+    await mkdir(project)
+    const changed = vi.fn()
+    const files = new FilesWatches({
+      platform: 'win32',
+      recursive: true,
+      debounceMs: 5,
+      intervalMs: 5,
+      changed,
+      log: () => {},
+    })
+    files.add(project, 'port', project)
+    await ended(await remove(project))
+    await vi.waitFor(() => expect(changed).toHaveBeenCalledWith('port', project, null))
+    changed.mockClear()
+
+    await mkdir(project)
+    await vi.waitFor(() => expect(open(project)).toHaveLength(1))
+    expect(changed).toHaveBeenCalledWith('port', project, null)
+    open(project)[0]!.listener('change', 'a.txt')
+    await vi.waitFor(() => expect(changed).toHaveBeenCalledWith('port', project, ['a.txt']))
+    files.stop()
+  })
+
+  it('is no longer waited for once nobody watches it', async () => {
+    const project = path.join(root, 'project')
+    await mkdir(project)
+    const files = new FilesWatches({
+      platform: 'win32',
+      recursive: true,
+      changed: () => {},
+      log: () => {},
+    })
+    files.add(project, 'port', project)
+    await remove(project)
+    files.remove(project, 'port')
+    await mkdir(project)
+    await pause(RETURN_DELAYS_MS[0]! + 200)
+    expect(open(project)).toHaveLength(0)
+  })
+
+  it('is scanned again for repositories, a subfolder as well as the project', async () => {
+    const project = path.join(root, 'project')
+    const dist = path.join(project, 'dist')
+    await mkdir(dist, { recursive: true })
+    const index = new ProjectRepositoryIndex({
+      platform: process.platform,
+      debounceMs: 10,
+      onChange: () => {},
+    })
+    await index.get(project, {})
+    expect(open(dist)).toHaveLength(1)
+
+    await ended(await remove(dist))
+    // The scan that follows watches the project anew.
+    await vi.waitFor(() => expect(watches.filter((w) => w.dir === project)).toHaveLength(2))
+    await mkdir(dist)
+    for (const w of open(project)) w.listener('rename', 'dist')
+    await vi.waitFor(() => expect(open(dist)).toHaveLength(1))
+
+    await ended(await remove(project))
+    await mkdir(dist, { recursive: true })
+    await vi.waitFor(() => {
+      expect(open(project)).toHaveLength(1)
+      expect(open(dist)).toHaveLength(1)
+    })
+    index.dispose()
+  })
+
+  it('has its settings read again', async () => {
+    const dir = path.join(root, 'agent')
+    const file = path.join(dir, 'settings.json')
+    await mkdir(dir)
+    await writeFile(file, '{}')
+    const changed = vi.fn()
+    const stop = watchSettings([{ dir, names: ['settings.json'] }], changed, 10, () => {})
+    await ended(await remove(dir))
+    await vi.waitFor(() => expect(changed).toHaveBeenCalledTimes(1))
+
+    await mkdir(dir)
+    await writeFile(file, '{"model":"a"}')
+    await vi.waitFor(() => expect(changed).toHaveBeenCalledTimes(2))
+    expect(open(dir)).toHaveLength(1)
+    stop()
+  })
+
+  it('has its MCP servers looked for again', async () => {
+    const dir = path.join(root, 'agent')
+    const file = path.join(dir, 'mcp.json')
+    await mkdir(dir)
+    await writeFile(file, '{}')
+    const service: McpDiscoveryService = new McpDiscoveryService({
+      files: () => [{ path: file, layout: 'standard', agentId: 'antigravity' }],
+      library: () => [],
+      changed: () => void service.scan(),
+    })
+    await service.scan()
+    expect(open(dir)).toHaveLength(1)
+    const own = open(dir)
+    // Only the folder's own watch tells: nothing watches its parent yet.
+    await ended(await remove(dir))
+    expect(own[0]!.closed).toBe(true)
+    await vi.waitFor(() => expect(open(root)).toHaveLength(1))
+
+    await mkdir(dir)
+    open(root)[0]!.listener('rename', 'agent')
+    await vi.waitFor(() => expect(open(dir)).toHaveLength(1))
+    service.stop()
+  })
+
+  it('is followed again for themes', async () => {
+    const dir = path.join(root, 'themes')
+    const read = vi.fn(async () => {})
+    const stop = watchThemeFolder(dir, read)
+    await vi.waitFor(() => expect(open(dir)).toHaveLength(1))
+    await ended(await remove(dir))
+    await vi.waitFor(() => expect(read).toHaveBeenCalledTimes(1))
+
+    await mkdir(dir)
+    await vi.waitFor(() => expect(open(dir)).toHaveLength(1))
+    await vi.waitFor(() => expect(read).toHaveBeenCalledTimes(2))
+    stop()
+    expect(open(dir)).toHaveLength(0)
+  })
+
+  it('is watched for usage again with the next scan', async () => {
+    const dir = path.join(root, 'agent', 'logs')
+    await mkdir(dir, { recursive: true })
+    const usage = new UsageLogWatcher({
+      home: root,
+      platform: process.platform === 'win32' ? 'win32' : 'darwin',
+      debounceMs: 10,
+      onAgentsChanged: () => {},
+    })
+    const targets = new Map([['codex' as const, [dir]]])
+    usage.update(targets)
+    await ended(await remove(dir))
+    await mkdir(dir)
+    usage.update(targets)
+    expect(open(dir)).toHaveLength(1)
+    usage.close()
+  })
+})

@@ -2,7 +2,7 @@
 // the watch on the agent's settings that replaces a prepared session when they change.
 
 import { createHash } from 'node:crypto'
-import { readFileSync, statSync, watch, type FSWatcher, type Stats } from 'node:fs'
+import { readFileSync, statSync, type FSWatcher, type Stats } from 'node:fs'
 import path from 'node:path'
 import type { Platform } from '@shared/platform'
 import { harnessOf, isAgentId, type AgentId, type HarnessId } from '@shared/thread'
@@ -10,6 +10,7 @@ import { configLocations } from './agent-details'
 import { openCodeUserWatchTargets } from './opencode/config-fingerprint'
 import { pathKey } from './paths'
 import { JsonFile, type LogFn } from './storage'
+import { WatchedFolderGoneError, watchUntilGone, whenBack } from './watch-until-gone'
 
 /** An agent's session opened for New session and neither adopted nor removed yet. */
 export interface PreparedRecord {
@@ -334,7 +335,7 @@ export function watchSettings(
       closeTarget(index)
     }
     try {
-      const watcher = watch(target.dir, { persistent: false }, (_event, name) => {
+      const watcher = watchUntilGone(target.dir, { persistent: false }, (_event, name) => {
         // Without a name, as some platforms report, any change checks the tracked snapshot.
         if (closed || (name !== null && !matchesWatchName(target.names, String(name), platform))) {
           return
@@ -345,6 +346,10 @@ export function watchSettings(
       watcher.on('error', (error) => {
         log(`Stopped watching ${target.dir}: ${error.message}`)
         if (active.get(index)?.watcher === watcher) closeTarget(index)
+        if (!(error instanceof WatchedFolderGoneError)) return
+        scheduleCheck()
+        // Not every folder has a parent among the targets that would see it return.
+        whenBack(target.dir, () => !closed && !active.has(index), scheduleCheck)
       })
       loggedErrors.delete(index)
       active.set(index, { watcher, dev: info.dev, ino: info.ino })

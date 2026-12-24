@@ -2896,6 +2896,9 @@
   },
   "bot": {
     "mainChat": "主对话",
+    "handoff": {
+      "chatClosed": "{{name}} 的对话在消息送达前已关闭，消息没有发出。请重新发送。"
+    },
     "groups": {
       "tooMany": "每台电脑最多创建 {{max}} 个 Bot 分组",
       "missing": "未找到该 Bot 分组",
