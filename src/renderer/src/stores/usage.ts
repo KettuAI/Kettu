@@ -354,10 +354,7 @@ export function loadContext(sessionId: string, key: string, force = false): void
   contextInFlight.set(sessionId, requestId)
   // What the last read gave stays as it was until this one ends, its failure included.
   setReport(sessionId, {
-    key: '',
-    breakdown: null,
-    error: null,
-    ...current,
+    ...(current ?? { key: '', breakdown: null, error: null }),
     loading: true,
   })
   host('sessions.context', { sessionId })
