@@ -7,6 +7,7 @@ import type {
   ChangedFile,
   ChangeTarget,
   CheckRunFailure,
+  CommitAuthorAvatarLookupEntry,
   CommitDetails,
   DiffImages,
   FileDiff,
@@ -252,6 +253,11 @@ export interface GitServiceApi {
   referenceWatchers(url: string): string[]
   /** The avatar URL of a chip's author, null when GitHub's avatar host has none; `login` matches GITHUB_LOGIN. */
   avatarUrl(login: string): Promise<string | null>
+  /** Commit author and co-author GitHub avatars looked up via `gh` for visible history rows. */
+  commitAuthorAvatars(
+    projectPath: string,
+    commits: readonly CommitAuthorAvatarLookupEntry[],
+  ): Promise<Record<string, string | null>>
   /** The current branch's pull request, from the last `gh pr view`. */
   currentPullRequest(projectPath: string): Promise<PullRequest | null>
   /** Branch name to pull request for session rows; empty until gh has answered. */
