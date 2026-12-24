@@ -250,6 +250,26 @@ export interface ProviderPresetRoute {
   endpoints: ProviderEndpoints
 }
 
+/** A figure of a partner's strip, such as "97%" above "Uptime". */
+export interface ProviderPresetBannerFact {
+  value: string
+  label: string
+  zhLabel?: string
+}
+
+/** The strip across the partner cards that a partner can have in place of a card of its own. */
+export interface ProviderPresetBanner {
+  text: string
+  zhText?: string
+  /** A second, quieter line. */
+  note?: string
+  zhNote?: string
+  /** What the ticket at the end says, for example a discount. */
+  offer?: string
+  zhOffer?: string
+  facts?: readonly ProviderPresetBannerFact[]
+}
+
 export interface ProviderPreset {
   id: string
   name: string
@@ -267,6 +287,8 @@ export interface ProviderPreset {
   /** Short one-line description (shown on partner cards or catalog hints). */
   description?: string
   zhDescription?: string
+  /** Shown in place of the partner card; the card's own fields stay for clients that do not know it. */
+  banner?: ProviderPresetBanner
   /** Optional tooltip hint explaining the preset's API domain (shown beside the address). */
   endpointHint?: string
   zhEndpointHint?: string
