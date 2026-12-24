@@ -53,7 +53,7 @@ import {
   pairHostDiscovered,
   pairHostLink,
 } from './host-cli'
-import { NO_SYSTEM_ENCRYPTION, prepareDataFolder, privateFolder } from './key'
+import { DataFolderError, NO_SYSTEM_ENCRYPTION, prepareDataFolder, privateFolder } from './key'
 import { followLogs, parseTime, readLogs, type LogFilter } from './logs'
 import { forwardHost, pairDevice, sshTarget } from './pair'
 import { downloadVerifiedPackage, RESUME_CACHE_DIR_NAME } from './package-download'
@@ -1477,6 +1477,7 @@ async function main(argv: string[]): Promise<number> {
       error instanceof Failure ||
       error instanceof ReportOutputError ||
       error instanceof AlreadyRunning ||
+      error instanceof DataFolderError ||
       error instanceof ServiceError ||
       error instanceof UpdateError ||
       isDiskRefusal(error)
