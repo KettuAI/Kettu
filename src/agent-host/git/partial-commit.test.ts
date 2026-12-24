@@ -1,5 +1,15 @@
 import { execFileSync } from 'node:child_process'
-import { chmod, mkdir, mkdtemp, readFile, realpath, rm, symlink, writeFile } from 'node:fs/promises'
+import {
+  chmod,
+  mkdir,
+  mkdtemp,
+  readFile,
+  realpath,
+  rm,
+  symlink,
+  utimes,
+  writeFile,
+} from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { parseDiffFromFile } from '@pierre/diffs'
@@ -313,6 +323,13 @@ describe('git partial-file commit, amend, and commit context (#11097)', () => {
     cleanups.push(() => fixture.cleanup())
 
     // User stages `other.ts` completely, and stages change #1 of `app.ts`, then adds changes #2 & #3.
+    const wholePath = path.join(fixture.repo, 'whole.ts')
+    const racyTick = Math.floor(Date.now() / 1000) - 2
+    gitSync(fixture.repo, 'config', 'core.trustctime', 'false')
+    await utimes(wholePath, racyTick, racyTick)
+    gitSync(fixture.repo, 'add', 'whole.ts')
+    gitSync(fixture.repo, 'commit', '--amend', '--no-edit')
+
     await writeFile(path.join(fixture.repo, 'other.ts'), 'o1-staged\n')
     gitSync(fixture.repo, 'add', 'other.ts')
     await writeFile(path.join(fixture.repo, 'other.ts'), 'o1-staged-plus-worktree\n')
@@ -321,7 +338,12 @@ describe('git partial-file commit, amend, and commit context (#11097)', () => {
     gitSync(fixture.repo, 'add', 'app.ts')
     const appDisk = 'A1\na2\na3\nA4\na5\na6\nA7\n'
     await writeFile(path.join(fixture.repo, 'app.ts'), appDisk)
-    await writeFile(path.join(fixture.repo, 'whole.ts'), 'w2\n')
+    await writeFile(wholePath, 'w2\n')
+    // Pin both `whole.ts` and `.git/index` to the original tick (same 3-byte size): `.git/index`
+    // sees the edit via racy-git checks, while a temporary index copied at the current clock must
+    // not inherit stale stat entries and skip re-hashing `whole.ts`.
+    await utimes(wholePath, racyTick, racyTick)
+    await utimes(path.join(fixture.repo, '.git', 'index'), racyTick, racyTick)
 
     const { oldVersion, newVersion, changes } = await diffChangesOf(
       fixture.exec,
