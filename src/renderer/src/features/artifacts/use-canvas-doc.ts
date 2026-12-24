@@ -8,14 +8,18 @@ import {
 } from '@shared/canvas-doc'
 import { randomId } from '@shared/random-id'
 import { toast } from '@renderer/components/ui/toast'
-import { artifactHost, errorMessage, host } from '@renderer/lib/host'
+import { artifactHost, errorCode, errorMessage, host } from '@renderer/lib/host'
 import { i18n } from '@renderer/lib/i18n'
 import { onArtifactEvent } from '@renderer/stores/artifacts'
 import { useArtifactHostConnected } from './artifact-host'
-import { setCanvasUnsaved } from './canvas-unsaved'
+import { setCanvasUnsaved, useCanvasUnsaved } from './canvas-unsaved'
+import type { SaveState } from './tool-parts'
+import { useViewerEdits } from './viewer-edits'
 
 /** How many of this client's changes undo can step back through. */
 const UNDO_DEPTH = 200
+/** How long the "Saved as vN" chip stays visible after a save finishes. */
+const SAVED_CLEAR_MS = 2_800
 
 interface Sent {
   seq: number
@@ -100,6 +104,13 @@ export function inverseOps(doc: CanvasDoc, ops: readonly CanvasOp[]): CanvasOp[]
   return out
 }
 
+function isHeldConflict(reason: unknown): boolean {
+  if (errorCode(reason) !== 'conflict') return false
+  if (typeof reason !== 'object' || reason === null) return false
+  const data = (reason as { data?: { held?: unknown } }).data
+  return Array.isArray(data?.held) && data.held.length > 0
+}
+
 /**
  * The live canvas document of an artifact, while `enabled`: the host's, with this client's
  * changes on top until the host has applied them. Changes show at once; undo and redo step through
@@ -113,16 +124,55 @@ export function useCanvasDoc(id: string, enabled: boolean) {
   const sent = useRef<Sent[]>([])
   const nextSeq = useRef(1)
   const [view, setView] = useState<CanvasDoc | null>(null)
+  const viewRef = useRef<CanvasDoc | null>(null)
   const undoStack = useRef<Step[]>([])
   const redoStack = useRef<Step[]>([])
   const [history, setHistory] = useState({ undo: 0, redo: 0 })
   const [failed, setFailed] = useState(false)
   // Bumped to read the host's document again, after a version that has none replaced it.
   const [reads, setReads] = useState(0)
+  const unsaved = useCanvasUnsaved(id)
+
+  // Save state for the viewer dock's SaveChip: tracks local edits until the host writes a version.
+  const [saveChip, setSaveChip] = useState<SaveState | null>(null)
+  const pendingEdits = useRef(0)
+  const lastAction = useRef<'edit' | 'undo'>('edit')
+  const savedTimer = useRef<ReturnType<typeof setTimeout> | null>(null)
+
+  const clearSavedTimer = useCallback(() => {
+    if (savedTimer.current !== null) {
+      clearTimeout(savedTimer.current)
+      savedTimer.current = null
+    }
+  }, [])
+  useEffect(() => clearSavedTimer, [clearSavedTimer])
+
+  const markSaved = useCallback(
+    (version: number) => {
+      const edits = pendingEdits.current
+      if (edits <= 0) return
+      pendingEdits.current = 0
+      clearSavedTimer()
+      setSaveChip(
+        lastAction.current === 'undo'
+          ? { state: 'undone', version }
+          : { state: 'saved', version, edits },
+      )
+      savedTimer.current = setTimeout(() => {
+        savedTimer.current = null
+        setSaveChip((was) =>
+          was && (was.state === 'saved' || was.state === 'undone') ? null : was,
+        )
+      }, SAVED_CLEAR_MS)
+    },
+    [clearSavedTimer],
+  )
 
   const recompute = useCallback(() => {
     const base = confirmed.current
-    setView(base ? sent.current.reduce((doc, s) => applyLoose(doc, s.ops), base) : null)
+    const next = base ? sent.current.reduce((doc, s) => applyLoose(doc, s.ops), base) : null
+    viewRef.current = next
+    setView(next)
   }, [])
 
   const artifactHostId = artifactHost(id)
@@ -144,16 +194,34 @@ export function useCanvasDoc(id: string, enabled: boolean) {
       },
     )
     const off = onArtifactEvent((event, hostId) => {
-      if (event.type !== 'artifacts.canvas' || event.id !== id) return
       if (hostId !== artifactHost(id)) return
+      if (event.type === 'artifacts.version' && event.id === id) {
+        if (pendingEdits.current > 0 && sent.current.length === 0) {
+          markSaved(event.version)
+        }
+        return
+      }
+      if (event.type !== 'artifacts.canvas' || event.id !== id) return
       if (event.doc) {
         confirmed.current = event.doc
+        const nextVersion = event.version ?? 0
         setState((s) => ({
           version: event.version ?? s?.version ?? 0,
           seq: event.seq,
           doc: event.doc!,
           legacy: false,
         }))
+        // A cancelled-out edit cleared pending changes without creating a new version.
+        if (
+          event.unsaved === null &&
+          pendingEdits.current > 0 &&
+          sent.current.length === 0 &&
+          nextVersion > 0
+        ) {
+          pendingEdits.current = 0
+          clearSavedTimer()
+          setSaveChip(null)
+        }
       } else if (event.ops && confirmed.current) {
         confirmed.current = applyLoose(confirmed.current, event.ops)
         if (event.client === client) {
@@ -166,41 +234,50 @@ export function useCanvasDoc(id: string, enabled: boolean) {
       live = false
       off()
     }
-  }, [id, enabled, connected, client, recompute, reads, artifactHostId])
+  }, [id, enabled, connected, client, recompute, reads, artifactHostId, markSaved, clearSavedTimer])
 
   const send = useCallback(
-    (ops: CanvasOp[], onRefused?: () => void) => {
+    (ops: CanvasOp[], kind: 'edit' | 'undo', onRefused?: () => void) => {
       if (ops.length === 0) return
       const seq = nextSeq.current++
       sent.current = [...sent.current, { seq, ops }]
+      pendingEdits.current += 1
+      lastAction.current = kind
+      clearSavedTimer()
+      setSaveChip({ state: 'pending' })
       recompute()
       host('artifacts.canvasOps', { id, ops, client, clientSeq: seq }).catch((reason: unknown) => {
         console.error('A canvas change was refused', reason)
         sent.current = sent.current.filter((s) => s.seq !== seq)
+        pendingEdits.current = Math.max(0, pendingEdits.current - 1)
+        if (pendingEdits.current === 0) setSaveChip(null)
         onRefused?.()
         recompute()
         const tooLarge =
           typeof reason === 'object' &&
           reason !== null &&
           (reason as { data?: { reason?: unknown } }).data?.reason === 'too_large'
-        toast(tooLarge ? i18n.t('artifacts:canvas.tooLarge') : errorMessage(reason), undefined, {
-          tone: 'warning',
-        })
+        const text = tooLarge
+          ? i18n.t('artifacts:canvas.tooLarge')
+          : isHeldConflict(reason)
+            ? i18n.t('artifacts:canvas.arrange.cannotDeleteWritingGeneric')
+            : errorMessage(reason)
+        toast(text, undefined, { tone: 'warning' })
       })
     },
-    [id, client, recompute],
+    [id, client, recompute, clearSavedTimer],
   )
 
   /** Applies a change of this client's, which undo can take back. */
   const apply = useCallback(
     (ops: CanvasOp[]) => {
-      const doc = view
+      const doc = viewRef.current
       if (!doc || ops.length === 0) return
       const step: Step = { undo: inverseOps(doc, ops), redo: ops }
       undoStack.current = [...undoStack.current.slice(-UNDO_DEPTH + 1), step]
       redoStack.current = []
       setHistory({ undo: undoStack.current.length, redo: redoStack.current.length })
-      send(ops, () => {
+      send(ops, 'edit', () => {
         const next = undoStack.current.filter((entry) => entry !== step)
         if (next.length !== undoStack.current.length) {
           undoStack.current = next
@@ -208,7 +285,7 @@ export function useCanvasDoc(id: string, enabled: boolean) {
         }
       })
     },
-    [view, send],
+    [send],
   )
 
   /** Shows a change at once without sending it, such as a drag under way; `apply` sends the last. */
@@ -220,7 +297,7 @@ export function useCanvasDoc(id: string, enabled: boolean) {
     undoStack.current = undoStack.current.slice(0, -1)
     redoStack.current = [...redoStack.current, step]
     setHistory({ undo: undoStack.current.length, redo: redoStack.current.length })
-    send(step.undo, () => {
+    send(step.undo, 'undo', () => {
       if (redoStack.current.at(-1) !== step) return
       redoStack.current = redoStack.current.slice(0, -1)
       undoStack.current = [...undoStack.current, step]
@@ -233,8 +310,8 @@ export function useCanvasDoc(id: string, enabled: boolean) {
     if (!step) return
     redoStack.current = redoStack.current.slice(0, -1)
     undoStack.current = [...undoStack.current, step]
-    setHistory({ undo: undoStack.current.length, redo: redoStack.current.length })
-    send(step.redo, () => {
+    setHistory({ undo: undoStack.current.length, redo: undoStack.current.length })
+    send(step.redo, 'edit', () => {
       if (undoStack.current.at(-1) !== step) return
       undoStack.current = undoStack.current.slice(0, -1)
       redoStack.current = [...redoStack.current, step]
@@ -242,7 +319,36 @@ export function useCanvasDoc(id: string, enabled: boolean) {
     })
   }, [send])
 
-  const start = useCallback((ops: CanvasOp[]) => send(ops), [send])
+  const start = useCallback((ops: CanvasOp[]) => send(ops, 'edit'), [send])
+
+  const saveNow = useCallback(async (): Promise<boolean> => {
+    if (!enabled) return true
+    try {
+      const res = await host('artifacts.canvasSave', { id })
+      setCanvasUnsaved(artifactHostId, id, res.unsaved ?? null)
+      if (res.saved && res.version) markSaved(res.version)
+      return res.saved
+    } catch {
+      return false
+    }
+  }, [enabled, id, artifactHostId, markSaved])
+
+  useViewerEdits(id, {
+    pending: () => enabled && (pendingEdits.current > 0 || sent.current.length > 0),
+    save: saveNow,
+  })
+
+  const saveState: SaveState | null = useMemo(() => {
+    if (unsaved) {
+      return {
+        state: 'failed',
+        error: i18n.t(`artifacts:canvas.unsaved.kept.${unsaved}`),
+        text: i18n.t('artifacts:canvas.unsaved.lead'),
+        retry: unsaved === 'retrying',
+      }
+    }
+    return saveChip
+  }, [unsaved, saveChip])
 
   const shown = useMemo(() => (view && preview ? applyLoose(view, preview) : view), [view, preview])
 
@@ -253,6 +359,8 @@ export function useCanvasDoc(id: string, enabled: boolean) {
     legacy: state?.legacy ?? false,
     version: state?.version ?? null,
     failed,
+    saveState,
+    saveNow,
     apply,
     preview: setPreview,
     undo,
@@ -277,6 +385,8 @@ export function staticCanvas(doc: CanvasDoc): CanvasDocState {
     legacy: false,
     version: null,
     failed: false,
+    saveState: null,
+    saveNow: async () => true,
     apply: none,
     preview: none,
     undo: none,

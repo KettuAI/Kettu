@@ -17,6 +17,7 @@ import {
   type CanvasOp,
 } from '@shared/canvas-doc'
 import {
+  CANVAS_BLANK_PAGE,
   CANVAS_SPLIT_NOTE,
   type CanvasEvent,
   type CanvasSaved,
@@ -31,16 +32,12 @@ import type { LogFn } from '../storage'
 import type { ArtifactErrorCode, ArtifactStore, FoundVersion } from './store'
 
 /** How long a canvas stays quiet before the user's operations become a version. */
-export const CANVAS_QUIET_MS = 30_000
+export const CANVAS_QUIET_MS = 1_200
 /** Maximum reload-and-merge retries when `store.write` hits a concurrent version conflict. */
 const MAX_SAVE_CONFLICT_RETRIES = 3
 /** Initial and upper-bound backoff delays for retrying failed canvas saves. */
 const SAVE_RETRY_BASE_MS = 2_000
 const SAVE_RETRY_MAX_MS = 60_000
-
-/** The file of a page the user drew, until an agent writes it. */
-const BLANK_PAGE =
-  '<!DOCTYPE html>\n<html>\n<head>\n<meta charset="utf-8">\n<meta name="viewport" content="width=device-width">\n</head>\n<body></body>\n</html>\n'
 
 interface Live {
   /** The version `base` was read from. */
@@ -458,12 +455,15 @@ export class LiveCanvases {
       if (this.stale(gen)) throw new HostError('conflict', 'Live canvas state was reset')
       const live = loaded ?? (await this.split(id, gen, accountId))
       if (this.stale(gen)) throw new HostError('conflict', 'Live canvas state was reset')
-      const pages = touchedPages(live.doc, ops)
+      // Frame positions live in canvas.json apart from the frames' HTML files, so a frame an agent
+      // is writing can still be moved or tidied, but cannot be removed or retargeted until its turn ends.
+      const removed = removedPages(live.doc, ops)
       this.store.refuseHeld(
         id,
         live.version,
-        (piece) => piece.kind === 'frame' && pages.has(piece.id),
+        (piece) => piece.kind === 'frame' && removed.has(piece.id),
       )
+      this.store.refuseWritingFrames(id, live.version, removed)
       let doc: CanvasDoc
       try {
         doc = applyCanvasOps(live.doc, ops)
@@ -601,11 +601,20 @@ export class LiveCanvases {
       const has = new Set(found.files.map((f) => f.path))
       const blank = [...new Set(live.doc.pages.map((p) => p.file))].filter((file) => !has.has(file))
       let canvasJson: string
+      let baseJson: string
       try {
         canvasJson = stringifyCanvasDoc(live.doc)
+        baseJson = stringifyCanvasDoc(live.base)
       } catch (error) {
         if (error instanceof CanvasError) throw canvasHostError(error)
         throw error
+      }
+      if (blank.length === 0 && canvasJson === baseJson) {
+        live.pending = []
+        live.saveFailures = 0
+        this.setUnsaved(id, live, null)
+        if (options.active) this.sendDoc(id, live)
+        return true
       }
       const tracked = this.store
         .writeForAccount(
@@ -615,7 +624,7 @@ export class LiveCanvases {
             baseVersion: live.version,
             changes: [
               { path: CANVAS_FILE, data: Buffer.from(canvasJson, 'utf8') },
-              ...blank.map((path) => ({ path, data: Buffer.from(BLANK_PAGE, 'utf8') })),
+              ...blank.map((path) => ({ path, data: Buffer.from(CANVAS_BLANK_PAGE, 'utf8') })),
             ],
             pages: live.doc.pages.length,
             author: null,
@@ -1110,14 +1119,19 @@ function hasObject(doc: CanvasDoc, id: string): boolean {
   return [...doc.canvases, ...doc.pages, ...doc.notes].some((object) => object.id === id)
 }
 
-/** The frames the operations change or remove, those on a removed canvas sheet included. */
-function touchedPages(doc: CanvasDoc, ops: readonly CanvasOp[]): Set<string> {
+/**
+ * The frames removed (including every frame on a removed sheet) or whose backing HTML file is
+ * replaced by `ops`. Moving, resizing, renaming or reordering a frame touches only canvas.json and
+ * is allowed while an agent writes the frame's file.
+ */
+function removedPages(doc: CanvasDoc, ops: readonly CanvasOp[]): Set<string> {
   const pages = new Set<string>()
   for (const op of ops) {
-    if (op.op === 'add') continue
-    pages.add(op.id)
     if (op.op === 'remove') {
+      pages.add(op.id)
       for (const page of doc.pages) if (page.canvas === op.id) pages.add(page.id)
+    } else if (op.op === 'set' && op.key === 'file') {
+      pages.add(op.id)
     }
   }
   return pages

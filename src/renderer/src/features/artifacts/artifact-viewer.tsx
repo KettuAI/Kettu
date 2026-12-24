@@ -1619,6 +1619,7 @@ export default function ArtifactViewer(place: ViewerPlace) {
             title={title}
             canvas={shownCanvas}
             files={shown.paths}
+            sums={shown.sums}
             readOnly={!latest}
             mode={mode}
             controls={controls}

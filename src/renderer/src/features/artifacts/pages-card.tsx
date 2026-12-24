@@ -2,6 +2,7 @@ import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import {
   File01Icon,
   Layers01Icon,
+  PlusSignIcon,
   Search01Icon,
   SmartPhone01Icon,
 } from '@hugeicons/core-free-icons'
@@ -9,10 +10,13 @@ import { HugeiconsIcon, type IconSvgElement } from '@hugeicons/react'
 import { useTranslation } from 'react-i18next'
 import type { CanvasDoc, CanvasPage } from '@shared/canvas-doc'
 import { whollyChanged } from '@shared/artifact-change-walk'
+import { Dropdown } from '@renderer/components/affect/app-shell'
 import { TreeView, type TreeNode } from '@renderer/components/affect/tree-view'
 import { HoverCard, HoverCardContent } from '@renderer/components/ui/hover-card'
 import { useHostHas } from '@renderer/lib/host-features'
 import { setViewerState, useViewerState } from '@renderer/stores/artifact-viewer'
+import type { FramePreset } from './canvas-arrange'
+import { addFrameMenuItems } from './canvas-dock'
 import { FrameThumb } from './canvas-present'
 import { ContentsFilter, ContentsFoot } from './contents-parts'
 import { RowMarks } from './row-marks'
@@ -71,6 +75,7 @@ export function PagesCard({
   marks,
   faults,
   writing,
+  onAddFrame,
   onPage,
   onFrame,
   onOpen,
@@ -91,6 +96,8 @@ export function PagesCard({
   faults?: ReadonlySet<string>
   /** The frames an agent writes now, with its mark. */
   writing?: ReadonlyMap<string, ReactNode>
+  /** Adds a new empty frame to the current page, present in Edit mode. */
+  onAddFrame?: (preset: FramePreset) => void
   onPage: (id: string) => void
   onFrame: (id: string) => void
   onOpen: (id: string) => void
@@ -230,6 +237,29 @@ export function PagesCard({
   return (
     <>
       <ViewerSlot slot="leftHead">
+        {onAddFrame && (
+          <Dropdown
+            side="bottom"
+            align="end"
+            items={addFrameMenuItems(t, (preset) => {
+              onAddFrame(preset)
+              closePop()
+            })}
+            trigger={({ open, toggle }) => (
+              <button
+                type="button"
+                className="avs-card__close"
+                aria-label={t('canvas.arrange.addFrame')}
+                title={t('canvas.arrange.addFrame')}
+                aria-haspopup="menu"
+                aria-expanded={open}
+                onClick={toggle}
+              >
+                <HugeiconsIcon icon={PlusSignIcon} size={16} strokeWidth={1.9} />
+              </button>
+            )}
+          />
+        )}
         <button
           type="button"
           className="avs-card__close"

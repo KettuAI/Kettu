@@ -335,16 +335,20 @@ describe('the pieces an agent holds while its turn writes', () => {
         change: { style: null, text: 'x' },
       }),
     ).rejects.toMatchObject(refused)
+    // A frame an agent is writing can still be moved in canvas.json, while deleting it is refused.
     await expect(
-      store.canvases.apply(id, [{ op: 'remove', id: 'pb' }], 'c', 2),
+      store.canvases.apply(id, [{ op: 'set', id: 'pb', key: 'x', value: 420 }], 'c', 2),
+    ).resolves.toMatchObject({ seq: expect.any(Number) })
+    await expect(
+      store.canvases.apply(id, [{ op: 'remove', id: 'pb' }], 'c', 3),
     ).rejects.toMatchObject(refused)
     // Removing the sheet would remove the held frame with it.
     await expect(
-      store.canvases.apply(id, [{ op: 'remove', id: 'c1' }], 'c', 3),
+      store.canvases.apply(id, [{ op: 'remove', id: 'c1' }], 'c', 4),
     ).rejects.toMatchObject(refused)
-    // The frame the turn did not write stays the user's.
+    // The frame the turn did not write stays movable and removable.
     await expect(
-      store.canvases.apply(id, [{ op: 'set', id: 'pa', key: 'x', value: 9 }], 'c', 4),
+      store.canvases.apply(id, [{ op: 'set', id: 'pa', key: 'x', value: 9 }], 'c', 5),
     ).resolves.toMatchObject({ seq: expect.any(Number) })
     const anchor = { version: 2, path: 'b.html', page: null, offset: null, tag: null, text: '' }
     await expect(
@@ -356,8 +360,27 @@ describe('the pieces an agent holds while its turn writes', () => {
     ).resolves.toMatchObject({ comments: [{ body: 'Nice' }] })
 
     nextTurn()
+    // While an agent's live call streams to pb (before its version lands in held), moving pb is
+    // allowed and deleting pb is refused.
+    const liveTurn = turn
+    store.setWriting(id, { session: 's1', current: () => turn === liveTurn }, 'call-pb', {
+      call: 'call-pb',
+      live: true,
+      path: 'b.html',
+      place: { kind: 'frame', id: 'pb' },
+      text: '<p>streaming</p>',
+      replacing: null,
+    })
     await expect(
-      store.canvases.apply(id, [{ op: 'remove', id: 'pb' }], 'c', 5),
+      store.canvases.apply(id, [{ op: 'set', id: 'pb', key: 'y', value: 60 }], 'c', 6),
+    ).resolves.toMatchObject({ seq: expect.any(Number) })
+    await expect(
+      store.canvases.apply(id, [{ op: 'remove', id: 'pb' }], 'c', 7),
+    ).rejects.toMatchObject({ reason: 'conflict' })
+    store.setWriting(id, { session: 's1', current: () => turn === liveTurn }, 'call-pb', null)
+
+    await expect(
+      store.canvases.apply(id, [{ op: 'remove', id: 'pb' }], 'c', 8),
     ).resolves.toMatchObject({ seq: expect.any(Number) })
   })
 

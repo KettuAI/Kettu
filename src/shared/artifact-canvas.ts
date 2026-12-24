@@ -5,6 +5,14 @@ import type { CanvasDoc, CanvasOp } from './canvas-doc'
 /** The note of the version that split an old canvas into the canvas format, which clients name. */
 export const CANVAS_SPLIT_NOTE = 'kettu:canvas-split'
 
+/** The starter HTML file written for an empty frame the user added, until an agent draws it. */
+export const CANVAS_BLANK_PAGE =
+  '<!DOCTYPE html>\n<html>\n<head>\n<meta charset="utf-8">\n<meta name="viewport" content="width=device-width">\n</head>\n<body></body>\n</html>\n'
+
+/** SHA-256 hex digest of `CANVAS_BLANK_PAGE`, used to recognize untouched empty frames. */
+export const CANVAS_BLANK_PAGE_HASH =
+  '3f8bdcbd34597841ed00694bd4f110571c03fa4f09eb615a5dfc7b49f2f8c845'
+
 /**
  * Why the user's changes are not in a version after an attempt to save them, while they stay in the
  * live document: `retrying` when the host keeps trying by itself, `too_large` when the canvas is

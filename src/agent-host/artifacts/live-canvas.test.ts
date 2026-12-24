@@ -294,3 +294,291 @@ describe('a reader of the latest version', () => {
     expect((await stored()).version).toBe(1)
   })
 })
+
+describe('concurrent frame arrangement and agent frame writes', () => {
+  async function multiFrameFixture() {
+    const folder = await mkdtemp(path.join(tmpdir(), 'kettu-canvas-merge-'))
+    const threads = threadsAt(folder)
+    const doc: CanvasDoc = {
+      format: 1,
+      canvases: [{ id: 'c1', name: 'Main' }],
+      pages: [
+        {
+          id: 'pa',
+          canvas: 'c1',
+          name: 'Home',
+          file: 'a.html',
+          x: 0,
+          y: 0,
+          width: 400,
+          height: 800,
+          locked: false,
+        },
+        {
+          id: 'pb',
+          canvas: 'c1',
+          name: 'Detail',
+          file: 'b.html',
+          x: 520,
+          y: 0,
+          width: 400,
+          height: 800,
+          locked: false,
+        },
+        {
+          id: 'pc',
+          canvas: 'c1',
+          name: 'Profile',
+          file: 'c.html',
+          x: 1040,
+          y: 0,
+          width: 400,
+          height: 800,
+          locked: false,
+        },
+      ],
+      notes: [],
+    }
+    const store = new ArtifactStore({
+      threads: threads.store,
+      contentDir: path.join(folder, 'content'),
+      log: () => {},
+      changed: () => {},
+      version: () => {},
+      activity: () => {},
+      canvas: () => {},
+      canvasQuietMs: 60_000,
+      canvasRetryMs: 60_000,
+    })
+    closers.push(async () => {
+      store.canvases.dropAll()
+      store.stop()
+      await threads.close()
+      await rm(folder, { recursive: true, force: true })
+    })
+    const { id } = await store.create({
+      project: folder,
+      sessionId: 's1',
+      title: 'Board',
+      files: [
+        { path: CANVAS_FILE, data: Buffer.from(stringifyCanvasDoc(doc)) },
+        { path: 'a.html', data: Buffer.from('<h1>Home v1</h1>') },
+        { path: 'b.html', data: Buffer.from('<h1>Detail v1</h1>') },
+        { path: 'c.html', data: Buffer.from('<h1>Profile v1</h1>') },
+      ],
+      pages: 3,
+      note: null,
+    })
+    await store.watch(id, 'viewer')
+    const tools = new ArtifactTools({ store, sessionTitle: () => 'Agent', runningTurn: () => null })
+    const agentUpdate = async (input: Record<string, unknown>) => {
+      const res = await tools.call({ sessionId: 's1', project: folder }, 'update_artifact', {
+        id,
+        ...input,
+      })
+      return res.isError ? (res.structuredContent as { code: string; message: string }) : null
+    }
+    const readHead = async () => {
+      const found = await store.get(id)
+      const canvasFile = found.files.find((f) => f.path === CANVAS_FILE)!
+      const parsed = parseCanvasDoc((await store.bytes(found, canvasFile)).toString('utf8'))
+      const html = async (filePath: string) => {
+        const entry = found.files.find((f) => f.path === filePath)
+        return entry ? (await store.bytes(found, entry)).toString('utf8') : null
+      }
+      return { version: found.version.version, doc: parsed, html }
+    }
+    return { id, folder, store, agentUpdate, readHead }
+  }
+
+  it('merges user pending move, add, tidy, and delete with an agent edit to another frame (user first)', async () => {
+    const { id, store, agentUpdate, readHead } = await multiFrameFixture()
+    // User moves pa, adds a blank frame pd, and deletes pc — all still pending before autosave.
+    await store.canvases.apply(
+      id,
+      [
+        { op: 'set', id: 'pa', key: 'x', value: 180 },
+        { op: 'set', id: 'pa', key: 'y', value: 240 },
+        {
+          op: 'add',
+          object: {
+            type: 'page',
+            id: 'pd',
+            canvas: 'c1',
+            name: 'Desktop',
+            file: 'pd.html',
+            x: 1600,
+            y: 0,
+            width: 1440,
+            height: 900,
+            locked: false,
+          },
+        },
+        { op: 'remove', id: 'pc' },
+      ],
+      'client',
+      1,
+    )
+
+    // Agent writes pb's HTML from base_version 1 while user's changes were pending.
+    expect(
+      await agentUpdate({
+        base_version: 1,
+        files: [{ path: 'b.html', content: '<h1>Detail v2 from agent</h1>' }],
+      }),
+    ).toBeNull()
+
+    const head = await readHead()
+    expect(head.version).toBe(3)
+    expect(head.doc.pages.map((p) => p.id)).toEqual(['pa', 'pb', 'pd'])
+    expect(head.doc.pages.find((p) => p.id === 'pa')).toMatchObject({ x: 180, y: 240 })
+    expect(await head.html('b.html')).toBe('<h1>Detail v2 from agent</h1>')
+    expect(await head.html('pd.html')).toContain('<!doctype html>')
+  })
+
+  it('merges when user already saved arrangement v2 and agent writes another frame from v1', async () => {
+    const { id, store, agentUpdate, readHead } = await multiFrameFixture()
+    await store.canvases.apply(
+      id,
+      [
+        { op: 'set', id: 'pa', key: 'x', value: 60 },
+        { op: 'set', id: 'pb', key: 'x', value: 640 },
+      ],
+      'client',
+      1,
+    )
+    await store.canvases.flush(id)
+    expect((await readHead()).version).toBe(2)
+
+    // Agent still had base_version 1 when it finished writing b.html.
+    expect(
+      await agentUpdate({
+        base_version: 1,
+        edits: [{ path: 'b.html', old_text: 'Detail v1', new_text: 'Detail v2' }],
+      }),
+    ).toBeNull()
+
+    const head = await readHead()
+    expect(head.version).toBe(3)
+    expect(head.doc.pages.find((p) => p.id === 'pa')).toMatchObject({ x: 60 })
+    expect(head.doc.pages.find((p) => p.id === 'pb')).toMatchObject({ x: 640 })
+    expect(await head.html('b.html')).toBe('<h1>Detail v2</h1>')
+  })
+
+  it('merges when agent lands v2 (HTML + canvas add) before user pending ops flush (agent first)', async () => {
+    const { id, folder, store, readHead } = await multiFrameFixture()
+    // User applies pending move + delete on v1 (not flushed yet).
+    await store.canvases.apply(
+      id,
+      [
+        { op: 'set', id: 'pa', key: 'x', value: 250 },
+        { op: 'set', id: 'pa', key: 'y', value: 120 },
+        { op: 'remove', id: 'pc' },
+      ],
+      'client',
+      1,
+    )
+
+    // Simulate agent landing v2 directly in the store (changing b.html AND adding frame pe in canvas.json)
+    // before the user's pending ops save.
+    const v1 = await store.get(id)
+    const v1Doc = parseCanvasDoc(
+      (
+        await store.bytes(
+          v1,
+          v1.files.find((f) => f.path === CANVAS_FILE)!,
+        )
+      ).toString('utf8'),
+    )
+    const v2Doc: CanvasDoc = {
+      ...v1Doc,
+      pages: [
+        ...v1Doc.pages,
+        {
+          id: 'pe',
+          canvas: 'c1',
+          name: 'Agent Added',
+          file: 'e.html',
+          x: 2000,
+          y: 0,
+          width: 400,
+          height: 800,
+          locked: false,
+        },
+      ],
+    }
+    await store.write({
+      id,
+      baseVersion: 1,
+      project: folder,
+      author: 's1',
+      note: 'agent updated b and added e',
+      pages: v2Doc.pages.length,
+      changes: [
+        { path: 'b.html', data: Buffer.from('<h1>Detail v2 concurrent</h1>') },
+        { path: 'e.html', data: Buffer.from('<h1>Agent Added</h1>') },
+        { path: CANVAS_FILE, data: Buffer.from(stringifyCanvasDoc(v2Doc)) },
+      ],
+    })
+
+    // Now user's pending ops flush: they must rebase on v2 without losing b.html or pe.
+    await store.canvases.flush(id)
+
+    const head = await readHead()
+    expect(head.version).toBe(3)
+    expect(head.doc.pages.map((p) => p.id)).toEqual(['pa', 'pb', 'pe'])
+    expect(head.doc.pages.find((p) => p.id === 'pa')).toMatchObject({ x: 250, y: 120 })
+    expect(await head.html('b.html')).toBe('<h1>Detail v2 concurrent</h1>')
+    expect(await head.html('e.html')).toBe('<h1>Agent Added</h1>')
+  })
+
+  it('restores a deleted frame with its original HTML intact via undo, keeping concurrent agent edits', async () => {
+    const { id, store, agentUpdate, readHead } = await multiFrameFixture()
+    const before = (await readHead()).doc
+    const removed = before.pages.find((p) => p.id === 'pc')!
+    await store.canvases.apply(id, [{ op: 'remove', id: 'pc' }], 'client', 1)
+    await store.canvases.flush(id)
+    expect((await readHead()).doc.pages.map((p) => p.id)).toEqual(['pa', 'pb'])
+
+    // Agent updates b.html while pc is deleted.
+    expect(
+      await agentUpdate({
+        base_version: 2,
+        files: [{ path: 'b.html', content: '<h1>Detail after delete</h1>' }],
+      }),
+    ).toBeNull()
+
+    // User undoes the delete: adds pc back at index 2.
+    await store.canvases.apply(
+      id,
+      [
+        { op: 'add', object: { type: 'page', ...removed } },
+        { op: 'order', id: 'pc', index: 2 },
+      ],
+      'client',
+      2,
+    )
+    await store.canvases.flush(id)
+
+    const head = await readHead()
+    expect(head.doc.pages.map((p) => p.id)).toEqual(['pa', 'pb', 'pc'])
+    expect(await head.html('c.html')).toBe('<h1>Profile v1</h1>')
+    expect(await head.html('b.html')).toBe('<h1>Detail after delete</h1>')
+  })
+
+  it('coalesces consecutive moves into one version and skips writing when undone back to base', async () => {
+    const { id, store, readHead } = await multiFrameFixture()
+    await store.canvases.apply(id, [{ op: 'set', id: 'pa', key: 'x', value: 100 }], 'client', 1)
+    await store.canvases.apply(id, [{ op: 'set', id: 'pa', key: 'x', value: 220 }], 'client', 2)
+    await store.canvases.apply(id, [{ op: 'set', id: 'pa', key: 'x', value: 340 }], 'client', 3)
+    await store.canvases.flush(id)
+    expect((await readHead()).version).toBe(2)
+    expect((await readHead()).doc.pages.find((p) => p.id === 'pa')?.x).toBe(340)
+
+    // Move and immediately undo before flush: no empty v3 should be created.
+    await store.canvases.apply(id, [{ op: 'set', id: 'pa', key: 'x', value: 500 }], 'client', 4)
+    await store.canvases.apply(id, [{ op: 'set', id: 'pa', key: 'x', value: 340 }], 'client', 5)
+    await store.canvases.flush(id)
+    expect((await readHead()).version).toBe(2)
+  })
+})
