@@ -9701,8 +9701,7 @@ export class SessionManager {
       !isSyntheticOnlyConfig(next.config)
     ) {
       const nextEffort = effectiveEffortOf(next.config)
-      const prevEffort = live.record.effort ?? null
-      if (nextEffort !== prevEffort) {
+      if (nextEffort !== (live.record.effort ?? null)) {
         if (nextEffort !== null) live.record.effort = nextEffort
         else delete live.record.effort
         worksWithChanged = true
