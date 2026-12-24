@@ -79,6 +79,7 @@ import {
 } from '@shared/bot-grants'
 import type { BotReplyFile } from '@shared/bot-reply-files'
 import { roleSummary } from '@shared/bot-role-summary'
+import { externalBot, externalBotLine, listedBots } from './external-listing'
 import { CONTROL_WAIT_MS } from '@shared/control'
 import { isTimeLimit, TIME_LIMITS } from '@shared/routines'
 import type { BotChangeEntry, QuestionAnswer } from '@shared/thread'
@@ -726,7 +727,9 @@ export const BOT_TOOLS: Tool[] = [
       'comments, email, webhooks) may be passed on too: when it may only read, the user first ' +
       'answers a card; if this call returns while the card waits, call it again with the same ' +
       'arguments to keep waiting. A Bot can turn off taking work from other Bots, and a private ' +
-      'Bot is not found. Requires Settings › Bots › allowAgentHandoff to be enabled.',
+      'Bot is not found. A Bot listed as an account at another service gets your text and ' +
+      'contextSummary as they are, once the user agreed to it on a card, and no `mode`. ' +
+      'Requires Settings › Bots › allowAgentHandoff to be enabled.',
     inputSchema: {
       type: 'object',
       properties: {
@@ -1147,6 +1150,7 @@ export interface BotToolsDeps {
     title?: string
     mode?: string
     allowedByOwner?: true
+    allowedAlways?: true
   }): Promise<{
     botSessionId: string | null
     entryId: string
@@ -1825,6 +1829,7 @@ export class BotTools {
     const bots = canSee ? all.filter((b) => canSee(caller.sessionId, b.id)) : all
     if (bots.length === 0) return okResult('No Bots configured yet.', { bots: [] })
     const lines = bots.map((b) => {
+      if (b.external) return externalBotLine(b)
       const fields = [
         `@${b.handle}`,
         `id=${b.id}`,
@@ -1839,7 +1844,7 @@ export class BotTools {
       ]
       return `- ${b.name} (${fields.join(', ')})`
     })
-    return okResult(lines.join('\n'), { bots })
+    return okResult(lines.join('\n'), { bots: listedBots(bots) })
   }
 
   private async getBot(caller: Caller, o: Record<string, unknown>): Promise<CallToolResult> {
@@ -1848,6 +1853,7 @@ export class BotTools {
     }
     const includeRole = o.includeRole !== false
     const found = await this.resolveBot(o.bot, caller)
+    if (found.external) return okResult(externalBotLine(found), { bot: externalBot(found) })
     const grants = found.grants.map(sanitizeGrantForInspect)
     const avatar = sanitizeAvatarForInspect(found.avatar)
     const limits = {
@@ -2944,7 +2950,12 @@ export class BotTools {
     if (!ask) return this.startHandoff(caller, target, job)
     const waitMs = this.deps.accessWaitMs?.(caller.sessionId) ?? BOT_CHANGE_WAIT_MS
     return this.runTargetAccessCard(caller, key, ask, waitMs, {
-      onApproved: () => this.startHandoff(caller, target, { ...job, allowedByOwner: true }),
+      onApproved: ({ decision }) =>
+        this.startHandoff(caller, target, {
+          ...job,
+          allowedByOwner: true,
+          ...(decision === 'allow_permanent' ? { allowedAlways: true as const } : {}),
+        }),
       onRejected: (decision) =>
         errResult(
           decision === 'decline'
@@ -2957,10 +2968,14 @@ export class BotTools {
 
   private async startHandoff(
     caller: Caller,
-    target: Pick<BotView, 'name' | 'handle'>,
+    target: Pick<BotView, 'name' | 'handle' | 'external'>,
     job: Parameters<BotToolsDeps['handoff']>[0],
   ): Promise<CallToolResult> {
     const res = await this.deps.handoff(job)
+    if (target.external) {
+      const sent = `Sent to ${target.name} (@${target.handle}), the user's account elsewhere.`
+      return okResult(`${sent} Its answer comes back here as a report that wakes this session.`)
+    }
     const where = res.botSessionId
       ? `It works on this job in a session of its own (${res.botSessionId}).`
       : 'The job waits in its queue and starts in a session of its own.'

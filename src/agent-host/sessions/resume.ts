@@ -1,5 +1,6 @@
 // Continuing a session that stopped: what may go on by itself and what the agent is told.
 
+import { isExternalAgent } from '@shared/agents'
 import {
   harnessOf,
   type AgentId,
@@ -23,9 +24,13 @@ export const CONTINUE_PROMPT =
 export const RETRY_CONTINUE_PROMPT =
   'The previous turn failed before finishing. Continue the work from where you left off without repeating completed work.'
 
-/** Origins eligible for host-restart interrupted-session capture, reconciliation, and explicit resume. */
-export function isRecoverableInterruptedOrigin(origin: SessionRecord['origin']): boolean {
-  return origin === 'user' || origin === 'bot_main' || origin === 'bot_work'
+/**
+ * Whether a session cut off by a restart of the host is noted as interrupted and can go on. One of
+ * an account elsewhere is not: its answer comes by itself, and Kettu never writes to it.
+ */
+export function isRecoverable(record: Pick<SessionRecord, 'origin' | 'agentId'>): boolean {
+  if (isExternalAgent(record.agentId)) return false
+  return record.origin === 'user' || record.origin === 'bot_main' || record.origin === 'bot_work'
 }
 
 /** Marks Kettu's interrupted-resume prompt so the thread renders it as a Kettu divider. */

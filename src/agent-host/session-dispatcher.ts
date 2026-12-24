@@ -13,7 +13,7 @@ import type {
   RemoteDelegationRecordParams,
   SessionSummary,
 } from '@shared/agent-host'
-import { harnessOf, type AgentId } from '@shared/agents'
+import { harnessOf, isExternalAgent, type AgentId } from '@shared/agents'
 import { countHostWorkingSessions, type BotWorkVisibility } from '@shared/bots'
 import {
   ACTIVE_DISPATCH_STATUSES,
@@ -771,11 +771,12 @@ export class SessionDispatcher {
   }
 
   async listRemoteSessions(hostId: string, projectPath?: string): Promise<SessionSummary[]> {
-    return this.callBridge<SessionSummary[]>({
+    const all = await this.callBridge<SessionSummary[]>({
       kind: 'list_sessions',
       hostId,
       ...(projectPath ? { projectPath } : {}),
     })
+    return all.filter(({ agentId }) => !isExternalAgent(agentId))
   }
 
   async inspectRemoteSession(hostId: string, sessionId: string): Promise<RemoteSessionInspect> {

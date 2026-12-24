@@ -42,6 +42,10 @@ export interface BotMenuContext {
   revealable: boolean
   /** 该 Bot 所属电脑是否离线。 */
   away: boolean
+  /** The Bot stands for an account elsewhere, so it has no files here to show or export. */
+  external?: boolean
+  /** Its service lets no other program start a conversation. */
+  noNewChat?: boolean
 }
 
 /**
@@ -53,14 +57,16 @@ export function botMenuGroups(ctx: BotMenuContext): BotMenuItem[][] {
   return [
     [
       'openPage',
-      'newChat',
+      ...(ctx.noNewChat ? [] : (['newChat'] as const)),
       'pin',
       'edit',
       'group',
       ...(ctx.expandable ? (['toggleChats'] as const) : []),
       ...(ctx.ordered ? (['sortChats'] as const) : []),
     ],
-    [...(ctx.revealable ? (['showInFileManager'] as const) : []), 'export'],
+    ...(ctx.external
+      ? []
+      : [[...(ctx.revealable ? (['showInFileManager'] as const) : []), 'export' as const]]),
     ['togglePause', 'delete'],
   ]
 }
@@ -103,6 +109,8 @@ export interface BotSubChatMenuContext {
   canDismiss: boolean
   /** 所属主机是否离线。 */
   away: boolean
+  /** A conversation of an external Bot, which is only put away here; the main one stays. */
+  external?: 'main' | 'other'
 }
 
 /**
@@ -110,6 +118,7 @@ export interface BotSubChatMenuContext {
  */
 export function botSubChatMenuGroups(ctx: BotSubChatMenuContext): BotSubChatMenuItem[][] {
   if (ctx.isEmpty) return [['closeEmpty']]
+  if (ctx.external) return ctx.external === 'main' ? [] : [['archive']]
   return [
     ['rename', ...(ctx.canSetDefault ? (['setDefault'] as const) : [])],
     ['archive', 'delete'],
