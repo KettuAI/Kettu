@@ -28,7 +28,7 @@ import type { ReportExtra, ReportRangeName } from '@shared/report'
 import { checkCustomProxyUrl, type ProxySettings } from '@shared/settings'
 import type { UpdateChannel } from '@shared/updates'
 import { ADDRESS_PROBLEM, LISTEN_PROBLEM, PORT_PROBLEM } from './control'
-import { LOG_LEVELS } from './logs'
+import { LOG_LEVELS, LOG_PROCESSES } from './logs'
 
 export type Command =
   | { kind: 'help' }
@@ -581,6 +581,11 @@ function reportCommand(given: Given): Command {
 
 function logsCommand(given: Given): Command {
   const value = (name: OptionName): string | null => given.get(name)?.value ?? null
+  const process = value('process')
+  if (process !== null && !LOG_PROCESSES.includes(process)) {
+    const names = `${LOG_PROCESSES.slice(0, -1).join(', ')} or ${LOG_PROCESSES.at(-1)}`
+    return { kind: 'usage', message: `The process is ${names}, not ${quote(process)}` }
+  }
   const level = value('level')
   if (level !== null && !LOG_LEVELS.includes(level as LogLevel)) {
     return {
@@ -594,7 +599,7 @@ function logsCommand(given: Given): Command {
   }
   return {
     kind: 'logs',
-    process: value('process'),
+    process,
     level: level as LogLevel | null,
     op: value('op'),
     since: value('since'),

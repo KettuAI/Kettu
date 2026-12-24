@@ -205,6 +205,7 @@ import type { BotReplyFile } from '@shared/bot-reply-files'
 import { describedBy, roleSummary } from '@shared/bot-role-summary'
 import type { BotWebhookCause } from '@shared/bot-webhook-answers'
 import { holdsReadThere, readHoldOf } from '@shared/bot-read-agents'
+import type { BotWorker } from '@shared/bot-worker'
 import {
   BOT_OWNER_ROLE,
   parseAskedIn,
@@ -446,6 +447,7 @@ import { ChannelInbound } from './channel-inbound'
 import { ChannelReplies, stillAnswers } from './channel-replies'
 import type { TurnSender } from '../sessions/outside-turns'
 import { readNotHeld } from '../sessions/read-hold'
+import { RequestWorkers, workPermissionCeiling } from './request-worker'
 import { WorkLevels } from './work-levels'
 import { OnceGrants } from './once-grants'
 import {
@@ -747,6 +749,7 @@ export class BotManager {
   readonly avatarPacks: AvatarPackStore
   private readonly targets: BotTargets
   private readonly workLevels: WorkLevels
+  private readonly workers: RequestWorkers
   private readonly routineRuns: BotRoutineRuns
   private readonly deliveryActions: DeliveryActions
   private readonly failures: UnseenFailures
@@ -898,6 +901,23 @@ export class BotManager {
       log: deps.log,
       now: deps.now,
     })
+    this.workers = new RequestWorkers({
+      requests: this.requests,
+      localState: (sessionId) => this.deps.sessions.workState?.(sessionId) ?? null,
+      remoteState: async (request) => {
+        const probe = await this.readWorkStateProbe(request)
+        if (probe.kind === 'found') return probe.state
+        return probe.kind === 'missing' ? 'gone' : null
+      },
+      changed: (requests) => {
+        for (const request of requests) {
+          const bot = this.bots.get(request.botId)
+          if (bot) this.syncMainDispatchCard(bot, request)
+          this.emitRequest(request)
+        }
+        void this.persistRequests()
+      },
+    })
     this.workLevels = new WorkLevels({
       deps: this.deps,
       bots: this.bots,
@@ -934,6 +954,7 @@ export class BotManager {
       webhookCalls: this.webhookCalls,
       channels: this.channels,
       records: this.storage.records,
+      shown: (request) => this.workers.shown(request),
     })
     this.groups = new BotGroups({
       userDataPath: this.deps.userDataPath,
@@ -5690,25 +5711,6 @@ export class BotManager {
     return { session, hostId }
   }
 
-  /**
-   * Resolves the effective permission ceiling declared for a Bot work request, respecting both
-   * `req.level` (or legacy `req.scope.level`) and any explicit narrower `req.requestedMode`.
-   */
-  private workPermissionCeiling(req: BotRequest): BotGrantLevel {
-    const base: BotGrantLevel = req.level ?? grantLevelOfScope(req.scope.level)
-    const modeLevel = requestedModeGrantLevel(req.agentId, req.requestedMode)
-    if (modeLevel !== null) return minGrantLevel(base, modeLevel)
-    if (
-      typeof req.requestedMode === 'string' &&
-      req.requestedMode.trim() !== '' &&
-      !isFullAccessMode(req.requestedMode.trim()) &&
-      base === 'full'
-    ) {
-      return 'commands'
-    }
-    return base
-  }
-
   /** The level of the turn work runs now for someone who may not do all; null for any other. */
   private askedTurn(req: BotRequest): BotGrantLevel | null {
     // Another computer does not tell whose turn it is, so one that was asked there once counts.
@@ -5810,7 +5812,7 @@ export class BotManager {
       snapshot.permission.plan === undefined
     // A turn of someone who may only ask waits for the owner, in the owner's own work as well.
     const asked = this.askedTurn(req)
-    const workCeiling = minGrantLevel(this.workPermissionCeiling(req), asked)
+    const workCeiling = minGrantLevel(workPermissionCeiling(req), asked)
     const ownerChatFullAccess =
       asked === null && this.isOwnerChatFullAccessForWork(bot, req, tracked.chatSessionId)
     const canAutoApproveByPolicy =
@@ -6011,7 +6013,7 @@ export class BotManager {
           bot !== undefined &&
           req !== undefined &&
           this.askedTurn(req) === null &&
-          this.workPermissionCeiling(req) === 'full' &&
+          workPermissionCeiling(req) === 'full' &&
           this.isOwnerChatFullAccessForWork(bot, req, tracked.chatSessionId) &&
           !permission.elicitation
         if (!isRejection && tracked.snapshot.requiresUser && !canSelfApproveFullAccess) {
@@ -12813,14 +12815,23 @@ export class BotManager {
     }
   }
 
-  /** Returns the dispatch ledger for a single Bot (used by MCP read_bot_work). */
-  async workOf(botId: string): Promise<BotRequest[]> {
+  /**
+   * Returns the dispatch ledger for a single Bot (used by MCP read_bot_work), with what runs the
+   * work now also asked of other computers: for `requestId` alone when given, else the newest.
+   */
+  async workOf(botId: string, requestId?: unknown): Promise<BotRequest[]> {
     await this.load()
     if (!this.bots.has(botId)) throw notFound(`Bot ${botId} not found`)
     await this.reconcileLocalActiveWork({ botId, treatMissingAsFailed: false })
-    return [...this.requests.values()]
-      .filter((r) => r.botId === botId)
-      .sort((a, b) => b.updatedAt - a.updatedAt || b.createdAt - a.createdAt)
+    const list = () =>
+      [...this.requests.values()]
+        .filter((r) => r.botId === botId)
+        .sort((a, b) => b.updatedAt - a.updatedAt || b.createdAt - a.createdAt)
+    const asking = this.workers.catchUpRemote(
+      typeof requestId === 'string' ? list().filter((r) => r.id === requestId.trim()) : list(),
+    )
+    if (asking) await asking
+    return list()
   }
 
   /**
@@ -14779,6 +14790,7 @@ export class BotManager {
     interrupted?: SessionInterrupted | null
     droppedCalls?: string[]
     outsideTurns?: true
+    worker?: BotWorker
   }): Promise<void> {
     if (!this.loaded) return
     if (this.awayWorkOf(update.sessionId)) await this.recallWorkOf(update.sessionId)
@@ -14846,6 +14858,10 @@ export class BotManager {
 
     const request = this.findLatestRequestForSession(null, update.sessionId)
     if (!request) return
+    this.workers.seen(null, update.sessionId, {
+      ...update.worker,
+      lastTurnEndedAt: update.lastTurnEndedAt,
+    })
     await this.applySessionState(request, update)
   }
 
@@ -15099,6 +15115,7 @@ export class BotManager {
         }
       }
       if (!request) return
+      this.workers.seen(event.hostId, event.sessionId, event)
       await this.noteRemoteResume(request, event)
       // Read a newer delivery first, so the turn that reported it ends with its card.
       if (
@@ -15758,6 +15775,7 @@ export class BotManager {
     sessionIds?: ReadonlySet<string>
   }): Promise<void> {
     if (this.disposed) return
+    this.workers.catchUp(options.botId)
     this.purgeStalePendingReports(options.botId)
     if (typeof this.deps.sessions.workState === 'function') {
       const candidates = [...this.requests.values()].filter(

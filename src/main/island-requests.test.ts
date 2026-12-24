@@ -3,7 +3,13 @@ import type { SessionSummary } from '@shared/agent-host'
 import type { PendingRequest, PendingTool } from '@shared/pending-requests'
 import type { PendingPermission, ToolEntry } from '@shared/thread'
 import { COALESCE_MS, IslandBridge, type HelperProcess } from './island/bridge'
-import { ISLAND_PROTOCOL, type IslandToMain, type MainToIsland } from './island/protocol'
+import {
+  ISLAND_PROTOCOL,
+  WHOLE_TEXT_FEATURE,
+  type IslandRequest,
+  type IslandToMain,
+  type MainToIsland,
+} from './island/protocol'
 import { buildView, mayStillAnswer, type HostState } from './island/view'
 
 afterEach(() => vi.useRealTimers())
@@ -58,7 +64,7 @@ function pending(tool: Partial<PendingTool>): PendingRequest {
   }
 }
 
-function build(request: PendingRequest) {
+function build(request: PendingRequest, wholeText = false) {
   const host: HostState = {
     key: 'local',
     host: null,
@@ -69,7 +75,7 @@ function build(request: PendingRequest) {
     tasks: new Map(),
     botNames: new Map(),
   }
-  const { view, requests } = buildView([host], NOW)
+  const { view, requests } = buildView([host], NOW, null, 'used', [], wholeText)
   const card = view.requests[0]!
   return { card, sent: requests.get(card.key)!, line: view.rows[0]!.line }
 }
@@ -82,6 +88,83 @@ function card(tool: Partial<PendingTool>) {
     title: built.card.title,
     lines: built.card.lines,
     answers: built.card.options.map((option) => option.style),
+  }
+}
+
+/** A bridge with a helper that said `features` when it was ready, and one request that waits. */
+async function running(tool: Partial<PendingTool>, features?: unknown) {
+  vi.useFakeTimers()
+  let listen: (chunk: Uint8Array) => void = () => {}
+  const sent: MainToIsland[] = []
+  const helper: HelperProcess = {
+    write: (line) => void sent.push(JSON.parse(line) as MainToIsland),
+    unread: () => 0,
+    onStdout: (listener) => void (listen = listener),
+    onStderr: () => {},
+    onExit: () => {},
+    kill: () => {},
+  }
+  const emit = (message: IslandToMain | Record<string, unknown>) =>
+    listen(new TextEncoder().encode(`${JSON.stringify(message)}\n`))
+  const entry = {
+    kind: 'tool',
+    id: 'e1',
+    status: 'pending',
+    content: [],
+    toolKind: 'execute',
+    title: 'Clean up old files',
+    locations: [],
+    ...tool,
+    permission,
+    permissionResult: null,
+  }
+  const responded = vi.fn()
+  const bridge = new IslandBridge({
+    enabled: () => true,
+    allowed: () => true,
+    windowFocused: () => false,
+    colorMode: () => 'dark',
+    version: '0.1.105',
+    locale: () => 'en',
+    strings: () => ({}),
+    spawn: async () => helper,
+    connectLocal: () => ({ request: async () => [] as never, close: () => {} }),
+    callRemote: async (_hostId, method, params) => {
+      if (method === 'sessions.list') return [session]
+      if (method === 'bots.list') return { bots: [] }
+      if (method === 'sessions.requests') return { entries: [entry], askedAt: { e1: NOW } }
+      if (method === 'permissions.respond') responded(params)
+      return []
+    },
+    openRemotes: () => ['mac'],
+    open: () => {},
+    updateStatus: () => null,
+    noticeAction: () => {},
+    status: () => {},
+    log: { info: () => {}, warn: () => {}, error: () => {} },
+    now: () => NOW,
+  })
+  bridge.remoteHosts([{ id: 'mac', name: 'Mac', platform: 'darwin' }])
+  bridge.firstWindowShown()
+  await vi.advanceTimersByTimeAsync(0)
+  emit({ type: 'ready', protocol: ISLAND_PROTOCOL, version: '1.0.0', features })
+  emit({ type: 'expanded' })
+  await vi.advanceTimersByTimeAsync(COALESCE_MS * 4)
+  const key = 'mac/s1#e1'
+  return {
+    responded,
+    quit: () => bridge.quit(),
+    /** The request as the helper was last sent it. */
+    card: () =>
+      sent
+        .flatMap((m) => (m.type === 'view' || m.type === 'change' ? m.requests : []))
+        .findLast((request) => request.key === key)!,
+    /** What came of answering it. */
+    answer: async (option: string, seen?: string) => {
+      emit({ type: 'answer', id: option, request: key, option, seen })
+      await vi.advanceTimersByTimeAsync(0)
+      return (sent.at(-1) as MainToIsland & { type: 'answered' }).result
+    },
   }
 }
 
@@ -175,74 +258,95 @@ describe('a request on the island', () => {
   })
 
   it('passes on a denial but no allowing the card did not offer', async () => {
-    vi.useFakeTimers()
-    let listen: (chunk: Uint8Array) => void = () => {}
-    const sent: MainToIsland[] = []
-    const helper: HelperProcess = {
-      write: (line) => void sent.push(JSON.parse(line) as MainToIsland),
-      unread: () => 0,
-      onStdout: (listener) => void (listen = listener),
-      onStderr: () => {},
-      onExit: () => {},
-      kill: () => {},
-    }
-    const emit = (message: IslandToMain) =>
-      listen(new TextEncoder().encode(`${JSON.stringify(message)}\n`))
-    const entry = {
-      kind: 'tool',
-      id: 'e1',
-      status: 'pending',
-      content: [],
-      toolKind: 'execute',
-      title: 'Clean up old files',
-      locations: [],
-      permission,
-      permissionResult: null,
-    }
-    const responded = vi.fn()
-    const bridge = new IslandBridge({
-      enabled: () => true,
-      allowed: () => true,
-      windowFocused: () => false,
-      colorMode: () => 'dark',
-      version: '0.1.104',
-      locale: () => 'en',
-      strings: () => ({}),
-      spawn: async () => helper,
-      connectLocal: () => ({ request: async () => [] as never, close: () => {} }),
-      callRemote: async (_hostId, method, params) => {
-        if (method === 'sessions.list') return [session]
-        if (method === 'bots.list') return { bots: [] }
-        if (method === 'sessions.requests') return { entries: [entry], askedAt: { e1: NOW } }
-        if (method === 'permissions.respond') responded(params)
-        return []
-      },
-      openRemotes: () => ['mac'],
-      open: () => {},
-      updateStatus: () => null,
-      noticeAction: () => {},
-      status: () => {},
-      log: { info: () => {}, warn: () => {}, error: () => {} },
-      now: () => NOW,
+    const island = await running({})
+    expect(island.card().options.map((option) => option.style)).toEqual(['deny'])
+    for (const option of ['p1', 'p2']) expect(await island.answer(option)).toBe('failed')
+    expect(island.responded).not.toHaveBeenCalled()
+    expect(await island.answer('p0')).toBe('answered')
+    expect(island.responded).toHaveBeenCalledWith({
+      sessionId: 's1',
+      requestId: 'r1',
+      optionId: 'no',
     })
-    bridge.remoteHosts([{ id: 'mac', name: 'Mac', platform: 'darwin' }])
-    bridge.firstWindowShown()
-    await vi.advanceTimersByTimeAsync(0)
-    emit({ type: 'ready', protocol: ISLAND_PROTOCOL, version: '1.0.0' })
-    emit({ type: 'expanded' })
-    await vi.advanceTimersByTimeAsync(COALESCE_MS * 4)
+    island.quit()
+  })
+})
 
-    const key = 'mac/s1#e1'
-    expect(JSON.stringify(sent)).toContain(key)
+const LONG = Array.from({ length: 40 }, (_, i) => `echo ${i} ${'x'.repeat(400)}`).join('\n')
+
+describe('a request for a helper that draws whole texts', () => {
+  const whole = (tool: Partial<PendingTool>) => build(pending(tool), true)
+  const styles = (request: IslandRequest) => request.options.map((option) => option.style)
+
+  it('gets all of the text, uncut, with its answers', () => {
+    const { card: drawn } = whole({ rawInput: LONG })
+    expect(drawn.lines.join('\n')).toBe(LONG)
+    expect(drawn).toMatchObject({ title: 'Wants to run', code: true, whole: expect.any(String) })
+    expect(styles(drawn)).toEqual(ALL)
+    expect(whole({ rawInput: '\n  a\n\n b \n' }).card.lines).toEqual(['  a', '', ' b'])
+
+    const files = Array.from({ length: 30 }, (_, i) => ({ path: `${FOLDER}/src/${i}.ts` }))
+    const edit = whole({ toolKind: 'edit', locations: files }).card
+    expect(edit.lines).toHaveLength(30)
+    expect(styles(edit)).toEqual(ALL)
+  })
+
+  it.each([
+    ['the agent did not say what', undefined],
+    ['holds characters that do not show', 'ls \u202e/tmp'],
+    ['not all of it shows here', 'x'.repeat(20_001)],
+  ])('is still only denied, and says why: %s', (reason, rawInput) => {
+    const { card: drawn } = whole(rawInput === undefined ? {} : { rawInput })
+    expect(drawn.title).toBe(`Wants to run \u00b7 ${reason}`)
+    expect(drawn.whole).toBeUndefined()
+    expect(styles(drawn)).toEqual(['deny'])
+  })
+
+  it('is allowed only with word that this very text was seen', () => {
+    const { card: drawn, sent } = whole({ rawInput: LONG })
+    const may = (option: string, seen?: string, rawInput = LONG) =>
+      mayStillAnswer(sent, option, pending({ rawInput }), seen)
+    expect(may('p1', drawn.whole)).toBe(true)
+    expect(may('p1')).toBe(false)
+    expect(may('p1', whole({ rawInput: `${LONG}\nrm a` }).card.whole)).toBe(false)
+    expect(may('p1', drawn.whole, `${LONG}\nrm a`)).toBe(false)
+    expect(may('p0')).toBe(true)
+  })
+})
+
+// A new Kettu with an old and a new helper; the helper's own tests have it with an old and a new
+// Kettu.
+describe('what a helper says it can do', () => {
+  it.each([
+    { features: undefined },
+    { features: [] },
+    { features: ['other'] },
+    { features: 'wholeText' },
+    { features: { wholeText: true } },
+    { features: [WHOLE_TEXT_FEATURE, 1] },
+  ])('sends one that says $features what 0.1.104 sent, with no allowing', async ({ features }) => {
+    const island = await running({ rawInput: LONG }, features)
+    const drawn = island.card()
+    expect(drawn).not.toHaveProperty('whole')
+    expect(drawn.title).toBe('Wants to run \u00b7 not all of it shows here')
+    expect(drawn.lines).toHaveLength(6)
+    expect(drawn.options.map((option) => option.style)).toEqual(['deny'])
     for (const option of ['p1', 'p2']) {
-      emit({ type: 'answer', id: option, request: key, option })
-      await vi.advanceTimersByTimeAsync(0)
-      expect(sent.at(-1)).toMatchObject({ type: 'answered', id: option, result: 'failed' })
+      expect(await island.answer(option, 'x')).toBe('failed')
     }
-    expect(responded).not.toHaveBeenCalled()
-    emit({ type: 'answer', id: 'p0', request: key, option: 'p0' })
-    await vi.advanceTimersByTimeAsync(0)
-    expect(responded).toHaveBeenCalledWith({ sessionId: 's1', requestId: 'r1', optionId: 'no' })
-    bridge.quit()
+    expect(island.responded).not.toHaveBeenCalled()
+    island.quit()
+  })
+
+  it('lets one that draws whole texts allow what it showed all of', async () => {
+    const island = await running({ rawInput: LONG }, ['later', WHOLE_TEXT_FEATURE])
+    const { whole, options } = island.card()
+    const once = options.find((option) => option.style === 'allow_once')!.id
+    expect(await island.answer(once)).toBe('failed')
+    expect(await island.answer(once, 'x')).toBe('failed')
+    expect(island.responded).not.toHaveBeenCalled()
+    expect(await island.answer(once, whole)).toBe('answered')
+    expect(island.responded).toHaveBeenCalledWith(expect.objectContaining({ optionId: 'once' }))
+    island.quit()
   })
 })

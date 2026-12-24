@@ -91,7 +91,7 @@
     "importedResumableDescription": "Earlier messages are stored inside {{agent}}. Send a message to resume this conversation in place.",
     "importedReplicaTitle": "Imported transcript from {{agent}}",
     "importedReplicaDescription": "Earlier messages were imported as a read-only transcript replica. Send a message to continue with the selected agent.",
-    "importedOlderOmittedTitle": "Older messages were left out",
+    "importedOlderOmittedTitle": "Earlier content was not imported",
     "importedOlderOmittedDescription": "Only the latest {{count}} messages were imported. The full conversation is still in {{agent}}.",
     "untitled": "Untitled session",
     "title": {
@@ -831,6 +831,7 @@
     "cliWindowsShimBoth": "{{agent}} found {{path}}, a Windows script shim that cannot run directly. Windows requires the native `{{exe}}` executable. Install it with `{{winget}}` or PowerShell (`{{script}}`), or select `{{exe}}` in Settings › Harnesses.",
     "cliWindowsShimWinget": "{{agent}} found {{path}}, a Windows script shim that cannot run directly. Windows requires the native `{{exe}}` executable. Install it with `{{winget}}`, or select `{{exe}}` in Settings › Harnesses.",
     "cliWindowsShimScript": "{{agent}} found {{path}}, a Windows script shim that cannot run directly. Windows requires the native `{{exe}}` executable. Install it via PowerShell (`{{script}}`), or select `{{exe}}` in Settings › Harnesses.",
+    "cliWindowsShimNpm": "{{detail}} This copy was installed with npm; updating it with `{{command}}` brings the native program.",
     "cliFailed": "{{agent}} could not read the version of its program: {{reason}}",
     "cliOutdated": "{{agent}} needs {{command}} {{required}} or later; {{installed}} is installed. Update it in Settings › Harnesses.",
     "notInstalledByKettu": "{{agent}} is not installed by Kettu.",

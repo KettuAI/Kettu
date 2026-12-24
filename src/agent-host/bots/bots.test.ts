@@ -1935,7 +1935,10 @@ describe('BotManager & BotTools', () => {
     const refused = (await manager.workOf(bot.id)).find((w) => w.id === work.id)!
     expect(refused.delivery?.choice).toBeUndefined()
     remoteHook = answering
-    remoteCalls.pop()
+    remoteCalls.splice(
+      remoteCalls.findLastIndex((c) => c.kind === 'work_delivery' && c.op === 'clean'),
+      1,
+    )
 
     const done = await manager.deliveryAction(work.id, 'discard')
     expect(done.delivery).toMatchObject({ choice: 'discard' })

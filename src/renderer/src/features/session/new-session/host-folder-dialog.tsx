@@ -1171,7 +1171,7 @@ function Browser({
           >
             {opening && <Spinner data-icon="inline-start" />}
             {attaching ? t('newSession.hostFolders.attach') : t('newSession.hostFolders.open')}
-            <Kbd className="h-4.5 min-w-4.5 rounded-sm bg-[color-mix(in_srgb,var(--primary-foreground)_12%,transparent)] px-1 text-key text-(--primary-foreground) shadow-none">
+            <Kbd className="h-4.5 min-w-4.5 rounded-sm bg-[color-mix(in_srgb,currentcolor_12%,transparent)] px-1 text-key text-inherit shadow-none">
               {formatShortcut('Mod+Enter')}
             </Kbd>
           </Button>
