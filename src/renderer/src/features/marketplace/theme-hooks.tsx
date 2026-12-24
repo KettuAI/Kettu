@@ -12,7 +12,7 @@ import {
 } from '@shared/themes'
 import { toast } from '@renderer/components/ui/toast'
 import { useReason } from '@renderer/features/settings/theme-reason'
-import { ReplaceDialog, type Conflict } from '@renderer/features/settings/theme-section'
+import { ReplaceDialog, type Conflict } from '@renderer/features/settings/theme-replace-dialog'
 import { useMarketplaceCatalogOffHere } from '@renderer/features/settings/use-cloud-off-here'
 import { errorMessage } from '@renderer/lib/host'
 import { i18n } from '@renderer/lib/i18n'

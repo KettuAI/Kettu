@@ -8,6 +8,8 @@ import {
   useRef,
   useState,
 } from 'react'
+import { PartBoundary } from '@renderer/components/part-boundary'
+import { lazyPart } from '@renderer/components/lazy-part'
 import {
   Add01Icon,
   ArrowRight01Icon,
@@ -179,7 +181,6 @@ import {
 import { archiveFinishedSessions } from './archive-finished'
 import { ArchiveProjectDialog } from './archive-project'
 import { archiveProjectWithCheck, type ProjectArchiveWorkState } from './archive-project-actions'
-import { EditProjectDialog } from './edit-project'
 import { BotsGroup, GlobalBotsGroup, HostBots } from './bot-group'
 import { HostFoldAvatars, HostFoldState } from './bot-head'
 import { foldStateRank } from './bot-group-hooks'
@@ -247,6 +248,12 @@ import { useStableActiveRows } from './use-stable-active-rows'
 import { SortableGroup, SortableList } from './sortable-list'
 import { TaskRow } from './task-row'
 import { RowHostName } from './row-host-name'
+import { UnreadHosts } from './unread-hosts'
+
+// Not among the code that every start reads.
+const EditProjectDialog = lazyPart(() =>
+  import('./edit-project').then((m) => ({ default: m.EditProjectDialog })),
+)
 
 const EMPTY_DRAFTED_IDS: ReadonlySet<string> = new Set()
 const EMPTY_PROJECT_GROUPS: readonly ProjectGroup[] = []
@@ -503,6 +510,7 @@ export function SidebarList() {
         />
       )}
       <HostSwitchBar />
+      {loaded && <UnreadHosts hosts={statusHostScope} />}
       <div
         role="group"
         aria-label={t('nav.sessions')}
@@ -609,12 +617,14 @@ export function SidebarList() {
         )}
       </div>
       {editing && editingProject && (
-        <EditProjectDialog
-          project={editingProject}
-          open={editing.open}
-          onOpenChange={(open) => setEditing(open ? editing : { ...editing, open: false })}
-          onRequestRemove={removeProject}
-        />
+        <PartBoundary>
+          <EditProjectDialog
+            project={editingProject}
+            open={editing.open}
+            onOpenChange={(open) => setEditing(open ? editing : { ...editing, open: false })}
+            onRequestRemove={removeProject}
+          />
+        </PartBoundary>
       )}
       {archiving && (
         <ArchiveProjectDialog
@@ -1303,7 +1313,7 @@ const SingleHostProjects = memo(function SingleHostProjects({
               (hostId === null ? (
                 <span className="ui-as-side__empty">{t('nav.empty')}</span>
               ) : (
-                <HostEmpty />
+                <HostEmpty hostId={hostId} />
               ))}
           <div data-row-host={hostGroup(hostId)}>
             <ProjectList
@@ -1562,7 +1572,9 @@ export const HostSection = memo(function HostSection({
                     />
                   </div>
                 )}
-                {!statusMatches && botCount === 0 && !hasPins && !hasProjects && <HostEmpty />}
+                {!statusMatches && botCount === 0 && !hasPins && !hasProjects && (
+                  <HostEmpty hostId={hostId} />
+                )}
               </div>
             )}
           </SidebarFold>

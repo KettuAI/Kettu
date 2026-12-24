@@ -10,7 +10,16 @@ import path from 'node:path'
 import type { Platform } from '@shared/platform'
 import type { AgentId } from '@shared/thread'
 import { getEnv } from '../../find-command'
-import { eachLine, openLog, resumeOffset, tailHash, unchanged } from '../lines'
+import { FailedReads } from '../failed-reads'
+import {
+  eachLine,
+  MAX_INFLATED,
+  openLog,
+  resumeOffset,
+  tailHash,
+  TooLargeError,
+  unchanged,
+} from '../lines'
 import { normalizeModel, type LogReader, type ScanContext, type UsageRow } from '../model'
 import { discoverExtraCodexHomes } from './discovery'
 
@@ -72,6 +81,8 @@ interface RolloutState {
   replay: { open: boolean; pos: number } | null
   /** ms of the latest time read, for an event without its own. */
   lastAt: number | null
+  /** The rollout goes on past the size limit, so only its start was counted. */
+  cut?: true
 }
 
 interface Rollout {
@@ -99,6 +110,7 @@ interface Scan {
   readonly agentId: AgentId
   readonly ctx: ScanContext
   readonly index: ReadonlyMap<string, readonly Rollout[]>
+  readonly open: typeof openLog
   timeline(file: Rollout): Promise<Timeline>
 }
 
@@ -122,7 +134,7 @@ interface UsageEvent {
 
 /** A rollout that cannot be read correctly yet; it is tried again at a later scan. */
 class Deferral extends Error {
-  /** Thread ids whose files decide the outcome; null to try again at every scan. */
+  /** Thread ids whose files decide the outcome; null to try again after a while. */
   readonly deps: readonly (string | null)[] | null
 
   constructor(reason: string, deps: readonly (string | null)[] | null) {
@@ -165,9 +177,12 @@ function resolveExtraCodexRoots(
   return { homes, directDirs }
 }
 
-export function createCodexReader(agentId: AgentId = 'codex'): LogReader {
+export function createCodexReader(agentId: AgentId = 'codex', open = openLog): LogReader {
   // A deferred rollout is read again only once it or the files it waits on change.
   const deferred = new Map<string, Deferred>()
+  const failed = new FailedReads()
+  // The rollouts that could not be read for one that forks or continues them.
+  const failedParents = new FailedReads()
   const resolveHomes = (
     env: ScanContext['env'],
     home: string,
@@ -200,7 +215,7 @@ export function createCodexReader(agentId: AgentId = 'codex'): LogReader {
       for (const d of directDirs) list.push(d)
       return [...new Set(list)]
     },
-    forAgent: (id) => createCodexReader(id),
+    forAgent: (id) => createCodexReader(id, open),
     async scan(ctx) {
       const { homes, directDirs } = resolveHomes(
         ctx.env,
@@ -237,6 +252,7 @@ export function createCodexReader(agentId: AgentId = 'codex'): LogReader {
         if (unchanged(cursor, file.size, file.mtimeNs) && restoreState(cursor?.state ?? null)) {
           return false
         }
+        if (failed.waits(file.path, file)) return false
         const memo = deferred.get(file.path)
         return !(
           memo &&
@@ -252,14 +268,28 @@ export function createCodexReader(agentId: AgentId = 'codex'): LogReader {
       )
 
       const timelines = new Map<string, Promise<Timeline>>()
+      const load = async (file: Rollout): Promise<Timeline> => {
+        failedParents.recall(file.path, file)
+        const cursor = ctx.cursor(codexCursorId(agentId, file.name))
+        const known = cursor?.agentId === agentId && unchanged(cursor, file.size, file.mtimeNs)
+        try {
+          // Its own reading ended at the limit, and so would this one.
+          if (known && restoreState(cursor.state)?.cut) throw new TooLargeError(MAX_INFLATED)
+          return await loadTimeline(file.path, open, ctx.signal)
+        } catch (error) {
+          if (!ctx.signal.aborted) await failedParents.add(file.path, error, file)
+          throw error
+        }
+      }
       const scan: Scan = {
         agentId,
         ctx,
         index,
+        open,
         timeline(file) {
           let timeline = timelines.get(file.path)
           if (!timeline) {
-            timeline = loadTimeline(file.path, ctx.signal)
+            timeline = load(file)
             timelines.set(file.path, timeline)
           }
           return timeline
@@ -278,9 +308,15 @@ export function createCodexReader(agentId: AgentId = 'codex'): LogReader {
               const { size, mtimeNs, ino } = file
               const memo = { size, mtimeNs, ino, deps: error.deps }
               deferred.set(file.path, { ...memo, fingerprint: fingerprint(index, error.deps) })
-            } else deferred.delete(file.path)
+            } else {
+              deferred.delete(file.path)
+              await failed.add(file.path, error, file)
+            }
             ctx.log('info', `Codex rollout ${file.path} is left for a later scan: ${error.message}`)
-          } else ctx.log('warn', `Cannot read Codex rollout ${file.path}: ${message(error)}`)
+          } else {
+            await failed.add(file.path, error, file)
+            ctx.log('warn', `Cannot read Codex rollout ${file.path}: ${message(error)}`)
+          }
         }
         ctx.done(file.size)
       }
@@ -504,7 +540,7 @@ async function readRollout(file: Rollout, scan: Scan): Promise<void> {
   const cursorId = codexCursorId(agentId, file.name)
   const rawCursor = ctx.cursor(cursorId)
   const cursor = rawCursor && rawCursor.agentId === agentId ? rawCursor : null
-  const log = await openLog(file.path)
+  const log = await scan.open(file.path, { cutAtLimit: true })
   let start = await resumeOffset(log.source, cursor)
   let state = start > 0 ? restoreState(cursor?.state ?? null) : null
   if (!state) {
@@ -522,6 +558,10 @@ async function readRollout(file: Rollout, scan: Scan): Promise<void> {
     { signal: ctx.signal },
   )
   const fallbackAt = Number(log.mtimeNs / 1_000_000n)
+  if (log.source.cut) {
+    state.cut = true
+    ctx.log('warn', `Codex rollout ${file.path} is too large; only its start is counted`)
+  } else delete state.cut
   const { tokens, usage } = await readRecords(records, state, file, scan, fallbackAt)
 
   const billable = usage.length > 0 || tokens.some((event) => event.n !== null)
@@ -823,7 +863,7 @@ async function continuationBaseline(
       try {
         timeline = await scan.timeline(page)
       } catch (error) {
-        throw new Deferral(`cannot read the page before it, ${page.path}: ${message(error)}`, deps)
+        throw unreadable(`the page before it, ${page.path}`, error, deps)
       }
       if (timeline.highWater) return timeline.highWater
     }
@@ -876,7 +916,7 @@ async function parentSignatures(parentId: string, cutoff: bigint, scan: Scan): P
     try {
       timeline = await scan.timeline(candidate)
     } catch (error) {
-      throw new Deferral(`cannot read its parent ${candidate.path}: ${message(error)}`, null)
+      throw unreadable(`its parent ${candidate.path}`, error, deps)
     }
     untimed ||= timeline.untimed
     const copy = segments.find((segment) => segment.rolloutId === candidate.rolloutId)
@@ -914,9 +954,19 @@ function before(timeline: Timeline, cutoff: bigint): string[] {
   return timeline.events.filter((event) => event.at <= cutoff).map((event) => event.sig)
 }
 
+/** One that is too large stays so until it changes; what else is wrong with it may pass. */
+function unreadable(what: string, error: unknown, deps: readonly (string | null)[]): Deferral {
+  const reason = `cannot read ${what}: ${message(error)}`
+  return new Deferral(reason, error instanceof TooLargeError ? deps : null)
+}
+
 /** A parent's token events and its latest time, read in full since times need not be in order. */
-async function loadTimeline(file: string, signal: AbortSignal): Promise<Timeline> {
-  const { source } = await openLog(file)
+async function loadTimeline(
+  file: string,
+  open: typeof openLog,
+  signal: AbortSignal,
+): Promise<Timeline> {
+  const { source } = await open(file)
   const timeline: Timeline = { events: [], maxAt: null, untimed: false, highWater: null }
   const end = await eachLine(source, 0, (text) => addToTimeline(timeline, text, false), { signal })
   // A complete last record without its newline counts here, as in cc-switch.

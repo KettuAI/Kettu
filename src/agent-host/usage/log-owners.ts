@@ -2,11 +2,12 @@
 // same folders. Changing the folders can pass a file from one to the other; the rows the earlier
 // owner stored from it are removed here, or its usage would count twice.
 
-import { realpath } from 'node:fs/promises'
+import { realpath, stat } from 'node:fs/promises'
 import path from 'node:path'
 import { harnessOf } from '@shared/agents'
 import type { AgentId } from '@shared/thread'
 import type { UsageDb } from './db'
+import type { FailedReads } from './failed-reads'
 import { canonicalLocationKey } from './locations'
 import type { LogReader, ScanContext } from './model'
 import type { ScanRequest } from './protocol'
@@ -23,6 +24,7 @@ export async function releasePeerLogs(
   request: Pick<ScanRequest, 'peerFolders' | 'home' | 'platform'>,
   readerFor: (agentId: AgentId) => LogReader | null,
   context: Pick<ScanContext, 'signal' | 'log'>,
+  failed: FailedReads,
 ): Promise<number> {
   const { peerFolders, home, platform } = request
   if (!peerFolders) return 0
@@ -70,11 +72,17 @@ export async function releasePeerLogs(
     const unread = new Set<string>()
     for (const file of files) {
       context.signal.throwIfAborted()
+      const info = await stat(file, { bigint: true }).catch(() => null)
+      if (info && failed.waits(file, info)) {
+        unread.add(file)
+        continue
+      }
       try {
         for (const key of await reader.rowKeys(file, context.signal)) keys.add(key)
       } catch (error) {
         if (context.signal.aborted) throw error
         unread.add(file)
+        await failed.add(file, error)
         context.log('warn', `Could not read ${file}: ${(error as Error).message}`)
       }
     }

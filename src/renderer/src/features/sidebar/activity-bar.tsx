@@ -1,3 +1,5 @@
+import { lazySoon } from '@renderer/components/lazy-part'
+import { PartBoundary } from '@renderer/components/part-boundary'
 import {
   Fragment,
   useCallback,
@@ -53,12 +55,12 @@ import {
   ContextMenuTrigger,
 } from '@renderer/components/ui/context-menu'
 import { Tooltip, TooltipContent, TooltipTrigger } from '@renderer/components/ui/tooltip'
-import { AccountMenu } from '@renderer/features/account/account-menu'
 import { LockButton } from '@renderer/features/account/lock-button'
 import { identityOf } from '@renderer/features/account/model'
 import { PlanRing } from '@renderer/features/account/plan-ring'
 import { RemoteButton } from '@renderer/features/account/remote-button'
 import { useSettingsAttention, useThisComputerName } from '@renderer/features/account/use-account'
+import { useHasSessionDraft } from '@renderer/features/session/composer/drafts'
 import { Glyph, MenuGlyph } from '@renderer/features/shell/glyph'
 import { useNarrowWindow } from '@renderer/features/shell/narrow'
 import type { SidebarPageEntry } from '@renderer/features/slots/sidebar-slot'
@@ -96,6 +98,12 @@ import {
   togglePageVisibility,
 } from './sidebar-pages'
 import { SortableGroup, SortableList } from './sortable-list'
+
+const AccountMenu = lazySoon(() =>
+  import('@renderer/features/account/account-menu').then((module) => ({
+    default: module.AccountMenu,
+  })),
+)
 
 const MASK = '\u2022'.repeat(8)
 
@@ -313,9 +321,10 @@ function ActivityNewSessionButton({ nav, tabIndex }: { nav: SidebarNavModel; tab
   const { t } = useTranslation('sidebar')
   const [menuOpen, setMenuOpen] = useState(false)
   const shortcut = formatShortcut('Mod+N')
-  const title = nav.hasNewSessionDraft ? t('activityBar.resumeDraft') : nav.labels.newSession
+  const hasDraft = useHasSessionDraft(nav.newSessionDraftKey)
+  const title = hasDraft ? t('activityBar.resumeDraft') : nav.labels.newSession
   const ariaLabel = `${title} ${shortcut}`
-  const badge = resolveNewSessionBadge(nav.hasNewSessionDraft)
+  const badge = resolveNewSessionBadge(hasDraft)
   const isCurrent = nav.active === 'newSession'
   const draw = useActivityDrawing()
 
@@ -707,7 +716,11 @@ function ActivityAccountButton({ tabIndex }: { tabIndex: number }) {
         side="right"
         className="ui-as-user-pop kettu-ab-pop kettu-ab-account-pop"
       >
-        {open && <AccountMenu identity={identity} close={close} />}
+        {open && (
+          <PartBoundary>
+            <AccountMenu identity={identity} close={close} />
+          </PartBoundary>
+        )}
       </Popover>
     </span>
   )

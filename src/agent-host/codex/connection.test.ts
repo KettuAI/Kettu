@@ -804,7 +804,7 @@ describe('sessions', () => {
           url: 'https://kettu.example.com/mcp',
           headers: [],
         }),
-        library('docs', { ...stdio('docs.js'), env: [] }),
+        { ...library('docs', { ...stdio('docs.js'), env: [] }), toolsOff: ['write'] },
       ],
       parseMarketKeys({})!,
       'codex',
@@ -820,8 +820,9 @@ describe('sessions', () => {
       config: { mcp_servers: Record<string, Record<string, unknown>> }
     }
     const entries = sent.config.mcp_servers
-    for (const name of ['probe', 'remote', 'mydocs'])
-      expect(entries[name]).toEqual({ enabled: false })
+    // Only the copy of the same server is off; other servers of the same name stay.
+    expect(entries.mydocs).toEqual({ enabled: false })
+    for (const name of ['probe', 'remote']) expect(entries).not.toHaveProperty(name)
     expect(entries).not.toHaveProperty('remote-kettu')
     const live = Object.entries(entries).filter(([, entry]) => entry.enabled !== false)
     expect(live.map(([name]) => name).sort()).toEqual(['docs', 'probe-kettu', 'remote-kettu-2'])

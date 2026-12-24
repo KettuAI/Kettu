@@ -17,8 +17,9 @@ import { canonicalizePath } from '../paths'
 import { agentKeys, keepsKeys, runsByItself, WORKTREES_FOLDER } from './agent-keys'
 import { depthInTexts, grantAt, textAt, type AgentText } from './agent-texts'
 import { closedPlaces, SECOND_NAMES, startPlaces, untouchedPlaces } from './closed-places'
+import { NamesByNumber, numberOf } from './file-numbers'
 import { foldName, isGitName } from './git-folder'
-import { agentFoldersOf, AgentLinks, decides, idOf, leads, PACKAGES_FOLDER } from './project-agents'
+import { agentFoldersOf, AgentLinks, decides, leads, PACKAGES_FOLDER } from './project-agents'
 
 export interface ProtectedPathsDeps {
   platform: Platform
@@ -58,8 +59,8 @@ interface Known {
   homes: readonly string[]
   /** Where the folders of sessions without a project are. */
   scratch: readonly string[]
-  /** The real names, by device and inode, of what is closed and of every folder above it. */
-  names: ReadonlyMap<string, readonly string[]>
+  /** The real names of what is closed and of every folder above it. */
+  names: NamesByNumber
   /** What agents read in the user's projects, looked for once a call changes something. */
   projects(): Promise<AgentLinks>
 }
@@ -198,17 +199,17 @@ export class ProtectedPaths {
   private async realNames(
     paths: readonly string[],
     real: (value: string) => Promise<string>,
-  ): Promise<ReadonlyMap<string, readonly string[]>> {
+  ): Promise<NamesByNumber> {
     const { p } = this.names
     const all = new Set<string>()
     for (const item of await Promise.all(paths.map(real))) {
       for (let at = item; !all.has(at); at = p.dirname(at)) all.add(at)
     }
-    const names = new Map<string, string[]>()
+    const names = new NamesByNumber()
     await Promise.all(
       [...all].map(async (item) => {
-        const id = await idOf(item)
-        if (id !== null) names.set(id, [...(names.get(id) ?? []), item])
+        const file = await numberOf(item)
+        if (file) names.add(file, item)
       }),
     )
     return names
@@ -369,11 +370,12 @@ export class Look {
     this.seen.clear()
   }
 
-  /** The names with the ones by which an agent reaches the same. */
-  private linked(names: readonly string[], id: string | null = null): readonly string[] {
+  /** The names with the ones by which an agent reaches the same, `file` when that is given. */
+  private linked(names: readonly string[], file: readonly string[] = []): readonly string[] {
     const { projects } = this
     if (!projects) return names
-    const more = names.flatMap((name) => [...this.links.of(name, id), ...projects.of(name, id)])
+    const more = names.flatMap((name) => [...this.links.of(name), ...projects.of(name)])
+    more.push(...file)
     return more.length > 0 ? [...new Set([...names, ...more])] : names
   }
 
@@ -528,10 +530,13 @@ export class Look {
 
   /** Every name `real` goes by. */
   private async every(real: string): Promise<readonly string[]> {
-    const id = await idOf(real)
-    const known = id === null ? undefined : this.known.names.get(id)
+    const file = await numberOf(real)
     const names = await this.fromAbove(real)
-    return this.linked(known ? [...new Set([...names, ...known])] : names, id)
+    if (!file) return this.linked(names)
+    const known = await this.known.names.of(file)
+    const { links, projects } = this
+    const read = projects ? await Promise.all([links.ofFile(file), projects.ofFile(file)]) : []
+    return this.linked([...new Set([...names, ...known])], read.flat())
   }
 
   /** The names it has from the folder it is in. */

@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react'
-import { lazyPart } from '@renderer/components/lazy-part'
+import { lazyPart, lazySoon, loadSoonParts } from '@renderer/components/lazy-part'
 import { useInspectingStore } from '@renderer/features/theme-components/inspecting'
 import { PartBoundary } from '@renderer/components/part-boundary'
 import { MenuLook } from '@renderer/components/ui/menu-look'
@@ -47,7 +47,6 @@ import { useToolbarLayout } from '@renderer/features/shell/use-toolbar-layout'
 import { useSidebarPeek } from '@renderer/features/shell/sidebar-peek'
 import { useMobileHistory } from '@renderer/features/shell/use-mobile-history'
 import { useMobilePanelSwipe } from '@renderer/features/shell/use-mobile-swipe'
-import { QuitConfirm } from '@renderer/features/updates/quit-confirm'
 import { useCommandQuestion } from '@renderer/features/updates/command-confirm-model'
 import { useInstallWindow } from '@renderer/features/settings/harness-install'
 import { useAccountShell } from '@renderer/features/account/account-row'
@@ -65,7 +64,6 @@ import { useRestartQuestion } from '@renderer/features/sidebar/restart-model'
 import { useCloseAllTerminalsQuestion } from '@renderer/features/terminal/close-all-terminals-model'
 import { useWorktreeRemoval } from '@renderer/features/worktrees/remove-worktree-model'
 import { useWorktreeSettings } from '@renderer/features/worktrees/worktree-settings-model'
-import { DiscoveryRequestDialog } from '@renderer/features/settings/discovery-request'
 import { useMarketInboxMonitor } from '@renderer/features/marketplace/needs-inbox-data'
 import { useReportNotices } from '@renderer/features/report/report-notices'
 import { isWeb } from '@renderer/lib/platform'
@@ -116,6 +114,16 @@ import { useActionLog, useAppCommands } from './commands'
 import { QuitHint } from './quit-hint'
 import { ZoomHint } from './zoom-hint'
 
+const QuitConfirm = lazySoon(() =>
+  import('@renderer/features/updates/quit-confirm').then((module) => ({
+    default: module.QuitConfirm,
+  })),
+)
+const DiscoveryRequestDialog = lazySoon(() =>
+  import('@renderer/features/settings/discovery-request').then((module) => ({
+    default: module.DiscoveryRequestDialog,
+  })),
+)
 const SettingsPage = lazyPart(() => import('@renderer/features/settings/settings-page'))
 // The picker for a folder or a program on a host reached over the channel, in place of a system
 // dialog; loaded once first asked for.
@@ -365,6 +373,7 @@ export function App() {
     usePluginProjectAddsStore((s) => s.asks.length > 0),
   )
   useEffect(loadSiteIcons, [])
+  useEffect(loadSoonParts, [])
   useEffect(installSessionImportEventBridge, [])
   // Prefetch the Settings JS chunk once startup settles so the first open does not wait on parse,
   // without mounting the modal or injecting Settings stylesheets ahead of time.
@@ -441,7 +450,9 @@ export function App() {
           )}
         </AnimatePresence>
         <LaunchCover onExitComplete={handleLaunchCoverExitComplete} />
-        <QuitConfirm />
+        <PartBoundary>
+          <QuitConfirm />
+        </PartBoundary>
         {inspecting && (
           <PartBoundary>
             <ComponentInspector />
@@ -561,7 +572,9 @@ export function App() {
           </PartBoundary>
         )}
         {/* Mount unconditionally so local-mode own-relay account-free discovery prompts work too. */}
-        <DiscoveryRequestDialog />
+        <PartBoundary>
+          <DiscoveryRequestDialog />
+        </PartBoundary>
         {sshSignInMounted && (
           <PartBoundary>
             <SshSignInDialog />

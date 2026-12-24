@@ -479,6 +479,7 @@ import { ProjectMcpAnswers } from './project-mcp'
 import { shownOptions } from './host/shown-options'
 import { beginFolderChange, HostFolderChange } from './host/folder-change'
 import { TerminalRuns } from './host/terminal-runs'
+import { sweepLeftoverWritesLater } from './host/leftover-writes'
 import { stopForPairedHost } from './host/tool-stop'
 import { stopSessionTree } from './sessions/remote-cascade'
 import { Projects } from './projects'
@@ -671,6 +672,8 @@ import {
   BY_USER,
 } from './host/helpers'
 import { withMissingUpstream } from './sessions/missing-upstream'
+import { McpProblems } from './host/mcp-problems'
+import { sessionOwnMcp } from './host/session-own-mcp'
 import { type HostOptions, harnessesFolder, moveHarnessInstalls } from './host/options'
 import {
   LIMIT_MERGE_MS,
@@ -949,6 +952,14 @@ export class AgentHost {
   private readonly mcpCalls: McpCalls
   /** The library servers each session's agent was handed at its last attach, by server id. */
   private readonly sessionMcp = new Map<string, Map<string, McpHanded>>()
+  private readonly mcpProblems = new McpProblems({
+    handed: (sessionId) => this.sessionMcp.get(sessionId),
+    server: (id) => this.routedServers().find((server) => server.id === id),
+    state: (server) => this.mcpState(server),
+    changes: (server) => this.mcpToolChanges.changes(server.id, toolGuard(server)),
+    off: (sessionId) => this.mcpRouter.offIn(sessionId),
+    mask: (id) => this.mcpMask(id),
+  })
   /** The tools those servers gave it as last known, by server id. */
   private readonly sessionToolNames = new Map<string, Map<string, SessionToolNames>>()
   /** The bridge program, once it is found where main said; null without one. */
@@ -3610,6 +3621,7 @@ export class AgentHost {
         library: async (sessionId, record, connection, transports, taken, project, aside) => {
           const handed = new Map<string, McpHanded>()
           if (!aside) {
+            this.mcpProblems.start(sessionId)
             this.sessionMcp.set(sessionId, handed)
             this.sessionToolNames.delete(sessionId)
           }
@@ -3624,48 +3636,30 @@ export class AgentHost {
           if (library.length === 0) return []
           const realFolder = folder ? await realpath(folder).catch(() => null) : null
           const projects = [...new Set([folder, realFolder].filter((p): p is string => Boolean(p)))]
-          const harness = harnessOf(record.agentId)
-          const discoveryAgents = this.agents
-            .mcpDiscoveryAgents()
-            .filter(({ id }) => id === record.agentId)
-            .map((agent) => (record.configDir ? { ...agent, folder: record.configDir } : agent))
-          const ownFiles = mcpConfigPaths(
+          const own = await sessionOwnMcp({
             platform,
             home,
-            discoveryAgents,
+            agents: this.agents
+              .mcpDiscoveryAgents()
+              .filter(({ id }) => id === record.agentId)
+              .map((agent) => (record.configDir ? { ...agent, folder: record.configDir } : agent)),
+            agentId: record.agentId,
+            folder,
             projects,
-            (name, agent) => this.env.get(name, agent),
-            true,
-          )
-          const projectOwnFiles = folder
-            ? harness === 'codex'
-              ? codexProjectMcpPaths(await projectRoots(folder, platform), platform)
-              : harnessProjectMcpPaths(harness, folder, platform)
-            : []
-          const systemFiles: McpConfigFile[] =
-            harness === 'codex' && platform !== 'win32'
-              ? [{ path: '/etc/codex/config.toml', layout: 'codex' }]
-              : []
-          const [own, projectOwn, reservedNames] = await Promise.all([
-            readOwnMcpServers(ownFiles),
-            projectOwnFiles.length > 0 ? readOwnMcpServers(projectOwnFiles) : Promise.resolve([]),
-            transports.mcpMergesSameName
-              ? readConfiguredMcpNames([...ownFiles, ...projectOwnFiles, ...systemFiles])
-              : Promise.resolve([]),
-          ])
+            getEnv: (name, agent) => this.env.get(name, agent),
+          })
           return libraryServers(library, this.routedKeys(), record.agentId, transports, {
             platform,
             taken,
             project: record.projectPath,
-            handed: (server, name, how) => handed.set(server.id, { name, how }),
-            own,
-            ...(projectOwn.length > 0 ? { projectOwn } : {}),
-            ...(reservedNames.length > 0 ? { reservedNames } : {}),
-            conflict: (server, name) =>
-              this.diagnostics.log(
-                'warn',
-                `MCP server ${server.name} replaces the configured ${name} in ${record.agentId}`,
-              ),
+            handed: (server, name, how) => {
+              handed.set(server.id, { name, how })
+              if (how === 'own' && !aside) this.mcpProblems.ownRun(sessionId, server)
+            },
+            skipped: (server, why) => !aside && this.mcpProblems.skip(sessionId, server, why),
+            ...own,
+            holds: (server) => this.mcpProblems.holdsBack(sessionId, server),
+            copies: (server, names) => !aside && this.mcpProblems.copy(sessionId, server, names),
             env: this.env.agentEnv(),
             node: options.nodeRuntime,
             also: [
@@ -3691,6 +3685,7 @@ export class AgentHost {
         },
         extensionPrint: (record) => this.extensionPrint(record),
         toolNames: (sessionId) => this.toolNamesOf(sessionId),
+        problems: (sessionId) => this.mcpProblems.of(sessionId),
         libraryPrint: (record) => {
           const also = [
             ...(record.task ? (this.tasks.toolsOf(record.task)?.mcp ?? []) : []),
@@ -3708,13 +3703,20 @@ export class AgentHost {
             handed.map((server) => [
               server.name,
               createHash('sha256')
-                .update(JSON.stringify([server.spec, runOf(server).mode === 'agent']))
+                .update(
+                  JSON.stringify([
+                    server.spec,
+                    runOf(server).mode === 'agent',
+                    this.mcpProblems.outdated(record.id, server),
+                  ]),
+                )
                 .digest('hex')
                 .slice(0, 16),
             ]),
           )
         },
         detached: (sessionId) => {
+          this.mcpProblems.detached(sessionId)
           this.artifactService.revoke(sessionId)
           this.artifacts.stopUsing(sessionId)
           this.computer?.forget(sessionId)
@@ -4079,15 +4081,15 @@ export class AgentHost {
           })
           this.syncBotWorking()
         },
-        removed: (sessionId, portIds, rev) => {
+        removed: (sessionId, rev, prepared) => {
+          if (prepared) {
+            this.hub.broadcast({ type: 'session.removed', sessionId, prepared: true })
+            return
+          }
           const event: HostEvent =
             rev !== undefined
               ? { type: 'session.removed', sessionId, rev }
               : { type: 'session.removed', sessionId }
-          if (portIds) {
-            this.hub.send(portIds, event)
-            return
-          }
           this.browserTabs.removeSessions([sessionId])
           this.browserRoutes.removeSessions([sessionId])
           this.bots.clearTemporaryGrantsForSession(sessionId)
@@ -5144,6 +5146,7 @@ export class AgentHost {
         `Could not clear the files of sessions on model providers: ${String(error)}`,
       ),
     )
+    sweepLeftoverWritesLater(options.userDataPath, (message) => writeLog('info', 'host', message))
     const host = new AgentHost(options, moves, last)
     options.onCreated?.(host)
     const [
@@ -7907,7 +7910,9 @@ export class AgentHost {
   /** A server's tools differ from what was accepted in another way: clients and agents hear. */
   private mcpToolsChanged(serverId: string): void {
     const server = this.tellMcpToolChanges(serverId)
-    if (server && toolGuard(server) === 'hold') this.mcpRouter.heldChanged(serverId)
+    if (!server || toolGuard(server) !== 'hold') return
+    this.mcpRouter.heldChanged(serverId)
+    this.sessions.libraryChanged((agentId) => serverFor(server, agentId))
   }
 
   /** Clients hear how a server's tools differ from what was accepted. */
@@ -7996,11 +8001,11 @@ export class AgentHost {
         name: server.name,
         title: server.title,
         site: server.spec.type === 'http' ? server.spec.url : null,
-        state: how === 'agent' ? { state: 'by-agent' } : this.mcpState(server),
+        state: how === 'agent' || how === 'own' ? { state: 'by-agent' } : this.mcpState(server),
         tools: tools ? tools.filter((tool) => !tool.off && !tool.held).length : null,
         tokens: tools ? turnTokens(tools, carry, name) : null,
         off: off.has(id),
-        routed: how !== 'agent',
+        routed: how !== 'agent' && how !== 'own',
       })
     }
     return out
@@ -8013,7 +8018,7 @@ export class AgentHost {
   ): Promise<void> {
     const handed = this.sessionMcp.get(sessionId)?.get(serverId)
     if (!handed) throw new HostError('not_found', 'The session was not handed this server')
-    if (handed.how === 'agent') {
+    if (handed.how === 'agent' || handed.how === 'own') {
       throw new HostError(
         'conflict',
         'The agent runs this server itself, so Kettu cannot change it',
@@ -8098,7 +8103,9 @@ export class AgentHost {
     // Projects do not change what an agent is handed in general, only which sessions get it.
     const projects = (list: typeof servers, agentId: AgentId): string =>
       JSON.stringify(
-        list.filter((server) => serverFor(server, agentId)).map((server) => server.projects),
+        list
+          .filter((server) => serverFor(server, agentId))
+          .map((server) => [server.projects, (server.toolsOff?.length ?? 0) > 0]),
       )
     this.sessions.libraryChanged(
       (agentId) =>

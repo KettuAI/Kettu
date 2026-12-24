@@ -1,7 +1,7 @@
 import { generateKeyPairSync } from 'node:crypto'
 import { chmod, mkdir, mkdtemp, readFile, rm, stat, symlink, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { dirname, join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { createLogger } from './log'
 import type { IdentityCipher } from './remote-identity'
@@ -1226,14 +1226,14 @@ describe('SshVault, SshSecretsStore and SshAuditLog', () => {
     expect(secrets.has('cred-1')).toBe(false)
     expect(secrets.get('cred-2')).toEqual({ password: 'secret-2' })
 
-    // 2. Transient writeFileAtomic failure (blocked .tmp path) rejects without poisoning future writes.
-    const tmpBlocker = `${secretsFile}.tmp`
-    await mkdir(tmpBlocker)
+    // 2. Transient writeFileAtomic failure (read-only folder) rejects without poisoning future writes.
+    const readOnly = dirname(secretsFile)
+    await chmod(readOnly, 0o555)
     await expect(secrets.set('cred-3', { password: 'secret-3' })).rejects.toThrow()
     expect(pushCount).toBe(1)
     expect(secrets.has('cred-3')).toBe(false)
 
-    await rm(tmpBlocker, { recursive: true, force: true })
+    await chmod(readOnly, 0o755)
     await secrets.set('cred-3', { password: 'secret-3' })
     expect(pushCount).toBe(2)
 
@@ -1269,8 +1269,8 @@ describe('SshVault, SshSecretsStore and SshAuditLog', () => {
       log: createLogger('ssh-vault-queue'),
     })
 
-    const tmpBlocker = `${vaultFile}.tmp`
-    await mkdir(tmpBlocker)
+    const readOnly = dirname(vaultFile)
+    await chmod(readOnly, 0o555)
     await expect(
       vault.upsertServer({
         alias: 'prod-retry',
@@ -1282,7 +1282,7 @@ describe('SshVault, SshSecretsStore and SshAuditLog', () => {
     expect(vaultChanges).toBe(0)
     expect(vault.snapshot().servers).toHaveLength(0)
 
-    await rm(tmpBlocker, { recursive: true, force: true })
+    await chmod(readOnly, 0o755)
     const savedServer = await vault.upsertServer({
       alias: 'prod-retry',
       host: '10.0.1.50',
@@ -1300,7 +1300,7 @@ describe('SshVault, SshSecretsStore and SshAuditLog', () => {
     })
     const changesBeforeDelete = vaultChanges
 
-    await mkdir(tmpBlocker)
+    await chmod(readOnly, 0o555)
     await expect(vault.deleteCredential(cred.id)).rejects.toThrow()
     expect(vaultChanges).toBe(changesBeforeDelete)
     // Underlying secret and vault binding must remain intact when vault persistence fails.
@@ -1308,7 +1308,7 @@ describe('SshVault, SshSecretsStore and SshAuditLog', () => {
     expect(vault.snapshot().credentials.some((c) => c.id === cred.id)).toBe(true)
 
     // Retrying after disk recovery persists the deletion, notifies listeners, and deletes the secret.
-    await rm(tmpBlocker, { recursive: true, force: true })
+    await chmod(readOnly, 0o755)
     await vault.deleteCredential(cred.id)
     expect(vaultChanges).toBe(changesBeforeDelete + 1)
     expect(secrets.has(cred.id)).toBe(false)
