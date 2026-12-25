@@ -61,6 +61,7 @@ import {
 } from '@renderer/stores/project-repos'
 import { useProjectsStore } from '@renderer/stores/projects'
 import { useSessionsStore } from '@renderer/stores/sessions'
+import { usePanelProjectOwner } from '@renderer/stores/panel-owner'
 import { panelSession } from '@renderer/stores/view'
 import { handOffText } from '../hand-off'
 import { HistoryScopePicker, HistorySearchButton } from '../history/history-controls'
@@ -147,14 +148,23 @@ export default function GitPane({
       ? session.worktree
       : null
   const worktreeRoot = taskWorktree?.path ?? null
+  const projectOwner = usePanelProjectOwner(panel)
 
   const ownerProject = useMemo(
     () =>
       findProjectForRepoPath(
         projects,
         taskWorktree ? (session?.projectOwner ?? session?.projectPath ?? projectPath) : projectPath,
+        projectOwner,
       ),
-    [projects, taskWorktree, session?.projectOwner, session?.projectPath, projectPath],
+    [
+      projects,
+      taskWorktree,
+      session?.projectOwner,
+      session?.projectPath,
+      projectPath,
+      projectOwner,
+    ],
   )
   const ownerPath = ownerProject?.path ?? null
   const summaryKey = worktreeRoot ?? ownerPath

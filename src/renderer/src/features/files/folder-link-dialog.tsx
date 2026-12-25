@@ -25,7 +25,12 @@ import {
   type FolderLinkAsk,
 } from '@renderer/stores/folder-link'
 import { useResolvedHostLabel } from '@renderer/stores/hosts'
-import { findProjectForPath, projectFolders, useProjectsStore } from '@renderer/stores/projects'
+import {
+  findProjectForPath,
+  projectFolders,
+  projectOwnsPath,
+  useProjectsStore,
+} from '@renderer/stores/projects'
 import { nameOf } from './paths'
 
 const close = () => useFolderLinkStore.setState({ ask: null })
@@ -58,6 +63,9 @@ function FolderLinkCard({ ask }: { ask: FolderLinkAsk }) {
   const hostName = useResolvedHostLabel(hostId)
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string | null>(null)
+  const sharing = useProjectsStore(
+    (s) => s.projects.find((p) => projectOwnsPath(p, onHost(hostId, target)))?.name,
+  )
 
   const show = (folder: string) => {
     close()
@@ -76,14 +84,8 @@ function FolderLinkCard({ ask }: { ask: FolderLinkAsk }) {
       const project = findProjectForPath(projects, root)
       if (!project) throw new Error(t('folderLink.noProject'))
       const folders = projectFolders(project)
-      const check = validateAdditionalFolder(target, project, folders, projects)
-      if (!check.ok) {
-        throw new Error(
-          check.error.kind === 'otherProject'
-            ? t('folderLink.otherProject', { name: check.error.name })
-            : t('folderLink.unavailable'),
-        )
-      }
+      const check = validateAdditionalFolder(target, project, folders)
+      if (!check.ok) throw new Error(t('folderLink.unavailable'))
       await update(project.path, {
         folders: [...folders, check.path],
         folderLink: { projectPath: root, path: link.path, target },
@@ -111,7 +113,9 @@ function FolderLinkCard({ ask }: { ask: FolderLinkAsk }) {
           ? t('folderLink.restricted')
           : add.state === 'no-project'
             ? t('folderLink.noProject')
-            : t('folderLink.addHint')
+            : sharing
+              ? t('folderLink.addHintShared', { name: sharing })
+              : t('folderLink.addHint')
 
   return (
     <>

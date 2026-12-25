@@ -61,6 +61,7 @@ export type LinkFolderAdd =
   | { state: 'ok' }
   /** `within`, a folder of the project, already is or holds it. */
   | { state: 'added'; within: string }
+  /** From a host that keeps a folder to one project. */
   | { state: 'other-project'; name: string }
   /** A disk root, a home folder or another folder a link must not bring in. */
   | { state: 'restricted' }

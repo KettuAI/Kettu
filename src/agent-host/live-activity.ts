@@ -6,10 +6,10 @@
 import path from 'node:path'
 import {
   backgroundTaskCount,
-  hasActiveBackgroundWork,
   isActivelyRunning,
   isWaitingBackground,
   repliedWithBackgroundWork,
+  sessionBackgroundWorkState,
   type SessionSummary,
 } from '@shared/agent-host'
 import type {
@@ -384,6 +384,11 @@ export function buildHostActivitySnapshot(input: HostActivitySnapshotInput): Hos
       ...(lastLine ? { lastLine } : {}),
       ...(failed ? { failed } : {}),
       ...(s.lastTurn?.endedAt !== undefined ? { endedAt: s.lastTurn.endedAt } : {}),
+      ...((s.stillRunning?.scheduled ?? 0) > 0 ? { scheduled: s.stillRunning!.scheduled } : {}),
+      ...(typeof s.stillRunning?.nextScheduledAt === 'number' &&
+      Number.isFinite(s.stillRunning.nextScheduledAt)
+        ? { nextScheduledAt: s.stillRunning.nextScheduledAt }
+        : {}),
     }
     if (Object.keys(meta).length > 0) bySession[s.id] = meta
     if (s.permissionCount > 0) {
@@ -394,8 +399,12 @@ export function buildHostActivitySnapshot(input: HostActivitySnapshotInput): Hos
         ...(project ? { project } : {}),
       }
     }
-    const heldOpen = isWaitingBackground(s) && !!s.stillRunning && hasActiveBackgroundWork(s)
-    if (s.status === 'running' || s.status === 'awaiting_permission') {
+    const heldOpen =
+      isWaitingBackground(s) && !!s.stillRunning && sessionBackgroundWorkState(s) === 'running'
+    const showInRunning =
+      s.status === 'awaiting_permission' ||
+      (s.status === 'running' && (!isWaitingBackground(s) || heldOpen))
+    if (showInRunning) {
       if (!runningIds.has(s.id)) {
         runningIds.add(s.id)
         const activityBody = s.activity?.detail ? s.activity.detail : s.activity?.title || undefined

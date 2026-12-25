@@ -81,8 +81,9 @@ export function BranchTrayLink({
   const running = useGitStore((s) => s.running[projectPath]?.kind ?? null)
   const gitFound = useGitStore((s) => gitToolsOf(s, hostOfPath(projectPath))?.git.found ?? true)
   const scratch = useSessionsStore((s) => s.byId[sessionId]?.scratch ?? false)
+  const projectOwner = useSessionsStore((s) => s.byId[sessionId]?.projectOwner)
   const hasSubRepos = useProjectsStore((s) => {
-    const project = findProjectForRepoPath(s.projects, projectPath)
+    const project = findProjectForRepoPath(s.projects, projectPath, projectOwner)
     return !!project?.repositories?.some((repo) => repo.git && !repo.missing)
   })
   const [open, setOpen] = useState<'branch' | 'switch' | 'create' | null>(null)

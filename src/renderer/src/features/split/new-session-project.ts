@@ -1,14 +1,16 @@
 import type { Project } from '@shared/agent-host'
 import { newSessionDraftId } from '@renderer/features/session/composer/drafts'
 import { hostOfPath } from '@renderer/lib/host-paths'
-import { activeProjects, findProjectForPath, projectFolders } from '@renderer/stores/projects'
+import { activeProjects, findProjectForSession, projectFolders } from '@renderer/stores/projects'
+import { useSessionsStore } from '@renderer/stores/sessions'
 import type { PaneView } from './layout'
 
 /**
  * The project a New session pane starts in: its own, else the one selected, else the first on the
  * host chosen; none for No project. A host chosen before a project limits it to that host's.
  * Archived projects are excluded so new sessions default to active projects.
- * Matches both primary paths and additional source folders.
+ * Matches both primary paths and additional source folders, one several projects have being the
+ * project's it was chosen in.
  */
 export function newSessionProject(
   view: Extract<PaneView, { kind: 'new' }>,
@@ -19,9 +21,11 @@ export function newSessionProject(
   const listed = activeProjects(projects)
   const onHost = (path: string) => view.hostId === undefined || hostOfPath(path) === view.hostId
   const path = [view.projectPath, selected].find((p) => p && onHost(p)) ?? null
-  return path
-    ? (findProjectForPath(listed, path) ?? listed.find((p) => onHost(p.path)) ?? null)
-    : (listed.find((p) => onHost(p.path)) ?? null)
+  const first = listed.find((p) => onHost(p.path)) ?? null
+  if (!path) return first
+  const chosenIn = path === view.projectPath ? view.projectOwner : undefined
+  const place = { projectPath: path, ...(chosenIn && { projectOwner: chosenIn }) }
+  return findProjectForSession(listed, place) ?? first
 }
 
 /**
@@ -39,6 +43,21 @@ export function newSessionFolder(
     if (candidate && folders.includes(candidate)) return candidate
   }
   return project.path
+}
+
+/** The project to name with a folder a session starts in, when it is an extra folder of it. */
+export function chosenProjectOwner(project: Project | null, folder: string | null): string | null {
+  return project && folder && folder !== project.path ? project.path : null
+}
+
+/** The project of a folder New session takes over from its draft, or else the session on show. */
+export function keptProjectOwner(
+  draft: { projectPath: string | null; projectOwner?: string } | null,
+  main: { kind: string; sessionId?: string },
+  folder: string | null,
+): string | undefined {
+  const from = draft ?? useSessionsStore.getState().byId[main.sessionId ?? '']
+  return from?.projectPath === folder ? from?.projectOwner : undefined
 }
 
 /** Draft key matching what `NewSessionView` uses for a New session pane. */

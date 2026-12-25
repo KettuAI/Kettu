@@ -2,6 +2,7 @@
 // while the screen shows, so its menu shows what the agent reports for it. See prepared sessions in
 // the session model.
 
+import { useEffect, useRef } from 'react'
 import type { SessionSummary } from '@shared/agent-host'
 import { providerEffortOptionId } from '@shared/agent-providers'
 import { harnessOf } from '@shared/agents'
@@ -30,6 +31,8 @@ export interface PrepareTarget {
   hostId: string | null
   agentId: AgentId
   projectPath: string | null // null: No project
+  /** The project `projectPath` was chosen in, when it is an extra folder of it. */
+  projectOwner?: string | null
   parentId: string | null
 }
 
@@ -89,7 +92,7 @@ const setKey = (hostId: string | null, agentId: AgentId, optionId: string): stri
   `${agentKey(hostId, agentId)}\0${optionId}`
 
 const keyOf = (t: PrepareTarget): string =>
-  JSON.stringify([t.hostId, t.agentId, t.projectPath, t.parentId])
+  JSON.stringify([t.hostId, t.agentId, t.projectPath, t.projectOwner ?? null, t.parentId])
 
 function clearRefused(hostId: string | null, agentId: AgentId): void {
   const prefix = `${agentKey(hostId, agentId)}\0`
@@ -273,6 +276,16 @@ export function prepareFor(next: PrepareTarget | null): void {
   void prepare(next)
 }
 
+/** Keeps the prepared session at what New session shows. */
+export function usePrepareFor(next: PrepareTarget | null): void {
+  const key = next && keyOf(next)
+  const latest = useRef(next)
+  useEffect(() => {
+    latest.current = next
+  })
+  useEffect(() => prepareFor(latest.current), [key])
+}
+
 /** Opens or reuses the prepared session; with `replace`, a new one in place of the one held. */
 export async function prepare(t: PrepareTarget, replace = false): Promise<void> {
   const key = keyOf(t)
@@ -297,6 +310,7 @@ export async function prepare(t: PrepareTarget, replace = false): Promise<void> 
     const prepareParams = {
       agentId: t.agentId,
       projectPath: t.projectPath,
+      ...(t.projectOwner ? { projectOwner: t.projectOwner } : {}),
       ...(t.parentId ? { parentId: t.parentId } : {}),
       ...(picks && Object.keys(picks).length > 0 ? { options: picks } : {}),
       ...(replace ? { replace: true } : {}),

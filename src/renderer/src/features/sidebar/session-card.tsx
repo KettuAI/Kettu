@@ -2,11 +2,16 @@ import {
   Alert02Icon,
   AlertCircleIcon,
   CheckmarkCircle02Icon,
+  Clock01Icon,
   GitBranchIcon,
   RoboticIcon,
 } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
-import type { SessionOutputs, SessionSummary } from '@shared/agent-host'
+import {
+  isScheduledOnlyBackground,
+  type SessionOutputs,
+  type SessionSummary,
+} from '@shared/agent-host'
 import type { KnownExpiry } from '@shared/prompt-cache'
 import { modelWaitKind } from '@shared/turn-phase'
 import { AgentMark } from '@renderer/components/agents/agent-mark'
@@ -18,7 +23,7 @@ import { HostIcon } from '@renderer/features/settings/remote-parts'
 import { systemLogoOf } from '@renderer/features/settings/remote-text'
 import { Glyph } from '@renderer/features/shell/glyph'
 import { ProjectMark } from '@renderer/features/shell/project-icon'
-import { countdown, duration, longAgo } from '@renderer/lib/format'
+import { countdown, duration, longAgo, scheduledTime } from '@renderer/lib/format'
 import { hostPlatform, isWeb, platform as clientPlatform } from '@renderer/lib/platform'
 import { useNow } from '@renderer/lib/use-now'
 import { agentName } from '@renderer/stores/agents'
@@ -186,6 +191,21 @@ function State({
     )
   }
   if (status.background && !status.running) {
+    if (isScheduledOnlyBackground(status.background)) {
+      const nextAt = status.background.nextScheduledAt
+      return (
+        <span className="flex min-w-0 items-center gap-1.5">
+          <Glyph icon={Clock01Icon} size={13} className="shrink-0 text-secondary" />
+          <span className="truncate">
+            <span className="font-medium text-secondary">{t('card.scheduled')}</span>{' '}
+            {backgroundText(t, status.background)}
+            {nextAt !== undefined && (
+              <> · {t('card.nextAt', { time: scheduledTime(nextAt, now) })}</>
+            )}
+          </span>
+        </span>
+      )
+    }
     const named = hasNamedBackground(status.background)
     return (
       <span className="flex min-w-0 items-center gap-1.5">

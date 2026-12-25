@@ -269,6 +269,8 @@ export interface ProactiveCompactRun {
 export interface PrepareParams {
   agentId: AgentId
   projectPath: string | null
+  /** The project it is started from, when others may have the folder too. */
+  projectOwner?: string
   parentId?: string
   provider?: SessionProviderView | null
   explicitOfficial?: boolean
@@ -944,6 +946,7 @@ export function preparedKey(params: PrepareParams): string {
   return JSON.stringify([
     params.agentId,
     params.projectPath,
+    params.projectOwner ?? null,
     params.parentId ?? null,
     params.provider?.providerId ?? null,
     params.provider?.model?.trim() || null,

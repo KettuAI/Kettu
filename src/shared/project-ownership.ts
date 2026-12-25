@@ -1,5 +1,6 @@
-// Canonical project-folder and session ownership resolution with strict primary-path precedence,
-// host-scoped path normalization (POSIX/Windows), and deduplicated assignment across projects.
+// Which project a folder and a session belong to: a folder that several projects have is that of
+// the project whose own folder it is, and a session stays with the project it was started from.
+// Paths are compared per host, normalized for POSIX and Windows.
 
 import type { Project, SessionSummary } from './agent-host'
 
@@ -126,13 +127,14 @@ export interface ProjectOwnershipIndex<
    * Resolves the canonical owning project for `folderPath`.
    * A project whose primary `path` matches `folderPath` strictly wins over any project listing
    * `folderPath` only as an extra folder; otherwise the first project listing it in `folders` wins.
+   * `startedFrom`, the project something in the folder was started from, wins while it has the folder.
    */
-  ownerForPath(folderPath: string): P | undefined
+  ownerForPath(folderPath: string, startedFrom?: string): P | undefined
   /**
    * Resolves the canonical owning project for a non-scratch session:
-   * 1. Primary path match on `session.projectPath` (strict primary-path precedence).
-   * 2. Explicit `session.projectOwner` when that registered project still configures `session.projectPath`
-   *    (disambiguates an extra folder shared by multiple projects).
+   * 1. Explicit `session.projectOwner` when that registered project still configures `session.projectPath`:
+   *    a session stays with the project it was started from, also in a folder others have.
+   * 2. Primary path match on `session.projectPath`.
    * 3. Extra folder match on `session.projectPath` (deterministic first project).
    * 4. Historical `session.projectOwner` fallback when no project currently configures `session.projectPath`.
    */
@@ -145,7 +147,7 @@ export interface ProjectOwnershipIndex<
   ownedFoldersOf(project: ProjectOwnershipCandidate): string[]
   /** Whether `itemPath` (e.g. workflow task or new-session draft) is owned by `project`. */
   pathBelongsToProject(itemPath: string, project: ProjectOwnershipCandidate): boolean
-  /** Whether a non-scratch session is owned by `project` under deduplicated primary-path precedence. */
+  /** Whether a non-scratch session is owned by `project`, as `ownerForSession` finds it. */
   sessionBelongsToProject(
     session: SessionOwnershipCandidate,
     project: ProjectOwnershipCandidate,
@@ -195,28 +197,20 @@ export function getProjectOwnershipIndex<P extends ProjectOwnershipCandidate>(
     }
   }
 
-  const ownerForPath = (folderPath: string): P | undefined => {
+  const ownerForPath = (folderPath: string, startedFrom?: string): P | undefined => {
     const key = normalizeProjectPathKey(folderPath)
+    const starter = startedFrom ? normalizeProjectPathKey(startedFrom) : null
+    if (starter !== null && foldersByPrimary.get(starter)?.has(key)) return byPrimary.get(starter)
     return byPrimary.get(key) ?? byFolder.get(key)
   }
 
   const ownerForSession = (session: SessionOwnershipCandidate): P | undefined => {
     if (session.scratch) return undefined
-    const pathKey = normalizeProjectPathKey(session.projectPath)
-    const primaryOwner = byPrimary.get(pathKey)
-    if (primaryOwner) return primaryOwner
-
-    const explicitOwnerKey = session.projectOwner
-      ? normalizeProjectPathKey(session.projectOwner)
-      : null
-    const explicitOwner = explicitOwnerKey ? byPrimary.get(explicitOwnerKey) : undefined
-    if (explicitOwner && explicitOwnerKey && foldersByPrimary.get(explicitOwnerKey)?.has(pathKey)) {
-      return explicitOwner
-    }
-
-    const folderOwner = byFolder.get(pathKey)
-    if (folderOwner) return folderOwner
-    return explicitOwner
+    const { projectPath, projectOwner } = session
+    return (
+      ownerForPath(projectPath, projectOwner) ??
+      (projectOwner ? byPrimary.get(normalizeProjectPathKey(projectOwner)) : undefined)
+    )
   }
 
   const pathBelongsToProject = (itemPath: string, project: ProjectOwnershipCandidate): boolean => {
@@ -285,13 +279,17 @@ export function getProjectOwnershipIndex<P extends ProjectOwnershipCandidate>(
   return index
 }
 
-/** Finds the canonical owning project for `folderPath` (primary path preferred over extra folders). */
+/**
+ * Finds the canonical owning project for `folderPath`: `startedFrom` while it has the folder, else
+ * the one whose primary path it is, else the first with it as an extra folder.
+ */
 export function findProjectForPath<P extends ProjectOwnershipCandidate>(
   projects: readonly P[],
   folderPath: string,
+  startedFrom?: string,
 ): P | undefined {
   if (projects.length === 0) return undefined
-  return getProjectOwnershipIndex(projects).ownerForPath(folderPath)
+  return getProjectOwnershipIndex(projects).ownerForPath(folderPath, startedFrom)
 }
 
 /** Finds the canonical owning project for a non-scratch session. */
@@ -315,7 +313,7 @@ export function ownedProjectFolders(
   return getProjectOwnershipIndex(allProjects).ownedFoldersOf(project)
 }
 
-/** Whether a non-scratch session belongs to `project` under deduplicated primary-path precedence. */
+/** Whether a non-scratch session belongs to `project`, as `findProjectForSession` finds it. */
 export function sessionBelongsToProject(
   session: SessionOwnershipCandidate,
   project: ProjectOwnershipCandidate,

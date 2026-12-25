@@ -184,6 +184,7 @@ import {
 } from './use-plugin-mentions'
 import { useBoxText, type PromptBoxState } from './use-prompt-box'
 import { useSelectableArtifacts, type SelectableArtifactsNote } from './use-selectable-artifacts'
+import { usePanelProjectOwner } from '@renderer/stores/panel-owner'
 
 const HostFilePickerDialog = lazySoon(() =>
   import('./host-file-picker-dialog').then((module) => ({ default: module.HostFilePickerDialog })),
@@ -971,12 +972,14 @@ export const PromptBox = memo(function PromptBox({
     projectSessionRows.length,
     browseSessionsEntry,
   ])
+  const projectOwner = usePanelProjectOwner(box.sidePanel)
   const files = useMentionList(
     draft,
     projectPath,
     shown && !sessionBrowseMode && !artifactBrowseMode ? mention!.query : null,
     fileBrowseMode,
     browseFolder,
+    projectOwner,
   )
   const browseFiles = firstScreen && canBrowseFiles && mention?.query === ''
   // The same choice as the `+` menu's Attach artifact.

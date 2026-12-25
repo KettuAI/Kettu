@@ -5220,7 +5220,7 @@ export class AcpConnection implements AgentConnection {
       return
     }
     const intervalMs = this.hooks.agyCommandReconcileMs ?? DEFAULT_AGY_COMMAND_RECONCILE_MS
-    if (!commands.hasRunningBackgroundCommands || intervalMs <= 0) {
+    if (!commands.hasReconcilableRunningTasks || intervalMs <= 0) {
       this.stopAgyCommandReconciler(sessionId)
       return
     }
@@ -5231,7 +5231,7 @@ export class AcpConnection implements AgentConnection {
         this.isClosed ||
         !current ||
         current !== commands ||
-        !current.hasRunningBackgroundCommands
+        !current.hasReconcilableRunningTasks
       ) {
         this.stopAgyCommandReconciler(sessionId)
         return
@@ -5292,7 +5292,7 @@ export class AcpConnection implements AgentConnection {
     if (this.isClosed || this.agyCommands.get(sessionId) !== commands) return
     if (this.agyReconciling.has(sessionId)) return
     const active = commands.activeBackgroundCommands()
-    if (active.length === 0) {
+    if (active.length === 0 && commands.scheduledCount === 0) {
       this.stopAgyCommandReconciler(sessionId)
       return
     }
@@ -5324,6 +5324,9 @@ export class AcpConnection implements AgentConnection {
               ) {
                 changed = true
               }
+            }
+            if (commands.markAllStopped(t('session.backgroundTaskAlreadyExited'))) {
+              changed = true
             }
           } else {
             const unresolved: typeof active = []

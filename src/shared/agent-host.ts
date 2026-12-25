@@ -19,6 +19,12 @@ import type {
 import type { GitSwitchContract } from './git-switch'
 import { GIT_GRAPH_METHODS, type GitGraphContract } from './git-graph-filter'
 import type { IdleArchiveDays } from './idle-archive'
+import {
+  backgroundWorkState,
+  isScheduledOnlyBackground,
+  type BackgroundWorkState,
+} from './scheduled-tasks'
+export { backgroundWorkState, isScheduledOnlyBackground, type BackgroundWorkState }
 import type { CommentBatchMessage } from './artifact-comments'
 import type { KettuBuiltinGroup } from './kettu-builtin'
 import type { McpCheck, McpDiscovery, McpDiscoveryRow, McpImportChoice } from './mcp-discovery'
@@ -1880,8 +1886,10 @@ export interface StillRunning {
   monitors?: number
   /** Running workflows, counted under `commands` by older hosts. */
   workflows?: number
-  /** Running scheduled timers or recurring crons. Optional for older hosts. */
+  /** Waiting scheduled timers or recurring crons. Optional for older hosts. */
   scheduled?: number
+  /** Earliest next trigger time (epoch ms) across waiting scheduled jobs, when known. */
+  nextScheduledAt?: number
   /** The agent starts a turn of its own to report once that work ends. */
   reportsBack: boolean
   /** Background work without a listed command or sub-agent (e.g. a timer or internal task). */
@@ -1915,27 +1923,26 @@ export function repliedWithBackgroundWork(
 }
 
 /**
- * Whether a session currently has active background work expected to finish or report back
- * (non-daemon commands, sub-agents, monitors, workflows, schedules, or an unnamed wait). When the host
- * explicitly reports `stillRunning: null`, passive waits (such as idle Swarm workers or daemon
- * preview servers) do not count as active background work even while the prompt stays open.
+ * Unified classification of a session's post-turn background state: actively executing work
+ * (`'running'`), waiting-for-time scheduled jobs only (`'scheduled'`), or idle (`'none'`).
+ */
+export function sessionBackgroundWorkState(
+  summary: Pick<SessionSummary, 'status' | 'phase' | 'stillRunning'>,
+): BackgroundWorkState {
+  if (summary.stillRunning != null) return backgroundWorkState(summary.stillRunning)
+  if (summary.stillRunning === null) return 'none'
+  return isWaitingBackground(summary) ? 'running' : 'none'
+}
+
+/**
+ * Whether a session currently has actively executing background work (non-daemon commands,
+ * sub-agents, monitors, workflows, or an unnamed wait). Waiting scheduled timers/crons alone
+ * return false here; use `sessionBackgroundWorkState` to distinguish `'scheduled'` from `'none'`.
  */
 export function hasActiveBackgroundWork(
   summary: Pick<SessionSummary, 'status' | 'phase' | 'stillRunning'>,
 ): boolean {
-  const still = summary.stillRunning
-  if (still != null) {
-    return (
-      still.commands > 0 ||
-      still.subagents > 0 ||
-      (still.monitors ?? 0) > 0 ||
-      (still.workflows ?? 0) > 0 ||
-      (still.scheduled ?? 0) > 0 ||
-      still.unnamed === true
-    )
-  }
-  if (still === null) return false
-  return isWaitingBackground(summary)
+  return sessionBackgroundWorkState(summary) === 'running'
 }
 
 /**
@@ -2888,8 +2895,9 @@ export interface HostContract
   'projects.refreshMissing': { params: { path?: string } | void; result: Project[] }
   // Whether to ask the user first, as the folder is an extra one of a project that lost its own.
   'projects.checkOpen': { params: { path: string }; result: ProjectOpenCheck }
-  // A folder some project has opens that project, also one that lost its own folder, since not
-  // every client can ask. `asNew` makes it a project of its own in that last case.
+  // Opens the project whose own folder it is, or makes it one, also when other projects have it as
+  // an extra folder. When those all lost their own folder one of them opens instead, since not every
+  // client can ask; `asNew` makes it a project of its own then too.
   'projects.add': { params: { path: string; asNew?: boolean }; result: Project }
   'projects.update': {
     params: {
@@ -3049,6 +3057,9 @@ export interface HostContract
     params: {
       agentId: AgentId
       projectPath: string | null
+      // The own folder of the project it is started from, since several may have `projectPath`;
+      // left out or not one that has it, the host picks the project.
+      projectOwner?: string
       parentId?: string
       options?: Record<string, string | boolean>
       /** 显式指定本次会话使用的模型服务商；传 null 表示显式切回官方账号；省略时沿用默认配置且不强制隔离。 */
@@ -3740,6 +3751,7 @@ export interface HostContract
     params: {
       agentId: AgentId
       projectPath: string | null
+      projectOwner?: string // as in sessions.create
       parentId?: string
       options?: Record<string, string | boolean>
       /** 显式指定预建会话使用的模型服务商；传 null 表示显式切回官方账号；省略时沿用默认配置。 */

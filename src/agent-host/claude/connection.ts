@@ -331,10 +331,6 @@ export interface TurnAssistantReply {
 
 const NORMAL_RESULT_STOP_REASONS: ReadonlySet<string> = new Set(['end_turn', 'stop_sequence'])
 
-function isRecurringJob(job: unknown): boolean {
-  return typeof job === 'object' && job !== null && 'recurring' in job && job.recurring === true
-}
-
 function normalizeReplyText(text: string): string {
   return text.replace(/\r\n?/g, '\n').trim()
 }
@@ -2069,11 +2065,13 @@ export class ClaudeConnection implements AgentConnection {
             hooks: [
               async (stopped) => {
                 if (Array.isArray(stopped.session_crons)) {
-                  this.scheduled(
-                    session,
-                    stopped.session_crons.length,
-                    stopped.session_crons.filter(isRecurringJob).length,
-                  )
+                  const synced = session.mapper.scheduled.syncSessionCrons(stopped.session_crons)
+                  if (synced.changed) {
+                    for (const delivery of session.mapper.backgroundDelivery()) {
+                      this.deliver(delivery)
+                    }
+                  }
+                  this.scheduled(session, synced.jobs, synced.recurring, synced.changed)
                 }
                 return {}
               },
@@ -2234,9 +2232,10 @@ export class ClaudeConnection implements AgentConnection {
     session.process = null
     input?.close()
     query?.close()
+    const hadScheduled = session.jobs > 0 || session.mapper.scheduled.count > 0
     for (const delivery of session.mapper.endAll('cancelled')) this.deliver(delivery)
     for (const delivery of session.mapper.endBackground()) this.deliver(delivery)
-    this.scheduled(session, 0)
+    this.scheduled(session, 0, 0, hadScheduled)
     for (const [task, root] of this.children) if (root === session.id) this.children.delete(task)
     if (!child || child.exitCode !== null || child.signalCode !== null) return Promise.resolve()
     return new Promise((resolve) => {
@@ -2292,9 +2291,10 @@ export class ClaudeConnection implements AgentConnection {
       session.input?.close()
       session.input = null
       session.stale = true
+      const hadScheduled = session.jobs > 0 || session.mapper.scheduled.count > 0
       for (const delivery of session.mapper.endAll('error')) this.deliver(delivery)
       for (const delivery of session.mapper.endBackground()) this.deliver(delivery)
-      this.scheduled(session, 0)
+      this.scheduled(session, 0, 0, hadScheduled)
     }
     const turn = session.turn
     if (current || !session.query) loseSteers(session)
@@ -3676,6 +3676,10 @@ export class ClaudeConnection implements AgentConnection {
     }
   }
 
+  cancelTaskPrompt(sessionId: string, taskId: string): string | null {
+    return this.sessions.get(sessionId)?.mapper.scheduled.cancelPrompt(taskId) ?? null
+  }
+
   async stopTask(sessionId: string, taskId: string): Promise<void> {
     const session = this.sessions.get(sessionId)
     const query = session?.query
@@ -3905,8 +3909,8 @@ export class ClaudeConnection implements AgentConnection {
   }
 
   /** Tells the session how many jobs will wake it later, when that changed. */
-  private scheduled(session: Session, jobs: number, recurring = 0): void {
-    if (session.jobs === jobs && session.recurringJobs === recurring) return
+  private scheduled(session: Session, jobs: number, recurring = 0, force = false): void {
+    if (!force && session.jobs === jobs && session.recurringJobs === recurring) return
     session.jobs = jobs
     session.recurringJobs = recurring
     this.deliver({

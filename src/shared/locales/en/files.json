@@ -391,6 +391,7 @@
     "descriptionHost": "It is a link to this folder on {{host}}:",
     "changed": "The link changed and now leads to another folder. Check it before you add it:",
     "addHint": "Kettu reads nothing in it until you add it. Agents working in the project can then use it too.",
+    "addHintShared": "The project “{{name}}” has this folder too, and keeps it. Agents working in either project can then use it.",
     "added": "This folder is already in the project.",
     "otherProject": "This folder already belongs to the project “{{name}}”.",
     "restricted": "Disk roots, home folders, system folders and folders that hold credentials can't be added from a link.",

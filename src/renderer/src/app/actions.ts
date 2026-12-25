@@ -614,6 +614,9 @@ export async function createSession(
     const createParams = {
       agentId,
       projectPath: startFolder,
+      ...(!parentId && submittedDraft?.projectOwner
+        ? { projectOwner: submittedDraft.projectOwner }
+        : {}),
       ...(parentId ? { parentId } : {}),
       ...(options && Object.keys(options).length > 0 ? { options } : {}),
       ...(provider !== undefined ? { provider } : {}),

@@ -522,6 +522,17 @@ describe('bot right-panel status & empty-card consistency (#5879)', () => {
 
     expect(
       resolveBotPanelStatus({
+        offline: false,
+        paused: false,
+        status: 'idle',
+        workingTotal: 0,
+        totalWaiting: 0,
+        scheduledCount: 1,
+      }),
+    ).toBe('scheduled')
+
+    expect(
+      resolveBotPanelStatus({
         offline: true,
         paused: false,
         status: 'running',

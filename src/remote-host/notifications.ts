@@ -256,6 +256,14 @@ function parseFollowData(value: unknown): HostActivityFollowData | undefined {
         ...(typeof m.endedAt === 'number' && Number.isFinite(m.endedAt) && m.endedAt >= 0
           ? { endedAt: m.endedAt }
           : {}),
+        ...(typeof m.scheduled === 'number' && Number.isSafeInteger(m.scheduled) && m.scheduled > 0
+          ? { scheduled: m.scheduled }
+          : {}),
+        ...(typeof m.nextScheduledAt === 'number' &&
+        Number.isFinite(m.nextScheduledAt) &&
+        m.nextScheduledAt >= 0
+          ? { nextScheduledAt: m.nextScheduledAt }
+          : {}),
       }
       if (Object.keys(meta).length > 0) {
         bySession[sid] = meta

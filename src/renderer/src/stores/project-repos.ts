@@ -126,15 +126,33 @@ export function isMultiRepoProject(
   return projectGitRepositories(project).length > 1
 }
 
+/** Whether `folderPath` is one of the project's folders or a repository found in them. */
+function projectHasRepoPath(
+  project: Pick<Project, 'path' | 'folders' | 'repositories'>,
+  folderPath: string,
+): boolean {
+  return (
+    sameRepoPath(project.path, folderPath) ||
+    (project.folders?.some((folder) => sameRepoPath(folder, folderPath)) ?? false) ||
+    (project.repositories?.some((repo) => sameRepoPath(repo.path, folderPath)) ?? false)
+  )
+}
+
 /**
  * Finds the project that owns `folderPath` directly (primary path or added folders) or contains it
- * as one of its discovered repositories.
+ * as one of its discovered repositories. `startedFrom`, the project of the session that works
+ * there, is the one when it has the folder too.
  */
 export function findProjectForRepoPath(
   projects: readonly Project[],
   folderPath: string | null | undefined,
+  startedFrom?: string | null,
 ): Project | undefined {
   if (!folderPath) return undefined
+  if (startedFrom) {
+    const project = projects.find((p) => sameRepoPath(p.path, startedFrom))
+    if (project && projectHasRepoPath(project, folderPath)) return project
+  }
   const direct =
     projects.find((p) => sameRepoPath(p.path, folderPath)) ??
     projects.find((p) => p.folders?.some((f) => sameRepoPath(f, folderPath))) ??
@@ -161,6 +179,13 @@ export function findProjectForRepoPath(
     }
   }
   return best
+}
+
+/** Every project that has `folderPath`, the one it is found for first. */
+export function projectsWithRepoPath(projects: readonly Project[], folderPath: string): Project[] {
+  const found = findProjectForRepoPath(projects, folderPath)
+  const others = projects.filter((p) => p !== found && projectHasRepoPath(p, folderPath))
+  return found ? [found, ...others] : others
 }
 
 /** Total uncommitted file count from a live `GitStatus`. */

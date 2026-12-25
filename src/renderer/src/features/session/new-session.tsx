@@ -112,6 +112,7 @@ import { HeaderTools } from '@renderer/features/shell/header-tools'
 import { BarGroup, BarRoom, TopBar } from '@renderer/features/shell/top-bar'
 import { BAR_TITLE } from '@renderer/features/shell/top-bar-layout'
 import { ComposerSlot } from '@renderer/features/slots/composer-slot'
+import { chosenProjectOwner } from '@renderer/features/split/new-session-project'
 import { usePane } from '@renderer/features/split/pane-context'
 import { useScrollbarGutter } from '@renderer/hooks/use-scrollbar-gutter'
 import { useCloudOff } from '@renderer/lib/cloud'
@@ -253,11 +254,11 @@ import {
   enterNewSession,
   leaveNewSession,
   noteActivity,
-  prepareFor,
   readFirstOptions,
   refreshOnMenu,
   setOption,
   settleOptions,
+  usePrepareFor,
 } from './new-session/prepared'
 import { useArchivedStatsStore } from '@renderer/stores/archived-sessions'
 import {
@@ -738,6 +739,8 @@ function DraftComposer({
   // A sub-session of a session started with No project shares its parent's scratch folder.
   const inScratch = noProject || !!parent?.scratch
   const projectPath = parent?.projectPath ?? (noProject ? null : (folder ?? project?.path ?? null))
+  // Other projects may have the folder too, so the host is told which one it was chosen in.
+  const projectOwner = parent || noProject ? null : chosenProjectOwner(project, projectPath)
   const folderMissing =
     !inBotMode && !inScratch && !!project && !!projectPath && isFolderMissing(project, projectPath)
   // A sub-session works in its parent's worktree, so only a top-level session in a repository
@@ -1286,13 +1289,11 @@ function DraftComposer({
 
   // The session the first message will use opens while it is written, so the menu shows what the
   // agent reports for it and the send only adopts it.
-  useEffect(() => {
-    prepareFor(
-      !inBotMode && agentId && ready && agentsRead && !signIn
-        ? { hostId, agentId, projectPath: projectPath ?? scratchFolder, parentId }
-        : null,
-    )
-  }, [inBotMode, hostId, agentId, ready, agentsRead, signIn, projectPath, scratchFolder, parentId])
+  usePrepareFor(
+    !inBotMode && agentId && ready && agentsRead && !signIn
+      ? { hostId, agentId, projectPath: projectPath ?? scratchFolder, projectOwner, parentId }
+      : null,
+  )
 
   // Without a folder nothing is prepared, so an agent with no options cached reads them once, and
   // the menu lists its models before a project is chosen.
@@ -1604,6 +1605,7 @@ function DraftComposer({
         pluginMentions: draftMentions(draftKey),
         aiGenerateHeaderLines,
       })
+      const submitted = { draft: draftKey, text: baseText, ...(projectOwner && { projectOwner }) }
       const structurallyIneligible = !workingPath || inScratch || !!parent || workflowMode
       const knownNonGit =
         project?.repositories !== undefined &&
@@ -1627,7 +1629,7 @@ function DraftComposer({
           role?.ref ?? null,
           hostId,
           paneId,
-          { draft: draftKey, text: baseText },
+          submitted,
           providerArg,
         )
         return
@@ -1802,7 +1804,7 @@ function DraftComposer({
         role?.ref ?? null,
         hostId,
         paneId,
-        { draft: draftKey, text: baseText, ...(scratchFolder ? { scratchFolder } : {}) },
+        { ...submitted, ...(scratchFolder ? { scratchFolder } : {}) },
         providerArg,
       )
     } finally {
@@ -1947,11 +1949,11 @@ function DraftComposer({
     switchTarget(buildHostTargetChange(next, nextPath), () => chooseNewSessionHost(next, nextPath))
   }
 
-  const chooseProject = (nextPath: string | null, nextHost?: string | null) => {
+  const chooseProject = (nextPath: string | null, nextHost?: string | null, chosenIn?: string) => {
     if (sending.current) return
     if (workingPath && nextPath !== workingPath) clearExistingWorktree(workingPath)
     switchTarget(buildProjectTargetChange(nextPath, nextHost), () =>
-      chooseNewSessionProject(nextPath, nextHost),
+      chooseNewSessionProject(nextPath, nextHost, chosenIn),
     )
   }
 
@@ -2470,7 +2472,9 @@ function DraftComposer({
                       <SourceFolderMenu
                         project={project}
                         folder={projectPath}
-                        onChoose={(nextFolder) => chooseProject(nextFolder)}
+                        onChoose={(nextFolder) =>
+                          chooseProject(nextFolder, undefined, project?.path)
+                        }
                         disabled={submitting}
                       />
                     )}

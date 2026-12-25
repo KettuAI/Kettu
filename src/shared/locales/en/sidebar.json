@@ -301,7 +301,8 @@
       "errorEmptyPath": "Enter a folder path.",
       "errorNotAbsolute": "Enter an absolute folder path.",
       "errorDuplicate": "This folder is already added to the project.",
-      "errorOtherProject": "This folder already belongs to {{name}}.",
+      "isProject": "Also its own project",
+      "alsoIn": "Also in {{name}}",
       "iconButton": "Change project icon",
       "mcp": {
         "label": "MCP for this project",
@@ -946,6 +947,8 @@
     "starting": "Starting",
     "background": "Still running in background: {{work}}",
     "backgroundUnnamed": "Still running in background",
+    "scheduled": "Scheduled: {{work}}",
+    "scheduledNext": "Scheduled: {{work}} · Next {{time}}",
     "unread": "Unread",
     "cacheExpiring_one": "Prompt cache expires in {{count}} minute",
     "cacheExpiring_other": "Prompt cache expires in {{count}} minutes",
@@ -966,6 +969,8 @@
     "running_other": "{{count}} sessions running",
     "background_one": "{{count}} session running in the background",
     "background_other": "{{count}} sessions running in the background",
+    "scheduled_one": "{{count}} session with scheduled tasks",
+    "scheduled_other": "{{count}} sessions with scheduled tasks",
     "interrupted_one": "{{count}} interrupted session",
     "interrupted_other": "{{count}} interrupted sessions",
     "starting_one": "{{count}} session starting",
@@ -983,6 +988,8 @@
       "running_other": "{{count}} running",
       "background_one": "{{count}} in background",
       "background_other": "{{count}} in background",
+      "scheduled_one": "{{count}} scheduled",
+      "scheduled_other": "{{count}} scheduled",
       "interrupted_one": "{{count}} interrupted",
       "interrupted_other": "{{count}} interrupted",
       "starting_one": "{{count}} starting",
@@ -1229,7 +1236,9 @@
     "moreArtifacts_other": "{{count}} more artifacts",
     "artifactFacts": "v{{version}} · {{time}}",
     "background": "Background",
-    "backgroundUnnamed": "Background tasks"
+    "backgroundUnnamed": "Background tasks",
+    "scheduled": "Scheduled",
+    "nextAt": "Next {{time}}"
   },
   "stillRunning": {
     "subagents_one": "{{count}} sub-agent",
