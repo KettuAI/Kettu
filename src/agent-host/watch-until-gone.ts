@@ -1,7 +1,7 @@
 // Every folder the app watches is watched through here, so one that is deleted ends its watch on
 // each system, and a watch that ended that way can wait for its folder to come back.
 
-import { watch, type FSWatcher } from 'node:fs'
+import { statSync, watch, type FSWatcher } from 'node:fs'
 import { stat } from 'node:fs/promises'
 import path from 'node:path'
 
@@ -17,26 +17,105 @@ export class WatchedFolderGoneError extends Error {
 
 /**
  * `fs.watch` that closes itself and fails once the watched folder, or the folder of a watched file,
- * is deleted. Windows reports that as a rename under the folder's full path, and again at once for
- * as long as the watch is open, which keeps a core busy for good. Everything else is named by its
- * path from the folder, so an absolute name means only this.
+ * is deleted or replaced. Windows reports deletion as repeated renames under the folder's full
+ * path; Linux and macOS report empty/null names or the target's own basename without emitting an
+ * error, so non-Windows targets verify the watched inode with a coalesced `stat`.
  */
 export function watchUntilGone(
   target: string,
   options: { persistent?: boolean; recursive?: boolean },
   listener: (event: string, name: string | null) => void,
 ): FSWatcher {
+  const baseName = path.basename(path.resolve(target))
+  const checkIdentity = process.platform !== 'win32'
   let gone = false
-  const watcher = watch(target, options, (event, name) => {
-    if (gone) return
-    if (name === null || !path.isAbsolute(name)) {
-      listener(event, name)
+  let closed = false
+  let scheduled = false
+  let checking = false
+  let recheck = false
+  let origin: { dev: number; ino: number } | null = null
+  if (checkIdentity) {
+    try {
+      const info = statSync(target)
+      origin = { dev: info.dev, ino: info.ino }
+    } catch {
+      origin = null
+    }
+  }
+
+  let origClose: () => void = () => {}
+  const emitGone = (): void => {
+    if (gone || closed) return
+    gone = true
+    origClose()
+    watcher.emit('error', new WatchedFolderGoneError(target))
+  }
+
+  const runCheck = (): void => {
+    scheduled = false
+    if (gone || closed) return
+    checking = true
+    void stat(target).then(
+      (info) => {
+        checking = false
+        if (gone || closed) return
+        if (origin !== null && (info.dev !== origin.dev || info.ino !== origin.ino)) {
+          emitGone()
+          return
+        }
+        if (recheck) {
+          recheck = false
+          scheduleCheck()
+        }
+      },
+      (error: unknown) => {
+        checking = false
+        if (gone || closed) return
+        const code = (error as NodeJS.ErrnoException | null)?.code
+        if (code === undefined || code === 'ENOENT' || code === 'ENOTDIR') {
+          emitGone()
+          return
+        }
+        if (recheck) {
+          recheck = false
+          scheduleCheck()
+        }
+      },
+    )
+  }
+
+  const scheduleCheck = (): void => {
+    if (gone || closed) return
+    if (checking) {
+      recheck = true
       return
     }
-    gone = true
-    watcher.close()
-    watcher.emit('error', new WatchedFolderGoneError(target))
+    if (scheduled) return
+    scheduled = true
+    queueMicrotask(runCheck)
+  }
+
+  const watcher = watch(target, options, (event, name) => {
+    if (gone || closed) return
+    if (name !== null && path.isAbsolute(name)) {
+      emitGone()
+      return
+    }
+    listener(event, name)
+    if (checkIdentity && (name === null || name === '' || name === baseName)) {
+      scheduleCheck()
+    }
   })
+
+  origClose = watcher.close.bind(watcher)
+  watcher.close = () => {
+    closed = true
+    return origClose()
+  }
+  watcher.once('close', () => {
+    closed = true
+  })
+
   return watcher
 }
 

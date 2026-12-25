@@ -139,6 +139,9 @@ export function checkFileList(
     const key = file.path.toLowerCase()
     if (seen.has(key)) throw refuse(t('marketCommunity.badPath', { path: file.path }))
     seen.add(key)
+    if (!Number.isInteger(file.size) || file.size < 0) {
+      throw refuse(t('marketCommunity.mismatch', { path: file.path }))
+    }
     if (!SHA256.test(file.sha256.toLowerCase())) {
       throw refuse(t('marketCommunity.mismatch', { path: file.path }))
     }
@@ -849,10 +852,26 @@ export class MarketCommunityService {
     const { version } = listing
     const { files } = await this.api(() => this.deps.call({ kind: 'version', id, version }))
     const file = files.find((item) => item.path === name)
-    if (!file || file.size > NEEDS_FILE_BYTES) return { kettu: null, current }
-    const answer = await this.api(() =>
-      this.deps.call({ kind: 'file', id, version, path: file.path }),
-    )
+    if (!file || !Number.isInteger(file.size) || file.size < 0 || file.size > NEEDS_FILE_BYTES) {
+      return { kettu: null, current }
+    }
+    let answer: MarketResults['file']
+    try {
+      answer = await this.api(() =>
+        this.deps.call({
+          kind: 'file',
+          id,
+          version,
+          path: file.path,
+          maxBytes: Math.min(file.size, NEEDS_FILE_BYTES),
+        }),
+      )
+    } catch (error) {
+      if (error instanceof HostError && error.code === 'invalid_params') {
+        return { kettu: null, current }
+      }
+      throw error
+    }
     const text = utf8(Buffer.from(answer.data, 'base64'))
     return { kettu: text === null ? null : neededKettu(listing.kind, text, current), current }
   }
@@ -894,10 +913,22 @@ export class MarketCommunityService {
     const file = listed.files.find((item) => item.path === WORKFLOW_FILE)
     if (!file) return null
     if (file.size > WORKFLOW_FILE_BYTES) throw refuse(t('marketCommunity.tooLarge'))
-    const answer = await this.api(
-      () => this.deps.call({ kind: 'file', id, version, path: file.path }),
-      apiOptions,
-    )
+    const answer = await this.api(async () => {
+      try {
+        return await this.deps.call({
+          kind: 'file',
+          id,
+          version,
+          path: file.path,
+          maxBytes: Math.min(file.size, WORKFLOW_FILE_BYTES),
+        })
+      } catch (error) {
+        if (error instanceof MarketCallError && error.failure.code === 'too_large') {
+          throw refuse(t('marketCommunity.mismatch', { path: file.path }))
+        }
+        throw error
+      }
+    }, apiOptions)
     const data = Buffer.from(answer.data, 'base64')
     if (!matches(file, data, answer.sha256)) {
       throw refuse(t('marketCommunity.mismatch', { path: file.path }))
@@ -954,6 +985,7 @@ export class MarketCommunityService {
       { anonymousNotFoundAsAuth: true },
     )
     checkFileList(version.files, kind)
+    const maxKindBytes = publishLimitsFor(kind).bytes
     const files: DownloadedFile[] = new Array<DownloadedFile>(version.files.length)
     let next = 0
     const worker = async (): Promise<void> => {
@@ -961,13 +993,22 @@ export class MarketCommunityService {
         const at = next++
         const file = version.files[at]!
         const answer = await this.api(
-          () =>
-            this.deps.call({
-              kind: 'file',
-              id: listing.id,
-              version: listing.version,
-              path: file.path,
-            }),
+          async () => {
+            try {
+              return await this.deps.call({
+                kind: 'file',
+                id: listing.id,
+                version: listing.version,
+                path: file.path,
+                maxBytes: Math.min(file.size, maxKindBytes),
+              })
+            } catch (error) {
+              if (error instanceof MarketCallError && error.failure.code === 'too_large') {
+                throw refuse(t('marketCommunity.mismatch', { path: file.path }))
+              }
+              throw error
+            }
+          },
           { anonymousNotFoundAsAuth: true },
         )
         const data = Buffer.from(answer.data, 'base64')
