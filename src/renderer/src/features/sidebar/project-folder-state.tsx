@@ -42,18 +42,20 @@ export function ProjectFolderState({ project, away }: { project: Project; away: 
       data-kettu-slot="sidebar-item"
       data-sidebar-row=""
       data-project-folder-state=""
-      className="ui-as-side__item kettu-side-more"
+      className="ui-as-side__item kettu-side-more kettu-side-folder-state"
     >
-      <span className="ui-as-side__text">{t('project.missing')}</span>
-      <span className="flex shrink-0 items-center gap-2">
+      <span className="ui-as-side__text w-full" title={t('project.missing')}>
+        {t('project.missing')}
+      </span>
+      <span className="flex w-full min-w-0 items-center gap-2.5">
         <button
           type="button"
           tabIndex={-1}
           disabled={!canRecheck}
           onClick={() => void recheckMissingProjects(project.path)}
           className={cn(
-            'shrink-0 cursor-pointer bg-transparent p-0 text-inherit',
-            canRecheck && 'text-(--control-on) hover:underline',
+            'shrink-0 whitespace-nowrap bg-transparent p-0 text-inherit',
+            canRecheck ? 'cursor-pointer text-(--control-on) hover:underline' : 'cursor-default',
           )}
         >
           {checking ? t('project.folder.rechecking') : t('project.folder.recheck')}
@@ -62,10 +64,12 @@ export function ProjectFolderState({ project, away }: { project: Project; away: 
           type="button"
           tabIndex={-1}
           disabled={!enabled}
+          title={supported ? undefined : action}
           onClick={() => void changeProjectFolder(project)}
           className={cn(
-            'shrink-0 cursor-pointer bg-transparent p-0 text-inherit',
-            enabled && 'text-(--control-on) hover:underline',
+            'bg-transparent p-0 text-inherit',
+            supported ? 'shrink-0 whitespace-nowrap' : 'min-w-0 truncate',
+            enabled ? 'cursor-pointer text-(--control-on) hover:underline' : 'cursor-default',
           )}
         >
           {action}

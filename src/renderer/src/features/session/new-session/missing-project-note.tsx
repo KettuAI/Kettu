@@ -14,16 +14,17 @@ export function MissingProjectNote({
   const { t } = useTranslation('session')
   const hostId = projectPath ? hostOfPath(projectPath) : null
   const checking = useIsRecheckingMissingHost(hostId)
+  const message = projectError ?? t('newSession.missingLine')
   return (
-    <p className="kettu-start__error flex items-center gap-2" title={projectError ?? undefined}>
-      <span className="min-w-0 truncate">{projectError ?? t('newSession.missingLine')}</span>
+    <p className="kettu-start__error flex items-center gap-2" title={message}>
+      <span className="min-w-0 truncate">{message}</span>
       {!projectError && projectPath && (
         <button
           type="button"
           disabled={checking}
           onClick={() => void recheckMissingProjects(projectPath)}
           className={cn(
-            'shrink-0 cursor-pointer bg-transparent p-0 text-(--control-on) hover:underline',
+            'shrink-0 cursor-pointer whitespace-nowrap bg-transparent p-0 text-(--control-on) hover:underline',
             checking && 'cursor-default opacity-60',
           )}
         >
