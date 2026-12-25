@@ -308,7 +308,6 @@ import {
   trailingRetryableNotice,
   trailingSameErrorNotice,
   turnFailedNoticeState,
-  stripToolOutputMeta,
   threadEntries,
   threadFromSnapshot,
   UnknownEntryError,
@@ -846,6 +845,7 @@ import {
   elapsedCancelMs,
   type TurnCancelTrace,
   type PendingRequest,
+  type SteerOutcome,
 } from './sessions/live'
 import { SessionEntryMap } from './sessions/entry-map'
 import {
@@ -907,6 +907,10 @@ import {
   type StoredRecoveryHost,
 } from './sessions/stored-recovery'
 import {
+  downgradeOutputPatches,
+  livePatchImageRefs,
+  lookupLiveBlob,
+  trackInFlightBlobs,
   sessionWithPage,
   isConversationEntry,
   prepareEntryImagesForWrite,
@@ -9904,29 +9908,11 @@ export class SessionManager {
       const batch: PatchBatch = { sessionId: live.id, seq: live.seq, patches }
       let cachedLegacy: PatchBatch | null = null
       const legacy = patches.some((patch) => patch.op === 'entry.appendOutput')
-        ? () => (cachedLegacy ??= this.downgradeOutputPatches(live, batch))
+        ? () => (cachedLegacy ??= downgradeOutputPatches(live.thread.byId, batch))
         : undefined
-      this.deps.events.patches(batch, [...ports], legacy)
+      const withImageRefs = livePatchImageRefs(live, patches, () => this.scheduleCheckpoint(live))
+      this.deps.events.patches(batch, [...ports], legacy, withImageRefs)
     }
-  }
-
-  /** 将批次内的 `entry.appendOutput` 透明降级为当前完整内容的 `entry.update`，兼容未协商新能力的旧设备。 */
-  private downgradeOutputPatches(live: Live, batch: PatchBatch): PatchBatch {
-    const downgraded: Patch[] = []
-    for (const patch of batch.patches) {
-      if (patch.op !== 'entry.appendOutput') {
-        downgraded.push(patch)
-        continue
-      }
-      const entry = live.thread.byId[patch.id]
-      if (entry?.kind !== 'tool') continue
-      downgraded.push({
-        op: 'entry.update',
-        id: patch.id,
-        changes: { content: stripToolOutputMeta(entry.content) },
-      })
-    }
-    return { ...batch, patches: coalescePatches(downgraded) }
   }
 
   private nextId(live: Live, prefix = 'e'): string {
@@ -10065,10 +10051,11 @@ export class SessionManager {
     live.dirty = new Set()
     live.sessionDirty = false
     live.rewrite = false
+    const write = ++live.writes
+    trackInFlightBlobs(live.inFlightBlobs, write, blobs)
     live.blobs = new Map()
     live.cutAt = null
     live.setAsideDirty = false
-    const write = ++live.writes
     live.inFlightWrites++
     if (change.expectEmpty) live.expectEmptyInFlight = true
     live.checkpointPending = false
@@ -10076,6 +10063,7 @@ export class SessionManager {
     live.checkpointPendingAfterShutdown = false
     const pending = store.write(live.id, change).then(
       () => {
+        live.inFlightBlobs.delete(write)
         if (change.expectEmpty) live.unloadedStored = false
         live.writeFailures = 0
         live.retryAt = 0
@@ -10095,6 +10083,7 @@ export class SessionManager {
       },
       (error: unknown) => {
         this.writeFailed(live, change, write, error)
+        live.inFlightBlobs.delete(write)
         drainPendingCheckpoint(this.storedRecovery, live, change, false)
         return false
       },
@@ -10940,6 +10929,7 @@ export class SessionManager {
       partial: false,
       emptyReplay: false,
       blobs: new Map(),
+      inFlightBlobs: new Map(),
       keeper: null,
       pendingWorkflowResults: [],
       replayWorkflowResults: null,
@@ -27853,12 +27843,10 @@ export class SessionManager {
     return (await this.deps.threads?.mentions(sessionId, text)) ?? false
   }
 
-  /** A sent attachment's bytes: from memory until the thread store has them. */
   private async storedBlob(sessionId: string, hash: string): Promise<StoredBlob | null> {
     const live = this.live.get(sessionId)
-    const pending = live?.blobs.get(hash)
-    if (pending) return pending
-    return (await this.deps.threads?.blob(sessionId, hash)) ?? null
+    const held = live ? lookupLiveBlob(live.blobs, live.inFlightBlobs, hash) : null
+    return held ?? (await this.deps.threads?.blob(sessionId, hash)) ?? null
   }
 
   // The queue: Kettu's own, for every agent, since ACP has none. One turn runs at a time,
@@ -28577,16 +28565,49 @@ export class SessionManager {
     )
   }
 
-  /**
-   * Sends a queued prompt into the running turn through `_session/steering`. When the agent
-   * answers that no turn is running, the turn is ending: the prompt stays first in the queue.
-   */
+  /** Steers a queued prompt; falls back to cancel+sendNext on promptRequired or defers pre-dispatch. */
   async steer(sessionId: string, itemId: string): Promise<void> {
     this.assertRegistered(sessionId)
-    await this.steerItemWithOutcome(await this.revive(sessionId), itemId, true)
+    const live = await this.revive(sessionId)
+    await this.steerOrInterrupt(live, itemId)
+    this.flushPatches(live)
   }
 
-  /** Steers a queued prompt; false when the turn was ending or the item was removed before delivery. */
+  private async steerOrInterrupt(live: Live, itemId: string): Promise<void> {
+    const outcome = await this.steerItemWithOutcome(live, itemId, true)
+    if (outcome === 'promptRequired') await this.fallbackCancelForQueuedItem(live, itemId)
+    else if (outcome === 'deferred' && live.turn && !live.turn.ended) {
+      ;(live.turn.deferredSteers ??= new Set()).add(itemId)
+    }
+  }
+
+  private drainDeferredSteers(live: Live, turn: Turn): void {
+    const ids = [...(turn.deferredSteers ?? [])]
+    turn.deferredSteers?.clear()
+    void (async () => {
+      for (const itemId of ids) {
+        if (live.turn !== turn || turn.ended) return
+        if (!live.thread.session.queue.some((item) => item.id === itemId)) continue
+        try {
+          await this.steerOrInterrupt(live, itemId)
+          this.flushPatches(live)
+        } catch (error) {
+          this.deps.diagnostics.log(
+            'warn',
+            `Deferred steer ${live.id}/${itemId}: ${logText(error)}`,
+          )
+        }
+      }
+    })()
+  }
+
+  private prioritizeQueuedItem(live: Live, item: QueuedPrompt, itemId: string, drain = true): void {
+    const { queue } = live.thread.session
+    this.update(live, { queue: [item, ...queue.filter((i) => i.id !== itemId)] })
+    this.persist(live)
+    if (drain && canSend(live.thread.session.status)) this.drainQueue(live)
+  }
+
   private async steerItem(live: Live, itemId: string): Promise<boolean> {
     return (await this.steerItemWithOutcome(live, itemId)) === 'steered'
   }
@@ -28599,7 +28620,7 @@ export class SessionManager {
     live: Live,
     itemId: string,
     byUser = false,
-  ): Promise<'steered' | 'promptRequired' | 'cancelled'> {
+  ): Promise<SteerOutcome> {
     const attempts = this.steeringInFlightOf(live)
     const existing = attempts.get(itemId)
     if (existing && !existing.cancelled) return existing.promise
@@ -28617,22 +28638,17 @@ export class SessionManager {
         t('session.cannotSteer', { agent: this.deps.agents.name(live.record.agentId) }),
       )
     }
-    if (!live.turn || live.turn.ended || !live.connection) {
-      throw new HostError('busy', t('session.noTurn'))
-    }
-    if (
-      live.turn.promptDispatched === false ||
+    if (!live.turn || live.turn.ended) throw new HostError('busy', t('session.noTurn'))
+    const blockedBefore =
       live.turn.autoCompact !== undefined ||
       this.hasActiveCompaction(live) ||
       this.blocksSteer(live, item, byUser) ||
       !this.outsideTurns.mayJoin(live, item)
-    ) {
-      const { queue } = live.thread.session
-      this.update(live, { queue: [item, ...queue.filter((i) => i.id !== itemId)] })
-      this.persist(live)
-      if (canSend(live.thread.session.status)) this.drainQueue(live)
-      return 'promptRequired'
+    if (blockedBefore || live.turn.promptDispatched === false) {
+      this.prioritizeQueuedItem(live, item, itemId)
+      return blockedBefore ? 'blocked' : 'deferred'
     }
+    if (!live.connection) throw new HostError('busy', t('session.noTurn'))
 
     const attempt: Live['steeringInFlight'] extends Map<string, infer V> ? V : never = {
       item,
@@ -28644,7 +28660,7 @@ export class SessionManager {
     const stillQueued = (): boolean =>
       !attempt.cancelled && live.thread.session.queue.find((i) => i.id === itemId) === item
 
-    const run = (async (): Promise<'steered' | 'promptRequired' | 'cancelled'> => {
+    const run = (async (): Promise<SteerOutcome> => {
       try {
         const fromWaiting = live.thread.session.waitingBackground === true
         const offered = this.pluginMessages.offers(live, item)
@@ -28685,25 +28701,18 @@ export class SessionManager {
         }
         const joins = await this.outsideTurns.join(live, item)
         if (!stillQueued()) return 'cancelled'
-        if (!live.turn || live.turn.ended || !live.connection) {
-          throw new HostError('busy', t('session.noTurn'))
-        }
-        if (
+        if (!live.turn || live.turn.ended) throw new HostError('busy', t('session.noTurn'))
+        const blockedAfter =
           !joins ||
-          live.turn.promptDispatched === false ||
           live.turn.autoCompact !== undefined ||
           this.hasActiveCompaction(live) ||
           this.blocksSteer(live, item, byUser)
-        ) {
+        if (blockedAfter || live.turn.promptDispatched === false) {
           if (attempts.get(itemId) === attempt) attempts.delete(itemId)
-          if (!attempt.cancelled) {
-            const { queue } = live.thread.session
-            this.update(live, { queue: [item, ...queue.filter((i) => i.id !== itemId)] })
-            this.persist(live)
-            if (canSend(live.thread.session.status)) this.drainQueue(live)
-          }
-          return 'promptRequired'
+          if (!attempt.cancelled) this.prioritizeQueuedItem(live, item, itemId)
+          return blockedAfter ? 'blocked' : 'deferred'
         }
+        if (!live.connection) throw new HostError('busy', t('session.noTurn'))
         // Commit point: once sending begins, concurrent unqueue rejects with noQueued.
         attempt.phase = 'sending'
         if (fromWaiting && live.turn && !live.turn.ended && !live.turn.settledByWait) {
@@ -28886,54 +28895,50 @@ export class SessionManager {
     await this.sendItemNow(await this.revive(sessionId), itemId)
   }
 
+  private async cancelToSendNext(live: Live): Promise<'interrupted'> {
+    live.sendNext = true
+    try {
+      await this.cancel(live.id)
+    } catch (error) {
+      live.sendNext = false
+      throw error
+    }
+    return 'interrupted'
+  }
+
+  private async fallbackCancelForQueuedItem(
+    live: Live,
+    itemId: string,
+  ): Promise<'interrupted' | 'queued'> {
+    if (
+      !live.turn ||
+      live.turn.ended ||
+      canSend(live.thread.session.status) ||
+      !live.thread.session.queue.some((i) => i.id === itemId)
+    ) {
+      return 'queued'
+    }
+    return this.cancelToSendNext(live)
+  }
+
   /** Send now on a live session; `queued` when the turn was ending and the prompt stays first. */
   private async sendItemNow(
     live: Live,
     itemId: string,
   ): Promise<'steered' | 'interrupted' | 'queued'> {
-    if (live.applyingPendingSwitch) {
-      await live.applyingPendingSwitch.catch(() => {})
-    }
+    if (live.applyingPendingSwitch) await live.applyingPendingSwitch.catch(() => {})
     const hasPendingSwitch = live.pendingModelSwitch !== null || live.pendingProviderSwitch !== null
     if (!hasPendingSwitch && this.deps.agents.status(live.record.agentId).capabilities.steering) {
       const steerOutcome = await this.steerItemWithOutcome(live, itemId, true)
       if (steerOutcome === 'steered') return 'steered'
       if (steerOutcome === 'cancelled') return 'queued'
-      // 当支持 steering 的 Agent（如后台任务等待期间的 OMP）返回 promptRequired，
-      // 但当前回合仍在运行且无法直接发送新消息时，回退到中断当前回合以立即发出队首消息，
-      // 避免用户主动点击「立即发送」静默失效。
-      if (
-        !live.turn ||
-        live.turn.ended ||
-        canSend(live.thread.session.status) ||
-        !live.thread.session.queue.some((i) => i.id === itemId)
-      ) {
-        return 'queued'
-      }
-      live.sendNext = true
-      try {
-        await this.cancel(live.id)
-      } catch (error) {
-        live.sendNext = false
-        throw error
-      }
-      return 'interrupted'
+      return this.fallbackCancelForQueuedItem(live, itemId)
     }
-    const { queue } = live.thread.session
-    const item = queue.find((i) => i.id === itemId)
+    const item = live.thread.session.queue.find((i) => i.id === itemId)
     if (!item) throw notQueued()
     if (!live.turn || live.turn.ended) throw new HostError('busy', t('session.noTurn'))
-    this.update(live, { queue: [item, ...queue.filter((i) => i.id !== itemId)] })
-    this.persist(live)
-    live.sendNext = true
-    try {
-      await this.cancel(live.id)
-    } catch (error) {
-      // The stop did not go out, so the turn's end pauses the queue as before.
-      live.sendNext = false
-      throw error
-    }
-    return 'interrupted'
+    this.prioritizeQueuedItem(live, item, itemId, false)
+    return this.cancelToSendNext(live)
   }
 
   async resumeQueue(sessionId: string): Promise<void> {
@@ -31082,6 +31087,9 @@ export class SessionManager {
           .finally(() => {
             if (live.unansweredCancel === turn) live.unansweredCancel = null
           })
+        if (live.turn === turn && !turn.ended && turn.deferredSteers?.size) {
+          this.drainDeferredSteers(live, turn)
+        }
         if (
           live.turn === turn &&
           !turn.ended &&

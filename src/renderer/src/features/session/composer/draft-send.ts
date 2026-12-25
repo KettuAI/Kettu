@@ -138,6 +138,15 @@ export function draftSend(
   return { pending, again: pending === taken.pending }
 }
 
+export type PendingSendState = 'checking' | 'unconfirmed' | null
+
+/** Current user-facing state of a draft's unanswered send, or null when none is unsure. */
+export function pendingSendStateOf(draft: string): PendingSendState {
+  const pending = readPendingSend(draft)
+  if (!pending?.unsure) return null
+  return pending.unconfirmed ? 'unconfirmed' : 'checking'
+}
+
 /**
  * Keeps a send that got no answer with the draft it was put back in, and asks its host about it.
  * One the host refused is not kept: it did not run. `onArrived` hears of one that had arrived.
@@ -150,13 +159,31 @@ export function keepDraftSend(
   onArrived?: (cleared: boolean) => void,
 ): void {
   if (!mayHaveArrived(error)) return
-  writePendingSend(draft, timedOut(error) ? { ...pending, unsure: true } : pending)
+  const base: PendingSend = {
+    requestId: pending.requestId,
+    scope: pending.scope,
+    message: pending.message,
+    options: pending.options,
+  }
+  const unsure = timedOut(error)
+  writePendingSend(draft, unsure ? { ...base, unsure: true } : base)
   flushDraft(draft)
+  if (unsure) emitAppEvent({ kind: 'send-state', draft, state: 'checking' })
   watchDraftSend(draft, hostId, onArrived)
 }
 
 /** Which host is asked about each draft's send, and by whom, so a later ask replaces it. */
 const watches = new Map<string, object>()
+
+/** Stops checking and clears the draft's pending-send state while keeping the draft text intact. */
+export function dismissPendingSend(draft: string): void {
+  watches.delete(draft)
+  if (readPendingSend(draft) !== null) {
+    writePendingSend(draft, null)
+    flushDraft(draft)
+  }
+  emitAppEvent({ kind: 'send-state', draft, state: null })
+}
 
 /** Asks the host whether the draft's send without an answer arrived, if it has one. */
 export function watchDraftSend(
@@ -165,7 +192,7 @@ export function watchDraftSend(
   onArrived?: (cleared: boolean) => void,
 ): void {
   const pending = readPendingSend(draft)
-  if (!pending) return
+  if (!pending || pending.unconfirmed) return
   const watch = { requestId: pending.requestId, hostId, onArrived }
   const running = watches.get(draft) as typeof watch | undefined
   // Shown again while it is asked about: what hears of it stays.
@@ -174,8 +201,16 @@ export function watchDraftSend(
   const current = () =>
     watches.get(draft) === watch && readPendingSend(draft)?.requestId === pending.requestId
   void askWhetherSent(hostId, pending, current).then((arrived) => {
+    const stillCurrent = current()
     if (watches.get(draft) === watch) watches.delete(draft)
-    if (!arrived) return
+    if (!arrived) {
+      if (stillCurrent) {
+        writePendingSend(draft, { ...pending, unconfirmed: true })
+        flushDraft(draft)
+        if (pending.unsure) emitAppEvent({ kind: 'send-state', draft, state: 'unconfirmed' })
+      }
+      return
+    }
     writePendingSend(draft, null)
     const cleared = stillHolds(draft, pending.message)
     if (cleared) {

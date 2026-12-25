@@ -3903,7 +3903,7 @@ export interface HostContract
    */
   'sessions.checkSend': {
     params: { scope: string; requestId: string }
-    result: { sent: boolean }
+    result: { sent: boolean; pending?: boolean }
   }
   // The user started typing in it: a Claude Code session whose agent was let go attaches now, so
   // the message need not wait for its start. Nothing is sent; unused, it is let go again.

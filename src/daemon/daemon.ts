@@ -133,6 +133,7 @@ import { AlreadyRunning, claimControlSocket, type ClaimedControlSocket } from '.
 import { detectServiceCgroupProcesses, mergeBusyTerminals } from './cgroup-processes'
 import { isUnavailable, type HostTimings } from './forked-host'
 import { Hosts } from './hosts'
+import { shouldRetryExternalMcpBind } from './mcp-cli'
 import { takeDebugRun } from './debug'
 import {
   keyIsPrivate,
@@ -775,10 +776,10 @@ export async function startDaemon(options: DaemonOptions): Promise<RunningDaemon
     },
     'mcp.external.set': async (patch) => {
       const running = starting()
-      if (Object.keys(patch).length > 0) {
-        changeSettings({ mcp: { kettu: { external: patch } } })
-      }
-      const status = await running.externalMcpStatus(false)
+      const prev = settings.get().mcp.kettu.external
+      if (Object.keys(patch).length > 0) changeSettings({ mcp: { kettu: { external: patch } } })
+      const retry = shouldRetryExternalMcpBind(prev, settings.get().mcp.kettu.external, patch)
+      const status = await running.externalMcpStatus(false, 10_000, retry)
       if (!status) throw new ControlError('unavailable', 'Agent host is not ready yet')
       return status
     },

@@ -7,7 +7,6 @@ import { mkdtemp, readFile, realpath, rm, writeFile } from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
 import { mcpBridgeFile } from '@shared/mcp-bridge'
-import type { ExternalMcpStatus } from '@shared/external-mcp'
 import { addressText } from '@shared/remote/address'
 import type { OwnRelayProblem } from '@shared/remote/own-relay'
 import {
@@ -70,6 +69,7 @@ import {
   prepareDataFolder,
   privateFolder,
 } from './key'
+import { runExternalMcpCommand, type ExternalMcpCommand } from './mcp-cli'
 import { noRecordsText, parseTime, readLogs, startLogFollow, type LogFilter } from './logs'
 import { forwardHost, pairDevice, sshTarget } from './pair'
 import { downloadVerifiedPackage, RESUME_CACHE_DIR_NAME } from './package-download'
@@ -90,7 +90,7 @@ import { runProxyCommand, type ProxyCliCommand } from './proxy-cli'
 import { controlSocketPath, DATA_ENV, dataPath, logFolderPath, logPath } from './paths'
 import { terminalQuestions, type ConfirmTerminal } from './questions'
 import { devicesReport, runningReport, stoppedReport, webAdminReport } from './report'
-import { syncInitReport, syncStatusReport } from './sync-cli'
+import { reportSyncNow, reportSyncSetEnabled, syncInitReport, syncStatusReport } from './sync-cli'
 import { guardStart } from './start-guard'
 import { terminalCommand } from './terminal'
 import { confirmDaemonRestart, type RestartGuardAction } from './restart-guard'
@@ -415,49 +415,17 @@ async function direct(
   }
 }
 
-/** 格式化输出对外开放 Kettu 内置 MCP 的状态与接入指引（stdio 桥接与本地 HTTP 端点）。 */
-function externalMcpReport(status: ExternalMcpStatus): string {
-  const lines: string[] = []
-  lines.push(`External Kettu MCP: ${status.enabled ? 'on' : 'off'}`)
-  lines.push(`Tools exposed: ${status.toolCount} (active connections: ${status.activeConnections})`)
-  if (!status.enabled) {
-    lines.push('Run `kettu mcp on` to enable external local agents to connect.')
-    return `${lines.join('\n')}\n`
-  }
-  const bridgeCmd = status.bridgeCommand
-    ? [status.bridgeCommand, ...status.bridgeArgs].join(' ')
-    : `kettu ${status.bridgeArgs.join(' ')}`
-  lines.push(`Stdio bridge: ${bridgeCmd}`)
-  const portMode = status.configuredPort === 0 ? 'auto' : String(status.configuredPort)
-  if (!status.httpEnabled) {
-    lines.push(`Local HTTP: off (configured port: ${portMode})`)
-  } else if (status.httpUrl) {
-    lines.push(`Local HTTP: ${status.httpUrl} (configured port: ${portMode})`)
-    if (status.httpToken) {
-      lines.push(`Bearer token: ${status.httpToken}`)
-    }
-  } else if (status.httpError) {
-    lines.push(`Local HTTP: failed (${status.httpError})`)
-  } else {
-    lines.push(`Local HTTP: starting (configured port: ${portMode})`)
-  }
-  return `${lines.join('\n')}\n`
-}
-
 /** `kettu mcp [status|on|off|http on|http off|port|rotate-token]` */
-async function externalMcp(
-  socket: string,
-  command: Extract<Command, { kind: 'mcp-status' | 'mcp-set' | 'mcp-rotate-token' }>,
-): Promise<number> {
+async function externalMcp(socket: string, command: ExternalMcpCommand): Promise<number> {
   try {
-    const status =
-      command.kind === 'mcp-status'
-        ? await callControl(socket, 'mcp.external.get', undefined)
-        : command.kind === 'mcp-set'
-          ? await callControl(socket, 'mcp.external.set', command.patch)
-          : await callControl(socket, 'mcp.external.rotateToken', undefined)
-    out(externalMcpReport(status))
-    return 0
+    return await runExternalMcpCommand(
+      { call: (method, params) => callControl(socket, method, params) },
+      command,
+      {
+        write: out,
+        error: (message) => void process.stderr.write(`kettu: ${message}\n`),
+      },
+    )
   } catch (error) {
     if (error instanceof NotRunning) throw new Failure(error.message, NOT_RUNNING)
     if (error instanceof ControlError) throw new Failure(error.message)
@@ -1807,8 +1775,10 @@ async function configSyncCli(
           command.acceptReset ? { acceptGenerationReset: true } : undefined,
           60_000,
         )
-        out(syncStatusReport(state))
-        return state.status === 'error' || state.status === 'generation_mismatch' ? 1 : 0
+        return reportSyncNow(state, {
+          write: out,
+          error: (message) => void process.stderr.write(`kettu: ${message}\n`),
+        })
       }
       case 'sync-set-enabled': {
         const state = await callControl(
@@ -1817,8 +1787,10 @@ async function configSyncCli(
           { enabled: command.enabled },
           60_000,
         )
-        out(syncStatusReport(state))
-        return 0
+        return reportSyncSetEnabled(command.enabled, state, {
+          write: out,
+          warn: (message) => void process.stderr.write(`kettu: warning: ${message}\n`),
+        })
       }
       case 'sync-set-domain': {
         const state = await callControl(socket, 'sync.setDomain', {

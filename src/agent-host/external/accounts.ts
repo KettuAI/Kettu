@@ -86,6 +86,8 @@ export interface ExternalAccountsDeps {
   bots: ExternalAccountsBots
   /** Kettu's own requests, through the user's proxy. */
   fetch: typeof globalThis.fetch
+  /** Public-host-only fetch for unauthenticated attachment downloads (defaults to `fetch`). */
+  fileFetch?: typeof globalThis.fetch
   socket(url: string): Promise<LiveSocket>
   env(): Env
   secrets: {
@@ -286,8 +288,8 @@ export class ExternalAccounts {
   }
 
   cueClient(key: () => Promise<string | null>): CueClient {
-    const { fetch, fake } = this.deps
-    return new CueClient(new CueApi({ key, fetch, base: fake?.server ?? null }), fetch)
+    const { fetch, fileFetch, fake } = this.deps
+    return new CueClient(new CueApi({ key, fetch, base: fake?.server ?? null }), fileFetch ?? fetch)
   }
 
   /**

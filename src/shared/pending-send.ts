@@ -17,18 +17,24 @@ export interface PendingSend {
   options: string
   /** The answer did not come in time, which the user was told. */
   unsure?: true
+  /** Checking stopped without confirmation; `requestId` stays so retrying cannot duplicate it. */
+  unconfirmed?: true
 }
 
 export function isPendingSend(value: unknown): value is PendingSend {
   if (typeof value !== 'object' || value === null) return false
-  const { requestId, scope, message, options, unsure } = value as Record<string, unknown>
+  const { requestId, scope, message, options, unsure, unconfirmed } = value as Record<
+    string,
+    unknown
+  >
   return (
     typeof requestId === 'string' &&
     requestId.trim() !== '' &&
     typeof scope === 'string' &&
     typeof message === 'string' &&
     typeof options === 'string' &&
-    (unsure === undefined || unsure === true)
+    (unsure === undefined || unsure === true) &&
+    (unconfirmed === undefined || unconfirmed === true)
   )
 }
 
@@ -76,7 +82,7 @@ export function timedOut(error: unknown): boolean {
   return portErrorCode(error) === 'timeout'
 }
 
-/** How long to wait before each time the host is asked: for half an hour in all. */
+/** How long to wait before each time a remote host is asked: for half an hour in all. */
 export const CONFIRM_WAITS_MS: readonly number[] = [
   0,
   2_000,
@@ -86,17 +92,22 @@ export const CONFIRM_WAITS_MS: readonly number[] = [
   ...Array.from({ length: 30 }, () => 60_000),
 ]
 
+/** How long to wait before each time the local desktop host is asked: bounded to 17 seconds. */
+export const LOCAL_CONFIRM_WAITS_MS: readonly number[] = [0, 2_000, 5_000, 10_000]
+
 /**
  * Asks the host until it says the message arrived, which it resolves to true for. False once
  * `current` says nobody waits for it any more, the host is too old to tell, or it took too long. A
  * host that has not got the message is asked again, since the message can still be on its way.
  */
 export async function confirmSend(options: {
-  ask(): Promise<{ sent: boolean }>
+  ask(): Promise<{ sent: boolean; pending?: boolean }>
   current(): boolean
   wait(ms: number): Promise<void>
+  waits?: readonly number[]
 }): Promise<boolean> {
-  for (const ms of CONFIRM_WAITS_MS) {
+  const waits = options.waits ?? CONFIRM_WAITS_MS
+  for (const ms of waits) {
     if (ms > 0) await options.wait(ms)
     if (!options.current()) return false
     try {

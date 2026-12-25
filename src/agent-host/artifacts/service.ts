@@ -250,6 +250,7 @@ import {
 } from '../marketplace/skill-tools'
 import { isPluginToolName } from '@shared/plugins'
 import type { PluginTools } from '../plugin-runtime/tools'
+import { ExternalHttpListener } from './external-http'
 import { artifactWrite, type ArtifactWrite } from './entries'
 import type { ArtifactData } from './runtime/data'
 import { DATA_READ_TOOLS, DATA_TOOLS, DataTools, isDataToolName } from './runtime/data-tools'
@@ -557,6 +558,10 @@ export interface ArtifactServiceDeps extends ArtifactToolsDeps {
     resolveContext(rawDir: string | null): { project: string; folder: string }
     /** 外部连接关闭时回收该连接创建的浏览器标签、设备租约与终端。 */
     onDisconnect?(connId: string): void | Promise<void>
+    /** Called when a background `EADDRINUSE` retry binds the external HTTP port. */
+    onHttpListening?(): void
+    /** Backoff delays (ms) for retrying transient `EADDRINUSE` binds; defaults to `PORT_IN_USE_RETRY_DELAYS_MS`. */
+    retryDelaysMs?: readonly number[]
   }
   /** 主机全局的内置 MCP 裁剪配置（按能力组与按单工具关闭）。 */
   builtinFilter?(): BuiltinMcpFilter | undefined
@@ -803,9 +808,7 @@ export class ArtifactService {
   /** 对外开放 Kettu MCP 配置、独立 HTTP 服务与连接状态。 */
   private externalConfig: ExternalMcpSettings = { ...DEFAULT_EXTERNAL_MCP_SETTINGS }
   private externalToken: string | null = null
-  private externalServer: http.Server | null = null
-  private externalPort: number | null = null
-  private externalHttpError: string | null = null
+  private readonly externalHttp: ExternalHttpListener
   private readonly externalHttpSessions = new Map<string, ExternalHttpSession>()
   private readonly externalBridges = new Map<string, ExternalBridgeConnection>()
   /** 外部连接 ID 对应的工作目录与项目路径，供浏览器/设备/终端工具读取。 */
@@ -837,6 +840,22 @@ export class ArtifactService {
 
   constructor(private readonly deps: ArtifactServiceDeps) {
     this.platform = deps.platform ?? (process.platform as Platform)
+    this.externalHttp = new ExternalHttpListener({
+      log: deps.log,
+      handle: (req, res) => this.handleExternalHttp(req, res),
+      refuse,
+      schedule: (fn) => {
+        const task = this.externalConfigureChain.then(fn)
+        this.externalConfigureChain = task.then(
+          () => undefined,
+          () => undefined,
+        )
+      },
+      ...(deps.external?.onHttpListening
+        ? { onRecovered: () => deps.external?.onHttpListening?.() }
+        : {}),
+      ...(deps.external?.retryDelaysMs ? { retryDelaysMs: deps.external.retryDelaysMs } : {}),
+    })
     this.tools = new ArtifactTools(deps)
     this.dataTools = deps.data ? new DataTools({ data: deps.data }) : null
     this.sessionTools = new SessionTools(deps.sessions)
@@ -994,6 +1013,7 @@ export class ArtifactService {
 
   /** Listens on a port the system picks; without it, sessions attach with no service. */
   async start(): Promise<void> {
+    this.externalHttp.reset()
     if (this.server) return
     const server = http.createServer((req, res) => {
       this.handle(req, res).catch((error: unknown) => {
@@ -1034,7 +1054,7 @@ export class ArtifactService {
     const server = this.server
     this.server = null
     this.port = null
-    await this.stopExternalServer()
+    await this.externalHttp.shutdown()
     await this.closeAllExternalConnections()
     const live = [...this.mcpSessions.values()]
     this.mcpSessions.clear()
@@ -1061,7 +1081,10 @@ export class ArtifactService {
     settings: ExternalMcpSettings,
     token: string | null,
   ): Promise<{ port: number | null; error: string | null }> {
-    const task = this.externalConfigureChain.then(() => this.applyExternalConfig(settings, token))
+    const generation = this.externalHttp.beginGeneration()
+    const task = this.externalConfigureChain.then(() =>
+      this.applyExternalConfig(settings, token, generation),
+    )
     this.externalConfigureChain = task.then(
       () => undefined,
       () => undefined,
@@ -1072,16 +1095,20 @@ export class ArtifactService {
   private async applyExternalConfig(
     settings: ExternalMcpSettings,
     token: string | null,
+    generation: number,
   ): Promise<{ port: number | null; error: string | null }> {
+    if (this.externalHttp.isStale(generation)) {
+      return { port: this.externalHttp.port, error: this.externalHttp.error }
+    }
     const prev = this.externalConfig
     const prevToken = this.externalToken
     this.externalConfig = { ...settings }
     this.externalToken = token
 
     if (!settings.enabled) {
-      await this.stopExternalServer()
+      await this.externalHttp.stop()
       await this.closeAllExternalConnections()
-      this.externalHttpError = null
+      this.externalHttp.clearError()
       return { port: null, error: null }
     }
 
@@ -1090,81 +1117,41 @@ export class ArtifactService {
     }
 
     if (!settings.httpEnabled) {
-      await this.stopExternalServer()
+      await this.externalHttp.stop()
       await this.closeExternalHttpSessions()
-      this.externalHttpError = null
+      this.externalHttp.clearError()
       return { port: null, error: null }
     }
 
     const needRestart =
-      !this.externalServer || prev.port !== settings.port || !prev.enabled || !prev.httpEnabled
+      !this.externalHttp.active || prev.port !== settings.port || !prev.enabled || !prev.httpEnabled
     if (needRestart) {
-      await this.stopExternalServer()
+      await this.externalHttp.stop()
       await this.closeExternalHttpSessions()
-      await this.startExternalServer(settings.port)
+      await this.externalHttp.listen(
+        settings.port,
+        generation,
+        () => this.externalConfig.enabled && this.externalConfig.httpEnabled,
+      )
     }
-    return { port: this.externalPort, error: this.externalHttpError }
-  }
-
-  private async startExternalServer(port: number): Promise<void> {
-    const server = http.createServer((req, res) => {
-      this.handleExternalHttp(req, res).catch((error: unknown) => {
-        this.deps.log('error', `The external MCP service failed: ${(error as Error).message}`)
-        if (!res.headersSent) refuse(res, 500, 'The external MCP service failed')
-        else res.destroy()
-      })
-    })
-    try {
-      await new Promise<void>((resolve, reject) => {
-        server.once('error', reject)
-        server.listen(port, '127.0.0.1', () => {
-          server.off('error', reject)
-          resolve()
-        })
-      })
-    } catch (error) {
-      const code = (error as NodeJS.ErrnoException).code
-      this.externalHttpError =
-        code === 'EADDRINUSE' && port > 0
-          ? `Port ${port} is already in use on 127.0.0.1`
-          : (error as Error).message
-      this.externalPort = null
-      this.deps.log('warn', `External MCP HTTP server cannot listen: ${this.externalHttpError}`)
-      return
-    }
-    this.externalHttpError = null
-    server.on('error', (error) => {
-      this.deps.log('error', `The external MCP service: ${error.message}`)
-    })
-    server.unref()
-    this.externalServer = server
-    this.externalPort = (server.address() as AddressInfo).port
-  }
-
-  private async stopExternalServer(): Promise<void> {
-    const server = this.externalServer
-    this.externalServer = null
-    this.externalPort = null
-    if (!server) return
-    server.closeAllConnections()
-    await new Promise<void>((resolve) => server.close(() => resolve()))
+    return { port: this.externalHttp.port, error: this.externalHttp.error }
   }
 
   /** 外部 MCP HTTP 端点当前监听端口；未启动时为 null。 */
   get externalListeningPort(): number | null {
-    return this.externalPort
+    return this.externalHttp.port
   }
 
   /** 外部 MCP HTTP 端点完整 URL；未启动时为 null。 */
   get externalHttpUrl(): string | null {
-    return this.externalPort === null
+    return this.externalHttp.port === null
       ? null
-      : `http://127.0.0.1:${this.externalPort}${SERVICE_PATH}`
+      : `http://127.0.0.1:${this.externalHttp.port}${SERVICE_PATH}`
   }
 
   /** 外部 MCP HTTP 端点最近一次启动失败原因。 */
   get externalError(): string | null {
-    return this.externalHttpError
+    return this.externalHttp.error
   }
 
   /** 当前活跃的外部连接数（含 stdio 桥接与有状态 HTTP 会话）。 */
@@ -2413,8 +2400,9 @@ export class ArtifactService {
     }
     const host = req.headers.host
     if (
-      this.externalPort === null ||
-      (host !== `127.0.0.1:${this.externalPort}` && host !== `localhost:${this.externalPort}`)
+      this.externalHttp.port === null ||
+      (host !== `127.0.0.1:${this.externalHttp.port}` &&
+        host !== `localhost:${this.externalHttp.port}`)
     ) {
       return refuse(res, 403, 'Unknown host')
     }
