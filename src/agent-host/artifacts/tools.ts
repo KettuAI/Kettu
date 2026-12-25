@@ -50,8 +50,6 @@ import {
 import { CLI_AGENTS_DEFAULT_LABEL, CLI_AGENTS_STARTER } from '@shared/cli-agents'
 import { isExternalStarter } from '@shared/external-mcp'
 import { pluginOfStarter } from '@shared/plugin-caller'
-import type { OfficeLossKind } from '@shared/artifact-office-file'
-import { SHEET_LIMITS } from '@shared/artifact-sheet'
 import {
   ARTIFACT_TYPES,
   type ArtifactTypeInfo,
@@ -69,7 +67,8 @@ import { ArtifactError, type ArtifactStore, type FoundVersion, type SessionTurn 
 import type { PluginTemplate, PluginTemplates } from './plugin-templates'
 import { ArtifactTypes, ContentError } from './types/registry'
 import { prepareDiagram } from './diagram-files'
-import { readSheetFile, readSlidesFile } from './import'
+import { checkNewDiagramRefs } from './embedded-diagrams'
+import { sheetFromFile, slidesFromFile } from './office-files'
 import { changedPlaces, type Place, placeFields, placesOf, placesText } from './places'
 
 export const NOTE_CHARS = 200
@@ -1525,10 +1524,13 @@ export class ArtifactTools {
         throw invalid(`${path} is not UTF-8 text; HTML files must be.`)
       }
     }
-    if (type?.name === 'sheet') await sheetFromFile(sizes, changed)
-    if (type?.name === 'slides') await slidesFromFile(sizes, changed)
+    if (type?.name === 'sheet' || type?.name === 'slides') {
+      const convert = type.name === 'sheet' ? sheetFromFile : slidesFromFile
+      const refused = await convert(sizes, changed)
+      if (refused !== null) throw invalid(refused)
+    }
     const notes = type?.name === 'diagram' ? await this.diagram(base, sizes, changed) : []
-    if (type) await this.checkType(type, base, sizes, changed)
+    if (type) await this.checkType(caller, type, base, sizes, changed)
     const entry = changed.get(ARTIFACT_ENTRY)
     return {
       changes: [...changed].map(([path, data]) => ({ path, data })),
@@ -1606,6 +1608,7 @@ export class ArtifactTools {
 
   /** Refuses a typed version whose content does not fit its format, saying what to fix. */
   private async checkType(
+    caller: Caller,
     type: ArtifactTypeInfo,
     base: FoundVersion | null,
     sizes: ReadonlyMap<string, number>,
@@ -1613,22 +1616,32 @@ export class ArtifactTools {
   ): Promise<void> {
     const entryPath = CONTENT_ENTRIES[type.name]
     const stored = base?.files.find((file) => file.path === entryPath)
-    const bytes = changed.has(entryPath)
-      ? changed.get(entryPath)
-      : stored && base
-        ? await this.deps.store.bytes(base, stored)
-        : null
+    const prevBytes = stored && base ? await this.deps.store.bytes(base, stored) : null
+    const bytes = changed.has(entryPath) ? changed.get(entryPath) : prevBytes
+    const nextText = bytes ? utf8(bytes) : null
     const written = new Map<string, Uint8Array>()
     for (const [path, data] of changed) if (data) written.set(path, data)
     try {
       this.types.check(type, {
         paths: new Set(sizes.keys()),
-        entry: bytes ? utf8(bytes) : null,
+        entry: nextText,
         changed: written,
       })
     } catch (error) {
       if (error instanceof ContentError) throw contentRefusal(error)
       throw error
+    }
+    if ((type.name === 'document' || type.name === 'slides') && nextText !== null) {
+      const project = base ? base.artifact.project : this.requireProject(caller)
+      const prevText = prevBytes ? utf8(prevBytes) : null
+      const refProblems = await checkNewDiagramRefs(
+        this.deps.store,
+        project,
+        type.name,
+        nextText,
+        prevText,
+      )
+      if (refProblems.length > 0) throw invalid(refProblems.join(' '))
     }
   }
 
@@ -2371,80 +2384,4 @@ export class ArtifactTools {
 
 function notesText(notes: readonly string[]): string {
   return notes.length > 0 ? ` Not taken as written: ${notes.join(' ')}` : ''
-}
-
-/** What an agent is told of rather than left without: it can split the file. */
-const PAST_LIMITS: readonly OfficeLossKind[] = ['rows', 'columns', 'cells', 'sheets', 'texts']
-
-/**
- * A sheet given as one .csv or .xlsx file instead of its workbook.json: the file converted in its
- * place, as the type takes its content.
- */
-async function sheetFromFile(
-  sizes: Map<string, number>,
-  changed: Map<string, Buffer | null>,
-): Promise<void> {
-  const entry = CONTENT_ENTRIES.sheet
-  const given = [...changed].filter(([path, bytes]) => bytes && /\.(?:csv|xlsx)$/i.test(path)) as [
-    string,
-    Buffer,
-  ][]
-  if (given.length === 0 || changed.get(entry)) return
-  if (given.length > 1) {
-    throw invalid(`Give one .csv or .xlsx file for a sheet, not ${given.length}.`)
-  }
-  const [path, bytes] = given[0]!
-  const read = await readSheetFile(path, bytes)
-  const over =
-    read && 'failed' in read
-      ? read.failed === 'too_large'
-      : read?.lost?.some(({ kind }) => PAST_LIMITS.includes(kind))
-  if (over) {
-    throw invalid(
-      `${path} is over the most a sheet holds: ${SHEET_LIMITS.sheets} sheets, ${SHEET_LIMITS.rows} rows, ${SHEET_LIMITS.columns} columns, ${SHEET_LIMITS.cells} filled cells and 20 MiB.`,
-    )
-  }
-  if (!read || 'failed' in read) {
-    throw invalid(
-      `${path} could not be read as ${path.toLowerCase().endsWith('.csv') ? 'UTF-8 CSV' : 'an Excel workbook'}.`,
-    )
-  }
-  const data = Buffer.from(read.files[0]!.data)
-  changed.delete(path)
-  sizes.delete(path)
-  changed.set(entry, data)
-  sizes.set(entry, data.length)
-}
-
-/**
- * A deck given as one .pptx file instead of its slides.json: the file converted in its place, its
- * pictures added under images/, as the type takes its content.
- */
-async function slidesFromFile(
-  sizes: Map<string, number>,
-  changed: Map<string, Buffer | null>,
-): Promise<void> {
-  const entry = CONTENT_ENTRIES.slides
-  const given = [...changed].filter(([path, bytes]) => bytes && /\.pptx$/i.test(path)) as [
-    string,
-    Buffer,
-  ][]
-  if (given.length === 0 || changed.get(entry)) return
-  if (given.length > 1) throw invalid(`Give one .pptx file for a deck, not ${given.length}.`)
-  const [path, bytes] = given[0]!
-  const read = await readSlidesFile(path, bytes)
-  if (!read || 'failed' in read) {
-    throw invalid(
-      read && 'failed' in read && read.failed === 'too_large'
-        ? `${path} holds more pictures than a version can.`
-        : `${path} could not be read as a PowerPoint file.`,
-    )
-  }
-  changed.delete(path)
-  sizes.delete(path)
-  for (const file of read.files) {
-    const data = Buffer.from(file.data)
-    changed.set(file.path, data)
-    sizes.set(file.path, data.length)
-  }
 }

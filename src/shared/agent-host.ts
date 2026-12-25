@@ -91,6 +91,7 @@ export type {
   SkippedItem,
   SkippedItemCategory,
 }
+import type { DiagramEmbedContract, DiagramExportPictures } from './diagram-embed'
 import type { SessionChangeOutcome } from './session-change'
 import type { SessionFailureReason } from './session-failure'
 import type {
@@ -2404,6 +2405,7 @@ export interface HostContract
     PluginContract,
     ArtifactEditsContract,
     ArtifactCommentsContract,
+    DiagramEmbedContract,
     GitDiffContract,
     GitDiscussionsContract,
     GitSwitchContract,
@@ -4731,17 +4733,15 @@ export interface HostContract
   'artifacts.consents': { params: void; result: ArtifactConsentRow[] }
   // Takes back everything the user allowed the artifact.
   'artifacts.revokeConsent': { params: { id: string }; result: void }
-  // A typed version converted on the host to one of its type's formats: one file, or Markdown with
-  // its pictures under their paths. A deck's PDF is printed by a desktop app instead.
+  // Converts a typed version to an export format (sheet: CSV index; results: formula values; diagrams: PNGs).
   'artifacts.export': {
-    // `sheet`: for CSV, the workbook's sheet to write, from 0; the first when left out. `results`:
-    // a workbook's formula cells' results as a viewer worked them out, checked against the version.
     params: {
       id: string
       version: number
       format: ArtifactExportFormat
       sheet?: number
       results?: SheetResults
+      diagrams?: DiagramExportPictures
     }
     result: { title: string; files: { path: string; bytes: ArrayBuffer }[] }
   }
@@ -5914,6 +5914,8 @@ export const HOST_METHODS = [
   'artifacts.consents',
   'artifacts.revokeConsent',
   'artifacts.export',
+  'artifacts.embeddedDiagrams',
+  'artifacts.createDiagram',
   'browser.answer',
   'browser.waiting',
   'browser.origin',

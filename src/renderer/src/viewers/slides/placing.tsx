@@ -195,7 +195,17 @@ export function usePlacing({
     return { x, y }
   }
 
-  const focusFrame = () => frame.current?.focus({ preventScroll: true })
+  const focusFrame = () => {
+    window.focus()
+    if (frame.current) {
+      frame.current.focus({ preventScroll: true })
+      return
+    }
+    requestAnimationFrame(() => {
+      window.focus()
+      frame.current?.focus({ preventScroll: true })
+    })
+  }
 
   /** Types into the selected item's text at the pointer, or at its start. */
   const typeInto = (target: Element | null, x?: number, y?: number) => {

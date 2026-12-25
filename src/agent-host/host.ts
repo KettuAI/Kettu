@@ -121,6 +121,7 @@ import type {
   AgentProcess,
   AttentionFront,
   ArtifactContentResult,
+  ArtifactEmbeddedDiagramsResult,
   ArtifactExportResult,
   ArtifactListResult,
   ComputerControlAction,
@@ -209,7 +210,9 @@ import { clearFlagSettings, flagSettingsFolder } from './claude/flag-settings'
 import { listedModels } from './claude/user-settings'
 import { STOP_TIMINGS } from './agent-process'
 import { AgentTrees } from './agent-trees'
+import type { DiagramExportPictures } from '@shared/diagram-embed'
 import { readDocumentFile, readImport, readSheetFile, readSlidesFile } from './artifacts/import'
+import { createDiagramArtifact, resolveEmbeddedDiagrams } from './artifacts/embedded-diagrams'
 import { readLegacyKettuOwners } from './artifacts/legacy-owners'
 import { PluginTemplates } from './artifacts/plugin-templates'
 import { ArtifactConsents } from './artifacts/runtime/consent'
@@ -9636,11 +9639,12 @@ export class AgentHost {
     format: ArtifactExportFormat,
     sheet?: number,
     results?: unknown,
+    diagrams?: DiagramExportPictures,
   ): Promise<void> {
     let result: ArtifactExportResult
     try {
       const found = await this.artifacts.get(id, { version })
-      const files = await exportVersion(this.artifacts, found, format, sheet, results)
+      const files = await exportVersion(this.artifacts, found, format, sheet, results, diagrams)
       result = { kind: 'exported', title: found.artifact.title, files }
     } catch (error) {
       if (error instanceof ArtifactError && error.reason === 'not_found') {
@@ -9652,6 +9656,28 @@ export class AgentHost {
       }
     }
     this.options.send({ type: 'host:artifact-export', requestId, result })
+  }
+
+  /** `host:artifact-embedded-diagrams-request`: resolved embedded diagrams for main. */
+  async artifactEmbeddedDiagrams(
+    requestId: number,
+    id: string,
+    version: number | null,
+  ): Promise<void> {
+    let result: ArtifactEmbeddedDiagramsResult
+    try {
+      const found = await this.artifacts.get(id, version === null ? {} : { version })
+      result = { kind: 'resolved', resolved: await resolveEmbeddedDiagrams(this.artifacts, found) }
+    } catch (error) {
+      if (error instanceof ArtifactError && error.reason === 'not_found') {
+        result = { kind: 'not_found' }
+      } else {
+        const message = (error as Error).message
+        this.diagnostics.log('warn', `Could not resolve embedded diagrams for ${id}: ${message}`)
+        result = { kind: 'failed', message }
+      }
+    }
+    this.options.send({ type: 'host:artifact-embedded-diagrams', requestId, result })
   }
 
   /**
@@ -12797,10 +12823,10 @@ export class AgentHost {
           this.diagnostics.log(level, message),
         ).catch(() => {})
       },
-      'artifacts.export': async ({ id, version, format, sheet, results }) => {
+      'artifacts.export': async ({ id, version, format, sheet, results, diagrams }) => {
         const found = await artifacts.read(id, { version })
         try {
-          const files = await exportVersion(artifacts, found, format, sheet, results)
+          const files = await exportVersion(artifacts, found, format, sheet, results, diagrams)
           return {
             title: found.artifact.title,
             files: files.map((file) => ({ path: file.path, bytes: toArrayBuffer(file.bytes) })),
@@ -12810,6 +12836,12 @@ export class AgentHost {
           throw error
         }
       },
+      'artifacts.embeddedDiagrams': async ({ id, version }) => {
+        const found = await artifacts.get(id, version === undefined ? {} : { version })
+        return resolveEmbeddedDiagrams(artifacts, found)
+      },
+      'artifacts.createDiagram': ({ fromId, title, starter, locale }) =>
+        createDiagramArtifact(artifacts, fromId, title, starter, locale),
       'artifacts.unwatch': ({ id }, { portId }) => artifacts.unwatch(id, portId),
       'artifacts.comments': ({ id }) => artifacts.threads(id),
       'artifacts.comment': ({ id, anchor, body }) =>

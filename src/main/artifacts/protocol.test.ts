@@ -107,6 +107,49 @@ describe('the artifact protocol', () => {
     expect((await get(`${ORIGIN}/_kettu/v/2/index.html`)).status).toBe(404)
     expect((await get(`${ORIGIN}/styles/app.css`)).status).toBe(404)
   })
+
+  it('serves embedded diagram snapshots for documents/slides, hides them on plain pages, and returns 501 for older hosts', async () => {
+    const endpoint = `${ORIGIN}/_kettu/embedded-diagrams.json`
+    // Plain HTML artifact returns 404.
+    expect((await get(endpoint)).status).toBe(404)
+
+    const docFiles = [file('document.md', '# Doc')]
+    source.content = async (_, version) => ({
+      kind: 'found',
+      version: version ?? 2,
+      title: 'Doc',
+      key: 'k',
+      strict: false,
+      files: docFiles,
+      type: { name: 'document', format: 1 },
+    })
+    source.embeddedDiagrams = async () => ({
+      kind: 'resolved',
+      resolved: {
+        snapshots: {
+          [ID]: { key: ID, id: ID, status: 'deleted', title: 'Old flow' },
+        },
+        svgs: [],
+        digest: 'd1',
+      },
+    })
+    const ok = await get(endpoint)
+    expect(ok.status).toBe(200)
+    expect(ok.headers.get('Cache-Control')).toBe('no-store')
+    expect(await ok.json()).toEqual({
+      [ID]: { key: ID, id: ID, status: 'deleted', title: 'Old flow' },
+    })
+
+    // Older host lacking artifacts.embeddedDiagrams degrades with HTTP 501.
+    source.embeddedDiagrams = async () => ({ kind: 'unsupported' })
+    const older = await get(endpoint)
+    expect(older.status).toBe(501)
+    expect(await older.json()).toEqual({ error: 'unsupported' })
+
+    // Switching to another account hides the artifact (404).
+    source.content = async () => ({ kind: 'not_found' })
+    expect((await get(endpoint)).status).toBe(404)
+  })
 })
 
 describe('a request for part of a file', () => {

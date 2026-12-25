@@ -6,12 +6,19 @@
 import { markdownBlocks, type MarkdownBlock } from './artifact-document'
 import { CONTENT_ENTRIES } from './artifact-types'
 import { snippet } from './artifact-runtime/page-messages'
+import { matchStandaloneDiagramLine } from './diagram-embed'
 
 /** The file a document's anchors point into. */
 export const DOCUMENT_ENTRY = CONTENT_ENTRIES.document
 
-/** The element a block shows as, by the parser's name for it. */
-export function blockTag(kind: string): string {
+/** The element a block shows as, by the parser's name for it and optional source text. */
+export function blockTag(kind: string, source?: string): string {
+  if (
+    kind === 'DiagramEmbed' ||
+    (source !== undefined && matchStandaloneDiagramLine(source.trim()) !== null)
+  ) {
+    return 'figure'
+  }
   const heading = /^(?:ATX|Setext)Heading(\d)$/.exec(kind)
   if (heading) return `h${heading[1]}`
   switch (kind) {
@@ -104,7 +111,9 @@ export function findDocumentAnchor(
   markdown: string,
   anchor: { offset: number; tag: string; text: string },
 ): number | null {
-  const blocks = anchorBlocks(markdown).filter((block) => blockTag(block.kind) === anchor.tag)
+  const blocks = anchorBlocks(markdown).filter(
+    (block) => blockTag(block.kind, markdown.slice(block.from, block.to)) === anchor.tag,
+  )
   if (anchor.text === '') return blocks.find((block) => block.from === anchor.offset)?.from ?? null
   const words = blocks.map((block) => blockWords(markdown.slice(block.from, block.to)))
   const nearest = (lead: string): number | null => {

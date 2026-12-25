@@ -155,6 +155,7 @@ import { useDeck, slideName } from './use-deck'
 import { pageIndexOf, useDiagram } from './use-diagram'
 import { staticCanvas, useCanvasDoc } from './use-canvas-doc'
 import { clampSize, useDocActions } from './use-doc-actions'
+import { useOpenDiagram } from './use-open-diagram'
 import { noteAuthor, usePresentAgents, useVisitors, useWriter } from './use-present-agents'
 import { useAuthor, useVersions } from './use-versions'
 import { pageChipCount } from './page-names'
@@ -1570,6 +1571,8 @@ export default function ArtifactViewer(place: ViewerPlace) {
     writer: file === writingFile ? writerMark : null,
   }))
 
+  const openEmbeddedDiagram = useOpenDiagram(id, besidePanel)
+
   let body: React.ReactNode
   // A canvas document and a diagram draw their own dots.
   const dotted =
@@ -1756,6 +1759,8 @@ export default function ArtifactViewer(place: ViewerPlace) {
                 : null
             }
             follow={agentFollow}
+            project={summary?.project ?? null}
+            onOpenDiagram={openEmbeddedDiagram}
             compare={
               pageCompare && compareView.showCompareSwitch
                 ? {
@@ -1863,6 +1868,8 @@ export default function ArtifactViewer(place: ViewerPlace) {
             }}
             onHere={onDocHere}
             skipInitialRestore={skipInitialScrollRestore}
+            project={summary?.project ?? null}
+            onOpenDiagram={openEmbeddedDiagram}
           />
         ) : typed ? (
           <div className="avs-paper avs-paper--typed">

@@ -116,6 +116,7 @@ type Sticky =
   | 'select-doc'
   | 'select-deck'
   | 'select-book'
+  | 'select-diagrams'
   | 'params'
 
 const CLIP_OVERFLOW = new Set(['hidden', 'auto', 'scroll', 'clip'])
@@ -397,7 +398,8 @@ export class FrameLink {
       message.kind === 'select-scroll-track' ||
       message.kind === 'select-doc' ||
       message.kind === 'select-deck' ||
-      message.kind === 'select-book'
+      message.kind === 'select-book' ||
+      message.kind === 'select-diagrams'
     ) {
       this.sticky.set(message.kind, message)
     }

@@ -662,6 +662,7 @@
     "newCodeHint": "换一个访问码。旧的马上失效，输过旧码的人也要重新输入。",
     "codeLocked": "访问码被输错太多次，暂时不能输入。换一个访问码就能恢复。",
     "update": "更新到版本 {{version}}",
+    "updateDiagrams": "更新",
     "unpublishDescription": "拿到链接的人将无法再打开它；产物本身仍留在这里。",
     "cancel": "取消",
     "tryAgain": "重试",
@@ -733,6 +734,8 @@
     "follows": "自动更新到最新版本",
     "newest": "显示的是最新版本",
     "behind": "显示的是版本 {{version}}",
+    "behindDiagrams": "里面的图有改动",
+    "behindVersionAndDiagrams": "显示的是版本 {{version}}，里面的图也有改动",
     "failedStill": "{{reason}}{{still}}",
     "check": "检查",
     "pending": {
@@ -756,6 +759,7 @@
   },
   "anchor": {
     "element": "{{tag}}“{{text}}”",
+    "figure": "图",
     "inPage": "{{page}} · {{element}}",
     "page": "整个页面",
     "area": "框出的一块",
@@ -1244,7 +1248,7 @@
       "rule": "分隔线",
       "callout": "提示框",
       "math": "公式",
-      "diagram": "图表"
+      "diagram": "流程图"
     },
     "marks": {
       "bold": "粗体",
@@ -1289,6 +1293,7 @@
       "remove": "删除幻灯片",
       "text": "文本框",
       "picture": "图片",
+      "diagram": "图",
       "shape": "形状",
       "table": "表格",
       "shapes": {
@@ -1515,5 +1520,44 @@
     "noComments": "没有带评论的节点",
     "empty": "没有节点",
     "nodes_other": "{{count}} 个节点"
+  },
+  "diagramPicker": {
+    "title": "插入图",
+    "description": "选这个项目里的一张图。图改了，这里跟着变。",
+    "existing": "已有的图",
+    "new": "新建图",
+    "search": "搜索图…",
+    "pagesCount_other": "{{count}} 页",
+    "emptyProject": "这个项目里还没有图。",
+    "emptySearch": "没有匹配的图。",
+    "createFirst": "新建一张图",
+    "nameLabel": "名称",
+    "namePlaceholder": "流程图",
+    "starterLabel": "起步模板",
+    "creating": "正在创建…",
+    "createAndPlace": "新建并插入",
+    "hostOutdated": "对方电脑上的 Kettu 版本较旧，暂不支持在这里新建图。",
+    "starters": {
+      "flow": {
+        "name": "流程图",
+        "defaultTitle": "流程图",
+        "desc": "带判断分支的流程步骤"
+      },
+      "lane": {
+        "name": "泳道图",
+        "defaultTitle": "泳道图",
+        "desc": "跨角色或团队的协作流转"
+      },
+      "arch": {
+        "name": "架构图",
+        "defaultTitle": "架构图",
+        "desc": "客户端、接口与数据存储"
+      },
+      "blank": {
+        "name": "空白",
+        "defaultTitle": "空白图",
+        "desc": "从空白画布开始"
+      }
+    }
   }
 }

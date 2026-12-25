@@ -700,6 +700,7 @@
     "newCodeHint": "Draw a new code. The old one stops working at once, even for people who entered it.",
     "codeLocked": "Too many wrong codes were entered, so the page takes none for now. A new code lets people in again.",
     "update": "Update to version {{version}}",
+    "updateDiagrams": "Update",
     "unpublishDescription": "Anyone with the link won’t be able to open it; the artifact itself stays here.",
     "cancel": "Cancel",
     "tryAgain": "Try again",
@@ -771,6 +772,8 @@
     "follows": "Updates to the newest version on its own",
     "newest": "Shows the newest version",
     "behind": "Shows version {{version}}",
+    "behindDiagrams": "A diagram changed",
+    "behindVersionAndDiagrams": "Shows version {{version}}; a diagram also changed",
     "failedStill": "{{reason}} {{still}}",
     "check": "Check",
     "pending": {
@@ -794,6 +797,7 @@
   },
   "anchor": {
     "element": "{{tag}} “{{text}}”",
+    "figure": "figure",
     "inPage": "{{page}} · {{element}}",
     "page": "The page",
     "area": "Selected area",
@@ -1365,6 +1369,7 @@
       "remove": "Delete slide",
       "text": "Text box",
       "picture": "Image",
+      "diagram": "Diagram",
       "shape": "Shape",
       "table": "Table",
       "shapes": {
@@ -1629,5 +1634,45 @@
     "empty": "No nodes",
     "nodes_one": "{{count}} node",
     "nodes_other": "{{count}} nodes"
+  },
+  "diagramPicker": {
+    "title": "Insert diagram",
+    "description": "Pick a diagram from this project. When it changes, it updates here.",
+    "existing": "Existing diagram",
+    "new": "New diagram",
+    "search": "Search diagrams…",
+    "pagesCount_one": "{{count}} page",
+    "pagesCount_other": "{{count}} pages",
+    "emptyProject": "No diagrams in this project yet.",
+    "emptySearch": "No diagrams match your search.",
+    "createFirst": "Create a diagram",
+    "nameLabel": "Name",
+    "namePlaceholder": "Flowchart",
+    "starterLabel": "Start with",
+    "creating": "Creating…",
+    "createAndPlace": "Create and insert",
+    "hostOutdated": "Update Kettu on the other computer to create a diagram here.",
+    "starters": {
+      "flow": {
+        "name": "Flowchart",
+        "defaultTitle": "Flowchart",
+        "desc": "Steps and a decision branch"
+      },
+      "lane": {
+        "name": "Swimlanes",
+        "defaultTitle": "Swimlanes",
+        "desc": "Handoffs across teams or roles"
+      },
+      "arch": {
+        "name": "Architecture",
+        "defaultTitle": "Architecture",
+        "desc": "Client, API and data store"
+      },
+      "blank": {
+        "name": "Blank",
+        "defaultTitle": "Blank diagram",
+        "desc": "Start from an empty canvas"
+      }
+    }
   }
 }

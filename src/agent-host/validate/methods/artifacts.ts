@@ -39,6 +39,13 @@ import { EDITS_STATES, isEditsClient } from '@shared/artifact-edits'
 import { type CanvasOp, parseCanvasOps, CanvasError } from '@shared/canvas-doc'
 import { EXPORT_FORMATS, type ArtifactExportFormat } from '@shared/artifact-types'
 import { SHEET_LIMITS, type SheetResults } from '@shared/artifact-sheet'
+import {
+  DIAGRAM_STARTERS,
+  MAX_EMBEDDED_DIAGRAMS,
+  isStarterLocale,
+  type DiagramExportPictures,
+  type DiagramStarter,
+} from '@shared/diagram-embed'
 import type { ValidatorsOf } from './types'
 import { requestShapes } from './shapes'
 import type { Platform } from '@shared/platform'
@@ -65,6 +72,73 @@ function editsClient(o: Fields): { client?: string } {
     throw invalidParams('client must name a window')
   }
   return { client }
+}
+
+const MAX_DIAGRAM_PNG_BASE64 = 8_000_000
+const MAX_DIAGRAM_SVG_CHARS = 2_000_000
+const MAX_DIAGRAMS_TOTAL_CHARS = 32_000_000
+
+function checkedDiagramPictures(value: unknown): DiagramExportPictures {
+  if (typeof value !== 'object' || value === null || Array.isArray(value)) {
+    throw invalidParams('diagrams must be an object of rendered diagram pictures')
+  }
+  const entries = Object.entries(value as Record<string, unknown>)
+  if (entries.length > MAX_EMBEDDED_DIAGRAMS) {
+    throw invalidParams(`diagrams may hold at most ${MAX_EMBEDDED_DIAGRAMS} entries`)
+  }
+  const out: DiagramExportPictures = {}
+  let totalChars = 0
+  for (const [key, raw] of entries) {
+    if (key.length === 0 || key.length > 160) throw invalidParams('invalid diagram reference key')
+    if (typeof raw !== 'object' || raw === null || Array.isArray(raw)) {
+      throw invalidParams(`diagrams.${key} must be an object`)
+    }
+    const item = raw as Record<string, unknown>
+    const width = item.width
+    const height = item.height
+    const title = item.title
+    if (
+      typeof width !== 'number' ||
+      !Number.isFinite(width) ||
+      width <= 0 ||
+      width > 8192 ||
+      typeof height !== 'number' ||
+      !Number.isFinite(height) ||
+      height <= 0 ||
+      height > 8192
+    ) {
+      throw invalidParams(`diagrams.${key} must have positive width and height`)
+    }
+    if (typeof title !== 'string' || title.length > 300) {
+      throw invalidParams(`diagrams.${key}.title must be a short string`)
+    }
+    const pngBase64 = item.pngBase64
+    if (
+      pngBase64 !== undefined &&
+      (typeof pngBase64 !== 'string' ||
+        pngBase64.length === 0 ||
+        pngBase64.length > MAX_DIAGRAM_PNG_BASE64 ||
+        !/^[A-Za-z0-9+/=]+$/.test(pngBase64))
+    ) {
+      throw invalidParams(`diagrams.${key}.pngBase64 must be base64 data`)
+    }
+    const svg = item.svg
+    if (svg !== undefined && (typeof svg !== 'string' || svg.length > MAX_DIAGRAM_SVG_CHARS)) {
+      throw invalidParams(`diagrams.${key}.svg must be SVG text`)
+    }
+    totalChars += (pngBase64?.length ?? 0) + (svg?.length ?? 0)
+    if (totalChars > MAX_DIAGRAMS_TOTAL_CHARS) {
+      throw invalidParams('diagrams payload exceeds maximum allowed size')
+    }
+    out[key] = {
+      width,
+      height,
+      title,
+      ...(pngBase64 !== undefined ? { pngBase64 } : {}),
+      ...(svg !== undefined ? { svg } : {}),
+    }
+  }
+  return out
 }
 
 /** Checks the parameters of the `artifacts.*` methods. */
@@ -409,6 +483,7 @@ export function artifactsValidators(platform: Platform): ValidatorsOf<'artifacts
       ) {
         throw invalidParams("results must be a list of each sheet's results by cell")
       }
+      const diagrams = o.diagrams === undefined ? undefined : checkedDiagramPictures(o.diagrams)
       return {
         id: artifactId(o),
         version: version(o, 'version'),
@@ -416,6 +491,39 @@ export function artifactsValidators(platform: Platform): ValidatorsOf<'artifacts
         ...(sheet !== undefined && { sheet: sheet as number }),
         // Each result is checked against the version's own formula cells when it is written.
         ...(results !== undefined && { results: results as SheetResults }),
+        ...(diagrams !== undefined && { diagrams }),
+      }
+    },
+    'artifacts.embeddedDiagrams': (params) => {
+      const o = fields(params)
+      return {
+        id: artifactId(o),
+        ...(o.version === undefined ? {} : { version: version(o, 'version') }),
+      }
+    },
+    'artifacts.createDiagram': (params) => {
+      const o = fields(params)
+      const fromId = artifactId({ id: o.fromId })
+      const title = o.title
+      if (typeof title !== 'string' || title.trim() === '' || longer(title, ARTIFACT_TITLE_CHARS)) {
+        throw invalidParams(t('validate.artifactTitle', { max: ARTIFACT_TITLE_CHARS }))
+      }
+      const starter = o.starter
+      if (
+        typeof starter !== 'string' ||
+        !(DIAGRAM_STARTERS as readonly string[]).includes(starter)
+      ) {
+        throw invalidParams(`starter must be one of ${DIAGRAM_STARTERS.join(', ')}`)
+      }
+      const locale = o.locale
+      if (locale !== undefined && !isStarterLocale(locale)) {
+        throw invalidParams('locale must be a supported language')
+      }
+      return {
+        fromId,
+        title,
+        starter: starter as DiagramStarter,
+        ...(locale !== undefined ? { locale } : {}),
       }
     },
   }

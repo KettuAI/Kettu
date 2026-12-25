@@ -8,7 +8,9 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import WebSocket from 'ws'
 import { SANDBOX_FRAME_PATHS, SANDBOX_SHELL_HTML, sandboxFrameCsp } from '@shared/artifact-policy'
 import { WEB_ARTIFACT_FRAME_SANDBOX } from '@shared/artifacts'
+import { MAX_EMBEDDED_DIAGRAMS_BYTES } from '@shared/diagram-embed'
 import type { Transport } from '@shared/remote/transport'
+import { resolveFrameEmbeddedDiagrams, type FrameEmbeddedDiagramsResult } from './frames'
 import { HandshakeLimits } from './limits'
 import { MAX_HTTP_CONNECTIONS, MAX_HTTP_CONNECTIONS_PER_SOURCE, WebServer } from './web'
 import { GzipCache } from './web-gzip'
@@ -640,6 +642,99 @@ describe('WebServer per-source and global HTTP connection limits', () => {
     } finally {
       await h.cleanup()
     }
+  })
+
+  it('enforces frame token permission, 16 MiB payload limit and 501 older-host fallback on embedded-diagrams.json', async () => {
+    let outcome: FrameEmbeddedDiagramsResult = {
+      kind: 'ready',
+      body: Buffer.from(JSON.stringify({ k1: { key: 'k1', status: 'deleted' } }), 'utf8'),
+    }
+    const diagWeb = new WebServer({
+      root: null,
+      server: {
+        accept: () => {},
+        refusedOne: () => {},
+        frameFile: async () => null,
+        frameEmbeddedDiagrams: async (token) => (token === TOKEN ? outcome : null),
+      },
+      limits: new HandshakeLimits(),
+      log: () => {},
+    })
+    const srv = createServer((socket) => diagWeb.take(socket))
+    await new Promise<void>((resolve) => srv.listen(0, '127.0.0.1', resolve))
+    const addr = srv.address()
+    const url = `http://127.0.0.1:${typeof addr === 'object' && addr ? addr.port : 0}`
+    try {
+      // Valid frame token returns 200 with sandbox CSP.
+      const ok = await fetch(`${url}/frame/${TOKEN}/_kettu/embedded-diagrams.json`)
+      expect(ok.status).toBe(200)
+      expect(ok.headers.get('content-security-policy')).toMatch(/^sandbox /)
+      expect(await ok.json()).toEqual({ k1: { key: 'k1', status: 'deleted' } })
+
+      // Unknown frame token is refused with 404.
+      const badToken = await fetch(`${url}/frame/${'B'.repeat(43)}/_kettu/embedded-diagrams.json`)
+      expect(badToken.status).toBe(404)
+
+      // Oversized payload is refused with 413.
+      outcome = { kind: 'too_large' }
+      const tooLarge = await fetch(`${url}/frame/${TOKEN}/_kettu/embedded-diagrams.json`)
+      expect(tooLarge.status).toBe(413)
+
+      // Older host lacking the RPC degrades cleanly with 501.
+      outcome = { kind: 'unsupported' }
+      const unsupported = await fetch(`${url}/frame/${TOKEN}/_kettu/embedded-diagrams.json`)
+      expect(unsupported.status).toBe(501)
+      expect(await unsupported.json()).toEqual({ error: 'unsupported' })
+    } finally {
+      diagWeb.endAll()
+      await new Promise((resolve) => srv.close(resolve))
+    }
+
+    // Unit-level check of resolveFrameEmbeddedDiagrams permission, size limit & older-host fallback.
+    expect(
+      await resolveFrameEmbeddedDiagrams(
+        {
+          version: 1,
+          title: 'Plain',
+          key: 'k',
+          strict: false,
+          files: [],
+          type: { name: 'diagram', format: 1 },
+        },
+        async () => {
+          throw new Error('should not be called for non-document/slides')
+        },
+      ),
+    ).toBeNull()
+
+    const docContent = {
+      version: 2,
+      title: 'Doc',
+      key: 'k',
+      strict: false,
+      files: [],
+      type: { name: 'document' as const, format: 1 },
+    }
+    expect(
+      await resolveFrameEmbeddedDiagrams(docContent, async () => {
+        throw { code: 'unknown_method', message: 'Unknown method' }
+      }),
+    ).toEqual({ kind: 'unsupported' })
+
+    expect(
+      await resolveFrameEmbeddedDiagrams(docContent, async () => ({
+        snapshots: {
+          huge: {
+            key: 'huge',
+            id: 'art_01J9Z3K4V5W6X7Y8Z9A0B1C2D3',
+            status: 'not_found',
+            title: 'x'.repeat(MAX_EMBEDDED_DIAGRAMS_BYTES + 1024),
+          },
+        },
+        svgs: [],
+        digest: 'big',
+      })),
+    ).toEqual({ kind: 'too_large' })
   })
 
   it('still enforces the global HTTP connection cap across distinct sources', async () => {

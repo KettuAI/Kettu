@@ -14,7 +14,10 @@ import {
   type PointerEvent as ReactPointerEvent,
   type RefObject,
 } from 'react'
+import { ArrowUpRight01Icon, Delete02Icon } from '@hugeicons/core-free-icons'
+import { HugeiconsIcon } from '@hugeicons/react'
 import { useTranslation } from 'react-i18next'
+import { diagramRefKey, type EmbeddedDiagramPageSummary } from '@shared/diagram-embed'
 import {
   DECK_KEPT_TEXTS,
   DECK_TEXT_CHARS,
@@ -51,18 +54,22 @@ import { FormatBar, type Styled } from './format-bar'
 import { applyChanges, type DeckChange, type Picked } from './placement'
 import { usePlacing } from './placing'
 import { SlideView, type SlideEditing } from './slide'
-import { SlideImages, SlideWriting } from './slide-writing'
+import { SlideDiagrams, SlideImages, SlideWriting } from './slide-writing'
 import { Stage } from './stage'
-import { report, type DeckAsk } from './use-drive'
+import { report, useDiagrams, type DeckAsk } from './use-drive'
 
 /** How long typing rests before it is saved as a version. */
 const SAVE_AFTER_MS = 900
-/** What a click may pick on a slide: a text, or a picture. */
-const PICKABLE = '[data-text], img'
+/** What a click may pick on a slide: a text, a picture, or an embedded diagram. */
+const PICKABLE = '[data-text], img, [data-diagram-ref]'
 
 function wordsOf(element: Element): string {
   const words =
-    element instanceof HTMLImageElement ? element.alt : ((element as HTMLElement).innerText ?? '')
+    element instanceof HTMLImageElement
+      ? element.alt
+      : element instanceof HTMLElement && element.dataset.diagramLabel !== undefined
+        ? element.dataset.diagramLabel
+        : ((element as HTMLElement).innerText ?? '')
   return Array.from(words.replace(/\s+/g, ' ').trim()).slice(0, DECK_TEXT_CHARS).join('')
 }
 
@@ -172,6 +179,7 @@ export function DrivenDeck({
   asksRef: RefObject<(ask: DeckAsk) => void>
 }) {
   const { t } = useTranslation('viewers')
+  const diagrams = useDiagrams()
   const source = useSource(config, state.version, state.client)
   const deck = useMemo(() => deckOf(source.loaded?.text), [source.loaded?.text])
   const version = source.loaded?.version ?? config.version
@@ -454,6 +462,13 @@ export function DrivenDeck({
             )
           })
         }
+        case 'diagram':
+          return placeOn(edit.slide - 1, {
+            type: 'diagram',
+            diagram: edit.diagram,
+            ...(edit.page ? { page: edit.page } : {}),
+            ...(edit.alt ? { alt: edit.alt } : {}),
+          })
         case 'add-slide':
           return remake((deck) => {
             const next = withSlide(deck, edit.after - 1, newSlide(deck, t('slides.newTitle')))
@@ -531,6 +546,31 @@ export function DrivenDeck({
       if (run.current.pending.size === 0) run.current.before = null
     })
   }, [mode, save])
+
+  // Cmd/Ctrl+Z reverts the active Edit run when focus is on the slide (not inside a text field).
+  useEffect(() => {
+    if (mode !== 'edit') return
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.defaultPrevented || event.isComposing || event.shiftKey || event.altKey) return
+      if (!(event.metaKey || event.ctrlKey) || event.key.toLowerCase() !== 'z') return
+      const target = event.target as HTMLElement | null
+      if (
+        target &&
+        (target.isContentEditable ||
+          target.tagName === 'INPUT' ||
+          target.tagName === 'TEXTAREA' ||
+          target.tagName === 'SELECT')
+      ) {
+        return
+      }
+      if (!run.current.before || run.current.busy || sourceRef.current.head !== version) return
+      event.preventDefault()
+      event.stopPropagation()
+      void undo()
+    }
+    window.addEventListener('keydown', onKeyDown, true)
+    return () => window.removeEventListener('keydown', onKeyDown, true)
+  }, [mode, version, undo])
 
   const keptAsked = state.kept
   const restoredKey = useRef<string | null>(null)
@@ -765,6 +805,19 @@ export function DrivenDeck({
         : `../${version}/${path.split('/').map(encodeURIComponent).join('/')}`,
     [version, config.version],
   )
+  const diagramCtx = useMemo(
+    () => ({
+      snapshots: diagrams,
+      mode,
+      driven: true,
+      onOpen: (id: string, page?: string) =>
+        report({ t: 'open-diagram', id, ...(page ? { page } : {}) }),
+      onRestore: (id: string) => report({ t: 'restore-diagram', id }),
+      onRetry: (id: string) => report({ t: 'retry-diagram', id }),
+    }),
+    [diagrams, mode],
+  )
+
   if (source.failed || (source.loaded && !deck)) {
     return (
       <Empty className="h-full">
@@ -915,16 +968,18 @@ export function DrivenDeck({
             }
           }}
         >
-          <SlideImages.Provider value={imageOf}>
-            <SlideWriting.Provider value={written}>
-              <SlideView
-                slide={preview?.index === index ? preview.slide : shownSlide!}
-                index={index}
-                editing={editing}
-                label={t('slides.slide', { number: index + 1 })}
-              />
-            </SlideWriting.Provider>
-          </SlideImages.Provider>
+          <SlideDiagrams.Provider value={diagramCtx}>
+            <SlideImages.Provider value={imageOf}>
+              <SlideWriting.Provider value={written}>
+                <SlideView
+                  slide={preview?.index === index ? preview.slide : shownSlide!}
+                  index={index}
+                  editing={editing}
+                  label={t('slides.slide', { number: index + 1 })}
+                />
+              </SlideWriting.Provider>
+            </SlideImages.Provider>
+          </SlideDiagrams.Provider>
           {placing.overlay}
           {commentDrag && (
             <div
@@ -946,22 +1001,110 @@ export function DrivenDeck({
         </div>
       </Stage>
       {(() => {
-        if (!selected || !slideAt || selected.picked.kind !== 'element') return null
-        const at = selected.picked.index
-        const element = (preview?.index === index ? preview.slide : shownSlide)?.elements?.[at]
-        if (element?.type !== 'text' && element?.type !== 'shape') return null
+        if (!selected || !slideAt) return null
+        const activeSlide = preview?.index === index ? preview.slide : shownSlide
         const { box } = selected
+        const barBox = {
+          left: slideAt.left + box.x * slideAt.z,
+          top: slideAt.top + box.y * slideAt.z,
+          width: box.w * slideAt.z,
+          height: box.h * slideAt.z,
+        }
+        const bounds = { width: slideAt.width, height: slideAt.height }
+        if (selected.picked.kind === 'part' && selected.picked.name === 'diagram') {
+          const hasDiagram =
+            activeSlide &&
+            (activeSlide.layout === 'diagram' ||
+              (activeSlide.layout === 'bullets' && Boolean(activeSlide.diagram)))
+          if (!hasDiagram || !activeSlide) return null
+          const diagramId =
+            activeSlide.layout === 'diagram' ? activeSlide.diagram : activeSlide.diagram!
+          const pageId = activeSlide.page
+          const snap =
+            diagrams[diagramRefKey({ id: diagramId, ...(pageId ? { page: pageId } : {}) })]
+          return (
+            <DiagramBar
+              box={barBox}
+              bounds={bounds}
+              pageId={pageId ?? snap?.page?.id}
+              pages={snap?.pages}
+              onOpen={() =>
+                report({
+                  t: 'open-diagram',
+                  id: diagramId,
+                  ...((pageId ?? snap?.page?.id) ? { page: pageId ?? snap?.page?.id } : {}),
+                })
+              }
+              onPage={(nextPage) =>
+                void remake((d) => {
+                  const s = d.slides[index]
+                  if (!s || (s.layout !== 'diagram' && s.layout !== 'bullets')) return null
+                  const updated = { ...s, page: nextPage }
+                  return { deck: { ...d, slides: d.slides.with(index, updated) } }
+                })
+              }
+            />
+          )
+        }
+        if (selected.picked.kind !== 'element') return null
+        const at = selected.picked.index
+        const element = activeSlide?.elements?.[at]
+        if (element?.type === 'diagram') {
+          const snap =
+            diagrams[
+              diagramRefKey({
+                id: element.diagram,
+                ...(element.page ? { page: element.page } : {}),
+              })
+            ]
+          return (
+            <DiagramBar
+              box={barBox}
+              bounds={bounds}
+              pageId={element.page ?? snap?.page?.id}
+              pages={snap?.pages}
+              onOpen={() =>
+                report({
+                  t: 'open-diagram',
+                  id: element.diagram,
+                  ...((element.page ?? snap?.page?.id)
+                    ? { page: element.page ?? snap?.page?.id }
+                    : {}),
+                })
+              }
+              onPage={(nextPage) =>
+                void remake((d) => {
+                  const s = d.slides[index]
+                  const el = s?.elements?.[at]
+                  if (!s || !el || el.type !== 'diagram') return null
+                  const nextEl = { ...el, page: nextPage }
+                  return {
+                    deck: {
+                      ...d,
+                      slides: d.slides.with(index, {
+                        ...s,
+                        elements: s.elements!.with(at, nextEl),
+                      }),
+                    },
+                  }
+                })
+              }
+              onRemove={() =>
+                void remake((d) => {
+                  const next = withoutElement(d, index, at)
+                  return next === d ? null : { deck: next }
+                })
+              }
+            />
+          )
+        }
+        if (element?.type !== 'text' && element?.type !== 'shape') return null
         return (
           <FormatBar
             element={element as Styled}
             theme={deck.theme ?? 'light'}
-            box={{
-              left: slideAt.left + box.x * slideAt.z,
-              top: slideAt.top + box.y * slideAt.z,
-              width: box.w * slideAt.z,
-              height: box.h * slideAt.z,
-            }}
-            bounds={{ width: slideAt.width, height: slideAt.height }}
+            box={barBox}
+            bounds={bounds}
             onStyle={({ key, value }) =>
               typed(['slides', index, 'elements', at, key], value, 'leave')
             }
@@ -975,5 +1118,88 @@ export function DrivenDeck({
         )
       })()}
     </main>
+  )
+}
+
+function DiagramBar({
+  box,
+  bounds,
+  pageId,
+  pages,
+  onOpen,
+  onPage,
+  onRemove,
+}: {
+  box: { left: number; top: number; width: number; height: number }
+  bounds: { width: number; height: number }
+  pageId?: string
+  pages?: EmbeddedDiagramPageSummary[]
+  onOpen: () => void
+  onPage: (pageId: string) => void
+  onRemove?: () => void
+}) {
+  const { t } = useTranslation('viewers')
+  const bar = useRef<HTMLDivElement>(null)
+  const [size, setSize] = useState({ width: 0, height: 0 })
+  useLayoutEffect(() => {
+    const el = bar.current
+    if (el) setSize({ width: el.offsetWidth, height: el.offsetHeight })
+  }, [pages?.length, onRemove])
+  const above = box.top - size.height - 8
+  const top =
+    above >= 0
+      ? above
+      : Math.min(box.top + box.height + 8, Math.max(0, bounds.height - size.height))
+  const left = Math.max(0, Math.min(box.left, bounds.width - size.width))
+  return (
+    <div
+      ref={bar}
+      role="toolbar"
+      aria-label={t('embeddedDiagram.toolbar')}
+      className="slide-fmt"
+      style={{ left, top }}
+      onPointerDown={(event) => {
+        event.stopPropagation()
+        if (!(event.target as Element).closest('select')) event.preventDefault()
+      }}
+    >
+      <div className="slide-fmt__row">
+        <button type="button" className="slide-fmt__action" onClick={onOpen}>
+          <HugeiconsIcon icon={ArrowUpRight01Icon} size={14} strokeWidth={1.9} aria-hidden />
+          {t('embeddedDiagram.open')}
+        </button>
+        {pages && pages.length > 1 && (
+          <>
+            <span className="slide-fmt__rule" aria-hidden />
+            <select
+              className="slide-fmt__select"
+              aria-label={t('embeddedDiagram.selectPage')}
+              value={pageId ?? pages[0]?.id ?? ''}
+              onChange={(event) => onPage(event.target.value)}
+            >
+              {pages.map((p) => (
+                <option key={p.id} value={p.id}>
+                  {p.name}
+                </option>
+              ))}
+            </select>
+          </>
+        )}
+        {onRemove && (
+          <>
+            <span className="slide-fmt__rule" aria-hidden />
+            <button
+              type="button"
+              className="slide-fmt__btn"
+              title={t('slides.format.remove')}
+              aria-label={t('slides.format.remove')}
+              onClick={onRemove}
+            >
+              <HugeiconsIcon icon={Delete02Icon} size={15} strokeWidth={1.9} aria-hidden />
+            </button>
+          </>
+        )}
+      </div>
+    </div>
   )
 }

@@ -14,6 +14,7 @@ import {
   ArrowLeft01Icon,
   ArrowRight01Icon,
   CircleIcon,
+  FlowchartIcon,
   GridViewIcon,
   Image01Icon,
   LayoutTable01Icon,
@@ -45,6 +46,7 @@ import {
   type DeckTrack,
 } from '@shared/artifact-runtime/deck-sheet'
 import { RUNTIME_VERSION } from '@shared/artifact-runtime/page-messages'
+import type { DiagramRef } from '@shared/diagram-embed'
 import type { MenuItem } from '@renderer/components/affect/app-shell'
 import { Kbd } from '@renderer/components/ui/kbd'
 import { toast } from '@renderer/components/ui/toast'
@@ -83,6 +85,8 @@ import { isEditable } from './keys'
 import { Waiting } from './page-frame'
 import type { SheetAgent } from './page-sheet'
 import { SlidesCard, SlideThumb, type RailEditing } from './slides-card'
+import { DiagramPicker } from './diagram-picker'
+import { useEmbeddedDiagrams } from './use-embedded-diagrams'
 import { pageUrl, type ShownVersion } from './use-artifact'
 import { slideAnchor, slideName, type DeckOutline } from './use-deck'
 import {
@@ -118,6 +122,7 @@ const PIN = 22
 /** The key the agent's element is tracked by, and how much of its words find it. */
 const AGENT_KEY = 'agent'
 const AGENT_WORDS = 60
+const EMPTY_DIAGRAM_REFS: readonly DiagramRef[] = []
 
 /** What the deck does with comments, which the viewer's comment tools take over from here. */
 export interface DeckComments {
@@ -206,6 +211,8 @@ export function DeckSheet({
   compare,
   writing = null,
   follow = null,
+  project = null,
+  onOpenDiagram,
 }: {
   id: string
   url: string
@@ -237,6 +244,10 @@ export function DeckSheet({
   writing?: { slides: readonly number[] | null; name: string; mark: ReactNode } | null
   /** The agent writing it, for its cursor and Follow. */
   follow?: AgentFollow | null
+  /** The deck's project folder (or scratch folder), used to scope embedded diagrams. */
+  project?: string | null
+  /** Opens a referenced diagram artifact, optionally landing on a specific page. */
+  onOpenDiagram?: (diagramId: string, page?: string) => void
 }) {
   const { t } = useTranslation('artifacts')
   const { tier, insets: shellInsets, leftCard } = useShell()
@@ -282,6 +293,8 @@ export function DeckSheet({
   const version = shown.version
   const [grid, setGrid] = useState(false)
   const [picked, setPicked] = useState<number | null>(null)
+  const [diagramPickerOpen, setDiagramPickerOpen] = useState(false)
+  const embedded = useEmbeddedDiagrams(id, project, deck?.diagrams ?? EMPTY_DIAGRAM_REFS)
 
   useLayoutEffect(() => {
     const el = root.current
@@ -435,6 +448,10 @@ export function DeckSheet({
     link.post({ v: RUNTIME_VERSION, kind: 'select-deck', channel: link.channel, state })
   }, [link, deck, current, latest, mode, version, track, focusKey, keptTexts, agentWriting])
 
+  useEffect(() => {
+    link.post({ v: RUNTIME_VERSION, kind: 'select-diagrams', diagrams: embedded.snapshots })
+  }, [link, embedded.snapshots])
+
   // Keep any in-progress slide or speaker-notes edits as an unmount/reload safety net in case
   // the iframe's flush cannot complete before teardown.
   useEffect(() => {
@@ -561,6 +578,16 @@ export function DeckSheet({
             }
           }
           reportSaveState(report.state, Boolean(report.kept && report.kept.length > 0), report.held)
+          return
+        case 'open-diagram':
+          onOpenDiagram?.(report.id, report.page)
+          return
+        case 'restore-diagram':
+          void embedded.restore(report.id)
+          return
+        case 'retry-diagram':
+          embedded.retry(report.id)
+          return
       }
     }
   })
@@ -721,6 +748,14 @@ export function DeckSheet({
   const carded = shellInsets.left > 0 || shellInsets.right > 0
   const cols = narrow ? 2 : tier === 'middle' || carded ? 3 : 4
   const keys = useRef<(key: string, shift: boolean) => boolean>(() => false)
+  const undoKey = useRef<() => boolean>(() => false)
+  useEffect(() => {
+    undoKey.current = () => {
+      if (mode !== 'edit' || !latest || grid || !deck || !save?.undo) return false
+      link.post({ v: RUNTIME_VERSION, kind: 'select-deck-do', do: 'undo' })
+      return true
+    }
+  })
   useEffect(() => {
     keys.current = (key, shift) => {
       if (!deck) return false
@@ -770,7 +805,7 @@ export function DeckSheet({
   })
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
-      if (event.defaultPrevented || event.metaKey || event.ctrlKey || event.altKey) return
+      if (event.defaultPrevented) return
       if (isEditable(event.target)) return
       const target = event.target as Element | null
       if (
@@ -783,6 +818,20 @@ export function DeckSheet({
         !!shell &&
         (shell.contains(active) || (where === 'main' && (!active || active === document.body)))
       if (!mine) return
+      if (
+        (event.metaKey || event.ctrlKey) &&
+        !event.shiftKey &&
+        !event.altKey &&
+        !event.isComposing &&
+        event.key.toLowerCase() === 'z'
+      ) {
+        if (undoKey.current()) {
+          event.preventDefault()
+          event.stopPropagation()
+        }
+        return
+      }
+      if (event.metaKey || event.ctrlKey || event.altKey) return
       // Buttons and rows take Enter and Space themselves.
       if (
         (event.key === 'Enter' || event.key === ' ') &&
@@ -1262,6 +1311,7 @@ export function DeckSheet({
             marks={marks}
             comments={bySlide}
             agent={agent}
+            diagramKey={embedded.versionKey}
             onPick={setPicked}
             onOpen={openSlide}
             onPresent={onPresent}
@@ -1298,6 +1348,7 @@ export function DeckSheet({
                 }}
                 writing={railWriting}
                 editing={railEditing}
+                diagramKey={embedded.versionKey}
               />
             </div>
             {leftCard?.popped && (
@@ -1327,7 +1378,13 @@ export function DeckSheet({
           onNotes={() => setDeckNotes(id, !notesOn)}
           onGrid={toggleGrid}
           inserting={
-            editable ? { onInsert: insert, onPicture: () => picker.current?.click() } : null
+            editable
+              ? {
+                  onInsert: insert,
+                  onPicture: () => picker.current?.click(),
+                  onDiagram: () => setDiagramPickerOpen(true),
+                }
+              : null
           }
           ask={ask && (onAsk ? { ...ask, onAsk: () => onAsk(anchorOf(current, null)) } : ask)}
           onRetry={() => link.post({ v: RUNTIME_VERSION, kind: 'select-deck-do', do: 'retry' })}
@@ -1358,6 +1415,21 @@ export function DeckSheet({
           ]}
         />
       )}
+      <DiagramPicker
+        open={diagramPickerOpen}
+        hostArtifactId={id}
+        project={project}
+        onOpenChange={setDiagramPickerOpen}
+        onPick={(chosen) =>
+          sendEdit({
+            op: 'diagram',
+            slide: current,
+            diagram: chosen.id,
+            ...(chosen.page ? { page: chosen.page } : {}),
+            alt: chosen.title,
+          })
+        }
+      />
     </>
   )
 }
@@ -1426,6 +1498,7 @@ function DeckGrid({
   marks,
   comments,
   agent,
+  diagramKey,
   onPick,
   onOpen,
   onPresent,
@@ -1443,6 +1516,7 @@ function DeckGrid({
   marks: ReadonlyMap<string, number> | undefined
   comments: ReadonlyMap<number, number>
   agent: SheetAgent | null
+  diagramKey: string
   onPick: (slide: number) => void
   onOpen: (slide: number) => void
   onPresent: (slide: number) => void
@@ -1549,7 +1623,12 @@ function DeckGrid({
                   />
                 </span>
                 <span className="adk-grid__tile">
-                  <SlideThumb artifactId={artifactId} deck={deck} slide={slide} />
+                  <SlideThumb
+                    artifactId={artifactId}
+                    deck={deck}
+                    slide={slide}
+                    diagramKey={diagramKey}
+                  />
                 </span>
               </button>
             </div>
@@ -1587,7 +1666,11 @@ function DeckTools({
   onNotes: () => void
   onGrid: () => void
   /** In Edit, what puts a new element on the slide. */
-  inserting: { onInsert: (what: DeckInsert) => void; onPicture: () => void } | null
+  inserting: {
+    onInsert: (what: DeckInsert) => void
+    onPicture: () => void
+    onDiagram: () => void
+  } | null
   ask: DockAsk | null
   onRetry: () => void
   onUndo: () => void
@@ -1640,6 +1723,13 @@ function DeckTools({
                 inserting.onInsert('text'),
               ),
               plain('picture', 'insert', t('deck.edit.picture'), Image01Icon, inserting.onPicture),
+              plain(
+                'diagram',
+                'insert',
+                t('deck.edit.diagram'),
+                FlowchartIcon,
+                inserting.onDiagram,
+              ),
               {
                 id: 'shape',
                 group: 'insert',

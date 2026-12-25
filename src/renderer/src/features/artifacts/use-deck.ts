@@ -5,12 +5,14 @@
 import { useEffect, useState } from 'react'
 import {
   DECK_PALETTES,
+  deckDiagramRefs,
   parseDeck,
   slideSize,
   slideTitleText,
   type Deck,
   type Slide,
 } from '@shared/artifact-slides'
+import type { DiagramRef } from '@shared/diagram-embed'
 import type { CommentAnchor } from '@shared/artifact-comments'
 import { ARTIFACT_ENTRY } from '@shared/artifact-files'
 import { snippet } from '@shared/artifact-runtime/page-messages'
@@ -31,6 +33,7 @@ export interface DeckOutline {
   height: number
   palette: (typeof DECK_PALETTES)[keyof typeof DECK_PALETTES]
   slides: DeckSlide[]
+  diagrams: DiagramRef[]
 }
 
 /** A slide's title as the Slides card and the Grid name it: its title, or its first words. */
@@ -52,6 +55,7 @@ function outlineOf(version: number, deck: Deck): DeckOutline {
       title: titleOf(slide),
       notes: slide.notes ?? '',
     })),
+    diagrams: deckDiagramRefs(deck),
   }
 }
 

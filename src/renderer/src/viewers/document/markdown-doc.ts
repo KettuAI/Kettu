@@ -8,6 +8,7 @@ import { getSchema, type JSONContent } from '@tiptap/core'
 import { MarkdownManager } from '@tiptap/markdown'
 import type { Node as PMNode, Schema } from '@tiptap/pm/model'
 import { markdownBlocks, type MarkdownBlock } from '@shared/artifact-document'
+import { matchStandaloneDiagramLine } from '@shared/diagram-embed'
 import {
   maskTableMathPipes,
   restoreTableMathPipeString,
@@ -172,7 +173,7 @@ export function documentBlocks(text: string): MarkdownBlock[] {
       continue
     }
     const slice = text.slice(block.from, block.to)
-    if (!slice.includes('$$') && !slice.includes('\\[')) {
+    if (!slice.includes('$$') && !slice.includes('\\[') && !slice.includes('kettu://')) {
       out.push(block)
       continue
     }
@@ -193,6 +194,15 @@ export function documentBlocks(text: string): MarkdownBlock[] {
       const nl = slice.indexOf('\n', pos)
       const lineEnd = nl < 0 ? slice.length : nl > pos && slice[nl - 1] === '\r' ? nl - 1 : nl
       const next = nl < 0 ? slice.length : nl + 1
+      const line = slice.slice(pos, lineEnd)
+      const diagram = backticks === 0 ? matchStandaloneDiagramLine(line) : null
+      if (diagram) {
+        flushPara()
+        parts.push({ from: block.from + pos, to: block.from + lineEnd, kind: 'DiagramEmbed' })
+        split = true
+        pos = next
+        continue
+      }
       const matched = backticks === 0 ? matchBlockMath(slice.slice(pos)) : null
       if (matched) {
         flushPara()
@@ -207,7 +217,7 @@ export function documentBlocks(text: string): MarkdownBlock[] {
       }
       if (paraStart < 0) paraStart = pos
       paraEnd = lineEnd
-      backticks = advanceInlineBackticks(slice.slice(pos, lineEnd), backticks)
+      backticks = advanceInlineBackticks(line, backticks)
       pos = next
     }
     flushPara()

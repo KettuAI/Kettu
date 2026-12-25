@@ -77,6 +77,8 @@ export function anchorLabel(anchor: CommentAnchor): string {
       element = i18n.t('artifacts:anchor.image')
     } else if (anchor.tag === 'table') {
       element = i18n.t('artifacts:anchor.table')
+    } else if (anchor.tag === 'figure') {
+      element = i18n.t('artifacts:anchor.figure')
     }
   }
   // A slide or a frame is often named after its own heading: one name says both.

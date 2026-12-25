@@ -1,11 +1,11 @@
-// A document version's paragraphs as the window finds and names them: where each lies in the
-// Markdown, its section and its number there. Read from the host once per version, since a version
-// never changes; the document itself is drawn only in the page.
+// A document version's paragraphs and embedded diagram references as the window reads them from
+// the host once per version.
 
 import { useEffect, useState } from 'react'
 import { documentParagraphs, type DocumentParagraph } from '@shared/artifact-changes'
 import { anchorBlocks, blockTag, blockWords } from '@shared/artifact-document-anchors'
 import { CONTENT_ENTRIES } from '@shared/artifact-types'
+import { uniqueMarkdownDiagramRefs, type DiagramRef } from '@shared/diagram-embed'
 import { host } from '@renderer/lib/host'
 
 export interface DocumentAnchorBlock {
@@ -17,6 +17,7 @@ export interface DocumentAnchorBlock {
 interface ParsedDocument {
   paragraphs: DocumentParagraph[]
   blocks: DocumentAnchorBlock[]
+  diagrams: DiagramRef[]
 }
 
 const KEPT = 20
@@ -31,11 +32,11 @@ function readParagraphs(id: string, version: number): Promise<ParsedDocument | n
         const markdown = new TextDecoder().decode(bytes)
         return {
           paragraphs: documentParagraphs(markdown),
-          blocks: anchorBlocks(markdown).map((block) => ({
-            from: block.from,
-            tag: blockTag(block.kind),
-            text: blockWords(markdown.slice(block.from, block.to)),
-          })),
+          blocks: anchorBlocks(markdown).map((block) => {
+            const source = markdown.slice(block.from, block.to)
+            return { from: block.from, tag: blockTag(block.kind, source), text: blockWords(source) }
+          }),
+          diagrams: uniqueMarkdownDiagramRefs(markdown),
         }
       },
       () => {
@@ -50,8 +51,8 @@ function readParagraphs(id: string, version: number): Promise<ParsedDocument | n
 }
 
 /**
- * The paragraphs and real anchor blocks of `version`, with the version they are of: undefined
- * while they are read, null when they cannot be.
+ * The paragraphs, real anchor blocks and embedded diagram references of `version`, with the version
+ * they are of: undefined while they are read, null (no diagrams) when they cannot be.
  */
 export function useDocParagraphs(
   id: string,
@@ -61,6 +62,7 @@ export function useDocParagraphs(
       version: number
       paragraphs: DocumentParagraph[] | null
       blocks: DocumentAnchorBlock[] | null
+      diagrams: DiagramRef[]
     }
   | undefined {
   const [state, setState] = useState<
@@ -69,6 +71,7 @@ export function useDocParagraphs(
         version: number
         paragraphs: DocumentParagraph[] | null
         blocks: DocumentAnchorBlock[] | null
+        diagrams: DiagramRef[]
       }
     | undefined
   >(undefined)
@@ -82,6 +85,7 @@ export function useDocParagraphs(
           version,
           paragraphs: parsed?.paragraphs ?? null,
           blocks: parsed?.blocks ?? null,
+          diagrams: parsed?.diagrams ?? [],
         })
       }
     })

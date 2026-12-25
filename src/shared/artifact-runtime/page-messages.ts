@@ -14,6 +14,7 @@ import { MAX_ARTIFACT_SCROLL_PX } from '../artifact-scroll'
 import { parseDeckReport, type DeckDrive, type DeckReport } from './deck-sheet'
 import { parseDocReport, type DocDrive, type DocReport } from './document-sheet'
 import { parseBookReport, type BookDrive, type BookReport } from './workbook-sheet'
+import type { EmbeddedDiagramSnapshots } from '../diagram-embed'
 
 export { RUNTIME_PATH, RUNTIME_VERSION, type RuntimeAnswer }
 
@@ -290,6 +291,8 @@ export type DriveMessage =
   | DocDrive
   // Which slide a deck's viewer shows and how, and what it does once.
   | DeckDrive
+  // Live snapshots of diagram artifacts embedded in a document or slide deck.
+  | { v: typeof RUNTIME_VERSION; kind: 'select-diagrams'; diagrams: EmbeddedDiagramSnapshots }
   // Which sheet a workbook's viewer shows and how, and what it does once.
   | BookDrive
   // Scrolls the element whose start tag lies at `src` into view, as a thread's card asks; when
