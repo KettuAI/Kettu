@@ -4,7 +4,13 @@
 
 import { randomUUID } from 'node:crypto'
 import { BrowserWindow, session as electronSession, shell, WebContentsView } from 'electron'
-import type { HandlerDetails, Input, WebContents, WindowOpenHandlerResponse } from 'electron'
+import type {
+  HandlerDetails,
+  Input,
+  LoadURLOptions,
+  WebContents,
+  WindowOpenHandlerResponse,
+} from 'electron'
 import {
   AGENT_VIEWPORT,
   BROWSER_DIALOG_LIMITS,
@@ -75,6 +81,16 @@ import {
   httpsOriginOf,
 } from './cert-exceptions'
 import { appendConsoleError, parseCdpConsoleError } from './console-errors'
+import { deviceCommands, deviceOf, metricsOf } from './emulation'
+import {
+  classifyNavigationGuard,
+  formResubmitMessage,
+  isMainFrameEvent,
+  loadOptionsForPostBody,
+  NavigationReplayTracker,
+  originRefusalMessage,
+  type OriginNavSource,
+} from './navigation-replay'
 import { originOf, BrowserOrigins, type BrowserOriginStore } from './origins'
 import { PageOverlay, type OverlayParent } from './overlay'
 import { encodeNativeImageToDataUrl } from './png-encoder'
@@ -435,6 +451,8 @@ export interface BrowserViewsDeps {
   send(state: BrowserState): void
   /** A tab's page opened a dialog, which was answered at once; the call in flight says so. */
   dialogOpened?(tabId: string, type: string, accepted: boolean): void
+  /** A navigation notice for the agent's current action (for example, an approved form POST that needs resubmission). */
+  navigationNotice?(tabId: string, message: string): void
   /** Who uses a session's browser, which the pane, the label and the overlay draw. */
   control?(sessionId: string): SurfaceControl
   /** Whether an input event a tab's page reports right now is the agent's own. */
@@ -483,74 +501,6 @@ export interface BrowserViewsDeps {
   idleReleaseMs?: number
 }
 
-/** How many device pixels a CSS pixel takes on a phone and a tablet; others take the screen's. */
-const PIXEL_RATIO: Partial<Record<PageSize['name'], number>> = { phone: 3, tablet: 2 }
-
-/** `Emulation.setDeviceMetricsOverride` for a page of `size` that draws at `scale` in its view. */
-function metricsOf(size: PageSize, scale: number): Record<string, unknown> {
-  return {
-    width: size.width,
-    height: size.height,
-    deviceScaleFactor: PIXEL_RATIO[size.name] ?? 0,
-    mobile: size.mobile,
-    scale,
-    // A phone's screen is as large as its page; a desktop page keeps the real screen's.
-    ...(size.mobile ? { screenWidth: size.width, screenHeight: size.height } : {}),
-    // The view keeps the box the pane has for it.
-    dontSetVisibleSize: true,
-  }
-}
-
-/** The device a size lays a page out as, beyond its size; null for a desktop's. */
-function deviceOf(size: PageSize | undefined): PageSize['name'] | null {
-  return size?.mobile ? size.name : null
-}
-
-/**
- * What a page laid out as a phone or a tablet is told beyond its size: touch, and the user agent of
- * Chromium on Android with its client hints, so that pages which ask either take their mobile
- * layout. For any other size, or none, the page's own come back.
- */
-function deviceCommands(size: PageSize | null): [string, Record<string, unknown>][] {
-  if (!size?.mobile) {
-    return [
-      ['Emulation.setTouchEmulationEnabled', { enabled: false }],
-      // An empty user agent ends the override.
-      ['Emulation.setUserAgentOverride', { userAgent: '' }],
-    ]
-  }
-  const phone = size.name === 'phone'
-  const version = process.versions.chrome ?? '144.0.0.0'
-  const major = version.split('.')[0]
-  return [
-    ['Emulation.setTouchEmulationEnabled', { enabled: true, maxTouchPoints: 5 }],
-    [
-      'Emulation.setUserAgentOverride',
-      {
-        userAgent:
-          `Mozilla/5.0 (Linux; Android 10; K) AppleWebKit/537.36 (KHTML, like Gecko) ` +
-          `Chrome/${major}.0.0.0 ${phone ? 'Mobile ' : ''}Safari/537.36`,
-        platform: 'Linux armv8l',
-        userAgentMetadata: {
-          brands: [
-            { brand: 'Chromium', version: major },
-            { brand: 'Not_A Brand', version: '24' },
-          ],
-          fullVersionList: [
-            { brand: 'Chromium', version },
-            { brand: 'Not_A Brand', version: '24.0.0.0' },
-          ],
-          platform: 'Android',
-          platformVersion: '10.0.0',
-          architecture: '',
-          model: '',
-          mobile: phone,
-        },
-      },
-    ],
-  ]
-}
-
 /** 底层页面兜底拦截滚轮时触发胶囊轻弹提示的节流间隔（毫秒）。 */
 const HELD_WHEEL_THROTTLE_MS = 700
 
@@ -590,6 +540,7 @@ export class BrowserViews {
   private schedulingIdleRelease = false
   private readonly idleReleaseMs: number
   private readonly certExceptions = new BrowserCertExceptions()
+  private readonly navReplay = new NavigationReplayTracker()
   private nextDialogId = 1
   private nextCertErrorId = 1
 
@@ -597,8 +548,18 @@ export class BrowserViews {
     this.idleReleaseMs = deps.idleReleaseMs ?? IDLE_TAB_RELEASE_MS
     this.policy = new BrowserPolicy(this.browserSession, {
       downloadBlocked: (contents) => this.downloadBlocked(contents.id),
+      requestObserved: (details) => {
+        const tab = this.tabByContentsId(details.webContentsId)
+        if (tab) this.navReplay.observeBeforeRequest(tab.id, details)
+      },
     })
     this.policy.install()
+    if (typeof this.browserSession.webRequest.onBeforeRedirect === 'function') {
+      this.browserSession.webRequest.onBeforeRedirect((d) => {
+        const tab = this.tabByContentsId(d.webContentsId)
+        if (tab) this.navReplay.observeBeforeRedirect(tab.id, d)
+      })
+    }
     this.origins = new BrowserOrigins(deps.origins, {
       asked: (request) => deps.originAsked?.(request),
       settled: (request) => deps.originAnswered?.(request),
@@ -2930,10 +2891,7 @@ export class BrowserViews {
     return {
       ok: false,
       code: 'not_allowed',
-      error:
-        decision === 'deny'
-          ? `The user did not allow ${origin}.`
-          : `${origin} was not opened: the user did not answer in time.`,
+      error: originRefusalMessage(origin, decision === 'deny' ? 'deny' : 'timeout'),
     }
   }
 
@@ -2951,20 +2909,36 @@ export class BrowserViews {
    * A link or a redirect in the tab wants to open `url` while an agent drives: a new origin is
    * asked for, and the navigation waits for the answer.
    */
-  private navigationWanted(tab: Tab, url: string): void {
+  private navigationWanted(
+    tab: Tab,
+    url: string,
+    opts?: { source?: OriginNavSource; loadOptions?: LoadURLOptions },
+  ): void {
     if (!this.agentDrives(tab.sessionId) || !this.origins.needsAsking(tab.sessionId, url)) return
     if (tab.asking) return
     const origin = originOf(url)
     if (origin === null) return
+    const pendingNav = opts?.source
+      ? this.navReplay.beginOriginPrompt(tab.id, opts.source, url)
+      : null
     tab.asking = true
     // Chromium reports the held-up navigation as finished; it settles when the answer comes.
     tab.loading = false
     this.originWaiters(tab.sessionId, true)
     void this.origins.ask(tab.sessionId, origin, tab.id).then((decision) => {
       tab.asking = false
+      if (pendingNav) this.navReplay.endOriginPrompt(tab.id, pendingNav)
       this.originWaiters(tab.sessionId, false)
       if (!this.isTabAlive(tab)) return
       if (decision === 'session' || decision === 'project') {
+        if (pendingNav?.resubmitRequired) {
+          const message = formResubmitMessage(origin)
+          tab.notice = { kind: 'form-resubmit', origin }
+          if (tab.pending) this.endNavigation(tab, { ok: false, error: message })
+          else this.deps.navigationNotice?.(tab.id, message)
+          this.emitTab(tab)
+          return
+        }
         if (!tab.view && !this.hasWindow()) {
           this.endNavigation(tab, { ok: false, code: 'unavailable', error: BROWSER_NO_WINDOW })
           this.emitTab(tab)
@@ -2972,7 +2946,7 @@ export class BrowserViews {
         }
         tab.restartWait?.()
         try {
-          this.open(tab, url)
+          this.open(tab, url, opts?.loadOptions)
         } catch (error) {
           this.endNavigation(tab, {
             ok: false,
@@ -2986,10 +2960,7 @@ export class BrowserViews {
       this.endNavigation(tab, {
         ok: false,
         code: 'not_allowed',
-        error:
-          decision === 'deny'
-            ? `The user did not allow ${origin}.`
-            : `${origin} was not opened: the user did not answer in time.`,
+        error: originRefusalMessage(origin, decision === 'deny' ? 'deny' : 'timeout'),
       })
       this.emitTab(tab)
     })
@@ -3051,6 +3022,7 @@ export class BrowserViews {
     this.dismissPendingDialog(tab, { acceptBeforeUnload: true, emit: false })
     tab.pendingCertError = null
     tab.notice = null
+    this.navReplay.clearNavigation(tab.id)
     const contents = this.contentsOf(tab)
     const committedUrl = contents?.getURL() ?? ''
     // webContents.reload() is a no-op before any navigation commits (e.g. Stop on a hanging URL).
@@ -3063,9 +3035,10 @@ export class BrowserViews {
   }
 
   /** Loads `url` in the tab, making its page when it has none. */
-  private open(tab: Tab, url: string): void {
+  private open(tab: Tab, url: string, loadOptions?: LoadURLOptions): void {
     void this.disableAnnotate(tab)
     this.dismissPendingDialog(tab, { acceptBeforeUnload: true, emit: false })
+    this.navReplay.clearNavigation(tab.id)
     const hadView = tab.view !== null
     const view = tab.view ?? this.create(tab)
     if (hadView) {
@@ -3083,7 +3056,10 @@ export class BrowserViews {
     tab.loading = true
     this.place(tab)
     this.setVisible(tab, this.isShown(tab))
-    void view.webContents.loadURL(url).catch((error: unknown) => {
+    const loading = loadOptions
+      ? view.webContents.loadURL(url, loadOptions)
+      : view.webContents.loadURL(url)
+    void loading.catch((error: unknown) => {
       log.warn(`Could not load ${url}: ${(error as Error).message}`)
     })
     this.emitTab(tab)
@@ -3865,6 +3841,7 @@ export class BrowserViews {
     tab.hostWindow = null
     tab.loading = false
     tab.asking = false
+    this.navReplay.forget(tab.id)
     tab.told = null
     tab.annotating = false
     tab.annotateToken = null
@@ -3899,10 +3876,11 @@ export class BrowserViews {
     }
     const byAgent = this.agentDrives(opener.sessionId)
     const needsAsking = byAgent && url !== '' && this.origins.needsAsking(opener.sessionId, url)
+    const loadOptions = loadOptionsForPostBody(details.postBody)
     if (browser.strip.size >= MAX_SESSION_TABS) {
       if (url !== '') {
-        if (needsAsking) this.navigationWanted(opener, url)
-        else this.open(opener, url)
+        if (needsAsking) this.navigationWanted(opener, url, { loadOptions })
+        else this.open(opener, url, loadOptions)
       }
       return { action: 'deny' }
     }
@@ -3914,7 +3892,7 @@ export class BrowserViews {
       this.create(tab)
       this.present(browser)
       this.emit(browser)
-      this.navigationWanted(tab, url)
+      this.navigationWanted(tab, url, { loadOptions })
       return { action: 'deny' }
     }
     return {
@@ -4014,6 +3992,7 @@ export class BrowserViews {
       emit()
     })
     contents.on('did-navigate', (_event, url, code) => {
+      this.navReplay.clearNavigation(tab.id)
       // Every document starts at its own size, and one in a new renderer has no limits yet.
       tab.pinchHeld = true
       this.syncPinch(tab, true)
@@ -4148,17 +4127,28 @@ export class BrowserViews {
       tab.notice = null
       emit()
     })
-    const guard = (event: Electron.Event, url: string): void => {
-      if (!isAllowedNavigation(url)) {
-        event.preventDefault()
-        return
-      }
-      if (!this.origins.needsAsking(tab.sessionId, url) || !this.agentDrives(tab.sessionId)) return
+    const guard = (
+      event: Electron.Event,
+      url: string,
+      source: OriginNavSource,
+      isMainFrame: boolean,
+    ): void => {
+      const verdict = classifyNavigationGuard({
+        url,
+        source,
+        isMainFrame,
+        isAllowedScheme: isAllowedNavigation,
+        needsAsking: () => this.origins.needsAsking(tab.sessionId, url),
+        agentDrives: () => this.agentDrives(tab.sessionId),
+      })
+      if (verdict === 'allow') return
       event.preventDefault()
-      this.navigationWanted(tab, url)
+      if (verdict === 'ask-origin') this.navigationWanted(tab, url, { source })
     }
-    contents.on('will-navigate', guard)
-    contents.on('will-redirect', guard)
+    contents.on('will-navigate', (event, url) => guard(event, url, 'will-navigate', true))
+    contents.on('will-redirect', (event, url, _isInPlace, isMainFrame) =>
+      guard(event, url, 'will-redirect', isMainFrameEvent(event, isMainFrame)),
+    )
     contents.on('will-prevent-unload', (event) => {
       event.preventDefault()
       if (tab.dialog?.type === 'beforeunload') {
@@ -4805,6 +4795,10 @@ export class BrowserViews {
         }
         return
       }
+      if (method === 'Page.frameNavigated' || method === 'Page.frameRequestedNavigation') {
+        this.navReplay.observeCdp(tabId, method, (params ?? {}) as Record<string, unknown>)
+        return
+      }
       if (method === 'Page.javascriptDialogClosed') {
         const tab = this.tabs.get(tabId)
         if (tab?.dialog) {
@@ -5097,13 +5091,19 @@ export class BrowserViews {
     }, OVERLAY_KEEP_MS)
   }
 
-  private downloadBlocked(contentsId: number): void {
+  private tabByContentsId(contentsId: number | undefined): Tab | null {
+    if (contentsId === undefined) return null
     for (const tab of this.tabs.values()) {
-      if (tab.view?.webContents.id !== contentsId) continue
-      tab.notice = { kind: 'download-blocked' }
-      this.emitTab(tab)
-      return
+      if (tab.view?.webContents.id === contentsId) return tab
     }
+    return null
+  }
+
+  private downloadBlocked(contentsId: number): void {
+    const tab = this.tabByContentsId(contentsId)
+    if (!tab) return
+    tab.notice = { kind: 'download-blocked' }
+    this.emitTab(tab)
   }
 
   private isReusableBlankTab(browser: Browser, tab: Tab | null): tab is Tab {

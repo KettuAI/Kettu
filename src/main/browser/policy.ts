@@ -1,7 +1,7 @@
 // What keeps the side panel's browser to plain web pages: one partition for every session, with
 // every permission refused, downloads stopped, and requests to Kettu's own surfaces cancelled.
 
-import type { Session, WebContents } from 'electron'
+import type { OnBeforeRequestListenerDetails, Session, WebContents } from 'electron'
 import { isLoopbackOrUnspecifiedHost, normalizeHostName } from '@shared/network-host'
 import { refuseRequests } from '../request-filter'
 
@@ -111,6 +111,8 @@ function challengeHeaders(
 export interface BrowserPolicyDeps {
   /** A page asked to download; the pane tells the user and points at the system browser. */
   downloadBlocked(contents: WebContents): void
+  /** Observes main-frame request metadata before network send (for redirect method tracking). */
+  requestObserved?(details: OnBeforeRequestListenerDetails): void
 }
 
 /** The partition's rules, set once for every page. */
@@ -142,13 +144,14 @@ export class BrowserPolicy {
       event.preventDefault()
       this.deps.downloadBlocked(contents)
     })
-    refuseRequests(this.session, (details) =>
-      isForbiddenRequest(
+    refuseRequests(this.session, (details) => {
+      this.deps.requestObserved?.(details)
+      return isForbiddenRequest(
         details.url,
         this.servicePort,
         this.externalServicePort === null ? undefined : [this.externalServicePort],
-      ),
-    )
+      )
+    })
   }
 
   /** The artifacts service's port (and optional external MCP HTTP port), which a page must never reach. */
