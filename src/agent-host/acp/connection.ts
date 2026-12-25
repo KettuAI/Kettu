@@ -113,6 +113,7 @@ import {
   isEntryOccupied,
   isStopReason,
   mergeConfig,
+  previewContext,
   type MapperContext,
   type MapperEffect,
   type MapperOutput,
@@ -386,7 +387,14 @@ import {
   sessionMeta,
   type Removal,
 } from './hidden-sessions'
-import { askedCall, mcpNaming, ownCall, streamedWrite, type McpNaming } from './kettu-calls'
+import {
+  askedCall,
+  mcpNaming,
+  ownCall,
+  peekAskedCall,
+  streamedWrite,
+  type McpNaming,
+} from './kettu-calls'
 import { OmpBackgroundWait } from './omp-background-wait'
 import { ownTitles } from './own-titles'
 import { applyOpenedProviderModel } from './provider-model'
@@ -1427,8 +1435,8 @@ export class AcpConnection implements AgentConnection {
             if (target.hasPermissionPlugins?.() && target.checkPermissionPlugin) {
               const shaped = fromAgy(asked, this.agyKnownMcpServers(ctx.params.sessionId))
               const context = this.withPlatform(target.context())
-              const toolCall = askedCall(shaped, this.naming, context)
-              const { entryId, output } = mapPermissionToolCall(toolCall, context)
+              const toolCall = peekAskedCall(shaped, this.naming, context)
+              const { entryId, output } = mapPermissionToolCall(toolCall, previewContext(context))
               const denied = await target.checkPermissionPlugin(
                 {
                   toolCallId: ctx.params.toolCall.toolCallId,
@@ -1460,8 +1468,8 @@ export class AcpConnection implements AgentConnection {
           if (grokFullAccess) {
             if (target.hasPermissionPlugins?.() && target.checkPermissionPlugin) {
               const context = this.withPlatform(target.context())
-              const toolCall = askedCall(ctx.params.toolCall, this.naming, context)
-              const { entryId, output } = mapPermissionToolCall(toolCall, context)
+              const toolCall = peekAskedCall(ctx.params.toolCall, this.naming, context)
+              const { entryId, output } = mapPermissionToolCall(toolCall, previewContext(context))
               const denied = await target.checkPermissionPlugin(
                 {
                   toolCallId: ctx.params.toolCall.toolCallId,
@@ -1499,8 +1507,8 @@ export class AcpConnection implements AgentConnection {
               // Respect PLUG-7: even auto-allowed calls run installed permission plugin preflight.
               if (target.hasPermissionPlugins?.() && target.checkPermissionPlugin) {
                 const context = this.withPlatform(target.context())
-                const toolCall = askedCall(ctx.params.toolCall, this.naming, context)
-                const { entryId, output } = mapPermissionToolCall(toolCall, context)
+                const toolCall = peekAskedCall(ctx.params.toolCall, this.naming, context)
+                const { entryId, output } = mapPermissionToolCall(toolCall, previewContext(context))
                 const denied = await target.checkPermissionPlugin(
                   {
                     toolCallId: ctx.params.toolCall.toolCallId,

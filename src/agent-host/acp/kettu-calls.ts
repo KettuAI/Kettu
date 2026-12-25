@@ -121,12 +121,12 @@ function codeVerdict(call: acp.ToolCallUpdate): Verdict {
 /** Calls that may show no row, held from their first update to their end, per turn. */
 const heldCalls = new WeakMap<TurnScope, Map<string, acp.ToolCallUpdate>>()
 
-/** The call as its updates so far tell it, and forgets it. */
-function release<T extends acp.ToolCallUpdate>(ctx: MapperContext, update: T): T {
+/** The call as its updates so far tell it, optionally forgetting the held entry. */
+function release<T extends acp.ToolCallUpdate>(ctx: MapperContext, update: T, keepHeld = false): T {
   const calls = heldCalls.get(ctx.scope)
   const held = calls?.get(update.toolCallId)
   if (!held) return update
-  calls!.delete(update.toolCallId)
+  if (!keepHeld) calls!.delete(update.toolCallId)
   const given = Object.entries(update).filter(([, value]) => value != null)
   const origin = agyMcpOrigin(update) ?? agyMcpOrigin(held)
   return withAgyMcpOrigin({ ...held, ...Object.fromEntries(given) } as T, origin)
@@ -165,6 +165,15 @@ export function askedCall<T extends acp.ToolCallUpdate>(
   ctx: MapperContext,
 ): T {
   return naming === null ? update : release(ctx, update)
+}
+
+/** Merges any held updates for a plugin preflight without releasing a rowless call from `heldCalls`. */
+export function peekAskedCall<T extends acp.ToolCallUpdate>(
+  update: T,
+  naming: McpNaming | null,
+  ctx: MapperContext,
+): T {
+  return naming === null ? update : release(ctx, update, true)
 }
 
 /** The `_meta` key fake-agent sends a write's arguments in while they stream. */

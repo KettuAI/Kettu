@@ -77,6 +77,26 @@ export function newTurnScope(): TurnScope {
   }
 }
 
+/** A shallow copy of `scope` for plugin preflights whose output may never apply to the live turn. */
+export function cloneTurnScope(scope: TurnScope): TurnScope {
+  return {
+    planId: scope.planId,
+    thoughts: new Map(scope.thoughts),
+    thoughtStarts: new Map(scope.thoughtStarts),
+    messages: new Map(scope.messages),
+    tools: new Map(scope.tools),
+    compactions: new Map(scope.compactions),
+    sessionMessages: new Map(scope.sessionMessages),
+    plans: new Map(scope.plans),
+    claimed: new Set(scope.claimed),
+  }
+}
+
+/** A mapper context with a detached copy of `ctx.scope` so discarded previews cannot mutate live state. */
+export function previewContext(ctx: MapperContext): MapperContext {
+  return { ...ctx, scope: cloneTurnScope(ctx.scope) }
+}
+
 export interface MapperContext {
   readonly thread: ThreadState
   /** True while `session/load` replays history into the thread. */
@@ -587,7 +607,8 @@ export function closeThoughts(ctx: MapperContext, out: MapperOutput, except?: st
   for (const [id, startedAt] of ctx.scope.thoughts) {
     if (id === except) continue
     ctx.scope.thoughts.delete(id)
-    if (ctx.thread.byId[id]) {
+    const entry = ctx.thread.byId[id]
+    if (entry?.kind === 'thought' && entry.streaming) {
       out.patches.push({
         op: 'entry.update',
         id,
