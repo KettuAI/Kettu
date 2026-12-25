@@ -63,8 +63,8 @@ export type PluginSlotSubject =
   | { kind: 'text'; text: string; cut?: boolean }
   | { kind: 'artifact'; id: string }
   | { kind: 'page'; url: string; title: string }
-  /** What the composer holds, which may be nothing. */
-  | { kind: 'draft'; text: string; cut?: boolean }
+  /** What the composer holds, which may be nothing; `projectPath` is New session's chosen project. */
+  | { kind: 'draft'; text: string; cut?: boolean; projectPath?: string }
   | { kind: 'session'; id: string }
   | { kind: 'project'; path: string }
   /** One of the lines the entry shows, by the id its script gave it. */
@@ -88,7 +88,10 @@ export interface PluginSlotRunRequest {
   cut?: boolean
   artifact?: { id: string; title: string; type: string }
   page?: { url: string; title: string }
-  /** The project whose menu it was, with its folder for a plugin with `projects.paths`. */
+  /**
+   * The project whose menu it was, or New session's chosen project for a composer action (with
+   * `workspace.read` or `sessions.summary`); `projectPath` only with `projects.paths`.
+   */
   project?: { projectKey: string; projectName: string | null; projectPath?: string }
   /** The id of the item or the result that was clicked. */
   item?: string

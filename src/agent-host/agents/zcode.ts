@@ -1,3 +1,4 @@
+import { ZCODE_OPTIONS_FRESHNESS } from '../agent-manager/options-freshness'
 import { CONFIG_VARIABLES } from '@shared/settings'
 import type { AgentDefinition } from '../catalog'
 import { ZCODE_CLI } from '../installed-cli'
@@ -25,4 +26,5 @@ export const ZCODE: AgentDefinition = {
   pageSignIns: ZCODE_PAGE_SIGN_INS,
   limitsReason: 'not-yet-supported',
   mcpConfig: { project: '.zcode/config.json' },
+  optionsFreshness: ZCODE_OPTIONS_FRESHNESS,
 }

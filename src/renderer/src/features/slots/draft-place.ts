@@ -6,12 +6,22 @@ import { emitAppEvent } from '@renderer/app/events'
 import { toast } from '@renderer/components/ui/toast'
 import { readDraft, writeDraft } from '@renderer/features/session/composer/drafts'
 import type { PromptBoxState } from '@renderer/features/session/composer/use-prompt-box'
+import { hostPath } from '@renderer/lib/host-paths'
 import { i18n } from '@renderer/lib/i18n'
 import { wholeText, type SlotPlace } from './slot-actions'
 
 export type DraftBox = Pick<
   PromptBoxState,
-  'draft' | 'hostId' | 'sessionId' | 'source' | 'editor' | 'shows' | 'update' | 'focus'
+  | 'draft'
+  | 'hostId'
+  | 'sessionId'
+  | 'projectPath'
+  | 'noProject'
+  | 'source'
+  | 'editor'
+  | 'shows'
+  | 'update'
+  | 'focus'
 >
 
 type DraftAnswer = Pick<Extract<PluginSlotRunResult, { ok: true }>, 'insert' | 'replace'>
@@ -20,7 +30,11 @@ type DraftAnswer = Pick<Extract<PluginSlotRunResult, { ok: true }>, 'insert' | '
 const OFFER_MS = 20_000
 
 export function draftPlace(box: DraftBox) {
-  const { draft, hostId, sessionId, source, editor, shows, update, focus } = box
+  const { draft, hostId, sessionId, projectPath, noProject, source, editor, shows, update, focus } =
+    box
+  // New session has no session id yet; send its chosen project on click so composer actions know it.
+  const draftProjectPath =
+    sessionId === null && !noProject && projectPath ? hostPath(projectPath) : undefined
   // The editor's own text: keys typed just before the click may not have reached a render.
   const inBox = () => editor.current?.text() ?? source.text
 
@@ -65,7 +79,11 @@ export function draftPlace(box: DraftBox) {
   return {
     hostId,
     sessionId,
-    subject: () => ({ kind: 'draft', ...wholeText(inBox()) }),
+    subject: () => ({
+      kind: 'draft',
+      ...wholeText(inBox()),
+      ...(draftProjectPath !== undefined ? { projectPath: draftProjectPath } : {}),
+    }),
     answering: (label) => {
       const asked = inBox()
       return ({ insert, replace }) => {

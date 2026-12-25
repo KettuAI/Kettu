@@ -22,6 +22,7 @@ const offers = (name: string) =>
 const press = (name: string): void => void fireEvent.click(offers(name)[0]!)
 
 let answers: ((result: unknown) => void)[] = []
+let requests: Array<{ hostId: string | null; method: string; params: unknown }> = []
 
 const plugin = {
   pluginId: 'p',
@@ -56,21 +57,42 @@ function fakeEditor(first: string) {
   return { handle, marks: () => marks }
 }
 
-function openBox(draft: string) {
+function openBox(
+  draft: string,
+  options: {
+    sessionId?: string | null
+    projectPath?: string | null
+    noProject?: boolean
+    hostId?: string | null
+  } = {},
+) {
   const editor = fakeEditor(readDraft(draft))
   const hook = renderHook(
-    ({ draft }: { draft: string }) => {
+    ({
+      draft,
+      sessionId = null,
+      projectPath = null,
+      noProject = false,
+      hostId = null,
+    }: {
+      draft: string
+      sessionId?: string | null
+      projectPath?: string | null
+      noProject?: boolean
+      hostId?: string | null
+    }) => {
       const box = usePromptBox({
         draft,
-        sessionId: null,
-        projectPath: null,
-        hostId: null,
+        sessionId,
+        projectPath,
+        noProject,
+        hostId,
         disabled: false,
       })
       const buttons = useSlotActions('composer.action', { ...draftPlace(box), facts: {} })
       return { box, buttons, menu: useComposerItems(box) }
     },
-    { initialProps: { draft } },
+    { initialProps: { draft, ...options } },
   )
   const attach = (): void => {
     hook.result.current.box.editor.current = editor.handle
@@ -94,10 +116,19 @@ const answer = (result: object): Promise<void> =>
 beforeEach(() => {
   applyLanguage('en')
   answers = []
+  requests = []
   const api = window.kettu as unknown as Record<string, unknown>
   api.agents = {
-    request: (method: string) =>
+    request: (method: string, params: unknown) =>
       new Promise((resolve) => {
+        requests.push({ hostId: null, method, params })
+        if (method === 'plugins.slotRun') answers.push(resolve)
+      }),
+  }
+  api.hosts = {
+    request: (hostId: string, method: string, params: unknown) =>
+      new Promise((resolve) => {
+        requests.push({ hostId, method, params })
         if (method === 'plugins.slotRun') answers.push(resolve)
       }),
   }
@@ -105,9 +136,18 @@ beforeEach(() => {
     'composer.action': [source('composer.action')],
     'menu.item': [source('menu.item')],
   }
+  const hostEntry = {
+    plugins: [plugin],
+    settings: [],
+    installed: ['p'],
+    names: {},
+    slots,
+    loaded: true,
+  }
   usePluginSurfacesStore.setState({
     byHost: {
-      '': { plugins: [plugin], settings: [], installed: ['p'], names: {}, slots, loaded: true },
+      '': hostEntry,
+      '0123456789abcdef0123456789abcdef': hostEntry,
     },
   } as never)
   render(<Toaster />)
@@ -198,5 +238,55 @@ describe('an answer that comes once its box has gone (#10101)', () => {
     expect(readDraft('a')).toBe('first!')
     expect(readDraft('b')).toBe('other')
     expect(box.text()).toBe('other')
+  })
+})
+
+describe('New session chosen project on composer actions (#10951)', () => {
+  const remoteHostId = '0123456789abcdef0123456789abcdef'
+
+  it('sends the chosen project on click only, stripping remote host prefixes, and omits it without a project or in an open session', async () => {
+    const box = openBox('a', { projectPath: '/work/alpha' })
+    box.type('draft text')
+    // Switching projects does not notify plugins by itself.
+    box.rerender({ draft: 'a', projectPath: '/work/beta' })
+    expect(requests.filter((r) => r.method === 'plugins.slotRun')).toEqual([])
+
+    // Clicking button in New session sends the currently chosen project.
+    act(() => box.result.current.buttons[0]!.open())
+    expect(requests.filter((r) => r.method === 'plugins.slotRun').at(-1)?.params).toMatchObject({
+      subject: { kind: 'draft', text: 'draft text', projectPath: '/work/beta' },
+    })
+    await answer({})
+
+    // Clicking composer menu item with a project on another computer strips the host prefix and routes to that host.
+    box.rerender({
+      draft: 'a',
+      hostId: remoteHostId,
+      projectPath: `kettu-host:${remoteHostId}:/srv/remote-app`,
+    })
+    act(() => {
+      const { menu } = box.result.current
+      menu.pick(menu.section!.rows[0]!.id)
+    })
+    expect(requests.filter((r) => r.method === 'plugins.slotRun').at(-1)).toMatchObject({
+      hostId: remoteHostId,
+      params: { subject: { kind: 'draft', text: 'draft text', projectPath: '/srv/remote-app' } },
+    })
+    await answer({})
+
+    // No project (scratch) or null projectPath or open session: no projectPath sent.
+    for (const props of [
+      { draft: 'a', projectPath: '/tmp/scratch', noProject: true },
+      { draft: 'a', projectPath: null, noProject: false },
+      { draft: 'a', sessionId: 's1', projectPath: '/work/beta', noProject: false },
+    ]) {
+      box.rerender(props)
+      act(() => box.result.current.buttons[0]!.open())
+      const last = requests.filter((r) => r.method === 'plugins.slotRun').at(-1)?.params as {
+        subject: Record<string, unknown>
+      }
+      expect(last.subject).not.toHaveProperty('projectPath')
+      await answer({})
+    }
   })
 })
