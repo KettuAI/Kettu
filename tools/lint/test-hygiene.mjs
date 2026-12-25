@@ -54,6 +54,7 @@ const ALLOWED_CORE_EXCEPTIONS = new Set([
   'src/renderer/src/lib/markdown-reader-safe-html.test.ts',
   'src/renderer/src/lib/protected-surface-core.test.ts',
   'src/renderer/src/stores/artifacts-isolation.test.ts',
+  'src/renderer/src/stores/bots-targets-isolation.test.ts',
   'src/renderer/src/stores/media-grants.test.ts',
   'src/renderer/src/stores/routines-isolation.test.ts',
   'src/renderer/src/stores/store-sync.test.ts',

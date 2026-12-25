@@ -13,7 +13,12 @@ export function useTerminalReconnecting(id: string): boolean {
   const there = useHostsStore((s) => {
     const connection = s.status?.hosts?.find((host) => host.id === hostId)?.connection
     if (connection?.state === 'connecting') return true
-    return connection?.state === 'offline' && !connection.wslPaused && !connection.disconnected
+    return (
+      connection?.state === 'offline' &&
+      !connection.wslPaused &&
+      !connection.sshPaused &&
+      !connection.disconnected
+    )
   })
   return hostId === null ? here : there
 }

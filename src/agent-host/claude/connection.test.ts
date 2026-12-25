@@ -496,6 +496,33 @@ describe('the Claude Agent SDK driver', () => {
     expect(off.sdk.last.options.env).not.toHaveProperty('CLAUDE_CODE_ARTIFACT')
   })
 
+  it('lets Claude Code list the models of a gateway its own settings name, and leaves the rest', async () => {
+    const variable = 'CLAUDE_CODE_ENABLE_GATEWAY_MODEL_DISCOVERY'
+    const gateway = { ANTHROPIC_BASE_URL: 'https://relay.example.com' }
+    const started = async (
+      settings: Record<string, string>,
+      env: Record<string, string> = {},
+      options: Parameters<ClaudeConnection['newSession']>[1] = {},
+    ) => {
+      const { sdk, connection } = await setup(env)
+      sdk.settings = { env: settings }
+      await connection.newSession('/repo', options)
+      return sdk.last.options.env?.[variable]
+    }
+
+    expect(await started(gateway)).toBe('1')
+    expect(await started({}, gateway)).toBe('1')
+    expect(await started({}, { ...gateway, [variable]: '0' })).toBe('0')
+
+    expect(await started({})).toBeUndefined()
+    expect(await started({ ANTHROPIC_BASE_URL: 'https://api.anthropic.com' })).toBeUndefined()
+    expect(await started({ ...gateway, CLAUDE_CODE_USE_BEDROCK: '1' })).toBeUndefined()
+    expect(await started(gateway, {}, { officialProviderIsolation: true })).toBeUndefined()
+    const providerLaunch = { env: gateway, claudeFlagEnv: gateway }
+    expect(await started({}, {}, { providerLaunch })).toBeUndefined()
+    expect(await started(gateway, {}, { hidden: 'titles' })).toBeUndefined()
+  })
+
   it('leaves CLAUDE_CODE_ENTRYPOINT unset for custom third-party endpoints and cloud backends while keeping kettu for official Anthropic', async () => {
     // Process env custom ANTHROPIC_BASE_URL strips inherited kettu/CLI labels so SDK sends native sdk-ts.
     const fromEnv = await setup({

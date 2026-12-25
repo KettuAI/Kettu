@@ -14,7 +14,7 @@ function actionFor(connection: HostConnection, cloudOn: boolean, isWsl: boolean)
   if (connection.state === 'stopped') return connection.reason === 'update_client' ? 'update' : null
   if (connection.state !== 'offline') return null
   if (isWsl) return 'wakeWsl'
-  if (connection.disconnected) return 'reconnect'
+  if (connection.disconnected || connection.sshPaused) return 'reconnect'
   if (cloudOn && connection.relay === 'signed_out') return 'signIn'
   if (cloudOn && connection.relay === 'wrong_account') return 'account'
   return 'reconnect'
@@ -69,6 +69,7 @@ export function HostAwayAction({
       )
     case 'reconnect': {
       const retrying = connection.state === 'offline' && connection.retrying === true
+      const standby = connection.state === 'offline' && connection.sshPaused === 'idle'
       return (
         <Button
           {...props}
@@ -79,7 +80,13 @@ export function HostAwayAction({
           }
         >
           {retrying && <Spinner data-icon="inline-start" className="size-3.5" />}
-          {t(retrying ? 'hosts.state.connecting' : 'hosts.away.reconnect')}
+          {t(
+            retrying
+              ? 'hosts.state.connecting'
+              : standby
+                ? 'hosts.away.connect'
+                : 'hosts.away.reconnect',
+          )}
         </Button>
       )
     }

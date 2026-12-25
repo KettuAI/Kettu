@@ -7,9 +7,9 @@ import { lstat, readdir, readFile } from 'node:fs/promises'
 import path from 'node:path'
 import { isImagePath } from '@shared/artifact-document'
 import {
-  artifactPathProblem,
   caseClash,
   DISK_FILE_BYTES,
+  newArtifactPathProblem,
   VERSION_BYTES,
   VERSION_FILES,
 } from '@shared/artifact-files'
@@ -186,7 +186,7 @@ async function startersOf(folder: string, type: ArtifactTypeName): Promise<Templ
         continue
       }
       if (!entry.isFile()) throw new Error(`${relative} is not a plain file`)
-      const problem = artifactPathProblem(relative)
+      const problem = newArtifactPathProblem(relative)
       if (problem) throw new Error(`the path ${relative} ${problem}`)
       if (relative !== CONTENT_ENTRIES[type] && !isImagePath(relative)) {
         throw new Error(

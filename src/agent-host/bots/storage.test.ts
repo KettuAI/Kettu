@@ -404,3 +404,70 @@ describe('Bot files that do not read whole', () => {
     expect(store.unreadable[0].notices()).toMatchObject([{ kind: 'botRequests', entries: 1 }])
   })
 })
+
+describe('BotStorage.saveAvatar MIME sniffing', () => {
+  const PNG_BYTES = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0x00])
+  const JPEG_BYTES = Buffer.from([0xff, 0xd8, 0xff, 0xe0, 0x00, 0x10, 0x4a, 0x46, 0x49, 0x46])
+  const WEBP_BYTES = Buffer.from([
+    0x52, 0x49, 0x46, 0x46, 0x10, 0x00, 0x00, 0x00, 0x57, 0x45, 0x42, 0x50, 0x56, 0x50, 0x38, 0x20,
+  ])
+
+  it('stores bytes under their sniffed image extension when declared MIME mismatches', async () => {
+    const dir = await tempFolder('kettu-bot-avatar-sniff-')
+    const store = openStorage(dir)
+
+    // Safari fallback: PNG bytes declared as image/webp must be stored as .png.
+    const pngFile = await store.saveAvatar(BOT, 'image/webp', PNG_BYTES.toString('base64'))
+    expect(pngFile).toMatch(/^avatar\.[0-9a-f]{12}\.png$/)
+    expect(await store.readAvatarDataUrl(BOT, pngFile)).toBe(
+      `data:image/png;base64,${PNG_BYTES.toString('base64')}`,
+    )
+
+    // JPEG bytes declared as image/webp must be stored as .jpg.
+    const jpegFile = await store.saveAvatar(BOT, 'image/webp', JPEG_BYTES.toString('base64'))
+    expect(jpegFile).toMatch(/^avatar\.[0-9a-f]{12}\.jpg$/)
+    expect(await store.readAvatarDataUrl(BOT, jpegFile)).toBe(
+      `data:image/jpeg;base64,${JPEG_BYTES.toString('base64')}`,
+    )
+
+    // Matching WebP bytes stay .webp.
+    const webpFile = await store.saveAvatar(BOT, 'image/webp', WEBP_BYTES.toString('base64'))
+    expect(webpFile).toMatch(/^avatar\.[0-9a-f]{12}\.webp$/)
+    expect(await store.readAvatarDataUrl(BOT, webpFile)).toBe(
+      `data:image/webp;base64,${WEBP_BYTES.toString('base64')}`,
+    )
+  })
+
+  it('rejects bytes whose header is not an allowed avatar image format', async () => {
+    const dir = await tempFolder('kettu-bot-avatar-reject-')
+    const store = openStorage(dir)
+    const badPayloads = [
+      Buffer.from('GIF89a\x01\x00\x01\x00', 'latin1'),
+      Buffer.from('<svg xmlns="http://www.w3.org/2000/svg"></svg>', 'utf8'),
+      Buffer.from('plain text payload', 'utf8'),
+      Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0b]),
+      Buffer.from([0x52, 0x49, 0x46, 0x46, 0x10, 0x00, 0x00, 0x00, 0x57, 0x41, 0x56, 0x45]),
+    ]
+
+    for (const payload of badPayloads) {
+      await expect(store.saveAvatar(BOT, 'image/png', payload.toString('base64'))).rejects.toThrow(
+        /Unsupported avatar image format/,
+      )
+    }
+  })
+
+  it('leaves previously stored legacy misnamed files untouched on disk', async () => {
+    const dir = await tempFolder('kettu-bot-avatar-legacy-')
+    const store = openStorage(dir)
+    const botDir = store.botDir(BOT)
+    mkdirSync(botDir, { recursive: true })
+    const legacyFile = 'avatar.deadbeef1234.webp'
+    writeFileSync(path.join(botDir, legacyFile), PNG_BYTES)
+
+    // Reading an older file keeps working without mutating it on disk.
+    expect(await store.readAvatarDataUrl(BOT, legacyFile)).toBe(
+      `data:image/webp;base64,${PNG_BYTES.toString('base64')}`,
+    )
+    expect(readFileSync(path.join(botDir, legacyFile))).toEqual(PNG_BYTES)
+  })
+})

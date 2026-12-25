@@ -2516,6 +2516,13 @@ export function compareBotQueue(
   return botQueueKey(a) - botQueueKey(b)
 }
 
+/** Whether `request` failed, still counts as the result of its task, and was not seen yet. */
+export function isUnseenBotFailure(
+  request: Pick<BotRequest, 'status' | 'failureSeen' | 'supersededBy'>,
+): boolean {
+  return request.status === 'failed' && request.failureSeen === false && !request.supersededBy
+}
+
 /** The task a request belongs to: its first attempt's id. */
 export function botTaskIdOf(request: Pick<BotRequest, 'id' | 'taskId'>): string {
   return request.taskId ?? request.id

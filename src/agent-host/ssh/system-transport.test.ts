@@ -509,17 +509,21 @@ describe('SystemSshTransport and SSH problem classification', () => {
       home: dir,
       platform: 'linux',
     })
-    await expect(
-      unverifiedTransport.exec({
-        sessionId: 's4',
-        server,
-        allServers: [server],
-        credentials: [],
-        secrets,
-        command: 'id',
-      }),
-    ).rejects.toBeInstanceOf(SshUnverifiedHostError)
-    unverifiedTransport.disconnectAll()
+    try {
+      await expect(
+        unverifiedTransport.exec({
+          sessionId: 's4',
+          server,
+          allServers: [server],
+          credentials: [],
+          secrets,
+          command: 'id',
+        }),
+      ).rejects.toBeInstanceOf(SshUnverifiedHostError)
+    } finally {
+      unverifiedTransport.disconnectAll()
+      await unverifiedTransport.flushTeardowns()
+    }
 
     const changedTransport = new SystemSshTransport({
       dataPath: dir,
@@ -528,17 +532,21 @@ describe('SystemSshTransport and SSH problem classification', () => {
       home: dir,
       platform: 'linux',
     })
-    await expect(
-      changedTransport.exec({
-        sessionId: 's5',
-        server,
-        allServers: [server],
-        credentials: [],
-        secrets,
-        command: 'id',
-      }),
-    ).rejects.toBeInstanceOf(SshHostKeyMismatchError)
-    changedTransport.disconnectAll()
+    try {
+      await expect(
+        changedTransport.exec({
+          sessionId: 's5',
+          server,
+          allServers: [server],
+          credentials: [],
+          secrets,
+          command: 'id',
+        }),
+      ).rejects.toBeInstanceOf(SshHostKeyMismatchError)
+    } finally {
+      changedTransport.disconnectAll()
+      await changedTransport.flushTeardowns()
+    }
   })
 
   it('probes ready, new host key, host key changed, sign-in failed, unreachable, and git-only states', async () => {

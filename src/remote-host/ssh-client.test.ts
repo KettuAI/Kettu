@@ -1,0 +1,330 @@
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import os from 'node:os'
+import path from 'node:path'
+import { afterEach, describe, expect, it, vi } from 'vitest'
+import { generateKeyPair } from '@shared/remote/noise'
+import { ActivityLog } from './activity'
+import { HostClient } from './client'
+import { DeviceStore } from './devices'
+import { DiscoveryRequests } from './discovery'
+import { HostStore } from './hosts'
+import { LoopbackListener } from './loopback'
+import { PairingCodes } from './pairing'
+import { RemoteServer } from './server'
+import type { SshProgram } from './ssh'
+import { memoryPorts } from './testing/memory'
+
+const log = (): void => {}
+const cleanups: (() => Promise<void> | void)[] = []
+
+afterEach(async () => {
+  for (const cleanup of cleanups.splice(0).reverse()) await cleanup()
+})
+
+function tempDir(prefix: string): string {
+  const dir = mkdtempSync(path.join(os.tmpdir(), prefix))
+  cleanups.push(() => rmSync(dir, { recursive: true, force: true }))
+  return dir
+}
+
+function readLog(filePath: string): string[] {
+  try {
+    return readFileSync(filePath, 'utf8')
+      .split('\n')
+      .filter((line) => line.length > 0)
+  } catch {
+    return []
+  }
+}
+
+/**
+ * Creates a fake `ssh` Node script supporting `-W host:port` stdio forwarding and `sh -s` setup
+ * probes while recording every invocation to `logPath`.
+ */
+function makeFakeSshProgram(
+  dir: string,
+  hostInfo: { publicKey: string; port: number; version: string },
+  logPath: string,
+): SshProgram {
+  const scriptPath = path.join(dir, 'fake-ssh.cjs')
+  writeFileSync(
+    scriptPath,
+    `
+const fs = require('node:fs');
+const net = require('node:net');
+const args = process.argv.slice(2);
+const info = ${JSON.stringify(hostInfo)};
+const logPath = ${JSON.stringify(logPath)};
+const wIdx = args.indexOf('-W');
+if (wIdx !== -1) {
+  const target = args[wIdx + 1] || '';
+  fs.appendFileSync(logPath, 'forward:' + target + '\\n');
+  const port = Number(target.split(':').pop());
+  const sock = net.createConnection({ host: '127.0.0.1', port });
+  sock.on('connect', () => {
+    process.stdin.pipe(sock);
+    sock.pipe(process.stdout);
+  });
+  sock.on('close', () => process.exit(0));
+  sock.on('error', () => {
+    process.stderr.write('channel 0: open failed: connect failed: Connection refused\\n');
+    process.exit(255);
+  });
+  process.stdin.on('end', () => sock.end());
+  return;
+}
+fs.appendFileSync(logPath, 'cmd:' + (args[args.length - 1] || '') + '\\n');
+let stdin = '';
+process.stdin.setEncoding('utf8');
+process.stdin.on('data', (chunk) => { stdin += chunk; });
+process.stdin.on('end', () => {
+  if (stdin.includes('kettu-ssh system')) {
+    process.stdout.write('kettu-ssh system Linux x86_64\\n');
+    process.stdout.write('kettu-ssh version ' + info.version + '\\n');
+    process.stdout.write('kettu-ssh host ' + JSON.stringify({
+      publicKey: info.publicKey,
+      name: 'cloud-sandbox',
+      platform: 'linux',
+      version: info.version,
+      port: info.port,
+      service: true,
+    }) + '\\n');
+  }
+  process.exit(0);
+});
+`,
+    'utf8',
+  )
+  return { command: process.execPath, args: [scriptPath] }
+}
+
+async function createSshServer(
+  hostDir: string,
+  hostKey: Awaited<ReturnType<typeof generateKeyPair>>,
+  devicePub: string,
+) {
+  const devices = await DeviceStore.load(hostDir, log)
+  await devices.add({
+    publicKey: devicePub,
+    name: 'MacBook',
+    kind: 'desktop',
+    platform: 'darwin',
+    model: '',
+  })
+  const server = new RemoteServer({
+    staticKey: hostKey,
+    devices,
+    activity: await ActivityLog.load(hostDir, log),
+    pairing: new PairingCodes({
+      hostKey: hostKey.publicKey,
+      addresses: () => [],
+      relay: () => null,
+      send: () => {},
+    }),
+    discovery: new DiscoveryRequests({ send: () => {} }),
+    host: { name: 'cloud-sandbox', platform: 'linux', version: '0.1.90' },
+    uploads: path.join(hostDir, 'uploads'),
+    openAgentPort: async () => memoryPorts()[0],
+    relay: () => null,
+    changed: () => {},
+    log,
+  })
+  const loopback = await LoopbackListener.start(server, null, log)
+  return { server, loopback, port: loopback.port! }
+}
+
+describe('HostClient SSH startup mode and disconnect lifecycle', () => {
+  it('enforces on_demand standby, manual disconnect, sandbox drop without reconnect, and address change preservation', async () => {
+    const hostDir = tempDir('kettu-ssh-host-')
+    const clientDir = tempDir('kettu-ssh-client-')
+    const logPath = path.join(clientDir, 'ssh-calls.log')
+    const hostKey = await generateKeyPair()
+    const deviceKey = await generateKeyPair()
+    const hostPub = Buffer.from(hostKey.publicKey).toString('base64')
+    const devicePub = Buffer.from(deviceKey.publicKey).toString('base64')
+
+    const { server, loopback, port } = await createSshServer(hostDir, hostKey, devicePub)
+    cleanups.push(() => loopback.stop())
+    cleanups.push(() => server.stop('stopping'))
+
+    const ssh = makeFakeSshProgram(
+      clientDir,
+      { publicKey: hostPub, port, version: '0.1.90' },
+      logPath,
+    )
+    const hosts = await HostStore.load(clientDir, log)
+    const added = (await hosts.add({
+      publicKey: hostPub,
+      name: 'cloud-sandbox',
+      platform: 'linux',
+      version: '0.1.90',
+      deviceName: 'MacBook',
+      addresses: [],
+      ssh: { target: 'dev@sandbox', port, startup: 'on_demand' },
+    }))!
+
+    const client = new HostClient({
+      key: deviceKey,
+      hosts,
+      ssh,
+      client: { kind: 'desktop', version: '0.1.90', platform: 'darwin' },
+      name: () => 'MacBook',
+      account: () => null,
+      openMainPort: async () => memoryPorts()[0],
+      changed: () => {},
+      pairing: () => {},
+      log,
+      retryDelay: () => 20,
+      networkCheckMs: null,
+      autoHealMs: null,
+    })
+    cleanups.push(() => client.stop())
+
+    // 1. on_demand starts in standby without spawning ssh; resume() and retryOffline() must not wake it.
+    client.start()
+    expect(client.statusOf(added.id)?.connection).toEqual({
+      state: 'offline',
+      sshPaused: 'idle',
+    })
+    client.resume()
+    client.retryOffline()
+    await new Promise((resolve) => setTimeout(resolve, 60))
+    expect(readLog(logPath)).toEqual([])
+    expect(client.statusOf(added.id)?.connection).toEqual({
+      state: 'offline',
+      sshPaused: 'idle',
+    })
+
+    // 2. Switching startup to on_launch wakes and connects, and clears default startup from storage.
+    expect(await client.manageSsh(added.id, { kind: 'startup', startup: 'on_launch' })).toEqual({
+      ok: true,
+    })
+    await vi.waitFor(() => {
+      expect(client.statusOf(added.id)?.connection.state).toBe('online')
+    })
+    expect(hosts.get(added.id)?.ssh?.startup).toBeUndefined()
+
+    // 3. Explicit disconnect drops ssh -W, marks disconnected, and suppresses resume() / retryOffline().
+    expect(client.disconnect(added.id)).toBe(true)
+    expect(client.statusOf(added.id)?.connection).toEqual({
+      state: 'offline',
+      disconnected: true,
+    })
+    const callsAfterDisconnect = readLog(logPath).length
+    client.resume()
+    client.retryOffline()
+    await new Promise((resolve) => setTimeout(resolve, 60))
+    expect(readLog(logPath).length).toBe(callsAfterDisconnect)
+
+    // 4. Explicit reconnect connects cleanly again.
+    expect(await client.manageSsh(added.id, { kind: 'reconnect' })).toEqual({ ok: true })
+    await vi.waitFor(() => {
+      expect(client.statusOf(added.id)?.connection.state).toBe('online')
+    })
+
+    // 5. Switching to manual keeps the active session open; when the remote host drops (e.g. sandbox sleep),
+    // the client returns to standby without retrying.
+    expect(await client.manageSsh(added.id, { kind: 'startup', startup: 'manual' })).toEqual({
+      ok: true,
+    })
+    expect(hosts.get(added.id)?.ssh?.startup).toBe('manual')
+    expect(client.statusOf(added.id)?.connection.state).toBe('online')
+
+    const callsBeforeDrop = readLog(logPath).length
+    await server.stop('stopping')
+    await loopback.stop()
+    await vi.waitFor(() => {
+      expect(client.statusOf(added.id)?.connection).toEqual({
+        state: 'offline',
+        sshPaused: 'idle',
+      })
+    })
+    // Wait several retryDelay windows and trigger resume/retryOffline: no reconnect dials may fire.
+    await new Promise((resolve) => setTimeout(resolve, 120))
+    client.resume()
+    client.retryOffline()
+    await new Promise((resolve) => setTimeout(resolve, 60))
+    expect(readLog(logPath).length).toBe(callsBeforeDrop)
+
+    // 6. Changing SSH address preserves startup policy and does not start a forward tunnel while paused.
+    expect(
+      await client.manageSsh(added.id, {
+        kind: 'address',
+        address: { target: 'dev@sandbox-new', sshPort: 2222 },
+      }),
+    ).toEqual({ ok: true })
+    expect(hosts.get(added.id)?.ssh).toEqual({
+      target: 'dev@sandbox-new',
+      sshPort: 2222,
+      port,
+      startup: 'manual',
+    })
+    await new Promise((resolve) => setTimeout(resolve, 60))
+    expect(readLog(logPath).filter((line) => line.startsWith('forward:')).length).toBe(
+      callsBeforeDrop,
+    )
+    expect(client.statusOf(added.id)?.connection).toEqual({
+      state: 'offline',
+      sshPaused: 'idle',
+    })
+  })
+
+  it('cancels retry backoff immediately when switching an offline on_launch SSH host to on_demand', async () => {
+    const clientDir = tempDir('kettu-ssh-backoff-')
+    const logPath = path.join(clientDir, 'ssh-calls.log')
+    const hostKey = await generateKeyPair()
+    const deviceKey = await generateKeyPair()
+    const hostPub = Buffer.from(hostKey.publicKey).toString('base64')
+
+    // Point at a closed port so on_launch fails and enters backoff.
+    const ssh = makeFakeSshProgram(
+      clientDir,
+      { publicKey: hostPub, port: 1, version: '0.1.90' },
+      logPath,
+    )
+    const hosts = await HostStore.load(clientDir, log)
+    const added = (await hosts.add({
+      publicKey: hostPub,
+      name: 'sleeping-box',
+      platform: 'linux',
+      version: '0.1.90',
+      deviceName: 'MacBook',
+      addresses: [],
+      ssh: { target: 'dev@sleeping-box', port: 1 },
+    }))!
+
+    const client = new HostClient({
+      key: deviceKey,
+      hosts,
+      ssh,
+      client: { kind: 'desktop', version: '0.1.90', platform: 'darwin' },
+      name: () => 'MacBook',
+      account: () => null,
+      openMainPort: async () => memoryPorts()[0],
+      changed: () => {},
+      pairing: () => {},
+      log,
+      retryDelay: () => 50,
+      networkCheckMs: null,
+      autoHealMs: null,
+    })
+    cleanups.push(() => client.stop())
+
+    client.start()
+    await vi.waitFor(() => {
+      expect(client.statusOf(added.id)?.connection).toEqual({ state: 'offline' })
+    })
+
+    // Switching to on_demand must cancel the pending retry timer and move to standby immediately.
+    expect(await client.manageSsh(added.id, { kind: 'startup', startup: 'on_demand' })).toEqual({
+      ok: true,
+    })
+    expect(client.statusOf(added.id)?.connection).toEqual({
+      state: 'offline',
+      sshPaused: 'idle',
+    })
+    const callsAfterSwitch = readLog(logPath).length
+    await new Promise((resolve) => setTimeout(resolve, 180))
+    expect(readLog(logPath).length).toBe(callsAfterSwitch)
+  })
+})

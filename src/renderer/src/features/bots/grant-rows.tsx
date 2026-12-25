@@ -62,7 +62,7 @@ import {
 } from '@renderer/stores/hosts'
 import { isProjectRepository } from '@renderer/stores/project-repos'
 import { useProjectsStore } from '@renderer/stores/projects'
-import { platformName } from './bot-page-model'
+import { platformName, type BotTargetsQuery } from './bot-page-model'
 import '@renderer/features/settings/ssh-servers/ssh-servers.css'
 
 function hostOf(targets: readonly BotHostTarget[], hostId: string | null) {
@@ -291,6 +291,7 @@ export function AddGrantRow({
   home,
   grants,
   targets,
+  targetsQuery,
   servers,
   kind = 'projects',
   level = 'read',
@@ -300,12 +301,16 @@ export function AddGrantRow({
   home: string | null
   grants: readonly BotGrant[]
   targets: readonly BotHostTarget[]
+  targetsQuery?: BotTargetsQuery
   servers: readonly ManagedSshServer[]
   kind?: 'projects' | 'ssh'
   level?: BotGrantLevel
   label: string
   onAdd: (grants: BotGrant[]) => void
 }) {
+  const targetsLoading = targetsQuery?.loading
+  const targetsError = targetsQuery?.error ?? null
+  const onRetryTargets = targetsQuery?.retry
   const { t } = useTranslation('bots')
   const checkFolder = useBotsStore((s) => s.checkFolder)
   const [open, setOpen] = useState(false)
@@ -596,9 +601,43 @@ export function AddGrantRow({
                     </ComboboxGroup>
                   )
                 })}
-                {targets.length === 0 && (
+                {targets.length === 0 && targetsError ? (
+                  <div className="kbg-pop__none" role="alert">
+                    <span className="text-destructive">{t('grants.loadFailed')}</span>
+                    {onRetryTargets && (
+                      <button
+                        type="button"
+                        className="kbg-pop__link"
+                        onClick={(event) => {
+                          event.preventDefault()
+                          event.stopPropagation()
+                          onRetryTargets()
+                        }}
+                      >
+                        {t('unavailable.retry')}
+                      </button>
+                    )}
+                  </div>
+                ) : targets.length === 0 && targetsLoading !== false ? (
                   <p className="px-2 py-1.5 text-ui text-muted-foreground">{t('grants.loading')}</p>
-                )}
+                ) : targets.length === 0 ? (
+                  <div className="kbg-pop__none">
+                    <span>{t('grants.noComputers')}</span>
+                    {onRetryTargets && (
+                      <button
+                        type="button"
+                        className="kbg-pop__link"
+                        onClick={(event) => {
+                          event.preventDefault()
+                          event.stopPropagation()
+                          onRetryTargets()
+                        }}
+                      >
+                        {t('unavailable.retry')}
+                      </button>
+                    )}
+                  </div>
+                ) : null}
                 <ComboboxSeparator />
                 <ComboboxItem value={FOLDER_ITEM} className="pr-2">
                   <Glyph icon={FolderAddIcon} className="kettu-menu-mark" />

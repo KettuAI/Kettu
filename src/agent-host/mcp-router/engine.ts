@@ -1076,6 +1076,7 @@ export class Link {
   >()
   /** The link's tool calls not yet answered, by its own id, for their records. */
   private readonly calls = new Map<Id, { tool: string; at: number; refused?: boolean }>()
+  private inputEnded = false
   private closed = false
 
   constructor(
@@ -1087,6 +1088,22 @@ export class Link {
     instance.attach(this)
     down.onmessage = (message) => this.received(message)
     down.onclose = () => this.close()
+    if ('oninputend' in down) {
+      ;(down as Transport & { oninputend?: () => void }).oninputend = () => this.endInput()
+    }
+  }
+
+  /**
+   * The client closed its input side while waiting for in-flight replies: stop accepting new
+   * client messages and immediately fail any server-to-client requests it can no longer answer.
+   */
+  endInput(): void {
+    if (this.closed || this.inputEnded) return
+    this.inputEnded = true
+    for (const [id, asked] of this.asked) {
+      asked.resolve(errorResponse(id, INTERNAL_ERROR, 'The client disconnected'))
+    }
+    this.asked.clear()
   }
 
   close(): void {
@@ -1219,7 +1236,7 @@ export class Link {
   ): Promise<Response | null> {
     const id = `kettu-ask-${this.nextAsk++}`
     return new Promise((resolve) => {
-      if (this.closed) {
+      if (this.closed || this.inputEnded) {
         resolve(errorResponse(id, INTERNAL_ERROR, 'The client disconnected'))
         return
       }
@@ -1265,6 +1282,7 @@ export class Link {
   }
 
   private received(raw: unknown): void {
+    if (this.closed || this.inputEnded) return
     const message = readMessage(raw)
     if (!message) return
     this.lastActive = Date.now()

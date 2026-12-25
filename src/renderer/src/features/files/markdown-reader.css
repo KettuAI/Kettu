@@ -147,8 +147,9 @@
 .kd-prose div[data-raw][data-drawn][data-html-block] details > :last-child {
   margin-bottom: 0;
 }
-.kd-prose div[data-raw][data-drawn][data-html-block] table {
-  margin: 4px 0 1em;
+.kd-prose div[data-raw][data-drawn][data-html-block] details .tableWrapper {
+  margin-inline: 0;
+  padding-left: 0;
 }
 
 /* 远程 http(s) 图片在离线安全策略下降级为轻量徽章，保留 alt 文案与外层链接可点击性。 */

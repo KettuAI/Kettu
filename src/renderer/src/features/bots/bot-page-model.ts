@@ -1,7 +1,7 @@
 // What New Bot and a Bot's settings read and work out: the computers and SSH servers a Bot can be
 // granted, the agents that can run it and a role's summary.
 
-import { useEffect, useMemo } from 'react'
+import { useCallback, useEffect, useMemo } from 'react'
 import { useShallow } from 'zustand/react/shallow'
 import type { AgentStatus } from '@shared/agent-host'
 import { deduplicateBotGrants } from '@shared/bot-grants'
@@ -10,6 +10,11 @@ import type { Platform } from '@shared/platform'
 import type { ManagedSshServer } from '@shared/ssh-vault'
 import { canStart, menuAgents } from '@renderer/features/session/new-session/start-options'
 import { agentsOn, usableAgents, useAgentsStore } from '@renderer/stores/agents'
+import {
+  selectBotTargets,
+  selectBotTargetsSnapshot,
+  type BotTargetsSnapshot,
+} from '@renderer/stores/bot-targets'
 import { useBotsStore } from '@renderer/stores/bots'
 import { hostScope, LOCAL_SCOPE } from '@renderer/stores/host-scope'
 import { refreshSshVault, useHostSshState } from '@renderer/stores/ssh-vault'
@@ -30,14 +35,39 @@ export function useBotChannels(botId: string): BotChannelView[] {
   return home === null ? local : (remote ?? NO_CHANNELS)
 }
 
-/** The computers a Bot can be granted, as its home host lists them, read once on mount. */
-export function useBotTargets(home: string | null): BotHostTarget[] {
-  const targets = useBotsStore((s) => s.targets)
+/** Cached target computers for `home`, or empty when the store holds another host's targets. */
+export function useCachedBotTargets(home: string | null): BotHostTarget[] {
+  return useBotsStore((s) => selectBotTargets(s, home))
+}
+
+export interface BotTargetsQuery extends BotTargetsSnapshot {
+  retry: () => void
+}
+
+/**
+ * Reads cached targets plus loading/error state and a retry action for `home` without triggering
+ * a fetch on mount. Reports an empty loading state whenever another host's targets are cached.
+ */
+export function useBotTargetsSnapshot(home: string | null): BotTargetsQuery {
+  const snapshot = useBotsStore(useShallow((s) => selectBotTargetsSnapshot(s, home)))
+  const refreshTargets = useBotsStore((s) => s.refreshTargets)
+  const retry = useCallback(() => {
+    void refreshTargets(home, { force: true })
+  }, [refreshTargets, home])
+  return useMemo(() => ({ ...snapshot, retry }), [snapshot, retry])
+}
+
+/**
+ * The computers a Bot can be granted, as its home host lists them, read on mount and when `home`
+ * changes. Reports an empty loading state whenever the store holds another host's targets.
+ */
+export function useBotTargets(home: string | null): BotTargetsQuery {
+  const query = useBotTargetsSnapshot(home)
   const refreshTargets = useBotsStore((s) => s.refreshTargets)
   useEffect(() => {
     void refreshTargets(home)
   }, [refreshTargets, home])
-  return targets
+  return query
 }
 
 /** The SSH servers Kettu holds on the Bot's home host. */

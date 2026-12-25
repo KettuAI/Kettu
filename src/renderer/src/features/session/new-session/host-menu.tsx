@@ -87,7 +87,15 @@ export function HostMenuContent({
             <HostIcon platform={host.platform} />
             <span className="k-host-menu__name">{host.name}</span>
             {isAway(host.connection) ? (
-              <span className="k-host-menu__offline">{t('newSession.hostOffline')}</span>
+              <span className="k-host-menu__offline">
+                {host.connection.state === 'offline' && host.connection.disconnected
+                  ? ts('hosts.state.disconnected')
+                  : host.connection.state === 'offline' && host.connection.sshPaused
+                    ? ts(`hosts.state.ssh.${host.connection.sshPaused}`)
+                    : host.connection.state === 'offline' && host.connection.wslPaused
+                      ? ts(`hosts.state.wsl.${host.connection.wslPaused}`)
+                      : t('newSession.hostOffline')}
+              </span>
             ) : (
               <HostMenuLoad hostId={host.id} watch={host.connection.state === 'online'} />
             )}

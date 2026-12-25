@@ -239,8 +239,22 @@ export function hasTurnStreamActivity(
   thread: Pick<ThreadState, 'byId'>,
   patches: readonly Patch[],
   effects: readonly MapperEffect[],
+  turnEntryId?: string | null,
 ): boolean {
-  for (const patch of patches) {
+  let start = 0
+  if (turnEntryId) {
+    // When history is prepended ahead of the active turn's user entry in the same batch,
+    // only patches after that re-added user entry belong to this turn.
+    for (let i = patches.length - 1; i >= 0; i--) {
+      const patch = patches[i]!
+      if (patch.op === 'entry.add' && patch.entry.id === turnEntryId) {
+        start = i + 1
+        break
+      }
+    }
+  }
+  for (let i = start; i < patches.length; i++) {
+    const patch = patches[i]!
     if (patch.op === 'entry.add') {
       if (TURN_STREAM_ACTIVITY_ENTRY_KINDS.has(patch.entry.kind)) return true
     } else if (patch.op === 'entry.appendText' && patch.text !== '') {
