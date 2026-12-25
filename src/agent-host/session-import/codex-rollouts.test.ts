@@ -209,4 +209,72 @@ describe('compressed Codex rollouts (#10105)', () => {
     expect((await codexDiskReader.list(context())).sessions).toHaveLength(400)
     if (process.env.MEASURE) console.log({ first, again: performance.now() - started - first })
   })
+
+  it('excludes Guardian review and subagent rollouts (.jsonl and .zst) while keeping user threads titled Guardian review (#11345)', async () => {
+    const metaHistory = (n: number, meta: Record<string, unknown>, prompt: string): string =>
+      [
+        line('session_meta', { id: idOf(n), cwd: home, timestamp: at, ...meta }),
+        line('event_msg', { type: 'user_message', message: prompt }),
+        line('event_msg', { type: 'agent_message', message: 'ok' }),
+      ].join('')
+
+    const guardianBoth = metaHistory(
+      1,
+      { thread_source: 'guardian_review', source: { subagent: { other: 'guardian' } } },
+      'Review proposed command',
+    )
+    const guardianPath = await write(nameOf(1), guardianBoth)
+    await write(
+      nameOf(2),
+      metaHistory(2, { source: { subagent: { other: 'guardian' } } }, 'Guardian review'),
+    )
+    await write(nameOf(3), metaHistory(3, { thread_source: 'guardian_review' }, 'Guardian review'))
+    await write(
+      `${nameOf(4)}.zst`,
+      zstdCompressSync(
+        metaHistory(
+          4,
+          { thread_source: 'guardian_review', source: { subagent: { other: 'guardian' } } },
+          'Compressed guardian review',
+        ),
+      ),
+    )
+    await write(
+      nameOf(5),
+      metaHistory(
+        5,
+        { source: { subagent: { thread_spawn: { parent_thread_id: idOf(10) } } } },
+        'Spawned child task',
+      ),
+    )
+    await write(nameOf(6), metaHistory(6, { source: { subagent: 'review' } }, 'Internal review'))
+    await write(nameOf(7), metaHistory(7, { source: { subagent: 'compact' } }, 'Compaction'))
+    await write(nameOf(10), metaHistory(10, { source: 'cli' }, 'Guardian review'))
+    await writeFile(
+      path.join(codexDir, 'session_index.jsonl'),
+      `${JSON.stringify({ id: idOf(10), thread_name: 'Guardian review', updated_at: at })}\n`,
+    )
+
+    const listed = await codexDiskReader.list(context())
+    expect(listed.unreadable ?? 0).toBe(0)
+    expect(listed.sessions.map((s) => s.nativeSessionId)).toEqual([idOf(10)])
+    expect(listed.sessions[0]?.title).toBe('Guardian review')
+
+    const discovered = await makeService().discover({ harnessIds: ['codex'] })
+    expect(discovered.total).toBe(1)
+    expect(discovered.sessions.map((s) => s.acpSessionId)).toEqual([idOf(10)])
+    expect(discovered.projects).toEqual([
+      expect.objectContaining({ path: home, sessionCount: 1, importableCount: 1 }),
+    ])
+
+    const searched = await makeService().discover({
+      harnessIds: ['codex'],
+      query: 'Guardian review',
+    })
+    expect(searched.total).toBe(1)
+    expect(searched.sessions.map((s) => s.acpSessionId)).toEqual([idOf(10)])
+
+    // Original rollout file on disk remains untouched.
+    expect(await readFile(guardianPath, 'utf8')).toBe(guardianBoth)
+  })
 })
