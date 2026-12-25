@@ -241,6 +241,8 @@ body[data-sidebar-sorting]
 .kettu-pg-head__name {
   min-width: 0;
   overflow: hidden;
+  /* The field that renames it has the same, so the name keeps its place. */
+  line-height: 1.4;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
@@ -307,6 +309,7 @@ body[data-sidebar-sorting]
   background: transparent;
   font-size: var(--text-small);
   font-weight: var(--weight-medium);
+  line-height: 1.4;
   color: var(--ink);
   outline: none;
 }
