@@ -19,6 +19,7 @@ import {
 } from 'node:fs/promises'
 import path from 'node:path'
 import { isValidBaseRef, normalizeWorktreeBaseBranch } from '@shared/branch-name'
+import { sniffBotAvatarMime } from '@shared/bot-avatar-image'
 import {
   AVATAR_PACK_MAX_IMAGE_BYTES,
   AVATAR_PACK_STATES,
@@ -2510,7 +2511,7 @@ export class BotStorage {
     return rename(from, to)
   }
 
-  /** Saves an uploaded custom avatar after validating MIME type and <= 64 KB limit. */
+  /** Saves an uploaded custom avatar after validating format header and <= 64 KB limit. */
   async saveAvatar(
     botId: string,
     mimeType: BotAvatarMimeType,
@@ -2524,9 +2525,13 @@ export class BotStorage {
     if (bytes.byteLength === 0 || bytes.byteLength > BOT_AVATAR_MAX_BYTES) {
       throw new Error(`Avatar image must be between 1 byte and ${BOT_AVATAR_MAX_BYTES} bytes`)
     }
+    const actualMime = sniffBotAvatarMime(bytes)
+    if (!actualMime) {
+      throw new Error('Unsupported avatar image format')
+    }
     const dir = this.botDir(botId)
     await mkdir(dir, { recursive: true })
-    const fileName = avatarFileName('avatar', AVATAR_EXT[mimeType], bytes)
+    const fileName = avatarFileName('avatar', AVATAR_EXT[actualMime], bytes)
     await writeFile(path.join(dir, fileName), bytes)
     return fileName
   }
