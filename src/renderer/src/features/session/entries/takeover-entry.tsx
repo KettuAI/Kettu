@@ -81,12 +81,12 @@ export const TakeoverEntry = memo(function TakeoverEntry({ sessionId, entryId }:
       >
         <MarkerIcon className="size-3.5">{icon}</MarkerIcon>
         <MarkerContent className="inline-flex items-center gap-1 group-hover/takeover:text-foreground">
-          {text}
+          <span className="min-w-0">{text}</span>
           <HugeiconsIcon
             icon={ArrowRight01Icon}
             strokeWidth={1.9}
             aria-hidden
-            className="size-3 transition-transform duration-(--duration-fast) group-data-panel-open/takeover:rotate-90"
+            className="size-3 shrink-0 transition-transform duration-(--duration-fast) group-data-panel-open/takeover:rotate-90"
           />
         </MarkerContent>
       </Marker>

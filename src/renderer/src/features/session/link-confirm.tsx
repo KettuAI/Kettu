@@ -243,18 +243,21 @@ export function LinkConfirmHost() {
 export function ConfirmedLink({
   url,
   preserveText,
+  preview,
   children,
   'data-icon-gap-start': iconGapStart,
   'data-icon-gap-end': iconGapEnd,
 }: {
   url: string
   preserveText?: boolean
+  preview?: boolean
   children?: ReactNode
 } & IconGapProps) {
   return (
     <WebLink
       url={url}
       preserveText={preserveText}
+      preview={preview}
       confirm={LinkConfirm}
       data-icon-gap-start={iconGapStart}
       data-icon-gap-end={iconGapEnd}

@@ -771,6 +771,52 @@ describe('device streams', () => {
     ).toBe(true)
   })
 
+  it('allows reopening a physical iOS stream after a start_timeout failure', async () => {
+    const phone: FoundDevice = {
+      id: 'ios:00008150-TIMEOUT-TEST',
+      platform: 'ios',
+      kind: 'physical',
+      name: 'iPhone',
+      osVersion: '18.5',
+      model: 'iPhone17,1',
+      state: 'connected',
+      connection: 'usb',
+      problems: [],
+      target: '00008150-TIMEOUT-TEST',
+    }
+    fake.devices.push(phone)
+    const devices = manager()
+    await devices.open(phone.id, 's1')
+
+    let failFirst!: (error: Error) => void
+    fake.starting = new Promise<void>((_resolve, reject) => (failFirst = reject))
+    const first = devices.watch('p1', phone.id, 's1')
+    const concurrent = devices.watch('p2', phone.id, 's1')
+    for (let i = 0; i < 50 && fake.drivers.length === 0; i++) {
+      await Promise.resolve()
+    }
+    expect(fake.drivers).toHaveLength(1)
+    failFirst(new DriverError('start_timeout', 'The phone screen did not start.'))
+
+    await expect(first).rejects.toMatchObject({
+      code: 'unavailable',
+      data: { reason: 'start_timeout' },
+    })
+    await expect(concurrent).rejects.toMatchObject({
+      code: 'unavailable',
+      data: { reason: 'start_timeout' },
+    })
+    expect(fake.drivers[0]!.stopped).toBe(true)
+    expect(devices.isWatched(phone.id)).toBe(false)
+
+    // Retrying must start a fresh driver rather than reusing the timed-out startup promise.
+    fake.starting = null
+    await expect(devices.watch('p1', phone.id, 's1')).resolves.toEqual({ screen: null })
+    expect(fake.drivers).toHaveLength(2)
+    expect(fake.drivers[1]!.stopped).toBe(false)
+    expect(devices.isWatched(phone.id)).toBe(true)
+  })
+
   it('cleans up watcher registration and stops the stream when closed during ensureLive() (#11618)', async () => {
     let releaseEnv!: () => void
     let holdEnv = false

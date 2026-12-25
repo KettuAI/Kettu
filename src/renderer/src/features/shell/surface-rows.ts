@@ -6,7 +6,6 @@ import {
   ComputerPhoneSyncIcon,
   ComputerTerminal01Icon,
   DashboardSquare02Icon,
-  Folder01Icon,
   GitBranchIcon,
   ShapesIcon,
   StackStarIcon,
@@ -17,6 +16,7 @@ import { useShallow } from 'zustand/react/shallow'
 import { botWorkVisibility } from '@shared/bots'
 import { isSummaryBotWorkReadOnly, useBotsStore } from '@renderer/stores/bots'
 import { KIND_ICON } from '@renderer/features/artifacts/kinds'
+import { FILES_ICON } from '@renderer/features/files/files-icon'
 import { languageText } from '@renderer/features/plugin-views/plugin-text'
 import { artifactKind } from '@renderer/features/artifacts/model'
 import { threadArtifacts, type BoardArtifact } from '@renderer/features/board/board-model'
@@ -76,7 +76,7 @@ export const SURFACE_ICON: Record<SurfaceRowId | SingleTab, IconSvgElement> = {
   terminal: ComputerTerminal01Icon,
   browser: BrowserIcon,
   devices: ComputerPhoneSyncIcon,
-  files: Folder01Icon,
+  files: FILES_ICON,
   git: GitBranchIcon,
   board: DashboardSquare02Icon,
   swarm: SWARM_ICON,

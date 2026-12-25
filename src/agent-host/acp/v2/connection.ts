@@ -89,6 +89,7 @@ import {
   hasToolContent,
   isStopReason,
   mergeConfig,
+  previewContext,
   type MapperOutput,
 } from '../../session-updates'
 import { AcpMetrics } from '../acp-metrics'
@@ -221,6 +222,7 @@ import {
   mapV2AuthMethod,
   mapV2Commands,
   mapV2Config,
+  mapV2PermissionOptions,
   mapV2PermissionRequest,
   mapV2SessionUpdate,
   mapV2TokenTotals,
@@ -898,18 +900,19 @@ export class AcpV2Connection implements AgentConnection {
               )
             : titledMcpTool(unwrappedTool, unwrappedTool.title)
         }
-        const mapped = mapV2PermissionRequest(permissionParams, context, {
-          sessionId: ctx.params.sessionId,
-          terminals: this.terminals,
-          echoedUserMessages: run.echoedUserMessages,
-        })
         if (this.isSessionFullAccess(ctx.params.sessionId, target)) {
+          const mappedOptions = mapV2PermissionOptions(permissionParams.options)
           const allowOption =
-            mapped.options.find((option) => option.kind === 'allow_once') ??
-            mapped.options.find((option) => option.kind === 'allow_always')
+            mappedOptions.find((option) => option.kind === 'allow_once') ??
+            mappedOptions.find((option) => option.kind === 'allow_always')
           if (allowOption) {
             // Respect PLUG-7: permission plugins may still deny before auto-allowing.
             if (target.hasPermissionPlugins?.() && target.checkPermissionPlugin) {
+              const mapped = mapV2PermissionRequest(permissionParams, previewContext(context), {
+                sessionId: ctx.params.sessionId,
+                terminals: this.terminals,
+                echoedUserMessages: run.echoedUserMessages,
+              })
               const denied = await target.checkPermissionPlugin(
                 {
                   toolCallId: mapped.toolCallId,
@@ -930,6 +933,11 @@ export class AcpV2Connection implements AgentConnection {
             return { outcome: { outcome: 'selected' as const, optionId: allowOption.id } }
           }
         }
+        const mapped = mapV2PermissionRequest(permissionParams, context, {
+          sessionId: ctx.params.sessionId,
+          terminals: this.terminals,
+          echoedUserMessages: run.echoedUserMessages,
+        })
         let answer: PermissionAnswer
         try {
           answer = await target.requestPermission(

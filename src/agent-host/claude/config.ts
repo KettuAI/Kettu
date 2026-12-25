@@ -655,6 +655,7 @@ export function buildConfig(
         ...(modelId ? { modelId } : {}),
         ...(model.description ? { description: model.description } : {}),
         ...(row?.shownAs ? { shownAs: row.shownAs } : {}),
+        ...model.gateway,
       }
     })
     // A model the settings name that the list leaves out still shows as the one in use.

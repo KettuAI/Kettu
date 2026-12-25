@@ -4,6 +4,7 @@
 // only what may be kept: never a password or a key.
 
 import { useCallback, useEffect, useRef } from 'react'
+import { sameFormDraft } from '@shared/form-draft-match'
 
 interface FormDraft {
   hostId: string | null
@@ -24,6 +25,22 @@ export function keepFormDraft(key: string, hostId: string | null, values: object
 export function dropFormDrafts(key?: string): void {
   if (key === undefined) drafts.clear()
   else drafts.delete(key)
+}
+
+/**
+ * Forgets the draft of `key` only when it still matches `expected`, preserving newer edits written
+ * after an earlier submit was sent.
+ */
+export function dropFormDraftIfMatching<T extends object>(
+  key: string | null,
+  expected: T,
+  matches: (stored: T, expected: T) => boolean = sameFormDraft,
+): boolean {
+  if (key === null) return false
+  const stored = readFormDraft<T>(key)
+  if (stored === null || !matches(stored, expected)) return false
+  drafts.delete(key)
+  return true
 }
 
 /** Forgets the drafts for a computer that is no longer paired. */

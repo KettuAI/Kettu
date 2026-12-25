@@ -3506,6 +3506,40 @@ describe('FilesService move rollback, long-name copy, and long-name atomic write
     const entries = await readdir(root)
     expect(entries.some((name) => name.includes('.kettu-tmp'))).toBe(false)
   })
+
+  it('maps ENAMETOOLONG on create and rename to invalid_params with reason name_too_long and no raw path (#11269)', async () => {
+    const { root, files } = await setup()
+    await writeFile(path.join(root, 'short.txt'), 'hello', 'utf8')
+    const tooLongFile = `${'x'.repeat(300)}.txt`
+    const tooLongDir = 'd'.repeat(300)
+
+    const assertNameTooLong = async (promise: Promise<unknown>) => {
+      let caught: unknown = null
+      try {
+        await promise
+      } catch (error) {
+        caught = error
+      }
+      expect(caught).toMatchObject({
+        code: 'invalid_params',
+        data: { reason: 'name_too_long' },
+      })
+      const message = caught instanceof Error ? caught.message : String(caught)
+      expect(message).not.toContain('ENAMETOOLONG')
+      expect(message).not.toContain(root)
+    }
+
+    await assertNameTooLong(files.create(root, tooLongFile, 'file'))
+    await assertNameTooLong(files.create(root, tooLongDir, 'folder'))
+    await assertNameTooLong(files.create(root, `fresh-parent/${tooLongFile}`, 'file'))
+    expect(await exists(path.join(root, 'fresh-parent'))).toBe(false)
+    await assertNameTooLong(files.create(root, `${tooLongDir}/child.txt`, 'file'))
+    await assertNameTooLong(files.rename(root, 'short.txt', tooLongFile))
+    await assertNameTooLong(files.rename(root, 'short.txt', `fresh-rename/${tooLongFile}`))
+    expect(await exists(path.join(root, 'fresh-rename'))).toBe(false)
+    await assertNameTooLong(files.rename(root, 'short.txt', `${tooLongDir}/short.txt`))
+    expect(await readFile(path.join(root, 'short.txt'), 'utf8')).toBe('hello')
+  })
 })
 
 describe('files.read text encodings (#6679)', () => {

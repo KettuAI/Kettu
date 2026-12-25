@@ -17,6 +17,7 @@ import {
   INLINE_FILE_BYTES,
   isHtmlPath,
   isTextType,
+  newArtifactPathProblem,
   VERSION_BYTES,
   VERSION_FILES,
 } from '@shared/artifact-files'
@@ -921,9 +922,9 @@ type FileSpec =
   | { path: string; source: string }
   | { path: string; remove: true }
 
-function checkedPath(value: unknown, label: string): string {
+function checkedPath(value: unknown, label: string, strict = false): string {
   if (typeof value !== 'string') throw invalid(`${label}: path must be text.`)
-  const problem = artifactPathProblem(value)
+  const problem = strict ? newArtifactPathProblem(value) : artifactPathProblem(value)
   if (problem) throw invalid(`${label}: the path ${JSON.stringify(value)} ${problem}.`)
   return value
 }
@@ -940,7 +941,9 @@ function fileSpecs(o: Args, update: boolean, allowEmptyFiles = false): FileSpec[
     const named = new Set<string>()
     value.forEach((item: unknown, i) => {
       const entry = args(item, keys)
-      const path = checkedPath(entry.path, `files[${i}]`)
+      // New artifacts check every file strictly; updates defer the strict check to `draft` so
+      // legacy files already stored in `base` can still be kept, edited, or removed.
+      const path = checkedPath(entry.path, `files[${i}]`, !update)
       const label = `files[${i}] (${path})`
       if (named.has(path)) throw invalid(`${label}: the path is named twice.`)
       named.add(path)
@@ -1430,6 +1433,7 @@ export class ArtifactTools {
     canvas: Buffer | null = null,
     mergeHead: FoundVersion | null = null,
   ): Promise<Draft> {
+    const existingPaths = new Set(base?.files.map((file) => file.path) ?? [])
     const sizes = new Map(base?.files.map((file) => [file.path, file.size]) ?? [])
     const changed = new Map<string, Buffer | null>()
     const of = base ? ` in version ${base.version.version}` : ''
@@ -1441,6 +1445,10 @@ export class ArtifactTools {
         sizes.delete(spec.path)
         changed.set(spec.path, null)
         continue
+      }
+      if (!existingPaths.has(spec.path)) {
+        const problem = newArtifactPathProblem(spec.path)
+        if (problem) throw invalid(`The path ${JSON.stringify(spec.path)} ${problem}.`)
       }
       const bytes =
         'content' in spec

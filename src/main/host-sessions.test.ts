@@ -44,7 +44,12 @@ function portPair(): [FakePort, FakePort] {
   return [a, b]
 }
 
-const { HostSessions, MAX_CONCURRENT_MEDIA_READS } = await import('./host-sessions')
+const {
+  createOnDemandHostWaker,
+  HostSessions,
+  MAX_CONCURRENT_MEDIA_READS,
+  shouldWakeOnDemandMethod,
+} = await import('./host-sessions')
 
 const HOST_A = 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa'
 const HOST_OFFLINE = 'bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb'
@@ -600,5 +605,121 @@ describe('HostSessions windows', () => {
       ports[i]!.close()
     }
     expect(page.listenerCount('destroyed')).toBe(0)
+  })
+})
+
+describe('HostSessions on-demand wake', () => {
+  it('wakes standby on_demand hosts for explicit interactive RPCs but not passive reads', async () => {
+    const woke: string[] = []
+    const relay = new HostSessions({
+      holdMs: 2_000,
+      wakeOnDemand: (hostId) => {
+        woke.push(hostId)
+        return true
+      },
+    })
+    const [windowEnd, relayWindowEnd] = portPair()
+    const [remoteEnd, relayRemoteEnd] = portPair()
+    const receivedOnWindow: unknown[] = []
+    windowEnd.on('message', ({ data }) => receivedOnWindow.push(data))
+    windowEnd.start()
+    relay.attach(relayWindowEnd)
+
+    // Passive methods must never wake a standby host.
+    expect(shouldWakeOnDemandMethod('sessions.list')).toBe(false)
+    expect(shouldWakeOnDemandMethod('sessions.open')).toBe(false)
+    expect(shouldWakeOnDemandMethod('host.load.watch')).toBe(false)
+    expect(shouldWakeOnDemandMethod('sessions.create')).toBe(true)
+    expect(shouldWakeOnDemandMethod('terminals.create')).toBe(true)
+
+    windowEnd.postMessage({
+      hostId: HOST_A,
+      message: { type: 'request', id: 1, method: 'sessions.list', params: {} },
+    })
+    expect(woke).toEqual([])
+    expect(receivedOnWindow).toContainEqual({
+      kind: 'message',
+      hostId: HOST_A,
+      message: { type: 'error', id: 1, error: expect.objectContaining({ code: 'host_offline' }) },
+    })
+
+    // Interactive RPC wakes the standby host, holds the request, and delivers it once opened.
+    const forwarded: unknown[] = []
+    remoteEnd.on('message', ({ data }) => {
+      forwarded.push(data)
+      const req = data as { id: number }
+      remoteEnd.postMessage({ type: 'response', id: req.id, result: { id: 'sess-new' } })
+    })
+    windowEnd.postMessage({
+      hostId: HOST_A,
+      message: { type: 'request', id: 2, method: 'sessions.create', params: { agentId: 'codex' } },
+    })
+    expect(woke).toEqual([HOST_A])
+    expect(forwarded).toHaveLength(0)
+
+    relay.opened(HOST_A, relayRemoteEnd)
+    expect(forwarded).toHaveLength(1)
+    expect(receivedOnWindow).toContainEqual({
+      kind: 'message',
+      hostId: HOST_A,
+      message: { type: 'response', id: 2, result: { id: 'sess-new' } },
+    })
+
+    relay.close()
+  })
+
+  it('createOnDemandHostWaker wakes on_demand standby hosts and refuses manual/disconnected hosts', async () => {
+    const relay = new HostSessions({ holdMs: 2_000 })
+    const [, relayRemoteEnd] = portPair()
+    const wakeSsh = vi.fn(async () => {
+      queueMicrotask(() => relay.opened(HOST_A, relayRemoteEnd))
+      return { ok: true }
+    })
+    const wakeWsl = vi.fn(async () => ({ ok: true }))
+    const hosts = [
+      {
+        id: HOST_A,
+        publicKey: 'k1',
+        name: 'Sandbox',
+        platform: 'linux' as const,
+        version: '0.1.90',
+        addresses: [],
+        deviceName: 'Mac',
+        addedAt: 1,
+        lastOnlineAt: null,
+        removed: false,
+        ssh: { target: 'dev@sandbox', port: 47821, startup: 'on_demand' as const },
+        connection: { state: 'offline' as const, sshPaused: 'idle' as const },
+      },
+      {
+        id: HOST_OFFLINE,
+        publicKey: 'k2',
+        name: 'ManualBox',
+        platform: 'linux' as const,
+        version: '0.1.90',
+        addresses: [],
+        deviceName: 'Mac',
+        addedAt: 1,
+        lastOnlineAt: null,
+        removed: false,
+        ssh: { target: 'dev@manual', port: 47821, startup: 'manual' as const },
+        connection: { state: 'offline' as const, sshPaused: 'idle' as const },
+      },
+    ]
+
+    const waker = createOnDemandHostWaker({
+      hosts: () => hosts,
+      sessions: relay,
+      wakeSsh,
+      wakeWsl,
+      timeoutMs: 1_000,
+    })
+
+    expect(await waker.ensureOnline(HOST_OFFLINE)).toBe(false)
+    expect(wakeSsh).not.toHaveBeenCalled()
+
+    expect(await waker.ensureOnline(HOST_A)).toBe(true)
+    expect(wakeSsh).toHaveBeenCalledWith(HOST_A)
+    relay.close()
   })
 })

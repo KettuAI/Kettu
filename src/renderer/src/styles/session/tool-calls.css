@@ -655,6 +655,9 @@ button.ks-tool-file:hover .ks-tool-file__name {
   & > span {
     grid-area: 1 / 1;
     justify-self: center;
+    max-width: 100%;
+    overflow: hidden;
+    text-overflow: ellipsis;
     white-space: nowrap;
     transition:
       opacity var(--duration-open) var(--ease-out-quint),

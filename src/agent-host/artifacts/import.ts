@@ -7,10 +7,10 @@ import path from 'node:path'
 import {
   ARTIFACT_ENTRY,
   ARTIFACT_PATH_CHARS,
-  artifactPathProblem,
   caseClash,
   DISK_FILE_BYTES,
   isHtmlPath,
+  newArtifactPathProblem,
   VERSION_BYTES,
   VERSION_FILES,
 } from '@shared/artifact-files'
@@ -149,7 +149,7 @@ async function listFolder(root: string): Promise<Found[] | { failed: 'too_many' 
         const failed = await walk(file, `${at}/`)
         if (failed) return failed
       } else if (entry.isFile()) {
-        if (artifactPathProblem(at) !== null) return 'bad_name'
+        if (newArtifactPathProblem(at) !== null) return 'bad_name'
         // Allow one extra slot so an exported max-size canvas carrying Kettu's generated overview
         // `index.html` can be stripped in `readFolder` before enforcing `VERSION_FILES`.
         if (found.length > VERSION_FILES) return 'too_many'

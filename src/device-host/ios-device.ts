@@ -16,6 +16,7 @@ import { helperPath } from './runtime'
 const XCRUN = '/usr/bin/xcrun'
 const DDI_MOUNT_TIMEOUT_MS = 60_000
 const DDI_KILL_GRACE_MS = 2_000
+const START_TIMEOUT_MS = 60_000
 const PASTEBOARD_TIMEOUT_MS = 10_000
 
 const KIND_BY_TAG: Record<number, FrameKind> = {
@@ -55,6 +56,7 @@ export interface IosDeviceDriverDeps {
   pasteboardTimeoutMs?: number
   helperPath?: typeof helperPath
   spawn?: (command: string, args: readonly string[], options: SpawnOptions) => ChildProcess
+  startTimeoutMs?: number
   stopGraceMs?: number
 }
 
@@ -223,16 +225,25 @@ export class IosDeviceDriver implements DeviceDriver {
       stdio: ['pipe', 'pipe', 'pipe'],
     })
     this.child = child
+    if (this.stopped) {
+      await this.stop()
+      throw new DriverError('stopped', 'Stopped')
+    }
     child.stdin?.on('error', () => undefined)
     child.stderr?.on('data', (chunk: Buffer) => this.log(chunk.toString().trimEnd()))
     const reader = new FrameReader()
     let phase: 'starting' | 'ready' | 'failed' = 'starting'
     let settle: ((error: Error | null) => void) | null = null
+    let timer: ReturnType<typeof setTimeout> | null = null
     const ready = new Promise<void>((resolve, reject) => {
       settle = (error) => {
         if (!settle) return
         settle = null
         this.abortStart = null
+        if (timer) {
+          clearTimeout(timer)
+          timer = null
+        }
         if (error) {
           phase = 'failed'
           reject(error)
@@ -244,6 +255,10 @@ export class IosDeviceDriver implements DeviceDriver {
           resolve()
         }
       }
+      timer = setTimeout(
+        () => settle?.(new DriverError('start_timeout', t('devices.deviceStreamSlow'))),
+        this.deps.startTimeoutMs ?? START_TIMEOUT_MS,
+      )
     })
     const failStart = (error: Error): boolean => {
       if (phase !== 'starting') return false
@@ -255,40 +270,53 @@ export class IosDeviceDriver implements DeviceDriver {
     }
     child.stdout?.on('data', (chunk: Buffer) => {
       if (this.stopped || phase === 'failed') return
-      for (const frame of reader.push(new Uint8Array(chunk))) {
-        if (this.stopped) return
-        const kind = KIND_BY_TAG[frame.tag]
-        if (kind) {
-          events.frame(kind, frame.payload)
-          continue
-        }
-        const value = frameJson(frame.payload) as Record<string, unknown> | null
-        if (!value) continue
-        if (frame.tag === FRAME_TAG.screen && value.type === 'screen') {
-          const width = Number(value.width)
-          const height = Number(value.height)
-          if (!(width > 0 && height > 0) || typeof value.codec !== 'string') continue
-          const screen: DeviceScreen = {
-            width,
-            height,
-            orientation: (value.orientation as DeviceOrientation) ?? 'portrait',
-            codec: value.codec,
+      try {
+        for (const frame of reader.push(new Uint8Array(chunk))) {
+          if (this.stopped) return
+          const kind = KIND_BY_TAG[frame.tag]
+          if (kind) {
+            events.frame(kind, frame.payload)
+            continue
           }
-          events.screen(screen)
-        } else if (frame.tag === FRAME_TAG.status) {
-          if (value.type === 'ready') settle?.(null)
-          else if (value.type === 'input') {
-            this.hid = value.available === true
-            events.input(this.hid)
-          } else if (value.type === 'error') {
-            const code = String(value.code)
-            const message = helperError(code, value.message)
-            if (failStart(new DriverError(code, message))) return
-            if (phase === 'ready') {
-              this.end(message)
-              return
+          const value = frameJson(frame.payload) as Record<string, unknown> | null
+          if (!value) continue
+          if (frame.tag === FRAME_TAG.screen && value.type === 'screen') {
+            const width = Number(value.width)
+            const height = Number(value.height)
+            if (!(width > 0 && height > 0) || typeof value.codec !== 'string') continue
+            const screen: DeviceScreen = {
+              width,
+              height,
+              orientation: (value.orientation as DeviceOrientation) ?? 'portrait',
+              codec: value.codec,
+            }
+            events.screen(screen)
+          } else if (frame.tag === FRAME_TAG.status) {
+            if (value.type === 'ready') settle?.(null)
+            else if (value.type === 'input') {
+              this.hid = value.available === true
+              events.input(this.hid)
+            } else if (value.type === 'error') {
+              const code = String(value.code)
+              const message = helperError(code, value.message)
+              if (failStart(new DriverError(code, message))) return
+              if (phase === 'ready') {
+                phase = 'failed'
+                this.end(message)
+                return
+              }
             }
           }
+        }
+      } catch (error) {
+        const message =
+          (error instanceof Error ? error.message || error.name : String(error)) ||
+          t('devices.deviceStreamStopped', { code: 'protocol' })
+        this.log(`Device stream error: ${message}`)
+        if (failStart(new DriverError('protocol', message))) return
+        if (phase === 'ready') {
+          phase = 'failed'
+          this.end(message)
         }
       }
     })
@@ -309,6 +337,10 @@ export class IosDeviceDriver implements DeviceDriver {
       if (this.stopped) throw new DriverError('stopped', 'Stopped')
     } catch (error) {
       this.abortStart = null
+      if (timer) {
+        clearTimeout(timer)
+        timer = null
+      }
       if (phase === 'starting') phase = 'failed'
       await this.stop()
       throw error
@@ -341,6 +373,7 @@ export class IosDeviceDriver implements DeviceDriver {
         child.kill('SIGKILL')
         finish()
       }, this.deps.stopGraceMs ?? 3_000)
+      timer.unref?.()
       child.once('exit', finish)
       child.once('error', finish)
       // Closing stdin asks the helper to stop its stream and exit.
@@ -553,7 +586,7 @@ export class IosDeviceDriver implements DeviceDriver {
     if (this.stopped) return
     this.stopped = true
     this.stopController.abort()
-    this.child?.stdin?.end()
+    void this.stop()
     this.events?.ended(error)
   }
 }

@@ -98,7 +98,7 @@ import { buildSafeHtmlBlock, resolveMarkdownAnchor } from './markdown-reader-saf
 import { MarkdownFindBar } from './markdown-find-bar'
 import { PassageActions, type PassageAgent, type PassageAt } from './passage-actions'
 
-const codec = new DocumentCodec({ inlineImages: true })
+const codec = new DocumentCodec({ inlineImages: true, readOnlyTaskItems: true })
 
 // Copy drawn `[data-latex]` formulas as raw `$...$` / `$$...$$` even before any reply loads math.tsx.
 document.addEventListener('copy', copyFormulas)
@@ -372,6 +372,7 @@ export default function MarkdownReader({
       ...documentExtensions({
         inlineImages: true,
         rawSelectable: false,
+        readOnlyTaskItems: true,
         heads: Object.fromEntries(
           CALLOUT_KINDS.map((kind) => [
             kind,

@@ -64,7 +64,7 @@ import {
   RemoteIdleCoordinator,
   supersedeAwaitingIdleForOrigin,
 } from './sessions/remote-idle-reports'
-import { hostsUnanswered, requireReachable } from './unreachable-host'
+import { hostsUnanswered, requireReachable, wakeStandbyTarget } from './unreachable-host'
 
 const LEDGER_VERSION = 1
 const MAX_KEPT_DISPATCHES = 200
@@ -560,7 +560,8 @@ export class SessionDispatcher {
   /** `resolveHost` with the computer's projects and agents, which it is asked for. */
   async resolveTarget(hostRef: string | null | undefined): Promise<HostBridgeTarget> {
     if (hostRef === undefined || hostRef === null) return this.localTarget()
-    return this.pickHost(hostRef, await this.listTargets())
+    const picked = this.pickHost(hostRef, await this.listTargets())
+    return wakeStandbyTarget(picked, this.deps.bridge, this.remoteTargetsCache)
   }
 
   /** Finds a reference among the hosts, whose first is the local one. */

@@ -557,6 +557,9 @@ function SessionBody({
       <ActionErrorRow error={actionError} onDismiss={() => setActionError(null)} />
     ) : null
 
+  // Treat null and undefined identically as the default composer so selection actions match it.
+  const hasCustomComposer = composer !== null && composer !== undefined
+
   let body
   if (!session && away) {
     body = (
@@ -627,7 +630,7 @@ function SessionBody({
             !archived &&
             (!isSubagent || swarmDirect) &&
             !unreadableWorktree &&
-            composer === undefined
+            !hasCustomComposer
           }
           locked={Boolean(lockedBar)}
         />
@@ -759,7 +762,9 @@ function SessionBody({
                       // Its menus and its tray, grown upward, open over the thread above it.
                       <div className="relative z-10 flex min-h-0 flex-col has-aria-expanded:z-20">
                         {/* An agent removed or turned off: the session goes on with another one. */}
-                        {composer ?? (
+                        {hasCustomComposer ? (
+                          composer
+                        ) : (
                           <Composer
                             key={sessionId}
                             sessionId={sessionId}

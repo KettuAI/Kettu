@@ -10,6 +10,7 @@ import {
   lineDisplayWidth,
   mapUnifiedToSide,
   maxDiffLineDisplayWidth,
+  scrollLeftForHorizontalSpan,
   scrollTopForChange,
   scrollTopForSegmentLine,
   scrollTopForSideLine,
@@ -623,5 +624,42 @@ describe('display width calculation for horizontal scrolling', () => {
     expect(widest.width).toBe(160)
     expect(widest.line).toBe(chinese)
     expect(widest.longestCharLine).toBe(ascii)
+  })
+})
+
+describe('horizontal scrolling for split-diff find matches (#11477)', () => {
+  it('scrolls right and back left with breathing margin when matches lie offscreen', () => {
+    // Reproduces #11477: right pane width 459, maxScrollX 663, first match at 1001..1092, second at 14..105.
+    const scrolledRight = scrollLeftForHorizontalSpan(0, 663, 459, 1001, 1092)
+    expect(scrolledRight).toBe(663)
+    expect(1001 - scrolledRight).toBeGreaterThanOrEqual(0)
+    expect(1092 - scrolledRight).toBeLessThanOrEqual(459)
+
+    // Stepping to the short match on the left scrolls back to the left edge.
+    const scrolledLeft = scrollLeftForHorizontalSpan(scrolledRight, 663, 459, 14, 105)
+    expect(scrolledLeft).toBe(0)
+    expect(14 - scrolledLeft).toBeGreaterThanOrEqual(0)
+    expect(105 - scrolledLeft).toBeLessThanOrEqual(459)
+
+    // Leaves breathing margin on the right when room remains before maxScrollX.
+    const midRight = scrollLeftForHorizontalSpan(0, 1200, 459, 700, 790)
+    expect(midRight).toBe(790 + 32 - 459)
+
+    // Leaves breathing margin on the left when scrolling back to a mid-line match.
+    const midLeft = scrollLeftForHorizontalSpan(900, 1200, 459, 400, 490)
+    expect(midLeft).toBe(400 - 32)
+  })
+
+  it('leaves scrollLeft unchanged when the match is already fully visible or horizontal scroll is off', () => {
+    expect(scrollLeftForHorizontalSpan(200, 1000, 459, 250, 340)).toBe(200)
+    expect(scrollLeftForHorizontalSpan(200, 1000, 459, 200, 659)).toBe(200)
+    expect(scrollLeftForHorizontalSpan(0, 0, 459, 100, 200)).toBe(0)
+  })
+
+  it('brings the start of an over-wide match into view without overshooting bounds', () => {
+    const scrolled = scrollLeftForHorizontalSpan(0, 1000, 200, 500, 900)
+    expect(scrolled).toBe(500 - 32)
+    // Already showing the start of an over-wide match: do not move.
+    expect(scrollLeftForHorizontalSpan(scrolled, 1000, 200, 500, 900)).toBe(scrolled)
   })
 })

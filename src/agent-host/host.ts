@@ -573,6 +573,7 @@ import { SessionImportDiscoveryService } from './session-import/discovery-servic
 import { MigrationService, MigratorRunner } from './migration'
 import { MULTI_AGENT_HARNESSES } from '@shared/agents'
 import type {
+  OptionsRefresh,
   RegisterImportConfigDirParams,
   RegisterImportConfigDirResult,
 } from '@shared/agent-host'
@@ -592,6 +593,7 @@ import { CodexTerminalCatalogs } from './providers/codex-terminal-catalog'
 import { AgentProviderManager } from './providers/manager'
 import { migrateLegacyAgentApiKeys, type LegacyApiKeyAgent } from './providers/migration'
 import { ProviderModelWatch } from './providers/model-watch'
+import { AgentGateways, agentGatewaysFile } from './agent-gateway/gateways'
 import { createHostProviderLibraryPort } from './providers/port'
 import { ProviderReferences } from './providers/references'
 import { privateRunsFolder } from './providers/private-run'
@@ -1103,6 +1105,8 @@ export class AgentHost {
   readonly agentProviders: AgentProviderManager
   private readonly providerReferences: ProviderReferences
   private readonly providerModelWatch: ProviderModelWatch
+  private readonly gateways: AgentGateways
+  private readonly gatewayWatch: ProviderModelWatch
   readonly protocolBridge: ProtocolBridgeSupervisor
   private sshVault: SshVaultSnapshot = {
     enabled: false,
@@ -2709,6 +2713,7 @@ export class AgentHost {
     })
     this.artifactService = new ArtifactService({
       platform,
+      replyCards: () => this.settings.replyCards ?? 'auto',
       workflow: {
         library: this.workflowLibrary,
         marketplace: this.marketCommunity,
@@ -3230,6 +3235,20 @@ export class AgentHost {
       ...(options.usageTimings ? { timings: options.usageTimings } : {}),
     })
     const adaptersDir = harnessesFolder(options)
+    this.gateways = new AgentGateways({
+      file: agentGatewaysFile(options.userDataPath, log),
+      fetch: net,
+      configured: (agentId) => this.agents.configuredGateway(agentId),
+      agents: () => this.agents.gatewayAgents(),
+      inUse: (agentId) => !this.agentProviders.isOfficialDisabled(agentId),
+      changed: (agentId) => this.agents.statusChanged(agentId),
+      menuChanged: (agentId) =>
+        void this.agents
+          .dropPrepared(agentId)
+          .then(() => this.readModelsAgain(agentId))
+          .catch((error: unknown) => log('warn', `gateway models: ${(error as Error).message}`)),
+    })
+    this.gatewayWatch = new ProviderModelWatch(this.gateways)
     this.agents = new AgentManager({
       catalog,
       platform,
@@ -3243,6 +3262,7 @@ export class AgentHost {
         this.usage.record(recordHidden(agentId, turn, sessionId, Date.now())),
       launcher: options.launcher ?? processLauncher(platform),
       settings: () => this.settings,
+      gateways: this.gateways,
       toolPlugins: () => this.pluginHooks.wants('session.beforeTool'),
       reportsDir: path.join(options.userDataPath, 'agent-reports'),
       adaptersDir,
@@ -5232,6 +5252,7 @@ export class AgentHost {
         harnessManifest: () => host.harnessManifest.load(),
         trees: () => host.trees.load(),
         agentOptions: () => host.agentOptions.load(),
+        gateways: () => host.gateways.load(),
         preparedRecords: () => host.preparedRecords.load(),
         mcpAnswers: () => host.mcpAnswers.load(),
         mcpToolChanges: () => host.mcpToolChanges.load(),
@@ -5422,6 +5443,7 @@ export class AgentHost {
         host.providerLibrary.scheduleManifestRefresh()
         host.providerLibrary.modelFacts.start()
         host.providerModelWatch.start()
+        host.gatewayWatch.start()
         host.agents.startOpenCodeConfigWatch()
         host.firstStart()
         startedUp.resolve()
@@ -8314,6 +8336,13 @@ export class AgentHost {
     return !options || startMode === undefined ? options : { ...options, startMode }
   }
 
+  /** Asks the agent for its models again, for the menus and the sessions that windows show. */
+  private async readModelsAgain(agentId: AgentId): Promise<OptionsRefresh> {
+    const result = await this.agents.refreshOptions(agentId)
+    if (result === 'read') await this.sessions.refreshAgentModels(agentId)
+    return result
+  }
+
   private sendOptions(agentId: AgentId, kept?: AgentOptions): void {
     const options = this.optionsShown(agentId, kept)
     if (options) this.hub.broadcast({ type: 'agent.options', options })
@@ -10464,6 +10493,7 @@ export class AgentHost {
       ['writing the star record', () => this.star.flush()],
       ['writing the process record', () => this.trees.flush()],
       ['writing agent options', () => this.agentOptions.flush()],
+      ['writing agent gateways', () => this.gateways.flush()],
       ['writing prepared sessions', () => this.preparedRecords.flush()],
       ['writing attachments', () => this.attachments.flush()],
       ['writing the market catalog', () => this.marketCatalog.flush()],
@@ -10523,6 +10553,7 @@ export class AgentHost {
       this.externalQuotas.dispose()
       this.providerLibrary.stop()
       this.providerModelWatch.stop()
+      this.gatewayWatch.stop()
       this.agentProviders.dispose()
       this.idleRelease.stop()
       this.plugins.stop()
@@ -10850,7 +10881,10 @@ export class AgentHost {
   private handlers(): Handlers {
     const { agents, sessions, projects, artifacts, routines, memory } = this
     return {
-      'agents.list': () => agents.list(),
+      'agents.list': () => {
+        void this.gateways.syncAll()
+        return agents.list()
+      },
       'agents.check': ({ agentId }) => agents.check(agentId),
       'agents.reloadEnvironment': async () => {
         const result = await agents.reloadEnvironment()
@@ -10927,10 +10961,12 @@ export class AgentHost {
         await agents.readFirstOptions(agentId)
       },
       'agents.refreshOptions': async ({ agentId }) => {
-        const result = await agents.refreshOptions(agentId)
-        if (result === 'read') await sessions.refreshAgentModels(agentId)
-        return result
+        await this.gateways.refresh(agentId, true, false)
+        return this.readModelsAgain(agentId)
       },
+      'agents.gatewayModels': ({ agentId }) => this.gateways.models(agentId),
+      'agents.refreshGateway': ({ agentId, force }) => this.gateways.refresh(agentId, force),
+      'agents.updateGateway': (update) => this.gateways.update(update),
       'agents.refreshLimits': ({ agentId, force }) => agents.refreshLimits(agentId, { force }),
       'agents.spendReset': ({ agentId, creditId, requestId }) =>
         agents.spendReset(agentId, creditId, requestId),

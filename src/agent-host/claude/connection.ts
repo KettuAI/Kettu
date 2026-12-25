@@ -15,6 +15,8 @@ import { carriedEffort } from '@shared/effort'
 import { mcpCallOf } from '@shared/mcp-call'
 import type { Platform } from '@shared/platform'
 import type { ConfigOption, PendingElicitation, TokenTotals, ToolEntry } from '@shared/thread'
+import { claudeGoesTo } from '../agent-gateway/config'
+import { claudeModelsOn, type GatewayModelList } from '../agent-gateway/listing'
 import {
   AgentRequestError,
   optionAnswer,
@@ -56,6 +58,7 @@ import {
   firstUserMessage,
   isPreambleSummaryTitle,
   mergeConfig,
+  previewContext,
   renamedByMessage,
   repeatsFirstMessage,
   titleWithoutAhead,
@@ -1947,8 +1950,10 @@ export class ClaudeConnection implements AgentConnection {
       customEndpoint: usesCustomClaudeEndpoint(env as Env, effectiveSettings, cliPlatform),
     })
     // Kettu reads the models of its own providers itself, and a bare session shows no list.
+    let gatewayModels: Promise<GatewayModelList | null> | undefined
     if (!options.providerLaunch && !bare) {
       listGatewayModels(env as Env, effectiveSettings, cliPlatform)
+      gatewayModels = this.context.hooks.gatewayModels?.()
     }
     // Written last, so nothing that could still fail leaves them behind.
     const launchFiles: string[] = []
@@ -2147,10 +2152,13 @@ export class ClaudeConnection implements AgentConnection {
       const accountSettings = forwardedUserSettings ?? (held ? {} : settings.values)
       this.reportAccount(init.account, accountSettings)
     }
-    session.models = namedAsLaunched(
-      init.models ?? [],
-      settings.values.modelPicker,
-      providerFlagEnv ?? {},
+    const gateway = (await gatewayModels) ?? null
+    session.models = claudeModelsOn(
+      namedAsLaunched(init.models ?? [], settings.values.modelPicker, providerFlagEnv ?? {}),
+      // A folder's own settings may send its sessions elsewhere.
+      gateway && claudeGoesTo(gateway.address, env as Env, effectiveSettings, cliPlatform)
+        ? gateway
+        : null,
     )
     const model =
       options.providerLaunch?.claudeFlagEnv?.ANTHROPIC_MODEL ??
@@ -4143,7 +4151,7 @@ export class ClaudeConnection implements AgentConnection {
     }
     const input = toolInputRecord(hookInput.tool_input)
     const id = toolUseId ?? hookInput.tool_use_id
-    const ctx = target.context()
+    const ctx = previewContext(target.context())
     const mcp = mcpCallOf(toolName)
     const answer = await target
       .beforeTool(
@@ -4154,6 +4162,7 @@ export class ClaudeConnection implements AgentConnection {
             ctx,
             { type: 'tool_use', id, name: toolName, input },
             targetId,
+            { preview: true },
           ),
           options: permissionOptions(toolName, {}, session.modes),
           ...(toolName === 'PowerShell' ? { shell: 'powershell' as const } : {}),
@@ -4198,11 +4207,12 @@ export class ClaudeConnection implements AgentConnection {
 
     const effectiveToolUseId = toolUseId ?? hookInput.tool_use_id
     if (target.hasPermissionPlugins?.() && target.checkPermissionPlugin) {
-      const ctx = target.context()
+      const ctx = previewContext(target.context())
       const output = session.mapper.permissionTool(
         ctx,
         { type: 'tool_use', id: effectiveToolUseId, name: toolName, input },
         targetId,
+        { preview: true },
       )
       const entryId = toolEntryId(ctx, effectiveToolUseId)
       const options = permissionOptions(toolName, {}, session.modes)
@@ -4279,43 +4289,46 @@ export class ClaudeConnection implements AgentConnection {
       const needsPluginCheck =
         Boolean(target.hasPermissionPlugins?.() && target.checkPermissionPlugin) &&
         !session.pluginCheckedTools.delete(permission.toolUseID)
-      let output: MapperOutput | null = null
-      if (needsPluginCheck || !rowless) {
-        const ctx = target.context()
-        output = session.mapper.permissionTool(
+      if (needsPluginCheck) {
+        const ctx = previewContext(target.context())
+        const output = session.mapper.permissionTool(
           ctx,
           { type: 'tool_use', id: permission.toolUseID, name: toolName, input },
           targetId,
+          { preview: true },
         )
-        if (needsPluginCheck) {
-          const entryId = toolEntryId(ctx, permission.toolUseID)
-          const options = permissionOptions(toolName, permission, session.modes)
-          let denied: PermissionAnswer | null
-          try {
-            denied = await target.checkPermissionPlugin!(
-              {
-                toolCallId: permission.toolUseID,
-                toolEntryId: entryId,
-                output,
-                options,
-                ...(toolName === 'PowerShell' ? { shell: 'powershell' as const } : {}),
-              },
-              permission.signal,
-            )
-          } catch {
-            return permissionResult(null, input, permission)
-          }
-          if (denied !== null) {
-            const picked = optionAnswer(denied)
-            return permissionResult(
-              picked === 'cancelled' ? null : picked.optionId,
-              input,
-              permission,
-            )
-          }
+        const entryId = toolEntryId(ctx, permission.toolUseID)
+        const options = permissionOptions(toolName, permission, session.modes)
+        let denied: PermissionAnswer | null
+        try {
+          denied = await target.checkPermissionPlugin!(
+            {
+              toolCallId: permission.toolUseID,
+              toolEntryId: entryId,
+              output,
+              options,
+              ...(toolName === 'PowerShell' ? { shell: 'powershell' as const } : {}),
+            },
+            permission.signal,
+          )
+        } catch {
+          return permissionResult(null, input, permission)
+        }
+        if (denied !== null) {
+          const picked = optionAnswer(denied)
+          return permissionResult(
+            picked === 'cancelled' ? null : picked.optionId,
+            input,
+            permission,
+          )
         }
       }
-      if (output && !rowless) {
+      if (!rowless) {
+        const output = session.mapper.permissionTool(
+          target.context(),
+          { type: 'tool_use', id: permission.toolUseID, name: toolName, input },
+          targetId,
+        )
         target.apply(output)
         target.apply(
           session.mapper.toolStatus(target.context(), permission.toolUseID, 'in_progress'),

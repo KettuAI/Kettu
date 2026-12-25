@@ -14,6 +14,8 @@ import {
 import { isPrereleaseVersion, type UpdateChannel } from '@shared/updates'
 import {
   hostDisplayName,
+  SSH_IDLE_TIMEOUT_PRESETS,
+  sshIdleTimeoutMinutes,
   sshStartupMode,
   type HostStartupMode,
   type HostStatus,
@@ -52,7 +54,7 @@ import { dismissSshUpdate, useHostsStore } from '@renderer/stores/hosts'
 import { useSettingsStore } from '@renderer/stores/settings'
 import { useUpdatesStore } from '@renderer/stores/updates'
 import { Log } from './agent-parts'
-import { DangerButton, FindField, Segmented, SetButton } from './controls'
+import { DangerButton, FindField, Segmented, SetButton, SettingSelect } from './controls'
 import { MachineList, SshAddressFields } from './host-add-ssh'
 import { openFleetUpdatesSettings } from './host-sections'
 import { useHostWork } from './host-work'
@@ -76,7 +78,8 @@ import {
 type Failed = Extract<SshManageResult, { ok: false }>
 
 /** What the action was, for the sentence of a failure that names none of its own. */
-type Action = 'update' | 'address' | 'reconnect' | 'disconnect' | 'startup' | 'uninstall'
+type Action =
+  'update' | 'address' | 'reconnect' | 'disconnect' | 'startup' | 'idleTimeout' | 'uninstall'
 
 /** A list longer than this gets a filter. */
 const FILTER_FROM = 8
@@ -394,6 +397,58 @@ export function SshStartupRow({ host }: { host: HostStatus & { ssh: SshRoute } }
           { value: 'on_demand', label: t('hosts.page.ssh.startup.on_demand') },
           { value: 'manual', label: t('hosts.page.ssh.startup.manual') },
         ]}
+      />
+    </RowFrame>
+  )
+}
+
+/** Idle auto-disconnect timeout row shown for `on_demand` and `manual` SSH hosts. */
+export function SshIdleTimeoutRow({ host }: { host: HostStatus & { ssh: SshRoute } }) {
+  const { t } = useTranslation('settings')
+  const [saving, setSaving] = useState(false)
+  const [failed, setFailed] = useState<Failed | null>(null)
+  if (sshStartupMode(host.ssh) === 'on_launch') return null
+  const minutes = sshIdleTimeoutMinutes(host.ssh)
+  const presets: number[] = [...SSH_IDLE_TIMEOUT_PRESETS]
+  if (!presets.includes(minutes)) presets.push(minutes)
+  presets.sort((a, b) => a - b)
+
+  const change = async (raw: string): Promise<void> => {
+    const next = Number(raw)
+    if (!Number.isInteger(next) || next === minutes || saving) return
+    setSaving(true)
+    setFailed(null)
+    const result = await window.kettu.hosts.setSshIdleTimeout(host.id, next).catch(thrown)
+    setSaving(false)
+    if (!result.ok) setFailed(result)
+  }
+
+  return (
+    <RowFrame
+      text={
+        <RowText
+          name={t('hosts.page.ssh.idleTimeout.name')}
+          description={t('hosts.page.ssh.idleTimeout.description')}
+        />
+      }
+    >
+      {failed && (
+        <span role="alert" className="k-error" data-wrap="">
+          {failureText(t, 'idleTimeout', failed, host, host.ssh)}
+        </span>
+      )}
+      <SettingSelect
+        label={t('hosts.page.ssh.idleTimeout.name')}
+        value={String(minutes)}
+        disabled={saving}
+        onChange={(next) => void change(next)}
+        options={presets.map((preset) => ({
+          value: String(preset),
+          label:
+            preset === 0
+              ? t('hosts.page.ssh.idleTimeout.off')
+              : t('hosts.page.ssh.idleTimeout.minutes', { count: preset }),
+        }))}
       />
     </RowFrame>
   )

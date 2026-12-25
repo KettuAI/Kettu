@@ -8,6 +8,8 @@ interface Folded {
 }
 
 const ASCII_SIMPLE_LOWER = 'I'.toLocaleLowerCase() === 'i'
+const FINAL_SIGMA = /\u03c2/g
+const MEDIAL_SIGMA = '\u03c3'
 
 function isFastFoldable(text: string): boolean {
   for (let i = 0; i < text.length; i++) {
@@ -36,7 +38,11 @@ function joinHangul(before: string, char: string): string | null {
 
 function foldChar(char: string): string {
   if (isHangulSyllable(char.charCodeAt(0))) return char
-  return char.normalize('NFD').replace(/\p{M}/gu, '').toLocaleLowerCase()
+  return char
+    .normalize('NFD')
+    .replace(/\p{M}/gu, '')
+    .toLocaleLowerCase()
+    .replace(FINAL_SIGMA, MEDIAL_SIGMA)
 }
 
 /** The text without case and accents, remembering where each character came from. */
@@ -93,10 +99,9 @@ export function foldBulk(text: string): string {
     .normalize('NFD')
     .replace(/\p{M}/gu, '')
     .replace(HANGUL_LETTERS, (letters) => letters.normalize('NFC'))
-  // Whole-string toLocaleLowerCase maps word-final Greek Sigma (U+03A3) to final sigma (U+03C2),
-  // whereas per-character foldText/queryWords maps it to medial sigma (U+03C3).
-  if (stripped.includes('\u03a3')) return fold(text).text
-  return stripped.toLocaleLowerCase()
+  // Normalize final sigma (U+03C2) to medial sigma (U+03C3) so whole-string and per-character
+  // folding match uppercase and lowercase Greek words ending in sigma in both directions.
+  return stripped.toLocaleLowerCase().replace(FINAL_SIGMA, MEDIAL_SIGMA)
 }
 
 /** The words of a query, folded. */

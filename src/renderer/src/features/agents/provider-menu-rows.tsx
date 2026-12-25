@@ -28,8 +28,6 @@ export interface BoundProvider {
 
 /** A provider's models are new to the user for a day after it was added. */
 const JUST_ADDED_MS = 24 * 60 * 60_000
-/** New models lead the list, but only this many, so they never push out the usual ones. */
-export const LEADING_NEW_MODELS = 2
 
 export function isNewInMenu(provider: ModelProvider, model: ProviderModel, now: number): boolean {
   return model.isNew === true || now - provider.createdAt < JUST_ADDED_MS

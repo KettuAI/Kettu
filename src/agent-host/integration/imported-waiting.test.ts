@@ -119,9 +119,14 @@ async function imported(history: History) {
     }).answer
   /** Codex names the subagent again, as it does when it loads one. */
   const nameChild = async () => {
+    const child = (await list()).find((session) => session.parentId)
+    expect(child).toBeDefined()
+    // Replay settles by unloading idle subagents; wait for that drop to finish so thread/started
+    // wakes and re-registers the child deterministically instead of racing with dropLive.
+    await port.untilStatus(child!.id, 'closed')
     const { thread } = threadResponse(CHILD)
     server.notify('thread/started', { thread: { ...thread, parentThreadId: THREAD } })
-    await new Promise((resolve) => setTimeout(resolve, 100))
+    await port.untilStatus(child!.id, 'ready')
   }
   return { host, server, port, id, before, list, waits, approve, nameChild }
 }

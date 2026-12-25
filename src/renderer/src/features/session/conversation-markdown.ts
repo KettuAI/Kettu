@@ -6,6 +6,7 @@ import { decodeProviderModelChoice } from '@shared/agent-providers'
 import { emptyReplyPrompt } from '@shared/empty-reply'
 import { splitLeadingThinking } from '@shared/leading-thinking'
 import { codeSpan, joinBlocks, messageMarkdown, numberRepeats } from '@shared/markdown-export'
+import { withoutReplyCards } from '@shared/reply-cards'
 import {
   kettuEventFrom,
   sessionReportFrom,
@@ -230,7 +231,11 @@ export function exportItems(entries: readonly ThreadEntry[], context: ExportCont
         break
       }
       case 'agent': {
-        const text = body([splitLeadingThinking(entry.markdown).body], entry.attachments, words)
+        const text = body(
+          [withoutReplyCards(splitLeadingThinking(entry.markdown).body)],
+          entry.attachments,
+          words,
+        )
         if (text) items.push({ kind: 'reply', text })
         break
       }
@@ -344,7 +349,7 @@ export function sideChatExportItems(
     for (const step of entry.steps) {
       items.push({ kind: 'step', heading, text: oneLine(context.stepLabel(step)) })
     }
-    const answerText = body([splitLeadingThinking(entry.answer).body], [], words)
+    const answerText = body([withoutReplyCards(splitLeadingThinking(entry.answer).body)], [], words)
     if (answerText) items.push({ kind: 'reply', heading, text: answerText })
     if (entry.status === 'failed') {
       const detail = entry.error?.trim()

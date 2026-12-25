@@ -32,7 +32,7 @@ import { safeName } from '@shared/file-name'
 import { PortRequestError } from '@shared/port-rpc'
 import { copyExportFileAtomic, writeExportFileAtomic } from '../export-write'
 import { t } from '../i18n'
-import { canvasExportOf, writeArtifactFolder } from './overview'
+import { canvasExportOf, writeArtifactFolder, writeExportFolder } from './overview'
 import { isInside, isStored } from './protocol'
 
 const MAX_PROJECT_CHARS = 4_096
@@ -336,11 +336,10 @@ export class ArtifactFiles {
       await writeExportFileAtomic(result.filePath, files[0]!.bytes)
       return result.filePath
     }
-    const targets = placed(result.filePath, files)
-    for (const [i, file] of files.entries()) {
-      await mkdir(path.dirname(targets[i]!), { recursive: true })
-      await writeExportFileAtomic(targets[i]!, file.bytes)
-    }
+    await writeExportFolder(
+      result.filePath,
+      files.map((file) => ({ path: file.path, data: file.bytes })),
+    )
     return result.filePath
   }
 

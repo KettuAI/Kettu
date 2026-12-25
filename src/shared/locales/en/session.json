@@ -3810,5 +3810,125 @@
       "success": "Subtask finished",
       "error": "Subtask failed"
     }
+  },
+  "cards": {
+    "less": "Show less",
+    "expand": "Show",
+    "same": "no change",
+    "moreRows_one": "{{count}} more row",
+    "moreRows_other": "{{count}} more rows",
+    "moreItems_one": "{{count}} more",
+    "moreItems_other": "{{count}} more",
+    "copyValue": "Copy {{name}}",
+    "copy": "Copy",
+    "copied": "Copied",
+    "enlarge": "Enlarge",
+    "enlarged": "Enlarged",
+    "showTable": "Show the numbers",
+    "showChart": "Show the chart",
+    "suggested": "Suggested",
+    "before": "Before",
+    "after": "After",
+    "swipe": "Drag to compare",
+    "listSeparator": ", ",
+    "passed": "Not answered",
+    "checks": {
+      "bad": "Failed",
+      "warn": "Check",
+      "ok": "Passed",
+      "wait": "Not run",
+      "count_one": "{{count}} check",
+      "count_other": "{{count}} checks",
+      "more_one": "{{count}} more passed",
+      "more_other": "{{count}} more passed"
+    },
+    "choice": {
+      "hint": "Or reply below in your own words",
+      "pickOne": "Pick one",
+      "pickSome": "Pick some",
+      "useOne": "Use \"{{option}}\"",
+      "useMany_one": "Do this {{count}}",
+      "useMany_other": "Do these {{count}}"
+    },
+    "ask": {
+      "many": "Pick any",
+      "write": "Your answer",
+      "other": "Other…",
+      "open_one": "{{count}} is still open; I will decide it",
+      "open_other": "{{count}} are still open; I will decide them",
+      "suggested": "My suggestions are picked; change any",
+      "submit": "Go with these",
+      "youDecide": "You decide"
+    },
+    "files": {
+      "title_one": "{{count}} file changed",
+      "title_other": "{{count}} files changed",
+      "more_one": "{{count}} more file",
+      "more_other": "{{count}} more files"
+    },
+    "gallery": {
+      "count_one": "{{count}} picture",
+      "count_other": "{{count}} pictures"
+    },
+    "time": {
+      "minutes_one": "{{count}} min",
+      "minutes_other": "{{count}} min",
+      "hours_one": "{{count}} h",
+      "hours_other": "{{count}} h",
+      "both": "{{hours}} h {{minutes}} min",
+      "agenda_one": "{{count}} entry, {{span}}",
+      "agenda_other": "{{count}} entries, {{span}}",
+      "down": "Down for {{span}}",
+      "total": "{{span}} in total",
+      "free": "{{span}} free",
+      "left": "{{span}} left",
+      "clash": "Overlaps the one before"
+    },
+    "todo": {
+      "title_one": "{{count}} thing for you to do",
+      "title_other": "{{count}} things for you to do",
+      "hint": "Tick what is done and I will go on",
+      "submit": "All done",
+      "goOn_one": "{{count}} done",
+      "goOn_other": "{{count}} done",
+      "said": "Done: {{items}}",
+      "all_one": "{{count}} done",
+      "all_other": "All {{count}} done",
+      "some_one": "{{count}} done",
+      "some_other": "{{count}} done"
+    },
+    "draft": {
+      "to": "To",
+      "cc": "Cc",
+      "subject": "Subject",
+      "body": "Text",
+      "edit": "Edit the text",
+      "tones": "Shorter, More formal, Say it another way",
+      "send": "Send",
+      "use": "Use this",
+      "saySend": "Send it",
+      "sayUse": "Use this draft",
+      "sayEdited": "Use my edited version:",
+      "sayChange": "Change the draft: {{how}}",
+      "sent": "Sent",
+      "used": "Used"
+    },
+    "form": {
+      "on": "On",
+      "off": "Off",
+      "submit": "Work it out with these",
+      "reset": "Reset",
+      "said": "Work it out with these values:",
+      "more": "{{by}} more than before",
+      "less": "{{by}} less than before",
+      "same": "Same as before",
+      "decrease": "Decrease {{name}}",
+      "increase": "Increase {{name}}"
+    },
+    "app": {
+      "name": "App",
+      "drawing": "Drawing…",
+      "failed": "This app cannot be shown"
+    }
   }
 }

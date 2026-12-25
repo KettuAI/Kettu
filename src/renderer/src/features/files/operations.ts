@@ -4,6 +4,7 @@
 import {
   findDuplicateBatchMoveTarget,
   findSelfContainedBatchTarget,
+  isNameTooLongError,
   resolveMovedPairs,
   shouldRestoreCutClipboard,
 } from '@shared/files'
@@ -46,15 +47,25 @@ function failed(error: unknown): void {
   )
 }
 
+export interface NameMutationOptions {
+  /** Called instead of showing a toast when the host refuses the name as too long. */
+  onNameTooLong?: () => void
+}
+
 /** A new empty file, which opens in a tab, or folder. False when it could not be made. */
 export async function createEntry(
   projectPath: string,
   path: string,
   kind: 'file' | 'folder',
+  options?: NameMutationOptions,
 ): Promise<boolean> {
   try {
     await host('files.create', { projectPath, path, kind })
   } catch (error) {
+    if (options?.onNameTooLong && isNameTooLongError(error)) {
+      options.onNameTooLong()
+      return false
+    }
     failed(error)
     return false
   }
@@ -69,11 +80,16 @@ export async function renameEntry(
   from: string,
   to: string,
   hostId?: string | null,
+  options?: NameMutationOptions,
 ): Promise<boolean> {
   if (from === to) return true
   try {
     await host('files.rename', { projectPath, from, to })
   } catch (error) {
+    if (options?.onNameTooLong && isNameTooLongError(error)) {
+      options.onNameTooLong()
+      return false
+    }
     failed(error)
     return false
   }

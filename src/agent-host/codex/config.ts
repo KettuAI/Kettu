@@ -705,10 +705,11 @@ export function buildConfig(
   const older = olderModels(listed)
   const modelChoices: NonNullable<ConfigOption['choices']> = listed.map((model) => ({
     value: model.id,
-    name: modelName(model.displayName),
+    name: model.gateway ? model.displayName : modelName(model.displayName),
     modelId: model.model || model.id,
     ...(model.description ? { description: model.description } : {}),
     ...(older.has(model.id) ? { older: true as const } : {}),
+    ...model.gateway,
   }))
   if (!listed.some((model) => model.id === settings.model)) {
     const activeModelId = current?.model || settings.model

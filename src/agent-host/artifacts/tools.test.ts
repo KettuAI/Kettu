@@ -128,6 +128,19 @@ describe('the artifact tools', () => {
     ['a\\b.css', 'backslash'],
     ['a//b.css', 'empty segment'],
     ['what?.css', 'backslash'],
+    ['CON.html', 'Windows reserved'],
+    ['nul.txt', 'Windows reserved'],
+    ['assets/PRN.png', 'Windows reserved'],
+    ['COM1/data.json', 'Windows reserved'],
+    ['lpt9', 'Windows reserved'],
+    ['aux .txt', 'Windows reserved'],
+    ['con .html', 'Windows reserved'],
+    ['COM\u00b9.txt', 'Windows reserved'],
+    ['LPT\u00b3.txt', 'Windows reserved'],
+    ['CONIN$', 'Windows reserved'],
+    ['CONOUT$.html', 'Windows reserved'],
+    [`${'漢'.repeat(100)}.txt`, '255 UTF-8 bytes'],
+    [`${'😀'.repeat(100)}.txt`, '255 UTF-8 bytes'],
   ])('refuse the path %s', async (bad, says) => {
     const { error } = await call('create_artifact', {
       title: 'Report',
@@ -139,6 +152,72 @@ describe('the artifact tools', () => {
     expect(error?.code).toBe('invalid')
     expect(error?.message).toContain(says)
     expect(await count()).toBe(0)
+  })
+
+  it('allows normal short non-ASCII paths and preserves legacy artifacts with reserved or long names during reads and updates', async () => {
+    const normalId = await create({
+      html: '<p>ok</p>',
+      files: [{ path: '说明.txt', content: 'notes' }],
+    })
+    const { value: normalRead } = await call('read_artifact', { id: normalId, path: '说明.txt' })
+    expect(normalRead.text).toBe('notes')
+
+    const longLegacy = `${'漢'.repeat(100)}.txt`
+    const legacy = await store.create({
+      title: 'Legacy',
+      note: null,
+      project: caller.project,
+      sessionId: 'sess-1',
+      files: [
+        { path: 'index.html', data: Buffer.from('<p>v1</p>') },
+        { path: 'CON.html', data: Buffer.from('<p>legacy-con</p>') },
+        { path: longLegacy, data: Buffer.from('legacy-long') },
+      ],
+      pages: 1,
+    })
+
+    // Existing legacy files stay readable.
+    expect((await call('read_artifact', { id: legacy.id, path: 'CON.html' })).value.text).toBe(
+      '<p>legacy-con</p>',
+    )
+    expect((await call('read_artifact', { id: legacy.id, path: longLegacy })).value.text).toBe(
+      'legacy-long',
+    )
+
+    // Updating another file leaves untouched legacy files intact without failing.
+    const untouched = await call('update_artifact', {
+      id: legacy.id,
+      base_version: 1,
+      html: '<p>v2</p>',
+    })
+    expect(untouched.error).toBeNull()
+    expect(untouched.value.version).toBe(2)
+
+    // Adding a newly reserved or overlong file in update_artifact is refused.
+    const addedBad = await call('update_artifact', {
+      id: legacy.id,
+      base_version: 2,
+      files: [{ path: 'PRN.txt', content: 'bad' }],
+    })
+    expect(addedBad.error?.code).toBe('invalid')
+    expect(addedBad.error?.message).toContain('Windows reserved')
+
+    const addedLong = await call('update_artifact', {
+      id: legacy.id,
+      base_version: 2,
+      files: [{ path: `${'漢'.repeat(90)}.txt`, content: 'bad' }],
+    })
+    expect(addedLong.error?.code).toBe('invalid')
+    expect(addedLong.error?.message).toContain('255 UTF-8 bytes')
+
+    // Removing an existing legacy file succeeds.
+    const removed = await call('update_artifact', {
+      id: legacy.id,
+      base_version: 2,
+      files: [{ path: 'CON.html', remove: true }],
+    })
+    expect(removed.error).toBeNull()
+    expect(removed.value.version).toBe(3)
   })
 })
 
