@@ -1437,6 +1437,8 @@
     "branchHint": "The session starts on this branch",
     "commitHint": "The session starts at this commit",
     "missingLine": "This project's folder is missing. Choose another project.",
+    "recheck": "Recheck",
+    "rechecking": "Checking…",
     "chooseProjectFirst": "Choose a project first",
     "chooseAgentFirst": "Choose an agent first",
     "noAgent": "No agent to start with. Add one, or turn one on, to begin.",

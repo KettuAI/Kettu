@@ -117,6 +117,9 @@ export class DotsClient implements ExternalClient {
   readonly idlePollMs = 45_000
   private room: Promise<Room> | null = null
   private live: DotLive | null = null
+  private watching = false
+  private closed = false
+  private watchSeq = 0
 
   constructor(private readonly options: DotsClientOptions) {}
 
@@ -171,14 +174,19 @@ export class DotsClient implements ExternalClient {
   }
 
   watch(on: boolean): void {
-    if (!on) {
+    if (!on || this.closed) {
+      this.watching = false
+      this.watchSeq++
       this.live?.close()
       this.live = null
       return
     }
-    if (this.live) return
+    if (this.watching) return
+    this.watching = true
+    const seq = ++this.watchSeq
     void this.findRoom()
       .then((room) => {
+        if (this.closed || !this.watching || this.watchSeq !== seq) return
         this.live ??= new DotLive({
           room: room.id,
           credentials: () => this.options.signIn.credentials(),
@@ -187,10 +195,13 @@ export class DotsClient implements ExternalClient {
           origin: this.options.origin ?? null,
         })
       })
-      .catch(() => {})
+      .catch(() => {
+        if (this.watchSeq === seq) this.watching = false
+      })
   }
 
   close(): void {
+    this.closed = true
     this.watch(false)
     this.options.signIn.close()
   }

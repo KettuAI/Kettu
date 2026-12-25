@@ -9,7 +9,7 @@ import { inspectSettingsFile, SettingsStore } from '../main/settings'
 import type { Command } from './args'
 import { callControl, NotRunning, type ProxyReport } from './control'
 import { prepareDataFolder } from './key'
-import { ownRelayBypassUrls, type OwnRelayBypassInput } from './proxy'
+import { ownRelayBypassUrls, savedDaemonProxyWarning, type OwnRelayBypassInput } from './proxy'
 
 export type ProxyCliCommand = Extract<
   Command,
@@ -91,6 +91,13 @@ export function buildLiveProxyReport(
       warning: 'settings.json comes from a newer version of Kettu; changes are not saved.',
     }
   }
+  const proxyWarning = savedDaemonProxyWarning(current.proxy)
+  if (proxyWarning) {
+    return {
+      ...report,
+      warning: proxyWarning,
+    }
+  }
   return report
 }
 
@@ -115,6 +122,9 @@ export function formatProxyReport(
   lines.push(`Proxy mode: ${report.mode}`)
   if (report.mode === 'custom') {
     lines.push(`Proxy URL: ${report.url ?? '(none)'}`)
+    if (report.effectiveUrl === null) {
+      lines.push('Effective proxy: direct (saved proxy URL is invalid and ignored)')
+    }
   } else if (report.mode === 'off') {
     lines.push('Effective proxy: direct (proxy disabled)')
   } else {
@@ -236,7 +246,8 @@ export async function runProxyCommand(
             'settings.json comes from a newer version of Kettu; some settings may not be recognized.',
         }
       }
-      return { report, text }
+      const proxyWarning = savedDaemonProxyWarning(inspected.settings.proxy)
+      return proxyWarning ? { report, text, warning: proxyWarning } : { report, text }
     }
   }
 

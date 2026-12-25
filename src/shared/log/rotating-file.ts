@@ -3,7 +3,14 @@
 
 import fs from 'node:fs'
 import path from 'node:path'
-import { makeFolder, makeFolderSync } from './make-folder'
+import { DEBUG_PORTS_FILE } from '../debug'
+import {
+  ensurePrivateFolder,
+  ensurePrivateFolderSync,
+  PRIVATE_DIR_MODE,
+  PRIVATE_FILE_MODE,
+  tightenFile,
+} from './make-folder'
 
 const FLUSH_DELAY_MS = 500
 // A buffer this large is written at once instead of waiting for the delay.
@@ -106,8 +113,34 @@ export class RotatingFile {
         fs.writeSync(this.handle!.fd, data)
         this.size += Buffer.byteLength(data)
       } else {
-        makeFolderSync(this.options.dir)
-        fs.appendFileSync(this.path, data)
+        ensurePrivateFolderSync(this.options.dir)
+        if (process.platform === 'win32') {
+          fs.appendFileSync(this.path, data)
+        } else {
+          const fd = fs.openSync(this.path, 'a', PRIVATE_FILE_MODE)
+          try {
+            const info = fs.fstatSync(fd)
+            if ((info.mode & 0o777) !== PRIVATE_FILE_MODE) {
+              const link = fs.lstatSync(this.path, { throwIfNoEntry: false })
+              if (
+                link &&
+                !link.isSymbolicLink() &&
+                link.isFile() &&
+                link.dev === info.dev &&
+                link.ino === info.ino
+              ) {
+                try {
+                  fs.fchmodSync(fd, PRIVATE_FILE_MODE)
+                } catch {
+                  // Ignore filesystems that reject fchmod.
+                }
+              }
+            }
+            fs.writeSync(fd, data)
+          } finally {
+            fs.closeSync(fd)
+          }
+        }
       }
     } catch {
       // Nothing is left to report it to.
@@ -194,12 +227,25 @@ export class RotatingFile {
 
   private async open(): Promise<void> {
     this.registerActive()
-    await makeFolder(this.options.dir)
+    await ensurePrivateFolder(this.options.dir)
     const realDir = await fs.promises.realpath(this.options.dir).catch(() => null)
     this.registerActive(realDir)
-    const handle = await fs.promises.open(this.path, 'a')
+    const fileMode = process.platform === 'win32' ? undefined : PRIVATE_FILE_MODE
+    const handle = await fs.promises.open(this.path, 'a', fileMode)
     try {
       const info = await handle.stat()
+      if (process.platform !== 'win32' && (info.mode & 0o777) !== PRIVATE_FILE_MODE) {
+        const link = await fs.promises.lstat(this.path).catch(() => null)
+        if (
+          link &&
+          !link.isSymbolicLink() &&
+          link.isFile() &&
+          link.dev === info.dev &&
+          link.ino === info.ino
+        ) {
+          await handle.chmod(PRIVATE_FILE_MODE).catch(() => undefined)
+        }
+      }
       this.handle = handle
       this.size = info.size
       this.dev = info.ino > 0 ? info.dev : null
@@ -215,7 +261,12 @@ export class RotatingFile {
     const last = this.options.files - 1
     await fs.promises.rm(this.fileAt(last), { force: true })
     for (let index = last - 1; index >= 0; index--) {
-      await fs.promises.rename(this.fileAt(index), this.fileAt(index + 1)).catch(() => undefined)
+      const target = this.fileAt(index + 1)
+      const moved = await fs.promises.rename(this.fileAt(index), target).then(
+        () => true,
+        () => false,
+      )
+      if (moved) await tightenFile(target)
     }
     await this.open()
     this.options.onRotate?.()
@@ -251,6 +302,24 @@ function isProtectedPath(
     if (activeFiles.has(realKey) || excluded.has(realKey)) return true
   }
   return false
+}
+
+/**
+ * Tightens Kettu's own log directory to 0700 and its regular log files (`*.log` and
+ * `debug-ports.json`) to 0600 on POSIX, without modifying parent folders or following symlinks.
+ */
+export async function tightenLogFolder(dir: string): Promise<void> {
+  if (process.platform === 'win32') return
+  const info = await fs.promises.lstat(dir).catch(() => null)
+  if (!info || info.isSymbolicLink() || !info.isDirectory()) return
+  if ((info.mode & 0o777) !== PRIVATE_DIR_MODE) {
+    await fs.promises.chmod(dir, PRIVATE_DIR_MODE).catch(() => undefined)
+  }
+  const names = await fs.promises.readdir(dir).catch(() => [] as string[])
+  for (const name of names) {
+    if (!name.endsWith('.log') && name !== DEBUG_PORTS_FILE) continue
+    await tightenFile(path.join(dir, name))
+  }
 }
 
 /** Removes log files past their age, then the oldest until the folder is within its size. */

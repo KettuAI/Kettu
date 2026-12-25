@@ -49,15 +49,11 @@ import { checkListen, type DirectListen } from '@shared/remote/listen'
 import type { DirectAddress } from '@shared/remote/protocol'
 import type { RelayReport } from '@shared/remote/status'
 import type { OwnRelayCheck } from '@shared/remote/own-relay'
-import {
-  checkCustomProxyUrl,
-  hasInvalidCustomProxyPort,
-  normalizeCustomProxyUrl,
-  type ProxySettings,
-} from '@shared/settings'
+import { normalizeCustomProxyUrl, type ProxySettings } from '@shared/settings'
 import { connectPort, listenPorts } from '@shared/socket-port'
 import { publicKeyBytes } from '../remote-host/devices'
 import type { HostState } from './forked-host'
+import { validateDaemonCustomProxy } from './proxy'
 
 /** A host that takes ports; the remote host takes devices' connections instead. */
 export type HostName = 'agent' | 'terminal'
@@ -808,26 +804,9 @@ const validators: { [M in ControlMethod]: (raw: unknown) => Params<M> } = {
         'proxy.url must be a string of at most 2048 characters',
       )
     }
-    const issue = checkCustomProxyUrl(value.url)
-    if (issue === 'socks-credentials') {
-      throw new ControlError(
-        'invalid_params',
-        'proxy.url cannot include SOCKS credentials; use an HTTP/HTTPS proxy or an unauthenticated local SOCKS bridge',
-      )
-    }
-    if (issue === 'path-query-fragment') {
-      throw new ControlError(
-        'invalid_params',
-        'proxy.url cannot include a path, query, or fragment; use only scheme://host:port',
-      )
-    }
-    if (issue === 'invalid') {
-      throw new ControlError(
-        'invalid_params',
-        hasInvalidCustomProxyPort(value.url)
-          ? 'proxy.url port must be a number from 1 to 65535'
-          : 'proxy.url must be a proxy URL such as http://proxy.example.com:8080',
-      )
+    const problem = validateDaemonCustomProxy({ mode: 'custom', url: value.url, noProxy: '' })
+    if (problem !== null) {
+      throw new ControlError('invalid_params', problem)
     }
     if (typeof value.noProxy !== 'string' || value.noProxy.length > 4096) {
       throw new ControlError(

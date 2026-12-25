@@ -870,6 +870,7 @@ export async function connectServer(
   setConnectFlow(scope.useMarketplaceStore, serverId, {
     serverId,
     fresh: false,
+    agents,
     phase: 'starting',
     start: null,
     error: null,
@@ -901,6 +902,7 @@ export async function connectServer(
       setConnectFlow(scope.useMarketplaceStore, serverId, {
         serverId,
         fresh: false,
+        agents,
         phase: 'failed',
         start: null,
         error: errorMessage(e),

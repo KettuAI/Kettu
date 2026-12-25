@@ -5482,6 +5482,7 @@
       "addressPlaceholder": "IP 或域名",
       "addressHint": "也可以直接粘贴 root@1.2.3.4:2222，会自动拆开。",
       "split": "从 {{source}} 拆出了用户名和端口。",
+      "schemeAddress": "请勿包含协议前缀（如 ssh://），直接填写 IP、域名或 user@host:port。",
       "invalidAddress": "这不是 IP 或域名。",
       "port": "端口",
       "portError": "端口要在 1 到 65535 之间",

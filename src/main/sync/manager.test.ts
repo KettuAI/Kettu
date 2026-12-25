@@ -7193,4 +7193,192 @@ describe('ConfigSyncManager never loses items that were not synced (#9136, #9137
     expect(b.read()).toBe('again')
     expect(vault.stored('commands-roles', COMMAND)?.deleted).toBe(false)
   })
+
+  it('converges without wiping newer LATER_FIELDS and surfaces conflicts on concurrent LATER_FIELDS edits (#11620)', async () => {
+    const { vault, device } = setup()
+    const a = await device('dev_a', ['optional', 'secrets'], {
+      modelProviders: true,
+      routines: true,
+    })
+    const b = await device('dev_b', ['optional', 'secrets'], {
+      modelProviders: true,
+      routines: true,
+    })
+    const url = 'https://proxy.example.com/v1'
+    const key = 'key-a-000000000001'
+    const routineId = 'routine:r-0123456789ab'
+    const makeRoutine = (overrides: Partial<Routine> = {}): Routine => ({
+      id: 'r-0123456789ab',
+      name: 'Check',
+      prompt: 'Check the dependencies',
+      agentId: 'claude-code',
+      projectPath: null,
+      options: [],
+      trigger: { kind: 'schedule', schedule: { kind: 'weekly', days: [1], time: '09:00' } },
+      scope: { level: 'read', web: false },
+      timeLimitMinutes: 60,
+      keptRunSessions: 200,
+      keepAllRunSessions: false,
+      enabled: true,
+      createdAt: 1,
+      updatedAt: 1,
+      checkedThrough: 1,
+      ...overrides,
+    })
+    const editedModel: ProviderModel = {
+      id: 'sample',
+      name: 'Mine',
+      contextWindow: 128_000,
+      price: null,
+      priceCleared: true,
+      enabled: true,
+      source: 'synced',
+      userModified: true,
+      edits: { name: true, price: true },
+      reported: { name: 'Sample' },
+    }
+
+    // 1. Seed cloud with older-client forms (no LATER_FIELDS), then sync a newer device holding them.
+    a.adapter.modelProviders.set('openai', {
+      ...makeProvider(url),
+      endpointsModified: true,
+      routeId: 'cn',
+      models: [editedModel],
+    })
+    a.adapter.secretsVault = {
+      providerKeys: { openai: key },
+      providerKeyAddresses: { openai: [url] },
+    }
+    a.adapter.routines.set(
+      routineId,
+      makeRoutine({ keepAllRunSessions: true, hold: { outside: true, level: 'read' } }),
+    )
+    await a.sync()
+    await sendBackWithout(
+      a,
+      vault,
+      'optional',
+      PROVIDER,
+      ['modelEdits', 'endpointsModified', 'routeId'],
+      (v) => {
+        delete (v.models as ProviderModel[])[0]!.priceCleared
+      },
+    )
+    await sendBackWithout(a, vault, 'secrets', PROVIDER_KEY, ['addresses'])
+    await sendBackWithout(a, vault, 'optional', routineId, ['keepAllRunSessions', 'hold'])
+
+    // Device C joins with all newer LATER_FIELDS while cloud holds the older-client subset.
+    const c = await device('dev_c', ['optional', 'secrets'], {
+      modelProviders: true,
+      routines: true,
+    })
+    c.adapter.modelProviders.set('openai', {
+      ...makeProvider(url),
+      endpointsModified: true,
+      routeId: 'cn',
+      models: [editedModel],
+    })
+    c.adapter.secretsVault = {
+      providerKeys: { openai: key },
+      providerKeyAddresses: { openai: [url] },
+    }
+    c.adapter.routines.set(
+      routineId,
+      makeRoutine({ keepAllRunSessions: true, hold: { outside: true, level: 'read' } }),
+    )
+
+    const cSync = await c.sync()
+    expect(cSync.conflicts).toEqual([])
+    expect(c.adapter.modelProviders.get('openai')).toMatchObject({
+      endpointsModified: true,
+      routeId: 'cn',
+    })
+    expect(c.adapter.modelProviders.get('openai')?.models[0]).toMatchObject({
+      priceCleared: true,
+      edits: editedModel.edits,
+    })
+    expect(c.adapter.secretsVault?.providerKeyAddresses).toEqual({ openai: [url] })
+    expect(c.adapter.routines.get(routineId)).toMatchObject({
+      keepAllRunSessions: true,
+      hold: { outside: true, level: 'read' },
+    })
+
+    // Device B (empty) and Device A converge to Device C's newer fields with zero oscillation.
+    await b.sync()
+    await a.sync()
+    for (const each of [a, b, c]) {
+      expect(await each.sync()).toMatchObject({ conflicts: [], pushed: 0 })
+      expect(each.adapter.modelProviders.get('openai')).toMatchObject({
+        endpointsModified: true,
+        routeId: 'cn',
+      })
+      expect(each.adapter.secretsVault?.providerKeyAddresses).toEqual({ openai: [url] })
+      expect(each.adapter.routines.get(routineId)).toMatchObject({
+        keepAllRunSessions: true,
+        hold: { outside: true, level: 'read' },
+      })
+    }
+
+    // 2. Concurrent edits on LATER_FIELDS across two new devices surface conflicts instead of silent overwrite.
+    a.adapter.modelProviders.set('openai', {
+      ...a.adapter.modelProviders.get('openai')!,
+      routeId: 'us',
+    })
+    a.adapter.secretsVault = {
+      providerKeys: { openai: key },
+      providerKeyAddresses: { openai: ['https://a.example.com/v1'] },
+    }
+    a.adapter.routines.set(
+      routineId,
+      makeRoutine({ keepAllRunSessions: false, hold: { outside: true, level: 'read' } }),
+    )
+
+    b.adapter.modelProviders.set('openai', {
+      ...b.adapter.modelProviders.get('openai')!,
+      routeId: 'eu',
+    })
+    b.adapter.secretsVault = {
+      providerKeys: { openai: key },
+      providerKeyAddresses: { openai: ['https://b.example.com/v1'] },
+    }
+    b.adapter.routines.set(
+      routineId,
+      makeRoutine({ keepAllRunSessions: true, hold: { outside: false, level: 'write' } }),
+    )
+
+    await a.sync()
+    const bConflictSync = await b.sync()
+    expect(bConflictSync.conflicts.map((conflict) => conflict.itemId).sort()).toEqual([
+      PROVIDER,
+      PROVIDER_KEY,
+      routineId,
+    ])
+    // Local edits on Device B were preserved while waiting for conflict resolution.
+    expect(b.adapter.modelProviders.get('openai')?.routeId).toBe('eu')
+    expect(b.adapter.secretsVault?.providerKeyAddresses).toEqual({
+      openai: ['https://b.example.com/v1'],
+    })
+    expect(b.adapter.routines.get(routineId)).toMatchObject({
+      keepAllRunSessions: true,
+      hold: { outside: false, level: 'write' },
+    })
+
+    // Resolve all conflicts on Device B in favor of local and confirm both devices converge cleanly.
+    for (const conflict of bConflictSync.conflicts) {
+      await b.manager.resolveConflict(conflict.id, 'local')
+    }
+    await b.sync()
+    await a.sync()
+    for (const each of [a, b]) {
+      expect(await each.sync()).toMatchObject({ conflicts: [], pushed: 0 })
+      expect(each.adapter.modelProviders.get('openai')?.routeId).toBe('eu')
+      expect(each.adapter.secretsVault?.providerKeyAddresses).toEqual({
+        openai: ['https://b.example.com/v1'],
+      })
+      expect(each.adapter.routines.get(routineId)).toMatchObject({
+        keepAllRunSessions: true,
+        hold: { outside: false, level: 'write' },
+      })
+    }
+  })
 })
