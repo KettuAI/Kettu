@@ -8,8 +8,10 @@ import {
   seal,
   SealedBlobStore,
   SealedConfigBackups,
+  type SealedConfigBackupLedger,
   unseal,
 } from './config-backup'
+import { JsonFile, writeFileAtomic } from './storage'
 
 const temps: string[] = []
 
@@ -224,5 +226,259 @@ describe('shared sealed config backups', () => {
       }),
     ).rejects.toThrow('corrupt config')
     expect(await backups.list('claude-code')).toEqual([])
+  })
+
+  it('reverts the config file, keeps pruned blobs intact, and rejects when ledger persistence fails', async () => {
+    const root = await makeTempDir()
+    const dataPath = path.join(root, 'data')
+    const backupFolder = path.join(dataPath, 'provider-terminal-backups')
+    const ledgerPath = path.join(dataPath, 'state', 'provider-terminal-backups.json')
+    const file = path.join(root, 'settings.json')
+    const key = Buffer.alloc(32, 7)
+    const v1 = '{"v":1}'
+    const v2 = '{"v":2}'
+    const v3 = '{"v":3}'
+    await writeFile(file, v1, 'utf8')
+
+    let failFirstLedger = false
+    const makeLedger = (canFail: boolean) =>
+      new JsonFile<SealedConfigBackupLedger>({
+        file: ledgerPath,
+        version: 1,
+        migrations: {},
+        log: () => {},
+        empty: () => ({ version: 1, agents: {} }),
+        retryMs: 60_000,
+        parse: ({ agents }) => ({
+          version: 1,
+          agents: agents as SealedConfigBackupLedger['agents'],
+        }),
+        writeFile: async (target, contents) => {
+          if (canFail && failFirstLedger) {
+            throw Object.assign(new Error('ENOSPC: no space left on device'), { code: 'ENOSPC' })
+          }
+          await writeFileAtomic(target, contents)
+        },
+      })
+
+    const backups = new SealedConfigBackups({
+      folder: backupFolder,
+      ledger: makeLedger(true),
+      log: () => {},
+      key: () => key,
+      maxBackups: 1,
+    })
+
+    const r1 = await backups.writeFile({
+      agentId: 'claude-code',
+      file,
+      reason: 'write',
+      nextText: () => v2,
+    })
+    const r2 = await backups.writeFile({
+      agentId: 'claude-code',
+      file,
+      reason: 'update',
+      nextText: () => v3,
+    })
+    const blobsBefore = (await readdir(backupFolder)).filter((name) => name.endsWith('.bin')).sort()
+    expect(blobsBefore).toHaveLength(2)
+
+    // Next edit would prune r2's blob; fail ledger persistence so neither pruning nor edit commits.
+    failFirstLedger = true
+    await expect(
+      backups.writeFile({
+        agentId: 'claude-code',
+        file,
+        reason: 'update',
+        nextText: () => '{"v":4}',
+      }),
+    ).rejects.toThrow(/backup record/i)
+
+    // Config file was reverted to v3, in-process list is unchanged, and blobs are intact with no orphan.
+    expect(await readFile(file, 'utf8')).toBe(v3)
+    expect((await backups.list('claude-code')).map((b) => b.id)).toEqual([r2.backupId, r1.backupId])
+    const blobsAfter = (await readdir(backupFolder)).filter((name) => name.endsWith('.bin')).sort()
+    expect(blobsAfter).toEqual(blobsBefore)
+
+    // Re-opening from disk confirms r2 (which would have been pruned) is still restorable.
+    const reopened = new SealedConfigBackups({
+      folder: backupFolder,
+      ledger: makeLedger(false),
+      log: () => {},
+      key: () => key,
+      maxBackups: 1,
+    })
+    await reopened.restore('claude-code', r2.backupId!)
+    expect(await readFile(file, 'utf8')).toBe(v2)
+    await reopened.restore('claude-code', r1.backupId!)
+    expect(await readFile(file, 'utf8')).toBe(v1)
+  })
+
+  it('removes a newly created config file when rolling back a failed ledger write', async () => {
+    const root = await makeTempDir()
+    const dataPath = path.join(root, 'data')
+    const file = path.join(root, 'new-config.toml')
+    const ledger = new JsonFile<SealedConfigBackupLedger>({
+      file: path.join(dataPath, 'state', 'provider-terminal-backups.json'),
+      version: 1,
+      migrations: {},
+      log: () => {},
+      empty: () => ({ version: 1, agents: {} }),
+      retryMs: 60_000,
+      parse: () => ({ version: 1, agents: {} }),
+      writeFile: async () => {
+        throw new Error('disk full')
+      },
+    })
+    const backups = new SealedConfigBackups({
+      folder: path.join(dataPath, 'provider-terminal-backups'),
+      ledger,
+      log: () => {},
+      key: () => Buffer.alloc(32, 8),
+    })
+
+    await expect(
+      backups.writeFile({
+        agentId: 'codex',
+        file,
+        reason: 'write',
+        nextText: () => 'model = "gpt-5"\n',
+      }),
+    ).rejects.toThrow(/backup record/i)
+    await expect(stat(file)).rejects.toThrow()
+    expect(await backups.list('codex')).toEqual([])
+  })
+
+  it('leaves the config file untouched and says so if another writer changed it before rollback', async () => {
+    const root = await makeTempDir()
+    const dataPath = path.join(root, 'data')
+    const file = path.join(root, 'settings.json')
+    await writeFile(file, '{"v":1}', 'utf8')
+
+    let externalWrote = false
+    const ledger = new JsonFile<SealedConfigBackupLedger>({
+      file: path.join(dataPath, 'state', 'provider-terminal-backups.json'),
+      version: 1,
+      migrations: {},
+      log: () => {},
+      empty: () => ({ version: 1, agents: {} }),
+      retryMs: 60_000,
+      parse: () => ({ version: 1, agents: {} }),
+      writeFile: async () => {
+        if (!externalWrote) {
+          externalWrote = true
+          await writeFile(file, '{"external":true}', 'utf8')
+        }
+        throw new Error('disk full')
+      },
+    })
+    const backups = new SealedConfigBackups({
+      folder: path.join(dataPath, 'provider-terminal-backups'),
+      ledger,
+      log: () => {},
+      key: () => Buffer.alloc(32, 10),
+    })
+
+    await expect(
+      backups.writeFile({
+        agentId: 'claude-code',
+        file,
+        reason: 'write',
+        nextText: () => '{"v":2}',
+      }),
+    ).rejects.toThrow(/changed|untouched/i)
+    expect(await readFile(file, 'utf8')).toBe('{"external":true}')
+  })
+
+  it('refuses to modify config files when the backup ledger is from a newer version (read-only)', async () => {
+    const root = await makeTempDir()
+    const dataPath = path.join(root, 'data')
+    const stateDir = path.join(dataPath, 'state')
+    const backupFolder = path.join(dataPath, 'provider-terminal-backups')
+    const file = path.join(root, 'settings.json')
+    const original = '{"keep":"untouched"}'
+    await mkdir(stateDir, { recursive: true })
+    await writeFile(
+      path.join(stateDir, 'provider-terminal-backups.json'),
+      JSON.stringify({ version: 2, agents: {} }),
+      'utf8',
+    )
+    await writeFile(file, original, 'utf8')
+
+    const backups = new SealedConfigBackups({
+      folder: backupFolder,
+      ledger: providerTerminalBackupsFile(dataPath, () => {}),
+      log: () => {},
+      key: () => Buffer.alloc(32, 12),
+    })
+
+    await expect(
+      backups.writeFile({
+        agentId: 'claude-code',
+        file,
+        reason: 'write',
+        nextText: () => '{"changed":true}',
+      }),
+    ).rejects.toThrow(/newer version|read-only/i)
+    expect(await readFile(file, 'utf8')).toBe(original)
+    await expect(stat(backupFolder)).rejects.toThrow()
+  })
+
+  it('reverts restored files and keeps backups intact when restore() ledger persistence fails', async () => {
+    const root = await makeTempDir()
+    const dataPath = path.join(root, 'data')
+    const backupFolder = path.join(dataPath, 'provider-terminal-backups')
+    const ledgerPath = path.join(dataPath, 'state', 'provider-terminal-backups.json')
+    const file = path.join(root, 'settings.json')
+    const key = Buffer.alloc(32, 13)
+    await writeFile(file, '{"v":1}', 'utf8')
+
+    let failWrite = false
+    const ledger = new JsonFile<SealedConfigBackupLedger>({
+      file: ledgerPath,
+      version: 1,
+      migrations: {},
+      log: () => {},
+      empty: () => ({ version: 1, agents: {} }),
+      retryMs: 60_000,
+      parse: ({ agents }) => ({
+        version: 1,
+        agents: agents as SealedConfigBackupLedger['agents'],
+      }),
+      writeFile: async (target, contents) => {
+        if (failWrite) throw new Error('ENOSPC')
+        await writeFileAtomic(target, contents)
+      },
+    })
+    const backups = new SealedConfigBackups({
+      folder: backupFolder,
+      ledger,
+      log: () => {},
+      key: () => key,
+      maxBackups: 1,
+    })
+
+    const r1 = await backups.writeFile({
+      agentId: 'claude-code',
+      file,
+      reason: 'write',
+      nextText: () => '{"v":2}',
+    })
+    const r2 = await backups.writeFile({
+      agentId: 'claude-code',
+      file,
+      reason: 'update',
+      nextText: () => '{"v":3}',
+    })
+    const blobsBefore = (await readdir(backupFolder)).filter((name) => name.endsWith('.bin')).sort()
+
+    failWrite = true
+    await expect(backups.restore('claude-code', r1.backupId!)).rejects.toThrow(/backup record/i)
+    expect(await readFile(file, 'utf8')).toBe('{"v":3}')
+    expect((await backups.list('claude-code')).map((b) => b.id)).toEqual([r2.backupId, r1.backupId])
+    expect((await readdir(backupFolder)).filter((name) => name.endsWith('.bin')).sort()).toEqual(
+      blobsBefore,
+    )
   })
 })
