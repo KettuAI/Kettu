@@ -1,11 +1,11 @@
 import { spawn } from 'node:child_process'
-import { mkdtemp, readdir, readFile, rm, writeFile } from 'node:fs/promises'
+import { lstat, mkdir, mkdtemp, readdir, readFile, rm, writeFile } from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { build } from 'vite'
 import { afterEach, describe, expect, it } from 'vitest'
-import type { ProxySettings } from '@shared/settings'
+import { DEFAULT_SETTINGS, type ProxySettings } from '@shared/settings'
 import { SettingsStore } from '../main/settings'
 import { HELP, parseCommand, PROXY_HELP } from './args'
 import {
@@ -20,7 +20,12 @@ import {
   ownRelayBypassUrl,
   resetDaemonProcessProxyForTests,
 } from './proxy'
-import { buildProxyReport, formatProxyReport, runProxyCommand } from './proxy-cli'
+import {
+  buildLiveProxyReport,
+  buildProxyReport,
+  formatProxyReport,
+  runProxyCommand,
+} from './proxy-cli'
 import { buildDaemonInstallEnv } from './remote-updater'
 import { runningReport } from './report'
 
@@ -630,6 +635,51 @@ describe('kettu proxy live control and offline settings.json execution (#5159)',
     ).rejects.toThrow(/proxy\.mode|invalid/i)
     expect(await readFile(invalidModeFile, 'utf8')).toBe(invalidModeContent)
     expect((await readdir(invalidModeDir)).filter((name) => name.includes('.corrupt-'))).toEqual([])
+
+    const dirCase = await makeTempDir('kettu-proxy-settings-dir-')
+    const settingsDir = path.join(dirCase, 'settings.json')
+    const marker = path.join(settingsDir, 'keep.txt')
+    await mkdir(settingsDir, { recursive: true, mode: 0o700 })
+    await writeFile(marker, 'preserve-dir', 'utf8')
+
+    await expect(
+      runProxyCommand({
+        socketPath: path.join(dirCase, 'missing.sock'),
+        dataPath: dirCase,
+        command: {
+          kind: 'proxy-set',
+          proxy: { mode: 'custom', url: 'http://127.0.0.1:3128', noProxy: '' },
+        },
+        env: {},
+        platform: 'linux',
+      }),
+    ).rejects.toThrow(/Could not read settings\.json|not saved/i)
+    expect((await lstat(settingsDir)).isDirectory()).toBe(true)
+    expect(await readFile(marker, 'utf8')).toBe('preserve-dir')
+
+    const dirStatus = await runProxyCommand({
+      socketPath: path.join(dirCase, 'missing.sock'),
+      dataPath: dirCase,
+      command: { kind: 'proxy-status' },
+      env: {},
+      platform: 'linux',
+    })
+    expect(dirStatus.exitCode).toBe(1)
+    expect(dirStatus.warning).toMatch(/Could not read settings\.json/i)
+    expect((await lstat(settingsDir)).isDirectory()).toBe(true)
+    expect(await readFile(marker, 'utf8')).toBe('preserve-dir')
+
+    const fallbackReport = buildLiveProxyReport(
+      {
+        get: () => DEFAULT_SETTINGS,
+        unread: false,
+        readOnly: false,
+        cannotSaveReason: 'settings.json cannot be written; changes were not saved.',
+      },
+      {},
+    )
+    expect(fallbackReport.fallback).toBe(true)
+    expect(fallbackReport.warning).toMatch(/cannot be written|not saved/i)
   })
 
   it('warns and exits non-zero on offline proxy status when settings.json is corrupt or has an invalid proxy mode', async () => {

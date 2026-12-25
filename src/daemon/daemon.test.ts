@@ -29,9 +29,16 @@ import { SettingsStore } from '../main/settings'
 import { SharingStore } from '../main/sharing/store'
 import { SshAuditLog } from '../main/ssh-audit'
 import { ConfigSyncService } from '../main/sync/service'
-import { callControl, NotRunning, serveControl, type ControlHandlers } from './control'
+import {
+  callControl,
+  NotRunning,
+  serveControl,
+  type ControlHandlers,
+  type DaemonStatus,
+} from './control'
 import { claimControlSocket, controlLockPath, type ClaimedControlSocket } from './control-socket'
 import { collectDaemonBusyWork, createDaemonStorageCleanup, startDaemon } from './daemon'
+import { runningReport } from './report'
 import { formatDaemonStartLine, formatDaemonStopLine } from './run-output'
 import { Hosts } from './hosts'
 import { DaemonNativePlugins } from './native-plugins'
@@ -721,6 +728,232 @@ describeUnix('startDaemon startup failure rollback', () => {
       message: expect.stringMatching(/newer version/i),
     })
     expect(await readFile(settingsPath, 'utf8')).toBe(newerContent)
+  })
+
+  it('reports unreadable settings.json in status, rejects every settings write RPC, and never touches the directory (#11701)', async () => {
+    const fixture = await createDaemonFixture()
+    const settingsPath = path.join(fixture.dataPath, 'settings.json')
+    const markerPath = path.join(settingsPath, 'keep.txt')
+    await mkdir(settingsPath, { recursive: true, mode: 0o700 })
+    await writeFile(markerPath, 'preserve-user-entry', 'utf8')
+
+    let liveStatus: DaemonStatus | undefined
+    let webAdminAfter: unknown = null
+    let proxyAfter: unknown = null
+    const errors: Record<string, unknown> = {}
+
+    vi.spyOn(AgentFolders.prototype, 'moveCreatedAgents').mockImplementationOnce(async () => {
+      liveStatus = await callControl(fixture.controlSocket, 'status', undefined, 5000)
+      const directBefore = await callControl(fixture.controlSocket, 'direct.get', undefined, 5000)
+      const tryCall = async (label: string, run: () => Promise<unknown>): Promise<void> => {
+        errors[label] = await run().then(
+          (value) => ({ unexpectedOk: value }),
+          (error: unknown) => error,
+        )
+      }
+
+      await tryCall('web-admin.set', () =>
+        callControl(fixture.controlSocket, 'web-admin.set', { enabled: true }, 5000),
+      )
+      await tryCall('proxy.set', () =>
+        callControl(
+          fixture.controlSocket,
+          'proxy.set',
+          { proxy: { mode: 'custom', url: 'http://127.0.0.1:3128', noProxy: '' } },
+          5000,
+        ),
+      )
+      await tryCall('direct.port.same', () =>
+        callControl(
+          fixture.controlSocket,
+          'direct.port',
+          { port: directBefore.port ?? 54321 },
+          5000,
+        ),
+      )
+      await tryCall('direct.port.new', () =>
+        callControl(fixture.controlSocket, 'direct.port', { port: 54322 }, 5000),
+      )
+      await tryCall('direct.add', () =>
+        callControl(fixture.controlSocket, 'direct.add', { host: '10.0.0.2', port: 54321 }, 5000),
+      )
+      await tryCall('direct.web', () =>
+        callControl(fixture.controlSocket, 'direct.web', { enabled: true }, 5000),
+      )
+      await tryCall('direct.listen.same', () =>
+        callControl(fixture.controlSocket, 'direct.listen', { listen: null }, 5000),
+      )
+      await tryCall('direct.listen.new', () =>
+        callControl(
+          fixture.controlSocket,
+          'direct.listen',
+          { listen: [{ interface: 'lo' }] },
+          5000,
+        ),
+      )
+      await tryCall('terminal.set', () =>
+        callControl(fixture.controlSocket, 'terminal.set', { allowed: true }, 5000),
+      )
+      await tryCall('relay.use', () =>
+        callControl(
+          fixture.controlSocket,
+          'relay.use',
+          { link: 'kettu-relay://relay.example.com:4443?key=testkey' },
+          5000,
+        ),
+      )
+      await tryCall('relay.add', () =>
+        callControl(
+          fixture.controlSocket,
+          'relay.add',
+          { link: 'kettu-relay://relay.example.com:4443?key=testkey' },
+          5000,
+        ),
+      )
+      await tryCall('relay.remove', () =>
+        callControl(fixture.controlSocket, 'relay.remove', { target: 'default' }, 5000),
+      )
+      await tryCall('relay.toggle.official', () =>
+        callControl(
+          fixture.controlSocket,
+          'relay.toggle',
+          { target: 'official', enabled: false },
+          5000,
+        ),
+      )
+      await tryCall('relay.toggle.own', () =>
+        callControl(
+          fixture.controlSocket,
+          'relay.toggle',
+          { target: 'default', enabled: false },
+          5000,
+        ),
+      )
+      await tryCall('relay.order', () =>
+        callControl(fixture.controlSocket, 'relay.order', { targets: ['official'] }, 5000),
+      )
+      await tryCall('relay.mode', () =>
+        callControl(fixture.controlSocket, 'relay.mode', { mode: 'auto' }, 5000),
+      )
+      await tryCall('relay.set', () =>
+        callControl(fixture.controlSocket, 'relay.set', { choice: 'off' }, 5000),
+      )
+      await tryCall('verbose.set', () =>
+        callControl(fixture.controlSocket, 'verbose.set', { on: true }, 5000),
+      )
+      await tryCall('mcp.external.set', () =>
+        callControl(fixture.controlSocket, 'mcp.external.set', { enabled: true }, 5000),
+      )
+      await tryCall('agents.cli.set', () =>
+        callControl(fixture.controlSocket, 'agents.cli.set', { enabled: true }, 5000),
+      )
+
+      webAdminAfter = await callControl(fixture.controlSocket, 'web-admin.get', undefined, 5000)
+      proxyAfter = await callControl(fixture.controlSocket, 'proxy.get', undefined, 5000)
+      throw new Error('seen enough')
+    })
+
+    await expect(
+      startDaemon({
+        dataPath: fixture.dataPath,
+        controlSocket: fixture.controlSocket,
+        version: '0.1.0-test',
+        bundleDir: fixture.dataPath,
+        env: { XDG_RUNTIME_DIR: fixture.xdgRun },
+        debug: false,
+      }),
+    ).rejects.toThrow('seen enough')
+
+    expect(liveStatus).toBeDefined()
+    expect(liveStatus?.settingsWarning).toMatch(/unreadable|cannot be saved/i)
+    const statusText = runningReport(liveStatus!, 'signed out')
+    expect(statusText).toContain('Settings:')
+    expect(statusText).toMatch(/unreadable|cannot be saved/i)
+
+    for (const [label, caught] of Object.entries(errors)) {
+      expect(caught, label).toMatchObject({
+        code: 'unavailable',
+        message: expect.stringMatching(/Could not read settings\.json|not saved/i),
+      })
+    }
+
+    expect(webAdminAfter).toEqual({ enabled: false })
+    expect(proxyAfter).toMatchObject({
+      mode: 'environment',
+      fallback: true,
+      warning: expect.stringMatching(/Could not read settings\.json/i),
+    })
+
+    // The unreadable settings.json directory and its contents must stay completely untouched.
+    expect((await lstat(settingsPath)).isDirectory()).toBe(true)
+    expect(await readFile(markerPath, 'utf8')).toBe('preserve-user-entry')
+  })
+
+  it('fails settings write RPCs when settings.json becomes unwritable at runtime without touching the directory (#11701)', async () => {
+    const fixture = await createDaemonFixture()
+    const settingsPath = path.join(fixture.dataPath, 'settings.json')
+    const markerPath = path.join(settingsPath, 'keep-runtime.txt')
+    const errors: Record<string, unknown> = {}
+
+    vi.spyOn(AgentFolders.prototype, 'moveCreatedAgents').mockImplementationOnce(async () => {
+      // Replace settings.json with a directory after the daemon has loaded writable settings.
+      await rm(settingsPath, { recursive: true, force: true })
+      await mkdir(settingsPath, { recursive: true, mode: 0o700 })
+      await writeFile(markerPath, 'preserve-runtime-dir', 'utf8')
+
+      const tryCall = async (label: string, run: () => Promise<unknown>): Promise<void> => {
+        errors[label] = await run().then(
+          (value) => ({ unexpectedOk: value }),
+          (error: unknown) => error,
+        )
+      }
+
+      await tryCall('web-admin.set', () =>
+        callControl(fixture.controlSocket, 'web-admin.set', { enabled: true }, 5000),
+      )
+      await tryCall('direct.web', () =>
+        callControl(fixture.controlSocket, 'direct.web', { enabled: true }, 5000),
+      )
+      await tryCall('relay.set', () =>
+        callControl(fixture.controlSocket, 'relay.set', { choice: 'off' }, 5000),
+      )
+      await tryCall('relay.mode', () =>
+        callControl(fixture.controlSocket, 'relay.mode', { mode: 'auto' }, 5000),
+      )
+      await tryCall('verbose.set', () =>
+        callControl(fixture.controlSocket, 'verbose.set', { on: true }, 5000),
+      )
+      await tryCall('proxy.set', () =>
+        callControl(
+          fixture.controlSocket,
+          'proxy.set',
+          { proxy: { mode: 'custom', url: 'http://127.0.0.1:3128', noProxy: '' } },
+          5000,
+        ),
+      )
+      throw new Error('seen enough')
+    })
+
+    await expect(
+      startDaemon({
+        dataPath: fixture.dataPath,
+        controlSocket: fixture.controlSocket,
+        version: '0.1.0-test',
+        bundleDir: fixture.dataPath,
+        env: { XDG_RUNTIME_DIR: fixture.xdgRun },
+        debug: false,
+      }),
+    ).rejects.toThrow('seen enough')
+
+    for (const [label, caught] of Object.entries(errors)) {
+      expect(caught, label).toMatchObject({
+        code: 'unavailable',
+        message: expect.stringMatching(/Could not save settings\.json/i),
+      })
+    }
+
+    expect((await lstat(settingsPath)).isDirectory()).toBe(true)
+    expect(await readFile(markerPath, 'utf8')).toBe('preserve-runtime-dir')
   })
 })
 
