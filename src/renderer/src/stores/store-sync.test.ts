@@ -29935,6 +29935,228 @@ describe('renderer store async synchronization races', { timeout: 20_000 }, () =
       ])
     })
 
+    it('keeps all-category and category-scoped search results cached together for the same query and evicts both on query change (#9810)', async () => {
+      const marketMod = await import('@renderer/stores/marketplace')
+      const discoverMod = await import('@renderer/features/marketplace/discover-model')
+      type CommunityItem = import('@shared/market-community').CommunityItem
+
+      const makeItem = (id: string, kind: CommunityItem['kind']): CommunityItem => ({
+        id,
+        slug: id,
+        kind,
+        name: `Match ${id}`,
+        description: `Scoped match ${id}`,
+        handle: 'kettu',
+        official: true,
+        installs: 20,
+        version: '1.0.0',
+        updatedAt: '2026-12-10T00:00:00.000Z',
+        visibility: 'public',
+      })
+
+      const request = vi.fn((method: string, params?: unknown) => {
+        if (method === 'market.community') {
+          const { q, kind } = (params ?? {}) as { q?: string; kind?: string }
+          if (q === 'solar' && !kind) {
+            return Promise.resolve({
+              signedIn: true,
+              items: [makeItem('skill-solar', 'skill')],
+              yours: [],
+              next: null,
+              total: 1,
+              error: null,
+            })
+          }
+          if (q === 'solar' && kind === 'theme') {
+            return Promise.resolve({
+              signedIn: true,
+              items: [makeItem('theme-solar', 'theme')],
+              yours: [],
+              next: 'theme-page-2',
+              total: 2,
+              error: null,
+            })
+          }
+          if (q === 'other' && !kind) {
+            return Promise.resolve({
+              signedIn: true,
+              items: [makeItem('skill-other', 'skill')],
+              yours: [],
+              next: null,
+              total: 1,
+              error: null,
+            })
+          }
+        }
+        return Promise.resolve(undefined)
+      })
+
+      const store = marketMod.createMarketplaceStore(
+        request as unknown as import('@renderer/lib/host').HostRequest,
+        vi.fn().mockResolvedValue({}),
+      )
+
+      await Promise.all([
+        store.getState().loadCommunity({ q: 'solar' }),
+        store.getState().loadCommunity({ kind: 'theme', q: 'solar' }),
+      ])
+
+      const allKey = marketMod.communityScopeKey({ q: 'solar' })
+      const themeKey = marketMod.communityScopeKey({ kind: 'theme', q: 'solar' })
+      expect(store.getState().communityPages[allKey]?.items.map((i) => i.id)).toEqual([
+        'skill-solar',
+      ])
+      expect(store.getState().communityPages[themeKey]?.items.map((i) => i.id)).toEqual([
+        'theme-solar',
+      ])
+
+      const buckets = discoverMod.buildSearchBuckets(
+        {
+          catalog: null,
+          catalogPending: false,
+          skills: null,
+          skillsPending: false,
+          workflows: [],
+          workflowsPending: false,
+          nativePlugins: [],
+          search: store.getState().search,
+          communityPages: store.getState().communityPages,
+        },
+        'solar',
+        'solar',
+        'en',
+        'themes',
+      )
+      expect(buckets.byKind.themes.map((e) => e.key)).toEqual(['community:theme-solar'])
+      expect(buckets.byKind.skills.map((e) => e.key)).toEqual(['community:skill-solar'])
+      expect(buckets.scopedCommunityScope).toEqual({ kind: 'theme', q: 'solar' })
+      expect(buckets.scopedHasMorePages).toBe(true)
+
+      await store.getState().loadCommunity({ q: 'other' })
+      expect(store.getState().communityPages[allKey]).toBeUndefined()
+      expect(store.getState().communityPages[themeKey]).toBeUndefined()
+
+      store.getState().clearCommunitySearch()
+      expect(
+        store.getState().communityPages[marketMod.communityScopeKey({ q: 'other' })],
+      ).toBeUndefined()
+    })
+
+    it('paginates server sort=recent and keeps untimed catalog entries behind readyCount until pages finish (#10155)', async () => {
+      const marketMod = await import('@renderer/stores/marketplace')
+      const discoverMod = await import('@renderer/features/marketplace/discover-model')
+      type CommunityItem = import('@shared/market-community').CommunityItem
+      type CatalogSkill = import('@shared/marketplace').CatalogSkill
+
+      const makeSkillItem = (id: string, name: string, updatedAt: string): CommunityItem => ({
+        id,
+        slug: id,
+        kind: 'skill',
+        name,
+        description: `${name} description`,
+        handle: 'kettu',
+        official: true,
+        installs: 5,
+        version: '1.0.0',
+        updatedAt,
+        visibility: 'public',
+      })
+
+      const catalogSkill: CatalogSkill = {
+        id: 'example/skills:alpha',
+        name: 'alpha-untimed',
+        description: 'Static skill without timestamp',
+        publisher: 'Example',
+        official: false,
+        repository: 'https://github.com/example/skills',
+        path: 'alpha',
+        version: 'abc1234',
+        license: 'MIT',
+        allowedTools: [],
+      }
+
+      const request = vi.fn((method: string, params?: unknown) => {
+        if (method === 'market.community') {
+          const { kind, sort, cursor } = (params ?? {}) as {
+            kind?: string
+            sort?: string
+            cursor?: string
+          }
+          if (kind === 'skill' && sort === 'recent' && !cursor) {
+            return Promise.resolve({
+              signedIn: true,
+              items: [
+                makeSkillItem('newest', 'Newest Skill', '2026-12-20T00:00:00.000Z'),
+                makeSkillItem('mid', 'Mid Skill', '2026-12-15T00:00:00.000Z'),
+              ],
+              yours: [],
+              next: 'recent-p2',
+              total: 3,
+              error: null,
+            })
+          }
+          if (kind === 'skill' && sort === 'recent' && cursor === 'recent-p2') {
+            return Promise.resolve({
+              signedIn: true,
+              items: [makeSkillItem('older', 'Older Skill', '2026-12-10T00:00:00.000Z')],
+              yours: [],
+              next: null,
+              total: 3,
+              error: null,
+            })
+          }
+        }
+        return Promise.resolve(undefined)
+      })
+
+      const store = marketMod.createMarketplaceStore(
+        request as unknown as import('@renderer/lib/host').HostRequest,
+        vi.fn().mockResolvedValue({}),
+      )
+
+      await store.getState().loadCommunity({ kind: 'skill', sort: 'recent' })
+      const makeSources = () => ({
+        catalog: null,
+        catalogPending: false,
+        skills: { catalog: [catalogSkill], own: [], error: null },
+        skillsPending: false,
+        workflows: [],
+        workflowsPending: false,
+        nativePlugins: [],
+        search: null,
+        communityPages: store.getState().communityPages,
+      })
+
+      const page1Model = discoverMod.buildSkillsPageModel(
+        makeSources(),
+        { scenario: 'all', publisher: 'all', sort: 'recent' },
+        'en',
+      )
+      expect(page1Model.entries.map((e) => e.title)).toEqual([
+        'Newest Skill',
+        'Mid Skill',
+        'Alpha untimed',
+      ])
+      // Untimed entry is after timed entries and excluded from readyCount while server has more pages.
+      expect(page1Model.readyCount).toBe(2)
+      expect(page1Model.hasMorePages).toBe(true)
+
+      await store.getState().loadMoreCommunity({ kind: 'skill', sort: 'recent' })
+      const page2Model = discoverMod.buildSkillsPageModel(
+        makeSources(),
+        { scenario: 'all', publisher: 'all', sort: 'recent' },
+        'en',
+      )
+      expect(page2Model.entries.map((e) => e.title)).toEqual([
+        'Newest Skill',
+        'Mid Skill',
+        'Older Skill',
+        'Alpha untimed',
+      ])
+      expect(page2Model.hasMorePages).toBe(false)
+      expect(page2Model.readyCount).toBe(4)
+    })
+
     it('keeps clicked online MCP search cards resolvable while the next query is pending and after it returns empty (#7158)', async () => {
       const marketMod = await import('@renderer/stores/marketplace')
       const discoverMod = await import('@renderer/features/marketplace/discover-model')

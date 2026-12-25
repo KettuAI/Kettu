@@ -217,6 +217,9 @@
     "countedFrom": "Counted from",
     "date": "Date",
     "time": "Time",
+    "pickTime": "Choose time",
+    "hours": "Hour",
+    "minutes": "Minute",
     "days": "Days",
     "on": "On",
     "expression": "Cron expression",
@@ -236,6 +239,7 @@
     },
     "problem": {
       "format": "{{field}}: {{detail}}",
+      "timeFormat": "{{field}}: enter a 24-hour time such as 8:00, 08:00, or 0800.",
       "range": "{{field}}: {{detail}} is outside {{min}} to {{max}}.",
       "past": "{{field}}: choose a time in the future.",
       "never": "{{field}}: nothing matches in the next five years.",

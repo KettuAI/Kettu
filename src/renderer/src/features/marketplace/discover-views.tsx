@@ -11,9 +11,7 @@ import {
   type ReactNode,
 } from 'react'
 import {
-  Add01Icon,
   ArrowDown01Icon,
-  ArrowRight01Icon,
   InformationCircleIcon,
   LaptopIcon,
   Search01Icon,
@@ -26,12 +24,7 @@ import { displayTitle, type CatalogServer, type CatalogSkill } from '@shared/mar
 import { nativePluginLocaleText, type NativePluginRecord } from '@shared/native-plugins'
 import { themeVariant } from '@shared/themes'
 import type { WireWorkflowEntry } from '@shared/workflow'
-import {
-  buildItemPresenceCounts,
-  canRunOn,
-  findOtherComputerOnlyMatches,
-  thingKey,
-} from '@shared/marketplace-computers'
+import { canRunOn } from '@shared/marketplace-computers'
 import { platformName } from '@shared/platform'
 import { EmptyState, Icon } from '@renderer/components/affect/app-shell'
 import { Button } from '@renderer/components/affect/button'
@@ -50,7 +43,6 @@ import { openMarketplace, type MarketplaceTab } from '@renderer/stores/view'
 import { useHostAway } from '@renderer/stores/window-host'
 import { installServer, updateCommunitySkill, updateManagedSkill } from './actions'
 import { LocalCatalogOffCard } from './catalog-off-card'
-import { pluginListingKey, useComputerThings, workflowListingKey } from './computer-things'
 import {
   MCP_CATEGORY_ORDER,
   SKILL_SCENARIO_ORDER,
@@ -63,26 +55,27 @@ import {
   formatCatalogPublisher,
   formatPublisherLabel,
   inferSkillScenario,
+  presenceKeyOf,
   splitHighlightSegments,
   type CatalogSort,
   type DiscoverEntry,
-  type DiscoverKind,
   type DiscoverSources,
   type McpCategory,
-  searchFailedEmpty,
-  type SearchBuckets,
   type SkillScenario,
 } from './discover-model'
-import { buildSearchKindChips, summarizeListDescription } from '@shared/marketplace-discover'
+import {
+  CATALOG_SORT_ORDER,
+  summarizeListDescription,
+  type SmartAddKind,
+  type SmartAddTab,
+} from '@shared/marketplace-discover'
 import { getVerb } from '@shared/marketplace-get'
 import { settledVersion } from '@shared/marketplace-updates'
 import { useBusy, useConnectFlow, useInstalling, useKeptSkill, useMatchedServer } from './hooks'
 import { McpInstallDialog } from './install-dialogs'
-import { MarketPageHead } from './market-rail'
+import { MarketHeaderAddButton, MarketPageHead } from './market-rail'
 import { useMarketRailContext } from './market-rail-context'
-import { SearchInstalledSection } from './search-installed'
-import { SearchFailed, SearchNothing } from './search-empty'
-import type { InstalledSearchMatches } from './search-installed-hooks'
+import { useCategorySort } from './market-sort-prefs'
 import { PublisherField } from './market-card'
 import { asksFirst, itemKey, keptItemKey, oauthFlow, updateFor } from './model'
 import { useChosenComputerFacts, useMarketplaceScopeInfo } from './multi-host'
@@ -140,16 +133,7 @@ const SCENARIO_SWATCH_VAR: Record<SkillScenario, string> = {
   security: 'var(--tile-amber)',
 }
 
-const SEARCH_GROUP_ORDER: readonly Exclude<DiscoverKind, 'all'>[] = [
-  'plugins',
-  'skills',
-  'mcp',
-  'workflow',
-  'themes',
-]
-
 const KIND_PAGE_SIZE = 24
-const SEARCH_GROUP_PREVIEW = 4
 
 /** Highlights case-insensitive occurrences of `query` in `text` without altering casing. */
 export function HighlightedText({ text, query }: { text: string; query?: string }) {
@@ -1431,29 +1415,6 @@ function NativePluginDiscoverItem({
   )
 }
 
-function presenceKeyOf(entry: DiscoverEntry): string | null {
-  switch (entry.kind) {
-    case 'mcp':
-      return thingKey('mcp', entry.server.id)
-    case 'skill':
-      return thingKey('skills', entry.skill.id)
-    case 'workflow':
-      return entry.workflow.origin?.kind === 'community'
-        ? workflowListingKey(entry.workflow.origin.listingId)
-        : thingKey('workflows', entry.workflow.id)
-    case 'native':
-      return thingKey('native', entry.plugin.id)
-    case 'community':
-      if (entry.item.kind === 'skill') return thingKey('skills', kettuId(entry.item.id))
-      if (entry.item.kind === 'mcp-server') return thingKey('mcp', kettuId(entry.item.id))
-      if (entry.item.kind === 'agent-plugin' || entry.item.kind === 'plugin') {
-        return pluginListingKey(entry.item.id)
-      }
-      if (entry.item.kind === 'workflow') return workflowListingKey(entry.item.id)
-      return null
-  }
-}
-
 export function DiscoverEntryItem({
   entry,
   tab,
@@ -1648,7 +1609,7 @@ export function DiscoverRowColumns({
   )
 }
 
-/** Shared Popular / A–Z sort menu used in kind page headers. */
+/** Shared Popular / Recently updated / A–Z sort menu used in kind page headers. */
 export function SortDropdown({
   sort,
   onChange,
@@ -1668,7 +1629,7 @@ export function SortDropdown({
       </PopoverTrigger>
       <PopoverContent align="end" sideOffset={6} className="mx-menu">
         <div ref={glideMenu} role="menu" aria-label={t('skillsPage.sortLabel')}>
-          {(['popular', 'az'] as const).map((option) => (
+          {CATALOG_SORT_ORDER.map((option) => (
             <button
               key={option}
               type="button"
@@ -1682,6 +1643,11 @@ export function SortDropdown({
               }}
             >
               <span>{label(option)}</span>
+              {sort === option && (
+                <span className="mx-mi__check" aria-hidden>
+                  <Icon icon={Tick02Icon} size={14} />
+                </span>
+              )}
             </button>
           ))}
         </div>
@@ -1764,12 +1730,20 @@ function RegistrySearchRow() {
   )
 }
 
-/** MCP servers kind page: Sort menu, use filter chips with counts, one 2-col list, pagination. */
-export function McpKindPage({ src }: { src: DiscoverSources }) {
+/** MCP servers kind page: Sort menu, Add button, use filter chips with counts, one 2-col list, pagination. */
+export function McpKindPage({
+  src,
+  onOpenAdd,
+}: {
+  src: DiscoverSources
+  onOpenAdd?: (options?: { kind?: SmartAddKind; tab?: SmartAddTab }) => void
+}) {
   const { t, i18n } = useTranslation('marketplace')
+  const scope = useHostScope()
+  const offline = useHostAway(scope.hostId) !== null
   const sectionRef = useRef<HTMLElement | null>(null)
   const [category, setCategory] = useListMemory<McpCategory | 'all'>('mcp.category', 'all')
-  const [sort, setSort] = useListMemory<CatalogSort>('mcp.sort', 'popular')
+  const [sort, setSort] = useCategorySort('mcp')
 
   const model = useMemo(
     () => buildMcpPageModel(src, { category, sort }, i18n.language),
@@ -1784,6 +1758,7 @@ export function McpKindPage({ src }: { src: DiscoverSources }) {
     hasMorePages: model.hasMorePages,
     nextCursor: model.nextCursor,
     needsFullBuffer: model.needsFullBuffer,
+    readyCount: model.readyCount,
     loadingMore: model.loadingMore,
     moreError: model.moreError,
     pageSize: KIND_PAGE_SIZE,
@@ -1799,7 +1774,18 @@ export function McpKindPage({ src }: { src: DiscoverSources }) {
       <MarketPageHead
         title={t('sections.mcp')}
         subtitle={t('kindIntro.mcp')}
-        end={<SortDropdown sort={sort} onChange={setSort} />}
+        end={
+          <>
+            <SortDropdown sort={sort} onChange={setSort} />
+            {onOpenAdd && (
+              <MarketHeaderAddButton
+                kind="mcp"
+                disabled={offline}
+                onClick={() => onOpenAdd({ kind: 'mcp' })}
+              />
+            )}
+          </>
+        }
       />
 
       <div
@@ -1875,12 +1861,20 @@ export function McpKindPage({ src }: { src: DiscoverSources }) {
   )
 }
 
-/** Plugins kind page: one unified 2-column list with Sort and numbered pagination. */
-export function PluginsKindPage({ src }: { src: DiscoverSources }) {
+/** Plugins kind page: one unified 2-column list with Sort, Add button, and numbered pagination. */
+export function PluginsKindPage({
+  src,
+  onOpenAdd,
+}: {
+  src: DiscoverSources
+  onOpenAdd?: (options?: { kind?: SmartAddKind; tab?: SmartAddTab }) => void
+}) {
   const { t, i18n } = useTranslation('marketplace')
+  const scope = useHostScope()
+  const offline = useHostAway(scope.hostId) !== null
   const sectionRef = useRef<HTMLElement | null>(null)
   const catalogOff = useMarketplaceCatalogOffHere()
-  const [sort, setSort] = useListMemory<CatalogSort>('plugins.sort', 'popular')
+  const [sort, setSort] = useCategorySort('plugins')
 
   const model = buildPluginsPageModel(src, { sort }, i18n.language)
   const pager = useMarketPagination({
@@ -1892,6 +1886,7 @@ export function PluginsKindPage({ src }: { src: DiscoverSources }) {
     hasMorePages: model.hasMorePages,
     nextCursor: model.nextCursor,
     needsFullBuffer: model.needsFullBuffer,
+    readyCount: model.readyCount,
     loadingMore: model.loadingMore,
     moreError: model.moreError,
     pageSize: KIND_PAGE_SIZE,
@@ -1900,6 +1895,7 @@ export function PluginsKindPage({ src }: { src: DiscoverSources }) {
     communityScope: model.communityScope,
     sectionRef,
   })
+  const showSort = !(catalogOff && !model.pending && model.entries.length === 0)
 
   return (
     <>
@@ -1907,9 +1903,18 @@ export function PluginsKindPage({ src }: { src: DiscoverSources }) {
         title={t('page.tabs.plugins')}
         subtitle={t('kindIntro.plugins')}
         end={
-          catalogOff && !model.pending && model.entries.length === 0 ? undefined : (
-            <SortDropdown sort={sort} onChange={setSort} />
-          )
+          showSort || onOpenAdd ? (
+            <>
+              {showSort && <SortDropdown sort={sort} onChange={setSort} />}
+              {onOpenAdd && (
+                <MarketHeaderAddButton
+                  kind="plugins"
+                  disabled={offline}
+                  onClick={() => onOpenAdd({ kind: 'plugins' })}
+                />
+              )}
+            </>
+          ) : undefined
         }
       />
 
@@ -1955,12 +1960,20 @@ export function PluginsKindPage({ src }: { src: DiscoverSources }) {
   )
 }
 
-/** Workflows kind page: one unified 2-column list with Sort and numbered pagination. */
-export function WorkflowsKindPage({ src }: { src: DiscoverSources }) {
+/** Workflows kind page: one unified 2-column list with Sort, Add button, and numbered pagination. */
+export function WorkflowsKindPage({
+  src,
+  onOpenAdd,
+}: {
+  src: DiscoverSources
+  onOpenAdd?: (options?: { kind?: SmartAddKind; tab?: SmartAddTab }) => void
+}) {
   const { t, i18n } = useTranslation('marketplace')
+  const scope = useHostScope()
+  const offline = useHostAway(scope.hostId) !== null
   const sectionRef = useRef<HTMLElement | null>(null)
   const catalogOff = useMarketplaceCatalogOffHere()
-  const [sort, setSort] = useListMemory<CatalogSort>('workflow.sort', 'popular')
+  const [sort, setSort] = useCategorySort('workflow')
 
   const model = buildWorkflowsPageModel(src, { sort }, i18n.language)
   const pager = useMarketPagination({
@@ -1972,6 +1985,7 @@ export function WorkflowsKindPage({ src }: { src: DiscoverSources }) {
     hasMorePages: model.hasMorePages,
     nextCursor: model.nextCursor,
     needsFullBuffer: model.needsFullBuffer,
+    readyCount: model.readyCount,
     loadingMore: model.loadingMore,
     moreError: model.moreError,
     pageSize: KIND_PAGE_SIZE,
@@ -1980,6 +1994,7 @@ export function WorkflowsKindPage({ src }: { src: DiscoverSources }) {
     communityScope: model.communityScope,
     sectionRef,
   })
+  const showSort = !(catalogOff && !model.pending && model.entries.length === 0)
 
   return (
     <>
@@ -1987,9 +2002,18 @@ export function WorkflowsKindPage({ src }: { src: DiscoverSources }) {
         title={t('page.tabs.workflow')}
         subtitle={t('redesign.workflows.intro')}
         end={
-          catalogOff && !model.pending && model.entries.length === 0 ? undefined : (
-            <SortDropdown sort={sort} onChange={setSort} />
-          )
+          showSort || onOpenAdd ? (
+            <>
+              {showSort && <SortDropdown sort={sort} onChange={setSort} />}
+              {onOpenAdd && (
+                <MarketHeaderAddButton
+                  kind="workflow"
+                  disabled={offline}
+                  onClick={() => onOpenAdd({ kind: 'workflow' })}
+                />
+              )}
+            </>
+          ) : undefined
         }
       />
 
@@ -2032,13 +2056,21 @@ export function WorkflowsKindPage({ src }: { src: DiscoverSources }) {
   )
 }
 
-/** Skills kind page: title + intro, Publisher/Sort dropdowns, 6 scenario chips, 2-col rows, pagination. */
-export function SkillsKindPage({ src }: { src: DiscoverSources }) {
+/** Skills kind page: title + intro, Publisher/Sort dropdowns, Add button, 6 scenario chips, 2-col rows, pagination. */
+export function SkillsKindPage({
+  src,
+  onOpenAdd,
+}: {
+  src: DiscoverSources
+  onOpenAdd?: (options?: { kind?: SmartAddKind; tab?: SmartAddTab }) => void
+}) {
   const { t, i18n } = useTranslation('marketplace')
+  const scope = useHostScope()
+  const offline = useHostAway(scope.hostId) !== null
   const sectionRef = useRef<HTMLElement | null>(null)
   const [scenario, setScenario] = useListMemory<SkillScenario | 'all'>('skills.scenario', 'all')
   const [publisher, setPublisher] = useListMemory<string>('skills.publisher', 'all')
-  const [sort, setSort] = useListMemory<CatalogSort>('skills.sort', 'popular')
+  const [sort, setSort] = useCategorySort('skills')
   const [pubOpen, setPubOpen] = useState(false)
 
   const model = useMemo(
@@ -2054,6 +2086,7 @@ export function SkillsKindPage({ src }: { src: DiscoverSources }) {
     hasMorePages: model.hasMorePages,
     nextCursor: model.nextCursor,
     needsFullBuffer: model.needsFullBuffer,
+    readyCount: model.readyCount,
     loadingMore: model.loadingMore,
     moreError: model.moreError,
     pageSize: KIND_PAGE_SIZE,
@@ -2102,6 +2135,11 @@ export function SkillsKindPage({ src }: { src: DiscoverSources }) {
                     onClick={() => selectPublisher('all')}
                   >
                     <span>{t('page.tabs.all')}</span>
+                    {publisher === 'all' && (
+                      <span className="mx-mi__check" aria-hidden>
+                        <Icon icon={Tick02Icon} size={14} />
+                      </span>
+                    )}
                   </button>
                   {model.publishers.map((item) => (
                     <button
@@ -2115,6 +2153,11 @@ export function SkillsKindPage({ src }: { src: DiscoverSources }) {
                     >
                       <span>{item.name}</span>
                       <span className="mx-mi__badge">{item.count}</span>
+                      {publisher === item.name && (
+                        <span className="mx-mi__check" aria-hidden>
+                          <Icon icon={Tick02Icon} size={14} />
+                        </span>
+                      )}
                     </button>
                   ))}
                 </div>
@@ -2122,6 +2165,13 @@ export function SkillsKindPage({ src }: { src: DiscoverSources }) {
             </Popover>
 
             <SortDropdown sort={sort} onChange={setSort} />
+            {onOpenAdd && (
+              <MarketHeaderAddButton
+                kind="skills"
+                disabled={offline}
+                onClick={() => onOpenAdd({ kind: 'skills' })}
+              />
+            )}
           </>
         }
       />
@@ -2212,308 +2262,4 @@ export function SkillsKindPage({ src }: { src: DiscoverSources }) {
   )
 }
 
-/** Relevance-ranked search results: Installed first, then Best matches (3 cards) + per-kind groups + closing tail note. */
-export function DiscoverSearchView({
-  query,
-  buckets,
-  installedMatches,
-  onOpenAddGithub,
-}: {
-  query: string
-  buckets: SearchBuckets
-  installedMatches: InstalledSearchMatches
-  onOpenAddGithub: () => void
-}) {
-  const { t } = useTranslation('marketplace')
-  const { useMarketplaceStore } = useHostScope()
-  const { hasMultipleComputers, selectHost } = useMarketplaceScopeInfo()
-  const chosen = useChosenComputerFacts()
-  const { computers, things } = useComputerThings(hasMultipleComputers)
-  const [selected, setSelected] = useListMemory<{ q: string; kind: DiscoverKind }>('search.kind', {
-    q: query,
-    kind: 'all',
-  })
-  const kind: DiscoverKind = selected.q === query ? selected.kind : 'all'
-  const setKind = (next: DiscoverKind) => setSelected({ q: query, kind: next })
-
-  const loadMoreCommunity = () => {
-    if (!buckets.communityScope || buckets.loadingMore) return
-    void useMarketplaceStore.getState().loadMoreCommunity(buckets.communityScope)
-  }
-
-  const presenceCounts = useMemo(
-    () =>
-      hasMultipleComputers ? buildItemPresenceCounts(computers, things, chosen.id) : undefined,
-    [hasMultipleComputers, computers, things, chosen.id],
-  )
-
-  const marketplaceKeys = useMemo(() => {
-    const keys = new Set<string>()
-    for (const entry of buckets.all) {
-      const k = presenceKeyOf(entry)
-      if (k) keys.add(k)
-    }
-    return keys
-  }, [buckets.all])
-
-  const otherOnlyMatches = useMemo(
-    () =>
-      hasMultipleComputers
-        ? findOtherComputerOnlyMatches({
-            query,
-            chosenId: chosen.id,
-            computers,
-            thingsByComputer: things,
-            marketplaceKeys,
-          })
-        : [],
-    [hasMultipleComputers, query, chosen.id, computers, things, marketplaceKeys],
-  )
-
-  const { effectiveKind, chips } = buildSearchKindChips({
-    counts: buckets.counts,
-    installedCounts: installedMatches.counts,
-    selectedKind: kind,
-    hasMorePages: buckets.hasMorePages,
-  })
-  const kindTitle = (id: Exclude<DiscoverKind, 'all'>): string =>
-    id === 'mcp' ? t('sections.mcp') : t(`page.tabs.${id}`)
-
-  const activeEntries = effectiveKind === 'all' ? buckets.all : buckets.byKind[effectiveKind]
-  const visibleInstalledCount =
-    effectiveKind === 'all' ? installedMatches.total : installedMatches.counts[effectiveKind]
-
-  const formatCount = (count: number, open: boolean): string | number =>
-    open ? t('sections.countOpen', { count }) : count
-
-  const subtitle: ReactNode = (() => {
-    const total = buckets.counts.all
-    const totalDisplay = formatCount(total, buckets.hasMorePages)
-    const installed = installedMatches.total
-    if ((total > 0 || buckets.hasMorePages) && installed > 0) {
-      return t('search.resultsSubtitleWithInstalled', { total: totalDisplay, installed })
-    }
-    if (total > 0 || buckets.hasMorePages) {
-      return t('search.resultsSubtitle', { total: totalDisplay })
-    }
-    if (installed > 0) return t('search.installedOnlySubtitle', { installed })
-    return undefined
-  })()
-
-  // Says where it looked too, since the Registry takes no short query and may not answer.
-  const noneText = (() => {
-    if (effectiveKind === 'all' || effectiveKind === 'mcp') {
-      if (buckets.registry === 'searched') return t('search.searchedRegistry')
-      if (buckets.registry === 'short') return t('search.searchedShort')
-      if (buckets.registry === 'failed') return t('search.searchedFailed')
-    }
-    return t('search.searchedMarketplace')
-  })()
-
-  const hasAnyMatches =
-    buckets.counts.all > 0 ||
-    installedMatches.total > 0 ||
-    buckets.hasMorePages ||
-    buckets.loadingMore ||
-    Boolean(buckets.moreError)
-  const primaryOtherMatch =
-    otherOnlyMatches.find((match) => match.hostOnline) ?? otherOnlyMatches[0] ?? null
-
-  return (
-    <>
-      <MarketPageHead title={t('search.resultsTitle', { query })} subtitle={subtitle} />
-
-      {hasAnyMatches && (
-        <div
-          className="mk4-filters"
-          style={{ marginTop: 18 }}
-          role="group"
-          aria-label={t('page.search')}
-        >
-          {chips.map((chip) => (
-            <button
-              key={chip.kind}
-              type="button"
-              className="mx-fchip"
-              aria-pressed={chip.selected}
-              onClick={() => setKind(chip.kind)}
-            >
-              <span>{chip.kind === 'all' ? t('page.tabs.all') : kindTitle(chip.kind)}</span>
-              <small>{formatCount(chip.count, chip.open)}</small>
-            </button>
-          ))}
-        </div>
-      )}
-
-      <SearchInstalledSection query={query} kind={effectiveKind} matches={installedMatches} />
-
-      {activeEntries.length === 0 && buckets.pending ? (
-        <section className="mx-dsec">
-          <FeaturedRow entries={[]} pending={3} tab={effectiveKind} />
-        </section>
-      ) : activeEntries.length === 0 && visibleInstalledCount === 0 ? (
-        <div className="ui-as-rise ui-as-int-empty">
-          {searchFailedEmpty(buckets, installedMatches.total) ? (
-            <SearchFailed query={query} buckets={buckets} />
-          ) : buckets.hasMorePages ? (
-            <EmptyState
-              title={t('search.noneLoadedYetTitle')}
-              text={
-                effectiveKind === 'all'
-                  ? t('search.noneLoadedYetAll', { query })
-                  : t('search.noneLoadedYet', { kind: kindTitle(effectiveKind), query })
-              }
-            />
-          ) : (
-            <SearchNothing title={t('search.noneTitle', { query })} text={noneText} />
-          )}
-        </div>
-      ) : activeEntries.length === 0 ? null : effectiveKind === 'all' ? (
-        <>
-          {buckets.bestMatches.length > 0 && (
-            <section className="mx-dsec" style={{ marginTop: 26 }}>
-              <div className="mx-sechead">
-                <h2>{t('search.bestMatches')}</h2>
-              </div>
-              <div className="mx-best">
-                {buckets.bestMatches.map((entry) => {
-                  const pKey = presenceCounts ? presenceKeyOf(entry) : null
-                  const presence = pKey ? presenceCounts?.get(pKey) : undefined
-                  const alsoCount = presence && presence.otherCount > 0 ? presence.total : undefined
-                  return (
-                    <DiscoverEntryItem
-                      key={entry.key}
-                      entry={entry}
-                      tab="all"
-                      variant="hit"
-                      alsoCount={alsoCount}
-                      query={query}
-                    />
-                  )
-                })}
-              </div>
-            </section>
-          )}
-
-          {SEARCH_GROUP_ORDER.map((groupKind) => {
-            const entries = buckets.remainingByKind[groupKind]
-            if (entries.length === 0) return null
-            const totalForKind = buckets.counts[groupKind]
-            const totalDisplay = formatCount(totalForKind, buckets.hasMorePages && totalForKind > 0)
-            const showAllBtn =
-              entries.length > SEARCH_GROUP_PREVIEW || entries.length < totalForKind
-            const preview = entries.slice(0, SEARCH_GROUP_PREVIEW)
-            return (
-              <section key={groupKind} className="mx-dsec">
-                <div className="mx-sechead">
-                  <h2>{kindTitle(groupKind)}</h2>
-                  <span className="mx-sechead__n">{totalDisplay}</span>
-                  {showAllBtn && (
-                    <div className="mx-sechead__end">
-                      <button type="button" className="mx-more" onClick={() => setKind(groupKind)}>
-                        <span>{t('search.showAllCount', { count: totalDisplay })}</span>
-                        <Icon icon={ArrowRight01Icon} size={14} />
-                      </button>
-                    </div>
-                  )}
-                </div>
-                <DiscoverRowColumns
-                  entries={preview}
-                  tab={groupKind}
-                  presenceCounts={presenceCounts}
-                  query={query}
-                />
-              </section>
-            )
-          })}
-        </>
-      ) : (
-        <section className="mx-dsec">
-          <div className="mx-sechead">
-            <h2>{kindTitle(effectiveKind)}</h2>
-            <span className="mx-sechead__n">
-              {formatCount(activeEntries.length, buckets.hasMorePages && activeEntries.length > 0)}
-            </span>
-          </div>
-          <PagedRows
-            list="search"
-            entries={activeEntries}
-            scopeKey={`${effectiveKind}|${query}`}
-            tab={effectiveKind}
-            presenceCounts={presenceCounts}
-            query={query}
-          />
-        </section>
-      )}
-
-      {buckets.communityScope && buckets.moreError ? (
-        <div className="mx-pager-wrap">
-          <div className="mx-pager-error" role="status">
-            <span>{t('notes.communityMore', { error: buckets.moreError })}</span>
-            <Button
-              size="sm"
-              variant="secondary"
-              loading={buckets.loadingMore}
-              disabled={buckets.loadingMore}
-              onClick={loadMoreCommunity}
-            >
-              {t('pagination.retry')}
-            </Button>
-          </div>
-        </div>
-      ) : buckets.communityScope && buckets.hasMorePages ? (
-        <div className="mx-loadmore">
-          <Button
-            size="sm"
-            variant="secondary"
-            loading={buckets.loadingMore}
-            disabled={buckets.loadingMore}
-            onClick={loadMoreCommunity}
-          >
-            {t('more.load')}
-          </Button>
-        </div>
-      ) : null}
-
-      {primaryOtherMatch && (
-        <p className="mk4-note">
-          <Icon icon={InformationCircleIcon} size={15} />
-          <span>
-            {otherOnlyMatches.length === 1
-              ? t('computers.search.otherOnlyOne', {
-                  item: primaryOtherMatch.thingName,
-                  computer: primaryOtherMatch.hostName,
-                })
-              : t('computers.search.otherOnlyMany', {
-                  count: otherOnlyMatches.length,
-                  item: primaryOtherMatch.thingName,
-                  computer: primaryOtherMatch.hostName,
-                })}{' '}
-            {primaryOtherMatch.hostOnline && (
-              <button
-                type="button"
-                className="mk4-note__link"
-                onClick={() => selectHost(primaryOtherMatch.hostId)}
-              >
-                {t('computers.search.switchToSee', { computer: primaryOtherMatch.hostName })}
-              </button>
-            )}
-          </span>
-        </p>
-      )}
-
-      <div className="mx-tailnote">
-        <Icon icon={InformationCircleIcon} size={16} />
-        <span className="mx-tailnote__text">{t('search.tailNote')}</span>
-        <Button
-          size="sm"
-          variant="secondary"
-          icon={<Icon icon={Add01Icon} size={14} />}
-          onClick={onOpenAddGithub}
-        >
-          {t('search.addFromGithub')}
-        </Button>
-      </div>
-    </>
-  )
-}
+export { DiscoverSearchView } from './discover-search-view'

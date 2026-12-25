@@ -122,6 +122,19 @@
   font-variant-numeric: tabular-nums;
   color: var(--thread-muted);
 }
+.mx-mi[data-selected] .mx-mi__badge {
+  color: inherit;
+  opacity: 0.8;
+}
+.mx-mi__check {
+  display: inline-flex;
+  align-items: center;
+  margin-left: auto;
+  flex: none;
+}
+.mx-mi__badge + .mx-mi__check {
+  margin-left: 0;
+}
 .mx-mi__badge--attention {
   color: var(--attention);
   font-weight: 500;
@@ -285,6 +298,35 @@
 }
 .mx-more:hover {
   color: var(--fill-ink);
+}
+
+/* Category-scoped search fallback banner when active category has no matches */
+.mx-search-fallback {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 10px 14px;
+  margin-top: 18px;
+  padding: 11px 14px;
+  border-radius: 12px;
+  background: var(--bg-subtle);
+  box-shadow: inset 0 0 0 1px var(--border-default);
+  color: var(--text-secondary);
+  font-size: calc(13px * var(--ui-scale));
+  line-height: calc(19px * var(--ui-scale));
+}
+.mx-search-fallback__body {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  flex: 1 1 240px;
+  min-width: 0;
+}
+.mx-search-fallback__body > svg {
+  flex: none;
+  margin-top: 2px;
+  color: var(--thread-muted);
 }
 
 /* ── Inline publisher field (name + optional verified check) ───────── */
@@ -1300,4 +1342,65 @@
 .k-mkt-shell .ui-buttonc__label {
   overflow: visible;
   text-overflow: clip;
+}
+
+/* Scoped search indicator inside RailSearchField (used in wide rail and compact search popover) */
+.mk4-search__scope {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  padding: 4px 8px 5px 10px;
+  border-top: 1px solid var(--border-subtle);
+  font-size: calc(11.5px * var(--type-scale-caption) * var(--ui-scale));
+  line-height: calc(16px * var(--ui-scale));
+}
+
+.mk4-search__scope-label {
+  flex: 1;
+  min-width: 0;
+  color: var(--shell-muted);
+  font-weight: var(--weight-medium);
+}
+
+.mk4-search__scope-all {
+  flex: none;
+  padding: 1px 7px;
+  border: 0;
+  border-radius: 999px;
+  background: var(--shell-chip);
+  color: var(--shell-ink);
+  font: inherit;
+  font-weight: var(--weight-medium);
+  cursor: pointer;
+  transition:
+    background-color var(--duration-xs) ease,
+    color var(--duration-xs) ease;
+}
+
+.mk4-search__scope-all:hover {
+  background: var(--bg-selected);
+}
+
+.mk4-search__scope-all:focus-visible {
+  outline: 2px solid var(--focus);
+  outline-offset: 1px;
+}
+
+.mk4-search-pop .mk4-search__scope-all {
+  background: var(--bg-hover);
+  color: var(--fill-ink);
+}
+
+/* Collapse header "Add" button text to an icon-only button on narrow panes; tooltip stays active */
+@container ui-as-main (max-width: 560px) {
+  .mk4-add-btn {
+    width: var(--h);
+    padding: 0;
+    gap: 0;
+  }
+
+  .mk4-add-btn .ui-buttonc__label {
+    display: none;
+  }
 }

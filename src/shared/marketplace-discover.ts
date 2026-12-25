@@ -2,6 +2,7 @@
 // relevance-ranked search scoring, and case-insensitive match highlighting.
 
 import type { CatalogServer, MarketCatalog, MarketSearch, SkillCategory } from './marketplace'
+import type { MarketDirectorySort, PublishableKind } from './market-publish'
 
 export type DiscoverSearchKind = 'all' | 'plugins' | 'skills' | 'mcp' | 'workflow' | 'themes'
 
@@ -12,6 +13,10 @@ export const DISCOVER_SEARCH_KINDS: readonly Exclude<DiscoverSearchKind, 'all'>[
   'workflow',
   'themes',
 ]
+
+export type SortableMarketCategory = Exclude<DiscoverSearchKind, 'all'>
+
+export const SORTABLE_MARKET_CATEGORIES: readonly SortableMarketCategory[] = DISCOVER_SEARCH_KINDS
 
 export type SkillScenario = 'docs' | 'frontend' | 'backend' | 'mobile' | 'dev' | 'security'
 
@@ -24,9 +29,89 @@ export const SKILL_SCENARIO_ORDER: readonly SkillScenario[] = [
   'security',
 ]
 
-export type CatalogSort = 'popular' | 'az'
+export type CatalogSort = 'popular' | 'recent' | 'az'
+
+export const CATALOG_SORT_ORDER: readonly CatalogSort[] = ['popular', 'recent', 'az']
 
 export type SkillSort = CatalogSort
+
+/** Validates a stored category sort value, falling back to `'popular'`. */
+export function parseCatalogSort(value: unknown): CatalogSort {
+  return value === 'popular' || value === 'recent' || value === 'az' ? value : 'popular'
+}
+
+/** Normalizes a persisted per-category sort map, keeping each category independent. */
+export function parseCategorySortPrefs(raw: unknown): Record<SortableMarketCategory, CatalogSort> {
+  const source = raw && typeof raw === 'object' ? (raw as Record<string, unknown>) : {}
+  return {
+    plugins: parseCatalogSort(source.plugins),
+    skills: parseCatalogSort(source.skills),
+    mcp: parseCatalogSort(source.mcp),
+    workflow: parseCatalogSort(source.workflow),
+    themes: parseCatalogSort(source.themes),
+  }
+}
+
+/** Maps a UI sort selection to the Marketplace directory server sort query param. */
+export function communitySortFor(sort: CatalogSort): MarketDirectorySort | undefined {
+  return sort === 'recent' ? 'recent' : undefined
+}
+
+/** Parses an ISO date string or positive epoch milliseconds timestamp, or returns null when absent/invalid. */
+export function parseUpdatedTimestamp(value: string | number | null | undefined): number | null {
+  if (typeof value === 'number') {
+    return Number.isFinite(value) && value > 0 ? value : null
+  }
+  if (typeof value !== 'string') return null
+  const trimmed = value.trim()
+  if (!trimmed) return null
+  const parsed = Date.parse(trimmed)
+  return Number.isFinite(parsed) && parsed > 0 ? parsed : null
+}
+
+/**
+ * Comparator for "Recently updated": timed items descend by latest release timestamp (preserving
+ * server/source order on ties), followed by untimed items sorted alphabetically by title.
+ */
+export function compareByRecent<
+  T extends { title: string; updatedAt: number | null; order?: number },
+>(a: T, b: T): number {
+  const aTimed = a.updatedAt !== null
+  const bTimed = b.updatedAt !== null
+  if (aTimed && bTimed) {
+    const diff = b.updatedAt! - a.updatedAt!
+    if (diff !== 0) return diff
+    const orderDiff = (a.order ?? 0) - (b.order ?? 0)
+    if (orderDiff !== 0) return orderDiff
+    return a.title.localeCompare(b.title)
+  }
+  if (aTimed) return -1
+  if (bTimed) return 1
+  return a.title.localeCompare(b.title)
+}
+
+/**
+ * Counts how many leading entries in a `compareByRecent`-sorted list are finalized before more
+ * server pages arrive. Entries older than the oldest loaded server timestamp (or untimed local
+ * catalog entries) wait until server pagination completes so they never leak onto earlier pages.
+ */
+export function countRecentReadyEntries(
+  entries: readonly { updatedAt: number | null }[],
+  oldestServerTimestamp: number | null,
+  hasMorePages: boolean,
+): number {
+  if (!hasMorePages) return entries.length
+  if (oldestServerTimestamp === null) return 0
+  let count = 0
+  for (const entry of entries) {
+    if (entry.updatedAt !== null && entry.updatedAt >= oldestServerTimestamp) {
+      count += 1
+    } else {
+      break
+    }
+  }
+  return count
+}
 
 export type McpCategory =
   'development' | 'cloud' | 'data' | 'search' | 'productivity' | 'design' | 'bots'
@@ -574,6 +659,11 @@ export interface MarketPaginationCalcInput<T> {
   totalIsOpen: boolean
   hasMorePages: boolean
   needsFullBuffer?: boolean
+  /**
+   * Prefix length of `entries` whose relative order is finalized before further server pages load
+   * (used by `'recent'` when untimed or older local entries follow server-sorted timed items).
+   */
+  readyCount?: number
   loadingMore: boolean
   moreError: string | null
   pageSize: number
@@ -604,6 +694,7 @@ export function computeMarketPagination<T>({
   totalIsOpen,
   hasMorePages,
   needsFullBuffer = false,
+  readyCount,
   loadingMore,
   moreError,
   pageSize,
@@ -617,15 +708,26 @@ export function computeMarketPagination<T>({
 
   const start = (page - 1) * pageSize
   const end = start + pageSize
+  const finalizedCount =
+    hasMorePages && readyCount !== undefined
+      ? Math.min(entries.length, Math.max(0, readyCount))
+      : entries.length
   const drainingFull = Boolean(needsFullBuffer && hasMorePages)
-  const needsMore = drainingFull || (entries.length < end && hasMorePages)
+  const needsMore = drainingFull || (finalizedCount < end && hasMorePages)
   const pageLoading = loadingMore || (needsMore && !moreError)
   // While draining all pages for client-filtered or A-Z views, hold partial slices behind skeletons
   // so viewed pages never reshuffle as remaining cursor pages arrive (unless an error requires Retry).
-  const shown = drainingFull && !moreError ? [] : entries.slice(start, end)
+  const shown =
+    drainingFull && !moreError
+      ? []
+      : hasMorePages && !moreError && readyCount !== undefined
+        ? entries.slice(start, Math.min(end, finalizedCount))
+        : entries.slice(start, end)
   const neededCommunity = needsFullBuffer
     ? Number.POSITIVE_INFINITY
-    : Math.max(loadedCommunityCount + 1, end - localCount)
+    : readyCount !== undefined
+      ? Math.max(loadedCommunityCount + 1, loadedCommunityCount + Math.max(0, end - finalizedCount))
+      : Math.max(loadedCommunityCount + 1, end - localCount)
 
   const expectedOnPage =
     totalIsOpen || drainingFull ? pageSize : Math.min(pageSize, Math.max(0, knownTotal - start))
@@ -648,6 +750,130 @@ export function computeMarketPagination<T>({
     rangeEnd,
     isLastPage,
   }
+}
+
+/** Maps a Marketplace navigation tab to its default search scope (`'all'` for Discover/Installed/Published). */
+export function tabToSearchKind(tab: string): DiscoverSearchKind {
+  return (DISCOVER_SEARCH_KINDS as readonly string[]).includes(tab)
+    ? (tab as DiscoverSearchKind)
+    : 'all'
+}
+
+/** Computes the next category search scope when the search input text changes. */
+export function nextSearchKindOnQueryChange(
+  prevQuery: string,
+  nextQuery: string,
+  currentSearchKind: DiscoverSearchKind | null,
+  currentTab: string,
+): DiscoverSearchKind | null {
+  if (nextQuery.trim() === '') return null
+  if (prevQuery.trim() === '' || currentSearchKind === null) {
+    return tabToSearchKind(currentTab)
+  }
+  return currentSearchKind
+}
+
+/**
+ * True when a category-scoped search found nothing in the active category after finishing,
+ * while at least one other category (catalog or installed) has matches to surface directly.
+ */
+export function shouldShowOtherCategoryFallback(opts: {
+  effectiveKind: DiscoverSearchKind
+  pending: boolean
+  scopedCount: number
+  scopedInstalledCount: number
+  allCount: number
+  allInstalledCount: number
+  scopedHasMorePages: boolean
+}): boolean {
+  return (
+    opts.effectiveKind !== 'all' &&
+    !opts.pending &&
+    !opts.scopedHasMorePages &&
+    opts.scopedCount === 0 &&
+    opts.scopedInstalledCount === 0 &&
+    (opts.allCount > 0 || opts.allInstalledCount > 0)
+  )
+}
+
+export type SmartAddKind = 'auto' | 'plugins' | 'skills' | 'mcp' | 'workflow' | 'themes' | 'avatars'
+
+export const SMART_ADD_KINDS: readonly SmartAddKind[] = [
+  'auto',
+  'plugins',
+  'skills',
+  'mcp',
+  'workflow',
+  'themes',
+  'avatars',
+]
+
+export type SmartAddTab = 'github' | 'local' | 'mcp'
+
+/** Picks the default source tab inside SmartAddDialog for a pre-selected category. */
+export function defaultSmartAddTab(kind: SmartAddKind): SmartAddTab {
+  if (kind === 'mcp') return 'mcp'
+  if (kind === 'themes' || kind === 'avatars') return 'local'
+  return 'github'
+}
+
+/** Maps an Installed page subtab to the matching SmartAdd pre-selected category. */
+export function smartAddKindForInstalledSubtab(subtab: string): SmartAddKind {
+  switch (subtab) {
+    case 'plugins':
+      return 'plugins'
+    case 'mcp':
+      return 'mcp'
+    case 'skills':
+      return 'skills'
+    case 'workflows':
+      return 'workflow'
+    case 'themes':
+      return 'themes'
+    case 'avatars':
+      return 'avatars'
+    default:
+      return 'auto'
+  }
+}
+
+export function smartAddKindToPublishableKind(kind: SmartAddKind): PublishableKind | null {
+  switch (kind) {
+    case 'plugins':
+      return 'agent-plugin'
+    case 'skills':
+      return 'skill'
+    case 'mcp':
+      return 'mcp-server'
+    case 'workflow':
+      return 'workflow'
+    case 'themes':
+      return 'theme'
+    case 'avatars':
+      return 'avatar-pack'
+    default:
+      return null
+  }
+}
+
+/**
+ * Selects default inspected items after a GitHub or local scan: when a target category is
+ * pre-selected and matches valid items, pre-select those matching items; otherwise keep the
+ * standard default (all valid items for local folders, or first valid item for GitHub repos).
+ */
+export function preferredInspectKeys(
+  items: readonly { key: string; kind: PublishableKind; valid: boolean }[],
+  kind: SmartAddKind,
+  selectAllByDefault: boolean,
+): string[] {
+  const valid = items.filter((item) => item.valid)
+  if (valid.length === 0) return []
+  const target = smartAddKindToPublishableKind(kind)
+  if (target) {
+    const matching = valid.filter((item) => item.kind === target)
+    if (matching.length > 0) return matching.map((item) => item.key)
+  }
+  return selectAllByDefault ? valid.map((item) => item.key) : [valid[0]!.key]
 }
 
 export interface SearchKindChip {

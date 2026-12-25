@@ -1075,8 +1075,9 @@ function ThemeHomeInner({
         <div className="mx-theme-home__hero-acts">
           {updateVer && (
             <Button
-              size="sm"
-              variant="secondary"
+              size="lg"
+              variant="primary"
+              className="mx-hero-cta"
               loading={updating}
               onClick={updateMarketplaceTheme}
             >
@@ -1089,7 +1090,12 @@ function ThemeHomeInner({
               {t('marketplace:themes.inUse')}
             </span>
           ) : (
-            <Button size="sm" variant="primary" onClick={() => void applyTheme()}>
+            <Button
+              size={updateVer ? 'md' : 'lg'}
+              variant={updateVer ? 'secondary' : 'primary'}
+              className={updateVer ? undefined : 'mx-hero-cta'}
+              onClick={() => void applyTheme()}
+            >
               {t('marketplace:themes.home.useTheme')}
             </Button>
           )}

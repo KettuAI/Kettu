@@ -1,17 +1,31 @@
 import { describe, expect, it } from 'vitest'
 import type { CatalogServer, MarketCatalog } from './marketplace'
 import {
+  CATALOG_SORT_ORDER,
+  SMART_ADD_KINDS,
   buildSearchKindChips,
   communityPaginationMeta,
+  communitySortFor,
+  compareByRecent,
   computeMarketPagination,
+  countRecentReadyEntries,
+  defaultSmartAddTab,
   formatCatalogPublisher,
   inferMcpCategory,
   inferSkillScenario,
+  nextSearchKindOnQueryChange,
+  parseCatalogSort,
+  parseCategorySortPrefs,
+  parseUpdatedTimestamp,
+  preferredInspectKeys,
   rememberCatalogServer,
   resolveCatalogServerEntry,
   scoreSearchCandidate,
+  shouldShowOtherCategoryFallback,
+  smartAddKindForInstalledSubtab,
   splitHighlightSegments,
   summarizeListDescription,
+  tabToSearchKind,
 } from './marketplace-discover'
 
 describe('formatCatalogPublisher', () => {
@@ -584,5 +598,273 @@ describe('communityPaginationMeta & computeMarketPagination', () => {
     expect(page2.needsMore).toBe(true)
     expect(page2.neededCommunity).toBe(38)
     expect(page2.pageLoading).toBe(true)
+  })
+})
+
+describe('recently updated sort & server pagination (#10155)', () => {
+  it('places recent between popular and az and maps to server sort param', () => {
+    expect(CATALOG_SORT_ORDER).toEqual(['popular', 'recent', 'az'])
+    expect(communitySortFor('popular')).toBeUndefined()
+    expect(communitySortFor('recent')).toBe('recent')
+    expect(communitySortFor('az')).toBeUndefined()
+  })
+
+  it('validates stored per-category sort preferences independently', () => {
+    expect(parseCatalogSort('recent')).toBe('recent')
+    expect(parseCatalogSort('az')).toBe('az')
+    expect(parseCatalogSort('popular')).toBe('popular')
+    expect(parseCatalogSort('official')).toBe('popular')
+    expect(parseCatalogSort(null)).toBe('popular')
+
+    expect(
+      parseCategorySortPrefs({
+        plugins: 'recent',
+        skills: 'az',
+        mcp: 'invalid',
+        themes: 'recent',
+      }),
+    ).toEqual({
+      plugins: 'recent',
+      skills: 'az',
+      mcp: 'popular',
+      workflow: 'popular',
+      themes: 'recent',
+    })
+  })
+
+  it('parses timestamps safely and sorts timed items descending with untimed items after by name', () => {
+    expect(parseUpdatedTimestamp('2026-12-20T10:00:00.000Z')).toBe(
+      Date.parse('2026-12-20T10:00:00.000Z'),
+    )
+    expect(parseUpdatedTimestamp(1700000000000)).toBe(1700000000000)
+    expect(parseUpdatedTimestamp(null)).toBeNull()
+    expect(parseUpdatedTimestamp('')).toBeNull()
+    expect(parseUpdatedTimestamp('not-a-date')).toBeNull()
+    expect(parseUpdatedTimestamp(0)).toBeNull()
+
+    const items = [
+      { title: 'Zeta Untimed', updatedAt: null, order: 0 },
+      { title: 'Alpha Old', updatedAt: 1000, order: 1 },
+      { title: 'Beta New', updatedAt: 3000, order: 2 },
+      { title: 'Alpha Untimed', updatedAt: null, order: 3 },
+      { title: 'Gamma Tied A', updatedAt: 2000, order: 4 },
+      { title: 'Beta Tied B', updatedAt: 2000, order: 5 },
+    ]
+    expect([...items].sort(compareByRecent).map((item) => item.title)).toEqual([
+      'Beta New',
+      'Gamma Tied A',
+      'Beta Tied B',
+      'Alpha Old',
+      'Alpha Untimed',
+      'Zeta Untimed',
+    ])
+  })
+
+  it('waits for server pages before surfacing untimed tail or older local entries on page 2', () => {
+    // 25 timed server items (t=100..76) + 200 untimed catalog items; server still has page 2.
+    const timedServer = Array.from({ length: 25 }, (_, i) => ({
+      id: `srv-${i}`,
+      updatedAt: 100 - i,
+    }))
+    const untimedCatalog = Array.from({ length: 200 }, (_, i) => ({
+      id: `cat-${i}`,
+      updatedAt: null as number | null,
+    }))
+    const sorted = [...timedServer, ...untimedCatalog]
+
+    // Oldest loaded server timestamp is 76 -> first 25 entries are finalized, untimed tail is not.
+    const readyCount = countRecentReadyEntries(sorted, 76, true)
+    expect(readyCount).toBe(25)
+
+    // Page 1 (0..24) is ready immediately without triggering a second server page.
+    const page1 = computeMarketPagination({
+      rawPage: 1,
+      entries: sorted,
+      totalCount: 250,
+      totalIsOpen: false,
+      hasMorePages: true,
+      readyCount,
+      loadingMore: false,
+      moreError: null,
+      pageSize: 24,
+      localCount: 200,
+      loadedCommunityCount: 25,
+    })
+    expect(page1.needsMore).toBe(false)
+    expect(page1.pageLoading).toBe(false)
+    expect(page1.shown).toHaveLength(24)
+
+    // Page 2 (24..48) must fetch server page 2 rather than leaking untimed catalog items at index 25..47.
+    const page2 = computeMarketPagination({
+      rawPage: 2,
+      entries: sorted,
+      totalCount: 250,
+      totalIsOpen: false,
+      hasMorePages: true,
+      readyCount,
+      loadingMore: false,
+      moreError: null,
+      pageSize: 24,
+      localCount: 200,
+      loadedCommunityCount: 25,
+    })
+    expect(page2.needsMore).toBe(true)
+    expect(page2.neededCommunity).toBe(48)
+    expect(page2.pageLoading).toBe(true)
+    expect(page2.shown).toEqual([timedServer[24]])
+    expect(page2.pendingSlots).toBe(23)
+
+    // Mid-pagination error still surfaces buffered entries alongside Retry so the page isn't blank.
+    const page2Error = computeMarketPagination({
+      rawPage: 2,
+      entries: sorted,
+      totalCount: 250,
+      totalIsOpen: false,
+      hasMorePages: true,
+      readyCount,
+      loadingMore: false,
+      moreError: 'network down',
+      pageSize: 24,
+      localCount: 200,
+      loadedCommunityCount: 25,
+    })
+    expect(page2Error.pageLoading).toBe(false)
+    expect(page2Error.shown).toHaveLength(24)
+
+    // Once server pages finish (or in Local mode where hasMorePages is false), untimed tail becomes ready.
+    expect(countRecentReadyEntries(sorted, 76, false)).toBe(sorted.length)
+    expect(countRecentReadyEntries(untimedCatalog, null, false)).toBe(untimedCatalog.length)
+  })
+})
+
+describe('category-scoped search transitions (#9810)', () => {
+  it('scopes search to the active category page and leaves Discover/Installed/Published unscoped', () => {
+    expect(tabToSearchKind('skills')).toBe('skills')
+    expect(tabToSearchKind('plugins')).toBe('plugins')
+    expect(tabToSearchKind('mcp')).toBe('mcp')
+    expect(tabToSearchKind('workflow')).toBe('workflow')
+    expect(tabToSearchKind('themes')).toBe('themes')
+    expect(tabToSearchKind('all')).toBe('all')
+    expect(tabToSearchKind('installed')).toBe('all')
+    expect(tabToSearchKind('published')).toBe('all')
+
+    // Starting search on Skills locks initial scope to skills.
+    expect(nextSearchKindOnQueryChange('', 'f', null, 'skills')).toBe('skills')
+    // Refining keyword keeps skills scope.
+    expect(nextSearchKindOnQueryChange('f', 'figma', 'skills', 'skills')).toBe('skills')
+    // User switches chip to All, then refines keyword -> stays on All.
+    expect(nextSearchKindOnQueryChange('figma', 'figma mcp', 'all', 'skills')).toBe('all')
+    // Clearing query resets scope.
+    expect(nextSearchKindOnQueryChange('figma mcp', '   ', 'all', 'skills')).toBeNull()
+    // Starting search from Discover home uses all.
+    expect(nextSearchKindOnQueryChange('', 'git', null, 'all')).toBe('all')
+  })
+
+  it('detects when a scoped category has no results but other categories do', () => {
+    expect(
+      shouldShowOtherCategoryFallback({
+        effectiveKind: 'skills',
+        pending: false,
+        scopedCount: 0,
+        scopedInstalledCount: 0,
+        allCount: 3,
+        allInstalledCount: 0,
+        scopedHasMorePages: false,
+      }),
+    ).toBe(true)
+
+    expect(
+      shouldShowOtherCategoryFallback({
+        effectiveKind: 'themes',
+        pending: false,
+        scopedCount: 0,
+        scopedInstalledCount: 0,
+        allCount: 0,
+        allInstalledCount: 2,
+        scopedHasMorePages: false,
+      }),
+    ).toBe(true)
+
+    // Do not show fallback while pending, when scoped results exist, on All, or when nothing matched anywhere.
+    expect(
+      shouldShowOtherCategoryFallback({
+        effectiveKind: 'skills',
+        pending: true,
+        scopedCount: 0,
+        scopedInstalledCount: 0,
+        allCount: 3,
+        allInstalledCount: 0,
+        scopedHasMorePages: false,
+      }),
+    ).toBe(false)
+    expect(
+      shouldShowOtherCategoryFallback({
+        effectiveKind: 'skills',
+        pending: false,
+        scopedCount: 1,
+        scopedInstalledCount: 0,
+        allCount: 3,
+        allInstalledCount: 0,
+        scopedHasMorePages: false,
+      }),
+    ).toBe(false)
+    expect(
+      shouldShowOtherCategoryFallback({
+        effectiveKind: 'all',
+        pending: false,
+        scopedCount: 0,
+        scopedInstalledCount: 0,
+        allCount: 0,
+        allInstalledCount: 0,
+        scopedHasMorePages: false,
+      }),
+    ).toBe(false)
+  })
+})
+
+describe('header Add button & SmartAdd pre-selection (#9814)', () => {
+  it('maps categories and Installed subtabs to matching default source tabs', () => {
+    expect(SMART_ADD_KINDS).toEqual([
+      'auto',
+      'plugins',
+      'skills',
+      'mcp',
+      'workflow',
+      'themes',
+      'avatars',
+    ])
+    expect(defaultSmartAddTab('auto')).toBe('github')
+    expect(defaultSmartAddTab('plugins')).toBe('github')
+    expect(defaultSmartAddTab('skills')).toBe('github')
+    expect(defaultSmartAddTab('workflow')).toBe('github')
+    expect(defaultSmartAddTab('mcp')).toBe('mcp')
+    expect(defaultSmartAddTab('themes')).toBe('local')
+    expect(defaultSmartAddTab('avatars')).toBe('local')
+
+    expect(smartAddKindForInstalledSubtab('plugins')).toBe('plugins')
+    expect(smartAddKindForInstalledSubtab('mcp')).toBe('mcp')
+    expect(smartAddKindForInstalledSubtab('skills')).toBe('skills')
+    expect(smartAddKindForInstalledSubtab('workflows')).toBe('workflow')
+    expect(smartAddKindForInstalledSubtab('themes')).toBe('themes')
+    expect(smartAddKindForInstalledSubtab('avatars')).toBe('avatars')
+    expect(smartAddKindForInstalledSubtab('builtin')).toBe('auto')
+  })
+
+  it('prefers matching valid inspected items when a category is pre-selected', () => {
+    const inspected = [
+      { key: 'p1', kind: 'agent-plugin', valid: true },
+      { key: 's1', kind: 'skill', valid: true },
+      { key: 's2', kind: 'skill', valid: true },
+      { key: 't1', kind: 'theme', valid: false },
+    ] as const
+    // GitHub scan (selectAllByDefault = false): pre-selects matching skills when skills is chosen.
+    expect(preferredInspectKeys(inspected, 'skills', false)).toEqual(['s1', 's2'])
+    expect(preferredInspectKeys(inspected, 'plugins', false)).toEqual(['p1'])
+    // When pre-selected category has no valid match, falls back to first valid item (GitHub) or all valid (local).
+    expect(preferredInspectKeys(inspected, 'themes', false)).toEqual(['p1'])
+    expect(preferredInspectKeys(inspected, 'themes', true)).toEqual(['p1', 's1', 's2'])
+    // Auto keeps original behavior.
+    expect(preferredInspectKeys(inspected, 'auto', false)).toEqual(['p1'])
+    expect(preferredInspectKeys(inspected, 'auto', true)).toEqual(['p1', 's1', 's2'])
   })
 })

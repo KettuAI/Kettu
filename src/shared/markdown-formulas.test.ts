@@ -6,7 +6,7 @@ import remarkMath from 'remark-math'
 import { defaultRemarkPlugins } from 'streamdown'
 import { describe, expect, it } from 'vitest'
 import { FormulaParser, outsideFormulas } from '../renderer/src/features/session/composer/formulas'
-import { replyMath } from '../renderer/src/features/session/markdown/maths'
+import { fenceBracketMath, replyMath } from '../renderer/src/features/session/markdown/maths'
 import { preprocessMarkdown } from '../renderer/src/features/session/markdown/preprocess'
 import { findFormulas } from './markdown-formulas'
 
@@ -35,7 +35,10 @@ const processor = unified()
 function inReply(text: string): string[] {
   const found: string[] = []
   const visit = (node: MdastNode): void => {
-    if (/^(?:math|inlineMath)$/.test(node.type) || (node.type === 'code' && node.lang === 'math'))
+    if (
+      /^(?:math|inlineMath)$/.test(node.type) ||
+      (node.type === 'code' && node.lang === 'math' && node.value!.trim() !== '')
+    )
       found.push(node.value!.trim())
     node.children?.forEach(visit)
   }
@@ -83,20 +86,46 @@ describe('findFormulas', () => {
 
   it.each([
     'It costs $5 to $10, or $20.',
+    '买杯咖啡花 $5 和 $10 就够了',
     'echo $HOME and $PATH, then $VAR',
+    'Shell 变量：$HOME、$PATH、$USER、${KUBECONFIG}',
+    '路径 $HOME/$USER 和 $PATH:$GOPATH，列表 $HOME,$PATH;$USER，拼接 $HOME$PATH',
     '$a$5 or $ b$',
     '- $a\n- b$',
     '$a\n\nb$',
     '\\(a and \\[b',
     '`$a` $b `c$`',
+    '$$ $$',
+    '\\( \\)',
+    '\\[ \\]',
+    '$$$$',
+    '$$\n$$',
+    '$$\n   \n$$',
+    '\\[\n\\]',
+    '\\[\n   \n\\]',
+    '```math\n```',
+    '```math\n   \n```',
   ])('leaves %j as text, as a reply does', (text) => {
     expect(findFormulas(text)).toEqual([])
     expect(inReply(text)).toEqual([])
   })
 
+  it('does not let empty $$ $$ swallow prose before a later formula', () => {
+    const text = '空公式 $$ $$、空括号 \\( \\)、四个美元 $$$$、正常公式 $$x+y$$ 结束'
+    expect(findFormulas(text)).toHaveLength(1)
+    expect(held(text)).toEqual(['x+y'])
+    expect(inReply(text)).toEqual(['x+y'])
+  })
+
   it('takes no unclosed block for a formula', () => {
     expect(findFormulas('$$\na_1\n\n*b*')).toEqual([])
+    expect(inReply('$$\na_1\n\n*b*')).toEqual([])
+    expect(inReply('before\n\n$$\n\\frac{a}{b')).toEqual([])
+    expect(inReply('before\n$$\n\\frac{a}{b')).toEqual([])
     expect(findFormulas('```math\na_1')).toEqual([])
+    // Unclosed \[ stays verbatim while streaming instead of opening a half-typed $$ block.
+    expect(fenceBracketMath('before\n\\[\n\\frac{a}{b', true)).toBe('before\n\\[\n\\frac{a}{b')
+    expect(fenceBracketMath('\\[\n   \n\\]', false)).toBe('\\[\n   \n\\]')
   })
 
   it('reads a long text without an end to its formulas in one pass', { timeout: 20_000 }, () => {
