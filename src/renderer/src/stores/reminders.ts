@@ -6,6 +6,7 @@ import type { HostEvent } from '@shared/agent-host'
 import {
   parseSessionReminder,
   REMINDER_CHANGED,
+  REMINDER_HANDLED,
   type SessionReminder,
   type SessionReminderHow,
   type SetReminderParams,
@@ -142,6 +143,15 @@ export async function setReminder(params: SetReminderParams): Promise<SessionRem
     return took((await host('reminders.set', params)).reminder)
   } catch (error) {
     const data = (error as { data?: { reason?: unknown; reminder?: unknown } } | null)?.data
+    if (data?.reason === REMINDER_HANDLED) {
+      const hostId = sessionHost(params.sessionId)
+      const stale = useRemindersStore.getState().openBySession[params.sessionId]
+      if (stale && (params.id === undefined || stale.id === params.id)) {
+        receiveReminder({ type: 'reminder.changed', removedId: stale.id }, hostId)
+      }
+      void loadReminders(hostId)
+      throw error
+    }
     if (data?.reason !== REMINDER_CHANGED) throw error
     took(parseSessionReminder(data.reminder))
     return null

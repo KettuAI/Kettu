@@ -834,9 +834,19 @@ export class DesktopLocalSyncAdapter implements LocalSyncAdapter {
     const mcpServerUpserts: PendingMcpServerUpsert[] = []
     const skillRefUpserts: PendingSkillRefUpsert[] = []
     const commandRoleUpserts: Array<{ itemId: string; item: PortableCommandRoleItem }> = []
-    const workflowUpserts: Array<{ itemId: string; item: PortableWorkflowItem; stem: string }> = []
-    const commandRoleDeletes: Array<{ itemId: string; kind: string; stem: string }> = []
-    const workflowFileDeletes: Array<{ itemId: string; stem: string }> = []
+    const workflowUpserts: Array<{
+      itemId: string
+      item: PortableWorkflowItem
+      stem: string
+      rawStem: string
+    }> = []
+    const commandRoleDeletes: Array<{
+      itemId: string
+      kind: string
+      stem: string
+      rawStem: string
+    }> = []
+    const workflowFileDeletes: Array<{ itemId: string; stem: string; rawStem: string }> = []
     const themeUpserts: Array<{
       itemId: string
       item: Exclude<PortableThemeItem, { kind: 'tweak' }>
@@ -1016,7 +1026,8 @@ export class DesktopLocalSyncAdapter implements LocalSyncAdapter {
 
       if (upsert.domain === 'workflows') {
         const wf = upsert.value as PortableWorkflowItem
-        const stem = sanitizeSyncFileStem(wf.id || wf.name)
+        const rawStem = wf.id || wf.name
+        const stem = sanitizeSyncFileStem(rawStem)
         if (pluginWorkflowIds.has(stem) || pluginWorkflowIds.has(stem.toLowerCase())) {
           this.deps.log?.warn(
             `Skipped synced workflow "${stem}" because it is owned by an installed plugin`,
@@ -1029,7 +1040,7 @@ export class DesktopLocalSyncAdapter implements LocalSyncAdapter {
           })
           continue
         }
-        workflowUpserts.push({ itemId: upsert.itemId, item: wf, stem })
+        workflowUpserts.push({ itemId: upsert.itemId, item: wf, stem, rawStem })
         continue
       }
 
@@ -1390,15 +1401,17 @@ export class DesktopLocalSyncAdapter implements LocalSyncAdapter {
         }
       } else if (del.domain === 'commands-roles') {
         const [kind, ...rest] = itemId.split(':')
+        const rawStem = rest.join(':') || itemId
         commandRoleDeletes.push({
           itemId: del.itemId,
           kind: kind === 'role' ? 'role' : 'command',
-          stem: sanitizeSyncFileStem(rest.join(':') || itemId),
+          stem: sanitizeSyncFileStem(rawStem),
+          rawStem,
         })
       } else if (del.domain === 'workflows') {
         const stem = sanitizeSyncFileStem(itemId)
         if (pluginWorkflowIds.has(stem) || pluginWorkflowIds.has(stem.toLowerCase())) continue
-        workflowFileDeletes.push({ itemId: del.itemId, stem })
+        workflowFileDeletes.push({ itemId: del.itemId, stem, rawStem: itemId })
       } else if (del.domain === 'mcp') {
         if (itemId === '_kettu-builtin' || itemId === 'kettu-builtin') continue
         const serverId = itemId.startsWith('server:') ? itemId.slice('server:'.length) : itemId
