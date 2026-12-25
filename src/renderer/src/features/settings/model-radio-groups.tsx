@@ -32,7 +32,7 @@ export function ModelRadioGroups({
           {...(onPick ? { closeOnClick: true, onClick: () => onPick(model) } : {})}
         >
           <span className="min-w-0 flex-1 truncate">{model.label}</span>
-          <UpstreamWord upstream={model.upstream} />
+          <UpstreamWord upstream={model.from} />
         </DropdownMenuRadioItem>
       ))}
     </DropdownMenuGroup>

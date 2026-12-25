@@ -31,8 +31,8 @@ export interface SettingsModelChoice extends ModelChoice {
   label: string
   /** Full upstream model ID for tooltips. */
   rawModelId: string
-  /** Who serves it behind its source, when the source has several. */
-  upstream: string
+  /** At its row's end: its upstream below a heading with the source, else the source too. */
+  from: string
   /** Its source and upstream, for a field that shows it in one line. */
   origin: string
 }
@@ -92,6 +92,7 @@ export function modelGroups(
     ownName: providerCtx?.officialLabel?.trim() ?? '',
     bound,
   })
+  const several = new Set([...origins.values()].map(({ sourceId }) => sourceId)).size > 1
   const groups = new Map<string, SettingsModelGroup>()
   const add = (choice: ModelChoice, label: string, rawModelId: string): void => {
     const origin = origins.get(choice.value)
@@ -99,14 +100,14 @@ export function modelGroups(
     const group = groups.get(key) ?? {
       key,
       group: origin?.source ?? '',
-      showHeader: false,
+      showHeader: several && !!origin?.source,
       models: [],
     }
     group.models.push({
       ...choice,
       label,
       rawModelId,
-      upstream: origin?.upstream ?? '',
+      from: (group.showHeader ? origin?.upstream : origin?.line) ?? '',
       origin: origin?.lead ?? '',
     })
     groups.set(key, group)
@@ -126,8 +127,7 @@ export function modelGroups(
       add({ value, name, group: provider.name, modelId: model.id }, name, model.id)
     }
   }
-  const read = [...groups.values()]
-  return read.map((group) => ({ ...group, showHeader: read.length > 1 && group.group !== '' }))
+  return [...groups.values()]
 }
 
 /** The value whose row stands for a saved model now, which the lists hold in its place. */
