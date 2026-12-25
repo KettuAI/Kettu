@@ -8,7 +8,12 @@ import type { Platform } from '@shared/platform'
 import { Projects } from '../projects'
 import type { ProjectRecord, SessionRecord } from '../storage'
 import { projectsFile } from '../storage'
-import { dropAddedWorkspaces, isInBotWorkspace } from './own-workspace'
+import {
+  dropAddedWorkspaces,
+  isInBotWorkspace,
+  isInBotsRoot,
+  resolveBotWorkspaceRoots,
+} from './own-workspace'
 
 const PLATFORM = process.platform as Platform
 const ADDED = 1_700_000_000_000
@@ -30,6 +35,13 @@ it('knows a folder of a Bot from any other', async () => {
   expect(await at(path.join(dir, 'bots', 'bot-a', 'workspace-2'))).toBe(false)
   expect(await at(path.join(dir, 'workspace'))).toBe(false)
   expect(await isInBotWorkspace(workspaceOf('bot-a'), { platform: PLATFORM })).toBe(false)
+
+  const roots = await resolveBotWorkspaceRoots(dir, PLATFORM)
+  expect(roots.length).toBeGreaterThan(0)
+  expect(roots.some((root) => isInBotsRoot(workspaceOf('bot-a'), root, PLATFORM))).toBe(true)
+  expect(roots.some((root) => isInBotsRoot(path.join(dir, 'workspace'), root, PLATFORM))).toBe(
+    false,
+  )
 })
 
 describe('the folders listed by mistake', () => {

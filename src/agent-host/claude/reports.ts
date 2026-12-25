@@ -130,6 +130,27 @@ export function hasCustomClaudeBaseUrl(
   }
 }
 
+/** Claude Code asks a gateway for its models only with this set. */
+const GATEWAY_MODELS_VARIABLE = 'CLAUDE_CODE_ENABLE_GATEWAY_MODEL_DISCOVERY'
+
+/**
+ * Lets Claude Code list the Claude models of the gateway its own configuration names beside its
+ * built-in ones. A value of the user's stays: one in `env` is not touched, and one in
+ * `settings.json` goes before `env`.
+ */
+export function listGatewayModels(
+  env: Env,
+  settings: Record<string, unknown>,
+  platform: Platform,
+): void {
+  if (getEnv(env, GATEWAY_MODELS_VARIABLE, platform) !== undefined) return
+  if (!hasCustomClaudeBaseUrl(env, settings, platform)) return
+  const onCloud = CLAUDE_PROVIDER_FLAGS.some(([variable]) =>
+    isTruthyFlag(effectiveClaudeEnv(env, settings, variable, platform)),
+  )
+  if (!onCloud) env[GATEWAY_MODELS_VARIABLE] = '1'
+}
+
 /**
  * Resolves a non-subscription Claude Code account directly from its effective environment and
  * user `settings.json` / `settings.local.json` (cloud provider flags/helpers, API key / helper,

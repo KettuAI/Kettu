@@ -13,6 +13,7 @@ import {
   botDefaultChat,
   groupBotAttempts,
   isBotPrivate,
+  isUnseenBotFailure,
   type BotChat,
   type BotRequest,
   type BotView,
@@ -123,8 +124,7 @@ export function botRowLine(
   live?: BotLiveSidebarState,
   home: string | null = null,
 ): BotLine {
-  const isTodayFailed = (r: BotRequest) =>
-    r.status === 'failed' && sameLocalDay(r.endedAt ?? r.updatedAt, now)
+  const finishedAt = (r: BotRequest) => r.endedAt ?? r.updatedAt
   const isWaitingDelivery = (r: BotRequest) =>
     r.status === 'delivered' && botDeliveryWaits(r.delivery)
 
@@ -168,6 +168,12 @@ export function botRowLine(
   const waitingHost = newest(activeRows.filter((r) => r.status === 'waiting_host'))
   if (waitingHost) return { kind: 'waiting-host', host: hostOf(waitingHost) }
 
+  const latestDeliveredAt = rows.reduce(
+    (max, r) => (r.status === 'delivered' && !r.supersededBy ? Math.max(max, finishedAt(r)) : max),
+    -Infinity,
+  )
+  const isTodayFailed = (r: BotRequest) =>
+    isUnseenBotFailure(r) && sameLocalDay(finishedAt(r), now) && finishedAt(r) >= latestDeliveredAt
   const failed = newest(activeRows.filter(isTodayFailed))
   if (failed) return { kind: 'failed', title: failed.title }
 

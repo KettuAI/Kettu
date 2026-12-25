@@ -851,6 +851,8 @@
     "addCount_one": "Add {{count}}",
     "addCount_other": "Add {{count}}",
     "loading": "Reading computers…",
+    "loadFailed": "Couldn’t read computers and projects.",
+    "noComputers": "No computers available",
     "removeNamed": "Remove {{name}}",
     "sshFrom": "Servers Kettu holds on {{home}}",
     "access": {
@@ -1158,6 +1160,7 @@
     "homeOffline": "It is offline now.",
     "sentenceSep": " ",
     "moveHomeNone": "No other computer is online",
+    "targetsLoadFailed": "Couldn’t load computers for moving.",
     "notify": "Notifications",
     "notifyKinds": {
       "waiting": "When it waits for you",

@@ -433,7 +433,7 @@ import type { RoutineAnswer, RoutineAsk } from './routines/tools'
 import type { McpAnswer, McpAsk } from './marketplace/mcp-tools'
 import type { ExtensionAnswer, ExtensionAsk } from './marketplace/extension-tools'
 import { chatTurnOf, channelDataBlocks, senderBlock, type ChatTurn } from './bots/channel-chats'
-import { isInBotWorkspace } from './bots/own-workspace'
+import { isInBotWorkspace, isInBotsRoot, resolveBotWorkspaceRoots } from './bots/own-workspace'
 import {
   checksPassed,
   CHECKS_FAILED_TEXT,
@@ -847,6 +847,7 @@ import {
   type SilentStallState,
   type ProactiveCompactRun,
   elapsedCancelMs,
+  resetWaitSegment,
   type TurnCancelTrace,
   type PendingRequest,
   type SteerOutcome,
@@ -927,6 +928,7 @@ import {
   holdsWholeLiveThread,
   isStoredHeadCurrent,
   markRewriteFrom,
+  trackTruncate,
   sanitizeEntries,
   sanitizePositioned,
   storedSide,
@@ -1095,7 +1097,11 @@ import {
   isQuotaLimitedTurn,
 } from './sessions/agent-tasks'
 import { removedWhileStarting, routineStartCancelled } from './sessions/start-cancelled'
-import { isExternalBotSource, botMemoryOnFinish } from './sessions/bot-sessions'
+import {
+  isExternalBotSource,
+  botMemoryOnFinish,
+  clearCopiedBotWorkKeys,
+} from './sessions/bot-sessions'
 import { toolChange } from './sessions/tool-names'
 import { settingsKey, valuesToKeep, withKeptValues } from './sessions/kept-settings'
 import { endsCall, StepMessages, steerOptions } from './sessions/step-messages'
@@ -1493,6 +1499,7 @@ export class SessionManager {
   private followPending = false
   private followPendingEntered: Set<string> | null = null
   private readonly timings: SessionTimings
+  private botWorkspaceRoots: string[] = []
   private readonly now: () => number
   private requestCounter = 0
   // A notification outlives the host that asked, so its answer must not fit the next run's ids.
@@ -1743,6 +1750,13 @@ export class SessionManager {
       dropPrepared: (live) => this.dropPrepared(live),
     })
     this.hostId = deps.hostId ?? 'local'
+    this.botWorkspaceRoots = deps.userDataPath
+      ? [
+          (deps.platform === 'win32' ? path.win32 : path.posix).resolve(
+            (deps.platform === 'win32' ? path.win32 : path.posix).join(deps.userDataPath, 'bots'),
+          ),
+        ]
+      : []
     this.promptPrefixes =
       deps.promptPrefixes ??
       new PromptPrefixStore(path.join(path.dirname(deps.file.file), 'prompt-prefixes'), {
@@ -2098,6 +2112,10 @@ export class SessionManager {
             })
           : null
       },
+      hasActiveBackgroundWorkForWait: (live) => this.hasActiveBackgroundWorkForWait(live),
+      hasImmediateFollowUp: (live) => this.hasImmediateFollowUp(live),
+      blockingWaitingCount: (live) => this.blockingWaitingCount(live),
+      hasOwedReports: (sessionId) => (this.reportsOwed.get(sessionId) ?? 0) > 0,
       oweReport: (starterId) => this.oweReport(starterId),
       deliverReport: (starterId, text, from, isStillValid) =>
         this.deliverReport(starterId, text, from, isStillValid),
@@ -2356,6 +2374,10 @@ export class SessionManager {
   }
 
   async load(options?: { deferPromptPrefixSweep?: boolean }): Promise<void> {
+    this.botWorkspaceRoots = await resolveBotWorkspaceRoots(
+      this.deps.userDataPath,
+      this.deps.platform,
+    )
     const file = await this.deps.file.load()
     let hasListed = false
     const repairedTitleIds: string[] = []
@@ -2382,7 +2404,7 @@ export class SessionManager {
         repairedTitleIds.push(record.id)
       }
       this.records.set(record.id, record)
-      if (record.scratch === true) {
+      if (record.scratch === true && !this.isInBotWorkspaceSync(record.projectPath)) {
         this.deps.scratch.remember?.(record.projectPath)
       }
       this.indexRecordLinks(record)
@@ -3192,20 +3214,29 @@ export class SessionManager {
     )
   }
 
+  private findRegisteredProjectOf(
+    record: Pick<SessionRecord, 'projectPath' | 'projectOwner'>,
+  ):
+    | { path: string; name: string; folders?: readonly string[]; archivedAt?: number | null }
+    | undefined {
+    const starter =
+      record.projectOwner === undefined ? undefined : this.findPrimaryProject(record.projectOwner)
+    if (starter && this.projectHasFolder(starter, record.projectPath)) return starter
+    return this.findProjectByPath(record.projectPath) ?? starter
+  }
+
   /**
    * The project a session is in, as `ownerForSession` finds it for the windows: the one it was
    * started from, for as long as that has the folder, since other projects may have it too.
    */
   private owningProjectOf(
-    record: Pick<SessionRecord, 'projectPath' | 'projectOwner' | 'scratch'>,
+    record: Pick<SessionRecord, 'projectPath' | 'projectOwner' | 'scratch'> &
+      Partial<Pick<SessionRecord, 'origin' | 'parentId'>>,
   ):
     | { path: string; name: string; folders?: readonly string[]; archivedAt?: number | null }
     | undefined {
     if (this.isScratchRecord(record)) return undefined
-    const starter =
-      record.projectOwner === undefined ? undefined : this.findPrimaryProject(record.projectOwner)
-    if (starter && this.projectHasFolder(starter, record.projectPath)) return starter
-    return this.findProjectByPath(record.projectPath) ?? starter
+    return this.findRegisteredProjectOf(record)
   }
 
   /** The project whose own folder this is. */
@@ -4377,13 +4408,13 @@ export class SessionManager {
     ) {
       live.record.hasMessages = true
     }
-    if (
-      live.turn &&
-      !live.replaying &&
-      !live.turn.hadOutput &&
-      isTurnOutputPatch(live.thread, normalized)
-    ) {
-      live.turn.hadOutput = true
+    if (live.turn && !live.replaying) {
+      if (normalized.op === 'entry.add' && normalized.entry.id === live.turn.entryId) {
+        live.turn.hadOutput = false
+      } else if (!live.turn.hadOutput && isTurnOutputPatch(live.thread, normalized)) {
+        live.turn.hadOutput = true
+        this.idleReports.noteTurnOutput(live.turn, normalized)
+      }
     }
     this.track(live, normalized)
     if (!live.replaying && this.deps.onThreadEntry) {
@@ -8432,6 +8463,10 @@ export class SessionManager {
       .filter((entry) => entry.kind !== 'subagent')
       .map((entry) => settled(entry))
 
+    const copiedAsScratch =
+      source.record.scratch === true ||
+      (this.findRegisteredProjectOf(source.record) === undefined &&
+        (await isInBotWorkspace(source.record.projectPath, this.deps)))
     const own = await this.worktrees.forkWorktree(source.record, 'new')
     let adopted = false
     try {
@@ -8448,6 +8483,7 @@ export class SessionManager {
                 entries,
                 sourceTitle,
                 own,
+                copiedAsScratch,
                 () => {
                   adopted = true
                 },
@@ -8463,62 +8499,10 @@ export class SessionManager {
         }
       }
 
-      return await this.copyBotWorkCarried(source, entries, sourceTitle, own)
+      return await this.copyBotWorkCarried(source, entries, sourceTitle, own, copiedAsScratch)
     } catch (error) {
       if (own && !adopted) void this.worktrees.discardWorktree(source.record.projectPath, own)
       throw error
-    }
-  }
-
-  private clearCopiedBotWorkKeys(record: SessionRecord, carried: boolean): void {
-    for (const key of [
-      'bot',
-      'botDelivery',
-      'botResumedAt',
-      'startedBy',
-      'remoteStartedBy',
-      'turnOrigin',
-      'turnLevel',
-      'turnRole',
-      'botTurnRestore',
-      'continued',
-      'queue',
-      'rewound',
-      'noRewind',
-      'noForkRewind',
-      'carried',
-      'pinnedAt',
-      'pinScope',
-      'archivedAt',
-      'unarchivedAt',
-      'draftedOn',
-      'leftSubSessions',
-      'routine',
-      'task',
-      'stepAllowedPaths',
-      'stepPathBase',
-      'interrupted',
-      'sessionAlwaysAllow',
-      'botOutsideOnly',
-      'botDroppedCalls',
-      'waitingDecisions',
-      'memorySentAt',
-      'promptPrefixRef',
-      'promptPrefixSnapshot',
-    ] as const) {
-      delete record[key]
-    }
-    if (!carried) return
-    for (const key of [
-      'configDir',
-      'cache',
-      'model',
-      'config',
-      'suggestRoute',
-      'memorySentTo',
-      'systemPromptSentTo',
-    ] as const) {
-      delete record[key]
     }
   }
 
@@ -8528,6 +8512,7 @@ export class SessionManager {
     entries: ThreadEntry[],
     sourceTitle: string | null,
     own: WorktreeRecord | null,
+    copiedAsScratch: boolean,
     onAdopted: () => void,
   ): Promise<SessionSummary> {
     const reading = Promise.all(
@@ -8565,7 +8550,7 @@ export class SessionManager {
     this.keepStart(record, source.id)
     if (own) delete record.folders
     else delete record.worktree
-    this.clearCopiedBotWorkKeys(record, false)
+    clearCopiedBotWorkKeys(record, false, copiedAsScratch)
     if (record.earlier) {
       record.earlier = record.earlier.map((item) => ({ ...item, acpSessionId: '' }))
     }
@@ -8633,6 +8618,7 @@ export class SessionManager {
     entries: ThreadEntry[],
     sourceTitle: string | null,
     own: WorktreeRecord | null,
+    copiedAsScratch: boolean,
   ): Promise<SessionSummary> {
     const agentId = source.record.agentId
     this.deps.agents.assertEnabled(agentId)
@@ -8661,7 +8647,7 @@ export class SessionManager {
     this.keepStart(record, source.id)
     if (own) delete record.folders
     else delete record.worktree
-    this.clearCopiedBotWorkKeys(record, true)
+    clearCopiedBotWorkKeys(record, true, copiedAsScratch)
     if (sourceTitle === null) delete record.customTitle
     else record.customTitle = sourceTitle
     const earlier = (source.record.earlier ?? [])
@@ -9922,17 +9908,9 @@ export class SessionManager {
         live.windowFrom = 0
         live.lateLoads.clear()
         break
-      case 'thread.truncate': {
-        // The cut entries keep their positions in `setAside`; the next ones are numbered after them.
-        // Those the window left in the store before the cut keep theirs.
-        const at = live.positions.get(patch.id) ?? 0
-        for (const [id, pos] of [...live.positions]) {
-          if (pos < at || id in live.thread.byId) continue
-          live.positions.delete(id)
-          live.dirty.delete(id)
-        }
+      case 'thread.truncate':
+        trackTruncate(live, patch.id)
         break
-      }
     }
   }
 
@@ -9966,13 +9944,7 @@ export class SessionManager {
       !('waitingBackground' in changes)
     ) {
       const now = this.now()
-      if (live.turn && !live.turn.ended) {
-        live.turn.segmentStartedAt = now
-        live.turn.settledByWait = false
-        live.turn.notifiedByWait = false
-        live.turn.waitingTurnEndId = null
-        live.turn.hadOutput = false
-      }
+      if (live.turn && !live.turn.ended) resetWaitSegment(live.turn, now, { spontaneous: true })
       next = {
         ...changes,
         waitingBackground: false,
@@ -10026,6 +9998,12 @@ export class SessionManager {
       this.noteModelActivity(live, live.turn)
     }
     if ('status' in next || 'background' in next || 'waitingBackground' in next) {
+      if (
+        next.waitingBackground === false ||
+        (next.status !== undefined && next.status !== 'running')
+      ) {
+        this.idleReports.cancelWaitingReport(live.id)
+      }
       this.refreshRelease(live)
       this.handleUpdateAutoResumeStatusChange(live)
     }
@@ -12638,6 +12616,7 @@ export class SessionManager {
     if (live.listedTitleTimer) clearTimeout(live.listedTitleTimer)
     if (live.interSessionTimer) clearTimeout(live.interSessionTimer)
     live.interSessionTimer = null
+    this.idleReports.cancelWaitingReport(live.id)
     if (live.proactiveCompact) this.cancelProactiveCompact(live)
     if (live.turn?.fallback) clearTimeout(live.turn.fallback)
     if (live.turn) {
@@ -12972,7 +12951,7 @@ export class SessionManager {
       !live.replaying &&
       live.turn !== null &&
       !live.turn.ended &&
-      (hasTurnStreamActivity(live.thread, patches, output.effects) ||
+      (hasTurnStreamActivity(live.thread, patches, output.effects, live.turn.entryId) ||
         (hadUsagePatch && usageProgressed(usageBefore, live.thread.session.usage)))
     if (hadStreamOrUsageActivity && live.turn) {
       this.noteTurnStreamActivity(live.turn)
@@ -13118,6 +13097,7 @@ export class SessionManager {
               effect.kind !== 'tasks' &&
               effect.kind !== 'interruptibleWait',
           ),
+          live.turn.entryId,
         ) ||
         (hadUsagePatch && usageProgressed(usageBefore, live.thread.session.usage))
       const hasWorkStateEffect = output.effects.some(
@@ -28343,11 +28323,7 @@ export class SessionManager {
         this.recordTurnReportEntry(live, live.turn, entry.id)
         live.turn.content = resolved.shown
         live.turn.written = resolved.written
-        live.turn.segmentStartedAt = now
-        live.turn.settledByWait = false
-        live.turn.notifiedByWait = false
-        live.turn.waitingTurnEndId = null
-        live.turn.hadOutput = false
+        resetWaitSegment(live.turn, now)
         live.turn.markReadOnEnd = false
         if (this.isBotWakeupTurn(live, live.turn)) {
           this.armSilentStall(live, live.turn, undefined, { resetRetries: true })
@@ -28902,11 +28878,7 @@ export class SessionManager {
           live.turn.written = offered?.rewritten
             ? asWritten(resolved.written, offered.rewritten)
             : resolved.written
-          live.turn.segmentStartedAt = now
-          live.turn.settledByWait = false
-          live.turn.notifiedByWait = false
-          live.turn.waitingTurnEndId = null
-          live.turn.hadOutput = false
+          resetWaitSegment(live.turn, now)
           live.userTurn = !item.approval && !item.kettu && !item.from
           live.channelTurn = item.channel !== undefined
           this.noteTurnOrigin(live, [{ ...item, own: live.userTurn }])
@@ -29267,6 +29239,7 @@ export class SessionManager {
       segmentStartedAt: now,
       settledByWait: false,
       notifiedByWait: false,
+      reportedByWait: false,
       waitingTurnEndId: null,
       content,
       written: content,
@@ -32124,11 +32097,7 @@ export class SessionManager {
     live.contextOverflowCompactTried = true
     const now = this.now()
     if (live.turn && !live.turn.ended) {
-      live.turn.segmentStartedAt = now
-      live.turn.settledByWait = false
-      live.turn.notifiedByWait = false
-      live.turn.waitingTurnEndId = null
-      live.turn.hadOutput = false
+      resetWaitSegment(live.turn, now)
       live.turn.autoCompact = {}
     }
     live.interruptibleWaits.clear()
@@ -32391,6 +32360,16 @@ export class SessionManager {
     )
   }
 
+  /** Whether a queued user or inter-session follow-up is about to steer out of `waitingBackground`. */
+  private hasImmediateFollowUp(live: Live): boolean {
+    return (
+      live.pendingInterSession.length > 0 ||
+      (!live.thread.session.queuePaused &&
+        live.thread.session.queue.length > 0 &&
+        this.canAutoSteer(live))
+    )
+  }
+
   /** Updates whether this running turn is idle waiting on background tasks, sub-agents, or timers. */
   private setWaitingBackground(live: Live, waiting: boolean): void {
     if (waiting) {
@@ -32422,11 +32401,12 @@ export class SessionManager {
         turnStartUsed: null,
         updatedAt: now,
       })
-      const hasImmediateFollowUp =
-        live.pendingInterSession.length > 0 ||
-        (!live.thread.session.queuePaused &&
-          live.thread.session.queue.length > 0 &&
-          this.canAutoSteer(live))
+      const hasImmediateFollowUp = this.hasImmediateFollowUp(live)
+      this.idleReports.scheduleWaitingReport(live, turn, {
+        hadSegmentOutput,
+        hadAutoCompact,
+        hasImmediateFollowUp,
+      })
       const reply =
         turn !== null &&
         !turn.notifiedByWait &&
@@ -32482,13 +32462,7 @@ export class SessionManager {
     // never see a running frame before the user message arrives.
     if (live.autoSteering || live.deliveringInterSession) return
     const activeTurn = live.turn !== null && !live.turn.ended
-    if (activeTurn && live.turn) {
-      live.turn.segmentStartedAt = now
-      live.turn.settledByWait = false
-      live.turn.notifiedByWait = false
-      live.turn.waitingTurnEndId = null
-      live.turn.hadOutput = false
-    }
+    if (activeTurn && live.turn) resetWaitSegment(live.turn, now, { spontaneous: true })
     this.update(live, {
       waitingBackground: false,
       modelWait: null,
@@ -36764,6 +36738,7 @@ export class SessionManager {
       return
     }
     turn.cancelRequested = true
+    this.idleReports.cancelWaitingReport(live.id)
     this.deps.turnStopped?.(live.id)
     const cancelTrace: TurnCancelTrace = {
       requestedAt: performance.now(),
@@ -42954,6 +42929,7 @@ export class SessionManager {
     live.pendingInterSession = front
       ? [item, ...live.pendingInterSession]
       : [...live.pendingInterSession, item]
+    this.idleReports.cancelWaitingReport(live.id)
     this.syncPendingInterSessionView(live)
     this.persist(live)
     this.touch(live.id)
@@ -43203,11 +43179,7 @@ export class SessionManager {
       live.turn.entryId = lastEntryId
       live.turn.content = wireContent
       live.turn.written = resolved.written
-      live.turn.segmentStartedAt = now
-      live.turn.settledByWait = false
-      live.turn.notifiedByWait = false
-      live.turn.waitingTurnEndId = null
-      live.turn.hadOutput = false
+      resetWaitSegment(live.turn, now)
       live.userTurn = false
       live.channelTurn = false
       if (this.isBotWakeupTurn(live, live.turn)) {
@@ -45027,9 +44999,25 @@ export class SessionManager {
     })
   }
 
-  /** 判断会话是否属于无项目（Scratch）会话：优先读取持久化标记，同时兼容旧版按路径匹配。 */
-  private isScratchRecord(record: Pick<SessionRecord, 'projectPath' | 'scratch'>): boolean {
-    return record.scratch === true || this.deps.scratch.contains(record.projectPath)
+  private isInBotWorkspaceSync(folder: string): boolean {
+    return this.botWorkspaceRoots.some((root) => isInBotsRoot(folder, root, this.deps.platform))
+  }
+
+  /**
+   * Whether a session belongs under No project (Scratch): persisted `scratch` flag, managed
+   * scratch folder match, or a legacy `origin: 'user'` session inside an unregistered Bot workspace.
+   */
+  private isScratchRecord(
+    record: Pick<SessionRecord, 'projectPath' | 'scratch'> &
+      Partial<Pick<SessionRecord, 'origin' | 'parentId' | 'projectOwner'>>,
+  ): boolean {
+    if (record.scratch === true || this.deps.scratch.contains(record.projectPath)) return true
+    if (record.origin !== 'user' || !this.isInBotWorkspaceSync(record.projectPath)) return false
+    if (record.parentId) {
+      const parent = this.records.get(record.parentId)
+      if (!parent || parent.origin !== 'user' || !this.isScratchRecord(parent)) return false
+    }
+    return this.findRegisteredProjectOf(record) === undefined
   }
 
   /** Whether the session belongs to an archived project. */
@@ -47380,6 +47368,7 @@ export class SessionManager {
     this.commandProbeCache.clear()
     this.commandProbes.clear()
     this.stopped = true
+    this.idleReports.shutdown()
     for (const live of this.live.values()) {
       // 应用退出落盘前先结算未决的 bot_target_access 卡片并清理定时器，避免重启后残留 outcome=null。
       this.botTargets.reconcileBotTargetAccess(live, {

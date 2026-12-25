@@ -116,6 +116,22 @@ export function elapsedCancelMs(start: number, end: number): number {
   return Math.max(0, Math.round(end - start))
 }
 
+/** Resets per-segment waiting-background markers when a turn resumes work or takes a follow-up. */
+export function resetWaitSegment(
+  turn: Turn,
+  now: number,
+  options?: { spontaneous?: boolean },
+): void {
+  turn.segmentStartedAt = now
+  turn.settledByWait = false
+  turn.notifiedByWait = false
+  turn.reportedByWait = false
+  turn.waitingTurnEndId = null
+  turn.hadOutput = false
+  turn.waitSpontaneousWake =
+    options?.spontaneous === true && (turn.waitReported?.size ?? 0) > 0 ? true : undefined
+}
+
 /** The level a message from outside runs at, with Kettu's gate for it and the one it replaced. */
 export interface OutsideTurn {
   level: BotGrantLevel
@@ -145,6 +161,15 @@ export interface Turn {
   settledByWait: boolean
   /** Whether the current reply segment already marked unread / sent `turn-ended` attention on wait. */
   notifiedByWait: boolean
+  /** Whether the current reply segment already fired a delayed waiting-background parent report. */
+  reportedByWait: boolean
+  /**
+   * Callers (`starterId -> entryId`) that already received a waiting-background report for that
+   * entry without subsequent new output on the same entry.
+   */
+  waitReported?: Map<string, string>
+  /** Set when leaving `waitingBackground` spontaneously after a wait report so new output clears it. */
+  waitSpontaneousWake?: boolean
   /** Entry id of the `turn_end` emitted on background wait so `endTurn` can attach usage to it. */
   waitingTurnEndId: string | null
   /** As the user wrote it, with the attachments as their records show them. */
