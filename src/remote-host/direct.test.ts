@@ -427,6 +427,104 @@ describe('DirectListener EADDRINUSE recovery after restart', () => {
       blocker.close()
     }
   })
+
+  it('arms the periodic check timer on recoverable port_in_use failure without repeating logs and recovers once freed', async () => {
+    const blocker = createServer()
+    await new Promise<void>((resolve) => blocker.listen({ port: 0, host: '127.0.0.1' }, resolve))
+    const addr = blocker.address()
+    if (!addr || typeof addr === 'string') throw new Error('Expected TCP port')
+    const port = addr.port
+
+    const warnLogs: string[] = []
+    const direct = new DirectListener({
+      server: {
+        accept: () => {},
+        refusedOne: () => {},
+        setAddresses: () => {},
+        frameFile: async () => null,
+      },
+      changed: () => {},
+      log: (level, message) => {
+        if (level === 'warn') warnLogs.push(message)
+      },
+      host: '127.0.0.1',
+      interfaces: () => ({}),
+      retryDelaysMs: [],
+      checkAddressesMs: 30,
+    })
+
+    try {
+      await direct.apply({ enabled: true, web: false, port, addresses: [] })
+      expect(direct.status).toEqual({ state: 'failed', port, reason: 'port_in_use' })
+      expect((direct as unknown as { timer: unknown }).timer).not.toBeNull()
+      expect(warnLogs).toHaveLength(1)
+
+      // Several periodic checks run while the port stays occupied without duplicating the warning.
+      await new Promise((resolve) => setTimeout(resolve, 140))
+      expect(direct.status).toEqual({ state: 'failed', port, reason: 'port_in_use' })
+      expect(warnLogs).toHaveLength(1)
+
+      // Once the blocker releases the port, the periodic timer recovers automatically.
+      await new Promise<void>((resolve) => blocker.close(() => resolve()))
+      await expect.poll(() => direct.status.state, { timeout: 5_000 }).toBe('listening')
+    } finally {
+      direct.stop()
+      blocker.close()
+    }
+  })
+
+  it('does not arm the periodic check timer on not_permitted, disabled settings, or stop', async () => {
+    const blocker = createServer()
+    await new Promise<void>((resolve) => blocker.listen({ port: 0, host: '127.0.0.1' }, resolve))
+    const addr = blocker.address()
+    if (!addr || typeof addr === 'string') throw new Error('Expected TCP port')
+    const port = addr.port
+
+    const makeDirect = () =>
+      new DirectListener({
+        server: {
+          accept: () => {},
+          refusedOne: () => {},
+          setAddresses: () => {},
+          frameFile: async () => null,
+        },
+        changed: () => {},
+        log: () => {},
+        host: '127.0.0.1',
+        interfaces: () => ({}),
+        retryDelaysMs: [],
+        checkAddressesMs: 30,
+      })
+
+    const denied = makeDirect()
+    const toggled = makeDirect()
+    try {
+      vi.spyOn(denied as unknown as { open: () => Promise<Server> }, 'open').mockRejectedValue(
+        Object.assign(new Error('permission denied'), { code: 'EACCES' }),
+      )
+      await denied.apply({ enabled: true, web: false, port, addresses: [] })
+      expect(denied.status).toEqual({ state: 'failed', port, reason: 'not_permitted' })
+      expect((denied as unknown as { timer: unknown }).timer).toBeNull()
+
+      await toggled.apply({ enabled: true, web: false, port, addresses: [] })
+      expect((toggled as unknown as { timer: unknown }).timer).not.toBeNull()
+
+      // Disabling clears the periodic timer.
+      await toggled.apply({ enabled: false, web: false, port, addresses: [] })
+      expect(toggled.status).toEqual({ state: 'off' })
+      expect((toggled as unknown as { timer: unknown }).timer).toBeNull()
+
+      // Re-enabling arms it again, and stop() clears it permanently.
+      await toggled.apply({ enabled: true, web: false, port, addresses: [] })
+      expect((toggled as unknown as { timer: unknown }).timer).not.toBeNull()
+      toggled.stop()
+      expect((toggled as unknown as { timer: unknown }).timer).toBeNull()
+    } finally {
+      denied.stop()
+      toggled.stop()
+      blocker.close()
+    }
+  })
 })
 
 /** Fake interfaces; loopback addresses are the only ones a test may really listen on. */
