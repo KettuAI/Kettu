@@ -1,4 +1,4 @@
-import { chmod, mkdir, mkdtemp, realpath, rm, symlink, writeFile } from 'node:fs/promises'
+import { chmod, mkdir, mkdtemp, readFile, realpath, rm, symlink, writeFile } from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
@@ -20,7 +20,8 @@ vi.mock('electron', () => ({
 }))
 
 const { dialog, shell } = await import('electron')
-const { Editors } = await import('./editors')
+const { Editors, editorLaunchEnv, openPathFromLinuxAppImage, spawnDetachedEditor } =
+  await import('./editors')
 
 const tempDirs: string[] = []
 
@@ -553,4 +554,181 @@ describe('Editors.openDefault macOS default app and fallback (#6639)', () => {
     expect(dialog.showOpenDialog).not.toHaveBeenCalled()
     await editors.flush()
   })
+
+  it('falls back to the OS default app on Linux and Windows when no code editor can open a regular file (#11231)', async () => {
+    const dir = await makeTempDir()
+    const logFile = path.join(dir, 'big.log')
+    await writeFile(logFile, 'sample log\n')
+    const defaultOpened: string[] = []
+    const launched: string[] = []
+
+    const linuxEditors = new Editors({
+      file: path.join(dir, 'linux-no-ide.json'),
+      platform: 'linux',
+      home: '/home/dev',
+      env: { PATH: '/usr/bin' },
+      isExecutable: async () => false,
+      kind: async (file) => (file === logFile ? 'file' : null),
+      readIcon: async () => null,
+      launch: async (program) => {
+        launched.push(program)
+      },
+      openDefaultFile: async (file) => {
+        defaultOpened.push(file)
+      },
+    })
+
+    await linuxEditors.openDefault(null, logFile)
+    expect(launched).toEqual([])
+    expect(defaultOpened).toEqual([logFile])
+    expect(dialog.showOpenDialog).not.toHaveBeenCalled()
+    await linuxEditors.flush()
+
+    defaultOpened.length = 0
+    const winEditors = new Editors({
+      file: path.join(dir, 'win-failed-ide.json'),
+      platform: 'win32',
+      home: 'C:\\Users\\dev',
+      env: {},
+      appForScheme: async (scheme) => (scheme === 'vscode' ? 'C:\\Apps\\VSCode\\Code.exe' : null),
+      kind: async (file) => (file === 'C:\\Users\\dev\\big.log' ? 'file' : null),
+      readIcon: async () => null,
+      launch: async (program) => {
+        launched.push(program)
+        throw new Error('ENOENT')
+      },
+      openDefaultFile: async (file) => {
+        defaultOpened.push(file)
+      },
+    })
+
+    await winEditors.openDefault(null, 'C:\\Users\\dev\\big.log')
+    expect(launched).toEqual(['C:\\Apps\\VSCode\\Code.exe'])
+    expect(defaultOpened).toEqual(['C:\\Users\\dev\\big.log'])
+    expect(dialog.showOpenDialog).not.toHaveBeenCalled()
+    await winEditors.flush()
+  })
+
+  it('never launches executables via the OS default app on Linux when all editors fail (#11231)', async () => {
+    const dir = await makeTempDir()
+    const script = path.join(dir, 'run.sh')
+    await writeFile(script, '#!/bin/sh\necho hi\n')
+    await chmod(script, 0o755)
+    vi.mocked(dialog.showOpenDialog).mockResolvedValueOnce({ canceled: true, filePaths: [] })
+
+    const linuxEditors = new Editors({
+      file: path.join(dir, 'linux-exec.json'),
+      platform: 'linux',
+      home: '/home/dev',
+      env: { PATH: '/usr/bin' },
+      isExecutable: async () => false,
+      kind: async (file) => (file === script ? 'file' : null),
+      readIcon: async () => null,
+      launch: async () => {},
+    })
+
+    await linuxEditors.openDefault(null, script)
+    expect(shell.openPath).not.toHaveBeenCalled()
+    expect(dialog.showOpenDialog).toHaveBeenCalledTimes(1)
+    await linuxEditors.flush()
+  })
+
+  it('strips Electron and Linux AppImage mount variables before spawning an external editor (#11231)', () => {
+    const mount = '/tmp/.mount_Kettu-AbC123'
+    const sanitized = editorLaunchEnv(
+      {
+        HOME: '/home/dev',
+        ELECTRON_RUN_AS_NODE: '1',
+        CHROME_DESKTOP: 'kettu.desktop',
+        APPIMAGE: '/home/dev/Kettu.AppImage',
+        APPDIR: mount,
+        OWD: '/home/dev',
+        ARGV0: 'Kettu',
+        PATH: `${mount}/usr/bin:/usr/bin:/bin`,
+        LD_LIBRARY_PATH: `${mount}/usr/lib:/usr/lib`,
+        XDG_DATA_DIRS: `${mount}/usr/share:/usr/share`,
+      },
+      'linux',
+    )
+    expect(sanitized).toEqual({
+      HOME: '/home/dev',
+      PATH: '/usr/bin:/bin',
+      LD_LIBRARY_PATH: '/usr/lib',
+      XDG_DATA_DIRS: '/usr/share',
+    })
+  })
+
+  it('rejects detached editor launches that exit non-zero immediately and resolves exit-0 or running launches (#11231)', async () => {
+    await expect(
+      spawnDetachedEditor(
+        { executable: process.execPath, args: ['-e', 'process.exit(1)'], kind: 'editor' },
+        process.env,
+        process.platform,
+        5_000,
+      ),
+    ).rejects.toThrow(/exited with code 1/i)
+
+    await expect(
+      spawnDetachedEditor(
+        { executable: process.execPath, args: ['-e', 'process.exit(0)'], kind: 'editor' },
+        process.env,
+        process.platform,
+        5_000,
+      ),
+    ).resolves.toBeUndefined()
+
+    await expect(
+      spawnDetachedEditor(
+        {
+          executable: process.execPath,
+          args: ['-e', 'setTimeout(() => {}, 1000)'],
+          kind: 'editor',
+        },
+        process.env,
+        process.platform,
+        50,
+      ),
+    ).resolves.toBeUndefined()
+  })
+
+  it.skipIf(process.platform === 'win32')(
+    'invokes xdg-open with a sanitized environment from a Linux AppImage and reports non-zero exit (#11231)',
+    async () => {
+      const dir = await makeTempDir()
+      const binDir = path.join(dir, 'bin')
+      await mkdir(binDir, { recursive: true })
+      const outFile = path.join(dir, 'captured.txt')
+      const xdgOpen = path.join(binDir, 'xdg-open')
+      await writeFile(
+        xdgOpen,
+        `#!/bin/sh\nprintf '%s|%s|%s\\n' "$APPIMAGE" "$LD_LIBRARY_PATH" "$1" > ${JSON.stringify(outFile)}\nexit 0\n`,
+        { mode: 0o755 },
+      )
+      const appImageEnv = {
+        PATH: `${binDir}:/usr/bin:/bin`,
+        APPIMAGE: '/home/dev/Kettu.AppImage',
+        APPDIR: '/tmp/.mount_Kettu-Ab12Cd',
+        LD_LIBRARY_PATH: '/tmp/.mount_Kettu-Ab12Cd/usr/lib:/usr/lib',
+      }
+      const okResult = await openPathFromLinuxAppImage(
+        '/home/dev/big.log',
+        appImageEnv,
+        async () => {
+          throw new Error('should not fall back when xdg-open is on PATH')
+        },
+        5_000,
+      )
+      expect(okResult).toBe('')
+      expect(await readFile(outFile, 'utf8')).toBe('|/usr/lib|/home/dev/big.log\n')
+
+      await writeFile(xdgOpen, '#!/bin/sh\nexit 3\n', { mode: 0o755 })
+      const failResult = await openPathFromLinuxAppImage(
+        '/home/dev/big.log',
+        appImageEnv,
+        async () => '',
+        5_000,
+      )
+      expect(failResult).toMatch(/exited with code 3/)
+    },
+  )
 })

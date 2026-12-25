@@ -895,8 +895,21 @@ export function pictures(
         return false
       }
       if (node.type.name === 'image') {
+        const $pos = state.doc.resolve(pos)
+        const parent = $pos.parent
+        const grandParentName = $pos.depth >= 2 ? $pos.node($pos.depth - 1).type.name : ''
+        const inTableCell = grandParentName === 'tableCell' || grandParentName === 'tableHeader'
+        const standalone =
+          !node.isInline ||
+          (!inTableCell &&
+            parent.type.name === 'paragraph' &&
+            parent.childCount === 1 &&
+            node.marks.length === 0)
+        if (node.isInline && standalone) {
+          out.push(Decoration.node(pos, pos + node.nodeSize, { 'data-standalone-image': '' }))
+        }
         const title = String(node.attrs.title ?? '')
-        if (title) {
+        if (title && standalone) {
           out.push(
             Decoration.widget(pos + node.nodeSize, () => el('div', 'kd-caption', title), {
               side: -1,
