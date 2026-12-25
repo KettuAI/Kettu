@@ -4,7 +4,7 @@
 import { useCallback, useState, type ReactNode } from 'react'
 import { useTranslation } from 'react-i18next'
 import type { BundlePlan } from '@shared/market-community'
-import type { MarketInspectItem } from '@shared/market-inspect'
+import { combineMcpConfigTexts, type MarketInspectItem } from '@shared/market-inspect'
 import {
   defaultSmartAddTab,
   type SmartAddKind,
@@ -89,6 +89,7 @@ export function useMarketAddController(): MarketAddController {
     (items: MarketInspectItem[], canonicalUrl: string) => {
       void (async () => {
         const single = items.length === 1
+        const mcpConfigs: string[] = []
         for (const item of items) {
           const url = item.githubUrl ?? canonicalUrl
           if (item.kind === 'agent-plugin') {
@@ -134,8 +135,22 @@ export function useMarketAddController(): MarketAddController {
               )
             }
           } else if (item.kind === 'mcp-server') {
-            setMcpDialog({ open: true, initialText: url })
+            if (item.mcpConfigText) {
+              mcpConfigs.push(item.mcpConfigText)
+            } else {
+              toast(
+                t('toast.installFailed', {
+                  name: item.name,
+                  error: item.problem || t('mcp.badInput'),
+                }),
+                undefined,
+                { tone: 'warning' },
+              )
+            }
           }
+        }
+        if (mcpConfigs.length > 0) {
+          setMcpDialog({ open: true, initialText: combineMcpConfigTexts(mcpConfigs) })
         }
       })()
     },
@@ -147,6 +162,7 @@ export function useMarketAddController(): MarketAddController {
       void (async () => {
         const single = items.length === 1
         const skills = items.filter((item) => item.kind === 'skill' && item.localPath)
+        const mcpConfigs: string[] = []
         for (const item of items) {
           const target = item.localPath
           if (!target || item.kind === 'skill') continue
@@ -217,18 +233,34 @@ export function useMarketAddController(): MarketAddController {
                 { tone: 'warning' },
               )
             }
-          } else if (item.kind === 'mcp-server' && target.toLowerCase().endsWith('.mcpb')) {
-            try {
-              const staged = await scope.request('market.bundlePrepareLocal', { path: target })
-              setLocalBundlePlan(staged)
-            } catch (error) {
+          } else if (item.kind === 'mcp-server') {
+            if (target.toLowerCase().endsWith('.mcpb')) {
+              try {
+                const staged = await scope.request('market.bundlePrepareLocal', { path: target })
+                setLocalBundlePlan(staged)
+              } catch (error) {
+                toast(
+                  t('toast.installFailed', { name: item.name, error: errorMessage(error) }),
+                  undefined,
+                  { tone: 'warning' },
+                )
+              }
+            } else if (item.mcpConfigText) {
+              mcpConfigs.push(item.mcpConfigText)
+            } else {
               toast(
-                t('toast.installFailed', { name: item.name, error: errorMessage(error) }),
+                t('toast.installFailed', {
+                  name: item.name,
+                  error: item.problem || t('mcp.badInput'),
+                }),
                 undefined,
                 { tone: 'warning' },
               )
             }
           }
+        }
+        if (mcpConfigs.length > 0) {
+          setMcpDialog({ open: true, initialText: combineMcpConfigTexts(mcpConfigs) })
         }
         if (skills.length > 0) setLocalSkills(skills)
       })()

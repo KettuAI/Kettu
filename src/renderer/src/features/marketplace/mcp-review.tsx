@@ -12,6 +12,7 @@ import {
   SettingsDialogFooter,
 } from '@renderer/features/settings/settings-dialog'
 import { toast } from '@renderer/components/ui/toast'
+import { errorMessage } from '@renderer/lib/host'
 import { useHostScope } from '@renderer/stores/host-scope'
 import { useAgentName } from './hooks'
 import { giveToBot } from './for-bot'
@@ -339,6 +340,8 @@ export function McpImportDialog({
   )
 }
 
+const GENERIC_MCP_PASTE_ERROR = 'Enter a URL, a command, or an MCP configuration.'
+
 function AddInput({
   initialText = '',
   close,
@@ -352,17 +355,23 @@ function AddInput({
   const { request } = useHostScope()
   const [text, setText] = useState(initialText)
   const [result, setResult] = useState<{ text: string; rows: McpDiscoveryRow[] }>()
-  const [error, setError] = useState('')
+  const [error, setError] = useState<{ text: string; detail: string | null } | null>(null)
   useEffect(() => {
     if (!text.trim()) return
     let active = true
     const timer = setTimeout(() => {
       void request('market.previewMcp', { text }).then(
         (rows) => {
-          if (active) setResult({ text, rows })
+          if (active) {
+            setError(null)
+            setResult({ text, rows })
+          }
         },
-        () => {
-          if (active) setError(text)
+        (err: unknown) => {
+          if (!active) return
+          const message = errorMessage(err).trim()
+          const detail = message && message !== GENERIC_MCP_PASTE_ERROR ? message : null
+          setError({ text, detail })
         },
       )
     }, 200)
@@ -383,9 +392,9 @@ function AddInput({
         spellCheck={false}
         className="font-mono"
       />
-      {text && text === error && (
+      {text && error?.text === text && (
         <p role="alert" className="kettu-sd__error">
-          {t('mcp.badInput')}
+          {error.detail ?? t('mcp.badInput')}
         </p>
       )}
     </div>
