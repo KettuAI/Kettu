@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest'
-import { diagramText, type Diagram } from './format'
+import { diagramText, parseDiagram, type Diagram, type DiagramPage } from './format'
 import { DiagramHistory, DiagramSaveTracker } from './history'
+import { addNodeAt, connectNodes, deleteSelection, duplicateNodes, replacePage } from './ops'
 
 function doc(nodes: { id: string; text: string; x?: number }[]): Diagram {
   return {
@@ -88,6 +89,59 @@ describe('DiagramHistory', () => {
     expect(undone).not.toBeNull()
     expect(undone!.next.pages[0]!.nodes.find((n) => n.id === 'd')?.x).toBe(200)
     expect(undone!.next.pages[0]!.nodes.find((n) => n.id === 'b')?.text).toBe('Approve and log it')
+  })
+
+  it('preserves a later duplicated node that reused a deleted node id on targeted toast undo', () => {
+    const history = new DiagramHistory()
+    let page: DiagramPage = { id: 'p1', name: 'Flow', direction: 'right', nodes: [], edges: [] }
+    const addedA = addNodeAt(page, 'step', 'A', { center: { x: 100, y: 100 } })
+    page = addedA.page
+    const addedB = addNodeAt(page, 'step', 'B', { center: { x: 400, y: 100 } })
+    page = addedB.page
+    const linked = connectNodes(page, addedA.node.id, addedB.node.id)!
+    page = linked.page
+    const dInitial: Diagram = { pages: [page] }
+
+    // Delete B (n2), then duplicate A (which reuses n2 when ops run without reserved ids).
+    const deleted = deleteSelection(page, [addedB.node.id], [])
+    const dAfterDelete = replacePage(dInitial, deleted.page)
+    const delStep = history.push(dInitial, dAfterDelete, 'p1', 'delete')
+
+    const duplicated = duplicateNodes(deleted.page, [addedA.node.id])
+    const dAfterDup = replacePage(dAfterDelete, duplicated.page)
+    history.push(dAfterDelete, dAfterDup, 'p1', 'edit')
+
+    const undone = history.undoStep(delStep.id, dAfterDup)
+    expect(undone).not.toBeNull()
+    const parsed = parseDiagram(diagramText(undone!.next))
+    expect('diagram' in parsed).toBe(true)
+    const nodes = undone!.next.pages[0]!.nodes
+    expect(nodes).toHaveLength(3)
+    expect(new Set(nodes.map((n) => n.id)).size).toBe(3)
+    const restoredB = nodes.find((n) => n.text === 'B')!
+    const copiesOfA = nodes.filter((n) => n.text === 'A')
+    expect(restoredB).toMatchObject({ x: addedB.node.x, y: addedB.node.y })
+    expect(copiesOfA).toHaveLength(2)
+    expect(copiesOfA.some((n) => n.x === addedA.node.x + 24 && n.y === addedA.node.y + 24)).toBe(
+      true,
+    )
+    // Edge from A to B is restored pointing at the restored B's id.
+    expect(undone!.next.pages[0]!.edges).toContainEqual(
+      expect.objectContaining({ from: addedA.node.id, to: restoredB.id }),
+    )
+
+    // Pressing regular Undo next still removes the duplicate of A while keeping A and B.
+    const undoneDup = history.undo(undone!.next)
+    expect(undoneDup).not.toBeNull()
+    const afterUndoDup = undoneDup!.next.pages[0]!.nodes
+    expect(afterUndoDup).toHaveLength(2)
+    expect(afterUndoDup.map((n) => n.text).toSorted()).toEqual(['A', 'B'])
+
+    // reservedNodeIds prevents reusing a deleted node id in the first place.
+    const reserved = history.knownNodeIds('p1')
+    expect(reserved.has(addedB.node.id)).toBe(true)
+    const dupWithReserved = duplicateNodes(deleted.page, [addedA.node.id], reserved)
+    expect(dupWithReserved.createdIds[0]).not.toBe(addedB.node.id)
   })
 })
 

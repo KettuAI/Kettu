@@ -1,3 +1,4 @@
+import { spawn } from 'node:child_process'
 import {
   chmod,
   mkdir,
@@ -11,9 +12,10 @@ import {
 } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
+import { fileURLToPath, pathToFileURL } from 'node:url'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { writeFileAtomic as hostWrite, writeFileAtomicExclusive } from '../agent-host/storage'
-import { PathQueue } from './atomic-write'
+import { PathQueue, withFileLock } from './atomic-write'
 import { writeFileAtomic as mainWrite } from './json-file'
 
 const faults = vi.hoisted(() => ({
@@ -233,5 +235,80 @@ describe('PathQueue', () => {
     )
     expect(order).toEqual([0, 1, 2, 3])
     expect((queue as unknown as { tails: Map<string, unknown> }).tails.size).toBe(0)
+  })
+})
+
+describe('withFileLock', () => {
+  it('serializes read-modify-write across real child processes without losing updates', async () => {
+    const file = path.join(dir, 'counter.json')
+    await writeFile(file, JSON.stringify({ count: 0, writers: [] }), 'utf8')
+    const atomicWriteUrl = pathToFileURL(
+      path.join(path.dirname(fileURLToPath(import.meta.url)), 'atomic-write.ts'),
+    ).href
+    const workerScript = `
+      import { readFile, rename } from 'node:fs/promises'
+      import { replaceFile, withFileLock } from ${JSON.stringify(atomicWriteUrl)}
+      const [file, id] = process.argv.slice(1)
+      await withFileLock(file, async () => {
+        const data = JSON.parse(await readFile(file, 'utf8'))
+        await new Promise((resolve) => setTimeout(resolve, 10))
+        data.count += 1
+        data.writers.push(id)
+        await replaceFile(file, JSON.stringify(data), rename)
+      })
+    `
+    const count = 8
+    const results = await Promise.all(
+      Array.from(
+        { length: count },
+        (_, index) =>
+          new Promise<{ code: number | null; stderr: string }>((resolve, reject) => {
+            const child = spawn(
+              process.execPath,
+              ['--no-warnings', '--input-type=module', '-e', workerScript, file, `w${index}`],
+              { stdio: ['ignore', 'ignore', 'pipe'] },
+            )
+            let stderr = ''
+            child.stderr.on('data', (chunk: Buffer) => {
+              stderr += chunk.toString('utf8')
+            })
+            child.on('error', reject)
+            child.on('close', (code) => resolve({ code, stderr }))
+          }),
+      ),
+    )
+
+    for (const res of results) {
+      expect(res.stderr).toBe('')
+      expect(res.code).toBe(0)
+    }
+    const final = JSON.parse(await readFile(file, 'utf8')) as {
+      count: number
+      writers: string[]
+    }
+    expect(final.count).toBe(count)
+    expect(final.writers.sort()).toEqual(Array.from({ length: count }, (_, i) => `w${i}`))
+    expect(await readdir(dir)).toEqual(['counter.json'])
+  })
+
+  it('reclaims a stale lock left by a dead process', async () => {
+    const file = path.join(dir, 'state.json')
+    await writeFile(
+      `${file}.lock`,
+      JSON.stringify({ pid: 999_999_999, owner: 'dead-owner', createdAt: Date.now() }),
+      'utf8',
+    )
+    const ran = await withFileLock(file, async () => 'acquired')
+    expect(ran).toBe('acquired')
+    expect(await readdir(dir)).toEqual([])
+  })
+
+  it.runIf(posix)('refuses a symlink at the lock path without touching its target', async () => {
+    const file = path.join(dir, 'state.json')
+    const target = path.join(dir, 'keep.txt')
+    await writeFile(target, 'preserve-me', 'utf8')
+    await symlink(target, `${file}.lock`)
+    await expect(withFileLock(file, async () => 'nope')).rejects.toThrow(/non-file lock/i)
+    expect(await readFile(target, 'utf8')).toBe('preserve-me')
   })
 })

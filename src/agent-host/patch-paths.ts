@@ -11,8 +11,8 @@ const APPLY_PATCH_EOF = /^\*\*\* End of File(?:\s+\*\*\*)?\s*$/
 const APPLY_PATCH_FILE_HEADER = /^\*\*\* (?:(?:Add|Update|Delete) File|Move to):(.*)$/
 const UNIFIED_HUNK_HEADER = /^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@/
 const DIFF_GIT_HEADER = /^diff --git (.+)$/
-const RENAME_OR_COPY_TO = /^(?:rename from|rename to|copy to) (.+)$/
-const BINARY_FILES_HEADER = /^Binary files (.+) and (.+) differ$/
+const RENAME_OR_COPY = /^(rename from|rename to|copy from|copy to) (.+)$/
+const BINARY_FILES_HEADER = /^Binary files (.+) differ$/
 const INDEX_HEADER = /^Index:[ \t]*(.*)$/
 const UNIFIED_OLD_HEADER = /^---[ \t]/
 const UNIFIED_NEW_HEADER = /^\+\+\+[ \t]/
@@ -257,6 +257,98 @@ function parseDiffGitPaths(rest: string): DiffGitParseResult {
   return out.length > 0 ? { status: 'ok', paths: out } : { status: 'invalid' }
 }
 
+/** Parses the two file paths inside `Binary files <left> and <right> differ`. */
+function parseBinaryFilesPaths(
+  body: string,
+): { oldPath: string | null; newPath: string | null } | null {
+  const trimmed = body.trim()
+  if (trimmed === '') return null
+  let leftRaw: string | null = null
+  let rightRaw: string | null = null
+
+  if (trimmed.startsWith('"')) {
+    const end = findClosingQuote(trimmed, 0)
+    if (end < 0 || !trimmed.slice(end + 1).startsWith(' and ')) return null
+    leftRaw = unquoteGitPath(trimmed.slice(0, end + 1))
+    rightRaw = unquoteGitPath(trimmed.slice(end + 6).trim())
+  } else if (trimmed.endsWith('"')) {
+    let splitAt = -1
+    for (let i = 1; i < trimmed.length - 5; i++) {
+      if (trimmed.slice(i, i + 6) === ' and "') {
+        const end = findClosingQuote(trimmed, i + 5)
+        if (end === trimmed.length - 1) {
+          splitAt = i
+          break
+        }
+      }
+    }
+    if (splitAt < 0) return null
+    leftRaw = trimmed.slice(0, splitAt)
+    rightRaw = unquoteGitPath(trimmed.slice(splitAt + 5))
+  } else {
+    if ((trimmed.length - 5) % 2 === 0) {
+      const mid = (trimmed.length - 5) / 2
+      if (trimmed.slice(mid, mid + 5) === ' and ') {
+        const candidateLeft = trimmed.slice(0, mid)
+        const candidateRight = trimmed.slice(mid + 5)
+        if (
+          candidateLeft === candidateRight ||
+          (candidateLeft.startsWith('a/') &&
+            candidateRight.startsWith('b/') &&
+            candidateLeft.slice(2) === candidateRight.slice(2))
+        ) {
+          leftRaw = candidateLeft
+          rightRaw = candidateRight
+        }
+      }
+    }
+    if (leftRaw === null) {
+      if (trimmed.startsWith('/dev/null and ')) {
+        leftRaw = '/dev/null'
+        rightRaw = trimmed.slice('/dev/null and '.length)
+      } else if (trimmed.endsWith(' and /dev/null')) {
+        leftRaw = trimmed.slice(0, trimmed.length - ' and /dev/null'.length)
+        rightRaw = '/dev/null'
+      } else {
+        const first = trimmed.indexOf(' and ')
+        const last = trimmed.lastIndexOf(' and ')
+        if (first > 0 && first === last) {
+          leftRaw = trimmed.slice(0, first)
+          rightRaw = trimmed.slice(first + 5)
+        } else if (first > 0 && trimmed.startsWith('a/')) {
+          const firstB = trimmed.indexOf(' and b/')
+          const lastB = trimmed.lastIndexOf(' and b/')
+          if (firstB > 0 && firstB === lastB) {
+            leftRaw = trimmed.slice(0, firstB)
+            rightRaw = trimmed.slice(firstB + 5)
+          } else {
+            return null
+          }
+        } else {
+          return null
+        }
+      }
+    }
+  }
+
+  if (
+    leftRaw === null ||
+    rightRaw === null ||
+    !isValidPathToken(leftRaw) ||
+    !isValidPathToken(rightRaw)
+  ) {
+    return null
+  }
+  return stripGitPrefixPair(leftRaw, rightRaw)
+}
+
+interface AmbiguousGitDiffState {
+  renameFrom: boolean
+  renameTo: boolean
+  copyFrom: boolean
+  copyTo: boolean
+}
+
 /** Parses patch text and classifies whether target file paths were extracted cleanly. */
 function parsePatchText(patchText: string): PatchTextParseResult {
   const normalized = toLf(patchText)
@@ -268,14 +360,13 @@ function parsePatchText(patchText: string): PatchTextParseResult {
   let inApplyPatch = false
   let sawApplyPatchEnvelope = false
   let sawGitDiff = false
-  let pendingAmbiguousGitDiff = false
+  let pendingAmbiguousGitDiff: AmbiguousGitDiffState | null = null
   let oldRemaining = 0
   let newRemaining = 0
   let sawHunk = false
 
   const addPath = (rawPath: string): boolean => {
     if (!isValidPathToken(rawPath)) return false
-    pendingAmbiguousGitDiff = false
     if (!seen.has(rawPath)) {
       seen.add(rawPath)
       paths.push(rawPath)
@@ -398,7 +489,12 @@ function parsePatchText(patchText: string): PatchTextParseResult {
       const parsed = parseDiffGitPaths(diffGit[1]!)
       if (parsed.status === 'invalid') return { status: 'invalid' }
       if (parsed.status === 'ambiguous') {
-        pendingAmbiguousGitDiff = true
+        pendingAmbiguousGitDiff = {
+          renameFrom: false,
+          renameTo: false,
+          copyFrom: false,
+          copyTo: false,
+        }
       } else {
         for (const target of parsed.paths) {
           if (!addPath(target)) return { status: 'invalid' }
@@ -407,22 +503,35 @@ function parsePatchText(patchText: string): PatchTextParseResult {
       continue
     }
 
-    const renameOrCopy = RENAME_OR_COPY_TO.exec(line)
+    const renameOrCopy = RENAME_OR_COPY.exec(line)
     if (renameOrCopy) {
-      const target = unquoteGitPath(renameOrCopy[1]!.trim())
+      const kind = renameOrCopy[1]!
+      const target = unquoteGitPath(renameOrCopy[2]!.trim())
       if (!target || !addPath(target)) return { status: 'invalid' }
+      if (pendingAmbiguousGitDiff) {
+        if (kind === 'rename from') pendingAmbiguousGitDiff.renameFrom = true
+        else if (kind === 'rename to') pendingAmbiguousGitDiff.renameTo = true
+        else if (kind === 'copy from') pendingAmbiguousGitDiff.copyFrom = true
+        else if (kind === 'copy to') pendingAmbiguousGitDiff.copyTo = true
+        if (
+          (pendingAmbiguousGitDiff.renameFrom && pendingAmbiguousGitDiff.renameTo) ||
+          (pendingAmbiguousGitDiff.copyFrom && pendingAmbiguousGitDiff.copyTo)
+        ) {
+          pendingAmbiguousGitDiff = null
+        }
+      }
       continue
     }
 
     const binary = BINARY_FILES_HEADER.exec(line)
     if (binary) {
-      const left = unquoteGitPath(binary[1]!.trim())
-      const right = unquoteGitPath(binary[2]!.trim())
-      if (left === null || right === null) return { status: 'invalid' }
-      const pair = stripGitPrefixPair(left, right)
+      const pair = parseBinaryFilesPaths(binary[1]!)
       if (!pair) return { status: 'invalid' }
       if (pair.oldPath && !addPath(pair.oldPath)) return { status: 'invalid' }
       if (pair.newPath && !addPath(pair.newPath)) return { status: 'invalid' }
+      if (pendingAmbiguousGitDiff && pair.oldPath !== null && pair.newPath !== null) {
+        pendingAmbiguousGitDiff = null
+      }
       continue
     }
 
@@ -441,6 +550,9 @@ function parsePatchText(patchText: string): PatchTextParseResult {
       if (!pair) return { status: 'invalid' }
       if (pair.oldPath && !addPath(pair.oldPath)) return { status: 'invalid' }
       if (pair.newPath && !addPath(pair.newPath)) return { status: 'invalid' }
+      if (pendingAmbiguousGitDiff && pair.oldPath !== null && pair.newPath !== null) {
+        pendingAmbiguousGitDiff = null
+      }
       i++
       continue
     }

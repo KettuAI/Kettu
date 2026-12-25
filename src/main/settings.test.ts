@@ -4369,6 +4369,17 @@ describe('proxy.applyToBrowser setting (#3546)', () => {
       ).toEqual({ mode: 'custom', url: okUrl, noProxy: '' })
     }
     expect(checkCustomProxyUrl('not-a-url')).toBe('invalid')
+    for (const zeroPortUrl of [
+      'http://127.0.0.1:0',
+      'http://127.0.0.1:00',
+      'socks5://127.0.0.1:0',
+      'http://[::1]:0',
+    ]) {
+      expect(checkCustomProxyUrl(zeroPortUrl), zeroPortUrl).toBe('invalid')
+      expect(() =>
+        validateSettingsPatch({ proxy: { mode: 'custom', url: zeroPortUrl, noProxy: '' } }),
+      ).toThrow(/1 to 65535/i)
+    }
 
     // 历史已写入磁盘的带账密 SOCKS5 代理可安全读入供界面醒目告警，且支持切回 environment 恢复
     await save({

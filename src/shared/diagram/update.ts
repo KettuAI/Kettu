@@ -8,12 +8,11 @@ import {
   type DiagramPage,
   type PlacedPage,
   diagramText,
-  edgeKeys,
   isPlaced,
 } from './format'
 import { placeNodes } from './layout'
 import { nodeLines, nodeSize } from './measure'
-import { mergeDiagrams } from './merge'
+import { alignEdges, mergeDiagrams } from './merge'
 
 /** `node` with the place and size it had, unless it was given one or moved to another lane. */
 function keepPlace(node: DiagramNode, before: DiagramNode | undefined): DiagramNode {
@@ -227,11 +226,10 @@ export function mergeMermaid(page: DiagramPage, text: MermaidPage): DiagramPage 
     from: renamedFrom.get(edge.from) ?? edge.from,
     to: renamedFrom.get(edge.to) ?? edge.to,
   }))
-  const oldKeys = edgeKeys(remappedOldEdges)
-  const oldByKey = new Map(remappedOldEdges.map((edge, i) => [oldKeys[i]!, edge]))
-  const keys = edgeKeys(text.edges)
+  const aligned = alignEdges(remappedOldEdges, text.edges)
   const edges = text.edges.map((edge, i): DiagramEdge => {
-    const was = oldByKey.get(keys[i]!)
+    const bi = aligned.sideToBase.get(i)
+    const was = bi !== undefined ? remappedOldEdges[bi] : undefined
     if (!was) return cleanEdge(edge)
     return cleanEdge({
       ...(was.route !== undefined && { route: was.route }),

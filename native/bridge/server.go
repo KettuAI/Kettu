@@ -184,7 +184,7 @@ func (s *bridgeServer) reportConversionError(lease *Lease, status int, stage, de
 
 func (s *bridgeServer) handleModels(w http.ResponseWriter, r *http.Request, lease *Lease) {
 	targetURL := upstreamModelsURL(lease.UpstreamURL, lease.UpstreamProtocol)
-	client, err := s.transports.Client(s.store.EffectiveProxy(lease))
+	client, err := s.transports.Client(s.store.EffectiveProxy(lease), lease.Headers)
 	if err != nil {
 		writeProtocolError(w, lease.AgentProtocol, http.StatusBadGateway, "api_error", redactSecrets(err.Error(), lease))
 		return
@@ -278,7 +278,7 @@ func (s *bridgeServer) handleInference(w http.ResponseWriter, r *http.Request, l
 		return
 	}
 
-	client, err := s.transports.Client(s.store.EffectiveProxy(lease))
+	client, err := s.transports.Client(s.store.EffectiveProxy(lease), lease.Headers)
 	if err != nil {
 		writeProtocolError(w, agentProtocol, http.StatusBadGateway, "api_error", redactSecrets(err.Error(), lease))
 		return
@@ -605,7 +605,7 @@ func (s *bridgeServer) handleCountTokens(w http.ResponseWriter, r *http.Request,
 				payload = stripJSONField(payload, key)
 			}
 		}
-		if client, err := s.transports.Client(s.store.EffectiveProxy(lease)); err == nil {
+		if client, err := s.transports.Client(s.store.EffectiveProxy(lease), lease.Headers); err == nil {
 			if upReq, err := http.NewRequestWithContext(r.Context(), http.MethodPost, countURL, bytes.NewReader(payload)); err == nil {
 				upReq.Header.Set("Content-Type", "application/json")
 				applyUpstreamAuthAndHeaders(upReq, lease)

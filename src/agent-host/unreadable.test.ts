@@ -177,4 +177,24 @@ describe('the entries kept aside', () => {
     expect(entries.notices()).toMatchObject([{ kind: 'botRecords', entries: null }])
     expect(entries.any).toBe(false)
   })
+
+  it('tracks live untouched notices for files that could not be read and clears them on reload', async () => {
+    const entries = new UnreadableEntries(path.join(state, 'providers.json'), 'providers', log)
+    entries.noteUntouched()
+    entries.noteUntouched()
+    expect(entries.any).toBe(true)
+    expect(entries.notices()).toEqual([
+      {
+        id: 'providers.json:unreadable',
+        kind: 'providers',
+        entries: null,
+        copy: path.join(state, 'providers.json'),
+        untouched: true,
+      },
+    ])
+    await entries.seen(new Set(['providers.json:unreadable']))
+    expect(entries.notices()).toEqual([])
+    entries.clearUntouched()
+    expect(entries.any).toBe(false)
+  })
 })

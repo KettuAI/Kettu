@@ -4,9 +4,9 @@
 import { useEffect, useRef, useState, type RefObject } from 'react'
 import type { TFunction } from 'i18next'
 import {
+  normalizeSshAddressTarget,
   parseIdentityFile,
   parseSshPort,
-  parseSshTarget,
   sshTargetProblem,
   type HostPairingFailure,
   type HostPairingState,
@@ -84,33 +84,38 @@ export const draftOf = (address?: SshAddress): SshDraft => ({
 /** What is wrong with each field of the form, apart from being left empty. */
 export function draftProblems(draft: SshDraft): {
   address: boolean
-  /** The address is an `ssh://` one, and its port is what is wrong. */
+  /** The address is an `ssh://` or bracketed IPv6 one, and its port is what is wrong. */
   addressPort: boolean
   port: boolean
   key: boolean
 } {
   const address = draft.address.trim() === '' ? null : sshTargetProblem(draft.address)
+  const normalized = address === null ? normalizeSshAddressTarget(draft.address) : null
   const port = draft.port.trim()
   const key = draft.keyFile.trim()
+  const duplicatePort = port !== '' && normalized?.sshPort !== undefined
   return {
     address: address !== null,
     addressPort: address === 'port',
-    port: port !== '' && (!/^\d+$/.test(port) || parseSshPort(Number(port)) === null),
+    port:
+      duplicatePort ||
+      (port !== '' && (!/^\d+$/.test(port) || parseSshPort(Number(port)) === null)),
     key: draft.signIn === 'key' && key !== '' && parseIdentityFile(key) === null,
   }
 }
 
 /** The address the form gives, or null while a field is missing or wrong. */
 export function draftAddress(draft: SshDraft): SshAddress | null {
-  const target = parseSshTarget(draft.address)
+  const normalized = normalizeSshAddressTarget(draft.address)
   const problems = draftProblems(draft)
-  if (!target || problems.port || problems.key) return null
+  if (!normalized || problems.port || problems.key) return null
   const port = draft.port.trim()
   const key = draft.keyFile.trim()
   if (draft.signIn === 'key' && !key) return null
+  const sshPort = port ? Number(port) : normalized.sshPort
   return {
-    target,
-    ...(port ? { sshPort: Number(port) } : {}),
+    target: normalized.target,
+    ...(sshPort !== undefined ? { sshPort } : {}),
     ...(draft.signIn === 'key' ? { identityFile: key } : {}),
   }
 }
