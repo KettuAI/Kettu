@@ -2095,7 +2095,7 @@
       "no_codex": "这台电脑上没有装 Codex，装好以后再连接。",
       "no_dot": "这个 ChatGPT 账号里还没有 dots，请先在 ChatGPT 里打开它。",
       "not_for_computer": "这台电脑暂时不能连接 {{name}}。",
-      "unreachable": "连不上 {{name}}，请检查网络后再试。",
+      "unreachable": "{{name}} 没有回应，请过一会儿再试；还是不行，再检查网络。",
       "failed": "没有连上：{{message}}"
     },
     "riskMuse": "<b>这不是 Muse 官方提供的连接，可能违反它的服务条款。</b>Muse 改版后可能会断开，账号也可能被限制或停用。点「用浏览器登录」就表示你接受。",
