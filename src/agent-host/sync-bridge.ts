@@ -51,7 +51,7 @@ export interface AgentHostSyncBridgeDeps {
     Partial<Pick<BotManager, 'hasSyncableBot'>>
   routines: Pick<RoutinesManager, 'listRawForSync' | 'syncUpsertTemplate' | 'syncDeleteTemplate'>
   providers: Pick<ProviderLibrary, 'list' | 'syncUpsertStructure' | 'syncRemoveStructure'> &
-    Partial<Pick<ProviderLibrary, 'isUnread'>>
+    Partial<Pick<ProviderLibrary, 'isUnread' | 'listComplete'>>
   /** 可选：工作流库（提供插件工作流过滤列表，并在同步写入/删除工作流后刷新广播）。 */
   workflows?: Pick<WorkflowLibrary, 'pluginWorkflowIds' | 'syncRefresh'>
   /** Optional memory service: builtin layers sync under `memory`; routing config syncs under `settings`. */
@@ -183,7 +183,7 @@ export class AgentHostSyncBridge {
       botPersonasRead,
       parts.read('optional.routines', 'routines', () => this.deps.routines.listRawForSync()),
       // What a plugin added comes and goes with it, on the computer it is installed on.
-      this.deps.providers.isUnread
+      this.deps.providers.isUnread || this.deps.providers.listComplete === false
         ? (() => {
             parts.skip('optional.modelProviders')
             return Promise.resolve(null)

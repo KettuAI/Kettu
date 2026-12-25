@@ -313,7 +313,7 @@ export class ProviderLibrary implements ProviderLibraryService {
   private readonly creatingIds = new Set<string>()
   private secretKeysHydrated = false
   private wholeList = false
-  private readOnlyReason: 'unreadable' | 'corrupt' | 'newer' | null = null
+  private readOnlyReason: 'unreadable' | 'newer' | null = null
   private healedOnLoad = false
   private keysPlainText = false
   private readonly listeners = new Set<() => void>()
@@ -456,13 +456,14 @@ export class ProviderLibrary implements ProviderLibraryService {
     if (this.readOnlyReason !== null) throw this.readOnlyError()
   }
 
-  private async loseCorruptFile(reason: string): Promise<void> {
+  private async loseCorruptFile(reason: string): Promise<boolean> {
     try {
       const backup = await this.unreadable.lose()
       this.log(
         'error',
-        `providers.json could not be read (${reason}); the original is kept as ${path.basename(backup)} and changes are not saved`,
+        `providers.json could not be read (${reason}); the original is kept as ${path.basename(backup)} and Kettu started from an empty provider list`,
       )
+      return true
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error)
       this.log(
@@ -470,6 +471,7 @@ export class ProviderLibrary implements ProviderLibraryService {
         `providers.json could not be read (${reason}) and could not be backed up (${message}); it stays as it is and nothing is saved to it`,
       )
       this.unreadable.noteUntouched()
+      return false
     }
   }
 
@@ -521,8 +523,9 @@ export class ProviderLibrary implements ProviderLibraryService {
       parsed = JSON.parse(read.text) as unknown
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error)
-      await this.loseCorruptFile(`invalid JSON: ${message}`)
-      this.readOnlyReason = 'corrupt'
+      if (!(await this.loseCorruptFile(`invalid JSON: ${message}`))) {
+        this.readOnlyReason = 'unreadable'
+      }
       return
     }
 
@@ -542,8 +545,9 @@ export class ProviderLibrary implements ProviderLibraryService {
     }
 
     if (!isRecord(parsed) || parsed.version !== STORE_VERSION || !Array.isArray(parsed.providers)) {
-      await this.loseCorruptFile('invalid providers.json shape')
-      this.readOnlyReason = 'corrupt'
+      if (!(await this.loseCorruptFile('invalid providers.json shape'))) {
+        this.readOnlyReason = 'unreadable'
+      }
       return
     }
 

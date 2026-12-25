@@ -360,6 +360,7 @@ async function createTestHarness(options?: {
     log,
   })
   await providers.load()
+  providers.trustList()
   providers.setSecretKeys(providerKeys)
   providers.onChange(() => {
     providerChangedCalls.push(Date.now())
@@ -3016,11 +3017,11 @@ describe('AgentHostSyncBridge', () => {
     }
   })
 
-  it('marks optional.modelProviders unavailable in readSnapshot when providers.json is unread', async () => {
-    const bridge = new AgentHostSyncBridge({
+  it('marks optional.modelProviders unavailable when providers.json is unread or incomplete', async () => {
+    const stubDeps = {
       plugins: {
         listForSync: async () => [],
-        syncUpsert: async () => ({ status: 'skipped' }),
+        syncUpsert: async () => ({ status: 'skipped' as const }),
         syncRemove: async () => ({ removed: false }),
       },
       marketSkills: {
@@ -3033,25 +3034,59 @@ describe('AgentHostSyncBridge', () => {
       },
       bots: {
         exportPersonasForSync: async () => [],
-        syncUpsertPersona: async () => ({ status: 'skipped' }),
+        syncUpsertPersona: async () => ({ status: 'skipped' as const }),
         syncDeletePersona: async () => false,
       },
       routines: {
         listRawForSync: async () => [],
-        syncUpsertTemplate: async () => ({ status: 'skipped' }),
+        syncUpsertTemplate: async () => ({ status: 'skipped' as const }),
         syncDeleteTemplate: async () => false,
-      },
-      providers: {
-        list: () => [],
-        isUnread: true,
-        syncUpsertStructure: async () => ({ status: 'skipped' }),
-        syncRemoveStructure: async () => false,
       },
       listProjects: () => [],
       log: () => {},
-    })
+    }
 
-    const snap = await bridge.readSnapshot()
-    expect(snap.unavailableScopes).toContain('optional.modelProviders')
+    const unreadBridge = new AgentHostSyncBridge({
+      ...stubDeps,
+      providers: {
+        list: () => [],
+        isUnread: true,
+        listComplete: false,
+        syncUpsertStructure: async () => ({ status: 'skipped' }),
+        syncRemoveStructure: async () => false,
+      },
+    })
+    expect((await unreadBridge.readSnapshot()).unavailableScopes).toContain(
+      'optional.modelProviders',
+    )
+
+    // Corrupt providers.json backed up successfully is writable (isUnread === false) yet
+    // incomplete (listComplete === false), so sync still treats modelProviders as unavailable.
+    const dir = await mkdtemp(path.join(os.tmpdir(), 'kettu-sync-corrupt-prov-'))
+    try {
+      await mkdir(path.join(dir, 'state'), { recursive: true })
+      await writeFile(path.join(dir, 'state', 'providers.json'), '{"version":1,"providers":[')
+      const library = new ProviderLibrary({
+        userDataPath: dir,
+        saveSecretKey: async () => {},
+        canUseDownloadService: () => false,
+        readRetryMs: [],
+      })
+      await library.load()
+      expect(library.isUnread).toBe(false)
+      expect(library.listComplete).toBe(false)
+
+      const incompleteBridge = new AgentHostSyncBridge({
+        ...stubDeps,
+        providers: library,
+      })
+      expect((await incompleteBridge.readSnapshot()).unavailableScopes).toContain(
+        'optional.modelProviders',
+      )
+      library.stop()
+      await library.flush()
+    } finally {
+      await rm(dir, { recursive: true, force: true })
+    }
   })
 })
