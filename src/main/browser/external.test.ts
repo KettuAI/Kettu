@@ -718,10 +718,18 @@ describe('ExternalBrowserManager + BrowserTools (Chrome AutoConnect)', () => {
     expect('error' in deniedOrigin && deniedOrigin.error.code).toBe('not_allowed')
 
     const bot = await setup({ readOnly: true })
-    const botAttempt = await bot.tools.call(1, 'bot-1', 'browser_navigate', {
+    expect(bot.external.engineOf('bot-1')).toBe('builtin')
+    const botSelectExt = await bot.tools.call(1, 'bot-1', 'browser_select_target', {
+      target: 'autoconnect',
+    })
+    expect('error' in botSelectExt && botSelectExt.error.code).toBe('not_allowed')
+    // Read-only Bot sessions resolve to built-in browser instead of driving external Chrome;
+    // with no built-in window in this test harness, navigation reports unavailable and never touches Chrome.
+    const botAttempt = await bot.tools.call(2, 'bot-1', 'browser_navigate', {
       url: 'http://localhost:3000',
     })
-    expect('error' in botAttempt && botAttempt.error.code).toBe('not_allowed')
+    expect('error' in botAttempt && botAttempt.error.code).toBe('unavailable')
+    expect(bot.server.commands).toHaveLength(0)
   })
 
   it('enforces exclusive control: ignores passive user-input, locks until explicit take-over, gates agent while user holds, and detaches on idle', async () => {
