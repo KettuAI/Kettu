@@ -1545,3 +1545,171 @@ setInterval(() => {}, 60_000)
     expect(await waitForExit(pid)).toBe(true)
   })
 })
+
+describe('McpRouter.tools() pagination safety (#11001)', () => {
+  async function pagedHttpServer(
+    handler: (
+      cursor: string | undefined,
+      call: number,
+    ) => {
+      tools: Array<{ name: string; inputSchema: { type: 'object' } }>
+      nextCursor?: string
+    },
+  ) {
+    let calls = 0
+    const httpServer = http.createServer((req, res) => {
+      const server = new Server(
+        { name: 'paged', version: '1.0.0' },
+        { capabilities: { tools: {} } },
+      )
+      server.setRequestHandler(ListToolsRequestSchema, (request) => {
+        calls++
+        return handler(request.params?.cursor, calls)
+      })
+      const transport = new StreamableHTTPServerTransport({ sessionIdGenerator: undefined })
+      res.on('close', () => void transport.close())
+      void server.connect(transport).then(() => transport.handleRequest(req, res))
+    })
+    await new Promise<void>((resolve) => httpServer.listen(0, '127.0.0.1', resolve))
+    closers.push(
+      () =>
+        new Promise<void>((resolve) => {
+          httpServer.closeAllConnections()
+          httpServer.close(() => resolve())
+        }),
+    )
+    const port = (httpServer.address() as AddressInfo).port
+    return {
+      url: `http://127.0.0.1:${port}/mcp?token=top-secret-value`,
+      calls: () => calls,
+    }
+  }
+
+  function httpServerDef(url: string, name: string, toolsOff?: string[]): MarketServer {
+    return {
+      id: `manual:${name}`,
+      name,
+      title: name,
+      source: 'manual',
+      version: '1.0.0',
+      spec: {
+        type: 'http',
+        transport: 'streamable-http',
+        url,
+        headers: [],
+      },
+      agents: 'all',
+      on: true,
+      ...(toolsOff ? { toolsOff } : {}),
+    }
+  }
+
+  it('stops on empty pages with a nextCursor and logs only the server name', async () => {
+    const remote = await pagedHttpServer((_cursor, call) =>
+      // Safety valve so the test fails fast instead of hanging before the fix.
+      call < 20 ? { tools: [], nextCursor: `page-${call}` } : { tools: [] },
+    )
+    const server = httpServerDef(remote.url, 'empty-pager')
+    const { router, logs, dir } = await setup([server])
+    const caller = { key: 'c-empty', sessionId: 's1', folder: dir, servers: new Set([server.id]) }
+
+    const tools = await router.tools(server, caller)
+    expect(tools).toEqual([])
+    expect(remote.calls()).toBe(1)
+    expect(logs.some((msg) => msg.includes('empty-pager'))).toBe(true)
+    expect(
+      logs.every((msg) => !msg.includes('127.0.0.1') && !msg.includes('top-secret-value')),
+    ).toBe(true)
+  })
+
+  it('stops on repeating cursors, keeps already-read tools without duplicates, and logs the server name', async () => {
+    const remote = await pagedHttpServer((cursor, call) => {
+      if (call > 20) return { tools: [] }
+      if (cursor === undefined) {
+        return { tools: [{ name: 'alpha', inputSchema: { type: 'object' } }], nextCursor: 'a' }
+      }
+      if (cursor === 'a') {
+        return {
+          tools: [
+            { name: 'alpha', inputSchema: { type: 'object' } },
+            { name: 'beta', inputSchema: { type: 'object' } },
+          ],
+          nextCursor: 'b',
+        }
+      }
+      return { tools: [{ name: 'gamma', inputSchema: { type: 'object' } }], nextCursor: 'a' }
+    })
+    const server = httpServerDef(remote.url, 'cycle-pager')
+    const { router, logs, dir } = await setup([server])
+    const caller = { key: 'c-cycle', sessionId: 's1', folder: dir, servers: new Set([server.id]) }
+
+    const tools = await router.tools(server, caller)
+    expect(tools.map((t) => t.name)).toEqual(['alpha', 'beta', 'gamma'])
+    expect(remote.calls()).toBe(3)
+    expect(logs.some((msg) => msg.includes('cycle-pager'))).toBe(true)
+    expect(logs.every((msg) => !msg.includes('top-secret-value'))).toBe(true)
+  })
+
+  it('stops when a page returns only already-seen tools even with a fresh cursor', async () => {
+    const remote = await pagedHttpServer((cursor, call) => {
+      if (call > 20) return { tools: [] }
+      if (cursor === undefined) {
+        return { tools: [{ name: 'alpha', inputSchema: { type: 'object' } }], nextCursor: 'p2' }
+      }
+      return {
+        tools: [{ name: 'alpha', inputSchema: { type: 'object' } }],
+        nextCursor: `p${call + 1}`,
+      }
+    })
+    const server = httpServerDef(remote.url, 'dup-pager')
+    const { router, logs, dir } = await setup([server])
+    const caller = { key: 'c-dup', sessionId: 's1', folder: dir, servers: new Set([server.id]) }
+
+    const tools = await router.tools(server, caller)
+    expect(tools.map((t) => t.name)).toEqual(['alpha'])
+    expect(remote.calls()).toBe(2)
+    expect(logs.some((msg) => msg.includes('dup-pager'))).toBe(true)
+  })
+
+  it('caps pagination at the maximum page limit and preserves tools collected so far', async () => {
+    const remote = await pagedHttpServer((_cursor, call) =>
+      call < 150
+        ? {
+            tools: [{ name: `tool-${call}`, inputSchema: { type: 'object' } }],
+            nextCursor: `p${call}`,
+          }
+        : { tools: [] },
+    )
+    const server = httpServerDef(remote.url, 'many-pages')
+    const { router, logs, dir } = await setup([server])
+    const caller = { key: 'c-cap', sessionId: 's1', folder: dir, servers: new Set([server.id]) }
+
+    const tools = await router.tools(server, caller)
+    expect(tools).toHaveLength(100)
+    expect(tools[0]?.name).toBe('tool-1')
+    expect(tools[99]?.name).toBe('tool-100')
+    expect(remote.calls()).toBe(100)
+    expect(logs.some((msg) => msg.includes('many-pages'))).toBe(true)
+  })
+
+  it('keeps paginating when Kettu itself filters out every tool on an earlier page via toolsOff', async () => {
+    const remote = await pagedHttpServer((cursor) =>
+      cursor === undefined
+        ? { tools: [{ name: 'hidden', inputSchema: { type: 'object' } }], nextCursor: 'p2' }
+        : { tools: [{ name: 'visible', inputSchema: { type: 'object' } }] },
+    )
+    const server = httpServerDef(remote.url, 'filtered-pager', ['hidden'])
+    const { router, logs, dir } = await setup([server])
+    const caller = {
+      key: 'c-filtered',
+      sessionId: 's1',
+      folder: dir,
+      servers: new Set([server.id]),
+    }
+
+    const tools = await router.tools(server, caller)
+    expect(tools.map((t) => t.name)).toEqual(['visible'])
+    expect(remote.calls()).toBe(2)
+    expect(logs).toEqual([])
+  })
+})

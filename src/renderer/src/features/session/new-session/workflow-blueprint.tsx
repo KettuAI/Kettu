@@ -50,6 +50,7 @@ import {
 } from '@renderer/components/ui/dialog'
 import { Popover, PopoverContent, PopoverTrigger } from '@renderer/components/ui/popover'
 import { Ring } from '@renderer/components/ui/ring'
+import { ModelWords } from '@renderer/features/agents/model-words'
 import { Glyph } from '@renderer/features/shell/glyph'
 import {
   headOf,
@@ -64,6 +65,7 @@ import { outcomeTitle } from '@renderer/features/tasks/model'
 import { cn } from '@renderer/lib/utils'
 import { rowGlide } from '@renderer/lib/row-glide'
 import { useAgentOptionsStore } from '@renderer/stores/agent-options'
+import { useAgentProvidersStore } from '@renderer/stores/agent-providers'
 import { agentName } from '@renderer/stores/agents'
 import { useLocalHostLabel, useOtherHosts } from '@renderer/stores/hosts'
 import { hostScope, LOCAL_SCOPE } from '@renderer/stores/host-scope'
@@ -360,7 +362,14 @@ export function WorkflowBlueprint({
 
   const resolveDisplayNames = useCallback(
     (spec: EffectiveStepSpec) => {
-      if (!spec.agentId) return { agent: null, model: null, effort: null, effectiveHostId: hostId }
+      if (!spec.agentId)
+        return {
+          agent: null,
+          model: null,
+          origin: null,
+          effort: null,
+          effectiveHostId: hostId,
+        }
       const effectiveHostId =
         spec.hostSpec && !isLocalHostAlias(spec.hostSpec)
           ? (otherHosts.find(
@@ -373,14 +382,15 @@ export function WorkflowBlueprint({
         effectiveHostId === null
           ? localAgentOptions[spec.agentId]
           : remoteAgentOptions[effectiveHostId]?.[spec.agentId]
-      const names = pickNames(entry, {
-        agentId: spec.agentId,
-        model: spec.model,
-        effort: spec.effort,
-      })
+      const names = pickNames(
+        entry,
+        { agentId: spec.agentId, model: spec.model, effort: spec.effort },
+        useAgentProvidersStore.getState().byHost[effectiveHostId ?? '__local__']?.providers,
+      )
       return {
         agent: agentName(spec.agentId, effectiveHostId),
         model: names.model,
+        origin: names.origin,
         effort: spec.effort ? levelName(spec.effort, names.effort) : null,
         effectiveHostId,
       }
@@ -806,7 +816,7 @@ export function WorkflowBlueprint({
                             {names.model && (
                               <>
                                 <span className="text-tertiary">·</span>
-                                <span className="truncate">{names.model}</span>
+                                <ModelWords origin={names.origin} name={names.model} />
                               </>
                             )}
                             {names.effort && (
@@ -1023,6 +1033,7 @@ function DagViewport({
   resolveDisplayNames: (spec: EffectiveStepSpec) => {
     agent: string | null
     model: string | null
+    origin: string | null
     effort: string | null
     effectiveHostId: string | null
   }
@@ -1337,9 +1348,11 @@ function DagViewport({
                     )}
                   </div>
                   <div className="flex items-center justify-between gap-1.5 text-[calc(10.5px*var(--ui-scale))]">
-                    <span className="truncate text-secondary">
-                      {names.model ?? t('newSession.workflow.defaultModelShort')}
-                    </span>
+                    <ModelWords
+                      origin={names.origin}
+                      name={names.model ?? t('newSession.workflow.defaultModelShort')}
+                      className="text-secondary"
+                    />
                     {names.effort && (
                       <span className="inline-flex shrink-0 items-center gap-1 text-tertiary">
                         <EffortArcIcon level={spec.effort ?? names.effort} />
@@ -1358,7 +1371,11 @@ function DagViewport({
                         {names.model && (
                           <>
                             <span className="text-tertiary">·</span>
-                            <span className="truncate text-secondary">{names.model}</span>
+                            <ModelWords
+                              origin={names.origin}
+                              name={names.model}
+                              className="text-secondary"
+                            />
                           </>
                         )}
                       </>

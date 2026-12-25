@@ -1,6 +1,8 @@
 // The Kettu icon: an orange fox's head on a rounded tile, as one SVG template. Its coordinates are
 // those of the 974 px tile the approved artwork was traced on; each framing scales them.
 
+import { readFileSync } from 'node:fs'
+
 const TILE = { x: 136.5, y: 139.75, size: 974 }
 const CANVAS = 1024
 // The shipped tile is 960 px on the 1024 px canvas.
@@ -471,10 +473,15 @@ export const ORIGAMI_APP_ICONS = {
   },
 }
 
+// Four app icons of a fox curled into its tail, designed by @yepyeel. They are painted, not drawn
+// from paths, so each is a full-bleed picture that the tile's shape cuts out.
+export const CURLED_APP_ICONS = ['curled-warm', 'curled-night', 'curled-snow', 'curled-ink']
+
 export const APP_ICON_VARIANTS = [
   'kettu',
   ...Object.keys(PLAIN_APP_ICONS),
   ...Object.keys(ORIGAMI_APP_ICONS),
+  ...CURLED_APP_ICONS,
 ]
 
 const round3 = (v) => +v.toFixed(3)
@@ -575,10 +582,32 @@ export function origamiFoxSvg(variant, framing = 'tile') {
   )
 }
 
-/** Any of the selectable app icons (`kettu`, plain, or origami) on the 1024 px canvas. */
+/** One of the four curled fox app icons on the 1024 px canvas, in the `tile` or `square` framing. */
+export function curledFoxSvg(variant, framing = 'tile') {
+  if (!CURLED_APP_ICONS.includes(variant)) throw new Error(`Unknown curled app icon: ${variant}`)
+  if (!['tile', 'square'].includes(framing)) throw new Error(`Unknown framing: ${framing}`)
+  const tile = framing === 'tile'
+  const inset = tile ? TILE_INSET : 0
+  const scale = (CANVAS - 2 * inset) / TILE.size
+  const picture = readFileSync(new URL(`curled/${variant}.webp`, import.meta.url)).toString(
+    'base64',
+  )
+  const clipId = `curledBadgeClip-${variant}`
+  return (
+    `<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" width="${CANVAS}" height="${CANVAS}" viewBox="0 0 ${CANVAS} ${CANVAS}">\n` +
+    `<defs><clipPath id="${clipId}"><path d="${badge(tile)}"/></clipPath></defs>\n` +
+    `<g transform="translate(${inset} ${inset}) scale(${+scale.toFixed(6)}) translate(${-TILE.x} ${-TILE.y})">\n` +
+    `<g clip-path="url(#${clipId})">\n` +
+    `<image x="${TILE.x}" y="${TILE.y}" width="${TILE.size}" height="${TILE.size}" xlink:href="data:image/webp;base64,${picture}"/>\n` +
+    '</g>\n</g>\n</svg>\n'
+  )
+}
+
+/** Any of the selectable app icons (`kettu`, plain, origami, or curled) on the 1024 px canvas. */
 export function appIconSvg(variant = 'kettu', framing = 'tile') {
   if (variant === 'kettu') return foxSvg(framing)
   if (Object.hasOwn(ORIGAMI_APP_ICONS, variant)) return origamiFoxSvg(variant, framing)
+  if (CURLED_APP_ICONS.includes(variant)) return curledFoxSvg(variant, framing)
   return plainFoxSvg(variant, framing)
 }
 

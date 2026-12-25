@@ -1,4 +1,3 @@
-import { append } from '@shared/append'
 import path from 'node:path'
 import { Client } from '@modelcontextprotocol/sdk/client/index.js'
 import { SSEClientTransport } from '@modelcontextprotocol/sdk/client/sse.js'
@@ -16,8 +15,10 @@ import type { McpCheck } from '@shared/mcp-discovery'
 import { createRedactor, REDACTED } from '@shared/log/redact'
 import type { Platform } from '@shared/platform'
 import type { NodeRuntime } from '@shared/host-control'
+import { collectPaginatedItems } from '../mcp-router/pagination'
 import { hostFetch } from '../network'
 import { findCommand, isExecutableFile, type Env } from '../find-command'
+import type { LogFn } from '../storage'
 import { allowsLocalMcpFetch, assertMcpUrl, createPublicFetch } from './mcp-fetch'
 
 import { resolveMcpValue } from './servers'
@@ -33,6 +34,7 @@ interface CheckOptions {
   publicFetch?: typeof fetch
   /** The server is at the address on this computer that its plugin declares. */
   declaredLocal?: boolean
+  log?: LogFn
   /** Every tool the server listed, once all pages were read. */
   listed?(tools: readonly unknown[]): void
 }
@@ -185,23 +187,30 @@ export async function checkMcp(
     let tools = 0
     if (client.getServerCapabilities()?.tools) {
       tools = await run(async (signal) => {
-        const listed: unknown[] = []
-        let cursor: string | undefined
-        const seen = new Set<string>()
-        do {
-          const answer = await client.request(
-            { method: 'tools/list', ...(cursor ? { params: { cursor } } : {}) },
-            ResultSchema,
-            { timeout: timeout + 1000, signal },
-          )
-          const page = ListToolsResultSchema.parse(answer)
-          // As the server wrote them, which is what the router compares and hands to agents: the
-          // parsed ones lack a parameter named `__proto__`.
-          append(listed, answer.tools as unknown[])
-          cursor = page.nextCursor
-          if (cursor && seen.has(cursor)) throw new Error('MCP tools pagination repeated a cursor')
-          if (cursor) seen.add(cursor)
-        } while (cursor)
+        const listed = await collectPaginatedItems<unknown>({
+          serverName: server.name,
+          log: options.log,
+          keyOf: (item) =>
+            item !== null &&
+            typeof item === 'object' &&
+            typeof (item as { name?: unknown }).name === 'string'
+              ? (item as { name: string }).name
+              : null,
+          fetchPage: async (cursor) => {
+            const answer = await client.request(
+              { method: 'tools/list', ...(cursor !== undefined ? { params: { cursor } } : {}) },
+              ResultSchema,
+              { timeout: timeout + 1000, signal },
+            )
+            const page = ListToolsResultSchema.parse(answer)
+            // As the server wrote them, which is what the router compares and hands to agents: the
+            // parsed ones lack a parameter named `__proto__`.
+            return {
+              items: answer.tools as unknown[],
+              nextCursor: page.nextCursor,
+            }
+          },
+        })
         options.listed?.(listed)
         return listed.length
       })

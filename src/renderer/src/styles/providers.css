@@ -471,15 +471,27 @@
   font-size: calc(10.5px * var(--type-scale-caption) * var(--ui-scale));
 }
 
-/* Model menu trigger: the muted source before the model's name, cut before the name is */
+/* Where a model comes from, muted before its name: its source is cut first, then its upstream, and
+   the name last. */
 .kmp-prov {
+  display: flex;
   flex-shrink: 9999;
+  /* Three or four letters of the upstream stay, enough to tell two models of one name apart. */
   min-width: 0;
+  min-width: calc-size(max-content, min(size, 3.4em));
   margin-right: 4px;
   overflow: hidden;
   color: var(--text-tertiary);
+  white-space: pre;
+}
+.kmp-prov > * {
+  min-width: 0;
+  overflow: hidden;
   text-overflow: ellipsis;
-  white-space: nowrap;
+}
+.kmp-prov__source {
+  flex-shrink: 9999;
+  margin-right: 0.25em;
 }
 
 /* More models fly card grouped headers & disabled rows */

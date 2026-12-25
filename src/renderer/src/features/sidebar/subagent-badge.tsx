@@ -105,7 +105,7 @@ export function SubagentBadge({
           side="bottom"
           align="center"
           sideOffset={12}
-          className="w-[calc(300px*var(--ui-scale))] p-[5px]"
+          className="w-[calc(360px*var(--ui-scale))] p-[5px]"
         >
           <div className="flex items-center px-2 pt-1.5 pb-1">
             <span className="flex-1 text-small font-medium text-tertiary">
@@ -176,10 +176,15 @@ function SubagentItem({ child }: { child: SessionSummary }) {
             {sessionTitle(child)}
             {child.description && <span className="text-tertiary"> · {child.description}</span>}
           </span>
-          <span className="truncate text-caption text-tertiary tabular-nums">
-            <SubagentRanText names={names} />
-            {names.model && meta && ' · '}
-            {meta}
+          <span className="flex min-w-0 text-caption text-tertiary tabular-nums">
+            <SubagentRanText
+              names={names}
+              className="shrink-0 [&_.kmp-prov>:not(:last-child)]:hidden"
+            />
+            <span className="min-w-0 truncate whitespace-pre">
+              {names.model && meta && ' · '}
+              {meta}
+            </span>
           </span>
         </span>
         <SubagentStatus child={child} />

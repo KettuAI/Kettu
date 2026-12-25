@@ -2073,7 +2073,11 @@
     "liveMergeFailed": "分支合并冲突",
     "notWritten": "只有用智能体为它现写的工作流、并且已经做完的需求，才能存下或发布这个工作流",
     "noOrigin": "这条需求开始的那段对话已经不在了",
-    "noCommit": "用作起点的分支还没有任何提交"
+    "noCommit": "用作起点的分支还没有任何提交",
+    "crossReviewSwitched": "交叉审查已自动切换为 {{agent}}，避免使用同一模型审查",
+    "crossReviewSwitchedModel": "交叉审查已自动切换为 {{agent}}（{{model}}），避免使用同一模型审查",
+    "crossReviewNoOtherInPool": "Auto 候选池中没有其他可用模型，继续由同一模型审查",
+    "crossReviewNoOtherInAuto": "Auto 允许的智能体中没有其他可用模型，继续由同一模型审查"
   },
   "marketPublish": {
     "writeNoAgent": "没有可用来写条目文字的智能体。请先开启可用智能体，或在「设置 › 通用 › 轻量任务的模型」中检查配置。",

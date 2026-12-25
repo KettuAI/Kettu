@@ -6,7 +6,6 @@ import {
   showsFailure,
   type SessionSummary,
 } from '@shared/agent-host'
-import { modelHasNoLevels } from '@shared/effort'
 import type { ModelProvider } from '@shared/providers'
 import type { TokenUnit } from '@shared/settings'
 import {
@@ -28,10 +27,8 @@ import {
   type TaskView,
 } from '@shared/workflow'
 import type { AgentId } from '@shared/thread'
-import {
-  resolveProviderChoiceEffortLabel,
-  resolveProviderChoiceLabel,
-} from '@renderer/features/session/new-session/start-options'
+import { resolveProviderChoiceLabel } from '@renderer/features/session/new-session/start-options'
+import { pickNames, type PickNames } from '@renderer/features/session/new-session/workflow-picks'
 import { joinBackground, type RowStatus } from '@renderer/features/sidebar/row-status'
 import { resetTime, tokens } from '@renderer/lib/format'
 import { learnSessionHosts } from '@renderer/lib/host'
@@ -163,10 +160,7 @@ export function progressText(task: TaskSummary): string | null {
 }
 
 /** A model's or an effort's name as its agent lists it, else the value itself. */
-export function useModelText(
-  hostId: string | null,
-  pick: StepPick | null,
-): { model: string | null; effort: string | null } {
+export function useModelText(hostId: string | null, pick: StepPick | null): PickNames {
   const { providers } = useHostModelProviders(hostId)
   const levelName = useLevelName()
   const text = useAgentOptionsStore(useShallow((s) => modelTextOf(s, hostId, pick, providers)))
@@ -179,46 +173,24 @@ export function modelTextOf(
   hostId: string | null,
   pick: StepPick | null,
   providers?: readonly ModelProvider[],
-): { model: string | null; effort: string | null } {
+): PickNames {
   if (!pick) return NO_MODEL
-  const resolvedProviders =
-    providers ?? useAgentProvidersStore.getState().byHost[hostId ?? '__local__']?.providers ?? []
-  const providerModel = resolveProviderChoiceLabel(pick.model, resolvedProviders)
-  if (providerModel) {
-    return {
-      model: providerModel.modelName,
-      effort: resolveProviderChoiceEffortLabel(
-        pick.agentId,
-        pick.model,
-        pick.effort,
-        resolvedProviders,
-      ),
-    }
-  }
-  const entry = optionsOn(s, hostId)[pick.agentId]
-  const option = entry?.config.find((o) => o.category === 'model')
-  const model = pick.model
-    ? (option?.choices?.find((c) => c.value === pick.model)?.name ?? pick.model)
-    : null
-  const level = modelHasNoLevels(entry?.noLevels, pick.model)
-    ? undefined
-    : ((pick.model ? entry?.levels[pick.model] : undefined) ??
-      entry?.config.find((o) => o.category === 'thought_level'))
-  const effort = pick.effort
-    ? (level?.choices?.find((c) => c.value === pick.effort)?.name ?? pick.effort)
-    : null
-  return { model, effort }
+  return pickNames(
+    optionsOn(s, hostId)[pick.agentId],
+    pick,
+    providers ?? useAgentProvidersStore.getState().byHost[hostId ?? '__local__']?.providers ?? [],
+  )
 }
 
-const NO_MODEL = { model: null, effort: null }
+const NO_MODEL: PickNames = { model: null, origin: null, effort: null }
 
 /** "Claude Code · Sonnet 5.5 · Medium", as far as each is known. */
 export function pickLine(
   pick: StepPick,
   hostId: string | null,
-  text: { model: string | null; effort: string | null },
+  text: { model: string | null; origin?: string | null; effort: string | null },
 ): string {
-  return [agentName(pick.agentId, hostId), text.model, text.effort]
+  return [agentName(pick.agentId, hostId), text.origin, text.model, text.effort]
     .filter(Boolean)
     .join(t('separator'))
 }

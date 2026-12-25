@@ -71,4 +71,114 @@ describe('checkMcp', () => {
     expect(result).toMatchObject({ state: 'error' })
     expect(listed).toBe('null')
   })
+
+  it('stops on a repeated cursor, keeps already-read tools deduplicated, and logs the server name only', async () => {
+    const dir = await mkdtemp(path.join(tmpdir(), 'kettu-mcp-check-loop-'))
+    dirs.push(dir)
+    const file = path.join(dir, 'loop.cjs')
+    await writeFile(
+      file,
+      `
+let calls = 0
+require('node:readline').createInterface({ input: process.stdin }).on('line', (line) => {
+  const { id, method, params } = JSON.parse(line)
+  if (id === undefined) return
+  if (method === 'initialize') {
+    process.stdout.write(JSON.stringify({ jsonrpc: '2.0', id, result: { protocolVersion: params.protocolVersion, capabilities: { tools: {} }, serverInfo: { name: 'loop', version: '1' } } }) + '\\n')
+    return
+  }
+  calls++
+  const cursor = params?.cursor
+  const result = cursor === undefined
+    ? { tools: [{ name: 'a', inputSchema: { type: 'object' } }], nextCursor: 'c1' }
+    : cursor === 'c1' && calls < 10
+      ? { tools: [{ name: 'a', inputSchema: { type: 'object' } }, { name: 'b', inputSchema: { type: 'object' } }], nextCursor: 'c1' }
+      : { tools: [] }
+  process.stdout.write(JSON.stringify({ jsonrpc: '2.0', id, result }) + '\\n')
+})
+`,
+    )
+    const server: MarketServer = {
+      id: 'manual:loopy',
+      name: 'loopy-server',
+      title: 'Loopy',
+      source: 'manual',
+      version: null,
+      spec: {
+        type: 'stdio',
+        command: process.execPath,
+        args: [file, '--secret-arg=super-secret-token'],
+        env: [],
+      },
+      agents: 'all',
+      on: true,
+    }
+    const logs: string[] = []
+    let listed: readonly unknown[] | null = null
+    const result = await checkMcp(server, new Map(), {
+      env: process.env,
+      home: dir,
+      platform: process.platform as Platform,
+      listed: (tools) => (listed = tools),
+      log: (_level, message) => logs.push(message),
+    })
+    expect(result).toMatchObject({ state: 'connected', tools: 2 })
+    expect((listed as Array<{ name: string }> | null)?.map((t) => t.name)).toEqual(['a', 'b'])
+    expect(logs.some((msg) => msg.includes('loopy-server'))).toBe(true)
+    expect(logs.every((msg) => !msg.includes('super-secret-token') && !msg.includes(file))).toBe(
+      true,
+    )
+  })
+
+  it('stops on empty pages with a nextCursor and keeps tools already collected', async () => {
+    const dir = await mkdtemp(path.join(tmpdir(), 'kettu-mcp-check-empty-'))
+    dirs.push(dir)
+    const file = path.join(dir, 'empty.cjs')
+    await writeFile(
+      file,
+      `
+let calls = 0
+require('node:readline').createInterface({ input: process.stdin }).on('line', (line) => {
+  const { id, method, params } = JSON.parse(line)
+  if (id === undefined) return
+  if (method === 'initialize') {
+    process.stdout.write(JSON.stringify({ jsonrpc: '2.0', id, result: { protocolVersion: params.protocolVersion, capabilities: { tools: {} }, serverInfo: { name: 'empty', version: '1' } } }) + '\\n')
+    return
+  }
+  calls++
+  const result = calls === 1
+    ? { tools: [{ name: 'first', inputSchema: { type: 'object' } }], nextCursor: 'p2' }
+    : { tools: [], nextCursor: 'p' + (calls + 1) }
+  process.stdout.write(JSON.stringify({ jsonrpc: '2.0', id, result }) + '\\n')
+})
+`,
+    )
+    const server: MarketServer = {
+      id: 'manual:empty',
+      name: 'empty-check-server',
+      title: 'Empty',
+      source: 'manual',
+      version: null,
+      spec: {
+        type: 'stdio',
+        command: process.execPath,
+        args: [file],
+        env: [],
+      },
+      agents: 'all',
+      on: true,
+    }
+    const logs: string[] = []
+    let listed: readonly unknown[] | null = null
+    const result = await checkMcp(server, new Map(), {
+      env: process.env,
+      home: dir,
+      platform: process.platform as Platform,
+      listed: (tools) => (listed = tools),
+      log: (_level, message) => logs.push(message),
+    })
+    expect(result).toMatchObject({ state: 'connected', tools: 1 })
+    expect((listed as Array<{ name: string }> | null)?.map((t) => t.name)).toEqual(['first'])
+    expect(logs.some((msg) => msg.includes('empty-check-server'))).toBe(true)
+  })
 })
