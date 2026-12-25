@@ -330,6 +330,7 @@ export function AgentMenu({
             entry?.noLevels,
             entry?.speeds,
             entry?.noSpeeds,
+            entry?.rememberedEfforts,
           )
         } else if (entry) {
           base = startConfig(entry, own)

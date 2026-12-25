@@ -39,7 +39,7 @@ import type { AgentManager } from './agents'
 import type { AgentRuntime, AgentSessionHooks } from './agent-manager/deps'
 import { writeAgyTokenFile } from './antigravity-token'
 import { Attachments } from './attachments'
-import { CLAUDE_CODE, DEEPSEEK } from './catalog'
+import { buildCatalog, CLAUDE_CODE, DEEPSEEK, modelCatalogScopeOf } from './catalog'
 import { ZCODE } from './agents/zcode'
 import { claudeSdkDriver } from './claude/driver'
 import type { PreToolUseHookInput, SdkMessage } from './claude/sdk'
@@ -152,6 +152,8 @@ afterEach(async () => {
 
 const log = () => {}
 
+const BUILTIN_CATALOG_BY_ID = new Map(buildCatalog(null).map((def) => [def.id, def]))
+
 /** A manager over real index files in `dir`, with no agent, git or thread store behind it. */
 function manager(
   projects: Partial<Projects> = {},
@@ -233,6 +235,8 @@ function manager(
       status: () => ({ capabilities: null }),
       whileOpening: (_agentId: string, start: Promise<unknown>) => start,
       runtime: () => null,
+      modelCatalogScope: (agentId: AgentId) =>
+        modelCatalogScopeOf(BUILTIN_CATALOG_BY_ID.get(harnessOf(agentId))),
       ...extra.agents,
     } as unknown as AgentManager,
     projects: (projects instanceof Projects
@@ -33621,7 +33625,7 @@ describe('limit cancelContinue and byAgent wakeup (#4766)', () => {
                 : limit,
             )
           },
-          noteCodexLimitRejected: (_agentId: string, now?: number) => {
+          noteLimitRejected: (_agentId: string, now?: number) => {
             const at = now ?? clock
             limitRejectedCalls.push(at)
             agentLimits = agentLimits.map((limit) => {

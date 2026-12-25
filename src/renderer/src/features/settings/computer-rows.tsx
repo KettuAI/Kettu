@@ -5,6 +5,7 @@ import {
   acceleratorKeys,
   defaultStopShortcut,
   isStopShortcut,
+  normalizeComputerAppId,
   type ComputerApp,
   type ComputerPermission,
   type ComputerPermissionKind,
@@ -12,6 +13,7 @@ import {
 import type { Platform } from '@shared/platform'
 import { Icon } from '@renderer/components/affect/app-shell'
 import { Kbd, KbdGroup } from '@renderer/components/ui/kbd'
+import { SheetInput } from '@renderer/components/ui/themed-field'
 import { errorMessage } from '@renderer/lib/host'
 import { useHostContext } from '@renderer/lib/host-features'
 import { platform } from '@renderer/lib/platform'
@@ -127,6 +129,95 @@ export function AllowedAppRow({ app, onRemove }: { app: ComputerApp; onRemove?: 
         <ItemLine>{app.id}</ItemLine>
       </Thing>
       {onRemove && <SetButton onClick={onRemove}>{t('computer.allowedApps.remove')}</SetButton>}
+    </div>
+  )
+}
+
+/** Inline input row for adding an app identifier to the user's blocked apps list. */
+export function BlockedAppAdder({
+  targetPlatform,
+  disabled = false,
+  onAdd,
+}: {
+  targetPlatform: Platform
+  disabled?: boolean
+  onAdd: (app: ComputerApp) => Promise<void>
+}) {
+  const { t } = useTranslation('settings')
+  const [id, setId] = useState('')
+  const [name, setName] = useState('')
+  const [busy, setBusy] = useState(false)
+  const [error, setError] = useState<string | null>(null)
+  const placeholder =
+    targetPlatform === 'darwin'
+      ? t('computer.blockedApps.idPlaceholderMac')
+      : targetPlatform === 'win32'
+        ? t('computer.blockedApps.idPlaceholderWin')
+        : t('computer.blockedApps.idPlaceholderLinux')
+
+  const submit = async () => {
+    const normalizedId = normalizeComputerAppId(id)
+    if (!normalizedId || disabled || busy) return
+    const displayName = name.trim() || normalizedId
+    setBusy(true)
+    setError(null)
+    try {
+      await onAdd({ id: normalizedId, name: displayName })
+      setId('')
+      setName('')
+    } catch (e) {
+      setError(errorMessage(e))
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  const onKeyDown = (event: KeyboardEvent<HTMLInputElement>) => {
+    if (event.key !== 'Enter') return
+    if (event.nativeEvent.isComposing || event.keyCode === 229) return
+    event.preventDefault()
+    void submit()
+  }
+
+  return (
+    <div className="ui-sg-row flex-col items-stretch gap-2">
+      <div className="flex flex-wrap items-center gap-2">
+        <SheetInput
+          aria-label={t('computer.blockedApps.idLabel')}
+          placeholder={placeholder}
+          value={id}
+          disabled={disabled || busy}
+          autoComplete="off"
+          spellCheck={false}
+          onChange={(e) => {
+            setId(e.target.value)
+            if (error) setError(null)
+          }}
+          onKeyDown={onKeyDown}
+          className="min-w-44 flex-1"
+        />
+        <SheetInput
+          aria-label={t('computer.blockedApps.nameLabel')}
+          placeholder={t('computer.blockedApps.namePlaceholder')}
+          value={name}
+          disabled={disabled || busy}
+          autoComplete="off"
+          onChange={(e) => {
+            setName(e.target.value)
+            if (error) setError(null)
+          }}
+          onKeyDown={onKeyDown}
+          className="w-40"
+        />
+        <SetButton
+          loading={busy}
+          disabled={disabled || !normalizeComputerAppId(id)}
+          onClick={() => void submit()}
+        >
+          {t('computer.blockedApps.add')}
+        </SetButton>
+      </div>
+      <ControlError error={error} wrap />
     </div>
   )
 }

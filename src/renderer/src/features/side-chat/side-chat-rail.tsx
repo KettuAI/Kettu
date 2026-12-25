@@ -23,6 +23,7 @@ import {
   File01Icon,
   Image01Icon,
   LeftToRightListNumberIcon,
+  MoreHorizontalIcon,
   PencilEdit02Icon,
   QuoteDownIcon,
   Search01Icon,
@@ -47,6 +48,13 @@ import { emitAppEvent } from '@renderer/app/events'
 import { AgentMark } from '@renderer/components/agents/agent-mark'
 import { Button } from '@renderer/components/ui/button'
 import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuSeparator,
+  DropdownMenuTrigger,
+} from '@renderer/components/ui/dropdown-menu'
+import {
   Select,
   SelectContent,
   SelectItem,
@@ -59,6 +67,7 @@ import { toast } from '@renderer/components/ui/toast'
 import { Tooltip, TooltipContent, TooltipTrigger } from '@renderer/components/ui/tooltip'
 import { copyOrTell } from '@renderer/lib/clipboard'
 import { GitHostContext } from '@renderer/features/git/gh-reference-data'
+import { exportSideChat, exportedSideChat } from '@renderer/features/session/export-conversation'
 import { Markdown } from '@renderer/features/session/markdown'
 import { pastedImages, utf8ByteLength } from '@renderer/features/session/composer/attachments'
 import { QueueButton, SendButton } from '@renderer/features/session/composer/send-button'
@@ -82,7 +91,9 @@ import {
 } from '@renderer/features/session/reading-position'
 import { TurnDots } from '@renderer/features/session/turn-dots'
 import { MessageTime } from '@renderer/features/session/entries/message-time'
-import { PaneBody, PaneContext, PaneIcon, PanelButton } from '@renderer/features/shell/panel-button'
+import { MenuGlyph } from '@renderer/features/shell/glyph'
+import { PaneBody, PaneContext, PaneIcon } from '@renderer/features/shell/panel-button'
+import { ExportFormats } from '@renderer/features/slots/menu-slot'
 import { bytes } from '@renderer/lib/format'
 import { errorMessage, host } from '@renderer/lib/host'
 import { sendErrorMessage } from '@renderer/lib/send-once'
@@ -97,7 +108,7 @@ import {
 } from '@renderer/stores/agent-options'
 import { useHostModelProviders } from '@renderer/stores/agent-providers'
 import { agentName, agentsOn, useAgentsStore } from '@renderer/stores/agents'
-import { hostOfSession, useSessionsStore } from '@renderer/stores/sessions'
+import { hostOfSession, sessionArchived, useSessionsStore } from '@renderer/stores/sessions'
 import { useSettingsStore } from '@renderer/stores/settings'
 import {
   askSide,
@@ -144,6 +155,7 @@ interface Props {
   hostId: string | null
   projectPath: string | null
   summaryProvider: SessionProviderView | null
+  archived: boolean
 }
 
 /** What the session's Side chat tab shows in the side panel. */
@@ -157,6 +169,7 @@ export default function SideChatPane({ sessionId }: { sessionId: string }) {
         hostId: hostOfSession(summary),
         projectPath: summary.projectPath ?? null,
         summaryProvider: summary.provider ?? null,
+        archived: sessionArchived(s.byId, sessionId),
       }
     }),
   )
@@ -168,6 +181,7 @@ export default function SideChatPane({ sessionId }: { sessionId: string }) {
       hostId={info.hostId}
       projectPath={info.projectPath}
       summaryProvider={info.summaryProvider}
+      archived={info.archived}
     />
   )
 }
@@ -220,9 +234,11 @@ const SideChat = memo(function SideChat({
   hostId,
   projectPath,
   summaryProvider,
+  archived,
 }: Props) {
   const { t } = useTranslation('session')
   const { t: tComposer } = useTranslation('composer')
+  const { t: tSidebar } = useTranslation('sidebar')
   const side = useThreadsStore((s) => s.replicas[sessionId]?.state?.session.sideChat ?? null)
   const sessionConfig = useThreadsStore(
     (s) => s.replicas[sessionId]?.state?.session.config ?? NO_CONFIG,
@@ -737,6 +753,19 @@ const SideChat = memo(function SideChat({
       .catch((reason: unknown) => setError(errorMessage(reason)))
   }
 
+  const exportCurrent = () => {
+    const summary = useSessionsStore.getState().byId[sessionId]
+    if (summary) exportSideChat(summary)
+  }
+
+  const exportedCurrent = () => {
+    const summary = useSessionsStore.getState().byId[sessionId]
+    if (!summary) {
+      return { of: 'conversation' as const, title: t('sideChat.title'), text: async () => '' }
+    }
+    return exportedSideChat(summary)
+  }
+
   const isCrossAgent = override.agentId !== null && override.agentId !== agentId
   const claudeForked =
     !isCrossAgent &&
@@ -778,13 +807,42 @@ const SideChat = memo(function SideChat({
     >
       <PaneContext
         tools={
-          <PanelButton
-            label={t('sideChat.clear')}
-            disabled={entries.length === 0 && queue.length === 0}
-            onClick={clear}
-          >
-            <PaneIcon icon={Delete02Icon} />
-          </PanelButton>
+          <DropdownMenu>
+            <Tooltip>
+              <TooltipTrigger
+                render={
+                  <DropdownMenuTrigger
+                    render={
+                      <button
+                        type="button"
+                        aria-label={t('sideChat.more')}
+                        className="kp-tool app-region-no-drag"
+                      />
+                    }
+                  />
+                }
+              >
+                <PaneIcon icon={MoreHorizontalIcon} />
+              </TooltipTrigger>
+              <TooltipContent>{t('sideChat.more')}</TooltipContent>
+            </Tooltip>
+            <DropdownMenuContent align="end" className="w-52">
+              <DropdownMenuItem disabled={entries.length === 0} onClick={exportCurrent}>
+                <MenuGlyph icon={Download04Icon} />
+                {tSidebar('export.menu')}
+              </DropdownMenuItem>
+              {entries.length > 0 && <ExportFormats hostId={hostId} exported={exportedCurrent} />}
+              <DropdownMenuSeparator />
+              <DropdownMenuItem
+                variant="destructive"
+                disabled={(entries.length === 0 && queue.length === 0) || archived}
+                onClick={clear}
+              >
+                <MenuGlyph icon={Delete02Icon} />
+                {t('sideChat.clear')}
+              </DropdownMenuItem>
+            </DropdownMenuContent>
+          </DropdownMenu>
         }
       >
         <span className="kp-ctx__place" title={note}>

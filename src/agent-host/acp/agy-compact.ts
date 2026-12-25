@@ -4,6 +4,7 @@
 // Kettu also applies a pure host-side idle-boundary fallback once estimated context usage crosses
 // a conservative threshold.
 
+import { AGY_AUTO_COMPACT_DEFAULT_PERCENT } from '@shared/auto-compact'
 import type { PromptBlock } from '../connection'
 import {
   isContextAtLeast,
@@ -16,7 +17,7 @@ import { compareVersions } from '../versions'
 export const AGY_COMPACT_VERSION = '1.5.9'
 
 /** Context-window usage share (%) at which Kettu proactively triggers `/compact` on idle agy turns. */
-export const AGY_AUTO_COMPACT_THRESHOLD_PERCENT = 85
+export const AGY_AUTO_COMPACT_THRESHOLD_PERCENT = AGY_AUTO_COMPACT_DEFAULT_PERCENT
 
 /** Minimum clean non-compact turns before retrying after a failed or non-reducing compaction. */
 export const AGY_AUTO_COMPACT_RETRY_MIN_TURNS = 3
@@ -44,7 +45,8 @@ export interface AgyAutoCompactState {
 }
 
 export interface AgyAutoCompactOptions {
-  thresholdPercent?: number
+  /** Threshold share (%), or `null` when Kettu's idle `/compact` trigger is turned off. */
+  thresholdPercent?: number | null
   retryMinTurns?: number
   retryMinGrowthPercent?: number
 }
@@ -66,8 +68,9 @@ export function createAgyAutoCompactState(): AgyAutoCompactState {
 /** Whether observed Antigravity context usage meets or exceeds the proactive auto-compact threshold. */
 export function isAgyContextAboveAutoCompactThreshold(
   usage: ContextUsageSample | null | undefined,
-  thresholdPercent = AGY_AUTO_COMPACT_THRESHOLD_PERCENT,
+  thresholdPercent: number | null = AGY_AUTO_COMPACT_THRESHOLD_PERCENT,
 ): boolean {
+  if (thresholdPercent === null) return false
   return isContextAtLeast(usage, thresholdPercent)
 }
 
@@ -89,10 +92,13 @@ export function effectiveAgyContextUsage(
 export function observeAgyAutoCompactUsage(
   state: AgyAutoCompactState,
   usage: ContextUsageSample | null | undefined,
-  thresholdPercent = AGY_AUTO_COMPACT_THRESHOLD_PERCENT,
+  thresholdPercent: number | null = AGY_AUTO_COMPACT_THRESHOLD_PERCENT,
 ): void {
   if (!isKnownContextUsage(usage)) return
-  if (!isAgyContextAboveAutoCompactThreshold(usage, thresholdPercent)) {
+  if (
+    thresholdPercent === null ||
+    !isAgyContextAboveAutoCompactThreshold(usage, thresholdPercent)
+  ) {
     state.lastAttempt = null
   }
 }
@@ -106,7 +112,11 @@ export function shouldTriggerAgyAutoCompact(
   usage: ContextUsageSample | null | undefined,
   options: AgyAutoCompactOptions = {},
 ): boolean {
-  const thresholdPercent = options.thresholdPercent ?? AGY_AUTO_COMPACT_THRESHOLD_PERCENT
+  const thresholdPercent =
+    options.thresholdPercent === undefined
+      ? AGY_AUTO_COMPACT_THRESHOLD_PERCENT
+      : options.thresholdPercent
+  if (thresholdPercent === null) return false
   const retryMinTurns = options.retryMinTurns ?? AGY_AUTO_COMPACT_RETRY_MIN_TURNS
   const retryMinGrowthPercent =
     options.retryMinGrowthPercent ?? AGY_AUTO_COMPACT_RETRY_MIN_GROWTH_PERCENT

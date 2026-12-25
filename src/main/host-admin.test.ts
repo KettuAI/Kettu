@@ -299,6 +299,7 @@ describe('host-admin-computer', () => {
       expect('result' in initial && (initial.result as HostSettingsPart).computerUse).toEqual({
         enabled: false,
         allowedApps: [],
+        blockedApps: [],
         pauseOnUse: true,
         stopShortcut: '',
         allowRemoteAgentAutomation: false,
@@ -308,6 +309,7 @@ describe('host-admin-computer', () => {
         computerUse: {
           enabled: true,
           allowedApps: [{ id: 'com.apple.Safari', name: 'Safari' }],
+          blockedApps: [{ id: 'com.example.bank', name: 'Bank' }],
           pauseOnUse: false,
           stopShortcut: 'Control+Alt+Command+K',
           allowRemoteAgentAutomation: true,
@@ -318,6 +320,7 @@ describe('host-admin-computer', () => {
       expect('result' in updated && (updated.result as HostSettingsPart).computerUse).toEqual({
         enabled: true,
         allowedApps: [{ id: 'com.apple.Safari', name: 'Safari' }],
+        blockedApps: [{ id: 'com.example.bank', name: 'Bank' }],
         pauseOnUse: false,
         stopShortcut: 'Control+Alt+Command+K',
         allowRemoteAgentAutomation: true,
@@ -330,6 +333,7 @@ describe('host-admin-computer', () => {
         expect(events[0].event.settings.computerUse).toEqual({
           enabled: true,
           allowedApps: [{ id: 'com.apple.Safari', name: 'Safari' }],
+          blockedApps: [{ id: 'com.example.bank', name: 'Bank' }],
           pauseOnUse: false,
           stopShortcut: 'Control+Alt+Command+K',
           allowRemoteAgentAutomation: true,

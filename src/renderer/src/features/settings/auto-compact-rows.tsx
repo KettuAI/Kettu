@@ -95,6 +95,7 @@ export function ValuePicker({
 
   const text = query.trim()
   const typed = text === '' ? null : parseCompactValue(spec.unit, text)
+  const matchesAuto = text !== '' && auto.toLowerCase().includes(text.toLowerCase())
   const range = t('agents.autoCompact.range', {
     min: compactLabel(spec.unit, spec.min),
     max: compactLabel(spec.unit, spec.max),
@@ -102,15 +103,17 @@ export function ValuePicker({
   const items: ValueChoice[] =
     text === ''
       ? choices
-      : typed !== null && inCompactRange(spec, typed)
-        ? [
-            {
-              key: `typed${typed}`,
-              label: t('agents.autoCompact.use', { value: compactLabel(spec.unit, typed) }),
-              value: typed,
-            },
-          ]
-        : [{ key: 'invalid', label: range, value: undefined, disabled: true }]
+      : matchesAuto
+        ? [{ key: AUTO_KEY, label: auto, value: null }]
+        : typed !== null && inCompactRange(spec, typed)
+          ? [
+              {
+                key: `typed${typed}`,
+                label: t('agents.autoCompact.use', { value: compactLabel(spec.unit, typed) }),
+                value: typed,
+              },
+            ]
+          : [{ key: 'invalid', label: range, value: undefined, disabled: true }]
 
   return (
     <Combobox<ValueChoice>

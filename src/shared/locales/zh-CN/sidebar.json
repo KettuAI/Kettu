@@ -664,6 +664,8 @@
   },
   "export": {
     "menu": "导出对话…",
+    "sideChatTitle": "侧聊 — {{title}}",
+    "sideChatFrom": "所属会话：{{title}}",
     "exporting": "正在导出“{{title}}”…",
     "exported": "已导出“{{title}}”",
     "failed": "无法导出“{{title}}”：{{error}}",

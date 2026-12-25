@@ -1387,7 +1387,8 @@
       "permissions": "This computer",
       "permissions_web": "{{host}}",
       "permissionsRemote": "Host",
-      "allowedApps": "Always allowed"
+      "allowedApps": "Always allowed",
+      "blockedApps": "Blocked apps"
     },
     "state": {
       "on": "On",
@@ -1551,6 +1552,25 @@
       "description": "Apps you always allow from a session’s card show here.",
       "keywords": "always allowed apps computer use",
       "remove": "Remove"
+    },
+    "blockedApps": {
+      "none": "No blocked apps yet",
+      "description": "Desktop apps agents are never allowed to read or control.",
+      "pageDescription": "Desktop apps agents are never allowed to read or control. Checked after the built-in blocklist and before Always allowed.",
+      "emptyHint": "Choose an app or enter its identifier to keep agents from reading or controlling it.",
+      "keywords": "blocked apps deny blocklist disallow computer use",
+      "choose": "Choose app…",
+      "add": "Add",
+      "idLabel": "App identifier",
+      "nameLabel": "Display name",
+      "idPlaceholderMac": "Bundle ID (e.g. com.example.bank)",
+      "idPlaceholderWin": "Executable name (e.g. bank.exe)",
+      "idPlaceholderLinux": "Executable name (e.g. bank)",
+      "namePlaceholder": "Display name (optional)",
+      "alreadyBlocked": "This app is already in Blocked apps.",
+      "builtinNote": "Built-in blocked apps (password managers, terminals, system settings, browsers, and Kettu itself) are always blocked and cannot be removed. Blocking an app removes it from Always allowed and stops any active action on it immediately.",
+      "older": "Update Kettu on {{host}} to manage blocked apps.",
+      "olderGeneric": "Update Kettu on this host to manage blocked apps."
     }
   },
   "advanced": {
@@ -1926,8 +1946,10 @@
         "window": "The context size in tokens {{harness}} works within, compacting the conversation as it nears it. Auto lets {{harness}} decide. A project’s own settings win in that project, and a change applies from the next session.",
         "trigger": "How many tokens of a conversation {{harness}} lets build up before it compacts it. Auto lets {{harness}} decide. A project’s own settings win in that project, and a change applies from the next session.",
         "percent": "How full {{harness}} lets the context window get before it compacts the conversation. Auto lets {{harness}} decide. A project’s own settings win in that project, and a change applies from the next session.",
-        "reserve": "How many tokens of the context window {{harness}} keeps free; it compacts the conversation once less is left. Auto lets {{harness}} decide. A project’s own settings win in that project, and a change applies from the next session."
+        "reserve": "How many tokens of the context window {{harness}} keeps free; it compacts the conversation once less is left. Auto lets {{harness}} decide. A project’s own settings win in that project, and a change applies from the next session.",
+        "kettuIdle": "Context usage at which Kettu sends /compact while a session is idle (defaults to 85%). Turn off to stop Kettu from compacting on its own. This is separate from agy’s own compaction."
       },
+      "off": "Off",
       "perModel": "Set one for all models, and a different one for a model if you like.",
       "range": "From {{min}} to {{max}}",
       "use": "Use {{value}}",

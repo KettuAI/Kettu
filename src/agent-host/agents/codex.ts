@@ -1,3 +1,4 @@
+import { CODEX_OPTIONS_FRESHNESS } from '../agent-manager/options-freshness'
 import { parseJsonVersion } from '../agent-updates'
 import type { AgentDefinition } from '../catalog'
 import { CONFIG_VARIABLES } from '@shared/settings'
@@ -63,6 +64,8 @@ export const CODEX: AgentDefinition = {
   mcpConfig: { project: '.codex/config.toml', listCommand: '/mcp' },
   // Codex lists each MCP server as a deferred namespace and loads its tools when the model asks.
   defersMcpTools: true,
+  modelCatalogScope: 'agent',
+  optionsFreshness: CODEX_OPTIONS_FRESHNESS,
   // No confirmed prices: the ranks follow the families' sizes, smallest first.
   modelNotes: [
     {

@@ -63,6 +63,24 @@ export function takesAutoCompact(id: AgentId): boolean {
   return compactSpec(harnessOf(id)) !== null
 }
 
+/** Default context share (%) at which Kettu proactively sends `/compact` on idle Antigravity turns. */
+export const AGY_AUTO_COMPACT_DEFAULT_PERCENT = 85
+
+/** Range and unit for Kettu's idle `/compact` threshold on Antigravity. */
+export const AGY_AUTO_COMPACT_SPEC: CompactSpec = { unit: 'percent', ...PERCENT }
+
+/** Whether the agent's page configures Kettu's own idle `/compact` trigger rather than harness settings. */
+export function takesKettuAutoCompact(id: AgentId): boolean {
+  return harnessOf(id) === 'antigravity'
+}
+
+/** Whether a value is a valid stored Antigravity idle `/compact` threshold (whole percent 10..100 or false for off). */
+export function isAgyAutoCompactThreshold(value: unknown): value is number | false {
+  return (
+    value === false || (typeof value === 'number' && inCompactRange(AGY_AUTO_COMPACT_SPEC, value))
+  )
+}
+
 const TOKEN_STEPS = [
   100_000, 128_000, 200_000, 256_000, 272_000, 300_000, 400_000, 500_000, 750_000, 1_000_000,
 ]

@@ -1,0 +1,726 @@
+// Regression tests for per-(agent, model) remembered reasoning effort preferences (#10227):
+// per-model isolation, cross-agent isolation, manual-only recording, unsupported fallback to the
+// model's default while preserving the saved value, Bot/Routine/Role/ongoing-session isolation,
+// per-host persistence, and legacy-host compatibility.
+
+import { mkdir, mkdtemp, rm } from 'node:fs/promises'
+import os from 'node:os'
+import path from 'node:path'
+import { afterEach, describe, expect, it, vi } from 'vitest'
+import type { AgentStatus, KettuRole } from '@shared/agent-host'
+import { DEFAULT_BOT_LIMITS, type Bot } from '@shared/bots'
+import { DEFAULT_SETTINGS, type HostSettings } from '@shared/settings'
+import type { AgentId, ConfigOption, StopReason } from '@shared/thread'
+import { agentOptionsFile, AgentOptionsStore } from '../agent-options'
+import type { AgentManager } from '../agents'
+import type { AgentConnection, PromptResult, SessionTarget } from '../connection'
+import { Diagnostics } from '../diagnostics'
+import { pathKey } from '../paths'
+import type { Projects } from '../projects'
+import type { ScratchFolders } from '../scratch'
+import { SessionManager } from '../sessions'
+import { returnedFile, sessionsFile } from '../storage'
+import type { SessionEvents } from './deps'
+
+const tempDirs: string[] = []
+const managers: SessionManager[] = []
+
+async function makeTempDir(prefix: string): Promise<string> {
+  const dir = await mkdtemp(path.join(os.tmpdir(), prefix))
+  tempDirs.push(dir)
+  return dir
+}
+
+afterEach(async () => {
+  for (const mgr of managers.splice(0)) {
+    mgr.shutdown()
+    await mgr.flush()
+  }
+  await Promise.all(tempDirs.splice(0).map((dir) => rm(dir, { recursive: true, force: true })))
+})
+
+const AGENT_A = 'claude-code' as AgentId
+const AGENT_B = 'codex' as AgentId
+
+interface ModelSpec {
+  defaultEffort: string
+  choices: string[]
+}
+
+const DEFAULT_MODEL_SPECS: Record<string, ModelSpec> = {
+  'model-a': { defaultEffort: 'medium', choices: ['low', 'medium', 'high', 'xhigh'] },
+  'model-b': { defaultEffort: 'medium', choices: ['low', 'medium', 'high', 'xhigh'] },
+  'shared-model': { defaultEffort: 'medium', choices: ['low', 'medium', 'high', 'xhigh'] },
+}
+
+function makeConfig(
+  model: string,
+  effort: string,
+  specs: Record<string, ModelSpec>,
+  effortId = 'thought_level',
+): ConfigOption[] {
+  const spec = specs[model] ?? { defaultEffort: 'medium', choices: ['low', 'medium', 'high'] }
+  return [
+    {
+      id: 'mode',
+      name: 'Mode',
+      category: 'mode',
+      type: 'select',
+      value: 'default',
+      choices: [
+        { value: 'default', name: 'Default' },
+        { value: 'auto', name: 'Auto' },
+      ],
+    },
+    {
+      id: 'model',
+      name: 'Model',
+      category: 'model',
+      type: 'select',
+      value: model,
+      choices: Object.keys(specs).map((value) => ({ value, name: value })),
+    },
+    {
+      id: effortId,
+      name: 'Reasoning',
+      category: 'thought_level',
+      type: 'select',
+      value: effort,
+      choices: spec.choices.map((value) => ({ value, name: value })),
+    },
+  ]
+}
+
+function optionValue(config: readonly ConfigOption[], id: string): string | boolean | undefined {
+  return config.find((option) => option.id === id)?.value
+}
+
+function makeBot(agentId: AgentId, overrides: Partial<Bot> = {}): Bot {
+  return {
+    id: 'bot-1',
+    name: 'Helper Bot',
+    handle: 'helper',
+    description: '',
+    avatar: { kind: 'preset', preset: 'fox', palette: 'fox' },
+    agentId,
+    model: null,
+    effort: null,
+    grants: [{ kind: 'computer', hostId: null, level: 'full' }],
+    limits: { ...DEFAULT_BOT_LIMITS },
+    paused: false,
+    mainSessionId: null,
+    createdAt: 1,
+    updatedAt: 1,
+    ...overrides,
+  }
+}
+
+interface HarnessOptions {
+  dir?: string
+  repoDir?: string
+  modelSpecs?: Record<string, ModelSpec>
+  defaultModel?: string
+  /** When true, switching model keeps previous effort value on upstream (simulating agents that do not reset effort). */
+  preserveEffortOnModelSwitch?: boolean
+  roles?: KettuRole[]
+}
+
+async function createEffortHarness(opts: HarnessOptions = {}) {
+  const dir = opts.dir ?? (await makeTempDir('kettu-remembered-efforts-'))
+  const repoDir = opts.repoDir ?? path.join(dir, 'repo')
+  await mkdir(repoDir, { recursive: true })
+
+  const modelSpecs: Record<string, ModelSpec> = structuredClone(
+    opts.modelSpecs ?? DEFAULT_MODEL_SPECS,
+  )
+  const defaultModel = opts.defaultModel ?? 'model-a'
+  const roles = opts.roles ?? []
+
+  let acpSeq = 0
+  let msgSeq = 0
+  const targets = new Map<string, SessionTarget>()
+  const sessionConfigs = new Map<string, ConfigOption[]>()
+  const promptSnapshots: { agentId: AgentId; acpId: string; config: ConfigOption[] }[] = []
+
+  const runtimeFor = (agentId: AgentId) => {
+    const effortId = agentId === AGENT_A ? 'effort' : 'reasoning_effort'
+    const connection: Partial<AgentConnection> = {
+      isClosed: false,
+      newSession: async () => {
+        const acpId = `acp-${agentId}-${++acpSeq}`
+        const spec = modelSpecs[defaultModel]!
+        const cfg = makeConfig(defaultModel, spec.defaultEffort, modelSpecs, effortId)
+        sessionConfigs.set(acpId, structuredClone(cfg))
+        const modelLevels = Object.fromEntries(
+          Object.entries(modelSpecs).map(([model, modelSpec]) => [
+            model,
+            makeConfig(model, modelSpec.defaultEffort, modelSpecs, effortId).find(
+              (o) => o.category === 'thought_level',
+            )!,
+          ]),
+        )
+        return { sessionId: acpId, config: structuredClone(cfg), modelLevels }
+      },
+      resumeSession: async (acpId) => {
+        const spec = modelSpecs[defaultModel]!
+        const existing =
+          sessionConfigs.get(acpId) ??
+          makeConfig(defaultModel, spec.defaultEffort, modelSpecs, effortId)
+        sessionConfigs.set(acpId, structuredClone(existing))
+        return { sessionId: acpId, config: structuredClone(existing) }
+      },
+      setConfigOption: async (acpId, id, value) => {
+        const prev = sessionConfigs.get(acpId) ?? []
+        let next = prev.map((opt) => (opt.id === id ? { ...opt, value } : opt))
+        if (id === 'model' && typeof value === 'string') {
+          const spec = modelSpecs[value] ?? {
+            defaultEffort: 'medium',
+            choices: ['low', 'medium', 'high'],
+          }
+          const prevEffort = prev.find((o) => o.category === 'thought_level')?.value
+          const nextEffortValue =
+            opts.preserveEffortOnModelSwitch && typeof prevEffort === 'string'
+              ? prevEffort
+              : spec.defaultEffort
+          next = next.map((opt) =>
+            opt.category === 'thought_level'
+              ? {
+                  ...opt,
+                  value: nextEffortValue,
+                  choices: spec.choices.map((choice) => ({ value: choice, name: choice })),
+                }
+              : opt,
+          )
+        }
+        sessionConfigs.set(acpId, structuredClone(next))
+        return structuredClone(next)
+      },
+      prompt: async (acpId): Promise<PromptResult> => {
+        const cfg = structuredClone(sessionConfigs.get(acpId) ?? [])
+        promptSnapshots.push({ agentId, acpId, config: cfg })
+        targets.get(acpId)?.apply({
+          patches: [
+            {
+              op: 'entry.add',
+              entry: {
+                kind: 'agent',
+                id: `m:reply-${++msgSeq}`,
+                markdown: 'done',
+                attachments: [],
+                streaming: false,
+              },
+            },
+          ],
+          effects: [],
+        })
+        return { stopReason: 'end_turn' as StopReason, tokens: null, models: [] }
+      },
+      cancel: async () => {},
+      register: (acpId, target) => {
+        targets.set(acpId, target)
+      },
+      unregister: (acpId) => {
+        targets.delete(acpId)
+      },
+      reopen: () => {},
+      closeSession: async () => {},
+    }
+    return {
+      init: { capabilities: { resumeSession: true, closeSession: true } },
+      connection,
+    }
+  }
+
+  const runtimes = new Map<AgentId, ReturnType<typeof runtimeFor>>([
+    [AGENT_A, runtimeFor(AGENT_A)],
+    [AGENT_B, runtimeFor(AGENT_B)],
+  ])
+
+  const statusFor = (id: AgentId): AgentStatus =>
+    ({
+      id,
+      name: id,
+      harnessId: id,
+      state: 'ready',
+      cli: null,
+      adapter: 'installed',
+      registered: true,
+      disabled: false,
+      capabilities: { steering: false, context: false, rewind: false },
+      signedIn: true,
+    }) as unknown as AgentStatus
+
+  const agents = {
+    has: (id: AgentId) => runtimes.has(id),
+    assertEnabled: () => {},
+    isDisabled: () => false,
+    name: (id: AgentId) => id,
+    runningConfig: () => null,
+    environmentConfig: () => null,
+    restoreConfig: (_id: AgentId, config: ConfigOption[]) => config,
+    whileOpening: (_id: AgentId, start: Promise<unknown>) => start,
+    authRequired: () => {},
+    sessionsChanged: () => {},
+    status: (id: AgentId) => statusFor(id),
+    statuses: () => [AGENT_A, AGENT_B].map(statusFor),
+    runtime: (id: AgentId) => runtimes.get(id) ?? null,
+    ensureReady: async (id: AgentId) => runtimes.get(id)!,
+    signedIn: () => {},
+    sessionActivityChanged: () => {},
+    offersFullAccess: () => true,
+  } as unknown as AgentManager
+
+  const projects = {
+    list: () => [],
+    find: () => null,
+    resolveDirectory: async (p: string) => p,
+    add: async () => ({ path: repoDir, name: 'repo', git: false, branch: null }),
+    ensure: () => {},
+    touch: () => {},
+    has: () => true,
+  } as unknown as Projects
+
+  const scratch = {
+    contains: () => false,
+    create: async () => dir,
+    pathFor: () => repoDir,
+    isScratch: () => false,
+    remove: async () => {},
+    folder: async () => path.join(dir, 'scratch'),
+  } as unknown as ScratchFolders
+
+  const optionsStore = new AgentOptionsStore({
+    file: agentOptionsFile(dir, () => {}),
+    changed: () => {},
+  })
+  await optionsStore.load()
+
+  const events = new Proxy(
+    {},
+    {
+      get: () => () => {},
+    },
+  ) as unknown as SessionEvents
+
+  const settings: HostSettings = {
+    locale: 'en',
+    initialSetupDone: true,
+    agents: {},
+    addedAgents: [],
+    disabledAgents: [],
+    proxy: { mode: 'environment' },
+    git: { ...DEFAULT_SETTINGS.git },
+    mcp: { kettu: { off: [] } },
+    marketplace: { mcp: [], skills: [] },
+    startModes: {},
+    idleSessions: DEFAULT_SETTINGS.idleSessions,
+    workflow: DEFAULT_SETTINGS.workflow,
+    startedSessions: DEFAULT_SETTINGS.startedSessions,
+    usage: { fromComputer: false },
+    sessionTitles: true,
+    promptSuggestions: true,
+    continueAfterLimit: true,
+    agentPasswords: false,
+    lightModel: { mode: 'small' },
+    defaultAgent: null,
+    computerUse: DEFAULT_SETTINGS.computerUse,
+    downloadService: false,
+  }
+
+  const sessions = new SessionManager({
+    agents,
+    projects,
+    scratch,
+    options: optionsStore,
+    diagnostics: new Diagnostics(),
+    settings: () => settings,
+    events,
+    file: sessionsFile(dir, () => {}),
+    returned: returnedFile(dir, () => {}),
+    threads: null,
+    reportsDir: path.join(dir, 'reports'),
+    git: () => null,
+    platform: 'darwin',
+    portOpen: () => true,
+    roles: {
+      resolve: async (ref: string) => {
+        const found = roles.find((r) => r.ref === ref)
+        if (!found) throw new Error(`Unknown role ${ref}`)
+        return found
+      },
+      find: async (ref: string) => roles.find((r) => r.ref === ref) ?? null,
+      list: async () => roles,
+    } as never,
+    botChatLevel: () => 'full',
+    botChatCeiling: () => 'full',
+  })
+  managers.push(sessions)
+  await sessions.load()
+
+  return {
+    dir,
+    repoDir,
+    modelSpecs,
+    optionsStore,
+    sessions,
+    promptSnapshots,
+    effortIdOf: (agentId: AgentId) => (agentId === AGENT_A ? 'effort' : 'reasoning_effort'),
+  }
+}
+
+describe('per-(agent, model) remembered reasoning effort (#10227)', () => {
+  it('remembers separate manual efforts for two models across switches, new sessions, and restart', async () => {
+    const h1 = await createEffortHarness()
+    const effortId = h1.effortIdOf(AGENT_A)
+
+    const s1 = await h1.sessions.create({
+      agentId: AGENT_A,
+      projectPath: h1.repoDir,
+      prompt: [{ type: 'text', text: 'start' }],
+    })
+    await vi.waitFor(() => expect(h1.sessions.summary(s1.id).status).toBe('ready'))
+
+    // Manually pick xhigh on model-a, then switch to model-b and manually pick low.
+    await h1.sessions.setConfigOption(s1.id, effortId, 'xhigh')
+    await h1.sessions.setConfigOption(s1.id, 'model', 'model-b')
+    await h1.sessions.setConfigOption(s1.id, effortId, 'low')
+
+    // Switching back to model-a restores xhigh; switching back to model-b restores low.
+    await h1.sessions.setConfigOption(s1.id, 'model', 'model-a')
+    expect(optionValue((await h1.sessions.open(s1.id)).session.config, effortId)).toBe('xhigh')
+
+    await h1.sessions.setConfigOption(s1.id, 'model', 'model-b')
+    expect(optionValue((await h1.sessions.open(s1.id)).session.config, effortId)).toBe('low')
+
+    // Reload on the same computer (restart): new sessions for model-a and model-b restore each model's effort.
+    await h1.optionsStore.flush()
+    h1.sessions.shutdown()
+    await h1.sessions.flush()
+
+    const h2 = await createEffortHarness({ dir: h1.dir, repoDir: h1.repoDir })
+    const s2 = await h2.sessions.create({
+      agentId: AGENT_A,
+      projectPath: h2.repoDir,
+      options: { model: 'model-a' },
+      prompt: [{ type: 'text', text: 'model a' }],
+    })
+    await vi.waitFor(() => expect(h2.sessions.summary(s2.id).status).toBe('ready'))
+    expect(optionValue((await h2.sessions.open(s2.id)).session.config, effortId)).toBe('xhigh')
+
+    const s3 = await h2.sessions.create({
+      agentId: AGENT_A,
+      projectPath: h2.repoDir,
+      options: { model: 'model-b' },
+      prompt: [{ type: 'text', text: 'model b' }],
+    })
+    await vi.waitFor(() => expect(h2.sessions.summary(s3.id).status).toBe('ready'))
+    expect(optionValue((await h2.sessions.open(s3.id)).session.config, effortId)).toBe('low')
+  })
+
+  it('isolates the same model name across two different agents', async () => {
+    const h = await createEffortHarness({ defaultModel: 'shared-model' })
+
+    const sa = await h.sessions.create({
+      agentId: AGENT_A,
+      projectPath: h.repoDir,
+      prompt: [{ type: 'text', text: 'a' }],
+    })
+    await vi.waitFor(() => expect(h.sessions.summary(sa.id).status).toBe('ready'))
+    await h.sessions.setConfigOption(sa.id, h.effortIdOf(AGENT_A), 'xhigh')
+
+    const sb = await h.sessions.create({
+      agentId: AGENT_B,
+      projectPath: h.repoDir,
+      prompt: [{ type: 'text', text: 'b' }],
+    })
+    await vi.waitFor(() => expect(h.sessions.summary(sb.id).status).toBe('ready'))
+    // Agent B has no manual preference yet -> stays at default medium, unaffected by Agent A's xhigh.
+    expect(optionValue((await h.sessions.open(sb.id)).session.config, h.effortIdOf(AGENT_B))).toBe(
+      'medium',
+    )
+
+    await h.sessions.setConfigOption(sb.id, h.effortIdOf(AGENT_B), 'low')
+
+    // New sessions for each agent use only that agent's remembered effort for shared-model.
+    const sa2 = await h.sessions.create({
+      agentId: AGENT_A,
+      projectPath: h.repoDir,
+      prompt: [{ type: 'text', text: 'a2' }],
+    })
+    await vi.waitFor(() => expect(h.sessions.summary(sa2.id).status).toBe('ready'))
+    expect(optionValue((await h.sessions.open(sa2.id)).session.config, h.effortIdOf(AGENT_A))).toBe(
+      'xhigh',
+    )
+
+    const sb2 = await h.sessions.create({
+      agentId: AGENT_B,
+      projectPath: h.repoDir,
+      prompt: [{ type: 'text', text: 'b2' }],
+    })
+    await vi.waitFor(() => expect(h.sessions.summary(sb2.id).status).toBe('ready'))
+    expect(optionValue((await h.sessions.open(sb2.id)).session.config, h.effortIdOf(AGENT_B))).toBe(
+      'low',
+    )
+  })
+
+  it('does not remember automatic or programmatic effort changes', async () => {
+    const h = await createEffortHarness({ preserveEffortOnModelSwitch: true })
+    const effortId = h.effortIdOf(AGENT_A)
+
+    const s1 = await h.sessions.create({
+      agentId: AGENT_A,
+      projectPath: h.repoDir,
+      prompt: [{ type: 'text', text: 'start' }],
+    })
+    await vi.waitFor(() => expect(h.sessions.summary(s1.id).status).toBe('ready'))
+
+    // 1. Programmatic setConfigOption({ remember: false }) must not record effort.
+    await h.sessions.setConfigOption(s1.id, effortId, 'low', { remember: false })
+    expect(h.optionsStore.get(AGENT_A)?.rememberedEfforts).toBeUndefined()
+
+    // 2. Manual pick on model-a records ONLY model-a; switching to model-b must NOT record model-b.
+    await h.sessions.setConfigOption(s1.id, effortId, 'xhigh')
+    await h.sessions.setConfigOption(s1.id, 'model', 'model-b')
+    expect(h.optionsStore.get(AGENT_A)?.rememberedEfforts).toEqual({ 'model-a': 'xhigh' })
+
+    // 3. Tool-started sub-session with explicit effort must not overwrite rememberedEfforts.
+    const childId = await h.sessions.startFromTool(s1.id, {
+      agentId: AGENT_A,
+      options: { model: 'model-a', [effortId]: 'low' },
+      prompt: 'subtask',
+      report: false,
+    })
+    await vi.waitFor(() => expect(h.sessions.summary(childId).status).toBe('ready'))
+    expect(h.optionsStore.get(AGENT_A)?.rememberedEfforts).toEqual({ 'model-a': 'xhigh' })
+  })
+
+  it('falls back to the model default when saved effort becomes unsupported, without deleting the saved value', async () => {
+    const h = await createEffortHarness({ preserveEffortOnModelSwitch: true })
+    const effortId = h.effortIdOf(AGENT_A)
+
+    const s1 = await h.sessions.create({
+      agentId: AGENT_A,
+      projectPath: h.repoDir,
+      prompt: [{ type: 'text', text: 'seed' }],
+    })
+    await vi.waitFor(() => expect(h.sessions.summary(s1.id).status).toBe('ready'))
+    // Manually save xhigh for model-a (whose default is medium) and high for model-b.
+    await h.sessions.setConfigOption(s1.id, effortId, 'xhigh')
+    await h.sessions.setConfigOption(s1.id, 'model', 'model-b')
+    await h.sessions.setConfigOption(s1.id, effortId, 'high')
+    expect(h.optionsStore.get(AGENT_A)?.rememberedEfforts).toEqual({
+      'model-a': 'xhigh',
+      'model-b': 'high',
+    })
+
+    // Model-a drops xhigh; its choices are now [low, medium, high] with default medium.
+    h.modelSpecs['model-a'] = { defaultEffort: 'medium', choices: ['low', 'medium', 'high'] }
+
+    // 1. Switching to model-a falls back to model-a's default (medium, NOT clamped high) and keeps xhigh saved.
+    await h.sessions.setConfigOption(s1.id, 'model', 'model-a')
+    expect(optionValue((await h.sessions.open(s1.id)).session.config, effortId)).toBe('medium')
+    expect(h.optionsStore.get(AGENT_A)?.rememberedEfforts).toEqual({
+      'model-a': 'xhigh',
+      'model-b': 'high',
+    })
+
+    // 2. Creating a new session on model-a also falls back to default (medium) and keeps xhigh saved.
+    const s2 = await h.sessions.create({
+      agentId: AGENT_A,
+      projectPath: h.repoDir,
+      options: { model: 'model-a' },
+      prompt: [{ type: 'text', text: 'unsupported' }],
+    })
+    await vi.waitFor(() => expect(h.sessions.summary(s2.id).status).toBe('ready'))
+    expect(optionValue((await h.sessions.open(s2.id)).session.config, effortId)).toBe('medium')
+    expect(h.optionsStore.get(AGENT_A)?.rememberedEfforts).toEqual({
+      'model-a': 'xhigh',
+      'model-b': 'high',
+    })
+
+    // 3. Once model-a supports xhigh again, switching and creating a new session both restore xhigh.
+    h.modelSpecs['model-a'] = {
+      defaultEffort: 'medium',
+      choices: ['low', 'medium', 'high', 'xhigh'],
+    }
+    await h.sessions.setConfigOption(s1.id, 'model', 'model-b')
+    await h.sessions.setConfigOption(s1.id, 'model', 'model-a')
+    expect(optionValue((await h.sessions.open(s1.id)).session.config, effortId)).toBe('xhigh')
+
+    const s3 = await h.sessions.create({
+      agentId: AGENT_A,
+      projectPath: h.repoDir,
+      options: { model: 'model-a' },
+      prompt: [{ type: 'text', text: 'restored' }],
+    })
+    await vi.waitFor(() => expect(h.sessions.summary(s3.id).status).toBe('ready'))
+    expect(optionValue((await h.sessions.open(s3.id)).session.config, effortId)).toBe('xhigh')
+  })
+
+  it('does not affect ongoing sessions, Bots, Routines, or Roles', async () => {
+    const reviewerRole: KettuRole = {
+      ref: 'reviewer',
+      name: 'reviewer',
+      title: 'Reviewer',
+      instructions: 'Review code carefully.',
+      suggests: { model: 'model-a', effort: 'low' },
+      needs: {},
+      source: 'user',
+    } as unknown as KettuRole
+
+    const h = await createEffortHarness({ roles: [reviewerRole] })
+    const effortId = h.effortIdOf(AGENT_A)
+
+    // Ongoing session 1 starts at default medium on model-a.
+    const ongoing = await h.sessions.create({
+      agentId: AGENT_A,
+      projectPath: h.repoDir,
+      prompt: [{ type: 'text', text: 'ongoing' }],
+    })
+    await vi.waitFor(() => expect(h.sessions.summary(ongoing.id).status).toBe('ready'))
+    expect(optionValue((await h.sessions.open(ongoing.id)).session.config, effortId)).toBe('medium')
+
+    // Session 2 manually sets xhigh on model-a -> ongoing session 1 stays at medium.
+    const s2 = await h.sessions.create({
+      agentId: AGENT_A,
+      projectPath: h.repoDir,
+      prompt: [{ type: 'text', text: 'second' }],
+    })
+    await vi.waitFor(() => expect(h.sessions.summary(s2.id).status).toBe('ready'))
+    await h.sessions.setConfigOption(s2.id, effortId, 'xhigh')
+    expect(optionValue((await h.sessions.open(ongoing.id)).session.config, effortId)).toBe('medium')
+
+    // Bot with explicit effort uses its own effort and does not overwrite rememberedEfforts.
+    const bot = makeBot(AGENT_A, { model: 'model-a', effort: 'low' })
+    const { sessionId: botMainId } = await h.sessions.createBotMainSession({
+      bot,
+      workspaceDir: h.repoDir,
+      workspaceScoped: true,
+      title: bot.name,
+      level: 'full',
+    })
+    expect(optionValue((await h.sessions.open(botMainId)).session.config, effortId)).toBe('low')
+    expect(h.optionsStore.get(AGENT_A)?.rememberedEfforts).toEqual({ 'model-a': 'xhigh' })
+
+    // Bot without explicit effort uses agent default (medium), unaffected by user's rememberedEfforts.
+    const defaultBot = makeBot(AGENT_A, {
+      id: 'bot-2',
+      handle: 'bot2',
+      model: 'model-a',
+      effort: null,
+    })
+    const { sessionId: botDefaultId } = await h.sessions.createBotMainSession({
+      bot: defaultBot,
+      workspaceDir: h.repoDir,
+      workspaceScoped: true,
+      title: defaultBot.name,
+      level: 'full',
+    })
+    expect(optionValue((await h.sessions.open(botDefaultId)).session.config, effortId)).toBe(
+      'medium',
+    )
+    expect(h.optionsStore.get(AGENT_A)?.rememberedEfforts).toEqual({ 'model-a': 'xhigh' })
+
+    // Routine run uses its own effort (or default) and does not touch rememberedEfforts.
+    const run = await h.sessions.createRun({
+      agentId: AGENT_A,
+      projectPath: h.repoDir,
+      prompt: 'nightly check',
+      title: 'Nightly',
+      mode: 'default',
+      scope: { level: 'read', web: false },
+      options: { model: 'model-a', [effortId]: 'low' },
+      routine: { routineId: 'r-1', runId: 'run-1', trigger: 'manual', scheduledFor: null },
+    })
+    await vi.waitFor(() => expect(h.sessions.summary(run.id).status).toBe('ready'))
+    expect(optionValue((await h.sessions.open(run.id)).session.config, effortId)).toBe('low')
+    expect(h.optionsStore.get(AGENT_A)?.rememberedEfforts).toEqual({ 'model-a': 'xhigh' })
+
+    // Role session with role-suggested effort keeps Role's effort and does not overwrite rememberedEfforts.
+    const roleSession = await h.sessions.create({
+      agentId: AGENT_A,
+      projectPath: h.repoDir,
+      role: 'reviewer',
+      options: { model: 'model-a', [effortId]: 'low' },
+      prompt: [{ type: 'text', text: 'review this' }],
+    })
+    await vi.waitFor(() => expect(h.sessions.summary(roleSession.id).status).toBe('ready'))
+    expect(optionValue((await h.sessions.open(roleSession.id)).session.config, effortId)).toBe(
+      'low',
+    )
+    expect(h.optionsStore.get(AGENT_A)?.rememberedEfforts).toEqual({ 'model-a': 'xhigh' })
+  })
+
+  it('stores and uses per-model effort independently on each computer running the session', async () => {
+    const computerA = await createEffortHarness()
+    const computerB = await createEffortHarness()
+    const effortId = computerA.effortIdOf(AGENT_A)
+
+    const sa = await computerA.sessions.create({
+      agentId: AGENT_A,
+      projectPath: computerA.repoDir,
+      prompt: [{ type: 'text', text: 'host A' }],
+    })
+    await vi.waitFor(() => expect(computerA.sessions.summary(sa.id).status).toBe('ready'))
+    await computerA.sessions.setConfigOption(sa.id, effortId, 'xhigh')
+
+    const sb = await computerB.sessions.create({
+      agentId: AGENT_A,
+      projectPath: computerB.repoDir,
+      prompt: [{ type: 'text', text: 'host B' }],
+    })
+    await vi.waitFor(() => expect(computerB.sessions.summary(sb.id).status).toBe('ready'))
+    await computerB.sessions.setConfigOption(sb.id, effortId, 'low')
+
+    // New session on computer B uses computer B's saved effort (low), not computer A's (xhigh).
+    const sb2 = await computerB.sessions.create({
+      agentId: AGENT_A,
+      projectPath: computerB.repoDir,
+      prompt: [{ type: 'text', text: 'host B again' }],
+    })
+    await vi.waitFor(() => expect(computerB.sessions.summary(sb2.id).status).toBe('ready'))
+    expect(optionValue((await computerB.sessions.open(sb2.id)).session.config, effortId)).toBe(
+      'low',
+    )
+
+    // New session on computer A uses computer A's saved effort (xhigh).
+    const sa2 = await computerA.sessions.create({
+      agentId: AGENT_A,
+      projectPath: computerA.repoDir,
+      prompt: [{ type: 'text', text: 'host A again' }],
+    })
+    await vi.waitFor(() => expect(computerA.sessions.summary(sa2.id).status).toBe('ready'))
+    expect(optionValue((await computerA.sessions.open(sa2.id)).session.config, effortId)).toBe(
+      'xhigh',
+    )
+    expect(pathKey(computerA.dir, 'darwin')).not.toBe(pathKey(computerB.dir, 'darwin'))
+  })
+
+  it('restores per-model effort when switching models on a prepared session and validates optional remember flag', async () => {
+    const h = await createEffortHarness({ preserveEffortOnModelSwitch: true })
+    const effortId = h.effortIdOf(AGENT_A)
+
+    const prep1 = await h.sessions.prepare({ agentId: AGENT_A, projectPath: h.repoDir }, 'port-1')
+    await h.sessions.setConfigOption(prep1.id, effortId, 'xhigh')
+    await h.sessions.setConfigOption(prep1.id, 'model', 'model-b')
+    await h.sessions.setConfigOption(prep1.id, effortId, 'low')
+
+    // Switching back to model-a on the prepared session restores xhigh.
+    await h.sessions.setConfigOption(prep1.id, 'model', 'model-a')
+    expect(optionValue(h.sessions.summary(prep1.id).prepared?.config ?? [], effortId)).toBe('xhigh')
+
+    // Opening a brand-new prepared session starts on remembered model-a with its saved xhigh.
+    await h.sessions.discard(prep1.id)
+    const prep2 = await h.sessions.prepare({ agentId: AGENT_A, projectPath: h.repoDir }, 'port-1')
+    expect(optionValue(prep2.prepared?.config ?? [], 'model')).toBe('model-a')
+    expect(optionValue(prep2.prepared?.config ?? [], effortId)).toBe('xhigh')
+
+    // Programmatic role update on prepared session (remember: false) does not overwrite saved xhigh.
+    await h.sessions.setConfigOption(prep2.id, effortId, 'low', { remember: false })
+    expect(optionValue(h.sessions.summary(prep2.id).prepared?.config ?? [], effortId)).toBe('low')
+    expect(h.optionsStore.get(AGENT_A)?.rememberedEfforts).toEqual({
+      'model-a': 'xhigh',
+      'model-b': 'low',
+    })
+  })
+})

@@ -13,6 +13,7 @@ import {
   withHostSettings,
 } from '@shared/remote/host-admin'
 import {
+  antigravityAutoCompactThreshold,
   appliesCustomProxyToBrowser,
   APP_ICONS,
   checkCustomProxyUrl,
@@ -3393,6 +3394,7 @@ describe('host computerUse setting exposure to paired devices', () => {
     enabled.computerUse = {
       enabled: true,
       allowedApps: [{ id: 'com.apple.Safari', name: 'Safari' }],
+      blockedApps: [{ id: 'com.example.bank', name: 'Bank' }],
       pauseOnUse: false,
       stopShortcut: 'Control+Alt+Command+K',
       allowRemoteAgentAutomation: true,
@@ -3414,7 +3416,7 @@ describe('host computerUse setting exposure to paired devices', () => {
     delete olderPart.computerUse
     expect(withHostSettings(enabled, olderPart).computerUse).toEqual(DEFAULT_SETTINGS.computerUse)
 
-    // Malformed entries from a partial payload are sanitized safely.
+    // Malformed entries from a partial payload (including an older host omitting blockedApps) are sanitized safely.
     const partialPart = structuredClone(offPart)
     partialPart.computerUse = {
       enabled: true,
@@ -3425,10 +3427,11 @@ describe('host computerUse setting exposure to paired devices', () => {
       pauseOnUse: 'yes' as unknown as boolean,
       stopShortcut: 'not-a-shortcut',
       allowRemoteAgentAutomation: 'true' as unknown as boolean,
-    }
+    } as unknown as typeof partialPart.computerUse
     expect(withHostSettings(disabled, partialPart).computerUse).toEqual({
       enabled: true,
       allowedApps: [{ id: 'com.apple.Finder', name: 'Finder' }],
+      blockedApps: [],
       pauseOnUse: DEFAULT_SETTINGS.computerUse.pauseOnUse,
       stopShortcut: DEFAULT_SETTINGS.computerUse.stopShortcut,
       allowRemoteAgentAutomation: false,
@@ -3441,6 +3444,7 @@ describe('host computerUse setting exposure to paired devices', () => {
     })
     expect(readOnlyHostKeys({ computerUse: { enabled: true } })).toEqual([])
     expect(readOnlyHostKeys({ computerUse: { allowedApps: [] } })).toEqual([])
+    expect(readOnlyHostKeys({ computerUse: { blockedApps: [] } })).toEqual([])
     expect(readOnlyHostKeys({ computerUse: {} })).toEqual([])
     expect(readOnlyHostKeys({ computerUse: { allowRemoteAgentAutomation: true } })).toEqual([
       'computerUse.allowRemoteAgentAutomation',
@@ -3465,6 +3469,105 @@ describe('host computerUse setting exposure to paired devices', () => {
     const remoteAgentEntry = CATALOG['computer-use.allow-remote-agent-automation']
     expect(remoteAgentEntry.kind).toBe('info')
     expect(remoteAgentEntry.patch).toBeUndefined()
+  })
+
+  it('defaults missing computerUse.blockedApps on old settings files, strips blocked apps from allowedApps, and prevents re-allowing blocked apps', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'kettu-settings-blocked-apps-'))
+    try {
+      // Old settings.json without blockedApps loads cleanly with blockedApps: [].
+      await writeFile(
+        join(dir, 'settings.json'),
+        JSON.stringify({
+          version: 1,
+          computerUse: {
+            enabled: true,
+            allowedApps: [
+              { id: 'com.apple.TextEdit', name: 'TextEdit' },
+              { id: 'com.apple.notes', name: 'Notes' },
+            ],
+            pauseOnUse: true,
+            stopShortcut: '',
+          },
+        }),
+      )
+      const store = await SettingsStore.load(dir)
+      expect(store.get().computerUse.blockedApps).toEqual([])
+      expect(store.get().computerUse.allowedApps).toEqual([
+        { id: 'com.apple.TextEdit', name: 'TextEdit' },
+        { id: 'com.apple.notes', name: 'Notes' },
+      ])
+
+      // Adding an app to blockedApps removes it from allowedApps (case-insensitively by id).
+      store.update({
+        computerUse: {
+          blockedApps: [{ id: 'com.apple.textedit', name: 'TextEdit' }],
+        },
+      })
+      expect(store.get().computerUse.blockedApps).toEqual([
+        { id: 'com.apple.textedit', name: 'TextEdit' },
+      ])
+      expect(store.get().computerUse.allowedApps).toEqual([
+        { id: 'com.apple.notes', name: 'Notes' },
+      ])
+
+      // Always-allowing a blocked app via session card is a no-op and never puts it back into allowedApps.
+      store.allowComputerApp({ id: 'Com.Apple.TextEdit', name: 'TextEdit' })
+      expect(store.get().computerUse.allowedApps).toEqual([
+        { id: 'com.apple.notes', name: 'Notes' },
+      ])
+
+      // Patching allowedApps with a blocked app strips the blocked app so blockedApps always wins.
+      store.update({
+        computerUse: {
+          allowedApps: [
+            { id: 'com.apple.textedit', name: 'TextEdit' },
+            { id: 'com.apple.notes', name: 'Notes' },
+          ],
+        },
+      })
+      expect(store.get().computerUse.allowedApps).toEqual([
+        { id: 'com.apple.notes', name: 'Notes' },
+      ])
+    } finally {
+      await rm(dir, { recursive: true, force: true })
+    }
+  })
+
+  it('keeps valid computerUse.blockedApps entries and merges case-only duplicates when settings.json contains corrupt entries', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'kettu-settings-blocked-lenient-'))
+    try {
+      await writeFile(
+        join(dir, 'settings.json'),
+        JSON.stringify({
+          version: 1,
+          computerUse: {
+            enabled: true,
+            allowedApps: [
+              { id: 'Com.Example.Bank', name: 'Acme Bank' },
+              { id: 'com.example.notes', name: 'Mock Notes' },
+            ],
+            blockedApps: [
+              { id: 123, name: 'Corrupt Entry' },
+              { id: 'Com.Example.Bank', name: 'Acme Bank', extraField: 'ignored' },
+              { id: 'com.example.bank', name: 'Acme Bank Duplicate' },
+              { id: 'com.example.vault', name: 'Acme Vault' },
+            ],
+            pauseOnUse: true,
+            stopShortcut: '',
+          },
+        }),
+      )
+      const store = await SettingsStore.load(dir)
+      expect(store.get().computerUse.blockedApps).toEqual([
+        { id: 'com.example.bank', name: 'Acme Bank' },
+        { id: 'com.example.vault', name: 'Acme Vault' },
+      ])
+      expect(store.get().computerUse.allowedApps).toEqual([
+        { id: 'com.example.notes', name: 'Mock Notes' },
+      ])
+    } finally {
+      await rm(dir, { recursive: true, force: true })
+    }
   })
 
   it('migrates legacy remote.terminal=false to true on load and always allows devices in terminalSettings', async () => {
@@ -6014,6 +6117,88 @@ describe('agents.pi.permissionModes setting', () => {
     const loaded = await SettingsStore.load(dir)
     expect(loaded.get().agents.pi?.permissionModes).toBe(true)
     expect(loaded.get().agents.codex?.permissionModes).toBeUndefined()
+  })
+})
+
+describe('agents.antigravity.autoCompactThreshold setting', () => {
+  it('defaults to 85% for omitted/old files, validates thresholds and off only for Antigravity, persists, and syncs to hosts', async () => {
+    const store = await SettingsStore.load(dir)
+    expect(store.get().agents.antigravity?.autoCompactThreshold).toBeUndefined()
+    expect(antigravityAutoCompactThreshold(store.get())).toBe(85)
+
+    // Old settings file without the field keeps the default 85% threshold.
+    await save({ version: 1, agents: { antigravity: { enabled: true } } })
+    const legacy = await SettingsStore.load(dir)
+    expect(legacy.get().agents.antigravity?.autoCompactThreshold).toBeUndefined()
+    expect(antigravityAutoCompactThreshold(legacy.get())).toBe(85)
+
+    expect(
+      validateSettingsPatch({ agents: { antigravity: { autoCompactThreshold: 70 } } }),
+    ).toEqual({
+      agents: { antigravity: { autoCompactThreshold: 70 } },
+    })
+    expect(
+      validateSettingsPatch({ agents: { antigravity: { autoCompactThreshold: false } } }),
+    ).toEqual({
+      agents: { antigravity: { autoCompactThreshold: false } },
+    })
+    expect(
+      validateSettingsPatch({ agents: { antigravity: { autoCompactThreshold: null } } }),
+    ).toEqual({
+      agents: { antigravity: { autoCompactThreshold: null } },
+    })
+    expect(() =>
+      validateSettingsPatch({ agents: { antigravity: { autoCompactThreshold: 9 } } }),
+    ).toThrow()
+    expect(() =>
+      validateSettingsPatch({ agents: { antigravity: { autoCompactThreshold: 101 } } }),
+    ).toThrow()
+    expect(() =>
+      validateSettingsPatch({ agents: { antigravity: { autoCompactThreshold: 72.5 } } }),
+    ).toThrow()
+    expect(() =>
+      validateSettingsPatch({ agents: { antigravity: { autoCompactThreshold: true } } }),
+    ).toThrow()
+    expect(() =>
+      validateSettingsPatch({ agents: { codex: { autoCompactThreshold: 70 } } }),
+    ).toThrow()
+
+    // Custom threshold persists and syncs to hostSettings / hostSettingsPart.
+    store.update({ agents: { antigravity: { autoCompactThreshold: 70 } } })
+    await store.flush()
+    expect(store.get().agents.antigravity?.autoCompactThreshold).toBe(70)
+    expect(antigravityAutoCompactThreshold(store.get())).toBe(70)
+    expect((await SettingsStore.load(dir)).get().agents.antigravity?.autoCompactThreshold).toBe(70)
+    expect(antigravityAutoCompactThreshold(hostSettings(store.get(), 'en'))).toBe(70)
+    expect(hostSettingsPart(store.get()).agents.antigravity?.autoCompactThreshold).toBe(70)
+
+    // Turning off stores false and resolves to null.
+    store.update({ agents: { antigravity: { autoCompactThreshold: false } } })
+    await store.flush()
+    expect(store.get().agents.antigravity?.autoCompactThreshold).toBe(false)
+    expect(antigravityAutoCompactThreshold(store.get())).toBeNull()
+    expect((await SettingsStore.load(dir)).get().agents.antigravity?.autoCompactThreshold).toBe(
+      false,
+    )
+    expect(antigravityAutoCompactThreshold(hostSettings(store.get(), 'en'))).toBeNull()
+
+    // Resetting to 85% (default) or null omits the stored key cleanly.
+    store.update({ agents: { antigravity: { autoCompactThreshold: 85 } } })
+    await store.flush()
+    expect(store.get().agents.antigravity).toBeUndefined()
+    expect(antigravityAutoCompactThreshold(store.get())).toBe(85)
+
+    // On-disk invalid harness key is ignored while valid Antigravity values load.
+    await save({
+      version: 1,
+      agents: {
+        antigravity: { autoCompactThreshold: 75 },
+        codex: { autoCompactThreshold: 75 },
+      },
+    })
+    const loaded = await SettingsStore.load(dir)
+    expect(loaded.get().agents.antigravity?.autoCompactThreshold).toBe(75)
+    expect(loaded.get().agents.codex?.autoCompactThreshold).toBeUndefined()
   })
 })
 

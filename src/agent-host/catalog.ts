@@ -81,6 +81,7 @@ import type { AdapterLookup } from './codex-binary'
 import type { AgentConnection } from './connection'
 import { isDesktopAppBinary } from './desktop-app-binary'
 import type { HostedContext } from './driver'
+import type { OptionsFreshness } from './agent-manager/options-freshness'
 import { findCommand, findCommands, needsShell, type Env } from './find-command'
 import { inNpmRange, usable, type HarnessRule } from './harness-manifest'
 import { t, type HostKey } from './i18n'
@@ -175,6 +176,9 @@ export type LaunchKind =
 
 /** How Kettu talks to an agent; each protocol has its driver in `drivers.ts`. */
 export type { AgentProtocol }
+
+/** Whether a harness's model catalog is cached agent-wide or per `(agent, folder)`. */
+export type ModelCatalogScope = 'agent' | 'folder'
 
 /**
  * An interface of the harness's own that an agent runs on in place of the definition's protocol
@@ -301,6 +305,16 @@ export interface AgentDefinition {
   /** What Kettu knows of the models it lists, for an agent that picks who does a workflow step. */
   modelNotes?: readonly ModelNote[]
   /**
+   * Whether the harness's model catalog is shared agent-wide or scoped per `(agent, folder)`.
+   * Defaults to `'folder'` via `modelCatalogScopeOf`.
+   */
+  modelCatalogScope?: ModelCatalogScope
+  /**
+   * Custom model-options freshness policy for harnesses that watch external config files or read
+   * models outside a hidden session; defaults to `GENERIC_OPTIONS_FRESHNESS`.
+   */
+  optionsFreshness?: OptionsFreshness
+  /**
    * Shares its sign-in and session history with the vendor's own apps, so signing out and deleting
    * a session say what reaches them (agy 1.5.9 and the Antigravity app).
    */
@@ -378,6 +392,12 @@ export interface MovedAccounts {
 
 export function protocolOf(def: AgentDefinition): AgentProtocol {
   return def.protocol ?? 'acp'
+}
+
+export function modelCatalogScopeOf(
+  def: Pick<AgentDefinition, 'modelCatalogScope'> | undefined,
+): ModelCatalogScope {
+  return def?.modelCatalogScope ?? 'folder'
 }
 
 // Re-exported so a definition is still read from the catalog that lists it.
@@ -503,7 +523,14 @@ export function buildCatalog(fakeAgentPath: string | null): AgentDefinition[] {
       for (let i = 0; i < catalog.length; i++) {
         const def = catalog[i]!
         if (fakeHarnesses.has(def.id)) {
-          catalog[i] = { ...base, id: def.id, name: def.name, registryId: def.registryId }
+          catalog[i] = {
+            ...base,
+            id: def.id,
+            name: def.name,
+            registryId: def.registryId,
+            ...(def.modelCatalogScope ? { modelCatalogScope: def.modelCatalogScope } : {}),
+            ...(def.optionsFreshness ? { optionsFreshness: def.optionsFreshness } : {}),
+          }
         }
       }
     }

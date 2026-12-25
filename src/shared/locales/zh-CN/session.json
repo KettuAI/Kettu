@@ -2961,6 +2961,7 @@
       "removedToast": "已移出排队的侧聊问题"
     },
     "steerFallbackQueued": "当前轮次无法即时引导，已加入队列待本轮结束后发送",
+    "more": "更多",
     "clear": "清空",
     "cleared": "已清空侧聊",
     "undo": "撤销",

@@ -173,3 +173,56 @@ describe('an older host that takes four favorite models', () => {
     expect(newer.host.pinned).toEqual(['a', 'b', 'c', 'd', 'e'])
   })
 })
+
+describe('Antigravity Kettu-triggered idle auto-compact setting (#10199)', () => {
+  it('shows default 85% with Kettu idle description and updates settings without calling agents.autoCompact', async () => {
+    applyLanguage('en')
+    seedStores()
+    const agyStatus = {
+      ...useAgentsStore.getState().byId[AGENT]!,
+      id: 'antigravity' as AgentId,
+      harnessId: 'antigravity' as const,
+      name: 'Antigravity',
+      harnessName: 'Antigravity',
+    }
+    const request = vi.fn(async () => new Promise(() => {})) as unknown as HostRequest
+    const patches: unknown[] = []
+    const baseState = LOCAL_SCOPE.useSettingsStore.getState()
+    const useSettingsStore = create(() => ({
+      ...baseState,
+      update: vi.fn(async (patch: unknown) => {
+        patches.push(patch)
+      }),
+    }))
+
+    render(
+      <HostScopeContext
+        value={{
+          ...LOCAL_SCOPE,
+          request,
+          useSettingsStore: useSettingsStore as unknown as typeof LOCAL_SCOPE.useSettingsStore,
+        }}
+      >
+        <FavoriteModelsGroup status={agyStatus} />
+      </HostScopeContext>,
+    )
+    await settle()
+
+    expect(request).not.toHaveBeenCalledWith('agents.autoCompact', expect.anything())
+    expect(
+      screen.getAllByText(/Kettu sends \/compact while a session is idle/i).length,
+    ).toBeGreaterThan(0)
+    expect(screen.getAllByText(/separate from agy’s own compaction/i).length).toBeGreaterThan(0)
+
+    const trigger = screen.getByRole('combobox', { name: 'Auto-compact: All models' })
+    expect(trigger.textContent).toContain('85%')
+
+    fireEvent.click(trigger)
+    fireEvent.click(await screen.findByRole('option', { name: '70%' }))
+    expect(patches).toContainEqual({ agents: { antigravity: { autoCompactThreshold: 70 } } })
+
+    fireEvent.click(trigger)
+    fireEvent.click(await screen.findByRole('option', { name: 'Off' }))
+    expect(patches).toContainEqual({ agents: { antigravity: { autoCompactThreshold: false } } })
+  })
+})

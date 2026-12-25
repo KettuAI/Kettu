@@ -15,6 +15,12 @@ import {
   takesStartMode,
 } from '@shared/agents'
 import {
+  AGY_AUTO_COMPACT_DEFAULT_PERCENT,
+  AGY_AUTO_COMPACT_SPEC,
+  isAgyAutoCompactThreshold,
+  takesKettuAutoCompact,
+} from '@shared/auto-compact'
+import {
   DEFAULT_CLI_AGENTS_SETTINGS,
   DEFAULT_CLI_SETTINGS,
   resolveCliAgentsSettings,
@@ -147,7 +153,13 @@ import {
   normalizeBrowserProxy,
   normalizeProxy,
 } from './settings-proxy-schema'
-import { isComputerApp, isStopShortcut } from '@shared/computer-use'
+import {
+  isComputerApp,
+  isStopShortcut,
+  normalizeComputerAppId,
+  sameComputerAppId,
+  type ComputerApp,
+} from '@shared/computer-use'
 import { REMOTE_DESKTOP_QUALITIES } from '@shared/remote-desktop'
 import { sanitizeHostWorkspaces, validateHostWorkspaces } from '@shared/host-workspaces'
 import {
@@ -546,12 +558,32 @@ const isComputerApps: Check = (value, path) => {
   }
   const ids = new Set<string>()
   for (const app of value) {
-    if (!isComputerApp(app) || Object.keys(app).length !== 2 || ids.has(app.id)) {
+    if (!isComputerApp(app) || Object.keys(app).length !== 2) {
       return `"${path}" must list apps as { id, name }, each id once`
     }
-    ids.add(app.id)
+    const key = normalizeComputerAppId(app.id)
+    if (!key || ids.has(key)) {
+      return `"${path}" must list apps as { id, name }, each id once`
+    }
+    ids.add(key)
   }
   return null
+}
+
+/** Reads stored Computer use app entries leniently: drops malformed rows and merges case-only duplicates. */
+function readComputerApps(value: unknown): ComputerApp[] {
+  if (!Array.isArray(value)) return []
+  const out: ComputerApp[] = []
+  const seen = new Set<string>()
+  for (const entry of value) {
+    if (!isComputerApp(entry)) continue
+    const id = normalizeComputerAppId(entry.id)
+    if (!id || seen.has(id)) continue
+    seen.add(id)
+    out.push({ id, name: entry.name.trim() || id })
+    if (out.length >= MAX_ALLOWED_APPS) break
+  }
+  return out
 }
 
 const isLinkSites: Check = (value, path) => {
@@ -752,6 +784,9 @@ const LENIENT_FIELDS: Partial<Record<FieldSection, Record<string, (value: unknow
     indicators: readUsageIndicators,
     disabledLogAgents: readDisabledLogAgents,
     customLogPaths: readCustomLogPaths,
+  },
+  computerUse: {
+    blockedApps: readComputerApps,
   },
 }
 
@@ -1078,6 +1113,7 @@ const SECTION_FIELDS = {
     enabled: isBoolean,
     allowRemoteAgentAutomation: isBoolean,
     allowedApps: isComputerApps,
+    blockedApps: isComputerApps,
     pauseOnUse: isBoolean,
     stopShortcut: isStopShortcutValue,
   },
@@ -1121,6 +1157,7 @@ const AGENT_KEYS: readonly string[] = [
   'uninstalled',
   'autoUpdate',
   'permissionModes',
+  'autoCompactThreshold',
 ]
 
 /** A list of agents, as the MCP switches and the turned-off agents are: each an id, once. */
@@ -2495,7 +2532,7 @@ export function validateSettingsPatch(raw: unknown): SettingsPatch {
           Object.keys(entry).some((key) => !AGENT_KEYS.includes(key))
         ) {
           problems.push(
-            `"agents.${harnessId}" accepts only "binaryPath", "configDir", "hidden", "enabled", "uninstalled", "autoUpdate" and "permissionModes"`,
+            `"agents.${harnessId}" accepts only "binaryPath", "configDir", "hidden", "enabled", "uninstalled", "autoUpdate", "permissionModes" and "autoCompactThreshold"`,
           )
         } else {
           if ('binaryPath' in entry && entry.binaryPath !== null) {
@@ -2508,6 +2545,18 @@ export function validateSettingsPatch(raw: unknown): SettingsPatch {
           }
           if ('permissionModes' in entry && !takesOptionalPermissionModes(harnessId)) {
             problems.push(`"agents.${harnessId}" has no optional permission modes`)
+          }
+          if ('autoCompactThreshold' in entry) {
+            if (!takesKettuAutoCompact(harnessId)) {
+              problems.push(`"agents.${harnessId}" has no Kettu auto-compact threshold`)
+            } else if (
+              entry.autoCompactThreshold !== null &&
+              !isAgyAutoCompactThreshold(entry.autoCompactThreshold)
+            ) {
+              problems.push(
+                `"agents.${harnessId}.autoCompactThreshold" must be false, null, or a whole percent from ${AGY_AUTO_COMPACT_SPEC.min} to ${AGY_AUTO_COMPACT_SPEC.max}`,
+              )
+            }
           }
           for (const key of ['hidden', 'enabled', 'uninstalled', 'autoUpdate', 'permissionModes']) {
             if (key === 'permissionModes' && !takesOptionalPermissionModes(harnessId)) continue
@@ -2762,6 +2811,15 @@ export function mergeSettings(
   if (normalizedZoom !== null && normalizedZoom !== next.appearance.zoom) {
     edit('appearance').zoom = normalizedZoom
   }
+  if (patch.computerUse !== undefined) {
+    const cu = edit('computerUse')
+    if (cu.blockedApps.length > 0 && cu.allowedApps.length > 0) {
+      const blockedIds = new Set(cu.blockedApps.map((app) => normalizeComputerAppId(app.id)))
+      cu.allowedApps = cu.allowedApps.filter(
+        (app) => !blockedIds.has(normalizeComputerAppId(app.id)),
+      )
+    }
+  }
   if (patch.shortcuts?.overrides !== undefined) {
     edit('shortcuts').overrides = sanitizeShortcutOverrides(patch.shortcuts.overrides)
   }
@@ -2903,6 +2961,16 @@ export function mergeSettings(
       if (change?.autoUpdate === true) delete entry.autoUpdate
       if (change?.permissionModes === true) entry.permissionModes = true
       if (change?.permissionModes === false) delete entry.permissionModes
+      if (
+        change?.autoCompactThreshold === null ||
+        change?.autoCompactThreshold === AGY_AUTO_COMPACT_DEFAULT_PERCENT
+      ) {
+        delete entry.autoCompactThreshold
+      } else if (change?.autoCompactThreshold === false) {
+        entry.autoCompactThreshold = false
+      } else if (typeof change?.autoCompactThreshold === 'number') {
+        entry.autoCompactThreshold = change.autoCompactThreshold
+      }
       if (Object.keys(entry).length > 0) agents[harnessId] = entry
       else delete agents[harnessId]
     }
@@ -3385,6 +3453,14 @@ export function parseSettingsFile(raw: unknown): LoadedSettings {
   const normalizedZoom = normalizeZoom(settings.appearance.zoom)
   if (normalizedZoom !== null) settings.appearance.zoom = normalizedZoom
   settings.notifications.sounds = normalizeNotificationSounds(settings.notifications.sounds)
+  if (settings.computerUse.blockedApps.length > 0 && settings.computerUse.allowedApps.length > 0) {
+    const blockedIds = new Set(
+      settings.computerUse.blockedApps.map((app) => normalizeComputerAppId(app.id)),
+    )
+    settings.computerUse.allowedApps = settings.computerUse.allowedApps.filter(
+      (app) => !blockedIds.has(normalizeComputerAppId(app.id)),
+    )
+  }
   if (raw.agents !== undefined) {
     if (!isRecord(raw.agents)) problems.push('"agents" must be an object')
     else {
@@ -3442,6 +3518,17 @@ export function parseSettingsFile(raw: unknown): LoadedSettings {
             : isBoolean(entry.permissionModes, `agents.${harnessId}.permissionModes`)
           if (problem) problems.push(problem)
           else if (entry.permissionModes === true) stored.permissionModes = true
+        }
+        if (entry.autoCompactThreshold !== undefined) {
+          const problem = !takesKettuAutoCompact(harnessId)
+            ? `"agents.${harnessId}" has no Kettu auto-compact threshold`
+            : isAgyAutoCompactThreshold(entry.autoCompactThreshold)
+              ? null
+              : `"agents.${harnessId}.autoCompactThreshold" must be false or a whole percent from ${AGY_AUTO_COMPACT_SPEC.min} to ${AGY_AUTO_COMPACT_SPEC.max}`
+          if (problem) problems.push(problem)
+          else if (entry.autoCompactThreshold !== AGY_AUTO_COMPACT_DEFAULT_PERCENT) {
+            stored.autoCompactThreshold = entry.autoCompactThreshold as number | false
+          }
         }
         if (Object.keys(stored).length > 0) settings.agents[harnessId] = stored
       }
@@ -4059,8 +4146,14 @@ export function hostSettings(
 /** Always allows an app that a session's card allowed, once, keeping the list's order. */
 export function withAllowedComputerApp(current: SettingsFile, app: unknown): SettingsFile {
   if (!isComputerApp(app)) throw new SettingsError('An allowed app needs an id and a name')
+  if (current.computerUse.blockedApps.some((blocked) => sameComputerAppId(blocked.id, app.id))) {
+    return current
+  }
   const allowed = current.computerUse.allowedApps
-  if (allowed.some((known) => known.id === app.id) || allowed.length >= MAX_ALLOWED_APPS) {
+  if (
+    allowed.some((known) => sameComputerAppId(known.id, app.id)) ||
+    allowed.length >= MAX_ALLOWED_APPS
+  ) {
     return current
   }
   const next = structuredClone(current)

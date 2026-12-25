@@ -1044,6 +1044,7 @@ function ComposerInner({
             pendingEntry?.noLevels,
             pendingEntry?.speeds,
             pendingEntry?.noSpeeds,
+            pendingEntry?.rememberedEfforts,
           )
         : session.config
     }
@@ -2461,13 +2462,13 @@ function ComposerInner({
         return
       }
       dropStagedSwitch(sessionId)
-      for (const [optId, optVal] of Object.entries(pendingOptions)) {
-        const cur = session.config.find((o) => o.id === optId)
-        if (!cur || cur.value !== optVal) void setLiveOption(optId, optVal)
-      }
       const own = session.config.find((o) => o.category === 'model')
       if (own && modelValue !== null && modelValue !== own.value) {
         void setLiveOption(own.id, modelValue)
+      }
+      for (const [optId, optVal] of Object.entries(pendingOptions)) {
+        const cur = session.config.find((o) => o.id === optId)
+        if (!cur || cur.value !== optVal) void setLiveOption(optId, optVal)
       }
       return
     }
