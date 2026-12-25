@@ -28,11 +28,20 @@ export const AGY_AUTO_COMPACT_RETRY_MIN_GROWTH_PERCENT = 5
 export interface AgyAutoCompactAttempt {
   /** `cleanTurnCount` when this attempt was triggered. */
   turnCount: number
-  /** Observed context `used` tokens when this attempt was triggered. */
-  baselineUsed: number
-  /** Observed context `size` tokens when this attempt was triggered. */
+  /** Observed context `used` tokens for anti-loop comparison, or null while post-compact usage is pending. */
+  baselineUsed: number | null
+  /** Observed context `size` tokens when this attempt was recorded. */
   baselineSize: number
   outcome: IdleCompactOutcome
+}
+
+export interface RecordAgyAutoCompactAttemptInput {
+  turnCount: number
+  outcome: IdleCompactOutcome
+  preUsage: Pick<ContextUsageSample, 'used' | 'size'> | null
+  postUsage: Pick<ContextUsageSample, 'used' | 'size'> | null
+  fallbackSize?: number | null
+  thresholdPercent?: number | null
 }
 
 export interface AgyAutoCompactState {
@@ -86,8 +95,86 @@ export function effectiveAgyContextUsage(
 }
 
 /**
+ * Records the result of a proactive or manual Antigravity `/compact` attempt.
+ * Successful compactions use the actual post-compact usage (clearing cooldown once below
+ * threshold, or deferring the baseline while usage is pending); failures retain a baseline so
+ * non-reducing retries cool down without looping.
+ */
+export function recordAgyAutoCompactAttempt(
+  state: AgyAutoCompactState,
+  input: RecordAgyAutoCompactAttemptInput,
+): void {
+  const thresholdPercent =
+    input.thresholdPercent === undefined
+      ? AGY_AUTO_COMPACT_THRESHOLD_PERCENT
+      : input.thresholdPercent
+  const postUsage = isKnownContextUsage(input.postUsage) ? input.postUsage : null
+  const preUsage = isKnownContextUsage(input.preUsage) ? input.preUsage : null
+
+  if (input.outcome === 'aborted') {
+    if (!preUsage) return
+    state.lastAttempt = {
+      turnCount: input.turnCount,
+      baselineUsed: preUsage.used,
+      baselineSize: preUsage.size,
+      outcome: 'aborted',
+    }
+    return
+  }
+
+  if (input.outcome === 'failed') {
+    const baseline = postUsage ?? preUsage
+    if (!baseline) return
+    if (postUsage && !isAgyContextAboveAutoCompactThreshold(postUsage, thresholdPercent)) {
+      state.lastAttempt = null
+      return
+    }
+    state.lastAttempt = {
+      turnCount: input.turnCount,
+      baselineUsed: baseline.used,
+      baselineSize: baseline.size,
+      outcome: 'failed',
+    }
+    return
+  }
+
+  if (postUsage) {
+    if (!isAgyContextAboveAutoCompactThreshold(postUsage, thresholdPercent)) {
+      state.lastAttempt = null
+      return
+    }
+    state.lastAttempt = {
+      turnCount: input.turnCount,
+      baselineUsed: postUsage.used,
+      baselineSize: postUsage.size,
+      outcome: 'succeeded',
+    }
+    return
+  }
+
+  const size =
+    preUsage?.size ??
+    (typeof input.fallbackSize === 'number' &&
+    Number.isFinite(input.fallbackSize) &&
+    input.fallbackSize > 0
+      ? input.fallbackSize
+      : null)
+  if (size === null) {
+    state.lastAttempt = null
+    return
+  }
+  state.lastAttempt = {
+    turnCount: input.turnCount,
+    baselineUsed: null,
+    baselineSize: size,
+    outcome: 'succeeded',
+  }
+}
+
+/**
  * Clears prior anti-loop cooldown once a real non-pending measurement confirms usage dropped
- * below the threshold (e.g. after compaction succeeded or context shrank).
+ * below the threshold (e.g. after compaction succeeded or context shrank), or records the first
+ * real post-compact baseline when a prior successful compaction left usage pending.
  */
 export function observeAgyAutoCompactUsage(
   state: AgyAutoCompactState,
@@ -100,6 +187,14 @@ export function observeAgyAutoCompactUsage(
     !isAgyContextAboveAutoCompactThreshold(usage, thresholdPercent)
   ) {
     state.lastAttempt = null
+    return
+  }
+  const last = state.lastAttempt
+  if (last && last.baselineUsed === null) {
+    state.lastAttempt =
+      last.baselineSize !== usage.size
+        ? null
+        : { ...last, baselineUsed: usage.used, baselineSize: usage.size }
   }
 }
 
@@ -141,6 +236,7 @@ export function shouldTriggerAgyAutoCompact(
   // Previous attempt failed or did not reduce usage below threshold: require both new clean turns
   // and meaningful token growth beyond the prior baseline to prevent retry loops.
   if (turnsSinceAttempt < retryMinTurns) return false
+  if (last.baselineUsed === null) return true
   if (last.baselineUsed >= usage.size) return false
   const minGrowthTokens = Math.max(
     1,

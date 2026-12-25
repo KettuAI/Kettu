@@ -151,7 +151,7 @@ import {
   proxiedFetch,
   validateDaemonCustomProxy,
 } from './proxy'
-import { buildLiveProxyReport } from './proxy-cli'
+import { buildLiveProxyReport, daemonProxyStatusField } from './proxy-cli'
 import { applyDaemonEnvSettings, withRuntimeDirectListen } from './env-settings'
 import { createDaemonNativePlugins, type DaemonNativePlugins } from './native-plugins'
 import { keyPath, logFolderPath } from './paths'
@@ -2030,6 +2030,7 @@ export async function startDaemon(options: DaemonOptions): Promise<RunningDaemon
       connectedDevices: hosts?.connectedDevices() ?? null,
       direct: hosts?.directStatus() ?? null,
       debug: debugPorts ? { inspectors: debugPorts.status().inspectors, file: debugFile() } : null,
+      ...daemonProxyStatusField(settingsToFlush?.get().proxy),
       ...(hosts
         ? {
             relay: hosts.relayReport(),

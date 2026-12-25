@@ -42,6 +42,8 @@ export interface Read {
   gaps: string[]
   lead: string
   tail: string
+  /** Link reference definitions extracted from the document for resolving reference images/links. */
+  definitions: string
 }
 
 export interface Written {
@@ -228,7 +230,7 @@ export function documentBlocks(text: string): MarkdownBlock[] {
 }
 
 /** The link definitions a block needs to read its reference links, which are blocks of their own. */
-function definitionsOf(text: string): string {
+export function definitionsOf(text: string): string {
   return markdownBlocks(text)
     .filter((block) => block.kind === 'LinkReference')
     .map((block) => text.slice(block.from, block.to))
@@ -347,8 +349,8 @@ export class DocumentCodec {
   // A node never changes, so how it writes is worked out once.
   private readonly written = new WeakMap<PMNode, string>()
 
-  constructor() {
-    const extensions = documentExtensions()
+  constructor(options?: { inlineImages?: boolean }) {
+    const extensions = documentExtensions({ inlineImages: options?.inlineImages === true })
     this.schema = getSchema(extensions)
     this.manager = new MarkdownManager({ extensions })
   }
@@ -449,7 +451,7 @@ export class DocumentCodec {
     })
     const lead = blocks.length ? text.slice(0, blocks[0]!.from) : text
     const tail = blocks.length ? text.slice(blocks[blocks.length - 1]!.to) : ''
-    return { content: { type: 'doc', content }, sources, gaps, lead, tail }
+    return { content: { type: 'doc', content }, sources, gaps, lead, tail, definitions }
   }
 
   read(text: string): Read {

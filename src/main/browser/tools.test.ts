@@ -1,4 +1,7 @@
 import { describe, expect, it, vi } from 'vitest'
+import { DEFAULT_SETTINGS, type SettingsFile } from '@shared/settings'
+import type { SessionBrowserEngine } from '@shared/browser'
+import { ExternalBrowserManager } from './external'
 import { BrowserTools } from './tools'
 import type { CdpMessageListener, CdpTarget } from './transport'
 import type { BrowserViews } from './views'
@@ -148,5 +151,428 @@ describe('BrowserTools screenshot forwarding', () => {
     expect(tools.takeOver('s1')).toBe(true)
     expect(tools.handBack('s1')).toBe(true)
     expect(handedBack).toHaveBeenCalledTimes(1)
+  })
+})
+
+class FakeBuiltinPageTarget implements CdpTarget {
+  private readonly listeners = new Set<CdpMessageListener>()
+  url = 'about:blank'
+  title = 'New Tab'
+
+  getURL(): string {
+    return this.url
+  }
+
+  getTitle(): string {
+    return this.title
+  }
+
+  isDestroyed(): boolean {
+    return false
+  }
+
+  isCrashed(): boolean {
+    return false
+  }
+
+  onMessage(listener: CdpMessageListener): () => void {
+    this.listeners.add(listener)
+    return () => this.listeners.delete(listener)
+  }
+
+  async sendCommand<T = unknown>(method: string): Promise<T> {
+    if (method === 'Accessibility.getFullAXTree') {
+      return {
+        nodes: [
+          {
+            nodeId: '1',
+            role: { value: 'RootWebArea' },
+            name: { value: this.title },
+            childIds: [],
+          },
+        ],
+      } as T
+    }
+    return {} as T
+  }
+}
+
+describe('isolated Bot work session browser engine resolution (#11665)', () => {
+  function setupIsolatedHarness(options?: {
+    defaultEngine?: SessionBrowserEngine
+    readOnlySessions?: ReadonlySet<string>
+    onLoad?: (sessionId: string, url: string) => void
+  }) {
+    const settings: SettingsFile = {
+      ...DEFAULT_SETTINGS,
+      browser: {
+        ...DEFAULT_SETTINGS.browser,
+        defaultEngine: options?.defaultEngine ?? 'extension',
+      },
+    }
+    const target = new FakeBuiltinPageTarget()
+    const builtinLoads: Array<{ sessionId: string; url: string }> = []
+    const builtinReady: string[] = []
+    const views = {
+      isReadOnly: (sessionId: string) => options?.readOnlySessions?.has(sessionId) === true,
+      hasWindow: () => true,
+      allowTab: vi.fn(),
+      userTabFor: () => null,
+      setProject: vi.fn(),
+      setStrictOrigins: vi.fn(),
+      setOriginWait: vi.fn(),
+      setDriving: vi.fn(),
+      readyAgentTab: vi.fn(async (sessionId: string) => {
+        builtinReady.push(sessionId)
+      }),
+      load: vi.fn(async (sessionId: string, url: string) => {
+        builtinLoads.push({ sessionId, url })
+        target.url = url
+        target.title = `Built-in ${url}`
+        options?.onLoad?.(sessionId, url)
+        return { ok: true as const, url, title: target.title, status: 200 }
+      }),
+      backAndWait: vi.fn(async () => ({ ok: true as const, url: target.url, title: target.title })),
+      reloadAndWait: vi.fn(async () => ({
+        ok: true as const,
+        url: target.url,
+        title: target.title,
+      })),
+      agentTab: () => 'builtin-tab-1',
+      agentTabs: () => ({
+        tabs: [
+          {
+            id: 'builtin-tab-1',
+            url: target.url,
+            title: target.title,
+            released: false,
+            owner: 'agent' as const,
+            usable: true,
+          },
+        ],
+        current: 'builtin-tab-1',
+      }),
+      tabContents: (tabId: string) => (tabId === 'builtin-tab-1' ? target : null),
+      pointScale: async () => 1,
+      unpinch: () => null,
+      steady: async <T>(_tabId: string, capture: () => Promise<T>) => capture(),
+      reattachVisibleWindow: vi.fn(),
+    } as unknown as BrowserViews
+
+    const toolsRef: { current: BrowserTools | null } = { current: null }
+    const external = new ExternalBrowserManager({
+      env: {
+        platform: 'darwin',
+        home: '/tmp',
+        localAppData: null,
+        configHome: null,
+        programFiles: [],
+      },
+      settings: () => settings,
+      control: (sid) => toolsRef.current?.control(sid) ?? { kind: 'idle' },
+      isInjecting: () => false,
+      checkOrigin: async () => 'allow',
+      watchTarget: vi.fn(),
+      reattachedTarget: vi.fn(),
+      forgetTarget: vi.fn(),
+      dialogOpened: vi.fn(),
+      userTakeOver: vi.fn(),
+      userHandBack: vi.fn(),
+      userAnswerAsk: vi.fn(),
+      agentTabClosed: vi.fn(),
+      onSessionState: vi.fn(),
+      discoverPort: async () => null,
+      log: vi.fn(),
+    })
+
+    const externalLoadSpy = vi.spyOn(external, 'load')
+    const externalReadySpy = vi.spyOn(external, 'readyAgentTab')
+    const externalTabsSpy = vi.spyOn(external, 'tabs')
+    const externalControlChangedSpy = vi.spyOn(external, 'controlChanged')
+
+    const tools = new BrowserTools({
+      views,
+      external,
+      controlChanged: vi.fn(),
+      opened: vi.fn(),
+      log: vi.fn(),
+    })
+    toolsRef.current = tools
+    tools.watch('builtin-tab-1', target)
+
+    return {
+      settings,
+      views,
+      external,
+      tools,
+      builtinLoads,
+      builtinReady,
+      externalLoadSpy,
+      externalReadySpy,
+      externalTabsSpy,
+      externalControlChangedSpy,
+    }
+  }
+
+  for (const defaultEngine of ['builtin', 'extension', 'autoconnect'] as const) {
+    it(`routes isolated Bot sessions to built-in browser when global defaultEngine is ${defaultEngine}`, async () => {
+      const {
+        external,
+        tools,
+        builtinLoads,
+        externalLoadSpy,
+        externalReadySpy,
+        externalTabsSpy,
+        externalControlChangedSpy,
+      } = setupIsolatedHarness({ defaultEngine })
+
+      const targets = await tools.call(
+        1,
+        'bot-work-1',
+        'browser_targets',
+        {},
+        '',
+        undefined,
+        undefined,
+        {
+          isolated: true,
+        },
+      )
+      expect('result' in targets && targets.result.value).toMatchObject({
+        engine: 'builtin',
+        defaultEngine,
+        isolated: true,
+        currentTarget: { id: 'builtin', engine: 'builtin' },
+        targets: [],
+      })
+
+      const nav = await tools.call(
+        2,
+        'bot-work-1',
+        'browser_navigate',
+        { url: 'http://localhost:3000/check' },
+        '',
+        undefined,
+        undefined,
+        { isolated: true },
+      )
+      expect('result' in nav).toBe(true)
+      expect(builtinLoads).toEqual([
+        { sessionId: 'bot-work-1', url: 'http://localhost:3000/check' },
+      ])
+
+      const snap = await tools.call(
+        3,
+        'bot-work-1',
+        'browser_snapshot',
+        {},
+        '',
+        undefined,
+        undefined,
+        {
+          isolated: true,
+        },
+      )
+      expect('result' in snap).toBe(true)
+
+      const tabs = await tools.call(
+        4,
+        'bot-work-1',
+        'browser_tabs',
+        { action: 'list' },
+        '',
+        undefined,
+        undefined,
+        { isolated: true },
+      )
+      expect('result' in tabs).toBe(true)
+
+      // browser_ask_user prepares the built-in tab, then completes once answered.
+      const askPromise = tools.call(
+        5,
+        'bot-work-1',
+        'browser_ask_user',
+        { step: 'other', reason: 'Confirm page' },
+        '',
+        undefined,
+        undefined,
+        { isolated: true },
+      )
+      await vi.waitFor(() => {
+        expect(tools.control('bot-work-1').kind).toBe('asks')
+      })
+      expect(tools.answerAsk('bot-work-1', 'done')).toBe(true)
+      const askRes = await askPromise
+      expect('result' in askRes).toBe(true)
+
+      // Selecting built-in is a no-op; selecting any external target stays forbidden.
+      const selectBuiltin = await tools.call(
+        6,
+        'bot-work-1',
+        'browser_select_target',
+        { target: 'builtin' },
+        '',
+        undefined,
+        undefined,
+        { isolated: true },
+      )
+      expect('result' in selectBuiltin && selectBuiltin.result.value).toMatchObject({
+        switched: false,
+        engine: 'builtin',
+        isolated: true,
+      })
+      for (const externalTarget of ['default', 'autoconnect', 'chrome']) {
+        const denied = await tools.call(
+          7,
+          'bot-work-1',
+          'browser_select_target',
+          { target: externalTarget },
+          '',
+          undefined,
+          undefined,
+          { isolated: true },
+        )
+        expect('error' in denied && denied.error.code).toBe('not_allowed')
+      }
+
+      // External manager never gets invoked for the isolated session, while a regular session still
+      // inherits the configured global defaultEngine.
+      expect(external.engineOf('bot-work-1')).toBe('builtin')
+      expect(external.engineOf('regular-session')).toBe(defaultEngine)
+      expect(externalLoadSpy).not.toHaveBeenCalled()
+      expect(externalReadySpy).not.toHaveBeenCalled()
+      expect(externalTabsSpy).not.toHaveBeenCalled()
+      expect(externalControlChangedSpy).not.toHaveBeenCalled()
+    })
+  }
+
+  it('keeps isolated sessions locked to built-in across global defaultEngine switches, mid-call switches, and direct external APIs', async () => {
+    let switchDuringLoad = false
+    const harness = setupIsolatedHarness({
+      defaultEngine: 'builtin',
+      onLoad: () => {
+        if (!switchDuringLoad) return
+        harness.settings.browser.defaultEngine = 'autoconnect'
+        harness.external.settingsChanged()
+      },
+    })
+    const {
+      settings,
+      external,
+      tools,
+      builtinLoads,
+      externalLoadSpy,
+      externalReadySpy,
+      externalTabsSpy,
+      externalControlChangedSpy,
+    } = harness
+
+    // 1. Start while global default is builtin.
+    const first = await tools.call(
+      1,
+      'bot-work-switch',
+      'browser_navigate',
+      { url: 'http://localhost:3000/a' },
+      '',
+      undefined,
+      undefined,
+      { isolated: true },
+    )
+    expect('result' in first).toBe(true)
+
+    // 2. Switch global default to extension between calls.
+    settings.browser.defaultEngine = 'extension'
+    external.settingsChanged()
+    expect(external.engineOf('bot-work-switch')).toBe('builtin')
+    expect(external.sessionState('bot-work-switch').engine).toBe('builtin')
+
+    const second = await tools.call(
+      2,
+      'bot-work-switch',
+      'browser_navigate',
+      { url: 'http://localhost:3000/b' },
+      '',
+      undefined,
+      undefined,
+      { isolated: true },
+    )
+    expect('result' in second).toBe(true)
+
+    // 3. Switch global default to autoconnect right in the middle of an active navigation.
+    switchDuringLoad = true
+    const third = await tools.call(
+      3,
+      'bot-work-switch',
+      'browser_navigate',
+      { url: 'http://localhost:3000/c' },
+      '',
+      undefined,
+      undefined,
+      { isolated: true },
+    )
+    switchDuringLoad = false
+    expect('result' in third).toBe(true)
+    expect(builtinLoads.map((entry) => entry.url)).toEqual([
+      'http://localhost:3000/a',
+      'http://localhost:3000/b',
+      'http://localhost:3000/c',
+    ])
+
+    // 4. Read-only views session without explicit options.isolated also resolves to built-in.
+    const roHarness = setupIsolatedHarness({
+      defaultEngine: 'extension',
+      readOnlySessions: new Set(['bot-ro-1']),
+    })
+    expect(roHarness.external.engineOf('bot-ro-1')).toBe('builtin')
+    const roNav = await roHarness.tools.call(1, 'bot-ro-1', 'browser_navigate', {
+      url: 'http://localhost:3000/ro',
+    })
+    expect('result' in roNav).toBe(true)
+    expect(roHarness.externalLoadSpy).not.toHaveBeenCalled()
+
+    // 5. Direct ExternalBrowserManager methods cannot be used to break isolation.
+    expect(() => external.setSessionEngine('bot-work-switch', 'extension')).toThrow(/built-in/i)
+    expect(() => external.setSessionEngine('bot-work-switch', 'autoconnect')).toThrow(/built-in/i)
+    expect(() => external.setSessionExtensionInstance('bot-work-switch', 'ext-1')).toThrow(
+      /built-in/i,
+    )
+    await expect(external.listUserChromeTabs('bot-work-switch')).resolves.toEqual([])
+    await expect(external.shareTab('bot-work-switch', 'tab-1')).rejects.toMatchObject({
+      code: 'not_allowed',
+    })
+    await expect(external.openLink('bot-work-switch', 'https://example.com')).resolves.toBe(false)
+    await expect(
+      external.load('bot-work-switch', 'http://localhost:3000/direct'),
+    ).rejects.toMatchObject({ code: 'not_allowed' })
+    await expect(external.tabs('bot-work-switch', { action: 'list' })).rejects.toMatchObject({
+      code: 'not_allowed',
+    })
+    await expect(external.readyAgentTab('bot-work-switch')).rejects.toMatchObject({
+      code: 'not_allowed',
+    })
+
+    // 6. If a session previously had an explicit external engine override before its first isolated
+    // call, markIsolated clears the external mode and routes all calls to built-in.
+    external.setSessionEngine('bot-late-isolated', 'extension')
+    expect(external.engineOf('bot-late-isolated')).toBe('extension')
+    const lateIsolatedNav = await tools.call(
+      4,
+      'bot-late-isolated',
+      'browser_navigate',
+      { url: 'http://localhost:3000/late' },
+      '',
+      undefined,
+      undefined,
+      { isolated: true },
+    )
+    expect('result' in lateIsolatedNav).toBe(true)
+    expect(external.engineOf('bot-late-isolated')).toBe('builtin')
+    expect(external.sessionState('bot-late-isolated').engine).toBe('builtin')
+
+    // External spies were never invoked via BrowserTools.call (only our direct boundary checks above).
+    expect(externalLoadSpy).toHaveBeenCalledTimes(1)
+    expect(externalReadySpy).toHaveBeenCalledTimes(1)
+    expect(externalTabsSpy).toHaveBeenCalledTimes(1)
+    expect(externalControlChangedSpy).not.toHaveBeenCalled()
   })
 })
