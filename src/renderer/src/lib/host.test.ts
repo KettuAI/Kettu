@@ -41,6 +41,7 @@ import {
   learnBotRequestHost,
   learnBotWorkspaceHost,
   learnSessionHosts,
+  qualifySessionBot,
   rawBotId,
   retargetSessionSummary,
   routeOf,
@@ -4172,6 +4173,116 @@ describe('remote routine Bot resolution with host qualification and store sync (
         error: null,
         remoteErrors: {},
       })
+    }
+  })
+
+  it('preserves remote host prefix on bots.routineRuns sessions, entry.update bot_change outcomes, and 3-host bot_work refs', () => {
+    const HOST_C = 'host-c-third'
+    const DEVICE_B_ON_C = 'f'.repeat(32)
+    followRemoteHosts((id) => id === HOST_A || id === HOST_B || id === HOST_C)
+    try {
+      // 1. bots.routineRuns on a remote host must qualify run.session.bot.botId, projectPath, and sessionHosts.
+      const runsResult = fromHost(HOST_B, 'bots.routineRuns', {
+        runs: [
+          {
+            id: 'run-remote-1',
+            routineId: 'rout-1',
+            sessionId: 'sess-routine-work-1',
+            session: {
+              id: 'sess-routine-work-1',
+              agentId: 'codex',
+              projectPath: '/remote/repo',
+              origin: 'bot_work',
+              bot: {
+                botId: 'bot-remote-1',
+                role: 'work',
+                homeHostId: null,
+                botName: 'Remote Bot',
+              },
+              routine: { routineId: 'rout-1', runId: 'run-remote-1' },
+            },
+          },
+        ],
+      }) as {
+        runs: Array<{
+          session?: {
+            projectPath: string
+            bot?: { botId: string }
+            routine?: { routineId: string }
+          }
+        }>
+      }
+      expect(runsResult.runs[0]?.session?.bot?.botId).toBe(botKey(HOST_B, 'bot-remote-1'))
+      expect(runsResult.runs[0]?.session?.projectPath).toBe(onHost(HOST_B, '/remote/repo'))
+      expect(sessionHost('sess-routine-work-1')).toBe(HOST_B)
+
+      // 2. entry.update settling a remote bot_change card must qualify outcome.botId.
+      const patchEvt = fromHostEvent(HOST_B, {
+        type: 'session.patches',
+        batch: {
+          sessionId: 'sess-remote-main-1',
+          seq: 5,
+          patches: [
+            {
+              op: 'entry.update',
+              id: 'entry-bot-change-1',
+              changes: {
+                outcome: { kind: 'done', botId: 'bot-created-remote', botName: 'Created' },
+              },
+            },
+          ],
+        },
+      } as never)
+      const outcome =
+        patchEvt.type === 'session.patches'
+          ? (patchEvt.batch.patches[0] as { changes?: { outcome?: { botId?: string } } })?.changes
+              ?.outcome
+          : undefined
+      expect(outcome?.botId).toBe(botKey(HOST_B, 'bot-created-remote'))
+
+      // 3. 3-host bot_work session on HOST_C dispatched by HOST_B's Bot (with HOST_C's device ID for HOST_B)
+      // resolves to HOST_B via botRequestHost instead of dropping to a bare local botId.
+      fromHost(HOST_B, 'bots.list', {
+        bots: [{ id: 'bot-three-host', handle: 'ops', mainSessionId: null }],
+        requests: [{ id: 'req-three-host-1', botId: 'bot-three-host', prompt: 'Run on C' }],
+        channels: [],
+      })
+      const threeHostSessions = fromHost(HOST_C, 'sessions.list', [
+        {
+          id: 'sess-on-c-from-b',
+          agentId: 'codex',
+          projectPath: '/c/repo',
+          origin: 'bot_work',
+          bot: {
+            botId: 'bot-three-host',
+            role: 'work',
+            requestId: 'req-three-host-1',
+            homeHostId: DEVICE_B_ON_C,
+          },
+        },
+      ]) as Array<{ bot?: { botId: string } }>
+      expect(threeHostSessions[0]?.bot?.botId).toBe(botKey(HOST_B, 'bot-three-host'))
+
+      // 4. Cached remote session re-qualified before paired hosts load keeps its existing remote prefix.
+      followRemoteHosts(() => false)
+      const cached = {
+        id: 'sess-cached-remote-work',
+        agentId: 'codex',
+        projectPath: onHost(HOST_C, '/c/repo'),
+        origin: 'bot_work',
+        bot: {
+          botId: botKey(HOST_B, 'bot-three-host'),
+          role: 'work',
+          requestId: 'req-cached-unloaded',
+          homeHostId: HOST_B,
+        },
+      }
+      qualifySessionBot(HOST_C, cached)
+      expect(cached.bot.botId).toBe(botKey(HOST_B, 'bot-three-host'))
+    } finally {
+      followRemoteHosts(() => true)
+      forgetHostSessions(HOST_B)
+      forgetHostSessions(HOST_C)
     }
   })
 })
