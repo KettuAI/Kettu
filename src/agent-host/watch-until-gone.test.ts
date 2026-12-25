@@ -225,7 +225,7 @@ describe('watchUntilGone', () => {
         // Let the filesystem settle before attaching so FSEvents/inotify starts cleanly.
         await pause(40)
         fakeWatch.useReal = true
-        let watcher: FSWatcher | null = null
+        const watcher = watchUntilGone(dir, { recursive, persistent: false }, () => {})
         try {
           const goneError = new Promise<Error>((resolve, reject) => {
             const timer = setTimeout(
@@ -237,7 +237,6 @@ describe('watchUntilGone', () => {
                 ),
               3_000,
             )
-            watcher = watchUntilGone(dir, { recursive, persistent: false }, () => {})
             watcher.on('error', (error) => {
               clearTimeout(timer)
               resolve(error)
@@ -249,7 +248,7 @@ describe('watchUntilGone', () => {
           const error = await goneError
           expect(error).toBeInstanceOf(WatchedFolderGoneError)
         } finally {
-          watcher?.close()
+          watcher.close()
           fakeWatch.useReal = false
         }
       }
