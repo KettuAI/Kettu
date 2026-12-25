@@ -1041,6 +1041,7 @@
     "moveIntoItself": "{{path}} cannot move into itself",
     "copyIntoItself": "{{path}} cannot be copied into itself",
     "alreadyExists": "{{path}} already exists",
+    "nameTooLong": "This name is too long.",
     "pathNul": "path contains a NUL character",
     "pathNotRelative": "path must be relative to the project",
     "pathDotDot": "path must not contain ..",

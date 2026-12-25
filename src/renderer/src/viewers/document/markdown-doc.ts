@@ -349,8 +349,11 @@ export class DocumentCodec {
   // A node never changes, so how it writes is worked out once.
   private readonly written = new WeakMap<PMNode, string>()
 
-  constructor(options?: { inlineImages?: boolean }) {
-    const extensions = documentExtensions({ inlineImages: options?.inlineImages === true })
+  constructor(options?: { inlineImages?: boolean; readOnlyTaskItems?: boolean }) {
+    const extensions = documentExtensions({
+      inlineImages: options?.inlineImages === true,
+      readOnlyTaskItems: options?.readOnlyTaskItems === true,
+    })
     this.schema = getSchema(extensions)
     this.manager = new MarkdownManager({ extensions })
   }

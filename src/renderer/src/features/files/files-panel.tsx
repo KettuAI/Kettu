@@ -654,7 +654,18 @@ function FilesWorkspace({ projectPath, panel }: FilesPanelProps) {
   }
 
   const stage = (
-    <div className="kp-files-ws__stage" onPointerDown={() => dismissNarrowDrawer()}>
+    <div
+      className="kp-files-ws__stage"
+      onPointerDownCapture={() => dismissNarrowDrawer()}
+      onFocusCapture={(event) => {
+        if (
+          event.target instanceof Element &&
+          event.target.closest('.cm-panel.cm-search, .km-find')
+        ) {
+          dismissNarrowDrawer()
+        }
+      }}
+    >
       <div className="kp-files-ws__doc">
         {activeTab ? (
           <ActiveFileDoc

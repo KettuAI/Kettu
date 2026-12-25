@@ -1,6 +1,7 @@
 import {
   useCallback,
   useEffect,
+  useLayoutEffect,
   useMemo,
   useRef,
   useState,
@@ -42,7 +43,9 @@ import {
   collectVisibleExternalSymlinks,
   filterFolderReadEntries,
   folderEntryCount,
+  isCurrentTreeEditSession,
   resolveTreeEditTarget,
+  type TreeEditSession,
 } from '@shared/files'
 import type { ChangeStatus } from '@shared/git'
 import { resolveSingleRootOpenFile } from '@shared/multi-root-tree'
@@ -141,8 +144,7 @@ const KEPT = { fromPanel: true }
 const DRAFT = '\0new'
 
 /** A name being typed in the tree: a new file or folder in `folder`, or a row's new name. */
-export type TreeEdit =
-  { kind: 'new'; folder: string; type: 'file' | 'folder' } | { kind: 'rename'; path: string }
+export type TreeEdit = TreeEditSession
 
 type Line = TreeRow & { draft?: boolean }
 
@@ -764,31 +766,77 @@ export function FileTree({
     else if (missed === 'full') toast(t('composer:attachments.limit'))
   }
 
+  const editRef = useRef(edit)
+  const projectPathRef = useRef(projectPath)
+  const treeMountedRef = useRef(true)
+  useLayoutEffect(() => {
+    editRef.current = edit
+    projectPathRef.current = projectPath
+  })
+  useEffect(() => {
+    treeMountedRef.current = true
+    return () => {
+      treeMountedRef.current = false
+    }
+  }, [])
+
   const startRename = (path: string) => onEdit({ kind: 'rename', path })
 
-  const finishEdit = async (typed: string | null) => {
+  const finishEdit = async (typed: string | null): Promise<string | null> => {
     const current = edit
-    onEdit(null)
+    const startedProject = projectPath
     if (!current || typed === null) {
+      onEdit(null)
       box.current?.querySelector<HTMLElement>('[tabindex="0"]')?.focus()
-      return
+      return null
     }
     const target = resolveTreeEditTarget(typed, current)
+    const isStillCurrent = () =>
+      isCurrentTreeEditSession({
+        mounted: treeMountedRef.current,
+        startedProjectPath: startedProject,
+        currentProjectPath: projectPathRef.current,
+        startedEdit: current,
+        currentEdit: editRef.current,
+      })
     if (current.kind === 'new') {
-      if (target.kind !== 'path') return
-      if (await createEntry(projectPath, target.path, current.type)) {
+      if (target.kind !== 'path') {
+        onEdit(null)
+        return null
+      }
+      let tooLong = false
+      const ok = await createEntry(startedProject, target.path, current.type, {
+        onNameTooLong: () => {
+          tooLong = true
+        },
+      })
+      if (!isStillCurrent()) return null
+      if (tooLong) return t('tree.nameTooLong')
+      onEdit(null)
+      if (ok) {
         showPaths([target.path])
         if (current.type === 'file') onOpenFile?.()
       }
-      return
+      return null
     }
     if (target.kind !== 'path') {
+      onEdit(null)
       requestFocusPath(current.path)
-      return
+      return null
     }
-    if (await renameEntry(projectPath, current.path, target.path, targetHostId)) {
+    let tooLong = false
+    const ok = await renameEntry(startedProject, current.path, target.path, targetHostId, {
+      onNameTooLong: () => {
+        tooLong = true
+      },
+    })
+    if (!isStillCurrent()) return null
+    if (tooLong) return t('tree.nameTooLong')
+    onEdit(null)
+    if (ok) {
       showPaths([target.path], [{ from: current.path, to: target.path }])
     } else requestFocusPath(current.path)
+    return null
   }
 
   /** Why a typed name cannot be used, as the field says while it is typed. */
@@ -1030,7 +1078,11 @@ export function FileTree({
                 if (editing) {
                   return (
                     <NameRow
-                      key={row.path}
+                      key={
+                        editing.kind === 'new'
+                          ? `${row.path}\0${editing.folder}\0${editing.type}`
+                          : row.path
+                      }
                       row={row}
                       initial={editing.kind === 'rename' ? nameOf(row.path) : ''}
                       label={
@@ -1039,7 +1091,7 @@ export function FileTree({
                           : t(row.folder ? 'tree.newFolderLabel' : 'tree.newFileLabel')
                       }
                       problem={nameProblem}
-                      onFinish={(typed) => void finishEdit(typed)}
+                      onFinish={finishEdit}
                     />
                   )
                 }
@@ -1379,15 +1431,47 @@ function NameRow({
   initial: string
   label: string
   problem: (typed: string) => string | null
-  onFinish: (typed: string | null) => void
+  onFinish: (typed: string | null) => Promise<string | null>
 }) {
   const [value, setValue] = useState(initial)
-  const finished = useRef(false)
-  const shown = problem(value)
+  const [serverProblem, setServerProblem] = useState<string | null>(null)
+  const inputRef = useRef<HTMLInputElement>(null)
+  const valueRef = useRef(initial)
+  const didInitialSelect = useRef(false)
+  const mounted = useRef(true)
+  const busy = useRef(false)
+  const closed = useRef(false)
+  useEffect(() => {
+    mounted.current = true
+    return () => {
+      mounted.current = false
+    }
+  }, [])
+  const shown = problem(value) ?? serverProblem
   const finish = (typed: string | null) => {
-    if (finished.current) return
-    finished.current = true
-    onFinish(typed)
+    if (closed.current || busy.current) return
+    if (typed === null) {
+      closed.current = true
+      void onFinish(null)
+      return
+    }
+    busy.current = true
+    void onFinish(typed).then(
+      (inlineError) => {
+        busy.current = false
+        if (!mounted.current) return
+        if (inlineError) {
+          if (valueRef.current === typed) setServerProblem(inlineError)
+          inputRef.current?.focus()
+        } else {
+          closed.current = true
+        }
+      },
+      () => {
+        busy.current = false
+        closed.current = true
+      },
+    )
   }
   return (
     <div
@@ -1402,6 +1486,7 @@ function NameRow({
         className="size-4"
       />
       <input
+        ref={inputRef}
         className="kp-node__input"
         aria-label={label}
         aria-invalid={shown !== null || undefined}
@@ -1409,11 +1494,18 @@ function NameRow({
         spellCheck={false}
         autoFocus
         onFocus={(event) => {
+          if (didInitialSelect.current) return
+          didInitialSelect.current = true
           // A file's name is chosen up to its extension, as a file manager does.
           const dot = row.folder ? -1 : initial.lastIndexOf('.')
           event.currentTarget.setSelectionRange(0, dot > 0 ? dot : initial.length)
         }}
-        onChange={(event) => setValue(event.target.value)}
+        onChange={(event) => {
+          const next = event.target.value
+          valueRef.current = next
+          setValue(next)
+          if (serverProblem !== null) setServerProblem(null)
+        }}
         onKeyDown={(event) => {
           event.stopPropagation()
           if (event.nativeEvent.isComposing) return

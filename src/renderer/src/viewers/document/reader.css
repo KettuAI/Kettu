@@ -201,6 +201,9 @@
   background: var(--bg-app);
   cursor: pointer;
 }
+.kd-prose ul[data-type='taskList'] input[type='checkbox']:disabled {
+  cursor: default;
+}
 .kd-prose ul[data-type='taskList'] input[type='checkbox']:checked {
   border-color: var(--control-on);
   background: var(--control-on);
