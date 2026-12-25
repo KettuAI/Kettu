@@ -40,7 +40,7 @@ export const PluginApprovalEntry = memo(function PluginApprovalEntry({
                 sessionId={sessionId}
                 pluginId={entry.pluginId}
                 row={APPROVES_ROW}
-                className="rounded-sm font-medium outline-none hover:underline focus-visible:focus-ring"
+                className="inline rounded-sm font-medium outline-none hover:underline focus-visible:focus-ring"
               />
             ),
             b: <b className="font-medium" dir="auto" />,
