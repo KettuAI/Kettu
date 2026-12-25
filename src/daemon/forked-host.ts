@@ -239,13 +239,34 @@ export class ForkedHost<ToChild, FromChild extends { type: string }> {
     if (!child || !exited) return false
     const asked = this.status === 'stopping'
     this.status = 'stopping'
-    if (!asked && child.connected) child.send(this.config.shutdownMessage as object)
+    if (!asked && child.connected) {
+      try {
+        child.send(this.config.shutdownMessage as object)
+      } catch (error) {
+        this.config.log.warn(`Could not send shutdown message: ${(error as Error).message}`)
+      }
+    }
     if (!(await settles(exited, this.timings.stopMs))) {
       this.config.log.warn(`Did not exit within ${this.timings.stopMs} ms; killing it`)
       child.kill('SIGTERM')
       if (!(await settles(exited, this.timings.killGraceMs))) {
         child.kill('SIGKILL')
-        await exited
+        if (!(await settles(exited, this.timings.killGraceMs))) {
+          this.config.log.error(
+            `Did not exit within ${this.timings.killGraceMs} ms after SIGKILL; abandoning pid ${child.pid ?? 'unknown'}`,
+          )
+          if (this.child === child) {
+            if (this.readyTimer) clearTimeout(this.readyTimer)
+            this.readyTimer = null
+            this.slowStart = false
+            this.lastStartStep = null
+            this.failedInitChild = null
+            this.child = null
+            this.exited = null
+            this.config.inspector?.(null)
+            if (this.shutDown) this.status = 'stopped'
+          }
+        }
       }
     }
     return true

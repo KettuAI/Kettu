@@ -414,4 +414,42 @@ describe('ForkedHost', () => {
     expect(state.children).toHaveLength(2)
     expect(errors.some((line) => /init/i.test(line))).toBe(true)
   })
+
+  it('bounds stop() when a child ignores shutdown, SIGTERM, and SIGKILL', async () => {
+    gate.open()
+    const errors: string[] = []
+    makeHost({
+      log: {
+        debug() {},
+        info() {},
+        warn() {},
+        error(message: string) {
+          errors.push(message)
+        },
+      } as unknown as Logger,
+      timings: { readyMs: 2_000, stopMs: 60, killGraceMs: 60 },
+    })
+    await host.ready()
+    const child = state.children[0]!
+    const realKill = child.kill.bind(child)
+    const signalsSent: Array<NodeJS.Signals | number | undefined> = []
+    // Simulate a kernel-wedged child that never responds to shutdown or signals.
+    child.send = (() => true) as unknown as typeof child.send
+    child.kill = ((signal?: NodeJS.Signals | number) => {
+      signalsSent.push(signal)
+      return true
+    }) as typeof child.kill
+
+    try {
+      await host.stop()
+      expect(signalsSent).toEqual(['SIGTERM', 'SIGKILL'])
+      expect(host.state).toBe('stopped')
+      expect(host.pid).toBeNull()
+      expect(errors.some((line) => line.includes('SIGKILL'))).toBe(true)
+      expect(await exists(folders[0]!)).toBe(false)
+    } finally {
+      child.kill = realKill
+      realKill('SIGKILL')
+    }
+  })
 })

@@ -161,6 +161,13 @@ import { applyDaemonEnvSettings, withRuntimeDirectListen } from './env-settings'
 import { createDaemonNativePlugins, type DaemonNativePlugins } from './native-plugins'
 import { keyPath, logFolderPath } from './paths'
 import { buildDaemonStartupSummary, type DaemonStartupSummary } from './run-output'
+import {
+  DAEMON_SHUTDOWN_TIMEOUTS,
+  runBoundedDaemonStop,
+  runBoundedStartupRollback,
+  throwIfStartupAborted,
+  type DaemonShutdownTimeouts,
+} from './run-signals'
 import { clearRuntimeDaemonRecord, writeRuntimeDaemonRecord } from './runtime'
 import { clearReports, daemonReport, reportsFolder, submitBundle } from './problem-report'
 import { RESUME_CACHE_DIR_NAME } from './package-download'
@@ -198,6 +205,8 @@ export interface DaemonOptions {
   /** `kettu run --debug`; a marker `kettu restart --debug` left asks for the same. */
   debug: boolean
   timings?: HostTimings
+  signal?: AbortSignal
+  shutdownTimeouts?: Partial<DaemonShutdownTimeouts>
 }
 
 export { AlreadyRunning }
@@ -820,6 +829,11 @@ export async function startDaemon(options: DaemonOptions): Promise<RunningDaemon
       }
     },
   }
+  const timeouts: DaemonShutdownTimeouts = {
+    ...DAEMON_SHUTDOWN_TIMEOUTS,
+    ...options.shutdownTimeouts,
+  }
+  throwIfStartupAborted(options.signal)
   const claimed = await claimControlSocket(options.controlSocket, (bindPath) =>
     serveControl(bindPath, handlers, (message) => log.warn(message)),
   )
@@ -883,6 +897,7 @@ export async function startDaemon(options: DaemonOptions): Promise<RunningDaemon
     identity = await loadHostKey(options.dataPath, (message) => log.warn(message))
     settings = await SettingsStore.load(options.dataPath)
     settingsToFlush = settings
+    throwIfStartupAborted(options.signal)
     directListenBlockedByInvalidEnv = applyDaemonEnvSettings(
       settings,
       options.env,
@@ -1019,6 +1034,7 @@ export async function startDaemon(options: DaemonOptions): Promise<RunningDaemon
       })
     }
     const signedIn = (): boolean => account?.status().state === 'signed-in'
+    throwIfStartupAborted(options.signal)
     const marketAccount = (): MarketAccount | null => {
       const status = account?.status()
       return settings.get().cloud.enabled && status?.state === 'signed-in'
@@ -1806,6 +1822,7 @@ export async function startDaemon(options: DaemonOptions): Promise<RunningDaemon
       if (changed.has('remote')) void account?.syncClientName()
       if (changed.has('updates')) updater.settingsChanged(changed)
     })
+    throwIfStartupAborted(options.signal)
     running.start()
     if (signedIn()) void account?.syncClientName()
     relayToken?.update()
@@ -1889,6 +1906,7 @@ export async function startDaemon(options: DaemonOptions): Promise<RunningDaemon
       `Kettu daemon ${options.version} running (pid ${process.pid}), data in ${options.dataPath}`,
     )
 
+    throwIfStartupAborted(options.signal)
     const stopWatchingThemes = watchThemeFolder(themesDir, () => themes.refresh({ rescan: true }))
     started = true
     let stopped: Promise<void> | null = null
@@ -1914,25 +1932,33 @@ export async function startDaemon(options: DaemonOptions): Promise<RunningDaemon
           clockJump.stop()
           updater.stop()
           stopWatchingThemes()
-          await configSync?.flushAutomatic()
-          configSync?.stop()
-          relayToken?.stop()
-          account?.stop()
-          await Promise.all([account?.flush(), nativePlugins.dispose(), running.stop()])
-          try {
-            await flushBeforeExit(
-              [
-                { name: 'settings', flush: () => settings.flush(EXIT_FLUSH_OPTIONS) },
-                { name: 'market-keys', flush: () => marketKeys.flush() },
-                { name: 'ssh-audit', flush: () => sshAudit.flush() },
-                { name: 'sharing', flush: () => sharingStore.flush(EXIT_FLUSH_OPTIONS) },
-              ],
-              log,
-            )
-          } finally {
-            // Held until now, so a daemon that starts meanwhile cannot run hosts beside these.
-            await release(claimed, runtimeRecordPath)
-          }
+          await runBoundedDaemonStop(
+            {
+              flushConfigSync: configSync ? () => configSync.flushAutomatic() : undefined,
+              stopSyncAndAccount: () => {
+                configSync?.stop()
+                relayToken?.stop()
+                account?.stop()
+              },
+              flushAccount: account ? () => account.flush() : undefined,
+              disposeNativePlugins: () => nativePlugins.dispose(),
+              stopHosts: () => running.stop(),
+              flushStores: () =>
+                flushBeforeExit(
+                  [
+                    { name: 'settings', flush: () => settings.flush(EXIT_FLUSH_OPTIONS) },
+                    { name: 'market-keys', flush: () => marketKeys.flush() },
+                    { name: 'ssh-audit', flush: () => sshAudit.flush() },
+                    { name: 'sharing', flush: () => sharingStore.flush(EXIT_FLUSH_OPTIONS) },
+                  ],
+                  log,
+                ),
+              // Held until now, so a daemon that starts meanwhile cannot run hosts beside these.
+              releaseControl: () => release(claimed, runtimeRecordPath),
+            },
+            timeouts,
+            log,
+          )
           log.info('Stopped')
         })()
         return stopped
@@ -1945,52 +1971,31 @@ export async function startDaemon(options: DaemonOptions): Promise<RunningDaemon
         clearTimeout(verboseTimer)
         verboseTimer = null
       }
-      const errorText = (error: unknown): string =>
-        error instanceof Error ? error.message : String(error)
-      const stopQuietly = (name: string, fn: () => void): void => {
-        try {
-          fn()
-        } catch (error) {
-          log.warn(`Could not stop ${name} during startup rollback: ${errorText(error)}`)
-        }
-      }
-      const settleQuietly = async (
-        name: string,
-        fn: (() => Promise<void>) | undefined,
-      ): Promise<void> => {
-        if (!fn) return
-        try {
-          await fn()
-        } catch (error) {
-          log.warn(`Could not clean up ${name} during startup rollback: ${errorText(error)}`)
-        }
-      }
-      stopQuietly('clock-jump watcher', () => clockJumpRef?.stop())
-      stopQuietly('updater', () => updaterRef?.stop())
-      stopQuietly('config sync', () => configSync?.stop())
-      stopQuietly('relay token', () => relayToken?.stop())
-      stopQuietly('account', () => account?.stop())
-      await Promise.all([
-        settleQuietly('account', account ? () => account!.flush() : undefined),
-        settleQuietly(
-          'native plugins',
-          nativePluginsRef ? () => nativePluginsRef!.dispose() : undefined,
-        ),
-        settleQuietly('hosts', hosts ? () => hosts!.stop() : undefined),
-      ])
-      await Promise.all([
-        settleQuietly('settings', settingsToFlush ? () => settingsToFlush!.flush() : undefined),
-        settleQuietly(
-          'market keys',
-          marketKeysToFlush ? () => marketKeysToFlush!.flush() : undefined,
-        ),
-        settleQuietly('ssh audit', sshAuditToFlush ? () => sshAuditToFlush!.flush() : undefined),
-        settleQuietly(
-          'sharing store',
-          sharingStoreToFlush ? () => sharingStoreToFlush!.flush() : undefined,
-        ),
-      ])
-      await settleQuietly('control socket', () => release(claimed, runtimeRecordPath))
+      await runBoundedStartupRollback(
+        {
+          syncStops: [
+            ['clock-jump watcher', () => clockJumpRef?.stop()],
+            ['updater', () => updaterRef?.stop()],
+            ['config sync', () => configSync?.stop()],
+            ['relay token', () => relayToken?.stop()],
+            ['account', () => account?.stop()],
+          ],
+          serviceStops: [
+            ['account', account ? () => account!.flush() : undefined],
+            ['native plugins', nativePluginsRef ? () => nativePluginsRef!.dispose() : undefined],
+            ['hosts', hosts ? () => hosts!.stop() : undefined],
+          ],
+          storeFlushes: [
+            ['settings', settingsToFlush ? () => settingsToFlush!.flush() : undefined],
+            ['market keys', marketKeysToFlush ? () => marketKeysToFlush!.flush() : undefined],
+            ['ssh audit', sshAuditToFlush ? () => sshAuditToFlush!.flush() : undefined],
+            ['sharing store', sharingStoreToFlush ? () => sharingStoreToFlush!.flush() : undefined],
+          ],
+          releaseControl: () => release(claimed, runtimeRecordPath),
+        },
+        timeouts.rollbackStepMs,
+        log,
+      )
     }
   }
 
