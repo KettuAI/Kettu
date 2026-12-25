@@ -7407,11 +7407,24 @@ export class AgentHost {
     this.artifactService.configureCliAgents(resolveCliAgentsSettings(this.settings.cli?.agents))
   }
 
-  /** 将 `mcp.kettu.external` 设置同步到 `ArtifactService`（必要时生成 0600 令牌并启停独立 HTTP 服务）。 */
-  private syncExternalMcp(): Promise<void> {
+  /** Syncs `mcp.kettu.external` into `ArtifactService`, optionally rotating the token or retrying a failed bind. */
+  private syncExternalMcp(options?: {
+    rotateToken?: boolean
+    onlyIfNotListening?: boolean
+  }): Promise<void> {
     const task = this.externalMcpSyncChain.then(async () => {
       const external = resolveExternalMcpSettings(this.settings.mcp.kettu.external)
-      if (external.enabled && external.httpEnabled) {
+      if (
+        options?.onlyIfNotListening &&
+        (!external.enabled ||
+          !external.httpEnabled ||
+          this.artifactService.externalListeningPort !== null)
+      ) {
+        return
+      }
+      if (options?.rotateToken) {
+        this.externalMcpToken = await rotateExternalMcpToken(this.options.userDataPath)
+      } else if (external.enabled && external.httpEnabled) {
         this.externalMcpToken = await loadOrCreateExternalMcpToken(this.options.userDataPath)
       } else if (this.externalMcpToken === null) {
         this.externalMcpToken = await readExternalMcpToken(this.options.userDataPath)
@@ -7426,45 +7439,14 @@ export class AgentHost {
     return task
   }
 
-  /** 响应 daemon 主进程的状态查询或令牌轮换请求，等待配置落稳后回传最新状态。 */
+  /** Responds to daemon status, token rotation, or port-retry requests once config settles. */
   async externalMcpStatusForHost(
     requestId: number,
     rotateToken = false,
     retry = false,
   ): Promise<void> {
-    if (rotateToken) {
-      const task = this.externalMcpSyncChain.then(async () => {
-        this.externalMcpToken = await rotateExternalMcpToken(this.options.userDataPath)
-        const external = resolveExternalMcpSettings(this.settings.mcp.kettu.external)
-        await this.artifactService.configureExternal(external, this.externalMcpToken)
-        this.sendServicePorts()
-      })
-      this.externalMcpSyncChain = task.then(
-        () => undefined,
-        () => undefined,
-      )
-      await task
-    } else if (retry) {
-      const task = this.externalMcpSyncChain.then(async () => {
-        const external = resolveExternalMcpSettings(this.settings.mcp.kettu.external)
-        if (
-          external.enabled &&
-          external.httpEnabled &&
-          this.artifactService.externalListeningPort === null
-        ) {
-          if (this.externalMcpToken === null) {
-            this.externalMcpToken = await loadOrCreateExternalMcpToken(this.options.userDataPath)
-          }
-          await this.artifactService.configureExternal(external, this.externalMcpToken)
-          this.sendServicePorts()
-        }
-      })
-      this.externalMcpSyncChain = task.then(
-        () => undefined,
-        () => undefined,
-      )
-      await task
-    }
+    if (rotateToken) await this.syncExternalMcp({ rotateToken: true })
+    else if (retry) await this.syncExternalMcp({ onlyIfNotListening: true })
     const status = await this.externalMcpStatus()
     this.options.send({ type: 'host:external-mcp-status', requestId, status })
   }
