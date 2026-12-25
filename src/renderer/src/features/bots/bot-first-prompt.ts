@@ -1,15 +1,10 @@
 // Builds the structured bots.sendMain payload from a PromptBox draft snapshot so text,
 // file/image attachments, attached artifacts, and plugin mentions are delivered on the first turn.
 
-import { serializeSessionMentionsPrompt } from '@shared/bot-session-mentions'
-import { serializeModelMentionsPrompt } from '@shared/model-mentions'
 import type { UserContent } from '@shared/thread'
-import { formatAttachedArtifactsPrompt } from '@renderer/features/session/composer/artifact-attachments'
 import { attachmentContent } from '@renderer/features/session/composer/attachments'
-import { formatBrowserAnnotationsPrompt } from '@renderer/features/session/composer/browser-annotations'
 import { mentionResolver, NO_SURFACES, pluginRefs } from '@renderer/features/session/composer/chips'
-import { serializeComposerQuotes } from '@renderer/features/session/composer/draft-quotes'
-import { deletedSessionMentionIds } from '@renderer/features/session/composer/session-mentions'
+import { expandComposerPrompt } from '@renderer/features/session/composer/expand-prompt'
 import type { Taken } from '@renderer/features/session/composer/use-prompt-box'
 
 const BOT_SEND_TEXT_LIMIT = 4_096
@@ -24,16 +19,15 @@ export function buildBotFirstPromptContent(
   taken: Pick<Taken, 'prompt' | 'held' | 'artifacts' | 'mentions'> &
     Partial<Pick<Taken, 'quotes' | 'sessionMentions' | 'modelMentions' | 'browserAnnotations'>>,
 ): { text: string; content: UserContent[] } {
-  const expandedQuotes = serializeComposerQuotes(taken.prompt, taken.quotes ?? [])
-  const withModels = serializeModelMentionsPrompt(expandedQuotes, taken.modelMentions ?? [], {
-    includeMode: false,
+  const formatted = expandComposerPrompt({
+    text: taken.prompt,
+    quotes: taken.quotes ?? [],
+    modelMentions: taken.modelMentions ?? [],
+    sessionMentions: taken.sessionMentions ?? [],
+    browserAnnotations: taken.browserAnnotations ?? [],
+    artifacts: taken.artifacts,
+    includeModelMode: false,
   })
-  const sessionMentions = taken.sessionMentions ?? []
-  const withSessions = serializeSessionMentionsPrompt(withModels, sessionMentions, {
-    omitSessionIds: deletedSessionMentionIds(sessionMentions),
-  })
-  const withBrowser = formatBrowserAnnotationsPrompt(withSessions, taken.browserAnnotations ?? [])
-  const formatted = formatAttachedArtifactsPrompt(withBrowser, taken.artifacts)
   const trimmed = formatted.trim()
   const content: UserContent[] = [
     ...(trimmed ? [{ type: 'text' as const, text: formatted }] : []),
