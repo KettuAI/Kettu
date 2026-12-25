@@ -9,7 +9,7 @@ import { USER_FONT_KEYS } from '@shared/user-fonts'
 import { CUSTOM_MODEL_TIERS } from '@shared/workflow'
 import { settingFields, validateSettingsPatch } from '../settings-schema'
 import { CLIENT_PREFS_KEYS, PORTABLE_SETTINGS_KEYS } from './provider'
-import { SPLIT_SETTINGS } from './split-settings'
+import { SPLIT_SETTINGS, withoutSplitParts } from './split-settings'
 
 const HOW_TO_FIX = `
 
@@ -111,6 +111,7 @@ function namedValues(key: string): string {
     return (message.match(/"[^"]+"|\bnull\b|\b\d+\b/g) ?? [])
       .map((value) => value.replaceAll('"', ''))
       .filter((value) => value !== '?' && !Object.hasOwn(SPLIT_SETTINGS, `${key}.${value}`))
+      .filter((value) => withoutSplitParts(key, value) !== undefined)
       .join(' ')
   }
   throw new Error(`"${key}" takes anything`)
