@@ -224,7 +224,12 @@ export const ACP_FOLDERS_DRIVER: HostedDriver = {
               onSpawn,
             })
           },
-          { log: context.hooks.log },
+          {
+            log: context.hooks.log,
+            ...(context.waitForProviderRunsReady
+              ? { waitForRunsReady: context.waitForProviderRunsReady }
+              : {}),
+          },
         ),
     })
   },
@@ -244,6 +249,8 @@ export interface StartOnRunOptions {
   stopDaemon?: (daemon: ProviderDaemon, run: PrivateRun) => Promise<void>
   /** Injectable private-run factory, for deterministic cleanup tests. */
   createRun?: typeof createPrivateRun
+  /** Waits (bounded) for leftover provider-run recovery before creating a new private run. */
+  waitForRunsReady?: () => Promise<void>
   /** Maximum time (ms) to wait for the spawned child to exit before removing the private run dir. */
   childExitTimeoutMs?: number
 }
@@ -281,6 +288,7 @@ export async function startOnRun<C extends { closed: Promise<void> }>(
     if (!runs) {
       throw new Error('This host has no folder for the files of a session on a model provider')
     }
+    await options.waitForRunsReady?.()
     run = await createRun(runs, {
       files: launch.files ?? {},
       ...(launch.mirrors ? { mirrors: launch.mirrors } : {}),
@@ -510,6 +518,9 @@ export const ACP_PROVIDERS_DRIVER: HostedDriver = {
           },
           {
             log: context.hooks.log,
+            ...(context.waitForProviderRunsReady
+              ? { waitForRunsReady: context.waitForProviderRunsReady }
+              : {}),
             stopDaemon: (daemon, run) =>
               stopHermesGateway({
                 home: path.join(run.dir, daemon.home),

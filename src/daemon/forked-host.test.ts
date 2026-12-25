@@ -10,8 +10,19 @@ import type { SocketPath } from '@shared/socket-port'
 import type { Logger } from '../main/log'
 import { ForkedHost, type ForkedHostConfig } from './forked-host'
 
-type FromChild = { type: 'ready' } | { type: 'stopped' } | { type: 'renewing' }
-type ToChild = { type: 'init'; start: number } | { type: 'shutdown' } | { type: 'renew' }
+type FromChild =
+  | { type: 'ready' }
+  | { type: 'stopped' }
+  | { type: 'renewing' }
+  | { type: 'progress'; step: string }
+type ToChild =
+  | {
+      type: 'init'
+      start: number
+      mode?: 'normal' | 'slow-progress' | 'livelock' | 'stall-after-progress'
+    }
+  | { type: 'shutdown' }
+  | { type: 'renew' }
 
 const state = vi.hoisted(() => ({
   children: [] as ChildProcess[],
@@ -34,7 +45,20 @@ const HOST = `
 process.on('disconnect', () => process.exit(0))
 const stop = () => process.send({ type: 'stopped' }, () => process.exit(0))
 process.on('message', (message) => {
-  if (message.type === 'init') process.send({ type: 'ready' })
+  if (message.type === 'init') {
+    if (message.mode === 'slow-progress') {
+      setTimeout(() => process.send({ type: 'progress', step: 'stores' }), 80)
+      setTimeout(() => process.send({ type: 'progress', step: 'bots' }), 160)
+      setTimeout(() => process.send({ type: 'ready' }), 240)
+    } else if (message.mode === 'livelock') {
+      const iv = setInterval(() => process.send({ type: 'progress', step: 'loop' }), 40)
+      iv.unref()
+    } else if (message.mode === 'stall-after-progress') {
+      setTimeout(() => process.send({ type: 'progress', step: 'tasks' }), 60)
+    } else {
+      process.send({ type: 'ready' })
+    }
+  }
   if (message.type === 'shutdown') stop()
   if (message.type === 'renew') process.send({ type: 'renewing' }, stop)
 })
@@ -248,5 +272,47 @@ describe('ForkedHost', () => {
     await vi.waitFor(() => expect(renewal).not.toBeNull())
     await renewal
     await expectOneProcess()
+  })
+
+  it('extends startup ready timeout while progress advances and still enforces total ceiling', async () => {
+    gate.open()
+    let starts = 0
+    makeHost({
+      progressType: 'progress',
+      initMessage: () => ({ type: 'init', start: ++starts, mode: 'slow-progress' }),
+      timings: { readyMs: 140, maxStartMs: 600, stopMs: 2_000, killGraceMs: 500 },
+    })
+    await expectOneProcess()
+    expect(host.restarts).toBe(0)
+    await host.stop()
+
+    // A child that keeps emitting progress forever is killed at maxStartMs and restarted.
+    let livelockStarts = 0
+    makeHost({
+      progressType: 'progress',
+      initMessage: () => ({
+        type: 'init',
+        start: ++livelockStarts,
+        mode: livelockStarts === 1 ? 'livelock' : 'normal',
+      }),
+      timings: { readyMs: 140, maxStartMs: 260, stopMs: 2_000, killGraceMs: 500 },
+    })
+    await expectOneProcess()
+    expect(host.restarts).toBe(1)
+    await host.stop()
+
+    // A child that stalls after emitting progress is killed after readyMs of inactivity and restarted.
+    let stallStarts = 0
+    makeHost({
+      progressType: 'progress',
+      initMessage: () => ({
+        type: 'init',
+        start: ++stallStarts,
+        mode: stallStarts === 1 ? 'stall-after-progress' : 'normal',
+      }),
+      timings: { readyMs: 140, maxStartMs: 1_000, stopMs: 2_000, killGraceMs: 500 },
+    })
+    await expectOneProcess()
+    expect(host.restarts).toBe(1)
   })
 })

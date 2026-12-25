@@ -112,6 +112,8 @@ export interface HostedContext extends DriverContext {
   claudeSettingsDir?: string
   /** Kettu's folder for the files a session on a model provider reads, one folder per run. */
   providerRuns?: string
+  /** Waits (bounded) for post-ready leftover provider-run recovery before creating a new run. */
+  waitForProviderRunsReady?(): Promise<void>
   /** The environment that turns a folder's own config off, for an `acp-folders` agent. */
   folderConfigOff?: Readonly<Record<string, string>>
   /** The launch arguments that turn it off along with `folderConfigOff`. */

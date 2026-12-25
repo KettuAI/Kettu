@@ -484,6 +484,8 @@ export class WorkflowSuggestions {
   private data: SuggestionsFile = emptySuggestionsFile()
   /** Cards whose Start or Save is under way. */
   private readonly running = new Set<string>()
+  /** Hashes written during this host run, protected from concurrent post-ready sweep. */
+  private readonly keptHashes = new Set<string>()
   private readonly now: () => number
   private readonly random: () => string
 
@@ -1363,6 +1365,7 @@ export class WorkflowSuggestions {
   }
 
   private async keepText(hash: string, text: string): Promise<void> {
+    this.keptHashes.add(hash)
     await mkdir(this.deps.dir, { recursive: true })
     await writeFileAtomic(this.textFile(hash), text)
   }
@@ -1413,6 +1416,7 @@ export class WorkflowSuggestions {
     const used = new Set([
       ...Object.values(this.data.suggestions).map((s) => s.hash),
       ...Object.values(this.data.drafts).map((d) => d.hash),
+      ...this.keptHashes,
     ])
     await Promise.all(
       names

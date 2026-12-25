@@ -2286,6 +2286,9 @@ export class AgentManager {
         clineHostPath: this.deps.clineHostPath ?? null,
         ...(this.deps.claudeSettingsDir ? { claudeSettingsDir: this.deps.claudeSettingsDir } : {}),
         ...(this.deps.providerRunsDir ? { providerRuns: this.deps.providerRunsDir } : {}),
+        ...(this.deps.waitForProviderRunsReady
+          ? { waitForProviderRunsReady: this.deps.waitForProviderRunsReady }
+          : {}),
         ...(folderConfigOff ? { folderConfigOff } : {}),
         ...(folderConfigOffArgs ? { folderConfigOffArgs } : {}),
         piPermissionModes: () => piPermissionModesEnabled(this.deps.settings()),

@@ -325,6 +325,8 @@ export async function stopLeftoverGateways(
     platform?: Platform
     deps?: Partial<GatewayDeps>
     log?: StopGatewayOptions['log']
+    /** Restricts cleanup to run folder names snapshotted before host:ready. */
+    onlyRuns?: readonly string[]
   } = {},
 ): Promise<number> {
   const deps = gatewayDeps({
@@ -332,12 +334,17 @@ export async function stopLeftoverGateways(
     ...options.deps,
   })
   const root = await realOrResolved(runsFolder, deps.platform)
-  let runs: string[]
-  try {
-    runs = await readdir(root)
-  } catch {
-    return 0
+  let runs: readonly string[]
+  if (options.onlyRuns !== undefined) {
+    runs = options.onlyRuns
+  } else {
+    try {
+      runs = await readdir(root)
+    } catch {
+      return 0
+    }
   }
+  if (runs.length === 0) return 0
   let stopped = 0
   await Promise.all(
     runs.map(async (name) => {

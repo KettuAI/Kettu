@@ -2342,7 +2342,7 @@ export class SessionManager {
     deps.file.setSerializeRaw?.((data) => this.serializeSessionsFile(data))
   }
 
-  async load(): Promise<void> {
+  async load(options?: { deferPromptPrefixSweep?: boolean }): Promise<void> {
     const file = await this.deps.file.load()
     let hasListed = false
     const repairedTitleIds: string[] = []
@@ -2384,7 +2384,7 @@ export class SessionManager {
       }
     }
     this.emptySessionsRemovedAt = file.emptySessionsRemovedAt ?? null
-    await this.migrateAndSweepPromptPrefixes()
+    await this.migrateAndSweepPromptPrefixes(options?.deferPromptPrefixSweep === true)
     this.previousRunning = this.deps.runningSessions ? await this.deps.runningSessions.load() : null
     this.returned = (await this.deps.returned.load()).messages
     await this.sends.load()
@@ -24855,7 +24855,7 @@ export class SessionManager {
    * content-addressed store, drops snapshots/refs on archived or stale records, and sweeps any
    * unreferenced hash files on disk.
    */
-  private async migrateAndSweepPromptPrefixes(): Promise<void> {
+  private async migrateAndSweepPromptPrefixes(deferSweep = false): Promise<void> {
     if (this.deps.file.readOnly) return
     const toMigrate: Array<{ record: SessionRecord; snapshot: PromptPrefixSnapshot }> = []
     const refsToValidate: Array<{ record: SessionRecord; hash: string }> = []
@@ -24943,7 +24943,8 @@ export class SessionManager {
     if (dirtyIds.length > 0) {
       this.saveIndex(dirtyIds)
     }
-    await this.sweepPromptPrefixes()
+    if (deferSweep) this.schedulePromptPrefixSweep()
+    else await this.sweepPromptPrefixes()
   }
 
   private async loadFrozenPromptPrefix(

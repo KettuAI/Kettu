@@ -39,6 +39,24 @@ export async function removeFlagSettings(file: string): Promise<void> {
 }
 
 /** Removes the files a host run left behind, as when it ended before its processes did. */
-export async function clearFlagSettings(dir: string): Promise<void> {
-  await rm(dir, { recursive: true, force: true })
+export async function clearFlagSettings(
+  dir: string,
+  onlyEntries?: readonly string[],
+): Promise<void> {
+  if (onlyEntries === undefined) {
+    await rm(dir, { recursive: true, force: true })
+    return
+  }
+  await Promise.all(
+    onlyEntries
+      .filter(
+        (name) =>
+          name !== '' &&
+          name !== '.' &&
+          name !== '..' &&
+          !name.includes('/') &&
+          !name.includes('\\'),
+      )
+      .map((name) => rm(path.join(dir, name), { recursive: true, force: true })),
+  )
 }
