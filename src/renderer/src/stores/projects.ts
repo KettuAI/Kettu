@@ -167,7 +167,12 @@ interface ProjectsStore {
   /** Dissolves a project group on `hostId` without removing or archiving any project inside it. */
   deleteGroup(hostId: string | null, id: string): Promise<void>
   /** Pins or unpins a project group on `hostId` (always in the top Pinned section). */
-  pinGroup(hostId: string | null, id: string, pinned: boolean): Promise<ProjectGroup>
+  pinGroup(
+    hostId: string | null,
+    id: string,
+    pinned: boolean,
+    pinnedAt?: number,
+  ): Promise<ProjectGroup>
   /** Pins or unpins a project (or No project when `path` is null) on `hostId`. */
   pinProject(
     path: string | null,
@@ -708,8 +713,12 @@ export const useProjectsStore = create<ProjectsStore>()((set) => ({
       throw error
     }
   },
-  async pinGroup(hostId, id, pinned) {
-    const updated = await hostAt(hostId, 'projects.pinGroup', { id, pinned })
+  async pinGroup(hostId, id, pinned, pinnedAt) {
+    const updated = await hostAt(hostId, 'projects.pinGroup', {
+      id,
+      pinned,
+      ...(pinned && pinnedAt !== undefined ? { pinnedAt } : {}),
+    })
     set((state) => {
       const key = noProjectKey(hostId)
       const current = state.projectGroups[key]

@@ -133,6 +133,15 @@ export class LinkRequests {
     return this.outgoing.size
   }
 
+  /** Non-internal requests (`id > 0`, from main or windows) waiting for an answer. */
+  get externalWaiting(): number {
+    let count = 0
+    for (const id of this.outgoing.keys()) {
+      if (id > 0) count++
+    }
+    return count
+  }
+
   /** A request from main, which goes now if a session is up, or on the next. */
   request(message: Record<string, unknown>): void {
     const id = message.id as number

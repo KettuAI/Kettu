@@ -249,6 +249,7 @@ import {
   otherHosts,
   resolveHostLabel,
   useHostsStore,
+  wakeOnDemandHost,
 } from '@renderer/stores/hosts'
 import { receiveProvidersChanged } from '@renderer/stores/providers'
 import { initRemote } from '@renderer/stores/remote'
@@ -1057,6 +1058,7 @@ export function bootstrap(): Promise<unknown> {
     const embeddedHost = hostOfSessionKey(sessionId)
     const targetHost = embeddedHost !== null ? embeddedHost : explicitHostOfProjectPath(projectPath)
     if (targetHost && embeddedHost === null) learnSessionHosts(targetHost, [sessionId])
+    if (targetHost && !isAutomaticNavigation()) wakeOnDemandHost(targetHost)
     if (!useSessionsStore.getState().byId[sessionId]) {
       void hydrateSessionSummary(sessionId, targetHost, { includeFamily: true, force: true })
     }

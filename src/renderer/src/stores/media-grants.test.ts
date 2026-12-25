@@ -155,12 +155,13 @@ import {
 } from '@renderer/features/session/media/grants'
 import { viewerProbeOrder } from '@renderer/features/session/media/viewer-items'
 import {
+  drawnTiles,
   entryPictures,
   MAX_THUMB_CANDIDATES,
   MAX_THUMBS,
   rememberGoneThumb,
   selectRowThumbs,
-  splitStepPictures,
+  trailingPictures,
   type RowPicture,
 } from '@renderer/features/session/entries/row-pictures'
 import {
@@ -836,7 +837,7 @@ describe('media grants cache', () => {
     expect(afterForget).not.toBe(unchangedSelection)
   })
 
-  it('uses a compact structural runSnapshotCacheKey without collisions and scans splitStepPictures backwards (#6358)', () => {
+  it('uses a compact structural runSnapshotCacheKey without collisions and scans trailingPictures backwards (#6358)', () => {
     // 5,000 IDs must not allocate a ~50 KB joined string key.
     const hugeIds = Array.from({ length: 5_000 }, (_, i) => `tool-entry-${i}`)
     const hugeKey = runSnapshotCacheKey('s-huge', '/proj-a', false, hugeIds)
@@ -888,9 +889,9 @@ describe('media grants cache', () => {
     expect(selB.snapshot.items[1]?.id).toBe('t-b')
     expect(selB).not.toBe(selA)
 
-    // splitStepPictures scans backwards, stops extracting ordinary tool media after
-    // MAX_THUMB_CANDIDATES trailing pictures, preserves thread order, and still surfaces
-    // earlier completed image-generation outputs.
+    // trailingPictures scans backwards, stops extracting ordinary tool media after
+    // MAX_THUMB_CANDIDATES trailing pictures and preserves thread order; the pictures tools made
+    // are drawnTiles' instead, wherever in the run they are.
     let earlierLocationsRead = 0
     const earlyOrdinary: ToolEntry = {
       kind: 'tool',
@@ -912,16 +913,16 @@ describe('media grants cache', () => {
     )
     const lateGenerated = makeTool('late-gen', 'generate image', '/tmp/generated-1.png')
 
-    const { pictures, generated } = splitStepPictures(
-      [earlyOrdinary, earlyGenerated, ...trailingOrdinary, lateGenerated],
-      '/proj-a',
-    )
+    const steps = [earlyOrdinary, earlyGenerated, ...trailingOrdinary, lateGenerated]
+    const pictures = trailingPictures(steps, '/proj-a')
 
     expect(earlierLocationsRead).toBe(0)
     expect(pictures).toHaveLength(MAX_THUMB_CANDIDATES)
     expect(pictures[0]?.entryId).toBe('ord-5')
     expect(pictures.at(-1)?.entryId).toBe(`ord-${MAX_THUMB_CANDIDATES + 4}`)
-    expect(generated.map((pic) => pic.entryId)).toEqual(['early-gen', 'late-gen'])
+    expect(
+      drawnTiles([earlyGenerated, lateGenerated], '/proj-a').map((tile) => tile.entryId),
+    ).toEqual(['early-gen', 'late-gen'])
   })
 
   it('throttles focus-triggered invalidateAllMedia within cooldown while keeping explicit invalidation immediate (#7136)', async () => {

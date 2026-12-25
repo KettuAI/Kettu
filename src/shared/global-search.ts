@@ -102,9 +102,11 @@ export const GLOBAL_RECENT_KINDS: ReadonlySet<GlobalSearchKind> = new Set([
   'routine',
 ])
 
-/** Scopes that include session or conversation entries and therefore expose the archived toggle. */
+/** Scopes that include session, conversation, or project entries and expose the archived toggle. */
 export function scopeSupportsArchivedFilter(scope: GlobalSearchScope): boolean {
-  return scope === 'all' || scope === 'sessions' || scope === 'conversations'
+  return (
+    scope === 'all' || scope === 'sessions' || scope === 'conversations' || scope === 'projects'
+  )
 }
 
 /** Collapses multi-line whitespace into a compact single-line snippet for search rows and indexing. */
@@ -190,6 +192,15 @@ export function buildTaskSearchHaystack(params: {
   branch?: string | null
 }): string {
   return haystackOf(params.title, params.workflowName, params.project, params.host, params.branch)
+}
+
+/** Whether a project should appear in global search given the current `includeArchived` toggle. */
+export function isProjectSearchable(params: {
+  missing?: boolean
+  archived: boolean
+  includeArchived: boolean
+}): boolean {
+  return !params.missing && (!params.archived || params.includeArchived)
 }
 
 /** Whether a launched workflow task instance should be indexed in global search. */

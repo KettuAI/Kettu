@@ -37,6 +37,7 @@ import {
   type BotTurnAccess,
 } from './bot-channel-roles'
 import { isBotReplyFile, type BotReplyFile } from './bot-reply-files'
+import { isToolDrawing, type ToolDrawing } from './drawing'
 import {
   isExternalSubtask,
   parseFromExternalJob,
@@ -1232,6 +1233,10 @@ export interface ConfigOption {
     canonicalId?: string
     /** Upstream model family id (e.g. `mimo-flash-free`) when reported. */
     family?: string
+    /** Its context window in tokens, for a model of the gateway the agent's configuration names. */
+    contextWindow?: number
+    /** That gateway began to list it within the last week. */
+    isNew?: true
   }[]
   idleOnly?: boolean // can change only while no turn runs
   /** A boolean's inherited value; null until the agent has resolved its settings. */
@@ -3031,6 +3036,10 @@ export interface ToolEntry {
   autoReview?: ToolAutoReview
   /** The assistant of an external Bot set this going beside the conversation. */
   subtask?: ExternalSubtask
+  /** The picture this call makes, as the host follows it; absent for any other call. */
+  drawing?: ToolDrawing
+  /** The entry of the call whose picture this one only waited for, which shows it in its place. */
+  drawingOf?: string
 }
 
 /** Structured trigger reported by an agent's automatic permission review (e.g. agy 1.5.25+). */
@@ -4507,6 +4516,8 @@ export function isThreadEntry(value: unknown): value is ThreadEntry {
         (value.undone === undefined || typeof value.undone === 'boolean') &&
         (value.subtask === undefined || isExternalSubtask(value.subtask)) &&
         (value.autoReview === undefined || isToolAutoReview(value.autoReview)) &&
+        (value.drawing === undefined || isToolDrawing(value.drawing)) &&
+        (value.drawingOf === undefined || typeof value.drawingOf === 'string') &&
         (value.permission == null ||
           (isRecord(value.permission) &&
             isListOf(value.permission.options, isRecord) &&

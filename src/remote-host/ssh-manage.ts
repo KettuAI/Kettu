@@ -88,6 +88,7 @@ export interface SshManageClient {
   reconnect(id: string): Promise<void>
   retryOfflineHost(id: string): Promise<void>
   setSshStartup(id: string, startup: HostStartupMode): void
+  setSshIdleTimeout(id: string, minutes: number): void
   online(id: string): boolean
   remove(id: string): Promise<boolean>
 }
@@ -118,6 +119,9 @@ export class SshManaging {
         return this.client.reconnect(this.host.id).then(() => ({ ok: true }))
       case 'startup':
         this.client.setSshStartup(this.host.id, action.startup)
+        return Promise.resolve({ ok: true })
+      case 'idle_timeout':
+        this.client.setSshIdleTimeout(this.host.id, action.minutes)
         return Promise.resolve({ ok: true })
     }
   }
@@ -201,10 +205,12 @@ export class SshManaging {
     const latest = hosts.get(this.host.id)
     if (!latest) return sshManageFailure('unknown_host')
     const latestStartup = latest.ssh?.startup
+    const latestIdleTimeout = latest.ssh?.idleTimeoutMinutes
     const nextRoute: SshRoute = {
       ...address,
       port: info.port,
       ...(latestStartup ? { startup: latestStartup } : {}),
+      ...(latestIdleTimeout !== undefined ? { idleTimeoutMinutes: latestIdleTimeout } : {}),
     }
     if (!hosts.update(this.host.id, { ssh: nextRoute })) {
       return sshManageFailure('unknown_host')

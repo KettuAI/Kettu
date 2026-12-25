@@ -8,37 +8,142 @@
 .ui-tcc-group[data-open] > .ui-tcc-group__top > .ui-tcc__trail {
   display: none;
 }
-/* Ordered 1-4-up inline thumbnail gallery surfaced beneath collapsed image-generation tool steps. */
-.ks-gen-gallery-wrap {
-  container-type: inline-size;
+/* The pictures a run's tools make, below it: rows of one height, each picture whole. */
+.ks-drawn {
+  display: grid;
+  gap: var(--space-2);
   width: 100%;
   max-width: calc(600px * var(--ui-scale));
   margin-top: var(--space-2);
   margin-bottom: calc(6px * var(--spacing-scale));
 }
-.ks-gen-gallery {
+.ks-drawn--inside {
+  margin-block: 0;
+}
+.ks-drawn__row {
+  display: flex;
+  gap: var(--space-2);
+  max-width: calc(100% * var(--ks-row));
+}
+.ks-drawn__tile {
+  flex: var(--ks-ratio) 1 0;
+  min-width: 0;
+  aspect-ratio: var(--ks-ratio);
+}
+.ks-drawn__wait,
+.ks-drawn__failed {
+  position: relative;
+  display: flex;
+  height: 100%;
+  overflow: hidden;
+  border-radius: var(--radius-code);
+  background: var(--ui-tcc-wash, var(--bg-hover));
+  box-shadow: inset 0 0 0 var(--hairline) var(--border-subtle);
+  font-size: var(--text-small);
+  color: var(--text-tertiary);
+}
+.ks-drawn__wait {
+  align-items: flex-end;
+  gap: var(--space-2);
+  padding: var(--space-2) var(--space-3);
+}
+.ks-drawn__wait::before {
+  position: absolute;
+  inset: 0;
+  background: linear-gradient(
+    100deg,
+    transparent 30%,
+    color-mix(in oklab, var(--text-primary) 6%, transparent) 50%,
+    transparent 70%
+  );
+  content: '';
+  transform: translateX(-100%);
+  animation: ks-drawn-sweep calc(1.8s * var(--motion-scale)) linear infinite;
+}
+.ks-drawn__wait > * {
+  position: relative;
+}
+.ks-drawn__prompt {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.ks-drawn__time {
+  flex: none;
+  margin-left: auto;
+}
+.ks-drawn__failed {
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: var(--space-1);
+  padding: var(--space-3);
+  text-align: center;
+}
+.ks-drawn__failed-name {
+  font-weight: var(--font-weight-medium);
+  color: var(--text-primary);
+}
+.ks-drawn__reason {
+  display: -webkit-box;
+  overflow: hidden;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 3;
+  overflow-wrap: anywhere;
+}
+.ks-drawn__fresh {
+  animation: ks-drawn-in var(--duration-slow) var(--ease-out-quint) backwards;
+}
+@keyframes ks-drawn-sweep {
+  to {
+    transform: translateX(100%);
+  }
+}
+@keyframes ks-drawn-in {
+  from {
+    opacity: 0;
+    transform: scale(1.02);
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .ks-drawn__wait::before,
+  .ks-drawn__fresh {
+    animation: none;
+  }
+}
+:root:is([data-reduce-motion='always'], [data-motion-none]) .ks-drawn__wait::before,
+:root:is([data-reduce-motion='always'], [data-motion-none]) .ks-drawn__fresh {
+  animation: none;
+}
+/* An opened step that made one: its picture, its prompt, and where it is from. */
+.ks-drawing {
   display: grid;
   gap: var(--space-2);
-  width: 100%;
+  padding: var(--space-3);
 }
-.ks-gen-gallery[data-count='1'] {
+.ks-drawing__prompt {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  color: var(--thread-ink);
+}
+.ks-drawing__facts {
   display: flex;
-  align-items: flex-start;
+  flex-wrap: wrap;
+  gap: 2px var(--space-3);
+  min-width: 0;
+  font-size: var(--text-small);
+  color: var(--text-tertiary);
 }
-.ks-gen-gallery[data-count='2'] {
-  grid-template-columns: repeat(2, minmax(0, 1fr));
-  max-width: calc(440px * var(--ui-scale));
-}
-.ks-gen-gallery[data-count='3'] {
-  grid-template-columns: repeat(3, minmax(0, 1fr));
-}
-.ks-gen-gallery[data-count='4'] {
-  grid-template-columns: repeat(4, minmax(0, 1fr));
-}
-@container (max-width: 420px) {
-  .ks-gen-gallery[data-count='3'],
-  .ks-gen-gallery[data-count='4'] {
-    grid-template-columns: repeat(2, minmax(0, 1fr));
+.ks-drawing__file {
+  overflow-wrap: anywhere;
+  border-radius: calc(var(--radius) * 0.5);
+  text-align: left;
+  text-decoration: underline;
+  text-decoration-color: var(--border-strong);
+  text-underline-offset: 3px;
+  &:hover {
+    color: var(--text-primary);
   }
 }
 .ks-tool-note {

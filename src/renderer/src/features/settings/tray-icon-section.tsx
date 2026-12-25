@@ -1,4 +1,4 @@
-import { useId, useState } from 'react'
+import { useId, useState, type KeyboardEvent } from 'react'
 import { Toggle } from '@base-ui/react/toggle'
 import { ToggleGroup } from '@base-ui/react/toggle-group'
 import { Tick02Icon } from '@hugeicons/core-free-icons'
@@ -15,9 +15,11 @@ import {
   type TrayIconStyle,
 } from '@shared/settings'
 import {
+  commitHexColorInput,
   DARK_TILE_APP_ICONS,
   evaluateTrayContrast,
   LIGHT_TILE_APP_ICONS,
+  parseLiveHexColor,
   TRAY_BRAND_LAYERS,
   TRAY_ICON_SWATCHES,
   TRAY_MONO_LAYERS,
@@ -328,11 +330,14 @@ export function TrayIconSection() {
   const scenes = isMac ? MAC_SCENES : isWindows ? WINDOWS_SCENES : LINUX_SCENES
   const [sceneIndex, setSceneIndex] = useState(0)
   const [hexDraft, setHexDraft] = useState<string | null>(null)
+  const [hexError, setHexError] = useState<string | null>(null)
+  const hexErrorId = useId()
 
   if (isWeb) return null
 
   const activeStyle = resolveTrayIconStyle(storedStyle, platform)
   const activeColor = normalizeTrayIconColor(storedColor) ?? DEFAULT_TRAY_ICON_COLOR
+  const previewColor = (hexDraft !== null ? parseLiveHexColor(hexDraft) : null) ?? activeColor
   const activeAppIcon: AppIcon =
     normalizeAppIcon(storedAppIcon) ?? DEFAULT_SETTINGS.appearance.appIcon
 
@@ -376,7 +381,7 @@ export function TrayIconSection() {
 
   const scene = scenes[sceneIndex] ?? scenes[0]!
   const sceneBgHex = TRAY_PREVIEW_BAR_HEX[scene.id]
-  const contrast = evaluateTrayContrast(activeStyle, activeColor, sceneBgHex, scene.dark)
+  const contrast = evaluateTrayContrast(activeStyle, previewColor, sceneBgHex, scene.dark)
   const ratioText = contrast.ratio.toFixed(1)
 
   const groupLabel = t(
@@ -391,9 +396,22 @@ export function TrayIconSection() {
     const normalized = normalizeTrayIconColor(nextHex)
     if (!normalized) return
     setHexDraft(null)
+    setHexError(null)
     if (normalized !== activeColor || activeStyle !== 'color') {
       apply({ appearance: { trayIconStyle: 'color', trayIconColor: normalized } })
     }
+  }
+
+  const commitHex = () => {
+    if (hexDraft === null) return
+    const committed = commitHexColorInput(hexDraft)
+    setHexDraft(null)
+    if (!committed) {
+      setHexError(t('appearance.trayIcon.swatches.hexInvalid'))
+      return
+    }
+    setHexError(null)
+    applyColor(committed)
   }
 
   const applySuggestion = () => {
@@ -443,7 +461,7 @@ export function TrayIconSection() {
           scene={scene}
           sceneLabel={t(`appearance.trayIcon.scenes.${scene.id}`)}
           style={activeStyle}
-          color={activeColor}
+          color={previewColor}
           appIcon={activeAppIcon}
         />
 
@@ -453,7 +471,7 @@ export function TrayIconSection() {
               {t('appearance.trayIcon.contrast.warning', {
                 color:
                   activeStyle === 'color'
-                    ? activeColor
+                    ? previewColor
                     : t(`appearance.trayIcon.options.${activeStyle}`),
                 ratio: ratioText,
               })}
@@ -471,6 +489,8 @@ export function TrayIconSection() {
         onValueChange={(next) => {
           const picked = normalizeTrayIconStyle(next[0])
           if (picked && picked !== activeStyle) {
+            setHexDraft(null)
+            setHexError(null)
             apply({ appearance: { trayIconStyle: picked } })
           }
         }}
@@ -532,7 +552,7 @@ export function TrayIconSection() {
                 </span>
               ) : (
                 <span className="k-tray-tile__stage k-tray-tile__stage--dark" aria-hidden>
-                  <LayeredFoxSvg fill={activeColor} size={24} />
+                  <LayeredFoxSvg fill={previewColor} size={24} />
                 </span>
               )}
 
@@ -568,7 +588,7 @@ export function TrayIconSection() {
                     className="k-tray-swatch"
                     aria-label={label}
                     title={`${label} ${swatch.hex}`}
-                    aria-pressed={swatch.hex === activeColor}
+                    aria-pressed={swatch.hex === previewColor}
                     style={{ backgroundColor: swatch.hex }}
                     onClick={() => applyColor(swatch.hex)}
                   />
@@ -579,7 +599,7 @@ export function TrayIconSection() {
               <input
                 type="color"
                 className="k-tray-color-wheel"
-                value={activeColor}
+                value={previewColor}
                 aria-label={t('appearance.trayIcon.swatches.wheel')}
                 onChange={(event) => applyColor(event.target.value)}
               />
@@ -587,17 +607,35 @@ export function TrayIconSection() {
                 type="text"
                 className="k-tray-hex-input"
                 value={hexDraft ?? activeColor}
-                maxLength={7}
+                maxLength={16}
                 spellCheck={false}
+                autoComplete="off"
                 aria-label={t('appearance.trayIcon.swatches.hex')}
+                aria-invalid={hexError !== null || undefined}
+                aria-describedby={hexError ? hexErrorId : undefined}
                 onChange={(event) => {
-                  const raw = event.target.value
-                  setHexDraft(raw)
-                  const parsed = normalizeTrayIconColor(raw)
-                  if (parsed) applyColor(parsed)
+                  setHexDraft(event.target.value)
+                  if (hexError) setHexError(null)
                 }}
-                onBlur={() => setHexDraft(null)}
+                onBlur={commitHex}
+                onKeyDown={(event: KeyboardEvent<HTMLInputElement>) => {
+                  if (event.nativeEvent.isComposing || event.keyCode === 229) return
+                  if (event.key === 'Enter') {
+                    event.preventDefault()
+                    commitHex()
+                  } else if (event.key === 'Escape' && (hexDraft !== null || hexError !== null)) {
+                    event.preventDefault()
+                    event.stopPropagation()
+                    setHexDraft(null)
+                    setHexError(null)
+                  }
+                }}
               />
+              {hexError && (
+                <span id={hexErrorId} role="status" className="k-tray-hex-error">
+                  {hexError}
+                </span>
+              )}
             </div>
           </div>
         </div>

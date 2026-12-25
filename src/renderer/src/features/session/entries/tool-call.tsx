@@ -31,10 +31,10 @@ import { useToolCard } from '@renderer/features/slots/tool-card'
 import { ToolCard } from '@renderer/features/slots/tool-slot'
 import { sshExecOfCall } from '../thread-items'
 import { FileAccessDoneBadge } from './file-access-entry'
-import { GeneratedImageGallery } from './generated-images'
+import { DrawingDetails, DrawnGallery } from './generated-images'
 import { thoughtTitle, toolLabel } from './helpers'
 import { MemoryStep } from './memory-entry'
-import { entryPictures, isCompletedImageGenerationTool } from './row-pictures'
+import { drawingOfEntry, drawnTiles, entryPictures, showsDrawn } from './row-pictures'
 import { RowThumbs } from './row-thumbs'
 import { sshNote, sshStepFacts } from './ssh-call'
 import { ThoughtStep, ToolStep } from './themed-step'
@@ -315,9 +315,24 @@ export function StepCard({
     const label = toolLabel(entry, projectPath, entry.status === 'completed')
     const pictures = entryPictures(entry, projectPath)
     const hasBody = toolHasBody(entry, projectPath)
-    const body = <ToolBody sessionId={sessionId} entryId={entry.id} projectPath={projectPath} />
-    const showGeneratedGallery =
-      !rail && !open && pictures.length > 0 && isCompletedImageGenerationTool(entry)
+    const draws = showsDrawn(entry)
+    // On its own, a step has its pictures right below it, open or not.
+    const tiles = draws && !rail ? drawnTiles([entry], projectPath) : null
+    const body = (
+      <>
+        {draws && (
+          <DrawingDetails
+            sessionId={sessionId}
+            entry={entry}
+            projectPath={projectPath}
+            pictures={rail}
+          />
+        )}
+        {(!draws || drawingOfEntry(entry)?.state === 'failed') && (
+          <ToolBody sessionId={sessionId} entryId={entry.id} projectPath={projectPath} />
+        )}
+      </>
+    )
     if (note === undefined && deniedOnItsOwn) {
       note = t('permission.answer.deniedOutsideScope')
     } else if (note === undefined && scopedBy === 'bot') {
@@ -336,7 +351,12 @@ export function StepCard({
         copied={fileAccessResult.copied}
       />
     ) : label.verb && label.target ? (
-      <ToolSummary entry={entry} target={label.target} files={label.files} note={note} />
+      <ToolSummary
+        entry={entry}
+        target={label.target}
+        files={label.files ?? (drawingOfEntry(entry) ? label.target : undefined)}
+        note={note}
+      />
     ) : (
       note
     )
@@ -352,7 +372,7 @@ export function StepCard({
           name={label.verb ?? label.target ?? entry.title}
           summary={summaryNode}
           trail={
-            pictures.length > 0 && !showGeneratedGallery ? (
+            pictures.length > 0 && !tiles ? (
               <RowThumbs sessionId={sessionId} pictures={pictures} />
             ) : undefined
           }
@@ -374,9 +394,7 @@ export function StepCard({
             false
           )}
         </ToolStep>
-        {showGeneratedGallery && (
-          <GeneratedImageGallery sessionId={sessionId} pictures={pictures} />
-        )}
+        {tiles && <DrawnGallery sessionId={sessionId} tiles={tiles} />}
       </>
     )
   }

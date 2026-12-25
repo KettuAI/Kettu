@@ -4,20 +4,22 @@
 /** Whether a computer is connected, as last known. */
 export interface HostReach {
   online: boolean
+  /** True when the host is intentionally in standby and wakes transparently on demand. */
+  onDemand?: true
   /** The last question about it got no answer, so `online` and the rest are from before. */
   stale?: true
   /** It got none because macOS paused the app there, which holds the connections. */
   paused?: true
 }
 
-/** Whether work can go to the computer now. */
+/** Whether work can go to the computer now (online, or standby that wakes on demand). */
 export function hostReachable(host: HostReach): boolean {
-  return host.online && host.stale !== true
+  return (host.online || host.onDemand === true) && host.stale !== true
 }
 
 /** A computer's state in a tool's list. */
 export function hostStateText(host: HostReach): string {
-  const known = host.online ? 'online' : 'offline'
+  const known = host.online ? 'online' : host.onDemand ? 'standby (wakes on demand)' : 'offline'
   return host.stale ? `cannot be checked right now, ${known} when last seen` : known
 }
 
@@ -45,6 +47,7 @@ export function unansweredCall(message: string, paused: boolean): string {
 export function reachFields(host: HostReach): HostReach {
   return {
     online: host.online,
+    ...(host.onDemand && !host.online ? { onDemand: true } : {}),
     ...(host.stale ? { stale: true } : {}),
     ...(host.paused ? { paused: true } : {}),
   }
@@ -67,6 +70,7 @@ export function staleHost<T extends HostReach & { load: unknown }>(host: T, paus
 /** A computer that just came online or went offline, which is news enough to trust again. */
 export function seenHost<T extends HostReach>(host: T, online: boolean): T {
   const seen = { ...host, online }
+  if (online) delete seen.onDemand
   delete seen.stale
   delete seen.paused
   return seen

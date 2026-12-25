@@ -15,6 +15,8 @@ import { carriedEffort } from '@shared/effort'
 import { mcpCallOf } from '@shared/mcp-call'
 import type { Platform } from '@shared/platform'
 import type { ConfigOption, PendingElicitation, TokenTotals, ToolEntry } from '@shared/thread'
+import { claudeGoesTo } from '../agent-gateway/config'
+import { claudeModelsOn, type GatewayModelList } from '../agent-gateway/listing'
 import {
   AgentRequestError,
   optionAnswer,
@@ -1948,8 +1950,10 @@ export class ClaudeConnection implements AgentConnection {
       customEndpoint: usesCustomClaudeEndpoint(env as Env, effectiveSettings, cliPlatform),
     })
     // Kettu reads the models of its own providers itself, and a bare session shows no list.
+    let gatewayModels: Promise<GatewayModelList | null> | undefined
     if (!options.providerLaunch && !bare) {
       listGatewayModels(env as Env, effectiveSettings, cliPlatform)
+      gatewayModels = this.context.hooks.gatewayModels?.()
     }
     // Written last, so nothing that could still fail leaves them behind.
     const launchFiles: string[] = []
@@ -2148,10 +2152,13 @@ export class ClaudeConnection implements AgentConnection {
       const accountSettings = forwardedUserSettings ?? (held ? {} : settings.values)
       this.reportAccount(init.account, accountSettings)
     }
-    session.models = namedAsLaunched(
-      init.models ?? [],
-      settings.values.modelPicker,
-      providerFlagEnv ?? {},
+    const gateway = (await gatewayModels) ?? null
+    session.models = claudeModelsOn(
+      namedAsLaunched(init.models ?? [], settings.values.modelPicker, providerFlagEnv ?? {}),
+      // A folder's own settings may send its sessions elsewhere.
+      gateway && claudeGoesTo(gateway.address, env as Env, effectiveSettings, cliPlatform)
+        ? gateway
+        : null,
     )
     const model =
       options.providerLaunch?.claudeFlagEnv?.ANTHROPIC_MODEL ??

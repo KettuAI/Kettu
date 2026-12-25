@@ -1508,6 +1508,23 @@ describe('createValidators', () => {
     rejects(() => windows['paths.mkdir']({ parent: 'C:\\Users\\me', name: 'CON' }))
     rejects(() => windows['paths.mkdir']({ parent: 'C:\\Users\\me', name: 'bad:name' }))
     rejects(() => windows['paths.mkdir']({ parent: 'C:\\Users\\me', name: 'trailing.' }))
+
+    const linux = createValidators('linux')
+    expect(linux['paths.mkdir']({ parent: '/home/me', name: '\u6f22'.repeat(85) })).toEqual({
+      parent: '/home/me',
+      name: '\u6f22'.repeat(85),
+    })
+    rejects(() => linux['paths.mkdir']({ parent: '/home/me', name: '\u6f22'.repeat(86) }))
+    expect(posix['paths.mkdir']({ parent: '/Users/me', name: '\u6f22'.repeat(200) })).toEqual({
+      parent: '/Users/me',
+      name: '\u6f22'.repeat(200),
+    })
+    expect(windows['paths.mkdir']({ parent: 'C:\\Users\\me', name: '\u6f22'.repeat(200) })).toEqual(
+      {
+        parent: 'C:\\Users\\me',
+        name: '\u6f22'.repeat(200),
+      },
+    )
   })
 
   it('requires an absolute project path to archive or unarchive a project', () => {
@@ -1549,8 +1566,15 @@ describe('createValidators', () => {
 
     const pinGroup = posix['projects.pinGroup']
     expect(pinGroup({ id: 'grp-1', pinned: true })).toEqual({ id: 'grp-1', pinned: true })
+    expect(pinGroup({ id: 'grp-1', pinned: true, pinnedAt: 12345 })).toEqual({
+      id: 'grp-1',
+      pinned: true,
+      pinnedAt: 12345,
+    })
     rejects(() => pinGroup({ id: 'bad id', pinned: true }))
     rejects(() => pinGroup({ id: 'grp-1', pinned: 'yes' }))
+    rejects(() => pinGroup({ id: 'grp-1', pinned: true, pinnedAt: -1 }))
+    rejects(() => pinGroup({ id: 'grp-1', pinned: true, pinnedAt: '12345' }))
   })
 
   it('requires absolute project paths, or null for the end, to move a project', () => {

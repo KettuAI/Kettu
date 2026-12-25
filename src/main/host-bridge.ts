@@ -22,7 +22,7 @@ import {
   type RemoteToolUnarchiveResult,
 } from '@shared/host-dispatch'
 import { formatPortErrorMessage, isPortError } from '@shared/port-rpc'
-import { hostDisplayName, type HostStatus } from '@shared/remote/hosts'
+import { hostDisplayName, isHostOnDemandStandby, type HostStatus } from '@shared/remote/hosts'
 import type { SessionSnapshot } from '@shared/thread'
 import { remoteHostSupportsArchivedSessionsLazy } from './bot-remote-dispatch'
 import { botMessageNeedsUpdate, messageNeedsUpdate } from './outdated-host'
@@ -147,6 +147,7 @@ function bareTarget(host: HostStatus, online: boolean): HostBridgeTarget {
     name: hostDisplayName(host),
     platform: host.platform,
     online,
+    ...(!online && isHostOnDemandStandby(host) ? { onDemand: true as const } : {}),
     self: false,
     projects: [],
     agents: [],
@@ -344,6 +345,8 @@ export async function handleHostBridgeCall(params: {
   ) => Promise<unknown> | unknown
   /** Optional per-host discovery timeout override (ms) forwarded to `listBridgeTargets`. */
   perHostTimeoutMs?: number
+  /** Transparently wakes a standby `on_demand` host and waits until its session port is open. */
+  ensureHostOnline?: (hostId: string) => Promise<boolean>
 }): Promise<HostBridgeAnswer> {
   const {
     call,
@@ -353,6 +356,7 @@ export async function handleHostBridgeCall(params: {
     remoteDesktopAgentCall,
     remoteDesktopAgentControl,
     perHostTimeoutMs,
+    ensureHostOnline,
   } = params
   if (call.kind === 'list_targets') {
     if (call.hostsOnly) {
@@ -361,6 +365,30 @@ export async function handleHostBridgeCall(params: {
     }
     const targets = await listBridgeTargets({ hosts, openHostIds, callHost, perHostTimeoutMs })
     return { ok: true, data: targets }
+  }
+  if (call.kind === 'wake_host') {
+    const known = pairedHosts(hosts).find((host) => host.id === call.hostId)
+    if (!known) {
+      return { ok: false, code: 'not_found', message: `Unknown host "${call.hostId}".` }
+    }
+    let online = openHostIds.has(known.id)
+    if (
+      !online &&
+      ensureHostOnline &&
+      (isHostOnDemandStandby(known) || known.connection.state === 'connecting')
+    ) {
+      online = await ensureHostOnline(known.id)
+    }
+    if (!online) {
+      return { ok: false, code: 'offline', message: `Host "${hostDisplayName(known)}" is offline.` }
+    }
+    const [refreshed] = await listBridgeTargets({
+      hosts: [known],
+      openHostIds: new Set([known.id]),
+      callHost,
+      perHostTimeoutMs,
+    })
+    return { ok: true, data: refreshed ?? bareTarget(known, true) }
   }
   if (call.kind === 'remote_desktop_agent_call') {
     if (!remoteDesktopAgentCall) {
@@ -398,8 +426,18 @@ export async function handleHostBridgeCall(params: {
   }
   if (!openHostIds.has(call.hostId)) {
     const known = hosts.find((host) => host.id === call.hostId)
-    const label = known ? hostDisplayName(known) : call.hostId
-    return { ok: false, code: 'offline', message: `Host "${label}" is offline.` }
+    let woke = false
+    if (
+      known &&
+      ensureHostOnline &&
+      (isHostOnDemandStandby(known) || known.connection.state === 'connecting')
+    ) {
+      woke = await ensureHostOnline(call.hostId)
+    }
+    if (!woke) {
+      const label = known ? hostDisplayName(known) : call.hostId
+      return { ok: false, code: 'offline', message: `Host "${label}" is offline.` }
+    }
   }
   try {
     switch (call.kind) {

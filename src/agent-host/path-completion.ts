@@ -246,7 +246,7 @@ export async function createDirectory(
   }
   const nameProblem = validateFolderName(name, platform)
   if (nameProblem !== null) {
-    throw invalidParams(folderNameErrorMessage(nameProblem))
+    throw invalidParams(folderNameErrorMessage(nameProblem, platform))
   }
 
   const p = api(platform)

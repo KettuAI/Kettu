@@ -1214,6 +1214,7 @@
       "atMost": "最大 {{max}}。",
       "step": "从 {{from}} 起，每次加减 {{step}}。",
       "hex": "{{name}}（十六进制）",
+      "invalidHex": "请输入 3 位或 6 位十六进制颜色（如 #3b82f6）。",
       "providers": "模型服务商",
       "agents": "智能体"
     },

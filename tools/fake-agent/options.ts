@@ -38,6 +38,7 @@ export const SCENARIOS = [
   'artifacts',
   'report',
   'tables',
+  'cards',
   'open-site',
   'browser',
   'device',
@@ -173,6 +174,10 @@ export const SCENARIO_DESCRIPTIONS: Record<ScenarioName, { description: string; 
   report: { description: 'Short Chinese notes between runs of work, then a report' },
   tables: {
     description: 'Five tables: long, wide, long paths and a URL, many columns, and Chinese',
+  },
+  cards: {
+    description: 'Every card an agent can draw in its reply, or only the ones named',
+    hint: 'chart choice ...',
   },
   content: {
     description:
