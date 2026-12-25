@@ -19457,6 +19457,7 @@ export class SessionManager {
 
     if (typeof connection.newSession === 'function' && !connection.isClosed) {
       let createdId: string | null = null
+      const releaseHidden = runtime.beginHiddenSession?.()
       try {
         const opened = await connection.newSession(projectPath, { hidden: 'options' })
         createdId = opened.sessionId
@@ -19469,8 +19470,12 @@ export class SessionManager {
       } catch {
         // Fall through to cached config if probing fails.
       } finally {
-        if (createdId && runtime.init.capabilities.closeSession && !connection.isClosed) {
-          await connection.closeSession(createdId).catch(() => {})
+        try {
+          if (createdId && runtime.init.capabilities.closeSession && !connection.isClosed) {
+            await connection.closeSession(createdId).catch(() => {})
+          }
+        } finally {
+          releaseHidden?.()
         }
       }
     }
@@ -25356,6 +25361,7 @@ export class SessionManager {
     let breakdown: ContextBreakdown | null
     if (connection.readContext) {
       let options: SessionOptions | undefined
+      const releaseHidden = runtime.beginHiddenSession?.()
       try {
         // A query opened to read gets what an attach hands the agent, so that what Kettu adds,
         // its MCP servers above all, counts as the next turn sends it.
@@ -25364,6 +25370,7 @@ export class SessionManager {
       } catch (error) {
         throw agentError(error)
       } finally {
+        releaseHidden?.()
         // Release only the ephemeral readContext lease; never disturb the live session's token.
         options?.providerLaunch?.bridgeLease?.release()
         if (!this.live.has(sessionId)) this.deps.mcp?.detached(sessionId)

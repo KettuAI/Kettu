@@ -472,6 +472,7 @@ export class AgentManager {
       programVersion: (h, spec) => this.programVersion(h, spec),
       startEnv: (slot) => this.startEnv(slot),
       driver: (slot) => this.driver(slot),
+      liveCount: (slot) => this.liveCount(slot),
       sessionsChanged: (agentId) => this.sessionsChanged(agentId),
       stopProcess: (slot) => this.stopProcess(slot),
       setAccount: (slot, account, options) => this.setAccount(slot, account, options),
@@ -515,6 +516,9 @@ export class AgentManager {
       detectAll: () => this.detectAll(),
       ensureReady: (agentId) => this.ensureReady(agentId),
       startEnv: (slot) => this.startEnv(slot),
+      liveCount: (slot) => this.liveCount(slot),
+      activeCount: (slot) => this.activeCount(slot),
+      busyCount: (slot) => this.busyCount(slot),
       sessionsChanged: (agentId) => this.sessionsChanged(agentId),
       stopProcess: (slot) => this.stopProcess(slot),
       isOfficialDisabled: (agentId) => this.isOfficialDisabled(agentId),
@@ -1342,7 +1346,10 @@ export class AgentManager {
   private clearClosed(slot: Slot): Promise<void> {
     slot.clearing ??= this.stopProcess(slot)
       .then(() => {
-        if (slot.runtime?.connection.isClosed) slot.runtime = null
+        if (slot.runtime?.connection.isClosed) {
+          slot.runtime = null
+          slot.hiddenSessions.clear()
+        }
       })
       .finally(() => (slot.clearing = null))
     return slot.clearing
@@ -1798,6 +1805,7 @@ export class AgentManager {
             kettu: this.kettuOn(agentId),
             used: (turn, sessionId) => this.deps.hiddenUsage?.(agentId, turn, sessionId),
             refusedModels: () => this.refusedLightModels.of(agentId, accountKey(slot)),
+            beginHiddenSession: () => this.trackHiddenSession(slot, runtime),
           }
           started = runtime
           slot.init = init
@@ -1890,7 +1898,10 @@ export class AgentManager {
           if (slot.launched === launched) slot.launched = null
           const exit = exitedInfo ?? info
           if (started) {
-            if (slot.runtime === started) slot.runtime = null
+            if (slot.runtime === started) {
+              slot.runtime = null
+              slot.hiddenSessions.clear()
+            }
             this.configWatch.clearOpenCodeRuntimeState(slot)
             this.configWatch.clearCodexRuntimeState(slot)
             this.configWatch.clearClaudeRuntimeState(slot)
@@ -2353,6 +2364,7 @@ export class AgentManager {
     if (slot.launched !== launched) return
     slot.launched = null
     slot.runtime = null
+    slot.hiddenSessions.clear()
     slot.terminatingLaunched = null
     slot.livenessCheck = null
     const unresponsiveReason = slot.unresponsiveReason
@@ -2581,9 +2593,42 @@ export class AgentManager {
     }
   }
 
-  /** The sessions open with any of the harness's agents. */
+  /** Connected user sessions plus active hidden sessions running on `slot`. */
+  private liveCount(slot: Slot): number {
+    return this.hooks.liveSessions(slot.id) + slot.hiddenSessions.size
+  }
+
+  /** Active user sessions (excluding un-adopted prepared drafts) plus active hidden sessions. */
+  private activeCount(slot: Slot): number {
+    return (
+      (this.hooks.activeSessions ?? this.hooks.liveSessions)(slot.id) + slot.hiddenSessions.size
+    )
+  }
+
+  /** Busy user sessions plus active hidden sessions running on `slot`. */
+  private busyCount(slot: Slot): number {
+    return (this.hooks.busySessions ?? this.hooks.liveSessions)(slot.id) + slot.hiddenSessions.size
+  }
+
+  /** Tracks one hidden session on `runtime` until released, keeping idle stops and restarts off. */
+  private trackHiddenSession(slot: Slot, runtime: AgentRuntime): () => void {
+    if (slot.runtime !== runtime) return () => {}
+    const token = Symbol('hidden-session')
+    slot.hiddenSessions.add(token)
+    this.sessionsChanged(slot.id)
+    let released = false
+    return () => {
+      if (released) return
+      released = true
+      if (!slot.hiddenSessions.delete(token)) return
+      if (slot.runtime !== runtime) return
+      this.sessionsChanged(slot.id)
+    }
+  }
+
+  /** The sessions open with any of the harness's agents, including active hidden sessions. */
   private liveSessionsOf(h: Harness): number {
-    return this.agentsOf(h).reduce((sum, slot) => sum + this.hooks.liveSessions(slot.id), 0)
+    return this.agentsOf(h).reduce((sum, slot) => sum + this.liveCount(slot), 0)
   }
 
   /**
@@ -4154,8 +4199,7 @@ export class AgentManager {
       Boolean(slot.launched || slot.starting || this.givenUpRuns(slot)),
     )
     if (!hasRunning) return
-    const busyCountOf = (slot: Slot): number =>
-      (this.hooks.busySessions ?? this.hooks.liveSessions)(slot.id)
+    const busyCountOf = (slot: Slot): number => this.busyCount(slot)
     if (agents.some((slot) => busyCountOf(slot) > 0)) {
       throw new HostError('busy', t('agent.closeSessionsFirst', { agent: h.def.name }))
     }
@@ -4874,12 +4918,12 @@ export class AgentManager {
     const slot = this.slots.get(agentId)
     if (!slot) return
     this.usageLimits.scheduleDeferredLimitsFlush(slot)
-    const live = this.hooks.liveSessions(agentId)
+    const live = this.liveCount(slot)
     if (live === 0 && slot.openCodeRestartPending && !this.stopped) {
       this.configWatch.scheduleOpenCodePendingFlush(slot)
       return
     }
-    const busy = (this.hooks.busySessions ?? this.hooks.liveSessions)(agentId)
+    const busy = this.busyCount(slot)
     if (busy === 0 && slot.proxyRestartPending && !this.stopped) {
       this.configWatch.scheduleProxyPendingFlush(slot)
       return
@@ -4911,7 +4955,7 @@ export class AgentManager {
     }
     slot.idleTimer ??= setTimeout(() => {
       slot.idleTimer = null
-      if (this.hooks.liveSessions(agentId) === 0 && !slot.signInAbort) {
+      if (this.liveCount(slot) === 0 && !slot.signInAbort) {
         this.deps.diagnostics.event(agentId, 'idle stop')
         void this.stop(agentId)
       }
@@ -4925,7 +4969,7 @@ export class AgentManager {
   sessionActivityChanged(agentId: AgentId): void {
     const slot = this.slots.get(agentId)
     if (!slot) return
-    const busy = (this.hooks.busySessions ?? this.hooks.liveSessions)(agentId)
+    const busy = this.busyCount(slot)
     const agyBusy =
       slot.def.id === 'antigravity'
         ? (this.hooks.activeTurnSessions ?? this.hooks.busySessions ?? this.hooks.liveSessions)(
@@ -4950,11 +4994,11 @@ export class AgentManager {
     if (
       !this.stopped &&
       ((busy === 0 && slot.claudeRefreshPending) ||
-        (this.hooks.liveSessions(agentId) === 0 && slot.claudeRestartPending))
+        (this.liveCount(slot) === 0 && slot.claudeRestartPending))
     ) {
       this.configWatch.scheduleClaudePendingFlush(slot)
     }
-    if (!this.stopped && this.hooks.liveSessions(agentId) === 0 && slot.unhealthyRestartPending) {
+    if (!this.stopped && this.liveCount(slot) === 0 && slot.unhealthyRestartPending) {
       this.scheduleUnhealthyPendingFlush(slot)
     }
   }
@@ -4966,15 +5010,15 @@ export class AgentManager {
   async recycleUnhealthy(agentId: AgentId, reason = 'unhealthy subprocess'): Promise<void> {
     const slot = this.slots.get(agentId)
     if (!slot || !slot.runtime || this.stopped) return
-    const live = this.hooks.liveSessions(agentId)
-    const busy = (this.hooks.busySessions ?? this.hooks.liveSessions)(agentId)
+    const live = this.liveCount(slot)
+    const busy = this.busyCount(slot)
     if (live === 0 && busy === 0) {
       slot.unhealthyRestartPending = false
       this.deps.diagnostics.event(agentId, 'unhealthy recycle', reason)
       await this.stopProcess(slot)
       return
     }
-    if (!slot.runtime.init.capabilities.closeSession) {
+    if (!slot.runtime.init.capabilities.closeSession || slot.hiddenSessions.size > 0) {
       slot.unhealthyRestartPending = true
     }
   }
@@ -4988,8 +5032,8 @@ export class AgentManager {
     slot.unhealthyIdleFlush = (async () => {
       try {
         if (this.stopped || !slot.unhealthyRestartPending) return
-        if (this.hooks.liveSessions(slot.id) > 0) return
-        if ((this.hooks.busySessions ?? this.hooks.liveSessions)(slot.id) > 0) return
+        if (this.liveCount(slot) > 0) return
+        if (this.busyCount(slot) > 0) return
         slot.unhealthyRestartPending = false
         if (slot.runtime) {
           this.deps.diagnostics.event(slot.id, 'unhealthy recycle', 'idle after poisoned state')
@@ -5146,6 +5190,7 @@ export class AgentManager {
     slot.runtime?.connection.close()
     slot.launched = null
     slot.runtime = null
+    slot.hiddenSessions.clear()
     slot.terminatingLaunched = null
     slot.livenessCheck = null
     const unresponsiveReason = slot.unresponsiveReason
@@ -6390,7 +6435,7 @@ export class AgentManager {
         claudeCheck = await this.configWatch.inspectClaudeConfig(slot, folder)
         if (claudeCheck.needsRead) {
           await this.configWatch.reconcileClaudeRuntime(slot, claudeCheck)
-          const busyCount = (this.hooks.busySessions ?? this.hooks.liveSessions)(agentId)
+          const busyCount = this.busyCount(slot)
           if (slot.runtime && busyCount > 0 && !start) {
             // 存在忙碌会话时延迟后台刷新，避免在回合执行中抢占资源或干扰正在运行的会话。
             slot.claudeRefreshPending = true
@@ -6496,12 +6541,7 @@ export class AgentManager {
       log(`could not read its options: ${agentError(error).message}`)
       return null
     } finally {
-      if (
-        autoStartedForConfig &&
-        !wasRunning &&
-        slot.runtime &&
-        this.hooks.liveSessions(agentId) === 0
-      ) {
+      if (autoStartedForConfig && !wasRunning && slot.runtime && this.liveCount(slot) === 0) {
         this.sessionsChanged(agentId)
       }
     }
@@ -6742,6 +6782,7 @@ export class AgentManager {
     const maxAttempts =
       isAgy && options?.retryDegradedAgy === true && runtime.init.capabilities.closeSession ? 2 : 1
 
+    const releaseHidden = runtime.beginHiddenSession?.()
     if (isAgy) slot.agyProbingOptions = true
     try {
       for (let attempt = 0; attempt < maxAttempts; attempt++) {
@@ -6886,6 +6927,7 @@ export class AgentManager {
         }
 
         if (emptyAgyConfig) {
+          releaseHidden?.()
           if (!runtime.init.capabilities.closeSession) {
             await this.recycleUnhealthy(agentId, 'empty model table on hidden session/new').catch(
               () => {},
@@ -6901,6 +6943,7 @@ export class AgentManager {
       }
       return null
     } finally {
+      releaseHidden?.()
       if (isAgy) slot.agyProbingOptions = false
     }
   }
@@ -7103,7 +7146,7 @@ export class AgentManager {
 
   /** 判断终端登录结束后是否应先停掉无活跃会话的空转进程，避免旧进程缓存登录前的未登录态。 */
   private shouldRestartIdleAfterSignIn(slot: Slot): boolean {
-    if (!slot.runtime || this.hooks.liveSessions(slot.id) > 0) return false
+    if (!slot.runtime || this.liveCount(slot) > 0) return false
     return ![
       'codex',
       'claude-code',
@@ -8197,10 +8240,7 @@ export class AgentManager {
       }
       // Stop an idle runtime before removing local credentials so the child process does not
       // hold token files open (especially on Windows without delete sharing).
-      if (
-        (slot.runtime || slot.launched || slot.starting) &&
-        this.hooks.liveSessions(agentId) === 0
-      ) {
+      if ((slot.runtime || slot.launched || slot.starting) && this.liveCount(slot) === 0) {
         await this.stopProcess(slot)
       }
       try {
@@ -8388,7 +8428,7 @@ export class AgentManager {
     }
     slot.signInAbort?.abort()
     await this.hooks.accountChanged(agentId)
-    if (slot.runtime && this.hooks.liveSessions(agentId) === 0) {
+    if (slot.runtime && this.liveCount(slot) === 0) {
       await this.stopProcess(slot)
     }
     const env = this.deps.env.agentEnv(agentId)
@@ -8666,12 +8706,12 @@ export class AgentManager {
     if (slot.def.id === 'antigravity') this.usageLimits.decideSignIn(slot)
     await this.credentialsChanged(slot)
     if (slot.def.id === 'opencode' && slot.runtime) {
-      const activeCount = (this.hooks.activeSessions ?? this.hooks.liveSessions)(slot.id)
+      const activeCount = this.activeCount(slot)
       if (activeCount === 0) {
         if (this.hooks.liveSessions(slot.id) > 0 && this.hooks.dropPrepared) {
           await this.hooks.dropPrepared(slot.id)
         }
-        if (this.hooks.liveSessions(slot.id) === 0) {
+        if (this.liveCount(slot) === 0) {
           await this.stopProcess(slot)
         } else {
           slot.openCodeRestartPending = true
@@ -8692,12 +8732,12 @@ export class AgentManager {
   async openCodeSkillsChanged(): Promise<void> {
     for (const slot of this.slots.values()) {
       if (slot.def.id !== 'opencode' || !slot.runtime) continue
-      const activeCount = (this.hooks.activeSessions ?? this.hooks.liveSessions)(slot.id)
+      const activeCount = this.activeCount(slot)
       if (activeCount === 0) {
         if (this.hooks.liveSessions(slot.id) > 0 && this.hooks.dropPrepared) {
           await this.hooks.dropPrepared(slot.id)
         }
-        if (this.hooks.liveSessions(slot.id) === 0) {
+        if (this.liveCount(slot) === 0) {
           await this.stopProcess(slot)
         } else {
           slot.openCodeRestartPending = true
@@ -8734,7 +8774,7 @@ export class AgentManager {
     if (
       (options?.afterSignIn || prevFileKey !== state.fileKey) &&
       slot.runtime &&
-      this.hooks.liveSessions(slot.id) === 0
+      this.liveCount(slot) === 0
     ) {
       await this.stopProcess(slot)
     }
@@ -9041,7 +9081,7 @@ export class AgentManager {
     slot.signIn = 'unknown'
     slot.credentialExpired = false
     await this.hooks.accountChanged(slot.id)
-    if (slot.runtime && this.hooks.liveSessions(slot.id) === 0) await this.stopProcess(slot)
+    if (slot.runtime && this.liveCount(slot) === 0) await this.stopProcess(slot)
     this.emit(slot)
   }
 
@@ -10054,7 +10094,7 @@ export class AgentManager {
       this.deps.diagnostics.event(slot.id, 'agy model table error', text.trim().slice(0, 200))
       if (!slot.runtime.init.capabilities.closeSession || this.hooks.liveSessions(slot.id) === 0) {
         slot.unhealthyRestartPending = true
-        if (this.hooks.liveSessions(slot.id) === 0) {
+        if (this.liveCount(slot) === 0) {
           this.scheduleUnhealthyPendingFlush(slot)
         }
       }
