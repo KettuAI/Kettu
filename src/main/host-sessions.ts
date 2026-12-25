@@ -8,7 +8,12 @@
 import { MessageChannelMain, type MessagePortMain, type WebContents } from 'electron'
 import type { BotWorkspaceFileContent, DeviceBotWorkspaceFileContent } from '@shared/bots'
 import type { DeviceFileContent, FileContent } from '@shared/files'
-import { isOtherHostMethod, type FromHosts, type HostSessionMessage } from '@shared/host-sessions'
+import {
+  isOtherHostMethod,
+  REMOTE_HOST_CALL_TIMEOUT_MS,
+  type FromHosts,
+  type HostSessionMessage,
+} from '@shared/host-sessions'
 import type { MediaFile, MediaGrant, MediaOpenResult } from '@shared/media'
 import type { PortError } from '@shared/port-rpc'
 import { DEVICE_ID } from '@shared/remote/device'
@@ -22,6 +27,9 @@ const log = createLogger('host-sessions')
 
 /** How long a request waits for a host whose first connection is under way. */
 export const HOLD_MS = 20_000
+
+/** Fallback ceiling for in-flight RPCs to a connected host (shared with daemon host pool). */
+export const CALL_TIMEOUT_MS = REMOTE_HOST_CALL_TIMEOUT_MS
 
 /** Requests held for one host while it connects; more fail at once. */
 const MAX_HELD = 500
@@ -161,6 +169,7 @@ interface InFlight {
   hostId: string
   method: string
   asker: Asker
+  timer: ReturnType<typeof setTimeout>
 }
 
 interface Held {
@@ -202,6 +211,8 @@ export interface HostSessionsOptions {
   /** A port pair, which tests replace. */
   channel?: () => { port1: RelayPort; port2: RelayPort }
   holdMs?: number
+  /** Custom fallback timeout (ms) for in-flight RPCs; defaults to CALL_TIMEOUT_MS. */
+  callTimeoutMs?: number
   /** A host's `browser.call` event, for this computer's page of its session; windows never see it. */
   browserCall?(hostId: string, call: unknown): void
   /** A host's `browser.originDecided` event, for that page too. */
@@ -418,6 +429,10 @@ export class HostSessions {
   /** Kettu quits: every port closes. */
   close(): void {
     for (const [hostId, port] of [...this.hosts]) this.ended(hostId, port)
+    for (const [mainId, request] of [...this.inFlight]) {
+      clearTimeout(request.timer)
+      this.inFlight.delete(mainId)
+    }
     this.waking.clear()
     for (const hostId of [...this.openWaiters.keys()]) this.resolveOpenWaiters(hostId, false)
     for (const hostId of [...this.held.keys()]) this.failHeld(hostId)
@@ -449,6 +464,7 @@ export class HostSessions {
     }
     for (const [mainId, request] of [...this.inFlight]) {
       if (request.hostId !== hostId) continue
+      clearTimeout(request.timer)
       this.inFlight.delete(mainId)
       request.asker.answer({ type: 'error', error: endedError })
     }
@@ -462,7 +478,10 @@ export class HostSessions {
     if (!this.windows.delete(window)) return
     window.leave?.()
     for (const [mainId, request] of [...this.inFlight]) {
-      if (request.asker.window === window) this.inFlight.delete(mainId)
+      if (request.asker.window === window) {
+        clearTimeout(request.timer)
+        this.inFlight.delete(mainId)
+      }
     }
     for (const [hostId, list] of this.held) {
       const kept = list.filter((held) => {
@@ -663,7 +682,24 @@ export class HostSessions {
     const port = this.hosts.get(hostId)
     if (!port) return asker.answer({ type: 'error', error: offline() })
     const mainId = this.nextId++
-    this.inFlight.set(mainId, { hostId, method, asker })
+    const timeoutMs = this.options.callTimeoutMs ?? CALL_TIMEOUT_MS
+    const timer = setTimeout(() => {
+      const pending = this.inFlight.get(mainId)
+      if (!pending) return
+      this.inFlight.delete(mainId)
+      const released = pending.method === 'media.read' && this.releaseMediaRead(hostId, mainId)
+      pending.asker.answer({
+        type: 'error',
+        error: {
+          code: 'timeout',
+          message: 'The remote host request timed out.',
+          log: `Remote host request "${method}" timed out after ${timeoutMs} ms`,
+        },
+      })
+      if (released) this.drainMediaReads(hostId)
+    }, timeoutMs)
+    timer.unref?.()
+    this.inFlight.set(mainId, { hostId, method, asker, timer })
     if (method === 'media.read') {
       let active = this.mediaReadsInFlight.get(hostId)
       if (!active) {
@@ -675,12 +711,15 @@ export class HostSessions {
     try {
       port.postMessage({ type: 'request', id: mainId, method, params })
     } catch (error) {
-      this.inFlight.delete(mainId)
+      clearTimeout(timer)
+      const removed = this.inFlight.delete(mainId)
       const released = method === 'media.read' && this.releaseMediaRead(hostId, mainId)
-      asker.answer({
-        type: 'error',
-        error: { code: 'invalid_params', message: (error as Error).message },
-      })
+      if (removed) {
+        asker.answer({
+          type: 'error',
+          error: { code: 'invalid_params', message: (error as Error).message },
+        })
+      }
       if (released) this.drainMediaReads(hostId)
     }
   }
@@ -726,6 +765,7 @@ export class HostSessions {
         if (releasedMediaRead) this.drainMediaReads(hostId)
         return
       }
+      clearTimeout(request.timer)
       this.inFlight.delete(message.id as number)
       if (message.type === 'response') {
         this.learnSessionsFromResponse(hostId, request.method, message.result)
