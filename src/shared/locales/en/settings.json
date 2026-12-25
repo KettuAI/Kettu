@@ -687,6 +687,11 @@
       "description": "Show code blocks longer than 20 lines in full instead of collapsing them. Individual blocks can still be collapsed.",
       "keywords": "code block expand collapse fold unfold long lines show more"
     },
+    "powerSaving": {
+      "name": "Power saving",
+      "description": "Stops every animation and draws replies in larger steps, so Kettu uses less of the processor and the graphics. For this computer only.",
+      "keywords": "power saving battery saver low power energy performance cpu gpu animation motion slow lag"
+    },
     "reduceMotion": {
       "name": "Reduce motion",
       "description": "System follows macOS. Always removes movement everywhere.",
