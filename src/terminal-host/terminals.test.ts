@@ -3379,6 +3379,73 @@ describe('restart lifecycle races and spawn failure rollback (#6156, #6157)', ()
     expect(ptys[1]!.written).toEqual(['echo back\r'])
     await manager.dispose()
   })
+
+  it.each([
+    ['reply', REPLY],
+    ['script', SCRIPT],
+  ] as const)(
+    'keeps the terminal alive when restarted while a %s command is still waiting to be typed',
+    async (_label, call) => {
+      const { manager, ptys, events } = setupRestartHost()
+      const pendingRun = manager.agentCall(call)
+      await vi.advanceTimersByTimeAsync(0)
+
+      const listed = await manager.list()
+      expect(listed).toHaveLength(1)
+      const id = listed[0]!.id
+      expect(ptys).toHaveLength(1)
+      expect(ptys[0]!.written).toEqual([])
+
+      const restarted = await manager.restart(id)
+      const runAnswer = await pendingRun
+
+      expect(restarted.id).toBe(id)
+      expect(restarted.exitCode).toBeNull()
+      expect(runAnswer).toMatchObject({ error: { code: 'stopped' } })
+      expect(events.some((event) => event.kind === 'removed')).toBe(false)
+      expect(await manager.list()).toHaveLength(1)
+      expect(ptys).toHaveLength(2)
+      expect(ptys[0]!.written).toEqual([])
+      expect(ptys[1]!.written).toEqual([])
+
+      manager.input(id, 'echo fresh\r')
+      expect(ptys[1]!.written).toEqual(['echo fresh\r'])
+      await manager.dispose()
+    },
+  )
+
+  it('still closes the terminal and reports noMultiline or shellExited when a pending reply block fails normally', async () => {
+    // 1. Multiline reply command without bracketed paste still kills the terminal and reports noMultiline.
+    {
+      const { manager, ptys, events } = setupRestartHost()
+      const pending = manager.agentCall({ ...REPLY, command: 'echo one\necho two' })
+      await vi.advanceTimersByTimeAsync(0)
+      ptys[0]!.emit('$ ')
+      await vi.advanceTimersByTimeAsync(3500)
+      const answer = await pending
+      expect(answer).toMatchObject({
+        error: { code: 'failed', message: expect.stringMatching(/several lines/i) },
+      })
+      expect(await manager.list()).toEqual([])
+      expect(events.some((event) => event.kind === 'removed')).toBe(true)
+      await manager.dispose()
+    }
+
+    // 2. Shell exiting before printing a prompt still kills the terminal and reports shellExited.
+    {
+      const { manager, ptys, events } = setupRestartHost()
+      const pending = manager.agentCall(REPLY)
+      await vi.advanceTimersByTimeAsync(0)
+      ptys[0]!.emitExit(1)
+      const answer = await pending
+      expect(answer).toMatchObject({
+        error: { code: 'failed', message: expect.stringMatching(/shell has exited/i) },
+      })
+      expect(await manager.list()).toEqual([])
+      expect(events.some((event) => event.kind === 'removed')).toBe(true)
+      await manager.dispose()
+    }
+  })
 })
 
 describe('terminal attach dimensions and pending flush', () => {

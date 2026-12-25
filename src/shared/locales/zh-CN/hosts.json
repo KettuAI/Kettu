@@ -66,7 +66,8 @@
       "control": "里面有控制字符",
       "invisible": "里面有不可见字符"
     },
-    "noMultiline": "{{shell}} 不能把多行代码作为一个整体运行。可以复制后逐行运行。"
+    "noMultiline": "{{shell}} 不能把多行代码作为一个整体运行。可以复制后逐行运行。",
+    "restarted": "命令执行前终端已重启"
   },
   "devices": {
     "notAllowed": "这台电脑不允许设备使用它的移动设备",
