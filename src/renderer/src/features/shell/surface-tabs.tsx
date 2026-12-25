@@ -123,11 +123,10 @@ import {
 } from '@renderer/stores/devices'
 import {
   asksBeforeClose,
-  autoSaveFile,
   closeFileDoc,
   closeFileTab,
   notePanel,
-  useFilesStore,
+  requestCloseFileTab,
 } from '@renderer/stores/files'
 import { useTerminalAllowed } from '@renderer/stores/hosts'
 import { usePluginSurfaces } from '@renderer/stores/plugin-surfaces'
@@ -1092,19 +1091,7 @@ export function SurfaceTabs({
         if (view.sidePane[panel] === 'files' || view.sidePane[panel] === 'file') {
           const activeFile = shownFileTab(view, panel)
           if (activeFile && projectPath) {
-            const open = useFilesStore
-              .getState()
-              .open[projectPath]?.find((f) => f.path === activeFile.id)
-            if ((open?.dirty || open?.saving) && !open.changedOnDisk && !open.agent) {
-              void autoSaveFile(projectPath, activeFile.id).then((saved) => {
-                if (saved) closeFileTab(panel, projectPath, activeFile.id)
-                else if (!asksBeforeClose(panel, projectPath, activeFile.id)) {
-                  closeFileTab(panel, projectPath, activeFile.id)
-                }
-              })
-            } else if (!asksBeforeClose(panel, projectPath, activeFile.id)) {
-              closeFileTab(panel, projectPath, activeFile.id)
-            }
+            requestCloseFileTab(panel, projectPath, activeFile.id)
             return
           }
         }
