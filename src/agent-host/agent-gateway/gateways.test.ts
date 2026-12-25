@@ -22,6 +22,7 @@ const at = (baseUrl: string): ConfiguredGateway => ({
   headers: {},
   file: '/home/me/.claude/settings.json',
   named: new Set(),
+  menu: [],
 })
 
 const fetch = (async (_input: unknown, init?: RequestInit) => {
@@ -108,6 +109,31 @@ describe('AgentGateways', () => {
     const gateways = await start()
     expect(await gateways.offered(AGENT)).toBeNull()
     expect(gateways.view(AGENT)?.trouble).toBeNull()
+  })
+
+  it('starts from the menu the configuration spells out, and follows it but for what the user unticked', async () => {
+    models = ['claude-opus-5-6', 'kimi-k3', 'glm-5.2', 'qwen4-max']
+    const spell = (...menu: string[]) => {
+      configured = { ...at('http://127.0.0.1:8080'), menu, named: new Set(menu) }
+    }
+    spell('kimi-k3[1m]', 'glm-5.2', 'not-listed')
+    const gateways = await start()
+    expect(await offered(gateways)).toEqual(['kimi-k3', 'glm-5.2'])
+    expect(gateways.models(AGENT).models.filter((model) => model.enabled)).toHaveLength(2)
+    gateways.update({ agentId: AGENT, ticks: { ids: ['glm-5.2'], enabled: false } })
+    spell('kimi-k3[1m]', 'glm-5.2', 'qwen4-max')
+    await gateways.refresh(AGENT, true)
+    expect(await offered(gateways)).toEqual(['kimi-k3', 'qwen4-max'])
+    await gateways.flush()
+    expect(await offered(await start())).toEqual(['kimi-k3', 'qwen4-max'])
+    gateways.update({ agentId: AGENT, ticks: { ids: ['glm-5.2'], enabled: true } })
+    expect(await offered(gateways)).toEqual(['kimi-k3', 'glm-5.2', 'qwen4-max'])
+  })
+
+  it('keeps a model the configuration names in the menu of a large catalog', async () => {
+    models = [...Array.from({ length: 60 }, (_, i) => `claude-opus-${i}`), 'odd-one']
+    configured = { ...at('http://127.0.0.1:8080'), named: new Set(['odd-one[1m]']) }
+    expect(await offered(await start())).toContain('odd-one')
   })
 
   it("remembers the user's ticks for this address and for no other", async () => {

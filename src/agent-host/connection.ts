@@ -543,6 +543,12 @@ export type McpServer =
       command: string
       args: string[]
       env: { name: string; value: string }[]
+      /** Tools of the server that an agent runs without asking, where its own settings can say so. */
+      autoAllow?: string[]
+      /** Reversible built-in tools allowed automatically in Auto permission mode. */
+      autoModeAllow?: string[]
+      /** A paragraph for the agent's own instructions, where it takes one. */
+      prompt?: string
       secret?: boolean
       replaces?: string[]
     }
@@ -1090,6 +1096,10 @@ export interface AgentConnection {
   unregister(sessionId: string, target?: SessionTarget, options?: { unload?: boolean }): void
   /** Updates for a session Kettu closed wait for its next register again, like early ones. */
   reopen(sessionId: string): void
+  /** True when the user explicitly disabled or denied Kettu's MCP server in the agent's own config. */
+  readonly kettuMcpDisabled?: boolean
+  /** Re-reads the agent's own config to verify whether Kettu's MCP server is disabled by the user. */
+  refreshKettuMcpDisabled?(): Promise<boolean>
   /** The session `id` runs under: its own if Kettu has it, else the one the agent named. */
   rootOf(id: string): string
 

@@ -283,7 +283,14 @@ export function agyAutoAllowed(servers: readonly McpServer[] | undefined): AgyAu
   const byServer = new Map<string, { always: Set<string>; onAuto: Set<string> }>()
   let hasKettu = false
   for (const server of servers ?? []) {
-    if (server.type === 'stdio') continue
+    if (
+      server.type === 'stdio' &&
+      server.name !== SERVICE_NAME &&
+      !server.autoAllow?.length &&
+      !server.autoModeAllow?.length
+    ) {
+      continue
+    }
     if (server.name === SERVICE_NAME) hasKettu = true
     let bucket = byServer.get(server.name)
     if (!bucket) {

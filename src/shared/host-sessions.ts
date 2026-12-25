@@ -8,6 +8,13 @@ import type { TerminalsRestarted } from './remote/protocol'
 import { REMOTE_DESKTOP_REMOTE_METHODS, type RemoteDesktopEvent } from './remote-desktop'
 import { TERMINAL_METHODS, type TerminalEvent } from './terminal-host'
 
+/**
+ * Shared fallback ceiling for in-flight cross-host RPCs in both Electron main's HostSessions and
+ * the headless daemon's DaemonHostPool; exceeds the 2 min dispatch timeout plus 10 min late-adoption
+ * window so legitimate slow bridge calls are never cut short.
+ */
+export const REMOTE_HOST_CALL_TIMEOUT_MS = 15 * 60_000
+
 const METHODS: ReadonlySet<string> = new Set([
   ...HOST_METHODS,
   ...TERMINAL_METHODS,

@@ -974,6 +974,7 @@ import {
 } from './sessions/notices'
 import { Drawings } from './sessions/drawings'
 import { mcpNote, mcpNotices } from './sessions/mcp-notices'
+import { McpBridgeFallback } from './sessions/mcp-bridge-fallback'
 import { retryWaitState } from './sessions/model-retry'
 import { contextAfterSwitch, providerWindow } from './sessions/model-window'
 import {
@@ -1590,6 +1591,7 @@ export class SessionManager {
     given: (sessionId) => this.deps.mcp?.given?.(sessionId) ?? null,
     log: (message) => this.deps.diagnostics.log('info', message),
   })
+  private readonly mcpBridgeFallback = new McpBridgeFallback()
   private readonly planNotes = new PlanNotes({
     now: () => this.now(),
     waits: (live) =>
@@ -11281,6 +11283,7 @@ export class SessionManager {
     const project = await this.projectGate.projectState(sessionId, record)
     const projectHooks = this.projectGate.projectHooksGate(sessionId)
     const ownRaw = this.kettuServers(sessionId, record, runtime, freshPrefix)
+    if (!options?.aside) this.mcpBridgeFallback.noteHanded(sessionId, ownRaw)
     const own =
       ownRaw.length > 0 && harnessOf(record.agentId) === 'pi' && this.deps.mcp?.directTools
         ? await this.withPiDirectTools(sessionId, record, ownRaw)
@@ -12298,6 +12301,7 @@ export class SessionManager {
           runtime.connection,
           this.suggestModeFor(record, runtime, freshPrefix),
           this.usesPlanTool(record, runtime),
+          this.mcpBridgeFallback.useBridge(record.agentId, runtime, this.deps),
         )
       : []
   }
@@ -12461,7 +12465,7 @@ export class SessionManager {
       sessionId,
       record,
       runtime.connection,
-      runtime.init.capabilities,
+      this.mcpBridgeFallback.transports(record.agentId, runtime, this.deps),
       own.map((server) => server.name),
       project,
       aside,
@@ -12633,6 +12637,7 @@ export class SessionManager {
     }
     live.connection?.unregister(live.record.acpSessionId, live.target, options)
     this.releaseLiveBridgeLease(live)
+    this.mcpBridgeFallback.forgetSession(live.id)
     this.deps.mcp?.detached(live.id)
     this.seqs.set(live.id, live.seq)
     this.live.delete(live.id)
@@ -27250,6 +27255,7 @@ export class SessionManager {
     live.connection = null
     live.connectionAgentId = null
     this.syncIdleRelease()
+    this.mcpBridgeFallback.forgetSession(live.id)
     this.deps.mcp?.detached(live.id)
     const runtime = this.deps.agents.runtime(agentId)
     try {
@@ -27416,9 +27422,7 @@ export class SessionManager {
     const tools = servers.length > 0
     // What the session's own instructions would hold, the plan paragraph with the guide.
     const text = record.instructionsAhead
-      ? servers
-          .flatMap((server) => (server.type === 'stdio' ? [] : (server.prompt ?? [])))
-          .join('\n\n')
+      ? servers.flatMap((server) => server.prompt ?? []).join('\n\n')
       : (this.deps.mcp?.guide(
           record.agentId,
           this.suggestModeFor(record, runtime),
@@ -32782,6 +32786,9 @@ export class SessionManager {
 
   private noticeMcp(live: Live, stopReason: StopReason | null): void {
     if (live.closing || this.stopped || live.record.origin === 'subagent') return
+    if (this.mcpBridgeFallback.noteTurnEndedForLive(live, stopReason, this.deps)) {
+      void this.dropPreparedFor(live.record.agentId)
+    }
     for (const notice of mcpNotices(live, stopReason, this.deps)) {
       const entry = { kind: 'notice' as const, id: this.nextId(live), ...notice }
       this.emit(live, [
