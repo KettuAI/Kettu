@@ -125,6 +125,11 @@ describe('kettu proxy CLI argument parsing (#5159)', () => {
       proxy: { mode: 'custom', url: 'http://127.0.0.1:7897', noProxy: '' },
     })
 
+    expect(parseCommand(['proxy', 'set', 'http://127.0.0.1:7897/'])).toEqual({
+      kind: 'proxy-set',
+      proxy: { mode: 'custom', url: 'http://127.0.0.1:7897', noProxy: '' },
+    })
+
     expect(
       parseCommand([
         'proxy',
@@ -159,6 +164,16 @@ describe('kettu proxy CLI argument parsing (#5159)', () => {
     expect(parseCommand(['proxy', 'set', 'not-a-url']).kind).toBe('usage')
     expect(parseCommand(['proxy', 'set', 'ftp://proxy.example:21']).kind).toBe('usage')
     expect(parseCommand(['proxy', 'set', 'socks5://user:pass@127.0.0.1:1080']).kind).toBe('usage')
+    for (const bad of [
+      'http://127.0.0.1:18080/some/path',
+      'http://127.0.0.1:18080//',
+      'http://127.0.0.1:18080?a=1',
+      'http://127.0.0.1:18080#frag',
+    ]) {
+      const parsed = parseCommand(['proxy', 'set', bad])
+      expect(parsed.kind).toBe('usage')
+      if (parsed.kind === 'usage') expect(parsed.message).toMatch(/path|query|fragment/i)
+    }
     expect(parseCommand(['proxy', 'set', '--mode', 'bogus']).kind).toBe('usage')
     expect(parseCommand(['proxy', 'set', 'http://127.0.0.1:7897', '--mode', 'off']).kind).toBe(
       'usage',
@@ -335,6 +350,23 @@ describe('kettu proxy live control and offline settings.json execution (#5159)',
         proxy: { mode: 'custom', url: 'socks5://u:p@127.0.0.1:1080', noProxy: '' },
       }),
     ).rejects.toThrow(ControlError)
+
+    await expect(
+      callControl(socketPath, 'proxy.set', {
+        proxy: { mode: 'custom', url: 'http://127.0.0.1:18080/some/path', noProxy: '' },
+      }),
+    ).rejects.toThrow(/path, query, or fragment/i)
+
+    // Strips a single trailing slash at the control socket validator.
+    const trailingSlash = await callControl(socketPath, 'proxy.set', {
+      proxy: { mode: 'custom', url: 'http://127.0.0.1:7897/', noProxy: '' },
+    })
+    expect(current).toEqual({
+      mode: 'custom',
+      url: 'http://127.0.0.1:7897',
+      noProxy: '',
+    })
+    expect(trailingSlash.url).toBe('http://127.0.0.1:7897')
   })
 
   it('reads and writes settings.json offline when the daemon is not running', async () => {
