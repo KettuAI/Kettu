@@ -3,15 +3,21 @@ import { MotionGlobalConfig } from 'motion/react'
 import { useState } from 'react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { MediaGrant } from '@shared/media'
+import type { BotView } from '@shared/bots'
 import { TooltipProvider } from '@renderer/components/ui/tooltip'
+import { BotSpacePreview } from '@renderer/features/bots/bot-panel-views'
+import { FilePreview } from '@renderer/features/files/file-preview'
 import type { PlayedMedia } from '@renderer/features/session/media/carried'
 import { LocalAudio } from '@renderer/features/session/media/local-audio'
 import { LocalVideo } from '@renderer/features/session/media/local-video'
 import { MediaViewer } from '@renderer/features/session/media/media-viewer'
 import { usePictureZoom } from '@renderer/features/session/media/picture-zoom'
+import { StageItem } from '@renderer/features/session/media/viewer-stage'
 import { MAX_ZOOM, type Size } from '@renderer/features/session/media/zoom'
 import { ZoomControls } from '@renderer/features/session/media/zoom-controls'
 import { applyLanguage } from '@renderer/lib/i18n'
+import { useBotsStore } from '@renderer/stores/bots'
+import type { OpenFile } from '@renderer/stores/files'
 import { useThreadsStore } from '@renderer/stores/threads'
 import { closedViewer, openViewer } from '@renderer/stores/viewer'
 import { mountGuard, seedStores } from './fixtures'
@@ -209,5 +215,115 @@ describe('The players of a reply', () => {
     play.mockResolvedValue()
     await press()
     expect(screen.queryByText(/not allowed here/)).toBeNull()
+  })
+
+  it('sets playsInline on video players in MediaViewer stage, FilePreview, and BotSpacePreview (#11938)', async () => {
+    MotionGlobalConfig.skipAnimations = true
+    try {
+      const stageView = render(
+        <TooltipProvider>
+          <StageItem
+            itemKey="clip-1"
+            alt="clip.mp4"
+            shown={{
+              state: 'ready',
+              kind: 'video',
+              src: 'kettu-media://clip',
+              mimeType: 'video/mp4',
+            }}
+            stage={{ width: 800, height: 600 }}
+            direction={0}
+            from={null}
+            leaving={false}
+            onLeft={() => {}}
+            onView={() => {}}
+            onBackground={() => {}}
+            onFailed={() => {}}
+            onRetry={() => {}}
+            onControls={() => {}}
+            onVideoReady={() => {}}
+          />
+        </TooltipProvider>,
+        guard.rootOptions,
+      )
+      const stageVideo = stageView.container.querySelector('video')
+      expect(stageVideo).not.toBeNull()
+      expect(stageVideo!.hasAttribute('playsinline')).toBe(true)
+      stageView.unmount()
+
+      const videoFile: OpenFile = {
+        path: 'demo.mp4',
+        line: null,
+        jump: 0,
+        content: {
+          kind: 'media',
+          path: 'demo.mp4',
+          grant: grant('video', 'kettu-media://demo', 'v1'),
+        },
+        error: null,
+        missing: false,
+        dirty: false,
+        changedOnDisk: false,
+        diskVersion: null,
+        diskKind: null,
+        kept: null,
+        saving: false,
+        saveError: null,
+        resets: 0,
+      }
+      const fileView = render(
+        <TooltipProvider>
+          <FilePreview projectPath="/project" panel="p1" file={videoFile} change={undefined} />
+        </TooltipProvider>,
+        guard.rootOptions,
+      )
+      const fileVideo = fileView.container.querySelector('video')
+      expect(fileVideo).not.toBeNull()
+      expect(fileVideo!.hasAttribute('playsinline')).toBe(true)
+      fileView.unmount()
+
+      const originalReadWorkspaceFile = useBotsStore.getState().readWorkspaceFile
+      const readWorkspaceFile = vi.fn(async () => ({
+        path: 'clip.mp4',
+        content: '',
+        binary: true,
+        size: 1000,
+        truncated: false,
+        workspacePath: '/bots/b1',
+        media: grant('video', 'kettu-media://bot-clip', 'v1'),
+      }))
+      useBotsStore.setState({
+        homes: { 'bot-1': null },
+        readWorkspaceFile: readWorkspaceFile as never,
+      })
+      try {
+        const botView = render(
+          <TooltipProvider>
+            <BotSpacePreview
+              bot={{ id: 'bot-1', name: 'Bot', handle: 'bot' } as unknown as BotView}
+              entry={{
+                name: 'clip.mp4',
+                path: 'clip.mp4',
+                kind: 'file',
+                size: 1000,
+                updatedAt: 1,
+              }}
+              currentFolder={null}
+              onBack={() => {}}
+            />
+          </TooltipProvider>,
+          guard.rootOptions,
+        )
+        guard.expectNoCrash('BotSpacePreview')
+        await waitFor(() => expect(botView.container.querySelector('video')).not.toBeNull())
+        const botVideo = botView.container.querySelector('video')!
+        expect(botVideo.hasAttribute('playsinline')).toBe(true)
+        botView.unmount()
+      } finally {
+        useBotsStore.setState({ readWorkspaceFile: originalReadWorkspaceFile })
+      }
+    } finally {
+      MotionGlobalConfig.skipAnimations = false
+    }
   })
 })

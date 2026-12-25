@@ -1925,6 +1925,7 @@ export function BotSpacePreview({
                     key={mediaKey}
                     src={media.url}
                     controls
+                    playsInline
                     preload="metadata"
                     aria-label={entry.name}
                     className="kbs-preview__video"
