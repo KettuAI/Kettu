@@ -2161,5 +2161,73 @@ describe('Per-Bot channel connections', () => {
       expect(connectionOf(FS_KEY, 'bot-dev')).toBeUndefined()
       expect([...store.keys()]).toEqual([winningId])
     })
+
+    it('logs a warning without message text or sender identity when dropping an unrecognized role (#11255)', async () => {
+      const GH = 'p999999999999'
+      const GH_KEY = botChannelKey(GH, 'issues')
+      const issuesChannel = channel(GH, {
+        id: 'issues',
+        title: { en: 'Issues' },
+        shortLabel: 'GH',
+        capabilities: { direct: false, group: true, pairing: false },
+        connection: { fields: [tokenField], ownerIdentity: 'connection' },
+      })
+      installed = [...installed, issuesChannel]
+      bots = bots.map((bot) =>
+        bot.id === 'bot-dev'
+          ? { ...bot, channels: { ...bot.channels, [GH_KEY]: { enabled: true } } }
+          : bot,
+      )
+      await manager.syncAll()
+
+      const connId = await manager.connect('bot-dev', GH_KEY, { botToken: 'pat-test' })
+      logs = []
+
+      const dropped = await manager.handlePluginInbound(GH, {
+        channel: 'issues',
+        connection: connId,
+        dedupId: 'issue-1',
+        chatId: 'org/repo',
+        chatTitle: 'org/repo',
+        isDirect: false,
+        senderId: 'external-user-77',
+        senderLabel: 'AlicePrivateUser',
+        text: 'Secret issue description body',
+        role: 'other',
+      })
+
+      expect(dropped).toEqual({
+        accepted: false,
+        action: 'ignored',
+        botId: 'bot-dev',
+        reason: 'The sender gets no answer',
+      })
+      const roleWarns = logs.filter(
+        (entry) =>
+          entry.level === 'warn' &&
+          entry.message.includes('role=other') &&
+          entry.message.includes(GH_KEY),
+      )
+      expect(roleWarns).toHaveLength(1)
+      expect(roleWarns[0]!.message).not.toContain('Secret issue description body')
+      expect(roleWarns[0]!.message).not.toContain('AlicePrivateUser')
+      expect(roleWarns[0]!.message).not.toContain('external-user-77')
+
+      // A declared role ignored by policy does not emit an unrecognized-role warning.
+      const tgConnId = await manager.connect('bot-dev', TG_KEY, { botToken: '222:bbb' })
+      await pairOwner('bot-dev')
+      logs = []
+      const policyDropped = await manager.handlePluginInbound(TG, {
+        ...message(tgConnId, { senderId: 'stranger-1', senderLabel: 'Bob', chatId: 'dm-stranger' }),
+        dedupId: 'stranger-1',
+        text: 'hello',
+      })
+      expect(policyDropped).toMatchObject({
+        accepted: false,
+        action: 'ignored',
+        reason: 'The sender gets no answer',
+      })
+      expect(logs.filter((entry) => entry.message.includes('unrecognized role'))).toEqual([])
+    })
   })
 })
