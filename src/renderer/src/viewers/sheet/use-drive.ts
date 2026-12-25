@@ -24,6 +24,7 @@ export type BookAsk =
       shown: { sheet: string | null; was: string | null }
     }
   | { do: 'format'; format: BookFormat; color: string | null }
+  | { do: 'hit'; seq: number; x: number; y: number }
 
 const COLOR = /^#[0-9a-fA-F]{6}$/
 
@@ -35,7 +36,8 @@ function fromParent(event: MessageEvent): BookDrive | null {
   return data.kind === 'select-book' ||
     data.kind === 'select-book-do' ||
     data.kind === 'select-book-input' ||
-    data.kind === 'select-book-format'
+    data.kind === 'select-book-format' ||
+    data.kind === 'select-book-hit'
     ? (data as BookDrive)
     : null
 }
@@ -77,6 +79,18 @@ window.addEventListener('message', (event) => {
         const color =
           typeof drive.color === 'string' && COLOR.test(drive.color) ? drive.color : null
         asked?.({ do: 'format', format: drive.format, color })
+      }
+      return
+    case 'select-book-hit':
+      if (
+        Number.isSafeInteger(drive.seq) &&
+        drive.seq >= 1 &&
+        typeof drive.x === 'number' &&
+        Number.isFinite(drive.x) &&
+        typeof drive.y === 'number' &&
+        Number.isFinite(drive.y)
+      ) {
+        asked?.({ do: 'hit', seq: drive.seq, x: drive.x, y: drive.y })
       }
   }
 })

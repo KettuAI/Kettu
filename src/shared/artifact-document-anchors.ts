@@ -129,5 +129,25 @@ export function findDocumentAnchor(
     if (!best || share > best.share || (share === best.share && distance < best.distance))
       best = { from: block.from, share, distance }
   })
-  return (best as { from: number } | null)?.from ?? null
+  if (best) return (best as { from: number }).from
+  // Compatibility fallback for older selected-text anchors where `anchor.text` held a substring
+  // inside the paragraph rather than the start of the block: match the nearest same-tag block
+  // containing those words.
+  const needle = anchor.text.trim()
+  if (needle.length >= 2) {
+    const lowerNeedle = needle.toLocaleLowerCase()
+    const fullWords = blocks.map((block) => plainWords(markdown.slice(block.from, block.to)))
+    const pickContained = (ci: boolean): number | null => {
+      let hit: { from: number; distance: number } | null = null
+      blocks.forEach((block, i) => {
+        const hay = ci ? fullWords[i]!.toLocaleLowerCase() : fullWords[i]!
+        if (!hay.includes(ci ? lowerNeedle : needle)) return
+        const distance = Math.abs(block.from - anchor.offset)
+        if (!hit || distance < hit.distance) hit = { from: block.from, distance }
+      })
+      return (hit as { from: number } | null)?.from ?? null
+    }
+    return pickContained(false) ?? pickContained(true)
+  }
+  return null
 }

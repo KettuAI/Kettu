@@ -180,6 +180,7 @@ export function ArtifactShell({
   const [cards, setCards] = useState<{ left: HTMLElement | null; right: HTMLElement | null }>(
     NO_SHELL.cards,
   )
+  const [bodyEl, setBodyEl] = useState<HTMLElement | null>(null)
   const tier = tierOf(width || (where === 'panel' ? 560 : 1280))
   const narrow = tier === 'narrow'
 
@@ -420,6 +421,7 @@ export function ArtifactShell({
       insets: { left: leftRoom, right: insetRight },
       open: { left: openLeft, right: openRight },
       cards: { left: activeLeftCard, right: activeRightCard },
+      body: bodyEl,
       targets,
       leftCard: hasLeft ? { shown: leftShown, popped: leftPops, setShown: setLeft } : null,
       foldedZoom,
@@ -440,6 +442,7 @@ export function ArtifactShell({
       openRight,
       activeLeftCard,
       activeRightCard,
+      bodyEl,
       targets,
       leftShown,
       leftPops,
@@ -616,7 +619,7 @@ export function ArtifactShell({
         style={style}
       >
         {bar}
-        <div className="avs-body">
+        <div ref={setBodyEl} className="avs-body">
           <div
             className="avs-content"
             data-ground={ground}

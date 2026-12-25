@@ -68,7 +68,9 @@ import {
 } from '@renderer/stores/artifact-unsaved'
 import { type ViewerMode } from '@renderer/stores/artifact-viewer'
 import { prefersReducedMotion } from '@renderer/stores/settings'
-import { matchingOpenThread, threadNumbers } from './comment-threads'
+import { CommentPin } from './comment-pin'
+import { useCommentSurface } from './comment-surface-context'
+import { commentPinState, matchingOpenThread, threadNumbers } from './comment-threads'
 import { compareTool, type CompareSwitch } from './compare-dock'
 import type { PlaceAsk, SheetWalk } from './change-walk'
 import { sheetSave } from './sheet-save'
@@ -112,7 +114,7 @@ const NOTES_H = 102
 /** How long a slide landed on flashes: two pulses. */
 const FLASH_MS = 1000
 const NOTES_GAP = 12
-const PIN = 26
+const PIN = 22
 /** The key the agent's element is tracked by, and how much of its words find it. */
 const AGENT_KEY = 'agent'
 const AGENT_WORDS = 60
@@ -138,6 +140,8 @@ interface Draft {
   tag: string
   text: string
   box: DeckBox
+  point?: { x: number; y: number }
+  area?: { x: number; y: number; w: number; h: number }
 }
 
 type Save = Extract<DeckReport, { t: 'save' }>
@@ -236,6 +240,7 @@ export function DeckSheet({
 }) {
   const { t } = useTranslation('artifacts')
   const { tier, insets: shellInsets, leftCard } = useShell()
+  const surface = useCommentSurface()
   const narrow = tier === 'narrow'
   const root = useRef<HTMLDivElement>(null)
   const [room, setRoom] = useState({ width: 0, height: 0 })
@@ -335,7 +340,7 @@ export function DeckSheet({
     setLoaded(false)
   }
 
-  // Pins: the open threads on the slide shown, numbered as their cards are.
+  // Pins: open threads count on the slides list; shown pins follow the active tab (open/resolved).
   const numbered = useMemo(() => {
     const all = comments.threads ?? []
     const numbers = threadNumbers(all)
@@ -343,6 +348,15 @@ export function DeckSheet({
       .filter((thread) => thread.resolvedAt === null)
       .map((thread) => ({ thread, n: numbers.get(thread.id) ?? 0 }))
   }, [comments.threads])
+  const visibleNumbered = useMemo(() => {
+    const all = comments.threads ?? []
+    const numbers = threadNumbers(all)
+    return all
+      .filter((thread) =>
+        surface.showResolved ? thread.resolvedAt !== null : thread.resolvedAt === null,
+      )
+      .map((thread) => ({ thread, n: numbers.get(thread.id) ?? 0 }))
+  }, [comments.threads, surface.showResolved])
   const bySlide = useMemo(() => {
     const out = new Map<number, number>()
     for (const { thread } of numbered) {
@@ -354,12 +368,12 @@ export function DeckSheet({
   const pins = useMemo(
     () =>
       comments.shown && latest && !grid
-        ? numbered.filter(
+        ? visibleNumbered.filter(
             ({ thread: { anchor } }) =>
               anchor.path === ARTIFACT_ENTRY && anchor.page?.number === current,
           )
         : [],
-    [comments.shown, latest, grid, numbered, current],
+    [comments.shown, latest, grid, visibleNumbered, current],
   )
   const [draft, setDraft] = useState<Draft | null>(null)
   const [openThread, setOpenThread] = useState<string | null>(null)
@@ -370,7 +384,7 @@ export function DeckSheet({
     pins.forEach(({ thread: { anchor } }, i) => {
       if (anchor.tag) out.push({ key: `p${i}`, tag: anchor.tag, text: anchor.text })
     })
-    if (draft && draft.slide === current)
+    if (draft && draft.slide === current && draft.tag)
       out.push({ key: 'draft', tag: draft.tag, text: draft.text })
     if (agentWords && agentSlide === current) {
       out.push({ key: AGENT_KEY, tag: '*', text: agentWords.slice(0, AGENT_WORDS) })
@@ -457,6 +471,37 @@ export function DeckSheet({
           setLayout(report)
           return
         case 'pick': {
+          if (report.tag === '' && deck && deck.width > 0 && deck.height > 0) {
+            const clamp01 = (v: number) => Math.max(0, Math.min(1, v))
+            const round3 = (v: number) => Math.round(clamp01(v) * 1000) / 1000
+            setOpenThread(null)
+            if (report.box.width > 0 && report.box.height > 0) {
+              setDraft({
+                slide: report.slide,
+                tag: '',
+                text: '',
+                box: report.box,
+                area: {
+                  x: round3(report.box.x / deck.width),
+                  y: round3(report.box.y / deck.height),
+                  w: Math.max(0.01, round3(report.box.width / deck.width)),
+                  h: Math.max(0.01, round3(report.box.height / deck.height)),
+                },
+              })
+            } else {
+              setDraft({
+                slide: report.slide,
+                tag: '',
+                text: '',
+                box: report.box,
+                point: {
+                  x: round3(report.box.x / deck.width),
+                  y: round3(report.box.y / deck.height),
+                },
+              })
+            }
+            return
+          }
           const anchor = slideAnchor(
             version,
             report.slide,
@@ -551,11 +596,31 @@ export function DeckSheet({
   // Turning: the slide slides in from its side, as presenting does.
   const slideBox = useRef<HTMLDivElement>(null)
   const notesBox = useRef<HTMLDivElement>(null)
+  const currentRef = useRef({ current, grid })
+  useLayoutEffect(() => {
+    currentRef.current = { current, grid }
+  })
+  const registerWalkHome = surface.registerWalkHome
+  const cancelWalkHome = surface.cancelWalkHome
+  useEffect(() => {
+    registerWalkHome({
+      capture: () => ({ ...currentRef.current }),
+      restore: (snap) => {
+        const saved = snap as { current: number; grid: boolean } | null
+        if (!saved) return
+        setGrid(saved.grid)
+        setDeckSlide(id, saved.current)
+      },
+    })
+    return () => registerWalkHome(null)
+  }, [registerWalkHome, id])
+
   const go = useCallback(
     (next: number) => {
       if (!deck) return
       const to = Math.min(Math.max(1, next), deck.slides.length)
       if (to === current) return
+      cancelWalkHome()
       setDeckSlide(id, to)
       setDraft(null)
       setOpenThread(null)
@@ -571,7 +636,7 @@ export function DeckSheet({
         )
       }
     },
-    [deck, current, id, grid],
+    [deck, current, id, grid, cancelWalkHome],
   )
   // Each place the viewer asks to follow turns to the agent's slide.
   const followReveal = follow?.reveal ?? ''
@@ -952,66 +1017,164 @@ export function DeckSheet({
                   {t('compare.before', { version: compare.from })}
                 </span>
               )}
-              {pins.map(({ thread, n }, i) => {
-                // An element not found on the slide, or a comment on the whole slide, pins to its
-                // top right corner, one under another.
-                const found = placeOf(i)
-                const lost = pins.slice(0, i).filter((_, j) => !placeOf(j)).length
-                const left = found
-                  ? Math.min(shownW - PIN / 2, (found.box.x + found.box.width) * place.z) - PIN / 2
-                  : shownW - PIN - 8
-                const topAt = found
-                  ? Math.max(-PIN / 2, found.box.y * place.z - PIN / 2)
-                  : 8 + lost * (PIN + 4)
-                const active = openThread === thread.id
+              {(() => {
+                const draftArea = draft?.slide === current ? (draft.area ?? null) : null
+                const focusId = openThread ?? surface.hoveredThreadId
+                const focusArea = focusId
+                  ? (pins.find((p) => p.thread.id === focusId)?.thread.anchor.area ?? null)
+                  : null
+                const area = draftArea ?? focusArea
+                if (!area) return null
                 return (
-                  <button
+                  <div
+                    aria-hidden
+                    className={draftArea ? 'k-carea k-carea--live' : 'k-carea'}
+                    style={{
+                      left: area.x * shownW,
+                      top: area.y * shownH,
+                      width: area.w * shownW,
+                      height: area.h * shownH,
+                    }}
+                  />
+                )
+              })()}
+              {draft && draft.slide === current && (draft.point || draft.area) && (
+                <span
+                  aria-hidden
+                  className="k-cpin"
+                  data-active=""
+                  style={{
+                    left:
+                      (draft.area
+                        ? (draft.area.x + draft.area.w) * shownW
+                        : draft.point!.x * shownW) - 3,
+                    top: (draft.area ? draft.area.y * shownH : draft.point!.y * shownH) - PIN + 2,
+                  }}
+                >
+                  {(comments.threads?.length ?? 0) + 1}
+                </span>
+              )}
+              {pins.map(({ thread, n }, i) => {
+                // Normalized area/point takes precedence, else matched element box, else top-right corner.
+                const area = thread.anchor.area
+                const pt = area ? { x: area.x + area.w, y: area.y } : thread.anchor.point
+                const found = pt ? null : placeOf(i)
+                const lost = pins
+                  .slice(0, i)
+                  .filter(
+                    (p, j) => !p.thread.anchor.point && !p.thread.anchor.area && !placeOf(j),
+                  ).length
+                const left = pt
+                  ? Math.max(0, Math.min(shownW - PIN, pt.x * shownW - 3))
+                  : found
+                    ? Math.max(
+                        0,
+                        Math.min(shownW - PIN, (found.box.x + found.box.width) * place.z - 3),
+                      )
+                    : shownW - PIN - 8
+                const topAt = pt
+                  ? Math.max(0, Math.min(shownH - PIN, pt.y * shownH - PIN + 2))
+                  : found
+                    ? Math.max(0, Math.min(shownH - PIN, found.box.y * place.z - PIN + 2))
+                    : 8 + lost * (PIN + 4)
+                const active = openThread === thread.id
+                const baseState = commentPinState(thread, surface.activeThreadIds)
+                const pinState =
+                  !pt && !found && !!thread.anchor.tag && baseState === 'draft' ? 'gone' : baseState
+                return (
+                  <CommentPin
                     key={thread.id}
-                    type="button"
-                    className="ads-pin"
-                    data-active={active || undefined}
-                    data-lost={(!found && !!thread.anchor.tag) || undefined}
+                    thread={thread}
+                    n={n}
+                    state={pinState}
+                    held={surface.heldIds.has(thread.id)}
+                    active={active}
+                    hovered={surface.hoveredThreadId === thread.id}
+                    draggable={surface.canRepin && latest}
                     style={{ left, top: topAt }}
-                    aria-label={t('doc.pin', { number: n })}
-                    aria-expanded={active}
-                    onClick={() => {
+                    onOpen={() => {
                       setDraft(null)
                       setOpenThread(active ? null : thread.id)
                     }}
-                  >
-                    {n}
-                  </button>
+                    onHover={(on) => surface.onHoverThread(on ? thread.id : null)}
+                    onDragDrop={async (cx, cy) => {
+                      const rect = slideBox.current?.getBoundingClientRect()
+                      if (
+                        !rect ||
+                        cx < rect.left ||
+                        cx > rect.right ||
+                        cy < rect.top ||
+                        cy > rect.bottom
+                      ) {
+                        surface.warnNowhereToPin()
+                        return false
+                      }
+                      const point = {
+                        x: Math.round(((cx - rect.left) / rect.width) * 1000) / 1000,
+                        y: Math.round(((cy - rect.top) / rect.height) * 1000) / 1000,
+                      }
+                      return surface.repin(thread.id, { ...anchorOf(current, null), point })
+                    }}
+                  />
                 )
               })}
-              {open &&
-                (() => {
-                  const found = placeOf(pins.indexOf(open))
-                  const y = found ? (found.box.y + found.box.height) * place.z + 8 : 40
-                  const x = found ? found.box.x * place.z : shownW - 348
-                  return (
-                    <div
-                      className="ads-pop"
-                      style={{ top: y, left: Math.max(8, Math.min(x, shownW - 328)) }}
-                    >
-                      {comments.thread(
-                        open.thread,
-                        open.n,
-                        () => setOpenThread(null),
-                        () => {
-                          const targetSlide = open.thread.anchor.page?.number ?? current
-                          setOpenThread(null)
-                          setDraft({
-                            slide: targetSlide,
-                            tag: open.thread.anchor.tag ?? 'div',
-                            text: open.thread.anchor.text,
-                            box: found?.box ?? { x: 0, y: 0, width: 0, height: 0 },
-                          })
-                        },
-                      )}
-                    </div>
-                  )
-                })()}
             </div>
+            {open &&
+              (() => {
+                const idx = pins.indexOf(open)
+                const area = open.thread.anchor.area
+                const pt = area ? { x: area.x + area.w, y: area.y } : open.thread.anchor.point
+                const found = pt ? null : placeOf(idx)
+                const lost = pins
+                  .slice(0, Math.max(0, idx))
+                  .filter(
+                    (p, j) => !p.thread.anchor.point && !p.thread.anchor.area && !placeOf(j),
+                  ).length
+                const pinLeft = pt
+                  ? Math.max(0, Math.min(shownW - PIN, pt.x * shownW - 3))
+                  : found
+                    ? Math.max(
+                        0,
+                        Math.min(shownW - PIN, (found.box.x + found.box.width) * place.z - 3),
+                      )
+                    : shownW - PIN - 8
+                const pinTop = pt
+                  ? Math.max(0, Math.min(shownH - PIN, pt.y * shownH - PIN + 2))
+                  : found
+                    ? Math.max(0, Math.min(shownH - PIN, found.box.y * place.z - PIN + 2))
+                    : 8 + lost * (PIN + 4)
+                const popW = Math.min(312, Math.max(220, contentW - insets.right - 24))
+                const minL = Math.max(8, insets.left + 8)
+                const maxL = Math.max(minL, contentW - insets.right - popW - 8)
+                const rightSide = place.x + pinLeft + PIN + 10
+                const leftSide = place.x + pinLeft - popW - 10
+                const x =
+                  rightSide <= maxL
+                    ? rightSide
+                    : leftSide >= minL
+                      ? leftSide
+                      : Math.max(minL, Math.min(place.x + pinLeft, maxL))
+                const y = Math.max(8, Math.min(place.y + pinTop, contentH - 220))
+                return (
+                  <div className="ads-pop" style={{ top: Math.round(y), left: Math.round(x) }}>
+                    {comments.thread(
+                      open.thread,
+                      open.n,
+                      () => setOpenThread(null),
+                      () => {
+                        const targetSlide = open.thread.anchor.page?.number ?? current
+                        setOpenThread(null)
+                        setDraft({
+                          slide: targetSlide,
+                          tag: open.thread.anchor.tag ?? 'div',
+                          text: open.thread.anchor.text,
+                          box: found?.box ?? { x: 0, y: 0, width: 0, height: 0 },
+                        })
+                      },
+                    )}
+                  </div>
+                )
+              })()}
             {ready && notesOn && (
               <Notes
                 box={notesBox}
@@ -1040,18 +1203,50 @@ export function DeckSheet({
                 }}
               />
             )}
-            {draft && draft.slide === current && (
-              <div
-                key={`${draft.slide}:${draft.tag}:${draft.text}`}
-                className="ads-pop"
-                style={{
-                  left: Math.max(8, place.x + draft.box.x * place.z),
-                  top: place.y + (draft.box.y + draft.box.height) * place.z + 8,
-                }}
-              >
-                {comments.draft(anchorOf(draft.slide, draft), () => setDraft(null))}
-              </div>
-            )}
+            {draft &&
+              draft.slide === current &&
+              (() => {
+                const pinLeft = draft.area
+                  ? (draft.area.x + draft.area.w) * shownW - 3
+                  : draft.point
+                    ? draft.point.x * shownW - 3
+                    : (draft.box.x + draft.box.width) * place.z - 3
+                const pinTop = draft.area
+                  ? draft.area.y * shownH - PIN + 2
+                  : draft.point
+                    ? draft.point.y * shownH - PIN + 2
+                    : draft.box.y * place.z - PIN + 2
+                const popW = Math.min(312, Math.max(220, contentW - insets.right - 24))
+                const minL = Math.max(8, insets.left + 8)
+                const maxL = Math.max(minL, contentW - insets.right - popW - 8)
+                const rightSide = place.x + pinLeft + PIN + 10
+                const leftSide = draft.area
+                  ? place.x + draft.area.x * shownW - popW - 10
+                  : place.x + pinLeft - popW - 10
+                const x =
+                  rightSide <= maxL
+                    ? rightSide
+                    : leftSide >= minL
+                      ? leftSide
+                      : Math.max(minL, Math.min(place.x + pinLeft, maxL))
+                const y = Math.max(8, Math.min(place.y + Math.max(0, pinTop), contentH - 180))
+                return (
+                  <div
+                    key={`${draft.slide}:${draft.tag}:${draft.text}:${draft.point?.x ?? ''}:${draft.area?.x ?? ''}`}
+                    className="ads-pop"
+                    style={{ left: Math.round(x), top: Math.round(y) }}
+                  >
+                    {comments.draft(
+                      draft.area
+                        ? { ...anchorOf(draft.slide, null), area: draft.area }
+                        : draft.point
+                          ? { ...anchorOf(draft.slide, null), point: draft.point }
+                          : anchorOf(draft.slide, draft),
+                      () => setDraft(null),
+                    )}
+                  </div>
+                )
+              })()}
           </div>
         </div>
         {grid && deck && (

@@ -125,7 +125,7 @@
     "create_artifact_from_type": "按类型创建产物",
     "read_comments": "读取评论",
     "reply_comment": "回复评论",
-    "resolve_comment": "解决评论",
+    "resolve_comment": "标为已修改",
     "read_artifact_data": "读取产物数据",
     "write_artifact_data": "写入产物数据",
     "list_targets": "列出可用电脑和项目",
@@ -1264,7 +1264,11 @@
     "removedWithAttachments_other": "含 {{count}} 个附件 · {{seconds}} 秒内撤销可原位恢复",
     "undo": "撤销",
     "comments_other": "{{count}} 条评论 · {{text}}",
+    "artifactComments_other": "{{count}} 条评论 · {{title}}",
     "count_other": "{{count}} 条排队"
+  },
+  "commentBatch": {
+    "count_other": "{{count}} 条评论"
   },
   "interSessionQueue": {
     "label": "等待执行的任务：{{count}} 项",

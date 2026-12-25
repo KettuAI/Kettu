@@ -26,10 +26,10 @@ import type { BookReport } from '@shared/artifact-runtime/workbook-sheet'
 import { isWeb } from '@renderer/lib/platform'
 import { listenPageErrors, receivePageError } from './page-errors'
 
-/** What a select message carries besides a single pick: multi-selection, located element, pin, typed text, or live anchor bounds. */
+/** What a select message carries besides a single pick: multi-selection, located element, pin, typed text, live anchor bounds, or pin hover/repin. */
 export type PickExtra = Pick<
   SelectMessage,
-  'selections' | 'located' | 'pin' | 'pinBox' | 'typed' | 'anchor'
+  'selections' | 'located' | 'pin' | 'pinBox' | 'typed' | 'anchor' | 'hoverPin' | 'repinned'
 >
 type PickListener = (selection: PageSelection | null, extra: PickExtra) => void
 type KeyListener = (key: PageKey) => void
@@ -83,6 +83,8 @@ function deliver(origin: string, message: SelectMessage): void {
       pinBox: message.pinBox,
       typed: message.typed,
       anchor: message.anchor,
+      hoverPin: message.hoverPin,
+      repinned: message.repinned,
     })
 }
 

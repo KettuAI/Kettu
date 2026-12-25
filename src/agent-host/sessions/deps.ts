@@ -526,6 +526,13 @@ export interface SessionManagerDeps {
     sessionId: string,
     write: Extract<MapperEffect, { kind: 'artifactWrite' }>,
   ) => void
+  /** Synchronizes artifact comment batches with the exact session turns and queue entries they bind to. */
+  commentBatches?: {
+    turnStarted(sessionId: string, batchId: string): void
+    turnEnded(sessionId: string, batchIds: readonly string[]): void
+    dropped(sessionId: string, batchId: string): void
+    queueChanged(sessionId: string): void
+  }
   /** The user's answers about each folder's own MCP servers; without them none start. */
   projectMcp?: ProjectMcpAnswers
   /**

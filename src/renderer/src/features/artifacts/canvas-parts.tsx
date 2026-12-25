@@ -299,7 +299,13 @@ export function OpenedFrame({
             }}
           />
           {mode && frame && !before && (
-            <PickLayer frame={frame} scale={opened.z} mode={mode} onDone={onPicked} />
+            <PickLayer
+              frame={frame}
+              scale={opened.z}
+              mode={mode}
+              editor={editor}
+              onDone={onPicked}
+            />
           )}
           {before && (
             <div className="k-vt-before">

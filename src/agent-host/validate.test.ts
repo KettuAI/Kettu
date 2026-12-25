@@ -3214,6 +3214,87 @@ describe('comment and direct edit requests', () => {
         sentComments: [{ threadId: t1, comments: [{ n: 0, createdAt: 1.5 }] }],
       }),
     )
+
+    // Validates comment batch RPCs and normalized point/area/quote anchors.
+    const bat = 'bat_01J9Z3K4V5W6X7Y8Z9A0B1C2D3'
+    expect(posix['artifacts.commentBatches']({ id })).toEqual({ id })
+    expect(
+      posix['artifacts.startCommentBatch']({
+        id,
+        threadIds: [t1],
+        sessionId: 's',
+        note: 'Keep layout tight',
+        batchId: bat,
+      }),
+    ).toEqual({
+      id,
+      threadIds: [t1],
+      sessionId: 's',
+      note: 'Keep layout tight',
+      batchId: bat,
+    })
+    rejects(() =>
+      posix['artifacts.startCommentBatch']({
+        id,
+        threadIds: [t1],
+        sessionId: 's',
+        batchId: 'bad',
+      }),
+    )
+    expect(posix['artifacts.stopCommentBatch']({ id, batchId: bat })).toEqual({ id, batchId: bat })
+    expect(
+      posix['artifacts.reconcileCommentBatch']({ id, batchId: bat, requestId: 'req-1' }),
+    ).toEqual({ id, batchId: bat, requestId: 'req-1' })
+    expect(posix['artifacts.dismissCommentBatch']({ id, batchId: bat })).toEqual({
+      id,
+      batchId: bat,
+    })
+    expect(
+      posix['artifacts.editCommentMessage']({ id, threadId: t1, commentN: 0, body: 'Reworded' }),
+    ).toEqual({ id, threadId: t1, commentN: 0, body: 'Reworded' })
+    rejects(() =>
+      posix['artifacts.editCommentMessage']({ id, threadId: t1, commentN: -1, body: 'x' }),
+    )
+    expect(
+      posix['artifacts.comment']({
+        id,
+        anchor: {
+          version: 1,
+          path: 'index.html',
+          page: null,
+          offset: 0,
+          tag: 'p',
+          text: 'Hi',
+          missing: false,
+          point: { x: 0.25, y: 0.75 },
+          area: { x: 0.1, y: 0.2, w: 0.3, h: 0.4 },
+          quote: 'Hi',
+        },
+        body: 'Note',
+      }),
+    ).toMatchObject({
+      anchor: {
+        point: { x: 0.25, y: 0.75 },
+        area: { x: 0.1, y: 0.2, w: 0.3, h: 0.4 },
+        quote: 'Hi',
+      },
+    })
+    rejects(() =>
+      posix['artifacts.comment']({
+        id,
+        anchor: {
+          version: 1,
+          path: 'index.html',
+          page: null,
+          offset: 0,
+          tag: 'p',
+          text: 'Hi',
+          missing: false,
+          point: { x: 2, y: 0.5 },
+        },
+        body: 'Bad point',
+      }),
+    )
   })
 
   it('takes a seen version and the versions to compare as version numbers only', () => {

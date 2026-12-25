@@ -88,6 +88,7 @@ import {
 } from './canvas-dock'
 import { NoteView, OpenedFrame, OpenedPosition, type Opened } from './canvas-parts'
 import { FrameThumb } from './canvas-present'
+import { CanvasCommentPins } from './canvas-comment-pins'
 import { CanvasFrame } from './canvas-view'
 import { TweakCard } from './canvas-editor-panels'
 import { contains, docLayout } from './canvas-model'
@@ -537,7 +538,7 @@ export const CanvasEditor = memo(function CanvasEditor({
       ground.style.setProperty('--ce-dots-x', `${x % gap}px`)
       ground.style.setProperty('--ce-dots-y', `${y % gap}px`)
     }
-    controls.publish({ zoom: z, fitted: atFit.current })
+    controls.publish({ x, y, zoom: z, fitted: atFit.current })
     tellSight.current()
     syncLive()
     editor?.recomputeAnchor()
@@ -2125,6 +2126,28 @@ export const CanvasEditor = memo(function CanvasEditor({
             })}
           </div>
         </div>
+        {!focused && (
+          <CanvasCommentPins
+            pages={pages}
+            docPages={doc?.pages}
+            controls={controls}
+            stage={stage}
+            version={version}
+            commentMode={viewerMode === 'comment' && !readOnly}
+            editorFrames={editorFrames}
+            onMove={moveTo}
+            canvas={shownKey}
+            onShowCanvas={(page, at, fitted) => {
+              saveCamera(artifactId, page, {
+                ...at,
+                fitted,
+                cards: counted.current,
+                width: view.current.width,
+              })
+              setViewerState(artifactId, { page, selection: [], opened: null })
+            }}
+          />
+        )}
         {opened && openedPage && focused === opened.id && faultOf(openedPage) === null && (
           <OpenedFrame
             key={openedPage.id}

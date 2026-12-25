@@ -999,6 +999,7 @@ export const ARTIFACT_RECORDS = [
   'repin',
   'deleteComment',
   'deleteCommentMessage',
+  'commentBatches',
   'projectFiles',
   'officeFiles',
 ] as const

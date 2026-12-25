@@ -2,6 +2,8 @@ import { useSyncExternalStore } from 'react'
 
 /** What the controls outside the canvas show: the top bar's, or the pane header's. */
 export interface CanvasState {
+  x?: number
+  y?: number
   zoom: number
   /** Whether the camera shows every page as Zoom to fit left it, not zoomed or moved since. */
   fitted: boolean
@@ -48,6 +50,8 @@ export class CanvasControls {
   publish(patch: Partial<CanvasState>): void {
     const next = { ...this.state, ...patch }
     if (
+      next.x === this.state.x &&
+      next.y === this.state.y &&
       next.zoom === this.state.zoom &&
       next.fitted === this.state.fitted &&
       next.selected === this.state.selected &&

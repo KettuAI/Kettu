@@ -1152,8 +1152,10 @@ export function DocumentViewer({ config, view }: { config: ViewerConfig; view: V
       ...block,
       quote: Array.from(quote).slice(0, DOC_QUOTE_CHARS).join(''),
       box: docBox(rect),
+      ...(pointerDown.current ? {} : { final: true }),
     })
   }, [state, editor, typable, blockAt])
+  const pointerDown = useRef(false)
   const readRef = useRef(readSelection)
   useEffect(() => {
     readRef.current = readSelection
@@ -1165,16 +1167,27 @@ export function DocumentViewer({ config, view }: { config: ViewerConfig; view: V
       cancelAnimationFrame(frame)
       frame = requestAnimationFrame(() => readRef.current())
     }
+    const onDown = () => {
+      pointerDown.current = true
+    }
+    const onUp = () => {
+      pointerDown.current = false
+      later()
+    }
     // Only what moves the words or the caret is read again: the window's marks change neither.
     const changed = ({ transaction }: { transaction: Transaction }) => {
       if (transaction.docChanged || transaction.selectionSet) later()
     }
     editor.on('transaction', changed)
-    document.addEventListener('mouseup', later)
+    document.addEventListener('mousedown', onDown)
+    document.addEventListener('mouseup', onUp)
+    document.addEventListener('dblclick', onUp)
     return () => {
       cancelAnimationFrame(frame)
       editor.off('transaction', changed)
-      document.removeEventListener('mouseup', later)
+      document.removeEventListener('mousedown', onDown)
+      document.removeEventListener('mouseup', onUp)
+      document.removeEventListener('dblclick', onUp)
     }
   }, [editor])
 
@@ -1194,6 +1207,9 @@ export function DocumentViewer({ config, view }: { config: ViewerConfig; view: V
     const target = event.target as Element
     // A code block's copy button and diagram actions handle their own clicks; they do not pick the block.
     if (target.closest('.kd-code-copy, .kd-diagram-btn')) return
+    // A double-click or drag selection opens a quote comment via `select` rather than picking the whole block.
+    const domSelection = window.getSelection()
+    if (domSelection && !domSelection.isCollapsed && domSelection.toString().trim() !== '') return
     if (target.closest('a')) event.preventDefault()
     let index: number
     try {
