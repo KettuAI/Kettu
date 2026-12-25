@@ -382,6 +382,9 @@ describe('New routine', () => {
       botId: 'release-bot',
       channelKey: 'telegram',
       chatId: 'chat-1',
+      direct: true,
+      channelTitle: 'Telegram',
+      chatTitle: 'Owner',
     }
     setNewRoutineDraft({
       key: routineKey,

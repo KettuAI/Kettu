@@ -100,7 +100,10 @@ function seedSession(
     turnStartUsed: null,
     createdAt: NOW - 10_000,
     updatedAt: NOW - 5_000,
-    subagent: origin === 'subagent' ? { role: 'research', parentId: 'running' } : null,
+    subagent:
+      origin === 'subagent'
+        ? { description: 'Reads the tests', canCancel: false, stateKnown: true, stopReason: null }
+        : null,
     routine: null,
     ...options.session,
   }
@@ -137,8 +140,10 @@ function seedBot(id: string, sessionId: string, overrides: Partial<BotView> = {}
     chats: [
       {
         id: 'default',
+        kind: 'main',
         sessionId,
-        title: null,
+        title: 'Main chat',
+        archived: false,
         createdAt: NOW - 10_000,
         updatedAt: NOW - 5_000,
       },
