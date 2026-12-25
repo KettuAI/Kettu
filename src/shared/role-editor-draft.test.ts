@@ -1,9 +1,11 @@
 import { describe, expect, it } from 'vitest'
 import {
+  DEFAULT_ROLE_SLUG,
   ROLE_DESCRIPTION_CHARS,
   ROLE_FILE_BYTES,
   ROLE_SLUG_CHARS,
   ROLE_TITLE_CHARS,
+  autoRoleSlug,
   buildRolePreviewMarkdown,
   hasRoleSlugConflict,
   isRoleDraftDirty,
@@ -12,6 +14,7 @@ import {
   roleSlugError,
   sliceRoleChars,
   slugifyRoleTitle,
+  uniqueRoleSlug,
   validRoleSlug,
   validateRoleDraft,
   type RoleDraftFields,
@@ -352,6 +355,8 @@ describe('role-editor-draft', () => {
     expect(slugifyRoleTitle('a...b')).toBe('a.b')
     expect(slugifyRoleTitle('-abc-')).toBe('abc')
     expect(slugifyRoleTitle('v1..2 beta')).toBe('v1.2-beta')
+    expect(slugifyRoleTitle('Café Über')).toBe('cafe-uber')
+    expect(slugifyRoleTitle('Naïve Résumé — São Paulo')).toBe('naive-resume-sao-paulo')
 
     // Punctuation-only or non-ASCII-only titles yield an empty slug (matches existing behavior).
     expect(slugifyRoleTitle('...')).toBe('')
@@ -414,5 +419,15 @@ describe('role-editor-draft', () => {
 
     expect(roleSlugError('net-reviewer')).toBeNull()
     expect(roleSlugError('v1.2_beta-3')).toBeNull()
+  })
+
+  it('autoRoleSlug falls back to deduplicated my-role slugs for non-ASCII names and empty for blank titles', () => {
+    expect(autoRoleSlug('', new Set())).toBe('')
+    expect(autoRoleSlug('   ', new Set())).toBe('')
+    expect(autoRoleSlug('Café Über', new Set())).toBe('cafe-uber')
+    expect(autoRoleSlug('代码审查员', new Set())).toBe(DEFAULT_ROLE_SLUG)
+    expect(autoRoleSlug('🦊🚀', new Set(['my-role']))).toBe('my-role-2')
+    expect(autoRoleSlug('代码审查员', new Set(['MY-ROLE', 'my-role-2']))).toBe('my-role-3')
+    expect(uniqueRoleSlug('my-role', new Set(['my-role', 'my-role-2']))).toBe('my-role-3')
   })
 })

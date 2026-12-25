@@ -25,6 +25,7 @@ import { Segmented, SetButton, SetInput } from '@renderer/features/settings/cont
 import {
   avatarPackHostKey,
   EMPTY_AVATAR_PACKS,
+  retainAvatarPackAssets,
   useAvatarPacksStore,
 } from '@renderer/stores/avatar-packs'
 import { openMarketplace } from '@renderer/stores/view'
@@ -110,6 +111,11 @@ function PickerPackTile({
   )
   const allAssets = useAvatarPacksStore((s) => (rigPaths.length > 0 ? s.assets : null))
   const ensureAsset = useAvatarPacksStore((s) => s.ensureAsset)
+
+  useEffect(() => {
+    if (rigPaths.length === 0) return
+    return retainAvatarPackAssets(rigPaths.map((rel) => `${hKey}:${pack.id}:${rel}`))
+  }, [rigPaths, hKey, pack.id])
 
   useEffect(() => {
     for (const rel of rigPaths) {

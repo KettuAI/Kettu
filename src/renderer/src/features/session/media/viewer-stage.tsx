@@ -311,6 +311,7 @@ export function StageItem({
                 ref={clip}
                 src={shown.src}
                 controls
+                playsInline
                 preload="metadata"
                 aria-label={alt}
                 onLoadedMetadata={(event) => {

@@ -1,5 +1,6 @@
 import http from 'node:http'
 import net from 'node:net'
+import { PassThrough } from 'node:stream'
 import { afterEach, describe, expect, it } from 'vitest'
 import type { Transport } from '@modelcontextprotocol/sdk/shared/transport.js'
 import type { JSONRPCMessage } from '@modelcontextprotocol/sdk/types.js'
@@ -13,7 +14,7 @@ import {
   type Message,
   type Request,
 } from './jsonrpc'
-import { LineTransport, StatelessTransport } from './transports'
+import { LineTransport, MAX_LINE_BYTES, StatelessTransport } from './transports'
 
 describe('LineTransport', () => {
   const cleanups: Array<() => Promise<void> | void> = []
@@ -564,6 +565,157 @@ describe('LineTransport', () => {
     await ended
     expect(closed).toBe(true)
     expect(received).toHaveLength(3)
+  })
+
+  function fakeSocket() {
+    return new PassThrough()
+  }
+
+  function jsonLineOfBytes(targetBytes: number, fillChar = 'a'): string {
+    const prefix = '{"jsonrpc":"2.0","method":"notify","params":{"s":"'
+    const suffix = '"}}'
+    const overhead = Buffer.byteLength(prefix, 'utf8') + Buffer.byteLength(suffix, 'utf8')
+    const charBytes = Buffer.byteLength(fillChar, 'utf8')
+    const fillCount = Math.floor((targetBytes - overhead) / charBytes)
+    const padBytes = targetBytes - overhead - fillCount * charBytes
+    const line = `${prefix}${fillChar.repeat(fillCount)}${'x'.repeat(padBytes)}${suffix}`
+    expect(Buffer.byteLength(line, 'utf8')).toBe(targetBytes)
+    return line
+  }
+
+  it('rejects an over-limit line even when the newline arrives in the same chunk', async () => {
+    const socket = fakeSocket()
+    const transport = new LineTransport(socket)
+    const received: Message[] = []
+    const errors: Error[] = []
+    transport.onmessage = (msg) => received.push(msg as Message)
+    transport.onerror = (err) => errors.push(err)
+    await transport.start()
+
+    const over = jsonLineOfBytes(MAX_LINE_BYTES + 1)
+    socket.emit('data', Buffer.from(`${over}\n`, 'utf8'))
+
+    expect(received).toHaveLength(0)
+    expect(errors.map((e) => e.message)).toEqual(['A message is too large'])
+    expect(socket.destroyed).toBe(true)
+  })
+
+  it('enforces MAX_LINE_BYTES by UTF-8 bytes rather than UTF-16 code units', async () => {
+    // 3-byte UTF-8 character: string length is ~1/3 of byte length, well below MAX_LINE_BYTES chars.
+    const overMultibyte = jsonLineOfBytes(MAX_LINE_BYTES + 1, '\u4e2d')
+    expect(overMultibyte.length).toBeLessThan(MAX_LINE_BYTES)
+
+    // Case 1: complete line with newline in one chunk.
+    const socket1 = fakeSocket()
+    const t1 = new LineTransport(socket1)
+    const received1: Message[] = []
+    const errors1: Error[] = []
+    t1.onmessage = (msg) => received1.push(msg as Message)
+    t1.onerror = (err) => errors1.push(err)
+    await t1.start()
+    socket1.emit('data', Buffer.from(`${overMultibyte}\n`, 'utf8'))
+    expect(received1).toHaveLength(0)
+    expect(errors1.map((e) => e.message)).toEqual(['A message is too large'])
+    expect(socket1.destroyed).toBe(true)
+
+    // Case 2: partial line without newline yet.
+    const socket2 = fakeSocket()
+    const t2 = new LineTransport(socket2)
+    const errors2: Error[] = []
+    t2.onerror = (err) => errors2.push(err)
+    await t2.start()
+    socket2.emit('data', Buffer.from(overMultibyte, 'utf8'))
+    expect(errors2.map((e) => e.message)).toEqual(['A message is too large'])
+    expect(socket2.destroyed).toBe(true)
+
+    // Case 3: trailing unterminated multibyte line on half-open EOF.
+    const socket3 = fakeSocket()
+    const t3 = new LineTransport(socket3)
+    const received3: Message[] = []
+    const errors3: Error[] = []
+    t3.onmessage = (msg) => received3.push(msg as Message)
+    t3.onerror = (err) => errors3.push(err)
+    await t3.start()
+    const exactHalf = Buffer.from(overMultibyte, 'utf8')
+    const split = Math.floor(exactHalf.length / 2)
+    socket3.emit('data', exactHalf.subarray(0, split))
+    socket3.emit('data', exactHalf.subarray(split))
+    socket3.emit('end')
+    expect(received3).toHaveLength(0)
+    expect(errors3.map((e) => e.message)).toEqual(['A message is too large'])
+    expect(socket3.destroyed).toBe(true)
+  })
+
+  it('delivers a line whose UTF-8 byte length is exactly MAX_LINE_BYTES (including CRLF and multibyte)', async () => {
+    for (const [fill, eol] of [
+      ['a', '\n'],
+      ['a', '\r\n'],
+      ['\u4e2d', '\n'],
+    ] as const) {
+      const socket = fakeSocket()
+      const transport = new LineTransport(socket)
+      const received: Message[] = []
+      const errors: Error[] = []
+      transport.onmessage = (msg) => received.push(msg as Message)
+      transport.onerror = (err) => errors.push(err)
+      await transport.start()
+
+      const exact = jsonLineOfBytes(MAX_LINE_BYTES, fill)
+      socket.emit('data', Buffer.from(`${exact}${eol}`, 'utf8'))
+
+      expect(errors).toEqual([])
+      expect(socket.destroyed).toBe(false)
+      expect(received).toHaveLength(1)
+    }
+  })
+
+  it('stops delivering later lines in the same chunk after an over-limit line', async () => {
+    const socket = fakeSocket()
+    const transport = new LineTransport(socket)
+    const received: Message[] = []
+    const errors: Error[] = []
+    transport.onmessage = (msg) => received.push(msg as Message)
+    transport.onerror = (err) => errors.push(err)
+    await transport.start()
+
+    const first = JSON.stringify({ jsonrpc: '2.0', method: 'first' })
+    const over = jsonLineOfBytes(MAX_LINE_BYTES + 1)
+    const third = JSON.stringify({ jsonrpc: '2.0', method: 'third' })
+    socket.emit('data', Buffer.from(`${first}\n${over}\n${third}\n`, 'utf8'))
+
+    expect(received).toHaveLength(1)
+    expect((received[0] as { method?: string }).method).toBe('first')
+    expect(errors.map((e) => e.message)).toEqual(['A message is too large'])
+    expect(socket.destroyed).toBe(true)
+  })
+
+  it('handles many small chunks assembling one large line in near-linear time and preserves split UTF-8', async () => {
+    const socket = fakeSocket()
+    const transport = new LineTransport(socket)
+    const received: Message[] = []
+    const errors: Error[] = []
+    transport.onmessage = (msg) => received.push(msg as Message)
+    transport.onerror = (err) => errors.push(err)
+    await transport.start()
+
+    // ~6 MiB JSON line containing 3-byte UTF-8 characters split into 60,000 tiny chunks so
+    // multi-byte sequences cross chunk boundaries repeatedly.
+    const payload = jsonLineOfBytes(6 * 1024 * 1024, '\u4e2d')
+    const raw = Buffer.from(`${payload}\n`, 'utf8')
+    const chunkSize = 100
+    const start = performance.now()
+    for (let offset = 0; offset < raw.length; offset += chunkSize) {
+      socket.emit('data', raw.subarray(offset, Math.min(raw.length, offset + chunkSize)))
+    }
+    const elapsedMs = performance.now() - start
+
+    expect(errors).toEqual([])
+    expect(received).toHaveLength(1)
+    expect(
+      ((received[0] as { params?: { s?: string } }).params?.s ?? '').startsWith('\u4e2d\u4e2d'),
+    ).toBe(true)
+    // Quadratic re-counting over ~60k chunks would take tens of seconds; linear buffering takes <1s.
+    expect(elapsedMs).toBeLessThan(5_000)
   })
 })
 

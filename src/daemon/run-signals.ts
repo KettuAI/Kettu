@@ -31,6 +31,7 @@ export class StartupInterruptedError extends Error {
 
 export interface DaemonShutdownTimeouts {
   configSyncFlushMs: number
+  relayEnvStopMs: number
   accountFlushMs: number
   nativePluginsDisposeMs: number
   hostsStopMs: number
@@ -41,6 +42,7 @@ export interface DaemonShutdownTimeouts {
 
 export const DAEMON_SHUTDOWN_TIMEOUTS: Readonly<DaemonShutdownTimeouts> = {
   configSyncFlushMs: 5_000,
+  relayEnvStopMs: 5_000,
   accountFlushMs: 15_000,
   nativePluginsDisposeMs: 10_000,
   hostsStopMs: 30_000,
@@ -57,6 +59,7 @@ export function throwIfStartupAborted(signal: AbortSignal | undefined): void {
 export interface DaemonStopSteps {
   flushConfigSync?: () => Promise<void>
   stopSyncAndAccount(): void
+  stopRelayEnv?: () => Promise<void>
   flushAccount?: () => Promise<void>
   disposeNativePlugins(): Promise<void>
   stopHosts(): Promise<void>
@@ -75,6 +78,9 @@ export async function runBoundedDaemonStop(
   }
   steps.stopSyncAndAccount()
   await Promise.all([
+    steps.stopRelayEnv
+      ? boundShutdownStep('relay-env', steps.stopRelayEnv, timeouts.relayEnvStopMs, log)
+      : Promise.resolve(),
     steps.flushAccount
       ? boundShutdownStep('account', steps.flushAccount, timeouts.accountFlushMs, log)
       : Promise.resolve(),

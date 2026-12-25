@@ -41,6 +41,8 @@ import { errorMessage } from '@renderer/lib/host'
 import {
   avatarPackHostKey,
   EMPTY_AVATAR_PACKS,
+  retainAvatarPackAssets,
+  retainAvatarPackPreviewAssets,
   useAvatarPacksStore,
 } from '@renderer/stores/avatar-packs'
 import { useBotsStore } from '@renderer/stores/bots'
@@ -122,6 +124,13 @@ function PackAvatarThumb({
   const allAssets = useAvatarPacksStore((s) => s.assets)
   const cached = allAssets[cacheKey]
   const ensureAsset = useAvatarPacksStore((s) => s.ensureAsset)
+
+  useEffect(() => {
+    const keys = rigAssetPaths.map((rel) => `${hKey}:${pack.id}:${rel}`)
+    if (state !== 'idle' || !pack.previews?.[avatar.id]) keys.push(cacheKey)
+    if (keys.length === 0) return
+    return retainAvatarPackAssets(keys)
+  }, [cacheKey, state, pack.id, pack.previews, avatar.id, rigAssetPaths, hKey])
 
   useEffect(() => {
     if (state !== 'idle' || !pack.previews?.[avatar.id]) {
@@ -243,6 +252,11 @@ function CommunitySampleThumb({
 
   const preloaded =
     previews?.[state] ?? (targetAsset === sample.states.idle ? previews?.idle : undefined)
+
+  useEffect(() => {
+    if (!cacheKey || preloaded) return
+    return retainAvatarPackPreviewAssets([cacheKey])
+  }, [cacheKey, preloaded])
 
   useEffect(() => {
     if (!targetAsset || preloaded || cached) return

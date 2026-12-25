@@ -17,6 +17,7 @@ import {
   ROLE_FILE_BYTES,
   ROLE_SUGGESTION_CHARS,
   ROLE_TITLE_CHARS,
+  autoRoleSlug,
   buildRolePreviewMarkdown,
   countRoleChars,
   hasRoleSlugConflict,
@@ -28,7 +29,6 @@ import {
   roleMarkdownBytes,
   roleSaveParams,
   roleSlugError,
-  slugifyRoleTitle,
   validRoleSlug,
   validateRoleDraft,
   type RoleDraftFields,
@@ -406,8 +406,8 @@ export function RoleEditorPage({
 
   const previewBytes = useMemo(() => roleMarkdownBytes(preview), [preview])
   const trimmedSlug = slug.trim()
-  const roleFileName = `${trimmedSlug || 'my-role'}.md`
-  const roleFilePath = `marketplace/roles/${roleFileName}`
+  const roleFileName = trimmedSlug ? `${trimmedSlug}.md` : null
+  const roleFilePath = roleFileName ? `marketplace/roles/${roleFileName}` : null
   const [slugHintBefore = '', slugHintAfter = ''] = t('roles.editor.slugHint', {
     path: SLOT,
   }).split(SLOT)
@@ -422,7 +422,9 @@ export function RoleEditorPage({
   const slugConflict = hasRoleSlugConflict(trimmedSlug, existingUserSlugs, effectivePreviousSlug)
   const slugFormatError = trimmedSlug ? roleSlugError(trimmedSlug) : null
   const slugError = !trimmedSlug
-    ? null
+    ? slugTouched
+      ? t('roles.editor.slugRequired')
+      : null
     : slugFormatError !== null
       ? slugFormatError === 'slugInvalidStart'
         ? t('roles.editor.slugInvalidStart')
@@ -671,7 +673,7 @@ export function RoleEditorPage({
                   const next = e.target.value
                   setTitle(next)
                   if (!slugTouched) {
-                    const generated = slugifyRoleTitle(next)
+                    const generated = autoRoleSlug(next, existingUserSlugs)
                     setSlug(generated)
                     patchDraftRef({ title: next, slug: generated })
                     return
@@ -700,7 +702,7 @@ export function RoleEditorPage({
               />
               {slugError ? (
                 <span className="kro-field__error">{slugError}</span>
-              ) : (
+              ) : roleFilePath ? (
                 <span className="kro-field__hint kro-field__hint--path" title={roleFilePath}>
                   {slugHintBefore && (
                     <span className="kro-field__hint-affix">{slugHintBefore}</span>
@@ -708,7 +710,7 @@ export function RoleEditorPage({
                   <MiddlePath path={roleFilePath} />
                   {slugHintAfter && <span className="kro-field__hint-affix">{slugHintAfter}</span>}
                 </span>
-              )}
+              ) : null}
             </label>
           </div>
 
@@ -944,7 +946,9 @@ export function RoleEditorPage({
 
       <Group
         label={t('roles.editor.previewTitle')}
-        actions={<MiddlePath as="code" path={roleFileName} className="k-code" />}
+        actions={
+          roleFileName ? <MiddlePath as="code" path={roleFileName} className="k-code" /> : undefined
+        }
       >
         <div className="k-row">
           <div className="k-block">

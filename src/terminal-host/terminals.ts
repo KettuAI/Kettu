@@ -949,7 +949,7 @@ export class TerminalManager {
     const allAgents = this.agentTerminals()
 
     // 仅在会话已有 Agent 终端或全局达到上限时按需采样 Windows 进程表，平时零额外开销。
-    const winProcesses =
+    let winProcesses =
       this.options.platform === 'win32' &&
       this.options.windowsProcesses &&
       (sessionAgents.length > 0 || allAgents.length >= maxTotal)
@@ -979,20 +979,23 @@ export class TerminalManager {
     )
     const reusable = exactMatch ?? idleCandidates[0]
     if (reusable) {
-      return await this.runInTerminal(reusable, call.command, name, {
+      const reused = await this.runInTerminal(reusable, call.command, name, {
         clearAgentNameWhenUnnamed: true,
       })
+      if (reused.answer) return reused.answer
+      if (reused.processes !== undefined) winProcesses = reused.processes
     }
 
     // 2. 新建前检查单会话 Agent 终端上限：优先按 LRU 回收已退出或空闲的 Agent 终端。
-    if (sessionAgents.length >= maxSession) {
+    const liveSessionAgents = this.agentTerminals(call.sessionId)
+    if (liveSessionAgents.length >= maxSession) {
       const evicted = this.evictIdleAgentTerminals(
-        sessionAgents,
-        sessionAgents.length - maxSession + 1,
+        liveSessionAgents,
+        liveSessionAgents.length - maxSession + 1,
         winProcesses,
         call.sessionId,
       )
-      if (sessionAgents.length - evicted >= maxSession) {
+      if (liveSessionAgents.length - evicted >= maxSession) {
         return failure(
           'failed',
           `This session already has ${maxSession} active agent terminals. Reuse an existing terminal with terminalId or close an unneeded one with terminal_stop (close: true) first.`,
@@ -1036,54 +1039,41 @@ export class TerminalManager {
   }
 
   /** 在调用方显式指定的已有空闲终端中执行命令，保持权限与接管等待语义一致。 */
-  private async agentRunInExisting(
+  private agentRunInExisting(
     call: Extract<TerminalCall, { kind: 'run' }>,
     terminalId: string,
     name: string | null,
   ): Promise<TerminalCallAnswer> {
-    const target = this.owned(call.sessionId, terminalId)
-    let busy = false
-    if (target.pty && target.info.exitCode === null && target.command === null) {
-      if (this.options.platform !== 'win32') {
-        this.refreshInfo(target)
-        busy = target.info.busy
-      } else if (this.options.windowsProcesses) {
-        const processes = await Promise.resolve(this.options.windowsProcesses()).catch(() => null)
-        busy = Boolean(
-          processes && hasRunningChildProcess(target.pty.pid, processes, target.windowsBackground),
-        )
-        if (processes && !busy && target.info.busy) target.lineInput.noteIdle()
-      }
-    }
-    const problem = lineInput.existingTerminalRunProblem(terminalId, target, call.readOnly, busy)
-    if (problem) return failure(problem.code, problem.message)
-    return await this.agentAct(
-      {
-        kind: 'run',
-        sessionId: call.sessionId,
-        terminalId,
-        readOnly: call.readOnly,
-        passwords: call.passwords,
-      },
-      (terminal) => this.executeInExistingTerminal(terminal, call.command, name),
-    )
+    return lineInput.runAgentInExisting(call, terminalId, {
+      ...this.options,
+      owned: () => this.owned(call.sessionId, terminalId),
+      refreshInfo: (live) => this.refreshInfo(live),
+      hasControl: () => this.controls.state(terminalId).kind !== 'you',
+      exitedMessage: () => t('terminal.shellExited'),
+      fail: (message) => new TerminalError('internal', message),
+      failure,
+      agentAct: (act) => this.agentAct({ ...call, terminalId }, act),
+      execute: (live) => this.executeInExistingTerminal(live, call.command, name),
+    })
   }
 
   /** Runs a new command in an idle agent terminal and re-enters turn control. */
-  private async runInTerminal(
+  private runInTerminal(
     terminal: Terminal,
     command: string,
     name: string | null,
     options: { clearAgentNameWhenUnnamed?: boolean } = {},
-  ): Promise<TerminalCallAnswer> {
-    const end = await this.controls.begin(terminal.info.id, {
-      deadline: this.now() + CONTROL_WAIT_MS,
+  ): Promise<{ answer: TerminalCallAnswer | null; processes?: readonly WindowsProcess[] | null }> {
+    const id = terminal.info.id
+    return lineInput.runReusedTerminal(id, {
+      ...this.options,
+      begin: () => this.controls.begin(id, { deadline: this.now() + CONTROL_WAIT_MS }),
+      getTarget: () => (this.terminals.get(id) === terminal ? terminal : null),
+      refreshInfo: (live) => this.refreshInfo(live),
+      hasControl: () => this.controls.state(id).kind === 'agent',
+      failure,
+      execute: (live) => this.executeInExistingTerminal(live, command, name, options),
     })
-    try {
-      return { result: this.executeInExistingTerminal(terminal, command, name, options) }
-    } finally {
-      end()
-    }
   }
 
   private executeInExistingTerminal(

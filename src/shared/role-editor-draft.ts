@@ -9,6 +9,7 @@ export const ROLE_TITLE_CHARS = 100
 export const ROLE_DESCRIPTION_CHARS = 500
 export const ROLE_SUGGESTION_CHARS = 200
 export const ROLE_SLUG_CHARS = 64
+export const DEFAULT_ROLE_SLUG = 'my-role'
 
 const UTF8_ENCODER = new TextEncoder()
 
@@ -175,12 +176,32 @@ export function roleMarkdownBytes(markdown: string): number {
 export function slugifyRoleTitle(input: string): string {
   return input
     .trim()
+    .normalize('NFD')
+    .replace(/\p{M}+/gu, '')
     .toLowerCase()
     .replace(/[^a-z0-9._-]+/g, '-')
     .replace(/\.{2,}/g, '.')
     .replace(/^[._-]+|[._-]+$/g, '')
     .slice(0, ROLE_SLUG_CHARS)
     .replace(/[._-]+$/g, '')
+}
+
+/** Picks `base` when free, else `base-2`, `base-3`, ... without colliding case-insensitively. */
+export function uniqueRoleSlug(base: string, taken: ReadonlySet<string>): string {
+  const cleaned = validRoleSlug(base) ? base : DEFAULT_ROLE_SLUG
+  if (!hasRoleSlugConflict(cleaned, taken, null)) return cleaned
+  for (let n = 2; ; n += 1) {
+    const suffix = `-${n}`
+    const stem = cleaned.slice(0, ROLE_SLUG_CHARS - suffix.length).replace(/[._-]+$/g, '')
+    const candidate = `${stem}${suffix}`
+    if (validRoleSlug(candidate) && !hasRoleSlugConflict(candidate, taken, null)) return candidate
+  }
+}
+
+/** Auto-generated slug for a role title: empty for blank titles, deduplicated `my-role` for non-ASCII ones. */
+export function autoRoleSlug(title: string, taken: ReadonlySet<string>): string {
+  if (normalizeRoleOneLine(title) === '') return ''
+  return slugifyRoleTitle(title) || uniqueRoleSlug(DEFAULT_ROLE_SLUG, taken)
 }
 
 export function validRoleSlug(slug: string): boolean {
