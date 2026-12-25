@@ -939,7 +939,23 @@ export class MigrationService {
             createdBotIds.push(created.id)
             if (workspace) {
               offlinePackage?.onRestored()
-              append(skippedItems, workspace.skipped)
+              const seen = new Set(
+                skippedItems.map((item) =>
+                  item.path && item.label.includes('/space/')
+                    ? `${item.category}\0space\0${item.path}`
+                    : `${item.category}\0${item.label}\0${item.path ?? ''}`,
+                ),
+              )
+              const fresh = workspace.skipped.filter((item) => {
+                const key =
+                  item.path && item.label.includes('/space/')
+                    ? `${item.category}\0space\0${item.path}`
+                    : `${item.category}\0${item.label}\0${item.path ?? ''}`
+                if (seen.has(key)) return false
+                seen.add(key)
+                return true
+              })
+              append(skippedItems, fresh)
             }
 
             if (workspace && workspace.files.length > 0) {

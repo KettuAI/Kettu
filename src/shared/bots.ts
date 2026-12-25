@@ -25,6 +25,7 @@ import {
   type BotWebhookBurst,
   type BotWebhookCause,
 } from './bot-webhook-answers'
+import type { BotMoveAvatarFile, BotMoveVerification } from './bot-move'
 import type { BotChatPage, BotPageCursor } from './bot-paging'
 import type { BotRelocationInfo } from './bot-relocation'
 import type { BotWorker } from './bot-worker'
@@ -2526,6 +2527,8 @@ export interface BotHostTarget extends HostReach {
   hostId: string | null
   name: string
   platform: Platform
+  /** Kettu version reported by the paired host, when known. */
+  version?: string
   self: boolean
   projects: HostTargetProject[]
   /** Extra non-project folders authorized for the Bot on this computer (populated when filtered for a Bot). */
@@ -3052,12 +3055,31 @@ export interface BotRemoteRequestSessionMatch {
   deliveryAt?: number | null
 }
 
-/** A file of a Bot's folder or memory carried to its new home computer. */
+/** A file, symlink or empty folder of a Bot's workspace or memory carried to its new home. */
 export interface BotMoveFile {
   /** Relative path with `/` separators. */
   path: string
-  /** Contents in base64. */
+  /** Entry kind; omitted means a regular file for compatibility with older hosts. */
+  kind?: 'file' | 'symlink' | 'dir'
+  /** Contents in base64 (empty string for symlinks and empty directories). */
   data: string
+  /** POSIX permission bits for regular files (e.g. `0o755`); omitted on older hosts. */
+  mode?: number
+  /** Raw symlink target when `kind === 'symlink'`. */
+  linkTarget?: string
+}
+
+export {
+  BOT_MOVE_VERIFIED_SINCE,
+  hostSupportsVerifiedBotMove,
+  type BotMoveAvatarFile,
+  type BotMoveEntryCheck,
+  type BotMoveVerification,
+} from './bot-move'
+
+/** Result of `bots.moveIn`: the moved Bot's view plus disk verification of its transferred files. */
+export type BotMoveInResult = BotView & {
+  moveVerification?: BotMoveVerification
 }
 
 /** Most bytes of files a Bot takes when it moves, which fit one message to the other computer. */
@@ -3072,7 +3094,9 @@ export interface BotMoveBundle {
   toHostId: string
   bot: Bot
   roleMarkdown: string
-  avatar: { fileName: string; data: string } | null
+  avatar: BotMoveAvatarFile | null
+  /** Every file the Bot's avatar uses (state images, rig JSON and rig assets). */
+  avatarFiles?: BotMoveAvatarFile[]
   memory: BotMoveFile[]
   workspace: BotMoveFile[]
   requests: BotRequest[]

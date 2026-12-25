@@ -647,4 +647,99 @@ describe('Bot ROLE.md 解耦落盘与外部编辑冲突保护 (#4639)', () => {
     expect(await manager.syncDeletePersona(singleBot.id)).toBe(true)
     expect((await manager.list()).bots.some((b) => b.id === singleBot.id)).toBe(false)
   })
+
+  it('syncUpsertPersona restores pack avatar files from an installed pack and falls back to preset when missing', async () => {
+    const incomingPackAvatar = {
+      kind: 'pack' as const,
+      packId: 'linecraft',
+      avatarId: 'bot-head',
+      mode: 'tinted' as const,
+      palette: 'indigo' as const,
+      file: 'avatar-idle.deadbeefcafe.svg',
+      stateFiles: {
+        idle: 'avatar-idle.deadbeefcafe.svg',
+        working: 'avatar-working.deadbeefcafe.svg',
+      },
+    }
+
+    // When the pack is NOT installed here, creating a synced Bot must not store broken pack file pointers.
+    const createdWithoutPack = await manager.syncUpsertPersona({
+      kind: 'bot_persona',
+      id: 'bot-packmissing1',
+      name: 'No Pack',
+      handle: 'no-pack',
+      description: 'Synced without pack',
+      avatar: incomingPackAvatar,
+      agentId: 'claude-code',
+      model: null,
+      effort: null,
+      roleMarkdown: '# Role',
+      limits: { ...DEFAULT_BOT_LIMITS },
+    })
+    expect(createdWithoutPack.status).toBe('created')
+    const missingBot = await manager.get('bot-packmissing1')
+    expect(missingBot.avatar).toEqual({ kind: 'preset', preset: 'fox', palette: 'indigo' })
+
+    // Install the pack locally, then sync a Bot using that pack -> files are copied into its folder.
+    const enc = (s: string) => new TextEncoder().encode(s)
+    const svgIdle =
+      '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100"><circle cx="50" cy="50" r="36" fill="currentColor"/></svg>'
+    const svgWork =
+      '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100"><rect x="20" y="20" width="60" height="60" fill="currentColor"/></svg>'
+    const installed = await manager.avatarPacks.installFromFiles(
+      [
+        {
+          path: 'avatars.json',
+          bytes: enc(
+            JSON.stringify({
+              format: 1,
+              id: 'linecraft',
+              version: '1.0.0',
+              name: 'Linecraft',
+              description: 'Test pack',
+              avatars: [
+                {
+                  id: 'bot-head',
+                  name: 'Bot Head',
+                  mode: 'tinted',
+                  defaultPalette: 'indigo',
+                  states: {
+                    idle: 'assets/idle.svg',
+                    working: 'assets/work.svg',
+                  },
+                },
+              ],
+            }),
+          ),
+        },
+        { path: 'assets/idle.svg', bytes: enc(svgIdle) },
+        { path: 'assets/work.svg', bytes: enc(svgWork) },
+      ],
+      { kind: 'local', path: '/tmp/linecraft' },
+    )
+    expect(installed.ok).toBe(true)
+
+    const createdWithPack = await manager.syncUpsertPersona({
+      kind: 'bot_persona',
+      id: 'bot-packpresent1',
+      name: 'With Pack',
+      handle: 'with-pack',
+      description: 'Synced with pack',
+      avatar: incomingPackAvatar,
+      agentId: 'claude-code',
+      model: null,
+      effort: null,
+      roleMarkdown: '# Role',
+      limits: { ...DEFAULT_BOT_LIMITS },
+    })
+    expect(createdWithPack.status).toBe('created')
+    const presentBot = await manager.get('bot-packpresent1')
+    expect(presentBot.avatar.kind).toBe('pack')
+    if (presentBot.avatar.kind === 'pack') {
+      expect(await manager.avatars.read(presentBot.id, presentBot.avatar.file)).not.toBeNull()
+      expect(
+        await manager.avatars.read(presentBot.id, presentBot.avatar.stateFiles?.working),
+      ).not.toBeNull()
+    }
+  })
 })

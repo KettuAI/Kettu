@@ -10,8 +10,10 @@ import {
   readdir,
   readFile,
   realpath,
+  rename,
   rm,
   stat,
+  symlink,
   writeFile,
 } from 'node:fs/promises'
 import path from 'node:path'
@@ -29,7 +31,6 @@ import {
   BOT_DESCRIPTION_CHARS,
   BOT_HANDOFF_TITLE_CHARS,
   BOT_MAX_AUTHORIZED_ROOTS,
-  BOT_MOVE_MAX_BYTES,
   BOT_NAME_CHARS,
   BOT_ROLE_CHARS,
   BOT_SPACE_ADD_MAX_BYTES,
@@ -87,7 +88,6 @@ import {
   type BotWebhook,
   type BotHandoffView,
   type BotMemoryProposal,
-  type BotMoveFile,
   type BotRequest,
   type BotSpaceList,
   type BotTemporaryGrant,
@@ -1582,63 +1582,17 @@ export function parseMovedRequest(raw: unknown): BotRequest | null {
   return parseRequest(raw)
 }
 
-/** Whether a path from another computer stays inside the folder it is written to. */
-export function isSafeMovePath(relPath: string): boolean {
-  if (relPath.length === 0 || relPath.length > 1024) return false
-  if (relPath.startsWith('/') || relPath.includes('\\') || relPath.includes('\0')) return false
-  return relPath
-    .split('/')
-    .every((part) => part.length > 0 && part !== '.' && part !== '..' && !/^[a-z]:$/i.test(part))
-}
-
-/**
- * Reads every regular file under `root` for a move or an export, skipping links; refuses once the
- * files pass `budget.left` bytes, which it lowers, naming `limit` as the most they may take.
- */
-export async function collectMoveFiles(
-  root: string,
-  budget: { left: number },
-  limit = BOT_MOVE_MAX_BYTES,
-): Promise<BotMoveFile[]> {
-  const files: BotMoveFile[] = []
-  const walk = async (dir: string, prefix: string): Promise<void> => {
-    let entries
-    try {
-      entries = await readdir(dir, { withFileTypes: true })
-    } catch (error) {
-      if ((error as NodeJS.ErrnoException).code === 'ENOENT') return
-      throw error
-    }
-    for (const entry of entries) {
-      const rel = prefix ? `${prefix}/${entry.name}` : entry.name
-      const full = path.join(dir, entry.name)
-      if (entry.isDirectory()) await walk(full, rel)
-      else if (entry.isFile()) {
-        const bytes = await readFile(full)
-        budget.left -= bytes.byteLength
-        if (budget.left < 0) {
-          throw new Error(`The Bot's files are larger than ${Math.round(limit / 1024 / 1024)} MB.`)
-        }
-        files.push({ path: rel, data: bytes.toString('base64') })
-      }
-    }
-  }
-  await walk(root, '')
-  return files
-}
-
-/** Writes files another computer sent under `root`, refusing any path that leaves it. */
-export async function writeMoveFiles(root: string, files: readonly BotMoveFile[]): Promise<void> {
-  for (const file of files) {
-    if (!isSafeMovePath(file.path)) throw invalidParams(`Unsafe path in moved files: ${file.path}`)
-  }
-  await mkdir(root, { recursive: true })
-  for (const file of files) {
-    const target = path.join(root, ...file.path.split('/'))
-    await mkdir(path.dirname(target), { recursive: true })
-    await writeFile(target, Buffer.from(file.data, 'base64'))
-  }
-}
+export {
+  UnsupportedMoveEntryError,
+  collectMoveFiles,
+  expectedMoveChecks,
+  extractMoveVerification,
+  inspectMoveFiles,
+  isSafeMovePath,
+  verifyMoveAvatars,
+  verifyMoveEntries,
+  writeMoveFiles,
+} from './move-files'
 
 function isTime(value: unknown): value is number {
   return typeof value === 'number' && Number.isFinite(value) && value > 0
@@ -2478,6 +2432,24 @@ export class BotStorage {
     this.invalidateWorkspaceBytesCache(botId)
     await rm(this.botDir(botId), { recursive: true, force: true })
     await this.records.removeBot(botId)
+  }
+
+  /**
+   * Retires a Bot record so it does not reload on restart while keeping its folder, workspace,
+   * ROLE.md and avatar files intact on disk.
+   */
+  async retireBotKeepFiles(botId: string): Promise<void> {
+    this.invalidateWorkspaceBytesCache(botId)
+    const dir = this.botDir(botId)
+    await rename(path.join(dir, 'bot.json'), path.join(dir, 'bot.moved.json')).catch((error) => {
+      if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error
+    })
+    await this.records.removeBot(botId)
+  }
+
+  /** Creates a symbolic link on disk (method on storage so tests can simulate permission errors). */
+  createSymlink(target: string, linkPath: string): Promise<void> {
+    return symlink(target, linkPath)
   }
 
   /** Saves an uploaded custom avatar after validating MIME type and <= 64 KB limit. */

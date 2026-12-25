@@ -293,7 +293,7 @@ describe('Daemon Hosts.runBotRemoteCall', () => {
     internal.receiveRemote({
       type: 'remote-host:hosts',
       hosts: [
-        makeRemoteHost(HOST_ONLINE, 'Studio Mac', 'online'),
+        { ...makeRemoteHost(HOST_ONLINE, 'Studio Mac', 'online'), version: '0.1.109' },
         makeRemoteHost(HOST_OFFLINE, 'Sleepy Mac', 'offline'),
       ],
     })
