@@ -34,6 +34,53 @@ describe('createRedactor', () => {
     )
   })
 
+  it('masks full quoted values with spaces, punctuation, and escapes while keeping JSON valid', () => {
+    const jsonWithSpaces = '{"password":"fake alpha beta gamma","api_key":"fake one two three"}'
+    const redactedJson = redact(jsonWithSpaces)
+    expect(redactedJson).toBe(`{"password":"${REDACTED}","api_key":"${REDACTED}"}`)
+    expect(JSON.parse(redactedJson)).toEqual({ password: REDACTED, api_key: REDACTED })
+
+    const jsonWithEscapes = JSON.stringify({
+      password: 'fake "quoted" phrase with \\ slash and {braces}',
+      other: 'visible text',
+    })
+    const redactedEscapes = redact(jsonWithEscapes)
+    expect(JSON.parse(redactedEscapes)).toEqual({ password: REDACTED, other: 'visible text' })
+
+    const nestedJsonLog = JSON.stringify({
+      level: 'info',
+      message: JSON.stringify({ password: 'fake alpha beta gamma', token: 'fake "q" phrase' }),
+    })
+    const redactedNested = redact(nestedJsonLog)
+    const parsedOuter = JSON.parse(redactedNested) as { level: string; message: string }
+    expect(parsedOuter.level).toBe('info')
+    expect(JSON.parse(parsedOuter.message)).toEqual({ password: REDACTED, token: REDACTED })
+
+    expect(redact('password="fake alpha beta" other=ok')).toBe(`password="${REDACTED}" other=ok`)
+    expect(redact("password='fake alpha beta' other=ok")).toBe(`password='${REDACTED}' other=ok`)
+    expect(redact('{"password":""}')).toBe('{"password":""}')
+    expect(redact('{"password":"fake alpha beta')).toBe(`{"password":"${REDACTED}`)
+
+    // Unquoted secret-like words ending a JSON message string keep outer JSON intact.
+    for (const record of [
+      '{"message":"missing password:"}',
+      '{"message":"missing password:","level":"warn"}',
+      '{"message":"missing token: ","level":"warn"}',
+      '{"message":"missing token=","level":"warn"}',
+    ]) {
+      expect(redact(record)).toBe(record)
+      expect(() => JSON.parse(redact(record))).not.toThrow()
+    }
+
+    // Quoted authorization headers with spaces or custom schemes mask the whole value.
+    expect(redact('{"Authorization":"Custom fake alpha beta"}')).toBe(
+      `{"Authorization":"${REDACTED}"}`,
+    )
+    expect(redact('{"Authorization":"Bearer fake alpha beta"}')).toBe(
+      `{"Authorization":"Bearer ${REDACTED}"}`,
+    )
+  })
+
   it('leaves an object or array under a secret-like name to the names inside it', () => {
     const json = JSON.stringify(
       {
