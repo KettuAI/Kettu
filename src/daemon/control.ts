@@ -106,6 +106,8 @@ export interface DaemonStatus {
   webRemoteAdmin?: boolean
   /** 已配对出向远端主机统计（总数与在线数）；旧版 daemon 缺省。 */
   remoteHosts?: { total: number; online: number }
+  /** Present when the configured proxy could not be applied and the daemon connects directly. */
+  proxyWarning?: string
 }
 
 /** Direct connections: what the settings ask for and what the remote host makes of them. */
@@ -317,6 +319,10 @@ export interface ProxyReport {
   warning?: string
   /** True when the reported proxy is a fallback rather than the persisted configuration. */
   fallback?: boolean
+  /** True when the configured proxy is not active and the daemon connects directly instead. */
+  inactiveDirect?: boolean
+  /** Credential-redacted reason why the configured proxy is not active. */
+  inactiveReason?: string
 }
 
 /** Why the terminal is not turned off, and what takes a device's access away instead. */

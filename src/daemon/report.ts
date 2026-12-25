@@ -104,6 +104,7 @@ ${rows([
   ['Connected devices', devices],
   ...(pairedHosts !== null ? ([['Paired hosts', pairedHosts]] as [string, string][]) : []),
   ['Direct connections', directLine(status.direct)],
+  ...(status.proxyWarning ? ([['Proxy', status.proxyWarning]] as [string, string][]) : []),
   ...relayRows(status.relay),
   ...(status.webRemoteAdmin !== undefined
     ? ([

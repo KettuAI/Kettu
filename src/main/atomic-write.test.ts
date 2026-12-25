@@ -21,6 +21,8 @@ import { writeFileAtomic as mainWrite } from './json-file'
 const faults = vi.hoisted(() => ({
   /** Given each rename's target; an error it returns is thrown instead of renaming. */
   rename: (() => null) as (to: string) => Error | null,
+  /** Given each rm's target; an error it returns is thrown instead of removing. */
+  rm: (() => null) as (target: string) => Error | null,
   /** Thrown halfway through writing a file's contents. */
   write: null as Error | null,
   /** Awaited before each file is opened. */
@@ -35,6 +37,11 @@ vi.mock('node:fs/promises', async (original) => {
       const error = faults.rename(to)
       if (error) throw error
       await real.rename(from, to)
+    },
+    rm: async (...args: Parameters<typeof real.rm>) => {
+      const error = faults.rm(String(args[0]))
+      if (error) throw error
+      await real.rm(...args)
     },
     open: async (...args: Parameters<typeof real.open>) => {
       await faults.beforeOpen(String(args[0]))
@@ -62,7 +69,9 @@ beforeEach(async () => {
 })
 
 afterEach(async () => {
+  vi.useRealTimers()
   faults.rename = () => null
+  faults.rm = () => null
   faults.write = null
   faults.beforeOpen = () => Promise.resolve()
   await rm(dir, { recursive: true, force: true })
@@ -310,5 +319,155 @@ describe('withFileLock', () => {
     await symlink(target, `${file}.lock`)
     await expect(withFileLock(file, async () => 'nope')).rejects.toThrow(/non-file lock/i)
     expect(await readFile(target, 'utf8')).toBe('preserve-me')
+  })
+
+  async function driveFakeTimersUntilSettled<T>(
+    promise: Promise<T>,
+    realSetTimeout: typeof setTimeout,
+    stepMs = 15,
+    maxSteps = 200,
+  ): Promise<{ value: T; timerAdvances: number }> {
+    let done = false
+    let timerAdvances = 0
+    void promise.finally(() => {
+      done = true
+    })
+    for (let i = 0; i < maxSteps && !done; i++) {
+      // Allow real libuv fs/promises I/O to settle before inspecting scheduled fake timers.
+      await new Promise<void>((resolve) => realSetTimeout(resolve, 2))
+      if (done) break
+      if (vi.getTimerCount() > 0) {
+        timerAdvances++
+        await vi.advanceTimersByTimeAsync(stepMs)
+      }
+    }
+    return { value: await promise, timerAdvances }
+  }
+
+  it('backs off, times out with ELOCKTIMEOUT, and releases the queue when stale lock rm fails', async () => {
+    const file = path.join(dir, 'state.json')
+    const lockPath = `${file}.lock`
+    await writeFile(
+      lockPath,
+      JSON.stringify({ pid: 999_999_999, owner: 'dead-owner', createdAt: Date.now() }),
+      'utf8',
+    )
+
+    const realSetTimeout = globalThis.setTimeout
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] })
+    let rmAttempts = 0
+    faults.rm = (target) => {
+      if (target === lockPath) {
+        rmAttempts++
+        return failure('EBUSY')
+      }
+      return null
+    }
+
+    const first = withFileLock(file, async () => 'first', { timeoutMs: 100, retryMs: 25 })
+    const second = withFileLock(file, async () => 'second', { timeoutMs: 100, retryMs: 25 })
+    const firstResult = first.then(
+      () => null,
+      (error: unknown) => error,
+    )
+
+    const { value: err, timerAdvances } = await driveFakeTimersUntilSettled(
+      firstResult,
+      realSetTimeout,
+    )
+    expect(err).toMatchObject({ code: 'ELOCKTIMEOUT' })
+    expect(timerAdvances).toBeGreaterThanOrEqual(1)
+    expect(rmAttempts).toBeGreaterThanOrEqual(1)
+    expect(rmAttempts).toBeLessThanOrEqual(6)
+
+    // Clearing the fault lets the queued second caller reclaim the stale lock and proceed.
+    faults.rm = () => null
+    const { value: secondResult } = await driveFakeTimersUntilSettled(second, realSetTimeout)
+    expect(secondResult).toBe('second')
+  })
+
+  it('backs off and times out when an unexpired reclaim sentinel blocks stale lock reclaim', async () => {
+    const file = path.join(dir, 'state.json')
+    const lockPath = `${file}.lock`
+    await writeFile(
+      lockPath,
+      JSON.stringify({ pid: 999_999_999, owner: 'dead-owner', createdAt: Date.now() }),
+      'utf8',
+    )
+    const lockInfo = await stat(lockPath)
+    const reclaimSentinel = `${lockPath}.reclaim.${lockInfo.dev}-${lockInfo.ino}`
+    await writeFile(reclaimSentinel, '', 'utf8')
+
+    const realSetTimeout = globalThis.setTimeout
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] })
+    let openAttempts = 0
+    faults.beforeOpen = async (target) => {
+      if (target === reclaimSentinel) openAttempts++
+    }
+
+    const pending = withFileLock(file, async () => 'never', {
+      timeoutMs: 100,
+      retryMs: 25,
+      staleMs: 30_000,
+      corruptGraceMs: 2_000,
+    }).then(
+      () => null,
+      (error: unknown) => error,
+    )
+
+    const { value: err, timerAdvances } = await driveFakeTimersUntilSettled(pending, realSetTimeout)
+    expect(err).toMatchObject({ code: 'ELOCKTIMEOUT' })
+    expect(timerAdvances).toBeGreaterThanOrEqual(1)
+    expect(openAttempts).toBeGreaterThanOrEqual(1)
+    expect(openAttempts).toBeLessThanOrEqual(6)
+  })
+
+  it('backs off and times out when opening the reclaim sentinel fails with EACCES', async () => {
+    const file = path.join(dir, 'state.json')
+    const lockPath = `${file}.lock`
+    await writeFile(
+      lockPath,
+      JSON.stringify({ pid: 999_999_999, owner: 'dead-owner', createdAt: Date.now() }),
+      'utf8',
+    )
+
+    const realSetTimeout = globalThis.setTimeout
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] })
+    let openAttempts = 0
+    faults.beforeOpen = async (target) => {
+      if (target.includes('.reclaim.')) {
+        openAttempts++
+        throw failure('EACCES')
+      }
+    }
+
+    const pending = withFileLock(file, async () => 'never', { timeoutMs: 100, retryMs: 25 }).then(
+      () => null,
+      (error: unknown) => error,
+    )
+
+    const { value: err, timerAdvances } = await driveFakeTimersUntilSettled(pending, realSetTimeout)
+    expect(err).toMatchObject({ code: 'ELOCKTIMEOUT' })
+    expect(timerAdvances).toBeGreaterThanOrEqual(1)
+    expect(openAttempts).toBeGreaterThanOrEqual(1)
+    expect(openAttempts).toBeLessThanOrEqual(6)
+  })
+
+  it('reclaims a stale lock without waiting for backoff when reclaim succeeds', async () => {
+    const file = path.join(dir, 'state.json')
+    await writeFile(
+      `${file}.lock`,
+      JSON.stringify({ pid: 999_999_999, owner: 'dead-owner', createdAt: Date.now() }),
+      'utf8',
+    )
+
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] })
+    // With fake timers paused at t=0, a successful reclaim must acquire without scheduling backoff.
+    const result = await withFileLock(file, async () => 'fast', {
+      timeoutMs: 5_000,
+      retryMs: 1_000,
+    })
+    expect(result).toBe('fast')
+    expect(vi.getTimerCount()).toBe(0)
   })
 })

@@ -40,8 +40,15 @@ const DAEMON_PROCESS_PROXY_PROTOCOLS = new Set(['http:', 'https:', 'socks:', 'so
 let applied: string | null = null
 /** Whether the cached `applied` entry fell back to direct connections after a proxy failure. */
 let appliedFallbackDirect = false
+/** Credential-redacted reason why the cached `applied` entry fell back to direct connections. */
+let appliedFallbackReason: string | null = null
 /** Puts the process's fetch back as it started, before the last proxy was set. */
 let restore: (() => void) | null = null
+
+/** Reports whether the daemon's process proxy is currently falling back to direct connections. */
+export function daemonProcessProxyFallback(): { direct: boolean; reason: string | null } {
+  return { direct: appliedFallbackDirect, reason: appliedFallbackReason }
+}
 
 function daemonPlatform(platform: NodeJS.Platform = process.platform): Platform {
   if (platform === 'darwin' || platform === 'win32') return platform
@@ -147,18 +154,18 @@ export function validateDaemonCustomProxy(proxy: ProxySettings): string | null {
   if (issue === 'socks-credentials') {
     return 'proxy.url cannot include SOCKS credentials; use an HTTP/HTTPS proxy or an unauthenticated local SOCKS bridge'
   }
-  if (issue === 'path-query-fragment') {
+  if (issue === 'path-query-fragment' || hasProxyUrlPathQueryOrFragment(proxy.url)) {
     return 'proxy.url cannot include a path, query, or fragment; use only scheme://host:port'
   }
   if (issue === 'invalid') {
     return hasInvalidCustomProxyPort(proxy.url)
       ? 'proxy.url port must be a number from 1 to 65535'
-      : 'proxy.url must be a proxy URL such as http://proxy.example.com:8080'
+      : 'proxy.url must use http, https, socks, or socks5 (such as http://proxy.example.com:8080)'
   }
   const normalized = normalizeCustomProxyUrl(proxy.url)
   const parsed = URL.parse(normalized)
   if (!parsed || !DAEMON_PROCESS_PROXY_PROTOCOLS.has(parsed.protocol)) {
-    return 'proxy.url protocol is not supported by the daemon; use an http, https, or socks5 URL'
+    return 'proxy.url protocol is not supported by the daemon; use an http, https, socks, or socks5 URL'
   }
   return null
 }
@@ -170,23 +177,11 @@ export function validateDaemonCustomProxy(proxy: ProxySettings): string | null {
  */
 export function savedDaemonProxyWarning(proxy: ProxySettings): string | null {
   if (proxy.mode !== 'custom') return null
-  const issue = checkCustomProxyUrl(proxy.url)
-  const hasExtraParts = hasProxyUrlPathQueryOrFragment(proxy.url)
-  if (isUnusableSavedCustomProxyUrl(proxy.url)) {
-    const redacted = redactProxyCredentials(proxy.url)
-    const detail =
-      issue === 'path-query-fragment' || hasExtraParts
-        ? 'proxy URLs cannot include a path, query, or fragment'
-        : 'must be an http, https, or socks URL without a path, query, or fragment'
-    return `Ignoring invalid saved proxy.url (${redacted}): ${detail}. Connecting directly; run "kettu proxy clear" to remove it.`
-  }
-  const normalized = normalizeCustomProxyUrl(proxy.url)
-  const parsed = URL.parse(normalized)
-  if (!parsed || !DAEMON_PROCESS_PROXY_PROTOCOLS.has(parsed.protocol)) {
-    const redacted = redactProxyCredentials(proxy.url)
-    return `Ignoring unsupported saved proxy.url (${redacted}): protocol is not supported by the daemon; use an http, https, or socks5 URL. Connecting directly; run "kettu proxy clear" to remove it.`
-  }
-  return null
+  const problem = validateDaemonCustomProxy(proxy)
+  if (problem === null) return null
+  const redacted = redactProxyCredentials(proxy.url)
+  const kind = isUnusableSavedCustomProxyUrl(proxy.url) ? 'invalid' : 'unsupported'
+  return `Ignoring ${kind} saved proxy.url (${redacted}): ${problem}. Connecting directly; run "kettu proxy clear" to remove it.`
 }
 
 /**
@@ -239,15 +234,17 @@ export function applyDaemonProcessProxy(
   const bypassOptions = urls.length > 0 ? { ownRelayUrl: urls[0], ownRelayUrls: urls } : undefined
 
   if (proxy.mode === 'custom') {
-    const savedWarning = savedDaemonProxyWarning(proxy)
-    if (savedWarning !== null) {
+    const customProblem = validateDaemonCustomProxy(proxy)
+    if (customProblem !== null) {
       const chosen = JSON.stringify(['invalid-custom', proxy.url])
       if (chosen !== applied) {
         restore?.()
         restore = null
         applied = chosen
         appliedFallbackDirect = true
-        warn(savedWarning)
+        appliedFallbackReason = customProblem
+        const savedWarning = savedDaemonProxyWarning(proxy)
+        if (savedWarning !== null) warn(savedWarning)
       }
       return stripProxyEnv(env)
     }
@@ -268,13 +265,16 @@ export function applyDaemonProcessProxy(
         restore = applyGlobalProxyFromSanitizedEnv(variables)
         applied = chosen
         appliedFallbackDirect = false
+        appliedFallbackReason = null
       } catch (error) {
         restore = null
         applied = chosen
         appliedFallbackDirect = true
+        const detail = redactProxyErrorText(errorText(error))
+        appliedFallbackReason = detail
         const redacted = redactProxyCredentials(proxy.url)
         warn(
-          `Ignoring unsupported saved proxy.url (${redacted}): ${redactProxyErrorText(errorText(error))}. Connecting directly; run "kettu proxy clear" to remove it.`,
+          `Ignoring unsupported saved proxy.url (${redacted}): ${detail}. Connecting directly; run "kettu proxy clear" to remove it.`,
         )
         return stripProxyEnv(env)
       }
@@ -302,13 +302,14 @@ export function applyDaemonProcessProxy(
       restore = applyGlobalProxyFromSanitizedEnv(sanitized)
       applied = chosen
       appliedFallbackDirect = false
+      appliedFallbackReason = null
     } catch (error) {
       restore = null
       applied = chosen
       appliedFallbackDirect = true
-      warn(
-        `Ignoring invalid environment proxy configuration: ${redactProxyErrorText(errorText(error))}. Connecting directly.`,
-      )
+      const detail = redactProxyErrorText(errorText(error))
+      appliedFallbackReason = detail
+      warn(`Ignoring invalid environment proxy configuration: ${detail}. Connecting directly.`)
       return stripProxyEnv(sanitized)
     }
   } else if (appliedFallbackDirect) {
@@ -323,6 +324,7 @@ export function resetDaemonProcessProxyForTests(): void {
   restore = null
   applied = null
   appliedFallbackDirect = false
+  appliedFallbackReason = null
 }
 
 /**
