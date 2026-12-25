@@ -1742,7 +1742,7 @@ export class BotManager {
     if (bot.external) this.external.shown(bot, shown)
     // Self-heal any finished local work or stale holds when viewing this Bot.
     void this.reconcileLocalActiveWork({ botId, treatMissingAsFailed: false }).catch(() => {})
-    void this.remoteReconciler.reconcileRemoteActiveWork({ botId }).catch(() => {})
+    void this.remoteReconciler.reconcileRemoteActiveWork({ botId })?.catch(() => {})
   }
 
   /** The chat session a port shows: the chat it named while open, else the first open chat / main. */
@@ -1829,7 +1829,7 @@ export class BotManager {
     const botId = this.botIdOfChat(sessionId)
     if (!botId) return
     void this.reconcileLocalActiveWork({ botId, treatMissingAsFailed: false }).catch(() => {})
-    void this.remoteReconciler.reconcileRemoteActiveWork({ botId }).catch(() => {})
+    void this.remoteReconciler.reconcileRemoteActiveWork({ botId })?.catch(() => {})
     const bot = this.bots.get(botId)
     if (!bot?.unread) return
     await this.setBotUnread(botId, false)
@@ -4676,7 +4676,7 @@ export class BotManager {
   async list(): Promise<BotList> {
     await this.load()
     await this.reconcileLocalActiveWork({ treatMissingAsFailed: false })
-    void this.remoteReconciler.reconcileRemoteActiveWork().catch(() => {})
+    void this.remoteReconciler.reconcileRemoteActiveWork()?.catch(() => {})
     const bots = await Promise.all(
       [...this.bots.values()].map((bot) => this.toView(bot, { refreshRole: true })),
     )
@@ -4714,7 +4714,7 @@ export class BotManager {
     const bot = this.bots.get(botId)
     if (!bot) throw notFound(`Bot ${botId} not found`)
     await this.reconcileLocalActiveWork({ botId, treatMissingAsFailed: false })
-    void this.remoteReconciler.reconcileRemoteActiveWork({ botId }).catch(() => {})
+    void this.remoteReconciler.reconcileRemoteActiveWork({ botId })?.catch(() => {})
     return this.toView(this.bots.get(botId) ?? bot, { refreshRole: true })
   }
 
@@ -11726,6 +11726,7 @@ export class BotManager {
       setWorkError(request, error)
       request.endedAt = this.now()
     }
+    const launchedAsRunning = request.status === 'running'
     this.launching.delete(request.id)
     if (writer) {
       this.launchingWriters.delete(request.id)
@@ -11739,7 +11740,15 @@ export class BotManager {
     this.emitRequest(request)
     await this.emitBotChanged(latestBot)
     if (!options?.fromDispatch) {
-      await this.reconcileHandoffsForRequest(request, { allowSettle: true })
+      if (!launchedAsRunning) {
+        await this.reconcileHandoffsForRequest(request, { allowSettle: true })
+      } else if (
+        !BOT_TERMINAL_STATUSES.has(request.status) &&
+        !this.finishingRequests.has(request.id) &&
+        !this.readingWorkReply.has(request.id)
+      ) {
+        await this.reconcileHandoffsForRequest(request, { allowSettle: false })
+      }
     }
     if (request.status === 'failed' || request.status === 'waiting_host') {
       this.refreshReleaseForRequest(latestBot, request)
@@ -12907,12 +12916,13 @@ export class BotManager {
     await this.load()
     if (!this.bots.has(botId)) throw notFound(`Bot ${botId} not found`)
     await this.reconcileLocalActiveWork({ botId, treatMissingAsFailed: false })
-    await this.remoteReconciler.reconcileRemoteActiveWork({
+    const remoteReconcile = this.remoteReconciler.reconcileRemoteActiveWork({
       botId,
       ...(typeof requestId === 'string' && requestId.trim() ? { requestId: requestId.trim() } : {}),
       force: true,
       waitMs: REMOTE_RECONCILE_WAIT_MS,
     })
+    if (remoteReconcile) await remoteReconcile
     const list = () =>
       [...this.requests.values()]
         .filter((r) => r.botId === botId)
@@ -15131,7 +15141,11 @@ export class BotManager {
       this.targets.remoteTargetsInFlight = null
       this.targets.remoteTargetsCacheAt = 0
       await this.settleCutWork(event.hostId)
-      await this.remoteReconciler.reconcileRemoteActiveWork({ hostId: event.hostId, force: true })
+      const remoteReconcile = this.remoteReconciler.reconcileRemoteActiveWork({
+        hostId: event.hostId,
+        force: true,
+      })
+      if (remoteReconcile) await remoteReconcile
       await this.startWaitingFor(event.hostId)
       this.wakeWaitingMessages()
       return
@@ -17334,7 +17348,7 @@ export class BotManager {
       await this.emitBotChanged(this.bots.get(request.botId) ?? bot)
       void this.deliverExternalOutcome(bot, request)
       scheduled = request.parentRequestId ? false : this.scheduleMainReport(bot, request)
-      await this.reconcileHandoffsForRequest(request, { allowSettle: !scheduled })
+      await this.reconcileHandoffsForRequest(request, { allowSettle: !scheduled, finishing: true })
       if (hadChildOutcomes) await this.persistHandoffs()
       if (scheduled) {
         if (request.sessionId && request.targetHostId === null) {
@@ -18482,7 +18496,7 @@ export class BotManager {
     return linked
   }
 
-  private hasActiveHandoffRequests(handoff: BotHandoffRecord): boolean {
+  private hasActiveHandoffRequests(handoff: BotHandoffRecord, settlingRequestId?: string): boolean {
     for (const id of handoff.requestIds) {
       const req = this.requests.get(id)
       if (
@@ -18490,8 +18504,11 @@ export class BotManager {
         req.archivedAt === null &&
         !req.supersededBy &&
         (!BOT_TERMINAL_STATUSES.has(req.status) ||
-          // Ended, but its reply is still being read: settling now would report without it.
-          (req.status !== 'cancelled' && this.readingWorkReply.has(id)))
+          // Ended, but its reply is still being read or finishRequest has not yet reached
+          // scheduleMainReport / reconcileHandoffsForRequest: settling now would race with it.
+          (req.status !== 'cancelled' &&
+            (this.readingWorkReply.has(id) ||
+              (this.finishingRequests.has(id) && id !== settlingRequestId))))
       ) {
         return true
       }
@@ -19352,9 +19369,10 @@ export class BotManager {
 
   private async reconcileHandoffsForRequest(
     request: BotRequest,
-    options: { allowSettle: boolean },
+    options: { allowSettle: boolean; finishing?: boolean },
   ): Promise<void> {
     await this.reportToFolderWork(request)
+    const settlingId = options.finishing ? request.id : undefined
     const matching = [...this.handoffs.values()].filter(
       (h) => h.botId === request.botId && h.requestIds.includes(request.id),
     )
@@ -19362,7 +19380,7 @@ export class BotManager {
       if (
         options.allowSettle &&
         handoff.phase === 'waiting_requests' &&
-        !this.hasActiveHandoffRequests(handoff) &&
+        !this.hasActiveHandoffRequests(handoff, settlingId) &&
         !this.hasPendingMainReportForHandoff(request.botId, handoff) &&
         !this.hasActiveChildHandoffs(handoff)
       ) {

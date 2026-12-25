@@ -17,6 +17,7 @@ import { SessionTools } from '../session-tools'
 import type { SessionToolsDeps } from '../session-tools/types'
 import { BotManager } from './manager'
 import type { BotManagerDeps, BotSessionBridge } from './manager-deps'
+import { RemoteWorkReconciler } from './remote-work-reconcile'
 
 function makeHostSettings(): HostSettings {
   return {
@@ -464,5 +465,189 @@ describe('remote missing work session reconciliation', () => {
     )!
     expect(afterToolArchive.status).toBe('failed')
     expect(afterToolArchive.archivedAt).not.toBeNull()
+  })
+
+  it('returns null synchronously from reconcileRemoteActiveWork when there are no remote candidates', () => {
+    const reconciler = new RemoteWorkReconciler({
+      requests: new Map(),
+      reconcilingRequestIds: new Set(),
+      disposed: () => false,
+      now: () => clock,
+      hasRemote: () => false,
+      localWorkState: () => undefined,
+      callRemote: async () => ({ ok: false, code: 'offline', message: 'offline' }),
+      isProtectedFromMissing: () => false,
+      isProtectedFromLocalReconcile: () => false,
+      isLocalRunning: () => false,
+      isLocalWaiting: () => false,
+      hasHandlingWorkPermission: () => false,
+      completedAfterReworkOrWake: () => 'none',
+      hasOpenChildWork: () => false,
+      isStoppingSession: () => false,
+      failMissingWork: async () => {},
+      applySessionState: async () => {},
+      noteWorkerSeen: () => {},
+      removeEndedRequestsForSession: async () => [],
+      archiveSettledRequest: async () => {},
+      rememberIgnoredRemoteSession: () => {},
+    })
+    expect(reconciler.reconcileRemoteActiveWork()).toBeNull()
+  })
+
+  it('does not let launchRequest steal handoff settlement when a queued handoff finishes during launch persistence', async () => {
+    const bridge = createFakeBridge()
+    const running = new Set<string>()
+    const workStates = new Map<
+      string,
+      {
+        status: 'running' | 'ready'
+        permissionCount: number
+        error: string | null
+        lastTurnEndedAt: number | null
+        lastTurnReason?: 'end_turn'
+        workPending: boolean
+      }
+    >()
+    const entryUpdates: Array<{ status: string; summary: string | null }> = []
+    let seq = 1
+    vi.mocked(bridge.createWorkSession).mockImplementation(async () => {
+      const sessionId = `work-${seq++}`
+      running.add(sessionId)
+      workStates.set(sessionId, {
+        status: 'running',
+        permissionCount: 0,
+        error: null,
+        lastTurnEndedAt: null,
+        workPending: false,
+      })
+      return { sessionId, branch: null }
+    })
+    vi.mocked(bridge.isSessionRunning).mockImplementation((sid) => running.has(sid))
+    vi.mocked(bridge.workState!).mockImplementation((sid) => workStates.get(sid) ?? null)
+    vi.mocked(bridge.updateHandoffEntry).mockImplementation((_sid, _entryId, changes) => {
+      entryUpdates.push({ status: changes.status, summary: changes.summary })
+    })
+
+    const manager = new BotManager({
+      userDataPath: dir,
+      hostName: () => 'Local Mac',
+      platform: 'darwin',
+      projects: () => [{ path: '/Users/dev/app', name: 'app', missing: false, lastOpenedAt: 0 }],
+      agents: () => [fakeAgent('claude-code', 'Claude Code')],
+      settings: () => makeHostSettings(),
+      sessions: bridge,
+      emit: () => {},
+      log: () => {},
+      now: () => clock,
+      reportDebounceMs: 10,
+    })
+    managers.push(manager)
+    await manager.load()
+    const bot = await manager.create({
+      name: 'Race Bot',
+      handle: 'race-bot',
+      agentId: 'claude-code',
+      chatLevel: 'commands',
+      grants: [{ kind: 'project', hostId: null, path: '/Users/dev/app', level: 'commands' }],
+      limits: { ...DEFAULT_BOT_LIMITS, maxConcurrent: 1 },
+    })
+
+    const blocker = await manager.dispatch({
+      botId: bot.id,
+      targetHostId: null,
+      projectPath: '/Users/dev/app',
+      title: 'Blocker',
+      prompt: 'Hold slot',
+    })
+    const queued = await manager.handoff({
+      botId: bot.id,
+      sessionId: 'caller-session',
+      text: 'Queued job',
+    })
+    expect(queued.status).toBe('queued')
+
+    // Pause the queued launch right after createWorkSession assigns the session, while
+    // launchRequest is awaiting emitBotChanged, then finish the turn concurrently.
+    let pausedEmit!: () => void
+    const emitPaused = new Promise<void>((resolve) => {
+      pausedEmit = resolve
+    })
+    let releaseEmit!: () => void
+    const emitGate = new Promise<void>((resolve) => {
+      releaseEmit = resolve
+    })
+    let queuedSessionId: string | null = null
+    const origCreate = vi.mocked(bridge.createWorkSession).getMockImplementation()!
+    vi.mocked(bridge.createWorkSession).mockImplementationOnce(async (params) => {
+      const created = await origCreate(params)
+      queuedSessionId = created.sessionId
+      const origEmitBotChanged = (
+        manager as unknown as { emitBotChanged: (b: unknown) => Promise<void> }
+      ).emitBotChanged.bind(manager)
+      vi.spyOn(
+        manager as unknown as { emitBotChanged: (b: unknown) => Promise<void> },
+        'emitBotChanged',
+      ).mockImplementationOnce(async (b) => {
+        pausedEmit()
+        await emitGate
+        return origEmitBotChanged(b)
+      })
+      return created
+    })
+
+    clock += 1_000
+    running.delete(blocker.sessionId!)
+    workStates.set(blocker.sessionId!, {
+      status: 'ready',
+      permissionCount: 0,
+      error: null,
+      lastTurnEndedAt: clock,
+      lastTurnReason: 'end_turn',
+      workPending: false,
+    })
+    await manager.onLocalSessionUpdate({
+      sessionId: blocker.sessionId!,
+      status: 'ready',
+      permissionCount: 0,
+      lastTurnEndedAt: clock,
+      lastTurnReason: 'end_turn',
+      workPending: false,
+    })
+
+    await emitPaused
+    expect(queuedSessionId).toBeTruthy()
+    vi.mocked(bridge.readLatestReply).mockResolvedValueOnce('Fast result')
+
+    clock += 1_000
+    running.delete(queuedSessionId!)
+    workStates.set(queuedSessionId!, {
+      status: 'ready',
+      permissionCount: 0,
+      error: null,
+      lastTurnEndedAt: clock,
+      lastTurnReason: 'end_turn',
+      workPending: false,
+    })
+    const finishPromise = manager.onLocalSessionUpdate({
+      sessionId: queuedSessionId!,
+      status: 'ready',
+      permissionCount: 0,
+      lastTurnEndedAt: clock,
+      lastTurnReason: 'end_turn',
+      workPending: false,
+    })
+    releaseEmit()
+    await finishPromise
+
+    // finishRequest settled the handoff itself (not stolen by launchRequest), and launchRequest
+    // did not overwrite the settled entry back to 'sent'.
+    expect(vi.mocked(bridge.deliverReport)).toHaveBeenCalledWith(
+      'caller-session',
+      expect.any(String),
+      expect.objectContaining({
+        handoff: expect.objectContaining({ status: 'completed', result: 'Fast result' }),
+      }),
+    )
+    expect(entryUpdates.at(-1)).toEqual({ status: 'completed', summary: 'Fast result' })
   })
 })

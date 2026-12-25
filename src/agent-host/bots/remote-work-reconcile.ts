@@ -234,7 +234,7 @@ export class RemoteWorkReconciler {
   }
 
   /** Reconciles matching unfinished remote requests, optionally bounded by a wait budget. */
-  async reconcileRemoteActiveWork(
+  reconcileRemoteActiveWork(
     options: {
       botId?: string
       hostId?: string
@@ -242,8 +242,8 @@ export class RemoteWorkReconciler {
       force?: boolean
       waitMs?: number
     } = {},
-  ): Promise<void> {
-    if (this.host.disposed() || !this.host.hasRemote()) return
+  ): Promise<void> | null {
+    if (this.host.disposed() || !this.host.hasRemote()) return null
     const candidates = [...this.host.requests.values()].filter(
       (r) =>
         r.targetHostId !== null &&
@@ -255,7 +255,7 @@ export class RemoteWorkReconciler {
         (!options.hostId || r.targetHostId === options.hostId) &&
         (!options.requestId || r.id === options.requestId),
     )
-    if (candidates.length === 0) return
+    if (candidates.length === 0) return null
 
     const run = Promise.all(
       candidates.map((request) =>
@@ -264,16 +264,17 @@ export class RemoteWorkReconciler {
     ).then(() => undefined)
 
     if (options.waitMs !== undefined && options.waitMs > 0) {
-      let timer: ReturnType<typeof setTimeout> | undefined
-      const timeout = new Promise<void>((resolve) => {
-        timer = setTimeout(resolve, options.waitMs)
-        timer.unref?.()
-      })
-      await Promise.race([run, timeout])
-      clearTimeout(timer)
-      return
+      return (async () => {
+        let timer: ReturnType<typeof setTimeout> | undefined
+        const timeout = new Promise<void>((resolve) => {
+          timer = setTimeout(resolve, options.waitMs)
+          timer.unref?.()
+        })
+        await Promise.race([run, timeout])
+        clearTimeout(timer)
+      })()
     }
-    await run
+    return run
   }
 
   /** Fails active remote work requests when the target host reports `session_removed`. */
