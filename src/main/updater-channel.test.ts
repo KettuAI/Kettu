@@ -236,7 +236,10 @@ describe('switching the update channel (#10805)', () => {
     for (let i = 0; i < 8; i++) await new Promise((resolve) => realTimeout(resolve, 4))
   }
 
-  /** Waits until an expected state transition completes without advancing the fake clock. */
+  /**
+   * Waits until an expected state transition completes. Under fake timers each poll also advances
+   * the fake clock by 10 ms (3 s at most), far below the updater's own timeouts.
+   */
   async function waitUntil<T>(assertion: () => T | Promise<T>): Promise<T> {
     return await vi.waitFor(assertion, { timeout: 3_000, interval: 10 })
   }
