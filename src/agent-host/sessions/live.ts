@@ -551,8 +551,12 @@ export interface Live {
   unloadedStored?: boolean
   /** A read error or write conflict happened while unloaded; retry reading and merging before writing. */
   unloadedStoredRetry?: boolean
+  /** A recovery retry was deferred while the session was busy and should run as soon as it is idle. */
+  unloadedRecoveryDeferred?: boolean
   /** An async recovery read of the stored thread is currently in flight. */
   unloadedRecovering?: boolean
+  /** In-flight recovery retry promise so closeOne can wait before its final recovery check. */
+  unloadedRecoveryPromise?: Promise<void> | null
   /** The first write carrying `expectEmpty` is currently in flight; later writes wait for its result. */
   expectEmptyInFlight?: boolean
   /** A deferred checkpoint waiting on an in-flight write was requested as final. */

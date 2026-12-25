@@ -15,6 +15,7 @@ export interface StoredRecoveryHost {
   isStopped(): boolean
   now(): number
   isLiveCurrent(live: Live): boolean
+  hasActiveTransition(live: Live): boolean
   titleOf(live: Live): string
   nextId(live: Live): string
   hydrateStoredThread(sessionId: string, thread: StoredThread): Promise<StoredThread>
@@ -23,6 +24,7 @@ export interface StoredRecoveryHost {
   scheduleFlush(live: Live): void
   scheduleCheckpoint(live: Live): void
   checkpoint(live: Live, options?: { afterShutdown?: boolean; final?: boolean }): void
+  refreshRelease(live: Live): void
   save(live: Live): void
   log(level: 'info' | 'warn' | 'error', message: string): void
   attention(sessionId: string, kind: 'error', title: string, message: string): void
@@ -31,7 +33,53 @@ export interface StoredRecoveryHost {
 export type StoredReadResult =
   { ok: true; thread: StoredThread | null } | { ok: false; error: unknown }
 
-export type StoredRecoveryOutcome = 'recovered' | 'empty' | 'failed' | 'aborted'
+export type StoredRecoveryOutcome = 'recovered' | 'empty' | 'failed' | 'deferred' | 'aborted'
+
+/**
+ * Whether `live` is completely idle so stored history can be safely read and merged without
+ * colliding with active turns, replays, pending user prompts, or running background tools.
+ */
+export function canMergeStoredRecovery(
+  host: StoredRecoveryHost,
+  live: Live,
+  options?: { allowClosing?: boolean },
+): boolean {
+  if (live.removing || (!options?.allowClosing && live.closing)) return false
+  if (live.replaying) return false
+  if (live.turn !== null || live.agentTurn || live.unansweredCancel !== null) return false
+  if (live.opening !== null || live.attaching !== null || live.detaching !== null) return false
+  if (live.permissions.size > 0 || live.workRequests.size > 0) return false
+  if (
+    live.apps.size > 0 ||
+    live.setups.size > 0 ||
+    live.fileAccessRequests.size > 0 ||
+    live.ask !== null
+  ) {
+    return false
+  }
+  if (live.waitingSince.size > 0 || live.lateCards.size > 0) return false
+  if (live.background || live.thread.session.waitingBackground === true) return false
+  if (live.thread.session.background?.some((task) => task.status === 'running')) return false
+  if (live.activity.current(live.thread) !== null) return false
+  for (const id of live.thread.order) {
+    const entry = live.thread.byId[id]
+    if (entry?.kind === 'tool' && (entry.status === 'pending' || entry.status === 'in_progress')) {
+      return false
+    }
+  }
+  if (
+    live.handoff !== null ||
+    live.rewinding !== null ||
+    live.switchingBranch === true ||
+    live.proactiveCompact !== null ||
+    live.applyingPendingSwitch !== null
+  ) {
+    return false
+  }
+  if (live.first !== null || live.heldFirst !== null || live.promptSubmitHolds > 0) return false
+  if (host.hasActiveTransition(live)) return false
+  return true
+}
 
 /** Reads whatever thread is stored for `record.id`, regardless of stored head. */
 export async function readStoredThreadAnyHead(
@@ -87,6 +135,78 @@ function remapEntry(
   return newId === entry.id ? entry : ({ ...entry, id: newId } as ThreadEntry)
 }
 
+function remapMapKeys<V>(map: Map<string, V>, idMap: ReadonlyMap<string, string>): void {
+  if (map.size === 0) return
+  const entries = [...map.entries()]
+  map.clear()
+  for (const [key, value] of entries) map.set(idMap.get(key) ?? key, value)
+}
+
+function remapMapValues(map: Map<string, string>, idMap: ReadonlyMap<string, string>): void {
+  for (const [key, value] of map.entries()) {
+    const next = idMap.get(value)
+    if (next !== undefined && next !== value) map.set(key, next)
+  }
+}
+
+function remapSetValues(set: Set<string>, idMap: ReadonlyMap<string, string>): void {
+  if (set.size === 0) return
+  const values = [...set]
+  set.clear()
+  for (const value of values) set.add(idMap.get(value) ?? value)
+}
+
+/** Updates all surviving entry-ID references on `live` after re-indexing in-memory entries. */
+function remapLiveEntryRefs(live: Live, idMap: ReadonlyMap<string, string>): void {
+  if (idMap.size === 0) return
+  remapMapValues(live.origins, idMap)
+  remapMapKeys(live.originsAnswered, idMap)
+  remapMapKeys(live.appsAnswered, idMap)
+  remapMapKeys(live.asksAnswered, idMap)
+  remapMapKeys(live.waitingSince, idMap)
+  remapMapKeys(live.lateLoads, idMap)
+  remapSetValues(live.lateCards, idMap)
+  live.signInNotices = live.signInNotices.map((id) => idMap.get(id) ?? id)
+  if (live.cutNoticeId !== null) live.cutNoticeId = idMap.get(live.cutNoticeId) ?? live.cutNoticeId
+  if (live.restartLine) {
+    live.restartLine = {
+      ...live.restartLine,
+      id: idMap.get(live.restartLine.id) ?? live.restartLine.id,
+    }
+  }
+  if (live.scope.planId !== null)
+    live.scope.planId = idMap.get(live.scope.planId) ?? live.scope.planId
+  remapMapKeys(live.scope.thoughts, idMap)
+  remapMapKeys(live.scope.thoughtStarts, idMap)
+  remapMapValues(live.scope.messages, idMap)
+  remapMapValues(live.scope.tools, idMap)
+  remapMapValues(live.scope.compactions, idMap)
+  remapMapValues(live.scope.sessionMessages, idMap)
+  remapMapValues(live.scope.plans, idMap)
+  remapSetValues(live.scope.claimed, idMap)
+  if (live.record.rewound) {
+    const mapped = idMap.get(live.record.rewound.entryId)
+    if (mapped) live.record.rewound = { ...live.record.rewound, entryId: mapped }
+  }
+  if (live.record.carry) {
+    const mapped = idMap.get(live.record.carry.entryId)
+    if (mapped) live.record.carry = { ...live.record.carry, entryId: mapped }
+  }
+  if (live.record.earlier) {
+    for (const item of live.record.earlier) {
+      const mapped = idMap.get(item.endedAt)
+      if (mapped) item.endedAt = mapped
+    }
+  }
+  if (live.thread.session.background) {
+    live.thread.session.background = live.thread.session.background.map((task) => {
+      if (!task.entryId) return task
+      const mapped = idMap.get(task.entryId)
+      return mapped ? { ...task, entryId: mapped } : task
+    })
+  }
+}
+
 function pushClientResync(host: StoredRecoveryHost, live: Live): void {
   live.queue.push(
     { op: 'thread.reset' },
@@ -129,7 +249,7 @@ export function reportThreadSaveBlocked(host: StoredRecoveryHost, live: Live): v
 
 /**
  * Loads `stored` into `live` and appends any in-memory entries after it with fresh non-colliding
- * IDs and positions, omitting the transient save-blocked notice once saving can resume.
+ * IDs and positions, remapping surviving live ID maps and omitting the transient save-blocked notice.
  */
 export function mergeRecoveredStoredThread(
   host: StoredRecoveryHost,
@@ -182,9 +302,11 @@ export function mergeRecoveredStoredThread(
       live.positions.set(newId, live.nextPos++)
       live.dirty.add(newId)
     }
+    remapLiveEntryRefs(live, idMap)
 
     live.unloadedStored = false
     live.unloadedStoredRetry = false
+    live.unloadedRecoveryDeferred = false
     live.saveBlockedNoticed = false
     live.saveBlockedNoticeId = null
     live.writeFailures = 0
@@ -213,37 +335,57 @@ export function mergeRecoveredStoredThread(
   }
 
   const hadRetry = live.unloadedStoredRetry === true || noticeId !== null
-  // Keep `unloadedStored = true` until the first `expectEmpty` write confirms SQLite is empty.
+  // Keep `unloadedStored = true` (and `writeFailures`) until the first `expectEmpty` write confirms SQLite is empty.
   live.unloadedStoredRetry = false
+  live.unloadedRecoveryDeferred = false
   live.saveBlockedNoticed = false
   live.saveBlockedNoticeId = null
-  live.writeFailures = 0
   live.retryAt = 0
   if (hadRetry || extraEntries.length > 0) live.sessionDirty = true
   return false
 }
 
 /**
- * Attempts to recover whatever thread is on disk for `live` regardless of head. On a read error,
- * surfaces the thread-not-saved notice and schedules periodic retries without overwriting disk.
+ * Attempts to recover whatever thread is on disk for `live` regardless of head. When `requireIdle`
+ * is set, refuses to read or merge while a turn, replay, permission, or background tool is active
+ * (checked both before and after the async read).
  */
 export async function recoverStoredThread(
   host: StoredRecoveryHost,
   live: Live,
-  options?: { carryIfRenewed?: boolean },
+  options?: { carryIfRenewed?: boolean; requireIdle?: boolean; allowClosing?: boolean },
 ): Promise<StoredRecoveryOutcome> {
+  if (
+    options?.requireIdle &&
+    !canMergeStoredRecovery(host, live, { allowClosing: options.allowClosing })
+  ) {
+    live.unloadedRecoveryDeferred = true
+    if (!host.isStopped() && !live.closing) host.scheduleCheckpoint(live)
+    return 'deferred'
+  }
   const read = await readStoredThreadAnyHead(host, live.record)
-  if (!host.isLiveCurrent(live) || live.closing || live.removing) return 'aborted'
+  if (!host.isLiveCurrent(live) || live.removing || (!options?.allowClosing && live.closing)) {
+    return 'aborted'
+  }
   if (!read.ok) {
     live.unloadedStored = true
     live.unloadedStoredRetry = true
+    live.unloadedRecoveryDeferred = false
     live.sessionDirty = true
     live.writeFailures++
     const wait = Math.min(host.checkpointMs * 2 ** live.writeFailures, host.maxRetryMs)
     live.retryAt = host.now() + wait
     reportThreadSaveBlocked(host, live)
-    if (!host.isStopped()) host.scheduleCheckpoint(live)
+    if (!host.isStopped() && !live.closing) host.scheduleCheckpoint(live)
     return 'failed'
+  }
+  if (
+    options?.requireIdle &&
+    !canMergeStoredRecovery(host, live, { allowClosing: options.allowClosing })
+  ) {
+    live.unloadedRecoveryDeferred = true
+    if (!host.isStopped() && !live.closing) host.scheduleCheckpoint(live)
+    return 'deferred'
   }
   const recovered = mergeRecoveredStoredThread(host, live, read.thread)
   if (
@@ -261,10 +403,17 @@ export async function recoverStoredThread(
 /** Coalesced background retry of `recoverStoredThread` triggered from periodic checkpoints. */
 export function retryRecoverStoredThread(host: StoredRecoveryHost, live: Live): void {
   if (live.unloadedRecovering) return
+  if (!canMergeStoredRecovery(host, live)) {
+    live.unloadedRecoveryDeferred = true
+    if (!host.isStopped() && !live.closing) host.scheduleCheckpoint(live)
+    return
+  }
   live.unloadedRecovering = true
-  void recoverStoredThread(host, live).then(
+  live.unloadedRecoveryDeferred = false
+  const run = recoverStoredThread(host, live, { requireIdle: true }).then(
     (result) => {
       live.unloadedRecovering = false
+      if (live.unloadedRecoveryPromise === run) live.unloadedRecoveryPromise = null
       if (
         (result === 'recovered' || result === 'empty') &&
         host.isLiveCurrent(live) &&
@@ -272,12 +421,57 @@ export function retryRecoverStoredThread(host: StoredRecoveryHost, live: Live): 
         !live.closing
       ) {
         host.checkpoint(live)
+        host.refreshRelease(live)
       }
     },
     () => {
       live.unloadedRecovering = false
+      if (live.unloadedRecoveryPromise === run) live.unloadedRecoveryPromise = null
     },
   )
+  live.unloadedRecoveryPromise = run
+}
+
+/** Runs an immediate recovery retry once a busy session with a deferred retry becomes idle. */
+export function triggerImmediateStoredRecoveryIfIdle(host: StoredRecoveryHost, live: Live): void {
+  if (
+    !live.unloadedStoredRetry ||
+    !live.unloadedRecoveryDeferred ||
+    live.unloadedRecovering ||
+    host.isStopped() ||
+    live.closing ||
+    !canMergeStoredRecovery(host, live)
+  ) {
+    return
+  }
+  live.retryAt = 0
+  retryRecoverStoredThread(host, live)
+}
+
+export function drainPendingCheckpoint(
+  host: StoredRecoveryHost,
+  live: Live,
+  change: ThreadWrite,
+  succeeded: boolean,
+): void {
+  live.inFlightWrites = Math.max(0, live.inFlightWrites - 1)
+  if (change.expectEmpty) live.expectEmptyInFlight = false
+  if (live.inFlightWrites !== 0 || !live.checkpointPending) return
+  const pendingFinal = live.checkpointPendingFinal === true
+  const pendingAfterShutdown = live.checkpointPendingAfterShutdown === true
+  live.checkpointPending = false
+  live.checkpointPendingFinal = false
+  live.checkpointPendingAfterShutdown = false
+  if (
+    host.isLiveCurrent(live) &&
+    (!host.isStopped() || (succeeded && pendingAfterShutdown)) &&
+    !live.unloadedStoredRetry
+  ) {
+    host.checkpoint(live, {
+      ...(pendingFinal ? { final: true } : {}),
+      ...(pendingAfterShutdown ? { afterShutdown: true } : {}),
+    })
+  }
 }
 
 /** Handles an `expectEmpty` write conflict on an unloaded live session without overwriting disk. */
@@ -334,6 +528,24 @@ export async function settleShutdownWrites(lives: Iterable<Live>): Promise<void>
     if (pending.length === 0) break
     await Promise.all(pending)
   }
+}
+
+export function clearDiskFullSource(
+  fullSources: Set<string>,
+  lives: ReadonlyMap<string, Live>,
+  source: string,
+  sessionId?: string,
+): boolean {
+  const hadFull = fullSources.delete(source)
+  if (fullSources.size > 0) return false
+  if (!hadFull && sessionId) {
+    const live = lives.get(sessionId)
+    if (live) live.fullNoticed = false
+    return false
+  }
+  if (!hadFull) return false
+  for (const live of lives.values()) live.fullNoticed = false
+  return true
 }
 
 export function surfaceDiskFullNotice(

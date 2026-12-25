@@ -7,7 +7,7 @@ import path from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { AgentId, ConfigOption } from '@shared/thread'
 import type { AgentManager } from '../agents'
-import { AgentRequestError } from '../connection'
+import { AgentRequestError, type SessionTarget } from '../connection'
 import { Diagnostics } from '../diagnostics'
 import type { IdleRelease } from '../idle-release'
 import type { Projects } from '../projects'
@@ -42,6 +42,11 @@ async function launch(
     failResumeSession?: () => Error | null
     newSessionPrefix?: string
     replayEntries?: readonly { id: string; text: string }[]
+    onPrompt?: (
+      acpId: string,
+      content: readonly { type: string; text?: string }[],
+      target: SessionTarget | undefined,
+    ) => Promise<void> | void
     wrapThreads?: (store: ThreadStore) => ThreadStore
     timings?: { checkpointMs?: number }
     idleRule?: { now: boolean; inView: number; outOfView: number; limit: number }
@@ -80,17 +85,11 @@ async function launch(
   const promptTexts: string[] = []
   const attentions: { sessionId: string; kind: string; title: string; message: string }[] = []
   const resumes = vi.fn()
-  const targets = new Map<
-    string,
-    { apply(delta: { patches: unknown[]; effects: unknown[] }): void }
-  >()
+  const targets = new Map<string, SessionTarget>()
   const connection = {
     isClosed: false,
     closed: new Promise<void>(() => {}),
-    register: (
-      id: string,
-      target: { apply(delta: { patches: unknown[]; effects: unknown[] }): void },
-    ) => {
+    register: (id: string, target: SessionTarget) => {
       targets.set(id, target)
     },
     unregister: (id: string) => {
@@ -141,13 +140,14 @@ async function launch(
     },
     closeSession: async () => {},
     cancel: async () => {},
-    prompt: async (_id: string, content: readonly { type: string; text?: string }[]) => {
+    prompt: async (acpId: string, content: readonly { type: string; text?: string }[]) => {
       prompts.push(`${model}/${effort}`)
       promptTexts.push(
         content
           .flatMap((block) => (block.type === 'text' && block.text ? [block.text] : []))
           .join('\n'),
       )
+      await options?.onPrompt?.(acpId, content, targets.get(acpId))
       return { stopReason: 'end_turn', tokens: null, models: [] }
     },
   }
@@ -776,5 +776,357 @@ describe('agent switch before the new agent runs its first turn', () => {
     expect(userTexts(reopened.entries).some((text) => text.includes('tail-before-shutdown'))).toBe(
       true,
     )
+  })
+
+  it('waits until a streaming turn finishes before merging recovered history', async () => {
+    const first = await launch('claude-code', undefined, {
+      onPrompt: (_acpId, _content, target) => {
+        if (!target) return
+        const toolId = target.context().nextId()
+        const replyId = target.context().nextId()
+        target.apply({
+          patches: [
+            {
+              op: 'entry.add',
+              entry: {
+                kind: 'tool',
+                id: toolId,
+                title: 'Old tool',
+                toolKind: 'read',
+                status: 'completed',
+                content: [{ type: 'markdown', markdown: 'old-tool-output' }],
+                locations: [],
+                permission: null,
+                permissionResult: null,
+                after: null,
+              },
+            },
+            {
+              op: 'entry.add',
+              entry: {
+                kind: 'agent',
+                id: replyId,
+                markdown: 'old-reply',
+                attachments: [],
+                streaming: false,
+                after: null,
+              },
+            },
+          ],
+          effects: [],
+        })
+      },
+    })
+    const id = await first.finished()
+    await stops.pop()!()
+
+    let failReads = true
+    const second = await launch('claude-code', undefined, {
+      idleRule: { now: false, inView: 60, outOfView: 60, limit: 4 },
+      timings: { checkpointMs: 25 },
+      onPrompt: async (_acpId, _content, target) => {
+        if (!target) return
+        const replyId = target.context().nextId()
+        target.apply({
+          patches: [
+            {
+              op: 'entry.add',
+              entry: {
+                kind: 'agent',
+                id: replyId,
+                markdown: 'part-1 ',
+                attachments: [],
+                streaming: true,
+                after: null,
+              },
+            },
+          ],
+          effects: [],
+        })
+        // Storage recovers while this turn is mid-stream; give periodic retry timers time to fire.
+        failReads = false
+        await new Promise((resolve) => setTimeout(resolve, 120))
+        const toolId = target.context().nextId()
+        target.apply({
+          patches: [
+            { op: 'entry.appendText', id: replyId, text: 'part-2' },
+            { op: 'entry.update', id: replyId, changes: { streaming: false } },
+            {
+              op: 'entry.add',
+              entry: {
+                kind: 'tool',
+                id: toolId,
+                title: 'New tool',
+                toolKind: 'read',
+                status: 'in_progress',
+                content: [],
+                locations: [],
+                permission: null,
+                permissionResult: null,
+                after: null,
+              },
+            },
+            {
+              op: 'entry.update',
+              id: toolId,
+              changes: {
+                status: 'completed',
+                content: [{ type: 'markdown', markdown: 'new-tool-output' }],
+              },
+            },
+          ],
+          effects: [],
+        })
+      },
+      wrapThreads: (store) =>
+        new Proxy(store, {
+          get(target, prop, receiver) {
+            if (prop === 'page' || prop === 'load' || prop === 'window') {
+              return (...args: unknown[]) => {
+                if (failReads) return Promise.reject(new Error('temporary read failure'))
+                return (target[prop] as (...a: unknown[]) => unknown)(...args)
+              }
+            }
+            const value = Reflect.get(target, prop, receiver)
+            return typeof value === 'function' ? value.bind(target) : value
+          },
+        }),
+    })
+
+    await second.sessions.open(id)
+    await second.send(id, 'second-turn')
+    await expect
+      .poll(async () => {
+        const stored = await second.threads.load(id)
+        return (stored?.entries ?? []).some(
+          (item) => item.entry.kind === 'agent' && item.entry.markdown === 'part-1 part-2',
+        )
+      })
+      .toBe(true)
+
+    const liveSnap = await second.sessions.open(id)
+    const liveAgents = liveSnap.entries.filter((entry) => entry.kind === 'agent')
+    expect(liveAgents.map((entry) => entry.markdown)).toEqual(['old-reply', 'part-1 part-2'])
+    const liveTools = liveSnap.entries.filter((entry) => entry.kind === 'tool')
+    expect(liveTools.map((entry) => entry.title)).toEqual(['Old tool', 'New tool'])
+    expect(liveTools[1]?.content).toEqual([{ type: 'markdown', markdown: 'new-tool-output' }])
+
+    await second.drop(id)
+    await stops.pop()!()
+
+    const third = await launch('claude-code')
+    const reopened = await third.sessions.open(id)
+    const agents = reopened.entries.filter((entry) => entry.kind === 'agent')
+    expect(agents.map((entry) => entry.markdown)).toEqual(['old-reply', 'part-1 part-2'])
+    const tools = reopened.entries.filter((entry) => entry.kind === 'tool')
+    expect(tools.map((entry) => entry.title)).toEqual(['Old tool', 'New tool'])
+    expect(tools[1]?.content).toEqual([{ type: 'markdown', markdown: 'new-tool-output' }])
+  })
+
+  it('waits while awaiting user permission and lands approval on the right tool entry', async () => {
+    const first = await launch('claude-code', undefined, {
+      onPrompt: (_acpId, _content, target) => {
+        if (!target) return
+        const toolId = target.context().nextId()
+        const replyId = target.context().nextId()
+        target.apply({
+          patches: [
+            {
+              op: 'entry.add',
+              entry: {
+                kind: 'tool',
+                id: toolId,
+                title: 'Old tool',
+                toolKind: 'read',
+                status: 'completed',
+                content: [{ type: 'markdown', markdown: 'old-tool-output' }],
+                locations: [],
+                permission: null,
+                permissionResult: null,
+                after: null,
+              },
+            },
+            {
+              op: 'entry.add',
+              entry: {
+                kind: 'agent',
+                id: replyId,
+                markdown: 'old-reply',
+                attachments: [],
+                streaming: false,
+                after: null,
+              },
+            },
+          ],
+          effects: [],
+        })
+      },
+    })
+    const id = await first.finished()
+    await stops.pop()!()
+
+    let failReads = true
+    const second = await launch('claude-code', undefined, {
+      idleRule: { now: false, inView: 60, outOfView: 60, limit: 4 },
+      timings: { checkpointMs: 25 },
+      onPrompt: async (_acpId, _content, target) => {
+        if (!target) return
+        const toolId = target.context().nextId()
+        const answer = await target.requestPermission(
+          {
+            toolCallId: 'call-perm-1',
+            toolEntryId: toolId,
+            options: [
+              { id: 'allow', name: 'Allow', kind: 'allow_once' },
+              { id: 'deny', name: 'Deny', kind: 'reject_once' },
+            ],
+            output: {
+              patches: [
+                {
+                  op: 'entry.add',
+                  entry: {
+                    kind: 'tool',
+                    id: toolId,
+                    title: 'Needs approval',
+                    toolKind: 'execute',
+                    status: 'pending',
+                    content: [],
+                    locations: [],
+                    permission: null,
+                    permissionResult: null,
+                    after: null,
+                  },
+                },
+              ],
+              effects: [],
+            },
+          },
+          new AbortController().signal,
+        )
+        const chosen = typeof answer === 'object' && 'optionId' in answer ? answer.optionId : ''
+        const replyId = target.context().nextId()
+        target.apply({
+          patches: [
+            {
+              op: 'entry.update',
+              id: toolId,
+              changes: {
+                status: chosen === 'allow' ? 'completed' : 'failed',
+                content: [{ type: 'markdown', markdown: `approved:${chosen}` }],
+              },
+            },
+            {
+              op: 'entry.add',
+              entry: {
+                kind: 'agent',
+                id: replyId,
+                markdown: 'after-approval',
+                attachments: [],
+                streaming: false,
+                after: null,
+              },
+            },
+          ],
+          effects: [],
+        })
+      },
+      wrapThreads: (store) =>
+        new Proxy(store, {
+          get(target, prop, receiver) {
+            if (prop === 'page' || prop === 'load' || prop === 'window') {
+              return (...args: unknown[]) => {
+                if (failReads) return Promise.reject(new Error('temporary read failure'))
+                return (target[prop] as (...a: unknown[]) => unknown)(...args)
+              }
+            }
+            const value = Reflect.get(target, prop, receiver)
+            return typeof value === 'function' ? value.bind(target) : value
+          },
+        }),
+    })
+
+    await second.sessions.open(id)
+    const promptDone = second.sessions.prompt(id, [{ type: 'text', text: 'run-with-approval' }])
+    await expect.poll(() => second.sessions.summary(id).permissionCount).toBe(1)
+
+    // Storage recovers while waiting for user approval; merge must wait until idle.
+    failReads = false
+    await new Promise((resolve) => setTimeout(resolve, 120))
+
+    const waitingSnap = await second.sessions.open(id)
+    const waitingTool = waitingSnap.entries.find(
+      (entry) => entry.kind === 'tool' && entry.permission !== null,
+    )
+    expect(waitingTool?.kind).toBe('tool')
+    const reqId = waitingTool?.kind === 'tool' ? waitingTool.permission!.requestId : ''
+    second.sessions.respond(id, reqId, { optionId: 'allow' })
+    await promptDone
+
+    await expect
+      .poll(async () => {
+        const stored = await second.threads.load(id)
+        return (stored?.entries ?? []).some(
+          (item) => item.entry.kind === 'agent' && item.entry.markdown === 'after-approval',
+        )
+      })
+      .toBe(true)
+
+    await second.drop(id)
+    await stops.pop()!()
+
+    const third = await launch('claude-code')
+    const reopened = await third.sessions.open(id)
+    const agents = reopened.entries.filter((entry) => entry.kind === 'agent')
+    expect(agents.map((entry) => entry.markdown)).toEqual(['old-reply', 'after-approval'])
+    const tools = reopened.entries.filter((entry) => entry.kind === 'tool')
+    expect(tools.map((entry) => entry.title)).toEqual(['Old tool', 'Needs approval'])
+    expect(tools[0]?.content).toEqual([{ type: 'markdown', markdown: 'old-tool-output' }])
+    expect(tools[0]?.permissionResult).toBeNull()
+    expect(tools[1]?.content).toEqual([{ type: 'markdown', markdown: 'approved:allow' }])
+    expect(tools[1]?.status).toBe('completed')
+    expect(tools[1]?.permissionResult).toMatchObject({ optionId: 'allow', kind: 'allow_once' })
+  })
+
+  it('holds unreadable sessions from idle release and saves on close once readable', async () => {
+    const first = await launch('claude-code')
+    const id = await first.finished()
+    await stops.pop()!()
+
+    let failReads = true
+    const second = await launch('claude-code', undefined, {
+      // Aggressive idle release (limit: 0) plus long checkpoint interval so only closeOne retries.
+      timings: { checkpointMs: 60_000 },
+      wrapThreads: (store) =>
+        new Proxy(store, {
+          get(target, prop, receiver) {
+            if (prop === 'page' || prop === 'load' || prop === 'window') {
+              return (...args: unknown[]) => {
+                if (failReads) return Promise.reject(new Error('read failed until close'))
+                return (target[prop] as (...a: unknown[]) => unknown)(...args)
+              }
+            }
+            const value = Reflect.get(target, prop, receiver)
+            return typeof value === 'function' ? value.bind(target) : value
+          },
+        }),
+    })
+
+    await second.sessions.open(id)
+    await second.send(id, 'sent-before-close')
+    // Wait a moment under aggressive idle release; the session must stay live while unsaved.
+    await new Promise((resolve) => setTimeout(resolve, 80))
+    const inner = second.sessions as unknown as { live: Map<string, object> }
+    expect(inner.live.has(id)).toBe(true)
+
+    // Storage recovers right before normal close; closeOne must merge and save the messages.
+    failReads = false
+    await second.drop(id)
+    await stops.pop()!()
+
+    const third = await launch('claude-code')
+    const reopened = await third.sessions.open(id)
+    const texts = userTexts(reopened.entries)
+    expect(texts.some((text) => text.includes('first'))).toBe(true)
+    expect(texts.some((text) => text.includes('sent-before-close'))).toBe(true)
   })
 })

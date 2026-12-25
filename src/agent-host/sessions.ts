@@ -896,11 +896,14 @@ import {
 } from './sessions/constants'
 import { sanitizedTitle, fallbackTitle, isIgnoredCodexTitle } from './sessions/titles'
 import {
+  clearDiskFullSource,
+  drainPendingCheckpoint,
   noteUnloadedWriteConflict,
   recoverStoredThread,
   retryRecoverStoredThread,
   settleShutdownWrites,
   surfaceDiskFullNotice,
+  triggerImmediateStoredRecoveryIfIdle,
   type StoredRecoveryHost,
 } from './sessions/stored-recovery'
 import {
@@ -1867,6 +1870,7 @@ export class SessionManager {
       isStopped: () => this.stopped,
       now: this.now,
       isLiveCurrent: (live) => this.live.get(live.id) === live,
+      hasActiveTransition: (live) => this.hasActiveTransition(live),
       titleOf: (live) => this.titleOf(live),
       nextId: (live) => this.nextId(live),
       hydrateStoredThread: (sessionId, thread) => this.hydrateStoredThread(sessionId, thread),
@@ -1875,6 +1879,7 @@ export class SessionManager {
       scheduleFlush: (live) => this.scheduleFlush(live),
       scheduleCheckpoint: (live) => this.scheduleCheckpoint(live),
       checkpoint: (live, options) => this.checkpoint(live, options),
+      refreshRelease: (live) => this.refreshRelease(live),
       save: (live) => this.save(live),
       log: (level, message) => this.deps.diagnostics.log(level, message),
       attention: (sessionId, kind, title, message) =>
@@ -10071,28 +10076,6 @@ export class SessionManager {
     live.checkpointPending = false
     live.checkpointPendingFinal = false
     live.checkpointPendingAfterShutdown = false
-    const drainPending = (succeeded: boolean): void => {
-      live.inFlightWrites = Math.max(0, live.inFlightWrites - 1)
-      if (change.expectEmpty) live.expectEmptyInFlight = false
-      if (live.inFlightWrites === 0 && live.checkpointPending) {
-        const pendingFinal = live.checkpointPendingFinal === true
-        const pendingAfterShutdown = live.checkpointPendingAfterShutdown === true
-        live.checkpointPending = false
-        live.checkpointPendingFinal = false
-        live.checkpointPendingAfterShutdown = false
-        if (
-          this.live.get(live.id) === live &&
-          (!this.stopped || (succeeded && pendingAfterShutdown)) &&
-          this.hasChanges(live) &&
-          !live.unloadedStoredRetry
-        ) {
-          this.checkpoint(live, {
-            ...(pendingFinal ? { final: true } : {}),
-            ...(pendingAfterShutdown ? { afterShutdown: true } : {}),
-          })
-        }
-      }
-    }
     const pending = store.write(live.id, change).then(
       () => {
         if (change.expectEmpty) live.unloadedStored = false
@@ -10108,13 +10091,13 @@ export class SessionManager {
             downgradeSetAsideImages(live.setAside, setAsidePrepared.downgrades)
           }
         }
-        drainPending(true)
+        drainPendingCheckpoint(this.storedRecovery, live, change, true)
         if (this.live.get(live.id) === live) this.trim(live)
         return true
       },
       (error: unknown) => {
         this.writeFailed(live, change, write, error)
-        drainPending(false)
+        drainPendingCheckpoint(this.storedRecovery, live, change, false)
         return false
       },
     )
@@ -10357,16 +10340,9 @@ export class SessionManager {
 
   /** Clears a source from the active disk-full set; resets notice gates once all failing sources recover. */
   noteDiskWriteSucceeded(source: string, sessionId?: string): void {
-    const hadFull = this.fullSources.delete(source)
-    if (this.fullSources.size > 0) return
-    if (!hadFull && sessionId) {
-      const live = this.live.get(sessionId)
-      if (live) live.fullNoticed = false
-      return
+    if (clearDiskFullSource(this.fullSources, this.live, source, sessionId)) {
+      this.diskFullAttentionAt = 0
     }
-    if (!hadFull) return
-    this.diskFullAttentionAt = 0
-    for (const live of this.live.values()) live.fullNoticed = false
   }
 
   // Snapshots and pages: a session's view with the latest page of its thread, from memory while
@@ -21978,6 +21954,7 @@ export class SessionManager {
     if (live.handoff) return 'handoff'
     if (live.switchingBranch || this.branchSwitches.has(live.id)) return 'branch'
     if (this.turnUndos.has(live.id)) return 'turn undo'
+    if (live.unloadedStoredRetry) return 'unsaved thread'
     if (live.background || live.thread.session.waitingBackground === true) return 'background'
     if (live.scheduled > 0) return 'scheduled'
     // Non-blocking decision cards survive idle release; only blocking or other waits hold the agent.
@@ -22473,6 +22450,7 @@ export class SessionManager {
   /** Arms the release of the session `from` belongs to, from when it became idle and hidden. */
   private refreshRelease(from: Live): void {
     this.deps.agents.sessionActivityChanged?.(from.record.agentId)
+    triggerImmediateStoredRecoveryIfIdle(this.storedRecovery, from)
     const live = this.rootOf(from)
     if (!live) return
     this.outsideTurns.settle(live)
@@ -32649,6 +32627,7 @@ export class SessionManager {
     }
     live.activity.clear()
     this.clearPermissions(live, 'cancelled', true, endOfTurn(live, stopReason, this.stopped))
+    if (live.unloadedStoredRetry) live.unloadedRecoveryDeferred = true
     if (first) {
       this.outsideTurns.ended(live)
       this.endBotTurn(live)
@@ -45656,6 +45635,13 @@ export class SessionManager {
       }
       this.libraryChanges.clearHint(live)
       if (live.saved) this.persist(live)
+      if (live.unloadedRecoveryPromise) await live.unloadedRecoveryPromise.catch(() => {})
+      if (live.unloadedStoredRetry && live.saved && !this.stopped) {
+        await recoverStoredThread(this.storedRecovery, live, {
+          requireIdle: true,
+          allowClosing: true,
+        })
+      }
       for (let attempt = 0; attempt < 2; attempt++) {
         this.checkpoint(live, { final: true })
         this.flushPatches(live)
