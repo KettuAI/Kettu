@@ -7,11 +7,12 @@ import { createHash } from 'node:crypto'
 import { realpath, stat } from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
-import { app, dialog, nativeImage, type BrowserWindow } from 'electron'
+import { app, dialog, nativeImage, shell, type BrowserWindow } from 'electron'
 import type { EditorApp, EditorKind, EditorList } from '@shared/editors'
 import type { Platform } from '@shared/platform'
 import { normalizeWindowsUrlPathname } from '@shared/windows-path'
 import { findCommand, isExecutableFile, type Env } from '../agent-host/find-command'
+import { relaunchEnv } from './appimage'
 import { t } from './i18n'
 import { JsonFileWriter, readJsonFile, type JsonFileFlushOptions } from './json-file'
 import { createLogger } from './log'
@@ -251,6 +252,7 @@ const NAME_MAX_CHARS = 256
 const MAX_CUSTOM = 10
 const DETECTION_TTL_MS = 60_000
 const OPEN_TIMEOUT_MS = 15_000
+const EARLY_EXIT_CHECK_MS = 250
 const CUSTOM_PREFIX = 'custom:'
 
 /** 已检测或用户选择的应用记录，真实路径仅留在主进程内。 */
@@ -409,14 +411,22 @@ function windowsSearchPath(inherited: string | undefined, home: string, env: Env
   return folders.join(';')
 }
 
-/** 清理主进程环境变量，避免拉起其他 Electron 应用时被误当作 Node.js 或 Kettu 运行。 */
-function launchEnv(env: Env): Env {
-  return Object.fromEntries(
+/**
+ * Sanitizes the child environment before spawning an external editor or terminal so Electron
+ * flags and Linux AppImage mount libraries never break the launched application.
+ */
+export function editorLaunchEnv(env: Env, platform: Platform = process.platform): Env {
+  const base: Env = Object.fromEntries(
     Object.entries(env).filter(([key]) => {
       const name = key.toUpperCase()
       return !name.startsWith('ELECTRON_') && name !== 'CHROME_DESKTOP'
     }),
   )
+  if (platform !== 'linux') return base
+  const appDir = base['APPDIR']
+  const sanitized = relaunchEnv(base, appDir && appDir.startsWith('/') ? appDir : '/nonexistent')
+  delete sanitized['APPIMAGE']
+  return sanitized
 }
 
 /**
@@ -451,6 +461,97 @@ export function buildLaunchSpec(
   }
 }
 
+/**
+ * Spawns a detached editor process on Linux/Windows and watches briefly for immediate non-zero
+ * exit failures so broken launchers surface errors and trigger fallbacks instead of failing silently.
+ */
+export function spawnDetachedEditor(
+  spec: EditorLaunchSpec,
+  env: Env,
+  platform: Platform = process.platform,
+  earlyExitMs = EARLY_EXIT_CHECK_MS,
+): Promise<void> {
+  return new Promise((resolve, reject) => {
+    const child = spawn(spec.executable, spec.args, {
+      detached: true,
+      stdio: 'ignore',
+      // Do not set windowsHide so the first window of a Windows GUI app stays visible.
+      ...(spec.cwd ? { cwd: spec.cwd } : {}),
+      env: editorLaunchEnv(env, platform),
+    })
+    let settled = false
+    let timer: ReturnType<typeof setTimeout> | null = null
+    const cleanup = () => {
+      if (timer !== null) {
+        clearTimeout(timer)
+        timer = null
+      }
+      child.off('error', onError)
+      child.off('exit', onExit)
+      child.off('spawn', onSpawn)
+    }
+    const finish = (err?: Error) => {
+      if (settled) return
+      settled = true
+      cleanup()
+      if (err) reject(err)
+      else resolve()
+    }
+    const onError = (error: Error) => finish(error)
+    const onExit = (code: number | null, signal: NodeJS.Signals | null) => {
+      if (code === 0 && signal === null) {
+        finish()
+      } else {
+        const detail = signal
+          ? `terminated by signal ${signal}`
+          : `exited with code ${code ?? 'unknown'}`
+        finish(new Error(detail))
+      }
+    }
+    const onSpawn = () => {
+      timer = setTimeout(() => {
+        child.unref()
+        finish()
+      }, earlyExitMs)
+      timer.unref()
+    }
+    child.once('error', onError)
+    child.once('exit', onExit)
+    child.once('spawn', onSpawn)
+  })
+}
+
+/**
+ * Opens a validated local file from inside a Linux AppImage using `xdg-open` with a sanitized
+ * environment so AppImage mount libraries never break desktop launchers, falling back to
+ * `shell.openPath` when `xdg-open` is unavailable on PATH.
+ */
+export async function openPathFromLinuxAppImage(
+  resolved: string,
+  env: Env,
+  fallbackOpenPath: (file: string) => Promise<string> = (file) => shell.openPath(file),
+  earlyExitMs = EARLY_EXIT_CHECK_MS,
+): Promise<string> {
+  const sanitized = editorLaunchEnv(env, 'linux')
+  const xdgOpen = await findCommand('xdg-open', {
+    platform: 'linux',
+    env: sanitized,
+    isExecutable: (file) => isExecutableFile(file, 'linux'),
+  })
+  if (!xdgOpen) return fallbackOpenPath(resolved)
+  try {
+    await spawnDetachedEditor(
+      { executable: xdgOpen, args: [resolved], kind: 'editor' },
+      env,
+      'linux',
+      earlyExitMs,
+    )
+    return ''
+  } catch (error) {
+    return messageOf(error)
+  }
+}
+
 function defaultLaunch(
   platform: Platform,
   env: Env,
@@ -469,21 +570,7 @@ function defaultLaunch(
         )
       })
   }
-  return (_program, _target, spec) =>
-    new Promise((resolve, reject) => {
-      const child = spawn(spec.executable, spec.args, {
-        detached: true,
-        stdio: 'ignore',
-        // 不设置 windowsHide，避免隐藏 Windows GUI 应用的首个窗口。
-        ...(spec.cwd ? { cwd: spec.cwd } : {}),
-        env: launchEnv(env),
-      })
-      child.once('error', reject)
-      child.once('spawn', () => {
-        child.unref()
-        resolve()
-      })
-    })
+  return (_program, _target, spec) => spawnDetachedEditor(spec, env, platform)
 }
 
 export class Editors {
@@ -518,7 +605,14 @@ export class Editors {
     this.launch = options.launch ?? defaultLaunch(this.platform, this.env)
     this.openDefaultFile =
       options.openDefaultFile ??
-      ((file) => openLocalFile(file, { platform: this.platform, env: this.env }))
+      ((file) =>
+        openLocalFile(file, {
+          platform: this.platform,
+          env: this.env,
+          ...(this.platform === 'linux' && (this.env['APPIMAGE'] || this.env['APPDIR'])
+            ? { openPath: (resolved) => openPathFromLinuxAppImage(resolved, this.env) }
+            : {}),
+        }))
     this.now = options.now ?? Date.now
     this.writer = new JsonFileWriter(options.file, log, 0)
   }
@@ -564,7 +658,8 @@ export class Editors {
     const codeEditors = installed.filter((editor) => editor.kind !== 'terminal')
     const preferred =
       state.last !== null ? (codeEditors.find((editor) => editor.id === state.last) ?? null) : null
-    const canTrySystemDefault = this.platform === 'darwin' && resolved.kind === 'file'
+    const canTrySystemDefault = resolved.kind === 'file'
+    const preferSystemDefaultOnMac = this.platform === 'darwin' && canTrySystemDefault
 
     let triedSystemDefault = false
     const trySystemDefault = async (): Promise<boolean> => {
@@ -580,7 +675,7 @@ export class Editors {
     }
 
     // On macOS, respect the file type's system default app until the user picks an editor in Kettu.
-    if (canTrySystemDefault && !preferred) {
+    if (preferSystemDefaultOnMac && !preferred) {
       if (await trySystemDefault()) return
     }
 
@@ -594,7 +689,7 @@ export class Editors {
           current.last === preferred.id ? { ...current, last: null } : current,
         )
       }
-      if (await trySystemDefault()) return
+      if (preferSystemDefaultOnMac && (await trySystemDefault())) return
     }
 
     const candidates = preferred
@@ -608,6 +703,10 @@ export class Editors {
         // `this.start` already logged the failure; try the next available editor.
       }
     }
+
+    // On Linux and Windows, fall back to the OS default app after detected code editors fail or
+    // none are installed (openLocalFile still blocks executables and scripts).
+    if (await trySystemDefault()) return
 
     await this.chooseResolved(window, resolved)
   }
