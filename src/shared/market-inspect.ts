@@ -59,6 +59,8 @@ export interface MarketInspectItem {
   isFile?: boolean
   /** Verified YAML contents for local workflow files so the UI can hand off to `workflows.add`. */
   workflowText?: string
+  /** Verified `server.json` contents for MCP servers so SmartAdd opens `McpAddDialog` for confirmation. */
+  mcpConfigText?: string
   summary?: MarketInspectSummary
   /**
    * Skill-only, when `name` is not a valid skill name: the name it installs under, or null when
@@ -156,4 +158,11 @@ export interface ListingOrigins {
   /** The name and one line, and the README, by language. */
   locales?: Record<string, ListingOrigin>
   readmes?: Record<string, ListingOrigin>
+}
+
+/** Combines one or more validated `server.json` texts for `McpAddDialog` confirmation. */
+export function combineMcpConfigTexts(configs: readonly string[]): string {
+  if (configs.length === 0) return ''
+  if (configs.length === 1) return configs[0]!
+  return JSON.stringify({ servers: configs.map((text) => JSON.parse(text) as unknown) }, null, 2)
 }
