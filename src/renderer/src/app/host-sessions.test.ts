@@ -340,7 +340,10 @@ describe('host-sessions per-host localStorage persistence and migration', () => 
       await setupModule(storage)
     initHostSessions(handlers)
 
-    expect(Object.keys(useSessionsStore.getState().byId).sort()).toEqual(['leg-a', 'leg-b'])
+    expect(Object.keys(useSessionsStore.getState().byId).sort()).toEqual([
+      `kettu-host:${HOST_A}:leg-a`,
+      `kettu-host:${HOST_B}:leg-b`,
+    ])
     expect(
       useProjectsStore
         .getState()
@@ -389,7 +392,10 @@ describe('host-sessions per-host localStorage persistence and migration', () => 
     // Subsequent launch reads every migrated host cleanly from the per-host cache.
     const next = await setupModule(storage)
     next.initHostSessions(next.handlers)
-    expect(Object.keys(next.useSessionsStore.getState().byId).sort()).toEqual(['big-a', 'big-b'])
+    expect(Object.keys(next.useSessionsStore.getState().byId).sort()).toEqual([
+      `kettu-host:${HOST_A}:big-a`,
+      `kettu-host:${HOST_B}:big-b`,
+    ])
   })
 
   it('never writes a partial index and restores legacy hosts.sessions if migration retry still hits quota', async () => {
@@ -424,8 +430,8 @@ describe('host-sessions per-host localStorage persistence and migration', () => 
     const restarted = await setupModule(storage)
     restarted.initHostSessions(restarted.handlers)
     expect(Object.keys(restarted.useSessionsStore.getState().byId).sort()).toEqual([
-      'keep-a',
-      'keep-b',
+      `kettu-host:${HOST_A}:keep-a`,
+      `kettu-host:${HOST_B}:keep-b`,
     ])
 
     // Once quota clears on the original session and another flush runs, failed hosts remain dirty and migrate.
@@ -650,7 +656,9 @@ describe('host-sessions connection epoch and readLists failure guards', () => {
     expect(env.handlers.opened).toHaveBeenCalledTimes(1)
     expect(env.handlers.opened).toHaveBeenCalledWith(HOST_A)
     expect(env.hostListed(HOST_A)).toBe(true)
-    expect(Object.keys(env.useSessionsStore.getState().byId)).toEqual(['fresh-s'])
+    expect(Object.keys(env.useSessionsStore.getState().byId)).toEqual([
+      `kettu-host:${HOST_A}:fresh-s`,
+    ])
     expect(env.useProjectsStore.getState().projects.map((p) => p.name)).toEqual(['fresh-p'])
     expect(env.useArchivedStatsStore.getState().byHost[HOST_A]?.total).toBe(5)
     expect(env.useAgentsStore.getState().hosts[HOST_A]?.byId.codex?.name).toBe('Fresh Codex')
@@ -667,7 +675,9 @@ describe('host-sessions connection epoch and readLists failure guards', () => {
     await flushMicrotasks()
 
     expect(env.handlers.opened).toHaveBeenCalledTimes(1)
-    expect(Object.keys(env.useSessionsStore.getState().byId)).toEqual(['fresh-s'])
+    expect(Object.keys(env.useSessionsStore.getState().byId)).toEqual([
+      `kettu-host:${HOST_A}:fresh-s`,
+    ])
     expect(env.useProjectsStore.getState().projects.map((p) => p.name)).toEqual(['fresh-p'])
     expect(env.useProjectsStore.getState().noProjects[HOST_A]?.pinnedAt).toBe(200)
     expect(env.useProjectsStore.getState().projectGroups[HOST_A]?.map((g) => g.id)).toEqual([
@@ -731,7 +741,9 @@ describe('host-sessions connection epoch and readLists failure guards', () => {
     expect(env.handlers.opened).toHaveBeenCalledTimes(1)
     expect(env.handlers.opened).toHaveBeenCalledWith(HOST_A)
     expect(env.hostListed(HOST_A)).toBe(true)
-    expect(Object.keys(env.useSessionsStore.getState().byId)).toEqual(['live-s'])
+    expect(Object.keys(env.useSessionsStore.getState().byId)).toEqual([
+      `kettu-host:${HOST_A}:live-s`,
+    ])
     expect(env.useProjectsStore.getState().projects.map((p) => p.name)).toEqual(['live-p'])
   })
 
@@ -807,7 +819,7 @@ describe('host-sessions connection epoch and readLists failure guards', () => {
     expect(env.handlers.opened).toHaveBeenCalledTimes(1)
     expect(env.handlers.opened).toHaveBeenCalledWith(HOST_A)
     expect(env.hostListed(HOST_A)).toBe(true)
-    expect(Object.keys(env.useSessionsStore.getState().byId)).toEqual(['ok-s'])
+    expect(Object.keys(env.useSessionsStore.getState().byId)).toEqual([`kettu-host:${HOST_A}:ok-s`])
     expect(env.useProjectsStore.getState().projects.map((p) => p.name)).toEqual(['ok-p'])
   })
 
@@ -890,7 +902,9 @@ describe('host-sessions connection epoch and readLists failure guards', () => {
     expect(env.handlers.opened).toHaveBeenCalledTimes(1)
     expect(env.handlers.opened).toHaveBeenCalledWith(HOST_A)
     expect(env.hostListed(HOST_A)).toBe(true)
-    expect(Object.keys(env.useSessionsStore.getState().byId)).toEqual(['lazy-s'])
+    expect(Object.keys(env.useSessionsStore.getState().byId)).toEqual([
+      `kettu-host:${HOST_A}:lazy-s`,
+    ])
   })
 
   it('notifies host-list subscribers only after sessions byId is flushed and tracks sync failures', async () => {
@@ -919,7 +933,7 @@ describe('host-sessions connection epoch and readLists failure guards', () => {
         hostId,
         listed: env.hostListed(hostId),
         failed: env.hostListsFailed(hostId),
-        hasSession: Boolean(env.useSessionsStore.getState().byId['synced-s']),
+        hasSession: Boolean(env.useSessionsStore.getState().byId[`kettu-host:${HOST_A}:synced-s`]),
         hasProject: env.useProjectsStore.getState().projects.some((p) => p.name === 'synced-p'),
       })
     })
@@ -987,6 +1001,239 @@ describe('host-sessions connection epoch and readLists failure guards', () => {
       'pi',
       'codex',
       'claude-code',
+    ])
+  })
+
+  it('isolates identical sessionIds across two paired remote peers and local simultaneously (#11158)', async () => {
+    const storage = createQuotaStorage()
+    const env = await setupModule(storage, {
+      request: (hostId, method) => {
+        if (method === 'sessions.list') {
+          const label = hostId === HOST_A ? 'From Host A' : 'From Host B'
+          const projectPath = hostId === HOST_A ? '/repo/a' : '/repo/b'
+          return Promise.resolve([
+            makeRawSummary('shared-parent', { projectPath, title: `Parent ${label}` }),
+            makeRawSummary('shared-child', {
+              projectPath,
+              parentId: 'shared-parent',
+              title: `Child ${label}`,
+            }),
+          ])
+        }
+        if (method === 'projects.list') {
+          return Promise.resolve([makeRawProject(hostId === HOST_A ? 'proj-a' : 'proj-b')])
+        }
+        return Promise.resolve([])
+      },
+    })
+    env.useHostsStore.setState({
+      status: {
+        self: { id: 'self', name: 'Local', platform: 'darwin', version: '0.1.0' },
+        hosts: [
+          {
+            id: HOST_A,
+            name: 'Peer A',
+            platform: 'linux',
+            connection: { state: 'online', relay: 'self', features: [] },
+          },
+          {
+            id: HOST_B,
+            name: 'Peer B',
+            platform: 'darwin',
+            connection: { state: 'online', relay: 'self', features: [] },
+          },
+        ],
+      } as never,
+    })
+
+    // Seed a local session with the exact same bare IDs as both remote peers.
+    env.useSessionsStore.getState().setAll(
+      [
+        makeRawSummary('shared-parent', { projectPath: '/repo/local', title: 'Parent Local' }),
+        makeRawSummary('shared-child', {
+          projectPath: '/repo/local',
+          parentId: 'shared-parent',
+          title: 'Child Local',
+        }),
+      ],
+      null,
+    )
+    await flushMicrotasks()
+
+    env.initHostSessions(env.handlers)
+    // Open both peers in the same microtask to exercise concurrent setAll flushing.
+    env.emitSession(HOST_A, { kind: 'open' })
+    env.emitSession(HOST_B, { kind: 'open' })
+    await flushMicrotasks()
+    await flushMicrotasks()
+
+    const byId = env.useSessionsStore.getState().byId
+    const keyAParent = `kettu-host:${HOST_A}:shared-parent`
+    const keyAChild = `kettu-host:${HOST_A}:shared-child`
+    const keyBParent = `kettu-host:${HOST_B}:shared-parent`
+    const keyBChild = `kettu-host:${HOST_B}:shared-child`
+
+    expect(byId['shared-parent']?.title).toBe('Parent Local')
+    expect(byId['shared-child']?.parentId).toBe('shared-parent')
+    expect(byId[keyAParent]?.title).toBe('Parent From Host A')
+    expect(byId[keyAChild]?.parentId).toBe(keyAParent)
+    expect(byId[keyBParent]?.title).toBe('Parent From Host B')
+    expect(byId[keyBChild]?.parentId).toBe(keyBParent)
+
+    // Removing Peer A must leave Peer B and Local completely intact.
+    env.useHostsStore.setState({
+      status: {
+        self: { id: 'self', name: 'Local', platform: 'darwin', version: '0.1.0' },
+        hosts: [
+          {
+            id: HOST_A,
+            name: 'Peer A',
+            platform: 'linux',
+            connection: { state: 'stopped', reason: 'removed' },
+          },
+          {
+            id: HOST_B,
+            name: 'Peer B',
+            platform: 'darwin',
+            connection: { state: 'online', relay: 'self', features: [] },
+          },
+        ],
+      } as never,
+    })
+    await flushMicrotasks()
+
+    const afterRemove = env.useSessionsStore.getState().byId
+    expect(afterRemove[keyAParent]).toBeUndefined()
+    expect(afterRemove[keyAChild]).toBeUndefined()
+    expect(afterRemove[keyBParent]?.title).toBe('Parent From Host B')
+    expect(afterRemove[keyBChild]?.parentId).toBe(keyBParent)
+    expect(afterRemove['shared-parent']?.title).toBe('Parent Local')
+  })
+
+  it('keeps thread replicas and outbound RPCs isolated when two peers share a sessionId (#11158)', async () => {
+    const storage = createQuotaStorage()
+    const sentRequests: Array<{ hostId: string; method: string; params: unknown }> = []
+    const env = await setupModule(storage, {
+      request: (hostId, method, params) => {
+        sentRequests.push({ hostId, method, params })
+        if (method === 'sessions.list') {
+          const projectPath = hostId === HOST_A ? '/repo/a' : '/repo/b'
+          return Promise.resolve([
+            makeRawSummary('same-uuid', {
+              projectPath,
+              title: hostId === HOST_A ? 'Session on A' : 'Session on B',
+            }),
+          ])
+        }
+        if (method === 'sessions.open') {
+          const projectPath = hostId === HOST_A ? '/repo/a' : '/repo/b'
+          return Promise.resolve({
+            session: makeRawSummary('same-uuid', {
+              projectPath,
+              title: hostId === HOST_A ? 'Session on A' : 'Session on B',
+            }),
+            entries: [
+              {
+                kind: 'user',
+                id: 'u-1',
+                content: [{ type: 'text', text: hostId === HOST_A ? 'hello A' : 'hello B' }],
+                at: 100,
+              },
+            ],
+            seq: 1,
+            older: null,
+            plan: null,
+          })
+        }
+        if (method === 'projects.list') return Promise.resolve([])
+        return Promise.resolve(undefined)
+      },
+    })
+    env.useHostsStore.setState({
+      status: {
+        self: { id: 'self', name: 'Local', platform: 'darwin', version: '0.1.0' },
+        hosts: [
+          {
+            id: HOST_A,
+            name: 'Peer A',
+            platform: 'linux',
+            connection: { state: 'online', relay: 'self', features: [] },
+          },
+          {
+            id: HOST_B,
+            name: 'Peer B',
+            platform: 'darwin',
+            connection: { state: 'online', relay: 'self', features: [] },
+          },
+        ],
+      } as never,
+    })
+
+    const { host } = await import('@renderer/lib/host')
+    const { focusSession, receiveBatch, useThreadsStore } = await import('@renderer/stores/threads')
+
+    env.initHostSessions({
+      ...env.handlers,
+      event: (_hostId, event) => {
+        if (event.type === 'session.patches') {
+          receiveBatch(event.batch)
+        }
+      },
+    })
+    env.emitSession(HOST_A, { kind: 'open' })
+    env.emitSession(HOST_B, { kind: 'open' })
+    await flushMicrotasks()
+    await flushMicrotasks()
+
+    const keyA = `kettu-host:${HOST_A}:same-uuid`
+    const keyB = `kettu-host:${HOST_B}:same-uuid`
+
+    // Open both sessions simultaneously through focusSession (exercises real threads.ts pipeline).
+    await focusSession(keyA)
+    await focusSession(keyB)
+
+    // Wire requests stripped kettu-host:<hostId>: and hit each peer with raw 'same-uuid'.
+    const openCalls = sentRequests.filter((r) => r.method === 'sessions.open')
+    expect(openCalls).toEqual([
+      { hostId: HOST_A, method: 'sessions.open', params: { sessionId: 'same-uuid' } },
+      { hostId: HOST_B, method: 'sessions.open', params: { sessionId: 'same-uuid' } },
+    ])
+
+    // Live patches for Peer A must only update Peer A's replica, leaving Peer B untouched.
+    env.emitSession(HOST_A, {
+      kind: 'event',
+      event: {
+        type: 'session.patches',
+        batch: {
+          sessionId: 'same-uuid',
+          seq: 2,
+          patches: [
+            {
+              op: 'entry.add',
+              entry: { kind: 'agent', id: 'a-1', markdown: 'Reply from A', at: 200 },
+            },
+          ],
+        },
+      } as never,
+    })
+
+    const replicaA = useThreadsStore.getState().replicas[keyA]?.state
+    const replicaB = useThreadsStore.getState().replicas[keyB]?.state
+    expect(replicaA?.order).toEqual(['u-1', 'a-1'])
+    expect(replicaB?.order).toEqual(['u-1'])
+
+    // Sending a prompt to keyB goes strictly to HOST_B with raw 'same-uuid'.
+    sentRequests.length = 0
+    await host('sessions.prompt', {
+      sessionId: keyB,
+      content: [{ type: 'text', text: 'follow-up B' }],
+    })
+    expect(sentRequests).toEqual([
+      {
+        hostId: HOST_B,
+        method: 'sessions.prompt',
+        params: { sessionId: 'same-uuid', content: [{ type: 'text', text: 'follow-up B' }] },
+      },
     ])
   })
 })

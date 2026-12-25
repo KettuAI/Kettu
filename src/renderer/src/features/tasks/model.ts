@@ -8,6 +8,7 @@ import {
 } from '@shared/agent-host'
 import type { ModelProvider } from '@shared/providers'
 import type { TokenUnit } from '@shared/settings'
+import { sessionKey } from '@shared/session-keys'
 import { taskNeedKey } from '@shared/task-workbench'
 import {
   canRunWorkflowSteps,
@@ -380,7 +381,9 @@ export function openStepSession(
   stepHostId?: string | null,
   stepProjectPath?: string | null,
 ): void {
-  const existing = useSessionsStore.getState().byId[sessionId]
+  const targetId = stepHostId ? sessionKey(stepHostId, sessionId) : sessionId
+  const byId = useSessionsStore.getState().byId
+  const existing = byId[targetId] ?? byId[sessionId]
   if (existing) {
     openSession(existing.id, existing.projectPath)
     return
@@ -388,10 +391,10 @@ export function openStepSession(
   if (stepHostId) {
     learnSessionHosts(stepHostId, [sessionId])
     const rawPath = stepProjectPath ? hostPath(stepProjectPath) : ''
-    openSession(sessionId, onHost(stepHostId, rawPath))
+    openSession(targetId, onHost(stepHostId, rawPath))
     return
   }
-  openSession(sessionId, fallbackProjectPath)
+  openSession(targetId, fallbackProjectPath)
 }
 
 /** A key for a need, stable while it waits. */

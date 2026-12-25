@@ -9,6 +9,7 @@ import { HugeiconsIcon } from '@hugeicons/react'
 import { useTranslation } from 'react-i18next'
 import { useShallow } from 'zustand/react/shallow'
 import { resolveDelegatedTargetHostId } from '@shared/cross-host-delegation'
+import { sessionKey } from '@shared/session-keys'
 import type { ThreadState } from '@shared/thread'
 import { AgentMark } from '@renderer/components/agents/agent-mark'
 import { Spinner } from '@renderer/components/ui/spinner'
@@ -64,14 +65,6 @@ export const RemoteDelegationEntry = memo(function RemoteDelegationEntry({
   const { t } = useTranslation('session')
   const entry = useEntry(sessionId, entryId, 'remote_delegation')
   const animation = useEntryAnimation(sessionId, entryId)
-  const targetSession = useSessionsStore(
-    useShallow((s) => {
-      const target = entry ? s.byId[entry.targetSessionId] : undefined
-      return target
-        ? { title: target.title, attention: target.attention, status: target.status }
-        : null
-    }),
-  )
   const originProjectPath = useSessionsStore((s) => s.byId[sessionId]?.projectPath ?? null)
   const selfStatus = useHostsStore((s) => s.status?.self ?? null)
   const originHostId = originProjectPath ? hostOfPath(originProjectPath) : sessionHost(sessionId)
@@ -82,6 +75,15 @@ export const RemoteDelegationEntry = memo(function RemoteDelegationEntry({
         selfHostId: selfStatus?.hostId ?? null,
       })
     : null
+  const targetSessionId = entry ? sessionKey(resolvedTargetHostId, entry.targetSessionId) : null
+  const targetSession = useSessionsStore(
+    useShallow((s) => {
+      const target = targetSessionId ? s.byId[targetSessionId] : undefined
+      return target
+        ? { title: target.title, attention: target.attention, status: target.status }
+        : null
+    }),
+  )
   const remoteHost = useOtherHost(resolvedTargetHostId)
   const settledReport = useThreadsStore((s) => {
     if (!entry || entry.phase !== 'started') return null

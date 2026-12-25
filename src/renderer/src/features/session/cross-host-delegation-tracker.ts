@@ -12,6 +12,7 @@ import {
   dispatchManualCrossHostDelegation,
   learnSessionHosts,
   markSessionLocal,
+  sessionKey,
 } from '@renderer/lib/host'
 import { hostPath, onHost } from '@renderer/lib/host-paths'
 import { useHostsStore } from '@renderer/stores/hosts'
@@ -46,7 +47,8 @@ export function openRemoteDelegatedSession(target: {
   targetSessionId: string
   targetProjectPath: string | null
 }): boolean {
-  const existing = useSessionsStore.getState().byId[target.targetSessionId]
+  const scopedSessionId = sessionKey(target.targetHostId, target.targetSessionId)
+  const existing = useSessionsStore.getState().byId[scopedSessionId]
   if (existing) {
     openSession(existing.id, existing.projectPath)
     return true
@@ -58,6 +60,6 @@ export function openRemoteDelegatedSession(target: {
   } else {
     markSessionLocal(target.targetSessionId)
   }
-  openSession(target.targetSessionId, onHost(target.targetHostId, rawProjectPath))
+  openSession(scopedSessionId, onHost(target.targetHostId, rawProjectPath))
   return true
 }

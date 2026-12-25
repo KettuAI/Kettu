@@ -32,8 +32,13 @@ import { openGitPane } from '@renderer/features/git/pane/open-pane'
 import { toast } from '@renderer/components/ui/toast'
 import { Glyph } from '@renderer/features/shell/glyph'
 import { shortDuration } from '@renderer/lib/format'
-import { errorMessage } from '@renderer/lib/host'
-import { onHost } from '@renderer/lib/host-paths'
+import {
+  botHost,
+  errorMessage,
+  resolveRecordTargetHost,
+  sessionKeyForHost,
+} from '@renderer/lib/host'
+import { hostPath, onHost } from '@renderer/lib/host-paths'
 import { cn } from '@renderer/lib/utils'
 import { useBotRequest } from '@renderer/stores/bot-pages'
 import { useBotsStore } from '@renderer/stores/bots'
@@ -55,6 +60,7 @@ function DeliveryCard({ entry, className }: { entry: Delivery; className?: strin
   const { t } = useTranslation('bots')
   const live = useBotRequest(entry.botId, entry.requestId)?.delivery
   const botName = useBotsStore((s) => s.byId[entry.botId]?.name ?? '')
+  const botHome = useBotsStore((s) => s.homes[entry.botId] ?? null) ?? botHost(entry.botId)
   const [busy, setBusy] = useState(false)
   const delivery = live ?? entry.delivery
   const empty = delivery.empty === true
@@ -70,7 +76,9 @@ function DeliveryCard({ entry, className }: { entry: Delivery; className?: strin
   const showNoRule = !empty && waits && !stuck && delivery.rule === null && !delivery.choice
   const showRoute =
     empty || delivery.rule !== null || showNoRule || delivery.steps.length > 0 || stuck !== null
-  const projectPath = onHost(entry.targetHostId, entry.projectPath)
+  const workHostId = resolveRecordTargetHost(botHome, entry.targetHostId)
+  const workSessionId = sessionKeyForHost(entry.sessionId, workHostId)
+  const projectPath = onHost(workHostId, hostPath(entry.projectPath))
 
   const run = (action: BotDeliveryAction): void => {
     if (busy) return
@@ -80,10 +88,10 @@ function DeliveryCard({ entry, className }: { entry: Delivery; className?: strin
       .finally(() => setBusy(false))
   }
   const openWork = (pane?: 'git'): void => {
-    if (!entry.sessionId) return
-    openSession(entry.sessionId, projectPath)
+    if (!workSessionId) return
+    openSession(workSessionId, projectPath)
     // A delivered change is committed, so it shows on History rather than Changes.
-    if (pane) openGitPane(projectPath, { tab: 'history', panel: entry.sessionId })
+    if (pane) openGitPane(projectPath, { tab: 'history', panel: workSessionId })
   }
 
   return (

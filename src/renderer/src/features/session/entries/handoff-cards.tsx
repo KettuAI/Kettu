@@ -18,7 +18,7 @@ import { BotAvatar } from '@renderer/features/bots/bot-avatar'
 import { openBotChat } from '@renderer/features/bots/open-bot-chat'
 import { Glyph } from '@renderer/features/shell/glyph'
 import { bytes, clockTime, runningFor } from '@renderer/lib/format'
-import { errorMessage } from '@renderer/lib/host'
+import { botHost, errorMessage, sessionKeyForHost } from '@renderer/lib/host'
 import { isWeb } from '@renderer/lib/platform'
 import { cn } from '@renderer/lib/utils'
 import { openBotSpaceFile } from '@renderer/stores/bot-panel'
@@ -46,16 +46,18 @@ export function HandoffSentCard({
 }) {
   const { t } = useTranslation('bots')
   const bot = useBotsStore((s) => s.byId[entry.botId])
+  const botHome = useBotsStore((s) => s.homes[entry.botId] ?? null) ?? botHost(entry.botId)
+  const botSessionId = sessionKeyForHost(entry.botSessionId, botHome)
   const name = bot?.name ?? entry.botName
   const provider = bot?.external?.provider
   const asks = useSessionsStore(
     (s) =>
       provider !== undefined &&
       entry.status === 'sent' &&
-      s.byId[entry.botSessionId ?? '']?.status === 'awaiting_permission',
+      s.byId[botSessionId ?? '']?.status === 'awaiting_permission',
   )
   const open = (): void => {
-    if (provider && entry.botSessionId) openBotChat(entry.botId, entry.botSessionId)
+    if (provider && botSessionId) openBotChat(entry.botId, botSessionId)
     else openBot(entry.botId)
   }
   return (
