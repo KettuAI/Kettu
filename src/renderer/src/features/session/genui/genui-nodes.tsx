@@ -27,7 +27,12 @@ import {
   type GenUiTone,
   type GenUiValue,
 } from '@shared/genui'
-import { commitNumberInput, parseLiveNumber, stepNumberInput } from '@shared/numeric-input'
+import {
+  commitNumberInput,
+  parseFiniteNumber,
+  parseLiveNumber,
+  stepNumberInput,
+} from '@shared/numeric-input'
 import { SegmentedControl } from '@renderer/components/affect/segmented-control'
 import { Bar } from '@renderer/components/ui/bar'
 import { cn } from '@renderer/lib/utils'
@@ -554,6 +559,9 @@ function NumberInputView({ node, ctx }: { node: GenUiNumberInputNode; ctx: GenUi
 
   // Null means the field is not actively holding an edited draft, so it mirrors `current`.
   const [draft, setDraft] = useState<string | null>(null)
+  // Value at the start of an edit session (when draft moves from null to text), restored when the
+  // user leaves the field empty or non-numeric even after intermediate live updates.
+  const [editStart, setEditStart] = useState<number | null>(null)
   const [focused, setFocused] = useState(false)
   const [shownCurrent, setShownCurrent] = useState(current)
   const [lastEmitted, setLastEmitted] = useState<number | null>(null)
@@ -562,14 +570,17 @@ function NumberInputView({ node, ctx }: { node: GenUiNumberInputNode; ctx: GenUi
     setShownCurrent(current)
     if (!focused && draft !== null && current !== lastEmitted) {
       setDraft(null)
+      setEditStart(null)
     }
   }
-  if (ctx.readOnly && draft !== null) {
+  if (ctx.readOnly && (draft !== null || editStart !== null)) {
     setDraft(null)
+    setEditStart(null)
   }
 
   const latestRef = useRef({
     draft,
+    editStart,
     current,
     rawStateValue,
     step,
@@ -580,6 +591,7 @@ function NumberInputView({ node, ctx }: { node: GenUiNumberInputNode; ctx: GenUi
   useEffect(() => {
     latestRef.current = {
       draft,
+      editStart,
       current,
       rawStateValue,
       step,
@@ -592,10 +604,16 @@ function NumberInputView({ node, ctx }: { node: GenUiNumberInputNode; ctx: GenUi
   const commitNow = useCallback(() => {
     const s = latestRef.current
     if (s.draft === null) return
-    const result = commitNumberInput(s.draft, s.current, s.bounds)
+    const fallback = s.editStart ?? s.current
+    const result = commitNumberInput(s.draft, fallback, s.bounds)
     s.draft = null
+    s.editStart = null
     setDraft(null)
-    if (result.valid && result.value !== s.rawStateValue) {
+    setEditStart(null)
+    const shouldWrite = result.valid
+      ? result.value !== s.rawStateValue
+      : s.rawStateValue !== undefined && result.value !== s.rawStateValue
+    if (shouldWrite) {
       s.current = result.value
       s.rawStateValue = result.value
       setLastEmitted(result.value)
@@ -605,7 +623,9 @@ function NumberInputView({ node, ctx }: { node: GenUiNumberInputNode; ctx: GenUi
 
   const resetDraft = useCallback(() => {
     latestRef.current.draft = null
+    latestRef.current.editStart = null
     setDraft(null)
+    setEditStart(null)
     setLastEmitted(null)
   }, [])
 
@@ -618,17 +638,21 @@ function NumberInputView({ node, ctx }: { node: GenUiNumberInputNode; ctx: GenUi
   const stepBy = (direction: 1 | -1) => {
     const s = latestRef.current
     const prevRaw = s.rawStateValue
+    const fallback = s.editStart ?? s.current
     const source = s.draft ?? String(s.current)
-    const next = stepNumberInput(source, direction, s.step, s.current, s.bounds)
+    const next = stepNumberInput(source, direction, s.step, fallback, s.bounds)
     s.draft = null
+    s.editStart = null
     s.current = next
     s.rawStateValue = next
     setDraft(null)
+    setEditStart(null)
     setLastEmitted(next)
     if (next !== prevRaw) s.onChange(s.bind, next)
   }
 
   const displayed = ctx.readOnly ? String(current) : (draft ?? String(current))
+  const stepBase = draft === null ? current : (parseFiniteNumber(draft) ?? editStart ?? current)
 
   return (
     <div className="ks-genui-field">
@@ -639,7 +663,7 @@ function NumberInputView({ node, ctx }: { node: GenUiNumberInputNode; ctx: GenUi
         <button
           type="button"
           className="ks-genui-number__step"
-          disabled={ctx.readOnly || ctx.busy || (node.min !== undefined && current <= node.min)}
+          disabled={ctx.readOnly || ctx.busy || (node.min !== undefined && stepBase <= node.min)}
           onClick={() => stepBy(-1)}
           aria-label={`Decrease ${node.label}`}
         >
@@ -660,6 +684,10 @@ function NumberInputView({ node, ctx }: { node: GenUiNumberInputNode; ctx: GenUi
           onFocus={() => setFocused(true)}
           onChange={(e) => {
             const nextRaw = e.target.value
+            if (latestRef.current.draft === null) {
+              latestRef.current.editStart = latestRef.current.current
+              setEditStart(latestRef.current.current)
+            }
             latestRef.current.draft = nextRaw
             setDraft(nextRaw)
             const live = parseLiveNumber(nextRaw, bounds)
@@ -690,7 +718,7 @@ function NumberInputView({ node, ctx }: { node: GenUiNumberInputNode; ctx: GenUi
         <button
           type="button"
           className="ks-genui-number__step"
-          disabled={ctx.readOnly || ctx.busy || (node.max !== undefined && current >= node.max)}
+          disabled={ctx.readOnly || ctx.busy || (node.max !== undefined && stepBase >= node.max)}
           onClick={() => stepBy(1)}
           aria-label={`Increase ${node.label}`}
         >
