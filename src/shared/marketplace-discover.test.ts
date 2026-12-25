@@ -258,7 +258,7 @@ describe('summarizeListDescription', () => {
 })
 
 describe('communityPaginationMeta & buildSearchKindChips (#7157)', () => {
-  const zeroCounts = { all: 0, plugins: 0, skills: 0, mcp: 0, workflow: 0, themes: 0 }
+  const zeroCounts = { all: 0, plugins: 0, skills: 0, mcp: 0, workflow: 0, cards: 0, themes: 0 }
 
   it('tracks cursor pagination state across initial load, next page, error, and exhaustion', () => {
     expect(communityPaginationMeta(undefined)).toEqual({
@@ -340,6 +340,7 @@ describe('communityPaginationMeta & buildSearchKindChips (#7157)', () => {
       { kind: 'skills', count: 24, open: true, selected: false },
       { kind: 'mcp', count: 0, open: false, selected: false },
       { kind: 'workflow', count: 0, open: false, selected: false },
+      { kind: 'cards', count: 0, open: false, selected: false },
       { kind: 'themes', count: 0, open: false, selected: false },
     ])
 
@@ -628,6 +629,7 @@ describe('recently updated sort & server pagination (#10155)', () => {
       skills: 'az',
       mcp: 'popular',
       workflow: 'popular',
+      cards: 'popular',
       themes: 'recent',
     })
   })
@@ -830,6 +832,7 @@ describe('header Add button & SmartAdd pre-selection (#9814)', () => {
       'skills',
       'mcp',
       'workflow',
+      'cards',
       'themes',
       'avatars',
     ])

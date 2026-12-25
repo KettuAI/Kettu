@@ -4,13 +4,15 @@
 import type { CatalogServer, MarketCatalog, MarketSearch, SkillCategory } from './marketplace'
 import type { MarketDirectorySort, PublishableKind } from './market-publish'
 
-export type DiscoverSearchKind = 'all' | 'plugins' | 'skills' | 'mcp' | 'workflow' | 'themes'
+export type DiscoverSearchKind =
+  'all' | 'plugins' | 'skills' | 'mcp' | 'workflow' | 'cards' | 'themes'
 
 export const DISCOVER_SEARCH_KINDS: readonly Exclude<DiscoverSearchKind, 'all'>[] = [
   'plugins',
   'skills',
   'mcp',
   'workflow',
+  'cards',
   'themes',
 ]
 
@@ -48,6 +50,7 @@ export function parseCategorySortPrefs(raw: unknown): Record<SortableMarketCateg
     skills: parseCatalogSort(source.skills),
     mcp: parseCatalogSort(source.mcp),
     workflow: parseCatalogSort(source.workflow),
+    cards: parseCatalogSort(source.cards),
     themes: parseCatalogSort(source.themes),
   }
 }
@@ -796,7 +799,8 @@ export function shouldShowOtherCategoryFallback(opts: {
   )
 }
 
-export type SmartAddKind = 'auto' | 'plugins' | 'skills' | 'mcp' | 'workflow' | 'themes' | 'avatars'
+export type SmartAddKind =
+  'auto' | 'plugins' | 'skills' | 'mcp' | 'workflow' | 'cards' | 'themes' | 'avatars'
 
 export const SMART_ADD_KINDS: readonly SmartAddKind[] = [
   'auto',
@@ -804,6 +808,7 @@ export const SMART_ADD_KINDS: readonly SmartAddKind[] = [
   'skills',
   'mcp',
   'workflow',
+  'cards',
   'themes',
   'avatars',
 ]
@@ -813,7 +818,7 @@ export type SmartAddTab = 'github' | 'local' | 'mcp'
 /** Picks the default source tab inside SmartAddDialog for a pre-selected category. */
 export function defaultSmartAddTab(kind: SmartAddKind): SmartAddTab {
   if (kind === 'mcp') return 'mcp'
-  if (kind === 'themes' || kind === 'avatars') return 'local'
+  if (kind === 'themes' || kind === 'avatars' || kind === 'cards') return 'local'
   return 'github'
 }
 
@@ -828,6 +833,8 @@ export function smartAddKindForInstalledSubtab(subtab: string): SmartAddKind {
       return 'skills'
     case 'workflows':
       return 'workflow'
+    case 'cards':
+      return 'cards'
     case 'themes':
       return 'themes'
     case 'avatars':
@@ -851,6 +858,8 @@ export function smartAddKindToPublishableKind(kind: SmartAddKind): PublishableKi
       return 'theme'
     case 'avatars':
       return 'avatar-pack'
+    case 'cards':
+      return 'card'
     default:
       return null
   }

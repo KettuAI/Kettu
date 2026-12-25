@@ -130,7 +130,7 @@ import {
 } from '../workflow/tools'
 import { pathKey } from '../paths'
 import type { Platform } from '@shared/platform'
-import { replyCardsPrompt, type ReplyCardMode } from '@shared/reply-cards'
+import { replyCardsPrompt, type ReplyCardMode, type ReplyCardOffer } from '@shared/reply-cards'
 import { isReportToolName, REPORT_TOOL, ReportTools, type ReportToolsDeps } from '../report-tool'
 import { COMPUTER_TOOLS } from '../computer/tools'
 import {
@@ -284,7 +284,7 @@ export interface ArtifactServiceDeps extends ArtifactToolsDeps {
   /** In-session Generative Interactive UI (`render_ui`) tool group. */
   genui?: GenUiTools
   /** Whether agents draw cards in their replies; without it they are told of none. */
-  replyCards?: () => ReplyCardMode
+  replyCards?: () => { mode: ReplyCardMode; offers: readonly ReplyCardOffer[] }
   /** Visual decision (`request_decision`) tool group. */
   decision?: DecisionTools
   /** Non-blocking Agent inbox (`post_inbox`) tool group. */
@@ -1236,11 +1236,12 @@ export class ArtifactService {
       (resolvedSessionId !== null
         ? Boolean(this.skillTools?.listed(resolvedSessionId))
         : this.skillTools !== null)
+    const cards = this.deps.replyCards?.()
     const text = guidePrompt(flags, skills, listing, {
       hasTools,
       hasGatewayTools,
       hasSkillsTool,
-      replyCards: replyCardsPrompt(this.deps.replyCards?.() ?? 'off'),
+      replyCards: cards ? replyCardsPrompt(cards.mode, cards.offers) : '',
     })
     if (!hasTools) return text
     // set_plan 的描述不再携带规则，所以凡是列出它的会话都在这里收到完整的 plan 规则（plan 组或 set_plan 关闭时同步省略）。

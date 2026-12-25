@@ -3,6 +3,7 @@
 // the drafts a host keeps of what was not published.
 
 import type { MarketAvatarPackSummary } from './avatar-packs'
+import type { MarketCardSummary } from './market-cards'
 import { LISTING_LINE_WIDTH, listingTextWidth } from './listing-locale'
 import type { PluginReportEntry } from './plugin-activity'
 import type { ListedNative } from './plugin-native'
@@ -16,6 +17,7 @@ export const PUBLISHABLE_KINDS = [
   'agent-plugin',
   'theme',
   'avatar-pack',
+  'card',
 ] as const
 export type PublishableKind = (typeof PUBLISHABLE_KINDS)[number]
 
@@ -392,6 +394,8 @@ export interface MineListing {
   theme?: MarketThemeSummary
   /** Summary for Bot avatar pack listings so private cards render sample previews. */
   avatarPack?: MarketAvatarPackSummary
+  /** When an agent uses a card, and what its columns hold. */
+  card?: MarketCardSummary
   /** Its page on the web, which people it is shared with open; null or absent without one. */
   shareUrl?: string | null
   /** Minimum Kettu version required by the current version, when the listing declares one. */
@@ -527,6 +531,8 @@ export interface MarketListing {
   theme?: MarketThemeSummary
   /** Summary for Bot avatar pack listings so cards preview sample characters before install. */
   avatarPack?: MarketAvatarPackSummary
+  /** When an agent uses a card, and what its columns hold. */
+  card?: MarketCardSummary
   adds?: PublishAdds[]
   /** The programs of its own a plugin brings, with the build each came from. */
   native?: ListedNative

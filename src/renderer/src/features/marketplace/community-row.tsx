@@ -32,6 +32,7 @@ const KIND = {
   'agent-plugin': 'plugin',
   theme: 'theme',
   'avatar-pack': 'avatarPack',
+  card: 'card',
 } as const satisfies Record<PublishKind, ItemKind>
 
 export function CommunityRow({

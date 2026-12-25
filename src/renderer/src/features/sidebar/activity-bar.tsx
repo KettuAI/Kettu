@@ -69,7 +69,7 @@ import type { ThemedPart } from '@renderer/features/theme-components/active'
 import { drawnKey, useThemeComponent } from '@renderer/features/theme-components/hooks'
 import { ThemedControl } from '@renderer/features/theme-components/themed-control'
 import { useCloudOff } from '@renderer/lib/cloud'
-import { formatShortcut, isHosted, isWeb } from '@renderer/lib/platform'
+import { isHosted, isWeb } from '@renderer/lib/platform'
 import { useAriaShortcut, useFormattedShortcut } from '@renderer/lib/shortcuts'
 import { barTipOffset } from '@renderer/lib/ui-scale'
 import { useAccountStore } from '@renderer/stores/account'
@@ -323,10 +323,11 @@ function ActivityPageButton({
 function ActivityNewSessionButton({ nav, tabIndex }: { nav: SidebarNavModel; tabIndex: number }) {
   const { t } = useTranslation('sidebar')
   const [menuOpen, setMenuOpen] = useState(false)
-  const shortcut = formatShortcut('Mod+N')
+  const shortcut = useFormattedShortcut('newSession')
+  const ariaShortcut = useAriaShortcut('newSession')
   const hasDraft = useHasSessionDraft(nav.newSessionDraftKey)
   const title = hasDraft ? t('activityBar.resumeDraft') : nav.labels.newSession
-  const ariaLabel = `${title} ${shortcut}`
+  const ariaLabel = shortcut ? `${title} ${shortcut}` : title
   const badge = resolveNewSessionBadge(hasDraft)
   const isCurrent = nav.active === 'newSession'
   const draw = useActivityDrawing()
@@ -339,6 +340,7 @@ function ActivityNewSessionButton({ nav, tabIndex }: { nav: SidebarNavModel; tab
       data-page="new"
       tabIndex={tabIndex}
       aria-label={ariaLabel}
+      aria-keyshortcuts={ariaShortcut || undefined}
       aria-current={isCurrent ? 'page' : undefined}
       data-open={menuOpen ? '' : undefined}
       onClick={() => newSession()}
@@ -358,7 +360,7 @@ function ActivityNewSessionButton({ nav, tabIndex }: { nav: SidebarNavModel; tab
         <TooltipTrigger delay={500} render={<ContextMenuTrigger render={button} />} />
         <TooltipContent side="right" sideOffset={barTipOffset} className="kettu-ab-tip">
           <span>{title}</span>
-          <kbd className="font-sans opacity-60">{shortcut}</kbd>
+          {shortcut && <kbd className="font-sans opacity-60">{shortcut}</kbd>}
         </TooltipContent>
       </Tooltip>
       <ContextMenuContent align="start" alignOffset={-4} side="right" sideOffset={8}>

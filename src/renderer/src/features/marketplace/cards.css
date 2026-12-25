@@ -1,0 +1,117 @@
+/* Marketplace: cards for replies. A cover is the card itself, drawn smaller. */
+
+.mx-cc-page {
+  margin-top: 22px;
+}
+.mx-cc-card {
+  position: relative;
+}
+.mx-cc-card__open {
+  position: absolute;
+  z-index: 1;
+  inset: 0;
+  border-radius: inherit;
+}
+.mx-cc-card .mx-ap-card__body {
+  justify-content: center;
+}
+.mx-cc-card .mx-get {
+  position: relative;
+  z-index: 2;
+  flex: none;
+}
+.mx-cc-card__id {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+.mx-cc-cover {
+  position: relative;
+  height: calc(152px * var(--ui-scale));
+  padding: calc(16px * var(--ui-scale)) calc(16px * var(--ui-scale)) 0;
+  overflow: hidden;
+  border-bottom: 1px solid var(--border-subtle);
+  background: var(--bg-surface);
+  mask-image: linear-gradient(to bottom, var(--night) 82%, transparent 99%);
+}
+.mx-cc-cover__card {
+  width: calc(100% / var(--mx-cc-scale));
+  transform: scale(var(--mx-cc-scale));
+  transform-origin: 0 0;
+}
+.mx-cc-cover__wait {
+  height: calc(100% - 16px);
+}
+.mx-cc-cover__none {
+  display: grid;
+  height: calc(100% - 16px);
+  place-items: center;
+  color: var(--text-tertiary);
+  font-size: calc(12px * var(--ui-scale));
+}
+.mx-cc-wait {
+  min-height: calc(214px * var(--ui-scale));
+}
+.mx-cc-sample {
+  padding: calc(28px * var(--ui-scale));
+  border-radius: 16px;
+  background: var(--bg-subtle);
+}
+.mx-cc-sample__wait {
+  height: calc(180px * var(--ui-scale));
+}
+
+.mx-cc-dialog .mx-cc-sample {
+  max-height: min(60vh, 560px);
+  overflow-y: auto;
+}
+
+.mx-cc-none {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 14px 16px;
+  border: 1px solid var(--border-subtle);
+  border-radius: 14px;
+  color: var(--text-secondary);
+  font-size: calc(13px * var(--ui-scale));
+}
+.mx-cc-end {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+.mx-cc-builtin {
+  margin-top: 30px;
+}
+.mx-cc-builtin > h3 {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  margin: 0 0 12px;
+  color: var(--text-primary);
+  font-size: calc(14px * var(--ui-scale));
+  font-weight: var(--weight-semibold);
+}
+.mx-cc-builtin small {
+  color: var(--text-secondary);
+  font-size: calc(12.5px * var(--ui-scale));
+  font-weight: var(--weight-normal);
+}
+.mx-cc-builtin > ul {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.mx-cc-builtin li {
+  padding: 4px 12px;
+  border: 1px solid var(--border-subtle);
+  border-radius: 999px;
+  color: var(--text-secondary);
+  font-size: calc(12.5px * var(--ui-scale));
+}

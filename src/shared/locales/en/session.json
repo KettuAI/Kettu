@@ -2871,7 +2871,8 @@
       "agent-plugin": "Plugin",
       "workflow": "Workflow",
       "theme": "Theme",
-      "avatar-pack": "Bot avatar pack"
+      "avatar-pack": "Bot avatar pack",
+      "card": "Card"
     },
     "visibility": {
       "link": "Anyone with the link",
@@ -3883,6 +3884,14 @@
       "name": "App",
       "drawing": "Drawing…",
       "failed": "This app cannot be shown"
+    },
+    "market": {
+      "said": "From the card {{card}}: {{text}}",
+      "missing": "This is meant for the card {{card}}, which this computer does not have.",
+      "install": "Install",
+      "installing": "Installing…",
+      "gone": "The Marketplace has no card {{card}}",
+      "show": "Show the card"
     }
   }
 }

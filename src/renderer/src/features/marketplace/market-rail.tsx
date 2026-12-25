@@ -6,6 +6,7 @@
 import { useCallback, useEffect, useRef, type ReactNode, type RefObject } from 'react'
 import {
   Cancel01Icon,
+  ChartColumnIcon,
   Compass01Icon,
   Menu01Icon,
   PackageIcon,
@@ -464,6 +465,13 @@ export function MarketRail({
       icon: WorkflowSquare03Icon,
       selected: !searching && activeTab === 'workflow',
       onSelect: () => pickTab('workflow'),
+    },
+    {
+      id: 'cards',
+      label: t('page.tabs.cards'),
+      icon: ChartColumnIcon,
+      selected: !searching && activeTab === 'cards',
+      onSelect: () => pickTab('cards'),
     },
     {
       id: 'themes',

@@ -20,6 +20,7 @@ import { windowHost } from '@renderer/stores/window-host'
 
 /** The sections that belong to a host, which the host picker switches. */
 export const HOST_SECTIONS: ReadonlySet<SettingsPart> = new Set<SettingsPart>([
+  'conversation',
   'agents',
   'roles',
   'harnesses',

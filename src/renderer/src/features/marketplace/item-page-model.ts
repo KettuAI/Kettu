@@ -42,6 +42,8 @@ export function backLabelForTab(tab: MarketplaceTab, t: TFunction<'marketplace'>
       return t('sections.mcp')
     case 'workflow':
       return t('page.tabs.workflow')
+    case 'cards':
+      return t('page.tabs.cards')
     case 'themes':
       return t('page.tabs.themes')
     case 'installed':

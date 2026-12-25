@@ -228,10 +228,12 @@ const ROW_END =
   'ml-auto shrink-0 text-[calc(12px*var(--ui-scale))] font-normal text-(--faint) tabular-nums'
 
 /** A row's shortcut, a hint for the eye; the shortcut sheet lists it for everyone. */
-export function NavShortcut({ keys }: { keys: string }) {
+export function NavShortcut({ keys, formatted }: { keys?: string; formatted?: string }) {
+  const text = formatted ?? (keys ? formatShortcut(keys) : '')
+  if (!text) return null
   return (
     <kbd aria-hidden className={cn('kettu-nav-shortcut font-sans phone:hidden', ROW_END)}>
-      {formatShortcut(keys)}
+      {text}
     </kbd>
   )
 }

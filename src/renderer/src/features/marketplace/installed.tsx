@@ -62,6 +62,8 @@ import {
 } from '@renderer/stores/view'
 import { useHostAway, useHostName } from '@renderer/stores/window-host'
 import { setServerOn, updateCommunityServer } from './actions'
+import { InstalledCards } from './cards-installed'
+import { loadCards, useCards } from '@renderer/stores/market-cards'
 import { publisherAuthor } from './author-tile-model'
 import { InstalledAvatarPacksSection } from './avatar-packs-ui'
 import { BuiltinToolsTab } from './builtin'
@@ -388,6 +390,7 @@ function HostInstalledView({
   const hKey = avatarPackHostKey(scope.hostId)
   const installedAvatarPacks = useAvatarPacksStore((s) => s.packsByHost[hKey] ?? EMPTY_AVATAR_PACKS)
   const refreshAvatarPacks = useAvatarPacksStore((s) => s.refresh)
+  const cardsTabCount = useCards(scope.hostId)?.length ?? 0
 
   useEffect(() => {
     void loadMcp()
@@ -395,6 +398,7 @@ function HostInstalledView({
 
   useEffect(() => {
     void refreshAvatarPacks(scope.hostId)
+    void loadCards(scope.hostId)
   }, [scope.hostId, refreshAvatarPacks])
 
   useEffect(() => {
@@ -1020,6 +1024,7 @@ function HostInstalledView({
     mcpTabCount +
     skillsTabCount +
     workflowsTabCount +
+    cardsTabCount +
     themesTabCount +
     avatarsTabCount
 
@@ -1151,6 +1156,11 @@ function HostInstalledView({
       label: t('marketplace:installedView.tabs.workflows'),
       count: workflowsTabCount,
       dot: tabDot(['workflows']),
+    },
+    {
+      id: 'cards',
+      label: t('marketplace:v5.installed.tabs.cards'),
+      count: cardsTabCount,
     },
     {
       id: 'themes',
@@ -1316,6 +1326,8 @@ function HostInstalledView({
                 ))}
               </InstalledTable>
             ))}
+
+          {subtab === 'cards' && <InstalledCards offline={offline} />}
 
           {subtab === 'themes' &&
             (scope.hostId === null ? (

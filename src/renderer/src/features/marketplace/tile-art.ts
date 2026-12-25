@@ -11,6 +11,7 @@ import {
   BrowserIcon,
   Briefcase01Icon,
   Calculator01Icon,
+  ChartColumnIcon,
   CheckListIcon,
   CodeIcon,
   ColorPickerIcon,
@@ -85,6 +86,7 @@ type TileSubjectOf =
   | { kind: 'skill'; name: string; scenario?: SkillScenario }
   | { kind: 'workflow'; id: string; source: WireWorkflowEntry['source'] }
   | { kind: 'theme'; name: string }
+  | { kind: 'card'; name: string }
   | {
       // A Kettu plugin: the icon its package carries, else a glyph on a color its name picks.
       kind: 'kettu-plugin'
@@ -157,6 +159,9 @@ export const workflowSubject = (workflow: {
 
 export const themeSubject = (name: string): TileSubject => ({ kind: 'theme', name })
 
+/** `name` is the card's id, by which it gets its glyph and color. */
+export const cardSubject = (name: string): TileSubject => ({ kind: 'card', name })
+
 /**
  * A listing's tile: a plugin's own icon, else its kind's glyph, and a maker's mark only for Kettu's
  * own publisher, since anyone else may take a name.
@@ -170,6 +175,8 @@ export function communitySubject(
     handle?: string
   },
 ): TileSubject {
+  // A card has a picture of what it draws, not of who made it.
+  if (item.kind === 'card') return cardSubject(item.slug)
   const official = item.official === true
   return {
     ...communitySubjectOf(item, official),
@@ -274,6 +281,15 @@ const CATEGORIES: [RegExp, IconSvgElement][] = [
   [/business|operation/, Briefcase01Icon],
   [/productiv/, CheckListIcon],
   [/develop|engineer|code/, CodeIcon],
+]
+
+// Cards for replies, by a word in their id.
+const CARD_GLYPHS: [RegExp, IconSvgElement][] = [
+  [/schema|database|table/, Database01Icon],
+  [/gantt|plan|task|board/, CheckListIcon],
+  [/api|code|diff|key/, CodeIcon],
+  [/color|palette|design/, ColorPickerIcon],
+  [/path|flow|tree|graph/, Flowchart01Icon],
 ]
 
 // The user's workflows, colored by how they came; an older host's own as the community's.
@@ -472,7 +488,7 @@ export function featuredCoverArt(subject: TileSubject): FeaturedCoverArt {
       ? subject.name
       : subject.kind === 'mcp'
         ? subject.id
-        : subject.kind === 'theme'
+        : subject.kind === 'theme' || subject.kind === 'card'
           ? subject.name
           : 'item'
   const fallbackIcon =
@@ -484,7 +500,9 @@ export function featuredCoverArt(subject: TileSubject): FeaturedCoverArt {
           ? WorkflowSquare03Icon
           : subject.kind === 'theme'
             ? PaintBoardIcon
-            : SparklesIcon
+            : subject.kind === 'card'
+              ? ChartColumnIcon
+              : SparklesIcon
   return { color: nameColor(fallbackName), type: 'glyph', icon: fallbackIcon }
 }
 
@@ -532,6 +550,10 @@ export function tileArt(subject: TileSubject): Art {
   }
   if (subject.kind === 'theme') {
     return { type: 'glyph', icon: PaintBoardIcon, color: nameColor(subject.name), fallback: true }
+  }
+  if (subject.kind === 'card') {
+    const icon = CARD_GLYPHS.find(([word]) => word.test(subject.name))?.[1] ?? ChartColumnIcon
+    return { type: 'glyph', icon, color: nameColor(subject.name), fallback: true }
   }
   if (subject.kind === 'skill') {
     const glyph = SKILLS[subject.name]

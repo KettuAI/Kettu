@@ -72,6 +72,7 @@ function kindLabelFor(
   if (kind === 'mcp-server') return t('kind.mcp')
   if (kind === 'theme') return t('kind.theme')
   if (kind === 'avatar-pack') return t('kind.avatarPack')
+  if (kind === 'card') return t('kind.card')
   return t('kind.plugin')
 }
 

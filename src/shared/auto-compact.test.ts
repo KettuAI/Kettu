@@ -1,9 +1,11 @@
 import { describe, expect, it } from 'vitest'
 import {
   AGY_AUTO_COMPACT_DEFAULT_PERCENT,
+  AGY_AUTO_COMPACT_SINCE,
   compactLabel,
   compactSpec,
   compactSteps,
+  hostSupportsAgyAutoCompact,
   isAgyAutoCompactThreshold,
   parseCompactValue,
   takesAutoCompact,
@@ -51,5 +53,16 @@ describe('compactLabel', () => {
     expect(isAgyAutoCompactThreshold(85.5)).toBe(false)
     expect(isAgyAutoCompactThreshold(true)).toBe(false)
     expect(isAgyAutoCompactThreshold(null)).toBe(false)
+  })
+
+  it('gates Antigravity idle auto-compact support on remote hosts >= 0.1.109 (#11457)', () => {
+    expect(AGY_AUTO_COMPACT_SINCE).toBe('0.1.109')
+    expect(hostSupportsAgyAutoCompact('0.1.108', false)).toBe(true)
+    expect(hostSupportsAgyAutoCompact('0.1.108', true)).toBe(false)
+    expect(hostSupportsAgyAutoCompact('0.1.107', true)).toBe(false)
+    expect(hostSupportsAgyAutoCompact('0.1.109', true)).toBe(true)
+    expect(hostSupportsAgyAutoCompact('0.1.110', true)).toBe(true)
+    expect(hostSupportsAgyAutoCompact('0.0.0', true)).toBe(true)
+    expect(hostSupportsAgyAutoCompact(undefined, true)).toBe(true)
   })
 })

@@ -10,8 +10,13 @@ import {
 } from '@shared/settings-catalog'
 import { applyLanguage } from '@renderer/lib/i18n'
 import { SettingsContent } from '@renderer/features/settings/settings-page'
+import { openHostSettings } from '@renderer/features/settings/host-sections'
 import { useClientParts, useSettingsSections } from '@renderer/features/settings/pages'
-import { useSettingsHostStore } from '@renderer/stores/host-scope'
+import { hostScope, useSettingsHostStore } from '@renderer/stores/host-scope'
+import { useAgentOptionsStore } from '@renderer/stores/agent-options'
+import { useAgentProvidersStore } from '@renderer/stores/agent-providers'
+import { hostSettingsPart } from '@shared/remote/host-admin'
+import { DEFAULT_SETTINGS } from '@shared/settings'
 import { receiveSshVault } from '@renderer/stores/ssh-vault'
 import {
   openSettings,
@@ -357,6 +362,160 @@ describe('Settings links', () => {
         value: originalApp,
         configurable: true,
       })
+      useSettingsHostStore.setState({ hostId: null })
+      guard.restore()
+    }
+  })
+
+  it('scopes Conversation host settings and thinking translation agents to the selected remote host (#11494)', async () => {
+    applyLanguage('en')
+    seedStores()
+    const studioHostId = 'studio'
+    const remotePart = {
+      ...hostSettingsPart(DEFAULT_SETTINGS),
+      general: {
+        ...hostSettingsPart(DEFAULT_SETTINGS).general,
+        sessionTitles: false,
+      },
+    }
+    const remotePatches: unknown[] = []
+    const originalAgents = window.kettu.agents
+    const originalHosts = window.kettu.hosts
+    const agentsProxy = new Proxy(originalAgents, {
+      get(target, key) {
+        if (key === 'request') {
+          return async (method: string) => {
+            if (method === 'agents.lightAgents') return { agents: [] }
+            return new Promise(() => {})
+          }
+        }
+        return Reflect.get(target, key)
+      },
+    })
+    const hostsProxy = new Proxy(originalHosts, {
+      get(target, key) {
+        if (key === 'request') {
+          return async (hostId: string, method: string, params?: Record<string, unknown>) => {
+            if (hostId !== studioHostId) return new Promise(() => {})
+            if (method === 'settings.get') return remotePart
+            if (method === 'settings.update') {
+              remotePatches.push(params?.patch)
+              return {
+                ...remotePart,
+                general: {
+                  ...remotePart.general,
+                  ...((params?.patch as { general?: Record<string, unknown> } | undefined)
+                    ?.general ?? {}),
+                },
+              }
+            }
+            if (method === 'agents.lightAgents') {
+              return { agents: [{ agentId: 'opencode', name: 'OpenCode' }] }
+            }
+            if (method === 'host.info')
+              return { version: '0.1.109', sharing: false, updates: false }
+            return new Promise(() => {})
+          }
+        }
+        return Reflect.get(target, key)
+      },
+    })
+    Object.defineProperty(window.kettu, 'agents', { value: agentsProxy, configurable: true })
+    Object.defineProperty(window.kettu, 'hosts', { value: hostsProxy, configurable: true })
+
+    useAgentOptionsStore.setState({
+      hosts: {
+        [studioHostId]: {
+          opencode: {
+            agentId: 'opencode',
+            config: [
+              {
+                id: 'model',
+                name: 'Model',
+                category: 'model',
+                type: 'select',
+                value: 'gpt-5-mini',
+                choices: [{ value: 'gpt-5-mini', name: 'GPT-5 mini' }],
+              },
+            ],
+            remembered: {},
+            levels: {},
+            pinned: [],
+            observedAt: 1,
+          },
+        },
+      },
+    })
+    useAgentProvidersStore.setState({
+      byHost: {
+        [studioHostId]: { providers: [], configs: {}, loaded: true, loading: false },
+      },
+    })
+
+    // Pre-populate studio scope settings as loaded with sessionTitles=false so localize-upstream-titles reflects studio.
+    const studioScope = hostScope(studioHostId)
+    studioScope.useSettingsStore.setState((s) => ({
+      ...s,
+      loaded: true,
+      error: null,
+      settings: {
+        ...s.settings,
+        general: { ...s.settings.general, sessionTitles: false },
+      },
+    }))
+
+    openSettings('conversation')
+    openHostSettings(studioHostId)
+
+    const guard = mountGuard()
+    try {
+      const view = render(<SettingsContent />, guard.rootOptions)
+      await settle()
+
+      // Switching HostPicker while on Conversation must stay on Conversation.
+      expect(useViewStore.getState().settings.section).toBe('conversation')
+      expect(useSettingsHostStore.getState().hostId).toBe(studioHostId)
+      expect(view.baseElement.textContent).toContain('apply to Studio')
+
+      // Thinking translation model dropdown loads remote host lightAgents (OpenCode), not local [].
+      const translationTrigger = view.baseElement.querySelector<HTMLButtonElement>(
+        '[data-setting-row="thinking-translation-model"] button[aria-haspopup="menu"]',
+      )
+      expect(translationTrigger).not.toBeNull()
+      act(() => {
+        fireEvent.click(translationTrigger!)
+      })
+      await settle()
+      expect(view.baseElement.textContent).toContain('OpenCode')
+
+      // Auto-translate thoughts must NOT report "No agent can translate thinking" when studio has OpenCode.
+      const autoTranslateRow = view.baseElement.querySelector(
+        '[data-setting-row="auto-translate-thoughts"]',
+      )
+      expect(autoTranslateRow).not.toBeNull()
+      expect(autoTranslateRow!.textContent).not.toContain('No agent can translate thinking')
+
+      // Localize upstream titles switch reflects studio's sessionTitles=false (disabled).
+      const localizeSwitch = view.baseElement.querySelector<HTMLButtonElement>(
+        '[data-setting-row="localize-upstream-titles"] [role="switch"]',
+      )
+      expect(localizeSwitch?.disabled).toBe(true)
+
+      // Toggling prompt-suggestions updates studio (remote), not only local.
+      const promptSuggestionsSwitch = view.baseElement.querySelector<HTMLButtonElement>(
+        '[data-setting-row="prompt-suggestions"] [role="switch"]',
+      )
+      expect(promptSuggestionsSwitch).not.toBeNull()
+      act(() => {
+        fireEvent.click(promptSuggestionsSwitch!)
+      })
+      await settle()
+      expect(remotePatches).toContainEqual({ general: { promptSuggestions: false } })
+
+      guard.expectNoCrash('Settings › Conversation on remote host')
+    } finally {
+      Object.defineProperty(window.kettu, 'agents', { value: originalAgents, configurable: true })
+      Object.defineProperty(window.kettu, 'hosts', { value: originalHosts, configurable: true })
       useSettingsHostStore.setState({ hostId: null })
       guard.restore()
     }

@@ -279,6 +279,7 @@ function itemOf(listing: MarketListing): CommunityItem {
     ...(listing.kind === 'avatar-pack' && listing.avatarPack
       ? { avatarPack: listing.avatarPack }
       : {}),
+    ...(listing.kind === 'card' && listing.card ? { card: listing.card } : {}),
   }
 }
 
@@ -300,6 +301,7 @@ function mineItem(listing: MineListing): CommunityItem {
     ...(listing.kind === 'avatar-pack' && listing.avatarPack
       ? { avatarPack: listing.avatarPack }
       : {}),
+    ...(listing.kind === 'card' && listing.card ? { card: listing.card } : {}),
   }
 }
 
@@ -497,9 +499,9 @@ export class MarketCommunityService {
     ) {
       return { signedIn: false, items: [], next: null, yours: [], error: null }
     }
-    // Services that have not added kind=theme or kind=avatar-pack yet answer 400; show empty state.
+    // Services that have not added one of these kinds yet answer 400; show the empty state.
     const unsupportedOptionalKind =
-      (query.kind === 'theme' || query.kind === 'avatar-pack') &&
+      (query.kind === 'theme' || query.kind === 'avatar-pack' || query.kind === 'card') &&
       pageFailure instanceof MarketCallError &&
       (pageFailure.failure.status === 400 || pageFailure.failure.code === 'invalid')
     const reason = unsupportedOptionalKind ? mineFailure : (pageFailure ?? mineFailure)

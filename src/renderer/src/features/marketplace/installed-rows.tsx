@@ -60,7 +60,7 @@ export function RowStatus({ tone, children }: RowStatusProps) {
 
 /** An installed item in plain words, beside the pieces Kettu's own row is made of. */
 export interface InstalledItem {
-  kind: 'plugin' | 'skill' | 'mcp' | 'workflow'
+  kind: 'plugin' | 'skill' | 'mcp' | 'workflow' | 'card'
   name: string
   publisher?: string | null
   verified?: boolean

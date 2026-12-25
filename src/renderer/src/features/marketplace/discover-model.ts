@@ -81,7 +81,7 @@ export {
   type ThemeModeFilter,
 }
 
-export type DiscoverKind = 'all' | 'plugins' | 'skills' | 'mcp' | 'workflow' | 'themes'
+export type DiscoverKind = 'all' | 'plugins' | 'skills' | 'mcp' | 'workflow' | 'cards' | 'themes'
 
 export type DiscoverUseGroup = 'development' | 'design' | 'documents' | 'bots'
 
@@ -134,7 +134,7 @@ export interface DiscoverSectionModel {
   /** Whether the community backing this section has more pages on the server. */
   hasMorePages?: boolean
   communityScope?: {
-    kind?: 'agent-plugin' | 'skill' | 'mcp-server' | 'workflow' | 'theme' | 'avatar-pack'
+    kind?: PublishableKind
     q?: string
   }
 }
@@ -340,7 +340,9 @@ export function entryFeaturedWhy(entry: DiscoverEntry): FeaturedWhy {
           : { kind: 'plugin-local' }
       }
       if (item.kind === 'skill') return { kind: 'skill' }
-      if (item.kind === 'theme' || item.kind === 'avatar-pack') return { kind: 'theme' }
+      if (item.kind === 'theme' || item.kind === 'avatar-pack' || item.kind === 'card') {
+        return { kind: 'theme' }
+      }
       return { kind: 'mcp-remote' }
     }
   }
@@ -469,7 +471,7 @@ export function buildDiscoverAllSections(
   const installedWorkflows = installedWorkflowByListing(src.workflows)
   const allCommunityPage = src.catalogOff ? undefined : src.communityPages[communityScopeKey({})]
   const allCommunityItems = (allCommunityPage?.items ?? [])
-    .filter((item) => item.kind !== 'plugin' && item.kind !== 'avatar-pack')
+    .filter((item) => item.kind !== 'plugin' && item.kind !== 'avatar-pack' && item.kind !== 'card')
     .map((item) => withInstalledWorkflowLocales(item, installedWorkflows.get(item.id)))
   const featured = omitFeatured ? [] : buildFeatured(src, locale, installedWorkflows)
   const featuredKeys = new Set(featured.map((entry) => entry.key))
@@ -1279,9 +1281,11 @@ const discoverKindToPublishKind = (kind: DiscoverKind): PublishableKind | null =
         ? 'mcp-server'
         : kind === 'workflow'
           ? 'workflow'
-          : kind === 'themes'
-            ? 'theme'
-            : null
+          : kind === 'cards'
+            ? 'card'
+            : kind === 'themes'
+              ? 'theme'
+              : null
 
 /** Collects relevance-ranked search matches across all kinds plus top 3 Best matches. */
 export function buildSearchBuckets(
@@ -1430,14 +1434,19 @@ export function buildSearchBuckets(
     }
   }
 
+  const rawCards = allCommunityItems
+    .filter((item) => item.kind === 'card')
+    .map((item) => communityEntry(item, locale))
+
   const plugins = rankEntries(rawPlugins, query, locale).list
   const skills = rankEntries(rawSkills, query, locale).list
   const mcp = rankServers(rawMcp, query, locale)
   const workflow = rankEntries(rawWorkflow, query, locale).list
+  const cards = rankEntries(rawCards, query, locale).list
   const themes = rankEntries(rawThemes, query, locale).list
 
   const all = rankEntries(
-    [...mcp, ...plugins, ...skills, ...workflow, ...themes],
+    [...mcp, ...plugins, ...skills, ...workflow, ...cards, ...themes],
     query,
     locale,
   ).list
@@ -1449,6 +1458,7 @@ export function buildSearchBuckets(
     skills: skills.filter((e) => !bestKeys.has(e.key)),
     mcp: mcp.filter((e) => !bestKeys.has(e.key)),
     workflow: workflow.filter((e) => !bestKeys.has(e.key)),
+    cards: cards.filter((e) => !bestKeys.has(e.key)),
     themes: themes.filter((e) => !bestKeys.has(e.key)),
   }
 
@@ -1460,7 +1470,7 @@ export function buildSearchBuckets(
   const scopedCount =
     scopedKind === 'all'
       ? all.length
-      : { plugins, skills, mcp, workflow, themes }[scopedKind].length
+      : { plugins, skills, mcp, workflow, cards, themes }[scopedKind].length
   const scopedPending =
     scopedKind === 'all'
       ? pending
@@ -1490,7 +1500,7 @@ export function buildSearchBuckets(
   return {
     registry: registryState,
     communityError: scopedCommunitySearch?.error ?? allCommunitySearch?.error ?? null,
-    byKind: { plugins, skills, mcp, workflow, themes },
+    byKind: { plugins, skills, mcp, workflow, cards, themes },
     remainingByKind,
     bestMatches,
     all,
@@ -1500,6 +1510,7 @@ export function buildSearchBuckets(
       skills: skills.length,
       mcp: mcp.length,
       workflow: workflow.length,
+      cards: cards.length,
       themes: themes.length,
     },
     pending,

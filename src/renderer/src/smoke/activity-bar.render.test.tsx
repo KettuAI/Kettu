@@ -2,6 +2,7 @@ import { act, cleanup, fireEvent, render } from '@testing-library/react'
 import { afterEach, describe, expect, it } from 'vitest'
 import { TooltipProvider } from '@renderer/components/ui/tooltip'
 import { ActivityBar } from '@renderer/features/sidebar/activity-bar'
+import { useSidebarNav } from '@renderer/features/sidebar/sidebar-nav'
 import { newSession } from '@renderer/app/actions'
 import { applyLanguage } from '@renderer/lib/i18n'
 import { useBotsStore } from '@renderer/stores/bots'
@@ -346,6 +347,44 @@ describe('ActivityBar Sessions button', () => {
 
       guard.expectNoCrash('ActivityBar Sessions signals & keyboard')
     } finally {
+      guard.restore()
+    }
+  })
+
+  it('reflects rebound newSession shortcut in ActivityBar and Classic sidebar nav (#11859)', async () => {
+    setupActivityEnv('en')
+    useSettingsStore.setState((s) => ({
+      settings: {
+        ...s.settings,
+        shortcuts: { ...s.settings.shortcuts, overrides: { newSession: 'F1' } },
+      },
+    }))
+
+    function ClassicNavEndProbe() {
+      const { nav } = useSidebarNav()
+      const item = nav?.find((entry) => entry.id === 'newSession')
+      return <div data-testid="classic-new-session-end">{item?.end}</div>
+    }
+
+    const { container, guard } = renderActivityBar()
+    const classic = render(<ClassicNavEndProbe />)
+    try {
+      await settle()
+      const newBtn = container.querySelector<HTMLButtonElement>('[data-ab-item="newSession"]')!
+      expect(newBtn.getAttribute('aria-label')).toBe('New session F1')
+      expect(newBtn.getAttribute('aria-label')).not.toContain('⌘N')
+      expect(newBtn.getAttribute('aria-label')).not.toContain('Ctrl+N')
+      expect(newBtn.getAttribute('aria-keyshortcuts')).toBe('F1')
+
+      const classicEnd = classic.getByTestId('classic-new-session-end')
+      expect(classicEnd.textContent).toBe('F1')
+
+      guard.expectNoCrash('New session rebound shortcut')
+    } finally {
+      classic.unmount()
+      useSettingsStore.setState((s) => ({
+        settings: { ...s.settings, shortcuts: { ...s.settings.shortcuts, overrides: {} } },
+      }))
       guard.restore()
     }
   })
