@@ -1150,15 +1150,10 @@
       "local": "Kettu couldn’t open the sign-in page in your browser."
     },
     "plainText": "This system has no keyring, so the sign-in is stored without the system’s encryption.",
-    "plan": {
-      "name": "Plan",
-      "description": "It sets how many devices can be signed in at once and how much cloud storage the account has.",
-      "keywords": "plan free pro tier limit"
-    },
     "devices": {
       "name": "Devices",
       "description": "Apps and daemons signed in to this account. Sign one out on the website to sign in somewhere else.",
-      "keywords": "devices clients computers signed in limit",
+      "keywords": "devices clients computers signed in plan limit",
       "used": "{{used}} of {{limit}}",
       "manage": "Manage devices"
     },
@@ -3337,7 +3332,7 @@
       "signed_out": "This code reaches its host through the Kettu relay, which needs a Kettu account. Sign in here in Settings › Account, then try again.",
       "self": "This is this computer’s own pairing code. To connect another device to this computer, scan or paste it on that device.",
       "other_host": "This pairing link is for a different computer, not {{name}}. Open Add device on {{name}} and paste that link instead.",
-      "device_limit": "Your account has reached its device limit. Sign out an existing device or upgrade your plan, then try again.",
+      "device_limit": "Your account has reached its device limit. Sign out a device you no longer use, then try again.",
       "update_client": "Kettu on this computer is too old for this host. Update it and try again.",
       "update_host": "Kettu on the host is too old for this computer. Update it there and try again.",
       "retry": "Retry",
@@ -6229,9 +6224,6 @@
   },
   "sync": {
     "keywords": "cloud sync e2ee encryption recovery key master gate approval conflict snapshot rollback settings themes skills mcp workflows commands roles plugins bot routines ssh providers vault",
-    "badges": {
-      "pro": "Pro"
-    },
     "age": {
       "justNow": "just now",
       "minutesAgo": "{{count}} min ago",
@@ -6388,9 +6380,9 @@
     },
     "backend": {
       "group": "Storage backend & live relay push",
-      "description": "Uses Kettu’s official zero-knowledge vault (included on Free 1 GB & Pro 20 GB), your own self-hosted relay, or a community storage backend plugin.",
+      "description": "Uses Kettu’s official zero-knowledge vault (included with every account), your own self-hosted relay, or a community storage backend plugin.",
       "storageName": "Offline encrypted vault backend",
-      "storageDesc": "Official zero-knowledge R2 storage included on both Free (1 GB) and Pro (20 GB) accounts.",
+      "storageDesc": "Official zero-knowledge R2 storage, included with every account.",
       "ownRelayStorageDesc": "Stores end-to-end encrypted ciphertext on your own self-hosted kettu-relay without requiring a Kettu account.",
       "manageRelay": "Relay settings",
       "pluginStorageDesc": "Stores end-to-end encrypted ciphertext in the selected third-party backend plugin—works offline from official cloud storage.",
@@ -6448,10 +6440,8 @@
     },
     "free": {
       "heroGroup": "Sign in or pick a backend",
-      "proTitle": "End-to-end encrypted cloud sync is free for every account",
-      "proDesc": "Sign in to enable Kettu Cloud zero-knowledge sync (Free 1 GB / Pro 20 GB), or use your self-hosted relay or a third-party storage plugin below.",
       "signedOutTitle": "Sign in for free Kettu Cloud E2EE sync, or use your own backend",
-      "signedOutDesc": "Config sync requires a storage backend. Sign in to use Kettu Cloud zero-knowledge sync (Free 1 GB / Pro 20 GB), or configure a self-hosted relay or third-party storage plugin (Git / WebDAV / S3) below.",
+      "signedOutDesc": "Config sync requires a storage backend. Sign in to use Kettu Cloud zero-knowledge sync, or configure a self-hosted relay or third-party storage plugin (Git / WebDAV / S3) below.",
       "signInAction": "Sign in to Kettu",
       "useOwnRelay": "Use self-hosted relay",
       "upgradePro": "Manage storage",

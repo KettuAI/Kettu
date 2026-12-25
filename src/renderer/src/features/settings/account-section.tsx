@@ -277,11 +277,6 @@ export function SubscriptionState({ status }: { status: string }) {
   return <Pill>{label ? t(label) : status}</Pill>
 }
 
-/** The plan's name, as the service names it in the app's language. */
-export function PlanName({ plan }: { plan: AccountPlan }) {
-  return <Pill>{plan.name}</Pill>
-}
-
 function UsageMeter({
   used,
   limit,
