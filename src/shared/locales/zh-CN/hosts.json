@@ -99,6 +99,8 @@
     "deviceStreamStopped": "设备的画面已停止（退出：{{code}}）",
     "ddiProbeFailed": "无法准备开发者磁盘映像：{{reason}}",
     "ddiProbeTimedOut": "准备开发者磁盘映像超时",
+    "textInputFailed": "没能把文字输入到设备",
+    "textInputTimedOut": "向设备输入文字超时",
     "androidStreamSlow": "Android 的画面一直没有启动",
     "androidStopped": "Android 的画面已停止（退出：{{code}}）",
     "androidVideoStopped": "Android 的视频已停止",
