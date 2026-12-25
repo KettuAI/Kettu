@@ -21,7 +21,11 @@ export const KATEX_OPTIONS = {
 
 export function texError(tex: string, error: unknown): TexError {
   if (error instanceof katex.ParseError) {
-    const start = Number.isInteger(error.position) ? error.position : tex.length
+    const rawStart = Number.isInteger(error.position) ? error.position : tex.length
+    if (rawStart >= tex.length) {
+      return { message: error.rawMessage || error.message, start: 0, end: tex.length }
+    }
+    const start = Math.max(0, rawStart)
     const end = Math.min(tex.length, start + Math.max(1, error.length || 1))
     return { message: error.rawMessage || error.message, start, end }
   }
@@ -33,6 +37,9 @@ export function renderTex(
   tex: string,
   display: boolean,
 ): { ok: true; html: string } | ({ ok: false } & TexError) {
+  if (tex.trim() === '') {
+    return { ok: false, message: 'Empty formula', start: 0, end: tex.length }
+  }
   try {
     return { ok: true, html: katex.renderToString(tex, { ...KATEX_OPTIONS, displayMode: display }) }
   } catch (error) {

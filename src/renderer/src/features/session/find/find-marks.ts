@@ -49,7 +49,7 @@ export function findEntryElement(column: HTMLElement, entryId: string): HTMLElem
   return nested instanceof HTMLElement ? nested : null
 }
 
-/** Whether `node` sits inside an inert, hidden, aria-hidden, or screen-reader-only subtree. */
+/** Whether `node` sits inside an inert, hidden, aria-hidden, screen-reader-only, or MathML subtree. */
 function isSkippedText(node: Text, root: Element): boolean {
   let cur: Node | null = node.parentNode
   while (cur && cur !== root) {
@@ -57,8 +57,9 @@ function isSkippedText(node: Text, root: Element): boolean {
       if (
         cur.hasAttribute('inert') ||
         cur.hasAttribute('hidden') ||
-        cur.getAttribute('aria-hidden') === 'true' ||
-        cur.classList.contains('sr-only')
+        (cur.getAttribute('aria-hidden') === 'true' && !cur.classList.contains('katex-html')) ||
+        cur.classList.contains('sr-only') ||
+        cur.classList.contains('katex-mathml')
       ) {
         return true
       }

@@ -12,6 +12,9 @@ import { selectHistoryVersion } from '@shared/artifact-compare'
 import type { VersionSummary } from '@shared/artifacts'
 import { Icon } from '@renderer/components/affect/app-shell'
 import { AgentMark } from '@renderer/components/agents/agent-mark'
+import { identityOf } from '@renderer/features/account/model'
+import { useAccountStore } from '@renderer/stores/account'
+import { useSettingsStore } from '@renderer/stores/settings'
 import { Skeleton } from '@renderer/components/ui/skeleton'
 import { longAgo } from '@renderer/lib/format'
 import { BoundedMap } from '@renderer/lib/bounded-map'
@@ -386,6 +389,9 @@ function VersionRow({
   const { t } = useTranslation('artifacts')
   const now = useNow()
   const author = useAuthor(id)
+  const accountStatus = useAccountStore((s) => s.status)
+  const hideAccount = useSettingsStore((s) => s.settings.privacy.hideAccount)
+  const identity = useMemo(() => identityOf(accountStatus), [accountStatus])
   const session = useSessionsStore((s) =>
     version.author === null ? null : (s.byId[version.author] ?? null),
   )
@@ -416,7 +422,16 @@ function VersionRow({
         {session ? (
           <AgentMark agent={session.agentId} size={16} hostId={hostOfSession(session)} />
         ) : version.author === null ? (
-          <span className="k-vt-you" />
+          identity.avatar && !hideAccount ? (
+            <img
+              src={identity.avatar}
+              alt=""
+              draggable={false}
+              className="size-4 rounded-full object-cover"
+            />
+          ) : (
+            <span className="k-vt-you" />
+          )
         ) : (
           <span className="k-vt-unknown" />
         )}

@@ -117,6 +117,7 @@ export function RunningBatchNotice({
   onRevealThread: (thread: CommentThread) => void
 }) {
   const { t } = useTranslation('artifacts')
+  const { tier } = useShell()
   const [stopping, setStopping] = useState(false)
   const agent = running.agentName ?? t('comments.agent')
   const step = Math.min(running.done + 1, Math.max(1, running.total))
@@ -180,20 +181,25 @@ export function RunningBatchNotice({
       rest={rest}
       keepRest={running.queuedCount > 0 && !activeSnippet}
       mark={
-        <span aria-hidden className="k-cnotice__spin">
-          {running.agentId ? (
-            <AgentMark agent={running.agentId} size={14} hostId={running.hostId} mono dot={null} />
-          ) : (
+        running.agentId ? (
+          <span aria-hidden className="k-pfc k-pfc--sm" data-writing="">
+            <span className="k-pfc__mark">
+              <AgentMark agent={running.agentId} size={11} hostId={running.hostId} />
+            </span>
+          </span>
+        ) : (
+          <span aria-hidden className="k-cnotice__spin">
             <span className="k-vs-pulse" data-tone="writing" />
-          )}
-        </span>
+          </span>
+        )
       }
       actions={[
-        ...(onFollow
+        ...(onFollow && tier !== 'narrow'
           ? [
               {
-                label: following ? t('comments.followingBatch') : t('viewer.follow.follow'),
+                label: t('viewer.follow.follow'),
                 quiet: true,
+                pressed: following,
                 run: onFollow,
               },
             ]

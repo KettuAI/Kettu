@@ -122,20 +122,38 @@ class Runs {
   }
 }
 
+const SHELL_VAR_SEPARATOR = /^[,;:/([{=|+、，；：（【《]$/
+const SHELL_VAR_START = /^[A-Za-z_{]$/
+const SHELL_VAR_BODY = /^(?:[A-Za-z_][A-Za-z0-9_]+|\{[A-Za-z_][A-Za-z0-9_]*\})$/
+
 /** The end of the `$...$` that starts at `at`, or -1. */
 function singleDollarEnd(text: string, at: number): number {
   const first = text[at + 1]
   if (first === undefined || /[$`\s]/.test(first)) return -1
   let afterSpace = false
+  let afterSeparator = false
   for (let i = at + 1; i < text.length; i++) {
     const char = text[i]!
     if (char === '`') return -1
     if (char === '$') {
       const next = text[i + 1]
-      return afterSpace || (next !== undefined && next >= '0' && next <= '9') ? -1 : i + 1
+      if (afterSpace || (next !== undefined && next >= '0' && next <= '9')) return -1
+      if (
+        next !== undefined &&
+        SHELL_VAR_START.test(next) &&
+        (afterSeparator || SHELL_VAR_BODY.test(text.slice(at + 1, i)))
+      ) {
+        return -1
+      }
+      return i + 1
     }
     afterSpace = /\s/.test(char)
-    if (char === '\\' && i + 1 < text.length && text[i + 1] !== '`' && text[i + 1] !== '\n') i++
+    afterSeparator = SHELL_VAR_SEPARATOR.test(char)
+    if (char === '\\' && i + 1 < text.length && text[i + 1] !== '`' && text[i + 1] !== '\n') {
+      i++
+      afterSpace = /\s/.test(text[i]!)
+      afterSeparator = false
+    }
   }
   return -1
 }
@@ -151,13 +169,15 @@ function inlineFormulas(text: string, add: (from: number, to: number) => void): 
     let empty = true
     let i = at + 2
     for (; i < text.length && text[i] !== '`'; i++) {
-      if (text[i] === '\n') continue
-      if (text[i] === '\\') {
+      const ch = text[i]!
+      if (ch === '\\') {
         const next = text[i + 1]
         if (next === closer) return empty ? -1 : i + 2
         if (next !== undefined && next !== '`' && next !== '\n') i++
+        empty = false
+        continue
       }
-      empty = false
+      if (!/\s/.test(ch)) empty = false
     }
     unclosed[closer] = i
     return -1
@@ -177,13 +197,17 @@ function inlineFormulas(text: string, add: (from: number, to: number) => void): 
     } else if (char === '$') {
       const run = runEnd(text, i, '$')
       let end = -1
+      let nonEmpty = true
       if (run - i === 1) end = singleDollarEnd(text, i)
       else {
         const close = dollars.next(run - i, run)
-        if (close > 0) end = close + run - i
+        if (close > 0) {
+          end = close + run - i
+          nonEmpty = text.slice(run, close).trim() !== ''
+        }
       }
-      if (end > 0) add(i, end)
-      // A `$` right after another starts nothing.
+      if (end > 0 && nonEmpty) add(i, end)
+      // A `$` right after another starts nothing, and empty `$$ $$` is consumed whole.
       i = end > 0 ? runEnd(text, end, '$') : run
     } else i++
   }
@@ -284,8 +308,18 @@ export function findFormulas(text: string): Formula[] {
           return end >= size && BLANK.test(body.slice(end))
         })
         if (last > 0 && MATH_INFO.test(info)) {
-          const to = starts[last]! + lines[last]!.length
-          found.push({ from: at, to, code: true, quotes: prefix.quotes })
+          let hasBody = false
+          for (let k = n + 1; k < last; k++) {
+            const p = readPrefix(lines[k]!, prefix.quotes, false)
+            if (lines[k]!.slice(p.start).trim() !== '') {
+              hasBody = true
+              break
+            }
+          }
+          if (hasBody) {
+            const to = starts[last]! + lines[last]!.length
+            found.push({ from: at, to, code: true, quotes: prefix.quotes })
+          }
         }
         n = read
         continue
@@ -299,9 +333,19 @@ export function findFormulas(text: string): Formula[] {
           return end >= size && BLANK.test(body.slice(end))
         })
         if (last > 0) {
+          let hasBody = false
+          for (let k = n + 1; k < last; k++) {
+            const p = readPrefix(lines[k]!, prefix.quotes, false)
+            if (lines[k]!.slice(p.start).trim() !== '') {
+              hasBody = true
+              break
+            }
+          }
           flush()
-          const to = starts[last]! + lines[last]!.trimEnd().length
-          found.push({ from: at, to, code: false, quotes: prefix.quotes })
+          if (hasBody) {
+            const to = starts[last]! + lines[last]!.trimEnd().length
+            found.push({ from: at, to, code: false, quotes: prefix.quotes })
+          }
           n = last
           continue
         }
@@ -314,10 +358,16 @@ export function findFormulas(text: string): Formula[] {
         let last = n
         while (starts[last + 1] !== undefined && starts[last + 1]! <= bracket) last++
         if (BLANK.test(text.slice(bracket + 2, starts[last]! + lines[last]!.length))) {
-          flush()
-          found.push({ from: at, to: bracket + 2, code: false, quotes: prefix.quotes })
-          n = last
-          continue
+          const bodySlice = text.slice(at + 2, bracket)
+          const hasBody = bodySlice
+            .split('\n')
+            .some((part) => part.replace(/^(?:[ \t]*>)*[ \t]*/, '').trim() !== '')
+          if (hasBody) {
+            flush()
+            found.push({ from: at, to: bracket + 2, code: false, quotes: prefix.quotes })
+            n = last
+            continue
+          }
         }
       }
     }

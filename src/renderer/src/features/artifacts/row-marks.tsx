@@ -1,7 +1,40 @@
 import type { ReactNode } from 'react'
 import { Alert02Icon, Comment01Icon } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
+import type { AgentId } from '@shared/thread'
 import { Icon } from '@renderer/components/affect/app-shell'
+import { AgentMark } from '@renderer/components/agents/agent-mark'
+
+/**
+ * Orange-ringed badge carrying a writing agent's own colored mark, shared by contents rows and
+ * slide thumbnails across every artifact kind.
+ */
+export function WriterBadge({
+  agentId,
+  hostId,
+  name,
+  size = 10,
+  className,
+}: {
+  agentId: AgentId
+  hostId?: string | null
+  name?: string | null
+  size?: number
+  className?: string
+}) {
+  const { t } = useTranslation('artifacts')
+  const title = name ? t('presence.tabWriting', { agent: name }) : t('viewer.writing.row')
+  return (
+    <span
+      className={className ? `k-who-badge ${className}` : 'k-who-badge'}
+      role="img"
+      aria-label={title}
+      title={title}
+    >
+      <AgentMark agent={agentId} size={size} hostId={hostId} dot={null} />
+    </span>
+  )
+}
 
 /**
  * What stands at the end of a row of the contents, the same in every kind: who writes it or that it
@@ -28,9 +61,7 @@ export function RowMarks({
   return (
     <span className="k-marks">
       {writer ? (
-        <span className="k-marks__writer" title={t('viewer.writing.row')}>
-          {writer}
-        </span>
+        <span className="k-marks__writer">{writer}</span>
       ) : fault ? (
         <span className="k-vs-row-warn" title={t('viewer.frameFailed')}>
           <Icon icon={Alert02Icon} size={12} />

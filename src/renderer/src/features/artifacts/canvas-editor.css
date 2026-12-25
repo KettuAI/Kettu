@@ -734,6 +734,16 @@
 .k-marks__writer {
   color: var(--artifact-writing-ink);
 }
+.k-who-badge {
+  display: inline-grid;
+  flex: none;
+  place-items: center;
+  width: 16px;
+  height: 16px;
+  border-radius: 50%;
+  background: var(--bg-surface);
+  box-shadow: 0 0 0 1.5px var(--artifact-writing);
+}
 .k-marks__cm {
   display: inline-flex;
   grid-column: 2;

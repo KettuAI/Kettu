@@ -58,7 +58,7 @@ import { MarkdownTocPanel } from '@renderer/components/markdown-toc'
 import { createShellResizeDeferrer } from '@renderer/features/shell/shell-resize'
 import { createCodePlugin } from '@renderer/features/session/markdown/code-plugin'
 import { kettuCodeTheme } from '@renderer/features/session/markdown/code-themes'
-import { formulaSource } from '@renderer/features/session/markdown/formula-copy'
+import { copyFormulas, formulaSource } from '@renderer/features/session/markdown/formula-copy'
 import {
   handleSessionLinkAuxClick,
   handleSessionLinkClick,
@@ -96,6 +96,9 @@ import { MarkdownFindBar } from './markdown-find-bar'
 import { PassageActions, type PassageAgent, type PassageAt } from './passage-actions'
 
 const codec = new DocumentCodec()
+
+// Copy drawn `[data-latex]` formulas as raw `$...$` / `$$...$$` even before any reply loads math.tsx.
+document.addEventListener('copy', copyFormulas)
 
 const NO_GRANTS: ReadonlyMap<string, MediaGrant> = new Map()
 

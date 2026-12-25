@@ -26,6 +26,9 @@ import { host } from '@renderer/lib/host'
 import { pageGlide } from '@renderer/lib/row-glide'
 import { useNow } from '@renderer/lib/use-now'
 import { agentName } from '@renderer/stores/agents'
+import { identityOf } from '@renderer/features/account/model'
+import { useAccountStore } from '@renderer/stores/account'
+import { useSettingsStore } from '@renderer/stores/settings'
 import { hostOfSession, useSessionsStore } from '@renderer/stores/sessions'
 import { anchorLabel } from './anchors'
 import { CommentPinChip } from './comment-pin'
@@ -83,6 +86,9 @@ export function Writer({
   name?: boolean
 }) {
   const { t } = useTranslation('artifacts')
+  const accountStatus = useAccountStore((s) => s.status)
+  const hideAccount = useSettingsStore((s) => s.settings.privacy.hideAccount)
+  const identity = useMemo(() => identityOf(accountStatus), [accountStatus])
   const session = useSessionsStore((s) =>
     comment.author.session ? (s.byId[comment.author.session] ?? null) : null,
   )
@@ -99,13 +105,20 @@ export function Writer({
           <span aria-hidden className="k-vt-av" data-agent="">
             <AgentMark agent={session.agentId} size={13} hostId={hostOfSession(session)} />
           </span>
-        ) : comment.author.session === null ? (
+        ) : comment.author.session === null && identity.avatar && !hideAccount ? (
           <span aria-hidden className="k-vt-av">
-            {label.slice(0, 1)}
+            <img
+              src={identity.avatar}
+              alt=""
+              draggable={false}
+              className="size-full rounded-full object-cover"
+            />
           </span>
         ) : (
           <span aria-hidden className="k-vt-av">
-            {label.slice(0, 1)}
+            {comment.author.session === null && identity.initial && !hideAccount
+              ? identity.initial
+              : label.slice(0, 1)}
           </span>
         ))}
       {name && <b>{label}</b>}

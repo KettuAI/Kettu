@@ -1377,21 +1377,19 @@ class DeviceConnection {
       kept?.end()
     }
     this.state = 'opening'
+    const has = (feature: string): boolean => hello.features?.includes(feature) === true
     const port = await this.server.options.openAgentPort({
       id: device.id,
       name: device.name,
-      ...(hello.features?.includes(BROWSER_FEATURE) ? { browser: true as const } : {}),
-      ...(hello.features?.includes(IMAGE_REFS_FEATURE) ? { imageRefs: true as const } : {}),
-      ...(hello.features?.includes(TOOL_DIGESTS_FEATURE) ? { toolDigests: true as const } : {}),
-      ...(hello.features?.includes(TOOL_OUTPUT_APPEND_FEATURE)
-        ? { toolOutputAppend: true as const }
-        : {}),
-      ...(hello.features?.includes(STRUCTURED_DIFF_FEATURE)
-        ? { structuredDiff: true as const }
-        : {}),
-      ...(hello.features?.includes(PLUGIN_PAGES_FEATURE) ? { pluginPages: true as const } : {}),
-      ...(hello.features?.includes(PLUGIN_FRAMES_FEATURE) ? { pluginFrames: true as const } : {}),
-      ...(hello.features?.includes(PLUGIN_AGENTS_FEATURE) ? { pluginAgents: true as const } : {}),
+      ...(device.kind ? { kind: device.kind } : {}),
+      ...(has(BROWSER_FEATURE) ? { browser: true as const } : {}),
+      ...(has(IMAGE_REFS_FEATURE) ? { imageRefs: true as const } : {}),
+      ...(has(TOOL_DIGESTS_FEATURE) ? { toolDigests: true as const } : {}),
+      ...(has(TOOL_OUTPUT_APPEND_FEATURE) ? { toolOutputAppend: true as const } : {}),
+      ...(has(STRUCTURED_DIFF_FEATURE) ? { structuredDiff: true as const } : {}),
+      ...(has(PLUGIN_PAGES_FEATURE) ? { pluginPages: true as const } : {}),
+      ...(has(PLUGIN_FRAMES_FEATURE) ? { pluginFrames: true as const } : {}),
+      ...(has(PLUGIN_AGENTS_FEATURE) ? { pluginAgents: true as const } : {}),
     })
     if (this.state !== 'opening') return port?.close()
     if (!port) return this.close('unavailable')

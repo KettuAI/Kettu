@@ -2,9 +2,11 @@
 
 import { describe, expect, it } from 'vitest'
 import { classifyProviderSwitch, sameSessionProvider } from './agent-providers'
+import type { AgentId } from './thread'
 import {
   buildRunningPendingProviderNotice,
   decideProviderSelection,
+  providerHandoffTarget,
   resolveEffectiveProvider,
   runningHandoffToastKeys,
 } from './provider-switch-policy'
@@ -270,6 +272,68 @@ describe('runningHandoffToastKeys 与 buildRunningPendingProviderNotice', () => 
       mode: 'same-protocol',
       targetProviderName: 'DeepSeek',
       targetModel: 'DeepSeek V4.1 Flash 1017',
+    })
+  })
+})
+
+describe('providerHandoffTarget', () => {
+  it('uses targetModelOptionId and staged targetOptions when handing off to the own account', () => {
+    const target = providerHandoffTarget({
+      agentId: 'codex' as AgentId,
+      modelOptionId: undefined,
+      providerSwitch: {
+        target: { kind: 'official' },
+        targetProviderName: 'ChatGPT',
+        targetModel: 'GPT-5.9 Codex',
+        targetModelValue: 'gpt-5.9-codex',
+        targetModelOptionId: 'model',
+        targetOptions: { reasoning_effort: 'xhigh', 'service-tier': 'fast' },
+        mode: 'handoff',
+        reason: 'official-boundary',
+        previousTarget: {
+          kind: 'provider',
+          providerId: 'deepseek',
+          protocol: 'responses',
+          model: 'v4',
+        },
+        previousModelValue: 'v4',
+      },
+    })
+    expect(target).toEqual({
+      agentId: 'codex',
+      provider: null,
+      options: {
+        reasoning_effort: 'xhigh',
+        'service-tier': 'fast',
+        model: 'gpt-5.9-codex',
+      },
+    })
+  })
+
+  it('falls back to modelOptionId when targetModelOptionId is absent', () => {
+    const target = providerHandoffTarget({
+      agentId: 'codex' as AgentId,
+      modelOptionId: 'model',
+      providerSwitch: {
+        target: { kind: 'official' },
+        targetProviderName: 'ChatGPT',
+        targetModel: 'GPT-5.9 Codex',
+        targetModelValue: 'gpt-5.9-codex',
+        mode: 'handoff',
+        reason: 'official-boundary',
+        previousTarget: {
+          kind: 'provider',
+          providerId: 'deepseek',
+          protocol: 'responses',
+          model: 'v4',
+        },
+        previousModelValue: 'v4',
+      },
+    })
+    expect(target).toEqual({
+      agentId: 'codex',
+      provider: null,
+      options: { model: 'gpt-5.9-codex' },
     })
   })
 })

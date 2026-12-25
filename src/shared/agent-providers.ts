@@ -119,6 +119,10 @@ export interface PendingProviderSwitch {
   targetModel: string
   /** Chosen model option value sent to the host on handoff to the agent's own account. */
   targetModelValue?: string
+  /** Config option ID for `targetModelValue` from the options the picker showed. */
+  targetModelOptionId?: string
+  /** Non-model option edits staged while a handoff to the agent's own account is pending. */
+  targetOptions?: Record<string, string | boolean>
   mode: 'same-protocol' | 'handoff'
   reason?: 'protocol' | 'thinking-format' | 'official-boundary'
   /** 切换前的目标，便于用户在发出下一轮前撤销。 */

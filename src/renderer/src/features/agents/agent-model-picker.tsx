@@ -286,6 +286,7 @@ export interface ProviderModelSelection {
   protocol: ProviderProtocol | null
   modelId: string
   modelName: string
+  modelOptionId?: string | null
   mode: ProviderSwitchMode
 }
 
@@ -850,6 +851,7 @@ export const AgentModelPicker = memo(function AgentModelPicker({
     activeAgentId,
     pendingSwitch,
     effectiveActiveProvider?.providerId ?? null,
+    currentModelOpt?.value != null ? String(currentModelOpt.value) : null,
     owner ?? null,
   ])
   const noopSelect: Select = useCallback(() => Promise.resolve(true), [])
@@ -2388,6 +2390,7 @@ export const AgentModelPicker = memo(function AgentModelPicker({
           protocol: null,
           modelId: pickedId,
           modelName: read?.name ?? pickedId,
+          modelOptionId: shownModelOpt?.id ?? null,
           mode,
         },
         {},
