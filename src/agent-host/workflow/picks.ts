@@ -20,6 +20,7 @@ import {
 } from '@shared/workflow'
 import type { AgentId, HarnessId } from '@shared/thread'
 import type { ModelNote } from '../catalog'
+import { t } from '../i18n'
 import type { TaskRecord } from './model'
 
 /** Every harness Kettu supports can run workflow steps. */
@@ -490,12 +491,11 @@ export function crossReviewSwitchReason(
   previousAgentId: AgentId,
   chosen: StepPick,
   agents: readonly WorkflowAgent[],
-  format: (key: string, vars: Record<string, string>) => string,
 ): string {
   const agentName = agents.find((a) => a.id === chosen.agentId)?.name ?? chosen.agentId
   return chosen.agentId !== previousAgentId
-    ? format('tasks.crossReviewSwitched', { agent: agentName })
-    : format('tasks.crossReviewSwitchedModel', { agent: agentName, model: chosen.model ?? '' })
+    ? t('tasks.crossReviewSwitched', { agent: agentName })
+    : t('tasks.crossReviewSwitchedModel', { agent: agentName, model: chosen.model ?? '' })
 }
 
 /** Whether a previous/held/retry pick inside an Auto candidate pool remains directly usable. */

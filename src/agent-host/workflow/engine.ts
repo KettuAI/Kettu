@@ -2430,10 +2430,7 @@ export class TaskEngine implements TaskSessionHooks {
             : 'Switched within the Auto candidate pool because the previous model is unavailable',
         )
         if (!('blocked' in picked) && prevAllowed && collides) {
-          return {
-            ...picked,
-            reason: crossReviewSwitchReason(concrete.agentId, picked.by, agents, t),
-          }
+          return { ...picked, reason: crossReviewSwitchReason(concrete.agentId, picked.by, agents) }
         }
         return picked
       }
