@@ -967,7 +967,7 @@
 @container cm-search-panel (inline-size < 340px) {
   .kp-doc [data-code-editor] .cm-panel.cm-search input[name='search'] {
     order: -2;
-    flex: 1 1 80px;
+    flex: 1 1 calc(100% - 36px);
   }
 }
 @container cm-search-panel (inline-size < 240px) {

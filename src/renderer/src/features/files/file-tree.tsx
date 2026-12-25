@@ -1410,12 +1410,12 @@ function NameRow({
   const mounted = useRef(true)
   const busy = useRef(false)
   const closed = useRef(false)
-  useEffect(
-    () => () => {
+  useEffect(() => {
+    mounted.current = true
+    return () => {
       mounted.current = false
-    },
-    [],
-  )
+    }
+  }, [])
   const shown = problem(value) ?? serverProblem
   const finish = (typed: string | null) => {
     if (closed.current || busy.current) return
