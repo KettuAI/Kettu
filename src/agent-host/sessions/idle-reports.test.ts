@@ -38,7 +38,9 @@ function blocksText(blocks: readonly PromptBlock[]): string {
     .trim()
 }
 
-function createFakeConnection(reportsBack = true) {
+function createFakeConnection(options?: { reportsBack?: boolean; steering?: boolean }) {
+  const reportsBack = options?.reportsBack ?? true
+  const steering = options?.steering ?? false
   let seq = 0
   const targets = new Map<string, SessionTarget>()
   const prompts: {
@@ -46,6 +48,7 @@ function createFakeConnection(reportsBack = true) {
     text: string
     done: Deferred<{ stopReason: StopReason }>
   }[] = []
+  const steers: { acpSessionId: string; text: string }[] = []
   const cancels: string[] = []
 
   const connection = {
@@ -92,6 +95,11 @@ function createFakeConnection(reportsBack = true) {
       prompts.push({ acpSessionId, text: blocksText(blocks), done })
       return done.promise
     },
+    async steer(acpSessionId: string, blocks: readonly PromptBlock[]) {
+      if (!steering) return 'promptRequired' as const
+      steers.push({ acpSessionId, text: blocksText(blocks) })
+      return 'injected' as const
+    },
     async cancel(acpSessionId: string) {
       cancels.push(acpSessionId)
       const active = [...prompts].reverse().find((entry) => entry.acpSessionId === acpSessionId)
@@ -106,9 +114,10 @@ function createFakeConnection(reportsBack = true) {
     connection,
     targets,
     prompts,
+    steers,
     cancels,
     capabilities: {
-      steering: false,
+      steering,
       stepSteering: false,
       listSessions: false,
       loadSession: false,
@@ -125,14 +134,23 @@ beforeEach(async () => {
 })
 
 afterEach(async () => {
+  vi.useRealTimers()
   const created = managers.splice(0)
   for (const mgr of created) mgr.shutdown()
   await Promise.all(created.map((mgr) => mgr.flush()))
   await rm(dir, { recursive: true, force: true })
 })
 
-function setup(options?: { now?: () => number; reportsBack?: boolean }) {
-  const fake = createFakeConnection(options?.reportsBack ?? true)
+function setup(options?: {
+  now?: () => number
+  reportsBack?: boolean
+  steering?: boolean
+  botWorkReportsTo?: (workSessionId: string, callerSessionId: string) => boolean
+}) {
+  const fake = createFakeConnection({
+    reportsBack: options?.reportsBack,
+    steering: options?.steering,
+  })
   const runtime = {
     agentId: 'claude-code' as const,
     kettu: false,
@@ -208,6 +226,7 @@ function setup(options?: { now?: () => number; reportsBack?: boolean }) {
         startedSessions: { working: null, reports: null, unarchived: null },
       }) as never,
     ...(options?.now ? { now: options.now } : {}),
+    ...(options?.botWorkReportsTo ? { botWorkReportsTo: options.botWorkReportsTo } : {}),
   })
   managers.push(sessions)
   return {
@@ -258,6 +277,30 @@ function runningBgTask(id: string, title: string) {
     startedAt: 1_000,
     endedAt: null,
     summary: null,
+  }
+}
+
+function emitAgentReply(target: SessionTarget, id: string, markdown: string) {
+  target.apply({
+    patches: [
+      {
+        op: 'entry.add',
+        entry: {
+          kind: 'agent',
+          id,
+          markdown,
+          attachments: [],
+          streaming: false,
+        },
+      },
+    ],
+    effects: [],
+  })
+}
+
+async function flushMicrotasks(rounds = 8) {
+  for (let i = 0; i < rounds; i++) {
+    await Promise.resolve()
   }
 }
 
@@ -565,5 +608,393 @@ describe('sub-session final idle reports after not-idle turn end', () => {
         true,
       ),
     )
+  })
+})
+
+describe('sub-session completion reports while stuck in waitingBackground (#11832)', () => {
+  it('reports end_turn to parent after 30s when waitingBackground has output and no active background work, and does not duplicate when prompt finally returns', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] })
+    const fx = setup({ steering: true })
+    const { childId, childPrompt, childTarget } = await createParentAndChild(fx)
+
+    emitAgentReply(childTarget, 'a-1', 'All done.')
+    childTarget.apply({
+      patches: [],
+      effects: [{ kind: 'waitingBackground', waiting: true }],
+    })
+
+    // Before 30s, no completion report is delivered yet.
+    await vi.advanceTimersByTimeAsync(29_999)
+    await flushMicrotasks()
+    expect(fx.fake.prompts).toHaveLength(2)
+
+    // At 30s, the waiting-background check delivers one end_turn report (plus 25ms inter-session batch delay).
+    await vi.advanceTimersByTimeAsync(1)
+    await flushMicrotasks()
+    await vi.advanceTimersByTimeAsync(100)
+    await vi.waitFor(() => expect(fx.fake.prompts).toHaveLength(3))
+    expect(fx.fake.prompts[2]!.text).toContain(
+      `the turn (round 1) you asked the Claude Code session ${childId} for has ended.`,
+    )
+    expect(fx.fake.prompts[2]!.text).not.toContain('not idle')
+    fx.fake.prompts[2]!.done.resolve({ stopReason: 'end_turn' })
+    await flushMicrotasks()
+
+    // When the stalled session/prompt eventually returns with no new output, must NOT report again.
+    childPrompt.done.resolve({ stopReason: 'end_turn' })
+    await vi.advanceTimersByTimeAsync(30_000)
+    await flushMicrotasks()
+    expect(fx.fake.prompts).toHaveLength(3)
+  })
+
+  it('does not send a spurious cancelled report when archiving a child already reported from waitingBackground', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] })
+    const fx = setup({ steering: true })
+    const { childId, childTarget } = await createParentAndChild(fx)
+
+    emitAgentReply(childTarget, 'a-1', 'All done.')
+    childTarget.apply({
+      patches: [],
+      effects: [{ kind: 'waitingBackground', waiting: true }],
+    })
+
+    await vi.advanceTimersByTimeAsync(30_000)
+    await flushMicrotasks()
+    await vi.advanceTimersByTimeAsync(100)
+    await vi.waitFor(() => expect(fx.fake.prompts).toHaveLength(3))
+    fx.fake.prompts[2]!.done.resolve({ stopReason: 'end_turn' })
+    await flushMicrotasks()
+
+    await fx.sessions.archive(childId)
+    await vi.advanceTimersByTimeAsync(100)
+    await flushMicrotasks()
+    expect(fx.fake.prompts).toHaveLength(3)
+  })
+
+  it('cancels the 30s waiting report when the child wakes up within 30s and resets the timer for the next wait', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] })
+    const fx = setup({ steering: true })
+    const { childId, childTarget } = await createParentAndChild(fx)
+
+    emitAgentReply(childTarget, 'a-1', 'Working on part 1.')
+    childTarget.apply({
+      patches: [],
+      effects: [{ kind: 'waitingBackground', waiting: true }],
+    })
+
+    await vi.advanceTimersByTimeAsync(15_000)
+    await flushMicrotasks()
+    expect(fx.fake.prompts).toHaveLength(2)
+
+    // Child wakes up before 30s and produces more output.
+    childTarget.apply({
+      patches: [],
+      effects: [{ kind: 'waitingBackground', waiting: false }],
+    })
+    emitAgentReply(childTarget, 'a-2', 'Finished part 2.')
+
+    // Passing the original 30s deadline must NOT fire the cancelled timer.
+    await vi.advanceTimersByTimeAsync(20_000)
+    await flushMicrotasks()
+    expect(fx.fake.prompts).toHaveLength(2)
+
+    // Re-entering waitingBackground starts a fresh 30s window.
+    childTarget.apply({
+      patches: [],
+      effects: [{ kind: 'waitingBackground', waiting: true }],
+    })
+    await vi.advanceTimersByTimeAsync(29_999)
+    await flushMicrotasks()
+    expect(fx.fake.prompts).toHaveLength(2)
+
+    await vi.advanceTimersByTimeAsync(1)
+    await flushMicrotasks()
+    await vi.advanceTimersByTimeAsync(100)
+    await vi.waitFor(() => expect(fx.fake.prompts).toHaveLength(3))
+    expect(fx.fake.prompts[2]!.text).toContain(`session ${childId} for has ended.`)
+  })
+
+  it('reports again when the parent sends a follow-up after a waiting report and respects report: false', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] })
+    const fx = setup({ steering: true })
+    const { parentId, childId, childPrompt, childTarget } = await createParentAndChild(fx)
+
+    // Round 1 settles into waitingBackground and reports at 30s.
+    emitAgentReply(childTarget, 'a-1', 'Round 1 reply.')
+    childTarget.apply({
+      patches: [],
+      effects: [{ kind: 'waitingBackground', waiting: true }],
+    })
+    await vi.advanceTimersByTimeAsync(30_000)
+    await flushMicrotasks()
+    await vi.advanceTimersByTimeAsync(100)
+    await vi.waitFor(() => expect(fx.fake.prompts).toHaveLength(3))
+    expect(fx.fake.prompts[2]!.text).toContain(
+      `the turn (round 1) you asked the Claude Code session ${childId} for has ended.`,
+    )
+    fx.fake.prompts[2]!.done.resolve({ stopReason: 'end_turn' })
+    await vi.waitFor(async () =>
+      expect((await fx.sessions.open(parentId)).session.status).toBe('ready'),
+    )
+
+    // Parent sends a round-2 follow-up with report: true (steered into the open prompt).
+    await fx.sessions.sendFromTool(
+      childId,
+      'Do step 2',
+      { sessionId: parentId, title: 'Coordinator', report: true },
+      false,
+    )
+    await vi.advanceTimersByTimeAsync(100)
+    await vi.waitFor(() => expect(fx.fake.steers).toHaveLength(1))
+
+    emitAgentReply(childTarget, 'a-2', 'Round 2 reply.')
+    childTarget.apply({
+      patches: [],
+      effects: [{ kind: 'waitingBackground', waiting: true }],
+    })
+
+    // Round 2 reports again at 30s (as round 2).
+    await vi.advanceTimersByTimeAsync(30_000)
+    await flushMicrotasks()
+    await vi.advanceTimersByTimeAsync(100)
+    await vi.waitFor(() => expect(fx.fake.prompts).toHaveLength(4))
+    expect(fx.fake.prompts[3]!.text).toContain(
+      `the turn (round 2) you asked the Claude Code session ${childId} for has ended.`,
+    )
+    fx.fake.prompts[3]!.done.resolve({ stopReason: 'end_turn' })
+    await vi.waitFor(async () =>
+      expect((await fx.sessions.open(parentId)).session.status).toBe('ready'),
+    )
+
+    // A follow-up with report: false must NOT trigger another report at 30s or when prompt returns.
+    await fx.sessions.sendFromTool(
+      childId,
+      'Silent note',
+      { sessionId: parentId, title: 'Coordinator', report: false },
+      false,
+    )
+    await vi.advanceTimersByTimeAsync(100)
+    await vi.waitFor(() => expect(fx.fake.steers).toHaveLength(2))
+
+    emitAgentReply(childTarget, 'a-3', 'Acknowledged.')
+    childTarget.apply({
+      patches: [],
+      effects: [{ kind: 'waitingBackground', waiting: true }],
+    })
+    await vi.advanceTimersByTimeAsync(30_000)
+    await flushMicrotasks()
+    expect(fx.fake.prompts).toHaveLength(4)
+
+    childPrompt.done.resolve({ stopReason: 'end_turn' })
+    await vi.advanceTimersByTimeAsync(30_000)
+    await flushMicrotasks()
+    expect(fx.fake.prompts).toHaveLength(4)
+  })
+
+  it('does not report from waitingBackground when active background tasks exist or report is false', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] })
+    const fx = setup({ steering: true })
+    const { childTarget } = await createParentAndChild(fx)
+
+    emitAgentReply(childTarget, 'a-1', 'Started build.')
+    childTarget.apply({
+      patches: [],
+      effects: [
+        { kind: 'tasks', tasks: [runningBgTask('bg-1', 'pnpm build')] },
+        { kind: 'waitingBackground', waiting: true },
+      ],
+    })
+
+    await vi.advanceTimersByTimeAsync(60_000)
+    await flushMicrotasks()
+    expect(fx.fake.prompts).toHaveLength(2)
+
+    // Also verify report: false child never reports from waitingBackground.
+    const fxNoReport = setup({ steering: true })
+    const noReport = await createParentAndChild(fxNoReport, { report: false })
+    emitAgentReply(noReport.childTarget, 'a-nr', 'Done silently.')
+    noReport.childTarget.apply({
+      patches: [],
+      effects: [{ kind: 'waitingBackground', waiting: true }],
+    })
+    await vi.advanceTimersByTimeAsync(60_000)
+    await flushMicrotasks()
+    expect(fxNoReport.fake.prompts).toHaveLength(2)
+  })
+
+  it('cancels the 30s waiting report when the child session is stopped via stopFromTool', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] })
+    const fx = setup({ steering: true })
+    const { childId, childTarget } = await createParentAndChild(fx)
+
+    emitAgentReply(childTarget, 'a-1', 'Almost done.')
+    childTarget.apply({
+      patches: [],
+      effects: [{ kind: 'waitingBackground', waiting: true }],
+    })
+
+    await vi.advanceTimersByTimeAsync(10_000)
+    await fx.sessions.stopFromTool(childId, true)
+
+    await vi.advanceTimersByTimeAsync(60_000)
+    await flushMicrotasks()
+    expect(fx.fake.prompts).toHaveLength(2)
+  })
+
+  it('does not send a duplicate generic completion report to the owning Bot for bot_work waitingBackground', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] })
+    let workSessionId = ''
+    let botMainId = ''
+    const fx = setup({
+      steering: true,
+      botWorkReportsTo: (workId, callerId) => workId === workSessionId && callerId === botMainId,
+    })
+    await fx.sessions.load()
+    const main = await fx.sessions.create({
+      agentId: 'claude-code',
+      projectPath: '/repo',
+      title: 'Bot Main',
+      prompt: [{ type: 'text', text: 'Main' }],
+    })
+    botMainId = main.id
+    await vi.waitFor(() => expect(fx.fake.prompts).toHaveLength(1))
+    fx.fake.prompts[0]!.done.resolve({ stopReason: 'end_turn' })
+    await vi.waitFor(async () =>
+      expect((await fx.sessions.open(main.id)).session.status).toBe('ready'),
+    )
+
+    const work = await fx.sessions.createBotWorkSession({
+      projectPath: '/repo',
+      agentId: 'claude-code',
+      model: null,
+      prompt: 'Do bot work',
+      title: 'Bot work',
+      level: 'full',
+      worktree: false,
+      bot: {
+        botId: 'bot-1',
+        botName: 'Ops',
+        botHandle: 'ops',
+        role: 'work',
+        requestId: 'req-wait-bg',
+      },
+      from: {
+        sessionId: botMainId,
+        title: 'Bot Main',
+        report: true,
+        bot: { id: 'bot-1', name: 'Ops', handle: 'ops', role: 'main' },
+      },
+    })
+    workSessionId = work.sessionId
+    await vi.waitFor(() => expect(fx.fake.prompts).toHaveLength(2))
+    const workTarget = fx.fake.targets.get(fx.fake.prompts[1]!.acpSessionId)!
+    emitAgentReply(workTarget, 'a-bot', 'Finished bot work.')
+    workTarget.apply({
+      patches: [],
+      effects: [{ kind: 'waitingBackground', waiting: true }],
+    })
+
+    await vi.advanceTimersByTimeAsync(60_000)
+    await flushMicrotasks()
+    expect(fx.fake.prompts).toHaveLength(2)
+  })
+
+  it('uses not-idle wording when pending work remains at 30s and delivers one final report once idle', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] })
+    const fx = setup({ steering: true })
+    const { parentId, childId, childPrompt, childTarget } = await createParentAndChild(fx)
+
+    emitAgentReply(childTarget, 'a-1', 'Dev server started.')
+    childTarget.apply({
+      patches: [],
+      effects: [
+        {
+          kind: 'tasks',
+          tasks: [{ ...runningBgTask('bg-daemon', 'pnpm dev'), daemon: true }],
+        },
+        { kind: 'waitingBackground', waiting: true },
+      ],
+    })
+
+    // At 30s, hasActiveBackgroundWorkForWait is false (daemon), while pendingWork still reports
+    // the running command -> parent gets a single "not idle" report.
+    await vi.advanceTimersByTimeAsync(30_000)
+    await flushMicrotasks()
+    await vi.advanceTimersByTimeAsync(100)
+    await vi.waitFor(() => expect(fx.fake.prompts).toHaveLength(3))
+    expect(fx.fake.prompts[2]!.text).toContain(
+      `session ${childId} for has ended, but it is not idle`,
+    )
+    expect(fx.fake.prompts[2]!.text).toContain('1 background command')
+    fx.fake.prompts[2]!.done.resolve({ stopReason: 'end_turn' })
+    await vi.waitFor(async () =>
+      expect((await fx.sessions.open(parentId)).session.status).toBe('ready'),
+    )
+
+    // Once the daemon finishes, child becomes truly idle and delivers one final normal report.
+    childTarget.apply({
+      patches: [],
+      effects: [{ kind: 'tasks', tasks: [] }],
+    })
+    await flushMicrotasks()
+    await vi.advanceTimersByTimeAsync(100)
+    await vi.waitFor(() => expect(fx.fake.prompts).toHaveLength(4))
+    expect(fx.fake.prompts[3]!.text).toContain(
+      `the turn (round 1) you asked the Claude Code session ${childId} for has ended.`,
+    )
+    expect(fx.fake.prompts[3]!.text).not.toContain('not idle')
+    fx.fake.prompts[3]!.done.resolve({ stopReason: 'end_turn' })
+    await flushMicrotasks()
+
+    // Resolving the child prompt later with no new output must NOT duplicate.
+    childPrompt.done.resolve({ stopReason: 'end_turn' })
+    await vi.advanceTimersByTimeAsync(100)
+    await flushMicrotasks()
+    expect(fx.fake.prompts).toHaveLength(4)
+  })
+
+  it('reports again after a spontaneous wakeup that produces new output, but not without output', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] })
+    const fx = setup({ steering: true })
+    const { parentId, childId, childPrompt, childTarget } = await createParentAndChild(fx)
+
+    emitAgentReply(childTarget, 'a-1', 'Initial reply.')
+    childTarget.apply({
+      patches: [],
+      effects: [{ kind: 'waitingBackground', waiting: true }],
+    })
+    await vi.advanceTimersByTimeAsync(30_000)
+    await flushMicrotasks()
+    await vi.advanceTimersByTimeAsync(100)
+    await vi.waitFor(() => expect(fx.fake.prompts).toHaveLength(3))
+    fx.fake.prompts[2]!.done.resolve({ stopReason: 'end_turn' })
+    await vi.waitFor(async () =>
+      expect((await fx.sessions.open(parentId)).session.status).toBe('ready'),
+    )
+
+    // Leaving waitingBackground spontaneously with NO new output does NOT re-enable reporting.
+    childTarget.apply({
+      patches: [],
+      effects: [{ kind: 'waitingBackground', waiting: false }],
+    })
+    childTarget.apply({
+      patches: [],
+      effects: [{ kind: 'waitingBackground', waiting: true }],
+    })
+    await vi.advanceTimersByTimeAsync(30_000)
+    await flushMicrotasks()
+    expect(fx.fake.prompts).toHaveLength(3)
+
+    // Leaving waitingBackground spontaneously WITH new output reports the new completion.
+    childTarget.apply({
+      patches: [],
+      effects: [{ kind: 'waitingBackground', waiting: false }],
+    })
+    emitAgentReply(childTarget, 'a-2', 'Updated final summary.')
+    childPrompt.done.resolve({ stopReason: 'end_turn' })
+    await flushMicrotasks()
+    await vi.advanceTimersByTimeAsync(100)
+    await vi.waitFor(() => expect(fx.fake.prompts).toHaveLength(4))
+    expect(fx.fake.prompts[3]!.text).toContain(`session ${childId} for has ended.`)
   })
 })
