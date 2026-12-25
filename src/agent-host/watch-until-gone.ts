@@ -1,7 +1,7 @@
 // Every folder the app watches is watched through here, so one that is deleted ends its watch on
 // each system, and a watch that ended that way can wait for its folder to come back.
 
-import { statSync, watch, type FSWatcher } from 'node:fs'
+import { statSync, watch, type FSWatcher, type Stats } from 'node:fs'
 import { stat } from 'node:fs/promises'
 import path from 'node:path'
 
@@ -15,11 +15,60 @@ export class WatchedFolderGoneError extends Error {
   }
 }
 
+interface WatchedTargetIdentity {
+  dev: number
+  ino: number
+  birthtimeMs: number | null
+}
+
+let cachedBirthSupport: boolean | undefined
+
+/**
+ * Whether `stat().birthtimeMs > 0` is a real creation time rather than libuv's `ctime` fallback:
+ * on Linux `statx` leaves `/proc/self` at 0 and zeroes filesystems without birth time, whereas the
+ * legacy `stat` fallback copies `ctime` into `birthtime` even for `/proc/self`.
+ */
+export function supportsBirthtime(
+  platform: NodeJS.Platform = process.platform,
+  readStat: (target: string) => Pick<Stats, 'birthtimeMs'> = statSync,
+): boolean {
+  if (platform === 'darwin' || platform === 'freebsd' || platform === 'netbsd') return true
+  if (platform !== 'linux') return false
+  try {
+    return readStat('/proc/self').birthtimeMs === 0
+  } catch {
+    return false
+  }
+}
+
+function platformSupportsBirthtime(): boolean {
+  return (cachedBirthSupport ??= supportsBirthtime())
+}
+
+function targetIdentityOf(
+  info: Pick<Stats, 'dev' | 'ino' | 'birthtimeMs'>,
+  trustBirth: boolean,
+): WatchedTargetIdentity {
+  const birthtimeMs =
+    trustBirth && Number.isFinite(info.birthtimeMs) && info.birthtimeMs > 0
+      ? info.birthtimeMs
+      : null
+  return { dev: info.dev, ino: info.ino, birthtimeMs }
+}
+
+function sameWatchedTarget(origin: WatchedTargetIdentity, current: WatchedTargetIdentity): boolean {
+  if (origin.dev !== current.dev || origin.ino !== current.ino) return false
+  if (origin.birthtimeMs !== null && current.birthtimeMs !== null) {
+    return origin.birthtimeMs === current.birthtimeMs
+  }
+  return true
+}
+
 /**
  * `fs.watch` that closes itself and fails once the watched folder, or the folder of a watched file,
  * is deleted or replaced. Windows reports deletion as repeated renames under the folder's full
  * path; Linux and macOS report empty/null names or the target's own basename without emitting an
- * error, so non-Windows targets verify the watched inode with a coalesced `stat`.
+ * error, so non-Windows targets verify the watched inode and creation time with a coalesced `stat`.
  */
 export function watchUntilGone(
   target: string,
@@ -28,16 +77,16 @@ export function watchUntilGone(
 ): FSWatcher {
   const baseName = path.basename(path.resolve(target))
   const checkIdentity = process.platform !== 'win32'
+  const trustBirth = checkIdentity && platformSupportsBirthtime()
   let gone = false
   let closed = false
   let scheduled = false
   let checking = false
   let recheck = false
-  let origin: { dev: number; ino: number } | null = null
+  let origin: WatchedTargetIdentity | null = null
   if (checkIdentity) {
     try {
-      const info = statSync(target)
-      origin = { dev: info.dev, ino: info.ino }
+      origin = targetIdentityOf(statSync(target), trustBirth)
     } catch {
       origin = null
     }
@@ -59,7 +108,7 @@ export function watchUntilGone(
       (info) => {
         checking = false
         if (gone || closed) return
-        if (origin !== null && (info.dev !== origin.dev || info.ino !== origin.ino)) {
+        if (origin !== null && !sameWatchedTarget(origin, targetIdentityOf(info, trustBirth))) {
           emitGone()
           return
         }

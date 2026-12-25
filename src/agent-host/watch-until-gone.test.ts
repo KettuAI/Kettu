@@ -2,7 +2,7 @@
 // the full path again and again until it is closed.
 import { EventEmitter } from 'node:events'
 import { existsSync, type FSWatcher } from 'node:fs'
-import { mkdir, mkdtemp, realpath, rename, rm, writeFile } from 'node:fs/promises'
+import { mkdir, mkdtemp, realpath, rm, writeFile } from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
@@ -16,21 +16,40 @@ import { UsageLogWatcher } from './usage/watcher'
 import {
   RETURN_DELAYS_MS,
   WatchedFolderGoneError,
+  supportsBirthtime,
   watchUntilGone,
   whenBack,
 } from './watch-until-gone'
 
 type Listener = (event: string, name: string | null) => void
+type FakeStatResult = { dev: number; ino: number; birthtimeMs: number }
 
-const { watches, fakeWatch } = vi.hoisted(() => ({
+const { watches, fakeWatch, fakeStat } = vi.hoisted(() => ({
   watches: [] as FakeWatch[],
   fakeWatch: { open: null as unknown as (dir: string, listener: Listener) => unknown },
+  fakeStat: { override: null as ((target: string) => FakeStatResult | null) | null },
 }))
 
-vi.mock('node:fs', async (original) => ({
-  ...(await original<typeof import('node:fs')>()),
-  watch: (dir: string, _options: unknown, listener: Listener) => fakeWatch.open(dir, listener),
-}))
+vi.mock('node:fs', async (original) => {
+  const fs = await original<typeof import('node:fs')>()
+  return {
+    ...fs,
+    watch: (dir: string, _options: unknown, listener: Listener) => fakeWatch.open(dir, listener),
+    statSync: (target: string, ...rest: unknown[]) =>
+      fakeStat.override?.(target) ??
+      (fs.statSync as (...args: unknown[]) => unknown)(target, ...rest),
+  }
+})
+
+vi.mock('node:fs/promises', async (original) => {
+  const fs = await original<typeof import('node:fs/promises')>()
+  return {
+    ...fs,
+    stat: async (target: string, ...rest: unknown[]) =>
+      fakeStat.override?.(target) ??
+      (fs.stat as (...args: unknown[]) => Promise<unknown>)(target, ...rest),
+  }
+})
 
 class FakeWatch extends EventEmitter {
   closed = false
@@ -83,6 +102,7 @@ beforeEach(async () => {
 })
 afterEach(async () => {
   vi.useRealTimers()
+  fakeStat.override = null
   for (const w of watches.splice(0)) w.close()
   await rm(root, { recursive: true, force: true })
 })
@@ -130,7 +150,10 @@ describe('watchUntilGone', () => {
       watcher.on('error', (error) => errors.push(error))
       const fake = watches[0]!
 
-      // Ordinary file rename and self-event while folder is still intact must not trigger gone.
+      // Ordinary file edits/renames (which advance directory ctime) and self-events while the
+      // folder is intact must not trigger gone.
+      await pause(30)
+      await writeFile(path.join(dir, 'other.json'), '{}')
       fake.listener('rename', 'other.json')
       fake.listener('rename', '')
       await pause(30)
@@ -144,18 +167,16 @@ describe('watchUntilGone', () => {
       expect(errors[0]).toBeInstanceOf(WatchedFolderGoneError)
       expect(fake.closed).toBe(true)
 
-      // Replacing the folder with a different inode triggers gone so watchers re-attach.
-      // Create the replacement before unlinking `dir` because ext4/tmpfs can reuse a freed inode
-      // immediately when no real kernel inotify watch pins the old directory.
+      // Delete + immediate recreate: even when Linux ext4 reuses the freed inode, waiting past
+      // coarse timestamp granularity ensures birthtimeMs differs so watchers re-attach.
       await mkdir(dir)
       const errors2: Error[] = []
       const watcher2 = watchUntilGone(dir, { recursive: true }, () => {})
       watcher2.on('error', (error) => errors2.push(error))
       const fake2 = watches[1]!
-      const replacement = path.join(root, 'themes-linux-replacement')
-      await mkdir(replacement)
+      await pause(40)
       await rm(dir, { recursive: true })
-      await rename(replacement, dir)
+      await mkdir(dir)
       fake2.listener('rename', path.basename(dir))
       await vi.waitFor(() => expect(errors2).toHaveLength(1))
       expect(errors2[0]).toBeInstanceOf(WatchedFolderGoneError)
@@ -171,6 +192,84 @@ describe('watchUntilGone', () => {
       watcher3.close()
       await pause(30)
       expect(errors3).toEqual([])
+    },
+  )
+
+  it.skipIf(process.platform === 'win32')(
+    'uses trusted birthtimeMs when dev and ino are reused and ignores untrusted birth times (#11964)',
+    async () => {
+      const dir = path.join(root, 'fake-stat-dir')
+      await mkdir(dir)
+
+      const runCase = async (
+        first: FakeStatResult,
+        second: FakeStatResult,
+      ): Promise<{ errors: Error[]; closed: boolean }> => {
+        let current = first
+        fakeStat.override = (target) => (target === dir ? current : null)
+        const errors: Error[] = []
+        const watcher = watchUntilGone(dir, { recursive: true }, () => {})
+        watcher.on('error', (error) => errors.push(error))
+        const fake = watches.at(-1)!
+        current = second
+        fake.listener('rename', '')
+        await pause(30)
+        const closed = fake.closed
+        watcher.close()
+        fakeStat.override = null
+        return { errors, closed }
+      }
+
+      // Same dev/ino, different valid birthtimeMs -> gone.
+      const replaced = await runCase(
+        { dev: 1, ino: 42, birthtimeMs: 1_700_000_000_000 },
+        { dev: 1, ino: 42, birthtimeMs: 1_700_000_000_050 },
+      )
+      expect(replaced.errors).toHaveLength(1)
+      expect(replaced.errors[0]).toBeInstanceOf(WatchedFolderGoneError)
+      expect(replaced.closed).toBe(true)
+
+      // Same dev, ino, and birthtimeMs -> not gone.
+      const unchanged = await runCase(
+        { dev: 1, ino: 42, birthtimeMs: 1_700_000_000_000 },
+        { dev: 1, ino: 42, birthtimeMs: 1_700_000_000_000 },
+      )
+      expect(unchanged.errors).toEqual([])
+      expect(unchanged.closed).toBe(false)
+
+      // Untrusted birthtimeMs (0, negative, or NaN on either stat) -> not gone.
+      for (const [first, second] of [
+        [
+          { dev: 1, ino: 42, birthtimeMs: 0 },
+          { dev: 1, ino: 42, birthtimeMs: 1_700_000_000_050 },
+        ],
+        [
+          { dev: 1, ino: 42, birthtimeMs: 1_700_000_000_000 },
+          { dev: 1, ino: 42, birthtimeMs: 0 },
+        ],
+        [
+          { dev: 1, ino: 42, birthtimeMs: 0 },
+          { dev: 1, ino: 42, birthtimeMs: 0 },
+        ],
+        [
+          { dev: 1, ino: 42, birthtimeMs: -1 },
+          { dev: 1, ino: 42, birthtimeMs: 1_700_000_000_050 },
+        ],
+        [
+          { dev: 1, ino: 42, birthtimeMs: Number.NaN },
+          { dev: 1, ino: 42, birthtimeMs: 1_700_000_000_050 },
+        ],
+      ] as const) {
+        const res = await runCase(first, second)
+        expect(res.errors).toEqual([])
+        expect(res.closed).toBe(false)
+      }
+
+      // Platform birth-time trust check: Linux without statx copies ctime into /proc/self.
+      expect(supportsBirthtime('linux', () => ({ birthtimeMs: 0 }))).toBe(true)
+      expect(supportsBirthtime('linux', () => ({ birthtimeMs: 1_700_000_000_000 }))).toBe(false)
+      expect(supportsBirthtime('darwin')).toBe(true)
+      expect(supportsBirthtime('openbsd')).toBe(false)
     },
   )
 
