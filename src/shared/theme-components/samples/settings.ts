@@ -49,7 +49,6 @@ export const SETTINGS_SAMPLES = {
     name: 'Robin Lake',
     line: 'robin@example.com',
     state: 'signed-in',
-    plan: 'Free',
     paid: false,
     groups: [
       {

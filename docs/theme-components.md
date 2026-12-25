@@ -3480,8 +3480,8 @@ The menu of the account at the sidebar's foot: who is signed in, what the accoun
 | `name` | text | Name of the account, or what stands in its place |
 | `line` | text | Its email address, or what is going on |
 | `state` | text | `signed-in`, `signing-in`, `signed-out`, `self-hosted` without an account, or `host` where the web client shows a computer |
-| `plan` | text | Name of its plan (may be missing) |
-| `paid` | flag | Whether the plan is a paid one |
+| `plan` | text | No longer given: Kettu does not name the plan of an account (may be missing) |
+| `paid` | flag | No longer used, always off |
 | `groups` | list | Its entries in their groups |
 | `groups[].id` | text | Its place, such as `0` |
 | `groups[].note` | text | A line over its entries (may be missing) |
@@ -3511,7 +3511,7 @@ To start from:
   <div class="who" k-action="profile">
     <k-part class="picture" name="picture" />
     <span class="text">
-      <span class="name"><b>{name}</b><i k-if="plan" data-paid="{paid}">{plan}</i></span>
+      <span class="name"><b>{name}</b></span>
       <span class="line">{line}</span>
     </span>
     <k-icon class="go" name="ArrowUpRight01" size="14" />

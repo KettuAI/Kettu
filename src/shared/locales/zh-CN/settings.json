@@ -1148,15 +1148,10 @@
       "local": "Kettu 没能在浏览器中打开登录页面。"
     },
     "plainText": "此系统没有钥匙串，登录信息会以不加密的方式保存。",
-    "plan": {
-      "name": "档位",
-      "description": "档位决定能同时登录几台设备、账号有多少云端存储。",
-      "keywords": "档位 套餐 免费 专业版 上限"
-    },
     "devices": {
       "name": "设备",
       "description": "登录着这个账号的应用和 daemon。在官网登出一台，就能在别处登录。",
-      "keywords": "设备 客户端 电脑 登录 上限",
+      "keywords": "设备 客户端 电脑 登录 套餐 上限",
       "used": "{{used}} / {{limit}}",
       "manage": "管理设备"
     },
@@ -3300,7 +3295,7 @@
       "signed_out": "这个配对码要经 Kettu 中继连那台电脑，需要 Kettu 账号。先在设置 › 账号里登录，再试一次。",
       "self": "这是本机自己的配对码。要让别的设备连这台电脑，在那台设备上扫码或粘贴。",
       "other_host": "这个配对链接属于另一台电脑，不是 {{name}}。请在 {{name}} 上打开添加设备，粘贴那里的链接。",
-      "device_limit": "这个账号的设备数已达上限。请先登出一台不再使用的设备或升级套餐，然后再试。",
+      "device_limit": "这个账号的设备数已达上限。请先登出一台不再使用的设备，然后再试。",
       "update_client": "这台电脑的 Kettu 太旧，连不了那台电脑。更新 Kettu 后再试。",
       "update_host": "那台电脑上的 Kettu 太旧，这台电脑连不了。在那台电脑上更新 Kettu 后再试。",
       "retry": "重试",
@@ -6100,9 +6095,6 @@
   },
   "sync": {
     "keywords": "云同步 端到端 加密 e2ee 恢复码 主密钥 门禁 冲突 快照 回滚 配置 主题 skills mcp workflows 命令 角色 插件 bot routines ssh API sync recovery vault",
-    "badges": {
-      "pro": "Pro"
-    },
     "age": {
       "justNow": "刚刚",
       "minutesAgo": "{{count}} 分钟前",
@@ -6257,9 +6249,9 @@
     },
     "backend": {
       "group": "存储后端与在线热推",
-      "description": "默认内置官方零知识加密云库（Free 免费 1 GB / Pro 20 GB），也可直接选用你自己的自建 Relay 或第三方存储插件。",
+      "description": "默认内置官方零知识加密云库（所有账号免费使用），也可直接选用你自己的自建 Relay 或第三方存储插件。",
       "storageName": "离线密文存储后端",
-      "storageDesc": "官方零知识加密 R2 存储，Free（1 GB）与 Pro（20 GB）账号均免费开放使用。",
+      "storageDesc": "官方零知识加密 R2 存储，所有账号均可免费使用。",
       "ownRelayStorageDesc": "将端到端加密密文直接存到你自己的自建 kettu-relay，无需登录官方账号，完全本地自主。",
       "manageRelay": "中继设置",
       "pluginStorageDesc": "使用已选第三方存储后端插件保存端到端加密密文，不依赖官方云端存储。",
@@ -6317,10 +6309,8 @@
     },
     "free": {
       "heroGroup": "登录或选择存储后端",
-      "proTitle": "端到端加密云同步现已向所有账号免费开放",
-      "proDesc": "登录即可启用 Kettu Cloud 零知识加密云库（Free 1 GB / Pro 20 GB），也可直接使用下方的自建 Relay 或第三方存储后端插件。",
       "signedOutTitle": "登录免费启用 Kettu Cloud 云同步，或选用自建存储后端",
-      "signedOutDesc": "配置同步需要先启用存储后端：登录 Kettu 账号即可免费使用 Kettu Cloud 端到端加密云同步（Free 1 GB / Pro 20 GB），或在本地模式下配置自建 Relay、第三方存储后端插件（Git / WebDAV / S3）。",
+      "signedOutDesc": "配置同步需要先启用存储后端：登录 Kettu 账号即可免费使用 Kettu Cloud 端到端加密云同步，或在本地模式下配置自建 Relay、第三方存储后端插件（Git / WebDAV / S3）。",
       "signInAction": "登录 Kettu 账号",
       "useOwnRelay": "使用自建 Relay 同步",
       "upgradePro": "管理存储空间",
