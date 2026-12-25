@@ -89,12 +89,12 @@ describe('bot-grant-schema single source of truth', () => {
 
   it('allows only already-held mcp_tool grants to round-trip and refuses new ones', () => {
     const held = [{ kind: 'mcp_tool' as const, server: 'gh', tool: 'list_issues' }]
-    expect(parseBotGrantInput({ kind: 'mcp_tool', server: 'gh', tool: 'list_issues' }, held)).toEqual(
-      { ok: true, grant: held[0] },
-    )
-    expect(parseBotGrantInput({ kind: 'mcp_tool', server: 'gh', tool: 'delete_repo' }, held)).toEqual(
-      { ok: false },
-    )
+    expect(
+      parseBotGrantInput({ kind: 'mcp_tool', server: 'gh', tool: 'list_issues' }, held),
+    ).toEqual({ ok: true, grant: held[0] })
+    expect(
+      parseBotGrantInput({ kind: 'mcp_tool', server: 'gh', tool: 'delete_repo' }, held),
+    ).toEqual({ ok: false })
     expect(parseBotGrantInput({ kind: 'mcp_tool', server: 'gh', tool: 'list_issues' })).toEqual({
       ok: false,
     })

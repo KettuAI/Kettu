@@ -36,7 +36,7 @@ export function BotUnavailable({
   onRetry,
 }: {
   hostId: string | null
-  hostName: string
+  hostName: string | null
   offline: boolean
   hostLoading: boolean
   botsLoaded: boolean
@@ -63,16 +63,16 @@ export function BotUnavailable({
 
   const title =
     kind === 'offline'
-      ? t('unavailable.offlineTitle', { host: hostName })
+      ? t('unavailable.offlineTitle', { host: hostName ?? t('state.relocatedOtherComputer') })
       : kind === 'loading'
         ? t('unavailable.loadingTitle')
         : t('unavailable.title')
 
   const description =
     kind === 'offline'
-      ? t('unavailable.offlineBody', { host: hostName })
+      ? t('unavailable.offlineBody', { host: hostName ?? t('state.relocatedOtherComputer') })
       : kind === 'loading'
-        ? hostId !== null
+        ? hostId !== null && hostName
           ? t('unavailable.loadingHostBody', { host: hostName })
           : t('unavailable.loadingBody')
         : t('unavailable.body')

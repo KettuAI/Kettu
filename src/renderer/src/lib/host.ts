@@ -989,8 +989,7 @@ export function qualifySessionBot(
   if (sessionHostId === null && typeof homeHostId === 'string') {
     learnDeviceHomeHost(homeHostId, bot.botId, bot.requestId)
   }
-  const reqHost =
-    typeof bot.requestId === 'string' ? botRequestHosts.get(bot.requestId) : undefined
+  const reqHost = typeof bot.requestId === 'string' ? botRequestHosts.get(bot.requestId) : undefined
   let ownerHost: string | null
   if (reqHost !== undefined && knownRemoteHost(reqHost)) {
     ownerHost = reqHost
@@ -1028,7 +1027,8 @@ export function relinkBotWork(summaries: Iterable<SessionSummary>): SessionSumma
   return sent.flatMap((summary) => {
     const bot = summary.bot!
     const sHost = sessionHost(summary.id)
-    const reqHost = typeof bot.requestId === 'string' ? botRequestHosts.get(bot.requestId) : undefined
+    const reqHost =
+      typeof bot.requestId === 'string' ? botRequestHosts.get(bot.requestId) : undefined
     const ownerHost =
       reqHost !== undefined && knownRemoteHost(reqHost)
         ? reqHost

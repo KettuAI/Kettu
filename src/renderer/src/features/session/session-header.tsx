@@ -55,7 +55,13 @@ import { SessionTitleField } from '@renderer/features/sidebar/session-menu'
 import { useRenaming } from '@renderer/features/sidebar/use-renaming'
 import { agentName } from '@renderer/stores/agents'
 import { useGitStore } from '@renderer/stores/git'
-import { isAway, otherHosts, useHostsStore, useLocalHostLabel, useOtherHost } from '@renderer/stores/hosts'
+import {
+  isAway,
+  otherHosts,
+  useHostsStore,
+  useLocalHostLabel,
+  useOtherHost,
+} from '@renderer/stores/hosts'
 import { isSessionInArchivedProject, useProjectsStore } from '@renderer/stores/projects'
 import { useRoutinesStore } from '@renderer/stores/routines'
 import { taskFrom, useTasksStore } from '@renderer/stores/tasks'

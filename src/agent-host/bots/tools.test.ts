@@ -3032,10 +3032,7 @@ describe('update_bot partial updates, get_bot grant round-trip, and unified gran
 
     const badNewMcp = await h.tools.call(h.caller, UPDATE_BOT, {
       bot: '@dev',
-      grants: [
-        ...inspectedGrants,
-        { kind: 'mcp_tool', server: 'github', tool: 'delete_repo' },
-      ],
+      grants: [...inspectedGrants, { kind: 'mcp_tool', server: 'github', tool: 'delete_repo' }],
     })
     expect(badNewMcp.isError).toBe(true)
 

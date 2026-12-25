@@ -4205,7 +4205,11 @@ describe('remote routine Bot resolution with host qualification and store sync (
         ],
       }) as {
         runs: Array<{
-          session?: { projectPath: string; bot?: { botId: string }; routine?: { routineId: string } }
+          session?: {
+            projectPath: string
+            bot?: { botId: string }
+            routine?: { routineId: string }
+          }
         }>
       }
       expect(runsResult.runs[0]?.session?.bot?.botId).toBe(botKey(HOST_B, 'bot-remote-1'))
@@ -4229,12 +4233,11 @@ describe('remote routine Bot resolution with host qualification and store sync (
           ],
         },
       } as never)
-      const outcome = (
+      const outcome =
         patchEvt.type === 'session.patches'
           ? (patchEvt.batch.patches[0] as { changes?: { outcome?: { botId?: string } } })?.changes
               ?.outcome
           : undefined
-      )
       expect(outcome?.botId).toBe(botKey(HOST_B, 'bot-created-remote'))
 
       // 3. 3-host bot_work session on HOST_C dispatched by HOST_B's Bot (with HOST_C's device ID for HOST_B)

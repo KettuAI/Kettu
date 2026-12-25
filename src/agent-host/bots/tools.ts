@@ -3449,9 +3449,7 @@ export class BotTools {
     if (o.grants !== undefined) {
       // Preserve user-approved MCP tool grants when the Bot proposes place/SSH grant changes,
       // and allow unchanged existing MCP tool grants echoed back from get_bot.
-      const existingMcp = existing.grants.filter(
-        (g): g is BotMcpToolGrant => g.kind === 'mcp_tool',
-      )
+      const existingMcp = existing.grants.filter((g): g is BotMcpToolGrant => g.kind === 'mcp_tool')
       const parsed = parseGrantsArg(o.grants, existingMcp).filter((g) => g.kind !== 'mcp_tool')
       const grants = normalizeBotGrants([...parsed, ...existingMcp])
       if (stableJson(grants) !== stableJson(normalizeBotGrants(existing.grants))) {

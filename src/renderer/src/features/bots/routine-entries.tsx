@@ -99,7 +99,13 @@ import {
   ItemRow,
   RowGroup,
 } from '@renderer/features/settings/rows'
-import { botKey, errorMessage, hostOfBotKey, learnSessionHosts, routineHost } from '@renderer/lib/host'
+import {
+  botKey,
+  errorMessage,
+  hostOfBotKey,
+  learnSessionHosts,
+  routineHost,
+} from '@renderer/lib/host'
 import { platform } from '@renderer/lib/platform'
 import { useNow } from '@renderer/lib/use-now'
 import { optionsOn, useAgentOptionsStore } from '@renderer/stores/agent-options'
