@@ -82,6 +82,8 @@ import { optionsOn, useAgentOptionsStore } from '@renderer/stores/agent-options'
 import { useHostModelProviders } from '@renderer/stores/agent-providers'
 import {
   dropStagedSwitch,
+  isPendingSwitchSatisfied,
+  reconcilePendingSwitch,
   setPendingSwitch,
   setProviderSwitch as setProviderSwitchOf,
   updatePendingSwitch,
@@ -943,7 +945,13 @@ function ComposerInner({
     [editingEntry, editingCard],
   )
   // Another agent picked to take the session over with the next message, shown as its own.
-  const pending = useAgentSwitchStore((s) => s.pending[sessionId] ?? null)
+  const rawPending = useAgentSwitchStore((s) => s.pending[sessionId] ?? null)
+  const pendingSatisfied =
+    rawPending !== null && isPendingSwitchSatisfied(rawPending, session, mustSwitch)
+  const pending = pendingSatisfied ? null : rawPending
+  useEffect(() => {
+    if (pendingSatisfied) reconcilePendingSwitch(sessionId, session, mustSwitch)
+  }, [pendingSatisfied, sessionId, session, mustSwitch])
   // Every agent here is one of the host the session is on.
   const hostId = hostOfSession(session)
   const pendingEntry = useAgentOptionsStore((s) =>
