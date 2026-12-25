@@ -57,6 +57,8 @@ export interface DiagramNode {
 export type PlacedNode = DiagramNode & Box
 
 export interface DiagramEdge {
+  /** Stable identity on the page, used to distinguish parallel edges across merges. */
+  id?: string
   from: string
   to: string
   text?: string
@@ -120,10 +122,11 @@ export function isPlaced(node: DiagramNode): node is PlacedNode {
   )
 }
 
-/** What tells an edge from the others of its page: its ends, and which of those between them. */
+/** What tells an edge from the others of its page: its own id, or its ends and order between them. */
 export function edgeKeys(edges: readonly DiagramEdge[]): string[] {
   const seen = new Map<string, number>()
   return edges.map((edge) => {
+    if (edge.id !== undefined) return edge.id
     const ends = `${edge.from}>${edge.to}`
     const n = seen.get(ends) ?? 0
     seen.set(ends, n + 1)
@@ -200,6 +203,7 @@ class Check {
 
 const NODE_FIELDS = ['id', 'shape', 'text', 'color', 'lane', 'x', 'y', 'w', 'h']
 const EDGE_FIELDS = [
+  'id',
   'from',
   'to',
   'text',
@@ -342,10 +346,17 @@ function checkEdges(
       `${at} has ${value.length} edges; a page holds at most ${L.edges}. Split it into pages.`,
     )
   }
+  const seenIds = new Set<string>()
   value.forEach((edge: unknown, i) => {
     const where = `${at}[${i}]`
     if (!isObject(edge)) return void check.add(`${where} must be an object with from and to.`)
     check.fields(edge, where, EDGE_FIELDS)
+    if (edge.id !== undefined && check.id(edge.id, `${where}.id`)) {
+      if (seenIds.has(edge.id)) {
+        check.add(`${where}.id ${quoted(edge.id)} is another edge's on the page; change it.`)
+      }
+      seenIds.add(edge.id)
+    }
     for (const end of ['from', 'to'] as const) {
       if (typeof edge[end] !== 'string') {
         check.add(`${where}.${end} is missing; give a node's id.`)

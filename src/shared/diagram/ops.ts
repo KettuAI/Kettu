@@ -55,10 +55,23 @@ export function isFlowShape(shape: NodeShape): boolean {
   return shape !== 'note' && shape !== 'text' && shape !== 'lane'
 }
 
-/** Unique node id on `page`. */
-export function nextNodeId(page: Pick<DiagramPage, 'nodes'>, prefix = 'n'): string {
+/** Unique node id on `page`, skipping any `reserved` ids still referenced by undo history. */
+export function nextNodeId(
+  page: Pick<DiagramPage, 'nodes'>,
+  prefix = 'n',
+  reserved?: ReadonlySet<string>,
+): string {
   const taken = new Set(page.nodes.map((node) => node.id))
+  if (reserved) for (const id of reserved) taken.add(id)
   let n = page.nodes.length + 1
+  while (taken.has(`${prefix}${n}`)) n++
+  return `${prefix}${n}`
+}
+
+/** Unique edge id among `edges`. */
+export function nextEdgeId(edges: readonly DiagramEdge[], prefix = 'e'): string {
+  const taken = new Set(edges.flatMap((edge) => (edge.id !== undefined ? [edge.id] : [])))
+  let n = edges.length + 1
   while (taken.has(`${prefix}${n}`)) n++
   return `${prefix}${n}`
 }
@@ -185,6 +198,7 @@ export function addNodeAt(
   shape: NodeShape,
   text: string,
   placement: { center: Point } | { box: Box },
+  reserved?: ReadonlySet<string>,
 ): { page: DiagramPage; node: PlacedNode } {
   const defaults = SHAPE_DEFAULTS[shape]
   let box: Box
@@ -210,7 +224,7 @@ export function addNodeAt(
   }
   const lane = shape === 'lane' ? undefined : laneAtBox(page.nodes, box)?.id
   const node: PlacedNode = {
-    id: nextNodeId(page, shape === 'lane' ? 'lane' : 'n'),
+    id: nextNodeId(page, shape === 'lane' ? 'lane' : 'n', reserved),
     shape,
     text,
     ...(defaults.color !== undefined && { color: defaults.color }),
@@ -229,6 +243,7 @@ export function addConnectedNode(
   shape: NodeShape,
   text: string,
   dropPoint?: Point,
+  reserved?: ReadonlySet<string>,
 ): { page: DiagramPage; node: PlacedNode; edgeKey: string } | null {
   const fromNode = page.nodes.find((n): n is PlacedNode => n.id === fromId && isPlaced(n))
   if (!fromNode) return null
@@ -246,7 +261,7 @@ export function addConnectedNode(
   const box: Box = { x: pos.x, y: pos.y, w: defaults.w, h: defaults.h }
   const lane = shape === 'lane' ? undefined : (laneAtBox(page.nodes, box)?.id ?? undefined)
   const node: PlacedNode = {
-    id: nextNodeId(page),
+    id: nextNodeId(page, 'n', reserved),
     shape,
     text,
     ...(defaults.color !== undefined && { color: defaults.color }),
@@ -503,11 +518,13 @@ export function deleteSelection(
         incoming[0]!.from !== outgoing[0]!.to &&
         !keptEdges.some((e) => e.from === incoming[0]!.from && e.to === outgoing[0]!.to)
       ) {
-        keptEdges.push({
+        const bridged: DiagramEdge = {
           ...incoming[0]!,
           to: outgoing[0]!.to,
           ...(outgoing[0]!.toSide !== undefined ? { toSide: outgoing[0]!.toSide } : {}),
-        })
+        }
+        delete bridged.id
+        keptEdges.push(bridged)
       }
     }
   }
@@ -523,6 +540,7 @@ export function deleteSelection(
 export function duplicateNodes(
   page: DiagramPage,
   nodeIds: readonly string[],
+  reserved?: ReadonlySet<string>,
 ): { page: DiagramPage; createdIds: string[] } {
   const idMap = new Map<string, string>()
   const created: DiagramNode[] = []
@@ -533,6 +551,7 @@ export function duplicateNodes(
     const nextId = nextNodeId(
       { nodes: [...working.nodes, ...created] },
       node.shape === 'lane' ? 'lane' : 'n',
+      reserved,
     )
     idMap.set(id, nextId)
     created.push({
@@ -546,9 +565,13 @@ export function duplicateNodes(
   const remapped = created.map((node) =>
     node.lane && idMap.has(node.lane) ? { ...node, lane: idMap.get(node.lane)! } : node,
   )
-  const newEdges = page.edges
-    .filter((edge) => idMap.has(edge.from) && idMap.has(edge.to))
-    .map((edge) => ({ ...edge, from: idMap.get(edge.from)!, to: idMap.get(edge.to)! }))
+  const newEdges: DiagramEdge[] = []
+  for (const edge of page.edges) {
+    if (!idMap.has(edge.from) || !idMap.has(edge.to)) continue
+    const copy: DiagramEdge = { ...edge, from: idMap.get(edge.from)!, to: idMap.get(edge.to)! }
+    if (copy.id !== undefined) copy.id = nextEdgeId([...page.edges, ...newEdges])
+    newEdges.push(copy)
+  }
   working = { ...page, nodes: [...page.nodes, ...remapped], edges: [...page.edges, ...newEdges] }
   return { page: working, createdIds: remapped.map((n) => n.id) }
 }

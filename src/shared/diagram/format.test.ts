@@ -124,4 +124,37 @@ describe('parseDiagram', () => {
     const more = Array.from({ length: L.pages + 1 }, (_, i) => ({ ...page(i), nodes: [] }))
     expect(problems(JSON.stringify({ pages: more }))).toContain(`at most ${L.pages}`)
   })
+
+  it('accepts optional unique edge ids and rejects duplicate or invalid ones', () => {
+    const diagram: Diagram = {
+      pages: [
+        {
+          id: 'p',
+          name: 'Page',
+          nodes: [
+            { id: 'a', shape: 'step', text: 'A' },
+            { id: 'b', shape: 'step', text: 'B' },
+          ],
+          edges: [
+            { id: 'e1', from: 'a', to: 'b', text: 'x' },
+            { id: 'e2', from: 'a', to: 'b', text: 'y' },
+          ],
+        },
+      ],
+    }
+    const text = diagramText(diagram)
+    expect(parseDiagram(text)).toEqual({ diagram })
+    const bad = problems(
+      file(
+        [node('a'), node('b')],
+        [
+          { id: 'e1', from: 'a', to: 'b' },
+          { id: 'e1', from: 'a', to: 'b' },
+          { id: 'bad id', from: 'a', to: 'b' },
+        ],
+      ),
+    )
+    expect(bad).toContain('edges[1].id "e1" is another edge')
+    expect(bad).toContain('edges[2].id must be')
+  })
 })

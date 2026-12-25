@@ -297,4 +297,90 @@ describe('diagram editing ops', () => {
     expect(moved!.page.edges.some((e) => e.from === 'b' && e.to === 'a')).toBe(true)
     expect(moved!.page.edges.some((e) => e.from === 'b' && e.to === 'd')).toBe(false)
   })
+
+  it('three-way merges parallel edges by identity without resurrecting deletions or dropping edits', () => {
+    const make = (edges: DiagramPage['edges']): Diagram => ({
+      pages: [
+        {
+          id: 'p1',
+          name: 'Parallel',
+          direction: 'right',
+          nodes: [
+            { id: 'a', shape: 'step', text: 'A', x: 0, y: 0, w: 148, h: 52 },
+            { id: 'b', shape: 'step', text: 'B', x: 240, y: 0, w: 148, h: 52 },
+          ],
+          edges,
+        },
+      ],
+    })
+
+    // Without explicit ids: head deletes "x", incoming edits "y" -> "y2".
+    const base = make([
+      { from: 'a', to: 'b', text: 'x' },
+      { from: 'a', to: 'b', text: 'y' },
+    ])
+    const headDeletedX = make([{ from: 'a', to: 'b', text: 'y' }])
+    const incomingEditedY = make([
+      { from: 'a', to: 'b', text: 'x' },
+      { from: 'a', to: 'b', text: 'y2' },
+    ])
+    const delPlusEdit = mergeDiagrams(base, headDeletedX, incomingEditedY, 'incoming')
+    expect(delPlusEdit.pages[0]!.edges).toEqual([{ from: 'a', to: 'b', text: 'y2' }])
+
+    // Reordering parallel edges on one side does not drop an edit on the other side.
+    const headEditedX = make([
+      { from: 'a', to: 'b', text: 'x2' },
+      { from: 'a', to: 'b', text: 'y' },
+    ])
+    const incomingReordered = make([
+      { from: 'a', to: 'b', text: 'y' },
+      { from: 'a', to: 'b', text: 'x' },
+    ])
+    const reorderPlusEdit = mergeDiagrams(base, headEditedX, incomingReordered, 'incoming')
+    expect(reorderPlusEdit.pages[0]!.edges).toEqual([
+      { from: 'a', to: 'b', text: 'x2' },
+      { from: 'a', to: 'b', text: 'y' },
+    ])
+
+    // Both sides edit different parallel edges: both edits survive.
+    const disjointEdits = mergeDiagrams(base, headEditedX, incomingEditedY, 'incoming')
+    expect(disjointEdits.pages[0]!.edges).toEqual([
+      { from: 'a', to: 'b', text: 'x2' },
+      { from: 'a', to: 'b', text: 'y2' },
+    ])
+
+    // With explicit ids (including unlabeled identical parallel edges): id is authoritative.
+    const baseIds = make([
+      { id: 'e1', from: 'a', to: 'b' },
+      { id: 'e2', from: 'a', to: 'b' },
+    ])
+    const headDelE1 = make([{ id: 'e2', from: 'a', to: 'b' }])
+    const incomingEditE2 = make([
+      { id: 'e1', from: 'a', to: 'b' },
+      { id: 'e2', from: 'a', to: 'b', text: 'kept', dashed: true },
+    ])
+    const idDelPlusEdit = mergeDiagrams(baseIds, headDelE1, incomingEditE2, 'incoming')
+    expect(idDelPlusEdit.pages[0]!.edges).toEqual([
+      { id: 'e2', from: 'a', to: 'b', text: 'kept', dashed: true },
+    ])
+
+    // Both sides edit different edges by id while also adding distinct new parallel edges.
+    const headIdEditAdd = make([
+      { id: 'e1', from: 'a', to: 'b', text: 'left' },
+      { id: 'e2', from: 'a', to: 'b' },
+      { id: 'e3', from: 'a', to: 'b', text: 'from-head' },
+    ])
+    const incomingIdEditAdd = make([
+      { id: 'e1', from: 'a', to: 'b' },
+      { id: 'e2', from: 'a', to: 'b', text: 'right' },
+      { id: 'e4', from: 'a', to: 'b', text: 'from-incoming' },
+    ])
+    const idBothEdits = mergeDiagrams(baseIds, headIdEditAdd, incomingIdEditAdd, 'incoming')
+    expect(idBothEdits.pages[0]!.edges).toEqual([
+      { id: 'e1', from: 'a', to: 'b', text: 'left' },
+      { id: 'e2', from: 'a', to: 'b', text: 'right' },
+      { id: 'e3', from: 'a', to: 'b', text: 'from-head' },
+      { id: 'e4', from: 'a', to: 'b', text: 'from-incoming' },
+    ])
+  })
 })

@@ -8,12 +8,11 @@ import {
   type DiagramPage,
   type PlacedPage,
   diagramText,
-  edgeKeys,
   isPlaced,
 } from './format'
 import { placeNodes } from './layout'
 import { nodeLines, nodeSize } from './measure'
-import { mergeDiagrams } from './merge'
+import { alignEdges, mergeDiagrams } from './merge'
 
 /** `node` with the place and size it had, unless it was given one or moved to another lane. */
 function keepPlace(node: DiagramNode, before: DiagramNode | undefined): DiagramNode {
@@ -53,6 +52,39 @@ function growToFit(nodes: DiagramNode[], before: ReadonlyMap<string, DiagramNode
   })
 }
 
+/** Assigns stable ids to parallel edges (and carries base edge ids forward) so merges stay exact. */
+function stabilizeParallelEdges(
+  edges: readonly DiagramEdge[],
+  baseEdges: readonly DiagramEdge[] | undefined,
+): DiagramEdge[] {
+  const taken = new Set(edges.flatMap((edge) => (edge.id !== undefined ? [edge.id] : [])))
+  const baseAlign = baseEdges ? alignEdges(baseEdges, edges) : null
+  const inherited = edges.map((edge, i): DiagramEdge => {
+    if (edge.id !== undefined) return edge
+    const bi = baseAlign?.sideToBase.get(i)
+    const baseId = bi !== undefined ? baseEdges?.[bi]?.id : undefined
+    if (baseId !== undefined && !taken.has(baseId)) {
+      taken.add(baseId)
+      return { id: baseId, ...edge }
+    }
+    return edge
+  })
+  const counts = new Map<string, number>()
+  for (const edge of inherited) {
+    const ends = `${edge.from}>${edge.to}`
+    counts.set(ends, (counts.get(ends) ?? 0) + 1)
+  }
+  let next = 1
+  return inherited.map((edge) => {
+    if (edge.id !== undefined) return edge
+    if ((counts.get(`${edge.from}>${edge.to}`) ?? 0) < 2) return edge
+    while (taken.has(`e${next}`)) next++
+    const id = `e${next++}`
+    taken.add(id)
+    return { id, ...edge }
+  })
+}
+
 /** The diagram with every node placed, those `base` holds where they stood in it. */
 export function placeDiagram(
   diagram: Diagram,
@@ -62,9 +94,11 @@ export function placeDiagram(
   return {
     ...diagram,
     pages: diagram.pages.map((page) => {
-      const before = new Map(pages.get(page.id)?.nodes.map((node) => [node.id, node]))
+      const basePage = pages.get(page.id)
+      const before = new Map(basePage?.nodes.map((node) => [node.id, node]))
       const kept = page.nodes.map((node) => keepPlace(node, before.get(node.id)))
-      return placeNodes({ ...page, nodes: growToFit(kept, before) })
+      const edges = stabilizeParallelEdges(page.edges, basePage?.edges)
+      return placeNodes({ ...page, nodes: growToFit(kept, before), edges })
     }),
   }
 }
@@ -152,6 +186,7 @@ function matchPreviousNodes(
 
 function cleanEdge(edge: DiagramEdge): DiagramEdge {
   const out: DiagramEdge = { from: edge.from, to: edge.to }
+  if (edge.id !== undefined) out.id = edge.id
   if (edge.text !== undefined) out.text = edge.text
   if (edge.route !== undefined) out.route = edge.route
   if (edge.dashed) out.dashed = true
@@ -227,13 +262,13 @@ export function mergeMermaid(page: DiagramPage, text: MermaidPage): DiagramPage 
     from: renamedFrom.get(edge.from) ?? edge.from,
     to: renamedFrom.get(edge.to) ?? edge.to,
   }))
-  const oldKeys = edgeKeys(remappedOldEdges)
-  const oldByKey = new Map(remappedOldEdges.map((edge, i) => [oldKeys[i]!, edge]))
-  const keys = edgeKeys(text.edges)
+  const aligned = alignEdges(remappedOldEdges, text.edges)
   const edges = text.edges.map((edge, i): DiagramEdge => {
-    const was = oldByKey.get(keys[i]!)
+    const bi = aligned.sideToBase.get(i)
+    const was = bi !== undefined ? remappedOldEdges[bi] : undefined
     if (!was) return cleanEdge(edge)
     return cleanEdge({
+      ...(was.id !== undefined && { id: was.id }),
       ...(was.route !== undefined && { route: was.route }),
       ...(was.color !== undefined && { color: was.color }),
       ...(was.fromSide !== undefined && { fromSide: was.fromSide }),
