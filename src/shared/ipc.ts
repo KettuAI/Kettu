@@ -8,6 +8,7 @@ import type {
   ThumbnailPage,
   ThumbnailPart,
 } from './artifacts'
+import type { DeepLinkAppCommand } from './deep-links'
 import type { PageErrorMessage, SelectMessage } from './artifact-runtime/page-messages'
 import type { ArtifactExportFormat } from './artifact-types'
 import type { GrantedAttachment } from './attachments'
@@ -322,8 +323,7 @@ export type AppCommand =
     }
   /** Put a due reminder off: its notice shows in the window, with the times to pick from. */
   | { kind: 'snooze-reminder'; sessionId: string; reminder: AttentionReminder; title: string }
-  /** Read-only navigation to an already-registered project from a `kettu://project` deep link. */
-  | { kind: 'open-project-target'; path?: string; id?: string; hostId?: string }
+  | DeepLinkAppCommand
   | { kind: 'open-overview-request'; sessionId: string; entryId: string; enlarge?: boolean }
   | { kind: 'open-task'; taskId: string }
   | { kind: 'open-routines' }
