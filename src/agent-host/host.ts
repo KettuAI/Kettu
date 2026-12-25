@@ -326,6 +326,7 @@ import { MarketCommunityService } from './marketplace/community'
 import { MarketIcons } from './marketplace/icons'
 import { MarketConnectionsService } from './marketplace/connections'
 import { createPublicFetch } from './marketplace/mcp-fetch'
+import { NamedCounts } from './marketplace/named-counts'
 import { logText } from './localized-error'
 import { parseSignIns } from './marketplace/oauth'
 import { createHash, randomBytes } from 'node:crypto'
@@ -1013,6 +1014,9 @@ export class AgentHost {
   /** The Kettu Marketplace's listings and the downloads of their files. */
   private readonly marketIcons: MarketIcons
   private readonly marketCommunity: MarketCommunityService
+  private readonly namedCounts = new NamedCounts((...call) => {
+    void this.marketCommunity.countNamed(...call)
+  })
   private readonly marketBundles: MarketBundlesService
   private readonly plugins: PluginsService
   private readonly pluginRecalls: PluginRecalls
@@ -6163,6 +6167,7 @@ export class AgentHost {
     if (JSON.stringify(previous.marketplace) !== JSON.stringify(next.marketplace)) {
       this.tasks.recheck()
     }
+    this.namedCounts.libraryChanged(previous.marketplace, next.marketplace)
     this.marketKeysChanged(previous.marketplace.mcp)
     if (JSON.stringify(previous.marketplace.mcp) !== JSON.stringify(next.marketplace.mcp)) {
       void this.marketBundles.sweep()
@@ -7702,6 +7707,7 @@ export class AgentHost {
     const changed = (check: McpCheck): McpCheck => {
       this.mcpCheckStates.set(server.id, check)
       this.hub.broadcast({ type: 'market.mcpCheckChanged', serverId: server.id, check })
+      if (check.state === 'connected') this.namedCounts.answered(server.id)
       return check
     }
     changed({ state: 'checking' })
@@ -7958,6 +7964,7 @@ export class AgentHost {
       ...(loginId !== undefined ? { loginId } : {}),
       ...(error !== undefined ? { error } : {}),
     })
+    if (connection.state === 'connected') this.namedCounts.answered(serverId)
     const server = this.settings.marketplace.mcp.find((item) => item.id === serverId)
     if (server) this.sessions.libraryChanged((agentId) => serverFor(server, agentId))
   }
@@ -11366,6 +11373,8 @@ export class AgentHost {
         draftId,
         visibility,
         notes,
+        fixes,
+        version,
         handle,
         listing,
       }) => {
@@ -11377,6 +11386,8 @@ export class AgentHost {
           draftId: draftId ?? null,
           visibility: visibility ?? null,
           notes: notes ?? null,
+          ...(fixes ? { fixes } : {}),
+          ...(version ? { version } : {}),
           listing: listing ?? null,
           ...(staged ? { ephemeral: true, github: this.publishStaging.githubOf(folder) } : {}),
         })
@@ -11386,6 +11397,7 @@ export class AgentHost {
       'market.community': ({ refresh, ...query }) =>
         this.marketCommunity.directory(query, refresh === true),
       'market.communityListing': ({ id }) => this.marketCommunity.listing(id),
+      'market.people': ({ call }) => this.marketCommunity.people(call),
       'market.sharedListing': ({ address }) => this.marketCommunity.shared(address),
       'market.communityNeeds': ({ id }) => this.marketCommunity.needs(id),
       'market.communityFeatured': ({ refresh }) => this.marketCommunity.featured(refresh === true),

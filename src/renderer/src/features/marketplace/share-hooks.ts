@@ -2,7 +2,6 @@
 // Kettu it needs.
 
 import { useEffect, useState } from 'react'
-import { useTranslation } from 'react-i18next'
 import type { CommunityNeeds } from '@shared/market-community'
 import type { MarketListing } from '@shared/market-publish'
 import { hostIsSince } from '@shared/project-menu'
@@ -26,20 +25,6 @@ export function useSourceListing(listingId: string | null): MarketListing | null
     }
   }, [listingId, catalogOff, useMarketplaceStore])
   return page?.state === 'listed' ? page.listing : null
-}
-
-/** The installed version, and the newer one the listing has. */
-export function useInstalledLine(): (
-  version: string | null | undefined,
-  update: string | null,
-) => string | null {
-  const { t } = useTranslation('marketplace')
-  return (version, update) => {
-    if (!version) return null
-    return update
-      ? t('share.installedUpdate', { version, update })
-      : t('share.installed', { version })
-  }
 }
 
 /** The Kettu a listing needs when the host's is older; null when it will do or cannot be told. */

@@ -9,8 +9,9 @@ import { Icon } from '@renderer/components/affect/app-shell'
 import { CopyAction } from '@renderer/features/settings/controls'
 import { currentLocale } from '@renderer/lib/i18n'
 import { useHostScope } from '@renderer/stores/host-scope'
+import { MarketButton, Shelf, Tray } from './market-ui'
 import { useInstalledPlugins } from './plugin-hooks'
-import { Line } from './plugin-install'
+import { Line, LinesShelf } from './plugin-lines'
 import { openPluginPage } from './plugin-landing'
 import { pluginTitle } from './plugin-model'
 
@@ -33,13 +34,9 @@ function NeededLine({ needed }: { needed: PluginRequirement }) {
       )}
       end={
         plugin && (
-          <button
-            type="button"
-            className="k-plug-go"
-            onClick={() => openPluginPage(plugin.id, { hostId })}
-          >
+          <MarketButton look="quiet" onClick={() => openPluginPage(plugin.id, { hostId })}>
             {t('plugin.item.open')}
-          </button>
+          </MarketButton>
         )
       }
     />
@@ -55,38 +52,31 @@ export function PluginNeedsSection({ plugin }: { plugin: InstalledKettuPlugin })
   return (
     <>
       {requires.length > 0 && (
-        <section className="k-plug-sec">
-          <h3>{t('plugin.needs.heading')}</h3>
-          <div className="k-mkt-list">
-            {requires.map((needed) => (
-              <NeededLine key={needed.plugin} needed={needed} />
-            ))}
-          </div>
-        </section>
+        <LinesShelf title={t('plugin.needs.heading')}>
+          {requires.map((needed) => (
+            <NeededLine key={needed.plugin} needed={needed} />
+          ))}
+        </LinesShelf>
       )}
       {provides.length > 0 && (
-        <section className="k-plug-sec">
-          <h3>
-            {t('plugin.offers.heading')}
-            <span className="k-plug-sec__count">{provides.length}</span>
-          </h3>
-          <div className="k-mkt-list">
+        <Shelf title={t('plugin.offers.heading')}>
+          <Tray>
             {provides.map((offered) => (
               <Line
                 key={offered.name}
                 icon={FunctionIcon}
-                title={<code className="mx-mono">{offered.name}</code>}
+                title={<code>{offered.name}</code>}
                 note={offered.description}
               />
             ))}
-          </div>
+          </Tray>
           {address && (
-            <p className="k-plug-sec__hint k-plug-address" data-selectable="">
-              {t('plugin.offers.address')} <code className="mx-mono">{address}</code>
+            <p className="mkt-under" data-selectable="">
+              {t('plugin.offers.address')} <code>{address}</code>
               <CopyAction text={address} label={t('plugin.offers.copy')} />
             </p>
           )}
-        </section>
+        </Shelf>
       )}
     </>
   )
@@ -105,8 +95,8 @@ export function PluginNeededBy({ plugin }: { plugin: InstalledKettuPlugin }) {
     others.map((item) => pluginTitle(item.contents, locale)),
   )
   return (
-    <p className="k-plug-missing k-plug-needed-by">
-      <Icon icon={Alert02Icon} size={14} />
+    <p className="mkt-warned">
+      <Icon icon={Alert02Icon} size={15} />
       {t('get.uninstall.neededBy', { count: others.length, names })}
     </p>
   )

@@ -6,15 +6,6 @@ import { CommandLineIcon } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
 import { resolveCliAgentsSettings, type CliAgentsCommand } from '@shared/cli-agents'
 import { cmdCommandLine, posixCommandLine, powershellCommandLine } from '@shared/command-line'
-import { Icon } from '@renderer/components/affect/app-shell'
-import { Button } from '@renderer/components/affect/button'
-import {
-  Dialog,
-  DialogContent,
-  DialogDescription,
-  DialogHeader,
-  DialogTitle,
-} from '@renderer/components/ui/dialog'
 import { copyOrTell } from '@renderer/lib/clipboard'
 import { resolveHostDefaultAgent } from '@renderer/features/session/new-session/default-agent'
 import { menuAgents } from '@renderer/features/session/new-session/start-options'
@@ -25,6 +16,14 @@ import { isWindows } from '@renderer/lib/platform'
 import { usableAgents, useAgentsStore } from '@renderer/stores/agents'
 import { useHostDefaultAgent, useHostScope } from '@renderer/stores/host-scope'
 import { isProjectArchived, useProjectsStore } from '@renderer/stores/projects'
+import {
+  DialogPart,
+  GlyphTile,
+  MarketDialog,
+  MarketDialogBody,
+  MarketDialogHead,
+} from './market-dialog'
+import { MarketButton, TrayLine } from './market-ui'
 
 interface Shell {
   id: 'terminal' | 'powershell' | 'cmd'
@@ -98,121 +97,74 @@ export function CommandLineAccess({ cli }: { cli: CliAgentsCommand | null | unde
 
   const argv = (args: readonly string[]): string[] =>
     cli ? [cli.command, ...cli.args, ...args] : []
-  const copyLabel = (key: string, shell: Shell): string => {
-    if (copied === key) return t('builtin.external.copied')
-    return shell.id === 'terminal'
-      ? t('builtin.external.copyCommand')
-      : t(`builtinPage.commandLine.copyFor.${shell.id}`)
-  }
   const examples = [
     { id: 'run', args: runArgs },
     { id: 'list', args: ['list'] },
     { id: 'help', args: ['--help'] },
   ] as const
+  const copyButton = (key: string, shell: Shell, line: string) => (
+    <MarketButton key={key} onClick={() => copy(key, line)}>
+      {copied === key
+        ? t('builtin.external.copied')
+        : shell.id === 'terminal'
+          ? t('builtin.external.copyCommand')
+          : t(`builtinPage.commandLine.copyFor.${shell.id}`)}
+    </MarketButton>
+  )
 
   return (
     <>
-      <div className="mx-cardli">
-        <span className="mx-cardli__ic" aria-hidden="true">
-          <Icon icon={CommandLineIcon} size={15} />
-        </span>
-        <div className="mx-cardli__body">
-          <div className="mx-cardli__title">{t('builtinPage.commandLine.title')}</div>
-          <div className="mx-cardli__sub">{t('builtinPage.commandLine.desc')}</div>
-        </div>
-        <div className="mx-cardli__end">
-          <SettingSwitch
-            label={t('builtinPage.commandLine.title')}
-            checked={enabled}
-            disabled={busy || (!cli && !enabled)}
-            onChange={(next) => void toggle(next)}
-          />
-        </div>
-      </div>
-      {cli === null && <p className="mx-bi-cli-note">{t('builtinPage.commandLine.missing')}</p>}
-      {error && (
-        <p role="alert" className="k-mkt-error mx-bi-cli-note">
-          {error}
-        </p>
-      )}
-      {enabled &&
-        cli &&
-        (() => {
-          const runArgv = argv(runArgs)
-          const rendered = SHELLS.map((shell) => ({ shell, line: shell.line(runArgv) }))
-          const preview = rendered.find((item) => item.line !== null)?.line ?? null
-          const hasCmdUnavailable = rendered.some(
-            (item) => item.shell.id === 'cmd' && item.line === null,
-          )
-          return (
-            <div className="mx-bi-ext-foot">
-              {preview !== null && (
-                <code className="mx-bi-cli-code" data-selectable="">
-                  {preview}
-                </code>
-              )}
-              {rendered.map(({ shell, line }) =>
-                line === null ? null : (
-                  <Button
-                    key={shell.id}
-                    size="sm"
-                    variant="secondary"
-                    onClick={() => copy(shell.id, line)}
-                  >
-                    {copyLabel(shell.id, shell)}
-                  </Button>
-                ),
-              )}
-              <Button size="sm" variant="ghost" onClick={() => setOpen(true)}>
-                {t('builtinPage.commandLine.more')}
-              </Button>
-              {hasCmdUnavailable && (
-                <p className="mx-bi-cli-unavailable">
-                  {t('builtinPage.commandLine.cmdUnavailable')}
-                </p>
-              )}
-            </div>
-          )
-        })()}
-
-      <Dialog open={open} onOpenChange={setOpen}>
-        <DialogContent showCloseButton>
-          <DialogHeader>
-            <DialogTitle>{t('builtinPage.commandLine.title')}</DialogTitle>
-            <DialogDescription>{t('builtinPage.commandLine.dialogDesc')}</DialogDescription>
-          </DialogHeader>
-          <div className="mx-bi-cli-list">
-            {examples.map((example) => (
-              <section key={example.id}>
-                <h4>{t(`builtinPage.commandLine.examples.${example.id}.title`)}</h4>
-                <p>{t(`builtinPage.commandLine.examples.${example.id}.desc`)}</p>
-                {SHELLS.map((shell) => {
-                  const key = `${example.id}:${shell.id}`
-                  const line = shell.line(argv(example.args))
-                  if (line === null) {
-                    return (
-                      <p key={shell.id} className="mx-bi-cli-unavailable">
-                        {t('builtinPage.commandLine.cmdUnavailable')}
-                      </p>
-                    )
-                  }
-                  return (
-                    <div key={shell.id} className="mx-bi-cli-line">
-                      <code className="mx-bi-cli-code" data-selectable="">
-                        {line}
-                      </code>
-                      <Button size="sm" variant="secondary" onClick={() => copy(key, line)}>
-                        {copyLabel(key, shell)}
-                      </Button>
-                    </div>
-                  )
-                })}
-              </section>
-            ))}
-            <p>{t('builtinPage.commandLine.boundary')}</p>
-          </div>
-        </DialogContent>
-      </Dialog>
+      <TrayLine
+        icon={CommandLineIcon}
+        title={t('builtinPage.commandLine.title')}
+        line={
+          error ??
+          t(cli === null ? 'builtinPage.commandLine.missing' : 'builtinPage.commandLine.desc')
+        }
+      >
+        {enabled && cli && (
+          <MarketButton look="quiet" onClick={() => setOpen(true)}>
+            {t('builtinPage.commandLine.more')}
+          </MarketButton>
+        )}
+        <SettingSwitch
+          label={t('builtinPage.commandLine.title')}
+          checked={enabled}
+          disabled={busy || (!cli && !enabled)}
+          onChange={(next) => void toggle(next)}
+        />
+      </TrayLine>
+      <MarketDialog open={open} onOpenChange={setOpen} width="wide">
+        <MarketDialogHead
+          tile={<GlyphTile icon={CommandLineIcon} />}
+          title={t('builtinPage.commandLine.title')}
+          line={t('builtinPage.commandLine.dialogDesc')}
+        />
+        <MarketDialogBody>
+          {examples.map((example) => (
+            <DialogPart
+              key={example.id}
+              label={t(`builtinPage.commandLine.examples.${example.id}.title`)}
+            >
+              <p className="mkt-note">{t(`builtinPage.commandLine.examples.${example.id}.desc`)}</p>
+              {SHELLS.map((shell) => {
+                const line = shell.line(argv(example.args))
+                return line === null ? (
+                  <p key={shell.id} className="mkt-note">
+                    {t('builtinPage.commandLine.cmdUnavailable')}
+                  </p>
+                ) : (
+                  <div key={shell.id} className="mkt-cmdline">
+                    <code data-selectable="">{line}</code>
+                    {copyButton(`${example.id}:${shell.id}`, shell, line)}
+                  </div>
+                )
+              })}
+            </DialogPart>
+          ))}
+          <p className="mkt-note">{t('builtinPage.commandLine.boundary')}</p>
+        </MarketDialogBody>
+      </MarketDialog>
     </>
   )
 }

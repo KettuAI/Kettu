@@ -1,0 +1,681 @@
+/* ── People and feedback ── */
+/* A person is round, a company a rounded square. */
+.mkt-av {
+  display: grid;
+  flex: none;
+  place-items: center;
+  overflow: hidden;
+  width: var(--av);
+  height: var(--av);
+  border-radius: 50%;
+  background: var(--hue);
+  font-size: calc(var(--av) * 0.52);
+  font-weight: 600;
+  line-height: 1;
+  letter-spacing: 0;
+  color: var(--market-glyph);
+}
+.mkt-av[data-org] {
+  border-radius: 26%;
+}
+.mkt .mkt-need .mkt-av .k-mkt-tile svg {
+  width: 66%;
+  height: 66%;
+}
+.mkt-by {
+  gap: 5px;
+  min-width: 0;
+  max-width: 100%;
+  padding: 0;
+  border: 0;
+  background: none;
+  font: inherit;
+  letter-spacing: inherit;
+  color: inherit;
+}
+.mkt button.mkt-by {
+  font: inherit;
+  cursor: pointer;
+}
+.mkt-by > span:last-child {
+  overflow: hidden;
+  min-width: 0;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+button.mkt-by:hover {
+  color: var(--ink);
+}
+button.mkt-by:hover > span:last-child {
+  text-decoration: underline;
+  text-underline-offset: 3px;
+  text-decoration-color: color-mix(in srgb, currentColor 40%, transparent);
+}
+.mkt-by i,
+.mkt-person b i,
+.mkt-author h1 i {
+  display: inline-block;
+  margin-left: 3px;
+  color: var(--control-on);
+  vertical-align: -2px;
+}
+/* The foot of a card: who made it on the left, how often it was installed on the right. */
+.mkt-foot {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  min-width: 0;
+  margin-top: auto;
+  padding-top: 12px;
+  font-size: calc(12px * var(--ui-scale));
+  line-height: calc(16px * var(--ui-scale));
+  color: var(--text-tertiary);
+}
+.mkt-foot > .mkt-by {
+  flex: 0 1 auto;
+}
+.mkt .mkt-card > header > div:has(small :is([data-warn], [data-new], [data-dim])) b {
+  -webkit-line-clamp: 1;
+}
+/* a long name takes the line of the type, never that of a state */
+.mkt-card--v > footer small {
+  gap: 8px;
+}
+.mkt-card--v > footer small > .mkt-by {
+  flex: 0 1 auto;
+}
+.mkt-row small .mkt-by,
+.mkt-need small .mkt-by {
+  vertical-align: top;
+}
+.mkt-row small:has(.mkt-by) {
+  line-height: calc(18px * var(--ui-scale));
+}
+.mkt-card > :is(header, footer) small > span:not([class]) {
+  overflow: hidden;
+  min-width: 0;
+  text-overflow: ellipsis;
+}
+/* one person */
+.mkt-author {
+  display: grid;
+  grid-template-columns: 72px minmax(0, 1fr) auto auto;
+  align-items: center;
+  column-gap: 20px;
+  margin-top: 14px;
+  padding-bottom: 10px;
+}
+.mkt-author h1 {
+  font-size: calc(24px * var(--ui-scale));
+  font-weight: 600;
+  line-height: calc(31px * var(--ui-scale));
+  letter-spacing: -0.018em;
+  color: var(--ink);
+}
+.mkt-author h1 i svg {
+  width: 19px;
+  height: 19px;
+}
+.mkt-author h1 i {
+  margin-left: 6px;
+}
+.mkt-at {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 2px 14px;
+  font-size: calc(13px * var(--ui-scale));
+  line-height: calc(20px * var(--ui-scale));
+  color: var(--text-secondary);
+}
+.mkt .mkt-at a {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  color: inherit;
+}
+.mkt-at a svg {
+  color: var(--text-tertiary);
+}
+.mkt-at a:hover {
+  color: var(--ink);
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
+.mkt .mkt-author p {
+  margin-top: 6px;
+  font-size: calc(13.5px * var(--ui-scale));
+  line-height: calc(20px * var(--ui-scale));
+  color: var(--text-primary);
+  text-wrap: pretty;
+}
+.mkt-author dl {
+  display: flex;
+  gap: 28px;
+}
+.mkt-author dl > div {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+}
+.mkt-author dd {
+  font-size: calc(20px * var(--ui-scale));
+  font-weight: 600;
+  line-height: calc(26px * var(--ui-scale));
+  letter-spacing: -0.01em;
+  color: var(--ink);
+  font-variant-numeric: tabular-nums;
+}
+.mkt-author dt {
+  font-size: calc(12.5px * var(--ui-scale));
+  line-height: calc(17px * var(--ui-scale));
+  color: var(--text-tertiary);
+}
+.mkt-gap {
+  height: 18px;
+}
+.mkt-people {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 12px;
+}
+.mkt-person {
+  display: grid;
+  grid-template-columns: calc(40px * var(--ui-scale)) minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 11px;
+  padding: 12px 14px;
+  border-radius: 14px;
+  box-shadow: inset 0 0 0 1px var(--border-subtle);
+  cursor: pointer;
+  transition: background-color 140ms ease;
+}
+.mkt-person:hover {
+  background: var(--bg-hover);
+}
+.mkt-person b {
+  display: block;
+  overflow: hidden;
+  font-size: calc(14px * var(--ui-scale));
+  font-weight: 500;
+  line-height: calc(20px * var(--ui-scale));
+  color: var(--ink);
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+.mkt-person small {
+  display: block;
+  overflow: hidden;
+  font-size: calc(12px * var(--ui-scale));
+  line-height: calc(17px * var(--ui-scale));
+  color: var(--text-tertiary);
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+.mkt-person > svg {
+  color: var(--text-tertiary);
+}
+/* feedback: a list, then one of them */
+.mkt-tabs {
+  display: flex;
+  margin-top: 20px;
+}
+.mkt-head + .mkt-tabs {
+  margin-top: 18px;
+}
+.mkt-list[data-tab='talk'] > .mkt-filters {
+  margin-top: 10px;
+}
+.mkt-list[data-tab='works'] > .mkt-shelf:first-child {
+  margin-top: 18px;
+}
+.mkt-issue {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) auto 104px;
+  align-items: center;
+  column-gap: 12px;
+  min-height: calc(60px * var(--ui-scale));
+  padding: 8px 12px;
+  border-radius: 10px;
+  cursor: pointer;
+}
+.mkt-issue > div {
+  min-width: 0;
+}
+.mkt-issue b {
+  display: -webkit-box;
+  overflow: hidden;
+  font-size: calc(13.5px * var(--ui-scale));
+  font-weight: 500;
+  line-height: calc(19px * var(--ui-scale));
+  color: var(--ink);
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+}
+.mkt-issue small {
+  display: block;
+  overflow: hidden;
+  font-size: calc(12.5px * var(--ui-scale));
+  line-height: calc(17px * var(--ui-scale));
+  color: var(--text-tertiary);
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+.mkt-issue__n {
+  font-size: calc(12.5px * var(--ui-scale));
+  color: var(--text-secondary);
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+}
+.mkt-issue > .mkt-status {
+  padding-left: 8px;
+}
+.mkt-main .mkt-issue {
+  grid-template-columns: auto minmax(0, 1fr) 100px;
+}
+:lang(en) .mkt-main .mkt-issue {
+  grid-template-columns: auto minmax(0, 1fr) 124px;
+}
+.mkt .mkt-status[data-tone='seen'] {
+  color: color-mix(in srgb, var(--control-on) 78%, var(--ink));
+}
+.mkt-status[data-tone='seen']::before {
+  background: var(--control-on);
+}
+.mkt-empty {
+  padding: 26px 0;
+  font-size: calc(13px * var(--ui-scale));
+  text-align: center;
+  color: var(--text-tertiary);
+}
+.mkt-none--sm {
+  padding: 64px 0 40px;
+}
+.mkt-known {
+  cursor: pointer;
+}
+.mkt-known > svg:last-child {
+  color: var(--text-tertiary) !important;
+}
+.mkt-known:hover {
+  background: color-mix(in srgb, var(--attention) 11%, transparent);
+}
+.mkt-talk h1 {
+  font-size: calc(21px * var(--ui-scale));
+  font-weight: 600;
+  line-height: calc(29px * var(--ui-scale));
+  letter-spacing: -0.014em;
+  color: var(--ink);
+  text-wrap: pretty;
+}
+.mkt-of {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin-top: 8px;
+  font-size: calc(13px * var(--ui-scale));
+  color: var(--text-secondary);
+}
+.mkt-of button {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  min-width: 0;
+  padding: 0;
+  border: 0;
+  background: none;
+  color: inherit;
+  cursor: pointer;
+}
+.mkt-of button:hover {
+  color: var(--ink);
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
+.mkt .mkt-of .k-mkt-tile {
+  width: 20px;
+  height: calc(20px * var(--ui-scale));
+  border-radius: 5px;
+}
+.mkt .mkt-of .k-mkt-tile svg {
+  width: 12px;
+  height: 12px;
+}
+.mkt-of > span::before {
+  content: '·';
+  margin-right: 10px;
+}
+.mkt-posts {
+  display: grid;
+  gap: 22px;
+  margin-top: 26px;
+}
+.mkt-post {
+  display: grid;
+  grid-template-columns: 32px minmax(0, 1fr);
+  column-gap: 12px;
+}
+.mkt-post header {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  font-size: calc(13px * var(--ui-scale));
+  line-height: calc(20px * var(--ui-scale));
+}
+.mkt-post header b {
+  font-weight: 600;
+  color: var(--ink);
+}
+.mkt-post .mkt-tag {
+  font-size: calc(11.5px * var(--ui-scale));
+  line-height: calc(18px * var(--ui-scale));
+}
+.mkt-post time,
+.mkt-ev time {
+  font-size: calc(12.5px * var(--ui-scale));
+  color: var(--text-tertiary);
+}
+.mkt .mkt-post p {
+  margin-top: 3px;
+  font-size: calc(14px * var(--ui-scale));
+  line-height: calc(22px * var(--ui-scale));
+  color: var(--text-primary);
+  overflow-wrap: anywhere;
+  text-wrap: pretty;
+  white-space: pre-line;
+}
+.mkt-file {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  height: calc(32px * var(--ui-scale));
+  margin-top: 10px;
+  padding: 0 12px;
+  border: 0;
+  border-radius: 9px;
+  background: var(--plate);
+  font-size: calc(12.5px * var(--ui-scale));
+  color: var(--text-secondary);
+}
+.mkt-file svg {
+  color: var(--text-tertiary);
+}
+.mkt-file em {
+  font-style: normal;
+  color: var(--control-on);
+}
+button.mkt-file {
+  cursor: pointer;
+}
+button.mkt-file:hover {
+  background: var(--bg-subtle);
+}
+.mkt-ev {
+  display: grid;
+  grid-template-columns: 32px auto 1fr;
+  align-items: center;
+  column-gap: 12px;
+  font-size: calc(13px * var(--ui-scale));
+  line-height: calc(20px * var(--ui-scale));
+  color: var(--text-secondary);
+}
+.mkt-ev i {
+  display: grid;
+  justify-self: center;
+  place-items: center;
+  width: 24px;
+  height: calc(24px * var(--ui-scale));
+  border-radius: 50%;
+  background: var(--plate);
+  color: var(--text-tertiary);
+}
+.mkt-ev time {
+  margin-left: -4px;
+}
+.mkt-reply {
+  display: grid;
+  grid-template-columns: 32px minmax(0, 1fr);
+  column-gap: 12px;
+  margin-top: 28px;
+  padding-top: 22px;
+  border-top: 1px solid var(--border-subtle);
+}
+.mkt-reply > div {
+  display: grid;
+  justify-items: end;
+  gap: 10px;
+}
+.mkt-reply .mkt-in {
+  width: 100%;
+}
+.mkt-over textarea {
+  font-family: inherit;
+}
+.mkt-aside {
+  margin-top: 26px !important;
+  padding-top: 18px;
+  border-top: 1px solid var(--border-subtle);
+  font-size: calc(13px * var(--ui-scale));
+  color: var(--text-tertiary);
+}
+.mkt .mkt-hit {
+  background: color-mix(in srgb, var(--ink) 7%, transparent);
+  box-shadow: none;
+  font-weight: 500;
+  color: var(--ink);
+}
+.mkt .mkt-hit:hover {
+  background: color-mix(in srgb, var(--ink) 12%, transparent);
+}
+.mkt .mkt-hit[aria-pressed='true'] {
+  background: color-mix(in srgb, var(--control-on) 10%, transparent);
+  color: color-mix(in srgb, var(--control-on) 78%, var(--ink));
+}
+[data-theme='dark'] .mkt .mkt-hit:not([aria-pressed='true']) {
+  background: var(--market-own);
+}
+.mkt-talk .mkt-state-row .mkt-pick-b {
+  margin-right: -6px;
+}
+.mkt-main > .mkt-list[data-tab='about'] > .mkt-shelf:first-child {
+  margin-top: 30px;
+}
+.mkt-main > .mkt-tabs + .mkt-list > .mkt-shelf:first-child {
+  margin-top: 22px !important;
+}
+[data-theme='dark'] .mkt-over :is(.mkt-lines, .mkt-wait, .mkt-code) {
+  background: var(--market-tray);
+}
+/* versions */
+.mkt-log {
+  margin-top: 22px;
+}
+.mkt-log section {
+  display: grid;
+  grid-template-columns: 96px minmax(0, 1fr);
+  column-gap: 20px;
+  padding: 18px 0;
+  border-top: 1px solid var(--border-subtle);
+}
+.mkt-log section:first-child {
+  padding-top: 0;
+  border-top: 0;
+}
+.mkt-log header {
+  grid-row: 1 / span 9;
+}
+.mkt-log header b {
+  display: block;
+  font-size: calc(14px * var(--ui-scale));
+  font-weight: 600;
+  line-height: calc(21px * var(--ui-scale));
+  color: var(--ink);
+  font-variant-numeric: tabular-nums;
+}
+.mkt-log time {
+  font-size: calc(12.5px * var(--ui-scale));
+  line-height: calc(17px * var(--ui-scale));
+  color: var(--text-tertiary);
+}
+.mkt-log ul {
+  display: grid;
+  gap: 4px;
+  padding-left: 16px;
+  list-style: disc;
+  font-size: calc(13.5px * var(--ui-scale));
+  line-height: calc(21px * var(--ui-scale));
+  color: var(--text-primary);
+}
+.mkt-log li::marker {
+  color: var(--text-tertiary);
+}
+.mkt-log p {
+  font-size: calc(13.5px * var(--ui-scale));
+  line-height: calc(21px * var(--ui-scale));
+  color: var(--text-tertiary);
+}
+.mkt-log > section > :is(ul, p, button) {
+  grid-column: 2;
+}
+.mkt .mkt-fixed {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  min-height: calc(32px * var(--ui-scale));
+  margin: 8px 0 0;
+  padding: 5px 10px;
+  border: 0;
+  border-radius: 9px;
+  background: var(--plate);
+  font-size: calc(13px * var(--ui-scale));
+  text-align: left;
+  color: var(--text-primary);
+  cursor: pointer;
+}
+.mkt-fixed:hover {
+  background: var(--bg-subtle);
+}
+.mkt-fixed svg {
+  flex: none;
+  color: var(--success);
+}
+.mkt-fixed span {
+  flex: 1;
+  min-width: 0;
+}
+.mkt-fixed em {
+  flex: none;
+  font-style: normal;
+  font-size: calc(12.5px * var(--ui-scale));
+  color: var(--text-tertiary);
+}
+/* dialogs */
+.mkt-like {
+  margin-top: 10px;
+}
+.mkt-like .mkt-line {
+  min-height: calc(48px * var(--ui-scale));
+}
+.mkt-state {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: var(--text-disabled);
+}
+.mkt-state[data-st='seen'] {
+  background: var(--control-on);
+}
+.mkt-state[data-st='fix'] {
+  background: var(--success);
+}
+.mkt-pre {
+  margin: 4px 14px 8px 43px !important;
+  font-family: var(--font-mono);
+  font-size: calc(11.5px * var(--ui-scale));
+  line-height: calc(18px * var(--ui-scale));
+  color: var(--text-secondary);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.mkt-over .mkt-line .mkt-b--q {
+  margin-right: 2px;
+  color: var(--control-on);
+}
+.mkt-picture {
+  display: flex;
+  align-items: center;
+  gap: 16px;
+}
+.mkt-picture > div {
+  display: flex;
+  gap: 8px;
+}
+.mkt-over .mkt-tag {
+  font-size: calc(12px * var(--ui-scale));
+}
+.mkt-box > header > div {
+  min-width: 0;
+}
+.mkt-box footer em {
+  min-width: 0;
+}
+.mkt-pubrow small a {
+  color: inherit !important;
+  text-decoration: underline;
+  text-underline-offset: 3px;
+  text-decoration-color: color-mix(in srgb, currentColor 35%, transparent);
+}
+.mkt-pubrow small a:hover {
+  color: var(--ink) !important;
+}
+.mkt-head p:has(.mkt-by) {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0 7px;
+}
+.mkt-head p .mkt-by {
+  flex: none;
+}
+.mkt-need > .mkt-av {
+  justify-self: center;
+}
+@container ui-as-main (max-width: 760px) {
+  .mkt-people {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+  .mkt-author {
+    grid-template-columns: 56px minmax(0, 1fr) auto;
+  }
+  .mkt-author > .mkt-av {
+    --av: 56px !important;
+  }
+  .mkt-author dl {
+    grid-row: 2;
+    grid-column: 2;
+    justify-self: start;
+    gap: 24px;
+    margin-top: 10px;
+  }
+  .mkt-author dl > div {
+    flex-direction: row;
+    align-items: baseline;
+    gap: 5px;
+  }
+  .mkt-author dd {
+    font-size: calc(15px * var(--ui-scale));
+    line-height: calc(20px * var(--ui-scale));
+  }
+  .mkt-author__a {
+    grid-row: 1;
+    grid-column: 3;
+  }
+  .mkt-issue {
+    grid-template-columns: auto minmax(0, 1fr) 100px;
+  }
+  .mkt-issue__n {
+    display: none;
+  }
+}

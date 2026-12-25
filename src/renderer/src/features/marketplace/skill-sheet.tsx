@@ -2,22 +2,18 @@
 // agents it goes to.
 
 import { useState } from 'react'
-import { Alert02Icon, CommandLineIcon, InformationCircleIcon } from '@hugeicons/core-free-icons'
+import { File02Icon, Shield01Icon } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
-import { settleGet } from '@shared/marketplace-get'
 import { displayTitle } from '@shared/marketplace'
-import { Icon } from '@renderer/components/affect/app-shell'
-import { Dialog } from '@renderer/components/ui/dialog'
-import { SetButton } from '@renderer/features/settings/controls'
-import {
-  SettingsDialogContent,
-  SettingsDialogHeader,
-} from '@renderer/features/settings/settings-dialog'
+import { settleGet } from '@shared/marketplace-get'
 import { HostScopeContext, scopeOfHost, type HostScope } from '@renderer/stores/host-scope'
 import { installSkill, type AgentChoice } from './actions'
-import { AgentPicker } from './install'
-import { Group, Line } from './plugin-install'
+import { MarketDialog, MarketDialogBody, MarketDialogFoot, MarketDialogHead } from './market-dialog'
+import { MarketButton, Tray, TrayLine } from './market-ui'
 import { keyOf, useSkillAsks, type Waiting } from './skill-get'
+import { skillSubject } from './tile-art'
+import { ItemTile } from './tiles'
+import { AgentsLine } from './who-shelf'
 
 /** Draws the panel of the skill first in line; mounted once in the Marketplace. */
 export function SkillSheetHost() {
@@ -41,9 +37,8 @@ function SkillSheet({
   scope: HostScope
   onDone: () => void
 }) {
-  const { t } = useTranslation(['marketplace', 'common'])
+  const { t } = useTranslation('marketplace')
   const [agents, setAgents] = useState<AgentChoice>('all')
-  const name = displayTitle(skill.name)
   const from =
     skill.source.kind === 'github'
       ? 'github'
@@ -65,64 +60,41 @@ function SkillSheet({
     void installSkill(scope, skill.source, agents, skill.busyId)
   }
   return (
-    <Dialog
-      protected
-      surface="install"
+    <MarketDialog
       open
+      surface="install"
       onOpenChange={(open) => {
         if (!open) onDone()
       }}
     >
-      <SettingsDialogContent className="mx-sheet-dialog">
-        <SettingsDialogHeader title={t('get.skillSheet.title', { name })}>
-          {byline}
-        </SettingsDialogHeader>
-        <div className="mx-sheet-body">
+      <MarketDialogHead
+        tile={<ItemTile subject={skillSubject(skill.name)} />}
+        title={t('get.skillSheet.title', { name: displayTitle(skill.name) })}
+        line={byline}
+      />
+      <MarketDialogBody>
+        <Tray>
           {skill.tools.length > 0 ? (
-            <Group heading={t('get.skillSheet.toolsTitle')}>
-              {skill.tools.map((tool) => (
-                <Line
-                  key={tool}
-                  icon={CommandLineIcon}
-                  title={<code className="k-mkt-mono">{tool}</code>}
-                />
-              ))}
-            </Group>
+            <TrayLine
+              icon={Shield01Icon}
+              title={t('get.skillSheet.toolsTitle')}
+              line={<code>{skill.tools.join(', ')}</code>}
+            />
           ) : (
-            <Line icon={InformationCircleIcon} title={t('get.skillSheet.noTools')} />
+            <TrayLine icon={File02Icon} title={t('get.skillSheet.noTools')} />
           )}
-          {!scope.forBot && (
-            <Group heading={`${t('get.skillSheet.agents')} · ${t('get.skillSheet.agentsWhen')}`}>
-              <AgentPicker
-                value={agents}
-                onChange={setAgents}
-                label={t('get.skillSheet.agents')}
-                forSkills
-              />
-            </Group>
-          )}
-        </div>
-        <div className="mx-sheet-foot">
-          <span className="mx-sheet-foot__note">
-            {from && (
-              <>
-                <Icon icon={Alert02Icon} size={14} />
-                <span>
-                  {t('get.skillSheet.unchecked', { where: t(`get.skillSheet.where.${from}`) })}
-                </span>
-              </>
-            )}
-          </span>
-          <div className="mx-sheet-foot__acts">
-            <SetButton size="md" variant="ghost" onClick={onDone}>
-              {t('common:actions.cancel')}
-            </SetButton>
-            <SetButton size="md" variant="primary" onClick={install}>
-              {t('get.verb.install')}
-            </SetButton>
-          </div>
-        </div>
-      </SettingsDialogContent>
-    </Dialog>
+          {!scope.forBot && <AgentsLine value={agents} forSkills onChange={setAgents} />}
+        </Tray>
+        {from && (
+          <p>{t('get.skillSheet.unchecked', { where: t(`get.skillSheet.where.${from}`) })}</p>
+        )}
+      </MarketDialogBody>
+      <MarketDialogFoot>
+        <MarketButton onClick={onDone}>{t('market.do.cancel')}</MarketButton>
+        <MarketButton look="main" onClick={install}>
+          {t('market.do.install')}
+        </MarketButton>
+      </MarketDialogFoot>
+    </MarketDialog>
   )
 }

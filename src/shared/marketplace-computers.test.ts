@@ -306,8 +306,8 @@ describe('buildMatrix', () => {
 
   it('groups by kind in a fixed order, sorted by name inside each', () => {
     const groups = buildMatrix(ALL, byComputer)
-    expect(groups.map((g) => g.kind)).toEqual(['plugins', 'mcp', 'skills'])
-    expect(groups[1]!.rows.map((r) => r.name)).toEqual(['GitHub', 'Linear'])
+    expect(groups.map((g) => g.kind)).toEqual(['mcp', 'skills', 'plugins'])
+    expect(groups[0]!.rows.map((r) => r.name)).toEqual(['GitHub', 'Linear'])
   })
 
   it('shows what each computer has: a plus, a dash or nothing', () => {

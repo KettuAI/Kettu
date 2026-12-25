@@ -216,23 +216,6 @@ export function githubPage(url: string): string {
   }
 }
 
-/**
- * Whether the host can fetch the text as a workflow file: a file in a GitHub repository, by its page
- * or its raw address, as the host reads them.
- */
-export function isWorkflowFileUrl(text: string): boolean {
-  let url: URL
-  try {
-    url = new URL(text)
-  } catch {
-    return false
-  }
-  if (url.protocol !== 'https:' || url.username || url.password || url.port) return false
-  const parts = url.pathname.split('/').filter(Boolean)
-  if (url.hostname === 'raw.githubusercontent.com') return parts.length >= 4
-  return url.hostname === 'github.com' && parts.length >= 5 && parts[2] === 'blob'
-}
-
 export const WORKFLOW_FILE_KB = WORKFLOW_FILE_BYTES / 1024
 
 // Every harness Kettu supports can run workflow steps.

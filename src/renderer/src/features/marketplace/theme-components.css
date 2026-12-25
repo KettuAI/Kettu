@@ -1,22 +1,4 @@
 /* The parts of the interface a theme draws, each shown as it draws it. */
-
-.kc-choose__about {
-  margin: -4px 0 10px;
-  color: var(--faint);
-  font-size: calc(12px * var(--ui-scale));
-  line-height: calc(17px * var(--ui-scale));
-}
-.kc-choose__head {
-  display: flex;
-  align-items: flex-end;
-  justify-content: space-between;
-  gap: 12px;
-}
-.kc-choose__acts {
-  display: flex;
-  flex: none;
-  gap: 6px;
-}
 .kc-choose__problem {
   color: var(--warning);
   overflow-wrap: anywhere;

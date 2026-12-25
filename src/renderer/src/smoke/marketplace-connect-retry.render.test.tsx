@@ -29,7 +29,7 @@ const CATALOG_SERVER: CatalogServer = {
     transport: 'streamable-http',
     url: 'https://notes.example.com/mcp',
     headers: [],
-    oauth: { kind: 'browser' } as never,
+    oauth: { flow: 'browser' },
   },
 }
 
@@ -133,7 +133,28 @@ afterEach(() => {
   vi.restoreAllMocks()
 })
 
-it('clears failed connect state when closing the dialog so reopening returns to the form', async () => {
+const connecting = (host: ReturnType<typeof makeHost>) =>
+  host.useMarketplace.getState().connecting[CATALOG_SERVER.id]
+// The dialog's module loads on first use, so a button of it can take a moment to be there.
+const press = async (name: string) =>
+  fireEvent.click(await screen.findByRole('button', { name }, { timeout: 10_000 }))
+
+/** The host's word that a sign-in ended without one. */
+const fail = (host: ReturnType<typeof makeHost>, loginId: string) =>
+  act(async () => {
+    marketConnectionChanged(
+      {
+        type: 'market.connectionChanged',
+        serverId: CATALOG_SERVER.id,
+        loginId,
+        connection: { state: 'error', message: 'Access denied' },
+        error: 'Access denied',
+      },
+      host.useMarketplace,
+    )
+  })
+
+it('clears failed connect state when closing the dialog so reopening starts over', async () => {
   const host = makeHost()
   render(
     <HostScopeContext.Provider value={host.scope}>
@@ -141,130 +162,59 @@ it('clears failed connect state when closing the dialog so reopening returns to 
     </HostScopeContext.Provider>,
   )
 
-  fireEvent.click(screen.getByRole('button', { name: 'Connect' }))
-  // Deselect Codex so only Claude Code is chosen.
-  fireEvent.click(screen.getByRole('button', { name: 'Codex' }))
-  const formButtons = screen.getAllByRole('button', { name: 'Connect' })
-  fireEvent.click(formButtons[formButtons.length - 1]!)
+  // The button in the failure panel closes the dialog, and so does the one in its corner.
+  const ways = [
+    () => fireEvent.click(screen.getAllByRole('button', { name: 'Close' }).at(-1)!),
+    () => fireEvent.click(document.querySelector('[data-slot="dialog-close"], .mkt-box__x')!),
+  ]
+  for (const [index, close] of ways.entries()) {
+    await press('Connect Notes')
+    await press('Connect in browser')
+    await waitFor(() => expect(connecting(host)?.phase).toBe('waiting'))
+    await fail(host, `login-${index + 1}`)
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Retry' })).toBeTruthy())
+    close()
+    expect(connecting(host)).toBeUndefined()
+  }
 
-  await waitFor(() =>
-    expect(host.useMarketplace.getState().connecting[CATALOG_SERVER.id]?.phase).toBe('waiting'),
-  )
-  expect(host.savedPuts[0]?.agents).toEqual(['claude-code'])
-
-  await act(async () => {
-    marketConnectionChanged(
-      {
-        type: 'market.connectionChanged',
-        serverId: CATALOG_SERVER.id,
-        loginId: 'login-1',
-        connection: { state: 'error', message: 'Access denied' },
-        error: 'Access denied',
-      },
-      host.useMarketplace,
-    )
-  })
-
-  await waitFor(() => expect(screen.getByRole('button', { name: 'Retry' })).toBeTruthy())
-
-  // Close via the action Close button inside the failure panel.
-  const closeButtons = screen.getAllByRole('button', { name: 'Close' })
-  fireEvent.click(closeButtons[closeButtons.length - 1]!)
-  expect(host.useMarketplace.getState().connecting[CATALOG_SERVER.id]).toBeUndefined()
-
-  fireEvent.click(screen.getByRole('button', { name: 'Connect' }))
+  await press('Connect Notes')
+  expect(await screen.findByRole('button', { name: 'Connect in browser' })).toBeTruthy()
   expect(screen.queryByRole('button', { name: 'Retry' })).toBeNull()
-  expect(screen.getByRole('button', { name: 'Claude Code' })).toBeTruthy()
-  expect(screen.getByRole('button', { name: 'Codex' })).toBeTruthy()
-
-  // Also check closing a failed dialog via the header close button (onOpenChange(false)).
-  fireEvent.click(screen.getByRole('button', { name: 'Codex' }))
-  fireEvent.click(screen.getAllByRole('button', { name: 'Connect' }).at(-1)!)
-  await waitFor(() =>
-    expect(host.useMarketplace.getState().connecting[CATALOG_SERVER.id]?.phase).toBe('waiting'),
-  )
-  await act(async () => {
-    marketConnectionChanged(
-      {
-        type: 'market.connectionChanged',
-        serverId: CATALOG_SERVER.id,
-        loginId: 'login-2',
-        connection: { state: 'error', message: 'Access denied' },
-        error: 'Access denied',
-      },
-      host.useMarketplace,
-    )
-  })
-  await waitFor(() => expect(screen.getByRole('button', { name: 'Retry' })).toBeTruthy())
-  const headerClose = document.querySelector<HTMLButtonElement>('[data-slot="dialog-close"]')!
-  fireEvent.click(headerClose)
-  expect(host.useMarketplace.getState().connecting[CATALOG_SERVER.id]).toBeUndefined()
-
-  fireEvent.click(screen.getByRole('button', { name: 'Connect' }))
-  expect(screen.queryByRole('button', { name: 'Retry' })).toBeNull()
-  expect(screen.getByRole('button', { name: 'Claude Code' })).toBeTruthy()
 })
 
-it('keeps the selected agents when retrying in the same dialog or after failing in background', async () => {
+it('keeps the agents a server is limited to when signing in again and retrying', async () => {
   const host = makeHost()
+  const kept = {
+    ...CATALOG_SERVER,
+    name: 'notes',
+    source: 'registry',
+    agents: ['claude-code'],
+    on: true,
+  } as unknown as MarketServer
+  await host.scope.useSettingsStore.getState().update({ marketplace: { mcp: [kept] } } as never)
+  const agents = () => host.scope.useSettingsStore.getState().settings.marketplace.mcp[0]?.agents
   render(
     <HostScopeContext.Provider value={host.scope}>
-      <ConnectButton server={CATALOG_SERVER} />
+      <ConnectButton server={CATALOG_SERVER} kept={kept} />
     </HostScopeContext.Provider>,
   )
 
-  fireEvent.click(screen.getByRole('button', { name: 'Connect' }))
-  fireEvent.click(screen.getByRole('button', { name: 'Codex' }))
-  const submit = screen.getAllByRole('button', { name: 'Connect' }).at(-1)!
-  fireEvent.click(submit)
-
-  await waitFor(() =>
-    expect(host.useMarketplace.getState().connecting[CATALOG_SERVER.id]?.phase).toBe('waiting'),
-  )
-  expect(host.savedPuts[0]?.agents).toEqual(['claude-code'])
-
-  // Fail while dialog is still open and retry directly in the same dialog.
-  await act(async () => {
-    marketConnectionChanged(
-      {
-        type: 'market.connectionChanged',
-        serverId: CATALOG_SERVER.id,
-        loginId: 'login-1',
-        connection: { state: 'error', message: 'Timed out' },
-        error: 'Timed out',
-      },
-      host.useMarketplace,
-    )
-  })
+  await press('Connect Notes')
+  await press('Connect in browser')
+  await waitFor(() => expect(connecting(host)?.phase).toBe('waiting'))
+  await fail(host, 'login-1')
   await waitFor(() => expect(screen.getByRole('button', { name: 'Retry' })).toBeTruthy())
-  fireEvent.click(screen.getByRole('button', { name: 'Retry' }))
+  await press('Retry')
+  await waitFor(() => expect(connecting(host)?.phase).toBe('waiting'))
+  expect(agents()).toEqual(['claude-code'])
 
-  await waitFor(() => expect(host.savedPuts).toHaveLength(2))
-  expect(host.savedPuts[1]?.agents).toEqual(['claude-code'])
-
-  // Close dialog while waiting, fail while closed, reopen and retry: agents must still stay narrow.
-  const closeHeaderBtn = screen.getByRole('button', { name: 'Close' })
-  fireEvent.click(closeHeaderBtn)
-  await act(async () => {
-    marketConnectionChanged(
-      {
-        type: 'market.connectionChanged',
-        serverId: CATALOG_SERVER.id,
-        loginId: 'login-2',
-        connection: { state: 'error', message: 'Denied' },
-        error: 'Denied',
-      },
-      host.useMarketplace,
-    )
-  })
-  await waitFor(() =>
-    expect(host.useMarketplace.getState().connecting[CATALOG_SERVER.id]?.phase).toBe('failed'),
-  )
-
-  fireEvent.click(screen.getByRole('button', { name: 'Connect' }))
+  // Closed while it waits, it fails out of sight; opened again it says so and can be retried.
+  await press('Close')
+  await fail(host, 'login-2')
+  await waitFor(() => expect(connecting(host)?.phase).toBe('failed'))
+  await press('Connect Notes')
   await waitFor(() => expect(screen.getByRole('button', { name: 'Retry' })).toBeTruthy())
-  fireEvent.click(screen.getByRole('button', { name: 'Retry' }))
-
-  await waitFor(() => expect(host.savedPuts).toHaveLength(3))
-  expect(host.savedPuts[2]?.agents).toEqual(['claude-code'])
+  await press('Retry')
+  await waitFor(() => expect(connecting(host)?.phase).toBe('waiting'))
+  expect(agents()).toEqual(['claude-code'])
 })

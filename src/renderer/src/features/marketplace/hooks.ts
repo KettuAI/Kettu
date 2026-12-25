@@ -1,6 +1,5 @@
 import { useInstalledText } from './use-item-text'
 import { useEffect, useMemo, useRef, useState } from 'react'
-import { useTranslation } from 'react-i18next'
 import { useShallow } from 'zustand/react/shallow'
 import {
   mcpFingerprint,
@@ -15,12 +14,10 @@ import { isPageHidden, subscribePageVisibility } from '@renderer/lib/page-visibi
 import { useHostScope, type HostScope } from '@renderer/stores/host-scope'
 import { busyKey } from '@renderer/stores/marketplace'
 import { useThemesStore } from '@renderer/stores/themes'
-import { count } from '@renderer/lib/format'
 import {
   deriveMarketplaceUpdateSummary,
   type MarketplaceUpdateSummary,
 } from '@shared/marketplace-updates'
-import { listingIdOf } from '@shared/market-community'
 import { isWeb } from '@renderer/lib/platform'
 import { currentLocale } from '@renderer/lib/i18n'
 import { useNativePlugins } from './native-plugin-hooks'
@@ -36,7 +33,6 @@ import {
   matchesQuery,
   matchesText,
   oauthFlow,
-  updateFor,
   type Listing,
 } from './model'
 
@@ -50,12 +46,6 @@ export function useAgentName(): (agentId: AgentId) => string {
 export function useChoosableAgents() {
   const { useAgentsStore } = useHostScope()
   return useAgentsStore(useShallow((s) => menuAgents(s.order, s.byId)))
-}
-
-/** Whether Kettu keeps the server with this id. */
-export function useKept(id: string): boolean {
-  const { useSettingsStore } = useHostScope()
-  return useSettingsStore((s) => s.settings.marketplace.mcp.some((server) => server.id === id))
 }
 
 /**
@@ -281,13 +271,6 @@ export function useSkillProgress(id: string): { done: number; total: number } | 
   return useMarketplaceStore((s) => s.skillProgress[busyKey('skill', id)] ?? null)
 }
 
-/** "12.3K installs" as the marketplace counts them. */
-export function useInstallsLabel(): (installs: number | null) => string | null {
-  const { t } = useTranslation('marketplace')
-  return (installs) =>
-    installs === null ? null : t('plugin.installs', { count: installs, value: count(installs) })
-}
-
 /** Where a kept OAuth server stands with its sign-in; null until the host said. */
 export function useConnection(serverId: string): MarketConnection | null {
   const { useMarketplaceStore } = useHostScope()
@@ -298,39 +281,6 @@ export function useConnection(serverId: string): MarketConnection | null {
 export function useConnectFlow(serverId: string) {
   const { useMarketplaceStore } = useHostScope()
   return useMarketplaceStore((s) => s.connecting[serverId] ?? null)
-}
-
-/** A connection in words, for a row's line. */
-export function useConnectionText(): (connection: MarketConnection | null) => string | null {
-  const { t } = useTranslation('marketplace')
-  return (connection) => {
-    if (!connection) return null
-    if (connection.state === 'connected') {
-      return connection.account
-        ? t('connection.connectedAs', { account: connection.account })
-        : t('connection.connected')
-    }
-    if (connection.state === 'needs-reconnect') return t('connection.needsReconnect')
-    if (connection.state === 'error') return t('connection.error', { message: connection.message })
-    return t('connection.disconnected')
-  }
-}
-
-/**
- * For an item installed from the Kettu Marketplace, by its kept id: the newer version its listing
- * has, or that it was taken down; null for any other item, or one that is current.
- */
-export function useCommunityLine(id: string, installed: string | null): string | null {
-  const { t } = useTranslation('marketplace')
-  const { useMarketplaceStore } = useHostScope()
-  const listing = listingIdOf(id)
-  const standing = useMarketplaceStore((s) =>
-    listing ? s.communityInstalled?.standings[listing] : undefined,
-  )
-  if (!standing) return null
-  if (standing.state === 'taken-down') return t('community.takenDownLine')
-  const update = updateFor(standing, installed)
-  return update ? t('community.updateLine', { version: update }) : null
 }
 
 /** The agents that may get Kettu's tools, those turned off, and the switch that changes one. */
@@ -372,7 +322,7 @@ export function useKeptServers(query: string): { server: MarketServer; listing: 
     )
 }
 
-function listingOf(scope: HostScope, server: MarketServer): Listing {
+export function listingOf(scope: HostScope, server: MarketServer): Listing {
   const entry = server.source === 'registry' ? catalogEntry(scope, server.id) : null
   return entry ? { ...fromCatalog(entry), title: server.title } : fromKept(server)
 }
@@ -387,11 +337,6 @@ export function useMcpState(server: MarketServer) {
     return check?.state === 'error' ? check : ({ state: 'needs-sign-in' } as const)
   }
   return check
-}
-
-export function useTransportName(spec: McpSpec): string {
-  const { t } = useTranslation('marketplace')
-  return spec.type === 'stdio' ? t('mcp.command') : t(`listing.transport.${spec.transport}`)
 }
 
 const INSIGHT_MS = 5_000

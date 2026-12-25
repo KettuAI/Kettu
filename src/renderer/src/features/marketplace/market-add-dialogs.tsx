@@ -86,6 +86,7 @@ export function MarketAddDialogs({
             onInstallGithubItems={onInstallGithubItems}
             onInstallLocalItems={onInstallLocalItems}
             onOpenMcpPaste={(initialText) => onMcpDialogChange({ open: true, initialText })}
+            onServerAdded={() => setMarketplaceTab('installed', 'mcp')}
             onPickWebTheme={
               isWeb
                 ? () =>

@@ -111,27 +111,24 @@ describe('SmartAddDialog GitHub URL binding (#11429)', () => {
     await settle()
 
     const input = screen.getByPlaceholderText(/owner\/repo/i) as HTMLInputElement
-    const scanButton = screen.getByRole('button', { name: /scan repo/i })
+    const scanButton = screen.getByRole('button', { name: 'Look' })
 
     fireEvent.change(input, { target: { value: 'acme/repo-a' } })
     fireEvent.click(scanButton)
     await settle()
 
     expect(screen.getByText('skill-a')).toBeTruthy()
-    const continueBtn = screen.getByRole('button', { name: /continue to install \(1\)/i })
+    const continueBtn = screen.getByRole('button', { name: /^install/i })
     expect((continueBtn as HTMLButtonElement).disabled).toBe(false)
 
-    // Editing to repo B without re-scanning clears old results and disables submit.
+    // Editing to repo B without looking again clears old results and leaves nothing to install.
     fireEvent.change(input, { target: { value: 'acme/repo-b' } })
     expect(screen.queryByText('skill-a')).toBeNull()
-    const disabledBtn = screen.getByRole('button', { name: /select at least 1 item/i })
-    expect((disabledBtn as HTMLButtonElement).disabled).toBe(true)
-    fireEvent.click(disabledBtn)
-    expect(onInstallGithubItems).not.toHaveBeenCalled()
+    expect(screen.queryByRole('button', { name: /^install/i })).toBeNull()
 
     // Scanning an unknown repo shows an error, which clears immediately when the URL is cleared.
     fireEvent.change(input, { target: { value: 'acme/missing' } })
-    fireEvent.click(screen.getByRole('button', { name: /scan repo/i }))
+    fireEvent.click(screen.getByRole('button', { name: 'Look' }))
     await settle()
     expect(screen.getByRole('alert').textContent).toContain('Repo not found')
     fireEvent.change(input, { target: { value: '' } })
@@ -139,10 +136,10 @@ describe('SmartAddDialog GitHub URL binding (#11429)', () => {
 
     // Re-scanning repo B allows submitting only repo B.
     fireEvent.change(input, { target: { value: 'acme/repo-b' } })
-    fireEvent.click(screen.getByRole('button', { name: /scan repo/i }))
+    fireEvent.click(screen.getByRole('button', { name: 'Look' }))
     await settle()
     expect(screen.getByText('skill-b')).toBeTruthy()
-    fireEvent.click(screen.getByRole('button', { name: /continue to install \(1\)/i }))
+    fireEvent.click(screen.getByRole('button', { name: /^install/i }))
     expect(onInstallGithubItems).toHaveBeenCalledTimes(1)
     expect(onInstallGithubItems).toHaveBeenCalledWith(repoB.items, repoB.canonicalUrl)
   })
@@ -209,7 +206,7 @@ describe('SmartAddDialog GitHub URL binding (#11429)', () => {
 
     const input = screen.getByPlaceholderText(/owner\/repo/i) as HTMLInputElement
     fireEvent.change(input, { target: { value: 'acme/repo-a' } })
-    fireEvent.click(screen.getByRole('button', { name: /scan repo/i }))
+    fireEvent.click(screen.getByRole('button', { name: 'Look' }))
 
     // Change to subpath URL while A is in flight, then reject A — stale error must not show.
     fireEvent.change(input, { target: { value: subpathUrl } })
@@ -220,10 +217,10 @@ describe('SmartAddDialog GitHub URL binding (#11429)', () => {
     expect(screen.queryByRole('alert')).toBeNull()
 
     // Scan subpath URL, toggle Select all, and submit both items.
-    fireEvent.click(screen.getByRole('button', { name: /scan repo/i }))
+    fireEvent.click(screen.getByRole('button', { name: 'Look' }))
     await settle()
     fireEvent.click(screen.getByRole('button', { name: /select all/i }))
-    fireEvent.click(screen.getByRole('button', { name: /continue to install \(2\)/i }))
+    fireEvent.click(screen.getByRole('button', { name: 'Install 2' }))
     expect(onInstallGithubItems).toHaveBeenCalledTimes(1)
     expect(onInstallGithubItems).toHaveBeenCalledWith(multi.items, subpathUrl)
   })
@@ -260,11 +257,11 @@ describe('SmartAddDialog GitHub URL binding (#11429)', () => {
 
     const input = screen.getByPlaceholderText(/owner\/repo/i) as HTMLInputElement
     fireEvent.change(input, { target: { value: 'acme/repo-a' } })
-    fireEvent.click(screen.getByRole('button', { name: /scan repo/i }))
+    fireEvent.click(screen.getByRole('button', { name: 'Look' }))
 
     // Edit to repo B while repo A is still scanning.
     fireEvent.change(input, { target: { value: 'acme/repo-b' } })
-    const scanButton = screen.getByRole('button', { name: /scan repo/i }) as HTMLButtonElement
+    const scanButton = screen.getByRole('button', { name: 'Look' }) as HTMLButtonElement
     expect(scanButton.disabled).toBe(false)
 
     // Start scanning repo B, then resolve stale scan A first.
@@ -283,7 +280,7 @@ describe('SmartAddDialog GitHub URL binding (#11429)', () => {
     expect(screen.getByText('skill-b')).toBeTruthy()
     expect(screen.queryByText('skill-a')).toBeNull()
 
-    fireEvent.click(screen.getByRole('button', { name: /continue to install \(1\)/i }))
+    fireEvent.click(screen.getByRole('button', { name: /^install/i }))
     expect(onInstallGithubItems).toHaveBeenCalledTimes(1)
     expect(onInstallGithubItems).toHaveBeenCalledWith(repoB.items, repoB.canonicalUrl)
   })
@@ -324,7 +321,7 @@ describe('SmartAddDialog local file errors and cancel (#11364)', () => {
     )
     await settle()
 
-    const chooseFileBtn = screen.getByRole('button', { name: /choose file/i })
+    const chooseFileBtn = screen.getByRole('button', { name: 'Choose' })
 
     // Cancelling the file picker shows no error.
     nextPick = () => Promise.resolve(null)

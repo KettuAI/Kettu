@@ -603,10 +603,11 @@ describe('communityPaginationMeta & computeMarketPagination', () => {
 })
 
 describe('recently updated sort & server pagination (#10155)', () => {
-  it('places recent between popular and az and maps to server sort param', () => {
-    expect(CATALOG_SORT_ORDER).toEqual(['popular', 'recent', 'az'])
+  it('keeps the order of the choices and maps them to the server sort param', () => {
+    expect(CATALOG_SORT_ORDER).toEqual(['popular', 'tips', 'recent', 'az'])
     expect(communitySortFor('popular')).toBeUndefined()
     expect(communitySortFor('recent')).toBe('recent')
+    expect(communitySortFor('tips')).toBe('tips')
     expect(communitySortFor('az')).toBeUndefined()
   })
 

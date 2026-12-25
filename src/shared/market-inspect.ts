@@ -6,8 +6,10 @@ import type { ThemeGithubSource, ThemeMode } from './themes'
 
 /** Structured facts attached to an inspected package so UI rows can show concise metadata. */
 export interface MarketInspectSummary {
-  /** Plugin: whether it runs a sandbox script. */
+  /** Plugin: whether it runs a sandbox script. Skill: whether it brings something to run. */
   script?: boolean
+  /** Skill: the tools it lets an agent use without asking, as it names them. */
+  allowedTools?: string[]
   /** Plugin: number of declared agent tools. */
   tools?: number
   /** Plugin: number of declared views / side panels. */
@@ -34,6 +36,11 @@ export interface MarketInspectSummary {
   fileCount?: number
   bytes?: number
 }
+
+const PROGRAM = /\.(?:py|js|mjs|cjs|ts|tsx|sh|bash|zsh|rb|pl|php|ps1|bat|cmd|go|rs|swift|exe|jar)$/i
+
+/** Whether a file is something an agent can run, by its name. */
+export const isProgramFile = (path: string): boolean => PROGRAM.test(path)
 
 /** One valid or partially-valid candidate discovered inside a GitHub repo or local path. */
 export interface MarketInspectItem {

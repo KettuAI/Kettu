@@ -33,9 +33,3 @@
 .k-plug-state[data-state='recalled']::before {
   background: var(--danger);
 }
-.k-mkt-head__act .k-plug-state {
-  margin-right: 4px;
-}
-.mx-sheet-li__t .k-plug-state {
-  margin-left: 4px;
-}

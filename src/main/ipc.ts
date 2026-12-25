@@ -927,6 +927,17 @@ export function chooseProgramDialogOptions(
   }
 }
 
+/** The path the user picks in a system dialog, over the window that asked; null when they pick none. */
+async function pickPath(
+  window: BrowserWindow | null,
+  options: Electron.OpenDialogOptions,
+): Promise<string | null> {
+  const result = window
+    ? await dialog.showOpenDialog(window, options)
+    : await dialog.showOpenDialog(options)
+  return result.canceled ? null : (result.filePaths[0] ?? null)
+}
+
 async function chooseProgram(
   window: BrowserWindow | null,
   title: string,
@@ -1248,10 +1259,7 @@ export function registerIpcHandlers({
       title: t('dialogs.openProject'),
       properties: ['openDirectory', 'createDirectory', 'dontAddToRecent'],
     }
-    const result = window
-      ? await dialog.showOpenDialog(window, options)
-      : await dialog.showOpenDialog(options)
-    return result.canceled ? null : (result.filePaths[0] ?? null)
+    return pickPath(window, options)
   })
 
   handle('dialog:choose-scratch-root', 1, async ({ window }, defaultPath) => {
@@ -1263,10 +1271,7 @@ export function registerIpcHandlers({
       ...(defaultPath ? { defaultPath } : {}),
       properties: ['openDirectory', 'createDirectory', 'dontAddToRecent'],
     }
-    const result = window
-      ? await dialog.showOpenDialog(window, options)
-      : await dialog.showOpenDialog(options)
-    return result.canceled ? null : (result.filePaths[0] ?? null)
+    return pickPath(window, options)
   })
 
   handle('dialog:choose-repository', 1, async ({ window }, defaultPath) => {
@@ -1278,10 +1283,7 @@ export function registerIpcHandlers({
       ...(defaultPath ? { defaultPath } : {}),
       properties: ['openDirectory', 'dontAddToRecent'],
     }
-    const result = window
-      ? await dialog.showOpenDialog(window, options)
-      : await dialog.showOpenDialog(options)
-    return result.canceled ? null : (result.filePaths[0] ?? null)
+    return pickPath(window, options)
   })
 
   handle('dialog:choose-agent-binary', 1, async ({ window }, id) => {
@@ -1320,10 +1322,7 @@ export function registerIpcHandlers({
       filters: [{ name: 'MCP Bundle', extensions: ['mcpb'] }],
       properties: ['openFile', 'dontAddToRecent'],
     }
-    const result = window
-      ? await dialog.showOpenDialog(window, options)
-      : await dialog.showOpenDialog(options)
-    return result.canceled ? null : (result.filePaths[0] ?? null)
+    return pickPath(window, options)
   })
 
   handle('dialog:choose-extension-file', 0, async ({ window }) => {
@@ -1335,12 +1334,14 @@ export function registerIpcHandlers({
           extensions: ['zip', 'json', 'yaml', 'yml', 'mcpb'],
         },
       ],
-      properties: ['openFile', 'dontAddToRecent'],
+      // One dialog of macOS takes both; elsewhere a folder has one of its own.
+      properties: [
+        'openFile',
+        ...(process.platform === 'darwin' ? (['openDirectory'] as const) : []),
+        'dontAddToRecent',
+      ],
     }
-    const result = window
-      ? await dialog.showOpenDialog(window, options)
-      : await dialog.showOpenDialog(options)
-    return result.canceled ? null : (result.filePaths[0] ?? null)
+    return pickPath(window, options)
   })
 
   handle('dialog:choose-publish-zip', 0, async ({ window }) => {
@@ -1349,10 +1350,7 @@ export function registerIpcHandlers({
       filters: [{ name: 'Archive (.zip)', extensions: ['zip'] }],
       properties: ['openFile', 'dontAddToRecent'],
     }
-    const result = window
-      ? await dialog.showOpenDialog(window, options)
-      : await dialog.showOpenDialog(options)
-    return result.canceled ? null : (result.filePaths[0] ?? null)
+    return pickPath(window, options)
   })
 
   handle('dialog:choose-path', 2, async ({ window }, kind, current) => {
@@ -1368,10 +1366,7 @@ export function registerIpcHandlers({
           ? ['openDirectory', 'createDirectory', 'dontAddToRecent']
           : ['openFile', 'dontAddToRecent'],
     }
-    const result = window
-      ? await dialog.showOpenDialog(window, options)
-      : await dialog.showOpenDialog(options)
-    return result.canceled ? null : (result.filePaths[0] ?? null)
+    return pickPath(window, options)
   })
 
   handle('dialog:choose-migration-folder', 1, async ({ window }, defaultPath) => {
@@ -1383,10 +1378,7 @@ export function registerIpcHandlers({
       ...(defaultPath ? { defaultPath } : {}),
       properties: ['openDirectory', 'showHiddenFiles', 'dontAddToRecent'],
     }
-    const result = window
-      ? await dialog.showOpenDialog(window, options)
-      : await dialog.showOpenDialog(options)
-    return result.canceled ? null : (result.filePaths[0] ?? null)
+    return pickPath(window, options)
   })
 
   handle('dialog:choose-migration-package', 1, async ({ window }, mode) => {
@@ -1415,10 +1407,7 @@ export function registerIpcHandlers({
         : {}),
       properties,
     }
-    const result = window
-      ? await dialog.showOpenDialog(window, options)
-      : await dialog.showOpenDialog(options)
-    return result.canceled ? null : (result.filePaths[0] ?? null)
+    return pickPath(window, options)
   })
 
   handle('dialog:choose-shell', 0, async ({ window }) => {
@@ -1791,10 +1780,7 @@ export function registerIpcHandlers({
       defaultPath,
       properties: ['openFile', 'showHiddenFiles', 'dontAddToRecent'],
     }
-    const result = window
-      ? await dialog.showOpenDialog(window, options)
-      : await dialog.showOpenDialog(options)
-    return result.canceled ? null : (result.filePaths[0] ?? null)
+    return pickPath(window, options)
   })
   handle('ssh-vault:inspect-key-file', 1, (_, filePath) => {
     if (typeof filePath !== 'string') {

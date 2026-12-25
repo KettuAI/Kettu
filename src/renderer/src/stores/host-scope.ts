@@ -100,6 +100,7 @@ export interface ScopeApi {
     | 'chooseAgentFolder'
     | 'chooseMcpbFile'
     | 'chooseExtensionFile'
+    | 'droppedPath'
     | 'choosePublishZip'
     | 'choosePath'
     | 'chooseAgentBinary'
@@ -1050,6 +1051,7 @@ function createScope(hostId: string): OtherScope {
         chooseAgentFolder: () => askPath('agentFolder', null),
         chooseMcpbFile: () => Promise.resolve(null),
         chooseExtensionFile: () => Promise.resolve(null),
+        droppedPath: () => null,
         choosePublishZip: () => Promise.resolve(null),
         choosePath: (kind, current = null) => askPath(kind, current),
         openProject: () => askPath('project', null),

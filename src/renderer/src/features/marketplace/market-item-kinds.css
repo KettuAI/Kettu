@@ -1,0 +1,354 @@
+/* The pages of MCP servers and skills and the dialogs that connect and install them, beyond what
+   every page shares. */
+
+/* the page while it is read */
+.mkt-item--bones .mkt-hero > div {
+  display: grid;
+  align-content: center;
+}
+.mkt-item--bones .mkt-bones__tile {
+  width: 56px;
+  height: 56px;
+  border-radius: 14px;
+}
+.mkt-item--bones .mkt-bones__go {
+  height: calc(34px * var(--ui-scale));
+  border-radius: 9px;
+}
+.mkt-item--bones .mkt-bones__box {
+  height: 128px;
+  margin-top: 34px;
+  border-radius: 14px;
+}
+.mkt-preview {
+  margin-bottom: 14px;
+}
+
+/* a word in a line that does something */
+.mkt-act {
+  padding: 0;
+  border: 0;
+  background: none;
+  font: inherit;
+  color: var(--control-on);
+  cursor: pointer;
+}
+.mkt-act:hover {
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
+.mkt-wait .mkt-act {
+  margin-left: 6px;
+}
+
+/* values to fill in */
+.mkt-in__pre {
+  flex: none;
+  margin-right: 8px;
+  font-family: var(--font-mono);
+  font-size: calc(12px * var(--ui-scale));
+  color: var(--text-tertiary);
+}
+.mkt-in__eye {
+  display: grid;
+  flex: none;
+  place-items: center;
+  width: 24px;
+  height: 24px;
+  margin: 0 -6px 0 6px;
+  border: 0;
+  border-radius: 6px;
+  background: none;
+  color: var(--text-tertiary);
+  cursor: pointer;
+}
+.mkt-in__eye:hover {
+  color: var(--text-primary);
+}
+.mkt-in > .mkt-act {
+  flex: none;
+  margin-left: 8px;
+  font-size: calc(12.5px * var(--ui-scale));
+}
+.mkt-in[data-bad] {
+  box-shadow: inset 0 0 0 1px var(--danger);
+}
+.mkt-in-said {
+  margin-top: 6px;
+  font-size: calc(12.5px * var(--ui-scale));
+  line-height: calc(17px * var(--ui-scale));
+  color: var(--text-secondary);
+  overflow-wrap: anywhere;
+}
+.mkt-in-said[data-bad] {
+  color: var(--danger);
+}
+.mkt-in-said a {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  color: var(--control-on);
+}
+.mkt-in-said > :is(span, a) + a {
+  margin-left: 6px;
+}
+.mkt-fields {
+  display: grid;
+  gap: 8px;
+  justify-items: start;
+}
+.mkt-fields > * {
+  max-width: 100%;
+}
+.mkt-fields > :is(.mkt-f, div) {
+  width: 100%;
+}
+.mkt-fields > .mkt-act {
+  font-size: calc(12.5px * var(--ui-scale));
+}
+.mkt-code__v {
+  display: block;
+  margin-top: 4px;
+  color: var(--text-secondary);
+}
+.mkt-devcode {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 12px 16px;
+  border-radius: 14px;
+  background: color-mix(in srgb, var(--bg-subtle) 80%, transparent);
+  font-size: calc(12.5px * var(--ui-scale));
+}
+.mkt-over .mkt-devcode code {
+  font-size: calc(20px * var(--ui-scale));
+  font-weight: 600;
+  letter-spacing: 0.06em;
+}
+
+/* a long list inside a dialog, and names with a mark before them */
+.mkt-lines--scroll {
+  max-height: min(320px, 42vh);
+  overflow-y: auto;
+}
+.mkt-named {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+}
+.mkt-lines + .mkt-lines--next,
+div + .mkt-lines--next {
+  margin-top: 12px;
+}
+
+/* the tools of a server by what they are about */
+.mkt-toolset {
+  position: relative;
+}
+.mkt-toolset + :is(.mkt-toolset, .mkt-line)::before {
+  content: '';
+  position: absolute;
+  inset: 0 14px auto 43px;
+  height: 1px;
+  background: var(--border-subtle);
+}
+.mkt-toolset > .mkt-line {
+  cursor: pointer;
+}
+.mkt-toolset__more {
+  flex: none;
+  color: var(--text-tertiary);
+  transition: rotate 160ms ease;
+}
+.mkt-toolset[data-open] .mkt-toolset__more {
+  rotate: 180deg;
+}
+.mkt-toolset__in {
+  padding-left: 29px;
+}
+.mkt-toolset__in > .mkt-line {
+  position: relative;
+  min-height: calc(36px * var(--ui-scale));
+  padding-block: 7px;
+}
+.mkt-toolset__in > .mkt-line:first-child::before {
+  content: '';
+  position: absolute;
+  inset: 0 14px auto 14px;
+  height: 1px;
+  background: var(--border-subtle);
+}
+.mkt-toolset__in > .mkt-line::before {
+  left: 14px;
+}
+.mkt-toolset__in .mkt-line__i {
+  display: none;
+}
+.mkt-toolset__in .mkt-line__i:has([aria-label]) {
+  display: grid;
+}
+
+/* the calls, logs and settings of a server */
+.mkt-inside {
+  display: grid;
+  gap: 14px;
+  margin-top: 14px;
+  min-width: 0;
+}
+.mkt-list > .mkt-shelf + .mkt-inside {
+  margin-top: 28px;
+}
+.mkt-inside__bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+.mkt-inside__find {
+  flex: 0 1 240px;
+  gap: 7px;
+}
+.mkt-inside__find > svg {
+  flex: none;
+  color: var(--text-tertiary);
+}
+.mkt-head > .ui-segc {
+  flex: none;
+  width: max-content;
+}
+.mkt-inside > .mkt-shelf {
+  margin-top: 14px;
+}
+.mkt .mkt-output {
+  max-height: 56vh;
+  margin: 0;
+  overflow: auto;
+}
+.mkt-output [data-level='error'] {
+  color: var(--danger);
+}
+.mkt-output [data-level='warn'] {
+  color: var(--warning);
+}
+.mkt-form {
+  display: grid;
+  gap: 12px;
+  justify-items: start;
+}
+.mkt-form > div {
+  width: 100%;
+}
+.mkt-form__pair {
+  display: grid;
+  grid-template-columns: minmax(0, 2fr) minmax(0, 3fr) auto;
+  gap: 8px;
+}
+@container ui-as-main (max-width: 760px) {
+  .mkt-inside__find {
+    flex-basis: 100%;
+  }
+}
+
+/* what a folder holds, before it is installed */
+.mkt-reading {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+.mkt-line-in {
+  padding: 0 14px 12px 43px;
+}
+.mkt-over .mkt-line .k-mkt-tile {
+  width: 20px;
+  height: 20px;
+  border-radius: 5px;
+}
+.mkt-over .mkt-line .k-mkt-tile svg {
+  width: 12px;
+  height: 12px;
+}
+.mkt-sides {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 14px;
+}
+.mkt-sides pre {
+  max-height: 44vh;
+  overflow: auto;
+}
+.mkt-over .k-alert {
+  margin: 0;
+}
+@media (max-width: 640px) {
+  .mkt-sides {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+.mkt-found {
+  display: grid;
+  gap: 14px;
+}
+
+/* the user's computers, and how it is doing on each */
+.mkt-pc > .mkt-line__i {
+  width: calc(22px * var(--ui-scale));
+}
+.mkt-pc + .mkt-pc::before {
+  left: calc(26px + 22px * var(--ui-scale));
+}
+.mkt-pc[data-dim] > :is(.mkt-line__i, div) {
+  opacity: 0.6;
+}
+.mkt-pc small [data-tone='good'] {
+  color: var(--success);
+}
+.mkt-pc small [data-tone='bad'] {
+  color: var(--danger);
+}
+.mkt-pc > .mkt-b {
+  flex: none;
+}
+
+/* the agents and apps in the terminal that use Kettu's servers */
+.mkt-lines--tall {
+  max-height: min(460px, 52vh);
+  overflow-y: auto;
+}
+.mkt-app {
+  display: grid;
+  place-items: center;
+}
+.mkt-app img {
+  width: 18px;
+  height: 18px;
+  border-radius: 4px;
+}
+.mkt-dotted > * + *::before {
+  content: '·';
+  margin: 0 5px;
+  font-family: var(--font-sans);
+  color: var(--text-tertiary);
+}
+.mkt-dotted code,
+.mkt-over .mkt-line b > code,
+.mkt-over .mkt-line small > code {
+  font-family: var(--font-mono);
+  font-size: calc(12px * var(--ui-scale));
+}
+.mkt-dotted [data-tone='good'],
+.mkt-over .mkt-said[data-tone='added'] {
+  color: var(--success);
+}
+.mkt-dotted [data-tone='bad'],
+.mkt-over small [data-tone='bad'],
+.mkt-over .mkt-box__b > p[data-tone='bad'],
+.mkt-over .mkt-said[data-tone='removed'] {
+  color: var(--danger);
+}
+.mkt-diffs {
+  display: grid;
+  gap: 12px;
+  margin-top: -6px;
+}

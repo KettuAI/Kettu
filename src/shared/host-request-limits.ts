@@ -139,6 +139,7 @@ export const HOST_REQUEST_LIMITS: Readonly<Record<HostMethod, number | null>> = 
   'market.saveDraftEdits': HOST_MS,
   'market.community': AGENT_MS,
   'market.communityListing': AGENT_MS,
+  'market.people': AGENT_MS,
   'market.sharedListing': AGENT_MS,
   'market.communityNeeds': AGENT_MS,
   'market.communityFeatured': AGENT_MS,

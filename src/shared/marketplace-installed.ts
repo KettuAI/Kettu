@@ -147,28 +147,28 @@ export function countInstalledOnComputer(input: InstalledCountInput): InstalledC
 
 /** Display order for Built into Kettu tool groups, putting everyday tools first. */
 export const BUILTIN_GROUP_DISPLAY_ORDER = [
-  'sessions',
   'artifacts',
+  'sessions',
   'browser',
   'terminal',
+  'devices',
+  'computer',
   'routines',
   'bots',
-  'devices',
-  'marketplace',
-  'memory',
   'workflows',
+  'memory',
+  'marketplace',
   'genui',
   'plan',
   'mcp',
   'settings',
-  'computer',
   'ssh',
   'reports',
   'plugins',
 ] as const
 
-/** Number of built-in tool groups shown before the "Show N more" toggle. */
-export const BUILTIN_GROUPS_INITIAL_VISIBLE = 9
+/** How many of them stand on Installed while it shows everything; the filter has them all. */
+export const BUILTIN_GROUPS_FIRST = 7
 
 export interface BuiltinContextInput {
   groupsOn: number

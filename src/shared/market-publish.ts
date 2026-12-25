@@ -5,6 +5,13 @@
 import type { MarketAvatarPackSummary } from './avatar-packs'
 import type { MarketCardSummary } from './market-cards'
 import { LISTING_LINE_WIDTH, listingTextWidth } from './listing-locale'
+import type {
+  MarketAuthor,
+  MarketKnownIssue,
+  MarketPeopleCall,
+  MarketPublisherCard,
+  MarketTipSum,
+} from './market-people'
 import type { PluginReportEntry } from './plugin-activity'
 import type { ListedNative } from './plugin-native'
 import type { PluginReportBody, PluginReportCategory } from './plugin-recalls'
@@ -245,6 +252,8 @@ export interface PublishManifest {
   about?: string
   version: string
   notes?: string
+  /** Ids of the listing's open feedback this version settles, told to everyone it concerns. */
+  fixes?: string[]
   visibility?: PublishVisibility
   /** For an MCP server, its `server.json`. */
   server?: Record<string, unknown>
@@ -444,7 +453,7 @@ export interface MarketMine {
 }
 
 /** Community directory sort order. */
-export type MarketDirectorySort = 'popular' | 'recent' | 'official'
+export type MarketDirectorySort = 'popular' | 'recent' | 'official' | 'tips'
 
 /** Plugin or listing runtime isolation tier (1 declarative, 2 sandbox script, 3 client native). */
 export type MarketRuntimeTier = 1 | 2 | 3
@@ -554,6 +563,12 @@ export interface MarketListing {
   shareUrl?: string | null
   /** Minimum Kettu version required by the current version, when the listing declares one. */
   minKettuVersion?: string | null
+  /** Who published it, with their name and picture; absent from an older service. */
+  publisher?: MarketPublisherCard
+  /** The points it was given; absent from an older service. */
+  tips?: MarketTipSum
+  /** Its open feedback and the issue worth knowing first; only on its own page. */
+  issues?: { open: number; known: MarketKnownIssue | null }
 }
 
 /**
@@ -579,6 +594,8 @@ export interface MarketDirectory {
   next: string | null
   /** Total public listings matching the active directory query; absent on older servers. */
   total?: number | null
+  /** Publishers whose name or handle starts with the words searched for, at most three. */
+  authors?: MarketAuthor[]
 }
 
 export interface VersionFile {
@@ -705,6 +722,7 @@ export type MarketCall =
   | { kind: 'recalls'; etag: string | null }
   | { kind: 'text'; id: string; locale: string; text: ListingTextWrite }
   | { kind: 'screenshot'; id: string; type: MarketIconType; data: string }
+  | { kind: 'people'; call: MarketPeopleCall }
 
 /** What each call answers; a file's bytes in base64. */
 export interface MarketResults {
@@ -737,6 +755,8 @@ export interface MarketResults {
   recalls: MarketRecalls
   text: MineListing
   screenshot: MineListing
+  /** One of `MarketPeopleResults`, by the call's `do`. */
+  people: unknown
 }
 
 /** The list of recalls as the service gave it, unread, or that the one asked with is the latest. */
@@ -862,6 +882,9 @@ export interface PublishDraftEdits {
   categories: string[] | null
   /** This version's notes; null when untouched. */
   notes: string | null
+  /** The feedback this version settles, and its number where the publisher picks one. */
+  fixes?: string[] | null
+  version?: string | null
   visibility: PublishVisibility | null
   /** Example requests in the original language, the homepage and the license; null untouched. */
   examples?: string[] | null
@@ -971,7 +994,7 @@ export function isSpentDraft(draft: PublishDraft, mine: MarketMine | null): bool
   const { edits, listingId } = draft
   if (!edits || listingId === null) return false
   if (draft.sessionId !== null || draft.agentId !== null || draft.error !== null) return false
-  if (edits.notes?.trim()) return false
+  if (edits.notes?.trim() || edits.fixes?.length) return false
   if (edits.unsaved) return Object.keys(edits.unsaved).length === 0
   // Older versions kept what was saved to the listing too. While the listings cannot be read,
   // it is taken for that; a service that says nothing must show that it kept some text.
@@ -1065,6 +1088,8 @@ export function parseDraftEdits(value: unknown): PublishDraftEdits | null {
     about: long(o.about, DRAFT_ABOUT_CHARS),
     categories: categoriesIn(o.categories),
     notes: long(o.notes, LISTING_NOTES_CHARS),
+    ...(Array.isArray(o.fixes) ? { fixes: publishFixesOf(o.fixes) } : {}),
+    ...(typeof o.version === 'string' && VERSION.test(o.version) ? { version: o.version } : {}),
     visibility,
     examples: examplesIn(o.examples),
     homepage: homepageIn(o.homepage),
@@ -1074,6 +1099,21 @@ export function parseDraftEdits(value: unknown): PublishDraftEdits | null {
       : {}),
     updatedAt: typeof o.updatedAt === 'number' && Number.isFinite(o.updatedAt) ? o.updatedAt : 0,
   }
+}
+
+/** The most feedback one version settles. */
+export const PUBLISH_FIXES_MAX = 50
+/** The id of a piece of feedback, as the service gives it. */
+const FEEDBACK_ID = /^[A-Za-z0-9_-]{1,64}$/
+
+/**
+ * The ids of the feedback a version settles, as stored or sent, which are untrusted: each once, in
+ * order, and only what can be one. Null when they are not a list at all.
+ */
+export function publishFixesOf(value: unknown): string[] | null {
+  if (!Array.isArray(value)) return null
+  const ids = value.filter((id): id is string => typeof id === 'string' && FEEDBACK_ID.test(id))
+  return [...new Set(ids)].slice(0, PUBLISH_FIXES_MAX)
 }
 
 /** A handle or slug from a name: lowercase letters, digits and hyphens; empty when none is left. */
@@ -1117,6 +1157,13 @@ export function compareVersions(a: string, b: string): number {
   if (x[3] === null) return 1
   if (y[3] === null) return -1
   return x[3].localeCompare(y[3], 'en', { numeric: true })
+}
+
+/** The minor version after the highest of `versions`, for a version that adds something. */
+export function nextMinor(versions: readonly string[]): string {
+  const highest = [...versions].sort(compareVersions).at(-1)
+  const parts = highest ? versionParts(highest) : null
+  return parts ? `${parts[0]}.${parts[1] + 1}.0` : '1.0.0'
 }
 
 /** The patch after the highest of `versions`, which a version without one of its own takes. */

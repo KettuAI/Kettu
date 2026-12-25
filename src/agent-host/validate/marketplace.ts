@@ -19,8 +19,10 @@ import {
   LOCALE_CODE,
   LISTING_LINE_CHARS,
   LISTING_NAME_CHARS,
+  PUBLISH_FIXES_MAX,
   VERSION,
   lineLength,
+  publishFixesOf,
   type ListingChange,
   type ListingLocales,
   type ListingTextWrite,
@@ -818,6 +820,16 @@ function listingExtras(o: Fields): {
     out.license = o.license
   }
   return out
+}
+
+/** The feedback a version settles, as a publish names it: every id one the service could give. */
+export function publishFixes(o: Record<string, unknown>): { fixes?: string[] } {
+  if (o.fixes === undefined) return {}
+  const fixes = publishFixesOf(o.fixes)
+  if (!fixes || fixes.length !== (o.fixes as unknown[]).length) {
+    throw invalidParams(`fixes must be at most ${PUBLISH_FIXES_MAX} ids of feedback, each once`)
+  }
+  return { fixes }
 }
 
 /**

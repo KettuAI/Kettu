@@ -3,26 +3,36 @@
 
 import { useMemo } from 'react'
 import { useTranslation } from 'react-i18next'
+import { Folder01Icon } from '@hugeicons/core-free-icons'
 import type { MarketServer, MarketSkill } from '@shared/marketplace'
 import type { McpProjects } from '@shared/mcp-insight'
 import { withProjects } from '@shared/project-scope'
 import { SegmentedControl } from '@renderer/components/affect/segmented-control'
-import { Checkbox } from '@renderer/components/ui/checkbox'
 import { hostOfPath, hostPath } from '@renderer/lib/host-paths'
 import { useHostScope } from '@renderer/stores/host-scope'
 import { useProjectsStore } from '@renderer/stores/projects'
 import { changeServer, setSkillProjects } from './actions'
+import {
+  GlyphTile,
+  MarketDialog,
+  MarketDialogBody,
+  MarketDialogFoot,
+  MarketDialogHead,
+} from './market-dialog'
+import { MarketButton, Tray, TrayChoice } from './market-ui'
 import { homeShort } from './model'
 
 type ProjectsMode = 'all' | McpProjects['mode']
 
-function ProjectsChoice({
-  value,
-  save,
-}: {
-  value: McpProjects | undefined
-  save: (next: McpProjects | null) => void
-}) {
+export type ProjectsOf = { kind: 'skill'; item: MarketSkill } | { kind: 'mcp'; item: MarketServer }
+
+/** Picks the projects whose sessions have it; every choice counts at once. */
+export function ProjectsDialog({
+  name,
+  open,
+  onOpenChange,
+  ...of
+}: ProjectsOf & { name: string; open: boolean; onOpenChange: (open: boolean) => void }) {
   const { t } = useTranslation('marketplace')
   const scope = useHostScope()
   const all = useProjectsStore((s) => s.projects)
@@ -30,70 +40,64 @@ function ProjectsChoice({
     () => all.filter((project) => hostOfPath(project.path) === scope.hostId),
     [all, scope.hostId],
   )
+  const value = of.item.projects
   const mode: ProjectsMode = value?.mode ?? 'all'
   const paths = value?.paths ?? []
+  const save = (next: McpProjects | null) => {
+    if (of.kind === 'skill') void setSkillProjects(scope, of.item.id, next)
+    else void changeServer(scope, of.item.id, (server) => withProjects(server, next))
+  }
   return (
-    <div className="k-mcp-projects">
-      <SegmentedControl<ProjectsMode>
-        size="sm"
-        variant="tray"
-        aria-label={t('mcp.page.projects')}
-        value={mode}
-        onChange={(next) => save(next === 'all' ? null : { mode: next, paths })}
-        options={[
-          { value: 'all', label: t('mcp.page.projectsAll') },
-          { value: 'only', label: t('mcp.page.projectsOnly') },
-          { value: 'except', label: t('mcp.page.projectsExcept') },
-        ]}
+    <MarketDialog open={open} onOpenChange={onOpenChange} width="small">
+      <MarketDialogHead
+        tile={<GlyphTile icon={Folder01Icon} />}
+        title={t('market.item.projectsTitle', { name })}
+        line={t('market.item.projectsLine')}
       />
-      {mode !== 'all' && (
-        <ul className="k-mcp-project-list">
-          {projects.length === 0 && <li className="k-mcp-muted">{t('mcp.page.noProjects')}</li>}
-          {projects.map((project) => {
-            const path = hostPath(project.path)
-            return (
-              <li key={project.path}>
-                <label>
-                  <Checkbox
-                    checked={paths.includes(path)}
-                    onCheckedChange={(checked) =>
+      <MarketDialogBody>
+        <SegmentedControl<ProjectsMode>
+          variant="tray"
+          aria-label={t('mcp.page.projects')}
+          value={mode}
+          onChange={(next) => save(next === 'all' ? null : { mode: next, paths })}
+          options={[
+            { value: 'all', label: t('mcp.page.projectsAll') },
+            { value: 'only', label: t('mcp.page.projectsOnly') },
+            { value: 'except', label: t('mcp.page.projectsExcept') },
+          ]}
+        />
+        {mode !== 'all' &&
+          (projects.length === 0 ? (
+            <p>{t('mcp.page.noProjects')}</p>
+          ) : (
+            <Tray className="mkt-lines--scroll">
+              {projects.map((project) => {
+                const path = hostPath(project.path)
+                const on = paths.includes(path)
+                return (
+                  <TrayChoice
+                    key={project.path}
+                    many
+                    on={on}
+                    title={project.name}
+                    line={homeShort(path)}
+                    onSelect={() =>
                       save({
                         mode,
-                        paths:
-                          checked === true
-                            ? [...paths, path]
-                            : paths.filter((item) => item !== path),
+                        paths: on ? paths.filter((item) => item !== path) : [...paths, path],
                       })
                     }
                   />
-                  <span>{project.name}</span>
-                  <code className="k-mkt-mono">{homeShort(path)}</code>
-                </label>
-              </li>
-            )
-          })}
-        </ul>
-      )}
-    </div>
-  )
-}
-
-export function McpProjectsChoice({ server }: { server: MarketServer }) {
-  const scope = useHostScope()
-  return (
-    <ProjectsChoice
-      value={server.projects}
-      save={(next) => void changeServer(scope, server.id, (current) => withProjects(current, next))}
-    />
-  )
-}
-
-export function SkillProjectsChoice({ skill }: { skill: MarketSkill }) {
-  const scope = useHostScope()
-  return (
-    <ProjectsChoice
-      value={skill.projects}
-      save={(next) => void setSkillProjects(scope, skill.id, next)}
-    />
+                )
+              })}
+            </Tray>
+          ))}
+      </MarketDialogBody>
+      <MarketDialogFoot>
+        <MarketButton look="main" onClick={() => onOpenChange(false)}>
+          {t('market.do.done')}
+        </MarketButton>
+      </MarketDialogFoot>
+    </MarketDialog>
   )
 }

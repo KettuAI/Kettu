@@ -11,6 +11,9 @@ export interface PublishFlowEdits {
   line?: string
   about?: string
   notes?: string
+  /** The feedback this version settles, and the number picked for it. */
+  fixes?: string[]
+  version?: string
   visibility?: PublishVisibility
   handle?: string
   /** The name and one line in each language, as the publish page left them. */

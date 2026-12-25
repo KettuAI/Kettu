@@ -1,0 +1,1090 @@
+/* Marketplace, seventh draft: one row of places, a title on every page, one card for everything. The rest comes from the app's own CSS. */
+:root {
+  /* Connecting has a green of its own, what is yours stays quiet, a step stands on teal. */
+  --market-link: oklch(from var(--success) l 0.115 h);
+  --market-own: light-dark(
+    color-mix(in srgb, var(--text-primary) 7%, transparent),
+    color-mix(in srgb, var(--text-primary) 9%, transparent)
+  );
+  --market-own-hover: light-dark(
+    color-mix(in srgb, var(--text-primary) 12%, transparent),
+    color-mix(in srgb, var(--text-primary) 15%, transparent)
+  );
+  --market-tray: light-dark(
+    color-mix(in srgb, var(--bg-subtle) 80%, transparent),
+    color-mix(in srgb, var(--text-primary) 5%, transparent)
+  );
+  --market-glyph: var(--tile-ink);
+  --market-step-ink: light-dark(
+    color-mix(in srgb, var(--tile-teal) 88%, var(--text-primary)),
+    color-mix(in srgb, var(--tile-teal) 24%, var(--text-primary))
+  );
+  --market-window-shadow: 0 6px 20px rgb(from var(--viewer-scrim) r g b / 12%);
+}
+.mkt {
+  display: flex;
+  flex-direction: column;
+  width: 100%;
+  height: 100%;
+  min-width: 0;
+  --ink: var(--fill-ink, var(--text-primary));
+  --plate: color-mix(in srgb, var(--bg-subtle) 62%, var(--bg-app));
+}
+.mkt svg {
+  display: block;
+}
+.mkt :is(button, input) {
+  font: inherit;
+}
+.mkt :is(h2, h3, p) {
+  margin: 0;
+}
+/* ── The title row: every place of the Marketplace, once ── */
+.mkt-top {
+  display: flex;
+  flex: 1;
+  align-items: center;
+  gap: 12px;
+  min-width: 0;
+}
+.mkt-top--phone {
+  height: 48px;
+  padding: 0 12px;
+}
+.mkt-name {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  gap: 8px;
+  font-size: calc(13px * var(--ui-scale));
+  font-weight: 500;
+  color: var(--text-primary);
+}
+.mkt-nav {
+  position: relative;
+  isolation: isolate;
+  display: flex;
+  flex: 1 1 auto;
+  align-items: center;
+  gap: 2px;
+  min-width: 0;
+}
+.mkt-nav button {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  gap: 6px;
+  height: calc(28px * var(--ui-scale));
+  padding: 0 10px;
+  border: 0;
+  border-radius: 8px;
+  background: none;
+  font-size: calc(13px * var(--ui-scale));
+  color: var(--sidebar-item-fg);
+  white-space: nowrap;
+  cursor: pointer;
+  transition:
+    color var(--duration-sm, 140ms) ease,
+    background-color var(--duration-sm, 140ms) ease;
+}
+.mkt-nav button:hover {
+  color: var(--ink);
+}
+.mkt-nav button[aria-current] {
+  background: var(--sidebar-item-active-bg);
+  font-weight: 500;
+  color: var(--ink);
+}
+.mkt .mkt-nav button > svg {
+  display: none;
+}
+.mkt-nav hr {
+  flex: none;
+  width: 1px;
+  height: 16px;
+  margin: 0 8px;
+  border: 0;
+  background: var(--border-default);
+}
+.mkt-badge {
+  min-width: 16px;
+  padding: 0 4px;
+  border-radius: 5px;
+  background: color-mix(in srgb, var(--attention) 12%, transparent);
+  font-size: calc(11px * var(--ui-scale));
+  font-style: normal;
+  font-weight: 600;
+  line-height: calc(16px * var(--ui-scale));
+  text-align: center;
+  color: var(--attention);
+  font-variant-numeric: tabular-nums;
+}
+.mkt-find {
+  display: flex;
+  flex: 0 10 200px;
+  align-items: center;
+  gap: 7px;
+  min-width: 128px;
+  height: calc(28px * var(--ui-scale));
+  padding: 0 9px 0 10px;
+  border-radius: 8px;
+  background: var(--bg-app);
+  box-shadow: inset 0 0 0 1px var(--border-default);
+  color: var(--text-tertiary);
+  cursor: text;
+}
+.mkt-find:focus-within {
+  box-shadow:
+    inset 0 0 0 1px var(--control-on),
+    0 0 0 3px color-mix(in srgb, var(--control-on) 16%, transparent);
+}
+.mkt-find input {
+  flex: 1;
+  min-width: 0;
+  border: 0;
+  outline: 0;
+  background: none;
+  font-size: calc(13px * var(--ui-scale));
+  color: var(--text-primary);
+}
+.mkt-find input::placeholder {
+  color: var(--text-tertiary);
+  opacity: 1;
+}
+.mkt-find kbd {
+  font: inherit;
+  font-size: calc(11.5px * var(--ui-scale));
+  color: var(--text-tertiary);
+}
+.mkt-add {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  gap: 5px;
+  height: calc(28px * var(--ui-scale));
+  padding: 0 10px 0 8px;
+  border: 0;
+  border-radius: 8px;
+  background: none;
+  font-size: calc(13px * var(--ui-scale));
+  color: var(--text-primary);
+  white-space: nowrap;
+  cursor: pointer;
+}
+.mkt-add:hover {
+  background: var(--bg-hover);
+}
+.mkt-iconfind {
+  display: none;
+}
+.mkt-find input::-webkit-search-cancel-button {
+  display: none;
+}
+.mkt-find__clear {
+  display: grid;
+  flex: none;
+  place-items: center;
+  width: 16px;
+  height: 16px;
+  padding: 0;
+  border: 0;
+  border-radius: 50%;
+  background: var(--bg-hover);
+  color: var(--text-secondary);
+  cursor: pointer;
+}
+.mkt-add:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+/* ── The page: one column, 880 px, at every window size ── */
+.mkt-body {
+  position: relative;
+  flex: 1;
+  min-height: 0;
+  overflow: clip;
+  border-radius: var(--sheet-inside-radius, 11px) var(--sheet-inside-radius, 11px) 0 0;
+}
+.mkt-body > .k-mkt-scroll {
+  position: relative;
+  scrollbar-gutter: stable both-edges;
+}
+/* a page with a scrollbar and one without stand in the same place */
+/* as wide as when it is chosen */
+.mkt-col {
+  width: min(880px, 100% - 64px);
+  margin: 0 auto;
+}
+.mkt-page {
+  padding: 24px 0 72px;
+}
+.mkt-head {
+  display: flex;
+  align-items: flex-end;
+  gap: 12px;
+  padding-top: 8px;
+}
+.mkt-head > div {
+  flex: 1;
+  min-width: 0;
+}
+.mkt .mkt-head h1 {
+  font-size: calc(24px * var(--ui-scale));
+  font-weight: 600;
+  line-height: calc(32px * var(--ui-scale));
+  letter-spacing: -0.018em;
+  color: var(--ink);
+}
+.mkt-head p {
+  margin-top: 4px;
+  font-size: calc(13.5px * var(--ui-scale));
+  line-height: calc(20px * var(--ui-scale));
+  color: var(--text-secondary);
+  text-wrap: pretty;
+}
+/* The filters stay on top while the list goes under them. */
+.mkt-head + .mkt-list {
+  margin-top: 22px;
+}
+.mkt-filters {
+  position: sticky;
+  z-index: 4;
+  top: 0;
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  min-height: calc(52px * var(--ui-scale));
+  margin: 8px 0 6px;
+  background: var(--bg-app);
+}
+.mkt-filters::after {
+  content: '';
+  position: absolute;
+  inset: auto -24px 0;
+  height: 1px;
+  background: var(--border-subtle);
+  opacity: 0;
+  transition: opacity 160ms ease;
+}
+.mkt-filters[data-stuck]::after {
+  opacity: 1;
+}
+.mkt-chips {
+  position: relative;
+  isolation: isolate;
+  display: flex;
+  flex: 1;
+  flex-wrap: wrap;
+  gap: 6px;
+  min-width: 0;
+}
+.mkt-chips button {
+  position: relative;
+  flex: none;
+  height: calc(28px * var(--ui-scale));
+  padding: 0 14px;
+  border: 0;
+  border-radius: 14px;
+  background: none;
+  box-shadow: inset 0 0 0 1px var(--border-subtle);
+  font-size: calc(13px * var(--ui-scale));
+  color: var(--text-secondary);
+  white-space: nowrap;
+  cursor: pointer;
+}
+.mkt-chips button:hover {
+  color: var(--ink);
+}
+.mkt-chips button > span {
+  display: inline-flex;
+  align-items: center;
+  transition: transform 160ms cubic-bezier(0.16, 1, 0.3, 1);
+}
+.mkt-chips button > svg {
+  position: absolute;
+  top: 8.5px;
+  right: 7px;
+  opacity: 0;
+  scale: 0.6;
+  transition:
+    opacity 120ms ease,
+    scale 160ms cubic-bezier(0.16, 1, 0.3, 1);
+}
+/* The cross takes the room the padding leaves, so a lit filter is as wide as before and nothing beside it moves. */
+.mkt-chips [aria-pressed='true'] > span {
+  transform: translateX(-7px);
+}
+.mkt-chips .mkt-dot {
+  transition: opacity 120ms ease;
+}
+.mkt-chips [aria-pressed='true'] .mkt-dot {
+  opacity: 0;
+}
+.mkt-chips [aria-pressed='true'] > span:has(.mkt-dot) {
+  transform: translateX(-1px);
+}
+.mkt-chips [aria-pressed='true'] > svg {
+  opacity: 0.75;
+  scale: 1;
+}
+.mkt-chips button[aria-pressed='true'] {
+  box-shadow: none;
+  background: color-mix(in srgb, var(--control-on) 9%, transparent);
+  font-weight: 500;
+  color: var(--control-on);
+}
+.mkt-chips small {
+  margin-left: 5px;
+  font-size: calc(12px * var(--ui-scale));
+  font-weight: 400;
+  color: var(--text-tertiary);
+  font-variant-numeric: tabular-nums;
+}
+.mkt-chips [aria-pressed='true'] small {
+  color: inherit;
+  opacity: 0.7;
+}
+.mkt-filters > :is(.mkt-pick-b, .mkt-todo) {
+  margin-right: -8px;
+}
+.mkt-filters > .mkt-ib {
+  margin: 0 -7px 0 -8px;
+}
+.mkt-shelf {
+  margin-top: 34px;
+}
+.mkt .mkt-grid + .mkt-h {
+  margin-top: 34px;
+}
+.mkt-list > .mkt-shelf:first-child {
+  margin-top: 10px;
+}
+.mkt .mkt-h {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-height: calc(28px * var(--ui-scale));
+  margin-bottom: 10px;
+  font-size: calc(16px * var(--ui-scale));
+  font-weight: 600;
+  line-height: calc(22px * var(--ui-scale));
+  letter-spacing: -0.008em;
+  color: var(--ink);
+}
+.mkt-h > span {
+  flex: 1;
+}
+.mkt-h small {
+  font-size: calc(13px * var(--ui-scale));
+  font-weight: 400;
+  letter-spacing: 0;
+  color: var(--text-tertiary);
+}
+.mkt .mkt-h .mkt-b {
+  height: calc(28px * var(--ui-scale));
+  margin-right: -10px;
+  padding: 0 10px;
+  background: none;
+  box-shadow: none;
+  font-size: calc(13px * var(--ui-scale));
+  font-weight: 400;
+  letter-spacing: 0;
+  color: var(--text-secondary);
+}
+.mkt .mkt-h .mkt-b:hover {
+  background: var(--bg-hover);
+  color: var(--ink);
+}
+.mkt .k-mkt-tile {
+  display: grid;
+  flex: none;
+  place-items: center;
+  width: calc(40px * var(--ui-scale));
+  height: calc(40px * var(--ui-scale));
+  border-radius: 10px;
+}
+.mkt .k-mkt-tile svg {
+  width: calc(22px * var(--ui-scale));
+  height: calc(22px * var(--ui-scale));
+}
+.mkt .k-mkt-tile:not([data-filled]) {
+  background: var(--bg-surface);
+  box-shadow: inset 0 0 0 1px var(--border-subtle);
+}
+.mkt-by {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  white-space: nowrap;
+}
+.mkt-by > svg {
+  color: var(--control-on);
+}
+/* ── Home: the five kinds, two wide and three narrow, each shown by what is in it ── */
+.mkt-kinds {
+  display: grid;
+  grid-template-columns: repeat(6, minmax(0, 1fr));
+  gap: 12px;
+}
+.mkt .mkt-kind {
+  position: relative;
+  display: flex;
+  overflow: hidden;
+  grid-column: span 2;
+  flex-direction: column;
+  justify-content: space-between;
+  height: 192px;
+  padding: 18px 20px;
+  border: 0;
+  border-radius: 16px;
+  background: var(--plate);
+  text-align: left;
+  color: var(--text-primary);
+  cursor: pointer;
+  transition: background-color 140ms ease;
+}
+.mkt .mkt-kind:hover:not(:has(.mkt-art-item:hover)) {
+  background: var(--bg-subtle);
+}
+.mkt .mkt-kind:focus-visible {
+  border-radius: 16px;
+}
+.mkt-kind b {
+  display: flex;
+  align-items: center;
+  gap: 3px;
+  font-size: calc(16px * var(--ui-scale));
+  font-weight: 600;
+  line-height: calc(22px * var(--ui-scale));
+  letter-spacing: -0.008em;
+  color: var(--ink);
+}
+.mkt-kind b svg {
+  color: var(--text-tertiary);
+  transition: translate 140ms ease;
+}
+.mkt-kind:hover:not(:has(.mkt-art-item:hover)) b svg {
+  translate: 2px 0;
+  color: var(--ink);
+}
+.mkt-kind small {
+  display: block;
+  margin-top: 4px;
+  font-size: calc(13px * var(--ui-scale));
+  line-height: calc(19px * var(--ui-scale));
+  color: var(--text-secondary);
+  text-wrap: pretty;
+}
+.mkt .mkt-kind:is([data-k='mcp'], [data-k='skill']) {
+  grid-column: span 3;
+  flex-direction: row;
+  align-items: center;
+  height: 156px;
+}
+.mkt-kind:is([data-k='mcp'], [data-k='skill']) > span:first-child {
+  flex: 1;
+  align-self: flex-start;
+  padding-right: 22px;
+}
+/* Every picture in a card is a button: it reaches half-way to the next, so between two there is no gap to miss into, and the fill of a list glides from one to the other. */
+.mkt-art-item {
+  display: block;
+  flex: none;
+  padding: 5px;
+  border: 0;
+  border-radius: 15px;
+  background: none;
+  font: inherit;
+  text-align: left;
+  color: inherit;
+  cursor: pointer;
+}
+.mkt-art {
+  position: relative;
+  isolation: isolate;
+  flex: none;
+  --glide-fill-bg: color-mix(in srgb, var(--ink) 10%, transparent);
+}
+.mkt-art .k-mkt-tile,
+.mkt-art .k-native-tile {
+  flex: none !important;
+}
+.mkt [data-k='plugin'] .k-native-tile {
+  width: calc(44px * var(--ui-scale));
+  height: calc(44px * var(--ui-scale));
+}
+:is([data-k='mcp'], [data-k='skill']) .mkt-art {
+  display: grid;
+  grid-template-columns: repeat(4, 52px);
+  margin: -5px;
+}
+.mkt :is([data-k='mcp'], [data-k='skill']) .mkt-art .k-mkt-tile {
+  width: calc(42px * var(--ui-scale));
+  height: calc(42px * var(--ui-scale));
+  border-radius: 10.5px;
+}
+.mkt .mkt-kind .k-mkt-tile svg {
+  width: 24px;
+  height: calc(24px * var(--ui-scale));
+}
+[data-k='plugin'] .mkt-art {
+  display: flex;
+  margin: -6px;
+}
+[data-k='plugin'] .mkt-art-item {
+  padding: 6px;
+  border-radius: 16px;
+}
+.mkt [data-k='plugin'] .mkt-art .k-mkt-tile {
+  width: calc(44px * var(--ui-scale));
+  height: calc(44px * var(--ui-scale));
+  border-radius: 11px;
+}
+.mkt .mkt-art-item.mkt-steps {
+  display: flex;
+  width: calc(100% + 24px);
+  height: 74px;
+  margin: -10px -12px;
+  padding: 10px 0;
+  border-radius: 12px;
+  background: none;
+}
+[data-k='flow'] .mkt-art {
+  --glide-fill-bg: color-mix(in srgb, var(--ink) 5%, transparent);
+}
+[data-k='look'] .mkt-art {
+  position: absolute;
+  inset: 92px 0 0;
+}
+.mkt .mkt-art-item--w {
+  container-type: inline-size;
+  position: absolute;
+  top: 14px;
+  left: 20px;
+  overflow: hidden;
+  width: 168px;
+  height: 110px;
+  padding: 0;
+  border-radius: 8px;
+  box-shadow:
+    0 0 0 0.5px color-mix(in srgb, var(--ink) 16%, transparent),
+    var(--market-window-shadow);
+}
+.mkt .mkt-art-item--back {
+  top: 0;
+  left: 112px;
+}
+.mkt-art-item--f {
+  position: absolute;
+  right: 8px;
+  bottom: 6px;
+  width: 74px;
+  padding: 0;
+}
+.mkt-art-item--f img {
+  display: block;
+  width: 100%;
+}
+/* A picture on its own has no list to glide in: a line follows its edge, a little way off, so it shows on a light picture and on a dark one. */
+.mkt .mkt-art-item--w:is(:hover, [data-hot]) {
+  box-shadow:
+    0 0 0 2px var(--plate),
+    0 0 0 3.5px var(--edge);
+}
+.mkt-art-item--w,
+.mkt-art-item--f {
+  --edge: color-mix(in srgb, var(--ink) 42%, var(--bg-app));
+  transition: box-shadow 120ms ease;
+}
+.mkt-art-item--f:is(:hover, [data-hot]) img {
+  filter: drop-shadow(0 0 0.8px var(--bg-app)) drop-shadow(0 0 0.8px var(--bg-app))
+    drop-shadow(0 0 0.8px var(--bg-app)) drop-shadow(0 0 0.7px var(--edge))
+    drop-shadow(0 0 0.7px var(--edge));
+}
+/* The app's own tooltip, with a second line for what the thing does. */
+/* The place for one wide picture, kept for later. */
+/* ── One card ── */
+.mkt-grid {
+  position: relative;
+  isolation: isolate;
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  grid-auto-rows: 1fr;
+  gap: 12px;
+}
+/* every card as tall as the tallest */
+.mkt-card {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  padding: 14px 14px 13px;
+  border-radius: 14px;
+  box-shadow: inset 0 0 0 1px var(--border-subtle);
+  cursor: pointer;
+  transition:
+    background-color 140ms ease,
+    box-shadow 140ms ease;
+}
+.mkt-card:is(:hover, [data-hot]):not(.mkt-make) {
+  background: var(--bg-hover);
+  box-shadow: inset 0 0 0 1px var(--border-default);
+}
+.mkt-card > header {
+  display: grid;
+  grid-template-columns: calc(40px * var(--ui-scale)) minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 11px;
+}
+.mkt-card > header > div {
+  overflow: hidden;
+  min-width: 0;
+  max-height: calc(40px * var(--ui-scale));
+}
+.mkt .mkt-card > header b {
+  display: -webkit-box;
+  white-space: normal;
+  overflow-wrap: anywhere;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+}
+/* a long name takes the second line from who made it */
+.mkt-card > :is(header, footer) b {
+  display: block;
+  overflow: hidden;
+  font-size: calc(14px * var(--ui-scale));
+  font-weight: 500;
+  line-height: calc(20px * var(--ui-scale));
+  color: var(--ink);
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+.mkt-card > :is(header, footer) small {
+  display: flex;
+  overflow: hidden;
+  align-items: center;
+  gap: 4px;
+  font-size: calc(12px * var(--ui-scale));
+  line-height: calc(17px * var(--ui-scale));
+  color: var(--text-tertiary);
+  white-space: nowrap;
+}
+.mkt-card > header small i {
+  font-style: normal;
+}
+.mkt-card > p {
+  display: -webkit-box;
+  overflow: hidden;
+  margin-top: 10px;
+  font-size: calc(13px * var(--ui-scale));
+  line-height: calc(19px * var(--ui-scale));
+  color: var(--text-secondary);
+  text-wrap: pretty;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+}
+.mkt .mkt-get {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  justify-content: center;
+  min-width: 52px;
+  height: calc(26px * var(--ui-scale));
+  padding: 0 12px;
+  border: 0;
+  border-radius: 13px;
+  background: color-mix(in srgb, var(--ink) 6%, transparent);
+  box-shadow: none;
+  font: 500 calc(12.5px * var(--ui-scale)) / 1 var(--theme-ui-face);
+  letter-spacing: 0;
+  color: var(--ink);
+  cursor: pointer;
+  transition: background-color 120ms ease;
+}
+.mkt .mkt-get:hover {
+  background: color-mix(in srgb, var(--ink) 12%, transparent);
+}
+/* What a button does has a color of its own, and what it says about the copy here takes the same one. */
+.mkt,
+.mkt-over {
+  --go-get: var(--control-on);
+  --go-link: var(--market-link);
+  --go-new: var(--kind-canvas);
+  --go-warn: var(--attention);
+}
+:is(.mkt .mkt-get, .mkt .mkt-b, .mkt-over .mkt-b)[data-go] {
+  background: color-mix(in srgb, var(--go) 10%, transparent);
+  box-shadow: none;
+  font-weight: 500;
+  color: color-mix(in srgb, var(--go) 74%, var(--ink));
+}
+:is(.mkt .mkt-get, .mkt .mkt-b, .mkt-over .mkt-b)[data-go]:hover {
+  background: color-mix(in srgb, var(--go) 17%, transparent);
+}
+:is(.mkt, .mkt-over) [data-go='get'] {
+  --go: var(--go-get);
+}
+:is(.mkt, .mkt-over) [data-go='link'] {
+  --go: var(--go-link);
+}
+.mkt .mkt-get[data-go='link'],
+:is(.mkt, .mkt-over) .mkt-b[data-go='link'] {
+  background: color-mix(in srgb, var(--go) 13%, transparent);
+  color: color-mix(in srgb, var(--go) 76%, var(--ink));
+}
+.mkt .mkt-get[data-go='link']:hover,
+:is(.mkt, .mkt-over) .mkt-b[data-go='link']:hover {
+  background: color-mix(in srgb, var(--go) 21%, transparent);
+}
+:is(.mkt, .mkt-over) [data-go='new'] {
+  --go: var(--go-new);
+}
+:is(.mkt, .mkt-over) [data-go='warn'] {
+  --go: var(--go-warn);
+}
+:is(.mkt .mkt-get, .mkt .mkt-b, .mkt-over .mkt-b)[data-go='own'] {
+  background: color-mix(in srgb, var(--ink) 7%, transparent);
+  color: var(--ink);
+}
+:is(.mkt .mkt-get, .mkt .mkt-b, .mkt-over .mkt-b)[data-go='own']:hover {
+  background: color-mix(in srgb, var(--ink) 12%, transparent);
+}
+.mkt .mkt-h .mkt-b[data-go] {
+  background: none;
+  font-weight: 400;
+}
+.mkt .mkt-h .mkt-b[data-go]:hover {
+  background: color-mix(in srgb, var(--go) 9%, transparent);
+}
+.mkt [data-new],
+.mkt .mkt-status[data-tone='new'] {
+  color: color-mix(in srgb, var(--go-new) 76%, var(--ink));
+}
+.mkt-got > svg {
+  color: var(--success);
+}
+.mkt-count {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  gap: 3px;
+  font-variant-numeric: tabular-nums;
+}
+.mkt-count svg {
+  opacity: 0.8;
+}
+.mkt-card small > i {
+  font-style: normal;
+}
+.mkt-card small .mkt-by {
+  overflow: hidden;
+  min-width: 0;
+  text-overflow: ellipsis;
+}
+.mkt-card .mkt-got {
+  min-width: 0;
+  gap: 3px;
+  font-size: calc(12px * var(--ui-scale));
+}
+/* The same card, known by its picture. */
+.mkt-card--v {
+  padding: 0;
+  overflow: hidden;
+}
+.mkt-card--v .mkt-pic__v {
+  height: 148px;
+  border-radius: 0;
+  box-shadow: none;
+}
+.mkt-card--v .mkt-pic__v:not(.mkt-steps, .mkt-faces) {
+  margin: 1px 1px 0;
+  border-radius: 13px 13px 0 0;
+}
+.mkt-card--v > footer {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 10px;
+  height: calc(60px * var(--ui-scale));
+  padding: 0 14px;
+}
+.mkt-card--v > footer > div {
+  min-width: 0;
+}
+.mkt .mkt-card--v .mkt-steps {
+  height: 112px;
+  padding: 32px 8px 0;
+  margin: 1px 1px 0;
+  border-radius: 13px 13px 0 0;
+}
+.mkt .mkt-card--v .mkt-faces {
+  margin: 1px 1px 0;
+  border-radius: 13px 13px 0 0;
+}
+.mkt-make {
+  display: grid;
+  place-content: center;
+  box-shadow: none;
+  border: 1.5px dashed var(--border-strong);
+  cursor: default;
+}
+.mkt-make > div {
+  display: grid;
+  justify-items: center;
+  gap: 3px;
+  padding: 28px 20px;
+  text-align: center;
+}
+.mkt-make svg {
+  margin-bottom: 6px;
+  color: var(--text-tertiary);
+}
+.mkt-make p {
+  font-size: calc(12.5px * var(--ui-scale));
+  line-height: calc(18px * var(--ui-scale));
+  color: var(--text-secondary);
+  text-wrap: balance;
+}
+.mkt-make .mkt-b {
+  margin-top: 10px;
+}
+/* pictures */
+.mkt-pic__v {
+  position: relative;
+  overflow: hidden;
+}
+.mkt-steps {
+  display: flex;
+  align-items: flex-start;
+  height: 112px;
+  padding: 30px 14px 0;
+  background: color-mix(in srgb, var(--tile-teal) 7%, var(--bg-app));
+}
+.mkt-step {
+  position: relative;
+  display: flex;
+  flex: 1 1 0;
+  flex-direction: column;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+.mkt-step + .mkt-step::before {
+  content: '';
+  position: absolute;
+  top: 11px;
+  right: calc(50% + 15px);
+  left: calc(-50% + 15px);
+  height: 1.5px;
+  border-radius: 1px;
+  background: color-mix(in srgb, var(--tile-teal) 26%, var(--bg-app));
+}
+.mkt-step i {
+  display: grid;
+  place-items: center;
+  width: calc(22px * var(--ui-scale));
+  height: calc(22px * var(--ui-scale));
+  border-radius: 50%;
+  background: color-mix(in srgb, var(--tile-teal) 16%, var(--bg-app));
+  font-size: calc(11px * var(--ui-scale));
+  font-style: normal;
+  font-weight: 600;
+  color: color-mix(in srgb, var(--tile-teal) 88%, var(--ink));
+  font-variant-numeric: tabular-nums;
+}
+.mkt-step[data-you] i {
+  background: var(--tile-teal);
+  color: var(--market-glyph);
+}
+.mkt-step span {
+  display: -webkit-box;
+  overflow: hidden;
+  max-width: 100%;
+  padding: 0 2px;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 3;
+  font-size: calc(11.5px * var(--ui-scale));
+  line-height: calc(14px * var(--ui-scale));
+  text-align: center;
+  color: var(--text-secondary);
+  text-wrap: balance;
+  overflow-wrap: anywhere;
+  hyphens: auto;
+}
+.mkt-step[data-you] span {
+  font-weight: 500;
+  color: var(--ink);
+}
+.mkt-faces {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background: var(--pack-stage, var(--bg-subtle));
+}
+/* moving between pages */
+.mkt :is(.mkt-have, .mkt-pub, .mkt-needs) {
+  --glide-fill-bg: var(--bg-hover);
+}
+.mkt :is(.mkt-row, .mkt-pubrow, .mkt-cmp, .mkt-built) {
+  border-radius: 10px;
+}
+.mkt-list {
+  display: flow-root;
+}
+/* ── Narrow ── */
+@container ui-as-main (max-width: 860px) {
+  .mkt-col {
+    width: calc(100% - 48px);
+  }
+}
+@container ui-as-main (max-width: 760px) {
+  .mkt-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+  .mkt-kinds {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+  .mkt .mkt-kind,
+  .mkt .mkt-kind:is([data-k='mcp'], [data-k='skill']) {
+    grid-column: auto;
+    flex-direction: column;
+    align-items: stretch;
+    height: 184px;
+  }
+  .mkt-kind:is([data-k='mcp'], [data-k='skill']) > span:first-child {
+    flex: none;
+    padding: 0;
+  }
+  .mkt-kind:is([data-k='mcp'], [data-k='skill']) .mkt-art {
+    display: flex;
+  }
+  .mkt-art-item--more {
+    display: none;
+  }
+  .mkt .mkt-kind[data-k='look'] {
+    grid-column: span 2;
+  }
+  [data-k='look'] .mkt-art {
+    inset: 24px 0 0 48%;
+  }
+  .mkt-kind[data-k='look'] > span:first-child {
+    width: 42%;
+  }
+}
+@container top-bar (max-width: 1080px) {
+  :lang(en) .mkt-name > span {
+    display: none;
+  }
+}
+@container top-bar (max-width: 940px) {
+  .mkt-name > span {
+    display: none;
+  }
+}
+@container top-bar (max-width: 860px) {
+  .mkt-find,
+  .mkt-add span {
+    display: none;
+  }
+  .mkt-add {
+    padding: 0 7px;
+  }
+  .mkt-iconfind {
+    display: grid;
+    flex: none;
+    place-items: center;
+    width: calc(28px * var(--ui-scale));
+    height: calc(28px * var(--ui-scale));
+    border: 0;
+    border-radius: 8px;
+    background: none;
+    color: var(--text-secondary);
+    cursor: pointer;
+  }
+  .mkt-iconfind:hover {
+    background: var(--bg-hover);
+  }
+  .mkt-top {
+    gap: 8px;
+  }
+}
+@container top-bar (max-width: 640px) {
+  .mkt-name {
+    display: none;
+  }
+  .mkt-nav {
+    overflow-x: auto;
+    scrollbar-width: none;
+    mask-image: linear-gradient(90deg, black calc(100% - 14px), transparent);
+    padding-right: 12px;
+    gap: 0;
+  }
+  .mkt-nav button {
+    padding: 0 8px;
+  }
+  :lang(en) .mkt .mkt-nav button > svg {
+    display: block;
+  }
+  :lang(en) .mkt-nav {
+    mask-image: none;
+    padding-right: 0;
+  }
+  :lang(en) .mkt .mkt-nav button {
+    padding: 0 3px;
+  }
+  :lang(en) .mkt-nav hr {
+    display: none;
+  }
+  :lang(en) .mkt-top {
+    gap: 6px;
+  }
+  :lang(en)
+    .mkt-nav
+    button:is([data-market-tab='installed'], [data-market-tab='published'])
+    .mkt-w {
+    display: none;
+  }
+  .mkt .mkt-nav button > svg {
+    display: none;
+  }
+  .mkt-nav hr {
+    margin: 0 5px;
+  }
+}
+[data-theme='dark'] .mkt-faces {
+  background: var(--pack-stage, var(--bg-subtle));
+}
+[data-theme='dark'] .mkt .mkt-steps {
+  background: color-mix(in srgb, var(--tile-teal) 13%, var(--bg-app));
+}
+[data-theme='dark'] .mkt .mkt-art-item.mkt-steps {
+  background: none;
+}
+[data-theme='dark'] .mkt-step + .mkt-step::before {
+  background: color-mix(in srgb, var(--tile-teal) 52%, var(--bg-app));
+}
+[data-theme='dark'] .mkt-step i {
+  background: color-mix(in srgb, var(--tile-teal) 34%, var(--bg-app));
+  color: var(--market-step-ink);
+}
+[data-theme='dark'] .mkt-step[data-you] i {
+  background: var(--tile-teal);
+  color: var(--market-glyph);
+}
+[data-theme='dark'] :is(.mkt .mkt-get, .mkt .mkt-b, .mkt-over .mkt-b)[data-go='own'] {
+  background: var(--market-own);
+}
+[data-theme='dark'] :is(.mkt .mkt-get, .mkt .mkt-b, .mkt-over .mkt-b)[data-go='own']:hover {
+  background: var(--market-own-hover);
+}
+@media (prefers-reduced-motion: reduce) {
+  .mkt * {
+    transition: none !important;
+  }
+}
+/* A frame taller than a window shows the whole page at once. */
+.mkt-make > div > b {
+  font-size: calc(14px * var(--ui-scale));
+  font-weight: 500;
+  line-height: calc(20px * var(--ui-scale));
+  color: var(--ink);
+}

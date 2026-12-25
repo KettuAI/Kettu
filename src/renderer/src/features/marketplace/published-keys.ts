@@ -8,6 +8,9 @@ const PREVIEW_PREFIX = 'preview:'
 const PUBLISHER_PREFIX = 'publisher:'
 const PUBLISH_PREFIX = 'publish:'
 const SHARED_PREFIX = 'share:'
+const MAKER_PREFIX = 'maker:'
+const ISSUE_PREFIX = 'issue:'
+const COMPARE_ITEM = 'compare:computers'
 
 /** The `item` of one of the account's own listings. */
 export function publishedItem(id: string): string {
@@ -56,6 +59,29 @@ export function publisherHandleOf(item: string): string | null {
   return item.startsWith(PUBLISHER_PREFIX) ? item.slice(PUBLISHER_PREFIX.length) || null : null
 }
 
+/** Page of a company or a repository's owner whose things Kettu lists, by the name it shows. */
+export function makerItem(name: string): string {
+  return `${MAKER_PREFIX}${name}`
+}
+
+export function makerNameOf(item: string): string | null {
+  return item.startsWith(MAKER_PREFIX) ? item.slice(MAKER_PREFIX.length) || null : null
+}
+
+/** Page of one piece of feedback. */
+export function issueItem(id: string): string {
+  return `${ISSUE_PREFIX}${id}`
+}
+
+export function issueIdOf(item: string): string | null {
+  return item.startsWith(ISSUE_PREFIX) ? item.slice(ISSUE_PREFIX.length) || null : null
+}
+
+/** Page that sets the user's computers side by side. */
+export const compareItem = (): string => COMPARE_ITEM
+
+export const isCompareItem = (item: string): boolean => item === COMPARE_ITEM
+
 /**
  * A page's name for the history: one of the account's listings, a publisher handle, null while it
  * is not known, or Kettu's server; undefined for any other item.
@@ -66,6 +92,8 @@ export function publishedTitle(
 ): string | null | undefined {
   const handle = publisherHandleOf(item)
   if (handle !== null) return `@${handle}`
+  const maker = makerNameOf(item)
+  if (maker !== null) return maker
   const id = publishedIdOf(item) ?? previewIdOf(item)
   if (id === null) return undefined
   return published?.mine?.listings.find((listing) => listing.id === id)?.name ?? null

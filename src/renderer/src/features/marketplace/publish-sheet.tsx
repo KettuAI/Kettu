@@ -1,21 +1,19 @@
-// Publish something new: pick what to publish from this computer, a folder or an archive, or an
-// agent; a second tab holds a GitHub repository. Kettu checks it, and the publish page opens with
-// the result.
+// Publish something new: pick it among what is on this computer, or from a GitHub repository; a
+// folder, an archive or an agent stand beside. Kettu checks it, and its draft opens.
 
-import { useEffect, useState, type FormEvent } from 'react'
+import { useEffect, useRef, useState, type FormEvent } from 'react'
 import {
   ArrowUpRight01Icon,
-  Cancel01Icon,
   Folder01Icon,
-  InformationCircleIcon,
+  FolderOpenIcon,
   Message01Icon,
-  Tick02Icon,
   Upload01Icon,
 } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
 import type { PublishPlan } from '@shared/agent-host'
 import type { PublishCandidate } from '@shared/market-inspect'
 import {
+  isPublishableKind,
   isSourcedFrom,
   type MarketProblem,
   type MineListing,
@@ -27,17 +25,26 @@ import {
 } from '@shared/market-publish-flow'
 import { THEME_PACKAGE_MAX_BYTES } from '@shared/themes'
 import { Icon } from '@renderer/components/affect/app-shell'
-import { Button } from '@renderer/components/affect/button'
 import { SegmentedControl } from '@renderer/components/affect/segmented-control'
-import { Dialog } from '@renderer/components/ui/dialog'
-import { SettingsDialogContent } from '@renderer/features/settings/settings-dialog'
 import { errorMessage } from '@renderer/lib/host'
 import { isWeb } from '@renderer/lib/platform'
 import { useHostScope } from '@renderer/stores/host-scope'
 import { GithubNeedAction } from './github-need'
-import { githubNeedOfAccess } from './github-need-model'
+import { githubNeedOfAccess, openPage } from './github-need-model'
+import { ItemAlert } from './item-frame'
+import {
+  DialogPart,
+  GlyphTile,
+  MarketDialog,
+  MarketDialogBody,
+  MarketDialogError,
+  MarketDialogFoot,
+  MarketDialogHead,
+} from './market-dialog'
+import { MarketButton, MarketChoice, MarketPick, Tray, TrayChoice } from './market-ui'
 import { homeShort } from './model'
 import { openPublishReview, problemsOf, type PublishFlowInit } from './publish-flow'
+import { ProblemList } from './publish-parts'
 import {
   bytesToBase64,
   pickWebZipFile,
@@ -46,25 +53,22 @@ import {
   type LocalPublishable,
 } from './publish-sources'
 import { usePickFolder, usePublishedStore } from './published-hooks'
-import { askAgent, listingSubject } from './published-model'
-import { FlowError, PickCard } from './publish-parts'
-import { ItemTile } from './tiles'
-import './publish-flow.css'
+import { askAgent } from './published-model'
 
 const DOCS_PUBLISH_URL = 'https://kettu.sh/docs/marketplace/publishing'
 
-type Source = 'folder' | 'github'
 type Tab = 'here' | 'github'
 
 type GithubState =
   | { kind: 'idle' }
-  | { kind: 'working' }
   | {
       kind: 'found'
       source: string
       url: string
       github: NonNullable<PublishPlan['github']> | null
       items: PublishCandidate[]
+      /** The one thing in it, already checked, whose copy waits until its draft opens. */
+      ready: PublishFlowInit | null
     }
   | { kind: 'failed'; title: string; message: string; problems: MarketProblem[] }
 
@@ -81,41 +85,42 @@ function listedAs(
   return mine.find((listing) => listing.slug === slug && listing.kind === item.kind) ?? null
 }
 
+/** The folder a thing is in, for a line that already names the thing. */
+function folderOf(path: string): string {
+  const short = homeShort(path).replace(/\\/g, '/').replace(/\/+$/, '')
+  return short.slice(0, Math.max(0, short.lastIndexOf('/'))) || short
+}
+
 export function PublishSheet({ github, onClose }: { github: string | null; onClose: () => void }) {
-  const { t } = useTranslation(['marketplace', 'common'])
+  const { t } = useTranslation('marketplace')
   const scope = useHostScope()
   const pickFolder = usePickFolder()
   const kindName = useKindName()
-  const local = useLocalPublishables()
+  const found = useLocalPublishables()
   const store = usePublishedStore()
   const mine = store((s) => s.published?.mine?.listings ?? [])
   const localDesktop = !isWeb && scope.hostId === null
   const [tab, setTab] = useState<Tab>(github !== null ? 'github' : 'here')
-  const [source, setSource] = useState<Source | null>(github !== null ? 'github' : null)
   const [url, setUrl] = useState(github ?? '')
-  const [repo, setRepo] = useState<GithubState>({ kind: 'idle' })
-  // The items to publish, each on a page of its own, in the order they are listed.
+  const [repo, setRepoState] = useState<GithubState>({ kind: 'idle' })
+  const [working, setWorking] = useState(false)
+  // What of this computer is picked, by its key; the first until one is.
+  const [here, setHere] = useState<string | null>(null)
+  // What of the repository is picked: one, or several, each with a draft of its own.
   const [picked, setPicked] = useState<ReadonlySet<string>>(new Set())
+  const [several, setSeveral] = useState(false)
   const [staging, setStaging] = useState(false)
   // The latest release, once read, stays to go back to while the branch is picked.
   const [release, setRelease] = useState<string | null>(null)
   const [zipBusy, setZipBusy] = useState(false)
   const [zipError, setZipError] = useState<string | null>(null)
   const [guard] = useState(createPublishSheetRequestGuard)
+  // The copy of a checked repository, which goes away unless its draft opens.
+  const waiting = useRef<string | null>(null)
 
-  const closeSheet = () => {
-    guard.close()
-    onClose()
-  }
-
-  useEffect(() => {
-    guard.reopen()
-    // The cards say which of these are listed already, which the host's answer holds.
-    if (!store.getState().published && !store.getState().loading) void store.getState().load()
-    return () => {
-      guard.close()
-    }
-  }, [guard, store])
+  // What is not published yet comes first, as this is where something new starts.
+  const local = [...found.filter((item) => !item.listed), ...found.filter((item) => item.listed)]
+  const chosen = local.find((item) => item.key === here) ?? local[0] ?? null
 
   const discardFolder = (path: string) =>
     void scope.request('market.discardPublishStaging', { path }).catch(() => {})
@@ -123,42 +128,42 @@ export function PublishSheet({ github, onClose }: { github: string | null; onClo
   const discard = (plan: PublishPlan) => {
     if (plan.stagedPath) discardFolder(plan.stagedPath)
   }
-
-  /** Goes on to the review page with a staged copy, or says what was found. */
-  const adopt = (seq: number, plan: PublishPlan, address = ''): GithubState | null => {
-    const action = guard.settle(seq, plan)
-    if (action.kind === 'stale') {
-      if (action.discardFolder) discardFolder(action.discardFolder)
-      return null
+  const letGo = () => {
+    if (waiting.current) discardFolder(waiting.current)
+    waiting.current = null
+  }
+  const setRepo = (next: GithubState) => {
+    letGo()
+    if (next.kind === 'found' && next.ready) {
+      waiting.current = next.ready.stagingRoot ?? next.ready.folder
     }
-    if (action.kind === 'review') {
-      openPublishReview(action.init)
-      closeSheet()
-      return null
-    }
-    if (action.kind === 'github-candidates') {
-      const [only, ...more] = action.items
-      if (only && more.length === 0) setPicked(new Set([only.subpath]))
-      return {
-        kind: 'found',
-        source: action.source,
-        url: address,
-        github: plan.github ?? null,
-        items: action.items,
-      }
-    }
-    if (action.discardFolder) discardFolder(action.discardFolder)
-    return {
-      kind: 'failed',
-      title: t('marketplace:publishFlow.sheet.error.nothing'),
-      message: t('marketplace:publishFlow.sheet.error.nothingText'),
-      problems: plan.problems,
-    }
+    setRepoState(next)
   }
 
+  const closeSheet = () => {
+    guard.close()
+    letGo()
+    onClose()
+  }
+
+  useEffect(() => {
+    guard.reopen()
+    // The rows say which of these are listed already, which the host's answer holds.
+    if (!store.getState().published && !store.getState().loading) void store.getState().load()
+    return () => {
+      guard.close()
+    }
+  }, [guard, store])
+
+  const nothing = (problems: MarketProblem[]): GithubState => ({
+    kind: 'failed',
+    title: t('publishFlow.sheet.error.nothing'),
+    message: t('publishFlow.sheet.error.nothingText'),
+    problems,
+  })
   const failed = (error: unknown): GithubState => ({
     kind: 'failed',
-    title: t('marketplace:publishFlow.sheet.error.fetch'),
+    title: t('publishFlow.sheet.error.fetch'),
     message: errorMessage(error),
     problems: problemsOf(error),
   })
@@ -166,34 +171,77 @@ export function PublishSheet({ github, onClose }: { github: string | null; onClo
   const fetchRepo = async (address = url.trim(), follow?: SourceFollow) => {
     if (!address) return
     const seq = guard.begin()
-    setRepo({ kind: 'working' })
-    setPicked(new Set())
+    setWorking(true)
     if (!follow) setRelease(null)
     try {
       const plan = await scope.request('market.checkGithubPublish', {
         url: address,
         ...(follow ? { follow } : {}),
       })
-      if (!guard.isCurrent(seq)) {
-        discard(plan)
+      const action = guard.settle(seq, plan)
+      if (action.kind === 'stale') {
+        if (action.discardFolder) discardFolder(action.discardFolder)
         return
       }
       // An address that names a ref already says what to publish.
-      const chosen = /\/(?:tree|blob|releases)\//.test(address)
-      if (!follow && plan.github?.follow === 'release' && !chosen) {
+      const named = /\/(?:tree|blob|releases)\//.test(address)
+      if (!follow && plan.github?.follow === 'release' && !named) {
         setRelease(plan.github.tag ?? null)
       }
-      const next = adopt(seq, plan, address)
-      if (guard.isCurrent(seq)) setRepo(next ?? { kind: 'idle' })
+      const base = { url: address, github: plan.github ?? null }
+      if (action.kind === 'github-candidates') {
+        const [first] = action.items
+        // The same things stay picked while what they follow changes.
+        setPicked((now) => {
+          const kept = action.items.filter((item) => now.has(item.subpath))
+          if (follow && kept.length > 0) return new Set(kept.map((item) => item.subpath))
+          return new Set(first ? [first.subpath] : [])
+        })
+        setRepo({
+          kind: 'found',
+          ...base,
+          source: action.source,
+          items: action.items,
+          ready: null,
+        })
+      } else if (action.kind === 'review') {
+        const item = plan.ask?.item
+        if (!item || !isPublishableKind(item.kind) || !plan.github) {
+          // A plugin to convert, or an archive to pick from, goes on in its page.
+          openPublishReview(action.init)
+          closeSheet()
+          return
+        }
+        const { owner, repo: name, subpath } = plan.github
+        setPicked(new Set([subpath]))
+        setRepo({
+          kind: 'found',
+          ...base,
+          source: `${owner}/${name}`,
+          items: [{ kind: item.kind, name: item.name, slug: item.slug, subpath }],
+          ready: action.init,
+        })
+      } else {
+        if (action.discardFolder) discardFolder(action.discardFolder)
+        setRepo(nothing(plan.problems))
+      }
     } catch (error) {
       if (guard.isCurrent(seq)) setRepo(failed(error))
+    } finally {
+      if (guard.isCurrent(seq)) setWorking(false)
     }
   }
 
   /** Stages every picked item from the download they were listed from, then opens the first. */
-  const reviewPicked = async () => {
+  const openPicked = async () => {
     // A pick is of the repository that was listed, whatever the field says by now.
     if (repo.kind !== 'found' || staging) return
+    if (repo.ready) {
+      waiting.current = null
+      openPublishReview(repo.ready)
+      closeSheet()
+      return
+    }
     const seq = guard.begin()
     const items = repo.items.filter((item) => picked.has(item.subpath))
     const inits: PublishFlowInit[] = []
@@ -223,8 +271,8 @@ export function PublishSheet({ github, onClose }: { github: string | null; onClo
           for (const init of inits) discardFolder(init.folder)
           setRepo({
             kind: 'failed',
-            title: t('marketplace:publishFlow.sheet.error.item', { name: item.name }),
-            message: t('marketplace:publishFlow.sheet.error.nothingText'),
+            title: t('publishFlow.sheet.error.item', { name: item.name }),
+            message: t('publishFlow.sheet.error.nothingText'),
             problems: plan.problems,
           })
           return
@@ -244,8 +292,9 @@ export function PublishSheet({ github, onClose }: { github: string | null; onClo
     }
   }
 
-  const togglePick = (subpath: string) =>
+  const pick = (subpath: string) =>
     setPicked((now) => {
+      if (!several) return new Set([subpath])
       const next = new Set(now)
       if (!next.delete(subpath)) next.add(subpath)
       return next
@@ -256,27 +305,25 @@ export function PublishSheet({ github, onClose }: { github: string | null; onClo
     void fetchRepo()
   }
 
+  const openFolder = (path: string) => {
+    openPublishReview({ folder: path, label: homeShort(path) })
+    closeSheet()
+  }
   const pickLocalFolder = () =>
     void pickFolder().then((path) => {
-      if (!path || !guard.isOpen()) return
-      openPublishReview({ folder: path, label: homeShort(path) })
-      closeSheet()
+      if (path && guard.isOpen()) openFolder(path)
     })
-
   const pickDesktopZip = () =>
     void scope.api.dialogs.choosePublishZip().then((path) => {
-      if (!path || !guard.isOpen()) return
-      openPublishReview({ folder: path, label: homeShort(path) })
-      closeSheet()
+      if (path && guard.isOpen()) openFolder(path)
     })
-
   const pickWebZip = async () => {
     setZipError(null)
     const file = await pickWebZipFile()
     if (!file || !guard.isOpen()) return
     if (file.size > THEME_PACKAGE_MAX_BYTES) {
       setZipError(
-        t('marketplace:redesign.publish.zipTooLarge', {
+        t('redesign.publish.zipTooLarge', {
           mb: Math.round(THEME_PACKAGE_MAX_BYTES / (1024 * 1024)),
         }),
       )
@@ -291,9 +338,17 @@ export function PublishSheet({ github, onClose }: { github: string | null; onClo
         fileName: file.name,
         dataBase64: bytesToBase64(bytes),
       })
-      const next = adopt(seq, plan)
-      if (next?.kind === 'failed' && guard.isCurrent(seq)) {
-        setZipError(startReviewFailureMessage(plan, next.message))
+      const action = guard.settle(seq, plan)
+      if (action.kind === 'review') {
+        openPublishReview(action.init)
+        closeSheet()
+        return
+      }
+      if (action.kind !== 'github-candidates' && action.discardFolder) {
+        discardFolder(action.discardFolder)
+      }
+      if (guard.isCurrent(seq)) {
+        setZipError(startReviewFailureMessage(plan, t('publishFlow.sheet.error.nothingText')))
       }
     } catch (error) {
       if (guard.isCurrent(seq)) setZipError(errorMessage(error))
@@ -302,310 +357,274 @@ export function PublishSheet({ github, onClose }: { github: string | null; onClo
     }
   }
 
-  const toggle = (next: Source) => {
-    setZipError(null)
-    setSource((now) => (now === next ? null : next))
-  }
-
-  const reviewLocal = (item: LocalPublishable) => {
-    openPublishReview({ folder: item.path, label: homeShort(item.path) })
-    closeSheet()
-  }
-
-  const stateText = (listing: MineListing): string =>
-    t(`marketplace:publishFlow.sheet.state.${listing.visibility}`)
-  const lineOf = (item: LocalPublishable): string =>
-    item.listed
-      ? [kindName(item.kind), stateText(item.listed), item.listed.current]
-          .filter(Boolean)
-          .join(' · ')
-      : `${kindName(item.kind)} · ${homeShort(item.path)}`
-
   const access = repo.kind === 'found' ? repo.github?.access : undefined
   const need = access ? githubNeedOfAccess(access) : null
-  const showLocal = source !== 'folder' && local.length > 0
-  const folderCardText = localDesktop
-    ? t('marketplace:publishFlow.sheet.source.folderOrZip')
-    : isWeb
-      ? t('marketplace:publishFlow.sheet.source.zipOnly')
-      : t('marketplace:publishFlow.sheet.source.folderOnly')
-  const folderCardLine = isWeb
-    ? t('marketplace:publishFlow.sheet.source.zipLine')
-    : localDesktop
-      ? t('marketplace:publishFlow.sheet.source.folderLine')
-      : t('marketplace:publishFlow.sheet.source.folderRemoteLine')
+  const stateOf = (listing: MineListing | null) => (
+    <span>
+      {listing
+        ? t('market.publish.out', { version: listing.current ?? '' })
+        : t('market.publish.notYet')}
+    </span>
+  )
+  const localLine = (item: LocalPublishable) => `${kindName(item.kind)} · ${folderOf(item.path)}`
+  const follow = repo.kind === 'found' ? repo.github?.follow : undefined
+  const canFollowRelease = release !== null || follow === 'release'
+  const folderButton = isWeb ? (
+    <MarketButton busy={zipBusy} onClick={() => void pickWebZip()}>
+      {t('publishFlow.sheet.menu.zip')}
+    </MarketButton>
+  ) : (
+    <MarketButton onClick={pickLocalFolder}>{t('publishFlow.sheet.menu.folder')}</MarketButton>
+  )
 
   return (
-    <Dialog protected surface="publish" open onOpenChange={(next) => !next && closeSheet()}>
-      <SettingsDialogContent className="mx-sheet-dialog pf-sheet">
-        <header className="mx-sheet-head">
-          <span className="pf-sheet__mark" aria-hidden="true">
-            <Icon icon={Upload01Icon} size={19} />
-          </span>
-          <div className="mx-sheet-head__text">
-            <h2 className="mx-sheet-head__title">{t('marketplace:publishPage.list.publishNew')}</h2>
-            <p className="mx-sheet-head__sub">{t('marketplace:publishFlow.sheet.subtitle')}</p>
-          </div>
-          <button
-            type="button"
-            className="mx-sheet-head__close"
-            aria-label={t('common:actions.close')}
-            onClick={closeSheet}
-          >
-            <Icon icon={Cancel01Icon} size={16} />
-          </button>
-        </header>
+    <MarketDialog open onOpenChange={(next) => !next && closeSheet()} surface="publish">
+      <MarketDialogHead tile={<GlyphTile icon={Upload01Icon} />} title={t('market.publish.new')} />
+      <MarketDialogBody>
+        <SegmentedControl
+          aria-label={t('publishPage.sheet.tabs')}
+          variant="tray"
+          value={tab}
+          onChange={(next) => {
+            if (next !== tab) {
+              guard.invalidate()
+              setWorking(false)
+            }
+            setTab(next)
+            setZipError(null)
+          }}
+          options={[
+            { value: 'here', label: t('market.publish.here') },
+            { value: 'github', label: t('market.publish.fromGithub') },
+          ]}
+        />
 
-        <div className="mx-sheet-body pf-sheet__body">
-          <SegmentedControl
-            aria-label={t('marketplace:publishPage.sheet.tabs')}
-            variant="tray"
-            size="sm"
-            value={tab}
-            onChange={(next) => {
-              if (next !== tab) {
-                guard.invalidate()
-                if (repo.kind === 'working') setRepo({ kind: 'idle' })
-              }
-              setTab(next)
-              setZipError(null)
-              setSource(next === 'github' ? 'github' : null)
-            }}
-            options={[
-              { value: 'here', label: t('marketplace:publishPage.sheet.here') },
-              { value: 'github', label: t('marketplace:publishPage.sheet.github') },
-            ]}
-          />
-          {tab === 'here' && showLocal && (
-            <section className="pf-sec">
-              <div className="pf-lbl">
-                <span>{t('marketplace:publishFlow.sheet.here')}</span>
-                <small>{t('marketplace:publishFlow.sheet.found', { count: local.length })}</small>
+        {tab === 'here' &&
+          (local.length > 0 ? (
+            <DialogPart label={t('market.publish.which')}>
+              <div role="radiogroup" aria-label={t('market.publish.which')}>
+                <Tray>
+                  {local.map((item) => (
+                    <TrayChoice
+                      key={item.key}
+                      on={item === chosen}
+                      title={item.name}
+                      line={localLine(item)}
+                      onSelect={() => setHere(item.key)}
+                    >
+                      {stateOf(item.listed)}
+                    </TrayChoice>
+                  ))}
+                </Tray>
               </div>
-              <div className="pf-cards" data-cols="2">
-                {local.map((item) => (
-                  <PickCard
-                    key={item.key}
-                    tile={item.tile}
-                    name={item.name}
-                    line={lineOf(item)}
-                    pill={item.listed ? t('marketplace:publishFlow.sheet.newVersion') : null}
-                    onClick={() => reviewLocal(item)}
+            </DialogPart>
+          ) : (
+            <div className="mkt-drop">
+              <Icon icon={FolderOpenIcon} size={22} />
+              <span>{t('publishFlow.sheet.manifests')}</span>
+              {folderButton}
+            </div>
+          ))}
+        {tab === 'here' && zipError && <MarketDialogError>{zipError}</MarketDialogError>}
+
+        {tab === 'github' && (
+          <>
+            <DialogPart label={t('market.add.repository')}>
+              <form className="mkt-f" onSubmit={submitRepo}>
+                <label className="mkt-in">
+                  <input
+                    autoFocus
+                    spellCheck={false}
+                    autoComplete="off"
+                    aria-label={t('publishFlow.sheet.source.github')}
+                    placeholder={t('market.add.repositoryPlaceholder')}
+                    value={url}
+                    onChange={(event) => setUrl(event.target.value)}
                   />
-                ))}
-              </div>
-            </section>
-          )}
-
-          {tab === 'here' && (
-            <section className="pf-sec">
-              <div className="pf-lbl">
-                <span>{t('marketplace:publishFlow.sheet.elsewhere')}</span>
-              </div>
-              <div className="pf-cards" data-cols="2">
-                <PickCard
-                  kind="source"
-                  tile={<Icon icon={Folder01Icon} size={18} />}
-                  name={folderCardText}
-                  line={folderCardLine}
-                  on={localDesktop ? source === 'folder' : undefined}
-                  busy={zipBusy}
-                  disabled={zipBusy}
-                  onClick={() => {
-                    if (localDesktop) toggle('folder')
-                    else if (isWeb) void pickWebZip()
-                    else pickLocalFolder()
-                  }}
-                />
-                <PickCard
-                  kind="source"
-                  tile={<Icon icon={Message01Icon} size={18} />}
-                  name={t('marketplace:publishFlow.sheet.source.agent')}
-                  line={t('marketplace:publishFlow.sheet.source.agentLine')}
-                  onClick={() => {
-                    closeSheet()
-                    askAgent(t('marketplace:published.askPrompt'), null)
-                  }}
-                />
-              </div>
-              {zipError && (
-                <FlowError
-                  title={t('marketplace:publishFlow.sheet.error.zip')}
-                  message={zipError}
-                />
-              )}
-            </section>
-          )}
-
-          {source === 'folder' && localDesktop && (
-            <section className="pf-sec pf-pick">
-              <Button size="md" variant="secondary" onClick={pickLocalFolder}>
-                {t('marketplace:publishFlow.sheet.menu.folder')}
-              </Button>
-              <Button size="md" variant="secondary" onClick={pickDesktopZip}>
-                {t('marketplace:publishFlow.sheet.menu.zip')}
-              </Button>
-            </section>
-          )}
-
-          {tab === 'github' && (
-            <section className="pf-sec">
-              <form className="pf-url" onSubmit={submitRepo}>
-                <input
-                  autoFocus
-                  spellCheck={false}
-                  autoComplete="off"
-                  aria-label={t('marketplace:publishFlow.sheet.source.github')}
-                  placeholder={t('marketplace:publishFlow.sheet.githubPlaceholder')}
-                  value={url}
-                  onChange={(event) => setUrl(event.target.value)}
-                />
-                <Button
-                  size="md"
-                  variant="primary"
+                </label>
+                <MarketButton
                   type="submit"
-                  loading={repo.kind === 'working'}
+                  look={repo.kind === 'found' ? 'plain' : 'main'}
+                  busy={working}
                   disabled={!url.trim() || staging}
                 >
-                  {t('marketplace:publishFlow.sheet.fetch')}
-                </Button>
+                  {t('market.add.look')}
+                </MarketButton>
               </form>
-              {repo.kind === 'failed' && (
-                <FlowError
-                  title={repo.title}
-                  message={repo.message}
-                  problems={repo.problems}
-                  action={
-                    <Button size="sm" variant="secondary" onClick={() => void fetchRepo()}>
-                      {t('marketplace:publishFlow.sheet.error.again')}
-                    </Button>
-                  }
-                />
-              )}
-              {repo.kind === 'found' && (
-                <>
-                  <div className="pf-lbl">
-                    <span>
-                      {t('marketplace:publishFlow.sheet.foundIn', {
-                        count: repo.items.length,
-                        source: repo.source,
-                      })}
-                    </span>
-                    <small>{t('marketplace:publishFlow.sheet.pickSome')}</small>
-                  </div>
-                  <div className="pf-cards" data-cols="2">
-                    {repo.items.map((item) => {
-                      const listed = listedAs(mine, item, repo.source)
-                      return (
-                        <PickCard
-                          key={`${item.kind}:${item.subpath}`}
-                          tile={
-                            <ItemTile
-                              subject={listingSubject({
-                                kind: item.kind,
-                                slug: item.slug ?? item.subpath,
-                              })}
-                              size="compact"
-                            />
-                          }
-                          name={item.name}
-                          line={`${kindName(item.kind)} · ${item.subpath || repo.source}`}
-                          pill={listed ? t('marketplace:publishFlow.sheet.newVersion') : null}
-                          on={picked.has(item.subpath)}
-                          disabled={staging}
-                          onClick={() => togglePick(item.subpath)}
-                        />
-                      )
-                    })}
-                  </div>
-                  {repo.github?.follow && (
-                    <div className="pf-follow">
-                      <div className="pf-lbl">
-                        <span>{t('marketplace:githubSource.follow.label')}</span>
-                      </div>
-                      {release && (
-                        <SegmentedControl
-                          aria-label={t('marketplace:githubSource.follow.label')}
-                          variant="tray"
-                          size="sm"
-                          value={repo.github.follow}
-                          onChange={(next) => void fetchRepo(repo.url, next)}
-                          options={[
-                            {
-                              value: 'release',
-                              label: t('marketplace:githubSource.follow.release'),
-                            },
-                            { value: 'branch', label: t('marketplace:githubSource.follow.branch') },
-                          ]}
-                        />
+            </DialogPart>
+            {repo.kind === 'failed' && !working && (
+              <div>
+                <ItemAlert tone="red" title={repo.title} line={repo.message}>
+                  <MarketButton onClick={() => void fetchRepo()}>
+                    {t('publishFlow.sheet.error.again')}
+                  </MarketButton>
+                </ItemAlert>
+                <ProblemList problems={repo.problems} />
+              </div>
+            )}
+            {repo.kind === 'found' && (
+              <>
+                <DialogPart
+                  label={
+                    <span className="mkt-label-row">
+                      {t('market.publish.which')}
+                      {repo.items.length > 1 && (
+                        <button
+                          type="button"
+                          className="mkt-link"
+                          aria-pressed={several}
+                          onClick={() => {
+                            setSeveral(!several)
+                            // Back to one keeps the first of those picked.
+                            const [first] = repo.items.filter((item) => picked.has(item.subpath))
+                            if (several && first) setPicked(new Set([first.subpath]))
+                          }}
+                        >
+                          {t(several ? 'market.publish.onlyOne' : 'market.publish.several')}
+                        </button>
                       )}
-                      <p>
-                        {repo.github.follow === 'release'
-                          ? t('marketplace:githubSource.follow.releaseLine', {
-                              tag: repo.github.tag,
-                            })
-                          : t('marketplace:githubSource.follow.branchLine')}
-                      </p>
+                    </span>
+                  }
+                >
+                  <div
+                    role={several ? 'group' : 'radiogroup'}
+                    aria-label={t('market.publish.which')}
+                  >
+                    <Tray>
+                      {repo.items.map((item) => (
+                        <TrayChoice
+                          key={`${item.kind}:${item.subpath}`}
+                          many={several}
+                          on={picked.has(item.subpath)}
+                          disabled={staging || working}
+                          title={item.name}
+                          line={`${kindName(item.kind)} · ${item.subpath || repo.source}`}
+                          onSelect={() => pick(item.subpath)}
+                        >
+                          {stateOf(listedAs(mine, item, repo.source))}
+                        </TrayChoice>
+                      ))}
+                    </Tray>
+                  </div>
+                </DialogPart>
+                {follow && (
+                  <DialogPart label={t('market.publish.newVersions')}>
+                    <div
+                      className="mkt-2"
+                      role="group"
+                      aria-label={t('market.publish.newVersions')}
+                    >
+                      <button
+                        type="button"
+                        className="mkt-opt"
+                        aria-pressed={follow === 'release'}
+                        disabled={!canFollowRelease || staging}
+                        title={canFollowRelease ? undefined : t('market.publish.noRelease')}
+                        onClick={() => {
+                          if (follow !== 'release') void fetchRepo(repo.url, 'release')
+                        }}
+                      >
+                        <b>{t('market.publish.followReleases')}</b>
+                        <small>{t('market.publish.followReleasesLine')}</small>
+                      </button>
+                      <button
+                        type="button"
+                        className="mkt-opt"
+                        aria-pressed={follow === 'branch'}
+                        disabled={staging}
+                        onClick={() => {
+                          if (follow !== 'branch') void fetchRepo(repo.url, 'branch')
+                        }}
+                      >
+                        <b>{t('market.publish.followBranch')}</b>
+                        <small>{t('market.publish.followBranchLine')}</small>
+                      </button>
                     </div>
+                  </DialogPart>
+                )}
+                {need && access && access.state !== 'unknown' && access.state !== 'unsupported' && (
+                  <ItemAlert title={t(`githubSource.access.${access.state}`)}>
+                    <GithubNeedAction need={need} onLeave={closeSheet} />
+                  </ItemAlert>
+                )}
+              </>
+            )}
+          </>
+        )}
+      </MarketDialogBody>
+      <MarketDialogFoot
+        start={
+          tab === 'here' && (
+            <MarketPick
+              className="mkt-foot-pick"
+              label={t('publishFlow.sheet.elsewhere')}
+              menuLabel={t('publishFlow.sheet.elsewhere')}
+            >
+              {(close) => (
+                <>
+                  {!isWeb && (
+                    <MarketChoice
+                      icon={Folder01Icon}
+                      label={t('publishFlow.sheet.menu.folder')}
+                      onSelect={() => {
+                        close()
+                        pickLocalFolder()
+                      }}
+                    />
                   )}
-                  {access && access.state !== 'unknown' && access.state !== 'unsupported' && (
-                    <div className="pf-access" data-tone={need ? 'warn' : undefined} role="status">
-                      <Icon icon={need ? InformationCircleIcon : Tick02Icon} size={15} />
-                      <span>{t(`marketplace:githubSource.access.${access.state}`)}</span>
-                      {need && <GithubNeedAction need={need} onLeave={closeSheet} />}
-                    </div>
+                  {(isWeb || localDesktop) && (
+                    <MarketChoice
+                      icon={FolderOpenIcon}
+                      label={t('publishFlow.sheet.menu.zip')}
+                      onSelect={() => {
+                        close()
+                        if (isWeb) void pickWebZip()
+                        else pickDesktopZip()
+                      }}
+                    />
                   )}
+                  <MarketChoice
+                    icon={Message01Icon}
+                    label={t('published.ask')}
+                    line={t('publishFlow.sheet.source.agentLine')}
+                    onSelect={() => {
+                      close()
+                      closeSheet()
+                      askAgent(t('published.askPrompt'), null)
+                    }}
+                  />
+                  <div className="mx-menu__sep" role="separator" />
+                  <MarketChoice
+                    icon={ArrowUpRight01Icon}
+                    label={t('publishFlow.sheet.formatGuide')}
+                    onSelect={() => {
+                      close()
+                      openPage(DOCS_PUBLISH_URL)
+                    }}
+                  />
                 </>
               )}
-            </section>
-          )}
-
-          {tab === 'here' && source === null && (
-            <p className="pf-note">
-              <Icon icon={InformationCircleIcon} size={14} />
-              <span>
-                {t('marketplace:publishFlow.sheet.manifests')}{' '}
-                <a
-                  className="pf-link"
-                  href={DOCS_PUBLISH_URL}
-                  target="_blank"
-                  rel="noreferrer noopener"
-                >
-                  {t('marketplace:publishFlow.sheet.formatGuide')}
-                  <Icon icon={ArrowUpRight01Icon} size={12} />
-                </a>
-              </span>
-            </p>
-          )}
-        </div>
-
-        <div className="mx-sheet-foot">
-          <span className="mx-sheet-foot__note">
-            <Icon icon={InformationCircleIcon} size={14} />
-            {tab === 'github' && repo.kind === 'found' && repo.github?.commit
-              ? t('marketplace:publishFlow.sheet.pinned', {
-                  commit: repo.github.commit.slice(0, 7),
-                })
-              : t('marketplace:publishFlow.sheet.noUpload')}
-          </span>
-          <div className="mx-sheet-foot__acts">
-            <Button size="md" variant="secondary" onClick={closeSheet}>
-              {t('common:actions.cancel')}
-            </Button>
-            {tab === 'github' && repo.kind === 'found' && (
-              <Button
-                size="md"
-                variant="primary"
-                loading={staging}
-                disabled={picked.size === 0}
-                onClick={() => void reviewPicked()}
-              >
-                {t('marketplace:publishFlow.sheet.review', { count: picked.size })}
-              </Button>
-            )}
-          </div>
-        </div>
-      </SettingsDialogContent>
-    </Dialog>
+            </MarketPick>
+          )
+        }
+      >
+        <MarketButton onClick={closeSheet}>{t('market.do.cancel')}</MarketButton>
+        <MarketButton
+          look="main"
+          busy={staging || zipBusy}
+          disabled={
+            tab === 'here' ? chosen === null : repo.kind !== 'found' || picked.size === 0 || working
+          }
+          onClick={() => {
+            if (tab === 'github') void openPicked()
+            else if (chosen) openFolder(chosen.path)
+          }}
+        >
+          {tab === 'github' && picked.size > 1
+            ? t('market.publish.openDrafts', { count: picked.size, value: picked.size })
+            : t('market.publish.openDraft')}
+        </MarketButton>
+      </MarketDialogFoot>
+    </MarketDialog>
   )
 }

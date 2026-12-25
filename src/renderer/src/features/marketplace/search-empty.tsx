@@ -15,22 +15,6 @@ function useClearSearch(): () => void {
   return () => useMarketplaceStore.setState({ query: '' })
 }
 
-export function SearchNothing({ title, text }: { title: string; text: string }) {
-  const { t } = useTranslation('marketplace')
-  const clear = useClearSearch()
-  return (
-    <EmptyState
-      title={title}
-      text={text}
-      action={
-        <Button size="sm" variant="secondary" onClick={clear}>
-          {t('search.clear')}
-        </Button>
-      }
-    />
-  )
-}
-
 export function SearchFailed({ query, buckets }: { query: string; buckets: SearchBuckets }) {
   const { t } = useTranslation('marketplace')
   const { t: tc } = useTranslation('common')

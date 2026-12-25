@@ -224,8 +224,8 @@ export function useMarketAddController(): MarketAddController {
                   tone: 'warning',
                 })
               } else {
-                avatarPackReady(scope, res.pack.name)
-                if (single) setMarketplaceTab('installed', 'avatars')
+                avatarPackReady(res.pack.name)
+                if (single) setMarketplaceTab('installed', 'themes')
               }
             } catch (error) {
               toast(

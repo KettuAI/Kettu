@@ -1,187 +1,287 @@
-// The centred panel Publish opens: who can see it, the publisher name on a first publish, and the
-// checks that ran. A person clicks its button every time; nothing publishes without it.
+// The last look before a first version goes out: who can see it, the publisher name an account
+// takes with its first publish, and the checks that ran. Nothing is sent before its button.
 
 import type { ReactNode } from 'react'
-import { Cancel01Icon, InformationCircleIcon } from '@hugeicons/core-free-icons'
+import { GlobeIcon, Link01Icon, LockIcon } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
-import type { MarketProblem, PublishVisibility } from '@shared/market-publish'
+import { languageState, sameCode } from '@shared/market-listing-text'
+import type { PublishVisibility } from '@shared/market-publish'
 import { Icon } from '@renderer/components/affect/app-shell'
-import { Button } from '@renderer/components/affect/button'
-import { Dialog } from '@renderer/components/ui/dialog'
-import { SettingsDialogContent } from '@renderer/features/settings/settings-dialog'
-import { VisibilityCards, type VisibilityCard } from './publish-page'
-import { CheckIcon, FlowError } from './publish-parts'
+import { GithubNeedAction } from './github-need'
+import { ItemAlert } from './item-frame'
+import {
+  DialogPart,
+  MarketDialog,
+  MarketDialogBody,
+  MarketDialogFoot,
+  MarketDialogHead,
+} from './market-dialog'
+import { MarketButton, Tray, TrayLine } from './market-ui'
+import { listed, spaced } from './publish-words'
+import { languageName } from './publish-language'
+import { CheckMark, ProblemList } from './publish-parts'
 import type { CheckRow } from './publish-review-model'
+import type { PublishReview } from './publish-review-state'
 
 /** What went wrong stands below the checks, out of sight in a short window. */
 const reveal = (element: HTMLElement | null) => element?.scrollIntoView({ block: 'nearest' })
 
-export function PublishPanel({
-  tile,
-  name,
-  sub,
-  visibility,
-  cards,
-  onVisibility,
-  handle,
-  onHandle,
-  handleInvalid,
-  checks,
-  languages,
-  busy,
-  failure,
-  submitLabel,
-  onCancel,
-  onSubmit,
+/** Three cards for who can see a listing. */
+export function VisibilityPick({
+  value,
+  link = true,
+  onPick,
 }: {
-  tile: ReactNode
-  name: string
-  sub: string
-  visibility: PublishVisibility
-  /** The visibilities to pick from; none on a new version, which keeps its listing's. */
-  cards: VisibilityCard[]
-  onVisibility: (value: PublishVisibility) => void
-  /** The publisher name, asked only on the account's first publish. */
-  handle: string | null
-  onHandle: (value: string) => void
-  handleInvalid: boolean
-  checks: CheckRow[]
-  /** The line on languages: which are the publisher's and which machine translations. */
-  languages: { title: string; line: string } | null
-  busy: boolean
-  failure: { message: string; problems: MarketProblem[]; action?: ReactNode } | null
-  submitLabel: string
-  onCancel: () => void
-  onSubmit: () => void
+  value: PublishVisibility
+  /** Whether the service keeps a listing only its link opens. */
+  link?: boolean
+  onPick: (next: PublishVisibility) => void
 }) {
-  const { t } = useTranslation(['marketplace', 'session', 'common'])
+  const { t } = useTranslation('marketplace')
+  const cards = [
+    {
+      value: 'public',
+      icon: GlobeIcon,
+      title: t('market.publish.everyone'),
+      line: t('market.publish.everyoneLine'),
+      more: t('publishPage.panel.publicLine'),
+    },
+    {
+      value: 'link',
+      icon: Link01Icon,
+      title: t('market.publish.link'),
+      line: t('market.publish.linkLine'),
+      more: t('publishPage.panel.linkLine'),
+    },
+    {
+      value: 'private',
+      icon: LockIcon,
+      title: t('market.publish.mine'),
+      line: t('market.publish.mineLine'),
+      more: t('publishPage.panel.privateLine'),
+    },
+  ] as const
+  const shown = cards.filter((card) => link || card.value !== 'link')
   return (
-    <Dialog protected surface="publish" open onOpenChange={(open) => !open && !busy && onCancel()}>
-      <SettingsDialogContent className="mx-sheet-dialog pp-panel">
-        <header className="mx-sheet-head">
-          <span className="pp-panel__tile">{tile}</span>
-          <div className="mx-sheet-head__text">
-            <h2 className="mx-sheet-head__title">
-              {t('marketplace:publishPage.panel.title', { name })}
-            </h2>
-            <p className="mx-sheet-head__sub">{sub}</p>
-          </div>
-          <button
-            type="button"
-            className="mx-sheet-head__close"
-            aria-label={t('common:actions.close')}
-            disabled={busy}
-            onClick={onCancel}
-          >
-            <Icon icon={Cancel01Icon} size={16} />
-          </button>
-        </header>
+    <div
+      className={shown.length === 3 ? 'mkt-3' : 'mkt-2'}
+      role="group"
+      aria-label={t('market.publish.who')}
+    >
+      {shown.map((card) => (
+        <button
+          key={card.value}
+          type="button"
+          className="mkt-opt"
+          aria-pressed={value === card.value}
+          title={card.more}
+          onClick={() => onPick(card.value)}
+        >
+          <Icon icon={card.icon} size={16} />
+          <b>{card.title}</b>
+          <small>{card.line}</small>
+        </button>
+      ))}
+    </div>
+  )
+}
 
-        <div className="mx-sheet-body pp-panel__body">
-          {cards.length > 0 && (
-            <section>
-              <div className="pp-lbl">{t('marketplace:publishPage.panel.who')}</div>
-              <VisibilityCards
-                cards={cards}
-                value={visibility}
-                onChange={onVisibility}
-                label={t('marketplace:publishPage.panel.who')}
+/** Why it was not published, with the way on where there is one. */
+export function PublishFailure({
+  review,
+  name,
+  onLeave,
+}: {
+  review: PublishReview
+  name: string
+  onLeave: () => void
+}) {
+  const { t } = useTranslation('marketplace')
+  const { failure } = review
+  if (!failure) return null
+  return (
+    <div ref={reveal} className="mkt-failure">
+      <ItemAlert
+        tone="red"
+        title={t('publishFlow.review.publishFailed', { name })}
+        line={failure.message}
+      >
+        {failure.need && (
+          <GithubNeedAction
+            need={failure.need}
+            onLeave={onLeave}
+            {...(review.fresh
+              ? {
+                  onOnlyYou: () => {
+                    review.pickVisibility('private')
+                    review.setFailure(null)
+                  },
+                }
+              : {})}
+          />
+        )}
+      </ItemAlert>
+      <ProblemList problems={failure.problems} />
+    </div>
+  )
+}
+
+interface CheckLine {
+  key: string
+  state: CheckRow['state']
+  title: string
+  lines?: readonly string[]
+  mono?: boolean
+}
+
+/** The checks worth a word: what passed in short, and what an install runs or needs in full. */
+function useCheckLines(review: PublishReview): CheckLine[] {
+  const { t } = useTranslation('marketplace')
+  const { rows, ask, text, languages } = review
+  const own = text
+    ? languages
+        .filter((code) => ['original', 'confirmed'].includes(languageState(text, code)))
+        // English is the one every listing needs, so it is named first.
+        .sort((a, b) => Number(sameCode(b, 'en')) - Number(sameCode(a, 'en')))
+        .map(languageName)
+    : []
+  return [
+    ...rows.flatMap((row): CheckLine[] => {
+      if (row.id === 'scan') return []
+      if (row.state !== 'ok') {
+        return [
+          { key: row.id, state: row.state, title: row.title, lines: row.lines, mono: row.mono },
+        ]
+      }
+      if (row.id === 'manifest' && ask?.manifest) {
+        return [
+          {
+            key: row.id,
+            state: row.state,
+            title: t('market.publish.checkFile', { file: ask.manifest }),
+          },
+        ]
+      }
+      return row.id === 'secrets'
+        ? [{ key: row.id, state: row.state, title: t('market.publish.checkKeys') }]
+        : []
+    }),
+    ...(own.length > 0
+      ? [
+          {
+            key: 'languages',
+            state: 'ok' as const,
+            title:
+              own.length === 1
+                ? t('market.publish.checkLanguage', { language: own[0] })
+                : spaced(t('market.publish.checkLanguages', { list: listed(own) })),
+          },
+        ]
+      : []),
+  ]
+}
+
+export function SubmitDialog({
+  review,
+  tile,
+  kindLabel,
+}: {
+  review: PublishReview
+  tile: ReactNode
+  kindLabel: string
+}) {
+  const { t } = useTranslation(['marketplace', 'session'])
+  const checks = useCheckLines(review)
+  const { ask, text, visibility, busy } = review
+  if (!ask || !text) return null
+  const name = text.texts[text.original]?.name ?? ask.item.name
+  const close = () => review.setPanel(false)
+  return (
+    <MarketDialog
+      open
+      onOpenChange={(open) => !open && !busy && close()}
+      width="wide"
+      surface="publish"
+    >
+      <MarketDialogHead
+        tile={tile}
+        title={t('marketplace:publishPage.panel.title', { name })}
+        line={[kindLabel, ask.version, t('marketplace:market.publish.first')]
+          .filter(Boolean)
+          .join(' · ')}
+      />
+      <MarketDialogBody>
+        {/* A listing that exists keeps who may see it, which its own page changes. */}
+        {!review.newVersion && (
+          <DialogPart label={t('marketplace:market.publish.who')}>
+            <VisibilityPick
+              value={visibility}
+              link={review.textApi || visibility === 'link'}
+              onPick={review.pickVisibility}
+            />
+          </DialogPart>
+        )}
+        {ask.publisher && (
+          <DialogPart label={t('session:marketPublish.publisherName')}>
+            <label className="mkt-in" data-invalid={review.handleIssue || undefined}>
+              <span aria-hidden>@</span>
+              <input
+                type="text"
+                autoComplete="off"
+                spellCheck={false}
+                maxLength={32}
+                value={review.handle}
+                aria-label={t('session:marketPublish.publisherName')}
+                aria-invalid={review.handleIssue || undefined}
+                onChange={(event) => review.writeHandle(event.target.value.toLowerCase())}
               />
-            </section>
-          )}
-
-          {handle !== null && (
-            <section>
-              <div className="pp-lbl">
-                <label htmlFor="pp-handle">{t('session:marketPublish.publisherName')}</label>
-                <small>{t('marketplace:publishPage.panel.handleOnce')}</small>
-              </div>
-              <span className="pf-input pf-input--handle" data-invalid={handleInvalid || undefined}>
-                <span aria-hidden="true">@</span>
-                <input
-                  id="pp-handle"
-                  type="text"
-                  autoComplete="off"
-                  spellCheck={false}
-                  maxLength={32}
-                  value={handle}
-                  aria-invalid={handleInvalid}
-                  onChange={(event) => onHandle(event.target.value.toLowerCase())}
-                />
-              </span>
-              <p className="pp-help" data-invalid={handleInvalid || undefined}>
-                {handleInvalid
-                  ? t('session:marketPublish.handleInvalid')
-                  : t('marketplace:publishPage.panel.handleHint')}
-              </p>
-            </section>
-          )}
-
-          <section>
-            <div className="pp-lbl">{t('marketplace:publishPage.panel.checks')}</div>
-            <ul className="pp-checks">
-              {checks
-                .filter((row) => row.id !== 'scan')
-                .map((row) => (
-                  <li key={row.id} data-state={row.state}>
-                    <CheckIcon state={row.state} />
-                    <span>
-                      <b>{row.title}</b>
-                      {row.lines.slice(0, 3).map((line) => (
-                        <small key={line} data-mono={row.mono || undefined} data-selectable="">
-                          {line}
-                        </small>
-                      ))}
+            </label>
+            <p className="mkt-help" data-invalid={review.handleIssue || undefined}>
+              {review.handleIssue
+                ? t('session:marketPublish.handleInvalid')
+                : t('marketplace:publishPage.panel.handleHint')}
+            </p>
+          </DialogPart>
+        )}
+        <DialogPart label={t('marketplace:market.publish.checks')}>
+          <Tray>
+            {checks.map((check) => (
+              <TrayLine
+                key={check.key}
+                icon={<CheckMark state={check.state} />}
+                title={check.title}
+                line={
+                  check.lines &&
+                  check.lines.length > 0 &&
+                  check.lines.slice(0, 3).map((line) => (
+                    <span key={line} className="block" data-selectable="">
+                      {check.mono ? <code>{line}</code> : line}
                     </span>
-                  </li>
-                ))}
-              {languages && (
-                <li data-state="ok">
-                  <CheckIcon state="ok" />
-                  <span>
-                    <b>{languages.title}</b>
-                    <small>{languages.line}</small>
-                  </span>
-                </li>
-              )}
-            </ul>
-          </section>
-
-          {failure && (
-            <div ref={reveal}>
-              <FlowError
-                title={t('marketplace:publishFlow.review.publishFailed', { name })}
-                message={failure.message}
-                problems={failure.problems}
-                action={failure.action}
+                  ))
+                }
               />
-            </div>
+            ))}
+          </Tray>
+        </DialogPart>
+        <PublishFailure review={review} name={name} onLeave={close} />
+      </MarketDialogBody>
+      <MarketDialogFoot>
+        <MarketButton disabled={busy} onClick={close}>
+          {t('marketplace:market.do.cancel')}
+        </MarketButton>
+        <MarketButton
+          look="main"
+          busy={busy}
+          disabled={review.handleIssue || !review.ready}
+          onClick={() => void review.publish()}
+        >
+          {t(
+            visibility === 'private'
+              ? 'marketplace:market.publish.title'
+              : 'marketplace:market.publish.submit',
           )}
-        </div>
-
-        <div className="mx-sheet-foot">
-          <span className="mx-sheet-foot__note">
-            <Icon icon={InformationCircleIcon} size={14} />
-            {visibility === 'private'
-              ? t('marketplace:publishPage.panel.notePrivate')
-              : t('marketplace:publishPage.panel.note')}
-          </span>
-          <div className="mx-sheet-foot__acts">
-            <Button size="md" variant="secondary" disabled={busy} onClick={onCancel}>
-              {t('common:actions.cancel')}
-            </Button>
-            <Button
-              size="md"
-              variant="primary"
-              loading={busy}
-              disabled={handleInvalid}
-              onClick={onSubmit}
-            >
-              {submitLabel}
-            </Button>
-          </div>
-        </div>
-      </SettingsDialogContent>
-    </Dialog>
+        </MarketButton>
+      </MarketDialogFoot>
+    </MarketDialog>
   )
 }
