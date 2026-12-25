@@ -29,13 +29,14 @@ import { validateThemePackage } from '@shared/theme-package'
 import {
   THEME_PACKAGE_MAX_BYTES,
   THEME_PACKAGE_MAX_FILES,
+  type ThemeFileError,
   type ThemeGithubSource,
   type ThemeMode,
 } from '@shared/themes'
 import { WORKFLOW_FILE_BYTES } from '@shared/workflow'
 import { hostFetch } from '../network'
 import { HostError } from '../errors'
-import { t } from '../i18n'
+import { t, tSettings } from '../i18n'
 import { HARNESS_MANIFESTS } from '../plugins/convert'
 import { readPublished } from '../plugins/local-package'
 import { MANIFEST_FILE, readPackage, safePackagePath, type PackageFile } from '../plugins/package'
@@ -338,6 +339,37 @@ function inspectPluginFiles(
   }
 }
 
+function formatThemeFileError(error: ThemeFileError): string {
+  let message: string
+  switch (error.code) {
+    case 'invalid-field':
+    case 'invalid-color':
+      message = tSettings(`appearance.theme.errors.${error.code}`, { path: error.path })
+      break
+    case 'missing-variant':
+      message = tSettings('appearance.theme.errors.missing-variant', { variant: error.variant })
+      break
+    case 'newer-kettu':
+      message = tSettings('appearance.theme.errors.newer-kettu', { version: error.version })
+      break
+    case 'missing-asset':
+      message = tSettings('appearance.theme.errors.missing-asset', { asset: error.asset })
+      break
+    case 'css-at-rule':
+      message = tSettings('appearance.theme.errors.css-at-rule', { rule: error.rule })
+      break
+    default:
+      message = tSettings(`appearance.theme.errors.${error.code}`)
+      break
+  }
+  const readable = message.replace(/^it\b/, 'It')
+  if ('file' in error && error.file) {
+    const loc = error.line ? `${error.file}:${error.line}` : error.file
+    return `${readable} (${loc})`
+  }
+  return readable
+}
+
 function inspectThemeFiles(
   files: readonly { path: string; data: Buffer }[],
   subpath: string,
@@ -362,12 +394,6 @@ function inspectThemeFiles(
   }
   const checked = validateThemePackage(files)
   if (!checked.ok) {
-    const reason =
-      'path' in checked.error
-        ? `${checked.error.code} (${checked.error.path})`
-        : 'asset' in checked.error
-          ? `${checked.error.code} (${checked.error.asset})`
-          : checked.error.code
     return {
       key: itemKey('theme', subpath),
       kind: 'theme',
@@ -378,7 +404,7 @@ function inspectThemeFiles(
       isFile,
       summary: { fileCount: files.length, bytes },
       valid: false,
-      problem: reason,
+      problem: formatThemeFileError(checked.error),
     }
   }
   const { theme, format, cssText, assets } = checked.pkg
@@ -1202,13 +1228,10 @@ export async function extractGithubThemeFiles(
   const themeRelevant = filterThemePackageFiles(rawFiles)
   const checked = validateThemePackage(themeRelevant)
   if (!checked.ok) {
-    const reason =
-      'path' in checked.error
-        ? `${checked.error.code} (${checked.error.path})`
-        : 'asset' in checked.error
-          ? `${checked.error.code} (${checked.error.asset})`
-          : checked.error.code
-    throw new HostError('invalid_params', `Theme validation failed: ${reason}`)
+    throw new HostError(
+      'invalid_params',
+      `Theme validation failed: ${formatThemeFileError(checked.error)}`,
+    )
   }
 
   const github: ThemeGithubSource = {
@@ -1581,49 +1604,55 @@ async function inspectLocalFile(
   targetPath: string,
   appVersion: string,
   keep?: KeepArchive,
-): Promise<MarketInspectItem[]> {
+): Promise<{ items: MarketInspectItem[]; problem?: string }> {
   const base = path.basename(targetPath)
   const lower = base.toLowerCase()
   const stat = await lstat(targetPath)
 
   if (lower.endsWith('.mcpb')) {
     if (stat.size > PUBLISH_LIMITS.bytes) {
-      return [
-        {
-          key: itemKey('mcp-server', ''),
-          kind: 'mcp-server',
-          name: base,
-          version: null,
-          description: null,
-          subpath: '',
-          localPath: targetPath,
-          isFile: true,
-          valid: false,
-          problem: 'MCP bundle exceeds size limit.',
-        },
-      ]
+      return {
+        items: [
+          {
+            key: itemKey('mcp-server', ''),
+            kind: 'mcp-server',
+            name: base,
+            version: null,
+            description: null,
+            subpath: '',
+            localPath: targetPath,
+            isFile: true,
+            valid: false,
+            problem: 'MCP bundle exceeds size limit.',
+          },
+        ],
+      }
     }
-    return [
-      { ...(await inspectBundle(await readFile(targetPath), '', base)), localPath: targetPath },
-    ]
+    return {
+      items: [
+        { ...(await inspectBundle(await readFile(targetPath), '', base)), localPath: targetPath },
+      ],
+    }
   }
 
   if (lower.endsWith('.yaml') || lower.endsWith('.yml')) {
     if (stat.size > WORKFLOW_FILE_BYTES) {
-      return [
-        {
-          key: itemKey('workflow', ''),
-          kind: 'workflow',
-          name: base,
-          version: null,
-          description: null,
-          subpath: '',
-          localPath: targetPath,
-          isFile: true,
-          valid: false,
-          problem: 'Workflow file exceeds size limit.',
-        },
-      ]
+      return {
+        items: [
+          {
+            key: itemKey('workflow', ''),
+            kind: 'workflow',
+            name: base,
+            version: null,
+            description: null,
+            subpath: '',
+            localPath: targetPath,
+            isFile: true,
+            valid: false,
+            problem: 'Workflow file exceeds size limit.',
+          },
+        ],
+      }
     }
     const wfBytes = await readFile(targetPath)
     const item = inspectWorkflowBuffer(
@@ -1635,27 +1664,49 @@ async function inspectLocalFile(
     )
     item.localPath = targetPath
     if (item.valid) item.workflowText = wfBytes.toString('utf8')
-    return [item]
+    return { items: [item] }
   }
 
   if (lower.endsWith('.json')) {
     if (stat.size > THEME_PACKAGE_MAX_BYTES) {
-      return [
-        {
-          key: itemKey('theme', ''),
-          kind: 'theme',
-          name: base,
-          version: null,
-          description: null,
-          subpath: '',
-          localPath: targetPath,
-          isFile: true,
-          valid: false,
-          problem: 'File exceeds size limit.',
-        },
-      ]
+      return {
+        items: [
+          {
+            key: itemKey('theme', ''),
+            kind: 'theme',
+            name: base,
+            version: null,
+            description: null,
+            subpath: '',
+            localPath: targetPath,
+            isFile: true,
+            valid: false,
+            problem: 'File exceeds size limit.',
+          },
+        ],
+      }
     }
     const data = await readFile(targetPath)
+    if (lower === 'server.json') {
+      const serverItem = inspectServerFile({ path: 'server.json', data }, '', 'server', null, true)
+      serverItem.localPath = targetPath
+      return { items: [serverItem] }
+    }
+    const checked = validateThemePackage([{ path: 'theme.json', data }])
+    if (!checked.ok) {
+      if (checked.error.code === 'not-json') {
+        return {
+          items: [],
+          problem: t('plugins.jsonInvalid', { file: base, line: checked.error.line ?? 1 }),
+        }
+      }
+      if (lower === MANIFEST_FILE) {
+        return { items: [], problem: t('plugins.jsonPluginFile', { file: base }) }
+      }
+      if (checked.error.code === 'not-theme') {
+        return { items: [], problem: t('plugins.jsonUnrecognized', { file: base }) }
+      }
+    }
     const themeItem = inspectThemeFiles(
       [{ path: 'theme.json', data }],
       '',
@@ -1663,17 +1714,8 @@ async function inspectLocalFile(
       null,
       true,
     )
-    if (themeItem.valid) {
-      themeItem.localPath = targetPath
-      return [themeItem]
-    }
-    if (lower === 'server.json') {
-      const serverItem = inspectServerFile({ path: 'server.json', data }, '', 'server', null, true)
-      serverItem.localPath = targetPath
-      return [serverItem]
-    }
     themeItem.localPath = targetPath
-    return [themeItem]
+    return { items: [themeItem] }
   }
 
   if (lower.endsWith('.zip')) {
@@ -1692,38 +1734,39 @@ async function inspectLocalFile(
     if (files.some((file) => file.path === 'theme.json')) {
       const item = inspectThemeFiles(files, '', fallback, null, true)
       item.localPath = targetPath
-      return [item]
+      return { items: [item] }
     }
     if (files.some((file) => file.path === MANIFEST_FILE)) {
       const pkgFiles: PackageFile[] = files.map((file) => ({ ...file, mode: 0o644 }))
       const item = inspectPluginFiles(pkgFiles, '', appVersion, fallback, null, readPublished)
       item.isFile = true
-      return keepZipItems(targetPath, fallback, files, [item], keep)
+      return { items: await keepZipItems(targetPath, fallback, files, [item], keep) }
     }
     if (files.some((file) => file.path === SKILL_FILE)) {
       const item = inspectSkillFiles(files, '', fallback, null)
       item.isFile = true
-      return keepZipItems(targetPath, fallback, files, [item], keep)
+      return { items: await keepZipItems(targetPath, fallback, files, [item], keep) }
     }
     if (files.some((file) => file.path === 'workflow.yaml')) {
       const wf = files.find((file) => file.path === 'workflow.yaml')!
       const item = inspectWorkflowBuffer(wf.data, '', fallback, null, true)
       item.localPath = targetPath
       if (item.valid) item.workflowText = wf.data.toString('utf8')
-      return [item]
+      return { items: [item] }
     }
     if (files.some((file) => file.path === 'server.json')) {
       const srv = files.find((file) => file.path === 'server.json')!
       const item = inspectServerFile(srv, '', fallback, null, true)
       item.localPath = targetPath
-      return [item]
+      return { items: [item] }
     }
     const nested = nestedPluginsItem(files, fallback)
     const items = [...(nested ? [nested] : []), ...zipSkillItems(files)]
-    return keepZipItems(targetPath, fallback, files, items, keep)
+    const kept = await keepZipItems(targetPath, fallback, files, items, keep)
+    return { items: kept, ...(kept.length === 0 ? { problem: t('plugins.zipEmpty') } : {}) }
   }
 
-  return []
+  return { items: [] }
 }
 
 /**
@@ -1746,13 +1789,12 @@ export async function inspectLocalPath(
     throw new HostError('invalid_params', 'Symlinks are not allowed as package roots.')
   }
   if (info.isFile()) {
-    const items = await inspectLocalFile(targetPath, appVersion, keep)
-    const empty = items.length === 0 && targetPath.toLowerCase().endsWith('.zip')
+    const { items, problem } = await inspectLocalFile(targetPath, appVersion, keep)
     return {
       path: targetPath,
       isFile: true,
       items,
-      ...(empty ? { problem: t('plugins.zipEmpty') } : {}),
+      ...(problem ? { problem } : {}),
     }
   }
   if (!info.isDirectory()) {
