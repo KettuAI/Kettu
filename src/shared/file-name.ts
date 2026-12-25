@@ -234,8 +234,15 @@ function splitPreservedExtension(
   return { stem: value.slice(0, lastDot), ext }
 }
 
+// Strip bidirectional formatting controls, zero-width space, word joiner, and BOM.
+// Keep U+200C (ZWNJ) and U+200D (ZWJ) for scripts like Persian/Hindi and emoji ZWJ sequences.
+const INVISIBLE_FORMAT_CHARS = /[\u061c\u200b\u200e\u200f\u202a-\u202e\u2060\u2066-\u2069\ufeff]/g
+
 function sanitizeName(value: string, maxBytes: number): string {
-  const cleaned = value.toWellFormed().replace(/[<>:"/\\|?*\p{Cc}]/gu, '-')
+  const cleaned = value
+    .toWellFormed()
+    .replace(INVISIBLE_FORMAT_CHARS, '')
+    .replace(/[<>:"/\\|?*\p{Cc}]/gu, '-')
   const trimmed = cleaned.replace(/^[. ]+|[. ]+$/g, '')
   if (trimmed === '') return ''
   let candidate: string
