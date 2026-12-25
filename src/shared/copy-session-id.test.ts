@@ -34,4 +34,15 @@ describe('copyableSessionId', () => {
     expect(copySessionIdWith({ id: 'chat-empty', sessionId: null }, write)).toBe(false)
     expect(clipboard).toEqual(['kettu-1', 'bot-s1'])
   })
+
+  it('strips kettu-host:<hostId>: prefix so remote copies always yield raw wire session IDs', () => {
+    const hostA = 'a'.repeat(32)
+    expect(copyableSessionId(`kettu-host:${hostA}:sess-shared`)).toBe('sess-shared')
+    expect(
+      copyableSessionId({ id: `kettu-host:${hostA}:sess-shared`, acpSessionId: 'acp-9' }),
+    ).toBe('sess-shared')
+    expect(copyableSessionId({ id: 'chat-1', sessionId: `kettu-host:${hostA}:bot-s1` })).toBe(
+      'bot-s1',
+    )
+  })
 })

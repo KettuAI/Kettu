@@ -6,6 +6,7 @@
 import { hasActiveBackgroundWork, isActivelyRunning, type SessionSummary } from './agent-host'
 import { botDeliveryWaits } from './bot-delivery'
 import { findBotWorkRequest, type BotRequest } from './bots'
+import { rawSessionId, sessionKey } from './session-keys'
 
 const LINK_RE = /^kettu:\/\/(session|request)\/(?:([A-Za-z0-9_-]{1,128})\/)?([A-Za-z0-9_-]{1,200})$/
 export const REQUEST_ID_RE = /^req-[0-9a-f]{12}$/
@@ -68,7 +69,20 @@ const workBySession = new WeakMap<
 function requestOfSession(
   requests: Readonly<Record<string, BotRequest>>,
   sessionId: string,
+  expectedHost?: string | null,
 ): BotRequest | null {
+  if (expectedHost !== undefined) {
+    const scoped = sessionKey(expectedHost, sessionId)
+    const raw = rawSessionId(sessionId)
+    let matched: BotRequest | null = null
+    for (const req of Object.values(requests)) {
+      if (!req.sessionId) continue
+      if (req.sessionId !== scoped && rawSessionId(req.sessionId) !== raw) continue
+      if (req.targetHostId !== expectedHost) continue
+      if (!matched || req.updatedAt > matched.updatedAt) matched = req
+    }
+    return matched
+  }
   let found = workBySession.get(requests)
   if (!found) workBySession.set(requests, (found = new Map()))
   let request = found.get(sessionId)
@@ -91,14 +105,41 @@ export function findThreadRef(
 ): ThreadRefRecord | null {
   const own = <T>(records: Readonly<Record<string, T>>, id: string): T | null =>
     Object.hasOwn(records, id) ? records[id]! : null
+  const lookupSession = (rawId: string): SessionSummary | null => {
+    if (hosts) {
+      const scoped = sessionKey(hosts.expected, rawId)
+      const direct = own(sessions, scoped)
+      if (direct && hosts.ofSession(direct) === hosts.expected) return direct
+      const bare = scoped !== rawId ? own(sessions, rawId) : null
+      if (bare && hosts.ofSession(bare) === hosts.expected) return bare
+      return null
+    }
+    const direct = own(sessions, rawId)
+    let match: SessionSummary | null = direct
+    for (const candidate of Object.values(sessions)) {
+      if (candidate === direct) continue
+      if (rawSessionId(candidate.id) !== rawId) continue
+      if (match) return null
+      match = candidate
+    }
+    return match
+  }
   let session: SessionSummary | null
   let request: BotRequest | null
   if (target.kind === 'request') {
     request = own(requests, target.id)
-    session = request?.sessionId ? own(sessions, request.sessionId) : null
+    session = request?.sessionId
+      ? (own(sessions, request.sessionId) ??
+        (request.targetHostId
+          ? own(sessions, sessionKey(request.targetHostId, request.sessionId))
+          : null))
+      : null
   } else {
-    session = own(sessions, target.id)
-    request = session ? null : requestOfSession(requests, target.id)
+    session = lookupSession(target.id)
+    request = session
+      ? null
+      : (requestOfSession(requests, target.id, hosts?.expected) ??
+        (hosts ? requestOfSession(requests, target.id) : null))
   }
   if (!session && !request) return null
   if (hosts) {

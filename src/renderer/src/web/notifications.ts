@@ -30,6 +30,8 @@ export interface WebNotifyDeps {
   inFront(): boolean
   /** Brings the page forward and runs what a click opens. */
   open(command: AppCommand): void
+  /** Remote host that emitted the attention event, or null/undefined for this page's own host. */
+  hostId?: string | null
   /** Whether the host pushes this one to this browser instead. */
   pushed?(attention: HostAttention): boolean
   /** Adds to a finished turn's text that background tasks still run. */
@@ -53,7 +55,7 @@ export function notificationsProblem(
 
 /** Shows what needs the user when this browser allows it, its switch is on and the page is away. */
 export function notifyAttention(attention: HostAttention, deps: WebNotifyDeps): boolean {
-  const target = attentionTarget(attention)
+  const target = attentionTarget(attention, deps.hostId)
   const { notifications } = deps
   if (!target || !notifications || notifications.permission !== 'granted') return false
   const settings = deps.settings()

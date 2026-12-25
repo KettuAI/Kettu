@@ -12,6 +12,7 @@ import { useTranslation } from 'react-i18next'
 import { useShallow } from 'zustand/react/shallow'
 import { isActivelyRunning, type SessionSummary } from '@shared/agent-host'
 import { isWorktreeUnreadable } from '@shared/git'
+import { explicitHostOfProjectPath, hostOfSessionKey } from '@shared/session-keys'
 import type { AgentId } from '@shared/thread'
 import { useBotWorkReadOnly } from '@renderer/stores/bots'
 import { retrySession } from '@renderer/app/actions'
@@ -39,8 +40,7 @@ import { StepSentBack } from '@renderer/features/tasks/step-crumb'
 import { ProjectConfigSkippedBanner } from './project-config-banner'
 import { RestartBanner } from './restart-banner'
 import { useScrollbarGutter } from '@renderer/hooks/use-scrollbar-gutter'
-import { errorMessage, host, sessionHost } from '@renderer/lib/host'
-import { hostOfPath } from '@renderer/lib/host-paths'
+import { errorMessage, host, resolveSessionHost } from '@renderer/lib/host'
 import { isMac, isWeb } from '@renderer/lib/platform'
 import { usesModelProviders } from '@renderer/features/agents/readiness'
 import { useMissingCopy } from '@renderer/features/settings/harness-install'
@@ -139,11 +139,15 @@ export function SessionView({
   const { t } = useTranslation('session')
   const pane = usePane()
   const summary = useSessionsStore((s) => s.byId[sessionId])
+  const embeddedHostId = hostOfSessionKey(sessionId)
   const paneHostId =
-    pane?.view.kind === 'session' && pane.view.sessionId === sessionId
-      ? hostOfPath(pane.view.projectPath)
-      : undefined
-  const targetHostId = paneHostId !== undefined ? paneHostId : sessionHost(sessionId)
+    embeddedHostId !== null
+      ? embeddedHostId
+      : pane?.view.kind === 'session' && pane.view.sessionId === sessionId
+        ? explicitHostOfProjectPath(pane.view.projectPath)
+        : undefined
+  const targetHostId = paneHostId !== undefined ? paneHostId : resolveSessionHost(sessionId)
+  const targetRemoteHost = useOtherHost(typeof targetHostId === 'string' ? targetHostId : null)
   const baseHydrationKey = `${paneHostId ?? ''}\0${sessionId}`
   const [retry, setRetry] = useState<{ key: string; count: number }>({
     key: baseHydrationKey,
@@ -152,18 +156,26 @@ export function SessionView({
   const retryCount = retry.key === baseHydrationKey ? retry.count : 0
   const hydrationKey = `${baseHydrationKey}\0${retryCount}`
   const [hydration, setHydration] = useState<
-    { key: string; status: 'not_found' } | { key: string; status: 'error'; error: string } | null
+    | { key: string; status: 'not_found' }
+    | { key: string; status: 'error'; error: string; code?: 'host_unknown' }
+    | null
   >(null)
   useEffect(() => {
     if (summary) return
     let active = true
     void hydrateSessionSummaryResult(sessionId, paneHostId, {
       includeFamily: true,
-      force: retryCount > 0,
+      // Explicitly viewing or retrying a session must never be blocked by a prior negative cache.
+      force: true,
     }).then((result) => {
       if (!active) return
       if (result.status === 'error') {
-        setHydration({ key: hydrationKey, status: 'error', error: result.error })
+        setHydration({
+          key: hydrationKey,
+          status: 'error',
+          error: result.error,
+          ...(result.code ? { code: result.code } : {}),
+        })
       } else if (result.status === 'not_found' || !useSessionsStore.getState().byId[sessionId]) {
         setHydration({ key: hydrationKey, status: 'not_found' })
       } else {
@@ -176,7 +188,31 @@ export function SessionView({
   }, [summary, sessionId, paneHostId, retryCount, hydrationKey])
   if (!summary) {
     const settled = hydration?.key === hydrationKey ? hydration : null
-    if (settled?.status === 'not_found') return null
+    const triggerRetry = () =>
+      setRetry((prev) => ({
+        key: baseHydrationKey,
+        count: prev.key === baseHydrationKey ? prev.count + 1 : 1,
+      }))
+    const hostLabel = targetRemoteHost?.name ?? null
+    const failure =
+      settled?.status === 'not_found'
+        ? {
+            title: t('view.sessionNotFound'),
+            message: hostLabel
+              ? t('view.sessionNotFoundOnHost', { host: hostLabel })
+              : t('view.sessionNotFoundBody'),
+          }
+        : settled?.status === 'error'
+          ? settled.code === 'host_unknown'
+            ? {
+                title: t('view.hostUnknownTitle'),
+                message: t('view.hostUnknownBody'),
+              }
+            : {
+                title: t('view.couldntOpen'),
+                message: settled.error.trim() || t('view.hostSilent'),
+              }
+          : null
     return (
       <div className="ks-session flex h-full min-h-0 flex-col">
         {header !== undefined ? (
@@ -190,22 +226,21 @@ export function SessionView({
           </TopBar>
         )}
         <ColumnScroller>
-          {settled?.status === 'error' ? (
+          {failure ? (
             <div
               className={
                 embedded ? 'mx-auto w-full px-3 pt-4' : 'ks-thread__column mx-auto w-full px-8 pt-8'
               }
             >
               <FailedState
-                title={t('view.couldntOpen')}
-                message={settled.error.trim() || t('view.hostSilent')}
-                onRetry={() =>
-                  setRetry((prev) => ({
-                    key: baseHydrationKey,
-                    count: prev.key === baseHydrationKey ? prev.count + 1 : 1,
-                  }))
+                title={failure.title}
+                message={failure.message}
+                onRetry={triggerRetry}
+                report={
+                  targetHostId !== undefined
+                    ? { hostId: targetHostId, sessionId }
+                    : { hostId: null }
                 }
-                report={{ hostId: targetHostId, sessionId }}
               />
             </div>
           ) : (

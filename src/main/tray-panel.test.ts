@@ -22,6 +22,10 @@ class FakeWebContents extends EventEmitter {
   isOffscreen(): boolean {
     return this.offscreen
   }
+
+  isLoadingMainFrame(): boolean {
+    return false
+  }
 }
 
 class FakeBrowserWindow extends EventEmitter {
@@ -49,6 +53,12 @@ class FakeBrowserWindow extends EventEmitter {
   isDestroyed(): boolean {
     return this.destroyed
   }
+
+  isMinimized(): boolean {
+    return false
+  }
+
+  restore = vi.fn()
 
   isVisible(): boolean {
     return this.visible && !this.destroyed
@@ -111,7 +121,7 @@ vi.mock('./renderer', () => ({
   rendererPage: () => 'tray',
 }))
 
-const { TrayPanel } = await import('./tray-panel')
+const { openIslandTarget, openTrayTarget, TrayPanel } = await import('./tray-panel')
 const { createPanelWindow, isAuxiliaryWindow, isPanel, isPanelWindow } = await import('./window')
 
 describe('TrayPanel window creation and browser-window-created exclusion (#8302)', () => {
@@ -192,6 +202,40 @@ describe('TrayPanel window creation and browser-window-created exclusion (#8302)
     expect(trayWindow.hide).toHaveBeenCalledTimes(1)
     expect(restart).toHaveBeenCalledTimes(1)
     panel.dispose()
+  })
+
+  it('forwards hostId when opening a session target from tray or island', () => {
+    const mainWindow = new FakeBrowserWindow()
+    const hostA = 'a'.repeat(32)
+    openTrayTarget({ kind: 'session', sessionId: 'same-uuid', hostId: hostA, entryId: 'e-1' })
+    expect(mainWindow.webContents.send).toHaveBeenCalledWith('app:command', {
+      kind: 'open-session',
+      sessionId: 'same-uuid',
+      hostId: hostA,
+      entryId: 'e-1',
+    })
+
+    mainWindow.webContents.send.mockClear()
+    openIslandTarget({ kind: 'session', hostKey: 'local', sessionId: 'same-uuid' })
+    expect(mainWindow.webContents.send).toHaveBeenCalledWith('app:command', {
+      kind: 'open-session',
+      sessionId: 'same-uuid',
+      hostId: 'self',
+    })
+
+    mainWindow.webContents.send.mockClear()
+    openIslandTarget({
+      kind: 'overview-request',
+      hostKey: hostA,
+      sessionId: 'same-uuid',
+      entryId: 'dec-1',
+    })
+    expect(mainWindow.webContents.send).toHaveBeenCalledWith('app:command', {
+      kind: 'open-overview-request',
+      sessionId: 'same-uuid',
+      hostId: hostA,
+      entryId: 'dec-1',
+    })
   })
 
   it('replaces a timed-out panel window without resetting shown state or firing onHidden', () => {

@@ -317,7 +317,7 @@ import { BUILTIN_THEME_ID, resolveThemeIcons } from '@shared/themes'
 import type { PowerState } from '@shared/ipc'
 import { KettuTray } from './tray'
 import { TrayHostAgentsFeed } from './tray-host-agents'
-import { openTrayTarget, TrayPanel } from './tray-panel'
+import { openIslandTarget, openTrayTarget, TrayPanel } from './tray-panel'
 import { TRAY_HOST_EVENTS } from '@shared/tray'
 import { Updater } from './updater'
 import { clearUpdateResume, saveUpdateResume } from './update-resume'
@@ -1343,31 +1343,7 @@ async function start(): Promise<void> {
     // Another host's session is read and answered through the relay the windows use.
     callRemote: (hostId, method, params) => hostSessions.call(hostId, method, params),
     openRemotes: () => hostSessions.openHosts(),
-    open: (target) => {
-      if (target?.kind === 'task') {
-        sendCommand({ kind: 'open-task', taskId: target.taskId })
-        return
-      }
-      if (target?.kind === 'overview-request') {
-        sendCommand({
-          kind: 'open-overview-request',
-          sessionId: target.sessionId,
-          entryId: target.entryId,
-        })
-        return
-      }
-      openTrayTarget(
-        target === null
-          ? { kind: 'app' }
-          : target.kind === 'new-session'
-            ? { kind: 'new-session' }
-            : {
-                kind: 'session',
-                sessionId: target.sessionId,
-                ...(target.entryId !== undefined ? { entryId: target.entryId } : {}),
-              },
-      )
-    },
+    open: openIslandTarget,
     updateStatus: () => updaterMade?.getStatus() ?? null,
     pluginLines: () =>
       Object.entries(settings.get().appearance.pluginSlots)
