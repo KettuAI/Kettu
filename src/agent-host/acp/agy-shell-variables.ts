@@ -83,6 +83,14 @@ function changesVariables(clause: ParsedClause): boolean {
   return !words.slice(at + 1).every((w) => /^-[eux]*o?$|^(?:pipefail|errexit|nounset)$/.test(w))
 }
 
+function isSafeExport(clause: ParsedClause): boolean {
+  if (clause.words.length < 2 || clause.words[0] !== 'export') return false
+  return clause.words.slice(1).every((word) => {
+    const match = ENV_ASSIGN.exec(word)
+    return match ? SAFE_ENV_VAR.test(match[1]!) : SAFE_ENV_VAR.test(word)
+  })
+}
+
 /**
  * The forms in which a command that sets shell variables is to be judged, the worst one standing:
  * as written without its harmless assignments, and with the values filled in where they are used.
@@ -92,6 +100,7 @@ export function withoutHarmlessAssignments(
   parsed: ParsedCommand,
   platform: string,
   home: string,
+  exportsAssignments = false,
 ): ParsedCommand[] | null {
   const alone = parsed.clauses.map(
     (clause) =>
@@ -99,8 +108,14 @@ export function withoutHarmlessAssignments(
       !clause.quotedAssignment &&
       clause.words.every((word) => ENV_ASSIGN.test(word)),
   )
+  const safeExport = parsed.clauses.map((clause) => isSafeExport(clause))
+  const assignmentClauses = parsed.clauses.map((_, i) => alone[i]! || safeExport[i]!)
   const assigned = parsed.clauses
-    .flatMap((clause, i) => (alone[i] ? clause.words : []))
+    .flatMap((clause, i) => {
+      if (alone[i]) return clause.words
+      if (safeExport[i]) return clause.words.slice(1).filter((word) => ENV_ASSIGN.test(word))
+      return []
+    })
     .map((word) => {
       const match = ENV_ASSIGN.exec(word)!
       return {
@@ -109,13 +124,14 @@ export function withoutHarmlessAssignments(
         text: word.slice(match[0].length),
       }
     })
-  if (assigned.every(({ name }) => SAFE_ENV_VAR.test(name))) return null
+  if (assigned.length === 0) return null
+  if (exportsAssignments && assigned.some(({ name }) => !SAFE_ENV_VAR.test(name))) return null
   if (assigned.some(({ name }) => !SAFE_ENV_VAR.test(name) && isActedOn(name, platform)))
     return null
   // An array, whose elements are not followed here.
   if (assigned.some(({ text }) => text.startsWith('('))) return null
   if (assigned.some(({ text }) => ACTIVE_EXPANSION.test(text))) return null
-  if (parsed.clauses.some(changesVariables)) return null
+  if (parsed.clauses.some((clause, i) => !safeExport[i] && changesVariables(clause))) return null
 
   const times = new Map<string, number>()
   for (const { name } of assigned) times.set(name, (times.get(name) ?? 0) + 1)
@@ -128,7 +144,7 @@ export function withoutHarmlessAssignments(
   }
   known.delete('HOME')
 
-  const uses = parsed.clauses.flatMap((clause, i) => (alone[i] ? [] : clause.words))
+  const uses = parsed.clauses.flatMap((clause, i) => (assignmentClauses[i] ? [] : clause.words))
   const elsewhere = parsed.clauses.flatMap((clause) => [
     ...clause.writeRedirects,
     ...clause.readRedirects,
@@ -158,7 +174,7 @@ export function withoutHarmlessAssignments(
       return null
     }
     for (const [i, clause] of parsed.clauses.entries()) {
-      if (alone[i] || !clause.words.some((word) => mentions(word, name))) continue
+      if (assignmentClauses[i] || !clause.words.some((word) => mentions(word, name))) continue
       if (clause.words[0] !== 'echo' || parsed.clauses[i + 1]?.pipedFromPrev) return null
       if (!clause.words.every(onlyNamed)) return null
     }
@@ -174,7 +190,7 @@ export function withoutHarmlessAssignments(
   const forms: string[][][] = []
   for (const [i, clause] of parsed.clauses.entries()) {
     let clauseForms: string[][] = [[]]
-    for (const word of alone[i] ? [] : clause.words) {
+    for (const word of assignmentClauses[i] ? [] : clause.words) {
       const next = wordForms(word, known)
       clauseForms = clauseForms.flatMap((form) => next.map((words) => [...form, ...words]))
       if (clauseForms.length > 2 ** MAX_SPLIT_WORDS) return null
@@ -183,7 +199,9 @@ export function withoutHarmlessAssignments(
   }
   const written: ParsedCommand = {
     ...parsed,
-    clauses: parsed.clauses.map((clause, i) => (alone[i] ? { ...clause, words: [] } : clause)),
+    clauses: parsed.clauses.map((clause, i) =>
+      assignmentClauses[i] ? { ...clause, words: [] } : clause,
+    ),
   }
   const count = Math.max(...forms.map((clauseForms) => clauseForms.length))
   const filled = Array.from({ length: count }, (_, n): ParsedCommand => ({
