@@ -98,7 +98,7 @@ import { TurnDots } from '@renderer/features/session/turn-dots'
 import { Glyph, MenuGlyph } from '@renderer/features/shell/glyph'
 import { useTokenUnit } from '@renderer/hooks/use-token-unit'
 import { findBotWorkRequest } from '@renderer/lib/bot-ui-state'
-import { copyWithToast } from '@renderer/lib/clipboard'
+import { copySessionId, copyWithToast } from '@renderer/lib/clipboard'
 import { basename, tokens } from '@renderer/lib/format'
 import { errorMessage, host, sessionHost } from '@renderer/lib/host'
 import { hostPath } from '@renderer/lib/host-paths'
@@ -701,12 +701,7 @@ export function SessionMenuItems({
                       </DropdownMenuItem>
                     )
                   ) : copyItem === 'copySessionId' ? (
-                    <DropdownMenuItem
-                      key={copyItem}
-                      onClick={() =>
-                        copyWithToast(summary.acpSessionId ?? summary.id, t('row.copiedSessionId'))
-                      }
-                    >
+                    <DropdownMenuItem key={copyItem} onClick={() => copySessionId(summary)}>
                       <MenuGlyph icon={Copy01Icon} />
                       {t('rowMenu.copySessionId')}
                     </DropdownMenuItem>
@@ -875,13 +870,7 @@ export function SessionMenuItems({
         )
       case 'copySessionId':
         return (
-          <DropdownMenuItem
-            key={name}
-            {...props}
-            onClick={() =>
-              copyWithToast(summary.acpSessionId ?? summary.id, t('row.copiedSessionId'))
-            }
-          >
+          <DropdownMenuItem key={name} {...props} onClick={() => copySessionId(summary)}>
             <MenuGlyph icon={Copy01Icon} />
             {t('row.copySessionId')}
           </DropdownMenuItem>

@@ -239,6 +239,7 @@ export const PORTABLE_SETTINGS_KEYS = [
   'usage.sidebar',
   'usage.limits',
   'usage.tokenUnit',
+  'usage.turnDisplay',
   'usage.indicators',
   'usage.indicators.cacheHit',
   'updates.automatic',

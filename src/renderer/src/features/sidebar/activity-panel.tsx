@@ -506,7 +506,7 @@ export function ActivityPanel() {
   })
   const awaySet = useMemo(() => new Set(away), [away])
   const botsSummary = useBotsSectionSummary(shownHostList, away, byHost)
-  const showBots = botsSummary.loaded && botsSummary.totalCount > 0 && !byHost
+  const showBots = botsSummary.loaded && botsSummary.hasAnyBots && !byHost
   const botsOpen = flat ? globalBotsOpen : singleBotsOpen
   const projectsOpen = byHost || !activityCollapsed.projects
   const pinnedOpen = !activityCollapsed.pinned

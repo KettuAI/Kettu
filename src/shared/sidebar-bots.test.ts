@@ -1,9 +1,12 @@
 import { describe, expect, it } from 'vitest'
-import type { BotView } from './bots'
+import type { SessionSummary } from './agent-host'
+import type { BotRequest, BotView } from './bots'
 import { scopedBotIdForHost } from './bot-sidebar-dedupe'
 import type { SyncedRemoteBotBackup } from './config-sync'
 import {
   collectGlobalSidebarBots,
+  filterVisibleBots,
+  pausedBotStaysVisible,
   reorderGlobalBotOrder,
   resolveGlobalNewBotTarget,
 } from './sidebar-bots'
@@ -168,6 +171,204 @@ describe('reorderGlobalBotOrder', () => {
     // Same-index or out-of-range moves are safe no-ops.
     expect(reorderGlobalBotOrder(['a', 'b'], ['a', 'b'], 1, 1)).toEqual(['a', 'b'])
     expect(reorderGlobalBotOrder(['a', 'b'], ['a', 'b'], -1, 0)).toEqual(['a', 'b'])
+
+    // Even when no custom drag order existed yet, dragging visible Bots while a paused Bot is
+    // hidden preserves the hidden Bot's slot from seedOrder.
+    expect(reorderGlobalBotOrder([], ['a', 'c'], 1, 0, ['a', 'b', 'c'])).toEqual(['c', 'b', 'a'])
+
+    // A previously stored partial order plus a newly created hidden Bot still keeps every hidden
+    // Bot in place when visible Bots are reordered.
+    expect(reorderGlobalBotOrder(['a', 'c'], ['a', 'c'], 0, 1, ['a', 'c', 'b'])).toEqual([
+      'c',
+      'a',
+      'b',
+    ])
+  })
+})
+
+function makeRequest(id: string, botId: string, overrides: Partial<BotRequest> = {}): BotRequest {
+  return {
+    id,
+    botId,
+    title: id,
+    prompt: 'do work',
+    status: 'delivered',
+    source: { kind: 'main', sessionId: 'main-s1' },
+    sessionId: 'work-s1',
+    targetHostId: null,
+    targetHostName: 'This Mac',
+    targetPlatform: 'darwin',
+    projectPath: '/work/repo',
+    projectName: 'repo',
+    agentId: 'codex',
+    model: null,
+    effort: null,
+    scope: { level: 'read', web: false },
+    worktree: false,
+    branch: null,
+    summary: null,
+    error: null,
+    dedupKey: null,
+    createdAt: 100,
+    updatedAt: 200,
+    startedAt: null,
+    endedAt: null,
+    archivedAt: null,
+    ...overrides,
+  }
+}
+
+describe('pausedBotStaysVisible and filterVisibleBots', () => {
+  it('hides idle paused Bots only when hidePaused is on and counts hidden Bots accurately', () => {
+    const active = makeBot('active', { createdAt: 100, paused: false, status: 'idle' })
+    const pausedIdle = makeBot('paused-idle', { createdAt: 200, paused: true, status: 'paused' })
+    const pausedNeeds = makeBot('paused-needs', {
+      createdAt: 300,
+      paused: true,
+      status: 'needs_you',
+      needsYouCount: 1,
+    })
+    const pausedFinishing = makeBot('paused-finishing', {
+      createdAt: 400,
+      paused: true,
+      status: 'running',
+      activeCount: 1,
+    })
+    const pausedSecond = makeBot('paused-second', {
+      createdAt: 500,
+      paused: true,
+      status: 'paused',
+    })
+
+    const entries = [active, pausedIdle, pausedNeeds, pausedFinishing, pausedSecond].map((bot) => ({
+      bot,
+    }))
+
+    // Off by default: everything stays visible, hiddenCount is 0.
+    const off = filterVisibleBots(entries, { hidePaused: false })
+    expect(off.visible.map((e) => e.bot.id)).toEqual([
+      'active',
+      'paused-idle',
+      'paused-needs',
+      'paused-finishing',
+      'paused-second',
+    ])
+    expect(off.hidden).toEqual([])
+    expect(off.hiddenCount).toBe(0)
+
+    // On: idle paused Bots hide; waiting and finishing paused Bots stay visible.
+    const on = filterVisibleBots(entries, { hidePaused: true })
+    expect(on.visible.map((e) => e.bot.id)).toEqual(['active', 'paused-needs', 'paused-finishing'])
+    expect(on.hidden.map((e) => e.bot.id)).toEqual(['paused-idle', 'paused-second'])
+    expect(on.hiddenCount).toBe(2)
+
+    // Resuming a hidden Bot returns it to its original slot because hiding never mutates order.
+    const resumedEntries = entries.map((e) =>
+      e.bot.id === 'paused-idle'
+        ? { bot: { ...e.bot, paused: false, status: 'idle' as const } }
+        : e,
+    )
+    const afterResume = filterVisibleBots(resumedEntries, { hidePaused: true })
+    expect(afterResume.visible.map((e) => e.bot.id)).toEqual([
+      'active',
+      'paused-idle',
+      'paused-needs',
+      'paused-finishing',
+    ])
+    expect(afterResume.hiddenCount).toBe(1)
+  })
+
+  it('keeps a paused Bot visible for every existing waiting or unfinished signal', () => {
+    const base = makeBot('p', { paused: true, status: 'paused' })
+    expect(pausedBotStaysVisible(base)).toBe(false)
+
+    // Host-level waiting / finishing signals
+    expect(pausedBotStaysVisible({ ...base, needsYouCount: 1 })).toBe(true)
+    expect(pausedBotStaysVisible({ ...base, status: 'needs_you' })).toBe(true)
+    expect(pausedBotStaysVisible({ ...base, activeCount: 1 })).toBe(true)
+    expect(pausedBotStaysVisible({ ...base, status: 'running' })).toBe(true)
+    expect(pausedBotStaysVisible({ ...base, pendingHostCount: 1 })).toBe(true)
+    expect(
+      pausedBotStaysVisible({
+        ...base,
+        grantAsks: [
+          {
+            entryId: 'g1',
+            sessionId: 's1',
+            kind: 'target',
+            title: 'Access repo',
+            expiresAt: 999,
+          } as never,
+        ],
+      }),
+    ).toBe(true)
+    expect(
+      pausedBotStaysVisible({
+        ...base,
+        channelReplies: [
+          { id: 'r1', channelKey: 'tg', chatId: 'c1', sessionId: 's1', createdAt: 1 } as never,
+        ],
+      }),
+    ).toBe(true)
+
+    // Client-side live waiting / finishing state from resolveBotLiveSidebarState
+    expect(
+      pausedBotStaysVisible(base, { live: { liveWaitingCount: 1, liveWorkingCount: 0 } }),
+    ).toBe(true)
+    expect(
+      pausedBotStaysVisible(base, { live: { liveWaitingCount: 0, liveWorkingCount: 1 } }),
+    ).toBe(true)
+
+    // Live work summaries waiting directly on the user
+    const waitingWork = {
+      id: 'w1',
+      archivedAt: null,
+      directPermissionCount: 1,
+    } as unknown as SessionSummary
+    expect(pausedBotStaysVisible(base, { workSummaries: [waitingWork] })).toBe(true)
+
+    // Live active requests (running, queued, waiting_host, waiting_user, or delivered awaiting review)
+    expect(
+      pausedBotStaysVisible(base, {
+        requests: [makeRequest('r-run', 'p', { status: 'running' })],
+      }),
+    ).toBe(true)
+    expect(
+      pausedBotStaysVisible(base, {
+        requests: [makeRequest('r-wait', 'p', { status: 'waiting_user' })],
+      }),
+    ).toBe(true)
+    expect(
+      pausedBotStaysVisible(base, {
+        requests: [makeRequest('r-host', 'p', { status: 'waiting_host' })],
+      }),
+    ).toBe(true)
+    expect(
+      pausedBotStaysVisible(base, {
+        requests: [
+          makeRequest('r-deliv', 'p', {
+            status: 'delivered',
+            delivery: {
+              summary: 'Done',
+              checks: [],
+              rule: null,
+              steps: [],
+              state: 'waiting_user',
+            } as never,
+          }),
+        ],
+      }),
+    ).toBe(true)
+    // Archived or superseded requests do not keep a paused Bot visible.
+    expect(
+      pausedBotStaysVisible(base, {
+        requests: [
+          makeRequest('r-arch', 'p', { status: 'running', archivedAt: 500 }),
+          makeRequest('r-sup', 'p', { status: 'running', supersededBy: 'r2' }),
+          makeRequest('r-done', 'p', { status: 'delivered' }),
+        ],
+      }),
+    ).toBe(false)
   })
 })
 
