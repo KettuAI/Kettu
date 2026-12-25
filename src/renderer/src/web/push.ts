@@ -263,9 +263,14 @@ export class WebPush {
     return this.subscribed
   }
 
+  /** The host's id on the relay once known, as Web Push names it; null until known. */
+  get host(): string | null {
+    return this.hostId ?? this.options.hostId
+  }
+
   /** The browser forgets the host: pushes it still sends are no longer shown. */
   async forget(): Promise<void> {
-    const id = this.hostId ?? this.options.hostId
+    const id = this.host
     if (id) await forgetPushHost(id)
   }
 
@@ -309,11 +314,12 @@ export class WebPush {
       return
     }
     const elsewhere = this.options.others?.(click.host, click.command)
-    if (!elsewhere && this.hostId === null) {
+    const own = this.host
+    if (!elsewhere && own === null) {
       this.held = click
       return
     }
-    if (!elsewhere && click.host !== this.hostId) return
+    if (!elsewhere && click.host !== own) return
     for (const listener of this.opens) listener(elsewhere ?? click.command)
   }
 }

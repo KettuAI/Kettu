@@ -33,6 +33,8 @@ export interface WebNotifyDeps {
   open(command: AppCommand): void
   /** Remote host that emitted the attention event, or null/undefined for this page's own host. */
   hostId?: string | null
+  /** Relay id of the host that emitted the attention event, when known, for SW click routing. */
+  clickHost?: string | null
   /** Whether the host pushes this one to this browser instead. */
   pushed?(attention: HostAttention): boolean
   /** Adds to a finished turn's text that background tasks still run. */
@@ -76,9 +78,11 @@ export async function notifyAttention(
   // Safari on iPhone and iPad shows only a service worker's notifications.
   const registration = await navigator.serviceWorker?.getRegistration().catch(() => undefined)
   if (registration) {
+    const clickHost = deps.clickHost || undefined
     const click: PushClick = {
       type: 'kettu-notification-click',
-      command: target.command,
+      ...(clickHost ? { host: clickHost } : {}),
+      command: clickHost ? (attentionTarget(attention)?.command ?? target.command) : target.command,
     }
     try {
       await registration.showNotification(title, { ...options, data: click })
