@@ -1674,6 +1674,12 @@
         "warning": "Any program on this computer (including agents in sessions) can control Kettu, answer permission requests for you, and access signed-in sites in the built-in browser."
       }
     },
+    "restart": {
+      "name": "Restart Kettu",
+      "description": "Quit and start Kettu again. Your windows, sessions, drafts and data stay as they are.",
+      "keywords": "restart relaunch reboot kettu app desktop",
+      "button": "Restart Kettu"
+    },
     "scratchRoot": {
       "name": "No-project session folder",
       "description": "Default root folder where new no-project (scratch) sessions create their working directories. Existing sessions keep their original paths.",

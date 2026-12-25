@@ -824,6 +824,8 @@ async function start(): Promise<void> {
   setBadgeEnabled(settings.get().notifications.badge)
   // Shown while general.trayIcon is on, whatever closing the window does. The updater is made later.
   let checkForUpdates = (): void => {}
+  // Bound once QuitFlow is constructed so tray, panel, and menu all share one restart path.
+  let restartApp = (): void => {}
   // Bound to hide covering BrowserViews once BrowserViews is created below.
   let reloadAppWindow = (target: BrowserWindow | null): boolean => reloadMainWindow(target)
   // The panel's page reads its settings as it starts, so it opens only once main answers calls.
@@ -834,6 +836,7 @@ async function start(): Promise<void> {
       ? new TrayPanel({
           systemLocale,
           open: (target) => openTrayTarget(target),
+          restart: () => restartApp(),
           quit: () => app.quit(),
           toggle: (which, action) => {
             if (which === 'island') {
@@ -884,6 +887,7 @@ async function start(): Promise<void> {
       target.focus()
       reloadAppWindow(target)
     },
+    restart: () => restartApp(),
     quit: () => app.quit(),
     newSession: () => sendCommand({ kind: 'new-session' }),
     // As the app menu's item does: Updates shows the answer, the window being closed or not.
@@ -3051,11 +3055,12 @@ async function start(): Promise<void> {
       computerOverlay.setRemoteDesktop(null)
       browserViews.closeAll()
     },
-    onCleanExit: () => {
+    onCleanExit: (reason) => {
       clearThemeStabilityTimer()
       themeSafeGuard.markCleanExit()
       windowsSessionEnd?.stop()
-      updater.recordPendingQuitInstall()
+      if (reason === 'restart') updater.skipInstallOnQuit()
+      else updater.recordPendingQuitInstall()
       markCleanExit()
     },
     installUpdate: () => updater.installNow(),
@@ -3071,6 +3076,9 @@ async function start(): Promise<void> {
   })
   const quitFlow = quit
   isAppQuitting = () => quitFlow.quitting
+  restartApp = () => {
+    quitFlow.restart(() => prepareRelaunch(isDebugRun()))
+  }
   configurePageRecovery({
     restart: () => quitFlow.restart(() => prepareRelaunch(isDebugRun(), { pageRecovery: true })),
     quit: () => app.quit(),
@@ -3320,6 +3328,7 @@ async function start(): Promise<void> {
       const target = win && !win.isDestroyed() ? win : currentWindow()
       if (target) reloadAppWindow(target)
     },
+    restart: () => restartApp(),
     reportProblem: () => sendCommand({ kind: 'report-problem' }),
     enterThemeSafeMode,
   }

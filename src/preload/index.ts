@@ -183,6 +183,7 @@ const api: KettuApi = {
     bundleIconStatus: () => invoke('app:bundle-icon-status'),
     captureRect: (rect) => invoke('app:capture-rect', rect),
     respondQuit: (id, answer) => invoke('app:respond-quit', id, answer),
+    restart: () => invoke('app:restart'),
     onConfirmQuit: (listener) => {
       quitListeners.add(listener)
       return () => {

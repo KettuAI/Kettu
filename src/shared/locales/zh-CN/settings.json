@@ -1670,6 +1670,12 @@
         "warning": "本机任何程序（包括会话里的智能体）都能操控 Kettu、替你回答授权请求，也能连上内置浏览器里已登录的网站。"
       }
     },
+    "restart": {
+      "name": "重启 Kettu",
+      "description": "退出并重新打开 Kettu，保留窗口、会话、草稿和所有数据。",
+      "keywords": "重启 重新启动 重开 restart relaunch reboot kettu",
+      "button": "重启 Kettu"
+    },
     "scratchRoot": {
       "name": "无项目会话默认目录",
       "description": "新建无项目（Scratch）会话时默认创建工作目录的根路径，仅作用于新建会话，已有会话保持原路径不变。",

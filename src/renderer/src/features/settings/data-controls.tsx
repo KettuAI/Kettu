@@ -38,6 +38,25 @@ export function ReportProblem() {
   )
 }
 
+/** Restarts this desktop copy of Kettu through the main quit/restart flow. */
+export function RestartApp() {
+  const { t } = useTranslation('settings')
+  const [error, setError] = useState<string | null>(null)
+  return (
+    <>
+      <ControlError error={error} />
+      <SetButton
+        onClick={() => {
+          setError(null)
+          void window.kettu.app.restart().catch((e: unknown) => setError(errorMessage(e)))
+        }}
+      >
+        {t('advanced.restart.button')}
+      </SetButton>
+    </>
+  )
+}
+
 function formatElapsed(ms: number): string {
   const seconds = Math.max(0, Math.floor(ms / 1000))
   return `${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, '0')}`

@@ -1042,3 +1042,43 @@ describe('chooseProgramDialogOptions (#7495)', () => {
     }
   })
 })
+
+describe('restart IPC boundaries', () => {
+  it('allows tray:restart only from the tray panel and keeps app:restart restricted to main windows', () => {
+    const panelContents = new FakeContents()
+    panelContents.mainFrame.url = 'http://localhost:5173/tray.html'
+    const panelWindow = {}
+    windows.set(panelContents, panelWindow)
+    markPanel(panelWindow as unknown as Electron.BrowserWindow)
+
+    const otherContents = new FakeContents()
+    otherContents.id = 2
+
+    expect(mayUse(eventFrom(panelContents), 'tray:restart')).toBe(true)
+    expect(mayUse(eventFrom(panelContents), 'app:restart')).toBe(false)
+    expect(mayUse(eventFrom(otherContents), 'app:restart')).toBe(true)
+
+    const restart = vi.fn()
+    registerTrayIpc(
+      {
+        owns: (sender: unknown) => sender === panelContents,
+        open: vi.fn(),
+        restart,
+        quit: vi.fn(),
+        hide: vi.fn(),
+        resize: vi.fn(),
+        switchTile: vi.fn(),
+        saveWidgets: vi.fn(),
+        limitsDue: vi.fn(() => []),
+      } as unknown as Parameters<typeof registerTrayIpc>[0],
+      { snapshot: vi.fn(() => []) } as unknown as Parameters<typeof registerTrayIpc>[1],
+    )
+
+    const trayRestartListener = ipcListeners.get('tray:restart')
+    expect(trayRestartListener).toBeTypeOf('function')
+    trayRestartListener?.(eventFrom(otherContents))
+    expect(restart).not.toHaveBeenCalled()
+    trayRestartListener?.(eventFrom(panelContents))
+    expect(restart).toHaveBeenCalledTimes(1)
+  })
+})

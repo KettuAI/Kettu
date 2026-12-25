@@ -172,4 +172,25 @@ describe('TrayPanel window creation and browser-window-created exclusion (#8302)
     expect(isPanelWindow(mainWindow as unknown as Electron.BrowserWindow)).toBe(false)
     expect(isAuxiliaryWindow(mainWindow as unknown as Electron.BrowserWindow)).toBe(false)
   })
+
+  it('hides the panel and delegates restart() to deps.restart', () => {
+    const restart = vi.fn()
+    const panel = new TrayPanel({
+      systemLocale: 'en',
+      open: vi.fn(),
+      restart,
+      quit: vi.fn(),
+      toggle: vi.fn(),
+    })
+
+    panel.toggle({ x: 800, y: 0, width: 24, height: 22 })
+    const trayWindow = state.windows[0]!
+    trayWindow.visible = true
+
+    panel.restart()
+
+    expect(trayWindow.hide).toHaveBeenCalledTimes(1)
+    expect(restart).toHaveBeenCalledTimes(1)
+    panel.dispose()
+  })
 })

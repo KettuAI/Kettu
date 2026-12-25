@@ -275,6 +275,8 @@
     "restart": "Restart"
   },
   "settings": "Settings…",
+  "restart": "Restart Kettu",
+  "restartShort": "Restart",
   "quit": "Quit Kettu",
   "quitShort": "Quit"
 }

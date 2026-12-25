@@ -2527,6 +2527,16 @@ export class Updater {
   }
 
   /**
+   * Suppresses electron-updater's quit-time auto-install for a plain app restart so Restart Kettu
+   * neither silently installs a staged update nor collides with `app.relaunch()` on Windows/Linux.
+   */
+  skipInstallOnQuit(): void {
+    if (this.loadedUpdater) {
+      this.loadedUpdater.autoInstallOnAppQuit = false
+    }
+  }
+
+  /**
    * Records a Windows NSIS update handoff marker right before a normal clean quit when
    * `electron-updater` is configured to launch the downloaded installer on `app.quit()`.
    */
