@@ -7,10 +7,12 @@ import { crc32, deflateRawSync, gzipSync } from 'node:zlib'
 import JSZip from 'jszip'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { THEME_PACKAGE_MAX_BYTES } from '@shared/themes'
+import { HostError } from '../errors'
 import { COMMIT, tarball } from '../testing/tarball'
 import {
   extractGithubThemeFiles,
   inspectGithubRepo,
+  inspectGithubToAdd,
   inspectLocalPath,
   parseGithubInput,
   readSafeZipFiles,
@@ -181,7 +183,7 @@ describe('parseGithubInput', () => {
     })
   })
 
-  it('rejects non-GitHub hosts, credentials, traversal segments and NUL bytes', () => {
+  it('rejects non-GitHub hosts, credentials, traversal segments, malformed percent-encoding and NUL bytes', () => {
     for (const bad of [
       '',
       'http://github.com/a/b',
@@ -189,10 +191,40 @@ describe('parseGithubInput', () => {
       'https://user:pass@github.com/a/b',
       'https://github.com/a/b/tree/main/../secret',
       'https://github.com/a/b/blob/main/..\\secret',
+      'https://github.com/%E0%A4%A/repo',
+      'https://github.com/owner/repo/tree/main/%zz',
+      'https://github.com/owner/%',
+      'https://github.com/%E0%A4%A/repo/releases/tag/v1.0',
       '../escape',
       'a/b\0c',
     ]) {
       expect(parseGithubInput(bad), bad).toBeNull()
+    }
+  })
+
+  it('rejects malformed percent-encoded GitHub URLs with invalid_params instead of URIError', async () => {
+    const noopFetch = (async () => {
+      throw new Error('fetch should not be called for invalid GitHub URLs')
+    }) as unknown as typeof fetch
+    for (const bad of [
+      'https://github.com/%E0%A4%A/repo',
+      'https://github.com/owner/repo/tree/main/%zz',
+      'https://github.com/owner/%',
+    ]) {
+      await expect(inspectGithubRepo(bad, APP, noopFetch)).rejects.toMatchObject({
+        name: 'HostError',
+        code: 'invalid_params',
+        message: 'Enter a valid GitHub repository URL or owner/repo.',
+      })
+      await expect(inspectGithubToAdd(bad, APP, noopFetch)).rejects.toBeInstanceOf(HostError)
+      await expect(inspectGithubToAdd(bad, APP, noopFetch)).rejects.toMatchObject({
+        code: 'invalid_params',
+        message: 'Enter a valid GitHub repository URL or owner/repo.',
+      })
+      await expect(extractGithubThemeFiles(bad, noopFetch)).rejects.toMatchObject({
+        code: 'invalid_params',
+        message: 'Enter a valid GitHub repository URL or owner/repo.',
+      })
     }
   })
 })
@@ -440,5 +472,35 @@ describe('inspectLocalPath & readSafeZipFiles', () => {
     } finally {
       if (process.platform !== 'win32') await chmod(bigZip, 0o600)
     }
+  })
+
+  it('reports readable problems for invalid or unrecognized local .json files', async () => {
+    const brokenJson = path.join(root, 'broken.json')
+    await writeFile(brokenJson, 'not json{{{', 'utf8')
+    const brokenRes = await inspectLocalPath(brokenJson, APP)
+    expect(brokenRes.items).toEqual([])
+    expect(brokenRes.problem).toMatch(/JSON/i)
+    expect(brokenRes.problem).not.toBe('not-json')
+
+    const unrecognizedJson = path.join(root, 'other.json')
+    await writeFile(unrecognizedJson, '{"name":123}', 'utf8')
+    const unrecognizedRes = await inspectLocalPath(unrecognizedJson, APP)
+    expect(unrecognizedRes.items).toEqual([])
+    expect(unrecognizedRes.problem).toMatch(/theme\.json|server\.json|plugin\.json/i)
+    expect(unrecognizedRes.problem).not.toBe('not-theme')
+
+    const invalidTheme = path.join(root, 'bad-theme.json')
+    await writeFile(invalidTheme, JSON.stringify({ kettuTheme: 2, name: 123 }), 'utf8')
+    const invalidThemeRes = await inspectLocalPath(invalidTheme, APP)
+    expect(invalidThemeRes.items).toHaveLength(1)
+    expect(invalidThemeRes.items[0]?.valid).toBe(false)
+    expect(invalidThemeRes.items[0]?.problem).toMatch(/name/i)
+    expect(invalidThemeRes.items[0]?.problem).not.toMatch(/^invalid-field\b/)
+
+    const barePluginManifest = path.join(root, 'plugin.json')
+    await writeFile(barePluginManifest, VALID_PLUGIN_JSON, 'utf8')
+    const barePluginRes = await inspectLocalPath(barePluginManifest, APP)
+    expect(barePluginRes.items).toEqual([])
+    expect(barePluginRes.problem).toMatch(/folder|\.zip/i)
   })
 })

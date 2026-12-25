@@ -110,8 +110,11 @@ async function createHarness(options?: {
   knowsWindows?: boolean
   initialModel?: string
   modelChoices?: { value: string; name: string }[]
+  initialMode?: string
+  modeChoices?: { value: string; name: string }[]
   initialEffort?: string
   effortChoices?: { value: string; name: string }[]
+  cachedOfficialConfig?: ConfigOption[]
   setConfigShouldFail?: (optionId: string, value: string | boolean) => Error | null
 }) {
   const dir = await makeTempDir('kettu-queued-model-')
@@ -181,6 +184,12 @@ async function createHarness(options?: {
     { value: 'claude-sonnet-5-5', name: 'Claude Sonnet 5.5' },
   ]
   let currentModel = options?.initialModel ?? choices[0]!.value
+  const modeChoices = options?.modeChoices ?? [
+    { value: 'default', name: 'Default' },
+    { value: 'plan', name: 'Plan' },
+    { value: 'bypassPermissions', name: 'Full access' },
+  ]
+  let currentMode = options?.initialMode ?? 'bypassPermissions'
   const effortChoices = options?.effortChoices
   let currentEffort = options?.initialEffort ?? effortChoices?.[0]?.value
   const makeConfig = (): ConfigOption[] => [
@@ -209,11 +218,8 @@ async function createHarness(options?: {
       name: 'Mode',
       category: 'mode',
       type: 'select',
-      value: 'bypassPermissions',
-      choices: [
-        { value: 'default', name: 'Default' },
-        { value: 'bypassPermissions', name: 'Full access' },
-      ],
+      value: currentMode,
+      choices: modeChoices,
     },
   ]
 
@@ -223,6 +229,7 @@ async function createHarness(options?: {
     sessionId: string
     text: string
     modelAtCall: string
+    modeAtCall: string
     providerModelAtLaunch?: string
     providerBaseUrlAtLaunch?: string
     deferred: Deferred<PromptResult>
@@ -250,6 +257,26 @@ async function createHarness(options?: {
       events.push(
         `resumeSession:${opts?.providerLaunch?.claudeFlagEnv?.ANTHROPIC_MODEL ?? 'official'}`,
       )
+      if (!opts?.providerLaunch && options?.cachedOfficialConfig) {
+        const officialModel = options.cachedOfficialConfig.find((o) => o.category === 'model')
+        if (officialModel && typeof officialModel.value === 'string') {
+          currentModel = officialModel.value
+        }
+        return {
+          sessionId: acpSessionId,
+          config: [
+            ...structuredClone(options.cachedOfficialConfig),
+            {
+              id: 'mode',
+              name: 'Mode',
+              category: 'mode',
+              type: 'select',
+              value: currentMode,
+              choices: modeChoices,
+            },
+          ],
+        }
+      }
       return { sessionId: acpSessionId, config: makeConfig() }
     },
     setConfigOption: async (_acpId, optionId, value) => {
@@ -258,7 +285,23 @@ async function createHarness(options?: {
       const err = options?.setConfigShouldFail?.(optionId, value)
       if (err) throw err
       if (optionId === 'model' && typeof value === 'string') currentModel = value
+      if (optionId === 'mode' && typeof value === 'string') currentMode = value
       if (optionId === 'effort' && typeof value === 'string') currentEffort = value
+      if (!activeLaunch?.providerLaunch && options?.cachedOfficialConfig) {
+        return [
+          ...structuredClone(options.cachedOfficialConfig).map((o) =>
+            o.id === optionId ? { ...o, value } : o,
+          ),
+          {
+            id: 'mode',
+            name: 'Mode',
+            category: 'mode',
+            type: 'select',
+            value: currentMode,
+            choices: modeChoices,
+          },
+        ]
+      }
       return makeConfig()
     },
     prompt: async (acpId, blocks: readonly PromptBlock[]) => {
@@ -271,6 +314,7 @@ async function createHarness(options?: {
         sessionId: acpId,
         text,
         modelAtCall: currentModel,
+        modeAtCall: currentMode,
         providerModelAtLaunch: activeLaunch?.providerLaunch?.claudeFlagEnv?.ANTHROPIC_MODEL,
         providerBaseUrlAtLaunch: activeLaunch?.providerLaunch?.claudeFlagEnv?.ANTHROPIC_BASE_URL,
         deferred: d,
@@ -308,6 +352,9 @@ async function createHarness(options?: {
     changed: () => {},
   })
   await optionsStore.load()
+  if (options?.cachedOfficialConfig) {
+    optionsStore.started(agentId, structuredClone(options.cachedOfficialConfig))
+  }
 
   const runtime = {
     init: { capabilities: { resumeSession: true, closeSession: true } },
@@ -327,6 +374,7 @@ async function createHarness(options?: {
       status: () => ({
         capabilities: { steering: options?.steering === true },
         signIn: 'signed-in',
+        limits: [],
       }),
       whileOpening: (_agentId: string, start: Promise<unknown>) => start,
       runtime: () => runtime,
@@ -381,6 +429,7 @@ async function createHarness(options?: {
 
   return {
     sessions,
+    optionsStore,
     events,
     launchHistory,
     promptCalls,
@@ -1301,5 +1350,133 @@ describe('SessionManager 运行中预约模型与同协议服务商切换 (#4809
     expect(snap.session.config.find((o) => o.category === 'model')?.value).toBe(
       'anthropic/claude-sonnet-4',
     )
+  })
+
+  it('queues switching from custom provider back to an official model during an active turn when live config only lists provider models (#11564)', async () => {
+    const officialConfig: ConfigOption[] = [
+      {
+        id: 'model',
+        name: 'Model',
+        category: 'model',
+        type: 'select',
+        value: 'openai/gpt-5',
+        choices: [
+          { value: 'openai/gpt-5', name: 'GPT-5' },
+          { value: 'anthropic/claude-sonnet-4', name: 'Claude Sonnet 4' },
+        ],
+      },
+    ]
+    const h = await createHarness({
+      agentId: 'opencode',
+      initialModel: 'kettu_provider-a/claude-opus-5-5',
+      // Live session config under custom provider P1 only lists P1's model, not official models.
+      modelChoices: [{ value: 'kettu_provider-a/claude-opus-5-5', name: 'Provider A Opus' }],
+      initialMode: 'plan',
+      cachedOfficialConfig: officialConfig,
+    })
+    const originalProvider = {
+      providerId: 'provider-a',
+      protocol: 'anthropic' as const,
+      model: 'claude-opus-5-5',
+    }
+    const sessionId = await h.startSession(originalProvider)
+
+    await h.sessions.queue(sessionId, [{ type: 'text', text: 'turn-1' }], 'win-1')
+    await vi.waitFor(() => expect(h.promptCalls).toHaveLength(1))
+
+    // Queue switch back to official account + official model (not listed in live provider choices)
+    // and queue a follow-up prompt.
+    const providerRes = await h.sessions.setProvider(sessionId, null, true)
+    expect(providerRes.pending).toBe(true)
+    await h.sessions.setConfigOption(sessionId, 'model', 'anthropic/claude-sonnet-4')
+    await h.sessions.queue(sessionId, [{ type: 'text', text: 'turn-2-official' }], 'win-1')
+
+    const midSnap = await h.sessions.open(sessionId)
+    expect(midSnap.session.pendingProvider).toEqual({ provider: null, sameProtocol: true })
+    expect(midSnap.session.config.find((o) => o.category === 'model')?.pending).toEqual({
+      value: 'anthropic/claude-sonnet-4',
+      wait: 'turn',
+    })
+
+    // Turn 1 ends -> disconnects provider-a, stores official model (with keepChoice), and runs
+    // queued turn-2 on the official model while keeping Plan mode.
+    h.finishPrompt(0, 'end_turn')
+    await vi.waitFor(() => expect(h.promptCalls).toHaveLength(2))
+    expect(h.promptCalls[1]!.text).toBe('turn-2-official')
+    expect(h.promptCalls[1]!.modelAtCall).toBe('anthropic/claude-sonnet-4')
+    expect(h.promptCalls[1]!.modeAtCall).toBe('plan')
+
+    h.finishPrompt(1, 'end_turn')
+    await vi.waitFor(async () => {
+      const current = await h.sessions.open(sessionId)
+      expect(current.session.status).toBe('ready')
+      expect(current.session.provider).toBeNull()
+      expect(current.session.config.find((o) => o.category === 'model')?.value).toBe(
+        'anthropic/claude-sonnet-4',
+      )
+      expect(current.session.config.find((o) => o.category === 'mode')?.value).toBe('plan')
+    })
+  })
+
+  it('queues official model matching cached default value and preserves queued switch if connection disconnects mid-turn (#11564)', async () => {
+    const officialConfig: ConfigOption[] = [
+      {
+        id: 'model',
+        name: 'Model',
+        category: 'model',
+        type: 'select',
+        value: 'openai/gpt-5',
+        choices: [
+          { value: 'openai/gpt-5', name: 'GPT-5' },
+          { value: 'anthropic/claude-sonnet-4', name: 'Claude Sonnet 4' },
+        ],
+      },
+    ]
+    const h = await createHarness({
+      agentId: 'opencode',
+      initialModel: 'kettu_provider-a/claude-opus-5-5',
+      modelChoices: [{ value: 'kettu_provider-a/claude-opus-5-5', name: 'Provider A Opus' }],
+      initialMode: 'plan',
+      cachedOfficialConfig: officialConfig,
+    })
+    const originalProvider = {
+      providerId: 'provider-a',
+      protocol: 'anthropic' as const,
+      model: 'claude-opus-5-5',
+    }
+    const sessionId = await h.startSession(originalProvider)
+
+    await h.sessions.queue(sessionId, [{ type: 'text', text: 'turn-1' }], 'win-1')
+    await vi.waitFor(() => expect(h.promptCalls).toHaveLength(1))
+
+    // Pick official model 'openai/gpt-5' (same as cached default value) during active turn.
+    await h.sessions.setProvider(sessionId, null, true)
+    await h.sessions.setConfigOption(sessionId, 'model', 'openai/gpt-5')
+
+    // Simulate agent process crash/disconnect mid-turn via agentExited.
+    const internal = h.sessions as unknown as {
+      agentExited: (agentId: AgentId, info?: { code?: number }) => void
+      records: Map<string, { keptChoices?: string[]; provider?: unknown }>
+    }
+    internal.agentExited('opencode', { code: 1 })
+    // Synchronously persisted onto the record before reopen settles keptChoices.
+    expect(internal.records.get(sessionId)?.keptChoices).toContain('model')
+    expect(internal.records.get(sessionId)?.provider).toBeUndefined()
+
+    // Wait for closeAll to finish and verify queued official switch + model survived.
+    await vi.waitFor(async () => {
+      const snap = await h.sessions.open(sessionId)
+      expect(snap.session.provider).toBeNull()
+      expect(snap.session.pendingProvider ?? null).toBeNull()
+      expect(snap.session.config.find((o) => o.category === 'model')?.value).toBe('openai/gpt-5')
+      expect(snap.session.config.find((o) => o.category === 'mode')?.value).toBe('plan')
+    })
+
+    // Next turn attaches on official account with openai/gpt-5 and keeps Plan mode.
+    await h.sessions.queue(sessionId, [{ type: 'text', text: 'after-disconnect' }], 'win-1')
+    await vi.waitFor(() => expect(h.promptCalls).toHaveLength(2))
+    expect(h.promptCalls[1]!.modelAtCall).toBe('openai/gpt-5')
+    expect(h.promptCalls[1]!.modeAtCall).toBe('plan')
+    h.finishPrompt(1, 'end_turn')
   })
 })

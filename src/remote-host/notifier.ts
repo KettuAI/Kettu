@@ -28,13 +28,20 @@ import {
   FOLLOW_DONE_END_MS,
   FollowTracker,
   buildRunningRows,
+  followEndKey,
   followTagSubject,
   followUpdateKey,
   type FollowActivityPayload,
   type FollowPushJob,
 } from './follow-activity'
 
-export { FOLLOW_DONE_END_MS, followTagSubject, followUpdateKey, type FollowActivityPayload }
+export {
+  FOLLOW_DONE_END_MS,
+  followEndKey,
+  followTagSubject,
+  followUpdateKey,
+  type FollowActivityPayload,
+}
 
 /** Multi-state semantic payload sent to mobile Live Activities and Lock Screen banners. */
 export type LiveActivityPayload =
@@ -179,7 +186,7 @@ export interface NotifierOptions {
   foreground?(deviceId: string): boolean
   /** Sessions the device last showed in front (retained while backgrounded) to prefer on its Live Activity. */
   focusedSessions?(deviceId: string): readonly string[]
-  send(job: PushJob): void
+  send(job: PushJob): unknown
   /** Cancels a queued or retrying push for the same device and key. */
   cancel?(deviceId: string, key: string): void
   /** Persists that a followed card was observed working so restart after stop updates and ends it. */
@@ -202,6 +209,9 @@ export interface NotifierOptions {
 
 /** The subject of the Live Activity's tag. */
 export const ACTIVITY_SUBJECT = 'activity'
+
+/** Sender cancellation key for an automatic Live Activity `end` push (scoped to one token). */
+export const activityEndKey = (token: string): string => `activity-end:${token}`
 
 /** The subject of the notice of a device of the account that asks to be added. */
 export const DEVICE_REQUEST_SUBJECT = 'device-request'
@@ -699,6 +709,11 @@ export class Notifier {
   /** A device changed its target or choices: its Live Activity follows. */
   deviceChanged(): void {
     this.activitiesChanged()
+  }
+
+  /** Clears tracked follow state after a previously deferred `end` push is queued or discarded. */
+  followEndSettled(deviceId: string, token: string): void {
+    this.follows.endSettled(deviceId, token)
   }
 
   /** Syncs device Live Activities when the host's running, error, ended, or limit snapshot changes. */
@@ -1203,6 +1218,9 @@ export class Notifier {
     })
 
     if (payload) {
+      if (tokens?.update) {
+        this.options.cancel?.(deviceId, activityEndKey(tokens.update))
+      }
       const fingerprint = JSON.stringify(payload)
       const urgentKey = activityUrgentKey(payload)
       if (!hasLiveActivity) {

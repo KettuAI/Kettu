@@ -10,6 +10,8 @@ import type { NodeRuntime } from '@shared/host-control'
 import { withLongPaths } from '@shared/git'
 import type { Platform } from '@shared/platform'
 import {
+  isUnusableSavedCustomProxyUrl,
+  normalizeCustomProxyUrl,
   resolveEffectiveAgentProxy,
   type AgentProxySettings,
   type ProxySettings,
@@ -276,11 +278,13 @@ function applyCustomProxy(
 ): Env {
   const out = stripProxyEnv(env)
   const url = rawUrl.trim()
-  const values: [string, string][] = []
-  if (url !== '') {
-    values.push(['HTTP_PROXY', url], ['HTTPS_PROXY', url])
-    if (/^socks/i.test(url)) values.push(['ALL_PROXY', url])
-  }
+  if (url === '' || isUnusableSavedCustomProxyUrl(url)) return out
+  const normalized = normalizeCustomProxyUrl(url)
+  const values: [string, string][] = [
+    ['HTTP_PROXY', normalized],
+    ['HTTPS_PROXY', normalized],
+  ]
+  if (/^socks/i.test(normalized)) values.push(['ALL_PROXY', normalized])
   if (rawNoProxy.trim() !== '') values.push(['NO_PROXY', rawNoProxy.trim()])
   for (const [name, value] of values) {
     out[name] = value

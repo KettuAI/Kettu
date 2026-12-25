@@ -97,6 +97,8 @@
     "simulatorStopped": "The simulator stream stopped (exit {{code}})",
     "screenshotFailed": "Screenshot failed ({{status}})",
     "deviceStreamStopped": "The device stream stopped (exit {{code}})",
+    "ddiProbeFailed": "Could not prepare the developer disk image: {{reason}}",
+    "ddiProbeTimedOut": "Preparing the developer disk image timed out",
     "androidStreamSlow": "The Android stream did not start",
     "androidStopped": "The Android stream stopped (exit {{code}})",
     "androidVideoStopped": "The Android video stopped",

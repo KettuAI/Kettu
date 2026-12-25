@@ -17,6 +17,7 @@ import { importRelayKey, newRelaySeed, relayHostId } from '@shared/remote/relay'
 import { DeviceStore } from './devices'
 import { DeviceNotifications } from './notifications'
 import { FOLLOW_DONE_END_MS } from './notifier'
+import { DEFERRED_END_TTL_MS } from './push-sender'
 
 const APNS_TOKEN = 'a1'.repeat(32)
 const START_TOKEN = 'b2'.repeat(32)
@@ -890,5 +891,339 @@ describe('DeviceNotifications Live Activity compatibility and lifecycle races', 
     expect(delivered.slice(beforeEndCount).filter((d) => d.token === tokStillWorking)).toEqual([])
     expect(delivered.slice(beforeEndCount).filter((d) => d.token === tokAlwaysIdle)).toEqual([])
     notifications3.stop()
+  })
+
+  it('retains activity/follow tokens and followEnds while access token is missing and delivers end once after recovery', async () => {
+    const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'kettu-notif-no-token-'))
+    dirs.push(dir)
+    const hostKey = await importRelayKey(await newRelaySeed())
+    const hostId = await relayHostId(hostKey.publicKey)
+    const deviceKey = await currentPrimitives().generateKeyPair(false)
+    const storeKey = crypto.randomBytes(32)
+    const followToken = '77'.repeat(32)
+
+    let currentNow = 1_762_560_000_000
+    let accessToken: string | null = 'access-token-1'
+    const delivered: { token: string; event: string; content: PushContent }[] = []
+    const fetchImpl: typeof fetch = async (_input, init) => {
+      const { parsed, content } = await decodeActivity(init!.body as string, deviceKey)
+      const event = parsed.push.type === 'liveactivity' ? parsed.push.event : parsed.push.type
+      delivered.push({ token: parsed.token, event, content })
+      return Response.json({ ok: true }, { status: 200 })
+    }
+
+    const devices = await DeviceStore.load(
+      dir,
+      () => {},
+      () => currentNow,
+    )
+    const paired = (await devices.add({
+      publicKey: Buffer.from(deviceKey.publicKey).toString('base64'),
+      name: 'iPhone',
+      kind: 'ios',
+      platform: 'ios',
+      model: 'iPhone 17 Pro',
+    }))!
+    const notifications = new DeviceNotifications({
+      devices,
+      key: hostKey,
+      hostId,
+      url: 'https://push.example.test',
+      hostName: () => 'Studio',
+      token: () => accessToken,
+      showing: () => false,
+      foreground: () => false,
+      tell: () => {},
+      storeKey,
+      log: () => {},
+      fetch: fetchImpl,
+      now: () => currentNow,
+      mergeMs: 5,
+      retry: { firstMs: 5, maxMs: 10, attempts: 2 },
+    })
+
+    await notifications.update(paired.id, {
+      target: {
+        apns: { token: APNS_TOKEN, environment: 'production' },
+        activity: {
+          start: START_TOKEN,
+          update: OLD_UPDATE_TOKEN,
+          version: LIVE_ACTIVITY_V4,
+          follows: [{ token: followToken, subject: { kind: 'session', sessionId: 's-1' } }],
+        },
+      },
+      choices: { onlyAway: false },
+    })
+
+    // Start work so both automatic and followed cards are active.
+    notifications.setActivity({
+      ...EMPTY_ACTIVITY,
+      running: [
+        {
+          sessionId: 's-1',
+          agentId: 'claude-code',
+          title: 'Build',
+          turnStartedAt: currentNow,
+          parentId: null,
+        },
+      ],
+      follow: { bySession: {}, sessions: ['s-1'] },
+    })
+    await expect.poll(() => delivered.length).toBe(2)
+
+    // Session finishes -> follow card enters 10-minute grace window (`followEnds` persisted).
+    currentNow += 10_000
+    notifications.setActivity({
+      ...EMPTY_ACTIVITY,
+      follow: { bySession: {}, sessions: ['s-1'] },
+    })
+    await expect.poll(() => delivered.filter((d) => d.token === followToken).length).toBe(2)
+    await expect.poll(() => devices.push(paired.id)?.followEnds?.length).toBe(1)
+
+    // Access token temporarily disappears before both cards send `end`.
+    // Re-attach an automatic activity update token so we verify both activity end and follow end.
+    await notifications.update(paired.id, {
+      target: {
+        apns: { token: APNS_TOKEN, environment: 'production' },
+        activity: {
+          start: START_TOKEN,
+          update: NEW_UPDATE_TOKEN,
+          version: LIVE_ACTIVITY_V4,
+          follows: [{ token: followToken, subject: { kind: 'session', sessionId: 's-1' } }],
+        },
+      },
+    })
+    const beforeGapCount = delivered.length
+    accessToken = null
+    currentNow += FOLLOW_DONE_END_MS + 1_000
+    notifications.setActivity({
+      ...EMPTY_ACTIVITY,
+      follow: { bySession: {}, sessions: ['s-1'] },
+    })
+    await new Promise((resolve) => setTimeout(resolve, 30))
+
+    // Neither end push could be sent without an access token, so BOTH tokens AND followEnds must stay intact!
+    expect(delivered.slice(beforeGapCount)).toEqual([])
+    expect(devices.push(paired.id)?.target?.activity?.update).toBe(NEW_UPDATE_TOKEN)
+    expect(devices.push(paired.id)?.target?.activity?.follows).toEqual([
+      { token: followToken, subject: { kind: 'session', sessionId: 's-1' } },
+    ])
+    expect(devices.push(paired.id)?.followEnds).toHaveLength(1)
+
+    // Once the access token recovers, BOTH deferred ends are delivered ONCE and tokens + followEnds are cleaned up.
+    accessToken = 'access-token-2'
+    notifications.tokenChanged()
+    await expect.poll(() => delivered.slice(beforeGapCount).length).toBe(2)
+    expect(delivered.slice(beforeGapCount)).toEqual([
+      expect.objectContaining({ token: NEW_UPDATE_TOKEN, event: 'end' }),
+      expect.objectContaining({
+        token: followToken,
+        event: 'end',
+        content: expect.objectContaining({ kind: 'follow', phase: 'done', count: 0 }),
+      }),
+    ])
+    await expect.poll(() => devices.push(paired.id)?.target?.activity?.update).toBeUndefined()
+    await expect.poll(() => devices.push(paired.id)?.target?.activity?.follows).toBeUndefined()
+    expect(devices.push(paired.id)?.followEnds).toBeUndefined()
+    // Activity `start` and `version` metadata remain preserved.
+    expect(devices.push(paired.id)?.target?.activity).toEqual({
+      start: START_TOKEN,
+      version: LIVE_ACTIVITY_V4,
+    })
+
+    // Repeated tokenChanged() or empty snapshots must NEVER send duplicate ends.
+    notifications.tokenChanged()
+    notifications.setActivity({
+      ...EMPTY_ACTIVITY,
+      follow: { bySession: {}, sessions: ['s-1'] },
+    })
+    await new Promise((resolve) => setTimeout(resolve, 30))
+    expect(delivered.slice(beforeGapCount)).toHaveLength(2)
+
+    notifications.stop()
+  })
+
+  it('stops replaying deferred ends after account sign-out or TTL expiry and cancels them when work resumes', async () => {
+    const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'kettu-notif-defer-bounds-'))
+    dirs.push(dir)
+    const hostKey = await importRelayKey(await newRelaySeed())
+    const hostId = await relayHostId(hostKey.publicKey)
+    const deviceKey = await currentPrimitives().generateKeyPair(false)
+    const storeKey = crypto.randomBytes(32)
+    const followSignOut = '81'.repeat(32)
+    const followExpired = '82'.repeat(32)
+    const followResumed = '83'.repeat(32)
+
+    let currentNow = 1_762_560_000_000
+    let accessToken: string | null = 'access-token-1'
+    let accountId: string | null = 'acct-1'
+    const delivered: { token: string; event: string; content: PushContent }[] = []
+    const fetchImpl: typeof fetch = async (_input, init) => {
+      const { parsed, content } = await decodeActivity(init!.body as string, deviceKey)
+      const event = parsed.push.type === 'liveactivity' ? parsed.push.event : parsed.push.type
+      delivered.push({ token: parsed.token, event, content })
+      return Response.json({ ok: true }, { status: 200 })
+    }
+
+    const devices = await DeviceStore.load(
+      dir,
+      () => {},
+      () => currentNow,
+    )
+    const paired = (await devices.add({
+      publicKey: Buffer.from(deviceKey.publicKey).toString('base64'),
+      name: 'iPhone',
+      kind: 'ios',
+      platform: 'ios',
+      model: 'iPhone 17 Pro',
+    }))!
+    const notifications = new DeviceNotifications({
+      devices,
+      key: hostKey,
+      hostId,
+      url: 'https://push.example.test',
+      hostName: () => 'Studio',
+      token: () => accessToken,
+      account: () => accountId,
+      showing: () => false,
+      foreground: () => false,
+      tell: () => {},
+      storeKey,
+      log: () => {},
+      fetch: fetchImpl,
+      now: () => currentNow,
+      mergeMs: 5,
+      retry: { firstMs: 5, maxMs: 10, attempts: 2 },
+    })
+
+    // Case A: Sign-out drops deferred ends so signing back in later never replays them.
+    await notifications.update(paired.id, {
+      target: {
+        apns: { token: APNS_TOKEN, environment: 'production' },
+        activity: {
+          version: LIVE_ACTIVITY_V4,
+          follows: [{ token: followSignOut, subject: { kind: 'session', sessionId: 's-out' } }],
+        },
+      },
+      choices: { onlyAway: false },
+    })
+    notifications.setActivity({
+      ...EMPTY_ACTIVITY,
+      running: [
+        {
+          sessionId: 's-out',
+          agentId: 'claude-code',
+          title: 'Out',
+          turnStartedAt: currentNow,
+          parentId: null,
+        },
+      ],
+      follow: { bySession: {}, sessions: ['s-out'] },
+    })
+    await expect.poll(() => delivered.length).toBe(1)
+    currentNow += 5_000
+    notifications.setActivity({ ...EMPTY_ACTIVITY, follow: { bySession: {}, sessions: ['s-out'] } })
+    await expect.poll(() => delivered.length).toBe(2)
+
+    accessToken = null
+    currentNow += FOLLOW_DONE_END_MS + 1_000
+    notifications.setActivity({ ...EMPTY_ACTIVITY, follow: { bySession: {}, sessions: ['s-out'] } })
+    await new Promise((resolve) => setTimeout(resolve, 25))
+    expect(devices.push(paired.id)?.followEnds).toHaveLength(1)
+
+    // User signs out -> deferred end is cleared and cleaned up; signing back in sends nothing.
+    accountId = null
+    notifications.accountChanged()
+    await expect.poll(() => devices.push(paired.id)?.target?.activity?.follows).toBeUndefined()
+    expect(devices.push(paired.id)?.followEnds).toBeUndefined()
+
+    accountId = 'acct-2'
+    accessToken = 'access-token-acct-2'
+    notifications.accountChanged()
+    notifications.tokenChanged()
+    await new Promise((resolve) => setTimeout(resolve, 25))
+    expect(delivered).toHaveLength(2)
+
+    // Case B: TTL expiry drops expired deferred end; work resuming cancels deferred end.
+    await notifications.update(paired.id, {
+      target: {
+        apns: { token: APNS_TOKEN, environment: 'production' },
+        activity: {
+          version: LIVE_ACTIVITY_V4,
+          follows: [
+            { token: followExpired, subject: { kind: 'session', sessionId: 's-exp' } },
+            { token: followResumed, subject: { kind: 'session', sessionId: 's-res' } },
+          ],
+        },
+      },
+    })
+    notifications.setActivity({
+      ...EMPTY_ACTIVITY,
+      running: [
+        {
+          sessionId: 's-exp',
+          agentId: 'claude-code',
+          title: 'Exp',
+          turnStartedAt: currentNow,
+          parentId: null,
+        },
+        {
+          sessionId: 's-res',
+          agentId: 'codex',
+          title: 'Res',
+          turnStartedAt: currentNow,
+          parentId: null,
+        },
+      ],
+      follow: { bySession: {}, sessions: ['s-exp', 's-res'] },
+    })
+    await expect.poll(() => delivered.length).toBe(4)
+
+    currentNow += 5_000
+    notifications.setActivity({
+      ...EMPTY_ACTIVITY,
+      follow: { bySession: {}, sessions: ['s-exp', 's-res'] },
+    })
+    await expect.poll(() => delivered.length).toBe(6)
+
+    accessToken = null
+    currentNow += FOLLOW_DONE_END_MS + 1_000
+    notifications.setActivity({
+      ...EMPTY_ACTIVITY,
+      follow: { bySession: {}, sessions: ['s-exp', 's-res'] },
+    })
+    await new Promise((resolve) => setTimeout(resolve, 25))
+    expect(devices.push(paired.id)?.followEnds).toHaveLength(2)
+
+    // s-res resumes work while token is still missing -> cancels its deferred end and clears followEnds.
+    currentNow += 10_000
+    notifications.setActivity({
+      ...EMPTY_ACTIVITY,
+      running: [
+        {
+          sessionId: 's-res',
+          agentId: 'codex',
+          title: 'Res',
+          turnStartedAt: currentNow,
+          body: 'Back to work',
+          parentId: null,
+        },
+      ],
+      follow: { bySession: {}, sessions: ['s-exp', 's-res'] },
+    })
+    await expect.poll(() => devices.push(paired.id)?.followEnds?.length).toBe(1)
+
+    // s-exp sits past DEFERRED_END_TTL_MS -> pruned when token returns, zero `end` pushes sent.
+    currentNow += DEFERRED_END_TTL_MS + 1_000
+    accessToken = 'access-token-recovered'
+    notifications.tokenChanged()
+    await expect
+      .poll(() => devices.push(paired.id)?.target?.activity?.follows?.map((f) => f.token))
+      .toEqual([followResumed])
+    expect(devices.push(paired.id)?.followEnds).toBeUndefined()
+    await new Promise((resolve) => setTimeout(resolve, 25))
+    expect(delivered).toHaveLength(6)
+
+    notifications.stop()
   })
 })

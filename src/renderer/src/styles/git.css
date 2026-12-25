@@ -163,7 +163,7 @@
   color: var(--text-primary);
   overflow: clip;
 }
-.kg-head__place > * + * {
+.kg-head__place > .kg-head__pick + .kg-head__pick {
   border-inline-start: var(--git-line-width) solid var(--git-button-line);
 }
 .kg-head__pick {

@@ -1,4 +1,4 @@
-import { mkdtemp, rm, utimes, writeFile } from 'node:fs/promises'
+import { chmod, mkdir, mkdtemp, rm, stat, utimes, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
@@ -10,6 +10,7 @@ import {
   buildReportFiles,
   settingsForReport,
   settingsPatchForLog,
+  writeReport,
   type ReportParts,
 } from './report-bundle'
 import { createRedactor } from './redact'
@@ -637,4 +638,24 @@ describe('parseReportRequest', () => {
     ]
     for (const value of bad) expect(() => parseReportRequest(value)).toThrow(ReportRequestError)
   })
+})
+
+describe('writeReport permissions', () => {
+  it.skipIf(process.platform === 'win32')(
+    'creates the reports folder as 0700 and the zip as 0600 without changing its parent folder',
+    async () => {
+      const root = await folder()
+      const parent = path.join(root, 'parent')
+      await mkdir(parent, { mode: 0o755 })
+      await chmod(parent, 0o755)
+      const reportsDir = path.join(parent, 'reports')
+
+      const built = await writeReport(await parts([]), reportsDir)
+      expect(built.ok).toBe(true)
+      if (!built.ok) return
+      expect((await stat(parent)).mode & 0o777).toBe(0o755)
+      expect((await stat(reportsDir)).mode & 0o777).toBe(0o700)
+      expect((await stat(built.file)).mode & 0o777).toBe(0o600)
+    },
+  )
 })
