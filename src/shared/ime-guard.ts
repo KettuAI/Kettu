@@ -221,6 +221,26 @@ export function resolvePlanCardNoteKey(
   return 'none'
 }
 
+export type ReviewNoteKeyAction = 'none' | 'blur' | 'consume'
+
+/**
+ * Resolves the keyboard action for a review card's send-back note textarea (`Escape` blurs the
+ * field without triggering send-back; `Cmd/Ctrl+Enter` is consumed so writing feedback never
+ * bubbles to ApprovalCard and approves the review), ignoring IME composition events.
+ */
+export function resolveReviewNoteKey(
+  event: ImeKeyEventLike,
+  options?: {
+    imeGuard?: ImeCompositionGuard
+    now?: number
+  },
+): ReviewNoteKeyAction {
+  if (isComposing(event, options?.imeGuard, options?.now)) return 'none'
+  if (isEscapeKey(event)) return 'blur'
+  if (isEnterKey(event) && (event.metaKey || event.ctrlKey)) return 'consume'
+  return 'none'
+}
+
 /**
  * Returns true when an Escape keydown inside an editable form field should blur the field rather
  * than declining its surrounding card, while skipping Escape events belonging to IME composition.

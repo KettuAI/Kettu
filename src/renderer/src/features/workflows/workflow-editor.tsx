@@ -65,6 +65,7 @@ import {
   needsWorkflowEditorSave,
   resolveWorkflowAiPlanProjectPath,
   resolveWorkflowAiRewrite,
+  resolveWorkflowAiRewriteApplication,
   resolveWorkflowEditorLoadState,
   resolveWorkflowEditorRead,
   resolveWorkflowEditorReadError,
@@ -500,11 +501,15 @@ export default function WorkflowEditorPage({
   }, [activeView?.name, titleDraft, updateMeta])
 
   const editingTitleRef = useRef(editingTitle)
+  const titleDraftRef = useRef(titleDraft)
+  const activeViewNameRef = useRef(activeView?.name ?? '')
   const commitTitleEditRef = useRef(commitTitleEdit)
   useLayoutEffect(() => {
     editingTitleRef.current = editingTitle
+    titleDraftRef.current = titleDraft
+    activeViewNameRef.current = activeView?.name ?? ''
     commitTitleEditRef.current = commitTitleEdit
-  }, [editingTitle, commitTitleEdit])
+  }, [editingTitle, titleDraft, activeView?.name, commitTitleEdit])
 
   // Saving by shortcut or from a guard leaves the focus where it is, so fields that commit on
   // blur hand over their text here. Flushed, so a second call finds nothing left to commit.
@@ -854,6 +859,7 @@ export default function WorkflowEditorPage({
     if (!isWorkflowEditorReady(loadState) || !isWorkflowEditorReady(loadStateRef.current)) return
     const text = instruction.trim()
     if (!text || aiPlanning) return
+    commitPendingEdits()
     const projectPath = resolveWorkflowAiPlanProjectPath(projects, hostId)
     const agentsState = agentsOn(useAgentsStore.getState(), hostId)
     const available = usableAgents(agentsState.order, agentsState.byId).filter((a) => !a.disabled)
@@ -862,6 +868,10 @@ export default function WorkflowEditorPage({
     if (!pickedAgent) {
       toast(t('editor.noAgentForAi'), undefined, { tone: 'warning' })
       return
+    }
+    const snapshot = {
+      epoch: draftRef.current.epoch,
+      canonicalYaml: draftRef.current.canonicalYaml,
     }
     const planId = `wfedit-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`
     const requestRef = { planId, hostId, loadKey }
@@ -884,9 +894,42 @@ export default function WorkflowEditorPage({
         })
         return
       }
-      applyYaml(outcome.yaml)
+      const hasPendingLocalEdits =
+        (editingTitleRef.current && titleDraftRef.current.trim() !== activeViewNameRef.current) ||
+        Boolean(inspectorRef.current?.hasPendingDrafts())
+      const decision = resolveWorkflowAiRewriteApplication(
+        draftRef.current,
+        loadStateRef.current,
+        snapshot,
+        outcome,
+        hasPendingLocalEdits,
+      )
+      if (decision.kind === 'stale') return
+      if (decision.kind === 'conflict') {
+        toast(
+          t('editor.aiSkippedEditedToast'),
+          {
+            label: t('editor.aiApplyAnyway'),
+            onClick: () => {
+              if (!mountedRef.current || !isWorkflowEditorReady(loadStateRef.current)) return
+              if (draftRef.current.epoch !== snapshot.epoch) return
+              commitPendingEdits()
+              applyYaml(decision.yaml)
+              setAiPrompt('')
+              toast(decision.summary || t('editor.aiUpdatedToast'), undefined, { tone: 'success' })
+            },
+          },
+          {
+            tone: 'warning',
+            duration: 8000,
+            ...(decision.summary ? { description: decision.summary } : {}),
+          },
+        )
+        return
+      }
+      applyYaml(decision.yaml)
       setAiPrompt('')
-      toast(outcome.summary || t('editor.aiUpdatedToast'), undefined, { tone: 'success' })
+      toast(decision.summary || t('editor.aiUpdatedToast'), undefined, { tone: 'success' })
     } catch (error) {
       if (aiPlanRef.current !== requestRef) return
       toast(errorMessage(error), undefined, { tone: 'warning' })

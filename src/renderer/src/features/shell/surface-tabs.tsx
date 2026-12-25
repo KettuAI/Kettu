@@ -104,6 +104,7 @@ import { hostOfPath } from '@renderer/lib/host-paths'
 import { i18n } from '@renderer/lib/i18n'
 import { isMac, isWeb } from '@renderer/lib/platform'
 import { useFormattedShortcut } from '@renderer/lib/shortcuts'
+import { resolveInlineRenameValue } from '@shared/inline-rename'
 import { pressPoint, useRenameCaret, type CaretPoint } from '@renderer/lib/rename-caret'
 import { cn } from '@renderer/lib/utils'
 import { agentName } from '@renderer/stores/agents'
@@ -1650,13 +1651,20 @@ function TabNameInput({
   onFinish: (value: string | null, restoreFocus: boolean) => void
 }) {
   // Enter unmounts the input, which blurs it in some engines; only the first outcome counts.
+  const [openedWith] = useState(initial)
   const finished = useRef(false)
   const field = useRef<HTMLInputElement>(null)
   useRenameCaret(field, caretAt)
   const finish = (value: string | null, restoreFocus: boolean) => {
     if (finished.current) return
     finished.current = true
-    onFinish(value, restoreFocus)
+    const resolved = resolveInlineRenameValue({
+      value,
+      openedWith,
+      current: initial,
+      allowEmpty: true,
+    })
+    onFinish(resolved.commit ? resolved.value : null, restoreFocus)
   }
   return (
     <div className="kp-stab__rename">
@@ -1664,7 +1672,7 @@ function TabNameInput({
         ref={field}
         autoFocus
         aria-label={label}
-        defaultValue={initial}
+        defaultValue={openedWith}
         autoComplete="off"
         spellCheck={false}
         onBlur={(e) => finish(e.currentTarget.value, false)}

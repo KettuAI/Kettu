@@ -32,6 +32,7 @@ import { runPinTask, useHasHostLayer } from '@renderer/features/sidebar/pin-acti
 import { PinMenuEntry } from '@renderer/features/sidebar/pin-menu'
 import { UnreadMenuItem } from '@renderer/features/sidebar/unread-menu-item'
 import { errorMessage, host, taskHost } from '@renderer/lib/host'
+import { resolveInlineRenameValue } from '@shared/inline-rename'
 import { useRenameCaret, type CaretPoint } from '@renderer/lib/rename-caret'
 import { cn } from '@renderer/lib/utils'
 import { isAway, useOtherHost } from '@renderer/stores/hosts'
@@ -200,6 +201,7 @@ export function TaskTitleField({
   style?: CSSProperties
 }) {
   const { t } = useTranslation('tasks')
+  const [openedWith] = useState(task.title)
   const [error, setError] = useState<string | null>(null)
   const field = useRef<HTMLInputElement>(null)
   useRenameCaret(field, caretAt)
@@ -208,10 +210,15 @@ export function TaskTitleField({
   const finish = async (value: string | null, restoreFocus: boolean) => {
     if (settled.current) return
     settled.current = true
-    const title = value?.trim() ?? ''
-    if (!title || title === task.title) return onDone(restoreFocus)
+    const resolved = resolveInlineRenameValue({
+      value,
+      openedWith,
+      current: task.title,
+      allowEmpty: false,
+    })
+    if (!resolved.commit) return onDone(restoreFocus)
     try {
-      await updateTask(task.id, { title })
+      await updateTask(task.id, { title: resolved.value })
       onDone(restoreFocus)
     } catch (err) {
       settled.current = false
@@ -226,7 +233,7 @@ export function TaskTitleField({
       aria-label={t('menu.renameTitle')}
       aria-invalid={error !== null}
       title={error ?? undefined}
-      defaultValue={task.title}
+      defaultValue={openedWith}
       maxLength={120}
       autoComplete="off"
       spellCheck={false}

@@ -6,19 +6,30 @@ import type { HostParams, Project, SessionSummary } from '@shared/agent-host'
 import { normalizeProjectPathKey, pathBelongsToProject } from '@shared/project-ownership'
 import { isGloballyPinned } from '@shared/session-pin'
 import {
+  appendTaskNeedDraftAttachments,
   appendTaskStepDraftAttachments,
   clearTaskDrafts,
   clearTaskDraftVersions,
+  clearTaskNeedDraft,
+  clearTaskNeedDrafts,
   clearTaskStepDraft,
   getTaskStepDraft,
   getTaskStepDraftVersion,
+  mergeTaskNeedDraftAttachments,
   mergeTaskStepDraftAttachments,
+  pruneTaskNeedDrafts,
+  removeTaskNeedDraftAttachment,
   removeTaskStepDraftAttachment,
+  setTaskNeedDraftChoice,
+  setTaskNeedDraftError,
+  setTaskNeedDraftText,
   setTaskStepDraftAttachments,
   setTaskStepDraftError,
   setTaskStepDraftText,
   setTaskStepDraftVersion,
+  taskNeedKey,
   type ClearTaskStepDraftOptions,
+  type TaskNeedDraftMap,
   type TaskStepDraftMap,
   type TaskStepDraftVersionMap,
 } from '@shared/task-workbench'
@@ -43,6 +54,8 @@ interface TasksStore {
   stepDrafts: TaskStepDraftMap<TaskStepAttachmentDraft>
   /** Monotonic per-`(taskId, stepId)` text edit versions for in-flight send/retrigger guards. */
   stepDraftVersions: TaskStepDraftVersionMap
+  /** Unsent waiting card drafts (person input, review note, retry/breaker note) keyed by `(taskId, needKey)`. */
+  needDrafts: TaskNeedDraftMap<TaskStepAttachmentDraft>
   /** This computer's list was read. */
   loaded: boolean
   /** Paired remote hosts whose task list load settled (succeeded or failed) since open. */
@@ -94,6 +107,22 @@ interface TasksStore {
   removeStepDraftAttachment(taskId: string, stepId: string, attachmentId: string): void
   setStepDraftError(taskId: string, stepId: string, error: string | null): void
   clearStepDraft(taskId: string, stepId: string, options?: ClearTaskStepDraftOptions): void
+  setNeedDraftText(taskId: string, needKey: string, text: string): void
+  setNeedDraftChoice(taskId: string, needKey: string, choice: string | null): void
+  appendNeedDraftAttachments(
+    taskId: string,
+    needKey: string,
+    incoming: readonly TaskStepAttachmentDraft[],
+    maxAttachments: number,
+  ): readonly TaskStepAttachmentDraft[]
+  mergeNeedDraftAttachments(
+    taskId: string,
+    needKey: string,
+    updated: readonly TaskStepAttachmentDraft[],
+  ): void
+  removeNeedDraftAttachment(taskId: string, needKey: string, attachmentId: string): void
+  setNeedDraftError(taskId: string, needKey: string, error: string | null): void
+  clearNeedDraft(taskId: string, needKey: string): void
 }
 
 /** 轻量比对侧栏依赖的 TaskSummary 字段，摘要未变化时不换引用，避免侧栏整树无意义重绘。 */
@@ -204,6 +233,7 @@ export const useTasksStore = create<TasksStore>()((set, get) => ({
   hosts: {},
   stepDrafts: {},
   stepDraftVersions: {},
+  needDrafts: {},
   loaded: false,
   remoteSettled: {},
   error: null,
@@ -228,10 +258,16 @@ export const useTasksStore = create<TasksStore>()((set, get) => ({
         const summaries = { ...state.summaries }
         const views = { ...state.views }
         const hosts = { ...state.hosts }
+        let stepDrafts = state.stepDrafts
+        let stepDraftVersions = state.stepDraftVersions
+        let needDrafts = state.needDrafts
         for (const id of missing) {
           delete summaries[id]
           delete views[id]
           delete hosts[id]
+          stepDrafts = clearTaskDrafts(stepDrafts, id)
+          stepDraftVersions = clearTaskDraftVersions(stepDraftVersions, id)
+          needDrafts = clearTaskNeedDrafts(needDrafts, id)
         }
         for (const summary of list) {
           if (pending.removed.has(summary.id)) continue
@@ -242,11 +278,23 @@ export const useTasksStore = create<TasksStore>()((set, get) => ({
           learnTaskHost(summary.id, hostId)
         }
         return hostId === null
-          ? { summaries, views, hosts, loaded: true, error: null }
+          ? {
+              summaries,
+              views,
+              hosts,
+              stepDrafts,
+              stepDraftVersions,
+              needDrafts,
+              loaded: true,
+              error: null,
+            }
           : {
               summaries,
               views,
               hosts,
+              stepDrafts,
+              stepDraftVersions,
+              needDrafts,
               remoteSettled: state.remoteSettled[hostId]
                 ? state.remoteSettled
                 : { ...state.remoteSettled, [hostId]: true },
@@ -308,10 +356,14 @@ export const useTasksStore = create<TasksStore>()((set, get) => ({
     set((state) => {
       const summaryUnchanged = sameTaskSummary(state.summaries[view.id], view)
       const hostUnchanged = state.hosts[view.id] === hostId
+      const activeNeedKeys =
+        view.status === 'running' ? new Set(view.needs.map(taskNeedKey)) : new Set<string>()
+      const needDrafts = pruneTaskNeedDrafts(state.needDrafts, view.id, activeNeedKeys)
       return {
         summaries: summaryUnchanged ? state.summaries : { ...state.summaries, [view.id]: view },
         views: { ...state.views, [view.id]: view },
         hosts: hostUnchanged ? state.hosts : { ...state.hosts, [view.id]: hostId },
+        ...(needDrafts !== state.needDrafts ? { needDrafts } : {}),
       }
     })
   },
@@ -326,7 +378,8 @@ export const useTasksStore = create<TasksStore>()((set, get) => ({
       delete hosts[taskId]
       const stepDrafts = clearTaskDrafts(state.stepDrafts, taskId)
       const stepDraftVersions = clearTaskDraftVersions(state.stepDraftVersions, taskId)
-      return { summaries, views, hosts, stepDrafts, stepDraftVersions }
+      const needDrafts = clearTaskNeedDrafts(state.needDrafts, taskId)
+      return { summaries, views, hosts, stepDrafts, stepDraftVersions, needDrafts }
     })
   },
   async start(params, hostId, onArrived) {
@@ -418,6 +471,62 @@ export const useTasksStore = create<TasksStore>()((set, get) => ({
         nextStepDraftTextVersion++,
       )
       return { stepDrafts, stepDraftVersions }
+    })
+  },
+  setNeedDraftText(taskId, needKey, text) {
+    set((state) => {
+      const needDrafts = setTaskNeedDraftText(state.needDrafts, taskId, needKey, text)
+      return needDrafts === state.needDrafts ? state : { needDrafts }
+    })
+  },
+  setNeedDraftChoice(taskId, needKey, choice) {
+    set((state) => {
+      const needDrafts = setTaskNeedDraftChoice(state.needDrafts, taskId, needKey, choice)
+      return needDrafts === state.needDrafts ? state : { needDrafts }
+    })
+  },
+  appendNeedDraftAttachments(taskId, needKey, incoming, maxAttachments) {
+    let overflow: readonly TaskStepAttachmentDraft[] = []
+    set((state) => {
+      const result = appendTaskNeedDraftAttachments(
+        state.needDrafts,
+        taskId,
+        needKey,
+        incoming,
+        maxAttachments,
+      )
+      overflow = result.overflow
+      return result.drafts === state.needDrafts ? state : { needDrafts: result.drafts }
+    })
+    return overflow
+  },
+  mergeNeedDraftAttachments(taskId, needKey, updated) {
+    set((state) => {
+      const needDrafts = mergeTaskNeedDraftAttachments(state.needDrafts, taskId, needKey, updated)
+      return needDrafts === state.needDrafts ? state : { needDrafts }
+    })
+  },
+  removeNeedDraftAttachment(taskId, needKey, attachmentId) {
+    set((state) => {
+      const needDrafts = removeTaskNeedDraftAttachment(
+        state.needDrafts,
+        taskId,
+        needKey,
+        attachmentId,
+      )
+      return needDrafts === state.needDrafts ? state : { needDrafts }
+    })
+  },
+  setNeedDraftError(taskId, needKey, error) {
+    set((state) => {
+      const needDrafts = setTaskNeedDraftError(state.needDrafts, taskId, needKey, error)
+      return needDrafts === state.needDrafts ? state : { needDrafts }
+    })
+  },
+  clearNeedDraft(taskId, needKey) {
+    set((state) => {
+      const needDrafts = clearTaskNeedDraft(state.needDrafts, taskId, needKey)
+      return needDrafts === state.needDrafts ? state : { needDrafts }
     })
   },
 }))
