@@ -5,11 +5,7 @@
 // that agent's card on the right; picking a model switches agent and model together.
 
 import { ChooseModelsRows } from '@renderer/components/providers/choose-models'
-import {
-  prefersReducedMotion,
-  usePrefersReducedMotion,
-  useSettingsStore,
-} from '@renderer/stores/settings'
+import { prefersReducedMotion, useSettingsStore } from '@renderer/stores/settings'
 import {
   memo,
   useCallback,
@@ -19,7 +15,6 @@ import {
   useMemo,
   useRef,
   useState,
-  useSyncExternalStore,
   type ComponentProps,
   type KeyboardEvent,
   type ReactElement,
@@ -76,7 +71,6 @@ import {
   type ConfigOption,
   type SessionProviderView,
 } from '@shared/thread'
-import { GradientFloor } from '@renderer/components/affect/gradient-floor'
 import {
   ModelPicker,
   Swap,
@@ -87,6 +81,7 @@ import {
 import { ShimmerText } from '@renderer/components/affect/shimmer-loader'
 import { AgentDotWrap, AgentMark } from '@renderer/components/agents/agent-mark'
 import { AgentMarkHost } from '@renderer/components/agents/agent-mark-host'
+import { UltraGradientFloor } from './ultra-gradient-floor'
 import { useAgentDot } from '@renderer/components/agents/use-agent-dot'
 import { Spinner } from '@renderer/components/ui/spinner'
 import { SettingsGlyph } from '@renderer/features/account/avatar'
@@ -210,12 +205,6 @@ import {
   useRecentMenuModels,
 } from '@renderer/stores/agent-providers'
 import { agentName as lookupAgentName } from '@renderer/stores/agents'
-import {
-  isPageHidden,
-  isWindowBlurred,
-  subscribePageVisibility,
-  subscribeWindowBlurred,
-} from '@renderer/lib/page-visibility'
 import { useBackLayer } from '@renderer/stores/back-layers'
 import { useOverlayPresence } from '@renderer/stores/overlays'
 import { refreshLimits } from '@renderer/stores/usage'
@@ -224,53 +213,6 @@ import { takeModelMenuRequest, useModelMenuRequest } from '@renderer/stores/mode
 import { openAgentSettings, openSettingsRow } from '@renderer/stores/view'
 
 const HOUR_MS = 60 * 60_000
-
-// Gradient stops come from theme tokens in affect.css (.kettu-ultra-floor).
-const ULTRA_STOPS: [string, string, string] = ['currentColor', 'currentColor', 'currentColor']
-
-function subscribeUltraPause(listener: () => void): () => void {
-  const unsubVisibility = subscribePageVisibility(listener)
-  const unsubBlur = subscribeWindowBlurred(listener)
-  let mo: MutationObserver | null = null
-  if (typeof MutationObserver !== 'undefined' && typeof document !== 'undefined') {
-    mo = new MutationObserver(listener)
-    mo.observe(document.documentElement, {
-      attributes: true,
-      attributeFilter: ['data-page-hidden', 'data-window-blurred', 'data-reduce-motion'],
-    })
-  }
-  return () => {
-    unsubVisibility()
-    unsubBlur()
-    mo?.disconnect()
-  }
-}
-
-function isUltraPaused(): boolean {
-  if (typeof document === 'undefined') return false
-  const root = document.documentElement
-  return (
-    isPageHidden() ||
-    isWindowBlurred() ||
-    root.hasAttribute('data-page-hidden') ||
-    root.hasAttribute('data-window-blurred') ||
-    root.dataset.reduceMotion === 'always'
-  )
-}
-
-const getUltraServerPaused = (): boolean => false
-
-function UltraGradientFloor() {
-  const reduced = usePrefersReducedMotion()
-  const paused = useSyncExternalStore(subscribeUltraPause, isUltraPaused, getUltraServerPaused)
-  return (
-    <GradientFloor
-      className="kettu-ultra-floor"
-      colors={ULTRA_STOPS}
-      speed={reduced || paused ? 0 : 4}
-    />
-  )
-}
 
 const REASONING_MODEL_RE = /reasoner|thinking|\br1\b|\bo1\b|\bo3\b|\bo4\b/i
 const ROLES_SLOT = '__roles__'
@@ -821,6 +763,7 @@ export const AgentModelPicker = memo(function AgentModelPicker({
         knownLevels: ownOptions?.levels,
         fallbackOption: rawCurrentEffortOpt,
         pickedValue: isBotMode ? botChoiceEffort : ownPickedEffort,
+        rememberedEfforts: ownOptions?.rememberedEfforts,
         sessionConfig: surface === 'session' && !pendingSwitch ? (config ?? undefined) : undefined,
         officialDisabled:
           activeOfficialDisabled && !effectiveActiveProvider && (isBotMode || !hasTurns),
@@ -831,6 +774,7 @@ export const AgentModelPicker = memo(function AgentModelPicker({
       effectiveActiveProvider,
       activeProviderRecord,
       ownOptions?.levels,
+      ownOptions?.rememberedEfforts,
       rawCurrentEffortOpt,
       botChoiceEffort,
       ownPickedEffort,
@@ -851,6 +795,7 @@ export const AgentModelPicker = memo(function AgentModelPicker({
     activeAgentId,
     pendingSwitch,
     effectiveActiveProvider?.providerId ?? null,
+    effectiveActiveProvider?.model ?? null,
     currentModelOpt?.value != null ? String(currentModelOpt.value) : null,
     owner ?? null,
   ])
@@ -1307,6 +1252,7 @@ export const AgentModelPicker = memo(function AgentModelPicker({
       knownLevels: shownOptions?.levels,
       fallbackOption: rawShownEffortOpt,
       pickedValue: shownPickedEffort,
+      rememberedEfforts: shownOptions?.rememberedEfforts,
       officialDisabled: shownOfficialDisabled,
     })
   }, [
@@ -1316,6 +1262,7 @@ export const AgentModelPicker = memo(function AgentModelPicker({
     shownHarnessId,
     shownPreviewProvider,
     shownOptions?.levels,
+    shownOptions?.rememberedEfforts,
     rawShownEffortOpt,
     shownPickedEffort,
     shownOfficialDisabled,

@@ -115,13 +115,14 @@ import {
 
 import {
   ARTIFACT_COMMENT_BATCHES_MIGRATION,
+  ARTIFACT_COMMENT_SENT_BATCH_MIGRATION,
   deleteCommentInDb,
   markThreadsSentInDb,
   prepareCommentBatches,
   runCommentBatchCall,
   type CommentBatchStatements,
 } from './artifact-comment-batches-db'
-export const SCHEMA_VERSION = 18
+export const SCHEMA_VERSION = 19
 
 /**
  * Minimum JSON character length (SQLite's 4 KB page size) before settled tool, thought, and agent
@@ -606,6 +607,7 @@ CREATE INDEX idx_autofix_project ON autofix_watches(project_path);
 CREATE INDEX idx_autofix_phase ON autofix_watches(phase);`,
   17: MAINTENANCE_STATE,
   18: ARTIFACT_COMMENT_BATCHES_MIGRATION,
+  19: ARTIFACT_COMMENT_SENT_BATCH_MIGRATION,
 }
 
 /** The tables of a database at schema `version`, as a new one made then had them. */
@@ -2641,6 +2643,12 @@ export class ThreadDb {
           sql.deleteThread.run(sessionId)
         }
         const stored = change.replace ? undefined : prior
+        if (change.expectEmpty && !change.replace && stored && Number(stored.next_pos) > 0) {
+          throw new ThreadDbError(
+            `Refusing to overwrite non-empty stored thread of session ${sessionId} from an empty live session`,
+            'conflict',
+          )
+        }
         let nextPos = Number(stored?.next_pos ?? 0)
         for (const { pos } of change.entries) nextPos = Math.max(nextPos, pos + 1)
         const session = change.session
@@ -3331,8 +3339,10 @@ export class ThreadDb {
         if (author.session === null) {
           sql.setSent.run(null, null, id, threadId)
           bSql.clearThreadChanged.run(id, threadId)
-        } else if (thread.batchId) {
-          bSql.markItemAsked.run(at, id, thread.batchId, threadId)
+        } else {
+          const running = bSql.runningBatchForThread.get(id, threadId, author.session)
+          const targetBatchId = running ? String(running.id) : (thread.batchId ?? null)
+          if (targetBatchId) bSql.markItemAsked.run(at, id, targetBatchId, threadId)
         }
         return this.threadNow(sql, id, threadId)
       }),

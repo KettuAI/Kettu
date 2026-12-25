@@ -759,4 +759,36 @@ describe('follow movement and held document reports', () => {
   it('accepts document held edit report', () => {
     expect(parseSelectMessage(keyMessage({ doc: { t: 'held' } }))?.doc).toEqual({ t: 'held' })
   })
+
+  it('accepts valid kettu://artifact/... open-artifact document reports and rejects invalid hrefs (#11028)', () => {
+    const validHrefs = [
+      'kettu://artifact/art_01J9Z3K4V5W6X7Y8Z9A0B1C2D3',
+      'kettu://artifact/art_01J9Z3K4V5W6X7Y8Z9A0B1C2D3/page/canvas-1',
+      'kettu://artifact/art_01J9Z3K4V5W6X7Y8Z9A0B1C2D3/frame/frame-a1',
+      'kettu://artifact/art_01J9Z3K4V5W6X7Y8Z9A0B1C2D3/section/overview/2-summary',
+      'kettu://artifact/art_01J9Z3K4V5W6X7Y8Z9A0B1C2D3/slide/3-roadmap',
+      'kettu://artifact/art_01J9Z3K4V5W6X7Y8Z9A0B1C2D3/file/pages/about.html',
+      'kettu://artifact/art_01J9Z3K4V5W6X7Y8Z9A0B1C2D3/range/Sheet1/A1:B2',
+      'kettu://artifact/art_01J9Z3K4V5W6X7Y8Z9A0B1C2D3/node/p1/n1',
+    ]
+    for (const href of validHrefs) {
+      expect(parseSelectMessage(keyMessage({ doc: { t: 'open-artifact', href } }))?.doc).toEqual({
+        t: 'open-artifact',
+        href,
+      })
+    }
+
+    for (const bad of [
+      '',
+      'https://example.com',
+      'javascript:alert(1)',
+      'kettu://settings',
+      'kettu://artifact/not-a-valid-id',
+      'kettu://artifact/art_01J9Z3K4V5W6X7Y8Z9A0B1C2D3/file/../secret.html',
+      42,
+      null,
+    ]) {
+      expect(parseSelectMessage(keyMessage({ doc: { t: 'open-artifact', href: bad } }))).toBeNull()
+    }
+  })
 })

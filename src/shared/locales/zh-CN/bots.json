@@ -25,7 +25,8 @@
     "confirmExport": "导出并删除",
     "ledeWebhook": "删除后找不回来，{{webhooks}} 的地址立刻失效。",
     "ledeActiveWebhook_other": "删除后找不回来；在做的 {{count}} 件活会先停掉，{{webhooks}} 的地址立刻失效。",
-    "tools_other": "只有它在用的 <b>{{count}} 个技能和 MCP 服务器</b>会一起卸载"
+    "tools_other": "只有它在用的 <b>{{count}} 个技能和 MCP 服务器</b>会一起卸载",
+    "replicaSynced": "<b>其他开启云同步的电脑上的副本</b>，包括那里的对话、记忆和工作区"
   },
   "paused": "已暂停",
   "pause": "暂停",
@@ -1244,6 +1245,10 @@
     "webhookRotateOnce": "新密钥只显示一次。",
     "moveLedgerMove": "搬过去",
     "moveLedgerMoveItem": "职责、记忆、工作区、授权和工作记录",
+    "moveLedgerStops": "会停掉",
+    "moveLedgerWebhooks_other": "<b>{{names}}</b> 会被删除、地址立刻失效，需要在 {{host}} 上重新创建",
+    "moveLedgerRoutine": "<b>定时任务「{{name}}」</b>会在 {{host}} 上停用，不会搬过去",
+    "moveLedgerRoutines_other": "<b>{{count}} 个定时任务</b>会在 {{host}} 上停用，不会搬过去",
     "moveLedgerChatsItem": "以前的对话，留在 {{host}} 上，可以在那里查看",
     "moveLedgerStaysItem": "工作会话，仍归「{{name}}」",
     "pages": {

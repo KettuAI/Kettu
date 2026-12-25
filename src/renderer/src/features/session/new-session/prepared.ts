@@ -3,6 +3,8 @@
 // the session model.
 
 import type { SessionSummary } from '@shared/agent-host'
+import { providerEffortOptionId } from '@shared/agent-providers'
+import { harnessOf } from '@shared/agents'
 import { CODEX_COLLABORATION_OPTION_ID } from '@shared/permission-modes'
 import { peerSpeedOptionIds } from '@shared/speed-option'
 import { isConfigValue, type AgentId, type ConfigOption } from '@shared/thread'
@@ -515,6 +517,60 @@ export function dropPick(hostId: string | null, agentId: AgentId, optionId: stri
   nonRememberedOptions.delete(setKey(hostId, agentId, optionId))
   cancelQueuedOption(hostId, agentId, optionId)
   settlePick(hostId, agentId, optionId, value)
+}
+
+/**
+ * Drops stale draft `thought_level` picks for `(hostId, agentId)` when switching to another model
+ * or provider so an earlier model's effort does not override the next model's preference or default.
+ */
+export function dropEffortPicks(
+  hostId: string | null,
+  agentId: AgentId,
+  keepIds?: ReadonlySet<string>,
+): void {
+  const state = useAgentOptionsStore.getState()
+  const entry = optionsOn(state, hostId)[agentId]
+  const preparedConfigList = preparedFor(state, hostId, agentId)?.summary?.prepared?.config
+  const ids = new Set<string>()
+  const providerEffortId = providerEffortOptionId(harnessOf(agentId))
+  if (providerEffortId) ids.add(providerEffortId)
+  for (const option of [
+    ...(preparedConfigList ?? []),
+    ...(entry?.config ?? []),
+    ...Object.values(entry?.levels ?? {}),
+  ]) {
+    if (option.category === 'thought_level') ids.add(option.id)
+  }
+  for (const id of ids) {
+    if (keepIds?.has(id)) continue
+    dropPick(hostId, agentId, id)
+    clearOptionRefused(hostId, agentId, id)
+  }
+}
+
+/**
+ * Drops stale effort picks on provider/model selection:
+ * - Switching to another custom provider model always clears prior effort picks.
+ * - Switching to an official model clears them when the host tracks per-model `rememberedEfforts`,
+ *   but preserves them for legacy hosts (`rememberedEfforts === undefined`) so `setOption` carries
+ *   the picked effort across via `carryEffortPicks`.
+ */
+export function dropEffortPicksForSelection(params: {
+  hostId: string | null
+  agentId: AgentId
+  selectingProvider: boolean
+  sameProviderModel: boolean
+  keepIds?: ReadonlySet<string>
+}): void {
+  const { hostId, agentId, selectingProvider, sameProviderModel, keepIds } = params
+  if (selectingProvider) {
+    if (sameProviderModel) return
+    dropEffortPicks(hostId, agentId, keepIds)
+    return
+  }
+  const entry = optionsOn(useAgentOptionsStore.getState(), hostId)[agentId]
+  if (entry?.rememberedEfforts === undefined) return
+  dropEffortPicks(hostId, agentId, keepIds)
 }
 
 /**

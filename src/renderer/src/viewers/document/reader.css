@@ -230,6 +230,9 @@
   text-decoration-thickness: 1px;
   text-underline-offset: 3px;
 }
+.kd-doc:not([data-mode='comment']) .kd-prose a[href^='kettu://artifact/'] {
+  cursor: pointer;
+}
 .kd-prose :not(pre) > code {
   padding: 1.5px 5px;
   border-radius: var(--radius-sm);

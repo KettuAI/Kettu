@@ -29,13 +29,11 @@ import type { GitStatus, RepositorySummary } from '@shared/git'
 import { harnessOf } from '@shared/agents'
 import { resolveBotHomeHost } from '@shared/new-session-targets'
 import {
-  encodeProviderModelChoice,
   providerEffortOptionId,
   resolveAgentDefaultProviderView,
   resolveProviderEffortOption,
   supportsModelProviders,
 } from '@shared/agent-providers'
-import { rememberedEffortForModel, supportedRememberedEffort } from '@shared/effort'
 import {
   captureTaskPermissionFromConfig,
   CODEX_COLLABORATION_OPTION_ID,
@@ -254,6 +252,7 @@ import { startNewSessionBotChat } from './new-session/send-bot-chat'
 import { SourceFolderMenu } from './new-session/source-folder-menu'
 import {
   clearOptionRefused,
+  dropEffortPicksForSelection,
   dropPick,
   enterNewSession,
   leaveNewSession,
@@ -285,6 +284,7 @@ import {
   canStart,
   menuAgents,
   noAgentCanStart,
+  providerStartOptions,
   startValues,
   type NoAgentReason,
 } from './new-session/start-options'
@@ -1187,25 +1187,15 @@ function DraftComposer({
       effortOptId && typeof activePicks?.[effortOptId] === 'string'
         ? (activePicks[effortOptId] as string)
         : undefined
-    const resolved = resolveProviderEffortOption({
+    return resolveProviderEffortOption({
       harnessId,
       providerView: displayProvider,
       providerRecord,
       knownLevels: cachedEntry?.levels,
       fallbackOption: rawEffort,
       pickedValue: picked,
+      rememberedEfforts: cachedEntry?.rememberedEfforts,
     })
-    if (resolved && displayProvider && picked === undefined) {
-      const saved = rememberedEffortForModel(
-        cachedEntry?.rememberedEfforts,
-        encodeProviderModelChoice(displayProvider.providerId, displayProvider.model),
-      )
-      const restored = supportedRememberedEffort(resolved, saved)
-      if (restored !== null && restored !== resolved.value) {
-        return { ...resolved, value: restored }
-      }
-    }
-    return resolved
   }, [
     agentId,
     displayProvider,
@@ -1512,11 +1502,15 @@ function DraftComposer({
               prepared: preparedList,
             })
           : null
-      const providerEffortPick = providerEffortId ? picks?.[providerEffortId] : undefined
-      const options =
-        providerEffortId && typeof providerEffortPick === 'string'
-          ? { ...(baseOptions ?? {}), [providerEffortId]: providerEffortPick }
-          : baseOptions
+      const options = providerArg
+        ? providerStartOptions({
+            agentId: activeAgentId,
+            baseOptions,
+            picks,
+            entry,
+            preparedConfig: preparedList,
+          })
+        : baseOptions
       // In-place Stage 1 AI planning: generate a format: 2 workflow right inside the planning canvas
       // instead of kicking the user out to a plain chat session.
       if (aiGenerateMode && taskPath) {
@@ -2127,6 +2121,26 @@ function DraftComposer({
     pendingOptions: Record<string, string | boolean>,
   ): void => {
     const selectingProvider = Boolean(selection.provider && selection.protocol)
+    const targetKey = `${hostId ?? ''}:${targetAgentId}`
+    const currentProvider =
+      targetAgentId === agentId
+        ? displayProvider
+        : draftProviderState?.key === targetKey
+          ? draftProviderState.value
+          : undefined
+    const sameProviderModel =
+      selectingProvider &&
+      currentProvider !== undefined &&
+      currentProvider !== null &&
+      currentProvider.providerId === selection.provider!.id &&
+      currentProvider.model === selection.modelId
+    dropEffortPicksForSelection({
+      hostId,
+      agentId: targetAgentId,
+      selectingProvider,
+      sameProviderModel,
+      keepIds: new Set(Object.keys(pendingOptions)),
+    })
     if (selectingProvider) {
       const effortId = providerEffortOptionId(harnessOf(targetAgentId))
       if (effortId) clearOptionRefused(hostId, targetAgentId, effortId)
@@ -2135,7 +2149,6 @@ function DraftComposer({
       const sendToPrepared = !(selectingProvider && isProviderEffortOption(targetAgentId, optId))
       setOption(hostId, targetAgentId, optId, optVal, { sendToPrepared })
     }
-    const targetKey = `${hostId ?? ''}:${targetAgentId}`
     const targetModelOptId =
       targetAgentId === agentId
         ? model?.id

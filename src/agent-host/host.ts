@@ -2416,6 +2416,8 @@ export class AgentHost {
       commentBatch: (id, batch) =>
         this.hub.broadcast({ type: 'artifacts.commentBatch', id, batch }),
       cancelSession: (sessionId) => this.sessions.cancel(sessionId),
+      removeQueuedCommentBatch: (sessionId, batchId) =>
+        this.sessions.removeQueuedCommentBatch(sessionId, batchId),
       isSessionRunning: (sessionId) => this.sessions.runningTurn(sessionId) !== null,
       hasQueuedMessages: (sessionId) => this.sessions.commentBatchState(sessionId).hasQueued,
       runningCommentBatchIds: (sessionId) => this.sessions.commentBatchState(sessionId).running,
@@ -4054,7 +4056,8 @@ export class AgentHost {
         this.agentInbox.hasOpenFor(sessionId) ||
         this.dispatcher.hasOpenDispatchFrom(sessionId) ||
         this.tasks.hasOpenTaskOf(sessionId) ||
-        this.bots.hasOpenWorkFrom(sessionId),
+        this.bots.hasOpenWorkFrom(sessionId) ||
+        this.reminders.hasOpenFor(sessionId),
       terminalsOpen: (sessionId) => this.terminalsOpen(sessionId),
       workflowStepActive: (sessionId) => this.tasks?.isActiveStepSession(sessionId) ?? false,
       botWorkPermissionRequested: (snapshot) => {
@@ -11973,9 +11976,19 @@ export class AgentHost {
               }
             : undefined
         sessions.dropUnreadMark(sessionId)
-        return this.userSends.run(sessionId, () =>
-          sessions.queue(sessionId, content, portId, fromDevice(device), comments, queueOptions),
-        )
+        return this.userSends.run(sessionId, () => {
+          if (commentBatch && artifacts.isCommentBatchStopped(commentBatch.batchId)) {
+            return Promise.resolve({ itemId: null })
+          }
+          return sessions.queue(
+            sessionId,
+            content,
+            portId,
+            fromDevice(device),
+            comments,
+            queueOptions,
+          )
+        })
       },
       'sessions.runCommand': (params, { portId, device }) => {
         sessions.assertUserWritable(params.sessionId)

@@ -16,6 +16,7 @@ import { TaskItem, TaskList } from '@tiptap/extension-list'
 import { BlockMath, InlineMath } from '@tiptap/extension-mathematics'
 import { TableKit } from '@tiptap/extension-table'
 import { StarterKit } from '@tiptap/starter-kit'
+import { parseArtifactLink } from '@shared/artifact-links'
 import { formatDiagramMarkdown, parseDiagramRef } from '@shared/diagram-embed'
 import { formulaSource } from '@renderer/features/session/markdown/formula-copy'
 import { drawTex, KATEX_OPTIONS, type TexError } from '@renderer/features/session/markdown/tex'
@@ -944,11 +945,13 @@ export function documentExtensions({
     DocumentStarterKit.configure({
       // Markdown has no underline.
       underline: false,
-      // A link opens in the whole frame, where Kettu catches it and offers the browser.
+      // A link opens in the whole frame, where Kettu catches it and offers the browser;
+      // internal `kettu://artifact/...` links are kept here and handed to the host on click.
       link: {
         openOnClick: false,
         autolink: false,
         linkOnPaste: true,
+        isAllowedUri: (url, ctx) => parseArtifactLink(url) !== null || ctx.defaultValidate(url),
         HTMLAttributes: { target: '_self', rel: 'noreferrer', class: null },
       },
       heading: { levels: [1, 2, 3, 4, 5, 6] },
