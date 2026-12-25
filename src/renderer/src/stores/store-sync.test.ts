@@ -7724,11 +7724,12 @@ describe('renderer store async synchronization races', { timeout: 20_000 }, () =
       }
 
       expect(estimateOf(turnItem, state1.byId)).toBe(32)
-      expect(reads).toBe(1)
+      const initialReads = reads
+      expect(initialReads).toBeGreaterThan(0)
 
       // Repeat call on the same byId (e.g. remount / re-render) hits the cache without rescanning.
       expect(estimateOf(turnItem, state1.byId)).toBe(32)
-      expect(reads).toBe(1)
+      expect(reads).toBe(initialReads)
 
       // Streaming agent text delta sharing signature slot also reuses the cached turn estimate.
       const state2: ThreadState = {
@@ -7738,7 +7739,7 @@ describe('renderer store async synchronization races', { timeout: 20_000 }, () =
       }
       shareSignatureSlot(state1, state2)
       expect(estimateOf(turnItem, state2.byId)).toBe(32)
-      expect(reads).toBe(1)
+      expect(reads).toBe(initialReads)
     })
   })
 

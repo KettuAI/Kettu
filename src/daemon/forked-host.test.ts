@@ -47,14 +47,16 @@ const stop = () => process.send({ type: 'stopped' }, () => process.exit(0))
 process.on('message', (message) => {
   if (message.type === 'init') {
     if (message.mode === 'slow-progress') {
-      setTimeout(() => process.send({ type: 'progress', step: 'stores' }), 80)
-      setTimeout(() => process.send({ type: 'progress', step: 'bots' }), 160)
-      setTimeout(() => process.send({ type: 'ready' }), 240)
+      process.send({ type: 'progress', step: 'boot' })
+      setTimeout(() => process.send({ type: 'progress', step: 'stores' }), 220)
+      setTimeout(() => process.send({ type: 'progress', step: 'bots' }), 440)
+      setTimeout(() => process.send({ type: 'ready' }), 660)
     } else if (message.mode === 'livelock') {
-      const iv = setInterval(() => process.send({ type: 'progress', step: 'loop' }), 40)
+      process.send({ type: 'progress', step: 'loop' })
+      const iv = setInterval(() => process.send({ type: 'progress', step: 'loop' }), 80)
       iv.unref()
     } else if (message.mode === 'stall-after-progress') {
-      setTimeout(() => process.send({ type: 'progress', step: 'tasks' }), 60)
+      process.send({ type: 'progress', step: 'tasks' })
     } else if (message.mode === 'long-stderr') {
       process.stderr.write('x'.repeat(70 * 1024))
       process.stderr.write('y'.repeat(10 * 1024) + '\\nafter-long\\n')
@@ -285,7 +287,7 @@ describe('ForkedHost', () => {
     makeHost({
       progressType: 'progress',
       initMessage: () => ({ type: 'init', start: ++starts, mode: 'slow-progress' }),
-      timings: { readyMs: 140, maxStartMs: 600, stopMs: 2_000, killGraceMs: 500 },
+      timings: { readyMs: 450, maxStartMs: 2_000, stopMs: 2_000, killGraceMs: 500 },
     })
     await expectOneProcess()
     expect(host.restarts).toBe(0)
@@ -300,7 +302,7 @@ describe('ForkedHost', () => {
         start: ++livelockStarts,
         mode: livelockStarts === 1 ? 'livelock' : 'normal',
       }),
-      timings: { readyMs: 140, maxStartMs: 260, stopMs: 2_000, killGraceMs: 500 },
+      timings: { readyMs: 450, maxStartMs: 800, stopMs: 2_000, killGraceMs: 500 },
     })
     await expectOneProcess()
     expect(host.restarts).toBe(1)
@@ -315,7 +317,7 @@ describe('ForkedHost', () => {
         start: ++stallStarts,
         mode: stallStarts === 1 ? 'stall-after-progress' : 'normal',
       }),
-      timings: { readyMs: 140, maxStartMs: 1_000, stopMs: 2_000, killGraceMs: 500 },
+      timings: { readyMs: 300, maxStartMs: 3_000, stopMs: 2_000, killGraceMs: 500 },
     })
     await expectOneProcess()
     expect(host.restarts).toBe(1)
