@@ -3,17 +3,32 @@
 // Settings shows and asks for. The driver is Kettu's child, so its grants are Kettu's.
 
 import { execFile } from 'node:child_process'
-import { access, constants, realpath } from 'node:fs/promises'
+import { access, constants, readFile, realpath } from 'node:fs/promises'
 import { basename, join } from 'node:path'
 import { promisify } from 'node:util'
-import { app, desktopCapturer, nativeImage, shell, systemPreferences, type Session } from 'electron'
-import type {
-  ComputerHold,
-  ComputerPermission,
-  ComputerPermissionKind,
-  ComputerUseStatus,
+import {
+  app,
+  desktopCapturer,
+  dialog,
+  nativeImage,
+  shell,
+  systemPreferences,
+  type BrowserWindow,
+  type OpenDialogOptions,
+  type OpenDialogReturnValue,
+  type Session,
+} from 'electron'
+import {
+  isComputerApp,
+  normalizeComputerAppId,
+  type ComputerApp,
+  type ComputerHold,
+  type ComputerPermission,
+  type ComputerPermissionKind,
+  type ComputerUseStatus,
 } from '@shared/computer-use'
 import { probeFullDiskAccess } from '../agent-host/file-access/probe'
+import { t } from './i18n'
 
 const execFileAsync = promisify(execFile)
 
@@ -414,6 +429,149 @@ const defaultAppIconReader = createComputerAppIconReader()
 /** The icon of the app at `path` as a data URL, for a session's label; null when there is none. */
 export function computerAppIcon(path: string): Promise<string | null> {
   return defaultAppIconReader(path)
+}
+
+export interface ResolveComputerAppDeps {
+  platform?: NodeJS.Platform
+  execFile?: (
+    file: string,
+    args: readonly string[],
+    options: { timeout: number; maxBuffer: number; killSignal: NodeJS.Signals },
+  ) => Promise<{ stdout: string }>
+  readFile?: (filePath: string) => Promise<string>
+  timeoutMs?: number
+}
+
+export interface PickComputerAppDeps extends ResolveComputerAppDeps {
+  showOpenDialog?: (
+    window: BrowserWindow | null,
+    options: OpenDialogOptions,
+  ) => Promise<OpenDialogReturnValue>
+}
+
+function pathBaseName(filePath: string): string {
+  const parts = filePath.split(/[\\/]/).filter(Boolean)
+  return parts[parts.length - 1] ?? ''
+}
+
+function parseDesktopEntry(text: string): { id: string; name: string } | null {
+  let inDesktopEntry = false
+  let name = ''
+  let execLine = ''
+  for (const rawLine of text.split(/\r?\n/)) {
+    const line = rawLine.trim()
+    if (!line || line.startsWith('#')) continue
+    if (line.startsWith('[') && line.endsWith(']')) {
+      inDesktopEntry = line === '[Desktop Entry]'
+      continue
+    }
+    if (!inDesktopEntry) continue
+    if (!name && line.startsWith('Name=')) name = line.slice(5).trim()
+    else if (!execLine && line.startsWith('Exec=')) execLine = line.slice(5).trim()
+  }
+  if (!execLine) return null
+  const execToken =
+    execLine.startsWith('"') && execLine.indexOf('"', 1) > 1
+      ? execLine.slice(1, execLine.indexOf('"', 1))
+      : (execLine.split(/\s+/)[0] ?? '')
+  const id = normalizeComputerAppId(pathBaseName(execToken))
+  if (!id) return null
+  return { id, name: name || pathBaseName(execToken) || id }
+}
+
+/**
+ * Resolves a picked desktop application path into the same `{ id, name }` identity Computer use
+ * policy matches on that platform: bundle id (lowercased) on macOS, executable filename elsewhere.
+ */
+export async function resolveComputerAppFromPath(
+  filePath: string,
+  deps: ResolveComputerAppDeps = {},
+): Promise<ComputerApp | null> {
+  const trimmed = filePath.trim()
+  if (!trimmed) return null
+  const platform = deps.platform ?? process.platform
+
+  if (platform === 'darwin') {
+    const bundlePath = normalizeMacAppPath(trimmed)
+    const file = pathBaseName(bundlePath)
+    const fallbackName = file.replace(/\.app$/i, '').trim()
+    let bundleId = ''
+    let plistName = ''
+    if (/\.app$/i.test(bundlePath)) {
+      const exec = deps.execFile ?? runOsascript
+      const timeout = deps.timeoutMs ?? ICON_TIMEOUT_MS
+      try {
+        const { stdout } = await exec(
+          '/usr/bin/plutil',
+          ['-convert', 'json', '-o', '-', join(bundlePath, 'Contents', 'Info.plist')],
+          { timeout, maxBuffer: JXA_MAX_BUFFER, killSignal: 'SIGKILL' },
+        )
+        const parsed = JSON.parse(stdout) as Record<string, unknown>
+        if (typeof parsed.CFBundleIdentifier === 'string') {
+          bundleId = normalizeComputerAppId(parsed.CFBundleIdentifier)
+        }
+        if (typeof parsed.CFBundleDisplayName === 'string' && parsed.CFBundleDisplayName.trim()) {
+          plistName = parsed.CFBundleDisplayName.trim()
+        } else if (typeof parsed.CFBundleName === 'string' && parsed.CFBundleName.trim()) {
+          plistName = parsed.CFBundleName.trim()
+        }
+      } catch {
+        // Fall back to the bundle filename when Info.plist is unavailable or unreadable.
+      }
+    }
+    const id = bundleId || normalizeComputerAppId(file)
+    const name = plistName || fallbackName || id
+    const appInfo: ComputerApp = { id, name }
+    return isComputerApp(appInfo) ? appInfo : null
+  }
+
+  if (platform === 'win32') {
+    const file = pathBaseName(trimmed)
+    const id = normalizeComputerAppId(file)
+    const name = file.replace(/\.exe$/i, '').trim() || id
+    const appInfo: ComputerApp = { id, name }
+    return isComputerApp(appInfo) ? appInfo : null
+  }
+
+  if (trimmed.toLowerCase().endsWith('.desktop')) {
+    const read = deps.readFile ?? ((p: string) => readFile(p, 'utf8'))
+    try {
+      const parsed = parseDesktopEntry(await read(trimmed))
+      if (parsed && isComputerApp(parsed)) return parsed
+    } catch {
+      // Fall back to the file's basename if reading the .desktop entry fails.
+    }
+  }
+  const file = pathBaseName(trimmed)
+  const id = normalizeComputerAppId(file)
+  const appInfo: ComputerApp = { id, name: file || id }
+  return isComputerApp(appInfo) ? appInfo : null
+}
+
+/** Opens the OS file dialog to pick an app on this computer and resolves its Computer use identity. */
+export async function pickComputerApp(
+  window: BrowserWindow | null,
+  deps: PickComputerAppDeps = {},
+): Promise<ComputerApp | null> {
+  const platform = deps.platform ?? process.platform
+  const programs = t('dialogs.programs')
+  const options: OpenDialogOptions = {
+    title: t('dialogs.chooseApp'),
+    properties: ['openFile', 'dontAddToRecent'],
+    ...(platform === 'darwin'
+      ? { defaultPath: '/Applications', filters: [{ name: programs, extensions: ['app'] }] }
+      : platform === 'win32'
+        ? { filters: [{ name: programs, extensions: ['exe'] }] }
+        : {}),
+  }
+  const show =
+    deps.showOpenDialog ??
+    ((win: BrowserWindow | null, opts: OpenDialogOptions) =>
+      win ? dialog.showOpenDialog(win, opts) : dialog.showOpenDialog(opts))
+  const result = await show(window, options)
+  const [picked] = result.filePaths
+  if (result.canceled || !picked) return null
+  return resolveComputerAppFromPath(picked, deps)
 }
 
 /**

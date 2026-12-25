@@ -9,6 +9,9 @@ const electronMock = vi.hoisted(() => ({
   desktopCapturer: {
     getSources: vi.fn<() => Promise<unknown[]>>(),
   },
+  dialog: {
+    showOpenDialog: vi.fn(),
+  },
   nativeImage: {
     createThumbnailFromPath: vi.fn(),
   },
@@ -23,7 +26,8 @@ const electronMock = vi.hoisted(() => ({
 
 vi.mock('electron', () => electronMock)
 
-const { requestComputerPermission } = await import('./computer-use')
+const { pickComputerApp, requestComputerPermission, resolveComputerAppFromPath } =
+  await import('./computer-use')
 
 const ACCESSIBILITY_PANE =
   'x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility'
@@ -139,4 +143,73 @@ describe('requestComputerPermission', () => {
       expect(electronMock.shell.openExternal).not.toHaveBeenCalled()
     },
   )
+})
+
+describe('resolveComputerAppFromPath and pickComputerApp', () => {
+  it('resolves macOS .app bundle id and display name from Info.plist via injected execFile', async () => {
+    const execFile = vi.fn(async () => ({
+      stdout: JSON.stringify({
+        CFBundleIdentifier: 'Com.Example.BankApp',
+        CFBundleDisplayName: 'Example Bank',
+      }),
+    }))
+    const app = await resolveComputerAppFromPath('/Applications/Example Bank.app', {
+      platform: 'darwin',
+      execFile,
+    })
+    expect(app).toEqual({ id: 'com.example.bankapp', name: 'Example Bank' })
+    expect(execFile).toHaveBeenCalledWith(
+      '/usr/bin/plutil',
+      ['-convert', 'json', '-o', '-', '/Applications/Example Bank.app/Contents/Info.plist'],
+      expect.any(Object),
+    )
+  })
+
+  it('falls back to bundle filename on macOS when plutil fails', async () => {
+    const app = await resolveComputerAppFromPath('/Applications/CustomTool.app', {
+      platform: 'darwin',
+      execFile: async () => {
+        throw new Error('plutil unavailable')
+      },
+    })
+    expect(app).toEqual({ id: 'customtool.app', name: 'CustomTool' })
+  })
+
+  it('resolves Windows executables and Linux binaries / .desktop entries', async () => {
+    expect(
+      await resolveComputerAppFromPath('C:\\Program Files\\Bank\\MyBank.exe', {
+        platform: 'win32',
+      }),
+    ).toEqual({ id: 'mybank.exe', name: 'MyBank' })
+
+    expect(
+      await resolveComputerAppFromPath('/usr/bin/signal-desktop', {
+        platform: 'linux',
+      }),
+    ).toEqual({ id: 'signal-desktop', name: 'signal-desktop' })
+
+    expect(
+      await resolveComputerAppFromPath('/usr/share/applications/mybank.desktop', {
+        platform: 'linux',
+        readFile: async () => '[Desktop Entry]\nName=My Bank\nExec="/opt/mybank/MyBank" %U\n',
+      }),
+    ).toEqual({ id: 'mybank', name: 'My Bank' })
+  })
+
+  it('returns null when the picker dialog is canceled and resolves when a path is picked', async () => {
+    const canceled = await pickComputerApp(null, {
+      platform: 'darwin',
+      showOpenDialog: async () => ({ canceled: true, filePaths: [] }),
+    })
+    expect(canceled).toBeNull()
+
+    const picked = await pickComputerApp(null, {
+      platform: 'win32',
+      showOpenDialog: async () => ({
+        canceled: false,
+        filePaths: ['C:\\Apps\\VaultClient.exe'],
+      }),
+    })
+    expect(picked).toEqual({ id: 'vaultclient.exe', name: 'VaultClient' })
+  })
 })

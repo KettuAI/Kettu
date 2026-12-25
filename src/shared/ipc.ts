@@ -49,7 +49,7 @@ import type {
 } from './config-sync'
 import type { ControlAgent, ControlOutcome } from './control'
 import type { DebugStatus } from './debug'
-import type { ComputerPermissionKind, ComputerUseStatus } from './computer-use'
+import type { ComputerInvokes, ComputerPart } from './computer-use'
 import type { FileAccessStatus, StartAccessRecovery } from './file-access'
 import type { EditorApp, EditorList } from './editors'
 import type { AttentionNotice, AttentionReminder } from './attention'
@@ -457,7 +457,12 @@ export type AppIconBundleStatus =
 
 /** Request/response contract of every `ipcRenderer.invoke` channel, keyed by channel name. */
 export interface IpcInvokeContract
-  extends screens.ScreenWindowInvokes, unread.UnreadFilesInvokes, SharingPageInvokes, CrashInvokes {
+  extends
+    screens.ScreenWindowInvokes,
+    unread.UnreadFilesInvokes,
+    SharingPageInvokes,
+    CrashInvokes,
+    ComputerInvokes {
   'app:get-info': { args: []; result: AppInfo }
   'app:user-at-window': { args: []; result: boolean }
   'caret:usual-blink': { args: []; result: number | null }
@@ -1105,12 +1110,6 @@ export interface IpcInvokeContract
   'sign-ins:remove': { args: [site: string]; result: void }
   /** The sign-in another browser has for a page's site, when Kettu's browser lacks one. */
   'sign-ins:offer': { args: [url: string]; result: SignInOffer | null }
-  /** This computer as computer use sees it: the driver, and the permissions on macOS. */
-  'computer:status': { args: []; result: ComputerUseStatus }
-  /** Asks macOS for a permission computer use needs, or opens its pane in System Settings. */
-  'computer:request-permission': { args: [kind: ComputerPermissionKind]; result: void }
-  /** The icon of an app a session uses, as a data URL; null when the system has none. */
-  'computer:app-icon': { args: [path: string]; result: string | null }
   /** Read-only probe of macOS Full Disk Access from a fresh child process. */
   'file-access:status': { args: []; result: FileAccessStatus }
   /** What fixes a local agent start that failed with this error, when macOS privacy blocked it. */
@@ -1423,7 +1422,12 @@ export interface WebLockApi {
 
 /** API the preload script exposes to the renderer as `window.kettu`. */
 export interface KettuApi
-  extends screens.ScreenWindowsPart, unread.UnreadFilesPart, CaretPart, gitMenu.GitMenuPart {
+  extends
+    screens.ScreenWindowsPart,
+    unread.UnreadFilesPart,
+    CaretPart,
+    gitMenu.GitMenuPart,
+    ComputerPart {
   /** The system of the device the page runs on, which picks the shortcuts' modifier. */
   platform: Platform
   /** The desktop app's window, or the web client in a browser, which has no main process. */
@@ -2115,13 +2119,6 @@ export interface KettuApi
     snoozeBetaPrompt(): Promise<BetaVerificationSnapshot>
     onChanged(listener: (status: UpdateStatus) => void): () => void
     onBetaChanged(listener: (snapshot: BetaVerificationSnapshot) => void): () => void
-  }
-  /** Agents using the desktop apps of this computer. */
-  computer: {
-    status(): Promise<ComputerUseStatus>
-    requestPermission(kind: ComputerPermissionKind): Promise<void>
-    /** The icon of the app at `path`, the bundle on macOS, as a data URL; null when none. */
-    appIcon(path: string): Promise<string | null>
   }
   /** macOS Full Disk Access status, System Settings deep link, and Kettu.app drag helper. */
   fileAccess: {

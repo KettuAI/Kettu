@@ -145,7 +145,12 @@ import {
   normalizeBrowserProxy,
   normalizeProxy,
 } from './settings-proxy-schema'
-import { isComputerApp, isStopShortcut } from '@shared/computer-use'
+import {
+  isComputerApp,
+  isStopShortcut,
+  normalizeComputerAppId,
+  sameComputerAppId,
+} from '@shared/computer-use'
 import { REMOTE_DESKTOP_QUALITIES } from '@shared/remote-desktop'
 import { sanitizeHostWorkspaces, validateHostWorkspaces } from '@shared/host-workspaces'
 import {
@@ -544,10 +549,14 @@ const isComputerApps: Check = (value, path) => {
   }
   const ids = new Set<string>()
   for (const app of value) {
-    if (!isComputerApp(app) || Object.keys(app).length !== 2 || ids.has(app.id)) {
+    if (!isComputerApp(app) || Object.keys(app).length !== 2) {
       return `"${path}" must list apps as { id, name }, each id once`
     }
-    ids.add(app.id)
+    const key = normalizeComputerAppId(app.id)
+    if (!key || ids.has(key)) {
+      return `"${path}" must list apps as { id, name }, each id once`
+    }
+    ids.add(key)
   }
   return null
 }
@@ -1074,6 +1083,7 @@ const SECTION_FIELDS = {
     enabled: isBoolean,
     allowRemoteAgentAutomation: isBoolean,
     allowedApps: isComputerApps,
+    blockedApps: isComputerApps,
     pauseOnUse: isBoolean,
     stopShortcut: isStopShortcutValue,
   },
@@ -2758,6 +2768,15 @@ export function mergeSettings(
   if (normalizedZoom !== null && normalizedZoom !== next.appearance.zoom) {
     edit('appearance').zoom = normalizedZoom
   }
+  if (patch.computerUse !== undefined) {
+    const cu = edit('computerUse')
+    if (cu.blockedApps.length > 0 && cu.allowedApps.length > 0) {
+      const blockedIds = new Set(cu.blockedApps.map((app) => normalizeComputerAppId(app.id)))
+      cu.allowedApps = cu.allowedApps.filter(
+        (app) => !blockedIds.has(normalizeComputerAppId(app.id)),
+      )
+    }
+  }
   if (patch.shortcuts?.overrides !== undefined) {
     edit('shortcuts').overrides = sanitizeShortcutOverrides(patch.shortcuts.overrides)
   }
@@ -4055,8 +4074,14 @@ export function hostSettings(
 /** Always allows an app that a session's card allowed, once, keeping the list's order. */
 export function withAllowedComputerApp(current: SettingsFile, app: unknown): SettingsFile {
   if (!isComputerApp(app)) throw new SettingsError('An allowed app needs an id and a name')
+  if (current.computerUse.blockedApps.some((blocked) => sameComputerAppId(blocked.id, app.id))) {
+    return current
+  }
   const allowed = current.computerUse.allowedApps
-  if (allowed.some((known) => known.id === app.id) || allowed.length >= MAX_ALLOWED_APPS) {
+  if (
+    allowed.some((known) => sameComputerAppId(known.id, app.id)) ||
+    allowed.length >= MAX_ALLOWED_APPS
+  ) {
     return current
   }
   const next = structuredClone(current)

@@ -146,7 +146,7 @@ export const HOST_SETTING_KEYS = {
   bots: 'all',
   updates: 'all',
   diagnostics: 'all',
-  computerUse: ['enabled', 'allowedApps', 'pauseOnUse', 'stopShortcut'],
+  computerUse: ['enabled', 'allowedApps', 'blockedApps', 'pauseOnUse', 'stopShortcut'],
   remoteDesktop: 'all',
   notifications: ['subSessions', 'botWork'],
   usage: ['fromComputer', 'disabledLogAgents', 'customLogPaths'],
@@ -542,6 +542,9 @@ function computerUseOf(
         : DEFAULT_SETTINGS.computerUse.allowRemoteAgentAutomation,
     allowedApps: Array.isArray(part.allowedApps)
       ? part.allowedApps.filter(isComputerApp).map((app) => ({ id: app.id, name: app.name }))
+      : [],
+    blockedApps: Array.isArray(part.blockedApps)
+      ? part.blockedApps.filter(isComputerApp).map((app) => ({ id: app.id, name: app.name }))
       : [],
     pauseOnUse:
       typeof part.pauseOnUse === 'boolean'

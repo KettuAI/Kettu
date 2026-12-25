@@ -96,6 +96,7 @@
     "chooseMigrationFolder": "选择外部工具目录",
     "chooseMigrationPackage": "选择标准迁移目录或 Bot 导出包（.zip）",
     "chooseEditor": "选择编辑器",
+    "chooseApp": "选择应用",
     "chooseSshKey": "选择 SSH 密钥文件",
     "chooseInboxDir": "选择文件收件箱接收目录",
     "chooseScratchRoot": "选择无项目会话根目录"

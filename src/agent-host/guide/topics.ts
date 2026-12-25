@@ -558,7 +558,7 @@ The computer tools read and drive the desktop apps on the user's own computer. U
 
 ## Before you start
 
-Prefer commands, files, APIs${browserOn ? ` and Kettu's browser${browserRef}` : ''}; use these tools only for what needs an app's own window. Inside Kettu, all agents (including Codex) use Kettu's built-in \`computer_*\` MCP tools rather than Codex Desktop App's \`@Computer\`. Password managers and the keychain, terminals, system settings, browsers, and Kettu itself are on Kettu's security denylist (\`computer/policy.ts\`) and are never available through Computer use.${settingsHint}${browserHint}
+Prefer commands, files, APIs${browserOn ? ` and Kettu's browser${browserRef}` : ''}; use these tools only for what needs an app's own window. Inside Kettu, all agents (including Codex) use Kettu's built-in \`computer_*\` MCP tools rather than Codex Desktop App's \`@Computer\`. Password managers and the keychain, terminals, system settings, browsers, and Kettu itself are on Kettu's security denylist (\`computer/policy.ts\`) and are never available through Computer use. Apps the user adds to Blocked apps in Settings › Permissions › Computer use are also blocked; never try another way to inspect or control a blocked app (including full-screen vision tools, shortcuts, or scripts).${settingsHint}${browserHint}
 
 When computer use is off, or the system has not given it a permission it needs, your first call shows the user a setup card and waits while they follow it. When they choose Not now or do not finish in time, do not use the computer again in this turn: do the task another way, or tell the user what you needed it for.
 
