@@ -14,11 +14,13 @@ import {
   FolderAddIcon,
   Gps01Icon,
   InboxDownloadIcon,
+  Link01Icon,
   MoreHorizontalIcon,
   PencilEdit02Icon,
   RoboticIcon,
   Settings02Icon,
   ViewIcon,
+  WifiDisconnected01Icon,
 } from '@hugeicons/core-free-icons'
 import { AnimatePresence } from 'motion/react'
 import { useTranslation } from 'react-i18next'
@@ -1434,6 +1436,7 @@ export const HostSection = memo(function HostSection({
   const botCount = remainingBotCount + (hasUnpinnedBotGroup ? 1 : 0)
   const otherHost = useOtherHost(hostId)
   const wslHost = otherHost?.wsl ? otherHost : null
+  const sshHost = otherHost?.ssh ? otherHost : null
   const key = hostGroup(hostId)
   const open = useViewStore((s) => !s.collapsedProjects[key])
   const label = useHostLabel(hostId)
@@ -1556,10 +1559,32 @@ export const HostSection = memo(function HostSection({
               : window.kettu.hosts.disconnectWsl(wslHost.id))
           }
         >
-          <MenuGlyph icon={Settings02Icon} />
+          <MenuGlyph
+            icon={wslHost.connection.state === 'offline' ? Link01Icon : WifiDisconnected01Icon}
+          />
           {wslHost.connection.state === 'offline'
             ? t('settings:hosts.page.wsl.wake')
             : t('settings:hosts.page.wsl.disconnect')}
+        </DropdownMenuItem>
+      )}
+      {sshHost && sshHost.connection.state !== 'stopped' && (
+        <DropdownMenuItem
+          onClick={() =>
+            void (sshHost.connection.state === 'offline'
+              ? window.kettu.hosts.reconnect(sshHost.id)
+              : window.kettu.hosts.disconnect(sshHost.id))
+          }
+        >
+          <MenuGlyph
+            icon={sshHost.connection.state === 'offline' ? Link01Icon : WifiDisconnected01Icon}
+          />
+          {sshHost.connection.state === 'offline'
+            ? t(
+                sshHost.connection.sshPaused || sshHost.connection.disconnected
+                  ? 'settings:hosts.page.ssh.connect'
+                  : 'settings:hosts.page.ssh.reconnect',
+              )
+            : t('settings:hosts.page.ssh.disconnect')}
         </DropdownMenuItem>
       )}
       {hostId !== null && <RemoteDesktopMenuItem hostId={hostId} hostName={label} online={!away} />}
