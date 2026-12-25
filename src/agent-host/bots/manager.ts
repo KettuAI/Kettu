@@ -849,9 +849,7 @@ export class BotManager {
       autoArchivingWork: this.autoArchivingWork,
       cleanedUndeliveredWorktrees: this.cleanedUndeliveredWorktrees,
       deliveryCleanupFailures: this.deliveryCleanupFailures,
-      lastWorkTurnEndedAt: this.lastWorkTurnEndedAt,
       goesOn: (request) => this.goesOn(request),
-      isSessionUnreadable: (request) => this.isSessionUnreadable(request),
       now: () => this.now(),
       load: () => this.load(),
       refreshReleaseForRequest: (bot, request) => this.refreshReleaseForRequest(bot, request),
@@ -17754,11 +17752,23 @@ export class BotManager {
     targetHostId: string | null,
     excludeRequestId?: string,
   ): Promise<void> {
-    await this.deliveryActions.recheckProjectDeliveriesOnce(
-      projectPath,
-      targetHostId,
-      excludeRequestId,
+    const now = this.now()
+    const candidates = [...this.requests.values()].filter(
+      (request) =>
+        request.id !== excludeRequestId &&
+        request.targetHostId === targetHostId &&
+        this.requestHasWorktree(request) &&
+        request.delivery !== undefined &&
+        request.delivery.cleanedAt === undefined &&
+        request.delivery.choice !== 'discard' &&
+        BOT_TERMINAL_STATUSES.has(request.status) &&
+        samePath(request.projectPath, projectPath, this.deps.platform) &&
+        this.deliveryActions.canAttemptDeliveryCleanup(request.id, now),
     )
+    for (const candidate of candidates) {
+      if (this.disposed) return
+      await this.deliveryActions.cleanUpDelivery(candidate, { recheckSiblings: false })
+    }
   }
 
   /** Tells a work session on another computer what the user answered on its delivery card. */

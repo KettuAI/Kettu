@@ -1,4 +1,4 @@
-import { lstat, mkdir, realpath as fsRealpath, stat } from 'node:fs/promises'
+import { lstat, mkdir, realpath as fsRealpath } from 'node:fs/promises'
 import path from 'node:path'
 import type { SessionSummary } from '@shared/agent-host'
 import {
@@ -26,7 +26,7 @@ import type {
   WorktreeBranchRemoval,
   WorktreeInspection,
 } from '../worktrees/api'
-import { isWorktreeExternallyGone, worktreeHeld } from '../worktrees/held-work'
+import { worktreeHeld } from '../worktrees/held-work'
 import type { PrepareState, WorktreeManager } from '../worktrees/manager'
 import { BranchNaming } from '../worktrees/naming'
 import type { JsonFileSaveOptions, SessionRecord, WorktreeRecord } from '../storage'
@@ -1038,41 +1038,6 @@ export class SessionWorktrees {
     return this.host.worktreeSummary(this.host.recordOf(sessionId).worktree!)
   }
 
-  /**
-   * Non-destructively verifies whether a worktree's folder(s) are already absent from disk and,
-   * only after confirming absence (while the repository root remains reachable), optionally runs
-   * `beforeInspect` (e.g. `git fetch`) and checks `isWorktreeExternallyGone`.
-   */
-  async checkExternallyRemoved(
-    sessionId: string,
-    record: SessionRecord,
-    worktree: WorktreeRecord,
-    beforeInspect?: () => Promise<void>,
-  ): Promise<{ gone: true; branchExists: boolean } | { gone: false }> {
-    if (!(await pathConfirmedMissing(worktree.path))) return { gone: false }
-    if (worktree.repositories?.length) {
-      for (const entry of worktree.repositories) {
-        if (!(await pathConfirmedMissing(entry.path))) return { gone: false }
-      }
-      for (const entry of worktree.repositories) {
-        if (await pathConfirmedMissing(entry.repo)) return { gone: false }
-      }
-    } else if (await pathConfirmedMissing(record.projectPath)) {
-      return { gone: false }
-    }
-    if (beforeInspect) {
-      await beforeInspect().catch(() => {})
-    }
-    let state: WorktreeInspection & { others: string[] }
-    try {
-      state = await this.inspectWorktree(sessionId)
-    } catch {
-      return { gone: false }
-    }
-    if (state.others.length > 0 || !isWorktreeExternallyGone(state)) return { gone: false }
-    return { gone: true, branchExists: state.branchExists }
-  }
-
   /** The top-level session of a sub-session's tree. */
   private topOf(record: SessionRecord): SessionRecord {
     let top = record
@@ -1082,15 +1047,5 @@ export class SessionWorktrees {
       top = parent
     }
     return top
-  }
-}
-
-async function pathConfirmedMissing(targetPath: string): Promise<boolean> {
-  try {
-    await stat(targetPath)
-    return false
-  } catch (error) {
-    const code = (error as NodeJS.ErrnoException | null)?.code
-    return code === 'ENOENT' || code === 'ENOTDIR'
   }
 }

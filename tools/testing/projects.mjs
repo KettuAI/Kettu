@@ -163,6 +163,7 @@ export const ISOLATED_UNIT_TESTS = [
   'src/main/updater-release-notes.test.ts',
   'src/main/update-provider.test.ts',
   'src/main/updater.test.ts',
+  'src/main/window-fullscreen-restore.test.ts',
   'src/remote-host/client-relay-preference.test.ts',
   'src/remote-host/index.test.ts',
   'src/remote-host/relay-regions-rules.test.ts',

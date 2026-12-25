@@ -2908,11 +2908,6 @@ export type BotWorkDeliveryOp =
       /** With `discarded`: what the user was shown; without it, work that would be lost stays. */
       expected?: WorktreeInspection
     }
-  | {
-      /** Non-destructive check for a worktree already removed externally with merged/deleted branch. */
-      op: 'recheck_gone'
-      turnEndedAt?: number
-    }
 
 /** What a work session on another computer answers about its delivery. */
 export type BotWorkDeliveryAnswer =

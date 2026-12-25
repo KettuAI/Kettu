@@ -458,11 +458,6 @@ export interface BotSessionBridge {
   worktreeState?(sessionId: string): 'active' | 'removed' | 'none' | null
   /** Read-only check for whether a local work session's worktree is cleanly merged. */
   isBotWorktreeMerged?(sessionId: string): Promise<boolean>
-  /** Non-destructively marks a local worktree gone when already deleted externally and settled. */
-  recheckExternallyRemovedBotWorktree?(
-    sessionId: string,
-    options?: { workEndedAt?: number; beforeInspect?: () => Promise<void> },
-  ): Promise<'gone' | 'kept'>
   /** Removes a local work session's worktree once merged, or when the user discarded it. */
   removeBotWorktree?(
     sessionId: string,

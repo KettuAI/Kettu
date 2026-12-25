@@ -7388,18 +7388,6 @@ export class SessionManager {
       this.saveRecord(sessionId)
       return {}
     }
-    if (op.op === 'recheck_gone') {
-      const outcome = await this.recheckExternallyRemovedBotWorktree(sessionId, {
-        ...(op.turnEndedAt !== undefined ? { turnEndedAt: op.turnEndedAt } : {}),
-        beforeInspect: async () => {
-          await this.deps
-            .git()
-            ?.fetch(record.projectPath)
-            .catch(() => {})
-        },
-      })
-      return { result: outcome }
-    }
     // A merge done on the remote shows once the project's remote is fetched.
     if (op.why === 'merged')
       await this.deps
@@ -7506,50 +7494,15 @@ export class SessionManager {
     return worktreeUnsettled(state) === null
   }
 
-  private markBotWorktreeGone(
-    worktreePath: string,
-    removed: 'branch' | 'worktree' = 'branch',
-  ): void {
+  private markBotWorktreeGone(worktreePath: string): void {
     const key = pathKey(worktreePath, this.deps.platform)
     this.preparing.delete(key)
     this.missingWorktrees.delete(key)
     this.keptWorktrees.delete(key)
     this.worktrees.markWorktree(worktreePath, (item) => {
-      item.removed = removed
+      item.removed = 'branch'
       delete item.pending
     })
-  }
-
-  /**
-   * Non-destructively checks whether a Bot worktree was already deleted externally with all
-   * commits merged or its branch deleted. Never removes files or branches on disk, skips git/fetch
-   * when the folder is still on disk, and never treats unmounted/unreachable paths as removed.
-   */
-  async recheckExternallyRemovedBotWorktree(
-    sessionId: string,
-    options: {
-      turnEndedAt?: number
-      workEndedAt?: number
-      beforeInspect?: () => Promise<void>
-    } = {},
-  ): Promise<'gone' | 'kept'> {
-    const record = this.live.get(sessionId)?.record ?? this.records.get(sessionId)
-    const worktree = record?.worktree
-    if (!worktree || worktree.path === '' || !this.deps.worktrees) return 'kept'
-    if (record.externalWorktree === true || worktree.externalWorktree === true) return 'kept'
-    if (worktree.removed !== undefined) return 'gone'
-    const { lastTurn } = this.live.get(sessionId)?.record ?? record
-    if (turnIsLater(lastTurn, options)) return 'kept'
-    if (this.worktreeActiveHold(worktree.path, sessionId) !== null) return 'kept'
-    const checked = await this.worktrees.checkExternallyRemoved(
-      sessionId,
-      record,
-      worktree,
-      options.beforeInspect,
-    )
-    if (!checked.gone) return 'kept'
-    this.markBotWorktreeGone(worktree.path, checked.branchExists ? 'worktree' : 'branch')
-    return 'gone'
   }
 
   /** The session's latest turn, running or ended, to tell later whether another one started. */
@@ -7664,11 +7617,7 @@ export class SessionManager {
       throw error
     }
     if (state.unreachable) return keep('unknown')
-    if (
-      !state.exists &&
-      !state.branchExists &&
-      !(why === 'merged' && (state.unlisted || state.unsavedHead))
-    ) {
+    if (!state.exists && !state.branchExists && !(why === 'merged' && state.unlisted)) {
       this.markBotWorktreeGone(worktree.path)
       return 'gone'
     }
