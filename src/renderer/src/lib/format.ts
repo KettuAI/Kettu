@@ -132,11 +132,17 @@ export function mediumAgo(at: number, now = Date.now()): string {
 const pad2 = (n: number): string => String(n).padStart(2, '0')
 
 /**
- * Commit time for the maximized History table: relative minutes/hours today ("20 min ago",
- * "5 h ago"), yesterday with 24-hour clock ("Yesterday 20:33" / "昨天 20:33"), month-day and
- * clock earlier this year ("12-23 16:03"), and full year-month-day and clock in prior years.
+ * Commit time shared by maximized and side-panel History: relative minutes/hours today
+ * ("20 min ago", "5 h ago"), yesterday ("Yesterday 20:33" / "Yesterday"), month-day earlier this
+ * year ("12-23 16:03" / "12-23"), and year-month-day in prior years. Pass `clock: false` for the
+ * compact side-panel format without `HH:mm`.
  */
-export function commitTableTime(at: number, now = Date.now()): string {
+export function commitTableTime(
+  at: number,
+  now = Date.now(),
+  options?: { clock?: boolean },
+): string {
+  const showClock = options?.clock ?? true
   const days = daysBefore(at, now)
   const date = new Date(at)
   const hhmm = `${pad2(date.getHours())}:${pad2(date.getMinutes())}`
@@ -149,13 +155,13 @@ export function commitTableTime(at: number, now = Date.now()): string {
     }
   }
   if (days === 1) {
-    return i18n.t('time.yesterdayAt', { time: hhmm })
+    return showClock ? i18n.t('time.yesterdayAt', { time: hhmm }) : i18n.t('time.yesterdayTitle')
   }
   const mmdd = `${pad2(date.getMonth() + 1)}-${pad2(date.getDate())}`
   if (date.getFullYear() === new Date(now).getFullYear()) {
-    return `${mmdd} ${hhmm}`
+    return showClock ? `${mmdd} ${hhmm}` : mmdd
   }
-  return `${date.getFullYear()}-${mmdd} ${hhmm}`
+  return showClock ? `${date.getFullYear()}-${mmdd} ${hhmm}` : `${date.getFullYear()}-${mmdd}`
 }
 
 /** Calendar days from `now` to a reset at `at`, rounded since a day across a DST change is not 24 hours. */

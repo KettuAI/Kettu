@@ -23,7 +23,7 @@ import {
   saveDeleteBranch,
   saveMergeMethod,
 } from '../merge-method'
-import { nextStepOf, readyToMerge } from '../next-step'
+import { resolvePullRequestMergeOffer } from '../next-step'
 import { GitBar } from '../parts/bar'
 import { GitButton } from '../parts/button'
 import { gitButtonClass } from '../parts/button-class'
@@ -86,19 +86,12 @@ export function PrMergeDock({
     )
   }
 
-  if (!readyToMerge(pr, merge.blocker)) return null
-  if (nextStepOf(status, pr, null, merge.blocker).kind !== 'merge') return null
-
-  const { options, running: merging, blocker } = merge
-  const methods = options?.methods ?? []
+  const { options } = merge
   const currentChosenMethod = chosenMethod?.url === pr.url ? chosenMethod.method : null
-  const preferred = [currentChosenMethod, savedMergeMethod(pr), options?.defaultMethod ?? null]
-  const method = preferred.find((one) => one !== null && methods.includes(one)) ?? null
-  const headOid = options?.headOid ?? null
-  const offered = merging || (options !== null && blocker === null && method !== null)
-  if (!offered) return null
+  const offer = resolvePullRequestMergeOffer(pr, merge, currentChosenMethod, savedMergeMethod(pr))
+  if (!offer.offered) return null
 
-  const busy = merging
+  const { methods, method, headOid, busy } = offer
   const deleteBranch = chosenDelete?.url === pr.url ? chosenDelete.value : savedDeleteBranch(pr)
   const canDeleteBranch =
     pr.crossRepository !== true &&

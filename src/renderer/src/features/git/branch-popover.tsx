@@ -66,6 +66,7 @@ import {
   compareUrl,
   continueCommand,
   nextStepOf,
+  resolvePullRequestMergeOffer,
   type NextStep,
 } from './next-step'
 import { openChangeDiff } from './open-change-diff'
@@ -75,6 +76,7 @@ import { CommitSplitButton } from './parts/commit-split-button'
 import { GitContextMenu } from './parts/context-menu'
 import { pointAnchor, type PointAnchor } from './parts/context-menu-anchor'
 import { LineCounts } from './parts/counts'
+import { buildGitFileTree, flattenGitFileTree } from './parts/file-tree-model'
 import { GitFileLabel, GitRowMain } from './parts/list'
 import { gitRowsGlide } from './parts/list-rows'
 import {
@@ -377,7 +379,10 @@ function ConflictsSection({
   const { t } = useTranslation('git')
   const count = status.changes.conflicted
   const conflicted = useMemo(
-    () => (loaded.data ?? []).filter((file) => file.status === 'conflicted'),
+    () =>
+      flattenGitFileTree(
+        buildGitFileTree((loaded.data ?? []).filter((file) => file.status === 'conflicted')),
+      ),
     [loaded.data],
   )
   const shown = conflicted.slice(0, POPOVER_FILES_SHOWN)
@@ -446,7 +451,11 @@ function ChangesSection({
   onOpenPane: (tab: OpenGitPane['tab'], commit?: OpenGitPane['commit']) => void
 }) {
   const { t } = useTranslation('git')
-  const { data, error } = loaded
+  const { data: rawData, error } = loaded
+  const data = useMemo(
+    () => (rawData ? flattenGitFileTree(buildGitFileTree(rawData)) : null),
+    [rawData],
+  )
   const { count, overLimit, label } = popoverChangeCount(status, data)
 
   const grouped = useMemo(
@@ -927,14 +936,8 @@ function PrSection({
   const prefix = pullRequestNumberPrefix(pr)
   const number = `${prefix}${pr.number}`
   const summary = popoverPrSummary(pr, merge.blocker)
-  const methods = merge.options?.methods ?? []
-  const preferred = [chosen, savedMergeMethod(pr), merge.options?.defaultMethod ?? null]
-  const method = preferred.find((one) => one !== null && methods.includes(one)) ?? null
-  const canMergeHere =
-    summary.kind === 'ready' &&
-    (merge.loading ||
-      merge.running ||
-      (merge.options !== null && merge.blocker === null && method !== null))
+  const offer = resolvePullRequestMergeOffer(pr, merge, chosen, savedMergeMethod(pr))
+  const { methods, method, offered: canMergeHere, busy: mergeBusy } = offer
 
   const askMerge = (): void => {
     if (!merge.options || !method || !merge.options.headOid) return
@@ -1015,7 +1018,6 @@ function PrSection({
     status.defaultBranch !== null &&
     status.head.branch !== status.defaultBranch
 
-  const mergeBusy = merge.loading || merge.running
   const mergeLabel = method ? mergeMethodText(pr, method) : t('merge.action')
 
   return (

@@ -22,7 +22,7 @@ import { openFile } from '@renderer/stores/files'
 import { openChangeDiff, repoFileInProject } from '../open-change-diff'
 import { GitButton } from '../parts/button'
 import { GitContextMenu } from '../parts/context-menu'
-import { pointAnchor, type PointAnchor } from '../parts/context-menu-anchor'
+import { focusListRowIfFree, pointAnchor, type PointAnchor } from '../parts/context-menu-anchor'
 import { LineCounts } from '../parts/counts'
 import { GitFileLabel, GitRowMain } from '../parts/list'
 import { gitRowsGlide, moveInGitList } from '../parts/list-rows'
@@ -294,6 +294,7 @@ export const HistoryMultiCommitDetails = memo(function HistoryMultiCommitDetails
     <div
       ref={setRoot}
       data-history-multi-details={commits.length}
+      data-menu-open={fileMenuOpen ? '' : undefined}
       onKeyDown={moveInGitList}
       className={cn(
         'kg-list flex min-w-0 flex-col select-text',
@@ -376,6 +377,13 @@ export const HistoryMultiCommitDetails = memo(function HistoryMultiCommitDetails
         <GitContextMenu
           open={fileMenuOpen}
           anchor={fileMenu.anchor}
+          finalFocus={() =>
+            focusListRowIfFree(() =>
+              rootRef.current?.querySelector<HTMLElement>(
+                `[data-history-file="${CSS.escape(fileMenu.file.path)}"] .kg-row__main`,
+              ),
+            )
+          }
           onOpenChange={setFileMenuOpen}
           onClosed={() => setFileMenu(null)}
         >

@@ -17,6 +17,7 @@ export function GitContextMenu({
   align = 'start',
   sideOffset,
   alignOffset,
+  finalFocus,
   className,
   onOpenChange,
   onClosed,
@@ -30,6 +31,7 @@ export function GitContextMenu({
   align?: ComponentProps<typeof DropdownMenuContent>['align']
   sideOffset?: number
   alignOffset?: number
+  finalFocus?: ComponentProps<typeof DropdownMenuContent>['finalFocus']
   className?: string
   onOpenChange: (open: boolean) => void
   onClosed?: () => void
@@ -50,6 +52,7 @@ export function GitContextMenu({
         sideOffset={sideOffset ?? (fromPoint ? 0 : 4)}
         align={align}
         alignOffset={alignOffset ?? (fromPoint ? 4 : 0)}
+        finalFocus={finalFocus}
         className={cn(GIT_MENU_CLASS, className)}
       >
         {children}

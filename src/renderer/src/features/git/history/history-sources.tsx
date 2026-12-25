@@ -27,6 +27,7 @@ import { copyOrTell } from '@renderer/lib/clipboard'
 import { cn } from '@renderer/lib/utils'
 import { openGitDialog, useGitStore } from '@renderer/stores/git'
 import { GitSection } from '../parts/bar'
+import { focusListRowIfFree } from '../parts/context-menu-anchor'
 import { GitRowMain } from '../parts/list'
 import { gitRowsGlide } from '../parts/list-rows'
 import { GIT_MENU_CLASS } from '../parts/menu'
@@ -269,6 +270,7 @@ export function HistorySourcesList({
         ref={gitRowsGlide}
         role="listbox"
         aria-label={t('pane.maximized.sourcesLabel')}
+        data-menu-open={menuState ? '' : undefined}
         onKeyDown={handleKeyDown}
         className={cn('kg-list flex flex-col', className)}
       >
@@ -315,6 +317,13 @@ export function HistorySourcesList({
             side="right"
             align="start"
             sideOffset={0}
+            finalFocus={() =>
+              focusListRowIfFree(
+                () =>
+                  rowRefs.current.get(historySourceKey(menuState.source)) ??
+                  rowRefs.current.get(activeKey),
+              )
+            }
             className={GIT_MENU_CLASS}
           >
             {menuState.source.kind === 'local' && (

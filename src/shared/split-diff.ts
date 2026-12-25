@@ -1076,6 +1076,56 @@ export function computeChangeWordHighlights(
   return { left, right }
 }
 
+export interface UnifiedWordHighlights {
+  /** 1-based old file line number -> highlighted character column ranges. */
+  deletions: ReadonlyMap<number, readonly ColRange[]>
+  /** 1-based new file line number -> highlighted character column ranges. */
+  additions: ReadonlyMap<number, readonly ColRange[]>
+}
+
+/**
+ * Computes per-line 1-based word-diff highlight ranges across every modified block of a diff using
+ * `computeChangeWordHighlights`, so unified and split views highlight the exact same tokens.
+ */
+export function computeUnifiedWordHighlights(input: {
+  type?: string
+  deletionLines: readonly string[]
+  additionLines: readonly string[]
+  hunks: readonly SplitDiffInputHunk[]
+}): UnifiedWordHighlights {
+  const deletions = new Map<number, readonly ColRange[]>()
+  const additions = new Map<number, readonly ColRange[]>()
+  if (input.type === 'new' || input.type === 'deleted') {
+    return { deletions, additions }
+  }
+
+  for (const hunk of input.hunks) {
+    const firstDel = hunk.deletionStart + (hunk.deletionCount === 0 ? 1 : 0)
+    const firstAdd = hunk.additionStart + (hunk.additionCount === 0 ? 1 : 0)
+    for (const block of hunk.hunkContent) {
+      if (block.type !== 'change' || block.deletions === 0 || block.additions === 0) continue
+      const result = computeChangeWordHighlights(input.deletionLines, input.additionLines, {
+        changeKind: 'mod',
+        oldIndex: block.deletionLineIndex,
+        oldCount: block.deletions,
+        newIndex: block.additionLineIndex,
+        newCount: block.additions,
+      })
+      if (!result) continue
+      for (const [oldIdx, ranges] of result.left) {
+        if (ranges.length === 0) continue
+        deletions.set(firstDel + (oldIdx - hunk.deletionLineIndex), ranges)
+      }
+      for (const [newIdx, ranges] of result.right) {
+        if (ranges.length === 0) continue
+        additions.set(firstAdd + (newIdx - hunk.additionLineIndex), ranges)
+      }
+    }
+  }
+
+  return { deletions, additions }
+}
+
 /**
  * Intersects syntax-highlighted tokens with optional word-diff ranges and find-in-file match spans
  * in linear time, preserving every token's syntax color and style across highlight boundaries.

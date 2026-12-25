@@ -247,10 +247,7 @@ export function HistoryFilterField({
       Math.min(rect.width, DROPDOWN_MAX_WIDTH * scale),
     )
     const width = Math.min(desiredW, Math.max(180, viewportW - VIEWPORT_MARGIN * 2))
-    let left = rect.left
-    if (left + width > viewportW - VIEWPORT_MARGIN) {
-      left = Math.max(VIEWPORT_MARGIN, rect.right - width)
-    }
+    const left = Math.max(VIEWPORT_MARGIN, Math.min(rect.left, viewportW - VIEWPORT_MARGIN - width))
     const spaceBelow = viewportH - rect.bottom - VIEWPORT_MARGIN
     const spaceAbove = rect.top - VIEWPORT_MARGIN
     const openAbove = spaceBelow < 180 && spaceAbove > spaceBelow
@@ -271,14 +268,44 @@ export function HistoryFilterField({
   useLayoutEffect(() => {
     if (!menuVisible || compact) return
     repositionMenu()
+    const anchor = fieldRef.current
+    let rafId = 0
+    let trackingUntil = 0
+
+    const tick = (now: number) => {
+      rafId = 0
+      repositionMenu()
+      if (now < trackingUntil) {
+        rafId = requestAnimationFrame(tick)
+      }
+    }
+    // Follow `.kg-max-search`'s 160 ms expansion transition so the menu's left edge stays locked
+    // to the search box's left edge throughout and after expansion.
+    const startTracking = () => {
+      trackingUntil = performance.now() + 240
+      if (rafId === 0) rafId = requestAnimationFrame(tick)
+    }
+    startTracking()
+
     const onUpdate = () => repositionMenu()
     window.addEventListener('resize', onUpdate)
     window.addEventListener('scroll', onUpdate, true)
+    anchor?.addEventListener('transitionrun', startTracking)
+    anchor?.addEventListener('transitionend', onUpdate)
+    let observer: ResizeObserver | null = null
+    if (anchor && typeof ResizeObserver !== 'undefined') {
+      observer = new ResizeObserver(onUpdate)
+      observer.observe(anchor)
+    }
     return () => {
+      if (rafId !== 0) cancelAnimationFrame(rafId)
       window.removeEventListener('resize', onUpdate)
       window.removeEventListener('scroll', onUpdate, true)
+      anchor?.removeEventListener('transitionrun', startTracking)
+      anchor?.removeEventListener('transitionend', onUpdate)
+      observer?.disconnect()
     }
-  }, [compact, filter.tokens.length, menuVisible, repositionMenu])
+  }, [compact, filter.tokens.length, focused, menuVisible, repositionMenu])
 
   // Dismiss dropdown when clicking outside the field and outside the menu.
   useEffect(() => {

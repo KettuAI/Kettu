@@ -4,6 +4,7 @@ import {
   buildSplitLayout,
   computeChangeWordHighlights,
   computeScrollOffsets,
+  computeUnifiedWordHighlights,
   DEFAULT_SPLIT_METRICS,
   findNextChangeFromScroll,
   lineDisplayWidth,
@@ -480,6 +481,46 @@ describe('multi-line word diff accuracy', () => {
     expect(res!.right.get(0)!.map(([s, e]) => newLines[0]!.slice(s, e))).toEqual([
       'assertRefundable',
       "'./guard'",
+    ])
+  })
+
+  it('maps computeUnifiedWordHighlights to exact 1-based line numbers matching split diff', () => {
+    const input = makeFullDiff([
+      { same: ['export function checkRefund(order: Order) {'] },
+      {
+        old: [
+          '  if (daysSince(order.paidAt) > 30) {',
+          '    return { ok: false, reason: "expired" }',
+        ],
+        next: [
+          '  if (daysSince(order.paidAt) > MAX_REFUND_DAYS) {',
+          '    return { ok: false, reason: "window_expired" }',
+        ],
+      },
+      { same: ['  }', '}'] },
+    ])
+    const unified = computeUnifiedWordHighlights({
+      deletionLines: input.oldLines,
+      additionLines: input.newLines,
+      hunks: input.hunks,
+    })
+    const change = input.hunks[0]!.hunkContent.find((b) => b.type === 'change')!
+    const split = computeChangeWordHighlights(input.oldLines, input.newLines, {
+      changeKind: 'mod',
+      oldIndex: change.deletionLineIndex,
+      oldCount: change.deletions,
+      newIndex: change.additionLineIndex,
+      newCount: change.additions,
+    })
+
+    expect(split).not.toBeNull()
+    expect(unified.deletions.get(2)).toEqual(split!.left.get(1))
+    expect(unified.additions.get(2)).toEqual(split!.right.get(1))
+    expect(unified.deletions.get(3)).toEqual(split!.left.get(2))
+    expect(unified.additions.get(3)).toEqual(split!.right.get(2))
+    const addLine2 = input.newLines[1]!
+    expect(unified.additions.get(2)!.map(([s, e]) => addLine2.slice(s, e))).toEqual([
+      'MAX_REFUND_DAYS',
     ])
   })
 })

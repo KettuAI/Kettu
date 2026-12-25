@@ -7,7 +7,7 @@ import {
   selectVisibleHistoryRefs,
   type HistoryScope,
 } from '@shared/git-history-graph'
-import { fullTime, mediumAgo } from '@renderer/lib/format'
+import { commitTableTime, fullTime } from '@renderer/lib/format'
 import { useClock } from '@renderer/lib/use-now'
 import { cn } from '@renderer/lib/utils'
 import { GitIconButton } from '../parts/button'
@@ -73,7 +73,7 @@ const HistoryCommitTime = memo(function HistoryCommitTime({
 }) {
   const relative = useClock((now) => {
     void language
-    return mediumAgo(authoredAt, now)
+    return commitTableTime(authoredAt, now, { clock: false })
   })
   const exact = useMemo(() => {
     void language
@@ -177,7 +177,7 @@ export const HistoryCommitRow = memo(function HistoryCommitRow({
   }, [commit.refs, commit.shortOid, remotes, scope, variant])
   const relativeTime = useClock((now) => {
     void language
-    return mediumAgo(commit.authoredAt, now)
+    return commitTableTime(commit.authoredAt, now, { clock: false })
   })
   const rowAriaLabel = useMemo(() => {
     const parts = [commit.subject]
