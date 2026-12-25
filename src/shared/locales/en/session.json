@@ -2420,7 +2420,8 @@
     "exitCode": "Exit code {{code}}",
     "earlierLines_one": "{{count}} earlier line",
     "earlierLines_other": "{{count}} earlier lines",
-    "noOutput": "No output"
+    "noOutput": "No output",
+    "waitingForOutput": "Waiting for output…"
   },
   "access": {
     "action": {
