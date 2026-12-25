@@ -315,6 +315,8 @@
     "toolsNotCarried_other": "{{host}} doesn’t have {{names}}, so this step ran without them",
     "pendingRemoteStop_one": "Couldn’t stop {{steps}} on {{hosts}} while offline. Kettu will stop it once reconnected.",
     "pendingRemoteStop_other": "Couldn’t stop {{steps}} on {{hosts}} while offline. Kettu will stop them once reconnected.",
+    "pendingRemoteStopRetry_one": "Couldn’t stop {{steps}} on {{hosts}} yet. Kettu will try again.",
+    "pendingRemoteStopRetry_other": "Couldn’t stop {{steps}} on {{hosts}} yet. Kettu will try again.",
     "reassign": "Reassign",
     "autoPool": {
       "title": "Auto candidate pool",
