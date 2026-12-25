@@ -19,6 +19,7 @@ import {
   type WorkflowPermissionMode,
 } from '@shared/permission-modes'
 import {
+  countCircuitBreakerRounds,
   stepModeOf,
   type AutoModelCandidate,
   type RoundView,
@@ -493,10 +494,12 @@ function StepDetailBody({
           (cb.tripped ? cb.tripped.at : (view.endedAt ?? now)) - view.createdAt - cb.pausedMs,
         )
       : 0
+  const breakerRoundCount =
+    cb?.maxRounds !== null ? countCircuitBreakerRounds(view.rounds).counted : 0
   const breakerParts = cb
     ? [
         cb.maxRounds !== null
-          ? `${view.rounds.length}/${cb.maxRounds} ${t('circuitBreaker.roundsShort', { count: cb.maxRounds }).replace(String(cb.maxRounds), '').trim()}`.trim()
+          ? `${breakerRoundCount}/${cb.maxRounds} ${t('circuitBreaker.roundsShort', { count: cb.maxRounds }).replace(String(cb.maxRounds), '').trim()}`.trim()
           : null,
         cb.maxDurationMinutes !== null
           ? `${runningFor(breakerElapsedMs)} / ${t('circuitBreaker.durationShort', { count: cb.maxDurationMinutes })}`
