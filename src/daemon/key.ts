@@ -6,7 +6,8 @@
 import { constants as fsConstants, type Stats } from 'node:fs'
 import { access, chmod, lstat, stat } from 'node:fs/promises'
 import path from 'node:path'
-import { makeFolder } from '@shared/log/make-folder'
+import { ensurePrivateFolder, makeFolder } from '@shared/log/make-folder'
+import { tightenLogFolder } from '@shared/log/rotating-file'
 import {
   loadDeviceKey,
   loadIdentity,
@@ -16,7 +17,7 @@ import {
   type IdentityCipher,
   type RemoteIdentity,
 } from '../main/remote-identity'
-import { DATA_ENV, deviceKeyPath, keyPath } from './paths'
+import { DATA_ENV, deviceKeyPath, keyPath, type DataPathInput } from './paths'
 import { escapeControlChars } from './terminal-text'
 
 const PRIVATE_FOLDER = 0o700
@@ -108,6 +109,30 @@ export async function prepareDataFolder(data: string, make = makeFolder): Promis
     throw new DataFolderError(data, error)
   }
   await privateFolder(data)
+}
+
+/**
+ * Ensures Kettu's own daemon log directory (and on Linux's default XDG state layout, Kettu's own
+ * `kettu` state directory directly above `logs`) is 0700 and tightens existing regular log files
+ * to 0600 on POSIX. Shared ancestor folders such as `~/.local`, `~/.local/state`, and
+ * `~/Library/Logs` are never modified, and symbolic links are never followed.
+ */
+export async function prepareDaemonLogFolder(
+  input: Pick<DataPathInput, 'platform' | 'env'>,
+  logDir: string,
+): Promise<void> {
+  if (input.platform === 'win32' || process.platform === 'win32') return
+  const usesDefaultLinuxState = !input.env[DATA_ENV]?.trim() && input.platform !== 'darwin'
+  if (usesDefaultLinuxState) {
+    const kettuStateDir = path.dirname(logDir)
+    const stateLink = await lstat(kettuStateDir).catch(() => null)
+    if (stateLink?.isSymbolicLink()) return
+    await ensurePrivateFolder(kettuStateDir)
+  }
+  const dirLink = await lstat(logDir).catch(() => null)
+  if (dirLink?.isSymbolicLink()) return
+  await ensurePrivateFolder(logDir)
+  await tightenLogFolder(logDir)
 }
 
 export const NO_SYSTEM_ENCRYPTION: IdentityCipher = {

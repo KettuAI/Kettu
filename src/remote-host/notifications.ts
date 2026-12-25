@@ -62,6 +62,8 @@ export interface DeviceNotificationsOptions {
   url: string
   hostName(): string
   token(): string | null
+  /** Signed-in Kettu account id, or null when explicitly signed out; omit when unknown. */
+  account?(): string | null
   /** Whether the device shows the session in front now. */
   showing(deviceId: string, sessionId: string): boolean
   /** Whether the device is connected and in the foreground, as a browser's page in view. */
@@ -611,6 +613,7 @@ export class DeviceNotifications {
       hostId: options.hostId,
       hostName: options.hostName,
       token: options.token,
+      signedOut: () => options.account !== undefined && options.account() === null,
       device: (id) => {
         const device = devices.get(id)
         const push = devices.push(id)
@@ -619,6 +622,8 @@ export class DeviceNotifications {
       unregistered: (deviceId, token, value) => void this.unregistered(deviceId, token, value),
       shouldSend: (job) => this.notifier.isJobValid(job),
       activityStartNotSent: (job) => this.notifier.activityStartNotSent(job),
+      deferredEndQueued: (job, tokenValue) => this.settleEnd(job, tokenValue),
+      deferredEndDropped: (job, tokenValue) => this.settleEnd(job, tokenValue),
       log: options.log,
       ...(options.fetch ? { fetch: options.fetch } : {}),
       ...(options.now ? { now: options.now } : {}),
@@ -664,15 +669,19 @@ export class DeviceNotifications {
             : undefined
         const spentFollowToken =
           job.type === 'follow' && job.action === 'end' ? job.token : undefined
-        this.sender.send(job)
+        const result = this.sender.send(job)
         this.sendWeb(job)
-        // An ended activity's token is spent; only clear the exact token handed to the end push.
-        if (spentUpdateToken) {
-          void this.dropActivityToken(job.deviceId, spentUpdateToken)
+        // An ended activity's token is spent only once PushSender accepted the end push (or the
+        // account is signed out so no later retry will run); keep it while deferred for a token.
+        if (result === 'queued' || result === 'duplicate' || result === 'signed-out') {
+          if (spentUpdateToken) {
+            void this.dropActivityToken(job.deviceId, spentUpdateToken)
+          }
+          if (spentFollowToken) {
+            void this.dropFollowToken(job.deviceId, spentFollowToken)
+          }
         }
-        if (spentFollowToken) {
-          void this.dropFollowToken(job.deviceId, spentFollowToken)
-        }
+        return result
       },
       cancel: (deviceId, key) => this.sender.cancel(deviceId, key),
       setFollowActive: (deviceId, entry) => void this.setFollowActive(deviceId, entry),
@@ -740,6 +749,7 @@ export class DeviceNotifications {
       ...(followActive.length > 0 ? { followActive } : {}),
     }
     if (!(await devices.setPush(deviceId, next))) return null
+    this.sender.pruneDeviceDeferred(deviceId)
     this.notifier.deviceChanged()
     return this.state(deviceId)
   }
@@ -767,6 +777,16 @@ export class DeviceNotifications {
   /** Re-evaluates device Live Activities when a device's foreground or connection state changes. */
   deviceChanged(): void {
     this.notifier.deviceChanged()
+  }
+
+  /** Replays any deferred `end` pushes once an access token becomes available again. */
+  tokenChanged(): void {
+    this.sender.tokenChanged()
+  }
+
+  /** Drops any deferred `end` pushes when the host signs out or switches accounts. */
+  accountChanged(): void {
+    this.sender.accountChanged()
   }
 
   /** A device of the account asks to be added, which the devices hear until it ends. */
@@ -805,6 +825,7 @@ export class DeviceNotifications {
   /** A device was removed, and its notifications with it. */
   forget(deviceId: string): void {
     this.notifier.forget(deviceId)
+    this.sender.forget(deviceId)
     this.withdrawn.delete(deviceId)
   }
 
@@ -916,6 +937,15 @@ export class DeviceNotifications {
     const followActive = pruneFollowActive(push.followActive, target, followEnds)
     await devices.setPush(deviceId, withFollowState(push, target, followEnds, followActive))
     this.notifier.deviceChanged()
+  }
+
+  private settleEnd(job: PushJob, tokenValue: string): void {
+    if (job.type === 'activity' && job.action === 'end') {
+      void this.dropActivityToken(job.deviceId, tokenValue)
+    } else if (job.type === 'follow' && job.action === 'end') {
+      this.notifier.followEndSettled(job.deviceId, tokenValue)
+      void this.dropFollowToken(job.deviceId, tokenValue)
+    }
   }
 
   private async dropActivityToken(deviceId: string, spentToken?: string): Promise<void> {

@@ -258,6 +258,11 @@ export class BrowserTools {
     this.cdp.dialogOpened(tabId, type, accepted)
   }
 
+  /** A tab's page hit a navigation notice (such as an approved POST needing resubmission). */
+  navigationNotice(tabId: string, message: string): void {
+    this.cdp.navigationNotice(tabId, message)
+  }
+
   /** The session's page crashed or stopped responding: its call in flight fails now. */
   pageFailed(sessionId: string, kind: 'crashed' | 'unresponsive', message: string): void {
     this.cdp.pageFailed(sessionId, kind, message)

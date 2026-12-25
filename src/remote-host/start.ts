@@ -1199,6 +1199,7 @@ export function startRemoteHost(
             url: pushUrl,
             hostName: () => server.options.host.name,
             token: () => relayToken,
+            account: () => account,
             showing: (deviceId, sessionId) => server.showing(deviceId, sessionId),
             foreground: (deviceId) => server.foreground(deviceId),
             focusedSessions: (deviceId) => server.focusedSessions(deviceId),
@@ -2090,6 +2091,7 @@ export function startRemoteHost(
           regions?.update()
           if (Boolean(had) !== Boolean(now)) notifyRelayNodes()
         })
+        const hasPushToken = relayToken !== null
         withServing((current) => {
           const credential = relayCredential()
           const officialActive = officialPoolActive()
@@ -2099,6 +2101,7 @@ export function startRemoteHost(
           current.officialFor = officialTarget()
           current.communityFor = communityTarget()
           applyDiscovery(current)
+          if (hasPushToken) current.notifications?.tokenChanged()
           if (cloudAvailabilityChanged) {
             current.server.ownRelayChanged()
             current.server.options.changed()
@@ -2120,7 +2123,10 @@ export function startRemoteHost(
         if (next === account) break
         account = next
         relayGroupsFromMain = null
-        withServing(({ server: s }) => s.accountChanged())
+        withServing(({ server: s, notifications }) => {
+          s.accountChanged()
+          notifications?.accountChanged()
+        })
         withRunning(() => client?.accountChanged())
         break
       }

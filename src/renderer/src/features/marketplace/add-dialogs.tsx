@@ -216,7 +216,7 @@ function InspectRow({
         )}
       </button>
       {problem && (
-        <p className="mx-inspect-problem" data-selectable="">
+        <p className="mx-inspect-problem" role="alert" data-selectable="">
           {problem}
         </p>
       )}
@@ -254,14 +254,20 @@ function SmartAddBody({
     if (next !== 'auto') setTab(defaultSmartAddTab(next))
   }
 
-  // GitHub scan state
+  // GitHub scan state (bound to the trimmed input and sequence number that started the scan)
   const [githubInput, setGithubInput] = useState('')
+  const githubInputRef = useRef('')
+  const githubScanSeq = useRef(0)
   const [githubScanning, setGithubScanning] = useState(false)
   const [githubError, setGithubError] = useState<string | null>(null)
-  const [githubResult, setGithubResult] = useState<MarketInspectGithubResult | null>(null)
+  const [githubScan, setGithubScan] = useState<{
+    input: string
+    result: MarketInspectGithubResult
+  } | null>(null)
   const [githubSelected, setGithubSelected] = useState<Set<string>>(() => new Set())
 
   // Local inspection state
+  const localScanSeq = useRef(0)
   const [localScanning, setLocalScanning] = useState(false)
   const [localError, setLocalError] = useState<string | null>(null)
   const [localResult, setLocalResult] = useState<MarketInspectLocalResult | null>(null)
@@ -284,29 +290,60 @@ function SmartAddBody({
 
   const close = () => onOpenChange(false)
 
+  const handleGithubInputChange = (next: string) => {
+    const prevTrimmed = githubInputRef.current.trim()
+    githubInputRef.current = next
+    setGithubInput(next)
+    if (next.trim() !== prevTrimmed) {
+      githubScanSeq.current += 1
+      setGithubScanning(false)
+      setGithubError(null)
+      setGithubScan(null)
+      setGithubSelected(new Set())
+    }
+  }
+
   const scanGithub = async (event?: FormEvent) => {
     event?.preventDefault()
-    const trimmed = githubInput.trim()
+    const trimmed = githubInputRef.current.trim()
     if (!trimmed || githubScanning) return
+    const seq = ++githubScanSeq.current
     setGithubScanning(true)
     setGithubError(null)
-    setGithubResult(null)
+    setGithubScan(null)
     setGithubSelected(new Set())
     try {
       const inspected = await scope.request('market.inspectGithub', { url: trimmed })
-      setGithubResult(inspected)
+      if (
+        !live.current ||
+        seq !== githubScanSeq.current ||
+        trimmed !== githubInputRef.current.trim()
+      ) {
+        return
+      }
+      setGithubScan({ input: trimmed, result: inspected })
       setGithubSelected(new Set(preferredInspectKeys(inspected.items, kind, false)))
       if (inspected.items.length === 0) {
         setGithubError(t('marketplace:redesign.smartAdd.githubEmpty'))
       }
     } catch (error) {
+      if (
+        !live.current ||
+        seq !== githubScanSeq.current ||
+        trimmed !== githubInputRef.current.trim()
+      ) {
+        return
+      }
       setGithubError(errorMessage(error))
     } finally {
-      setGithubScanning(false)
+      if (live.current && seq === githubScanSeq.current) {
+        setGithubScanning(false)
+      }
     }
   }
 
   const inspectLocalTarget = async (targetPath: string) => {
+    const seq = ++localScanSeq.current
     setLocalScanning(true)
     setLocalError(null)
     setLocalResult(null)
@@ -315,7 +352,7 @@ function SmartAddBody({
     unpacked.current = []
     try {
       const inspected = await scope.request('market.inspectLocal', { path: targetPath })
-      if (!live.current) {
+      if (!live.current || seq !== localScanSeq.current) {
         releaseLocalItems(scope, inspected.items)
         return
       }
@@ -326,20 +363,31 @@ function SmartAddBody({
         setLocalError(inspected.problem ?? t('marketplace:redesign.smartAdd.localEmpty'))
       }
     } catch (error) {
+      if (!live.current || seq !== localScanSeq.current) return
       setLocalError(errorMessage(error))
     } finally {
-      setLocalScanning(false)
+      if (live.current && seq === localScanSeq.current) {
+        setLocalScanning(false)
+      }
     }
   }
 
   const pickLocalFolder = async () => {
-    const picked = await scope.api.dialogs.openProject()
-    if (picked) void inspectLocalTarget(picked)
+    try {
+      const picked = await scope.api.dialogs.openProject()
+      if (picked && live.current) void inspectLocalTarget(picked)
+    } catch (error) {
+      if (live.current) setLocalError(errorMessage(error))
+    }
   }
 
   const pickLocalFile = async () => {
-    const picked = await scope.api.dialogs.chooseExtensionFile()
-    if (picked) void inspectLocalTarget(picked)
+    try {
+      const picked = await scope.api.dialogs.chooseExtensionFile()
+      if (picked && live.current) void inspectLocalTarget(picked)
+    } catch (error) {
+      if (live.current) setLocalError(errorMessage(error))
+    }
   }
 
   const toggleKey = (set: Set<string>, setter: (next: Set<string>) => void, key: string) => {
@@ -349,6 +397,9 @@ function SmartAddBody({
     setter(next)
   }
 
+  const currentGithubTrimmed = githubInput.trim()
+  const githubResult =
+    githubScan && githubScan.input === currentGithubTrimmed ? githubScan.result : null
   const githubValidItems = githubResult?.items.filter((item) => item.valid) ?? []
   const githubChosenItems = githubValidItems.filter((item) => githubSelected.has(item.key))
   const localValidItems = localResult?.items.filter((item) => item.valid) ?? []
@@ -361,7 +412,7 @@ function SmartAddBody({
 
   const canSubmit =
     tab === 'github'
-      ? githubChosenItems.length > 0
+      ? githubResult !== null && githubChosenItems.length > 0
       : tab === 'local'
         ? localChosenItems.length > 0
         : mcpText.trim().length > 0
@@ -379,9 +430,10 @@ function SmartAddBody({
 
   const handleSubmit = () => {
     if (!canSubmit) return
-    if (tab === 'github' && githubResult) {
+    if (tab === 'github') {
+      if (!githubScan || githubScan.input !== githubInputRef.current.trim()) return
       close()
-      onInstallGithubItems(githubChosenItems, githubResult.canonicalUrl)
+      onInstallGithubItems(githubChosenItems, githubScan.result.canonicalUrl)
       return
     }
     if (tab === 'local') {
@@ -460,7 +512,7 @@ function SmartAddBody({
                   className="font-mono"
                   placeholder={t('marketplace:redesign.smartAdd.githubPlaceholder')}
                   value={githubInput}
-                  onChange={(event) => setGithubInput(event.target.value)}
+                  onChange={(event) => handleGithubInputChange(event.target.value)}
                 />
                 <SetButton
                   size="md"

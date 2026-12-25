@@ -195,6 +195,7 @@ import { AgentFiles } from './agent-files'
 import { agentOptionsFile, AgentOptionsStore, startModeIn } from './agent-options'
 import { endStaysQuiet } from './attention'
 import { formatHistoryTurn } from './carried-context'
+import { sendSessionPatches } from './patch-fanout'
 import { SessionDispatcher } from './session-dispatcher'
 import { dispatchOnce } from './sessions/dispatch-once'
 import { toolAgentStatus } from './session-tools/status'
@@ -4127,26 +4128,8 @@ export class AgentHost {
         },
       },
       events: {
-        patches: (counted, portIds, legacy) => {
-          const batch = { ...counted, epoch: this.epoch }
-          if (!legacy) {
-            this.hub.send(portIds, { type: 'session.patches', batch })
-            return
-          }
-          const modern: string[] = []
-          const older: string[] = []
-          for (const portId of portIds) {
-            const device = this.hub.deviceOf(portId)
-            // 本地桌面窗口（device === null）与已协商 `tool-output-append` 的设备接收增量补丁；
-            // 未声明该能力的旧设备透明降级为完整 `entry.update`。
-            if (!device || device.toolOutputAppend) modern.push(portId)
-            else older.push(portId)
-          }
-          if (modern.length > 0) this.hub.send(modern, { type: 'session.patches', batch })
-          if (older.length > 0) {
-            const downgraded = { ...legacy(), epoch: this.epoch }
-            this.hub.send(older, { type: 'session.patches', batch: downgraded })
-          }
+        patches: (counted, portIds, legacy, withImageRefs) => {
+          sendSessionPatches(this.hub, this.epoch, counted, portIds, legacy, withImageRefs)
         },
         summary: (summary, portIds, rev) => {
           const event: HostEvent =

@@ -13939,4 +13939,611 @@ steps:
     ).toBe(true)
     hStarted.engine.close()
   })
+
+  it('#11569: completeStep defers session cancellation and endedAt on merge conflict, exposes end_merge, handles remote steps, and recovers stranded tasks on restart', async () => {
+    const COLLAB_PARALLEL = `format: 2
+name: Collab Parallel
+steps:
+  - id: split
+    name: Split
+    mode: auto
+    prompt: Split work.
+    branches:
+      - label: Done
+        to: [a, b]
+  - id: a
+    name: Collab A
+    mode: collab
+    prompt: Collaborate on branch A.
+    branches:
+      - label: Ship
+        end: done
+  - id: b
+    name: Branch B
+    mode: auto
+    prompt: Work on branch B.
+    branches:
+      - label: Done
+        end: done
+`
+    // 1. Local collab step hitting a merge conflict keeps session alive, leaves endedAt null,
+    // exposes end_merge without byAgent: true, and finishes cleanly once resolved.
+    let conflicting = true
+    let inMerge = false
+    const h = await harness({
+      workflows: { collabParallel: COLLAB_PARALLEL },
+      useRealDefault: true,
+      git: {
+        merging: async () => inMerge,
+        conflicts: async () => (inMerge && conflicting ? ['shared.txt'] : []),
+      },
+      merge: async () => {
+        if (conflicting) {
+          inMerge = true
+          return { merged: false, conflicts: ['shared.txt'], error: null }
+        }
+        return { merged: true, conflicts: [], error: null }
+      },
+    })
+
+    const task = await h.start('collabParallel')
+    await h.settle()
+    await h.engine.report(h.sessionOf(task.id, 'split'), {
+      outcome: 'Done',
+      note: 'Split done',
+      artifactId: null,
+    })
+    await h.settle()
+
+    const sidA = h.sessionOf(task.id, 'a')
+    h.engine.turnEnded(sidA, { byUser: false })
+    await h.settle()
+    expect(h.store.get(task.id)!.rounds.find((r) => r.stepId === 'a')?.awaitingUser).toBe(true)
+
+    const afterConflict = await h.engine.completeStep(task.id, {
+      stepId: 'a',
+      outcome: 'Ship',
+      note: 'Ready to ship',
+    })
+    await h.settle()
+
+    expect(h.cancelled).not.toContain(sidA)
+    const storedAfterConflict = h.store.get(task.id)!
+    const roundA = storedAfterConflict.rounds.find((r) => r.stepId === 'a')!
+    expect(roundA.state).toBe('working')
+    expect(roundA.endedAt).toBeNull()
+    expect(roundA.awaitingUser).toBe(true)
+    expect(storedAfterConflict.ending).toMatchObject({
+      roundId: roundA.id,
+      end: 'done',
+      conflicts: ['shared.txt'],
+      error: null,
+    })
+    expect(storedAfterConflict.ending?.byAgent).toBeUndefined()
+    expect(afterConflict.status).toBe('running')
+    expect(afterConflict.needs).toEqual([
+      { kind: 'end_merge', stepId: 'a', conflicts: ['shared.txt'], error: null },
+    ])
+    expect(afterConflict.steps.find((s) => s.id === 'a')?.state).toBe('error')
+
+    // Retrying while conflict remains unresolved keeps end_merge without faking byAgent: true.
+    const stillConflicted = await h.engine.retry(task.id, 'a', null)
+    expect(stillConflicted.status).toBe('running')
+    expect(h.store.get(task.id)!.ending?.byAgent).toBeUndefined()
+    expect(stillConflicted.needs).toEqual([
+      { kind: 'end_merge', stepId: 'a', conflicts: ['shared.txt'], error: null },
+    ])
+
+    // Once resolved, retry finishes the task cleanly.
+    conflicting = false
+    inMerge = false
+    const finished = await h.engine.retry(task.id, 'a', null)
+    await h.settle()
+    expect(finished.status).toBe('done')
+    const doneRoundA = h.store.get(task.id)!.rounds.find((r) => r.stepId === 'a')!
+    expect(doneRoundA.state).toBe('done')
+    expect(doneRoundA.endedAt).not.toBeNull()
+    h.engine.close()
+
+    // 2. Normal completeStep (no conflict) still cancels the step session and sets endedAt.
+    const hOk = await harness({
+      workflows: { collabParallel: COLLAB_PARALLEL },
+      useRealDefault: true,
+    })
+    const okTask = await hOk.start('collabParallel')
+    await hOk.settle()
+    await hOk.engine.report(hOk.sessionOf(okTask.id, 'split'), {
+      outcome: 'Done',
+      note: 'Split done',
+      artifactId: null,
+    })
+    await hOk.settle()
+    const okSidA = hOk.sessionOf(okTask.id, 'a')
+    const completedOk = await hOk.engine.completeStep(okTask.id, {
+      stepId: 'a',
+      outcome: 'Ship',
+      note: 'Clean finish',
+    })
+    await hOk.settle()
+    expect(completedOk.status).toBe('done')
+    expect(hOk.cancelled).toContain(okSidA)
+    expect(hOk.store.get(okTask.id)!.rounds.find((r) => r.stepId === 'a')?.endedAt).not.toBeNull()
+    hOk.engine.close()
+
+    // 3. Remote collab step hitting a merge conflict does not send stop_session until merge succeeds.
+    const remoteCalls: HostBridgeCall[] = []
+    let remoteConflict = true
+    let remoteMerging = false
+    const remoteBase = await harness({
+      workflows: { collabParallel: COLLAB_PARALLEL },
+      useRealDefault: true,
+    })
+    const seededRemoteTask = await remoteBase.start('collabParallel')
+    await remoteBase.settle()
+    await remoteBase.engine.report(remoteBase.sessionOf(seededRemoteTask.id, 'split'), {
+      outcome: 'Done',
+      note: 'Split',
+      artifactId: null,
+    })
+    await remoteBase.settle()
+    const remoteRecord = structuredClone(remoteBase.store.get(seededRemoteTask.id)!)
+    remoteBase.engine.close()
+    const remoteRoundA = remoteRecord.rounds.find((r) => r.stepId === 'a')!
+    remoteRoundA.hostId = 'remote-host'
+    remoteRoundA.hostName = 'Remote Host'
+    remoteRoundA.sessionId = 'remote-sid-a'
+    remoteRoundA.awaitingUser = true
+    const remoteRoundB = remoteRecord.rounds.find((r) => r.stepId === 'b')!
+    remoteRoundB.state = 'done'
+    remoteRoundB.endedAt = Date.now()
+
+    const hRemote = await harness({
+      workflows: { collabParallel: COLLAB_PARALLEL },
+      stored: [remoteRecord],
+      useRealDefault: true,
+      git: {
+        merging: async () => remoteMerging,
+        conflicts: async () => (remoteMerging && remoteConflict ? ['shared.txt'] : []),
+      },
+      merge: async () => {
+        if (remoteConflict) {
+          remoteMerging = true
+          return { merged: false, conflicts: ['shared.txt'], error: null }
+        }
+        return { merged: true, conflicts: [], error: null }
+      },
+      remote: {
+        selfHostId: () => 'local-host',
+        selfHostName: () => 'Local Host',
+        call: async (call): Promise<HostBridgeAnswer> => {
+          remoteCalls.push(call)
+          if (call.kind === 'inspect_session') {
+            return {
+              ok: true,
+              data: {
+                summary: {
+                  id: call.sessionId,
+                  status: 'idle',
+                  permissionCount: 0,
+                  lastTurn: { endedAt: 100, reason: 'end_turn' },
+                },
+                lastReply: 'Waiting for your review',
+              },
+            }
+          }
+          return { ok: true, data: {} }
+        },
+      },
+    })
+    await hRemote.settle()
+    remoteCalls.length = 0
+
+    const remoteConflictView = await hRemote.engine.completeStep(remoteRecord.id, {
+      stepId: 'a',
+      outcome: 'Ship',
+    })
+    await hRemote.settle()
+    expect(remoteCalls.some((c) => c.kind === 'stop_session')).toBe(false)
+    expect(hRemote.store.get(remoteRecord.id)!.ending?.byAgent).toBeUndefined()
+    expect(
+      hRemote.store.get(remoteRecord.id)!.rounds.find((r) => r.stepId === 'a')?.endedAt,
+    ).toBeNull()
+    expect(remoteConflictView.needs).toEqual([
+      { kind: 'end_merge', stepId: 'a', conflicts: ['shared.txt'], error: null },
+    ])
+
+    remoteConflict = false
+    remoteMerging = false
+    const remoteDoneView = await hRemote.engine.completeStep(remoteRecord.id, {
+      stepId: 'a',
+      outcome: 'Ship',
+    })
+    await hRemote.settle()
+    expect(remoteDoneView.status).toBe('done')
+    expect(remoteCalls.some((c) => c.kind === 'stop_session')).toBe(true)
+    hRemote.engine.close()
+
+    // 4. Restart recovery repairs tasks already persisted in the broken working + endedAt + byAgent state.
+    const strandedLocal = structuredClone(remoteRecord)
+    strandedLocal.id = 't-strandedlocal'
+    const sLocalRound = strandedLocal.rounds.find((r) => r.stepId === 'a')!
+    delete sLocalRound.hostId
+    delete sLocalRound.hostName
+    sLocalRound.sessionId = 's-stranded-local'
+    sLocalRound.state = 'working'
+    sLocalRound.endedAt = 5000
+    delete sLocalRound.awaitingUser
+    sLocalRound.outcome = 'Ship'
+    strandedLocal.ending = {
+      roundId: sLocalRound.id,
+      end: 'done',
+      lane: sLocalRound.lane,
+      conflicts: ['shared.txt'],
+      error: null,
+      byAgent: true,
+    }
+
+    const strandedRemote = structuredClone(remoteRecord)
+    strandedRemote.id = 't-strandedremot'
+    const sRemoteRound = strandedRemote.rounds.find((r) => r.stepId === 'a')!
+    sRemoteRound.state = 'working'
+    sRemoteRound.endedAt = 5000
+    delete sRemoteRound.awaitingUser
+    sRemoteRound.outcome = 'Ship'
+    strandedRemote.ending = {
+      roundId: sRemoteRound.id,
+      end: 'done',
+      lane: sRemoteRound.lane,
+      conflicts: ['shared.txt'],
+      error: null,
+      byAgent: true,
+    }
+
+    const hRecovered = await harness({
+      workflows: { collabParallel: COLLAB_PARALLEL },
+      stored: [strandedLocal, strandedRemote],
+      live: ['s-stranded-local'],
+      useRealDefault: true,
+      remote: {
+        selfHostId: () => 'local-host',
+        selfHostName: () => 'Local Host',
+        call: async () => ({ ok: true, data: {} }),
+      },
+    })
+    await hRecovered.settle()
+
+    for (const id of [strandedLocal.id, strandedRemote.id]) {
+      const view = hRecovered.engine.get(id)
+      const persisted = hRecovered.store.get(id)!
+      const round = persisted.rounds.find((r) => r.stepId === 'a')!
+      expect(persisted.ending?.byAgent).toBeUndefined()
+      expect(round.endedAt).toBeNull()
+      expect(round.awaitingUser).toBe(true)
+      expect(view.running).toBe(false)
+      expect(view.needs).toEqual([
+        { kind: 'end_merge', stepId: 'a', conflicts: ['shared.txt'], error: null },
+      ])
+    }
+    expect(hRecovered.sent.filter((m) => m.sessionId === 's-stranded-local')).toHaveLength(0)
+
+    // User can resolve conflicts and retry to complete recovered tasks cleanly.
+    const retriedLocal = await hRecovered.engine.retry(strandedLocal.id, 'a', null)
+    const retriedRemote = await hRecovered.engine.retry(strandedRemote.id, 'a', null)
+    expect(retriedLocal.status).toBe('done')
+    expect(retriedRemote.status).toBe('done')
+    hRecovered.engine.close()
+  })
+
+  it('#11570: excludes ended, cancelled, and breaker-tripped idle time from circuitBreaker.pausedMs across retriggerStep and cancel', async () => {
+    const SIMPLE_BREAKER_FLOW = `format: 2
+name: Simple Breaker
+limits:
+  max_duration_minutes: 15
+steps:
+  - id: build
+    name: Build
+    mode: auto
+    prompt: Build it.
+    branches:
+      - label: Done
+        end: done
+`
+    let clock = 10_000_000
+    const hs = await harness({
+      workflows: { simple: SIMPLE_BREAKER_FLOW },
+      useRealDefault: true,
+      now: () => clock,
+    })
+
+    // 1. Completed task left idle past maxDurationMinutes retriggers without tripping max_duration.
+    const doneTask = await hs.engine.start({
+      projectPath: '/repo',
+      workflowId: hs.workflowIds.simple!,
+      text: 'Done then retrigger',
+      agentId: 'claude-code',
+      options: { model: 'opus' },
+      maxRounds: null,
+      maxDurationMinutes: 15,
+    })
+    await hs.settle()
+    clock += 3 * 60_000
+    await hs.engine.report(hs.sessionOf(doneTask.id, 'build'), {
+      outcome: 'Done',
+      note: 'Finished fast',
+      artifactId: null,
+    })
+    await hs.settle()
+    expect(hs.engine.get(doneTask.id).status).toBe('done')
+
+    // Idle for 60 minutes (> 15m cap), then retrigger.
+    clock += 60 * 60_000
+    const retriggeredDone = await hs.engine.retriggerStep(doneTask.id, {
+      stepId: 'build',
+      text: 'Run another pass',
+    })
+    await hs.settle()
+    expect(retriggeredDone.status).toBe('running')
+    expect(retriggeredDone.circuitBreaker?.tripped).toBeNull()
+    expect(retriggeredDone.circuitBreaker?.pausedMs).toBe(60 * 60_000)
+    expect(hs.engine.get(doneTask.id).rounds.at(-1)?.state).toBe('working')
+
+    // 11 more active minutes (14m active total < 15m cap) does not trip; 1 more minute (15m) trips.
+    clock += 11 * 60_000
+    hs.engine.checkCircuitBreakers()
+    await hs.settle()
+    expect(hs.engine.get(doneTask.id).circuitBreaker?.tripped).toBeNull()
+
+    clock += 1 * 60_000
+    hs.engine.checkCircuitBreakers()
+    await hs.settle()
+    expect(hs.engine.get(doneTask.id).circuitBreaker?.tripped?.kind).toBe('max_duration')
+
+    // 2. Cancelling a breaker-tripped task records tripped pause time in pausedMs,
+    // and retriggering later also excludes the cancelled idle period.
+    const trippedTask = await hs.engine.start({
+      projectPath: '/repo',
+      workflowId: hs.workflowIds.simple!,
+      text: 'Trip max_rounds, cancel, then retrigger',
+      agentId: 'claude-code',
+      options: { model: 'opus' },
+      maxRounds: 1,
+      maxDurationMinutes: 15,
+    })
+    await hs.settle()
+    clock += 2 * 60_000
+    await hs.engine.report(hs.sessionOf(trippedTask.id, 'build'), {
+      outcome: 'Done',
+      note: 'Round 1',
+      artifactId: null,
+    })
+    await hs.settle()
+
+    // Retrigger on an ended task after 20m idle -> creates round 2 -> trips max_rounds (cap 1).
+    clock += 20 * 60_000
+    await hs.engine.retriggerStep(trippedTask.id, { stepId: 'build', text: 'Trip rounds' })
+    await hs.settle()
+    expect(hs.engine.get(trippedTask.id).circuitBreaker?.tripped?.kind).toBe('max_rounds')
+
+    // Stay tripped for 40m, then cancel -> pausedMs must accumulate the 40m tripped duration (20 + 40 = 60m).
+    clock += 40 * 60_000
+    const cancelled = await hs.engine.cancel(trippedTask.id)
+    expect(cancelled.status).toBe('cancelled')
+    expect(cancelled.circuitBreaker?.tripped).toBeNull()
+    expect(cancelled.circuitBreaker?.pausedMs).toBe(60 * 60_000)
+
+    // 3. Cancelling a normally running task and retriggering after > maxDurationMinutes works too.
+    const cancelTask = await hs.engine.start({
+      projectPath: '/repo',
+      workflowId: hs.workflowIds.simple!,
+      text: 'Cancel then retrigger',
+      agentId: 'claude-code',
+      options: { model: 'opus' },
+      maxRounds: null,
+      maxDurationMinutes: 15,
+    })
+    await hs.settle()
+    clock += 4 * 60_000
+    await hs.engine.cancel(cancelTask.id)
+    clock += 45 * 60_000
+    const reopened = await hs.engine.retriggerStep(cancelTask.id, {
+      stepId: 'build',
+      text: 'Resume after cancel',
+    })
+    await hs.settle()
+    expect(reopened.status).toBe('running')
+    expect(reopened.circuitBreaker?.tripped).toBeNull()
+    expect(reopened.circuitBreaker?.pausedMs).toBe(45 * 60_000)
+    expect(hs.engine.get(cancelTask.id).rounds.at(-1)?.state).toBe('working')
+    hs.engine.close()
+  })
+
+  it('#11571: enforces locked, follow, autoPick, and default-model cross-review rules in allowsAutoFallback', async () => {
+    const CROSS_REVIEW_FLOW = `format: 1
+name: Cross Review
+steps:
+  - id: build
+    name: Build
+    prompt: Build it.
+    outcomes:
+      - name: Done
+        to: review
+  - id: review
+    name: Review
+    review_of: [build]
+    prompt: Review it.
+    outcomes:
+      - name: Pass
+        end: done
+`
+    const hs = await harness({
+      workflows: { rev: CROSS_REVIEW_FLOW },
+      agents: [
+        agent('codex', ['gpt-5.4', 'gpt-5.2'], {
+          harness: 'codex',
+          name: 'Codex 1',
+          defaultModel: 'gpt-5.4',
+        }),
+        agent('codex~2' as AgentId, ['gpt-5.4', 'gpt-5.2'], {
+          harness: 'codex',
+          name: 'Codex 2',
+          defaultModel: 'gpt-5.4',
+        }),
+        agent('codex~3' as AgentId, ['gpt-5.4', 'gpt-5.2'], {
+          harness: 'codex',
+          name: 'Codex 3',
+          defaultModel: null,
+        }),
+        agent('codex~excl' as AgentId, ['gpt-5.4'], {
+          harness: 'codex',
+          name: 'Codex Excluded',
+          defaultModel: 'gpt-5.4',
+        }),
+        agent('codex~key' as AgentId, ['gpt-5.4'], {
+          harness: 'codex',
+          name: 'Codex API Key',
+          apiKey: true,
+          defaultModel: 'gpt-5.4',
+        }),
+        agent('claude-code', ['opus'], {
+          harness: 'claude-code',
+          name: 'Claude',
+          defaultModel: 'opus',
+        }),
+      ],
+      defaultStepAgent: () => ({ mode: 'auto' }),
+    })
+    hs.library.setSettings({
+      autoPick: { ['codex~excl' as AgentId]: false },
+    })
+
+    // 1. Locked task never permits automatic account fallback.
+    const lockedTask = await hs.engine.start({
+      projectPath: '/repo',
+      workflowId: hs.workflowIds.rev!,
+      text: 'Locked task',
+      agentId: 'codex',
+      options: { model: 'gpt-5.4' },
+      stepModel: {
+        mode: 'locked',
+        pick: { agentId: 'codex', model: 'gpt-5.4', effort: null },
+      },
+    })
+    await hs.settle()
+    const lockedSid = hs.sessionOf(lockedTask.id, 'build')
+    expect(hs.engine.allowsAutoFallback(lockedSid, 'codex~2' as AgentId, 'gpt-5.4')).toBe(false)
+
+    // 2. Follow task enforces autoPick exclusions, API-key billing policy, and cross-review.
+    const followTask = await hs.engine.start({
+      projectPath: '/repo',
+      workflowId: hs.workflowIds.rev!,
+      text: 'Follow task',
+      agentId: 'codex',
+      options: { model: 'gpt-5.4' },
+      stepModel: { mode: 'follow' },
+    })
+    await hs.settle()
+    const followBuildSid = hs.sessionOf(followTask.id, 'build')
+    expect(hs.engine.allowsAutoFallback(followBuildSid, 'codex~excl' as AgentId, 'gpt-5.4')).toBe(
+      false,
+    )
+    expect(hs.engine.allowsAutoFallback(followBuildSid, 'codex~key' as AgentId, 'gpt-5.4')).toBe(
+      false,
+    )
+    expect(hs.engine.allowsAutoFallback(followBuildSid, 'codex~2' as AgentId, 'gpt-5.4')).toBe(true)
+
+    await hs.engine.report(followBuildSid, {
+      outcome: 'Done',
+      note: 'Built on codex',
+      artifactId: null,
+    })
+    await hs.settle()
+    const followReviewSid = hs.sessionOf(followTask.id, 'review')
+    expect(hs.engine.allowsAutoFallback(followReviewSid, 'codex', 'gpt-5.4')).toBe(false)
+    expect(hs.engine.allowsAutoFallback(followReviewSid, 'codex~excl' as AgentId, 'gpt-5.4')).toBe(
+      false,
+    )
+    expect(hs.engine.allowsAutoFallback(followReviewSid, 'codex~2' as AgentId, 'gpt-5.4')).toBe(
+      true,
+    )
+
+    // Follow task with a Settings autoModelPool also enforces that pool on cross-review steps.
+    hs.library.setSettings({
+      autoModelPool: [
+        { agentId: 'claude-code', model: 'opus' },
+        { agentId: 'codex~2' as AgentId, model: 'gpt-5.4' },
+      ],
+    })
+    const pooledFollowTask = await hs.engine.start({
+      projectPath: '/repo',
+      workflowId: hs.workflowIds.rev!,
+      text: 'Follow task with settings pool',
+      agentId: 'codex',
+      options: { model: 'gpt-5.4' },
+      stepModel: { mode: 'follow' },
+    })
+    await hs.settle()
+    await hs.engine.report(hs.sessionOf(pooledFollowTask.id, 'build'), {
+      outcome: 'Done',
+      note: 'Built on codex',
+      artifactId: null,
+    })
+    await hs.settle()
+    const pooledFollowReviewSid = hs.sessionOf(pooledFollowTask.id, 'review')
+    expect(
+      hs.engine.allowsAutoFallback(pooledFollowReviewSid, 'codex~3' as AgentId, 'gpt-5.4'),
+    ).toBe(false)
+    expect(
+      hs.engine.allowsAutoFallback(pooledFollowReviewSid, 'codex~2' as AgentId, 'gpt-5.4'),
+    ).toBe(true)
+    hs.library.setSettings({ autoModelPool: null })
+
+    // 3. Auto task with prior round.model === null resolves defaultModel and conservatively rejects unknown defaults.
+    const autoTask = await hs.engine.start({
+      projectPath: '/repo',
+      workflowId: hs.workflowIds.rev!,
+      text: 'Auto null-model cross-review',
+      agentId: 'codex~2' as AgentId,
+      options: {},
+      stepModel: { mode: 'auto', pool: null },
+    })
+    await hs.settle()
+    const storedAuto = hs.store.get(autoTask.id)!
+    const autoBuildRound = storedAuto.rounds.find((r) => r.stepId === 'build')!
+    // Simulate build round running on codex~2 with default model recorded as null.
+    const liveTask = (hs.engine as unknown as { tasks: Map<string, TaskRecord> }).tasks.get(
+      autoTask.id,
+    )!
+    liveTask.rounds.find((r) => r.id === autoBuildRound.id)!.by = {
+      agentId: 'codex~2' as AgentId,
+      model: null,
+      effort: null,
+    }
+    const autoBuildSid = hs.sessionOf(autoTask.id, 'build')
+    await hs.engine.report(autoBuildSid, {
+      outcome: 'Done',
+      note: 'Built with default model',
+      artifactId: null,
+    })
+    await hs.engine.pick(autoBuildSid, [
+      { step: 'review', agent: 'codex', model: 'gpt-5.4', effort: null, reason: 'cross-review' },
+    ])
+    await hs.settle()
+    const autoReviewSid = hs.sessionOf(autoTask.id, 'review')
+    // codex~2 defaultModel is gpt-5.4 -> fallback to (codex~2, gpt-5.4) rejected; (codex~2, gpt-5.2) allowed.
+    expect(hs.engine.allowsAutoFallback(autoReviewSid, 'codex~2' as AgentId, 'gpt-5.4')).toBe(false)
+    expect(hs.engine.allowsAutoFallback(autoReviewSid, 'codex~2' as AgentId, 'gpt-5.2')).toBe(true)
+    // Normal different account on auto task remains allowed.
+    expect(hs.engine.allowsAutoFallback(autoReviewSid, 'codex~3' as AgentId, 'gpt-5.4')).toBe(true)
+
+    // When prior round ran with model: null on an agent whose defaultModel cannot be resolved (codex~3),
+    // fallback to codex~3 is conservatively rejected while other accounts remain allowed.
+    liveTask.rounds.find((r) => r.id === autoBuildRound.id)!.by = {
+      agentId: 'codex~3' as AgentId,
+      model: null,
+      effort: null,
+    }
+    expect(hs.engine.allowsAutoFallback(autoReviewSid, 'codex~3' as AgentId, 'gpt-5.4')).toBe(false)
+    expect(hs.engine.allowsAutoFallback(autoReviewSid, 'codex~2' as AgentId, 'gpt-5.4')).toBe(true)
+    hs.engine.close()
+  })
 })

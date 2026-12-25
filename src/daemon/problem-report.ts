@@ -4,6 +4,7 @@
 import { readFile, rm, readdir } from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
+import { tightenDir } from '@shared/log/make-folder'
 import { flushLog, logFolder, redactLogText } from '@shared/log/process-log'
 import { writeReport } from '@shared/log/report-bundle'
 import type { ReportBuildResult, ReportRequest, ReportSubmitResult } from '@shared/report'
@@ -187,6 +188,7 @@ export async function daemonReport(
 /** Bundles a run before left behind, which nobody takes any more. */
 export async function clearReports(dataPath: string): Promise<void> {
   const dir = reportsFolder(dataPath)
+  await tightenDir(dir)
   const names = await readdir(dir).catch(() => [] as string[])
   await Promise.all(names.map((name) => rm(path.join(dir, name), { force: true }).catch(() => {})))
 }
