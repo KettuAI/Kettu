@@ -2,11 +2,37 @@
 
 import { PassThrough, Writable } from 'node:stream'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { BodyReader, BodyWriter, PluginStreams } from './streams'
+import { BodyReader, BodyWriter, PluginStreams, type StreamTimers } from './streams'
 
-beforeEach(() => void vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] }))
+function trackTimers(): { timers: StreamTimers; pending(): number } {
+  const live = new Set<ReturnType<typeof setTimeout>>()
+  return {
+    timers: {
+      set(callback, ms) {
+        const timer = setTimeout(() => {
+          live.delete(timer)
+          callback()
+        }, ms)
+        live.add(timer)
+        return timer
+      },
+      clear(timer) {
+        live.delete(timer)
+        clearTimeout(timer)
+      },
+    },
+    pending: () => live.size,
+  }
+}
+
+let tracked = trackTimers()
+
+beforeEach(() => {
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] })
+  tracked = trackTimers()
+})
 afterEach(() => {
-  const left = vi.getTimerCount()
+  const left = tracked.pending()
   vi.useRealTimers()
   expect(left).toBe(0)
 })
@@ -29,7 +55,7 @@ describe('a part that waits for the other side', () => {
     const handle = streams.hold('p', {
       kind: 'network',
       target: 'example.com',
-      writer: new BodyWriter(out, () => null),
+      writer: new BodyWriter(out, () => null, null, tracked.timers),
       close: () => {},
     })
     const write = (data: string) =>
@@ -44,7 +70,7 @@ describe('a part that waits for the other side', () => {
 
   it('fails when the connection closes without an error', async () => {
     const out = new Writable({ highWaterMark: 1, write: () => {} })
-    const writer = new BodyWriter(out, () => null)
+    const writer = new BodyWriter(out, () => null, null, tracked.timers)
     await writer.write(Buffer.from('one'))
     const second = expect(writer.write(Buffer.from('two'))).rejects.toThrow('cut off')
     await settle()
@@ -56,9 +82,9 @@ describe('a part that waits for the other side', () => {
 describe('a body passed on whole', () => {
   it('can be read again after it was passed on', async () => {
     const from = new PassThrough()
-    const reader = new BodyReader(from, explain)
+    const reader = new BodyReader(from, explain, [], tracked.timers)
     from.end('all of it')
-    expect(await reader.pipeTo(new BodyWriter(taking(), () => null))).toBe(9)
+    expect(await reader.pipeTo(new BodyWriter(taking(), () => null, null, tracked.timers))).toBe(9)
     expect(await reader.read('text')).toEqual({ data: '', done: true, bytes: 0 })
   })
 
@@ -66,10 +92,12 @@ describe('a body passed on whole', () => {
     'fails when the receiver breaks off %s, and lets go of the reader',
     async (when) => {
       const from = new PassThrough()
-      const reader = new BodyReader(from, explain)
+      const reader = new BodyReader(from, explain, [], tracked.timers)
       const out = stuck()
       if (when === 'with a part waiting') from.write('one')
-      const passed = expect(reader.pipeTo(new BodyWriter(out, () => null))).rejects.toThrow('reset')
+      const passed = expect(
+        reader.pipeTo(new BodyWriter(out, () => null, null, tracked.timers)),
+      ).rejects.toThrow('reset')
       await settle()
       if (when === 'with a part waiting') from.write('two')
       await settle()

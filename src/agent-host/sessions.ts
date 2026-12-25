@@ -698,9 +698,11 @@ import {
 import { SideChatQueue, answersForOthers } from './side-chat'
 import {
   agySuggestMode,
-  codexSuggestMode,
+  applySwitchedSuggestRoute,
   echoesInternalPrompt,
   planModeOn,
+  resolvedAgySuggestMode,
+  resolvedCodexSuggestMode,
   SUGGEST_MARKER_PROMPT,
   SUGGEST_QUESTION,
   SUGGEST_TIMEOUT_MS,
@@ -12166,48 +12168,12 @@ export class SessionManager {
     return record.origin === 'bot_main' && !isExternalBotSource(record.bot?.sourceKind)
   }
 
-  /**
-   * The Antigravity suggestion mode for `record`: uses the route pinned at creation, falls back to
-   * `'tool'` for legacy sessions that already received instructions before route persistence, and
-   * reads `KETTU_AGY_SUGGEST` for fresh sessions.
-   */
   private resolvedAgySuggestMode(record: SessionRecord, freshPrefix = false): AgySuggestMode {
-    if (
-      record.suggestRoute === 'marker' ||
-      record.suggestRoute === 'tool' ||
-      record.suggestRoute === 'off'
-    ) {
-      return record.suggestRoute
-    }
-    if (
-      !freshPrefix &&
-      record.acpSessionId !== '' &&
-      (record.systemPromptSentTo === record.acpSessionId ||
-        record.memorySentTo === record.acpSessionId)
-    ) {
-      return 'tool'
-    }
-    return agySuggestMode()
+    return resolvedAgySuggestMode(record, freshPrefix)
   }
 
-  /**
-   * The Codex suggestion mode for `record`: uses the route pinned at creation, falls back to
-   * `'fork'` for legacy sessions that already started before route persistence so resuming them
-   * keeps `developerInstructions` stable for prompt caching, and reads `KETTU_CODEX_SUGGEST` for
-   * fresh sessions.
-   */
   private resolvedCodexSuggestMode(record: SessionRecord, freshPrefix = false): CodexSuggestMode {
-    if (
-      record.suggestRoute === 'marker' ||
-      record.suggestRoute === 'fork' ||
-      record.suggestRoute === 'off'
-    ) {
-      return record.suggestRoute
-    }
-    if (!freshPrefix && record.acpSessionId !== '') {
-      return 'fork'
-    }
-    return codexSuggestMode()
+    return resolvedCodexSuggestMode(record, freshPrefix)
   }
 
   /**
@@ -26871,9 +26837,9 @@ export class SessionManager {
       } else {
         record.acpSessionId = ''
         delete record.configDir
-        delete record.memorySentTo
-        delete record.systemPromptSentTo
       }
+      delete record.memorySentTo
+      delete record.systemPromptSentTo
       this.clearPromptPrefix(record)
       delete record.outsideTail
       record.agentId = agentId
@@ -26905,7 +26871,7 @@ export class SessionManager {
         if (nextExplicitOfficial) record.explicitOfficial = true
         else delete record.explicitOfficial
       }
-      delete record.suggestRoute
+      applySwitchedSuggestRoute(record, this.wantsPromptSuggestions(record))
       if (earlier.length > 0) record.earlier = earlier
       record.carry = {
         entryId,

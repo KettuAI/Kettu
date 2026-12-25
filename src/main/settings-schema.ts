@@ -46,7 +46,6 @@ import {
   AUTO_EXPAND_DEPTHS,
   AUTO_EXPAND_TOOLS,
   applyListEdit,
-  checkCustomProxyUrl,
   CODE_SIZE_MAX,
   CODE_SIZE_MIN,
   CONFIG_VARIABLES,
@@ -137,6 +136,15 @@ import {
   DEFAULT_AGENT_UNSET,
 } from '@shared/settings'
 import { isSidebarOrder, isSidebarPageList } from '@shared/sidebar-pages'
+import {
+  checkAgentProxies,
+  checkAgentProxy,
+  checkBrowserProxy,
+  checkProxy,
+  normalizeAgentProxy,
+  normalizeBrowserProxy,
+  normalizeProxy,
+} from './settings-proxy-schema'
 import { isComputerApp, isStopShortcut } from '@shared/computer-use'
 import { REMOTE_DESKTOP_QUALITIES } from '@shared/remote-desktop'
 import { sanitizeHostWorkspaces, validateHostWorkspaces } from '@shared/host-workspaces'
@@ -1097,103 +1105,8 @@ export function settingFields(section: string): string[] {
 
 const MAX_PATH_LENGTH = 4096
 const MAX_URL_LENGTH = 2048
-const MAX_NO_PROXY_LENGTH = 4096
-
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value)
-}
-
-function checkProxy(
-  value: unknown,
-  path: string,
-  options: { rejectSocksCredentials?: boolean } = {},
-): string | null {
-  const { rejectSocksCredentials = true } = options
-  if (!isRecord(value)) return `"${path}" must be an object`
-  if (value.mode === 'environment' || value.mode === 'off') {
-    const extra = Object.keys(value).find((key) => key !== 'mode')
-    return extra ? `Unknown setting "${path}.${extra}"` : null
-  }
-  if (value.mode !== 'custom') {
-    return `"${path}.mode" must be one of "environment", "custom", "off"`
-  }
-  const extra = Object.keys(value).find(
-    (key) => !['mode', 'url', 'noProxy', 'applyToBrowser'].includes(key),
-  )
-  if (extra) return `Unknown setting "${path}.${extra}"`
-  if (typeof value.url !== 'string' || value.url.length > MAX_URL_LENGTH) {
-    return `"${path}.url" must be a string of at most ${MAX_URL_LENGTH} characters`
-  }
-  const urlIssue = checkCustomProxyUrl(value.url)
-  if (urlIssue === 'socks-credentials') {
-    if (rejectSocksCredentials) {
-      return `"${path}.url" cannot include SOCKS credentials; Chromium/Electron does not support authenticated SOCKS proxies. Use an HTTP/HTTPS proxy, environment/system proxy, or a local unauthenticated SOCKS bridge.`
-    }
-  } else if (urlIssue === 'invalid') {
-    return `"${path}.url" must be a proxy URL such as http://proxy.example.com:8080`
-  }
-  if (typeof value.noProxy !== 'string' || value.noProxy.length > MAX_NO_PROXY_LENGTH) {
-    return `"${path}.noProxy" must be a string of at most ${MAX_NO_PROXY_LENGTH} characters`
-  }
-  if (value.applyToBrowser !== undefined && typeof value.applyToBrowser !== 'boolean') {
-    return `"${path}.applyToBrowser" must be a boolean`
-  }
-  return null
-}
-
-/** 校验内置浏览器三态独立代理配置（follow / direct / custom）。 */
-function checkBrowserProxy(
-  value: unknown,
-  path: string,
-  options: { rejectSocksCredentials?: boolean } = {},
-): string | null {
-  const { rejectSocksCredentials = true } = options
-  if (!isRecord(value)) return `"${path}" must be an object`
-  if (value.mode === 'follow' || value.mode === 'direct') {
-    const extra = Object.keys(value).find((key) => key !== 'mode')
-    return extra ? `Unknown setting "${path}.${extra}"` : null
-  }
-  if (value.mode !== 'custom') {
-    return `"${path}.mode" must be one of "follow", "direct", "custom"`
-  }
-  const extra = Object.keys(value).find((key) => !['mode', 'url', 'noProxy'].includes(key))
-  if (extra) return `Unknown setting "${path}.${extra}"`
-  if (typeof value.url !== 'string' || value.url.length > MAX_URL_LENGTH) {
-    return `"${path}.url" must be a string of at most ${MAX_URL_LENGTH} characters`
-  }
-  const urlIssue = checkCustomProxyUrl(value.url)
-  if (urlIssue === 'socks-credentials') {
-    if (rejectSocksCredentials) {
-      return `"${path}.url" cannot include SOCKS credentials; Chromium/Electron does not support authenticated SOCKS proxies. Use an HTTP/HTTPS proxy, follow global / no proxy, or a local unauthenticated SOCKS bridge.`
-    }
-  } else if (urlIssue === 'invalid') {
-    return `"${path}.url" must be a proxy URL such as http://proxy.example.com:8080`
-  }
-  if (typeof value.noProxy !== 'string' || value.noProxy.length > MAX_NO_PROXY_LENGTH) {
-    return `"${path}.noProxy" must be a string of at most ${MAX_NO_PROXY_LENGTH} characters`
-  }
-  return null
-}
-
-/** Validates a three-state per-agent proxy override (follow / direct / custom). */
-function checkAgentProxy(
-  value: unknown,
-  path: string,
-  options: { rejectSocksCredentials?: boolean } = {},
-): string | null {
-  return checkBrowserProxy(value, path, options)
-}
-
-/** Validates a per-agent proxy patch map: each agent id maps to a proxy setting or null to clear. */
-function checkAgentProxies(value: unknown, path: string): string | null {
-  if (!isRecord(value)) return `"${path}" must be an object`
-  for (const [id, entry] of Object.entries(value)) {
-    if (!isAgentId(id)) return `"${path}.${id}" is not an agent id`
-    if (entry === null) continue
-    const problem = checkAgentProxy(entry, `${path}.${id}`)
-    if (problem) return problem
-  }
-  return null
 }
 
 const AGENT_KEYS: readonly string[] = [
@@ -2524,33 +2437,6 @@ function checkRemote(value: unknown, problems: string[]): void {
   }
 }
 
-function normalizeProxy(proxy: ProxySettings): ProxySettings {
-  if (proxy.mode === 'environment') return { mode: 'environment' }
-  if (proxy.mode === 'off') return { mode: 'off' }
-  return {
-    mode: 'custom',
-    url: proxy.url.trim(),
-    noProxy: proxy.noProxy.trim(),
-    ...(proxy.applyToBrowser ? { applyToBrowser: true } : {}),
-  }
-}
-
-/** 规范化内置浏览器独立代理配置，清理自定义 URL 与绕过列表的首尾空白。 */
-function normalizeBrowserProxy(proxy: BrowserProxySettings): BrowserProxySettings {
-  if (proxy.mode === 'follow') return { mode: 'follow' }
-  if (proxy.mode === 'direct') return { mode: 'direct' }
-  return {
-    mode: 'custom',
-    url: proxy.url.trim(),
-    noProxy: proxy.noProxy.trim(),
-  }
-}
-
-/** Normalizes a per-agent proxy override, trimming custom URL and bypass list whitespace. */
-function normalizeAgentProxy(proxy: AgentProxySettings): AgentProxySettings {
-  return normalizeBrowserProxy(proxy)
-}
-
 /**
  * Validates a change from the renderer. Anything unknown or out of range rejects the whole
  * patch, so a call either applies completely or changes nothing.
@@ -2630,6 +2516,7 @@ export function validateSettingsPatch(raw: unknown): SettingsPatch {
     } else if (section === 'proxy') {
       const problem = checkProxy(value, 'proxy')
       if (problem) problems.push(problem)
+      else checked.proxy = normalizeProxy(value as ProxySettings)
     } else if (section === 'agentProxies') {
       const problem = checkAgentProxies(value, 'agentProxies')
       if (problem) problems.push(problem)
@@ -3440,9 +3327,11 @@ export function parseSettingsFile(raw: unknown): LoadedSettings {
         continue
       }
       if (section === 'browser' && key === 'proxy') {
-        // 与顶层代理一致，宽容读取磁盘上历史/手工写入的带账密 SOCKS 配置以便界面提示引导修复。
+        // Keep legacy on-disk SOCKS-with-credentials or path/query/fragment URLs so Settings can
+        // surface an inline validation error instead of quarantining settings.json.
         const problem = checkBrowserProxy(value[key], 'browser.proxy', {
           rejectSocksCredentials: false,
+          rejectPathQueryFragment: false,
         })
         if (problem) problems.push(problem)
         else target[key] = normalizeBrowserProxy(value[key] as BrowserProxySettings)
@@ -3562,8 +3451,12 @@ export function parseSettingsFile(raw: unknown): LoadedSettings {
     else settings.addedAgents = readAddedAgents(raw.addedAgents, problems)
   }
   if (raw.proxy !== undefined) {
-    // 兼容历史已写入磁盘的带账密 SOCKS 代理，避免静默清空掩盖问题，由界面与主进程清晰提示引导修复。
-    const problem = checkProxy(raw.proxy, 'proxy', { rejectSocksCredentials: false })
+    // Keep legacy on-disk SOCKS-with-credentials or path/query/fragment URLs so the daemon can
+    // start directly with a clear warning and Settings can guide the user to fix or clear it.
+    const problem = checkProxy(raw.proxy, 'proxy', {
+      rejectSocksCredentials: false,
+      rejectPathQueryFragment: false,
+    })
     if (problem) problems.push(problem)
     else settings.proxy = normalizeProxy(raw.proxy as ProxySettings)
   }
@@ -4065,7 +3958,10 @@ function readAgentProxies(raw: unknown, problems: string[]): SettingsFile['agent
       problems.push(`"agentProxies.${id}" is not an agent id`)
       continue
     }
-    const problem = checkAgentProxy(entry, `agentProxies.${id}`, { rejectSocksCredentials: false })
+    const problem = checkAgentProxy(entry, `agentProxies.${id}`, {
+      rejectSocksCredentials: false,
+      rejectPathQueryFragment: false,
+    })
     if (problem) {
       problems.push(problem)
       continue

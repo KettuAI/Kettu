@@ -16,6 +16,7 @@ import type {
   BrowserConsoleError,
   BrowserConsoleErrorsEvent,
   BrowserDevToolsFreezeResult,
+  BrowserFreezeResult,
   BrowserDevToolsMode,
   BrowserElementAnnotatedEvent,
   BrowserFindOptions,
@@ -1049,7 +1050,7 @@ export interface IpcInvokeContract
   // Clears captured console errors for the selected tab.
   'browser:clear-console-errors': { args: [sessionId: string]; result: void }
   // The page as it looks now, for the pane to show while an overlay would cover the view.
-  'browser:freeze': { args: [sessionId: string]; result: string | null }
+  'browser:freeze': { args: [sessionId: string]; result: BrowserFreezeResult | null }
   'browser:capture': { args: [sessionId: string]; result: Uint8Array | null }
   'browser:thaw': { args: [sessionId: string]; result: void }
   // The docked DevTools view as it looks now, for the dock to show while an overlay covers it.
@@ -2187,7 +2188,7 @@ export interface KettuApi
     /** Clears captured console errors for the selected tab. */
     clearConsoleErrors(sessionId: string): Promise<void>
     /** A still of the page for the pane to show, after which main hides the view. */
-    freeze(sessionId: string): Promise<string | null>
+    freeze(sessionId: string): Promise<BrowserFreezeResult | null>
     thaw(sessionId: string): Promise<void>
     /** A still of the docked DevTools view, after which main hides the native view. */
     freezeDevTools(sessionId: string): Promise<BrowserDevToolsFreezeResult | null>

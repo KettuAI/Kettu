@@ -441,22 +441,19 @@ export function BrowserPane({ panel, maximized }: { panel: string; maximized: bo
 
       if (!pageCovered) {
         thawPage()
-      } else if (
-        !(frozenSession.current === sessionId && useBrowserStore.getState().stills[sessionId]) &&
-        freezingSession.current !== sessionId
-      ) {
+      } else if (frozenSession.current !== sessionId && freezingSession.current !== sessionId) {
         const op = ++freezeOp.current
         freezingSession.current = sessionId
         void window.kettu.browser
           .freeze(sessionId)
-          .then((image) => {
-            if (!image || freezeOp.current !== op) return
+          .then((result) => {
+            if (!result || freezeOp.current !== op) return
             // Overlays may open and close while the page is captured, and a later check finds the
             // page already frozen, so whether to keep the still is decided by what covers it now.
             const now = page.current
             if (live.current === sessionId && now && covers(now)) {
               frozenSession.current = sessionId
-              useBrowserStore.getState().setStill(sessionId, image)
+              useBrowserStore.getState().setStill(sessionId, result.still)
             } else {
               if (frozenSession.current === sessionId) frozenSession.current = null
               const thawOp = ++freezeOp.current
@@ -803,11 +800,15 @@ export function BrowserPane({ panel, maximized }: { panel: string; maximized: bo
     state?.notice?.kind === 'crashed' ||
     state?.notice?.kind === 'unresponsive'
   const certWarning = Boolean(state?.certException || state?.notice?.kind === 'cert-error')
+  const pageLoading = state?.loading === true
+  const pageReady = state?.pageReady !== false
   const canAnnotate =
     !!sessionId &&
     !readOnly &&
     !agentOwnsSelected &&
     !noticeBlocksAnnotate &&
+    !pageLoading &&
+    pageReady &&
     isAnnotatableBrowserUrl(url)
   const toggleAnnotate = useCallback(() => {
     if (!sessionId || readOnly) return
@@ -834,9 +835,13 @@ export function BrowserPane({ panel, maximized }: { panel: string; maximized: bo
     ? t('annotate.exit')
     : agentOwnsSelected
       ? t('annotate.disabledAgent', { agent: name })
-      : !canAnnotate
-        ? t('annotate.disabledNoPage')
-        : t('annotate.startHint')
+      : pageLoading
+        ? t('annotate.disabledLoading')
+        : state?.notice?.kind === 'unresponsive'
+          ? t('annotate.disabledUnresponsive')
+          : !canAnnotate
+            ? t('annotate.disabledNoPage')
+            : t('annotate.startHint')
   const fitted =
     frameSize && state?.viewport
       ? fitPageViewport(

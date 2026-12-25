@@ -24,12 +24,11 @@ export function useSwitcher(summary: ArtifactSummary | null, enabled: boolean): 
       project === null ? [] : (s.list ?? []).filter((a) => a.project === project && !a.deletedAt),
     ),
   )
-  const openedAt = useArtifactsStore((s) => s.openedAt)
   const id = summary?.id ?? null
   const kind = summary ? artifactKind(summary) : null
   return useMemo(() => {
     if (project === null || id === null || kind === null) return null
-    const latest = latestArtifacts(list, openedAt, SWITCHER_MAX_SHOWN)
+    const latest = latestArtifacts(list, SWITCHER_MAX_SHOWN)
     const own = list.find((a) => a.id === id)
     const entries = buildArtifactSwitcherEntries({
       currentId: id,
@@ -69,5 +68,5 @@ export function useSwitcher(summary: ArtifactSummary | null, enabled: boolean): 
         onSelect: () => openArtifacts({ reset: true }),
       }
     })
-  }, [project, id, kind, list, openedAt, t])
+  }, [project, id, kind, list, t])
 }

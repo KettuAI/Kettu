@@ -30,6 +30,7 @@ import {
   hasUnsupportedSocksProxyCredentials,
   INBOX_MIN_FREE_BYTES_MAX,
   isOnboardingModeSelected,
+  normalizeCustomProxyUrl,
   resolveEffectiveAgentProxy,
   stepZoom,
   TERMINAL_FONT_SIZE_PRESETS,
@@ -4279,6 +4280,58 @@ describe('proxy.applyToBrowser setting (#3546)', () => {
     loaded.update(validateSettingsPatch({ proxy: { mode: 'environment' } }))
     await loaded.flush()
     expect((await SettingsStore.load(dir)).get().proxy).toEqual({ mode: 'environment' })
+  })
+
+  it('rejects proxy URLs with path, query, or fragment and strips a single trailing slash (#11000)', async () => {
+    for (const bad of [
+      'http://127.0.0.1:18080/some/path',
+      'http://127.0.0.1:18080//',
+      'http://127.0.0.1:18080/.',
+      'http://127.0.0.1:18080?a=1',
+      'http://127.0.0.1:18080?',
+      'http://127.0.0.1:18080#frag',
+      'http://127.0.0.1:18080#',
+      'socks5://127.0.0.1:1080/path',
+    ]) {
+      expect(checkCustomProxyUrl(bad), bad).toBe('path-query-fragment')
+      expect(() =>
+        validateSettingsPatch({ proxy: { mode: 'custom', url: bad, noProxy: '' } }),
+      ).toThrow(/path, query, or fragment/i)
+      expect(() =>
+        validateSettingsPatch({ browser: { proxy: { mode: 'custom', url: bad, noProxy: '' } } }),
+      ).toThrow(/path, query, or fragment/i)
+      expect(() =>
+        validateSettingsPatch({
+          agentProxies: { codex: { mode: 'custom', url: bad, noProxy: '' } },
+        }),
+      ).toThrow(/path, query, or fragment/i)
+    }
+
+    // A single trailing slash is accepted and stripped on save.
+    for (const [input, expected] of [
+      ['http://127.0.0.1:7890/', 'http://127.0.0.1:7890'],
+      ['  https://user:pass@proxy.example.com:8443/  ', 'https://user:pass@proxy.example.com:8443'],
+      ['socks5://127.0.0.1:1080/', 'socks5://127.0.0.1:1080'],
+    ] as const) {
+      expect(checkCustomProxyUrl(input)).toBeNull()
+      expect(normalizeCustomProxyUrl(input)).toBe(expected)
+      expect(
+        validateSettingsPatch({ proxy: { mode: 'custom', url: input, noProxy: '' } }).proxy,
+      ).toEqual({ mode: 'custom', url: expected, noProxy: '' })
+    }
+
+    // Legacy on-disk proxy URLs with a path still load so the daemon can warn instead of
+    // quarantining settings.json.
+    await save({
+      version: 1,
+      proxy: { mode: 'custom', url: 'http://127.0.0.1:18080/some/path', noProxy: '' },
+    })
+    const loaded = await SettingsStore.load(dir)
+    expect(loaded.get().proxy).toEqual({
+      mode: 'custom',
+      url: 'http://127.0.0.1:18080/some/path',
+      noProxy: '',
+    })
   })
 })
 
