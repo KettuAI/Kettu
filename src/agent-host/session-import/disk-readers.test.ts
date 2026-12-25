@@ -1,9 +1,17 @@
-import { mkdir, mkdtemp, readdir, rm, symlink, writeFile } from 'node:fs/promises'
+import { execFileSync } from 'node:child_process'
+import { constants as fsConstants } from 'node:fs'
+import { mkdir, mkdtemp, open, readdir, rm, symlink, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import type { Platform } from '@shared/platform'
+import {
+  parseTimestampMs,
+  readBoundedHeadTail,
+  readJsonBounded,
+  toIsoTimestamp,
+} from './bounded-io'
 import { clineDiskReader, cursorDiskReader } from './cline-cursor-readers'
 import {
   antigravityDiskReader,
@@ -13,6 +21,7 @@ import {
   opencodeDiskReader,
   piDiskReader,
 } from './core-cli-readers'
+import { readNewestTurns } from './newest-lines'
 import {
   copilotDiskReader,
   deepseekDiskReader,
@@ -1185,5 +1194,127 @@ describe('antigravityDiskReader (#10747)', () => {
       ['user', 'Hello'],
       ['assistant', 'Hi'],
     ])
+  })
+})
+
+function hasMkfifo(): boolean {
+  if (process.platform === 'win32') return false
+  try {
+    execFileSync('which', ['mkfifo'], { stdio: 'ignore' })
+    return true
+  } catch {
+    return false
+  }
+}
+
+async function withShortTimeout<T>(promise: Promise<T>, label: string, ms = 1500): Promise<T> {
+  let timer: ReturnType<typeof setTimeout> | undefined
+  try {
+    return await Promise.race([
+      promise,
+      new Promise<never>((_, reject) => {
+        timer = setTimeout(() => reject(new Error(`Timed out waiting for ${label}`)), ms)
+      }),
+    ])
+  } finally {
+    if (timer) clearTimeout(timer)
+  }
+}
+
+describe('bounded-io FIFO skipping and timestamp bounds', () => {
+  it.skipIf(!hasMkfifo())(
+    'skips named pipes without blocking in bounded-io, newest-lines, and readers',
+    async () => {
+      const claudeDir = path.join(root, '.claude')
+      const projectDir = path.join(claudeDir, 'projects', 'proj-fifo')
+      await mkdir(projectDir, { recursive: true })
+      const fifoJsonl = path.join(projectDir, 'fifo-session.jsonl')
+      const fifoJson = path.join(root, 'fifo-index.json')
+      const fifoZst = path.join(root, 'fifo-rollout.jsonl.zst')
+      const goodJsonl = path.join(projectDir, 'good-session.jsonl')
+      execFileSync('mkfifo', [fifoJsonl])
+      execFileSync('mkfifo', [fifoJson])
+      execFileSync('mkfifo', [fifoZst])
+      await writeFile(
+        goodJsonl,
+        `${JSON.stringify({
+          type: 'user',
+          sessionId: 'good-session',
+          timestamp: '2026-01-01T00:00:00.000Z',
+          message: { role: 'user', content: 'hello' },
+        })}\n`,
+        'utf8',
+      )
+
+      try {
+        expect(
+          await withShortTimeout(readBoundedHeadTail(fifoJsonl), 'readBoundedHeadTail'),
+        ).toBeNull()
+        expect(await withShortTimeout(readJsonBounded(fifoJson), 'readJsonBounded')).toBeNull()
+        expect(
+          await withShortTimeout(
+            readNewestTurns(fifoJsonl, () => null),
+            'readNewestTurns',
+          ),
+        ).toEqual([])
+        const listed = await withShortTimeout(
+          claudeDiskReader.list({
+            configDir: claudeDir,
+            env: {},
+            home: root,
+            platform: process.platform as Platform,
+            now: () => Date.now(),
+          }),
+          'claudeDiskReader.list',
+        )
+        expect(listed.sessions.map((s) => s.nativeSessionId)).toEqual(['good-session'])
+        const codexDir = path.join(root, '.codex', 'sessions', '2026', '01', '01')
+        await mkdir(codexDir, { recursive: true })
+        await symlink(fifoZst, path.join(codexDir, 'rollout-2026-01-01T00-00-00-fifo.jsonl.zst'))
+        const codexListed = await withShortTimeout(
+          codexDiskReader.list({
+            configDir: path.join(root, '.codex'),
+            env: {},
+            home: root,
+            platform: process.platform as Platform,
+            now: () => Date.now(),
+          }),
+          'codexDiskReader.list',
+        )
+        expect(codexListed.sessions).toEqual([])
+      } finally {
+        // Unblock any stuck blocking reader in case of failure so the worker exits cleanly.
+        for (const p of [fifoJsonl, fifoJson, fifoZst]) {
+          await open(p, fsConstants.O_WRONLY | (fsConstants.O_NONBLOCK ?? 0))
+            .then((h) => h.close())
+            .catch(() => {})
+        }
+      }
+    },
+  )
+
+  it('normalizes microsecond/nanosecond timestamps and rejects out-of-range values without throwing', () => {
+    expect(parseTimestampMs(1_700_000_000)).toBe(1_700_000_000_000)
+    expect(parseTimestampMs(1_700_000_000_000)).toBe(1_700_000_000_000)
+    expect(parseTimestampMs(1_700_000_000_000_000)).toBe(1_700_000_000_000)
+    expect(parseTimestampMs(1.7e18)).toBe(1_700_000_000_000)
+    expect(parseTimestampMs(1_700_000_000_123_456_789n)).toBe(1_700_000_000_123)
+    expect(parseTimestampMs('1700000000123456789')).toBe(1_700_000_000_123)
+    expect(parseTimestampMs('1700000000123456')).toBe(1_700_000_000_123)
+
+    expect(parseTimestampMs(-1000)).toBeNull()
+    expect(parseTimestampMs(0)).toBeNull()
+    expect(parseTimestampMs(Number.NaN)).toBeNull()
+    expect(parseTimestampMs(Number.POSITIVE_INFINITY)).toBeNull()
+    expect(parseTimestampMs(1e25)).toBeNull()
+    expect(parseTimestampMs(9.9e19)).toBeNull()
+    expect(parseTimestampMs('999999999999999999999')).toBeNull()
+    expect(parseTimestampMs('+055840-01-01T00:00:00.000Z')).toBeNull()
+
+    expect(toIsoTimestamp(1_700_000_000_000)).toBe('2023-11-14T22:13:20.000Z')
+    expect(toIsoTimestamp(1.7e18)).toBeNull()
+    expect(toIsoTimestamp(1e16)).toBeNull()
+    expect(toIsoTimestamp(Number.NaN)).toBeNull()
+    expect(toIsoTimestamp(-1)).toBeNull()
   })
 })

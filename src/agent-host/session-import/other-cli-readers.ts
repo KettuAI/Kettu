@@ -3,7 +3,7 @@
 // MiniMax Code, Grok CLI, Qoder, and Qoder CN.
 
 import type { Dirent } from 'node:fs'
-import { readdir, readFile, stat } from 'node:fs/promises'
+import { readdir, stat } from 'node:fs/promises'
 import path from 'node:path'
 import type { SQLOutputValue } from 'node:sqlite'
 import type { Platform } from '@shared/platform'
@@ -263,12 +263,9 @@ async function listGeminiFiles(
     if (!proj.isDirectory() && !proj.isSymbolicLink()) continue
     const projDir = p.join(tmpDir, proj.name)
     let projectRoot: string | null = null
-    try {
-      const raw = (await readFile(p.join(projDir, '.project_root'), 'utf8')).trim()
-      if (raw) projectRoot = raw
-    } catch {
-      // Optional .project_root
-    }
+    const rootSlice = await readBoundedHeadTail(p.join(projDir, '.project_root'), 16 * 1024, 0)
+    const rawRoot = rootSlice?.head.trim()
+    if (rawRoot) projectRoot = rawRoot
     const chatsDir = p.join(projDir, 'chats')
     let entries: Dirent[]
     try {
