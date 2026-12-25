@@ -107,8 +107,9 @@ export function EncodingItems({
 /** The same as one item of a file's menu. */
 export function EncodingSubmenu({
   disabled = false,
+  contentClassName,
   ...items
-}: Parameters<typeof EncodingItems>[0] & { disabled?: boolean }) {
+}: Parameters<typeof EncodingItems>[0] & { disabled?: boolean; contentClassName?: string }) {
   const { t } = useTranslation('files')
   return (
     <DropdownMenuSub>
@@ -116,7 +117,7 @@ export function EncodingSubmenu({
         <PaneIcon icon={TextFontIcon} size={16} />
         {t('encoding.title')}
       </DropdownMenuSubTrigger>
-      <DropdownMenuSubContent>
+      <DropdownMenuSubContent className={contentClassName}>
         <EncodingItems {...items} />
       </DropdownMenuSubContent>
     </DropdownMenuSub>

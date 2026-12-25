@@ -16,6 +16,7 @@ import {
   ContextMenuSeparator,
   ContextMenuTrigger,
 } from '@renderer/components/ui/context-menu'
+import { GIT_MENU_CLASS } from './parts/menu'
 import { HoverCard, HoverCardContent, HoverCardTrigger } from '@renderer/components/ui/hover-card'
 import { Separator } from '@renderer/components/ui/separator'
 import { Skeleton } from '@renderer/components/ui/skeleton'
@@ -481,7 +482,7 @@ export function CommitRow({
             </HoverCardContent>
           </HoverCard>
         </ContextMenuTrigger>
-        <ContextMenuContent>
+        <ContextMenuContent className={GIT_MENU_CLASS}>
           <ContextMenuItem onClick={copyId}>
             <Glyph icon={Copy01Icon} />
             {t('timeline.copyId')}

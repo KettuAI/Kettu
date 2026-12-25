@@ -1,11 +1,16 @@
-import { useMemo, useState } from 'react'
+import { useMemo, useState, type MouseEvent } from 'react'
 import {
   ArrowExpand01Icon,
   CancelCircleIcon,
   CheckmarkCircle02Icon,
+  Copy01Icon,
+  Delete02Icon,
+  File01Icon,
   FolderLinksIcon,
+  FolderOpenIcon,
   GitBranchIcon,
   GitCommitIcon,
+  GitCompareIcon,
   GitMergeIcon,
   GitPullRequestClosedIcon,
   GitPullRequestDraftIcon,
@@ -29,17 +34,31 @@ import {
   DropdownMenuItem,
   DropdownMenuRadioGroup,
   DropdownMenuRadioItem,
+  DropdownMenuSeparator,
+  DropdownMenuShortcut,
 } from '@renderer/components/ui/dropdown-menu'
 import { Spinner } from '@renderer/components/ui/spinner'
 import { Tooltip, TooltipContent, TooltipTrigger } from '@renderer/components/ui/tooltip'
 import { FileTypeIcon } from '@renderer/features/files/file-type-icon'
+import {
+  copyFilePathText,
+  hostFilePath,
+  isLocalProject,
+  showFileInManager,
+} from '@renderer/features/files/operations'
 import { openSessionLink, useLinkSessionId } from '@renderer/features/session/open-link'
 import { Glyph } from '@renderer/features/shell/glyph'
 import { copyOrTell } from '@renderer/lib/clipboard'
 import { hostOfPath, hostPath } from '@renderer/lib/host-paths'
+import { fileManagerName } from '@renderer/lib/platform'
 import { useNow } from '@renderer/lib/use-now'
 import { cn } from '@renderer/lib/utils'
-import { ghStateOf, openGitDialog, useGitStore } from '@renderer/stores/git'
+import { openFile } from '@renderer/stores/files'
+import { ghStateOf, glabStateOf, openGitDialog, useGitStore } from '@renderer/stores/git'
+import {
+  executeAbortOperation,
+  executeContinueOperation,
+} from '@renderer/stores/git-commit-actions'
 import { handOffText } from './hand-off'
 import { mergeMethodNote, mergeMethodText, savedMergeMethod, saveMergeMethod } from './merge-method'
 import {
@@ -47,15 +66,26 @@ import {
   compareUrl,
   continueCommand,
   nextStepOf,
+  resolvePullRequestMergeOffer,
   type NextStep,
 } from './next-step'
 import { openChangeDiff } from './open-change-diff'
 import type { OpenGitPane } from './pane/open-pane'
 import { GitButton, GitIconButton } from './parts/button'
+import { CommitSplitButton } from './parts/commit-split-button'
+import { GitContextMenu } from './parts/context-menu'
+import { pointAnchor, type PointAnchor } from './parts/context-menu-anchor'
 import { LineCounts } from './parts/counts'
+import { buildGitFileTree, flattenGitFileTree } from './parts/file-tree-model'
 import { GitFileLabel, GitRowMain } from './parts/list'
 import { gitRowsGlide } from './parts/list-rows'
-import { branchName, fetchedText, isLinkedWorktree, popoverKeys } from './popover-keys'
+import {
+  branchName,
+  fetchedText,
+  isLinkedWorktree,
+  operationStatusText,
+  popoverKeys,
+} from './popover-keys'
 import {
   groupByTopFolder,
   POPOVER_COMMITS_SHOWN,
@@ -67,7 +97,7 @@ import {
 import { PopoverCommitRail, PopoverLoadingRows, PopoverSplitButton } from './popover-sections'
 import { ErrorRow } from './rows'
 import { pushFromPopover, pushNow, runStep } from './steps'
-import { lastLine, planSync, PUSHING, pushTargetOf, stepOf } from './sync'
+import { lastLine, planSync, projectRelative, PUSHING, stepOf } from './sync'
 import { useChanges, useIncoming } from './use-git-data'
 import { useMergeState, type MergeState } from './use-merge-state'
 
@@ -82,6 +112,7 @@ export function BranchPopover({
   pr,
   onClose,
   onSwitch,
+  onCreateBranch,
   onHandOff,
   onOpenPane,
 }: {
@@ -90,6 +121,8 @@ export function BranchPopover({
   onClose: () => void
   /** Single entry point for the branch switcher. */
   onSwitch: () => void
+  /** Opens the branch switcher directly on the New branch step (e.g. from detached HEAD). */
+  onCreateBranch?: () => void
   /** Puts a sentence in the session's composer, and closes the popover. */
   onHandOff: (text: string) => void
   /** Opens the Git pane in the session's side panel. */
@@ -98,6 +131,7 @@ export function BranchPopover({
   const { t } = useTranslation('git')
   const hostId = hostOfPath(status.projectPath)
   const gh = useGitStore((s) => ghStateOf(s, hostId))
+  const glab = useGitStore((s) => glabStateOf(s, hostId, status.remote?.gitlab))
   const dirty = changedFileCount(status.changes)
   const conflicted = status.changes.conflicted
   const behind = status.upstream?.behind ?? 0
@@ -165,6 +199,7 @@ export function BranchPopover({
               <ChangesSection
                 status={status}
                 gh={gh}
+                glab={glab}
                 pr={pr}
                 files={changes}
                 primary={step.kind === 'commit'}
@@ -210,7 +245,10 @@ export function BranchPopover({
             )}
             {showContinue && <ContinueSection status={status} />}
             {showDetached && (
-              <DetachedSection primary={step.kind === 'noBranch'} onSwitch={onSwitch} />
+              <DetachedSection
+                primary={step.kind === 'noBranch'}
+                onSwitch={onCreateBranch ?? onSwitch}
+              />
             )}
             {showBlocked && <BlockedSection status={status} step={step} />}
             {!hasAnySection && (
@@ -275,9 +313,11 @@ function Header({
       </Tooltip>
       <span className="flex-1" />
       {operation && (
-        <span className="mr-1 shrink-0 text-small whitespace-nowrap text-tertiary tabular">
-          {t(`next.operation.${operation.kind}`)}
-          {operation.step && ` ${operation.step[0]} / ${operation.step[1]}`}
+        <span
+          data-git-operation-status=""
+          className="mr-1 shrink-0 text-small whitespace-nowrap text-tertiary tabular"
+        >
+          {operationStatusText(operation, t)}
         </span>
       )}
       {fetchFailed && (
@@ -339,7 +379,10 @@ function ConflictsSection({
   const { t } = useTranslation('git')
   const count = status.changes.conflicted
   const conflicted = useMemo(
-    () => (loaded.data ?? []).filter((file) => file.status === 'conflicted'),
+    () =>
+      flattenGitFileTree(
+        buildGitFileTree((loaded.data ?? []).filter((file) => file.status === 'conflicted')),
+      ),
     [loaded.data],
   )
   const shown = conflicted.slice(0, POPOVER_FILES_SHOWN)
@@ -391,6 +434,7 @@ function ConflictsSection({
 function ChangesSection({
   status,
   gh,
+  glab,
   pr,
   files: loaded,
   primary,
@@ -399,6 +443,7 @@ function ChangesSection({
 }: {
   status: GitStatus
   gh: ReturnType<typeof ghStateOf>
+  glab: ReturnType<typeof glabStateOf>
   pr: PullRequest | null
   files: ReturnType<typeof useChanges>
   primary: boolean
@@ -406,29 +451,20 @@ function ChangesSection({
   onOpenPane: (tab: OpenGitPane['tab'], commit?: OpenGitPane['commit']) => void
 }) {
   const { t } = useTranslation('git')
-  const { data, error } = loaded
+  const { data: rawData, error } = loaded
+  const data = useMemo(
+    () => (rawData ? flattenGitFileTree(buildGitFileTree(rawData)) : null),
+    [rawData],
+  )
   const { count, overLimit, label } = popoverChangeCount(status, data)
-  const plan = planSync(status, gh)
-  const pushable = pushTargetOf(status) !== null && plan.push.reason !== 'diverged'
-  const prOffer =
-    pushable &&
-    !pr &&
-    !!status.remote?.github &&
-    gh === 'ready' &&
-    status.defaultBranch !== null &&
-    status.head.branch !== status.defaultBranch
 
   const grouped = useMemo(
     () => (data && shouldGroupByTopFolder(status, data, overLimit) ? groupByTopFolder(data) : null),
     [data, status, overLimit],
   )
 
-  const openCommit = (mode: 'commit' | 'push' | 'pullRequest'): void => {
-    onOpenPane('changes', {
-      only: null,
-      andPush: mode !== 'commit',
-      ...(mode === 'pullRequest' ? { andPr: true } : {}),
-    })
+  const openCommit = (action: NonNullable<OpenGitPane['commit']>['action']): void => {
+    onOpenPane('changes', { only: null, action })
   }
 
   const skeletonCount =
@@ -442,24 +478,18 @@ function ChangesSection({
         <b className="font-semibold text-primary">{t('popover.changes')}</b>
         <span className="text-tertiary tabular">{label}</span>
         <span className="flex-1" />
-        <PopoverSplitButton
+        <CommitSplitButton
+          projectPath={status.projectPath}
+          status={status}
+          pr={pr}
+          gh={gh}
+          glab={glab}
+          variant="open"
+          inRow
           primary={primary}
-          label={t('popover.commit')}
-          menuLabel={t('pane.box.moreWays')}
-          onClick={() => openCommit('commit')}
-        >
-          <DropdownMenuItem onClick={() => openCommit('commit')}>
-            {t('popover.commit')}
-          </DropdownMenuItem>
-          <DropdownMenuItem disabled={!pushable} onClick={() => openCommit('push')}>
-            {t('dialog.commit.commitAndPush')}
-          </DropdownMenuItem>
-          {prOffer && (
-            <DropdownMenuItem onClick={() => openCommit('pullRequest')}>
-              {t('popover.commitAndCreatePr')}
-            </DropdownMenuItem>
-          )}
-        </PopoverSplitButton>
+          onAction={openCommit}
+          onSelect={openCommit}
+        />
       </div>
       <div className="kg-pop__body">
         {data ? (
@@ -540,10 +570,26 @@ function PopoverFileRow({
   showCounts: boolean
   onOpened: () => void
 }) {
-  const { t } = useTranslation('git')
+  const { t } = useTranslation(['git', 'files'])
+  const [menuAnchor, setMenuAnchor] = useState<PointAnchor | null>(null)
+  const [menuOpen, setMenuOpen] = useState(false)
   const name = file.path.slice(file.path.lastIndexOf('/') + 1)
+  const repoRoot = status.repo?.root ?? status.projectPath
+  const projectFile =
+    file.status === 'deleted' ? null : projectRelative(repoRoot, status.projectPath, file.path)
+  const fullHostPath = hostFilePath(repoRoot, file.path)
+  const localRevealable = isLocalProject(repoRoot) && file.status !== 'deleted'
+  const discardBlocked = !!status.operation || status.changes.conflicted > 0
+
+  const handleContextMenu = (event: MouseEvent<HTMLElement>): void => {
+    event.preventDefault()
+    event.stopPropagation()
+    setMenuAnchor(pointAnchor(event.clientX, event.clientY))
+    setMenuOpen(true)
+  }
+
   return (
-    <div className="kg-row">
+    <div className="kg-row" onContextMenu={handleContextMenu}>
       <GitRowMain
         data-git-row=""
         data-kettu-slot="git-change-row"
@@ -561,6 +607,77 @@ function PopoverFileRow({
           <LineCounts insertions={file.insertions} deletions={file.deletions} columns />
         )}
       </GitRowMain>
+      {menuAnchor && (
+        <GitContextMenu
+          open={menuOpen}
+          anchor={menuAnchor}
+          onOpenChange={setMenuOpen}
+          onClosed={() => setMenuAnchor(null)}
+        >
+          <DropdownMenuItem
+            onClick={() => {
+              openChangeDiff(status, file, null, { preview: false })
+              onOpened()
+            }}
+          >
+            <Glyph icon={GitCompareIcon} size={14} />
+            <span className="min-w-0 flex-1 truncate">{t('pane.changes.openDiff')}</span>
+            <DropdownMenuShortcut>↩</DropdownMenuShortcut>
+          </DropdownMenuItem>
+          {projectFile !== null && (
+            <DropdownMenuItem
+              onClick={() => {
+                openFile(status.projectPath, projectFile, null, { fromPanel: true })
+                onOpened()
+              }}
+            >
+              <Glyph icon={File01Icon} size={14} />
+              <span className="min-w-0 flex-1 truncate">{t('pane.changes.openInFiles')}</span>
+            </DropdownMenuItem>
+          )}
+          <DropdownMenuSeparator />
+          <DropdownMenuItem onClick={() => copyFilePathText(fullHostPath)}>
+            <Glyph icon={Copy01Icon} size={14} />
+            <span className="min-w-0 flex-1 truncate">{t('files:tree.copyPath')}</span>
+          </DropdownMenuItem>
+          {localRevealable && (
+            <DropdownMenuItem
+              onClick={() =>
+                showFileInManager(fullHostPath, {
+                  projectPath: repoRoot,
+                  relativePath: file.path,
+                })
+              }
+            >
+              <Glyph icon={FolderOpenIcon} size={14} />
+              <span className="min-w-0 flex-1 truncate">
+                {t('files:preview.showIn', { name: fileManagerName() })}
+              </span>
+            </DropdownMenuItem>
+          )}
+          {file.status !== 'conflicted' && (
+            <>
+              <DropdownMenuSeparator />
+              <DropdownMenuItem
+                variant="destructive"
+                disabled={discardBlocked}
+                onClick={() => {
+                  onOpened()
+                  openGitDialog(status.projectPath, {
+                    kind: 'discard',
+                    entries: [{ path: file.path, status: file.status }],
+                  })
+                }}
+              >
+                <Glyph icon={Delete02Icon} size={14} />
+                <span className="min-w-0 flex-1 truncate">
+                  {t('pane.changes.discardFileEllipsis')}
+                </span>
+              </DropdownMenuItem>
+            </>
+          )}
+        </GitContextMenu>
+      )}
     </div>
   )
 }
@@ -625,6 +742,7 @@ function ToPullSection({
               commits={incoming.data}
               totalCount={Math.max(behind, incoming.data.length)}
               kind="remote"
+              remote={status.remote}
               onOpenCommits={onOpenCommits}
             />
           </>
@@ -746,6 +864,7 @@ function NotPushedSection({
             commits={local}
             totalCount={Math.max(unpushedCount, local.length)}
             kind="local"
+            remote={status.remote}
             onOpenCommits={() => onOpenPane('history')}
           />
         </div>
@@ -817,14 +936,8 @@ function PrSection({
   const prefix = pullRequestNumberPrefix(pr)
   const number = `${prefix}${pr.number}`
   const summary = popoverPrSummary(pr, merge.blocker)
-  const methods = merge.options?.methods ?? []
-  const preferred = [chosen, savedMergeMethod(pr), merge.options?.defaultMethod ?? null]
-  const method = preferred.find((one) => one !== null && methods.includes(one)) ?? null
-  const canMergeHere =
-    summary.kind === 'ready' &&
-    (merge.loading ||
-      merge.running ||
-      (merge.options !== null && merge.blocker === null && method !== null))
+  const offer = resolvePullRequestMergeOffer(pr, merge, chosen, savedMergeMethod(pr))
+  const { methods, method, offered: canMergeHere, busy: mergeBusy } = offer
 
   const askMerge = (): void => {
     if (!merge.options || !method || !merge.options.headOid) return
@@ -905,7 +1018,6 @@ function PrSection({
     status.defaultBranch !== null &&
     status.head.branch !== status.defaultBranch
 
-  const mergeBusy = merge.loading || merge.running
   const mergeLabel = method ? mergeMethodText(pr, method) : t('merge.action')
 
   return (
@@ -1005,13 +1117,43 @@ function PrSection({
 function ContinueSection({ status }: { status: GitStatus }) {
   const { t } = useTranslation('git')
   const [copied, setCopied] = useState(false)
+  const running = useGitStore((s) => s.running[status.projectPath]?.kind ?? null)
   const command = continueCommand(status)
   if (!command || !status.operation) return null
+  const op = status.operation.kind
+  if (op === 'cherry-pick' || op === 'revert') {
+    return (
+      <section className="kg-pop__sec">
+        <div className="kg-pop__sh">
+          <span className="min-w-0 flex-1 truncate text-primary">
+            {t('next.continue.title', { operation: t(`next.operation.${op}`) })}
+          </span>
+          <GitButton
+            inRow
+            label={t('pane.operation.abort')}
+            busy={running === 'abortOperation'}
+            disabled={running !== null && running !== 'abortOperation'}
+            reason={t('sync.waiting')}
+            onClick={() => void executeAbortOperation(status, op)}
+          />
+          <GitButton
+            inRow
+            primary
+            label={t('pane.operation.continue')}
+            busy={running === 'continueOperation'}
+            disabled={running !== null && running !== 'continueOperation'}
+            reason={t('sync.waiting')}
+            onClick={() => void executeContinueOperation(status, op)}
+          />
+        </div>
+      </section>
+    )
+  }
   return (
     <section className="kg-pop__sec">
       <div className="kg-pop__sh">
         <span className="min-w-0 flex-1 truncate text-primary">
-          {t('next.continue.title', { operation: t(`next.operation.${status.operation.kind}`) })}
+          {t('next.continue.title', { operation: t(`next.operation.${op}`) })}
         </span>
         <GitButton
           inRow

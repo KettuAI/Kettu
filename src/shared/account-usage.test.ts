@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import type { AccountPlan } from './account'
-import { accountValues, isPaidPlan, usageLevel } from './account-usage'
+import { accountValues, usageLevel } from './account-usage'
 
 const GB = 1024 ** 3
 const size = (bytes: number): string => `${bytes / GB} GB`
@@ -61,12 +61,5 @@ describe('usageLevel', () => {
     [1, null, 'ok'],
   ] as const)('%s of %s is %s', (used, limit, level) => {
     expect(usageLevel(used, limit)).toBe(level)
-  })
-})
-
-describe('isPaidPlan', () => {
-  it('is every plan but the free one', () => {
-    expect(isPaidPlan(plan())).toBe(false)
-    expect(isPaidPlan(plan({ id: 'pro', name: 'Pro' }))).toBe(true)
   })
 })

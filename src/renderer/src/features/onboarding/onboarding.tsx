@@ -136,8 +136,12 @@ export default function Onboarding() {
               onBack={() => go('welcome')}
               onContinue={() => {
                 if (!choice) return
-                save({ cloud: { enabled: choice === 'account' } })
-                go(choice === 'account' ? 'sign-in' : 'agents')
+                const next: OnboardingStep = choice === 'account' ? 'sign-in' : 'agents'
+                setStep(next)
+                save({
+                  cloud: { enabled: choice === 'account' },
+                  onboarding: { step: next },
+                })
               }}
             />
           )}
@@ -449,14 +453,7 @@ function SignIn({
               </span>
             )}
             <span className="kob-account__who">
-              <b>
-                {account.name ?? account.email}
-                {plan && (
-                  <span className="kob-badge" data-tone="quiet">
-                    {plan.name}
-                  </span>
-                )}
-              </b>
+              <b>{account.name ?? account.email}</b>
               {account.name && <small>{account.email}</small>}
             </span>
           </div>

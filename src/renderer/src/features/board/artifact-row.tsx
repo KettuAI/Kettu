@@ -1,6 +1,7 @@
 import { memo } from 'react'
 import { ShapesIcon } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
+import { artifactModifiedAt } from '@shared/artifacts'
 import { KIND_ICON } from '@renderer/features/artifacts/kinds'
 import { artifactKind } from '@renderer/features/artifacts/model'
 import { PaneIcon } from '@renderer/features/shell/panel-button'
@@ -31,6 +32,7 @@ export const ArtifactRow = memo(function ArtifactRow({
   const entry = useEntry(sessionId, entryId, 'artifact')
   const summary = useArtifactsStore((s) => s.list?.find((a) => a.id === artifactId) ?? null)
   const kind = summary ? artifactKind(summary) : null
+  const modifiedAt = summary ? artifactModifiedAt(summary) : null
   const title = summary?.title ?? entry?.title ?? ''
   const version = summary?.version ?? entry?.version ?? null
 
@@ -48,8 +50,8 @@ export const ArtifactRow = memo(function ArtifactRow({
       <span className="kb-art__name">{title}</span>
       <span className="kb-art__meta">
         {version !== null && t('artifact.version', { version })}
-        {version !== null && summary && ' · '}
-        {summary && <Ago at={summary.updatedAt} />}
+        {version !== null && modifiedAt !== null && ' · '}
+        {modifiedAt !== null && <Ago at={modifiedAt} />}
       </span>
     </button>
   )

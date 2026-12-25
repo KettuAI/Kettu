@@ -9,45 +9,45 @@ import {
   type KeyboardEvent,
   type Ref,
 } from 'react'
-import {
-  ArrowDown01Icon,
-  GitPullRequestIcon,
-  SparklesIcon,
-  Upload04Icon,
-} from '@hugeicons/core-free-icons'
+import { SparklesIcon } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
 import type { ChangedFile, GitStatus } from '@shared/git'
-import { Button } from '@renderer/components/ui/button'
+import { planCommitActions, type CommitAction } from '@shared/git-commit'
+import { matchesShortcutEvent, resolveShortcut } from '@shared/shortcuts'
 import { Checkbox } from '@renderer/components/ui/checkbox'
-import {
-  DropdownMenu,
-  DropdownMenuContent,
-  DropdownMenuItem,
-  DropdownMenuShortcut,
-  DropdownMenuTrigger,
-} from '@renderer/components/ui/dropdown-menu'
-import { Glyph } from '@renderer/features/shell/glyph'
 import { errorMessage, host } from '@renderer/lib/host'
 import { hostOfPath } from '@renderer/lib/host-paths'
-import { formatShortcut, isMod } from '@renderer/lib/platform'
-import { cn } from '@renderer/lib/utils'
+import { platform } from '@renderer/lib/platform'
+import { isShortcutRecordingActive, useFormattedShortcut } from '@renderer/lib/shortcuts'
+import { refreshFiles } from '@renderer/stores/files'
+import { useSettingsStore } from '@renderer/stores/settings'
 import {
   clearCommitBoxProblem,
   editCommitBoxMessage,
   EMPTY_BOX,
   generateCommitMessage,
   ghStateOf,
+  glabStateOf,
+  loadAmendMessage,
   refreshGitProject,
+  setCommitAction,
   setGitPaneTab,
   setLeftOut,
   updateCommitBox,
+  useCommitAction,
   useGitStore,
 } from '@renderer/stores/git'
+import {
+  clearAllPartialForProject,
+  clearPartialForFiles,
+  collectPartialFileCommits,
+  usePartialSelections,
+} from '@renderer/stores/git-partial-selection'
 import { GitBar } from '../parts/bar'
-import { GitButton, GitIconButton } from '../parts/button'
-import { gitButtonClass } from '../parts/button-class'
+import { GitIconButton } from '../parts/button'
+import { CommitSplitButton } from '../parts/commit-split-button'
 import { pushNow, runStep } from '../steps'
-import { lastLine, planSync, pushTargetOf, stepOf } from '../sync'
+import { lastLine, stepOf } from '../sync'
 import {
   afterCommit,
   checkCommit,
@@ -58,12 +58,9 @@ import {
 
 const NO_PATHS: readonly string[] = []
 
-/** What a commit does once it is made: nothing, a push, or a push and the pull request page. */
-type Then = 'commit' | 'push' | 'pullRequest'
-
 export interface CommitBoxHandle {
   focus: () => void
-  submit: (then: 'commit' | 'push') => void
+  submit: (action: 'commit' | 'push') => void
 }
 
 /** Splits a raw commit message into its first summary line and optional description body. */
@@ -86,7 +83,7 @@ function joinCommitMessage(subject: string, body: string): string {
 
 /**
  * Edge-to-edge bottom dock holding the commit summary + description inputs, AI draft action,
- * select-all / selected-count checkbox, and split Commit button.
+ * select-all / selected-count checkbox, and shared commit split button.
  */
 export function CommitBox({
   ref,
@@ -104,14 +101,22 @@ export function CommitBox({
   panel: string
 }) {
   const { t } = useTranslation('git')
+  const commitShortcut = useFormattedShortcut('gitCommit')
+  const commitAndPushShortcut = useFormattedShortcut('gitCommitAndPush')
   const { projectPath } = status
+  const hostId = hostOfPath(projectPath)
   const box = useGitStore((s) => s.box[projectPath] ?? EMPTY_BOX)
   const leftOut = useGitStore((s) => s.leftOut[projectPath] ?? NO_PATHS)
-  const gh = useGitStore((s) => ghStateOf(s, hostOfPath(projectPath)))
+  const partialMap = usePartialSelections(projectPath)
+  const gh = useGitStore((s) => ghStateOf(s, hostId))
+  const glab = useGitStore((s) => glabStateOf(s, hostId, status.remote?.gitlab))
   const pr = useGitStore((s) => s.currentPr[projectPath] ?? null)
   const running = useGitStore((s) => s.running[projectPath] ?? null)
-  const [busyState, setBusyState] = useState<{ projectPath: string; then: Then } | null>(null)
-  const busy = busyState?.projectPath === projectPath ? busyState.then : null
+  const remembered = useCommitAction(projectPath)
+  const [busyState, setBusyState] = useState<{ projectPath: string; action: CommitAction } | null>(
+    null,
+  )
+  const busy = busyState?.projectPath === projectPath ? busyState.action : null
   const { writing, problem } = box
   const alive = useRef(true)
   const subjectRef = useRef<HTMLInputElement>(null)
@@ -124,10 +129,7 @@ export function CommitBox({
   }, [])
 
   const blocked = !!status.operation || status.changes.conflicted > 0
-  const plan = planSync(status, gh)
-  const pushable = pushTargetOf(status) !== null && plan.push.reason !== 'diverged'
-  const prOffer =
-    pushable && !pr && !!status.remote?.github && gh === 'ready' && status.defaultBranch !== null
+  const actionPlan = planCommitActions({ status, pr, gh, glab, remembered })
   const message = box.message.trim()
   const { subject, body } = splitCommitMessage(box.message)
   const commitPlan = planCommit({
@@ -140,13 +142,45 @@ export function CommitBox({
   })
   const { ticked, total } = commitPlan
   const changesUnavailable = !files || changesError !== null
+  const hasPartial = ticked.some((file) => Boolean(partialMap[file.path]))
   const tickState: TickState =
-    ticked.length === 0 ? 'none' : ticked.length === total ? 'all' : 'some'
+    ticked.length === 0 ? 'none' : ticked.length === total && !hasPartial ? 'all' : 'some'
 
   // Clear stale draft/commit errors when opening the pane or switching repositories.
   useEffect(() => {
     clearCommitBoxProblem(projectPath)
   }, [projectPath])
+
+  // Keep HEAD's commit message synced when active action is `amend`, and clear an unedited
+  // auto-filled amend message if the active action moves away (e.g. after pushing HEAD).
+  useEffect(() => {
+    if (actionPlan.active === 'amend') {
+      if (
+        status.head.oid &&
+        !box.edited &&
+        !box.writing &&
+        box.amendHead !== status.head.oid &&
+        box.message.trim() === ''
+      ) {
+        void loadAmendMessage(projectPath, status.head.oid, {
+          isVisible: () => alive.current,
+          quiet: true,
+        })
+      }
+      return
+    }
+    if (box.amendHead !== null && !box.edited) {
+      updateCommitBox(projectPath, { message: '', amendHead: null })
+    }
+  }, [
+    actionPlan.active,
+    box.amendHead,
+    box.edited,
+    box.message,
+    box.writing,
+    projectPath,
+    status.head.oid,
+  ])
 
   // Auto-fit description textarea height to its content up to its CSS max-height.
   useLayoutEffect(() => {
@@ -158,8 +192,11 @@ export function CommitBox({
 
   const write = async (): Promise<void> => {
     if (busy || changesUnavailable || commitPlan.paths.length === 0) return
+    const partialFiles = collectPartialFileCommits(projectPath, commitPlan.paths)
     await generateCommitMessage(projectPath, commitPlan.paths, {
       isVisible: () => alive.current,
+      onConflict: () => refreshFiles(projectPath),
+      ...(partialFiles.length > 0 ? { partialFiles } : {}),
     })
   }
 
@@ -176,11 +213,12 @@ export function CommitBox({
               ? t('sync.waiting')
               : null
 
-  const commit = useCallback(
-    async (then: Then): Promise<void> => {
+  const execute = useCallback(
+    async (action: CommitAction): Promise<void> => {
       if (!commitPlan.canCommit || busy || writing || !files || changesError !== null) return
-      if (then !== 'commit' && !pushable) return
-      setBusyState({ projectPath, then })
+      if (!actionPlan.items[action].enabled) return
+      if (action === 'amend' && !status.head.oid) return
+      setBusyState({ projectPath, action })
       updateCommitBox(projectPath, { problem: null })
       const settle = (): void => {
         if (alive.current) {
@@ -213,22 +251,47 @@ export function CommitBox({
         return
       }
       const { paths } = check
+      const partialFiles = collectPartialFileCommits(projectPath, paths)
       const done = await runStep(
         projectPath,
-        { kind: 'commit', message, paths },
-        { quietFailure: true, noNext: then !== 'commit' },
+        action === 'amend'
+          ? {
+              kind: 'amend',
+              message,
+              paths,
+              expectedHead: status.head.oid!,
+              ...(partialFiles.length > 0 ? { partialFiles } : {}),
+            }
+          : {
+              kind: 'commit',
+              message,
+              paths,
+              ...(partialFiles.length > 0 ? { partialFiles } : {}),
+            },
+        { quietFailure: true, noNext: action === 'push' || action === 'pr' },
       )
       settle()
       if (!done) {
+        if (partialFiles.length > 0) {
+          refreshFiles(projectPath)
+          refreshGitProject(projectPath)
+        }
         updateCommitBox(projectPath, {
           problem: useGitStore.getState().failed[projectPath]?.log ?? '',
         })
         return
       }
+      // If Amend fell back to Commit (e.g. after pushing HEAD), keep Commit as the remembered
+      // action so the button does not unexpectedly jump back to Amend on the fresh local commit.
+      if (remembered === 'amend' && action === 'commit') {
+        setCommitAction(projectPath, 'commit')
+      }
       updateCommitBox(projectPath, { ...EMPTY_BOX })
+      clearPartialForFiles(projectPath, paths)
       setLeftOut(projectPath, afterCommit(now, leftOutNow(), paths))
-      if (then !== 'commit') void pushNow(projectPath)
-      if (then === 'pullRequest') setGitPaneTab(panel, 'pr')
+      refreshFiles(projectPath)
+      if (action === 'push' || action === 'pr') void pushNow(projectPath)
+      if (action === 'pr') setGitPaneTab(panel, 'pr')
     },
     [
       commitPlan.canCommit,
@@ -236,33 +299,82 @@ export function CommitBox({
       writing,
       files,
       changesError,
-      pushable,
+      actionPlan.items,
+      status.head.oid,
       projectPath,
       ticked,
       message,
+      remembered,
       panel,
       t,
     ],
   )
 
-  const primary: Then =
-    box.andPr && prOffer ? 'pullRequest' : box.andPush && pushable ? 'push' : 'commit'
+  const handleSelectAction = (action: CommitAction): void => {
+    if (action === 'amend') {
+      if (status.head.oid) {
+        void loadAmendMessage(projectPath, status.head.oid, {
+          force: true,
+          isVisible: () => alive.current,
+        })
+      }
+      subjectRef.current?.focus()
+      return
+    }
+    const hadUneditedAmend = box.amendHead !== null && !box.edited
+    if (hadUneditedAmend) {
+      updateCommitBox(projectPath, { message: '', amendHead: null, problem: null })
+      subjectRef.current?.focus()
+      return
+    }
+    if (commitPlan.canCommit && !busy && !writing) {
+      void execute(action)
+      return
+    }
+    subjectRef.current?.focus()
+  }
 
   useImperativeHandle(
     ref,
     () => ({
       focus: () => subjectRef.current?.focus(),
-      submit: (then) => void commit(then === 'push' ? 'push' : primary),
+      submit: (action) => {
+        if (commitPlan.canCommit && !busy && !writing && actionPlan.items[action].enabled) {
+          void execute(action)
+          return
+        }
+        if (actionPlan.items[action].enabled) {
+          setCommitAction(projectPath, action)
+          subjectRef.current?.focus()
+        }
+      },
     }),
-    [commit, primary],
+    [execute, commitPlan.canCommit, busy, writing, actionPlan.items, projectPath],
   )
 
   const handleShortcutKeyDown = (event: KeyboardEvent<HTMLElement>): boolean => {
-    if (event.nativeEvent.isComposing || event.keyCode === 229) return false
-    if (event.key === 'Enter' && isMod(event)) {
+    if (event.nativeEvent.isComposing || event.keyCode === 229 || isShortcutRecordingActive()) {
+      return false
+    }
+    const overrides = useSettingsStore.getState().settings.shortcuts?.overrides
+    if (
+      matchesShortcutEvent(
+        event.nativeEvent,
+        resolveShortcut('gitCommitAndPush', overrides),
+        platform,
+      )
+    ) {
       event.preventDefault()
       event.stopPropagation()
-      void commit(event.shiftKey ? 'push' : primary)
+      void execute('push')
+      return true
+    }
+    if (
+      matchesShortcutEvent(event.nativeEvent, resolveShortcut('gitCommit', overrides), platform)
+    ) {
+      event.preventDefault()
+      event.stopPropagation()
+      void execute('commit')
       return true
     }
     return false
@@ -328,6 +440,7 @@ export function CommitBox({
 
   const handleToggleAll = (): void => {
     if (!files || changesError !== null) return
+    clearAllPartialForProject(projectPath)
     setLeftOut(projectPath, leftOutExcept(files, tickState === 'all' ? [] : null))
   }
 
@@ -410,55 +523,28 @@ export function CommitBox({
           </span>
         </label>
         <span className="flex-1" />
-        <span className="kg-split">
-          <GitButton
-            primary
-            label={t(primary === 'push' ? 'dialog.commit.commitAndPush' : 'dialog.commit.commit')}
-            busy={busy !== null}
-            disabled={reason !== null || !!busy || writing}
-            reason={reason}
-            tip={formatShortcut('Mod+Enter')}
-            className="rounded-r-none"
-            onClick={() => void commit(primary)}
-          />
-          <DropdownMenu>
-            <DropdownMenuTrigger
-              render={
-                <Button
-                  variant="default"
-                  size="sm"
-                  aria-label={t('pane.box.moreWays')}
-                  disabled={reason !== null || !!busy || writing}
-                  className={cn(
-                    gitButtonClass(true),
-                    'kg-split__caret rounded-l-none border-l-0 px-1.5',
-                  )}
-                />
-              }
-            >
-              <Glyph icon={ArrowDown01Icon} size={12} />
-            </DropdownMenuTrigger>
-            <DropdownMenuContent align="end" className="w-60">
-              {primary === 'push' ? (
-                <DropdownMenuItem onClick={() => void commit('commit')}>
-                  <span className="flex-1 truncate">{t('dialog.commit.commit')}</span>
-                </DropdownMenuItem>
-              ) : (
-                <DropdownMenuItem disabled={!pushable} onClick={() => void commit('push')}>
-                  <Glyph icon={Upload04Icon} />
-                  <span className="flex-1 truncate">{t('dialog.commit.commitAndPush')}</span>
-                  <DropdownMenuShortcut>{formatShortcut('Shift+Mod+Enter')}</DropdownMenuShortcut>
-                </DropdownMenuItem>
-              )}
-              {prOffer && (
-                <DropdownMenuItem onClick={() => void commit('pullRequest')}>
-                  <Glyph icon={GitPullRequestIcon} />
-                  <span className="flex-1 truncate">{t('pane.box.commitPushAndPr')}</span>
-                </DropdownMenuItem>
-              )}
-            </DropdownMenuContent>
-          </DropdownMenu>
-        </span>
+        <CommitSplitButton
+          projectPath={projectPath}
+          status={status}
+          pr={pr}
+          gh={gh}
+          glab={glab}
+          variant="execute"
+          primary
+          busy={busy !== null}
+          mainDisabled={reason !== null || !!busy || writing}
+          mainReason={reason}
+          menuDisabled={!!busy || writing}
+          tip={
+            actionPlan.active === 'commit'
+              ? commitShortcut
+              : actionPlan.active === 'push'
+                ? commitAndPushShortcut
+                : undefined
+          }
+          onAction={(action) => void execute(action)}
+          onSelect={handleSelectAction}
+        />
       </div>
     </GitBar>
   )

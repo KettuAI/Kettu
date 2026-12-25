@@ -737,6 +737,12 @@ body[data-composer-menu-open] .kettu-toasts[data-toast-placement='bottom'] {
   clip-path: none;
   text-overflow: ellipsis;
 }
+/* The effort gives way to where the model comes from, which tells two models of one name apart. */
+@container (max-width: 440px) {
+  .kettu-composer .kmp-prov ~ :is(.ui-ccc__model-detail, .ui-mdpc__detail) {
+    display: none;
+  }
+}
 @container (max-width: 400px) {
   .kettu-composer .kettu-option--rest > .kettu-option__chevron {
     display: none;

@@ -65,6 +65,7 @@ const REFS_ENTRIES: ReadonlySet<string> = new Set([
   'REBASE_HEAD',
   'CHERRY_PICK_HEAD',
   'REVERT_HEAD',
+  'sequencer',
   'ORIG_HEAD',
   'rebase-merge',
   'rebase-apply',

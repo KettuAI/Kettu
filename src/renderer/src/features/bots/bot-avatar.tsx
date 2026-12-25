@@ -10,12 +10,14 @@ import {
   type BotAvatarPreset,
   type BotStatus,
 } from '@shared/bots'
+import { showsExternalMark, type ExternalBotAccount } from '@shared/external-bots'
 import { ThemedAvatar } from '@renderer/components/ui/avatar'
 import { useUiPart } from '@renderer/components/ui/ui-part'
 import { cn } from '@renderer/lib/utils'
 import { useBotsStore } from '@renderer/stores/bots'
 import { BotFigure, BotFigureMark, type FigureState } from './bot-figure'
 import { BotRig } from './bot-rig'
+import { ExternalFace } from './external/mark'
 
 export type BotAvatarSize =
   12 | 14 | 16 | 18 | 20 | 22 | 24 | 26 | 28 | 30 | 32 | 36 | 38 | 40 | 42 | 44 | 56 | 64
@@ -109,6 +111,8 @@ export interface BotAvatarProps {
   name: string
   /** Required when avatar.kind === 'image' and loading the saved file from host storage. */
   botId?: string
+  /** The account the Bot stands for, while there is no Bot yet; else it is known by `botId`. */
+  external?: Pick<ExternalBotAccount, 'provider' | 'color'>
   /** Direct data URL preview for unsaved uploads inside the Bot editor. */
   imageDataUrl?: string | null
   size?: BotAvatarSize
@@ -128,6 +132,7 @@ export function BotAvatar({
   avatar: rawAvatar,
   name: rawName,
   botId,
+  external: given,
   imageDataUrl,
   size = 32,
   status,
@@ -137,6 +142,13 @@ export function BotAvatar({
   const avatar = rawAvatar ?? DEFAULT_AVATAR
   const name = typeof rawName === 'string' ? rawName : ''
   const themed = useUiPart('ui.avatar')
+  const known = useBotsStore((s) => (botId ? s.byId[botId]?.external : undefined))
+  const away = useBotsStore((s) => {
+    const state = botId ? s.byId[botId]?.externalState?.state : undefined
+    return state !== undefined && state !== 'ready'
+  })
+  const external = given ?? known
+  const face = external && !imageDataUrl && showsExternalMark(external.provider, avatar)
   const figureState = useFigureState(status)
   const packStateFile =
     avatar.kind === 'pack' ? (avatar.stateFiles?.[figureState] ?? avatar.file) : null
@@ -237,67 +249,68 @@ export function BotAvatar({
   const marks = !quiet && (preset !== null || isPack) && size >= 28
   const badge = quiet || marks ? undefined : status
 
-  const picture =
-    avatar.kind === 'pack' && !imageDataUrl && rigReady && parsedRig ? (
-      <span role="img" aria-label={name} className="relative block h-full w-full">
-        <BotRig
-          rig={parsedRig}
-          state={figureState}
-          animate={animate}
-          assets={rigAssetUrls}
-          className={cn(paused && marks && 'opacity-65')}
-        />
-        {marks && (
-          <span className="kbf" data-state={figureState} data-marks="">
-            <BotFigureMark state={figureState} />
-          </span>
+  const picture = face ? (
+    <ExternalFace provider={external.provider} color={external.color} away={away} />
+  ) : avatar.kind === 'pack' && !imageDataUrl && rigReady && parsedRig ? (
+    <span role="img" aria-label={name} className="relative block h-full w-full">
+      <BotRig
+        rig={parsedRig}
+        state={figureState}
+        animate={animate}
+        assets={rigAssetUrls}
+        className={cn(paused && marks && 'opacity-65')}
+      />
+      {marks && (
+        <span className="kbf" data-state={figureState} data-marks="">
+          <BotFigureMark state={figureState} />
+        </span>
+      )}
+    </span>
+  ) : (avatar.kind === 'image' || avatar.kind === 'pack') && resolvedImage ? (
+    <span
+      className={cn('relative block h-full w-full', avatar.kind === 'pack' && 'kba-pack-live')}
+      data-state={avatar.kind === 'pack' ? figureState : undefined}
+      data-live={avatar.kind === 'pack' && animate ? '' : undefined}
+    >
+      <img
+        src={resolvedImage}
+        alt={name}
+        draggable={false}
+        className={cn(
+          avatar.kind === 'pack' ? 'kba-pack-live__img' : 'h-full w-full object-cover',
+          paused && marks && 'opacity-65',
         )}
-      </span>
-    ) : (avatar.kind === 'image' || avatar.kind === 'pack') && resolvedImage ? (
-      <span
-        className={cn('relative block h-full w-full', avatar.kind === 'pack' && 'kba-pack-live')}
-        data-state={avatar.kind === 'pack' ? figureState : undefined}
-        data-live={avatar.kind === 'pack' && animate ? '' : undefined}
-      >
-        <img
-          src={resolvedImage}
-          alt={name}
-          draggable={false}
-          className={cn(
-            avatar.kind === 'pack' ? 'kba-pack-live__img' : 'h-full w-full object-cover',
-            paused && marks && 'opacity-65',
-          )}
-          style={
-            avatar.kind === 'image' && avatar.crop
-              ? {
-                  transform: `translate(${avatar.crop.x}%, ${avatar.crop.y}%) scale(${avatar.crop.scale})`,
-                }
-              : undefined
-          }
-        />
-        {avatar.kind === 'pack' && marks && (
-          <span className="kbf" data-state={figureState} data-marks="">
-            <BotFigureMark state={figureState} />
-          </span>
-        )}
-      </span>
-    ) : preset ? (
-      <span role="img" aria-label={name} className="relative block h-full w-full">
-        <BotFigure
-          preset={preset}
-          state={figureState}
-          small={size <= 24}
-          marks={marks}
-          quiet={!animate}
-        />
-      </span>
-    ) : (
-      <span style={{ fontSize, lineHeight: 1 }} className="uppercase">
-        {avatar.kind === 'monogram' && typeof avatar.text === 'string' && avatar.text.trim()
-          ? avatar.text.trim().slice(0, 2)
-          : fallbackInitial}
-      </span>
-    )
+        style={
+          avatar.kind === 'image' && avatar.crop
+            ? {
+                transform: `translate(${avatar.crop.x}%, ${avatar.crop.y}%) scale(${avatar.crop.scale})`,
+              }
+            : undefined
+        }
+      />
+      {avatar.kind === 'pack' && marks && (
+        <span className="kbf" data-state={figureState} data-marks="">
+          <BotFigureMark state={figureState} />
+        </span>
+      )}
+    </span>
+  ) : preset ? (
+    <span role="img" aria-label={name} className="relative block h-full w-full">
+      <BotFigure
+        preset={preset}
+        state={figureState}
+        small={size <= 24}
+        marks={marks}
+        quiet={!animate}
+      />
+    </span>
+  ) : (
+    <span style={{ fontSize, lineHeight: 1 }} className="uppercase">
+      {avatar.kind === 'monogram' && typeof avatar.text === 'string' && avatar.text.trim()
+        ? avatar.text.trim().slice(0, 2)
+        : fallbackInitial}
+    </span>
+  )
   const mark = badge !== undefined && badge !== 'idle' && (
     <>
       {/* Bottom-right status indicator (needs_you / running / paused; idle stays clean) */}

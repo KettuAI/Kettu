@@ -119,6 +119,11 @@ export interface SharingDeps {
   create?: Fetch
   random?(size: number): Buffer
   now?(): number
+  /** Timer hooks for tests so they observe only Sharing's own timers. */
+  timers?: {
+    set(callback: () => void, ms: number): ReturnType<typeof setTimeout>
+    clear(timer: ReturnType<typeof setTimeout>): void
+  }
   /** Told of every change, for the windows; no token is part of the status. */
   changed?(status: SharingStatus): void
   /**
@@ -816,13 +821,13 @@ export class Sharing {
   private scheduleAuto(delay: number = AUTO_SETTLE_MS): void {
     const due = this.now() + delay
     if (this.autoTimer && this.autoDue <= due) return
-    if (this.autoTimer) clearTimeout(this.autoTimer)
+    if (this.autoTimer) (this.deps.timers?.clear ?? clearTimeout)(this.autoTimer)
     this.autoDue = due
-    this.autoTimer = setTimeout(() => {
+    this.autoTimer = (this.deps.timers?.set ?? setTimeout)(() => {
       this.autoTimer = null
       void this.runAuto()
     }, delay)
-    this.autoTimer.unref()
+    this.autoTimer.unref?.()
   }
 
   private async runAuto(): Promise<void> {
@@ -1126,7 +1131,9 @@ export class Sharing {
       .map((sent) => (this.lostAt.get(sent.publishId) ?? 0) + SETTLED_AFTER_MS - this.now())
     if (left.length === 0) return false
     const wait = Math.min(SETTLED_AFTER_MS, Math.max(0, ...left))
-    await new Promise((resolve) => setTimeout(resolve, wait))
+    await new Promise((resolve) =>
+      (this.deps.timers?.set ?? setTimeout)(() => resolve(undefined), wait),
+    )
     return this.listKettu(activeArtifactId, activeArtifactId !== undefined)
   }
 

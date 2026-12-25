@@ -27,6 +27,7 @@ import {
   type BrowserConsoleError,
   type BrowserConsoleErrorsEvent,
   type BrowserDevToolsFreezeResult,
+  type BrowserFreezeResult,
   type BrowserDevToolsMode,
   type BrowserDialogType,
   type BrowserElementAnnotatedEvent,
@@ -2199,7 +2200,14 @@ export class BrowserViews {
   }
 
   stop(sessionId: string): void {
-    this.selected(sessionId)?.view?.webContents.stop()
+    const tab = this.selected(sessionId)
+    const contents = this.contentsOf(tab)
+    if (!tab || !contents) return
+    contents.stop()
+    if (tab.loading && !contents.isLoading()) {
+      tab.loading = false
+      this.emitTab(tab)
+    }
   }
 
   openExternal(sessionId: string): void {
@@ -2208,52 +2216,51 @@ export class BrowserViews {
     if (url && isHttp(url)) void shell.openExternal(url)
   }
 
-  /** Captures the shown page and hides the view, so the pane can show the still in its place. */
-  async freeze(sessionId: string): Promise<string | null> {
+  /**
+   * Captures the shown page and hides the view so renderer overlays remain clickable even while a
+   * page is still loading, crashed, or unresponsive. Returns null when no view is frozen.
+   */
+  async freeze(sessionId: string): Promise<BrowserFreezeResult | null> {
     const browser = this.browsers.get(sessionId)
     const tab = browser ? this.selectedTab(browser) : null
     const contents = this.contentsOf(tab)
     if (!browser || !tab?.view || !contents || !browser.shown || browser.pageFrameHidden) {
       return null
     }
-    // 若正在解冻过程中再次收到冻结请求，立即取消在途解冻并复用尚未释放的静态截图。
+    // If another freeze arrives mid-thaw, cancel the pending thaw and reuse the cached still.
     if (browser.frozen) {
       browser.freezeOp += 1
       this.abortPendingThaw(browser)
-      return browser.frozenStill
+      return { still: browser.frozenStill }
     }
     const op = ++browser.freezeOp
     this.abortPendingThaw(browser)
-    const image = await stillOf(contents)
-    if (!image || image.isEmpty()) return null
-    // 截屏异步期间若发生了 thaw / hide / close / tab 切换或页面销毁，直接丢弃本次冻结。
-    if (
+    const isStale = (): boolean =>
       browser.freezeOp !== op ||
       !browser.shown ||
       browser.pageFrameHidden ||
       this.selectedTab(browser) !== tab ||
       this.contentsOf(tab) !== contents
-    ) {
-      return null
-    }
-    const still = await encodeNativeImageToDataUrl(image)
-    // 后台 PNG 编码期间若发生了 thaw / hide / close / tab 切换或页面销毁，同样丢弃本次冻结。
-    if (
-      browser.freezeOp !== op ||
-      !browser.shown ||
-      browser.pageFrameHidden ||
-      this.selectedTab(browser) !== tab ||
-      this.contentsOf(tab) !== contents
-    ) {
-      return null
-    }
+
+    // Skip capturePage when no document has committed yet or the page crashed/hung; still hide the
+    // native view immediately so menus above it are never obscured or blocked.
+    const committedUrl = contents.getURL()
+    const canCapture =
+      !contents.isCrashed() &&
+      tab.notice?.kind !== 'unresponsive' &&
+      Boolean(committedUrl) &&
+      committedUrl !== 'about:blank'
+    const image = canCapture ? await stillOf(contents) : null
+    if (isStale()) return null
+    const still = image && !image.isEmpty() ? await encodeNativeImageToDataUrl(image) : null
+    if (isStale()) return null
     browser.frozen = true
     browser.frozenStill = still
-    // 短暂覆盖冻结期间关闭当前标签的后台节流，减少恢复可见时的合成器唤醒延迟。
+    // Keep the frozen tab unthrottled briefly so resuming visibility wakes the compositor faster.
     this.syncThrottling(browser)
     this.present(browser)
     this.syncOverlay()
-    return still
+    return { still }
   }
 
   /**
@@ -2268,7 +2275,17 @@ export class BrowserViews {
     if (!browser?.shown || browser.frozen || browser.pageFrameHidden || !tab || !contents) {
       return null
     }
-    if (contents.isCrashed() || !contents.getURL() || !contents.debugger.isAttached()) return null
+    const committedUrl = contents.getURL()
+    if (
+      contents.isCrashed() ||
+      tab.loading ||
+      tab.notice?.kind === 'unresponsive' ||
+      !committedUrl ||
+      committedUrl === 'about:blank' ||
+      !contents.debugger.isAttached()
+    ) {
+      return null
+    }
     try {
       const shot = (await this.steady(
         tab.id,
@@ -2299,6 +2316,7 @@ export class BrowserViews {
     const tab = this.selectedTab(browser)
     const contents = this.contentsOf(tab)
     const shouldWarm =
+      browser.frozenStill !== null &&
       browser.shown &&
       browser.framed &&
       !browser.pageFrameHidden &&
@@ -3033,8 +3051,14 @@ export class BrowserViews {
     this.dismissPendingDialog(tab, { acceptBeforeUnload: true, emit: false })
     tab.pendingCertError = null
     tab.notice = null
-    if (tab.view) tab.view.webContents.reload()
-    else if (tab.lastUrl) this.open(tab, tab.lastUrl)
+    const contents = this.contentsOf(tab)
+    const committedUrl = contents?.getURL() ?? ''
+    // webContents.reload() is a no-op before any navigation commits (e.g. Stop on a hanging URL).
+    if (contents && committedUrl && committedUrl !== 'about:blank') {
+      contents.reload()
+    } else if (tab.lastUrl) {
+      this.open(tab, tab.lastUrl)
+    }
     this.emitTab(tab)
   }
 
@@ -4806,7 +4830,7 @@ export class BrowserViews {
   private canAnnotate(tab: Tab): boolean {
     const contents = this.contentsOf(tab)
     if (!contents || contents.isCrashed() || !contents.debugger.isAttached()) return false
-    if (tab.dialog !== null) return false
+    if (tab.loading || tab.dialog !== null) return false
     if (
       tab.notice?.kind === 'load-failed' ||
       tab.notice?.kind === 'cert-error' ||
@@ -4815,7 +4839,10 @@ export class BrowserViews {
     ) {
       return false
     }
-    if (!isAnnotatableBrowserUrl(this.urlOf(tab))) return false
+    const committedUrl = contents.getURL()
+    if (!committedUrl || committedUrl === 'about:blank' || !isAnnotatableBrowserUrl(committedUrl)) {
+      return false
+    }
     return !this.holdsInput(tab)
   }
 
@@ -5115,6 +5142,12 @@ export class BrowserViews {
     }))
     const selected = this.selectedTab(browser)
     const contents = this.contentsOf(selected)
+    const committedUrl = contents?.getURL() ?? ''
+    const pageReady =
+      Boolean(committedUrl) &&
+      committedUrl !== 'about:blank' &&
+      !committedUrl.startsWith('chrome-error://') &&
+      !contents?.isCrashed()
     const selectedUrl = selected ? this.urlOf(selected) : null
     const selectedOrigin = selectedUrl ? httpsOriginOf(selectedUrl) : null
     const certException =
@@ -5128,6 +5161,7 @@ export class BrowserViews {
       agentTab: browser.strip.agent,
       url: selectedUrl,
       page: contents !== null,
+      pageReady,
       viewport: selected ? this.viewportOf(selected) : null,
       agentUsed: selected?.used ?? false,
       title: selected?.lastTitle ?? null,

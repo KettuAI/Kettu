@@ -12,6 +12,7 @@ import {
 } from '@renderer/components/ui/context-menu'
 import { useMessageScroller } from '@renderer/components/ui/message-scroller'
 import { RingSpinner } from '@renderer/components/ui/spinner'
+import { namedModelText } from '@renderer/features/agents/model-origins'
 import { useThemeComponent } from '@renderer/features/theme-components/hooks'
 import { press } from '@renderer/features/theme-components/press'
 import { Themed } from '@renderer/features/theme-components/themed'
@@ -253,7 +254,9 @@ function SubagentBlock({
         ...(said ? { said } : {}),
         name,
         ...(child?.description ? { about: child.description } : {}),
-        ...(names.model ? { model: names.model } : {}),
+        ...(names.model
+          ? { model: namedModelText({ origin: names.origin, name: names.model }) }
+          : {}),
         ...(names.effort ? { effort: names.effort } : {}),
         ...(progress.tools === null ? {} : { tools: progress.tools }),
         ...(progress.elapsedMs === null ? {} : { seconds: Math.floor(progress.elapsedMs / 1000) }),

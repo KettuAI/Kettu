@@ -44,8 +44,10 @@ import {
   formatKeyFingerprint,
   isHighRiskPermission,
   resolveKeyDialogMode,
+  resolveSyncActionErrorTarget,
   resolveSyncHandoffDialogView,
   splitRecoverySegments,
+  syncActionErrorForTarget,
   toggleGateSelection,
   useConfigSyncStore,
   useSyncDialogStore,
@@ -119,7 +121,9 @@ function SyncGateDialogBody({
 }) {
   const { t } = useTranslation('settings')
   const busy = useConfigSyncStore((s) => s.busy)
-  const actionError = useConfigSyncStore((s) => s.actionError)
+  const actionError = useConfigSyncStore((s) =>
+    syncActionErrorForTarget(s.actionError, s.actionErrorFor, 'dialog-gate'),
+  )
   const resolveGateItems = useConfigSyncStore((s) => s.resolveGateItems)
   const formatAge = useFormatRelativeAge()
   const [selected, setSelected] = useState<Set<string>>(() => createInitialGateSelection(items))
@@ -283,7 +287,9 @@ function SyncKeyDialogBody({
   const { t } = useTranslation(['settings', 'common'])
   const state = useConfigSyncStore((s) => s.state)
   const busy = useConfigSyncStore((s) => s.busy)
-  const actionError = useConfigSyncStore((s) => s.actionError)
+  const actionError = useConfigSyncStore((s) =>
+    syncActionErrorForTarget(s.actionError, s.actionErrorFor, 'dialog-key'),
+  )
   const latestRecovery = useConfigSyncStore((s) => s.latestRecovery)
   const loadRecoveryCode = useConfigSyncStore((s) => s.loadRecoveryCode)
   const restoreWithRecoveryCode = useConfigSyncStore((s) => s.restoreWithRecoveryCode)
@@ -302,10 +308,6 @@ function SyncKeyDialogBody({
 
   const keyInitialized = state?.keyInitialized ?? false
   const hasCachedRecovery = latestRecovery !== null
-
-  useEffect(() => {
-    setActionError(null)
-  }, [setActionError])
 
   useEffect(() => {
     if (mode === 'recovery' && keyInitialized && !hasCachedRecovery) {
@@ -333,15 +335,23 @@ function SyncKeyDialogBody({
   const outgoingHandoff = handoffView.outgoingHandoff
   const onlinePeers = state?.onlinePeers ?? []
 
+  const clearKeyDialogError = () => {
+    if (
+      resolveSyncActionErrorTarget(useConfigSyncStore.getState().actionErrorFor) === 'dialog-key'
+    ) {
+      setActionError(null)
+    }
+  }
+
   const showReceive = () => {
-    setActionError(null)
+    clearKeyDialogError()
     setRestoreInput('')
     setHandoffRole('receive')
     setMode('handoff')
   }
 
   const showRestore = () => {
-    setActionError(null)
+    clearKeyDialogError()
     setRestoreInput('')
     setMode('restore')
   }
@@ -349,10 +359,10 @@ function SyncKeyDialogBody({
   const copyRecovery = async () => {
     if (!latestRecovery?.recoveryCode) return
     if (!(await copyText(latestRecovery.recoveryCode))) {
-      setActionError(t('common:copyFailed'))
+      setActionError(t('common:copyFailed'), 'copy-recovery')
       return
     }
-    setActionError(null)
+    clearKeyDialogError()
     setCopied(true)
     setTimeout(() => setCopied(false), 1800)
   }
@@ -456,7 +466,7 @@ function SyncKeyDialogBody({
                   size="sm"
                   disabled={busy === 'restore-code'}
                   onClick={() => {
-                    setActionError(null)
+                    clearKeyDialogError()
                     setRestoreInput('')
                     setMode('recovery')
                   }}
@@ -687,7 +697,9 @@ function SyncConflictSnapshotDialog({ open, onClose }: { open: boolean; onClose:
   const { t } = useTranslation('settings')
   const state = useConfigSyncStore((s) => s.state)
   const busy = useConfigSyncStore((s) => s.busy)
-  const actionError = useConfigSyncStore((s) => s.actionError)
+  const actionError = useConfigSyncStore((s) =>
+    syncActionErrorForTarget(s.actionError, s.actionErrorFor, 'dialog-conflict'),
+  )
   const resolveConflict = useConfigSyncStore((s) => s.resolveConflict)
   const restoreSnapshot = useConfigSyncStore((s) => s.restoreSnapshot)
   const formatAge = useFormatRelativeAge()

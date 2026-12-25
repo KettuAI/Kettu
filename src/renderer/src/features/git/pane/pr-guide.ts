@@ -10,7 +10,12 @@ import {
 } from '@shared/git'
 import { errorMessage, host } from '@renderer/lib/host'
 import { i18n } from '@renderer/lib/i18n'
+import { refreshFiles } from '@renderer/stores/files'
 import { refreshGitProject, runGitOperation, setLeftOut, useGitStore } from '@renderer/stores/git'
+import {
+  clearPartialForFiles,
+  collectPartialFileCommits,
+} from '@renderer/stores/git-partial-selection'
 import { pushRequest } from '../sync'
 import {
   afterCommit,
@@ -148,10 +153,21 @@ export async function runPrGuide({
     if (check.kind !== 'ok') return refused(check)
     const { paths } = check
     if (paths.length > 0) {
-      const committed = await runGitOperation(projectPath, { kind: 'commit', message, paths })
+      const partialFiles = collectPartialFileCommits(projectPath, paths)
+      const committed = await runGitOperation(projectPath, {
+        kind: 'commit',
+        message,
+        paths,
+        ...(partialFiles.length > 0 ? { partialFiles } : {}),
+      })
       if (committed) {
+        clearPartialForFiles(projectPath, paths)
         const leftOut = useGitStore.getState().leftOut[projectPath] ?? []
         setLeftOut(projectPath, afterCommit(files, leftOut, paths))
+        refreshFiles(projectPath)
+      } else if (partialFiles.length > 0) {
+        refreshFiles(projectPath)
+        refreshGitProject(projectPath)
       }
       if (!isAlive()) return { kind: 'stopped' }
       if (!committed) return failed('commit')

@@ -51,28 +51,28 @@ import {
 } from '@shared/bot-delivery'
 import { effectiveBotRequestLevel } from '@shared/bot-grants'
 import { aggregateBotNeedsYou, type BotNeedsYouAggregation } from '@shared/bot-needs-you'
+import { resolveBotPanelStatus, resolveBotTasksEmptyState } from '@shared/bot-sidebar-state'
 import {
-  resolveBotLiveSidebarState,
-  resolveBotPanelStatus,
-  resolveBotTasksEmptyState,
-} from '@shared/bot-sidebar-state'
+  BOT_TODAY_INITIAL_LIMIT,
+  localStartOfDay,
+  nextLocalMidnight,
+  resolveBotTodayTasks,
+  type BotTodaySummary,
+} from '@shared/bot-today-tasks'
 import {
   BOT_SPACE_ADD_MAX_BYTES,
   BOT_TERMINAL_STATUSES,
   botChatOfSession,
-  botChats,
   botQueueKey,
   botRequestChatSession,
   holdsBotSlot,
   type BotChat,
   type BotHostTarget,
   type BotRequest,
-  type BotStatus,
   type BotView,
   type BotWorkspaceEntry,
 } from '@shared/bots'
 import { hostReachable } from '@shared/host-reach'
-import type { TaskSummary } from '@shared/workflow'
 import { AgentMark } from '@renderer/components/agents/agent-mark'
 import { SegmentedControl } from '@renderer/components/affect/segmented-control'
 import { Badge } from '@renderer/components/ui/badge'
@@ -113,15 +113,10 @@ import {
   type BotTaskFocus,
 } from '@renderer/stores/bot-panel'
 import { ensureBotChat, useBotChatOfSession, useBotRequest } from '@renderer/stores/bot-pages'
-import {
-  botSendPending,
-  requestsOfBot,
-  useBotsStore,
-  useBotWorkVisibility,
-} from '@renderer/stores/bots'
+import { requestsOfBot, useBotsStore, useBotWorkVisibility } from '@renderer/stores/bots'
 import { useResolvedHostLabel, useResolveHostLabel } from '@renderer/stores/hosts'
 import { findProjectForSession, useProjectsStore } from '@renderer/stores/projects'
-import { botWorkTrees, useSessionsStore } from '@renderer/stores/sessions'
+import { useSessionsStore } from '@renderer/stores/sessions'
 import { useTasksStore } from '@renderer/stores/tasks'
 import { guardMainNavigation } from '@renderer/stores/unsaved-guard'
 import { openBotManage, openSession, openTask } from '@renderer/stores/view'
@@ -129,6 +124,8 @@ import { CancelTaskDialog } from '@renderer/features/tasks/task-menu'
 import { useThemeComponent } from '@renderer/features/theme-components/hooks'
 import { pageGlide } from '@renderer/lib/row-glide'
 import { BotAvatar } from './bot-avatar'
+import { useBotAvatarStatus } from './bot-avatar-status'
+import { HandoffTaskRow } from './bot-handoff-task-row'
 import { useBotLastSync } from './bot-last-sync'
 import { useBotChannels } from './bot-page-model'
 import {
@@ -257,28 +254,6 @@ function firstRoleSentence(role: string | null | undefined): string {
   return ''
 }
 
-/** The live status the sidebar's avatar of `bot` shows, so the profile's avatars match it. */
-function useBotAvatarStatus(
-  bot: BotView,
-  workflowTasks: readonly TaskSummary[],
-  away: boolean,
-): BotStatus {
-  const openChats = useMemo(() => botChats(bot).filter((chat) => !chat.archived), [bot])
-  const hasPendingSend = useBotsStore((s) => botSendPending(s, bot, openChats))
-  return useSessionsStore(
-    (s) =>
-      resolveBotLiveSidebarState({
-        bot,
-        openChats,
-        chatSummaries: s.byId,
-        workSummaries: (botWorkTrees(s.byId).get(bot.id) ?? []).map((node) => node.summary),
-        workflowTasks,
-        hasPendingSend,
-        away,
-      }).effectiveStatus,
-  )
-}
-
 /**
  * The Bot's own profile column on the right side of the Bot page:
  * identity header (collapsing to a single line on scroll), Tasks / Memory / Files switcher,
@@ -370,9 +345,30 @@ export const BotProfileColumn = memo(function BotProfileColumn({
   const avatarStatus = useBotAvatarStatus(bot, workflowTasks, Boolean(offlineHost))
   // A task opened from an old card may be of a request this window has not loaded.
   useBotRequest(bot.id, tasksPage.kind === 'task' ? tasksPage.id : null)
-  const now = useNow()
+  const clockNow = useNow()
+  const [midnightNow, setMidnightNow] = useState(0)
+  const now = Math.max(clockNow, midnightNow)
+  const currentDayStart = localStartOfDay(now)
+  useEffect(() => {
+    const delay = Math.max(50, nextLocalMidnight(currentDayStart) - Date.now() + 50)
+    const timer = window.setTimeout(() => setMidnightNow(Date.now()), delay)
+    return () => window.clearTimeout(timer)
+  }, [currentDayStart])
+  const todayScopeKey = `${bot.id}:${currentDayStart}`
+  const [todayExpandedScope, setTodayExpandedScope] = useState<string | null>(null)
+  const todayShowAll = todayExpandedScope === todayScopeKey
   const extras = useBotTaskExtras(bot)
   const lists = useMemo(() => botTaskLists(requests, now), [requests, now])
+  const todaySummary = useMemo(
+    () =>
+      resolveBotTodayTasks({
+        bot,
+        requests,
+        now,
+        showAll: todayShowAll,
+      }),
+    [bot, requests, now, todayShowAll],
+  )
   const needsYou = useMemo(
     () =>
       aggregateBotNeedsYou({
@@ -568,7 +564,7 @@ export const BotProfileColumn = memo(function BotProfileColumn({
   const tasksFoot = offlineHost ? null : (
     <div className="kbp-foot-v">
       <span className="truncate">
-        <span>{t('profile.footToday', { count: bot.todayCount })}</span>
+        <span>{t('profile.footToday', { count: todaySummary.footerCount })}</span>
         <span className="kbp-sep-dot mx-1">·</span>
         <span>
           {workingTotal > 0
@@ -718,6 +714,7 @@ export const BotProfileColumn = memo(function BotProfileColumn({
                 face={avatarStatus}
                 working={workingTotal}
                 waiting={totalWaiting}
+                today={todaySummary.footerCount}
                 role={roleLine}
                 hostId={botHost(bot.id)}
                 hostName={hostName}
@@ -781,6 +778,7 @@ export const BotProfileColumn = memo(function BotProfileColumn({
                   <TaskGroups
                     bot={bot}
                     lists={lists}
+                    todaySummary={todaySummary}
                     needsYou={needsYou}
                     notDoneCount={visibleNotDone.length}
                     extras={extras}
@@ -788,6 +786,10 @@ export const BotProfileColumn = memo(function BotProfileColumn({
                     offline={offlineHost}
                     todayOpen={todayOpen}
                     onToggleToday={() => setTodayOpen((prev) => !prev)}
+                    todayShowAll={todayShowAll}
+                    onToggleTodayShowAll={() =>
+                      setTodayExpandedScope(todayShowAll ? null : todayScopeKey)
+                    }
                     onOpen={(id) => setTasksPage({ kind: 'task', id })}
                     actions={actions}
                   />
@@ -1003,6 +1005,7 @@ function useTaskActions(bot: BotView, setCopy: (request: BotRequest) => void): T
 function TaskGroups({
   bot,
   lists,
+  todaySummary,
   needsYou,
   notDoneCount,
   extras,
@@ -1010,11 +1013,14 @@ function TaskGroups({
   offline,
   todayOpen,
   onToggleToday,
+  todayShowAll,
+  onToggleTodayShowAll,
   onOpen,
   actions,
 }: {
   bot: BotView
   lists: ReturnType<typeof botTaskLists>
+  todaySummary: BotTodaySummary
   needsYou: BotNeedsYouAggregation
   notDoneCount: number
   extras: BotTaskExtra[]
@@ -1022,6 +1028,8 @@ function TaskGroups({
   offline: string | null
   todayOpen: boolean
   onToggleToday: () => void
+  todayShowAll: boolean
+  onToggleTodayShowAll: () => void
   onOpen: (id: string) => void
   actions: TaskActions
 }) {
@@ -1059,27 +1067,6 @@ function TaskGroups({
     { key: 'paused', title: t('tasks.groups.paused'), items: rows([], 'paused') },
   ]
 
-  const dayStart = startOfDay(now)
-  const doneExtras = extras.filter((row) => row.group === 'done')
-  const today = [
-    ...lists.today.map((request) => ({
-      key: request.id,
-      at: request.endedAt ?? request.updatedAt,
-      node: (
-        <TaskRow
-          key={request.id}
-          bot={bot}
-          request={request}
-          now={now}
-          offline={offline}
-          onOpen={() => onOpen(request.id)}
-          actions={actions}
-        />
-      ),
-    })),
-    ...doneExtras.filter((row) => row.at >= dayStart),
-  ].sort((a, b) => b.at - a.at)
-
   const shownActive = activeGroups.filter((group) => group.items.length > 0)
   const isIdle = needsYou.items.length === 0 && shownActive.length === 0
   const emptyState = resolveBotTasksEmptyState({
@@ -1108,7 +1095,7 @@ function TaskGroups({
         </div>
       )}
 
-      {isIdle && notDoneCount > 0 && today.length === 0 && (
+      {isIdle && notDoneCount > 0 && todaySummary.headerCount === 0 && (
         <div className="kbp-none-v">{t('tasks.onlyNotDone', { count: notDoneCount })}</div>
       )}
 
@@ -1187,8 +1174,8 @@ function TaskGroups({
         </div>
       ))}
 
-      {today.length > 0 && (
-        <div className="kbp-grp-v">
+      {todaySummary.headerCount > 0 && (
+        <div className="kbp-grp-v" data-bot-today="">
           <button
             type="button"
             className="kbp-grp-v__h kbp-grp-v__toggle"
@@ -1196,12 +1183,38 @@ function TaskGroups({
             onClick={onToggleToday}
           >
             <span>{t('tasks.groups.today')}</span>
-            <em>{today.length}</em>
+            <em>{todaySummary.headerCount}</em>
             <span className="kbp-grp-v__chev" aria-hidden>
               <Glyph icon={todayOpen ? ArrowDown01Icon : ArrowRight01Icon} size={14} />
             </span>
           </button>
-          {todayOpen && today.map((item) => <div key={item.key}>{item.node}</div>)}
+          {todayOpen && (
+            <>
+              {todaySummary.visibleItems.map((item) => (
+                <div key={item.key}>
+                  {item.kind === 'request' ? (
+                    <TaskRow
+                      bot={bot}
+                      request={item.request}
+                      now={now}
+                      offline={offline}
+                      onOpen={() => onOpen(item.request.id)}
+                      actions={actions}
+                    />
+                  ) : (
+                    <HandoffTaskRow bot={bot} handoff={item.handoff} />
+                  )}
+                </div>
+              ))}
+              {todaySummary.headerCount > BOT_TODAY_INITIAL_LIMIT && (
+                <button type="button" className="kbp-mem-more" onClick={onToggleTodayShowAll}>
+                  {todayShowAll
+                    ? t('tasks.showLessToday')
+                    : t('tasks.showAllToday', { count: todaySummary.headerCount })}
+                </button>
+              )}
+            </>
+          )}
         </div>
       )}
     </>
@@ -2089,17 +2102,6 @@ function TaskRow({
             <span>{t('tasks.copyShort')}</span>
           </button>
         )}
-        {!offline && canArchiveBotRequest(request) && (
-          <button
-            type="button"
-            className="kbp-q2a"
-            disabled={busy}
-            onClick={() => actions.archive([request], 'single')}
-          >
-            <Glyph icon={Cancel01Icon} size={11.5} />
-            <span>{t('tasks.removeShort')}</span>
-          </button>
-        )}
       </>
     )
   } else if (live) {
@@ -2717,7 +2719,6 @@ function TaskDetail({
       setTogglingVisibility(false)
     }
   }
-  const canDismissClean = deliveredClean && !offline && canArchiveBotRequest(request)
   const visibilityLabel = t(
     workVisibility === 'project' ? 'work.moveToBotPrivate' : 'work.showInProject',
   )
@@ -2773,45 +2774,6 @@ function TaskDetail({
           <TooltipContent>{visibilityLabel}</TooltipContent>
         </Tooltip>
       )}
-      {canDismissClean && (
-        <Tooltip>
-          <TooltipTrigger
-            render={
-              <Button
-                type="button"
-                variant="outline"
-                size="icon-sm"
-                disabled={busy}
-                aria-label={t('tasks.removeFromList')}
-                onClick={() => {
-                  actions.archive([request], 'single')
-                  onBack()
-                }}
-              />
-            }
-          >
-            <Glyph icon={Cancel01Icon} size={14} />
-          </TooltipTrigger>
-          <TooltipContent>{t('tasks.removeFromList')}</TooltipContent>
-        </Tooltip>
-      )}
-    </div>
-  ) : canDismissClean ? (
-    <div className="kbp-td-primary-row">
-      <Button
-        type="button"
-        variant="outline"
-        size="sm"
-        className="min-w-0 flex-1"
-        disabled={busy}
-        onClick={() => {
-          actions.archive([request], 'single')
-          onBack()
-        }}
-      >
-        <Glyph icon={Cancel01Icon} size={14} data-icon="inline-start" />
-        <span>{t('tasks.removeFromList')}</span>
-      </Button>
     </div>
   ) : null
 

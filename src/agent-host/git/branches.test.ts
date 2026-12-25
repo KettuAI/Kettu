@@ -9,6 +9,7 @@ import {
   readBranches,
   readMergedBranches,
   readRemoteBranches,
+  readTags,
 } from './branches'
 
 const ENV = {
@@ -207,5 +208,49 @@ describe('readBranches and readRemoteBranches', () => {
 
     expect(byName.get('feat/refund')!.lastUsedAt!).toBeGreaterThan(byName.get('main')!.lastUsedAt!)
     expect(byName.get('main')!.lastUsedAt!).toBeGreaterThan(byName.get('feat/cart')!.lastUsedAt!)
+  })
+
+  it('lists lightweight and annotated tags newest-first with peeled commit OIDs', async () => {
+    const root = await realpath(await mkdtemp(path.join(tmpdir(), 'kettu-git-tags-')))
+    cleanups.push(() => rm(root, { recursive: true, force: true }))
+    const repo = path.join(root, 'repo')
+
+    gitSync(root, 'init', '-q', '-b', 'main', repo)
+    await writeFile(path.join(repo, 'a.txt'), 'v1\n')
+    gitSync(repo, 'add', '.')
+    execFileSync('git', ['commit', '-q', '-m', 'first'], {
+      cwd: repo,
+      env: {
+        ...ENV,
+        GIT_AUTHOR_DATE: '2026-01-01T00:00:00Z',
+        GIT_COMMITTER_DATE: '2026-01-01T00:00:00Z',
+      },
+    })
+    const c1 = gitSync(repo, 'rev-parse', 'HEAD')
+    gitSync(repo, 'tag', 'v1.0.0')
+
+    await writeFile(path.join(repo, 'a.txt'), 'v2\n')
+    gitSync(repo, 'add', '.')
+    execFileSync('git', ['commit', '-q', '-m', 'second'], {
+      cwd: repo,
+      env: {
+        ...ENV,
+        GIT_AUTHOR_DATE: '2026-06-01T00:00:00Z',
+        GIT_COMMITTER_DATE: '2026-06-01T00:00:00Z',
+      },
+    })
+    const c2 = gitSync(repo, 'rev-parse', 'HEAD')
+    execFileSync('git', ['tag', '-a', 'v1.1.0', '-m', 'Release 1.1'], {
+      cwd: repo,
+      env: { ...ENV, GIT_COMMITTER_DATE: '2026-06-02T00:00:00Z' },
+    })
+
+    const runner = createExec(() => ENV)
+    cleanups.push(() => runner.killAll())
+    const tags = await readTags(runner.exec, repo)
+    expect(tags.map((tag) => ({ name: tag.name, oid: tag.oid }))).toEqual([
+      { name: 'v1.1.0', oid: c2 },
+      { name: 'v1.0.0', oid: c1 },
+    ])
   })
 })

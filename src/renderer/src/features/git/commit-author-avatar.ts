@@ -1,8 +1,9 @@
 // Pure author avatar URL resolution, initials extraction, semantic palette selection,
-// and deduplicated, bounded client-side avatar loading for the Git branch graph.
+// bounded host GitHub commit-author resolution, and deduplicated client-side avatar loading.
 
 import { useCallback, useEffect, useSyncExternalStore } from 'react'
 import { sha256 } from '@noble/hashes/sha2.js'
+import { host } from '@renderer/lib/host'
 
 export type CommitAuthorAvatarKind = 'github-id' | 'github-username' | 'gravatar' | 'none'
 
@@ -18,6 +19,19 @@ export interface AuthorAvatarPalette {
   id: 'fox' | 'slate' | 'sage' | 'indigo' | 'amber' | 'rose' | 'cyan' | 'plum'
   backgroundColor: string
   color: string
+}
+
+export interface UseCommitAuthorAvatarOptions {
+  /** Repository path for GitHub commit-author lookup on non-noreply addresses. */
+  projectPath?: string
+  /** Commit OID on which this author/co-author appears. */
+  commitOid?: string
+  /** False when the commit is known to exist only locally (skips redundant GitHub lookup). */
+  onRemote?: boolean
+  /** True when the repository has a GitHub remote. */
+  isGitHubRepo?: boolean
+  /** False for off-screen overscan rows so network lookups only fire for rows in view. */
+  active?: boolean
 }
 
 // Reuses Kettu's eight curated semantic two-tone avatar palettes from tokens.css
@@ -50,14 +64,21 @@ const GITHUB_NOREPLY_ID_RE = /^([1-9]\d*)\+[^@\s]+@users\.noreply\.github\.com$/
 const GITHUB_NOREPLY_USER_RE =
   /^([a-z0-9](?:[a-z0-9-]{0,37}[a-z0-9])?)@users\.noreply\.github\.com$/
 const STANDARD_EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/
+const SHA1_OID_RE = /^[0-9a-f]{40}$/i
 const CJK_CHAR_RE = /[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Hangul}]/u
 const LEADING_NON_ALNUM_RE = /^[^\p{L}\p{N}]+/u
 const BOT_SUFFIX_RE = /\[bot\]$/i
 
 const MAX_RESOLVED_CACHE = 500
+const MAX_GITHUB_LOOKUP_CACHE = 1_000
 const MAX_IMAGE_CACHE = 400
 const MAX_CONCURRENT_LOADS = 6
+const MAX_CONCURRENT_GITHUB_RPCS = 2
+const GITHUB_RPC_BATCH_COMMITS = 6
+const GITHUB_RPC_SETTLE_MS = 50
+const IMAGE_LOAD_SETTLE_MS = 35
 const FAILURE_RETRY_MS = 60_000
+const GITHUB_UNAVAILABLE_RETRY_MS = 60_000
 
 const textEncoder = new TextEncoder()
 const resolvedSourceCache = new Map<string, CommitAuthorAvatarSource>()
@@ -201,6 +222,185 @@ export function pickAuthorPalette(
   return AUTHOR_PALETTES[fnv1a32(key) % AUTHOR_PALETTES.length]!
 }
 
+type GithubLookupEntry =
+  { status: 'found'; url: string } | { status: 'miss' } | { status: 'unavailable'; at: number }
+
+const githubLookupCache = new Map<string, GithubLookupEntry>()
+const githubListenersByEmail = new Map<string, Set<() => void>>()
+const githubInFlightEmails = new Set<string>()
+const githubPendingByProject = new Map<string, Map<string, Set<string>>>()
+const githubBatchTimers = new Map<string, ReturnType<typeof setTimeout>>()
+const githubRpcQueue: Array<{
+  projectPath: string
+  commits: Array<{ oid: string; emails: string[] }>
+}> = []
+let activeGithubRpcs = 0
+
+function notifyGithubEmail(email: string): void {
+  const listeners = githubListenersByEmail.get(email)
+  if (!listeners) return
+  for (const listener of [...listeners]) listener()
+}
+
+function setGithubLookupEntry(email: string, entry: GithubLookupEntry): void {
+  githubLookupCache.delete(email)
+  githubLookupCache.set(email, entry)
+  while (githubLookupCache.size > MAX_GITHUB_LOOKUP_CACHE) {
+    const oldest = githubLookupCache.keys().next().value
+    if (oldest === undefined) break
+    githubLookupCache.delete(oldest)
+  }
+  notifyGithubEmail(email)
+}
+
+function readGithubLookupEntry(email: string): GithubLookupEntry | null {
+  const entry = githubLookupCache.get(email)
+  if (!entry) return null
+  if (entry.status === 'unavailable' && Date.now() - entry.at >= GITHUB_UNAVAILABLE_RETRY_MS) {
+    githubLookupCache.delete(email)
+    return null
+  }
+  return entry
+}
+
+function pumpGithubRpcQueue(): void {
+  while (activeGithubRpcs < MAX_CONCURRENT_GITHUB_RPCS && githubRpcQueue.length > 0) {
+    const job = githubRpcQueue.shift()!
+    const allEmails = new Set<string>()
+    for (const commit of job.commits) {
+      for (const email of commit.emails) allEmails.add(email)
+    }
+    activeGithubRpcs++
+    void host('git.commitAuthorAvatars', {
+      projectPath: job.projectPath,
+      commits: job.commits,
+    })
+      .then(
+        (avatars) => {
+          const now = Date.now()
+          for (const email of allEmails) {
+            if (Object.prototype.hasOwnProperty.call(avatars, email)) {
+              const url = avatars[email]
+              if (
+                typeof url === 'string' &&
+                url.startsWith('https://avatars.githubusercontent.com/')
+              ) {
+                setGithubLookupEntry(email, { status: 'found', url })
+              } else {
+                setGithubLookupEntry(email, { status: 'miss' })
+              }
+            } else if (!githubLookupCache.has(email)) {
+              setGithubLookupEntry(email, { status: 'unavailable', at: now })
+            }
+          }
+        },
+        () => {
+          const now = Date.now()
+          for (const email of allEmails) {
+            if (!githubLookupCache.has(email)) {
+              setGithubLookupEntry(email, { status: 'unavailable', at: now })
+            }
+          }
+        },
+      )
+      .finally(() => {
+        for (const email of allEmails) githubInFlightEmails.delete(email)
+        activeGithubRpcs--
+        pumpGithubRpcQueue()
+      })
+  }
+}
+
+function flushGithubProject(projectPath: string): void {
+  githubBatchTimers.delete(projectPath)
+  const byOid = githubPendingByProject.get(projectPath)
+  if (!byOid) return
+  githubPendingByProject.delete(projectPath)
+
+  const seenEmails = new Set<string>()
+  const commits: Array<{ oid: string; emails: string[] }> = []
+  for (const [oid, emails] of byOid) {
+    const fresh: string[] = []
+    for (const email of emails) {
+      if (
+        seenEmails.has(email) ||
+        githubInFlightEmails.has(email) ||
+        readGithubLookupEntry(email)
+      ) {
+        continue
+      }
+      seenEmails.add(email)
+      githubInFlightEmails.add(email)
+      fresh.push(email)
+    }
+    if (fresh.length > 0) commits.push({ oid, emails: fresh })
+  }
+
+  for (let start = 0; start < commits.length; start += GITHUB_RPC_BATCH_COMMITS) {
+    githubRpcQueue.push({
+      projectPath,
+      commits: commits.slice(start, start + GITHUB_RPC_BATCH_COMMITS),
+    })
+  }
+  pumpGithubRpcQueue()
+}
+
+function enqueueGithubAuthorLookup(
+  projectPath: string,
+  commitOid: string,
+  email: string,
+): () => void {
+  if (githubInFlightEmails.has(email) || readGithubLookupEntry(email)) return () => {}
+  let byOid = githubPendingByProject.get(projectPath)
+  if (!byOid) {
+    byOid = new Map()
+    githubPendingByProject.set(projectPath, byOid)
+  }
+  let emails = byOid.get(commitOid)
+  if (!emails) {
+    emails = new Set()
+    byOid.set(commitOid, emails)
+  }
+  emails.add(email)
+
+  if (!githubBatchTimers.has(projectPath)) {
+    const timer = setTimeout(() => flushGithubProject(projectPath), GITHUB_RPC_SETTLE_MS)
+    githubBatchTimers.set(projectPath, timer)
+  }
+
+  return () => {
+    const pending = githubPendingByProject.get(projectPath)
+    const bucket = pending?.get(commitOid)
+    if (!bucket) return
+    bucket.delete(email)
+    if (bucket.size === 0) pending!.delete(commitOid)
+    if (pending!.size === 0) {
+      githubPendingByProject.delete(projectPath)
+      const timer = githubBatchTimers.get(projectPath)
+      if (timer !== undefined) {
+        clearTimeout(timer)
+        githubBatchTimers.delete(projectPath)
+      }
+    }
+  }
+}
+
+function subscribeGithubEmail(email: string | null, listener: () => void): () => void {
+  if (!email) return () => {}
+  let set = githubListenersByEmail.get(email)
+  if (!set) {
+    set = new Set()
+    githubListenersByEmail.set(email, set)
+  }
+  set.add(listener)
+  return () => {
+    const current = githubListenersByEmail.get(email)
+    if (!current) return
+    current.delete(listener)
+    if (current.size === 0) githubListenersByEmail.delete(email)
+  }
+}
+
 type AvatarEntry = { status: 'loaded'; dataUrl: string } | { status: 'failed'; at: number }
 
 const imageCache = new Map<string, AvatarEntry>()
@@ -278,6 +478,11 @@ function requestAvatarLoad(url: string): void {
   pumpLoadQueue()
 }
 
+function isImageFailed(url: string): boolean {
+  const existing = imageCache.get(url)
+  return existing?.status === 'failed' && Date.now() - existing.at < FAILURE_RETRY_MS
+}
+
 function subscribeUrl(url: string | null, listener: () => void): () => void {
   if (!url) return () => {}
   let set = listenersByUrl.get(url)
@@ -309,28 +514,112 @@ export function markCommitAuthorAvatarFailed(url: string | null): void {
 const getServerAvatarSnapshot = (): null => null
 
 /**
- * Subscribes to the cached data: URL for a commit author email and kicks off a single
- * deduplicated main-process fetch via window.kettu.avatars.load when needed.
+ * Subscribes to the cached data: URL for a commit author/co-author email, resolving in order:
+ * GitHub avatar (via noreply address or host `gh` commit lookup on GitHub repos) -> Gravatar
+ * (`d=404`) -> initials fallback. Network fetches wait briefly and cancel on unmount so fast
+ * scrolling never fetches avatars for rows that leave view.
  */
-export function useCommitAuthorAvatar(email: string | null | undefined): {
+export function useCommitAuthorAvatar(
+  email: string | null | undefined,
+  options?: UseCommitAuthorAvatarOptions,
+): {
   url: string | null
   imageSrc: string | null
 } {
-  const { url } = resolveCommitAuthorAvatar(email)
-  const subscribe = useCallback((listener: () => void) => subscribeUrl(url, listener), [url])
-  const getSnapshot = useCallback(() => snapshotUrl(url), [url])
-  const imageSrc = useSyncExternalStore(subscribe, getSnapshot, getServerAvatarSnapshot)
+  const normalized = (email ?? '').trim().toLowerCase()
+  const source = resolveCommitAuthorAvatar(normalized)
+  const active = options?.active !== false
+  const projectPath = options?.projectPath
+  const commitOid = options?.commitOid
+  const canLookupGithub =
+    source.kind === 'gravatar' &&
+    options?.isGitHubRepo === true &&
+    Boolean(projectPath) &&
+    Boolean(commitOid && SHA1_OID_RE.test(commitOid)) &&
+    options?.onRemote !== false
 
+  const subscribeGithub = useCallback(
+    (listener: () => void) =>
+      source.kind === 'gravatar' ? subscribeGithubEmail(normalized, listener) : () => {},
+    [normalized, source.kind],
+  )
+  const getGithubSnapshot = useCallback(
+    () => (source.kind === 'gravatar' ? readGithubLookupEntry(normalized) : null),
+    [normalized, source.kind],
+  )
+  const githubEntry = useSyncExternalStore(
+    subscribeGithub,
+    getGithubSnapshot,
+    getServerAvatarSnapshot,
+  )
+
+  const githubUrl = githubEntry?.status === 'found' ? githubEntry.url : null
+  const subscribeGithubImage = useCallback(
+    (listener: () => void) => subscribeUrl(githubUrl, listener),
+    [githubUrl],
+  )
+  const getGithubImageSnapshot = useCallback(
+    () => (githubUrl ? (imageCache.get(githubUrl) ?? null) : null),
+    [githubUrl],
+  )
+  const githubImageEntry = useSyncExternalStore(
+    subscribeGithubImage,
+    getGithubImageSnapshot,
+    getServerAvatarSnapshot,
+  )
+
+  // Determine the active candidate URL:
+  // - Noreply addresses use their deterministic GitHub URL directly.
+  // - Standard emails prefer a resolved GitHub URL; while a GitHub lookup is still pending on
+  //   a GitHub repository, wait for it instead of eagerly requesting Gravatar.
+  // - If GitHub has no avatar (or its image fails to load), fall back to Gravatar.
+  let activeUrl: string | null = null
+  if (source.kind === 'github-id' || source.kind === 'github-username') {
+    activeUrl = source.url
+  } else if (source.kind === 'gravatar') {
+    if (githubUrl && !isImageFailed(githubUrl)) {
+      activeUrl = githubUrl
+    } else if (githubEntry !== null || !canLookupGithub) {
+      activeUrl = source.url
+    }
+  }
+
+  const subscribeImage = useCallback(
+    (listener: () => void) => subscribeUrl(activeUrl, listener),
+    [activeUrl],
+  )
+  const getImageSnapshot = useCallback(() => snapshotUrl(activeUrl), [activeUrl])
+  const imageSrc = useSyncExternalStore(subscribeImage, getImageSnapshot, getServerAvatarSnapshot)
+
+  // Queue host GitHub lookup only while the row stays in view and no cached result exists yet.
   useEffect(() => {
-    if (url) requestAvatarLoad(url)
-  }, [url])
+    if (!active || !canLookupGithub || !projectPath || !commitOid || githubEntry !== null) return
+    return enqueueGithubAuthorLookup(projectPath, commitOid, normalized)
+  }, [active, canLookupGithub, commitOid, githubEntry, normalized, projectPath])
 
-  return { url, imageSrc }
+  // Fetch the resolved image via main-process avatar cache (CSP-safe data: URL) only while in view.
+  useEffect(() => {
+    if (!active || !activeUrl) return
+    const existing = imageCache.get(activeUrl)
+    if (existing?.status === 'loaded') return
+    if (existing?.status === 'failed' && Date.now() - existing.at < FAILURE_RETRY_MS) return
+    const timer = setTimeout(() => requestAvatarLoad(activeUrl), IMAGE_LOAD_SETTLE_MS)
+    return () => clearTimeout(timer)
+  }, [active, activeUrl, githubImageEntry])
+
+  return { url: activeUrl, imageSrc }
 }
 
 /** Clears all client-side commit author avatar caches (intended for tests). */
 export function clearCommitAuthorAvatarCache(): void {
   resolvedSourceCache.clear()
+  githubLookupCache.clear()
+  githubInFlightEmails.clear()
+  githubPendingByProject.clear()
+  for (const timer of githubBatchTimers.values()) clearTimeout(timer)
+  githubBatchTimers.clear()
+  githubRpcQueue.length = 0
+  activeGithubRpcs = 0
   imageCache.clear()
   inFlightUrls.clear()
   pendingQueue.length = 0

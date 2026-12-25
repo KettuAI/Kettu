@@ -26,6 +26,7 @@ import {
   type BotChat,
   type BotView,
 } from '@shared/bots'
+import { canStartChat } from '@shared/external-bots'
 import { hostPinScope } from '@shared/session-pin'
 import { planPinMenu } from '@shared/sidebar-pin-model'
 import { mapWslPathToWindows } from '@shared/wsl-path'
@@ -35,6 +36,7 @@ import {
   DropdownMenuSeparator,
 } from '@renderer/components/ui/dropdown-menu'
 import { toast } from '@renderer/components/ui/toast'
+import { chatTitleText } from '@renderer/features/bots/chat-titles'
 import { BotChatDeleteDialog, BotChatRenameDialog } from '@renderer/features/bots/bot-chat-dialogs'
 import { useLocalWslDistroForHost } from '@renderer/features/files/wsl-local'
 import { Glyph, MenuGlyph } from '@renderer/features/shell/glyph'
@@ -44,7 +46,6 @@ import { sortBotChatsByActivity, useBotChatListStore } from '@renderer/stores/bo
 import { botPinOf, useBotGroupsStore } from '@renderer/stores/bot-groups'
 import { useBotsStore } from '@renderer/stores/bots'
 import { hostSupportsSidebarPins, useProjectsStore } from '@renderer/stores/projects'
-import { sessionTitle } from '@renderer/stores/sessions'
 import { openBot, openBotEditor, toggleBotExpanded } from '@renderer/stores/view'
 import {
   botMenuGroups,
@@ -96,7 +97,14 @@ export function BotMenuItems({
     hostSupportsSidebarPins: supportsSidebarPins,
     away,
   })
-  const groups = botMenuGroups({ expandable, ordered, revealable, away })
+  const groups = botMenuGroups({
+    expandable,
+    ordered,
+    revealable,
+    away,
+    external: bot.external !== undefined,
+    noNewChat: !canStartChat(bot),
+  })
 
   const handleTogglePause = () => {
     void useBotsStore
@@ -224,7 +232,7 @@ export function BotMenuItems({
             onClick={onRequestDelete}
           >
             <Glyph icon={Delete02Icon} size={15} />
-            {t('sidebar.menu.delete')}
+            {t(bot.external ? 'external.disconnect.menu' : 'sidebar.menu.delete')}
           </DropdownMenuItem>
         )
     }
@@ -249,6 +257,7 @@ export function BotSubChatMenuItems({
   isDefault,
   openChatCount,
   away,
+  external,
   onRename,
   onSetDefault,
   onArchive,
@@ -258,6 +267,7 @@ export function BotSubChatMenuItems({
   isDefault: boolean
   openChatCount: number
   away: boolean
+  external?: 'main' | 'other'
   onRename: () => void
   onSetDefault: () => void
   onArchive: () => void
@@ -267,7 +277,7 @@ export function BotSubChatMenuItems({
   const isEmpty = chat.sessionId === null
   const canDismiss = !isEmpty || openChatCount > 1
   const canSetDefault = !isDefault && isBotDefaultCandidate(chat)
-  const groups = botSubChatMenuGroups({ isEmpty, canSetDefault, canDismiss, away })
+  const groups = botSubChatMenuGroups({ isEmpty, canSetDefault, canDismiss, away, external })
 
   const renderItem = (item: BotSubChatMenuItem) => {
     const disabled = isBotSubChatMenuItemDisabled(item, { away, canDismiss })
@@ -351,7 +361,7 @@ export function BotSubChatDialogs({
 
   const titleOf = (target: BotChat) => {
     const summary = target.sessionId ? chatSummaries[target.sessionId] : undefined
-    return target.title || (summary ? sessionTitle(summary) : t('chats.untitled'))
+    return chatTitleText(target, summary, t)
   }
 
   const submitRename = (target: BotChat, nextTitle: string): Promise<boolean> =>

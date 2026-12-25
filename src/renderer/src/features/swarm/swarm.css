@@ -333,6 +333,12 @@
     --ui-alc-col: calc(180px * var(--ui-scale));
   }
 }
+/* Room for the upstream before the model's name. */
+@container (min-width: 521px) {
+  .ksw-pane .ui-alc__card:has(.kmp-prov) {
+    --ui-alc-col: calc(244px * var(--ui-scale));
+  }
+}
 /* <= 520px: avatars only. */
 @container (max-width: 520px) {
   .ksw-pane .ui-alc__state {

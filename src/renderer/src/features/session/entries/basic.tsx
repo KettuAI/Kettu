@@ -18,6 +18,7 @@ import { useTranslation } from 'react-i18next'
 import { Trans } from '@renderer/components/trans'
 import type { RoutineRef } from '@shared/routines'
 import { parseGenUiActionNotice } from '@shared/genui'
+import { splitLeadingThinking } from '@shared/leading-thinking'
 import { parseReplyRunNotice } from '@shared/terminal-agent'
 import {
   entryTextLineage,
@@ -67,6 +68,7 @@ import {
   ProtocolConversionFailedActions,
   RecoveredTurnFailedNotice,
 } from './failed-turn'
+import { ExternalAnswerThere, ExternalProactive, ExternalSaid } from './external-marks'
 import { OutOfCreditEnd } from './out-of-credit'
 import { UpdateResumeBlockedNotice } from './update-resume-notice'
 import { WorkflowApprovedNotice } from './workflow-approved-notice'
@@ -149,7 +151,7 @@ export const UserEntry = memo(function UserEntry({
   if (report?.handoff) {
     return (
       <div className={cn('flex flex-col', animation)}>
-        <HandoffResultCard sessionId={sessionId} handoff={report.handoff} />
+        <HandoffResultCard sessionId={sessionId} handoff={report.handoff} at={entry.at} />
         {end && <TurnEndTag stopReason={end.stopReason} durationMs={end.durationMs} />}
       </div>
     )
@@ -184,8 +186,10 @@ export const UserEntry = memo(function UserEntry({
         }
       : null
   const externalInput = Boolean(entry.from || entry.kettu || fallbackBot)
-  const channel = entry.channel && (
+  const channel = entry.channel ? (
     <ChannelSource sessionId={sessionId} channel={entry.channel} at={entry.at} />
+  ) : (
+    <ExternalSaid entry={entry} />
   )
   const sent = attachments.length > 0 && (
     <SentAttachments sessionId={sessionId} entryId={entryId} attachments={attachments} />
@@ -199,7 +203,7 @@ export const UserEntry = memo(function UserEntry({
   )
   // What comes in a card of its own instead of the bubble.
   const card =
-    rest.length === 0 ? null : entry.from ? (
+    rest.length === 0 ? null : entry.from && !entry.from.job ? (
       // A prompt sent by another session's agent or Bot: right-aligned quoted card with sender header.
       <FromSessionCard from={entry.from} sessionId={sessionId}>
         <UserContentView content={rest} sessionId={sessionId} entryId={entryId} markdown />
@@ -318,6 +322,8 @@ export const AgentEntry = memo(function AgentEntry({ sessionId, entryId }: Entry
   const themed = useThemeComponent('thread.reply')
   const entry = useEntry(sessionId, entryId, 'agent')
   const animation = useEntryAnimation(sessionId, entryId)
+  const thoughtExpand = useSettingsStore((s) => s.settings.thread.thoughtExpand)
+  const revealNonce = useFindRevealNonce(sessionId, entryId)
   const writing = useThreadsStore((s) => replicaWritingId(s.replicas[sessionId]) === entryId)
   // A reply shown already written never shows its label, so only one written while shown has the
   // dots, for the label to fade out when it is done.
@@ -340,6 +346,30 @@ export const AgentEntry = memo(function AgentEntry({ sessionId, entryId }: Entry
       </Alert>
     )
   }
+  // Legacy threads recorded before host-side splitting may still store a leading
+  // `<thinking>...</thinking>` block or placeholder in agent markdown. Apply the same rule at
+  // display time without rewriting saved history.
+  const leadingSplit = !entry.streaming ? splitLeadingThinking(entry.markdown) : null
+  const leadingThought = leadingSplit?.thought ?? null
+  const bodyMarkdown = leadingSplit ? leadingSplit.body : entry.markdown
+  const hasBody = bodyMarkdown !== '' || entry.attachments.length > 0 || Boolean(entry.proactive)
+  if (leadingThought === null && !hasBody) return null
+  const thoughtView =
+    leadingThought !== null ? (
+      <ThoughtSummaryView
+        sessionId={sessionId}
+        entryId={entryId}
+        markdown={leadingThought}
+        streaming={false}
+        textLineage={entryTextLineage(entry)}
+        maxHeight={90}
+        defaultOpen={thoughtExpand === 'expanded'}
+        resetKey={thoughtExpand}
+        forceOpenNonce={revealNonce}
+        className={hasBody ? undefined : animation}
+      />
+    ) : null
+  if (!hasBody) return thoughtView
   const writingLabel = t('thread.phase.writing', { count: 1 })
   const own = {
     'data-kettu-slot': 'message-agent',
@@ -349,6 +379,9 @@ export const AgentEntry = memo(function AgentEntry({ sessionId, entryId }: Entry
   }
   const message = (
     <>
+      {entry.proactive && (
+        <ExternalProactive sessionId={sessionId} entryId={entryId} at={entry.at} />
+      )}
       <AIAnswer
         sources={NO_SOURCES}
         answer=""
@@ -364,7 +397,7 @@ export const AgentEntry = memo(function AgentEntry({ sessionId, entryId }: Entry
           <EntryIdContext value={entryId}>
             <ReplyContext value={sessionId}>
               <Markdown
-                markdown={entry.markdown}
+                markdown={bodyMarkdown}
                 streaming={entry.streaming}
                 textLineage={entryTextLineage(entry)}
                 bareJson
@@ -409,8 +442,7 @@ export const AgentEntry = memo(function AgentEntry({ sessionId, entryId }: Entry
       {message}
     </div>
   )
-  if (!themed) return drawn
-  return (
+  const reply = themed ? (
     <ThemedReply
       of={themed}
       sessionId={sessionId}
@@ -420,6 +452,15 @@ export const AgentEntry = memo(function AgentEntry({ sessionId, entryId }: Entry
       root={{ ...own, className: animation }}
       fallback={drawn}
     />
+  ) : (
+    drawn
+  )
+  if (!thoughtView) return reply
+  return (
+    <div className={cn('flex min-w-0 flex-col gap-2', animation)}>
+      {thoughtView}
+      {reply}
+    </div>
   )
 })
 
@@ -581,6 +622,10 @@ export const NoticeEntry = memo(function NoticeEntry({
         className={animation}
       />
     )
+  }
+  if (entry.answerThere) {
+    const { provider } = entry.answerThere
+    return <ExternalAnswerThere title={entry.title} provider={provider} className={animation} />
   }
   const glyph = NOTICE_ICON[entry.severity]
   return (

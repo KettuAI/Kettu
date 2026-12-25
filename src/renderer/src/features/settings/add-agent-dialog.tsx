@@ -29,6 +29,7 @@ import {
   AGENT_NAME_CHARS,
   checkCustomProxyUrl,
   DEFAULT_SETTINGS,
+  normalizeCustomProxyUrl,
   isAgentColor,
   type AgentColor,
   type AgentProxyMode,
@@ -61,6 +62,7 @@ import { providerProblemOf } from './providers/provider-problem-kind'
 import { harnessVersion } from './agent-helpers'
 import {
   LoadingDots,
+  MiddlePath,
   PathText,
   Segmented,
   SetButton,
@@ -229,8 +231,8 @@ export function AddAgentDialog({
   const proxyUrlIssue = proxyMode === 'custom' ? checkCustomProxyUrl(trimmedProxyUrl) : null
   const wrongRanges = wrongBypassRanges(proxyNoProxy)
   const shownProxyIssue =
-    proxyUrlIssue === 'socks-credentials'
-      ? 'socks-credentials'
+    proxyUrlIssue === 'socks-credentials' || proxyUrlIssue === 'path-query-fragment'
+      ? proxyUrlIssue
       : proxyTouched
         ? proxyUrlIssue
         : null
@@ -372,7 +374,11 @@ export function AddAgentDialog({
         proxyMode === 'direct'
           ? { mode: 'direct' }
           : proxyMode === 'custom'
-            ? { mode: 'custom', url: trimmedProxyUrl, noProxy: proxyNoProxy.trim() }
+            ? {
+                mode: 'custom',
+                url: normalizeCustomProxyUrl(trimmedProxyUrl),
+                noProxy: proxyNoProxy.trim(),
+              }
             : null
       const identity = lockedIdentity ?? {
         hostId,
@@ -852,9 +858,10 @@ export function AddAgentDialog({
                         <div className="k-agy-slot">
                           <div className="k-agy-slot__lead">
                             <Icon icon={FolderOpenIcon} size={15} />
-                            <span className="k-agy-slot__title k-mono font-normal text-secondary">
-                              {agySlugPreview(trimmed)}
-                            </span>
+                            <MiddlePath
+                              path={agySlugPreview(trimmed)}
+                              className="k-agy-slot__title k-mono font-normal text-secondary"
+                            />
                           </div>
                           <span className="k-agy-tag">{t('agents.antigravity.autoManaged')}</span>
                         </div>
@@ -1124,7 +1131,9 @@ export function AddAgentDialog({
                       {t(
                         shownProxyIssue === 'socks-credentials'
                           ? 'agents.proxy.socksCredentials'
-                          : 'agents.proxy.invalid',
+                          : shownProxyIssue === 'path-query-fragment'
+                            ? 'agents.proxy.pathQueryFragment'
+                            : 'agents.proxy.invalid',
                       )}
                     </span>
                   ) : proxyMode === 'custom' && wrongRanges.length > 0 ? (

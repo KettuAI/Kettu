@@ -5,11 +5,12 @@ import {
   type CheckRunFailure,
   type GitStatus,
   type GitTools,
+  type MergeBlocker,
   type PullRequest,
   type PullRequestFiles,
 } from '@shared/git'
 import { errorCode, errorMessage, host } from '@renderer/lib/host'
-import { asksMergeOptions, nextStepOf, readyToMerge } from '../next-step'
+import { asksMergeOptions, readyToMerge } from '../next-step'
 import type { MergeState } from '../use-merge-state'
 
 export interface CheckFailuresState {
@@ -217,6 +218,7 @@ export function prPageHasPrimaryAction(
   pr: PullRequest | null,
   gh: GitTools['gh']['state'] | null,
   glab: GitTools['gh']['state'] | null,
+  blocker: MergeBlocker | null = null,
 ): boolean {
   const remoteHost = remoteHostOf(status.remote)
   if (!remoteHost) return !status.remote
@@ -232,8 +234,8 @@ export function prPageHasPrimaryAction(
     return target !== null && status.head.branch !== target
   }
   if (pr.checks.state === 'failing') return true
-  if (readyToMerge(pr, null) && asksMergeOptions(pr)) {
-    return nextStepOf(status, pr, null, null).kind === 'merge'
+  if (readyToMerge(pr, blocker) && asksMergeOptions(pr)) {
+    return true
   }
   return false
 }

@@ -41,7 +41,8 @@ import {
   useAgentProvidersStore,
   useHostModelProviders,
 } from '@renderer/stores/agent-providers'
-import { modelGroups, modelName, pinnedValue, rowValue } from './model-picker-options'
+import { modelGroups, modelName, pinnedFace, pinnedValue, rowValue } from './model-picker-options'
+import { ModelRadioGroups } from './model-radio-groups'
 import { resolveSessionTitleConstraintsCommit } from '@shared/settings-draft-input'
 import { BlockLine } from './rows'
 import { useApply } from './use-apply'
@@ -112,6 +113,7 @@ function useLightModelAgents() {
       menuAgents(s.order, s.byId).filter((a) => !a.uninstalled && a.id !== 'fake-agent'),
     ),
   )
+  const accounts = useScopedAgentsStore((s) => s.byId)
   const [agentsState, setAgentsState] = useState<{
     status: 'loading' | 'loaded' | 'error'
     list: LightAgent[]
@@ -163,6 +165,7 @@ function useLightModelAgents() {
     firstReads,
     hostProviders,
     hostProviderConfigs,
+    accounts,
     agents,
     hiddenAgents,
     hiddenAgentsList,
@@ -181,6 +184,7 @@ function PinnedModelMenuGroup({
   firstReads,
   hostProviders,
   hostProviderConfigs,
+  accounts,
   agents,
   hiddenAgents,
   hiddenAgentsList,
@@ -192,6 +196,7 @@ function PinnedModelMenuGroup({
   firstReads: Partial<Record<string, { reading?: boolean }>>
   hostProviders: readonly ModelProvider[]
   hostProviderConfigs: Partial<Record<AgentId, AgentProvidersConfig>>
+  accounts: Partial<Record<AgentId, AgentStatus>>
   agents: LightAgent[] | null
   hiddenAgents: AgentStatus[]
   hiddenAgentsList: string | null
@@ -211,6 +216,7 @@ function PinnedModelMenuGroup({
             agentId: agent.agentId,
             providers: hostProviders,
             config: hostProviderConfigs[agent.agentId],
+            account: accounts[agent.agentId]?.account,
             officialLabel: t('agents.modelProviders.officialDefault'),
           })
           const cleared = clearedBoundProvidersFor(
@@ -244,31 +250,10 @@ function PinnedModelMenuGroup({
                     onPick(agent.agentId, picked.slice(agent.agentId.length + 1))
                   }
                 >
-                  {groups.map(({ key, group, showHeader, models }) => (
-                    <DropdownMenuGroup key={key}>
-                      {showHeader && <DropdownMenuLabel>{group}</DropdownMenuLabel>}
-                      {models.map((model) => {
-                        const rowTitle =
-                          model.rawModelId && model.rawModelId !== model.label
-                            ? `${model.label} · ${model.rawModelId}`
-                            : model.label
-                        return (
-                          <DropdownMenuRadioItem
-                            key={model.value}
-                            value={pinnedValue(agent.agentId, model.value)}
-                            title={rowTitle}
-                          >
-                            <span className="min-w-0 flex-1 truncate">{model.label}</span>
-                            {model.disambiguator && (
-                              <span className="max-w-32 shrink-0 truncate text-hint text-tertiary">
-                                {model.disambiguator}
-                              </span>
-                            )}
-                          </DropdownMenuRadioItem>
-                        )
-                      })}
-                    </DropdownMenuGroup>
-                  ))}
+                  <ModelRadioGroups
+                    groups={groups}
+                    valueOf={(model) => pinnedValue(agent.agentId, model.value)}
+                  />
                 </DropdownMenuRadioGroup>
                 {cleared.length > 0 && (
                   <>
@@ -307,6 +292,7 @@ export function LightModelChoice({ label }: { label: string }) {
     firstReads,
     hostProviders,
     hostProviderConfigs,
+    accounts,
     agents,
     hiddenAgents,
     hiddenAgentsList,
@@ -324,12 +310,14 @@ export function LightModelChoice({ label }: { label: string }) {
         agentId: pinned.agentId,
         providers: hostProviders,
         config: hostProviderConfigs[pinned.agentId],
+        account: accounts[pinned.agentId]?.account,
         officialLabel: t('agents.modelProviders.officialDefault'),
       }
     : undefined
-  const shown = pinned
-    ? `${agentName(pinned.agentId, hostId)} · ${modelName(options[pinned.agentId], pinned.model, pinnedProviderCtx) ?? pinned.model}`
-    : t(`general.lightModel.${value.mode}`)
+  const named = pinned ? modelName(options[pinned.agentId], pinned.model, pinnedProviderCtx) : null
+  const face = pinned
+    ? pinnedFace(agentName(pinned.agentId, hostId), named, pinned.model)
+    : { value: t(`general.lightModel.${value.mode}`) }
   const unavailable =
     pinned && agents !== null && !agents.some((agent) => agent.agentId === pinned.agentId)
       ? t('general.lightModel.unavailable', { agent: agentName(pinned.agentId, hostId) })
@@ -344,7 +332,7 @@ export function LightModelChoice({ label }: { label: string }) {
         <DropdownMenuTrigger className="ui-ss-select k-select" aria-label={label}>
           <SelectFace
             mark={pinned ? <AgentMark agent={pinned.agentId} hostId={hostId} /> : undefined}
-            value={shown}
+            {...face}
           />
         </DropdownMenuTrigger>
         <DropdownMenuContent align="end" className="w-64">
@@ -371,6 +359,7 @@ export function LightModelChoice({ label }: { label: string }) {
             firstReads={firstReads}
             hostProviders={hostProviders}
             hostProviderConfigs={hostProviderConfigs}
+            accounts={accounts}
             agents={agents}
             hiddenAgents={hiddenAgents}
             hiddenAgentsList={hiddenAgentsList}
@@ -432,6 +421,7 @@ export function ThinkingTranslationModelChoice({
     firstReads,
     hostProviders,
     hostProviderConfigs,
+    accounts,
     agents,
     hiddenAgents,
     hiddenAgentsList,
@@ -450,15 +440,15 @@ export function ThinkingTranslationModelChoice({
         agentId: pinned.agentId,
         providers: hostProviders,
         config: hostProviderConfigs[pinned.agentId],
+        account: accounts[pinned.agentId]?.account,
         officialLabel: t('agents.modelProviders.officialDefault'),
       }
     : undefined
-  const pinnedDisplayName = pinned
-    ? modelName(options[pinned.agentId], pinned.model, pinnedProviderCtx)
-    : null
-  const shown = pinned
-    ? `${agentName(pinned.agentId, hostId)} · ${pinnedDisplayName ?? pinned.model}`
-    : t('general.thinkingTranslationModel.follow')
+  const named = pinned ? modelName(options[pinned.agentId], pinned.model, pinnedProviderCtx) : null
+  const pinnedDisplayName = named && [named.origin, named.name].filter(Boolean).join(' · ')
+  const face = pinned
+    ? pinnedFace(agentName(pinned.agentId, hostId), named, pinned.model)
+    : { value: t('general.thinkingTranslationModel.follow') }
   const pinnedAgentListed =
     pinned !== null && agents !== null && agents.some((agent) => agent.agentId === pinned.agentId)
   const pinnedGroups = pinned ? modelGroups(options[pinned.agentId], pinnedProviderCtx) : []
@@ -492,7 +482,7 @@ export function ThinkingTranslationModelChoice({
         >
           <SelectFace
             mark={pinned ? <AgentMark agent={pinned.agentId} hostId={hostId} /> : undefined}
-            value={shown}
+            {...face}
           />
         </DropdownMenuTrigger>
         <DropdownMenuContent align="end" className="w-64">
@@ -514,6 +504,7 @@ export function ThinkingTranslationModelChoice({
             firstReads={firstReads}
             hostProviders={hostProviders}
             hostProviderConfigs={hostProviderConfigs}
+            accounts={accounts}
             agents={agents}
             hiddenAgents={hiddenAgents}
             hiddenAgentsList={hiddenAgentsList}

@@ -146,10 +146,16 @@ import {
   NO_SYSTEM_ENCRYPTION,
   prepareDataFolder,
 } from './key'
-import { applyDaemonProcessProxy, ownRelayBypassUrls, proxiedFetch } from './proxy'
+import {
+  applyDaemonProcessProxy,
+  ownRelayBypassUrls,
+  proxiedFetch,
+  validateDaemonCustomProxy,
+} from './proxy'
 import { buildProxyReport } from './proxy-cli'
 import { createDaemonNativePlugins, type DaemonNativePlugins } from './native-plugins'
 import { keyPath, logFolderPath } from './paths'
+import { buildDaemonStartupSummary, type DaemonStartupSummary } from './run-output'
 import { clearRuntimeDaemonRecord, writeRuntimeDaemonRecord } from './runtime'
 import { clearReports, daemonReport, reportsFolder, submitBundle } from './problem-report'
 import { RESUME_CACHE_DIR_NAME } from './package-download'
@@ -223,6 +229,8 @@ export interface RunningDaemon {
   stop(): Promise<void>
   /** 无头守护进程托管的 Tier 3 原生插件运行时（自动屏蔽桌面专属插件）。 */
   readonly nativePlugins: DaemonNativePlugins
+  /** Startup summary for `kettu run` stdout reporting. */
+  readonly summary: DaemonStartupSummary
 }
 
 export interface DaemonStorageCleanupOptions {
@@ -713,6 +721,8 @@ export async function startDaemon(options: DaemonOptions): Promise<RunningDaemon
     },
     'proxy.set': async ({ proxy }) => {
       starting()
+      const problem = validateDaemonCustomProxy(proxy)
+      if (problem) throw new ControlError('invalid_params', problem)
       changeSettings({ proxy })
       syncProcessProxy()
       await settings.flush()
@@ -1918,6 +1928,15 @@ export async function startDaemon(options: DaemonOptions): Promise<RunningDaemon
     let stopped: Promise<void> | null = null
     return {
       nativePlugins,
+      summary: buildDaemonStartupSummary({
+        version: options.version,
+        pid: process.pid,
+        dataPath: options.dataPath,
+        controlSocket: options.controlSocket,
+        remote: settings.get().remote,
+        signedIn: signedIn(),
+        accessKeys: accessKeyStore.current(),
+      }),
       stop: () => {
         stopped ??= (async () => {
           stopping = true

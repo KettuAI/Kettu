@@ -11,6 +11,7 @@ import { useTranslation } from 'react-i18next'
 import type { AgentStatus } from '@shared/agent-host'
 import {
   CONTEXT_WINDOW_PRESETS,
+  encodeProviderModelChoice,
   formatContextTokens,
   isProviderConversionEnabled,
   resolveProviderRoute,
@@ -23,6 +24,7 @@ import { offeredProviderModels, type ModelProvider } from '@shared/providers'
 import type { HarnessId } from '@shared/thread'
 import { Icon } from '@renderer/components/affect/app-shell'
 import { ProviderMark } from '@renderer/components/providers/provider-mark'
+import { listedOrigins } from '@renderer/features/agents/model-origins'
 import { ProtocolBridgeRowStatus } from './agent-protocol-bridge-status'
 import { SettingSelect, SettingSwitch } from './controls'
 import { openHostSettingsItem } from './host-sections'
@@ -74,12 +76,23 @@ function AgentProviderSettings({
   // A provider the agent does not use has nothing to set until its switch is on.
   const locked = busy || !binding
 
+  const origins = listedOrigins({
+    lists: null,
+    account: null,
+    ownName: '',
+    bound: [{ provider }],
+  })
+
   const modelField = (label: string, key: 'fastModel' | 'subagentModel') => {
     const chosen = binding?.[key]
-    const models = offeredProviderModels(provider).map(({ id, name }) => ({
-      value: id,
-      label: name || id,
-    }))
+    const models = offeredProviderModels(provider).map(({ id, name }) => {
+      const upstream = origins.get(encodeProviderModelChoice(provider.id, id))?.upstream
+      return {
+        value: id,
+        label: name || id,
+        ...(upstream ? { lead: upstream, hint: upstream } : {}),
+      }
+    })
     return (
       <SettingsField label={label}>
         <SettingSelect

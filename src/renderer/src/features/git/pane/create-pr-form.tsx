@@ -34,6 +34,7 @@ import { Textarea } from '@renderer/components/ui/textarea'
 import { Tooltip, TooltipContent, TooltipTrigger } from '@renderer/components/ui/tooltip'
 import { Glyph } from '@renderer/features/shell/glyph'
 import { errorMessage, host } from '@renderer/lib/host'
+import { collectPartialFileCommits } from '@renderer/stores/git-partial-selection'
 import { isMod } from '@renderer/lib/platform'
 import { cn } from '@renderer/lib/utils'
 import {
@@ -50,6 +51,7 @@ import { normalizeRepoPathKey } from '@renderer/stores/project-repos'
 import { panelSession } from '@renderer/stores/view'
 import { GitBar } from '../parts/bar'
 import { GitButton, GitIconButton } from '../parts/button'
+import { GIT_MENU_CLASS } from '../parts/menu'
 import { showCreatedPr } from '../steps'
 import { lastLine, pullRequestHead, pushRequest, pushTargetOf } from '../sync'
 import { checkSelection, notIncluded, tickedFiles, type CommitSelection } from './commit-selection'
@@ -136,7 +138,7 @@ export function PrCreateHeaderTools({ status }: { status: GitStatus }) {
           </span>
           <Glyph icon={UnfoldMoreIcon} size={12} className="shrink-0 text-tertiary" />
         </SelectTrigger>
-        <SelectContent>
+        <SelectContent className={GIT_MENU_CLASS}>
           <SelectGroup>
             {choices.map((name) => (
               <SelectItem key={name} value={name}>
@@ -316,7 +318,12 @@ function CreatePullRequestForm({
         if (alive.current) setWritingCommit(false)
         return
       }
-      const written = await host('git.commitMessage', { projectPath, paths: check.paths })
+      const partialFiles = collectPartialFileCommits(projectPath, check.paths)
+      const written = await host('git.commitMessage', {
+        projectPath,
+        paths: check.paths,
+        ...(partialFiles.length > 0 ? { partialFiles } : {}),
+      })
       if (!alive.current) return
       setCommitMsg(written)
       setWritingCommit(false)

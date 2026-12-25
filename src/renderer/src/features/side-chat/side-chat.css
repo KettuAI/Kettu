@@ -607,9 +607,10 @@
   background: color-mix(in srgb, var(--control-on) 13%, transparent);
   color: var(--control-on);
 }
+/* Wraps as if no wider than this, then takes the room that is left to say where the model is from. */
 .kc-ctrl--model {
-  flex: 0 1 auto;
-  max-width: calc(164px * var(--ui-scale));
+  flex: 1 1 calc(164px * var(--ui-scale));
+  max-width: max-content;
 }
 .kc-ctrl--effort {
   flex: 0 1 auto;

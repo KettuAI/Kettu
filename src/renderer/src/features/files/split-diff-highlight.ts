@@ -186,7 +186,6 @@ export function useSplitDiffHighlights({
   visibleRight: LineRangeWindow
 }): SplitDiffHighlights {
   const dark = useDark()
-  const theme = useThemesStore((s) => s.shown)
   const codeThemes = useThemesStore((s) => s.codeThemes)
   const language = useMemo(() => languageFromFilePath(path), [path])
   const [modulesReady, setModulesReady] = useState(() => loadedModules !== null)
@@ -204,6 +203,14 @@ export function useSplitDiffHighlights({
     left: EMPTY_SIDE,
     right: EMPTY_SIDE,
   }))
+
+  const mountedRef = useRef(true)
+  useEffect(() => {
+    mountedRef.current = true
+    return () => {
+      mountedRef.current = false
+    }
+  }, [])
 
   const trackerRef = useRef<RequestTracker>({
     key: '',
@@ -233,7 +240,7 @@ export function useSplitDiffHighlights({
   useEffect(() => {
     if (language === 'text' || !modulesReady || !loadedModules) return
     const modules = loadedModules
-    let cancelled = false
+    const activeTheme = useThemesStore.getState().shown
 
     let tracker = trackerRef.current
     if (
@@ -254,7 +261,7 @@ export function useSplitDiffHighlights({
     }
 
     const commitFull = (side: 'left' | 'right', rows: ChunkRows) => {
-      if (cancelled || trackerRef.current !== tracker) return
+      if (!mountedRef.current || trackerRef.current !== tracker) return
       setSnapshot((prev) => {
         const base =
           prev.key === cacheKey && prev.oldLines === oldLines && prev.newLines === newLines
@@ -267,7 +274,7 @@ export function useSplitDiffHighlights({
     }
 
     const commitChunk = (side: 'left' | 'right', chunkIdx: number, rows: ChunkRows) => {
-      if (cancelled || trackerRef.current !== tracker) return
+      if (!mountedRef.current || trackerRef.current !== tracker) return
       setSnapshot((prev) => {
         const base =
           prev.key === cacheKey && prev.oldLines === oldLines && prev.newLines === newLines
@@ -296,7 +303,7 @@ export function useSplitDiffHighlights({
         else tracker.rightFull = true
 
         const code = lines.map(stripLineEol).join('\n')
-        const sync = runPluginHighlight(modules, code, language, theme, (tokenized) =>
+        const sync = runPluginHighlight(modules, code, language, activeTheme, (tokenized) =>
           commitFull(side, tokenized),
         )
         if (sync) queueMicrotask(() => commitFull(side, sync))
@@ -330,7 +337,7 @@ export function useSplitDiffHighlights({
           return rows
         }
 
-        const sync = runPluginHighlight(modules, slice.code, language, theme, (tokenized) =>
+        const sync = runPluginHighlight(modules, slice.code, language, activeTheme, (tokenized) =>
           commitChunk(side, chunkIdx, extract(tokenized)),
         )
         if (sync) queueMicrotask(() => commitChunk(side, chunkIdx, extract(sync)))
@@ -339,15 +346,10 @@ export function useSplitDiffHighlights({
 
     requestSide('left', oldLines, leftStart, leftEnd)
     requestSide('right', newLines, rightStart, rightEnd)
-
-    return () => {
-      cancelled = true
-    }
   }, [
     cacheKey,
     language,
     modulesReady,
-    theme,
     oldLines,
     newLines,
     leftStart,

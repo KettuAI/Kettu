@@ -139,6 +139,7 @@ const LIVE_METHODS: ReadonlySet<string> = new Set<HostMethod>([
   'ssh.revokeLease',
   'ssh.stopForward',
   'ssh.cancelDraftProbe',
+  'git.cancelGraph',
   'ssh.claimSignIn',
   'ssh.answerSignIn',
 ])

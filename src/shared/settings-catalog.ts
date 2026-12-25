@@ -47,6 +47,7 @@ import {
   isTrayIconColor,
   MAX_FONT_FAMILY_CHARS,
   MAX_SESSION_TITLE_CONSTRAINTS_CHARS,
+  normalizeCustomProxyUrl,
   normalizeTrayIconColor,
   type UserFontRole,
   NEW_SESSION_LISTS,
@@ -1677,16 +1678,6 @@ const ENTRIES = {
     kind: 'info',
     on: (ctx) => ctx.desktop && ctx.cloud,
   },
-  'account.plan': {
-    section: 'account',
-    row: 'plan',
-    name: 'account.plan.name',
-    description: 'account.plan.description',
-    keywords: 'account.plan.keywords',
-    part: 'desktop',
-    kind: 'info',
-    on: (ctx) => ctx.desktop && ctx.cloud,
-  },
   'account.devices': {
     section: 'account',
     row: 'devices',
@@ -2281,7 +2272,7 @@ const ENTRIES = {
         browser: {
           proxy: {
             mode: 'custom',
-            url: normalized,
+            url: normalizeCustomProxyUrl(normalized),
             noProxy,
           },
         },
@@ -2707,7 +2698,7 @@ const ENTRIES = {
       const noProxy = existing?.mode === 'custom' ? existing.noProxy : ''
       const next: AgentProxySettings = {
         mode: 'custom',
-        url: normalized,
+        url: normalizeCustomProxyUrl(normalized),
         noProxy,
       }
       return { agentProxies: { [agentId]: next } }
@@ -3850,7 +3841,8 @@ const ENTRIES = {
     kind: 'text',
     chars: 2048,
     // A proxy with a password is set on the page, so none goes through an agent or its thread.
-    check: (value) => value === '' || !hasCredentials(value),
+    check: (value) =>
+      value === '' || (!hasCredentials(value) && checkCustomProxyUrl(value) === null),
     get: (file) => (file.proxy.mode === 'custom' ? redactProxyCredentials(file.proxy.url) : ''),
     patch: (value, file) => {
       const url = typeof value === 'string' ? value.trim() : ''
@@ -3860,7 +3852,7 @@ const ENTRIES = {
       return {
         proxy: {
           mode: 'custom',
-          url,
+          url: normalizeCustomProxyUrl(url),
           noProxy,
           ...(applyToBrowser ? { applyToBrowser: true } : {}),
         },
@@ -4217,6 +4209,10 @@ const ENTRIES = {
   'shortcuts.focusComposer': customShortcut('focusComposer'),
   'shortcuts.sideChat': customShortcut('sideChat'),
   'shortcuts.toggleTerminal': customShortcut('toggleTerminal'),
+  'shortcuts.gitCommit': customShortcut('gitCommit'),
+  'shortcuts.gitCommitAndPush': customShortcut('gitCommitAndPush'),
+  'shortcuts.gitNextChange': customShortcut('gitNextChange'),
+  'shortcuts.gitPreviousChange': customShortcut('gitPreviousChange'),
 } as const satisfies Record<string, CatalogEntry>
 
 export type SettingId = keyof typeof ENTRIES

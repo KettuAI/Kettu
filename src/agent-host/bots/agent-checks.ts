@@ -1,7 +1,7 @@
 // Whether an agent may run a Bot.
 
 import type { AgentStatus } from '@shared/agent-host'
-import type { AgentId } from '@shared/agents'
+import { isExternalAgent, type AgentId } from '@shared/agents'
 import type { BotChangeFailReason } from '@shared/bots'
 import { unattendedLimits } from '@shared/plan-limits'
 import type { HostSettings } from '@shared/settings'
@@ -28,6 +28,12 @@ export function assertBotAgentUsable(
   agents: readonly AgentStatus[],
   settings: HostSettings,
 ): void {
+  if (isExternalAgent(agentId)) {
+    throw botChangeError(
+      'agent_unusable',
+      invalidParams('An external account only answers as its own Bot.'),
+    )
+  }
   if (settings.disabledAgents.includes(agentId)) {
     throw botChangeError(
       'agent_unusable',

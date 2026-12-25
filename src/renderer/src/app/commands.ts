@@ -8,6 +8,7 @@ import {
 import { emitAppEvent } from '@renderer/app/events'
 import { toast } from '@renderer/components/ui/toast'
 import { openBotChat } from '@renderer/features/bots/open-bot-chat'
+import { runGitMenuAction } from '@renderer/features/git/git-menu'
 import { askRemoveDevice } from '@renderer/features/settings/device-remove'
 import { openMarketplaceLink } from '@renderer/features/marketplace/open-link'
 import { openOverviewDecision } from '@renderer/features/overview/use-overview'
@@ -246,6 +247,9 @@ export function useAppCommands(): void {
           break
         case 'toggle-side-panel':
           toggleActiveSidePanel()
+          break
+        case 'git':
+          runGitMenuAction(command.action)
           break
         case 'open-session':
           coordinator.submit(command)

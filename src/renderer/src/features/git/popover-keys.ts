@@ -94,3 +94,17 @@ export function fetchedText(status: GitStatus, now: number, t: TFunction<'git'>)
     ? t('sync.fetched', { when: longAgo(status.lastFetchedAt, now) })
     : t('sync.neverFetched')
 }
+
+/** Formats an in-progress git operation with its step counter (e.g. `Rebase 2 / 4`, `Cherry-pick 2 of 3`). */
+export function operationStatusText(
+  operation: NonNullable<GitStatus['operation']>,
+  t: TFunction<'git'>,
+): string {
+  const name = t(`next.operation.${operation.kind}`)
+  if (!operation.step) return name
+  const [current, total] = operation.step
+  if (operation.kind === 'cherry-pick' || operation.kind === 'revert') {
+    return `${name} ${t('pane.operation.step', { current, total })}`
+  }
+  return `${name} ${current} / ${total}`
+}

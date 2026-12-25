@@ -11,14 +11,19 @@ import {
 } from 'react'
 import { DIFFS_TAG_NAME } from '@pierre/diffs'
 import type { ChangedFile } from '@shared/git'
+import { matchesShortcutEvent, resolveShortcut } from '@shared/shortcuts'
 import { conflictsFirst } from '@renderer/features/git/change-order'
 import { openChangeDiff } from '@renderer/features/git/open-change-diff'
 import { usePullRequestFilesByUrl } from '@renderer/features/git/pane/pr-data'
 import { buildGitFileTree, flattenGitFileTree } from '@renderer/features/git/parts/file-tree-model'
 import { useChanges, useCommit } from '@renderer/features/git/use-git-data'
+import { host } from '@renderer/lib/host'
 import { dialogOpen } from '@renderer/lib/overlay-layers'
+import { platform } from '@renderer/lib/platform'
+import { isShortcutRecordingActive } from '@renderer/lib/shortcuts'
 import { diffId, diffKey, type DiffTarget } from '@renderer/stores/files'
 import { useGitStore } from '@renderer/stores/git'
+import { useSettingsStore } from '@renderer/stores/settings'
 import { frameChange, rowsOfChange, type DiffChanges } from './diff-changes'
 import type { SplitDiffHandle } from './split-diff'
 
@@ -32,7 +37,7 @@ let landing: { key: string; from: 'first' | 'last' } | null = null
 
 const keyOf = (
   projectPath: string,
-  target: Pick<DiffTarget, 'path' | 'ref' | 'baseRef' | 'repoPath'>,
+  target: Pick<DiffTarget, 'path' | 'ref' | 'baseRef' | 'repoPath' | 'toWorkingTree'>,
 ) => diffKey(projectPath, diffId(target))
 
 /** Forgets a landing its file has no change for, such as a renamed or a binary one. */
@@ -55,19 +60,64 @@ export interface DiffFiles {
  * The files around a diff's own: of the working tree, or of the commit it shows. Without `steps`,
  * as in a dialog, which has no tab to show another file in, it names none to go to.
  */
-export function useDiffFiles(projectPath: string, diff: DiffTarget, steps: boolean): DiffFiles {
-  const { path, ref, baseRef, prUrl, repoPath } = diff
+export function useDiffFiles(
+  projectPath: string,
+  diff: DiffTarget,
+  steps: boolean,
+  onNavigateFile?: (file: ChangedFile) => void,
+): DiffFiles {
+  const { path, ref, baseRef, prUrl, prBase, prHead, repoPath, toWorkingTree } = diff
   const repository = repoPath ?? projectPath
   const isPrDiff = !!prUrl && !!baseRef && ref !== null
   const status = useGitStore((s) => s.status[repository])
+  const updatedAt = status?.updatedAt ?? 0
+  const comparingWorkingTree = ref !== null && toWorkingTree === true
+  const comparingCommits = ref !== null && !!baseRef && !isPrDiff && !comparingWorkingTree
   const changes = useChanges(repository, ref === null)
-  const commit = useCommit(repository, ref ?? '', ref !== null && !isPrDiff)
+  const commit = useCommit(
+    repository,
+    ref ?? '',
+    ref !== null && !isPrDiff && !comparingWorkingTree && !comparingCommits,
+  )
   const prFiles = usePullRequestFilesByUrl(repository, prUrl ?? null, ref, isPrDiff)
+  const compareKey = comparingWorkingTree
+    ? `wt\0${repository}\0${ref}`
+    : comparingCommits
+      ? `range\0${repository}\0${baseRef}\0${ref}`
+      : ''
+  const [compareState, setCompareState] = useState<{
+    key: string
+    files: ChangedFile[] | null
+  }>({ key: '', files: null })
+
+  useEffect(() => {
+    if (!ref || (!comparingWorkingTree && !comparingCommits)) return
+    let live = true
+    const load = comparingWorkingTree
+      ? host('git.compareWorkingTree', { projectPath: repository, oid: ref })
+      : host('git.compareCommits', { projectPath: repository, base: baseRef!, head: ref })
+    load.then(
+      (list) => live && setCompareState({ key: compareKey, files: list }),
+      () =>
+        live &&
+        setCompareState((prev) =>
+          prev.key === compareKey ? prev : { key: compareKey, files: [] },
+        ),
+    )
+    return () => {
+      live = false
+    }
+  }, [comparingWorkingTree, comparingCommits, compareKey, baseRef, ref, repository, updatedAt])
+
   const listed = isPrDiff
     ? (prFiles.data?.files ?? null)
     : ref === null
       ? changes.data
-      : (commit.data?.files ?? null)
+      : comparingWorkingTree || comparingCommits
+        ? compareState.key === compareKey
+          ? compareState.files
+          : null
+        : (commit.data?.files ?? null)
   const files = useMemo(() => {
     if (!listed) return null
     const byPath = new Map<string, ChangedFile>()
@@ -89,20 +139,43 @@ export function useDiffFiles(projectPath: string, diff: DiffTarget, steps: boole
       const file = at < 0 ? undefined : files?.[index]
       if (!steps || !file || !status) return null
       return () => {
-        landing = { key: keyOf(projectPath, { path: file.path, ref, baseRef, repoPath }), from }
+        landing = {
+          key: keyOf(projectPath, {
+            path: file.path,
+            ref,
+            baseRef,
+            repoPath,
+            ...(comparingWorkingTree && { toWorkingTree: true }),
+          }),
+          from,
+        }
+        if (onNavigateFile) {
+          onNavigateFile(file)
+          return
+        }
         openChangeDiff(status, file, ref, {
           preview: true,
           fromPanel: true,
           ...(baseRef && { baseRef }),
           ...(prUrl && { prUrl }),
+          ...(prBase && { prBase }),
+          ...(prHead && { prHead }),
+          ...(comparingWorkingTree && { toWorkingTree: true }),
           ...(repoPath && { panelProjectPath: projectPath }),
         })
       }
     }
     return {
       listed: files && at >= 0,
-      parent: isPrDiff ? (baseRef ?? null) : (commit.data?.parents?.[0] ?? null),
-      subject: isPrDiff ? null : (commit.data?.subject ?? null),
+      parent: comparingWorkingTree
+        ? null
+        : isPrDiff || comparingCommits
+          ? (baseRef ?? null)
+          : (commit.data?.parents?.[0] ?? null),
+      subject:
+        comparingWorkingTree || isPrDiff || comparingCommits
+          ? null
+          : (commit.data?.subject ?? null),
       previous: to(at - 1, 'last'),
       next: to(at + 1, 'first'),
     }
@@ -114,10 +187,15 @@ export function useDiffFiles(projectPath: string, diff: DiffTarget, steps: boole
     ref,
     baseRef,
     prUrl,
+    prBase,
+    prHead,
     isPrDiff,
     repoPath,
     projectPath,
     commit.data,
+    onNavigateFile,
+    comparingWorkingTree,
+    comparingCommits,
   ])
 }
 
@@ -127,6 +205,8 @@ export interface ChangeStepper {
   goTo: (index: number) => void
   /** Marks a change active without scrolling (e.g. clicking a change block in split view). */
   select: (index: number) => void
+  /** Clears the active change outline without scrolling. */
+  clear: () => void
   /** Notifies the stepper when the scroller moves so manual scrolling clears the active outline. */
   onScroll: (scrollTop: number) => void
   /** Goes to the change after or before; false where there is none left in this file. */
@@ -201,6 +281,15 @@ export function useChangeStepper(
     },
     [isSplit, list, rootOf, scrollerRef],
   )
+
+  const clear = useCallback(() => {
+    at.current = null
+    setCurrent(null)
+    if (!isSplit) {
+      const root = rootOf()
+      if (root) frameChange(root, null)
+    }
+  }, [isSplit, rootOf])
 
   const onScroll = useCallback(
     (scrollTop: number) => {
@@ -277,25 +366,131 @@ export function useChangeStepper(
   useLayoutEffect(drawn, [drawn])
 
   return useMemo(
-    () => ({ current, goTo, select, onScroll, step, drawn }),
-    [current, goTo, select, onScroll, step, drawn],
+    () => ({ current, goTo, select, clear, onScroll, step, drawn }),
+    [current, goTo, select, clear, onScroll, step, drawn],
   )
 }
 
 const VIEW = '[data-diff-tab]'
+const TERMINAL_SELECTOR = '.xterm, [data-terminal], [data-bottom-terminal]'
 
-/** F7 and Shift+F7 go through the changes of the diff in view, or of the one that has the focus. */
+export interface ActiveDiffStepper {
+  canPrevious: boolean
+  canNext: boolean
+  step: (direction: StepDirection) => void
+}
+
+interface RegisteredDiffStepper extends ActiveDiffStepper {
+  view: RefObject<HTMLElement | null>
+}
+
+const registeredSteppers = new Set<RegisteredDiffStepper>()
+const stepperListeners = new Set<() => void>()
+
+function notifyDiffSteppers(): void {
+  for (const listener of stepperListeners) listener()
+}
+
+/** Subscribes to changes in mounted diff tabs and their next/previous change availability. */
+export function subscribeDiffStepper(listener: () => void): () => void {
+  stepperListeners.add(listener)
+  return () => {
+    stepperListeners.delete(listener)
+  }
+}
+
+function hasBlockingDialog(ignoreSearch: boolean): boolean {
+  if (!ignoreSearch) return dialogOpen()
+  if (typeof document === 'undefined') return false
+  for (const el of document.querySelectorAll<HTMLElement>(
+    '[role="dialog"], [role="alertdialog"]',
+  )) {
+    if (el.closest('[data-kettu-region="search"]')) continue
+    if (el.checkVisibility({ visibilityProperty: true })) return true
+  }
+  return false
+}
+
+/**
+ * Returns the currently visible diff tab's stepper using the same focus and dialog rules as
+ * `useStepKeys`, or null when no diff tab can be stepped right now.
+ */
+export function activeDiffStepper(options?: { ignoreSearch?: boolean }): ActiveDiffStepper | null {
+  if (typeof document === 'undefined' || registeredSteppers.size === 0) return null
+  const ignoreSearch = options?.ignoreSearch === true
+  const blocking = hasBlockingDialog(ignoreSearch)
+  const candidates: { entry: RegisteredDiffStepper; el: HTMLElement }[] = []
+  for (const entry of registeredSteppers) {
+    const el = entry.view.current
+    if (!el || !el.isConnected || !el.checkVisibility()) continue
+    const inDialog = el.closest('[role=dialog]') !== null
+    if (blocking ? !inDialog : inDialog) continue
+    candidates.push({ entry, el })
+  }
+  if (candidates.length === 0) return null
+  const active = document.activeElement
+  const chosen =
+    (active ? candidates.find(({ el }) => el.contains(active)) : undefined) ?? candidates[0]!
+  return {
+    canPrevious: chosen.entry.canPrevious,
+    canNext: chosen.entry.canNext,
+    step: chosen.entry.step,
+  }
+}
+
+/** Registers a mounted diff preview so the Git menu and command palette can step its changes. */
+export function useRegisterDiffStepper(
+  view: RefObject<HTMLElement | null>,
+  canPrevious: boolean,
+  canNext: boolean,
+  step: (direction: StepDirection) => void,
+): void {
+  const entryRef = useRef<RegisteredDiffStepper | null>(null)
+  useEffect(() => {
+    const entry: RegisteredDiffStepper = { view, canPrevious, canNext, step }
+    entryRef.current = entry
+    registeredSteppers.add(entry)
+    notifyDiffSteppers()
+    return () => {
+      registeredSteppers.delete(entry)
+      if (entryRef.current === entry) entryRef.current = null
+      notifyDiffSteppers()
+    }
+    // Register once per mounted view ref; capability and callback updates run below.
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- view ref is stable across renders
+  }, [view])
+
+  useEffect(() => {
+    const entry = entryRef.current
+    if (!entry) return
+    const changed = entry.canPrevious !== canPrevious || entry.canNext !== canNext
+    entry.canPrevious = canPrevious
+    entry.canNext = canNext
+    entry.step = step
+    if (changed) notifyDiffSteppers()
+  }, [canPrevious, canNext, step])
+}
+
+/** Next/Previous change shortcuts (F7 / Shift+F7 by default) step through the active diff view. */
 export function useStepKeys(
   view: RefObject<HTMLElement | null>,
   step: (direction: StepDirection) => void,
 ): void {
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key !== 'F7' || event.ctrlKey || event.metaKey || event.altKey) return
+      if (event.defaultPrevented || event.isComposing || event.keyCode === 229) return
+      if (isShortcutRecordingActive()) return
+      const overrides = useSettingsStore.getState().settings.shortcuts?.overrides
+      const nextBinding = resolveShortcut('gitNextChange', overrides)
+      const prevBinding = resolveShortcut('gitPreviousChange', overrides)
+      let direction: StepDirection | null = null
+      if (matchesShortcutEvent(event, nextBinding, platform)) direction = 1
+      else if (matchesShortcutEvent(event, prevBinding, platform)) direction = -1
+      if (direction === null) return
       const own = view.current
-      if (event.defaultPrevented || !own?.checkVisibility()) return
-      // A program in a terminal has an F7 of its own.
-      if (event.target instanceof Element && event.target.closest('.xterm')) return
+      if (!own?.checkVisibility()) return
+      // A program in a terminal has function keys of its own.
+      if (event.target instanceof Element && event.target.closest(TERMINAL_SELECTOR)) return
       const dialog = own.closest('[role=dialog]')
       if (!dialog && dialogOpen()) return
       const shown = [...document.querySelectorAll<HTMLElement>(VIEW)].filter(
@@ -304,7 +499,7 @@ export function useStepKeys(
       const chosen = shown.find((one) => one.contains(document.activeElement)) ?? shown[0]
       if (chosen !== own) return
       event.preventDefault()
-      step(event.shiftKey ? -1 : 1)
+      step(direction)
     }
     document.addEventListener('keydown', onKeyDown)
     return () => document.removeEventListener('keydown', onKeyDown)
