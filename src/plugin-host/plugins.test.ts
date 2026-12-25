@@ -956,7 +956,7 @@ describe('load failure backoff', () => {
     expect(state(manager, 'missing')).toMatchObject({ state: 'idle', crashes: 0, reason: null })
   })
 
-  it('keeps deadline crash counting at load unchanged (#11763)', async () => {
+  it('keeps deadline crash counting at load unchanged', async () => {
     const { manager, wake, clock } = setup()
     for (let crash = 1; crash <= 3; crash++) {
       expect(await code(wake('spin-load', `for (;;) {}`))).toBe('crashed')
