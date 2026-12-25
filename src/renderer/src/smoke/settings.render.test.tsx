@@ -73,6 +73,7 @@ describe.each(['en', 'zh-CN'] as const)('Settings mounts every section (%s)', (l
         'always-allow-sites',
         'always-allow-devices',
         'always-allow-apps',
+        'blocked-apps',
         'always-allow-artifacts',
         'always-allow-project-config',
       ] as const) {

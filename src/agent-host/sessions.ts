@@ -481,6 +481,7 @@ import {
   type Attachments,
 } from './attachments'
 import type { ExitInfo } from './agent-process'
+import type { ModelCatalogScope } from './catalog'
 import { agentError, agentGone } from './agent-manager/errors'
 import type { AgentRuntime } from './agent-manager/deps'
 import { isAgyProcessLostError, mergePreservedConfig, restoreOrder } from './acp/agy-access'
@@ -34133,7 +34134,7 @@ export class SessionManager {
       this.flushPatches(live)
       const outcome = cursorTurnOutcome(latestTurnReply(threadEntries(live.thread)))
       if (outcome === 'limited') {
-        this.deps.agents.noteCursorLimitRejected?.(live.record.agentId, now)
+        this.deps.agents.noteLimitRejected?.(live.record.agentId, now)
       } else if (outcome === 'answered') {
         this.deps.agents.noteCursorTurnSucceeded?.(live.record.agentId, {
           model: this.modelOptionOf(live.thread.session.config, live.record.model),
@@ -34975,12 +34976,7 @@ export class SessionManager {
       !isNonLimitTurnError(failureText) &&
       !(rawError !== undefined && isNonLimitTurnError(rawError))
     if (allowLimit && !live.record.provider && isCodexLimitRejectionError(error, mapped)) {
-      const harness = harnessOf(live.record.agentId)
-      if (harness === 'codex') {
-        this.deps.agents.noteCodexLimitRejected?.(live.record.agentId, now)
-      } else if (harness === 'cursor') {
-        this.deps.agents.noteCursorLimitRejected?.(live.record.agentId, now)
-      }
+      this.deps.agents.noteLimitRejected?.(live.record.agentId, now)
     }
     const rawLastTurn = this.failedTurn(live, failureText, now, { allowLimit })
     const classifiedFailure = classifySessionFailure({
@@ -35490,12 +35486,7 @@ export class SessionManager {
       !(rawConnectError !== undefined && isNonLimitTurnError(rawConnectError))
     const failedAt = this.now()
     if (allowLimit && !live.record.provider && isCodexLimitRejectionError(error, mappedConnect)) {
-      const harness = harnessOf(live.record.agentId)
-      if (harness === 'codex') {
-        this.deps.agents.noteCodexLimitRejected?.(live.record.agentId, failedAt)
-      } else if (harness === 'cursor') {
-        this.deps.agents.noteCursorLimitRejected?.(live.record.agentId, failedAt)
-      }
+      this.deps.agents.noteLimitRejected?.(live.record.agentId, failedAt)
     }
     const rawConnectLastTurn = this.failedTurn(live, mappedConnect.message, failedAt, {
       allowLimit,
@@ -40234,10 +40225,13 @@ export class SessionManager {
     }
   }
 
-  /** Catalog refresh scope key: agent-wide for Codex and Antigravity, per-(agent, folder) otherwise. */
+  private modelCatalogScope(agentId: AgentId): ModelCatalogScope {
+    return this.deps.agents.modelCatalogScope?.(agentId) ?? 'folder'
+  }
+
+  /** Catalog refresh scope key: agent-wide or per-(agent, folder) as declared by the agent. */
   private modelCatalogScopeKey(agentId: AgentId, folder: string): string {
-    const harness = harnessOf(agentId)
-    return harness === 'codex' || harness === 'antigravity'
+    return this.modelCatalogScope(agentId) === 'agent'
       ? agentId
       : `${agentId}\0${pathKey(folder, this.deps.platform)}`
   }
@@ -40270,8 +40264,7 @@ export class SessionManager {
     if (refreshed && refreshed.config.length > 0) return refreshed.config
     const entry = this.deps.options?.get(record.agentId)
     if (!entry || entry.provisional || entry.config.length === 0) return null
-    const harness = harnessOf(record.agentId)
-    if (harness === 'codex' || harness === 'antigravity') return entry.config
+    if (this.modelCatalogScope(record.agentId) === 'agent') return entry.config
     const folders = entry.defaults ? Object.keys(entry.defaults) : []
     if (
       folders.length === 0 ||

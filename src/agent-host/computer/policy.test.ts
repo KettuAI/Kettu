@@ -74,6 +74,53 @@ describe('blockedApp', () => {
     expect(blockedApp(app('com.figma.desktop', 'Figma'), 5, self)).toBeNull()
     expect(blockedApp(app('notepad.exe', 'Notepad'), 5, self)).toBeNull()
   })
+
+  it('checks built-in denylist before user blockedApps and matches user entries by normalized identity', () => {
+    const userBlocked = [
+      app('com.apple.terminal', 'Terminal'),
+      app('Com.Example.Bank', 'Old Bank Name'),
+      app('Bank.EXE', 'Bank'),
+    ]
+    // Built-in denylist takes precedence over user blockedApps and cannot be removed.
+    expect(blockedApp(app('com.apple.terminal', 'Terminal'), 5, self, userBlocked)).toBe('terminal')
+    expect(blockedApp(app('com.apple.terminal', 'Terminal'), 5, self, [])).toBe('terminal')
+
+    // Renamed app with the same bundle id still matches user blockedApps.
+    const renamed = appIdentity(
+      {
+        pid: 20,
+        name: 'New Bank Name',
+        bundleId: 'com.example.bank',
+        launchPath: '/Applications/New Bank Name.app',
+      },
+      'darwin',
+    )!
+    expect(blockedApp(renamed, 20, self, userBlocked)).toBe('user')
+
+    // Case-insensitive match on Windows executable identity.
+    const winApp = appIdentity(
+      {
+        pid: 21,
+        name: 'Bank',
+        bundleId: null,
+        launchPath: 'C:\\Program Files\\Bank\\bank.exe',
+      },
+      'win32',
+    )!
+    expect(blockedApp(winApp, 21, self, userBlocked)).toBe('user')
+
+    // A different app that shares only the display name is not matched by user blockedApps.
+    const sameNameOtherApp = appIdentity(
+      {
+        pid: 22,
+        name: 'Old Bank Name',
+        bundleId: 'com.other.unrelated',
+        launchPath: '/Applications/Old Bank Name.app',
+      },
+      'darwin',
+    )!
+    expect(blockedApp(sameNameOtherApp, 22, self, userBlocked)).toBeNull()
+  })
 })
 
 describe('refused shortcuts', () => {

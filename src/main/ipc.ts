@@ -89,7 +89,6 @@ import {
   type NotificationSoundScenario,
 } from '@shared/notification-sounds'
 import { effectiveDesktopCloudEnabled, isAgentColor } from '@shared/settings'
-import { isComputerPermissionKind } from '@shared/computer-use'
 import type {
   AppInfo,
   DiscoveredPairOptions,
@@ -202,7 +201,7 @@ import {
   type GlobalShortcutStatus,
 } from '@shared/shortcuts'
 import type { MarketKeys } from './market-keys'
-import { computerAppIcon, computerUseStatus, requestComputerPermission } from './computer-use'
+import { registerComputerIpc } from './computer-ipc'
 import {
   fullDiskAccessStatus,
   openFullDiskAccessSettings,
@@ -2441,7 +2440,7 @@ export function registerIpcHandlers({
     if (browserViews.isReadOnly(page)) return false
     return browserViews.revokeCertException(page, target)
   })
-  handle('computer:status', 0, () => computerUseStatus())
+  registerComputerIpc(handle, absolutePath)
   const globalShortcut = (id: unknown) => {
     if (!isGlobalShortcutId(id)) throw new Error('The shortcut must be a global one')
     return globalShortcuts[id]
@@ -2453,13 +2452,6 @@ export function registerIpcHandlers({
     void areaCapture.start()
   })
   handle('area-capture:take', 0, () => areaCapture.take())
-  handle('computer:request-permission', 1, (_, kind) => {
-    if (!isComputerPermissionKind(kind)) {
-      throw new Error('The permission must be accessibility or screen-recording')
-    }
-    return requestComputerPermission(kind)
-  })
-  handle('computer:app-icon', 1, (_, path) => computerAppIcon(absolutePath(path)))
   handle('file-access:status', 0, () => fullDiskAccessStatus())
   handle('file-access:start-recovery', 1, (_, error) => {
     if (typeof error !== 'string') throw new Error('The error must be a string')

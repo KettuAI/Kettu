@@ -26,6 +26,7 @@ import {
   COMPUTER_APP_WAIT_MS,
   COMPUTER_SETUP_POLL_MS,
   COMPUTER_SETUP_WAIT_MS,
+  normalizeComputerAppId,
 } from '@shared/computer-use'
 import { CONTROL_WAIT_MS, ControlWait, SurfaceControls } from '@shared/control'
 import type { Platform } from '@shared/platform'
@@ -173,6 +174,7 @@ interface Waiting {
 interface Hold {
   sessionId: string
   remote?: RemoteHoldMeta
+  appId: string | null
   app: string | null
   appPath: string | null
   action: 'read' | 'act' | null
@@ -181,6 +183,14 @@ interface Hold {
   control: ComputerControl
   act: ComputerAct | null
   timer: ReturnType<typeof setTimeout> | null
+}
+
+/** Active driver invocation tracked so newly blocked apps stop mid-action immediately. */
+interface InFlightCall {
+  sessionId: string
+  app: ComputerApp
+  pid: number
+  abort: (reason: BlockReason) => void
 }
 
 /** The check for the user bringing the app the agent uses to the front, while the agent has it. */
@@ -208,6 +218,7 @@ interface WindowRead {
 
 /** The app a call touches, as the label on the composer shows it. */
 interface Using {
+  id: string
   name: string
   path: string | null
   action: 'read' | 'act'
@@ -232,7 +243,7 @@ function failure(code: ComputerToolErrorCode, message: string): CallToolResult {
   }
 }
 
-const BLOCKED: Record<BlockReason, string> = {
+const BLOCKED: Record<Exclude<BlockReason, 'user'>, string> = {
   kettu: 'Computer use cannot use Kettu itself.',
   password_manager: 'Computer use never uses password managers or the keychain.',
   system:
@@ -241,6 +252,18 @@ const BLOCKED: Record<BlockReason, string> = {
   browser:
     'Computer use never uses the user’s browsers. Open pages in Kettu’s browser with the ' +
     'browser_* tools.',
+}
+
+function blockedMessage(reason: BlockReason, app: ComputerApp): string {
+  if (reason === 'user') {
+    return (
+      `The user blocked computer use from accessing “${app.name}”. ` +
+      `Do not try another way to inspect, click, type into, or control “${app.name}” ` +
+      '(including full-screen vision tools, shortcuts, scripts, or opening it another way). ' +
+      'Tell the user if you cannot finish the task without it.'
+    )
+  }
+  return BLOCKED[reason]
 }
 
 function asDriverApp(value: unknown): DriverApp | null {
@@ -320,6 +343,8 @@ export class ComputerUse {
   private readonly appCrashes = new Map<string, Map<string, number>>()
   /** Sessions whose turn the user stopped from using the computer. */
   private readonly stopped = new Set<string>()
+  /** In-flight driver calls, aborted immediately when their target app becomes blocked. */
+  private readonly inFlight = new Set<InFlightCall>()
   /** Which process and window each snapshot read, for the element tokens it gave. */
   private readonly snapshots = new Map<string, { pid: number; windowId: number }>()
   /** What the latest reads of each window say, by `pid:window`. */
@@ -566,6 +591,44 @@ export class ComputerUse {
       this.release(this.hold.sessionId)
       void this.deps.driver?.stop().catch(() => {})
     }
+    const blockedApps = current.blockedApps ?? []
+    if (blockedApps.length > 0) {
+      const blockedIds = new Set(blockedApps.map((app) => normalizeComputerAppId(app.id)))
+      for (const [sessionId, apps] of [...this.granted]) {
+        for (const grantedId of [...apps]) {
+          if (blockedIds.has(normalizeComputerAppId(grantedId))) apps.delete(grantedId)
+        }
+        if (apps.size === 0) this.granted.delete(sessionId)
+      }
+      for (const [requestId, waiting] of [...this.waiting]) {
+        if (this.blockReason(waiting.app, 0, blockedApps) !== null) {
+          this.settle(requestId, 'deny', false)
+        }
+      }
+      let stopDriver = false
+      for (const active of [...this.inFlight]) {
+        const reason = this.blockReason(active.app, active.pid, blockedApps)
+        if (reason !== null) {
+          stopDriver = true
+          active.abort(reason)
+        }
+      }
+      if (
+        this.hold?.appId &&
+        this.blockReason(
+          { id: this.hold.appId, name: this.hold.app ?? this.hold.appId },
+          this.hold.window?.pid ?? 0,
+          blockedApps,
+        ) !== null
+      ) {
+        stopDriver = true
+        this.release(this.hold.sessionId)
+      }
+      if (stopDriver) {
+        this.resetDriverCaches()
+        void this.deps.driver?.stop().catch(() => {})
+      }
+    }
   }
 
   /** Take over: the session's calls to its app wait until the user hands it back. */
@@ -591,6 +654,13 @@ export class ComputerUse {
     const driver = this.deps.driver
     if (hold?.sessionId !== sessionId || !hold.window || !driver) return
     const { pid, id } = hold.window
+    if (
+      hold.appId &&
+      this.blockReason({ id: hold.appId, name: hold.app ?? hold.appId }, pid) !== null
+    ) {
+      this.release(sessionId)
+      return
+    }
     // The app coming forward now is the user's wish to look at it, not their taking it over.
     this.quietSince = Date.now() + PAUSE_SETTLE_MS
     // On macOS 14 (Sonoma), cua-driver's exact-window `bring_to_front` posts a 0xF8-byte
@@ -611,6 +681,12 @@ export class ComputerUse {
     const driver = this.deps.driver
     if (!hold?.window || !driver) return null
     const { pid, id } = hold.window
+    if (
+      hold.appId &&
+      this.blockReason({ id: hold.appId, name: hold.app ?? hold.appId }, pid) !== null
+    ) {
+      return null
+    }
     const key = windowKey(pid, id)
     if (this.framing) {
       return this.framing.key === key ? this.framing.promise : null
@@ -680,8 +756,7 @@ export class ComputerUse {
     this.take(sessionId)
     if (call.pid === null) return this.listApps(driver)
     const { app, path } = await this.appOf(driver, call.pid)
-    const blocked = blockedApp(app, call.pid, this.deps.self)
-    if (blocked) throw new ComputerToolError('blocked', BLOCKED[blocked])
+    this.assertNotBlocked(app, call.pid)
     if (call.keys && refusedShortcut(call.keys, this.deps.platform)) {
       throw new ComputerToolError(
         'blocked',
@@ -705,10 +780,11 @@ export class ComputerUse {
     if (call.acts && this.appCrashCount(sessionId, app.id) >= APP_ACT_CRASH_LIMIT) {
       throw new ComputerToolError('failed', this.appCrashPausedMessage(app.name))
     }
-    await this.approve(sessionId, app)
-    // The user may have pressed Stop, or another session taken over, while the card waited.
+    await this.approve(sessionId, app, call.pid)
+    // The user may have blocked the app, pressed Stop, or taken over while the card waited.
+    this.assertNotBlocked(app, call.pid)
     if (this.stopped.has(sessionId)) throw stoppedError()
-    const using: Using = { name: app.name, path, action: call.acts ? 'act' : 'read' }
+    const using: Using = { id: app.id, name: app.name, path, action: call.acts ? 'act' : 'read' }
     this.take(sessionId, using, call)
     // While the user holds the app, the call waits in segments under the harnesses' time limits.
     let end: () => void
@@ -717,9 +793,11 @@ export class ComputerUse {
     } catch (error) {
       if (!(error instanceof ControlWait)) throw error
       if (error.reason === 'held') return stillTheirs(this.hold?.app ?? app.name)
+      this.assertNotBlocked(app, call.pid)
       throw stoppedError()
     }
     try {
+      this.assertNotBlocked(app, call.pid)
       if (this.stopped.has(sessionId)) throw stoppedError()
       if (!this.deps.settings().enabled) throw disabledError()
       if (call.acts && this.appCrashCount(sessionId, app.id) >= APP_ACT_CRASH_LIMIT) {
@@ -784,8 +862,7 @@ export class ComputerUse {
     this.take(remoteKey, undefined, undefined, remoteMeta)
     if (call.pid === null) return this.listApps(driver)
     const { app, path } = await this.appOf(driver, call.pid)
-    const blocked = blockedApp(app, call.pid, this.deps.self)
-    if (blocked) throw new ComputerToolError('blocked', BLOCKED[blocked])
+    this.assertNotBlocked(app, call.pid)
     if (call.keys && refusedShortcut(call.keys, this.deps.platform)) {
       throw new ComputerToolError(
         'blocked',
@@ -818,8 +895,9 @@ export class ComputerUse {
         `Strict permissions are enabled on “${hostLabel}”. Add “${app.name}” to Allowed apps in Settings › Permissions › Computer use on “${hostLabel}”, or turn off Strict permissions.`,
       )
     }
+    this.assertNotBlocked(app, call.pid)
     if (this.stopped.has(remoteKey)) throw stoppedError()
-    const using: Using = { name: app.name, path, action: call.acts ? 'act' : 'read' }
+    const using: Using = { id: app.id, name: app.name, path, action: call.acts ? 'act' : 'read' }
     this.take(remoteKey, using, call, remoteMeta)
     let end: () => void
     try {
@@ -827,9 +905,11 @@ export class ComputerUse {
     } catch (error) {
       if (!(error instanceof ControlWait)) throw error
       if (error.reason === 'held') return stillTheirs(this.hold?.app ?? app.name)
+      this.assertNotBlocked(app, call.pid)
       throw stoppedError()
     }
     try {
+      this.assertNotBlocked(app, call.pid)
       if (this.stopped.has(remoteKey)) throw stoppedError()
       if (!this.deps.settings().enabled) {
         throw new ComputerToolError('unavailable', `Computer use was turned off on “${hostLabel}”.`)
@@ -861,6 +941,19 @@ export class ComputerUse {
     }
   }
 
+  private blockReason(
+    app: ComputerApp,
+    pid: number,
+    userBlocked: readonly ComputerApp[] = this.deps.settings().blockedApps ?? [],
+  ): BlockReason | null {
+    return blockedApp(app, pid, this.deps.self, userBlocked)
+  }
+
+  private assertNotBlocked(app: ComputerApp, pid: number): void {
+    const reason = this.blockReason(app, pid)
+    if (reason) throw new ComputerToolError('blocked', blockedMessage(reason, app))
+  }
+
   private async invokeDriverForApp(
     sessionId: string,
     app: ComputerApp,
@@ -869,9 +962,36 @@ export class ComputerUse {
     args: Record<string, unknown>,
     remoteHostLabel: string | null,
   ): Promise<CallToolResult> {
+    const pid = call.pid ?? 0
+    this.assertNotBlocked(app, pid)
+    let abortedReason: BlockReason | null = null
+    let rejectAbort!: (error: ComputerToolError) => void
+    const aborted = new Promise<never>((_resolve, reject) => {
+      rejectAbort = reject
+    })
+    aborted.catch(() => {})
+    const entry: InFlightCall = {
+      sessionId,
+      app,
+      pid,
+      abort: (reason) => {
+        if (abortedReason !== null) return
+        abortedReason = reason
+        rejectAbort(new ComputerToolError('blocked', blockedMessage(reason, app)))
+      },
+    }
+    this.inFlight.add(entry)
     try {
-      return await driver.call(call.driverTool, args)
+      const driverCall = driver.call(call.driverTool, args)
+      driverCall.catch(() => {})
+      const result = await Promise.race([driverCall, aborted])
+      this.assertNotBlocked(app, pid)
+      return result
     } catch (error) {
+      if (abortedReason !== null) {
+        throw new ComputerToolError('blocked', blockedMessage(abortedReason, app))
+      }
+      this.assertNotBlocked(app, pid)
       if (this.stopped.has(sessionId)) throw stoppedError()
       if (!this.deps.settings().enabled) {
         throw remoteHostLabel
@@ -910,6 +1030,8 @@ export class ComputerUse {
         )
       }
       throw error
+    } finally {
+      this.inFlight.delete(entry)
     }
   }
 
@@ -1091,6 +1213,7 @@ export class ComputerUse {
     const next: Hold = hold ?? {
       sessionId,
       ...(remote ? { remote } : {}),
+      appId: null,
       app: null,
       appPath: null,
       action: null,
@@ -1104,8 +1227,12 @@ export class ComputerUse {
     let changed =
       !hold ||
       (app !== undefined &&
-        (app.name !== next.app || app.path !== next.appPath || app.action !== next.action))
+        (app.id !== next.appId ||
+          app.name !== next.app ||
+          app.path !== next.appPath ||
+          app.action !== next.action))
     if (app) {
+      next.appId = app.id
       next.app = app.name
       next.appPath = app.path
       next.action = app.action
@@ -1290,7 +1417,8 @@ export class ComputerUse {
   }
 
   /** The user's leave to use the app in the session, asking them on its first use. */
-  private async approve(sessionId: string, app: ComputerApp): Promise<void> {
+  private async approve(sessionId: string, app: ComputerApp, pid: number): Promise<void> {
+    this.assertNotBlocked(app, pid)
     if (this.deps.settings().allowedApps.some((allowed) => allowed.id === app.id)) return
     if (this.granted.get(sessionId)?.has(app.id)) return
     if (this.denied.get(sessionId)?.has(app.id)) throw notAllowed(app, 'deny')
@@ -1307,6 +1435,7 @@ export class ComputerUse {
       this.asking.set(key, asking)
     }
     const answer = await asking
+    this.assertNotBlocked(app, pid)
     if (answer === 'session' || answer === 'always') return
     // Stop ends the question unanswered; the agent hears that the user stopped it.
     if (this.stopped.has(sessionId)) throw stoppedError()
@@ -1323,24 +1452,27 @@ export class ComputerUse {
     })
   }
 
-  private settle(requestId: number, answer: ComputerAppAnswer): void {
+  private settle(requestId: number, answer: ComputerAppAnswer, recordDenial = true): void {
     const waiting = this.waiting.get(requestId)
     if (!waiting) return
     this.waiting.delete(requestId)
     clearTimeout(waiting.timer)
     const { sessionId, app } = waiting
-    if (answer === 'session' || answer === 'always') {
+    const blockedOverride =
+      (answer === 'session' || answer === 'always') && this.blockReason(app, 0) !== null
+    const effectiveAnswer: ComputerAppAnswer = blockedOverride ? 'deny' : answer
+    if (effectiveAnswer === 'session' || effectiveAnswer === 'always') {
       const apps = this.granted.get(sessionId) ?? new Set<string>()
       apps.add(app.id)
       this.granted.set(sessionId, apps)
-      if (answer === 'always') this.deps.allowAlways(app)
-    } else if (answer === 'deny') {
+      if (effectiveAnswer === 'always') this.deps.allowAlways(app)
+    } else if (effectiveAnswer === 'deny' && recordDenial && !blockedOverride) {
       const apps = this.denied.get(sessionId) ?? new Set<string>()
       apps.add(app.id)
       this.denied.set(sessionId, apps)
     }
-    this.deps.settled(requestId, answer)
-    waiting.resolve(answer)
+    this.deps.settled(requestId, effectiveAnswer)
+    waiting.resolve(effectiveAnswer)
   }
 
   /** Every question of the session ends unanswered. */
@@ -1386,16 +1518,28 @@ export class ComputerUse {
     const rows = apps.flatMap((found) => {
       const app = appIdentity(found, this.deps.platform)
       if (!app) return []
-      const blocked = blockedApp(app, found.pid, this.deps.self)
-      return [{ name: app.name, pid: found.pid, id: app.id, available: blocked === null }]
+      const blocked = this.blockReason(app, found.pid)
+      return [
+        {
+          name: app.name,
+          pid: found.pid,
+          id: app.id,
+          available: blocked === null,
+          ...(blocked === 'user' ? { blockedByUser: true } : {}),
+        },
+      ]
     })
-    const lines = rows.map(
-      (row) => `- ${row.name} (pid ${row.pid})${row.available ? '' : ' — not available'}`,
+    const lines = rows.map((row) =>
+      row.available
+        ? `- ${row.name} (pid ${row.pid})`
+        : row.blockedByUser
+          ? `- ${row.name} (pid ${row.pid}) — blocked by user`
+          : `- ${row.name} (pid ${row.pid}) — not available`,
     )
     const text =
       rows.length === 0
         ? 'No apps are running.'
-        : `Running apps:\n${lines.join('\n')}\n\nApps marked not available are never used.`
+        : `Running apps:\n${lines.join('\n')}\n\nApps marked not available or blocked by user are never used; do not try another way to access them.`
     return { content: [{ type: 'text', text }], structuredContent: { apps: rows } }
   }
 

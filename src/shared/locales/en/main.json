@@ -98,6 +98,7 @@
     "chooseMigrationFolder": "Choose External Tool Folder",
     "chooseMigrationPackage": "Choose Migration Folder or Bot Export (.zip)",
     "chooseEditor": "Choose Editor",
+    "chooseApp": "Choose App",
     "chooseSshKey": "Choose SSH Key File",
     "chooseInboxDir": "Choose File Inbox Folder",
     "chooseScratchRoot": "Choose No-Project Session Folder"
@@ -454,5 +455,8 @@
   "fileAccess": {
     "openTitle": "Allow Kettu to read this file",
     "openButton": "Allow"
+  },
+  "computer": {
+    "cannotIdentifyApp": "Could not read the app identifier for “{{name}}”, so it was not added. Enter its identifier manually instead."
   }
 }
