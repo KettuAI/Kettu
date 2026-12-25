@@ -1971,6 +1971,8 @@
         "kettuIdle": "Context usage at which Kettu sends /compact while a session is idle (defaults to 85%). Turn off to stop Kettu from compacting on its own. This is separate from agy’s own compaction."
       },
       "off": "Off",
+      "older": "{{host}} needs Kettu {{version}} or later to change this.",
+      "olderGeneric": "This computer needs Kettu {{version}} or later to change this.",
       "perModel": "Set one for all models, and a different one for a model if you like.",
       "range": "From {{min}} to {{max}}",
       "use": "Use {{value}}",
@@ -2903,6 +2905,7 @@
   "pages": {
     "general": "Interface language, how Kettu starts, and window behavior.",
     "conversation": "The composer, how messages show, session titles, the board and questions.",
+    "conversation_web": "The composer, how messages show, session titles, the board and questions. Titles, suggestions, reply cards, thinking translation, and archiving apply to {{host}}.",
     "appearance": "Theme, color mode, zoom and text size. Changes apply at once.",
     "shortcuts": "Customize keyboard shortcuts for frequent actions. Recording pauses global shortcuts, and terminal or form inputs are isolated automatically.",
     "notifications": "When to notify you, how to notify you, and in-session alert banners.",

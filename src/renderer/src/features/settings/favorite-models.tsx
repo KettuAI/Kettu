@@ -29,7 +29,10 @@ import {
 } from '@shared/agent-providers'
 import { canonicalClaudeModel, isSyntheticClaudeGatewayAlias } from '@shared/agents'
 import {
+  AGY_AUTO_COMPACT_DEFAULT_PERCENT,
+  AGY_AUTO_COMPACT_SINCE,
   AGY_AUTO_COMPACT_SPEC,
+  hostSupportsAgyAutoCompact,
   takesAutoCompact,
   takesKettuAutoCompact,
   type CompactSpec,
@@ -63,7 +66,8 @@ import { isSelect } from '@renderer/features/session/composer/options'
 import { SortableGroup, SortableList } from '@renderer/features/sidebar/sortable-list'
 import { mediumAgo } from '@renderer/lib/format'
 import { errorMessage } from '@renderer/lib/host'
-import { useHostHas, useMaxPinnedModels } from '@renderer/lib/host-features'
+import { useHostContext, useHostHas, useMaxPinnedModels } from '@renderer/lib/host-features'
+import { isWeb } from '@renderer/lib/platform'
 import { useNow } from '@renderer/lib/use-now'
 import {
   optionsFailed,
@@ -149,11 +153,16 @@ function ReadModelsAgain({ status, readAt }: { status: AgentStatus; readAt: numb
 export const FavoriteModelsGroup = memo(
   function FavoriteModelsGroup({ status }: { status: AgentStatus }) {
     const { t } = useTranslation('settings')
-    const { hostId, request, useSettingsStore } = useHostScope()
+    const { hostId, request, useInfoStore, useSettingsStore } = useHostScope()
+    const remote = isWeb || hostId !== null
+    const onHost = useHostContext()
+    const hostName = onHost.host ?? ''
+    const hostVersion = useInfoStore((s) => s.info?.version)
     const settable = useHostHas('pinnedModels') === true
     const maxPinned = useMaxPinnedModels()
     const hasHarnessCompact = takesAutoCompact(status.id)
     const hasKettuCompact = takesKettuAutoCompact(status.id)
+    const agyCompactSupported = !hasKettuCompact || hostSupportsAgyAutoCompact(hostVersion, remote)
     const hasCompact = hasHarnessCompact || hasKettuCompact
     const compact = useAutoCompactState(status, hasHarnessCompact)
     const agyCompactThreshold = useSettingsStore((s) =>
@@ -462,6 +471,13 @@ export const FavoriteModelsGroup = memo(
     const compactDescription = hasKettuCompact
       ? t('agents.autoCompact.description.kettuIdle')
       : compact.description
+    const agyCompactOlderNote =
+      hasKettuCompact && !agyCompactSupported
+        ? t(hostName ? 'agents.autoCompact.older' : 'agents.autoCompact.olderGeneric', {
+            host: hostName,
+            version: AGY_AUTO_COMPACT_SINCE,
+          })
+        : null
     const autoLabel = hasKettuCompact
       ? t('agents.autoCompact.off')
       : t('agents.claudeSettings.auto')
@@ -562,6 +578,7 @@ export const FavoriteModelsGroup = memo(
                   <span className="ui-sg-label">
                     <b>{t('agents.claudeSettings.compact.all')}</b>
                     <small>{compactDescription}</small>
+                    {agyCompactOlderNote && <small>{agyCompactOlderNote}</small>}
                   </span>
                 </div>
                 {showPinColumn && (
@@ -575,18 +592,21 @@ export const FavoriteModelsGroup = memo(
                   {hasKettuCompact ? (
                     <ValuePicker
                       spec={AGY_AUTO_COMPACT_SPEC}
-                      value={agyCompactThreshold}
+                      value={
+                        agyCompactSupported ? agyCompactThreshold : AGY_AUTO_COMPACT_DEFAULT_PERCENT
+                      }
                       other={null}
                       auto={autoLabel}
                       label={`${compactName}: ${t('agents.claudeSettings.compact.all')}`}
-                      disabled={false}
-                      onChange={(value) =>
+                      disabled={!agyCompactSupported}
+                      onChange={(value) => {
+                        if (!agyCompactSupported) return
                         applySettings({
                           agents: {
                             antigravity: { autoCompactThreshold: value === null ? false : value },
                           },
                         })
-                      }
+                      }}
                     />
                   ) : compact.read.state === 'loading' ? (
                     <Skel width={120} shape="field" />
