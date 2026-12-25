@@ -100,6 +100,7 @@ interface Waiter {
 
 export class ForkedHost<ToChild, FromChild extends { type: string }> {
   private child: ChildProcess | null = null
+  private failedInitChild: ChildProcess | null = null
   private folder: SocketPath | null = null
   private status: HostState = 'idle'
   private readonly policy: RestartPolicy
@@ -238,13 +239,34 @@ export class ForkedHost<ToChild, FromChild extends { type: string }> {
     if (!child || !exited) return false
     const asked = this.status === 'stopping'
     this.status = 'stopping'
-    if (!asked && child.connected) child.send(this.config.shutdownMessage as object)
+    if (!asked && child.connected) {
+      try {
+        child.send(this.config.shutdownMessage as object)
+      } catch (error) {
+        this.config.log.warn(`Could not send shutdown message: ${(error as Error).message}`)
+      }
+    }
     if (!(await settles(exited, this.timings.stopMs))) {
       this.config.log.warn(`Did not exit within ${this.timings.stopMs} ms; killing it`)
       child.kill('SIGTERM')
       if (!(await settles(exited, this.timings.killGraceMs))) {
         child.kill('SIGKILL')
-        await exited
+        if (!(await settles(exited, this.timings.killGraceMs))) {
+          this.config.log.error(
+            `Did not exit within ${this.timings.killGraceMs} ms after SIGKILL; abandoning pid ${child.pid ?? 'unknown'}`,
+          )
+          if (this.child === child) {
+            if (this.readyTimer) clearTimeout(this.readyTimer)
+            this.readyTimer = null
+            this.slowStart = false
+            this.lastStartStep = null
+            this.failedInitChild = null
+            this.child = null
+            this.exited = null
+            this.config.inspector?.(null)
+            if (this.shutDown) this.status = 'stopped'
+          }
+        }
       }
     }
     return true
@@ -257,12 +279,14 @@ export class ForkedHost<ToChild, FromChild extends { type: string }> {
     const before = this.starting
     const start = before ? before.then(() => this.launch(turn)) : this.launch(turn)
     const over: Promise<void> = start
-      .catch(() => {})
+      .catch((error: unknown) => {
+        this.config.log.error('Start failed unexpectedly', error)
+      })
       .then(() => {
         if (this.starting === over) this.starting = null
       })
     this.starting = over
-    return start
+    return over
   }
 
   private async launch(turn: number): Promise<void> {
@@ -270,6 +294,7 @@ export class ForkedHost<ToChild, FromChild extends { type: string }> {
     this.cleanStop = false
     this.renewing = false
     this.stuck = null
+    this.failedInitChild = null
     this.status = 'starting'
     let socketPath: string | null = null
     try {
@@ -329,8 +354,6 @@ export class ForkedHost<ToChild, FromChild extends { type: string }> {
         if (child.pid === undefined) exit('no process')
       })
     })
-    child.send(this.config.initMessage(socketPath) as object)
-    for (const message of this.config.startMessages?.() ?? []) child.send(message as object)
     const now = this.now()
     const maxStartMs = Math.max(this.timings.readyMs, this.timings.maxStartMs ?? MAX_START_MS)
     this.startBeganAt = now
@@ -338,6 +361,25 @@ export class ForkedHost<ToChild, FromChild extends { type: string }> {
     this.slowStart = false
     this.lastStartStep = null
     this.awaitReady(child, this.timings.readyMs, false)
+    try {
+      const init = this.config.initMessage(socketPath)
+      const startMessages = this.config.startMessages?.() ?? []
+      child.send(init as object)
+      for (const message of startMessages) child.send(message as object)
+    } catch (error) {
+      this.config.log.error('Could not initialize process', error)
+      if (this.child === child) {
+        this.failedInitChild = child
+        if (this.readyTimer) clearTimeout(this.readyTimer)
+        this.readyTimer = null
+        try {
+          child.kill('SIGKILL')
+        } catch (killError) {
+          this.config.log.error('Could not kill process after failed initialization', killError)
+        }
+      }
+      return
+    }
   }
 
   private awaitReady(child: ChildProcess, timeoutMs: number, ceiling: boolean): void {
@@ -365,7 +407,7 @@ export class ForkedHost<ToChild, FromChild extends { type: string }> {
   }
 
   private receive(child: ChildProcess, message: unknown): void {
-    if (child !== this.child) return
+    if (child !== this.child || child === this.failedInitChild) return
     if (typeof message !== 'object' || message === null) return
     if (isInspectorMessage(message)) {
       this.config.inspector?.(message.url)
@@ -439,6 +481,7 @@ export class ForkedHost<ToChild, FromChild extends { type: string }> {
 
   private handleExit(child: ChildProcess, detail: string): void {
     if (child !== this.child) return
+    if (this.failedInitChild === child) this.failedInitChild = null
     if (this.readyTimer) clearTimeout(this.readyTimer)
     this.readyTimer = null
     this.slowStart = false
@@ -476,7 +519,7 @@ export class ForkedHost<ToChild, FromChild extends { type: string }> {
       this.status = 'stopped'
       return
     }
-    const decision = this.policy.crashed(Date.now())
+    const decision = this.policy.crashed(this.now())
     if (decision.kind === 'give-up') {
       this.status = 'failed'
       this.config.log.error('Crashed too often; not restarting it')

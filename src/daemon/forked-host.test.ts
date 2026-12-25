@@ -345,4 +345,111 @@ describe('ForkedHost', () => {
     expect(warnings[2]).toBe('after-long')
     expect(warnings[3]).toBe('final-progress')
   })
+
+  it('logs, kills the child, backs off, and fails when initMessage throws', async () => {
+    gate.open()
+    const errors: string[] = []
+    let initCalls = 0
+    makeHost({
+      log: {
+        debug() {},
+        info() {},
+        warn() {},
+        error(message: string) {
+          errors.push(message)
+        },
+      } as unknown as Logger,
+      initMessage: () => {
+        initCalls++
+        throw new Error('corrupt init snapshot')
+      },
+      timings: { readyMs: 500, stopMs: 2_000, killGraceMs: 500 },
+      policy: {
+        initialDelayMs: 40,
+        maxDelayMs: 40,
+        healthyAfterMs: 60_000,
+        maxCrashes: 2,
+        crashWindowMs: 60_000,
+      },
+    })
+
+    await expect(host.ready()).rejects.toThrow('exited too often')
+    expect(host.state).toBe('failed')
+    expect(initCalls).toBe(2)
+    expect(running()).toHaveLength(0)
+    expect(errors.some((line) => /init/i.test(line))).toBe(true)
+  })
+
+  it('recovers via backoff restart when startMessages throws once', async () => {
+    gate.open()
+    const errors: string[] = []
+    let attempts = 0
+    makeHost({
+      log: {
+        debug() {},
+        info() {},
+        warn() {},
+        error(message: string) {
+          errors.push(message)
+        },
+      } as unknown as Logger,
+      startMessages: () => {
+        attempts++
+        if (attempts === 1) throw new Error('transient startMessages failure')
+        return []
+      },
+      timings: { readyMs: 500, stopMs: 2_000, killGraceMs: 500 },
+      policy: {
+        initialDelayMs: 40,
+        maxDelayMs: 40,
+        healthyAfterMs: 60_000,
+        maxCrashes: 3,
+        crashWindowMs: 60_000,
+      },
+    })
+
+    await expectOneProcess()
+    expect(attempts).toBe(2)
+    expect(host.restarts).toBe(1)
+    expect(state.children).toHaveLength(2)
+    expect(errors.some((line) => /init/i.test(line))).toBe(true)
+  })
+
+  it('bounds stop() when a child ignores shutdown, SIGTERM, and SIGKILL', async () => {
+    gate.open()
+    const errors: string[] = []
+    makeHost({
+      log: {
+        debug() {},
+        info() {},
+        warn() {},
+        error(message: string) {
+          errors.push(message)
+        },
+      } as unknown as Logger,
+      timings: { readyMs: 2_000, stopMs: 60, killGraceMs: 60 },
+    })
+    await host.ready()
+    const child = state.children[0]!
+    const realKill = child.kill.bind(child)
+    const signalsSent: Array<NodeJS.Signals | number | undefined> = []
+    // Simulate a kernel-wedged child that never responds to shutdown or signals.
+    child.send = (() => true) as unknown as typeof child.send
+    child.kill = ((signal?: NodeJS.Signals | number) => {
+      signalsSent.push(signal)
+      return true
+    }) as typeof child.kill
+
+    try {
+      await host.stop()
+      expect(signalsSent).toEqual(['SIGTERM', 'SIGKILL'])
+      expect(host.state).toBe('stopped')
+      expect(host.pid).toBeNull()
+      expect(errors.some((line) => line.includes('SIGKILL'))).toBe(true)
+      expect(await exists(folders[0]!)).toBe(false)
+    } finally {
+      child.kill = realKill
+      realKill('SIGKILL')
+    }
+  })
 })

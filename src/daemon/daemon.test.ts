@@ -40,6 +40,7 @@ import { claimControlSocket, controlLockPath, type ClaimedControlSocket } from '
 import { collectDaemonBusyWork, createDaemonStorageCleanup, startDaemon } from './daemon'
 import { runningReport } from './report'
 import { formatDaemonStartLine, formatDaemonStopLine } from './run-output'
+import { StartupInterruptedError } from './run-signals'
 import { Hosts } from './hosts'
 import { DaemonNativePlugins } from './native-plugins'
 import { resetDaemonProcessProxyForTests } from './proxy'
@@ -1386,5 +1387,61 @@ describe('collectDaemonBusyWork (#7472)', () => {
       { rotateToken: false, retry: true },
       { rotateToken: false, retry: false },
     ])
+  })
+
+  it('aborts startup cleanly via AbortSignal and rolls back control socket and services', async () => {
+    const fixture = await createDaemonFixture()
+    const abortController = new AbortController()
+    const hostsStop = vi.spyOn(Hosts.prototype, 'stop')
+    const hostsStart = vi.spyOn(Hosts.prototype, 'start')
+
+    vi.spyOn(AgentFolders.prototype, 'moveCreatedAgents').mockImplementationOnce(async () => {
+      abortController.abort(new StartupInterruptedError('SIGTERM'))
+    })
+
+    await expect(
+      startDaemon({
+        dataPath: fixture.dataPath,
+        controlSocket: fixture.controlSocket,
+        version: '0.1.0-test',
+        bundleDir: fixture.dataPath,
+        env: { XDG_RUNTIME_DIR: fixture.xdgRun },
+        debug: false,
+        signal: abortController.signal,
+      }),
+    ).rejects.toBeInstanceOf(StartupInterruptedError)
+
+    expect(hostsStart).not.toHaveBeenCalled()
+    expect(hostsStop).toHaveBeenCalledTimes(1)
+    expect(await exists(fixture.controlSocket)).toBe(false)
+    expect(await exists(controlLockPath(fixture.controlSocket))).toBe(false)
+  })
+
+  it('bounds hanging shutdown steps in daemon.stop() and still releases the control socket', async () => {
+    const fixture = await createDaemonFixture()
+    vi.spyOn(Hosts.prototype, 'start').mockImplementation(() => {})
+    vi.spyOn(Hosts.prototype, 'stop').mockImplementation(() => new Promise<void>(() => {}))
+    vi.spyOn(SshAuditLog.prototype, 'flush').mockImplementation(() => new Promise<void>(() => {}))
+
+    const daemon = await startDaemon({
+      dataPath: fixture.dataPath,
+      controlSocket: fixture.controlSocket,
+      version: '0.1.0-test',
+      bundleDir: fixture.dataPath,
+      env: { XDG_RUNTIME_DIR: fixture.xdgRun },
+      debug: false,
+      shutdownTimeouts: {
+        hostsStopMs: 80,
+        storesFlushMs: 80,
+        configSyncFlushMs: 80,
+        accountFlushMs: 80,
+        nativePluginsDisposeMs: 80,
+        releaseControlMs: 1_000,
+      },
+    })
+
+    await daemon.stop()
+    expect(await exists(fixture.controlSocket)).toBe(false)
+    expect(await exists(controlLockPath(fixture.controlSocket))).toBe(false)
   })
 })

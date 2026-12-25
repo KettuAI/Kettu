@@ -663,3 +663,133 @@ describe('UtilityHost bounded output forwarding (#11798)', () => {
     }
   })
 })
+
+describe('UtilityHost initialization failure recovery', () => {
+  it('logs, kills the child, backs off, and eventually fails when initMessage throws', async () => {
+    vi.useFakeTimers()
+    const { runtime, children } = createFakeRuntime()
+    const host = new UtilityHostCore<ToChild, FromChild>(
+      {
+        label: 'test-host',
+        modulePath: '/fake/host.js',
+        serviceName: 'Test Host',
+        initMessage: () => {
+          throw new Error('init snapshot failed')
+        },
+        shutdownMessage: { type: 'shutdown' },
+        readyType: 'ready',
+        stoppedType: 'stopped',
+        onMessage: () => {},
+        now: () => Date.now(),
+      },
+      runtime,
+    )
+
+    expect(() => host.start()).not.toThrow()
+    expect(children).toHaveLength(1)
+    expect(children[0]!.killed).toBe(true)
+    expect(host.history()).toContainEqual(
+      expect.objectContaining({ event: 'crash', detail: 'init failed' }),
+    )
+
+    // Child exit triggers backoff waiting rather than staying stuck in starting or immediate retry.
+    children[0]!.emit('exit', 1)
+    expect(host.state).toBe('waiting')
+    expect(children).toHaveLength(1)
+
+    // Repeated init failures eventually exhaust RestartPolicy and enter failed.
+    for (let i = 0; i < 6 && host.state !== 'failed'; i++) {
+      await vi.advanceTimersByTimeAsync(10_000)
+      if (children.length > i + 1) {
+        expect(children.at(-1)!.killed).toBe(true)
+        children.at(-1)!.emit('exit', 1)
+      }
+    }
+    expect(host.state).toBe('failed')
+  })
+
+  it('kills the child and recovers via backoff restart when startMessages or postMessage throws once', async () => {
+    vi.useFakeTimers()
+    const { runtime, children } = createFakeRuntime()
+    let attempts = 0
+    const host = new UtilityHostCore<ToChild, FromChild>(
+      {
+        label: 'test-host',
+        modulePath: '/fake/host.js',
+        serviceName: 'Test Host',
+        initMessage: () => ({ type: 'init' }),
+        startMessages: () => {
+          attempts++
+          if (attempts === 1) throw new Error('startMessages boom')
+          return []
+        },
+        shutdownMessage: { type: 'shutdown' },
+        readyType: 'ready',
+        stoppedType: 'stopped',
+        onMessage: () => {},
+        now: () => Date.now(),
+      },
+      runtime,
+    )
+
+    expect(() => host.start()).not.toThrow()
+    expect(children).toHaveLength(1)
+    expect(children[0]!.killed).toBe(true)
+    expect(host.history()).toContainEqual(
+      expect.objectContaining({ event: 'crash', detail: 'init failed' }),
+    )
+    // Must not have posted init before startMessages threw, and a racing ready must be ignored.
+    expect(children[0]!.posted).toHaveLength(0)
+    children[0]!.emitReady()
+    expect(host.state).not.toBe('ready')
+
+    children[0]!.emit('exit', 1)
+    expect(host.state).toBe('waiting')
+    await vi.advanceTimersByTimeAsync(5_000)
+    expect(children).toHaveLength(2)
+    children[1]!.emitReady()
+    expect(host.state).toBe('ready')
+    children[1]!.emitCleanExit()
+
+    // Also verify postMessage throwing during init recovers via backoff.
+    const postBoomRuntime = createFakeRuntime()
+    const origFork = postBoomRuntime.runtime.fork
+    let forked = 0
+    postBoomRuntime.runtime.fork = ((...args: Parameters<typeof origFork>) => {
+      const child = origFork(...args) as unknown as FakeChild
+      forked++
+      if (forked === 1) {
+        child.postMessage = () => {
+          throw new Error('ipc closed during init')
+        }
+      }
+      return child as unknown as UtilityProcess
+    }) as UtilityHostRuntime['fork']
+    const host2 = new UtilityHostCore<ToChild, FromChild>(
+      {
+        label: 'test-host-2',
+        modulePath: '/fake/host.js',
+        serviceName: 'Test Host 2',
+        initMessage: () => ({ type: 'init' }),
+        shutdownMessage: { type: 'shutdown' },
+        readyType: 'ready',
+        stoppedType: 'stopped',
+        onMessage: () => {},
+        now: () => Date.now(),
+      },
+      postBoomRuntime.runtime,
+    )
+    expect(() => host2.start()).not.toThrow()
+    expect(postBoomRuntime.children[0]!.killed).toBe(true)
+    expect(host2.history()).toContainEqual(
+      expect.objectContaining({ event: 'crash', detail: 'init failed' }),
+    )
+    postBoomRuntime.children[0]!.emit('exit', 1)
+    expect(host2.state).toBe('waiting')
+    await vi.advanceTimersByTimeAsync(5_000)
+    expect(postBoomRuntime.children).toHaveLength(2)
+    postBoomRuntime.children[1]!.emitReady()
+    expect(host2.state).toBe('ready')
+    postBoomRuntime.children[1]!.emitCleanExit()
+  })
+})

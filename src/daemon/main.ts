@@ -101,6 +101,7 @@ import {
   SERVICE_OUTPUT_TRIM_INTERVAL_MS,
   trimServiceOutputLog,
 } from './run-output'
+import { runWithShutdownSignals } from './run-signals'
 import { resolveCliDaemonTarget, resolveServiceInstallTarget } from './runtime'
 import {
   inspectSystemdService,
@@ -1101,95 +1102,97 @@ async function run(
         `The data folder's path is too long for a socket; set a shorter ${DATA_ENV}`,
       )
     }
-    await checkDataFolder(data)
-    const logDir = logFolderPath({ platform: process.platform, home, env: process.env, cwd })
-    const serviceOutputLog = process.platform === 'darwin' ? logPath(data) : null
-    await prepareDaemonLogFolder({ platform: process.platform, env: process.env }, logDir).catch(
-      () => undefined,
-    )
-    if (serviceOutputLog) {
-      await tightenDir(path.dirname(serviceOutputLog))
-      await tightenFile(serviceOutputLog)
-    }
-    const started = guardStart()
-    openProcessLog({
-      dir: logDir,
-      name: 'daemon',
-      // Warnings and errors go to stderr everywhere (terminal, journald, docker logs, launchd);
-      // ordinary info stays in the log file so service output is neither flooded nor duplicated.
-      echo: false,
-      stderrLevel: 'warn',
-      writeStderr: (text) =>
-        void writeOutputSafely(process.stderr, text, (error) =>
-          recordRunOutputError?.('stderr', error),
-        ),
-      onStderrError: (error) => recordRunOutputError?.('stderr', error),
-      prune: true,
-      ...(serviceOutputLog
-        ? {
-            pruneExclude: [serviceOutputLog],
-            onPrune: () => trimServiceOutputLog(serviceOutputLog).then(() => undefined),
-            pruneIntervalMs: SERVICE_OUTPUT_TRIM_INTERVAL_MS,
-          }
-        : {}),
-    })
-    logProcessFailures({ rejections: false })
-    let daemon: RunningDaemon
-    try {
-      daemon = await startDaemon({
-        dataPath: data,
-        controlSocket: socket,
-        logDir,
-        version,
-        bundleDir: __dirname,
-        env: process.env,
-        debug: command.debug,
-      })
-    } catch (error) {
-      const known =
-        error instanceof Failure ||
-        error instanceof AlreadyRunning ||
-        error instanceof DataFolderError ||
-        isDiskRefusal(error)
-      const detail = known ? (error as Error).message : ((error as Error)?.stack ?? String(error))
-      writeLog('error', 'daemon', `The daemon did not start: ${detail}`)
-      return 1
-    }
-    started()
-    writeOutputSafely(process.stdout, formatDaemonStartLine(daemon.summary), (error) =>
-      recordRunOutputError?.('stdout', error),
-    )
-    let exitReason: string
-    try {
-      exitReason = await new Promise<string>((resolve, reject) => {
-        let stopping = false
-        const onSignal = (signal: NodeJS.Signals): void => {
-          if (stopping) return
-          stopping = true
-          process.off('SIGTERM', onSignal)
-          process.off('SIGINT', onSignal)
-          process.off('SIGHUP', onSignal)
-          void daemon.stop().then(
-            () => resolve(`received ${signal}`),
-            (error: unknown) => reject(error),
-          )
+    let disarmStartGuard = (): void => {}
+    let logOpened = false
+    return runWithShutdownSignals<RunningDaemon>({
+      start: async (signal) => {
+        await checkDataFolder(data)
+        if (signal.aborted) throw signal.reason
+        const logDir = logFolderPath({ platform: process.platform, home, env: process.env, cwd })
+        const serviceOutputLog = process.platform === 'darwin' ? logPath(data) : null
+        await prepareDaemonLogFolder(
+          { platform: process.platform, env: process.env },
+          logDir,
+        ).catch(() => undefined)
+        if (serviceOutputLog) {
+          await tightenDir(path.dirname(serviceOutputLog))
+          await tightenFile(serviceOutputLog)
         }
-        process.on('SIGTERM', onSignal)
-        process.on('SIGINT', onSignal)
-        process.on('SIGHUP', onSignal)
-      })
-    } catch (error) {
-      writeLog(
-        'error',
-        'daemon',
-        `The daemon stopped with an error: ${(error as Error)?.stack ?? String(error)}`,
-      )
-      return 1
-    }
-    writeOutputSafely(process.stdout, formatDaemonStopLine(exitReason), (error) =>
-      recordRunOutputError?.('stdout', error),
-    )
-    return 0
+        if (signal.aborted) throw signal.reason
+        disarmStartGuard = guardStart()
+        openProcessLog({
+          dir: logDir,
+          name: 'daemon',
+          // Warnings and errors go to stderr everywhere (terminal, journald, docker logs, launchd);
+          // ordinary info stays in the log file so service output is neither flooded nor duplicated.
+          echo: false,
+          stderrLevel: 'warn',
+          writeStderr: (text) =>
+            void writeOutputSafely(process.stderr, text, (error) =>
+              recordRunOutputError?.('stderr', error),
+            ),
+          onStderrError: (error) => recordRunOutputError?.('stderr', error),
+          prune: true,
+          ...(serviceOutputLog
+            ? {
+                pruneExclude: [serviceOutputLog],
+                onPrune: () => trimServiceOutputLog(serviceOutputLog).then(() => undefined),
+                pruneIntervalMs: SERVICE_OUTPUT_TRIM_INTERVAL_MS,
+              }
+            : {}),
+        })
+        logOpened = true
+        logProcessFailures({ rejections: false })
+        return startDaemon({
+          dataPath: data,
+          controlSocket: socket,
+          logDir,
+          version,
+          bundleDir: __dirname,
+          env: process.env,
+          debug: command.debug,
+          signal,
+        })
+      },
+      onStarted: (daemon) => {
+        disarmStartGuard()
+        writeOutputSafely(process.stdout, formatDaemonStartLine(daemon.summary), (error) =>
+          recordRunOutputError?.('stdout', error),
+        )
+      },
+      onStopped: (reason) => {
+        disarmStartGuard()
+        writeOutputSafely(process.stdout, formatDaemonStopLine(reason), (error) =>
+          recordRunOutputError?.('stdout', error),
+        )
+      },
+      onStartError: (error) => {
+        if (!logOpened) throw error
+        const known =
+          error instanceof Failure ||
+          error instanceof AlreadyRunning ||
+          error instanceof DataFolderError ||
+          isDiskRefusal(error)
+        const detail = known ? (error as Error).message : ((error as Error)?.stack ?? String(error))
+        writeLog('error', 'daemon', `The daemon did not start: ${detail}`)
+        return 1
+      },
+      onStopError: (error) => {
+        writeLog(
+          'error',
+          'daemon',
+          `The daemon stopped with an error: ${(error as Error)?.stack ?? String(error)}`,
+        )
+      },
+      onForceExit: (signal, code) => {
+        writeLog(
+          'warn',
+          'daemon',
+          `Received ${signal} again during shutdown; forcing exit (${code})`,
+        )
+        process.exit(code)
+      },
+    })
   }
 
   if (command.kind === 'service-install') {
@@ -1242,6 +1245,9 @@ async function run(
     out(
       `Installed ${installed.file}\nThe daemon is running (pid ${started.pid}); its log: ${logs}\n`,
     )
+    for (const notice of installed.notices ?? []) {
+      out(`${notice}\n`)
+    }
     if (process.platform === 'linux') {
       const procVersion = await readFile('/proc/version', 'utf8').catch(() => undefined)
       if (isWslLinux(process.platform, process.env, procVersion)) {
