@@ -243,24 +243,29 @@ async function reclaimStaleLock(
   target: LockIdentity,
   staleMs: number,
   corruptGraceMs: number,
-): Promise<void> {
+): Promise<boolean> {
   const reclaimPath = `${lockPath}.reclaim.${target.dev}-${target.ino}`
   let handle
   try {
     handle = await open(reclaimPath, 'wx', LOCK_MODE)
   } catch (error) {
-    if ((error as NodeJS.ErrnoException).code !== 'EEXIST') return
+    if ((error as NodeJS.ErrnoException).code !== 'EEXIST') return false
     const info = await lstat(reclaimPath).catch(() => null)
     if (info?.isFile() && Date.now() - info.mtimeMs >= Math.min(staleMs, corruptGraceMs)) {
       await rm(reclaimPath, { force: true }).catch(() => {})
     }
-    return
+    return false
   }
   try {
     await handle.close().catch(() => {})
-    const current = await lstat(lockPath).catch(() => null)
+    let current
+    try {
+      current = await lstat(lockPath)
+    } catch (error) {
+      return (error as NodeJS.ErrnoException).code === 'ENOENT'
+    }
     if (
-      current?.isFile() &&
+      current.isFile() &&
       current.dev === target.dev &&
       current.ino === target.ino &&
       current.mtimeMs === target.mtimeMs
@@ -268,9 +273,15 @@ async function reclaimStaleLock(
       const raw = await readLockText(lockPath)
       const currentOwner = raw ? (parseLockRecord(raw)?.owner ?? null) : null
       if (currentOwner === target.owner) {
-        await rm(lockPath, { force: true }).catch(() => {})
+        try {
+          await rm(lockPath, { force: true })
+          return true
+        } catch {
+          return false
+        }
       }
     }
+    return false
   } finally {
     await rm(reclaimPath, { force: true }).catch(() => {})
   }
@@ -295,6 +306,13 @@ async function releaseLockFile(
   } catch {
     // Already removed.
   }
+}
+
+function lockTimeoutError(file: string): NodeJS.ErrnoException {
+  return Object.assign(
+    new Error(`Timed out waiting for lock on ${path.basename(file)}; nothing was saved.`),
+    { code: 'ELOCKTIMEOUT' },
+  )
 }
 
 /**
@@ -332,7 +350,10 @@ export function withFileLock<T>(
       try {
         info = await lstat(lockPath)
       } catch (error) {
-        if ((error as NodeJS.ErrnoException).code === 'ENOENT') continue
+        if ((error as NodeJS.ErrnoException).code === 'ENOENT') {
+          if (Date.now() < deadline) continue
+          throw lockTimeoutError(file)
+        }
         throw error
       }
       if (!info.isFile()) {
@@ -342,6 +363,8 @@ export function withFileLock<T>(
       const raw = await readLockText(lockPath)
       const record = raw ? parseLockRecord(raw) : null
       const now = Date.now()
+      if (now >= deadline) throw lockTimeoutError(file)
+
       const stale = record
         ? !activeFileLockOwners.has(record.owner) &&
           (record.pid === process.pid ||
@@ -350,22 +373,23 @@ export function withFileLock<T>(
         : now - info.mtimeMs >= corruptGraceMs
 
       if (stale) {
-        await reclaimStaleLock(
+        const reclaimed = await reclaimStaleLock(
           lockPath,
           { dev: info.dev, ino: info.ino, mtimeMs: info.mtimeMs, owner: record?.owner ?? null },
           staleMs,
           corruptGraceMs,
         )
-        continue
+        if (reclaimed) {
+          if (Date.now() < deadline) continue
+          throw lockTimeoutError(file)
+        }
+        if (Date.now() >= deadline) throw lockTimeoutError(file)
       }
 
-      if (now >= deadline) {
-        throw Object.assign(
-          new Error(`Timed out waiting for lock on ${path.basename(file)}; nothing was saved.`),
-          { code: 'ELOCKTIMEOUT' },
-        )
-      }
-      await new Promise((resolve) => setTimeout(resolve, retryMs + randomInt(0, retryMs)))
+      const remaining = deadline - Date.now()
+      if (remaining <= 0) throw lockTimeoutError(file)
+      const delayMs = Math.min(retryMs + randomInt(0, retryMs), remaining)
+      await new Promise((resolve) => setTimeout(resolve, delayMs))
     }
 
     try {

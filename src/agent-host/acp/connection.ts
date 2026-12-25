@@ -315,6 +315,7 @@ import {
   AgyNotFoundRetryState,
   isAgyTransientNotFound,
 } from './agy-not-found-retry'
+import { isAgySessionLoadFallbackError, runAgyResumeOrMutedLoad } from './agy-session-load-fallback'
 import {
   AgyStreamRetryWatcher,
   parseAcpRetryUpdate,
@@ -3824,8 +3825,9 @@ export class AcpConnection implements AgentConnection {
       this.agyCleanResumes.add(sessionId)
       this.agySuppressedMessages.delete(sessionId)
     }
-    const sendLoad = () =>
-      this.withCursorWorkspaceTrust(cwd, options, () =>
+    const sendLoad = (flagged: boolean) => {
+      const sent = flagged ? { ...meta, [SESSION_FLAG_META]: true } : meta
+      return this.withCursorWorkspaceTrust(cwd, options, () =>
         this.withCrowMcpDiagnostic(() =>
           this.call(() =>
             this.connection.agent.request(methods.agent.session.load, {
@@ -3833,11 +3835,13 @@ export class AcpConnection implements AgentConnection {
               cwd,
               ...this.extraDirectories(options),
               mcpServers: mcpServers(options.mcpServers),
-              ...(meta ? { _meta: meta } : {}),
+              ...(sent ? { _meta: sent } : {}),
             }),
           ),
         ),
       )
+    }
+    let full = this.fullAccess && options.fullAccess === true && !options.hidden
     const hadSkillCwd = this.agySkillCwds.has(sessionId)
     if (this.agy) this.agySkillCwds.set(sessionId, cwd)
     this.rememberAgyMcpServers(sessionId, options)
@@ -3845,7 +3849,18 @@ export class AcpConnection implements AgentConnection {
     let response: Awaited<ReturnType<typeof sendLoad>>
     let modelFallback: SessionSetup['modelFallback']
     try {
-      response = await sendLoad()
+      response = await sendLoad(full).catch(async (error: unknown) => {
+        if (
+          !full ||
+          options.signal?.aborted ||
+          (error instanceof AgentRequestError && error.kind === 'auth_required')
+        ) {
+          throw error
+        }
+        this.hooks.log('warn', `agy did not load with full access: ${(error as Error).message}`)
+        full = false
+        return await sendLoad(false)
+      })
     } catch (error) {
       this.clearAgyCleanResume(sessionId)
       const missingModel = this.omp ? parseOmpModelRestoreError(error) : null
@@ -3859,7 +3874,7 @@ export class AcpConnection implements AgentConnection {
         cwd,
         options,
         missingModel,
-        sendLoad,
+        () => sendLoad(false),
       )
       if (!recovered) {
         if (!hadSkillCwd) this.agySkillCwds.delete(sessionId)
@@ -3887,7 +3902,7 @@ export class AcpConnection implements AgentConnection {
       this.config(response.configOptions, response.modes, response._meta),
       { applyRemote: options.hidden !== 'options' && options.hidden !== 'limits' },
     )
-    const openedConfig = this.opened(sessionId, cwd, options, ensuredConfig)
+    const openedConfig = this.opened(sessionId, cwd, options, ensuredConfig, full)
     const config = await this.openedProviderModel(
       sessionId,
       await this.openedHermes(
@@ -3990,7 +4005,7 @@ export class AcpConnection implements AgentConnection {
     try {
       response = await open(full)
     } catch (error) {
-      if (!full) {
+      if (!full || (this.agy && isAgySessionLoadFallbackError(error))) {
         this.clearAgyCleanResume(sessionId)
         const missingModel = this.omp ? parseOmpModelRestoreError(error) : null
         if (!missingModel) {
@@ -7771,14 +7786,36 @@ export class AcpConnection implements AgentConnection {
     const beforeRawMode = access.rawMode
     this.agyCleanResumes.add(sessionId)
     this.agySuppressedMessages.delete(sessionId)
-    let response
-    try {
-      response = await this.connection.agent.request(methods.agent.session.resume, {
+    const sendResume = () =>
+      this.connection.agent.request(methods.agent.session.resume, {
         sessionId,
         cwd: access.cwd,
         ...this.extraDirectories(access.options),
         mcpServers: mcpServers(access.options.mcpServers),
         ...(meta ? { _meta: meta } : {}),
+      })
+    const sendLoad = () =>
+      this.connection.agent.request(methods.agent.session.load, {
+        sessionId,
+        cwd: access.cwd,
+        ...this.extraDirectories(access.options),
+        mcpServers: mcpServers(access.options.mcpServers),
+        ...(meta ? { _meta: meta } : {}),
+      })
+    let response: Awaited<ReturnType<typeof sendResume>> | Awaited<ReturnType<typeof sendLoad>>
+    try {
+      response = await runAgyResumeOrMutedLoad({
+        sessionId,
+        muted: this.muted,
+        resume: sendResume,
+        load: sendLoad,
+        onFallback: () =>
+          this.hooks.log(
+            'warn',
+            `agy session ${sessionId}: session/resume requested session/load fallback during mode restart`,
+          ),
+        onLoadFinally: () =>
+          this.finishAgySuggestion(sessionId, this.targets.get(sessionId), 'replay'),
       })
     } catch (error) {
       this.clearAgyCleanResume(sessionId)

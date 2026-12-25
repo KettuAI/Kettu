@@ -132,24 +132,30 @@ export class PluginHostClient {
     this.heard.clear()
   }
 
-  /** Forgets a plugin, as when it is removed or turned off, and unloads its script. */
+  /**
+   * Forgets a plugin, as when it is removed, turned off or replaced by another version,
+   * unloading its script and clearing any crash-disabled state on the plugin host.
+   */
   async unregister(pluginId: string): Promise<void> {
     const generation = this.bumpGeneration(pluginId)
     const hadPlugin = this.plugins.delete(pluginId)
     this.grants.delete(pluginId)
     this.heard.clear()
-    const needsDeactivate =
-      this.statuses.get(pluginId)?.state === 'active' ||
-      (this.inFlightActivations.get(pluginId) ?? 0) > 0
+    const needsUnload =
+      this.statuses.has(pluginId) || (this.inFlightActivations.get(pluginId) ?? 0) > 0
     try {
-      if (this.port && needsDeactivate) {
+      if (this.port && needsUnload) {
         this.deactivatedGeneration.set(pluginId, generation)
-        await this.request({ type: 'deactivate', pluginId })
+        try {
+          await this.request({ type: 'deactivate', pluginId, forget: true })
+        } catch (error) {
+          if (!(error instanceof PluginRequestError && error.code === 'unavailable')) throw error
+        }
       }
     } finally {
       const hadStatus = this.statuses.delete(pluginId)
       this.activeGeneration.delete(pluginId)
-      if (hadPlugin || hadStatus || needsDeactivate) {
+      if (hadPlugin || hadStatus || needsUnload) {
         this.changed([pluginId])
       }
       this.settleIdle()
