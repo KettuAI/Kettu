@@ -293,11 +293,12 @@ export class ComputerOverlay {
     this.stopFollowing()
     this.endLabelPass()
     this.syncContentProtection(this.label, false)
-    for (const page of [this.label, this.light]) {
-      if (page && !page.window.isDestroyed()) page.window.destroy()
-    }
+    const pages = [this.label, this.light]
     this.label = null
     this.light = null
+    for (const page of pages) {
+      if (page && !page.window.isDestroyed()) page.window.destroy()
+    }
     this.syncShortcut()
   }
 

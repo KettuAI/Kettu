@@ -234,6 +234,12 @@ export interface SessionToolsDeps {
   }): Promise<RemoteStops>
   /** Releases a `beginStop` guard if `stop_session` fails before stopping the target. */
   cancelStop?(stopId: string): void
+  /** Reconciles matching unfinished remote Bot work when a remote stop/archive confirms not_found. */
+  reconcileMissingRemoteWork?(
+    hostId: string,
+    sessionId: string,
+    options?: { callerBotId?: string | null; archive?: boolean },
+  ): Promise<{ reconciled: number; requestIds: string[]; archived: boolean }>
   /**
    * Removes already-queued completion reports from `stoppedSessionIds` waiting in
    * `targetSessionId`'s inter-session channel or composer queue.
