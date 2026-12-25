@@ -46,8 +46,6 @@ import {
   type RelayRoutingMode,
 } from '@shared/remote/relay'
 import {
-  RELAY_LINK_ENV,
-  RELAY_LINKS_ENV,
   parseRelayLink,
   type AddOwnRelayInput,
   type OwnRelayCheck,
@@ -172,6 +170,7 @@ import { clearRuntimeDaemonRecord, writeRuntimeDaemonRecord } from './runtime'
 import { clearReports, daemonReport, reportsFolder, submitBundle } from './problem-report'
 import { RESUME_CACHE_DIR_NAME } from './package-download'
 import { DaemonUpdater, runsFromDockerImage } from './remote-updater'
+import { startDaemonRelayEnv } from './relay-env'
 import { readSkippedUpdate, writeSkippedUpdate } from './skipped-update'
 import { readSshPort, writeSshPort } from './ssh-port'
 import { installedVersions } from './update'
@@ -372,21 +371,24 @@ export async function startDaemon(options: DaemonOptions): Promise<RunningDaemon
     }
   }
   // Set once the settings and the keys are read: checks the owner's relay(s) and applies them.
-  let ownRelay: ((input: OwnRelayInput) => Promise<OwnRelayCheck>) | null = null
-  let ownRelayAdd: ((input: AddOwnRelayInput) => Promise<OwnRelayCheck>) | null = null
-  let ownRelayUpdate: ((input: UpdateOwnRelayInput) => Promise<OwnRelayCheck>) | null = null
+  let ownRelay: ((input: OwnRelayInput, signal?: AbortSignal) => Promise<OwnRelayCheck>) | null =
+    null
+  let ownRelayAdd:
+    ((input: AddOwnRelayInput, signal?: AbortSignal) => Promise<OwnRelayCheck>) | null = null
+  let ownRelayUpdate:
+    ((input: UpdateOwnRelayInput, signal?: AbortSignal) => Promise<OwnRelayCheck>) | null = null
   let ownRelayRemove: ((id: string) => Promise<boolean>) | null = null
-  const useOwn = (input: OwnRelayInput): Promise<OwnRelayCheck> => {
+  const useOwn = (input: OwnRelayInput, signal?: AbortSignal): Promise<OwnRelayCheck> => {
     if (!ownRelay) throw new ControlError('unavailable', 'The daemon is starting')
-    return ownRelay(input)
+    return ownRelay(input, signal)
   }
-  const addOwn = (input: AddOwnRelayInput): Promise<OwnRelayCheck> => {
+  const addOwn = (input: AddOwnRelayInput, signal?: AbortSignal): Promise<OwnRelayCheck> => {
     if (!ownRelayAdd) throw new ControlError('unavailable', 'The daemon is starting')
-    return ownRelayAdd(input)
+    return ownRelayAdd(input, signal)
   }
-  const updateOwn = (input: UpdateOwnRelayInput): Promise<OwnRelayCheck> => {
+  const updateOwn = (input: UpdateOwnRelayInput, signal?: AbortSignal): Promise<OwnRelayCheck> => {
     if (!ownRelayUpdate) throw new ControlError('unavailable', 'The daemon is starting')
-    return ownRelayUpdate(input)
+    return ownRelayUpdate(input, signal)
   }
   const removeOwn = (id: string): Promise<boolean> => {
     if (!ownRelayRemove) throw new ControlError('unavailable', 'The daemon is starting')
@@ -857,6 +859,8 @@ export async function startDaemon(options: DaemonOptions): Promise<RunningDaemon
   let updaterRef: DaemonUpdater | null = null
   let verboseTimer: NodeJS.Timeout | null = null
   let clockJumpRef: ClockJumpWatcher | null = null
+  const relayEnvAbort = new AbortController()
+  let relayEnvTask: Promise<void> | null = null
   const syncProcessProxy = (): void => {
     const current = settings.get()
     applyDaemonProcessProxy(current.proxy, options.env, ownRelayBypassUrls(current))
@@ -1335,7 +1339,7 @@ export async function startDaemon(options: DaemonOptions): Promise<RunningDaemon
         send: (token, relay) => running.setToken(token, relay),
       })
     }
-    const multiOwnDeps = () => ({
+    const multiOwnDeps = (signal?: AbortSignal) => ({
       list: () => settings.get().remote.ownRelays,
       keyOf: (id: string) => accessKeyStore.current()[id] ?? null,
       saveKeyFor: async (id: string, key: string) => {
@@ -1350,13 +1354,16 @@ export async function startDaemon(options: DaemonOptions): Promise<RunningDaemon
       remove: (id: string) => settings.removeOwnRelay(id),
       flush: () => settings.flush(),
       changed: () => running.relayChanged(),
-      check: async (opts: Parameters<typeof checkRelayHere>[0]) => {
+      check: async (opts: Parameters<typeof checkRelayHere>[0]): Promise<OwnRelayCheck> => {
+        if (opts.signal?.aborted || stopping) return { ok: false, problem: 'unreachable' }
         const checked = await checkRelayHere(opts)
+        if (opts.signal?.aborted || stopping) return { ok: false, problem: 'unreachable' }
         if (checked.ok) running.seedOwnRelayFeatures(checked.url, checked.pin, checked.features)
         return checked
       },
+      ...(signal ? { signal } : {}),
     })
-    ownRelay = (input) => {
+    ownRelay = (input, signal) => {
       const resolveTargetId = (): string => {
         const list = settings.get().remote.ownRelays
         const normalizedUrl = input.url.trim().replace(/\/+$/, '')
@@ -1375,15 +1382,18 @@ export async function startDaemon(options: DaemonOptions): Promise<RunningDaemon
         current: () => settings.get().remote.ownRelay,
         apply: (own) => settings.useOwnRelay(own),
         changed: () => running.relayChanged(),
-        check: async (opts) => {
+        check: async (opts): Promise<OwnRelayCheck> => {
+          if (opts.signal?.aborted || stopping) return { ok: false, problem: 'unreachable' }
           const checked = await checkRelayHere(opts)
+          if (opts.signal?.aborted || stopping) return { ok: false, problem: 'unreachable' }
           if (checked.ok) running.seedOwnRelayFeatures(checked.url, checked.pin, checked.features)
           return checked
         },
+        ...(signal ? { signal } : {}),
       })
     }
-    ownRelayAdd = (input) => addOwnRelay(input, multiOwnDeps())
-    ownRelayUpdate = (input) => updateOwnRelay(input, multiOwnDeps())
+    ownRelayAdd = (input, signal) => addOwnRelay(input, multiOwnDeps(signal))
+    ownRelayUpdate = (input, signal) => updateOwnRelay(input, multiOwnDeps(signal))
     ownRelayRemove = (id) => removeOwnRelay(id, multiOwnDeps())
     const updaterFetch = proxiedFetch(
       () => settings.get().proxy,
@@ -1835,73 +1845,17 @@ export async function startDaemon(options: DaemonOptions): Promise<RunningDaemon
     })
     clockJumpRef = clockJump
     // A container names its relay(s) in the environment, checked and applied at every start.
-    const relayLinksRaw = options.env[RELAY_LINKS_ENV]?.trim()
-    const relayLink = options.env[RELAY_LINK_ENV]?.trim()
-    if (relayLinksRaw) {
-      void applyRelayLinks(relayLinksRaw)
-    } else if (relayLink) {
-      void applyRelayLink(relayLink)
-    }
-
-    async function applyRelayLink(link: string): Promise<void> {
-      const parsed = parseRelayLink(link)
-      if (!parsed?.key) {
-        log.error(`${RELAY_LINK_ENV} must be the link the relay printed, with its key`)
-        return
-      }
-      const current = settings.get().remote
-      const existing = current.ownRelays.find((entry) => entry.url === parsed.url)
-      if (
-        existing &&
-        existing.enabled &&
-        existing.pin === parsed.pin &&
-        accessKeyStore.current()[existing.id] === parsed.key
-      ) {
-        return
-      }
-      const result = await useOwn({ url: parsed.url, key: parsed.key, pin: parsed.pin })
-      if (result.ok) log.info(`Using the relay in ${RELAY_LINK_ENV}`)
-      else log.error(`The relay in ${RELAY_LINK_ENV} did not pass its check: ${result.problem}`)
-    }
-
-    async function applyRelayLinks(raw: string): Promise<void> {
-      const items = raw
-        .split(/[\r\n,]+/)
-        .map((item) => item.trim())
-        .filter((item) => item.length > 0)
-      // The log names a relay by its place in the variable, since its address is the owner's own.
-      for (const [index, item] of items.entries()) {
-        const which = `relay ${index + 1} in ${RELAY_LINKS_ENV}`
-        const parsed = parseRelayLink(item)
-        if (!parsed?.key) {
-          log.error(`${RELAY_LINKS_ENV} contains an invalid relay link (missing key or URL)`)
-          continue
-        }
-        const existing = settings.get().remote.ownRelays.find((entry) => entry.url === parsed.url)
-        if (existing) {
-          if (
-            existing.enabled &&
-            existing.pin === parsed.pin &&
-            accessKeyStore.current()[existing.id] === parsed.key
-          ) {
-            continue
-          }
-          const updated = await updateOwn({
-            id: existing.id,
-            url: parsed.url,
-            key: parsed.key,
-            pin: parsed.pin,
-            enabled: true,
-          })
-          if (updated.ok) log.info(`Updated ${which}`)
-          else log.error(`The ${which} failed its check: ${updated.problem}`)
-          continue
-        }
-        const added = await addOwn({ url: parsed.url, key: parsed.key, pin: parsed.pin })
-        if (added.ok) log.info(`Added ${which}`)
-        else log.error(`The ${which} failed its check: ${added.problem}`)
-      }
-    }
+    relayEnvTask = startDaemonRelayEnv({
+      env: options.env,
+      signal: relayEnvAbort.signal,
+      isStopping: () => stopping,
+      getOwnRelays: () => settings.get().remote.ownRelays,
+      getAccessKey: (id) => accessKeyStore.current()[id] ?? null,
+      useOwn,
+      addOwn,
+      updateOwn,
+      log,
+    })
     log.info(
       `Kettu daemon ${options.version} running (pid ${process.pid}), data in ${options.dataPath}`,
     )
@@ -1924,6 +1878,7 @@ export async function startDaemon(options: DaemonOptions): Promise<RunningDaemon
       stop: () => {
         stopped ??= (async () => {
           stopping = true
+          relayEnvAbort.abort()
           log.info('Stopping')
           if (verboseTimer) {
             clearTimeout(verboseTimer)
@@ -1940,6 +1895,7 @@ export async function startDaemon(options: DaemonOptions): Promise<RunningDaemon
                 relayToken?.stop()
                 account?.stop()
               },
+              stopRelayEnv: relayEnvTask ? () => relayEnvTask! : undefined,
               flushAccount: account ? () => account!.flush() : undefined,
               disposeNativePlugins: () => nativePlugins.dispose(),
               stopHosts: () => running.stop(),
@@ -1967,6 +1923,7 @@ export async function startDaemon(options: DaemonOptions): Promise<RunningDaemon
   } finally {
     if (!started) {
       stopping = true
+      relayEnvAbort.abort()
       if (verboseTimer) {
         clearTimeout(verboseTimer)
         verboseTimer = null
@@ -1981,6 +1938,7 @@ export async function startDaemon(options: DaemonOptions): Promise<RunningDaemon
             ['account', () => account?.stop()],
           ],
           serviceStops: [
+            ['relay env', relayEnvTask ? () => relayEnvTask! : undefined],
             ['account', account ? () => account!.flush() : undefined],
             ['native plugins', nativePluginsRef ? () => nativePluginsRef!.dispose() : undefined],
             ['hosts', hosts ? () => hosts!.stop() : undefined],

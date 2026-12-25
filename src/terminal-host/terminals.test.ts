@@ -4173,4 +4173,170 @@ describe('unsubmitted user input guards on terminal_run', () => {
 
     await manager.dispose()
   })
+
+  it('rechecks busy state after hand-back before writing on explicit terminal_run', async () => {
+    const { manager, ptys } = host()
+    const id = terminalOf(await manager.agentCall({ ...RUN, command: 'echo hi' }))
+    const pty = ptys[0]!
+    await promptShown(pty)
+    // Shell is idle at prompt while turn control is still active on this terminal.
+    pty.process = 'zsh'
+    pty.emit('hi\r\n% ')
+    await vi.advanceTimersByTimeAsync(150)
+
+    // Case 1: User takes over idle terminal, starts a foreground program while terminal_run waits,
+    // then hands back -> call fails without writing into the foreground program.
+    expect(manager.takeOver(id)).toBe(true)
+    const waitingBusy = manager.agentCall({ ...RUN, command: 'rm -rf build', terminalId: id })
+    manager.input(id, 'python3\r')
+    pty.process = 'python3'
+    expect(manager.handBack(id)).toBe(true)
+    const busyAnswer = await waitingBusy
+    expect(busyAnswer).toMatchObject({ error: { code: 'failed' } })
+    expect(pty.written).toEqual(['echo hi\r', 'python3\r'])
+
+    // Return to idle shell: if the user takes over, does nothing, and hands back, command runs.
+    pty.process = 'zsh'
+    pty.emit('% ')
+    await vi.advanceTimersByTimeAsync(150)
+    expect(await manager.agentCall({ ...RUN, command: 'true', terminalId: id })).toMatchObject({
+      result: { kind: 'terminal', terminal: { id }, reused: true },
+    })
+    pty.process = 'zsh'
+    pty.emit('% ')
+    await vi.advanceTimersByTimeAsync(150)
+    expect(manager.takeOver(id)).toBe(true)
+    const waitingIdle = manager.agentCall({ ...RUN, command: 'echo ok', terminalId: id })
+    expect(manager.handBack(id)).toBe(true)
+    const idleAnswer = await waitingIdle
+    expect(idleAnswer).toMatchObject({
+      result: { kind: 'terminal', terminal: { id, busy: false }, reused: true },
+    })
+    expect(pty.written).toEqual(['echo hi\r', 'python3\r', 'true\r', 'echo ok\r'])
+
+    await manager.dispose()
+  })
+
+  it('rechecks Windows process table after hand-back before writing on explicit terminal_run', async () => {
+    const ptys: FakePty[] = []
+    let processes: WindowsProcess[] = [{ pid: 4242, parentPid: 1, name: 'pwsh.exe' }]
+    const projects = new ProjectRegistry('win32', async (path) => path)
+    projects.set(['C:\\work\\app'])
+    const manager = new TerminalManager({
+      platform: 'win32',
+      appVersion: '0.0.0',
+      env: {},
+      projects,
+      findOnPath: async (cmd) => (cmd === 'pwsh.exe' ? 'C:\\pwsh.exe' : null),
+      loadPty: async () => () => {
+        const pty = new FakePty(4242)
+        pty.process = 'pwsh.exe'
+        ptys.push(pty)
+        return pty
+      },
+      sink: {
+        data: () => undefined,
+        replay: () => undefined,
+        info: () => undefined,
+        removed: () => undefined,
+      },
+      windowsProcesses: async () => processes,
+    })
+
+    const id = terminalOf(
+      await manager.agentCall({
+        kind: 'run',
+        sessionId: 's1',
+        agentId: 'claude-code',
+        folder: 'C:\\work\\app',
+        command: 'echo hi',
+      }),
+    )
+    const pty = ptys[0]!
+    pty.emit('PS C:\\work\\app> ')
+    await vi.advanceTimersByTimeAsync(500)
+    // Built-in command finishes immediately without spawning a child, so turn control remains held.
+    pty.emit('hi\r\nPS C:\\work\\app> ')
+    await vi.advanceTimersByTimeAsync(150)
+
+    expect(manager.takeOver(id)).toBe(true)
+    const waiting = manager.agentCall({
+      kind: 'run',
+      sessionId: 's1',
+      agentId: 'claude-code',
+      folder: 'C:\\work\\app',
+      command: 'del build',
+      terminalId: id,
+    })
+    // User starts python.exe while terminal_run waits for hand-back.
+    manager.input(id, 'python\r')
+    processes = [
+      { pid: 4242, parentPid: 1, name: 'pwsh.exe' },
+      { pid: 5001, parentPid: 4242, name: 'python.exe' },
+    ]
+    expect(manager.handBack(id)).toBe(true)
+    const answer = await waiting
+    expect(answer).toMatchObject({ error: { code: 'failed' } })
+    expect(pty.written).toEqual(['echo hi\r', 'python\r'])
+
+    await manager.dispose()
+  })
+
+  it('rechecks busy state on the idle-terminal reuse path before writing', async () => {
+    const ptys: FakePty[] = []
+    let onNextControlInfo: (() => void) | null = null
+    const projects = new ProjectRegistry(
+      'darwin',
+      async (path) => path,
+      () => '/home/me',
+    )
+    projects.set(['/work/app'])
+    const manager = new TerminalManager({
+      platform: 'darwin',
+      appVersion: '0.0.0',
+      env: { SHELL: '/bin/zsh' },
+      projects,
+      findOnPath: async () => null,
+      loadPty: async () => () => {
+        const pty = new FakePty()
+        ptys.push(pty)
+        return pty
+      },
+      sink: {
+        data: () => undefined,
+        replay: () => undefined,
+        info: (info) => {
+          if (info.control.kind === 'agent' && info.control.acting && onNextControlInfo) {
+            const fn = onNextControlInfo
+            onNextControlInfo = null
+            fn()
+          }
+        },
+        removed: () => undefined,
+      },
+    })
+
+    const firstId = terminalOf(await manager.agentCall({ ...RUN, command: 'echo hi' }))
+    const firstPty = ptys[0]!
+    await promptShown(firstPty)
+    firstPty.process = 'echo'
+    firstPty.emit('hi\r\n')
+    await vi.advanceTimersByTimeAsync(150)
+    firstPty.process = 'zsh'
+    firstPty.emit('% ')
+    await vi.advanceTimersByTimeAsync(150)
+    manager.turnEnded('s1')
+
+    // Simulate a foreground program starting between idle selection and controls.begin resolving.
+    onNextControlInfo = () => {
+      firstPty.process = 'python3'
+    }
+    const secondAnswer = await manager.agentCall({ ...RUN, command: 'rm -rf build' })
+    const secondId = terminalOf(secondAnswer)
+    expect(secondId).not.toBe(firstId)
+    expect(firstPty.written).toEqual(['echo hi\r'])
+    expect(ptys).toHaveLength(2)
+
+    await manager.dispose()
+  })
 })

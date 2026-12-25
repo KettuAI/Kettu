@@ -98,6 +98,32 @@ describe('followLogs', () => {
     await followLogs(dir, ALL, () => undefined, controller.signal, 15)
     expect(getEventListeners(controller.signal, 'abort')).toHaveLength(0)
   })
+
+  it('streams large backlogs incrementally and stops promptly when aborted', async () => {
+    const dir = await folder({ 'daemon.log': `${line(0, 'initial')}\n` })
+    const controller = new AbortController()
+    const seen: string[] = []
+    const running = followLogs(
+      dir,
+      ALL,
+      (text) => {
+        seen.push(text)
+        if (seen.length === 100) controller.abort()
+      },
+      controller.signal,
+      15,
+    )
+
+    await new Promise((resolve) => setTimeout(resolve, 25))
+    const total = 6000
+    const pad = 'm'.repeat(180)
+    const chunk = `${Array.from({ length: total }, (_, i) => line(i + 1, `msg-${i}-${pad}`)).join('\n')}\n`
+    await appendFile(path.join(dir, 'daemon.log'), chunk)
+
+    await running
+    expect(seen.length).toBe(100)
+    expect(getEventListeners(controller.signal, 'abort')).toHaveLength(0)
+  })
 })
 
 describe('startLogFollow', () => {

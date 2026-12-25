@@ -5,7 +5,6 @@
 
 import type http from 'node:http'
 import type { Duplex } from 'node:stream'
-import { StringDecoder } from 'node:string_decoder'
 import type { Transport, TransportSendOptions } from '@modelcontextprotocol/sdk/shared/transport.js'
 import type { JSONRPCMessage } from '@modelcontextprotocol/sdk/types.js'
 import {
@@ -23,21 +22,23 @@ export const MAX_LINE_BYTES = 16 * 1024 * 1024
 /** How long a half-closed bridge stream waits for accepted in-flight requests to reply. */
 export const DEFAULT_DRAIN_TIMEOUT_MS = 60_000
 
+const LF = 0x0a
+const CR = 0x0d
+
 export class LineTransport implements Transport {
   onclose?: () => void
   onerror?: (error: Error) => void
   onmessage?: (message: JSONRPCMessage) => void
   /** Fired once the client has half-closed input and all buffered input lines were delivered. */
   oninputend?: () => void = undefined
-  private buffer = ''
+  private chunks: Buffer[] = []
+  private lineBytes = 0
   private inputEnded = false
   private draining = false
   private ended = false
   private readonly pending = new Map<Id, number>()
   private drainTimer: ReturnType<typeof setTimeout> | null = null
   private readonly drainTimeoutMs: number
-  // An upgraded HTTP socket refuses setEncoding, and a character may split across chunks.
-  private readonly decoder = new StringDecoder('utf8')
 
   constructor(
     private readonly socket: Duplex,
@@ -51,9 +52,10 @@ export class LineTransport implements Transport {
       this.finish()
       return
     }
-    this.socket.on('data', (chunk: Buffer) => {
+    this.socket.on('data', (chunk: Buffer | string) => {
       if (this.inputEnded || this.ended) return
-      this.read(this.decoder.write(chunk))
+      const buf = typeof chunk === 'string' ? Buffer.from(chunk, 'utf8') : chunk
+      if (buf.length > 0) this.read(buf)
     })
     this.socket.on('error', (error) => {
       this.onerror?.(error)
@@ -69,24 +71,64 @@ export class LineTransport implements Transport {
 
   /** Bytes that came with the upgrade request, ahead of the stream. */
   push(head: Buffer): void {
-    if (!this.inputEnded && !this.ended && head.length > 0) this.read(this.decoder.write(head))
+    if (!this.inputEnded && !this.ended && head.length > 0) this.read(head)
   }
 
-  private read(chunk: string): void {
-    this.buffer += chunk
-    if (this.buffer.length > MAX_LINE_BYTES && !this.buffer.includes('\n')) {
-      this.onerror?.(new Error('A message is too large'))
-      this.socket.destroy()
-      return
-    }
-    let newline = this.buffer.indexOf('\n')
-    while (newline >= 0) {
-      const line = this.buffer.slice(0, newline).replace(/\r$/, '')
-      this.buffer = this.buffer.slice(newline + 1)
+  private read(chunk: Buffer): void {
+    let offset = 0
+    while (offset < chunk.length) {
+      const nl = chunk.indexOf(LF, offset)
+      if (nl === -1) {
+        const part = offset === 0 ? chunk : chunk.subarray(offset)
+        this.lineBytes += part.length
+        // Allow one trailing CR over the byte cap until LF or EOF decides whether it is CRLF.
+        if (
+          this.lineBytes > MAX_LINE_BYTES + 1 ||
+          (this.lineBytes === MAX_LINE_BYTES + 1 && part[part.length - 1] !== CR)
+        ) {
+          this.failTooLarge()
+          return
+        }
+        this.chunks.push(part)
+        return
+      }
+      const partLen = nl - offset
+      const total = this.lineBytes + partLen
+      let lastByte = -1
+      if (partLen > 0) {
+        lastByte = chunk[nl - 1]!
+      } else if (this.chunks.length > 0) {
+        const last = this.chunks[this.chunks.length - 1]!
+        lastByte = last[last.length - 1]!
+      }
+      const hasCr = total > 0 && lastByte === CR
+      const byteLength = hasCr ? total - 1 : total
+      if (byteLength > MAX_LINE_BYTES) {
+        this.failTooLarge()
+        return
+      }
+      let line: string
+      if (this.chunks.length === 0) {
+        line = chunk.toString('utf8', offset, hasCr ? nl - 1 : nl)
+      } else {
+        if (partLen > 0) this.chunks.push(chunk.subarray(offset, nl))
+        const combined = Buffer.concat(this.chunks, total)
+        this.chunks = []
+        this.lineBytes = 0
+        line = combined.toString('utf8', 0, byteLength)
+      }
+      offset = nl + 1
       if (line.trim() !== '') this.parse(line)
       if (this.ended) return
-      newline = this.buffer.indexOf('\n')
     }
+  }
+
+  private failTooLarge(): void {
+    this.chunks = []
+    this.lineBytes = 0
+    this.onerror?.(new Error('A message is too large'))
+    this.socket.destroy()
+    this.finish()
   }
 
   private parse(line: string): void {
@@ -120,18 +162,20 @@ export class LineTransport implements Transport {
   private onEnd(): void {
     if (this.ended || this.inputEnded) return
     this.inputEnded = true
-    const tail = this.decoder.end()
-    if (tail) this.read(tail)
-    if (this.ended) return
-    const remaining = this.buffer.replace(/\r$/, '')
-    this.buffer = ''
-    if (remaining.trim() !== '') {
-      if (remaining.length > MAX_LINE_BYTES) {
-        this.onerror?.(new Error('A message is too large'))
-        this.socket.destroy()
+    if (this.lineBytes > 0) {
+      const last = this.chunks[this.chunks.length - 1]!
+      const hasCr = last.length > 0 && last[last.length - 1] === CR
+      const byteLength = hasCr ? this.lineBytes - 1 : this.lineBytes
+      if (byteLength > MAX_LINE_BYTES) {
+        this.failTooLarge()
         return
       }
-      this.parse(remaining)
+      const combined =
+        this.chunks.length === 1 ? this.chunks[0]! : Buffer.concat(this.chunks, this.lineBytes)
+      this.chunks = []
+      this.lineBytes = 0
+      const remaining = combined.toString('utf8', 0, byteLength)
+      if (remaining.trim() !== '') this.parse(remaining)
     }
     if (this.ended) return
     this.oninputend?.()
@@ -169,6 +213,8 @@ export class LineTransport implements Transport {
     if (this.ended) return
     this.ended = true
     this.draining = false
+    this.chunks = []
+    this.lineBytes = 0
     if (this.drainTimer) {
       clearTimeout(this.drainTimer)
       this.drainTimer = null

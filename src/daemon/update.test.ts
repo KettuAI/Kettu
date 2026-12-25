@@ -444,4 +444,98 @@ describe('kettu update', () => {
       rmSync(tmpDir, { recursive: true, force: true })
     }
   })
+
+  it('asks later sources when the first source offers the same version as the running daemon', async () => {
+    const t = run(
+      {
+        [DOWNLOADS]: place(signed(release.privateKey, '1.0.0'), '1.0.0'),
+        [RELEASES]: place(signed(release.privateKey, '1.0.1'), '1.0.1'),
+      },
+      [DOWNLOADS, RELEASES],
+      { version: '1.0.0' },
+    )
+    await expect(t.done).resolves.toBe(0)
+    expect(t.installs).toEqual([
+      { script: SCRIPT, args: ['--version', '1.0.1'], env: { [CHECKSUMS_ENV]: SUMS } },
+    ])
+    expect(t.requests).toContain(`${DOWNLOADS}/latest`)
+    expect(t.requests).toContain(`${RELEASES}/latest`)
+    expect(t.out()).not.toContain('older than')
+  })
+
+  it('reports up to date when the first source equals current and the later source fails', async () => {
+    const base = releasesFetch({
+      [DOWNLOADS]: place(signed(release.privateKey, '1.0.0'), '1.0.0'),
+    })
+    const out: string[] = []
+    const installs: number[] = []
+    const code = await update({
+      version: '1.0.0',
+      bundleDir: '/home/me/.local/share/kettu/versions/1.0.0/daemon',
+      releases: [DOWNLOADS, RELEASES],
+      userAgent: 'test',
+      fetch: (async (input: string | URL | Request, init?: RequestInit) => {
+        if (String(input).startsWith(RELEASES)) {
+          return new Response('unavailable', { status: 503 })
+        }
+        return base.fetch(input, init)
+      }) as typeof fetch,
+      keys: [release.raw],
+      service: true,
+      foreground: false,
+      install: () => {
+        installs.push(1)
+        return Promise.resolve(0)
+      },
+      write: (text) => out.push(text),
+    })
+    expect(code).toBe(0)
+    expect(installs).toEqual([])
+    expect(out.join('')).toContain('up to date')
+    expect(out.join('')).not.toContain('older than')
+  })
+
+  it('preserves GitHub beta ETag caching when the primary download source matches the running beta', async () => {
+    const base = releasesFetch({
+      [DOWNLOADS]: { latest: '0.1.0', betaLatest: '0.2.2', files: {} },
+    })
+    const apiHeaders: Array<string | null> = []
+    let apiCalls = 0
+    const customFetch = (async (input: string | URL | Request, init?: RequestInit) => {
+      const url = String(input)
+      if (url === `${GITHUB_RELEASES_LIST_API_URL}?per_page=10`) {
+        apiCalls++
+        apiHeaders.push(new Headers(init?.headers).get('if-none-match'))
+        if (apiCalls === 1) {
+          return new Response(
+            JSON.stringify([{ tag_name: 'v0.2.2', draft: false, prerelease: true }]),
+            { status: 200, headers: { etag: '"beta-etag-1"' } },
+          )
+        }
+        return new Response(null, { status: 304, headers: { etag: '"beta-etag-1"' } })
+      }
+      return base.fetch(input, init)
+    }) as typeof fetch
+
+    const cache: GitHubBetaCache = { etag: null, version: null }
+    for (let i = 0; i < 2; i++) {
+      const code = await update({
+        version: '0.2.2',
+        bundleDir: '/home/me/.local/share/kettu/versions/0.2.2/daemon',
+        releases: [DOWNLOADS, RELEASES],
+        channel: 'beta',
+        githubBetaCache: cache,
+        userAgent: 'test',
+        fetch: customFetch,
+        keys: [release.raw],
+        service: true,
+        foreground: false,
+        install: () => Promise.resolve(0),
+        write: () => {},
+      })
+      expect(code).toBe(0)
+    }
+    expect(apiHeaders).toEqual([null, '"beta-etag-1"'])
+    expect(cache).toEqual({ etag: '"beta-etag-1"', version: '0.2.2' })
+  })
 })

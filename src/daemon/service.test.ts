@@ -1614,4 +1614,156 @@ WantedBy=default.target
     expect((await stat(failPlist)).mode & 0o777).toBe(0o600)
     expect(await readdir(failDir)).toEqual([`${LAUNCH_AGENT_LABEL}.plist`])
   })
+
+  it('rejects newlines and control characters in paths and preserved env vars without touching service files', async () => {
+    const badChars = [
+      { label: 'LF', value: 'bad\nsecond-line' },
+      { label: 'CR', value: 'bad\rvalue' },
+      { label: 'U+0001', value: 'bad\x01value' },
+      { label: 'DEL', value: 'bad\x7fvalue' },
+    ]
+
+    for (const { label, value } of badChars) {
+      expect(
+        () =>
+          systemdUnit({
+            ...COMMAND,
+            env: { ...COMMAND.env, KETTU_DAEMON_DATA: `/srv/${value}` },
+          }),
+        `systemdUnit ${label}`,
+      ).toThrow(ServiceError)
+      expect(
+        () => launchAgent(COMMAND, `/srv/${value}/logs/service-output.log`),
+        `launchAgent log ${label}`,
+      ).toThrow(ServiceError)
+      expect(
+        () =>
+          systemdUnit({
+            ...COMMAND,
+            program: `/usr/bin/${value}`,
+          }),
+        `systemdUnit program ${label}`,
+      ).toThrow(ServiceError)
+      expect(
+        () =>
+          launchAgent(
+            {
+              ...COMMAND,
+              args: [`/opt/${value}/main.cjs`, 'run'],
+            },
+            '/srv/kettu/logs/service-output.log',
+          ),
+        `launchAgent script ${label}`,
+      ).toThrow(ServiceError)
+    }
+
+    // Linux installService rejects bad data path without writing or modifying existing unit.
+    const linuxDir = path.join(root, 'reject-linux')
+    const { deps: linuxDeps, calls: linuxCalls } = makeDeps({ dir: linuxDir })
+    const linuxUnit = serviceFile(linuxDeps)
+    const originalUnit = '[Unit]\nDescription=Keep me intact\n'
+    await mkdir(linuxDir, { recursive: true })
+    await writeFile(linuxUnit, originalUnit)
+
+    await expect(
+      installService(
+        linuxDeps,
+        {
+          ...COMMAND,
+          env: { ...COMMAND.env, KETTU_DAEMON_DATA: '/srv/kettu\nsecond-line' },
+        },
+        '/srv/kettu\nsecond-line',
+      ),
+    ).rejects.toThrow(ServiceError)
+    expect(await readFile(linuxUnit, 'utf8')).toBe(originalUnit)
+    expect(linuxCalls).toEqual([])
+
+    // Linux installService rejects preserved user env var containing a newline or control char.
+    const linuxPreservedDir = path.join(root, 'reject-linux-preserved')
+    const { deps: linuxPreservedDeps, calls: linuxPreservedCalls } = makeDeps({
+      dir: linuxPreservedDir,
+    })
+    const linuxPreservedUnit = serviceFile(linuxPreservedDeps)
+    const existingWithBadEnv =
+      '[Unit]\nDescription=Existing\n\n[Service]\nEnvironment="USER_BAD=line1\\nline2"\n'
+    await mkdir(linuxPreservedDir, { recursive: true })
+    await writeFile(linuxPreservedUnit, existingWithBadEnv)
+
+    await expect(
+      installService(linuxPreservedDeps, COMMAND, path.join(root, 'valid-data')),
+    ).rejects.toThrow(ServiceError)
+    expect(await readFile(linuxPreservedUnit, 'utf8')).toBe(existingWithBadEnv)
+    expect(linuxPreservedCalls).toEqual([])
+
+    // macOS installService rejects bad data/log path and bad preserved plist env without mutating.
+    const macDir = path.join(root, 'reject-mac')
+    const { deps: macDeps, calls: macCalls } = makeDeps({
+      platform: 'darwin',
+      uid: 501,
+      dir: macDir,
+      sleep: async () => {},
+    })
+    const macPlist = serviceFile(macDeps)
+    const originalPlist = '<plist version="1.0"><dict><key>Keep</key><true/></dict></plist>\n'
+    await mkdir(macDir, { recursive: true })
+    await writeFile(macPlist, originalPlist)
+
+    await expect(installService(macDeps, COMMAND, path.join(root, 'bad\x01data'))).rejects.toThrow(
+      ServiceError,
+    )
+    expect(await readFile(macPlist, 'utf8')).toBe(originalPlist)
+    expect(macCalls).toEqual([])
+
+    const macPreservedDir = path.join(root, 'reject-mac-preserved')
+    const { deps: macPreservedDeps, calls: macPreservedCalls } = makeDeps({
+      platform: 'darwin',
+      uid: 501,
+      dir: macPreservedDir,
+      sleep: async () => {},
+    })
+    const macPreservedPlist = serviceFile(macPreservedDeps)
+    const plistWithNewlineEnv = `<?xml version="1.0" encoding="UTF-8"?>
+<plist version="1.0">
+<dict>
+\t<key>EnvironmentVariables</key>
+\t<dict>
+\t\t<key>USER_NOTE</key>
+\t\t<string>a&#10;b</string>
+\t</dict>
+</dict>
+</plist>
+`
+    await mkdir(macPreservedDir, { recursive: true })
+    await writeFile(macPreservedPlist, plistWithNewlineEnv)
+
+    await expect(
+      installService(macPreservedDeps, COMMAND, path.join(root, 'mac-valid-data')),
+    ).rejects.toThrow(ServiceError)
+    expect(await readFile(macPreservedPlist, 'utf8')).toBe(plistWithNewlineEnv)
+    expect(macPreservedCalls.some((c) => c.command === 'launchctl' && c.args[0] !== 'print')).toBe(
+      false,
+    )
+
+    // Spaces, %, $, quotes, and Chinese characters stay valid on both Linux and macOS.
+    const specialData = path.join(root, `数据 dir 100% $HOME "quoted" 'single'`)
+    const specialCmd: ServiceCommand = {
+      program: `/opt/kettu 100% $node/bin/node`,
+      args: [`/opt/kettu "中文"/main.cjs`, 'run'],
+      env: { KETTU_DAEMON_SERVICE: '1', KETTU_DAEMON_DATA: specialData },
+    }
+    const okLinuxDir = path.join(root, 'ok-special-linux')
+    const { deps: okLinuxDeps } = makeDeps({ dir: okLinuxDir })
+    await installService(okLinuxDeps, specialCmd, specialData)
+    expect(await readFile(serviceFile(okLinuxDeps), 'utf8')).toContain('100%%')
+
+    const okMacDir = path.join(root, 'ok-special-mac')
+    const { deps: okMacDeps } = makeDeps({
+      platform: 'darwin',
+      uid: 501,
+      dir: okMacDir,
+      sleep: async () => {},
+    })
+    await installService(okMacDeps, specialCmd, specialData)
+    expect(await readFile(serviceFile(okMacDeps), 'utf8')).toContain('数据 dir 100% $HOME')
+  })
 })
