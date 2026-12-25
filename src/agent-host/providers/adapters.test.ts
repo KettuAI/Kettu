@@ -12,9 +12,10 @@ import {
 } from '@shared/agent-providers'
 import type { HarnessId } from '@shared/thread'
 import type { ModelProvider, ModelReasoningLevel } from '@shared/providers'
-import { compactWindows, contextWindow } from '../claude/compact-window'
+import { compactWindows, contextWindow, resolveContextWindow } from '../claude/compact-window'
 import { configBackupsLedgerFile, SealedConfigBackups } from '../config-backup'
 import {
+  buildForeignClaudeCompactWindowClear,
   buildOfficialClaudeIsolationEnv,
   buildOpenCodeProviderEntry,
   buildSessionProviderLaunch,
@@ -143,12 +144,13 @@ describe('静态模型服务商 adapters（直连、本机反代、终端直写�
       ANTHROPIC_CUSTOM_HEADERS: 'X-Tenant: acme',
       ANTHROPIC_MODEL: 'deepseek-chat',
       CLAUDE_CODE_MAX_CONTEXT_TOKENS: '128000',
-      CLAUDE_CODE_AUTO_COMPACT_WINDOW: '128000',
     })
-    // Passing CLAUDE_CODE_AUTO_COMPACT_WINDOW ensures Claude Code and Kettu's context meter
-    // cap unknown third-party models instead of assuming a 1M window.
+    expect(bearerSpec.claudeFlagEnv?.CLAUDE_CODE_AUTO_COMPACT_WINDOW).toBeUndefined()
+    // Passing CLAUDE_CODE_MAX_CONTEXT_TOKENS ensures Claude Code and Kettu's context meter
+    // cap unknown third-party models without overriding native /autocompact.
     const windows = compactWindows({ env: bearerSpec.claudeFlagEnv }, bearerSpec.env)
-    expect(windows.env).toBe(128_000)
+    expect(windows.maxContext).toBe(128_000)
+    expect(windows.env).toBeNull()
     expect(contextWindow(windows, 'deepseek-chat', 1_000_000)).toBe(128_000)
 
     // Binding contextWindow override takes precedence over model metadata.
@@ -167,8 +169,8 @@ describe('静态模型服务商 adapters（直连、本机反代、终端直写�
     })
     expect(overrideSpec.claudeFlagEnv).toMatchObject({
       CLAUDE_CODE_MAX_CONTEXT_TOKENS: '64000',
-      CLAUDE_CODE_AUTO_COMPACT_WINDOW: '64000',
     })
+    expect(overrideSpec.claudeFlagEnv?.CLAUDE_CODE_AUTO_COMPACT_WINDOW).toBeUndefined()
 
     const xApiKeySpec = buildSessionProviderLaunch({
       harnessId: 'claude-code',
@@ -263,6 +265,119 @@ describe('静态模型服务商 adapters（直连、本机反代、终端直写�
     expect(contextWindow(compactWindows(settings, {}), 'unknown', 200_000)).toBe(200_000)
     // A size picked in Settings is for every model of the provider.
     expect(envFor('unknown', 400_000).CLAUDE_CODE_MAX_CONTEXT_TOKENS).toBe('400000')
+  })
+
+  it('sets only CLAUDE_CODE_MAX_CONTEXT_TOKENS and leaves CLAUDE_CODE_AUTO_COMPACT_WINDOW unset so native /autocompact works (#11240)', async () => {
+    const spec1m = buildSessionProviderLaunch({
+      harnessId: 'claude-code',
+      provider: makeProvider({
+        models: [
+          {
+            id: 'custom-1m',
+            contextWindow: 1_000_000,
+            price: null,
+            enabled: true,
+            source: 'custom',
+          },
+        ],
+      }),
+      binding: { providerId: 'deepseek', mainModel: 'custom-1m', contextWindow: 1_000_000 },
+      protocol: 'anthropic',
+      model: 'custom-1m',
+      baseUrl: 'https://api.example.com/anthropic',
+      apiKey: 'sk-test-token',
+    })
+    expect(spec1m.claudeFlagEnv?.CLAUDE_CODE_MAX_CONTEXT_TOKENS).toBe('1000000')
+    expect('CLAUDE_CODE_AUTO_COMPACT_WINDOW' in (spec1m.claudeFlagEnv ?? {})).toBe(false)
+    expect('CLAUDE_CODE_AUTO_COMPACT_WINDOW' in spec1m.env).toBe(false)
+
+    // User's native /autocompact 800K setting applies cleanly under the 1M max context window.
+    const windows1m = compactWindows(
+      {
+        env: spec1m.claudeFlagEnv,
+        modelSettings: { 'custom-1m': { autoCompactWindow: 800_000 } },
+      },
+      spec1m.env,
+    )
+    expect(windows1m.env).toBeNull()
+    expect(resolveContextWindow(windows1m, 'custom-1m', 800_000)).toEqual({
+      size: 1_000_000,
+      autoCompactWindow: 800_000,
+    })
+
+    // A smaller provider context window (e.g. 128K) still caps the resolved window without setting
+    // CLAUDE_CODE_AUTO_COMPACT_WINDOW.
+    const spec128k = buildSessionProviderLaunch({
+      harnessId: 'claude-code',
+      provider: makeProvider(),
+      binding: { providerId: 'deepseek', mainModel: 'deepseek-chat', contextWindow: 128_000 },
+      protocol: 'anthropic',
+      model: 'deepseek-chat',
+      baseUrl: 'https://api.deepseek.com/anthropic',
+      apiKey: 'sk-test-token',
+    })
+    expect(spec128k.claudeFlagEnv?.CLAUDE_CODE_MAX_CONTEXT_TOKENS).toBe('128000')
+    expect('CLAUDE_CODE_AUTO_COMPACT_WINDOW' in (spec128k.claudeFlagEnv ?? {})).toBe(false)
+    const windows128k = compactWindows({ env: spec128k.claudeFlagEnv }, spec128k.env)
+    expect(resolveContextWindow(windows128k, 'deepseek-chat', 1_000_000)).toEqual({
+      size: 128_000,
+      autoCompactWindow: null,
+    })
+
+    // Terminal config write also stops copying contextWindow into CLAUDE_CODE_AUTO_COMPACT_WINDOW
+    // and removes any stale CLAUDE_CODE_AUTO_COMPACT_WINDOW left from older versions while keeping
+    // the user's autoCompactWindow settings intact.
+    const root = await makeTempDir()
+    const claudeDir = path.join(root, '.claude')
+    await mkdir(claudeDir, { recursive: true })
+    const settingsPath = path.join(claudeDir, 'settings.json')
+    await writeFile(
+      settingsPath,
+      JSON.stringify({
+        autoCompactWindow: 800_000,
+        env: { FOO: 'bar', CLAUDE_CODE_AUTO_COMPACT_WINDOW: '1000000' },
+      }),
+      'utf8',
+    )
+    const backups = makeBackups(root)
+    await writeTerminalProviderConfig({
+      agentId: 'claude-code',
+      harnessId: 'claude-code',
+      env: {},
+      platform: 'darwin',
+      home: root,
+      provider: makeProvider(),
+      binding: { providerId: 'deepseek', mainModel: 'deepseek-chat', contextWindow: 1_000_000 },
+      protocol: 'anthropic',
+      baseUrl: 'https://api.example.com/anthropic',
+      token: 'sk-test-token',
+      backups,
+    })
+    const written = JSON.parse(await readFile(settingsPath, 'utf8'))
+    expect(written.autoCompactWindow).toBe(800_000)
+    expect(written.env.CLAUDE_CODE_MAX_CONTEXT_TOKENS).toBe('1000000')
+    expect(written.env.CLAUDE_CODE_AUTO_COMPACT_WINDOW).toBeUndefined()
+
+    // Foreign gateway leak clearance handles Windows case-insensitivity and leaves official/clean configs alone.
+    expect(
+      buildForeignClaudeCompactWindowClear(
+        {
+          env: {
+            anthropic_base_url: 'http://127.0.0.1:3425',
+            claude_code_auto_compact_window: '128000',
+          },
+        },
+        {},
+        'win32',
+      ),
+    ).toEqual({ CLAUDE_CODE_AUTO_COMPACT_WINDOW: '' })
+    expect(
+      buildForeignClaudeCompactWindowClear(
+        { env: { CLAUDE_CODE_AUTO_COMPACT_WINDOW: '400000' } },
+        {},
+        'darwin',
+      ),
+    ).toEqual({})
   })
 
   it('Codex 正确生成 bearer / x-api-key 与 http_headers 线程配置', () => {
@@ -741,8 +856,8 @@ describe('静态模型服务商 adapters（直连、本机反代、终端直写�
       ANTHROPIC_CUSTOM_HEADERS: 'X-Client: kettu',
       ANTHROPIC_MODEL: 'claude-sonnet-4-5',
       CLAUDE_CODE_MAX_CONTEXT_TOKENS: '128000',
-      CLAUDE_CODE_AUTO_COMPACT_WINDOW: '128000',
     })
+    expect(written.env.CLAUDE_CODE_AUTO_COMPACT_WINDOW).toBeUndefined()
     expect(written.env.ANTHROPIC_API_KEY).toBeUndefined()
 
     const cleared = await clearTerminalProviderConfig({

@@ -135,7 +135,10 @@ import { readSettings } from '../settings-file'
 import { applyEntrypoint, usesCustomClaudeEndpoint } from './entrypoint'
 import { removeFlagSettings, writeFlagSettings, writeMcpConfig } from './flag-settings'
 import { applyHiddenUserSettings } from './hidden-settings'
-import { buildOfficialClaudeIsolationEnv } from '../providers/adapters'
+import {
+  buildForeignClaudeCompactWindowClear,
+  buildOfficialClaudeIsolationEnv,
+} from '../providers/adapters'
 import { namedAsLaunched } from './model-rows'
 import { RESOURCE_NOT_FOUND, startsAsNew } from './no-history'
 import { folderHooks, heldEnv, heldHelpers } from './project-hooks'
@@ -1712,11 +1715,14 @@ export class ClaudeConnection implements AgentConnection {
     }
     // A fork that reads another session's history keeps no log of its own to go on from.
     if (how.resume && !how.from) void this.inheritTotals(session, previous?.totals ?? null)
-    const providerFlagEnv =
-      options.providerLaunch?.claudeFlagEnv ??
-      (options.officialProviderIsolation
+    const providerFlagEnv = options.providerLaunch?.claudeFlagEnv
+      ? {
+          ...buildForeignClaudeCompactWindowClear(settings.values, this.env, cliPlatform),
+          ...options.providerLaunch.claudeFlagEnv,
+        }
+      : options.officialProviderIsolation
         ? buildOfficialClaudeIsolationEnv(settings.values, this.env, cliPlatform)
-        : undefined)
+        : undefined
     const env: QueryOptions['env'] = {
       ...this.env,
       CLAUDE_CODE_EMIT_SESSION_STATE_EVENTS: '1',

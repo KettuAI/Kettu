@@ -118,6 +118,13 @@ export function parseProbeOutput(stdout: string, mark: string): Env | null {
  */
 const SOCKS_HARNESSES = new Set<string>(['codex'])
 
+/**
+ * Harnesses whose subprocess sanitizer strips variables with `KEY` in their name. Injecting git's
+ * `GIT_CONFIG_COUNT`/`GIT_CONFIG_KEY_0`/`GIT_CONFIG_VALUE_0` triplet on Windows leaves
+ * `GIT_CONFIG_COUNT` orphaned without `GIT_CONFIG_KEY_0`, causing every git command to fail.
+ */
+const KEY_SCRUBBING_HARNESSES = new Set<string>(['deepseek', 'codex', 'gemini'])
+
 /** Removes Electron's variables, which would make an agent's Node.js behave like Electron. */
 export function withoutElectronVars(env: Env, platform: Platform): Env {
   const out: Env = {}
@@ -1006,6 +1013,9 @@ export class EnvironmentService {
     const applied = agentId
       ? applyAgentProxy(base, this.proxy, this.agentProxies[agentId], platform, proxyOptions)
       : applyProxy(base, this.proxy, platform, proxyOptions)
+    if (agentId !== undefined && KEY_SCRUBBING_HARNESSES.has(harnessOf(agentId))) {
+      return applied
+    }
     // Worktrees sit a level deeper than their projects, which passes MAX_PATH sooner on Windows.
     return withLongPaths(applied, platform)
   }

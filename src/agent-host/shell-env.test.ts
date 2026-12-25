@@ -648,4 +648,83 @@ describe('Windows registry environment on reload (#9270)', () => {
     await service.reload()
     expect(service.agentEnv()).toMatchObject({ GitHub_Token: 'stale-value', NEW: 'yes' })
   })
+
+  it('omits GIT_CONFIG longpaths triplet for KEY-scrubbing harnesses on Windows while keeping user GIT_CONFIG_* intact (#11238)', async () => {
+    const baseEnv = {
+      PATH: 'C:\\Windows\\System32',
+      ComSpec: 'C:\\Windows\\System32\\cmd.exe',
+    }
+    const service = new EnvironmentService({
+      platform: 'win32',
+      nodeRuntime: { command: 'node', env: {} },
+      baseEnv,
+      resolve: async () => ({
+        env: { ...baseEnv },
+        source: 'inherited',
+        shell: null,
+        durationMs: 0,
+        warning: null,
+      }),
+      probe: async () => ({ nodeVersion: 'v22.0.0', npmPath: null, nodePath: null }),
+    })
+    await service.ready()
+
+    for (const agentId of [
+      'deepseek',
+      'deepseek~work',
+      'codex',
+      'codex~work',
+      'gemini',
+      'gemini~work',
+    ] as const) {
+      const env = service.agentEnv(agentId)
+      expect(env.GIT_CONFIG_COUNT).toBeUndefined()
+      expect(env.GIT_CONFIG_KEY_0).toBeUndefined()
+      expect(env.GIT_CONFIG_VALUE_0).toBeUndefined()
+    }
+
+    // Global env and non-scrubbing harnesses still receive Windows core.longpaths.
+    for (const env of [
+      service.agentEnv(),
+      service.agentEnv('claude-code'),
+      service.agentEnv('opencode'),
+    ]) {
+      expect(env.GIT_CONFIG_COUNT).toBe('1')
+      expect(env.GIT_CONFIG_KEY_0).toBe('core.longpaths')
+      expect(env.GIT_CONFIG_VALUE_0).toBe('true')
+    }
+
+    // Pre-existing user GIT_CONFIG_* variables are left untouched for scrubbing harnesses.
+    const withUserGit = {
+      ...baseEnv,
+      GIT_CONFIG_COUNT: '1',
+      GIT_CONFIG_KEY_0: 'user.name',
+      GIT_CONFIG_VALUE_0: 'alice',
+    }
+    const userService = new EnvironmentService({
+      platform: 'win32',
+      nodeRuntime: { command: 'node', env: {} },
+      baseEnv: withUserGit,
+      resolve: async () => ({
+        env: { ...withUserGit },
+        source: 'inherited',
+        shell: null,
+        durationMs: 0,
+        warning: null,
+      }),
+      probe: async () => ({ nodeVersion: 'v22.0.0', npmPath: null, nodePath: null }),
+    })
+    await userService.ready()
+
+    const dshEnv = userService.agentEnv('deepseek')
+    expect(dshEnv.GIT_CONFIG_COUNT).toBe('1')
+    expect(dshEnv.GIT_CONFIG_KEY_0).toBe('user.name')
+    expect(dshEnv.GIT_CONFIG_VALUE_0).toBe('alice')
+    expect(dshEnv.GIT_CONFIG_KEY_1).toBeUndefined()
+
+    const claudeEnv = userService.agentEnv('claude-code')
+    expect(claudeEnv.GIT_CONFIG_COUNT).toBe('2')
+    expect(claudeEnv.GIT_CONFIG_KEY_1).toBe('core.longpaths')
+    expect(claudeEnv.GIT_CONFIG_VALUE_1).toBe('true')
+  })
 })
