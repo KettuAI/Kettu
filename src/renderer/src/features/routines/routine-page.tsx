@@ -720,6 +720,9 @@ function NewRoutineForm({
   const [creating, setCreating] = useState(false)
   const [error, setError] = useState<string | null>(null)
   const nameField = useRef<HTMLInputElement>(null)
+  const nameBeforeEditRef = useRef(initial.form.name)
+  const dirtyBeforeNameEditRef = useRef(initial.restored)
+  const nameCancelledRef = useRef(false)
   const promptField = useRef<HTMLTextAreaElement>(null)
   const discardingRef = useRef(false)
   const dirtyRef = useRef(initial.restored)
@@ -968,14 +971,39 @@ function NewRoutineForm({
                 title={t('routine.rename')}
                 autoComplete="off"
                 spellCheck={false}
+                onFocus={() => {
+                  nameBeforeEditRef.current = name
+                  dirtyBeforeNameEditRef.current = dirtyRef.current
+                  nameCancelledRef.current = false
+                }}
                 onChange={(event) => {
                   markDirty()
                   setName(event.target.value)
                 }}
+                onBlur={(event) => {
+                  if (nameCancelledRef.current) {
+                    nameCancelledRef.current = false
+                    return
+                  }
+                  nameBeforeEditRef.current = event.currentTarget.value
+                  dirtyBeforeNameEditRef.current = dirtyRef.current
+                }}
                 onKeyDown={(event) => {
                   if (event.nativeEvent.isComposing || event.keyCode === 229) return
-                  if (event.key === 'Enter' || event.key === 'Escape') {
+                  if (event.key === 'Enter') {
                     event.preventDefault()
+                    nameBeforeEditRef.current = event.currentTarget.value
+                    dirtyBeforeNameEditRef.current = dirtyRef.current
+                    event.currentTarget.blur()
+                  } else if (event.key === 'Escape') {
+                    event.preventDefault()
+                    nameCancelledRef.current = true
+                    const previousName = nameBeforeEditRef.current
+                    setName(previousName)
+                    if (!dirtyBeforeNameEditRef.current) {
+                      dirtyRef.current = false
+                      clearNewRoutineDraft(draftKey)
+                    }
                     event.currentTarget.blur()
                   }
                 }}
