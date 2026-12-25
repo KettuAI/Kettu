@@ -21,6 +21,7 @@ export const LOG_LIMITS = {
   agentFiles: 2,
   verboseBytes: 10 * MB,
   verboseFiles: 3,
+  serviceOutputBytes: 5 * MB,
   maxAgeMs: 14 * DAY_MS,
   verboseAgeMs: 3 * DAY_MS,
   folderBytes: 500 * MB,
@@ -56,8 +57,23 @@ export interface ProcessLogOptions {
   stderrLevel?: LogLevel
   /** Destination for `stderrLevel` lines; defaults to `process.stderr.write`. */
   writeStderr?: (text: string) => void
+  /** Called if `writeStderr` throws synchronously; must not write back to stderr. */
+  onStderrError?: (error: unknown) => void
   /** Whether this process prunes the folder; one process per folder does. */
   prune?: boolean
+  /** Extra file paths excluded from deletion during log-folder pruning. */
+  pruneExclude?: readonly string[]
+  /** Extra maintenance task run alongside each log-folder prune (at open, rotation, and interval). */
+  onPrune?: () => Promise<void> | void
+  /** Optional periodic interval (ms) to run `prune` during long uptime when `prune` is true. */
+  pruneIntervalMs?: number
+}
+
+export interface WriteLogOptions {
+  /** Write only to the process log file, skipping both stderr forwarding and stdout echo. */
+  fileOnly?: boolean
+  /** Set false to skip stderr forwarding for this record while keeping file logging intact. */
+  stderr?: boolean
 }
 
 interface Rate {
@@ -86,7 +102,11 @@ let echo = true
 let writeEcho: (line: string) => void = original.log
 let stderrLevel: LogLevel | null = null
 let writeStderr: (text: string) => void = defaultWriteStderr
+let onStderrError: ((error: unknown) => void) | null = null
 let prunes = false
+let pruneExclude: ReadonlySet<string> | null = null
+let onPrune: (() => Promise<void> | void) | null = null
+let pruneTimer: NodeJS.Timeout | null = null
 let pruning: Promise<void> | null = null
 let redact: Redactor = createRedactor({ home: os.homedir(), secrets: () => secrets })
 
@@ -100,7 +120,11 @@ export function openProcessLog(options: ProcessLogOptions): void {
   writeEcho = options.writeEcho ?? original.log
   stderrLevel = options.stderrLevel ?? null
   writeStderr = options.writeStderr ?? defaultWriteStderr
+  onStderrError = options.onStderrError ?? null
   prunes = options.prune ?? false
+  pruneExclude =
+    options.pruneExclude && options.pruneExclude.length > 0 ? new Set(options.pruneExclude) : null
+  onPrune = options.onPrune ?? null
   file = new RotatingFile({
     dir: options.dir,
     name: options.name,
@@ -112,6 +136,10 @@ export function openProcessLog(options: ProcessLogOptions): void {
     file.write(serialize({ ...record, process: processName }), urgent)
   }
   prune()
+  if (prunes && options.pruneIntervalMs && options.pruneIntervalMs > 0) {
+    pruneTimer = setInterval(prune, options.pruneIntervalMs)
+    pruneTimer.unref?.()
+  }
   process.once('exit', flushLogSync)
 }
 
@@ -123,6 +151,10 @@ export function echoesStderr(recordLevel: LogLevel): boolean {
 /** Only for tests: closes open files and restores default process-log state. */
 export function resetProcessLogForTests(): void {
   process.off('exit', flushLogSync)
+  if (pruneTimer) {
+    clearInterval(pruneTimer)
+    pruneTimer = null
+  }
   const closing = file
   file = null
   if (closing) void closing.close()
@@ -138,7 +170,10 @@ export function resetProcessLogForTests(): void {
   writeEcho = original.log
   stderrLevel = null
   writeStderr = defaultWriteStderr
+  onStderrError = null
   prunes = false
+  pruneExclude = null
+  onPrune = null
   pruning = null
   redact = createRedactor({ home: os.homedir(), secrets: () => secrets })
 }
@@ -256,6 +291,7 @@ export function writeLog(
   source: string,
   message: string,
   data?: Record<string, unknown>,
+  options?: WriteLogOptions,
 ): void {
   if (RANK[recordLevel] < RANK[level]) return
   if (!admit(source)) return
@@ -274,12 +310,25 @@ export function writeLog(
   if (op) record['op'] = op
   if (data && Object.keys(data).length > 0) record['data'] = data
   emit(record, recordLevel === 'error')
-  if (echoesStderr(recordLevel)) {
+  if (options?.fileOnly) return
+  if (options?.stderr !== false && echoesStderr(recordLevel)) {
     const line = `[${String(record['time'])}] [${recordLevel}] [${source}] ${truncated}${formatExtraData(data)}`
-    writeStderr(`${redact(line)}\n`)
+    try {
+      writeStderr(`${redact(line)}\n`)
+    } catch (error) {
+      try {
+        onStderrError?.(error)
+      } catch {
+        // Ignore stderr error callbacks so logging never interrupts execution.
+      }
+    }
   } else if (echo) {
     // Always stdout: a parent reads a host's stderr as failure output and logs it itself.
-    writeEcho(redact(`[${String(record['time'])}] [${recordLevel}] [${source}] ${truncated}`))
+    try {
+      writeEcho(redact(`[${String(record['time'])}] [${recordLevel}] [${source}] ${truncated}`))
+    } catch {
+      // Ignore echo failures so logging never interrupts execution.
+    }
   }
 }
 
@@ -398,15 +447,25 @@ export async function flushLog(): Promise<void> {
 function prune(): void {
   if (!prunes || !dir || pruning) return
   const folder = dir
-  pruning = pruneLogFolder(folder, {
-    now: Date.now(),
-    maxAgeMs: LOG_LIMITS.maxAgeMs,
-    verbosePrefix: VERBOSE_PREFIX,
-    verboseAgeMs: LOG_LIMITS.verboseAgeMs,
-    maxFolderBytes: LOG_LIMITS.folderBytes,
-  }).finally(() => {
-    pruning = null
-  })
+  const exclude = pruneExclude ?? undefined
+  const hook = onPrune
+  pruning = Promise.all([
+    pruneLogFolder(folder, {
+      now: Date.now(),
+      maxAgeMs: LOG_LIMITS.maxAgeMs,
+      verbosePrefix: VERBOSE_PREFIX,
+      verboseAgeMs: LOG_LIMITS.verboseAgeMs,
+      maxFolderBytes: LOG_LIMITS.folderBytes,
+      ...(exclude ? { exclude } : {}),
+    }).catch(() => undefined),
+    Promise.resolve()
+      .then(() => hook?.())
+      .catch(() => undefined),
+  ])
+    .then(() => undefined)
+    .finally(() => {
+      pruning = null
+    })
 }
 
 function describe(value: unknown): string {
@@ -442,8 +501,13 @@ export function captureConsole(): void {
  */
 export function logProcessFailures({ rejections }: { rejections: boolean }): void {
   process.on('uncaughtExceptionMonitor', (error, origin) => {
-    writeLog('error', 'process', `${origin}: ${describe(error)}`)
-    flushLogSync()
+    try {
+      // Skip stderr echo here: Node prints fatal exceptions itself, and echoing to a failing
+      // stderr during an uncaught exception risks recursive stream errors before flushLogSync.
+      writeLog('error', 'process', `${origin}: ${describe(error)}`, undefined, { stderr: false })
+    } finally {
+      flushLogSync()
+    }
   })
   if (!rejections) return
   process.on('unhandledRejection', (reason) => {

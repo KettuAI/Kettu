@@ -44,7 +44,13 @@ import {
   type DaemonStatus,
 } from './control'
 import { AlreadyRunning, SERVICE_ENV, startDaemon, type RunningDaemon } from './daemon'
-import { endWithOutput } from './closed-output'
+import {
+  createOutputErrorRecorder,
+  endWithOutput,
+  ignoreOutputErrors,
+  writeOutputSafely,
+  type OutputStreamName,
+} from './closed-output'
 import { markDebugRun, unmarkDebugRun } from './debug'
 import { changePort, directReport, showDirect } from './direct'
 import {
@@ -64,14 +70,19 @@ import { runRequestCommand, watchRequests } from './requests'
 import { DaemonSignIn } from './sign-in'
 import { ownRelayBypassUrls, proxiedFetch, type OwnRelayBypassInput } from './proxy'
 import { runProxyCommand, type ProxyCliCommand } from './proxy-cli'
-import { controlSocketPath, DATA_ENV, dataPath, logFolderPath } from './paths'
+import { controlSocketPath, DATA_ENV, dataPath, logFolderPath, logPath } from './paths'
 import { terminalQuestions, type ConfirmTerminal } from './questions'
 import { devicesReport, runningReport, stoppedReport, webAdminReport } from './report'
 import { syncInitReport, syncStatusReport } from './sync-cli'
 import { guardStart } from './start-guard'
 import { terminalCommand } from './terminal'
 import { confirmDaemonRestart, type RestartGuardAction } from './restart-guard'
-import { formatDaemonStartLine, formatDaemonStopLine } from './run-output'
+import {
+  formatDaemonStartLine,
+  formatDaemonStopLine,
+  SERVICE_OUTPUT_TRIM_INTERVAL_MS,
+  trimServiceOutputLog,
+} from './run-output'
 import { resolveCliDaemonTarget, resolveServiceInstallTarget } from './runtime'
 import {
   inspectSystemdService,
@@ -1043,6 +1054,7 @@ async function run(
     Command,
     { kind: 'help' | 'proxy-help' | 'version' | 'usage' | 'mcp' | 'bridge' | 'agents' }
   >,
+  recordRunOutputError?: (stream: OutputStreamName, error: unknown) => void,
 ) {
   const home = os.homedir()
   const cwd = process.cwd()
@@ -1065,6 +1077,7 @@ async function run(
       )
     }
     const logDir = logFolderPath({ platform: process.platform, home, env: process.env, cwd })
+    const serviceOutputLog = process.platform === 'darwin' ? logPath(data) : null
     const started = guardStart()
     openProcessLog({
       dir: logDir,
@@ -1073,7 +1086,19 @@ async function run(
       // ordinary info stays in the log file so service output is neither flooded nor duplicated.
       echo: false,
       stderrLevel: 'warn',
+      writeStderr: (text) =>
+        void writeOutputSafely(process.stderr, text, (error) =>
+          recordRunOutputError?.('stderr', error),
+        ),
+      onStderrError: (error) => recordRunOutputError?.('stderr', error),
       prune: true,
+      ...(serviceOutputLog
+        ? {
+            pruneExclude: [serviceOutputLog],
+            onPrune: () => trimServiceOutputLog(serviceOutputLog).then(() => undefined),
+            pruneIntervalMs: SERVICE_OUTPUT_TRIM_INTERVAL_MS,
+          }
+        : {}),
     })
     logProcessFailures({ rejections: false })
     let daemon: RunningDaemon
@@ -1098,7 +1123,9 @@ async function run(
       return 1
     }
     started()
-    out(formatDaemonStartLine(daemon.summary))
+    writeOutputSafely(process.stdout, formatDaemonStartLine(daemon.summary), (error) =>
+      recordRunOutputError?.('stdout', error),
+    )
     let exitReason: string
     try {
       exitReason = await new Promise<string>((resolve, reject) => {
@@ -1126,7 +1153,9 @@ async function run(
       )
       return 1
     }
-    out(formatDaemonStopLine(exitReason))
+    writeOutputSafely(process.stdout, formatDaemonStopLine(exitReason), (error) =>
+      recordRunOutputError?.('stdout', error),
+    )
     return 0
   }
 
@@ -1470,9 +1499,11 @@ function mcpBridge(args: string[]): Promise<number> {
   })
 }
 
-/** Commands whose work does not stop half way when nothing reads their output any more. */
+/**
+ * Commands whose work does not stop half way when nothing reads their output any more. `run` is
+ * handled separately by `ignoreOutputErrors` so any stdout/stderr write error keeps it alive.
+ */
 const FINISHES: ReadonlySet<Command['kind']> = new Set([
-  'run',
   'restart',
   'service-install',
   'service-uninstall',
@@ -1481,7 +1512,24 @@ const FINISHES: ReadonlySet<Command['kind']> = new Set([
 
 async function main(argv: string[]): Promise<number> {
   const command = parseCommand(argv)
-  endWithOutput(FINISHES.has(command.kind))
+  const recordRunOutputError =
+    command.kind === 'run'
+      ? createOutputErrorRecorder((stream, detail) => {
+          // File-only so a failing stderr never triggers another stderr write.
+          writeLog(
+            'warn',
+            'daemon',
+            `Could not write daemon ${stream} output (${detail}); continuing with log file only`,
+            undefined,
+            { fileOnly: true },
+          )
+        })
+      : null
+  if (recordRunOutputError) {
+    ignoreOutputErrors(process, recordRunOutputError)
+  } else {
+    endWithOutput(FINISHES.has(command.kind))
+  }
   if (command.kind === 'help') {
     out(HELP)
     return 0
@@ -1550,7 +1598,7 @@ async function main(argv: string[]): Promise<number> {
     return 1
   }
   try {
-    return await run(command)
+    return await run(command, recordRunOutputError ?? undefined)
   } catch (error) {
     const known =
       error instanceof Failure ||
@@ -1560,9 +1608,14 @@ async function main(argv: string[]): Promise<number> {
       error instanceof ServiceError ||
       error instanceof UpdateError ||
       isDiskRefusal(error)
-    process.stderr.write(
-      `kettu: ${known ? (error as Error).message : ((error as Error)?.stack ?? String(error))}\n`,
-    )
+    const line = `kettu: ${known ? (error as Error).message : ((error as Error)?.stack ?? String(error))}\n`
+    if (recordRunOutputError) {
+      writeOutputSafely(process.stderr, line, (writeErr) =>
+        recordRunOutputError('stderr', writeErr),
+      )
+    } else {
+      process.stderr.write(line)
+    }
     return error instanceof Failure ? error.code : 1
   }
 }

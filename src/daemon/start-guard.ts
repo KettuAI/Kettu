@@ -23,7 +23,11 @@ export function guardStart(target: StartGuardProcess = process): () => void {
     writeLog('error', 'daemon', UNFINISHED)
     // Avoid duplicating the error line when the process log already writes errors to process.stderr.
     if (target !== process || !echoesStderr('error')) {
-      target.stderr.write(`kettu: ${UNFINISHED}\n`)
+      try {
+        target.stderr.write(`kettu: ${UNFINISHED}\n`)
+      } catch {
+        // Ignore output failures during exit so exitCode still becomes 1.
+      }
     }
     target.exitCode = 1
   }

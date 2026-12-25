@@ -1,11 +1,18 @@
-import { mkdtemp, readFile, rm } from 'node:fs/promises'
+import { EventEmitter } from 'node:events'
+import { mkdtemp, readFile, rm, utimes, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import {
+  createOutputErrorRecorder,
+  ignoreOutputErrors,
+  writeOutputSafely,
+} from '../../daemon/closed-output'
+import {
   addLogSecret,
   flushLog,
   logEnvironment,
+  logProcessFailures,
   openProcessLog,
   removeLogSecret,
   resetProcessLogForTests,
@@ -102,5 +109,179 @@ describe('process log stderr forwarding and redaction (#10958)', () => {
     expect(stderrLines).toHaveLength(1)
     expect(stderrLines[0]).toContain('hello warn in ~/data')
     expect(stderrLines[0]).not.toContain('/Users/alice')
+  })
+
+  it('keeps writing to the log file without throwing when stderr writes fail with EIO, ENOSPC, or EPIPE', async () => {
+    const dir = await mkdtemp(path.join(tmpdir(), 'kettu-process-log-stderr-err-'))
+    dirs.push(dir)
+    const codes = ['EIO', 'ENOSPC', 'EPIPE'] as const
+    let nextCode: (typeof codes)[number] = 'EIO'
+
+    openProcessLog({
+      dir,
+      name: 'daemon',
+      echo: false,
+      stderrLevel: 'warn',
+      writeStderr: () => {
+        throw Object.assign(new Error(`write ${nextCode}`), { code: nextCode })
+      },
+    })
+
+    for (const code of codes) {
+      nextCode = code
+      expect(() => writeLog('warn', 'daemon', `warning during ${code}`)).not.toThrow()
+    }
+    await flushLog()
+
+    const fileContent = await readFile(path.join(dir, 'daemon.log'), 'utf8')
+    const records = fileContent
+      .trim()
+      .split('\n')
+      .map((line) => JSON.parse(line) as { level: string; message: string })
+    expect(records.map((record) => record.message)).toEqual([
+      'warning during EIO',
+      'warning during ENOSPC',
+      'warning during EPIPE',
+    ])
+  })
+
+  it('does not echo back to stderr from uncaughtExceptionMonitor in logProcessFailures', async () => {
+    const dir = await mkdtemp(path.join(tmpdir(), 'kettu-process-log-failures-'))
+    dirs.push(dir)
+    const stderrLines: string[] = []
+    openProcessLog({
+      dir,
+      name: 'daemon',
+      echo: false,
+      stderrLevel: 'warn',
+      writeStderr: (text) => stderrLines.push(text),
+    })
+
+    const before = new Set(process.listeners('uncaughtExceptionMonitor'))
+    logProcessFailures({ rejections: false })
+    const added = process
+      .listeners('uncaughtExceptionMonitor')
+      .filter((listener) => !before.has(listener))
+    try {
+      expect(added).toHaveLength(1)
+      ;(added[0] as (error: Error, origin: NodeJS.UncaughtExceptionOrigin) => void)(
+        new Error('fatal boom'),
+        'uncaughtException',
+      )
+    } finally {
+      for (const listener of added) {
+        process.off('uncaughtExceptionMonitor', listener)
+      }
+    }
+
+    expect(stderrLines).toEqual([])
+    const fileContent = await readFile(path.join(dir, 'daemon.log'), 'utf8')
+    expect(fileContent).toContain('uncaughtException: Error: fatal boom')
+  })
+
+  it('handles async stdout/stderr stream errors (EIO, ENOSPC, EPIPE) without exiting or looping back to stderr', async () => {
+    const dir = await mkdtemp(path.join(tmpdir(), 'kettu-process-log-stream-err-'))
+    dirs.push(dir)
+    const codes = ['EIO', 'ENOSPC', 'EPIPE'] as const
+    let stderrWriteCount = 0
+    let currentCode: (typeof codes)[number] = 'EIO'
+
+    const stdout = Object.assign(new EventEmitter(), {
+      write: () => {
+        stdout.emit(
+          'error',
+          Object.assign(new Error(`stdout ${currentCode}`), { code: currentCode }),
+        )
+        return false
+      },
+    })
+    const stderr = Object.assign(new EventEmitter(), {
+      write: () => {
+        stderrWriteCount++
+        stderr.emit(
+          'error',
+          Object.assign(new Error(`stderr ${currentCode}`), { code: currentCode }),
+        )
+        return false
+      },
+    })
+    const target = { stdout, stderr, exit: vi.fn() }
+    const recordOutputError = createOutputErrorRecorder((stream, detail) => {
+      writeLog('warn', 'daemon', `Could not write daemon ${stream} output (${detail})`, undefined, {
+        fileOnly: true,
+      })
+    })
+    ignoreOutputErrors(target as never, recordOutputError)
+
+    openProcessLog({
+      dir,
+      name: 'daemon',
+      echo: false,
+      stderrLevel: 'warn',
+      writeStderr: (text) =>
+        void writeOutputSafely(stderr, text, (error) => recordOutputError('stderr', error)),
+      onStderrError: (error) => recordOutputError('stderr', error),
+    })
+
+    for (const code of codes) {
+      currentCode = code
+      writeOutputSafely(stdout, `start ${code}\n`, (error) => recordOutputError('stdout', error))
+      writeLog('warn', 'daemon', `daemon warning on ${code}`)
+    }
+    await flushLog()
+
+    expect(target.exit).not.toHaveBeenCalled()
+    // File-only output error logs must never loop back into stderr writes.
+    expect(stderrWriteCount).toBe(codes.length)
+
+    const fileContent = await readFile(path.join(dir, 'daemon.log'), 'utf8')
+    const records = fileContent
+      .trim()
+      .split('\n')
+      .map((line) => JSON.parse(line) as { level: string; message: string })
+    for (const code of codes) {
+      expect(records.some((record) => record.message === `daemon warning on ${code}`)).toBe(true)
+      expect(
+        records.some(
+          (record) => record.message === `Could not write daemon stdout output (${code})`,
+        ),
+      ).toBe(true)
+      expect(
+        records.some(
+          (record) => record.message === `Could not write daemon stderr output (${code})`,
+        ),
+      ).toBe(true)
+    }
+  })
+
+  it('runs onPrune at open and on interval while keeping pruneExclude files from being unlinked', async () => {
+    const dir = await mkdtemp(path.join(tmpdir(), 'kettu-process-log-prune-'))
+    dirs.push(dir)
+    const protectedLog = path.join(dir, 'service-output.log')
+    const staleLog = path.join(dir, 'stale.log')
+    await writeFile(protectedLog, 'service output\n', 'utf8')
+    await writeFile(staleLog, 'old log\n', 'utf8')
+    await utimes(protectedLog, new Date(0), new Date(0))
+    await utimes(staleLog, new Date(0), new Date(0))
+
+    let pruneCalls = 0
+    openProcessLog({
+      dir,
+      name: 'daemon',
+      echo: false,
+      prune: true,
+      pruneExclude: [protectedLog],
+      onPrune: () => {
+        pruneCalls++
+      },
+      pruneIntervalMs: 25,
+    })
+
+    await vi.waitFor(() => {
+      expect(pruneCalls).toBeGreaterThanOrEqual(2)
+    })
+
+    expect(await readFile(protectedLog, 'utf8')).toBe('service output\n')
+    await expect(readFile(staleLog, 'utf8')).rejects.toMatchObject({ code: 'ENOENT' })
   })
 })
