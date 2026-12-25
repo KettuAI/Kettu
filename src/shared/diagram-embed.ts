@@ -192,17 +192,52 @@ function isStandaloneInLine(text: string, from: number, to: number): boolean {
   return /^ {0,3}$/.test(before) && /^[ \t]*\r?$/.test(after)
 }
 
-/**
- * Every `![alt](kettu:...)` image reference in `text`, in source order, ignoring code blocks and
- * inline code. Invalid `kettu:` targets are returned with `ref: null` so validation can report
- * clear errors.
- */
-export function markdownDiagramRefs(text: string): MarkdownDiagramRef[] {
-  if (!text.includes('kettu:') && !text.includes('KETTU:')) return []
+interface ScannedImage {
+  from: number
+  to: number
+  url: string | null
+  refLabel: string | null
+  alt: string
+  standalone: boolean
+}
+
+interface ScannedDiagramRefs {
+  refs: { entry: MarkdownDiagramRef; refLabel: string | null }[]
+  linkRefs: { label: string; from: number; to: number }[]
+  nonImageLinkLabels: Set<string>
+}
+
+function referenceLabelOf(
+  text: string,
+  node: {
+    from: number
+    to: number
+    getChild: (name: string) => { from: number; to: number } | null
+  },
+  prefixLen: number,
+): string | null {
+  const labelNode = node.getChild('LinkLabel')
+  if (labelNode) {
+    const raw = text.slice(labelNode.from, labelNode.to)
+    if (raw === '[]') {
+      const alt = text.slice(node.from + prefixLen, labelNode.from)
+      return alt.startsWith('[') && alt.endsWith(']') ? normalLabel(alt) : null
+    }
+    return normalLabel(raw)
+  }
+  const shortcut = text.slice(node.from + prefixLen, node.to)
+  return shortcut.startsWith('[') && shortcut.endsWith(']') ? normalLabel(shortcut) : null
+}
+
+function scanMarkdownDiagramRefs(text: string): ScannedDiagramRefs {
   const tree = markdown.parse(text)
   const references = new Map<string, string>()
-  const out: MarkdownDiagramRef[] = []
+  const linkRefs: { label: string; from: number; to: number }[] = []
+  const nonImageLinkLabels = new Set<string>()
+  const images: ScannedImage[] = []
 
+  // Collect definitions and image/link uses in one walk so end-of-document reference definitions
+  // resolve images that appear earlier in the document.
   tree.iterate({
     enter(node) {
       if (node.name === 'LinkReference') {
@@ -211,20 +246,19 @@ export function markdownDiagramRefs(text: string): MarkdownDiagramRef[] {
         if (label && url) {
           const key = normalLabel(text.slice(label.from, label.to))
           if (!references.has(key)) references.set(key, text.slice(url.from, url.to))
+          linkRefs.push({ label: key, from: node.from, to: node.to })
         }
         return false
       }
+      if (node.name === 'Link') {
+        if (!node.node.getChild('URL')) {
+          const key = referenceLabelOf(text, node.node, 0)
+          if (key !== null) nonImageLinkLabels.add(key)
+        }
+        return
+      }
       if (node.name !== 'Image') return
       const urlNode = node.node.getChild('URL')
-      const labelNode = node.node.getChild('LinkLabel')
-      const rawUrl = urlNode
-        ? text.slice(urlNode.from, urlNode.to)
-        : labelNode
-          ? references.get(normalLabel(text.slice(labelNode.from, labelNode.to)))
-          : undefined
-      if (rawUrl === undefined) return false
-      const target = unwrapUrl(rawUrl)
-      if (!isKettuTarget(target)) return false
       const marks = node.node.getChildren('LinkMark')
       const alt =
         marks.length >= 2
@@ -232,20 +266,48 @@ export function markdownDiagramRefs(text: string): MarkdownDiagramRef[] {
           : text.slice(node.from + 2, node.to)
       const parent = node.node.parent
       const topParagraph = parent?.name === 'Paragraph' && parent.parent?.name === 'Document'
-      out.push({
-        target,
-        alt,
-        ref: parseDiagramRef(target),
-        line: lineAt(text, node.from),
+      images.push({
         from: node.from,
         to: node.to,
+        url: urlNode ? text.slice(urlNode.from, urlNode.to) : null,
+        refLabel: urlNode ? null : referenceLabelOf(text, node.node, 1),
+        alt,
         standalone: topParagraph && isStandaloneInLine(text, node.from, node.to),
       })
       return false
     },
   })
 
-  return out
+  const refs: { entry: MarkdownDiagramRef; refLabel: string | null }[] = []
+  for (const img of images) {
+    const rawUrl = img.url ?? (img.refLabel !== null ? references.get(img.refLabel) : undefined)
+    if (rawUrl === undefined) continue
+    const target = unwrapUrl(rawUrl)
+    if (!isKettuTarget(target)) continue
+    refs.push({
+      entry: {
+        target,
+        alt: img.alt,
+        ref: parseDiagramRef(target),
+        line: lineAt(text, img.from),
+        from: img.from,
+        to: img.to,
+        standalone: img.standalone,
+      },
+      refLabel: img.url === null ? img.refLabel : null,
+    })
+  }
+  return { refs, linkRefs, nonImageLinkLabels }
+}
+
+/**
+ * Every `![alt](kettu:...)` image reference in `text`, in source order, ignoring code blocks and
+ * inline code. Invalid `kettu:` targets are returned with `ref: null` so validation can report
+ * clear errors.
+ */
+export function markdownDiagramRefs(text: string): MarkdownDiagramRef[] {
+  if (!/kettu:/i.test(text)) return []
+  return scanMarkdownDiagramRefs(text).refs.map((item) => item.entry)
 }
 
 /** Unique valid diagram references in `document.md`, preserving first-seen order. */
@@ -290,18 +352,37 @@ export function formatDiagramMarkdown(ref: DiagramRef, alt = ''): string {
 
 /**
  * Rewrites every `kettu:` diagram image reference in `text` using `replace`, without touching code
- * blocks or inline code.
+ * blocks or inline code, and drops reference definitions only used by rewritten diagram images.
  */
 export function rewriteMarkdownDiagramRefs(
   text: string,
   replace: (entry: MarkdownDiagramRef) => string,
 ): string {
-  const refs = markdownDiagramRefs(text)
+  if (!/kettu:/i.test(text)) return text
+  const { refs, linkRefs, nonImageLinkLabels } = scanMarkdownDiagramRefs(text)
   if (refs.length === 0) return text
-  const sorted = [...refs].sort((a, b) => b.from - a.from)
+  const edits: { from: number; to: number; value: string }[] = []
+  const rewrittenLabels = new Set<string>()
+  for (const { entry, refLabel } of refs) {
+    const value = replace(entry)
+    edits.push({ from: entry.from, to: entry.to, value })
+    if (refLabel !== null && value !== text.slice(entry.from, entry.to)) {
+      rewrittenLabels.add(refLabel)
+    }
+  }
+  for (const def of linkRefs) {
+    if (!rewrittenLabels.has(def.label) || nonImageLinkLabels.has(def.label)) continue
+    let to = def.to
+    if (def.from === 0 || text[def.from - 1] === '\n') {
+      if (text[to] === '\r' && text[to + 1] === '\n') to += 2
+      else if (text[to] === '\n') to += 1
+    }
+    edits.push({ from: def.from, to, value: '' })
+  }
+  edits.sort((a, b) => b.from - a.from)
   let out = text
-  for (const entry of sorted) {
-    out = out.slice(0, entry.from) + replace(entry) + out.slice(entry.to)
+  for (const edit of edits) {
+    out = out.slice(0, edit.from) + edit.value + out.slice(edit.to)
   }
   return out
 }
