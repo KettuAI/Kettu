@@ -749,8 +749,41 @@ export interface CircuitBreakerTripped {
   kind: CircuitBreakerKind
   at: number
   rounds: number
+  /** Counted non-stopped rounds when the breaker tripped. */
+  effectiveRounds?: number
+  /** Counted stopped rounds (started before stopping) when the breaker tripped. */
+  stoppedRounds?: number
   elapsedMs: number
   limit: number
+}
+
+export interface CircuitBreakerRoundCounts {
+  /** Rounds counted toward `max_rounds` (active, completed, stuck, or stopped after starting). */
+  counted: number
+  /** Non-stopped rounds included in `counted`. */
+  effective: number
+  /** Stopped rounds that had already started (included in `counted` to bound token spend). */
+  stopped: number
+  /** Stopped rounds that never started and are excluded from `max_rounds`. */
+  excluded: number
+}
+
+/** Counts rounds for the global `max_rounds` circuit breaker, excluding never-started stopped rounds. */
+export function countCircuitBreakerRounds(
+  rounds: readonly Pick<RoundView, 'state' | 'startedAt' | 'outcome'>[],
+): CircuitBreakerRoundCounts {
+  let effective = 0
+  let stopped = 0
+  let excluded = 0
+  for (const round of rounds) {
+    if (round.state === 'stopped') {
+      if (round.startedAt !== null || round.outcome !== null) stopped++
+      else excluded++
+    } else {
+      effective++
+    }
+  }
+  return { counted: effective + stopped, effective, stopped, excluded }
 }
 
 export interface TaskCircuitBreaker {
@@ -787,6 +820,8 @@ export type TaskNeed =
       stepId: string
       reason: CircuitBreakerKind
       rounds: number
+      effectiveRounds?: number
+      stoppedRounds?: number
       elapsedMs: number
       limit: number
       maxRounds: number | null
@@ -1753,12 +1788,16 @@ export function isTaskCircuitBreaker(value: unknown): value is TaskCircuitBreake
     return false
   }
   const tripped = cb.tripped as Record<string, unknown>
+  const optionalNonNegInt = (v: unknown): boolean =>
+    v === undefined || (typeof v === 'number' && Number.isSafeInteger(v) && v >= 0)
   return (
     (tripped.kind === 'max_rounds' || tripped.kind === 'max_duration') &&
     nonNegFinite(tripped.at) &&
     typeof tripped.rounds === 'number' &&
     Number.isSafeInteger(tripped.rounds) &&
     tripped.rounds >= 0 &&
+    optionalNonNegInt(tripped.effectiveRounds) &&
+    optionalNonNegInt(tripped.stoppedRounds) &&
     nonNegFinite(tripped.elapsedMs) &&
     typeof tripped.limit === 'number' &&
     Number.isSafeInteger(tripped.limit) &&

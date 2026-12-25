@@ -26,6 +26,7 @@ import {
   normalizeWorkflowDraftYaml,
   resolveWorkflowAiPlanProjectPath,
   resolveWorkflowAiRewrite,
+  resolveWorkflowAiRewriteApplication,
   resolveWorkflowEditorInitialYaml,
   resolveWorkflowEditorLoadState,
   resolveWorkflowEditorRead,
@@ -1446,6 +1447,103 @@ steps:
       expect(settled.stillDirty).toBe(false)
       expect(settled.state.yaml).toBe(prepared.text)
       expect(settled.state.savedYaml).toBe(prepared.text)
+    })
+  })
+
+  describe('AI rewrite concurrent edit guard (#11318)', () => {
+    const READY: WorkflowEditorLoadState = { kind: 'ready' }
+
+    it('applies AI rewrite when workflow did not change while AI was running', () => {
+      const base = createWorkflowEditorDraftState(null)
+      const rewritten = patchWorkflowMeta(base.yaml, { name: 'AI Rewritten' })
+      const snapshot = { epoch: base.epoch, canonicalYaml: base.canonicalYaml }
+
+      expect(
+        resolveWorkflowAiRewriteApplication(base, READY, snapshot, {
+          ok: true,
+          yaml: rewritten,
+          summary: 'Renamed workflow',
+        }),
+      ).toEqual({
+        kind: 'apply',
+        yaml: rewritten,
+        summary: 'Renamed workflow',
+      })
+    })
+
+    it('returns conflict instead of overwriting when user edited YAML or has pending field edits', () => {
+      const base = createWorkflowEditorDraftState(null)
+      const snapshot = { epoch: base.epoch, canonicalYaml: base.canonicalYaml }
+      const userEdited = editWorkflowEditorDraft(
+        base,
+        READY,
+        patchWorkflowMeta(base.yaml, { name: 'Manual Edit' }),
+      )
+      const rewritten = patchWorkflowMeta(base.yaml, { name: 'AI Rewritten' })
+
+      expect(
+        resolveWorkflowAiRewriteApplication(userEdited, READY, snapshot, {
+          ok: true,
+          yaml: rewritten,
+          summary: 'AI summary',
+        }),
+      ).toEqual({
+        kind: 'conflict',
+        yaml: rewritten,
+        summary: 'AI summary',
+      })
+
+      // Uncommitted local field draft (e.g. title or step ID being typed) also triggers conflict.
+      expect(
+        resolveWorkflowAiRewriteApplication(
+          base,
+          READY,
+          snapshot,
+          { ok: true, yaml: rewritten, summary: 'AI summary' },
+          true,
+        ),
+      ).toEqual({
+        kind: 'conflict',
+        yaml: rewritten,
+        summary: 'AI summary',
+      })
+
+      // Reverting manual edits back to the exact sent canonical YAML allows applying cleanly.
+      const reverted = editWorkflowEditorDraft(userEdited, READY, base.yaml)
+      expect(
+        resolveWorkflowAiRewriteApplication(reverted, READY, snapshot, {
+          ok: true,
+          yaml: rewritten,
+          summary: 'AI summary',
+        }),
+      ).toEqual({
+        kind: 'apply',
+        yaml: rewritten,
+        summary: 'AI summary',
+      })
+    })
+
+    it('returns stale when the workflow reloaded or editor is no longer ready', () => {
+      const base = createWorkflowEditorDraftState(null)
+      const snapshot = { epoch: base.epoch, canonicalYaml: base.canonicalYaml }
+      const reloaded = { ...base, epoch: base.epoch + 1 }
+      const rewritten = patchWorkflowMeta(base.yaml, { name: 'AI Rewritten' })
+
+      expect(
+        resolveWorkflowAiRewriteApplication(reloaded, READY, snapshot, {
+          ok: true,
+          yaml: rewritten,
+          summary: 'AI summary',
+        }),
+      ).toEqual({ kind: 'stale' })
+
+      expect(
+        resolveWorkflowAiRewriteApplication(base, { kind: 'loading' }, snapshot, {
+          ok: true,
+          yaml: rewritten,
+          summary: 'AI summary',
+        }),
+      ).toEqual({ kind: 'stale' })
     })
   })
 })

@@ -8,6 +8,7 @@ import {
   resolveOverviewBlockingCardCaptureKey,
   resolvePermissionRequestKey,
   resolvePlanCardNoteKey,
+  resolveReviewNoteKey,
   resolveSearchEnterNavigationDelta,
   shouldBlurFieldOnEscape,
   shouldSubmitOnEnterKeyDown,
@@ -484,6 +485,69 @@ describe('resolvePlanCardNoteKey', () => {
     expect(resolvePlanCardNoteKey({ ...plainEnter, metaKey: true })).toBe('none')
     expect(resolvePlanCardNoteKey({ ...plainEnter, ctrlKey: true })).toBe('none')
     expect(resolvePlanCardNoteKey({ key: 'a' })).toBe('none')
+  })
+})
+
+describe('resolveReviewNoteKey (#11341)', () => {
+  const plainEnter = {
+    key: 'Enter',
+    keyCode: 13,
+    nativeEvent: { isComposing: false, keyCode: 13 },
+  }
+  const modEnter = {
+    key: 'Enter',
+    keyCode: 13,
+    metaKey: true,
+    nativeEvent: { isComposing: false, keyCode: 13 },
+  }
+  const ctrlEnter = {
+    key: 'Enter',
+    keyCode: 13,
+    ctrlKey: true,
+    nativeEvent: { isComposing: false, keyCode: 13 },
+  }
+  const plainEscape = {
+    key: 'Escape',
+    keyCode: 27,
+    nativeEvent: { isComposing: false, keyCode: 27 },
+  }
+
+  it('consumes Cmd/Ctrl+Enter so typing a send-back note never bubbles to ApprovalCard approve', () => {
+    expect(resolveReviewNoteKey(modEnter)).toBe('consume')
+    expect(resolveReviewNoteKey(ctrlEnter)).toBe('consume')
+    // Plain Enter keeps inserting newlines in the multiline note field.
+    expect(resolveReviewNoteKey(plainEnter)).toBe('none')
+    expect(resolveReviewNoteKey({ ...plainEnter, shiftKey: true })).toBe('none')
+    expect(resolveReviewNoteKey(plainEscape)).toBe('blur')
+  })
+
+  it('ignores Escape and Cmd/Ctrl+Enter during IME composition and trailing compositionend window', () => {
+    const guard = createImeCompositionGuard()
+    expect(
+      resolveReviewNoteKey(
+        { key: 'Escape', nativeEvent: { isComposing: true } },
+        { imeGuard: guard, now: 100 },
+      ),
+    ).toBe('none')
+    expect(
+      resolveReviewNoteKey(
+        { key: 'Enter', metaKey: true, keyCode: 229, nativeEvent: { isComposing: false } },
+        { imeGuard: guard, now: 100 },
+      ),
+    ).toBe('none')
+
+    guard.onCompositionStart()
+    expect(resolveReviewNoteKey(plainEscape, { imeGuard: guard, now: 200 })).toBe('none')
+    expect(resolveReviewNoteKey(modEnter, { imeGuard: guard, now: 205 })).toBe('none')
+
+    guard.onCompositionEnd(300)
+    expect(resolveReviewNoteKey(plainEscape, { imeGuard: guard, now: 305 })).toBe('none')
+    expect(resolveReviewNoteKey(plainEscape, { imeGuard: guard, now: 320 })).toBe('blur')
+
+    guard.onCompositionStart()
+    guard.onCompositionEnd(400)
+    expect(resolveReviewNoteKey(modEnter, { imeGuard: guard, now: 405 })).toBe('none')
+    expect(resolveReviewNoteKey(modEnter, { imeGuard: guard, now: 420 })).toBe('consume')
   })
 })
 

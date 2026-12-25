@@ -7,6 +7,7 @@ import { addressKey, addressText } from '@shared/remote/address'
 import { listenText } from '@shared/remote/listen'
 import type { DirectAddress } from '@shared/remote/protocol'
 import { ControlError, type ControlClient, type DaemonStatus, type DirectReport } from './control'
+import { DIRECT_LISTEN_ENV } from './env-settings'
 
 /** Why the port could not be opened, as the app says it. */
 const CANNOT_LISTEN: Record<DirectUnavailable['reason'], string> = {
@@ -50,11 +51,14 @@ export function directReport(report: DirectReport): string {
     report.web === true
       ? 'LAN HTTP web client: on (cleartext HTTP without HTTPS; trusted network or VPN only).\n'
       : 'LAN HTTP web client: off (enable on a trusted network or VPN with kettu direct web on).\n'
-  const listenLine = report.listen
-    ? report.listen.length > 0
-      ? `Listens only on: ${report.listen.map(listenText).join(', ')}.\n`
-      : 'Nothing is picked to listen on; pick with kettu direct listen <name>, or all.\n'
-    : ''
+  const listenLine = report.listenEnvInvalid
+    ? `${DIRECT_LISTEN_ENV} is invalid, so direct connections do not listen for this run.\n` +
+      `Fix or unset ${DIRECT_LISTEN_ENV} (use all, or comma-separated interfaces and IP addresses), or run kettu direct listen <name>|all.\n`
+    : report.listen
+      ? report.listen.length > 0
+        ? `Listens only on: ${report.listen.map(listenText).join(', ')}.\n`
+        : 'Nothing is picked to listen on; pick with kettu direct listen <name>, or all.\n'
+      : ''
   const waiting = (status && 'unavailable' in status ? (status.unavailable ?? []) : [])
     .map(
       ({ target, reason }) =>

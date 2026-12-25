@@ -2976,6 +2976,7 @@
     "workspaceNotInPackage": "这个包里没有它的工作区文件。要带上这些文件，请导入它自己的文件夹或 .zip。",
     "workspaceNotRestored": "无法恢复它的工作区文件：{{reason}}",
     "workspaceFull": "工作区文件超过总大小上限，此文件及之后的文件未导入。",
+    "workspaceTooManyFiles": "工作区最多导入 {{max}} 个文件，此文件未导入。",
     "fileTooLarge": "文件超过 {{mb}} MB。",
     "scheduleUnsupported": "Kettu 不支持它的定时规则：{{schedule}}",
     "scriptProjectMissing": "它所属的项目不在 Kettu 中：{{path}}",
@@ -3020,6 +3021,14 @@
       "noReply": "（没有回复）",
       "tooLarge": "这个 Bot 的对话、记忆和工作区加起来超过 {{mb}} MB，一次导出装不下。",
       "tooLargeHere": "这个 Bot 的对话、记忆和工作区加起来超过 {{mb}} MB，从别的电脑导出不了，请在它住的那台电脑上导出。"
+    },
+    "move": {
+      "targetNeedsUpdate": "请先把 {{name}} 上的 Kettu 更新到 {{version}} 或更高版本，再把 Bot 搬过去。两边都没有改动。",
+      "unverifiedKept": "「{{name}}」已搬到 {{host}}，但对方未返回文件核对结果。本机原目录保留在 {{path}}。",
+      "verifyFailedKept": "「{{name}}」已搬到 {{host}}，但文件核对不一致（{{detail}}）。本机原目录保留在 {{path}}。",
+      "unsupportedEntry": "无法搬运不支持的文件类型「{{path}}」，已保留本机原目录。",
+      "symlinkWindowsPermission": "无法在 Windows 上创建符号链接「{{path}}」：权限不足。请开启 Windows 开发者模式或以管理员身份运行后再试。",
+      "symlinkFailed": "无法创建符号链接「{{path}}」：{{reason}}。"
     },
     "work": {
       "resumeNeedsUpdate": "这项工作没有接着做。先把 {{name}} 上的 Kettu 更新到 {{version}} 或更高版本，再重新运行。",

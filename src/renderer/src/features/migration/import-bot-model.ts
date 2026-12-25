@@ -160,3 +160,15 @@ export function secretMemoryLabels(items: readonly SkippedItem[]): string[] {
   }
   return labels
 }
+
+/** Extracts display paths for workspace files skipped due to size or file-count limits. */
+export function skippedWorkspaceFileLabels(items: readonly SkippedItem[]): string[] {
+  const labels: string[] = []
+  for (const item of items) {
+    if (item.category !== 'unsupported') continue
+    const raw = item.path || item.label.replace(/^[^/]+\/space\//, '')
+    const clean = raw.replace(/\\/g, '/')
+    if (clean && !labels.includes(clean)) labels.push(clean)
+  }
+  return labels
+}
