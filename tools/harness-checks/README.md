@@ -39,7 +39,7 @@ The artifact `harness-checks` holds one file, `harness-checks.json`. Fields may 
 
 ```json
 {
-  "generatedAt": "2026-11-18T05:31:12.000Z",
+  "generatedAt": "2026-11-23T21:23:40.000Z",
   "commit": "559211d33...",
   "results": [
     {
@@ -80,7 +80,7 @@ The artifact `harness-checks` holds one file, `harness-checks.json`. Fields may 
   - `status`: `pass` or `fail`.
   - `step`: the step that failed, from the table above, or `null` when it passed.
   - `log`: the end of the check's log, at most 4 KB of UTF-8.
-  - `checkedAt`: the `generatedAt` of the run that checked it; equal to this file's for a version checked in this run.
+  - `checkedAt`: the `generatedAt` of the run that checked it; equal to this file's for a version checked in this run (such as `opencode` above), or an earlier run's when carried over (such as `claude-code` above).
   - `failures`: how many checks of this version in a row failed, `0` once one passed. `2` or more means it failed twice in a row and is not checked again.
 - `interfaces`: the results of the preferred interfaces, kept as `results` are, with the same fields and two more. A run from before these checks has none.
   - `harness`: the catalog id, `opencode` or `cline`.
