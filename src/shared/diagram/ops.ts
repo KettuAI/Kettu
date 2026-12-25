@@ -68,14 +68,6 @@ export function nextNodeId(
   return `${prefix}${n}`
 }
 
-/** Unique edge id among `edges`. */
-export function nextEdgeId(edges: readonly DiagramEdge[], prefix = 'e'): string {
-  const taken = new Set(edges.flatMap((edge) => (edge.id !== undefined ? [edge.id] : [])))
-  let n = edges.length + 1
-  while (taken.has(`${prefix}${n}`)) n++
-  return `${prefix}${n}`
-}
-
 /** Unique page id on `diagram`. */
 export function nextPageId(diagram: Pick<Diagram, 'pages'>): string {
   const taken = new Set(diagram.pages.map((page) => page.id))
@@ -518,13 +510,11 @@ export function deleteSelection(
         incoming[0]!.from !== outgoing[0]!.to &&
         !keptEdges.some((e) => e.from === incoming[0]!.from && e.to === outgoing[0]!.to)
       ) {
-        const bridged: DiagramEdge = {
+        keptEdges.push({
           ...incoming[0]!,
           to: outgoing[0]!.to,
           ...(outgoing[0]!.toSide !== undefined ? { toSide: outgoing[0]!.toSide } : {}),
-        }
-        delete bridged.id
-        keptEdges.push(bridged)
+        })
       }
     }
   }
@@ -565,13 +555,9 @@ export function duplicateNodes(
   const remapped = created.map((node) =>
     node.lane && idMap.has(node.lane) ? { ...node, lane: idMap.get(node.lane)! } : node,
   )
-  const newEdges: DiagramEdge[] = []
-  for (const edge of page.edges) {
-    if (!idMap.has(edge.from) || !idMap.has(edge.to)) continue
-    const copy: DiagramEdge = { ...edge, from: idMap.get(edge.from)!, to: idMap.get(edge.to)! }
-    if (copy.id !== undefined) copy.id = nextEdgeId([...page.edges, ...newEdges])
-    newEdges.push(copy)
-  }
+  const newEdges = page.edges
+    .filter((edge) => idMap.has(edge.from) && idMap.has(edge.to))
+    .map((edge) => ({ ...edge, from: idMap.get(edge.from)!, to: idMap.get(edge.to)! }))
   working = { ...page, nodes: [...page.nodes, ...remapped], edges: [...page.edges, ...newEdges] }
   return { page: working, createdIds: remapped.map((n) => n.id) }
 }

@@ -62,7 +62,6 @@ function cleanNode(node: DiagramNode): DiagramNode {
 
 function cleanEdge(edge: DiagramEdge): DiagramEdge {
   const out: DiagramEdge = { from: edge.from, to: edge.to }
-  if (edge.id !== undefined) out.id = edge.id
   if (edge.text !== undefined && edge.text !== '') out.text = edge.text
   if (edge.route !== undefined) out.route = edge.route
   if (edge.dashed) out.dashed = true
@@ -73,35 +72,34 @@ function cleanEdge(edge: DiagramEdge): DiagramEdge {
   return out
 }
 
+export type EdgeMatchKind = 'exact' | 'shared' | 'fallback'
+
 export interface EdgeAlignment {
   baseToSide: Map<number, number>
   sideToBase: Map<number, number>
+  matchKind: Map<number, EdgeMatchKind>
   added: number[]
 }
 
-function edgeSimilarity(a: DiagramEdge, b: DiagramEdge): number {
+/**
+ * Scores shared explicit (non-default) attributes between two edges with the same endpoints.
+ * Zero means the edges share no distinguishing field beyond `from` and `to`.
+ */
+function sharedFieldScore(a: DiagramEdge, b: DiagramEdge): number {
   let score = 0
-  if ((a.text ?? '') === (b.text ?? '')) score += (a.text ?? '') !== '' ? 8 : 1
-  if ((a.route ?? 'elbow') === (b.route ?? 'elbow')) score += 2
-  if (Boolean(a.dashed) === Boolean(b.dashed)) score += 2
-  if ((a.arrow ?? 'end') === (b.arrow ?? 'end')) score += 2
-  if (a.color === b.color) score += 2
-  if (a.fromSide === b.fromSide) score += 1
-  if (a.toSide === b.toSide) score += 1
+  if ((a.text ?? '') !== '' && a.text === b.text) score += 8
+  if (a.color !== undefined && a.color === b.color) score += 2
+  if (a.route !== undefined && a.route !== 'elbow' && a.route === b.route) score += 2
+  if (a.dashed && b.dashed) score += 2
+  if (a.arrow !== undefined && a.arrow !== 'end' && a.arrow === b.arrow) score += 2
+  if (a.fromSide !== undefined && a.fromSide === b.fromSide) score += 1
+  if (a.toSide !== undefined && a.toSide === b.toSide) score += 1
   return score
 }
 
-function canMatchByContent(base: DiagramEdge, side: DiagramEdge): boolean {
-  return (
-    base.from === side.from &&
-    base.to === side.to &&
-    (base.id === undefined || side.id === undefined)
-  )
-}
-
 /**
- * Aligns edges from `side` back to `base` by explicit `id` first, then by exact content, shared
- * non-empty label, and highest attribute similarity among remaining parallel edges.
+ * Aligns edges from `side` back to `base` in memory without adding fields to the file format:
+ * exact content matches first, then shared non-default fields, then order within the same endpoints.
  */
 export function alignEdges(
   base: readonly DiagramEdge[],
@@ -109,79 +107,71 @@ export function alignEdges(
 ): EdgeAlignment {
   const baseToSide = new Map<number, number>()
   const sideToBase = new Map<number, number>()
-  const pair = (bi: number, si: number): void => {
+  const matchKind = new Map<number, EdgeMatchKind>()
+  const pair = (bi: number, si: number, kind: EdgeMatchKind): void => {
     baseToSide.set(bi, si)
     sideToBase.set(si, bi)
+    matchKind.set(bi, kind)
   }
 
-  // 1. Authoritative id match across reorders, attribute edits, and endpoint rewires.
-  const baseById = new Map<string, number>()
-  base.forEach((edge, bi) => {
-    if (edge.id !== undefined && !baseById.has(edge.id)) baseById.set(edge.id, bi)
-  })
-  side.forEach((edge, si) => {
-    if (edge.id === undefined) return
-    const bi = baseById.get(edge.id)
-    if (bi !== undefined && !baseToSide.has(bi)) pair(bi, si)
-  })
-
-  // 2. Exact content match within the same endpoints.
+  // 1. Exact content match within the same endpoints.
   side.forEach((sEdge, si) => {
     if (sideToBase.has(si)) return
     for (let bi = 0; bi < base.length; bi++) {
       if (baseToSide.has(bi)) continue
-      if (canMatchByContent(base[bi]!, sEdge) && sameEdge(base[bi]!, sEdge)) {
-        pair(bi, si)
+      if (sameEdge(base[bi]!, sEdge)) {
+        pair(bi, si, 'exact')
         break
       }
     }
   })
 
-  // 3. Same non-empty label within the same endpoints (for style/route edits on parallel edges).
-  side.forEach((sEdge, si) => {
-    if (sideToBase.has(si) || (sEdge.text ?? '') === '') return
-    let bestBi = -1
-    let bestScore = -1
+  // 2. Shared non-default fields within the same endpoints (label, color, route, dashed, arrow, sides).
+  const shared: { bi: number; si: number; score: number }[] = []
+  for (let si = 0; si < side.length; si++) {
+    if (sideToBase.has(si)) continue
+    const sEdge = side[si]!
     for (let bi = 0; bi < base.length; bi++) {
       if (baseToSide.has(bi)) continue
       const bEdge = base[bi]!
-      if (!canMatchByContent(bEdge, sEdge) || (bEdge.text ?? '') !== (sEdge.text ?? '')) continue
-      const score = edgeSimilarity(bEdge, sEdge)
-      if (score > bestScore) {
-        bestScore = score
-        bestBi = bi
-      }
-    }
-    if (bestBi >= 0) pair(bestBi, si)
-  })
-
-  // 4. Remaining unmatched edges between the same endpoints paired by highest similarity.
-  const candidates: { bi: number; si: number; score: number }[] = []
-  for (let si = 0; si < side.length; si++) {
-    if (sideToBase.has(si)) continue
-    for (let bi = 0; bi < base.length; bi++) {
-      if (baseToSide.has(bi)) continue
-      if (!canMatchByContent(base[bi]!, side[si]!)) continue
-      candidates.push({ bi, si, score: edgeSimilarity(base[bi]!, side[si]!) })
+      if (bEdge.from !== sEdge.from || bEdge.to !== sEdge.to) continue
+      const score = sharedFieldScore(bEdge, sEdge)
+      if (score > 0) shared.push({ bi, si, score })
     }
   }
-  candidates.sort((a, b) => b.score - a.score || a.bi - b.bi || a.si - b.si)
-  for (const { bi, si } of candidates) {
+  shared.sort((a, b) => b.score - a.score || a.bi - b.bi || a.si - b.si)
+  for (const { bi, si } of shared) {
     if (baseToSide.has(bi) || sideToBase.has(si)) continue
-    pair(bi, si)
+    pair(bi, si, 'shared')
+  }
+
+  // 3. Remaining unmatched edges between the same endpoints paired by order.
+  for (let si = 0; si < side.length; si++) {
+    if (sideToBase.has(si)) continue
+    const sEdge = side[si]!
+    for (let bi = 0; bi < base.length; bi++) {
+      if (baseToSide.has(bi)) continue
+      const bEdge = base[bi]!
+      if (bEdge.from !== sEdge.from || bEdge.to !== sEdge.to) continue
+      pair(bi, si, 'fallback')
+      break
+    }
   }
 
   const added: number[] = []
   for (let si = 0; si < side.length; si++) {
     if (!sideToBase.has(si)) added.push(si)
   }
-  return { baseToSide, sideToBase, added }
+  return { baseToSide, sideToBase, matchKind, added }
 }
 
-function nextUniqueEdgeId(taken: ReadonlySet<string>): string {
-  let n = taken.size + 1
-  while (taken.has(`e${n}`)) n++
-  return `e${n}`
+function endpointCounts(edges: readonly DiagramEdge[]): Map<string, number> {
+  const counts = new Map<string, number>()
+  for (const edge of edges) {
+    const ends = `${edge.from}>${edge.to}`
+    counts.set(ends, (counts.get(ends) ?? 0) + 1)
+  }
+  return counts
 }
 
 /**
@@ -242,11 +232,9 @@ function mergeEdge(
   incoming: DiagramEdge,
   priority: MergePriority,
 ): DiagramEdge {
-  const id = base.id ?? head.id ?? incoming.id
   return cleanEdge({
-    ...(id !== undefined && { id }),
-    from: scalar(base.from, head.from, incoming.from, priority),
-    to: scalar(base.to, head.to, incoming.to, priority),
+    from: base.from,
+    to: base.to,
     text: scalar(base.text, head.text, incoming.text, priority),
     route: scalar(base.route, head.route, incoming.route, priority),
     dashed: scalar(Boolean(base.dashed), Boolean(head.dashed), Boolean(incoming.dashed), priority),
@@ -338,30 +326,29 @@ function mergePage(
   })
   const finalNodeIds = new Set(finalNodes.map((n) => n.id))
 
-  // Merge edges by identity (explicit id, then parallel-safe content alignment).
+  // Merge edges via in-memory alignment (exact, shared fields, then order) so parallel edges keep
+  // their identities across merges without adding fields to diagram.json.
   const headAlign = alignEdges(base.edges, head.edges)
   const incomingAlign = alignEdges(base.edges, incoming.edges)
+  const baseCounts = endpointCounts(base.edges)
+  const headCounts = endpointCounts(head.edges)
+  const incomingCounts = endpointCounts(incoming.edges)
+  const isParallel = (edge: DiagramEdge): boolean => {
+    const ends = `${edge.from}>${edge.to}`
+    return (
+      (baseCounts.get(ends) ?? 0) > 1 ||
+      (headCounts.get(ends) ?? 0) > 1 ||
+      (incomingCounts.get(ends) ?? 0) > 1
+    )
+  }
 
   const mergedEdges: DiagramEdge[] = []
-  const usedMergedIds = new Set<string>()
-  const reservedMergedIds = new Set<string>([
-    ...base.edges.flatMap((e) => (e.id !== undefined ? [e.id] : [])),
-    ...head.edges.flatMap((e) => (e.id !== undefined ? [e.id] : [])),
-    ...incoming.edges.flatMap((e) => (e.id !== undefined ? [e.id] : [])),
-  ])
   const handledBase = new Set<number>()
   const consumedIncoming = new Set<number>()
   const pushEdge = (edge: DiagramEdge): void => {
-    if (!finalNodeIds.has(edge.from) || !finalNodeIds.has(edge.to)) return
-    const cleaned = cleanEdge(edge)
-    if (cleaned.id !== undefined) {
-      if (usedMergedIds.has(cleaned.id)) {
-        cleaned.id = nextUniqueEdgeId(reservedMergedIds)
-        reservedMergedIds.add(cleaned.id)
-      }
-      usedMergedIds.add(cleaned.id)
+    if (finalNodeIds.has(edge.from) && finalNodeIds.has(edge.to)) {
+      mergedEdges.push(cleanEdge(edge))
     }
-    mergedEdges.push(cleaned)
   }
 
   for (let hi = 0; hi < head.edges.length; hi++) {
@@ -373,11 +360,8 @@ function mergePage(
         (ii) => !consumedIncoming.has(ii) && sameEdge(hEdge, incoming.edges[ii]!),
       )
       if (dupIi !== undefined) {
-        const iEdge = incoming.edges[dupIi]!
         consumedIncoming.add(dupIi)
-        const chosen = priority === 'incoming' ? iEdge : hEdge
-        const id = chosen.id ?? hEdge.id ?? iEdge.id
-        pushEdge(id !== undefined ? { ...chosen, id } : chosen)
+        pushEdge(priority === 'incoming' ? incoming.edges[dupIi]! : hEdge)
       } else {
         pushEdge(hEdge)
       }
@@ -389,20 +373,27 @@ function mergePage(
     const ii = incomingAlign.baseToSide.get(bi)
     if (ii === undefined) {
       // Deleted in incoming: drop unless head modified it.
-      if (!sameEdge(bEdge, hEdge)) {
-        const id = bEdge.id ?? hEdge.id
-        pushEdge(id !== undefined ? { ...hEdge, id } : hEdge)
-      }
+      if (!sameEdge(bEdge, hEdge)) pushEdge(hEdge)
       continue
     }
 
     consumedIncoming.add(ii)
     const iEdge = incoming.edges[ii]!
-    const id = bEdge.id ?? hEdge.id ?? iEdge.id
     if (sameEdge(bEdge, iEdge)) {
-      pushEdge(id !== undefined ? { ...hEdge, id } : hEdge)
+      pushEdge(hEdge)
     } else if (sameEdge(bEdge, hEdge)) {
-      pushEdge(id !== undefined ? { ...iEdge, id } : iEdge)
+      pushEdge(iEdge)
+    } else if (sameEdge(hEdge, iEdge)) {
+      pushEdge(priority === 'incoming' ? iEdge : hEdge)
+    } else if (
+      isParallel(bEdge) &&
+      headAlign.matchKind.get(bi) === 'fallback' &&
+      incomingAlign.matchKind.get(bi) === 'fallback'
+    ) {
+      // Both sides edited parallel edges between the same endpoints with no shared distinguishing
+      // fields, so keep both rather than risking dropping one side's edit.
+      pushEdge(hEdge)
+      pushEdge(iEdge)
     } else {
       pushEdge(mergeEdge(bEdge, hEdge, iEdge, priority))
     }
@@ -416,11 +407,7 @@ function mergePage(
       pushEdge(iEdge)
     } else if (!handledBase.has(bi)) {
       // Deleted in head: keep only if incoming modified it.
-      const bEdge = base.edges[bi]!
-      if (!sameEdge(bEdge, iEdge)) {
-        const id = bEdge.id ?? iEdge.id
-        pushEdge(id !== undefined ? { ...iEdge, id } : iEdge)
-      }
+      if (!sameEdge(base.edges[bi]!, iEdge)) pushEdge(iEdge)
     }
   }
 
@@ -565,7 +552,6 @@ export function revertHeldNodes(
     const nextEdges = page.edges.filter((e) => nextNodeIds.has(e.from) && nextNodeIds.has(e.to))
     if (basePage) {
       const aligned = alignEdges(basePage.edges, nextEdges)
-      const takenIds = new Set(nextEdges.flatMap((e) => (e.id !== undefined ? [e.id] : [])))
       basePage.edges.forEach((edge, i) => {
         const touchesHeld = heldIds.has(edge.from) || heldIds.has(edge.to)
         if (
@@ -574,12 +560,7 @@ export function revertHeldNodes(
           nextNodeIds.has(edge.to) &&
           !aligned.baseToSide.has(i)
         ) {
-          const restored = cleanEdge(edge)
-          if (restored.id !== undefined) {
-            if (takenIds.has(restored.id)) restored.id = nextUniqueEdgeId(takenIds)
-            takenIds.add(restored.id)
-          }
-          nextEdges.push(restored)
+          nextEdges.push(cleanEdge(edge))
         }
       })
     }

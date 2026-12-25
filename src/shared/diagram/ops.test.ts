@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import { drawPage } from './drawing'
-import { type Diagram, type DiagramPage, edgeKeys, isPlaced } from './format'
+import { diagramText, type Diagram, type DiagramPage, edgeKeys, isPlaced } from './format'
+import { DiagramHistory } from './history'
 import { mergeDiagrams } from './merge'
 import {
   addConnectedNode,
@@ -349,38 +350,84 @@ describe('diagram editing ops', () => {
       { from: 'a', to: 'b', text: 'y2' },
     ])
 
-    // With explicit ids (including unlabeled identical parallel edges): id is authoritative.
-    const baseIds = make([
-      { id: 'e1', from: 'a', to: 'b' },
-      { id: 'e2', from: 'a', to: 'b' },
+    // Two identical parallel edges: deleting one on either side leaves exactly one edge.
+    const identicalBase = make([
+      { from: 'a', to: 'b' },
+      { from: 'a', to: 'b' },
     ])
-    const headDelE1 = make([{ id: 'e2', from: 'a', to: 'b' }])
-    const incomingEditE2 = make([
-      { id: 'e1', from: 'a', to: 'b' },
-      { id: 'e2', from: 'a', to: 'b', text: 'kept', dashed: true },
+    const oneLeft = make([{ from: 'a', to: 'b' }])
+    expect(
+      mergeDiagrams(identicalBase, oneLeft, identicalBase, 'incoming').pages[0]!.edges,
+    ).toEqual([{ from: 'a', to: 'b' }])
+    expect(
+      mergeDiagrams(identicalBase, identicalBase, oneLeft, 'incoming').pages[0]!.edges,
+    ).toEqual([{ from: 'a', to: 'b' }])
+
+    // Both sides edit parallel edges between the same endpoints with no shared distinguishing
+    // field: keep both edits rather than dropping one.
+    const headReplaced = make([{ from: 'a', to: 'b', text: 'head-only' }])
+    const incomingReplaced = make([{ from: 'a', to: 'b', text: 'incoming-only' }])
+    expect(mergeDiagrams(base, headReplaced, incomingReplaced, 'incoming').pages[0]!.edges).toEqual(
+      [
+        { from: 'a', to: 'b', text: 'head-only' },
+        { from: 'a', to: 'b', text: 'incoming-only' },
+      ],
+    )
+
+    // Both sides edit an edge that shares a distinguishing field (label): merge into one edge.
+    const headDashedX = make([
+      { from: 'a', to: 'b', text: 'x', dashed: true },
+      { from: 'a', to: 'b', text: 'y' },
     ])
-    const idDelPlusEdit = mergeDiagrams(baseIds, headDelE1, incomingEditE2, 'incoming')
-    expect(idDelPlusEdit.pages[0]!.edges).toEqual([
-      { id: 'e2', from: 'a', to: 'b', text: 'kept', dashed: true },
+    const incomingBlueX = make([
+      { from: 'a', to: 'b', text: 'x', color: 'blue' },
+      { from: 'a', to: 'b', text: 'y' },
+    ])
+    expect(mergeDiagrams(base, headDashedX, incomingBlueX, 'incoming').pages[0]!.edges).toEqual([
+      { from: 'a', to: 'b', text: 'x', dashed: true, color: 'blue' },
+      { from: 'a', to: 'b', text: 'y' },
     ])
 
-    // Both sides edit different edges by id while also adding distinct new parallel edges.
-    const headIdEditAdd = make([
-      { id: 'e1', from: 'a', to: 'b', text: 'left' },
-      { id: 'e2', from: 'a', to: 'b' },
-      { id: 'e3', from: 'a', to: 'b', text: 'from-head' },
+    // Merged, undone, and duplicated diagrams serialize only existing edge fields (no extra keys).
+    const allowedEdgeFields = new Set([
+      'from',
+      'to',
+      'text',
+      'route',
+      'dashed',
+      'arrow',
+      'color',
+      'fromSide',
+      'toSide',
     ])
-    const incomingIdEditAdd = make([
-      { id: 'e1', from: 'a', to: 'b' },
-      { id: 'e2', from: 'a', to: 'b', text: 'right' },
-      { id: 'e4', from: 'a', to: 'b', text: 'from-incoming' },
-    ])
-    const idBothEdits = mergeDiagrams(baseIds, headIdEditAdd, incomingIdEditAdd, 'incoming')
-    expect(idBothEdits.pages[0]!.edges).toEqual([
-      { id: 'e1', from: 'a', to: 'b', text: 'left' },
-      { id: 'e2', from: 'a', to: 'b', text: 'right' },
-      { id: 'e3', from: 'a', to: 'b', text: 'from-head' },
-      { id: 'e4', from: 'a', to: 'b', text: 'from-incoming' },
-    ])
+    const assertExistingEdgeFields = (diagram: Diagram): void => {
+      const raw = JSON.parse(diagramText(diagram)) as {
+        pages: { edges: Record<string, unknown>[] }[]
+      }
+      for (const page of raw.pages) {
+        for (const edge of page.edges) {
+          for (const key of Object.keys(edge)) {
+            expect(allowedEdgeFields.has(key)).toBe(true)
+          }
+        }
+      }
+    }
+
+    const placedMerged = placeDiagram(disjointEdits, base)
+    assertExistingEdgeFields(placedMerged)
+
+    const dup = duplicateNodes(placedMerged.pages[0]!, ['a', 'b'])
+    const dupDiagram: Diagram = { pages: [dup.page] }
+    assertExistingEdgeFields(dupDiagram)
+
+    const history = new DiagramHistory()
+    const deletedPage = deleteSelection(placedMerged.pages[0]!, ['b'], []).page
+    const dAfterDelete: Diagram = { pages: [deletedPage] }
+    const delStep = history.push(placedMerged, dAfterDelete, 'p1', 'delete')
+    const dupAfterDel = duplicateNodes(deletedPage, ['a']).page
+    const dAfterDup: Diagram = { pages: [dupAfterDel] }
+    history.push(dAfterDelete, dAfterDup, 'p1', 'edit')
+    const undone = history.undoStep(delStep.id, dAfterDup)!
+    assertExistingEdgeFields(undone.next)
   })
 })
