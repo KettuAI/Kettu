@@ -2701,7 +2701,12 @@ describe('in-flight agent command abort on lease release (#11619)', () => {
         name: 'agent close',
         release: async (host) => {
           expect(
-            await host.call({ kind: 'close', sessionId: 's1', deviceId: EMULATOR.id }),
+            await host.call({
+              kind: 'close',
+              sessionId: 's1',
+              deviceId: EMULATOR.id,
+              shutdown: false,
+            }),
           ).toHaveProperty('result')
         },
       },
