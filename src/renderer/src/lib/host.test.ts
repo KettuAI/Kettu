@@ -4170,3 +4170,15 @@ describe('remote routine Bot resolution with host qualification and store sync (
     }
   })
 })
+
+describe('errorMessage empty Error and structured port errors (#11642)', () => {
+  it('preserves empty plain Error messages while formatting plain PortError rejections', () => {
+    expect(errorMessage(new Error(''))).toBe('')
+    expect(errorLogSummary(new Error(''))).toBe('unknown_error')
+    expect(errorMessage(new PortRequestError({ code: 'internal', message: '' }))).toBe('internal')
+    expect(errorMessage({ code: 'invalid_params', message: 'Host is not valid.' })).toBe(
+      'Host is not valid.',
+    )
+    expect(errorMessage({})).toBe('Unknown error')
+  })
+})
