@@ -12,7 +12,7 @@ import { Popover } from '@base-ui/react/popover'
 import { Cancel01Icon, Search01Icon, StackStarIcon } from '@hugeicons/core-free-icons'
 import { HugeiconsIcon } from '@hugeicons/react'
 import { useTranslation } from 'react-i18next'
-import type { ArtifactSummary } from '@shared/artifacts'
+import { artifactModifiedAt, type ArtifactSummary } from '@shared/artifacts'
 import { GlideHighlight } from '@renderer/components/glide-highlight'
 import { Tooltip, TooltipContent, TooltipTrigger } from '@renderer/components/ui/tooltip'
 import { HostPopoverTopLayer } from '@renderer/components/ui/top-layer'
@@ -350,6 +350,7 @@ export function ArtifactPickerPopover({
                   <GlideHighlight className="-z-1" />
                   {rows.map((artifact, index) => {
                     const kind = artifactKind(artifact)
+                    const modifiedAt = artifactModifiedAt(artifact)
                     const highlighted = index === active
                     const projectName = showProjectTag
                       ? artifact.scratch
@@ -385,9 +386,11 @@ export function ArtifactPickerPopover({
                             </span>
                           )}
                         </span>
-                        <span className="shrink-0 text-caption tabular text-tertiary">
-                          {mediumAgo(artifact.updatedAt, now)}
-                        </span>
+                        {modifiedAt !== null && (
+                          <span className="shrink-0 text-caption tabular text-tertiary">
+                            {mediumAgo(modifiedAt, now)}
+                          </span>
+                        )}
                       </div>
                     )
                   })}

@@ -1,6 +1,10 @@
 // The side panel's artifact list: which artifacts each scope keeps, and how it groups them.
 
-import type { ArtifactSummary } from '@shared/artifacts'
+import {
+  artifactModifiedAt,
+  compareArtifactsByModifiedAt,
+  type ArtifactSummary,
+} from '@shared/artifacts'
 import {
   dateBucketFor,
   dateBucketId,
@@ -44,12 +48,12 @@ export function scopeArtifacts(
       (artifact.sessionId === context.sessionId || context.written.has(artifact.id))
     )
   })
-  return kept.sort((a, b) => b.updatedAt - a.updatedAt || a.id.localeCompare(b.id))
+  return kept.sort(compareArtifactsByModifiedAt)
 }
 
 export interface DayGroup {
   key: string
-  bucket: ArchivedDateBucket
+  bucket: ArchivedDateBucket | null
   artifacts: ArtifactSummary[]
 }
 
@@ -57,8 +61,9 @@ export interface DayGroup {
 export function dayGroups(list: readonly ArtifactSummary[], now: number): DayGroup[] {
   const groups: DayGroup[] = []
   for (const artifact of list) {
-    const bucket = dateBucketFor(artifact.updatedAt, now)
-    const key = dateBucketId(bucket)
+    const modifiedAt = artifactModifiedAt(artifact)
+    const bucket = modifiedAt !== null ? dateBucketFor(modifiedAt, now) : null
+    const key = bucket !== null ? dateBucketId(bucket) : 'unknown'
     const last = groups.at(-1)
     if (last?.key === key) last.artifacts.push(artifact)
     else groups.push({ key, bucket, artifacts: [artifact] })

@@ -122,6 +122,40 @@ export interface ArtifactSummary {
   officeFile?: ArtifactOfficeFile | null
 }
 
+/**
+ * When an artifact's content was last modified: `updatedAt` when present and valid, falling back
+ * to `createdAt` for legacy rows missing `updatedAt`, or `null` when neither timestamp is valid.
+ */
+export function artifactModifiedAt(
+  artifact: Pick<ArtifactSummary, 'updatedAt' | 'createdAt'>,
+): number | null {
+  if (
+    typeof artifact.updatedAt === 'number' &&
+    Number.isFinite(artifact.updatedAt) &&
+    artifact.updatedAt > 0
+  ) {
+    return artifact.updatedAt
+  }
+  if (
+    typeof artifact.createdAt === 'number' &&
+    Number.isFinite(artifact.createdAt) &&
+    artifact.createdAt > 0
+  ) {
+    return artifact.createdAt
+  }
+  return null
+}
+
+/** Compares two artifacts newest content modification first, placing missing timestamps last. */
+export function compareArtifactsByModifiedAt(
+  a: Pick<ArtifactSummary, 'id' | 'updatedAt' | 'createdAt'>,
+  b: Pick<ArtifactSummary, 'id' | 'updatedAt' | 'createdAt'>,
+): number {
+  const aAt = artifactModifiedAt(a) ?? 0
+  const bAt = artifactModifiedAt(b) ?? 0
+  return bAt - aAt || a.id.localeCompare(b.id)
+}
+
 /** A session using an artifact now: its running turn read it, or changed it. */
 export interface ArtifactSession {
   sessionId: string

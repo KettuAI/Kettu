@@ -57,6 +57,9 @@ class FakeWebContents extends EventEmitter {
   reloadCount = 0
   reloadIgnoringCacheCount = 0
   reloadHandler: (() => void) | null = null
+  stopCount = 0
+  stopHandler: (() => void) | null = null
+  loadUrlHandler: ((url: string) => Promise<void>) | null = null
   readonly navigationHistory = {
     canGoBack: () => this.historyIndex > 0,
     canGoForward: () =>
@@ -99,6 +102,10 @@ class FakeWebContents extends EventEmitter {
 
   async loadURL(url: string): Promise<void> {
     this.loadedUrls.push(url)
+    if (this.loadUrlHandler) {
+      await this.loadUrlHandler(url)
+      return
+    }
     this.url = url
   }
 
@@ -109,6 +116,11 @@ class FakeWebContents extends EventEmitter {
   reload(): void {
     this.reloadCount += 1
     this.reloadHandler?.()
+  }
+
+  stop(): void {
+    this.stopCount += 1
+    this.stopHandler?.()
   }
 
   reloadIgnoringCache(): void {
@@ -857,7 +869,7 @@ describe('BrowserViews host window re-attachment across engine switches (#5852)'
     const dtVisBeforePageFreeze = dtView.visibilityChanges.length
 
     // 1. An overlay covering only the top page freezes the page without hiding or touching DevTools.
-    expect(await views.freeze(sessionId)).toBe(pageStill)
+    expect(await views.freeze(sessionId)).toEqual({ still: pageStill })
     expect(pageView.visible).toBe(false)
     expect(pageView.webContents.backgroundThrottling).toBe(false)
     expect(dtView.visible).toBe(true)
@@ -898,7 +910,7 @@ describe('BrowserViews host window re-attachment across engine switches (#5852)'
       views.freeze(sessionId),
       views.freezeDevTools(sessionId),
     ])
-    expect(frozenPage).toBe(pageStill)
+    expect(frozenPage).toEqual({ still: pageStill })
     expect(frozenDt).toEqual({ still: dtStill })
     expect(pageView.visible).toBe(false)
     expect(dtView.visible).toBe(false)
@@ -2487,6 +2499,58 @@ describe('BrowserViews host window re-attachment across engine switches (#5852)'
     expect(pages.map((page) => [page.scale, page.max])).toEqual([
       [1, 3],
       [1, 3],
+    ])
+  })
+
+  it('hides the native view on freeze even while a page has not loaded or never answers, and keeps Stop/Reload usable (#10957)', async () => {
+    const win = new FakeBrowserWindow()
+    const { views } = await setup(win)
+    const sessionId = 'sess-loading-menu-10957'
+    const pageBounds: BrowserBounds = { x: 400, y: 80, width: 700, height: 420, radius: 10 }
+
+    views.show(sessionId, null, false)
+    views.setBounds(sessionId, pageBounds)
+    views.newTab(sessionId)
+
+    // Simulate a never-answering URL: loadURL starts loading, but never commits a URL.
+    views.navigate(sessionId, 'http://127.0.0.1:18957/hang')
+    const pageView = createdViews[0]!
+    pageView.webContents.url = ''
+    pageView.webContents.loadUrlHandler = async () => {}
+    pageView.webContents.captureHandler = async () => ({
+      isEmpty: () => true,
+      toDataURL: () => '',
+    })
+
+    expect(pageView.visible).toBe(true)
+
+    // 1. Opening a dropdown menu over the loading/unanswered page must still hide the native view
+    // so menu items remain clickable, returning `{ still: null }`, and thaw restores visibility.
+    expect(await views.freeze(sessionId)).toEqual({ still: null })
+    expect(pageView.visible).toBe(false)
+    await views.thaw(sessionId)
+    expect(pageView.visible).toBe(true)
+
+    // 2. Even if a committed page returns an empty capture (e.g. hung renderer), freeze must still
+    // hide the native view instead of leaving it covering the menu.
+    pageView.webContents.url = 'http://127.0.0.1:18957/slow'
+    expect(await views.freeze(sessionId)).toEqual({ still: null })
+    expect(pageView.visible).toBe(false)
+    await views.thaw(sessionId)
+    expect(pageView.visible).toBe(true)
+
+    // 3. Annotation requires a loaded page and is refused while loading.
+    expect(await views.setAnnotate(sessionId, true)).toBe(false)
+
+    // 4. Stop cancels the pending load, and Reload re-requests the uncommitted lastUrl rather than
+    // calling a no-op webContents.reload() on an empty URL.
+    pageView.webContents.url = ''
+    views.stop(sessionId)
+    expect(pageView.webContents.stopCount).toBe(1)
+    const loadsBefore = pageView.webContents.loadedUrls.length
+    views.reload(sessionId)
+    expect(pageView.webContents.loadedUrls.slice(loadsBefore)).toEqual([
+      'http://127.0.0.1:18957/hang',
     ])
   })
 })
