@@ -294,6 +294,9 @@ export default function TaskPage({ taskId, flow }: { taskId: string; flow: boole
       />
       {/* Single pinned top guidance bar whenever any step needs attention (zero duplicate NeedCards) */}
       {view && hasNeeds && <PinnedNeedsBar view={view} onFocusNeed={handleFocusNeed} />}
+      {view?.pendingRemoteStops && view.pendingRemoteStops.length > 0 && (
+        <PendingRemoteStopsBar view={view} />
+      )}
       {/* Top Deliverables Card visible across both Flowchart & Timeline once the task ends */}
       {view && view.status !== 'running' && <TopDeliverablesCard view={view} />}
       {view && <KeptWorktreesCard view={view} />}
@@ -709,6 +712,31 @@ function PinnedNeedsBar({ view, onFocusNeed }: { view: TaskView; onFocusNeed: ()
           <span>{t('workbench.needsBannerGo')}</span>
           <Glyph icon={ArrowRight01Icon} size={12} />
         </Button>
+      </div>
+    </div>
+  )
+}
+
+/** Notice shown while one or more remote step sessions still wait for their host to reconnect and stop. */
+function PendingRemoteStopsBar({ view }: { view: TaskView }) {
+  const { t, i18n } = useTranslation('tasks')
+  const pending = view.pendingRemoteStops
+  if (!pending || pending.length === 0) return null
+  const fmt = new Intl.ListFormat(i18n.language, { type: 'conjunction' })
+  const hosts = fmt.format([...new Set(pending.map((item) => item.hostName ?? item.hostId))])
+  const steps = fmt.format([
+    ...new Set(pending.map((item) => stepPrefixOf(view.workflow, item.stepId, i18n.language))),
+  ])
+  return (
+    <div className="shrink-0 border-b border-(--border-subtle) px-5 py-2">
+      <div
+        data-thread-column=""
+        className="mx-auto flex w-full max-w-(--thread-column) items-center gap-2 rounded-xl bg-[color-mix(in_srgb,var(--attention)_11%,transparent)] px-3 py-2 text-small text-(--attention)"
+      >
+        <Glyph icon={Alert02Icon} size={14} className="shrink-0" />
+        <span className="min-w-0 font-medium">
+          {t('inspector.pendingRemoteStop', { hosts, steps, count: pending.length })}
+        </span>
       </div>
     </div>
   )

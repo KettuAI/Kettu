@@ -15,6 +15,7 @@ import {
   WORKFLOW_SOURCES,
   isAutoModelPool,
   isPace,
+  isPendingRemoteStop,
   isPickedBy,
   isStepMode,
   isStepOutput,
@@ -28,6 +29,7 @@ import {
   type BlockedReason,
   type LegacyOfficial,
   type Pace,
+  type PendingRemoteStop,
   type PickedBy,
   type PoolCandidateDiagnostic,
   type PoolCandidateIssue,
@@ -159,6 +161,8 @@ export interface RoundRecord {
   generatedTitle?: string | null
   /** True once the user manually renamed this step session's suffix. */
   titleLocked?: boolean
+  /** Named skills or MCP servers the paired computer lacked when this remote round started. */
+  missingTools?: string[]
   /**
    * A used-up plan limit stopped its session's last turn, and when the session carries on; absent
    * from a round stored before.
@@ -223,6 +227,8 @@ export interface TaskRecord {
   ignorePlanLimits?: boolean
   /** Optional global circuit breaker config and pause state; absent on older records. */
   circuitBreaker?: TaskCircuitBreaker | null
+  /** Remote step sessions whose stop failed while offline and wait to retry on reconnect. */
+  pendingRemoteStops?: PendingRemoteStop[]
   pins: Record<string, StepPick>
   status: TaskStatus
   end: TaskEnd | null
@@ -489,6 +495,7 @@ function isRound(value: unknown): value is RoundRecord {
       isStepUserInput(value.userInput)) &&
     (value.generatedTitle === undefined || isNullableString(value.generatedTitle)) &&
     (value.titleLocked === undefined || typeof value.titleLocked === 'boolean') &&
+    (value.missingTools === undefined || isStringList(value.missingTools)) &&
     (value.limited === undefined ||
       value.limited === null ||
       (isBlocked(value.limited) && value.limited.kind === 'limit'))
@@ -619,6 +626,9 @@ export function taskRecordOf(value: unknown): TaskRecord | null {
     (value.circuitBreaker === undefined ||
       value.circuitBreaker === null ||
       isTaskCircuitBreaker(value.circuitBreaker)) &&
+    (value.pendingRemoteStops === undefined ||
+      (Array.isArray(value.pendingRemoteStops) &&
+        value.pendingRemoteStops.every(isPendingRemoteStop))) &&
     isRecord(value.pins) &&
     Object.values(value.pins).every(isStepPick) &&
     STATUSES.has(value.status) &&

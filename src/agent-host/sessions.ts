@@ -12396,9 +12396,9 @@ export class SessionManager {
     sessionId: string,
     record: SessionRecord,
   ): Promise<string | null> {
+    const missing = missingToolsNote(record.missingBotTools, record.bot ? 'bot' : 'step')
     const botId = record.bot?.botId
-    if (!botId) return null
-    const missing = missingToolsNote(record.missingBotTools)
+    if (!botId) return missing
     if (record.origin === 'bot_work' && !hasActiveWorktree(record.worktree)) {
       return missing
     }
@@ -14623,7 +14623,7 @@ export class SessionManager {
       parentId: params.parentId ?? null,
       origin: params.bot ? 'bot_work' : 'user',
       ...(params.bot ? { bot: params.bot } : {}),
-      ...(params.botTools ? this.deps.botTools?.arrived(params.botTools) : {}),
+      ...(this.deps.botTools?.arrivedFromCreate(params) ?? {}),
       ...(params.bot && botLevel !== undefined
         ? {
             botWorkPermission: {
@@ -41050,9 +41050,9 @@ export class SessionManager {
 
   /** 一次性返回单会话摘要、最新回复、权限模式与模型选项（供跨机 sessions.toolInspect 使用）。 */
   async toolInspectSession(sessionId: string): Promise<RemoteSessionInspect> {
-    const { agentId } = this.recordOf(sessionId)
+    const record = this.recordOf(sessionId)
     const live = this.live.get(sessionId)
-    if (live?.prepared || isExternalAgent(agentId)) throw notFound(t('session.notFound'))
+    if (live?.prepared || isExternalAgent(record.agentId)) throw notFound(t('session.notFound'))
     const [lastReply, mode, choices] = await Promise.all([
       this.lastReply(sessionId),
       this.toolMode(sessionId),
@@ -41069,6 +41069,7 @@ export class SessionManager {
       choices,
       held: this.firstHeld(sessionId),
       outside: this.turnOrigin(sessionId) === 'outside',
+      remoteStartedBy: record.remoteStartedBy ?? null,
       ...(runningWork.length > 0 ? { runningWork } : {}),
     }
   }
