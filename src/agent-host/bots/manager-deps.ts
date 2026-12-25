@@ -461,7 +461,7 @@ export interface BotSessionBridge {
   /** Non-destructively marks a local worktree gone when already deleted externally and settled. */
   recheckExternallyRemovedBotWorktree?(
     sessionId: string,
-    options?: { workEndedAt?: number },
+    options?: { workEndedAt?: number; beforeInspect?: () => Promise<void> },
   ): Promise<'gone' | 'kept'>
   /** Removes a local work session's worktree once merged, or when the user discarded it. */
   removeBotWorktree?(

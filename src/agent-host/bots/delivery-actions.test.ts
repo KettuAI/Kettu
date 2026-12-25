@@ -63,7 +63,11 @@ async function makeTempRepo(): Promise<{ dir: string; repo: string }> {
 async function startHost(
   dir: string,
   repo: string,
-  options: { autoArchiveFinishedBotWork?: boolean } = {},
+  options: {
+    autoArchiveFinishedBotWork?: boolean
+    fetchProject?: (projectPath: string) => Promise<void>
+    gitFetch?: (projectPath: string) => Promise<void>
+  } = {},
 ) {
   const projects = new Projects({
     file: projectsFile(dir, () => {}),
@@ -86,6 +90,7 @@ async function startHost(
     env: async () => GIT_ENV,
     log: () => {},
   })
+  const inspectSpy = vi.spyOn(worktrees, 'inspect')
 
   const config = (): ConfigOption[] => [
     {
@@ -98,6 +103,7 @@ async function startHost(
     },
   ]
   const turns: ((stopReason: StopReason) => void)[] = []
+  let gitFetchEnabled = false
   let acp = 0
   const connection: Partial<AgentConnection> = {
     isClosed: false,
@@ -169,7 +175,13 @@ async function startHost(
     threads: null,
     reportsDir: path.join(dir, 'reports'),
     diagnostics: new Diagnostics(),
-    git: () => null,
+    git: () =>
+      gitFetchEnabled && options.gitFetch
+        ? ({
+            fetch: (projectPath: string) => options.gitFetch!(projectPath),
+            branchPullRequests: () => new Map(),
+          } as never)
+        : null,
     events: new Proxy(events, {
       get: (target, key) => target[key as keyof typeof target] ?? (() => {}),
     }) as unknown as SessionEvents,
@@ -233,6 +245,7 @@ async function startHost(
     projectsScanned: () => projects.listScanned(),
     agents: () => [],
     sessions: bridge,
+    ...(options.fetchProject ? { fetchProject: options.fetchProject } : {}),
     emit: () => {},
     log: () => {},
     reportDebounceMs: 1,
@@ -321,6 +334,10 @@ async function startHost(
     bots,
     sessions,
     bot,
+    inspectSpy,
+    enableGitFetch: () => {
+      gitFetchEnabled = true
+    },
     finishCommittedWork,
     recheckProject,
     sweepDeliveries,
@@ -451,6 +468,119 @@ describe(
 
       expect(h.sessions.worktreeState(w.sessionId)).toBe('removed')
       expect(h.sessions.summary(w.sessionId).archivedAt).toBeNull()
+    })
+
+    it('skips inspectWorktree and fetch when the worktree folder still exists on disk (local and remote)', async () => {
+      const { dir, repo } = await makeTempRepo()
+      const fetchProject = vi.fn(async () => {})
+      const gitFetch = vi.fn(async () => {})
+      const h = await startHost(dir, repo, {
+        autoArchiveFinishedBotWork: true,
+        fetchProject,
+        gitFetch,
+      })
+
+      const w = await h.finishCommittedWork('Still on disk')
+      expect(existsSync(w.wtPath)).toBe(true)
+
+      // Clear calls from the initial cleanUpUndelivered on turn end.
+      h.inspectSpy.mockClear()
+      fetchProject.mockClear()
+      gitFetch.mockClear()
+
+      // Local recheck and sweep must short-circuit on folder existence before git inspect or fetch.
+      await h.recheckProject(repo)
+      await h.sweepDeliveries()
+      expect(h.inspectSpy).not.toHaveBeenCalled()
+      expect(fetchProject).not.toHaveBeenCalled()
+      expect(h.sessions.worktreeState(w.sessionId)).toBe('active')
+
+      // Remote op: 'recheck_gone' must also short-circuit before git().fetch and inspectWorktree.
+      h.enableGitFetch()
+      const record = (
+        h.sessions as unknown as {
+          records: Map<string, { bot?: { homeHostId?: string } }>
+        }
+      ).records.get(w.sessionId)!
+      record.bot = { ...record.bot, homeHostId: 'home-host' }
+      const remoteOutcome = await h.sessions.botWorkDelivery(
+        w.sessionId,
+        { op: 'recheck_gone' },
+        'home-host',
+      )
+      expect(remoteOutcome).toEqual({ result: 'kept' })
+      expect(gitFetch).not.toHaveBeenCalled()
+      expect(h.inspectSpy).not.toHaveBeenCalled()
+
+      // Once the folder is actually deleted externally, remote op: 'recheck_gone' fetches and inspects.
+      git(repo, 'merge', '--no-ff', w.branch, '-m', 'merge remote check')
+      git(repo, 'worktree', 'remove', w.wtPath)
+      const remoteGone = await h.sessions.botWorkDelivery(
+        w.sessionId,
+        { op: 'recheck_gone' },
+        'home-host',
+      )
+      expect(remoteGone).toEqual({ result: 'gone' })
+      expect(gitFetch).toHaveBeenCalledTimes(1)
+      expect(h.inspectSpy).toHaveBeenCalledTimes(1)
+      expect(h.sessions.worktreeState(w.sessionId)).toBe('removed')
+    })
+
+    it('fetches local project once per sweep for gone worktrees to detect remote merges and tolerates fetch errors', async () => {
+      const { dir, repo } = await makeTempRepo()
+      const originBare = path.join(dir, 'origin.git')
+      const peerClone = path.join(dir, 'peer')
+      git(dir, 'init', '--bare', originBare)
+      git(repo, 'remote', 'add', 'origin', originBare)
+      git(repo, 'push', '-u', 'origin', 'dev')
+      git(dir, 'clone', originBare, peerClone)
+      git(peerClone, 'checkout', 'dev')
+
+      let shouldFailFetch = true
+      const fetchProject = vi.fn(async (projectPath: string) => {
+        if (shouldFailFetch) throw new Error('network offline')
+        git(projectPath, 'fetch', 'origin')
+      })
+
+      const h = await startHost(dir, repo, {
+        autoArchiveFinishedBotWork: true,
+        fetchProject,
+      })
+
+      const w1 = await h.finishCommittedWork('Remote merged one')
+      const w2 = await h.finishCommittedWork('Remote merged two')
+
+      // Push both branches to bare origin and merge them onto origin/dev from a separate clone,
+      // without fetching back into the local repo yet; remove local worktree dirs but keep branches.
+      git(repo, 'push', 'origin', w1.branch, w2.branch)
+      git(peerClone, 'fetch', 'origin')
+      git(peerClone, 'merge', '--no-ff', `origin/${w1.branch}`, '-m', 'merge one on remote')
+      git(peerClone, 'merge', '--no-ff', `origin/${w2.branch}`, '-m', 'merge two on remote')
+      git(peerClone, 'push', 'origin', 'dev')
+
+      git(repo, 'worktree', 'remove', w1.wtPath)
+      git(repo, 'worktree', 'remove', w2.wtPath)
+      expect(existsSync(w1.wtPath)).toBe(false)
+      expect(existsSync(w2.wtPath)).toBe(false)
+
+      // 1. When fetch fails, remote merge is not seen and both stay active/unarchived.
+      fetchProject.mockClear()
+      await h.sweepDeliveries()
+      expect(fetchProject).toHaveBeenCalledTimes(1)
+      expect(h.sessions.worktreeState(w1.sessionId)).toBe('active')
+      expect(h.sessions.worktreeState(w2.sessionId)).toBe('active')
+      expect(h.sessions.summary(w1.sessionId).archivedAt).toBeNull()
+      expect(h.sessions.summary(w2.sessionId).archivedAt).toBeNull()
+
+      // 2. Once fetch succeeds, one sweep fetches the project at most once and settles both worktrees.
+      shouldFailFetch = false
+      fetchProject.mockClear()
+      await h.sweepDeliveries()
+      expect(fetchProject).toHaveBeenCalledTimes(1)
+      expect(h.sessions.worktreeState(w1.sessionId)).toBe('removed')
+      expect(h.sessions.worktreeState(w2.sessionId)).toBe('removed')
+      expect(h.sessions.summary(w1.sessionId).archivedAt).not.toBeNull()
+      expect(h.sessions.summary(w2.sessionId).archivedAt).not.toBeNull()
     })
   },
 )

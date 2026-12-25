@@ -596,6 +596,21 @@ export class DeliveryActions {
     return true
   }
 
+  /** Fetches a local project's remote at most once per sweep/recheck pass. */
+  private async fetchProjectOnce(projectPath: string, fetched: Set<string>): Promise<void> {
+    const fetch = this.host.deps.fetchProject
+    if (!fetch || this.host.disposed() || !projectPath) return
+    const key = pathKey(projectPath, this.host.deps.platform)
+    if (fetched.has(key)) return
+    fetched.add(key)
+    await fetch(projectPath).catch((error: unknown) => {
+      this.host.deps.log(
+        'info',
+        `Could not fetch ${projectPath} before looking for merged work: ${String(error)}`,
+      )
+    })
+  }
+
   /**
    * Non-destructively checks whether a finished undelivered worktree was already deleted externally
    * (with its commits merged or branch deleted) and, if so, reconciles `worktree.removed` and
@@ -603,6 +618,7 @@ export class DeliveryActions {
    */
   private async recheckExternallyRemovedWorkWorktree(
     request: BotRequest,
+    fetched?: Set<string>,
   ): Promise<'gone' | 'kept'> {
     if (!request.sessionId) return 'kept'
     const { status, endedAt } = request
@@ -612,6 +628,9 @@ export class DeliveryActions {
       return (
         (await this.host.deps.sessions.recheckExternallyRemovedBotWorktree?.(request.sessionId, {
           ...(stoppedShort && endedAt !== null ? { workEndedAt: endedAt } : {}),
+          ...(fetched
+            ? { beforeInspect: () => this.fetchProjectOnce(request.projectPath, fetched) }
+            : {}),
         })) ?? 'kept'
       )
     }
@@ -628,7 +647,7 @@ export class DeliveryActions {
     return data?.result === 'gone' ? 'gone' : 'kept'
   }
 
-  async recheckUndeliveredWorktree(request: BotRequest): Promise<void> {
+  async recheckUndeliveredWorktree(request: BotRequest, fetched?: Set<string>): Promise<void> {
     if (!this.isRecheckableUndeliveredWork(request)) return
     if (this.host.deliveryCleaning.has(request.id) || this.host.goesOn(request)) return
     if (this.workSessionCleanupHold(request) !== null) return
@@ -647,7 +666,7 @@ export class DeliveryActions {
     let gone = false
     const { status } = request
     try {
-      const result = await this.recheckExternallyRemovedWorkWorktree(request)
+      const result = await this.recheckExternallyRemovedWorkWorktree(request, fetched)
       if (result === 'gone' && request.status === status) {
         gone = true
         this.heldCleanups.drop(request.id)
@@ -698,9 +717,10 @@ export class DeliveryActions {
         this.isRecheckableUndeliveredWork(request) &&
         samePath(request.projectPath, projectPath, this.host.deps.platform),
     )
+    const fetched = new Set<string>()
     for (const candidate of undelivered) {
       if (this.host.disposed()) return
-      await this.recheckUndeliveredWorktree(candidate)
+      await this.recheckUndeliveredWorktree(candidate, fetched)
     }
   }
 
@@ -870,22 +890,12 @@ export class DeliveryActions {
           (request.endedAt ?? request.updatedAt) >= since &&
           this.canAttemptDeliveryCleanup(request.id, now),
       )
-      const fetch = this.host.deps.fetchProject
-      if (fetch) {
-        const fetched = new Set<string>()
-        // Work on another computer is fetched there, when it is asked to clean up.
-        for (const request of watched) {
-          if (request.targetHostId !== null) continue
-          const key = pathKey(request.projectPath, this.host.deps.platform)
-          if (this.host.disposed() || !request.projectPath || fetched.has(key)) continue
-          fetched.add(key)
-          await fetch(request.projectPath).catch((error: unknown) => {
-            this.host.deps.log(
-              'info',
-              `Could not fetch ${request.projectPath} before looking for merged work: ${String(error)}`,
-            )
-          })
-        }
+      const fetched = new Set<string>()
+      // Work on another computer is fetched there, when it is asked to clean up.
+      for (const request of watched) {
+        if (request.targetHostId !== null) continue
+        if (this.host.disposed()) return
+        await this.fetchProjectOnce(request.projectPath, fetched)
       }
       for (const request of watched) {
         if (this.host.disposed()) return
@@ -897,7 +907,7 @@ export class DeliveryActions {
       )
       for (const request of undelivered) {
         if (this.host.disposed()) return
-        await this.recheckUndeliveredWorktree(request)
+        await this.recheckUndeliveredWorktree(request, fetched)
       }
     } finally {
       this.deliverySweepInFlight = false

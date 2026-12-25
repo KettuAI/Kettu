@@ -670,12 +670,7 @@ import {
 import { withHiddenSession } from './agent-manager/hidden-activity'
 import { CONTEXT_REPORT, runReport, type HiddenRuntime } from './reports'
 import type { WorktreeBranchRemoval, WorktreeInspection } from './worktrees/api'
-import {
-  isWorktreeExternallyGone,
-  worktreeHeld,
-  worktreeUnsettled,
-  type WorktreeUnsettled,
-} from './worktrees/held-work'
+import { worktreeHeld, worktreeUnsettled, type WorktreeUnsettled } from './worktrees/held-work'
 import type { PrepareState, SetupLog, WorktreeManager } from './worktrees/manager'
 import {
   carriedContext,
@@ -7394,12 +7389,14 @@ export class SessionManager {
       return {}
     }
     if (op.op === 'recheck_gone') {
-      await this.deps
-        .git()
-        ?.fetch(record.projectPath)
-        .catch(() => {})
       const outcome = await this.recheckExternallyRemovedBotWorktree(sessionId, {
         ...(op.turnEndedAt !== undefined ? { turnEndedAt: op.turnEndedAt } : {}),
+        beforeInspect: async () => {
+          await this.deps
+            .git()
+            ?.fetch(record.projectPath)
+            .catch(() => {})
+        },
       })
       return { result: outcome }
     }
@@ -7525,12 +7522,16 @@ export class SessionManager {
 
   /**
    * Non-destructively checks whether a Bot worktree was already deleted externally with all
-   * commits merged or its branch deleted. Never removes files or branches on disk, and never
-   * treats unmounted/unreachable paths or inspection errors as removed.
+   * commits merged or its branch deleted. Never removes files or branches on disk, skips git/fetch
+   * when the folder is still on disk, and never treats unmounted/unreachable paths as removed.
    */
   async recheckExternallyRemovedBotWorktree(
     sessionId: string,
-    options: { turnEndedAt?: number; workEndedAt?: number } = {},
+    options: {
+      turnEndedAt?: number
+      workEndedAt?: number
+      beforeInspect?: () => Promise<void>
+    } = {},
   ): Promise<'gone' | 'kept'> {
     const record = this.live.get(sessionId)?.record ?? this.records.get(sessionId)
     const worktree = record?.worktree
@@ -7540,14 +7541,14 @@ export class SessionManager {
     const { lastTurn } = this.live.get(sessionId)?.record ?? record
     if (turnIsLater(lastTurn, options)) return 'kept'
     if (this.worktreeActiveHold(worktree.path, sessionId) !== null) return 'kept'
-    let state: WorktreeInspection & { others: string[] }
-    try {
-      state = await this.worktrees.inspectWorktree(sessionId)
-    } catch {
-      return 'kept'
-    }
-    if (state.others.length > 0 || !isWorktreeExternallyGone(state)) return 'kept'
-    this.markBotWorktreeGone(worktree.path, state.branchExists ? 'worktree' : 'branch')
+    const checked = await this.worktrees.checkExternallyRemoved(
+      sessionId,
+      record,
+      worktree,
+      options.beforeInspect,
+    )
+    if (!checked.gone) return 'kept'
+    this.markBotWorktreeGone(worktree.path, checked.branchExists ? 'worktree' : 'branch')
     return 'gone'
   }
 
