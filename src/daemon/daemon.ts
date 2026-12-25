@@ -151,7 +151,7 @@ import {
   validateDaemonCustomProxy,
 } from './proxy'
 import { buildLiveProxyReport } from './proxy-cli'
-import { applyDaemonEnvSettings } from './env-settings'
+import { applyDaemonEnvSettings, withRuntimeDirectListen } from './env-settings'
 import { createDaemonNativePlugins, type DaemonNativePlugins } from './native-plugins'
 import { keyPath, logFolderPath } from './paths'
 import { buildDaemonStartupSummary, type DaemonStartupSummary } from './run-output'
@@ -534,8 +534,28 @@ export async function startDaemon(options: DaemonOptions): Promise<RunningDaemon
       const running = starting()
       const before = running.directStatus()
       const now = settings.get().remote.direct.listen ?? null
+      const wasBlocked = directListenBlockedByInvalidEnv
       if (JSON.stringify(listen) !== JSON.stringify(now)) {
+        const blocked = settings.cannotSaveReason
+        if (blocked) throw new ControlError('unavailable', blocked)
+        validateSettingsPatch({ remote: { direct: { listen } } })
+        directListenBlockedByInvalidEnv = false
         changeSettings({ remote: { direct: { listen } } })
+        try {
+          await settings.flush()
+        } catch (error) {
+          throw new ControlError(
+            'unavailable',
+            `Could not save settings.json: ${error instanceof Error ? error.message : String(error)}`,
+          )
+        }
+        running.directChanged()
+        await running.directSettled(before)
+      } else if (wasBlocked) {
+        const blocked = settings.cannotSaveReason
+        if (blocked) throw new ControlError('unavailable', blocked)
+        directListenBlockedByInvalidEnv = false
+        running.directChanged()
         await running.directSettled(before)
       }
       return directReport()
@@ -825,6 +845,7 @@ export async function startDaemon(options: DaemonOptions): Promise<RunningDaemon
 
   let settings: SettingsStore
   let settingsToFlush: SettingsStore | null = null
+  let directListenBlockedByInvalidEnv = false
   let identity: RemoteIdentity
   let relayKey: RemoteIdentity | null = null
   let deviceKey: RemoteIdentity | null = null
@@ -881,7 +902,20 @@ export async function startDaemon(options: DaemonOptions): Promise<RunningDaemon
     identity = await loadHostKey(options.dataPath, (message) => log.warn(message))
     settings = await SettingsStore.load(options.dataPath)
     settingsToFlush = settings
-    applyDaemonEnvSettings(settings, options.env, log)
+    directListenBlockedByInvalidEnv = applyDaemonEnvSettings(
+      settings,
+      options.env,
+      log,
+    ).directListenBlockedByInvalidEnv
+    let lastSavedListen = JSON.stringify(settings.get().remote.direct.listen ?? null)
+    settings.onChange((next, changed) => {
+      if (!changed.has('remote')) return
+      const nextSavedListen = JSON.stringify(next.remote.direct.listen ?? null)
+      if (nextSavedListen !== lastSavedListen) {
+        lastSavedListen = nextSavedListen
+        directListenBlockedByInvalidEnv = false
+      }
+    })
     sshPort = await readSshPort(options.dataPath)
     const skippedUpdate = await readSkippedUpdate(options.dataPath)
     // The daemon always serves devices; the first run picks the direct connections' port, which
@@ -1161,7 +1195,7 @@ export async function startDaemon(options: DaemonOptions): Promise<RunningDaemon
         arch: process.arch,
         ...(daemonUser ? { user: daemonUser } : {}),
       },
-      settings: () => settings.get(),
+      settings: () => withRuntimeDirectListen(settings.get(), directListenBlockedByInvalidEnv),
       marketKeys: () => marketKeys.contentsForHost(),
       sshVault: () => sshVault.snapshot(),
       sshSecrets: () => sshSecrets.pushPayload(),
@@ -1884,7 +1918,7 @@ export async function startDaemon(options: DaemonOptions): Promise<RunningDaemon
         pid: process.pid,
         dataPath: options.dataPath,
         controlSocket: options.controlSocket,
-        remote: settings.get().remote,
+        remote: withRuntimeDirectListen(settings.get(), directListenBlockedByInvalidEnv).remote,
         signedIn: signedIn(),
         accessKeys: accessKeyStore.current(),
       }),
@@ -2014,8 +2048,20 @@ export async function startDaemon(options: DaemonOptions): Promise<RunningDaemon
   }
 
   function directReport(): DirectReport {
-    const { port, web, addresses, listen = null } = settings.get().remote.direct
-    return { port, web, own: addresses, listen, status: starting().directStatus() }
+    const {
+      port,
+      web,
+      addresses,
+      listen = null,
+    } = withRuntimeDirectListen(settings.get(), directListenBlockedByInvalidEnv).remote.direct
+    return {
+      port,
+      web,
+      own: addresses,
+      listen,
+      ...(directListenBlockedByInvalidEnv ? { listenEnvInvalid: true } : {}),
+      status: starting().directStatus(),
+    }
   }
 
   function proxyReport(): ProxyReport {
