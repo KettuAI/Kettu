@@ -116,6 +116,11 @@ export interface DeviceManagerDeps {
   ) => Promise<PhysicalIosRunnerProbeResult>
   /** Closes the agent-device session for `(sessionId, deviceId)` when a device is closed or moved. */
   closeAgentDevice?: (sessionId: string, deviceId: DeviceId) => Promise<void>
+  /** Aborts in-flight agent-device commands for a device or ended sessions and waits for exit. */
+  abortDeviceActions?: (filter: {
+    deviceId?: DeviceId
+    sessionIds?: readonly string[]
+  }) => Promise<void>
   /** Closes agent-device sessions belonging to ended Kettu sessions. */
   endAgentSessions?: (sessionIds: string[]) => Promise<void>
   /** Closes remaining agent-device sessions and stops the background daemon on dispose. */
@@ -457,6 +462,9 @@ export class DeviceManager {
       this.bumpGeneration(id)
       if (!this.needsBoot(found)) this.saveLeases()
       this.broadcastList()
+      await this.deps
+        .abortDeviceActions?.({ deviceId: id, sessionIds: [holder] })
+        .catch(() => undefined)
       void this.deps.closeAgentDevice?.(holder, id).catch(() => undefined)
       reclaimedFrom = holder
       reclaimReason = reclaim.reason
@@ -541,6 +549,9 @@ export class DeviceManager {
     this.dropWatchers(id)
     this.saveLeases()
     this.broadcastList()
+    void this.deps
+      .abortDeviceActions?.({ deviceId: id, sessionIds: [holder] })
+      .catch(() => undefined)
     void this.deps.closeAgentDevice?.(holder, id).catch(() => undefined)
   }
 
@@ -665,6 +676,9 @@ export class DeviceManager {
       this.bumpGeneration(id)
       this.saveLeases()
       this.broadcastList()
+      await this.deps
+        .abortDeviceActions?.({ deviceId: id, sessionIds: [holder] })
+        .catch(() => undefined)
       void this.deps.closeAgentDevice?.(holder, id).catch(() => undefined)
     }
     const info = this.info(id)
@@ -697,7 +711,12 @@ export class DeviceManager {
     this.dropWatchers(id)
     await Promise.all([
       this.stopLive(id),
-      this.deps.closeAgentDevice?.(sessionId, id).catch(() => undefined),
+      (async () => {
+        await this.deps
+          .abortDeviceActions?.({ deviceId: id, sessionIds: [sessionId] })
+          .catch(() => undefined)
+        await this.deps.closeAgentDevice?.(sessionId, id).catch(() => undefined)
+      })(),
     ])
     // Another session may have reopened the device while teardown was awaiting; never shut it down
     // or drop host-booted tracking out from under the new holder.
@@ -729,7 +748,12 @@ export class DeviceManager {
     }
     const shutdownGen = this.bumpGeneration(id)
     this.saveLeases()
-    await this.stopLive(id)
+    await Promise.all([
+      this.stopLive(id),
+      this.deps
+        .abortDeviceActions?.({ deviceId: id, sessionIds: [sessionId] })
+        .catch(() => undefined),
+    ])
     if (this.generation(id) !== shutdownGen) return
     if (down === id ? this.leases.get(id) !== sessionId : this.leases.has(id)) return
     await this.shutDown(id)
@@ -755,6 +779,9 @@ export class DeviceManager {
     }
     this.saveLeases()
     this.broadcastList()
+    if (sessionIds.length > 0) {
+      await this.deps.abortDeviceActions?.({ sessionIds }).catch(() => undefined)
+    }
     await this.deps.endAgentSessions?.(sessionIds).catch(() => undefined)
     if (booted.length === 0) return
     await Promise.all(
@@ -819,6 +846,7 @@ export class DeviceManager {
     this.checkHolder(id, sessionId)
     // A host that just started has not listed yet.
     if (!this.found.has(id)) await this.list()
+    this.checkHolder(id, sessionId)
     const found = this.found.get(id)
     if (!found) throw new DeviceError('not_found', t('devices.noSuchDevice'))
     // Watching from here, so an unwatch or a closed port while the stream starts is not undone.
@@ -833,7 +861,21 @@ export class DeviceManager {
       throw error
     }
     // The session may have let go of the device while its stream started.
-    this.checkHolder(id, sessionId)
+    if (this.leases.get(id) !== sessionId) {
+      this.watching.get(port)?.delete(id)
+      if (this.live.get(id) === live && live.fanout.watching === 0) {
+        if (!this.leases.has(id)) {
+          await this.stopLive(id)
+        } else {
+          this.idleIfUnwatched(id, live)
+        }
+      }
+      this.checkHolder(id, sessionId)
+    }
+    if (this.live.get(id) !== live) {
+      this.watching.get(port)?.delete(id)
+      throw new DeviceError('unavailable', t('devices.notStreaming'))
+    }
     if (!this.watching.get(port)?.has(id)) {
       this.idleIfUnwatched(id, live)
       return { screen: live.screen }
@@ -863,8 +905,11 @@ export class DeviceManager {
   }
 
   private idleIfUnwatched(id: DeviceId, live: Live): void {
+    if (this.live.get(id) !== live) return
     if (live.fanout.watching === 0 && !live.idle) {
-      live.idle = setTimeout(() => void this.stopLive(id), IDLE_CAPTURE_MS)
+      live.idle = setTimeout(() => {
+        if (this.live.get(id) === live) void this.stopLive(id)
+      }, IDLE_CAPTURE_MS)
     }
   }
 
@@ -882,12 +927,23 @@ export class DeviceManager {
    * 转发用户输入到设备：Agent 接管周期内拦截所有用户输入（包含滚动），仅用户点击接管后放行。
    * 被拦截时返回 false。
    */
-  input(id: DeviceId, input: DeviceInput, sessionId: string): boolean {
+  input(id: DeviceId, input: DeviceInput, sessionId: string): boolean | Promise<boolean> {
     this.checkHolder(id, sessionId)
     const live = this.live.get(id)
     if (!live) throw new DeviceError('unavailable', t('devices.notStreaming'))
     if (this.controls.holdsInput(id)) return false
-    live.driver.send(input)
+    const sent = live.driver.send(input)
+    if (sent && typeof (sent as Promise<void>).then === 'function') {
+      return sent.then(
+        () => true,
+        (error: unknown) => {
+          if (error instanceof DriverError) {
+            throw new DeviceError('unavailable', error.message, { reason: error.code })
+          }
+          throw error
+        },
+      )
+    }
     return true
   }
 
@@ -898,9 +954,18 @@ export class DeviceManager {
     if (!found) throw new DeviceError('not_found', t('devices.noSuchDevice'))
     const live = await this.ensureLive(found)
     try {
+      this.checkHolder(id, sessionId)
       return await live.driver.screenshot()
     } finally {
-      this.idleIfUnwatched(found.id, live)
+      if (
+        this.live.get(found.id) === live &&
+        live.fanout.watching === 0 &&
+        !this.leases.has(found.id)
+      ) {
+        void this.stopLive(found.id)
+      } else {
+        this.idleIfUnwatched(found.id, live)
+      }
     }
   }
 
@@ -1265,6 +1330,9 @@ export class DeviceManager {
       this.bumpGeneration(id)
       this.controls.forget(id)
       this.dropWatchers(id)
+      void this.deps
+        .abortDeviceActions?.({ deviceId: id, sessionIds: [holder] })
+        .catch(() => undefined)
       void this.deps.closeAgentDevice?.(holder, id).catch(() => undefined)
       released = true
     }
@@ -1446,7 +1514,9 @@ export class DeviceManager {
   private ensureLive(found: FoundDevice): Promise<Live> {
     let pending = this.ensuring.get(found.id)
     if (!pending) {
-      pending = this.startLive(found).finally(() => this.ensuring.delete(found.id))
+      pending = this.startLive(found).finally(() => {
+        if (this.ensuring.get(found.id) === pending) this.ensuring.delete(found.id)
+      })
       this.ensuring.set(found.id, pending)
     }
     return pending
@@ -1463,6 +1533,9 @@ export class DeviceManager {
     }
     const tools = await this.loadTools()
     const env = await this.deps.env()
+    if (!this.leases.has(found.id)) {
+      throw new DeviceError('forbidden', t('devices.notOpenHere'))
+    }
     const driver = this.createDriver(found, tools, env)
     const id = found.id
     const live: Live = {
@@ -1579,10 +1652,12 @@ export class DeviceManager {
   }
 
   private async stopLive(id: DeviceId): Promise<void> {
+    this.ensuring.delete(id)
     const live = this.live.get(id)
     if (!live) return
     this.live.delete(id)
     if (live.idle) clearTimeout(live.idle)
+    if (live.wanted) clearTimeout(live.wanted)
     await live.driver
       .stop()
       .catch((error: unknown) => this.deps.log(`Cannot stop a stream: ${String(error)}`))
