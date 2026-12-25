@@ -420,6 +420,8 @@
     },
     "folder": {
       "needsVersion": "需要 {{version}} 或更高版本",
+      "recheck": "重新检测",
+      "rechecking": "检测中…",
       "chooseAgain": "重新选择",
       "changing": "正在更换文件夹…",
       "title": "更换「{{name}}」的文件夹？",

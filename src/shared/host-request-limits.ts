@@ -179,6 +179,7 @@ export const HOST_REQUEST_LIMITS: Readonly<Record<HostMethod, number | null>> = 
   'market.publishFolder': NONE,
   'market.writeListing': AGENT_MS,
   'projects.list': HOST_MS,
+  'projects.refreshMissing': HOST_MS,
   'projects.add': HOST_MS,
   'projects.update': HOST_MS,
   'projects.rescan': HOST_MS,

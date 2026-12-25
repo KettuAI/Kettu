@@ -500,6 +500,11 @@ describe('project update and multi-folder host path qualification', () => {
     const rescanParams = { path: onHost(HOST_A, '/work/app') }
     expect(routeOf('projects.rescan', rescanParams)).toBe(HOST_A)
     expect(toHost('projects.rescan', rescanParams, 0)).toEqual({ path: '/work/app' })
+    expect(
+      fromHost(HOST_A, 'projects.refreshMissing', [
+        { path: '/work/app', name: 'App', missing: false, lastOpenedAt: 1 },
+      ]),
+    ).toEqual([{ path: onHost(HOST_A, '/work/app'), name: 'App', missing: false, lastOpenedAt: 1 }])
 
     const rescanned = fromHost(HOST_A, 'projects.rescan', {
       path: '/work/app',

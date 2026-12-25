@@ -1,4 +1,6 @@
 import { createHash } from 'node:crypto'
+import { createServer, type Server } from 'node:http'
+import type { AddressInfo } from 'node:net'
 import { mkdir, mkdtemp, readdir, readFile, rm, stat, symlink, writeFile } from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
@@ -10468,6 +10470,154 @@ describe('the connection', () => {
         await expect(turn2).resolves.toMatchObject({ stopReason: 'end_turn' })
       } finally {
         s.connection.close()
+      }
+    })
+
+    it('routes hidden sessions to the selected provider HTTP endpoint instead of agent settings.json (#11646)', async () => {
+      interface SeenRequest {
+        path: string
+        auth: string | undefined
+        model: string | undefined
+      }
+      const startEndpoint = async () => {
+        const seen: SeenRequest[] = []
+        const server: Server = createServer((req, res) => {
+          const chunks: Buffer[] = []
+          req.on('data', (chunk: Buffer) => chunks.push(chunk))
+          req.on('end', () => {
+            const body = JSON.parse(Buffer.concat(chunks).toString('utf8') || '{}') as {
+              model?: string
+            }
+            seen.push({
+              path: req.url ?? '',
+              auth: req.headers.authorization,
+              model: body.model,
+            })
+            res.setHeader('content-type', 'application/json')
+            res.end(JSON.stringify({ ok: true, model: body.model }))
+          })
+        })
+        await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve))
+        const { port } = server.address() as AddressInfo
+        return {
+          url: `http://127.0.0.1:${port}`,
+          seen,
+          close: () => new Promise<void>((resolve) => server.close(() => resolve())),
+        }
+      }
+
+      const agentEndpoint = await startEndpoint()
+      const providerEndpoint = await startEndpoint()
+      const s = await setup()
+      try {
+        s.sdk.settings = {
+          apiKeyHelper: '/fake/agent-key-helper',
+          model: 'model-a',
+          env: {
+            ANTHROPIC_BASE_URL: agentEndpoint.url,
+            ANTHROPIC_AUTH_TOKEN: 'fake-agent-token',
+            ANTHROPIC_MODEL: 'model-a',
+            ANTHROPIC_SMALL_FAST_MODEL: 'model-a',
+            CLAUDE_CODE_EFFORT_LEVEL: 'max',
+            HTTPS_PROXY: 'http://127.0.0.1:7890',
+          },
+        }
+        const providerEnv = {
+          ANTHROPIC_BASE_URL: providerEndpoint.url,
+          ANTHROPIC_AUTH_TOKEN: 'fake-provider-token',
+          ANTHROPIC_API_KEY: '',
+          ANTHROPIC_MODEL: 'model-b',
+          ANTHROPIC_SMALL_FAST_MODEL: 'model-b',
+        }
+        const providerLaunch = { env: providerEnv, claudeFlagEnv: providerEnv }
+
+        // Emulate Claude Code's precedence: --settings `env` overrides process env, and --settings
+        // `model` overrides ANTHROPIC_MODEL, then send a real HTTP request to the resolved endpoint.
+        s.sdk.script = (query) => {
+          const flagSettings = query.flagSettings ?? {}
+          const flagEnv =
+            typeof flagSettings.env === 'object' && flagSettings.env !== null
+              ? (flagSettings.env as Record<string, string>)
+              : {}
+          const mergedEnv = { ...(query.options.env ?? {}), ...flagEnv }
+          const baseUrl = mergedEnv.ANTHROPIC_BASE_URL ?? agentEndpoint.url
+          const token = mergedEnv.ANTHROPIC_AUTH_TOKEN ?? ''
+          const model =
+            (typeof flagSettings.model === 'string' && flagSettings.model) ||
+            mergedEnv.ANTHROPIC_MODEL ||
+            'model-a'
+          void fetch(`${baseUrl}/v1/messages`, {
+            method: 'POST',
+            headers: {
+              'content-type': 'application/json',
+              ...(token ? { authorization: `Bearer ${token}` } : {}),
+            },
+            body: JSON.stringify({ model }),
+          }).then(
+            () => {
+              query.emit(assistant(query, `msg_${model}`, [{ type: 'text', text: model }]))
+              query.finish({ result: model })
+            },
+            (err) => {
+              query.finish({ is_error: true, result: String(err) })
+            },
+          )
+        }
+
+        // 1. Hidden `titles` and `sample` sessions with a selected provider must hit the provider endpoint.
+        for (const hidden of ['titles', 'sample'] as const) {
+          agentEndpoint.seen.length = 0
+          providerEndpoint.seen.length = 0
+          const { sessionId } = await s.connection.newSession('/repo', { hidden, providerLaunch })
+          expect(s.sdk.last.flagSettings).toMatchObject({
+            apiKeyHelper: '',
+            model: 'model-b',
+            env: {
+              ...providerEnv,
+              CLAUDE_CODE_EFFORT_LEVEL: '',
+              HTTPS_PROXY: 'http://127.0.0.1:7890',
+            },
+          })
+          await s.connection.prompt(sessionId, [{ type: 'text', text: 'Translate this.' }])
+          await s.connection.removeHidden(sessionId, () => {})
+          expect(agentEndpoint.seen, `hidden=${hidden} hit agent endpoint`).toEqual([])
+          expect(providerEndpoint.seen, `hidden=${hidden} provider request`).toEqual([
+            { path: '/v1/messages', auth: 'Bearer fake-provider-token', model: 'model-b' },
+          ])
+        }
+
+        // 2. Without a selected provider, hidden sessions continue using the agent's own settings.json.
+        agentEndpoint.seen.length = 0
+        providerEndpoint.seen.length = 0
+        const { sessionId: ownHiddenId } = await s.connection.newSession('/repo', {
+          hidden: 'titles',
+        })
+        await s.connection.prompt(ownHiddenId, [{ type: 'text', text: 'Use own gateway.' }])
+        await s.connection.removeHidden(ownHiddenId, () => {})
+        expect(providerEndpoint.seen).toEqual([])
+        expect(agentEndpoint.seen).toEqual([
+          { path: '/v1/messages', auth: 'Bearer fake-agent-token', model: 'model-a' },
+        ])
+
+        // 3. Normal visible sessions keep their behavior (provider overrides when selected, own settings otherwise).
+        agentEndpoint.seen.length = 0
+        providerEndpoint.seen.length = 0
+        const { sessionId: visibleProviderId } = await s.connection.newSession('/repo', {
+          providerLaunch,
+        })
+        await s.connection.prompt(visibleProviderId, [{ type: 'text', text: 'Visible provider.' }])
+        expect(agentEndpoint.seen).toEqual([])
+        expect(providerEndpoint.seen).toEqual([
+          { path: '/v1/messages', auth: 'Bearer fake-provider-token', model: 'model-b' },
+        ])
+
+        agentEndpoint.seen.length = 0
+        providerEndpoint.seen.length = 0
+        await s.connection.newSession('/repo', {})
+        expect(s.sdk.last.flagSettings).toEqual(OWN_FLAGS)
+      } finally {
+        s.connection.close()
+        await Promise.all([agentEndpoint.close(), providerEndpoint.close()])
       }
     })
   })

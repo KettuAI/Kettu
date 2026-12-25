@@ -701,6 +701,7 @@ export function fromHost(
   if (method.startsWith('avatarPacks.')) return result
   if (
     method === 'projects.list' ||
+    method === 'projects.refreshMissing' ||
     method === 'projects.add' ||
     method === 'projects.update' ||
     method === 'projects.rescan' ||
