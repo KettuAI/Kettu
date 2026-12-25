@@ -1549,6 +1549,7 @@ export const DEFAULT_SETTINGS: SettingsFile = {
     enabled: false,
     allowRemoteAgentAutomation: false,
     allowedApps: [],
+    blockedApps: [],
     pauseOnUse: true,
     stopShortcut: '',
   },
@@ -1662,7 +1663,7 @@ export interface SettingsPatch {
   updates?: Partial<SettingsFile['updates']>
   privacy?: Partial<SettingsFile['privacy']>
   diagnostics?: Partial<SettingsFile['diagnostics']>
-  computerUse?: Partial<SettingsFile['computerUse']> // allowedApps is replaced whole
+  computerUse?: Partial<SettingsFile['computerUse']> // allowedApps and blockedApps are replaced whole
   remoteDesktop?: Partial<SettingsFile['remoteDesktop']>
   shortcuts?: Partial<SettingsFile['shortcuts']> // overrides is replaced whole
   hostWorkspaces?: HostWorkspace[] // replaced whole; kept local to this client

@@ -2534,6 +2534,17 @@ const ENTRIES = {
     kind: 'list',
     get: (file) => file.computerUse.allowedApps.length,
   },
+  'computer-use.blocked-apps': {
+    section: 'permissions',
+    row: 'blocked-apps',
+    group: 'computer.groups.blockedApps',
+    name: 'computer.groups.blockedApps',
+    description: 'computer.blockedApps.description',
+    keywords: 'computer.blockedApps.keywords',
+    part: 'desktop',
+    kind: 'list',
+    get: (file) => file.computerUse.blockedApps.length,
+  },
 
   // ---- Project config
   'project-config.permissions': {
