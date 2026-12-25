@@ -12,7 +12,6 @@ import {
   AccountNote,
   AccountRow,
   DeviceUsage,
-  PlanName,
   PointsBalance,
   StorageUsage,
   SubscriptionState,
@@ -49,14 +48,6 @@ export function useAccountSection(): SectionDef {
   ]
   const plan = signedIn?.plan
   const usage = signedIn?.usage
-  if (plan) {
-    rows.push({
-      id: 'plan',
-      setting: 'account.plan',
-      group: card,
-      render: () => <PlanName plan={plan} />,
-    })
-  }
   if (plan && usage) {
     rows.push(
       {

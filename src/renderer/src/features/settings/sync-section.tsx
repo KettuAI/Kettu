@@ -131,10 +131,7 @@ export function SyncMasterStatusRow() {
   return (
     <div className="ui-sg-row">
       <span className="ui-sg-label">
-        <b>
-          {t('sync.status.masterName')}{' '}
-          {state.plan === 'pro' && <Pill className="ks-badge-pro">{t('sync.badges.pro')}</Pill>}
-        </b>
+        <b>{t('sync.status.masterName')}</b>
         <small>
           <span className="ks-meta-line ks-meta-line--status">
             <span data-kettu-slot="status-dot" className="ks-dot" data-tone={dotTone} aria-hidden />

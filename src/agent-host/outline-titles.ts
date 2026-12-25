@@ -5,6 +5,7 @@
 import type { OutlineTitle } from '@shared/agent-host'
 import { loweredLevel } from '@shared/effort'
 import type { ConfigOption } from '@shared/thread'
+import { REMOVAL_WAIT_MS, settledWithin } from './agent-manager/timings'
 import { modelRefusal } from './light-refusals'
 import { LocalizedError } from './localized-error'
 import type { SessionProviderLaunchSpec } from './providers/adapters'
@@ -258,12 +259,14 @@ async function askOnce(
     connection.removeHidden(sessionId, (message) =>
       request.log(`Could not remove the session of ${request.name}: ${message}`),
     )
+  const releaseHidden = runtime.beginHiddenSession?.()
   const opening = connection.newSession(request.dir, {
     hidden: 'titles',
     ...(request.providerLaunch ? { providerLaunch: request.providerLaunch } : {}),
   })
   let sessionId: string | null = null
   let settled = false
+  let timedOutOrAborted = false
   let sawActivity = false
   let idleTimer: ReturnType<typeof setTimeout> | null = null
   let totalTimer: ReturnType<typeof setTimeout> | null = null
@@ -283,6 +286,7 @@ async function askOnce(
   const abortWith = (error: Error): void => {
     if (settled) return
     settled = true
+    timedOutOrAborted = true
     clearTimers()
     if (sessionId) void connection.cancel(sessionId).catch(() => {})
     failGuard(error)
@@ -388,7 +392,11 @@ async function askOnce(
     clearTimers()
     request.signal?.removeEventListener('abort', onAbort)
     try {
-      if (sessionId) await remove(sessionId)
+      if (sessionId) {
+        const removing = remove(sessionId).catch(() => {})
+        if (timedOutOrAborted) await settledWithin(removing, REMOVAL_WAIT_MS)
+        else await removing
+      }
       // One that opens after the timeout goes the same way.
       else
         void opening.then(
@@ -396,6 +404,7 @@ async function askOnce(
           () => {},
         )
     } finally {
+      releaseHidden?.()
       request.providerLaunch?.bridgeLease?.release()
     }
   }
