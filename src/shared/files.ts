@@ -1559,6 +1559,29 @@ export function pruneClipboardPathsForRemoval(
 export type TreeEditTarget =
   { kind: 'path'; path: string } | { kind: 'unchanged' } | { kind: 'empty' } | { kind: 'invalid' }
 
+export type TreeEditSession =
+  { kind: 'new'; folder: string; type: 'file' | 'folder' } | { kind: 'rename'; path: string }
+
+/**
+ * Whether an async file-tree edit completion still owns the active inline editor: returns true
+ * only when the tree is still mounted on the same project and the latest edit is the exact same
+ * edit object that started the request, so slow remote responses never close or steal focus from
+ * a newer inline edit or another project.
+ */
+export function isCurrentTreeEditSession(params: {
+  mounted: boolean
+  startedProjectPath: string
+  currentProjectPath: string
+  startedEdit: TreeEditSession
+  currentEdit: TreeEditSession | null
+}): boolean {
+  return (
+    params.mounted &&
+    params.currentProjectPath === params.startedProjectPath &&
+    params.currentEdit === params.startedEdit
+  )
+}
+
 /**
  * Resolves a user-typed name in the project file tree for creating a new entry or renaming an
  * existing entry. Checks whether the raw rename input matches the original filename before

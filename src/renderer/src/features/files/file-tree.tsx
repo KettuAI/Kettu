@@ -1,6 +1,7 @@
 import {
   useCallback,
   useEffect,
+  useLayoutEffect,
   useMemo,
   useRef,
   useState,
@@ -42,7 +43,9 @@ import {
   collectVisibleExternalSymlinks,
   filterFolderReadEntries,
   folderEntryCount,
+  isCurrentTreeEditSession,
   resolveTreeEditTarget,
+  type TreeEditSession,
 } from '@shared/files'
 import type { ChangeStatus } from '@shared/git'
 import { resolveSingleRootOpenFile } from '@shared/multi-root-tree'
@@ -141,8 +144,7 @@ const KEPT = { fromPanel: true }
 const DRAFT = '\0new'
 
 /** A name being typed in the tree: a new file or folder in `folder`, or a row's new name. */
-export type TreeEdit =
-  { kind: 'new'; folder: string; type: 'file' | 'folder' } | { kind: 'rename'; path: string }
+export type TreeEdit = TreeEditSession
 
 type Line = TreeRow & { draft?: boolean }
 
@@ -764,27 +766,51 @@ export function FileTree({
     else if (missed === 'full') toast(t('composer:attachments.limit'))
   }
 
+  const editRef = useRef(edit)
+  const projectPathRef = useRef(projectPath)
+  const treeMountedRef = useRef(true)
+  useLayoutEffect(() => {
+    editRef.current = edit
+    projectPathRef.current = projectPath
+  })
+  useEffect(() => {
+    treeMountedRef.current = true
+    return () => {
+      treeMountedRef.current = false
+    }
+  }, [])
+
   const startRename = (path: string) => onEdit({ kind: 'rename', path })
 
   const finishEdit = async (typed: string | null): Promise<string | null> => {
     const current = edit
+    const startedProject = projectPath
     if (!current || typed === null) {
       onEdit(null)
       box.current?.querySelector<HTMLElement>('[tabindex="0"]')?.focus()
       return null
     }
     const target = resolveTreeEditTarget(typed, current)
+    const isStillCurrent = () =>
+      isCurrentTreeEditSession({
+        mounted: treeMountedRef.current,
+        startedProjectPath: startedProject,
+        currentProjectPath: projectPathRef.current,
+        startedEdit: current,
+        currentEdit: editRef.current,
+      })
     if (current.kind === 'new') {
       if (target.kind !== 'path') {
         onEdit(null)
         return null
       }
       let tooLong = false
-      const ok = await createEntry(projectPath, target.path, current.type, {
+      const ok = await createEntry(startedProject, target.path, current.type, {
         onNameTooLong: () => {
           tooLong = true
         },
       })
+      if (!isStillCurrent()) return null
       if (tooLong) return t('tree.nameTooLong')
       onEdit(null)
       if (ok) {
@@ -799,11 +825,12 @@ export function FileTree({
       return null
     }
     let tooLong = false
-    const ok = await renameEntry(projectPath, current.path, target.path, targetHostId, {
+    const ok = await renameEntry(startedProject, current.path, target.path, targetHostId, {
       onNameTooLong: () => {
         tooLong = true
       },
     })
+    if (!isStillCurrent()) return null
     if (tooLong) return t('tree.nameTooLong')
     onEdit(null)
     if (ok) {
@@ -1051,7 +1078,11 @@ export function FileTree({
                 if (editing) {
                   return (
                     <NameRow
-                      key={row.path}
+                      key={
+                        editing.kind === 'new'
+                          ? `${row.path}\0${editing.folder}\0${editing.type}`
+                          : row.path
+                      }
                       row={row}
                       initial={editing.kind === 'rename' ? nameOf(row.path) : ''}
                       label={
