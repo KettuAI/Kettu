@@ -77,6 +77,8 @@ export interface LinkPolicy {
   heldCall?(name: string): ToolHold | null
   /** A tool call through the link ended. */
   called?(outcome: CallOutcome): void
+  /** Called with every upstream tool name on a `tools/list` page before local filtering. */
+  listedRawTools?(cursor: string | undefined, names: string[]): void
 }
 
 const OPEN_POLICY: LinkPolicy = { toolOff: () => false, serverOff: () => false }
@@ -870,7 +872,10 @@ export class Instance {
         result,
       )
     }
-    const shown = result && forwarded.method === 'tools/list' ? link.filterTools(result) : result
+    const shown =
+      result && forwarded.method === 'tools/list'
+        ? link.filterTools(result, forwarded.params?.cursor)
+        : result
     const shaped = shown
       ? link.era === 'modern'
         ? modernResult(forwarded.method, shown, {
@@ -1140,7 +1145,14 @@ export class Link {
   }
 
   /** A list of tools as this link's agent may see it: without those off or held back. */
-  filterTools(result: Record<string, unknown>): Record<string, unknown> {
+  filterTools(result: Record<string, unknown>, cursor?: unknown): Record<string, unknown> {
+    if (this.policy.listedRawTools && Array.isArray(result.tools)) {
+      const names: string[] = []
+      for (const tool of result.tools) {
+        if (isRecord(tool) && typeof tool.name === 'string') names.push(tool.name)
+      }
+      this.policy.listedRawTools(typeof cursor === 'string' ? cursor : undefined, names)
+    }
     return withoutTools(
       result,
       (tool) =>
@@ -1381,7 +1393,10 @@ export class Link {
       const kept = instance.options.lazy ? instance.kept() : null
       const cached = kept?.lists[request.method]
       if (isRecord(cached)) {
-        const shown = request.method === 'tools/list' ? this.filterTools(cached) : cached
+        const shown =
+          request.method === 'tools/list'
+            ? this.filterTools(cached, request.params?.cursor)
+            : cached
         return this.reply(
           resultResponse(request.id, this.shapeResult(request.method, shown, kept, true)),
         )
