@@ -5,7 +5,13 @@
 
 import type { Platform } from '../platform'
 import { parseDirectAddress } from './address'
-import { DEVICE_ID, isDeviceModel, normalizeDeviceName } from './device'
+import {
+  DEVICE_ID,
+  isDeviceModel,
+  normalizeDeviceName,
+  type PairedDevice,
+  type PortDevice,
+} from './device'
 import { parseHostRelay, type HostRelay } from './relay'
 
 /**
@@ -55,6 +61,13 @@ export const BROWSER_FEATURE = 'browser'
  * hash, asking `sessions.blob` for the bytes as it shows it. Others get the bytes in the thread.
  */
 export const IMAGE_REFS_FEATURE = 'image-refs'
+
+/**
+ * The hello's feature of a client that reads stored image refs (`{ kind: 'image', blob }`) inside
+ * live `session.patches` events, fetching bytes via `sessions.blob` on demand. Clients omitting it
+ * keep receiving inline base64 image data in live patches so older peers never drop images.
+ */
+export const PATCH_IMAGE_REFS_FEATURE = 'patch-image-refs'
 
 /**
  * The hello's feature of a client that draws tool calls folded: in the pages `sessions.open`,
@@ -673,4 +686,26 @@ export function negotiate(
   if (theirs.max < ours.min) return 'update_client'
   if (theirs.min > ours.max) return 'update_host'
   return Math.min(theirs.max, ours.max)
+}
+
+/** Builds a `PortDevice` capability record from a paired device and its `hello.features` list. */
+export function portDeviceFromHello(
+  device: Pick<PairedDevice, 'id' | 'name' | 'kind'>,
+  features: readonly string[] | undefined,
+): PortDevice {
+  const has = (feature: string): boolean => features?.includes(feature) === true
+  return {
+    id: device.id,
+    name: device.name,
+    ...(device.kind ? { kind: device.kind } : {}),
+    ...(has(BROWSER_FEATURE) ? { browser: true as const } : {}),
+    ...(has(IMAGE_REFS_FEATURE) ? { imageRefs: true as const } : {}),
+    ...(has(PATCH_IMAGE_REFS_FEATURE) ? { patchImageRefs: true as const } : {}),
+    ...(has(TOOL_DIGESTS_FEATURE) ? { toolDigests: true as const } : {}),
+    ...(has(TOOL_OUTPUT_APPEND_FEATURE) ? { toolOutputAppend: true as const } : {}),
+    ...(has(STRUCTURED_DIFF_FEATURE) ? { structuredDiff: true as const } : {}),
+    ...(has(PLUGIN_PAGES_FEATURE) ? { pluginPages: true as const } : {}),
+    ...(has(PLUGIN_FRAMES_FEATURE) ? { pluginFrames: true as const } : {}),
+    ...(has(PLUGIN_AGENTS_FEATURE) ? { pluginAgents: true as const } : {}),
+  }
 }

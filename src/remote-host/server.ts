@@ -76,28 +76,24 @@ import {
   ARCHIVED_SESSIONS_LAZY_FEATURE,
   BACKGROUND_PACE_MS,
   BACKGROUND_RESUME_MS,
-  BROWSER_FEATURE,
   DEVICE_LIST_WATCH_FEATURE,
-  IMAGE_REFS_FEATURE,
+  PATCH_IMAGE_REFS_FEATURE,
   isClientId,
   LOAD_FEATURE,
   negotiate,
   parseHello,
   parsePromote,
+  portDeviceFromHello,
   RESPONSE_STREAM_FEATURE,
   RESUME_MS,
   RESUME_VERSION,
   SESSION_AUTHORIZED_ROOT_FEATURE,
   SESSION_EXISTING_WORKTREE_FEATURE,
   MANUAL_UNREAD_FEATURE,
-  PLUGIN_AGENTS_FEATURE,
-  PLUGIN_FRAMES_FEATURE,
-  PLUGIN_PAGES_FEATURE,
   SESSION_LIST_DELTA_FEATURE,
   SESSION_SCOPE_FEATURE,
   STANDBY_FEATURE,
   STRUCTURED_DIFF_FEATURE,
-  TOOL_DIGESTS_FEATURE,
   TOOL_OUTPUT_APPEND_FEATURE,
   type Addresses,
   type RelayMoved,
@@ -1377,20 +1373,9 @@ class DeviceConnection {
       kept?.end()
     }
     this.state = 'opening'
-    const has = (feature: string): boolean => hello.features?.includes(feature) === true
-    const port = await this.server.options.openAgentPort({
-      id: device.id,
-      name: device.name,
-      ...(device.kind ? { kind: device.kind } : {}),
-      ...(has(BROWSER_FEATURE) ? { browser: true as const } : {}),
-      ...(has(IMAGE_REFS_FEATURE) ? { imageRefs: true as const } : {}),
-      ...(has(TOOL_DIGESTS_FEATURE) ? { toolDigests: true as const } : {}),
-      ...(has(TOOL_OUTPUT_APPEND_FEATURE) ? { toolOutputAppend: true as const } : {}),
-      ...(has(STRUCTURED_DIFF_FEATURE) ? { structuredDiff: true as const } : {}),
-      ...(has(PLUGIN_PAGES_FEATURE) ? { pluginPages: true as const } : {}),
-      ...(has(PLUGIN_FRAMES_FEATURE) ? { pluginFrames: true as const } : {}),
-      ...(has(PLUGIN_AGENTS_FEATURE) ? { pluginAgents: true as const } : {}),
-    })
+    const port = await this.server.options.openAgentPort(
+      portDeviceFromHello(device, hello.features),
+    )
     if (this.state !== 'opening') return port?.close()
     if (!port) return this.close('unavailable')
     const session = new DeviceSession(this.server, this.device, version, port)
@@ -2193,6 +2178,7 @@ class DeviceSession {
       features: [
         BYTES_FEATURE,
         LOAD_FEATURE,
+        PATCH_IMAGE_REFS_FEATURE,
         TOOL_OUTPUT_APPEND_FEATURE,
         STRUCTURED_DIFF_FEATURE,
         SESSION_LIST_DELTA_FEATURE,

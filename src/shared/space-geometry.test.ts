@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest'
 import {
   boxesOverlap,
   constrainAxis,
+  dominantAxis,
   marqueeRect,
   nextFramePosition,
   pointInBox,
@@ -55,6 +56,11 @@ describe('space-geometry', () => {
   })
 
   it('constrains drag deltas to one axis for Shift-drag', () => {
+    expect(dominantAxis(42, 10)).toBe('x')
+    expect(dominantAxis(-10, 42)).toBe('y')
+    expect(dominantAxis(20, 20)).toBe('x')
+    expect(dominantAxis(0, 0)).toBe('x')
+
     expect(constrainAxis(42, 10)).toEqual({ x: 42, y: 0 })
     expect(constrainAxis(-10, 42)).toEqual({ x: 0, y: 42 })
     expect(constrainAxis(20, 20)).toEqual({ x: 20, y: 0 })
@@ -87,6 +93,45 @@ describe('space-geometry', () => {
     // Outside tolerance or no neighbors produces no shift and no guides.
     expect(snapBox(box(50, 70, 100, 100), [target], 5)).toEqual({ dx: 0, dy: 0, guides: [] })
     expect(snapBox(box(0, 0, 100, 100), [], 10)).toEqual({ dx: 0, dy: 0, guides: [] })
+  })
+
+  it('restricts snapping and alignment guides to the free axis when an axis option is given', () => {
+    // Locked Y axis: otherY sits within tolerance on Y (y=5) and exactY aligns on Y (y=0),
+    // while otherX sits within tolerance on X (x=84).
+    const otherY = box(500, 5, 240, 200)
+    const exactY = box(900, 0, 240, 200)
+    const otherX = box(84, 400, 240, 200)
+
+    const xOnly = snapBox(box(80, 0, 240, 200), [otherY, exactY, otherX], 7, { axis: 'x' })
+    expect(xOnly.dx).toBe(4)
+    expect(xOnly.dy).toBe(0)
+    expect(xOnly.guides).toHaveLength(1)
+    expect(xOnly.guides[0]).toMatchObject({ axis: 'x', at: 204 })
+
+    // Even with no X snap match, an exact Y alignment emits no guide while Y is locked.
+    expect(snapBox(box(80, 0, 240, 200), [otherY, exactY], 7, { axis: 'x' })).toEqual({
+      dx: 0,
+      dy: 0,
+      guides: [],
+    })
+
+    // Locked X axis: otherLeft sits within tolerance on X (x=5) and exactX aligns on X (x=0),
+    // while otherBottom sits within tolerance on Y (y=84).
+    const otherLeft = box(5, 400, 240, 200)
+    const exactX = box(0, 800, 240, 200)
+    const otherBottom = box(500, 84, 240, 200)
+
+    const yOnly = snapBox(box(0, 80, 240, 200), [otherLeft, exactX, otherBottom], 7, { axis: 'y' })
+    expect(yOnly.dx).toBe(0)
+    expect(yOnly.dy).toBe(4)
+    expect(yOnly.guides).toHaveLength(1)
+    expect(yOnly.guides[0]).toMatchObject({ axis: 'y', at: 184 })
+
+    expect(snapBox(box(0, 80, 240, 200), [otherLeft, exactX], 7, { axis: 'y' })).toEqual({
+      dx: 0,
+      dy: 0,
+      guides: [],
+    })
   })
 
   it('sorts items into stable reading order across rows even with stepped y values', () => {

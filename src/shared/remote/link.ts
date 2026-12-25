@@ -49,6 +49,7 @@ import { bytesOf, isBinary } from './places'
 import {
   DEVICE_LIST_WATCH_FEATURE,
   IMAGE_REFS_FEATURE,
+  PATCH_IMAGE_REFS_FEATURE,
   PLUGIN_AGENTS_FEATURE,
   PLUGIN_PAGES_FEATURE,
   MIN_PROTOCOL_VERSION,
@@ -335,6 +336,7 @@ export function hello(
     // the agents they add.
     features: [
       IMAGE_REFS_FEATURE,
+      PATCH_IMAGE_REFS_FEATURE,
       TOOL_DIGESTS_FEATURE,
       TOOL_OUTPUT_APPEND_FEATURE,
       STRUCTURED_DIFF_FEATURE,
