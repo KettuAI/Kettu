@@ -1936,7 +1936,7 @@ export class ThreadDb {
         const rawTitle = optionalText(row.title)
         const title = rawTitle === null ? null : titleWithoutAhead(rawTitle).trim() || null
         const at = typeof row.at === 'number' && Number.isFinite(row.at) ? row.at : undefined
-        const steered = row.steered === 1 || row.steered === true
+        const steered = row.steered === 1
         return {
           pos: Number(row.pos),
           entryId: String(row.entry_id),
