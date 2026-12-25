@@ -14,7 +14,7 @@ import {
 } from './remote-updater'
 import { collectDaemonBusyWork } from './daemon'
 import { keyPair, releasesFetch, signedFiles } from './testing/releases'
-import { daemonPackageFile, RELEASES_ENV } from './update'
+import { daemonPackageFile, DOWNLOADS, RELEASES, RELEASES_ENV } from './update'
 
 const BASE = 'https://releases.test'
 const cleanupDirs: string[] = []
@@ -1842,5 +1842,61 @@ describe('DaemonUpdater incomplete busy-probe protection (#7472)', () => {
     const confirmed = updater.confirm(req2, 'now', deviceA)
     expect(confirmed.phase).toBe('restarting')
     await waitFor(() => runInstall.mock.calls.length === 1)
+  })
+
+  it('checks later sources when the first source matches the running version and keeps idle if later source fails', async () => {
+    const tmpDir = await mkdtemp(path.join(os.tmpdir(), 'kettu-ru-multi-'))
+    cleanupDirs.push(tmpDir)
+    const bundleDir = path.join(tmpDir, 'versions', '1.0.0', 'daemon')
+    const key = keyPair()
+
+    const newerFetch = releasesFetch({
+      [DOWNLOADS]: { latest: '1.0.0', files: {} },
+      [RELEASES]: { latest: '1.0.1', files: {} },
+    })
+    const updater1 = new DaemonUpdater({
+      version: '1.0.0',
+      bundleDir,
+      service: true,
+      env: {},
+      tmpDir,
+      keys: [key.raw],
+      releaseOptions: () => ({ cloudEnabled: true, source: 'auto', channel: 'stable' }),
+      fetch: newerFetch.fetch,
+      busyWork: async () => ({ sessions: [], terminals: [] }),
+      onChanged: () => {},
+    })
+    activeUpdaters.push(updater1)
+
+    const found = await updater1.check()
+    expect(found.state).toEqual({ kind: 'available', version: '1.0.1', mode: 'install' })
+    expect(newerFetch.requests).toContain(`${DOWNLOADS}/latest`)
+    expect(newerFetch.requests).toContain(`${RELEASES}/latest`)
+
+    const fallbackBase = releasesFetch({
+      [DOWNLOADS]: { latest: '1.0.0', files: {} },
+    })
+    const updater2 = new DaemonUpdater({
+      version: '1.0.0',
+      bundleDir,
+      service: true,
+      env: {},
+      tmpDir,
+      keys: [key.raw],
+      releaseOptions: () => ({ cloudEnabled: true, source: 'auto', channel: 'stable' }),
+      fetch: (async (input: string | URL | Request, init?: RequestInit) => {
+        if (String(input).startsWith(RELEASES)) {
+          return new Response('unavailable', { status: 503 })
+        }
+        return fallbackBase.fetch(input, init)
+      }) as typeof fetch,
+      busyWork: async () => ({ sessions: [], terminals: [] }),
+      onChanged: () => {},
+    })
+    activeUpdaters.push(updater2)
+
+    const sameStatus = await updater2.check()
+    expect(sameStatus.state.kind).toBe('idle')
+    expect(sameStatus.phase).toBe('idle')
   })
 })

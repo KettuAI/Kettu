@@ -221,7 +221,7 @@ export function logFolder(): string | null {
 }
 
 function isLevel(value: unknown): value is LogLevel {
-  return typeof value === 'string' && value in RANK
+  return typeof value === 'string' && Object.hasOwn(RANK, value)
 }
 
 export function setLogLevel(next: LogLevel): void {

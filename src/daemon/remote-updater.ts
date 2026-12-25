@@ -1393,6 +1393,7 @@ export class DaemonUpdater implements AdminUpdates {
     const releases = this.sources()
     const ua = this.userAgent()
     let lastError: unknown = null
+    let notNewer: string | null = null
     let foundVersion: string | null = null
 
     for (const source of releases) {
@@ -1408,7 +1409,10 @@ export class DaemonUpdater implements AdminUpdates {
           fetch: this.deps.fetch,
           signal,
         })
-        if (isNewer(this.deps.version, version)) continue
+        if (!isNewer(version, this.deps.version)) {
+          if (!notNewer || isNewer(version, notNewer)) notNewer = version
+          continue
+        }
         foundVersion = version
         break
       } catch (error) {
@@ -1417,6 +1421,9 @@ export class DaemonUpdater implements AdminUpdates {
         }
         lastError = error
       }
+    }
+    if (foundVersion === null && notNewer !== null) {
+      foundVersion = notNewer
     }
 
     if (this.stopped || checkGen !== this.channelGeneration || signal.aborted) {

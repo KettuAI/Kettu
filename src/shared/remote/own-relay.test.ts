@@ -277,4 +277,56 @@ describe('admission to the owner’s relay', () => {
     expect(server.hosts.has(id)).toBe(false)
     host.stop()
   })
+
+  it('aborts checkOwnRelay promptly during fetchInfo and closes the WebSocket during sign-in', async () => {
+    const fetchAbort = new AbortController()
+    let openSocketCalled = false
+    const pendingFetch = checkOwnRelay({
+      url: RELAY,
+      key: KEY,
+      pin: null,
+      signal: fetchAbort.signal,
+      fetchInfo: () => new Promise(() => {}),
+      openSocket: () => {
+        openSocketCalled = true
+        throw new Error('should not open socket')
+      },
+    })
+    fetchAbort.abort()
+    await expect(pendingFetch).resolves.toEqual({ ok: false, problem: 'unreachable' })
+    expect(openSocketCalled).toBe(false)
+
+    const wsAbort = new AbortController()
+    let closedCode: number | null = null
+    let socketOpened!: () => void
+    const opened = new Promise<void>((resolve) => {
+      socketOpened = resolve
+    })
+    const pendingWs = checkOwnRelay({
+      url: RELAY,
+      key: KEY,
+      pin: null,
+      signal: wsAbort.signal,
+      fetchInfo: async () => ({
+        relay: 'kettu',
+        protocol: 1,
+        features: [ACCESS_KEY_FEATURE],
+        version: '1.0.0',
+      }),
+      openSocket: () => {
+        socketOpened()
+        const target = new EventTarget()
+        return Object.assign(target, {
+          close(code?: number) {
+            closedCode = code ?? 1000
+          },
+          send() {},
+        }) as unknown as WebSocket
+      },
+    })
+    await opened
+    wsAbort.abort()
+    await expect(pendingWs).resolves.toEqual({ ok: false, problem: 'unreachable' })
+    expect(closedCode).toBe(1000)
+  })
 })

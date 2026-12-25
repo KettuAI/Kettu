@@ -147,4 +147,117 @@ describe('LogTail', () => {
     expect(await tail.read(ROTATIONS)).toEqual(['part-five', 'r6', 'r7'])
     expect(await tail.read(ROTATIONS)).toEqual([])
   })
+
+  it('bounds a single read to a batch limit when a log has many buffered lines and delivers all lines across calls', async () => {
+    const { fileAt, tail } = await setup('')
+    const count = 6000
+    const payload = `${'x'.repeat(200)}`
+    const expected = Array.from({ length: count }, (_, i) => `line-${i}-${payload}`)
+    await appendFile(fileAt(0), `${expected.join('\n')}\n`)
+
+    const first = await tail.read(ROTATIONS)
+    expect(first.length).toBeGreaterThan(0)
+    expect(first.length).toBeLessThan(count)
+
+    const all = [...first]
+    while (all.length < count) {
+      const next = await tail.read(ROTATIONS)
+      expect(next.length).toBeGreaterThan(0)
+      all.push(...next)
+    }
+    expect(all).toEqual(expected)
+    expect(await tail.read(ROTATIONS)).toEqual([])
+  })
+
+  it('bounds drain to the snapshot size when the file grows concurrently during read', async () => {
+    const { fileAt, tail } = await setup('')
+    const initialCount = 1500
+    const padding = 'a'.repeat(240)
+    const initialLines = Array.from({ length: initialCount }, (_, i) => `init-${i}-${padding}`)
+    await appendFile(fileAt(0), `${initialLines.join('\n')}\npartial-`)
+
+    let stopWriting = false
+    let appendedBatches = 0
+    const writer = (async () => {
+      while (!stopWriting && appendedBatches < 60) {
+        const batch = Array.from(
+          { length: 200 },
+          (_, i) => `late-${appendedBatches}-${i}-${padding}`,
+        )
+        const prefix = appendedBatches === 0 ? 'done\n' : ''
+        await appendFile(fileAt(0), `${prefix}${batch.join('\n')}\n`)
+        appendedBatches++
+      }
+    })()
+
+    const first = await tail.read(ROTATIONS)
+    stopWriting = true
+    await writer
+
+    // First read must not chase all concurrent appends; remaining data is read on later calls.
+    const totalExpected = initialCount + 1 + appendedBatches * 200
+    expect(first.length).toBeGreaterThan(0)
+    expect(first.length).toBeLessThan(totalExpected)
+
+    const all = [...first]
+    for (let guard = 0; guard < 100; guard++) {
+      const next = await tail.read(ROTATIONS)
+      if (next.length === 0) break
+      all.push(...next)
+    }
+    expect(all).toHaveLength(totalExpected)
+    expect(all[0]).toBe(initialLines[0])
+    expect(all[initialCount]).toBe('partial-done')
+  })
+
+  it('drains rotated files to true EOF across bounded batches without missing or duplicating lines', async () => {
+    const { fileAt, tail, rotate } = await setup('')
+    const oldLines = Array.from({ length: 40 }, (_, i) => `old-${i}-${'x'.repeat(20)}`)
+    await appendFile(fileAt(0), `${oldLines.join('\n')}\nold-trailing`)
+    const newLines = Array.from({ length: 30 }, (_, i) => `new-${i}-${'y'.repeat(20)}`)
+    await rotate(`${newLines.join('\n')}\nnew-part`)
+
+    const collected: string[] = []
+    let calls = 0
+    for (;;) {
+      calls++
+      const batch: string[] = []
+      const hasMore = await tail.readBatch(ROTATIONS, (line) => batch.push(line), {
+        maxBytes: 256,
+        maxLines: 10,
+      })
+      collected.push(...batch)
+      if (!hasMore) break
+      expect(calls).toBeLessThan(100)
+    }
+    expect(calls).toBeGreaterThan(2)
+    expect(collected).toEqual([...oldLines, 'old-trailing', ...newLines])
+
+    // Partial line at the end of the active file stays in rest until completed.
+    await appendFile(fileAt(0), '-done\n')
+    expect(await tail.read(ROTATIONS)).toEqual(['new-part-done'])
+  })
+
+  it('stops readBatch between chunks when AbortSignal aborts', async () => {
+    const { fileAt, tail } = await setup('')
+    const payload = 'z'.repeat(200)
+    const total = 1500
+    await appendFile(
+      fileAt(0),
+      `${Array.from({ length: total }, (_, i) => `chunk-${i}-${payload}`).join('\n')}\n`,
+    )
+    const controller = new AbortController()
+    const seen: string[] = []
+    const hasMore = await tail.readBatch(
+      ROTATIONS,
+      (line) => {
+        seen.push(line)
+        if (seen.length === 1) controller.abort()
+      },
+      { signal: controller.signal, maxBytes: Infinity, maxLines: Infinity },
+    )
+    expect(hasMore).toBe(false)
+    expect(seen.length).toBeGreaterThan(0)
+    expect(seen.length).toBeLessThan(total)
+  })
 })

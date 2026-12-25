@@ -18,6 +18,7 @@ import {
   systemdEnvWord,
   writeServiceBackup,
 } from './service-env'
+import { quoteCliValue } from './terminal-text'
 
 export const LAUNCH_AGENT_LABEL = 'sh.kettu.daemon'
 export const SYSTEMD_UNIT = 'kettu.service'
@@ -171,6 +172,67 @@ export function serviceFile(deps: ServiceDeps): string {
   return path.join(serviceDir(deps), name)
 }
 
+// eslint-disable-next-line no-control-regex -- intentionally rejects C0, DEL and C1 control chars in service files.
+const SERVICE_CONTROL_CHAR_RE = /[\u0000-\u001f\u007f-\u009f]/
+
+function assertNoServiceControlChars(value: string, label: string, guidance: string): void {
+  if (SERVICE_CONTROL_CHAR_RE.test(value)) {
+    throw new ServiceError(
+      `Cannot install service: ${label} contains a newline or control character; ${guidance}.`,
+    )
+  }
+}
+
+function assertValidServiceCommand(
+  command: ServiceCommand,
+  options?: { dataPath?: string; log?: string },
+): void {
+  assertNoServiceControlChars(
+    command.program,
+    'program path',
+    'move the executable to a path without control characters',
+  )
+  for (const arg of command.args) {
+    assertNoServiceControlChars(
+      arg,
+      'command argument',
+      'move the installation to a path without control characters',
+    )
+  }
+  if (options?.dataPath !== undefined) {
+    assertNoServiceControlChars(
+      options.dataPath,
+      'data directory path',
+      `choose a different path or ${DATA_ENV} without control characters`,
+    )
+  }
+  if (options?.log !== undefined) {
+    assertNoServiceControlChars(
+      options.log,
+      'log path',
+      `choose a different data directory path or ${DATA_ENV} without control characters`,
+    )
+  }
+  for (const [name, value] of Object.entries(command.env)) {
+    if (SERVICE_CONTROL_CHAR_RE.test(name)) {
+      throw new ServiceError(
+        'Cannot install service: an environment variable name contains a newline or control character; remove or update it before installing the service.',
+      )
+    }
+    if (SERVICE_CONTROL_CHAR_RE.test(value)) {
+      if (name === DATA_ENV) {
+        throw new ServiceError(
+          `Cannot install service: ${DATA_ENV} contains a newline or control character; choose a different data directory path.`,
+        )
+      }
+      // Never include the variable's value in the error message, as preserved env vars may hold secrets.
+      throw new ServiceError(
+        `Cannot install service: environment variable ${quoteCliValue(name)} contains a newline or control character; remove or update it before installing the service.`,
+      )
+    }
+  }
+}
+
 // systemd reads `%` as a specifier and `$` as a variable even inside quotes.
 function systemdWord(value: string): string {
   const escaped = value
@@ -182,6 +244,7 @@ function systemdWord(value: string): string {
 }
 
 export function systemdUnit(command: ServiceCommand): string {
+  assertValidServiceCommand(command)
   const exec = [command.program, ...command.args].map(systemdWord).join(' ')
   const env = Object.entries(command.env)
     .map(([name, value]) => systemdEnvWord(`${name}=${value}`))
@@ -216,6 +279,7 @@ function xml(value: string): string {
 }
 
 export function launchAgent(command: ServiceCommand, log: string): string {
+  assertValidServiceCommand(command, { log })
   const args = [command.program, ...command.args]
     .map((arg) => `\t\t<string>${xml(arg)}</string>`)
     .join('\n')
@@ -918,6 +982,10 @@ export async function installService(
   command: ServiceCommand,
   dataPath: string,
 ): Promise<Installed> {
+  assertValidServiceCommand(command, {
+    dataPath,
+    ...(deps.platform === 'darwin' ? { log: logPath(dataPath) } : {}),
+  })
   if (deps.platform === 'darwin') {
     const file = serviceFile(deps)
     const domain = `gui/${deps.uid}`
@@ -929,8 +997,6 @@ export async function installService(
       )
     }
     const log = logPath(dataPath)
-    await ensurePrivateFolder(path.dirname(log))
-    await mkdir(path.dirname(file), { recursive: true })
     const target = `${domain}/${LAUNCH_AGENT_LABEL}`
     const previousPlist = await readOptionalBuffer(file)
     const previousMode = previousPlist !== null ? await readOptionalFileMode(file) : null
@@ -940,9 +1006,12 @@ export async function installService(
     const effectiveCommand = parsedPrevious?.ok
       ? mergeServiceCommandEnv(command, parsedPrevious.env)
       : command
-    const needsBackup = previousPlist !== null && parsedPrevious !== null && !parsedPrevious.ok
-    const wasLoaded = await isLaunchAgentLoaded(deps, target)
+    // Validate and render the plist before creating folders, backups, or mutating launchd.
     const nextPlist = Buffer.from(launchAgent(effectiveCommand, log), 'utf8')
+    const needsBackup = previousPlist !== null && parsedPrevious !== null && !parsedPrevious.ok
+    await ensurePrivateFolder(path.dirname(log))
+    await mkdir(path.dirname(file), { recursive: true })
+    const wasLoaded = await isLaunchAgentLoaded(deps, target)
     const plistUnchanged =
       previousPlist !== null && previousPlist.equals(nextPlist) && (await isRegularFile(file))
     const stagedFile = stagedTempPath(file)
@@ -1038,19 +1107,21 @@ export async function installService(
 
   const systemctl = await createSystemctlRunner(deps)
   const file = path.join(await resolveSystemdUnitDir(deps, systemctl), SYSTEMD_UNIT)
-  await mkdir(path.dirname(file), { recursive: true })
   const previousUnit = await readOptionalBuffer(file)
   const parsedPrevious =
     previousUnit !== null ? parseSystemdUnitFileEnvironment(previousUnit) : null
   const effectiveCommand = parsedPrevious?.ok
     ? mergeServiceCommandEnv(command, parsedPrevious.env)
     : command
+  // Validate and render the unit before creating directories, backups, or overwriting the file.
+  const nextUnit = systemdUnit(effectiveCommand)
+  await mkdir(path.dirname(file), { recursive: true })
   let backupFile: string | null = null
   if (previousUnit !== null && parsedPrevious !== null && !parsedPrevious.ok) {
     backupFile = await writeServiceBackup(file, previousUnit)
   }
   let reloaded = false
-  await writeFile(file, systemdUnit(effectiveCommand))
+  await writeFile(file, nextUnit)
   try {
     await systemctl.run(['daemon-reload'])
     reloaded = true
