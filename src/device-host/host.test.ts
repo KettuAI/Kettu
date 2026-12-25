@@ -2996,7 +2996,7 @@ describe('DeviceManager ended stream cleanup and reopen serialization (#11918)',
     expect(firstDriver.stopped).toBe(true)
 
     let closed = false
-    const closing = devices.close(PHYSICAL_IPHONE.id, 's1').then(() => {
+    const closing = devices.close(PHYSICAL_IPHONE.id, 's1', false).then(() => {
       closed = true
     })
     await new Promise((resolve) => setTimeout(resolve, 20))
