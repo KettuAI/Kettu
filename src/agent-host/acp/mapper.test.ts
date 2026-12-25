@@ -1845,6 +1845,67 @@ describe('extensions and helpers', () => {
     expect(mergeReadLimits(known, [], 10)).toEqual(known)
   })
 
+  it('prevents stale lower reads from regressing higher readings within the same active reset window when monotonic is enabled, while allowing drops after reset', () => {
+    const resetsAt = 1_798_185_600_000
+    const now = resetsAt - 3_600_000
+    const liveWarning: PlanLimit = {
+      window: 'five_hour',
+      label: '5-hour',
+      usedPercent: 90,
+      resetsAt,
+      state: 'warning',
+      observedAt: now - 5_000,
+    }
+    const staleRead: PlanLimit = {
+      window: 'five_hour',
+      label: '5-hour',
+      usedPercent: 50,
+      resetsAt,
+      state: 'ok',
+      observedAt: now,
+    }
+    // Same active reset window: stale lower read must not regress 90% warning down to 50%.
+    expect(mergeReadLimit(liveWarning, staleRead, now, { monotonic: true })).toEqual(liveWarning)
+    // Tolerance for minute-vs-second rounding on resetsAt within the same window.
+    expect(
+      mergeReadLimit(liveWarning, { ...staleRead, resetsAt: resetsAt + 15_000 }, now, {
+        monotonic: true,
+      }),
+    ).toEqual(liveWarning)
+
+    // Higher read in the same active window still advances usedPercent while preserving warning.
+    const higherRead: PlanLimit = { ...staleRead, usedPercent: 95 }
+    expect(mergeReadLimit(liveWarning, higherRead, now, { monotonic: true })).toEqual({
+      ...higherRead,
+      state: 'warning',
+    })
+
+    // Once the window resets by wall clock, usage drops cleanly to the new window's reading.
+    const afterReset = resetsAt + 1_000
+    const resetRead: PlanLimit = {
+      window: 'five_hour',
+      label: '5-hour',
+      usedPercent: 10,
+      resetsAt: resetsAt + 5 * 3_600_000,
+      state: 'ok',
+      observedAt: afterReset,
+    }
+    expect(mergeReadLimit(liveWarning, resetRead, afterReset, { monotonic: true })).toEqual(
+      resetRead,
+    )
+
+    // Even before local clock passes resetsAt, a new reset timestamp lets usage drop and clears warning.
+    expect(mergeReadLimit(liveWarning, resetRead, now, { monotonic: true })).toEqual(resetRead)
+
+    // mergeReadLimits forwards monotonic protection across windows.
+    expect(mergeReadLimits([liveWarning], [staleRead], now, { monotonic: true })).toEqual([
+      liveWarning,
+    ])
+    expect(mergeReadLimits([liveWarning], [resetRead], afterReset, { monotonic: true })).toEqual([
+      resetRead,
+    ])
+  })
+
   describe('extra usage', () => {
     // A rate limit event while the plan refuses requests and extra usage lets them through.
     const inUse = {

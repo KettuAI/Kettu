@@ -1011,9 +1011,38 @@ export function allowedLimit(limit: PlanLimit): PlanLimit {
   return { ...uncovered(limit), state: 'ok' }
 }
 
+const SAME_WINDOW_TOLERANCE_MS = 60_000
+
+/** Options controlling how polled limit reads merge over previously known windows. */
+export interface MergeReadLimitOptions {
+  /**
+   * Within the same active reset window, prevent a lower polled reading from regressing a higher
+   * live reading (e.g. Claude Code's cached in-memory `get_usage` after a newer `rate_limit_event`).
+   */
+  monotonic?: boolean
+}
+
+function differentWindow(before: PlanLimit, read: PlanLimit): boolean {
+  return (
+    before.resetsAt !== null &&
+    read.resetsAt !== null &&
+    Math.abs(before.resetsAt - read.resetsAt) >= SAME_WINDOW_TOLERANCE_MS
+  )
+}
+
+function sameActiveWindow(before: PlanLimit, read: PlanLimit, now: number): boolean {
+  return (
+    before.resetsAt !== null &&
+    read.resetsAt !== null &&
+    before.resetsAt > now &&
+    read.resetsAt > now &&
+    Math.abs(before.resetsAt - read.resetsAt) < SAME_WINDOW_TOLERANCE_MS
+  )
+}
+
 function readOver(before: PlanLimit | undefined, read: PlanLimit, now: number): PlanLimit {
   if (read.state !== 'ok' || !before || before.state === 'ok') return read
-  if ((before.resetsAt ?? 0) <= now) return read
+  if ((before.resetsAt ?? 0) <= now || differentWindow(before, read)) return read
   if (before.state === 'reached' && read.usedPercent !== null) return read
   return { ...read, state: before.state }
 }
@@ -1027,9 +1056,26 @@ export function mergeReadLimit(
   before: PlanLimit | undefined,
   read: PlanLimit,
   now: number,
+  options?: MergeReadLimitOptions,
 ): PlanLimit {
+  if (
+    options?.monotonic &&
+    before &&
+    before.usedPercent !== null &&
+    sameActiveWindow(before, read, now) &&
+    (read.usedPercent === null || read.usedPercent < before.usedPercent)
+  ) {
+    return before
+  }
   const merged = readOver(before, read, now)
-  if (!before?.extraUsage || merged.state !== 'reached' || !stillOn(before, now)) return merged
+  if (
+    !before?.extraUsage ||
+    merged.state !== 'reached' ||
+    !stillOn(before, now) ||
+    differentWindow(before, read)
+  ) {
+    return merged
+  }
   return { ...merged, extraUsage: true }
 }
 
@@ -1044,6 +1090,7 @@ export function mergeReadLimits(
   known: readonly PlanLimit[],
   read: readonly PlanLimit[],
   now: number,
+  options?: MergeReadLimitOptions,
 ): PlanLimit[] {
   if (read.length === 0) return [...known]
   const listed = new Set(read.map((limit) => limit.window))
@@ -1052,6 +1099,7 @@ export function mergeReadLimits(
       known.find((before) => before.window === limit.window),
       limit,
       now,
+      options,
     ),
   )
   const inUse = merged.some((limit) => limit.extraUsage)

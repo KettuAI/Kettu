@@ -9292,6 +9292,85 @@ describe('the connection', () => {
     expect(provider.calls.map((call) => call.method)).not.toContain('usage')
   })
 
+  it('selects the open session with the most recent API response when reading plan limits', async () => {
+    const s = await setup()
+    const resetIso = '2026-12-26T00:00:00.000Z'
+    const first = await s.connection.newSession('/repo')
+    const firstQuery = s.sdk.queries.at(-1)!
+    firstQuery.usage_EXPERIMENTAL_MAY_CHANGE_DO_NOT_RELY_ON_THIS_API_YET = async () => ({
+      rate_limits_available: true,
+      rate_limits: {
+        five_hour: { utilization: 50, resets_at: resetIso },
+      },
+    })
+
+    // First session receives an earlier turn reply and then stays idle.
+    s.sdk.script = (query) => {
+      query.running()
+      query.emit(assistant(query, 'msg_first', [{ type: 'text', text: 'early' }]))
+      query.finish({ result: 'early' })
+    }
+    await s.connection.prompt(first.sessionId, [{ type: 'text', text: 'first turn' }])
+
+    // Second session is opened later and has a more recent reply (plus a fresh rate_limit_event).
+    const second = await s.connection.newSession('/repo')
+    const secondQuery = s.sdk.queries.at(-1)!
+    secondQuery.usage_EXPERIMENTAL_MAY_CHANGE_DO_NOT_RELY_ON_THIS_API_YET = async () => ({
+      rate_limits_available: true,
+      rate_limits: {
+        five_hour: { utilization: 90, resets_at: resetIso },
+      },
+    })
+
+    // Third session is opened even later but never receives an API response (cache is empty).
+    await s.connection.newSession('/repo')
+    const idleThirdQuery = s.sdk.queries.at(-1)!
+    idleThirdQuery.usage_EXPERIMENTAL_MAY_CHANGE_DO_NOT_RELY_ON_THIS_API_YET = async () => ({
+      rate_limits_available: true,
+      rate_limits: null,
+    })
+
+    // Before second replies, first is the most recently active session (50%).
+    expect(await s.connection.readLimits?.()).toMatchObject([
+      { window: 'five_hour', usedPercent: 50 },
+    ])
+
+    // Once second receives a reply, readLimits must query second (90%), not idle first or third.
+    s.sdk.script = (query) => {
+      query.running()
+      query.emit(assistant(query, 'msg_second', [{ type: 'text', text: 'recent' }]))
+      query.finish({ result: 'recent' })
+    }
+    await s.connection.prompt(second.sessionId, [{ type: 'text', text: 'second turn' }])
+
+    expect(await s.connection.readLimits?.()).toMatchObject([
+      { window: 'five_hour', usedPercent: 90 },
+    ])
+
+    // If first later receives a live rate_limit_event, first becomes the freshest session.
+    firstQuery.usage_EXPERIMENTAL_MAY_CHANGE_DO_NOT_RELY_ON_THIS_API_YET = async () => ({
+      rate_limits_available: true,
+      rate_limits: {
+        five_hour: { utilization: 94, resets_at: resetIso },
+      },
+    })
+    firstQuery.emit({
+      type: 'rate_limit_event',
+      rate_limit_info: {
+        status: 'allowed_warning',
+        rateLimitType: 'five_hour',
+        utilization: 0.94,
+        resetsAt: Date.parse(resetIso) / 1000,
+      },
+      session_id: first.sessionId,
+    } as SdkMessage)
+    await settle()
+
+    expect(await s.connection.readLimits?.()).toMatchObject([
+      { window: 'five_hour', usedPercent: 94 },
+    ])
+  })
+
   it('classifies auth status fallback as gateway when user settings.json configures ANTHROPIC_AUTH_TOKEN', async () => {
     const configDir = await mkdtemp(path.join(os.tmpdir(), 'kettu-claude-cfg-'))
     dirs.push(configDir)

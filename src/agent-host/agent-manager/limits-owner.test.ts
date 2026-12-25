@@ -12,6 +12,7 @@ import type { AgentId } from '@shared/thread'
 import type { ProgramOptions, ProgramRun } from '../adapter-install'
 import { AgentManager } from '../agents'
 import { ANTIGRAVITY } from '../agents/antigravity'
+import { CLAUDE_CODE } from '../agents/claude-code'
 import { CODEX } from '../agents/codex'
 import { antigravityTokenFile, antigravityUsageProbeHome } from '../antigravity-token'
 import type { AgentConnection, ConnectionHooks } from '../connection'
@@ -637,5 +638,211 @@ describe('the limits of any agent after an account switch', () => {
     late.open()
     await reading
     expect(used()).toEqual([60])
+  })
+
+  it('keeps fresher Claude Code rate_limit_event quota over stale reads in the same window, drops on reset, and isolates accounts', async () => {
+    const home = await tempFolder('kettu-claude-limits-monotonic-')
+    const platform = process.platform
+    const nodeRuntime = { command: process.execPath, env: {} }
+    const resetWindow1 = Date.now() + 3_600_000
+    const resetWindow2 = resetWindow1 + 5 * 3_600_000
+    const claudeWork = 'claude-code~work' as AgentId
+    const hooksByAgent = new Map<AgentId, ConnectionHooks>()
+    const nextReadByAgent = new Map<AgentId, PlanLimit[]>()
+    const connectOrder: AgentId[] = ['claude-code', claudeWork]
+    const agents = new AgentManager({
+      catalog: [CLAUDE_CODE],
+      platform,
+      nodeRuntime,
+      appVersion: '1.0.0-test',
+      homeDir: home,
+      env: new EnvironmentService({
+        platform,
+        nodeRuntime,
+        baseEnv: { HOME: home, USERPROFILE: home, PATH: '/usr/bin' },
+        resolve: async ({ baseEnv }) => ({
+          env: baseEnv,
+          source: 'inherited',
+          shell: null,
+          durationMs: 0,
+          warning: null,
+        }),
+        probe: async () => ({ nodeVersion: null, npmPath: null, nodePath: null }),
+      }),
+      settings: () =>
+        ({
+          ...DEFAULT_SETTINGS,
+          locale: 'en',
+          initialSetupDone: true,
+          agents: { 'claude-code': { enabled: true }, [claudeWork]: { enabled: true } },
+          addedAgents: [{ id: claudeWork, harness: 'claude-code', name: 'Claude Work' }],
+          disabledAgents: [],
+          usage: { fromComputer: false },
+          downloadService: false,
+        }) as unknown as HostSettings,
+      adaptersDir: path.join(home, 'adapters'),
+      reportsDir: path.join(home, 'reports'),
+      diagnostics: new Diagnostics(),
+      detect: async () => ({
+        state: 'available',
+        spec: {
+          command: path.join(home, 'sdk.mjs'),
+          args: [],
+          env: {},
+          shell: false,
+          display: { command: path.join(home, 'sdk.mjs'), args: [], env: {} },
+          cli: path.join(home, 'claude'),
+        },
+        adapter: null,
+        cli: { path: path.join(home, 'claude'), version: '2.1.356', variable: null, problem: null },
+      }),
+      drivers: {
+        'claude-sdk': {
+          kind: 'hosted',
+          reads: { limits: true },
+          connect: (ctx) => {
+            const agentId = connectOrder.shift()!
+            hooksByAgent.set(agentId, ctx.hooks)
+            return {
+              isClosed: false,
+              closed: new Promise<void>(() => {}),
+              initialize: async () => ({
+                name: 'Claude Code',
+                version: '2.1.356',
+                authMethods: [],
+                raw: {},
+                capabilities: { prompt: {} },
+              }),
+              readLimits: async () => nextReadByAgent.get(agentId) ?? [],
+              close: () => {},
+            } as unknown as AgentConnection
+          },
+        },
+      },
+      launcher: {
+        launch: () => {
+          throw new Error('hosted')
+        },
+      },
+      timings: { limitsMs: 0 },
+      status: () => {},
+      processes: () => {},
+      authCommands: () => {},
+    })
+    managers.push(agents)
+    agents.hooks = {
+      liveSessions: () => 1,
+      agentExited: () => {},
+      signedIn: () => {},
+      accountChanged: async () => {},
+      optionsKnown: () => true,
+      optionsSeen: () => {},
+      configChanged: () => {},
+    }
+
+    await agents.detectAll()
+    await agents.ensureReady('claude-code')
+    await agents.ensureReady(claudeWork)
+    const claudeAccount = (email: string): AgentAccount => ({
+      kind: 'account',
+      label: 'Claude Team',
+      email,
+    })
+    hooksByAgent.get('claude-code')!.account(claudeAccount('a@example.com'))
+    hooksByAgent.get(claudeWork)!.account(claudeAccount('b@example.com'))
+
+    // 1. Live rate_limit_event pushes 90% warning on claude-code for resetWindow1.
+    const liveAt = Date.now()
+    agents.setLimit('claude-code', {
+      window: 'five_hour',
+      label: '5-hour',
+      usedPercent: 90,
+      resetsAt: resetWindow1,
+      state: 'warning',
+      observedAt: liveAt,
+    })
+
+    // Stale refreshLimits returning 50% for the same resetWindow1 must not regress 90% warning.
+    nextReadByAgent.set('claude-code', [
+      {
+        window: 'five_hour',
+        label: '5-hour',
+        usedPercent: 50,
+        resetsAt: resetWindow1,
+        state: 'ok',
+        observedAt: liveAt + 100,
+      },
+    ])
+    await agents.refreshLimits('claude-code', { force: true })
+    expect(agents.status('claude-code').limits).toEqual([
+      expect.objectContaining({
+        window: 'five_hour',
+        usedPercent: 90,
+        state: 'warning',
+        resetsAt: resetWindow1,
+      }),
+    ])
+
+    // 2. Separate added account claude-code~work is isolated and reports its own 20% for the same window.
+    nextReadByAgent.set(claudeWork, [
+      {
+        window: 'five_hour',
+        label: '5-hour',
+        usedPercent: 20,
+        resetsAt: resetWindow1,
+        state: 'ok',
+        observedAt: liveAt + 200,
+      },
+    ])
+    await agents.refreshLimits(claudeWork, { force: true })
+    expect(agents.status(claudeWork).limits).toEqual([
+      expect.objectContaining({ window: 'five_hour', usedPercent: 20, state: 'ok' }),
+    ])
+
+    // 3. Switching account on the same claude-code slot clears old limits so the new account's 25% is not blocked by 90%.
+    hooksByAgent.get('claude-code')!.account(claudeAccount('c@example.com'))
+    nextReadByAgent.set('claude-code', [
+      {
+        window: 'five_hour',
+        label: '5-hour',
+        usedPercent: 25,
+        resetsAt: resetWindow1,
+        state: 'ok',
+        observedAt: liveAt + 300,
+      },
+    ])
+    await agents.refreshLimits('claude-code', { force: true })
+    expect(agents.status('claude-code').limits).toEqual([
+      expect.objectContaining({ window: 'five_hour', usedPercent: 25, state: 'ok' }),
+    ])
+
+    // 4. After another 90% warning, a new reset window lets usage drop cleanly to 10% ok.
+    agents.setLimit('claude-code', {
+      window: 'five_hour',
+      label: '5-hour',
+      usedPercent: 90,
+      resetsAt: resetWindow1,
+      state: 'warning',
+      observedAt: liveAt + 400,
+    })
+    nextReadByAgent.set('claude-code', [
+      {
+        window: 'five_hour',
+        label: '5-hour',
+        usedPercent: 10,
+        resetsAt: resetWindow2,
+        state: 'ok',
+        observedAt: liveAt + 500,
+      },
+    ])
+    await agents.refreshLimits('claude-code', { force: true })
+    expect(agents.status('claude-code').limits).toEqual([
+      expect.objectContaining({
+        window: 'five_hour',
+        usedPercent: 10,
+        state: 'ok',
+        resetsAt: resetWindow2,
+      }),
+    ])
   })
 })
