@@ -279,14 +279,17 @@
   }
 }
 
-/* iOS zooms the page into a field whose text is under 16 px. */
-@media (max-width: 719px) {
-  :root :is(input:not([type='checkbox'], [type='radio'], [type='range']), textarea, select),
-  :root .cm-editor .cm-content {
-    /* A smaller interface text size leaves fields at 16 px. */
-    font-size: calc(16px * var(--type-scale-heading) * max(1, var(--ui-scale)));
+/* iOS zooms the page into a field whose text is under 16 px. Gate on the primary pointer being
+   coarse rather than viewport width so landscape phones and touch tablets stay at >= 16 px while
+   desktop browsers and Windows touchscreen laptops (primary pointer fine) keep desktop sizing. */
+@media (pointer: coarse) {
+  :root:not([data-client='desktop'])
+    :is(input:not([type='checkbox'], [type='radio'], [type='range']), textarea, select),
+  :root:not([data-client='desktop']) .cm-editor .cm-content {
+    /* Never drop below 16 px even when a theme lowers --type-scale-heading or --ui-scale. */
+    font-size: max(16px, calc(16px * var(--type-scale-heading, 1) * var(--ui-scale, 1)));
   }
-  :root .k-time {
-    width: calc(120px * var(--ui-scale));
+  :root:not([data-client='desktop']) .k-time {
+    width: max(120px, calc(120px * var(--ui-scale, 1)));
   }
 }
