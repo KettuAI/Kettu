@@ -1246,11 +1246,19 @@ describe('IslandBridge snapshot integration across platforms', () => {
                 }),
               ]
             : [],
+        unarchivedSessionIds: () => (runningCount > 0 ? ['s-live-1'] : []),
         has: () => false,
         summary: () => null,
       },
       tasks: {
         activityViews: () => [],
+        activeTaskIds: () => [],
+      },
+      bots: {
+        activityBots: () => [],
+      },
+      projects: {
+        activeNamed: () => [],
       },
       options: {
         send: (msg: unknown) => sent.push(msg),
