@@ -1,6 +1,7 @@
 {
   "numberField": {
     "typeRange": "可输入 {{min}}–{{max}}",
+    "outOfRange": "请输入 {{range}}",
     "defaultBadge": "默认",
     "noLimit": "无限制",
     "openOptions": "选择{{label}}"

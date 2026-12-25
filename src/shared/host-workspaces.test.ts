@@ -18,6 +18,7 @@ import {
   resolveShownHostIds,
   resolveWorkspaceMemberHostIds,
   resolveWorkspaceMemberNames,
+  resolveWorkspaceMemberSummary,
   resolveWorkspaceNewSessionScope,
   sanitizeHostWorkspaces,
   THIS_COMPUTER_HOST_ID,
@@ -386,5 +387,40 @@ describe('workspace CRUD and active filter reconciliation', () => {
     // Non-workspace filters are never altered.
     expect(reconcileActiveWorkspaceFilter('online-hosts', [], true)).toBe('online-hosts')
     expect(reconcileActiveWorkspaceFilter('corp-srv', [], true)).toBe('corp-srv')
+  })
+
+  it('summarizes workspace members inline only when short and collapses larger lists to a count', () => {
+    expect(resolveWorkspaceMemberSummary([], ', ')).toEqual({ kind: 'empty' })
+    expect(resolveWorkspaceMemberSummary(['Studio Mac'], ', ')).toEqual({
+      kind: 'names',
+      text: 'Studio Mac',
+    })
+    expect(resolveWorkspaceMemberSummary(['Mac', 'Lab'], ', ')).toEqual({
+      kind: 'names',
+      text: 'Mac, Lab',
+    })
+    expect(resolveWorkspaceMemberSummary(['本机', '工位'], '、')).toEqual({
+      kind: 'names',
+      text: '本机、工位',
+    })
+    // Two long host names exceed the inline budget and collapse to a count.
+    expect(resolveWorkspaceMemberSummary(['Studio Mac', 'Work MacBook Pro'], ', ')).toEqual({
+      kind: 'count',
+      count: 2,
+    })
+    // Three or more members always collapse to a count regardless of individual name length.
+    expect(resolveWorkspaceMemberSummary(['A', 'B', 'C'], ', ')).toEqual({
+      kind: 'count',
+      count: 3,
+    })
+    expect(
+      resolveWorkspaceMemberSummary(
+        ['Studio Mac', 'Build Server Linux', 'Lab Workstation', 'Office Windows PC'],
+        ', ',
+      ),
+    ).toEqual({
+      kind: 'count',
+      count: 4,
+    })
   })
 })

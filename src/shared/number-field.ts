@@ -58,6 +58,10 @@ export type NumberFieldCommitResult =
   | { status: 'revert' }
   | { status: 'invalid' }
 
+export type NumberFieldSubmitResult =
+  | { status: 'commit'; value: number | null; changed: boolean; showRangeHint: false }
+  | { status: 'revert'; value: number | null; showRangeHint: boolean }
+
 function escapeRegExp(text: string): string {
   return text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
 }
@@ -69,6 +73,15 @@ export function formatNumberValue(
 ): string {
   if (value === null) return options.emptyLabel ?? ''
   return options.unit ? `${value} ${options.unit}` : String(value)
+}
+
+/** Formats the allowed range with its unit (e.g. "12–16 px", "50–200%", or "1–12"). */
+export function formatNumberFieldRange(
+  spec: Pick<NumberFieldSpec, 'min' | 'max' | 'unit'>,
+): string {
+  const bounds = `${spec.min}\u2013${spec.max}`
+  if (!spec.unit) return bounds
+  return spec.unit === '%' ? `${bounds}%` : `${bounds} ${spec.unit}`
 }
 
 /** Whether typed input already ends with the field's unit so the inline unit overlay hides. */
@@ -161,6 +174,32 @@ export function resolveNumberFieldCommit(
   const parsed = parseNumberFieldText(draft, spec)
   if (parsed === null) return { status: 'invalid' }
   return { status: 'commit', value: parsed, changed: parsed !== current }
+}
+
+/**
+ * Resolves an Enter or blur submission for the UI: valid values commit, empty required fields
+ * revert silently, and out-of-range or malformed inputs revert to the active value while showing
+ * the allowed range hint.
+ */
+export function resolveNumberFieldSubmit(
+  draft: string,
+  current: number | null,
+  spec: Pick<NumberFieldSpec, 'min' | 'max' | 'unit' | 'allowEmpty'>,
+): NumberFieldSubmitResult {
+  const result = resolveNumberFieldCommit(draft, current, spec)
+  if (result.status === 'commit') {
+    return {
+      status: 'commit',
+      value: result.value,
+      changed: result.changed,
+      showRangeHint: false,
+    }
+  }
+  return {
+    status: 'revert',
+    value: current,
+    showRangeHint: result.status === 'invalid',
+  }
 }
 
 /** Builds the ordered menu items (optional "No limit" first, followed by formatted presets). */
