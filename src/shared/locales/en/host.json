@@ -3157,7 +3157,9 @@
   "modelProviders": {
     "pluginGone": "The plugin that added this model provider is off or was removed. Turn it on again, or choose another model.",
     "addressChanged": "The addresses of this provider just changed. Check them and try again.",
-    "keyUnconfirmed": "The address of {{name}} has changed, so its saved key is not used. Confirm the key or enter it again in Settings › Model providers."
+    "keyUnconfirmed": "The address of {{name}} has changed, so its saved key is not used. Confirm the key or enter it again in Settings › Model providers.",
+    "unreadable": "Could not read providers.json, so model provider changes are not saved until it can be read.",
+    "newer": "providers.json was written by a newer version of Kettu, so model provider changes are not saved this run."
   },
   "reminders": {
     "title": "Time to look at “{{title}}”",

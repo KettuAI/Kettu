@@ -480,7 +480,13 @@ export function DiagramSheet({
       if (!editMode || !editor) return
       const current = editor.getLatest()
       const curPage = current.pages[pageIndexOf(current, page.id)] ?? page
-      const res = addNodeAt(curPage, shape, defaultShapeText(shape), placement)
+      const res = addNodeAt(
+        curPage,
+        shape,
+        defaultShapeText(shape),
+        placement,
+        editor.reservedNodeIds(curPage.id),
+      )
       const nextDiagram = replacePage(current, res.page)
       editor.commit(nextDiagram, { pageId: curPage.id, before: current })
       setTool('select')
@@ -499,7 +505,7 @@ export function DiagramSheet({
       if (duplicate) {
         let createdIds: string[] = []
         editor.mutatePage(page.id, (curPage) => {
-          const dup = duplicateNodes(curPage, editableIds)
+          const dup = duplicateNodes(curPage, editableIds, editor.reservedNodeIds(curPage.id))
           createdIds = dup.createdIds
           return moveNodes(dup.page, dup.createdIds, dx - 24, dy - 24)
         })
@@ -524,7 +530,15 @@ export function DiagramSheet({
       if (!editMode || !editor) return
       const current = editor.getLatest()
       const curPage = current.pages[pageIndexOf(current, page.id)] ?? page
-      const res = addConnectedNode(curPage, fromId, side, shape, defaultShapeText(shape), dropPoint)
+      const res = addConnectedNode(
+        curPage,
+        fromId,
+        side,
+        shape,
+        defaultShapeText(shape),
+        dropPoint,
+        editor.reservedNodeIds(curPage.id),
+      )
       if (!res) return
       setLastChainSide(side)
       const nextDiagram = replacePage(current, res.page)
@@ -628,11 +642,11 @@ export function DiagramSheet({
 
   const handleDuplicate = useCallback(() => {
     if (!editMode || selectedIdsList.length === 0) return
-    const res = duplicateNodes(page, selectedIdsList)
+    const res = duplicateNodes(page, selectedIdsList, editor?.reservedNodeIds(page.id))
     if (res.createdIds.length === 0) return
     commitPage(res.page)
     setNodesSelected(res.createdIds)
-  }, [commitPage, editMode, page, selectedIdsList, setNodesSelected])
+  }, [commitPage, editMode, editor, page, selectedIdsList, setNodesSelected])
 
   const handleSelectConnected = useCallback(() => {
     if (selectedIdsList.length !== 1) return
@@ -740,7 +754,10 @@ export function DiagramSheet({
           label: t('board.undo'),
           onClick: () => {
             deleteToastsRef.current.delete(stepId)
-            if (editor.undoStep(stepId)) setNodesSelected(deletable)
+            const remapped = editor.undoStep(stepId)
+            if (remapped) {
+              setNodesSelected(deletable.map((nodeId) => remapped.get(nodeId) ?? nodeId))
+            }
           },
         },
       )
@@ -870,7 +887,15 @@ export function DiagramSheet({
         const afterCommit = editor.getLatest()
         const afterPage = afterCommit.pages[pageIndexOf(afterCommit, targetPageId)] ?? updated.page
         const side = defaultChainSide(afterPage, lastChainSide)
-        const chained = addConnectedNode(afterPage, nodeId, side, 'step', defaultShapeText('step'))
+        const chained = addConnectedNode(
+          afterPage,
+          nodeId,
+          side,
+          'step',
+          defaultShapeText('step'),
+          undefined,
+          editor.reservedNodeIds(targetPageId),
+        )
         if (chained) {
           setLastChainSide(side)
           const afterChainDiagram = replacePage(afterCommit, chained.page)

@@ -10,6 +10,7 @@ import { hasBypassRange } from '@shared/proxy-bypass'
 import { redactProxyCredentials } from '@shared/proxy-text'
 import {
   checkCustomProxyUrl,
+  hasInvalidCustomProxyPort,
   hasProxyUrlPathQueryOrFragment,
   normalizeCustomProxyUrl,
   orderedEnabledOwnRelays,
@@ -149,7 +150,9 @@ export function validateDaemonCustomProxy(proxy: ProxySettings): string | null {
     return 'proxy.url cannot include a path, query, or fragment; use only scheme://host:port'
   }
   if (issue === 'invalid') {
-    return 'proxy.url must be a proxy URL such as http://proxy.example.com:8080'
+    return hasInvalidCustomProxyPort(proxy.url)
+      ? 'proxy.url port must be a number from 1 to 65535'
+      : 'proxy.url must be a proxy URL such as http://proxy.example.com:8080'
   }
   const normalized = normalizeCustomProxyUrl(proxy.url)
   const parsed = URL.parse(normalized)

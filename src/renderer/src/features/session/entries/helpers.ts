@@ -406,7 +406,9 @@ export function runSummary(steps: RunStep[]): {
   for (const step of steps) {
     if (step.kind !== 'tool') continue
     for (const diff of step.diffs ?? []) {
-      if (diff.type === 'diff' && diff.oldText === null) created.add(diff.path)
+      if (diff.type === 'diff' && diff.oldText === null && !diff.beforeUnknown) {
+        created.add(diff.path)
+      }
     }
   }
   const byPart = new Map<RunPart, Unit[]>()

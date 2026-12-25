@@ -638,6 +638,7 @@ async function createDesktopDevice(params: {
     log: noopLog,
   })
   await providers.load()
+  providers.trustList()
 
   const memory = params.enableNewDomains
     ? new MemoryService({
