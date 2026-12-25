@@ -4793,7 +4793,8 @@ export class AgentHost {
       getEnv: () => this.env.agentEnv('claude-code'),
       fetchImpl: options.migratorFetch ?? network.fetchFor('claude-code'),
       ...(options.migratorReleaseBaseUrl ? { releaseBaseUrl: options.migratorReleaseBaseUrl } : {}),
-      ...(options.migratorPinned ? { pinned: options.migratorPinned } : {}),
+      ...(options.migratorKeys ? { keys: options.migratorKeys } : {}),
+      useMirror: () => this.settings.downloadService,
       log: (level, message) => writeLog(level, 'migration', message),
     })
     this.migration = new MigrationService({

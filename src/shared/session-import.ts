@@ -254,6 +254,10 @@ export interface DiscoveryWarning {
 /** Harnesses that open a session in any folder; the others find it only from its own. */
 const OPENS_IN_ANY_FOLDER: readonly HarnessId[] = ['antigravity', 'codex']
 
+export function opensInAnyFolder(harnessId: HarnessId): boolean {
+  return OPENS_IN_ANY_FOLDER.includes(harnessId)
+}
+
 /**
  * The tier a session is imported with into No project, whose scratch folder is never the one the
  * session had: a harness that would not find it there gets a copy of its history instead.
@@ -265,7 +269,7 @@ export function noProjectImportTier(
   >,
 ): SessionImportTier {
   const copyable = session.channel !== 'protocol' && !session.historyInOriginalTool
-  return copyable && session.cwd !== null && !OPENS_IN_ANY_FOLDER.includes(session.harnessId)
+  return copyable && session.cwd !== null && !opensInAnyFolder(session.harnessId)
     ? 'replica'
     : session.tier
 }

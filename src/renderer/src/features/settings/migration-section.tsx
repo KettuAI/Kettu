@@ -1,5 +1,5 @@
 // Settings › Import & Migration (`id: 'migration'`) placed directly above Storage (#3451).
-// Uses flat hairline `ui-sg-card` / `ui-sg-row` groups with quiet neutral 32x32 monogram tiles,
+// Uses flat hairline `ui-sg-card` / `ui-sg-row` groups with each tool's own icon,
 // millisecond-level directory existence pills, offline package chooser (with #6809 hook),
 // direct navigation to Session Import 2.0 & existing settings sections, and migrator cache controls.
 

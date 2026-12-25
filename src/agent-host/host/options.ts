@@ -3,7 +3,6 @@
 import os from 'node:os'
 import path from 'node:path'
 import { cp, mkdir, rename, rm, stat } from 'node:fs/promises'
-import type { PinnedMigrator } from '@shared/migration-contract'
 import type { PluginRemoteAnswer, PluginRemoteCall } from '@shared/plugin-remote'
 import type { HostBridgeAnswer, HostBridgeCall } from '@shared/host-dispatch'
 import type { HostToMain, NodeRuntime } from '@shared/host-control'
@@ -106,8 +105,8 @@ export interface HostOptions {
   homeDir?: string
   /** Optional override for `KettuAI/migrate` download base URL (for tests / offline mirrors). */
   migratorReleaseBaseUrl?: string
-  /** The `kettu-migrate.mjs` to run instead of the pinned one (for tests). */
-  migratorPinned?: PinnedMigrator
+  /** The keys a `kettu-migrate.mjs` release may be signed with (for tests). */
+  migratorKeys?: readonly string[]
   /** Optional injectable fetch for `MigratorRunner` (for deterministic tests). */
   migratorFetch?: typeof globalThis.fetch
   /** Where harness packages are installed; `~/.kettu/harnesses` by default, which apps share. */
