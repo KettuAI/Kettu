@@ -9,7 +9,12 @@ import {
   type BotDelivery,
   type BotDeliveryStuck,
 } from '@shared/bot-delivery'
-import { isBotRequestCompletedToday, localStartOfDay } from '@shared/bot-today-tasks'
+import {
+  isBotRequestCompletedToday,
+  isBotRequestNotDone,
+  localStartOfDay,
+  type BotNotDoneItem,
+} from '@shared/bot-today-tasks'
 import {
   matchesBotWorkRecordQuery,
   resolveBotRequestSource as resolveSharedBotRequestSource,
@@ -188,6 +193,23 @@ export function botNotDoneBuckets(
     .slice(0, maxBuckets)
 }
 
+/** Counts mixed not-done items (requests and failed handoffs) per category, top buckets first. */
+export function botNotDoneItemBuckets(
+  items: readonly BotNotDoneItem[],
+  maxBuckets = 3,
+): { category: BotNotDoneCategory; count: number }[] {
+  const counts = new Map<BotNotDoneCategory, number>()
+  for (const item of items) {
+    const category: BotNotDoneCategory =
+      item.kind === 'request' ? botNotDoneCategory(item.request) : 'failed'
+    counts.set(category, (counts.get(category) ?? 0) + 1)
+  }
+  return [...counts.entries()]
+    .map(([category, count]) => ({ category, count }))
+    .sort((a, b) => b.count - a.count)
+    .slice(0, maxBuckets)
+}
+
 /** Collapses a raw error string into a single compact line suitable for list rows. */
 export function botErrorOneLine(error: string | null | undefined): string | null {
   if (!error) return null
@@ -239,11 +261,9 @@ export function botTaskLists(requests: readonly BotRequest[], now: number): BotT
         lists.host.push(request)
         break
       case 'approval_timeout':
-        lists.notDone.push(request)
-        break
       case 'failed':
       case 'expired':
-        if (endedAt(request) >= today) lists.notDone.push(request)
+        if (isBotRequestNotDone(request, today)) lists.notDone.push(request)
         break
       case 'delivered':
       case 'cancelled':

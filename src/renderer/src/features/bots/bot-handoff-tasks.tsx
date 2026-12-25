@@ -4,7 +4,8 @@ import type { BotTaskExtra } from './bot-task-extras'
 
 /**
  * Active jobs `bot` handed to other Bots (and jobs those passed on) while they run; completed
- * outgoing handoffs are listed in Today by `resolveBotTodayTasks`. Jobs handed to `bot` itself are
+ * outgoing handoffs are listed in Today by `resolveBotTodayTasks`, and failed outgoing handoffs
+ * from today are listed in Not done by `resolveBotNotDoneTasks`. Jobs handed to `bot` itself are
  * its own work already.
  */
 export function handoffTaskRows(bot: BotView): BotTaskExtra[] {

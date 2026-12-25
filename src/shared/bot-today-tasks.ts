@@ -24,12 +24,23 @@ export type BotTodayItem =
   | { kind: 'request'; key: string; at: number; request: BotRequest }
   | { kind: 'handoff'; key: string; at: number; handoff: BotHandoffView }
 
+/** One item listed under a Bot's "Not done" dock (not-done request or today's failed handoff). */
+export type BotNotDoneItem =
+  | { kind: 'request'; key: string; at: number; request: BotRequest }
+  | { kind: 'handoff'; key: string; at: number; handoff: BotHandoffView }
+
 export interface ResolveBotTodayTasksInput {
   bot: Pick<BotView, 'id' | 'handoffs'>
   requests: readonly BotRequest[]
   now: number
   showAll?: boolean
   initialLimit?: number
+}
+
+export interface ResolveBotNotDoneTasksInput {
+  bot: Pick<BotView, 'id' | 'handoffs'>
+  requests: readonly BotRequest[]
+  now: number
 }
 
 export interface BotTodaySummary {
@@ -61,6 +72,70 @@ export function isBotRequestCompletedToday(
   if (request.status !== 'delivered') return false
   if (botDeliveryWaits(request.delivery)) return false
   return (request.endedAt ?? request.updatedAt) >= dayStart
+}
+
+/**
+ * Whether a BotRequest belongs in a Bot's live "Not done" dock in the user's local timezone:
+ * unarchived approval timeouts (any day) or unarchived failed/expired requests that ended today.
+ */
+export function isBotRequestNotDone(
+  request: Pick<BotRequest, 'status' | 'archivedAt' | 'delivery' | 'endedAt' | 'updatedAt'>,
+  dayStart: number,
+): boolean {
+  if (request.archivedAt !== null) return false
+  if (isBotRequestCompletedToday(request, dayStart)) return false
+  if (request.status === 'delivered' && botDeliveryWaits(request.delivery)) return false
+  if (request.status === 'approval_timeout') return true
+  if (request.status === 'failed' || request.status === 'expired') {
+    return (request.endedAt ?? request.updatedAt) >= dayStart
+  }
+  return false
+}
+
+/**
+ * Whether an outgoing Bot handoff failed today in the user's local timezone.
+ * Incoming handoffs (`toBotId === botId`) are the receiving Bot's own work instead.
+ */
+export function isBotHandoffFailedToday(
+  botId: string,
+  handoff: Pick<BotHandoffView, 'toBotId' | 'status' | 'createdAt' | 'endedAt'>,
+  dayStart: number,
+): boolean {
+  if (handoff.toBotId === botId || handoff.status !== 'failed') return false
+  return (handoff.endedAt ?? handoff.createdAt) >= dayStart
+}
+
+/**
+ * Computes all items shown in a Bot's "Not done" dock in the user's local timezone, newest first.
+ * Collapses retries via `groupBotAttempts` and combines unarchived not-done requests with outgoing
+ * handoffs that failed today without counting them toward Today's completed total.
+ */
+export function resolveBotNotDoneTasks(input: ResolveBotNotDoneTasksInput): BotNotDoneItem[] {
+  const { bot, requests, now } = input
+  const dayStart = localStartOfDay(now)
+  const { rows } = groupBotAttempts(requests)
+  const items: BotNotDoneItem[] = []
+  for (const request of rows) {
+    if (request.botId !== bot.id) continue
+    if (!isBotRequestNotDone(request, dayStart)) continue
+    items.push({
+      kind: 'request',
+      key: request.id,
+      at: request.endedAt ?? request.updatedAt,
+      request,
+    })
+  }
+  for (const handoff of bot.handoffs ?? []) {
+    if (!isBotHandoffFailedToday(bot.id, handoff, dayStart)) continue
+    items.push({
+      kind: 'handoff',
+      key: `handoff:${handoff.id}`,
+      at: handoff.endedAt ?? handoff.createdAt,
+      handoff,
+    })
+  }
+  items.sort((a, b) => b.at - a.at)
+  return items
 }
 
 /**
