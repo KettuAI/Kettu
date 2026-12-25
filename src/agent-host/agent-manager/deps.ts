@@ -290,6 +290,8 @@ export interface AgentManagerDeps extends DriverOverrides {
   claudeSettingsDir?: string
   /** Where the files of a session on a model provider are written, one folder per run. */
   providerRunsDir?: string
+  /** Waits (bounded) for post-ready leftover provider-run recovery before creating a new run. */
+  waitForProviderRunsReady?(): Promise<void>
   /** Optional home directory override (used in tests; defaults to env HOME/USERPROFILE or os.homedir). */
   homeDir?: string
   detect?(def: AgentDefinition, ctx: DetectContext): Promise<Detection>

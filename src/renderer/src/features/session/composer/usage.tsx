@@ -286,7 +286,8 @@ function CachePart({
 }) {
   const { t } = useTranslation('composer')
   const tokenUnit = useTokenUnit()
-  const left = useCacheLeft(cache.expiresAt, (ms) => ms, true) ?? 0
+  const leftSeconds = useCacheLeft(cache.expiresAt, (ms) => Math.ceil(ms / 1000), true) ?? 0
+  const left = leftSeconds * 1000
   const expired = phase === 'expired'
   const read = tokens(used, tokenUnit)
   const hours = cache.ttl % HOUR === 0

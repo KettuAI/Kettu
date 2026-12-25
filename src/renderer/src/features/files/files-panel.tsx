@@ -40,6 +40,8 @@ import {
   clampFilesRailWidth,
   dragFilesRailWidth,
   filesRailWidthBounds,
+  isFilesRailWidthClamped,
+  resolveFilesRailResizeCommit,
   stepFilesRailWidth,
   type FilesRailMode,
 } from '@shared/files-rail-width'
@@ -403,7 +405,24 @@ function FilesWorkspace({ projectPath, panel }: FilesPanelProps) {
   const effectiveScope: RailScope = agentTurnPaths.size > 0 ? scope : 'all'
   const railMode: FilesRailMode = wide ? 'docked' : 'overlay'
   const railBounds = filesRailWidthBounds(workspaceWidth, railMode)
-  const renderedRailWidth = clampFilesRailWidth(preferredRailWidth, workspaceWidth, railMode)
+  const railClamped = isFilesRailWidthClamped(preferredRailWidth, workspaceWidth, railMode)
+  const [clampedRailWidth, setClampedRailWidth] = useState<number | null>(null)
+  const [prevRailClamped, setPrevRailClamped] = useState(railClamped)
+  if (prevRailClamped !== railClamped) {
+    setPrevRailClamped(railClamped)
+    if (!railClamped && clampedRailWidth !== null) setClampedRailWidth(null)
+  }
+  const clampedRailWidthRef = useRef<number | null>(null)
+  const effectiveClampedWidth = railClamped ? clampedRailWidth : null
+  const renderedRailWidth = clampFilesRailWidth(
+    effectiveClampedWidth ?? preferredRailWidth,
+    workspaceWidth,
+    railMode,
+  )
+
+  useEffect(() => {
+    clampedRailWidthRef.current = effectiveClampedWidth
+  }, [effectiveClampedWidth])
 
   useEffect(() => () => dragCleanupRef.current?.(), [])
   useEffect(() => {
@@ -470,12 +489,34 @@ function FilesWorkspace({ projectPath, panel }: FilesPanelProps) {
       delete handle.dataset.separator
 
       if (commit && moved) {
-        setFilesRailWidth(latest)
-        applyRailDomWidth(latest)
+        const commitRoom = wsEl.clientWidth || room
+        const stored = useFilesRailWidth.getState().width
+        const decision = resolveFilesRailResizeCommit(
+          stored,
+          startWidth,
+          latest,
+          commitRoom,
+          modeAtStart,
+        )
+        if (decision.persistedWidth !== null) {
+          setClampedRailWidth(null)
+          setFilesRailWidth(decision.persistedWidth)
+        } else if (
+          isFilesRailWidthClamped(stored, commitRoom, modeAtStart) &&
+          decision.renderedWidth !== Math.round(startWidth)
+        ) {
+          setClampedRailWidth(decision.renderedWidth)
+        }
+        applyRailDomWidth(decision.renderedWidth)
       } else {
+        const restoreRoom = wsEl.clientWidth || room
+        const stored = useFilesRailWidth.getState().width
         const restored = clampFilesRailWidth(
-          useFilesRailWidth.getState().width,
-          wsEl.clientWidth || room,
+          isFilesRailWidthClamped(stored, restoreRoom, modeAtStart) &&
+            clampedRailWidthRef.current !== null
+            ? clampedRailWidthRef.current
+            : stored,
+          restoreRoom,
           modeAtStart,
         )
         applyRailDomWidth(restored)
@@ -527,6 +568,7 @@ function FilesWorkspace({ projectPath, panel }: FilesPanelProps) {
 
   const onRailResizeDoubleClick = () => {
     dragCleanupRef.current?.()
+    setClampedRailWidth(null)
     const next = resetFilesRailWidth()
     const room = wsRef.current?.clientWidth || workspaceWidth
     applyRailDomWidth(clampFilesRailWidth(next, room, railMode))
@@ -539,11 +581,22 @@ function FilesWorkspace({ projectPath, panel }: FilesPanelProps) {
     if (next === undefined) return
     event.preventDefault()
     if (next === null) {
+      setClampedRailWidth(null)
       const reset = resetFilesRailWidth()
       applyRailDomWidth(clampFilesRailWidth(reset, room, railMode))
     } else {
-      setFilesRailWidth(next)
-      applyRailDomWidth(next)
+      const stored = useFilesRailWidth.getState().width
+      const decision = resolveFilesRailResizeCommit(stored, renderedRailWidth, next, room, railMode)
+      if (decision.persistedWidth !== null) {
+        setClampedRailWidth(null)
+        setFilesRailWidth(decision.persistedWidth)
+      } else if (
+        isFilesRailWidthClamped(stored, room, railMode) &&
+        decision.renderedWidth !== renderedRailWidth
+      ) {
+        setClampedRailWidth(decision.renderedWidth)
+      }
+      applyRailDomWidth(decision.renderedWidth)
     }
   }
 

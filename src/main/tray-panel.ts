@@ -203,7 +203,13 @@ export class TrayPanel {
       liveContents(window)?.send('tray:hidden', null)
       this.closing = setTimeout(() => {
         this.closing = null
-        if (!this.shown) this.alive()?.destroy()
+        if (!this.shown) {
+          const stale = this.alive()
+          if (stale) {
+            this.window = null
+            stale.destroy()
+          }
+        }
       }, KEEP_AFTER_HIDE_MS)
     }
     this.deps.onHidden?.()
@@ -284,6 +290,8 @@ export class TrayPanel {
     let window = this.alive()
     // A page that is gone, or that let the last opening run out, makes way for a fresh one.
     if (window && (this.failed || !liveContents(window))) {
+      // Detach before destroying so the synchronous `closed` event ignores the stale window.
+      this.window = null
       window.destroy()
       window = null
     }
@@ -375,7 +383,9 @@ export class TrayPanel {
     window.webContents.on('will-navigate', (event, url) => {
       if (rendererPage(url) !== 'tray') event.preventDefault()
     })
-    window.webContents.on('render-process-gone', () => window.destroy())
+    window.webContents.on('render-process-gone', () => {
+      if (!window.isDestroyed()) window.destroy()
+    })
     window.webContents.on('did-fail-load', (_event, code, description) =>
       log.error(`The panel did not load: ${code} ${description}`),
     )

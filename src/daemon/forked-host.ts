@@ -26,14 +26,30 @@ export type HostState =
 
 export interface HostTimings {
   readyMs: number
+  /** Hard total timeout while starting even when progress keeps arriving (default 120 s). */
+  maxStartMs?: number
   stopMs: number
   killGraceMs: number
 }
 
 // Main's UtilityHost waits as long.
+/** Main's MAX_START_MS. */
+const MAX_START_MS = 120_000
 /** Main's SLOW_START_MS. */
 const SLOW_START_MS = 30 * 60_000
-const TIMINGS: HostTimings = { readyMs: 20_000, stopMs: STOP_TIMEOUT_MS, killGraceMs: 2000 }
+const TIMINGS: HostTimings = {
+  readyMs: 20_000,
+  maxStartMs: MAX_START_MS,
+  stopMs: STOP_TIMEOUT_MS,
+  killGraceMs: 2000,
+}
+
+/** Extracts a safe static step label from a startup progress message. */
+function startStepOf(message: unknown): string | null {
+  const step = (message as { step?: unknown }).step
+  if (typeof step !== 'string' || step.length === 0 || step.length > 64) return null
+  return /^[a-z0-9._-]+$/i.test(step) ? step : null
+}
 
 export interface ForkedHostConfig<ToChild, FromChild extends { type: string }> {
   log: Logger
@@ -52,6 +68,7 @@ export interface ForkedHostConfig<ToChild, FromChild extends { type: string }> {
   /** As main's UtilityHost takes them. */
   renewingType?: FromChild['type']
   slowStartType?: FromChild['type']
+  progressType?: FromChild['type']
   stuckType?: FromChild['type']
   onMessage(message: FromChild): void
   onReady?(): void
@@ -61,6 +78,8 @@ export interface ForkedHostConfig<ToChild, FromChild extends { type: string }> {
   inspector?(url: string | null): void
   timings?: HostTimings
   policy?: RestartPolicyOptions
+  /** Clock function for deterministic timer tests. */
+  now?: () => number
 }
 
 class Unavailable extends Error {}
@@ -84,9 +103,14 @@ export class ForkedHost<ToChild, FromChild extends { type: string }> {
   private status: HostState = 'idle'
   private readonly policy: RestartPolicy
   private readonly timings: HostTimings
+  private readonly now: () => number
   private readonly waiters: Waiter[] = []
   private restartTimer: NodeJS.Timeout | null = null
   private readyTimer: NodeJS.Timeout | null = null
+  private startBeganAt = 0
+  private startDeadlineAt = 0
+  private slowStart = false
+  private lastStartStep: string | null = null
   private exited: Promise<void> | null = null
   private cleanStop = false
   private renewing = false
@@ -101,6 +125,7 @@ export class ForkedHost<ToChild, FromChild extends { type: string }> {
   constructor(private readonly config: ForkedHostConfig<ToChild, FromChild>) {
     this.policy = new RestartPolicy(config.policy ?? DEFAULT_RESTART_POLICY)
     this.timings = config.timings ?? TIMINGS
+    this.now = config.now ?? Date.now
   }
 
   get state(): HostState {
@@ -305,15 +330,37 @@ export class ForkedHost<ToChild, FromChild extends { type: string }> {
     })
     child.send(this.config.initMessage(socketPath) as object)
     for (const message of this.config.startMessages?.() ?? []) child.send(message as object)
-    this.awaitReady(child, this.timings.readyMs)
+    const now = this.now()
+    const maxStartMs = Math.max(this.timings.readyMs, this.timings.maxStartMs ?? MAX_START_MS)
+    this.startBeganAt = now
+    this.startDeadlineAt = now + maxStartMs
+    this.slowStart = false
+    this.lastStartStep = null
+    this.awaitReady(child, this.timings.readyMs, false)
   }
 
-  private awaitReady(child: ChildProcess, timeoutMs: number): void {
+  private awaitReady(child: ChildProcess, timeoutMs: number, ceiling: boolean): void {
     if (this.readyTimer) clearTimeout(this.readyTimer)
     this.readyTimer = setTimeout(() => {
-      this.config.log.error(`No ready message within ${timeoutMs} ms; killing it`)
-      child.kill('SIGKILL')
+      this.readyTimer = null
+      if (child !== this.child || this.status !== 'starting') return
+      this.killStalledStart(child, ceiling ? this.now() - this.startBeganAt : timeoutMs, ceiling)
     }, timeoutMs)
+  }
+
+  private killStalledStart(child: ChildProcess, ms: number, ceiling: boolean): void {
+    if (this.readyTimer) clearTimeout(this.readyTimer)
+    this.readyTimer = null
+    const step = this.lastStartStep ? ` (last step: ${this.lastStartStep})` : ''
+    if (ceiling && !this.slowStart) {
+      this.config.log.error(
+        `No ready message within ${Math.max(0, Math.round(ms))} ms total startup limit${step}; killing it`,
+      )
+    } else {
+      const shownMs = this.slowStart ? SLOW_START_MS : ms
+      this.config.log.error(`No ready message within ${shownMs} ms${step}; killing it`)
+    }
+    child.kill('SIGKILL')
   }
 
   private receive(child: ChildProcess, message: unknown): void {
@@ -328,9 +375,11 @@ export class ForkedHost<ToChild, FromChild extends { type: string }> {
     if (typed.type === this.config.readyType) {
       if (this.readyTimer) clearTimeout(this.readyTimer)
       this.readyTimer = null
+      this.slowStart = false
+      this.lastStartStep = null
       if (this.status !== 'starting') return
       this.status = 'ready'
-      this.policy.ready(Date.now())
+      this.policy.ready(this.now())
       this.config.log.info(`Ready (pid ${child.pid})`)
       for (const waiter of this.waiters.splice(0)) waiter.resolve()
       try {
@@ -341,7 +390,28 @@ export class ForkedHost<ToChild, FromChild extends { type: string }> {
       return
     }
     if (typed.type === this.config.slowStartType) {
-      if (this.status === 'starting') this.awaitReady(child, SLOW_START_MS)
+      if (this.status === 'starting') {
+        this.slowStart = true
+        this.startDeadlineAt = this.now() + SLOW_START_MS
+        this.awaitReady(child, SLOW_START_MS, true)
+      }
+      return
+    }
+    if (this.config.progressType && typed.type === this.config.progressType) {
+      if (this.status !== 'starting') return
+      const step = startStepOf(message)
+      if (step) this.lastStartStep = step
+      if (this.slowStart) return
+      const remaining = this.startDeadlineAt - this.now()
+      if (remaining <= 0) {
+        this.killStalledStart(child, this.now() - this.startBeganAt, true)
+        return
+      }
+      this.awaitReady(
+        child,
+        Math.min(this.timings.readyMs, remaining),
+        remaining <= this.timings.readyMs,
+      )
       return
     }
     if (typed.type === this.config.renewingType) {
@@ -370,6 +440,8 @@ export class ForkedHost<ToChild, FromChild extends { type: string }> {
     if (child !== this.child) return
     if (this.readyTimer) clearTimeout(this.readyTimer)
     this.readyTimer = null
+    this.slowStart = false
+    this.lastStartStep = null
     this.child = null
     this.exited = null
     this.config.inspector?.(null)

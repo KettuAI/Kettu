@@ -1138,6 +1138,8 @@ describe('ExtensionServer + ExternalBrowserManager (MV3 Native Messaging)', () =
       expect(extUpload.error.message).toContain('browser_ask_user')
     }
 
+    // Isolated Bot sessions always resolve to the built-in browser regardless of global defaultEngine
+    // and never touch the desktop extension bridge.
     const botUpload = await tools.call(
       18,
       'bot-work-ext-upload',
@@ -1148,7 +1150,8 @@ describe('ExtensionServer + ExternalBrowserManager (MV3 Native Messaging)', () =
       undefined,
       { isolated: true },
     )
-    expect('error' in botUpload && botUpload.error.code).toBe('not_allowed')
+    expect('error' in botUpload && botUpload.error.code).toBe('invalid')
+    expect(external.engineOf('bot-work-ext-upload')).toBe('builtin')
   })
 
   it('opens user-clicked session links in the connected extension, reuses matching session tabs, isolates private tabs, and falls back when offline (#4976)', async () => {

@@ -90,6 +90,7 @@ import { runProxyCommand, type ProxyCliCommand } from './proxy-cli'
 import { controlSocketPath, DATA_ENV, dataPath, logFolderPath, logPath } from './paths'
 import { terminalQuestions, type ConfirmTerminal } from './questions'
 import { devicesReport, runningReport, stoppedReport, webAdminReport } from './report'
+import { stoppedSettingsWarning } from './settings-guard'
 import { reportSyncNow, reportSyncSetEnabled, syncInitReport, syncStatusReport } from './sync-cli'
 import { guardStart } from './start-guard'
 import { terminalCommand } from './terminal'
@@ -1279,10 +1280,11 @@ async function run(
     case 'status': {
       const status = target.running !== undefined ? target.running : await statusOf(socket)
       const signedIn = await statusAccount(data)
+      const settingsWarning = status ? null : await stoppedSettingsWarning(data)
       out(
         status
           ? runningReport(status, signedIn)
-          : stoppedReport(version, data, signedIn, target.activeSystemdService),
+          : stoppedReport(version, data, signedIn, target.activeSystemdService, settingsWarning),
       )
       return status ? 0 : 3
     }

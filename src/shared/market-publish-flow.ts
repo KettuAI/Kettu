@@ -115,6 +115,68 @@ export type PublishSheetPlanAction<TPlan extends PublishPlanLike = PublishPlan> 
   | { kind: 'github-candidates'; source: string; items: NonNullable<TPlan['candidates']> }
   | { kind: 'failed'; discardFolder: string | null }
 
+export type PublishSheetSettled<TPlan extends PublishPlanLike = PublishPlan> =
+  PublishSheetPlanAction<TPlan> | { kind: 'stale'; discardFolder: string | null }
+
+/**
+ * Tracks monotonically increasing request sequence numbers and sheet liveness for `PublishSheet`
+ * so stale responses from superseded or closed requests are dropped and their staging directories
+ * are discarded instead of mutating UI state or hijacking navigation.
+ */
+export interface PublishSheetRequestGuard {
+  /** Restores open state on mount/remount while invalidating any pre-close sequence numbers. */
+  reopen(): void
+  /** Starts a new request, invalidating any earlier in-flight requests. */
+  begin(): number
+  /** Invalidates in-flight requests while keeping the sheet open (for example on tab switch). */
+  invalidate(): void
+  /** Marks the sheet closed and invalidates all in-flight requests. */
+  close(): void
+  /** Whether the sheet is still open. */
+  isOpen(): boolean
+  /** Whether `seq` is still the latest request on an open sheet. */
+  isCurrent(seq: number): boolean
+  /**
+   * Resolves a completed `PublishPlan` for `seq`: returns the sheet action when `seq` is still
+   * current on an open sheet, or `{ kind: 'stale', discardFolder }` when superseded or closed.
+   */
+  settle<TPlan extends PublishPlanLike>(seq: number, plan: TPlan): PublishSheetSettled<TPlan>
+}
+
+export function createPublishSheetRequestGuard(): PublishSheetRequestGuard {
+  let open = true
+  let current = 0
+  return {
+    reopen() {
+      open = true
+      current += 1
+    },
+    begin() {
+      current += 1
+      return current
+    },
+    invalidate() {
+      current += 1
+    },
+    close() {
+      open = false
+      current += 1
+    },
+    isOpen() {
+      return open
+    },
+    isCurrent(seq: number) {
+      return open && seq === current
+    },
+    settle<TPlan extends PublishPlanLike>(seq: number, plan: TPlan): PublishSheetSettled<TPlan> {
+      if (!open || seq !== current) {
+        return { kind: 'stale', discardFolder: plan.stagedPath ?? null }
+      }
+      return classifySheetPlan(plan)
+    },
+  }
+}
+
 function normalizeSubpath(subpath: string | null | undefined): string {
   if (!subpath) return ''
   return subpath.replace(/\\/g, '/').replace(/^\/+|\/+$/g, '')

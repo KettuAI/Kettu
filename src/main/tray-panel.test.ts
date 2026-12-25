@@ -237,4 +237,99 @@ describe('TrayPanel window creation and browser-window-created exclusion (#8302)
       entryId: 'dec-1',
     })
   })
+
+  it('replaces a timed-out panel window without resetting shown state or firing onHidden', () => {
+    vi.useFakeTimers()
+    try {
+      const onHidden = vi.fn()
+      const panel = new TrayPanel({
+        systemLocale: 'en',
+        open: vi.fn(),
+        quit: vi.fn(),
+        toggle: vi.fn(),
+        onHidden,
+      })
+      const icon = { x: 800, y: 0, width: 24, height: 22 }
+
+      panel.toggle(icon)
+      const firstWindow = state.windows[0]!
+
+      // Let the initial height wait time out so the panel marks itself failed and shows anyway.
+      vi.advanceTimersByTime(3_000)
+      expect(firstWindow.show).toHaveBeenCalledTimes(1)
+      firstWindow.visible = true
+
+      // Blur hides the panel while keeping the failed window alive for the keep-after-hide period.
+      firstWindow.emit('blur')
+      firstWindow.visible = false
+      expect(onHidden).toHaveBeenCalledTimes(1)
+
+      // Reopen after the blur debounce: destroying the failed window must not poison the new show.
+      vi.advanceTimersByTime(400)
+      panel.toggle(icon)
+
+      expect(firstWindow.isDestroyed()).toBe(true)
+      expect(state.windows).toHaveLength(2)
+      expect(onHidden).toHaveBeenCalledTimes(1)
+
+      const secondWindow = state.windows[1]!
+      panel.resize(260)
+      expect(secondWindow.show).toHaveBeenCalledTimes(1)
+      expect(secondWindow.focus).toHaveBeenCalledTimes(1)
+      secondWindow.visible = true
+
+      // Clicking the icon again hides the shown replacement instead of leaking it and opening a 3rd.
+      panel.toggle(icon)
+      expect(state.windows).toHaveLength(2)
+      expect(secondWindow.hide).toHaveBeenCalledTimes(1)
+      expect(onHidden).toHaveBeenCalledTimes(2)
+
+      panel.dispose()
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('replaces a panel window whose webContents is destroyed without resetting shown state', () => {
+    vi.useFakeTimers()
+    try {
+      const onHidden = vi.fn()
+      const panel = new TrayPanel({
+        systemLocale: 'en',
+        open: vi.fn(),
+        quit: vi.fn(),
+        toggle: vi.fn(),
+        onHidden,
+      })
+      const icon = { x: 800, y: 0, width: 24, height: 22 }
+
+      panel.toggle(icon)
+      const firstWindow = state.windows[0]!
+      panel.resize(240)
+      expect(firstWindow.show).toHaveBeenCalledTimes(1)
+      firstWindow.visible = true
+
+      panel.hide()
+      firstWindow.visible = false
+      expect(onHidden).toHaveBeenCalledTimes(1)
+
+      // Simulate a stale window whose webContents died before the window itself closed.
+      firstWindow.webContents.destroyed = true
+      vi.advanceTimersByTime(400)
+      panel.toggle(icon)
+
+      expect(firstWindow.isDestroyed()).toBe(true)
+      expect(state.windows).toHaveLength(2)
+      expect(onHidden).toHaveBeenCalledTimes(1)
+
+      const secondWindow = state.windows[1]!
+      panel.resize(260)
+      expect(secondWindow.show).toHaveBeenCalledTimes(1)
+      expect(secondWindow.focus).toHaveBeenCalledTimes(1)
+
+      panel.dispose()
+    } finally {
+      vi.useRealTimers()
+    }
+  })
 })

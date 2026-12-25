@@ -839,8 +839,19 @@ export class HostAdmin {
 
   private async run(deviceId: string, method: HostAdminMethod, params: unknown): Promise<unknown> {
     const { settings, agentFolders, platform, remote } = this.deps
-    if (settings.unread && method.startsWith('settings.') && method !== 'settings.get') {
-      throw new AdminError('unavailable', t('hostAdmin.settingsUnread'))
+    const isSettingsWrite =
+      (method.startsWith('settings.') && method !== 'settings.get') ||
+      method === 'remote.useOwnRelay' ||
+      method === 'remote.addOwnRelay' ||
+      method === 'remote.updateOwnRelay' ||
+      method === 'remote.removeOwnRelay' ||
+      method === 'remote.reorderRelays' ||
+      method === 'remote.setRelayMode'
+    if (isSettingsWrite && (settings.unread || settings.cannotSaveReason)) {
+      throw new AdminError(
+        'unavailable',
+        settings.unread ? t('hostAdmin.settingsUnread') : settings.cannotSaveReason!,
+      )
     }
     switch (method) {
       case 'settings.get':

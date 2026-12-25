@@ -135,8 +135,13 @@ function servePort(
                 : 'before-send',
           )
         case 'deactivate':
-          if (!isPluginId(message.pluginId)) return invalid('The plugin is not valid')
-          return manager.deactivate(message.pluginId)
+          if (
+            !isPluginId(message.pluginId) ||
+            (message.forget !== undefined && typeof message.forget !== 'boolean')
+          ) {
+            return invalid('The plugin is not valid')
+          }
+          return manager.deactivate(message.pluginId, message.forget === true)
         case 'enable':
           if (!isPluginId(message.pluginId)) return invalid('The plugin is not valid')
           return manager.enable(message.pluginId)

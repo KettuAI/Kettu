@@ -51,6 +51,11 @@ export interface RemoveRunOptions {
   removeLinksOps?: RemoveLinksOps
 }
 
+export interface SweepPrivateRunsOptions extends RemoveRunOptions {
+  /** Restricts sweeping to run folder names snapshotted before host:ready so new runs stay intact. */
+  onlyRuns?: readonly string[]
+}
+
 /** A folder of the run that mirrors one of the user's own. */
 export interface PrivateRunMirror extends Pick<
   MirrorOptions,
@@ -376,7 +381,37 @@ export async function createPrivateRun(root: string, input: PrivateRunInput): Pr
 }
 
 /** Removes every run's folder, as when the host starts and no process of a run before it is left. */
-export async function sweepPrivateRuns(root: string, options?: RemoveRunOptions): Promise<void> {
+export async function sweepPrivateRuns(
+  root: string,
+  options?: SweepPrivateRunsOptions,
+): Promise<void> {
+  if (options?.onlyRuns !== undefined) {
+    const targets = options.onlyRuns.filter(
+      (name) => withinFolder(name) && !name.includes('/') && !name.includes('\\'),
+    )
+    if (targets.length === 0) return
+    let firstError: unknown = null
+    for (const name of targets) {
+      const entry = path.join(root, name)
+      const info = await lstat(entry).catch(() => null)
+      if (!info) continue
+      if (info.isDirectory() && !info.isSymbolicLink()) {
+        await recoverRunSqliteMirrors(entry).catch(() => {})
+      }
+      try {
+        await removeRunFolder(entry, {
+          ...options,
+          beforeRemove: async () => {
+            await removeLinks(entry, options.removeLinksOps).catch(() => {})
+          },
+        })
+      } catch (error) {
+        firstError ??= error
+      }
+    }
+    if (firstError !== null) throw firstError
+    return
+  }
   // Recover any SQLite mirrors left behind by a crashed run before deleting the run folders.
   for (const name of await readdir(root).catch(() => [])) {
     const entry = path.join(root, name)

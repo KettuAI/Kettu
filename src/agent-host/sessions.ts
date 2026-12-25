@@ -576,8 +576,8 @@ import { REPORTS_PER_DAY, type ReportDraft } from './report-tool'
 import {
   createAgyAutoCompactState,
   effectiveAgyContextUsage,
-  isAgyContextAboveAutoCompactThreshold,
   observeAgyAutoCompactUsage,
+  recordAgyAutoCompactAttempt,
   shouldTriggerAgyAutoCompact,
 } from './acp/agy-compact'
 import {
@@ -605,7 +605,8 @@ import {
   type SessionEndedFailure,
   type SessionFailureReason,
 } from '@shared/session-failure'
-import { combineReportTexts, crossHostReportText, reportText } from './session-tools/reports'
+import { combineReportTexts, crossHostReportText } from './session-tools/reports'
+import { IdleReportController } from './sessions/idle-reports'
 import { toolAgentStatus } from './session-tools/status'
 import type {
   StoppedSessionRef,
@@ -617,6 +618,7 @@ import type {
   ToolSwitchAgentParams,
 } from './session-tools/types'
 import { resumeFailure, sessionGone, type ResumeFailure } from './resume-failure'
+import { loadSessionQuietly, resumeOrAgyLoad } from './sessions/quiet-load'
 import { classifySessionFailure } from './session-failure'
 import {
   defaultMode,
@@ -1347,6 +1349,7 @@ export class SessionManager {
   private readonly reportsOwed = new Map<string, number>()
   /** Monotonic per-session stop epoch used to cancel in-flight report microtasks after `stop_session`. */
   private readonly reportStopEpoch = new Map<string, number>()
+  private readonly idleReports: IdleReportController
   /** Whether each started session last counted as unfinished work for its starter or parent. */
   private readonly busyShown = new Map<string, boolean>()
   /** 会话列表全局单调递增修订号，仅在公开列表（新增/变更/删除）发生变动时递增。 */
@@ -2070,6 +2073,37 @@ export class SessionManager {
       workHold: (family) => this.familyWorkHold(family),
     })
     this.sends = new Sends(deps.sends ?? null, () => this.now())
+    this.idleReports = new IdleReportController({
+      stopped: () => this.stopped,
+      now: () => this.now(),
+      getLive: (sessionId) => this.live.get(sessionId),
+      getRecord: (sessionId) => this.records.get(sessionId),
+      allRecords: () => this.records.values(),
+      agentName: (sessionId) => this.agentName(sessionId),
+      toolName: (sessionId) => this.toolName(sessionId),
+      stopEpochOf: (sessionId) => this.reportStopEpoch.get(sessionId) ?? 0,
+      reportableCallerOf: (live, entryId) => this.reportableCallerOf(live, entryId),
+      turnRoundOf: (live, entryId) => turnRoundOf(live.thread, entryId),
+      pendingWorkOf: (sessionId) => {
+        const curLive = this.live.get(sessionId)
+        const curRecord = curLive?.record ?? this.records.get(sessionId)
+        return curRecord
+          ? summarizeReportPendingWork(sessionId, this.runningWork([sessionId]), {
+              waitingRequests: this.waitingRequestsOf(curRecord, curLive),
+            })
+          : null
+      },
+      oweReport: (starterId) => this.oweReport(starterId),
+      deliverReport: (starterId, text, from, isStillValid) =>
+        this.deliverReport(starterId, text, from, isStillValid),
+      saveRecord: (sessionId, writeNow) => {
+        if (this.records.has(sessionId)) {
+          this.saveIndex(sessionId)
+          if (writeNow) this.writeIndexNow()
+        }
+      },
+      logWarn: (message) => this.deps.diagnostics.log('warn', message),
+    })
     const importedSessions = {
       deps: this.deps,
       records: this.records,
@@ -2308,7 +2342,7 @@ export class SessionManager {
     deps.file.setSerializeRaw?.((data) => this.serializeSessionsFile(data))
   }
 
-  async load(): Promise<void> {
+  async load(options?: { deferPromptPrefixSweep?: boolean }): Promise<void> {
     const file = await this.deps.file.load()
     let hasListed = false
     const repairedTitleIds: string[] = []
@@ -2350,7 +2384,7 @@ export class SessionManager {
       }
     }
     this.emptySessionsRemovedAt = file.emptySessionsRemovedAt ?? null
-    await this.migrateAndSweepPromptPrefixes()
+    await this.migrateAndSweepPromptPrefixes(options?.deferPromptPrefixSweep === true)
     this.previousRunning = this.deps.runningSessions ? await this.deps.runningSessions.load() : null
     this.returned = (await this.deps.returned.load()).messages
     await this.sends.load()
@@ -13128,8 +13162,14 @@ export class SessionManager {
         live.background = effect.running
         live.backgroundListed = effect.listed
         this.refreshRelease(live)
-        if (!live.replaying) this.syncRunningSnapshot()
+        if (!live.replaying) {
+          this.showStillRunning(live)
+          this.syncRunningSnapshot()
+        }
         if ((changed || listedChanged) && this.underBot(live.id)) this.touch(live.id)
+        if (changed && !effect.running && !live.replaying) {
+          this.idleReports.scheduleIdleCheck(live.id)
+        }
         break
       }
       case 'scheduled':
@@ -13137,6 +13177,7 @@ export class SessionManager {
         live.scheduledRecurring = effect.recurring ?? 0
         this.refreshRelease(live)
         this.syncRunningSnapshot()
+        if (effect.jobs === 0 && !live.replaying) this.idleReports.scheduleIdleCheck(live.id)
         break
       case 'waitingBackground':
         this.setWaitingBackground(live, effect.waiting)
@@ -13168,6 +13209,7 @@ export class SessionManager {
         this.showStillRunning(live)
         this.syncRunningSnapshot()
         if (this.underBot(live.id)) this.touch(live.id)
+        if (!live.replaying) this.idleReports.scheduleIdleCheck(live.id)
         break
       case 'suggestion': {
         // One that comes once the next turn started, as a queued message, is about the last one.
@@ -20642,6 +20684,10 @@ export class SessionManager {
       live.connectionAgentId = null
       this.releaseLiveBridgeLease(live)
       // Its background work and ephemeral extension UI ended with its process.
+      const hadActiveTurn = live.turn?.ended === false
+      if (!hadActiveTurn && live.record.pendingIdleReports?.length) {
+        this.idleReports.flush(live.id, null, { reason: 'agent_stopped' }, { writeNow: true })
+      }
       this.endBackground(live)
       this.clearExtensionUi(live)
       live.agentTurn = false
@@ -22105,11 +22151,21 @@ export class SessionManager {
     }
     const totalScheduled = Math.max(scheduled, live.scheduled)
     if (commands + monitors + workflows + totalScheduled + activeSubagents === 0) {
-      if (!idleWaiting) return null
+      if (
+        !idleWaiting &&
+        !(status === 'ready' && live.background && live.connection?.reportsBack === true)
+      ) {
+        return null
+      }
       if (passiveDaemons > 0 || hasSwarm || live.turn?.notifiedByWait === true) {
         return null
       }
-      return { commands: 0, subagents: 0, reportsBack: true, unnamed: true }
+      return {
+        commands: 0,
+        subagents: 0,
+        reportsBack: idleWaiting || live.connection?.reportsBack === true,
+        unnamed: true,
+      }
     }
     return {
       commands,
@@ -23499,11 +23555,17 @@ export class SessionManager {
       if (options?.signal) attach = { ...attach, signal: options.signal }
       try {
         if (live.startOver) throw startedOver(record.acpSessionId)
-        const setup = await connection.resumeSession(
-          record.acpSessionId,
-          resolvedCwd ?? (await this.cwdOf(live)),
+        const setup = await resumeOrAgyLoad({
+          live,
+          connection,
+          cwd: resolvedCwd ?? (await this.cwdOf(live)),
           attach,
-        )
+          canLoad: caps.loadSession,
+          agentName: this.deps.agents.name(record.agentId),
+          now: () => this.now(),
+          otherConfig: (err) => this.otherConfig(live, err),
+          log: (level, message) => this.deps.diagnostics.log(level, message),
+        })
         if (isOmp && setup.modelFallback?.detached) {
           attach.providerLaunch?.bridgeLease?.release()
           const recoveredOmp = await this.recoverOmpAttachModelRestore({
@@ -24793,7 +24855,7 @@ export class SessionManager {
    * content-addressed store, drops snapshots/refs on archived or stale records, and sweeps any
    * unreferenced hash files on disk.
    */
-  private async migrateAndSweepPromptPrefixes(): Promise<void> {
+  private async migrateAndSweepPromptPrefixes(deferSweep = false): Promise<void> {
     if (this.deps.file.readOnly) return
     const toMigrate: Array<{ record: SessionRecord; snapshot: PromptPrefixSnapshot }> = []
     const refsToValidate: Array<{ record: SessionRecord; hash: string }> = []
@@ -24881,7 +24943,8 @@ export class SessionManager {
     if (dirtyIds.length > 0) {
       this.saveIndex(dirtyIds)
     }
-    await this.sweepPromptPrefixes()
+    if (deferSweep) this.schedulePromptPrefixSweep()
+    else await this.sweepPromptPrefixes()
   }
 
   private async loadFrozenPromptPrefix(
@@ -25246,38 +25309,18 @@ export class SessionManager {
   }
 
   /** `session/load` with its replay going nowhere, since the thread is already here. */
-  private async loadQuietly(
+  private loadQuietly(
     live: Live,
     connection: AgentConnection,
     attach: SessionOptions,
   ): Promise<SessionSetup> {
-    const { record } = live
-    const scratch = threadFromSnapshot({ session: live.thread.session, entries: [], seq: 0 })
-    let counter = 0
-    const quiet: SessionTarget = {
-      context: () => ({
-        thread: scratch,
-        hasEntry: (id) => id in scratch.byId,
-        replaying: true,
-        cancelling: false,
-        scope: newTurnScope(),
-        now: this.now(),
-        nextId: () => `q:${++counter}`,
-        sessionIdFor: () => null,
-      }),
-      apply: () => {},
-      requestPermission: () => Promise.resolve('cancelled'),
-      send: () => {},
-      startMode: () => null,
-    }
-    connection.register(record.acpSessionId, quiet)
-    try {
-      return await connection.loadSession(record.acpSessionId, workDir(record), attach)
-    } finally {
-      connection.unregister(record.acpSessionId, quiet)
-      // Updates after the replay wait for the session, which attaches once its values are set.
-      connection.reopen(record.acpSessionId)
-    }
+    return loadSessionQuietly({
+      live,
+      connection,
+      cwd: workDir(live.record),
+      attach,
+      now: () => this.now(),
+    })
   }
 
   contextEstimates(sessionId: string): Promise<ContextEstimates | null> {
@@ -31601,14 +31644,17 @@ export class SessionManager {
     const turnCount = state.cleanTurnCount
     state.eligibleTurn = null
     this.startIdleCompact(live, `Proactive Antigravity /compact (${usage.used}/${usage.size})`, {
-      settled: (outcome) => {
-        live.agyAutoCompact.lastAttempt = {
+      settled: (outcome) =>
+        recordAgyAutoCompactAttempt(live.agyAutoCompact, {
           turnCount,
-          baselineUsed: usage.used,
-          baselineSize: usage.size,
           outcome,
-        }
-      },
+          preUsage: usage,
+          postUsage: effectiveAgyContextUsage(
+            live.thread.session.usage,
+            live.thread.session.context?.breakdown,
+          ),
+          thresholdPercent: this.agyAutoCompactThreshold(),
+        }),
     })
     return true
   }
@@ -34380,18 +34426,15 @@ export class SessionManager {
             : null
       } else {
         live.agyAutoCompact.eligibleTurn = null
-        if (
-          (autoCompact || (stopReason === 'end_turn' && isCompactCommand(turn.content))) &&
-          observedUsage &&
-          (autoCompactFailed ||
-            isAgyContextAboveAutoCompactThreshold(observedUsage, thresholdPercent))
-        ) {
-          live.agyAutoCompact.lastAttempt = {
+        if (autoCompact || (stopReason === 'end_turn' && isCompactCommand(turn.content))) {
+          recordAgyAutoCompactAttempt(live.agyAutoCompact, {
             turnCount: live.agyAutoCompact.cleanTurnCount,
-            baselineUsed: observedUsage.used,
-            baselineSize: observedUsage.size,
             outcome: autoCompactFailed ? 'failed' : 'succeeded',
-          }
+            preUsage: observedUsage,
+            postUsage: observedUsage,
+            fallbackSize: effectiveUsage?.size ?? live.thread.session.usage?.size ?? null,
+            thresholdPercent,
+          })
         }
       }
     }
@@ -36732,6 +36775,7 @@ export class SessionManager {
 
   /** The agent's background work ended with its process: its tasks are gone from the list. */
   private endBackground(live: Live): void {
+    const hadBackground = live.background || live.scheduled > 0
     this.endCallsRunningOn(live)
     live.background = false
     live.backgroundListed = false
@@ -36744,8 +36788,10 @@ export class SessionManager {
       })
     }
     this.showStillRunning(live)
+    if (hadBackground && this.underBot(live.id)) this.touch(live.id)
     this.syncRunningSnapshot()
     this.deps.agents.sessionActivityChanged?.(live.record.agentId)
+    this.idleReports.scheduleIdleCheck(live.id)
   }
 
   /** Ephemeral extension UI belongs to the live agent process and clears on teardown. */
@@ -38468,6 +38514,7 @@ export class SessionManager {
       this.deps.botWorkPermissionSettled?.(live.id, requestId, result)
     }
     this.updateBadge()
+    this.idleReports.scheduleIdleCheck(live.id)
   }
 
   /**
@@ -40616,6 +40663,7 @@ export class SessionManager {
         outcome: 'Session archived',
       })
       for (const item of all) {
+        this.idleReports.flush(item.id, 'cancelled', null, { writeNow: true })
         await this.decisions.withdrawSessionDecisions(item.id)
         this.projectGate.withdraw(item.id)
       }
@@ -43918,6 +43966,7 @@ export class SessionManager {
     // stopped sessions so a late report cannot wake the caller after `stop_session`.
     for (const id of stoppedSessionIds) {
       this.reportStopEpoch.set(id, (this.reportStopEpoch.get(id) ?? 0) + 1)
+      this.idleReports.clearForStop(id)
     }
     const starterIds = new Set<string>()
     for (const item of [...childSessionRecords, record]) {
@@ -44618,112 +44667,17 @@ export class SessionManager {
     if (!list.includes(entryId)) list.push(entryId)
   }
 
-  /**
-   * Resolves the ordered, sender-deduplicated local report targets for `turn`: keeps the latest
-   * eligible entry per `(hostId, sessionId)` sender while preserving first-seen sender order and
-   * ordering `startedBy` first when present.
-   */
   private turnReportTargets(live: Live, turn: Turn): Array<{ starterId: string; entryId: string }> {
-    const candidates: string[] = []
-    if (turn.entryId !== null && !turn.reportEntryIds?.includes(turn.entryId)) {
-      candidates.push(turn.entryId)
-    }
-    if (turn.reportEntryIds) candidates.push(...turn.reportEntryIds)
-    if (candidates.length === 0) return []
-
-    const bySender = new Map<string, { starterId: string; entryId: string }>()
-    for (const entryId of candidates) {
-      const target = this.reportableCallerOf(live, entryId)
-      if (!target) continue
-      bySender.set(target.senderKey, { starterId: target.starterId, entryId })
-    }
-    if (bySender.size === 0) return []
-
-    const targets = [...bySender.values()]
-    const startedBy = live.record.startedBy
-    if (startedBy && targets.length > 1) {
-      const idx = targets.findIndex((target) => target.starterId === startedBy)
-      if (idx > 0) {
-        const [starter] = targets.splice(idx, 1)
-        targets.unshift(starter!)
-      }
-    }
-    return targets
+    return this.idleReports.turnReportTargets(live, turn)
   }
 
-  /**
-   * Tells every local caller session that asked for a report on this turn (its opening prompt or
-   * any steered inter-session follow-up without `report: false`) that the turn ended. Not while
-   * the session closes, which the user or the host chose.
-   */
   private reportTurn(
     live: Live,
     turn: Turn,
     stopReason: StopReason | null,
     failure: SessionEndedFailure | null = null,
   ): void {
-    if (turn.suppressReport || this.stopped || live.closing) return
-    const targets = this.turnReportTargets(live, turn)
-    if (targets.length === 0) return
-
-    const agent = this.agentName(live.id)
-    const completedAt = this.now()
-    const endedFailure =
-      stopReason === null ? sanitizeSessionEndedFailure(failure, completedAt) : null
-    const stopEpoch = this.reportStopEpoch.get(live.id) ?? 0
-    const isStillValid = (): boolean => (this.reportStopEpoch.get(live.id) ?? 0) === stopEpoch
-
-    const planned = targets.map(({ starterId, entryId }) => {
-      const round = turnRoundOf(live.thread, entryId)
-      const pos = live.positions.get(entryId)
-      const settle = this.oweReport(starterId)
-      const from: FromSession = {
-        sessionId: live.id,
-        title: this.toolName(live.id),
-        ended: {
-          agent,
-          stopReason,
-          ...(round !== undefined ? { round } : {}),
-          completedAt,
-          entryId,
-          ...(pos !== undefined ? { pos } : {}),
-          ...(endedFailure
-            ? {
-                failureReason: endedFailure.reason,
-                ...(endedFailure.retryAt !== undefined ? { retryAt: endedFailure.retryAt } : {}),
-              }
-            : {}),
-        },
-      }
-      return { starterId, round, from, settle }
-    })
-
-    queueMicrotask(() => {
-      if (!isStillValid()) {
-        for (const { settle } of planned) settle()
-        return
-      }
-      // Snapshot pending work after finishTurn/endTurn finish synchronously so cancelled blocking
-      // permissions are cleared while non-blocking user-input requests and background work remain.
-      const currentLive = this.live.get(live.id)
-      const currentRecord = currentLive?.record ?? this.records.get(live.id)
-      const pendingWork = currentRecord
-        ? summarizeReportPendingWork(live.id, this.runningWork([live.id]), {
-            waitingRequests: this.waitingRequestsOf(currentRecord, currentLive),
-          })
-        : null
-      for (const { starterId, round, from, settle } of planned) {
-        const text = reportText(agent, live.id, stopReason, round, endedFailure, { pendingWork })
-        void this.deliverReport(starterId, text, from, isStillValid)
-          .catch((error: unknown) => {
-            this.deps.diagnostics.log(
-              'warn',
-              `Could not report to session ${starterId}: ${(error as Error).message}`,
-            )
-          })
-          .finally(settle)
-      }
-    })
+    this.idleReports.reportTurn(live, turn, stopReason, failure)
   }
 
   /**
@@ -45889,6 +45843,7 @@ export class SessionManager {
       if (!this.has(sessionId)) return
       const all = [...this.descendants(sessionId), record]
       for (const item of all) {
+        this.idleReports.flush(item.id, 'cancelled', null, { writeNow: true })
         await this.decisions.withdrawSessionDecisions(item.id)
         this.clearContinueTimer(item.id)
         this.continueRetries.delete(item.id)
@@ -46836,6 +46791,7 @@ export class SessionManager {
       }
     }
 
+    this.idleReports.flushAllOnStartup()
     return marked
   }
 

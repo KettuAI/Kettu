@@ -28,6 +28,7 @@ import type { UsageTimings } from '../usage/manager'
 import type { LogReader } from '../usage/model'
 import type { UsageWorkerFactory } from '../usage/store'
 import type { AgentHost } from '../host'
+import type { StartupHooks } from './startup'
 
 export interface HostOptions {
   userDataPath: string
@@ -141,6 +142,8 @@ export interface HostOptions {
   liveActivityEnabled?: boolean
   /** Invoked as soon as the host instance is constructed, so IPC replies never deadlock startup. */
   onCreated?: (host: AgentHost) => void
+  /** Optional startup timings and cleanup overrides for deterministic tests. */
+  startup?: StartupHooks
 }
 
 /** What the desktop app gives the host for computer use. */

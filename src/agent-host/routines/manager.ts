@@ -369,17 +369,17 @@ export class RoutinesManager {
     routineName: (routineId) => this.routines.get(routineId)?.name ?? null,
   }
 
-  load(): Promise<void> {
+  load(options?: { deferActiveReconcile?: boolean }): Promise<void> {
     if (this.loaded) return Promise.resolve()
     if (this.loading) return this.loading
-    const loading = this.loadInner().finally(() => {
+    const loading = this.loadInner(options).finally(() => {
       if (this.loading === loading) this.loading = null
     })
     this.loading = loading
     return loading
   }
 
-  private async loadInner(): Promise<void> {
+  private async loadInner(options?: { deferActiveReconcile?: boolean }): Promise<void> {
     const file = await this.deps.file.load()
     for (const routine of file.routines) this.routines.set(routine.id, routine)
     if (this.deps.file.status === 'corrupt') {
@@ -387,14 +387,17 @@ export class RoutinesManager {
     } else if (this.deps.file.status === 'newer') {
       this.problem = { reason: 'newer', backup: null }
     }
-    // A run the last host left working is interrupted, as after a crash; nothing resumes it.
+    if (!options?.deferActiveReconcile) await this.reconcileActiveRuns()
+    this.loaded = true
+    this.settleOnce()
+  }
+
+  async reconcileActiveRuns(): Promise<void> {
     const active = await this.call('active', undefined).catch(() => [])
     const now = this.now()
     for (const run of active) {
       this.persist({ ...run, status: 'interrupted', endedAt: now, seen: false })
     }
-    this.loaded = true
-    this.settleOnce()
   }
 
   /**

@@ -42,6 +42,7 @@ import { readPublished } from '../plugins/local-package'
 import { MANIFEST_FILE, readPackage, safePackagePath, type PackageFile } from '../plugins/package'
 import { parseWorkflow, problemText } from '../workflow/format'
 import { frontmatter } from './frontmatter'
+import { parseServerJson, SERVER_JSON_MAX_BYTES } from './server-json'
 import { SKILL_FILE, SKILL_MD_BYTES, importedSkillFields } from './skill-catalog'
 import { commitAt, filesAt, treeAt } from './github-tree'
 import type { KeepArchive, UnpackedFile } from './skill-copies'
@@ -575,28 +576,49 @@ function inspectServerFile(
       problem: `Symlinks are not allowed (${linkFound})`,
     }
   }
-  try {
-    const raw = JSON.parse(file.data.toString('utf8')) as unknown
-    if (!isRecord(raw)) throw new Error('server.json must be a JSON object')
-    const rawName = cleanText(raw.name)
-    const version = cleanText(raw.version)
-    const description = cleanText(raw.description)
-    const short = rawName ? (rawName.split('/').at(-1) ?? rawName) : fallbackName
-    const slug = toHandle(short)
-    const title = cleanText(raw.title) ?? displayTitle(slug || fallbackName)
-    const valid = Boolean(rawName && version)
+  if (file.data.length > SERVER_JSON_MAX_BYTES) {
     return {
       key: itemKey('mcp-server', subpath),
       kind: 'mcp-server',
-      name: title,
-      slug,
-      version,
-      description,
+      name: fallbackName,
+      version: null,
+      description: null,
       subpath,
       isFile,
+      valid: false,
+      problem: 'server.json exceeds size limit.',
+    }
+  }
+  try {
+    const raw = JSON.parse(file.data.toString('utf8').replace(/^\uFEFF/, '')) as unknown
+    const parsed = parseServerJson(raw, fallbackName)
+    if (!parsed.ok) {
+      return {
+        key: itemKey('mcp-server', subpath),
+        kind: 'mcp-server',
+        name: parsed.name,
+        ...(parsed.slug !== undefined ? { slug: parsed.slug } : {}),
+        version: parsed.version,
+        description: parsed.description,
+        subpath,
+        isFile,
+        summary: { fileCount: 1, bytes: file.data.length },
+        valid: false,
+        problem: parsed.problem,
+      }
+    }
+    return {
+      key: itemKey('mcp-server', subpath),
+      kind: 'mcp-server',
+      name: parsed.name,
+      slug: parsed.slug,
+      version: parsed.version,
+      description: parsed.description,
+      subpath,
+      isFile,
+      mcpConfigText: parsed.configText,
       summary: { fileCount: 1, bytes: file.data.length },
-      valid,
-      ...(valid ? {} : { problem: 'server.json requires name and version' }),
+      valid: true,
     }
   } catch (error) {
     return {
@@ -1502,7 +1524,23 @@ async function inspectSingleLocalPackageDir(
     return item
   }
   if (hasServer) {
-    const data = await readFile(at('server.json'))
+    const serverPath = at('server.json')
+    const stat = await lstat(serverPath)
+    if (stat.size > SERVER_JSON_MAX_BYTES) {
+      return {
+        key: itemKey('mcp-server', subpath),
+        kind: 'mcp-server',
+        name: fallbackName,
+        version: null,
+        description: null,
+        subpath,
+        localPath: dir,
+        isFile: false,
+        valid: false,
+        problem: 'server.json exceeds size limit.',
+      }
+    }
+    const data = await readFile(serverPath)
     const item = inspectServerFile({ path: 'server.json', data }, subpath, fallbackName, null)
     item.localPath = dir
     return item
@@ -1540,6 +1578,35 @@ function zipSkillItems(files: readonly { path: string; data: Buffer }[]): Market
         .filter((file) => within(dir, file.path))
         .map((file) => ({ ...file, path: file.path.slice(dir.length + 1) }))
       return inspectSkillFiles(own, dir, path.posix.basename(dir), null)
+    })
+}
+
+/** The `server.json` files in folders of an unpacked archive, as deep as in a local folder. */
+function zipServerItems(
+  files: readonly { path: string; data: Buffer }[],
+  archivePath: string,
+): MarketInspectItem[] {
+  const pluginRoots = files.flatMap(({ path: file }) => {
+    const parts = file.split('/')
+    return parts.pop() === MANIFEST_FILE ? [parts.join('/')] : []
+  })
+  const entries = files.flatMap((file) => {
+    const parts = file.path.split('/')
+    if (parts.pop() !== 'server.json') return []
+    if (parts.length === 0 || parts.length > MAX_LOCAL_DEPTH) return []
+    if (parts.some((part) => part.startsWith('.') || IGNORED_DIRS.has(part))) return []
+    const dir = parts.join('/')
+    if (pluginRoots.some((root) => root !== '' && within(root, dir))) return []
+    return [{ dir, file }]
+  })
+  const dirs = entries.map((entry) => entry.dir)
+  return entries
+    .filter(({ dir }) => !dirs.some((outer) => dir !== outer && within(outer, dir)))
+    .slice(0, MAX_DISCOVER_ITEMS)
+    .map(({ dir, file }) => {
+      const item = inspectServerFile(file, dir, path.posix.basename(dir), null, true)
+      item.localPath = archivePath
+      return item
     })
 }
 
@@ -1761,9 +1828,11 @@ async function inspectLocalFile(
       return { items: [item] }
     }
     const nested = nestedPluginsItem(files, fallback)
+    const zipServers = zipServerItems(files, targetPath)
     const items = [...(nested ? [nested] : []), ...zipSkillItems(files)]
     const kept = await keepZipItems(targetPath, fallback, files, items, keep)
-    return { items: kept, ...(kept.length === 0 ? { problem: t('plugins.zipEmpty') } : {}) }
+    const all = [...kept, ...zipServers]
+    return { items: all, ...(all.length === 0 ? { problem: t('plugins.zipEmpty') } : {}) }
   }
 
   return { items: [] }
