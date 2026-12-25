@@ -43,7 +43,7 @@ func effectivePort(u *url.URL) string {
 }
 
 func sameOrigin(a, b *url.URL) bool {
-	if a == nil || b == nil {
+	if a == nil || b == nil || a.Hostname() == "" {
 		return false
 	}
 	return strings.EqualFold(a.Scheme, b.Scheme) &&
@@ -51,21 +51,43 @@ func sameOrigin(a, b *url.URL) bool {
 		effectivePort(a) == effectivePort(b)
 }
 
-func allSameOrigin(via []*http.Request, next *url.URL) bool {
+// sameOrUpgradedOrigin returns true when a redirect stays on the same origin or upgrades the same
+// hostname from default-port http (80) to default-port https (443).
+func sameOrUpgradedOrigin(from, to *url.URL) bool {
+	if sameOrigin(from, to) {
+		return true
+	}
+	if from == nil || to == nil || from.Hostname() == "" {
+		return false
+	}
+	return strings.EqualFold(from.Scheme, "http") &&
+		strings.EqualFold(to.Scheme, "https") &&
+		strings.EqualFold(from.Hostname(), to.Hostname()) &&
+		effectivePort(from) == "80" &&
+		effectivePort(to) == "443"
+}
+
+func allHopsTrusted(via []*http.Request, next *url.URL) bool {
 	if len(via) == 0 || next == nil {
 		return false
 	}
-	for _, prev := range via {
-		if prev == nil || !sameOrigin(prev.URL, next) {
+	prev := via[0]
+	if prev == nil || prev.URL == nil {
+		return false
+	}
+	for _, cur := range via[1:] {
+		if cur == nil || !sameOrUpgradedOrigin(prev.URL, cur.URL) {
 			return false
 		}
+		prev = cur
 	}
-	return true
+	return sameOrUpgradedOrigin(prev.URL, next)
 }
 
 // makeUpstreamCheckRedirect keeps credentials and request bodies only when every hop stays on the
-// same origin; across origins or scheme changes, it strips credential and lease headers and refuses
-// to resend a request body.
+// same origin or upgrades the same host from default-port http to https; across hosts, non-default
+// ports, or scheme downgrades, it strips credential and lease headers and refuses to resend a
+// request body.
 func makeUpstreamCheckRedirect(leaseHeaders map[string]string) func(*http.Request, []*http.Request) error {
 	extra := make(map[string]struct{}, len(leaseHeaders))
 	for k := range leaseHeaders {
@@ -82,11 +104,11 @@ func makeUpstreamCheckRedirect(leaseHeaders map[string]string) func(*http.Reques
 		if scheme != "http" && scheme != "https" {
 			return fmt.Errorf("unsupported redirect scheme %q", req.URL.Scheme)
 		}
-		if allSameOrigin(via, req.URL) {
+		if allHopsTrusted(via, req.URL) {
 			return nil
 		}
 		if (req.Body != nil && req.Body != http.NoBody) || req.ContentLength > 0 {
-			return fmt.Errorf("refusing redirect with request body across origins or scheme change")
+			return fmt.Errorf("refusing redirect with request body across hosts, non-default ports, or scheme downgrade")
 		}
 		for k := range req.Header {
 			lower := strings.ToLower(strings.TrimSpace(k))
