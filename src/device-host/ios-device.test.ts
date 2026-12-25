@@ -414,6 +414,140 @@ describe('IosDeviceDriver lifecycle', () => {
       vi.useRealTimers()
     }
   })
+
+  it('times out with start_timeout and stops a stuck helper on both modern and pre-iOS 27 paths', async () => {
+    vi.useFakeTimers()
+    try {
+      for (const osVersion of ['27.0', '18.5']) {
+        const child = createFakeProcess()
+        const driver = new IosDeviceDriver('00008130-STUCK', osVersion, null, {}, () => undefined, {
+          mountDdi: vi.fn(async () => undefined),
+          helperPath: vi.fn(async () =>
+            osVersion === '27.0' ? '/helpers/kettu-ios-device' : '/helpers/kettu-ios-usb-capture',
+          ),
+          spawn: vi.fn(() => child),
+          startTimeoutMs: 50,
+          stopGraceMs: 15,
+        })
+        const events = createDriverEvents()
+
+        const starting = driver.start(events)
+        const expectation = expect(starting).rejects.toSatisfy(
+          (error: unknown) =>
+            error instanceof DriverError &&
+            error.code === 'start_timeout' &&
+            error.message.toLowerCase().includes('phone'),
+        )
+        await vi.advanceTimersByTimeAsync(50)
+        await vi.advanceTimersByTimeAsync(20)
+        await expectation
+
+        expect(child.stdin.end).toHaveBeenCalledTimes(1)
+        expect(child.kill).toHaveBeenCalledWith('SIGKILL')
+        expect(events.ended).not.toHaveBeenCalled()
+      }
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('does not count DDI mount duration against the helper startup timeout', async () => {
+    vi.useFakeTimers()
+    try {
+      const child = createFakeProcess()
+      const mountDdi = vi.fn(
+        () =>
+          new Promise<void>((resolve) => {
+            setTimeout(resolve, 120)
+          }),
+      )
+      const spawn = vi.fn(() => {
+        setTimeout(() => {
+          child.stdout.emit('data', statusFrame({ type: 'ready' }))
+        }, 20)
+        return child
+      })
+      const driver = new IosDeviceDriver('00008130-DDI-SLOW', '27.0', null, {}, () => undefined, {
+        mountDdi,
+        helperPath: vi.fn(async () => '/helpers/kettu-ios-device'),
+        spawn,
+        startTimeoutMs: 50,
+        stopGraceMs: 15,
+      })
+      const events = createDriverEvents()
+
+      const starting = driver.start(events)
+      await vi.advanceTimersByTimeAsync(150)
+      await expect(starting).resolves.toBeUndefined()
+      expect(spawn).toHaveBeenCalledTimes(1)
+      expect(child.stdin.end).not.toHaveBeenCalled()
+      expect(child.kill).not.toHaveBeenCalled()
+
+      // Startup timer must have been cleared on ready, so advancing well past it keeps running.
+      await vi.advanceTimersByTimeAsync(500)
+      expect(child.stdin.end).not.toHaveBeenCalled()
+      expect(child.kill).not.toHaveBeenCalled()
+      expect(events.ended).not.toHaveBeenCalled()
+
+      child.emit('exit', 0, null)
+      await driver.stop()
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('clears the startup timer when start() fails early or is stopped', async () => {
+    vi.useFakeTimers()
+    try {
+      // Early error frame clears the timer.
+      const erroredChild = createFakeProcess({ exitOnStdinEnd: true })
+      const erroredDriver = new IosDeviceDriver('00008130-ERR', '27.0', null, {}, () => undefined, {
+        mountDdi: vi.fn(async () => undefined),
+        helperPath: vi.fn(async () => '/helpers/kettu-ios-device'),
+        spawn: vi.fn(() => {
+          queueMicrotask(() => {
+            erroredChild.stdout.emit(
+              'data',
+              statusFrame({ type: 'error', code: 'not-paired', message: 'not paired' }),
+            )
+          })
+          return erroredChild
+        }),
+        startTimeoutMs: 50,
+        stopGraceMs: 15,
+      })
+      await expect(erroredDriver.start(createDriverEvents())).rejects.toMatchObject({
+        code: 'not-paired',
+      })
+      expect(vi.getTimerCount()).toBe(0)
+
+      // Calling stop() while waiting for ready clears the timer.
+      const stoppedChild = createFakeProcess({ exitOnStdinEnd: true })
+      const spawn = vi.fn(() => stoppedChild)
+      const stoppedDriver = new IosDeviceDriver(
+        '00008130-STOP',
+        '18.5',
+        null,
+        {},
+        () => undefined,
+        {
+          helperPath: vi.fn(async () => '/helpers/kettu-ios-usb-capture'),
+          spawn,
+          startTimeoutMs: 50,
+          stopGraceMs: 15,
+        },
+      )
+      const starting = stoppedDriver.start(createDriverEvents())
+      for (let i = 0; i < 10 && spawn.mock.calls.length === 0; i++) {
+        await Promise.resolve()
+      }
+      await stoppedDriver.stop()
+      await expect(starting).rejects.toMatchObject({ code: 'stopped' })
+      expect(vi.getTimerCount()).toBe(0)
+    } finally {
+      vi.useRealTimers()
+    }
+  })
 })
 
 function decodeWrittenFrames(stdin: FakeProcess['stdin']): Array<{ tag: number; body: unknown }> {
