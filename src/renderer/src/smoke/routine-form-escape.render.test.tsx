@@ -2,9 +2,12 @@ import { act, cleanup, fireEvent, render, screen } from '@testing-library/react'
 import { MotionGlobalConfig } from 'motion/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { newRoutineDraftKey } from '@shared/routine-new-draft'
+import type { Schedule } from '@shared/routines'
+import { nextRuns } from '@shared/schedule'
 import type { AgentId } from '@shared/thread'
 import { TooltipProvider } from '@renderer/components/ui/tooltip'
 import RoutinePage from '@renderer/features/routines/routine-page'
+import { ScheduleField } from '@renderer/features/routines/schedule-field'
 import { applyLanguage } from '@renderer/lib/i18n'
 import { dropFormDrafts } from '@renderer/stores/form-drafts'
 import { getNewRoutineDraft, useRoutinesStore } from '@renderer/stores/routines'
@@ -167,5 +170,97 @@ describe('new routine title Escape cancellation (#11484)', () => {
 
     expect(nameInput.value).toBe('')
     expect(getNewRoutineDraft(draftKey, undefined)).toBeNull()
+  })
+})
+
+describe('schedule field Escape after invalid time (#11483)', () => {
+  it('saves pending weekday changes when Escape restores a valid clock and keeps preview aligned', async () => {
+    // Friday 2026-12-25 10:00 UTC: Monday-only next run is Dec 28, adding Saturday moves it to Dec 26.
+    const fixedNow = Date.UTC(2026, 11, 25, 10, 0, 0)
+    vi.spyOn(Date, 'now').mockReturnValue(fixedNow)
+
+    const initial: Schedule = { kind: 'weekly', days: [1], time: '09:00', timeZone: 'UTC' }
+    let saved: Schedule = initial
+    const onSchedule = vi.fn((next: Schedule) => {
+      saved = next
+    })
+
+    const { rerender } = render(
+      <TooltipProvider>
+        <ScheduleField schedule={saved} saved={saved} timeZone="UTC" onSchedule={onSchedule} />
+      </TooltipProvider>,
+      guard.rootOptions,
+    )
+    await settle()
+
+    const timeInput = screen.getByLabelText<HTMLInputElement>('Time')
+    fireEvent.change(timeInput, { target: { value: '24:00' } })
+    fireEvent.keyDown(timeInput, { key: 'Enter' })
+    await settle()
+    expect(screen.getByRole('alert')).toBeTruthy()
+    expect(onSchedule).toHaveBeenCalledTimes(0)
+
+    // Select Saturday while time is invalid; save must wait until time is valid again.
+    fireEvent.click(screen.getByRole('button', { name: 'Saturday' }))
+    await settle()
+    expect(onSchedule).toHaveBeenCalledTimes(0)
+
+    // Refocus the time field and press Escape: time reverts to 09:00 and Saturday is saved once.
+    fireEvent.focus(timeInput)
+    fireEvent.keyDown(timeInput, { key: 'Escape' })
+    await settle()
+
+    expect(timeInput.value).toBe('09:00')
+    expect(screen.queryByRole('alert')).toBeNull()
+    expect(onSchedule).toHaveBeenCalledTimes(1)
+    expect(onSchedule).toHaveBeenCalledWith({
+      kind: 'weekly',
+      days: [1, 6],
+      time: '09:00',
+      timeZone: 'UTC',
+    })
+
+    rerender(
+      <TooltipProvider>
+        <ScheduleField schedule={saved} saved={saved} timeZone="UTC" onSchedule={onSchedule} />
+      </TooltipProvider>,
+    )
+    await settle()
+
+    const savedNext = nextRuns(saved, fixedNow, { count: 1, timeZone: 'UTC' })[0]!.at
+    expect(new Date(savedNext).toISOString()).toBe('2026-12-26T09:00:00.000Z')
+    expect(screen.getByRole('button', { name: 'Saturday' }).getAttribute('aria-pressed')).toBe(
+      'true',
+    )
+  })
+
+  it('does not trigger an extra save when Escape cancels an invalid time without other edits', async () => {
+    const fixedNow = Date.UTC(2026, 11, 25, 10, 0, 0)
+    vi.spyOn(Date, 'now').mockReturnValue(fixedNow)
+
+    const saved: Schedule = { kind: 'weekly', days: [1], time: '09:00', timeZone: 'UTC' }
+    const onSchedule = vi.fn()
+
+    render(
+      <TooltipProvider>
+        <ScheduleField schedule={saved} saved={saved} timeZone="UTC" onSchedule={onSchedule} />
+      </TooltipProvider>,
+      guard.rootOptions,
+    )
+    await settle()
+
+    const timeInput = screen.getByLabelText<HTMLInputElement>('Time')
+    fireEvent.change(timeInput, { target: { value: '24:00' } })
+    fireEvent.keyDown(timeInput, { key: 'Enter' })
+    await settle()
+    expect(screen.getByRole('alert')).toBeTruthy()
+
+    fireEvent.focus(timeInput)
+    fireEvent.keyDown(timeInput, { key: 'Escape' })
+    await settle()
+
+    expect(timeInput.value).toBe('09:00')
+    expect(screen.queryByRole('alert')).toBeNull()
+    expect(onSchedule).toHaveBeenCalledTimes(0)
   })
 })
