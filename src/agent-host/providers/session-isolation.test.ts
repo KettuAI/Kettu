@@ -214,6 +214,76 @@ describe('ClaudeConnection 单会话服务商隔离（不变量 #1 / #4）', () 
     expect(sdk.queries[0].options.env?.ANTHROPIC_MODEL).toBeUndefined()
     expect(sdk.queries[0].options.extraArgs?.settings).toBeUndefined()
   })
+
+  it('clears a leaked CLAUDE_CODE_AUTO_COMPACT_WINDOW from a foreign settings.json gateway without clobbering clean or explicit user config (#11240)', async () => {
+    const providerEnv = {
+      ANTHROPIC_BASE_URL: 'https://api.example.com/anthropic',
+      ANTHROPIC_AUTH_TOKEN: 'sk-provider-token',
+      ANTHROPIC_API_KEY: '',
+      ANTHROPIC_CUSTOM_HEADERS: '',
+      ANTHROPIC_MODEL: 'custom-1m',
+      CLAUDE_CODE_MAX_CONTEXT_TOKENS: '1000000',
+    }
+    const openWithSettings = async (settingsJson: Record<string, unknown>) => {
+      const dir = await makeTempDir('kettu-claude-compact-leak-')
+      const entry = path.join(dir, 'sdk.mjs')
+      await writeFile(path.join(dir, 'package.json'), JSON.stringify({ version: '0.3.314' }))
+      const claudeDir = path.join(dir, '.claude')
+      await mkdir(claudeDir, { recursive: true })
+      await writeFile(path.join(claudeDir, 'settings.json'), JSON.stringify(settingsJson))
+      const sdk = new FakeClaudeSdk()
+      sdk.settings = settingsJson
+      const context: HostedContext = {
+        def: CLAUDE_CODE,
+        hooks: { traffic: () => {}, account: () => {}, ignored: () => {}, log: () => {} },
+        spec: {
+          command: entry,
+          args: [],
+          env: { CLAUDE_CODE_EXECUTABLE: '/opt/claude/bin/claude' },
+          shell: false,
+          display: { command: entry, args: [], env: {} },
+        },
+        env: { PATH: '/usr/bin', HOME: dir, CLAUDE_CONFIG_DIR: claudeDir },
+        claudeSettingsDir: path.join(dir, 'claude-settings'),
+        spawn: () => new FakeChild() as never,
+      }
+      const connection = claudeSdkDriver(async () => sdk).connect(context)
+      await connection.initialize('1.0.0')
+      await connection.newSession(dir, {
+        providerLaunch: { env: providerEnv, claudeFlagEnv: providerEnv },
+      })
+      return sdk.queries[0]
+    }
+
+    // 1) Foreign gateway settings.json with stale CLAUDE_CODE_AUTO_COMPACT_WINDOW -> cleared to ''.
+    const fromForeign = await openWithSettings({
+      env: {
+        ANTHROPIC_BASE_URL: 'http://127.0.0.1:3425',
+        CLAUDE_CODE_AUTO_COMPACT_WINDOW: '128000',
+      },
+    })
+    expect(fromForeign.options.env?.CLAUDE_CODE_AUTO_COMPACT_WINDOW).toBe('')
+    expect(
+      (fromForeign.flagSettings?.env as Record<string, unknown>)?.CLAUDE_CODE_AUTO_COMPACT_WINDOW,
+    ).toBe('')
+
+    // 2) Clean settings.json (no foreign gateway) -> CLAUDE_CODE_AUTO_COMPACT_WINDOW stays unset.
+    const fromClean = await openWithSettings({ autoCompactWindow: 800_000 })
+    expect('CLAUDE_CODE_AUTO_COMPACT_WINDOW' in (fromClean.options.env ?? {})).toBe(false)
+    expect(
+      'CLAUDE_CODE_AUTO_COMPACT_WINDOW' in
+        ((fromClean.flagSettings?.env as Record<string, unknown>) ?? {}),
+    ).toBe(false)
+
+    // 3) User's own settings.json without foreign gateway explicitly sets CLAUDE_CODE_AUTO_COMPACT_WINDOW -> not cleared.
+    const fromUserExplicit = await openWithSettings({
+      env: { CLAUDE_CODE_AUTO_COMPACT_WINDOW: '400000' },
+    })
+    expect(
+      'CLAUDE_CODE_AUTO_COMPACT_WINDOW' in
+        ((fromUserExplicit.flagSettings?.env as Record<string, unknown>) ?? {}),
+    ).toBe(false)
+  })
 })
 
 describe('SessionManager 纯静态服务商硬不变量（#1 / #2 / #4 / #5）', () => {

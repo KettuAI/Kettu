@@ -864,13 +864,10 @@ export function buildSessionProviderLaunch(
         ANTHROPIC_DEFAULT_SONNET_MODEL: model,
         ANTHROPIC_DEFAULT_OPUS_MODEL: model,
         CLAUDE_CODE_SUBAGENT_MODEL: subagentModel,
-        ...(contextWindow
-          ? {
-              CLAUDE_CODE_MAX_CONTEXT_TOKENS: String(contextWindow),
-              CLAUDE_CODE_AUTO_COMPACT_WINDOW: String(contextWindow),
-            }
-          : // One in the user's own settings was written for another model.
-            { CLAUDE_CODE_MAX_CONTEXT_TOKENS: '' }),
+        // Set only the model's max context window here (empty when unknown so a window from
+        // another model's settings cannot leak). Leave CLAUDE_CODE_AUTO_COMPACT_WINDOW unset so
+        // Claude Code's native /autocompact command and autoCompactWindow settings keep working.
+        CLAUDE_CODE_MAX_CONTEXT_TOKENS: contextWindow ? String(contextWindow) : '',
       }
       return {
         env: claudeEnv,
@@ -1373,6 +1370,43 @@ export function buildOfficialClaudeIsolationEnv(
   return clear
 }
 
+function hasNonEmptyClaudeEnvVar(
+  settingsEnv: Record<string, unknown>,
+  shellEnv: Readonly<Env>,
+  key: string,
+  platform: Platform,
+): boolean {
+  const fromShell = getEnv(shellEnv, key, platform)
+  if (fromShell !== undefined && fromShell.trim() !== '') return true
+  if (platform !== 'win32') {
+    const value = settingsEnv[key]
+    return typeof value === 'string' && value.trim() !== ''
+  }
+  const upper = key.toUpperCase()
+  return Object.entries(settingsEnv).some(
+    ([name, value]) =>
+      name.toUpperCase() === upper && typeof value === 'string' && value.trim() !== '',
+  )
+}
+
+/**
+ * Clears a stale `CLAUDE_CODE_AUTO_COMPACT_WINDOW` left beside a non-official `ANTHROPIC_BASE_URL`
+ * in `~/.claude/settings.json` or the shell so another provider's cap cannot leak into a Kettu
+ * custom-provider session or block `/autocompact`. Leaves explicit user settings untouched when
+ * no foreign gateway base URL is present.
+ */
+export function buildForeignClaudeCompactWindowClear(
+  userSettings: Record<string, unknown>,
+  shellEnv: Readonly<Env>,
+  platform: Platform,
+): Record<string, string> {
+  if (!hasCustomClaudeBaseUrl(shellEnv, userSettings, platform)) return {}
+  const settingsEnv = isObject(userSettings.env) ? userSettings.env : {}
+  return hasNonEmptyClaudeEnvVar(settingsEnv, shellEnv, 'CLAUDE_CODE_AUTO_COMPACT_WINDOW', platform)
+    ? { CLAUDE_CODE_AUTO_COMPACT_WINDOW: '' }
+    : {}
+}
+
 /** 将 Kettu 托管的 OpenCode provider 条目无损合并进 `OPENCODE_CONFIG_CONTENT`（保留 skills 等其它键）。 */
 export function mergeOpenCodeConfigContent(
   existingContent: string | undefined,
@@ -1483,7 +1517,7 @@ export async function writeTerminalProviderConfig(
             },
             {
               path: ['env', 'CLAUDE_CODE_AUTO_COMPACT_WINDOW'],
-              value: contextWindow ? String(contextWindow) : undefined,
+              value: undefined,
             },
           ]
           return applyJsoncChanges(text, changes)
