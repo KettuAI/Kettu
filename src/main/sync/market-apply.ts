@@ -25,16 +25,22 @@ export interface PendingSkillRefUpsert {
 }
 
 /**
- * The name to show that a kept skill has on this device. It is not synced, since a version that
- * does not know it would send the skill back without it.
+ * What a kept skill has on this device alone: the name to show and the projects it goes to, which
+ * are folders here. They are not synced, since a version that does not know them would send the
+ * skill back without them.
  */
-function localDisplayName(
+function localParts(
   list: readonly MarketSkill[],
   id: string,
   name: string,
-): Pick<MarketSkill, 'displayName'> {
-  const displayName = list.find((skill) => skill.id === id && skill.name === name)?.displayName
-  return displayName === undefined ? {} : { displayName }
+): Pick<MarketSkill, 'displayName' | 'projects'> {
+  const kept = list.find((skill) => skill.id === id)
+  return {
+    ...(kept?.displayName !== undefined && kept.name === name
+      ? { displayName: kept.displayName }
+      : {}),
+    ...(kept?.projects ? { projects: structuredClone(kept.projects) } : {}),
+  }
 }
 
 /**
@@ -132,7 +138,7 @@ export function applySyncedSkillRefUpserts(params: {
     const nextEntry: MarketSkill = {
       id: skillItem.id,
       name: skillItem.name,
-      ...localDisplayName(list, skillItem.id, skillItem.name),
+      ...localParts(list, skillItem.id, skillItem.name),
       description: skillItem.description,
       source: skillItem.source,
       origin: skillItem.origin,
@@ -262,7 +268,7 @@ export async function applySyncedCustomSkillUpserts(params: {
       const entry: MarketSkill = {
         id: applied.id,
         name: applied.name,
-        ...localDisplayName(list, applied.id, applied.name),
+        ...localParts(list, applied.id, applied.name),
         description: applied.description,
         source: 'local',
         origin: applied.managedDir,

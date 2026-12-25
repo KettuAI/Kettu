@@ -5,6 +5,7 @@ import type {
   SessionSummary,
 } from './agent-host'
 import type { NoProject } from './no-project'
+import { hostOfSessionKey, rawSessionId } from './session-keys'
 
 export type PinnableSession = Pick<SessionSummary, 'pinnedAt' | 'pinScope'> & {
   scratch?: boolean
@@ -165,14 +166,21 @@ export function compareSortableSidebarRows(
       if (id !== undefined && !rank.has(id)) rank.set(id, i)
     }
   }
+  const rankOf = (id: string): number | undefined => {
+    if (!rank) return undefined
+    const exact = rank.get(id)
+    if (exact !== undefined) return exact
+    if (hostOfSessionKey(id) !== null) return rank.get(rawSessionId(id))
+    return undefined
+  }
   const collator = mode === 'name' ? nameCollatorFor(locale) : null
 
   return (a, b) => {
     if (a.projectPinned !== b.projectPinned) return a.projectPinned ? -1 : 1
     if (a.projectPinned && b.projectPinned) {
       if (mode === 'custom' && rank) {
-        const ra = rank.get(a.id)
-        const rb = rank.get(b.id)
+        const ra = rankOf(a.id)
+        const rb = rankOf(b.id)
         if (ra !== undefined && rb !== undefined) return ra - rb
         if (ra !== undefined) return -1
         if (rb !== undefined) return 1
@@ -188,8 +196,8 @@ export function compareSortableSidebarRows(
     }
     if (mode === 'custom') {
       if (rank) {
-        const ra = rank.get(a.id)
-        const rb = rank.get(b.id)
+        const ra = rankOf(a.id)
+        const rb = rankOf(b.id)
         if (ra !== undefined && rb !== undefined) return ra - rb
         if (ra !== undefined) return unlistedPlacement === 'top' ? 1 : -1
         if (rb !== undefined) return unlistedPlacement === 'top' ? -1 : 1

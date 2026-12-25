@@ -2,8 +2,9 @@
 // storage, and a host must not archive a session the user has begun to write in.
 
 import { isTrackableSessionDraftId, NEW_SESSION_DRAFT_PREFIX } from '@shared/sidebar-drafts'
+import { hostOfSessionKey } from '@shared/session-keys'
 import { draftedIds, subscribeDraftedIds } from '@renderer/features/session/composer/drafts'
-import { hostAt, sessionHost } from '@renderer/lib/host'
+import { hostAt, resolveSessionHost } from '@renderer/lib/host'
 
 const REPORT_DELAY_MS = 500
 const NEW_SUB_SESSION = `${NEW_SESSION_DRAFT_PREFIX}sub:`
@@ -13,15 +14,20 @@ const told = new Map<string | null, string | null>()
 let timer: ReturnType<typeof setTimeout> | null = null
 let subscribed = false
 
-/** The drafted sessions on the host, and those whose host is not known, which it passes over. */
+/** The drafted sessions owned by `hostId`, keeping host-scoped and local drafts strictly isolated. */
 function draftsFor(hostId: string | null): string[] {
   const ids = new Set<string>()
   for (const id of draftedIds()) {
     // A new sub-session being written keeps its parent.
     const sessionId = id.startsWith(NEW_SUB_SESSION) ? id.slice(NEW_SUB_SESSION.length) : id
     if (!isTrackableSessionDraftId(sessionId)) continue
-    const owner = sessionHost(sessionId)
-    if (owner === null || owner === hostId) ids.add(sessionId)
+    const embedded = hostOfSessionKey(sessionId)
+    if (embedded !== null) {
+      if (embedded === hostId) ids.add(sessionId)
+      continue
+    }
+    const owner = resolveSessionHost(sessionId)
+    if (owner === hostId) ids.add(sessionId)
   }
   return [...ids].sort()
 }

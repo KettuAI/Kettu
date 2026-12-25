@@ -1433,6 +1433,68 @@ describe("a server's tools and projects in a patch", () => {
   })
 })
 
+describe("a skill's projects", () => {
+  const skill = {
+    id: 'github:owner/repo',
+    name: 'pdf',
+    description: 'Reads PDF files.',
+    source: 'github' as const,
+    origin: 'https://github.com/owner/repo',
+    version: null,
+    agents: 'all' as const,
+    on: true,
+  }
+  const projects = { mode: 'except' as const, paths: [resolve('/work/app')] }
+  const patch = (item: object) =>
+    validateSettingsPatch({ marketplace: { skillsEdit: { put: [item] } } })
+
+  it('are kept over a start, and are none for a skill saved before there were any', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'kettu-settings-skill-projects-'))
+    try {
+      const store = await SettingsStore.load(dir)
+      const other = { ...skill, id: 'github:owner/other', name: 'other' }
+      store.update(patch({ ...skill, projects }))
+      store.update(patch(other))
+      await store.flush()
+      expect((await SettingsStore.load(dir)).get().marketplace.skills).toEqual([
+        { ...skill, projects },
+        other,
+      ])
+    } finally {
+      await rm(dir, { recursive: true, force: true })
+    }
+  })
+
+  it('refuses a relative folder, an unknown mode and more than 200 folders', () => {
+    const many = Array.from({ length: 201 }, (_, index) => resolve(`/work/${index}`))
+    for (const bad of [
+      { mode: 'only', paths: ['work/app'] },
+      { mode: 'some', paths: [] },
+      { mode: 'only', paths: many },
+      { ...projects, extra: true },
+    ]) {
+      expect(() => patch({ ...skill, projects: bad })).toThrow()
+    }
+  })
+
+  it("can be chosen for a plugin's skill, whose other parts stay the plugin's", () => {
+    const own = {
+      ...skill,
+      id: 'plugin:p0123456789ab:pdf',
+      source: 'plugin' as const,
+      origin: 'kit',
+    }
+    const base = mergeSettings(
+      DEFAULT_SETTINGS,
+      { marketplace: { skills: [own] as never } },
+      { plugins: true },
+    )
+    const next = mergeSettings(base, patch({ ...own, description: 'Other.', projects }))
+    expect(next.marketplace.skills).toEqual([{ ...own, projects }])
+    expect(mergeSettings(next, patch(own)).marketplace.skills).toEqual([own])
+  })
+})
+
 describe('removing what a plugin brought', () => {
   const skill = {
     id: 'plugin:p0123456789ab:review',
@@ -6557,7 +6619,7 @@ describe('notifications.botWork setting (#5503)', () => {
     expect(DEFAULT_SETTINGS.usage.fromComputer).toBe(true)
   })
 
-  it("has a project's servers follow it to its new folder, once for each move", async () => {
+  it("has a project's servers and skills follow it to its new folder, once for each move", async () => {
     const dir = await mkdtemp(join(tmpdir(), 'kettu-settings-moves-'))
     const at = (name: string) => resolve('/w', name)
     const server = (id: string, mode: 'only' | 'except', project: string) => ({
@@ -6580,6 +6642,21 @@ describe('notifications.botWork setting (#5503)', () => {
       store.update({
         marketplace: {
           mcpEdit: { put: [server('p', 'only', 'app'), server('d', 'except', 'app-new')] },
+          skillsEdit: {
+            put: [
+              {
+                id: 'github:owner/repo',
+                name: 'pdf',
+                description: 'Reads PDF files.',
+                source: 'github',
+                origin: 'https://github.com/owner/repo',
+                version: null,
+                agents: 'all',
+                on: true,
+                projects: { mode: 'except', paths: [at('app')] },
+              },
+            ],
+          },
         },
       })
       const changes: string[][] = []
@@ -6597,6 +6674,10 @@ describe('notifications.botWork setting (#5503)', () => {
         ])
         expect(p!.spec).toMatchObject({ command: at('app'), args: [at('app')] })
         expect(d!.projects).toEqual({ mode: 'except', paths: [at('app'), at('app-2')] })
+        expect(store.get().marketplace.skills[0]!.projects).toEqual({
+          mode: 'except',
+          paths: [at('app-old')],
+        })
       }
       expect(() => store.update({ projectMoves: [] })).toThrow()
     } finally {

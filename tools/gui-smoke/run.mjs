@@ -180,6 +180,7 @@ try {
   await walkPages()
   await walkMarketplace()
   await walkBotSettings()
+  await walkProjectSettings()
   await walkSessionImport()
   await walkComposerMenus()
   await walkSettings()
@@ -294,6 +295,34 @@ async function walkBotSettings() {
     await page.keyboard.press('Escape')
     await page.keyboard.press('Escape')
     await page.locator('.kbt-dialog').waitFor({ state: 'detached' })
+  })
+}
+
+/** Every page of a project's settings, from its menu in the sidebar. */
+async function walkProjectSettings() {
+  await step('project settings: open', async () => {
+    const project = join(root, 'settings-project')
+    mkdirSync(project, { recursive: true })
+    spawnSync('git', ['init', '--quiet', project])
+    await page.evaluate(
+      (path) => /** @type {any} */ (window).kettu.agents.request('projects.add', { path }),
+      project,
+    )
+    await page
+      .locator('[data-project-row]', { hasText: 'settings-project' })
+      .first()
+      .click({ button: 'right' })
+    await page.locator('[data-project-settings-item]').click()
+    await page.locator('.kettu-ps__nav [data-page="worktrees"]').waitFor()
+  })
+  for (const id of ['folders', 'skills', 'mcp', 'worktrees', 'general']) {
+    await step(`project settings: ${id}`, async () => {
+      await page.locator(`.kettu-ps__nav [data-page="${id}"]`).click()
+    })
+  }
+  await step('project settings: close', async () => {
+    await page.keyboard.press('Escape')
+    await page.locator('.kettu-ps').waitFor({ state: 'detached' })
   })
 }
 

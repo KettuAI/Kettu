@@ -19,6 +19,7 @@ import {
   resolveDelegatedTargetHostId,
   resolveRemoteDispatchTargetHostId,
 } from './cross-host-delegation'
+import { rawSessionId } from './session-keys'
 
 /** Maximum number of distinct sessions referenced in a single message. */
 export const SESSION_MENTION_LIMIT = 12
@@ -280,7 +281,7 @@ function inferProjectName(projectPath: string): string {
 
 function formatSessionMentionLine(ref: SessionMentionRef): string {
   const title = escapeLinkLabel(ref.title)
-  const sessionId = sanitizeCodeValue(ref.sessionId)
+  const sessionId = sanitizeCodeValue(rawSessionId(ref.sessionId))
   const project = sanitizeCodeValue(ref.projectPath) || 'none'
   const encodedId = encodeURIComponent(sessionId)
   const hostPart = ref.hostId !== null ? `, \`host\`: \`${sanitizeCodeValue(ref.hostId)}\`` : ''

@@ -9,8 +9,6 @@ import {
   type PointerEvent,
   type ReactNode,
 } from 'react'
-import { PartBoundary } from '@renderer/components/part-boundary'
-import { lazyPart } from '@renderer/components/lazy-part'
 import { ArrowDown01Icon, MoreHorizontalIcon } from '@hugeicons/core-free-icons'
 import { AnimatePresence } from 'motion/react'
 import { useTranslation } from 'react-i18next'
@@ -128,9 +126,6 @@ import { useViewFold } from './view-fold'
 import { UnreadHosts } from './unread-hosts'
 
 // Not among the code that every start reads.
-const EditProjectDialog = lazyPart(() =>
-  import('./edit-project').then((m) => ({ default: m.EditProjectDialog })),
-)
 
 const EMPTY_PROJECT_GROUPS: readonly ProjectGroupModel[] = []
 
@@ -625,7 +620,6 @@ export function ActivityPanel() {
   })
 
   // Shared project dialogs (same single-instance pattern as SidebarList).
-  const [editing, setEditing] = useState<{ path: string; open: boolean } | null>(null)
   const [archiving, setArchiving] = useState<{
     project: Project
     initialWork?: ProjectArchiveWorkState
@@ -646,10 +640,6 @@ export function ActivityPanel() {
       }),
     [],
   )
-  const editProject = useCallback(
-    (project: Project) => setEditing({ path: project.path, open: true }),
-    [],
-  )
   const archiveProject = useCallback((project: Project) => {
     void archiveProjectWithCheck(project, (target, initialWork) =>
       setArchiving({ project: target, initialWork, open: true }),
@@ -667,9 +657,6 @@ export function ActivityPanel() {
     },
     [hosts],
   )
-  const editingProject = editing
-    ? (projects.find((item) => item.path === editing.path) ?? null)
-    : null
 
   const canSortPinned = canSortPinnedSessions(noProjects[noProjectKey(null)])
   const hasPinnedRows = useHasPinnedRows(shownHostList, projects)
@@ -839,7 +826,6 @@ export function ActivityPanel() {
         project={project}
         hint={project ? nameHints.get(project.path) : undefined}
         shownBotIds={shownBotIds}
-        onEdit={editProject}
         onImport={importSessions}
         onArchive={archiveProject}
         onRemove={removeProject}
@@ -850,15 +836,7 @@ export function ActivityPanel() {
         handleRef={handleRef}
       />
     ),
-    [
-      nameHints,
-      shownBotIds,
-      editProject,
-      importSessions,
-      archiveProject,
-      removeProject,
-      createGroup,
-    ],
+    [nameHints, shownBotIds, importSessions, archiveProject, removeProject, createGroup],
   )
   const projectsHeadingMenu = () => (
     <ProjectsHeadingMenuItems
@@ -1120,7 +1098,6 @@ export function ActivityPanel() {
                             nameHints={nameHints}
                             shownBotIds={shownBotIds}
                             statusMatches={statusMatches}
-                            onEdit={editProject}
                             onImport={importSessions}
                             onArchive={archiveProject}
                             onRemove={removeProject}
@@ -1144,7 +1121,6 @@ export function ActivityPanel() {
                               nameHints={nameHints}
                               shownBotIds={shownBotIds}
                               statusMatches={statusMatches}
-                              onEdit={editProject}
                               onImport={importSessions}
                               onArchive={archiveProject}
                               onRemove={removeProject}
@@ -1174,7 +1150,6 @@ export function ActivityPanel() {
                               nameHints={nameHints}
                               shownBotIds={shownBotIds}
                               statusMatches={statusMatches}
-                              onEdit={editProject}
                               onImport={importSessions}
                               onArchive={archiveProject}
                               onRemove={removeProject}
@@ -1200,16 +1175,6 @@ export function ActivityPanel() {
         <HostFootBar />
       </div>
 
-      {editing && editingProject && (
-        <PartBoundary>
-          <EditProjectDialog
-            project={editingProject}
-            open={editing.open}
-            onOpenChange={(open) => setEditing(open ? editing : { ...editing, open: false })}
-            onRequestRemove={removeProject}
-          />
-        </PartBoundary>
-      )}
       {archiving && (
         <ArchiveProjectDialog
           project={archiving.project}

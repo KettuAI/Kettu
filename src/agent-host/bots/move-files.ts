@@ -46,9 +46,10 @@ function compareNames(a: string, b: string): number {
   return a < b ? -1 : a > b ? 1 : 0
 }
 
+const MAX_MOVE_SEGMENT_LEN = 255
 const WINDOWS_FORBIDDEN_CHARS = /[<>:"|?*]/
 const WINDOWS_RESERVED_NAME_RE =
-  /^(?:con|prn|aux|nul|com[1-9\u00b9\u00b2\u00b3]|lpt[1-9\u00b9\u00b2\u00b3])(?:[ ]*\.|$)/i
+  /^(?:con|prn|aux|nul|conin\$|conout\$|clock\$|com[1-9\u00b9\u00b2\u00b3]|lpt[1-9\u00b9\u00b2\u00b3])(?:[ ]*\.|$)/i
 
 function hasControlChar(part: string): boolean {
   for (let i = 0; i < part.length; i++) {
@@ -68,6 +69,11 @@ function movePathIssue(relPath: string, platform: Platform = 'linux'): string | 
     if (part.length === 0 || part === '.' || part === '..' || /^[a-z]:$/i.test(part)) {
       return `Unsafe path in moved files: ${relPath}`
     }
+    const utf16Limit = platform === 'win32' || platform === 'darwin'
+    const segmentLen = utf16Limit ? part.length : Buffer.byteLength(part, 'utf8')
+    if (segmentLen > MAX_MOVE_SEGMENT_LEN) {
+      return `Path segment exceeds ${MAX_MOVE_SEGMENT_LEN} ${utf16Limit ? 'UTF-16 code units' : 'UTF-8 bytes'}: ${relPath}`
+    }
     if (platform === 'win32') {
       if (part.endsWith('.') || part.endsWith(' ')) {
         return `Path segment cannot end with a period or space on Windows: ${relPath}`
@@ -83,11 +89,28 @@ function movePathIssue(relPath: string, platform: Platform = 'linux'): string | 
   return null
 }
 
+function isAscii(value: string): boolean {
+  for (let i = 0; i < value.length; i++) {
+    if (value.charCodeAt(i) > 0x7f) return false
+  }
+  return true
+}
+
+function foldCaseUnicode(value: string): string {
+  // Fast path for ASCII-only paths.
+  if (isAscii(value)) return value.toLowerCase()
+  let out = ''
+  for (const ch of value.normalize('NFC').toLowerCase()) {
+    // Keep U+0131 (dotless i) distinct per default Unicode CaseFolding; per-code-point
+    // upper->lower folds long s, final sigma, sharp s, micro sign and ligatures without context.
+    out += ch === '\u0131' ? ch : ch.toUpperCase().toLowerCase()
+  }
+  return out.normalize('NFC')
+}
+
 /** Canonical comparison key for `relPath` under the target platform's filesystem semantics. */
 export function canonicalMovePath(relPath: string, platform: Platform): string {
-  return platform === 'win32' || platform === 'darwin'
-    ? relPath.normalize('NFC').toLowerCase()
-    : relPath
+  return platform === 'win32' || platform === 'darwin' ? foldCaseUnicode(relPath) : relPath
 }
 
 /** Whether a path from another computer stays inside and is valid for the folder on `platform`. */
@@ -242,6 +265,9 @@ export async function writeMoveFiles(
   options?: WriteMoveFilesOptions,
 ): Promise<void> {
   validateMoveFiles(files, options)
+  for (const file of files) {
+    await assertNoSymlinkParents(root, file.path)
+  }
 
   const platform = options?.platform ?? 'linux'
   const makeSymlink = options?.createSymlink ?? ((target, linkPath) => symlink(target, linkPath))

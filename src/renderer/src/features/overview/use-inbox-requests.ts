@@ -9,7 +9,7 @@ import type { ThreadEntry, ThreadState } from '@shared/thread'
 import type { WorkflowSuggestion } from '@shared/workflow'
 import { createConcurrencyQueue } from '@renderer/lib/async-queue'
 import { openBotChat } from '@renderer/features/bots/open-bot-chat'
-import { errorMessage, host } from '@renderer/lib/host'
+import { errorMessage, host, resolveRecordTargetHost, sessionKeyForHost } from '@renderer/lib/host'
 import { hostOfPath } from '@renderer/lib/host-paths'
 import { isAway, useHostsStore } from '@renderer/stores/hosts'
 import { revealMessage } from '@renderer/stores/reveal'
@@ -363,17 +363,30 @@ export function useInboxRequests(
     }
     for (let i = 0; i < waitingSessions.length; i++) {
       const summary = waitingSessions[i]!
+      const summaryHost = hostOfPath(summary.projectPath)
       const bucket = buckets[summary.id]
       const replicaState = waitingReplicaStates[i]
       if (bucket) {
         for (const rawEntry of bucket.entries) {
           const liveEntry = replicaState?.byId[rawEntry.id] ?? rawEntry
-          if (liveEntry.kind === 'bot_work_request') ids.add(liveEntry.workSessionId)
+          if (liveEntry.kind === 'bot_work_request') {
+            const workId = sessionKeyForHost(
+              liveEntry.workSessionId,
+              resolveRecordTargetHost(summaryHost, liveEntry.workHostId),
+            )
+            if (workId) ids.add(workId)
+          }
         }
       }
       if (replicaState) {
         for (const entry of waitingEntriesOfReplica(replicaState)) {
-          if (entry.kind === 'bot_work_request') ids.add(entry.workSessionId)
+          if (entry.kind === 'bot_work_request') {
+            const workId = sessionKeyForHost(
+              entry.workSessionId,
+              resolveRecordTargetHost(summaryHost, entry.workHostId),
+            )
+            if (workId) ids.add(workId)
+          }
         }
       }
     }
@@ -437,10 +450,14 @@ export function useInboxRequests(
           // bot_work 的工具权限由 Bot 接管或上报到 bot_main 呈现，此处仅保留非工具直审项（站点/应用/设备/控制等）。
           if (summary.origin === 'bot_work' && liveEntry.kind === 'tool') continue
           if (!isEntryWaiting(liveEntry)) continue
-          const workSummary =
+          const workId =
             liveEntry.kind === 'bot_work_request'
-              ? referencedSessions[liveEntry.workSessionId]
-              : undefined
+              ? sessionKeyForHost(
+                  liveEntry.workSessionId,
+                  resolveRecordTargetHost(hostOfPath(summary.projectPath), liveEntry.workHostId),
+                )
+              : null
+          const workSummary = workId ? referencedSessions[workId] : undefined
           const item = entryToInboxItem(
             liveEntry,
             summary,
@@ -469,8 +486,14 @@ export function useInboxRequests(
           const key = `${summary.id}:${entry.id}`
           if (seenKeys.has(key)) continue
           if (summary.origin === 'bot_work' && entry.kind === 'tool') continue
-          const workSummary =
-            entry.kind === 'bot_work_request' ? referencedSessions[entry.workSessionId] : undefined
+          const workId =
+            entry.kind === 'bot_work_request'
+              ? sessionKeyForHost(
+                  entry.workSessionId,
+                  resolveRecordTargetHost(hostOfPath(summary.projectPath), entry.workHostId),
+                )
+              : null
+          const workSummary = workId ? referencedSessions[workId] : undefined
           const item = entryToInboxItem(entry, summary, bucket?.askedAt[entry.id], workSummary)
           if (!item) continue
           seenKeys.add(item.key)

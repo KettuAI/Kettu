@@ -60,7 +60,11 @@ import {
   type BotView,
   type BotWorkPermissionAnswer,
 } from '@shared/bots'
-import { BOT_GRANT_INPUT_SCHEMA, parseBotGrantInput } from '@shared/bot-grant-schema'
+import {
+  BOT_GRANT_INPUT_SCHEMA,
+  isSshReadGrantInput,
+  parseBotGrantInput,
+} from '@shared/bot-grant-schema'
 import type { BotToolLibrary } from '@shared/bot-tools'
 import { isNonPrivilegeSelfUpdate } from './self-update'
 import {
@@ -351,8 +355,9 @@ const BOT_FIELDS_SCHEMA: Record<string, object> = {
     maxItems: BOT_MAX_GRANTS,
     description:
       'Everything the Bot may touch, each at a level: projects, folders and whole computers on ' +
-      'any paired computer, and Kettu-managed SSH servers. Replaces the whole list. Agents, MCP ' +
-      'servers, skills, network and the browser are not grants.',
+      'any paired computer, and Kettu-managed SSH servers (level "exec" only; SSH grants give ' +
+      'full access on the server). Replaces the whole list. Agents, MCP servers, skills, network ' +
+      'and the browser are not grants.',
   },
   maxConcurrent: {
     type: ['integer', 'null'],
@@ -1526,12 +1531,18 @@ function parseGrantsArg(
   }
   const parsed: BotGrant[] = []
   for (const item of value) {
+    if (isSshReadGrantInput(item)) {
+      throw new Refusal(
+        'SSH grants do not support level "read" because a granted SSH server gives full command ' +
+          'access. Confirm with the user and use level "exec", or omit the SSH grant.',
+      )
+    }
     const validated = parseBotGrantInput(item, existingMcpGrants)
     if (!validated.ok) {
       throw new Refusal(
         'Each grant must be { kind: "project" | "folder", hostId, path, level }, ' +
           '{ kind: "computer", hostId, level } with level read, write, commands or full, or ' +
-          '{ kind: "ssh", serverId, level } with level read or exec.',
+          '{ kind: "ssh", serverId, level } with level exec (full access on the granted server).',
       )
     }
     parsed.push(validated.grant)

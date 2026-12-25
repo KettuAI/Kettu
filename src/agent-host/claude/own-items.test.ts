@@ -2,7 +2,7 @@ import { mkdir } from 'node:fs/promises'
 import path from 'node:path'
 import { expect, it } from 'vitest'
 import { tempFolder } from '../testing/temp'
-import { ownItemsOff } from './own-items'
+import { linkedSkillsOff, ownItemsOff } from './own-items'
 
 it("turns off the user's own skills and plugins by name, and leaves the project's on", async () => {
   const home = await tempFolder('kettu-own-items-')
@@ -36,4 +36,12 @@ it("turns off the user's own skills and plugins by name, and leaves the project'
       'design@synced': false,
     },
   })
+})
+
+it("turns off the terminal's links by name, but never a name the project has itself", async () => {
+  const cwd = path.resolve('/work/app')
+  const links = ['pdf', 'both'].map((name) => path.resolve('/home/.claude/skills', name))
+  const names = async (dir: string) => (dir === path.join(cwd, '.agents', 'skills') ? ['both'] : [])
+  expect(await linkedSkillsOff(cwd, links, names)).toEqual({ skillOverrides: { pdf: 'off' } })
+  expect(await linkedSkillsOff(cwd, links.slice(1), names)).toEqual({})
 })

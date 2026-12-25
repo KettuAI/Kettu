@@ -22,8 +22,14 @@ import { HostIcon } from '@renderer/features/settings/remote-parts'
 import { Glyph } from '@renderer/features/shell/glyph'
 import { CopyWorkSessionDialog } from '@renderer/features/bots/copy-work-session-dialog'
 import { SourceKindBadge } from '@renderer/features/bots/source-kind-badge'
-import { botHost, errorMessage } from '@renderer/lib/host'
-import { onHost } from '@renderer/lib/host-paths'
+import {
+  botHost,
+  errorMessage,
+  hostOfSessionKey,
+  resolveRecordTargetHost,
+  sessionKeyForHost,
+} from '@renderer/lib/host'
+import { hostPath, onHost } from '@renderer/lib/host-paths'
 import { cn } from '@renderer/lib/utils'
 import { agentName } from '@renderer/stores/agents'
 import { hydrateSessionSummary } from '@renderer/stores/archived-sessions'
@@ -59,10 +65,14 @@ export const BotDispatchEntry = memo(function BotDispatchEntry({
     (entry ? botHost(entry.botId) : null)
   const targetHostName = useResolvedHostLabel(entry?.targetHostId, entry?.targetHostName, botHome)
   const namesHosts = useNamesHosts()
-  const workSessionId = entry?.sessionId ?? null
-  const workHostId = entry ? (entry.targetHostId ?? botHome) : null
+  const originHost = botHome ?? hostOfSessionKey(sessionId)
+  const workHostId = entry ? resolveRecordTargetHost(originHost, entry.targetHostId) : null
+  const workSessionId = sessionKeyForHost(entry?.sessionId, workHostId)
   const workSummary = useSessionsStore((s) => (workSessionId ? s.byId[workSessionId] : undefined))
-  const worker = useRequestWorker(entry ?? NO_WORK, entry?.targetHostId ?? null)
+  const worker = useRequestWorker(
+    entry ? { ...entry, sessionId: workSessionId } : NO_WORK,
+    workHostId,
+  )
   const [busy, setBusy] = useState(false)
   const [copyOpen, setCopyOpen] = useState(false)
 
@@ -121,7 +131,7 @@ export const BotDispatchEntry = memo(function BotDispatchEntry({
     >
       <div className="ks-botrow">
         <span className="ks-botrow__mk">
-          <AgentMark agent={worker.agentId} size={16} hostId={entry.targetHostId} />
+          <AgentMark agent={worker.agentId} size={16} hostId={workHostId} />
         </span>
         <div className="ks-botrow__main">
           <span className="ks-botrow__title">{entry.title}</span>
@@ -146,7 +156,7 @@ export const BotDispatchEntry = memo(function BotDispatchEntry({
             <span className="ks-botrow__shrink">{entry.projectName}</span>
             <span className="ks-botsep">·</span>
             <span className="ks-botrow__shrink">
-              {[agentName(worker.agentId, entry.targetHostId), worker.model, worker.effort]
+              {[agentName(worker.agentId, workHostId), worker.model, worker.effort]
                 .filter(Boolean)
                 .join(' · ')}
             </span>
@@ -202,20 +212,23 @@ export const BotDispatchEntry = memo(function BotDispatchEntry({
 
       {hasActions && (
         <div className="ks-botdl__acts">
-          {entry.sessionId && (
+          {workSessionId && (
             <Button
               type="button"
               variant={entry.status === 'waiting_user' ? 'default' : 'outline'}
               size="dialog"
               onClick={() =>
-                openSession(entry.sessionId!, onHost(entry.targetHostId, entry.projectPath))
+                openSession(
+                  workSessionId,
+                  workSummary?.projectPath ?? onHost(workHostId, hostPath(entry.projectPath)),
+                )
               }
             >
               {t('work.openSession')}
               <Glyph icon={ArrowRight01Icon} size={12} />
             </Button>
           )}
-          {entry.sessionId && (
+          {workSessionId && (
             <Button
               type="button"
               variant="ghost"
@@ -269,11 +282,11 @@ export const BotDispatchEntry = memo(function BotDispatchEntry({
         </div>
       )}
 
-      {entry.sessionId && (
+      {workSessionId && (
         <CopyWorkSessionDialog
           open={copyOpen}
           onOpenChange={setCopyOpen}
-          sessionId={entry.sessionId}
+          sessionId={workSessionId}
           botId={entry.botId}
           botName={botName}
           projectName={entry.projectName}

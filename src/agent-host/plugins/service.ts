@@ -2141,6 +2141,7 @@ export class PluginsService {
         version: contents.version,
         agents: kept ? (kept.agents === 'all' ? 'all' : [...kept.agents]) : 'all',
         on: kept?.on ?? record.enabled,
+        ...(kept?.projects ? { projects: kept.projects } : {}),
       })
     }
     const servers: MarketServer[] = []
@@ -2159,6 +2160,7 @@ export class PluginsService {
         spec: serverSpec(portable, root, data),
         agents: kept ? (kept.agents === 'all' ? 'all' : [...kept.agents]) : 'all',
         on: kept?.on ?? record.enabled,
+        ...(kept?.projects ? { projects: kept.projects } : {}),
       })
     }
     const gone = (before: readonly string[], now: readonly { id: string }[]): string[] =>

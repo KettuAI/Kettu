@@ -3,7 +3,8 @@
 // read-only local fallback probing, and strict no-silent-local-fallback rules stay self-contained.
 
 import { PortRequestError } from '@shared/port-rpc'
-import { hostOfSessionKey, rawSessionId } from '@shared/session-keys'
+import { hostOfSessionKey, rawSessionId, sessionKey } from '@shared/session-keys'
+import { hostOfPath } from './host-paths'
 
 /**
  * Remote hosts that have PROVEN they own a bare session ID (via `sessions.list`, `sessions.summary`,
@@ -28,9 +29,53 @@ const localProbesInFlight = new Map<string, Promise<unknown>>()
 /** Whether this computer currently has at least one paired remote host configured. */
 let hasPairedRemotes: () => boolean = () => false
 
+/** Whether `hostId` is a paired remote host this window connects to. */
+let isKnownRemoteHost: (hostId: string) => boolean = () => true
+
 /** Tells session routing whether paired remote hosts exist (false = single-host invariance). */
 export function followPairedRemoteHosts(test: () => boolean): void {
   hasPairedRemotes = test
+}
+
+/** Tells record-host resolution which paired remote host IDs this window connects to. */
+export function setKnownRemoteHostCheck(test: (hostId: string) => boolean): void {
+  isKnownRemoteHost = test
+}
+
+/**
+ * Translates a target/work host ID recorded on `originHostId` (`null` for this computer) into this
+ * window's host perspective (`null` for this computer, or the target paired host ID).
+ */
+export function resolveRecordTargetHost(
+  originHostId: string | null,
+  recordedTargetHostId: string | null | undefined,
+): string | null {
+  if (recordedTargetHostId === null || recordedTargetHostId === undefined) return originHostId
+  if (originHostId === null) return recordedTargetHostId
+  return isKnownRemoteHost(recordedTargetHostId) ? recordedTargetHostId : null
+}
+
+/**
+ * Normalizes a session ID carried in a record or UI entry into the renderer's store key (`byId` /
+ * `replicas`) for `hostId`: local sessions stay bare; remote sessions use `kettu-host:<hostId>:<rawId>`.
+ */
+export function sessionKeyForHost(
+  sessionId: string | null | undefined,
+  hostId: string | null,
+): string | null {
+  if (!sessionId) return null
+  if (hostId === null || hostOfSessionKey(sessionId) !== null) return sessionId
+  return sessionKey(hostId, sessionId)
+}
+
+/**
+ * Normalizes `(sessionId, projectPath)` at session-open boundaries so a bare session ID paired
+ * with an explicit remote `projectPath` never opens a mismatched bare pane.
+ */
+export function normalizeOpenSessionId(sessionId: string, projectPath: string): string {
+  if (!sessionId || hostOfSessionKey(sessionId) !== null) return sessionId
+  const pathHost = hostOfPath(projectPath)
+  return pathHost !== null ? sessionKey(pathHost, sessionId) : sessionId
 }
 
 /** Whether paired remote hosts exist in the current window. */
@@ -88,14 +133,17 @@ export function markSessionLocal(sessionId: string, oldRemoteHostId?: string | n
 export function learnRemoteSessionHosts(hostId: string, sessionIds: Iterable<string>): void {
   for (const sessionId of sessionIds) {
     if (!sessionId) continue
-    if (hostOfSessionKey(sessionId) !== null) continue
-    let hosts = provenRemoteSessionHosts.get(sessionId)
+    const embedded = hostOfSessionKey(sessionId)
+    if (embedded !== null && embedded !== hostId) continue
+    const raw = embedded !== null ? rawSessionId(sessionId) : sessionId
+    if (!raw) continue
+    let hosts = provenRemoteSessionHosts.get(raw)
     if (!hosts) {
       hosts = new Set()
-      provenRemoteSessionHosts.set(sessionId, hosts)
+      provenRemoteSessionHosts.set(raw, hosts)
     }
     hosts.add(hostId)
-    hintedRemoteSessionHosts.delete(sessionId)
+    hintedRemoteSessionHosts.delete(raw)
   }
 }
 
@@ -433,6 +481,8 @@ export function resolveStrictMethodRoute(
 const SESSION_ID_STRING_KEYS: ReadonlySet<string> = new Set([
   'sessionId',
   'parentId',
+  'preparedId',
+  'chatSessionId',
   'originSessionId',
   'sourceSessionId',
   'grantSessionId',
@@ -454,12 +504,17 @@ const SESSION_ID_ARRAY_KEYS: ReadonlySet<string> = new Set([
  * Returns `undefined` when `key` is not a session-ID parameter field.
  */
 export function stripRemoteSessionParam(method: string, key: string, value: unknown): unknown {
-  if (typeof value === 'string' && SESSION_ID_STRING_KEYS.has(key)) {
+  if (
+    typeof value === 'string' &&
+    (SESSION_ID_STRING_KEYS.has(key) || (key === 'scope' && method === 'sessions.checkSend'))
+  ) {
     return rawSessionId(value)
   }
   if (
     Array.isArray(value) &&
-    (SESSION_ID_ARRAY_KEYS.has(key) || (key === 'order' && method === 'projects.setSessionSort'))
+    (SESSION_ID_ARRAY_KEYS.has(key) ||
+      (key === 'order' && method === 'projects.setSessionSort') ||
+      (key === 'seen' && method === 'sessions.unreadable'))
   ) {
     return value.map((item) => (typeof item === 'string' ? rawSessionId(item) : item))
   }
