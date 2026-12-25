@@ -31,6 +31,7 @@ import {
   isRecord,
   MAX_TITLE_CHARS,
   nonEmptyString,
+  openRegularFileReadOnly,
   parseTimestampMs,
   PREVIEW_SLICE_BYTES,
   readBoundedHeadTail,
@@ -789,6 +790,9 @@ export const codexDiskReader: DiskSessionReader = {
     if (!file) return []
     const options = { skipRepeats: true }
     if (!isCompressedRollout(file)) return readNewestTurns(file, parseCodexLine, options)
+    const opened = await openRegularFileReadOnly(file)
+    if (!opened) return []
+    await opened.handle.close().catch(() => {})
     try {
       return await streamNewestTurns(zstdSource(file), parseCodexLine, options)
     } catch {

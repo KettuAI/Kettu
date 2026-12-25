@@ -3,7 +3,7 @@
 // exists so opening never creates `-wal`/`-shm` sidecars or mutates external DBs, and falls back
 // cleanly on write locks or read-only directories.
 
-import { closeSync, openSync, readSync, statSync } from 'node:fs'
+import { closeSync, constants, fstatSync, openSync, readSync, statSync } from 'node:fs'
 import path from 'node:path'
 import type { DatabaseSync, SQLOutputValue } from 'node:sqlite'
 import type { Platform } from '@shared/platform'
@@ -107,7 +107,10 @@ function probeSqliteFile(dbPath: string): SqliteHeaderProbe | null {
   }
   let fd = -1
   try {
-    fd = openSync(dbPath, 'r')
+    fd = openSync(dbPath, constants.O_RDONLY | (constants.O_NONBLOCK ?? 0))
+    if (!fstatSync(fd).isFile()) {
+      return { ready: false, hasActiveWal, hasActiveJournal }
+    }
     const header = Buffer.allocUnsafe(SQLITE_HEADER_BYTES)
     const bytesRead = readSync(fd, header, 0, SQLITE_HEADER_BYTES, 0)
     if (bytesRead < SQLITE_HEADER_BYTES) {

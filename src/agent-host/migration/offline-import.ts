@@ -15,6 +15,12 @@ import {
   type BotMoveFile,
 } from '@shared/bots'
 import {
+  MIGRATION_MAX_BOT_HANDLE_CHARS,
+  MIGRATION_MAX_BOT_ID_CHARS,
+  MIGRATION_MAX_BOT_MEMORIES,
+  MIGRATION_MAX_BOT_NAME_CHARS,
+  MIGRATION_MAX_BOT_ROUTINES,
+  MIGRATION_MAX_BOT_SKILL_REFS,
   MIGRATION_MAX_TEXT_CHARS,
   MIGRATION_MAX_WORKSPACE_FILES,
   MIGRATION_SCHEMA_VERSION,
@@ -257,9 +263,57 @@ async function listFolderSkillRefs(folderPath: string): Promise<string[]> {
     const full = path.join(skillsDir, entry.name)
     if (!(await isSafeContainedPath(folderPath, full))) continue
     out.push(`.agents/skills/${entry.name}`)
-    if (out.length >= 200) break
+    // Stop one past the contract limit so preview reports overflow instead of truncating.
+    if (out.length > MIGRATION_MAX_BOT_SKILL_REFS) break
   }
   return out
+}
+
+function normalizeOfflineBotIdentity(
+  prefix: 'offline-bot' | 'offline-zip',
+  rawName: string,
+  rawHandle?: string,
+): { id: string; name: string; handle: string } {
+  const name = rawName.slice(0, MIGRATION_MAX_BOT_NAME_CHARS).trim() || 'Imported Bot'
+  const fallbackHandle = slugifyBotHandle(name).slice(0, MIGRATION_MAX_BOT_HANDLE_CHARS) || 'bot'
+  const handle =
+    (rawHandle ?? fallbackHandle).slice(0, MIGRATION_MAX_BOT_HANDLE_CHARS).trim() || fallbackHandle
+  const id = `${prefix}-${handle}`.slice(0, MIGRATION_MAX_BOT_ID_CHARS)
+  return { id, name, handle }
+}
+
+function assertOfflineBotLimits(counts: {
+  memories?: number
+  routines?: number
+  skills?: number
+}): void {
+  if (counts.memories !== undefined && counts.memories > MIGRATION_MAX_BOT_MEMORIES) {
+    throw new Error(t('migration.botTooManyMemories', { max: MIGRATION_MAX_BOT_MEMORIES }))
+  }
+  if (counts.routines !== undefined && counts.routines > MIGRATION_MAX_BOT_ROUTINES) {
+    throw new Error(t('migration.botTooManyRoutines', { max: MIGRATION_MAX_BOT_ROUTINES }))
+  }
+  if (counts.skills !== undefined && counts.skills > MIGRATION_MAX_BOT_SKILL_REFS) {
+    throw new Error(t('migration.botTooManySkills', { max: MIGRATION_MAX_BOT_SKILL_REFS }))
+  }
+}
+
+function finalizeOfflineBotPlan(
+  rawPlan: MigrationPlanV1,
+  sourceLabel: string,
+  sourcePath: string,
+): OfflineImportInspectResult {
+  const sanitized = sanitizeMigrationPlanSecrets(rawPlan)
+  const validated = validateMigrationPlanV1(sanitized)
+  if (!validated.ok) {
+    throw new Error(`Invalid offline Bot package: ${validated.error}`)
+  }
+  const bot = validated.plan.bots[0]
+  return {
+    plan: validated.plan,
+    sourceLabel,
+    botSource: bot ? { botId: bot.id, path: sourcePath } : null,
+  }
 }
 
 async function countFolderSpaceFiles(
@@ -390,9 +444,13 @@ async function inspectBotFolder(targetFolder: string): Promise<OfflineImportInsp
   }
 
   const meta = parseBotMetaJson(botJsonText)
+  assertOfflineBotLimits({ routines: meta.routines.length })
   const fallbackName = path.basename(folderPath) || 'Imported Bot'
-  const name = meta.name ?? fallbackName
-  const handle = meta.handle ?? slugifyBotHandle(name)
+  const { id, name, handle } = normalizeOfflineBotIdentity(
+    'offline-bot',
+    meta.name ?? fallbackName,
+    meta.handle,
+  )
   const memories: MigratedBotMemory[] = []
 
   if (files.memory !== null) {
@@ -433,6 +491,7 @@ async function inspectBotFolder(targetFolder: string): Promise<OfflineImportInsp
       const content = await readSafeTextFile(folderPath, fullPath)
       if (content === null || isGeneratedMemoryIndex(entry.name, content)) continue
       if (content.trim().length > 0) {
+        assertOfflineBotLimits({ memories: memories.length + 1 })
         memories.push({
           filename: `memory/${entry.name}`,
           content: content.slice(0, MIGRATION_MAX_TEXT_CHARS),
@@ -443,6 +502,7 @@ async function inspectBotFolder(targetFolder: string): Promise<OfflineImportInsp
 
   const discoveredSkills = await listFolderSkillRefs(folderPath)
   const mergedSkills = Array.from(new Set([...meta.skillRefs, ...discoveredSkills]))
+  assertOfflineBotLimits({ skills: mergedSkills.length })
   const spaceStats = files.spaceFolder
     ? await countFolderSpaceFiles(
         folderPath,
@@ -454,7 +514,7 @@ async function inspectBotFolder(targetFolder: string): Promise<OfflineImportInsp
   rejected += spaceStats.rejected
 
   const bot: MigratedBot = {
-    id: `offline-bot-${handle}`,
+    id,
     source: 'orca',
     origin: 'folder',
     roleSource,
@@ -472,20 +532,22 @@ async function inspectBotFolder(targetFolder: string): Promise<OfflineImportInsp
     ...(rejected > 0 ? { zipTraversalRejectedCount: rejected } : {}),
   }
 
-  const plan: MigrationPlanV1 = sanitizeMigrationPlanSecrets({
-    schemaVersion: MIGRATION_SCHEMA_VERSION,
-    migratorVersion: 'offline-folder',
-    generatedAt: new Date().toISOString(),
-    sources: [],
-    projects: [],
-    sessions: [],
-    bots: [bot],
-    repoInitScripts: [],
-    skipped,
-    warnings: [],
-  })
-
-  return { plan, sourceLabel: name, botSource: { botId: bot.id, path: folderPath } }
+  return finalizeOfflineBotPlan(
+    {
+      schemaVersion: MIGRATION_SCHEMA_VERSION,
+      migratorVersion: 'offline-folder',
+      generatedAt: new Date().toISOString(),
+      sources: [],
+      projects: [],
+      sessions: [],
+      bots: [bot],
+      repoInitScripts: [],
+      skipped,
+      warnings: [],
+    },
+    name,
+    folderPath,
+  )
 }
 
 function isSafeZipEntryName(entryName: string): boolean {
@@ -556,9 +618,13 @@ async function inspectZipArchive(zipPath: string): Promise<OfflineImportInspectR
   }
 
   const meta = parseBotMetaJson(botJsonText)
+  assertOfflineBotLimits({ routines: meta.routines.length, skills: meta.skillRefs.length })
   const fallbackName = path.basename(zipPath, path.extname(zipPath)) || 'Imported Bot'
-  const name = meta.name ?? fallbackName
-  const handle = meta.handle ?? slugifyBotHandle(name)
+  const { id, name, handle } = normalizeOfflineBotIdentity(
+    'offline-zip',
+    meta.name ?? fallbackName,
+    meta.handle,
+  )
 
   const memories: MigratedBotMemory[] = []
   if (files.memory !== null) {
@@ -592,6 +658,7 @@ async function inspectZipArchive(zipPath: string): Promise<OfflineImportInspectR
     if (base === null || !base.toLowerCase().endsWith('.md')) continue
     const content = (await read(file.entry)).toString('utf8')
     if (content.trim().length === 0 || isGeneratedMemoryIndex(base, content)) continue
+    assertOfflineBotLimits({ memories: memories.length + 1 })
     memories.push({
       filename: `memory/${base}`,
       content: content.slice(0, MIGRATION_MAX_TEXT_CHARS),
@@ -599,7 +666,7 @@ async function inspectZipArchive(zipPath: string): Promise<OfflineImportInspectR
   }
 
   const bot: MigratedBot = {
-    id: `offline-zip-${handle}`,
+    id,
     source: 'orca',
     origin: 'kettu-zip',
     roleSource,
@@ -619,24 +686,22 @@ async function inspectZipArchive(zipPath: string): Promise<OfflineImportInspectR
     ...(rejected > 0 ? { zipTraversalRejectedCount: rejected } : {}),
   }
 
-  const plan = sanitizeMigrationPlanSecrets({
-    schemaVersion: MIGRATION_SCHEMA_VERSION,
-    migratorVersion: 'offline-zip',
-    generatedAt: new Date().toISOString(),
-    sources: [],
-    projects: [],
-    sessions: [],
-    bots: [bot],
-    repoInitScripts: [],
-    skipped,
-    warnings: [],
-  })
-
-  return {
-    plan,
-    sourceLabel: path.basename(zipPath),
-    botSource: { botId: bot.id, path: zipPath },
-  }
+  return finalizeOfflineBotPlan(
+    {
+      schemaVersion: MIGRATION_SCHEMA_VERSION,
+      migratorVersion: 'offline-zip',
+      generatedAt: new Date().toISOString(),
+      sources: [],
+      projects: [],
+      sessions: [],
+      bots: [bot],
+      repoInitScripts: [],
+      skipped,
+      warnings: [],
+    },
+    path.basename(zipPath),
+    zipPath,
+  )
 }
 
 /**
