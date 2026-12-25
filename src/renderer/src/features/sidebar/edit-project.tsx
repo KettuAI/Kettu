@@ -44,6 +44,7 @@ import {
   availableSuggestedFolders,
   buildProjectUpdatePatch,
   ignoreRepositoryPath,
+  projectsSharing,
   removeSecondaryFolder,
   restoreRepositoryPath,
   validateAdditionalFolder,
@@ -178,8 +179,8 @@ function EditProjectForm({
     [folders, project.path],
   )
   const suggestions = useMemo(
-    () => availableSuggestedFolders(liveProject, folders, allProjects),
-    [liveProject, folders, allProjects],
+    () => availableSuggestedFolders(liveProject, folders),
+    [liveProject, folders],
   )
 
   const formatValidationError = (error: FolderValidationError): string => {
@@ -190,18 +191,11 @@ function EditProjectForm({
         return t('project.edit.errorNotAbsolute')
       case 'duplicate':
         return t('project.edit.errorDuplicate')
-      case 'otherProject':
-        return t('project.edit.errorOtherProject', { name: error.name })
     }
   }
 
   const appendFolder = (raw: string): boolean => {
-    const check = validateAdditionalFolder(
-      raw,
-      liveProject,
-      folders,
-      useProjectsStore.getState().projects,
-    )
+    const check = validateAdditionalFolder(raw, liveProject, folders)
     if (!check.ok) {
       setFolderError(formatValidationError(check.error))
       return false
@@ -499,7 +493,13 @@ function EditProjectForm({
                 const meta = repoMetaByPath.get(normalizeRepoPathKey(folder))
                 const branch = branchByPath.get(normalizeRepoPathKey(folder)) ?? null
                 const compact = compactDisplayPath(folder)
-                const subtitle = branch ? `${compact} · ${branch}` : compact
+                const shared = projectsSharing(folder, project, allProjects)
+                const sharedNote = shared[0]?.own
+                  ? t('project.edit.isProject')
+                  : shared.length > 0
+                    ? t('project.edit.alsoIn', { name: shared[0]!.project.name })
+                    : null
+                const subtitle = [compact, branch].filter(Boolean).join(' · ')
                 return (
                   <li
                     key={folder}
@@ -517,6 +517,11 @@ function EditProjectForm({
                         <span className="shrink-0 rounded-full bg-warning-tint px-1.5 py-0.5 text-[calc(10.5px*var(--ui-scale))] font-medium text-warning">
                           {t('project.edit.addedFolder')}
                         </span>
+                        {sharedNote && (
+                          <span className="min-w-0 truncate text-small text-tertiary">
+                            {sharedNote}
+                          </span>
+                        )}
                         {missing && (
                           <span className="shrink-0 text-[calc(11px*var(--ui-scale))] font-medium text-danger">
                             {t('project.missing')}

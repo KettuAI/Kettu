@@ -590,7 +590,11 @@ function TerminalBottomHeader({
             >
               <PaneIcon icon={PlusSignIcon} size={14} />
             </PanelButton>
-            <TerminalFolderPicker projectPath={projectPath} onPick={newTerminalInFolder} />
+            <TerminalFolderPicker
+              projectPath={projectPath}
+              panel={panel}
+              onPick={newTerminalInFolder}
+            />
           </>
         )}
       </div>

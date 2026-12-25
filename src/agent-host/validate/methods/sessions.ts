@@ -118,6 +118,12 @@ const SEARCH_QUERY_CHARS = 200
 const RAW_HANDLE_CHARS = 16_384
 
 /** Checks the parameters of the `sessions.*`, `commands.*`, `permissions.*` methods. */
+/** The project a session is started from, which only means something in a folder it can have. */
+function projectOwner(o: Fields, platform: Platform): { projectOwner?: string } {
+  if (o.projectOwner === undefined || o.projectPath === null) return {}
+  return { projectOwner: absolutePath(o, 'projectOwner', platform) }
+}
+
 export function sessionsValidators(
   platform: Platform,
 ): ValidatorsOf<'sessions' | 'commands' | 'permissions'> {
@@ -309,6 +315,7 @@ export function sessionsValidators(
         agentId: agentId(o),
         // null: no project, so the host makes a scratch folder.
         projectPath: validatedProjectPath,
+        ...projectOwner(o, platform),
         ...(parentId !== undefined ? { parentId } : {}),
         ...(options !== undefined ? { options } : {}),
         ...(provider !== undefined ? { provider } : {}),
@@ -344,6 +351,7 @@ export function sessionsValidators(
       return {
         agentId: agentId(o),
         projectPath: o.projectPath === null ? null : absolutePath(o, 'projectPath', platform),
+        ...projectOwner(o, platform),
         ...(parentId !== undefined ? { parentId } : {}),
         ...(options !== undefined ? { options } : {}),
         ...(provider !== undefined ? { provider } : {}),

@@ -65,12 +65,16 @@ export function isFolderMissing(
   return project.missingFolders?.some((missing) => sameProjectPath(missing, folderPath)) ?? false
 }
 
-/** Finds the project that directly owns `folderPath` (primary path preferred, then additional). */
+/**
+ * Finds the project that directly owns `folderPath` (primary path preferred, then additional).
+ * `startedFrom`, the project of the session that works there, is the one while it has the folder.
+ */
 export function findProjectForPath(
   projects: readonly Project[],
   folderPath: string,
+  startedFrom?: string,
 ): Project | undefined {
-  return findCanonicalProjectForPath(projects, folderPath)
+  return findCanonicalProjectForPath(projects, folderPath, startedFrom)
 }
 
 /** Finds the project a session belongs to, preserving association after secondary folder removal. */

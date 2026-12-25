@@ -419,8 +419,8 @@ describe('.code-workspace suggestions', () => {
       { path: otherProjectDir, name: 'other-project' },
     ])
 
-    // Projects integrates suggestions and ignoreRepositories on Project, filtering out other projects' folders
-    // and never auto-authorizing suggested external folders.
+    // Projects integrates suggestions and ignoreRepositories on Project, another project's folder
+    // among them, and never auto-authorizes suggested external folders.
     const projects = new Projects({
       file: memoryFile().file,
       platform: PLATFORM,
@@ -433,6 +433,7 @@ describe('.code-workspace suggestions', () => {
       { path: externalApi, name: 'Cloud API' },
       { path: externalDocs, name: 'sibling-docs' },
       { path: alreadyAdded, name: 'already-added' },
+      { path: otherProjectDir, name: 'other-project' },
     ])
     // Suggested external folders are NOT authorized until explicitly added by the user.
     await expect(projects.matchOpen(externalApi)).rejects.toMatchObject({ code: 'not_found' })
@@ -444,7 +445,11 @@ describe('.code-workspace suggestions', () => {
       ignoreRepositories: ['nested'],
     })
     expect(updated.ignoreRepositories).toEqual(['nested'])
-    expect(updated.suggestedFolders?.map((item) => item.path)).toEqual([externalDocs, alreadyAdded])
+    expect(updated.suggestedFolders?.map((item) => item.path)).toEqual([
+      externalDocs,
+      alreadyAdded,
+      otherProjectDir,
+    ])
     expect((await projects.matchOpen(externalApi)).path).toBe(projectDir)
     expect(projects.terminalPaths()).toContain(externalApi)
     projects.dispose()

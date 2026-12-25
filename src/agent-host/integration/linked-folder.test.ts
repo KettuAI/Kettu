@@ -124,8 +124,8 @@ describe('a link out of a project (#9269)', () => {
     expect((await folders()) ?? [project]).toEqual([project])
   })
 
-  it('does not add a disk root, the home folder or another project through a link', async () => {
-    const { window, project, base, outside, target, add, folders } = await setup()
+  it('does not add a disk root or the home folder through a link', async () => {
+    const { project, base, target, add, folders } = await setup()
     const home = path.join(base, 'home')
     await mkdir(home)
     vi.stubEnv(process.platform === 'win32' ? 'USERPROFILE' : 'HOME', home)
@@ -137,10 +137,16 @@ describe('a link out of a project (#9269)', () => {
       expect(await target(name)).toMatchObject({ target: folder, add: { state: 'restricted' } })
       await expect(add(folder, name)).rejects.toMatchObject({ code: 'forbidden' })
     }
+    expect((await folders()) ?? [project]).toEqual([project])
+  })
+
+  it("adds another project's folder through a link, and that project keeps it", async () => {
+    const { window, project, outside, target, add, folders } = await setup()
     await window.request('projects.add', { path: outside })
     await linkFolder(outside, path.join(project, 'lib'))
-    expect(await target('lib')).toMatchObject({ add: { state: 'other-project' } })
-    await expect(add(outside, 'lib')).rejects.toMatchObject({ code: 'invalid_params' })
-    expect((await folders()) ?? [project]).toEqual([project])
+    expect(await target('lib')).toMatchObject({ add: { state: 'ok' } })
+    await add(outside, 'lib')
+    expect(await folders()).toEqual([project, outside])
+    expect((await window.request('projects.list', undefined)).map((p) => p.path)).toContain(outside)
   })
 })

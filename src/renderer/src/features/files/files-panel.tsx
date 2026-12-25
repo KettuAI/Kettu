@@ -103,12 +103,13 @@ import { useGitStore } from '@renderer/stores/git'
 import { sameRepoPath } from '@renderer/stores/project-repos'
 import { useProjectsStore } from '@renderer/stores/projects'
 import { useThreadsStore } from '@renderer/stores/threads'
+import { usePanelProjectOwner } from '@renderer/stores/panel-owner'
 import {
   fileDocsOf,
+  type FileDocTab,
   panelSession,
   shownFileTab,
   useViewStore,
-  type FileDocTab,
 } from '@renderer/stores/view'
 import { ChangeBadge } from './change-badge'
 import { useFileChanges } from './changes'
@@ -225,7 +226,11 @@ function FilesWorkspace({ projectPath, panel }: FilesPanelProps) {
   const { t } = useTranslation(['files', 'common'])
   const columnKey = `${panel}\0${projectPath}`
   const projects = useProjectsStore((s) => s.projects)
-  const roots = useMemo(() => resolveWorkspaceRoots(projectPath, projects), [projectPath, projects])
+  const projectOwner = usePanelProjectOwner(panel)
+  const roots = useMemo(
+    () => resolveWorkspaceRoots(projectPath, projects, projectOwner),
+    [projectPath, projects, projectOwner],
+  )
   const rootPathsKey = roots.map((r) => r.path).join('\0')
   const sessionId = panelSession(panel)
   const fileTabs = useViewStore(useShallow((s) => fileDocsOf(s, panel)))
