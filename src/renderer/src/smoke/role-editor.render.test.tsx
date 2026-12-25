@@ -53,7 +53,7 @@ function ListPage() {
   return (
     <>
       {section.rows.map((row) => (
-        <div key={row.id}>{row.render()}</div>
+        <div key={row.id}>{row.render(null)}</div>
       ))}
       {section.footer}
     </>
@@ -179,12 +179,41 @@ describe('The role editor', () => {
     const acmeProvider: ModelProvider = {
       id: 'prov-acme',
       name: 'Acme Relay',
+      icon: 'generic',
+      kind: 'custom',
+      presetId: null,
+      followPresetUpdates: false,
+      isLocal: false,
       endpoints: { anthropic: 'https://relay.example.com' },
-      authKind: 'api-key',
+      authKind: 'x-api-key',
+      headers: {},
+      key: { set: true, last4: '1234' },
+      currency: null,
+      balanceSpec: null,
+      balance: null,
+      budget: null,
+      status: { state: 'connected', checkedAt: 1, latencyMs: 10, error: null },
       models: [
-        { id: 'claude-opus-4-7', name: 'Opus 4.7' },
-        { id: 'fast-plain', name: 'Fast Plain', reasoning: false },
+        {
+          id: 'claude-opus-4-7',
+          name: 'Opus 4.7',
+          contextWindow: 200_000,
+          price: null,
+          enabled: true,
+          source: 'custom',
+        },
+        {
+          id: 'fast-plain',
+          name: 'Fast Plain',
+          contextWindow: 128_000,
+          reasoning: false,
+          price: null,
+          enabled: true,
+          source: 'custom',
+        },
       ],
+      createdAt: 1,
+      updatedAt: 1,
     }
 
     useAgentOptionsStore.setState({
@@ -218,8 +247,8 @@ describe('The role editor', () => {
             },
           ],
           levels: {},
-          commands: [],
-          updatedAt: 1,
+          remembered: {},
+          observedAt: 1,
         },
       },
       loaded: true,

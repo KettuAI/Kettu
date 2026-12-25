@@ -84,6 +84,7 @@ import { workflowToolStructured } from '../workflow/tools'
 import { backgroundKind, readsOutput } from './background-kind'
 import type { ResolvedContextWindow } from './compact-window'
 import { claudeModelName } from './model-rows'
+import { refusalDetails, refusalReasons } from './refusal'
 import { ThinkingTokens } from './thinking-tokens'
 import { PLAN_TOOLS, resultContent, startsBackgroundWork, SUBAGENT_TOOLS, toolView } from './tools'
 
@@ -276,35 +277,6 @@ interface StreamLane {
   messageId: string | null
   entryIds: Partial<Record<'agent' | 'thought', string>>
   streamed: Set<'agent' | 'thought'>
-}
-
-/** Why safeguards refused, in Kettu's words, then in the API's when it explains itself. */
-function refusalReasons(message: Readonly<Record<string, unknown>>): string[] {
-  const explanation = nonEmptyString(message.api_refusal_explanation)?.trim()
-  return [refusalReason(message.api_refusal_category), ...(explanation ? [explanation] : [])]
-}
-
-/** The API may name categories added after this version, or none. */
-function refusalReason(category: unknown): string {
-  switch (category) {
-    case 'cyber':
-      return t('claude.refusal.reason.cyber')
-    case 'cryptanalysis':
-      return t('claude.refusal.reason.cryptanalysis')
-    case 'bio':
-      return t('claude.refusal.reason.bio')
-    case 'frontier_llm':
-      return t('claude.refusal.reason.frontierLlm')
-    case 'reasoning_extraction':
-      return t('claude.refusal.reason.reasoningExtraction')
-    default:
-      return t('claude.refusal.reason.other')
-  }
-}
-
-function refusalDetails(reasons: readonly string[], text: string | null): string {
-  const said = text?.trim()
-  return [...reasons, ...(said ? [said] : [])].join('\n\n')
 }
 
 /** One open session's mapping state, across its turns. */

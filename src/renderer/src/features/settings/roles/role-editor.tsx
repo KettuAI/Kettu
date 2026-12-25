@@ -365,6 +365,8 @@ export function RoleEditorPage({
         providerView: { providerId: decoded.providerId, model: decoded.modelId },
         providerRecord,
         knownLevels: selectedAgentOptions?.levels,
+        fallbackOption: undefined,
+        pickedValue: undefined,
       })
       return resolved?.choices ?? []
     }
