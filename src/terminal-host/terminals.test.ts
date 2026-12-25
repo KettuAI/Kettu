@@ -3996,4 +3996,66 @@ describe('unsubmitted user input guards on terminal_run', () => {
 
     await manager.dispose()
   })
+
+  it('reuses checkPassword ttyModes reading so quitting less with a single q allows reuse while canonical typeahead stays blocked', async () => {
+    let modes: TtyModes | null = { echo: false, icanon: false }
+    const ttyModes = vi.fn(async (): Promise<TtyModes | null> => modes)
+    const { manager, ptys } = host(ttyModes)
+    const id = terminalOf(await manager.agentCall(RUN))
+    const pty = ptys[0]!
+    pty.emit('\x1b[?2004h% ')
+    await vi.advanceTimersByTimeAsync(500)
+    pty.process = 'node'
+    pty.emit('building\r\n')
+    await vi.advanceTimersByTimeAsync(200)
+    pty.process = 'zsh'
+    pty.emit('% ')
+    await vi.advanceTimersByTimeAsync(200)
+    manager.turnEnded('s1')
+
+    // 1. `less -X` prints its `:` prompt and goes quiet -> checkPassword reads ttyModes once.
+    // Pressing only `q` exits immediately without a second stty call, and reuse succeeds.
+    manager.input(id, 'git log\r')
+    pty.process = 'less'
+    pty.emit('commit 1\r\n:')
+    ttyModes.mockClear()
+    await vi.advanceTimersByTimeAsync(350)
+    expect(ttyModes).toHaveBeenCalledTimes(1)
+    manager.input(id, 'q')
+    pty.process = 'zsh'
+    pty.emit('% ')
+    await vi.advanceTimersByTimeAsync(150)
+    expect(ttyModes).toHaveBeenCalledTimes(1)
+    expect(
+      await manager.agentCall({ ...RUN, command: 'echo after-single-q', terminalId: id }),
+    ).toMatchObject({ result: { kind: 'terminal', terminal: { id }, reused: true } })
+    pty.process = 'node'
+    pty.emit('after-single-q\r\n')
+    await vi.advanceTimersByTimeAsync(150)
+    pty.process = 'zsh'
+    pty.emit('% ')
+    await vi.advanceTimersByTimeAsync(150)
+    manager.turnEnded('s1')
+
+    // 2. Canonical program (`sleep`) prints a non-newline line and goes quiet -> checkPassword
+    // caches `icanon: true`; user typeahead stays blocked after exit without extra stty calls.
+    modes = { echo: true, icanon: true }
+    manager.input(id, 'sleep 30\r')
+    pty.process = 'sleep'
+    pty.emit('working...')
+    ttyModes.mockClear()
+    await vi.advanceTimersByTimeAsync(350)
+    expect(ttyModes).toHaveBeenCalledTimes(1)
+    manager.input(id, 'rm -rf ')
+    expect(ttyModes).toHaveBeenCalledTimes(1)
+    pty.process = 'zsh'
+    pty.emit('\r\n% ')
+    await vi.advanceTimersByTimeAsync(150)
+    expect(
+      await manager.agentCall({ ...RUN, command: 'echo after-canonical', terminalId: id }),
+    ).toMatchObject({ error: { code: 'failed' } })
+    expect(pty.written.at(-1)).toBe('rm -rf ')
+
+    await manager.dispose()
+  })
 })

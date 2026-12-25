@@ -1977,7 +1977,10 @@ export class TerminalManager {
       const key = `${terminal.program ?? ''}\0${line}`
       if (terminal.lastPasswordCheckKey === key) return
       terminal.lastPasswordCheckKey = key
+      const probeKey = terminal.lineInput.currentProbeKey
+      const program = terminal.program
       const modes = await this.options.ttyModes(pty)
+      lineInput.recordCheckedTtyMode(terminal, pty, program, probeKey, modes)
       // Local prompts disable echo with canonical input on; remote TTY forwarders (`ssh -t`,
       // `docker exec -it`, Python PTY wrappers) put the local PTY into raw mode (`!echo && !icanon`),
       // so fall back to matching the settled prompt line when echo is off.
