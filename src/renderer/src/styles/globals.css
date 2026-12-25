@@ -2778,12 +2778,6 @@ body > div[id^='dkettu-mermaid-'] {
   --diffs-bg-separator-override: var(--diff-separator-bg);
 }
 
-/* Compact line height for inline working-tree previews inside the Git changes list. */
-.git-inline-diff {
-  --diffs-line-height: var(--code-line-height);
-  font-variant-ligatures: var(--code-ligatures);
-}
-
 /* The Files pane keeps theme tints; selected diff lines take a focus-derived blue tint. */
 .files-diff {
   --diffs-light-bg: var(--diff-bg);
