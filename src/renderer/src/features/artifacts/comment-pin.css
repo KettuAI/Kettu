@@ -151,6 +151,31 @@ html[data-pin-dragging] iframe {
     var(--elevation-popover);
 }
 
+/* Agent name flag beside the pin while an agent is actively changing this comment. */
+.k-cpin__flag {
+  position: absolute;
+  top: 50%;
+  left: calc(100% + 7px);
+  z-index: 7;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  height: calc(19px * var(--ui-scale));
+  padding: 0 7px 0 5px;
+  border-radius: 6px;
+  background: var(--artifact-writing);
+  box-shadow: var(--elevation-float);
+  font: var(--weight-semibold) calc(11.5px * var(--ui-scale)) / 1 var(--font-sans);
+  color: var(--on-fill);
+  white-space: nowrap;
+  transform: translateY(-50%);
+  pointer-events: none;
+}
+.k-cpin__flag[data-flip] {
+  right: calc(100% + 7px);
+  left: auto;
+}
+
 /* Comment area outline (shown for an open/hovered area thread or while dragging a new area) */
 .k-carea {
   position: absolute;
@@ -162,6 +187,10 @@ html[data-pin-dragging] iframe {
 }
 .k-carea--live {
   border-style: dashed;
+}
+.k-carea--agent {
+  border: 2px solid var(--artifact-writing);
+  background: none;
 }
 
 /* While dragging, hide source pin cleanly */

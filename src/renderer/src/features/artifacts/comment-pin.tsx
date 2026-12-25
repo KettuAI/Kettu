@@ -3,6 +3,7 @@
 
 import {
   useEffect,
+  useLayoutEffect,
   useRef,
   useState,
   type CSSProperties,
@@ -13,6 +14,7 @@ import { Tick02Icon } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
 import type { CommentPinState, CommentThread } from '@shared/artifact-comments'
 import { Icon } from '@renderer/components/affect/app-shell'
+import { AgentMark } from '@renderer/components/agents/agent-mark'
 import { anchorLabel } from './anchors'
 import { useCommentSurface } from './comment-surface-context'
 import './comment-pin.css'
@@ -119,11 +121,19 @@ export function CommentPin({
   onDragDrop?: (clientX: number, clientY: number) => Promise<boolean> | boolean
 }) {
   const { t } = useTranslation('artifacts')
-  const { sendOpen } = useCommentSurface()
+  const { sendOpen, activeThreadAgents } = useCommentSurface()
+  const workingAgent = activeThreadAgents.get(thread.id) ?? null
   const btnRef = useRef<HTMLButtonElement>(null)
   const peekTimer = useRef<ReturnType<typeof setTimeout> | null>(null)
   const [peek, setPeek] = useState<{ left: number; top: number } | null>(null)
   const [dragPos, setDragPos] = useState<{ x: number; y: number } | null>(null)
+  const [flipFlag, setFlipFlag] = useState(false)
+
+  useLayoutEffect(() => {
+    if (!workingAgent || !btnRef.current) return
+    const rect = btnRef.current.getBoundingClientRect()
+    setFlipFlag(rect.right + 120 > window.innerWidth)
+  }, [workingAgent, style])
 
   const clearPeek = () => {
     if (peekTimer.current) {
@@ -252,6 +262,18 @@ export function CommentPin({
         }}
       >
         <PinFace n={n} state={state} />
+        {workingAgent && !dragPos && (
+          <span aria-hidden className="k-cpin__flag" data-flip={flipFlag || undefined}>
+            <AgentMark
+              agent={workingAgent.agentId}
+              size={12}
+              hostId={workingAgent.hostId}
+              mono
+              dot={null}
+            />
+            <span>{workingAgent.name}</span>
+          </span>
+        )}
       </button>
       {dragPos &&
         createPortal(

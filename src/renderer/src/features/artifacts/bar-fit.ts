@@ -190,12 +190,13 @@ export function useBarFit(state: {
     const withWord = (px: number): number => even(8 + 16 + 6 + px + 8)
 
     // The right group: its three buttons with and without their words, the others as they stand.
+    // Presence faces live strictly inside leftover space and never affect button layout or words.
     let rightWords = 0
     let rightIcons = 0
     let shown = 0
     for (const child of right.children) {
       const piece = child as HTMLElement
-      if (piece.offsetWidth === 0) continue
+      if (piece.classList.contains('avs-bar__faces') || piece.offsetWidth === 0) continue
       const word =
         piece.dataset.word ?? piece.querySelector<HTMLElement>('[data-word]')?.dataset.word
       const style = getComputedStyle(piece)
@@ -209,12 +210,10 @@ export function useBarFit(state: {
     const gaps = Math.max(0, shown - 1) * GAP
 
     // The left group: what the title and the place take is worked out, the rest never changes.
-    const { back, title: titled, contents, place: placed, faces } = now.current
+    // Presence faces take only spare room and never shrink or move the title, place, or version.
+    const { back, title: titled, contents, place: placed } = now.current
     const versionPx = of('version') > 0 ? even(12 + of('version')) : 0
-    const facesPx = faces
-      ? (left.querySelector<HTMLElement>(':scope > .avs-bar__faces')?.offsetWidth ?? 0)
-      : 0
-    const others = [back ? control : 0, contents ? control : 0, versionPx, facesPx].filter(Boolean)
+    const others = [back ? control : 0, contents ? control : 0, versionPx].filter(Boolean)
     const parts = others.length + (titled ? 1 : 0) + (placed ? 1 : 0)
     const drags = parseFloat(getComputedStyle(left).paddingRight) || 0
     const fixed = others.reduce((sum, px) => sum + px, drags) + Math.max(0, parts - 1) * GAP

@@ -35,6 +35,7 @@ type PickListener = (selection: PageSelection | null, extra: PickExtra) => void
 type KeyListener = (key: PageKey) => void
 type ModeListener = (key: ModeKey) => void
 type ScrollListener = (report: PageScrollReport) => void
+type FollowMovedListener = () => void
 type DocListener = (report: DocReport) => void
 type DeckListener = (report: DeckReport) => void
 type BookListener = (report: BookReport) => void
@@ -58,6 +59,7 @@ const channels = new Map<
     key: () => KeyListener | null
     mode: () => ModeListener | null
     scroll: () => ScrollListener | null
+    followMoved: () => FollowMovedListener | null
     doc: () => DocListener | null
     deck: () => DeckListener | null
     book: () => BookListener | null
@@ -72,6 +74,7 @@ function deliver(origin: string, message: SelectMessage): void {
     if (isModeKey(message.key)) entry.mode()?.(message.key)
     else entry.key()?.(message.key)
   } else if (message.scroll) entry.scroll()?.(message.scroll)
+  else if (message.moved) entry.followMoved()?.()
   else if (message.doc) entry.doc()?.(message.doc)
   else if (message.deck) entry.deck()?.(message.deck)
   else if (message.book) entry.book()?.(message.book)
@@ -113,6 +116,7 @@ type Sticky =
   | 'select-anchor'
   | 'select-keys'
   | 'select-scroll-track'
+  | 'select-follow'
   | 'select-doc'
   | 'select-deck'
   | 'select-book'
@@ -140,6 +144,7 @@ export class FrameLink {
   private onKey: KeyListener | null = null
   private onMode: ModeListener | null = null
   private onScroll: ScrollListener | null = null
+  private onFollowMoved: FollowMovedListener | null = null
   private onDoc: DocListener | null = null
   private onDeck: DeckListener | null = null
   private onBook: BookListener | null = null
@@ -307,6 +312,7 @@ export class FrameLink {
       // Only the page that has the keyboard changes the mode.
       mode: () => (this.frame && document.activeElement === this.frame ? this.onMode : null),
       scroll: () => this.onScroll,
+      followMoved: () => this.onFollowMoved,
       doc: () => this.onDoc,
       deck: () => this.onDeck,
       book: () => this.onBook,
@@ -373,6 +379,21 @@ export class FrameLink {
     }
   }
 
+  /** Fires when the user wheels or drags inside the iframe while following, until null. */
+  followMoved(listener: FollowMovedListener | null): void {
+    if (listener === this.onFollowMoved) return
+    const was = this.onFollowMoved !== null
+    this.onFollowMoved = listener
+    if (was !== (listener !== null)) {
+      this.post({
+        v: RUNTIME_VERSION,
+        kind: 'select-follow',
+        on: listener !== null,
+        channel: this.channel,
+      })
+    }
+  }
+
   /** Takes what a document viewer reports, until null. */
   docs(listener: DocListener | null): void {
     this.onDoc = listener
@@ -396,6 +417,7 @@ export class FrameLink {
       message.kind === 'select-anchor' ||
       message.kind === 'select-keys' ||
       message.kind === 'select-scroll-track' ||
+      message.kind === 'select-follow' ||
       message.kind === 'select-doc' ||
       message.kind === 'select-deck' ||
       message.kind === 'select-book' ||

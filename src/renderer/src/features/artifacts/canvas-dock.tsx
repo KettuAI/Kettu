@@ -27,7 +27,6 @@ import type { Box, CanvasPage } from '@shared/canvas-doc'
 import { Dropdown, Icon, type MenuItem } from '@renderer/components/affect/app-shell'
 import { Kbd } from '@renderer/components/ui/kbd'
 import { toast } from '@renderer/components/ui/toast'
-import { TurnDots } from '@renderer/features/session/turn-dots'
 import { copyOrTell } from '@renderer/lib/clipboard'
 import { formatShortcut } from '@renderer/lib/platform'
 import type { FitMode } from '@renderer/stores/artifact-viewer'
@@ -603,7 +602,6 @@ export function FrameFlag({
 }) {
   return (
     <span className="k-agf-flag k-ce-label__flag" data-idle={live ? undefined : ''}>
-      {live && <TurnDots phase="working" className="text-(--on-fill)" />}
       <span aria-hidden className="k-agf-mark">
         {writer.mark}
       </span>

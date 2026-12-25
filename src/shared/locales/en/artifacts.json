@@ -1879,5 +1879,43 @@
         "desc": "Start from an empty canvas"
       }
     }
+  },
+  "presence": {
+    "writingWhere": "writing “{{where}}”",
+    "writing": "writing",
+    "workingComments": "working on these comments",
+    "readingWhere": "viewing “{{where}}”",
+    "reading": "viewing",
+    "here": "here",
+    "device": {
+      "yours": "Your {{device}}"
+    },
+    "visitors": {
+      "label": "Web visitors"
+    },
+    "tip": {
+      "line": "{{who}} · {{what}}",
+      "follow": "Press to follow",
+      "stopFollow": "Press to stop following",
+      "visit": "Press to go there",
+      "share": "Press for sharing settings"
+    },
+    "moreOthers": "{{count}} more here",
+    "tabWriting": "{{agent}} is writing",
+    "follow": {
+      "lead": "Following {{agent}}",
+      "rest": " · {{doing}}",
+      "stop": "Stop following"
+    },
+    "heldSlideFlag": "{{agent}} · editable when done",
+    "held": {
+      "verbEdit": "edit",
+      "verbDelete": "delete",
+      "writingWhere": "{{agent}} is writing “{{where}}”. You can {{verb}} it when it finishes; comments still work.",
+      "wroteWhere": "{{agent}} edited “{{where}}” this turn. You can {{verb}} it when it finishes; comments still work.",
+      "writingWhole": "{{agent}} is writing this artifact. You can {{verb}} it when it finishes; comments still work.",
+      "wroteWhole": "{{agent}} edited this artifact this turn. You can {{verb}} it when it finishes; comments still work.",
+      "unknown": "An agent is writing this right now. You can {{verb}} it when it finishes; comments still work."
+    }
   }
 }

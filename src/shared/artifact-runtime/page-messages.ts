@@ -153,6 +153,8 @@ export interface SelectMessage {
   hoverPin?: { n: number; box: PageBox } | null
   /** Result of dropping a dragged pin onto an element (or null when nothing lies there). */
   repinned?: { n: number; selection: PageSelection | null }
+  /** User scrolled or dragged inside the frame while `select-follow` was active. */
+  moved?: true
 }
 
 /**
@@ -311,6 +313,8 @@ export type DriveMessage =
   | { v: typeof RUNTIME_VERSION; kind: 'select-scroll'; dx: number; dy: number }
   // Reports the page's document scroll offset as select messages with `scroll`, or stops.
   | { v: typeof RUNTIME_VERSION; kind: 'select-scroll-track'; on: boolean; channel: string }
+  // Reports a user wheel or drag gesture inside the frame as `moved: true` while following.
+  | { v: typeof RUNTIME_VERSION; kind: 'select-follow'; on: boolean; channel: string }
   // Restores the page's document scroll offset for `path` (instant, yielding to anchors/input).
   | {
       v: typeof RUNTIME_VERSION
@@ -709,6 +713,27 @@ export function parseSelectMessage(value: unknown): SelectMessage | null {
     const sel = selection(value.repinned.selection)
     if (sel === undefined) return null
     message.repinned = { n: value.repinned.n as number, selection: sel }
+  }
+  if (value.moved !== undefined) {
+    if (
+      value.moved !== true ||
+      picked !== null ||
+      message.selections ||
+      message.located ||
+      message.key ||
+      message.doc ||
+      message.deck ||
+      message.book ||
+      message.pin !== undefined ||
+      message.typed ||
+      message.anchor ||
+      message.scroll ||
+      message.hoverPin !== undefined ||
+      message.repinned !== undefined
+    ) {
+      return null
+    }
+    message.moved = true
   }
   return message
 }

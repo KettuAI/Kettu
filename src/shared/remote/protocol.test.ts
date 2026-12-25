@@ -148,5 +148,18 @@ describe('device-list-watch feature negotiation', () => {
       id,
       name: 'Legacy',
     })
+    expect(parsePortDevice({ id, name: 'iPhone', kind: 'ios' })).toEqual({
+      id,
+      name: 'iPhone',
+      kind: 'ios',
+    })
+    expect(parsePortDevice({ id, name: 'Legacy', kind: '' })).toEqual({
+      id,
+      name: 'Legacy',
+    })
+    expect(parsePortDevice({ id, name: 'Legacy', kind: 42 })).toEqual({
+      id,
+      name: 'Legacy',
+    })
   })
 })

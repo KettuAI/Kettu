@@ -75,7 +75,12 @@ import { formatShortcut } from '@renderer/lib/platform'
 import { DOC_SIZES, setDocSize, useDocSize } from '@renderer/stores/artifact-doc-size'
 import { closeViewer, openViewer, useViewerStore } from '@renderer/stores/viewer'
 import { ArtifactIframe } from './artifact-iframe'
-import { useFollowScroll, type AgentFollow } from './agent-follow-model'
+import {
+  useFollowControl,
+  useFollowScroll,
+  useFrameFollowStop,
+  type AgentFollow,
+} from './agent-follow-model'
 import { dropUnsaved, useArtifactUnsavedStore } from '@renderer/stores/artifact-unsaved'
 import {
   saveArtifactScroll,
@@ -98,11 +103,11 @@ import { useFrameKept } from './use-frame-kept'
 import { useDocParagraphs } from './use-doc-paragraphs'
 import { useEmbeddedDiagrams } from './use-embedded-diagrams'
 import { DiagramPicker } from './diagram-picker'
+import { SelectionBar, type DocSelection as Selection } from './doc-selection-bar'
 import { framePageUrl, type ShownVersion } from './use-artifact'
 import {
   DockButton,
   DockMenu,
-  DockRule,
   ViewerDock,
   ViewerZoom,
   type DockAsk,
@@ -176,8 +181,6 @@ export interface DocOutline {
   go: (index: number) => void
 }
 
-type Selection = Extract<DocReport, { t: 'select' }> & { at: number }
-
 const EMPTY_DIAGRAM_REFS: readonly DiagramRef[] = []
 
 function bytesToBase64(bytes: Uint8Array): string {
@@ -215,8 +218,11 @@ export function DocumentSheet({
   onAsk,
   onOutline,
   focusThread,
+  followThread = null,
   writing = null,
+  writerMarks = null,
   follow = null,
+  onHeldAttempt,
   byline,
   onComments,
   onTyped,
@@ -251,10 +257,16 @@ export function DocumentSheet({
   onOutline: (outline: DocOutline | null) => void
   /** A thread chosen in the comments card, to open under its block and scroll to. */
   focusThread: { thread: string; seq: number } | null
+  /** Active comment thread offset to bring into view while following without opening it. */
+  followThread?: { at: number; key: string } | null
   /** An agent writing it: the section it holds, the tag's words and its cursor. */
   writing?: DocWriting | null
+  /** Section slug -> agent mark badge for the contents outline. */
+  writerMarks?: ReadonlyMap<string, ReactNode> | null
   /** The agent writing it, for Follow. */
   follow?: AgentFollow | null
+  /** Fired when the user tries to edit inside a section held by an agent's turn. */
+  onHeldAttempt?: () => void
   /** The line under the title. */
   byline: string[]
   /** Opens or closes the comments card. */
@@ -364,7 +376,9 @@ export function DocumentSheet({
   const origin = url.slice(0, -1)
   const [src] = useState(() => `${framePageUrl(url, shown)}?theme=${dark ? 'dark' : 'light'}`)
   const link = useMemo(() => new FrameLink(origin, () => {}), [origin])
+  const followControl = useFollowControl()
   useModeKeys(link)
+  useFrameFollowStop(link)
   const [prevReloads, setPrevReloads] = useState(reloads)
   if (reloads !== prevReloads) {
     setPrevReloads(reloads)
@@ -505,9 +519,10 @@ export function DocumentSheet({
     for (const passage of passages) offsets.add(passage.from)
     if (draft) offsets.add(draft.at)
     if (typeof seek === 'number') offsets.add(seek)
+    if (followThread) offsets.add(followThread.at)
     for (const paragraph of screenParagraphs) offsets.add(paragraph.from)
     return [...offsets].slice(0, DOC_TRACKED)
-  }, [pins, passages, draft, seek, screenParagraphs])
+  }, [pins, passages, draft, seek, followThread, screenParagraphs])
 
   const marksFrom = walk?.from ?? 0
   const sectionVersions = useMemo(
@@ -829,20 +844,43 @@ export function DocumentSheet({
           }
           return
         }
+        case 'held':
+          onHeldAttempt?.()
+          return
+        case 'moved':
+          if (followControl.following) followControl.stop()
+          return
       }
     }
   })
   const escape = useRef<() => boolean>(() => false)
+  const followStopRef = useRef(followControl)
+  useLayoutEffect(() => {
+    followStopRef.current = followControl
+  })
   useEffect(() => {
     link.open()
     link.docs((doc) => onReport.current(doc))
     link.keys((key) => {
       if (key !== 'Escape') return
       if (useViewerStore.getState().request !== null) closeViewer()
-      else escape.current()
+      else if (!escape.current() && followStopRef.current.following) followStopRef.current.stop()
     })
     return () => link.dispose()
   }, [link])
+
+  // Bring a followed comment thread's block into view without opening the thread or altering mode.
+  const followThreadRevealed = useRef('')
+  useEffect(() => {
+    if (!followThread || followThread.key === followThreadRevealed.current) return
+    const sc = scroller.current
+    const found = layout?.places.find((p) => p.at === followThread.at)
+    if (!sc || !found) return
+    followThreadRevealed.current = followThread.key
+    const targetTop = Math.max(0, found.y - LAND)
+    lastProgrammaticTopRef.current = targetTop
+    sc.scrollTo({ top: targetTop, behavior: reduce ? 'instant' : 'smooth' })
+  }, [followThread, layout, reduce])
 
   const outline = useMemo(() => layout?.headings ?? [], [layout])
   const headingCount = outline.length
@@ -1597,7 +1635,7 @@ export function DocumentSheet({
             openPins.map((thread) => thread.anchor.offset!),
           )}
           onPick={goTo}
-          writing={latest ? writing?.section : null}
+          writing={latest ? writerMarks : null}
         />
       )}
       <DocTools
@@ -1876,102 +1914,3 @@ function DocTools({
  * The small bar over selected words: while typing, bold, italic, struck, code and a link; then
  * comment on them, or ask the agent about them.
  */
-function SelectionBar({
-  selection,
-  width,
-  scrollTop,
-  viewportHeight,
-  compact,
-  agent,
-  format,
-  onFormat,
-  onComment,
-  onAsk,
-}: {
-  selection: Selection
-  width: number
-  scrollTop: number
-  viewportHeight: number
-  compact: boolean
-  agent: SheetAgent | null
-  /** The marks on the selected words while typing; null while reading. */
-  format: readonly string[] | null
-  onFormat: (ask: DocAsk) => void
-  onComment: (() => void) | null
-  onAsk: (() => void) | null
-}) {
-  const { t } = useTranslation('artifacts')
-  const bar = useRef<HTMLDivElement>(null)
-  const [half, setHalf] = useState(0)
-  const selTop = selection.box.y - scrollTop
-  const selBottom = selTop + selection.box.height
-  const visible = viewportHeight <= 0 || (selBottom > 0 && selTop < viewportHeight)
-  useLayoutEffect(
-    () => setHalf((bar.current?.offsetWidth ?? 0) / 2 + 8),
-    [visible, format, compact, agent],
-  )
-  if (!visible) return null
-  const center = selection.box.x + selection.box.width / 2
-  const above = selTop - 44
-  const top =
-    above >= 8
-      ? above
-      : viewportHeight > 0
-        ? Math.min(Math.max(8, selBottom + 8), Math.max(8, viewportHeight - 96))
-        : Math.max(8, selBottom + 8)
-  const marks = [
-    ['bold', TextBoldIcon],
-    ['italic', TextItalicIcon],
-    ['strike', TextStrikethroughIcon],
-    ['code', CodeIcon],
-    ['link', Link01Icon],
-  ] as const
-  return (
-    <div
-      ref={bar}
-      role="toolbar"
-      aria-label={t('doc.selection')}
-      className="ads-selbar"
-      style={{
-        left: Math.max(half, Math.min(width - half, center)),
-        top,
-      }}
-      onMouseDown={(event) => event.preventDefault()}
-    >
-      {format && (
-        <>
-          {marks.map(([mark, icon]) => (
-            <DockButton
-              key={mark}
-              label={t(`doc.marks.${mark}`)}
-              icon={icon}
-              pressed={format.includes(mark)}
-              onClick={() => onFormat(mark)}
-            />
-          ))}
-          {(onComment || onAsk) && <DockRule />}
-        </>
-      )}
-      {onComment && (
-        <button type="button" className="avs-dock__btn" data-text="" onClick={onComment}>
-          <Icon icon={Comment01Icon} size={16} />
-          {t('doc.comment')}
-        </button>
-      )}
-      {onAsk && agent && (
-        <button
-          type="button"
-          className="avs-dock__btn"
-          data-text=""
-          aria-label={t('sheet.ask', { agent: agent.name })}
-          onClick={onAsk}
-        >
-          <span className="aps-ask__mark" aria-hidden>
-            {agent.mark}
-          </span>
-          {compact ? t('doc.ask') : t('sheet.ask', { agent: agent.name })}
-        </button>
-      )}
-    </div>
-  )
-}

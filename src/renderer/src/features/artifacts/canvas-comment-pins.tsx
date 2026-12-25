@@ -550,9 +550,27 @@ export function CanvasCommentPins({
 
   const gathered = gatherPins(placed, 19)
 
+  // Highlight area outlines for threads currently being modified by an agent (orange border, no fill).
+  const agentAreaRects = visibleThreads
+    .filter(({ thread }) => surface.activeThreadIds.has(thread.id) && thread.anchor.area)
+    .map(({ thread, page }) => {
+      const a = thread.anchor.area!
+      return {
+        id: thread.id,
+        left: (page.x + a.x * page.width) * camZ + camX,
+        top: (page.y + a.y * page.height) * camZ + camY,
+        width: a.w * page.width * camZ,
+        height: a.h * page.height * camZ,
+      }
+    })
+
   // Highlight area outline for the currently active/hovered thread OR the active area draft.
+  // Never paint the blue focus fill on top of an active agent orange outline.
   const focusId = surface.activeThreadId ?? surface.hoveredThreadId
-  const focusEntry = focusId ? visibleThreads.find((item) => item.thread.id === focusId) : null
+  const focusEntry =
+    focusId && !surface.activeThreadIds.has(focusId)
+      ? visibleThreads.find((item) => item.thread.id === focusId)
+      : null
   const draftAnchor = surface.draftAnchor
   const draftAreaPage = draftAnchor?.area
     ? (pages.find((p) => p.file === draftAnchor.path) ?? null)
@@ -627,6 +645,14 @@ export function CanvasCommentPins({
 
   return (
     <>
+      {agentAreaRects.map((rect) => (
+        <div
+          key={`ag-${rect.id}`}
+          aria-hidden
+          className="k-carea k-carea--agent"
+          style={{ left: rect.left, top: rect.top, width: rect.width, height: rect.height }}
+        />
+      ))}
       {focusAreaRect && (
         <div
           aria-hidden

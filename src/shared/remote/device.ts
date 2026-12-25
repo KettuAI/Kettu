@@ -97,6 +97,8 @@ export type DeviceChangeFailure = 'not_renamed' | 'not_removed'
 export interface PortDevice {
   id: string
   name: string
+  /** `ios`, `android`, `harmonyos`, `web`, or `desktop`; absent from older hosts. */
+  kind?: string
   /** The device is a desktop app, whose main runs the browser calls of the turns it sends. */
   browser?: true
   /** The device reads stored images by their hash (`IMAGE_REFS_FEATURE`). */
@@ -158,6 +160,7 @@ export function parsePortDevice(value: unknown): PortDevice | null {
   const {
     id,
     name,
+    kind,
     browser,
     imageRefs,
     toolDigests,
@@ -172,6 +175,7 @@ export function parsePortDevice(value: unknown): PortDevice | null {
   return {
     id,
     name,
+    ...(isDeviceField(kind) ? { kind } : {}),
     ...(browser === true ? { browser } : {}),
     ...(imageRefs === true ? { imageRefs } : {}),
     ...(toolDigests === true ? { toolDigests } : {}),

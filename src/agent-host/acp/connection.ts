@@ -1024,6 +1024,8 @@ export class AcpConnection implements AgentConnection {
   private version: string | null = null
   /** How the agent names the MCP tools it calls, once `initialize` has answered. */
   private naming: McpNaming | null = null
+  /** True when the running process identified itself as the dev/test fake agent. */
+  private fakeAgentProcess = false
   /** The sign-in in progress, which the next `authenticate` written out runs for. */
   private signIn: SignInClient | null = null
   /** The sign-in each `authenticate` in flight runs for, by its JSON-RPC id as a string. */
@@ -2178,7 +2180,11 @@ export class AcpConnection implements AgentConnection {
 
   /** 判断当前连接是否属于 Antigravity（含多账号实例），其工具调用与能力探测有专属适配。 */
   private get agy(): boolean {
-    return this.hooks.agentId !== undefined && harnessOf(this.hooks.agentId) === 'antigravity'
+    return (
+      !this.fakeAgentProcess &&
+      this.hooks.agentId !== undefined &&
+      harnessOf(this.hooks.agentId) === 'antigravity'
+    )
   }
 
   private get goose(): boolean {
@@ -2332,7 +2338,9 @@ export class AcpConnection implements AgentConnection {
     const call = ownCall(shaped, this.naming, ctx)
     const out = call ? mapSessionUpdate(call, this.withPlatform(ctx)) : { patches: [], effects: [] }
     const write =
-      this.hooks.agentId === 'fake-agent' && !ctx.replaying ? streamedWrite(update) : null
+      (this.hooks.agentId === 'fake-agent' || this.fakeAgentProcess) && !ctx.replaying
+        ? streamedWrite(update)
+        : null
     if (write) out.effects.push(write)
     return out
   }
@@ -3341,6 +3349,7 @@ export class AcpConnection implements AgentConnection {
     this.appendsSystemPrompt = this.agy && takesSystemPromptAppend(result.version, caps)
     this.supportsAdditionalDirectories = result.capabilities.additionalDirectories === true
     this.naming = mcpNaming(init.agentInfo)
+    this.fakeAgentProcess = init.agentInfo?.name === 'fake-agent'
     if (this.agy) await this.readAgyConfigServers()
     this.applyRouterFlags(this.routerCapabilitiesMeta ?? init._meta)
     this.subagents?.stop()

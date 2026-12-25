@@ -489,7 +489,26 @@ export function buildCatalog(fakeAgentPath: string | null): AgentDefinition[] {
     TRAE,
     DEVECO,
   ]
-  if (fakeAgentPath) catalog.push(fakeAgent(fakeAgentPath))
+  if (fakeAgentPath) {
+    // Dev/test override: back listed built-in harnesses with the fake agent while keeping each
+    // harness's own id and name so multi-agent scenarios can run without live credentials.
+    const fakeHarnesses = new Set(
+      (process.env.KETTU_FAKE_HARNESSES ?? '')
+        .split(',')
+        .map((id) => id.trim())
+        .filter(Boolean),
+    )
+    if (fakeHarnesses.size > 0) {
+      const base = fakeAgent(fakeAgentPath)
+      for (let i = 0; i < catalog.length; i++) {
+        const def = catalog[i]!
+        if (fakeHarnesses.has(def.id)) {
+          catalog[i] = { ...base, id: def.id, name: def.name, registryId: def.registryId }
+        }
+      }
+    }
+    catalog.push(fakeAgent(fakeAgentPath))
+  }
   return catalog
 }
 
