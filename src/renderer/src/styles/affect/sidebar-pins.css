@@ -17,8 +17,8 @@
   margin-top: 2px;
 }
 
-.kettu-pins-body.kettu-pins-body > * + * {
-  margin-top: 8px;
+.kettu-pins-body.kettu-pins-body {
+  gap: 8px;
 }
 
 .kettu-pins-block {
