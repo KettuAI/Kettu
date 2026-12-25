@@ -267,4 +267,151 @@ describe('IosDeviceDriver lifecycle', () => {
     expect(events.ended).toHaveBeenCalledTimes(1)
     expect(events.ended).toHaveBeenCalledWith('broken pipe')
   })
+
+  it('skips devicectl DDI probe on pre-iOS 27 and unknown osVersion paths (#11120)', async () => {
+    for (const osVersion of ['18.5', '26.4', null]) {
+      const child = createFakeProcess()
+      const mountDdi = vi.fn(async () => undefined)
+      const helperPath = vi.fn(async () => '/helpers/kettu-ios-usb-capture')
+      const spawn = vi.fn(() => {
+        queueMicrotask(() => {
+          child.stdout.emit('data', statusFrame({ type: 'ready' }))
+        })
+        return child
+      })
+      const driver = new IosDeviceDriver('00008130-LEGACY', osVersion, null, {}, () => undefined, {
+        mountDdi,
+        helperPath,
+        spawn,
+      })
+      const events = createDriverEvents()
+
+      await driver.start(events)
+      expect(mountDdi).not.toHaveBeenCalled()
+      expect(helperPath).toHaveBeenCalledWith('kettu-ios-usb-capture', null)
+      expect(spawn).toHaveBeenCalledTimes(1)
+    }
+  })
+
+  it('cancels only the spawned devicectl DDI probe child and rejects immediately on stop() (#11120)', async () => {
+    const probeChild = createFakeProcess()
+    const helperChild = createFakeProcess()
+    const spawnDdi = vi.fn(() => probeChild)
+    const helperPath = vi.fn(async () => '/helpers/kettu-ios-device')
+    const spawn = vi.fn(() => helperChild)
+    const driver = new IosDeviceDriver('00008130-MODERN', '27.0', null, {}, () => undefined, {
+      spawnDdi,
+      helperPath,
+      spawn,
+    })
+    const events = createDriverEvents()
+
+    const starting = driver.start(events)
+    await Promise.resolve()
+    expect(spawnDdi).toHaveBeenCalledTimes(1)
+    expect(spawnDdi).toHaveBeenCalledWith(
+      '/usr/bin/xcrun',
+      ['devicectl', 'device', 'info', 'ddiServices', '--device', '00008130-MODERN'],
+      expect.any(Object),
+    )
+
+    // Calling stop() must terminate only the spawned probe process and reject start() immediately
+    // without waiting for probeChild to emit exit on its own.
+    await driver.stop()
+    await expect(starting).rejects.toMatchObject({ code: 'stopped' })
+    expect(probeChild.kill).toHaveBeenCalledWith('SIGTERM')
+    expect(helperPath).not.toHaveBeenCalled()
+    expect(spawn).not.toHaveBeenCalled()
+    expect(helperChild.kill).not.toHaveBeenCalled()
+    expect(events.ended).not.toHaveBeenCalled()
+  })
+
+  it('passes an AbortSignal to custom mountDdi and rejects start() immediately on stop() (#11120)', async () => {
+    let observedSignal: AbortSignal | undefined
+    const mountDdi = vi.fn(
+      (_udid: string, _env: Record<string, string | undefined>, signal?: AbortSignal) => {
+        observedSignal = signal
+        return new Promise<void>(() => {})
+      },
+    )
+    const helperPath = vi.fn(async () => '/helpers/kettu-ios-device')
+    const spawn = vi.fn(() => createFakeProcess())
+    const driver = new IosDeviceDriver('00008130-SIG', '27.1', null, {}, () => undefined, {
+      mountDdi,
+      helperPath,
+      spawn,
+    })
+    const events = createDriverEvents()
+
+    const starting = driver.start(events)
+    await Promise.resolve()
+    expect(observedSignal).toBeDefined()
+    expect(observedSignal?.aborted).toBe(false)
+
+    await driver.stop()
+    expect(observedSignal?.aborted).toBe(true)
+    await expect(starting).rejects.toMatchObject({ code: 'stopped' })
+    expect(helperPath).not.toHaveBeenCalled()
+    expect(spawn).not.toHaveBeenCalled()
+  })
+
+  it('fails clearly with a DriverError when devicectl DDI probe fails or times out (#11120)', async () => {
+    // 1. Non-zero exit with stderr detail from devicectl.
+    const failedProbe = createFakeProcess()
+    const helperPath = vi.fn(async () => '/helpers/kettu-ios-device')
+    const spawn = vi.fn(() => createFakeProcess())
+    const driver = new IosDeviceDriver('00008130-FAIL', '27.0', null, {}, () => undefined, {
+      spawnDdi: vi.fn(() => {
+        queueMicrotask(() => {
+          failedProbe.stderr.emit(
+            'data',
+            Buffer.from('ERROR: Device is locked (passcode required)\n'),
+          )
+          failedProbe.emit('exit', 1, null)
+        })
+        return failedProbe
+      }),
+      helperPath,
+      spawn,
+    })
+    const events = createDriverEvents()
+
+    await expect(driver.start(events)).rejects.toSatisfy(
+      (error: unknown) =>
+        error instanceof DriverError &&
+        error.code === 'ddi-not-mounted' &&
+        error.message.includes('Device is locked'),
+    )
+    expect(helperPath).not.toHaveBeenCalled()
+    expect(spawn).not.toHaveBeenCalled()
+    expect(events.ended).not.toHaveBeenCalled()
+
+    // 2. Timeout kills the probe child and reports timeout clearly.
+    vi.useFakeTimers()
+    try {
+      const slowProbe = createFakeProcess()
+      const timedOutDriver = new IosDeviceDriver(
+        '00008130-SLOW',
+        '27.0',
+        null,
+        {},
+        () => undefined,
+        {
+          spawnDdi: vi.fn(() => slowProbe),
+          ddiTimeoutMs: 50,
+          helperPath,
+          spawn,
+        },
+      )
+      const starting = timedOutDriver.start(createDriverEvents())
+      const expectation = expect(starting).rejects.toSatisfy(
+        (error: unknown) => error instanceof DriverError && error.code === 'ddi-mount-timeout',
+      )
+      await vi.advanceTimersByTimeAsync(60)
+      await expectation
+      expect(slowProbe.kill).toHaveBeenCalledWith('SIGTERM')
+    } finally {
+      vi.useRealTimers()
+    }
+  })
 })
