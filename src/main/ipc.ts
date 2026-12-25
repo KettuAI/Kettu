@@ -27,6 +27,7 @@ import {
 import {
   isHostRelayRoute,
   isHostStartupMode,
+  isSshIdleTimeoutMinutes,
   MAX_HOST_ADDRESSES,
   normalizeHostDisplayName,
   parseIdentityFile,
@@ -2138,14 +2139,10 @@ export function registerIpcHandlers({
     if (target !== null && target !== undefined) hostIdArg(target)
     const hostId = typeof target === 'string' ? target : undefined
     const publicKey = Buffer.from(payload.hostKey).toString('base64')
-    if (publicKey === remoteHost.publicKey) {
-      return { kind: 'self' }
-    }
+    if (publicKey === remoteHost.publicKey) return { kind: 'self' }
     if (hostId !== undefined) {
       const existing = remoteHost.knownHosts.find((entry) => entry.id === hostId)
-      if (!existing || existing.publicKey !== publicKey) {
-        return { kind: 'other_host' }
-      }
+      if (!existing || existing.publicKey !== publicKey) return { kind: 'other_host' }
     }
     const model = await computerModel()
     return pairFor(event.sender, (listener) => remoteHost.pairHost(link, model, listener, hostId))
@@ -2248,6 +2245,10 @@ export function registerIpcHandlers({
     if (!isHostStartupMode(startup)) throw new Error('"hosts:set-ssh-startup" takes a startup mode')
     return manageSsh(id, { kind: 'startup', startup })
   })
+  handle('hosts:set-ssh-idle-timeout', 2, (_, id, minutes) => {
+    if (!isSshIdleTimeoutMinutes(minutes)) throw new Error('"hosts:set-ssh-idle-timeout" invalid')
+    return manageSsh(id, { kind: 'idle_timeout', minutes })
+  })
   handle('hosts:uninstall', 2, (_, id, data) => {
     if (typeof data !== 'boolean') throw new Error('"hosts:uninstall" takes whether to delete data')
     return manageSsh(id, { kind: 'uninstall', data })
@@ -2276,9 +2277,7 @@ export function registerIpcHandlers({
     return manageWsl(id, { kind: 'startup', startup })
   })
   handle('hosts:uninstall-wsl', 2, (_, id, data) => {
-    if (typeof data !== 'boolean') {
-      throw new Error('"hosts:uninstall-wsl" takes whether to delete data')
-    }
+    if (typeof data !== 'boolean') throw new Error('"hosts:uninstall-wsl" takes a boolean')
     return manageWsl(id, { kind: 'uninstall', data })
   })
 

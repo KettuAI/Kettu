@@ -980,6 +980,7 @@ export interface IpcInvokeContract
   'hosts:change-ssh': { args: [id: string, address: SshAddress]; result: SshManageResult }
   'hosts:reconnect': { args: [id: string]; result: SshManageResult }
   'hosts:set-ssh-startup': { args: [id: string, startup: HostStartupMode]; result: SshManageResult }
+  'hosts:set-ssh-idle-timeout': { args: [id: string, minutes: number]; result: SshManageResult }
   'hosts:uninstall': { args: [id: string, data: boolean]; result: SshManageResult }
   // Local WSL 2 distributions on Windows: discovery, onboarding, lifecycle, updates, and uninstall.
   'hosts:wsl-distros': { args: []; result: WslDistros }
@@ -1795,6 +1796,8 @@ export interface KettuApi
     reconnect(id: string): Promise<SshManageResult>
     /** Updates the startup policy (`on_launch`, `on_demand`, `manual`) of a host added over SSH. */
     setSshStartup(id: string, startup: HostStartupMode): Promise<SshManageResult>
+    /** Updates the idle auto-disconnect timeout in minutes (`0` = off) of a host added over SSH. */
+    setSshIdleTimeout(id: string, minutes: number): Promise<SshManageResult>
     /** Uninstalls Kettu from a host added over SSH, its data too with `data`, then forgets it. */
     uninstall(id: string, data: boolean): Promise<SshManageResult>
     /** Lists local WSL distributions on Windows via `wsl.exe`. */
