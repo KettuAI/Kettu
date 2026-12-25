@@ -448,6 +448,8 @@
     },
     "folder": {
       "needsVersion": "Needs {{version}} or later",
+      "recheck": "Recheck",
+      "rechecking": "Checking…",
       "chooseAgain": "Choose again",
       "changing": "Changing folder…",
       "title": "Change the folder of “{{name}}”?",

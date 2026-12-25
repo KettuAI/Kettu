@@ -763,6 +763,19 @@ li[data-row-exit='dust'] > * {
 .ui-as.ui-as .ui-as-side__item.kettu-side-more:hover {
   color: var(--ink);
 }
+.ui-as.ui-as .ui-as-side__item.kettu-side-folder-state {
+  height: auto;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 2px;
+  padding-top: 4px;
+  padding-bottom: 4px;
+  cursor: default;
+}
+.ui-as.ui-as .ui-as-side__item.kettu-side-folder-state:hover {
+  background: transparent;
+  color: var(--muted);
+}
 .kettu-side-list {
   --kettu-side-row-gap: calc(2px * var(--spacing-scale));
   display: flex;

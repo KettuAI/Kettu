@@ -130,6 +130,7 @@ import { isOutsideStepAllowedPaths } from '../routines/scope'
 import { readSettings } from '../settings-file'
 import { applyEntrypoint, usesCustomClaudeEndpoint } from './entrypoint'
 import { removeFlagSettings, writeFlagSettings, writeMcpConfig } from './flag-settings'
+import { applyHiddenUserSettings } from './hidden-settings'
 import { buildOfficialClaudeIsolationEnv } from '../providers/adapters'
 import { namedAsLaunched } from './model-rows'
 import { RESOURCE_NOT_FOUND, startsAsNew } from './no-history'
@@ -241,27 +242,6 @@ const USER_SOURCES: SettingSource[] = ['user', 'project', 'local']
 /** Minimal system prompt for hidden lightweight utility sessions (`titles`, summaries, drafts). */
 const TITLES_SYSTEM_PROMPT =
   'You are a concise assistant. Follow the prompt strictly and answer directly without tools.'
-
-/** The settings by which Claude Code signs in: an endpoint and key, or a helper that gives one. */
-const SIGN_IN_SETTINGS = ['env', 'apiKeyHelper', 'awsAuthRefresh', 'awsCredentialExport'] as const
-/** The user settings that define which models Claude Code offers and how it calls them. */
-const MODEL_CATALOG_SETTINGS = [
-  'modelPicker',
-  'modelSettings',
-  'availableModels',
-  'modelOverrides',
-  'model',
-] as const
-/** User settings forwarded to isolated hidden sessions (`titles`, `limits`, `sample`). */
-const HIDDEN_USER_SETTINGS = [...SIGN_IN_SETTINGS, ...MODEL_CATALOG_SETTINGS] as const
-
-function hiddenUserSettings(settings: Record<string, unknown>): Record<string, unknown> {
-  const picked: Record<string, unknown> = {}
-  for (const key of HIDDEN_USER_SETTINGS) {
-    if (settings[key] !== undefined) picked[key] = settings[key]
-  }
-  return picked
-}
 
 const CLAUDE_MODEL_ALIASES: ReadonlySet<string> = new Set([
   'default',
@@ -1770,6 +1750,19 @@ export class ClaudeConnection implements AgentConnection {
         )
       }
     }
+    // Forward user sign-in and model catalog settings to isolated hidden sessions before
+    // `providerFlagEnv` so a selected Kettu model provider always overrides agent settings.json.
+    let forwardedUserSettings: Record<string, unknown> | null = null
+    if (bare || hidden === 'limits') {
+      const forwarded = applyHiddenUserSettings(flags, (await this.settings(cwd, ['user'])).values)
+      forwardedUserSettings = forwarded
+      if (forwarded.modelSettings !== undefined) {
+        session.inheritedEffort = {
+          ...session.inheritedEffort,
+          modelSettings: forwarded.modelSettings,
+        }
+      }
+    }
     if (providerFlagEnv && Object.keys(providerFlagEnv).length > 0) {
       const existingFlagEnv =
         typeof flags.env === 'object' && flags.env !== null
@@ -1800,24 +1793,6 @@ export class ClaudeConnection implements AgentConnection {
       const read = (from: SettingSource[]) => this.settings(cwd, from)
       const skillNames = readSkillNamesFromDir
       Object.assign(flags, await ownItemsOff({ cwd, home, configDir, read, skillNames }))
-    }
-    // A page's question, a limits read, and hidden title/translation sessions take none of the
-    // user's settings except how they sign in and which models they offer: without sign-in a
-    // gateway's token goes unseen, limits read as a plan's, and titles or translations fail to
-    // sign in; without model catalog settings (`modelPicker`, `modelSettings`, `availableModels`,
-    // `modelOverrides`, `model`) custom gateway models are missing from `init.models` and pinned
-    // or fallback lightweight model picks fail.
-    let forwardedUserSettings: Record<string, unknown> | null = null
-    if (bare || hidden === 'limits') {
-      const forwarded = hiddenUserSettings((await this.settings(cwd, ['user'])).values)
-      forwardedUserSettings = forwarded
-      Object.assign(flags, forwarded)
-      if (forwarded.modelSettings !== undefined) {
-        session.inheritedEffort = {
-          ...session.inheritedEffort,
-          modelSettings: forwarded.modelSettings,
-        }
-      }
     }
     const baseSettingsEnv =
       typeof settings.values.env === 'object' &&
