@@ -99,6 +99,13 @@ interface SessionSnapshot {
   saveState: SaveState | null
 }
 
+interface SaveJob {
+  artifactId: string
+  promise: Promise<boolean>
+  dirtyDuringSave: boolean
+  detachedLocal: Diagram | null
+}
+
 class DiagramEditorSession {
   private artifactId: string
   private active = false
@@ -112,8 +119,7 @@ class DiagramEditorSession {
   private saveState: SaveState | null = null
   private timer: ReturnType<typeof setTimeout> | null = null
   private savedClearTimer: ReturnType<typeof setTimeout> | null = null
-  private savingPromise: Promise<boolean> | null = null
-  private dirtyDuringSave = false
+  private saving: SaveJob | null = null
   private listeners = new Set<() => void>()
   private undoneListeners = new Set<(stepId: number) => void>()
   private flushEntries = new Set<{ flush: () => void; pending: () => boolean }>()
@@ -219,7 +225,18 @@ class DiagramEditorSession {
     const nextActive = enabled && read !== null
 
     if (this.artifactId !== artifactId) {
-      if (this.dirty()) trackEdits(this.artifactId, this.saveNow())
+      if (this.active) this.runFlushes()
+      if (this.saving) {
+        this.saving.detachedLocal = this.local
+        this.saving.dirtyDuringSave = true
+        trackEdits(this.artifactId, this.saving.promise)
+        this.saving = null
+      } else if (this.dirty()) {
+        const job = this.startSave()
+        job.detachedLocal = this.local
+        if (this.saving === job) this.saving = null
+        trackEdits(this.artifactId, job.promise)
+      }
       this.clearTimer()
       this.clearSavedTimer()
       this.artifactId = artifactId
@@ -284,106 +301,150 @@ class DiagramEditorSession {
     }, QUIET_SAVE_MS)
   }
 
-  saveNow = async (): Promise<boolean> => {
-    if (this.active) this.runFlushes()
-    this.clearTimer()
-    if (this.savingPromise) {
-      this.dirtyDuringSave = true
-      return this.savingPromise
+  private startSave(): SaveJob {
+    const artifactId = this.artifactId
+    let baseVersion = this.baseVersion
+    let baseSnapshot = this.baseDiagram
+    let savedText = ''
+
+    const job: SaveJob = {
+      artifactId,
+      dirtyDuringSave: false,
+      detachedLocal: null,
+      promise: Promise.resolve(true),
     }
-    const snapshot = this.local
+    this.saving = job
+
+    job.promise = (async (): Promise<boolean> => {
+      try {
+        while (true) {
+          job.dirtyDuringSave = false
+          const attached = this.saving === job
+          const snapshot = attached ? this.local : job.detachedLocal
+          if (attached) {
+            if (!this.dirty()) {
+              if (this.mounted && this.saveState?.state === 'pending') {
+                this.saveState = null
+                this.emit()
+              }
+              return true
+            }
+            baseVersion = this.baseVersion
+            baseSnapshot = this.baseDiagram
+          } else if (!snapshot || baseVersion <= 0 || diagramText(snapshot) === savedText) {
+            return true
+          }
+
+          const text = diagramText(snapshot!)
+          if (attached) this.tracker.onSaveStart()
+
+          try {
+            const res = await host('artifacts.writeDiagram', {
+              id: artifactId,
+              baseVersion,
+              text,
+              client: CLIENT,
+            })
+            const parsed = parseDiagram(res.text)
+            const serverDiagram = 'diagram' in parsed ? parsed.diagram : snapshot!
+            const serverText = diagramText(serverDiagram)
+            primeDiagram(artifactId, res.version, serverDiagram)
+
+            baseVersion = res.version
+            baseSnapshot = serverDiagram
+            savedText = serverText
+
+            const stillAttached = this.saving === job
+            const latest = stillAttached ? this.local : job.detachedLocal
+            const shouldReconcile = res.merged || serverText !== text
+            const reconciled =
+              shouldReconcile && latest
+                ? diagramText(latest) === text
+                  ? serverDiagram
+                  : placeDiagram(
+                      mergeDiagrams(snapshot!, serverDiagram, latest, 'incoming'),
+                      serverDiagram,
+                    )
+                : latest
+
+            if (stillAttached) {
+              this.baseVersion = res.version
+              this.baseDiagram = serverDiagram
+              if (shouldReconcile && reconciled) this.local = reconciled
+              const transition = this.tracker.onSaveResult(
+                { version: res.version, text: serverText },
+                this.local,
+              )
+              if (!this.tracker.isDirty(this.local)) this.savedStepId = this.history.topId()
+              if (this.mounted) {
+                this.applyTransition(transition)
+                this.emit()
+              }
+            } else if (shouldReconcile && reconciled) {
+              job.detachedLocal = reconciled
+            }
+
+            if (!job.dirtyDuringSave) return true
+          } catch (reason: unknown) {
+            if (this.saving !== job) return false
+            this.tracker.onSaveFailed()
+            if (!this.mounted) return false
+            const held = extractHeldConflict(reason)
+            if (held) {
+              toast(i18n.t('artifacts:diagram.edit.heldRefused'), undefined, { tone: 'warning' })
+              if (!held.whole && held.nodes.length > 0) {
+                const reverted = revertHeldNodes(baseSnapshot, this.local, held.nodes)
+                const revertedText = diagramText(reverted)
+                this.history.scrubHeld(baseSnapshot, held.nodes, this.savedStepId)
+                this.local = reverted
+                const transition = this.tracker.onEdit(reverted, 'edit')
+                this.applyTransition(transition)
+                this.emit()
+                if (revertedText !== text && this.tracker.isDirty(reverted)) {
+                  // Retry immediately with only the remaining non-held edits.
+                  continue
+                }
+                return false
+              }
+              this.local = baseSnapshot
+              this.history.clear()
+              this.savedStepId = 0
+              this.applyTransition({ state: 'idle' })
+              this.emit()
+              return false
+            }
+            this.saveState = {
+              state: 'failed',
+              error: errorMessage(reason),
+              retry: true,
+            }
+            this.emit()
+            return false
+          }
+        }
+      } finally {
+        if (this.saving === job) this.saving = null
+      }
+    })()
+
+    return job
+  }
+
+  saveNow = async (): Promise<boolean> => {
+    if (this.mounted && this.active) this.runFlushes()
+    this.clearTimer()
+    if (this.saving) {
+      this.saving.dirtyDuringSave = true
+      return this.saving.promise
+    }
     if (!this.dirty()) {
-      if (this.saveState?.state === 'pending') {
+      if (this.mounted && this.saveState?.state === 'pending') {
         this.saveState = null
         this.emit()
       }
       return true
     }
-
-    const artifactId = this.artifactId
-    const baseVersion = this.baseVersion
-    const baseSnapshot = this.baseDiagram
-    const text = diagramText(snapshot)
-    this.tracker.onSaveStart()
-
-    const run = (async (): Promise<boolean> => {
-      try {
-        const res = await host('artifacts.writeDiagram', {
-          id: artifactId,
-          baseVersion,
-          text,
-          client: CLIENT,
-        })
-        const parsed = parseDiagram(res.text)
-        const serverDiagram = 'diagram' in parsed ? parsed.diagram : snapshot
-        primeDiagram(artifactId, res.version, serverDiagram)
-
-        if (this.artifactId === artifactId) {
-          this.baseVersion = res.version
-          this.baseDiagram = serverDiagram
-          if (this.mounted) {
-            if (res.merged) {
-              const latest = this.local
-              this.local =
-                diagramText(latest) === text
-                  ? serverDiagram
-                  : placeDiagram(
-                      mergeDiagrams(snapshot, serverDiagram, latest, 'incoming'),
-                      serverDiagram,
-                    )
-            }
-            const transition = this.tracker.onSaveResult(res, this.local)
-            if (!this.tracker.isDirty(this.local)) this.savedStepId = this.history.topId()
-            this.applyTransition(transition)
-            this.emit()
-          }
-        }
-        return true
-      } catch (reason: unknown) {
-        this.tracker.onSaveFailed()
-        if (!this.mounted || this.artifactId !== artifactId) return false
-        const held = extractHeldConflict(reason)
-        if (held) {
-          toast(i18n.t('artifacts:diagram.edit.heldRefused'), undefined, { tone: 'warning' })
-          if (!held.whole && held.nodes.length > 0) {
-            const reverted = revertHeldNodes(baseSnapshot, this.local, held.nodes)
-            const revertedText = diagramText(reverted)
-            this.history.scrubHeld(baseSnapshot, held.nodes, this.savedStepId)
-            this.local = reverted
-            const transition = this.tracker.onEdit(reverted, 'edit')
-            this.applyTransition(transition)
-            this.emit()
-            if (revertedText !== text && this.tracker.isDirty(reverted)) {
-              // Retry immediately with only the remaining non-held edits.
-              this.dirtyDuringSave = true
-            }
-            return false
-          }
-          this.local = baseSnapshot
-          this.history.clear()
-          this.savedStepId = 0
-          this.applyTransition({ state: 'idle' })
-          this.emit()
-          return false
-        }
-        this.saveState = {
-          state: 'failed',
-          error: errorMessage(reason),
-          retry: true,
-        }
-        this.emit()
-        return false
-      } finally {
-        this.savingPromise = null
-        if (this.dirtyDuringSave && this.mounted && this.artifactId === artifactId) {
-          this.dirtyDuringSave = false
-          if (this.tracker.isDirty(this.local)) void this.saveNow()
-        }
-      }
-    })()
-
-    this.savingPromise = run
-    return run
+    return this.startSave().promise
   }
 
   private applyLocal(next: Diagram, action: 'edit' | 'undo'): void {
@@ -490,7 +551,7 @@ class DiagramEditorSession {
     this.mounted = false
     this.clearTimer()
     this.clearSavedTimer()
-    if (this.dirty()) {
+    if (this.dirty() || this.saving !== null) {
       trackEdits(this.artifactId, this.saveNow())
     }
   }
