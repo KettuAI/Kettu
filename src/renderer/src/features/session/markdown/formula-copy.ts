@@ -2,11 +2,34 @@
 const CONTEXT = 'ul,ol,table,thead,tbody,tfoot,tr,strong,b,em,i,s,del,a,code,pre'
 /** What must not load a second time while the selection's copy is in the page. */
 const LOADS = 'iframe,webview,object,embed,video,audio,script'
+/** Session replies mark formulas with `data-tex`; TipTap document readers mark them with `data-latex`. */
+const FORMULA_SELECTOR = '[data-tex], [data-latex]'
 
 const elementOf = (node: Node): Element | null =>
   node instanceof Element ? node : node.parentElement
 
-const formulaAt = (node: Node): Element | null => elementOf(node)?.closest('[data-tex]') ?? null
+const formulaAt = (node: Node): Element | null => elementOf(node)?.closest(FORMULA_SELECTOR) ?? null
+
+const isBlockFormula = (formula: Element): boolean =>
+  formula.hasAttribute('data-math-block') || formula.getAttribute('data-type') === 'block-math'
+
+const rawTexOf = (formula: Element): string =>
+  formula.getAttribute('data-tex') ?? formula.getAttribute('data-latex') ?? ''
+
+/** True when the copy event targets an input, textarea, or genuinely editable contenteditable host. */
+function isEditableTarget(target: EventTarget | null): boolean {
+  if (!(target instanceof Node)) return false
+  const element = elementOf(target)
+  if (!element) return false
+  if (element.closest('input,textarea')) return true
+  if (element instanceof HTMLElement && element.isContentEditable) return true
+  const host = element.closest('[contenteditable]')
+  if (!host) return false
+  const value = host.getAttribute('contenteditable')
+  return (
+    value === '' || value?.toLowerCase() === 'true' || value?.toLowerCase() === 'plaintext-only'
+  )
+}
 
 // KaTeX pads its drawing with zero-width spaces.
 const hasText = (range: Range): boolean => /[^\s\u200b]/.test(range.toString())
@@ -43,17 +66,14 @@ export function formulaSource(tex: string, block: boolean): string {
   return `$$${edge}${tex}${edge}$$`
 }
 
-/** The source of a formula drawn in a reply, whose element `data-tex` marks. */
+/** The source of a formula drawn in a reply or document reader (`data-tex` or `data-latex`). */
 export function sourceOfDrawn(formula: Element): string {
-  return formulaSource(
-    formula.getAttribute('data-tex') ?? '',
-    formula.hasAttribute('data-math-block'),
-  )
+  return formulaSource(rawTexOf(formula), isBlockFormula(formula))
 }
 
 /** The formula's source as text a rich editor keeps the lines of. */
 function sourceElement(formula: Element): HTMLElement {
-  const block = formula.hasAttribute('data-math-block')
+  const block = isBlockFormula(formula)
   const element = formula.ownerDocument.createElement(block ? 'div' : 'span')
   element.style.whiteSpace = 'pre-wrap'
   sourceOfDrawn(formula)
@@ -101,7 +121,7 @@ export interface FormulaSelection {
 export function readFormulas(selected: Range): FormulaSelection | null {
   const range = wholeFormulas(selected)
   const content = range.cloneContents()
-  const formulas = content.querySelectorAll('[data-tex]')
+  const formulas = content.querySelectorAll(FORMULA_SELECTOR)
   if (formulas.length === 0) return null
   for (const formula of formulas) formula.replaceWith(sourceElement(formula))
   for (const element of content.querySelectorAll(LOADS)) element.remove()
@@ -110,7 +130,7 @@ export function readFormulas(selected: Range): FormulaSelection | null {
   let copied: Node = content
   for (
     let around = common;
-    around && !around.matches('td,th,li,.markdown');
+    around && !around.matches('td,th,li,.markdown,.kd-prose');
     around = around.parentElement
   ) {
     if (!around.matches(CONTEXT)) continue
@@ -121,7 +141,7 @@ export function readFormulas(selected: Range): FormulaSelection | null {
 
   // Laid out off screen for a moment, since only rendered text has its line breaks and cell tabs.
   const stage = document.createElement('div')
-  stage.className = common?.closest('.markdown')?.className ?? ''
+  stage.className = common?.closest('.markdown, .kd-prose')?.className ?? ''
   stage.style.position = 'fixed'
   stage.style.left = '-99999px'
   const selectable = common ? getComputedStyle(common) : null
@@ -142,8 +162,7 @@ export function readFormulas(selected: Range): FormulaSelection | null {
  */
 export function copyFormulas(event: ClipboardEvent): void {
   if (event.defaultPrevented || !event.clipboardData) return
-  const target = event.target
-  if (target instanceof Element && target.closest('input,textarea,[contenteditable]')) return
+  if (isEditableTarget(event.target)) return
   const selection = document.getSelection()
   if (!selection || selection.isCollapsed || selection.rangeCount !== 1) return
   const read = readFormulas(selection.getRangeAt(0))

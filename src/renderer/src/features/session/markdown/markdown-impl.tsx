@@ -529,6 +529,86 @@ const components: Components = {
   kbd: Key,
 }
 
+// Sentinel masking `[` inside an unclosed streaming `\[...` tail while remend's link handler runs,
+// so remend does not append `](streamdown:incomplete-link)` (which would also synthesize `\]` when
+// the first `\` of a closing `\]` streams in).
+const UNCLOSED_BRACKET_MATH_MASK = '\uE003'
+
+function unclosedBracketMathIndex(text: string): number {
+  let lastOpen = -1
+  let unclosedBrackets = 0
+  let unclosedLinkParens = 0
+  let tickRun = 0
+  for (let i = 0; i < text.length; i++) {
+    const ch = text[i]!
+    if (ch === '`') {
+      let run = 1
+      while (text[i + run] === '`') run++
+      if (tickRun === 0) tickRun = run
+      else if (tickRun === run) tickRun = 0
+      i += run - 1
+      continue
+    }
+    if (tickRun > 0) continue
+    if (ch === '\\') {
+      const next = text[i + 1]
+      if (next === '[') {
+        if (lastOpen === -1 && unclosedBrackets === 0 && unclosedLinkParens === 0) lastOpen = i
+        i++
+        continue
+      }
+      if (next === ']') {
+        lastOpen = -1
+        i++
+        continue
+      }
+      if (next !== undefined) i++
+      continue
+    }
+    if (lastOpen === -1) {
+      if (ch === '[') unclosedBrackets++
+      else if (ch === ']') {
+        if (unclosedBrackets > 0) unclosedBrackets--
+        if (text[i + 1] === '(') {
+          unclosedLinkParens++
+          i++
+        }
+      } else if (unclosedLinkParens > 0) {
+        if (ch === '(') unclosedLinkParens++
+        else if (ch === ')') unclosedLinkParens--
+      }
+    }
+  }
+  return lastOpen >= 0 && unclosedBrackets === 0 && unclosedLinkParens === 0 ? lastOpen : -1
+}
+
+// Leave unclosed `$$` and `\[` alone while streaming so partial display/inline formulas stay raw
+// source instead of flashing back and forth between KaTeX and source on every token.
+const REMEND: NonNullable<ComponentProps<typeof Streamdown>['remend']> = {
+  katex: false,
+  handlers: [
+    {
+      name: 'protect-unclosed-bracket-math',
+      priority: 19,
+      handle(text: string): string {
+        if (!text.includes('\\[') || text.includes(UNCLOSED_BRACKET_MATH_MASK)) return text
+        const at = unclosedBracketMathIndex(text)
+        if (at < 0) return text
+        return text.slice(0, at) + text.slice(at).replaceAll('[', UNCLOSED_BRACKET_MATH_MASK)
+      },
+    },
+    {
+      name: 'restore-unclosed-bracket-math',
+      priority: 100,
+      handle(text: string): string {
+        return text.includes(UNCLOSED_BRACKET_MATH_MASK)
+          ? text.replaceAll(UNCLOSED_BRACKET_MATH_MASK, '[')
+          : text
+      },
+    },
+  ],
+}
+
 // The link component opens links itself (web-link.tsx), so Streamdown's own check stays off.
 const linkSafety = { enabled: false }
 
@@ -884,6 +964,7 @@ const Chunk = memo(function Chunk({
           data-has-display-math={hasDisplayMath ? '' : undefined}
           mode="streaming"
           parseIncompleteMarkdown={live}
+          remend={REMEND}
           parseMarkdownIntoBlocksFn={parseMarkdownBlocks}
           isAnimating={live}
           animated={reveal ? REVEAL : false}

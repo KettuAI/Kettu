@@ -8,19 +8,37 @@ import { BLOCKQUOTE_FENCE, closesFence, openingFence } from './code-fence'
 type Code = number | null
 type State = (code: Code) => State | undefined
 
+interface Token {
+  type: string
+  end?: unknown
+  contentType?: string
+}
+
 interface Effects {
-  enter(type: string): { type: string }
-  exit(type: string): unknown
+  enter(type: string, fields?: Record<string, unknown>): Token
+  exit(type: string): Token
   consume(code: Code): void
+  attempt(
+    construct: Construct | { tokenize: Construct['tokenize']; partial?: boolean },
+    ok: State,
+    nok: State,
+  ): State
 }
 
 interface TokenizeContext {
-  events: Array<[string, { type: string }, unknown]>
+  events: Array<[string, Token, { sliceSerialize(token: Token, expandTabs?: boolean): string }]>
+  parser: {
+    lazy: Record<number, boolean>
+    constructs: { disable: { null: string[] } }
+  }
+  now(): { line: number; column: number }
 }
 
 interface Construct {
   name: string
+  concrete?: boolean
   tokenize: (this: TokenizeContext, effects: Effects, ok: State, nok: State) => State
+  resolve?: (events: TokenizeContext['events']) => TokenizeContext['events']
   previous?: (this: TokenizeContext, code: Code) => boolean
 }
 
@@ -33,12 +51,363 @@ function isLineEnding(code: Code): boolean {
   return code !== null && code < -2
 }
 
+function isHorizontalSpace(code: Code): boolean {
+  return code === 32 || code === -2 || code === -1
+}
+
 function isSpace(code: Code): boolean {
-  return code === 32 || code === -2 || code === -1 || isLineEnding(code)
+  return isHorizontalSpace(code) || isLineEnding(code)
 }
 
 function isDigit(code: Code): boolean {
   return code !== null && code >= 48 && code <= 57
+}
+
+function isAsciiLetter(code: Code): boolean {
+  return code !== null && ((code >= 65 && code <= 90) || (code >= 97 && code <= 122))
+}
+
+function isShellVarStart(code: Code): boolean {
+  return isAsciiLetter(code) || code === 95 || code === 123
+}
+
+function isShellVarChar(code: Code): boolean {
+  return isAsciiLetter(code) || isDigit(code) || code === 95
+}
+
+/** Separators that commonly stand between two shell variables without spaces (e.g. `$HOME、$PATH`, `$HOME/$USER`). */
+function isShellVarSeparator(code: Code): boolean {
+  return (
+    code === 44 || // ,
+    code === 59 || // ;
+    code === 58 || // :
+    code === 47 || // /
+    code === 40 || // (
+    code === 91 || // [
+    code === 123 || // {
+    code === 61 || // =
+    code === 124 || // |
+    code === 43 || // +
+    code === 0x3001 || // 、
+    code === 0xff0c || // ，
+    code === 0xff1b || // ；
+    code === 0xff1a || // ：
+    code === 0xff08 || // （
+    code === 0x3010 || // 【
+    code === 0x300a // 《
+  )
+}
+
+function consumeSpaces(effects: Effects, ok: State, type: string, max?: number): State {
+  let size = 0
+  const start: State = (code) => {
+    if (isHorizontalSpace(code) && (max === undefined || size < max)) {
+      effects.enter(type)
+      return next(code)
+    }
+    return ok(code)
+  }
+  const next: State = (code) => {
+    if (isHorizontalSpace(code) && (max === undefined || size < max)) {
+      effects.consume(code)
+      size++
+      return next
+    }
+    effects.exit(type)
+    return ok(code)
+  }
+  return start
+}
+
+/** Rewrites an empty matched `mathText` span into plain text tokens so its delimiters stay literal. */
+function resolveEmptyMathAsText(events: TokenizeContext['events']): TokenizeContext['events'] {
+  const out: TokenizeContext['events'] = []
+  for (let i = 1; i < events.length - 1; i++) {
+    const event = events[i]!
+    const token = event[1]
+    if (token.type !== 'lineEnding') token.type = 'data'
+    out.push(event)
+  }
+  return out
+}
+
+// Per-parse cache of line spans known to contain no closing `$$` fence of at least `minSize`,
+// keeping unclosed `$$` blocks strictly linear even on pathological repeated openers.
+const unclosedFlowByParser = new WeakMap<object, { endLine: number; minSize: number }>()
+
+const nonLazyContinuation: {
+  tokenize: Construct['tokenize']
+  partial: boolean
+} = {
+  partial: true,
+  tokenize(effects, ok, nok) {
+    const start: State = (code) => {
+      if (code === null) return nok(code)
+      effects.enter('lineEnding')
+      effects.consume(code)
+      effects.exit('lineEnding')
+      return lineStart
+    }
+    const lineStart: State = (code) => (this.parser.lazy[this.now().line] ? nok(code) : ok(code))
+    return start
+  },
+}
+
+/**
+ * Display `$$...$$` block math, replacing remark-math's `mathFlow`: requires an explicit closing
+ * fence of at least the opening length and at least one non-whitespace body character. Unclosed
+ * (including while streaming) and empty blocks fail cleanly so they render as raw source instead
+ * of blank boxes or flashing formulas.
+ */
+const replyMathFlow: Construct = {
+  name: 'replyMathFlow',
+  concrete: true,
+  tokenize(effects, ok, nok) {
+    const tail = this.events[this.events.length - 1]
+    const initialSize =
+      tail && tail[1].type === 'linePrefix' ? tail[2].sliceSerialize(tail[1], true).length : 0
+    const startLine = this.now().line
+    let sizeOpen = 0
+    let hasContent = false
+
+    const failUnclosed: State = (code) => {
+      const endLine = this.now().line
+      const prev = unclosedFlowByParser.get(this.parser)
+      if (
+        !prev ||
+        endLine > prev.endLine ||
+        (endLine === prev.endLine && sizeOpen < prev.minSize)
+      ) {
+        unclosedFlowByParser.set(this.parser, { endLine, minSize: sizeOpen })
+      }
+      return nok(code)
+    }
+
+    const closingFence: { tokenize: Construct['tokenize']; partial: boolean } = {
+      partial: true,
+      tokenize: (closeEffects, closeOk, closeNok) => {
+        let size = 0
+        const beforeSequence: State = (code) => {
+          closeEffects.enter('mathFlowFence')
+          closeEffects.enter('mathFlowFenceSequence')
+          return sequenceClose(code)
+        }
+        const sequenceClose: State = (code) => {
+          if (code === DOLLAR) {
+            size++
+            closeEffects.consume(code)
+            return sequenceClose
+          }
+          if (size < sizeOpen) return closeNok(code)
+          closeEffects.exit('mathFlowFenceSequence')
+          return consumeSpaces(closeEffects, afterSequenceClose, 'whitespace')(code)
+        }
+        const afterSequenceClose: State = (code) => {
+          if (code === null || isLineEnding(code)) {
+            closeEffects.exit('mathFlowFence')
+            return closeOk(code)
+          }
+          return closeNok(code)
+        }
+        const maxIndent = this.parser.constructs.disable.null.includes('codeIndented')
+          ? undefined
+          : 3
+        return consumeSpaces(closeEffects, beforeSequence, 'linePrefix', maxIndent)
+      },
+    }
+
+    const start: State = (code) => {
+      effects.enter('mathFlow')
+      effects.enter('mathFlowFence')
+      effects.enter('mathFlowFenceSequence')
+      return sequenceOpen(code)
+    }
+    const sequenceOpen: State = (code) => {
+      if (code === DOLLAR) {
+        effects.consume(code)
+        sizeOpen++
+        return sequenceOpen
+      }
+      if (sizeOpen < 2) return nok(code)
+      const cached = unclosedFlowByParser.get(this.parser)
+      if (cached && startLine <= cached.endLine && sizeOpen >= cached.minSize) {
+        return nok(code)
+      }
+      effects.exit('mathFlowFenceSequence')
+      return consumeSpaces(effects, metaBefore, 'whitespace')(code)
+    }
+    const metaBefore: State = (code) => {
+      if (code === null || isLineEnding(code)) return metaAfter(code)
+      effects.enter('mathFlowFenceMeta')
+      effects.enter('chunkString', { contentType: 'string' })
+      return meta(code)
+    }
+    const meta: State = (code) => {
+      if (code === null || isLineEnding(code)) {
+        effects.exit('chunkString')
+        effects.exit('mathFlowFenceMeta')
+        return metaAfter(code)
+      }
+      if (code === DOLLAR) return nok(code)
+      effects.consume(code)
+      return meta
+    }
+    const metaAfter: State = (code) => {
+      effects.exit('mathFlowFence')
+      if (code === null) return failUnclosed(code)
+      return effects.attempt(nonLazyContinuation, beforeNonLazyContinuation, failUnclosed)(code)
+    }
+    const beforeNonLazyContinuation: State = (code) =>
+      effects.attempt(closingFence, afterClose, contentStart)(code)
+    const afterClose: State = (code) => {
+      if (!hasContent) return nok(code)
+      effects.exit('mathFlow')
+      return ok(code)
+    }
+    const contentStart: State = (code) =>
+      initialSize > 0
+        ? consumeSpaces(effects, beforeContentChunk, 'linePrefix', initialSize)(code)
+        : beforeContentChunk(code)
+    const beforeContentChunk: State = (code) => {
+      if (code === null) return failUnclosed(code)
+      if (isLineEnding(code)) {
+        return effects.attempt(nonLazyContinuation, beforeNonLazyContinuation, failUnclosed)(code)
+      }
+      effects.enter('mathFlowValue')
+      return contentChunk(code)
+    }
+    const contentChunk: State = (code) => {
+      if (code === null || isLineEnding(code)) {
+        effects.exit('mathFlowValue')
+        return beforeContentChunk(code)
+      }
+      if (!isHorizontalSpace(code)) hasContent = true
+      effects.consume(code)
+      return contentChunk
+    }
+    return start
+  },
+}
+
+/**
+ * Inline `$$...$$` (or longer equal-length `$` runs), replacing remark-math's `mathText`.
+ * Matches closed runs with non-whitespace content as formulas; closed whitespace-only pairs such
+ * as `$$ $$` are consumed whole as plain text so they never render blank or pair their closing
+ * `$$` with a later formula.
+ */
+const doubleDollar: Construct = {
+  name: 'replyMathDoubleDollar',
+  previous(code) {
+    return code !== DOLLAR || this.events[this.events.length - 1]?.[1].type === 'characterEscape'
+  },
+  tokenize(effects, ok, nok) {
+    let sizeOpen = 0
+    let size = 0
+    let token: Token
+    const start: State = (code) => {
+      effects.enter('mathText')
+      effects.enter('mathTextSequence')
+      return sequenceOpen(code)
+    }
+    const sequenceOpen: State = (code) => {
+      if (code === DOLLAR) {
+        effects.consume(code)
+        sizeOpen++
+        return sequenceOpen
+      }
+      if (sizeOpen < 2) return nok(code)
+      effects.exit('mathTextSequence')
+      return between(code)
+    }
+    const between: State = (code) => {
+      if (code === null) return nok(code)
+      if (code === DOLLAR) {
+        token = effects.enter('mathTextSequence')
+        size = 0
+        return sequenceClose(code)
+      }
+      if (isHorizontalSpace(code)) {
+        effects.enter('space')
+        effects.consume(code)
+        effects.exit('space')
+        return between
+      }
+      if (isLineEnding(code)) {
+        effects.enter('lineEnding')
+        effects.consume(code)
+        effects.exit('lineEnding')
+        return between
+      }
+      effects.enter('mathTextData')
+      return data(code)
+    }
+    const data: State = (code) => {
+      if (code === null || code === DOLLAR || isSpace(code)) {
+        effects.exit('mathTextData')
+        return between(code)
+      }
+      effects.consume(code)
+      return data
+    }
+    const sequenceClose: State = (code) => {
+      if (code === DOLLAR) {
+        effects.consume(code)
+        size++
+        return sequenceClose
+      }
+      if (size === sizeOpen) {
+        effects.exit('mathTextSequence')
+        effects.exit('mathText')
+        return ok(code)
+      }
+      token.type = 'mathTextData'
+      return data(code)
+    }
+    return start
+  },
+  resolve(events) {
+    let hasData = false
+    for (let i = 3; i < events.length - 3; i += 2) {
+      if (events[i]![1].type === 'mathTextData') {
+        hasData = true
+        break
+      }
+    }
+    if (!hasData) return resolveEmptyMathAsText(events)
+
+    let tailExitIndex = events.length - 4
+    let headEnterIndex = 3
+    if (
+      (events[headEnterIndex]![1].type === 'lineEnding' ||
+        events[headEnterIndex]![1].type === 'space') &&
+      (events[tailExitIndex]![1].type === 'lineEnding' ||
+        events[tailExitIndex]![1].type === 'space')
+    ) {
+      events[tailExitIndex]![1].type = 'mathTextPadding'
+      events[headEnterIndex]![1].type = 'mathTextPadding'
+      headEnterIndex += 2
+      tailExitIndex -= 2
+    }
+
+    let index = headEnterIndex - 1
+    let enter: number | undefined
+    tailExitIndex++
+    while (++index <= tailExitIndex) {
+      if (enter === undefined) {
+        if (index !== tailExitIndex && events[index]![1].type !== 'lineEnding') enter = index
+      } else if (index === tailExitIndex || events[index]![1].type === 'lineEnding') {
+        events[enter]![1].type = 'mathTextData'
+        if (index !== enter + 2) {
+          events[enter]![1].end = events[index - 1]![1].end
+          events.splice(enter + 2, index - enter - 2)
+          tailExitIndex -= index - enter - 2
+          index = enter + 2
+        }
+        enter = undefined
+      }
+    }
+    return events
+  },
 }
 
 /**
@@ -54,6 +423,38 @@ const singleDollar: Construct = {
   },
   tokenize(effects, ok, nok) {
     let afterSpace = false
+    let afterSeparator = false
+    // Track whether the body so far is a bare shell identifier (`HOME`) or braced (`{HOME}`).
+    let identState: 'init' | 'ident' | 'braceOpen' | 'braceIdent' | 'braceClosed' | 'other' = 'init'
+    let identLen = 0
+    const advanceIdent = (code: Code) => {
+      if (identState === 'init') {
+        if (code === 123) {
+          identState = 'braceOpen'
+        } else if (isAsciiLetter(code) || code === 95) {
+          identState = 'ident'
+          identLen = 1
+        } else {
+          identState = 'other'
+        }
+      } else if (identState === 'ident') {
+        if (isShellVarChar(code)) identLen++
+        else identState = 'other'
+      } else if (identState === 'braceOpen') {
+        if (isAsciiLetter(code) || code === 95) {
+          identState = 'braceIdent'
+          identLen = 1
+        } else {
+          identState = 'other'
+        }
+      } else if (identState === 'braceIdent') {
+        if (code === 125) identState = 'braceClosed'
+        else if (isShellVarChar(code)) identLen++
+        else identState = 'other'
+      } else {
+        identState = 'other'
+      }
+    }
     const start: State = (code) => {
       effects.enter('mathText')
       effects.enter('mathTextSequence')
@@ -84,14 +485,21 @@ const singleDollar: Construct = {
         effects.consume(code)
         effects.exit('lineEnding')
         afterSpace = true
+        afterSeparator = false
+        identState = 'other'
         return lineStart
       }
       afterSpace = isSpace(code)
+      afterSeparator = isShellVarSeparator(code)
+      advanceIdent(code)
       effects.consume(code)
       return code === BACKSLASH ? escaped : data
     }
     const escaped: State = (code) => {
       if (code === null || code === BACKTICK || isLineEnding(code)) return data(code)
+      afterSpace = isSpace(code)
+      afterSeparator = false
+      identState = 'other'
       effects.consume(code)
       return data
     }
@@ -106,21 +514,26 @@ const singleDollar: Construct = {
       effects.enter('mathTextData')
       return data(code)
     }
-    const close: State = (code) => (isDigit(code) ? nok(code) : ok(code))
+    const close: State = (code) => {
+      if (isDigit(code)) return nok(code)
+      const isShellBody = (identState === 'ident' && identLen >= 2) || identState === 'braceClosed'
+      if (isShellVarStart(code) && (afterSeparator || isShellBody)) return nok(code)
+      return ok(code)
+    }
     return start
   },
 }
 
 /**
  * `\(tex\)` or `\[tex\]` within a line, read before `\(` would be an escaped parenthesis. A
- * `\[...\]` on lines of its own was made a `$$` block before parsing (fenceBracketMath).
+ * `\[...\]` on lines of its own was made a `$$` block before parsing (fenceBracketMath). Closed
+ * whitespace-only pairs such as `\( \)` stay literal raw text instead of rendering blank.
  */
 const backslashPair: Construct = {
   name: 'mathTextBackslash',
   tokenize(effects, ok, nok) {
     let closer = 0
-    let empty = true
-    let sequence: { type: string } | null = null
+    let sequence: Token | null = null
     const start: State = (code) => {
       effects.enter('mathText')
       effects.enter('mathTextSequence')
@@ -141,6 +554,12 @@ const backslashPair: Construct = {
         effects.consume(code)
         return sequenceEnd
       }
+      if (isHorizontalSpace(code)) {
+        effects.enter('space')
+        effects.consume(code)
+        effects.exit('space')
+        return between
+      }
       if (isLineEnding(code)) {
         effects.enter('lineEnding')
         effects.consume(code)
@@ -151,17 +570,15 @@ const backslashPair: Construct = {
       return data(code)
     }
     const data: State = (code) => {
-      if (code === null || code === BACKSLASH || code === BACKTICK || isLineEnding(code)) {
+      if (code === null || code === BACKSLASH || code === BACKTICK || isSpace(code)) {
         effects.exit('mathTextData')
         return between(code)
       }
-      empty = false
       effects.consume(code)
       return data
     }
     const sequenceEnd: State = (code) => {
       if (code === closer) {
-        if (empty) return nok(code)
         effects.consume(code)
         effects.exit('mathTextSequence')
         effects.exit('mathText')
@@ -169,7 +586,6 @@ const backslashPair: Construct = {
       }
       // Not the end: the backslash and what it escapes are part of the formula.
       sequence!.type = 'mathTextData'
-      empty = false
       if (code === null || code === BACKTICK || isLineEnding(code)) {
         effects.exit('mathTextData')
         return between(code)
@@ -180,13 +596,29 @@ const backslashPair: Construct = {
     }
     return start
   },
+  resolve(events) {
+    let hasData = false
+    for (let i = 3; i < events.length - 3; i += 2) {
+      if (events[i]![1].type === 'mathTextData') {
+        hasData = true
+        break
+      }
+    }
+    if (!hasData) return resolveEmptyMathAsText(events)
+    for (let i = 3; i < events.length - 3; i += 2) {
+      if (events[i]![1].type === 'space') events[i]![1].type = 'mathTextData'
+    }
+    return events
+  },
 }
 
 /** The remark plugin: after remark-math, whose tokens these constructs make. */
 export function replyMath(this: { data(): object }) {
   const data = this.data() as { micromarkExtensions?: unknown[] }
   ;(data.micromarkExtensions ??= []).push({
-    text: { [DOLLAR]: singleDollar, [BACKSLASH]: backslashPair },
+    disable: { null: ['mathFlow', 'mathText'] },
+    flow: { [DOLLAR]: replyMathFlow },
+    text: { [DOLLAR]: [doubleDollar, singleDollar], [BACKSLASH]: backslashPair },
   })
 }
 
@@ -256,7 +688,6 @@ export interface BracketMathState {
 
 function scanBracketMath(
   tail: string,
-  live: boolean,
   initialFence: string | null,
   initialInList: boolean,
   initialBlankBefore: boolean,
@@ -333,13 +764,9 @@ function scanBracketMath(
     }
     if (!block.closed) {
       canSettle = false
-      if (!live) {
-        tailOut += line
-        consumed += line.length
-        continue
-      }
-      tailOut += block.text
-      break
+      tailOut += line
+      consumed += line.length
+      continue
     }
     tailOut += block.text
     for (let j = i; j <= block.end; j++) consumed += lines[j]!.length
@@ -406,7 +833,7 @@ export function fenceBracketMathIncremental(
     const baseOffset = previous.settledInput.length
     const tail = markdown.slice(baseOffset)
     const { tailOut, settledEnd, settledTailOut, settledFence, settledInList, settledBlankBefore } =
-      scanBracketMath(tail, live, previous.fence, previous.inList, previous.blankBefore)
+      scanBracketMath(tail, previous.fence, previous.inList, previous.blankBefore)
     const output = previous.settledOutput + tailOut
     if (!live) {
       return {
@@ -453,7 +880,7 @@ export function fenceBracketMathIncremental(
   }
 
   const { tailOut, settledEnd, settledTailOut, settledFence, settledInList, settledBlankBefore } =
-    scanBracketMath(markdown, live, null, false, true)
+    scanBracketMath(markdown, null, false, true)
   return {
     input: markdown,
     live,
@@ -468,17 +895,17 @@ export function fenceBracketMathIncremental(
 }
 
 /**
- * Writes each `\[...\]` that starts a line and ends one as a `$$` block, the form the renderer
- * splits and parses as one formula: Markdown would take `\[` as an escaped bracket and the lines
- * between as text, and a line in it starting with `+` or `-` as a list. Code blocks and lines
- * indented as code stay as written. While `live`, a `\[` that has not closed yet becomes an open
- * block, which shows its source until it does.
+ * Writes each closed, non-empty `\[...\]` that starts a line and ends one as a `$$` block, the
+ * form the renderer splits and parses as one formula: Markdown would take `\[` as an escaped
+ * bracket and the lines between as text, and a line in it starting with `+` or `-` as a list.
+ * Code blocks, indented code, empty pairs, and unclosed streaming `\[` blocks stay as written so
+ * nothing renders blank or flashes mid-stream.
  */
 export function fenceBracketMath(markdown: string, live: boolean): string {
   return fenceBracketMathIncremental(markdown, live).output
 }
 
-/** The `$$` block for the `\[` on `lines[start]`, or null when its first `\]` ends no line. */
+/** The `$$` block for the `\[` on `lines[start]`, or null when empty or its first `\]` ends no line. */
 function bracketBlock(
   lines: string[],
   start: number,
@@ -492,6 +919,7 @@ function bracketBlock(
   let text = `${quote}${marker}$$\n`
   let rest = first.slice(opener.length, first.length - firstEnd.length)
   let eol = firstEnd
+  let hasContent = false
   for (let j = start; j < lines.length; j++) {
     if (j > start) {
       const line = lines[j]!
@@ -500,6 +928,7 @@ function bracketBlock(
     }
     const at = rest.indexOf(CLOSE)
     if (at === -1) {
+      if (!ONLY_PREFIX.test(rest)) hasContent = true
       if (j > start || rest.trim() !== '') text += `${j > start ? '' : prefix}${rest}${eol || ''}`
       if (!eol) text += '\n'
       continue
@@ -507,6 +936,7 @@ function bracketBlock(
     if (rest.slice(at + CLOSE.length).trim() !== '') return null
     const before = rest.slice(0, at)
     if (ONLY_PREFIX.test(before)) {
+      if (!hasContent) return null
       text += j > start ? `${before}$$${eol}` : `${prefix}$$${eol}`
     } else {
       text += `${j > start ? '' : prefix}${before}\n${prefix}$$${eol}`
