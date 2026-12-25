@@ -199,6 +199,7 @@ import {
   EXTENSIONS_FOLDER,
   folderEnvOf,
   hasBuild,
+  modelCatalogScopeOf,
   noVersion,
   programRange,
   type CommandWords,
@@ -206,6 +207,7 @@ import {
   userProgramFound,
   type AgentDefinition,
   type LaunchSpec,
+  type ModelCatalogScope,
 } from './catalog'
 import {
   configuredClaudeAccount,
@@ -709,6 +711,12 @@ export class AgentManager {
     const def = this.slots.get(agentId)?.def
     if (def?.toolGateway) return 'core'
     return def?.defersMcpTools ? 'all' : 'core'
+  }
+
+  /** Whether the agent's model catalog is cached agent-wide or per `(agent, folder)`. */
+  modelCatalogScope(agentId: AgentId): ModelCatalogScope {
+    const def = this.slots.get(agentId)?.def ?? this.harnesses.get(harnessOf(agentId))?.def
+    return modelCatalogScopeOf(def)
   }
 
   private slot(agentId: AgentId): Slot {
@@ -6105,25 +6113,25 @@ export class AgentManager {
   }
 
   /**
-   * Revokes active Codex extra-usage coverage when the backend rejects a turn for quota or credit
-   * exhaustion so blocking limit notices and auto-fallback immediately resume.
+   * Notes that the backend rejected a turn for quota or credit exhaustion, revoking active
+   * extra-usage coverage for harnesses that track it.
    */
-  noteCodexLimitRejected(agentId: AgentId, now = Date.now()): void {
+  noteLimitRejected(agentId: AgentId, now = Date.now()): void {
     const slot = this.slots.get(agentId)
-    if (
-      !slot ||
-      slot.def.id !== 'codex' ||
-      throughGateway(slot) ||
-      codexWithoutChatGptAuth(slot) ||
-      this.isOfficialDisabled(agentId)
-    ) {
+    if (!slot || throughGateway(slot) || this.isOfficialDisabled(agentId)) return
+    if (slot.def.id === 'codex') {
+      if (codexWithoutChatGptAuth(slot)) return
+      this.revokeCodexExtraUsage(slot, now)
+      if (slot.runtime && now - slot.codexTurnRefreshAt >= 30_000) {
+        slot.codexTurnRefreshAt = now
+        slot.resetsReadAt = 0
+        void this.usageLimits.refreshLimits(agentId, { force: true }).catch(() => {})
+      }
       return
     }
-    this.revokeCodexExtraUsage(slot, now)
-    if (slot.runtime && now - slot.codexTurnRefreshAt >= 30_000) {
-      slot.codexTurnRefreshAt = now
-      slot.resetsReadAt = 0
-      void this.usageLimits.refreshLimits(agentId, { force: true }).catch(() => {})
+    if (slot.def.id === 'cursor') {
+      slot.cursorRefused = { left: slot.cursorExtraLeft }
+      this.dropExtraUsage(slot, now)
     }
   }
 
@@ -6162,15 +6170,6 @@ export class AgentManager {
       changed = true
     }
     if (changed) this.emit(slot)
-  }
-
-  /** Cursor refused a turn for its limit: on-demand spending does not carry the account on. */
-  noteCursorLimitRejected(agentId: AgentId, now = Date.now()): void {
-    const slot = this.slots.get(agentId)
-    if (!slot || slot.def.id !== 'cursor' || throughGateway(slot)) return
-    if (this.isOfficialDisabled(agentId)) return
-    slot.cursorRefused = { left: slot.cursorExtraLeft }
-    this.dropExtraUsage(slot, now)
   }
 
   /** The plan accepts requests again: a window's block is over unless the window is full. */
