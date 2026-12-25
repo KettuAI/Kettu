@@ -3611,4 +3611,251 @@ describe('unsubmitted user input guards on terminal_run', () => {
 
     await manager.dispose()
   })
+
+  it('allows reuse again once Tab, Up-arrow, paste, or agent-typed input is submitted with Enter and finishes', async () => {
+    const { manager, ptys, pty, id } = await idleAgentTerminal()
+
+    // 1. Tab completion + Enter -> child runs (busy -> idle) -> explicit and auto reuse both work.
+    manager.input(id, 'pnpm\x09\r')
+    pty.process = 'node'
+    pty.emit('running\r\n')
+    await vi.advanceTimersByTimeAsync(150)
+    pty.process = 'zsh'
+    pty.emit('done\r\n% ')
+    // Even before titleTimer fires, agentRunInExisting refreshes busy -> idle and recovers.
+    const afterTab = await manager.agentCall({ ...RUN, command: 'echo ok', terminalId: id })
+    expect(afterTab).toMatchObject({
+      result: { kind: 'terminal', terminal: { id }, reused: true },
+    })
+    pty.process = 'node'
+    pty.emit('ok\r\n')
+    await vi.advanceTimersByTimeAsync(150)
+    pty.process = 'zsh'
+    pty.emit('% ')
+    await vi.advanceTimersByTimeAsync(150)
+    manager.turnEnded('s1')
+
+    // 2. Up-arrow + Enter -> shell integration OSC 133 A/B confirms empty prompt (even with no child).
+    manager.input(id, '\x1b[A\r')
+    pty.emit('\x1b]133;C\x07ok\r\n\x1b]133;D;0\x07\x1b]133;A\x07% \x1b]133;B\x07')
+    await vi.advanceTimersByTimeAsync(10)
+    const afterUp = await manager.agentCall({ ...RUN, command: 'echo after-up' })
+    expect(afterUp).toMatchObject({
+      result: { kind: 'terminal', terminal: { id }, reused: true },
+    })
+    expect(ptys).toHaveLength(1)
+    pty.process = 'node'
+    pty.emit('after-up\r\n')
+    await vi.advanceTimersByTimeAsync(150)
+    pty.process = 'zsh'
+    pty.emit('% ')
+    await vi.advanceTimersByTimeAsync(150)
+    manager.turnEnded('s1')
+
+    // 3. Bracketed paste + Enter -> child runs and exits -> reusable again.
+    manager.input(id, '\x1b[200~pnpm test\x1b[201~\r')
+    pty.process = 'node'
+    pty.emit('testing\r\n')
+    await vi.advanceTimersByTimeAsync(150)
+    pty.process = 'zsh'
+    pty.emit('% ')
+    await vi.advanceTimersByTimeAsync(150)
+    const afterPasteRun = await manager.agentCall({ ...RUN, command: 'echo after-paste' })
+    expect(afterPasteRun).toMatchObject({
+      result: { kind: 'terminal', terminal: { id }, reused: true },
+    })
+    expect(ptys).toHaveLength(1)
+    pty.process = 'node'
+    pty.emit('after-paste\r\n')
+    await vi.advanceTimersByTimeAsync(150)
+    pty.process = 'zsh'
+    pty.emit('% ')
+    await vi.advanceTimersByTimeAsync(150)
+    manager.turnEnded('s1')
+
+    // 4. Agent types without Enter (terminal_input enter: false), user presses Enter, command finishes -> reusable.
+    await manager.agentCall({
+      kind: 'input',
+      sessionId: 's1',
+      terminalId: id,
+      text: 'pnpm build',
+      enter: false,
+    })
+    expect(
+      await manager.agentCall({ ...RUN, command: 'echo blocked', terminalId: id }),
+    ).toMatchObject({ error: { code: 'failed' } })
+    manager.turnEnded('s1')
+    manager.input(id, '\r')
+    pty.process = 'node'
+    pty.emit('building\r\n')
+    await vi.advanceTimersByTimeAsync(150)
+    pty.process = 'zsh'
+    pty.emit('% ')
+    await vi.advanceTimersByTimeAsync(150)
+    const afterAgentTyped = await manager.agentCall({
+      ...RUN,
+      command: 'echo after-agent-typed',
+      terminalId: id,
+    })
+    expect(afterAgentTyped).toMatchObject({
+      result: { kind: 'terminal', terminal: { id }, reused: true },
+    })
+
+    // 5. Prefilled terminal (`run: false`), user presses Enter, command finishes -> reusable.
+    const prefilled = await manager.create('win:1', {
+      projectPath: '/work/app',
+      sessionId: 's1',
+      cols: 80,
+      rows: 24,
+      command: { text: 'pnpm lint', run: false },
+    })
+    const prefilledPty = ptys.at(-1)!
+    prefilledPty.emit('\x1b[?2004h% ')
+    await vi.advanceTimersByTimeAsync(500)
+    await manager.agentCall({
+      kind: 'allow',
+      sessionId: 's1',
+      terminalId: prefilled.id,
+      allowed: true,
+    })
+    manager.input(prefilled.id, '\r')
+    prefilledPty.process = 'node'
+    prefilledPty.emit('linting\r\n')
+    await vi.advanceTimersByTimeAsync(150)
+    prefilledPty.process = 'zsh'
+    prefilledPty.emit('% ')
+    await vi.advanceTimersByTimeAsync(150)
+    const afterPrefilled = await manager.agentCall({
+      ...RUN,
+      command: 'echo ok',
+      terminalId: prefilled.id,
+    })
+    expect(afterPrefilled).toMatchObject({
+      result: { kind: 'terminal', terminal: { id: prefilled.id }, reused: true },
+    })
+
+    // 6. Still refuses when Enter lands on a continuation prompt (including OSC 133 secondary k=s).
+    manager.turnEnded('s1')
+    manager.input(id, 'echo "unclosed\r')
+    pty.emit('\x1b]133;A;k=s\x07dquote> \x1b]133;B\x07')
+    await vi.advanceTimersByTimeAsync(150)
+    expect(await manager.agentCall({ ...RUN, command: 'echo nope', terminalId: id })).toMatchObject(
+      { error: { code: 'failed' } },
+    )
+
+    // 7. Typeahead while a command runs is NOT cleared when that command finishes (even with OSC 133).
+    manager.input(id, '\x03')
+    manager.input(id, '\x1b[A\r')
+    pty.process = 'sleep'
+    pty.emit('sleeping\r\n')
+    await vi.advanceTimersByTimeAsync(150)
+    manager.input(id, 'rm -rf ')
+    pty.process = 'zsh'
+    pty.emit('\x1b]133;D;0\x07\x1b]133;A\x07% \x1b]133;B\x07')
+    await vi.advanceTimersByTimeAsync(150)
+    expect(
+      await manager.agentCall({ ...RUN, command: 'echo after-typeahead', terminalId: id }),
+    ).toMatchObject({ error: { code: 'failed' } })
+    expect(pty.written.at(-1)).toBe('rm -rf ')
+
+    await manager.dispose()
+  })
+
+  it('recovers after busy -> idle via Windows process polling and preserves Windows typeahead', async () => {
+    const ptys: FakePty[] = []
+    let processes: WindowsProcess[] = [{ pid: 4242, parentPid: 1, name: 'pwsh.exe' }]
+    const projects = new ProjectRegistry('win32', async (p) => p)
+    projects.set(['C:\\work\\app'])
+    const manager = new TerminalManager({
+      platform: 'win32',
+      appVersion: '0.0.0',
+      env: {},
+      projects,
+      findOnPath: async (cmd) => (cmd === 'pwsh.exe' ? 'C:\\pwsh.exe' : null),
+      loadPty: async () => () => {
+        const pty = new FakePty()
+        pty.process = 'pwsh.exe'
+        ptys.push(pty)
+        return pty
+      },
+      sink: {
+        data: () => undefined,
+        replay: () => undefined,
+        info: () => undefined,
+        removed: () => undefined,
+      },
+      windowsProcesses: async () => processes,
+    })
+
+    const id = terminalOf(
+      await manager.agentCall({
+        kind: 'run',
+        sessionId: 's1',
+        agentId: 'claude-code',
+        folder: 'C:\\work\\app',
+        command: 'pnpm build',
+      }),
+    )
+    const pty = ptys[0]!
+    pty.emit('PS C:\\work\\app> ')
+    await vi.advanceTimersByTimeAsync(500)
+    processes = [
+      { pid: 4242, parentPid: 1, name: 'pwsh.exe' },
+      { pid: 5000, parentPid: 4242, name: 'node.exe' },
+    ]
+    pty.emit('building\r\n')
+    await vi.advanceTimersByTimeAsync(1_100)
+    processes = [{ pid: 4242, parentPid: 1, name: 'pwsh.exe' }]
+    pty.emit('PS C:\\work\\app> ')
+    await vi.advanceTimersByTimeAsync(1_100)
+    manager.turnEnded('s1')
+
+    // Paste + Enter starts a child process on Windows; once it exits, reuse succeeds.
+    manager.input(id, '\x1b[200~pnpm test\x1b[201~\r')
+    processes = [
+      { pid: 4242, parentPid: 1, name: 'pwsh.exe' },
+      { pid: 5001, parentPid: 4242, name: 'node.exe' },
+    ]
+    pty.emit('testing\r\n')
+    await vi.advanceTimersByTimeAsync(1_100)
+    processes = [{ pid: 4242, parentPid: 1, name: 'pwsh.exe' }]
+    pty.emit('PS C:\\work\\app> ')
+    await vi.advanceTimersByTimeAsync(1_100)
+    const reused = await manager.agentCall({
+      kind: 'run',
+      sessionId: 's1',
+      agentId: 'claude-code',
+      folder: 'C:\\work\\app',
+      command: 'echo ok',
+      terminalId: id,
+    })
+    expect(reused).toMatchObject({
+      result: { kind: 'terminal', terminal: { id }, reused: true },
+    })
+
+    // Typeahead while a Windows child runs stays blocked after the child exits.
+    processes = [
+      { pid: 4242, parentPid: 1, name: 'pwsh.exe' },
+      { pid: 5002, parentPid: 4242, name: 'node.exe' },
+    ]
+    pty.emit('running\r\n')
+    await vi.advanceTimersByTimeAsync(1_100)
+    manager.turnEnded('s1')
+    manager.input(id, 'del /s ')
+    processes = [{ pid: 4242, parentPid: 1, name: 'pwsh.exe' }]
+    pty.emit('PS C:\\work\\app> ')
+    await vi.advanceTimersByTimeAsync(1_100)
+    expect(
+      await manager.agentCall({
+        kind: 'run',
+        sessionId: 's1',
+        agentId: 'claude-code',
+        folder: 'C:\\work\\app',
+        command: 'echo blocked',
+        terminalId: id,
+      }),
+    ).toMatchObject({ error: { code: 'failed' } })
+
+    await manager.dispose()
+  })
 })

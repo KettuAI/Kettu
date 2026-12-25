@@ -37,6 +37,8 @@ import {
   existingTerminalRunProblem,
   recordAgentTerminalInput,
   recordTerminalInput,
+  scanTerminalOutput,
+  setTerminalBusy,
   UnsubmittedInputTracker,
   unsubmittedInputMessage,
 } from './line-input'
@@ -1060,6 +1062,7 @@ export class TerminalManager {
         busy = Boolean(
           processes && hasRunningChildProcess(target.pty.pid, processes, target.windowsBackground),
         )
+        if (processes && !busy && target.info.busy) target.lineInput.noteIdle()
       }
     }
     const problem = existingTerminalRunProblem(terminalId, target, call.readOnly, busy)
@@ -1163,7 +1166,6 @@ export class TerminalManager {
     if (terminal.info.exitCode !== null || !terminal.pty) {
       return !options.forReuse
     }
-    if (terminal.lineInput.hasUnsubmitted) return false
     const now = this.now()
     const quietLongEnough =
       terminal.commandTypedAt !== null &&
@@ -1172,18 +1174,21 @@ export class TerminalManager {
 
     if (this.options.platform !== 'win32') {
       this.refreshInfo(terminal)
-      if (terminal.info.busy) return false
+      if (terminal.info.busy || terminal.lineInput.hasUnsubmitted) return false
       return terminal.commandCompleted || quietLongEnough
     }
     if (winProcesses) {
       // Closing the terminal ends what runs behind its prompt too, so only a reuse ignores that.
       const background = options.forReuse ? terminal.windowsBackground : undefined
       if (hasRunningChildProcess(terminal.pty.pid, winProcesses, background)) return false
+      if (terminal.info.busy) terminal.lineInput.noteIdle()
+      if (terminal.lineInput.hasUnsubmitted) return false
       return (
         terminal.commandCompleted ||
         (terminal.commandTypedAt !== null && now - terminal.commandTypedAt >= IDLE_AFTER_MS)
       )
     }
+    if (terminal.lineInput.hasUnsubmitted) return false
     // Windows 下缺少进程快照时严禁盲目自动复用，仅在超限回收且已持续静默时保守放行。
     if (options.forReuse) return false
     return !terminal.info.busy && quietLongEnough
@@ -1852,7 +1857,7 @@ export class TerminalManager {
     const safeForAgent = terminal.sensitive.ingestOutput(data, terminal.lastFlushAt)
     if (safeForAgent.length > 0) terminal.agentReplay.append(safeForAgent)
     const prevUrl = terminal.scanner.localUrl
-    terminal.scanner.scan(data)
+    scanTerminalOutput(terminal, data)
     if (terminal.scanner.localUrl !== prevUrl) {
       terminal.info.localUrl = terminal.scanner.localUrl
       this.options.sink.info(this.view(terminal))
@@ -2036,7 +2041,7 @@ export class TerminalManager {
     if (title === info.title && busy === info.busy) return
     const wasBusy = info.busy
     info.title = title
-    info.busy = busy
+    setTerminalBusy(terminal, busy)
     if (busy) {
       terminal.commandCompleted = false
       this.options.sink.info(this.view(terminal))
@@ -2250,12 +2255,12 @@ export class TerminalManager {
         const running = hasRunningChildProcess(terminal.pty.pid, processes)
         if (running) {
           if (!terminal.info.busy) {
-            terminal.info.busy = true
+            setTerminalBusy(terminal, true)
             this.options.sink.info(this.view(terminal))
           }
         } else if (terminal.info.busy) {
-          terminal.info.busy = false
           terminal.watchWindowsBusy = false
+          setTerminalBusy(terminal, false)
           this.options.sink.info(this.view(terminal))
         } else if (now - terminal.windowsBusyStartedAt >= startTimeoutMs) {
           terminal.watchWindowsBusy = false
@@ -2343,6 +2348,7 @@ export class TerminalManager {
           verdict === 'running' ||
           (!command.atPrompt(terminal.tail) &&
             (!processes || !hasNativeChildren(terminal.shell.name)))
+        if (verdict === 'running') terminal.lineInput.noteBusy()
         if (runs && !terminal.info.busy) {
           terminal.info.busy = true
           this.options.sink.info(this.view(terminal))
@@ -2358,7 +2364,8 @@ export class TerminalManager {
     const wasBusy = terminal.info.busy
     terminal.windowsCommand = null
     terminal.windowsBackground = command.background
-    terminal.info.busy = false
+    if (wasBusy) setTerminalBusy(terminal, false)
+    else terminal.info.busy = false
     terminal.commandCompleted = true
     if (this.releaseIdleAgentControl(terminal)) return
     if (wasBusy) this.options.sink.info(this.view(terminal))

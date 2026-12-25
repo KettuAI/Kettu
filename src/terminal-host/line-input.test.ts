@@ -126,4 +126,72 @@ describe('UnsubmittedInputTracker', () => {
     tracker.recordInput('secret\rrm -rf ', { isPasswordPrompt: true })
     expect(tracker.hasUnsubmitted).toBe(true)
   })
+
+  it('recovers after Enter once OSC 133 prompt or busy -> idle confirms an empty prompt', () => {
+    for (const seq of [
+      'git\x09\r', // Tab completion + Enter
+      '\x1b[A\r', // Up arrow history + Enter
+      'pnpm testx\x7f\r', // Backspace edit + Enter
+      'pnpm test\x1b[D\r', // Left arrow edit + Enter
+      '\x1b[200~pnpm test\x1b[201~\r', // Bracketed paste + Enter
+    ]) {
+      // Evidence 1: OSC 133 primary prompt mark after Enter.
+      const viaOsc = new UnsubmittedInputTracker()
+      viaOsc.recordInput(seq)
+      expect(viaOsc.hasUnsubmitted, `osc before prompt: ${JSON.stringify(seq)}`).toBe(true)
+      viaOsc.notePrompt()
+      expect(viaOsc.hasUnsubmitted, `osc after prompt: ${JSON.stringify(seq)}`).toBe(false)
+
+      // Typing again after recovery re-dirties the line.
+      viaOsc.recordInput('rm -rf ')
+      expect(viaOsc.hasUnsubmitted).toBe(true)
+      viaOsc.notePrompt()
+      expect(viaOsc.hasUnsubmitted).toBe(true)
+
+      // Evidence 2: foreground child ran (busy -> idle) with no user input in between.
+      const viaBusy = new UnsubmittedInputTracker()
+      viaBusy.recordInput(seq)
+      viaBusy.noteIdle() // idle without having seen busy must not clear
+      expect(viaBusy.hasUnsubmitted).toBe(true)
+      viaBusy.noteBusy()
+      expect(viaBusy.hasUnsubmitted).toBe(true)
+      viaBusy.noteIdle()
+      expect(viaBusy.hasUnsubmitted, `busy->idle: ${JSON.stringify(seq)}`).toBe(false)
+    }
+
+    // Prefilled/agent-typed line (markDirty) + user Enter + busy -> idle recovers cleanly.
+    const prefilled = new UnsubmittedInputTracker()
+    prefilled.markDirty()
+    prefilled.recordInput('\r')
+    expect(prefilled.hasUnsubmitted).toBe(true)
+    prefilled.noteBusy()
+    prefilled.noteIdle()
+    expect(prefilled.hasUnsubmitted).toBe(false)
+  })
+
+  it('does not clear typeahead typed while busy, or Alt+Enter without submission', () => {
+    const tracker = new UnsubmittedInputTracker()
+    tracker.recordInput('\x1b[A\r')
+    tracker.noteBusy()
+    // User types ahead before the running command exits.
+    tracker.recordInput('rm -rf ', { busy: true })
+    tracker.noteIdle()
+    tracker.notePrompt()
+    expect(tracker.hasUnsubmitted).toBe(true)
+
+    // Even typeahead with Enter while still busy cannot be cleared by the running command's exit.
+    const typeaheadEnter = new UnsubmittedInputTracker()
+    typeaheadEnter.recordInput('echo "unclosed\r', { busy: true })
+    typeaheadEnter.noteIdle()
+    typeaheadEnter.notePrompt()
+    expect(typeaheadEnter.hasUnsubmitted).toBe(true)
+
+    // Alt+Enter inserts a newline instead of submitting, so prompt/busy signals do not clear it.
+    const altEnter = new UnsubmittedInputTracker()
+    altEnter.recordInput('rm -rf \x1b\r')
+    altEnter.notePrompt()
+    altEnter.noteBusy()
+    altEnter.noteIdle()
+    expect(altEnter.hasUnsubmitted).toBe(true)
+  })
 })

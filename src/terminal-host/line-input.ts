@@ -1,7 +1,10 @@
 // Conservative tracker for unsubmitted input sitting on a terminal's shell line.
 // Whenever it cannot be certain the prompt line is empty (e.g. after editing keys, history
 // navigation, bracketed paste, or multi-line shell syntax), it stays marked dirty so an agent's
-// `terminal_run` never appends its command onto what the user typed.
+// `terminal_run` never appends its command onto what the user typed. Once Enter is pressed on an
+// uncertain line at the prompt, reliable proof that the shell returned to a clean prompt—either an
+// OSC 133 primary prompt mark or a foreground child process transitioning busy -> idle with no
+// intervening user input—clears the dirty flag again.
 
 import { stripTerminalReports } from '@shared/terminal-input'
 
@@ -32,7 +35,19 @@ export interface RecordInputOptions {
   alternateScreen?: boolean
   /** True while the terminal waits for a password response. */
   isPasswordPrompt?: boolean
+  /** True while a foreground child process is running (typeahead must not clear on exit). */
+  busy?: boolean
 }
+
+/**
+ * Post-Enter recovery state while `unsubmitted` is still conservatively true:
+ * - `none`: no clean prompt-level Enter has been pressed since the latest input.
+ * - `awaiting`: Enter was pressed at an idle prompt on an uncertain line; waiting for either a
+ *   primary OSC 133 prompt mark or a child process starting (`busy`).
+ * - `running`: a child process started after that Enter with no user input since; returning to
+ *   idle proves the submitted command finished and the prompt is empty again.
+ */
+type RecoveryState = 'none' | 'awaiting' | 'running'
 
 /** Tracks whether unsubmitted text may currently sit on a terminal's input line. */
 export class UnsubmittedInputTracker {
@@ -41,6 +56,7 @@ export class UnsubmittedInputTracker {
   private pasteCarry = ''
   /** Simple printable text typed since the last clean prompt, or null when line state is uncertain. */
   private line: string | null = ''
+  private recovery: RecoveryState = 'none'
 
   get hasUnsubmitted(): boolean {
     return this.unsubmitted || this.inBracketedPaste
@@ -51,12 +67,35 @@ export class UnsubmittedInputTracker {
     this.inBracketedPaste = false
     this.pasteCarry = ''
     this.line = ''
+    this.recovery = 'none'
   }
 
   /** Marks the line as holding unsubmitted text whose exact contents are uncertain. */
   markDirty(): void {
     this.unsubmitted = true
     this.line = null
+    this.recovery = 'none'
+  }
+
+  /** Called when a primary OSC 133 prompt mark (A or B) arrives from the shell. */
+  notePrompt(): void {
+    if (this.inBracketedPaste || this.recovery === 'none') return
+    this.unsubmitted = false
+    this.line = ''
+    this.recovery = 'none'
+  }
+
+  /** Called when a foreground child process starts running in this terminal. */
+  noteBusy(): void {
+    if (this.recovery === 'awaiting') this.recovery = 'running'
+  }
+
+  /** Called when the running foreground child process finishes and the shell is idle again. */
+  noteIdle(): void {
+    if (this.inBracketedPaste || this.recovery !== 'running') return
+    this.unsubmitted = false
+    this.line = ''
+    this.recovery = 'none'
   }
 
   /** Updates line state for bytes written to the pty; pure xterm protocol replies are ignored. */
@@ -68,11 +107,14 @@ export class UnsubmittedInputTracker {
     this.pasteCarry = ''
 
     let i = 0
+    let prevWasBareEsc = false
     while (i < text.length) {
       if (text.startsWith(PASTE_START, i)) {
         this.inBracketedPaste = true
         this.unsubmitted = true
         this.line = null
+        this.recovery = 'none'
+        prevWasBareEsc = false
         i += PASTE_START.length
         continue
       }
@@ -80,6 +122,8 @@ export class UnsubmittedInputTracker {
         this.inBracketedPaste = false
         this.unsubmitted = true
         this.line = null
+        this.recovery = 'none'
+        prevWasBareEsc = false
         i += PASTE_END.length
         continue
       }
@@ -90,6 +134,7 @@ export class UnsubmittedInputTracker {
           // preserving the prefix so the next chunk can still match the complete marker.
           this.unsubmitted = true
           this.line = null
+          this.recovery = 'none'
           this.pasteCarry = tail
           break
         }
@@ -97,6 +142,8 @@ export class UnsubmittedInputTracker {
       if (this.inBracketedPaste) {
         this.unsubmitted = true
         this.line = null
+        this.recovery = 'none'
+        prevWasBareEsc = false
         i += 1
         continue
       }
@@ -111,31 +158,49 @@ export class UnsubmittedInputTracker {
           this.unsubmitted = true
           this.line = null
         }
+        this.recovery = 'none'
+        prevWasBareEsc = false
         i += 1
       } else if (ch === '\r' || ch === '\n') {
         if (options.isPasswordPrompt) {
           this.unsubmitted = false
           this.line = ''
+          this.recovery = 'none'
         } else if (!this.unsubmitted) {
           this.line = ''
+          this.recovery = 'none'
         } else if (this.line !== null && !mayContinueAcrossLines(this.line)) {
           this.unsubmitted = false
           this.line = ''
+          this.recovery = 'none'
         } else {
           this.unsubmitted = true
           this.line = null
+          // Alt+Enter (`ESC CR`) inserts a newline without submitting; Enter typed while a
+          // foreground process is already busy is typeahead whose completion cannot be proven
+          // by the current command's exit or prompt.
+          this.recovery =
+            !prevWasBareEsc && !options.alternateScreen && !options.busy ? 'awaiting' : 'none'
         }
+        prevWasBareEsc = false
         i += 1
       } else if (code === 0x1b) {
         this.unsubmitted = true
         this.line = null
-        i = advanceEscapeSequence(text, i)
+        this.recovery = 'none'
+        const next = advanceEscapeSequence(text, i)
+        prevWasBareEsc = next === i + 1
+        i = next
       } else if (code < 0x20 || code === 0x7f) {
         this.unsubmitted = true
         this.line = null
+        this.recovery = 'none'
+        prevWasBareEsc = false
         i += 1
       } else {
         this.unsubmitted = true
+        this.recovery = 'none'
+        prevWasBareEsc = false
         if (this.line !== null) {
           if (this.line.length < MAX_TRACKED_LINE) this.line += ch
           else this.line = null
@@ -167,8 +232,21 @@ function advanceEscapeSequence(text: string, start: number): number {
 }
 
 export interface LineInputHost {
+  info: { busy: boolean }
   lineInput: UnsubmittedInputTracker
-  scanner: { readonly alternateScreen: boolean }
+  scanner: {
+    readonly alternateScreen: boolean
+    readonly promptSeq: number
+    scan(chunk: string): void
+  }
+}
+
+export function scanTerminalOutput(terminal: LineInputHost, data: string): void {
+  const prevPrompt = terminal.scanner.promptSeq
+  terminal.scanner.scan(data)
+  if (terminal.scanner.promptSeq !== prevPrompt && !terminal.scanner.alternateScreen) {
+    terminal.lineInput.notePrompt()
+  }
 }
 
 export function recordTerminalInput(
@@ -179,6 +257,7 @@ export function recordTerminalInput(
   terminal.lineInput.recordInput(data, {
     alternateScreen: terminal.scanner.alternateScreen,
     isPasswordPrompt,
+    busy: terminal.info.busy,
   })
 }
 
@@ -189,6 +268,12 @@ export function recordAgentTerminalInput(
 ): void {
   if (enter) recordTerminalInput(terminal, `${text}\r`)
   else if (text.length > 0) terminal.lineInput.markDirty()
+}
+
+export function setTerminalBusy(terminal: LineInputHost, busy: boolean): void {
+  terminal.info.busy = busy
+  if (busy) terminal.lineInput.noteBusy()
+  else terminal.lineInput.noteIdle()
 }
 
 export function unsubmittedInputMessage(terminalId: string): string {
