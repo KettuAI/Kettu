@@ -30,6 +30,69 @@ export const forkCarryNoticeId = (carry: PendingCarry | undefined): string | nul
 export const isTakeoverCarry = (carry: PendingCarry | undefined): carry is PendingCarry =>
   carry !== undefined && carry.entryId !== RECOVERED_CARRY_ID && !isForkCarry(carry)
 
+/** What of its source's record no fork takes: where it came from, what waits in it and its place. */
+const NOT_FORKED = [
+  'bot',
+  'botDelivery',
+  'botResumedAt',
+  'startedBy',
+  'remoteStartedBy',
+  'turnOrigin',
+  'turnLevel',
+  'turnRole',
+  'botTurnRestore',
+  'queue',
+  'rewound',
+  'noForkRewind',
+  'carried',
+  'pinnedAt',
+  'pinScope',
+  'archivedAt',
+  'leftSubSessions',
+  'routine',
+  'task',
+  'stepAllowedPaths',
+  'stepPathBase',
+  'interrupted',
+  'sessionAlwaysAllow',
+  'botOutsideOnly',
+  'botDroppedCalls',
+  'waitingDecisions',
+  'memorySentAt',
+  'promptPrefixRef',
+  'promptPrefixSnapshot',
+  'side',
+] as const satisfies readonly (keyof SessionRecord)[]
+
+/** With those, what a fork whose agent starts a conversation of its own leaves behind. */
+export const NEW_CONVERSATION_DROPS = [
+  'continued',
+  'noRewind',
+  'unarchivedAt',
+  'draftedOn',
+  'memorySentTo',
+  'systemPromptSentTo',
+  'suggestRoute',
+] as const satisfies readonly (keyof SessionRecord)[]
+
+/** The same for a fork another agent takes on, which starts at values of its own. */
+export const OTHER_AGENT_DROPS = [
+  ...NEW_CONVERSATION_DROPS,
+  'branchLeafId',
+  'configDir',
+  'cache',
+  'model',
+  'config',
+] as const satisfies readonly (keyof SessionRecord)[]
+
+/** Takes off a fork's record what belongs to its source alone, and `more` with it. */
+export function dropNotForked(
+  record: SessionRecord,
+  more: readonly (typeof OTHER_AGENT_DROPS)[number][] = [],
+): void {
+  for (const key of [...NOT_FORKED, ...more]) delete record[key]
+}
+
 /** The number in an entry id such as `e:12`, which the session's new ids count on from. */
 export function idNumber(id: string): number {
   return Number(/^\w+:(\d+)$/.exec(id)?.[1] ?? 0)
@@ -142,7 +205,11 @@ export function isolateCopiedEntries(
 
 export function isForkCarriedNotice(entry: ThreadEntry | undefined): boolean {
   if (entry?.kind !== 'notice') return false
-  return LOCALES.some((lng) => entry.title === t('notice.forkCarried.title', { lng }))
+  return LOCALES.some(
+    (lng) =>
+      entry.title === t('notice.forkCarried.title', { lng }) ||
+      entry.title === t('notice.sideApart.title', { lng }),
+  )
 }
 
 /**

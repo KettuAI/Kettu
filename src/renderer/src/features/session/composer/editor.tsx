@@ -31,6 +31,7 @@ import {
 } from '@codemirror/state'
 import { EditorView, keymap, placeholder as placeholderText } from '@codemirror/view'
 import { COMPOSER_PLACEHOLDER_THEME } from '@shared/composer-placeholder-style'
+import { useSideChat } from '@renderer/features/side-window/side-context'
 import { composerBoxHeightStyle, useComposerHeight } from '@renderer/stores/composer-height'
 import { cjkWordKeymap, cjkWordMouseSelection } from './cjk-words'
 import { PICTURE_DRAG_TYPE } from '../media/picture-source'
@@ -631,7 +632,9 @@ export function ComposerEditor({
       },
     }
   }, [parts])
-  const fixed = useComposerHeight((s) => s.height)
+  // A side chat's small window keeps its own.
+  const inSide = useSideChat() !== null
+  const fixed = useComposerHeight((s) => (inSide ? null : s.height))
 
   return (
     <div

@@ -1406,6 +1406,8 @@ export type ThreadEntry =
       agentRef?: string
       /** What plugins attached to the message before it went to the agent; the text stays as written. */
       attached?: PluginAttached[]
+      /** For a side chat's message: up to when it read the main chat, and the turns new since. */
+      read?: { at: number; turns?: number }
       /** Plugins changed the text before it went to the agent; `content` is what they made of it. */
       rewritten?: PluginRewritten
       /** Structured metadata for a message that handed over an artifact comment batch. */
@@ -2999,7 +3001,8 @@ export interface ToolEntry {
     | {
         optionId: string
         kind: PermissionKind
-        by?: 'routine' | 'task' | 'bot'
+        // side: refused since the side chat it is in may change nothing
+        by?: 'routine' | 'task' | 'bot' | 'side'
         device?: FromDevice
         // A plugin relayed the answer, which the user gave where `from` says
         relayed?: { plugin: string; from: string | null }

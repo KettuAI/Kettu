@@ -396,7 +396,7 @@ function useProjectsFoldedSignals({
       let waiting = false
       let running = false
       for (const summary of Object.values(s.byId)) {
-        if (summary.archivedAt !== null) continue
+        if (summary.archivedAt !== null || summary.side) continue
         if (summary.origin === 'bot_main' || summary.origin === 'routine') continue
         const h = hostOfSession(summary)
         if (!hostSet.has(h) || (h !== null && awaySet.has(h))) continue

@@ -854,6 +854,14 @@ export class HostSessions {
       }
       return
     }
+    if (method === 'sessions.sides') {
+      const sides = (result as { sides?: unknown } | null)?.sides
+      for (const side of Array.isArray(sides) ? sides : []) {
+        const id = (side as { id?: unknown } | null)?.id
+        if (typeof id === 'string' && id.length > 0) this.remoteSessions.set(id, hostId)
+      }
+      return
+    }
     if (method === 'sessions.listArchived') {
       const items = (result as { items?: unknown } | null)?.items
       if (Array.isArray(items)) {
@@ -889,6 +897,8 @@ export class HostSessions {
     if (
       method === 'sessions.create' ||
       method === 'sessions.fork' ||
+      method === 'sessions.sideOpen' ||
+      method === 'sessions.sideApart' ||
       method === 'sessions.import' ||
       method === 'sessions.prepare'
     ) {
@@ -913,7 +923,7 @@ export class HostSessions {
   }
 
   private learnSessionsFromEvent(hostId: string, event: Record<string, unknown>): void {
-    if (event.type === 'session.summary') {
+    if (event.type === 'session.summary' || event.type === 'session.side') {
       const id = (event.summary as { id?: unknown } | undefined)?.id
       if (typeof id === 'string' && id.length > 0) this.remoteSessions.set(id, hostId)
     } else if (event.type === 'session.patches') {

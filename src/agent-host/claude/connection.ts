@@ -4165,6 +4165,8 @@ export class ClaudeConnection implements AgentConnection {
             { preview: true },
           ),
           options: permissionOptions(toolName, {}, session.modes),
+          toolName,
+          ...(input.isolation === undefined ? {} : { isolated: true as const }),
           ...(toolName === 'PowerShell' ? { shell: 'powershell' as const } : {}),
           ...(mcp?.direct
             ? { mcpTool: { server: mcp.server, tool: mcp.tool, rawInput: input } }

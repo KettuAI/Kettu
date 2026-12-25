@@ -32,6 +32,7 @@ import { createRoot, type Root } from 'react-dom/client'
 import { findSessionMentionTokens } from '@shared/bot-session-mentions'
 import { inlineCodeSpans } from '@shared/git'
 import { findModelMentionTokens, formatModelMentionInlineMarker } from '@shared/model-mentions'
+import { sameQuote } from '@shared/prompt-stash'
 import { findSkillTokens } from '@shared/slash'
 import { RenderedChip, type ChipState } from './chip-view'
 import { findChips, findLinks, mentionEndingAt, type Chip, type ChipContext } from './chips'
@@ -426,9 +427,7 @@ function sameChip(a: Chip, b: Chip): boolean {
       a.kind === 'quote' &&
       b.kind === 'quote' &&
       a.quote.id === b.quote.id &&
-      a.quote.text === b.quote.text &&
-      a.quote.entryId === b.quote.entryId &&
-      a.quote.turnNumber === b.quote.turnNumber
+      sameQuote(a.quote, b.quote)
     )
   }
   if (a.kind === 'session' || b.kind === 'session') {

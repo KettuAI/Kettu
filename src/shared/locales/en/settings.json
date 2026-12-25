@@ -6778,7 +6778,7 @@
       },
       "sideChat": {
         "name": "Toggle side chat",
-        "description": "Open, focus or collapse the side chat rail."
+        "description": "Open the side chat window, or hide it."
       },
       "toggleTerminal": {
         "name": "Show or hide terminal",

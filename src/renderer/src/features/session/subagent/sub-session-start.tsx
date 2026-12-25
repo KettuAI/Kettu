@@ -18,7 +18,9 @@ export function SubSessionStart({ sessionId }: { sessionId: string }) {
   const { t: tc } = useTranslation('composer')
   const parent = useSessionsStore((s) => {
     const summary = s.byId[sessionId]
-    return summary?.origin === 'user' && summary.parentId ? s.byId[summary.parentId] : undefined
+    return summary?.origin === 'user' && summary.parentId && !summary.side
+      ? s.byId[summary.parentId]
+      : undefined
   })
   const config = useSessionView(sessionId)?.config
   if (!parent) return null

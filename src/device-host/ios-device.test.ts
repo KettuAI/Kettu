@@ -1,6 +1,7 @@
 import type { ChildProcess } from 'node:child_process'
 import { EventEmitter } from 'node:events'
 import { describe, expect, it, vi } from 'vitest'
+import { t } from '@shared/hosts-text'
 import { DriverError, type DriverEvents } from './driver'
 import {
   encodeFrame,
@@ -774,7 +775,8 @@ describe('IosDeviceDriver framing error isolation (#11847)', () => {
       (error: unknown) =>
         error instanceof DriverError &&
         error.code === 'protocol' &&
-        error.message.includes(String(MAX_FRAME_BYTES + 1)),
+        error.message === t('devices.deviceStreamStopped', { code: 'protocol' }) &&
+        !error.message.includes(String(MAX_FRAME_BYTES + 1)),
     )
     expect(child.stdin.end).toHaveBeenCalledTimes(1)
     expect(child.kill).toHaveBeenCalledWith('SIGKILL')
@@ -819,7 +821,10 @@ describe('IosDeviceDriver framing error isolation (#11847)', () => {
 
     expect(() => child1.stdout.emit('data', oversizedFrameHeader())).not.toThrow()
     expect(events1.ended).toHaveBeenCalledTimes(1)
-    expect(events1.ended.mock.calls[0]?.[0]).toContain(String(MAX_FRAME_BYTES + 1))
+    expect(events1.ended).toHaveBeenCalledWith(
+      t('devices.deviceStreamStopped', { code: 'protocol' }),
+    )
+    expect(events1.ended.mock.calls[0]?.[0]).not.toContain(String(MAX_FRAME_BYTES + 1))
     expect(child1.stdin.end).toHaveBeenCalledTimes(1)
     expect(logs1.some((msg) => msg.includes(String(MAX_FRAME_BYTES + 1)))).toBe(true)
 

@@ -13,12 +13,14 @@ import { Textarea } from '@renderer/components/ui/textarea'
 import { Tooltip, TooltipContent, TooltipTrigger } from '@renderer/components/ui/tooltip'
 import { textSubject, useSlotActions } from '@renderer/features/slots/slot-actions'
 import { SlotButtons } from '@renderer/features/slots/slot-buttons'
+import { bringBack, openSide } from '@renderer/features/side-window/side-actions'
+import { useSideChat } from '@renderer/features/side-window/side-context'
 import { usePane } from '@renderer/features/split/pane-context'
 import { formatShortcut, isMod } from '@renderer/lib/platform'
 import { cn } from '@renderer/lib/utils'
 import { addComment } from '@renderer/stores/reply-comments'
+import { useSessionsStore } from '@renderer/stores/sessions'
 import { useSettingsStore } from '@renderer/stores/settings'
-import { openSideChat } from '@renderer/stores/side-chat'
 import { useThreadsStore } from '@renderer/stores/threads'
 import { isBotBoardPanel, useViewStore } from '@renderer/stores/view'
 import { useSessionHost } from './entries/session-host'
@@ -217,9 +219,11 @@ export function ReplyToSelection({
   const sidePanelAvailable = useViewStore(
     (s) => s.main.kind !== 'bot' && !isBotBoardPanel(s, sessionId),
   )
-  const sideOn = useThreadsStore(
-    (s) => sidePanelAvailable && !!s.replicas[sessionId]?.state?.session.sideChat,
-  )
+  const inSide = useSideChat() !== null
+  const sideOn = useSessionsStore((s) => {
+    const origin = s.byId[sessionId]?.origin
+    return sidePanelAvailable && !inSide && origin !== 'subagent' && origin !== 'bot_main'
+  })
   const { hostId } = useSessionHost(sessionId)
   const actions = useSlotActions('message.action', {
     hostId,
@@ -227,36 +231,40 @@ export function ReplyToSelection({
     subject: () => textSubject(passage?.text ?? ''),
     sessionId,
   })
-  const askAside = () => {
-    if (!passage) return
-    const text = passage.text
-    window.getSelection()?.removeAllRanges()
-    close()
-    openSideChat(sessionId, text)
-  }
-
-  const quoteToComposer = () => {
-    if (!passage) return
+  /** The passage as a quote, with the selection let go of; null when nothing is left of it. */
+  const takeQuote = () => {
+    if (!passage) return null
     const text = normalizeQuoteText(passage.text)
-    if (!text) return
+    if (!text) return null
     const replica =
       typeof useThreadsStore.getState === 'function'
         ? useThreadsStore.getState().replicas[sessionId]
         : undefined
     const turnNumber = turnNumberOfEntry(replica, getCachedOutline(sessionId), passage.entryId)
+    const quote = {
+      text,
+      entryId: passage.entryId,
+      ...passage.place(),
+      ...(turnNumber !== undefined ? { turnNumber } : {}),
+    }
     window.getSelection()?.removeAllRanges()
     close()
-    emitAppEvent({
-      kind: 'quote-into-composer',
-      sessionId,
-      paneId,
-      quote: {
-        text,
-        entryId: passage.entryId,
-        ...passage.place(),
-        ...(turnNumber !== undefined ? { turnNumber } : {}),
-      },
-    })
+    return quote
+  }
+
+  const askAside = () => {
+    const quote = takeQuote()
+    if (quote) openSide(sessionId, { passage: quote })
+  }
+
+  const bringToMain = () => {
+    const quote = takeQuote()
+    if (quote) bringBack(sessionId, quote.text, 'passage')
+  }
+
+  const quoteToComposer = () => {
+    const quote = takeQuote()
+    if (quote) emitAppEvent({ kind: 'quote-into-composer', sessionId, paneId, quote })
   }
 
   const startWriting = () => {
@@ -513,6 +521,16 @@ export function ReplyToSelection({
                 onClick={askAside}
               >
                 {t('reply.side')}
+              </Button>
+            )}
+            {inSide && (
+              <Button
+                variant="ghost"
+                className="ks-reply-pill"
+                onMouseDown={(event) => event.preventDefault()}
+                onClick={bringToMain}
+              >
+                {t('side.bringBack')}
               </Button>
             )}
             <SlotButtons bar="selection" actions={actions} />

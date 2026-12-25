@@ -893,6 +893,8 @@ export class ThreadPages {
    * user sessions, Bot main/sibling chats, routines, workflow tasks, and active sessions stay indexed.
    */
   isSearchIndexExcluded(record: SessionRecord): boolean {
+    // A side chat is found with the session it belongs to, which shows it.
+    if (record.side) return true
     return isBotWorkSearchExcluded(record, {
       excludeArchivedBotWork: shouldExcludeArchivedBotWorkFromSearch(
         this.host.deps.settings().bots,

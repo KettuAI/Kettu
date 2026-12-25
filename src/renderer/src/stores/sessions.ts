@@ -212,8 +212,9 @@ function listed(summary: SessionSummary): SessionSummary {
 }
 
 /** 项目侧边栏默认收录的普通会话来源：定时任务、工作流步骤与 Bot 会话各自拥有独立视图。 */
-export function listedOrigin(summary: Pick<SessionSummary, 'origin'>): boolean {
+export function listedOrigin(summary: Pick<SessionSummary, 'origin' | 'side'>): boolean {
   return (
+    !summary.side &&
     summary.origin !== 'routine' &&
     summary.origin !== 'task' &&
     summary.origin !== 'bot_main' &&
@@ -227,7 +228,7 @@ export function listedOrigin(summary: Pick<SessionSummary, 'origin'>): boolean {
  * `summary.bot.visibility === 'project'`, or absent `visibility` on a Bot in `shownBotIds`).
  */
 export function projectListedSession(
-  summary: Pick<SessionSummary, 'origin' | 'bot'>,
+  summary: Pick<SessionSummary, 'origin' | 'bot' | 'side'>,
   shownBotIds?: ReadonlySet<string>,
 ): boolean {
   if (listedOrigin(summary)) return true
@@ -294,6 +295,8 @@ interface SessionIndex {
   byProject: Map<string, SessionSummary[]>
   byOwner: Map<string, SessionSummary[]>
   byParent: Map<string, SessionSummary[]>
+  /** Side chats and what runs in them, by parent: they are in none of the other lists. */
+  asides: Map<string, SessionSummary[]>
   scratchByHost: Map<string | null, SessionSummary[]>
   hasListedScratchByHost: Set<string | null>
   pinnedRelated: SessionSummary[]
@@ -402,7 +405,7 @@ function isRemotePersistedSummary(summary: SessionSummary, hostId: string | null
 }
 
 /** 活动视图纳入的会话来源：普通用户/子代理会话、Bot 对话（bot_main）以及由 Bot 启动的工作会话（bot_work）。 */
-function isActivityOrigin(summary: Pick<SessionSummary, 'origin'>): boolean {
+function isActivityOrigin(summary: Pick<SessionSummary, 'origin' | 'side'>): boolean {
   return listedOrigin(summary) || summary.origin === 'bot_main' || summary.origin === 'bot_work'
 }
 
@@ -606,6 +609,7 @@ function indexOf(byId: Record<string, SessionSummary>): SessionIndex {
   const byProject = new Map<string, SessionSummary[]>()
   const byOwner = new Map<string, SessionSummary[]>()
   const byParent = new Map<string, SessionSummary[]>()
+  const asides = new Map<string, SessionSummary[]>()
   const scratchByHost = new Map<string | null, SessionSummary[]>()
   const hasListedScratchByHost = new Set<string | null>()
   const pinnedRelated: SessionSummary[] = []
@@ -716,6 +720,10 @@ function indexOf(byId: Record<string, SessionSummary>): SessionIndex {
   }
 
   for (const s of Object.values(byId)) {
+    if (s.side) {
+      if (s.parentId) asides.set(s.parentId, [...(asides.get(s.parentId) ?? []), s])
+      continue
+    }
     const projectKey = normalizeProjectPathKey(s.projectPath)
     let list = byProject.get(projectKey)
     if (!list) byProject.set(projectKey, (list = []))
@@ -827,6 +835,7 @@ function indexOf(byId: Record<string, SessionSummary>): SessionIndex {
     byProject,
     byOwner,
     byParent,
+    asides,
     scratchByHost,
     hasListedScratchByHost,
     pinnedRelated,
@@ -993,7 +1002,16 @@ export function childSummaries(
   byId: Readonly<Record<string, SessionSummary>>,
   parentId: string,
 ): readonly SessionSummary[] {
-  return indexOf(byId as Record<string, SessionSummary>).byParent.get(parentId) ?? EMPTY_SUMMARIES
+  const { byParent, asides } = indexOf(byId as Record<string, SessionSummary>)
+  return (byId[parentId]?.side ? asides : byParent).get(parentId) ?? EMPTY_SUMMARIES
+}
+
+/** The side chats of a session that this window knows, which none of its children's lists has. */
+export function sideChatsOf(
+  byId: Readonly<Record<string, SessionSummary>>,
+  sessionId: string,
+): readonly SessionSummary[] {
+  return indexOf(byId as Record<string, SessionSummary>).asides.get(sessionId) ?? EMPTY_SUMMARIES
 }
 
 /** A session's sub-agents with those they started, which belong to it too; no archived ones. */
@@ -1216,7 +1234,7 @@ function canAffectScratchTree(summary: SessionSummary): boolean {
  * arrays, maps, and cached trees keep their exact object references so sidebar groups skip
  * rebuilding and re-rendering.
  */
-function applyIndexChanges(
+function applyListedChanges(
   prevById: Record<string, SessionSummary>,
   nextById: Record<string, SessionSummary>,
   prevIndex: SessionIndex,
@@ -1930,6 +1948,7 @@ function applyIndexChanges(
     byProject,
     byOwner,
     byParent,
+    asides: prevIndex.asides,
     scratchByHost,
     hasListedScratchByHost,
     pinnedRelated,
@@ -1967,6 +1986,25 @@ function applyIndexChanges(
     archivedScratchActivity,
     activeOverviewTree,
   }
+}
+
+function applyIndexChanges(
+  prevById: Record<string, SessionSummary>,
+  nextById: Record<string, SessionSummary>,
+  prevIndex: SessionIndex,
+  { updated, added, removed }: IndexChanges,
+): SessionIndex | null {
+  const beside = (s: SessionSummary): boolean => Boolean(s.side)
+  // One kept as a session of its own joins every list.
+  if (updated.some(({ prev, next }) => beside(prev) !== beside(next))) return null
+  const ofKind = (side: boolean): IndexChanges => ({
+    updated: updated.filter(({ next }) => beside(next) === side),
+    added: added.filter((s) => beside(s) === side),
+    removed: removed.filter((s) => beside(s) === side),
+  })
+  const asides = updateGroupedMap(prevIndex.asides, (s) => s.parentId || undefined, ofKind(true))
+  const index = asides && applyListedChanges(prevById, nextById, prevIndex, ofKind(false))
+  return !index || asides === index.asides ? index : { ...index, asides }
 }
 
 interface PendingSetAllEntry {
@@ -2048,14 +2086,15 @@ export const useSessionsStore = create<SessionsStore>()((set, get) => {
       const added: SessionSummary[] = []
       const removed: SessionSummary[] = []
 
-      // The list leaves out routine runs and task steps; ones already open stay for their view, and
-      // their removal comes as a session.removed event.
+      // The list leaves out side chats, routine runs and task steps; ones already open stay for
+      // their view, and their removal comes as a session.removed event.
       for (const key in state.byId) {
         if (!Object.hasOwn(state.byId, key)) continue
         const summary = state.byId[key]!
         const summaryHost = hostOfSession(summary)
         const keepExisting =
           !replacedHosts.has(summaryHost) ||
+          summary.side ||
           (summaryHost === null && (summary.origin === 'routine' || summary.origin === 'task')) ||
           (keepOpenIds !== null && keepOpenIds.has(summary.id))
         if (incomingById.has(summary.id)) continue

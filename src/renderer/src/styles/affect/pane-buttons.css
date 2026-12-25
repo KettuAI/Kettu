@@ -21,7 +21,10 @@
   background: var(--pane-fox);
   box-shadow: 0 0 0 2px var(--bg-app);
 }
-.kp-bar-dot--needs {
+.kp-bar-dot[data-tool='side'] {
+  background: var(--control-on);
+}
+.kp-bar-dot.kp-bar-dot--needs {
   background: var(--warning);
 }
 

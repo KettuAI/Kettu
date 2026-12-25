@@ -4,8 +4,7 @@
     "board": "看板",
     "files": "文件",
     "closePane": "关闭窗格",
-    "leaveSession": "离开会话",
-    "sideChatNews": "有新回答"
+    "leaveSession": "离开会话"
   },
   "hostBanner": {
     "restarting": "正在重启智能体后台进程，会话会自动恢复。",
@@ -112,7 +111,7 @@
       "terminal": "终端",
       "git": "Git"
     },
-    "sideChat": "打开、聚焦或收起侧聊"
+    "sideChat": "打开或收起侧聊"
   },
   "topBar": {
     "showSidebar": "显示侧边栏",
@@ -210,7 +209,6 @@
       "git": "Git",
       "board": "看板",
       "swarm": "Swarm",
-      "sideChat": "侧聊",
       "requests": "请求",
       "computer": "电脑",
       "artifact": "产物",

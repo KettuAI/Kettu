@@ -25,6 +25,8 @@ export interface OutboxLimits {
   queuedBytes: number
   /** Messages waiting or not acknowledged, past which the device cannot keep up at all. */
   kept: number
+  /** Hard ceiling on queued bytes after dropping patches and stale states. */
+  keptBytes: number
   /** Bytes of patches that merge into one batch at most. */
   mergedBytes: number
 }
@@ -37,6 +39,7 @@ export const OUTBOX_LIMITS: OutboxLimits = {
   queued: 1024,
   queuedBytes: 8 * 1024 * 1024,
   kept: 4096,
+  keptBytes: 32 * 1024 * 1024,
   mergedBytes: 256 * 1024,
 }
 
@@ -184,8 +187,8 @@ export class Outbox {
   constructor(private readonly options: OutboxOptions) {
     this.limits = { ...OUTBOX_LIMITS, ...options.limits }
     this.now = options.now ?? Date.now
-    this.overflowAt = this.limits.queued
-    this.overflowBytesAt = this.limits.queuedBytes
+    this.overflowAt = Math.min(this.limits.queued, this.limits.kept)
+    this.overflowBytesAt = Math.min(this.limits.queuedBytes, this.limits.keptBytes)
   }
 
   /**
@@ -364,13 +367,32 @@ export class Outbox {
   private enqueue(entry: Entry): void {
     // A merged batch adds its bytes too, so the limits below are checked either way.
     if (!entry.batch || !this.merge(entry.batch, entry.size, entry.trace)) this.append(entry)
-    if (this.queued.length > this.overflowAt || this.queuedBytes > this.overflowBytesAt) {
+    if (
+      this.queued.length > this.overflowAt ||
+      this.queuedBytes > this.overflowBytesAt ||
+      this.queued.length + this.unacked.length > this.limits.kept ||
+      this.exceedsKeptBytes()
+    ) {
       this.overflow()
     }
-    if (this.queued.length + this.unacked.length > this.limits.kept) {
+    if (this.queued.length + this.unacked.length > this.limits.kept || this.exceedsKeptBytes()) {
       return this.options.overflowed()
     }
     this.pump()
+  }
+
+  /**
+   * Whether queued bytes still exceed the hard ceiling after dropping patches and stale states.
+   * A single valid message alone in the queue (at most with a resync marker beside it) stays
+   * deliverable so a large file or session answer up to MAX_MESSAGE is not rejected.
+   */
+  private exceedsKeptBytes(): boolean {
+    if (this.queuedBytes <= this.limits.keptBytes) return false
+    let nonResync = 0
+    for (const entry of this.queued) {
+      if (!entry.resync && ++nonResync > 1) return true
+    }
+    return false
   }
 
   private append(entry: Entry): void {
@@ -470,9 +492,16 @@ export class Outbox {
     this.queuedOther = kept.length
     this.queuedBytes = kept.reduce((sum, item) => sum + item.size, 0)
     if (dropped > 0) this.options.dropped(dropped)
-    // What is left stays until the device reads it, so the next look waits for twice as much.
-    this.overflowAt = Math.max(this.limits.queued, this.queued.length * 2)
-    this.overflowBytesAt = Math.max(this.limits.queuedBytes, this.queuedBytes * 2)
+    // What is left stays until the device reads it, so the next look waits for twice as much,
+    // capped at the hard ceilings so droppable patches still purge before disconnecting.
+    this.overflowAt = Math.min(
+      this.limits.kept,
+      Math.max(this.limits.queued, this.queued.length * 2),
+    )
+    this.overflowBytesAt = Math.min(
+      this.limits.keptBytes,
+      Math.max(this.limits.queuedBytes, this.queuedBytes * 2),
+    )
   }
 
   private pump(): void {
@@ -486,8 +515,10 @@ export class Outbox {
         continue
       }
       if (picked < 0) break
+      const overtakes = this.queued.slice(0, picked).some((e) => listRevision(e.message) !== null)
       const [entry] = this.queued.splice(picked, 1)
       if (!entry) break
+      if (overtakes) entry.message = withoutListRevision(entry.message)
       this.queuedBytes = Math.max(0, this.queuedBytes - entry.size)
       if (entry.batch) this.lastPatches = this.now()
       else this.queuedOther--
@@ -498,8 +529,12 @@ export class Outbox {
       if (entry.priority === 'high') this.unackedHighBytes += entry.size
       this.transmit(connection, entry)
     }
-    if (this.queued.length <= this.limits.queued) this.overflowAt = this.limits.queued
-    if (this.queuedBytes <= this.limits.queuedBytes) this.overflowBytesAt = this.limits.queuedBytes
+    if (this.queued.length <= this.limits.queued) {
+      this.overflowAt = Math.min(this.limits.queued, this.limits.kept)
+    }
+    if (this.queuedBytes <= this.limits.queuedBytes) {
+      this.overflowBytesAt = Math.min(this.limits.queuedBytes, this.limits.keptBytes)
+    }
   }
 
   /**
@@ -755,7 +790,7 @@ function classifyPriority(
   if (type === 'event' && typeof event === 'object' && event !== null) {
     const ev = event as Record<string, unknown>
     if (ev.type === 'workflows.suggestion' || ev.type === 'session.removed') return 'high'
-    if (ev.type === 'session.summary' && typeof ev.summary === 'object' && ev.summary !== null) {
+    if (isSummaryEvent(ev) && typeof ev.summary === 'object' && ev.summary !== null) {
       const summary = ev.summary as { permissionCount?: unknown; attention?: unknown }
       if (
         (typeof summary.permissionCount === 'number' && summary.permissionCount > 0) ||
@@ -768,6 +803,10 @@ function classifyPriority(
   return size > BULK_MESSAGE_BYTES ? 'bulk' : 'normal'
 }
 
+/** Whether an event carries a session's whole state, listed or in a side chat. */
+const isSummaryEvent = (event: Record<string, unknown>): boolean =>
+  event.type === 'session.summary' || event.type === 'session.side'
+
 /** 提取事件体中绑定的会话 ID（供未显式传入 trace 时兜底保持同会话顺序）。 */
 function eventSessionId(value: unknown): string | null {
   if (typeof value !== 'object' || value === null) return null
@@ -776,7 +815,7 @@ function eventSessionId(value: unknown): string | null {
   const ev = event as Record<string, unknown>
   if (typeof ev.sessionId === 'string') return ev.sessionId
   if (
-    ev.type === 'session.summary' &&
+    isSummaryEvent(ev) &&
     typeof ev.summary === 'object' &&
     ev.summary !== null &&
     typeof (ev.summary as { id?: unknown }).id === 'string'
@@ -784,6 +823,31 @@ function eventSessionId(value: unknown): string | null {
     return (ev.summary as { id: string }).id
   }
   return null
+}
+
+/** The session list revision an event brings the device to, or null when it carries none. */
+function listRevision(message: ChannelMessage): number | null {
+  if (message.kind !== 'json') return null
+  const { type, event } = (message.value ?? {}) as { type?: unknown; event?: unknown }
+  if (type !== 'event' || typeof event !== 'object' || event === null) return null
+  const { type: kind, rev } = event as { type?: unknown; rev?: unknown }
+  if (kind !== 'session.summary' && kind !== 'session.removed') return null
+  return typeof rev === 'number' ? rev : null
+}
+
+/**
+ * The event without its list revision. One sent ahead of earlier changes must not say the device
+ * has the list up to it: should the connection end before those arrive, the device would ask only
+ * for what came after them.
+ */
+function withoutListRevision(message: ChannelMessage): ChannelMessage {
+  if (listRevision(message) === null) return message
+  const value = (message as Extract<ChannelMessage, { kind: 'json' }>).value as {
+    event: Record<string, unknown>
+  }
+  const event = { ...value.event }
+  delete event.rev
+  return { kind: 'json', value: { ...value, event } }
 }
 
 /** The terminal a `terminal.*` event is about. */
@@ -894,6 +958,7 @@ export function stateKey(value: unknown): string | null {
   const kind = fields.type
   switch (kind) {
     case 'session.summary':
+    case 'session.side':
       return idKey('session', of('summary').id)
     case 'session.removed':
       return idKey('session', fields.sessionId)

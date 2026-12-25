@@ -561,6 +561,7 @@ export type {
 import type { ProjectSkillOverview } from './project-skill-view'
 export type { ProjectOwnSkill, ProjectSkillOverview } from './project-skill-view'
 import type { TurnPhase } from './turn-phase'
+import { SIDE_METHODS, type SideContract, type SideSession } from './side-sessions'
 import type { TurnUndoFileDigest, TurnUndoPreview, TurnUndoResult } from './turn-undo'
 import type {
   ApprovedWorkflow,
@@ -1801,6 +1802,8 @@ export interface SessionSummary {
   botOutsideTurns?: true
   /** Webhook calls the session took but never ran, by delivery id, the latest last. */
   botDroppedCalls?: string[]
+  /** Set on a side chat and its subagents, sent in `session.side` and in no list of sessions. */
+  side?: SideSession | null
   description: string | null // a subagent's purpose, as its parent described it
   missing: boolean // a subagent the parent's replay did not mention
   branch: string | null // the branch checked out when its last turn ended
@@ -2078,35 +2081,7 @@ export interface SessionUsageItem {
   usage: SessionUsage | null
 }
 
-/** An agent that can answer side questions for a session whose own agent cannot. */
-export interface SideChatAgent {
-  agentId: AgentId
-  name: string
-}
-
-/** An image attached to `sessions.sideAsk`: base64 bytes, or a session blob hash for retry/undo. */
-export type SideChatImageInput =
-  | {
-      mimeType: string
-      /** Base64-encoded image bytes without a data URL prefix. */
-      data: string
-      name?: string
-      thumb?: string | null
-    }
-  | {
-      /** SHA-256 hex hash of an image already kept in this session's thread blob store. */
-      blob: string
-      mimeType: string
-      name?: string
-      thumb?: string | null
-    }
-
-/** How `sessions.sideAsk` handled a side question. */
-export interface SideChatAskResult {
-  outcome: 'started' | 'queued' | 'steered'
-  /** The queued item id when `outcome === 'queued'`. */
-  itemId?: string
-}
+export type { SideChatAgent, SideChatAskResult, SideChatImageInput } from './side-sessions'
 
 /** An agent the lightweight tasks' model may be pinned to: one that can ask in a hidden session. */
 export interface LightAgent {
@@ -2428,7 +2403,8 @@ export interface HostContract
     GitStashContract,
     GitCommitActionContract,
     GitGraphContract,
-    ExternalBotContract {
+    ExternalBotContract,
+    SideContract {
   'agents.list': { params: void; result: AgentStatus[] }
   'agents.check': { params: { agentId?: AgentId }; result: AgentStatus[] }
   'agents.reloadEnvironment': { params: void; result: AgentStatus[] }
@@ -3974,42 +3950,6 @@ export interface HostContract
   'sessions.dismissInterrupted': { params: { sessionId: string }; result: void }
   // Permanently dismisses a recovered `turn_failed` notice entry and broadcasts the update.
   'sessions.dismissNotice': { params: { sessionId: string; entryId: string }; result: void }
-  // Asks a side question, answered beside the session; the answer arrives in `sideChat` patches.
-  // While an answer is running, `mode: 'steer'` attempts live steering into the active turn (Codex)
-  // and safely falls back to queuing when steering is unavailable or fails; otherwise it queues.
-  // `agentId` picks the answering agent (persisted for `none` sessions; routes cross-agent overrides
-  // to the hidden path). Optional `model`, `effort` and `fast` override the session's active config.
-  'sessions.sideAsk': {
-    params: {
-      sessionId: string
-      question: string
-      quote?: string
-      agentId?: AgentId
-      model?: string
-      effort?: string
-      fast?: boolean
-      mode?: 'queue' | 'steer'
-      images?: SideChatImageInput[]
-      requestId?: string
-    }
-    result: SideChatAskResult
-  }
-  // Removes a pending question from the session's side-chat queue.
-  'sessions.sideUnqueue': {
-    params: { sessionId: string; itemId: string }
-    result: { removed: boolean }
-  }
-  // Steers a queued side question into the running Codex side-chat turn, or keeps it queued.
-  'sessions.sideSteer': {
-    params: { sessionId: string; itemId: string }
-    result: { outcome: 'steered' | 'queued' }
-  }
-  // Stops the side question being answered.
-  'sessions.sideStop': { params: { sessionId: string }; result: void }
-  // Empties the side chat, or with `undo` brings back what the last clear emptied.
-  'sessions.sideClear': { params: { sessionId: string; undo?: boolean }; result: void }
-  // The agents on this host that can answer side questions for a session whose own cannot.
-  'sessions.sideAgents': { params: { sessionId: string }; result: { agents: SideChatAgent[] } }
   // Takes the session back to before `entryId`, one of the user's messages: the turns from it on
   // are set aside until the next send, and its content comes back for the composer. `draft` is
   // what the composer held, which Put back gives back.
@@ -5574,12 +5514,7 @@ export const HOST_METHODS = [
   'sessions.stopTask',
   'sessions.taskOutput',
   'sessions.taskLog',
-  'sessions.sideAsk',
-  'sessions.sideUnqueue',
-  'sessions.sideSteer',
-  'sessions.sideStop',
-  'sessions.sideClear',
-  'sessions.sideAgents',
+  ...SIDE_METHODS,
   'sessions.retry',
   'sessions.cancelContinue',
   'sessions.resumeInterrupted',
@@ -6107,6 +6042,8 @@ export type SessionViewer =
 export type HostEvent =
   | { type: 'session.patches'; batch: PatchBatch }
   | { type: 'session.summary'; summary: SessionSummary; rev?: number }
+  // A side chat or a subagent in one changed: a client that shows none takes no notice of it.
+  | { type: 'session.side'; summary: SessionSummary }
   // prepared: discarded before its first message, so nothing that still comes for it lists it.
   | { type: 'session.removed'; sessionId: string; rev?: number; prepared?: true }
   | { type: 'session.returned'; sessionId: string | null }

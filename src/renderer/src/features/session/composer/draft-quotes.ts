@@ -2,7 +2,9 @@
 // as single-line atomic quote chips and expand to standard Markdown blockquotes when sent.
 
 import { create } from 'zustand'
+import { isDraftQuote, quoteSource, sameQuote, type SideQuote } from '@shared/prompt-stash'
 import { randomId } from '@shared/random-id'
+import { i18n } from '@renderer/lib/i18n'
 import { formatSelectionQuoteBlock, normalizeQuoteText } from '../selection-quote'
 import { readDraftQuotes, writeDraftQuotes, type DraftQuote } from './drafts'
 import { addStoredRefs } from './stored-refs'
@@ -34,6 +36,24 @@ const NONE: readonly DraftQuote[] = []
 /** The inline document token representing quote `id` inside the composer editor. */
 export function quoteToken(id: string): string {
   return `[[quote:${id}]]`
+}
+
+/** Where a quote from a side chat comes from, on its chip and ahead of its text when sent. */
+export function sideQuoteTitle(side: SideQuote): string {
+  return i18n.t(`composer:chips.side.${side.what}`, { name: side.name })
+}
+
+/** Has a quote from a side chat hold its summary instead of the whole of it, or the other way. */
+export function switchSideQuote(draft: string, id: string): void {
+  setDraftQuotes(
+    draft,
+    draftQuotes(draft).map((quote) => {
+      const { side } = quote
+      if (quote.id !== id || !side?.other) return quote
+      const what = side.what === 'whole' ? 'summary' : 'whole'
+      return { ...quote, text: side.other, side: { ...side, what, other: quote.text } }
+    }),
+  )
 }
 
 /** Single-line collapsed summary shown inside the compact inline quote chip. */
@@ -72,7 +92,7 @@ export function findQuoteTokens(
       from: match.index,
       to: match.index + match[0].length,
       quote,
-      label: quoteSummary(quote.text),
+      label: quote.side ? sideQuoteTitle(quote.side) : quoteSummary(quote.text),
     })
   }
   return matches
@@ -120,7 +140,10 @@ export function serializeComposerQuotes(text: string, quotes: readonly DraftQuot
   for (let i = 0; i < tokens.length; i++) {
     const token = tokens[i]!
     pushText(text.slice(cursor, token.from), i > 0, true)
-    const block = formatSelectionQuoteBlock(token.quote.text)
+    const { side } = token.quote
+    const block = formatSelectionQuoteBlock(
+      side ? `${sideQuoteTitle(side)}\n\n${token.quote.text}` : token.quote.text,
+    )
     if (block) parts.push(block)
     cursor = token.to
   }
@@ -194,10 +217,7 @@ export function addDraftQuote(
   const quote: DraftQuote = {
     id: nextQuoteId(used),
     text,
-    ...(input.entryId !== undefined ? { entryId: input.entryId } : {}),
-    ...(input.start !== undefined ? { start: input.start } : {}),
-    ...(input.end !== undefined ? { end: input.end } : {}),
-    ...(input.turnNumber !== undefined ? { turnNumber: input.turnNumber } : {}),
+    ...quoteSource(input),
   }
   const next = addStoredRefs(current, [quote], currentText, QUOTE_TOKEN_RE, MAX_STORED_QUOTES)
   setDraftQuotes(draft, next)
@@ -226,26 +246,8 @@ export function decodeClipboardQuotes(payload: string): ClipboardQuotesPayload |
     if (typeof record.raw !== 'string' || !Array.isArray(record.quotes)) return null
     const quotes: DraftQuote[] = []
     for (const item of record.quotes) {
-      if (typeof item !== 'object' || item === null || Array.isArray(item)) continue
-      const q = item as Record<string, unknown>
-      if (
-        typeof q.id !== 'string' ||
-        !/^[A-Za-z0-9_-]+$/.test(q.id) ||
-        typeof q.text !== 'string' ||
-        !q.text.trim()
-      ) {
-        continue
-      }
-      quotes.push({
-        id: q.id,
-        text: normalizeQuoteText(q.text),
-        ...(typeof q.entryId === 'string' ? { entryId: q.entryId } : {}),
-        ...(typeof q.start === 'number' && Number.isFinite(q.start) ? { start: q.start } : {}),
-        ...(typeof q.end === 'number' && Number.isFinite(q.end) ? { end: q.end } : {}),
-        ...(typeof q.turnNumber === 'number' && Number.isInteger(q.turnNumber) && q.turnNumber >= 1
-          ? { turnNumber: q.turnNumber }
-          : {}),
-      })
+      if (!isDraftQuote(item)) continue
+      quotes.push({ id: item.id, text: normalizeQuoteText(item.text), ...quoteSource(item) })
     }
     if (quotes.length === 0) return null
     return { raw: record.raw, quotes }
@@ -275,14 +277,7 @@ export function importDraftQuotes(
 
   for (const item of incoming) {
     const existing = byId.get(item.id)
-    if (
-      existing &&
-      existing.text === item.text &&
-      existing.entryId === item.entryId &&
-      existing.start === item.start &&
-      existing.end === item.end &&
-      existing.turnNumber === item.turnNumber
-    ) {
+    if (existing && sameQuote(existing, item)) {
       idMap.set(item.id, item.id)
       continue
     }

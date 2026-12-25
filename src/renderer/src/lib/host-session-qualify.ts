@@ -21,7 +21,7 @@ export function scopeRemoteSessionId(hostId: string | null, value: unknown): str
  */
 export function qualifyRemoteSessionSummaryIds(
   hostId: string,
-  record: { id?: unknown; parentId?: unknown },
+  record: { id?: unknown; parentId?: unknown; side?: unknown },
 ): string | null {
   if (typeof record.id !== 'string' || record.id.length === 0) return null
   const rawId = rawSessionId(record.id)
@@ -33,6 +33,9 @@ export function qualifyRemoteSessionSummaryIds(
       record.parentId = sessionKey(hostId, record.parentId)
     }
   }
+  const side = record.side as { of?: unknown } | null | undefined
+  const of = scopeRemoteSessionId(hostId, side?.of)
+  if (side && of !== undefined) side.of = of
   return rawId
 }
 

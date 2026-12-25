@@ -305,6 +305,14 @@ const WSL_COLD_START_PROBES = 10
 /** How `kettu ssh-setup` exits when the daemon is not running, as `kettu status` does. */
 const NOT_RUNNING = 3
 
+function sshAddressOf(address: SshAddress): SshAddress {
+  return {
+    target: address.target,
+    ...(address.sshPort !== undefined ? { sshPort: address.sshPort } : {}),
+    ...(address.identityFile !== undefined ? { identityFile: address.identityFile } : {}),
+  }
+}
+
 /** About 1 s after the first failure, doubling to a minute, give or take a fifth. */
 export function retryDelay(failures: number): number {
   const base = Math.min(MAX_RETRY_MS, 1000 * 2 ** Math.max(0, failures - 1))
@@ -603,6 +611,8 @@ class HostSession {
     private readonly rtt?: (ms: number) => void,
     /** Early non-destructive path compare callback for waiting relay requests. */
     private readonly earlyCompare?: () => void,
+    /** The SSH address this session was opened through, when connected over SSH. */
+    readonly sshAddress?: SshAddress,
   ) {}
 
   get open(): boolean {
@@ -1631,13 +1641,26 @@ class HostLink {
     }
     if ('relay' in result.via) this.lastRelay = result.via.relay
     this.times.sample(pathKey(result.via), result.channel.handshakeMs)
-    const session = this.newSession(result.channel, result.via)
+    const session = this.newSession(
+      result.channel,
+      result.via,
+      route ? sshAddressOf(route) : undefined,
+    )
     this.session = session
     session.start(this.handlersFor(session, resume !== null), this.client.welcomeTimeoutMs)
   }
 
+  /** Whether this host currently has an open session reached over this exact SSH address. */
+  onlineOverSsh(address: SshAddress): boolean {
+    const ssh =
+      this.connection.state === 'online' && this.session?.open ? this.session.sshAddress : undefined
+    return (
+      ssh !== undefined && sameSshAddress(ssh, address) && ssh.identityFile === address.identityFile
+    )
+  }
+
   /** A connection past its handshake, whose pings time its path. */
-  private newSession(channel: DeviceChannel, via: Via): HostSession {
+  private newSession(channel: DeviceChannel, via: Via, sshAddress?: SshAddress): HostSession {
     const { options } = this.client
     const key = pathKey(via)
     const session: HostSession = new HostSession(
@@ -1657,6 +1680,7 @@ class HostLink {
           void this.compareEarly(session)
         }
       },
+      sshAddress,
     )
     return session
   }
@@ -2413,6 +2437,7 @@ class HostLink {
     // The host read main's requests up to the one it names; the rest go again.
     this.requests.attach(session.wire(), resumed ? welcome.resumed!.request : 0)
     if (!resumed) this.mainPort.open()
+    else this.mainPort.ensureOpen()
     this.sendPreference()
     this.resumable = welcome.protocol >= RESUME_VERSION
     this.standbys = welcome.features.includes(STANDBY_FEATURE)
@@ -3880,7 +3905,15 @@ class SshAdding {
       const problem = forward.problem()
       return this.fail(problem ? SSH_FAILURES[problem] : 'ssh_failed', forward.detail())
     }
-    const session = new HostSession(result.channel, result.via, options.log, options.keepalive)
+    const session = new HostSession(
+      result.channel,
+      result.via,
+      options.log,
+      options.keepalive,
+      undefined,
+      undefined,
+      sshAddressOf(address),
+    )
     this.session = session
     session.start(
       {
@@ -6626,6 +6659,10 @@ export class HostClient {
 
   online(id: string): boolean {
     return this.links.get(id)?.connection.state === 'online'
+  }
+
+  onlineOverSsh(id: string, address: SshAddress): boolean {
+    return this.links.get(id)?.onlineOverSsh(address) ?? false
   }
 
   /** Renames this computer on a host it is connected to; false when it is not. */

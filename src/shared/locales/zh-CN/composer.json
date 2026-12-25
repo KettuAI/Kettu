@@ -535,9 +535,8 @@
     "theAgent": "智能体",
     "folderOtherHost": "这台电脑上的文件夹不能发到另一台电脑上的会话，请改为添加里面的文件。",
     "tooLargeOtherHost": "超过 {{limit}}，太大，无法发到另一台电脑。",
-    "sideChat": "侧聊",
-    "btw": "侧聊：问一句，不打断这一轮，也不进对话",
-    "sideNoAttachments": "侧聊不带附件"
+    "btw": "在侧聊里问一句，不打断这边",
+    "sideNoAttachments": "/btw 只带文字，附件请到侧聊里加"
   },
   "areaCapture": {
     "attached": "截图已附加到输入框",
@@ -766,7 +765,16 @@
     "sessionOfflineWarning": "{{name}} 不在线，发出后 Agent 暂时读不到",
     "modelTargetId": "模型 ID",
     "modelProvider": "服务商",
-    "modelClickToEdit": "点击修改"
+    "modelClickToEdit": "点击修改",
+    "side": {
+      "passage": "侧聊「{{name}}」里的一段",
+      "answer": "侧聊「{{name}}」的回答",
+      "summary": "侧聊「{{name}}」的摘要",
+      "whole": "侧聊「{{name}}」全文",
+      "useSummary": "改用摘要",
+      "useWhole": "改用全文",
+      "open": "回到这段侧聊"
+    }
   },
   "resize": {
     "label": "调整输入框高度"

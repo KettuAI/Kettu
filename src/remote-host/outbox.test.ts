@@ -509,6 +509,40 @@ describe('Outbox 按字节流控与高优插队调度', () => {
     ])
   })
 
+  it('leaves the list revision out of a summary sent ahead of earlier changes', async () => {
+    const conn = fakeConnection()
+    const outbox = new Outbox({
+      acks: true,
+      limits: { inFlight: 1 },
+      dropped: () => {},
+      overflowed: () => {},
+    })
+    outbox.attach(conn.connection, 0)
+    const summary = (id: string, rev: number, permissionCount: number): ChannelMessage => ({
+      kind: 'json',
+      value: {
+        type: 'event',
+        event: { type: 'session.summary', summary: { id, permissionCount }, rev },
+      },
+    })
+    await outbox.push(summary('first', 1, 0))
+    await outbox.push(summary('earlier', 2, 0))
+    await outbox.push(summary('waiting', 3, 1))
+    await outbox.push(summary('later', 4, 0))
+    for (let received = 1; received <= 3; received++) outbox.ack(received)
+
+    const events = conn.sent.map(
+      ({ message }) =>
+        (message as { value: { event: { summary: { id: string }; rev?: number } } }).value.event,
+    )
+    expect(events.map((event) => [event.summary.id, event.rev])).toEqual([
+      ['first', 1],
+      ['waiting', undefined],
+      ['earlier', 2],
+      ['later', 4],
+    ])
+  })
+
   it('coalesces repeated queued session.summary updates by stateKey while preserving newer causal order', async () => {
     const conn = fakeConnection(0)
     const dropped: number[] = []
@@ -756,5 +790,197 @@ describe('Outbox order of terminal messages', () => {
       value: { type: 'stream.end', stream: 4 },
     })
     expect(conn.sent[6]!.message).toEqual({ kind: 'bytes', stream: 2, data: filesChunk })
+  })
+})
+
+describe('Outbox hard byte ceiling for non-patch messages', () => {
+  it('calls overflowed when unacked non-patch responses exceed the hard queued byte ceiling', async () => {
+    let overflowed = 0
+    const dropped: number[] = []
+    const outbox = new Outbox({
+      acks: true,
+      dropped: (count) => dropped.push(count),
+      overflowed: () => {
+        overflowed++
+      },
+    })
+
+    const chunk = 'x'.repeat(1024 * 1024)
+    for (let i = 1; i <= 40 && overflowed === 0; i++) {
+      await outbox.push({
+        kind: 'json',
+        value: { type: 'response', id: i, result: { data: chunk } },
+      })
+    }
+
+    expect(overflowed).toBe(1)
+    expect(dropped).toEqual([])
+  })
+
+  it('drops patches instead of overflowing when overflowBytesAt stays capped below the hard ceiling', async () => {
+    let overflowed = 0
+    const dropped: number[] = []
+    const outbox = new Outbox({
+      acks: true,
+      dropped: (count) => dropped.push(count),
+      overflowed: () => {
+        overflowed++
+      },
+    })
+
+    // Queue 20 MiB of non-patch responses: old doubling would push overflowBytesAt to 40 MiB (> 32 MiB).
+    const responseChunk = 'r'.repeat(1024 * 1024)
+    for (let i = 1; i <= 20; i++) {
+      await outbox.push({
+        kind: 'json',
+        value: { type: 'response', id: i, result: { data: responseChunk } },
+      })
+    }
+    expect(overflowed).toBe(0)
+
+    // Now push 16 MiB of droppable patches (each in its own session so they do not merge):
+    // overflow() must still run and drop the patches rather than calling overflowed().
+    const patchChunk = 'p'.repeat(512 * 1024)
+    for (let i = 1; i <= 32; i++) {
+      await outbox.push({
+        kind: 'json',
+        value: {
+          type: 'event',
+          event: {
+            type: 'session.patches',
+            batch: {
+              sessionId: `s-${i}`,
+              seq: 1,
+              patches: [{ op: 'entry.appendText', id: 'e1', text: patchChunk }],
+            },
+          },
+        },
+      })
+    }
+
+    expect(overflowed).toBe(0)
+    expect(dropped.reduce((sum, count) => sum + count, 0)).toBeGreaterThan(0)
+  })
+
+  it('still delivers a single large valid message that exceeds queuedBytes', async () => {
+    let overflowed = 0
+    const conn = fakeConnection(0)
+    const outbox = new Outbox({
+      acks: true,
+      dropped: () => {},
+      overflowed: () => {
+        overflowed++
+      },
+    })
+    outbox.attach(conn.connection, 0)
+
+    const bigResponse = {
+      type: 'response',
+      id: 1,
+      result: { data: 'b'.repeat(12 * 1024 * 1024) },
+    }
+    await outbox.push({ kind: 'json', value: bigResponse })
+
+    expect(overflowed).toBe(0)
+    expect(conn.sent).toHaveLength(1)
+    expect(conn.sent[0]!.message).toEqual({ kind: 'json', value: bigResponse })
+  })
+
+  it('delivers a single valid message above custom keptBytes even with a resync marker, then overflows on a second', async () => {
+    let overflowed = 0
+    const dropped: number[] = []
+    const conn = fakeConnection(0)
+    const outbox = new Outbox({
+      acks: true,
+      limits: { inFlight: 1, queuedBytes: 256, keptBytes: 512 },
+      dropped: (count) => dropped.push(count),
+      overflowed: () => {
+        overflowed++
+      },
+    })
+    outbox.attach(conn.connection, 0)
+
+    // Occupy the single in-flight slot.
+    await outbox.push({ kind: 'json', value: { type: 'response', id: 1, result: null } })
+
+    // One large response (> keptBytes) alone in queue must survive, even after a patch drops to resync.
+    const big = { type: 'response', id: 2, result: { data: 'a'.repeat(800) } }
+    await outbox.push({ kind: 'json', value: big })
+    await outbox.push({
+      kind: 'json',
+      value: {
+        type: 'event',
+        event: {
+          type: 'session.patches',
+          batch: {
+            sessionId: 's-1',
+            seq: 1,
+            patches: [{ op: 'entry.appendText', id: 'e1', text: 'x' }],
+          },
+        },
+      },
+    })
+    expect(overflowed).toBe(0)
+    expect(dropped).toEqual([1])
+
+    // Acking delivers the large response and the resync without disconnecting.
+    outbox.ack(1)
+    outbox.ack(2)
+    expect(conn.sent.slice(1).map((item) => item.message)).toEqual([
+      { kind: 'json', value: big },
+      { kind: 'json', value: { type: 'resync' } },
+    ])
+
+    // Two non-patch responses exceeding keptBytes trigger overflowed.
+    outbox.detach()
+    await outbox.push({
+      kind: 'json',
+      value: { type: 'response', id: 3, result: { data: 'b'.repeat(400) } },
+    })
+    expect(overflowed).toBe(0)
+    await outbox.push({
+      kind: 'json',
+      value: { type: 'response', id: 4, result: { data: 'c'.repeat(400) } },
+    })
+    expect(overflowed).toBe(1)
+  })
+
+  it('caps overflowAt at kept so droppable patches are purged before hitting kept', async () => {
+    let overflowed = 0
+    const dropped: number[] = []
+    const outbox = new Outbox({
+      acks: true,
+      limits: { queued: 4, kept: 10 },
+      dropped: (count) => dropped.push(count),
+      overflowed: () => {
+        overflowed++
+      },
+    })
+
+    // Queue 7 non-patch responses: uncapped doubling would push overflowAt to 14 (> kept=10).
+    for (let i = 1; i <= 7; i++) {
+      await outbox.push({ kind: 'json', value: { type: 'response', id: i, result: i } })
+    }
+    expect(overflowed).toBe(0)
+
+    // Pushing 6 droppable patches must still trigger overflow() rather than calling overflowed().
+    for (let i = 1; i <= 6; i++) {
+      await outbox.push({
+        kind: 'json',
+        value: {
+          type: 'event',
+          event: {
+            type: 'session.patches',
+            batch: {
+              sessionId: `s-${i}`,
+              seq: 1,
+              patches: [{ op: 'entry.appendText', id: 'e1', text: 'p' }],
+            },
+          },
+        },
+      })
+    }
+    expect(overflowed).toBe(0)
+    expect(dropped.reduce((sum, count) => sum + count, 0)).toBeGreaterThan(0)
   })
 })

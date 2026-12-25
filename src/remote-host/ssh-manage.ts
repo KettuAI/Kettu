@@ -25,6 +25,7 @@ import {
   uninstallRun,
   unsupportedSystem,
   type SshDevice,
+  type SshHostInfo,
   type SshProblem,
   type SshProgram,
   type SshRun,
@@ -89,15 +90,15 @@ export interface SshManageClient {
   retryOfflineHost(id: string): Promise<void>
   setSshStartup(id: string, startup: HostStartupMode): void
   setSshIdleTimeout(id: string, minutes: number): void
-  online(id: string): boolean
+  onlineOverSsh(id: string, address: SshAddress): boolean
   remove(id: string): Promise<boolean>
 }
 
 /**
  * What the page of a host added over SSH does to it there: updating it to this computer's version
  * as adding does, moving it to another address of the same machine, uninstalling it, trying it
- * now, or changing its startup policy. Where the daemon there says its key, it must be the host's,
- * so another machine at the address is never changed.
+ * now, or changing its startup policy. Before modifying the machine at the address, the running
+ * daemon there must prove this host's key, so another machine at the address is never changed.
  */
 export class SshManaging {
   constructor(
@@ -130,18 +131,17 @@ export class SshManaging {
     const wanted = this.client.options.client.version
     const setup = await this.setup(this.route)
     if ('failed' in setup) return setup.failed
-    const { report } = setup
+    const { report, run } = setup
     const unsupported = unsupportedSystem(report.system)
     if (unsupported) return sshManageFailure('ssh_unsupported', unsupported)
-    if (report.host && report.host.publicKey !== this.host.publicKey) {
-      return sshManageFailure('other_host')
-    }
+    const verified = this.verifyHost(report, run)
+    if ('failed' in verified) return verified.failed
     const installed = report.version
-    const running = report.host?.version ?? null
+    const running = verified.host.version
     const needsInstall =
       installed === null ||
       compareVersions(installed, wanted) < 0 ||
-      (running !== null && compareVersions(running, wanted) < 0)
+      compareVersions(running, wanted) < 0
     if (needsInstall) {
       // Aligned with DaemonUpdater: a foreground daemon without a service cannot be restarted over SSH.
       if (report.service === false) return sshManageFailure('update_foreground')
@@ -192,15 +192,9 @@ export class SshManaging {
     }
     const setup = await this.setup(address)
     if ('failed' in setup) return setup.failed
-    const { report, run } = setup
-    const info = report.host
-    if (!info) {
-      // No Kettu at all there, so not this host's daemon.
-      if (report.version === null) return sshManageFailure('other_host')
-      if (report.failed === NOT_RUNNING) return sshManageFailure('ssh_not_running')
-      return sshManageFailure('ssh_failed', lastLines(run.stderr))
-    }
-    if (info.publicKey !== this.host.publicKey) return sshManageFailure('other_host')
+    const verified = this.verifyHost(setup.report, setup.run)
+    if ('failed' in verified) return verified.failed
+    const info = verified.host
     const { hosts, changed } = this.client.options
     const latest = hosts.get(this.host.id)
     if (!latest) return sshManageFailure('unknown_host')
@@ -222,12 +216,12 @@ export class SshManaging {
   }
 
   private async uninstall(data: boolean): Promise<SshManageResult> {
-    // An open session proves the daemon at the address has the host's key.
-    if (!this.client.online(this.host.id)) {
+    // An open session over this SSH address proves the daemon there has the host's key.
+    if (!this.client.onlineOverSsh(this.host.id, this.route)) {
       const setup = await this.setup(this.route)
       if ('failed' in setup) return setup.failed
-      const info = setup.report.host
-      if (info && info.publicKey !== this.host.publicKey) return sshManageFailure('other_host')
+      const verified = this.verifyHost(setup.report, setup.run)
+      if ('failed' in verified) return verified.failed
     }
     const run = await runSsh(this.client.ssh, this.route, uninstallRun(data), {
       timeoutMs: SETUP_TIMEOUT_MS,
@@ -244,6 +238,24 @@ export class SshManaging {
     if (report.foreign) return sshManageFailure('uninstall_foreign', report.foreign)
     if (report.running) return sshManageFailure('uninstall_running')
     return sshManageFailure('uninstall_failed', lastLines(`${run.stdout}\n${run.stderr}`))
+  }
+
+  /** Checks that `report` came from this host's running daemon, or returns the failure. */
+  private verifyHost(
+    report: SshSetupReport,
+    run: SshRun,
+  ): { host: SshHostInfo } | { failed: SshManageResult } {
+    const info = report.host
+    if (!info) {
+      // No Kettu at all there, so not this host's daemon.
+      if (report.version === null) return { failed: sshManageFailure('other_host') }
+      if (report.failed === NOT_RUNNING) return { failed: sshManageFailure('ssh_not_running') }
+      return { failed: sshManageFailure('ssh_failed', lastLines(run.stderr)) }
+    }
+    if (info.publicKey !== this.host.publicKey) {
+      return { failed: sshManageFailure('other_host') }
+    }
+    return { host: info }
   }
 
   /** The setup script's run at `address` without recording a device, once ssh got through. */

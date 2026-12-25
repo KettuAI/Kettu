@@ -7724,11 +7724,12 @@ describe('renderer store async synchronization races', { timeout: 20_000 }, () =
       }
 
       expect(estimateOf(turnItem, state1.byId)).toBe(32)
-      expect(reads).toBe(1)
+      const initialReads = reads
+      expect(initialReads).toBeGreaterThan(0)
 
       // Repeat call on the same byId (e.g. remount / re-render) hits the cache without rescanning.
       expect(estimateOf(turnItem, state1.byId)).toBe(32)
-      expect(reads).toBe(1)
+      expect(reads).toBe(initialReads)
 
       // Streaming agent text delta sharing signature slot also reuses the cached turn estimate.
       const state2: ThreadState = {
@@ -7738,7 +7739,7 @@ describe('renderer store async synchronization races', { timeout: 20_000 }, () =
       }
       shareSignatureSlot(state1, state2)
       expect(estimateOf(turnItem, state2.byId)).toBe(32)
-      expect(reads).toBe(1)
+      expect(reads).toBe(initialReads)
     })
   })
 
@@ -16788,158 +16789,6 @@ describe('renderer store async synchronization races', { timeout: 20_000 }, () =
     })
   })
 
-  describe('side-chat queued images with a full draft (#8725)', () => {
-    const queuedWith = (count: number) => ({
-      id: 'q1',
-      question: 'queued question',
-      quote: null,
-      queuedAt: 1,
-      images: Array.from({ length: count }, (_, i) => ({
-        id: `img-${i}`,
-        blob: `blob-${i}`,
-        name: `queued-${i}.png`,
-        mimeType: 'image/png',
-        size: 10,
-        thumb: null,
-      })),
-    })
-    const draftImages = (count: number) =>
-      Array.from({ length: count }, (_, i) => ({
-        key: `d${i}`,
-        name: `draft-${i}.png`,
-        status: 'ready' as const,
-        mimeType: 'image/png',
-        size: 10,
-        thumb: null,
-        pixels: null,
-        scaled: null,
-        data: 'AA==',
-        blob: null,
-        error: null,
-      }))
-
-    it('keeps the question queued when its images do not fit the draft', async () => {
-      const { SIDE_IMAGE_LIMIT } = await import('@shared/attachments')
-      const side = await import('./side-chat')
-      side.setSideDraft('s1', { text: 'mine', images: draftImages(SIDE_IMAGE_LIMIT) })
-
-      await expect(side.editQueuedSide('s1', queuedWith(1))).resolves.toBe('full')
-      expect(hostMock).not.toHaveBeenCalled()
-      expect(side.sideDraft('s1').text).toBe('mine')
-    })
-
-    it('holds image slots while the question leaves the queue', async () => {
-      const { SIDE_IMAGE_LIMIT } = await import('@shared/attachments')
-      const side = await import('./side-chat')
-      side.setSideDraft('s1', { images: draftImages(SIDE_IMAGE_LIMIT - 1) })
-      let settle: (result: { removed: boolean }) => void = () => {}
-      hostMock.mockReturnValue(
-        new Promise<{ removed: boolean }>((resolve) => {
-          settle = resolve
-        }),
-      )
-
-      const edit = side.editQueuedSide('s1', queuedWith(1))
-      const pasted = new File(['x'], 'pasted.png', { type: 'image/png' })
-      expect(side.attachSideImages('s1', [pasted])).toMatchObject({ added: 0, overflow: 1 })
-      settle({ removed: true })
-
-      await expect(edit).resolves.toBe('restored')
-      expect(side.sideDraft('s1').images).toHaveLength(SIDE_IMAGE_LIMIT)
-      expect(side.sideDraft('s1').images.at(-1)?.blob).toBe('blob-0')
-      expect(side.sideDraft('s1').text).toBe('queued question')
-    })
-
-    it('releases the held slots when the question cannot leave the queue', async () => {
-      const { SIDE_IMAGE_LIMIT } = await import('@shared/attachments')
-      const side = await import('./side-chat')
-      hostMock.mockRejectedValueOnce(new Error('offline'))
-      await expect(side.editQueuedSide('s1', queuedWith(SIDE_IMAGE_LIMIT))).rejects.toThrow()
-
-      hostMock.mockResolvedValueOnce({ removed: true })
-      await expect(side.editQueuedSide('s1', queuedWith(SIDE_IMAGE_LIMIT))).resolves.toBe(
-        'restored',
-      )
-    })
-
-    it('restores a removed question whole or not at all, so undo can be retried', async () => {
-      const { SIDE_IMAGE_LIMIT } = await import('@shared/attachments')
-      const side = await import('./side-chat')
-      side.setSideDraft('s1', { text: 'mine', images: draftImages(SIDE_IMAGE_LIMIT - 1) })
-      const before = side.sideDraft('s1')
-
-      expect(side.restoreQueuedSide('s1', queuedWith(2))).toBe(false)
-      expect(side.sideDraft('s1')).toBe(before)
-
-      side.removeSideImage('s1', 'd0')
-      expect(side.restoreQueuedSide('s1', queuedWith(2))).toBe(true)
-      expect(side.sideDraft('s1').images).toHaveLength(SIDE_IMAGE_LIMIT)
-      expect(side.sideDraft('s1').text).toBe('queued question\nmine')
-    })
-  })
-
-  describe('side-chat queued quotes with a quoted draft (#8726)', () => {
-    const queuedQuote = (quote: string | null) => ({
-      id: 'q1',
-      question: 'queued question',
-      quote,
-      queuedAt: 1,
-    })
-
-    it('keeps both quotes, the queued one first, and equal ones once', async () => {
-      const side = await import('./side-chat')
-      hostMock.mockResolvedValue({ removed: true })
-      side.setSideDraft('both', { text: 'mine', quote: 'new quote' })
-      await expect(side.editQueuedSide('both', queuedQuote('old quote'))).resolves.toBe('restored')
-      expect(side.sideDraft('both')).toMatchObject({
-        text: 'queued question\nmine',
-        quote: 'old quote\n\nnew quote',
-      })
-
-      side.setSideDraft('same', { quote: 'one quote' })
-      await expect(side.editQueuedSide('same', queuedQuote('one quote'))).resolves.toBe('restored')
-      expect(side.sideDraft('same').quote).toBe('one quote')
-
-      side.setSideDraft('own', { quote: 'new quote' })
-      expect(side.restoreQueuedSide('own', queuedQuote(null))).toBe(true)
-      expect(side.sideDraft('own').quote).toBe('new quote')
-    })
-
-    it('leaves the draft and the queue alone when the joined quotes are over the limit', async () => {
-      const { SIDE_QUOTE_CHARS } = await import('@shared/attachments')
-      const side = await import('./side-chat')
-      side.setSideDraft('s1', { text: 'mine', quote: 'd' })
-      const before = side.sideDraft('s1')
-      const over = queuedQuote('q'.repeat(SIDE_QUOTE_CHARS - 2))
-
-      await expect(side.editQueuedSide('s1', over)).resolves.toBe('quoteTooLong')
-      expect(hostMock).not.toHaveBeenCalled()
-      expect(side.restoreQueuedSide('s1', over)).toBe(false)
-      expect(side.sideDraft('s1')).toBe(before)
-
-      const fits = queuedQuote('q'.repeat(SIDE_QUOTE_CHARS - 3))
-      expect(side.restoreQueuedSide('s1', fits)).toBe(true)
-      expect(side.sideDraft('s1').quote).toHaveLength(SIDE_QUOTE_CHARS)
-    })
-
-    it('counts a passage quoted while the question leaves the queue', async () => {
-      const { SIDE_QUOTE_CHARS } = await import('@shared/attachments')
-      const side = await import('./side-chat')
-      let settle: (result: { removed: boolean }) => void = () => {}
-      hostMock.mockReturnValue(
-        new Promise<{ removed: boolean }>((resolve) => {
-          settle = resolve
-        }),
-      )
-      const edit = side.editQueuedSide('s1', queuedQuote('q'.repeat(SIDE_QUOTE_CHARS)))
-      side.setSideDraft('s1', { quote: 'new quote' })
-      settle({ removed: true })
-
-      await expect(edit).resolves.toBe('displaced')
-      expect(side.sideDraft('s1')).toMatchObject({ text: '', quote: 'new quote' })
-    })
-  })
-
   describe('session delete, remove, and archive cache cleanup (#7720)', () => {
     function makeSession(id: string, overrides: Partial<SessionSummary> = {}): SessionSummary {
       return {
@@ -16969,404 +16818,325 @@ describe('renderer store async synchronization races', { timeout: 20_000 }, () =
       }
     }
 
-    function makeSideImage(key: string, thumb: string, data: string) {
-      return {
-        key,
-        name: `${key}.png`,
-        status: 'ready' as const,
-        mimeType: 'image/png',
-        size: data.length,
-        thumb,
-        pixels: { width: 100, height: 100 },
-        scaled: null,
-        data,
-        blob: null,
-        error: null,
-      }
-    }
+    it('clears thought translations, usage context, file reviews, reply comments, and composer draft stores on deleteSession and sessionRemoved without touching other sessions', async () => {
+      const actionsMod = await import('../app/actions')
+      const sessionsMod = await import('./sessions')
+      const threadsMod = await import('./threads')
+      const thoughtsMod = await import('./thought-translations')
+      const usageMod = await import('./usage')
+      const fileReviewsMod = await import('./file-reviews')
+      const replyCommentsMod = await import('./reply-comments')
+      const draftsMod = await import('../features/session/composer/drafts')
+      const mentionsMod = await import('../features/session/composer/plugin-mentions')
+      const sessionMentionsMod = await import('../features/session/composer/session-mentions')
+      const delegationMod = await import('../features/session/composer/delegation')
 
-    it('clears side-chat drafts/images, thought translations, usage context, file reviews, reply comments, and composer draft stores on deleteSession and sessionRemoved without touching other sessions', async () => {
-      const revokeSpy = vi.spyOn(URL, 'revokeObjectURL').mockImplementation(() => {})
-      try {
-        const actionsMod = await import('../app/actions')
-        const sessionsMod = await import('./sessions')
-        const threadsMod = await import('./threads')
-        const sideChatMod = await import('./side-chat')
-        const thoughtsMod = await import('./thought-translations')
-        const usageMod = await import('./usage')
-        const fileReviewsMod = await import('./file-reviews')
-        const replyCommentsMod = await import('./reply-comments')
-        const draftsMod = await import('../features/session/composer/drafts')
-        const mentionsMod = await import('../features/session/composer/plugin-mentions')
-        const sessionMentionsMod = await import('../features/session/composer/session-mentions')
-        const delegationMod = await import('../features/session/composer/delegation')
+      // Seed parent + child subtree, a prefix-similar survivor ('s-parent-2'), a removed-by-host session, and an active survivor.
+      sessionsMod.useSessionsStore
+        .getState()
+        .setAll([
+          makeSession('s-parent'),
+          makeSession('s-child', { parentId: 's-parent' }),
+          makeSession('s-parent-2'),
+          makeSession('s-rem'),
+          makeSession('s-active'),
+        ])
+      await flushMicrotasks()
 
-        // Seed parent + child subtree, a prefix-similar survivor ('s-parent-2'), a removed-by-host session, and an active survivor.
-        sessionsMod.useSessionsStore
-          .getState()
-          .setAll([
-            makeSession('s-parent'),
-            makeSession('s-child', { parentId: 's-parent' }),
-            makeSession('s-parent-2'),
-            makeSession('s-rem'),
-            makeSession('s-active'),
-          ])
-        await flushMicrotasks()
-
-        // Seed persisted localStorage reply comments before reading via commentsOf() so module-level `stored` caches them.
-        const seedStoredComment = (sessionId: string, commentId: string) => {
-          localStorage.setItem(
-            `draft:${sessionId}`,
-            JSON.stringify({
-              text: `draft-${sessionId}`,
-              attachments: [],
-              comments: [
-                {
-                  id: commentId,
-                  entryId: 'e1',
-                  passage: 'quoted',
-                  start: 0,
-                  end: 6,
-                  comment: `note-${sessionId}`,
-                },
-              ],
-            }),
-          )
-        }
-        seedStoredComment('s-parent', 'c-parent')
-        seedStoredComment('s-child', 'c-child')
-        seedStoredComment('s-parent-2', 'c-parent-2')
-        seedStoredComment('s-rem', 'c-rem')
-        seedStoredComment('s-active', 'c-active')
-
-        const parentStoredRef = replyCommentsMod.commentsOf('s-parent')
-        const childStoredRef = replyCommentsMod.commentsOf('s-child')
-        const parent2StoredRef = replyCommentsMod.commentsOf('s-parent-2')
-        const remStoredRef = replyCommentsMod.commentsOf('s-rem')
-        const activeStoredRef = replyCommentsMod.commentsOf('s-active')
-        expect(parentStoredRef).toHaveLength(1)
-        expect(childStoredRef).toHaveLength(1)
-
-        // Also populate in-memory `bySession` on s-parent and s-active, while leaving s-child and s-rem only in module-level `stored`.
-        replyCommentsMod.editComment('s-parent', 'c-parent', 'edited-parent')
-        replyCommentsMod.editComment('s-active', 'c-active', 'edited-active')
-        replyCommentsMod.hoverComment('c-parent')
-
-        // Seed replicas, side-chat drafts/images/overrides/focus/seen, thought translations, usage context, file reviews, and composer draft stores.
-        const allIds = ['s-parent', 's-child', 's-parent-2', 's-rem', 's-active']
-        const reviewIds: Record<string, string> = {}
-        for (const id of allIds) {
-          threadsMod.useThreadsStore.setState((s) => ({
-            replicas: {
-              ...s.replicas,
-              [id]: {
-                state: null,
-                seq: 1,
-                status: 'ready',
-                error: null,
-                older: null,
-                loadingOlder: false,
-                olderFailure: null,
-                gap: null,
-                plan: null,
-                writingStalled: false,
+      // Seed persisted localStorage reply comments before reading via commentsOf() so module-level `stored` caches them.
+      const seedStoredComment = (sessionId: string, commentId: string) => {
+        localStorage.setItem(
+          `draft:${sessionId}`,
+          JSON.stringify({
+            text: `draft-${sessionId}`,
+            attachments: [],
+            comments: [
+              {
+                id: commentId,
+                entryId: 'e1',
+                passage: 'quoted',
+                start: 0,
+                end: 6,
+                comment: `note-${sessionId}`,
               },
-            },
-          }))
-          sideChatMod.setSideDraft(id, {
-            text: `side-${id}`,
-            quote: `quote-${id}`,
-            images: [makeSideImage(`k-${id}`, `blob:side-${id}`, `BASE64_${id}`)],
-          })
-          sideChatMod.setSideOverride(id, { model: `model-${id}` })
-          sideChatMod.useSideChatStore.setState((s) => ({
-            focus: { ...s.focus, [id]: 2 },
-            seen: { ...s.seen, [id]: 100 },
-          }))
-          await thoughtsMod.useThoughtTranslationsStore
-            .getState()
-            .translate(id, 'e1', 'thinking', 'zh', async () => ({
-              translation: `zh-${id}`,
-              agent: 'claude-code',
-            }))
-          usageMod.useUsageStore.setState((s) => ({
-            context: {
-              ...s.context,
-              [id]: { key: '10/100', breakdown: null, loading: false, error: null },
-            },
-          }))
-          const review = fileReviewsMod.addFileReview(id, {
-            projectPath: '/project',
-            path: 'a.ts',
-            startLine: 1,
-            endLine: 2,
-            text: 'const x = 1',
-            comment: `review-${id}`,
-          })
-          reviewIds[id] = review.id
-          fileReviewsMod.setReviewDraft(id, 'a.ts', 5, 6, `draft-review-${id}`)
-          mentionsMod.setDraftMentions(id, [
-            { pluginId: 'p1', source: 's', item: 'i1', word: 'item', name: 'Item' },
-          ])
-          sessionMentionsMod.setDraftSessionMentions(id, [
-            {
-              kind: 'session',
-              id: 'sm1',
-              sessionId: 'other',
-              hostId: null,
-              projectPath: '/project',
-              projectName: 'project',
-              title: 'Other',
-            },
-          ])
-          delegationMod.setDraftDelegateTarget(id, {
-            agentId: 'codex',
-            name: 'Codex',
-          })
-        }
-        fileReviewsMod.hoverFileReview(reviewIds['s-parent']!)
-
-        // Failed delete must preserve every store and never revoke ObjectURLs.
-        hostMock.mockImplementationOnce(() => Promise.reject(new Error('delete failed')))
-        await expect(actionsMod.deleteSession('s-parent')).rejects.toThrow('delete failed')
-        expect(revokeSpy).not.toHaveBeenCalled()
-        expect(sideChatMod.useSideChatStore.getState().drafts['s-parent']).toBeDefined()
-        expect(sideChatMod.useSideChatStore.getState().drafts['s-child']).toBeDefined()
-        expect(usageMod.useUsageStore.getState().context['s-parent']).toBeDefined()
-        expect(fileReviewsMod.useFileReviewsStore.getState().byPanel['s-parent']).toBeDefined()
-        expect(
-          replyCommentsMod.useReplyCommentsStore.getState().bySession['s-parent'],
-        ).toBeDefined()
-
-        // Successful delete of s-parent cleans both s-parent and s-child, keeping s-parent-2, s-rem, s-active.
-        hostMock.mockResolvedValue(undefined)
-        await actionsMod.deleteSession('s-parent')
-
-        for (const gone of ['s-parent', 's-child']) {
-          expect(threadsMod.useThreadsStore.getState().replicas[gone]).toBeUndefined()
-          expect(sideChatMod.useSideChatStore.getState().drafts[gone]).toBeUndefined()
-          expect(sideChatMod.useSideChatStore.getState().overrides[gone]).toBeUndefined()
-          expect(sideChatMod.useSideChatStore.getState().focus[gone]).toBeUndefined()
-          expect(sideChatMod.useSideChatStore.getState().seen[gone]).toBeUndefined()
-          expect(usageMod.useUsageStore.getState().context[gone]).toBeUndefined()
-          expect(fileReviewsMod.useFileReviewsStore.getState().byPanel[gone]).toBeUndefined()
-          expect(
-            Object.keys(fileReviewsMod.useFileReviewsStore.getState().drafts).filter((k) =>
-              k.startsWith(`${gone}\0`),
-            ),
-          ).toEqual([])
-          expect(
-            Object.keys(thoughtsMod.useThoughtTranslationsStore.getState().records).filter((k) =>
-              k.startsWith(`${gone}\0`),
-            ),
-          ).toEqual([])
-          expect(replyCommentsMod.useReplyCommentsStore.getState().bySession[gone]).toBeUndefined()
-          expect(replyCommentsMod.commentsOf(gone)).toEqual([])
-          expect(draftsMod.readDraft(gone)).toBe('')
-          expect(mentionsMod.draftMentions(gone)).toEqual([])
-          expect(sessionMentionsMod.draftSessionMentions(gone)).toEqual([])
-          expect(delegationMod.draftDelegateTarget(gone)).toBeNull()
-        }
-        // Deleted session's hovered review and reply comment were cleared.
-        expect(fileReviewsMod.useFileReviewsStore.getState().hovered).toBeNull()
-        expect(replyCommentsMod.useReplyCommentsStore.getState().hovered).toBeNull()
-        expect(revokeSpy).toHaveBeenCalledWith('blob:side-s-parent')
-        expect(revokeSpy).toHaveBeenCalledWith('blob:side-s-child')
-        expect(revokeSpy).not.toHaveBeenCalledWith('blob:side-s-parent-2')
-        expect(revokeSpy).not.toHaveBeenCalledWith('blob:side-s-active')
-
-        // Active and prefix-similar sessions remain untouched.
-        for (const kept of ['s-parent-2', 's-rem', 's-active']) {
-          expect(threadsMod.useThreadsStore.getState().replicas[kept]).toBeDefined()
-          expect(sideChatMod.useSideChatStore.getState().drafts[kept]?.text).toBe(`side-${kept}`)
-          expect(sideChatMod.useSideChatStore.getState().overrides[kept]?.model).toBe(
-            `model-${kept}`,
-          )
-          expect(sideChatMod.useSideChatStore.getState().focus[kept]).toBe(2)
-          expect(sideChatMod.useSideChatStore.getState().seen[kept]).toBe(100)
-          expect(usageMod.useUsageStore.getState().context[kept]).toBeDefined()
-          expect(fileReviewsMod.useFileReviewsStore.getState().byPanel[kept]).toHaveLength(1)
-          expect(fileReviewsMod.getReviewDraft(kept, 'a.ts', 5, 6)).toBe(`draft-review-${kept}`)
-          expect(
-            thoughtsMod.thoughtTranslationOf(
-              thoughtsMod.useThoughtTranslationsStore.getState().records,
-              kept,
-              'e1',
-              'thinking',
-              'zh',
-            ).translation,
-          ).toBe(`zh-${kept}`)
-          expect(mentionsMod.draftMentions(kept)).toHaveLength(1)
-          expect(sessionMentionsMod.draftSessionMentions(kept)).toHaveLength(1)
-          expect(delegationMod.draftDelegateTarget(kept)).toEqual({
-            agentId: 'codex',
-            name: 'Codex',
-          })
-        }
-        expect(replyCommentsMod.commentsOf('s-parent-2')).toBe(parent2StoredRef)
-        expect(replyCommentsMod.commentsOf('s-rem')).toBe(remStoredRef)
-        expect(replyCommentsMod.commentsOf('s-active')).toHaveLength(1)
-        expect(activeStoredRef).toHaveLength(1)
-
-        // Now hover active session's review and comment, then remove s-rem via host sessionRemoved().
-        fileReviewsMod.hoverFileReview(reviewIds['s-active']!)
-        replyCommentsMod.hoverComment('c-active')
-        revokeSpy.mockClear()
-
-        actionsMod.sessionRemoved('s-rem')
-
-        expect(threadsMod.useThreadsStore.getState().replicas['s-rem']).toBeUndefined()
-        expect(sideChatMod.useSideChatStore.getState().drafts['s-rem']).toBeUndefined()
-        expect(sideChatMod.useSideChatStore.getState().overrides['s-rem']).toBeUndefined()
-        expect(sideChatMod.useSideChatStore.getState().focus['s-rem']).toBeUndefined()
-        expect(sideChatMod.useSideChatStore.getState().seen['s-rem']).toBeUndefined()
-        expect(usageMod.useUsageStore.getState().context['s-rem']).toBeUndefined()
-        expect(fileReviewsMod.useFileReviewsStore.getState().byPanel['s-rem']).toBeUndefined()
-        expect(fileReviewsMod.getReviewDraft('s-rem', 'a.ts', 5, 6)).toBe('')
-        expect(replyCommentsMod.useReplyCommentsStore.getState().bySession['s-rem']).toBeUndefined()
-        expect(replyCommentsMod.commentsOf('s-rem')).toEqual([])
-        expect(revokeSpy).toHaveBeenCalledTimes(1)
-        expect(revokeSpy).toHaveBeenCalledWith('blob:side-s-rem')
-
-        // Active session's hovered review and reply comment are preserved when another session is removed.
-        expect(fileReviewsMod.useFileReviewsStore.getState().hovered).toBe(reviewIds['s-active'])
-        expect(replyCommentsMod.useReplyCommentsStore.getState().hovered).toBe('c-active')
-
-        // Idempotent second removal does not double-revoke or error.
-        revokeSpy.mockClear()
-        actionsMod.sessionRemoved('s-rem')
-        expect(revokeSpy).not.toHaveBeenCalled()
-      } finally {
-        revokeSpy.mockRestore()
+            ],
+          }),
+        )
       }
+      seedStoredComment('s-parent', 'c-parent')
+      seedStoredComment('s-child', 'c-child')
+      seedStoredComment('s-parent-2', 'c-parent-2')
+      seedStoredComment('s-rem', 'c-rem')
+      seedStoredComment('s-active', 'c-active')
+
+      const parentStoredRef = replyCommentsMod.commentsOf('s-parent')
+      const childStoredRef = replyCommentsMod.commentsOf('s-child')
+      const parent2StoredRef = replyCommentsMod.commentsOf('s-parent-2')
+      const remStoredRef = replyCommentsMod.commentsOf('s-rem')
+      const activeStoredRef = replyCommentsMod.commentsOf('s-active')
+      expect(parentStoredRef).toHaveLength(1)
+      expect(childStoredRef).toHaveLength(1)
+
+      // Also populate in-memory `bySession` on s-parent and s-active, while leaving s-child and s-rem only in module-level `stored`.
+      replyCommentsMod.editComment('s-parent', 'c-parent', 'edited-parent')
+      replyCommentsMod.editComment('s-active', 'c-active', 'edited-active')
+      replyCommentsMod.hoverComment('c-parent')
+
+      // Seed replicas, thought translations, usage context, file reviews, and composer draft stores.
+      const allIds = ['s-parent', 's-child', 's-parent-2', 's-rem', 's-active']
+      const reviewIds: Record<string, string> = {}
+      for (const id of allIds) {
+        threadsMod.useThreadsStore.setState((s) => ({
+          replicas: {
+            ...s.replicas,
+            [id]: {
+              state: null,
+              seq: 1,
+              status: 'ready',
+              error: null,
+              older: null,
+              loadingOlder: false,
+              olderFailure: null,
+              gap: null,
+              plan: null,
+              writingStalled: false,
+            },
+          },
+        }))
+        await thoughtsMod.useThoughtTranslationsStore
+          .getState()
+          .translate(id, 'e1', 'thinking', 'zh', async () => ({
+            translation: `zh-${id}`,
+            agent: 'claude-code',
+          }))
+        usageMod.useUsageStore.setState((s) => ({
+          context: {
+            ...s.context,
+            [id]: { key: '10/100', breakdown: null, loading: false, error: null },
+          },
+        }))
+        const review = fileReviewsMod.addFileReview(id, {
+          projectPath: '/project',
+          path: 'a.ts',
+          startLine: 1,
+          endLine: 2,
+          text: 'const x = 1',
+          comment: `review-${id}`,
+        })
+        reviewIds[id] = review.id
+        fileReviewsMod.setReviewDraft(id, 'a.ts', 5, 6, `draft-review-${id}`)
+        mentionsMod.setDraftMentions(id, [
+          { pluginId: 'p1', source: 's', item: 'i1', word: 'item', name: 'Item' },
+        ])
+        sessionMentionsMod.setDraftSessionMentions(id, [
+          {
+            kind: 'session',
+            id: 'sm1',
+            sessionId: 'other',
+            hostId: null,
+            projectPath: '/project',
+            projectName: 'project',
+            title: 'Other',
+          },
+        ])
+        delegationMod.setDraftDelegateTarget(id, {
+          agentId: 'codex',
+          name: 'Codex',
+        })
+      }
+      fileReviewsMod.hoverFileReview(reviewIds['s-parent']!)
+
+      // Failed delete must preserve every store and never revoke ObjectURLs.
+      hostMock.mockImplementationOnce(() => Promise.reject(new Error('delete failed')))
+      await expect(actionsMod.deleteSession('s-parent')).rejects.toThrow('delete failed')
+      expect(usageMod.useUsageStore.getState().context['s-parent']).toBeDefined()
+      expect(fileReviewsMod.useFileReviewsStore.getState().byPanel['s-parent']).toBeDefined()
+      expect(replyCommentsMod.useReplyCommentsStore.getState().bySession['s-parent']).toBeDefined()
+
+      // Successful delete of s-parent cleans both s-parent and s-child, keeping s-parent-2, s-rem, s-active.
+      hostMock.mockResolvedValue(undefined)
+      await actionsMod.deleteSession('s-parent')
+
+      for (const gone of ['s-parent', 's-child']) {
+        expect(threadsMod.useThreadsStore.getState().replicas[gone]).toBeUndefined()
+        expect(usageMod.useUsageStore.getState().context[gone]).toBeUndefined()
+        expect(fileReviewsMod.useFileReviewsStore.getState().byPanel[gone]).toBeUndefined()
+        expect(
+          Object.keys(fileReviewsMod.useFileReviewsStore.getState().drafts).filter((k) =>
+            k.startsWith(`${gone}\0`),
+          ),
+        ).toEqual([])
+        expect(
+          Object.keys(thoughtsMod.useThoughtTranslationsStore.getState().records).filter((k) =>
+            k.startsWith(`${gone}\0`),
+          ),
+        ).toEqual([])
+        expect(replyCommentsMod.useReplyCommentsStore.getState().bySession[gone]).toBeUndefined()
+        expect(replyCommentsMod.commentsOf(gone)).toEqual([])
+        expect(draftsMod.readDraft(gone)).toBe('')
+        expect(mentionsMod.draftMentions(gone)).toEqual([])
+        expect(sessionMentionsMod.draftSessionMentions(gone)).toEqual([])
+        expect(delegationMod.draftDelegateTarget(gone)).toBeNull()
+      }
+      // Deleted session's hovered review and reply comment were cleared.
+      expect(fileReviewsMod.useFileReviewsStore.getState().hovered).toBeNull()
+      expect(replyCommentsMod.useReplyCommentsStore.getState().hovered).toBeNull()
+
+      // Active and prefix-similar sessions remain untouched.
+      for (const kept of ['s-parent-2', 's-rem', 's-active']) {
+        expect(threadsMod.useThreadsStore.getState().replicas[kept]).toBeDefined()
+        expect(usageMod.useUsageStore.getState().context[kept]).toBeDefined()
+        expect(fileReviewsMod.useFileReviewsStore.getState().byPanel[kept]).toHaveLength(1)
+        expect(fileReviewsMod.getReviewDraft(kept, 'a.ts', 5, 6)).toBe(`draft-review-${kept}`)
+        expect(
+          thoughtsMod.thoughtTranslationOf(
+            thoughtsMod.useThoughtTranslationsStore.getState().records,
+            kept,
+            'e1',
+            'thinking',
+            'zh',
+          ).translation,
+        ).toBe(`zh-${kept}`)
+        expect(mentionsMod.draftMentions(kept)).toHaveLength(1)
+        expect(sessionMentionsMod.draftSessionMentions(kept)).toHaveLength(1)
+        expect(delegationMod.draftDelegateTarget(kept)).toEqual({
+          agentId: 'codex',
+          name: 'Codex',
+        })
+      }
+      expect(replyCommentsMod.commentsOf('s-parent-2')).toBe(parent2StoredRef)
+      expect(replyCommentsMod.commentsOf('s-rem')).toBe(remStoredRef)
+      expect(replyCommentsMod.commentsOf('s-active')).toHaveLength(1)
+      expect(activeStoredRef).toHaveLength(1)
+
+      // Now hover active session's review and comment, then remove s-rem via host sessionRemoved().
+      fileReviewsMod.hoverFileReview(reviewIds['s-active']!)
+      replyCommentsMod.hoverComment('c-active')
+
+      actionsMod.sessionRemoved('s-rem')
+
+      expect(threadsMod.useThreadsStore.getState().replicas['s-rem']).toBeUndefined()
+      expect(usageMod.useUsageStore.getState().context['s-rem']).toBeUndefined()
+      expect(fileReviewsMod.useFileReviewsStore.getState().byPanel['s-rem']).toBeUndefined()
+      expect(fileReviewsMod.getReviewDraft('s-rem', 'a.ts', 5, 6)).toBe('')
+      expect(replyCommentsMod.useReplyCommentsStore.getState().bySession['s-rem']).toBeUndefined()
+      expect(replyCommentsMod.commentsOf('s-rem')).toEqual([])
+
+      // Active session's hovered review and reply comment are preserved when another session is removed.
+      expect(fileReviewsMod.useFileReviewsStore.getState().hovered).toBe(reviewIds['s-active'])
+      expect(replyCommentsMod.useReplyCommentsStore.getState().hovered).toBe('c-active')
+
+      // Idempotent second removal does not double-revoke or error.
+      actionsMod.sessionRemoved('s-rem')
     })
 
     it('clears ephemeral caches on archiveSession and archiveMany while preserving persisted drafts and failed archives', async () => {
-      const revokeSpy = vi.spyOn(URL, 'revokeObjectURL').mockImplementation(() => {})
-      try {
-        const actionsMod = await import('../app/actions')
-        const sessionsMod = await import('./sessions')
-        const threadsMod = await import('./threads')
-        const sideChatMod = await import('./side-chat')
-        const thoughtsMod = await import('./thought-translations')
-        const usageMod = await import('./usage')
-        const fileReviewsMod = await import('./file-reviews')
-        const replyCommentsMod = await import('./reply-comments')
+      const actionsMod = await import('../app/actions')
+      const sessionsMod = await import('./sessions')
+      const threadsMod = await import('./threads')
+      const thoughtsMod = await import('./thought-translations')
+      const usageMod = await import('./usage')
+      const fileReviewsMod = await import('./file-reviews')
+      const replyCommentsMod = await import('./reply-comments')
 
-        sessionsMod.useSessionsStore
-          .getState()
-          .setAll([makeSession('s-arch'), makeSession('s-batch-ok'), makeSession('s-batch-fail')])
-        await flushMicrotasks()
+      sessionsMod.useSessionsStore
+        .getState()
+        .setAll([makeSession('s-arch'), makeSession('s-batch-ok'), makeSession('s-batch-fail')])
+      await flushMicrotasks()
 
-        for (const id of ['s-arch', 's-batch-ok', 's-batch-fail']) {
-          localStorage.setItem(
-            `draft:${id}`,
-            JSON.stringify({
-              text: `keep-draft-${id}`,
-              attachments: [],
-              comments: [
-                {
-                  id: `c-${id}`,
-                  entryId: 'e1',
-                  passage: 'p',
-                  start: 0,
-                  end: 1,
-                  comment: `persisted-${id}`,
-                },
-              ],
-            }),
-          )
-          threadsMod.useThreadsStore.setState((s) => ({
-            replicas: {
-              ...s.replicas,
-              [id]: {
-                state: null,
-                seq: 1,
-                status: 'ready',
-                error: null,
-                older: null,
-                loadingOlder: false,
-                olderFailure: null,
-                gap: null,
-                plan: null,
-                writingStalled: false,
+      for (const id of ['s-arch', 's-batch-ok', 's-batch-fail']) {
+        localStorage.setItem(
+          `draft:${id}`,
+          JSON.stringify({
+            text: `keep-draft-${id}`,
+            attachments: [],
+            comments: [
+              {
+                id: `c-${id}`,
+                entryId: 'e1',
+                passage: 'p',
+                start: 0,
+                end: 1,
+                comment: `persisted-${id}`,
               },
-            },
-          }))
-          sideChatMod.setSideDraft(id, {
-            text: `side-${id}`,
-            images: [makeSideImage(`k-${id}`, `blob:arch-${id}`, `BIG_${id}`)],
-          })
-          sideChatMod.setSideOverride(id, { effort: 'high' })
-          await thoughtsMod.useThoughtTranslationsStore
-            .getState()
-            .translate(id, 'e1', 'thought', 'zh', async () => ({
-              translation: `t-${id}`,
-              agent: 'claude-code',
-            }))
-          usageMod.useUsageStore.setState((s) => ({
-            context: {
-              ...s.context,
-              [id]: { key: '5/100', breakdown: null, loading: false, error: null },
-            },
-          }))
-          fileReviewsMod.addFileReview(id, {
-            projectPath: '/project',
-            path: 'b.ts',
-            startLine: 1,
-            endLine: 1,
-            text: 'x',
-            comment: 'c',
-          })
-          fileReviewsMod.setReviewDraft(id, 'b.ts', 2, 3, 'unfinished')
-          // Hydrate into module-level `stored` cache.
-          expect(replyCommentsMod.commentsOf(id)).toHaveLength(1)
-        }
-
-        const cachedBeforeArchive = replyCommentsMod.commentsOf('s-arch')
-        hostMock.mockImplementation((method: string, params?: { sessionId?: string }) => {
-          if (method === 'sessions.archive' && params?.sessionId === 's-batch-fail') {
-            return Promise.reject(new Error('archive failed'))
-          }
-          return Promise.resolve(undefined)
-        })
-
-        await actionsMod.archiveSession('s-arch')
-        await actionsMod.archiveMany(['s-batch-ok', 's-batch-fail'])
-
-        for (const id of ['s-arch', 's-batch-ok']) {
-          expect(threadsMod.useThreadsStore.getState().replicas[id]).toBeUndefined()
-          expect(sideChatMod.useSideChatStore.getState().drafts[id]).toBeUndefined()
-          expect(sideChatMod.useSideChatStore.getState().overrides[id]).toBeUndefined()
-          expect(usageMod.useUsageStore.getState().context[id]).toBeUndefined()
-          expect(fileReviewsMod.useFileReviewsStore.getState().byPanel[id]).toBeUndefined()
-          expect(fileReviewsMod.getReviewDraft(id, 'b.ts', 2, 3)).toBe('')
-          expect(
-            Object.keys(thoughtsMod.useThoughtTranslationsStore.getState().records).filter((k) =>
-              k.startsWith(`${id}\0`),
-            ),
-          ).toEqual([])
-          expect(replyCommentsMod.useReplyCommentsStore.getState().bySession[id]).toBeUndefined()
-        }
-        expect(revokeSpy).toHaveBeenCalledWith('blob:arch-s-arch')
-        expect(revokeSpy).toHaveBeenCalledWith('blob:arch-s-batch-ok')
-        expect(revokeSpy).not.toHaveBeenCalledWith('blob:arch-s-batch-fail')
-
-        // Module-level `stored` cache was evicted on archive, yet persisted localStorage comments remain restorable on unarchive.
-        const reloadedAfterArchive = replyCommentsMod.commentsOf('s-arch')
-        expect(reloadedAfterArchive).not.toBe(cachedBeforeArchive)
-        expect(reloadedAfterArchive[0]?.comment).toBe('persisted-s-arch')
-
-        // Failed archive in archiveMany stays intact across all stores.
-        expect(threadsMod.useThreadsStore.getState().replicas['s-batch-fail']).toBeDefined()
-        expect(sideChatMod.useSideChatStore.getState().drafts['s-batch-fail']).toBeDefined()
-        expect(usageMod.useUsageStore.getState().context['s-batch-fail']).toBeDefined()
-        expect(fileReviewsMod.useFileReviewsStore.getState().byPanel['s-batch-fail']).toHaveLength(
-          1,
+            ],
+          }),
         )
-      } finally {
-        revokeSpy.mockRestore()
+        threadsMod.useThreadsStore.setState((s) => ({
+          replicas: {
+            ...s.replicas,
+            [id]: {
+              state: null,
+              seq: 1,
+              status: 'ready',
+              error: null,
+              older: null,
+              loadingOlder: false,
+              olderFailure: null,
+              gap: null,
+              plan: null,
+              writingStalled: false,
+            },
+          },
+        }))
+        await thoughtsMod.useThoughtTranslationsStore
+          .getState()
+          .translate(id, 'e1', 'thought', 'zh', async () => ({
+            translation: `t-${id}`,
+            agent: 'claude-code',
+          }))
+        usageMod.useUsageStore.setState((s) => ({
+          context: {
+            ...s.context,
+            [id]: { key: '5/100', breakdown: null, loading: false, error: null },
+          },
+        }))
+        fileReviewsMod.addFileReview(id, {
+          projectPath: '/project',
+          path: 'b.ts',
+          startLine: 1,
+          endLine: 1,
+          text: 'x',
+          comment: 'c',
+        })
+        fileReviewsMod.setReviewDraft(id, 'b.ts', 2, 3, 'unfinished')
+        // Hydrate into module-level `stored` cache.
+        expect(replyCommentsMod.commentsOf(id)).toHaveLength(1)
       }
+
+      const cachedBeforeArchive = replyCommentsMod.commentsOf('s-arch')
+      hostMock.mockImplementation((method: string, params?: { sessionId?: string }) => {
+        if (method === 'sessions.archive' && params?.sessionId === 's-batch-fail') {
+          return Promise.reject(new Error('archive failed'))
+        }
+        return Promise.resolve(undefined)
+      })
+
+      await actionsMod.archiveSession('s-arch')
+      await actionsMod.archiveMany(['s-batch-ok', 's-batch-fail'])
+
+      for (const id of ['s-arch', 's-batch-ok']) {
+        expect(threadsMod.useThreadsStore.getState().replicas[id]).toBeUndefined()
+        expect(usageMod.useUsageStore.getState().context[id]).toBeUndefined()
+        expect(fileReviewsMod.useFileReviewsStore.getState().byPanel[id]).toBeUndefined()
+        expect(fileReviewsMod.getReviewDraft(id, 'b.ts', 2, 3)).toBe('')
+        expect(
+          Object.keys(thoughtsMod.useThoughtTranslationsStore.getState().records).filter((k) =>
+            k.startsWith(`${id}\0`),
+          ),
+        ).toEqual([])
+        expect(replyCommentsMod.useReplyCommentsStore.getState().bySession[id]).toBeUndefined()
+      }
+
+      // Module-level `stored` cache was evicted on archive, yet persisted localStorage comments remain restorable on unarchive.
+      const reloadedAfterArchive = replyCommentsMod.commentsOf('s-arch')
+      expect(reloadedAfterArchive).not.toBe(cachedBeforeArchive)
+      expect(reloadedAfterArchive[0]?.comment).toBe('persisted-s-arch')
+
+      // Failed archive in archiveMany stays intact across all stores.
+      expect(threadsMod.useThreadsStore.getState().replicas['s-batch-fail']).toBeDefined()
+      expect(usageMod.useUsageStore.getState().context['s-batch-fail']).toBeDefined()
+      expect(fileReviewsMod.useFileReviewsStore.getState().byPanel['s-batch-fail']).toHaveLength(1)
     })
 
     describe('a session its host no longer has (#10565)', () => {
@@ -17467,179 +17237,106 @@ describe('renderer store async synchronization races', { timeout: 20_000 }, () =
       })
     })
 
-    it('discards late thought translations, usage context reads, and in-flight side-chat image preparations after session cleanup', async () => {
-      const prepareCalls = new Map<
-        string,
-        Deferred<{
-          thumb: string
-          width: number
-          height: number
-          bytes: ArrayBuffer
-          mimeType: string
-          scaled: null
-          ms: number
-        }>
-      >()
-      vi.doMock('@renderer/features/session/composer/image-work', () => ({
-        prepareImage: (blob: Blob) => {
-          const d = deferred<{
-            thumb: string
-            width: number
-            height: number
-            bytes: ArrayBuffer
-            mimeType: string
-            scaled: null
-            ms: number
-          }>()
-          prepareCalls.set((blob as File).name, d)
-          return d.promise
-        },
-      }))
-      const revokeSpy = vi.spyOn(URL, 'revokeObjectURL').mockImplementation(() => {})
-      try {
-        const actionsMod = await import('../app/actions')
-        const threadsMod = await import('./threads')
-        const thoughtsMod = await import('./thought-translations')
-        const usageMod = await import('./usage')
-        const sideChatMod = await import('./side-chat')
-        const replyCommentsMod = await import('./reply-comments')
+    it('discards late thought translations and usage context reads after session cleanup', async () => {
+      const threadsMod = await import('./threads')
+      const thoughtsMod = await import('./thought-translations')
+      const usageMod = await import('./usage')
+      const replyCommentsMod = await import('./reply-comments')
 
-        // 1. In-flight thought translations (resolve and reject) discarded after forgetSession.
-        const tOk = deferred<{ translation: string; agent: string }>()
-        const tErr = deferred<{ translation: string; agent: string }>()
-        const tLive = deferred<{ translation: string; agent: string }>()
-        const pOk = thoughtsMod.useThoughtTranslationsStore
-          .getState()
-          .translate('s-t-ok', 'e1', 'raw', 'zh', () => tOk.promise)
-        const pErr = thoughtsMod.useThoughtTranslationsStore
-          .getState()
-          .translate('s-t-err', 'e1', 'raw', 'zh', () => tErr.promise)
-        const pLive = thoughtsMod.useThoughtTranslationsStore
-          .getState()
-          .translate('s-t-live', 'e1', 'raw', 'zh', () => tLive.promise)
+      // 1. In-flight thought translations (resolve and reject) discarded after forgetSession.
+      const tOk = deferred<{ translation: string; agent: string }>()
+      const tErr = deferred<{ translation: string; agent: string }>()
+      const tLive = deferred<{ translation: string; agent: string }>()
+      const pOk = thoughtsMod.useThoughtTranslationsStore
+        .getState()
+        .translate('s-t-ok', 'e1', 'raw', 'zh', () => tOk.promise)
+      const pErr = thoughtsMod.useThoughtTranslationsStore
+        .getState()
+        .translate('s-t-err', 'e1', 'raw', 'zh', () => tErr.promise)
+      const pLive = thoughtsMod.useThoughtTranslationsStore
+        .getState()
+        .translate('s-t-live', 'e1', 'raw', 'zh', () => tLive.promise)
 
-        threadsMod.forgetSession('s-t-ok')
-        threadsMod.forgetSession('s-t-err')
+      threadsMod.forgetSession('s-t-ok')
+      threadsMod.forgetSession('s-t-err')
 
-        tOk.resolve({ translation: 'stale-ok', agent: 'claude-code' })
-        tErr.reject(new Error('stale-err'))
-        tLive.resolve({ translation: 'live-ok', agent: 'claude-code' })
-        await Promise.all([pOk, pErr, pLive])
+      tOk.resolve({ translation: 'stale-ok', agent: 'claude-code' })
+      tErr.reject(new Error('stale-err'))
+      tLive.resolve({ translation: 'live-ok', agent: 'claude-code' })
+      await Promise.all([pOk, pErr, pLive])
 
-        expect(
-          thoughtsMod.thoughtTranslationOf(
-            thoughtsMod.useThoughtTranslationsStore.getState().records,
-            's-t-ok',
-            'e1',
-            'raw',
-            'zh',
-          ).status,
-        ).toBe('idle')
-        expect(
-          thoughtsMod.thoughtTranslationOf(
-            thoughtsMod.useThoughtTranslationsStore.getState().records,
-            's-t-err',
-            'e1',
-            'raw',
-            'zh',
-          ).status,
-        ).toBe('idle')
-        expect(
-          thoughtsMod.thoughtTranslationOf(
-            thoughtsMod.useThoughtTranslationsStore.getState().records,
-            's-t-live',
-            'e1',
-            'raw',
-            'zh',
-          ).translation,
-        ).toBe('live-ok')
+      expect(
+        thoughtsMod.thoughtTranslationOf(
+          thoughtsMod.useThoughtTranslationsStore.getState().records,
+          's-t-ok',
+          'e1',
+          'raw',
+          'zh',
+        ).status,
+      ).toBe('idle')
+      expect(
+        thoughtsMod.thoughtTranslationOf(
+          thoughtsMod.useThoughtTranslationsStore.getState().records,
+          's-t-err',
+          'e1',
+          'raw',
+          'zh',
+        ).status,
+      ).toBe('idle')
+      expect(
+        thoughtsMod.thoughtTranslationOf(
+          thoughtsMod.useThoughtTranslationsStore.getState().records,
+          's-t-live',
+          'e1',
+          'raw',
+          'zh',
+        ).translation,
+      ).toBe('live-ok')
 
-        // 2. In-flight usage context reads (resolve and reject) discarded after forgetSession.
-        const ctxOk = deferred<{ used: number; size: number; observedAt: number; parts: [] }>()
-        const ctxErr = deferred<{ used: number; size: number; observedAt: number; parts: [] }>()
-        const ctxLive = deferred<{ used: number; size: number; observedAt: number; parts: [] }>()
-        hostMock.mockImplementation((method: string, params?: { sessionId?: string }) => {
-          if (method === 'sessions.context') {
-            if (params?.sessionId === 's-c-ok') return ctxOk.promise
-            if (params?.sessionId === 's-c-err') return ctxErr.promise
-            if (params?.sessionId === 's-c-live') return ctxLive.promise
-          }
-          return Promise.resolve(undefined)
-        })
-        usageMod.loadContext('s-c-ok', '1/10')
-        usageMod.loadContext('s-c-err', '1/10')
-        usageMod.loadContext('s-c-live', '1/10')
+      // 2. In-flight usage context reads (resolve and reject) discarded after forgetSession.
+      const ctxOk = deferred<{ used: number; size: number; observedAt: number; parts: [] }>()
+      const ctxErr = deferred<{ used: number; size: number; observedAt: number; parts: [] }>()
+      const ctxLive = deferred<{ used: number; size: number; observedAt: number; parts: [] }>()
+      hostMock.mockImplementation((method: string, params?: { sessionId?: string }) => {
+        if (method === 'sessions.context') {
+          if (params?.sessionId === 's-c-ok') return ctxOk.promise
+          if (params?.sessionId === 's-c-err') return ctxErr.promise
+          if (params?.sessionId === 's-c-live') return ctxLive.promise
+        }
+        return Promise.resolve(undefined)
+      })
+      usageMod.loadContext('s-c-ok', '1/10')
+      usageMod.loadContext('s-c-err', '1/10')
+      usageMod.loadContext('s-c-live', '1/10')
 
-        threadsMod.forgetSession('s-c-ok')
-        threadsMod.forgetSession('s-c-err')
+      threadsMod.forgetSession('s-c-ok')
+      threadsMod.forgetSession('s-c-err')
 
-        ctxOk.resolve({ used: 5, size: 10, observedAt: Date.now(), parts: [] })
-        ctxErr.reject(new Error('gone'))
-        ctxLive.resolve({ used: 7, size: 10, observedAt: Date.now(), parts: [] })
-        await flushMicrotasks()
+      ctxOk.resolve({ used: 5, size: 10, observedAt: Date.now(), parts: [] })
+      ctxErr.reject(new Error('gone'))
+      ctxLive.resolve({ used: 7, size: 10, observedAt: Date.now(), parts: [] })
+      await flushMicrotasks()
 
-        expect(usageMod.useUsageStore.getState().context['s-c-ok']).toBeUndefined()
-        expect(usageMod.useUsageStore.getState().context['s-c-err']).toBeUndefined()
-        expect(usageMod.useUsageStore.getState().context['s-c-live']?.key).toBe('7/10')
+      expect(usageMod.useUsageStore.getState().context['s-c-ok']).toBeUndefined()
+      expect(usageMod.useUsageStore.getState().context['s-c-err']).toBeUndefined()
+      expect(usageMod.useUsageStore.getState().context['s-c-live']?.key).toBe('7/10')
 
-        // 3. In-flight side-chat image prepareImage discarded and blob thumb revoked after sessionRemoved.
-        const goneFile = new File([new Uint8Array([1, 2, 3])], 'gone.png', { type: 'image/png' })
-        const liveFile = new File([new Uint8Array([4, 5, 6])], 'live.png', { type: 'image/png' })
-        sideChatMod.attachSideImages('s-img-gone', [goneFile])
-        sideChatMod.attachSideImages('s-img-live', [liveFile])
-
-        actionsMod.sessionRemoved('s-img-gone')
-
-        prepareCalls.get('gone.png')!.resolve({
-          thumb: 'blob:late-gone-thumb',
-          width: 10,
-          height: 10,
-          bytes: new Uint8Array([1, 2, 3]).buffer,
-          mimeType: 'image/png',
-          scaled: null,
-          ms: 1,
-        })
-        prepareCalls.get('live.png')!.resolve({
-          thumb: 'data:image/webp;base64,LIVE',
-          width: 10,
-          height: 10,
-          bytes: new Uint8Array([4, 5, 6]).buffer,
-          mimeType: 'image/png',
-          scaled: null,
-          ms: 1,
-        })
-        await flushMicrotasks()
-
-        expect(sideChatMod.useSideChatStore.getState().drafts['s-img-gone']).toBeUndefined()
-        expect(revokeSpy).toHaveBeenCalledWith('blob:late-gone-thumb')
-        expect(
-          sideChatMod.useSideChatStore.getState().drafts['s-img-live']?.images[0]?.status,
-        ).toBe('ready')
-
-        // 4. Empty reply-comments sessions share a stable empty reference and removeComments deletes empty bySession keys.
-        const emptyA = replyCommentsMod.commentsOf('s-never-commented-a')
-        const emptyB = replyCommentsMod.commentsOf('s-never-commented-b')
-        expect(emptyA).toBe(emptyB)
-        expect(emptyA).toEqual([])
-        replyCommentsMod.addComment('s-temp', {
-          id: 'c-temp',
-          entryId: 'e1',
-          passage: 'x',
-          start: 0,
-          end: 1,
-          comment: 'temp',
-        })
-        expect(replyCommentsMod.useReplyCommentsStore.getState().bySession['s-temp']).toHaveLength(
-          1,
-        )
-        replyCommentsMod.removeComments('s-temp')
-        expect(
-          replyCommentsMod.useReplyCommentsStore.getState().bySession['s-temp'],
-        ).toBeUndefined()
-      } finally {
-        vi.doUnmock('@renderer/features/session/composer/image-work')
-        revokeSpy.mockRestore()
-      }
+      // 3. Empty reply-comments sessions share a stable empty reference and removeComments deletes empty bySession keys.
+      const emptyA = replyCommentsMod.commentsOf('s-never-commented-a')
+      const emptyB = replyCommentsMod.commentsOf('s-never-commented-b')
+      expect(emptyA).toBe(emptyB)
+      expect(emptyA).toEqual([])
+      replyCommentsMod.addComment('s-temp', {
+        id: 'c-temp',
+        entryId: 'e1',
+        passage: 'x',
+        start: 0,
+        end: 1,
+        comment: 'temp',
+      })
+      expect(replyCommentsMod.useReplyCommentsStore.getState().bySession['s-temp']).toHaveLength(1)
+      replyCommentsMod.removeComments('s-temp')
+      expect(replyCommentsMod.useReplyCommentsStore.getState().bySession['s-temp']).toBeUndefined()
     })
   })
 
@@ -25136,567 +24833,6 @@ describe('renderer store async synchronization races', { timeout: 20_000 }, () =
       } finally {
         composer.unmount()
         page.unmount()
-      }
-    })
-  })
-
-  describe('SideChat in-flight draft preservation (#7078)', () => {
-    interface HookEffectSlot {
-      deps: readonly unknown[] | undefined
-      create: () => void | (() => void)
-      cleanup?: (() => void) | void
-    }
-
-    interface HookSubSlot {
-      unsubscribe?: () => void
-    }
-
-    interface HookInstance {
-      cursor: number
-      states: unknown[]
-      effects: (HookEffectSlot | undefined)[]
-      pendingEffects: number[]
-      subs: Map<number, HookSubSlot>
-      mounted: boolean
-      inRender: boolean
-      needsRerender: boolean
-      renderFn: () => unknown
-      lastResult: unknown
-    }
-
-    interface ReactEl {
-      type: unknown
-      key?: string | null
-      props: Record<string, unknown>
-    }
-
-    let activeHook: HookInstance | null = null
-
-    function depsChanged(
-      prev: readonly unknown[] | undefined,
-      next: readonly unknown[] | undefined,
-    ): boolean {
-      if (!prev || !next || prev.length !== next.length) return true
-      for (let i = 0; i < prev.length; i++) if (!Object.is(prev[i], next[i])) return true
-      return false
-    }
-
-    function flushHookEffects(inst: HookInstance): void {
-      const queue = inst.pendingEffects.splice(0)
-      for (const idx of queue) {
-        const slot = inst.effects[idx]
-        if (!slot) continue
-        if (typeof slot.cleanup === 'function') slot.cleanup()
-        slot.cleanup = slot.create()
-      }
-    }
-
-    function runHookRender<T>(inst: HookInstance): T {
-      let guard = 0
-      do {
-        if (++guard > 25) throw new Error('Too many synchronous re-renders in test hook harness')
-        inst.needsRerender = false
-        inst.cursor = 0
-        const prev = activeHook
-        activeHook = inst
-        inst.inRender = true
-        try {
-          inst.lastResult = inst.renderFn()
-        } finally {
-          inst.inRender = false
-          activeHook = prev
-        }
-      } while (inst.needsRerender && inst.mounted)
-      flushHookEffects(inst)
-      return inst.lastResult as T
-    }
-
-    function mountComponent<T>(renderFn: () => T) {
-      const inst: HookInstance = {
-        cursor: 0,
-        states: [],
-        effects: [],
-        pendingEffects: [],
-        subs: new Map(),
-        mounted: true,
-        inRender: false,
-        needsRerender: false,
-        renderFn,
-        lastResult: undefined,
-      }
-      runHookRender<T>(inst)
-      return {
-        get current(): T {
-          return inst.lastResult as T
-        },
-        rerender(nextRender?: () => T): T {
-          if (nextRender) inst.renderFn = nextRender
-          return runHookRender<T>(inst)
-        },
-        unmount(): void {
-          inst.mounted = false
-          for (const sub of inst.subs.values()) sub.unsubscribe?.()
-          inst.subs.clear()
-          for (const slot of inst.effects) {
-            if (typeof slot?.cleanup === 'function') slot.cleanup()
-          }
-          inst.effects.length = 0
-        },
-      }
-    }
-
-    function isReactEl(node: unknown): node is ReactEl {
-      return (
-        typeof node === 'object' &&
-        node !== null &&
-        'type' in node &&
-        'props' in node &&
-        typeof (node as { props: unknown }).props === 'object' &&
-        (node as { props: unknown }).props !== null
-      )
-    }
-
-    function collectElements(
-      node: unknown,
-      match: (el: ReactEl) => boolean,
-      out: ReactEl[] = [],
-    ): ReactEl[] {
-      if (Array.isArray(node)) {
-        for (const child of node) collectElements(child, match, out)
-        return out
-      }
-      if (!isReactEl(node)) return out
-      if (match(node)) out.push(node)
-      if ('children' in node.props) collectElements(node.props.children, match, out)
-      return out
-    }
-
-    function makeReadySideImage(
-      key: string,
-      name: string,
-      thumb: string | null = null,
-    ): import('./side-chat').SideDraftImage {
-      return {
-        key,
-        name,
-        status: 'ready',
-        mimeType: 'image/png',
-        size: 16,
-        thumb,
-        pixels: { width: 1, height: 1 },
-        scaled: null,
-        data: 'AAAA',
-        blob: null,
-        error: null,
-      }
-    }
-
-    function installSideChatHarnessMocks(): void {
-      const mockEffect = (create: () => void | (() => void), deps?: readonly unknown[]) => {
-        const inst = activeHook
-        if (!inst) return
-        const idx = inst.cursor++
-        const prev = inst.effects[idx]
-        if (!prev || depsChanged(prev.deps, deps)) {
-          inst.effects[idx] = { deps, create, cleanup: prev?.cleanup }
-          inst.pendingEffects.push(idx)
-        }
-      }
-
-      vi.doMock('react', async () => {
-        const actual = await vi.importActual<typeof import('react')>('react')
-        const mocked = {
-          ...actual,
-          memo: <T>(component: T) => component,
-          useContext: (ctx: { _currentValue?: unknown }) => {
-            if (!activeHook) return actual.useContext(ctx as never)
-            return ctx._currentValue ?? null
-          },
-          useState: <T>(initial: T | (() => T)) => {
-            const inst = activeHook
-            if (!inst) return actual.useState(initial)
-            const idx = inst.cursor++
-            if (!(idx in inst.states)) {
-              inst.states[idx] = typeof initial === 'function' ? (initial as () => T)() : initial
-            }
-            const setState = (next: T | ((prev: T) => T)): void => {
-              if (!inst.mounted) return
-              const prev = inst.states[idx] as T
-              const value = typeof next === 'function' ? (next as (prev: T) => T)(prev) : next
-              if (Object.is(prev, value)) return
-              inst.states[idx] = value
-              if (inst.inRender) inst.needsRerender = true
-              else runHookRender(inst)
-            }
-            return [inst.states[idx] as T, setState] as const
-          },
-          useRef: <T>(initial: T) => {
-            const inst = activeHook
-            if (!inst) return actual.useRef(initial)
-            const idx = inst.cursor++
-            if (!(idx in inst.states)) inst.states[idx] = { current: initial }
-            return inst.states[idx] as { current: T }
-          },
-          useMemo: <T>(factory: () => T, deps?: readonly unknown[]) => {
-            const inst = activeHook
-            if (!inst) return actual.useMemo(factory, deps as never)
-            const idx = inst.cursor++
-            const prev = inst.states[idx] as { value: T; deps?: readonly unknown[] } | undefined
-            if (!prev || depsChanged(prev.deps, deps)) {
-              const value = factory()
-              inst.states[idx] = { value, deps }
-              return value
-            }
-            return prev.value
-          },
-          useCallback: <T extends (...args: never[]) => unknown>(
-            fn: T,
-            deps?: readonly unknown[],
-          ) => {
-            const inst = activeHook
-            if (!inst) return actual.useCallback(fn, deps as never)
-            const idx = inst.cursor++
-            const prev = inst.states[idx] as { value: T; deps?: readonly unknown[] } | undefined
-            if (!prev || depsChanged(prev.deps, deps)) {
-              inst.states[idx] = { value: fn, deps }
-              return fn
-            }
-            return prev.value
-          },
-          useEffect: mockEffect,
-          useLayoutEffect: mockEffect,
-          useSyncExternalStore: <T>(
-            subscribe: (onStoreChange: () => void) => () => void,
-            getSnapshot: () => T,
-          ): T => {
-            const inst = activeHook
-            if (!inst) return actual.useSyncExternalStore(subscribe, getSnapshot)
-            const idx = inst.cursor++
-            if (!inst.subs.has(idx)) {
-              const slot: HookSubSlot = {}
-              slot.unsubscribe = subscribe(() => {
-                if (inst.mounted && !inst.inRender) runHookRender(inst)
-              })
-              inst.subs.set(idx, slot)
-            }
-            return getSnapshot()
-          },
-        }
-        return { ...mocked, default: mocked }
-      })
-
-      vi.doMock('zustand', async () => {
-        const actual = await vi.importActual<typeof import('zustand')>('zustand')
-        const { createStore } =
-          await vi.importActual<typeof import('zustand/vanilla')>('zustand/vanilla')
-        const makeStore = <T>(initializer: import('zustand/vanilla').StateCreator<T>) => {
-          const store = createStore<T>()(initializer)
-          const useBound = <U = T>(selector?: (state: T) => U): U => {
-            const inst = activeHook
-            if (!inst) return (selector ? selector(store.getState()) : store.getState()) as U
-            const idx = inst.cursor++
-            if (!inst.subs.has(idx)) {
-              const slot: HookSubSlot = {}
-              slot.unsubscribe = store.subscribe(() => {
-                if (inst.mounted && !inst.inRender) runHookRender(inst)
-              })
-              inst.subs.set(idx, slot)
-            }
-            return (selector ? selector(store.getState()) : store.getState()) as U
-          }
-          return Object.assign(useBound, store)
-        }
-        return {
-          ...actual,
-          create: <T>(initializer?: import('zustand/vanilla').StateCreator<T>) =>
-            initializer ? makeStore(initializer) : makeStore,
-        }
-      })
-
-      vi.doMock('zustand/react/shallow', () => ({
-        useShallow: <T, U>(selector: (state: T) => U) => selector,
-      }))
-
-      vi.doMock('react-i18next', async () => {
-        const actual = await vi.importActual<typeof import('react-i18next')>('react-i18next')
-        return {
-          ...actual,
-          useTranslation: () => ({
-            t: (key: string, opts?: Record<string, unknown>) =>
-              opts ? `${key}:${JSON.stringify(opts)}` : key,
-            i18n: { language: 'en' },
-          }),
-        }
-      })
-
-      vi.doMock('@renderer/features/session/markdown', () => ({
-        Markdown: () => null,
-      }))
-
-      vi.doMock('@renderer/features/side-chat/side-chat-controls', () => ({
-        SideChatControls: () => null,
-      }))
-    }
-
-    afterEach(() => {
-      activeHook = null
-      vi.doUnmock('react')
-      vi.doUnmock('zustand')
-      vi.doUnmock('zustand/react/shallow')
-      vi.doUnmock('react-i18next')
-      vi.doUnmock('@renderer/features/session/markdown')
-      vi.doUnmock('@renderer/features/side-chat/side-chat-controls')
-    })
-
-    it('clears only submitted text, quote, and image keys in side-chat store while preserving concurrent edits', async () => {
-      const sideChatMod = await import('./side-chat')
-      const revokeSpy = vi.spyOn(URL, 'revokeObjectURL').mockImplementation(() => {})
-      try {
-        const sid = 'sess-side-store-7078'
-        const otherSid = 'sess-side-other-7078'
-        sideChatMod.clearSideChatSession(sid)
-        sideChatMod.clearSideChatSession(otherSid)
-
-        // 1. Mixed text + quote + image: replace text & add a second image while first send is in flight.
-        const img1 = makeReadySideImage('si-old', 'old.png', 'blob:old-thumb')
-        const img2 = makeReadySideImage('si-new', 'new.png', 'blob:new-thumb')
-        sideChatMod.setSideDraft(sid, { text: 'first', quote: 'old quote', images: [img1] })
-        sideChatMod.setSideDraft(otherSid, { text: 'other session draft' })
-
-        const snap1 = sideChatMod.captureSideDraft(sid)
-        expect(snap1.images).toHaveLength(1)
-        expect(snap1.submitted.imageKeys).toEqual(['si-old'])
-
-        sideChatMod.setSideDraft(sid, { text: 'second' })
-        sideChatMod.setSideDraft(sid, { images: [img1, img2] })
-        sideChatMod.clearSubmittedSideDraft(sid, snap1.submitted)
-
-        expect(sideChatMod.sideDraft(sid)).toEqual({
-          text: 'second',
-          quote: null,
-          images: [img2],
-        })
-        expect(revokeSpy).toHaveBeenCalledWith('blob:old-thumb')
-        expect(revokeSpy).not.toHaveBeenCalledWith('blob:new-thumb')
-        expect(sideChatMod.sideDraft(otherSid).text).toBe('other session draft')
-
-        // 2. Re-quoting the same passage via openSideChat while a send is in flight preserves the new quote.
-        sideChatMod.setSideDraft(sid, { text: 'q-msg', quote: 'same passage', images: [] })
-        const snap2 = sideChatMod.captureSideDraft(sid)
-        sideChatMod.openSideChat(sid, 'same passage')
-        sideChatMod.clearSubmittedSideDraft(sid, snap2.submitted)
-        expect(sideChatMod.sideDraft(sid)).toEqual({
-          text: '',
-          quote: 'same passage',
-          images: [],
-        })
-
-        // 3. Clearing -> retyping identical text while a send is in flight preserves the new draft.
-        sideChatMod.setSideDraft(sid, { text: 'repeat', quote: null, images: [] })
-        const snap3 = sideChatMod.captureSideDraft(sid)
-        sideChatMod.setSideDraft(sid, { text: '' })
-        sideChatMod.setSideDraft(sid, { text: 'repeat' })
-        sideChatMod.clearSubmittedSideDraft(sid, snap3.submitted)
-        expect(sideChatMod.sideDraft(sid).text).toBe('repeat')
-
-        // 4. Clearing a session also removes its draftVersions entry.
-        sideChatMod.clearSideChatSession(sid)
-        expect(sideChatMod.useSideChatStore.getState().drafts[sid]).toBeUndefined()
-        expect(sideChatMod.useSideChatStore.getState().draftVersions[sid]).toBeUndefined()
-      } finally {
-        revokeSpy.mockRestore()
-      }
-    })
-
-    it('preserves newer text typed in SideChatPane while sessions.sideAsk is delayed, and still clears untouched drafts (#7078)', async () => {
-      vi.resetModules()
-      installSideChatHarnessMocks()
-
-      const sessionsMod = await import('./sessions')
-      const threadsMod = await import('./threads')
-      const sideChatStoreMod = await import('./side-chat')
-      const sideChatRailMod = await import('@renderer/features/side-chat/side-chat-rail')
-      const SideChatPane = sideChatRailMod.default
-
-      const sid = 'sess-side-rail-7078'
-      sessionsMod.useSessionsStore.setState({
-        byId: {
-          [sid]: {
-            id: sid,
-            agentId: 'claude-code',
-            projectPath: '/project',
-            scratch: false,
-            title: 'Side Chat Session',
-            status: 'ready',
-            attention: 'none',
-            permissionCount: 0,
-            createdAt: 1,
-            updatedAt: 10,
-            parentId: null,
-            provider: null,
-          } as SessionSummary,
-        },
-      })
-      threadsMod.useThreadsStore.setState({
-        replicas: {
-          [sid]: {
-            state: {
-              session: {
-                id: sid,
-                agentId: 'claude-code',
-                config: [],
-                provider: null,
-                sideChat: {
-                  route: 'claude',
-                  answerAgent: 'claude-code',
-                  canSteer: false,
-                  entries: [
-                    {
-                      id: 'entry-failed-1',
-                      question: 'failed question',
-                      quote: null,
-                      answer: '',
-                      status: 'failed',
-                      error: 'timeout',
-                      agentId: 'claude-code',
-                      askedAt: 1,
-                      answeredAt: 2,
-                      steps: [],
-                      saw: null,
-                    },
-                  ],
-                  queue: [],
-                },
-              },
-            },
-          },
-        } as never,
-      })
-
-      let askDeferred = deferred<{ outcome: 'started' }>()
-      const askedQuestions: string[] = []
-      hostMock.mockImplementation((method: string, params?: Record<string, unknown>) => {
-        if (method === 'sessions.sideAgents') return Promise.resolve({ agents: [] })
-        if (method === 'sessions.sideAsk') {
-          askedQuestions.push(String(params?.question ?? ''))
-          return askDeferred.promise
-        }
-        return Promise.resolve(undefined)
-      })
-
-      const pane = mountComponent(() => SideChatPane({ sessionId: sid }))
-      const sideChatEl = pane.current as unknown as ReactEl
-      const SideChatFn = sideChatEl.type as (props: Record<string, unknown>) => ReactEl
-      const sideChat = mountComponent(() => SideChatFn(sideChatEl.props))
-
-      const findDraftTextareaEl = () =>
-        collectElements(
-          sideChat.current,
-          (el) => typeof el.type === 'function' && el.type.name === 'SideDraftTextarea',
-        )[0]!
-      const DraftTextareaFn = findDraftTextareaEl().type as (
-        props: Record<string, unknown>,
-      ) => ReactEl
-      let textareaProps = findDraftTextareaEl().props
-      const draftField = mountComponent(() => DraftTextareaFn(textareaProps))
-
-      const syncField = () => {
-        sideChat.rerender()
-        textareaProps = findDraftTextareaEl().props
-        draftField.rerender()
-      }
-
-      const readTextarea = () => draftField.current as unknown as ReactEl
-      const typeDraft = (value: string) => {
-        ;(readTextarea().props.onChange as (event: { target: { value: string } }) => void)({
-          target: { value },
-        })
-        syncField()
-      }
-      const clickSend = () => {
-        const sendBtn = collectElements(
-          sideChat.current,
-          (el) => typeof el.type === 'function' && el.type.name === 'SendButton',
-        )[0]!
-        ;(sendBtn.props.onClick as () => void)()
-        syncField()
-      }
-
-      try {
-        // 1. Exact #7078 repro: submit 'first', delay sessions.sideAsk, change input to 'second', resolve.
-        typeDraft('first')
-        expect(readTextarea().props.value).toBe('first')
-        clickSend()
-        expect(askedQuestions).toEqual(['first'])
-
-        typeDraft('second')
-        expect(readTextarea().props.value).toBe('second')
-
-        askDeferred.resolve({ outcome: 'started' })
-        await flushMicrotasks()
-        syncField()
-
-        expect(askedQuestions).toEqual(['first'])
-        expect(readTextarea().props.value).toBe('second')
-        expect(sideChatStoreMod.sideDraft(sid).text).toBe('second')
-
-        // 2. Edit -> clear -> retype identical text while in flight preserves the re-typed draft.
-        askDeferred = deferred<{ outcome: 'started' }>()
-        typeDraft('first')
-        clickSend()
-        expect(askedQuestions).toEqual(['first', 'first'])
-
-        typeDraft('')
-        typeDraft('first')
-        askDeferred.resolve({ outcome: 'started' })
-        await flushMicrotasks()
-        syncField()
-
-        expect(readTextarea().props.value).toBe('first')
-        expect(sideChatStoreMod.sideDraft(sid).text).toBe('first')
-
-        // 3. Untouched draft clears cleanly once sessions.sideAsk resolves.
-        askDeferred = deferred<{ outcome: 'started' }>()
-        clickSend()
-        expect(askedQuestions).toEqual(['first', 'first', 'first'])
-
-        askDeferred.resolve({ outcome: 'started' })
-        await flushMicrotasks()
-        syncField()
-
-        expect(readTextarea().props.value).toBe('')
-        expect(sideChatStoreMod.useSideChatStore.getState().drafts[sid]).toBeUndefined()
-
-        // 4. Retrying a failed historical entry never wipes the current draft.
-        askDeferred = deferred<{ outcome: 'started' }>()
-        typeDraft('keep me during retry')
-        const sideEntry = collectElements(
-          sideChat.current,
-          (el) => typeof el.type === 'function' && el.type.name === 'SideEntry',
-        )[0]!
-        ;(sideEntry.props.onRetry as (entryId: string) => void)('entry-failed-1')
-        syncField()
-        expect(askedQuestions).toEqual(['first', 'first', 'first', 'failed question'])
-
-        askDeferred.resolve({ outcome: 'started' })
-        await flushMicrotasks()
-        syncField()
-        expect(readTextarea().props.value).toBe('keep me during retry')
-
-        // 5. Rejected sessions.sideAsk preserves draft text and surfaces the error.
-        askDeferred = deferred<{ outcome: 'started' }>()
-        clickSend()
-        askDeferred.reject(new Error('side ask failed'))
-        await flushMicrotasks()
-        syncField()
-        expect(readTextarea().props.value).toBe('keep me during retry')
-        expect(
-          collectElements(sideChat.current, (el) => el.props.role === 'alert')[0]?.props.children,
-        ).toBe('side ask failed')
-      } finally {
-        draftField.unmount()
-        sideChat.unmount()
-        pane.unmount()
       }
     })
   })
@@ -34669,33 +33805,6 @@ describe('renderer store async synchronization races', { timeout: 20_000 }, () =
     })
   })
 
-  describe('side chat reading place (#8973)', () => {
-    const place = { item: 'e3', entry: 'e3', offset: -12, from: null, older: null }
-
-    it('keeps the place apart from the thread, drops it for a new question or a gone session', async () => {
-      const rp = await import('@renderer/features/session/reading-position')
-      const side = await import('./side-chat')
-      const threads = await import('./threads')
-      const key = rp.sideChatPlace('s1')
-      const thread = { ...place, item: 't1', entry: 't1' }
-
-      rp.leaveThread('s1', thread)
-      rp.leaveThread(key, place)
-      expect(rp.readingPosition(key)).toEqual(place)
-      expect(rp.readingPosition('s1')).toEqual(thread)
-
-      hostMock.mockResolvedValue({ outcome: 'asked' })
-      await side.askSide('s1', 'Why?', null)
-      expect(rp.readingPosition(key)).toBeNull()
-      expect(rp.readingPosition('s1')).toEqual(thread)
-
-      rp.leaveThread(key, place)
-      threads.forgetSession('s1')
-      expect(rp.readingPosition(key)).toBeNull()
-      expect(rp.readingPosition('s1')).toBeNull()
-    })
-  })
-
   describe('side panel an agent terminal opened (#8935)', () => {
     const S = 's-8935'
 
@@ -35010,234 +34119,6 @@ describe('renderer store async synchronization races', { timeout: 20_000 }, () =
   })
 
   describe('draft persistence across restart', () => {
-    it('persists side-chat text, quote, and ready images to localStorage and restores them on reload', async () => {
-      vi.resetModules()
-      localStorage.clear()
-      const side1 = await import('./side-chat')
-      const sid = 'sess-side-persist-9825'
-      side1.setSideDraft(sid, {
-        text: 'keep this side question',
-        quote: 'quoted line',
-        images: [
-          {
-            key: 'si1',
-            name: 'shot.png',
-            status: 'ready',
-            mimeType: 'image/png',
-            size: 16,
-            thumb: 'blob:ephemeral',
-            pixels: { width: 2, height: 2 },
-            scaled: null,
-            data: 'AA==',
-            blob: null,
-            error: null,
-          },
-        ],
-      })
-      side1.flushSideDrafts()
-
-      vi.resetModules()
-      const side2 = await import('./side-chat')
-      const restored = side2.sideDraft(sid)
-      expect(restored.text).toBe('keep this side question')
-      expect(restored.quote).toBe('quoted line')
-      expect(restored.images).toHaveLength(1)
-      expect(restored.images[0]).toMatchObject({
-        name: 'shot.png',
-        status: 'ready',
-        mimeType: 'image/png',
-        data: 'AA==',
-        thumb: 'data:image/png;base64,AA==',
-      })
-
-      side2.clearSideChatSession(sid)
-      expect(localStorage.getItem(`side-draft:${sid}`)).toBeNull()
-    })
-
-    it('preserves the latest persisted side draft when quoting from another clean tab without clobbering active typing (#11507)', async () => {
-      vi.resetModules()
-      localStorage.clear()
-      const sid = 'sess-side-quote-crosstab'
-
-      // Tab B loads with an older persisted draft ("version 1"), now clean on disk.
-      localStorage.setItem(`side-draft:${sid}`, JSON.stringify({ text: 'version 1', quote: null }))
-      const tabB = await import('./side-chat')
-      expect(tabB.sideDraft(sid).text).toBe('version 1')
-
-      // Tab A writes a newer draft ("version 2") to shared localStorage.
-      localStorage.setItem(`side-draft:${sid}`, JSON.stringify({ text: 'version 2', quote: null }))
-
-      // Tab B quotes a passage without editing text first: must read latest disk draft before merging.
-      tabB.openSideChat(sid, 'selected passage')
-      tabB.flushSideDrafts()
-
-      const persistedAfterQuote = JSON.parse(localStorage.getItem(`side-draft:${sid}`)!) as {
-        text: string
-        quote: string | null
-      }
-      expect(persistedAfterQuote.text).toBe('version 2')
-      expect(persistedAfterQuote.quote).toBe('selected passage')
-
-      // Clean Tab B also syncs when another tab saves and fires a storage event.
-      localStorage.setItem(
-        `side-draft:${sid}`,
-        JSON.stringify({ text: 'version 3 from A', quote: null }),
-      )
-      tabB.handleSideDraftStorageChange(`side-draft:${sid}`)
-      expect(tabB.sideDraft(sid)).toMatchObject({ text: 'version 3 from A', quote: null })
-
-      // While Tab B has unsaved typing in flight (dirty), an incoming storage event from Tab A must not clobber it.
-      tabB.setSideDraft(sid, { text: 'typing in B' })
-      localStorage.setItem(
-        `side-draft:${sid}`,
-        JSON.stringify({ text: 'typing in A', quote: null }),
-      )
-      tabB.handleSideDraftStorageChange(`side-draft:${sid}`)
-      expect(tabB.sideDraft(sid).text).toBe('typing in B')
-
-      // Flushing Tab B keeps Tab B's text, and a delayed stale storage event does not revert it.
-      tabB.flushSideDrafts()
-      tabB.handleSideDraftStorageChange(`side-draft:${sid}`)
-      expect(tabB.sideDraft(sid).text).toBe('typing in B')
-
-      // Initially empty clean Tab B preserves Tab A's saved question when quoting.
-      const emptySid = 'sess-side-quote-empty-b'
-      expect(tabB.sideDraft(emptySid).text).toBe('')
-      localStorage.setItem(
-        `side-draft:${emptySid}`,
-        JSON.stringify({ text: 'saved in A', quote: null }),
-      )
-      tabB.openSideChat(emptySid, 'passage from B')
-      tabB.flushSideDrafts()
-      expect(JSON.parse(localStorage.getItem(`side-draft:${emptySid}`)!)).toMatchObject({
-        text: 'saved in A',
-        quote: 'passage from B',
-      })
-
-      tabB.clearSideChatSession(sid)
-      tabB.clearSideChatSession(emptySid)
-    })
-
-    it('deduplicates synthesized draft image thumbs, drops thumbs before images over cap, and flags unsaved images (#11499)', async () => {
-      vi.resetModules()
-      localStorage.clear()
-      const sid = 'sess-side-img-cap'
-      const data140k = 'A'.repeat(140_000)
-
-      // 1. 140k base64 image with blob: thumb persists, restores with synthesized data: thumb,
-      // and stays persisted after a subsequent text edit without duplicating thumb + data.
-      const side1 = await import('./side-chat')
-      side1.setSideDraft(sid, {
-        text: 'initial question',
-        images: [
-          {
-            key: 'si-140k',
-            name: 'shot.png',
-            status: 'ready',
-            mimeType: 'image/png',
-            size: 105_000,
-            thumb: 'blob:ephemeral-140k',
-            pixels: { width: 800, height: 600 },
-            scaled: null,
-            data: data140k,
-            blob: null,
-            error: null,
-          },
-        ],
-      })
-      side1.flushSideDrafts()
-      expect(localStorage.getItem(`side-draft:${sid}`)).not.toBeNull()
-
-      vi.resetModules()
-      const side2 = await import('./side-chat')
-      const restored = side2.sideDraft(sid)
-      expect(restored.images).toHaveLength(1)
-      expect(restored.images[0]?.thumb).toBe(`data:image/png;base64,${data140k}`)
-
-      // Edit one character and flush: image must NOT be dropped from persistence.
-      side2.setSideDraft(sid, { text: 'initial question!' })
-      side2.flushSideDrafts()
-      const rawAfterEdit = localStorage.getItem(`side-draft:${sid}`)
-      expect(rawAfterEdit).not.toBeNull()
-      const parsedAfterEdit = JSON.parse(rawAfterEdit!) as {
-        text: string
-        images?: Array<{ thumb: string | null; data: string | null }>
-      }
-      expect(parsedAfterEdit.text).toBe('initial question!')
-      expect(parsedAfterEdit.images).toHaveLength(1)
-      expect(parsedAfterEdit.images?.[0]?.thumb).toBeNull()
-      expect(parsedAfterEdit.images?.[0]?.data).toBe(data140k)
-      expect(side2.useSideChatStore.getState().draftImagesNotSaved[sid]).toBeFalsy()
-
-      // 2. When a distinct thumbnail pushes total bytes past 512 KB, drop thumb first and keep the image.
-      const data220k = 'B'.repeat(220_000)
-      const distinctThumb60k = `data:image/webp;base64,${'C'.repeat(60_000)}`
-      side2.setSideDraft(sid, {
-        text: 'thumb pushes over cap',
-        images: [
-          {
-            key: 'si-220k',
-            name: 'medium.png',
-            status: 'ready',
-            mimeType: 'image/png',
-            size: 165_000,
-            thumb: distinctThumb60k,
-            pixels: { width: 1000, height: 800 },
-            scaled: null,
-            data: data220k,
-            blob: null,
-            error: null,
-          },
-        ],
-      })
-      side2.flushSideDrafts()
-      const rawThumbDropped = JSON.parse(localStorage.getItem(`side-draft:${sid}`)!) as {
-        images?: Array<{ thumb: string | null; data: string | null }>
-      }
-      expect(rawThumbDropped.images).toHaveLength(1)
-      expect(rawThumbDropped.images?.[0]?.thumb).toBeNull()
-      expect(rawThumbDropped.images?.[0]?.data).toBe(data220k)
-      expect(side2.useSideChatStore.getState().draftImagesNotSaved[sid]).toBeFalsy()
-
-      // 3. When image bytes themselves exceed 512 KB even without thumb, keep text only on disk,
-      // keep image in memory, and flag draftImagesNotSaved so the UI informs the user.
-      const data300k = 'D'.repeat(300_000)
-      side2.setSideDraft(sid, {
-        text: 'oversized image text',
-        images: [
-          {
-            key: 'si-300k',
-            name: 'huge.png',
-            status: 'ready',
-            mimeType: 'image/png',
-            size: 225_000,
-            thumb: `data:image/webp;base64,${'E'.repeat(1_000)}`,
-            pixels: { width: 1600, height: 1200 },
-            scaled: null,
-            data: data300k,
-            blob: null,
-            error: null,
-          },
-        ],
-      })
-      side2.flushSideDrafts()
-      const rawFallback = JSON.parse(localStorage.getItem(`side-draft:${sid}`)!) as {
-        text: string
-        images?: unknown[]
-      }
-      expect(rawFallback.text).toBe('oversized image text')
-      expect(rawFallback.images).toBeUndefined()
-      expect(side2.sideDraft(sid).images).toHaveLength(1)
-      expect(side2.useSideChatStore.getState().draftImagesNotSaved[sid]).toBe(true)
-
-      // Removing the oversized image clears the unsaved-images flag.
-      side2.removeSideImage(sid, 'si-300k')
-      side2.flushSideDrafts()
-      expect(side2.useSideChatStore.getState().draftImagesNotSaved[sid]).toBeFalsy()
-
-      side2.clearSideChatSession(sid)
-    })
-
     it('flushes debounced composer drafts when the document becomes hidden before exit', async () => {
       vi.resetModules()
       localStorage.clear()

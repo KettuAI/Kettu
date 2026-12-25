@@ -121,7 +121,6 @@ export const WINDOW_COMPONENTS = {
         'board',
         'swarm',
         'artifacts',
-        'sideChat',
         'requests',
         'computer',
       ],

@@ -6645,7 +6645,7 @@
       },
       "sideChat": {
         "name": "开关侧聊",
-        "description": "打开、聚焦或收起当前会话的侧聊栏。"
+        "description": "打开侧聊小窗，已打开时收起。"
       },
       "toggleTerminal": {
         "name": "显示或隐藏终端",

@@ -111,6 +111,11 @@
   :root::highlight(reply-comment-hover) {
     background-color: var(--comment-mark-hover);
   }
+  /* The passages of the main conversation that side chats were asked about. */
+  :root::highlight(side-passage) {
+    text-decoration: underline 1.5px color-mix(in srgb, var(--control-on) 50%, transparent);
+    text-underline-offset: 5px;
+  }
   :root::highlight(file-note) {
     background-color: var(--comment-mark);
   }

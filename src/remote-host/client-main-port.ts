@@ -30,6 +30,8 @@ export class MainPort {
   private timer: ReturnType<typeof setTimeout> | null = null
   /** Counts the sessions, so a port for one that went is closed when it comes. */
   private session = 0
+  private opening = false
+  private reopenFailures = 0
 
   constructor(private readonly options: MainPortOptions) {}
 
@@ -43,9 +45,22 @@ export class MainPort {
     void this.attempt(this.session, 1)
   }
 
+  /** Reopens the port at once when a resumed session finds main's port closed or backing off. */
+  ensureOpen(): void {
+    if (this.port || this.opening) return
+    if (this.timer) {
+      clearTimeout(this.timer)
+      this.timer = null
+    }
+    this.reopenFailures = 0
+    void this.attempt(this.session, 1)
+  }
+
   /** The session is gone: its port closes, and what waited for it goes. */
   close(): void {
     this.session++
+    this.opening = false
+    this.reopenFailures = 0
     if (this.timer) clearTimeout(this.timer)
     this.timer = null
     this.waiting = []
@@ -64,19 +79,67 @@ export class MainPort {
   private async attempt(session: number, tries: number): Promise<void> {
     const { hostId, open, log } = this.options
     if (!open) return
+    this.opening = true
     const port = await open(hostId).catch(() => null)
-    if (this.session !== session) return port?.close()
+    if (this.session !== session) {
+      port?.close()
+      return
+    }
+    this.opening = false
     if (!port) {
       if (tries === 1) log('warn', `Main's port for host ${hostId} did not open; trying again`)
-      this.timer = setTimeout(() => {
-        this.timer = null
-        void this.attempt(session, tries + 1)
-      }, this.options.retryDelay(tries))
+      this.scheduleRetry(session, tries)
       return
     }
     this.port = port
-    port.onMessage((data) => this.options.received(data))
-    for (const message of this.waiting.splice(0)) port.send(message)
+    let attaching = true
+    port.onClose(() => {
+      if (this.session !== session || this.port !== port) return
+      this.portClosed(session, attaching)
+    })
+    port.onMessage((data) => {
+      if (this.session !== session || this.port !== port) return
+      this.reopenFailures = 0
+      this.options.received(data)
+    })
+    while (this.waiting.length > 0 && this.session === session && this.port === port) {
+      const message = this.waiting.shift()!
+      port.send(message)
+    }
+    attaching = false
+  }
+
+  private portClosed(session: number, immediate: boolean): void {
+    this.port = null
+    this.queueResync()
+    this.options.log('warn', `Main's port for host ${this.options.hostId} closed; reopening`)
+    if (this.opening || this.timer) return
+    if (!immediate && this.reopenFailures === 0) {
+      this.reopenFailures = 1
+      void this.attempt(session, 1)
+      return
+    }
+    const tries = Math.max(1, this.reopenFailures)
+    this.reopenFailures = tries + 1
+    this.scheduleRetry(session, tries)
+  }
+
+  private scheduleRetry(session: number, tries: number): void {
+    if (this.timer) clearTimeout(this.timer)
+    this.timer = setTimeout(() => {
+      this.timer = null
+      if (this.session !== session || this.port || this.opening) return
+      void this.attempt(session, tries + 1)
+    }, this.options.retryDelay(tries))
+  }
+
+  private queueResync(): void {
+    if (this.waiting.some(isResync)) return
+    if (this.waiting.length >= MAX_WAITING) {
+      this.overflow()
+      return
+    }
+    this.waiting.unshift({ type: 'resync' } satisfies Resync)
   }
 
   /**

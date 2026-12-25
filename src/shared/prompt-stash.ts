@@ -100,6 +100,20 @@ export interface DraftQuote {
   end?: number
   /** 1-based conversation turn number of the source reply, when known. */
   turnNumber?: number
+  /** The session `entryId` is in, when it is not the one the draft is for. */
+  sessionId?: string
+  /** Set on what was brought over from a side chat. */
+  side?: SideQuote
+}
+
+/** What a quote brought over from a side chat is. */
+export interface SideQuote {
+  /** The side chat, and the name it had. */
+  sessionId: string
+  name: string
+  what: 'passage' | 'answer' | 'summary' | 'whole'
+  /** The summary of a whole one, or the whole of a summary: what the chip can be switched to. */
+  other?: string
 }
 
 /** File location metadata when a composer comment comes from the Files pane's inline review. */
@@ -215,6 +229,48 @@ export function isPluginMentionRef(value: unknown): value is PluginMentionRef {
   )
 }
 
+const SIDE_QUOTES: ReadonlySet<unknown> = new Set(['passage', 'answer', 'summary', 'whole'])
+
+function isSideQuote(value: unknown): value is SideQuote {
+  return (
+    isRecord(value) &&
+    typeof value.sessionId === 'string' &&
+    typeof value.name === 'string' &&
+    SIDE_QUOTES.has(value.what) &&
+    (value.other === undefined || typeof value.other === 'string')
+  )
+}
+
+/** What a quote knows of where it comes from, without its id and its text. */
+export function quoteSource(
+  quote: Omit<DraftQuote, 'id' | 'text'>,
+): Omit<DraftQuote, 'id' | 'text'> {
+  const { entryId, start, end, turnNumber, sessionId, side } = quote
+  return {
+    ...(entryId !== undefined ? { entryId } : {}),
+    ...(start !== undefined ? { start } : {}),
+    ...(end !== undefined ? { end } : {}),
+    ...(turnNumber !== undefined ? { turnNumber } : {}),
+    ...(sessionId !== undefined ? { sessionId } : {}),
+    ...(side !== undefined ? { side: { ...side } } : {}),
+  }
+}
+
+/** Whether two quotes hold the same text of the same place. */
+export function sameQuote(a: DraftQuote, b: DraftQuote): boolean {
+  return (
+    a.text === b.text &&
+    a.entryId === b.entryId &&
+    a.start === b.start &&
+    a.end === b.end &&
+    a.turnNumber === b.turnNumber &&
+    a.sessionId === b.sessionId &&
+    a.side?.sessionId === b.side?.sessionId &&
+    a.side?.name === b.side?.name &&
+    a.side?.what === b.side?.what
+  )
+}
+
 export function isDraftQuote(value: unknown): value is DraftQuote {
   return (
     isRecord(value) &&
@@ -229,7 +285,9 @@ export function isDraftQuote(value: unknown): value is DraftQuote {
     (value.turnNumber === undefined ||
       (typeof value.turnNumber === 'number' &&
         Number.isInteger(value.turnNumber) &&
-        value.turnNumber >= 1))
+        value.turnNumber >= 1)) &&
+    (value.sessionId === undefined || typeof value.sessionId === 'string') &&
+    (value.side === undefined || isSideQuote(value.side))
   )
 }
 

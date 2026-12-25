@@ -208,7 +208,7 @@ import { focusSession, forgetSession } from '@renderer/stores/threads'
 import { clearFileReviewsSession } from '@renderer/stores/file-reviews'
 import { forgetFilePanel } from '@renderer/stores/files'
 import { clearReplyCommentsSession, commentsOf } from '@renderer/stores/reply-comments'
-import { clearSideChatSession } from '@renderer/stores/side-chat'
+import { clearSideWindow } from '@renderer/stores/sides'
 import {
   chooseNewSessionHost,
   clearFloatingBoardAutoHidden,
@@ -1671,7 +1671,7 @@ export async function regenerateSessionTitle(sessionId: string): Promise<string 
 /** Releases ephemeral renderer caches held for a session that left active view on archive. */
 function cleanupArchivedSession(sessionId: string): void {
   forgetSession(sessionId)
-  clearSideChatSession(sessionId)
+  clearSideWindow(sessionId)
   clearFileReviewsSession(sessionId)
   clearReplyCommentsSession(sessionId)
   clearFloatingBoardAutoHidden(sessionId)
@@ -1681,7 +1681,7 @@ function cleanupArchivedSession(sessionId: string): void {
 function cleanupDeletedSession(sessionId: string): void {
   noteSessionMentionDeleted(sessionId)
   forgetSession(sessionId)
-  clearSideChatSession(sessionId)
+  clearSideWindow(sessionId)
   clearFileReviewsSession(sessionId)
   forgetFilePanel(sessionId)
   clearFloatingBoardAutoHidden(sessionId)

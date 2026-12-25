@@ -151,7 +151,7 @@ export class PluginSessions {
     let current = record
     const seen = new Set<string>()
     for (;;) {
-      if (this.host.live.get(current.id)?.prepared) return false
+      if (this.host.live.get(current.id)?.prepared || current.side) return false
       if (current.origin === 'bot_work' && this.host.botWorkVisibilityOf(current) !== 'project') {
         return false
       }

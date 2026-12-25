@@ -993,6 +993,9 @@ import {
   FORK_CARRY_PREFIX,
   rewindForkAnchor,
   rewindSessionStart,
+  dropNotForked,
+  NEW_CONVERSATION_DROPS,
+  OTHER_AGENT_DROPS,
 } from './sessions/fork'
 import {
   isSyntheticOnlyConfig,
@@ -1117,6 +1120,7 @@ import { Replays, ReplayStopped, unlessStopped, type BeforeReplay } from './sess
 import { LibraryChanges } from './sessions/library-changes'
 import { botSessionAbove, missingToolsNote } from './sessions/session-tool-sets'
 import { SideQuestions } from './sessions/side-questions'
+import { SideSessions } from './sessions/side-sessions'
 import { BotLevels } from './sessions/bot-levels'
 import { droppedNotice, planBotTurn, type BotTurnPlan } from './sessions/bot-turn-plan'
 import { holdWithoutSession, pluginHold, routineHoldOfTurn } from './sessions/routine-holds'
@@ -1363,14 +1367,21 @@ export class SessionManager {
   private readonly idleReports: IdleReportController
   /** Whether each started session last counted as unfinished work for its starter or parent. */
   private readonly busyShown = new Map<string, boolean>()
-  /** 会话列表全局单调递增修订号，仅在公开列表（新增/变更/删除）发生变动时递增。 */
-  private listRev = 0
+  /**
+   * The session list's revision, one more with each change to the public list. It is counted in
+   * memory from the time this host started, so one a client kept from an earlier start is always
+   * below `tombstoneFloorRev` and gets the whole list, never a part of it.
+   */
+  private listRev: number
   /** 每个公开会话最近一次列表变更对应的修订号。 */
   private readonly summaryRevs = new Map<string, number>()
   /** 公开会话的删除墓碑记录（按 rev 递增排列，按上限滑动截断）。 */
   private readonly removedLog: { id: string; rev: number; projectKey: string | null }[] = []
-  /** 被淘汰墓碑的最大修订号；若客户端 `since < tombstoneFloorRev`，必须回退全量列表。 */
-  private tombstoneFloorRev = 0
+  /**
+   * The lowest revision whose changes since are all known: where this start began, then the latest
+   * tombstone let go. A client below it gets the whole list.
+   */
+  private tombstoneFloorRev: number
   /** `/context` reports running, by session id. */
   private readonly contextRuns = new Map<string, Promise<ContextBreakdown | null>>()
   private readonly contextEstimateRuns = new WeakMap<Live, Promise<ContextEstimates | null>>()
@@ -1571,6 +1582,8 @@ export class SessionManager {
   /** Whether a sweep of unreferenced prompt prefix files is waiting to run. */
   private promptPrefixSweepPending = false
   private readonly sideQuestions: SideQuestions
+  /** The side chats: sessions beside another one, which no list shows. */
+  readonly sides: SideSessions
   private readonly libraryChanges: LibraryChanges
   private readonly importTimes: ImportTimes
   readonly importTitles: ImportTitles
@@ -1661,7 +1674,7 @@ export class SessionManager {
       summary: (sessionId) => this.summary(sessionId),
       findProjectByPath: (folderPath) => this.findProjectByPath(folderPath),
       owningProjectOf: (record) => this.owningProjectOf(record),
-      isListedOrigin: (origin) => this.isListedOrigin(origin),
+      isListed: (record) => this.isListed(record),
       isNonEmptyBotMain: (record) => this.isNonEmptyBotMain(record),
       isArchived: (record) => this.isArchived(record),
       botWorkVisibilityOf: (record) => this.botWorkVisibilityOf(record),
@@ -1779,6 +1792,8 @@ export class SessionManager {
     }
     this.timings = baseTimings
     this.now = deps.now ?? Date.now
+    this.listRev = Math.max(1, this.now())
+    this.tombstoneFloorRev = this.listRev
     this.commandLists = new CommandLists({
       deps: this.deps,
       live: this.live,
@@ -2190,6 +2205,36 @@ export class SessionManager {
       dropPrepared: (live) => this.dropPrepared(live),
       forgetCommands: (agentId) => this.invalidateCommandProbeCache(agentId),
     })
+    this.sides = new SideSessions({
+      deps: this.deps,
+      records: this.records,
+      live: this.live,
+      now: this.now,
+      recordOf: (sessionId) => this.recordOf(sessionId),
+      children: (sessionId) => this.children(sessionId),
+      summary: (sessionId) => this.summary(sessionId),
+      firstAgentOf: (record) => this.firstAgentOf(record),
+      makeLive: (record) => this.makeLive(record, false, 'starting'),
+      revive: (sessionId) => this.revive(sessionId),
+      ensureWhole: (live) => this.ensureWhole(live),
+      attachClosed: (live) => this.attachClosed(live),
+      attachOptions: (sessionId, record, runtime) => this.attachOptions(sessionId, record, runtime),
+      freezePromptPrefix: (...args) => this.freezePromptPrefix(...args),
+      setMode: (sessionId, optionId, value, beforePrompt) =>
+        this.setConfigOptionInternal(sessionId, optionId, value, {
+          remember: false,
+          ...(beforePrompt ? { beforePrompt: true as const } : {}),
+        }),
+      update: (live, changes) => this.update(live, changes),
+      emit: (live, patches) => this.emit(live, patches),
+      applyOutput: (live, output) => this.applyOutput(live, output),
+      save: (live) => this.save(live),
+      saveRecord: (sessionId) => this.saveRecord(sessionId),
+      touch: (sessionId) => this.touch(sessionId),
+      runLightTask: (...args) => this.runLightTask(...args),
+      startCarried: (source, entries) =>
+        this.forkAntigravityCarried(source, entries, 'same', undefined, 'sideApart'),
+    })
     this.sideQuestions = new SideQuestions({
       deps: this.deps,
       records: this.records,
@@ -2419,13 +2464,12 @@ export class SessionManager {
       }
       this.indexRecordLinks(record)
       this.atLaunch.add(record.id)
-      if (this.isListedOrigin(record.origin)) hasListed = true
+      if (this.isListed(record)) hasListed = true
     }
     if (repairedTitleIds.length > 0) this.saveIndex(repairedTitleIds)
     if (hasListed) {
-      if (this.listRev === 0) this.listRev = 1
       for (const record of file.sessions) {
-        if (this.isListedOrigin(record.origin)) this.summaryRevs.set(record.id, this.listRev)
+        if (this.isListed(record)) this.summaryRevs.set(record.id, this.listRev)
       }
     }
     this.emptySessionsRemovedAt = file.emptySessionsRemovedAt ?? null
@@ -3046,6 +3090,7 @@ export class SessionManager {
       task: record.task ?? null,
       bot: record.bot ?? null,
       ...(record.movedChat ? { botMoved: true as const } : {}),
+      ...this.sides.view(record),
       description: record.description,
       missing: this.missing.has(record.id),
       branch: record.branch,
@@ -3143,7 +3188,7 @@ export class SessionManager {
       const record = live?.record ?? this.records.get(id)
       if (!record) continue
       // A routine's runs are listed under their routine, a task's steps under their task.
-      if (record.origin === 'routine' || record.origin === 'task') continue
+      if (!this.isListed(record)) continue
       if (excludeArchived && this.isArchived(record)) continue
       if (key !== null && pathKey(record.projectPath, this.deps.platform) !== key) continue
       out.push(this.summary(id))
@@ -3184,7 +3229,12 @@ export class SessionManager {
       const record = live?.record ?? this.records.get(id)
       if (!record) continue
       const root = record.origin === 'subagent' ? resolveRootOrigin(record) : record
-      if (root.origin === 'routine' || root.origin === 'task' || root.origin === 'bot_main') {
+      if (
+        root.side ||
+        root.origin === 'routine' ||
+        root.origin === 'task' ||
+        root.origin === 'bot_main'
+      ) {
         continue
       }
       if (root.origin === 'bot_work') {
@@ -3296,7 +3346,7 @@ export class SessionManager {
       if (live?.prepared) continue
       const record = live?.record ?? this.records.get(id)
       if (!record || record.origin === 'subagent') continue
-      if (record.origin === 'bot_main' && !this.isNonEmptyBotMain(record)) continue
+      if (record.side || (record.origin === 'bot_main' && !this.isNonEmptyBotMain(record))) continue
       if (!this.isArchived(record)) continue
       count += 1
     }
@@ -3366,13 +3416,13 @@ export class SessionManager {
     const out: SessionSummary[] = []
     for (const [id, live] of this.live) {
       if (live.prepared || live.record.archivedAt !== undefined) continue
-      if (!this.isListedOrigin(live.record.origin)) continue
+      if (!this.isListed(live.record)) continue
       seen.add(id)
       out.push(this.summary(id))
     }
     for (const [id, record] of this.records) {
       if (seen.has(id) || record.archivedAt !== undefined) continue
-      if (!this.isListedOrigin(record.origin)) continue
+      if (!this.isListed(record)) continue
       const waiting = (this.deps.cards?.waiting(id) ?? 0) > 0
       const recentTurn = record.lastTurn !== undefined && record.lastTurn.endedAt >= cutoff
       if (!waiting && !recentTurn && record.updatedAt < cutoff) continue
@@ -3386,12 +3436,12 @@ export class SessionManager {
     const seen = new Set<string>()
     for (const [id, live] of this.live) {
       if (live.prepared || live.record.archivedAt !== undefined) continue
-      if (!this.isListedOrigin(live.record.origin)) continue
+      if (!this.isListed(live.record)) continue
       seen.add(id)
     }
     for (const [id, record] of this.records) {
       if (seen.has(id) || record.archivedAt !== undefined) continue
-      if (!this.isListedOrigin(record.origin)) continue
+      if (!this.isListed(record)) continue
       seen.add(id)
     }
     return [...seen]
@@ -3423,7 +3473,7 @@ export class SessionManager {
       // 仅返回修订号严格大于 since 的会话；未登记 rev 的公开会话保守按已变更处理。
       if (rev !== undefined && rev <= since) continue
       const summary = this.summary(id)
-      if (!this.isListedOrigin(summary.origin)) continue
+      if (!this.isListed(summary)) continue
       if (key === null || pathKey(summary.projectPath, this.deps.platform) === key) {
         changed.push(summary)
       }
@@ -3444,14 +3494,16 @@ export class SessionManager {
     }
   }
 
-  /** 是否属于公开会话列表的来源（routine 与 task 在各自独立列表下展示）。 */
-  private isListedOrigin(origin: SessionSummary['origin'] | undefined): boolean {
-    return origin !== 'routine' && origin !== 'task'
+  /** 是否属于公开会话列表（routine 与 task 在各自独立列表下展示，侧聊只在所属会话旁展示）。 */
+  private isListed(record: SessionRecord | SessionSummary | undefined): boolean {
+    if (!record) return true
+    if (record.origin === 'routine' || record.origin === 'task') return false
+    return !('missing' in record ? record.side : this.sides.of(record))
   }
 
   /** 记录公开会话摘要变更的修订号；若此前有同 ID 墓碑（如回滚恢复）一并移除。 */
   private recordSummaryRevision(summary: SessionSummary): number | undefined {
-    if (!this.isListedOrigin(summary.origin)) return undefined
+    if (!this.isListed(summary)) return undefined
     const rev = ++this.listRev
     this.summaryRevs.set(summary.id, rev)
     const tombAt = this.removedLog.findIndex((item) => item.id === summary.id)
@@ -10998,8 +11050,13 @@ export class SessionManager {
       requestPermission: (request, signal) => this.requestPermission(live, request, signal),
       hasPermissionPlugins: () => this.pluginRequests.listening(live),
       checkPermissionPlugin: (request, signal) => this.pluginRequests.check(live, request, signal),
-      hasToolPlugins: () => this.pluginRequests.watching(live),
-      beforeTool: (request, signal) => this.pluginRequests.beforeTool(live, request, signal),
+      hasToolPlugins: () => this.sides.looksOnly(live) || this.pluginRequests.watching(live),
+      beforeTool: async (request, signal) => {
+        const aside = this.sides.looksOnly(live) ? this.sides.beforeTool(live, request) : null
+        if (aside && 'stop' in aside) return aside
+        if (!this.pluginRequests.watching(live)) return aside
+        return (await this.pluginRequests.beforeTool(live, request, signal)) ?? aside
+      },
       send: (text, options) => this.sendForUser(live, text, options),
       requeue: (items) => this.requeue(live, items),
       startMode: () => startModeIn(this.deps.settings(), record.agentId) ?? null,
@@ -11493,6 +11550,7 @@ export class SessionManager {
       ...(record.branchLeafId !== undefined ? { branchLeafId: record.branchLeafId } : {}),
       ...(providerLaunch ? { providerLaunch } : {}),
       ...(officialProviderIsolation ? { officialProviderIsolation: true } : {}),
+      ...(record.side ? { watchTools: true as const } : {}),
       ...(enforcePermissions ? { enforcePermissions: true } : {}),
       ...(enforcedPermissionMode ? { enforcedPermissionMode } : {}),
       ...(enforcedSessionGrants ? { enforcedSessionGrants: true } : {}),
@@ -12796,7 +12854,8 @@ export class SessionManager {
     extra?: Readonly<Record<string, Record<string, unknown>>>,
   ): void {
     const plugins = this.deps.plugins
-    if (!plugins?.wants(event) || live.replaying || live.record.origin !== 'user') return
+    if (!plugins?.wants(event) || live.replaying) return
+    if (live.record.origin !== 'user' || live.record.side) return
     plugins.emit(event, this.summary(live.id), payload, content, extra)
   }
 
@@ -23008,7 +23067,9 @@ export class SessionManager {
       if (
         !this.deps.agents.has(record.agentId) ||
         this.deps.agents.isDisabled?.(record.agentId) === true ||
-        record.worktree?.removed === 'branch'
+        record.worktree?.removed === 'branch' ||
+        // Its agent's own history starts with the conversation it was forked from.
+        record.side
       ) {
         const live = this.makeLive(record, true, 'closed')
         if (!stored) {
@@ -23523,6 +23584,7 @@ export class SessionManager {
     const { record } = live
     const expectedAgentId = record.agentId
     const expectedGeneration = live.handoffGeneration ?? 0
+    await this.sides.prepare(live)
     let own = live.thread.session.config
     await this.deps.agentProviders?.ensureAddedAgentConfig?.(record.agentId)
     await this.deps.agentProviders?.ensureOpenCodeProviderCached?.(record.agentId, record.provider)
@@ -23583,7 +23645,19 @@ export class SessionManager {
       }
       return undefined
     }
-    if (record.acpSessionId === '') {
+    const aside =
+      record.side && record.acpSessionId === '' && !record.carry
+        ? await this.sides.fork(live, runtime, {
+            fullAccess: resumeFullAccess,
+            ...(options?.signal ? { signal: options.signal } : {}),
+          })
+        : null
+    if (aside) {
+      this.adoptBridgeLease(live, aside.attach.providerLaunch)
+      this.stampConfig(record)
+      ;({ config, modelLevels, modelSpeeds } = aside.setup)
+      resumed = true
+    } else if (record.acpSessionId === '') {
       // An agent taking the session over that never had it, or a carried fork awaiting its first turn.
       let attach = await this.attachOptions(live.id, record, runtime, { freshPrefix: true })
       if (resumeFullAccess) attach = { ...attach, fullAccess: true }
@@ -25394,6 +25468,7 @@ export class SessionManager {
       this.saveIndex(live.id)
     }
     live.record.acpSessionId = setup.sessionId
+    this.sides.renewed(live.record)
     delete live.record.folderMoved
     live.startOver = false
     delete live.record.outsideTail
@@ -29889,35 +29964,7 @@ export class SessionManager {
         this.keepStart(record, sessionId)
         if (own) delete record.folders
         // A queued prompt, the attachments it holds, and the source's pin or archive stay with it.
-        delete record.bot
-        delete record.botDelivery
-        delete record.botResumedAt
-        delete record.startedBy
-        delete record.remoteStartedBy
-        delete record.turnOrigin
-        delete record.turnLevel
-        delete record.turnRole
-        delete record.botTurnRestore
-        delete record.queue
-        delete record.rewound
-        delete record.noForkRewind
-        delete record.carried
-        delete record.pinnedAt
-        delete record.pinScope
-        delete record.archivedAt
-        delete record.leftSubSessions
-        delete record.routine
-        delete record.task
-        delete record.stepAllowedPaths
-        delete record.stepPathBase
-        delete record.interrupted
-        delete record.sessionAlwaysAllow
-        delete record.botOutsideOnly
-        delete record.botDroppedCalls
-        delete record.waitingDecisions
-        delete record.memorySentAt
-        delete record.promptPrefixRef
-        delete record.promptPrefixSnapshot
+        dropNotForked(record)
         if (cut) delete record.branchLeafId
         if (record.earlier) {
           const keptIds = cut ? new Set(entries.map((entry) => entry.id)) : null
@@ -30165,7 +30212,7 @@ export class SessionManager {
   }
 
   /**
-   * Antigravity 历史消息点分叉的优雅降级实现：
+   * Antigravity 历史消息点分叉（以及不能分叉的智能体另开侧聊）的优雅降级实现：
    * 保留截至指定回复的完整对话条目、附件 blob、工作树选项与模型/模式配置，
    * 并在线程末尾标注上下文延续提示，待用户发送下一条消息时开启新会话并注入截断历史。
    */
@@ -30174,6 +30221,7 @@ export class SessionManager {
     entries: ThreadEntry[],
     worktree: 'new' | 'same',
     assertSourceStable?: () => void,
+    notice: 'forkCarried' | 'sideApart' = 'forkCarried',
   ): Promise<SessionSummary> {
     const kept = entries.filter((entry) => entry.kind !== 'subagent')
     while (kept.length > 0 && isForkCarriedNotice(kept[kept.length - 1])) kept.pop()
@@ -30213,46 +30261,7 @@ export class SessionManager {
     }
     this.keepStart(record, source.id)
     if (own) delete record.folders
-    for (const key of [
-      'bot',
-      'botDelivery',
-      'botResumedAt',
-      'startedBy',
-      'remoteStartedBy',
-      'turnOrigin',
-      'turnLevel',
-      'turnRole',
-      'botTurnRestore',
-      'continued',
-      'queue',
-      'rewound',
-      'noRewind',
-      'noForkRewind',
-      'carried',
-      'pinnedAt',
-      'pinScope',
-      'archivedAt',
-      'unarchivedAt',
-      'draftedOn',
-      'leftSubSessions',
-      'routine',
-      'task',
-      'stepAllowedPaths',
-      'stepPathBase',
-      'interrupted',
-      'sessionAlwaysAllow',
-      'botOutsideOnly',
-      'botDroppedCalls',
-      'waitingDecisions',
-      'promptPrefixRef',
-      'promptPrefixSnapshot',
-      'memorySentTo',
-      'systemPromptSentTo',
-      'memorySentAt',
-      'suggestRoute',
-    ] as const) {
-      delete record[key]
-    }
+    dropNotForked(record, NEW_CONVERSATION_DROPS)
     if (title === null) delete record.customTitle
     else record.customTitle = title
     const earlier = (source.record.earlier ?? [])
@@ -30279,8 +30288,8 @@ export class SessionManager {
           kind: 'notice',
           id: noticeId,
           severity: 'info',
-          title: t('notice.forkCarried.title'),
-          description: t('notice.forkCarried.description'),
+          title: t(`notice.${notice}.title`),
+          description: t(`notice.${notice}.description`),
           after: agentEntryBefore(live.thread),
         },
       },
@@ -30352,51 +30361,7 @@ export class SessionManager {
       }
       this.keepStart(record, source.id)
       if (own) delete record.folders
-      for (const key of [
-        'bot',
-        'botDelivery',
-        'botResumedAt',
-        'startedBy',
-        'remoteStartedBy',
-        'turnOrigin',
-        'turnLevel',
-        'turnRole',
-        'botTurnRestore',
-        'continued',
-        'queue',
-        'rewound',
-        'noRewind',
-        'noForkRewind',
-        'carried',
-        'branchLeafId',
-        'pinnedAt',
-        'pinScope',
-        'archivedAt',
-        'unarchivedAt',
-        'draftedOn',
-        'leftSubSessions',
-        'routine',
-        'task',
-        'stepAllowedPaths',
-        'stepPathBase',
-        'configDir',
-        'cache',
-        'model',
-        'config',
-        'suggestRoute',
-        'interrupted',
-        'sessionAlwaysAllow',
-        'botOutsideOnly',
-        'botDroppedCalls',
-        'waitingDecisions',
-        'memorySentAt',
-        'memorySentTo',
-        'systemPromptSentTo',
-        'promptPrefixRef',
-        'promptPrefixSnapshot',
-      ] as const) {
-        delete record[key]
-      }
+      dropNotForked(record, OTHER_AGENT_DROPS)
       if (title === null) delete record.customTitle
       else record.customTitle = title
       // The takeovers it keeps, none of whose sessions it resumes: they belong to the source.
@@ -31033,7 +30998,9 @@ export class SessionManager {
         const plan = slash ? null : unfinishedPlan(live.thread, turn.entryId)
         const lacks =
           slash || live.record.origin === 'subagent' ? null : mcpNote(live, turn.turnId, this.deps)
-        const notes = [lacks, plan].filter((note) => note !== null)
+        const beside = slash ? null : await this.sides.ahead(live, turn.entryId)
+        if (cancelledBeforePrompt()) return
+        const notes = [beside, lacks, plan].filter((note) => note !== null)
         let wire = [
           ...notes.map((note) => ({ type: 'text' as const, text: `${note}\n\n` })),
           ...carried,
@@ -37873,6 +37840,8 @@ export class SessionManager {
     if (live.turn && !live.turn.ended) this.noteTurnStreamActivity(live.turn)
     // The user already stopped this turn or closed the session: the request is moot.
     if (live.closing || live.turn?.cancelRequested) return Promise.resolve('cancelled')
+    const aside = this.sides.looksOnly(live) ? this.sides.answer(live, request) : null
+    if (aside) return Promise.resolve(aside)
     if (request.pluginChecked || !this.pluginRequests.listening(live)) {
       return this.askPermission(live, request, signal)
     }
@@ -39364,8 +39333,9 @@ export class SessionManager {
     value: string | boolean,
     opts?: { remember?: boolean },
   ): Promise<void> {
-    const remember = opts?.remember ?? true
     const before = this.live.get(sessionId)?.record ?? this.records.get(sessionId)
+    // What a side chat runs at is no choice for the next session.
+    const remember = (opts?.remember ?? true) && !before?.side
     if (before?.botOutsideOnly) {
       // Taken back before the change, so no call from outside comes in between.
       const live = await this.revive(sessionId)
@@ -40984,6 +40954,7 @@ export class SessionManager {
   private listedSubSessions(sessionId: string): SessionRecord[] {
     return this.children(sessionId).flatMap((child) => {
       if (child.origin === 'subagent') return this.listedSubSessions(child.id)
+      if (child.side) return []
       const listed = child.archivedAt === undefined && !this.live.get(child.id)?.prepared
       return listed ? [child] : []
     })
@@ -41104,7 +41075,8 @@ export class SessionManager {
     if (!record || record.origin === 'subagent' || this.live.get(sessionId)?.prepared) return null
     // The conversations of an account elsewhere are the user's, not other agents' to read.
     if (isExternalAgent(record.agentId)) return null
-    return this.toolSession(record)
+    const side = record.side ? { sideOf: record.side.of } : {}
+    return { ...this.toolSession(record), ...side }
   }
 
   /** The project's sessions and their sub-sessions, as the tools list them, newest first. */
@@ -41114,7 +41086,7 @@ export class SessionManager {
     const out: ToolSession[] = []
     for (const id of ids) {
       const info = this.sessionInfo(id)
-      if (!info || pathKey(info.projectPath, this.deps.platform) !== key) continue
+      if (!info || info.sideOf || pathKey(info.projectPath, this.deps.platform) !== key) continue
       out.push(info)
     }
     return out.sort((a, b) => b.updatedAt - a.updatedAt)
@@ -41126,7 +41098,7 @@ export class SessionManager {
     const out: ToolSession[] = []
     for (const id of ids) {
       const info = this.sessionInfo(id)
-      if (!info) continue
+      if (!info || info.sideOf) continue
       out.push(info)
     }
     return out.sort((a, b) => b.updatedAt - a.updatedAt)
@@ -44242,7 +44214,8 @@ export class SessionManager {
   }
 
   /**
-   * Every descendant below `sessionId` linked by `parentId` or `startedBy`, deepest first.
+   * Every descendant below `sessionId` linked by `parentId` or `startedBy`, deepest first, but no
+   * side chat, which runs on by itself.
    */
   cascadeDescendants(sessionId: string): SessionRecord[] {
     const visited = new Set<string>([sessionId])
@@ -44254,7 +44227,7 @@ export class SessionManager {
         for (const id of byParent) {
           if (visited.has(id)) continue
           const record = this.live.get(id)?.record ?? this.records.get(id)
-          if (!record || record.parentId !== parentId) continue
+          if (!record || record.parentId !== parentId || record.side) continue
           visited.add(id)
           visit(id)
           out.push(record)
@@ -46123,7 +46096,7 @@ export class SessionManager {
     if (record?.origin === 'task') this.deps.task?.current?.sessionGone(sessionId)
     this.resolveAutoFixTurn(sessionId, { ok: false, error: 'Session closed' })
     let rev: number | undefined
-    if (known && !prepared && this.isListedOrigin(record?.origin)) {
+    if (known && !prepared && this.isListed(record)) {
       const projectKey = record?.projectPath
         ? pathKey(record.projectPath, this.deps.platform)
         : null

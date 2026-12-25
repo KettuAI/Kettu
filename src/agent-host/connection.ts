@@ -68,6 +68,10 @@ export interface PermissionRequest {
    * has no single configured server: no lasting grant is offered or applied.
    */
   mcpTool?: { server: string; tool: string; rawInput?: unknown } | null
+  /** The agent's own name of the tool, from an agent whose names say more than its kind. */
+  toolName?: string
+  /** The call starts a subagent in a worktree of its own. */
+  isolated?: true
   /**
    * The agent does not wait for the answer, so its turn goes on or ends and the card stays until
    * the user answers it or the session closes.
@@ -834,6 +838,11 @@ export interface SessionOptions {
    * permissions through Kettu's extension hook).
    */
   enforcePermissions?: boolean
+  /**
+   * Every tool goes past `SessionTarget.beforeTool` although no plugin looks at any, for an agent
+   * that is told so as it starts: a side chat's.
+   */
+  watchTools?: true
   /**
    * Authoritative permission tier Kettu enforces inside the adapter's permission gate when
    * `enforcePermissions` is true and opt-in interactive permission modes are off (such as Pi
