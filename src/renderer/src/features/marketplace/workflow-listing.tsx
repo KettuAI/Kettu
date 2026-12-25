@@ -53,15 +53,16 @@ import {
   useCloudOffHere,
   useMarketplaceCatalogOffHere,
 } from '@renderer/features/settings/use-cloud-off-here'
-import { splitName } from '@renderer/features/session/composer/levels'
 import { useStepSpeedName } from '@renderer/features/session/new-session/step-speed-name'
 import { StepSpeedNote } from '@renderer/features/session/new-session/step-speed-note'
 import { Diff } from '@renderer/features/session/markdown'
+import { ModelWords } from '@renderer/features/agents/model-words'
 import { AgentMenu } from '@renderer/features/session/new-session/agent-menu'
 import { basename, fullTime, mediumAgo } from '@renderer/lib/format'
 import { errorCode, errorMessage } from '@renderer/lib/host'
 import { isWeb } from '@renderer/lib/platform'
 import { optionsOn, picksOf, useAgentOptionsStore } from '@renderer/stores/agent-options'
+import { pickNames } from '@renderer/features/session/new-session/workflow-picks'
 import { useHostModelProviders } from '@renderer/stores/agent-providers'
 import { agentName } from '@renderer/stores/agents'
 import { useHostScope } from '@renderer/stores/host-scope'
@@ -101,7 +102,6 @@ import {
   listingOrigin,
   missingTools,
   outcomeTarget,
-  pinNames,
   pinOf,
   pinValues,
   runsSteps,
@@ -1399,18 +1399,25 @@ function PinLabel({ pick }: { pick: StepPick }) {
   const others = useOtherHosts()
   const entry = useAgentOptionsStore((s) => optionsOn(s, hostId)[pick.agentId])
   const { providers } = useHostModelProviders(hostId)
-  const names = pinNames(entry, pick, providers)
+  const names = pickNames(entry, pick, providers)
   const levelName = useLevelName()
   const speed = useStepSpeedName(pick, hostId)
   const hostName = pick.host
     ? (others.find((h) => h.id === pick.host || h.name === pick.host)?.name ?? pick.host)
     : null
   return (
-    <span className="k-workflow-agent" title={agentName(pick.agentId, hostId)}>
+    <span
+      className="k-workflow-agent"
+      title={[agentName(pick.agentId, hostId), names.origin, names.model]
+        .filter(Boolean)
+        .join(' · ')}
+    >
       <AgentMark agent={pick.agentId} size={14} />
-      <span className="k-workflow-agent__model">
-        {names.model ? splitName(names.model)[1] : agentName(pick.agentId, hostId)}
-      </span>
+      <ModelWords
+        origin={names.origin}
+        name={names.model ?? agentName(pick.agentId, hostId)}
+        className="k-workflow-agent__model"
+      />
       {names.effort && (
         <span className="k-workflow-agent__effort">
           {levelName(pick.effort ?? names.effort, names.effort)}

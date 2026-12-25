@@ -325,6 +325,11 @@ function ModelBody({
         <span aria-hidden className="shrink-0 text-tertiary">
           ·
         </span>
+        {chip.model.providerName && (
+          <span className="min-w-0 shrink-9999 truncate text-small text-tertiary">
+            {chip.model.providerName}
+          </span>
+        )}
         <span className="min-w-0 truncate font-medium text-control-on">{chip.model.modelName}</span>
         {effortLabel && <span className="shrink-0 text-small text-secondary">{effortLabel}</span>}
       </span>

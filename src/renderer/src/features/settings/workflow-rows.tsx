@@ -87,7 +87,8 @@ import { BlockLine, ItemLine, PendingItemRow, RowLine, RowText, Thing } from './
 import { supportsModelProviders } from '@shared/agent-providers'
 import { clearedBoundProvidersFor, useHostModelProviders } from '@renderer/stores/agent-providers'
 import { useLevelName } from '@renderer/features/session/composer/level-name'
-import { modelGroups, modelName, pinnedValue, rowValue } from './model-picker-options'
+import { modelGroups, modelName, pinnedFace, pinnedValue, rowValue } from './model-picker-options'
+import { ModelRadioGroups } from './model-radio-groups'
 import { useApply } from './use-apply'
 import { changedAgents, changeWorkflowSettings } from './workflow-data'
 
@@ -170,18 +171,18 @@ export function DefaultStepAgentChoice({ label }: { label: string }) {
         agentId: pinned.agentId,
         providers: hostProviders,
         config: hostProviderConfigs[pinned.agentId],
+        account: agentsById[pinned.agentId]?.account,
         officialLabel: t('agents.modelProviders.officialDefault'),
       }
     : undefined
-  const shown = pinned
-    ? [
+  const face = pinned
+    ? pinnedFace(
         displayAgentName(pinned.agentId),
-        modelName(options[pinned.agentId], pinned.model, pinnedProviderCtx) ?? pinned.model,
-        pinned.effort ? levelName(pinned.effort) : null,
-      ]
-        .filter(Boolean)
-        .join(' · ')
-    : t(`agents.workflow.defaultStepAgent.${value.mode}`)
+        modelName(options[pinned.agentId], pinned.model, pinnedProviderCtx),
+        pinned.model,
+        pinned.effort && levelName(pinned.effort),
+      )
+    : { value: t(`agents.workflow.defaultStepAgent.${value.mode}`) }
 
   const pinnedAgentListed =
     pinned !== null && stepAgents.some((agent) => agent.id === pinned.agentId)
@@ -217,7 +218,7 @@ export function DefaultStepAgentChoice({ label }: { label: string }) {
         <DropdownMenuTrigger className="ui-ss-select k-select" aria-label={label}>
           <SelectFace
             mark={pinned ? <AgentMark agent={pinned.agentId} hostId={hostId} /> : undefined}
-            value={shown}
+            {...face}
           />
         </DropdownMenuTrigger>
         <DropdownMenuContent align="end" className="w-68">
@@ -249,6 +250,7 @@ export function DefaultStepAgentChoice({ label }: { label: string }) {
                   agentId: agent.id,
                   providers: hostProviders,
                   config: hostProviderConfigs[agent.id],
+                  account: agent.account,
                   officialLabel: t('agents.modelProviders.officialDefault'),
                 })
                 const cleared = clearedBoundProvidersFor(
@@ -292,31 +294,10 @@ export function DefaultStepAgentChoice({ label }: { label: string }) {
                             ))}
                           </DropdownMenuGroup>
                         )}
-                        {groups.map(({ key, group, showHeader, models }) => (
-                          <DropdownMenuGroup key={key}>
-                            {showHeader && <DropdownMenuLabel>{group}</DropdownMenuLabel>}
-                            {models.map((model) => {
-                              const rowTitle =
-                                model.rawModelId && model.rawModelId !== model.label
-                                  ? `${model.label} · ${model.rawModelId}`
-                                  : model.label
-                              return (
-                                <DropdownMenuRadioItem
-                                  key={model.value}
-                                  value={pinnedValue(agent.id, model.value)}
-                                  title={rowTitle}
-                                >
-                                  <span className="min-w-0 flex-1 truncate">{model.label}</span>
-                                  {model.disambiguator && (
-                                    <span className="max-w-32 shrink-0 truncate text-hint text-tertiary">
-                                      {model.disambiguator}
-                                    </span>
-                                  )}
-                                </DropdownMenuRadioItem>
-                              )
-                            })}
-                          </DropdownMenuGroup>
-                        ))}
+                        <ModelRadioGroups
+                          groups={groups}
+                          valueOf={(model) => pinnedValue(agent.id, model.value)}
+                        />
                         {groups.length === 0 && saved.length === 0 && cleared.length === 0 && (
                           <DropdownMenuItem disabled>
                             {t(

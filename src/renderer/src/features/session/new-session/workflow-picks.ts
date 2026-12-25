@@ -15,7 +15,7 @@ import {
   type StepPick,
 } from '@shared/workflow'
 import type { AgentId, ConfigOption } from '@shared/thread'
-import { shownChoice } from '@renderer/features/session/composer/model-list'
+import { ownModelName } from '@renderer/features/agents/model-origins'
 import { i18n } from '@renderer/lib/i18n'
 import { useAgentProvidersStore } from '@renderer/stores/agent-providers'
 import { resolveProviderChoiceEffortLabel, resolveProviderChoiceLabel } from './start-options'
@@ -46,18 +46,27 @@ function levelOption(
   return isSelect(option) ? option : undefined
 }
 
+/** What a pick shows of its model and effort, as far as known. */
+export interface PickNames {
+  model: string | null
+  /** Where the model comes from, before its name in one line. */
+  origin: string | null
+  effort: string | null
+}
+
 /** The names a pick shows: its model's and its effort's, as the agent lists them. */
 export function pickNames(
   entry: AgentOptions | undefined,
-  pick: StepPick,
+  pick: Pick<StepPick, 'agentId' | 'model' | 'effort'>,
   providers?: readonly ModelProvider[],
-): { model: string | null; effort: string | null } {
+): PickNames {
   const resolvedProviders =
     providers ?? useAgentProvidersStore.getState().byHost.__local__?.providers ?? []
   const providerModel = resolveProviderChoiceLabel(pick.model, resolvedProviders)
   if (providerModel) {
     return {
       model: providerModel.modelName,
+      origin: providerModel.origin || null,
       effort: resolveProviderChoiceEffortLabel(
         pick.agentId,
         pick.model,
@@ -66,19 +75,16 @@ export function pickNames(
       ),
     }
   }
-  const model = modelOption(entry)
-  const modelName =
-    pick.model === null
-      ? null
-      : model?.choices
-        ? (shownChoice(model.choices, pick.model)?.name ?? pick.model)
-        : pick.model
+  const named = pick.model && ownModelName(modelOption(entry)?.choices ?? [], pick.model)
   const level = levelOption(entry, pick.model)
-  const effortName =
-    pick.effort === null
-      ? null
-      : (level?.choices?.find((c) => c.value === pick.effort)?.name ?? pick.effort)
-  return { model: modelName, effort: effortName }
+  return {
+    model: named ? named.name : pick.model,
+    origin: (named && named.origin) || null,
+    effort:
+      pick.effort === null
+        ? null
+        : (level?.choices?.find((c) => c.value === pick.effort)?.name ?? pick.effort),
+  }
 }
 
 /** A workflow's name in the interface's language. */
