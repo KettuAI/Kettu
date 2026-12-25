@@ -9,6 +9,7 @@ import {
 } from '@shared/artifact-params'
 import { createArtifactTweakCoordinator, TWEAK_PARAMS_SAVE_MS } from '@shared/artifact-tweak-saver'
 import { PAGE_MAX, PAGE_MIN, type CanvasPage } from '@shared/canvas-doc'
+import { resolveGeometryNumber } from '@shared/numeric-input'
 import { Button } from '@renderer/components/affect/button'
 import { SegmentedControl } from '@renderer/components/affect/segmented-control'
 import { Switch } from '@renderer/components/ui/switch'
@@ -173,27 +174,19 @@ function FramePropertiesBody({
     if (trimmed !== page.name) onUpdateFrame?.(page, { name: trimmed })
   }
   const commitNum = (field: 'x' | 'y' | 'width' | 'height', raw: string, fallback: number) => {
-    const parsed = Number(raw)
-    if (!Number.isFinite(parsed)) {
-      const reset = String(Math.round(fallback))
-      if (field === 'x') setX(reset)
-      else if (field === 'y') setY(reset)
-      else if (field === 'width') setW(reset)
-      else setH(reset)
-      return
-    }
-    const clamped =
-      field === 'width' || field === 'height'
-        ? Math.max(PAGE_MIN, Math.min(PAGE_MAX, Math.round(parsed)))
-        : Math.round(parsed)
-    const nextStr = String(clamped)
-    if (field === 'x') setX(nextStr)
-    else if (field === 'y') setY(nextStr)
-    else if (field === 'width') setW(nextStr)
-    else setH(nextStr)
-    if (clamped !== Math.round(fallback)) onUpdateFrame?.(page, { [field]: clamped })
+    const result = resolveGeometryNumber(
+      raw,
+      fallback,
+      field === 'width' || field === 'height' ? { min: PAGE_MIN, max: PAGE_MAX } : undefined,
+    )
+    if (field === 'x') setX(result.text)
+    else if (field === 'y') setY(result.text)
+    else if (field === 'width') setW(result.text)
+    else setH(result.text)
+    if (result.changed) onUpdateFrame?.(page, { [field]: result.value })
   }
   const onEnterBlur = (event: React.KeyboardEvent<HTMLInputElement>) => {
+    if (event.nativeEvent.isComposing || event.keyCode === 229) return
     if (event.key === 'Enter') event.currentTarget.blur()
   }
 

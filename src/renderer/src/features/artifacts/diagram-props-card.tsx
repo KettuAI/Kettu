@@ -21,6 +21,7 @@ import {
   type NodeShape,
 } from '@shared/diagram/format'
 import type { AlignMode, EdgePatch } from '@shared/diagram/ops'
+import { resolveGeometryNumber } from '@shared/numeric-input'
 import { Icon } from '@renderer/components/affect/app-shell'
 import { Button } from '@renderer/components/affect/button'
 import { SegmentedControl } from '@renderer/components/affect/segmented-control'
@@ -314,17 +315,12 @@ function SingleNodePropertiesBody({
     if (text !== node.text) onUpdateNodeText(node.id, text)
   }
   const commitNum = (field: 'x' | 'y' | 'w' | 'h', raw: string, fallback: number) => {
-    const parsed = Number(raw)
-    if (!Number.isFinite(parsed)) {
-      const reset = String(Math.round(fallback))
-      if (field === 'x') setX(reset)
-      else if (field === 'y') setY(reset)
-      else if (field === 'w') setW(reset)
-      else setH(reset)
-      return
-    }
-    const rounded = Math.round(parsed)
-    if (rounded !== Math.round(fallback)) onUpdateNodeBox(node.id, { [field]: rounded })
+    const result = resolveGeometryNumber(raw, fallback)
+    if (field === 'x') setX(result.text)
+    else if (field === 'y') setY(result.text)
+    else if (field === 'w') setW(result.text)
+    else setH(result.text)
+    if (result.changed) onUpdateNodeBox(node.id, { [field]: result.value })
   }
   const onEnterBlur = (event: React.KeyboardEvent<HTMLInputElement>) => {
     if (event.nativeEvent.isComposing || event.keyCode === 229) return
