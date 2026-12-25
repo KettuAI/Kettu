@@ -82,7 +82,9 @@ export function heldElsewhere(projectPath: string, key: string, except: string):
 }
 
 /** Whether an open file currently holds unsaved edits or an in-flight save. */
-export function hasUnsavedEdits(file: { dirty: boolean; saving: boolean } | undefined): boolean {
+export function hasUnsavedEdits<T extends { dirty: boolean; saving: boolean }>(
+  file: T | undefined,
+): file is T {
   return Boolean(file && (file.dirty || file.saving))
 }
 

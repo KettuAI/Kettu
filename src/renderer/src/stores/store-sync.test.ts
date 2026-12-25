@@ -35827,6 +35827,7 @@ describe('renderer store async synchronization races', { timeout: 20_000 }, () =
         model: null,
         pinnedAt: null,
         archivedAt: null,
+        acpSessionId: null,
         ...overrides,
       }
     }
