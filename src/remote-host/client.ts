@@ -838,6 +838,8 @@ class HostLink {
   connection: HostConnection = { state: 'connecting' }
   private session: HostSession | null = null
   private trying: AbortController | null = null
+  /** Non-null while an explicit reconnect attempt is under way (dial or awaiting welcome). */
+  private manualAttempt: Promise<void> | null = null
   private timer: ReturnType<typeof setTimeout> | null = null
   private failures = 0
   private closed = false
@@ -1038,20 +1040,64 @@ class HostLink {
   }
 
   /**
+   * Explicitly retries an offline host right away, aborting any stalled automatic dial (or
+   * unwelcomed automatic session) without waking a host the user disconnected or a paused WSL
+   * host. Coalesces rapid calls while an explicit attempt is already in flight.
+   */
+  retryOffline(): Promise<void> {
+    this.askedPort = false
+    return this.runReconnect({ showRetrying: true })
+  }
+
+  /**
    * Tries at once a host not connected, a try under way given up for a fresh one, and asks the
    * daemon of a host added over SSH for its port again: after its route changed, Kettu there was
    * updated, or the user asked. Settles once the try did.
    */
-  async reconnectNow(): Promise<void> {
+  async reconnectNow(options?: { force?: boolean }): Promise<void> {
     this.askedPort = false
     if (this.host?.wsl) {
       return this.wakeWslNow()
     }
-    if (this.closed || this.session || this.paused) return
-    if (this.stoppedFor('removed', 'update_client', 'other_account')) return
+    await this.runReconnect({ force: options?.force, showRetrying: true })
+  }
+
+  private runReconnect(options: { force?: boolean; showRetrying?: boolean } = {}): Promise<void> {
+    if (this.closed || this.paused) return Promise.resolve()
+    if (this.host?.wsl && (this.wslPause !== null || this.wslMaintaining)) return Promise.resolve()
+    if (this.stoppedFor('removed', 'update_client', 'other_account')) return Promise.resolve()
+    if (this.session && (this.session.welcome !== null || this.taking !== null)) {
+      return Promise.resolve()
+    }
+    if (!options.force && this.manualAttempt) {
+      return this.manualAttempt
+    }
     this.failures = 0
     this.cancel()
-    await this.connect()
+    if (this.session && this.session.welcome === null && this.taking === null) {
+      this.drop()
+    }
+    if (options.showRetrying !== false && this.connection.state === 'offline') {
+      this.set({ ...this.connection, retrying: true })
+    }
+    const attempt = this.connect().finally(() => {
+      if (this.manualAttempt !== attempt) return
+      if (this.session && this.session.welcome === null && this.taking === null) return
+      this.manualAttempt = null
+      this.clearRetrying()
+    })
+    this.manualAttempt = attempt
+    return attempt
+  }
+
+  private clearRetrying(): void {
+    if (this.connection.state !== 'offline' || !this.connection.retrying) return
+    this.set({
+      state: 'offline',
+      ...(this.connection.relay ? { relay: this.connection.relay } : {}),
+      ...(this.connection.wslPaused ? { wslPaused: this.connection.wslPaused } : {}),
+      ...(this.connection.disconnected ? { disconnected: true } : {}),
+    })
   }
 
   /** The user asked for the host again, which also ends their own disconnect. */
@@ -1370,6 +1416,7 @@ class HostLink {
   private cancel(): void {
     if (this.timer) clearTimeout(this.timer)
     this.timer = null
+    this.manualAttempt = null
     this.trying?.abort()
     this.trying = null
   }
@@ -1379,6 +1426,7 @@ class HostLink {
     const session = this.session
     this.session = null
     this.taking = null
+    this.manualAttempt = null
     this.acks.pause()
     this.requests.detach()
     session?.close()
@@ -2173,6 +2221,7 @@ class HostLink {
   }
 
   private welcomed(session: HostSession, welcome: Welcome, askedResume: boolean): void {
+    this.manualAttempt = null
     const { hosts, now } = this.client.options
     const resumed = askedResume && this.resumeToken !== null && welcome.resumed !== undefined
     if (this.keptTimer) clearTimeout(this.keptTimer)
@@ -2540,6 +2589,7 @@ class HostLink {
   }
 
   private ended(session: HostSession, { welcomed, reason }: SessionEnd): void {
+    this.manualAttempt = null
     this.forwards.dropConnections()
     if (this.closed || this.paused) return
     this.acks.pause()
@@ -6283,7 +6333,7 @@ export class HostClient {
           'info',
           `Auto-healed relay for offline host ${known.id} from account discovery`,
         )
-        if (link) void link.reconnectNow()
+        if (link) void link.reconnectNow({ force: true })
       } else if (link?.connection.state === 'offline') {
         link.retry()
       }
@@ -6368,7 +6418,7 @@ export class HostClient {
           'info',
           `Auto-healed self-hosted relay for offline host ${known.id} from own-relay discovery`,
         )
-        if (link) void link.reconnectNow()
+        if (link) void link.reconnectNow({ force: true })
       } else if (link?.connection.state === 'offline') {
         link.retry()
       }
@@ -6809,9 +6859,9 @@ export class HostClient {
     for (const link of this.links.values()) link.wake()
   }
 
-  /** Retries hosts that are not currently connected, e.g. after a fresh relay token arrives. */
+  /** Retries hosts that are not currently connected, aborting stalled automatic dials. */
   retryOffline(): void {
-    for (const link of this.links.values()) link.retry()
+    for (const link of this.links.values()) void link.retryOffline()
   }
 
   async stop(): Promise<void> {
