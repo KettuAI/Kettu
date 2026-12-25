@@ -355,6 +355,9 @@
   display: flex;
   align-items: center;
   gap: 9px;
+  width: 100%;
+  min-width: 0;
+  overflow: hidden;
   height: calc(30px * var(--ui-scale));
   padding: 0 8px;
   border-radius: var(--radius-card);
@@ -388,6 +391,7 @@
   color: var(--text-secondary);
 }
 .kettu-host-menu__name {
+  flex: 1 1 auto;
   min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
@@ -398,11 +402,19 @@
   flex: none;
   align-items: center;
   gap: 8px;
+  min-width: 0;
   margin-left: auto;
   padding-left: 12px;
   font-size: var(--text-small);
   color: var(--text-tertiary);
   white-space: nowrap;
+}
+.kettu-host-menu__end--truncate {
+  display: block;
+  max-width: 50%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  text-align: right;
 }
 .kettu-host-menu__route,
 .kettu-host-menu__acts,

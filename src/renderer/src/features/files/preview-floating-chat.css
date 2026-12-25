@@ -301,13 +301,14 @@
 .kfc-msg--user {
   align-self: flex-end;
   max-width: 84%;
+  min-width: 0;
   padding: 6px 10px;
   border-radius: calc(var(--radius) * 1.5);
   background: var(--bg-subtle);
   border: var(--hairline) solid var(--border-subtle);
   color: var(--text-primary);
   white-space: pre-wrap;
-  word-break: break-word;
+  overflow-wrap: anywhere;
 }
 
 .kfc-msg--agent {

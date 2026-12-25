@@ -135,7 +135,9 @@ const COLLAPSED_HEIGHT = 300
 const IMAGE = 'max-h-40 max-w-60 rounded-lg object-cover shadow-card'
 // Inline-flex removes the button's inner line-box strut so wrapped chips share the exact
 // height and `align-middle` + `mb-0.5` optical lift of unwrapped `ChipView` pills.
-const SENT_CHIP_BOX = 'mx-0.5 mb-0.5 inline-flex max-w-full items-center align-middle select-none'
+// Subtract the `mx-0.5` margins from `100%` so long chips never clip inside narrow bubbles.
+const SENT_CHIP_BOX =
+  'mx-0.5 mb-0.5 inline-flex max-w-[calc(100%-0.25rem)] items-center align-middle select-none'
 const SENT_CHIP_BUTTON = `${SENT_CHIP_BOX} rounded-[7px] outline-none focus-visible:focus-ring`
 
 /**
@@ -799,8 +801,8 @@ function ChipText({
       ].filter(Boolean)
       return (
         <>
-          <span title={tooltipLines.join('\n')} className="select-none">
-            <ChipView chip={chip} surface />
+          <span title={tooltipLines.join('\n')} className={SENT_CHIP_BOX}>
+            <ChipView chip={chip} surface className="mx-0 mb-0 min-w-0" />
           </span>
           <span className="sr-only">{formatModelMentionInlineMarker(m)}</span>
         </>
@@ -842,8 +844,8 @@ function ChipText({
             <ChipView chip={chip} surface className="mx-0 mb-0 min-w-0" />
           </button>
         ) : (
-          <span aria-hidden className="select-none">
-            <ChipView chip={chip} surface />
+          <span aria-hidden className={SENT_CHIP_BOX}>
+            <ChipView chip={chip} surface className="mx-0 mb-0 min-w-0" />
           </span>
         )}
         <span aria-hidden={open ? true : undefined} className="sr-only">
@@ -856,7 +858,9 @@ function ChipText({
     <div className="min-w-0" data-selectable="">
       <SessionIdContext value={sessionId ?? null}>
         {markdown ? (
-          <PartBoundary fallback={<div className="whitespace-pre-wrap">{text}</div>}>
+          <PartBoundary
+            fallback={<div className="min-w-0 whitespace-pre-wrap wrap-anywhere">{text}</div>}
+          >
             <SentMarkdown text={text} context={context} renderChip={renderChip} />
           </PartBoundary>
         ) : (
