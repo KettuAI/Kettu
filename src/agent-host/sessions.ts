@@ -617,6 +617,7 @@ import type {
   ToolSwitchAgentParams,
 } from './session-tools/types'
 import { resumeFailure, sessionGone, type ResumeFailure } from './resume-failure'
+import { loadSessionQuietly, resumeOrAgyLoad } from './sessions/quiet-load'
 import { classifySessionFailure } from './session-failure'
 import {
   defaultMode,
@@ -23499,11 +23500,17 @@ export class SessionManager {
       if (options?.signal) attach = { ...attach, signal: options.signal }
       try {
         if (live.startOver) throw startedOver(record.acpSessionId)
-        const setup = await connection.resumeSession(
-          record.acpSessionId,
-          resolvedCwd ?? (await this.cwdOf(live)),
+        const setup = await resumeOrAgyLoad({
+          live,
+          connection,
+          cwd: resolvedCwd ?? (await this.cwdOf(live)),
           attach,
-        )
+          canLoad: caps.loadSession,
+          agentName: this.deps.agents.name(record.agentId),
+          now: () => this.now(),
+          otherConfig: (err) => this.otherConfig(live, err),
+          log: (level, message) => this.deps.diagnostics.log(level, message),
+        })
         if (isOmp && setup.modelFallback?.detached) {
           attach.providerLaunch?.bridgeLease?.release()
           const recoveredOmp = await this.recoverOmpAttachModelRestore({
@@ -25246,38 +25253,18 @@ export class SessionManager {
   }
 
   /** `session/load` with its replay going nowhere, since the thread is already here. */
-  private async loadQuietly(
+  private loadQuietly(
     live: Live,
     connection: AgentConnection,
     attach: SessionOptions,
   ): Promise<SessionSetup> {
-    const { record } = live
-    const scratch = threadFromSnapshot({ session: live.thread.session, entries: [], seq: 0 })
-    let counter = 0
-    const quiet: SessionTarget = {
-      context: () => ({
-        thread: scratch,
-        hasEntry: (id) => id in scratch.byId,
-        replaying: true,
-        cancelling: false,
-        scope: newTurnScope(),
-        now: this.now(),
-        nextId: () => `q:${++counter}`,
-        sessionIdFor: () => null,
-      }),
-      apply: () => {},
-      requestPermission: () => Promise.resolve('cancelled'),
-      send: () => {},
-      startMode: () => null,
-    }
-    connection.register(record.acpSessionId, quiet)
-    try {
-      return await connection.loadSession(record.acpSessionId, workDir(record), attach)
-    } finally {
-      connection.unregister(record.acpSessionId, quiet)
-      // Updates after the replay wait for the session, which attaches once its values are set.
-      connection.reopen(record.acpSessionId)
-    }
+    return loadSessionQuietly({
+      live,
+      connection,
+      cwd: workDir(live.record),
+      attach,
+      now: () => this.now(),
+    })
   }
 
   contextEstimates(sessionId: string): Promise<ContextEstimates | null> {

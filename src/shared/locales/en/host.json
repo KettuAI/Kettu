@@ -68,6 +68,7 @@
     "attachmentUnreadable": "Kettu can't read {{name}}.",
     "attachmentDenied": "Kettu isn't allowed to read {{name}}.",
     "otherConfigFolder": "This session was started with the configuration folder {{path}}, which its agent no longer uses, so it cannot continue here.",
+    "agyLoadFallbackFailed": "{{agent}} could not resume this session, and reloading it with session/load also failed: {{reason}}",
     "topLevelOnly": "Only a top-level session can be pinned",
     "cannotArchive": "This session cannot be archived on its own",
     "archived": "This session is archived",
