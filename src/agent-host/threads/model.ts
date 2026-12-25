@@ -320,6 +320,8 @@ export interface ThreadWrite {
   keepBlobs?: string[]
   /** Requests a passive WAL checkpoint right after commit so main DB stays synced before search indexing. */
   checkpoint?: boolean
+  /** Refuses the write with `conflict` when a non-empty thread is already stored for this session. */
+  expectEmpty?: boolean
 }
 
 export interface StoredBlob {

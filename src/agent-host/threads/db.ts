@@ -2643,6 +2643,12 @@ export class ThreadDb {
           sql.deleteThread.run(sessionId)
         }
         const stored = change.replace ? undefined : prior
+        if (change.expectEmpty && !change.replace && stored && Number(stored.next_pos) > 0) {
+          throw new ThreadDbError(
+            `Refusing to overwrite non-empty stored thread of session ${sessionId} from an empty live session`,
+            'conflict',
+          )
+        }
         let nextPos = Number(stored?.next_pos ?? 0)
         for (const { pos } of change.entries) nextPos = Math.max(nextPos, pos + 1)
         const session = change.session

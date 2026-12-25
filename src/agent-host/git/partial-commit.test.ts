@@ -181,13 +181,15 @@ describe('git partial-file commit, amend, and commit context (#11097)', () => {
     expect(remaining.changes).toHaveLength(2)
   })
 
-  it('preserves CRLF line endings and missing final line endings byte-for-byte', async () => {
-    const cases: Array<{ label: string; eol: '\n' | '\r\n'; trailingEol: boolean }> = [
-      { label: 'CRLF with trailing EOL', eol: '\r\n', trailingEol: true },
-      { label: 'LF without final EOL', eol: '\n', trailingEol: false },
-      { label: 'CRLF without final EOL', eol: '\r\n', trailingEol: false },
-    ]
-    for (const c of cases) {
+  const lineEndingCases: Array<{ label: string; eol: '\n' | '\r\n'; trailingEol: boolean }> = [
+    { label: 'CRLF with trailing EOL', eol: '\r\n', trailingEol: true },
+    { label: 'LF without final EOL', eol: '\n', trailingEol: false },
+    { label: 'CRLF without final EOL', eol: '\r\n', trailingEol: false },
+  ]
+
+  it.each(lineEndingCases)(
+    'preserves CRLF line endings and missing final line endings byte-for-byte ($label)',
+    async (c) => {
       const oldLines = ['a', 'b', 'c', 'd', 'e', 'f', 'g']
       const newLines = ['A', 'b', 'c', 'D', 'e', 'f', 'G']
       const fixture = await createRepoFixture({
@@ -238,8 +240,8 @@ describe('git partial-file commit, amend, and commit context (#11097)', () => {
       )
       expect(await readFile(path.join(fixture.repo, 'file.txt'), 'utf8'), c.label).toBe(diskText)
       expect(gitSync(fixture.repo, 'diff', '--cached')).toBe('')
-    }
-  })
+    },
+  )
 
   it('commits a new untracked file in part, both with HEAD and in an unborn repository', async () => {
     // 1. Existing repository with commits + new untracked file (missing final newline too).
