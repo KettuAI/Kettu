@@ -11,10 +11,12 @@ describe('createRedactor', () => {
       'pat github_pat_11ABCDEFG0123456789_abcdefghij',
       'aws AKIAABCDEFGHIJKLMNOP',
       'jwt eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjM0NTYifQ.abcdefghijklmnop',
+      'prefixed sess-eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjM0NTYifQ.abcdefghijklmnop',
     ].join('\n')
     const out = redact(text)
     expect(out).not.toMatch(/sk-ant|ghp_|github_pat_|AKIA|eyJ/)
-    expect(out.split(REDACTED)).toHaveLength(6)
+    expect(out.split(REDACTED)).toHaveLength(7)
+    expect(out).toContain(`prefixed sess-${REDACTED}`)
   })
 
   it('masks authorization headers and bearer tokens', () => {
@@ -106,6 +108,9 @@ describe('createRedactor', () => {
   it('masks the password in a URL', () => {
     expect(redact('git clone https://ann:pa55word@example.com/repo.git')).toBe(
       `git clone https://ann:${REDACTED}@example.com/repo.git`,
+    )
+    expect(redact('curl -xhttp://user:pw12345@proxy:8080 https://example.com')).toBe(
+      `curl -xhttp://user:${REDACTED}@proxy:8080 https://example.com`,
     )
   })
 
@@ -398,6 +403,7 @@ describe('createRedactor', () => {
     const oneMb = 1024 * 1024
     const oneMbInputs = [
       'a-'.repeat(oneMb / 2),
+      `${'a-'.repeat(oneMb / 2)} curl -xhttp://user:pw12345@proxy:8080`,
       'token-'.repeat(Math.ceil(oneMb / 6)),
       'cookie-'.repeat(Math.ceil(oneMb / 7)),
       'eyJaaaaaaaaaa-'.repeat(Math.ceil(oneMb / 14)),
@@ -412,7 +418,12 @@ describe('createRedactor', () => {
       if (line.includes('"abc123456789"')) {
         expect(out).not.toContain('abc123456789')
       }
+      if (line.includes('pw12345')) {
+        expect(out).not.toContain('pw12345')
+      }
     }
+    const longJwtPrefix = `${'eyJaaaaaaaaaa-'.repeat(5000)}.eyJaaaaaaaaaa.tail12345678`
+    expect(redact(longJwtPrefix)).toContain(REDACTED)
     expect(performance.now() - started).toBeLessThan(1500)
   })
 })

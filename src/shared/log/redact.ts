@@ -16,8 +16,8 @@ const COOKIE_HEADER_KEY = /(?:set[_ -]?cookie|cookies?)\b(\\"|["'])?\s*([:=])\s*
 const API_KEY = /\bsk-[A-Za-z0-9_-]{16,}/g
 const GITHUB_TOKEN = /\b(?:gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,})/g
 const AWS_KEY = /\b(?:AKIA|ASIA)[0-9A-Z]{16}\b/g
-const JWT = /(?<![A-Za-z0-9_-])eyJ[A-Za-z0-9_-]{8,}\.eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}/g
-const URL_PASSWORD = /(?<![A-Za-z0-9+.-])([a-z][a-z0-9+.-]{0,31}:\/\/[^\s:/@"']+:)[^\s@/"']+@/gi
+const JWT = /\beyJ[A-Za-z0-9_-]{8,2048}\.eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}/g
+const URL_PASSWORD = /\b([a-z][a-z0-9+.-]{0,31}:\/\/[^\s:/@"']+:)[^\s@/"']+@/gi
 // Secret-like keywords inside key names, scanned linearly with suffix and `:`/`=` checks so long
 // hyphenated or repeated tokens cannot trigger quadratic backtracking.
 const NAMED_SECRET_WORD =
@@ -473,12 +473,11 @@ export function createRedactor(options: RedactorOptions = {}): Redactor {
       .replace(BEARER, (_, scheme: string) => `${scheme} ${REDACTED}`)
     out = redactKeyValues(out, AUTH_HEADER_KEY, UNQUOTED_AUTH_VALUE, true)
     out = redactCookieValues(out)
-    out = out
-      .replace(API_KEY, REDACTED)
-      .replace(GITHUB_TOKEN, REDACTED)
-      .replace(AWS_KEY, REDACTED)
-      .replace(JWT, REDACTED)
-      .replace(URL_PASSWORD, (_, prefix: string) => `${prefix}${REDACTED}@`)
+    out = out.replace(API_KEY, REDACTED).replace(GITHUB_TOKEN, REDACTED).replace(AWS_KEY, REDACTED)
+    if (out.includes('.eyJ')) out = out.replace(JWT, REDACTED)
+    if (out.includes('://') && out.includes('@')) {
+      out = out.replace(URL_PASSWORD, (_, prefix: string) => `${prefix}${REDACTED}@`)
+    }
     out = redactNamedSecretValues(out)
     out = redactKeyValues(out, BOUNDED_AUTH_KEY, UNQUOTED_AUTH_VALUE, true)
     out = redactKeyValues(out, BOUNDED_SESSION_KEY, UNQUOTED_SECRET_VALUE, false)
