@@ -26,6 +26,7 @@ function resolveStartConfig(
       entry?.noLevels,
       entry?.speeds,
       entry?.noSpeeds,
+      entry?.rememberedEfforts,
     )
   }
   return entry ? startConfig(entry, picks, { startMode: true, inheritedMode }) : null

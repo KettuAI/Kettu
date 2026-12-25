@@ -4225,6 +4225,201 @@ describe('renderer store async synchronization races', { timeout: 20_000 }, () =
       preparedMod.sessionStarted(null, 'codex', 'final-session')
     })
 
+    it('uses per-model rememberedEfforts per host, keeps unsupported fallback at model default, and handles legacy hosts without rememberedEfforts (#10227)', async () => {
+      const optionsMod = await import('./agent-options')
+      const preparedMod = await import('@renderer/features/session/new-session/prepared')
+      const startOptionsMod = await import('@renderer/features/session/new-session/start-options')
+      const roleChoiceMod = await import('@renderer/features/session/new-session/role-choice')
+
+      const models: ConfigOption = {
+        id: 'model',
+        name: 'Model',
+        category: 'model',
+        type: 'select',
+        value: 'model-a',
+        choices: [
+          { value: 'model-a', name: 'Model A' },
+          { value: 'model-b', name: 'Model B' },
+          { value: 'model-c', name: 'Model C' },
+        ],
+      }
+      const wideEffort = (value = 'medium'): ConfigOption => ({
+        id: 'effort',
+        name: 'Effort',
+        category: 'thought_level',
+        type: 'select',
+        value,
+        choices: [
+          { value: 'low', name: 'Low' },
+          { value: 'medium', name: 'Medium' },
+          { value: 'high', name: 'High' },
+          { value: 'xhigh', name: 'XHigh' },
+        ],
+      })
+      const narrowEffort = (value = 'medium'): ConfigOption => ({
+        id: 'effort',
+        name: 'Effort',
+        category: 'thought_level',
+        type: 'select',
+        value,
+        choices: [
+          { value: 'low', name: 'Low' },
+          { value: 'medium', name: 'Medium' },
+          { value: 'high', name: 'High' },
+        ],
+      })
+
+      const localEntry = {
+        agentId: 'claude-code' as const,
+        config: [models, wideEffort('medium')],
+        levels: {
+          'model-a': wideEffort('medium'),
+          'model-b': narrowEffort('medium'),
+          'model-c': wideEffort('medium'),
+        },
+        remembered: { model: 'model-a' },
+        rememberedEfforts: {
+          'model-a': 'xhigh',
+          'model-b': 'xhigh', // unsupported on narrow model-b -> must fall back to default medium, NOT clamped high
+        },
+        observedAt: 1,
+      }
+      const remoteEntry = {
+        ...localEntry,
+        rememberedEfforts: { 'model-a': 'low' },
+      }
+      const legacyRemoteEntry = {
+        agentId: 'claude-code' as const,
+        config: [models, wideEffort('medium')],
+        levels: {
+          'model-a': wideEffort('medium'),
+          'model-b': narrowEffort('medium'),
+        },
+        remembered: { model: 'model-a', effort: 'xhigh' },
+        // Old host has no rememberedEfforts field at all.
+        observedAt: 1,
+      }
+
+      // 1. Local host restores xhigh on model-a, falls back to default medium (not high) on model-b,
+      // and leaves model-c (never saved) at its default medium.
+      expect(
+        startOptionsMod.startConfig(localEntry, { model: 'model-a' }).find((o) => o.id === 'effort')
+          ?.value,
+      ).toBe('xhigh')
+      expect(
+        startOptionsMod.startConfig(localEntry, { model: 'model-b' }).find((o) => o.id === 'effort')
+          ?.value,
+      ).toBe('medium')
+      expect(
+        startOptionsMod.startConfig(localEntry, { model: 'model-c' }).find((o) => o.id === 'effort')
+          ?.value,
+      ).toBe('medium')
+
+      // Untouched model switch omits effort from startValues so the host does not save a default as manual.
+      expect(startOptionsMod.startValues(localEntry, { model: 'model-c' })).toEqual({
+        model: 'model-c',
+      })
+      // Explicit user pick on model-c IS emitted in startValues even when it equals the default.
+      expect(
+        startOptionsMod.startValues(localEntry, { model: 'model-c', effort: 'medium' }),
+      ).toEqual({
+        model: 'model-c',
+        effort: 'medium',
+      })
+
+      // 2. Remote host uses its own rememberedEfforts (low on model-a), independent of local (xhigh).
+      optionsMod.useAgentOptionsStore.setState({
+        loaded: true,
+        byId: { 'claude-code': localEntry },
+        hosts: {
+          'remote-new': { 'claude-code': remoteEntry },
+          'remote-legacy': { 'claude-code': legacyRemoteEntry },
+        },
+        picks: {},
+        prepared: null,
+      })
+      const remoteOpts = optionsMod.optionsOn(
+        optionsMod.useAgentOptionsStore.getState(),
+        'remote-new',
+      )['claude-code']!
+      expect(
+        startOptionsMod.startConfig(remoteOpts, { model: 'model-a' }).find((o) => o.id === 'effort')
+          ?.value,
+      ).toBe('low')
+
+      // 3. Legacy remote host without rememberedEfforts behaves identically to before without error.
+      const legacyOpts = optionsMod.optionsOn(
+        optionsMod.useAgentOptionsStore.getState(),
+        'remote-legacy',
+      )['claude-code']!
+      expect(
+        startOptionsMod.startConfig(legacyOpts, { model: 'model-a' }).find((o) => o.id === 'effort')
+          ?.value,
+      ).toBe('xhigh')
+      expect(
+        startOptionsMod.startConfig(legacyOpts, { model: 'model-b' }).find((o) => o.id === 'effort')
+          ?.value,
+      ).toBe('high')
+      expect(
+        startOptionsMod
+          .preparedConfig(
+            [models, wideEffort('xhigh')],
+            legacyOpts.levels,
+            { model: 'model-b' },
+            undefined,
+            undefined,
+            undefined,
+            legacyOpts.rememberedEfforts,
+          )
+          .find((o) => o.id === 'effort')?.value,
+      ).toBe('medium')
+
+      // 4. Role suggestions send remember: false so they do not overwrite manual effort preferences.
+      const sentCalls: Array<{ method: string; params: unknown }> = []
+      hostMock.mockImplementation((method: string, params: unknown) => {
+        sentCalls.push({ method, params })
+        if (method === 'sessions.prepare') {
+          return Promise.resolve(
+            makePreparedSummary('prep-role-1', 'claude-code', [models, wideEffort('xhigh')]),
+          )
+        }
+        return Promise.resolve(undefined)
+      })
+      await preparedMod.prepare({
+        hostId: null,
+        agentId: 'claude-code',
+        projectPath: '/project',
+        parentId: null,
+      })
+      roleChoiceMod.applyRole(
+        {
+          ref: 'reviewer',
+          name: 'reviewer',
+          title: 'Reviewer',
+          instructions: 'Review',
+          suggests: { effort: 'low' },
+          needs: {},
+          source: 'user',
+        } as never,
+        'claude-code',
+        [{ id: 'claude-code' }],
+        null,
+        [models, wideEffort('xhigh')],
+      )
+      await preparedMod.settleOptions(null, 'claude-code')
+      expect(sentCalls.find((c) => c.method === 'sessions.setConfigOption')).toEqual({
+        method: 'sessions.setConfigOption',
+        params: {
+          sessionId: 'prep-role-1',
+          optionId: 'effort',
+          value: 'low',
+          remember: false,
+        },
+      })
+      preparedMod.sessionStarted(null, 'claude-code', 'final-role-session')
+      roleChoiceMod.roleStarted()
+    })
+
     it('exposes and propagates Codex collaboration_mode picks on New session before the first message (#7024)', async () => {
       const optionsMod = await import('./agent-options')
       const preparedMod = await import('@renderer/features/session/new-session/prepared')

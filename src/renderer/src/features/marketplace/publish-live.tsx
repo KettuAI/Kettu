@@ -18,6 +18,7 @@ import { ItemTile } from './tiles'
 export function PublishLiveDialog({
   result,
   version,
+  minKettuVersion = null,
   onDone,
   onView,
   more = false,
@@ -25,6 +26,8 @@ export function PublishLiveDialog({
   result: PublishResult
   /** The version that was published, which a held one is not yet. */
   version: string
+  /** Minimum Kettu version required by this version (e.g. workflow with `limits.parallel`). */
+  minKettuVersion?: string | null
   onDone: () => void
   onView: () => void
   /** Another picked item is reviewed next, which Done goes on to. */
@@ -88,6 +91,13 @@ export function PublishLiveDialog({
             <div className="pf-live__findings">
               <FindingsList findings={findings} compact />
             </div>
+          )}
+          {link && (minKettuVersion ?? result.minKettuVersion) && (
+            <p className="text-small text-secondary">
+              {t('marketplace:share.workflowMinKettuInline', {
+                version: minKettuVersion ?? result.minKettuVersion,
+              })}
+            </p>
           )}
           {link && (
             <div className="pf-live__link">

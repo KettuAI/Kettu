@@ -11989,10 +11989,10 @@ export class AgentHost {
         return this.userSends.run(sessionId, () => sessions.resumeQueue(sessionId))
       },
       'sessions.blob': ({ sessionId, hash }) => sessions.blob(sessionId, hash),
-      'sessions.setConfigOption': ({ sessionId, optionId, value }) => {
+      'sessions.setConfigOption': ({ sessionId, optionId, value, remember }) => {
         sessions.assertUserWritable(sessionId)
-        sessions.pluginRouting.userPicked(sessionId)
-        return sessions.setConfigOption(sessionId, optionId, value)
+        if (remember !== false) sessions.pluginRouting.userPicked(sessionId)
+        return sessions.setConfigOption(sessionId, optionId, value, { remember })
       },
       'sessions.refreshModels': ({ sessionId }) => sessions.refreshModels(sessionId),
       'sessions.applyMcp': ({ sessionId }) => {

@@ -1491,6 +1491,107 @@ steps:
     expect(branches().filter((s) => s === 'queued')).toHaveLength(1)
   })
 
+  it('honors limits.parallel: 1 (serial) and limits.parallel: 5, capped by the global working-steps limit', async () => {
+    const makeWideSix = (parallel: number) => `format: 2
+name: Wide six (${parallel})
+limits:
+  parallel: ${parallel}
+steps:
+  - id: split
+    name: Split
+    prompt: Split into six.
+    next: [a, b, c, d, e, f]
+  - id: a
+    name: A
+    prompt: A.
+    next: join
+  - id: b
+    name: B
+    prompt: B.
+    next: join
+  - id: c
+    name: C
+    prompt: C.
+    next: join
+  - id: d
+    name: D
+    prompt: D.
+    next: join
+  - id: e
+    name: E
+    prompt: E.
+    next: join
+  - id: f
+    name: F
+    prompt: F.
+    next: join
+  - id: join
+    name: Join
+    prompt: Combine all branches.
+    next: done
+`
+    const sixPicks = ['a', 'b', 'c', 'd', 'e', 'f'].map((step) => ({
+      step,
+      agent: 'claude-code' as const,
+      model: 'sonnet',
+      effort: null,
+      reason: 'branch',
+    }))
+
+    // 1. limits.parallel: 1 runs strictly 1 branch at a time even when global limit is 6.
+    const hSerial = await harness({
+      workflows: { serial: makeWideSix(1) },
+      workingLimit: () => 6,
+    })
+    const serialTask = await hSerial.start('serial')
+    const serialSplit = hSerial.sessionOf(serialTask.id, 'split')
+    await hSerial.engine.report(serialSplit, done)
+    await hSerial.engine.pick(serialSplit, sixPicks)
+    await hSerial.settle()
+    const serialStates = () =>
+      hSerial.engine
+        .get(serialTask.id)
+        .rounds.filter((r) => r.stepId !== 'split')
+        .map((r) => r.state)
+    expect(serialStates().filter((s) => s === 'working')).toHaveLength(1)
+    expect(serialStates().filter((s) => s === 'queued')).toHaveLength(5)
+
+    // Completing the running branch starts the next single branch.
+    const firstBranchSession = hSerial.sessionOf(serialTask.id, 'a')
+    await hSerial.engine.report(firstBranchSession, done)
+    await hSerial.settle()
+    expect(serialStates().filter((s) => s === 'done')).toHaveLength(1)
+    expect(serialStates().filter((s) => s === 'working')).toHaveLength(1)
+    expect(serialStates().filter((s) => s === 'queued')).toHaveLength(4)
+
+    // 2. limits.parallel: 5 runs 5 branches at once when global limit >= 5, and is capped when global limit < 5.
+    let globalLimit = 2
+    const hFive = await harness({
+      workflows: { five: makeWideSix(5) },
+      workingLimit: () => globalLimit,
+    })
+    const fiveTask = await hFive.start('five')
+    const fiveSplit = hFive.sessionOf(fiveTask.id, 'split')
+    await hFive.engine.report(fiveSplit, done)
+    await hFive.engine.pick(fiveSplit, sixPicks)
+    await hFive.settle()
+    const fiveStates = () =>
+      hFive.engine
+        .get(fiveTask.id)
+        .rounds.filter((r) => r.stepId !== 'split')
+        .map((r) => r.state)
+    // Global limit 2 caps workflow limits.parallel: 5 to 2 active branches.
+    expect(fiveStates().filter((s) => s === 'working')).toHaveLength(2)
+    expect(fiveStates().filter((s) => s === 'queued')).toHaveLength(4)
+
+    // Raising global limit to 8 lets the task expand up to its own limits.parallel: 5 (leaving 1 queued).
+    globalLimit = 8
+    hFive.engine.limitChanged()
+    await hFive.settle()
+    expect(fiveStates().filter((s) => s === 'working')).toHaveLength(5)
+    expect(fiveStates().filter((s) => s === 'queued')).toHaveLength(1)
+  })
+
   it('keeps what steps hand over and the conversation a task started from, and tells it at the end', async () => {
     const h = await harness({
       workflows: { ship: SHIP },

@@ -37,11 +37,20 @@ import {
   type ReportPendingWork,
 } from '@shared/host-dispatch'
 import type { PermissionRelay } from '@shared/plugin-channels'
+import { effectiveEffortOf, modelHasNoLevels } from '@shared/effort'
 import {
-  effectiveEffortOf,
-  modelHasNoLevels,
-  reconcileThoughtLevelForModelSwitch,
-} from '@shared/effort'
+  applyRememberedEffortStart,
+  buildMergedTakeoverValues,
+  collectRoleEffortSkipKeys,
+  hasExplicitThoughtLevelOption,
+  needsRememberUpdate,
+  overlayPendingModelSwitch,
+  reconcileLiveModelSwitch,
+  reconcileModelConfig,
+  rememberedEffortForModelSwitch,
+  rememberMetaFor,
+  restoreBaseThoughtLevel,
+} from './sessions/remembered-efforts'
 import { isSpeedOption, modelHasNoSpeeds } from '@shared/speed-option'
 import { isBotRoutineTitle } from '@shared/prompt-headers'
 import { decideForkSuggestion, FORK_SUGGESTION_CONTEXT_LIMIT } from '@shared/prompt-suggestions'
@@ -1676,6 +1685,7 @@ export class SessionManager {
     this.providerEfforts = new ProviderEfforts({
       deps: this.deps,
       live: this.live,
+      isOwnRecord: (record) => this.isOwnRecord(record),
       update: (live, changes) => this.update(live, changes),
       persist: (live) => this.persist(live),
       canReopen: (live) => this.canReopen(live),
@@ -6406,7 +6416,7 @@ export class SessionManager {
       undefined,
       params.bot.model ? { model: params.bot.model } : undefined,
     )
-    const rawRemembered = this.deps.options?.rememberedOf(params.bot.agentId) ?? {}
+    const rawRemembered = this.deps.options?.rememberedForStart(params.bot.agentId) ?? {}
     const remembered = resolvedProvider.provider
       ? this.withoutRememberedModels(params.bot.agentId, rawRemembered)
       : rawRemembered
@@ -6729,7 +6739,7 @@ export class SessionManager {
     this.touch(live.id)
     if (newWorktree && worktree) this.worktrees.prepareWorktree(projectPath, worktree)
     try {
-      const rawRemembered = this.deps.options?.rememberedOf(params.agentId) ?? {}
+      const rawRemembered = this.deps.options?.rememberedForStart(params.agentId) ?? {}
       const remembered = record.provider
         ? this.withoutRememberedModels(params.agentId, rawRemembered)
         : rawRemembered
@@ -14795,7 +14805,7 @@ export class SessionManager {
       // as a removed Codex speed tier) never leak in and block auto-start.
       if (params.scope || params.bot) {
         const knownOptions = this.knownOptionsOf(params.agentId)
-        const rawRemembered = this.deps.options?.rememberedOf(params.agentId) ?? {}
+        const rawRemembered = this.deps.options?.rememberedForStart(params.agentId) ?? {}
         const remembered = record.provider
           ? this.withoutRememberedModels(params.agentId, rawRemembered)
           : rawRemembered
@@ -14857,7 +14867,7 @@ export class SessionManager {
         }
       } else {
         const knownOptions = this.knownOptionsOf(params.agentId)
-        const rawRemembered = this.deps.options?.rememberedOf(params.agentId) ?? {}
+        const rawRemembered = this.deps.options?.rememberedForStart(params.agentId) ?? {}
         // 使用第三方模型服务商时跳过记忆中的官方模型，避免启动后被历史官方模型覆写。
         const remembered = record.provider
           ? this.withoutRememberedModels(params.agentId, rawRemembered)
@@ -14894,6 +14904,23 @@ export class SessionManager {
           for (const modelId of this.modelOptionIdsOf(params.agentId)) {
             skipRemember.add(modelId)
           }
+        }
+        // Options populated solely from remembered state (not explicit caller picks) must not
+        // re-record themselves as new manual choices.
+        for (const id of Object.keys(remembered)) {
+          if (!(id in effectiveOptions) && !(id in preparedOptions)) {
+            skipRemember.add(id)
+          }
+        }
+        // Role-suggested effort is programmatic and must neither be overridden by nor overwrite
+        // the user's manual per-model effort memory.
+        const roleEffort = role?.suggests.effort?.trim()
+        if (roleEffort) {
+          for (const id of collectRoleEffortSkipKeys(knownOptions, live.startValues, roleEffort)) {
+            skipRemember.add(id)
+          }
+        } else {
+          live.applyRememberedEffort = true
         }
         const startHasMode = hasAnyModeKey(startMode)
         const inheritedHasMode = hasAnyModeKey(inherited)
@@ -16478,7 +16505,7 @@ export class SessionManager {
       provider: live.record.provider ? { ...live.record.provider } : null,
       error: null,
     })
-    const rawRemembered = this.deps.options?.rememberedOf(agentId) ?? {}
+    const rawRemembered = this.deps.options?.rememberedForStart(agentId) ?? {}
     const remembered = live.record.provider
       ? this.withoutRememberedModels(agentId, rawRemembered, own)
       : rawRemembered
@@ -16502,6 +16529,7 @@ export class SessionManager {
       }
     }
     for (const id of Object.keys(remembered)) {
+      if (!(id in picks)) skipRemember.add(id)
       if (modeIds.has(id) && !(id in startMode) && !(id in inherited) && !(id in picks)) {
         if (wanted[id] === undefined) continue
         const opt = own.find((o) => o.id === id)
@@ -16520,6 +16548,7 @@ export class SessionManager {
     }
     const config = await this.applyStartOptions(live, runtime.connection, wanted, {
       skipRemember,
+      applyRememberedEffort: true,
       stop: () => gone() || runtime.connection.isClosed,
     })
     if (gone()) throw removedWhileStarting()
@@ -16982,6 +17011,7 @@ export class SessionManager {
         : undefined
       await this.applyStartOptions(live, live.connection, changedOptions, {
         ...(skipRemember ? { skipRemember } : {}),
+        applyRememberedEffort: true,
         stop: () => live.closing || !live.connection || live.connection.isClosed,
       })
       if (live.closing || this.live.get(live.id) !== live) throw removedWhileStarting()
@@ -17431,6 +17461,7 @@ export class SessionManager {
         live.routineScope === null &&
         live.routineMode === null,
       skipRemember: live.skipRememberKeys,
+      applyRememberedEffort: live.applyRememberedEffort === true,
       stop: () => gone() || aborted() || runtime.connection.isClosed,
     })
     if (gone()) {
@@ -17711,6 +17742,7 @@ export class SessionManager {
       restore = false,
       remember = true,
       skipRemember,
+      applyRememberedEffort = false,
       from,
       stop,
       resend,
@@ -17721,6 +17753,8 @@ export class SessionManager {
       remember?: boolean
       /** Specific option ids populated from defaults/inheritance that must not overwrite remembered values. */
       skipRemember?: ReadonlySet<string>
+      /** Whether to restore per-model remembered reasoning effort when no explicit effort was passed. */
+      applyRememberedEffort?: boolean
       from?: ConfigOption[]
       stop?: () => boolean
       /** Options sent even when they look unchanged, since the agent may not have kept them. */
@@ -17735,13 +17769,46 @@ export class SessionManager {
       !restore && remember && !skipRemember?.has(id) && (own || option.category === 'mode')
     let held = from
     const current = (): ConfigOption[] => held ?? live.thread.session.config
+    const hasExplicitThoughtLevel = hasExplicitThoughtLevelOption(options, [
+      ...current(),
+      ...this.knownOptionsOf(agentId),
+    ])
+    let appliedRememberedEffort = false
+    const maybeApplyRememberedEffort = async (): Promise<void> => {
+      if (appliedRememberedEffort || !applyRememberedEffort || hasExplicitThoughtLevel || restore) {
+        return
+      }
+      appliedRememberedEffort = true
+      const next = await applyRememberedEffortStart({
+        live,
+        connection,
+        config: current(),
+        optionsStore: this.deps.options,
+        stop,
+        onWarn: (msg) => this.deps.diagnostics.log('warn', msg),
+      })
+      if (!next) return
+      if (held) held = next
+      else this.update(live, { config: next })
+    }
     for (const id of startOrder(current(), Object.keys(options))) {
       if (stop?.()) break
-      const config = current()
       const asked = options[id]
-      const resolved = asked !== undefined ? resolveStartOption(config, id, asked) : null
-      const option = resolved?.option
-      const targetId = option?.id ?? id
+      const initialConfig = current()
+      let resolved = asked !== undefined ? resolveStartOption(initialConfig, id, asked) : null
+      if (
+        resolved &&
+        (resolved.option.category === 'mode' || resolved.option.category === 'other')
+      ) {
+        await maybeApplyRememberedEffort()
+        if (stop?.()) break
+        if (current() !== initialConfig && asked !== undefined) {
+          resolved = resolveStartOption(current(), id, asked)
+        }
+      }
+      const activeConfig = current()
+      const activeOption = resolved?.option
+      const targetId = activeOption?.id ?? id
       const value = resolved ? resolved.value : asked
       const mapped = resolved?.mapped ?? false
       // When the session is already running on its Kettu-managed custom provider model (such as
@@ -17750,29 +17817,29 @@ export class SessionManager {
       // name without that prefix, so there the bare id itself is not the provider's model.
       const harness = harnessOf(agentId)
       const alreadyOnProviderModel =
-        option?.category === 'model' &&
+        activeOption?.category === 'model' &&
         typeof asked === 'string' &&
         live.record.provider !== undefined &&
-        this.providerModelFromConfig(live.record, config) === asked &&
-        !((harness === 'opencode' || harness === 'pi') && modelOf(config)?.trim() === asked)
+        this.providerModelFromConfig(live.record, activeConfig) === asked &&
+        !((harness === 'opencode' || harness === 'pi') && modelOf(activeConfig)?.trim() === asked)
       const offerMissing =
         restore &&
-        option?.category === 'model' &&
-        Object.keys(options).some((wanted) => !config.some((o) => o.id === wanted))
+        activeOption?.category === 'model' &&
+        Object.keys(options).some((wanted) => !activeConfig.some((o) => o.id === wanted))
       if (
         value === undefined ||
-        ((option?.value === value || alreadyOnProviderModel) &&
+        ((activeOption?.value === value || alreadyOnProviderModel) &&
           !offerMissing &&
           !resend?.has(targetId))
       ) {
         if (
           !restore &&
           !alreadyOnProviderModel &&
-          option?.category === 'model' &&
+          activeOption?.category === 'model' &&
           value !== undefined &&
           value === asked
         ) {
-          const syncedProvider = this.syncProviderModelFromConfig(live, config)
+          const syncedProvider = this.syncProviderModelFromConfig(live, activeConfig)
           if (syncedProvider) {
             this.update(live, { provider: syncedProvider })
             if (live.saved) {
@@ -17785,23 +17852,24 @@ export class SessionManager {
         // back from Full access to default) still needs to update the remembered value.
         if (
           value !== undefined &&
-          option &&
-          canRemember(id, option) &&
+          activeOption &&
+          canRemember(id, activeOption) &&
           !mapped &&
           !alreadyOnProviderModel &&
           value === asked &&
-          this.deps.options?.rememberedOf(agentId)[option.id] !== value
+          needsRememberUpdate(this.deps.options, live.record, activeConfig, activeOption, value)
         ) {
           this.deps.options?.chose(
             agentId,
-            option,
+            activeOption,
             value,
-            this.configForOptionRemember(live, config),
+            this.configForOptionRemember(live, activeConfig),
+            rememberMetaFor(live.record),
           )
         }
         continue
       }
-      if (!option || !isValueOf(option, value)) {
+      if (!activeOption || !isValueOf(activeOption, value)) {
         this.deps.diagnostics.log(
           'warn',
           `${agentId} session ${live.id} does not offer ${id} = ${String(value)}; keeping the agent's value`,
@@ -17809,7 +17877,7 @@ export class SessionManager {
         continue
       }
       if (
-        option.category === 'mode' &&
+        activeOption.category === 'mode' &&
         typeof value === 'string' &&
         !isRanked(harnessOf(agentId)) &&
         live.startedMode !== null
@@ -17827,7 +17895,7 @@ export class SessionManager {
       }
       if (
         harnessOf(agentId) === 'antigravity' &&
-        (option.category === 'model' || targetId === 'model') &&
+        (activeOption.category === 'model' || targetId === 'model') &&
         !isValidAgyModelId(value)
       ) {
         this.deps.diagnostics.log(
@@ -17840,22 +17908,22 @@ export class SessionManager {
         let next: ConfigOption[]
         if (targetId === SYNTHETIC_MODE_ID) {
           await connection.setMode(live.record.acpSessionId, value as string)
-          next = config.map((o): ConfigOption => (o.id === targetId ? { ...o, value } : o))
-        } else if (this.shouldRecreateEmptyAgyMode(live, connection, option, value)) {
+          next = activeConfig.map((o): ConfigOption => (o.id === targetId ? { ...o, value } : o))
+        } else if (this.shouldRecreateEmptyAgyMode(live, connection, activeOption, value)) {
           next = mergeConfig(
-            config,
-            await this.recreateEmptyAgyMode(live, connection, option, value),
+            activeConfig,
+            await this.recreateEmptyAgyMode(live, connection, activeOption, value),
           )
         } else {
           next = mergeConfig(
-            config,
+            activeConfig,
             await connection.setConfigOption(live.record.acpSessionId, targetId, value),
           )
         }
         // Gone meanwhile: what the agent answered no longer belongs to a session.
         if (stop?.()) break
         const syncedProvider =
-          option.category === 'model' ? this.syncProviderModelFromConfig(live, next) : null
+          activeOption.category === 'model' ? this.syncProviderModelFromConfig(live, next) : null
         if (held) {
           held = next
           if (syncedProvider) {
@@ -17875,8 +17943,14 @@ export class SessionManager {
             this.touch(live.id)
           }
         }
-        if (canRemember(id, option) && !mapped && value === asked) {
-          this.deps.options?.chose(agentId, option, value, this.configForOptionRemember(live, next))
+        if (canRemember(id, activeOption) && !mapped && value === asked) {
+          this.deps.options?.chose(
+            agentId,
+            activeOption,
+            value,
+            this.configForOptionRemember(live, next),
+            rememberMetaFor(live.record),
+          )
         } else if (!restore && !live.record.provider) this.deps.options?.seen(agentId, next)
       } catch (error) {
         refused?.set(id, agentError(error).message)
@@ -17886,6 +17960,7 @@ export class SessionManager {
         )
       }
     }
+    await maybeApplyRememberedEffort()
     return current()
   }
 
@@ -20183,7 +20258,13 @@ export class SessionManager {
   ): void {
     const { agentId } = live.record
     if (this.shouldRememberOption(live, option)) {
-      this.deps.options?.chose(agentId, option, value, this.configForOptionRemember(live, config))
+      this.deps.options?.chose(
+        agentId,
+        option,
+        value,
+        this.configForOptionRemember(live, config),
+        rememberMetaFor(live.record),
+      )
     } else if (live.record.provider === undefined) {
       this.deps.options?.seen(agentId, config)
     }
@@ -20196,7 +20277,7 @@ export class SessionManager {
   private rememberTakeover(live: Live, carry: PendingCarry): void {
     const { record } = live
     if (!live.userTurn || record.provider !== undefined || carry.maxRank !== undefined) return
-    if (!this.isOwnRecord(record)) return
+    if (!this.isOwnRecord(record) || record.role !== undefined) return
     const { config } = live.thread.session
     const asked = { ...carry.fallbackValues, ...carry.values }
     for (const id of startOrder(config, Object.keys(asked))) {
@@ -20383,7 +20464,7 @@ export class SessionManager {
     const inherited =
       parentId !== null ? await this.inheritedParentModeOf(parentId, agentId, targetConfig) : {}
     const knownOptions = targetConfig ?? this.knownOptionsOf(agentId)
-    const rawRemembered = this.deps.options?.rememberedOf(agentId)
+    const rawRemembered = this.deps.options?.rememberedForStart(agentId)
     let remembered = rawRemembered
     if (options?.ignoreRememberedMode && rawRemembered) {
       const modeIds = this.modeOptionIdsOf(agentId, targetConfig)
@@ -21635,7 +21716,7 @@ export class SessionManager {
       if (live.closing || this.live.get(live.id) !== live) return
     }
     if (this.hasConfiguredModel(live)) return
-    const remembered = this.deps.options?.rememberedOf(agentId) ?? {}
+    const remembered = this.deps.options?.rememberedForStart(agentId) ?? {}
     const cachedConfig = this.deps.options?.get(agentId)?.config ?? []
     const hasModelSignal =
       Object.keys(live.startValues).length > 0 ||
@@ -24006,23 +24087,15 @@ export class SessionManager {
     carry: PendingCarry,
     targetMode?: string,
   ): Record<string, string | boolean> {
-    const entry = this.deps.options?.get(agentId)
-    const knownOptions: ConfigOption[] = [
-      ...config,
-      ...(entry
-        ? [...entry.config, ...Object.values(entry.levels), ...Object.values(entry.speeds ?? {})]
-        : []),
-    ]
-    const targetOverride =
-      targetMode !== undefined ? { [modeOptionId(agentId) ?? 'mode']: targetMode } : undefined
-    return mergeStartValues(
-      knownOptions,
-      carry.fallbackValues,
-      this.deps.options?.rememberedOf(agentId),
-      this.startModeOf(agentId),
-      carry.values,
-      targetOverride,
-    )
+    return buildMergedTakeoverValues({
+      optionsStore: this.deps.options,
+      agentId,
+      config,
+      carry,
+      startMode: this.startModeOf(agentId),
+      targetOverride:
+        targetMode !== undefined ? { [modeOptionId(agentId) ?? 'mode']: targetMode } : undefined,
+    })
   }
 
   /**
@@ -25878,26 +25951,6 @@ export class SessionManager {
     return live.turn !== null || status === 'running' || status === 'awaiting_permission'
   }
 
-  private restoreBaseThoughtLevel(
-    config: readonly ConfigOption[],
-    baseThoughtLevel: ConfigOption | null | undefined,
-  ): ConfigOption[] {
-    if (baseThoughtLevel === undefined) return [...config]
-    const idx = config.findIndex(
-      (option) => option.category === 'thought_level' && option.type === 'select',
-    )
-    if (baseThoughtLevel === null) {
-      return idx >= 0 ? config.filter((_, i) => i !== idx) : [...config]
-    }
-    if (idx >= 0) {
-      return config.map((option, i) => (i === idx ? baseThoughtLevel : option))
-    }
-    const out = [...config]
-    const modelIdx = out.findIndex((option) => option.category === 'model')
-    out.splice(modelIdx >= 0 ? modelIdx + 1 : out.length, 0, baseThoughtLevel)
-    return out
-  }
-
   private reconcileConfigForModel(
     agentId: AgentId,
     config: readonly ConfigOption[],
@@ -25905,19 +25958,12 @@ export class SessionManager {
     options: {
       previousConfig?: readonly ConfigOption[]
       preferKnown?: boolean
+      trustUpstreamChoices?: boolean
       pickedEffort?: string | null
+      rememberedEffort?: string
     } = {},
   ): { config: ConfigOption[]; effortSync: { id: string; value: string } | null } {
-    const cached = this.deps.options?.get(agentId)
-    return reconcileThoughtLevelForModelSwitch({
-      config,
-      targetModel,
-      previousConfig: options.previousConfig,
-      knownLevels: cached?.levels,
-      noLevels: cached?.noLevels,
-      preferKnown: options.preferKnown,
-      pickedEffort: options.pickedEffort,
-    })
+    return reconcileModelConfig(this.deps.options, agentId, config, targetModel, options)
   }
 
   /** Overlays an in-flight queued model switch (and its reconciled effort options) onto `config`. */
@@ -25926,38 +25972,13 @@ export class SessionManager {
     config: ConfigOption[],
     options: { preserveBase?: boolean } = {},
   ): ConfigOption[] {
-    const pending = live.pendingModelSwitch
-    if (!pending) return config
-    let matched = false
-    let cleared = false
-    const next = config.map((option) => {
-      if (option.id !== pending.optionId) return option
-      matched = true
-      if (String(option.value) === pending.value || !isValueOf(option, pending.value)) {
-        cleared = true
-        if (option.pending === undefined) return option
-        const rest = { ...option }
-        delete rest.pending
-        return rest
-      }
-      if (option.pending?.value === pending.value && option.pending.wait === 'turn') return option
-      return { ...option, pending: { value: pending.value, wait: 'turn' as const } }
+    return overlayPendingModelSwitch({
+      live,
+      config,
+      optionsStore: this.deps.options,
+      isOwn: this.isOwnRecord(live.record),
+      preserveBase: options.preserveBase,
     })
-    if (cleared || !matched) {
-      live.pendingModelSwitch = null
-      return next
-    }
-    if (!options.preserveBase) {
-      pending.baseThoughtLevel =
-        config.find((option) => option.category === 'thought_level' && option.type === 'select') ??
-        null
-    }
-    const baseConfig = this.restoreBaseThoughtLevel(next, pending.baseThoughtLevel)
-    return this.reconcileConfigForModel(live.record.agentId, baseConfig, pending.value, {
-      previousConfig: baseConfig,
-      preferKnown: true,
-      pickedEffort: pending.effort?.value ?? null,
-    }).config
   }
 
   /** Syncs or clears the queued model switch badge and reconciled effort options on `live`. */
@@ -25973,7 +25994,7 @@ export class SessionManager {
         }
         return option
       })
-      const next = this.restoreBaseThoughtLevel(stripped, restoredBaseThoughtLevel)
+      const next = restoreBaseThoughtLevel(stripped, restoredBaseThoughtLevel)
       if (JSON.stringify(next) !== JSON.stringify(prev)) this.update(live, { config: next })
       return
     }
@@ -25982,7 +26003,7 @@ export class SessionManager {
         prev.find((option) => option.category === 'thought_level' && option.type === 'select') ??
         null
     }
-    const base = this.restoreBaseThoughtLevel(prev, pending.baseThoughtLevel)
+    const base = restoreBaseThoughtLevel(prev, pending.baseThoughtLevel)
     const next = this.withPendingModel(live, base, { preserveBase: true })
     if (JSON.stringify(next) !== JSON.stringify(prev)) this.update(live, { config: next })
   }
@@ -26346,7 +26367,7 @@ export class SessionManager {
           } else {
             // Connection detached (e.g. provider switch or process exit): update local config for next attach.
             this.setOptionLocally(live, option, pendingModel.value, pendingModel.remember, {
-              previousConfig: this.restoreBaseThoughtLevel(
+              previousConfig: restoreBaseThoughtLevel(
                 live.thread.session.config,
                 pendingModel.baseThoughtLevel,
               ),
@@ -32910,7 +32931,7 @@ export class SessionManager {
     if (resolvedProvider.provider) return null
 
     const knownOptions = this.knownOptionsOf(params.agentId)
-    const remembered = this.deps.options?.rememberedOf(params.agentId) ?? {}
+    const remembered = this.deps.options?.rememberedForStart(params.agentId) ?? {}
     const startMode = this.startModeOf(params.agentId)
     const mergedStart = mergeStartValues(
       knownOptions,
@@ -36788,7 +36809,7 @@ export class SessionManager {
     const config = live.thread.session.config
     const hasPendingOption = config.some((option) => option.pending !== undefined)
     const hasPendingProvider = Boolean(live.thread.session.pendingProvider)
-    const restoredConfig = this.restoreBaseThoughtLevel(
+    const restoredConfig = restoreBaseThoughtLevel(
       config.map((option) => {
         if (option.pending === undefined) return option
         const rest = { ...option }
@@ -39242,7 +39263,9 @@ export class SessionManager {
     sessionId: string,
     optionId: string,
     value: string | boolean,
+    opts?: { remember?: boolean },
   ): Promise<void> {
+    const remember = opts?.remember ?? true
     const before = this.live.get(sessionId)?.record ?? this.records.get(sessionId)
     if (before?.botOutsideOnly) {
       // Taken back before the change, so no call from outside comes in between.
@@ -39253,7 +39276,7 @@ export class SessionManager {
       }
     }
     await this.userActions.during(sessionId, () =>
-      this.setConfigOptionInternal(sessionId, optionId, value, { remember: true, byOwner: true }),
+      this.setConfigOptionInternal(sessionId, optionId, value, { remember, byOwner: true }),
     )
     this.noteModeChosen(sessionId, optionId)
   }
@@ -39678,36 +39701,17 @@ export class SessionManager {
           let mergedNext = mergeConfig(previousConfig, merged)
           const modelAfterRaw = modelOf(mergedNext)
           if (option.category === 'model' && modelAfterRaw !== null) {
-            const reconciled = this.reconcileConfigForModel(
-              live.record.agentId,
+            mergedNext = await reconcileLiveModelSwitch({
+              live,
+              connection,
+              optionsStore: this.deps.options,
+              previousConfig,
               mergedNext,
-              modelAfterRaw,
-              { previousConfig },
-            )
-            mergedNext = reconciled.config
-            if (
-              reconciled.effortSync !== null &&
-              live.connection === connection &&
-              !connection.isClosed
-            ) {
-              try {
-                const synced = await connection.setConfigOption(
-                  live.record.acpSessionId,
-                  reconciled.effortSync.id,
-                  reconciled.effortSync.value,
-                )
-                if (!live.closing && this.live.get(sessionId) === live) {
-                  mergedNext = this.reconcileConfigForModel(
-                    live.record.agentId,
-                    mergeConfig(mergedNext, synced),
-                    modelAfterRaw,
-                    { previousConfig, pickedEffort: reconciled.effortSync.value },
-                  ).config
-                }
-              } catch {
-                // Keep locally reconciled effort if the agent rejects the follow-up effort update.
-              }
-            }
+              modelBefore,
+              modelAfter: modelAfterRaw,
+              eligible: opts.remember && this.shouldRememberOption(live, option),
+              isCurrent: () => this.live.get(sessionId) === live,
+            })
           }
           if (live.closing || this.live.get(sessionId) !== live) return
           const next = this.withPendingModel(live, mergedNext)
@@ -39845,11 +39849,22 @@ export class SessionManager {
     const modelBefore = modelOf(previousConfig)
     const modelAfter = modelOf(rawNext)
     const modelChanged = modelBefore !== null && modelAfter !== null && modelAfter !== modelBefore
+    const rememberedEffort =
+      option.category === 'model' && modelAfter !== null
+        ? rememberedEffortForModelSwitch({
+            optionsStore: this.deps.options,
+            record: live.record,
+            targetModel: modelAfter,
+            config: rawNext,
+            eligible: modelChanged && remember && this.shouldRememberOption(live, option),
+          })
+        : undefined
     const next =
       option.category === 'model' && modelAfter !== null
         ? this.reconcileConfigForModel(live.record.agentId, rawNext, modelAfter, {
             previousConfig,
             preferKnown: true,
+            rememberedEffort,
             ...picked,
           }).config
         : rawNext
