@@ -213,4 +213,48 @@ describe('shouldTriggerAgyAutoCompact anti-loop policy', () => {
     }
     expect(shouldTriggerAgyAutoCompact(resized, { used: 180_000, size: 200_000 })).toBe(true)
   })
+
+  it('honors a custom thresholdPercent and stops triggering when disabled (null)', () => {
+    const state = createAgyAutoCompactState()
+    state.cleanTurnCount = 1
+    state.eligibleTurn = 1
+
+    expect(
+      shouldTriggerAgyAutoCompact(
+        state,
+        { used: 699_999, size: 1_000_000 },
+        { thresholdPercent: 70 },
+      ),
+    ).toBe(false)
+    expect(
+      shouldTriggerAgyAutoCompact(
+        state,
+        { used: 700_000, size: 1_000_000 },
+        { thresholdPercent: 70 },
+      ),
+    ).toBe(true)
+
+    expect(
+      shouldTriggerAgyAutoCompact(
+        state,
+        { used: 990_000, size: 1_000_000 },
+        { thresholdPercent: null },
+      ),
+    ).toBe(false)
+    expect(isAgyContextAboveAutoCompactThreshold({ used: 990_000, size: 1_000_000 }, null)).toBe(
+      false,
+    )
+
+    // Recovery check respects the configured threshold and clears cooldown when turned off.
+    state.lastAttempt = {
+      turnCount: 1,
+      baselineUsed: 750_000,
+      baselineSize: 1_000_000,
+      outcome: 'failed',
+    }
+    observeAgyAutoCompactUsage(state, { used: 720_000, size: 1_000_000 }, 70)
+    expect(state.lastAttempt).not.toBeNull()
+    observeAgyAutoCompactUsage(state, { used: 690_000, size: 1_000_000 }, 70)
+    expect(state.lastAttempt).toBeNull()
+  })
 })
