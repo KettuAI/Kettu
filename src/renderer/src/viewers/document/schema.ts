@@ -13,7 +13,7 @@ import {
 import type { DOMOutputSpec, Node as PMNode } from '@tiptap/pm/model'
 import { NodeSelection, Plugin } from '@tiptap/pm/state'
 import { Image, type ImageOptions } from '@tiptap/extension-image'
-import { TaskItem, TaskList } from '@tiptap/extension-list'
+import { TaskItem, TaskList, type TaskItemOptions } from '@tiptap/extension-list'
 import { BlockMath, InlineMath } from '@tiptap/extension-mathematics'
 import { TableKit } from '@tiptap/extension-table'
 import { StarterKit } from '@tiptap/starter-kit'
@@ -948,7 +948,7 @@ const DocumentImage = Image.extend<ImageOptions & { nodeView: NodeViewRenderer |
   },
 })
 
-interface DocumentTaskItemOptions {
+interface DocumentTaskItemOptions extends TaskItemOptions {
   readOnly: boolean
 }
 
@@ -959,9 +959,12 @@ interface DocumentTaskItemOptions {
  */
 const DocumentTaskItem = TaskItem.extend<DocumentTaskItemOptions>({
   addOptions() {
+    const parent = this.parent?.()
     return {
-      ...this.parent?.(),
       nested: true,
+      HTMLAttributes: {},
+      taskListTypeName: 'taskList',
+      ...parent,
       readOnly: false,
     }
   },
