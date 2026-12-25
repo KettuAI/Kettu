@@ -34,6 +34,7 @@ import {
   type NotificationsState,
   type NotificationsUpdate,
   type PushActions,
+  type PushFollowTarget,
   type StoredFollowEnd,
 } from '@shared/remote/push'
 import type { RelayKey } from '@shared/remote/relay'
@@ -657,6 +658,7 @@ export class DeviceNotifications {
         }
       },
       cancel: (deviceId, key) => this.sender.cancel(deviceId, key),
+      setFollowActive: (deviceId, entry) => void this.setFollowActive(deviceId, entry),
       setFollowEnd: (deviceId, entry) => void this.setFollowEnd(deviceId, entry),
       clearFollowEnd: (deviceId, token) => void this.clearFollowEnd(deviceId, token),
       ...(options.now ? { now: options.now } : {}),
@@ -712,11 +714,13 @@ export class DeviceNotifications {
     // A new subscription shows none of the old one's notifications.
     if (web?.endpoint !== before?.web?.endpoint) this.withdrawn.delete(deviceId)
     const followEnds = pruneFollowEnds(before?.followEnds, target)
+    const followActive = pruneFollowActive(before?.followActive, target, followEnds)
     const next: DevicePush = {
       target,
       ...(web ? { web } : {}),
       choices: { ...(before?.choices ?? DEFAULT_CHOICES), ...update.choices },
       ...(followEnds.length > 0 ? { followEnds } : {}),
+      ...(followActive.length > 0 ? { followActive } : {}),
     }
     if (!(await devices.setPush(deviceId, next))) return null
     this.notifier.deviceChanged()
@@ -840,6 +844,7 @@ export class DeviceNotifications {
       target: push.target,
       choices: push.choices,
       ...(push.followEnds?.length ? { followEnds: push.followEnds } : {}),
+      ...(push.followActive?.length ? { followActive: push.followActive } : {}),
     })
     this.withdrawn.delete(deviceId)
     this.notifier.deviceChanged()
@@ -866,7 +871,8 @@ export class DeviceNotifications {
         },
       })
       const followEnds = pruneFollowEnds(push.followEnds, target)
-      await devices.setPush(deviceId, withFollowEnds(push, target, followEnds))
+      const followActive = pruneFollowActive(push.followActive, target, followEnds)
+      await devices.setPush(deviceId, withFollowState(push, target, followEnds, followActive))
       this.notifier.deviceChanged()
       return
     }
@@ -890,7 +896,8 @@ export class DeviceNotifications {
             },
           })
     const followEnds = pruneFollowEnds(push.followEnds, target)
-    await devices.setPush(deviceId, withFollowEnds(push, target, followEnds))
+    const followActive = pruneFollowActive(push.followActive, target, followEnds)
+    await devices.setPush(deviceId, withFollowState(push, target, followEnds, followActive))
     this.notifier.deviceChanged()
   }
 
@@ -920,7 +927,34 @@ export class DeviceNotifications {
       },
     })
     const followEnds = pruneFollowEnds(push.followEnds, target)
-    await devices.setPush(deviceId, withFollowEnds(push, target, followEnds))
+    const followActive = pruneFollowActive(push.followActive, target, followEnds)
+    await devices.setPush(deviceId, withFollowState(push, target, followEnds, followActive))
+  }
+
+  private async setFollowActive(deviceId: string, entry: PushFollowTarget): Promise<void> {
+    const { devices } = this.options
+    const push = devices.push(deviceId)
+    const follows = push?.target?.activity?.follows
+    if (!push?.target || !follows?.length) return
+    const key = followSubjectKey(entry.subject)
+    if (
+      !follows.some((item) => item.token === entry.token && followSubjectKey(item.subject) === key)
+    ) {
+      return
+    }
+    const followEnds = (push.followEnds ?? []).filter(
+      (item) => item.token !== entry.token && followSubjectKey(item.subject) !== key,
+    )
+    const alreadyActive =
+      push.followActive?.some(
+        (item) => item.token === entry.token && followSubjectKey(item.subject) === key,
+      ) ?? false
+    if (alreadyActive && followEnds.length === (push.followEnds?.length ?? 0)) return
+    const followActive = (push.followActive ?? []).filter(
+      (item) => item.token !== entry.token && followSubjectKey(item.subject) !== key,
+    )
+    followActive.push(entry)
+    await devices.setPush(deviceId, withFollowState(push, push.target, followEnds, followActive))
   }
 
   private async setFollowEnd(deviceId: string, entry: StoredFollowEnd): Promise<void> {
@@ -934,32 +968,40 @@ export class DeviceNotifications {
     ) {
       return
     }
-    const kept = (push.followEnds ?? []).filter(
+    const followEnds = (push.followEnds ?? []).filter(
       (item) => item.token !== entry.token && followSubjectKey(item.subject) !== key,
     )
-    kept.push(entry)
-    await devices.setPush(deviceId, { ...push, followEnds: kept })
+    followEnds.push(entry)
+    const followActive = (push.followActive ?? []).filter(
+      (item) => item.token !== entry.token && followSubjectKey(item.subject) !== key,
+    )
+    await devices.setPush(deviceId, withFollowState(push, push.target, followEnds, followActive))
   }
 
   private async clearFollowEnd(deviceId: string, token: string): Promise<void> {
     const { devices } = this.options
     const push = devices.push(deviceId)
-    if (!push?.followEnds?.some((item) => item.token === token)) return
-    const next = push.followEnds.filter((item) => item.token !== token)
-    await devices.setPush(deviceId, withFollowEnds(push, push.target, next))
+    const hadEnd = push?.followEnds?.some((item) => item.token === token) ?? false
+    const hadActive = push?.followActive?.some((item) => item.token === token) ?? false
+    if (!push || (!hadEnd && !hadActive)) return
+    const nextEnds = (push.followEnds ?? []).filter((item) => item.token !== token)
+    const nextActive = (push.followActive ?? []).filter((item) => item.token !== token)
+    await devices.setPush(deviceId, withFollowState(push, push.target, nextEnds, nextActive))
   }
 }
 
-function withFollowEnds(
+function withFollowState(
   push: DevicePush,
   target: DevicePush['target'],
   followEnds: StoredFollowEnd[],
+  followActive: PushFollowTarget[],
 ): DevicePush {
   return {
     target,
     ...(push.web ? { web: push.web } : {}),
     choices: push.choices,
     ...(followEnds.length > 0 ? { followEnds } : {}),
+    ...(followActive.length > 0 ? { followActive } : {}),
   }
 }
 
@@ -981,6 +1023,26 @@ function pruneFollowEnds(
     allowed.set(item.token, followSubjectKey(item.subject))
   }
   return ends.filter((entry) => allowed.get(entry.token) === followSubjectKey(entry.subject))
+}
+
+function pruneFollowActive(
+  active: readonly PushFollowTarget[] | undefined,
+  target: DevicePush['target'],
+  ends: readonly StoredFollowEnd[],
+): PushFollowTarget[] {
+  if (!active?.length || !target?.activity?.follows?.length) return []
+  const allowed = new Map<string, string>()
+  for (const item of target.activity.follows) {
+    allowed.set(item.token, followSubjectKey(item.subject))
+  }
+  const endedTokens = new Set(ends.map((entry) => entry.token))
+  const endedSubjects = new Set(ends.map((entry) => followSubjectKey(entry.subject)))
+  return active.filter((entry) => {
+    const key = followSubjectKey(entry.subject)
+    return (
+      allowed.get(entry.token) === key && !endedTokens.has(entry.token) && !endedSubjects.has(key)
+    )
+  })
 }
 
 /** A target without the Live Activity tokens that are gone, preserving capability metadata. */

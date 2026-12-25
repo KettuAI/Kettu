@@ -18,6 +18,7 @@ import {
   type FollowStepState,
   type FollowSubject,
   type LiveActivityRunningRow,
+  type PushFollowTarget,
   type StoredFollowEnd,
 } from '@shared/remote/push'
 
@@ -75,6 +76,7 @@ export interface FollowTrackerOptions {
   foreground?(deviceId: string): boolean
   send(job: FollowPushJob): void
   cancel?(deviceId: string, key: string): void
+  setFollowActive?(deviceId: string, entry: PushFollowTarget): void
   setFollowEnd?(deviceId: string, entry: StoredFollowEnd): void
   clearFollowEnd?(deviceId: string, token: string): void
   /** Pending waiting request IDs keyed by sessionId. */
@@ -223,7 +225,7 @@ export class FollowTracker {
   private hostActivity: HostActivitySnapshot | null = null
 
   constructor(private readonly options: FollowTrackerOptions) {
-    this.hydrateEnds()
+    this.hydratePersisted()
   }
 
   setActivity(activity: HostActivitySnapshot): void {
@@ -268,7 +270,7 @@ export class FollowTracker {
     }
 
     if (!device || follows.length === 0) return
-    this.hydrateDeviceEnds(device, this.options.now(), false)
+    this.hydrateDevicePersisted(device, this.options.now(), false)
     const inForeground = Boolean(this.options.foreground?.(deviceId))
     for (const item of follows) {
       this.updateCard(deviceId, item.token, item.subject, inForeground)
@@ -301,23 +303,22 @@ export class FollowTracker {
     this.endTimers.clear()
   }
 
-  /** Restores persisted post-completion end timers from `devices.json` on host/daemon startup. */
-  private hydrateEnds(): void {
+  /** Restores persisted active/post-completion follow states from `devices.json` on startup. */
+  private hydratePersisted(): void {
     const now = this.options.now()
     for (const device of this.options.devices()) {
-      this.hydrateDeviceEnds(device, now, true)
+      this.hydrateDevicePersisted(device, now, true)
     }
   }
 
-  private hydrateDeviceEnds(
+  private hydrateDevicePersisted(
     device: { id: string; push: DevicePush },
     now: number,
     initial: boolean,
   ): void {
     const follows = device.push.target?.activity?.follows
-    const ends = device.push.followEnds
-    if (!follows?.length || !ends?.length) return
-    for (const entry of ends) {
+    if (!follows?.length) return
+    for (const entry of device.push.followEnds ?? []) {
       const key = followSubjectKey(entry.subject)
       const matched = follows.find(
         (item) => item.token === entry.token && followSubjectKey(item.subject) === key,
@@ -334,6 +335,23 @@ export class FollowTracker {
         endPhase: entry.phase ?? 'done',
       })
       this.scheduleEnd(device.id, entry.token, entry.endAt, now, initial)
+    }
+    for (const entry of device.push.followActive ?? []) {
+      const key = followSubjectKey(entry.subject)
+      const matched = follows.find(
+        (item) => item.token === entry.token && followSubjectKey(item.subject) === key,
+      )
+      if (!matched) continue
+      const cardKey = followCardKey(device.id, entry.token)
+      if (this.states.has(cardKey)) continue
+      // Empty fingerprint so the first post-restart snapshot always sends the real state (either
+      // refreshing active work or transitioning stopped work to `done`/`failed` + 10m dismissal).
+      this.states.set(cardKey, {
+        subject: matched.subject,
+        subjectKey: key,
+        seenActive: true,
+        fingerprint: '',
+      })
     }
   }
 
@@ -517,9 +535,15 @@ export class FollowTracker {
       raw.phase === 'working' || raw.phase === 'needsYou' || raw.phase === 'background'
 
     if (isActive) {
-      if (state?.endAt !== undefined) {
+      const hadEnd = state?.endAt !== undefined
+      if (hadEnd) {
         this.clearEnd(cardKey)
-        this.options.clearFollowEnd?.(deviceId, token)
+        if (!this.options.setFollowActive) {
+          this.options.clearFollowEnd?.(deviceId, token)
+        }
+      }
+      if (!state?.seenActive || hadEnd) {
+        this.options.setFollowActive?.(deviceId, { token, subject })
       }
       if (inForeground) {
         this.clearThrottle(cardKey)

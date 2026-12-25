@@ -829,4 +829,164 @@ describe('Notifier followed Live Activity cards (#9844)', () => {
       vi.useRealTimers()
     }
   })
+
+  it('persists seenActive once on start working and handles post-restart idle, failed, still-working, and never-started cards', () => {
+    vi.useFakeTimers()
+    try {
+      const now = 1_762_560_000_000
+      vi.setSystemTime(now)
+      const tokDone = FOLLOW_TOKEN_1
+      const tokFailed = FOLLOW_TOKEN_2
+      const tokStillWorking = FOLLOW_TOKEN_3
+      const tokNeverStarted = '44'.repeat(32)
+
+      // Phase 1: before restart, observe write frequency while a followed session progresses.
+      const devBefore = makeDevice([
+        { token: tokDone, subject: { kind: 'session', sessionId: 's-done' } },
+      ])
+      const activeWrites: { deviceId: string; token: string }[] = []
+      const endWrites: { deviceId: string; token: string }[] = []
+      const jobs1: PushJob[] = []
+      const notifier1 = new Notifier({
+        devices: () => [devBefore],
+        showing: () => false,
+        foreground: () => false,
+        send: (job) => jobs1.push(job),
+        setFollowActive: (deviceId, entry) => activeWrites.push({ deviceId, token: entry.token }),
+        setFollowEnd: (deviceId, entry) => endWrites.push({ deviceId, token: entry.token }),
+        mergeMs: 10,
+      })
+
+      const snapRun = (body: string): HostActivitySnapshot => ({
+        running: [
+          {
+            sessionId: 's-done',
+            agentId: 'claude-code',
+            title: 'Work',
+            turnStartedAt: now,
+            body,
+            parentId: null,
+          },
+        ],
+        error: [],
+        ended: [],
+        limit: null,
+        waitingMeta: {},
+        follow: { bySession: {}, sessions: ['s-done'] },
+      })
+
+      notifier1.setActivity(snapRun('step 1'))
+      vi.advanceTimersByTime(20)
+      notifier1.setActivity(snapRun('step 2'))
+      vi.advanceTimersByTime(25_000)
+      notifier1.setActivity(snapRun('step 3'))
+      vi.advanceTimersByTime(25_000)
+
+      // Persisted active write happens once when starting work, not on subsequent progress updates.
+      expect(activeWrites).toEqual([{ deviceId: 'phone', token: tokDone }])
+      expect(endWrites).toEqual([])
+      notifier1.stop()
+
+      // Phase 2: restart with followActive hydrated on two devices (done, failed, still working, never started).
+      const devA = makeDevice([
+        { token: tokDone, subject: { kind: 'session', sessionId: 's-done' } },
+        { token: tokFailed, subject: { kind: 'session', sessionId: 's-failed' } },
+        { token: tokStillWorking, subject: { kind: 'session', sessionId: 's-working' } },
+      ])
+      devA.id = 'phone-a'
+      devA.push.followActive = [
+        { token: tokDone, subject: { kind: 'session', sessionId: 's-done' } },
+        { token: tokFailed, subject: { kind: 'session', sessionId: 's-failed' } },
+        { token: tokStillWorking, subject: { kind: 'session', sessionId: 's-working' } },
+      ]
+      const devB = makeDevice([
+        { token: tokNeverStarted, subject: { kind: 'session', sessionId: 's-idle' } },
+      ])
+      devB.id = 'phone-b'
+
+      const jobs2: PushJob[] = []
+      const activeWrites2: string[] = []
+      const endWrites2: { token: string; phase?: string; endAt: number }[] = []
+      const notifier2 = new Notifier({
+        devices: () => [devA, devB],
+        showing: () => false,
+        foreground: () => false,
+        send: (job) => jobs2.push(job),
+        setFollowActive: (_deviceId, entry) => activeWrites2.push(entry.token),
+        setFollowEnd: (_deviceId, entry) =>
+          endWrites2.push({ token: entry.token, phase: entry.phase, endAt: entry.endAt }),
+        mergeMs: 10,
+      })
+
+      notifier2.setActivity({
+        running: [
+          {
+            sessionId: 's-working',
+            agentId: 'codex',
+            title: 'Still going',
+            turnStartedAt: now,
+            body: 'Running',
+            parentId: null,
+          },
+        ],
+        error: [],
+        ended: [],
+        limit: null,
+        waitingMeta: {},
+        follow: {
+          bySession: {
+            's-done': { lastLine: 'All done', files: 2, endedAt: now + 30_000 },
+            's-failed': {
+              lastLine: 'Interrupted on restart',
+              failed: true,
+              endedAt: now + 45_000,
+            },
+          },
+          sessions: ['s-done', 's-failed', 's-working', 's-idle'],
+        },
+      })
+      vi.advanceTimersByTime(20)
+
+      // Still-working card does not trigger a redundant followActive write.
+      expect(activeWrites2).toEqual([])
+      expect(followJobsOf(jobs2, tokDone)).toMatchObject([
+        {
+          action: 'update',
+          payload: { phase: 'done', count: 0, line: 'All done', files: 2 },
+        },
+      ])
+      expect(followJobsOf(jobs2, tokFailed)).toMatchObject([
+        {
+          action: 'update',
+          payload: { phase: 'failed', count: 0, line: 'Interrupted on restart' },
+        },
+      ])
+      expect(followJobsOf(jobs2, tokStillWorking)).toMatchObject([
+        {
+          action: 'update',
+          payload: { phase: 'working', count: 1, line: 'Running' },
+        },
+      ])
+      // Initially idle card never receives done or end.
+      expect(followJobsOf(jobs2, tokNeverStarted)).toEqual([])
+      expect(endWrites2).toHaveLength(2)
+
+      // After 10 minutes: done and failed cards end; still-working and never-started stay alive.
+      vi.advanceTimersByTime(FOLLOW_DONE_END_MS)
+      expect(followJobsOf(jobs2, tokDone).at(-1)).toMatchObject({
+        action: 'end',
+        endPhase: 'done',
+      })
+      expect(followJobsOf(jobs2, tokFailed).at(-1)).toMatchObject({
+        action: 'end',
+        endPhase: 'failed',
+      })
+      expect(followJobsOf(jobs2, tokStillWorking).some((j) => j.action === 'end')).toBe(false)
+      expect(followJobsOf(jobs2, tokNeverStarted)).toEqual([])
+
+      notifier2.stop()
+    } finally {
+      vi.useRealTimers()
+    }
+  })
 })

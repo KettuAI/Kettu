@@ -437,5 +437,39 @@ describe("a device's notifications", () => {
         phase: 'done',
       },
     ])
+
+    // Persisted followActive keeps only matching active follows, drops orphans and entries already in followEnds.
+    const followToken2 = '66'.repeat(32)
+    const parsedTwo = parsePushTarget({
+      ...v4Wire,
+      activity: {
+        ...v4Wire.activity,
+        follows: [
+          { token: followToken, subject: { kind: 'session', sessionId: 's-1' } },
+          { token: followToken2, subject: { kind: 'bot', botId: 'bot-1' } },
+        ],
+      },
+    })!
+    const storedWithActive = parseDevicePush({
+      target: parsedTwo,
+      choices: {},
+      followEnds: [
+        {
+          token: followToken,
+          subject: { kind: 'session', sessionId: 's-1' },
+          endAt: 123456,
+          phase: 'done',
+        },
+      ],
+      followActive: [
+        { token: followToken, subject: { kind: 'session', sessionId: 's-1' } },
+        { token: followToken2, subject: { kind: 'bot', botId: 'bot-1' } },
+        { token: followToken2, subject: { kind: 'bot', botId: 'bot-1' } },
+        { token: '99'.repeat(32), subject: { kind: 'session', sessionId: 'orphan' } },
+      ],
+    })
+    expect(storedWithActive?.followActive).toEqual([
+      { token: followToken2, subject: { kind: 'bot', botId: 'bot-1' } },
+    ])
   })
 })

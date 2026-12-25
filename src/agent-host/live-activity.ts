@@ -24,6 +24,7 @@ import type {
   HostActivityWaitingMeta,
 } from '@shared/host-control'
 import type { FollowStepState } from '@shared/remote/push'
+import { cutText } from '@shared/whole-text'
 import { formatStepTitle, type RoundView, type TaskNeed, type TaskView } from '@shared/workflow'
 import { t } from './i18n'
 import { WORKING } from './workflow/views'
@@ -37,6 +38,7 @@ export const HOST_ACTIVITY_LIMIT_WINDOW_MS = 30 * 60_000
 
 const MAX_RUNNING_ITEMS = 50
 const MAX_RECENT_ITEMS = 10
+const MAX_FOLLOW_LINE_CHARS = 300
 const FALLBACK_WORKFLOW_AGENT_ID = 'kettu'
 
 export interface HostActivitySnapshotInput {
@@ -359,8 +361,9 @@ export function buildHostActivitySnapshot(input: HostActivitySnapshotInput): Hos
       s.lastTurn?.changedFiles !== undefined && s.lastTurn.changedFiles > 0
         ? s.lastTurn.changedFiles
         : undefined
-    const lastLine =
+    const rawLastLine =
       firstNonEmptyLine(s.lastTurn?.summary) ?? firstNonEmptyLine(s.lastTurn?.error) ?? undefined
+    const lastLine = rawLastLine ? cutText(rawLastLine, MAX_FOLLOW_LINE_CHARS) : undefined
     const failed =
       (s.attention === 'error' || s.lastTurn?.reason === 'failed') && s.lastTurn?.reason !== 'limit'
         ? (true as const)
@@ -529,7 +532,7 @@ export function buildHostActivitySnapshot(input: HostActivitySnapshotInput): Hos
         status: 'done',
         ...(steps ? { steps } : {}),
         ...(donePlan ? { done: donePlan.done, total: donePlan.total } : {}),
-        ...(doneBody ? { line: doneBody } : {}),
+        ...(doneBody ? { line: cutText(doneBody, MAX_FOLLOW_LINE_CHARS) } : {}),
         since: task.createdAt,
         endedAt,
         sessionIds: [...new Set([...stepSessionIds, task.id])],
@@ -624,7 +627,7 @@ export function buildHostActivitySnapshot(input: HostActivitySnapshotInput): Hos
         error: true,
         ...(steps ? { steps } : {}),
         ...(errPlan ? { done: errPlan.done, total: errPlan.total } : {}),
-        line: errBody,
+        line: cutText(errBody, MAX_FOLLOW_LINE_CHARS),
         since: task.createdAt,
         endedAt: errorAt,
         sessionIds: [...new Set([...stepSessionIds, task.id])],
@@ -720,6 +723,7 @@ export function buildHostActivitySnapshot(input: HostActivitySnapshotInput): Hos
       body = focusWaiting.blocked.kind === 'limit' ? t('tasks.liveLimit') : t('tasks.liveBlocked')
     }
 
+    const taskLine = body || plan?.current || undefined
     followTasks[task.id] = {
       title,
       ...(taskProjectPath ? { projectPath: taskProjectPath } : {}),
@@ -727,7 +731,7 @@ export function buildHostActivitySnapshot(input: HostActivitySnapshotInput): Hos
       ...(hasHumanOrBlockedWait ? { needsYou: true as const } : {}),
       ...(steps ? { steps } : {}),
       ...(plan ? { done: plan.done, total: plan.total } : {}),
-      ...(body ? { line: body } : plan?.current ? { line: plan.current } : {}),
+      ...(taskLine ? { line: cutText(taskLine, MAX_FOLLOW_LINE_CHARS) } : {}),
       since: task.createdAt,
       sessionIds: [...new Set([...stepSessionIds, task.id])],
     }

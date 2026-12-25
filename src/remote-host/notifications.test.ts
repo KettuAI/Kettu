@@ -653,4 +653,242 @@ describe('DeviceNotifications Live Activity compatibility and lifecycle races', 
     expect(devices2.push(paired.id)?.target?.activity?.follows).toHaveLength(1)
     notifications2.stop()
   })
+
+  it('persists active follow state across restart: transitions stopped work to done+end, keeps running work active, and leaves initially-idle follows resting', async () => {
+    const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'kettu-notif-active-restart-'))
+    dirs.push(dir)
+    const hostKey = await importRelayKey(await newRelaySeed())
+    const hostId = await relayHostId(hostKey.publicKey)
+    const deviceKey = await currentPrimitives().generateKeyPair(false)
+    const storeKey = crypto.randomBytes(32)
+    const tokStopped = '61'.repeat(32)
+    const tokStillWorking = '62'.repeat(32)
+    const tokAlwaysIdle = '63'.repeat(32)
+
+    let currentNow = 1_762_560_000_000
+    const delivered: { token: string; event: string; content: PushContent }[] = []
+    const fetchImpl: typeof fetch = async (_input, init) => {
+      const { parsed, content } = await decodeActivity(init!.body as string, deviceKey)
+      const event = parsed.push.type === 'liveactivity' ? parsed.push.event : parsed.push.type
+      delivered.push({ token: parsed.token, event, content })
+      return Response.json({ ok: true }, { status: 200 })
+    }
+
+    // Instance 1: s-stopped and s-running work; s-idle is already resting from the start.
+    const devices1 = await DeviceStore.load(
+      dir,
+      () => {},
+      () => currentNow,
+    )
+    const paired = (await devices1.add({
+      publicKey: Buffer.from(deviceKey.publicKey).toString('base64'),
+      name: 'iPhone',
+      kind: 'ios',
+      platform: 'ios',
+      model: 'iPhone 17 Pro',
+    }))!
+    const notifications1 = new DeviceNotifications({
+      devices: devices1,
+      key: hostKey,
+      hostId,
+      url: 'https://push.example.test',
+      hostName: () => 'Studio',
+      token: () => 'access-token',
+      showing: () => false,
+      foreground: () => false,
+      tell: () => {},
+      storeKey,
+      log: () => {},
+      fetch: fetchImpl,
+      now: () => currentNow,
+      mergeMs: 5,
+      retry: { firstMs: 5, maxMs: 10, attempts: 2 },
+    })
+
+    await notifications1.update(paired.id, {
+      target: {
+        apns: { token: APNS_TOKEN, environment: 'production' },
+        activity: {
+          version: LIVE_ACTIVITY_V4,
+          follows: [
+            { token: tokStopped, subject: { kind: 'session', sessionId: 's-stopped' } },
+            { token: tokStillWorking, subject: { kind: 'session', sessionId: 's-running' } },
+            { token: tokAlwaysIdle, subject: { kind: 'session', sessionId: 's-idle' } },
+          ],
+        },
+      },
+      choices: { onlyAway: false },
+    })
+
+    notifications1.setActivity({
+      ...EMPTY_ACTIVITY,
+      running: [
+        {
+          sessionId: 's-stopped',
+          agentId: 'claude-code',
+          title: 'Build',
+          turnStartedAt: currentNow,
+          parentId: null,
+        },
+        {
+          sessionId: 's-running',
+          agentId: 'codex',
+          title: 'Index',
+          turnStartedAt: currentNow,
+          parentId: null,
+        },
+      ],
+      follow: { bySession: {}, sessions: ['s-stopped', 's-running', 's-idle'] },
+    })
+    await expect
+      .poll(
+        () =>
+          delivered.some((d) => d.token === tokStopped) &&
+          delivered.some((d) => d.token === tokStillWorking),
+      )
+      .toBe(true)
+    await devices1.flush()
+
+    // Persisted followActive tracks the two active cards, never the idle one.
+    expect(devices1.push(paired.id)?.followActive).toEqual([
+      { token: tokStopped, subject: { kind: 'session', sessionId: 's-stopped' } },
+      { token: tokStillWorking, subject: { kind: 'session', sessionId: 's-running' } },
+    ])
+    expect(delivered.filter((d) => d.token === tokAlwaysIdle)).toEqual([])
+    notifications1.stop()
+
+    // Restart 2 minutes later: s-stopped is now idle, s-running is still working, s-idle is still idle.
+    currentNow += 2 * 60_000
+    const beforeRestartCount = delivered.length
+    const devices2 = await DeviceStore.load(
+      dir,
+      () => {},
+      () => currentNow,
+    )
+    const notifications2 = new DeviceNotifications({
+      devices: devices2,
+      key: hostKey,
+      hostId,
+      url: 'https://push.example.test',
+      hostName: () => 'Studio',
+      token: () => 'access-token',
+      showing: () => false,
+      foreground: () => false,
+      tell: () => {},
+      storeKey,
+      log: () => {},
+      fetch: fetchImpl,
+      now: () => currentNow,
+      mergeMs: 5,
+      retry: { firstMs: 5, maxMs: 10, attempts: 2 },
+    })
+
+    notifications2.setActivity({
+      ...EMPTY_ACTIVITY,
+      running: [
+        {
+          sessionId: 's-running',
+          agentId: 'codex',
+          title: 'Index',
+          turnStartedAt: currentNow - 120_000,
+          body: 'Still indexing',
+          parentId: null,
+        },
+      ],
+      follow: {
+        bySession: {
+          's-stopped': {
+            lastLine: 'Build finished cleanly',
+            files: 4,
+            endedAt: currentNow - 30_000,
+          },
+        },
+        sessions: ['s-stopped', 's-running', 's-idle'],
+      },
+    })
+
+    await expect.poll(() => delivered.slice(beforeRestartCount).length).toBeGreaterThanOrEqual(2)
+
+    const afterRestart = delivered.slice(beforeRestartCount)
+    // Stopped work transitions to `done` with its outcome and schedules a 10-minute end deadline.
+    expect(afterRestart).toContainEqual(
+      expect.objectContaining({
+        token: tokStopped,
+        event: 'update',
+        content: expect.objectContaining({
+          kind: 'follow',
+          phase: 'done',
+          count: 0,
+          line: 'Build finished cleanly',
+          files: 4,
+        }),
+      }),
+    )
+    // Still-working card stays `working` and does not enter followEnds.
+    expect(afterRestart).toContainEqual(
+      expect.objectContaining({
+        token: tokStillWorking,
+        event: 'update',
+        content: expect.objectContaining({
+          kind: 'follow',
+          phase: 'working',
+          count: 1,
+          line: 'Still indexing',
+        }),
+      }),
+    )
+    // Initially-idle card is NEVER marked done or dismissed.
+    expect(afterRestart.filter((d) => d.token === tokAlwaysIdle)).toEqual([])
+
+    await expect.poll(() => devices2.push(paired.id)?.followEnds?.length).toBe(1)
+    expect(devices2.push(paired.id)?.followEnds?.[0]).toMatchObject({
+      token: tokStopped,
+      endAt: currentNow + 10 * 60_000,
+      phase: 'done',
+    })
+    expect(devices2.push(paired.id)?.followActive).toEqual([
+      { token: tokStillWorking, subject: { kind: 'session', sessionId: 's-running' } },
+    ])
+    await devices2.flush()
+    notifications2.stop()
+
+    // Restart again after the 10-minute window passes: s-stopped finally sends `end` and drops its token,
+    // while s-running (still working) and s-idle (still idle) stay registered.
+    currentNow += 10 * 60_000 + 1_000
+    const beforeEndCount = delivered.length
+    const devices3 = await DeviceStore.load(
+      dir,
+      () => {},
+      () => currentNow,
+    )
+    const notifications3 = new DeviceNotifications({
+      devices: devices3,
+      key: hostKey,
+      hostId,
+      url: 'https://push.example.test',
+      hostName: () => 'Studio',
+      token: () => 'access-token',
+      showing: () => false,
+      foreground: () => false,
+      tell: () => {},
+      storeKey,
+      log: () => {},
+      fetch: fetchImpl,
+      now: () => currentNow,
+      mergeMs: 5,
+      retry: { firstMs: 5, maxMs: 10, attempts: 2 },
+    })
+
+    await expect
+      .poll(() =>
+        delivered.slice(beforeEndCount).some((d) => d.token === tokStopped && d.event === 'end'),
+      )
+      .toBe(true)
+    await expect
+      .poll(() => devices3.push(paired.id)?.target?.activity?.follows?.map((f) => f.token))
+      .toEqual([tokStillWorking, tokAlwaysIdle])
+    expect(delivered.slice(beforeEndCount).filter((d) => d.token === tokStillWorking)).toEqual([])
+    expect(delivered.slice(beforeEndCount).filter((d) => d.token === tokAlwaysIdle)).toEqual([])
+    notifications3.stop()
+  })
 })

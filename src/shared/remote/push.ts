@@ -234,6 +234,13 @@ export interface DevicePush {
    * grace window. Omitted when empty and never accepted from client `notifications.set`.
    */
   followEnds?: StoredFollowEnd[]
+  /**
+   * Host-only persisted followed Live Activities that have already been observed in an active
+   * phase (`working`, `needsYou`, `background`), so a host/daemon restart after work stops moves
+   * the card out of a stale active state into `done`/`failed` and dismisses it after 10 minutes.
+   * Omitted when empty and never accepted from client `notifications.set`.
+   */
+  followActive?: PushFollowTarget[]
 }
 
 /**
@@ -373,6 +380,37 @@ function parseStoredFollowEnds(
   return out
 }
 
+function parseStoredFollowActive(
+  value: unknown,
+  follows: readonly PushFollowTarget[] | undefined,
+  ends: readonly StoredFollowEnd[],
+): PushFollowTarget[] {
+  if (!Array.isArray(value) || !follows?.length) return []
+  const allowed = new Map<string, string>()
+  for (const item of follows) allowed.set(item.token, followSubjectKey(item.subject))
+  const endedTokens = new Set(ends.map((item) => item.token))
+  const endedSubjects = new Set(ends.map((item) => followSubjectKey(item.subject)))
+  const out: PushFollowTarget[] = []
+  const seenTokens = new Set<string>()
+  const seenSubjects = new Set<string>()
+  for (const entry of value) {
+    if (out.length >= MAX_FOLLOWS) break
+    if (typeof entry !== 'object' || entry === null || Array.isArray(entry)) continue
+    const raw = entry as Record<string, unknown>
+    if (!isApnsToken(raw.token)) continue
+    const subject = parseFollowSubject(raw.subject)
+    if (!subject) continue
+    const key = followSubjectKey(subject)
+    if (allowed.get(raw.token) !== key) continue
+    if (endedTokens.has(raw.token) || endedSubjects.has(key)) continue
+    if (seenTokens.has(raw.token) || seenSubjects.has(key)) continue
+    seenTokens.add(raw.token)
+    seenSubjects.add(key)
+    out.push({ token: raw.token, subject })
+  }
+  return out
+}
+
 /**
  * Whether a device advertises Live Activity v2 support and accepts non-waiting updates
  * (`running`, `error`, `turn-ended`, `limit`). Legacy devices (omitted or v1 `activity.version`)
@@ -499,7 +537,7 @@ export function parseNotificationsUpdate(value: unknown): NotificationsUpdate | 
 /** A device's stored notifications, or null when they are not ones. */
 export function parseDevicePush(value: unknown): DevicePush | null {
   if (typeof value !== 'object' || value === null) return null
-  const { target, web, choices, followEnds } = value as Record<string, unknown>
+  const { target, web, choices, followEnds, followActive } = value as Record<string, unknown>
   const parsedTarget = target === null ? null : parsePushTarget(target)
   if (target !== null && !parsedTarget) return null
   const parsedWeb = web === undefined ? null : parseStoredWebPush(web)
@@ -507,11 +545,17 @@ export function parseDevicePush(value: unknown): DevicePush | null {
   const parsedChoices = parseChoices(choices)
   if (!parsedChoices) return null
   const parsedFollowEnds = parseStoredFollowEnds(followEnds, parsedTarget?.activity?.follows)
+  const parsedFollowActive = parseStoredFollowActive(
+    followActive,
+    parsedTarget?.activity?.follows,
+    parsedFollowEnds,
+  )
   return {
     target: parsedTarget,
     ...(parsedWeb ? { web: parsedWeb } : {}),
     choices: { ...DEFAULT_CHOICES, ...parsedChoices },
     ...(parsedFollowEnds.length > 0 ? { followEnds: parsedFollowEnds } : {}),
+    ...(parsedFollowActive.length > 0 ? { followActive: parsedFollowActive } : {}),
   }
 }
 

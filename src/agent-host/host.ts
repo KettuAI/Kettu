@@ -1383,6 +1383,8 @@ export class AgentHost {
   private activityTimer: NodeJS.Timeout | null = null
   private readonly activityReport = new LiveActivityReport()
   private liveActivityEnabled: boolean
+  /** True while startup stores (projects, sessions, bots, tasks) are still loading. */
+  private startupLoading = true
   private stopping: Promise<void> | null = null
   private readonly stopStorageWatch: () => void
   private readonly catalog: readonly AgentDefinition[]
@@ -5426,6 +5428,7 @@ export class AgentHost {
     await host.syncExternalMcp()
     host.sendServicePorts()
     await host.writeConnect()
+    host.startupLoading = false
     options.send({ type: 'host:ready' })
     host.reminders.start()
     // Re-sync Bot channel plugins now that pluginScripts.sync() has registered every script.
@@ -10415,7 +10418,9 @@ export class AgentHost {
 
   /** 250ms 防抖合并实时活动快照上报，仅在摘要内容实际变化时发往父进程与 remote-host。 */
   private scheduleActivity(): void {
-    if (this.stopping || !this.liveActivityEnabled || this.activityTimer) return
+    if (this.stopping || this.startupLoading || !this.liveActivityEnabled || this.activityTimer) {
+      return
+    }
     this.activityTimer = setTimeout(() => {
       this.activityTimer = null
       this.reportActivity()
@@ -10424,7 +10429,7 @@ export class AgentHost {
   }
 
   private reportActivity(): void {
-    if (this.stopping || !this.liveActivityEnabled) return
+    if (this.stopping || this.startupLoading || !this.liveActivityEnabled) return
     const now = Date.now()
     // 保持 `sessions.activitySummaries()` 对 `origin === 'task'` 的过滤边界不变，
     // 在实时活动快照层按整个工作流任务聚合，并按需读取本机活跃步骤会话的实时摘要。
