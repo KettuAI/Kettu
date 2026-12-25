@@ -103,4 +103,16 @@ describe('Sends', () => {
     sends.forget('s1')
     expect(await sends.ran('s1', 'r1')).toBe(false)
   })
+
+  it('answers pending within waitMs when an in-flight send is still running instead of hanging checkSend (#11278)', async () => {
+    const sends = new Sends(null)
+    let finish!: (answer: string) => void
+    const running = sends.once('s1', 'stuck-1', () => new Promise<string>((r) => (finish = r)))
+    // Must settle quickly with pending: true while the original send is wedged.
+    expect(await sends.check('s1', 'stuck-1', 20)).toEqual({ sent: false, pending: true })
+    expect(await sends.check('s1', 'unknown-1', 20)).toEqual({ sent: false })
+    finish('item-1')
+    await running
+    expect(await sends.check('s1', 'stuck-1', 20)).toEqual({ sent: true })
+  })
 })

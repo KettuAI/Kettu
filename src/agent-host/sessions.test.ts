@@ -25586,6 +25586,227 @@ describe('sendNow fallback on promptRequired and released cache TTL persistence'
     }
   })
 
+  it('falls back to cancelling and sending once when sessions.steer gets promptRequired mid-turn (#11276)', async () => {
+    const repo = path.join(dir, 'repo-steer-prompt-required')
+    await mkdir(repo, { recursive: true })
+    let resolvePrompt:
+      ((value: { stopReason: 'cancelled' | 'end_turn'; tokens: null; models: [] }) => void) | null =
+      null
+    const finishPrompt = (stopReason: 'cancelled' | 'end_turn'): void => {
+      resolvePrompt?.({ stopReason, tokens: null, models: [] })
+    }
+    const prompts: string[] = []
+    let steerCalls = 0
+    let cancelCalls = 0
+    const conn = {
+      newSession: async () => ({ sessionId: 'acp-steer-pr-1', config: [] }),
+      loadSession: async () => ({ config: [] }),
+      resumeSession: async () => ({ config: [] }),
+      closeSession: async () => {},
+      register: () => {},
+      unregister: () => {},
+      reopen: () => {},
+      rootOf: (id: string) => id,
+      prompt: async (_acpId: string, blocks: Array<{ type: string; text?: string }>) => {
+        prompts.push(blocks.map((b) => b.text ?? '').join(''))
+        if (prompts.length === 1) {
+          return new Promise((resolve) => {
+            resolvePrompt = resolve
+          })
+        }
+        return { stopReason: 'end_turn' as const, tokens: null, models: [] }
+      },
+      collect: async () => [],
+      steer: async () => {
+        steerCalls++
+        return 'promptRequired' as const
+      },
+      cancel: async () => {
+        cancelCalls++
+        finishPrompt('cancelled')
+      },
+      setMode: async () => {},
+      setConfigOption: async () => [],
+      hiddenSessions: false,
+      unpromptedSessions: false,
+      removeHidden: async () => {},
+    }
+    const runtime = {
+      init: {
+        capabilities: {
+          resumeSession: true,
+          loadSession: false,
+          closeSession: true,
+          steering: true,
+          prompt: { image: false, audio: false, embeddedContext: false },
+        },
+      },
+      connection: conn,
+    }
+    const agents = {
+      name: () => 'Grok',
+      has: () => true,
+      hasContext: () => false,
+      isDisabled: () => false,
+      assertEnabled: () => {},
+      signedIn: () => {},
+      authRequired: () => {},
+      status: () => ({ state: 'ready', capabilities: runtime.init.capabilities, limits: [] }),
+      runtime: () => runtime,
+      ensureReady: async () => runtime,
+      runningConfig: () => ({ folder: null, chosen: null }),
+      environmentConfig: () => null,
+      sessionsChanged: () => {},
+      restoreConfig: (_agentId: string, config: unknown) => config,
+    }
+
+    const { sessions } = manager({}, { agents })
+    try {
+      const created = await sessions.create({ agentId: 'grok', projectPath: repo })
+      await sessions.open(created.id)
+      void sessions.prompt(created.id, [{ type: 'text', text: 'first turn' }])
+      await vi.waitFor(() => expect(prompts).toEqual(['first turn']))
+
+      const queued = await sessions.queue(created.id, [{ type: 'text', text: 'send immediately' }])
+      expect(queued.itemId).not.toBeNull()
+      await sessions.steer(created.id, queued.itemId!)
+
+      expect(steerCalls).toBe(1)
+      expect(cancelCalls).toBe(1)
+      await vi.waitFor(() => expect(prompts).toEqual(['first turn', 'send immediately']))
+      await vi.waitFor(() => expect(sessions.summary(created.id).status).toBe('ready'))
+      expect((await sessions.open(created.id)).session.queue).toEqual([])
+      expect(prompts).toHaveLength(2)
+    } finally {
+      sessions.shutdown()
+    }
+  })
+
+  it('defers sessions.steer while the active turn has not dispatched its prompt yet (#11276)', async () => {
+    const repo = path.join(dir, 'repo-steer-before-dispatch')
+    await mkdir(repo, { recursive: true })
+    let releasePrep!: () => void
+    const prepReady = new Promise<Buffer>((resolve) => {
+      releasePrep = () => resolve(Buffer.from('hello'))
+    })
+    let resolvePrompt:
+      ((value: { stopReason: 'cancelled' | 'end_turn'; tokens: null; models: [] }) => void) | null =
+      null
+    const finishPrompt = (stopReason: 'cancelled' | 'end_turn'): void => {
+      resolvePrompt?.({ stopReason, tokens: null, models: [] })
+    }
+    const prompts: string[] = []
+    const steers: string[] = []
+    let cancelCalls = 0
+    const conn = {
+      newSession: async () => ({ sessionId: 'acp-steer-defer-1', config: [] }),
+      loadSession: async () => ({ config: [] }),
+      resumeSession: async () => ({ config: [] }),
+      closeSession: async () => {},
+      register: () => {},
+      unregister: () => {},
+      reopen: () => {},
+      rootOf: (id: string) => id,
+      prompt: async (_acpId: string, blocks: Array<{ type: string; text?: string }>) => {
+        prompts.push(blocks.map((b) => b.text ?? '').join(''))
+        return new Promise((resolve) => {
+          resolvePrompt = resolve
+        })
+      },
+      collect: async () => [],
+      steer: async (_acpId: string, blocks: Array<{ type: string; text?: string }>) => {
+        steers.push(blocks.map((b) => b.text ?? '').join(''))
+        return 'injected' as const
+      },
+      cancel: async () => {
+        cancelCalls++
+        finishPrompt('cancelled')
+      },
+      setMode: async () => {},
+      setConfigOption: async () => [],
+      hiddenSessions: false,
+      unpromptedSessions: false,
+      removeHidden: async () => {},
+    }
+    const runtime = {
+      init: {
+        capabilities: {
+          resumeSession: true,
+          loadSession: false,
+          closeSession: true,
+          steering: true,
+          prompt: { image: false, audio: false, embeddedContext: false },
+        },
+      },
+      connection: conn,
+    }
+    const agents = {
+      name: () => 'Grok',
+      has: () => true,
+      hasContext: () => false,
+      isDisabled: () => false,
+      assertEnabled: () => {},
+      signedIn: () => {},
+      authRequired: () => {},
+      status: () => ({ state: 'ready', capabilities: runtime.init.capabilities, limits: [] }),
+      runtime: () => runtime,
+      ensureReady: async () => runtime,
+      runningConfig: () => ({ folder: null, chosen: null }),
+      environmentConfig: () => null,
+      sessionsChanged: () => {},
+      restoreConfig: (_agentId: string, config: unknown) => config,
+    }
+    const att = {
+      id: 'att-defer-1',
+      name: 'note.txt',
+      mimeType: 'text/plain',
+      size: 5,
+      type: 'text' as const,
+      hash: 'hash-att-defer-1',
+      uri: null,
+      sent: null,
+      thumb: null,
+      blob: null,
+    }
+    const attachments = {
+      sent: { use: () => {}, sessionsRemoved: async () => {} },
+      get: () => att,
+      view: () => att,
+      bytes: async () => prepReady,
+      release: async () => {},
+      flush: async () => {},
+    }
+
+    const { sessions } = manager({}, { agents, attachments: attachments as never })
+    try {
+      const created = await sessions.create({ agentId: 'grok', projectPath: repo })
+      // Start Turn 1 while runTurn awaits attachment resolution (promptDispatched === false).
+      await sessions.queue(created.id, [
+        { type: 'text', text: 'first turn' },
+        { type: 'ref', ref: { kind: 'attachment', attachment: att } },
+      ])
+      await vi.waitFor(() => expect(sessions.summary(created.id).status).toBe('running'))
+      expect(prompts).toEqual([])
+
+      const queued = await sessions.queue(created.id, [{ type: 'text', text: 'early follow-up' }])
+      expect(queued.itemId).not.toBeNull()
+      await sessions.steer(created.id, queued.itemId!)
+      // Must defer instead of aborting Turn 1 before prompt dispatch.
+      expect(cancelCalls).toBe(0)
+      expect(steers).toEqual([])
+
+      releasePrep()
+      await vi.waitFor(() => expect(prompts.length).toBe(1))
+      await vi.waitFor(() => expect(steers).toEqual(['early follow-up']))
+      expect(cancelCalls).toBe(0)
+      finishPrompt('end_turn')
+      await vi.waitFor(() => expect(sessions.summary(created.id).status).toBe('ready'))
+      expect((await sessions.open(created.id)).session.queue).toEqual([])
+    } finally {
+      sessions.shutdown()
+    }
+  })
+
   it('delivers messages sent after a stop when an earlier steer never answered (#8585)', async () => {
     const repo = path.join(dir, 'repo-stopped-steer')
     await mkdir(repo, { recursive: true })

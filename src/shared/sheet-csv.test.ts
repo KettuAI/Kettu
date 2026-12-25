@@ -112,4 +112,46 @@ describe('a sheet exported as CSV', () => {
     const filter = { range: 'A1:C3', columns: { A: { values: ['x'] } } }
     expect(sheetCsv({ sheets: [] }, { name: 'S', cells, filter })).toBe('n,secret,v\r\nx,1,2\r\n')
   })
+
+  it('prefixes text cells starting with spreadsheet formula triggers while keeping numbers and formulas', () => {
+    const sheet = {
+      name: 'S',
+      cells: {
+        A1: { v: '=1+1' },
+        B1: '+2+2',
+        C1: '-2+2',
+        D1: '@SUM(A1:A2)',
+        E1: '\tleading',
+        F1: '\rleading',
+        A2: '-12.5',
+        B2: '+3',
+        C2: '-1e5',
+        D2: -12.5,
+        E2: '=SUM(A1:A2)',
+        F2: { f: '=1-5', v: -4 },
+        A3: { f: '="=1+1"', v: '=1+1' },
+        B3: '+1,2',
+        C3: "'=already",
+        D3: true,
+        E3: 'plain',
+        F3: { v: -12.5, text: '-12.50' },
+      },
+    }
+    expect(sheetCsv({ sheets: [sheet] }, sheet)).toBe(
+      [
+        `'=1+1,'+2+2,'-2+2,'@SUM(A1:A2),'\tleading,"'\rleading"`,
+        '-12.5,+3,-1e5,-12.5,=SUM(A1:A2),-4',
+        `'=1+1,"'+1,2",'=already,TRUE,plain,-12.50`,
+        '',
+      ].join('\r\n'),
+    )
+  })
+
+  it('keeps text cells with leading symbols unchanged when saving back with csvOver', () => {
+    const csv = 'label,note\n+2+2,-2+2\n@SUM(A1),"\tindented"\n'
+    expect(saved(csv)).toBe(csv)
+    expect(saved(csv, { B2: { v: '=1+1' }, A3: '-foo' })).toBe(
+      'label,note\n+2+2,=1+1\n-foo,"\tindented"\n',
+    )
+  })
 })

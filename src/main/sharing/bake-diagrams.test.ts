@@ -2,6 +2,7 @@ import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
+import { parseDeck } from '@shared/artifact-slides'
 import { CONTENT_ENTRIES } from '@shared/artifact-types'
 import { diagramRefKey, type ResolvedEmbeddedDiagrams } from '@shared/diagram-embed'
 import { placeDiagram } from '@shared/diagram/update'
@@ -178,6 +179,121 @@ describe('publishing embedded diagrams without leaking diagram data', () => {
     const blankElements = parsed.slides[3]!.elements as Record<string, unknown>[]
     expect(blankElements[0]).toMatchObject({ type: 'image', image: 'images/kettu-diagram-1.png' })
     expect(blankElements[1]).toMatchObject({ type: 'text', text: 'Missing chart' })
+    const valid = parseDeck(baked!.entryText, new Set(baked!.extraFiles.map((file) => file.path)))
+    expect('deck' in valid).toBe(true)
+  })
+
+  it('drops orphaned alt and diagram box when a bullets slide diagram is unavailable', async () => {
+    const deckJson = JSON.stringify({
+      slides: [
+        { layout: 'title', title: 'Cover' },
+        {
+          layout: 'bullets',
+          title: 'Steps',
+          bullets: ['Review'],
+          diagram: FOREIGN_ID,
+          page: 'flow',
+          alt: 'Order flow',
+          boxes: { diagram: { x: 640, y: 120, w: 560, h: 480 } },
+        },
+        {
+          layout: 'bullets',
+          title: 'With kept box',
+          bullets: ['Keep layout'],
+          diagram: FOREIGN_ID,
+          alt: 'Missing chart',
+          boxes: {
+            title: { x: 80, y: 40, w: 900, h: 80 },
+            diagram: { x: 640, y: 120, w: 560, h: 480 },
+          },
+        },
+      ],
+    })
+
+    const baked = await bakePublishedDiagrams({
+      type: 'slides',
+      entryText: deckJson,
+      existingPaths: new Set([CONTENT_ENTRIES.slides]),
+      embedded: {
+        snapshots: {
+          [diagramRefKey({ id: FOREIGN_ID, page: 'flow' })]: {
+            key: diagramRefKey({ id: FOREIGN_ID, page: 'flow' }),
+            id: FOREIGN_ID,
+            pageId: 'flow',
+            status: 'deleted',
+          },
+          [diagramRefKey({ id: FOREIGN_ID })]: {
+            key: diagramRefKey({ id: FOREIGN_ID }),
+            id: FOREIGN_ID,
+            status: 'deleted',
+          },
+        },
+        svgs: [],
+        digest: 'digest-deleted',
+      },
+      rasterize: async () => PNG_BYTES,
+    })
+
+    expect(baked).not.toBeNull()
+    const parsed = parseDeck(baked!.entryText, new Set())
+    expect('deck' in parsed, 'problems' in parsed ? parsed.problems.join('\n') : '').toBe(true)
+    if (!('deck' in parsed)) return
+    expect(parsed.deck.slides[0]).toMatchObject({ layout: 'title', title: 'Cover' })
+    expect(parsed.deck.slides[1]).toEqual({
+      layout: 'bullets',
+      title: 'Steps',
+      bullets: ['Review'],
+    })
+    expect(parsed.deck.slides[2]).toEqual({
+      layout: 'bullets',
+      title: 'With kept box',
+      bullets: ['Keep layout'],
+      boxes: { title: { x: 80, y: 40, w: 900, h: 80 } },
+    })
+  })
+
+  it('produces valid decks when a diagram slide has whitespace alt or caption', async () => {
+    const deckJson = JSON.stringify({
+      slides: [
+        {
+          layout: 'diagram',
+          title: '   ',
+          diagram: DIAGRAM_ID,
+          page: 'public',
+          alt: '   ',
+          caption: 'Ready caption',
+        },
+        {
+          layout: 'diagram',
+          title: 'Missing',
+          diagram: FOREIGN_ID,
+          alt: '   ',
+          caption: 'Gone caption',
+          boxes: { diagram: { x: 80, y: 120, w: 900, h: 480 } },
+        },
+      ],
+    })
+
+    const baked = await bakePublishedDiagrams({
+      type: 'slides',
+      entryText: deckJson,
+      existingPaths: new Set([CONTENT_ENTRIES.slides]),
+      embedded: resolvedFor('public'),
+      rasterize: async () => PNG_BYTES,
+    })
+
+    expect(baked).not.toBeNull()
+    const parsed = parseDeck(baked!.entryText, new Set(baked!.extraFiles.map((file) => file.path)))
+    expect('deck' in parsed, 'problems' in parsed ? parsed.problems.join('\n') : '').toBe(true)
+    if (!('deck' in parsed)) return
+    expect(parsed.deck.slides[0]).toMatchObject({
+      layout: 'image',
+      image: 'images/kettu-diagram-1.png',
+      alt: 'Diagram',
+    })
+    expect(parsed.deck.slides[1]).toMatchObject({
+      layout: 'blank',
+    })
   })
 
   it('localizes fallback copy when baking unavailable diagrams for zh-CN', async () => {

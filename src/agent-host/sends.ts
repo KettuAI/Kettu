@@ -169,6 +169,37 @@ export class Sends {
       : false
   }
 
+  /**
+   * Bounded status check for `sessions.checkSend`: settles quickly with `{ sent: false, pending: true }`
+   * when an in-flight send stays wedged past `waitMs` instead of hanging until the RPC timeout.
+   */
+  async check(
+    scope: string,
+    id: string,
+    waitMs = 2_000,
+  ): Promise<{ sent: boolean; pending?: true }> {
+    const key = keyOf(scope, id)
+    this.prune()
+    if (this.sent.has(key)) return { sent: true }
+    const running = this.running.get(key)
+    if (!running) return { sent: false }
+    let timer: ReturnType<typeof setTimeout> | undefined
+    try {
+      return await Promise.race([
+        running.then(
+          () => ({ sent: true }),
+          () => ({ sent: false }),
+        ),
+        new Promise<{ sent: false; pending: true }>((resolve) => {
+          timer = setTimeout(() => resolve({ sent: false, pending: true }), waitMs)
+          timer.unref?.()
+        }),
+      ])
+    } finally {
+      if (timer !== undefined) clearTimeout(timer)
+    }
+  }
+
   /** What the sends were to is gone. */
   forget(scope: string): void {
     let changed = false
