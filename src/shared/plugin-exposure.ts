@@ -486,6 +486,7 @@ export const HOST_METHODS_OPEN = {
     'artifacts.editCommentMessage',
     'artifacts.repin',
     'artifacts.editElement',
+    'artifacts.writeDiagram',
     'artifacts.setParams',
     'artifacts.canvas',
     'artifacts.canvasOps',

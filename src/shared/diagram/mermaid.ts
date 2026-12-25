@@ -14,10 +14,58 @@ import {
 } from './format'
 import type { MermaidPage } from './update'
 
+export type MermaidCode =
+  | 'too_long'
+  | 'empty'
+  | 'not_flowchart'
+  | 'bad_direction'
+  | 'too_many'
+  | 'unclosed_subgraph'
+  | 'no_nodes'
+  | 'label_too_long'
+  | 'expected_node'
+  | 'expected_node_end'
+  | 'bad_id'
+  | 'reserved_end'
+  | 'bad_id_chars'
+  | 'unclosed_attrs'
+  | 'unclosed_quote'
+  | 'unclosed_bracket'
+  | 'expected_class'
+  | 'bad_attrs'
+  | 'expected_arrow'
+  | 'unclosed_arrow'
+  | 'nested_subgraph'
+  | 'duplicate_subgraph'
+  | 'trailing_after_end'
+  | 'stray_end'
+  | 'bad_subgraph_direction'
+  | 'bad_class_syntax'
+  | 'class_unknown_node'
+  | 'markdown_label'
+  | 'html_label'
+  | 'unknown_class'
+  | 'bracket_shape'
+  | 'unknown_shape'
+  | 'unknown_attr'
+  | 'thick_arrow'
+  | 'circle_cross_arrow'
+  | 'hidden_link'
+  | 'subgraph_direction'
+  | 'class_def'
+  | 'style'
+  | 'link_style'
+  | 'click'
+  | 'acc'
+  | 'directive'
+  | 'front_matter'
+
 export interface MermaidLine {
   /** From 1. */
   line: number
   message: string
+  code?: MermaidCode
+  params?: Record<string, string | number>
 }
 
 export type MermaidResult = {
@@ -186,13 +234,27 @@ class Reader {
   direction: Direction | undefined
   lane: string | null = null
 
-  problem(line: number, message: string): void {
-    if (this.problems.length < 20) this.problems.push({ line, message })
+  problem(
+    line: number,
+    message: string,
+    code?: MermaidCode,
+    params?: Record<string, string | number>,
+  ): void {
+    if (this.problems.length < 20) {
+      this.problems.push({ line, message, ...(code && { code }), ...(params && { params }) })
+    }
   }
 
-  note(line: number, message: string): void {
+  note(
+    line: number,
+    message: string,
+    code?: MermaidCode,
+    params?: Record<string, string | number>,
+  ): void {
     if (this.notes.some((note) => note.line === line && note.message === message)) return
-    if (this.notes.length < 50) this.notes.push({ line, message })
+    if (this.notes.length < 50) {
+      this.notes.push({ line, message, ...(code && { code }), ...(params && { params }) })
+    }
   }
 
   /** A label as it is written, in or out of quotes, as plain words. */
@@ -201,14 +263,16 @@ class Reader {
     if (text.length >= 2 && text.startsWith('"') && text.endsWith('"')) text = text.slice(1, -1)
     if (text.length >= 2 && text.startsWith('`') && text.endsWith('`')) {
       text = text.slice(1, -1)
-      this.note(line, 'Markdown in a label is kept as plain text.')
+      this.note(line, 'Markdown in a label is kept as plain text.', 'markdown_label')
     }
     text = text.replace(/<br\s*\/?>/gi, '\n')
     const plain = text.replace(
       /<\/?(?:b|i|u|s|strong|em|small|sub|sup|code|span|div|p)(?:\s[^<>]*)?>/gi,
       '',
     )
-    if (plain !== text) this.note(line, 'HTML in a label is left out, and its words kept.')
+    if (plain !== text) {
+      this.note(line, 'HTML in a label is left out, and its words kept.', 'html_label')
+    }
     return cleanText(decode(plain).replace(/\\n/g, '\n'))
       .split('\n')
       .map((part) => part.trim())
@@ -217,7 +281,9 @@ class Reader {
   }
 
   limited(text: string, line: number, max: number): string {
-    if ([...text].length > max) this.problem(line, `A label is longer than ${max} characters.`)
+    if ([...text].length > max) {
+      this.problem(line, `A label is longer than ${max} characters.`, 'label_too_long', { max })
+    }
     return text
   }
 
@@ -237,7 +303,8 @@ class Reader {
       if ((DIAGRAM_COLORS as readonly string[]).includes(color!)) {
         this.node(id).color = color as DiagramColor
       } else if (name === 'text' || name === 'note') this.node(id).shape = name
-      else this.note(line, `The class ${name} is left out; ${COLOR_HINT}.`)
+      else
+        this.note(line, `The class ${name} is left out; ${COLOR_HINT}.`, 'unknown_class', { name })
     }
   }
 
@@ -247,22 +314,29 @@ class Reader {
     const id = ID_AT.exec(text)?.[0]
     if (!id) {
       const seen = text.slice(at, at + 20).trim()
-      this.problem(line, seen ? `Expected a node at "${seen}".` : 'Expected a node at the end.')
+      if (seen) {
+        this.problem(line, `Expected a node at "${seen}".`, 'expected_node', { seen })
+      } else {
+        this.problem(line, 'Expected a node at the end.', 'expected_node_end')
+      }
       return null
     }
     if (!isDiagramId(id)) {
-      this.problem(line, 'A node id is 1 to 64 letters, digits, _ or -.')
+      this.problem(line, 'A node id is 1 to 64 letters, digits, _ or -.', 'bad_id')
       return null
     }
     let end = at + id.length
     if (id.toLowerCase() === 'end') {
-      this.problem(line, 'A node cannot have the id end; Mermaid keeps the word.')
+      this.problem(line, 'A node cannot have the id end; Mermaid keeps the word.', 'reserved_end')
       return null
     }
     if (text[end] === '.' || text[end] === '/') {
+      const seen = text.slice(at, at + 20)
       this.problem(
         line,
-        `The id at "${text.slice(at, at + 20)}" holds more than letters, digits, _ and -.`,
+        `The id at "${seen}" holds more than letters, digits, _ and -.`,
+        'bad_id_chars',
+        { seen },
       )
       return null
     }
@@ -270,7 +344,7 @@ class Reader {
     if (text.startsWith('@{', end)) {
       const close = text.indexOf('}', end)
       if (close < 0) {
-        this.problem(line, `${id}@{ is never closed.`)
+        this.problem(line, `${id}@{ is never closed.`, 'unclosed_attrs', { id })
         return null
       }
       if (!this.named(node, text.slice(end + 2, close), line)) return null
@@ -284,7 +358,7 @@ class Reader {
         const quote = /^\s*"/.exec(text.slice(from))
         const search = quote ? text.indexOf('"', from + quote[0].length) + 1 : from
         if (quote && search === 0) {
-          this.problem(line, `The quote in ${id} is never closed.`)
+          this.problem(line, `The quote in ${id} is never closed.`, 'unclosed_quote', { id })
           return null
         }
         for (const option of bracket.close) {
@@ -295,7 +369,12 @@ class Reader {
           }
         }
         if (close < 0 || (quote && text.slice(search, close).trim() !== '')) {
-          this.problem(line, `${id}${bracket.open} is never closed with ${bracket.close[0]}.`)
+          this.problem(
+            line,
+            `${id}${bracket.open} is never closed with ${bracket.close[0]}.`,
+            'unclosed_bracket',
+            { id, open: bracket.open, close: bracket.close[0]! },
+          )
           return null
         }
         if (!quote && bracket.open === '[/') from = end + 2
@@ -307,14 +386,19 @@ class Reader {
           line,
           shape === 'note' ? DIAGRAM_LIMITS.note : DIAGRAM_LIMITS.text,
         )
-        if (bracket.as) this.note(line, `${bracket.as} is drawn as a ${shape} node.`)
+        if (bracket.as) {
+          this.note(line, `${bracket.as} is drawn as a ${shape} node.`, 'bracket_shape', {
+            bracket: bracket.open,
+            shape,
+          })
+        }
         end = close + closer.length
       }
     }
     while (text.startsWith(':::', end)) {
       const name = /^:::([\w-]+)/.exec(text.slice(end))
       if (!name) {
-        this.problem(line, 'Expected a class name after :::.')
+        this.problem(line, 'Expected a class name after :::.', 'expected_class')
         return null
       }
       this.classes(id, name[1]!, line)
@@ -331,18 +415,25 @@ class Reader {
       pair.lastIndex = at
       const found = pair.exec(body)
       if (!found) {
-        this.problem(line, `Cannot read @{${body}}; write it as @{ shape: rect, label: "..." }.`)
+        this.problem(
+          line,
+          `Cannot read @{${body}}; write it as @{ shape: rect, label: "..." }.`,
+          'bad_attrs',
+          { body },
+        )
         return false
       }
       at = pair.lastIndex
       const [, key, value] = found as unknown as [string, string, string]
       if (key === 'shape') {
         const shape = Object.hasOwn(NAMED, value) ? NAMED[value] : undefined
-        if (!shape) this.note(line, `The shape ${value} is drawn as a step node.`)
+        if (!shape) {
+          this.note(line, `The shape ${value} is drawn as a step node.`, 'unknown_shape', { value })
+        }
         node.shape = shape ?? 'step'
       } else if (key === 'label') {
         node.text = this.limited(this.words(value, line), line, DIAGRAM_LIMITS.text) || node.id
-      } else this.note(line, `${key} in @{ } is left out.`)
+      } else this.note(line, `${key} in @{ } is left out.`, 'unknown_attr', { key })
     }
     return true
   }
@@ -389,7 +480,10 @@ class Reader {
       WORDED_AT.lastIndex = at
       const open = WORDED_AT.exec(text)
       if (!open) {
-        this.problem(line, `Expected an arrow such as --> at "${text.slice(at, at + 20)}".`)
+        const seen = text.slice(at, at + 20)
+        this.problem(line, `Expected an arrow such as --> at "${seen}".`, 'expected_arrow', {
+          seen,
+        })
         return null
       }
       head = open[1]!
@@ -403,7 +497,10 @@ class Reader {
             : /^\s*("[^"]*"|.*?)\s*\.+-([xo>]?)/s
       const closed = closing.exec(rest)
       if (!closed) {
-        this.problem(line, `The arrow at "${text.slice(at, at + 20)}" has no end such as -->.`)
+        const seen = text.slice(at, at + 20)
+        this.problem(line, `The arrow at "${seen}" has no end such as -->.`, 'unclosed_arrow', {
+          seen,
+        })
         return null
       }
       words = closed[1]!
@@ -415,9 +512,13 @@ class Reader {
       words = label[1]!
       end += label[0].length
     }
-    if (kind === '==') this.note(line, 'A thick arrow is drawn as a plain one.')
+    if (kind === '==') this.note(line, 'A thick arrow is drawn as a plain one.', 'thick_arrow')
     if ([head, tail].some((part) => part === 'x' || part === 'o')) {
-      this.note(line, 'An arrow that ends in a circle or a cross ends in an arrowhead.')
+      this.note(
+        line,
+        'An arrow that ends in a circle or a cross ends in an arrowhead.',
+        'circle_cross_arrow',
+      )
     }
     const atEnd = tail !== '' && !'-='.includes(tail)
     const atStart = head !== ''
@@ -443,7 +544,7 @@ class Reader {
       const next = link.end + /^\s*/.exec(text.slice(link.end))![0].length
       const to = this.group(text, next, line)
       if (!to) return
-      if (link.hidden) this.note(line, 'A hidden link (~~~) is left out.')
+      if (link.hidden) this.note(line, 'A hidden link (~~~) is left out.', 'hidden_link')
       else {
         for (const a of from.ids) {
           for (const b of to.ids) {
@@ -465,7 +566,11 @@ class Reader {
 
   subgraph(rest: string, line: number): void {
     if (this.lane !== null) {
-      this.problem(line, 'A subgraph inside another is not supported; lanes stand side by side.')
+      this.problem(
+        line,
+        'A subgraph inside another is not supported; lanes stand side by side.',
+        'nested_subgraph',
+      )
     }
     const named = /^([\p{L}\p{M}\p{N}_-]+)\s*\[\s*("[^"]*"|[^\]]*)\]$/u.exec(rest)
     const title = this.words(named ? named[2]! : rest, line)
@@ -476,7 +581,12 @@ class Reader {
       id = `lane-${[...slug].slice(0, 50).join('') || this.lanes.length + 1}`
     }
     if (this.lanes.some((lane) => lane.id === id)) {
-      this.problem(line, `The subgraph ${id} is there twice; give each an id of its own.`)
+      this.problem(
+        line,
+        `The subgraph ${id} is there twice; give each an id of its own.`,
+        'duplicate_subgraph',
+        { id },
+      )
     }
     this.lanes.push({ id, line })
     const node = this.node(id)
@@ -493,15 +603,28 @@ class Reader {
       case 'subgraph':
         return this.subgraph(rest, line)
       case 'end':
-        if (rest !== '') return this.problem(line, `Cannot read "${rest.slice(0, 20)}" after end.`)
-        if (this.lane === null) return this.problem(line, 'This end closes no subgraph.')
+        if (rest !== '') {
+          const seen = rest.slice(0, 20)
+          return this.problem(line, `Cannot read "${seen}" after end.`, 'trailing_after_end', {
+            seen,
+          })
+        }
+        if (this.lane === null) {
+          return this.problem(line, 'This end closes no subgraph.', 'stray_end')
+        }
         this.lane = null
         return
       case 'direction': {
         const direction = Object.hasOwn(DIRECTION, rest) ? DIRECTION[rest] : undefined
-        if (!direction) return this.problem(line, 'direction takes LR, RL, TB or BT.')
+        if (!direction) {
+          return this.problem(line, 'direction takes LR, RL, TB or BT.', 'bad_subgraph_direction')
+        }
         if (direction !== this.direction) {
-          this.note(line, 'A direction of its own in a subgraph is left out; the page has one.')
+          this.note(
+            line,
+            'A direction of its own in a subgraph is left out; the page has one.',
+            'subgraph_direction',
+          )
         }
         return
       }
@@ -509,17 +632,24 @@ class Reader {
         const names = /^[\w,-]+/.exec(rest)?.[0].split(',') ?? []
         const own = [...DIAGRAM_COLORS, 'text', 'note'] as string[]
         if (!names.every((name) => own.includes(name))) {
-          this.note(line, `classDef is left out; ${COLOR_HINT}.`)
+          this.note(line, `classDef is left out; ${COLOR_HINT}.`, 'class_def')
         }
         return
       }
       case 'class': {
         const found = /^([^\s]+(?:\s*,\s*[^\s,]+)*)\s+([\w-]+)$/.exec(rest)
-        if (!found) return this.problem(line, 'Write class as: class A,B green.')
+        if (!found) {
+          return this.problem(line, 'Write class as: class A,B green.', 'bad_class_syntax')
+        }
         for (const id of found[1]!.split(/\s*,\s*/)) {
-          if (!this.nodes.has(id))
-            this.problem(line, `class names ${id}, which is no node above it.`)
-          else {
+          if (!this.nodes.has(id)) {
+            this.problem(
+              line,
+              `class names ${id}, which is no node above it.`,
+              'class_unknown_node',
+              { id },
+            )
+          } else {
             const lane = this.lane
             this.lane = null
             this.classes(id, found[2]!, line)
@@ -529,18 +659,22 @@ class Reader {
         return
       }
       case 'style':
-        return this.note(line, `style is left out; ${COLOR_HINT}.`)
+        return this.note(line, `style is left out; ${COLOR_HINT}.`, 'style')
       case 'linkStyle':
-        return this.note(line, 'linkStyle is left out.')
+        return this.note(line, 'linkStyle is left out.', 'link_style')
       case 'click':
       case 'href':
-        return this.note(line, 'click is left out: a diagram holds no links or scripts.')
+        return this.note(line, 'click is left out: a diagram holds no links or scripts.', 'click')
       case 'accTitle':
       case 'accDescr':
-        return this.note(line, `${word} is left out.`)
+        return this.note(line, `${word} is left out.`, 'acc', { word })
     }
     if (text.startsWith('%%{')) {
-      return this.note(line, 'The settings in %%{ }%% are left out; the diagram follows the theme.')
+      return this.note(
+        line,
+        'The settings in %%{ }%% are left out; the diagram follows the theme.',
+        'directive',
+      )
     }
     this.chain(text, line)
   }
@@ -553,7 +687,12 @@ export function readMermaid(source: string): MermaidResult {
       page: null,
       notes: [],
       problems: [
-        { line: 1, message: `The text is longer than ${DIAGRAM_LIMITS.file} characters.` },
+        {
+          line: 1,
+          message: `The text is longer than ${DIAGRAM_LIMITS.file} characters.`,
+          code: 'too_long',
+          params: { max: DIAGRAM_LIMITS.file },
+        },
       ],
     }
   }
@@ -570,6 +709,7 @@ export function readMermaid(source: string): MermaidResult {
         reader.note(
           first + 1 + i,
           'Only title is read from the front matter; the rest is left out.',
+          'front_matter',
         )
       }
     })
@@ -585,13 +725,40 @@ export function readMermaid(source: string): MermaidResult {
   const kind = head && /^(?:flowchart(?:-elk)?|graph)(?:\s+(\w+))?$/.exec(head.text)
   if (!head || !kind) {
     const line = head?.line ?? 1
-    const message = head
-      ? `Expected flowchart or graph with a direction, such as flowchart LR, not "${cleanText(head.text).slice(0, 40)}". Only flowcharts are read.`
-      : 'The text is empty; start it with a line such as flowchart LR.'
-    return { page: null, problems: [{ line, message }], notes: reader.notes }
+    if (head) {
+      const got = cleanText(head.text).slice(0, 40)
+      return {
+        page: null,
+        problems: [
+          {
+            line,
+            message: `Expected flowchart or graph with a direction, such as flowchart LR, not "${got}". Only flowcharts are read.`,
+            code: 'not_flowchart',
+            params: { got },
+          },
+        ],
+        notes: reader.notes,
+      }
+    }
+    return {
+      page: null,
+      problems: [
+        {
+          line,
+          message: 'The text is empty; start it with a line such as flowchart LR.',
+          code: 'empty',
+        },
+      ],
+      notes: reader.notes,
+    }
   }
   if (kind[1] !== undefined && !Object.hasOwn(DIRECTION, kind[1])) {
-    reader.problem(head.line, `The direction ${kind[1]} is not one of LR, RL, TB, TD and BT.`)
+    reader.problem(
+      head.line,
+      `The direction ${kind[1]} is not one of LR, RL, TB, TD and BT.`,
+      'bad_direction',
+      { direction: kind[1] },
+    )
   }
   reader.direction = DIRECTION[kind[1] ?? 'TB']
   for (const statement of all.slice(start + 1)) {
@@ -600,12 +767,19 @@ export function readMermaid(source: string): MermaidResult {
       reader.problem(
         statement.line,
         `A page holds at most ${DIAGRAM_LIMITS.nodes} nodes and ${DIAGRAM_LIMITS.edges} edges; split the flowchart into pages.`,
+        'too_many',
+        { nodes: DIAGRAM_LIMITS.nodes, edges: DIAGRAM_LIMITS.edges },
       )
       break
     }
   }
   if (reader.lane !== null) {
-    reader.problem(reader.lanes.at(-1)!.line, `The subgraph ${reader.lane} has no end.`)
+    reader.problem(
+      reader.lanes.at(-1)!.line,
+      `The subgraph ${reader.lane} has no end.`,
+      'unclosed_subgraph',
+      { id: reader.lane },
+    )
   }
   const lanes = new Set(reader.lanes.map((lane) => lane.id))
   const nodes = [...reader.nodes.values()]
@@ -615,7 +789,7 @@ export function readMermaid(source: string): MermaidResult {
     delete node.lane
     node.shape = 'lane'
   }
-  if (nodes.length === 0) reader.problem(head.line, 'The flowchart has no nodes.')
+  if (nodes.length === 0) reader.problem(head.line, 'The flowchart has no nodes.', 'no_nodes')
   reader.problems.sort((a, b) => a.line - b.line)
   return {
     page:

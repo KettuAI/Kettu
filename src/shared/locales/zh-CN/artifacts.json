@@ -403,9 +403,9 @@
           "edit": "直接在单元格和公式里输入，设格式、排序，每次停顿都会存成一个版本。"
         },
         "diagram": {
-          "view": "浏览这张图；点一个节点，看它从哪来、往哪去。",
-          "comment": "点一个节点，或拖出一片区域选中几个，来钉评论。",
-          "edit": "添加、移动和修改节点，停下来就存成新版本。"
+          "view": "浏览这张图；点一个步骤，看它从哪来、往哪去。",
+          "comment": "点一个步骤，或拖出一片区域选中几个，来钉评论。",
+          "edit": "添加、移动和连起步骤，停下来就存成新版本。"
         },
         "document": {
           "edit": "直接在文档里打字，每次停顿都会存成一个可以撤销的版本。",
@@ -1512,14 +1512,219 @@
     }
   },
   "diagram": {
-    "contents": "页面和节点",
-    "search": "查找节点",
-    "find": "查找节点…",
-    "noMatch": "没有节点匹配“{{query}}”",
+    "contents": "页面和步骤",
+    "search": "查找步骤",
+    "find": "查找步骤…",
+    "noMatch": "没有步骤匹配“{{query}}”",
     "noChanged": "上次看过以后没有改动",
-    "noComments": "没有带评论的节点",
-    "empty": "没有节点",
-    "nodes_other": "{{count}} 个节点"
+    "noComments": "没有带评论的步骤",
+    "empty": "还没有步骤",
+    "nodes_other": "{{count}} 个步骤",
+    "edit": {
+      "tools": {
+        "select": "选择",
+        "hand": "拖移画布"
+      },
+      "shapes": {
+        "step": "步骤",
+        "decision": "判断",
+        "start-end": "起止",
+        "data": "数据",
+        "text": "文字",
+        "note": "便签",
+        "lane": "泳道"
+      },
+      "defaults": {
+        "step": "步骤",
+        "decision": "判断？",
+        "start-end": "开始",
+        "data": "数据",
+        "text": "文字",
+        "note": "便签",
+        "lane": "泳道"
+      },
+      "colors": {
+        "default": "默认",
+        "gray": "灰色",
+        "blue": "蓝色",
+        "green": "绿色",
+        "amber": "琥珀",
+        "red": "红色",
+        "violet": "紫色"
+      },
+      "shape": "形状",
+      "changeShape": "切换形状",
+      "color": "颜色",
+      "editText": "改文字",
+      "duplicate": "复制一份",
+      "selectConnected": "选中相连步骤",
+      "delete": "删除",
+      "selectionTools": "选中项工具",
+      "addHere": "在这里加",
+      "addPage": "新建页面",
+      "newPageName": "第 {{number}} 页",
+      "portHint": "点一下加下一步，拖出去连线",
+      "tidy": "整理",
+      "tidyDown": "从上到下",
+      "tidyRight": "从左到右",
+      "tidyLanes": "按泳道排整齐",
+      "mermaid": "Mermaid 源码",
+      "mermaidShort": "Mermaid",
+      "align": {
+        "label": "对齐",
+        "left": "左对齐",
+        "centerX": "水平居中",
+        "top": "顶对齐",
+        "centerY": "垂直居中",
+        "distributeX": "水平等距",
+        "distributeY": "垂直等距"
+      },
+      "edge": {
+        "tools": "连线工具",
+        "label": "文字",
+        "addLabel": "加字",
+        "editLabel": "改字",
+        "labelPlaceholder": "连线文字…",
+        "route": "线型",
+        "routes": {
+          "elbow": "折线",
+          "curve": "曲线",
+          "line": "直线"
+        },
+        "dashed": "虚线",
+        "arrow": "箭头",
+        "arrows": {
+          "end": "单向",
+          "both": "双向",
+          "none": "无箭头"
+        },
+        "reverse": "调换方向",
+        "rewireHint": "拖动改连位置",
+        "alreadyConnected": "这两步已经连上了"
+      },
+      "props": {
+        "title": "属性",
+        "none": "选中步骤或连线后，在这里查看和调整属性。",
+        "multiCount": "已选 {{count}} 项",
+        "position": "位置与尺寸"
+      },
+      "deletedOne": "已删除「{{name}}」",
+      "deletedMany": "已删除 {{count}} 项",
+      "deletedEdge": "已删除连线",
+      "heldTitle": "{{agent}} 正在写这一步",
+      "heldBody": "这一回合结束前暂不能改动它，别的步骤可以照常编辑。",
+      "heldMove": "智能体正在写这一步，别的步骤可以照常改动。",
+      "heldDelete": "已跳过智能体正在写的步骤。",
+      "heldRefused": "这一步正由智能体写入，暂不能修改。",
+      "mermaidCard": {
+        "title": "Mermaid",
+        "copy": "复制",
+        "copied": "已复制",
+        "hint": "改这里，图跟着变",
+        "placeholder": "flowchart LR\n  A[开始] --> B[下一步]",
+        "errorLine": "第 {{line}} 行：{{message}}",
+        "keptHint": "图先保持上一次读得懂的样子，改好后自动更新。",
+        "summary": "{{steps}} 个步骤 · {{edges}} 条连线",
+        "summaryWithNotes": "{{steps}} 个步骤 · {{edges}} 条连线 · 保留 {{notes}} 个便签",
+        "readOnly": "切到编辑就能在这里改",
+        "messages": {
+          "too_long": "内容超过了 {{max}} 个字符",
+          "empty": "内容为空，请以 flowchart LR 这类开头",
+          "not_flowchart": "这里应以 flowchart 或 graph 开头，读不懂「{{got}}」",
+          "bad_direction": "方向 {{direction}} 无效，请用 LR、RL、TB、TD 或 BT",
+          "too_many": "一页最多放 {{nodes}} 个步骤和 {{edges}} 条连线，请拆成多页",
+          "unclosed_subgraph": "泳道 {{id}} 缺少对应的 end",
+          "no_nodes": "图里还没有步骤",
+          "label_too_long": "文字超过了 {{max}} 个字符",
+          "expected_node": "「{{seen}}」这里应写一个步骤",
+          "expected_node_end": "行尾缺少一个步骤",
+          "bad_id": "步骤标识需为 1–64 个字母、数字、_ 或 -",
+          "reserved_end": "步骤标识不能叫 end",
+          "bad_id_chars": "「{{seen}}」里的标识只能包含字母、数字、_ 和 -",
+          "unclosed_attrs": "{{id}}@{ 没有闭合",
+          "unclosed_quote": "{{id}} 里的引号没有闭合",
+          "unclosed_bracket": "{{id}}{{open}} 缺少闭合符号 {{close}}",
+          "expected_class": "::: 后面缺少样式名",
+          "bad_attrs": "读不懂 @{ {{body}} }，请写成 @{ shape: rect, label: \"…\" }",
+          "expected_arrow": "「{{seen}}」这里缺少连线箭头（如 -->）",
+          "unclosed_arrow": "「{{seen}}」处的箭头不完整（如 -->）",
+          "nested_subgraph": "暂不支持泳道里再套泳道",
+          "duplicate_subgraph": "泳道 {{id}} 重复了，请各用不同标识",
+          "trailing_after_end": "end 后面多余了「{{seen}}」",
+          "stray_end": "这个 end 没有对应的泳道开头",
+          "bad_subgraph_direction": "direction 仅支持 LR、RL、TB 或 BT",
+          "bad_class_syntax": "class 请写成：class A,B green",
+          "class_unknown_node": "class 提到的 {{id}} 在上面还没定义",
+          "markdown_label": "文字里的 Markdown 已按纯文字保留",
+          "html_label": "已略去文字里的 HTML 标签，只留正文",
+          "unknown_class": "已略去样式 {{name}}（支持用颜色名如 A:::green）",
+          "bracket_shape": "该形状已按相近形状显示",
+          "unknown_shape": "形状 {{value}} 已按步骤显示",
+          "unknown_attr": "已略去 @{ } 里的 {{key}}",
+          "thick_arrow": "粗连线已按普通连线显示",
+          "circle_cross_arrow": "圆点或叉号端点已按箭头显示",
+          "hidden_link": "已略去隐藏连线（~~~）",
+          "subgraph_direction": "已略去泳道内单独的方向设置",
+          "class_def": "已略去 classDef，改色可用 A:::green",
+          "style": "已略去 style，改色可用 A:::green",
+          "link_style": "已略去 linkStyle",
+          "click": "已略去 click，图里不支持链接或脚本",
+          "acc": "已略去 {{word}}",
+          "directive": "已略去 %%{ }%% 主题配置，图会自动跟随界面主题",
+          "front_matter": "开头信息只读取 title，其余已略去"
+        }
+      },
+      "empty": {
+        "heading": "从哪里开始",
+        "templates": {
+          "flow": "流程图",
+          "lane": "泳道图",
+          "mind": "思维导图",
+          "arch": "架构图"
+        },
+        "words": {
+          "flow": {
+            "start": "开始",
+            "step": "处理步骤",
+            "check": "是否通过？",
+            "done": "完成",
+            "revise": "修改重试",
+            "yes": "是",
+            "no": "否"
+          },
+          "lane": {
+            "requester": "发起方",
+            "handler": "处理方",
+            "reviewer": "审核方",
+            "submit": "提交申请",
+            "handle": "经办处理",
+            "approve": "审核通过？",
+            "done": "办结",
+            "pass": "通过",
+            "return": "退回"
+          },
+          "mind": {
+            "topic": "中心主题",
+            "first": "分支一",
+            "second": "分支二",
+            "third": "分支三",
+            "detail1": "要点 1",
+            "detail2": "要点 2"
+          },
+          "arch": {
+            "client": "客户端",
+            "gateway": "网关",
+            "serviceA": "服务 A",
+            "serviceB": "服务 B",
+            "database": "数据库"
+          }
+        },
+        "askAgent": "让 {{agent}} 画",
+        "askGeneric": "让智能体画",
+        "pasteMermaid": "粘贴 Mermaid",
+        "drawBlank": "自己画"
+      }
+    }
   },
   "diagramPicker": {
     "title": "插入图",

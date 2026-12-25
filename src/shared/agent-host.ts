@@ -5898,6 +5898,7 @@ export const HOST_METHODS = [
   'artifacts.repin',
   ...ARTIFACT_COMMENT_BATCH_METHODS,
   'artifacts.editElement',
+  'artifacts.writeDiagram',
   'artifacts.view',
   'artifacts.seen',
   'artifacts.position',

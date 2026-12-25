@@ -23,7 +23,12 @@ import { toast } from '@renderer/components/ui/toast'
 import { flushDraft, readDraft, writeDraft } from '@renderer/features/session/composer/drafts'
 import { errorMessage, host } from '@renderer/lib/host'
 import { agentName } from '@renderer/stores/agents'
-import { setViewerState, viewerStateOf, type ViewerMode } from '@renderer/stores/artifact-viewer'
+import {
+  setViewerState,
+  viewerStateOf,
+  type RightCard,
+  type ViewerMode,
+} from '@renderer/stores/artifact-viewer'
 import { setPaneSelection } from '@renderer/stores/artifacts'
 import { hostOfSession, useSessionsStore } from '@renderer/stores/sessions'
 import { openSessionWithArtifact, useViewStore } from '@renderer/stores/view'
@@ -123,7 +128,7 @@ export interface ToolsInput {
   latest: boolean
   editable: 'yes' | 'earlier' | 'deleted'
   mode: ViewerMode
-  right: 'comments' | 'history' | 'tweaks' | null
+  right: RightCard | null
   picked: number | null
   editor: ArtifactEditor | null
   editing: EditorState

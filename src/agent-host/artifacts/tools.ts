@@ -66,7 +66,7 @@ import { CanvasUnsavedError } from './live-canvas'
 import { ArtifactError, type ArtifactStore, type FoundVersion, type SessionTurn } from './store'
 import type { PluginTemplate, PluginTemplates } from './plugin-templates'
 import { ArtifactTypes, ContentError } from './types/registry'
-import { prepareDiagram } from './diagram-files'
+import { prepareDiagramFromStore } from './diagram-files'
 import { checkNewDiagramRefs } from './embedded-diagrams'
 import { sheetFromFile, slidesFromFile } from './office-files'
 import { changedPlaces, type Place, placeFields, placesOf, placesText } from './places'
@@ -1428,6 +1428,7 @@ export class ArtifactTools {
     list: readonly Edit[],
     type: ArtifactTypeInfo | null = null,
     canvas: Buffer | null = null,
+    mergeHead: FoundVersion | null = null,
   ): Promise<Draft> {
     const sizes = new Map(base?.files.map((file) => [file.path, file.size]) ?? [])
     const changed = new Map<string, Buffer | null>()
@@ -1529,7 +1530,8 @@ export class ArtifactTools {
       const refused = await convert(sizes, changed)
       if (refused !== null) throw invalid(refused)
     }
-    const notes = type?.name === 'diagram' ? await this.diagram(base, sizes, changed) : []
+    const notes =
+      type?.name === 'diagram' ? await this.diagram(base, sizes, changed, mergeHead) : []
     if (type) await this.checkType(caller, type, base, sizes, changed)
     const entry = changed.get(ARTIFACT_ENTRY)
     return {
@@ -1598,10 +1600,9 @@ export class ArtifactTools {
     base: FoundVersion | null,
     sizes: Map<string, number>,
     changed: Map<string, Buffer | null>,
+    mergeHead: FoundVersion | null = null,
   ): Promise<string[]> {
-    const file = base?.files.find((each) => each.path === CONTENT_ENTRIES.diagram)
-    const before = file && base ? (await this.deps.store.bytes(base, file)).toString('utf8') : null
-    const done = prepareDiagram(sizes, changed, before)
+    const done = await prepareDiagramFromStore(this.deps.store, sizes, changed, base, mergeHead)
     if ('refused' in done) throw invalid(done.refused)
     return done.notes
   }
@@ -1930,39 +1931,49 @@ export class ArtifactTools {
     {
       // The latest version: a write lands on it when no file it writes changed since its base,
       // which the store checks.
-      const base = await store.get(artifactId, this.projectReach(caller))
+      let head = await store.get(artifactId, this.projectReach(caller))
+      // A diagram's write is merged with the user's edits, so those a viewer holds land first.
+      if (head.type?.name === 'diagram' && store.edits.has(artifactId)) {
+        await store.edits.settle(artifactId)
+        head = await store.get(artifactId, this.projectReach(caller))
+      }
       // A typed version keeps its format; Kettu moves it to a new one when it is opened.
-      if (base.type && input.html) {
+      if (head.type && input.html) {
         throw invalid(
-          `${artifactId} is a ${base.type.name}, which has no ${ARTIFACT_ENTRY}: change ` +
-            `${CONTENT_ENTRIES[base.type.name]} with files or edits.`,
+          `${artifactId} is a ${head.type.name}, which has no ${ARTIFACT_ENTRY}: change ` +
+            `${CONTENT_ENTRIES[head.type.name]} with files or edits.`,
         )
       }
-      const typed = base.type
+      const typed = head.type
+      const mergeDiagram = typed?.name === 'diagram' && baseVersion < head.artifact.head
+      const base = mergeDiagram
+        ? await store.get(artifactId, { ...this.projectReach(caller), version: baseVersion })
+        : head
       const draft = await this.draft(
         caller,
         base,
         specs,
         // An edit names the typed artifact's content file when it names no file.
         typed
-          ? list.map((edit) =>
-              edit.path === ARTIFACT_ENTRY ? { ...edit, path: CONTENT_ENTRIES[typed.name] } : edit,
+          ? list.map((e) =>
+              e.path === ARTIFACT_ENTRY ? { ...e, path: CONTENT_ENTRIES[typed.name] } : e,
             )
           : list,
         typed,
         canvas?.data ?? null,
+        mergeDiagram ? head : null,
       )
       const editor = this.turn(caller)
       const { version } = await store.write({
         id: artifactId,
-        baseVersion,
+        baseVersion: mergeDiagram ? head.artifact.head : baseVersion,
         changes: draft.changes,
         pages: draft.pages,
         author: caller.external?.starterId ?? caller.sessionId,
         note: versionNote,
         ...this.projectReach(caller),
         ...(declared ? { declaration: declared } : {}),
-        type: base.type,
+        type: head.type,
         ...(canvas ? { unchecked: [CANVAS_FILE] } : {}),
         ...(editor ? { editor, ...pointer(draft.focus, input.ops) } : {}),
       })
@@ -1973,7 +1984,7 @@ export class ArtifactTools {
       const places = await placesOf(store, written)
       const changed = changedPlaces(places, changes)
       return result(
-        `Updated ${artifactId} to version ${version}, ${kindText(base.type, draft, places)}` +
+        `Updated ${artifactId} to version ${version}, ${kindText(head.type, draft, places)}` +
           `${filesText(draft.files)}.` +
           placesText(artifactId, changed, 'The places it changed') +
           notesText(draft.notes),
