@@ -2041,12 +2041,18 @@ describe('useImportSessions 2.0 controller (#8560)', () => {
       expect(new Set(ids).size).toBe(9)
 
       expect(eventToastMock).toHaveBeenCalledTimes(1)
-      const [content, action] = eventToastMock.mock.calls[0] as [object, { onClick: () => void }]
+      const [content, action, options] = eventToastMock.mock.calls[0] as [
+        object,
+        { onClick: () => void },
+        { duration?: number } | undefined,
+      ]
       expect(content).toEqual({
         title: 'sidebar:import.batchNotice:{"count":8}',
         description: 'sidebar:import.batchNoticeAttention:{"count":1}',
         warning: true,
       })
+      // Background session import feedback keeps eventToast's default 6s duration regardless of notifications.toastDuration.
+      expect(options).toBeUndefined()
       action.onClick()
       expect(useSessionImportStore.getState()).toMatchObject({ open: true, hostId: null })
       closeSessionImportDialog()

@@ -309,4 +309,20 @@ describe('WebSettings webRemoteAdmin delegation (#4426)', () => {
     storage.setItem('kettu.settings', JSON.stringify({ usage: { turnDisplay: 'bogus' } }))
     expect(new WebSettings(storage, 10).current().usage.turnDisplay).toBe('cost')
   })
+
+  it('persists and falls back client-local notifications.toastDuration in browser storage (#9979)', async () => {
+    const storage = memoryStorage()
+    const first = new WebSettings(storage, 10)
+    expect(first.current().notifications.toastDuration).toBe('6s')
+
+    const updated = await first.update({ notifications: { toastDuration: 'manual' } })
+    expect(updated.notifications.toastDuration).toBe('manual')
+
+    const reloaded = new WebSettings(storage, 10)
+    expect(reloaded.current().notifications.toastDuration).toBe('manual')
+
+    storage.setItem('kettu.settings', JSON.stringify({ notifications: { toastDuration: 'bogus' } }))
+    const fallback = new WebSettings(storage, 10)
+    expect(fallback.current().notifications.toastDuration).toBe('6s')
+  })
 })

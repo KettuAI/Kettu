@@ -240,6 +240,7 @@
   },
   "turnNotice": {
     "open": "Open",
+    "dismissAll": "Dismiss all",
     "finished_one": "{{count}} session finished",
     "finished_other": "{{count}} sessions finished",
     "waiting_one": "{{count}} session needs a look",
