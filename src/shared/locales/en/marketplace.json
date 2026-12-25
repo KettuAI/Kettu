@@ -4419,6 +4419,7 @@
         "powershell": "Copy for PowerShell",
         "cmd": "Copy for Command Prompt"
       },
+      "cmdUnavailable": "Command Prompt is unavailable because an argument contains a double quote, line break, or control character. Use PowerShell instead.",
       "dialogDesc": "Paste a command into a terminal, or call it from your own tools, while Kettu is running.",
       "examples": {
         "run": {
