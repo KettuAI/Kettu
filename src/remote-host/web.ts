@@ -3,7 +3,7 @@
 // message one Noise message. The direct listener hands over each connection that starts with an
 // HTTP request; nothing here listens on its own.
 
-import { createReadStream } from 'node:fs'
+import { createReadStream, type Stats } from 'node:fs'
 import { readdir, readFile, stat } from 'node:fs/promises'
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http'
 import type { Socket } from 'node:net'
@@ -157,6 +157,17 @@ export function framePath(pathname: string): { token: string; rest: string } | n
 
 const IMMUTABLE = 'public, max-age=31536000, immutable'
 
+/**
+ * Vite emits content-hashed assets directly under `/assets/` as `<name>-<hash>.<ext>` (8-char
+ * base64url by default, or hex). Unhashed subtrees like `/assets/pdfjs/` and unhashed filenames
+ * must revalidate with `no-cache` instead of being cached as immutable.
+ */
+const HASHED_ASSET = /^\/assets\/[^/]+-(?:[0-9a-f]{6,}|[A-Za-z0-9_-]{8})\.[A-Za-z0-9]+$/
+
+export function isHashedAsset(pathname: string): boolean {
+  return HASHED_ASSET.test(pathname)
+}
+
 interface WebFile {
   file: string
   type: string
@@ -293,7 +304,8 @@ export class WebServer {
       const worker: Record<string, string> = pathname.startsWith(MEDIA_WORKER_PREFIX)
         ? { 'Service-Worker-Allowed': '/' }
         : {}
-      const headers = { ...PAGE_HEADERS, ...worker, 'Cache-Control': IMMUTABLE }
+      const cacheControl = isHashedAsset(pathname) ? IMMUTABLE : 'no-cache'
+      const headers = { ...PAGE_HEADERS, ...worker, 'Cache-Control': cacheControl }
       return this.client(request, response, file, headers)
     }
     if (!file && !isPageRoute(pathname)) return plain(response, 404, notFound(request))
@@ -309,14 +321,27 @@ export class WebServer {
     file: WebFile,
     headers: Record<string, string>,
   ): Promise<void> {
-    if (!isTextType(file.type)) return send(request, response, file, headers)
-    const varied = { ...headers, Vary: 'Accept-Encoding' }
+    const info = await stat(file.file)
+    const etag = entityTag(info)
+    const text = isTextType(file.type)
+    const base: Record<string, string> = {
+      ...headers,
+      ETag: etag,
+      'Last-Modified': info.mtime.toUTCString(),
+      ...(text ? { Vary: 'Accept-Encoding' } : {}),
+    }
+    if (isFresh(request, etag, info.mtimeMs)) {
+      response.writeHead(304, base)
+      response.end()
+      return
+    }
+    if (!text) return send(request, response, file, base, info.size)
     const body = acceptsGzip(request.headers['accept-encoding'])
-      ? await this.gzipped.get(file.file, await stat(file.file))
+      ? await this.gzipped.get(file.file, info)
       : null
-    if (!body) return send(request, response, file, varied)
+    if (!body) return send(request, response, file, base, info.size)
     response.writeHead(200, {
-      ...varied,
+      ...base,
       'Content-Type': file.type,
       'Content-Encoding': 'gzip',
       'Content-Length': body.length,
@@ -536,13 +561,36 @@ function pluginShell(request: IncomingMessage, response: ServerResponse): void {
   response.end(request.method === 'HEAD' ? undefined : body)
 }
 
+function entityTag(info: Pick<Stats, 'size' | 'mtimeMs'>): string {
+  // Weak ETag covers both plain and gzipped representations of the same file.
+  return `W/"${info.size.toString(16)}-${Math.trunc(info.mtimeMs).toString(16)}"`
+}
+
+function isFresh(request: IncomingMessage, etag: string, mtimeMs: number): boolean {
+  const inm = request.headers['if-none-match']
+  if (typeof inm === 'string' && inm.trim() !== '') {
+    if (inm.trim() === '*') return true
+    const bare = etag.replace(/^W\//, '')
+    return inm.split(',').some((tag) => tag.trim().replace(/^W\//, '') === bare)
+  }
+  const ims = request.headers['if-modified-since']
+  if (typeof ims === 'string' && ims.trim() !== '') {
+    const since = Date.parse(ims)
+    if (Number.isFinite(since)) {
+      return Math.floor(mtimeMs / 1000) * 1000 <= since
+    }
+  }
+  return false
+}
+
 async function send(
   request: IncomingMessage,
   response: ServerResponse,
   { file, type }: WebFile,
   headers: Record<string, string>,
+  knownSize?: number,
 ): Promise<void> {
-  const { size } = await stat(file)
+  const size = knownSize ?? (await stat(file)).size
   response.writeHead(200, { ...headers, 'Content-Type': type, 'Content-Length': size })
   if (request.method === 'HEAD') return void response.end()
   // A browser that stops reading ends it early, which is nothing to log.
