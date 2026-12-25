@@ -4,21 +4,23 @@
 
 import { readdir } from 'node:fs/promises'
 import path from 'node:path'
-import type { FileAccessStatus } from '@shared/file-access'
+import type { FileAccessReopenFile, FileAccessStatus } from '@shared/file-access'
 import type { HostToMain } from '@shared/host-control'
 import type { Platform } from '@shared/platform'
 import type { ProjectFolderChangeResult, ProjectFolderMove } from '@shared/project-move'
+import type { UpdateResumeFile } from '@shared/update-resume'
 import { readLegacyKettuOwners } from '../artifacts/legacy-owners'
 import { clearFlagSettings, flagSettingsFolder } from '../claude/flag-settings'
-import { consumeFileAccessReopen, type PendingFileAccessReopen } from '../file-access/reopen'
+import { consumeFileAccessReopen } from '../file-access/reopen'
 import type {
   AgentProvidersFile,
   AgentsFile,
   AgentUpdatesFile,
   HarnessManifestFile,
+  LogFn,
   RegistryListingFile,
 } from '../storage'
-import { consumeUpdateResume, type UpdateResumeFile } from '../update-resume'
+import { consumeUpdateResume } from '../update-resume'
 import { stopLeftoverGateways } from '../providers/hermes-gateway'
 import { privateRunsFolder, sweepPrivateRuns } from '../providers/private-run'
 import { beginFolderChange } from './folder-change'
@@ -400,11 +402,11 @@ export function runPostReadyCleanups(params: PostReadyCleanupParams): Promise<vo
 
 export interface PostReadyBackfillsParams extends PostReadyCleanupParams {
   userDataPath: string
-  pendingFileAccessReopen: PendingFileAccessReopen | null
+  pendingFileAccessReopen: FileAccessReopenFile | null
   loadAutofix(): Promise<void>
   claimArtifactOwners(owners: readonly { id: string; accountId: string }[]): Promise<number>
   probeFileAccess(): Promise<FileAccessStatus>
-  reconcileFileAccessReopen(pending: PendingFileAccessReopen): Promise<unknown>
+  reconcileFileAccessReopen(pending: FileAccessReopenFile): Promise<unknown>
 }
 
 /** Schedules non-blocking backfills, reopen checks, and snapshot cleanups after `host:ready`. */
@@ -453,10 +455,10 @@ export interface StartupStoresLoaders {
   routines(): Promise<void>
   memory(): Promise<void>
   workflowLibrary(): Promise<void>
-  plugins(): Promise<void>
+  plugins(): Promise<unknown>
   workflowSuggestions(): Promise<void>
   userDataPath: string
-  log(level: 'info' | 'warn', message: string): void
+  log: LogFn
   providerLibrary(): Promise<void>
   agentProviders(): Promise<AgentProvidersFile>
   agentInbox(): Promise<void>
@@ -531,8 +533,8 @@ export function loadStartupStores(
 export async function readPendingFileAccessReopen(
   startup: StartupRunner,
   userDataPath: string,
-  log: (level: 'info' | 'warn', message: string) => void,
-): Promise<PendingFileAccessReopen | null> {
+  log: LogFn,
+): Promise<FileAccessReopenFile | null> {
   const { value } = await startup.bounded(
     'file-access-reopen',
     () => consumeFileAccessReopen(userDataPath, { log }),
