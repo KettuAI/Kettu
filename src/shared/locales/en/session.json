@@ -3089,6 +3089,7 @@
       "removedToast": "Removed queued question"
     },
     "steerFallbackQueued": "Could not guide this turn; queued to send next",
+    "more": "More",
     "clear": "Clear",
     "cleared": "Side chat cleared",
     "undo": "Undo",
