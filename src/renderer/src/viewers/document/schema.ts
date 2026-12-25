@@ -778,15 +778,45 @@ export function hydrateRawMath(container: HTMLElement, draw: typeof drawTex = dr
 
 // 放宽行内代码 mark 互斥规则（仅排斥自身）并降低优先级使其始终作为最内层 mark，
 // 兼容 GFM 加粗/斜体/删除线/链接与行内代码共存且确保 Markdown 往返序列化层级正确。
-const DocumentStarterKit = StarterKit.extend({
-  addExtensions() {
-    return (this.parent?.() ?? []).map((extension) =>
-      extension.type === 'mark' && extension.name === 'code'
-        ? (extension as Mark).extend({ excludes: 'code', priority: 50 })
-        : extension,
-    )
-  },
-})
+// When inlineImages is enabled, keep single-image paragraphs wrapped so inline image nodes remain
+// valid inside block containers (doc, blockquote, callout, listItem, taskItem, tableCell).
+function documentStarterKit(inlineImages: boolean) {
+  return StarterKit.extend({
+    addExtensions() {
+      return (this.parent?.() ?? []).map((extension) => {
+        if (extension.type === 'mark' && extension.name === 'code') {
+          return (extension as Mark).extend({ excludes: 'code', priority: 50 })
+        }
+        if (inlineImages && extension.type === 'node' && extension.name === 'paragraph') {
+          return (extension as Node).extend({
+            parseMarkdown(token, helpers) {
+              const tokens = token.tokens ?? []
+              const content = helpers.parseInline(tokens)
+              if (
+                tokens.length === 1 &&
+                tokens[0]?.type === 'text' &&
+                (tokens[0].raw === '&nbsp;' ||
+                  tokens[0].text === '&nbsp;' ||
+                  tokens[0].raw === '\u00a0' ||
+                  tokens[0].text === '\u00a0') &&
+                content.length === 1 &&
+                content[0]?.type === 'text' &&
+                (content[0].text === '&nbsp;' || content[0].text === '\u00a0')
+              ) {
+                return helpers.createNode('paragraph', undefined, [])
+              }
+              return helpers.createNode('paragraph', undefined, content)
+            },
+          })
+        }
+        return extension
+      })
+    },
+  })
+}
+
+const DocumentStarterKit = documentStarterKit(false)
+const InlineImageDocumentStarterKit = documentStarterKit(true)
 
 const DIAGRAM_EMBED_START = /^ {0,3}!\[[^\r\n\]]*\]\(<?kettu:\/\/artifact\//m
 const DIAGRAM_EMBED_LINE =
@@ -930,6 +960,8 @@ export interface DocumentViews {
   diagramNodeView?: NodeViewRenderer
   /** Renders a standalone image (used to give baked published diagrams wide/scroll framing). */
   imageNodeView?: NodeViewRenderer
+  /** Treats Markdown images as inline nodes (used by read-only file previews so inline, linked, list, and table images render natively). */
+  inlineImages?: boolean
 }
 
 /** Every extension the document's schema is made of, with their Markdown. */
@@ -940,9 +972,10 @@ export function documentExtensions({
   rawSelectable = true,
   diagramNodeView,
   imageNodeView,
+  inlineImages = false,
 }: DocumentViews = {}): AnyExtension[] {
   return [
-    DocumentStarterKit.configure({
+    (inlineImages ? InlineImageDocumentStarterKit : DocumentStarterKit).configure({
       // Markdown has no underline.
       underline: false,
       // A link opens in the whole frame, where Kettu catches it and offers the browser;
@@ -960,8 +993,9 @@ export function documentExtensions({
     TaskList,
     TaskItem.configure({ nested: true }),
     DocumentImage.configure({
-      inline: false,
+      inline: inlineImages,
       allowBase64: false,
+      HTMLAttributes: inlineImages ? { 'data-md-image': '' } : {},
       nodeView: imageNodeView ?? null,
     }),
     DiagramEmbed.configure({ nodeView: diagramNodeView ?? null }),
