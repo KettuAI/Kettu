@@ -9,24 +9,12 @@
 // added, until it is answered, and a device that joined, to every device that is not in front.
 
 import type { AttentionParts } from '@shared/attention-parts'
-import type {
-  HostActivityBackground,
-  HostActivityRunning,
-  HostActivitySessionMeta,
-  HostActivitySnapshot,
-} from '@shared/host-control'
+import type { HostActivityBackground, HostActivitySnapshot } from '@shared/host-control'
 import {
-  MAX_FOLLOW_LINES,
-  MAX_RUNNING_ROWS,
-  followSubjectKey,
   supportsBackgroundActivity,
   supportsRichLiveActivity,
   supportsRunningRowsActivity,
   type DevicePush,
-  type FollowLine,
-  type FollowPhase,
-  type FollowStepState,
-  type FollowSubject,
   type LiveActivityPlan,
   type LiveActivityRunningRow,
   type LiveQuickOptions,
@@ -35,6 +23,17 @@ import {
   type PushEvent,
   type StoredFollowEnd,
 } from '@shared/remote/push'
+import {
+  FOLLOW_DONE_END_MS,
+  FollowTracker,
+  buildRunningRows,
+  followTagSubject,
+  followUpdateKey,
+  type FollowActivityPayload,
+  type FollowPushJob,
+} from './follow-activity'
+
+export { FOLLOW_DONE_END_MS, followTagSubject, followUpdateKey, type FollowActivityPayload }
 
 /** Multi-state semantic payload sent to mobile Live Activities and Lock Screen banners. */
 export type LiveActivityPayload =
@@ -140,51 +139,25 @@ export interface Attention {
   devices: string[]
 }
 
-/** Semantic payload sent to a followed Live Activity card (`Activity<FollowAttributes>` on iOS). */
-export interface FollowActivityPayload {
-  phase: FollowPhase
-  count: number
-  line?: string
-  since?: number
-  lines?: FollowLine[]
-  done?: number
-  total?: number
-  steps?: FollowStepState[]
-  files?: number
-  added?: number
-  removed?: number
-  pullRequest?: number
-}
-
 /** A push for the sender to seal, sign and send. */
-export type PushJob = {
-  deviceId: string
-  /** What the notification's tag is made of: a session's id, `routines:<agent>`, `activity`, or `follow:<subject>`. */
-  subject: string
-} & (
-  | { type: 'alert'; event: PushEvent; title: string; body: string; occurredAt?: number }
-  | { type: 'background'; event: PushEvent }
-  | {
-      type: 'activity'
-      action: 'start' | 'update' | 'end'
-      count: number
-      sessionId: string | null
-      title: string | null
-      payload?: LiveActivityPayload
-    }
-  | {
-      type: 'follow'
-      action: 'update' | 'end'
-      /** APNs Live Activity update token bound strictly to this followed card. */
-      token: string
-      /** Subject followed by this card on this host. */
-      follow: FollowSubject
-      /** Semantic state for `update` (omitted for `end`). */
-      payload?: FollowActivityPayload
-      /** Final phase sealed inside `end` (`done`, `failed`, or `resting`). */
-      endPhase?: 'done' | 'failed' | 'resting'
-    }
-)
+export type PushJob =
+  | ({
+      deviceId: string
+      /** What the notification's tag is made of: a session's id, `routines:<agent>` or `activity`. */
+      subject: string
+    } & (
+      | { type: 'alert'; event: PushEvent; title: string; body: string; occurredAt?: number }
+      | { type: 'background'; event: PushEvent }
+      | {
+          type: 'activity'
+          action: 'start' | 'update' | 'end'
+          count: number
+          sessionId: string | null
+          title: string | null
+          payload?: LiveActivityPayload
+        }
+    ))
+  | FollowPushJob
 
 export interface NotifierDevice {
   id: string
@@ -227,13 +200,6 @@ export interface NotifierOptions {
 /** The subject of the Live Activity's tag. */
 export const ACTIVITY_SUBJECT = 'activity'
 
-/** Tag subject for a followed Live Activity card (hashed before leaving the host). */
-export const followTagSubject = (subject: FollowSubject): string =>
-  `follow:${followSubjectKey(subject)}`
-
-/** Sender cancellation key for transient followed-card updates (scoped to one token). */
-export const followUpdateKey = (token: string): string => `follow:${token}`
-
 /** The subject of the notice of a device of the account that asks to be added. */
 export const DEVICE_REQUEST_SUBJECT = 'device-request'
 
@@ -258,12 +224,8 @@ export const RUNNING_UPDATE_MIN_INTERVAL_MS = 20_000
 const ERROR_ACTIVITY_MS = 15 * 60_000
 const ENDED_ACTIVITY_MS = 2 * 60_000
 const LIMIT_ACTIVITY_MS = 30 * 60_000
-/** How long a finished (`done` / `failed`) followed card stays up before APNs `end` dismisses it. */
-export const FOLLOW_DONE_END_MS = 10 * 60_000
 /** How often an unchanged background wait is sent again, inside the 30 minutes until it is stale. */
 const BACKGROUND_REFRESH_MS = 20 * 60_000
-/** Sentinel fingerprint for a followed card restored in its post-completion window after restart. */
-const RESTORED_FOLLOW_FINGERPRINT = '__restored__'
 /** Maximum age for non-blocking terminal notices (`turn-ended`, `error`, `routine-ended`) when catching up on away transition. */
 export const AWAY_CATCHUP_MAX_AGE_MS = 5 * 60_000
 /** Maximum age after which non-blocking turn/routine completion alerts are dropped instead of delivered late. */
@@ -302,130 +264,6 @@ function activityUrgentKey(payload: LiveActivityPayload): string {
     plan: payload.plan ?? null,
     ...(payload.rows ? { rows: payload.rows, rowCount: payload.rowCount ?? null } : {}),
   })
-}
-
-function followUrgentKey(payload: FollowActivityPayload): string {
-  if (payload.phase !== 'working') return JSON.stringify(payload)
-  return JSON.stringify({
-    phase: payload.phase,
-    count: payload.count,
-    done: payload.done ?? null,
-    total: payload.total ?? null,
-    steps: payload.steps ?? null,
-    lineIds:
-      payload.lines?.map((item) => ({
-        id: item.id,
-        waits: item.waits === true,
-        done: item.done ?? null,
-        total: item.total ?? null,
-        steps: item.steps ?? null,
-      })) ?? null,
-  })
-}
-
-const followCardKey = (deviceId: string, token: string): string => `${deviceId}\n${token}`
-
-interface FollowStateTrack {
-  subject: FollowSubject
-  subjectKey: string
-  /** True once this follow card observed active work (`working`, `needsYou`, or `background`). */
-  seenActive: boolean
-  /** Fingerprint of the last sent update; empty before first send or after foregrounding. */
-  fingerprint: string
-  urgentKey?: string
-  lastSentAt?: number
-  /** Scheduled ms timestamp when APNs `end` must dismiss this finished card. */
-  endAt?: number
-  endPhase?: 'done' | 'failed'
-  /** Cached terminal payload kept across the 10-minute grace window after `snap.ended` expires. */
-  terminalPayload?: FollowActivityPayload
-}
-
-function sessionMeta(snap: HostActivitySnapshot, sessionId: string): HostActivitySessionMeta {
-  return snap.follow?.bySession[sessionId] ?? {}
-}
-
-function buildRunningRows(
-  activeRunning: readonly HostActivityRunning[],
-  snap: HostActivitySnapshot,
-  focused: ReadonlySet<string>,
-): { rows: LiveActivityRunningRow[]; rowCount: number } {
-  interface Group {
-    key: string
-    kind: 'bot' | 'project' | 'session'
-    id: string
-    name: string
-    count: number
-    agentId?: string
-    latestStartedAt: number
-    isFocused: boolean
-  }
-  const groups = new Map<string, Group>()
-  for (const item of activeRunning) {
-    const meta = sessionMeta(snap, item.sessionId)
-    let key: string
-    let kind: 'bot' | 'project' | 'session'
-    let id: string
-    let name: string
-    if (meta.botId) {
-      key = `bot:${meta.botId}`
-      kind = 'bot'
-      id = meta.botId
-      name = meta.botName || snap.follow?.bots?.[meta.botId]?.name || item.title
-    } else if (!meta.scratch && !meta.botMain && (meta.projectPath || item.project)) {
-      const projId = meta.projectPath ?? item.project!
-      key = `project:${projId}`
-      kind = 'project'
-      id = projId
-      name =
-        (meta.projectPath ? snap.follow?.projects?.[meta.projectPath]?.name : undefined) ||
-        item.project ||
-        projId
-    } else {
-      key = `session:${item.sessionId}`
-      kind = 'session'
-      id = item.sessionId
-      name = item.title
-    }
-    const itemFocused =
-      focused.has(item.sessionId) || (item.parentId != null && focused.has(item.parentId))
-    const existing = groups.get(key)
-    if (existing) {
-      existing.count++
-      if (item.turnStartedAt >= existing.latestStartedAt) {
-        existing.latestStartedAt = item.turnStartedAt
-        existing.agentId = item.agentId
-      }
-      if (itemFocused) existing.isFocused = true
-    } else {
-      groups.set(key, {
-        key,
-        kind,
-        id,
-        name,
-        count: 1,
-        agentId: item.agentId,
-        latestStartedAt: item.turnStartedAt,
-        isFocused: itemFocused,
-      })
-    }
-  }
-  const ordered = [...groups.values()].sort((a, b) => {
-    if (a.isFocused !== b.isFocused) return a.isFocused ? -1 : 1
-    if (a.count !== b.count) return b.count - a.count
-    if (a.latestStartedAt !== b.latestStartedAt) return b.latestStartedAt - a.latestStartedAt
-    return a.key.localeCompare(b.key)
-  })
-  return {
-    rows: ordered.slice(0, MAX_RUNNING_ROWS).map(({ kind, id, name, count, agentId }) => ({
-      kind,
-      id,
-      name,
-      count,
-      ...(agentId ? { agentId } : {}),
-    })),
-    rowCount: ordered.length,
-  }
 }
 
 const waitsOnBackground = (payload: LiveActivityPayload): boolean =>
@@ -576,18 +414,13 @@ export class Notifier {
   private readonly activityTimers = new Map<string, NodeJS.Timeout>()
   /** Deferred trailing-edge timers for throttled minor `running` updates. */
   private readonly activityThrottleTimers = new Map<string, NodeJS.Timeout>()
-  /** Per `(deviceId, token)` state for user-followed Live Activity cards. */
-  private readonly followStates = new Map<string, FollowStateTrack>()
-  /** Per `(deviceId, token)` throttle and background-refresh timers for followed cards. */
-  private readonly followThrottleTimers = new Map<string, NodeJS.Timeout>()
-  /** Per `(deviceId, token)` 10-minute post-completion dismissal timers for followed cards. */
-  private readonly followEndTimers = new Map<string, NodeJS.Timeout>()
   /** Re-evaluates Live Activities when the earliest timed state (error / ended / limit) expires. */
   private activityExpiryTimer: NodeJS.Timeout | null = null
   /** Per device, the subjects of the device notices it was sent. */
   private readonly noticed = new Map<string, Set<string>>()
   /** Latest host session, error, completion, and limit snapshot driving Live Activities. */
   private hostActivity: HostActivitySnapshot | null = null
+  private readonly follows: FollowTracker
   private readonly mergeMs: number
   private readonly runningUpdateMinIntervalMs: number
   private readonly now: () => number
@@ -597,7 +430,24 @@ export class Notifier {
     this.runningUpdateMinIntervalMs =
       options.runningUpdateMinIntervalMs ?? RUNNING_UPDATE_MIN_INTERVAL_MS
     this.now = options.now ?? (() => Date.now())
-    this.hydrateFollowEnds()
+    this.follows = new FollowTracker({
+      devices: () => this.options.devices(),
+      ...(this.options.foreground ? { foreground: (id) => this.options.foreground!(id) } : {}),
+      send: (job) => this.options.send(job),
+      ...(this.options.cancel ? { cancel: (id, key) => this.options.cancel!(id, key) } : {}),
+      ...(this.options.setFollowEnd
+        ? { setFollowEnd: (id, entry) => this.options.setFollowEnd!(id, entry) }
+        : {}),
+      ...(this.options.clearFollowEnd
+        ? { clearFollowEnd: (id, token) => this.options.clearFollowEnd!(id, token) }
+        : {}),
+      waiting: () => this.waiting,
+      waitingAttention: (sessionId) =>
+        this.latestOpenRequest(sessionId)?.attention ?? this.open.get(sessionId)?.attention,
+      mergeMs: this.mergeMs,
+      runningUpdateMinIntervalMs: this.runningUpdateMinIntervalMs,
+      now: () => this.now(),
+    })
   }
 
   /** Something needs the user. */
@@ -731,16 +581,8 @@ export class Notifier {
     if (!device || !reachable(device.push)) return false
     // Withdrawals and Live Activity ends are cleanup actions and are always allowed through.
     if (job.type === 'background') return true
-    if ((job.type === 'activity' || job.type === 'follow') && job.action === 'end') return true
-    if (job.type === 'follow') {
-      if (this.options.foreground?.(job.deviceId)) return false
-      const follows = device.push.target?.activity?.follows
-      if (!follows?.length) return false
-      const key = followSubjectKey(job.follow)
-      return follows.some(
-        (item) => item.token === job.token && followSubjectKey(item.subject) === key,
-      )
-    }
+    if (job.type === 'follow') return this.follows.isJobValid(job)
+    if (job.type === 'activity' && job.action === 'end') return true
     const { choices } = device.push
     if (job.type === 'alert') {
       if (this.held(choices)) return false
@@ -856,6 +698,7 @@ export class Notifier {
   /** Syncs device Live Activities when the host's running, error, ended, or limit snapshot changes. */
   setActivity(activity: HostActivitySnapshot): void {
     this.hostActivity = activity
+    this.follows.setActivity(activity)
     this.scheduleActivityExpiry()
     this.activitiesChanged()
   }
@@ -869,22 +712,8 @@ export class Notifier {
     if (timer) clearTimeout(timer)
     this.activityTimers.delete(deviceId)
     this.clearActivityThrottle(deviceId)
+    this.follows.forget(deviceId)
     const prefix = `${deviceId}\n`
-    for (const key of [...this.followStates.keys()]) {
-      if (key.startsWith(prefix)) this.followStates.delete(key)
-    }
-    for (const [key, t] of [...this.followThrottleTimers]) {
-      if (key.startsWith(prefix)) {
-        clearTimeout(t)
-        this.followThrottleTimers.delete(key)
-      }
-    }
-    for (const [key, t] of [...this.followEndTimers]) {
-      if (key.startsWith(prefix)) {
-        clearTimeout(t)
-        this.followEndTimers.delete(key)
-      }
-    }
     for (const [key, queued] of this.queued) {
       if (key.startsWith(prefix)) {
         clearTimeout(queued.timer)
@@ -900,10 +729,7 @@ export class Notifier {
     this.activityTimers.clear()
     for (const timer of this.activityThrottleTimers.values()) clearTimeout(timer)
     this.activityThrottleTimers.clear()
-    for (const timer of this.followThrottleTimers.values()) clearTimeout(timer)
-    this.followThrottleTimers.clear()
-    for (const timer of this.followEndTimers.values()) clearTimeout(timer)
-    this.followEndTimers.clear()
+    this.follows.stop()
     this.clearActivityExpiry()
   }
 
@@ -1106,19 +932,15 @@ export class Notifier {
 
   /** Each device's Live Activity catches up after a moment, so a burst sends one update. */
   private activitiesChanged(): void {
-    const deviceIds = new Set<string>()
+    const deviceIds = new Set<string>(this.follows.trackedDeviceIds())
     for (const device of this.options.devices()) deviceIds.add(device.id)
-    for (const key of this.followStates.keys()) {
-      const sep = key.indexOf('\n')
-      if (sep > 0) deviceIds.add(key.slice(0, sep))
-    }
     for (const deviceId of deviceIds) {
       this.clearActivityThrottle(deviceId)
       if (this.activityTimers.has(deviceId)) continue
       const timer = setTimeout(() => {
         this.activityTimers.delete(deviceId)
         this.updateActivity(deviceId)
-        this.updateFollows(deviceId)
+        this.follows.updateDevice(deviceId)
       }, this.mergeMs)
       timer.unref?.()
       this.activityTimers.set(deviceId, timer)
@@ -1487,900 +1309,6 @@ export class Notifier {
         type: 'background',
         event: { kind: 'withdraw' },
       })
-    }
-  }
-
-  /** Restores persisted post-completion end timers from `devices.json` on host/daemon startup. */
-  private hydrateFollowEnds(): void {
-    const now = this.now()
-    for (const device of this.options.devices()) {
-      this.hydrateDeviceFollowEnds(device, now, true)
-    }
-  }
-
-  private hydrateDeviceFollowEnds(device: NotifierDevice, now: number, initial: boolean): void {
-    const follows = device.push.target?.activity?.follows
-    const ends = device.push.followEnds
-    if (!follows?.length || !ends?.length) return
-    for (const entry of ends) {
-      const key = followSubjectKey(entry.subject)
-      const matched = follows.find(
-        (item) => item.token === entry.token && followSubjectKey(item.subject) === key,
-      )
-      if (!matched) continue
-      const cardKey = followCardKey(device.id, entry.token)
-      if (this.followStates.has(cardKey)) continue
-      this.followStates.set(cardKey, {
-        subject: matched.subject,
-        subjectKey: key,
-        seenActive: true,
-        fingerprint: RESTORED_FOLLOW_FINGERPRINT,
-        endAt: entry.endAt,
-        endPhase: entry.phase ?? 'done',
-      })
-      this.scheduleFollowEnd(device.id, entry.token, entry.endAt, now, initial)
-    }
-  }
-
-  private clearFollowThrottle(cardKey: string): void {
-    const timer = this.followThrottleTimers.get(cardKey)
-    if (!timer) return
-    clearTimeout(timer)
-    this.followThrottleTimers.delete(cardKey)
-  }
-
-  private clearFollowEnd(cardKey: string): void {
-    const timer = this.followEndTimers.get(cardKey)
-    if (!timer) return
-    clearTimeout(timer)
-    this.followEndTimers.delete(cardKey)
-  }
-
-  private dropFollowTrack(deviceId: string, token: string): void {
-    const cardKey = followCardKey(deviceId, token)
-    this.clearFollowThrottle(cardKey)
-    this.clearFollowEnd(cardKey)
-    this.followStates.delete(cardKey)
-    this.options.cancel?.(deviceId, followUpdateKey(token))
-  }
-
-  private updateFollowCardIn(deviceId: string, token: string, waitMs: number): void {
-    const cardKey = followCardKey(deviceId, token)
-    this.clearFollowThrottle(cardKey)
-    const delay = Math.min(Math.max(0, waitMs), MAX_ACTIVITY_TIMER_MS)
-    const timer = setTimeout(() => {
-      this.followThrottleTimers.delete(cardKey)
-      const device = this.options.devices().find((entry) => entry.id === deviceId)
-      const matched = device?.push.target?.activity?.follows?.find((item) => item.token === token)
-      if (!device || !matched) {
-        this.dropFollowTrack(deviceId, token)
-        return
-      }
-      this.updateFollowCard(
-        deviceId,
-        matched.token,
-        matched.subject,
-        Boolean(this.options.foreground?.(deviceId)),
-      )
-    }, delay)
-    timer.unref?.()
-    this.followThrottleTimers.set(cardKey, timer)
-  }
-
-  private scheduleFollowEnd(
-    deviceId: string,
-    token: string,
-    endAt: number,
-    now: number,
-    initial = false,
-  ): void {
-    const cardKey = followCardKey(deviceId, token)
-    this.clearFollowEnd(cardKey)
-    const remaining = endAt - now
-    // On startup, a past-due persisted deadline waits one merge tick so a synchronous snapshot
-    // reporting resumed work can cancel it before firing `end`.
-    const delay =
-      remaining <= 0 ? (initial ? this.mergeMs : 0) : Math.min(remaining, MAX_ACTIVITY_TIMER_MS)
-    const timer = setTimeout(() => {
-      this.followEndTimers.delete(cardKey)
-      const currentNow = this.now()
-      const state = this.followStates.get(cardKey)
-      if (!state || state.endAt !== endAt) return
-      if (currentNow < endAt) {
-        this.scheduleFollowEnd(deviceId, token, endAt, currentNow)
-        return
-      }
-      this.fireFollowEnd(deviceId, token)
-    }, delay)
-    timer.unref?.()
-    this.followEndTimers.set(cardKey, timer)
-  }
-
-  private fireFollowEnd(deviceId: string, token: string): void {
-    const cardKey = followCardKey(deviceId, token)
-    const state = this.followStates.get(cardKey)
-    if (!state) return
-    const device = this.options.devices().find((entry) => entry.id === deviceId)
-    const matched = device?.push.target?.activity?.follows?.find(
-      (item) => item.token === token && followSubjectKey(item.subject) === state.subjectKey,
-    )
-    if (!device || !matched) {
-      this.dropFollowTrack(deviceId, token)
-      return
-    }
-    const inForeground = Boolean(this.options.foreground?.(deviceId))
-    // If a snapshot already arrived showing the subject resumed work right before the deadline,
-    // cancel the dismissal and transition back to active instead of ending the card.
-    if (this.hostActivity) {
-      const evaluated = this.evaluateFollow(matched.subject, this.hostActivity, this.now(), true)
-      if (
-        !evaluated.gone &&
-        (evaluated.payload.phase === 'working' ||
-          evaluated.payload.phase === 'needsYou' ||
-          evaluated.payload.phase === 'background')
-      ) {
-        this.updateFollowCard(deviceId, matched.token, matched.subject, inForeground)
-        return
-      }
-    }
-    if (inForeground) {
-      this.clearFollowThrottle(cardKey)
-      this.options.cancel?.(deviceId, followUpdateKey(token))
-      state.fingerprint = ''
-      return
-    }
-    this.sendFollowEnd(deviceId, token, matched.subject, state.endPhase ?? 'done')
-  }
-
-  private sendFollowEnd(
-    deviceId: string,
-    token: string,
-    subject: FollowSubject,
-    endPhase: 'done' | 'failed' | 'resting',
-  ): void {
-    const cardKey = followCardKey(deviceId, token)
-    this.clearFollowThrottle(cardKey)
-    this.clearFollowEnd(cardKey)
-    this.followStates.delete(cardKey)
-    this.options.clearFollowEnd?.(deviceId, token)
-    this.options.send({
-      deviceId,
-      subject: followTagSubject(subject),
-      type: 'follow',
-      action: 'end',
-      token,
-      follow: subject,
-      endPhase,
-    })
-  }
-
-  private updateFollows(deviceId: string): void {
-    const device = this.options.devices().find((entry) => entry.id === deviceId)
-    const follows = device?.push.target?.activity?.follows ?? []
-    const activeByToken = new Map<string, string>()
-    for (const item of follows) activeByToken.set(item.token, followSubjectKey(item.subject))
-
-    const prefix = `${deviceId}\n`
-    for (const [cardKey, state] of [...this.followStates]) {
-      if (!cardKey.startsWith(prefix)) continue
-      const token = cardKey.slice(prefix.length)
-      if (activeByToken.get(token) !== state.subjectKey) {
-        this.dropFollowTrack(deviceId, token)
-      }
-    }
-
-    if (!device || follows.length === 0) return
-    this.hydrateDeviceFollowEnds(device, this.now(), false)
-    const inForeground = Boolean(this.options.foreground?.(deviceId))
-    for (const item of follows) {
-      this.updateFollowCard(deviceId, item.token, item.subject, inForeground)
-    }
-  }
-
-  private updateFollowCard(
-    deviceId: string,
-    token: string,
-    subject: FollowSubject,
-    inForeground: boolean,
-  ): void {
-    const cardKey = followCardKey(deviceId, token)
-    const subjectKey = followSubjectKey(subject)
-    const now = this.now()
-    const state = this.followStates.get(cardKey)
-    const snap = this.hostActivity
-
-    // Before the first snapshot arrives, only honor persisted end deadlines.
-    if (!snap) {
-      if (state?.endAt !== undefined) {
-        if (now >= state.endAt) {
-          this.fireFollowEnd(deviceId, token)
-        } else {
-          this.scheduleFollowEnd(deviceId, token, state.endAt, now)
-        }
-      }
-      return
-    }
-
-    const evaluated = this.evaluateFollow(subject, snap, now, Boolean(state?.seenActive))
-    if (evaluated.gone) {
-      this.clearFollowThrottle(cardKey)
-      this.clearFollowEnd(cardKey)
-      if (inForeground) {
-        this.options.cancel?.(deviceId, followUpdateKey(token))
-        this.followStates.set(cardKey, {
-          subject,
-          subjectKey,
-          seenActive: state?.seenActive ?? false,
-          fingerprint: '',
-          ...(state?.endPhase ? { endPhase: state.endPhase } : {}),
-        })
-        return
-      }
-      this.sendFollowEnd(deviceId, token, subject, state?.endPhase ?? 'resting')
-      return
-    }
-
-    const raw = evaluated.payload
-    const isActive =
-      raw.phase === 'working' || raw.phase === 'needsYou' || raw.phase === 'background'
-
-    if (isActive) {
-      if (state?.endAt !== undefined) {
-        this.clearFollowEnd(cardKey)
-        this.options.clearFollowEnd?.(deviceId, token)
-      }
-      if (inForeground) {
-        this.clearFollowThrottle(cardKey)
-        this.options.cancel?.(deviceId, followUpdateKey(token))
-        this.followStates.set(cardKey, {
-          subject,
-          subjectKey,
-          seenActive: true,
-          fingerprint: '',
-        })
-        return
-      }
-      const fingerprint = JSON.stringify(raw)
-      const urgentKey = followUrgentKey(raw)
-      const refreshIn =
-        raw.phase === 'background' ? (state?.lastSentAt ?? now) + BACKGROUND_REFRESH_MS - now : null
-      if (state && state.fingerprint === fingerprint && (refreshIn === null || refreshIn > 0)) {
-        if (refreshIn !== null) this.updateFollowCardIn(deviceId, token, refreshIn)
-        return
-      }
-      const minorWorkingChurn =
-        raw.phase === 'working' &&
-        Boolean(state?.fingerprint) &&
-        state?.fingerprint !== RESTORED_FOLLOW_FINGERPRINT &&
-        state?.endAt === undefined &&
-        state?.urgentKey === urgentKey &&
-        state?.lastSentAt !== undefined
-      if (minorWorkingChurn && this.runningUpdateMinIntervalMs > 0) {
-        const elapsed = now - state!.lastSentAt!
-        if (elapsed < this.runningUpdateMinIntervalMs) {
-          this.updateFollowCardIn(deviceId, token, this.runningUpdateMinIntervalMs - elapsed)
-          return
-        }
-      }
-      this.clearFollowThrottle(cardKey)
-      this.options.send({
-        deviceId,
-        subject: followTagSubject(subject),
-        type: 'follow',
-        action: 'update',
-        token,
-        follow: subject,
-        payload: raw,
-      })
-      this.followStates.set(cardKey, {
-        subject,
-        subjectKey,
-        seenActive: true,
-        fingerprint,
-        urgentKey,
-        lastSentAt: now,
-      })
-      if (raw.phase === 'background') {
-        this.updateFollowCardIn(deviceId, token, BACKGROUND_REFRESH_MS)
-      }
-      return
-    }
-
-    // Terminal transition: `failed`, or `resting` after previously observing active work (`done`),
-    // or continuing an already-started post-completion grace window (including after restart).
-    const enteringTerminal =
-      raw.phase === 'failed' || state?.seenActive === true || state?.endAt !== undefined
-    if (enteringTerminal) {
-      const finalPhase: 'done' | 'failed' =
-        raw.phase === 'failed' ? 'failed' : (state?.endPhase ?? 'done')
-      let endAt = state?.endAt
-      if (endAt === undefined) {
-        endAt = now + FOLLOW_DONE_END_MS
-        this.options.setFollowEnd?.(deviceId, { token, subject, endAt, phase: finalPhase })
-      } else if (finalPhase === 'failed' && state?.endPhase !== 'failed') {
-        this.options.setFollowEnd?.(deviceId, { token, subject, endAt, phase: finalPhase })
-      }
-
-      if (now >= endAt) {
-        if (inForeground) {
-          this.clearFollowThrottle(cardKey)
-          this.options.cancel?.(deviceId, followUpdateKey(token))
-          this.followStates.set(cardKey, {
-            subject,
-            subjectKey,
-            seenActive: true,
-            fingerprint: '',
-            endAt,
-            endPhase: finalPhase,
-            ...(state?.terminalPayload ? { terminalPayload: state.terminalPayload } : {}),
-          })
-          return
-        }
-        this.sendFollowEnd(deviceId, token, subject, finalPhase)
-        return
-      }
-
-      const terminal: FollowActivityPayload =
-        state?.endAt !== undefined && raw.phase === 'resting' && state.terminalPayload
-          ? { ...state.terminalPayload, phase: finalPhase }
-          : { ...raw, phase: finalPhase }
-      this.scheduleFollowEnd(deviceId, token, endAt, now)
-
-      if (inForeground) {
-        this.clearFollowThrottle(cardKey)
-        this.options.cancel?.(deviceId, followUpdateKey(token))
-        this.followStates.set(cardKey, {
-          subject,
-          subjectKey,
-          seenActive: true,
-          fingerprint: '',
-          endAt,
-          endPhase: finalPhase,
-          terminalPayload: terminal,
-        })
-        return
-      }
-
-      const fingerprint = JSON.stringify(terminal)
-      if (state?.fingerprint === RESTORED_FOLLOW_FINGERPRINT && finalPhase === state.endPhase) {
-        this.followStates.set(cardKey, {
-          ...state,
-          endAt,
-          endPhase: finalPhase,
-          terminalPayload: terminal,
-        })
-        return
-      }
-      if (state?.fingerprint === fingerprint) return
-
-      this.clearFollowThrottle(cardKey)
-      this.options.send({
-        deviceId,
-        subject: followTagSubject(subject),
-        type: 'follow',
-        action: 'update',
-        token,
-        follow: subject,
-        payload: terminal,
-      })
-      this.followStates.set(cardKey, {
-        subject,
-        subjectKey,
-        seenActive: true,
-        fingerprint,
-        urgentKey: followUrgentKey(terminal),
-        lastSentAt: now,
-        endAt,
-        endPhase: finalPhase,
-        terminalPayload: terminal,
-      })
-      return
-    }
-
-    // Followed while already idle and never started working: stay resting, never treat as done.
-    this.followStates.set(cardKey, {
-      subject,
-      subjectKey,
-      seenActive: false,
-      fingerprint: state?.fingerprint ?? '',
-    })
-  }
-
-  /** Whether a session belongs to `subject`, matching iOS `Follow.Subject.covers`. */
-  private coversSession(
-    subject: FollowSubject,
-    sessionId: string,
-    snap: HostActivitySnapshot,
-    parentId?: string | null,
-  ): boolean {
-    const meta = sessionMeta(snap, sessionId)
-    const resolvedParent = parentId ?? meta.parentId ?? null
-    switch (subject.kind) {
-      case 'bot':
-        return (
-          meta.botId === subject.botId ||
-          snap.follow?.bots?.[subject.botId]?.mainSessionId === sessionId
-        )
-      case 'project':
-        return !meta.scratch && !meta.botMain && meta.projectPath === subject.path
-      case 'session':
-        return sessionId === subject.sessionId || resolvedParent === subject.sessionId
-      case 'task': {
-        if (sessionId === subject.taskId || meta.taskId === subject.taskId) return true
-        return Boolean(snap.follow?.tasks?.[subject.taskId]?.sessionIds?.includes(sessionId))
-      }
-    }
-  }
-
-  private subjectGone(subject: FollowSubject, snap: HostActivitySnapshot): boolean {
-    const follow = snap.follow
-    if (!follow) return false
-    switch (subject.kind) {
-      case 'session': {
-        if (follow.sessions === undefined) return false
-        if (follow.sessions.includes(subject.sessionId)) return false
-        return !(
-          snap.running.some((item) => item.sessionId === subject.sessionId) ||
-          snap.error.some((item) => item.sessionId === subject.sessionId) ||
-          snap.ended.some((item) => item.sessionId === subject.sessionId) ||
-          (snap.background ?? []).some((item) => item.sessionId === subject.sessionId) ||
-          Object.hasOwn(snap.waitingMeta, subject.sessionId) ||
-          this.waiting.has(subject.sessionId)
-        )
-      }
-      case 'bot':
-        return follow.bots !== undefined && !Object.hasOwn(follow.bots, subject.botId)
-      case 'project':
-        return follow.projects !== undefined && !Object.hasOwn(follow.projects, subject.path)
-      case 'task':
-        return follow.tasks !== undefined && !Object.hasOwn(follow.tasks, subject.taskId)
-    }
-  }
-
-  private evaluateFollow(
-    subject: FollowSubject,
-    snap: HostActivitySnapshot,
-    now: number,
-    seenActive: boolean,
-  ): { gone: true } | { gone: false; payload: FollowActivityPayload } {
-    if (this.subjectGone(subject, snap)) return { gone: true }
-
-    const waitingSessions: { sessionId: string; count: number; body?: string; title?: string }[] =
-      []
-    let waitingCount = 0
-    for (const [sessionId, ids] of this.waiting) {
-      if (ids.size === 0 || !this.coversSession(subject, sessionId, snap)) continue
-      const att =
-        this.latestOpenRequest(sessionId)?.attention ?? this.open.get(sessionId)?.attention
-      const meta = snap.waitingMeta[sessionId]
-      waitingCount += ids.size
-      waitingSessions.push({
-        sessionId,
-        count: ids.size,
-        ...(att?.body ? { body: att.body } : {}),
-        ...(att?.title ? { title: att.title } : meta?.title ? { title: meta.title } : {}),
-      })
-    }
-    const waitingSet = new Set(waitingSessions.map((item) => item.sessionId))
-
-    const running = snap.running.filter(
-      (item) =>
-        !item.waitsOnBackground && this.coversSession(subject, item.sessionId, snap, item.parentId),
-    )
-    const background = (snap.background ?? []).filter((item) =>
-      this.coversSession(subject, item.sessionId, snap),
-    )
-    const errors = snap.error.filter(
-      (item) =>
-        now - item.endedAt < ERROR_ACTIVITY_MS && this.coversSession(subject, item.sessionId, snap),
-    )
-    const ended = snap.ended.filter((item) => this.coversSession(subject, item.sessionId, snap))
-
-    // Also inspect `bySession` for recently ended or failed covered sessions that were already read
-    // on desktop (so a followed card still gets its failure/summary even while the user is present).
-    const coveredMeta: { sessionId: string; meta: HostActivitySessionMeta }[] = []
-    if (snap.follow?.bySession) {
-      for (const [sid, meta] of Object.entries(snap.follow.bySession)) {
-        if (this.coversSession(subject, sid, snap, meta.parentId)) {
-          coveredMeta.push({ sessionId: sid, meta })
-        }
-      }
-    }
-    const readFailed = seenActive
-      ? coveredMeta
-          .filter(
-            ({ meta }) =>
-              meta.failed === true &&
-              (meta.endedAt === undefined || now - meta.endedAt < ERROR_ACTIVITY_MS),
-          )
-          .sort((a, b) => (b.meta.endedAt ?? 0) - (a.meta.endedAt ?? 0))
-      : []
-
-    const buildLine = (
-      sessionId: string,
-      waits: boolean,
-      includeProjectDetail: boolean,
-    ): FollowLine => {
-      const run = running.find((item) => item.sessionId === sessionId)
-      const wMeta = snap.waitingMeta[sessionId]
-      const att =
-        this.latestOpenRequest(sessionId)?.attention ?? this.open.get(sessionId)?.attention
-      const meta = sessionMeta(snap, sessionId)
-      const title = run?.title ?? att?.title ?? wMeta?.title ?? 'Session'
-      const detail = includeProjectDetail ? (run?.project ?? wMeta?.project) : undefined
-      const agentId = run?.agentId ?? wMeta?.agentId ?? att?.agentId
-      return {
-        id: sessionId,
-        title,
-        ...(detail ? { detail } : {}),
-        ...(agentId ? { agentId } : {}),
-        ...(meta.botId ? { botId: meta.botId } : {}),
-        ...(meta.steps ? { steps: meta.steps } : {}),
-        ...(run?.plan ? { done: run.plan.done, total: run.plan.total } : {}),
-        waits,
-      }
-    }
-
-    switch (subject.kind) {
-      case 'task': {
-        const task = snap.follow?.tasks?.[subject.taskId]
-        const taskNeedsYou = waitingCount > 0 || task?.needsYou === true
-        const taskRunning = running.filter((item) => !waitingSet.has(item.sessionId))
-        const firstRun = running[0]
-        const firstErr = errors[0]
-        const firstEnded = ended[0]
-        const steps =
-          task?.steps ?? (firstRun ? sessionMeta(snap, firstRun.sessionId).steps : undefined)
-        const done = firstRun?.plan?.done ?? task?.done
-        const total = firstRun?.plan?.total ?? task?.total
-        const progress = {
-          ...(steps ? { steps } : {}),
-          ...(done !== undefined && total !== undefined ? { done, total } : {}),
-        }
-        if (taskNeedsYou) {
-          const line =
-            waitingSessions[0]?.body ?? firstRun?.body ?? task?.line ?? waitingSessions[0]?.title
-          return {
-            gone: false,
-            payload: {
-              phase: 'needsYou',
-              count: Math.max(1, waitingCount),
-              ...(line ? { line } : {}),
-              ...progress,
-            },
-          }
-        }
-        if (taskRunning.length === 0 && (firstErr || task?.error === true)) {
-          const line = firstErr?.body ?? task?.line ?? firstErr?.title
-          return {
-            gone: false,
-            payload: {
-              phase: 'failed',
-              count: 0,
-              ...(line ? { line } : {}),
-              ...progress,
-            },
-          }
-        }
-        if (taskRunning.length > 0 || (task?.status === 'running' && !task.error)) {
-          const line = firstRun?.body ?? firstRun?.plan?.current ?? task?.line
-          const since = firstRun?.turnStartedAt ?? task?.since
-          return {
-            gone: false,
-            payload: {
-              phase: 'working',
-              count: Math.max(1, taskRunning.length),
-              ...(line ? { line } : {}),
-              ...(since !== undefined ? { since } : {}),
-              ...progress,
-            },
-          }
-        }
-        const line = firstEnded?.body ?? task?.line
-        return {
-          gone: false,
-          payload: {
-            phase: 'resting',
-            count: 0,
-            ...(line ? { line } : {}),
-            ...progress,
-          },
-        }
-      }
-
-      case 'session': {
-        const parentWait = waitingSessions.find((item) => item.sessionId === subject.sessionId)
-        const activeWait = parentWait ?? waitingSessions[0]
-        const parentRun = running.find((item) => item.sessionId === subject.sessionId)
-        const activeRun = parentRun ?? running[0]
-        const parentMeta = sessionMeta(snap, subject.sessionId)
-        const progress = activeRun?.plan
-          ? { done: activeRun.plan.done, total: activeRun.plan.total }
-          : {}
-        const outcome = {
-          ...(ended[0]?.changedFiles
-            ? { files: ended[0].changedFiles }
-            : parentMeta.files
-              ? { files: parentMeta.files }
-              : {}),
-          ...(parentMeta.pullRequest ? { pullRequest: parentMeta.pullRequest } : {}),
-        }
-        if (activeWait) {
-          const line = activeWait.body ?? activeWait.title
-          return {
-            gone: false,
-            payload: {
-              phase: 'needsYou',
-              count: Math.max(1, waitingCount),
-              ...(line ? { line } : {}),
-              ...progress,
-            },
-          }
-        }
-        if (activeRun) {
-          const line = activeRun.plan?.current ?? activeRun.body
-          return {
-            gone: false,
-            payload: {
-              phase: 'working',
-              count: running.length,
-              ...(line ? { line } : {}),
-              since: activeRun.turnStartedAt,
-              ...progress,
-              ...(parentMeta.pullRequest ? { pullRequest: parentMeta.pullRequest } : {}),
-            },
-          }
-        }
-        if (errors.length > 0 || readFailed.length > 0) {
-          const err = errors.find((item) => item.sessionId === subject.sessionId) ?? errors[0]
-          const line = err?.body ?? err?.title ?? readFailed[0]?.meta.lastLine
-          return {
-            gone: false,
-            payload: {
-              phase: 'failed',
-              count: 0,
-              ...(line ? { line } : {}),
-            },
-          }
-        }
-        if (background.length > 0) {
-          const tasks = background.reduce((sum, item) => sum + (item.backgroundTasks ?? 0), 0)
-          const line = background[0]?.body ?? background[0]?.title
-          return {
-            gone: false,
-            payload: {
-              phase: 'background',
-              count: tasks,
-              ...(line ? { line } : {}),
-            },
-          }
-        }
-        const line = ended[0]?.body ?? parentMeta.lastLine
-        return {
-          gone: false,
-          payload: {
-            phase: 'resting',
-            count: 0,
-            ...(line ? { line } : {}),
-            ...outcome,
-          },
-        }
-      }
-
-      case 'bot': {
-        const runningNotWaiting = running.filter((item) => !waitingSet.has(item.sessionId))
-        if (waitingCount > 0) {
-          const lines: FollowLine[] = [
-            ...waitingSessions.map((item) => buildLine(item.sessionId, true, true)),
-            ...runningNotWaiting.map((item) => buildLine(item.sessionId, false, true)),
-          ].slice(0, MAX_FOLLOW_LINES)
-          const line = waitingSessions[0]?.body ?? waitingSessions[0]?.title
-          return {
-            gone: false,
-            payload: {
-              phase: 'needsYou',
-              count: Math.max(1, waitingCount),
-              ...(line ? { line } : {}),
-              ...(lines.length > 0 ? { lines } : {}),
-            },
-          }
-        }
-        if (running.length > 0) {
-          const workRunning = running.filter((item) => !sessionMeta(snap, item.sessionId).botMain)
-          const newest = workRunning[0] ?? running[0]!
-          const since = running.reduce(
-            (min, item) => Math.min(min, item.turnStartedAt),
-            running[0]!.turnStartedAt,
-          )
-          const line =
-            workRunning.length > 0
-              ? newest.title
-              : (newest.plan?.current ?? newest.body ?? newest.title)
-          // Match iOS `Following.swift`: a single working job is already described by `line`.
-          const lines =
-            running.length >= 2
-              ? running
-                  .slice(0, MAX_FOLLOW_LINES)
-                  .map((item) => buildLine(item.sessionId, false, true))
-              : []
-          return {
-            gone: false,
-            payload: {
-              phase: 'working',
-              count: running.length,
-              ...(line ? { line } : {}),
-              since,
-              ...(lines.length > 0 ? { lines } : {}),
-            },
-          }
-        }
-        if (errors.length > 0 || readFailed.length > 0) {
-          const line = errors[0]?.body ?? errors[0]?.title ?? readFailed[0]?.meta.lastLine
-          return {
-            gone: false,
-            payload: {
-              phase: 'failed',
-              count: 0,
-              ...(line ? { line } : {}),
-            },
-          }
-        }
-        if (background.length > 0) {
-          const tasks = background.reduce((sum, item) => sum + (item.backgroundTasks ?? 0), 0)
-          const line = background[0]?.body ?? background[0]?.title
-          return {
-            gone: false,
-            payload: {
-              phase: 'background',
-              count: tasks,
-              ...(line ? { line } : {}),
-            },
-          }
-        }
-        const latestMeta = [...coveredMeta]
-          .filter((item) => item.meta.lastLine || item.meta.files)
-          .sort((a, b) => (b.meta.endedAt ?? 0) - (a.meta.endedAt ?? 0))[0]
-        const line = ended[0]?.body ?? latestMeta?.meta.lastLine
-        const files = ended[0]?.changedFiles ?? latestMeta?.meta.files
-        return {
-          gone: false,
-          payload: {
-            phase: 'resting',
-            count: 0,
-            ...(line ? { line } : {}),
-            ...(files ? { files } : {}),
-          },
-        }
-      }
-
-      case 'project': {
-        // Project workflow tasks waiting on user review/input also count as needsYou.
-        const projectTasks = Object.entries(snap.follow?.tasks ?? {}).filter(
-          ([, task]) => task.projectPath === subject.path,
-        )
-        const waitingTaskRows: FollowLine[] = []
-        const waitingTaskSessions = new Set<string>()
-        let extraTaskNeeds = 0
-        for (const [taskId, task] of projectTasks) {
-          if (!task.needsYou) continue
-          const alreadyWaiting = (task.sessionIds ?? []).some((sid) => waitingSet.has(sid))
-          if (alreadyWaiting) continue
-          extraTaskNeeds++
-          waitingTaskSessions.add(taskId)
-          for (const sid of task.sessionIds ?? []) waitingTaskSessions.add(sid)
-          waitingTaskRows.push({
-            id: taskId,
-            title: task.title || 'Workflow',
-            ...(task.steps ? { steps: task.steps } : {}),
-            ...(task.done !== undefined && task.total !== undefined
-              ? { done: task.done, total: task.total }
-              : {}),
-            waits: true,
-          })
-        }
-        const totalNeeds = waitingCount + extraTaskNeeds
-        const runningNotWaiting = running
-          .filter(
-            (item) => !waitingSet.has(item.sessionId) && !waitingTaskSessions.has(item.sessionId),
-          )
-          .sort((a, b) => {
-            const aTop = a.parentId ? 1 : 0
-            const bTop = b.parentId ? 1 : 0
-            if (aTop !== bTop) return aTop - bTop
-            return b.turnStartedAt - a.turnStartedAt
-          })
-        const filesTotal =
-          ended.reduce((sum, item) => sum + (item.changedFiles ?? 0), 0) ||
-          coveredMeta.reduce((sum, item) => sum + (item.meta.files ?? 0), 0)
-        const pullRequest = [...coveredMeta]
-          .filter((item) => item.meta.pullRequest !== undefined)
-          .sort((a, b) => (b.meta.endedAt ?? 0) - (a.meta.endedAt ?? 0))[0]?.meta.pullRequest
-        const extras = {
-          ...(filesTotal > 0 ? { files: filesTotal } : {}),
-          ...(pullRequest !== undefined ? { pullRequest } : {}),
-        }
-
-        if (totalNeeds > 0) {
-          const lines: FollowLine[] = [
-            ...waitingSessions.map((item) => buildLine(item.sessionId, true, false)),
-            ...waitingTaskRows,
-            ...runningNotWaiting.map((item) => buildLine(item.sessionId, false, false)),
-          ].slice(0, MAX_FOLLOW_LINES)
-          const line =
-            waitingSessions[0]?.body ??
-            waitingSessions[0]?.title ??
-            projectTasks.find(([, task]) => task.needsYou)?.[1].line
-          return {
-            gone: false,
-            payload: {
-              phase: 'needsYou',
-              count: Math.max(1, totalNeeds),
-              ...(line ? { line } : {}),
-              ...(lines.length > 0 ? { lines } : {}),
-              ...extras,
-            },
-          }
-        }
-        if (running.length > 0) {
-          const since = running.reduce(
-            (min, item) => Math.min(min, item.turnStartedAt),
-            running[0]!.turnStartedAt,
-          )
-          const lines = runningNotWaiting
-            .slice(0, MAX_FOLLOW_LINES)
-            .map((item) => buildLine(item.sessionId, false, false))
-          const line = runningNotWaiting[0]?.title ?? running[0]!.title
-          return {
-            gone: false,
-            payload: {
-              phase: 'working',
-              count: running.length,
-              ...(line ? { line } : {}),
-              since,
-              ...(lines.length > 0 ? { lines } : {}),
-              ...extras,
-            },
-          }
-        }
-        if (errors.length > 0 || readFailed.length > 0) {
-          const line = errors[0]?.body ?? errors[0]?.title ?? readFailed[0]?.meta.lastLine
-          return {
-            gone: false,
-            payload: {
-              phase: 'failed',
-              count: 0,
-              ...(line ? { line } : {}),
-              ...extras,
-            },
-          }
-        }
-        if (background.length > 0) {
-          const tasks = background.reduce((sum, item) => sum + (item.backgroundTasks ?? 0), 0)
-          const line = background[0]?.body ?? background[0]?.title
-          return {
-            gone: false,
-            payload: {
-              phase: 'background',
-              count: tasks,
-              ...(line ? { line } : {}),
-              ...extras,
-            },
-          }
-        }
-        const latestMeta = [...coveredMeta]
-          .filter((item) => item.meta.lastLine)
-          .sort((a, b) => (b.meta.endedAt ?? 0) - (a.meta.endedAt ?? 0))[0]
-        const line = ended[0]?.title ?? ended[0]?.body ?? latestMeta?.meta.lastLine
-        return {
-          gone: false,
-          payload: {
-            phase: 'resting',
-            count: 0,
-            ...(line ? { line } : {}),
-            ...extras,
-          },
-        }
-      }
     }
   }
 }
