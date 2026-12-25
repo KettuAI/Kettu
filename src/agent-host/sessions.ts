@@ -1692,6 +1692,8 @@ export class SessionManager {
       isOwnRecord: (record) => this.isOwnRecord(record),
       update: (live, changes) => this.update(live, changes),
       persist: (live) => this.persist(live),
+      save: (live) => this.save(live),
+      notice: (live, entry) => this.emitNotice(live, entry),
       canReopen: (live) => this.canReopen(live),
       holdReason: (live) => this.holdReason(live),
       release: (live, why) => this.release(live, why),
@@ -9668,19 +9670,12 @@ export class SessionManager {
   computerStopped(sessionId: string): void {
     const live = this.live.get(sessionId)
     if (!live) return
-    this.emit(live, [
-      {
-        op: 'entry.add',
-        entry: {
-          kind: 'notice',
-          id: this.nextId(live),
-          severity: 'info',
-          title: t('notice.computerStopped.title'),
-          description: t('notice.computerStopped.description'),
-          after: agentEntryBefore(live.thread),
-        },
-      },
-    ])
+    this.emitNotice(live, {
+      kind: 'notice',
+      severity: 'info',
+      title: t('notice.computerStopped.title'),
+      description: t('notice.computerStopped.description'),
+    })
   }
 
   /** Notes what a patch changed for the next checkpoint. */
@@ -10297,19 +10292,7 @@ export class SessionManager {
     for (const live of targets) {
       if (live.fullNoticed) continue
       live.fullNoticed = true
-      this.emit(live, [
-        {
-          op: 'entry.add',
-          entry: {
-            kind: 'notice',
-            id: this.nextId(live),
-            severity: 'error',
-            title,
-            description,
-            after: agentEntryBefore(live.thread),
-          },
-        },
-      ])
+      this.emitNotice(live, { kind: 'notice', severity: 'error', title, description })
       notified.push(live)
     }
     const now = this.now()
@@ -23138,14 +23121,14 @@ export class SessionManager {
     } = stored.session
     const isSubagent = live.record.origin === 'subagent'
     const staleSubagent = !isSubagent && subagent != null
+    const restoredConfig = this.deps.agents.restoreConfig(live.record.agentId, config, live.record)
     live.thread = {
       session: {
         ...live.thread.session,
         config: withKeptValues(
-          this.mergeDetachedCatalogModels(
-            live.record,
-            this.deps.agents.restoreConfig(live.record.agentId, config, live.record),
-          ),
+          live.record.provider
+            ? restoredConfig
+            : this.mergeDetachedCatalogModels(live.record, restoredConfig),
           live.record,
           this.deps.options?.get(live.record.agentId)?.config ?? [],
         ),
@@ -23179,8 +23162,9 @@ export class SessionManager {
     if (staleSubagent) live.sessionDirty = true
     live.planProgressDirty = true
     live.lastCompletedRequest = lastRequest
+    const providerKeptChanged = live.record.provider ? this.providerEfforts.keep(live) : false
     // Flush settled bot_target_access cards or cleared stale subagent metadata immediately.
-    if (settledBotTarget || staleSubagent) this.checkpoint(live)
+    if (settledBotTarget || staleSubagent || providerKeptChanged) this.checkpoint(live)
     else this.scheduleCheckpoint(live)
   }
 
@@ -24580,8 +24564,7 @@ export class SessionManager {
     }
     if (record.keptChoices && !gone() && !connection.isClosed) {
       for (const notice of refusedChoices(record, values, config, refused)) {
-        const entry = { ...notice, id: this.nextId(live), after: agentEntryBefore(live.thread) }
-        this.emit(live, [{ op: 'entry.add', entry }])
+        this.emitNotice(live, notice)
       }
     }
     if (!record.provider && harnessOf(record.agentId) === 'antigravity') {
@@ -26405,21 +26388,14 @@ export class SessionManager {
           }
           this.syncPendingModelView(live, pendingModel?.baseThoughtLevel)
           this.pauseQueue(live)
-          this.emit(live, [
-            {
-              op: 'entry.add',
-              entry: {
-                kind: 'notice',
-                id: this.nextId(live),
-                severity: 'error',
-                title: t('notice.pendingModelSwitchFailed.title'),
-                description: t('notice.pendingModelSwitchFailed.description', {
-                  detail: failureDetail,
-                }),
-                after: agentEntryBefore(live.thread),
-              },
-            },
-          ])
+          this.emitNotice(live, {
+            kind: 'notice',
+            severity: 'error',
+            title: t('notice.pendingModelSwitchFailed.title'),
+            description: t('notice.pendingModelSwitchFailed.description', {
+              detail: failureDetail,
+            }),
+          })
           this.persist(live)
           this.touch(live.id)
         }
@@ -39743,6 +39719,8 @@ export class SessionManager {
               modelAfter: modelAfterRaw,
               eligible: opts.remember && this.shouldRememberOption(live, option),
               isCurrent: () => this.live.get(sessionId) === live,
+              onWarn: (msg) => this.deps.diagnostics.log('warn', msg),
+              onNotice: (entry) => this.emitNotice(live, entry),
             })
           }
           if (live.closing || this.live.get(sessionId) !== live) return
@@ -39781,6 +39759,7 @@ export class SessionManager {
             if (live.saved) this.save(live)
           }
           if (opts.remember) this.rememberOption(live, appliedOption, rememberedValue, next)
+          this.providerEfforts.clearWanted(live, appliedOption.category)
         }
         // Keep persisted permissionPolicy synchronized when the user switches mode directly on a
         // workflow step or an enforced Pi delegated user sub-session.
@@ -39919,6 +39898,15 @@ export class SessionManager {
     if (live.saved) this.persist(live)
     this.touch(live.id)
     if (remember) this.rememberOption(live, option, value, next)
+    this.providerEfforts.clearWanted(live, option.category)
+  }
+
+  private emitNotice(
+    live: Live,
+    notice: Omit<Extract<ThreadEntry, { kind: 'notice' }>, 'id'>,
+  ): void {
+    const entry = { ...notice, id: this.nextId(live), after: agentEntryBefore(live.thread) }
+    this.emit(live, [{ op: 'entry.add', entry }])
   }
 
   /** Syncs `taskPermission` and `permissionPolicy` after a user manually changes a step's mode. */
