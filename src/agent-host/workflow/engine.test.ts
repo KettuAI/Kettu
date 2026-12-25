@@ -29,6 +29,7 @@ import {
   readMaterializedAttachmentText,
 } from '../attachments'
 import { HostError } from '../errors'
+import { setLocale } from '../i18n'
 import { createExec } from '../git/exec'
 import { agentInboxFile, AgentInboxStore } from '../inbox/store'
 import { createWorktreeGit } from '../worktrees/git'
@@ -3824,7 +3825,7 @@ describe('Workflow v2 P0: Follow session default, custom models and deadlock rec
       model: 'xingchiapi/gpt-6.1-sol',
       effort: 'high',
     })
-    expect(singleJoin?.reason).toContain('Only one usable model')
+    expect(singleJoin?.reason).toContain('No other usable model')
   })
 
   it('KR-P4SZS2 回归：内存已无活待答卡片时自动清理脏 asking 并放行 report_step，且支持 clearAsking 逃生门', async () => {
@@ -12902,5 +12903,418 @@ steps:
     expect(archived.archivedAt).toEqual(expect.any(Number))
     expect(archived.pinnedAt).toBeNull()
     expect(archived.pinScope).toBeUndefined()
+  })
+})
+
+describe('cross-review avoidance and Auto scope enforcement', () => {
+  const REVIEW_FLOW = `format: 1
+name: Build and Review
+steps:
+  - id: build
+    name: Build
+    prompt: Build it.
+    outcomes:
+      - name: Done
+        to: review
+  - id: review
+    name: Review
+    review_of: [build]
+    prompt: Review it.
+    outcomes:
+      - name: Done
+        end: done
+`
+
+  const doneReport = { outcome: 'Done', note: 'Finished', artifactId: null }
+
+  it('skips Auto-excluded and default-off API-key agents during follow-session cross-review avoidance', async () => {
+    const h = await harness({
+      workflows: { rev: REVIEW_FLOW },
+      agents: [
+        agent('codex', ['gpt'], { harness: 'codex', name: 'Codex' }),
+        agent('glm', ['glm-4'], { harness: 'glm', name: 'GLM' }),
+        agent('claude-code', ['sonnet'], {
+          harness: 'claude-code',
+          name: 'Claude API',
+          apiKey: true,
+        }),
+        agent('deepseek', ['r1'], { harness: 'deepseek', name: 'DeepSeek' }),
+      ],
+      defaultStepAgent: () => ({ mode: 'session' }),
+      sourceAgent: () => 'codex',
+      sourceOptions: () => ({ model: 'gpt' }),
+    })
+    h.library.setSettings({ autoPick: { glm: false } })
+
+    const task = await h.engine.start(
+      {
+        projectPath: '/repo',
+        workflowId: h.workflowIds.rev!,
+        text: 'Respect Auto exclusions',
+        agentId: 'codex',
+        options: { model: 'gpt' },
+      },
+      { sessionId: 'origin-codex' },
+    )
+    await h.settle()
+    expect(h.engine.get(task.id).rounds[0]?.by).toEqual({
+      agentId: 'codex',
+      model: 'gpt',
+      effort: null,
+    })
+
+    await h.engine.report(h.sessionOf(task.id, 'build'), doneReport)
+    await h.settle()
+
+    const reviewRound = h.engine.get(task.id).rounds.find((r) => r.stepId === 'review')
+    expect(reviewRound?.by?.agentId).toBe('deepseek')
+    expect(reviewRound?.reason).toContain('Cross-review switched')
+    expect(reviewRound?.reason).toContain('DeepSeek')
+    h.engine.close()
+  })
+
+  it('prefers the task candidate pool over Settings during cross-review avoidance in follow mode', async () => {
+    const h = await harness({
+      workflows: { rev: REVIEW_FLOW },
+      agents: [
+        agent('codex', ['gpt'], { harness: 'codex', name: 'Codex' }),
+        agent('deepseek', ['r1'], { harness: 'deepseek', name: 'DeepSeek' }),
+        agent('claude-code', ['sonnet', 'opus'], { harness: 'claude-code', name: 'Claude' }),
+        agent('glm', ['glm-4'], { harness: 'glm', name: 'GLM' }),
+      ],
+      defaultStepAgent: () => ({ mode: 'session' }),
+    })
+    // Settings restricts Auto to codex:gpt and deepseek:r1; glm is excluded from Auto.
+    h.library.setSettings({
+      autoPick: { glm: false },
+      autoModelPool: [
+        { agentId: 'codex', model: 'gpt' },
+        { agentId: 'deepseek', model: 'r1' },
+      ],
+    })
+
+    // 1. Without a task-level override, follow mode uses the Settings candidate pool (deepseek:r1).
+    const settingsPoolTask = await h.engine.start({
+      projectPath: '/repo',
+      workflowId: h.workflowIds.rev!,
+      text: 'Use Settings pool',
+      agentId: 'codex',
+      options: { model: 'gpt' },
+      stepModel: { mode: 'follow' },
+    })
+    await h.settle()
+    await h.engine.report(h.sessionOf(settingsPoolTask.id, 'build'), doneReport)
+    await h.settle()
+    expect(h.engine.get(settingsPoolTask.id).rounds.find((r) => r.stepId === 'review')?.by).toEqual(
+      {
+        agentId: 'deepseek',
+        model: 'r1',
+        effort: null,
+      },
+    )
+
+    // 2. A task-level candidate pool overrides Settings (and still ignores excluded glm).
+    const taskPoolTask = await h.engine.start({
+      projectPath: '/repo',
+      workflowId: h.workflowIds.rev!,
+      text: 'Task pool overrides Settings',
+      agentId: 'codex',
+      options: { model: 'gpt' },
+      stepModel: { mode: 'follow' },
+    })
+    await h.settle()
+    await h.engine.setAutoPool(taskPoolTask.id, [
+      { agentId: 'codex', model: 'gpt' },
+      { agentId: 'glm', model: 'glm-4' },
+      { agentId: 'claude-code', model: 'opus' },
+    ])
+    await h.engine.report(h.sessionOf(taskPoolTask.id, 'build'), doneReport)
+    await h.settle()
+
+    const overrideReview = h.engine.get(taskPoolTask.id).rounds.find((r) => r.stepId === 'review')
+    expect(overrideReview?.by).toEqual({
+      agentId: 'claude-code',
+      model: 'opus',
+      effort: null,
+    })
+    expect(overrideReview?.reason).toContain('Claude (opus)')
+    h.engine.close()
+  })
+
+  it('keeps the same model without pausing and writes localized reasons when no other model exists in scope', async () => {
+    const h = await harness({
+      workflows: { rev: REVIEW_FLOW },
+      agents: [
+        agent('codex', ['gpt'], { harness: 'codex', name: 'Codex' }),
+        agent('glm', ['glm-4'], { harness: 'glm', name: 'GLM' }),
+      ],
+      defaultStepAgent: () => ({ mode: 'session' }),
+    })
+    h.library.setSettings({ autoPick: { glm: false } })
+
+    try {
+      // English: no other allowed Auto agent exists -> keep codex:gpt, do not pause.
+      setLocale('en')
+      const enTask = await h.engine.start({
+        projectPath: '/repo',
+        workflowId: h.workflowIds.rev!,
+        text: 'English fallback',
+        agentId: 'codex',
+        options: { model: 'gpt' },
+      })
+      await h.settle()
+      await h.engine.report(h.sessionOf(enTask.id, 'build'), doneReport)
+      await h.settle()
+
+      const enView = h.engine.get(enTask.id)
+      expect(enView.waiting).toHaveLength(0)
+      const enReview = enView.rounds.find((r) => r.stepId === 'review')
+      expect(enReview?.by).toEqual({ agentId: 'codex', model: 'gpt', effort: null })
+      expect(enReview?.reason).toContain('No other usable model')
+
+      // Chinese: same scenario under zh-CN locale writes a Chinese explanation.
+      setLocale('zh-CN')
+      const zhTask = await h.engine.start({
+        projectPath: '/repo',
+        workflowId: h.workflowIds.rev!,
+        text: 'Chinese fallback',
+        agentId: 'codex',
+        options: { model: 'gpt' },
+      })
+      await h.settle()
+      await h.engine.report(h.sessionOf(zhTask.id, 'build'), doneReport)
+      await h.settle()
+
+      const zhView = h.engine.get(zhTask.id)
+      expect(zhView.waiting).toHaveLength(0)
+      const zhReview = zhView.rounds.find((r) => r.stepId === 'review')
+      expect(zhReview?.by).toEqual({ agentId: 'codex', model: 'gpt', effort: null })
+      expect(zhReview?.reason).toContain('同一模型审查')
+
+      // Pool scope with no other usable model (e.g. single-model task pool) also does not pause.
+      const poolTask = await h.engine.start({
+        projectPath: '/repo',
+        workflowId: h.workflowIds.rev!,
+        text: 'Single-model pool fallback',
+        agentId: 'codex',
+        options: { model: 'gpt' },
+      })
+      await h.settle()
+      await h.engine.setAutoPool(poolTask.id, [{ agentId: 'codex', model: 'gpt' }])
+      await h.engine.report(h.sessionOf(poolTask.id, 'build'), doneReport)
+      await h.settle()
+
+      const poolView = h.engine.get(poolTask.id)
+      expect(poolView.waiting).toHaveLength(0)
+      const poolReview = poolView.rounds.find((r) => r.stepId === 'review')
+      expect(poolReview?.by).toEqual({ agentId: 'codex', model: 'gpt', effort: null })
+      expect(poolReview?.reason).toContain('候选池')
+
+      // Empty task pool override must not fall back to Settings agents; stays on same model.
+      const emptyPoolTask = await h.engine.start({
+        projectPath: '/repo',
+        workflowId: h.workflowIds.rev!,
+        text: 'Empty pool override',
+        agentId: 'codex',
+        options: { model: 'gpt' },
+      })
+      await h.settle()
+      await h.engine.setAutoPool(emptyPoolTask.id, [])
+      await h.engine.report(h.sessionOf(emptyPoolTask.id, 'build'), doneReport)
+      await h.settle()
+
+      const emptyView = h.engine.get(emptyPoolTask.id)
+      expect(emptyView.waiting).toHaveLength(0)
+      const emptyReview = emptyView.rounds.find((r) => r.stepId === 'review')
+      expect(emptyReview?.by).toEqual({ agentId: 'codex', model: 'gpt', effort: null })
+      expect(emptyReview?.reason).toContain('候选池')
+    } finally {
+      setLocale('en')
+      h.engine.close()
+    }
+  })
+
+  it('does not interfere with explicitly pinned reviewers even when Auto excludes them', async () => {
+    const h = await harness({
+      workflows: { rev: REVIEW_FLOW },
+      agents: [
+        agent('codex', ['gpt'], { harness: 'codex', name: 'Codex' }),
+        agent('glm', ['glm-4'], { harness: 'glm', name: 'GLM' }),
+        agent('deepseek', ['r1'], { harness: 'deepseek', name: 'DeepSeek' }),
+      ],
+      defaultStepAgent: () => ({ mode: 'session' }),
+    })
+    h.library.setSettings({ autoPick: { glm: false } })
+
+    // Task pin to an Auto-excluded agent still runs on that pinned agent.
+    const pinnedExcluded = await h.engine.start({
+      projectPath: '/repo',
+      workflowId: h.workflowIds.rev!,
+      text: 'Explicit task pin to excluded GLM',
+      agentId: 'codex',
+      options: { model: 'gpt' },
+      pins: { review: { agentId: 'glm', model: 'glm-4', effort: null } },
+    })
+    await h.settle()
+    await h.engine.report(h.sessionOf(pinnedExcluded.id, 'build'), doneReport)
+    await h.settle()
+    const excludedRound = h.engine.get(pinnedExcluded.id).rounds.find((r) => r.stepId === 'review')
+    expect(excludedRound?.by).toEqual({ agentId: 'glm', model: 'glm-4', effort: null })
+    expect(excludedRound?.pickedBy).toEqual({ kind: 'task_pin' })
+
+    // Workflow pin to the same model as build is also respected without auto-switching.
+    await h.library.setPin(h.workflowIds.rev!, 'review', {
+      agentId: 'codex',
+      model: 'gpt',
+      effort: null,
+    })
+    const pinnedSame = await h.engine.start({
+      projectPath: '/repo',
+      workflowId: h.workflowIds.rev!,
+      text: 'Explicit workflow pin to same model',
+      agentId: 'codex',
+      options: { model: 'gpt' },
+    })
+    await h.settle()
+    await h.engine.report(h.sessionOf(pinnedSame.id, 'build'), doneReport)
+    await h.settle()
+    const sameRound = h.engine.get(pinnedSame.id).rounds.find((r) => r.stepId === 'review')
+    expect(sameRound?.by).toEqual({ agentId: 'codex', model: 'gpt', effort: null })
+    expect(sameRound?.pickedBy).toEqual({ kind: 'workflow_pin' })
+    h.engine.close()
+  })
+
+  it('enforces Auto scope in Auto default strategy across pick, autoPickLocal, fallback and start', async () => {
+    const h = await harness({
+      workflows: { rev: REVIEW_FLOW },
+      agents: [
+        agent('codex', ['gpt'], { harness: 'codex', name: 'Codex' }),
+        agent('glm', ['glm-4'], { harness: 'glm', name: 'GLM' }),
+        agent('deepseek', ['r1'], { harness: 'deepseek', name: 'DeepSeek' }),
+        agent('opencode', ['o1'], { harness: 'opencode', name: 'OpenCode', disabled: true }),
+      ],
+      defaultStepAgent: () => ({ mode: 'auto' }),
+    })
+    h.library.setSettings({ autoPick: { glm: false } })
+
+    // 1. Auto mode with excluded glm: facts omit glm, pick rejects glm, allowsAutoFallback rejects glm even with pool=null.
+    const autoTask = await h.engine.start({
+      projectPath: '/repo',
+      workflowId: h.workflowIds.rev!,
+      text: 'Auto strategy respects excluded agents',
+      agentId: 'codex',
+      options: { model: 'gpt' },
+    })
+    await h.settle()
+    const buildSession = h.sessionOf(autoTask.id, 'build')
+    expect(h.engine.allowsAutoFallback(buildSession, 'glm', 'glm-4')).toBe(false)
+    expect(h.engine.allowsAutoFallback(buildSession, 'deepseek', 'r1')).toBe(true)
+
+    const reported = await h.engine.report(buildSession, doneReport)
+    expect(reported.accepted).toBe(true)
+    expect(reported.next).toEqual({ kind: 'pick', steps: ['review'] })
+    expect(reported.facts?.agents.map((a) => a.id)).toEqual(['codex', 'deepseek'])
+
+    const rejectedGlm = await h.engine.pick(buildSession, [
+      { step: 'review', agent: 'glm', model: 'glm-4', effort: null, reason: 'try excluded' },
+    ])
+    expect(rejectedGlm.accepted).toBe(false)
+    expect(rejectedGlm.checks[0]?.lines.find((l) => l.check === 'allowed')?.ok).toBe(false)
+
+    const pickedDs = await h.engine.pick(buildSession, [
+      { step: 'review', agent: 'deepseek', model: 'r1', effort: null, reason: 'allowed' },
+    ])
+    expect(pickedDs.accepted).toBe(true)
+    await h.settle()
+    expect(h.engine.get(autoTask.id).rounds.find((r) => r.stepId === 'review')?.by).toEqual({
+      agentId: 'deepseek',
+      model: 'r1',
+      effort: null,
+    })
+
+    // 2. Auto mode where the only other agent is excluded: checkPick allows same-model review.
+    h.library.setSettings({ autoPick: { glm: false, deepseek: false } })
+    const soloAutoTask = await h.engine.start({
+      projectPath: '/repo',
+      workflowId: h.workflowIds.rev!,
+      text: 'Auto strategy single allowed model',
+      agentId: 'codex',
+      options: { model: 'gpt' },
+    })
+    await h.settle()
+    const soloBuild = h.sessionOf(soloAutoTask.id, 'build')
+    await h.engine.report(soloBuild, doneReport)
+    const pickedSame = await h.engine.pick(soloBuild, [
+      { step: 'review', agent: 'codex', model: 'gpt', effort: null, reason: 'only allowed' },
+    ])
+    expect(pickedSame.accepted).toBe(true)
+    await h.settle()
+
+    // 3. Auto mode structured-report autoPickLocal skips excluded glm and explains when keeping same model.
+    const hStructured = await harness({
+      workflows: { rev: REVIEW_FLOW },
+      agents: [
+        agent('codex', ['gpt'], { harness: 'codex', name: 'Codex' }),
+        agent('glm', ['glm-4'], { harness: 'glm', name: 'GLM' }),
+      ],
+      defaultStepAgent: () => ({ mode: 'auto' }),
+      usesStructuredReport: () => true,
+    })
+    hStructured.library.setSettings({ autoPick: { glm: false } })
+    const structuredTask = await hStructured.engine.start({
+      projectPath: '/repo',
+      workflowId: hStructured.workflowIds.rev!,
+      text: 'Structured autoPickLocal respects Auto scope',
+      agentId: 'codex',
+      options: { model: 'gpt' },
+    })
+    await hStructured.settle()
+    hStructured.engine.turnEnded(hStructured.sessionOf(structuredTask.id, 'build'), {
+      byUser: false,
+      structuredReport: true,
+      output: '```kettu-step-report\n{"outcome":"Done","note":"Built"}\n```',
+    })
+    await hStructured.settle()
+    const structuredReview = hStructured.engine
+      .get(structuredTask.id)
+      .rounds.find((r) => r.stepId === 'review')
+    expect(structuredReview?.by).toEqual({ agentId: 'codex', model: 'gpt', effort: null })
+    expect(structuredReview?.reason).toContain('No other usable model')
+
+    // 4. Follow-session start fallback from a disabled origin agent honors Settings autoModelPool.
+    const hFallback = await harness({
+      workflows: { rev: REVIEW_FLOW },
+      agents: [
+        agent('claude-code', ['sonnet'], { harness: 'claude-code', name: 'Claude' }),
+        agent('codex', ['gpt'], { harness: 'codex', name: 'Codex' }),
+        agent('opencode', ['o1'], { harness: 'opencode', name: 'OpenCode', disabled: true }),
+      ],
+      defaultStepAgent: () => ({ mode: 'session' }),
+      sourceAgent: () => 'opencode',
+      sourceOptions: () => ({ model: 'o1' }),
+    })
+    hFallback.library.setSettings({
+      autoModelPool: [{ agentId: 'codex', model: 'gpt' }],
+    })
+    const fbTask = await hFallback.engine.start(
+      {
+        projectPath: '/repo',
+        workflowId: hFallback.workflowIds.rev!,
+        text: 'Disabled origin honors Auto pool',
+        agentId: 'opencode',
+        options: { model: 'o1' },
+      },
+      { sessionId: 'disabled-origin' },
+    )
+    await hFallback.settle()
+    expect(hFallback.engine.get(fbTask.id).rounds[0]?.by).toEqual({
+      agentId: 'codex',
+      model: 'gpt',
+      effort: null,
+    })
+
+    h.engine.close()
+    hStructured.engine.close()
+    hFallback.engine.close()
   })
 })
