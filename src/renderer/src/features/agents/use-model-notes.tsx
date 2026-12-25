@@ -1,5 +1,5 @@
 // What the model menu says under the last of its models: a newer version of the agent that may bring
-// more of them, new models only a session would list, and when the providers' models were read.
+// more of them, new models only a session would list, and when the models Kettu reads were read.
 
 import { useCallback, useMemo, type ReactNode } from 'react'
 import type { AgentStatus } from '@shared/agent-host'
@@ -63,15 +63,17 @@ export function useModelNotes({
       ) : null,
     [hostId, status, needSession, version, changeOpen],
   )
-  const moreNote = useMemo(
-    () =>
-      needSession || version !== null || providers.length > 0 ? (
-        <>
-          {newerNote()}
-          {providers.length > 0 && <MoreModelsFoot hostId={hostId} providers={providers} />}
-        </>
-      ) : undefined,
-    [hostId, providers, needSession, version, newerNote],
-  )
+  const moreNote = useMemo(() => {
+    const gatewayOf = status?.gateway ? status : undefined
+    const readByKettu = providers.length > 0 || gatewayOf !== undefined
+    return needSession || version !== null || readByKettu ? (
+      <>
+        {newerNote()}
+        {readByKettu && (
+          <MoreModelsFoot hostId={hostId} providers={providers} gatewayOf={gatewayOf} />
+        )}
+      </>
+    ) : undefined
+  }, [hostId, status, providers, needSession, version, newerNote])
   return { moreNote, newerNote }
 }

@@ -1423,7 +1423,7 @@
     "account": {
       "none": "Not signed in",
       "apiKey": "OpenAI API key",
-      "gateway": "Custom model provider"
+      "gateway": "Custom model gateway"
     },
     "approval": {
       "allowOnce": "Allow once",
@@ -1649,7 +1649,7 @@
     "account": {
       "account": "DeepSeek account",
       "apiKey": "DeepSeek API key",
-      "gateway": "Custom model provider"
+      "gateway": "Custom model gateway"
     },
     "balanceExpired": "The DeepSeek sign-in has expired. Sign in again in a terminal to see the balance.",
     "mode": {

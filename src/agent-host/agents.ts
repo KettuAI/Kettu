@@ -41,6 +41,11 @@ import {
   isIncludedPlanLimit,
   pruneStaleCodexSpendLimits,
 } from './codex/account'
+import {
+  configuredClaudeGateway,
+  readCodexGateway,
+  type ConfiguredGateway,
+} from './agent-gateway/config'
 import { limitsForModel } from '@shared/plan-limits'
 import type { ToolListing } from './tool-gateway'
 import {
@@ -5320,6 +5325,7 @@ export class AgentManager {
         }
       },
       account: (account) => this.setAccount(slot, account),
+      gatewayModels: async () => (await this.deps.gateways?.offered(agentId)) ?? null,
       balances: (balances) => {
         if (
           throughGateway(slot) ||
@@ -5729,6 +5735,44 @@ export class AgentManager {
     return configured
   }
 
+  private codexHome(slot: Slot, env: Env): string {
+    const home = this.configWatch.openCodeHome(env)
+    const chosen = this.chosenFolder(slot)
+    const p = this.deps.platform === 'win32' ? path.win32 : path.posix
+    return chosen ? p.resolve(home, chosen) : resolveCodexHome(env, this.deps.platform, home)
+  }
+
+  /** The gateway the agent's own configuration names now, for Claude Code and Codex. */
+  async configuredGateway(agentId: AgentId): Promise<ConfiguredGateway | null> {
+    const slot = this.slots.get(agentId)
+    if (!slot || !this.has(agentId) || this.isDisabled(agentId)) return null
+    const env = this.startEnv(slot)
+    const { platform } = this.deps
+    if (slot.def.id === 'codex') return readCodexGateway(this.codexHome(slot, env), env, platform)
+    if (slot.def.id !== 'claude-code') return null
+    const settings = await this.readClaudeUserSettings(slot, env)
+    return configuredClaudeGateway(env, settings, platform, this.claudeSettingsPath(slot, env))
+  }
+
+  /** The agents whose own configuration may name a gateway. */
+  gatewayAgents(): AgentId[] {
+    return [...this.slots.values()]
+      .filter(({ def }) => def.id === 'claude-code' || def.id === 'codex')
+      .map((slot) => slot.id)
+      .filter((id) => this.has(id) && !this.isDisabled(id))
+  }
+
+  /** The agent's status goes out again, for what the host adds to it. */
+  statusChanged(agentId: AgentId): void {
+    const slot = this.slots.get(agentId)
+    if (slot) this.emit(slot)
+  }
+
+  /** Lets go of the sessions prepared for New session, which listed the models from before. */
+  async dropPrepared(agentId: AgentId): Promise<void> {
+    if (this.hooks.liveSessions(agentId) > 0) await this.hooks.dropPrepared?.(agentId)
+  }
+
   /**
    * Re-evaluates a Codex slot's account from its effective `config.toml` (e.g. a custom provider
    * section with `requires_openai_auth = false`) without spawning `codex app-server`.
@@ -5740,13 +5784,8 @@ export class AgentManager {
     if (slot.def.id !== 'codex') return null
     if (slot.h.detection !== null && slot.h.detection.state !== 'available') return null
     if (this.deps.settings().agents.codex?.uninstalled === true) return null
-    const env = this.startEnv(slot)
-    const home = this.configWatch.openCodeHome(env)
-    const chosen = this.chosenFolder(slot)
     const p = this.deps.platform === 'win32' ? path.win32 : path.posix
-    const codexHome = chosen
-      ? p.resolve(home, chosen)
-      : resolveCodexHome(env, this.deps.platform, home)
+    const codexHome = this.codexHome(slot, this.startEnv(slot))
     const config = await readCodexConfig(p.join(codexHome, 'config.toml'))
     const configured = configuredCodexAccount(config)
     if (!configured) {
@@ -9132,6 +9171,7 @@ export class AgentManager {
     const slot = this.slot(agentId)
     const { h } = slot
     const officialDisabled = this.isOfficialDisabled(slot.id)
+    const gateway = this.deps.gateways?.view(slot.id)
     // Signed in with an API key or a cloud project, an Antigravity agent has no plan to read.
     const consoleSignIn =
       slot.def.id === 'antigravity' &&
@@ -9617,6 +9657,7 @@ export class AgentManager {
           slot.signIn === 'signed-in' &&
           h.detection?.state === 'available'),
       account: slot.account,
+      ...(gateway ? { gateway } : {}),
       ...(slot.def.id === 'opencode'
         ? {
             providers: officialDisabled

@@ -143,6 +143,7 @@ import {
   ZOOM_PERCENT_MIN,
   DEFAULT_AGENT_UNSET,
 } from '@shared/settings'
+import { REPLY_CARD_MODES } from '@shared/reply-cards'
 import { isSidebarOrder, isSidebarPageList } from '@shared/sidebar-pages'
 import {
   checkAgentProxies,
@@ -985,6 +986,7 @@ const SECTION_FIELDS = {
     agentPasswords: isBoolean,
     strictPermissions: isBoolean,
     documentProjectFiles: isBoolean,
+    replyCards: oneOf(...REPLY_CARD_MODES),
     lightModel: isLightModel,
     localizeUpstreamTitles: isBoolean,
     sessionTitleConstraints: isSessionTitleConstraintsValue,
@@ -4117,6 +4119,7 @@ export function hostSettings(
     agentPasswords: settings.general.agentPasswords,
     strictPermissions: settings.general.strictPermissions,
     documentProjectFiles: settings.general.documentProjectFiles,
+    replyCards: settings.general.replyCards,
     lightModel: structuredClone(settings.general.lightModel),
     localizeUpstreamTitles: settings.general.localizeUpstreamTitles,
     sessionTitleConstraints: settings.general.sessionTitleConstraints,

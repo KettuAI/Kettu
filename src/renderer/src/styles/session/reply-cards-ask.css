@@ -1,0 +1,550 @@
+/* The cards of a reply that wait for the user: a choice, questions, values, things to do, a draft.
+   The frame and the shared parts are in reply-cards.css. */
+.rc-foot {
+  display: flex;
+  align-items: center;
+  gap: calc(8 * var(--rc-px));
+  margin-top: calc(16 * var(--rc-px));
+}
+.rc-foot-hint {
+  flex: 1;
+  min-width: 0;
+  color: var(--text-tertiary);
+  font-size: calc(12.5 * var(--rc-px));
+  line-height: calc(18 * var(--rc-px));
+}
+.rc-button {
+  flex: none;
+  max-width: 60%;
+  height: calc(32 * var(--rc-px));
+  padding-inline: calc(14 * var(--rc-px));
+  overflow: hidden;
+  border-radius: calc(10 * var(--rc-r));
+  background: var(--rc-blue-tint);
+  color: var(--rc-blue-ink);
+  font-size: calc(13 * var(--rc-px));
+  font-weight: var(--weight-medium);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  transition: background-color var(--duration-xs) ease;
+}
+.rc-button:hover {
+  background: var(--rc-blue-tint-hover);
+}
+.rc-button:disabled {
+  background: var(--rc-ghost);
+  color: var(--text-tertiary);
+}
+.rc-button[data-quiet] {
+  background: transparent;
+  color: var(--text-secondary);
+}
+.rc-button[data-quiet]:hover {
+  background: var(--bg-hover);
+  color: var(--text-primary);
+}
+
+/* The mark of what is picked. */
+:is(.rc-box, .rc-radio) {
+  display: grid;
+  flex: none;
+  place-items: center;
+  width: calc(17 * var(--rc-px));
+  height: calc(17 * var(--rc-px));
+  box-shadow: var(--mark-ring);
+  color: transparent;
+  transition: background-color var(--duration-xs) ease;
+}
+.rc-box {
+  border-radius: calc(5.5 * var(--rc-r));
+}
+.rc-box[data-on] {
+  background: var(--control-on);
+  box-shadow: none;
+  color: var(--on-fill);
+}
+.rc-box > .rc-icon {
+  stroke-width: 3;
+}
+.rc-radio {
+  border-radius: 50%;
+}
+.rc-radio[data-on] {
+  background: var(--on-fill);
+  box-shadow: inset 0 0 0 calc(5.25 * var(--rc-px)) var(--control-on);
+}
+
+/* A choice. */
+.rc-options {
+  display: flex;
+  flex-direction: column;
+  gap: calc(8 * var(--rc-px));
+}
+.rc-option {
+  display: grid;
+  grid-template-columns: calc(17 * var(--rc-px)) minmax(0, 1fr) auto;
+  gap: calc(12 * var(--rc-px));
+  width: 100%;
+  padding: calc(11 * var(--rc-px)) calc(14 * var(--rc-px)) calc(12 * var(--rc-px));
+  border-radius: calc(12 * var(--rc-r));
+  box-shadow: var(--tile-ring);
+  transition: background-color var(--duration-xs) ease;
+}
+.rc-option[data-wait] {
+  display: block;
+}
+button.rc-option:not(:disabled):hover {
+  background: var(--bg-hover);
+}
+button.rc-option[aria-checked='true'],
+button.rc-option[aria-checked='true']:not(:disabled):hover {
+  background: var(--rc-picked);
+  box-shadow: var(--tile-on-ring);
+}
+button.rc-option[role='checkbox'][aria-checked='true'] {
+  box-shadow: var(--tile-key-on-ring);
+}
+.rc-option > :is(.rc-radio, .rc-box) {
+  margin-top: calc(1.5 * var(--rc-px));
+}
+.rc-option-text {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  min-width: 0;
+}
+.rc-option-why {
+  color: var(--text-secondary);
+}
+
+/* Questions. */
+.rc-questions {
+  display: flex;
+  flex-direction: column;
+  gap: calc(18 * var(--rc-px));
+  margin-top: calc(-2 * var(--rc-px));
+}
+.rc-questions > fieldset {
+  min-width: 0;
+  margin: 0;
+  padding: 0;
+  border: 0;
+}
+.rc-questions legend {
+  padding: 0;
+  font-weight: var(--weight-medium);
+}
+.rc-questions legend > small {
+  margin-inline-start: calc(7 * var(--rc-px));
+  color: var(--text-tertiary);
+  font-size: calc(12 * var(--rc-px));
+  font-weight: var(--weight-normal);
+}
+.rc-questions p {
+  color: var(--text-secondary);
+  font-size: calc(12.5 * var(--rc-px));
+}
+.rc-questions > fieldset > div:not(.rc-wait-row) {
+  display: flex;
+  flex-wrap: wrap;
+  gap: calc(7 * var(--rc-px));
+  margin-top: calc(8 * var(--rc-px));
+}
+.rc-chip {
+  max-width: 100%;
+  min-height: calc(32 * var(--rc-px));
+  padding: calc(5 * var(--rc-px)) calc(13 * var(--rc-px));
+  border-radius: calc(10 * var(--rc-r));
+  background: transparent;
+  box-shadow: var(--tile-ring);
+  line-height: calc(20 * var(--rc-px));
+  transition: background-color var(--duration-xs) ease;
+}
+button.rc-chip:not(:disabled):hover {
+  background: var(--bg-hover);
+}
+button.rc-chip[aria-checked='true'],
+button.rc-chip[aria-checked='true']:not(:disabled):hover {
+  background: var(--rc-picked);
+  box-shadow: var(--tile-on-ring);
+  color: var(--rc-blue-ink);
+  font-weight: var(--weight-medium);
+}
+.rc-chip[data-other] {
+  color: var(--text-tertiary);
+}
+.rc input.rc-chip {
+  box-sizing: border-box;
+  width: calc(200 * var(--rc-px));
+  height: calc(32 * var(--rc-px));
+  outline: 0;
+}
+.rc input.rc-chip:focus {
+  box-shadow: var(--tile-on-ring);
+}
+
+/* Values, and what comes of them. */
+.rc-form {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) calc(196 * var(--rc-px));
+  gap: calc(28 * var(--rc-px));
+}
+.rc-form[data-solo] {
+  grid-template-columns: minmax(0, 1fr);
+}
+.rc-fields {
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  gap: calc(14 * var(--rc-px));
+  min-width: 0;
+}
+.rc-field {
+  display: grid;
+  grid-template-columns: var(--rc-name) minmax(0, 1fr);
+  align-items: center;
+  column-gap: calc(18 * var(--rc-px));
+  min-height: calc(32 * var(--rc-px));
+}
+.rc-field[data-control='range'] {
+  grid-template-columns: var(--rc-name) minmax(0, 1fr) var(--rc-value);
+}
+.rc-field > :is([role='switch'], .rc-number, [data-slot='switch']) {
+  justify-self: end;
+}
+.rc-field-name {
+  white-space: nowrap;
+}
+.rc-field-value {
+  text-align: end;
+  white-space: nowrap;
+}
+:is(.rc-field-value, .rc-number, .rc-outputs dd) small {
+  color: var(--text-secondary);
+  font-size: calc(12 * var(--rc-px));
+  font-weight: var(--weight-normal);
+}
+.rc-range {
+  position: relative;
+  display: block;
+  height: calc(20 * var(--rc-px));
+}
+.rc-range::before {
+  position: absolute;
+  height: calc(4 * var(--rc-px));
+  border-radius: calc(4 * var(--rc-r));
+  background: linear-gradient(90deg, var(--rc-1) var(--rc-at), var(--rc-ghost-strong) var(--rc-at));
+  content: '';
+  inset-block-start: calc(8 * var(--rc-px));
+  inset-inline: 0;
+}
+/* Where the agent had set it. */
+.rc-range > i {
+  position: absolute;
+  bottom: calc(-1 * var(--rc-px));
+  left: calc(
+    calc(9 * var(--rc-px)) + (100% - calc(18 * var(--rc-px))) * tan(atan2(var(--rc-start), 100%))
+  );
+  width: calc(3 * var(--rc-px));
+  height: calc(3 * var(--rc-px));
+  margin-left: calc(-1.5 * var(--rc-px));
+  border-radius: 50%;
+  background: var(--text-tertiary);
+}
+.rc-range > input {
+  position: absolute;
+  width: 100%;
+  height: 100%;
+  margin: 0;
+  background: transparent;
+  cursor: pointer;
+  inset: 0;
+  appearance: none;
+}
+.rc .rc-range > input:focus-visible {
+  outline: 0;
+}
+.rc-range > input::-webkit-slider-thumb {
+  width: calc(18 * var(--rc-px));
+  height: calc(18 * var(--rc-px));
+  border: 0;
+  border-radius: 50%;
+  background: var(--on-fill);
+  box-shadow:
+    0 0 0 0.5px var(--border-strong),
+    var(--elevation-thumb);
+  appearance: none;
+}
+.rc-range > input:focus-visible::-webkit-slider-thumb {
+  outline: var(--border-width-focus) solid var(--focus-ring-color);
+  outline-offset: 2px;
+}
+.rc-number {
+  display: inline-flex;
+  align-items: center;
+  gap: calc(2 * var(--rc-px));
+  height: calc(30 * var(--rc-px));
+  padding-inline: calc(3 * var(--rc-px));
+  border-radius: calc(9 * var(--rc-r));
+  box-shadow: var(--tile-ring);
+}
+.rc-number > b {
+  min-width: calc(88 * var(--rc-px));
+  text-align: center;
+}
+.rc-number > button {
+  display: grid;
+  place-items: center;
+  width: calc(24 * var(--rc-px));
+  height: calc(24 * var(--rc-px));
+  border-radius: calc(7 * var(--rc-r));
+  color: var(--text-secondary);
+}
+.rc-number > button:hover {
+  background: var(--bg-hover);
+  color: var(--text-primary);
+}
+.rc-input {
+  width: 100%;
+  height: calc(32 * var(--rc-px));
+  padding-inline: calc(11 * var(--rc-px));
+  border-radius: calc(9 * var(--rc-r));
+  background: transparent;
+  box-shadow: var(--tile-ring);
+}
+.rc .rc-input:focus {
+  box-shadow: var(--tile-on-ring);
+  outline: 0;
+}
+:is(.rc-input, input.rc-chip)::placeholder {
+  color: var(--text-tertiary);
+}
+.rc-outputs {
+  display: flex;
+  flex-direction: column;
+  padding: calc(16 * var(--rc-px)) calc(18 * var(--rc-px));
+  border-radius: calc(12 * var(--rc-r));
+  background: var(--bg-subtle);
+}
+.rc-outputs > div > span {
+  display: block;
+  color: var(--text-secondary);
+  font-size: calc(12.5 * var(--rc-px));
+  line-height: calc(18 * var(--rc-px));
+}
+.rc-outputs > div > b {
+  display: flex;
+  align-items: baseline;
+  gap: calc(3 * var(--rc-px));
+  margin-top: calc(3 * var(--rc-px));
+  font-size: calc(32 * var(--rc-px));
+  font-variant-numeric: normal;
+  line-height: calc(40 * var(--rc-px));
+}
+.rc-outputs > div > b > small {
+  color: var(--text-secondary);
+  font-size: calc(14 * var(--rc-px));
+  font-weight: var(--weight-medium);
+}
+.rc-outputs > div > b > small[data-currency] {
+  align-self: flex-start;
+  margin-top: 1px;
+  font-size: calc(16 * var(--rc-px));
+  line-height: calc(28 * var(--rc-px));
+}
+.rc-outputs em {
+  display: block;
+  color: var(--text-secondary);
+  font-size: calc(12 * var(--rc-px));
+  line-height: calc(17 * var(--rc-px));
+}
+.rc .rc-outputs > dl {
+  margin-top: auto;
+  padding-top: calc(10 * var(--rc-px));
+  border-top: var(--hairline) solid var(--border-subtle);
+}
+.rc-outputs > dl > div {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: calc(8 * var(--rc-px));
+  line-height: calc(26 * var(--rc-px));
+}
+.rc-outputs dt {
+  color: var(--text-secondary);
+  font-size: calc(12.5 * var(--rc-px));
+}
+.rc-outputs dd {
+  font-weight: var(--weight-medium);
+  white-space: nowrap;
+}
+.rc[data-narrow] .rc-form {
+  grid-template-columns: minmax(0, 1fr);
+  gap: calc(16 * var(--rc-px));
+}
+.rc[data-narrow] .rc-field {
+  column-gap: calc(14 * var(--rc-px));
+}
+
+/* Things only the user can do. */
+.rc-todo {
+  margin-top: calc(-6 * var(--rc-px));
+}
+.rc .rc-todo {
+  margin-top: calc(-6 * var(--rc-px));
+}
+.rc-todo > li {
+  padding-block: calc(10 * var(--rc-px)) calc(11 * var(--rc-px));
+}
+.rc-todo > li + li {
+  border-top: var(--hairline) solid var(--border-subtle);
+}
+.rc-todo > li > :not(.rc-todo-press) {
+  margin-inline-start: calc(29 * var(--rc-px));
+}
+.rc-todo > li > p {
+  margin-top: 1px;
+  color: var(--text-secondary);
+  overflow-wrap: anywhere;
+}
+.rc-todo > li > [data-block-frame] {
+  margin-block: calc(7 * var(--rc-px)) 0;
+}
+.rc-todo-press {
+  display: grid;
+  grid-template-columns: calc(17 * var(--rc-px)) minmax(0, 1fr);
+  gap: calc(12 * var(--rc-px));
+  width: 100%;
+}
+.rc-todo-press > .rc-box {
+  margin-top: calc(1.5 * var(--rc-px));
+}
+/* The line through what is done draws itself along the words. */
+.rc-todo-press > .rc-name > span {
+  background: linear-gradient(currentColor, currentColor) 0 55% / 0 1px no-repeat;
+  transition:
+    background-size var(--duration-lg) var(--rc-ease),
+    color var(--duration-slow) ease;
+}
+.rc-todo > li[data-done] .rc-name > span {
+  background-size: 100% 1px;
+  color: var(--text-tertiary);
+}
+.rc-todo > li[data-done] > :not(.rc-todo-press) {
+  opacity: 0.5;
+}
+.rc-value {
+  display: flex;
+  align-items: center;
+  gap: calc(4 * var(--rc-px));
+  margin-top: calc(7 * var(--rc-px));
+  padding: calc(4 * var(--rc-px)) calc(5 * var(--rc-px)) calc(4 * var(--rc-px))
+    calc(12 * var(--rc-px));
+  border-radius: calc(9 * var(--rc-r));
+  background: var(--bg-subtle);
+}
+.rc-value > code {
+  flex: 1;
+  min-width: 0;
+  overflow-x: auto;
+  font-family: var(--font-mono);
+  font-size: calc(12.5 * var(--rc-px));
+  line-height: calc(22 * var(--rc-px));
+  scrollbar-width: none;
+  white-space: pre;
+}
+.rc-value > .rc-copy {
+  width: calc(26 * var(--rc-px));
+  height: calc(26 * var(--rc-px));
+  margin: 0;
+}
+
+/* A draft. */
+.rc .rc-draft-head {
+  margin-top: calc(-4 * var(--rc-px));
+}
+.rc-draft-head > div {
+  display: grid;
+  grid-template-columns: calc(60 * var(--rc-px)) minmax(0, 1fr);
+  align-items: baseline;
+  padding-block: calc(7 * var(--rc-px));
+  border-bottom: var(--hairline) solid var(--border-subtle);
+}
+.rc-draft-head dt {
+  color: var(--text-tertiary);
+  font-size: calc(12.5 * var(--rc-px));
+}
+.rc-draft-head dd {
+  display: flex;
+  flex-wrap: wrap;
+  gap: calc(5 * var(--rc-px));
+}
+.rc-draft-head dd > span {
+  margin-block: -1px;
+  padding: 1px calc(9 * var(--rc-px));
+  border-radius: calc(7 * var(--rc-r));
+  background: var(--rc-ghost);
+  font-size: calc(12.5 * var(--rc-px));
+}
+.rc-draft-body {
+  display: block;
+  box-sizing: border-box;
+  width: calc(100% + calc(16 * var(--rc-px)));
+  margin: calc(10 * var(--rc-px)) calc(-8 * var(--rc-px)) 0;
+  padding: calc(3 * var(--rc-px)) calc(8 * var(--rc-px));
+  border-radius: calc(9 * var(--rc-r));
+  background: transparent;
+  font-size: calc(14 * var(--rc-px));
+  line-height: calc(24 * var(--rc-px));
+}
+.rc-head + .rc-draft-body {
+  margin-top: calc(-4 * var(--rc-px));
+}
+.rc-draft-body > p {
+  text-wrap: pretty;
+}
+.rc-draft-body > p:empty {
+  height: calc(10 * var(--rc-px));
+}
+.rc-draft-body[data-editable] {
+  cursor: text;
+  transition: background-color var(--duration-xs) ease;
+}
+.rc-draft-body[data-editable]:hover {
+  background: var(--bg-hover);
+}
+textarea.rc-draft-body {
+  field-sizing: content;
+  outline: 0;
+  box-shadow: var(--tile-on-ring);
+  resize: none;
+}
+.rc-draft-body[data-mono] {
+  font-family: var(--font-mono);
+  font-size: calc(12.5 * var(--rc-px));
+  line-height: calc(22 * var(--rc-px));
+  white-space: pre-wrap;
+}
+.rc-tones {
+  display: flex;
+  flex-wrap: wrap;
+  gap: calc(6 * var(--rc-px));
+}
+.rc-tones > button {
+  height: calc(28 * var(--rc-px));
+  padding-inline: calc(11 * var(--rc-px));
+  border-radius: calc(9 * var(--rc-r));
+  box-shadow: var(--tile-ring);
+  color: var(--text-primary);
+  transition: background-color var(--duration-xs) ease;
+}
+.rc-tones > button:hover {
+  background: var(--bg-hover);
+}
+.rc[data-narrow] .rc-foot:has(.rc-tones) {
+  flex-wrap: wrap;
+  justify-content: flex-end;
+}
+.rc[data-narrow] .rc-foot:has(.rc-tones) > .rc-foot-hint {
+  flex: 1 0 100%;
+}

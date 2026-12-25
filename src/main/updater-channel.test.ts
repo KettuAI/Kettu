@@ -48,6 +48,8 @@ class FakeAutoUpdater extends EventEmitter {
   pendingDir = ''
   /** Leaves a started download running until it is cancelled. */
   holdDownloads = false
+  /** Downloads currently parked on `holdDownloads` after creating their pending file. */
+  heldDownloads = 0
   ignoreCancel = false
   /** When true, mimics MacUpdater: nativeUpdater errors are re-emitted on autoUpdater. */
   forwardSquirrelErrors = false
@@ -98,6 +100,7 @@ class FakeAutoUpdater extends EventEmitter {
     await mkdir(this.pendingDir, { recursive: true })
     await writeFile(file, version)
     if (this.holdDownloads) {
+      this.heldDownloads++
       await new Promise((_resolve, reject) => {
         if (!this.ignoreCancel) token?.once('cancel', () => reject(new Error('cancelled')))
       })
@@ -233,16 +236,21 @@ describe('switching the update channel (#10805)', () => {
     for (let i = 0; i < 8; i++) await new Promise((resolve) => realTimeout(resolve, 4))
   }
 
+  /**
+   * Waits until an expected state transition completes. Under fake timers each poll also advances
+   * the fake clock by 10 ms (3 s at most), far below the updater's own timeouts.
+   */
+  async function waitUntil<T>(assertion: () => T | Promise<T>): Promise<T> {
+    return await vi.waitFor(assertion, { timeout: 3_000, interval: 10 })
+  }
+
   /** Waits until the nth check has reached the feed before answering or failing it. */
   async function feedAt(index: number): Promise<Feed> {
-    return await vi.waitFor(
-      () => {
-        const feed = auto.feeds[index]
-        expect(feed).toBeDefined()
-        return feed!
-      },
-      { timeout: 3_000, interval: 10 },
-    )
+    return await waitUntil(() => {
+      const feed = auto.feeds[index]
+      expect(feed).toBeDefined()
+      return feed!
+    })
   }
 
   async function check(updater: InstanceType<typeof Updater>): Promise<void> {
@@ -253,85 +261,90 @@ describe('switching the update channel (#10805)', () => {
   it('drops the result of a check the switch interrupted and checks the new channel', async () => {
     const { updater, state, switchTo } = start('beta')
     await check(updater)
+    const first = await feedAt(0)
     switchTo('stable')
     await settle()
     // The user's own check does not take over the old one either.
     await check(updater)
-    const first = await feedAt(0)
     expect(auto.feeds.map((feed) => feed.channel)).toEqual(['beta'])
 
     first.answer(BETA)
-    await settle()
     const second = await feedAt(1)
+    await settle()
     expect(auto.downloads).toEqual([])
     expect(state.stableCheck).toBeNull()
     expect(auto.feeds.map((feed) => feed.channel)).toEqual(['beta', 'stable'])
 
     second.answer(STABLE)
-    await settle()
-    expect(auto.downloads).toEqual([STABLE])
-    expect(updater.getStatus().state).toMatchObject({ kind: 'ready', version: STABLE })
-    expect(state.stableCheck).toMatchObject({ latest: STABLE })
+    await waitUntil(() => {
+      expect(auto.downloads).toEqual([STABLE])
+      expect(updater.getStatus().state).toMatchObject({ kind: 'ready', version: STABLE })
+      expect(state.stableCheck).toMatchObject({ latest: STABLE })
+    })
   })
 
   it('checks only the last channel after switching there and back', async () => {
     const { updater, switchTo } = start('beta')
     await check(updater)
+    const first = await feedAt(0)
     switchTo('stable')
     await settle()
     switchTo('beta')
     await settle()
     switchTo('stable')
     await settle()
-    ;(await feedAt(0)).answer(BETA)
-    await settle()
+    first.answer(BETA)
     const second = await feedAt(1)
     expect(auto.feeds.map((feed) => feed.channel)).toEqual(['beta', 'stable'])
     second.answer(STABLE)
-    await settle()
-    expect(auto.downloads).toEqual([STABLE])
-    expect(updater.getStatus()).toMatchObject({
-      channel: 'stable',
-      state: { kind: 'ready', version: STABLE },
+    await waitUntil(() => {
+      expect(auto.downloads).toEqual([STABLE])
+      expect(updater.getStatus()).toMatchObject({
+        channel: 'stable',
+        state: { kind: 'ready', version: STABLE },
+      })
     })
   })
 
   it('goes on when the interrupted check fails, without showing its error', async () => {
     const { updater, switchTo } = start('beta')
     await check(updater)
+    const first = await feedAt(0)
     switchTo('stable')
-    ;(await feedAt(0)).fail(new Error('beta feed is down'))
-    await settle()
+    first.fail(new Error('beta feed is down'))
     const second = await feedAt(1)
+    await settle()
     expect(updater.getStatus().state.kind).toBe('checking')
     expect(auto.feeds.map((feed) => feed.channel)).toEqual(['beta', 'stable'])
     second.answer(STABLE)
-    await settle()
-    expect(auto.downloads).toEqual([STABLE])
+    await waitUntil(() => {
+      expect(auto.downloads).toEqual([STABLE])
+    })
   })
 
   it('stops waiting for a check that never ends, and still ignores it when it does', async () => {
     const { updater, switchTo } = start('beta', 'notify')
     await check(updater)
+    const first = await feedAt(0)
     switchTo('stable')
     await settle()
-    const first = await feedAt(0)
     expect(auto.feeds).toHaveLength(1)
     await vi.advanceTimersByTimeAsync(LONG)
-    await settle()
     const second = await feedAt(1)
     expect(auto.feeds.map((feed) => feed.channel)).toEqual(['beta', 'stable'])
 
     second.answer(STABLE)
-    await settle()
-    expect(updater.getStatus().state).toMatchObject({ kind: 'available', version: STABLE })
+    await waitUntil(() => {
+      expect(updater.getStatus().state).toMatchObject({ kind: 'available', version: STABLE })
+    })
     // The Beta feed answers after all: neither its event nor what the updater kept of it counts.
     first.answer(BETA)
     await settle()
     expect(updater.getStatus().state).toMatchObject({ kind: 'available', version: STABLE })
     void updater.download()
-    await settle()
-    expect(auto.downloads).toEqual([STABLE])
+    await waitUntil(() => {
+      expect(auto.downloads).toEqual([STABLE])
+    })
   })
 
   it.each([
@@ -344,8 +357,10 @@ describe('switching the update channel (#10805)', () => {
       auto.holdDownloads = true
       await check(updater)
       ;(await feedAt(0)).answer(old)
-      await settle()
-      expect(updater.getStatus().state).toMatchObject({ kind: 'downloading', version: old })
+      await waitUntil(() => {
+        expect(updater.getStatus().state).toMatchObject({ kind: 'downloading', version: old })
+        expect(auto.heldDownloads).toBe(1)
+      })
       const other = join(pendingDir, 'someone-elses-file.exe')
       await writeFile(other, 'keep')
       const resumeDir = join(cacheDir, 'resume')
@@ -360,15 +375,15 @@ describe('switching the update channel (#10805)', () => {
 
       auto.holdDownloads = false
       switchTo(to)
-      await settle()
       const second = await feedAt(1)
       expect(await readdir(pendingDir)).toEqual(['someone-elses-file.exe'])
       expect(await readdir(resumeDir)).toEqual(['other.part'])
       expect(auto.feeds.map((feed) => feed.channel)).toEqual([from, to])
       second.answer(next)
-      await settle()
-      expect(auto.downloads).toEqual([old, next])
-      expect(updater.getStatus().state).toMatchObject({ kind: 'ready', version: next })
+      await waitUntil(() => {
+        expect(auto.downloads).toEqual([old, next])
+        expect(updater.getStatus().state).toMatchObject({ kind: 'ready', version: next })
+      })
       expect(await exists(other)).toBe(true)
     },
   )
@@ -379,22 +394,27 @@ describe('switching the update channel (#10805)', () => {
     auto.ignoreCancel = true
     await check(updater)
     ;(await feedAt(0)).answer(BETA)
-    await settle()
+    await waitUntil(() => {
+      expect(updater.getStatus().state).toMatchObject({ kind: 'downloading', version: BETA })
+      expect(auto.heldDownloads).toBe(1)
+    })
     switchTo('stable')
     await settle()
     await vi.advanceTimersByTimeAsync(LONG)
-    await settle()
     await feedAt(1)
     expect(auto.feeds.map((feed) => feed.channel)).toEqual(['beta', 'stable'])
-    expect(await exists(pendingDir)).toBe(false)
+    await waitUntil(async () => {
+      expect(await exists(pendingDir)).toBe(false)
+    })
   })
 
   it('discards a Beta that waits for its restart, but nothing outside its folder', async () => {
     const { updater, switchTo } = start('beta')
     await check(updater)
     ;(await feedAt(0)).answer(BETA)
-    await settle()
-    expect(updater.getStatus().state).toMatchObject({ kind: 'ready', version: BETA })
+    await waitUntil(() => {
+      expect(updater.getStatus().state).toMatchObject({ kind: 'ready', version: BETA })
+    })
     expect(auto.autoInstallOnAppQuit).toBe(true)
     // The updater names a file elsewhere: it is not one Kettu downloaded.
     const outside = join(userDataDir, packageName(BETA))
@@ -403,28 +423,30 @@ describe('switching the update channel (#10805)', () => {
 
     switchTo('stable')
     expect(auto.autoInstallOnAppQuit).toBe(false)
-    await settle()
     const second = await feedAt(1)
     expect(await exists(pendingDir)).toBe(false)
     expect(await exists(outside)).toBe(true)
     expect(auto.downloadedUpdateHelper).toBeNull()
     second.answer(STABLE)
-    await settle()
-    expect(updater.getStatus().state).toMatchObject({ kind: 'ready', version: STABLE })
+    await waitUntil(() => {
+      expect(updater.getStatus().state).toMatchObject({ kind: 'ready', version: STABLE })
+    })
   })
 
   it.skipIf(process.platform === 'win32')('deletes nothing through a linked folder', async () => {
     const { updater, switchTo } = start('beta')
     await check(updater)
     ;(await feedAt(0)).answer(BETA)
-    await settle()
+    await waitUntil(() => {
+      expect(updater.getStatus().state).toMatchObject({ kind: 'ready', version: BETA })
+    })
     const elsewhere = join(userDataDir, 'elsewhere')
     await mkdir(elsewhere)
     await writeFile(join(elsewhere, packageName(BETA)), 'keep')
     await rm(pendingDir, { recursive: true })
     await symlink(elsewhere, pendingDir)
     switchTo('stable')
-    await settle()
+    await feedAt(1)
     expect(await readdir(elsewhere)).toEqual([packageName(BETA)])
   })
 
@@ -432,41 +454,46 @@ describe('switching the update channel (#10805)', () => {
     const { updater, switchTo } = start('stable')
     await check(updater)
     ;(await feedAt(0)).answer(STABLE)
-    await settle()
+    await waitUntil(() => {
+      expect(updater.getStatus().state).toMatchObject({ kind: 'ready', version: STABLE })
+    })
     switchTo('beta')
-    await settle()
     const second = await feedAt(1)
     expect(updater.getStatus().state).toMatchObject({ kind: 'ready', version: STABLE })
     expect(await exists(join(pendingDir, packageName(STABLE)))).toBe(true)
     expect(auto.feeds.map((feed) => feed.channel)).toEqual(['stable', 'beta'])
     second.answer(BETA)
-    await settle()
-    expect(updater.getStatus().state).toMatchObject({ kind: 'ready', version: BETA })
+    await waitUntil(() => {
+      expect(updater.getStatus().state).toMatchObject({ kind: 'ready', version: BETA })
+    })
   })
 
   it('on macOS, keeps reporting a prepared beta that Squirrel.Mac will still install on quit (#11128)', async () => {
     const { updater, switchTo } = start('beta', 'download', 'darwin')
     await check(updater)
     ;(await feedAt(0)).answer(BETA)
-    await settle()
-    expect(updater.getStatus().state).toMatchObject({ kind: 'ready', version: BETA })
+    await waitUntil(() => {
+      expect(updater.getStatus().state).toMatchObject({ kind: 'ready', version: BETA })
+    })
     // Squirrel.Mac finished preparing the beta: switching back to Stable cannot revoke it.
     mockState.squirrel!.emit('update-downloaded')
 
     switchTo('stable')
-    await settle()
-    expect(updater.getStatus()).toMatchObject({
-      channel: 'stable',
-      discardedInstallsOnQuit: BETA,
+    await waitUntil(() => {
+      expect(updater.getStatus()).toMatchObject({
+        channel: 'stable',
+        discardedInstallsOnQuit: BETA,
+      })
     })
 
     // Stable has no newer version: status stays idle, yet still tells the user BETA installs on quit.
     ;(await feedAt(1)).answer(null)
-    await settle()
-    expect(updater.getStatus()).toMatchObject({
-      channel: 'stable',
-      state: { kind: 'idle' },
-      discardedInstallsOnQuit: BETA,
+    await waitUntil(() => {
+      expect(updater.getStatus()).toMatchObject({
+        channel: 'stable',
+        state: { kind: 'idle' },
+        discardedInstallsOnQuit: BETA,
+      })
     })
   })
 
@@ -476,24 +503,30 @@ describe('switching the update channel (#10805)', () => {
     mockState.squirrel!.on('error', (err: Error) => auto.emit('error', err))
     await check(updater)
     ;(await feedAt(0)).answer(BETA)
-    await settle()
+    await waitUntil(() => {
+      expect(updater.getStatus().state).toMatchObject({ kind: 'ready', version: BETA })
+    })
 
     // Switch back to Stable while Squirrel.Mac is still preparing.
     switchTo('stable')
-    await settle()
-    expect(updater.getStatus().discardedInstallsOnQuit).toBe(BETA)
+    await waitUntil(() => {
+      expect(updater.getStatus().discardedInstallsOnQuit).toBe(BETA)
+    })
 
     // Closing the proxy server makes Squirrel.Mac fail before staging: warning clears and Stable check succeeds.
     mockState.squirrel!.emit('error', new Error('Could not read from closed proxy server'))
+    await waitUntil(() => {
+      expect(updater.getStatus().discardedInstallsOnQuit).toBeUndefined()
+    })
     await settle()
-    expect(updater.getStatus().discardedInstallsOnQuit).toBeUndefined()
     expect(updater.getStatus().state.kind).not.toBe('error')
 
     ;(await feedAt(1)).answer(null)
-    await settle()
-    expect(updater.getStatus()).toMatchObject({
-      channel: 'stable',
-      state: { kind: 'idle' },
+    await waitUntil(() => {
+      expect(updater.getStatus()).toMatchObject({
+        channel: 'stable',
+        state: { kind: 'idle' },
+      })
     })
     expect(updater.getStatus().discardedInstallsOnQuit).toBeUndefined()
   })
@@ -503,14 +536,21 @@ describe('switching the update channel (#10805)', () => {
     auto.holdDownloads = true
     await check(updater)
     ;(await feedAt(0)).answer(BETA)
-    await settle()
-    expect(updater.getStatus().state).toMatchObject({ kind: 'downloading', version: BETA })
+    await waitUntil(() => {
+      expect(updater.getStatus().state).toMatchObject({ kind: 'downloading', version: BETA })
+      expect(auto.heldDownloads).toBe(1)
+    })
 
     switchTo('stable')
-    await settle()
+    const second = await feedAt(1)
     expect(updater.getStatus().discardedInstallsOnQuit).toBeUndefined()
-    ;(await feedAt(1)).answer(null)
-    await settle()
+    second.answer(null)
+    await waitUntil(() => {
+      expect(updater.getStatus()).toMatchObject({
+        channel: 'stable',
+        state: { kind: 'idle' },
+      })
+    })
     expect(updater.getStatus().discardedInstallsOnQuit).toBeUndefined()
   })
 
@@ -518,21 +558,26 @@ describe('switching the update channel (#10805)', () => {
     const { updater, switchTo } = start('beta', 'download', 'darwin')
     await check(updater)
     ;(await feedAt(0)).answer(BETA)
-    await settle()
+    await waitUntil(() => {
+      expect(updater.getStatus().state).toMatchObject({ kind: 'ready', version: BETA })
+    })
     mockState.squirrel!.emit('update-downloaded')
 
     switchTo('stable')
-    await settle()
-    expect(updater.getStatus().discardedInstallsOnQuit).toBe(BETA)
+    await waitUntil(() => {
+      expect(updater.getStatus().discardedInstallsOnQuit).toBe(BETA)
+    })
 
     ;(await feedAt(1)).answer(STABLE)
-    await settle()
-    expect(updater.getStatus().state).toMatchObject({ kind: 'ready', version: STABLE })
-    expect(updater.getStatus().discardedInstallsOnQuit).toBeUndefined()
+    await waitUntil(() => {
+      expect(updater.getStatus().state).toMatchObject({ kind: 'ready', version: STABLE })
+      expect(updater.getStatus().discardedInstallsOnQuit).toBeUndefined()
+    })
 
     // If Squirrel.Mac fails to prepare the replacement Stable package, it still holds BETA.
     mockState.squirrel!.emit('error', new Error('Signature verification failed'))
-    await settle()
-    expect(updater.getStatus().discardedInstallsOnQuit).toBe(BETA)
+    await waitUntil(() => {
+      expect(updater.getStatus().discardedInstallsOnQuit).toBe(BETA)
+    })
   })
 })

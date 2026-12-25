@@ -54,6 +54,7 @@ const TAKES: Record<string, string> = {
   'general.language': 'system en zh-CN',
   'general.lightModel': 'mode small mode session',
   'general.newSessionList': 'sessions artifacts off',
+  'general.replyCards': 'auto ask off',
   'general.runningSend': 'queue steer',
   'general.sendKey': 'enter mod-enter',
   'general.sessionTitleConstraints': '500',

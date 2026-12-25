@@ -76,6 +76,7 @@ import {
   planName,
   rateLimitsPlanType,
 } from './account'
+import { codexModelsOn } from '../agent-gateway/listing'
 import { ActiveThreads } from './active-threads'
 import { isAsyncQuestion, type AsyncQuestionItem } from './async-questions'
 import {
@@ -224,6 +225,7 @@ import {
   ThreadLifecycle,
   type ThreadLifecycleHost,
 } from './thread-lifecycle'
+import { ranOn } from './ran-on'
 import { SkillLists, type SkillPlan } from './skill-lists'
 import { firstUserItemText, listedTitle, subagentParentId, subagentTitle } from './thread-titles'
 
@@ -962,18 +964,6 @@ export interface CodexConnectionTimings {
 const DEFAULT_RPC_STALL_PROBE_MS = 15_000
 const DEFAULT_LIVENESS_TIMEOUT_MS = 10_000
 
-/** The model and effort a subagent's thread names; it names none when it inherits its parent's. */
-function ranOn(thread: Pick<Thread, 'model' | 'reasoningEffort'> | null): {
-  model?: string
-  effort?: string
-} {
-  const model = thread?.model?.trim()
-  return {
-    ...(model ? { model } : {}),
-    ...(thread?.reasoningEffort ? { effort: thread.reasoningEffort } : {}),
-  }
-}
-
 export class CodexConnection implements AgentConnection {
   private readonly rpc: RpcPeer
   private readonly closeTransport: () => void
@@ -1574,7 +1564,7 @@ export class CodexConnection implements AgentConnection {
           models.push(...page.data)
           cursor = page.nextCursor
         } while (cursor)
-        return models
+        return codexModelsOn(models, (await this.hooks.gatewayModels?.()) ?? null)
       }
       let latest = this.knownModels
       do {
