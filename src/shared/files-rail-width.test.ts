@@ -9,8 +9,10 @@ import {
   clampFilesRailWidth,
   dragFilesRailWidth,
   filesRailWidthBounds,
+  isFilesRailWidthClamped,
   parseStoredFilesRailWidth,
   readStoredFilesRailWidth,
+  resolveFilesRailResizeCommit,
   stepFilesRailWidth,
   writeStoredFilesRailWidth,
 } from './files-rail-width'
@@ -90,5 +92,61 @@ describe('files rail width model (#10580)', () => {
     expect(parseStoredFilesRailWidth('abc')).toBe(DEFAULT_FILES_RAIL_WIDTH)
     expect(parseStoredFilesRailWidth('-50')).toBe(MIN_FILES_RAIL_WIDTH)
     expect(parseStoredFilesRailWidth('520')).toBe(520)
+  })
+
+  it('keeps the remembered preferred width intact during keyboard and drag resizes while clamped (#11459)', () => {
+    // Preferred 600px in a 300px overlay workspace clamps to 252px (300 - 48).
+    expect(isFilesRailWidthClamped(600, 300, 'overlay')).toBe(true)
+    expect(isFilesRailWidthClamped(236, 200, 'overlay')).toBe(true)
+    expect(isFilesRailWidthClamped(400, 1000, 'docked')).toBe(false)
+
+    const clampedRendered = clampFilesRailWidth(600, 300, 'overlay')
+    expect(clampedRendered).toBe(252)
+
+    // ArrowLeft at the clamped upper bound must not overwrite 600 with 252.
+    const widenStep = stepFilesRailWidth(clampedRendered, 300, 'overlay', 'ArrowLeft', false)!
+    expect(widenStep).toBe(252)
+    expect(resolveFilesRailResizeCommit(600, clampedRendered, widenStep, 300, 'overlay')).toEqual({
+      persistedWidth: null,
+      renderedWidth: 252,
+    })
+
+    // ArrowRight narrows the narrow-window view to 236 without overwriting remembered 600.
+    const narrowStep = stepFilesRailWidth(clampedRendered, 300, 'overlay', 'ArrowRight', false)!
+    expect(narrowStep).toBe(236)
+    expect(resolveFilesRailResizeCommit(600, clampedRendered, narrowStep, 300, 'overlay')).toEqual({
+      persistedWidth: null,
+      renderedWidth: 236,
+    })
+
+    // Dragging narrower (e.g. 252 -> 200) or back to 252 while clamped never overwrites 600.
+    const draggedNarrow = dragFilesRailWidth(clampedRendered, 52, 300, 'overlay')
+    expect(draggedNarrow).toBe(200)
+    expect(
+      resolveFilesRailResizeCommit(600, clampedRendered, draggedNarrow, 300, 'overlay'),
+    ).toEqual({
+      persistedWidth: null,
+      renderedWidth: 200,
+    })
+    expect(resolveFilesRailResizeCommit(600, clampedRendered, 252, 300, 'overlay')).toEqual({
+      persistedWidth: null,
+      renderedWidth: 252,
+    })
+
+    // Once the workspace widens enough that 600 fits, resizing persists normally unless it is a no-op.
+    expect(isFilesRailWidthClamped(600, 1000, 'docked')).toBe(false)
+    expect(resolveFilesRailResizeCommit(600, 600, 616, 1000, 'docked')).toEqual({
+      persistedWidth: 616,
+      renderedWidth: 616,
+    })
+    expect(resolveFilesRailResizeCommit(600, 600, 600, 1000, 'docked')).toEqual({
+      persistedWidth: null,
+      renderedWidth: 600,
+    })
+    // Unclamped at min bound pressing ArrowRight is a no-op and does not persist.
+    expect(resolveFilesRailResizeCommit(180, 180, 180, 1000, 'docked')).toEqual({
+      persistedWidth: null,
+      renderedWidth: 180,
+    })
   })
 })

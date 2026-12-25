@@ -10,6 +10,7 @@ import {
   effectiveAgyContextUsage,
   isAgyContextAboveAutoCompactThreshold,
   observeAgyAutoCompactUsage,
+  recordAgyAutoCompactAttempt,
   sentCompact,
   shouldTriggerAgyAutoCompact,
 } from './agy-compact'
@@ -256,5 +257,79 @@ describe('shouldTriggerAgyAutoCompact anti-loop policy', () => {
     expect(state.lastAttempt).not.toBeNull()
     observeAgyAutoCompactUsage(state, { used: 690_000, size: 1_000_000 }, 70)
     expect(state.lastAttempt).toBeNull()
+  })
+
+  it('records post-compact usage on success, clears cooldown once below threshold, and avoids locking after 100% success', () => {
+    // 1. Successful compaction at 100% that drops below threshold clears lastAttempt immediately.
+    const dropped = createAgyAutoCompactState()
+    dropped.cleanTurnCount = 1
+    recordAgyAutoCompactAttempt(dropped, {
+      turnCount: 1,
+      outcome: 'succeeded',
+      preUsage: { used: 1_000_000, size: 1_000_000 },
+      postUsage: { used: 220_000, size: 1_000_000 },
+    })
+    expect(dropped.lastAttempt).toBeNull()
+    dropped.cleanTurnCount = 2
+    dropped.eligibleTurn = 2
+    expect(shouldTriggerAgyAutoCompact(dropped, { used: 860_000, size: 1_000_000 })).toBe(true)
+
+    // 2. Successful compaction at 100% that only reduces to 90% records post-compact 90% baseline, not 100%.
+    const partial = createAgyAutoCompactState()
+    partial.cleanTurnCount = 1
+    recordAgyAutoCompactAttempt(partial, {
+      turnCount: 1,
+      outcome: 'succeeded',
+      preUsage: { used: 1_000_000, size: 1_000_000 },
+      postUsage: { used: 900_000, size: 1_000_000 },
+    })
+    expect(partial.lastAttempt).toEqual({
+      turnCount: 1,
+      baselineUsed: 900_000,
+      baselineSize: 1_000_000,
+      outcome: 'succeeded',
+    })
+    partial.cleanTurnCount = 4
+    partial.eligibleTurn = 4
+    expect(shouldTriggerAgyAutoCompact(partial, { used: 949_999, size: 1_000_000 })).toBe(false)
+    expect(shouldTriggerAgyAutoCompact(partial, { used: 950_000, size: 1_000_000 })).toBe(true)
+
+    // 3. Successful compaction at 100% with pending post-compact usage does not retain pre-compact 100%,
+    //    guards against immediate loops, and adopts the first real post-compact measurement.
+    const pending = createAgyAutoCompactState()
+    pending.cleanTurnCount = 1
+    recordAgyAutoCompactAttempt(pending, {
+      turnCount: 1,
+      outcome: 'succeeded',
+      preUsage: { used: 1_000_000, size: 1_000_000 },
+      postUsage: null,
+    })
+    expect(pending.lastAttempt).toEqual({
+      turnCount: 1,
+      baselineUsed: null,
+      baselineSize: 1_000_000,
+      outcome: 'succeeded',
+    })
+    observeAgyAutoCompactUsage(pending, { used: 880_000, size: 1_000_000 })
+    expect(pending.lastAttempt?.baselineUsed).toBe(880_000)
+    pending.cleanTurnCount = 2
+    pending.eligibleTurn = 2
+    expect(shouldTriggerAgyAutoCompact(pending, { used: 880_000, size: 1_000_000 })).toBe(false)
+    pending.cleanTurnCount = 4
+    pending.eligibleTurn = 4
+    expect(shouldTriggerAgyAutoCompact(pending, { used: 930_000, size: 1_000_000 })).toBe(true)
+
+    // 4. Failed compaction at 100% keeps 100% baseline and blocks retry loops.
+    const failed = createAgyAutoCompactState()
+    failed.cleanTurnCount = 1
+    recordAgyAutoCompactAttempt(failed, {
+      turnCount: 1,
+      outcome: 'failed',
+      preUsage: { used: 1_000_000, size: 1_000_000 },
+      postUsage: null,
+    })
+    failed.cleanTurnCount = 10
+    failed.eligibleTurn = 10
+    expect(shouldTriggerAgyAutoCompact(failed, { used: 1_000_000, size: 1_000_000 })).toBe(false)
   })
 })

@@ -65,6 +65,48 @@ export function clampFilesRailWidth(
   return Math.round(Math.min(max, Math.max(min, target)))
 }
 
+/** Whether `preferredWidth` exceeds or falls outside the current viewport bounds and is clamped. */
+export function isFilesRailWidthClamped(
+  preferredWidth: number,
+  workspaceWidth: number,
+  mode: FilesRailMode,
+): boolean {
+  if (!Number.isFinite(workspaceWidth) || workspaceWidth <= 0) return false
+  const sanitized = sanitizePreferredFilesRailWidth(preferredWidth)
+  const { min, max } = filesRailWidthBounds(workspaceWidth, mode)
+  return sanitized > max || sanitized < min
+}
+
+export interface FilesRailResizeCommit {
+  /** Width to persist as the remembered preferred width, or null to keep the remembered width. */
+  persistedWidth: number | null
+  /** Width to render in the current viewport after the interaction. */
+  renderedWidth: number
+}
+
+/**
+ * Decides whether a drag or keyboard resize should overwrite the remembered preferred width.
+ * While the remembered width is clamped in a narrow viewport, adjustments only update the
+ * rendered width so widening the window later restores the remembered preference; no-op
+ * boundary adjustments never write redundant updates either.
+ */
+export function resolveFilesRailResizeCommit(
+  preferredWidth: number,
+  currentRenderedWidth: number,
+  nextRenderedWidth: number,
+  workspaceWidth: number,
+  mode: FilesRailMode,
+): FilesRailResizeCommit {
+  const renderedWidth = clampFilesRailWidth(nextRenderedWidth, workspaceWidth, mode)
+  if (
+    isFilesRailWidthClamped(preferredWidth, workspaceWidth, mode) ||
+    renderedWidth === Math.round(currentRenderedWidth)
+  ) {
+    return { persistedWidth: null, renderedWidth }
+  }
+  return { persistedWidth: renderedWidth, renderedWidth }
+}
+
 /**
  * Resolves a horizontal drag delta (px) on the left edge of the right-side file list rail:
  * dragging left (`deltaX < 0`) widens the rail, dragging right (`deltaX > 0`) narrows it.

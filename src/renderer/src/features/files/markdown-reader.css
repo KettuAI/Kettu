@@ -29,9 +29,13 @@
   display: block;
   margin: 0;
 }
-.kd-prose img[data-inline-html-image] {
+.kd-prose img[src][data-md-image]:not([data-standalone-image]),
+.kd-prose img[src][data-inline-html-image],
+.kd-prose img[src][data-raw-markdown-image],
+.kd-prose a > img[src],
+.kd-prose :is(td, th) img[src] {
   display: inline-block;
-  margin: 0;
+  margin: 0 2px;
   vertical-align: middle;
 }
 
