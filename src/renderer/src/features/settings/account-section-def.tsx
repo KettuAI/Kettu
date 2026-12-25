@@ -24,6 +24,7 @@ import {
   SidebarEnd,
   SyncLogs,
   TokenUnitChoice,
+  TurnUsageDisplayChoice,
 } from './usage-section'
 import { group } from './section-group'
 
@@ -144,6 +145,12 @@ export function useUsageSection(): SectionDef {
       setting: 'usage.token-unit',
       group: display,
       render: () => <TokenUnitChoice />,
+    },
+    {
+      id: 'turn-display',
+      setting: 'usage.turn-display',
+      group: display,
+      render: () => <TurnUsageDisplayChoice />,
     },
     {
       id: 'clear-record',

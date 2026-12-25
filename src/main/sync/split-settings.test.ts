@@ -80,6 +80,7 @@ const TAKES: Record<string, string> = {
   'usage.limits': 'used left',
   'usage.sidebar': 'today cost limit off',
   'usage.tokenUnit': 'locale kmb',
+  'usage.turnDisplay': 'cost tokens both',
   'workflow.customModelTiers': 'fast balanced strong',
   'workflow.defaultStepAgent': 'mode auto mode session',
   'workflow.maxWorkingSteps': '1 2 3 4 5 6 7 8 9 10 11 12',

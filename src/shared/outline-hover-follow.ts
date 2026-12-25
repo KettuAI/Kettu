@@ -7,6 +7,98 @@
 export const OUTLINE_FOLLOW_TAU_MS = 42
 export const OUTLINE_FOLLOW_EPSILON = 0.5
 
+/** A row's height at the default interface text size. */
+export const LIST_ROW = 32
+export const LIST_PAD = 5
+/** Height of the fixed total-turns header above the hover list at the default interface text size. */
+export const LIST_HEAD = 28
+
+export interface ListAlignmentInput {
+  /** Pointed message index. */
+  index: number
+  /** Total user message rows in the outline. */
+  rowCount: number
+  /** Maximum visible height of the hover list. */
+  maxList: number
+  /** Target viewport Y coordinate to align the pointed row's vertical center with. */
+  targetY: number
+  /** Top edge of the available vertical bounds in viewport coordinates. */
+  boundTop: number
+  /** Bottom edge of the available vertical bounds in viewport coordinates. */
+  boundBottom: number
+  /** Current popup top in viewport coordinates while already open, or null on initial open. */
+  currentTop: number | null
+  /** A row's height at the interface text size in use. */
+  rowHeight?: number
+  /** Height of a fixed non-scrolling header above the scrollable rows. */
+  headerHeight?: number
+}
+
+export interface ListAlignment {
+  /** Popup top edge in viewport coordinates. */
+  top: number
+  /** List scrollTop in pixels. */
+  scroll: number
+}
+
+const clampIndex = (value: number, max: number): number => Math.min(max, Math.max(0, value))
+const clampRange = (value: number, min: number, max: number): number =>
+  Math.min(max, Math.max(min, value))
+
+/**
+ * Computes the hover list's vertical top and scrollTop so the pointed row stays level with
+ * `targetY` and fully visible inside the list. On initial open it centers the row when possible
+ * and absorbs viewport clamping with scrolling; while following along the rail (`currentTop !==
+ * null`), it absorbs movement with scrolling first to keep the popup frame steady, moving the
+ * frame once scroll hits either end or when the list cannot scroll.
+ */
+export function alignOutlineList({
+  index,
+  rowCount,
+  maxList,
+  targetY,
+  boundTop,
+  boundBottom,
+  currentTop,
+  rowHeight = LIST_ROW,
+  headerHeight = 0,
+}: ListAlignmentInput): ListAlignment {
+  if (rowCount <= 0) return { top: boundTop, scroll: 0 }
+  const safeIndex = clampIndex(index, rowCount - 1)
+  const safeHeader = Math.max(0, headerHeight)
+  const scrollTotal = 2 * LIST_PAD + rowCount * rowHeight
+  const visibleList = Math.min(scrollTotal, Math.max(0, maxList - safeHeader))
+  const visible = safeHeader + visibleList
+  const maxScroll = Math.max(0, scrollTotal - visibleList)
+  const rowTop = LIST_PAD + safeIndex * rowHeight
+  const center = rowTop + rowHeight / 2
+  const minTop = boundTop
+  const maxTop = Math.max(minTop, boundBottom - visible)
+
+  // Keep the pointed row fully inside the scrollable viewport whenever the list fits a row.
+  const minVisibleScroll = rowTop + rowHeight + LIST_PAD - visibleList
+  const maxVisibleScroll = rowTop - LIST_PAD
+  let minRowScroll: number
+  let maxRowScroll: number
+  if (minVisibleScroll <= maxVisibleScroll) {
+    minRowScroll = clampRange(minVisibleScroll, 0, maxScroll)
+    maxRowScroll = clampRange(maxVisibleScroll, 0, maxScroll)
+  } else {
+    const fit = clampRange(center - visibleList / 2, 0, maxScroll)
+    minRowScroll = fit
+    maxRowScroll = fit
+  }
+
+  const wantedScroll =
+    currentTop === null
+      ? center - visibleList / 2
+      : clampRange(currentTop, minTop, maxTop) + safeHeader + center - targetY
+  const scrolled = clampRange(wantedScroll, minRowScroll, maxRowScroll)
+  const top = clampRange(targetY - (safeHeader + center - scrolled), minTop, maxTop)
+  const scroll = clampRange(top + safeHeader + center - targetY, minRowScroll, maxRowScroll)
+  return { top, scroll }
+}
+
 export interface OutlineListView {
   scrollTop: number
   style: {
