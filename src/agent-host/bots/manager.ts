@@ -12,25 +12,16 @@ import { ALREADY_ANSWERED, type Project, type SessionSummary } from '@shared/age
 import {
   harnessOf,
   isAgentId,
+  isExternalAgent,
   isFullAccessMode,
   isUnrestrictedSandboxMode,
   START_MODE_CHARS,
   type AgentId,
 } from '@shared/agents'
 import { BOT_HANDOFF_TEXT_LIMIT } from '@shared/bot-handoff'
-import {
-  isValidAvatarPackAvatarId,
-  isValidAvatarPackId,
-  validatePackAvatarBundle,
-  type AvatarPackImageMime,
-  type AvatarPackMode,
-  type AvatarPackState,
-  type PackAvatarBundle,
-} from '@shared/avatar-packs'
+import {} from '@shared/avatar-packs'
 import type { RoutineWaitReason } from '@shared/routine-wait'
-import type { AvatarRig } from '@shared/avatar-rig'
 import { settledWithin } from '../agent-manager/timings'
-import { avatarFiles, removeOldAvatar } from './avatar-files'
 import { AvatarPackStore } from './avatar-packs'
 import {
   withLocalAgentChoice,
@@ -81,7 +72,6 @@ import {
   computeBotStatus,
   defaultBotAuthorizedHosts,
   isBotAuthorizedHost,
-  isBotAvatarPalette,
   normalizeBotAvatar,
   isBotGrant,
   isBotHandle,
@@ -106,8 +96,6 @@ import {
   type Bot,
   type BotAvatar,
   type BotAuthorizedHost,
-  type BotAvatarMimeType,
-  type BotAvatarPalette,
   type BotChannelBinding,
   type BotChannelBindingPatch,
   type BotPausedCall,
@@ -474,7 +462,10 @@ import { DeliveryActions } from './delivery-actions'
 import { isUnseenFailure, UnseenFailures } from './unseen-failures'
 import { TempRounds } from './temp-rounds'
 import { WorkStall } from './work-stall'
+import { BotAvatars } from './bot-avatars'
 import { BotGroups } from './bot-groups'
+import { assertKeepsAccount, assertRunsWork, ExternalBots } from './external'
+import type { ExternalJobSource } from './external-jobs'
 import { BotMoves } from './bot-moves'
 import { isOpenBotRequest } from './bot-records'
 import type { BotRequestStart } from './records/calls'
@@ -758,6 +749,7 @@ export class BotManager {
   /** Work session IDs currently being removed by `deleteRequests`, so session removal events skip duplicate work. */
   private readonly deletingWorkSessions = new Set<string>()
   readonly avatarPacks: AvatarPackStore
+  readonly avatars: BotAvatars
   private readonly targets: BotTargets
   private readonly workLevels: WorkLevels
   private readonly workers: RequestWorkers
@@ -766,6 +758,8 @@ export class BotManager {
   private readonly failures: UnseenFailures
   private readonly workStall: WorkStall
   readonly groups: BotGroups
+  /** The Bots that are accounts of the user's at other services. */
+  readonly external: ExternalBots
   private readonly moves: BotMoves
 
   constructor(private readonly deps: BotManagerDeps) {
@@ -889,6 +883,49 @@ export class BotManager {
       targetsChanged: () => this.hostNameChanged(),
     })
     this.avatarPacks = new AvatarPackStore(deps.userDataPath)
+    this.avatars = new BotAvatars({
+      bots: this.bots,
+      storage: this.storage,
+      packs: this.avatarPacks,
+      load: () => this.load(),
+      update: (botId, changes) => this.update(botId, changes),
+    })
+    this.external = new ExternalBots({
+      deps,
+      bots: this.bots,
+      load: () => this.load(),
+      now: () => this.now(),
+      handleTaken: (handle) => this.findByHandle(handle) !== null,
+      shownSessions: (botId) =>
+        [...this.snapshotShownSessionsForBot(botId).values()].filter((id) => id !== null),
+      add: (bot) => this.add(bot, ''),
+      change: async (botId, change) => {
+        const bot = this.bots.get(botId)
+        if (!bot) throw notFound(`Bot ${botId} not found`)
+        const next = change(bot)
+        if (next !== bot) {
+          this.bots.set(botId, next)
+          await this.persistBot(botId)
+        }
+        return this.emitBotChanged(this.bots.get(botId) ?? next)
+      },
+      emit: (bot) => this.emitBotChanged(bot),
+      withChat: (bot, chat) => this.withChat(bot, chat),
+      openMain: (botId) => this.ensureMainSession(botId, undefined, { autoTitle: false }),
+      openChat: (botId, chatId) => this.ensureChatSession(botId, chatId, undefined, undefined),
+      restoreChat: (botId, chatId) => this.restoreChat(botId, chatId),
+      handoffs: this.handoffs,
+      mainTurns: this.mainTurns,
+      saveHandoffs: () => this.persistHandoffs(),
+      handoffChanged: (record) => this.emitHandoffBots(record),
+      settle: (record, status, summary, report) =>
+        this.settleHandoff(record, status, summary, true, report),
+      isMainChat: (sessionId) => this.botIdOfMainSession(sessionId) !== null,
+      workEnded: (sessionId) => {
+        const work = this.workRequestOf(sessionId)
+        return !!work && (work.archivedAt !== null || BOT_TERMINAL_STATUSES.has(work.status))
+      },
+    })
     this.channels = new BotChannelManager({
       userDataPath: deps.userDataPath,
       locale: () => this.deps.locale?.() ?? this.deps.settings().locale ?? 'en',
@@ -1623,6 +1660,7 @@ export class BotManager {
       this.deps.sessions.markRead?.(shown)
       if (previous !== shown) this.deps.sessions.shownChanged?.(shown)
     }
+    if (bot.external) this.external.shown(bot, shown)
     // Self-heal any finished local work or stale holds when viewing this Bot.
     void this.reconcileLocalActiveWork({ botId, treatMissingAsFailed: false }).catch(() => {})
   }
@@ -2043,6 +2081,7 @@ export class BotManager {
   onMainUserMessage(sessionId: string): void {
     const botId = this.botIdOfChat(sessionId)
     if (botId) {
+      void this.external.jobs.clear(sessionId).catch(() => {})
       this.resetUnattendedRounds(botId, 'zero')
       this.unattendedLimitNoticed.delete(botId)
       this.recordBotWork(botId)
@@ -3624,7 +3663,7 @@ export class BotManager {
     await this.load()
     const bot = this.bots.get(params.botId)
     if (!bot) throw notFound(`Bot ${params.botId} not found`)
-    if (bot.paused || !this.deps.sessions.prepareMainSession) {
+    if (bot.paused || bot.external || !this.deps.sessions.prepareMainSession) {
       return { preparedId: null }
     }
     const chat = params.chatId
@@ -3689,7 +3728,7 @@ export class BotManager {
     await this.load()
     const bot = this.bots.get(botId)
     if (!bot) throw notFound(`Bot ${botId} not found`)
-    if (!this.deps.sessions.listCommands) return { commands: [] }
+    if (bot.external || !this.deps.sessions.listCommands) return { commands: [] }
     const effectiveAgentId = options?.agentId ?? bot.agentId
     const effectiveModel =
       options?.model !== undefined
@@ -4193,6 +4232,7 @@ export class BotManager {
     for (const { sessionId } of [...channelReplies, ...grantAsks]) neededChats.add(sessionId)
     return {
       ...currentBot,
+      externalState: this.external.view(currentBot),
       // Always there, so a client can tell a Kettu that knows it from an older one.
       ownTools: currentBot.ownTools ?? [],
       ...this.chatViews.chatsOf(currentBot, neededChats),
@@ -4234,7 +4274,14 @@ export class BotManager {
       status: 'running',
       createdAt: record.createdAt,
       endedAt: null,
+      ...this.handoffChat(record),
     }
+  }
+
+  private handoffChat({ botId, chatSessionId }: BotHandoffRecord): { chatId?: string } {
+    const bot = chatSessionId ? this.bots.get(botId) : undefined
+    const chat = bot && botChatOfSession(bot, chatSessionId)
+    return chat ? { chatId: chat.id } : {}
   }
 
   /**
@@ -4726,6 +4773,11 @@ export class BotManager {
       createdAt: now,
       updatedAt: now,
     }
+    return this.add(bot, roleMarkdown)
+  }
+
+  /** Saves a new Bot and tells the clients of it. */
+  private async add(bot: Bot, roleMarkdown: string): Promise<BotView> {
     const createdRole: { snapshot: BotRoleSnapshot | null } = { snapshot: null }
     await this.writeBot(bot.id, async () => {
       await this.storage.saveBotConfig(bot)
@@ -4758,6 +4810,7 @@ export class BotManager {
   }
 
   private validChanges(current: Bot, changes: BotChanges): { grants: BotGrant[] | null } {
+    assertKeepsAccount(current, changes)
     if (changes.name !== undefined) {
       const name = changes.name.trim()
       if (!name || name.length > BOT_NAME_CHARS) {
@@ -4962,6 +5015,7 @@ export class BotManager {
       // What came while it was paused before is old news once it is paused again.
       this.pausedCalls.delete(botId)
     }
+    if (Boolean(next.paused) !== Boolean(current.paused)) this.external.pausedChanged(next)
     if (Boolean(next.paused) !== Boolean(current.paused) && next.mainSessionId) {
       void Promise.resolve(
         this.deps.sessions.addBotEvent?.(next.mainSessionId, {
@@ -5049,14 +5103,14 @@ export class BotManager {
   async hasSyncableBot(botId: string): Promise<boolean> {
     await this.load()
     const bot = this.bots.get(botId)
-    return Boolean(bot && !bot.relocatedTo)
+    return Boolean(bot && !bot.relocatedTo && !bot.external)
   }
 
   /** Exports active (non-relocated) Bots and ROLE.md content for E2EE config sync. */
   async exportPersonasForSync(): Promise<HostSyncBotPersonaSnapshot[]> {
     await this.load()
     const sorted = [...this.bots.values()]
-      .filter((bot) => !bot.relocatedTo)
+      .filter((bot) => !bot.relocatedTo && !bot.external)
       .sort((a, b) => a.createdAt - b.createdAt)
     return Promise.all(
       sorted.map(async (bot) => {
@@ -5574,6 +5628,7 @@ export class BotManager {
       this.persistRequests(),
       this.persistHandoffs(),
     ])
+    await this.external.removed(bot)
     this.deps.emit({ type: 'bot.removed', botId })
     await this.ownTools.removed(bot, mode.kind === 'delete')
     await this.groups.forget(botId).catch((error: unknown) => {
@@ -5775,6 +5830,7 @@ export class BotManager {
 
   /** Called when a local or remote Bot work session pauses on a permission, question, plan, or elicitation. */
   onWorkPermissionRequested(snapshot: BotWorkPermissionSnapshot): Promise<void> {
+    if (isExternalAgent(snapshot.agentId)) return this.external.jobs.requested(snapshot)
     const key = workPermissionKey(snapshot.workSessionId, snapshot.requestId)
     if (this.settledWorkPermissions.has(key) || this.workPermissions.has(key)) {
       return Promise.resolve()
@@ -6198,6 +6254,8 @@ export class BotManager {
     answer: BotWorkPermissionAnswer,
     device?: FromDevice,
   ): Promise<NonNullable<ToolEntry['permissionResult']>> {
+    const outside = this.external.jobs.answer(chatSessionId, requestId, answer, device)
+    if (outside) return outside
     if (this.answeringWorkPermissions.has(requestId)) {
       throw this.alreadyAnsweredError(this.answeringWorkPermissions.get(requestId) ?? null)
     }
@@ -6254,6 +6312,7 @@ export class BotManager {
     result: NonNullable<ToolEntry['permissionResult']>,
   ): Promise<void> {
     const key = workPermissionKey(workSessionId, requestId)
+    this.external.jobs.settled(requestId, result)
     this.deferredWorkPermissionSettlements.delete(key)
     this.rememberSettledWorkPermission(key)
     const inFlight = this.settlingWorkPermissions.get(key)
@@ -7088,121 +7147,6 @@ export class BotManager {
     }
   }
 
-  /** Uploads and attaches a custom avatar image for a Bot. */
-  async uploadAvatar(
-    botId: string,
-    mimeType: BotAvatarMimeType,
-    dataBase64: string,
-    crop?: { x: number; y: number; scale: number },
-  ): Promise<BotView> {
-    await this.load()
-    if (!this.bots.has(botId)) throw notFound(`Bot ${botId} not found`)
-    let file: string
-    try {
-      file = await this.storage.saveAvatar(botId, mimeType, dataBase64)
-    } catch (error) {
-      throw invalidParams((error as Error).message)
-    }
-    return this.replaceAvatar(botId, { kind: 'image', file, ...(crop ? { crop } : {}) })
-  }
-
-  /** Gives a Bot an avatar whose files are saved, then removes the ones of the avatar before. */
-  private async replaceAvatar(botId: string, avatar: BotAvatar): Promise<BotView> {
-    const before = this.bots.get(botId)?.avatar
-    const view = await this.update(botId, { avatar })
-    const now = this.bots.get(botId)?.avatar
-    if (before && now) await removeOldAvatar(this.storage.botDir(botId), before, now)
-    return view
-  }
-
-  /**
-   * Applies an avatar from an installed avatar pack (or a validated cross-host bundle transferred
-   * from another host's pack) to a Bot by copying its 1-5 expression state assets and optional rig
-   * into the Bot directory (so uninstalling the pack or disconnecting the source host never breaks
-   * the Bot).
-   */
-  async applyPackAvatar(
-    botId: string,
-    packId: string,
-    avatarId: string,
-    palette?: BotAvatarPalette,
-    bundle?: PackAvatarBundle,
-  ): Promise<BotView> {
-    await this.load()
-    if (!this.bots.has(botId)) throw notFound(`Bot ${botId} not found`)
-    if (!isValidAvatarPackId(packId)) throw invalidParams(`Invalid avatar pack id: ${packId}`)
-    if (!isValidAvatarPackAvatarId(avatarId)) throw invalidParams(`Invalid avatar id: ${avatarId}`)
-    if (palette !== undefined && !isBotAvatarPalette(palette)) {
-      throw invalidParams('Invalid Bot avatar palette')
-    }
-
-    let resolvedPackId: string
-    let resolvedAvatarId: string
-    let mode: AvatarPackMode
-    let defaultPalette: BotAvatarPalette | undefined
-    let files: Partial<Record<AvatarPackState, { mime: AvatarPackImageMime; bytes: Uint8Array }>>
-    let rig: AvatarRig | undefined
-    let rigAssetFiles: Record<string, { mime: AvatarPackImageMime; bytes: Uint8Array }> | undefined
-
-    if (bundle !== undefined) {
-      const checked = validatePackAvatarBundle(bundle)
-      if (!checked.ok) throw invalidParams(checked.message)
-      resolvedPackId = packId
-      resolvedAvatarId = avatarId
-      mode = checked.mode
-      defaultPalette = checked.defaultPalette
-      files = checked.files
-      rig = checked.rig
-      rigAssetFiles = checked.rigAssetFiles
-    } else {
-      const loaded = await this.avatarPacks.readAvatarStateFiles(packId, avatarId)
-      if (!loaded) throw notFound(`Avatar ${packId}/${avatarId} not found`)
-      resolvedPackId = loaded.packId
-      resolvedAvatarId = loaded.avatar.id
-      mode = loaded.avatar.mode
-      defaultPalette = loaded.avatar.defaultPalette
-      files = loaded.files
-      rig = loaded.rig
-      rigAssetFiles = loaded.rigAssetFiles
-    }
-
-    const saved = await this.storage.savePackAvatarFiles(
-      botId,
-      files,
-      rig ? { rig, assetFiles: rigAssetFiles } : undefined,
-    )
-    const chosenPalette = mode === 'tinted' ? (palette ?? defaultPalette ?? 'fox') : undefined
-    return this.replaceAvatar(botId, {
-      kind: 'pack',
-      packId: resolvedPackId,
-      avatarId: resolvedAvatarId,
-      mode,
-      ...(chosenPalette ? { palette: chosenPalette } : {}),
-      file: saved.file,
-      stateFiles: saved.stateFiles,
-      ...(saved.rigFile ? { rigFile: saved.rigFile } : {}),
-      ...(saved.rigAssets ? { rigAssets: saved.rigAssets } : {}),
-    })
-  }
-
-  /** Reads a Bot's custom or copied pack avatar image as a data URL. */
-  async readAvatar(botId: string, requestedFile?: string): Promise<{ dataUrl: string } | null> {
-    await this.load()
-    const bot = this.bots.get(botId)
-    if (!bot) return null
-    if (bot.avatar.kind === 'image') {
-      const dataUrl = await this.storage.readAvatarDataUrl(botId, bot.avatar.file)
-      return dataUrl ? { dataUrl } : null
-    }
-    if (bot.avatar.kind === 'pack') {
-      const known = requestedFile && avatarFiles(bot.avatar).includes(requestedFile)
-      const target = known ? requestedFile : bot.avatar.file
-      const dataUrl = await this.storage.readAvatarDataUrl(botId, target)
-      return dataUrl ? { dataUrl } : null
-    }
-    return null
-  }
-
   private temporaryGrantKey(botId: string, sessionId: string): string {
     return `${botId}::${sessionId}`
   }
@@ -7845,6 +7789,7 @@ export class BotManager {
     await this.load()
     const bot = this.bots.get(botId)
     if (!bot) throw notFound(`Bot ${botId} not found`)
+    if (bot.external) return (await this.external.newChat(bot)).bot
     this.invalidateMainSessionOpening(botId)
     await this.deps.sessions.dropPreparedForBot?.(botId).catch(() => {})
     this.memoryCountCache.delete(botId)
@@ -7910,6 +7855,7 @@ export class BotManager {
     await this.load()
     const bot = this.bots.get(botId)
     if (!bot) throw notFound(`Bot ${botId} not found`)
+    if (bot.external) return this.external.newChat(bot)
     const empty = botChats(bot).find(
       (chat) => chat.kind === 'user' && !chat.archived && chat.sessionId === null,
     )
@@ -8082,7 +8028,7 @@ export class BotManager {
     if (isBotDefaultChat(bot, chat) && chat.sessionId === bot.mainSessionId) {
       return this.sendMainInternal(params, {
         trackAsOther: true,
-        start: params.start,
+        ...(params.start ? { start: params.start } : {}),
         ...(params.preparedId !== undefined ? { preparedId: params.preparedId } : {}),
         ...(sender ? { sender } : {}),
       })
@@ -8093,7 +8039,7 @@ export class BotManager {
       bot.id,
       chat.id,
       openingText,
-      params.start,
+      bot.external ? undefined : params.start,
       sender?.portId !== undefined || params.preparedId !== undefined
         ? {
             ...(sender?.portId !== undefined ? { portId: sender.portId } : {}),
@@ -8213,7 +8159,7 @@ export class BotManager {
       this.notifyShownSessionsDiff(beforeShown, [sessionId])
       await this.moveChatCardsToMain(botId, sessionId)
       await this.channelReplies.dropChat(botId, sessionId)
-      if (wasDefault || this.mainTurns.has(sessionId)) {
+      if (wasDefault || this.mainTurns.has(sessionId) || this.external.jobs.has(sessionId)) {
         await this.handleMainSessionResetForHandoffs(botId, sessionId)
       }
     } else {
@@ -8294,7 +8240,7 @@ export class BotManager {
     if (this.disposed || !this.bots.has(botId)) return true
     await this.channelReplies.dropChat(botId, sessionId)
     if (this.disposed || !this.bots.has(botId)) return true
-    if (wasDefault || this.mainTurns.has(sessionId)) {
+    if (wasDefault || this.mainTurns.has(sessionId) || this.external.jobs.has(sessionId)) {
       await this.handleMainSessionResetForHandoffs(botId, sessionId)
       if (this.disposed || !this.bots.has(botId)) return true
     }
@@ -8353,7 +8299,7 @@ export class BotManager {
       } finally {
         this.retiringMainSessions.delete(sessionId)
       }
-      if (wasDefault || this.mainTurns.has(sessionId)) {
+      if (wasDefault || this.mainTurns.has(sessionId) || this.external.jobs.has(sessionId)) {
         await this.handleMainSessionResetForHandoffs(botId, sessionId)
       }
       this.notifyShownSessionsDiff(beforeShown, [sessionId])
@@ -8425,7 +8371,7 @@ export class BotManager {
 
   /** 判断某条 Bot 对话是否满足自动生成/同步标题资格：未归档、非外部渠道且未手动重命名的个人对话。 */
   private isAutoTitleEligibleChat(chat: BotChat | null | undefined): chat is BotChat {
-    return Boolean(chat && isBotDefaultCandidate(chat) && !chat.titleManuallySet)
+    return Boolean(chat && isBotDefaultCandidate(chat) && !chat.titleManuallySet && !chat.external)
   }
 
   /**
@@ -8934,7 +8880,7 @@ export class BotManager {
       ? await this.ensureChatSessionForSend(bot.id, into, openingText, undefined)
       : await this.ensureMainSessionForSend(bot.id, openingText, {
           emit: false,
-          ...(options.start ? { start: options.start } : {}),
+          ...(options.start && !bot.external ? { start: options.start } : {}),
           ...(options.sender?.portId !== undefined ? { portId: options.sender.portId } : {}),
           ...(options.preparedId !== undefined ? { preparedId: options.preparedId } : {}),
         })
@@ -9010,6 +8956,7 @@ export class BotManager {
         )
       }
     }
+    if (bot.external) this.external.jobs.assertTakes(bot)
     if (!params.byUser && bot.paused) {
       throw new HostError(
         'conflict',
@@ -9017,7 +8964,7 @@ export class BotManager {
       )
     }
     let requestedMode: string | undefined
-    if (params.mode !== undefined) {
+    if (params.mode !== undefined && !bot.external) {
       const trimmedMode = typeof params.mode === 'string' ? params.mode.trim() : ''
       if (!trimmedMode || trimmedMode.length > START_MODE_CHARS) {
         throw invalidParams(
@@ -9034,13 +8981,41 @@ export class BotManager {
     return { bot, trail, requestedMode }
   }
 
+  /** What an external Bot's jobs go by of the session one comes from. */
+  private jobSource(
+    bot: Bot,
+    sessionId: string,
+    trail: ReturnType<BotManager['handoffTrailOf']>,
+  ): ExternalJobSource {
+    const fromChat = this.botIdOfChat(sessionId) !== null
+    const work = fromChat ? undefined : this.findRequestBySession(sessionId)
+    const open = work && work.archivedAt === null && !BOT_TERMINAL_STATUSES.has(work.status)
+    const parent = fromChat ? this.activeHandoffOf(sessionId) : undefined
+    return {
+      fromBotId: trail.botId,
+      fromChat,
+      chain: [...trail.chain, bot.id],
+      origin: trail.origin,
+      outside: trail.origin === 'outside' || this.outsideLevelOf(sessionId) !== null,
+      ...(open ? { sourceRequestId: work.id } : {}),
+      ...(parent ? { parentHandoffId: parent.id } : {}),
+    }
+  }
+
   /**
    * The card the owner answers before an agent's hand-off starts, for work from outside that may
-   * only read; null when it needs none. Throws what the hand-off itself would.
+   * only read and for a job that leaves for an account elsewhere; null when it needs none. Throws
+   * what the hand-off itself would.
    */
   async handoffAsk(params: BotHandoffParams): Promise<BotTargetAccessCardDraft | null> {
     const { bot, trail } = await this.admitHandoff(params)
     const from = trail.botId === null ? undefined : this.bots.get(trail.botId)
+    if (bot.external) {
+      const external = this.external.jobs.asks(bot, this.jobSource(bot, params.sessionId, trail))
+      const name = this.deps.sessions.sessionAgentName?.(params.sessionId) ?? ''
+      const giver = from ?? { id: '', name, handle: '' }
+      return external ? handoffCard(giver, bot, params, this.deps.platform, external) : null
+    }
     if (!from || this.outsideLevelOf(params.sessionId) !== 'read') return null
     return handoffCard(from, bot, params, this.deps.platform)
   }
@@ -9059,6 +9034,10 @@ export class BotManager {
   handoff(params: BotHandoffParams): Promise<BotHandoffStarted>
   async handoff(params: BotHandoffParams): Promise<BotHandoffStarted> {
     const { bot, trail, requestedMode } = await this.admitHandoff(params)
+    if (bot.external) {
+      const source = this.jobSource(bot, params.sessionId, trail)
+      return this.external.jobs.start(bot, params, source)
+    }
     const outsideLevel = params.allowedByOwner ? 'read' : this.outsideLevelOf(params.sessionId)
     if (outsideLevel === 'read' && !params.byUser && !params.allowedByOwner) {
       throw new HostError(
@@ -9311,6 +9290,7 @@ export class BotManager {
 
   /** Whether a hand-off runs as work of its own rather than in the receiving Bot's main chat. */
   private isWorkHandoff(record: BotHandoffRecord): boolean {
+    if (record.chatSessionId) return true
     return record.requestId !== undefined || this.startingHandoffs.has(record.id)
   }
 
@@ -9848,6 +9828,7 @@ export class BotManager {
     if (bot.paused) {
       throw new HostError('conflict', `Bot "${bot.name}" is paused. Resume it before dispatching.`)
     }
+    assertRunsWork(bot, params.agentId)
     const title = params.title.trim()
     const prompt = params.prompt.trim()
     if (!title || !prompt) throw invalidParams('Dispatch requires a non-empty title and prompt.')
@@ -14744,7 +14725,7 @@ export class BotManager {
     if (this.disposed || !this.bots.has(botId)) return
     await this.channelReplies.dropChat(botId, sessionId)
     if (this.disposed || !this.bots.has(botId)) return
-    if (wasDefault || this.mainTurns.has(sessionId)) {
+    if (wasDefault || this.mainTurns.has(sessionId) || this.external.jobs.has(sessionId)) {
       await this.handleMainSessionResetForHandoffs(botId, sessionId)
       if (this.disposed || !this.bots.has(botId)) return
     }
@@ -14791,6 +14772,9 @@ export class BotManager {
   }): Promise<void> {
     if (!this.loaded) return
     if (this.awayWorkOf(update.sessionId)) await this.recallWorkOf(update.sessionId)
+    void this.external.jobs
+      .check(update.sessionId, update.lastTurnReason)
+      .catch((error: unknown) => this.deps.log('warn', `A job was not settled: ${String(error)}`))
     const mainBotId = this.botIdOfMainSession(update.sessionId)
     const chatBotId = mainBotId ? null : this.botIdOfChat(update.sessionId)
     if (chatBotId) {
@@ -19409,7 +19393,10 @@ export class BotManager {
     botId: string,
     sessionId: string | null,
   ): Promise<void> {
-    if (sessionId) this.mainTurns.drop(sessionId)
+    if (sessionId) {
+      this.mainTurns.drop(sessionId)
+      await this.external.jobs.closed(sessionId)
+    }
     // Jobs handed over through the tools run in sessions of their own, untouched by the chat.
     const matching = [...this.handoffs.values()].filter(
       (h) => h.botId === botId && !this.isWorkHandoff(h) && !this.mainTurns.answering(h.id),
@@ -19503,6 +19490,10 @@ export class BotManager {
       if (!bot) {
         await this.settleHandoff(handoff, 'failed', 'The target Bot no longer exists.', false)
         dirty = true
+        continue
+      }
+      if (handoff.chatSessionId) {
+        await this.external.jobs.loaded(handoff)
         continue
       }
       // The chat whose turn was to answer it, whichever is the main one by now.

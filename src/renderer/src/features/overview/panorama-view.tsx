@@ -16,6 +16,7 @@ import {
 import { useTranslation } from 'react-i18next'
 import { useShallow } from 'zustand/react/shallow'
 import type { SessionPullRequest } from '@shared/agent-host'
+import { artifactModifiedAt, compareArtifactsByModifiedAt } from '@shared/artifacts'
 import { botDeliveryMerged, botDeliveryPr } from '@shared/bot-delivery'
 import { discardedDeliverySessions, isRecentBotDelivery } from '@shared/home-inbox'
 import { isLimitExhausted } from '@shared/plan-limits'
@@ -395,11 +396,12 @@ export function PanoramaView({
     return artifactsList
       .filter((art) => {
         if (art.deletedAt !== null) return false
-        if (art.updatedAt < cutoff24h) return false
+        const modifiedAt = artifactModifiedAt(art)
+        if (modifiedAt === null || modifiedAt < cutoff24h) return false
         const hid = artifactHost(art.id)
         return matchesOverviewHostFilter(hid, hostFilter)
       })
-      .sort((a, b) => b.updatedAt - a.updatedAt)
+      .sort(compareArtifactsByModifiedAt)
       .slice(0, 6)
   }, [artifactsList, cutoff24h, hostFilter])
 
@@ -1239,6 +1241,7 @@ export function PanoramaView({
                       const projectLabel = art.scratch
                         ? ts('project.noProject')
                         : basename(hostPath(art.project))
+                      const modifiedAt = artifactModifiedAt(art)
                       return (
                         <ThemePart
                           key={art.id}
@@ -1254,7 +1257,7 @@ export function PanoramaView({
                                 version: art.version,
                                 versionText: `v${art.version}`,
                                 facts: [kindName, `v${art.version}`],
-                                time: longAgo(art.updatedAt, now),
+                                time: modifiedAt !== null ? longAgo(modifiedAt, now) : null,
                                 project: projectLabel,
                               }),
                               parts: {
@@ -1297,7 +1300,7 @@ export function PanoramaView({
                             </div>
                             <div className="k-ov-art-card__foot">
                               <span className="truncate">{projectLabel}</span>
-                              <span>{longAgo(art.updatedAt, now)}</span>
+                              {modifiedAt !== null && <span>{longAgo(modifiedAt, now)}</span>}
                             </div>
                           </button>
                         </ThemePart>

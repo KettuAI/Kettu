@@ -136,10 +136,26 @@ async function start(service: Service): Promise<Sharing> {
     encryptionAvailable: async () => true,
     plainText: () => false,
     fetch: service.fetch,
+    timers: {
+      set(callback, ms) {
+        const timer = setTimeout(() => {
+          pendingTimers.delete(timer)
+          callback()
+        }, ms)
+        pendingTimers.add(timer)
+        return timer
+      },
+      clear(timer) {
+        pendingTimers.delete(timer)
+        clearTimeout(timer)
+      },
+    },
   })
   started.push(sharing)
   return sharing
 }
+
+const pendingTimers = new Set<ReturnType<typeof setTimeout>>()
 
 /**
  * Lets time pass until `met`. Time does not wait for the disk while a timer is pending, so what
@@ -147,8 +163,9 @@ async function start(service: Service): Promise<Sharing> {
  */
 async function until(met: () => boolean): Promise<void> {
   while (!met()) {
-    // Only what waits lets time pass: reading and writing files takes none.
-    if (vi.getTimerCount() > 0) await vi.advanceTimersByTimeAsync(100)
+    // Only Sharing's own waits let time pass: reading and writing files takes none, and timers
+    // left by unrelated tests on the shared fake clock do not advance time here.
+    if (pendingTimers.size > 0) await vi.advanceTimersByTimeAsync(100)
     await new Promise((resolve) => setImmediate(resolve))
   }
 }
@@ -179,6 +196,7 @@ beforeEach(async () => {
   account = ACCOUNT
   artifacts = [ONE, TWO]
   started = []
+  pendingTimers.clear()
 })
 afterEach(async () => {
   for (const sharing of started) await pass(sharing.flush())
@@ -362,7 +380,7 @@ describe('a first publish without an answer', () => {
     service.listing = true
     await until(() => page(sharing) !== undefined)
     expect(page(sharing)).toMatchObject({ access: 'private' })
-    await pass(new Promise((resolve) => setTimeout(resolve, 120_000)))
+    await vi.advanceTimersByTimeAsync(120_000)
     expect(service.sent).toHaveLength(1)
   })
 

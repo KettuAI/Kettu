@@ -16,6 +16,7 @@ import type {
   BrowserConsoleError,
   BrowserConsoleErrorsEvent,
   BrowserDevToolsFreezeResult,
+  BrowserFreezeResult,
   BrowserDevToolsMode,
   BrowserElementAnnotatedEvent,
   BrowserFindOptions,
@@ -157,6 +158,7 @@ import type {
   RemoteDesktopBinaryViewerOpenParams,
   RemoteDesktopRemoteMethod,
 } from './remote-desktop'
+import type * as gitMenu from './git-menu'
 import type * as screens from './screen-window'
 import type * as unread from './unread-files'
 import type { PreparedReport, ReportFileView, ReportRequest, ReportSubmitResult } from './report'
@@ -173,13 +175,7 @@ import type { IslandState } from './island'
 import type { NativePluginId, NativePluginRecord, NativePluginsSnapshot } from './native-plugins'
 import type { PluginSlotKey } from './plugin-slot-key'
 import type { AgentId, HarnessId } from './thread'
-import type {
-  TrayHostAgents,
-  TraySwitch,
-  TraySwitchAction,
-  TrayTarget,
-  TrayWidgetItem,
-} from './tray'
+import type * as tray from './tray'
 import type { CaretPart } from './caret-blink'
 import type { CrashInvokes, CrashSends, GraphicsApi } from './crashes'
 import type { WindowMainKind, WindowSideKind } from './window-content'
@@ -363,6 +359,8 @@ export type AppCommand =
   | { kind: 'import-provider'; draft: ProviderImportLink }
   /** External `kettu://provider/import` link was malformed and could not be imported. */
   | { kind: 'import-provider-invalid'; reason: ProviderImportLinkErrorReason }
+  /** An item of the macOS Git menu bar, sent to the focused window. */
+  | gitMenu.GitMenuCommand
 
 /**
  * `artifact:open`: the artifact's origin URL, without a query, or why it cannot be shown:
@@ -1052,7 +1050,7 @@ export interface IpcInvokeContract
   // Clears captured console errors for the selected tab.
   'browser:clear-console-errors': { args: [sessionId: string]; result: void }
   // The page as it looks now, for the pane to show while an overlay would cover the view.
-  'browser:freeze': { args: [sessionId: string]; result: string | null }
+  'browser:freeze': { args: [sessionId: string]; result: BrowserFreezeResult | null }
   'browser:capture': { args: [sessionId: string]; result: Uint8Array | null }
   'browser:thaw': { args: [sessionId: string]; result: void }
   // The docked DevTools view as it looks now, for the dock to show while an overlay covers it.
@@ -1213,11 +1211,11 @@ export interface IpcInvokeContract
     result: BrowserExtensionUpdateStatus
   }
   /** Other connected hosts' agents for the menu bar panel, taken from the panel's page alone. */
-  'tray:host-agents': { args: []; result: TrayHostAgents[] }
+  'tray:host-agents': { args: []; result: tray.TrayHostAgents[] }
   /** A switch tile's action in the menu bar panel. */
-  'tray:switch': { args: [which: TraySwitch, action: TraySwitchAction]; result: void }
+  'tray:switch': { args: [which: tray.TraySwitch, action: tray.TraySwitchAction]; result: void }
   /** Saves the menu bar panel's customized widgets to settings. */
-  'tray:save-widgets': { args: [widgets: TrayWidgetItem[]]; result: void }
+  'tray:save-widgets': { args: [widgets: tray.TrayWidgetItem[]]; result: void }
   /** Current OS registration status of a desktop global shortcut. */
   'shortcuts:global-status': { args: [id: GlobalShortcutId]; result: GlobalShortcutStatus }
   /** Retries OS registration of a configured desktop global shortcut after a failure. */
@@ -1316,7 +1314,7 @@ export interface IpcEventContract extends screens.ScreenWindowEvents, unread.Unr
   /** A desktop global shortcut's registration status changed. */
   'shortcuts:global-status-changed': { id: GlobalShortcutId; status: GlobalShortcutStatus }
   /** To the menu bar panel: another connected host's agents changed. */
-  'tray:host-agents-changed': TrayHostAgents[]
+  'tray:host-agents-changed': tray.TrayHostAgents[]
 }
 
 export type IpcEventChannel = keyof IpcEventContract
@@ -1332,7 +1330,8 @@ export interface RemotePairingEvent {
 }
 
 /** Messages the renderer sends to main without waiting for an answer. */
-export interface IpcSendContract extends screens.ScreenWindowSends, CrashSends {
+export interface IpcSendContract
+  extends screens.ScreenWindowSends, CrashSends, gitMenu.GitMenuSends {
   'agent-host:connect': []
   'terminal-host:connect': []
   'device-host:connect': []
@@ -1370,7 +1369,7 @@ export interface IpcSendContract extends screens.ScreenWindowSends, CrashSends {
   /** 渲染进程同步当前聚焦的会话摘要，供桌面浏览器扩展定位共享目标。 */
   'browser:active-session': [active: ExternalActiveSession | null]
   /** The menu bar panel's calls, which main takes from the panel's own page alone. */
-  'tray:open': [target: TrayTarget]
+  'tray:open': [target: tray.TrayTarget]
   'tray:quit': []
   'tray:hide': []
   'tray:resize': [height: number]
@@ -1423,7 +1422,8 @@ export interface WebLockApi {
 }
 
 /** API the preload script exposes to the renderer as `window.kettu`. */
-export interface KettuApi extends screens.ScreenWindowsPart, unread.UnreadFilesPart, CaretPart {
+export interface KettuApi
+  extends screens.ScreenWindowsPart, unread.UnreadFilesPart, CaretPart, gitMenu.GitMenuPart {
   /** The system of the device the page runs on, which picks the shortcuts' modifier. */
   platform: Platform
   /** The desktop app's window, or the web client in a browser, which has no main process. */
@@ -2188,7 +2188,7 @@ export interface KettuApi extends screens.ScreenWindowsPart, unread.UnreadFilesP
     /** Clears captured console errors for the selected tab. */
     clearConsoleErrors(sessionId: string): Promise<void>
     /** A still of the page for the pane to show, after which main hides the view. */
-    freeze(sessionId: string): Promise<string | null>
+    freeze(sessionId: string): Promise<BrowserFreezeResult | null>
     thaw(sessionId: string): Promise<void>
     /** A still of the docked DevTools view, after which main hides the native view. */
     freezeDevTools(sessionId: string): Promise<BrowserDevToolsFreezeResult | null>

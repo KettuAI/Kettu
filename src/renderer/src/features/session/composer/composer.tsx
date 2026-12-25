@@ -108,6 +108,7 @@ import {
   type ProviderModelSelection,
   type UnifiedModelPick,
 } from '@renderer/features/agents/agent-model-picker'
+import { switchTargetLabel } from '@renderer/features/agents/model-origins'
 import { readFirstOptions } from '@renderer/features/session/new-session/prepared'
 import { suggestedRoleValues } from '@renderer/features/session/new-session/role-choice'
 import {
@@ -123,7 +124,8 @@ import { setPaneSelection, useArtifactsStore } from '@renderer/stores/artifacts'
 import { useSettingsStore } from '@renderer/stores/settings'
 import { showSending, suppressSuggestion, useThreadsStore } from '@renderer/stores/threads'
 import { artifactShown, isBotBoardPanel, openBotManage, useViewStore } from '@renderer/stores/view'
-import { isSwarmBoardCommand, resolveSwarmModelLabel } from '@renderer/features/swarm/swarm-model'
+import { isSwarmBoardCommand } from '@renderer/features/swarm/swarm-model'
+import { useSwarmModel, type SwarmModelLabel } from '@renderer/features/swarm/use-swarm-model'
 import { SwarmWorkerModelControl } from '@renderer/features/swarm/swarm-worker-bar'
 import { useSwarmContext } from '@renderer/features/swarm/use-swarm'
 import { Glyph } from '@renderer/features/shell/glyph'
@@ -189,6 +191,7 @@ import { nameOfModel, shownChoice } from './model-list'
 import {
   buildRunningPendingProviderNotice,
   decideProviderSelection,
+  providerHandoffTarget,
   resolveEffectiveProvider,
   runningHandoffToastKeys,
   type ProviderHandoffReason,
@@ -239,7 +242,6 @@ import { botByHandle, useBotsStore } from '@renderer/stores/bots'
 import { useAgentNewestLimits, useComposerProviderLimits } from './use-agent-plan-limits'
 import { useStableCallback } from './use-stable-callback'
 import type { InputHistoryPosition } from './use-input-history'
-import { useLevelName } from './level-name'
 
 const CrossHostDelegateDialog = lazySoon(() =>
   import('./cross-host-delegate-dialog').then((module) => ({
@@ -308,7 +310,7 @@ interface ComposerSessionSlice {
   subagentCanCancel: boolean | undefined
 }
 
-const ComposerQueueSlot = memo(function ComposerQueueSlot({
+export const ComposerQueueSlot = memo(function ComposerQueueSlot({
   sessionId,
   onBeforeOpen,
   closeRef,
@@ -430,7 +432,7 @@ const SwarmWorkerModelSlot = memo(function SwarmWorkerModelSlot({
   sessionId: string
   swarmWorker: SwarmMemberInfo
   hostId: string | null
-  model: ReturnType<typeof resolveSwarmModelLabel>
+  model: SwarmModelLabel | null
 }) {
   const session = useSessionView(sessionId)
   if (!session) return null
@@ -607,6 +609,7 @@ const ComposerNotices = memo(function ComposerNotices({
   onSwitchModelFromProviderDown,
   onDismissProviderDown,
   shownProviderSwitch,
+  providerSwitchLabel,
   currentProviderLabel,
   onUndoProviderSwitch,
   onDismissProviderSwitch,
@@ -627,6 +630,7 @@ const ComposerNotices = memo(function ComposerNotices({
   onSwitchModelFromProviderDown: (down: ProviderDownNoticeState) => void
   onDismissProviderDown: (down: ProviderDownNoticeState) => void
   shownProviderSwitch: PendingProviderSwitch | null
+  providerSwitchLabel: string
   currentProviderLabel: string
   onUndoProviderSwitch: () => void
   onDismissProviderSwitch: () => void
@@ -658,6 +662,7 @@ const ComposerNotices = memo(function ComposerNotices({
         <ProviderSwitchNotice
           key="provider-switch-notice"
           pending={shownProviderSwitch}
+          targetLabel={providerSwitchLabel}
           currentProviderName={currentProviderLabel}
           onUndo={onUndoProviderSwitch}
           onDismiss={onDismissProviderSwitch}
@@ -986,22 +991,11 @@ function ComposerInner({
   const sessionId = session.id
   const isBotMain = session.origin === 'bot_main'
   const isSwarmWorker = Boolean(swarmWorker)
-  const coordinatorConfig = useThreadsStore((s) =>
-    swarmWorker ? s.replicas[swarmWorker.coordinatorSessionId]?.state?.session.config : undefined,
+  const workerModel = useSwarmModel(
+    swarmWorker?.coordinatorSessionId,
+    swarmWorker && (swarmWorker.model ?? session.subagentModel),
   )
-  const workerModel = useMemo(
-    () =>
-      swarmWorker
-        ? resolveSwarmModelLabel(coordinatorConfig, swarmWorker.model ?? session.subagentModel)
-        : null,
-    [swarmWorker, coordinatorConfig, session.subagentModel],
-  )
-  const levelName = useLevelName()
-  const workerModelLabel = workerModel
-    ? workerModel.detail
-      ? `${workerModel.name} · ${levelName(workerModel.detail)}`
-      : workerModel.name
-    : null
+  const workerModelLabel = workerModel?.label ?? null
   const agentWorktree = useSessionsStore((s) =>
     isSwarmWorker ? (s.byId[sessionId]?.agentWorktree ?? null) : null,
   )
@@ -1795,6 +1789,11 @@ function ComposerInner({
       duration: 6000,
     })
   }
+  const showStagedHandoffBlocked = (staged: PendingProviderSwitch): void =>
+    showBlockedHandoffToast(
+      staged.reason ?? 'official-boundary',
+      switchTargetLabel(hostProviders, staged),
+    )
 
   // The comments stay in the composer until the message is sent, and with it when it fails.
   const takeContent = (carriesOn = false) => {
@@ -2041,24 +2040,12 @@ function ComposerInner({
   }
 
   // Where the staged handoff to another provider, or back to the agent's own sign-in, goes.
-  const handoffTarget = () => {
-    if (providerSwitch?.mode !== 'handoff') return null
-    const provider: SessionProviderView | null =
-      providerSwitch.target.kind === 'provider'
-        ? {
-            providerId: providerSwitch.target.providerId,
-            protocol: providerSwitch.target.protocol,
-            model: providerSwitch.targetModel,
-          }
-        : null
-    return {
+  const handoffTarget = () =>
+    providerHandoffTarget({
       agentId: session.agentId,
-      provider,
-      ...(provider === null && model && providerSwitch.targetModel
-        ? { options: { [model.id]: providerSwitch.targetModel } }
-        : {}),
-    }
-  }
+      providerSwitch,
+      modelOptionId: model?.id,
+    })
 
   const providerHandoffNow = (carriesOn = false) => {
     const target = handoffTarget()
@@ -2142,9 +2129,7 @@ function ComposerInner({
         ? agentInfo.account.label
         : t('providers.officialGroup')
     const targetProviderName = selection.provider ? selection.provider.name : officialLabel
-    const targetLabel = selection.modelName
-      ? `${targetProviderName} · ${selection.modelName}`
-      : targetProviderName
+    const targetModel = nextView ? nextView.model : selection.modelName
 
     const decision = decideProviderSelection({
       turnBusy,
@@ -2154,7 +2139,10 @@ function ComposerInner({
     })
 
     if (decision.action === 'block-handoff') {
-      showBlockedHandoffToast(decision.reason, targetLabel)
+      showBlockedHandoffToast(
+        decision.reason,
+        switchTargetLabel(hostProviders, { target, targetProviderName, targetModel }),
+      )
       return
     }
 
@@ -2215,7 +2203,8 @@ function ComposerInner({
       const nextNotice: PendingProviderSwitch = {
         target,
         targetProviderName,
-        targetModel: nextView ? nextView.model : selection.modelName,
+        targetModel,
+        targetModelValue: selection.modelId,
         mode: 'same-protocol',
         previousTarget,
         previousModelValue,
@@ -2247,7 +2236,8 @@ function ComposerInner({
     setProviderSwitch({
       target,
       targetProviderName,
-      targetModel: nextView ? nextView.model : selection.modelName,
+      targetModel,
+      targetModelValue: selection.modelId,
       mode: 'handoff',
       reason: decision.reason,
       previousTarget,
@@ -2689,10 +2679,7 @@ function ComposerInner({
         providerHandoffNow()
       } else {
         // 空闲态暂存的交接若在发送瞬间遇到会话进入运行中，明确提示拦截而非静默排进旧会话。
-        const targetLabel = providerSwitch.targetModel
-          ? `${providerSwitch.targetProviderName} · ${providerSwitch.targetModel}`
-          : providerSwitch.targetProviderName
-        showBlockedHandoffToast(providerSwitch.reason ?? 'official-boundary', targetLabel)
+        showStagedHandoffBlocked(providerSwitch)
       }
     } else if (now.canSend || now.canQueue) {
       queue(
@@ -2912,10 +2899,7 @@ function ComposerInner({
     if (activeRunning && steering && secondary) {
       event.preventDefault()
       if (providerSwitch?.mode === 'handoff') {
-        const targetLabel = providerSwitch.targetModel
-          ? `${providerSwitch.targetProviderName} · ${providerSwitch.targetModel}`
-          : providerSwitch.targetProviderName
-        showBlockedHandoffToast(providerSwitch.reason ?? 'official-boundary', targetLabel)
+        showStagedHandoffBlocked(providerSwitch)
         return
       }
       if (now.canQueue) queue(!effectiveSteerDefault && !hasPendingModelSwitch)
@@ -3017,20 +3001,14 @@ function ComposerInner({
         steerKey={steerKey}
         onQueue={() => {
           if (providerSwitch?.mode === 'handoff') {
-            const targetLabel = providerSwitch.targetModel
-              ? `${providerSwitch.targetProviderName} · ${providerSwitch.targetModel}`
-              : providerSwitch.targetProviderName
-            showBlockedHandoffToast(providerSwitch.reason ?? 'official-boundary', targetLabel)
+            showStagedHandoffBlocked(providerSwitch)
             return
           }
           if (!openSwarmBoardLocally()) queue(false)
         }}
         onSteer={() => {
           if (providerSwitch?.mode === 'handoff') {
-            const targetLabel = providerSwitch.targetModel
-              ? `${providerSwitch.targetProviderName} · ${providerSwitch.targetModel}`
-              : providerSwitch.targetProviderName
-            showBlockedHandoffToast(providerSwitch.reason ?? 'official-boundary', targetLabel)
+            showStagedHandoffBlocked(providerSwitch)
             return
           }
           if (!openSwarmBoardLocally()) queue(!hasPendingModelSwitch)
@@ -3469,6 +3447,9 @@ function ComposerInner({
         onSwitchModelFromProviderDown={stableSwitchModelFromProviderDown}
         onDismissProviderDown={stableDismissProviderDown}
         shownProviderSwitch={shownProviderSwitch}
+        providerSwitchLabel={
+          shownProviderSwitch ? switchTargetLabel(hostProviders, shownProviderSwitch) : ''
+        }
         currentProviderLabel={currentProviderLabel}
         onUndoProviderSwitch={stableUndoProviderSwitch}
         onDismissProviderSwitch={stableDismissProviderSwitch}

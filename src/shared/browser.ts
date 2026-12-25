@@ -600,6 +600,8 @@ export interface BrowserState {
   url: string | null
   /** Whether the selected tab has a page, which main shows even before it has an address. */
   page: boolean
+  /** Whether the selected tab has a loaded, responsive page ready for capture or annotation. */
+  pageReady?: boolean
   /** The size the selected tab's page keeps; null when it fills the pane's frame. */
   viewport: PageSize | null
   /** An agent used the selected tab, so at the desktop's size it keeps one rather than filling. */
@@ -662,6 +664,11 @@ export type BrowserDevToolsMode = (typeof BROWSER_DEVTOOLS_MODES)[number]
 
 export function isBrowserDevToolsMode(value: unknown): value is BrowserDevToolsMode {
   return value === 'closed' || value === 'docked' || value === 'detached'
+}
+
+/** Snapshot returned when main freezes a browser view behind a renderer overlay. */
+export interface BrowserFreezeResult {
+  still: string | null
 }
 
 /** Snapshot returned when main freezes a docked DevTools view behind a renderer overlay. */

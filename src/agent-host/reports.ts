@@ -6,6 +6,7 @@
 
 import type { AgentId } from '@shared/thread'
 import { parseUsageReport } from './acp/claude-reports'
+import { REMOVAL_WAIT_MS, settledWithin } from './agent-manager/timings'
 import type { AgentConnection, CollectedTurn } from './connection'
 import { HostError } from './errors'
 import { t } from './i18n'
@@ -21,6 +22,11 @@ export interface HiddenRuntime {
   used?(turn: CollectedTurn, sessionId: string): void
   /** Its models refused to the account signed in now, for lightweight tasks to leave out. */
   refusedModels?(): Set<string>
+  /**
+   * Marks a hidden session as active on this runtime until the returned release callback runs, so
+   * idle stops and idle restarts wait for it.
+   */
+  beginHiddenSession?(): () => void
 }
 
 export interface Report {
@@ -78,14 +84,22 @@ export async function runReport(
     log(`${command} not run: the agent's hidden sessions cannot be removed without a trace`)
     return []
   }
-  const sessionId = await open()
+  const releaseHidden = runtime.beginHiddenSession?.()
+  let sessionId: string | null = null
+  let timedOut = false
   let timer: ReturnType<typeof setTimeout> | null = null
+  const opening = open()
   try {
     return await Promise.race([
-      connection.collect(sessionId, command),
+      (async () => {
+        sessionId = await opening
+        if (timedOut) return []
+        return connection.collect(sessionId, command)
+      })(),
       new Promise<never>((_, reject) => {
         timer = setTimeout(() => {
-          void connection.cancel(sessionId).catch(() => {})
+          timedOut = true
+          if (sessionId) void connection.cancel(sessionId).catch(() => {})
           reject(
             new HostError(
               'agent_error',
@@ -97,8 +111,25 @@ export async function runReport(
     ])
   } finally {
     if (timer) clearTimeout(timer)
-    await connection.removeHidden(sessionId, (message) =>
-      log(`Could not remove the session of ${command}: ${message}`),
-    )
+    try {
+      const remove = (id: string): Promise<void> =>
+        connection
+          .removeHidden(id, (message) =>
+            log(`Could not remove the session of ${command}: ${message}`),
+          )
+          .catch(() => {})
+      if (sessionId) {
+        const removing = remove(sessionId)
+        if (timedOut) await settledWithin(removing, REMOVAL_WAIT_MS)
+        else await removing
+      } else {
+        void opening.then(
+          (id) => remove(id),
+          () => {},
+        )
+      }
+    } finally {
+      releaseHidden?.()
+    }
   }
 }

@@ -7,7 +7,7 @@ import {
   StackStarIcon,
 } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
-import type { ArtifactSummary } from '@shared/artifacts'
+import { artifactModifiedAt, type ArtifactSummary } from '@shared/artifacts'
 import { SegmentedControl } from '@renderer/components/affect/segmented-control'
 import { Button } from '@renderer/components/ui/button'
 import { Checkbox } from '@renderer/components/ui/checkbox'
@@ -154,10 +154,12 @@ export default function ArtifactsListPane({
     ? inScope.filter((artifact) => foldForMatch(artifact.title).includes(wanted))
     : inScope
 
-  const dateHeading = (group: DayGroup): string =>
-    group.bucket.kind === 'month'
-      ? formatMonthHeading(group.bucket.year, group.bucket.month, group.bucket.currentYear)
-      : t(`sideList.date.${group.bucket.kind}`)
+  const dateHeading = (group: DayGroup): string | null =>
+    group.bucket === null
+      ? null
+      : group.bucket.kind === 'month'
+        ? formatMonthHeading(group.bucket.year, group.bucket.month, group.bucket.currentYear)
+        : t(`sideList.date.${group.bucket.kind}`)
 
   const sections: Section[] =
     scope === 'session'
@@ -191,11 +193,14 @@ export default function ArtifactsListPane({
               }
             },
           )
-        : dayGroups(matched, now).map((group) => ({
-            key: group.key,
-            heading: <span>{dateHeading(group)}</span>,
-            artifacts: group.artifacts,
-          }))
+        : dayGroups(matched, now).map((group) => {
+            const heading = dateHeading(group)
+            return {
+              key: group.key,
+              heading: heading ? <span>{heading}</span> : null,
+              artifacts: group.artifacts,
+            }
+          })
 
   const draft =
     currentComposerTarget(panel)?.draft ??
@@ -448,6 +453,7 @@ function ArtifactRow({
 }) {
   const { t } = useTranslation('artifacts')
   const kind = artifactKind(artifact)
+  const modifiedAt = artifactModifiedAt(artifact)
   const writing = artifact.editing.length > 0
   const unseen = isUnseen(artifact)
   const onKeyDown = (event: KeyboardEvent<HTMLDivElement>): void => {
@@ -515,7 +521,7 @@ function ArtifactRow({
           version: artifact.version,
           versionText: t('card.version', { version: artifact.version }),
           facts: [t('card.version', { version: artifact.version })],
-          time: shortAgo(artifact.updatedAt, now),
+          time: modifiedAt !== null ? shortAgo(modifiedAt, now) : null,
           unseen: unseen && !writing,
           writing,
           writingText: writing ? t('sideList.writing') : null,
@@ -579,10 +585,12 @@ function ArtifactRow({
           <>
             {unseen && <span className="k-al-unseen" aria-label={t('page.statuses.updated')} />}
             <span className="k-al-meta">
-              {t('sideList.meta', {
-                version: artifact.version,
-                time: shortAgo(artifact.updatedAt, now),
-              })}
+              {modifiedAt !== null
+                ? t('sideList.meta', {
+                    version: artifact.version,
+                    time: shortAgo(modifiedAt, now),
+                  })
+                : t('card.version', { version: artifact.version })}
             </span>
           </>
         )}

@@ -6,8 +6,7 @@ import {
   formatModelPriceAmount,
   modelIdNamespace,
   resolveFloatingTooltipPosition,
-  resolveModelDisambiguators,
-  resolveModelSources,
+  resolveModelOrigins,
 } from './provider-model-display'
 
 describe('provider-model-display', () => {
@@ -94,333 +93,82 @@ describe('provider-model-display', () => {
     })
   })
 
-  describe('resolveModelDisambiguators', () => {
-    it('leaves rows without a display-name clash untouched', () => {
-      const result = resolveModelDisambiguators([
-        {
-          key: 'a',
-          displayName: 'MiniMax-M4',
-          modelId: 'sjb-cpa/minimax-m4',
-          sourceId: 'p-magpie',
-          sourceName: 'Magpie',
-        },
-        {
-          key: 'b',
-          displayName: 'DeepSeek-V4',
-          modelId: 'sjb-cpa/deepseek-v4',
-          sourceId: 'p-magpie',
-          sourceName: 'Magpie',
-        },
-      ])
-      expect(result.size).toBe(0)
-    })
-
-    it('uses the namespace prefix for same-source rows with distinct namespaces', () => {
-      const result = resolveModelDisambiguators([
-        {
-          key: 'a',
-          displayName: 'MiniMax-M4',
-          modelId: 'sjb-cpa/minimax-m4',
-          sourceId: 'p-magpie',
-          sourceName: 'Magpie',
-        },
-        {
-          key: 'b',
-          displayName: 'MiniMax-M4',
-          modelId: 'cpa-2/minimax-m4',
-          sourceId: 'p-magpie',
-          sourceName: 'Magpie',
-        },
-        {
-          key: 'c',
-          displayName: 'GLM-5',
-          modelId: 'sjb-cpa/glm-5',
-          sourceId: 'p-magpie',
-          sourceName: 'Magpie',
-        },
-      ])
-      expect(result.get('a')).toBe('sjb-cpa')
-      expect(result.get('b')).toBe('cpa-2')
-      expect(result.has('c')).toBe(false)
-    })
-
-    it('falls back to full model ID for same-source rows without namespaces or sharing a namespace', () => {
-      const noNs = resolveModelDisambiguators([
-        {
-          key: 'a',
-          displayName: 'MiniMax-M4',
-          modelId: 'minimax-m4-preview',
-          sourceId: 'p-custom',
-          sourceName: 'Custom',
-        },
-        {
-          key: 'b',
-          displayName: 'MiniMax-M4',
-          modelId: 'minimax-m4-202606',
-          sourceId: 'p-custom',
-          sourceName: 'Custom',
-        },
-      ])
-      expect(noNs.get('a')).toBe('minimax-m4-preview')
-      expect(noNs.get('b')).toBe('minimax-m4-202606')
-
-      const mixedAndSharedNs = resolveModelDisambiguators([
-        {
-          key: 'a',
-          displayName: 'MiniMax-M4',
-          modelId: 'sjb-cpa/minimax-m4-fast',
-          sourceId: 'p-magpie',
-          sourceName: 'Magpie',
-        },
-        {
-          key: 'b',
-          displayName: 'MiniMax-M4',
-          modelId: 'sjb-cpa/minimax-m4-pro',
-          sourceId: 'p-magpie',
-          sourceName: 'Magpie',
-        },
-        {
-          key: 'c',
-          displayName: 'MiniMax-M4',
-          modelId: 'cpa-2/minimax-m4',
-          sourceId: 'p-magpie',
-          sourceName: 'Magpie',
-        },
-        {
-          key: 'd',
-          displayName: 'MiniMax-M4',
-          modelId: 'minimax-m4',
-          sourceId: 'p-magpie',
-          sourceName: 'Magpie',
-        },
-      ])
-      expect(mixedAndSharedNs.get('a')).toBe('sjb-cpa/minimax-m4-fast')
-      expect(mixedAndSharedNs.get('b')).toBe('sjb-cpa/minimax-m4-pro')
-      expect(mixedAndSharedNs.get('c')).toBe('cpa-2')
-      expect(mixedAndSharedNs.get('d')).toBe('minimax-m4')
-    })
-
-    it('falls back to full model ID when a namespace prefix equals another row bare ID', () => {
-      const result = resolveModelDisambiguators([
-        {
-          key: 'a',
-          displayName: 'Model X',
-          modelId: 'foo/bar',
-          sourceId: 'p-1',
-          sourceName: 'Gateway',
-        },
-        {
-          key: 'b',
-          displayName: 'Model X',
-          modelId: 'foo',
-          sourceId: 'p-1',
-          sourceName: 'Gateway',
-        },
-      ])
-      expect(result.get('a')).toBe('foo/bar')
-      expect(result.get('b')).toBe('foo')
-    })
-
-    it('uses the source name when colliding models come from distinct sources', () => {
-      const result = resolveModelDisambiguators([
-        {
-          key: 'official',
-          displayName: 'Sonnet 4.6',
-          modelId: 'claude-sonnet-4-6',
-          sourceId: '',
-          sourceName: 'Official login',
-        },
-        {
-          key: 'magpie',
-          displayName: 'Sonnet 4.6',
-          modelId: 'sjb-cpa/claude-sonnet-4-6',
-          sourceId: 'p-magpie',
-          sourceName: 'Magpie',
-        },
-      ])
-      expect(result.get('official')).toBe('Official login')
-      expect(result.get('magpie')).toBe('Magpie')
-    })
-
-    it('combines source name and namespace/ID when one source repeats or multiple sources share a name', () => {
-      const multiInOneSource = resolveModelDisambiguators([
-        {
-          key: 'm1',
-          displayName: 'MiniMax-M4',
-          modelId: 'sjb-cpa/minimax-m4',
-          sourceId: 'p-magpie',
-          sourceName: 'Magpie',
-        },
-        {
-          key: 'm2',
-          displayName: 'MiniMax-M4',
-          modelId: 'cpa-2/minimax-m4',
-          sourceId: 'p-magpie',
-          sourceName: 'Magpie',
-        },
-        {
-          key: 'or',
-          displayName: 'MiniMax-M4',
-          modelId: 'minimax/minimax-m4',
-          sourceId: 'p-or',
-          sourceName: 'OpenRouter',
-        },
-      ])
-      expect(multiInOneSource.get('m1')).toBe('Magpie · sjb-cpa')
-      expect(multiInOneSource.get('m2')).toBe('Magpie · cpa-2')
-      expect(multiInOneSource.get('or')).toBe('OpenRouter')
-
-      const sameSourceName = resolveModelDisambiguators([
-        {
-          key: 'p1',
-          displayName: 'MiniMax-M4',
-          modelId: 'sjb-cpa/minimax-m4',
-          sourceId: 'prov-1',
-          sourceName: 'Magpie',
-        },
-        {
-          key: 'p2',
-          displayName: 'MiniMax-M4',
-          modelId: 'cpa-2/minimax-m4',
-          sourceId: 'prov-2',
-          sourceName: 'Magpie',
-        },
-      ])
-      expect(sameSourceName.get('p1')).toBe('Magpie · sjb-cpa')
-      expect(sameSourceName.get('p2')).toBe('Magpie · cpa-2')
-    })
-
-    it('breaks ties with sourceHint or sourceId when different sources share both name and model ID', () => {
-      const withHint = resolveModelDisambiguators([
-        {
-          key: 'p1',
-          displayName: 'MiniMax-M4',
-          modelId: 'minimax-m4',
-          sourceId: 'prov-1',
-          sourceName: 'Proxy',
-          sourceHint: 'a.example.com',
-        },
-        {
-          key: 'p2',
-          displayName: 'MiniMax-M4',
-          modelId: 'minimax-m4',
-          sourceId: 'prov-2',
-          sourceName: 'Proxy',
-          sourceHint: 'b.example.com',
-        },
-      ])
-      expect(withHint.get('p1')).toBe('Proxy · a.example.com')
-      expect(withHint.get('p2')).toBe('Proxy · b.example.com')
-
-      const withoutHint = resolveModelDisambiguators([
-        {
-          key: 'p1',
-          displayName: 'MiniMax-M4',
-          modelId: 'minimax-m4',
-          sourceId: 'prov-1',
-          sourceName: 'Proxy',
-        },
-        {
-          key: 'p2',
-          displayName: 'MiniMax-M4',
-          modelId: 'minimax-m4',
-          sourceId: 'prov-2',
-          sourceName: 'Proxy',
-        },
-      ])
-      expect(withoutHint.get('p1')).toBe('Proxy · prov-1')
-      expect(withoutHint.get('p2')).toBe('Proxy · prov-2')
-    })
-
-    it('detects collisions case-insensitively and ignores surrounding whitespace', () => {
-      const result = resolveModelDisambiguators([
-        {
-          key: 'a',
-          displayName: ' MiniMax-M4 ',
-          modelId: 'sjb-cpa/minimax-m4',
-          sourceId: 'p-1',
-          sourceName: 'Magpie',
-        },
-        {
-          key: 'b',
-          displayName: 'minimax-m4',
-          modelId: 'cpa-2/minimax-m4',
-          sourceId: 'p-1',
-          sourceName: 'Magpie',
-        },
-      ])
-      expect(result.get('a')).toBe('sjb-cpa')
-      expect(result.get('b')).toBe('cpa-2')
-    })
-  })
-
-  describe('resolveModelSources', () => {
+  describe('resolveModelOrigins', () => {
     const row = (
       sourceName: string,
       modelId: string,
       displayName: string,
       sourceId = sourceName,
+      sourceHint?: string,
     ) => ({
       key: `${sourceId}:${modelId}`,
       displayName,
       modelId,
       sourceId,
       sourceName,
+      ...(sourceHint ? { sourceHint } : {}),
     })
+    const read = (items: ReturnType<typeof row>[]): string[] =>
+      [...resolveModelOrigins(items).values()].map(({ source, upstream }) =>
+        [source, upstream].filter(Boolean).join(' · '),
+      )
 
-    it('names the upstream of every prefixed model of a gateway with several (#10058)', () => {
+    it('names the source and the upstream of every model of a gateway with several (#11168)', () => {
       const items = [
-        row('Magpie', 'qoder/gmodel_latest', 'GLM-5.4'),
-        row('Magpie', 'codex/gpt-6.3-astra', 'GPT-6.3 Astra'),
-        row('Magpie', 'qoder/minimax-m4', 'MiniMax-M4'),
-        row('Magpie', 'wb/minimax-m4', 'MiniMax-M4'),
+        row('Magpie', 'opencode/deepseek-v4.1-flash', 'DeepSeek V4.1 Flash'),
+        row('Magpie', 'workbuddy/deepseek-v4.1-flash', 'DeepSeek V4.1 Flash'),
+        row('Magpie', 'workbuddy/minimax-m4', 'MiniMax-M4'),
         row('Magpie', 'auto', 'Auto'),
+        row('DeepSeek', 'deepseek-v4.1-flash', 'DeepSeek V4.1 Flash'),
       ]
-      expect([...resolveModelSources(items).values()]).toEqual([
-        'qoder',
-        'codex',
-        'qoder',
-        'wb',
+      expect(read(items)).toEqual([
+        'Magpie · opencode',
+        'Magpie · workbuddy',
+        'Magpie · workbuddy',
         'Magpie',
+        'DeepSeek',
       ])
-      // The other model of the name is turned off.
-      const left = resolveModelSources(items.filter((item) => item.modelId !== 'wb/minimax-m4'))
-      expect(left.get('Magpie:qoder/minimax-m4')).toBe('qoder')
+      // A model reads the same whichever others are listed.
+      expect(read(items.slice(2))).toEqual(['Magpie · workbuddy', 'Magpie', 'DeepSeek'])
     })
 
-    it('keeps the name of a source with one upstream', () => {
-      const sources = resolveModelSources([
-        row('Fireworks', 'accounts/fireworks/models/glm-5', 'GLM-5'),
-        row('Fireworks', 'accounts/fireworks/models/kimi-k3', 'Kimi K3'),
-        row('Official', 'claude-opus-5-5', 'Opus 5.5', ''),
+    it('leaves out the upstream of a source with one', () => {
+      expect(
+        read([
+          row('Fireworks', 'accounts/fireworks/models/glm-5', 'GLM-5'),
+          row('Fireworks', 'accounts/fireworks/models/kimi-k3', 'Kimi K3'),
+          row('Claude Ultra', 'claude-opus-5-6', 'Opus 5.6', ''),
+          row('OpenRouter', 'openrouter/anthropic/claude-opus-5.6', 'Opus 5.6'),
+          row('OpenRouter', 'openrouter/z-ai/glm-5', 'GLM-5'),
+        ]),
+      ).toEqual([
+        'Fireworks',
+        'Fireworks',
+        'Claude Ultra',
+        'OpenRouter · anthropic',
+        'OpenRouter · z-ai',
       ])
-      expect([...sources.values()]).toEqual(['Fireworks', 'Fireworks', 'Official'])
     })
 
-    it('names the gateway too when another has the same upstream', () => {
-      const sources = resolveModelSources([
-        row('Magpie', 'codex/a', 'A'),
-        row('Magpie', 'wb/b', 'B'),
-        row('OpenRouter', 'codex/a', 'A'),
-        row('OpenRouter', 'qoder/c', 'C'),
-      ])
-      expect([...sources.values()]).toEqual(['Magpie · codex', 'wb', 'OpenRouter · codex', 'qoder'])
-    })
-
-    it('still tells apart models of one name and one upstream or source', () => {
-      const sources = resolveModelSources([
-        row('Magpie', 'qoder/m4-fast', 'MiniMax-M4'),
-        row('Magpie', 'qoder/m4-pro', 'MiniMax-M4'),
-        row('Magpie', 'wb/m4', 'MiniMax-M4'),
-        row('Proxy', 'glm-5', 'GLM-5', 'p1'),
-        row('Proxy', 'glm-5', 'GLM-5', 'p2'),
-      ])
-      expect([...sources.values()]).toEqual([
-        'qoder/m4-fast',
-        'qoder/m4-pro',
-        'wb',
-        'Proxy · p1',
-        'Proxy · p2',
+    it('tells apart models of one name and one upstream or source', () => {
+      expect(
+        read([
+          row('Magpie', 'qoder/m4-fast', 'MiniMax-M4'),
+          row('Magpie', 'qoder/m4-pro', 'MiniMax-M4'),
+          row('Magpie', 'wb/m4', 'MiniMax-M4'),
+          row('Proxy', 'glm-5', 'GLM-5', 'p1', 'a.example.com'),
+          row('proxy', 'glm-5', 'GLM-5', 'p2', 'b.example.com'),
+          row('Relay', 'glm-5', 'GLM-5', 'r1', 'c.example.com'),
+          row('Relay', 'glm-5', 'GLM-5', 'r2', 'c.example.com'),
+        ]),
+      ).toEqual([
+        'Magpie · qoder/m4-fast',
+        'Magpie · qoder/m4-pro',
+        'Magpie · wb',
+        'Proxy · a.example.com',
+        'proxy · b.example.com',
+        'Relay · r1',
+        'Relay · r2',
       ])
     })
   })

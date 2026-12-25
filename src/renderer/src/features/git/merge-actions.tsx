@@ -16,6 +16,7 @@ import { Glyph } from '@renderer/features/shell/glyph'
 import { cn } from '@renderer/lib/utils'
 import { openGitDialog } from '@renderer/stores/git'
 import { mergeMethodNote, mergeMethodText, savedMergeMethod, saveMergeMethod } from './merge-method'
+import { GIT_MENU_CLASS } from './parts/menu'
 import type { MergeState } from './use-merge-state'
 
 /** The line under a merge card's title that says what went wrong or what is missing, if anything. */
@@ -113,7 +114,7 @@ export function MergeActions({
               >
                 <Glyph icon={ArrowDown01Icon} size={12} />
               </DropdownMenuTrigger>
-              <DropdownMenuContent align="end" className="w-64">
+              <DropdownMenuContent align="end" className={cn(GIT_MENU_CLASS, 'w-64')}>
                 <DropdownMenuRadioGroup
                   aria-label={t('merge.choose')}
                   value={method}
@@ -123,7 +124,7 @@ export function MergeActions({
                   }}
                 >
                   {MERGE_METHODS.filter((one) => methods.includes(one)).map((one) => (
-                    <DropdownMenuRadioItem key={one} value={one} closeOnClick>
+                    <DropdownMenuRadioItem key={one} value={one} closeOnClick data-multiline="">
                       <span className="flex min-w-0 flex-col">
                         <span>{mergeMethodText(pr, one)}</span>
                         <span className="text-small text-tertiary">{mergeMethodNote(pr, one)}</span>

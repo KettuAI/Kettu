@@ -55,6 +55,7 @@ export const BotSubChatRow = memo(function BotSubChatRow({
   treeLeft,
   openChatCount,
   away,
+  external,
   selected,
   isWaiting,
   isWorking,
@@ -79,6 +80,8 @@ export const BotSubChatRow = memo(function BotSubChatRow({
   treeLeft: string
   openChatCount: number
   away: boolean
+  /** For an external Bot, whether this is its account's main conversation. */
+  external?: 'main' | 'other'
   selected: boolean
   isWaiting: boolean
   /** A message is on its way, or work asked for in this chat goes on. */
@@ -110,6 +113,8 @@ export const BotSubChatRow = memo(function BotSubChatRow({
     away,
   })
 
+  // The main conversation of an account can be neither put away nor renamed.
+  const fixed = external === 'main' && chat.sessionId !== null
   const menuItems =
     menuMounted || moreMounted ? (
       <BotSubChatMenuItems
@@ -117,6 +122,7 @@ export const BotSubChatRow = memo(function BotSubChatRow({
         isDefault={isDefault}
         openChatCount={openChatCount}
         away={away}
+        external={external}
         onRename={() => onRename(chat)}
         onSetDefault={() => onSetDefault(chat)}
         onArchive={() => onArchive(chat)}
@@ -178,45 +184,51 @@ export const BotSubChatRow = memo(function BotSubChatRow({
       data-has-badges={subagents.length > 0 ? '' : undefined}
     >
       <TreeLine last={last} left={treeLeft} />
-      <ContextMenu
-        onOpenChange={(next) => {
-          setMenuOpen(next)
-          if (next) setMenuMounted(true)
-        }}
-        onOpenChangeComplete={(next) => {
-          if (!next) setMenuMounted(false)
-        }}
-      >
-        <ContextMenuTrigger render={rowButton} />
-        {menuMounted && <ContextMenuContent>{menuItems}</ContextMenuContent>}
-      </ContextMenu>
-      <span className="kettu-bot-subchat__tools">
-        <DropdownMenu
-          open={moreOpen}
+      {fixed ? (
+        rowButton
+      ) : (
+        <ContextMenu
           onOpenChange={(next) => {
-            setMoreOpen(next)
-            if (next) setMoreMounted(true)
+            setMenuOpen(next)
+            if (next) setMenuMounted(true)
           }}
           onOpenChangeComplete={(next) => {
-            if (!next) setMoreMounted(false)
+            if (!next) setMenuMounted(false)
           }}
         >
-          <DropdownMenuTrigger
-            render={
-              <button
-                type="button"
-                tabIndex={-1}
-                aria-label={t('row.moreFor', { title })}
-                title={t('row.more')}
-                className="ui-as-chat-row__tool"
-              />
-            }
+          <ContextMenuTrigger render={rowButton} />
+          {menuMounted && <ContextMenuContent>{menuItems}</ContextMenuContent>}
+        </ContextMenu>
+      )}
+      {!fixed && (
+        <span className="kettu-bot-subchat__tools">
+          <DropdownMenu
+            open={moreOpen}
+            onOpenChange={(next) => {
+              setMoreOpen(next)
+              if (next) setMoreMounted(true)
+            }}
+            onOpenChangeComplete={(next) => {
+              if (!next) setMoreMounted(false)
+            }}
           >
-            <Glyph icon={MoreHorizontalIcon} size={14} />
-          </DropdownMenuTrigger>
-          {moreMounted && <DropdownMenuContent align="start">{menuItems}</DropdownMenuContent>}
-        </DropdownMenu>
-      </span>
+            <DropdownMenuTrigger
+              render={
+                <button
+                  type="button"
+                  tabIndex={-1}
+                  aria-label={t('row.moreFor', { title })}
+                  title={t('row.more')}
+                  className="ui-as-chat-row__tool"
+                />
+              }
+            >
+              <Glyph icon={MoreHorizontalIcon} size={14} />
+            </DropdownMenuTrigger>
+            {moreMounted && <DropdownMenuContent align="start">{menuItems}</DropdownMenuContent>}
+          </DropdownMenu>
+        </span>
+      )}
     </div>
   )
 })

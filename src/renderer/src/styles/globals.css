@@ -2778,13 +2778,7 @@ body > div[id^='dkettu-mermaid-'] {
   --diffs-bg-separator-override: var(--diff-separator-bg);
 }
 
-/* Compact line height for inline working-tree previews inside the Git changes list. */
-.git-inline-diff {
-  --diffs-line-height: var(--code-line-height);
-  font-variant-ligatures: var(--code-ligatures);
-}
-
-/* The Files pane keeps theme tints; lines picked to mention take the selection's fox tint. */
+/* The Files pane keeps theme tints; selected diff lines take a focus-derived blue tint. */
 .files-diff {
   --diffs-light-bg: var(--diff-bg);
   --diffs-dark-bg: var(--diff-bg);
@@ -2804,7 +2798,7 @@ body > div[id^='dkettu-mermaid-'] {
   --diffs-bg-selection-number-override: var(--diff-selection-bg);
   --diffs-bg-separator-override: var(--diff-separator-bg);
   --diffs-header-font-family: var(--font-mono);
-  --diffs-line-height: calc(21px + var(--code-line-height-offset));
+  --diffs-line-height: var(--code-line-height);
   /* A changed line's tint runs from the numbers into the code without a seam. */
   --diffs-gap-style: none;
   font-variant-ligatures: var(--code-ligatures);

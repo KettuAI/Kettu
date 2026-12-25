@@ -9,7 +9,7 @@ import type { DiffTarget } from '@renderer/stores/files'
  */
 export function useDiffImages(
   projectPath: string,
-  { path, oldPath, ref, baseRef, repoPath }: DiffTarget,
+  { path, oldPath, ref, baseRef, repoPath, toWorkingTree }: DiffTarget,
   result: FileDiff | null,
   enabled: boolean,
 ): DiffImages | 'loading' | null {
@@ -23,6 +23,7 @@ export function useDiffImages(
       oldPath,
       ref,
       ...(baseRef ? { baseRef } : {}),
+      ...(toWorkingTree ? { toWorkingTree: true } : {}),
     }).then(
       (images) => current && setRead({ of: result, images }),
       () => current && setRead({ of: result, images: null }),
@@ -30,7 +31,7 @@ export function useDiffImages(
     return () => {
       current = false
     }
-  }, [enabled, result, projectPath, repoPath, path, oldPath, ref, baseRef])
+  }, [enabled, result, projectPath, repoPath, path, oldPath, ref, baseRef, toWorkingTree])
   if (!enabled) return null
   // The pictures read before stay until the file's new ones are here.
   return read ? read.images : 'loading'

@@ -150,19 +150,18 @@ function plain(text: string): string {
  */
 export function ProviderSwitchNotice({
   pending,
+  targetLabel,
   currentProviderName,
   onUndo,
   onDismiss,
 }: {
   pending: PendingProviderSwitch
+  targetLabel: string
   currentProviderName: string
   onUndo: () => void
   onDismiss: () => void
 }) {
   const { t } = useTranslation(['composer', 'common'])
-  const targetLabel = pending.targetModel
-    ? `${pending.targetProviderName} · ${pending.targetModel}`
-    : pending.targetProviderName
   let body: string
   if (pending.mode === 'same-protocol') {
     body = t('providers.switchNotice.sameProtocol')

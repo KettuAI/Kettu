@@ -2,7 +2,7 @@ import { useEffect, useMemo, useState } from 'react'
 import { ArrowRight01Icon } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
 import type { SessionOutputs, SessionSummary } from '@shared/agent-host'
-import type { ArtifactSummary } from '@shared/artifacts'
+import { artifactModifiedAt, type ArtifactSummary } from '@shared/artifacts'
 import { githubReferenceOf, type GitHubReference } from '@shared/git'
 import { cn } from 'cn'
 import { Skeleton } from '@renderer/components/ui/skeleton'
@@ -240,6 +240,7 @@ function ArtifactTile({
     ) : (
       <span className="k-th k-th--loading" />
     )
+  const modifiedAt = summary ? artifactModifiedAt(summary) : null
   return (
     <ThemePart
       id="artifacts.card"
@@ -252,7 +253,7 @@ function ArtifactTile({
           version: summary?.version,
           versionText: summary && t('artifacts:card.version', { version: summary.version }),
           facts: summary && wide ? [t('artifacts:card.version', { version: summary.version })] : [],
-          time: summary && wide ? mediumAgo(summary.updatedAt, now) : null,
+          time: summary && wide && modifiedAt !== null ? mediumAgo(modifiedAt, now) : null,
         }),
         parts: {
           check: null,
@@ -304,10 +305,12 @@ function ArtifactTile({
           <span className="truncate">{title}</span>
           {wide && summary && (
             <span className="ml-auto shrink-0 pl-2 font-normal text-tertiary tabular-nums">
-              {t('card.artifactFacts', {
-                version: summary.version,
-                time: mediumAgo(summary.updatedAt, now),
-              })}
+              {modifiedAt !== null
+                ? t('card.artifactFacts', {
+                    version: summary.version,
+                    time: mediumAgo(modifiedAt, now),
+                  })
+                : t('artifacts:card.version', { version: summary.version })}
             </span>
           )}
         </span>

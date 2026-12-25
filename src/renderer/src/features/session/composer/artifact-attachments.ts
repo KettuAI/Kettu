@@ -4,7 +4,7 @@
 
 import { create } from 'zustand'
 import { artifactLink, parseArtifactLink } from '@shared/artifact-links'
-import { ARTIFACT_ID, type ArtifactSummary } from '@shared/artifacts'
+import { ARTIFACT_ID, compareArtifactsByModifiedAt, type ArtifactSummary } from '@shared/artifacts'
 import { ATTACHED_ARTIFACT_HEADERS } from '@shared/prompt-blocks'
 import { artifactKind, foldForMatch } from '@renderer/features/artifacts/model'
 import { artifactHost } from '@renderer/lib/host'
@@ -227,7 +227,7 @@ export function selectableArtifacts(
       )
     : available
 
-  const items = [...matched].sort((a, b) => b.updatedAt - a.updatedAt || a.id.localeCompare(b.id))
+  const items = [...matched].sort(compareArtifactsByModifiedAt)
 
   return {
     items,

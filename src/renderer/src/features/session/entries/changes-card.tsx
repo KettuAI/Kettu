@@ -8,7 +8,6 @@ import {
   File01Icon,
   Folder01Icon,
   FolderOpenIcon,
-  GitPullRequestIcon,
   Link01Icon,
   LinkSquare02Icon,
   Undo02Icon,
@@ -17,6 +16,7 @@ import {
 import { useTranslation } from 'react-i18next'
 import { useShallow } from 'zustand/react/shallow'
 import type { ProjectRepository } from '@shared/agent-host'
+import { planCommitActions, type CommitAction } from '@shared/git-commit'
 import {
   isDiffContentItem,
   toolContentItems,
@@ -50,17 +50,27 @@ import {
 } from '@renderer/features/files/operations'
 import { useLocalWslDistroForPath } from '@renderer/features/files/wsl-local'
 import { openGitPane } from '@renderer/features/git/pane/open-pane'
+import { commitActionLabel } from '@renderer/features/git/parts/commit-action-meta'
+import { CommitSplitButton } from '@renderer/features/git/parts/commit-split-button'
+import { LineCounts } from '@renderer/features/git/parts/counts'
 import { findBotWorkSessionForRepo } from '@renderer/features/bots/bot-open-targets'
 import { useDeletedGitPaths } from '@renderer/features/git/use-git-data'
 import { Glyph, MenuGlyph } from '@renderer/features/shell/glyph'
 import { relativePath } from '@renderer/lib/format'
 import { errorMessage } from '@renderer/lib/host'
+import { hostOfPath } from '@renderer/lib/host-paths'
 import { fileManagerName } from '@renderer/lib/platform'
 import { useThemeComponent } from '@renderer/features/theme-components/hooks'
 import { cn } from '@renderer/lib/utils'
 import { useBotsStore, useBotWorkReadOnly } from '@renderer/stores/bots'
 import { openDiff, openFile } from '@renderer/stores/files'
-import { useGitStore } from '@renderer/stores/git'
+import {
+  ghStateOf,
+  glabStateOf,
+  refreshGitProject,
+  useCommitAction,
+  useGitStore,
+} from '@renderer/stores/git'
 import { findProjectForRepoPath, repoPathBasename } from '@renderer/stores/project-repos'
 import { useProjectsStore } from '@renderer/stores/projects'
 import { useSessionsStore } from '@renderer/stores/sessions'
@@ -385,11 +395,11 @@ export const ChangesCard = memo(function ChangesCard({
     })
   }
 
-  const runCommitAction = (action: TurnChangeCommitAction): void => {
+  const runCommitAction = (action: TurnChangeCommitAction, commitAction: CommitAction): void => {
     openGitPane(projectPath, {
       tab: 'changes',
       ...(action.repoRoot ? { repoRoot: action.repoRoot } : {}),
-      commit: { only: action.only, andPush: false },
+      commit: { only: action.only, action: commitAction },
       panel: sessionId,
     })
   }
@@ -497,7 +507,7 @@ export const ChangesCard = memo(function ChangesCard({
                 · {t('changes.repositories', { count: grouping.repositoryCount })}
               </span>
             )}
-            {totals && <Counts insertions={totals.insertions} deletions={totals.deletions} />}
+            {totals && <LineCounts insertions={totals.insertions} deletions={totals.deletions} />}
             {undone && <span className="ks-changes__undone">{t('changes.undone')}</span>}
           </button>
           {!botWork && (
@@ -551,6 +561,7 @@ export const ChangesCard = memo(function ChangesCard({
   const hidden = ordered.length - SHOWN
   const primaryAction = singleActions.primary
   const commitAction = singleActions.commit
+  const singleCommitRepo = commitAction?.repoRoot ?? projectPath
   const list = (
     <div className="ks-changes__list">
       {(allShown ? ordered : ordered.slice(0, SHOWN)).map((change) => (
@@ -608,7 +619,7 @@ export const ChangesCard = memo(function ChangesCard({
             <Icon icon={ArrowDown01Icon} size={14} />
           </span>
           <b>{t('changes.files', { count: changes.length })}</b>
-          {totals && <Counts insertions={totals.insertions} deletions={totals.deletions} />}
+          {totals && <LineCounts insertions={totals.insertions} deletions={totals.deletions} />}
           {undone && <span className="ks-changes__undone">{t('changes.undone')}</span>}
         </button>
         <span className="ks-changes__actions">
@@ -643,15 +654,11 @@ export const ChangesCard = memo(function ChangesCard({
             </Button>
           )}
           {commitAction && (
-            <Button
-              className="ks-btn ks-btn--solid"
-              aria-label={t('changes.commit')}
-              title={t('changes.commit')}
-              onClick={() => runCommitAction(commitAction)}
-            >
-              <Icon icon={GitPullRequestIcon} size={14} />
-              <span className="ks-btn__label">{t('changes.commit')}</span>
-            </Button>
+            <CardCommitButton
+              repoPath={singleCommitRepo}
+              action={commitAction}
+              onCommit={runCommitAction}
+            />
           )}
         </span>
       </div>
@@ -666,8 +673,8 @@ export const ChangesCard = memo(function ChangesCard({
   if (!themed) return own
   const reviewLabel = t(primaryAction?.kind === 'diff' ? 'changes.review' : 'changes.openInFiles')
   return (
-    <ThemedChanges
-      {...drawn}
+    <ThemedSingleChanges
+      drawn={drawn}
       of={themed}
       review={
         primaryAction && {
@@ -675,17 +682,104 @@ export const ChangesCard = memo(function ChangesCard({
           onPress: () => runPrimaryAction(primaryAction),
         }
       }
-      commit={
-        commitAction && {
-          label: t('changes.commit'),
-          onPress: () => runCommitAction(commitAction),
-        }
-      }
+      commitRepoPath={singleCommitRepo}
+      commitAction={commitAction}
+      onCommit={runCommitAction}
       list={list}
       fallback={own}
     />
   )
 }, sameChangesCardProps)
+
+function ThemedSingleChanges({
+  drawn,
+  of,
+  review,
+  commitRepoPath,
+  commitAction,
+  onCommit,
+  list,
+  fallback,
+}: {
+  drawn: Omit<Parameters<typeof ThemedChanges>[0], 'of' | 'review' | 'commit' | 'list' | 'fallback'>
+  of: Parameters<typeof ThemedChanges>[0]['of']
+  review: Parameters<typeof ThemedChanges>[0]['review']
+  commitRepoPath: string
+  commitAction: TurnChangeCommitAction | null
+  onCommit: (action: TurnChangeCommitAction, commitAction: CommitAction) => void
+  list: Parameters<typeof ThemedChanges>[0]['list']
+  fallback: Parameters<typeof ThemedChanges>[0]['fallback']
+}) {
+  const { t } = useTranslation('git')
+  const status = useGitStore((s) => s.status[commitRepoPath] ?? null)
+  const pr = useGitStore((s) => s.currentPr[commitRepoPath] ?? null)
+  const hostId = hostOfPath(commitRepoPath)
+  const gh = useGitStore((s) => ghStateOf(s, hostId))
+  const glab = useGitStore((s) => glabStateOf(s, hostId, status?.remote?.gitlab))
+  const remembered = useCommitAction(commitRepoPath)
+  const plan = useMemo(
+    () => planCommitActions({ status, pr, gh, glab, remembered }),
+    [status, pr, gh, glab, remembered],
+  )
+  return (
+    <ThemedChanges
+      {...drawn}
+      of={of}
+      review={review}
+      commit={
+        commitAction && {
+          label: commitActionLabel(plan.active, plan.prKind, t, true),
+          onPress: () => onCommit(commitAction, plan.active),
+        }
+      }
+      list={list}
+      fallback={fallback}
+    />
+  )
+}
+
+function CardCommitButton({
+  repoPath,
+  action,
+  inRow = false,
+  ariaLabel,
+  onCommit,
+}: {
+  repoPath: string
+  action: TurnChangeCommitAction
+  inRow?: boolean
+  ariaLabel?: string
+  onCommit: (action: TurnChangeCommitAction, commitAction: CommitAction) => void
+}) {
+  const status = useGitStore((s) => s.status[repoPath] ?? null)
+  const pr = useGitStore((s) => s.currentPr[repoPath] ?? null)
+  const hostId = hostOfPath(repoPath)
+  const gh = useGitStore((s) => ghStateOf(s, hostId))
+  const glab = useGitStore((s) => glabStateOf(s, hostId, status?.remote?.gitlab))
+
+  useEffect(() => {
+    if (!status) refreshGitProject(repoPath)
+  }, [repoPath, status])
+
+  return (
+    <CommitSplitButton
+      projectPath={repoPath}
+      status={status}
+      pr={pr}
+      gh={gh}
+      glab={glab}
+      variant="open"
+      primary
+      inRow={inRow}
+      ariaLabel={ariaLabel}
+      onMenuOpen={() => {
+        if (!status) refreshGitProject(repoPath)
+      }}
+      onAction={(chosen) => onCommit(action, chosen)}
+      onSelect={(chosen) => onCommit(action, chosen)}
+    />
+  )
+}
 
 function ChangeGroupSection({
   group,
@@ -716,7 +810,7 @@ function ChangeGroupSection({
   primaryAction: TurnChangePrimaryAction | null
   commitAction: TurnChangeCommitAction | null
   onPrimaryAction: (action: TurnChangePrimaryAction) => void
-  onCommitAction: (action: TurnChangeCommitAction) => void
+  onCommitAction: (action: TurnChangeCommitAction, commitAction: CommitAction) => void
   deletedOf: (change: TurnChange, repoRoot: string | null) => boolean
   page: (change: TurnChange) => (() => void) | null
 }) {
@@ -777,7 +871,7 @@ function ChangeGroupSection({
                 · {t('changes.groupFiles', { count: group.items.length })}
               </span>
               {groupTotals && (
-                <Counts insertions={groupTotals.insertions} deletions={groupTotals.deletions} />
+                <LineCounts insertions={groupTotals.insertions} deletions={groupTotals.deletions} />
               )}
             </span>
           )}
@@ -804,15 +898,13 @@ function ChangeGroupSection({
             </Button>
           )}
           {commitAction && (
-            <Button
-              className="ks-btn ks-btn--repo ks-btn--solid"
-              aria-label={t('changes.commitRepo', { repo: groupTitle })}
-              title={t('changes.commitShort')}
-              onClick={() => onCommitAction(commitAction)}
-            >
-              <Icon icon={GitPullRequestIcon} size={13} />
-              <span>{t('changes.commitShort')}</span>
-            </Button>
+            <CardCommitButton
+              repoPath={commitAction.repoRoot ?? rowProjectPath}
+              action={commitAction}
+              inRow
+              ariaLabel={t('changes.commitRepo', { repo: groupTitle })}
+              onCommit={onCommitAction}
+            />
           )}
         </span>
       </div>
@@ -853,15 +945,6 @@ function ChangeGroupSection({
         </CollapsibleContent>
       </Collapsible>
     </div>
-  )
-}
-
-function Counts({ insertions, deletions }: { insertions: number; deletions: number }) {
-  return (
-    <span className="ks-changes__counts tabular">
-      <span className="ks-add">+{insertions}</span>
-      <span className="ks-del">−{deletions}</span>
-    </span>
   )
 }
 
@@ -942,7 +1025,7 @@ function ChangeRow({
         <span className="ks-file__dir">{shown.slice(0, cut)}</span>
         {shown.slice(cut)}
       </span>
-      {stats && <Counts insertions={stats.insertions} deletions={stats.deletions} />}
+      {stats && <LineCounts insertions={stats.insertions} deletions={stats.deletions} columns />}
     </CollapsibleTrigger>
   )
   const row = pages ? (

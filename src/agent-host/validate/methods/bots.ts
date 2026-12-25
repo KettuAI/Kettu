@@ -65,6 +65,7 @@ import {
   isBotChannelReplySend,
 } from '@shared/plugin-bot-channels'
 import { memoryDecision } from '../memory'
+import { externalBotValidators } from '../external-bots'
 import { isControlOutcome, isSurfaceAccessDecision } from '@shared/control'
 import type { ValidatorsOf } from './types'
 import type { Platform } from '@shared/platform'
@@ -331,6 +332,7 @@ export function botsValidators(
       }
     },
     'bots.resetMain': (params) => ({ botId: string(fields(params), 'botId', ID_CHARS) }),
+    ...externalBotValidators,
     'bots.newChat': (params) => ({ botId: string(fields(params), 'botId', ID_CHARS) }),
     'bots.prepareChat': (params) => {
       const o = fields(params)
@@ -357,7 +359,7 @@ export function botsValidators(
       const o = fields(params)
       return {
         botId: string(o, 'botId', ID_CHARS),
-        ...(o.agentId === undefined ? {} : { agentId: agentId(o) }),
+        ...(o.agentId === undefined ? {} : botChatStart({ agentId: o.agentId })),
         ...(o.model === undefined
           ? {}
           : { model: o.model === null ? null : string(o, 'model', 200) }),

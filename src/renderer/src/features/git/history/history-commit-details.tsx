@@ -3,28 +3,62 @@ import {
   useCallback,
   useEffect,
   useLayoutEffect,
+  useMemo,
   useRef,
   useState,
+  type MouseEvent,
   type ReactNode,
 } from 'react'
+import {
+  ArrowLeftRightIcon,
+  Copy01Icon,
+  File01Icon,
+  FolderOpenIcon,
+  GitCompareIcon,
+} from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
 import type { BranchGraphCommit, ChangedFile, GitStatus } from '@shared/git'
+import {
+  DropdownMenuItem,
+  DropdownMenuSeparator,
+  DropdownMenuShortcut,
+} from '@renderer/components/ui/dropdown-menu'
 import { Skeleton } from '@renderer/components/ui/skeleton'
 import { Tooltip, TooltipContent, TooltipTrigger } from '@renderer/components/ui/tooltip'
+import {
+  copyFilePathText,
+  hostFilePath,
+  isLocalProject,
+  showFileInManager,
+} from '@renderer/features/files/operations'
+import { Glyph } from '@renderer/features/shell/glyph'
 import { copyOrTell } from '@renderer/lib/clipboard'
 import { fullTime } from '@renderer/lib/format'
+import { fileManagerName } from '@renderer/lib/platform'
 import { cn } from '@renderer/lib/utils'
-import { CommitAuthorAvatar } from '../commit-author-avatar-view'
-import { openChangeDiff } from '../open-change-diff'
+import { openFile } from '@renderer/stores/files'
+import { openChangeDiff, repoFileInProject } from '../open-change-diff'
 import { GitButton } from '../parts/button'
+import { GitContextMenu } from '../parts/context-menu'
+import { focusListRowIfFree, pointAnchor, type PointAnchor } from '../parts/context-menu-anchor'
 import { LineCounts } from '../parts/counts'
 import { GitFileLabel, GitRowMain } from '../parts/list'
 import { gitRowsGlide, moveInGitList } from '../parts/list-rows'
 import { ErrorRow } from '../rows'
 import { useIsShownDiff } from '../shown-diff'
+import { projectRelative } from '../sync'
 import { retryCommit, useCommit } from '../use-git-data'
+import { CommitAuthors } from './commit-authors'
+import { commitPeople } from './commit-authors-model'
 
 const KEPT = { fromPanel: true }
+
+function compactCommitTime(timestampMs: number): string {
+  const date = new Date(timestampMs)
+  const pad = (n: number) => String(n).padStart(2, '0')
+  const mdhm = `${pad(date.getMonth() + 1)}-${pad(date.getDate())} ${pad(date.getHours())}:${pad(date.getMinutes())}`
+  return date.getFullYear() === new Date().getFullYear() ? mdhm : `${date.getFullYear()}-${mdhm}`
+}
 
 export interface HistoryCommitDetailsProps {
   projectPath: string
@@ -66,11 +100,15 @@ export const HistoryCommitDetails = memo(function HistoryCommitDetails({
   style,
   className,
 }: HistoryCommitDetailsProps) {
-  const { t } = useTranslation('git')
+  const { t } = useTranslation(['git', 'files'])
   const details = useCommit(projectPath, commit.oid, true)
   const rootRef = useRef<HTMLDivElement | null>(null)
   const [copied, setCopied] = useState(false)
   const copiedTimer = useRef<ReturnType<typeof setTimeout> | null>(null)
+  const [fileMenu, setFileMenu] = useState<{ file: ChangedFile; anchor: PointAnchor } | null>(null)
+  const [fileMenuOpen, setFileMenuOpen] = useState(false)
+  const repoRoot = status?.repo?.root ?? projectPath
+  const ownerFolder = panelProjectPath ?? projectPath
 
   // Owns its own nested `.kg-list` hover glide so file rows glide independently and hovering
   // commit text fades out the parent commit list's glide fill cleanly.
@@ -113,25 +151,51 @@ export const HistoryCommitDetails = memo(function HistoryCommitDetails({
   }, [commit.oid])
 
   const handleOpenFile = useCallback(
-    (file: ChangedFile) => {
-      if (onSelectFile) {
+    (file: ChangedFile, options?: { preview?: boolean; toWorkingTree?: boolean }) => {
+      if (onSelectFile && !options?.toWorkingTree) {
         onSelectFile(file)
         return
       }
       if (!status?.repo) return
       openChangeDiff(status, file, commit.oid, {
         ...KEPT,
-        preview: true,
+        preview: options?.preview ?? true,
+        ...(options?.toWorkingTree ? { toWorkingTree: true } : {}),
         ...(panelProjectPath && { panelProjectPath }),
       })
     },
     [commit.oid, onSelectFile, panelProjectPath, status],
   )
 
+  const projectFileOf = useCallback(
+    (file: ChangedFile): string | null => {
+      if (file.status === 'deleted') return null
+      return panelProjectPath
+        ? repoFileInProject(repoRoot, panelProjectPath, file.path)
+        : projectRelative(repoRoot, projectPath, file.path)
+    },
+    [panelProjectPath, projectPath, repoRoot],
+  )
+
+  const handleFileContextMenu = useCallback((event: MouseEvent<HTMLElement>, file: ChangedFile) => {
+    event.preventDefault()
+    event.stopPropagation()
+    setFileMenu({ file, anchor: pointAnchor(event.clientX, event.clientY) })
+    setFileMenuOpen(true)
+  }, [])
+
   const subject = details.data?.subject ?? commit.subject
   const body = details.data?.body ?? ''
   const authorName = details.data?.authorName ?? commit.authorName
   const authorEmail = details.data?.authorEmail ?? commit.authorEmail
+  const coAuthors = details.data?.coAuthors ?? commit.coAuthors
+  const people = useMemo(
+    () => commitPeople({ authorName, authorEmail, coAuthors }),
+    [authorEmail, authorName, coAuthors],
+  )
+  const isGitHubRepo = Boolean(
+    status?.remote?.github || (status?.push?.kind === 'remote' && status.push.github),
+  )
   const authoredAt = details.data?.authoredAt ?? commit.authoredAt
   const showFullSubject = variant === 'panel' || subject.length > 48
 
@@ -139,6 +203,7 @@ export const HistoryCommitDetails = memo(function HistoryCommitDetails({
     <div
       ref={setRoot}
       data-history-details={commit.oid}
+      data-menu-open={fileMenuOpen ? '' : undefined}
       onKeyDown={moveInGitList}
       style={variant === 'inline' ? { ...style, paddingInlineStart: graphWidth } : style}
       className={cn(
@@ -173,19 +238,38 @@ export const HistoryCommitDetails = memo(function HistoryCommitDetails({
           </p>
         )}
 
-        <div className="mt-0.5 flex h-6 min-w-0 items-center gap-2 text-small text-tertiary">
-          {authorSlot ?? (
-            <span
-              className="inline-flex min-w-0 items-center gap-1.5"
-              title={authorEmail ? `${authorName} <${authorEmail}>` : authorName}
-            >
-              <CommitAuthorAvatar name={authorName} email={authorEmail} size={20} />
-              <span className="min-w-0 truncate">{authorName}</span>
-            </span>
+        <div
+          className={cn(
+            'flex h-6 min-w-0 items-center gap-2 text-small text-tertiary',
+            variant === 'panel' ? 'mt-2' : 'mt-0.5',
           )}
-          <span className="flex-1" />
+        >
+          {authorSlot ? (
+            <>
+              {authorSlot}
+              <span className="flex-1" />
+            </>
+          ) : (
+            <CommitAuthors
+              people={people}
+              size={20}
+              mode="details"
+              projectPath={projectPath}
+              commitOid={commit.oid}
+              onRemote={commit.onRemote}
+              isGitHubRepo={isGitHubRepo}
+              ringSurface={variant === 'panel' ? 'bar' : 'surface'}
+              focusable
+              className="min-w-0 flex-1"
+            />
+          )}
           {variant === 'panel' && (
-            <span className="shrink-0 text-caption tabular">{fullTime(authoredAt)}</span>
+            <span
+              className="shrink-0 text-caption whitespace-nowrap tabular"
+              title={fullTime(authoredAt)}
+            >
+              {compactCommitTime(authoredAt)}
+            </span>
           )}
           <Tooltip>
             <TooltipTrigger
@@ -239,11 +323,75 @@ export const HistoryCommitDetails = memo(function HistoryCommitDetails({
                 explicitSelected={selectedFilePath === file.path}
                 usePanelSelection={selectedFilePath !== null || onSelectFile !== undefined}
                 onOpen={() => handleOpenFile(file)}
+                onContextMenu={handleFileContextMenu}
               />
             ))}
           </div>
         )}
       </div>
+
+      {fileMenu && (
+        <GitContextMenu
+          open={fileMenuOpen}
+          anchor={fileMenu.anchor}
+          finalFocus={() =>
+            focusListRowIfFree(() =>
+              rootRef.current?.querySelector<HTMLElement>(
+                `[data-history-file="${CSS.escape(fileMenu.file.path)}"] .kg-row__main`,
+              ),
+            )
+          }
+          onOpenChange={setFileMenuOpen}
+          onClosed={() => setFileMenu(null)}
+        >
+          <DropdownMenuItem onClick={() => handleOpenFile(fileMenu.file, { preview: false })}>
+            <Glyph icon={GitCompareIcon} size={14} />
+            <span className="min-w-0 flex-1 truncate">{t('pane.changes.openDiff')}</span>
+            <DropdownMenuShortcut>↩</DropdownMenuShortcut>
+          </DropdownMenuItem>
+          {status?.repo && (
+            <DropdownMenuItem
+              onClick={() => handleOpenFile(fileMenu.file, { preview: false, toWorkingTree: true })}
+            >
+              <Glyph icon={ArrowLeftRightIcon} size={14} />
+              <span className="min-w-0 flex-1 truncate">
+                {t('pane.history.menu.compareWorkingTree')}
+              </span>
+            </DropdownMenuItem>
+          )}
+          {(() => {
+            const rel = projectFileOf(fileMenu.file)
+            return rel !== null ? (
+              <DropdownMenuItem onClick={() => openFile(ownerFolder, rel, null, KEPT)}>
+                <Glyph icon={File01Icon} size={14} />
+                <span className="min-w-0 flex-1 truncate">{t('pane.changes.openInFiles')}</span>
+              </DropdownMenuItem>
+            ) : null
+          })()}
+          <DropdownMenuSeparator />
+          <DropdownMenuItem
+            onClick={() => copyFilePathText(hostFilePath(repoRoot, fileMenu.file.path))}
+          >
+            <Glyph icon={Copy01Icon} size={14} />
+            <span className="min-w-0 flex-1 truncate">{t('files:tree.copyPath')}</span>
+          </DropdownMenuItem>
+          {isLocalProject(repoRoot) && fileMenu.file.status !== 'deleted' && (
+            <DropdownMenuItem
+              onClick={() =>
+                showFileInManager(hostFilePath(repoRoot, fileMenu.file.path), {
+                  projectPath: repoRoot,
+                  relativePath: fileMenu.file.path,
+                })
+              }
+            >
+              <Glyph icon={FolderOpenIcon} size={14} />
+              <span className="min-w-0 flex-1 truncate">
+                {t('files:preview.showIn', { name: fileManagerName() })}
+              </span>
+            </DropdownMenuItem>
+          )}
+        </GitContextMenu>
+      )}
     </div>
   )
 })
@@ -255,6 +403,7 @@ const HistoryCommitFileRow = memo(function HistoryCommitFileRow({
   explicitSelected,
   usePanelSelection,
   onOpen,
+  onContextMenu,
 }: {
   file: ChangedFile
   commitOid: string
@@ -262,6 +411,7 @@ const HistoryCommitFileRow = memo(function HistoryCommitFileRow({
   explicitSelected: boolean
   usePanelSelection: boolean
   onOpen: () => void
+  onContextMenu: (event: MouseEvent<HTMLElement>, file: ChangedFile) => void
 }) {
   const { t } = useTranslation('git')
   const shown = useIsShownDiff({
@@ -275,6 +425,7 @@ const HistoryCommitFileRow = memo(function HistoryCommitFileRow({
       data-history-file={file.path}
       aria-current={selected || undefined}
       data-selected={selected || undefined}
+      onContextMenu={(event) => onContextMenu(event, file)}
       className="kg-row"
     >
       <GitRowMain

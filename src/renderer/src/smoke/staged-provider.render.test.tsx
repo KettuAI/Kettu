@@ -1,11 +1,13 @@
 import { act, cleanup, render } from '@testing-library/react'
 import { MotionGlobalConfig } from 'motion/react'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
-import type { AgentId, SessionProviderView, SessionView } from '@shared/thread'
+import type { AgentId, ConfigOption, SessionProviderView, SessionView } from '@shared/thread'
 import { TooltipProvider } from '@renderer/components/ui/tooltip'
 import { Composer } from '@renderer/features/session/composer/composer'
 import { clearDraft, writeDraft } from '@renderer/features/session/composer/drafts'
 import { applyLanguage } from '@renderer/lib/i18n'
+import { useAgentOptionsStore } from '@renderer/stores/agent-options'
+import { useAgentProvidersStore } from '@renderer/stores/agent-providers'
 import {
   dropStagedSwitch,
   setPendingSwitch,
@@ -28,14 +30,14 @@ let calls: { method: string; params: unknown }[] = []
 const sent = () =>
   calls.map((call) => call.method).filter((m) => /^sessions\.(queue|switchAgent)$/.test(m))
 
-function setSession(changes: Partial<SessionView>): void {
+function setSession(changes: Partial<SessionView>, order: string[] = []): void {
   useThreadsStore.setState(
     () =>
       ({
         replicas: {
           [SESSION]: {
             state: {
-              order: [],
+              order,
               byId: {},
               session: {
                 id: SESSION,
@@ -111,6 +113,8 @@ afterEach(() => {
   cleanup()
   dropStagedSwitch(SESSION)
   clearDraft(SESSION)
+  useAgentOptionsStore.setState({ loaded: false, byId: {}, hosts: {}, firstReads: {} })
+  useAgentProvidersStore.setState({ byHost: {} })
 })
 
 describe('the last choice of a provider wins (#9781)', () => {
@@ -141,5 +145,62 @@ describe('the last choice of a provider wins (#9781)', () => {
     expect(useAgentSwitchStore.getState()).toMatchObject({ pending: {}, providers: {} })
     await pressSend()
     expect(sent()).toEqual(['sessions.queue'])
+  })
+})
+
+describe('handoff to the own account (#11264)', () => {
+  it('sends the chosen model value while keeping its display name in the notice', async () => {
+    const modelOption: ConfigOption = {
+      id: 'model',
+      name: 'Model',
+      category: 'model',
+      type: 'select',
+      value: 'gpt-5.8-codex',
+      choices: [
+        { value: 'gpt-5.8-codex', name: 'GPT-5.8 Codex' },
+        { value: 'gpt-5.9-codex', name: 'GPT-5.9 Codex' },
+      ],
+    }
+    useAgentOptionsStore.setState({
+      loaded: true,
+      byId: {
+        [CODEX]: {
+          agentId: CODEX,
+          config: [modelOption],
+          remembered: {},
+          levels: {},
+          observedAt: 1,
+        },
+      },
+    })
+    useAgentProvidersStore.setState({
+      byHost: { __local__: { providers: [], configs: {}, loaded: true, loading: false } },
+    })
+    setSession({ provider: DEEPSEEK, config: [modelOption] }, ['u1'])
+
+    await open()
+    await act(async () => {
+      document.querySelector<HTMLButtonElement>('.ui-mdpc__trigger')!.click()
+    })
+    const choice = [...document.querySelectorAll<HTMLElement>('[role="option"]')].find((el) =>
+      el.getAttribute('aria-label')?.startsWith('GPT-5.9 Codex'),
+    )
+    expect(choice).toBeDefined()
+    await act(async () => {
+      choice!.click()
+    })
+
+    const noticeText = [...document.querySelectorAll('[role="status"]')]
+      .map((el) => el.textContent ?? '')
+      .join('\n')
+    expect(noticeText).toContain('GPT-5.9 Codex')
+    expect(noticeText).not.toContain('gpt-5.9-codex')
+
+    await pressSend()
+    expect(sent()).toEqual(['sessions.switchAgent'])
+    expect(calls.at(-1)?.params).toMatchObject({
+      provider: null,
+      options: { model: 'gpt-5.9-codex' },
+    })
   })
 })

@@ -76,7 +76,7 @@ function flattenHunkLines(fileDiff: FileDiffMetadata): AnnotatedDiffLine[] {
   return out
 }
 
-function findHunkForRange(
+export function findHunkForRange(
   fileDiff: FileDiffMetadata,
   start: number,
   end: number,
@@ -229,6 +229,62 @@ function lineSpan(rows: readonly SelectedRow[], side: SelectionSide): [number, n
     span = span ? [span[0], last] : [first, last]
   }
   return span
+}
+
+/**
+ * Extracts a structured `PreviewChatContextInput` for the `changeIndex`-th change run of
+ * `fileDiff` (matching `diffChanges(fileDiff).list[changeIndex]`), carrying both removed and added
+ * lines and exact line numbers even for partial patches.
+ */
+export function extractDiffChangeContext(
+  fileDiff: FileDiffMetadata,
+  changeIndex: number,
+  displayPath: string,
+): PreviewChatContextInput | null {
+  if (changeIndex < 0) return null
+  let index = 0
+  for (const hunk of fileDiff.hunks) {
+    const firstDeletion = hunk.deletionStart + (hunk.deletionCount === 0 ? 1 : 0)
+    const firstAddition = hunk.additionStart + (hunk.additionCount === 0 ? 1 : 0)
+    for (const block of hunk.hunkContent) {
+      if (block.type !== 'change') continue
+      if (index !== changeIndex) {
+        index++
+        continue
+      }
+      const deletionStart = firstDeletion + block.deletionLineIndex - hunk.deletionLineIndex
+      const additionStart = firstAddition + block.additionLineIndex - hunk.additionLineIndex
+      const rows: string[] = []
+      for (let i = 0; i < block.deletions; i++) {
+        rows.push(`-${stripLineEnd(fileDiff.deletionLines[block.deletionLineIndex + i] ?? '')}`)
+      }
+      for (let i = 0; i < block.additions; i++) {
+        rows.push(`+${stripLineEnd(fileDiff.additionLines[block.additionLineIndex + i] ?? '')}`)
+      }
+      const lines: [number, number] | null =
+        block.additions > 0
+          ? [additionStart, additionStart + block.additions - 1]
+          : block.deletions > 0
+            ? [deletionStart, deletionStart + block.deletions - 1]
+            : null
+      const diffSide: PreviewChatDiffSide =
+        block.additions > 0 && block.deletions > 0
+          ? 'mixed'
+          : block.additions > 0
+            ? 'additions'
+            : 'deletions'
+      return {
+        path: displayPath,
+        name: nameOf(displayPath),
+        kind: 'diff',
+        lines,
+        diffSide,
+        hunkHeader: hunkHeader(hunk),
+        text: rows.join('\n'),
+      }
+    }
+  }
+  return null
 }
 
 /**

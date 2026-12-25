@@ -504,10 +504,11 @@
       "legacyDockPinTitle": "退出后若恢复默认图标，请重新固定到程序坞",
       "legacyDockPinHint": "当前程序坞固定项来自旧版本，系统未启用图标插件。右键程序坞中的 Kettu → 选项 → 取消勾选「在程序坞中保留」，再重新固定即可生效。",
       "recheckDockPin": "重新检测",
-      "keywords": "应用图标 图标 程序坞 任务栏 窗口 标志 app icon dock taskbar kettu 墨黑 素纸 扁平橙 叠纸黑 叠纸白 折纸 origami 暖杏 雪夜 松青 靛蓝 玫红",
+      "keywords": "应用图标 图标 程序坞 任务栏 窗口 标志 app icon dock taskbar kettu 墨黑 素纸 扁平橙 叠纸黑 叠纸白 折纸 origami 暖杏 雪夜 松青 靛蓝 玫红 卷尾狐 curled 暖橙 夜橙 白狐 墨狐",
       "groups": {
         "classic": "经典",
-        "origami": "折纸"
+        "origami": "折纸",
+        "curled": "卷尾狐"
       },
       "options": {
         "kettu": "Kettu",
@@ -524,7 +525,11 @@
         "origami-night": "折纸雪夜",
         "origami-sage": "折纸松青",
         "origami-indigo": "折纸靛蓝",
-        "origami-rose": "折纸玫红"
+        "origami-rose": "折纸玫红",
+        "curled-warm": "卷尾暖橙",
+        "curled-night": "卷尾夜橙",
+        "curled-snow": "卷尾白狐",
+        "curled-ink": "卷尾墨狐"
       }
     },
     "trayIcon": {
@@ -1143,15 +1148,10 @@
       "local": "Kettu 没能在浏览器中打开登录页面。"
     },
     "plainText": "此系统没有钥匙串，登录信息会以不加密的方式保存。",
-    "plan": {
-      "name": "档位",
-      "description": "档位决定能同时登录几台设备、账号有多少云端存储。",
-      "keywords": "档位 套餐 免费 专业版 上限"
-    },
     "devices": {
       "name": "设备",
       "description": "登录着这个账号的应用和 daemon。在官网登出一台，就能在别处登录。",
-      "keywords": "设备 客户端 电脑 登录 上限",
+      "keywords": "设备 客户端 电脑 登录 套餐 上限",
       "used": "{{used}} / {{limit}}",
       "manage": "管理设备"
     },
@@ -1327,6 +1327,7 @@
       "url": "URL",
       "noProxyFor": "不使用代理的地址",
       "invalid": "请输入 URL，例如 http://127.0.0.1:8899",
+      "pathQueryFragment": "代理地址不能包含路径、查询参数或片段。请只填写协议、主机和端口，例如 http://127.0.0.1:8899。",
       "socksCredentials": "Electron 不支持带用户名密码的 SOCKS 代理。请改用 HTTP/HTTPS 代理、「跟随全局」/「不使用代理」，或本地无认证 SOCKS 桥接。",
       "draftNote": "填入有效代理 URL 后立即生效，仅作用于内置浏览器。",
       "customActiveNote": "仅作用于内置浏览器会话分区，保存后即时生效；本地开发服务器与回环地址仍保持直连。",
@@ -1557,6 +1558,7 @@
         "overriddenCustom": "内置浏览器当前已使用独立自定义代理（{{url}}），此开关暂不生效。可在下方的<link>内置浏览器代理</link>中调整。"
       },
       "invalid": "请输入 URL，例如 http://proxy.example.com:8080",
+      "pathQueryFragment": "代理地址不能包含路径、查询参数或片段。请只填写协议、主机和端口，例如 http://proxy.example.com:8080。",
       "socksCredentials": "Electron 不支持带用户名密码的 SOCKS 代理，会导致账号登录态刷新失败与手机远程中继断连。请改用「跟随环境与系统」、HTTP/HTTPS 代理，或本地无认证 SOCKS 桥接。",
       "environmentNote": "填入 URL 前，将优先使用环境变量代理，未设置时跟随系统代理。",
       "browserFollowNote": "内置浏览器默认跟随系统代理；如需单独指定或关闭浏览器代理，请使用下方的<link>内置浏览器代理</link>。",
@@ -1867,6 +1869,7 @@
       "url": "URL",
       "noProxyFor": "不使用代理的地址",
       "invalid": "请输入 URL，例如 http://proxy.example.com:8080",
+      "pathQueryFragment": "代理地址不能包含路径、查询参数或片段。请只填写协议、主机和端口，例如 http://proxy.example.com:8080。",
       "socksCredentials": "不支持带用户名密码的 SOCKS 代理。请改用 HTTP/HTTPS 代理、「跟随全局」/「不使用代理」，或本地无认证 SOCKS 桥接。",
       "draftNote": "填入有效代理 URL 后保存，在该智能体下次启动时生效。",
       "customActiveNote": "仅作用于这个智能体，在下次启动时生效；本机回环地址始终保持直连。",
@@ -3295,7 +3298,7 @@
       "signed_out": "这个配对码要经 Kettu 中继连那台电脑，需要 Kettu 账号。先在设置 › 账号里登录，再试一次。",
       "self": "这是本机自己的配对码。要让别的设备连这台电脑，在那台设备上扫码或粘贴。",
       "other_host": "这个配对链接属于另一台电脑，不是 {{name}}。请在 {{name}} 上打开添加设备，粘贴那里的链接。",
-      "device_limit": "这个账号的设备数已达上限。请先登出一台不再使用的设备或升级套餐，然后再试。",
+      "device_limit": "这个账号的设备数已达上限。请先登出一台不再使用的设备，然后再试。",
       "update_client": "这台电脑的 Kettu 太旧，连不了那台电脑。更新 Kettu 后再试。",
       "update_host": "那台电脑上的 Kettu 太旧，这台电脑连不了。在那台电脑上更新 Kettu 后再试。",
       "retry": "重试",
@@ -6095,9 +6098,6 @@
   },
   "sync": {
     "keywords": "云同步 端到端 加密 e2ee 恢复码 主密钥 门禁 冲突 快照 回滚 配置 主题 skills mcp workflows 命令 角色 插件 bot routines ssh API sync recovery vault",
-    "badges": {
-      "pro": "Pro"
-    },
     "age": {
       "justNow": "刚刚",
       "minutesAgo": "{{count}} 分钟前",
@@ -6252,9 +6252,9 @@
     },
     "backend": {
       "group": "存储后端与在线热推",
-      "description": "默认内置官方零知识加密云库（Free 免费 1 GB / Pro 20 GB），也可直接选用你自己的自建 Relay 或第三方存储插件。",
+      "description": "默认内置官方零知识加密云库（所有账号免费使用），也可直接选用你自己的自建 Relay 或第三方存储插件。",
       "storageName": "离线密文存储后端",
-      "storageDesc": "官方零知识加密 R2 存储，Free（1 GB）与 Pro（20 GB）账号均免费开放使用。",
+      "storageDesc": "官方零知识加密 R2 存储，所有账号均可免费使用。",
       "ownRelayStorageDesc": "将端到端加密密文直接存到你自己的自建 kettu-relay，无需登录官方账号，完全本地自主。",
       "manageRelay": "中继设置",
       "pluginStorageDesc": "使用已选第三方存储后端插件保存端到端加密密文，不依赖官方云端存储。",
@@ -6312,10 +6312,8 @@
     },
     "free": {
       "heroGroup": "登录或选择存储后端",
-      "proTitle": "端到端加密云同步现已向所有账号免费开放",
-      "proDesc": "登录即可启用 Kettu Cloud 零知识加密云库（Free 1 GB / Pro 20 GB），也可直接使用下方的自建 Relay 或第三方存储后端插件。",
       "signedOutTitle": "登录免费启用 Kettu Cloud 云同步，或选用自建存储后端",
-      "signedOutDesc": "配置同步需要先启用存储后端：登录 Kettu 账号即可免费使用 Kettu Cloud 端到端加密云同步（Free 1 GB / Pro 20 GB），或在本地模式下配置自建 Relay、第三方存储后端插件（Git / WebDAV / S3）。",
+      "signedOutDesc": "配置同步需要先启用存储后端：登录 Kettu 账号即可免费使用 Kettu Cloud 端到端加密云同步，或在本地模式下配置自建 Relay、第三方存储后端插件（Git / WebDAV / S3）。",
       "signInAction": "登录 Kettu 账号",
       "useOwnRelay": "使用自建 Relay 同步",
       "upgradePro": "管理存储空间",
@@ -6457,6 +6455,7 @@
       "sessions": "会话",
       "composer": "输入框",
       "terminal": "终端",
+      "git": "Git",
       "inApp": "应用内"
     },
     "global": {
@@ -6555,6 +6554,22 @@
       "toggleTerminal": {
         "name": "显示或隐藏终端",
         "description": "展开或收起当前工作区的内置终端。"
+      },
+      "gitCommit": {
+        "name": "提交",
+        "description": "Git 窗格获得焦点时，提交已勾选的改动。"
+      },
+      "gitCommitAndPush": {
+        "name": "提交并推送",
+        "description": "Git 窗格获得焦点时，提交已勾选的改动并推送。"
+      },
+      "gitNextChange": {
+        "name": "下一处改动",
+        "description": "在打开的对比标签页跳到下一处改动，到头后切到下一个文件。"
+      },
+      "gitPreviousChange": {
+        "name": "上一处改动",
+        "description": "在打开的对比标签页跳到上一处改动，到头后切到上一个文件。"
       }
     },
     "builtin": {
@@ -6823,8 +6838,9 @@
       "titleTooLong": "角色名称不能超过 {{max}} 个字符。",
       "slugLabel": "标识（slug）",
       "slugPlaceholder": "例如：code-reviewer",
-      "slugHint": "保存路径：marketplace/roles/{{file}}",
+      "slugHint": "保存路径：{{path}}",
       "slugRequired": "请填写角色标识（slug）。",
+      "slugInvalidStart": "标识（slug）要以字母或数字开头。",
       "slugInvalid": "仅支持 1–64 位字母、数字、点、下划线或连字符，且不能包含“..”。",
       "slugExists": "已存在同名 slug 的自定义角色。",
       "descriptionLabel": "简介",

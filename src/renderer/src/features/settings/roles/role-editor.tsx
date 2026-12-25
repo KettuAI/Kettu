@@ -5,7 +5,6 @@ import { UserStar01Icon } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
 import { useShallow } from 'zustand/react/shallow'
 import type { EditableKettuRole } from '@shared/agent-host'
-import { resolveModelDisambiguators } from '@shared/provider-model-display'
 import {
   ROLE_DESCRIPTION_CHARS,
   ROLE_FILE_BYTES,
@@ -21,6 +20,7 @@ import {
   roleDraftFields,
   roleMarkdownBytes,
   roleSaveParams,
+  roleSlugError,
   slugifyRoleTitle,
   validRoleSlug,
   validateRoleDraft,
@@ -43,20 +43,32 @@ import {
 import { toast } from '@renderer/components/ui/toast'
 import { SheetTextarea } from '@renderer/components/ui/themed-field'
 import { UnsavedDot } from '@renderer/components/unsaved-prompt'
-import { rawChoiceModelId } from '@renderer/features/session/composer/model-list'
+import { listedOrigins } from '@renderer/features/agents/model-origins'
+import { modelLists, nameParts } from '@renderer/features/session/composer/model-list'
 import { isSelect } from '@renderer/features/session/composer/options'
-import { menuAgents } from '@renderer/features/session/new-session/start-options'
+import {
+  menuAgents,
+  resolveProviderChoiceLabel,
+} from '@renderer/features/session/new-session/start-options'
 import { errorMessage } from '@renderer/lib/host'
 import { isMod } from '@renderer/lib/platform'
 import { isShortcutRecordingActive } from '@renderer/lib/shortcuts'
 import { optionsOn, useAgentOptionsStore } from '@renderer/stores/agent-options'
+import { useHostModelProviders } from '@renderer/stores/agent-providers'
 import { agentsOn, usableAgents, useAgentsStore } from '@renderer/stores/agents'
 import { useHostScope } from '@renderer/stores/host-scope'
 import { loadKettuRoles } from '@renderer/stores/kettu-roles'
 import { runWithoutUnsavedGuard, useUnsavedGuard } from '@renderer/stores/unsaved-guard'
 import { settingsBack, useViewStore } from '@renderer/stores/view'
 import { useLevelName } from '@renderer/features/session/composer/level-name'
-import { ControlError, DangerButton, SetButton, SetInput, SettingSelect } from '../controls'
+import {
+  ControlError,
+  DangerButton,
+  MiddlePath,
+  SetButton,
+  SetInput,
+  SettingSelect,
+} from '../controls'
 import { Group, ItemPageHeader } from '../rows'
 import {
   ROLE_EDITOR_ITEM_COPY_PREFIX,
@@ -68,6 +80,7 @@ import {
 } from './role-templates'
 
 const FALLBACK_EFFORTS = ['low', 'medium', 'high', 'xhigh', 'max'] as const
+const SLOT = '\uE001'
 
 function pickUniqueCopySlug(base: string, taken: ReadonlySet<string>): string {
   const cleaned = validRoleSlug(base) ? base : 'custom-role'
@@ -267,19 +280,24 @@ export function RoleEditorPage({
     return (opt?.choices ?? []).filter((c) => !c.shownAs || c.value === model)
   }, [selectedAgentOptions, model])
 
-  const modelDisambiguators = useMemo(
-    () =>
-      resolveModelDisambiguators(
-        modelChoices.map((choice) => ({
-          key: choice.value,
-          displayName: choice.name,
-          modelId: rawChoiceModelId(choice),
-          sourceId: choice.group ?? '',
-          sourceName: choice.group ?? '',
-        })),
-      ),
-    [modelChoices],
-  )
+  const { providers } = useHostModelProviders(hostId)
+  // A role's file may name a provider's model, which the agent's own list leaves out.
+  const unlisted = resolveProviderChoiceLabel(model, providers)
+  const account = agents.find((status) => status.id === agent)?.account
+  const modelItems = useMemo(() => {
+    const lists = modelLists(modelChoices, undefined)
+    const origins = listedOrigins({ lists, account, ownName: '' })
+    return modelChoices.map((choice) => {
+      const read = lists.all.find(({ value }) => value === choice.value)
+      const origin = origins.get(choice.value)
+      return {
+        value: choice.value,
+        label: read ? nameParts(read).name : choice.name,
+        ...(origin?.lead ? { lead: origin.lead } : {}),
+        ...(origin?.line ? { hint: origin.line } : {}),
+      }
+    })
+  }, [modelChoices, account])
 
   const effortChoices = useMemo<readonly { value: string; name: string }[]>(() => {
     const byModel = model ? selectedAgentOptions?.levels?.[model] : undefined
@@ -311,6 +329,11 @@ export function RoleEditorPage({
 
   const previewBytes = useMemo(() => roleMarkdownBytes(preview), [preview])
   const trimmedSlug = slug.trim()
+  const roleFileName = `${trimmedSlug || 'my-role'}.md`
+  const roleFilePath = `marketplace/roles/${roleFileName}`
+  const [slugHintBefore = '', slugHintAfter = ''] = t('roles.editor.slugHint', {
+    path: SLOT,
+  }).split(SLOT)
   const titleError =
     countRoleChars(normalizeRoleOneLine(title)) > ROLE_TITLE_CHARS
       ? t('roles.editor.titleTooLong', { max: ROLE_TITLE_CHARS })
@@ -320,10 +343,13 @@ export function RoleEditorPage({
       ? t('roles.editor.descriptionTooLong', { max: ROLE_DESCRIPTION_CHARS })
       : null
   const slugConflict = hasRoleSlugConflict(trimmedSlug, existingUserSlugs, effectivePreviousSlug)
+  const slugFormatError = trimmedSlug ? roleSlugError(trimmedSlug) : null
   const slugError = !trimmedSlug
     ? null
-    : !validRoleSlug(trimmedSlug)
-      ? t('roles.editor.slugInvalid')
+    : slugFormatError !== null
+      ? slugFormatError === 'slugInvalidStart'
+        ? t('roles.editor.slugInvalidStart')
+        : t('roles.editor.slugInvalid')
       : slugConflict
         ? t('roles.editor.slugExists')
         : null
@@ -598,10 +624,12 @@ export function RoleEditorPage({
               {slugError ? (
                 <span className="kro-field__error">{slugError}</span>
               ) : (
-                <span className="kro-field__hint">
-                  {t('roles.editor.slugHint', {
-                    file: `${trimmedSlug || 'my-role'}.md`,
-                  })}
+                <span className="kro-field__hint kro-field__hint--path" title={roleFilePath}>
+                  {slugHintBefore && (
+                    <span className="kro-field__hint-affix">{slugHintBefore}</span>
+                  )}
+                  <MiddlePath path={roleFilePath} />
+                  {slugHintAfter && <span className="kro-field__hint-affix">{slugHintAfter}</span>}
                 </span>
               )}
             </label>
@@ -657,16 +685,15 @@ export function RoleEditorPage({
                   fullWidth
                   options={[
                     { value: '', label: t('roles.editor.followAgentDefault') },
-                    ...modelChoices.map((choice) => {
-                      const detail = modelDisambiguators.get(choice.value)
-                      return {
-                        value: choice.value,
-                        label: choice.name,
-                        ...(detail ? { meta: detail, hint: detail } : {}),
-                      }
-                    }),
+                    ...modelItems,
                     ...(model && !modelChoices.some((c) => c.value === model)
-                      ? [{ value: model, label: model }]
+                      ? [
+                          {
+                            value: model,
+                            label: unlisted?.modelName ?? model,
+                            ...(unlisted ? { lead: unlisted.origin, hint: unlisted.origin } : {}),
+                          },
+                        ]
                       : []),
                   ]}
                   onChange={(next) => {
@@ -780,7 +807,7 @@ export function RoleEditorPage({
 
       <Group
         label={t('roles.editor.previewTitle')}
-        actions={<code className="k-code">{`${trimmedSlug || 'my-role'}.md`}</code>}
+        actions={<MiddlePath as="code" path={roleFileName} className="k-code" />}
       >
         <div className="k-row">
           <div className="k-block">

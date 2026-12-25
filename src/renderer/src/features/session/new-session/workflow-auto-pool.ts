@@ -1,4 +1,5 @@
 import { useMemo } from 'react'
+import { useTranslation } from 'react-i18next'
 import { useShallow } from 'zustand/react/shallow'
 import { resolveAgentProviderState } from '@shared/agent-availability'
 import {
@@ -16,7 +17,12 @@ import {
   type Workflow,
   type WorkflowSettings,
 } from '@shared/workflow'
-import { resolveProviderModelName } from '@renderer/features/session/composer/model-list'
+import { listedOrigins, providerModelOrigin } from '@renderer/features/agents/model-origins'
+import {
+  modelLists,
+  nameParts,
+  resolveProviderModelName,
+} from '@renderer/features/session/composer/model-list'
 import { agentKey, optionsOn, useAgentOptionsStore } from '@renderer/stores/agent-options'
 import {
   clearedBoundProvidersFor,
@@ -33,7 +39,10 @@ export type PoolCandidateStatus = 'ok' | 'disabled' | 'removed' | 'not_allowed' 
 
 export interface CandidateModelEntry {
   value: string
+  /** The model's name alone. */
   name: string
+  /** Where it comes from, beside its name in the agent's list and before it in one line. */
+  origin?: { line: string; lead: string }
   custom: boolean
 }
 
@@ -63,8 +72,9 @@ export function useAutoPoolCatalog(hostId: string | null): {
   catalog: AgentPoolCatalog[]
   settings: WorkflowSettings | null
   statusOf: (candidate: AutoModelCandidate) => PoolCandidateStatus
-  modelLabel: (agentId: AgentId, model: string) => string
+  modelLabel: (agentId: AgentId, model: string) => { origin: string; name: string }
 } {
+  const { t } = useTranslation('composer')
   const { settings } = useHostWorkflows(hostId)
   const scope = hostId === null ? LOCAL_SCOPE : hostScope(hostId)
   const { order, byId } = useAgentsStore(useShallow((s) => agentsOn(s, hostId)))
@@ -93,21 +103,32 @@ export function useAutoPoolCatalog(hostId: string | null): {
       const providerConfig = hostProviderConfigs[agent.id]
       const { officialDisabled } = resolveAgentProviderState(agent, hostProviderState)
       const modelOpt = entry?.config.find((o) => o.category === 'model' && o.type === 'select')
-      const discovered: CandidateModelEntry[] = officialDisabled
+      const own = officialDisabled
         ? []
-        : (modelOpt?.choices ?? [])
-            .filter((choice) => !isKettuManagedModelChoice(choice))
-            .map((choice) => ({
-              value: choice.value,
-              name: choice.name || choice.value,
-              custom: false,
-            }))
+        : (modelOpt?.choices ?? []).filter((choice) => !isKettuManagedModelChoice(choice))
+      const lists = modelLists(own, undefined)
+      const bound = usableBoundProvidersFor(agent.harnessId, providerConfig, hostProviders)
+      const origins = listedOrigins({
+        lists,
+        account: agent.account,
+        ownName: t('providers.officialGroup'),
+        bound,
+      })
+      const originOf = (value: string) => {
+        const origin = origins.get(value)
+        return origin ? { origin } : {}
+      }
+      const discovered: CandidateModelEntry[] = own.map((choice) => {
+        const read = lists.all.find(({ value }) => value === choice.value)
+        return {
+          value: choice.value,
+          name: read ? nameParts(read).name : choice.name || choice.value,
+          ...originOf(read ? choice.value : (choice.shownAs ?? choice.value)),
+          custom: false,
+        }
+      })
       const providerEntries: CandidateModelEntry[] = []
-      for (const { provider, binding } of usableBoundProvidersFor(
-        agent.harnessId,
-        providerConfig,
-        hostProviders,
-      )) {
+      for (const { provider, binding } of bound) {
         const candidates = offeredProviderModels(provider)
         const list =
           candidates.length > 0
@@ -116,9 +137,11 @@ export function useAutoPoolCatalog(hostId: string | null): {
               ? [{ id: binding.mainModel.trim(), name: binding.mainModel.trim() }]
               : []
         for (const m of list) {
+          const value = encodeProviderModelChoice(provider.id, m.id)
           providerEntries.push({
-            value: encodeProviderModelChoice(provider.id, m.id),
-            name: `${provider.name} · ${resolveProviderModelName(m.id, m.name)}`,
+            value,
+            name: resolveProviderModelName(m.id, m.name, lists.all),
+            ...originOf(value),
             custom: false,
           })
         }
@@ -160,6 +183,7 @@ export function useAutoPoolCatalog(hostId: string | null): {
     hostProviders,
     hostProviderConfigs,
     hostProviderState,
+    t,
   ])
 
   const statusOf = useMemo(() => {
@@ -185,10 +209,10 @@ export function useAutoPoolCatalog(hostId: string | null): {
   }, [catalog, byId, options, customModels])
 
   const modelLabel = useMemo(() => {
-    const map = new Map<string, string>()
+    const map = new Map<string, { origin: string; name: string }>()
     for (const item of catalog) {
       for (const m of item.models) {
-        map.set(`${item.agentId}\0${m.value}`, m.name)
+        map.set(`${item.agentId}\0${m.value}`, { origin: m.origin?.lead ?? '', name: m.name })
       }
     }
     return (agentId: AgentId, model: string) => {
@@ -198,10 +222,12 @@ export function useAutoPoolCatalog(hostId: string | null): {
       if (decoded) {
         const provider = hostProviders.find((p) => p.id === decoded.providerId)
         const entry = provider?.models.find((m) => m.id === decoded.modelId)
-        const display = resolveProviderModelName(decoded.modelId, entry?.name)
-        return provider ? `${provider.name} · ${display}` : display
+        return {
+          origin: providerModelOrigin(hostProviders, decoded),
+          name: resolveProviderModelName(decoded.modelId, entry?.name),
+        }
       }
-      return model
+      return { origin: '', name: model }
     }
   }, [catalog, hostProviders])
 

@@ -23,10 +23,11 @@ import {
   saveDeleteBranch,
   saveMergeMethod,
 } from '../merge-method'
-import { nextStepOf, readyToMerge } from '../next-step'
+import { resolvePullRequestMergeOffer } from '../next-step'
 import { GitBar } from '../parts/bar'
 import { GitButton } from '../parts/button'
 import { gitButtonClass } from '../parts/button-class'
+import { GIT_MENU_CLASS } from '../parts/menu'
 import { runStep } from '../steps'
 import type { MergeState } from '../use-merge-state'
 
@@ -85,19 +86,12 @@ export function PrMergeDock({
     )
   }
 
-  if (!readyToMerge(pr, merge.blocker)) return null
-  if (nextStepOf(status, pr, null, merge.blocker).kind !== 'merge') return null
-
-  const { options, running: merging, blocker } = merge
-  const methods = options?.methods ?? []
+  const { options } = merge
   const currentChosenMethod = chosenMethod?.url === pr.url ? chosenMethod.method : null
-  const preferred = [currentChosenMethod, savedMergeMethod(pr), options?.defaultMethod ?? null]
-  const method = preferred.find((one) => one !== null && methods.includes(one)) ?? null
-  const headOid = options?.headOid ?? null
-  const offered = merging || (options !== null && blocker === null && method !== null)
-  if (!offered) return null
+  const offer = resolvePullRequestMergeOffer(pr, merge, currentChosenMethod, savedMergeMethod(pr))
+  if (!offer.offered) return null
 
-  const busy = merging
+  const { methods, method, headOid, busy } = offer
   const deleteBranch = chosenDelete?.url === pr.url ? chosenDelete.value : savedDeleteBranch(pr)
   const canDeleteBranch =
     pr.crossRepository !== true &&
@@ -148,7 +142,7 @@ export function PrMergeDock({
           >
             <Glyph icon={ArrowDown01Icon} size={12} />
           </DropdownMenuTrigger>
-          <DropdownMenuContent align="end" className="w-64">
+          <DropdownMenuContent align="end" className={cn(GIT_MENU_CLASS, 'w-64')}>
             {methods.length > 0 && method && (
               <>
                 <DropdownMenuRadioGroup
@@ -160,7 +154,7 @@ export function PrMergeDock({
                   }}
                 >
                   {MERGE_METHODS.filter((one) => methods.includes(one)).map((one) => (
-                    <DropdownMenuRadioItem key={one} value={one} closeOnClick>
+                    <DropdownMenuRadioItem key={one} value={one} closeOnClick data-multiline="">
                       <span className="flex min-w-0 flex-col">
                         <span>{mergeMethodText(pr, one)}</span>
                         <span className="text-small text-tertiary">{mergeMethodNote(pr, one)}</span>

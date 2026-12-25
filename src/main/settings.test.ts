@@ -23,10 +23,14 @@ import {
   DEFAULT_INBOX_MIN_FREE_BYTES,
   DEFAULT_REMOTE_INBOX_SETTINGS,
   DEFAULT_SETTINGS,
+  effectiveDesktopCloudEnabled,
+  effectiveDesktopMarketplaceCatalogEnabled,
   hasUnsupportedSocksAgentProxyCredentials,
   hasUnsupportedSocksBrowserProxyCredentials,
   hasUnsupportedSocksProxyCredentials,
   INBOX_MIN_FREE_BYTES_MAX,
+  isOnboardingModeSelected,
+  normalizeCustomProxyUrl,
   resolveEffectiveAgentProxy,
   stepZoom,
   TERMINAL_FONT_SIZE_PRESETS,
@@ -102,10 +106,18 @@ describe('the first start record on load', () => {
 })
 
 describe('the onboarding and the cloud switch on load', () => {
-  it('starts the onboarding on a fresh install, with the cloud on until a choice', async () => {
+  it('starts the onboarding on a fresh install with mode unselected', async () => {
     const store = await SettingsStore.load(dir)
     expect(store.get().onboarding).toEqual({ done: false, step: 'welcome' })
     expect(store.get().cloud).toEqual({ enabled: true, marketplaceCatalog: false })
+    expect(isOnboardingModeSelected(store.get().onboarding)).toBe(false)
+    expect(effectiveDesktopCloudEnabled(store.get())).toBe(false)
+    expect(effectiveDesktopMarketplaceCatalogEnabled(store.get())).toBe(false)
+    expect(hostSettings(store.get(), 'en', { onboardingPending: true })).toMatchObject({
+      downloadService: false,
+      marketplaceCatalog: false,
+      checkAgentUpdates: false,
+    })
   })
 
   it('skips the onboarding for a file from before it, keeping the cloud on', async () => {
@@ -113,24 +125,111 @@ describe('the onboarding and the cloud switch on load', () => {
     const store = await SettingsStore.load(dir)
     expect(store.get().onboarding.done).toBe(true)
     expect(store.get().cloud.enabled).toBe(true)
+    expect(isOnboardingModeSelected(store.get().onboarding)).toBe(true)
+    expect(effectiveDesktopCloudEnabled(store.get())).toBe(true)
   })
 
   it('skips it for an unreadable file too, since it has history', async () => {
     await save('{ not json')
     const store = await SettingsStore.load(dir)
     expect(store.get().onboarding.done).toBe(true)
+    expect(isOnboardingModeSelected(store.get().onboarding)).toBe(true)
   })
 
-  it('resumes an unfinished onboarding at its step and keeps a self-hosted choice', async () => {
+  it('resets unfinished onboarding past choose back to choose on relaunch so mode stays unselected', async () => {
+    for (const [step, cloudEnabled] of [
+      ['welcome', true],
+      ['choose', true],
+      ['sign-in', true],
+      ['agents', true],
+      ['agents', false],
+    ] as const) {
+      await save({
+        version: 1,
+        initialSetup: { done: true },
+        onboarding: { done: false, step },
+        cloud: { enabled: cloudEnabled },
+      })
+      const store = await SettingsStore.load(dir)
+      const expectedStep = step === 'welcome' ? 'welcome' : 'choose'
+      expect(store.get().onboarding).toEqual({ done: false, step: expectedStep })
+      expect(isOnboardingModeSelected(store.get().onboarding)).toBe(false)
+      expect(effectiveDesktopCloudEnabled(store.get())).toBe(false)
+      expect(effectiveDesktopMarketplaceCatalogEnabled(store.get())).toBe(false)
+      await store.flush()
+    }
+  })
+
+  it('treats all legacy upgraded settings shapes as already having a selected mode', async () => {
+    // 1. Minimal pre-onboarding file with no onboarding or cloud keys.
+    await save({ version: 1 })
+    const minimal = await SettingsStore.load(dir)
+    expect(minimal.get().onboarding.done).toBe(true)
+    expect(isOnboardingModeSelected(minimal.get().onboarding)).toBe(true)
+    expect(effectiveDesktopCloudEnabled(minimal.get())).toBe(true)
+
+    // 2. Pre-onboarding file with explicit local mode and no onboarding key.
+    await save({ version: 1, initialSetup: { done: true }, cloud: { enabled: false } })
+    const legacyLocal = await SettingsStore.load(dir)
+    expect(legacyLocal.get().onboarding.done).toBe(true)
+    expect(isOnboardingModeSelected(legacyLocal.get().onboarding)).toBe(true)
+    expect(effectiveDesktopCloudEnabled(legacyLocal.get())).toBe(false)
+    expect(effectiveDesktopMarketplaceCatalogEnabled(legacyLocal.get())).toBe(false)
+
+    // 3. Post-onboarding completed in Account mode (before marketplaceCatalog existed).
     await save({
       version: 1,
       initialSetup: { done: true },
-      onboarding: { done: false, step: 'agents' },
+      onboarding: { done: true, step: 'agents' },
+      cloud: { enabled: true },
+    })
+    const completedAccount = await SettingsStore.load(dir)
+    expect(completedAccount.get().onboarding).toEqual({ done: true, step: 'agents' })
+    expect(isOnboardingModeSelected(completedAccount.get().onboarding)).toBe(true)
+    expect(effectiveDesktopCloudEnabled(completedAccount.get())).toBe(true)
+    expect(effectiveDesktopMarketplaceCatalogEnabled(completedAccount.get())).toBe(true)
+
+    // 4. Post-onboarding completed in Local mode (before marketplaceCatalog existed).
+    await save({
+      version: 1,
+      initialSetup: { done: true },
+      onboarding: { done: true, step: 'agents' },
       cloud: { enabled: false },
     })
-    const store = await SettingsStore.load(dir)
-    expect(store.get().onboarding).toEqual({ done: false, step: 'agents' })
-    expect(store.get().cloud).toEqual({ enabled: false, marketplaceCatalog: false })
+    const completedLocal = await SettingsStore.load(dir)
+    expect(completedLocal.get().onboarding).toEqual({ done: true, step: 'agents' })
+    expect(isOnboardingModeSelected(completedLocal.get().onboarding)).toBe(true)
+    expect(effectiveDesktopCloudEnabled(completedLocal.get())).toBe(false)
+    expect(effectiveDesktopMarketplaceCatalogEnabled(completedLocal.get())).toBe(false)
+
+    // 5. Post-onboarding completed in Local mode with opt-in public Marketplace catalog.
+    await save({
+      version: 1,
+      onboarding: { done: true, step: 'agents' },
+      cloud: { enabled: false, marketplaceCatalog: true },
+    })
+    const completedLocalCatalog = await SettingsStore.load(dir)
+    expect(isOnboardingModeSelected(completedLocalCatalog.get().onboarding)).toBe(true)
+    expect(effectiveDesktopCloudEnabled(completedLocalCatalog.get())).toBe(false)
+    expect(effectiveDesktopMarketplaceCatalogEnabled(completedLocalCatalog.get())).toBe(true)
+
+    // 6. Post-onboarding completed with omitted step and cloud section.
+    await save({ version: 1, onboarding: { done: true } })
+    const completedMinimal = await SettingsStore.load(dir)
+    expect(completedMinimal.get().onboarding).toEqual({ done: true, step: 'welcome' })
+    expect(isOnboardingModeSelected(completedMinimal.get().onboarding)).toBe(true)
+    expect(effectiveDesktopCloudEnabled(completedMinimal.get())).toBe(true)
+
+    // 7. Newer-version settings file (read-only) with onboarding done.
+    await save({
+      version: 2,
+      onboarding: { done: true, step: 'agents' },
+      cloud: { enabled: false },
+    })
+    const newerVersion = await SettingsStore.load(dir)
+    expect(newerVersion.get().onboarding).toEqual({ done: true, step: 'agents' })
+    expect(isOnboardingModeSelected(newerVersion.get().onboarding)).toBe(true)
+    expect(effectiveDesktopCloudEnabled(newerVersion.get())).toBe(false)
   })
 
   it('defaults cloud.marketplaceCatalog to false on fresh and upgraded installs and preserves it across cloud toggles', async () => {
@@ -4181,6 +4280,58 @@ describe('proxy.applyToBrowser setting (#3546)', () => {
     loaded.update(validateSettingsPatch({ proxy: { mode: 'environment' } }))
     await loaded.flush()
     expect((await SettingsStore.load(dir)).get().proxy).toEqual({ mode: 'environment' })
+  })
+
+  it('rejects proxy URLs with path, query, or fragment and strips a single trailing slash (#11000)', async () => {
+    for (const bad of [
+      'http://127.0.0.1:18080/some/path',
+      'http://127.0.0.1:18080//',
+      'http://127.0.0.1:18080/.',
+      'http://127.0.0.1:18080?a=1',
+      'http://127.0.0.1:18080?',
+      'http://127.0.0.1:18080#frag',
+      'http://127.0.0.1:18080#',
+      'socks5://127.0.0.1:1080/path',
+    ]) {
+      expect(checkCustomProxyUrl(bad), bad).toBe('path-query-fragment')
+      expect(() =>
+        validateSettingsPatch({ proxy: { mode: 'custom', url: bad, noProxy: '' } }),
+      ).toThrow(/path, query, or fragment/i)
+      expect(() =>
+        validateSettingsPatch({ browser: { proxy: { mode: 'custom', url: bad, noProxy: '' } } }),
+      ).toThrow(/path, query, or fragment/i)
+      expect(() =>
+        validateSettingsPatch({
+          agentProxies: { codex: { mode: 'custom', url: bad, noProxy: '' } },
+        }),
+      ).toThrow(/path, query, or fragment/i)
+    }
+
+    // A single trailing slash is accepted and stripped on save.
+    for (const [input, expected] of [
+      ['http://127.0.0.1:7890/', 'http://127.0.0.1:7890'],
+      ['  https://user:pass@proxy.example.com:8443/  ', 'https://user:pass@proxy.example.com:8443'],
+      ['socks5://127.0.0.1:1080/', 'socks5://127.0.0.1:1080'],
+    ] as const) {
+      expect(checkCustomProxyUrl(input)).toBeNull()
+      expect(normalizeCustomProxyUrl(input)).toBe(expected)
+      expect(
+        validateSettingsPatch({ proxy: { mode: 'custom', url: input, noProxy: '' } }).proxy,
+      ).toEqual({ mode: 'custom', url: expected, noProxy: '' })
+    }
+
+    // Legacy on-disk proxy URLs with a path still load so the daemon can warn instead of
+    // quarantining settings.json.
+    await save({
+      version: 1,
+      proxy: { mode: 'custom', url: 'http://127.0.0.1:18080/some/path', noProxy: '' },
+    })
+    const loaded = await SettingsStore.load(dir)
+    expect(loaded.get().proxy).toEqual({
+      mode: 'custom',
+      url: 'http://127.0.0.1:18080/some/path',
+      noProxy: '',
+    })
   })
 })
 

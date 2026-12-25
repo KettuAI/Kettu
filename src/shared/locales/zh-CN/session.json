@@ -1136,8 +1136,8 @@
     "undone": "已撤销",
     "alreadyUndone": "这一轮的文件改动已撤销",
     "undoBusy": "会话运行中，结束后可撤销",
-    "review": "查看",
-    "reviewRepo": "查看 {{repo}} 的改动",
+    "review": "查看对比",
+    "reviewRepo": "查看 {{repo}} 的对比",
     "commit": "提交并创建 PR",
     "commitShort": "提交",
     "commitRepo": "提交 {{repo}} 的改动",
@@ -3600,6 +3600,23 @@
     "toast": {
       "switchModelPrefilled": "已切回 Coordinator 并预填 @{{name}} 的换模型指令，请确认后发送",
       "killPrefilled": "已切回 Coordinator 并预填移除 @{{name}} 的安全指令，请确认后发送"
+    }
+  },
+  "external": {
+    "said": "你在 {{name}} App 里说的",
+    "proactive": "{{name}} 主动发来",
+    "handed": "{{name}}交来的",
+    "handedSession": "「{{title}}」交来的",
+    "asks": "{{name}} 要你批准一件事",
+    "answerThere": {
+      "muse": "去 Muse 里处理",
+      "cue": "去 Manus 里处理",
+      "dots": "去 ChatGPT 里处理"
+    },
+    "subtask": {
+      "running": "子任务在做",
+      "success": "子任务做完了",
+      "error": "子任务没做成"
     }
   }
 }

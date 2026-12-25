@@ -310,7 +310,8 @@ export function SidePanelArea({
       dockTerminal &&
       s.bottomTerminalOpen[dockPanel] === true,
   )
-  const maximized = (useViewStore((s) => s.sidePaneMaximized) || compactPane) && !!pane
+  const sidePaneMaximized = useViewStore((s) => s.sidePaneMaximized)
+  const maximized = (sidePaneMaximized || compactPane) && !!pane
   const terminalPanel = placement === 'bottom' ? dockPanel : panel
   const terminalProjectPath = placement === 'bottom' ? dockProjectPath : projectPath
   const terminalOpen = placement === 'bottom' ? bottomOpen : pane === 'terminal'
@@ -322,6 +323,8 @@ export function SidePanelArea({
     maximized,
     phone,
   )
+  const gitMaximized =
+    (sidePaneMaximized || (glide === 'close' && wasMaximized)) && !phone && !!held
   const renderPanel = heldPanel
   const renderProjectPath = heldProjectPath
   // The user's use of the panel, its menus or its edge, which an agent's terminal then never closes.
@@ -943,7 +946,11 @@ export function SidePanelArea({
                           )
                         ) : held === 'git' ? (
                           renderProjectPath ? (
-                            <GitPane panel={renderPanel} projectPath={renderProjectPath} />
+                            <GitPane
+                              panel={renderPanel}
+                              projectPath={renderProjectPath}
+                              maximized={gitMaximized}
+                            />
                           ) : (
                             <UnavailablePane kind="git" reason="noProject" />
                           )

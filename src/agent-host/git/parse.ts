@@ -8,6 +8,7 @@ import {
   type BranchGraphRefKind,
   type ChangedFile,
   type ChangeStatus,
+  type CommitCoAuthor,
   type GitLabRepository,
   type GitRemoteHost,
   type PushTarget,
@@ -946,6 +947,8 @@ export interface CommitHeader {
   parents: string[]
   authorName: string
   authorEmail: string
+  /** Co-authors parsed from trailing `Co-authored-by: Name <email>` trailers. */
+  coAuthors: CommitCoAuthor[]
   /** Seconds since the epoch. */
   time: number
   subject: string
@@ -953,6 +956,90 @@ export interface CommitHeader {
 }
 
 const OID_RE = /^[0-9a-f]{40,64}$/
+const CO_AUTHORED_BY_RE = /^co-authored-by\s*:\s*(.+)$/i
+// Standard Git trailer lines: `Token: value`, `Token #123`, or `(cherry picked from commit ...)`.
+const TRAILER_LINE_RE =
+  /^(?:[A-Za-z][A-Za-z0-9-]*\s*:\s*\S.*|[A-Za-z][A-Za-z0-9-]*\s+#\d+.*|\(cherry picked from commit [0-9a-f]+\))$/i
+const CO_AUTHOR_IDENTITY_RE = /^(.*?)<\s*([^<>\s@]+@[^<>\s@]+)\s*>\s*$/
+
+function parseCoAuthorTrailer(line: string): CommitCoAuthor | null {
+  const match = CO_AUTHORED_BY_RE.exec(line.trim())
+  if (!match) return null
+  const identity = CO_AUTHOR_IDENTITY_RE.exec(match[1]!.trim())
+  if (!identity) return null
+  const email = identity[2]!.trim()
+  let name = identity[1]!.trim()
+  if (name.length >= 2 && name.startsWith('"') && name.endsWith('"')) {
+    name = name.slice(1, -1).trim()
+  }
+  if (!name || !email) return null
+  return { name, email }
+}
+
+/**
+ * Extracts `Co-authored-by: Name <email>` trailers from the commit message's trailing trailer
+ * block in order, omitting the commit author's own e-mail and repeats (compared case-insensitively),
+ * and returns the message body with those trailer lines removed.
+ */
+export function parseCommitCoAuthors(
+  rawBody: string,
+  authorEmail: string,
+): { body: string; coAuthors: CommitCoAuthor[] } {
+  const normalized = rawBody.replace(/\r\n/g, '\n').replace(/\r/g, '\n')
+  const lines = normalized.split('\n')
+
+  let paraEnd = lines.length - 1
+  while (paraEnd >= 0 && lines[paraEnd]!.trim() === '') paraEnd--
+  if (paraEnd < 0) return { body: '', coAuthors: [] }
+
+  let paraStart = paraEnd
+  while (paraStart > 0 && lines[paraStart - 1]!.trim() !== '') paraStart--
+
+  let trailerStart = paraEnd + 1
+  let idx = paraEnd
+  while (idx >= paraStart) {
+    let head = idx
+    while (head > paraStart && /^[ \t]+\S/.test(lines[head]!)) head--
+    const trimmed = lines[head]!.trim()
+    if (CO_AUTHORED_BY_RE.test(trimmed) || TRAILER_LINE_RE.test(trimmed)) {
+      trailerStart = head
+      idx = head - 1
+      continue
+    }
+    break
+  }
+
+  if (trailerStart > paraEnd) {
+    return { body: normalized.trim(), coAuthors: [] }
+  }
+
+  const seenEmails = new Set<string>()
+  const normalizedAuthor = authorEmail.trim().toLowerCase()
+  if (normalizedAuthor) seenEmails.add(normalizedAuthor)
+
+  const coAuthors: CommitCoAuthor[] = []
+  const strippedIndices = new Set<number>()
+
+  for (let i = trailerStart; i <= paraEnd; i++) {
+    const parsed = parseCoAuthorTrailer(lines[i]!)
+    if (!parsed) continue
+    strippedIndices.add(i)
+    const key = parsed.email.toLowerCase()
+    if (seenEmails.has(key)) continue
+    seenEmails.add(key)
+    coAuthors.push(parsed)
+  }
+
+  if (strippedIndices.size === 0) {
+    return { body: normalized.trim(), coAuthors: [] }
+  }
+
+  const kept = lines.filter((_, i) => !strippedIndices.has(i))
+  return {
+    body: kept.join('\n').trim(),
+    coAuthors,
+  }
+}
 
 /**
  * Extracts the commit OID for `expectedRef` from
@@ -982,16 +1069,20 @@ function parseParentOids(raw: string): string[] {
 export function parseCommitHeader(output: string): CommitHeader | null {
   const [oid, parentsRaw, authorName, authorEmail, time, ...rest] = output.split('\0')
   if (!oid || !OID_RE.test(oid.trim())) return null
-  const message = rest.join('\0').replace(/\r\n/g, '\n').trim()
+  const message = rest.join('\0').replace(/\r\n/g, '\n').replace(/\r/g, '\n').trim()
   const newline = message.indexOf('\n')
+  const trimmedEmail = (authorEmail ?? '').trim()
+  const rawBody = newline < 0 ? '' : message.slice(newline + 1)
+  const { body, coAuthors } = parseCommitCoAuthors(rawBody, trimmedEmail)
   return {
     oid: oid.trim(),
     parents: parseParentOids(parentsRaw ?? ''),
     authorName: authorName ?? '',
-    authorEmail: authorEmail ?? '',
+    authorEmail: trimmedEmail,
+    coAuthors,
     time: Number(time) || 0,
     subject: newline < 0 ? message : message.slice(0, newline).trim(),
-    body: newline < 0 ? '' : message.slice(newline + 1).trim(),
+    body,
   }
 }
 
@@ -1000,26 +1091,44 @@ export interface GraphLogEntry {
   parents: string[]
   authorName: string
   authorEmail: string
+  /** Co-authors parsed from trailing `Co-authored-by: Name <email>` trailers. */
+  coAuthors: CommitCoAuthor[]
   /** Seconds since the epoch. */
   time: number
   subject: string
+  /** Populated when the log format includes `--shortstat` after `\x1f`. */
+  insertions?: number
+  deletions?: number
 }
 
-/** Parses `git log --format=%H%x00%P%x00%an%x00%ae%x00%at%x00%s%x1e`. */
+/**
+ * Parses `git log --format=%H%x00%P%x00%an%x00%ae%x00%at%x00%s%x00%b%x1e` (or the 6-field form
+ * without `%b`, or the `%x1e...%x1f` form followed by `--shortstat`).
+ */
 export function parseBranchGraphLog(output: string): GraphLogEntry[] {
   const entries: GraphLogEntry[] = []
   for (const rawRecord of output.split('\x1e')) {
     const record = rawRecord.replace(/^\r?\n+|\r?\n+$/g, '')
     if (!record) continue
-    const [oid, parentsRaw, authorName, authorEmail, time, ...subjectRest] = record.split('\0')
+    const statSep = record.lastIndexOf('\x1f')
+    const metaPart = statSep >= 0 ? record.slice(0, statSep) : record
+    const statPart = statSep >= 0 ? record.slice(statSep + 1) : null
+    const [oid, parentsRaw, authorName, authorEmail, time, subject = '', ...bodyRest] =
+      metaPart.split('\0')
     if (!oid || !OID_RE.test(oid.trim()) || time === undefined) continue
+    const trimmedEmail = (authorEmail ?? '').trim()
+    const rawBody = bodyRest.length > 0 ? bodyRest.join('\0') : ''
+    const { coAuthors } = rawBody ? parseCommitCoAuthors(rawBody, trimmedEmail) : { coAuthors: [] }
+    const stats = statPart !== null ? parseShortstat(statPart) : null
     entries.push({
       oid: oid.trim(),
       parents: parseParentOids(parentsRaw ?? ''),
       authorName: authorName ?? '',
-      authorEmail: (authorEmail ?? '').trim(),
+      authorEmail: trimmedEmail,
+      coAuthors,
       time: Number(time) || 0,
-      subject: subjectRest.join('\0').replace(/\r$/, ''),
+      subject: subject.replace(/\r$/, ''),
+      ...(stats !== null ? { insertions: stats.insertions, deletions: stats.deletions } : {}),
     })
   }
   return entries

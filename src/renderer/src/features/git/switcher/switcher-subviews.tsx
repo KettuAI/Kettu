@@ -33,10 +33,19 @@ import { LineCounts } from '../parts/counts'
 import { GitFileLabel, GitRowMain } from '../parts/list'
 import { gitRowsGlide, moveInGitList } from '../parts/list-rows'
 
+/** Commit metadata when cutting a new branch from a specific commit in History. */
+export interface BranchFromCommit {
+  oid: string
+  shortOid: string
+  subject?: string
+}
+
 /** In-place Create branch form: name with live validation, two options, Back and Create and switch. */
 export function CreateBranchSubView({
   initialName,
   existingBranches,
+  fromCommit,
+  cancelLabel,
   hasChanges,
   unborn,
   canCreateWorktree,
@@ -47,6 +56,10 @@ export function CreateBranchSubView({
 }: {
   initialName: string
   existingBranches: readonly string[]
+  /** When set, cuts the new branch from this commit instead of HEAD. */
+  fromCommit?: BranchFromCommit
+  /** Overrides the Back button label (e.g. Cancel when opened standalone from History). */
+  cancelLabel?: string
   hasChanges: boolean
   unborn: boolean
   canCreateWorktree: boolean
@@ -78,7 +91,7 @@ export function CreateBranchSubView({
     [name, existingBranches, newWorktree, maxLength],
   )
   const showValidation = typed !== '' && !check.ok
-  const worktreeDisabled = unborn || !canCreateWorktree || busy
+  const worktreeDisabled = (unborn && !fromCommit) || !canCreateWorktree || busy
 
   const validationText = !check.ok
     ? check.problem === 'refConflict'
@@ -107,7 +120,11 @@ export function CreateBranchSubView({
 
   return (
     <form className="flex flex-col p-1.5" onSubmit={submitForm} onKeyDown={onKeyDown}>
-      <GitSection className="text-tertiary">{t('switcher.createTitle')}</GitSection>
+      <GitSection className="text-tertiary" title={fromCommit?.subject}>
+        {fromCommit
+          ? t('switcher.createFromCommitTitle', { oid: fromCommit.shortOid })
+          : t('switcher.createTitle')}
+      </GitSection>
       <div className="px-1 pb-1">
         <div
           className={cn(
@@ -188,7 +205,7 @@ export function CreateBranchSubView({
             onClick={onBack}
             className="rounded-(--git-button-radius) shadow-none hover:shadow-none"
           >
-            {t('switcher.back')}
+            {cancelLabel ?? t('switcher.back')}
           </Button>
           <GitButton
             type="submit"

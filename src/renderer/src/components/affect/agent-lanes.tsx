@@ -22,6 +22,8 @@ export type LaneAgent = {
   name: string;
   /** Model or role, shown under the name, e.g. "Opus 5.5" */
   model?: string;
+  /** Kettu: the model drawn in parts; `model` still says all of it */
+  modelWords?: ReactNode;
   /** A small mark – defaults to the initials on a soft tile */
   avatar?: ReactNode;
 };
@@ -365,7 +367,7 @@ export function AgentLanes({
                       <span className="ui-alc__model">
                         {a.model && (
                           <span className="ui-alc__model-name" title={a.model}>
-                            {a.model}
+                            {a.modelWords ?? a.model}
                           </span>
                         )}
                       </span>

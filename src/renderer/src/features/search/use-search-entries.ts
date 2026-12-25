@@ -21,7 +21,8 @@ import {
 import { isBotWorkProjectVisible } from '@shared/bots'
 import { foldBulk, queryWords } from '@shared/search-fold'
 import { LEGACY_OFFICIAL } from '@shared/workflow'
-import { artifactKind, recency } from '@renderer/features/artifacts/model'
+import { artifactModifiedAt } from '@shared/artifacts'
+import { artifactKind } from '@renderer/features/artifacts/model'
 import { settingRow } from '@renderer/features/marketplace/plugin-model'
 import { workflowDescription, workflowName } from '@renderer/features/marketplace/workflow-model'
 import { languageText, surfaceTitle } from '@renderer/features/plugin-views/plugin-text'
@@ -36,7 +37,6 @@ import { useWindowArtifacts } from '@renderer/features/artifacts/window-artifact
 import { useShownRoutines } from '@renderer/features/routines/window-routines'
 import { artifactHost, errorMessage, hostAt, routineHost } from '@renderer/lib/host'
 import { hostSupportsArchivedLazy, useArchivedStatsStore } from '@renderer/stores/archived-sessions'
-import { useArtifactsStore } from '@renderer/stores/artifacts'
 import { useBotsStore } from '@renderer/stores/bots'
 import { useHostsStore, useLocalHostLabel, useOtherHosts } from '@renderer/stores/hosts'
 import { useWebHostStore } from '@renderer/stores/web-host'
@@ -75,6 +75,8 @@ import {
 } from '@renderer/stores/window-host'
 import { useWorkflowsStore, workflowsKey } from '@renderer/stores/workflows'
 import { SETTINGS_SECTIONS } from '@shared/settings-catalog'
+import type { GitMenuAction, GitMenuState } from '@shared/git-menu'
+import { runGitMenuAction, useFrontGitMenuSnapshot } from '@renderer/features/git/git-menu'
 import { haystackOf, SEARCH_ACTIONS, type SearchAction, type SearchEntry } from './search-model'
 
 const ACTION_SHORTCUT: Partial<Record<SearchAction, ShortcutAction>> = {
@@ -83,6 +85,58 @@ const ACTION_SHORTCUT: Partial<Record<SearchAction, ShortcutAction>> = {
   openSettings: 'settings',
   showShortcuts: 'showShortcuts',
   toggleSidebar: 'toggleSidebar',
+  gitCommit: 'gitCommit',
+  gitCommitAndPush: 'gitCommitAndPush',
+  gitNextChange: 'gitNextChange',
+  gitPreviousChange: 'gitPreviousChange',
+}
+
+const GIT_SEARCH_ACTION: Partial<Record<SearchAction, GitMenuAction>> = {
+  gitCommit: 'commit',
+  gitCommitAndPush: 'commitAndPush',
+  gitFetch: 'fetch',
+  gitPull: 'pull',
+  gitPush: 'push',
+  gitSwitchBranch: 'switchBranch',
+  gitNewBranch: 'newBranch',
+  gitNextChange: 'nextChange',
+  gitPreviousChange: 'previousChange',
+  gitInit: 'init',
+}
+
+function gitSearchActionTitle(
+  action: GitMenuAction,
+  state: GitMenuState,
+  translate: (key: string, options?: Record<string, unknown>) => string,
+): string {
+  switch (action) {
+    case 'commit':
+      return translate('search.action.gitCommit')
+    case 'commitAndPush':
+      return translate('search.action.gitCommitAndPush')
+    case 'fetch':
+      return translate('search.action.gitFetch')
+    case 'pull':
+      return state.pullCount > 0
+        ? translate('search.action.gitPullCount', { count: state.pullCount })
+        : translate('search.action.gitPull')
+    case 'push':
+      if (state.pushKind === 'publishRepo') return translate('search.action.gitPublishRepo')
+      if (state.pushKind === 'publishBranch') return translate('search.action.gitPublishBranch')
+      return state.pushCount > 0
+        ? translate('search.action.gitPushCount', { count: state.pushCount })
+        : translate('search.action.gitPush')
+    case 'switchBranch':
+      return translate('search.action.gitSwitchBranch')
+    case 'newBranch':
+      return translate('search.action.gitNewBranch')
+    case 'nextChange':
+      return translate('search.action.gitNextChange')
+    case 'previousChange':
+      return translate('search.action.gitPreviousChange')
+    case 'init':
+      return translate('search.action.gitInit')
+  }
 }
 
 /**
@@ -741,7 +795,6 @@ function useArtifactEntries(): SearchEntry[] {
   const { t } = useTranslation('artifacts')
   // An away host's artifacts cannot be opened, so they are not offered.
   const { list, away } = useWindowArtifacts()
-  const openedAt = useArtifactsStore((s) => s.openedAt)
   const projectName = useProjectName()
   const hostName = useHostName()
   const namesHosts = useNamesHosts()
@@ -754,21 +807,21 @@ function useArtifactEntries(): SearchEntry[] {
         const kind = artifactKind(artifact)
         const project = projectName(artifact.scratch ? null : artifact.project)
         const label = t(`page.kinds.${kind}`)
-        const at = recency(artifact, openedAt)
+        const modifiedAt = artifactModifiedAt(artifact)
         const host = named ? hostName(artifactHost(artifact.id)) : null
         return {
           kind: 'artifact',
           key: `artifact:${artifact.id}`,
           title: artifact.title,
           meta: [project, host, label, `v${artifact.version}`].filter(Boolean).join(' · '),
-          trailing: shortAgo(at),
+          trailing: modifiedAt !== null ? shortAgo(modifiedAt) : null,
           haystack: haystackOf(artifact.title, project, label, host),
-          at,
+          at: modifiedAt ?? 0,
           artifactId: artifact.id,
           artifactKind: kind,
         }
       }),
-    [list, away, openedAt, projectName, named, hostName, t],
+    [list, away, projectName, named, hostName, t],
   )
 }
 
@@ -864,6 +917,7 @@ function useFrontSession(): SessionSummary | null {
 function useActionEntries(): SearchEntry[] {
   const front = useFrontSession()
   const restart = useRestartOption(front)
+  const gitSnapshot = useFrontGitMenuSnapshot()
   const { t } = useTranslation('sidebar')
   const starred = useGitHubStarStore((s) => s.state?.starred ?? false)
   const overrides = useSettingsStore((s) => s.settings.shortcuts?.overrides)
@@ -872,6 +926,11 @@ function useActionEntries(): SearchEntry[] {
   const hasEnglish = useHasEnglish()
   return useMemo(() => {
     const english = i18n.getFixedT('en', 'sidebar')
+    const translate = t as unknown as (key: string, options?: Record<string, unknown>) => string
+    const translateEn = english as unknown as (
+      key: string,
+      options?: Record<string, unknown>,
+    ) => string
     const keys = new Map(
       shortcutList('enter', 'queue', !isWeb, overrides).map((shortcut) => [
         shortcut.action,
@@ -883,7 +942,39 @@ function useActionEntries(): SearchEntry[] {
       !(action === 'restartSession' && (!restart || restart.state === 'running')) &&
       !(starred && action === 'starKettu') &&
       !missing.split(' ').includes(action)
+    const gitContext = gitSnapshot.branch ?? gitSnapshot.target?.projectName ?? null
+    const gitMeta = gitContext ? `Git · ${gitContext}` : 'Git'
     return SEARCH_ACTIONS.filter(listed).map((action): SearchEntry => {
+      const gitAction = GIT_SEARCH_ACTION[action]
+      if (gitAction) {
+        const title = gitSearchActionTitle(gitAction, gitSnapshot.state, translate)
+        const englishTitle = hasEnglish
+          ? gitSearchActionTitle(gitAction, gitSnapshot.state, translateEn)
+          : null
+        const shortcut = ACTION_SHORTCUT[action]
+        const enabled = gitSnapshot.state[gitAction]
+        return {
+          kind: 'action',
+          key: `action:${action}`,
+          title,
+          meta: gitMeta,
+          trailing: null,
+          haystack: haystackOf(
+            'Git',
+            title,
+            englishTitle,
+            hasEnglish ? translateEn(`search.action.${action}`) : null,
+            gitSnapshot.branch,
+            gitSnapshot.target?.projectName,
+          ),
+          primary: haystackOf(title, englishTitle),
+          at: 0,
+          action,
+          shortcut: (shortcut && keys.get(shortcut)) || null,
+          ...(enabled ? {} : { disabled: true }),
+          run: () => runGitMenuAction(gitAction, { fromPalette: true }),
+        }
+      }
       const title =
         action === 'restartSession' && restart?.state === 'waiting'
           ? t('restart.cancelLong')
@@ -913,7 +1004,7 @@ function useActionEntries(): SearchEntry[] {
           : {}),
       }
     })
-  }, [overrides, sidebarHidden, t, starred, missing, hasEnglish, front, restart])
+  }, [overrides, sidebarHidden, t, starred, missing, hasEnglish, front, restart, gitSnapshot])
 }
 
 /**

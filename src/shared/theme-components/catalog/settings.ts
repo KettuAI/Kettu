@@ -210,8 +210,8 @@ export const SETTINGS_COMPONENTS = {
       state: text(
         '`signed-in`, `signing-in`, `signed-out`, `self-hosted` without an account, or `host` where the web client shows a computer',
       ),
-      plan: optional(text('Name of its plan')),
-      paid: flag('Whether the plan is a paid one'),
+      plan: optional(text('No longer given: Kettu does not name the plan of an account')),
+      paid: flag('No longer used, always off'),
       groups: list('Its entries in their groups', {
         id: text('Its place, such as `0`'),
         note: optional(text('A line over its entries')),

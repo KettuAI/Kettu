@@ -5,6 +5,7 @@ import {
   ArrowRight01Icon,
   CancelCircleIcon,
   CheckmarkCircle02Icon,
+  Comment01Icon,
   GitCompareIcon,
   GitPullRequestDraftIcon,
   LinkSquare02Icon,
@@ -52,6 +53,8 @@ import { gitRowsGlide, moveInGitList } from '../parts/list-rows'
 import { useMergeState } from '../use-merge-state'
 import { CreatePullRequest, PrCreateHeaderTools } from './create-pr-form'
 import { prBlockerOf, useCheckFailures, type PrBlockerKind } from './pr-data'
+import { usePullRequestDiscussions } from './pr-discussions-data'
+import { PrDiscussionsView } from './pr-discussions-view'
 import { PrFilesView } from './pr-files-view'
 import { PrMergeDock } from './pr-merge-dock'
 import { ReviewerRow } from './pr-reviewer-row'
@@ -356,25 +359,40 @@ function PullRequestView({
   const sessionId = useLinkSessionId()
   const hostId = hostOfPath(status.projectPath)
   const [passedOpen, setPassedOpen] = useState(false)
-  const [viewingFiles, setViewingFiles] = useState(false)
+  const [subView, setSubView] = useState<'none' | 'files' | 'discussions'>('none')
   const merge = useMergeState(status.projectPath, pr, asksMergeOptions(pr))
   const failures = useCheckFailures(status.projectPath, pr)
+  const discussions = usePullRequestDiscussions(status.projectPath, pr, true)
 
   const mr = isMergeRequest(pr)
   const prefix = pullRequestNumberPrefix(pr)
   const done = pr.state === 'merged' || pr.state === 'closed'
+  const unresolvedCount =
+    discussions.data?.threads.reduce((sum, thread) => sum + (thread.resolved ? 0 : 1), 0) ?? 0
 
   const openExternal = (url: string, event?: MouseEvent<HTMLElement>): void => {
     openSessionLink(url, sessionId, { other: event ? isMod(event) : false })
   }
 
-  if (viewingFiles) {
+  if (subView === 'files') {
     return (
       <PrFilesView
         status={status}
         panelProjectPath={panelProjectPath}
         pr={pr}
-        onBack={() => setViewingFiles(false)}
+        onBack={() => setSubView('none')}
+      />
+    )
+  }
+
+  if (subView === 'discussions') {
+    return (
+      <PrDiscussionsView
+        status={status}
+        panelProjectPath={panelProjectPath}
+        pr={pr}
+        onBack={() => setSubView('none')}
+        onHandOff={onHandOff}
       />
     )
   }
@@ -405,7 +423,9 @@ function PullRequestView({
         })
 
   const reviewers = done ? [] : (pr.reviewers ?? [])
-  const blocker = prBlockerOf(pr, merge)
+  const rawBlocker = prBlockerOf(pr, merge)
+  // Avoid repeating "unresolved discussions" twice when the discussions row itself is shown.
+  const blocker = rawBlocker?.kind === 'discussions' && unresolvedCount > 0 ? null : rawBlocker
 
   const fix = (): void => {
     const text = handOffText('handOffFix', status, pr, null, t)
@@ -537,8 +557,23 @@ function PullRequestView({
 
             {merge.problem && <pre className="kg-pr-err text-danger">{merge.problem}</pre>}
 
+            {unresolvedCount > 0 && (
+              <div className="kg-row">
+                <GitRowMain onClick={() => setSubView('discussions')}>
+                  <Glyph icon={Comment01Icon} size={16} className="shrink-0 text-tertiary" />
+                  <span className="min-w-0 flex-1 truncate text-ui text-primary">
+                    {t('pane.pr.unresolvedDiscussions')}
+                  </span>
+                  <span className="shrink-0 text-small text-tertiary tabular">
+                    {unresolvedCount}
+                  </span>
+                  <Glyph icon={ArrowRight01Icon} size={12} className="shrink-0 text-placeholder" />
+                </GitRowMain>
+              </div>
+            )}
+
             <div className="kg-row">
-              <GitRowMain onClick={() => setViewingFiles(true)}>
+              <GitRowMain onClick={() => setSubView('files')}>
                 <Glyph icon={GitCompareIcon} size={16} className="shrink-0 text-tertiary" />
                 <span className="min-w-0 flex-1 truncate text-ui text-primary">
                   {t('pane.pr.changedFiles')}

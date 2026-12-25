@@ -139,15 +139,19 @@ export function roleSaveParams(
   }
 }
 
+export type RoleSlugValidationError = 'slugInvalidStart' | 'slugInvalid'
+
 export type RoleDraftValidationError =
   | 'titleRequired'
   | 'titleTooLong'
   | 'descriptionTooLong'
   | 'slugRequired'
-  | 'slugInvalid'
+  | RoleSlugValidationError
   | 'slugExists'
   | 'instructionsRequired'
   | 'tooLarge'
+
+const ROLE_SLUG_START = /^[A-Za-z0-9]/
 
 export function normalizeRoleOneLine(value: string): string {
   return value.replace(/\s+/g, ' ').trim()
@@ -173,14 +177,20 @@ export function slugifyRoleTitle(input: string): string {
     .trim()
     .toLowerCase()
     .replace(/[^a-z0-9._-]+/g, '-')
-    .replace(/^-+|-+$/g, '')
     .replace(/\.{2,}/g, '.')
-    .slice(0, 64)
-    .replace(/[^a-z0-9]+$/g, '')
+    .replace(/^[._-]+|[._-]+$/g, '')
+    .slice(0, ROLE_SLUG_CHARS)
+    .replace(/[._-]+$/g, '')
 }
 
 export function validRoleSlug(slug: string): boolean {
   return PLUGIN_ITEM_NAME.test(slug) && !slug.includes('..')
+}
+
+export function roleSlugError(slug: string): RoleSlugValidationError | null {
+  if (validRoleSlug(slug)) return null
+  if (slug.length > 0 && !ROLE_SLUG_START.test(slug)) return 'slugInvalidStart'
+  return 'slugInvalid'
 }
 
 export function parseRoleListInput(raw: string): string[] {
@@ -319,7 +329,8 @@ export function validateRoleDraft(params: {
   }
   const trimmedSlug = params.slug.trim()
   if (trimmedSlug.length === 0) return 'slugRequired'
-  if (!validRoleSlug(trimmedSlug)) return 'slugInvalid'
+  const slugFormatError = roleSlugError(trimmedSlug)
+  if (slugFormatError !== null) return slugFormatError
   if (hasRoleSlugConflict(trimmedSlug, params.existingUserSlugs, params.previousSlug)) {
     return 'slugExists'
   }

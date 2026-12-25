@@ -66,6 +66,8 @@ export const DARK_TILE_APP_ICONS: ReadonlySet<AppIcon> = new Set<AppIcon>([
   'origami-ink',
   'origami-night',
   'origami-indigo',
+  'curled-night',
+  'curled-snow',
 ])
 
 export const LIGHT_TILE_APP_ICONS: ReadonlySet<AppIcon> = new Set<AppIcon>([
@@ -73,6 +75,8 @@ export const LIGHT_TILE_APP_ICONS: ReadonlySet<AppIcon> = new Set<AppIcon>([
   'paper-sheets',
   'origami-warm',
   'origami-paper',
+  'curled-warm',
+  'curled-ink',
 ])
 
 /** Preview bar background luminance samples (matching the CSS preview tokens in tokens.css). */

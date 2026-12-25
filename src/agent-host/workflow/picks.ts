@@ -397,6 +397,124 @@ export function poolUnavailableReason(
   return { kind: 'pool_unavailable', empty: pool.length === 0, issues }
 }
 
+export type CrossReviewPickResult =
+  | { kind: 'keep' }
+  | { kind: 'switched_agent'; pick: StepPick; agentName: string }
+  | { kind: 'switched_model'; pick: StepPick; agentName: string; model: string }
+  | { kind: 'same_model'; scope: 'pool' | 'auto' }
+
+/**
+ * Picks an alternative reviewer strictly inside Auto's allowed scope when a review step's default
+ * pick collides with the model that completed a reviewed step. Uses the task/settings candidate
+ * pool when set, otherwise falls back to Settings' allowed Auto agents.
+ */
+export function pickCrossReviewAlternative(params: {
+  task: TaskRecord
+  step: WorkflowStep
+  basePick: StepPick
+  inherited: StepPick
+  agents: readonly WorkflowAgent[]
+  allowed: (agent: WorkflowAgent) => boolean
+  now: number
+  pool: readonly AutoModelCandidate[] | null
+}): CrossReviewPickResult {
+  const { task, step, basePick, inherited, agents, allowed, now, pool } = params
+  if (step.reviewOf.length === 0) return { kind: 'keep' }
+  const reviewedDone = reviewed(task, step)
+  const sameModelTarget = (
+    a: { agentId: AgentId; model: string | null },
+    b: { agentId: AgentId; model: string | null },
+  ): boolean => {
+    if (a.agentId !== b.agentId) return false
+    if (a.model === b.model) return true
+    const agent = agents.find((entry) => entry.id === a.agentId)
+    const defaultModel = agent?.defaultModel?.trim() || null
+    const modelA = a.model ?? defaultModel
+    const modelB = b.model ?? defaultModel
+    return modelA !== null && modelA === modelB
+  }
+  if (!reviewedDone.some((done) => sameModelTarget(done, basePick))) return { kind: 'keep' }
+
+  const ignorePlanLimits = task.ignorePlanLimits === true
+  if (pool !== null) {
+    const evaluation = evaluateAutoModelPool(pool, step, agents, allowed, now, { ignorePlanLimits })
+    const distinct = evaluation.usable.filter(
+      (entry) => !reviewedDone.some((done) => sameModelTarget(done, entry.pick)),
+    )
+    const chosen =
+      distinct.find((entry) => entry.agent.id !== basePick.agentId && !entry.agent.apiKey) ??
+      distinct.find((entry) => entry.agent.id !== basePick.agentId) ??
+      distinct.find((entry) => !entry.agent.apiKey) ??
+      distinct[0]
+    if (chosen) {
+      return {
+        kind: 'switched_model',
+        pick: chosen.pick,
+        agentName: chosen.agent.name,
+        model: chosen.candidate.model,
+      }
+    }
+    return { kind: 'same_model', scope: 'pool' }
+  }
+
+  const eligible = agents.filter(
+    (agent) =>
+      !agent.disabled && !agent.missing && STEP_HARNESSES.has(agent.harness) && allowed(agent),
+  )
+  const candidates = [
+    ...eligible.filter((agent) => !agent.apiKey),
+    ...eligible.filter((agent) => agent.apiKey),
+  ]
+  for (const candidate of candidates) {
+    if (candidate.id === basePick.agentId) continue
+    const pick = resolveStepPick(
+      { agentId: candidate.id, model: null, effort: null },
+      inherited,
+      candidate,
+    )
+    if (
+      !reviewedDone.some((done) => sameModelTarget(done, pick)) &&
+      blockedFor(candidate, pick, step, now, { ignorePlanLimits }) === null
+    ) {
+      return { kind: 'switched_agent', pick, agentName: candidate.name }
+    }
+  }
+  for (const candidate of candidates) {
+    for (const m of candidate.models ?? []) {
+      if (m.byDefault) continue
+      const pick: StepPick = { agentId: candidate.id, model: m.value, effort: null }
+      if (
+        !reviewedDone.some((done) => sameModelTarget(done, pick)) &&
+        blockedFor(candidate, pick, step, now, { ignorePlanLimits }) === null
+      ) {
+        return { kind: 'switched_model', pick, agentName: candidate.name, model: m.value }
+      }
+    }
+  }
+  return { kind: 'same_model', scope: 'auto' }
+}
+
+/** Picks an initial local Auto agent for the first step when no candidate pool is set. */
+export function pickFirstAutoAgent(
+  step: WorkflowStep,
+  agents: readonly WorkflowAgent[],
+  allowed: (agent: WorkflowAgent) => boolean,
+  now: number,
+  ignorePlanLimits: boolean,
+): WorkflowAgent | undefined {
+  const pool = agents.filter(
+    (a) =>
+      !a.disabled &&
+      !a.missing &&
+      STEP_HARNESSES.has(a.harness) &&
+      allowed(a) &&
+      blockedFor(a, { agentId: a.id, model: null, effort: null }, step, now, {
+        ignorePlanLimits,
+      }) === null,
+  )
+  return pool.find((a) => !a.apiKey) ?? pool[0]
+}
+
 /**
  * Checks one pick. `allowed` says whether Auto may pick an agent; `inherited` is the task's
  * starting/main session pick used to fill omitted model/effort when offered by the chosen agent;
@@ -543,9 +661,12 @@ export function checkPick(
           !candidate.disabled &&
           !candidate.missing &&
           STEP_HARNESSES.has(candidate.harness) &&
+          missingTools(candidate, step.tools).length === 0 &&
           (candidate.models ?? [{ value: null as string | null, byDefault: false }]).some(
             (model) =>
               !model.byDefault &&
+              (task.ignorePlanLimits ||
+                reachedLimit(candidate.limits(model.value), now) === null) &&
               !reviewedDone.some(
                 (done) => done.agentId === candidate.id && done.model === model.value,
               ),
