@@ -5,6 +5,7 @@
 // each new SDK's declarations.
 
 import type { ChildProcess } from 'node:child_process'
+import type { GatewayRow } from '../agent-gateway/listing'
 
 export type PermissionMode =
   'default' | 'acceptEdits' | 'bypassPermissions' | 'plan' | 'dontAsk' | 'auto'
@@ -485,6 +486,8 @@ export interface ModelInfo {
   supportedEffortLevels?: string[]
   supportsFastMode?: boolean
   supportsAutoMode?: boolean
+  /** Set by Kettu on a model of the gateway the agent's configuration names. */
+  gateway?: GatewayRow
 }
 
 export interface AccountInfo {

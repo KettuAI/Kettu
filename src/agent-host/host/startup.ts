@@ -588,6 +588,7 @@ export interface StartupStoresLoaders {
   harnessManifest(): Promise<HarnessManifestFile>
   trees(): Promise<void>
   agentOptions(): Promise<void>
+  gateways(): Promise<void>
   preparedRecords(): Promise<void>
   mcpAnswers(): Promise<void>
   mcpToolChanges(): Promise<void>
@@ -653,6 +654,7 @@ export function loadStartupStores(
       loaders.agentProviders(),
       loaders.trees(),
       loaders.agentOptions(),
+      loaders.gateways(),
       loaders.preparedRecords(),
       loaders.mcpAnswers(),
       loaders.mcpToolChanges(),

@@ -177,6 +177,7 @@
 .kmp-arow[data-off] .kmp-arow__mark,
 .kmp-arow[data-off] .kmp-arow__main > b,
 .kmp-arow[data-off] .kmp-arow__models,
+.kmp-arow[data-off] .kmp-arow__address,
 .kmp-arow[data-off] .kmp-tag {
   opacity: 0.55;
 }
@@ -201,6 +202,28 @@
   color: var(--shell-muted);
   white-space: nowrap;
   text-overflow: ellipsis;
+}
+.kmp-arow__address {
+  flex: 0 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  font-family: var(--font-mono);
+  font-size: calc(12px * var(--ui-scale));
+  color: var(--shell-muted);
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+.kmp-arow__count {
+  font-size: var(--text-small);
+  color: var(--shell-muted);
+  white-space: nowrap;
+}
+/* A source's models under its row */
+.kmp-arow__body {
+  border-top: 0.5px solid var(--shell-line-soft);
+}
+.kmp-arow__body .kmp-m3-bar {
+  border-top: 0;
 }
 .kmp-arow__end {
   display: flex;

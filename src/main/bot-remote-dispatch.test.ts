@@ -2418,3 +2418,77 @@ describe('the reply of work on another computer', () => {
     expect(answer).toEqual({ ok: true, data })
   })
 })
+
+describe('Bot remote dispatch on-demand SSH wake', () => {
+  const standbyHost: HostStatus = {
+    id: 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa',
+    publicKey: 'pub-a',
+    name: 'CloudSandbox',
+    platform: 'linux',
+    version: '0.1.90',
+    addresses: [],
+    deviceName: 'Mac',
+    addedAt: 1,
+    lastOnlineAt: null,
+    removed: false,
+    ssh: { target: 'dev@sandbox', port: 47821, startup: 'on_demand' },
+    connection: { state: 'offline', sshPaused: 'idle' },
+  }
+  const accountContext = async () => ({
+    hostId: 'local',
+    accessToken: null,
+    webhookRoute: null,
+    webhookUnavailable: null,
+  })
+
+  it('marks standby hosts onDemand on list_targets, skips wake on session_state, and wakes on explicit sends', async () => {
+    const ensureHostOnline = vi.fn(async () => true)
+    const callHost = vi.fn(async (_hostId: string, method: string) => {
+      if (method === 'sessions.toolSend') return { delivered: 'sent' }
+      return null
+    })
+
+    const listed = await handleBotRemoteCall({
+      call: { kind: 'list_targets' },
+      hosts: [standbyHost],
+      openHostIds: new Set(),
+      getAccountContext: accountContext,
+      callHost,
+      ensureHostOnline,
+    })
+    expect(listed.ok).toBe(true)
+    expect(ensureHostOnline).not.toHaveBeenCalled()
+    if (listed.ok) {
+      expect(listed.data).toEqual([
+        expect.objectContaining({ hostId: standbyHost.id, online: false, onDemand: true }),
+      ])
+    }
+
+    const polled = await handleBotRemoteCall({
+      call: { kind: 'session_state', hostId: standbyHost.id, sessionId: 'work-1' },
+      hosts: [standbyHost],
+      openHostIds: new Set(),
+      getAccountContext: accountContext,
+      callHost,
+      ensureHostOnline,
+    })
+    expect(polled).toMatchObject({ ok: false, code: 'offline' })
+    expect(ensureHostOnline).not.toHaveBeenCalled()
+
+    const sent = await handleBotRemoteCall({
+      call: {
+        kind: 'send_session',
+        hostId: standbyHost.id,
+        sessionId: 'work-1',
+        text: 'hello',
+      },
+      hosts: [standbyHost],
+      openHostIds: new Set(),
+      getAccountContext: accountContext,
+      callHost,
+      ensureHostOnline,
+    })
+    expect(ensureHostOnline).toHaveBeenCalledWith(standbyHost.id)
+    expect(sent).toEqual({ ok: true, data: { delivered: 'sent' } })
+  })
+})

@@ -386,7 +386,7 @@ function InlineCodeRef({ raw, className }: { raw: string; className?: string }) 
  * Inline code: a formula, a project file chip, a full-span web URL, the id of a session or request
  * this window lists, or plain code (plain inside links).
  */
-function InlineCode({ className, children }: ComponentProps<'code'> & ExtraProps) {
+export function InlineCode({ className, children }: ComponentProps<'code'> & ExtraProps) {
   const insideLink = useContext(InsideLink)
   const math = !!className?.includes('language-math')
   if (math) {

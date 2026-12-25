@@ -406,8 +406,9 @@ export function useSettingsSections(client: ClientParts): SectionDef[][] {
             'auto-expand-depth',
             'auto-collapse-after-turn',
             'outline-summaries',
-            'web-link-previews',
           ]),
+          ...take(conversation, ['reply-cards']),
+          ...take(general, ['web-link-previews']),
           ...take(appearance, ['conversation-width', 'code-block-wrap', 'code-block-expand']),
         ]),
         ...take(conversation, [

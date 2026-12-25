@@ -379,6 +379,14 @@
       "description": "Show a reminder row in the tray above the composer when starting a message after the prompt cache has expired, with what sending it reads again. Turn off to hide it; the cache status in the footer stays visible.",
       "keywords": "prompt cache expired expiration reminder notice tray composer quiet mute"
     },
+    "replyCards": {
+      "name": "Cards in replies",
+      "description": "Agents draw charts, tables, checklists and choices as cards in their replies. Auto lets them judge when, On request waits until you ask for one, and Off keeps to text and shows earlier cards as tables.",
+      "keywords": "cards charts tables visual generative ui replies genui",
+      "auto": "Auto",
+      "ask": "On request",
+      "off": "Off"
+    },
     "autoSwitchAccountOnLimit": {
       "name": "Auto-switch to a same-model backup account on limit",
       "description": "Off by default. Before sending or when a plan limit is reached, automatically switches only to a ready account on the same harness with the same model ID if the current account is exhausted, disabled, or needs sign-in, and posts a notice in the thread.",
@@ -2549,6 +2557,13 @@
       "body": "It shares its sign-in with the Antigravity app and CLI; all three will be signed out.",
       "confirm": "Sign out"
     },
+    "gateway": {
+      "title": "Custom model gateway",
+      "unlisted": "The gateway has not listed its models yet, so the menu shows the ones {{agent}} brings.",
+      "fromFile": "The address and key come from {{file}}.",
+      "fromFileUntouched": "The address and key come from {{file}}, which Kettu leaves as it is.",
+      "fromEnvironment": "The address and key come from environment variables."
+    },
     "modelProviders": {
       "models_one": "{{count}} model",
       "models_other": "{{count}} models",
@@ -3660,9 +3675,15 @@
           "manual": "Manual",
           "hint": {
             "on_launch": "Automatically connects over SSH when Kettu starts and retries if the connection drops.",
-            "on_demand": "Stays in standby at launch without waking the remote host; connects when you switch to it or click Connect, and returns to standby if disconnected.",
-            "manual": "Never connects or retries automatically; stays in standby until you explicitly click Connect."
+            "on_demand": "Stays in standby at launch without waking the remote host; connects automatically when you interact with it or dispatch work, and returns to standby when idle.",
+            "manual": "Never connects automatically; stays in standby until you explicitly click Connect, and only reconnects mid-task if a turn is running."
           }
+        },
+        "idleTimeout": {
+          "name": "Idle auto-disconnect",
+          "description": "Closes the SSH tunnel and returns to standby after this long with no active agent turns, running terminal commands, or port forwards.",
+          "off": "Off",
+          "minutes": "{{count}} min"
         },
         "change": "Change…",
         "targetPort": "{{target}} · port {{port}}",
@@ -3689,6 +3710,7 @@
           "reconnect": "Could not reach {{name}}.",
           "disconnect": "Could not disconnect {{name}}.",
           "startup": "Could not save connection mode for {{name}}.",
+          "idleTimeout": "Could not save idle auto-disconnect for {{name}}.",
           "uninstall": "Could not uninstall Kettu from {{name}}."
         }
       },

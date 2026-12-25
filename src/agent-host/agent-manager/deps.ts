@@ -26,6 +26,7 @@ import {
   type SpawnRetryOptions,
   type StopTimings,
 } from '../agent-process'
+import type { AgentGateways } from '../agent-gateway/gateways'
 import type { AgentTrees } from '../agent-trees'
 import type { LatestFound, LatestOptions, ProgramLatestOptions } from '../agent-updates'
 import type { ArchiveInstallOptions, InstalledArchive } from '../archive-install'
@@ -295,6 +296,8 @@ export interface AgentManagerDeps extends DriverOverrides {
   hiddenUsage?(agentId: AgentId, turn: CollectedTurn, sessionId: string): void
   launcher: AgentLauncher
   settings(): HostSettings
+  /** The gateways the agents' own configurations name; a test may leave them out. */
+  gateways?: Pick<AgentGateways, 'offered' | 'view'>
   /** Whether a plugin looks at tools before they run; a test may leave it out. */
   toolPlugins?(): boolean
   /** The folder hidden sessions run in: the reports' and the one that reads the options. */

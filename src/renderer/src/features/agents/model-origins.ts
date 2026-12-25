@@ -11,6 +11,7 @@ import type { AgentAccount } from '@shared/agent-host'
 import {
   decodeProviderModelChoice,
   encodeProviderModelChoice,
+  formatContextTokens,
   isKettuManagedModelChoice,
   type PendingProviderSwitch,
 } from '@shared/agent-providers'
@@ -39,7 +40,8 @@ export interface RowFacts extends Omit<ModelOriginItem, 'key' | 'displayName'> {
   readonly line?: string | undefined
 }
 
-const words = (parts: readonly (string | undefined)[]): string => parts.filter(Boolean).join(' · ')
+const words = (parts: readonly (string | number | undefined)[]): string =>
+  parts.filter(Boolean).join(' · ')
 
 export const originText = (origin: ModelOrigin | undefined): string =>
   words([origin?.source, origin?.upstream])
@@ -154,11 +156,18 @@ export function ownModelItem(
   }
 }
 
-/** What such a model's line ends with: its qualifier, and the context length a gateway's ID carries. */
+/**
+ * What such a model's line ends with: its qualifier, and the context length a gateway's ID carries
+ * or the gateway tells.
+ */
 export function ownModelEnds(read: ModelRead, account: AgentAccount | null | undefined): string {
+  const { contextWindow } = read.choice
   const size =
     account?.kind === 'gateway' && /\[(\d+[km])\]$/i.exec(rawChoiceModelId(read.choice))?.[1]
-  return words([nameParts(read).qualifier, size ? size.toUpperCase() : undefined])
+  return words([
+    nameParts(read).qualifier,
+    size ? size.toUpperCase() : contextWindow && formatContextTokens(contextWindow),
+  ])
 }
 
 /** A provider an agent has in its menus, and the model it is bound with. */
