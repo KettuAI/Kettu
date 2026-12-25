@@ -1,7 +1,12 @@
 import http, { createServer, type Server } from 'node:http'
 import type { AddressInfo } from 'node:net'
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { applyDaemonProcessProxy, proxiedFetch, resetDaemonProcessProxyForTests } from './proxy'
+import {
+  applyDaemonProcessProxy,
+  daemonProcessProxyFallback,
+  proxiedFetch,
+  resetDaemonProcessProxyForTests,
+} from './proxy'
 
 const servers: Server[] = []
 
@@ -159,6 +164,50 @@ describe("the daemon's own requests", () => {
       else process.env.HTTP_PROXY = prevHttp
       if (prevHttps === undefined) delete process.env.HTTPS_PROXY
       else process.env.HTTPS_PROXY = prevHttps
+    }
+  })
+
+  it('falls back to direct with redacted status when all environment proxy vars are invalid (#11718)', () => {
+    for (const [env, expectedPattern] of [
+      [{ HTTPS_PROXY: 'not a url', NO_PROXY: '.corp.local' }, /http.*https.*socks5/i],
+      [
+        { HTTP_PROXY: 'http://alice:s3cr3t@127.0.0.1:3128/path', NO_PROXY: '.corp.local' },
+        /path, query, or fragment/i,
+      ],
+      [{ HTTP_PROXY: 'http://alice:s3cr3t@127.0.0.1:99999' }, /1 to 65535/i],
+      [{ HTTPS_PROXY: 'socks4://127.0.0.1:1080' }, /not supported/i],
+      [{ HTTP_PROXY: 'http://alice:p/w@127.0.0.1:3128' }, /path, query, or fragment|http/i],
+    ] as Array<[NodeJS.ProcessEnv, RegExp]>) {
+      resetDaemonProcessProxyForTests()
+      const warnings: string[] = []
+      const result = applyDaemonProcessProxy(
+        { mode: 'environment' },
+        env,
+        null,
+        'linux',
+        (message) => warnings.push(message),
+      )
+      expect(result.HTTP_PROXY).toBeUndefined()
+      expect(result.HTTPS_PROXY).toBeUndefined()
+      expect(result.ALL_PROXY).toBeUndefined()
+      expect(result.NO_PROXY).toBe(env.NO_PROXY)
+      expect(warnings).toHaveLength(1)
+      expect(warnings[0]).toMatch(expectedPattern)
+      expect(warnings[0]).not.toContain('alice')
+      expect(warnings[0]).not.toContain('s3cr3t')
+      expect(warnings[0]).not.toContain('p/w')
+
+      const fallback = daemonProcessProxyFallback()
+      expect(fallback.direct).toBe(true)
+      expect(fallback.reason).toMatch(expectedPattern)
+      expect(fallback.reason).not.toContain('alice')
+      expect(fallback.reason).not.toContain('s3cr3t')
+
+      // Repeated calls with the same invalid env do not spam duplicate warnings.
+      applyDaemonProcessProxy({ mode: 'environment' }, env, null, 'linux', (message) =>
+        warnings.push(message),
+      )
+      expect(warnings).toHaveLength(1)
     }
   })
 })

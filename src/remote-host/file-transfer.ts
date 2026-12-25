@@ -649,9 +649,12 @@ export class HostFileTransferService {
     }
     let handle: TransferWriteHandle | null = null
     const hasher = createHash('sha256')
+    let bytesReceived = 0
     let bytesWritten = 0
-    let writeError: Error | null = null
+    let writeError: { code: 'size_overflow' | 'disk_full' | 'io_error'; message: string } | null =
+      null
     let aborted = false
+    let remoteEnded = false
     let writeChain: Promise<void> = Promise.resolve()
 
     const closeHandle = async (): Promise<void> => {
@@ -667,53 +670,88 @@ export class HostFileTransferService {
         UPLOAD_FILE_MODE,
         this.options.wrapPartHandle,
       )
-      await stream.write(encodeNdjson({ ok: true, resumeOffset: 0 } satisfies PushFileAck))
 
-      await new Promise<void>((resolve) => {
-        stream.onData((chunk) => {
-          if (writeError || aborted) {
-            stream.consume(chunk.byteLength)
-            return
-          }
-          writeChain = writeChain.then(async () => {
-            try {
-              if (writeError || aborted || !handle) return
-              if (bytesWritten + chunk.byteLength > sizeBytes) {
-                writeError = new Error('Received more bytes than declared sizeBytes')
-                return
-              }
-              const written = await writeAll(handle, chunk, bytesWritten)
-              hasher.update(chunk)
-              bytesWritten += written
-            } catch (err) {
-              writeError = err instanceof Error ? err : new Error(String(err))
-            } finally {
-              stream.consume(chunk.byteLength)
-            }
-          })
-        })
-        stream.onEnd(() => resolve())
-        stream.onClose((err) => {
-          if (err || !stream.remoteEnded) aborted = true
-          resolve()
-        })
+      let resolveStreamDone!: () => void
+      const streamDone = new Promise<void>((resolve) => {
+        resolveStreamDone = resolve
       })
 
+      // Bind data and lifecycle listeners before sending the ack to avoid racing the first chunk.
+      stream.onData((chunk) => {
+        if (writeError || aborted || chunk.byteLength === 0) return
+        bytesReceived += chunk.byteLength
+        if (bytesReceived > sizeBytes) {
+          writeError = {
+            code: 'size_overflow',
+            message: 'Received more bytes than declared sizeBytes',
+          }
+          resolveStreamDone()
+          return
+        }
+        const copy = chunk.slice()
+        writeChain = writeChain.then(async () => {
+          if (writeError || aborted || !handle) return
+          try {
+            const written = await writeAll(handle, copy, bytesWritten)
+            hasher.update(copy)
+            bytesWritten += written
+            stream.consume(copy.byteLength)
+          } catch (err) {
+            const errno = (err as NodeJS.ErrnoException | null)?.code
+            writeError = {
+              code: errno === 'ENOSPC' ? 'disk_full' : 'io_error',
+              message: err instanceof Error ? err.message : String(err),
+            }
+            resolveStreamDone()
+          }
+        })
+      })
+      stream.onEnd(() => {
+        remoteEnded = true
+        resolveStreamDone()
+      })
+      stream.onClose((err) => {
+        if (err || !remoteEnded) aborted = true
+        resolveStreamDone()
+      })
+
+      await stream.write(encodeNdjson({ ok: true, resumeOffset: 0 } satisfies PushFileAck))
+
+      await streamDone
       await writeChain
 
+      if (writeError) {
+        const failedWrite: { code: 'size_overflow' | 'disk_full' | 'io_error'; message: string } =
+          writeError
+        await closeHandle()
+        await rm(partPath, { force: true }).catch(() => {})
+        if (!stream.closed && !stream.localEnded) {
+          try {
+            await stream.write(
+              encodeNdjson({
+                done: false,
+                error: failedWrite.code,
+                message: failedWrite.message,
+              }),
+            )
+            await stream.end()
+          } catch {
+            // Fall through to cancel below if the stream cannot deliver the error frame.
+          }
+        }
+        if (!stream.closed) {
+          await stream
+            .cancel({
+              code: failedWrite.code === 'size_overflow' ? 'invalid_params' : 'internal',
+              message: failedWrite.message,
+            })
+            .catch(() => {})
+        }
+        return
+      }
       if (aborted) {
         await closeHandle()
         await rm(partPath, { force: true }).catch(() => {})
-        return
-      }
-      const failedWrite = writeError as Error | null
-      if (failedWrite) {
-        await closeHandle()
-        await rm(partPath, { force: true }).catch(() => {})
-        await stream.write(
-          encodeNdjson({ done: false, error: 'io_error', message: failedWrite.message }),
-        )
-        await stream.end()
         return
       }
       if (bytesWritten !== sizeBytes) {

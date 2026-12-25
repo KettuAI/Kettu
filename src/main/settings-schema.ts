@@ -1039,6 +1039,7 @@ const SECTION_FIELDS = {
     codeBlockExpand: isBoolean,
     reduceMotion: oneOf('system', 'always'),
     backgroundMotion: isBoolean,
+    powerSaving: isBoolean,
     zoom: isZoomChoice,
     alwaysOnTop: isBoolean,
     sidebarStyle: oneOf(...SIDEBAR_STYLES),

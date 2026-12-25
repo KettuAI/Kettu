@@ -159,7 +159,8 @@ export const PORTABLE_SETTINGS_KEYS = [
   // onto a macOS .app bundle affects strict codesign verification and must be opted into per Mac.
   // Note: appearance.trayIconStyle and appearance.trayIconColor stay local-only so a Windows
   // colored tray choice does not overwrite a macOS monochrome template preference across machines.
-  // Note: appearance.backgroundMotion stays local-only: it depends on what each computer can spare.
+  // Note: appearance.backgroundMotion and appearance.powerSaving stay local-only: they depend on
+  // what each computer can spare.
   // Note: appearance.uiSize stays local-only: it depends on each computer's screen.
   'appearance.effortStyle',
   'appearance.effortGlow',

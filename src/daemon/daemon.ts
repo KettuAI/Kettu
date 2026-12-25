@@ -2010,7 +2010,7 @@ export async function startDaemon(options: DaemonOptions): Promise<RunningDaemon
       connectedDevices: hosts?.connectedDevices() ?? null,
       direct: hosts?.directStatus() ?? null,
       debug: debugPorts ? { inspectors: debugPorts.status().inspectors, file: debugFile() } : null,
-      ...daemonProxyStatusField(settingsToFlush?.get().proxy),
+      ...daemonProxyStatusField(settingsToFlush?.get().proxy, options.env),
       ...daemonSettingsStatusField(settingsToFlush),
       ...(hosts
         ? {

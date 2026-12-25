@@ -2,6 +2,7 @@ import type { MessagePortMain, UtilityProcess, WebContents } from 'electron'
 import { STOP_TIMEOUT_MS } from '@shared/host-stop'
 import type { HostResetEvent } from '@shared/ipc'
 import { isInspectorMessage } from '@shared/log/debug-inspector'
+import { forwardOutputLines } from '@shared/log/forward-output'
 import { logEnvironment } from '@shared/log/process-log'
 import { flowAnswer } from '@shared/paced-port'
 import { createLogger, type Logger } from './log'
@@ -690,24 +691,10 @@ export class UtilityHostCore<ToChild, FromChild extends { type: string }> {
   }
 
   private forwardOutput(child: UtilityProcess): void {
-    const forward = (stream: NodeJS.ReadableStream | null, write: (line: string) => void): void => {
-      if (!stream) return
-      let partial = ''
-      stream.setEncoding('utf8')
-      stream.on('data', (chunk: string) => {
-        const lines = (partial + chunk).split(/\r?\n/)
-        partial = lines.pop() ?? ''
-        for (const line of lines) if (line.length > 0) write(line)
-      })
-      stream.on('end', () => {
-        if (partial.length > 0) write(partial)
-        partial = ''
-      })
-    }
     // A host writes its own log; its stdout only echoes that in development. Its stderr holds what
     // it could not log, such as a crash before its log opened.
-    forward(child.stdout, (line) => console.log(line))
-    forward(child.stderr, (line) => this.log.warn(line))
+    forwardOutputLines(child.stdout, (line) => console.log(line))
+    forwardOutputLines(child.stderr, (line) => this.log.warn(line))
   }
 
   private record(event: UtilityHostEvent['event'], detail?: string): void {

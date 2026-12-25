@@ -6,10 +6,12 @@ import { afterEach, beforeEach, expect, it } from 'vitest'
 import { PortRequestError } from '@shared/port-rpc'
 import {
   REMINDER_CHANGED,
+  REMINDER_HANDLED,
   wallOf,
   type SessionReminder,
   type SetReminderParams,
 } from '@shared/session-reminders'
+import { Toaster } from '@renderer/components/affect/toaster'
 import {
   askCustomTime,
   openTimeMenu,
@@ -17,7 +19,7 @@ import {
   useTimeAsk,
 } from '@renderer/features/reminders/model'
 import { ReminderLayer } from '@renderer/features/reminders/reminder-layer'
-import { receiveReminder } from '@renderer/stores/reminders'
+import { receiveReminder, useRemindersStore } from '@renderer/stores/reminders'
 
 const HOUR = 60 * 60_000
 const base = Math.floor(Date.now() / 60_000) * 60_000
@@ -32,16 +34,41 @@ const open: SessionReminder = {
 }
 
 /** What the host keeps, which this window has not heard of. */
-let kept: SessionReminder
+let kept: SessionReminder | null
 let sent: SetReminderParams[]
+let listCalls: number
 
 beforeEach(() => {
   kept = { ...open, at: base + 50 * HOUR, note: 'theirs', updatedAt: 3 }
   sent = []
+  listCalls = 0
   const request = (method: string, params: SetReminderParams) => {
+    if (method === 'reminders.list') {
+      listCalls += 1
+      return Promise.resolve({ reminders: kept ? [kept] : [] })
+    }
     if (method !== 'reminders.set') return new Promise(() => {})
     sent.push(params)
     const { expected } = params
+    if (!kept) {
+      if (expected !== undefined && expected !== null) {
+        return Promise.reject(
+          new PortRequestError({
+            code: 'conflict',
+            message: 'Handled',
+            data: { reason: REMINDER_HANDLED },
+          }),
+        )
+      }
+      kept = {
+        ...open,
+        id: 'r2',
+        at: params.at,
+        updatedAt: 4,
+        ...(params.note ? { note: params.note } : {}),
+      }
+      return Promise.resolve({ reminder: kept })
+    }
     if (expected && (expected.at !== kept.at || expected.note !== kept.note)) {
       const data = { reason: REMINDER_CHANGED, reminder: kept }
       return Promise.reject(new PortRequestError({ code: 'conflict', message: 'Changed', data }))
@@ -58,7 +85,12 @@ beforeEach(() => {
     }),
   })
   receiveReminder({ type: 'reminder.changed', reminder: open }, null)
-  render(<ReminderLayer />)
+  render(
+    <>
+      <Toaster />
+      <ReminderLayer />
+    </>,
+  )
 })
 afterEach(() => {
   cleanup()
@@ -82,7 +114,7 @@ it('keeps the dialog open with the new time and note, and saves on the next clic
   expect(screen.getByText('mine')).toBeTruthy()
 
   // A second change elsewhere leaves what the user wrote where it was.
-  kept = { ...kept, note: 'theirs again', updatedAt: 9 }
+  kept = { ...kept!, note: 'theirs again', updatedAt: 9 }
   save()
   await waitFor(() => expect(note().value).toBe('theirs again'))
   fireEvent.click(screen.getByRole('button', { name: 'Use mine' }))
@@ -97,10 +129,35 @@ it('opens the menu again for a fixed time, and saves on the next click', async (
   fireEvent.click(await screen.findByRole('menuitem', { name: /In 2 hours/ }))
   await screen.findByText('Changed on another device')
   expect(screen.getByText(/theirs/)).toBeTruthy()
-  expect(kept.at).toBe(base + 50 * HOUR)
+  expect(kept!.at).toBe(base + 50 * HOUR)
 
   fireEvent.click(screen.getByRole('menuitem', { name: /In 2 hours/ }))
-  await waitFor(() => expect(kept.at).toBeLessThan(base + 3 * HOUR))
-  expect(kept.note).toBe('theirs')
+  await waitFor(() => expect(kept!.at).toBeLessThan(base + 3 * HOUR))
+  expect(kept!.note).toBe('theirs')
   expect(sent).toHaveLength(2)
+})
+
+it('closes the dialog, refreshes reminders, and notifies when the reminder was handled elsewhere', async () => {
+  kept = null
+  ask()
+  fireEvent.change(note(), { target: { value: 'mine' } })
+  save()
+
+  await waitFor(() => expect(useTimeAsk.getState().custom).toBeNull())
+  await waitFor(() => expect(useRemindersStore.getState().openBySession.s1).toBeUndefined())
+  expect(listCalls).toBeGreaterThanOrEqual(1)
+  expect(await screen.findByText('This reminder was already handled')).toBeTruthy()
+  expect(kept).toBeNull()
+})
+
+it('does not reopen the menu and refreshes reminders when a preset pick hits REMINDER_HANDLED', async () => {
+  kept = null
+  act(() => openTimeMenu(sessionTimeAsk('s1', 'Session'), null))
+  fireEvent.click(await screen.findByRole('menuitem', { name: /In 2 hours/ }))
+
+  await waitFor(() => expect(useRemindersStore.getState().openBySession.s1).toBeUndefined())
+  expect(useTimeAsk.getState().menu).toBeNull()
+  expect(listCalls).toBeGreaterThanOrEqual(1)
+  expect(await screen.findByText('This reminder was already handled')).toBeTruthy()
+  expect(kept).toBeNull()
 })

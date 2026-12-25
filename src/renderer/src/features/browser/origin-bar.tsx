@@ -1,4 +1,4 @@
-import { useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { Cancel01Icon, CheckmarkCircle02Icon } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
 import { originLabel, type BrowserOriginDecision, type BrowserOriginRequest } from '@shared/browser'
@@ -22,10 +22,17 @@ export function OriginBar({
   /** The host the agent is on, null for this computer. */
   hostId: string | null
   agentName: string
-  onAnswer: (decision: BrowserOriginDecision) => void
+  onAnswer: (decision: BrowserOriginDecision) => Promise<void> | void
 }) {
   const { t } = useTranslation('browser')
   const [answering, setAnswering] = useState<BrowserOriginDecision | null>(null)
+  const mountedRef = useRef(true)
+  useEffect(() => {
+    mountedRef.current = true
+    return () => {
+      mountedRef.current = false
+    }
+  }, [])
   const label = originLabel(request.origin)
 
   if (request.decision !== null) {
@@ -48,9 +55,15 @@ export function OriginBar({
     )
   }
 
-  const answer = (decision: BrowserOriginDecision) => {
+  const answer = async (decision: BrowserOriginDecision) => {
+    if (answering !== null) return
     setAnswering(decision)
-    onAnswer(decision)
+    try {
+      await onAnswer(decision)
+    } catch (error: unknown) {
+      console.error('Could not answer browser origin request', error)
+      if (mountedRef.current) setAnswering(null)
+    }
   }
   return (
     <div role="alert" className="kp-origin" data-origin-bar="">
@@ -66,17 +79,21 @@ export function OriginBar({
           <PaneSpinner />
         ) : (
           <>
-            <button type="button" className="kp-btn kp-btn--sm" onClick={() => answer('deny')}>
+            <button type="button" className="kp-btn kp-btn--sm" onClick={() => void answer('deny')}>
               {t('origin.decision.deny')}
             </button>
             <span className="kp-origin__gap" />
-            <button type="button" className="kp-btn kp-btn--sm" onClick={() => answer('project')}>
+            <button
+              type="button"
+              className="kp-btn kp-btn--sm"
+              onClick={() => void answer('project')}
+            >
               {t('origin.decision.project')}
             </button>
             <button
               type="button"
               className="kp-btn kp-btn--sm kp-btn--solid"
-              onClick={() => answer('session')}
+              onClick={() => void answer('session')}
             >
               {t('origin.decision.session')}
             </button>
