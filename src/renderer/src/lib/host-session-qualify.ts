@@ -3,7 +3,7 @@
 // remote session ID field at the renderer ingress boundary to `kettu-host:<hostId>:<rawId>` so
 // duplicate session UUIDs across paired computers never collide in renderer stores or UI.
 
-import { isPluginStarter } from '@shared/plugins'
+import { isPluginStarter } from '@shared/plugin-starter'
 import { hostOfSessionKey, rawSessionId, sessionKey } from '@shared/session-keys'
 import { hostOfPath, onHost } from './host-paths'
 
