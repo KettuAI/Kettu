@@ -27,6 +27,7 @@ import { setLocale } from './i18n'
 import { createLogger } from './log'
 import { SshSecretsStore, sshSecretsFile } from './ssh-secrets'
 import { SshVault, sshVaultFile } from './ssh-vault'
+import { forgetUnread } from './unread-files'
 
 describe('host-admin-cloud', () => {
   const DEVICE_ID = '0123456789abcdef0123456789abcdef'
@@ -2262,6 +2263,7 @@ describe('host-admin settings persistence guard (#11701)', () => {
   })
 
   afterEach(async () => {
+    forgetUnread(join(dir, 'unread', 'settings.json'))
     await rm(dir, { recursive: true, force: true })
   })
 
