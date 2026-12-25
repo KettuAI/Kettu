@@ -4,6 +4,8 @@ import { createHash } from 'node:crypto'
 import {
   harnessOf,
   stripLegacyBotContextFromEntry,
+  type Patch,
+  type PatchBatch,
   type SessionView,
   type ThreadEntry,
   type ThreadState,
@@ -331,6 +333,209 @@ export function prepareEntryImagesForWrite(
     return item
   })
   return { entries: anyChanged ? outEntries : [...entries], downgrades }
+}
+
+const isRecordObj = (value: unknown): value is Record<string, unknown> =>
+  typeof value === 'object' && value !== null && !Array.isArray(value)
+
+function mapRefList(
+  list: unknown,
+  wrapped: boolean,
+  map: (ref: Record<string, unknown>) => Record<string, unknown>,
+): unknown {
+  if (!Array.isArray(list)) return list
+  let changed = false
+  const out = list.map((item: unknown) => {
+    if (!isRecordObj(item)) return item
+    if (wrapped) {
+      if (item.type !== 'ref' || !isRecordObj(item.ref)) return item
+      const next = map(item.ref)
+      if (next === item.ref) return item
+      changed = true
+      return { ...item, ref: next }
+    }
+    const next = map(item)
+    if (next === item) return item
+    changed = true
+    return next
+  })
+  return changed ? out : list
+}
+
+function mapFallbackImageList(
+  list: unknown,
+  map: (ref: Record<string, unknown>) => Record<string, unknown>,
+): unknown {
+  if (!Array.isArray(list)) return list
+  let changed = false
+  const out = list.map((item: unknown) => {
+    if (!isRecordObj(item) || !isRecordObj(item.image)) return item
+    const next = map(item.image)
+    if (next === item.image) return item
+    changed = true
+    return { ...item, image: next }
+  })
+  return changed ? out : list
+}
+
+function mapPatchRefs(
+  patch: Patch,
+  map: (ref: Record<string, unknown>) => Record<string, unknown>,
+): Patch {
+  if (patch.op === 'entry.add') {
+    const next = mapRefs(
+      patch.entry as unknown as Record<string, unknown>,
+      map,
+    ) as unknown as ThreadEntry
+    return next === patch.entry ? patch : { op: 'entry.add', entry: next }
+  }
+  if (patch.op === 'entry.update') {
+    const changes = patch.changes as Record<string, unknown>
+    const nextContent =
+      'content' in changes ? mapRefList(changes.content, true, map) : changes.content
+    const nextAttachments =
+      'attachments' in changes ? mapRefList(changes.attachments, false, map) : changes.attachments
+    const nextFallback =
+      'fallbackImages' in changes
+        ? mapFallbackImageList(changes.fallbackImages, map)
+        : changes.fallbackImages
+    if (
+      nextContent === changes.content &&
+      nextAttachments === changes.attachments &&
+      nextFallback === changes.fallbackImages
+    ) {
+      return patch
+    }
+    return {
+      ...patch,
+      changes: {
+        ...changes,
+        ...(nextContent !== changes.content ? { content: nextContent } : {}),
+        ...(nextAttachments !== changes.attachments ? { attachments: nextAttachments } : {}),
+        ...(nextFallback !== changes.fallbackImages ? { fallbackImages: nextFallback } : {}),
+      } as typeof patch.changes,
+    }
+  }
+  return patch
+}
+
+/** Fast check for whether a patch batch contains any inline image larger than `INLINE_MEDIA_LIMIT`. */
+export function batchHasLargeInlineImages(patches: readonly Patch[]): boolean {
+  let found = false
+  for (const patch of patches) {
+    if (patch.op !== 'entry.add' && patch.op !== 'entry.update') continue
+    mapPatchRefs(patch, (ref) => {
+      if (
+        !found &&
+        ref.kind === 'image' &&
+        typeof ref.data === 'string' &&
+        ref.data.length > INLINE_MEDIA_LIMIT
+      ) {
+        found = true
+      }
+      return ref
+    })
+    if (found) return true
+  }
+  return false
+}
+
+/**
+ * Extracts inline images larger than `INLINE_MEDIA_LIMIT` inside live `session.patches` into
+ * SHA-256 blob refs, invoking `onBlob` before returning so the host stores bytes prior to emitting.
+ */
+export function extractPatchImages(
+  patches: readonly Patch[],
+  options: {
+    hasBlob?: (hash: string) => boolean
+    onBlob: (blob: StoredBlob) => void
+    decodeAndHash?: (base64: string) => { bytes: Buffer; hash: string }
+    decode?: (base64: string) => Buffer
+  },
+): { patches: Patch[]; changed: boolean } {
+  const seenData = new Map<string, string>()
+  const addedHashes = new Set<string>()
+  const decode = options.decode ?? ((base64: string) => Buffer.from(base64, 'base64'))
+  const decodeAndHash =
+    options.decodeAndHash ??
+    ((base64: string) => {
+      const bytes = decode(base64)
+      return { bytes, hash: createHash('sha256').update(bytes).digest('hex') }
+    })
+  const needsBlob = (hash: string): boolean =>
+    !addedHashes.has(hash) && options.hasBlob?.(hash) !== true
+  let changed = false
+  const out = patches.map((patch) => {
+    const next = mapPatchRefs(patch, (ref) => {
+      if (
+        ref.kind !== 'image' ||
+        typeof ref.data !== 'string' ||
+        ref.data.length <= INLINE_MEDIA_LIMIT
+      ) {
+        return ref
+      }
+      const cachedRef = preparedImageRefCache.get(ref)
+      let hash: string | undefined =
+        cachedRef && cachedRef.data === ref.data ? cachedRef.hash : seenData.get(ref.data)
+      if (hash !== undefined) {
+        if (!cachedRef || cachedRef.data !== ref.data) {
+          preparedImageRefCache.set(ref, { data: ref.data, hash })
+        }
+        seenData.set(ref.data, hash)
+        if (needsBlob(hash)) {
+          addedHashes.add(hash)
+          options.onBlob({ hash, mime: String(ref.mimeType), data: decode(ref.data) })
+        }
+      } else {
+        const computed = decodeAndHash(ref.data)
+        hash = computed.hash
+        preparedImageRefCache.set(ref, { data: ref.data, hash })
+        seenData.set(ref.data, hash)
+        if (needsBlob(hash)) {
+          addedHashes.add(hash)
+          options.onBlob({ hash, mime: String(ref.mimeType), data: computed.bytes })
+        }
+      }
+      const moved: Record<string, unknown> = { ...ref, blob: hash }
+      delete moved.data
+      return moved
+    })
+    if (next !== patch) changed = true
+    return next
+  })
+  return { patches: changed ? out : [...patches], changed }
+}
+
+/** Looks up a live session's in-memory blob (queued for checkpoint or currently being written). */
+export function lookupLiveBlob(
+  blobs: ReadonlyMap<string, StoredBlob>,
+  inFlightBlobs: ReadonlyMap<number, ReadonlyMap<string, StoredBlob>>,
+  hash: string,
+): StoredBlob | null {
+  const pending = blobs.get(hash)
+  if (pending) return pending
+  for (const batch of inFlightBlobs.values()) {
+    const inFlight = batch.get(hash)
+    if (inFlight) return inFlight
+  }
+  return null
+}
+
+/** Extracts large inline images in `batch` into `blobs` prior to emitting, returning whether any blob was added. */
+export function extractLiveBatchImageRefs(
+  blobs: Map<string, StoredBlob>,
+  inFlightBlobs: ReadonlyMap<number, ReadonlyMap<string, StoredBlob>>,
+  batch: PatchBatch,
+): { batch: PatchBatch; addedBlob: boolean } {
+  let addedBlob = false
+  const extracted = extractPatchImages(batch.patches, {
+    hasBlob: (hash) => lookupLiveBlob(blobs, inFlightBlobs, hash) !== null,
+    onBlob: (blob) => {
+      blobs.set(blob.hash, blob)
+      addedBlob = true
+    },
+  })
+  return { batch: extracted.changed ? { ...batch, patches: extracted.patches } : batch, addedBlob }
 }
 
 /** 仅按精确匹配的字符串将单个条目内已落盘的大图片 base64 降级为 blob 引用。 */

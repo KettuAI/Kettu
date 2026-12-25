@@ -4126,25 +4126,52 @@ export class AgentHost {
         },
       },
       events: {
-        patches: (counted, portIds, legacy) => {
+        patches: (counted, portIds, legacy, withImageRefs) => {
           const batch = { ...counted, epoch: this.epoch }
-          if (!legacy) {
+          if (!legacy && !withImageRefs) {
             this.hub.send(portIds, { type: 'session.patches', batch })
             return
           }
-          const modern: string[] = []
-          const older: string[] = []
+          const modernRefs: string[] = []
+          const modernInline: string[] = []
+          const olderRefs: string[] = []
+          const olderInline: string[] = []
           for (const portId of portIds) {
             const device = this.hub.deviceOf(portId)
-            // 本地桌面窗口（device === null）与已协商 `tool-output-append` 的设备接收增量补丁；
-            // 未声明该能力的旧设备透明降级为完整 `entry.update`。
-            if (!device || device.toolOutputAppend) modern.push(portId)
-            else older.push(portId)
+            const wantsAppend = !device || device.toolOutputAppend === true
+            // Local windows (`device === null`) and peers advertising both `image-refs` and
+            // `patch-image-refs` receive stored blob refs; older peers keep inline bytes.
+            const wantsImageRefs =
+              withImageRefs !== undefined &&
+              (!device || (device.imageRefs === true && device.patchImageRefs === true))
+            if (wantsAppend) {
+              if (wantsImageRefs) modernRefs.push(portId)
+              else modernInline.push(portId)
+            } else {
+              if (wantsImageRefs) olderRefs.push(portId)
+              else olderInline.push(portId)
+            }
           }
-          if (modern.length > 0) this.hub.send(modern, { type: 'session.patches', batch })
-          if (older.length > 0) {
-            const downgraded = { ...legacy(), epoch: this.epoch }
-            this.hub.send(older, { type: 'session.patches', batch: downgraded })
+          if (modernRefs.length > 0) {
+            this.hub.send(modernRefs, {
+              type: 'session.patches',
+              batch: withImageRefs ? withImageRefs(batch) : batch,
+            })
+          }
+          if (modernInline.length > 0) {
+            this.hub.send(modernInline, { type: 'session.patches', batch })
+          }
+          if (olderRefs.length > 0 || olderInline.length > 0) {
+            const downgraded = legacy ? { ...legacy(), epoch: this.epoch } : batch
+            if (olderRefs.length > 0) {
+              this.hub.send(olderRefs, {
+                type: 'session.patches',
+                batch: withImageRefs ? withImageRefs(downgraded) : downgraded,
+              })
+            }
+            if (olderInline.length > 0) {
+              this.hub.send(olderInline, { type: 'session.patches', batch: downgraded })
+            }
           }
         },
         summary: (summary, portIds, rev) => {

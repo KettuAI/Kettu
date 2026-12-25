@@ -569,8 +569,10 @@ export interface Live {
   saveBlockedNoticeId?: string | null
   /** A replay resolved with zero entries, so an empty snapshot is not cached until entries arrive. */
   emptyReplay: boolean
-  /** Bytes of sent attachments for the next checkpoint, by hash. */
+  /** Bytes of sent attachments and live patch images for the next checkpoint, by hash. */
   blobs: Map<string, StoredBlob>
+  /** Blobs currently being persisted by in-flight checkpoints, kept readable until write commits. */
+  inFlightBlobs: Map<number, ReadonlyMap<string, StoredBlob>>
   /** The entries the host keeps while a replay rebuilds the thread, which the agent does not send. */
   keeper: ReplayKeeper | null
   /** 宿主 MCP 刚执行完的工作流卡片工具结果队列，供 ACP 省略输出时按序补齐卡片元数据。 */

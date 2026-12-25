@@ -204,10 +204,16 @@ export const SESSION_TIMINGS: SessionTimings = {
 
 export interface SessionEvents {
   /**
-   * 向订阅端口广播合并后的补丁批次；当批次包含 `entry.appendOutput` 时，附带 `legacy` 工厂，
-   * 供未协商 `tool-output-append` 的旧设备按需降级为等价的 `entry.update` 批次。
+   * Broadcasts coalesced patch batches to watching ports. `legacy` downgrades `entry.appendOutput`
+   * for peers without `tool-output-append`; `withImageRefs` extracts large inline images into
+   * stored blob refs for local windows and peers advertising `patch-image-refs`.
    */
-  patches(batch: PatchBatch, portIds: readonly string[], legacy?: () => PatchBatch): void
+  patches(
+    batch: PatchBatch,
+    portIds: readonly string[],
+    legacy?: () => PatchBatch,
+    withImageRefs?: (source: PatchBatch) => PatchBatch,
+  ): void
   /** To every port, or to `portIds` alone for a prepared session. */
   summary(summary: SessionSummary, portIds?: readonly string[], rev?: number): void
   /** To every port. `prepared`: it was one window's alone and never listed. */

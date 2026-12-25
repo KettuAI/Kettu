@@ -907,6 +907,9 @@ import {
   type StoredRecoveryHost,
 } from './sessions/stored-recovery'
 import {
+  batchHasLargeInlineImages,
+  extractLiveBatchImageRefs,
+  lookupLiveBlob,
   sessionWithPage,
   isConversationEntry,
   prepareEntryImagesForWrite,
@@ -9906,7 +9909,18 @@ export class SessionManager {
       const legacy = patches.some((patch) => patch.op === 'entry.appendOutput')
         ? () => (cachedLegacy ??= this.downgradeOutputPatches(live, batch))
         : undefined
-      this.deps.events.patches(batch, [...ports], legacy)
+      const withImageRefs = batchHasLargeInlineImages(patches)
+        ? (source: PatchBatch) => {
+            const { batch: next, addedBlob } = extractLiveBatchImageRefs(
+              live.blobs,
+              live.inFlightBlobs,
+              source,
+            )
+            if (addedBlob) this.scheduleCheckpoint(live)
+            return next
+          }
+        : undefined
+      this.deps.events.patches(batch, [...ports], legacy, withImageRefs)
     }
   }
 
@@ -10065,10 +10079,13 @@ export class SessionManager {
     live.dirty = new Set()
     live.sessionDirty = false
     live.rewrite = false
+    const write = ++live.writes
+    if (blobs.length > 0) {
+      live.inFlightBlobs.set(write, new Map(blobs.map((blob) => [blob.hash, blob])))
+    }
     live.blobs = new Map()
     live.cutAt = null
     live.setAsideDirty = false
-    const write = ++live.writes
     live.inFlightWrites++
     if (change.expectEmpty) live.expectEmptyInFlight = true
     live.checkpointPending = false
@@ -10076,6 +10093,7 @@ export class SessionManager {
     live.checkpointPendingAfterShutdown = false
     const pending = store.write(live.id, change).then(
       () => {
+        live.inFlightBlobs.delete(write)
         if (change.expectEmpty) live.unloadedStored = false
         live.writeFailures = 0
         live.retryAt = 0
@@ -10095,6 +10113,7 @@ export class SessionManager {
       },
       (error: unknown) => {
         this.writeFailed(live, change, write, error)
+        live.inFlightBlobs.delete(write)
         drainPendingCheckpoint(this.storedRecovery, live, change, false)
         return false
       },
@@ -10940,6 +10959,7 @@ export class SessionManager {
       partial: false,
       emptyReplay: false,
       blobs: new Map(),
+      inFlightBlobs: new Map(),
       keeper: null,
       pendingWorkflowResults: [],
       replayWorkflowResults: null,
@@ -27853,12 +27873,10 @@ export class SessionManager {
     return (await this.deps.threads?.mentions(sessionId, text)) ?? false
   }
 
-  /** A sent attachment's bytes: from memory until the thread store has them. */
   private async storedBlob(sessionId: string, hash: string): Promise<StoredBlob | null> {
     const live = this.live.get(sessionId)
-    const pending = live?.blobs.get(hash)
-    if (pending) return pending
-    return (await this.deps.threads?.blob(sessionId, hash)) ?? null
+    const held = live ? lookupLiveBlob(live.blobs, live.inFlightBlobs, hash) : null
+    return held ?? (await this.deps.threads?.blob(sessionId, hash)) ?? null
   }
 
   // The queue: Kettu's own, for every agent, since ACP has none. One turn runs at a time,
