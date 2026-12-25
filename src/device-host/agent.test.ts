@@ -1,3 +1,5 @@
+import type { ChildProcess } from 'node:child_process'
+import { EventEmitter } from 'node:events'
 import { mkdir, mkdtemp, rm, stat, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
@@ -644,5 +646,96 @@ describe('AgentActions device_logs path parsing, error handling, and privacy (#1
     expect((caught as ActionError).message).not.toContain('Secret User')
     expect(logged.join('\n')).not.toContain('Secret User')
     await actions.dispose()
+  })
+})
+
+describe('AgentActions CLI abort termination (#11619)', () => {
+  type FakeCliProcess = ChildProcess & {
+    stdout: EventEmitter
+    stderr: EventEmitter
+    kill: ReturnType<typeof vi.fn>
+  }
+
+  function createFakeCliProcess(): FakeCliProcess {
+    const proc = new EventEmitter() as FakeCliProcess
+    proc.stdout = new EventEmitter() as FakeCliProcess['stdout']
+    proc.stderr = new EventEmitter() as FakeCliProcess['stderr']
+    proc.kill = vi.fn(() => true)
+    return proc
+  }
+
+  it('escalates SIGTERM to SIGKILL on only the spawned child and waits for exit before settling', async () => {
+    vi.useFakeTimers()
+    const dataDir = await makeTempDir()
+    const child = createFakeCliProcess()
+    const spawnCli = vi.fn(() => child)
+    const actions = new AgentActions(
+      dataDir,
+      async () => ({}),
+      async () => TOOLS,
+      () => {},
+      'darwin',
+      {
+        spawnCli,
+        abortKillGraceMs: 50,
+        readDaemonPid: async () => null,
+        reapDaemon: async () => false,
+      },
+    )
+
+    const controller = new AbortController()
+    const running = actions.run(
+      's1',
+      DEVICE_A,
+      { type: 'launch', app: 'com.example.a' },
+      controller.signal,
+    )
+    let settled = false
+    void running.then(
+      () => {
+        settled = true
+      },
+      () => {
+        settled = true
+      },
+    )
+
+    await vi.waitFor(() => expect(spawnCli).toHaveBeenCalledTimes(1))
+    controller.abort()
+    expect(child.kill).toHaveBeenCalledWith('SIGTERM')
+    expect(settled).toBe(false)
+
+    // Still alive while ignoring SIGTERM; SIGKILL fires after grace and settles only on exit.
+    await vi.advanceTimersByTimeAsync(60)
+    expect(child.kill).toHaveBeenCalledWith('SIGKILL')
+    expect(settled).toBe(false)
+
+    child.emit('exit', null, 'SIGKILL')
+    await expect(running).rejects.toMatchObject({ code: 'stopped' })
+  })
+
+  it('does not spawn a CLI child when the AbortSignal is already aborted', async () => {
+    const dataDir = await makeTempDir()
+    const spawnCli = vi.fn(() => createFakeCliProcess())
+    const actions = new AgentActions(
+      dataDir,
+      async () => ({}),
+      async () => TOOLS,
+      () => {},
+      'darwin',
+      {
+        spawnCli,
+        readDaemonPid: async () => null,
+        reapDaemon: async () => false,
+      },
+    )
+
+    const controller = new AbortController()
+    controller.abort()
+
+    await expect(
+      actions.run('s1', DEVICE_A, { type: 'launch', app: 'com.example.a' }, controller.signal),
+    ).rejects.toMatchObject({ code: 'stopped' })
+    expect(spawnCli).not.toHaveBeenCalled()
   })
 })

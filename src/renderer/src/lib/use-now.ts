@@ -8,12 +8,14 @@ import { isPageHidden, subscribePageVisibility } from './page-visibility'
  */
 function makeClock(period: number) {
   let now = Date.now()
+  let monotonic = performance.now()
   const listeners = new Set<() => void>()
   let timer: number | undefined
   let stopVisibility: (() => void) | undefined
 
   const emit = (): void => {
     now = Date.now()
+    monotonic = performance.now()
     for (const l of listeners) l()
   }
 
@@ -35,6 +37,7 @@ function makeClock(period: number) {
       if (first) {
         // Nothing ticked while nobody listened; React reads the time again after subscribing.
         now = Date.now()
+        monotonic = performance.now()
         stopVisibility = subscribePageVisibility((hidden) => {
           if (hidden) {
             stopTimer()
@@ -55,6 +58,7 @@ function makeClock(period: number) {
       }
     },
     time: (): number => now,
+    monotonic: (): number => monotonic,
   }
 }
 
@@ -71,6 +75,9 @@ export const clockTime = shared.time
 export const subscribeSeconds = seconds.subscribe
 
 export const secondsTime = seconds.time
+
+/** The monotonic timestamp (`performance.now()`) the seconds clock last read. */
+export const secondsMonotonic = seconds.monotonic
 
 /** The current time, refreshed every 30 s. */
 export function useNow(): number {

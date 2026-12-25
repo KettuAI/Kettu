@@ -2252,3 +2252,119 @@ describe('host-admin-remote', () => {
     })
   })
 })
+
+describe('host-admin settings persistence guard (#11701)', () => {
+  const CALLER_ID = 'fedcba9876543210fedcba9876543210'
+  let dir: string
+
+  beforeEach(async () => {
+    dir = await mkdtemp(join(tmpdir(), 'kettu-host-admin-settings-guard-'))
+  })
+
+  afterEach(async () => {
+    await rm(dir, { recursive: true, force: true })
+  })
+
+  it('rejects settings and relay-config writes when settings.json is unreadable or from a newer version', async () => {
+    const unreadDir = join(dir, 'unread')
+    await mkdir(join(unreadDir, 'settings.json'), { recursive: true })
+    const unreadSettings = await SettingsStore.load(unreadDir)
+    const reorderRelays = vi.fn(async () => {})
+    const setRelayMode = vi.fn(async () => {})
+    const useOwnRelay = vi.fn(async () => ({
+      ok: true as const,
+      url: 'https://relay.example.com',
+      pin: null,
+      version: null,
+    }))
+    const makeAdmin = (settings: SettingsStore) =>
+      new HostAdmin({
+        settings,
+        agentFolders: {} as never,
+        platform: 'linux',
+        remote: {
+          pendingDiscovery: () => null,
+          closePairing: vi.fn(),
+          measureRelays: vi.fn(async () => {}),
+          useOwnRelay,
+          reorderRelays,
+          setRelayMode,
+        } as never,
+        remoteStatus: () => ({
+          state: 'on',
+          hostName: 'Host',
+          systemName: 'Host',
+          devices: [
+            {
+              id: CALLER_ID,
+              publicKey: 'pk',
+              name: 'Laptop',
+              kind: 'desktop',
+              platform: 'darwin',
+              model: 'MacBook',
+              addedAt: 1,
+              lastConnectedAt: 1,
+              account: null,
+            },
+          ],
+          online: [CALLER_ID],
+          plainTextKey: false,
+          direct: { state: 'off' },
+          relay: { state: 'off' },
+        }),
+        info: async () => ({}) as never,
+        restart: vi.fn(),
+        sharing: null,
+        updates: null,
+        themes: {} as never,
+        marketKeys: {} as never,
+        thumbnail: null,
+        png: null,
+        remoteAlwaysOn: true,
+        allowWebRemoteAdmin: true,
+        cloudAlwaysOn: true,
+        send: vi.fn(),
+      })
+
+    const unreadAdmin = makeAdmin(unreadSettings)
+    await expect(
+      unreadAdmin.answer(CALLER_ID, 'settings.update', {
+        patch: { remote: { name: 'Should Not Save' } },
+      }),
+    ).resolves.toMatchObject({ error: { code: 'unavailable' } })
+    await expect(
+      unreadAdmin.answer(CALLER_ID, 'remote.reorderRelays', { order: ['official'] }),
+    ).resolves.toMatchObject({ error: { code: 'unavailable' } })
+    await expect(
+      unreadAdmin.answer(CALLER_ID, 'remote.setRelayMode', { mode: 'auto' }),
+    ).resolves.toMatchObject({ error: { code: 'unavailable' } })
+    await expect(
+      unreadAdmin.answer(CALLER_ID, 'remote.useOwnRelay', {
+        url: 'https://relay.example.com',
+        key: 'k',
+        pin: null,
+      }),
+    ).resolves.toMatchObject({ error: { code: 'unavailable' } })
+
+    const newerDir = join(dir, 'newer')
+    await mkdir(newerDir, { recursive: true })
+    await writeFile(join(newerDir, 'settings.json'), JSON.stringify({ version: 999 }), 'utf8')
+    const newerSettings = await SettingsStore.load(newerDir)
+    const newerAdmin = makeAdmin(newerSettings)
+    await expect(
+      newerAdmin.answer(CALLER_ID, 'settings.update', {
+        patch: { remote: { name: 'Should Not Save' } },
+      }),
+    ).resolves.toMatchObject({
+      error: { code: 'unavailable', message: expect.stringMatching(/newer version/i) },
+    })
+    await expect(
+      newerAdmin.answer(CALLER_ID, 'remote.setRelayMode', { mode: 'auto' }),
+    ).resolves.toMatchObject({
+      error: { code: 'unavailable', message: expect.stringMatching(/newer version/i) },
+    })
+    expect(reorderRelays).not.toHaveBeenCalled()
+    expect(setRelayMode).not.toHaveBeenCalled()
+    expect(useOwnRelay).not.toHaveBeenCalled()
+  })
+})

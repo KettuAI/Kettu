@@ -7,11 +7,15 @@ import {
   type KnownExpiry,
 } from '@shared/prompt-cache'
 import { SECONDS_LEFT } from '@renderer/lib/format'
-import { subscribeClock, subscribeSeconds } from '@renderer/lib/use-now'
+import { clockTime, secondsTime, subscribeClock, subscribeSeconds } from '@renderer/lib/use-now'
 
 /** The longest delay `setTimeout` takes; a longer one fires at once. */
 const MAX_DELAY = 2 ** 31 - 1
 const MINUTE = 60_000
+
+// Cached timestamp updated only when a cache subscription starts or ticks, so `useSyncExternalStore`
+// snapshots remain stable across render and commit passes even when `Date.now()` advances.
+let cachedNow = Date.now()
 
 /**
  * Calls `changed` when the cache's phase may have changed: as each phase starts, and on each tick
@@ -26,15 +30,19 @@ export function subscribeCachePhase(
   let timer: ReturnType<typeof setTimeout> | undefined
   const arm = () => {
     clearTimeout(timer)
-    const wait = nextPhaseIn(expiresAt, ending, Date.now())
-    timer = wait === null ? undefined : setTimeout(check, Math.min(wait, MAX_DELAY))
+    const wait = nextPhaseIn(expiresAt, ending, cachedNow)
+    timer = wait === null ? undefined : setTimeout(onTimer, Math.min(wait, MAX_DELAY))
   }
-  const check = () => {
+  const tick = (now: number) => {
+    cachedNow = now
     changed()
     arm()
   }
+  const onTimer = () => tick(Date.now())
+  const onClock = () => tick(clockTime())
+  cachedNow = Date.now()
   arm()
-  const stopClock = subscribeClock(check)
+  const stopClock = subscribeClock(onClock)
   return () => {
     clearTimeout(timer)
     stopClock()
@@ -54,9 +62,8 @@ export function useCachePhase(expiry: KnownExpiry | null): CachePhase | null {
       expiresAt === null ? () => {} : subscribeCachePhase(expiresAt, ending, changed),
     [expiresAt, ending],
   )
-  return useSyncExternalStore(subscribe, () =>
-    expiresAt === null ? null : cachePhase(expiresAt, ending, Date.now()),
-  )
+  const getSnapshot = () => (expiresAt === null ? null : cachePhase(expiresAt, ending, cachedNow))
+  return useSyncExternalStore(subscribe, getSnapshot, getSnapshot)
 }
 
 /**
@@ -69,24 +76,29 @@ export function subscribeCacheTime(expiresAt: number, changed: () => void): () =
   const arm = () => {
     clearTimeout(timer)
     timer = undefined
-    const left = expiresAt - Date.now()
+    const left = expiresAt - cachedNow
     if (left <= 0) {
       stopSeconds?.()
       stopSeconds = undefined
     } else if (left <= SECONDS_LEFT) {
-      stopSeconds ??= subscribeSeconds(check)
+      stopSeconds ??= subscribeSeconds(onSecond)
     } else {
       // The next whole minute, or the start of the last five, whichever comes first.
       const wait = Math.min((left % MINUTE) + 1, left - SECONDS_LEFT)
-      timer = setTimeout(check, Math.min(wait, MAX_DELAY))
+      timer = setTimeout(onTimer, Math.min(wait, MAX_DELAY))
     }
   }
-  const check = () => {
+  const tick = (now: number) => {
+    cachedNow = now
     changed()
     arm()
   }
+  const onTimer = () => tick(Date.now())
+  const onClock = () => tick(clockTime())
+  const onSecond = () => tick(secondsTime())
+  cachedNow = Date.now()
   arm()
-  const stopClock = subscribeClock(check)
+  const stopClock = subscribeClock(onClock)
   return () => {
     clearTimeout(timer)
     stopSeconds?.()
@@ -98,13 +110,15 @@ export function subscribeCacheTime(expiresAt: number, changed: () => void): () =
 export function subscribeCacheSeconds(expiresAt: number, changed: () => void): () => void {
   let stopSeconds: (() => void) | undefined
   const check = () => {
+    cachedNow = secondsTime()
     changed()
-    if (expiresAt <= Date.now()) {
+    if (expiresAt <= cachedNow) {
       stopSeconds?.()
       stopSeconds = undefined
     }
   }
-  if (expiresAt > Date.now()) stopSeconds = subscribeSeconds(check)
+  cachedNow = Date.now()
+  if (expiresAt > cachedNow) stopSeconds = subscribeSeconds(check)
   return () => stopSeconds?.()
 }
 
@@ -133,7 +147,6 @@ export function useCacheLeft<T>(
     (changed: () => void) => subscribeCacheLeft(expiresAt, everySecond, changed),
     [expiresAt, everySecond],
   )
-  return useSyncExternalStore(subscribe, () =>
-    expiresAt === null ? null : select(Math.max(0, expiresAt - Date.now())),
-  )
+  const getSnapshot = () => (expiresAt === null ? null : select(Math.max(0, expiresAt - cachedNow)))
+  return useSyncExternalStore(subscribe, getSnapshot, getSnapshot)
 }

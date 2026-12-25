@@ -16,6 +16,7 @@ import { helperPath } from './runtime'
 const XCRUN = '/usr/bin/xcrun'
 const DDI_MOUNT_TIMEOUT_MS = 60_000
 const DDI_KILL_GRACE_MS = 2_000
+const PASTEBOARD_TIMEOUT_MS = 10_000
 
 const KIND_BY_TAG: Record<number, FrameKind> = {
   [FRAME_TAG.description]: 'description',
@@ -46,6 +47,12 @@ export interface IosDeviceDriverDeps {
   mountDdi?: (udid: string, env: Env, signal: AbortSignal) => Promise<void>
   spawnDdi?: (command: string, args: readonly string[], options: SpawnOptions) => ChildProcess
   ddiTimeoutMs?: number
+  spawnPasteboard?: (
+    command: string,
+    args: readonly string[],
+    options: SpawnOptions,
+  ) => ChildProcess
+  pasteboardTimeoutMs?: number
   helperPath?: typeof helperPath
   spawn?: (command: string, args: readonly string[], options: SpawnOptions) => ChildProcess
   stopGraceMs?: number
@@ -167,6 +174,8 @@ export class IosDeviceDriver implements DeviceDriver {
   private events: DriverEvents | null = null
   private stopped = false
   private hid = false
+  private textQueue: Promise<void> = Promise.resolve()
+  private textPending = 0
 
   constructor(
     private readonly udid: string,
@@ -347,7 +356,7 @@ export class IosDeviceDriver implements DeviceDriver {
     this.write(FRAME_TAG.requestKeyframe, { type: 'keyframe' })
   }
 
-  send(input: DeviceInput): void {
+  send(input: DeviceInput): void | Promise<void> {
     if (!this.hid) return
     switch (input.type) {
       case 'touch':
@@ -378,12 +387,25 @@ export class IosDeviceDriver implements DeviceDriver {
       }
       case 'key': {
         const usage = hidUsage(input.code)
-        if (usage !== null) this.write(FRAME_TAG.key, { type: input.phase, usage })
+        if (usage === null) break
+        if (this.textPending > 0) {
+          return this.enqueueTextInput(() => {
+            if (!this.stopped && this.hid) {
+              this.write(FRAME_TAG.key, { type: input.phase, usage })
+            }
+          })
+        }
+        this.write(FRAME_TAG.key, { type: input.phase, usage })
         break
       }
-      case 'text':
-        void this.typeText(input.text)
-        break
+      case 'text': {
+        const keys = [...input.text].map(asciiKey)
+        if (this.textPending === 0 && keys.every((key) => key !== null)) {
+          this.writeAsciiKeys(keys as Array<{ usage: number; shift: boolean }>)
+          break
+        }
+        return this.enqueueTextInput(() => this.typeText(input.text, keys))
+      }
       case 'button':
         if (
           input.button === 'home' ||
@@ -424,20 +446,35 @@ export class IosDeviceDriver implements DeviceDriver {
     }
   }
 
-  /** ASCII as keys; other text onto the device's pasteboard and Command+V. */
-  private async typeText(text: string): Promise<void> {
-    const keys = [...text].map(asciiKey)
-    if (keys.every((key) => key !== null)) {
-      for (const key of keys) {
-        if (key!.shift) this.write(FRAME_TAG.key, { type: 'down', usage: 0xe1 })
-        this.write(FRAME_TAG.key, { type: 'down', usage: key!.usage })
-        this.write(FRAME_TAG.key, { type: 'up', usage: key!.usage })
-        if (key!.shift) this.write(FRAME_TAG.key, { type: 'up', usage: 0xe1 })
-      }
-      return
+  private enqueueTextInput(work: () => void | Promise<void>): Promise<void> {
+    this.textPending += 1
+    const run = this.textQueue.then(() => work())
+    const settled = run.finally(() => {
+      this.textPending -= 1
+    })
+    this.textQueue = settled.catch(() => undefined)
+    return settled
+  }
+
+  private writeAsciiKeys(keys: ReadonlyArray<{ usage: number; shift: boolean }>): void {
+    for (const key of keys) {
+      if (key.shift) this.write(FRAME_TAG.key, { type: 'down', usage: 0xe1 })
+      this.write(FRAME_TAG.key, { type: 'down', usage: key.usage })
+      this.write(FRAME_TAG.key, { type: 'up', usage: key.usage })
+      if (key.shift) this.write(FRAME_TAG.key, { type: 'up', usage: 0xe1 })
     }
-    await new Promise<void>((resolve) => {
-      const child = spawn(
+  }
+
+  /** Copies text onto the device pasteboard without logging or echoing the input text. */
+  private copyPasteboard(text: string): Promise<void> {
+    const signal = this.stopController.signal
+    if (this.stopped || signal.aborted) {
+      return Promise.reject(new DriverError('stopped', 'Stopped'))
+    }
+    const spawnPasteboard = this.deps.spawnPasteboard ?? spawn
+    const timeoutMs = this.deps.pasteboardTimeoutMs ?? PASTEBOARD_TIMEOUT_MS
+    return new Promise<void>((resolve, reject) => {
+      const child = spawnPasteboard(
         XCRUN,
         ['devicectl', 'device', 'pasteboard', 'copy', '--device', this.udid],
         {
@@ -445,10 +482,58 @@ export class IosDeviceDriver implements DeviceDriver {
           stdio: ['pipe', 'ignore', 'ignore'],
         },
       )
-      child.once('error', () => resolve())
-      child.once('exit', () => resolve())
-      child.stdin!.end(text)
+      let done = false
+      const finish = (error: Error | null): void => {
+        if (done) return
+        done = true
+        clearTimeout(timer)
+        signal.removeEventListener('abort', onAbort)
+        if (error) reject(error)
+        else resolve()
+      }
+      const onAbort = (): void => {
+        terminateChildOnly(child)
+        finish(new DriverError('stopped', 'Stopped'))
+      }
+      const timer = setTimeout(() => {
+        terminateChildOnly(child)
+        this.log('Device pasteboard copy timed out')
+        finish(new DriverError('text_input_failed', t('devices.textInputTimedOut')))
+      }, timeoutMs)
+      signal.addEventListener('abort', onAbort, { once: true })
+      child.stdin?.on('error', () => undefined)
+      child.once('error', () => {
+        this.log('Device pasteboard copy failed to start')
+        finish(new DriverError('text_input_failed', t('devices.textInputFailed')))
+      })
+      child.once('exit', (code, exitSignal) => {
+        if (code === 0 && !this.stopped && !signal.aborted) {
+          finish(null)
+          return
+        }
+        if (this.stopped || signal.aborted) {
+          finish(new DriverError('stopped', 'Stopped'))
+          return
+        }
+        this.log(`Device pasteboard copy exited (${code ?? exitSignal ?? 'unknown'})`)
+        finish(new DriverError('text_input_failed', t('devices.textInputFailed')))
+      })
+      child.stdin?.end(text)
     })
+  }
+
+  /** ASCII as keys; other text onto the device's pasteboard and Command+V only on copy success. */
+  private async typeText(
+    text: string,
+    keys: Array<{ usage: number; shift: boolean } | null> = [...text].map(asciiKey),
+  ): Promise<void> {
+    if (this.stopped || !this.hid) throw new DriverError('stopped', 'Stopped')
+    if (keys.every((key) => key !== null)) {
+      this.writeAsciiKeys(keys as Array<{ usage: number; shift: boolean }>)
+      return
+    }
+    await this.copyPasteboard(text)
+    if (this.stopped || !this.hid) throw new DriverError('stopped', 'Stopped')
     for (const [type, usage] of [
       ['down', 0xe3],
       ['down', 0x19],
@@ -467,6 +552,7 @@ export class IosDeviceDriver implements DeviceDriver {
   private end(error: string | null): void {
     if (this.stopped) return
     this.stopped = true
+    this.stopController.abort()
     this.child?.stdin?.end()
     this.events?.ended(error)
   }
