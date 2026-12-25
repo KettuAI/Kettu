@@ -4,12 +4,44 @@
 import { realpath } from 'node:fs/promises'
 import path from 'node:path'
 import type { Platform } from '@shared/platform'
-import { canonicalizePath, isInside, samePath } from '../paths'
+import { canonicalizePath, isInside, pathKey, samePath } from '../paths'
 import type { Projects } from '../projects'
+import { canonicalizeExistingOrMissing } from '../scratch'
 import type { ProjectRecord, SessionRecord } from '../storage'
 
 /** The longest a session took to start once its folder was made a project for it. */
 const ADDED_FOR_MS = 60_000
+
+/** The Bot's own folder that `folder` is or lies in under `botsRoot`; null for any other. */
+function workspaceUnderRoot(folder: string, botsRoot: string, platform: Platform): string | null {
+  if (!folder || !botsRoot || !isInside(folder, botsRoot, platform)) return null
+  const api = platform === 'win32' ? path.win32 : path.posix
+  const [bot] = api.relative(botsRoot, folder).split(api.sep)
+  if (!bot) return null
+  const workspace = api.join(botsRoot, bot, 'workspace')
+  const within = samePath(folder, workspace, platform) || isInside(folder, workspace, platform)
+  return within ? workspace : null
+}
+
+/** Synchronous check for whether `folder` is or lies in `<botsRoot>/<botId>/workspace`. */
+export function isInBotsRoot(folder: string, botsRoot: string, platform: Platform): boolean {
+  return workspaceUnderRoot(folder, botsRoot, platform) !== null
+}
+
+/**
+ * Resolves the raw and canonical `<userDataPath>/bots` roots so synchronous Bot-workspace checks
+ * still match across symlinks (such as `/var` -> `/private/var` on macOS) or before `bots/` exists.
+ */
+export async function resolveBotWorkspaceRoots(
+  userDataPath: string | undefined,
+  platform: Platform,
+): Promise<string[]> {
+  if (!userDataPath) return []
+  const api = platform === 'win32' ? path.win32 : path.posix
+  const raw = api.resolve(api.join(userDataPath, 'bots'))
+  const canonical = await canonicalizeExistingOrMissing(raw, platform, realpath).catch(() => raw)
+  return pathKey(canonical, platform) === pathKey(raw, platform) ? [canonical] : [canonical, raw]
+}
 
 /** The Bot's own folder that `folder`, a canonical path, is or lies in; null for any other. */
 async function workspaceAt(
@@ -19,11 +51,12 @@ async function workspaceAt(
 ): Promise<string | null> {
   const bots = path.join(userDataPath, 'bots')
   const root = await canonicalizePath(bots, platform, realpath).catch(() => null)
-  if (root === null || !isInside(folder, root, platform)) return null
-  const [bot] = path.relative(root, folder).split(path.sep)
-  const workspace = path.join(root, bot!, 'workspace')
-  const within = samePath(folder, workspace, platform) || isInside(folder, workspace, platform)
-  return within ? workspace : null
+  if (root === null) return null
+  const canonicalFolder = await canonicalizePath(folder, platform, realpath).catch(() => folder)
+  return (
+    workspaceUnderRoot(canonicalFolder, root, platform) ??
+    workspaceUnderRoot(folder, root, platform)
+  )
 }
 
 export async function isInBotWorkspace(
