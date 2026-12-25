@@ -21,6 +21,7 @@ import type { SessionRecord } from '../storage'
 import { PROVIDER_LEVELS_CHANGED_REASON } from './constants'
 import type { SessionManagerDeps } from './deps'
 import type { Live } from './live'
+import type { ProviderSwitchEffort } from './remembered-efforts'
 
 /** What it needs of the session manager. */
 export interface ProviderEffortsHost {
@@ -108,14 +109,21 @@ export class ProviderEfforts {
     if (live.saved) this.host.save?.(live)
   }
 
-  /** The options of a session that goes to `provider`, or undefined when they stay as they are. */
-  async switched(live: Live, provider: SessionProviderView): Promise<ConfigOption[] | undefined> {
+  /** The options of a session that goes to `provider`, plus effort-sync context for in-place switches. */
+  async switched(
+    live: Live,
+    provider: SessionProviderView,
+  ): Promise<{ config: ConfigOption[] | undefined; effort: ProviderSwitchEffort }> {
     delete live.record.providerWantedEffort
     const { agentId } = live.record
     const harnessId = harnessOf(agentId)
     const record = await this.host.deps.agentProviders?.getProvider(provider.providerId)
     const config = live.thread.session.config
     const current = effortOf(config)
+    const previousLiveValue =
+      current && current.type === 'select' && typeof current.value === 'string'
+        ? current.value
+        : null
     const saved = this.host.isOwnRecord(live.record)
       ? this.host.deps.options?.rememberedEffortOf(
           agentId,
@@ -132,10 +140,28 @@ export class ProviderEfforts {
     })
     if (effort) {
       const restored = supportedRememberedEffort(effort, saved)
-      return withEffort(config, restored !== null ? { ...effort, value: restored } : effort)
+      const targetOption = restored !== null ? { ...effort, value: restored } : effort
+      return {
+        config: withEffort(config, targetOption),
+        effort: {
+          previousLiveValue,
+          targetOption,
+          noEffort: false,
+          remembered: saved,
+        },
+      }
     }
     const none = record?.models.find((model) => model.id === provider.model)?.reasoning === false
-    return current && (none || harnessId === 'antigravity') ? withEffort(config, null) : undefined
+    const noEffort = none || harnessId === 'antigravity'
+    return {
+      config: current && noEffort ? withEffort(config, null) : undefined,
+      effort: {
+        previousLiveValue,
+        targetOption: null,
+        noEffort,
+        remembered: saved,
+      },
+    }
   }
 
   /**
