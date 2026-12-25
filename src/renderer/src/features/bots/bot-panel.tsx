@@ -68,6 +68,7 @@ import {
   botQueueKey,
   botRequestChatSession,
   holdsBotSlot,
+  isBotRequestWaitingLimit,
   type BotChat,
   type BotHostTarget,
   type BotRequest,
@@ -157,7 +158,9 @@ import {
   botLastLikeRun,
   botNotDoneCategory,
   botNotDoneItemBuckets,
+  botTaskDetailTimestamp,
   botTaskLists,
+  botTaskRowPartState,
   botWorkedMs,
   canArchiveBotRequest,
   expiryHoursLeft,
@@ -2094,6 +2097,7 @@ function TaskRow({
   let meta: ReactNode
   let quickActs: ReactNode
   const live = status === 'running' || status === 'received'
+  const waitingLimit = isBotRequestWaitingLimit(request)
 
   if (status === 'delivered') {
     tile = <Glyph icon={CheckmarkCircle02Icon} size={15.5} />
@@ -2139,9 +2143,14 @@ function TaskRow({
     const elapsed = minutesSince(request.startedAt ?? request.createdAt, now, t)
     const summaryLine = request.summary?.split('\n')[0]?.trim() || null
     said = summaryLine
-    when = offline && syncedAt ? t('tasks.syncedAt', { time: clockTime(syncedAt) }) : elapsed
+    if (waitingLimit) tile = <Glyph icon={Clock01Icon} size={15} />
+    when = waitingLimit
+      ? t('tasks.waitingLimitAt', { time: clockTime(request.continuesAt!) })
+      : offline && syncedAt
+        ? t('tasks.syncedAt', { time: clockTime(syncedAt) })
+        : elapsed
     endNode =
-      offline && syncedAt ? (
+      waitingLimit || (offline && syncedAt) ? (
         <span>{when}</span>
       ) : (
         <>
@@ -2263,10 +2272,10 @@ function TaskRow({
   return (
     <TaskPart
       kind="session"
-      state={live ? 'running' : status === 'queued' ? 'queued' : (tileTone ?? 'ended')}
+      state={botTaskRowPartState(request, tileTone === 'done')}
       title={request.title}
       detail={said}
-      working={live && !(offline && syncedAt)}
+      working={live && !waitingLimit && !(offline && syncedAt)}
       time={when}
       project={place}
       branch={request.branch}
@@ -2532,7 +2541,8 @@ function TaskDetail({
 
   const status = request.status
   const ended = BOT_TERMINAL_STATUSES.has(status)
-  const live = status === 'running' || status === 'received'
+  const waitingLimit = isBotRequestWaitingLimit(request)
+  const live = (status === 'running' || status === 'received') && !waitingLimit
   const released = isReleasedRequest(request)
   const interruptedWaiting = isInterruptedWaitingRequest(request)
   const approvalWaiting = status === 'waiting_user' && !interruptedWaiting
@@ -2573,6 +2583,9 @@ function TaskDetail({
     stateText = t('tasks.state.running', {
       time: minutesSince(request.startedAt ?? request.createdAt, now, t),
     })
+  } else if (waitingLimit) {
+    stateTone = 'warn'
+    stateText = t('tasks.waitingLimit')
   } else if (interruptedWaiting) {
     stateTone = 'warn'
     stateText = t('tasks.interrupted')
@@ -2615,14 +2628,7 @@ function TaskDetail({
     stateText = status === 'expired' ? t('tasks.expired') : t('tasks.cancelled')
   }
 
-  const stateTime =
-    status === 'delivered' || ended
-      ? clockTime(request.endedAt ?? request.updatedAt)
-      : status === 'approval_timeout'
-        ? clockTime(request.releasedAt ?? request.updatedAt)
-        : live
-          ? clockTime(request.startedAt ?? request.createdAt)
-          : clockTime(request.updatedAt)
+  const stateTime = clockTime(botTaskDetailTimestamp(request))
 
   const minutesLeft = approvalWaiting ? approvalMinutesLeft(request, now) : null
 
@@ -2651,25 +2657,27 @@ function TaskDetail({
   if (notCarried) steps.push({ state: 'done', title: notCarried, detail: '' })
   const workingState: TimelineStep['state'] = !started
     ? 'todo'
-    : live
+    : live || waitingLimit
       ? 'run'
       : status === 'delivered'
         ? 'done'
         : status === 'waiting_user' || released
           ? 'run'
           : 'bad'
-  const workingWarn = status === 'waiting_user' || released
-  const workingDetail = interruptedWaiting
-    ? t('tasks.stepInterrupted', { time: clockTime(request.updatedAt) })
-    : approvalWaiting || released
-      ? (request.waitingTitle ?? t('tasks.steps.waitingAnswer'))
-      : sessionLost
-        ? t('tasks.stepSessionLost')
-        : status === 'failed' || status === 'cancelled' || status === 'expired'
-          ? t('tasks.stepStopped', { time: clockTime(request.endedAt ?? request.updatedAt) })
-          : awaited
-            ? t('tasks.steps.waitingFor', { title: awaited.title })
-            : who
+  const workingWarn = waitingLimit || status === 'waiting_user' || released
+  const workingDetail = waitingLimit
+    ? t('tasks.stepWaitingLimit', { time: clockTime(request.continuesAt!) })
+    : interruptedWaiting
+      ? t('tasks.stepInterrupted', { time: clockTime(request.updatedAt) })
+      : approvalWaiting || released
+        ? (request.waitingTitle ?? t('tasks.steps.waitingAnswer'))
+        : sessionLost
+          ? t('tasks.stepSessionLost')
+          : status === 'failed' || status === 'cancelled' || status === 'expired'
+            ? t('tasks.stepStopped', { time: clockTime(request.endedAt ?? request.updatedAt) })
+            : awaited
+              ? t('tasks.steps.waitingFor', { title: awaited.title })
+              : who
   steps.push({
     state: workingState,
     warn: workingWarn,

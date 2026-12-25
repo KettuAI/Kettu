@@ -1,6 +1,6 @@
 // What happens to earlier work when `retry_of` starts it again.
 
-import type { BotRequest, BotRequestStatus } from '@shared/bots'
+import { isBotRequestWaitingLimit, type BotRequest, type BotRequestStatus } from '@shared/bots'
 import { HostError } from '../errors'
 
 const NOT_UNDER_WAY: ReadonlySet<BotRequestStatus> = new Set([
@@ -24,7 +24,7 @@ export function isInLine(request: BotRequest): boolean {
 export function assertReplaceable(request: BotRequest, starting: boolean): void {
   const work = `"${request.title}" (${request.id})`
   const underWay =
-    request.status === 'running' ||
+    (request.status === 'running' && !isBotRequestWaitingLimit(request)) ||
     (request.status === 'waiting_user' && Boolean(request.escalatedEntryId))
   if (underWay && request.sessionId) {
     const where = request.targetHostId

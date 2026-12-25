@@ -5,7 +5,7 @@
 
 import { hasActiveBackgroundWork, isActivelyRunning, type SessionSummary } from './agent-host'
 import { botDeliveryWaits } from './bot-delivery'
-import { findBotWorkRequest, type BotRequest } from './bots'
+import { findBotWorkRequest, isBotRequestWaitingLimit, type BotRequest } from './bots'
 import { rawSessionId, sessionKey } from './session-keys'
 
 const LINK_RE = /^kettu:\/\/(session|request)\/(?:([A-Za-z0-9_-]{1,128})\/)?([A-Za-z0-9_-]{1,200})$/
@@ -154,7 +154,10 @@ export type ThreadRefMark =
   'waiting' | 'queued' | 'running' | 'background' | 'interrupted' | 'failed' | 'done' | 'idle'
 
 /** Where a request stands. */
-export function requestRefMark(request: Pick<BotRequest, 'status' | 'delivery'>): ThreadRefMark {
+export function requestRefMark(
+  request: Pick<BotRequest, 'status' | 'delivery' | 'continuesAt'>,
+): ThreadRefMark {
+  if (isBotRequestWaitingLimit(request)) return 'queued'
   switch (request.status) {
     case 'waiting_user':
     case 'approval_timeout':
