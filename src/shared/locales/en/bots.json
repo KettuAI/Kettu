@@ -896,6 +896,8 @@
     "footNote": "Add entries and webhooks in its Settings › Triggers & Collab once it is created",
     "cancel": "Cancel",
     "create": "Create",
+    "createdToast": "Created “{{name}}”",
+    "openCreated": "Open",
     "missingName": "Give it a name first",
     "badHandle": "A handle uses lowercase letters, digits, - and _",
     "noAgent": "No agent on this computer can run a Bot",

@@ -27,6 +27,7 @@ import { useTranslation } from 'react-i18next'
 import type { Project } from '@shared/agent-host'
 import { botRoutineGrantLevel } from '@shared/bot-routine-workspace'
 import { sortBotsByPriority } from '@shared/bot-sidebar-dedupe'
+import { resolveCreateCompletion } from '@shared/form-draft-match'
 import { keptRunsFields, type KeptRuns } from '@shared/kept-runs'
 import type { WorkflowPermissionMode } from '@shared/permission-modes'
 import { resolveRoutineBot } from '@shared/routine-bot'
@@ -44,6 +45,7 @@ import {
   resolveNewRoutineTargetHost,
   validateNewRoutineSubmission,
   type AgentAvailability,
+  type NewRoutineFormDraft,
 } from '@shared/routine-new-draft'
 import {
   ROUTINE_NAME_CHARS,
@@ -93,6 +95,7 @@ import {
 } from '@renderer/stores/agent-options'
 import { agentName, agentsOn, useAgentsStore, type AgentsStore } from '@renderer/stores/agents'
 import { botsOn, useBotsStore } from '@renderer/stores/bots'
+import { dropFormDraftIfMatching, readFormDraft } from '@renderer/stores/form-drafts'
 import { hostPlatformById, useHostPlatformsStore } from '@renderer/stores/host-platforms'
 import { useHostDefaultAgent } from '@renderer/stores/host-scope'
 import { otherHosts, useHostsStore } from '@renderer/stores/hosts'
@@ -724,6 +727,7 @@ function NewRoutineForm({
   const dirtyBeforeNameEditRef = useRef(initial.restored)
   const nameCancelledRef = useRef(false)
   const promptField = useRef<HTMLTextAreaElement>(null)
+  const mountedRef = useRef(true)
   const discardingRef = useRef(false)
   const dirtyRef = useRef(initial.restored)
   const [userPickedAgent, setUserPickedAgent] = useState(initial.form.userPickedAgent)
@@ -782,6 +786,38 @@ function NewRoutineForm({
   const markDirty = () => {
     dirtyRef.current = true
   }
+
+  const currentDraft: NewRoutineFormDraft = {
+    key: draftKey,
+    hostScope,
+    hostId,
+    name,
+    prompt,
+    projectPath,
+    projectChosen,
+    agentId,
+    userPickedAgent,
+    values,
+    timeLimit,
+    kept,
+    scope,
+    readRoots,
+    permissionMode,
+    allowSubsessions,
+    botId,
+    deliverTo,
+    schedule,
+  }
+  const latestDraftRef = useRef(currentDraft)
+  useEffect(() => {
+    mountedRef.current = true
+    return () => {
+      mountedRef.current = false
+    }
+  }, [])
+  useLayoutEffect(() => {
+    latestDraftRef.current = currentDraft
+  })
 
   // 持续同步未提交的新建例程表单草稿，按主机作用域隔离存储，切去其他会话或主机再返回时恢复。
   useEffect(() => {
@@ -900,6 +936,7 @@ function NewRoutineForm({
       return
     }
     const targetHostId = validation.hostId
+    const submittedDraft = currentDraft
     setCreating(true)
     setError(null)
     try {
@@ -923,19 +960,40 @@ function NewRoutineForm({
         targetHostId,
       )
       if (botId && deliverTo) {
-        // The Routine is made by now: its page opens either way, without the chat it could not take.
+        // The Routine is made by now: finish wiring delivery even if the user left the form.
         await useRoutinesStore
           .getState()
           .setDelivery(routine.id, deliverTo)
           .catch((failure: unknown) => toast(errorMessage(failure), undefined, { tone: 'warning' }))
       }
-      discardingRef.current = true
-      clearNewRoutineDraft(draftKey)
-      openRoutine(routine.id, { replace: true })
+      const completion = resolveCreateCompletion({
+        mounted: mountedRef.current,
+        submitted: submittedDraft,
+        current: latestDraftRef.current,
+        storedDraft: readFormDraft<NewRoutineFormDraft>(draftKey),
+      })
+      if (completion.navigate) {
+        discardingRef.current = true
+        clearNewRoutineDraft(draftKey)
+        openRoutine(routine.id, { replace: true })
+      } else {
+        if (completion.clearStoredDraft) {
+          dropFormDraftIfMatching(draftKey, submittedDraft)
+        }
+        toast(
+          t('routine.createdToast', { name: routine.name.trim() || t('routine.untitled') }),
+          {
+            label: t('menu.open'),
+            onClick: () => openRoutine(routine.id),
+          },
+          { tone: 'success' },
+        )
+      }
     } catch (failure) {
-      setError(errorMessage(failure))
+      if (mountedRef.current) setError(errorMessage(failure))
+      else toast(errorMessage(failure), undefined, { tone: 'warning' })
     } finally {
-      setCreating(false)
+      if (mountedRef.current) setCreating(false)
     }
   }
 

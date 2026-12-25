@@ -3,11 +3,20 @@
 import { act, cleanup, fireEvent, render, screen } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { DEFAULT_BOT_LIMITS } from '@shared/bots'
+import type { AgentId } from '@shared/thread'
 import { Root } from '@renderer/app/root'
+import { toast as affectToast } from '@renderer/components/affect/toaster'
 import { applyLanguage } from '@renderer/lib/i18n'
 import { useBotsStore } from '@renderer/stores/bots'
-import { dropFormDrafts, dropHostFormDrafts } from '@renderer/stores/form-drafts'
-import { useRoutinesStore } from '@renderer/stores/routines'
+import {
+  dropFormDrafts,
+  dropHostFormDrafts,
+  keepFormDraft,
+  newBotDraftKey,
+} from '@renderer/stores/form-drafts'
+import { newRoutineDraftKey, newRoutineHostScope } from '@shared/routine-new-draft'
+import { DEFAULT_SCHEDULE, DEFAULT_SCOPE, DEFAULT_TIME_LIMIT } from '@shared/routines'
+import { setNewRoutineDraft, useRoutinesStore } from '@renderer/stores/routines'
 import { useSettingsStore } from '@renderer/stores/settings'
 import {
   answerUnsavedGuard,
@@ -25,6 +34,16 @@ import {
 } from '@renderer/stores/view'
 import { useWorkflowsStore } from '@renderer/stores/workflows'
 import { mountGuard, seedStores, settle } from './fixtures'
+
+function deferred<T>() {
+  let resolve!: (value: T) => void
+  let reject!: (reason?: unknown) => void
+  const promise = new Promise<T>((res, rej) => {
+    resolve = res
+    reject = rej
+  })
+  return { promise, resolve, reject }
+}
 
 const STUDIO = 'studio'
 const BUILD = 'build'
@@ -47,7 +66,11 @@ beforeEach(async () => {
   seedStores()
   dropFormDrafts()
   useSettingsStore.setState((s) => ({
-    settings: { ...s.settings, onboarding: { ...s.settings.onboarding, done: true } },
+    settings: {
+      ...s.settings,
+      general: { ...s.settings.general, defaultAgent: 'claude-code' as AgentId },
+      onboarding: { ...s.settings.onboarding, done: true },
+    },
   }))
   guard = mountGuard()
   render(<Root />, guard.rootOptions)
@@ -56,6 +79,7 @@ beforeEach(async () => {
 
 afterEach(async () => {
   if (getUnsavedGuardSnapshot().pending) await act(() => answerUnsavedGuard('discard'))
+  affectToast.dismiss()
   cleanup()
   guard.restore()
   vi.restoreAllMocks()
@@ -144,6 +168,168 @@ describe('New Bot', () => {
     await go(() => openBotEditor(null))
     expect(field('Name').value).toBe('Plain')
   })
+
+  it('keeps a newer New Bot draft and notifies with Open when a delayed create resolves (#11397)', async () => {
+    const firstBot = {
+      ...useBotsStore.getState().byId['release-bot']!,
+      id: 'bot-first',
+      name: 'First Bot',
+    }
+    const pending = deferred<typeof firstBot>()
+    const create = vi.fn().mockReturnValueOnce(pending.promise)
+    useBotsStore.setState({ create })
+
+    await go(() => openBotEditor(null))
+    fill('Name', 'First Bot')
+    fill('Role', 'First role.')
+    await press('Create')
+    expect(create).toHaveBeenCalledTimes(1)
+
+    // Leave while the first create is in flight, reopen on the same computer and type Second.
+    await away()
+    await go(() => openBotEditor(null))
+    fill('Name', 'Second Bot')
+    fill('Role', 'Second role.')
+
+    await act(async () => {
+      pending.resolve(firstBot)
+    })
+    await settle()
+
+    // Stays on the newer form without clearing its draft, and offers a toast with Open.
+    expect(useViewStore.getState().main.kind).toBe('bot-edit')
+    expect(field('Name').value).toBe('Second Bot')
+    expect(field('Role').value).toBe('Second role.')
+    expect(screen.getAllByText('Created “First Bot”').length).toBeGreaterThan(0)
+    expect(screen.getByRole('button', { name: 'Open' })).toBeTruthy()
+
+    // Leaving and reopening New Bot still restores Second Bot.
+    await away()
+    await go(() => openBotEditor(null))
+    expect(field('Name').value).toBe('Second Bot')
+    expect(field('Role').value).toBe('Second role.')
+  })
+
+  it('clears the stale Bot draft and stays on the current page when user navigated away (#11397)', async () => {
+    const firstBot = {
+      ...useBotsStore.getState().byId['release-bot']!,
+      id: 'bot-away',
+      name: 'Away Bot',
+    }
+    const pending = deferred<typeof firstBot>()
+    const create = vi.fn().mockReturnValueOnce(pending.promise)
+    useBotsStore.setState({ create })
+
+    await go(() => openBotEditor(null))
+    fill('Name', 'Away Bot')
+    fill('Role', 'Away role.')
+    await press('Create')
+    await away()
+
+    await act(async () => {
+      pending.resolve(firstBot)
+    })
+    await settle()
+
+    expect(useViewStore.getState().main.kind).toBe('routines')
+    expect(screen.getAllByText('Created “Away Bot”').length).toBeGreaterThan(0)
+    await press('Open')
+    expect(useViewStore.getState().main).toMatchObject({ kind: 'bot', botId: 'bot-away' })
+
+    // Reopening New Bot starts empty because the stale Away Bot draft was cleared.
+    await go(() => openBotEditor(null))
+    expect(field('Name').value).toBe('')
+  })
+
+  it('preserves in-place edits made while Bot creation is pending and lets the second submit create a new Bot (#11397)', async () => {
+    const firstBot = {
+      ...useBotsStore.getState().byId['release-bot']!,
+      id: 'bot-one',
+      name: 'Inline One',
+    }
+    const secondBot = {
+      ...useBotsStore.getState().byId['release-bot']!,
+      id: 'bot-two',
+      name: 'Inline Two',
+    }
+    const pending = deferred<typeof firstBot>()
+    const create = vi.fn().mockReturnValueOnce(pending.promise).mockResolvedValueOnce(secondBot)
+    useBotsStore.setState({ create })
+
+    await go(() => openBotEditor(null))
+    fill('Name', 'Inline One')
+    fill('Role', 'First role.')
+    await press('Create')
+
+    // Edit in place while the first request is still pending.
+    fill('Name', 'Inline Two')
+    fill('Role', 'Second role.')
+
+    await act(async () => {
+      pending.resolve(firstBot)
+    })
+    await settle()
+
+    expect(useViewStore.getState().main.kind).toBe('bot-edit')
+    expect(field('Name').value).toBe('Inline Two')
+    expect(screen.getAllByText('Created “Inline One”').length).toBeGreaterThan(0)
+
+    // Submitting Inline Two creates a distinct second Bot instead of reusing Inline One's flow state.
+    await press('Create')
+    expect(create).toHaveBeenCalledTimes(2)
+    expect(useViewStore.getState().main).toMatchObject({ kind: 'bot', botId: 'bot-two' })
+  })
+
+  it('still runs avatar failure recovery and group filing when a delayed Bot create finishes after navigation (#11397)', async () => {
+    const firstBot = {
+      ...useBotsStore.getState().byId['release-bot']!,
+      id: 'bot-followup',
+      name: 'Followup Bot',
+    }
+    const pending = deferred<typeof firstBot>()
+    const create = vi.fn().mockReturnValueOnce(pending.promise)
+    const uploadAvatar = vi.fn().mockRejectedValueOnce(new Error('upload broke'))
+    useBotsStore.setState({ create, uploadAvatar })
+
+    keepFormDraft(newBotDraftKey(null), null, {
+      name: 'Followup Bot',
+      nameTouched: true,
+      handle: 'followup-bot',
+      handleTouched: true,
+      avatar: { kind: 'image', mimeType: 'image/png' },
+      avatarTouched: true,
+      upload: {
+        mimeType: 'image/png',
+        dataBase64: 'AA==',
+        previewUrl: 'data:image/png;base64,AA==',
+      },
+      pendingPack: null,
+      role: 'First role.',
+      ownDescription: null,
+      limits: DEFAULT_BOT_LIMITS,
+      grants: [],
+      syncMode: 'single_host',
+      newLevel: 'commands',
+      picked: null,
+    })
+
+    await go(() => openBotEditor(null, { groupName: 'Ops' }))
+    await press('Create')
+    await away()
+    await go(() => openBotEditor(null))
+    fill('Name', 'Next Bot')
+
+    await act(async () => {
+      pending.resolve(firstBot)
+    })
+    await settle()
+
+    expect(uploadAvatar).toHaveBeenCalledWith('bot-followup', 'image/png', 'AA==')
+    expect(screen.getAllByText('Created “Followup Bot”').length).toBeGreaterThan(0)
+    expect(screen.getByRole('button', { name: 'Retry upload' })).toBeTruthy()
+    expect(useViewStore.getState().main.kind).toBe('bot-edit')
+    expect(field('Name').value).toBe('Next Bot')
+  })
 })
 
 describe('New routine', () => {
@@ -172,6 +358,128 @@ describe('New routine', () => {
     await away()
     await choose()
     expect(field('Routine name').value).toBe(own)
+  })
+
+  it('keeps a newer New routine draft and preserves drafts on failure when a delayed create resolves (#11397)', async () => {
+    const firstRoutine = {
+      ...useRoutinesStore.getState().byId['r-000000000001']!,
+      id: 'routine-first',
+      name: 'First Routine',
+    }
+    const pending = deferred<typeof firstRoutine>()
+    const create = vi
+      .fn()
+      .mockReturnValueOnce(pending.promise)
+      .mockRejectedValueOnce(new Error('nope'))
+    const setDelivery = vi.fn().mockResolvedValue(firstRoutine)
+    useRoutinesStore.setState({ create, setDelivery })
+
+    const routineKey = newRoutineDraftKey({
+      fixedHost: undefined,
+      projectPath: '/Users/me/code/app',
+    })
+    const deliverTo = {
+      botId: 'release-bot',
+      channelKey: 'telegram',
+      chatId: 'chat-1',
+    }
+    setNewRoutineDraft({
+      key: routineKey,
+      hostScope: newRoutineHostScope(undefined),
+      hostId: null,
+      name: 'First Routine',
+      prompt: 'First prompt.',
+      projectPath: '/Users/me/code/app',
+      projectChosen: true,
+      agentId: 'claude-code' as AgentId,
+      userPickedAgent: true,
+      values: {},
+      timeLimit: DEFAULT_TIME_LIMIT,
+      kept: 100,
+      scope: DEFAULT_SCOPE,
+      readRoots: [],
+      permissionMode: null,
+      allowSubsessions: false,
+      botId: 'release-bot',
+      deliverTo,
+      schedule: DEFAULT_SCHEDULE,
+    })
+
+    await go(() => openRoutine(null, { projectPath: '/Users/me/code/app' }))
+    await press('Create routine')
+    expect(create).toHaveBeenCalledTimes(1)
+
+    // Leave while pending, reopen the same New routine form and write Second Routine.
+    await away()
+    await go(() => openRoutine(null, { projectPath: '/Users/me/code/app' }))
+    fill('Routine name', 'Second Routine')
+    fireEvent.change(screen.getByPlaceholderText('What should the agent do each time?'), {
+      target: { value: 'Second prompt.' },
+    })
+
+    await act(async () => {
+      pending.resolve(firstRoutine)
+    })
+    await settle()
+
+    expect(setDelivery).toHaveBeenCalledWith('routine-first', deliverTo)
+
+    expect(useViewStore.getState().main).toMatchObject({ kind: 'routine', routineId: null })
+    expect(field('Routine name').value).toBe('Second Routine')
+    expect(
+      screen.getByPlaceholderText<HTMLTextAreaElement>('What should the agent do each time?').value,
+    ).toBe('Second prompt.')
+    expect(screen.getAllByText('Created “First Routine”').length).toBeGreaterThan(0)
+    expect(screen.getByRole('button', { name: 'Open' })).toBeTruthy()
+
+    // Leaving and reopening New routine still restores Second Routine.
+    await away()
+    await go(() => openRoutine(null, { projectPath: '/Users/me/code/app' }))
+    expect(field('Routine name').value).toBe('Second Routine')
+    expect(
+      screen.getByPlaceholderText<HTMLTextAreaElement>('What should the agent do each time?').value,
+    ).toBe('Second prompt.')
+
+    // A failed create leaves the current draft intact.
+    await press('Create routine')
+    await away()
+    await go(() => openRoutine(null, { projectPath: '/Users/me/code/app' }))
+    expect(field('Routine name').value).toBe('Second Routine')
+  })
+
+  it('clears the stale routine draft and stays put with an Open toast when user navigated away (#11397)', async () => {
+    const firstRoutine = {
+      ...useRoutinesStore.getState().byId['r-000000000001']!,
+      id: 'routine-away',
+      name: 'Away Routine',
+    }
+    const pending = deferred<typeof firstRoutine>()
+    const create = vi.fn().mockReturnValueOnce(pending.promise)
+    useRoutinesStore.setState({ create })
+
+    await go(() => openRoutine(null, { projectPath: '/Users/me/code/app' }))
+    fill('Routine name', 'Away Routine')
+    fireEvent.change(screen.getByPlaceholderText('What should the agent do each time?'), {
+      target: { value: 'First prompt.' },
+    })
+    await press('Create routine')
+    await away()
+
+    await act(async () => {
+      pending.resolve(firstRoutine)
+    })
+    await settle()
+
+    expect(useViewStore.getState().main.kind).toBe('routines')
+    expect(screen.getAllByText('Created “Away Routine”').length).toBeGreaterThan(0)
+    await press('Open')
+    expect(useViewStore.getState().main).toMatchObject({
+      kind: 'routine',
+      routineId: 'routine-away',
+    })
+
+    await go(() => openRoutine(null, { projectPath: '/Users/me/code/app' }))
+    expect(field('Routine name').value).toBe('')
   })
 })
 
