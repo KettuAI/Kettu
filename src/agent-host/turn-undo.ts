@@ -15,7 +15,15 @@ import {
   type FileHandle,
 } from 'node:fs/promises'
 import path from 'node:path'
-import { applyReverseHunks, diffLinesMyers, hunksOfDiff, type DiffLineOp } from '@shared/diff-hunks'
+import {
+  applyOldEol,
+  crlfToLf,
+  diffLinesMyers,
+  encodeOldEol,
+  hunksOfDiff,
+  hunkTextToLines,
+  type DiffLineOp,
+} from '@shared/diff-hunks'
 import { FILE_READ_LIMIT } from '@shared/files'
 import type { Platform } from '@shared/platform'
 import type { DiffHunk, ToolEntry } from '@shared/thread'
@@ -39,10 +47,6 @@ const RENAME_REFUSED: ReadonlySet<string> = new Set(['EPERM', 'EACCES', 'EBUSY']
 
 const utf8Strict = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true })
 
-function toLf(text: string): string {
-  return text.includes('\r') ? text.replace(/\r\n?/g, '\n') : text
-}
-
 function sha256Hex(bytes: Buffer | string): string {
   return createHash('sha256').update(bytes).digest('hex')
 }
@@ -51,14 +55,206 @@ function isBinary(bytes: Buffer): boolean {
   return bytes.subarray(0, BINARY_PROBE_BYTES).includes(0)
 }
 
-function detectLineEnding(rawText: string): '\r\n' | '\n' {
-  if (!rawText.includes('\r\n')) return '\n'
-  const stripped = rawText.replace(/\r\n/g, '')
-  return stripped.includes('\n') ? '\n' : '\r\n'
+interface RawLine {
+  /** Line content without its trailing LF or CRLF (bare CR inside the line stays verbatim). */
+  text: string
+  /** Exact line terminator after this line: '\r\n', '\n', or '' on the final element. */
+  eol: '\r\n' | '\n' | ''
 }
 
-function applyLineEnding(lfText: string, eol: '\r\n' | '\n'): string {
-  return eol === '\r\n' ? lfText.replace(/\n/g, '\r\n') : lfText
+function splitRawLines(raw: string): RawLine[] {
+  const parts = raw.split('\n')
+  const out: RawLine[] = new Array(parts.length)
+  const last = parts.length - 1
+  for (let i = 0; i < last; i++) {
+    const part = parts[i]!
+    if (part.endsWith('\r')) {
+      out[i] = { text: part.slice(0, -1), eol: '\r\n' }
+    } else {
+      out[i] = { text: part, eol: '\n' }
+    }
+  }
+  out[last] = { text: parts[last]!, eol: '' }
+  return out
+}
+
+function joinRawLines(lines: readonly RawLine[]): string {
+  let out = ''
+  for (let i = 0; i < lines.length; i++) {
+    const line = lines[i]!
+    out += line.text + line.eol
+  }
+  return out
+}
+
+function dominantEol(lines: readonly RawLine[], prefer?: '\r\n' | '\n'): '\r\n' | '\n' {
+  let crlf = 0
+  let lf = 0
+  for (let i = 0; i < lines.length; i++) {
+    const eol = lines[i]!.eol
+    if (eol === '\r\n') crlf++
+    else if (eol === '\n') lf++
+  }
+  if (crlf === 0 && lf === 0) return prefer ?? '\n'
+  if (lf === 0) return '\r\n'
+  if (crlf === 0) return '\n'
+  if (prefer) return prefer
+  return crlf > lf ? '\r\n' : '\n'
+}
+
+/**
+ * Builds an index table mapping every character offset in `crlfToLf(raw)` (plus end offset)
+ * to the corresponding offset in `raw` without ever splitting a `\r\n` pair.
+ */
+function buildLfToRawMap(raw: string): { lf: string; lfToRaw: Int32Array } {
+  if (!raw.includes('\r\n')) {
+    const map = new Int32Array(raw.length + 1)
+    for (let i = 0; i <= raw.length; i++) map[i] = i
+    return { lf: raw, lfToRaw: map }
+  }
+  const lf = crlfToLf(raw)
+  const map = new Int32Array(lf.length + 1)
+  let r = 0
+  let l = 0
+  while (r < raw.length) {
+    map[l] = r
+    if (raw.charCodeAt(r) === 13 && r + 1 < raw.length && raw.charCodeAt(r + 1) === 10) {
+      r += 2
+    } else {
+      r += 1
+    }
+    l += 1
+  }
+  map[l] = r
+  return { lf, lfToRaw: map }
+}
+
+/**
+ * Reconstructs `RawLine[]` for `targetLines` from `matchedLines`, keeping the exact line break of
+ * every unchanged line and inheriting surrounding breaks for replaced or re-inserted lines.
+ */
+function reconstructRawSlice(
+  matchedLines: readonly RawLine[],
+  targetLines: readonly string[],
+  isAtEnd: boolean,
+  fallbackEol: '\r\n' | '\n',
+): RawLine[] {
+  if (targetLines.length === 0) return []
+
+  const matchedTexts = matchedLines.map((line) => line.text)
+  const ops = diffLinesMyers(matchedTexts, targetLines)
+  const out: RawLine[] = []
+
+  if (!ops) {
+    const eol = dominantEol(matchedLines, fallbackEol)
+    for (let i = 0; i < targetLines.length; i++) {
+      out.push({
+        text: targetLines[i]!,
+        eol: isAtEnd && i === targetLines.length - 1 ? '' : eol,
+      })
+    }
+    return out
+  }
+
+  let oldIdx = 0
+  let i = 0
+  while (i < ops.length) {
+    const op = ops[i]!
+    if (op.type === 'equal') {
+      out.push({ text: op.line, eol: matchedLines[oldIdx]!.eol })
+      oldIdx++
+      i++
+      continue
+    }
+
+    const delEols: ('\r\n' | '\n' | '')[] = []
+    const inserted: string[] = []
+    while (i < ops.length && ops[i]!.type !== 'equal') {
+      const cur = ops[i]!
+      if (cur.type === 'delete') {
+        delEols.push(matchedLines[oldIdx]!.eol)
+        oldIdx++
+      } else {
+        inserted.push(cur.line)
+      }
+      i++
+    }
+    if (inserted.length === 0) continue
+
+    let blockFallback: '\r\n' | '\n' | null = null
+    for (let d = delEols.length - 1; d >= 0; d--) {
+      const eol = delEols[d]!
+      if (eol !== '') {
+        blockFallback = eol
+        break
+      }
+    }
+    if (!blockFallback) {
+      for (let p = out.length - 1; p >= 0; p--) {
+        if (out[p]!.eol !== '') {
+          blockFallback = out[p]!.eol as '\r\n' | '\n'
+          break
+        }
+      }
+    }
+    if (!blockFallback) {
+      for (let n = oldIdx; n < matchedLines.length; n++) {
+        if (matchedLines[n]!.eol !== '') {
+          blockFallback = matchedLines[n]!.eol as '\r\n' | '\n'
+          break
+        }
+      }
+    }
+    const insertFallback = blockFallback ?? fallbackEol
+
+    for (let k = 0; k < inserted.length; k++) {
+      const inherited = k < delEols.length ? delEols[k]! : ''
+      out.push({
+        text: inserted[k]!,
+        eol: inherited !== '' ? inherited : insertFallback,
+      })
+    }
+  }
+
+  for (let k = 0; k < out.length; k++) {
+    const line = out[k]!
+    if (isAtEnd && k === out.length - 1) {
+      line.eol = ''
+    } else if (line.eol === '') {
+      let chosen: '\r\n' | '\n' = fallbackEol
+      if (k > 0 && out[k - 1]!.eol !== '') chosen = out[k - 1]!.eol as '\r\n' | '\n'
+      else if (k + 1 < out.length && out[k + 1]!.eol !== '') {
+        chosen = out[k + 1]!.eol as '\r\n' | '\n'
+      }
+      line.eol = chosen
+    }
+  }
+  return out
+}
+
+function normalizeFinalRawLines(lines: RawLine[], fallbackEol: '\r\n' | '\n'): RawLine[] {
+  if (lines.length === 0) return lines
+  const last = lines.length - 1
+  for (let i = 0; i < last; i++) {
+    if (lines[i]!.eol === '') {
+      lines[i]!.eol =
+        i > 0 && lines[i - 1]!.eol !== '' ? (lines[i - 1]!.eol as '\r\n' | '\n') : fallbackEol
+    }
+  }
+  lines[last]!.eol = ''
+  return lines
+}
+
+function surroundingEol(raw: string, start: number, end: number): '\r\n' | '\n' | undefined {
+  if (end + 1 < raw.length && raw.charCodeAt(end) === 13 && raw.charCodeAt(end + 1) === 10) {
+    return '\r\n'
+  }
+  if (end < raw.length && raw.charCodeAt(end) === 10) return '\n'
+  if (start >= 2 && raw.charCodeAt(start - 2) === 13 && raw.charCodeAt(start - 1) === 10) {
+    return '\r\n'
+  }
+  if (start >= 1 && raw.charCodeAt(start - 1) === 10) return '\n'
+  return undefined
 }
 
 function isGone(error: unknown): boolean {
@@ -90,8 +286,14 @@ function hasReplaceAll(rawInput: string | undefined): boolean {
 
 type FileOp =
   | { kind: 'create'; newText: string }
-  | { kind: 'delete'; oldText: string | null }
-  | { kind: 'edit'; oldText: string; newText: string; hunks?: readonly DiffHunk[] }
+  | { kind: 'delete'; oldText: string | null; oldEol?: string }
+  | {
+      kind: 'edit'
+      oldText: string
+      newText: string
+      oldEol?: string
+      hunks?: readonly DiffHunk[]
+    }
   | { kind: 'unsupported'; reason: TurnUndoReason }
 
 interface LogicalRoot {
@@ -278,28 +480,40 @@ export function collectTurnFileOps(
         if (replaceAll) {
           file.ops.push({ kind: 'unsupported', reason: 'replace_all_unsupported' })
         } else if (diff.oldText === null) {
-          file.ops.push({ kind: 'create', newText: toLf(diff.newText) })
+          if (diff.beforeUnknown) {
+            file.ops.push({ kind: 'unsupported', reason: 'missing_before_snapshot' })
+          } else {
+            file.ops.push({ kind: 'create', newText: crlfToLf(diff.newText) })
+          }
         } else if (entry.toolKind === 'delete') {
-          file.ops.push({ kind: 'delete', oldText: toLf(diff.oldText) })
+          const oldEol = diff.oldEol ?? encodeOldEol(diff.oldText)
+          file.ops.push({
+            kind: 'delete',
+            oldText: crlfToLf(diff.oldText),
+            ...(oldEol ? { oldEol } : {}),
+          })
         } else {
-          // 结构化 Diff 直接保留归一化后的 hunks，撤销时走单趟原子反向补丁，跳过全文件 Myers 差分。
+          const oldEol = diff.oldEol ?? encodeOldEol(diff.oldText)
+          // Structured diffs retain normalized hunks for single-pass atomic reverse patching.
           const structuredHunks = hunksOfDiff(diff)
           if (structuredHunks) {
             file.ops.push({
               kind: 'edit',
-              oldText: toLf(diff.oldText),
-              newText: toLf(diff.newText),
+              oldText: crlfToLf(diff.oldText),
+              newText: crlfToLf(diff.newText),
+              ...(oldEol ? { oldEol } : {}),
               hunks: structuredHunks.map((hunk) => ({
                 ...hunk,
-                oldText: toLf(hunk.oldText),
-                newText: toLf(hunk.newText),
+                oldText: crlfToLf(hunk.oldText),
+                newText: crlfToLf(hunk.newText),
               })),
             })
           } else {
             file.ops.push({
               kind: 'edit',
-              oldText: toLf(diff.oldText),
-              newText: toLf(diff.newText),
+              oldText: crlfToLf(diff.oldText),
+              newText: crlfToLf(diff.newText),
+              ...(oldEol ? { oldEol } : {}),
             })
           }
         }
@@ -419,8 +633,10 @@ async function resolveSafeTarget(
 interface DiskSnapshot {
   digest: TurnUndoFileDigest
   exists: boolean
+  /** Exact UTF-8 text on disk with original CRLF, LF, and bare CR intact. */
+  rawText: string | null
+  /** CRLF-normalized view of `rawText` for diff preview rendering. */
   textLf: string | null
-  eol: '\r\n' | '\n'
   rawBytes: Buffer | null
   mode: number | null
   nlink: number
@@ -438,8 +654,8 @@ async function readDiskSnapshot(
     return {
       digest: { path: digestPath, ...rootMeta, exists: false, sha256: null, size: null },
       exists: false,
+      rawText: null,
       textLf: null,
-      eol: '\n',
       rawBytes: null,
       mode: null,
       nlink: 0,
@@ -451,8 +667,8 @@ async function readDiskSnapshot(
     return {
       digest: { path: digestPath, ...rootMeta, exists: true, sha256: null, size },
       exists: true,
+      rawText: null,
       textLf: null,
-      eol: '\n',
       rawBytes: null,
       mode,
       nlink,
@@ -487,8 +703,8 @@ async function readDiskSnapshot(
     return {
       digest,
       exists: true,
+      rawText: null,
       textLf: null,
-      eol: '\n',
       rawBytes: bytes,
       mode,
       nlink,
@@ -503,8 +719,8 @@ async function readDiskSnapshot(
     return {
       digest,
       exists: true,
+      rawText: null,
       textLf: null,
-      eol: '\n',
       rawBytes: bytes,
       mode,
       nlink,
@@ -512,12 +728,11 @@ async function readDiskSnapshot(
     }
   }
 
-  const eol = detectLineEnding(decoded)
   return {
     digest,
     exists: true,
-    textLf: toLf(decoded),
-    eol,
+    rawText: decoded,
+    textLf: crlfToLf(decoded),
     rawBytes: bytes,
     mode,
     nlink,
@@ -632,14 +847,74 @@ type ReverseStepResult =
   { ok: true; text: string } | { ok: false; reason: 'content_mismatch' | 'ambiguous_match' }
 
 /**
+ * Applies structured reverse hunks directly on `RawLine[]` so untouched lines keep their exact
+ * original line endings and bare CR characters.
+ */
+function reverseStructuredHunksRaw(
+  currentRaw: string,
+  hunks: readonly DiffHunk[],
+  oldEol?: string,
+): ReverseStepResult {
+  if (hunks.length === 0) return { ok: true, text: currentRaw }
+
+  const rawLines = splitRawLines(currentRaw)
+  const currentLines = rawLines.map((line) => line.text)
+  const matched: { start: number; end: number; oldLines: string[] }[] = []
+
+  for (let i = 0; i < hunks.length; i++) {
+    const hunk = hunks[i]!
+    const atStart = hunk.atStart === true
+    const atEnd = hunk.atEnd === true
+    const needle = hunkTextToLines(hunk.newText, atEnd)
+    const replacement = hunkTextToLines(hunk.oldText, atEnd)
+
+    if (needle.length === 0) {
+      return { ok: false, reason: 'content_mismatch' }
+    }
+
+    const hits = findLineSequenceMatches(currentLines, needle, atStart, atEnd)
+    if (hits.length === 0) return { ok: false, reason: 'content_mismatch' }
+    if (hits.length > 1) return { ok: false, reason: 'ambiguous_match' }
+
+    const start = hits[0]!
+    const end = start + needle.length
+    const prev = matched.at(-1)
+    if (prev && start < prev.end) {
+      return { ok: false, reason: 'content_mismatch' }
+    }
+    matched.push({ start, end, oldLines: replacement })
+  }
+
+  const fallback = dominantEol(rawLines)
+  const out: RawLine[] = []
+  let cursor = 0
+  for (const item of matched) {
+    append(out, rawLines.slice(cursor, item.start))
+    append(
+      out,
+      reconstructRawSlice(
+        rawLines.slice(item.start, item.end),
+        item.oldLines,
+        item.end === rawLines.length,
+        fallback,
+      ),
+    )
+    cursor = item.end
+  }
+  append(out, rawLines.slice(cursor))
+  const joined = joinRawLines(normalizeFinalRawLines(out, fallback))
+  if (oldEol && !currentRaw.includes('\r\n')) {
+    const restored = applyOldEol(crlfToLf(joined), oldEol)
+    if (restored !== null) return { ok: true, text: restored }
+  }
+  return { ok: true, text: joined }
+}
+
+/**
  * Attempts a strict, context-anchored reverse line patch when an edit's full `newText` does not
  * match verbatim because later edits modified unrelated lines elsewhere in the file.
  */
-function reverseLineHunks(
-  currentText: string,
-  oldText: string,
-  newText: string,
-): ReverseStepResult {
+function reverseLineHunks(currentRaw: string, oldText: string, newText: string): ReverseStepResult {
   const oldLines = oldText.split('\n')
   const newLines = newText.split('\n')
   const ops = diffLinesMyers(oldLines, newLines)
@@ -647,7 +922,8 @@ function reverseLineHunks(
   const hunks = buildContextHunks(ops)
   if (!hunks || hunks.length === 0) return { ok: false, reason: 'content_mismatch' }
 
-  const currentLines = currentText.split('\n')
+  const rawLines = splitRawLines(currentRaw)
+  const currentLines = rawLines.map((line) => line.text)
   const matched: { start: number; end: number; oldLines: string[] }[] = []
 
   for (const hunk of hunks) {
@@ -675,67 +951,103 @@ function reverseLineHunks(
     matched.push({ start, end, oldLines: hunk.oldLines })
   }
 
-  const out: string[] = []
+  const fallback = dominantEol(rawLines)
+  const out: RawLine[] = []
   let cursor = 0
   for (const item of matched) {
-    append(out, currentLines.slice(cursor, item.start))
-    append(out, item.oldLines)
+    append(out, rawLines.slice(cursor, item.start))
+    append(
+      out,
+      reconstructRawSlice(
+        rawLines.slice(item.start, item.end),
+        item.oldLines,
+        item.end === rawLines.length,
+        fallback,
+      ),
+    )
     cursor = item.end
   }
-  append(out, currentLines.slice(cursor))
-  return { ok: true, text: out.join('\n') }
+  append(out, rawLines.slice(cursor))
+  return { ok: true, text: joinRawLines(normalizeFinalRawLines(out, fallback)) }
 }
 
-/** Reverses a single `oldText -> newText` edit against `currentText` without guessing. */
+/** Reverses a single `oldText -> newText` edit against raw disk text without corrupting line endings. */
 function reverseSingleEdit(
-  currentText: string,
+  currentRaw: string,
   oldText: string,
   newText: string,
   hunks?: readonly DiffHunk[],
+  oldEol?: string,
 ): ReverseStepResult {
   if (hunks && hunks.length > 0) {
-    // 结构化 Diff 自带唯一上下文与严格边界锚定，直接执行单趟原子多 Hunk 反向替换。
-    return applyReverseHunks(currentText, hunks)
+    return reverseStructuredHunksRaw(currentRaw, hunks, oldEol)
   }
-  if (oldText === newText) return { ok: true, text: currentText }
+  if (oldText === newText) {
+    if (oldEol && crlfToLf(currentRaw) === newText) {
+      const restored = applyOldEol(oldText, oldEol)
+      if (restored !== null) return { ok: true, text: restored }
+    }
+    return { ok: true, text: currentRaw }
+  }
   if (newText === '') {
     // Only unambiguous when the entire file was cleared and is still empty.
-    if (currentText === '') return { ok: true, text: oldText }
+    if (currentRaw === '') return { ok: true, text: applyOldEol(oldText, oldEol) ?? oldText }
     return { ok: false, reason: 'ambiguous_match' }
   }
-  if (currentText === newText) {
-    return { ok: true, text: oldText }
+
+  const { lf: currentLf, lfToRaw } = buildLfToRawMap(currentRaw)
+  if (currentLf === newText) {
+    if (oldEol) {
+      const restored = applyOldEol(oldText, oldEol)
+      if (restored !== null) return { ok: true, text: restored }
+    }
+    const rawLines = splitRawLines(currentRaw)
+    const reconstructed = reconstructRawSlice(
+      rawLines,
+      oldText.split('\n'),
+      true,
+      dominantEol(rawLines),
+    )
+    return { ok: true, text: joinRawLines(reconstructed) }
   }
 
-  const allHits = findAllOccurrences(currentText, newText)
-  if (newText.includes('\n')) {
-    const bounded = allHits.filter((idx) => isLineBounded(currentText, idx, newText.length))
-    if (bounded.length === 1) {
-      const at = bounded[0]!
-      return {
-        ok: true,
-        text: currentText.slice(0, at) + oldText + currentText.slice(at + newText.length),
-      }
+  const replaceSpan = (lfStart: number): ReverseStepResult => {
+    const rawStart = lfToRaw[lfStart]!
+    const rawEnd = lfToRaw[lfStart + newText.length]!
+    const matchedRaw = currentRaw.slice(rawStart, rawEnd)
+    let replacement: string
+    if (oldEol && !matchedRaw.includes('\r\n')) {
+      const applied = applyOldEol(oldText, oldEol)
+      replacement = applied ?? oldText
+    } else if (!oldText.includes('\n') && !newText.includes('\n')) {
+      replacement = oldText
+    } else {
+      const fileLines = splitRawLines(currentRaw)
+      const neighbor = surroundingEol(currentRaw, rawStart, rawEnd)
+      const fallback = dominantEol(fileLines, neighbor)
+      replacement = joinRawLines(
+        reconstructRawSlice(splitRawLines(matchedRaw), oldText.split('\n'), true, fallback),
+      )
     }
-    if (bounded.length > 1) {
-      return { ok: false, reason: 'ambiguous_match' }
-    }
-  }
-
-  if (allHits.length === 1) {
-    const at = allHits[0]!
     return {
       ok: true,
-      text: currentText.slice(0, at) + oldText + currentText.slice(at + newText.length),
+      text: currentRaw.slice(0, rawStart) + replacement + currentRaw.slice(rawEnd),
     }
   }
-  if (allHits.length > 1) {
-    return { ok: false, reason: 'ambiguous_match' }
+
+  const allHits = findAllOccurrences(currentLf, newText)
+  if (newText.includes('\n')) {
+    const bounded = allHits.filter((idx) => isLineBounded(currentLf, idx, newText.length))
+    if (bounded.length === 1) return replaceSpan(bounded[0]!)
+    if (bounded.length > 1) return { ok: false, reason: 'ambiguous_match' }
   }
+
+  if (allHits.length === 1) return replaceSpan(allHits[0]!)
+  if (allHits.length > 1) return { ok: false, reason: 'ambiguous_match' }
 
   // Exact replacement did not match; try strict context-anchored line hunks for partial-file
   // edits or whole-file writes where unrelated lines changed later.
-  return reverseLineHunks(currentText, oldText, newText)
+  return reverseLineHunks(currentRaw, oldText, newText)
 }
 
 export type ReverseFileResult =
@@ -785,7 +1097,7 @@ export function reverseFileOps(
         if (!exists || text === null) {
           return { ok: false, action: 'delete', status: 'conflict', reason: 'file_missing' }
         }
-        if (text !== op.newText) {
+        if (crlfToLf(text) !== op.newText) {
           return {
             ok: false,
             action: 'delete',
@@ -815,23 +1127,22 @@ export function reverseFileOps(
           }
         }
         exists = true
-        text = op.oldText
+        text = applyOldEol(op.oldText, op.oldEol) ?? op.oldText
         break
       }
       case 'edit': {
         const hasStructuredHunks = op.hunks !== undefined && op.hunks.length > 0
-        // 多 Hunk 形态的外层 oldText/newText 均为空串，必须基于 hunk 内容判断是否为空操作。
-        if (
-          hasStructuredHunks
-            ? op.hunks!.every((hunk) => hunk.oldText === hunk.newText)
-            : op.oldText === op.newText
-        ) {
+        // Multi-hunk diffs have empty outer oldText/newText, so check the hunks themselves.
+        const textUnchanged = hasStructuredHunks
+          ? op.hunks!.every((hunk) => hunk.oldText === hunk.newText)
+          : op.oldText === op.newText
+        if (textUnchanged && !op.oldEol) {
           break
         }
         if (!exists || text === null) {
           return { ok: false, action: fallbackAction, status: 'conflict', reason: 'file_missing' }
         }
-        const reversed = reverseSingleEdit(text, op.oldText, op.newText, op.hunks)
+        const reversed = reverseSingleEdit(text, op.oldText, op.newText, op.hunks, op.oldEol)
         if (!reversed.ok) {
           return {
             ok: false,
@@ -1040,7 +1351,7 @@ async function buildPlan(options: {
       continue
     }
 
-    const reversed = reverseFileOps({ exists: disk.exists, text: disk.textLf }, item.ops)
+    const reversed = reverseFileOps({ exists: disk.exists, text: disk.rawText }, item.ops)
     if (!reversed.ok) {
       affectedFiles.push({
         path: item.path,
@@ -1059,10 +1370,10 @@ async function buildPlan(options: {
     }
 
     const noop =
-      disk.exists === reversed.afterExists && (!disk.exists || disk.textLf === reversed.afterText)
+      disk.exists === reversed.afterExists && (!disk.exists || disk.rawText === reversed.afterText)
     const writeBytes =
       reversed.afterExists && reversed.afterText !== null
-        ? Buffer.from(applyLineEnding(reversed.afterText, disk.eol), 'utf8')
+        ? Buffer.from(reversed.afterText, 'utf8')
         : null
 
     affectedFiles.push({
@@ -1072,7 +1383,7 @@ async function buildPlan(options: {
       action: reversed.action,
       status: 'ready',
       beforeText: disk.textLf,
-      afterText: reversed.afterText,
+      afterText: reversed.afterText === null ? null : crlfToLf(reversed.afterText),
       editCount: item.ops.length,
     })
     recordRootStat(item.root, false)

@@ -80,6 +80,9 @@ describe('proxy URL normalization and redaction', () => {
       'socks5://user:pass@127.0.0.1:10808',
     )
     expect(normalizeProxyUrl('ftp://proxy.example.com:21')).toBeNull()
+    expect(normalizeProxyUrl('http://127.0.0.1:0')).toBeNull()
+    expect(normalizeProxyUrl('http://127.0.0.1:00')).toBeNull()
+    expect(normalizeProxyUrl('socks5://127.0.0.1:0')).toBeNull()
     expect(normalizeProxyUrl('not a proxy')).toBeNull()
     expect(normalizeProxyUrl('')).toBeNull()
   })

@@ -748,7 +748,7 @@ describe('tool calls', () => {
         status: 'completed',
         content: [
           { type: 'markdown', markdown: 'ok\nall passed\n' },
-          { type: 'diff', path: '/repo/a.ts', oldText: 'a\n', newText: 'b\n' },
+          { type: 'diff', path: '/repo/a.ts', oldText: 'a\n', newText: 'b\n', oldEol: 'crlf' },
           { type: 'diff', path: '/repo/new.ts', oldText: null, newText: 'new' },
         ],
         locations: [{ path: '/repo/b.ts' }],
@@ -2347,6 +2347,7 @@ describe('extensions and helpers', () => {
           path: '/repo/struct.ts',
           oldText: 'a\nb\n',
           newText: 'a\nc\n',
+          oldEol: 'crlf',
           oldStart: 42,
           newStart: 42,
           oldLineCount: 100,

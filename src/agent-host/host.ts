@@ -12088,7 +12088,10 @@ export class AgentHost {
       'sessions.reportDrafts': ({ sessionIds }, { device }) =>
         sessions.noteDrafts(sessionIds, device?.id ?? null),
       'sessions.unreadable': ({ seen }) =>
-        unreadableNotices([sessions.unreadable, ...this.bots.unreadable], seen),
+        unreadableNotices(
+          [sessions.unreadable, ...this.bots.unreadable, this.providerLibrary.unreadable],
+          seen,
+        ),
       'sessions.countInactive': async ({ days }) => ({
         count: await sessions.countInactive(days * IDLE_DAY_MS),
       }),

@@ -34,8 +34,14 @@
       "entries_other": "有 {{count}} 条 Bot 记录没能读出来",
       "whole": "Bot 的对话和工作请求没能读出来"
     },
+    "providers": {
+      "entries_other": "有 {{count}} 个模型服务商没能读出来",
+      "whole": "模型服务商列表没能读出来"
+    },
     "copy": "原文件保留在 {{path}}",
     "copyName": "原文件保留为 {{name}}",
+    "untouched": "{{path}} 没有改动，在能够读取它之前不会保存更改",
+    "untouchedName": "{{name}} 没有改动，在能够读取它之前不会保存更改",
     "show": "在文件夹中显示"
   },
   "unread": {

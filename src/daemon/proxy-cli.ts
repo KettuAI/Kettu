@@ -1,14 +1,11 @@
 // `kettu proxy` CLI execution and formatting: talks to the running daemon over the control socket
 // so changes apply live, and falls back cleanly to settings.json when the daemon is stopped.
 
-import path from 'node:path'
 import type { Platform } from '@shared/platform'
 import type { ProxySettings } from '@shared/settings'
 import { redactProxyCredentials } from '@shared/proxy-text'
 import { applyProxy, extractNoProxyHost } from '../agent-host/shell-env'
-import { readJsonFile } from '../main/json-file'
-import { SettingsStore } from '../main/settings'
-import { parseSettingsFile } from '../main/settings-schema'
+import { inspectSettingsFile, SettingsStore } from '../main/settings'
 import type { Command } from './args'
 import { callControl, NotRunning, type ProxyReport } from './control'
 import { prepareDataFolder } from './key'
@@ -72,6 +69,29 @@ export function buildProxyReport(
     ...(ownRelayHosts.length > 0 ? { ownRelayHosts } : {}),
     live,
   }
+}
+
+/** Builds a live daemon `ProxyReport`, attaching a settings warning when unreadable or newer. */
+export function buildLiveProxyReport(
+  settings: Pick<SettingsStore, 'get' | 'unread' | 'readOnly'>,
+  env: NodeJS.ProcessEnv,
+): ProxyReport {
+  const current = settings.get()
+  const report = buildProxyReport(current.proxy, env, ownRelayBypassUrls(current), true)
+  if (settings.unread) {
+    return {
+      ...report,
+      warning: 'Could not read settings.json; showing fallback proxy settings.',
+      fallback: true,
+    }
+  }
+  if (settings.readOnly) {
+    return {
+      ...report,
+      warning: 'settings.json comes from a newer version of Kettu; changes are not saved.',
+    }
+  }
+  return report
 }
 
 /** Formats a `ProxyReport` for terminal output, never printing raw proxy credentials. */
@@ -138,6 +158,10 @@ export interface RunProxyCommandOptions {
 export interface RunProxyCommandResult {
   report: ProxyReport
   text: string
+  /** Warning to print on stderr when settings.json is corrupt, invalid, unreadable, or newer. */
+  warning?: string
+  /** Exit code for the CLI command (defaults to 0; 1 when settings.json could not be trusted). */
+  exitCode?: number
 }
 
 /**
@@ -155,19 +179,64 @@ export async function runProxyCommand(
   if (command.kind === 'proxy-status') {
     try {
       const report = await callControl(socketPath, 'proxy.get', undefined)
-      return { report, text: formatProxyReport(report, 'status') }
+      return {
+        report,
+        text: formatProxyReport(report, 'status'),
+        ...(report.warning ? { warning: report.warning } : {}),
+        ...(report.fallback ? { exitCode: 1 } : {}),
+      }
     } catch (error) {
       if (!(error instanceof NotRunning)) throw error
-      const read = await readJsonFile(path.join(dataPath, 'settings.json'))
-      const settings = parseSettingsFile(read.kind === 'ok' ? read.value : { version: 1 }).settings
+      const inspected = await inspectSettingsFile(dataPath)
       const report = buildProxyReport(
-        settings.proxy,
+        inspected.settings.proxy,
         env,
-        ownRelayBypassUrls(settings),
+        ownRelayBypassUrls(inspected.settings),
         false,
         platform,
       )
-      return { report, text: formatProxyReport(report, 'status') }
+      const text = formatProxyReport(report, 'status')
+      if (inspected.kind === 'corrupt') {
+        return {
+          report,
+          text,
+          warning: `settings.json is corrupt (${inspected.reason}); showing fallback proxy settings instead of saved settings.`,
+          exitCode: 1,
+        }
+      }
+      if (inspected.kind === 'failed') {
+        return {
+          report,
+          text,
+          warning: `Could not read settings.json (${inspected.reason}); showing fallback proxy settings instead of saved settings.`,
+          exitCode: 1,
+        }
+      }
+      if (inspected.kind === 'invalid') {
+        return {
+          report,
+          text,
+          warning: `settings.json is invalid (${inspected.problems.join('; ')}); showing fallback proxy settings where invalid.`,
+          exitCode: 1,
+        }
+      }
+      if (inspected.kind === 'newer-version') {
+        if (inspected.problems.length > 0) {
+          return {
+            report,
+            text,
+            warning: `settings.json comes from a newer version of Kettu (${inspected.problems.join('; ')}); showing fallback proxy settings where unrecognized.`,
+            exitCode: 1,
+          }
+        }
+        return {
+          report,
+          text,
+          warning:
+            'settings.json comes from a newer version of Kettu; some settings may not be recognized.',
+        }
+      }
+      return { report, text }
     }
   }
 
@@ -186,13 +255,7 @@ export async function runProxyCommand(
   } catch (error) {
     if (!(error instanceof NotRunning)) throw error
     await prepareDataFolder(dataPath)
-    const store = await SettingsStore.load(dataPath)
-    if (store.unread) {
-      throw new Error('Could not read settings.json, so nothing was changed.', { cause: error })
-    }
-    store.update({ proxy: nextProxy })
-    await store.flush()
-    const current = store.get()
+    const current = await SettingsStore.updateOnDisk(dataPath, { proxy: nextProxy })
     const report = buildProxyReport(
       current.proxy,
       env,

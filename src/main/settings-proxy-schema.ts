@@ -2,6 +2,7 @@
 
 import {
   checkCustomProxyUrl,
+  hasInvalidCustomProxyPort,
   normalizeCustomProxyUrl,
   type AgentProxySettings,
   type BrowserProxySettings,
@@ -40,9 +41,12 @@ function checkProxyUrlField(
       ? `"${path}.url" cannot include a path, query, or fragment; use only scheme://host:port`
       : null
   }
-  return issue === 'invalid'
-    ? `"${path}.url" must be a proxy URL such as http://proxy.example.com:8080`
-    : null
+  if (issue === 'invalid') {
+    return hasInvalidCustomProxyPort(rawUrl)
+      ? `"${path}.url" port must be a number from 1 to 65535`
+      : `"${path}.url" must be a proxy URL such as http://proxy.example.com:8080`
+  }
+  return null
 }
 
 /** Validates global proxy settings (environment / custom / off). */

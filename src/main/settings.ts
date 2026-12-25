@@ -21,10 +21,12 @@ import type { Platform } from '@shared/platform'
 import { newMoves, type ProjectFolderMove } from '@shared/project-move'
 import { marketplaceAfter } from '../agent-host/project-move/settings'
 import { parseSessionsFile, parseRoutinesFile } from '../agent-host/storage'
+import { withFileLock } from './atomic-write'
 import {
   JsonFileWriter,
   quarantineFile,
   readJsonFile,
+  writeFileAtomic,
   type JsonFileFlushOptions,
 } from './json-file'
 import { createLogger } from './log'
@@ -39,6 +41,7 @@ import {
   changedSections,
   mergeSettings,
   parseSettingsFile,
+  SettingsError,
   SETTINGS_VERSION,
   type SettingsSection,
   validateSettingsPatch,
@@ -71,6 +74,43 @@ function randomDirectPort(): number {
 }
 
 export type SettingsListener = (settings: SettingsFile, changed: Set<SettingsSection>) => void
+
+export type SettingsFileInspection =
+  | { kind: 'missing'; settings: SettingsFile }
+  | { kind: 'ok'; settings: SettingsFile }
+  | { kind: 'newer-version'; settings: SettingsFile; problems: string[] }
+  | { kind: 'invalid'; settings: SettingsFile; problems: string[] }
+  | { kind: 'corrupt'; settings: SettingsFile; reason: string }
+  | { kind: 'failed'; settings: SettingsFile; reason: string }
+
+/**
+ * Reads and validates `settings.json` without modifying, clearing, or quarantining the file.
+ * Shared by read-only CLI inspection and locked on-disk updates.
+ */
+export async function inspectSettingsFile(userDataPath: string): Promise<SettingsFileInspection> {
+  const filePath = join(userDataPath, 'settings.json')
+  const read = await readJsonFile(filePath)
+  if (read.kind === 'missing') {
+    return {
+      kind: 'missing',
+      settings: parseSettingsFile({ version: SETTINGS_VERSION }).settings,
+    }
+  }
+  if (read.kind === 'failed') {
+    return { kind: 'failed', settings: parseSettingsFile(null).settings, reason: read.reason }
+  }
+  if (read.kind === 'unreadable') {
+    return { kind: 'corrupt', settings: parseSettingsFile(null).settings, reason: read.reason }
+  }
+  const parsed = parseSettingsFile(read.value)
+  if (parsed.readOnly) {
+    return { kind: 'newer-version', settings: parsed.settings, problems: parsed.problems }
+  }
+  if (parsed.problems.length > 0) {
+    return { kind: 'invalid', settings: parsed.settings, problems: parsed.problems }
+  }
+  return { kind: 'ok', settings: parsed.settings }
+}
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value)
@@ -162,12 +202,13 @@ export class SettingsStore {
     readonly dataPath: string,
     /** What direct-listen.json holds; undefined while there is no such file. */
     private savedListen: DirectListen | undefined,
+    private readOnlyFile = false,
   ) {
     this.listenWriter = writer && new JsonFileWriter(directListenPath(dataPath), log)
     this.saveListen()
   }
 
-  static async load(userDataPath: string): Promise<SettingsStore> {
+  static async load(userDataPath: string, options?: { locked?: boolean }): Promise<SettingsStore> {
     const path = join(userDataPath, 'settings.json')
     const read = await readJsonFile(path)
     const savedListen = await readDirectListen(userDataPath)
@@ -237,7 +278,7 @@ export class SettingsStore {
     const settings = withDirectPort(loaded.settings, randomDirectPort)
     if (loaded.readOnly) {
       log.warn('settings.json comes from a newer version; changes this run are not saved')
-      return new SettingsStore(settings, null, userDataPath, savedListen)
+      return new SettingsStore(settings, null, userDataPath, savedListen, true)
     }
     const savedMarker =
       read.kind === 'ok' && isRecord(read.value) ? read.value.agentRegistrationVersion : undefined
@@ -358,8 +399,52 @@ export class SettingsStore {
     return store
 
     function writer(): JsonFileWriter {
-      return new JsonFileWriter(path, log)
+      const write = options?.locked
+        ? writeFileAtomic
+        : (filePath: string, data: string) =>
+            withFileLock(filePath, () => writeFileAtomic(filePath, data))
+      return new JsonFileWriter(path, log, 500, 5_000, write)
     }
+  }
+
+  /**
+   * Applies a validated settings patch directly to `settings.json` on disk under a cross-process
+   * file lock so concurrent CLI or host processes never lose each other's changes.
+   *
+   * Refuses without modifying, clearing, or quarantining `settings.json` when the file is
+   * unreadable, corrupt, invalid, or written by a newer version of Kettu.
+   */
+  static async updateOnDisk(userDataPath: string, patch: unknown): Promise<SettingsFile> {
+    validateSettingsPatch(patch)
+    const filePath = join(userDataPath, 'settings.json')
+    return withFileLock(filePath, async () => {
+      const inspected = await inspectSettingsFile(userDataPath)
+      if (inspected.kind === 'failed') {
+        throw new SettingsError(
+          `Could not read settings.json (${inspected.reason}); changes were not saved.`,
+        )
+      }
+      if (inspected.kind === 'corrupt') {
+        throw new SettingsError(
+          `settings.json is corrupt (${inspected.reason}); changes were not saved.`,
+        )
+      }
+      if (inspected.kind === 'newer-version') {
+        throw new SettingsError(
+          'settings.json comes from a newer version of Kettu; changes were not saved.',
+        )
+      }
+      if (inspected.kind === 'invalid') {
+        throw new SettingsError(
+          `settings.json is invalid (${inspected.problems.join('; ')}); changes were not saved.`,
+        )
+      }
+      const store = await SettingsStore.load(userDataPath, { locked: true })
+      if (store.cannotSaveReason) throw new SettingsError(store.cannotSaveReason)
+      store.update(patch)
+      await store.flush()
+      return store.get()
+    })
   }
 
   get(): SettingsFile {
@@ -369,6 +454,21 @@ export class SettingsStore {
   /** Whether these are stand-ins, as settings.json is there but could not be read. */
   get unread(): boolean {
     return this.current.unread === true
+  }
+
+  /** Whether settings.json came from a newer version of Kettu and must not be overwritten. */
+  get readOnly(): boolean {
+    return this.readOnlyFile
+  }
+
+  /** Why changes in this store cannot be saved to settings.json, or null when writes are active. */
+  get cannotSaveReason(): string | null {
+    if (this.unread) return 'Could not read settings.json; changes were not saved.'
+    if (this.readOnlyFile) {
+      return 'settings.json comes from a newer version of Kettu; changes were not saved.'
+    }
+    if (!this.writer) return 'settings.json cannot be written; changes were not saved.'
+    return null
   }
 
   /**
@@ -393,6 +493,7 @@ export class SettingsStore {
         this.writer = read.writer
         this.listenWriter = read.listenWriter
         this.savedListen = read.savedListen
+        this.readOnlyFile = read.readOnlyFile
         log.info('Read settings.json again; its settings are used from now on')
         // The host is told even when they equal the stand-ins, as it holds back clean-ups for them.
         this.tell(

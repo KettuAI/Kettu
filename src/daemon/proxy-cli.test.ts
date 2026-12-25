@@ -1,6 +1,9 @@
-import { mkdtemp, readFile, rm } from 'node:fs/promises'
+import { spawn } from 'node:child_process'
+import { mkdtemp, readdir, readFile, rm, writeFile } from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
+import { fileURLToPath } from 'node:url'
+import { build } from 'vite'
 import { afterEach, describe, expect, it } from 'vitest'
 import type { ProxySettings } from '@shared/settings'
 import { SettingsStore } from '../main/settings'
@@ -164,6 +167,17 @@ describe('kettu proxy CLI argument parsing (#5159)', () => {
     expect(parseCommand(['proxy', 'set', 'not-a-url']).kind).toBe('usage')
     expect(parseCommand(['proxy', 'set', 'ftp://proxy.example:21']).kind).toBe('usage')
     expect(parseCommand(['proxy', 'set', 'socks5://user:pass@127.0.0.1:1080']).kind).toBe('usage')
+    for (const badPortUrl of [
+      'http://127.0.0.1:0',
+      'http://127.0.0.1:00',
+      'socks5://127.0.0.1:0',
+      'http://[::1]:0',
+      'http://127.0.0.1:65536',
+    ]) {
+      const parsed = parseCommand(['proxy', 'set', badPortUrl])
+      expect(parsed.kind, badPortUrl).toBe('usage')
+      if (parsed.kind === 'usage') expect(parsed.message, badPortUrl).toMatch(/1 to 65535/i)
+    }
     for (const bad of [
       'http://127.0.0.1:18080/some/path',
       'http://127.0.0.1:18080//',
@@ -357,6 +371,12 @@ describe('kettu proxy live control and offline settings.json execution (#5159)',
       }),
     ).rejects.toThrow(/path, query, or fragment/i)
 
+    await expect(
+      callControl(socketPath, 'proxy.set', {
+        proxy: { mode: 'custom', url: 'http://127.0.0.1:0', noProxy: '' },
+      }),
+    ).rejects.toThrow(/1 to 65535/i)
+
     // Strips a single trailing slash at the control socket validator.
     const trailingSlash = await callControl(socketPath, 'proxy.set', {
       proxy: { mode: 'custom', url: 'http://127.0.0.1:7897/', noProxy: '' },
@@ -442,4 +462,220 @@ describe('kettu proxy live control and offline settings.json execution (#5159)',
     const afterClear = JSON.parse(await readFile(path.join(dataDir, 'settings.json'), 'utf8'))
     expect(afterClear.proxy).toEqual({ mode: 'environment' })
   })
+
+  it('refuses offline proxy writes without modifying settings.json when it comes from a newer version or is corrupt', async () => {
+    const newerDir = await makeTempDir('kettu-proxy-newer-')
+    const newerFile = path.join(newerDir, 'settings.json')
+    const newerContent = JSON.stringify({ version: 999, proxy: { mode: 'off' } })
+    await writeFile(newerFile, newerContent, 'utf8')
+
+    for (const command of [
+      { kind: 'proxy-clear' as const },
+      { kind: 'proxy-off' as const },
+      {
+        kind: 'proxy-set' as const,
+        proxy: { mode: 'custom' as const, url: 'http://127.0.0.1:8080', noProxy: '' },
+      },
+    ]) {
+      await expect(
+        runProxyCommand({
+          socketPath: path.join(newerDir, 'missing.sock'),
+          dataPath: newerDir,
+          command,
+          env: {},
+          platform: 'linux',
+        }),
+      ).rejects.toThrow(/newer version/i)
+      expect(await readFile(newerFile, 'utf8')).toBe(newerContent)
+    }
+
+    const corruptDir = await makeTempDir('kettu-proxy-corrupt-write-')
+    const corruptFile = path.join(corruptDir, 'settings.json')
+    await writeFile(corruptFile, '{not json', 'utf8')
+
+    await expect(
+      runProxyCommand({
+        socketPath: path.join(corruptDir, 'missing.sock'),
+        dataPath: corruptDir,
+        command: { kind: 'proxy-off' },
+        env: {},
+        platform: 'linux',
+      }),
+    ).rejects.toThrow(/corrupt|invalid/i)
+    expect(await readFile(corruptFile, 'utf8')).toBe('{not json')
+    expect((await readdir(corruptDir)).filter((name) => name.includes('.corrupt-'))).toEqual([])
+
+    const invalidModeDir = await makeTempDir('kettu-proxy-invalid-mode-write-')
+    const invalidModeFile = path.join(invalidModeDir, 'settings.json')
+    const invalidModeContent = JSON.stringify({ version: 1, proxy: { mode: 'bogus' } })
+    await writeFile(invalidModeFile, invalidModeContent, 'utf8')
+
+    await expect(
+      runProxyCommand({
+        socketPath: path.join(invalidModeDir, 'missing.sock'),
+        dataPath: invalidModeDir,
+        command: { kind: 'proxy-clear' },
+        env: {},
+        platform: 'linux',
+      }),
+    ).rejects.toThrow(/proxy\.mode|invalid/i)
+    expect(await readFile(invalidModeFile, 'utf8')).toBe(invalidModeContent)
+    expect((await readdir(invalidModeDir)).filter((name) => name.includes('.corrupt-'))).toEqual([])
+  })
+
+  it('warns and exits non-zero on offline proxy status when settings.json is corrupt or has an invalid proxy mode', async () => {
+    const corruptDir = await makeTempDir('kettu-proxy-status-corrupt-')
+    const corruptFile = path.join(corruptDir, 'settings.json')
+    await writeFile(corruptFile, '{not json', 'utf8')
+
+    const corruptRes = await runProxyCommand({
+      socketPath: path.join(corruptDir, 'missing.sock'),
+      dataPath: corruptDir,
+      command: { kind: 'proxy-status' },
+      env: {},
+      platform: 'linux',
+    })
+    expect(corruptRes.exitCode).toBe(1)
+    expect(corruptRes.warning).toMatch(/settings\.json.*corrupt/i)
+    expect(corruptRes.warning).toMatch(/fallback/i)
+    expect(await readFile(corruptFile, 'utf8')).toBe('{not json')
+
+    const invalidDir = await makeTempDir('kettu-proxy-status-invalid-')
+    const invalidFile = path.join(invalidDir, 'settings.json')
+    const invalidContent = JSON.stringify({ version: 1, proxy: { mode: 'bogus' } })
+    await writeFile(invalidFile, invalidContent, 'utf8')
+
+    const invalidRes = await runProxyCommand({
+      socketPath: path.join(invalidDir, 'missing.sock'),
+      dataPath: invalidDir,
+      command: { kind: 'proxy-status' },
+      env: {},
+      platform: 'linux',
+    })
+    expect(invalidRes.exitCode).toBe(1)
+    expect(invalidRes.warning).toMatch(/proxy\.mode/i)
+    expect(invalidRes.warning).toMatch(/fallback/i)
+    expect(await readFile(invalidFile, 'utf8')).toBe(invalidContent)
+  })
+
+  it('handles concurrent multi-process offline writes without ENOENT or lost updates (#11162)', async () => {
+    const workDir = await makeTempDir('kettu-proxy-multiproc-')
+    const buildDir = path.join(workDir, 'bundle')
+    const entryFile = path.join(workDir, 'worker.ts')
+    const repoRoot = fileURLToPath(new URL('../../', import.meta.url))
+    const proxyCliPath = path.join(repoRoot, 'src/daemon/proxy-cli.ts')
+    const settingsPath = path.join(repoRoot, 'src/main/settings.ts')
+
+    await writeFile(
+      entryFile,
+      [
+        `import { runProxyCommand } from ${JSON.stringify(proxyCliPath)}`,
+        `import { SettingsStore } from ${JSON.stringify(settingsPath)}`,
+        'const mode = process.argv[2]',
+        'const dataDir = process.argv[3]!',
+        'if (mode === "proxy") {',
+        '  const url = process.argv[4]!',
+        '  await runProxyCommand({',
+        '    socketPath: `${dataDir}/missing.sock`,',
+        '    dataPath: dataDir,',
+        '    command: { kind: "proxy-set", proxy: { mode: "custom", url, noProxy: "" } },',
+        '    env: {},',
+        '    platform: process.platform,',
+        '  })',
+        '} else if (mode === "patch") {',
+        '  const patch = JSON.parse(process.argv[4]!)',
+        '  await SettingsStore.updateOnDisk(dataDir, patch)',
+        '}',
+      ].join('\n'),
+      'utf8',
+    )
+
+    await build({
+      root: repoRoot,
+      configFile: false,
+      logLevel: 'silent',
+      resolve: {
+        alias: [{ find: '@shared', replacement: path.join(repoRoot, 'src/shared') }],
+      },
+      ssr: {
+        noExternal: true,
+      },
+      build: {
+        outDir: buildDir,
+        emptyOutDir: true,
+        ssr: entryFile,
+        rollupOptions: {
+          output: { entryFileNames: 'worker.mjs', format: 'es' },
+        },
+      },
+    })
+
+    const workerBundle = path.join(buildDir, 'worker.mjs')
+    const runWorker = (args: string[], dataDir: string, isolatedHome: string) =>
+      new Promise<{ code: number | null; stderr: string }>((resolve, reject) => {
+        const child = spawn(process.execPath, [workerBundle, ...args], {
+          env: {
+            PATH: process.env.PATH ?? '',
+            HOME: isolatedHome,
+            KETTU_DAEMON_DATA: dataDir,
+          },
+          stdio: ['ignore', 'ignore', 'pipe'],
+        })
+        let stderr = ''
+        child.stderr.on('data', (chunk: Buffer) => {
+          stderr += chunk.toString('utf8')
+        })
+        child.on('error', reject)
+        child.on('close', (code) => resolve({ code, stderr }))
+      })
+
+    // 1) 10 concurrent offline `proxy set` processes against the same isolated data dir.
+    const proxyDataDir = path.join(workDir, 'proxy-data')
+    const isolatedHome = path.join(workDir, 'home')
+    const urls = Array.from({ length: 10 }, (_, i) => `http://127.0.0.1:${8201 + i}`)
+    const proxyRuns = await Promise.all(
+      urls.map((url) => runWorker(['proxy', proxyDataDir, url], proxyDataDir, isolatedHome)),
+    )
+    for (const run of proxyRuns) {
+      expect(run.stderr).toBe('')
+      expect(run.code).toBe(0)
+    }
+    const savedProxy = JSON.parse(await readFile(path.join(proxyDataDir, 'settings.json'), 'utf8'))
+    expect(urls).toContain(savedProxy.proxy.url)
+    const proxyEntries = await readdir(proxyDataDir)
+    expect(proxyEntries.filter((n) => n.endsWith('.tmp') || n.endsWith('.lock'))).toEqual([])
+
+    // 2) 6 concurrent processes updating disjoint settings sections must preserve every change.
+    const mergeDataDir = path.join(workDir, 'merge-data')
+    const patches = [
+      { proxy: { mode: 'custom', url: 'http://127.0.0.1:8300', noProxy: '.local' } },
+      { appearance: { theme: 'dark' } },
+      { appearance: { zoom: 1.1 } },
+      { remote: { name: 'concurrent-host' } },
+      { general: { promptSuggestions: false } },
+      { git: { backgroundFetch: false } },
+    ]
+    const patchRuns = await Promise.all(
+      patches.map((patch) =>
+        runWorker(['patch', mergeDataDir, JSON.stringify(patch)], mergeDataDir, isolatedHome),
+      ),
+    )
+    for (const run of patchRuns) {
+      expect(run.stderr).toBe('')
+      expect(run.code).toBe(0)
+    }
+    const merged = JSON.parse(await readFile(path.join(mergeDataDir, 'settings.json'), 'utf8'))
+    expect(merged.proxy).toEqual({
+      mode: 'custom',
+      url: 'http://127.0.0.1:8300',
+      noProxy: '.local',
+    })
+    expect(merged.appearance.theme).toBe('dark')
+    expect(merged.appearance.zoom).toBe(1.1)
+    expect(merged.remote.name).toBe('concurrent-host')
+    expect(merged.general.promptSuggestions).toBe(false)
+    expect(merged.git.backgroundFetch).toBe(false)
+    const mergeEntries = await readdir(mergeDataDir)
+    expect(mergeEntries.filter((n) => n.endsWith('.tmp') || n.endsWith('.lock'))).toEqual([])
+  }, 30_000)
 })

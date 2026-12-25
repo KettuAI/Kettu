@@ -14,6 +14,7 @@ import {
 } from '@shared/external-mcp'
 import { parseAddress, parsePort } from '@shared/remote/address'
 import {
+  normalizeSshAddressTarget,
   parseIdentityFile,
   parseSshPort,
   parseSshTarget,
@@ -25,7 +26,12 @@ import { parseListenWords, type DirectListen } from '@shared/remote/listen'
 import type { DirectAddress } from '@shared/remote/protocol'
 import { isRelayHostId, isRelayRoutingMode, type RelayRoutingMode } from '@shared/remote/relay'
 import type { ReportExtra, ReportRangeName } from '@shared/report'
-import { checkCustomProxyUrl, normalizeCustomProxyUrl, type ProxySettings } from '@shared/settings'
+import {
+  checkCustomProxyUrl,
+  hasInvalidCustomProxyPort,
+  normalizeCustomProxyUrl,
+  type ProxySettings,
+} from '@shared/settings'
 import type { UpdateChannel } from '@shared/updates'
 import { ADDRESS_PROBLEM, LISTEN_PROBLEM, PORT_PROBLEM } from './control'
 import { LOG_LEVELS, LOG_PROCESSES } from './logs'
@@ -878,8 +884,9 @@ function proxySetCommand(rawUrl: string | null, given: Given): Command {
   if (issue === 'invalid') {
     return {
       kind: 'usage',
-      message:
-        'Proxy URL must be an http, https, or socks URL such as http://proxy.example.com:8080',
+      message: hasInvalidCustomProxyPort(url)
+        ? 'Proxy URL port must be a number from 1 to 65535'
+        : 'Proxy URL must be an http, https, or socks URL such as http://proxy.example.com:8080',
     }
   }
   const normalizedUrl = normalizeCustomProxyUrl(url)
@@ -1038,10 +1045,17 @@ function parseDirect(rest: string[], yes: boolean): Command {
   const [action, value, extra] = rest
   if (action === undefined) return { kind: 'direct' }
   if (action === 'listen') {
-    const parsed = parseListenWords(rest.slice(1))
-    return parsed
-      ? { kind: 'direct-listen', listen: parsed.listen }
-      : { kind: 'usage', message: LISTEN_PROBLEM }
+    const words = rest.slice(1)
+    const parsed = parseListenWords(words)
+    if (parsed) return { kind: 'direct-listen', listen: parsed.listen }
+    if (words.some((word) => word.includes(','))) {
+      return {
+        kind: 'usage',
+        message:
+          'Separate interface names and IP addresses with spaces, not commas (for example, kettu direct listen lo eth0)',
+      }
+    }
+    return { kind: 'usage', message: LISTEN_PROBLEM }
   }
   if (action !== 'port' && action !== 'add' && action !== 'remove' && action !== 'web') {
     return { kind: 'usage', message: `Unknown direct command ${quote(action)}` }
@@ -1113,28 +1127,37 @@ function parseHosts(rest: string[]): Command {
     if (value === undefined) return { kind: 'usage', message: 'Name the SSH target, as user@host' }
     if (extra !== undefined)
       return { kind: 'usage', message: `Unexpected argument ${quote(extra)}` }
-    // `user@host:2222` names a port; an IPv6 address has more colons, and ssh splits a URI itself.
+    // `user@host:2222` names a port; bracketed IPv6 targets are normalized below, and ssh splits URIs.
     let rawTarget = value
     let sshPort: number | undefined
     const colon = value.lastIndexOf(':')
     const single = colon !== -1 && value.indexOf(':') === colon && !/^ssh:\/\//i.test(value)
     if (single) rawTarget = value.slice(0, colon)
-    const portText = single ? value.slice(colon + 1) : /\]:([^\]]*)$/.exec(value)?.[1]
     const badPort: Command = {
       kind: 'usage',
       message: 'SSH port must be a number from 1 to 65535',
     }
-    if (sshTargetProblem(rawTarget) === 'port') return badPort
-    if (portText !== undefined && parseSshTarget(rawTarget)) {
-      const port = /^\d+$/.test(portText) ? parseSshPort(Number(portText)) : null
-      if (port === null) return badPort
-      if (single) sshPort = port
+    if (single) {
+      const portText = value.slice(colon + 1)
+      if (parseSshTarget(rawTarget)) {
+        const port = /^\d+$/.test(portText) ? parseSshPort(Number(portText)) : null
+        if (port === null) return badPort
+        sshPort = port
+      }
     }
-    const target = parseSshTarget(rawTarget)
-    if (!target) {
+    if (sshTargetProblem(rawTarget) === 'port') return badPort
+    const normalized = normalizeSshAddressTarget(rawTarget)
+    if (!normalized) {
       return { kind: 'usage', message: 'That is not a valid SSH target' }
     }
-    return { kind: 'hosts-ssh', address: { target, ...(sshPort !== undefined ? { sshPort } : {}) } }
+    const resolvedPort = sshPort ?? normalized.sshPort
+    return {
+      kind: 'hosts-ssh',
+      address: {
+        target: normalized.target,
+        ...(resolvedPort !== undefined ? { sshPort: resolvedPort } : {}),
+      },
+    }
   }
   if (action === 'remove') {
     if (value === undefined) return { kind: 'usage', message: "Name the host's id to remove" }
