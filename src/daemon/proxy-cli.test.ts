@@ -23,6 +23,7 @@ import {
 import {
   buildLiveProxyReport,
   buildProxyReport,
+  daemonProxyStatusField,
   formatProxyReport,
   runProxyCommand,
 } from './proxy-cli'
@@ -280,6 +281,70 @@ describe('kettu proxy reporting, credential redaction, and ownRelay NO_PROXY (#5
     expect(report.effectiveNoProxy).toBe('.lan,localhost,127.0.0.1,::1,10.10.0.5')
     const formatted = formatProxyReport(report, 'status')
     expect(formatted).not.toContain('token123')
+  })
+
+  it('reports invalid environment proxy variables as direct with redacted warnings (#11718)', async () => {
+    const dataDir = await makeTempDir('kettu-proxy-bad-env-')
+    const socketPath = path.join(dataDir, 'missing.sock')
+
+    for (const [env, expectedPattern] of [
+      [{ HTTPS_PROXY: 'not a url' }, /http.*https.*socks5/i],
+      [
+        { HTTP_PROXY: 'http://alice:s3cr3t@127.0.0.1:3128/path', NO_PROXY: '.corp.local' },
+        /path, query, or fragment/i,
+      ],
+      [{ HTTP_PROXY: 'http://alice:s3cr3t@127.0.0.1:99999' }, /1 to 65535/i],
+      [{ HTTPS_PROXY: 'socks4://127.0.0.1:1080' }, /not supported/i],
+    ] as Array<[NodeJS.ProcessEnv, RegExp]>) {
+      const offline = await runProxyCommand({
+        socketPath,
+        dataPath: dataDir,
+        command: { kind: 'proxy-status' },
+        env,
+        platform: 'linux',
+      })
+      expect(offline.report.mode).toBe('environment')
+      expect(offline.report.effectiveUrl).toBeNull()
+      expect(offline.report.effectiveNoProxy).toBe(env.NO_PROXY ?? null)
+      expect(offline.report.inactiveDirect).toBe(true)
+      expect(offline.report.inactiveReason).toMatch(expectedPattern)
+      expect(offline.warning).toMatch(expectedPattern)
+      expect(offline.warning).not.toContain('alice')
+      expect(offline.warning).not.toContain('s3cr3t')
+      expect(offline.text).toMatch(/Effective proxy:\s*direct \(environment proxy is not active/i)
+      expect(offline.text).not.toContain('not a url')
+      expect(offline.text).not.toContain('alice')
+      expect(offline.text).not.toContain('s3cr3t')
+
+      const statusField = daemonProxyStatusField({ mode: 'environment' }, env)
+      expect(statusField?.proxyWarning).toMatch(/direct.*environment proxy is not active/i)
+      expect(statusField?.proxyWarning).toMatch(expectedPattern)
+      expect(statusField?.proxyWarning).not.toContain('alice')
+      expect(statusField?.proxyWarning).not.toContain('s3cr3t')
+    }
+
+    // Off mode ignores invalid environment proxy variables.
+    expect(daemonProxyStatusField({ mode: 'off' }, { HTTPS_PROXY: 'not a url' })).toBeUndefined()
+
+    // Mixed valid + invalid environment variables keep the valid proxy and NO_PROXY while warning.
+    const mixed = buildProxyReport(
+      { mode: 'environment' },
+      {
+        HTTP_PROXY: 'http://127.0.0.1:7890',
+        HTTPS_PROXY: 'http://bob:topsecret@127.0.0.1:3128/path',
+        NO_PROXY: '.corp.local',
+      },
+      null,
+      false,
+      'linux',
+    )
+    expect(mixed.effectiveUrl).toBe('http://127.0.0.1:7890')
+    expect(mixed.effectiveNoProxy).toBe('.corp.local,localhost,127.0.0.1,::1')
+    expect(mixed.inactiveDirect).toBeUndefined()
+    expect(mixed.warning).toContain('HTTPS_PROXY')
+    expect(mixed.warning).toMatch(/path, query, or fragment/i)
+    expect(mixed.warning).not.toContain('bob')
+    expect(mixed.warning).not.toContain('topsecret')
   })
 
   it('extracts active ownRelay URL and merges it into daemon process proxy and install env', () => {

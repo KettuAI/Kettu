@@ -23,8 +23,13 @@ export function hasCredentials(url: string): boolean {
 export function redactProxyCredentials(url: string): string {
   const trimmed = url.trim()
   if (/^[a-z][a-z0-9+.-]*:\/\//i.test(trimmed)) {
-    return trimmed.replace(/^([a-z][a-z0-9+.-]*:\/\/)[^/?#\\]*@/i, '$1•••@')
+    const masked = trimmed.replace(/^([a-z][a-z0-9+.-]*:\/\/)[^/?#\\]*@/i, '$1•••@')
+    if (masked !== trimmed) return masked
+    // Invalid URLs may contain raw `/` or `?` inside a password before `@`.
+    return trimmed.replace(/^([a-z][a-z0-9+.-]*:\/\/)[^#\s]*@/i, '$1•••@')
   }
+  const withScheme = trimmed.replace(/([a-z][a-z0-9+.-]*:\/\/)[^/?#\\\s]*@/gi, '$1•••@')
+  if (withScheme !== trimmed) return withScheme
   return trimmed.replace(/^[^/?#\\]*@/, '•••@')
 }
 
