@@ -670,7 +670,12 @@ import {
 import { withHiddenSession } from './agent-manager/hidden-activity'
 import { CONTEXT_REPORT, runReport, type HiddenRuntime } from './reports'
 import type { WorktreeBranchRemoval, WorktreeInspection } from './worktrees/api'
-import { worktreeHeld, worktreeUnsettled, type WorktreeUnsettled } from './worktrees/held-work'
+import {
+  isWorktreeExternallyGone,
+  worktreeHeld,
+  worktreeUnsettled,
+  type WorktreeUnsettled,
+} from './worktrees/held-work'
 import type { PrepareState, SetupLog, WorktreeManager } from './worktrees/manager'
 import {
   carriedContext,
@@ -7386,6 +7391,16 @@ export class SessionManager {
       this.saveRecord(sessionId)
       return {}
     }
+    if (op.op === 'recheck_gone') {
+      await this.deps
+        .git()
+        ?.fetch(record.projectPath)
+        .catch(() => {})
+      const outcome = await this.recheckExternallyRemovedBotWorktree(sessionId, {
+        ...(op.turnEndedAt !== undefined ? { turnEndedAt: op.turnEndedAt } : {}),
+      })
+      return { result: outcome }
+    }
     // A merge done on the remote shows once the project's remote is fetched.
     if (op.why === 'merged')
       await this.deps
@@ -7492,15 +7507,46 @@ export class SessionManager {
     return worktreeUnsettled(state) === null
   }
 
-  private markBotWorktreeGone(worktreePath: string): void {
+  private markBotWorktreeGone(
+    worktreePath: string,
+    removed: 'branch' | 'worktree' = 'branch',
+  ): void {
     const key = pathKey(worktreePath, this.deps.platform)
     this.preparing.delete(key)
     this.missingWorktrees.delete(key)
     this.keptWorktrees.delete(key)
     this.worktrees.markWorktree(worktreePath, (item) => {
-      item.removed = 'branch'
+      item.removed = removed
       delete item.pending
     })
+  }
+
+  /**
+   * Non-destructively checks whether a Bot worktree was already deleted externally with all
+   * commits merged or its branch deleted. Never removes files or branches on disk, and never
+   * treats unmounted/unreachable paths or inspection errors as removed.
+   */
+  async recheckExternallyRemovedBotWorktree(
+    sessionId: string,
+    options: { turnEndedAt?: number; workEndedAt?: number } = {},
+  ): Promise<'gone' | 'kept'> {
+    const record = this.live.get(sessionId)?.record ?? this.records.get(sessionId)
+    const worktree = record?.worktree
+    if (!worktree || worktree.path === '' || !this.deps.worktrees) return 'kept'
+    if (record.externalWorktree === true || worktree.externalWorktree === true) return 'kept'
+    if (worktree.removed !== undefined) return 'gone'
+    const { lastTurn } = this.live.get(sessionId)?.record ?? record
+    if (turnIsLater(lastTurn, options)) return 'kept'
+    if (this.worktreeActiveHold(worktree.path, sessionId) !== null) return 'kept'
+    let state: WorktreeInspection & { others: string[] }
+    try {
+      state = await this.worktrees.inspectWorktree(sessionId)
+    } catch {
+      return 'kept'
+    }
+    if (state.others.length > 0 || !isWorktreeExternallyGone(state)) return 'kept'
+    this.markBotWorktreeGone(worktree.path, state.branchExists ? 'worktree' : 'branch')
+    return 'gone'
   }
 
   /** The session's latest turn, running or ended, to tell later whether another one started. */
@@ -7615,7 +7661,11 @@ export class SessionManager {
       throw error
     }
     if (state.unreachable) return keep('unknown')
-    if (!state.exists && !state.branchExists && !(why === 'merged' && state.unlisted)) {
+    if (
+      !state.exists &&
+      !state.branchExists &&
+      !(why === 'merged' && (state.unlisted || state.unsavedHead))
+    ) {
       this.markBotWorktreeGone(worktree.path)
       return 'gone'
     }

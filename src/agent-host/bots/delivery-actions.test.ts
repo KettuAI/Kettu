@@ -1,0 +1,489 @@
+// Re-checking externally removed worktrees for finished Bot work without report_delivery (#11545).
+// Uses ONLY temporary fake Git repositories under os.tmpdir().
+
+import { execFileSync } from 'node:child_process'
+import { existsSync } from 'node:fs'
+import { mkdir, mkdtemp, realpath, rename, rm, writeFile } from 'node:fs/promises'
+import os from 'node:os'
+import path from 'node:path'
+import { afterEach, describe, expect, it, vi } from 'vitest'
+import type { SessionSummary } from '@shared/agent-host'
+import type { WorktreeInspection } from '@shared/git'
+import type { Platform } from '@shared/platform'
+import { DEFAULT_SETTINGS } from '@shared/settings'
+import type { AgentId, ConfigOption, StopReason } from '@shared/thread'
+import type { AgentManager } from '../agents'
+import type { AgentConnection, PromptResult } from '../connection'
+import { Diagnostics } from '../diagnostics'
+import { createExec } from '../git/exec'
+import { Projects } from '../projects'
+import type { ScratchFolders } from '../scratch'
+import { SessionManager } from '../sessions'
+import type { SessionEvents } from '../sessions/deps'
+import { projectsFile, returnedFile, sessionsFile } from '../storage'
+import { createWorktreeGit } from '../worktrees/git'
+import { isWorktreeExternallyGone } from '../worktrees/held-work'
+import { WorktreeManager } from '../worktrees/manager'
+import { BotManager } from './manager'
+import type { BotSessionBridge } from './manager-deps'
+
+const PLATFORM = process.platform as Platform
+const GIT_ENV = {
+  ...process.env,
+  GIT_AUTHOR_NAME: 'Test',
+  GIT_AUTHOR_EMAIL: 'test@example.com',
+  GIT_COMMITTER_NAME: 'Test',
+  GIT_COMMITTER_EMAIL: 'test@example.com',
+  GIT_CONFIG_GLOBAL: os.devNull,
+  GIT_CONFIG_NOSYSTEM: '1',
+}
+
+const cleanups: (() => Promise<void>)[] = []
+
+afterEach(async () => {
+  for (const cleanup of cleanups.splice(0).reverse()) await cleanup()
+})
+
+function git(cwd: string, ...args: string[]): string {
+  return execFileSync('git', args, { cwd, env: GIT_ENV, encoding: 'utf8' }).trim()
+}
+
+async function makeTempRepo(): Promise<{ dir: string; repo: string }> {
+  const dir = await realpath(await mkdtemp(path.join(os.tmpdir(), 'kettu-undelivered-recheck-')))
+  cleanups.push(() => rm(dir, { recursive: true, force: true, maxRetries: 5 }))
+  const repo = path.join(dir, 'repo')
+  await mkdir(repo)
+  await writeFile(path.join(repo, 'README.md'), 'base\n')
+  git(repo, 'init', '-b', 'dev')
+  git(repo, 'add', '.')
+  git(repo, 'commit', '-m', 'init')
+  return { dir, repo }
+}
+
+async function startHost(
+  dir: string,
+  repo: string,
+  options: { autoArchiveFinishedBotWork?: boolean } = {},
+) {
+  const projects = new Projects({
+    file: projectsFile(dir, () => {}),
+    platform: PLATFORM,
+    now: () => Date.now(),
+  } as ConstructorParameters<typeof Projects>[0])
+  await projects.load()
+  await projects.add(repo)
+
+  const exec = createExec(() => GIT_ENV).exec
+  const worktrees = new WorktreeManager({
+    git: createWorktreeGit({
+      exec,
+      platform: PLATFORM,
+      homeDir: dir,
+    }),
+    platform: PLATFORM,
+    root: () => path.join(dir, 'worktrees'),
+    settings: (folder) => projects.worktreeSettings(folder),
+    env: async () => GIT_ENV,
+    log: () => {},
+  })
+
+  const config = (): ConfigOption[] => [
+    {
+      id: 'mode',
+      name: 'Mode',
+      category: 'mode',
+      type: 'select',
+      value: 'agent',
+      choices: [{ value: 'agent', name: 'agent' }],
+    },
+  ]
+  const turns: ((stopReason: StopReason) => void)[] = []
+  let acp = 0
+  const connection: Partial<AgentConnection> = {
+    isClosed: false,
+    systemPromptAppend: true,
+    newSession: async () => ({ sessionId: `acp-${++acp}`, config: config() }),
+    resumeSession: async (id) => ({ sessionId: id, config: config() }),
+    setConfigOption: async () => config(),
+    prompt: () =>
+      new Promise<PromptResult>((resolve) => {
+        turns.push((stopReason) => resolve({ stopReason, tokens: null, models: [] }))
+      }),
+    cancel: async () => turns.shift()?.('cancelled'),
+    register: () => {},
+    unregister: () => {},
+    reopen: () => {},
+    closeSession: async () => {},
+  }
+  const runtime = {
+    init: { capabilities: { resumeSession: true, closeSession: true } },
+    connection,
+  }
+  const stateOf = (summary: SessionSummary) => ({
+    status: summary.status,
+    permissionCount: summary.permissionCount,
+    error: summary.error ?? null,
+    lastTurnEndedAt: summary.lastTurn?.endedAt ?? null,
+    lastTurnReason: summary.lastTurn?.reason ?? null,
+    workPending: summary.workPending === true,
+    interrupted: summary.interrupted ?? null,
+    agentId: summary.agentId,
+    ...(summary.archivedAt !== null ? { archivedAt: summary.archivedAt } : {}),
+  })
+  const events = {
+    summary: (summary: SessionSummary) => {
+      void bots.onLocalSessionUpdate({
+        sessionId: summary.id,
+        ...stateOf(summary),
+        branch: summary.branch,
+        archivedAt: summary.archivedAt,
+        origin: summary.origin,
+      })
+    },
+  }
+
+  const sessions: SessionManager = new SessionManager({
+    platform: PLATFORM,
+    agents: {
+      has: (id: AgentId) => id === 'codex',
+      name: () => 'Codex',
+      isDisabled: () => false,
+      assertEnabled: () => {},
+      runningConfig: () => null,
+      sessionsChanged: () => {},
+      restoreConfig: (_id: string, value: unknown[]) => value,
+      offersFullAccess: () => true,
+      status: () => ({ capabilities: {}, signIn: 'signed-in' }),
+      whileOpening: (_id: string, start: Promise<unknown>) => start,
+      runtime: () => runtime,
+      ensureReady: async () => runtime,
+      authRequired: () => {},
+      signedIn: () => {},
+    } as unknown as AgentManager,
+    projects,
+    scratch: { contains: () => false } as unknown as ScratchFolders,
+    worktrees,
+    file: sessionsFile(dir, () => {}),
+    returned: returnedFile(dir, () => {}),
+    portOpen: () => true,
+    threads: null,
+    reportsDir: path.join(dir, 'reports'),
+    diagnostics: new Diagnostics(),
+    git: () => null,
+    events: new Proxy(events, {
+      get: (target, key) => target[key as keyof typeof target] ?? (() => {}),
+    }) as unknown as SessionEvents,
+    settings: () => ({ startModes: {} }) as never,
+    botWorkHasActiveRequest: (sessionId) => bots.hasActiveRequestForWorkSession(sessionId),
+  } as ConstructorParameters<typeof SessionManager>[0])
+
+  const reports: string[] = []
+  const bridge = {
+    createMainSession: async () => ({ sessionId: 'main-1' }),
+    createWorkSession: (params) => sessions.createBotWorkSession(params),
+    sendMessage: async (id, content, opts) => {
+      if (sessions.has(id)) {
+        await sessions.queue(id, content, undefined, undefined, undefined, { from: opts?.from })
+      } else {
+        reports.push(JSON.stringify(content))
+      }
+    },
+    addNotice: () => {},
+    readLatestReply: async () => 'Done.',
+    archiveSession: (id) => sessions.archive(id),
+    stopSession: (id) => sessions.cancel(id),
+    deleteSession: async () => {},
+    countBotWorkSessions: () => 0,
+    isBotMainNonEmpty: () => false,
+    hasActiveMainSession: () => true,
+    isSessionRunning: (id) => sessions.isSessionWorking(id),
+    sessionHoldReason: (id) => sessions.sessionHoldReason(id),
+    hasRunningWork: (id) => sessions.runningWork([id]).length > 0,
+    botRefOf: (id) => sessions.botRefOf(id),
+    workState: (id) => (sessions.has(id) ? stateOf(sessions.summary(id)) : null),
+    upsertReceiptJob: () => {},
+    addHandoffEntry: () => null,
+    updateHandoffEntry: () => {},
+    worktreeState: (id) => sessions.worktreeState(id),
+    isBotWorktreeMerged: (id) => sessions.isBotWorktreeMerged(id),
+    recheckExternallyRemovedBotWorktree: (id, opts) =>
+      sessions.recheckExternallyRemovedBotWorktree(id, opts),
+    removeBotWorktree: (id, why, opts) => sessions.removeBotWorktree(id, why, opts),
+  } as BotSessionBridge
+
+  const bots = new BotManager({
+    userDataPath: dir,
+    platform: PLATFORM,
+    homeDir: dir,
+    hostName: () => 'Test',
+    settings: () =>
+      ({
+        ...DEFAULT_SETTINGS,
+        autoArchiveFinishedBotWork: options.autoArchiveFinishedBotWork ?? true,
+        bots: { maxConcurrent: 6 },
+      }) as never,
+    projects: () => projects.list(),
+    projectsScanned: () => projects.listScanned(),
+    agents: () => [],
+    sessions: bridge,
+    emit: () => {},
+    log: () => {},
+    reportDebounceMs: 1,
+  })
+  await sessions.load()
+  await bots.load()
+
+  cleanups.push(async () => {
+    bots.dispose()
+    await sessions.shutdown()
+    await sessions.flush()
+    await projects.flush()
+    projects.dispose()
+  })
+
+  const bot = await bots.create({
+    name: 'Worker',
+    handle: 'worker',
+    agentId: 'codex',
+    grants: [{ kind: 'project', hostId: null, path: repo, level: 'commands' }],
+  })
+  const mainSessionId = await bots.ensureMainSession(bot.id)
+
+  async function finishCommittedWork(title: string) {
+    const req = await bots.dispatch({
+      botId: bot.id,
+      targetHostId: null,
+      projectPath: repo,
+      title,
+      prompt: 'Make a commit without calling report_delivery',
+      worktree: true,
+      source: { kind: 'main', sessionId: mainSessionId },
+    })
+    const sessionId = req.sessionId!
+    await vi.waitFor(() => expect(turns.length).toBeGreaterThan(0), { timeout: 10_000 })
+    const wtPath = sessions.workFolder(sessionId)!
+    const branch = sessions.summary(sessionId).branch!
+    await writeFile(path.join(wtPath, `${title.replace(/\s+/g, '-')}.txt`), `${title}\n`)
+    git(wtPath, 'add', '.')
+    git(wtPath, 'commit', '-m', title)
+    turns.shift()!('end_turn')
+    // Wait until the Bot request reaches delivered and the report flush has run.
+    await vi.waitFor(
+      async () => {
+        const list = await bots.workOf(bot.id)
+        expect(list.find((item) => item.id === req.id)?.status).toBe('delivered')
+        expect(reports.some((r) => r.includes(title))).toBe(true)
+      },
+      { timeout: 10_000 },
+    )
+    // Allow initial cleanUpUndelivered to finish (keeps because commit is unpushed/unmerged).
+    await new Promise((resolve) => setTimeout(resolve, 60))
+    return { requestId: req.id, sessionId, wtPath, branch }
+  }
+
+  const recheckProject = (projectPath: string) =>
+    (
+      bots as unknown as {
+        recheckProjectDeliveries: (
+          projectPath: string,
+          targetHostId: string | null,
+        ) => Promise<void>
+      }
+    ).recheckProjectDeliveries(projectPath, null)
+
+  const sweepDeliveries = () =>
+    (
+      bots as unknown as {
+        deliveryActions: { sweepDeliveries: () => Promise<void> }
+      }
+    ).deliveryActions.sweepDeliveries()
+
+  return {
+    bots,
+    sessions,
+    bot,
+    finishCommittedWork,
+    recheckProject,
+    sweepDeliveries,
+  }
+}
+
+describe(
+  'autoArchiveFinishedBotWork re-checking externally removed undelivered worktrees (#11545)',
+  { timeout: 30_000 },
+  () => {
+    it('detects externally deleted worktree + deleted branch on recheck and sweep, marks removed, and auto-archives', async () => {
+      const { dir, repo } = await makeTempRepo()
+      const h = await startHost(dir, repo, { autoArchiveFinishedBotWork: true })
+
+      // 1. Re-checked via recheckProjectDeliveries.
+      const w1 = await h.finishCommittedWork('Undelivered PR one')
+      expect(h.sessions.worktreeState(w1.sessionId)).toBe('active')
+      expect(h.sessions.summary(w1.sessionId).archivedAt).toBeNull()
+
+      // External merge workflow merges branch into dev, removes worktree, and deletes branch.
+      git(repo, 'merge', '--no-ff', w1.branch, '-m', 'merge one')
+      git(repo, 'worktree', 'remove', w1.wtPath)
+      git(repo, 'branch', '-d', w1.branch)
+      expect(existsSync(w1.wtPath)).toBe(false)
+
+      await h.recheckProject(repo)
+
+      expect(h.sessions.worktreeState(w1.sessionId)).toBe('removed')
+      expect(h.sessions.summary(w1.sessionId).archivedAt).not.toBeNull()
+      expect(
+        (await h.bots.workOf(h.bot.id)).find((item) => item.id === w1.requestId)?.archivedAt,
+      ).not.toBeNull()
+
+      // 2. Re-checked via periodic sweepDeliveries (even when branch remains after merge).
+      const w2 = await h.finishCommittedWork('Undelivered PR two')
+      expect(h.sessions.worktreeState(w2.sessionId)).toBe('active')
+      expect(h.sessions.summary(w2.sessionId).archivedAt).toBeNull()
+
+      git(repo, 'merge', '--no-ff', w2.branch, '-m', 'merge two')
+      git(repo, 'worktree', 'remove', w2.wtPath)
+      expect(existsSync(w2.wtPath)).toBe(false)
+
+      await h.sweepDeliveries()
+
+      expect(h.sessions.worktreeState(w2.sessionId)).toBe('removed')
+      expect(h.sessions.summary(w2.sessionId).archivedAt).not.toBeNull()
+      // Non-destructive: merged branch ref on disk was NOT deleted by the recheck.
+      expect(git(repo, 'branch', '--list', w2.branch)).toContain(w2.branch)
+    })
+
+    it('never marks gone or auto-archives when worktree dir was deleted externally but branch still has unmerged commits', async () => {
+      const { dir, repo } = await makeTempRepo()
+      const h = await startHost(dir, repo, { autoArchiveFinishedBotWork: true })
+
+      const w = await h.finishCommittedWork('Unmerged missing dir')
+      // Remove only the worktree folder externally WITHOUT merging or deleting the branch.
+      await rm(w.wtPath, { recursive: true, force: true })
+      expect(existsSync(w.wtPath)).toBe(false)
+
+      await h.recheckProject(repo)
+      await h.sweepDeliveries()
+
+      expect(h.sessions.worktreeState(w.sessionId)).toBe('active')
+      expect(h.sessions.summary(w.sessionId).archivedAt).toBeNull()
+    })
+
+    it('never treats an unmounted/unreachable disk or missing repo as deleted', async () => {
+      const { dir, repo } = await makeTempRepo()
+      const h = await startHost(dir, repo, { autoArchiveFinishedBotWork: true })
+
+      const w = await h.finishCommittedWork('Unmounted disk work')
+      const worktreesRoot = path.join(dir, 'worktrees')
+      const movedRepo = path.join(dir, 'repo-unmounted')
+      const movedWt = path.join(dir, 'worktrees-unmounted')
+
+      // Simulate external disk unmount: both repo and worktree parent directory disappear.
+      await rename(repo, movedRepo)
+      await rename(worktreesRoot, movedWt)
+      try {
+        await h.recheckProject(repo)
+        await h.sweepDeliveries()
+
+        expect(h.sessions.worktreeState(w.sessionId)).toBe('active')
+        expect(h.sessions.summary(w.sessionId).archivedAt).toBeNull()
+      } finally {
+        await rename(movedWt, worktreesRoot)
+        await rename(movedRepo, repo)
+      }
+    })
+
+    it('keeps existing worktrees untouched (whether uncommitted, unpushed, or merged) and does not loosen deletion', async () => {
+      const { dir, repo } = await makeTempRepo()
+      const h = await startHost(dir, repo, { autoArchiveFinishedBotWork: true })
+
+      const w = await h.finishCommittedWork('Existing worktree stays')
+      await writeFile(path.join(w.wtPath, 'dirty.txt'), 'uncommitted\n')
+
+      await h.recheckProject(repo)
+      await h.sweepDeliveries()
+
+      expect(existsSync(w.wtPath)).toBe(true)
+      expect(h.sessions.worktreeState(w.sessionId)).toBe('active')
+      expect(h.sessions.summary(w.sessionId).archivedAt).toBeNull()
+
+      // Even after committing and merging, if the worktree folder still exists on disk, recheck does NOT delete it.
+      git(w.wtPath, 'add', '.')
+      git(w.wtPath, 'commit', '-m', 'commit dirty')
+      git(repo, 'merge', '--no-ff', w.branch, '-m', 'merge existing')
+
+      await h.recheckProject(repo)
+      await h.sweepDeliveries()
+
+      expect(existsSync(w.wtPath)).toBe(true)
+      expect(h.sessions.worktreeState(w.sessionId)).toBe('active')
+      expect(h.sessions.summary(w.sessionId).archivedAt).toBeNull()
+    })
+
+    it('still records worktree.removed when autoArchiveFinishedBotWork is disabled, without archiving', async () => {
+      const { dir, repo } = await makeTempRepo()
+      const h = await startHost(dir, repo, { autoArchiveFinishedBotWork: false })
+
+      const w = await h.finishCommittedWork('Manual archive mode')
+      git(repo, 'merge', '--no-ff', w.branch, '-m', 'merge manual')
+      git(repo, 'worktree', 'remove', w.wtPath)
+      git(repo, 'branch', '-d', w.branch)
+
+      await h.recheckProject(repo)
+
+      expect(h.sessions.worktreeState(w.sessionId)).toBe('removed')
+      expect(h.sessions.summary(w.sessionId).archivedAt).toBeNull()
+    })
+  },
+)
+
+describe('isWorktreeExternallyGone safety matrix', () => {
+  it('enforces strict gone + settled criteria across single-repo and multi-repo inspections', () => {
+    const gone = isWorktreeExternallyGone
+
+    const base: WorktreeInspection = {
+      exists: false,
+      branchExists: false,
+      head: null,
+      uncommitted: 0,
+      unpushed: 0,
+      merged: false,
+    }
+    expect(gone(base)).toBe(true)
+    expect(gone({ ...base, branchExists: true, head: 'abc', merged: true })).toBe(true)
+    expect(gone({ ...base, branchExists: true, head: 'abc', merged: false })).toBe(false)
+    expect(gone({ ...base, exists: true })).toBe(false)
+    expect(gone({ ...base, unreachable: true })).toBe(false)
+    expect(gone({ ...base, unlisted: true })).toBe(false)
+    expect(gone({ ...base, unsavedHead: true })).toBe(false)
+    expect(gone({ ...base, uncommitted: 1 })).toBe(false)
+
+    // Multi-repo: all repos must be gone and settled (branch deleted or merged).
+    expect(
+      gone({
+        ...base,
+        repositories: [
+          { repo: '/r1', path: '/wt/r1', ...base },
+          { repo: '/r2', path: '/wt/r2', ...base, branchExists: true, head: 'abc', merged: true },
+        ],
+      }),
+    ).toBe(true)
+    expect(
+      gone({
+        ...base,
+        repositories: [
+          { repo: '/r1', path: '/wt/r1', ...base },
+          { repo: '/r2', path: '/wt/r2', ...base, branchExists: true, head: 'abc', merged: false },
+        ],
+      }),
+    ).toBe(false)
+    expect(
+      gone({
+        ...base,
+        repositories: [
+          { repo: '/r1', path: '/wt/r1', ...base },
+          { repo: '/r2', path: '/wt/r2', ...base, unreachable: true },
+        ],
+      }),
+    ).toBe(false)
+  })
+})
