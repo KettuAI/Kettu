@@ -3,6 +3,7 @@
 
 import fs from 'node:fs'
 import { lstat, open } from 'node:fs/promises'
+import { PRIVATE_FILE_MODE } from '@shared/log/make-folder'
 import { LOG_LIMITS, redactLogText } from '@shared/log/process-log'
 import { listenText, type DirectListen } from '@shared/remote/listen'
 import { orderedEnabledOwnRelays, type SettingsFile } from '@shared/settings'
@@ -118,6 +119,9 @@ export async function trimServiceOutputLog(
     const handle = await open(filePath, flags)
     try {
       const info = await handle.stat()
+      if (process.platform !== 'win32' && (info.mode & 0o777) !== PRIVATE_FILE_MODE) {
+        await handle.chmod(PRIVATE_FILE_MODE).catch(() => undefined)
+      }
       if (!info.isFile() || info.size <= maxBytes) return false
       if (keepBytes === 0) {
         await handle.truncate(0)

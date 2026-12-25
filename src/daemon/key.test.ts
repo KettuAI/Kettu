@@ -1,4 +1,14 @@
-import { chmod, mkdir, mkdtemp, readFile, rm, stat, symlink, writeFile } from 'node:fs/promises'
+import {
+  chmod,
+  lstat,
+  mkdir,
+  mkdtemp,
+  readFile,
+  rm,
+  stat,
+  symlink,
+  writeFile,
+} from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
@@ -13,6 +23,7 @@ import {
   loadRelayHostKey,
   newHostKey,
   newRelayHostKey,
+  prepareDaemonLogFolder,
   prepareDataFolder,
 } from './key'
 
@@ -54,6 +65,60 @@ describeUnix('prepareDataFolder', () => {
     await expect(prepareDataFolder('/sys/kettu-test', refused('EPERM'))).rejects.toThrow(
       'The data folder /sys/kettu-test cannot be created: EPERM: refused',
     )
+  })
+})
+
+describeUnix('prepareDaemonLogFolder', () => {
+  it('tightens Kettu state and log layers without altering shared .local/.local/state or following symlinks', async () => {
+    const local = path.join(dir, '.local')
+    const state = path.join(local, 'state')
+    const kettuState = path.join(state, 'kettu')
+    const logDir = path.join(kettuState, 'logs')
+    const outside = path.join(dir, 'outside')
+    await mkdir(logDir, { recursive: true, mode: 0o755 })
+    await mkdir(outside, { mode: 0o755 })
+    for (const folder of [local, state, kettuState, logDir, outside]) {
+      await chmod(folder, 0o755)
+    }
+
+    const daemonLog = path.join(logDir, 'daemon.log')
+    const agentLog = path.join(logDir, 'agent-host.log')
+    const outsideLog = path.join(outside, 'other.log')
+    const linkedLog = path.join(logDir, 'linked.log')
+    for (const file of [daemonLog, agentLog, outsideLog]) {
+      await writeFile(file, 'line\n', 'utf8')
+      await chmod(file, 0o644)
+    }
+    await symlink(outsideLog, linkedLog)
+
+    await prepareDaemonLogFolder({ platform: 'linux', env: {} }, logDir)
+
+    expect(await mode(local)).toBe(0o755)
+    expect(await mode(state)).toBe(0o755)
+    expect(await mode(kettuState)).toBe(0o700)
+    expect(await mode(logDir)).toBe(0o700)
+    expect(await mode(daemonLog)).toBe(0o600)
+    expect(await mode(agentLog)).toBe(0o600)
+    expect((await lstat(linkedLog)).isSymbolicLink()).toBe(true)
+    expect(await mode(outsideLog)).toBe(0o644)
+
+    // macOS layout only tightens the Kettu Daemon folder itself, not ~/Library/Logs.
+    const libraryLogs = path.join(dir, 'Library', 'Logs')
+    const macLogDir = path.join(libraryLogs, 'Kettu Daemon')
+    await mkdir(libraryLogs, { recursive: true, mode: 0o755 })
+    await chmod(libraryLogs, 0o755)
+    await prepareDaemonLogFolder({ platform: 'darwin', env: {} }, macLogDir)
+    expect(await mode(libraryLogs)).toBe(0o755)
+    expect(await mode(macLogDir)).toBe(0o700)
+
+    // When Kettu's own state folder is a symlink, never follow it to modify targets elsewhere.
+    const linkedKettuState = path.join(state, 'kettu-sym')
+    await symlink(outside, linkedKettuState)
+    await prepareDaemonLogFolder(
+      { platform: 'linux', env: {} },
+      path.join(linkedKettuState, 'logs'),
+    )
+    expect(await mode(outside)).toBe(0o755)
   })
 })
 
