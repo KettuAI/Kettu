@@ -116,6 +116,7 @@ import {
   sameLimitsErrorAction,
   sameEmail,
 } from './accounts'
+import { liveSessionCount, runInHiddenSession, withHiddenSession } from './hidden-activity'
 import {
   accountMoved,
   awaitsRun,
@@ -155,7 +156,6 @@ export interface UsageLimitsHost {
   programVersion(h: Harness, spec?: LaunchSpec | null): string | null
   startEnv(slot: Slot): Env
   driver(slot: Slot): AgentDriver
-  liveCount(slot: Slot): number
   sessionsChanged(agentId: AgentId): void
   stopProcess(slot: Slot): Promise<void>
   setAccount(slot: Slot, account: AgentAccount, options?: { skipClaudeProfile?: boolean }): void
@@ -594,12 +594,11 @@ export class UsageLimits {
       const now = Date.now()
       const version = runtime.init.version ?? slot.h.binaryVersion
       if (!version || compareVersions(version, '3.1.0') < 0) return
-      let hiddenSession: string | null = null
       let reply: unknown
-      const releaseHidden = runtime.beginHiddenSession?.()
       try {
-        hiddenSession = (await connection.newSession(os.homedir(), { hidden: 'limits' })).sessionId
-        reply = await connection.request<unknown>('_account/read', { sessionId: hiddenSession })
+        reply = await runInHiddenSession(runtime, os.homedir(), 'limits', (sessionId) =>
+          connection.request!<unknown>('_account/read', { sessionId }),
+        )
       } catch (error) {
         if (this.isMethodNotFoundError(error)) {
           slot.limitsUnsupported = true
@@ -609,12 +608,6 @@ export class UsageLimits {
           )
         }
         throw this.limitsError(slot, error)
-      } finally {
-        try {
-          if (hiddenSession) await connection.closeSession(hiddenSession).catch(() => {})
-        } finally {
-          releaseHidden?.()
-        }
       }
       const usage = parseMistralAccount(reply, now)
       if (!usage) throw this.limitsError(slot, new Error(t('agent.unknownUsageReply')))
@@ -801,14 +794,11 @@ export class UsageLimits {
     }
     let limits: PlanLimit[]
     const epoch = slot.accountEpoch
-    const releaseHidden = runtime.beginHiddenSession?.()
     try {
-      limits = await connection.readLimits()
+      limits = await withHiddenSession(runtime, () => connection.readLimits!())
     } catch (error) {
       if (readForOther(slot, epoch)) return
       throw this.limitsError(slot, error)
-    } finally {
-      releaseHidden?.()
     }
     if (this.host.isOfficialDisabled(slot.id) || readForOther(slot, epoch)) return
     const now = Date.now()
@@ -1919,7 +1909,7 @@ export class UsageLimits {
   async releaseAfterAntigravitySwitch(slot: Slot): Promise<void> {
     void this.cancelAntigravityUsage(slot)
     await this.host.hooks().accountChanged(slot.id)
-    if (slot.runtime && this.host.liveCount(slot) === 0) {
+    if (slot.runtime && liveSessionCount(slot, this.host.hooks()) === 0) {
       await this.host.stopProcess(slot)
     }
   }
@@ -1980,7 +1970,7 @@ export class UsageLimits {
     }
     if (slot.runtime && !slot.runtime.connection.unpromptedSessions) return false
     const wasRunning = Boolean(slot.runtime)
-    if (options?.restartIdle && slot.runtime && this.host.liveCount(slot) === 0) {
+    if (options?.restartIdle && slot.runtime && liveSessionCount(slot, this.host.hooks()) === 0) {
       // A long-lived idle `agy acp` process keeps pre-upgrade tier metadata cached; restart it
       // only when no live sessions are attached so existing sessions are never interrupted.
       await this.host.stopProcess(slot)
@@ -2029,7 +2019,12 @@ export class UsageLimits {
       log(`could not refresh its plan tier: ${agentError(error).message}`)
       return false
     } finally {
-      if (!wasRunning && slot.runtime && this.host.liveCount(slot) === 0 && !slot.idleTimer) {
+      if (
+        !wasRunning &&
+        slot.runtime &&
+        liveSessionCount(slot, this.host.hooks()) === 0 &&
+        !slot.idleTimer
+      ) {
         this.host.sessionsChanged(slot.id)
       }
     }

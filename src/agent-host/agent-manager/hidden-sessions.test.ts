@@ -353,7 +353,7 @@ describe('AgentManager hidden session activity', () => {
     const current = getSettings()
     await updateSettings({
       ...current,
-      proxy: { ...current.proxy, mode: 'custom', url: 'http://127.0.0.1:8888' },
+      proxy: { mode: 'custom', url: 'http://127.0.0.1:8888', noProxy: '' },
     })
     expect(launches[0]?.stopped).toBe(false)
 

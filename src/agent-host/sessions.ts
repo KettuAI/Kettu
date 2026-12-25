@@ -648,6 +648,7 @@ import {
   resolvedScopeAnswer,
   withinResolvedScope,
 } from './routines/scope'
+import { withHiddenSession } from './agent-manager/hidden-activity'
 import { CONTEXT_REPORT, runReport, type HiddenRuntime } from './reports'
 import type { WorktreeBranchRemoval, WorktreeInspection } from './worktrees/api'
 import { worktreeHeld, worktreeUnsettled, type WorktreeUnsettled } from './worktrees/held-work'
@@ -19456,27 +19457,24 @@ export class SessionManager {
     if (cachedModel) return { config: cached, fallbackModel: cachedModel }
 
     if (typeof connection.newSession === 'function' && !connection.isClosed) {
-      let createdId: string | null = null
-      const releaseHidden = runtime.beginHiddenSession?.()
       try {
-        const opened = await connection.newSession(projectPath, { hidden: 'options' })
-        createdId = opened.sessionId
-        const restored = this.deps.agents.restoreConfig(
-          live.record.agentId,
-          opened.config,
-          live.record,
-        )
-        return { config: restored, fallbackModel: pickModel(restored) }
+        return await withHiddenSession(runtime, async () => {
+          const opened = await connection.newSession(projectPath, { hidden: 'options' })
+          try {
+            const restored = this.deps.agents.restoreConfig(
+              live.record.agentId,
+              opened.config,
+              live.record,
+            )
+            return { config: restored, fallbackModel: pickModel(restored) }
+          } finally {
+            if (runtime.init.capabilities.closeSession && !connection.isClosed) {
+              await connection.closeSession(opened.sessionId).catch(() => {})
+            }
+          }
+        })
       } catch {
         // Fall through to cached config if probing fails.
-      } finally {
-        try {
-          if (createdId && runtime.init.capabilities.closeSession && !connection.isClosed) {
-            await connection.closeSession(createdId).catch(() => {})
-          }
-        } finally {
-          releaseHidden?.()
-        }
       }
     }
     return { config: cached, fallbackModel: cachedModel }
@@ -25361,16 +25359,16 @@ export class SessionManager {
     let breakdown: ContextBreakdown | null
     if (connection.readContext) {
       let options: SessionOptions | undefined
-      const releaseHidden = runtime.beginHiddenSession?.()
       try {
         // A query opened to read gets what an attach hands the agent, so that what Kettu adds,
         // its MCP servers above all, counts as the next turn sends it.
         options = await this.attachOptions(sessionId, record, runtime, { aside: true })
-        breakdown = await connection.readContext(record.acpSessionId, workDir(record), options)
+        breakdown = await withHiddenSession(runtime, () =>
+          connection.readContext!(record.acpSessionId, workDir(record), options!),
+        )
       } catch (error) {
         throw agentError(error)
       } finally {
-        releaseHidden?.()
         // Release only the ephemeral readContext lease; never disturb the live session's token.
         options?.providerLaunch?.bridgeLease?.release()
         if (!this.live.has(sessionId)) this.deps.mcp?.detached(sessionId)

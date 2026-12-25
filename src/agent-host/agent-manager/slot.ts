@@ -419,8 +419,6 @@ export class Slot {
   genericOptionsUnsupportedFingerprint: string | null = null
   /** Its sessions opening now, each settled once its start has. */
   openings = new Set<Promise<void>>()
-  /** Active hidden sessions running on the current runtime (e.g. lightweight questions, reports). */
-  readonly hiddenSessions = new Set<symbol>()
   /** The removal of the hidden session that read the options, once its `session/new` answered. */
   optionsRemoval: Promise<void> | null = null
   progress = new TextRing(8 * 1024)

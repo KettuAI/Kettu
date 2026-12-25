@@ -33,6 +33,7 @@ import type {
   GenericOptionsCheck,
 } from './slot'
 import type { AgentTimings, AgentSessionHooks, AgentManagerDeps, AgentRuntime } from './deps'
+import { activeSessionCount, busySessionCount, liveSessionCount } from './hidden-activity'
 import { CursorModels } from './cursor-models'
 import { ModelLists, retryWait } from './model-lists'
 import { MAX_CONCURRENT_STALE_OPTIONS_READS, OPENCODE_WATCH_DEBOUNCE_MS } from './timings'
@@ -51,9 +52,6 @@ export interface ConfigWatchHost {
   detectAll(): Promise<void>
   ensureReady(agentId: AgentId): Promise<AgentRuntime>
   startEnv(slot: Slot): Env
-  liveCount(slot: Slot): number
-  activeCount(slot: Slot): number
-  busyCount(slot: Slot): number
   sessionsChanged(agentId: AgentId): void
   stopProcess(slot: Slot): Promise<void>
   isOfficialDisabled(agentId: AgentId): boolean
@@ -343,11 +341,11 @@ export class ConfigWatch {
       }
       const check = await this.inspectClaudeConfig(slot, folder)
       if (!check.needsRead) return false
-      const busyCount = this.host.busyCount(slot)
+      const busyCount = busySessionCount(slot, this.host.hooks())
       if (slot.runtime && busyCount > 0 && slot.claudeProbedFingerprint === check.probeKey) {
         return false
       }
-      const activeCount = this.host.activeCount(slot)
+      const activeCount = activeSessionCount(slot, this.host.hooks())
       if (
         slot.runtime &&
         check.runtimeConfigDirChanged &&
@@ -366,7 +364,7 @@ export class ConfigWatch {
       }
       const check = await this.inspectCodexConfig(slot)
       if (!check.needsRead) return false
-      const busyCount = this.host.busyCount(slot)
+      const busyCount = busySessionCount(slot, this.host.hooks())
       if (slot.runtime && busyCount > 0 && slot.codexProbedFingerprint === check.probeKey) {
         return false
       }
@@ -379,7 +377,7 @@ export class ConfigWatch {
     }
     const check = await this.inspectOpenCodeConfig(slot, folder)
     if (!check.needsRead) return false
-    const activeCount = this.host.activeCount(slot)
+    const activeCount = activeSessionCount(slot, this.host.hooks())
     if (slot.runtime && activeCount > 0 && slot.openCodeProbedFingerprint === check.probeKey) {
       return false
     }
@@ -400,7 +398,7 @@ export class ConfigWatch {
     // The user may have updated the program since it was last looked at.
     await this.host.detect(slot.h)
     // A process that no session uses starts anew, so that nothing it kept is listed again.
-    if (slot.runtime && this.host.liveCount(slot) === 0) {
+    if (slot.runtime && liveSessionCount(slot, this.host.hooks()) === 0) {
       await this.host.stopProcess(slot)
     }
     const before = meta()?.observedAt ?? 0
@@ -426,7 +424,7 @@ export class ConfigWatch {
       if (slot.optionsRun || slot.firstOptionsRun || this.staleSlots.has(slot)) continue
       const isGeneric = this.host.usesGenericOptionsFreshness(slot)
       if (isGeneric) {
-        const busyCount = this.host.busyCount(slot)
+        const busyCount = busySessionCount(slot, this.host.hooks())
         if (busyCount > 0) continue
       }
       if (!(await this.hasStaleConfigOptions(slot.id))) continue
@@ -758,12 +756,12 @@ export class ConfigWatch {
     check: OpenCodeConfigCheck,
   ): Promise<void> {
     if (!slot.runtime || (!check.runtimeStale && !check.list.oldProcess)) return
-    const activeCount = this.host.activeCount(slot)
+    const activeCount = activeSessionCount(slot, this.host.hooks())
     if (activeCount === 0) {
       if (this.host.hooks().liveSessions(slot.id) > 0 && this.host.hooks().dropPrepared) {
         await this.host.hooks().dropPrepared?.(slot.id)
       }
-      if (this.host.liveCount(slot) === 0) {
+      if (liveSessionCount(slot, this.host.hooks()) === 0) {
         await this.host.stopProcess(slot)
         return
       }
@@ -816,12 +814,12 @@ export class ConfigWatch {
     slot.openCodeIdleFlush = (async () => {
       try {
         if (this.host.stopped() || !slot.openCodeRestartPending) return
-        if (this.host.liveCount(slot) > 0) return
+        if (liveSessionCount(slot, this.host.hooks()) > 0) return
         slot.openCodeOptionsDirty = true
         if (slot.runtime) await this.host.stopProcess(slot)
         if (this.host.stopped() || this.host.isDisabled(slot.id) || slot.signIn === 'required')
           return
-        if (this.host.liveCount(slot) > 0) return
+        if (liveSessionCount(slot, this.host.hooks()) > 0) return
         if (this.host.hooks().optionsKnown(slot.id) || slot.openCodeOptionsDirty) {
           await this.host.readOptions(slot.id)
         }
@@ -896,7 +894,7 @@ export class ConfigWatch {
       slot.proxyRestartPending = false
       return
     }
-    if (this.host.liveCount(slot) === 0) {
+    if (liveSessionCount(slot, this.host.hooks()) === 0) {
       slot.proxyRestartPending = false
       await this.host.stopProcess(slot)
       return
@@ -913,14 +911,14 @@ export class ConfigWatch {
     slot.proxyIdleFlush = (async () => {
       try {
         if (this.host.stopped() || !slot.proxyRestartPending) return
-        if (this.host.busyCount(slot) > 0) return
+        if (busySessionCount(slot, this.host.hooks()) > 0) return
         if (this.host.hooks().liveSessions(slot.id) > 0) {
           await this.host.hooks().accountChanged(slot.id)
         }
         if (this.host.hooks().liveSessions(slot.id) > 0 && this.host.hooks().dropPrepared) {
           await this.host.hooks().dropPrepared?.(slot.id)
         }
-        if (this.host.liveCount(slot) > 0) return
+        if (liveSessionCount(slot, this.host.hooks()) > 0) return
         slot.proxyRestartPending = false
         if (slot.runtime) await this.host.stopProcess(slot)
       } finally {
@@ -931,7 +929,7 @@ export class ConfigWatch {
 
   async reconcileCodexRuntime(slot: Slot, check: CodexConfigCheck): Promise<void> {
     if (!slot.runtime || (!check.runtimeStale && !check.list.oldProcess)) return
-    const busyCount = this.host.busyCount(slot)
+    const busyCount = busySessionCount(slot, this.host.hooks())
     if (busyCount === 0) {
       // 无正在执行的回合/审批/后台任务：优雅释放空闲会话与 prepared 草稿后停止旧 app-server，
       // 以便拉起新进程加载最新的 model_catalog_json。
@@ -941,7 +939,7 @@ export class ConfigWatch {
       if (this.host.hooks().liveSessions(slot.id) > 0 && this.host.hooks().dropPrepared) {
         await this.host.hooks().dropPrepared?.(slot.id)
       }
-      if (this.host.liveCount(slot) === 0) {
+      if (liveSessionCount(slot, this.host.hooks()) === 0) {
         await this.host.stopProcess(slot)
         return
       }
@@ -975,14 +973,14 @@ export class ConfigWatch {
     slot.codexIdleFlush = (async () => {
       try {
         if (this.host.stopped() || !slot.codexRestartPending) return
-        if (this.host.busyCount(slot) > 0) return
+        if (busySessionCount(slot, this.host.hooks()) > 0) return
         if (this.host.hooks().liveSessions(slot.id) > 0) {
           await this.host.hooks().accountChanged(slot.id)
         }
         if (this.host.hooks().liveSessions(slot.id) > 0 && this.host.hooks().dropPrepared) {
           await this.host.hooks().dropPrepared?.(slot.id)
         }
-        if (this.host.liveCount(slot) > 0) return
+        if (liveSessionCount(slot, this.host.hooks()) > 0) return
         slot.codexOptionsDirty = true
         if (slot.runtime) await this.host.stopProcess(slot)
         if (this.host.stopped() || this.host.isDisabled(slot.id)) return
@@ -992,7 +990,7 @@ export class ConfigWatch {
         if (this.host.stopped() || slot.signIn === 'required') return
         // The process just started has the current configuration; no second restart.
         if (wasRequired) slot.codexOptionsDirty = false
-        if (this.host.liveCount(slot) > 0) return
+        if (liveSessionCount(slot, this.host.hooks()) > 0) return
         if (this.host.hooks().optionsKnown(slot.id) || slot.codexOptionsDirty) {
           await this.host.readOptions(slot.id)
         }
@@ -1107,8 +1105,8 @@ export class ConfigWatch {
    */
   async reconcileClaudeRuntime(slot: Slot, check: ClaudeConfigCheck): Promise<void> {
     if (!slot.runtime || !check.runtimeStale) return
-    const busyCount = this.host.busyCount(slot)
-    const activeCount = this.host.activeCount(slot)
+    const busyCount = busySessionCount(slot, this.host.hooks())
+    const activeCount = activeSessionCount(slot, this.host.hooks())
     if (busyCount > 0) {
       slot.claudeRefreshPending = true
       if (check.runtimeConfigDirChanged) slot.claudeRestartPending = true
@@ -1118,7 +1116,7 @@ export class ConfigWatch {
       if (this.host.hooks().liveSessions(slot.id) > 0 && this.host.hooks().dropPrepared) {
         await this.host.hooks().dropPrepared?.(slot.id)
       }
-      if (this.host.liveCount(slot) === 0) {
+      if (liveSessionCount(slot, this.host.hooks()) === 0) {
         await this.host.stopProcess(slot)
         return
       }
@@ -1182,15 +1180,15 @@ export class ConfigWatch {
       try {
         if (this.host.stopped() || (!slot.claudeRefreshPending && !slot.claudeRestartPending))
           return
-        const busyCount = this.host.busyCount(slot)
+        const busyCount = busySessionCount(slot, this.host.hooks())
         if (busyCount > 0) return
-        const activeCount = this.host.activeCount(slot)
+        const activeCount = activeSessionCount(slot, this.host.hooks())
         if (slot.claudeRestartPending) {
           if (activeCount > 0) return
           if (this.host.hooks().liveSessions(slot.id) > 0 && this.host.hooks().dropPrepared) {
             await this.host.hooks().dropPrepared?.(slot.id)
           }
-          if (this.host.liveCount(slot) > 0) return
+          if (liveSessionCount(slot, this.host.hooks()) > 0) return
           slot.claudeRestartPending = false
           slot.claudeRefreshPending = false
           slot.claudeProbedFingerprint = null
@@ -1201,7 +1199,7 @@ export class ConfigWatch {
             if (this.host.hooks().liveSessions(slot.id) > 0 && this.host.hooks().dropPrepared) {
               await this.host.hooks().dropPrepared?.(slot.id)
             }
-            if (this.host.liveCount(slot) === 0 && slot.runtime) {
+            if (liveSessionCount(slot, this.host.hooks()) === 0 && slot.runtime) {
               await this.host.stopProcess(slot)
             }
           }
@@ -1217,7 +1215,7 @@ export class ConfigWatch {
         ) {
           return
         }
-        if (this.host.busyCount(slot) > 0) {
+        if (busySessionCount(slot, this.host.hooks()) > 0) {
           slot.claudeRefreshPending = true
           return
         }
@@ -1229,7 +1227,7 @@ export class ConfigWatch {
         if (
           !this.host.stopped() &&
           slot.runtime &&
-          this.host.liveCount(slot) === 0 &&
+          liveSessionCount(slot, this.host.hooks()) === 0 &&
           !slot.idleTimer
         ) {
           this.host.sessionsChanged(slot.id)
