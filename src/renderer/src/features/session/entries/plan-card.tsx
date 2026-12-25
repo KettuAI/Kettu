@@ -1,4 +1,4 @@
-import { useRef, useState, type Ref } from 'react'
+import { useEffect, useRef, useState, type Ref } from 'react'
 import {
   ArrowDown01Icon,
   ArrowRight02Icon,
@@ -10,6 +10,7 @@ import {
 } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
 import { Trans } from '@renderer/components/trans'
+import { restorePlanCardDraft } from '@shared/card-drafts'
 import { createImeCompositionGuard, resolvePlanCardNoteKey } from '@shared/ime-guard'
 import { foldBulk } from '@shared/search-fold'
 import type { ConfigOption, ToolEntry } from '@shared/thread'
@@ -26,6 +27,7 @@ import { cn } from '@renderer/lib/utils'
 import { useFindReveal, useFindRevealNonce } from '@renderer/stores/find'
 import { useThreadsStore } from '@renderer/stores/threads'
 import { Clamp } from '../clamp'
+import { clearCardDraft, flushDraft, readCardDraft, writeCardDraft } from '../composer/drafts'
 import { Markdown } from '../markdown'
 import { respondToPermission } from './helpers'
 import { planDiff } from './plan-diff'
@@ -154,10 +156,28 @@ export function PlanCard({
     null
   const choices = options.filter((o) => o !== keepOption)
   const modes = choices.filter((o) => Object.hasOwn(BUILD_MODES, o.id))
-  const [chosen, setChosen] = useState<string>(
-    () => (choices.find((o) => o.preferred) ?? choices[0])?.id ?? '',
+  const defaultChosen = (choices.find((o) => o.preferred) ?? choices[0])?.id ?? ''
+  const targetSessionId = respondSessionId ?? sessionId
+  const [initialDraft] = useState(() =>
+    restorePlanCardDraft(
+      readCardDraft(targetSessionId, permission.requestId),
+      choices.map((o) => o.id),
+      defaultChosen,
+    ),
   )
-  const [note, setNote] = useState('')
+  const [chosen, setChosen] = useState<string>(initialDraft.chosen)
+  const [note, setNote] = useState(initialDraft.note)
+  const touchedRef = useRef(false)
+  const submittedRef = useRef(false)
+  useEffect(() => {
+    if (!touchedRef.current || submittedRef.current) return
+    writeCardDraft(targetSessionId, permission.requestId, {
+      kind: 'plan',
+      chosen: chosen === defaultChosen ? '' : chosen,
+      note,
+    })
+  }, [targetSessionId, permission.requestId, chosen, defaultChosen, note])
+  useEffect(() => () => flushDraft(targetSessionId), [targetSessionId])
   const [noteIme] = useState(createImeCompositionGuard)
   const findReveal = useFindReveal(sessionId, entry.id)
   const revealNonce = findReveal?.nonce ?? 0
@@ -181,7 +201,6 @@ export function PlanCard({
       setView('plan')
     }
   }
-  const targetSessionId = respondSessionId ?? sessionId
   const { answering, error, away, send } = useAnswering(sessionId, targetSessionId)
   const root = useRef<HTMLDivElement>(null)
   const version = entry.planVersion ?? 1
@@ -193,9 +212,13 @@ export function PlanCard({
     const sent = await send(id, () =>
       respondToPermission(targetSessionId, permission.requestId, id, text || undefined),
     )
-    // Keeping on planning without a note goes on in the composer, where the user says what.
-    if (sent && (focused || (id === keepOption?.id && !text))) {
-      emitAppEvent({ kind: 'focus-composer' })
+    if (sent) {
+      submittedRef.current = true
+      clearCardDraft(targetSessionId, permission.requestId)
+      // Keeping on planning without a note goes on in the composer, where the user says what.
+      if (focused || (id === keepOption?.id && !text)) {
+        emitAppEvent({ kind: 'focus-composer' })
+      }
     }
     return sent
   }
@@ -210,7 +233,11 @@ export function PlanCard({
     const focused = containsActiveElement(root.current)
     void send('__stop__', () => host('sessions.cancel', { sessionId: targetSessionId })).then(
       (sent) => {
-        if (sent && focused) emitAppEvent({ kind: 'focus-composer' })
+        if (sent) {
+          submittedRef.current = true
+          clearCardDraft(targetSessionId, permission.requestId)
+          if (focused) emitAppEvent({ kind: 'focus-composer' })
+        }
       },
     )
   }
@@ -272,7 +299,10 @@ export function PlanCard({
                       size="lg"
                       fullWidth
                       value={chosen}
-                      onChange={setChosen}
+                      onChange={(next) => {
+                        touchedRef.current = true
+                        setChosen(next)
+                      }}
                       options={(modes.length > 0 ? modes : choices).map((o) => ({
                         value: o.id,
                         label: o.name,
@@ -288,7 +318,10 @@ export function PlanCard({
                     value={note}
                     placeholder={t('planCard.keepPlanning', { agent: agentName })}
                     aria-label={keepOption.name}
-                    onChange={(event) => setNote(event.target.value)}
+                    onChange={(event) => {
+                      touchedRef.current = true
+                      setNote(event.target.value)
+                    }}
                     onBlur={() => noteIme.reset()}
                     onCompositionStart={() => noteIme.onCompositionStart()}
                     onCompositionEnd={() => noteIme.onCompositionEnd()}

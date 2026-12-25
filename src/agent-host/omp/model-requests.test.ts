@@ -370,5 +370,52 @@ describe('OMP model requests', () => {
         '/Users/ann/x': ['first one', 'second'],
       })
     })
+
+    it('hides nested object strings under a secret name while keeping plain counts and flags', () => {
+      const nested = {
+        api_key: {
+          value: 'fake plain text',
+          nested: { label: 'fake inner value', list: ['fake item one', { raw: 'fake item two' }] },
+          startsWithDigits: '123 fake words',
+          braced: '{fake-braced-value}',
+          count: 3,
+          enabled: true,
+          empty: '',
+        },
+        credentials: {
+          user: 'fake-user',
+          pass: 'fake pass phrase',
+        },
+        output_tokens_details: {
+          thinking_tokens: 1379,
+          cached: '4096',
+        },
+        ordinary: {
+          value: 'visible text',
+        },
+      }
+      expect(maskStrings(nested, mask)).toEqual({
+        api_key: {
+          value: '<redacted>',
+          nested: { label: '<redacted>', list: ['<redacted>', { raw: '<redacted>' }] },
+          startsWithDigits: '<redacted>',
+          braced: '<redacted>',
+          count: 3,
+          enabled: true,
+          empty: '',
+        },
+        credentials: {
+          user: '<redacted>',
+          pass: '<redacted>',
+        },
+        output_tokens_details: {
+          thinking_tokens: 1379,
+          cached: '4096',
+        },
+        ordinary: {
+          value: 'visible text',
+        },
+      })
+    })
   })
 })

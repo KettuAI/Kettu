@@ -461,6 +461,8 @@
     "aiSendShort": "Update",
     "aiUpdating": "Updating…",
     "aiUpdatedToast": "Updated workflow in place (Undo to revert)",
+    "aiSkippedEditedToast": "Kept your edits — workflow changed while AI was updating",
+    "aiApplyAnyway": "Use AI version",
     "noAgentForAi": "No active agent available on this host for AI rewrite",
     "aiUnsavedTitle": "Open a new session for AI rewrite?",
     "aiUnsavedDesc": "AI rewrite starts a new session with the current workflow YAML. You have unsaved edits—save first so nothing is lost.",

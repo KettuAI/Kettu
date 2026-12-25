@@ -28,6 +28,7 @@ import {
 import { removeStashedPromptsForDeletedSession } from '@renderer/features/session/composer/use-prompt-stash'
 import {
   clearDraft,
+  clearSessionDrafts,
   draftedSessions,
   flushDraft,
   NEW_SESSION_DRAFT,
@@ -1685,8 +1686,8 @@ function cleanupDeletedSession(sessionId: string): void {
   setDraftMentions(sessionId, [])
   setDraftSessionMentions(sessionId, [])
   setDraftDelegateTarget(sessionId, null)
-  clearDraft(sessionId)
-  // Clear reply comments after `clearDraft` so any still-mounted selector reading `storedComments`
+  clearSessionDrafts(sessionId)
+  // Clear reply comments after `clearSessionDrafts` so any still-mounted selector reading `storedComments`
   // sees an empty draft and cannot repopulate the module-level `stored` cache.
   clearReplyCommentsSession(sessionId)
   clearSessionCancelRestore(sessionId)
