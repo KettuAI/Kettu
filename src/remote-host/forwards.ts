@@ -18,6 +18,9 @@ const MAX_UNWRITTEN = 8 * 1024 * 1024
 /** Grants a device session keeps, over all its sessions' pages. */
 const MAX_GRANTS = 256
 
+/** Grace period after one side ends a forward while the open direction stays silent and unpaused. */
+export const DEFAULT_HALF_CLOSE_TIMEOUT_MS = 60_000
+
 export type Connect = (host: BrowserForward['host'], port: number) => net.Socket
 
 const connectLoopback: Connect = (host, port) =>
@@ -31,6 +34,7 @@ export interface HostForwardsOptions {
   transport: Pick<Transport, 'buffered' | 'drained'>
   highWater?: number
   max?: number
+  halfCloseTimeoutMs?: number
   connect?: Connect
   log: LogFn
 }
@@ -43,6 +47,12 @@ interface Forwarded {
   gotEnd: boolean
   /** It went without a word to the device: cancelled by it, or with its connection. */
   quiet: boolean
+  /** True while `socket.pause()` waits on the device's transport outbox to drain. */
+  readPaused: boolean
+  /** True while `socket.write()` returned false waiting on the dev server to drain. */
+  writePaused: boolean
+  /** Grace timer active only while half-closed and the open direction is not paused. */
+  halfCloseTimer: ReturnType<typeof setTimeout> | null
 }
 
 function grantKey(sessionId: string, host: string, port: number): string {
@@ -101,13 +111,27 @@ export class HostForwards {
       return this.refuse(stream, portError('busy', 'remote.forwardsBusy', { max }))
     }
     const socket = (this.options.connect ?? connectLoopback)(forward.host, forward.port)
-    const forwarded: Forwarded = { socket, sentEnd: false, gotEnd: false, quiet: false }
+    const forwarded: Forwarded = {
+      socket,
+      sentEnd: false,
+      gotEnd: false,
+      quiet: false,
+      readPaused: false,
+      writePaused: false,
+      halfCloseTimer: null,
+    }
     this.forwards.set(stream, forwarded)
     socket.on('data', (data: Buffer) => this.toDevice(stream, forwarded, data))
+    socket.on('drain', () => {
+      if (this.forwards.get(stream) !== forwarded || !forwarded.writePaused) return
+      forwarded.writePaused = false
+      if (forwarded.sentEnd && !forwarded.gotEnd) this.syncHalfCloseTimer(stream, forwarded)
+    })
     socket.on('end', () => {
       if (this.forwards.get(stream) !== forwarded) return
       forwarded.sentEnd = true
       this.options.send({ type: 'stream.end', stream })
+      this.syncHalfCloseTimer(stream, forwarded)
     })
     let failure: string | null = null
     socket.on('error', (error: NodeJS.ErrnoException) => {
@@ -115,6 +139,7 @@ export class HostForwards {
     })
     socket.on('close', () => {
       if (this.forwards.get(stream) !== forwarded) return
+      this.clearHalfCloseTimer(forwarded)
       this.forwards.delete(stream)
       if (forwarded.quiet || (forwarded.sentEnd && forwarded.gotEnd)) return
       if (failure) this.options.log('info', `A forward to port ${forward.port} failed: ${failure}`)
@@ -131,10 +156,20 @@ export class HostForwards {
     const forwarded = this.forwards.get(stream)
     if (!forwarded) return false
     if (forwarded.gotEnd) return true
-    forwarded.socket.write(data)
+    const ok = forwarded.socket.write(data)
     if (forwarded.socket.writableLength > MAX_UNWRITTEN) {
       this.drop(stream, forwarded)
       this.refuse(stream, portError('busy', 'remote.devServerSlow'))
+      return true
+    }
+    if (ok === false) {
+      forwarded.writePaused = true
+      if (forwarded.sentEnd && !forwarded.gotEnd) this.clearHalfCloseTimer(forwarded)
+    } else {
+      forwarded.writePaused = false
+      if (forwarded.sentEnd && !forwarded.gotEnd && data.byteLength > 0) {
+        this.syncHalfCloseTimer(stream, forwarded)
+      }
     }
     return true
   }
@@ -143,8 +178,10 @@ export class HostForwards {
   end(stream: number): boolean {
     const forwarded = this.forwards.get(stream)
     if (!forwarded) return false
+    if (forwarded.gotEnd) return true
     forwarded.gotEnd = true
     forwarded.socket.end()
+    this.syncHalfCloseTimer(stream, forwarded)
     return true
   }
 
@@ -170,18 +207,57 @@ export class HostForwards {
   private toDevice(stream: number, forwarded: Forwarded, data: Buffer): void {
     if (this.forwards.get(stream) !== forwarded) return
     this.options.sendBytes(stream, new Uint8Array(data.buffer, data.byteOffset, data.byteLength))
-    if (this.options.transport.buffered() <= (this.options.highWater ?? HIGH_WATER)) return
+    if (this.options.transport.buffered() <= (this.options.highWater ?? HIGH_WATER)) {
+      if (forwarded.gotEnd && !forwarded.sentEnd && data.length > 0) {
+        this.syncHalfCloseTimer(stream, forwarded)
+      }
+      return
+    }
     // Every connection waits until the device has read what the session holds for it.
-    for (const { socket } of this.forwards.values()) socket.pause()
+    for (const entry of this.forwards.values()) {
+      entry.readPaused = true
+      entry.socket.pause()
+      if (entry.gotEnd && !entry.sentEnd) this.clearHalfCloseTimer(entry)
+    }
     if (this.draining) return
     this.draining = true
     void this.options.transport.drained().then(() => {
       this.draining = false
-      for (const { socket } of this.forwards.values()) socket.resume()
+      for (const [id, entry] of this.forwards) {
+        if (!entry.readPaused) continue
+        entry.readPaused = false
+        entry.socket.resume()
+        if (entry.gotEnd && !entry.sentEnd) this.syncHalfCloseTimer(id, entry)
+      }
     })
   }
 
+  private clearHalfCloseTimer(forwarded: Forwarded): void {
+    if (!forwarded.halfCloseTimer) return
+    clearTimeout(forwarded.halfCloseTimer)
+    forwarded.halfCloseTimer = null
+  }
+
+  private syncHalfCloseTimer(stream: number, forwarded: Forwarded): void {
+    this.clearHalfCloseTimer(forwarded)
+    if (this.forwards.get(stream) !== forwarded) return
+    if (forwarded.sentEnd === forwarded.gotEnd) return
+    if (forwarded.gotEnd && forwarded.readPaused) return
+    if (forwarded.sentEnd && forwarded.writePaused) return
+    const timeoutMs = this.options.halfCloseTimeoutMs ?? DEFAULT_HALF_CLOSE_TIMEOUT_MS
+    if (timeoutMs <= 0) return
+    forwarded.halfCloseTimer = setTimeout(() => {
+      forwarded.halfCloseTimer = null
+      if (this.forwards.get(stream) !== forwarded) return
+      if (forwarded.sentEnd === forwarded.gotEnd) return
+      this.drop(stream, forwarded)
+      this.refuse(stream, portError('timeout', 'remote.forwardEnded'))
+    }, timeoutMs)
+    forwarded.halfCloseTimer.unref?.()
+  }
+
   private drop(stream: number, forwarded: Forwarded): void {
+    this.clearHalfCloseTimer(forwarded)
     forwarded.quiet = true
     this.forwards.delete(stream)
     forwarded.socket.destroy()
