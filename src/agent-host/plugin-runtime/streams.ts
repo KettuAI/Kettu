@@ -39,19 +39,31 @@ function wholeCharacters(bytes: Buffer): number {
   return end
 }
 
+export interface StreamTimers {
+  set(callback: () => void, ms: number): ReturnType<typeof setTimeout>
+  clear(timer: ReturnType<typeof setTimeout>): void
+}
+
+const DEFAULT_TIMERS: StreamTimers = {
+  set: (callback, ms) => setTimeout(callback, ms),
+  clear: (timer) => clearTimeout(timer),
+}
+
 /** The calls that wait for something to happen on the other side. */
 class Waiting {
   private readonly calls = new Set<() => void>()
+
+  constructor(private readonly timers: StreamTimers = DEFAULT_TIMERS) {}
 
   /** Settles once something happened, or after `ms`. */
   next(ms: number): Promise<void> {
     return new Promise((resolve) => {
       const settle = (): void => {
-        clearTimeout(timer)
+        this.timers.clear(timer)
         this.calls.delete(settle)
         resolve()
       }
-      const timer = setTimeout(settle, ms)
+      const timer = this.timers.set(settle, ms)
       this.calls.add(settle)
     })
   }
@@ -74,7 +86,7 @@ export class BodyReader {
   private size = 0
   private ended = false
   private error: Error | null = null
-  private readonly waiting = new Waiting()
+  private readonly waiting: Waiting
   private busy = false
 
   constructor(
@@ -82,7 +94,9 @@ export class BodyReader {
     explain: (error: unknown) => Error,
     /** What was read of it already. */
     first: Buffer[] = [],
+    timers: StreamTimers = DEFAULT_TIMERS,
   ) {
+    this.waiting = new Waiting(timers)
     this.chunks = [...first]
     for (const chunk of first) this.size += chunk.length
     const fail = (error: unknown): void => {
@@ -200,7 +214,7 @@ export class BodyWriter {
   private ended = false
   private written = 0
   private error: Error | null
-  private readonly waiting = new Waiting()
+  private readonly waiting: Waiting
   /** Called when the other side took what was written, or will take nothing more. */
   settled: (() => void) | null = null
 
@@ -210,7 +224,9 @@ export class BodyWriter {
     private readonly closed: () => string | null,
     /** The size the other side was told; null when it was told none. */
     private readonly size: number | null = null,
+    timers: StreamTimers = DEFAULT_TIMERS,
   ) {
+    this.waiting = new Waiting(timers)
     this.error = out.errored ?? null
     const settle = (): void => {
       this.full = false
