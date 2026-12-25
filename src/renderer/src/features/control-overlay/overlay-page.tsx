@@ -7,6 +7,7 @@ import {
   type ControlOverlayState,
   type ControlPoint,
 } from '@shared/control'
+import { shownReduceMotion } from '@shared/settings'
 import { ControlPointer } from '@renderer/components/control/control-pointer'
 import { HeldBubble } from '@renderer/components/control/held-bubble'
 import { PillDock } from '@renderer/components/control/pill-dock'
@@ -31,7 +32,7 @@ function isControlTarget(target: EventTarget | null): boolean {
 
 /** The page over a surface an agent uses, in the overlay main stacks on it. */
 export function OverlayRoot() {
-  const reduceMotion = useOverlaySettings((s) => s.appearance.reduceMotion)
+  const reduceMotion = useOverlaySettings((s) => shownReduceMotion(s.appearance))
   return (
     <MotionConfig reducedMotion={reduceMotion === 'always' ? 'always' : 'user'}>
       <OverlayPage />

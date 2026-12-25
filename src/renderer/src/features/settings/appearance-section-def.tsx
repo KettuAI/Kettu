@@ -26,6 +26,7 @@ import {
   TrustInKettuLook,
   CloseSidePanelWithLastTab,
   ColorMode,
+  PowerSaving,
   ReduceMotion,
   SidebarActivityTime,
   SidebarAutoFollow,
@@ -43,6 +44,7 @@ import { group } from './section-group'
 export function useAppearanceSection(): SectionDef {
   const { t, i18n } = useTranslation('settings')
   const themeGroup = group('theme', t('appearance.groups.theme'))
+  const motionGroup = group('motion', t('appearance.groups.motion'))
   const textGroup = group('text', t('appearance.groups.text'), {
     card: () => <TextCard />,
   })
@@ -120,22 +122,28 @@ export function useAppearanceSection(): SectionDef {
         render: () => <ColorMode />,
       },
       {
+        id: 'trust-in-kettu-look',
+        setting: 'appearance.trust-in-kettu-look',
+        group: themeGroup,
+        render: () => <TrustInKettuLook label={t('appearance.trustInKettuLook.name')} />,
+      },
+      {
+        id: 'power-saving',
+        setting: 'appearance.power-saving',
+        group: motionGroup,
+        render: () => <PowerSaving label={t('appearance.powerSaving.name')} />,
+      },
+      {
         id: 'reduce-motion',
         setting: 'appearance.reduce-motion',
-        group: themeGroup,
+        group: motionGroup,
         render: () => <ReduceMotion />,
       },
       {
         id: 'background-motion',
         setting: 'appearance.background-motion',
-        group: themeGroup,
+        group: motionGroup,
         render: () => <BackgroundMotion label={t('appearance.backgroundMotion.name')} />,
-      },
-      {
-        id: 'trust-in-kettu-look',
-        setting: 'appearance.trust-in-kettu-look',
-        group: themeGroup,
-        render: () => <TrustInKettuLook label={t('appearance.trustInKettuLook.name')} />,
       },
       {
         id: 'zoom',
