@@ -25,6 +25,7 @@ import {
   newRelayHostKey,
   prepareDaemonLogFolder,
   prepareDataFolder,
+  privateFolder,
 } from './key'
 
 // Unix modes mean nothing on Windows, which the daemon does not run on.
@@ -65,6 +66,30 @@ describeUnix('prepareDataFolder', () => {
     await expect(prepareDataFolder('/sys/kettu-test', refused('EPERM'))).rejects.toThrow(
       'The data folder /sys/kettu-test cannot be created: EPERM: refused',
     )
+  })
+
+  it('wraps folder chmod failures in DataFolderError with actionable advice and does not proceed', async () => {
+    const data = path.join(dir, 'shared')
+    await mkdir(data, { mode: 0o755 })
+    await chmod(data, 0o755)
+    const eperm = () =>
+      Promise.reject(Object.assign(new Error('EPERM: operation not permitted'), { code: 'EPERM' }))
+
+    const err = await prepareDataFolder(data, undefined, { chmod: eperm }).catch((e: unknown) => e)
+    expect(err).toBeInstanceOf(DataFolderError)
+    const message = (err as Error).message
+    expect(message).not.toContain('\n')
+    expect(message).toContain(data)
+    expect(message).toContain('cannot be made private')
+    expect(message).toContain('EPERM')
+    expect(message).toContain('ownership')
+    expect(message).toContain('KETTU_DAEMON_DATA')
+    // Must not silently proceed or claim success; folder mode remains unchanged.
+    expect(await mode(data)).toBe(0o755)
+
+    const subErr = await privateFolder(data, { chmod: eperm }).catch((e: unknown) => e)
+    expect(subErr).toBeInstanceOf(DataFolderError)
+    expect((subErr as Error).message).toContain('KETTU_DAEMON_DATA')
   })
 })
 
@@ -199,6 +224,26 @@ describeUnix('loadHostKey', () => {
     expect(warnings).toEqual([`Others could read ${keyFile()}; it is readable only by you again`])
   })
 
+  it('wraps key file chmod failure in DataFolderError instead of proceeding', async () => {
+    await loadHostKey(dir, () => {})
+    await chmod(keyFile(), 0o644)
+    const warnings: string[] = []
+    const eperm = () =>
+      Promise.reject(Object.assign(new Error('EPERM: operation not permitted'), { code: 'EPERM' }))
+
+    const err = await loadHostKey(dir, (message) => warnings.push(message), {
+      chmod: eperm,
+    }).catch((e: unknown) => e)
+    expect(err).toBeInstanceOf(DataFolderError)
+    const message = (err as Error).message
+    expect(message).not.toContain('\n')
+    expect(message).toContain(keyFile())
+    expect(message).toContain('cannot be made private')
+    expect(message).toContain('ownership')
+    expect(message).toContain('KETTU_DAEMON_DATA')
+    expect(warnings).toEqual([])
+  })
+
   it("refuses a key the system encrypted, as in the app's data folder copied over", async () => {
     await mkdir(path.dirname(keyFile()), { recursive: true })
     const file = { version: 1, privateKey: 'ZW5jcnlwdGVk', encrypted: true, plainText: false }
@@ -262,5 +307,26 @@ describeUnix('loadDeviceHostKey', () => {
     await loadDeviceHostKey(dir, (message) => warnings.push(message))
     expect(await mode(file)).toBe(0o600)
     expect(warnings).toEqual([`Others could read ${file}; it is readable only by you again`])
+  })
+
+  it('wraps device key file chmod failure in DataFolderError instead of proceeding', async () => {
+    await loadDeviceHostKey(dir, () => {})
+    const file = path.join(dir, 'remote', 'device-key.json')
+    await chmod(file, 0o644)
+    const warnings: string[] = []
+    const eperm = () =>
+      Promise.reject(Object.assign(new Error('EPERM: operation not permitted'), { code: 'EPERM' }))
+
+    const err = await loadDeviceHostKey(dir, (message) => warnings.push(message), {
+      chmod: eperm,
+    }).catch((e: unknown) => e)
+    expect(err).toBeInstanceOf(DataFolderError)
+    const message = (err as Error).message
+    expect(message).not.toContain('\n')
+    expect(message).toContain(file)
+    expect(message).toContain('cannot be made private')
+    expect(message).toContain('ownership')
+    expect(message).toContain('KETTU_DAEMON_DATA')
+    expect(warnings).toEqual([])
   })
 })

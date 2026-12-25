@@ -1,9 +1,10 @@
-import { createHash } from 'node:crypto'
+import { createHash, generateKeyPairSync, sign } from 'node:crypto'
 import { mkdir, realpath, writeFile } from 'node:fs/promises'
 import path from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
 import type { MigrationPlanV1 } from '@shared/migration-contract'
 import type { HostSettings } from '@shared/settings'
+import { MIGRATOR_SIGNED_NAME } from '../migration/migrator-runner'
 import { startTestHost, type TestHost } from '../testing/harness'
 
 const hosts: TestHost[] = []
@@ -18,13 +19,13 @@ function sha256(text: string): string {
   return createHash('sha256').update(text, 'utf8').digest('hex')
 }
 
+const fetch404 = (async () => new Response('', { status: 404 })) as typeof globalThis.fetch
+
 const FAKE_ANTHROPIC_KEY = ['sk', 'ant', 'api03', '1234567890abcdefghijklmnop'].join('-')
 
 describe('External tool migration integration (#3451)', () => {
-  it('says it cannot migrate without a checksum, and still reads an offline folder (#9866)', async () => {
-    const host = await startTestHost({
-      migratorPinned: { tag: 'v0.1.0', version: '0.1.0', sizeBytes: null, sha256: null },
-    })
+  it('says it cannot migrate without a key, and still reads an offline folder (#9866)', async () => {
+    const host = await startTestHost({ migratorKeys: [], migratorFetch: fetch404 })
     hosts.push(host)
     const botDir = path.join(host.dir, 'exported-bot')
     await mkdir(botDir, { recursive: true })
@@ -112,8 +113,17 @@ process.stdout.write(JSON.stringify(plan));
       },
     })
 
+    const { publicKey, privateKey } = generateKeyPairSync('ed25519')
+    const signature = `${sign(
+      null,
+      Buffer.from(`${MIGRATOR_SIGNED_NAME}\n${manifest}`),
+      privateKey,
+    ).toString('base64')}\n`
+    const key = Buffer.from(publicKey.export({ format: 'jwk' }).x!, 'base64url').toString('base64')
+
     const mockFetch = (async (input: string | URL | Request) => {
       const url = typeof input === 'string' ? input : input instanceof URL ? input.href : input.url
+      if (url.endsWith('/manifest.json.sig')) return new Response(signature, { status: 200 })
       if (url.endsWith('/manifest.json')) return new Response(manifest, { status: 200 })
       if (url.endsWith('/kettu-migrate.mjs')) return new Response(migratorScript, { status: 200 })
       return new Response('not found', { status: 404 })
@@ -122,12 +132,7 @@ process.stdout.write(JSON.stringify(plan));
     const host = await startTestHost({
       fakeAs: ['claude-code'],
       migratorReleaseBaseUrl: 'https://migrate.test/releases',
-      migratorPinned: {
-        tag: 'v0.1.0',
-        version: '0.1.0',
-        sizeBytes: Buffer.byteLength(migratorScript, 'utf8'),
-        sha256: sha256(migratorScript),
-      },
+      migratorKeys: [key],
       migratorFetch: mockFetch,
     })
     hosts.push(host)
@@ -309,7 +314,12 @@ process.stdout.write(JSON.stringify(plan));
         }),
         session('Isolated', { canonicalConfigDir: lost }),
         session('Unlisted', { canonicalConfigDir: unknown }),
-        session('Unknown harness', { harnessId: 'some-new-tool', nativeSessionId: 'abc' }),
+        session('Unknown harness', {
+          harnessId: 'some-new-tool',
+          nativeSessionId: 'abc',
+          tier: 'C',
+          transcript: [{ role: 'user', text: 'Hi' }],
+        }),
       ],
       bots: [],
       repoInitScripts: [],

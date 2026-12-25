@@ -3000,7 +3000,10 @@
     "setupMinutes": "初始化命令的时限只能是这些分钟数之一：{{choices}}"
   },
   "migration": {
-    "helperNotTrusted": "当前版本的 Kettu 没有内置可信的迁移脚本（kettu-migrate.mjs）校验值，因此不会下载或运行它。你仍可以导入标准迁移文件夹或 Bot 导出包（.zip）。",
+    "helperNotTrusted": "下载到的迁移助手没有 Kettu 的签名，所以没有运行。请稍后再试，或换个网络。",
+    "helperTooOld": "只能下载到旧版迁移助手（{{version}}，Kettu 需要 {{min}} 或更新）。请稍后再试。",
+    "helperUnreachable": "迁移助手下载失败：{{reason}}。请检查网络或代理后重试。",
+    "historyMissing": "读不到它的任何消息。",
     "helperAddressNotHttps": "迁移脚本只能从 https 地址下载。请检查 KETTU_MIGRATE_BASE_URL。",
     "packageGone": "Kettu 已无法读取所选的包。请重新选择文件或文件夹，再导入。",
     "severalBots": "这个包里不止一个 Bot，分别在这些文件夹中：{{folders}}。请逐个文件夹导入。",

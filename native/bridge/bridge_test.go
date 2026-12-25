@@ -1540,3 +1540,197 @@ func TestUpstreamRedirectHTTPSUpgradePolicy(t *testing.T) {
 		})
 	}
 }
+
+func TestStreamSSEFrameSizeLimit(t *testing.T) {
+	// Upstream streams 1 MiB data: lines without any blank line separator (exceeding 64 MiB).
+	line := append([]byte("data: "), bytes.Repeat([]byte("a"), 1024*1024)...)
+	line = append(line, '\n')
+
+	var mu sync.Mutex
+	var upstreamAborted bool
+	var linesWritten int
+
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/event-stream")
+		w.WriteHeader(http.StatusOK)
+		flusher, _ := w.(http.Flusher)
+		if r.Header.Get("X-Mode") == "ok" {
+			// Multi-line data: frame + [DONE] to verify normal SSE still translates cleanly.
+			frames := []string{
+				"data: {\"id\":\"chatcmpl-ok\",\"object\":\"chat.completion.chunk\",\"model\":\"gpt-4o\",\n" +
+					"data: \"choices\":[{\"index\":0,\"delta\":{\"role\":\"assistant\",\"content\":\"hello\"},\"finish_reason\":null}]}",
+				"data: {\"id\":\"chatcmpl-ok\",\"object\":\"chat.completion.chunk\",\"model\":\"gpt-4o\",\"choices\":[{\"index\":0,\"delta\":{},\"finish_reason\":\"stop\"}]}",
+				"data: [DONE]",
+			}
+			for _, f := range frames {
+				_, _ = w.Write([]byte(f + "\n\n"))
+				if flusher != nil {
+					flusher.Flush()
+				}
+			}
+			return
+		}
+		for i := 0; i < 200; i++ {
+			if r.Context().Err() != nil {
+				mu.Lock()
+				upstreamAborted = true
+				mu.Unlock()
+				return
+			}
+			if _, err := w.Write(line); err != nil {
+				mu.Lock()
+				upstreamAborted = true
+				mu.Unlock()
+				return
+			}
+			if flusher != nil {
+				flusher.Flush()
+			}
+			mu.Lock()
+			linesWritten = i + 1
+			mu.Unlock()
+		}
+	}))
+	defer upstream.Close()
+
+	store := newLeaseStore()
+	transports := newTransportPool()
+	defer transports.CloseIdleConnections()
+	var events bytes.Buffer
+	srv := httptest.NewServer(newBridgeServer(store, transports, newControlWriter(&events)))
+	defer srv.Close()
+
+	store.Set(Lease{
+		Token:            "tok-oversized-sse",
+		UpstreamURL:      upstream.URL + "/v1",
+		AgentProtocol:    "claude",
+		UpstreamProtocol: "openai",
+		AuthKind:         "bearer",
+		APIKey:           "fake-oai-key",
+	})
+	store.Set(Lease{
+		Token:            "tok-healthy-sse",
+		UpstreamURL:      upstream.URL + "/v1",
+		AgentProtocol:    "claude",
+		UpstreamProtocol: "openai",
+		AuthKind:         "bearer",
+		APIKey:           "fake-oai-key",
+		Headers:          map[string]string{"X-Mode": "ok"},
+	})
+
+	req, err := http.NewRequest(
+		http.MethodPost,
+		srv.URL+"/v1/messages",
+		strings.NewReader(`{"model":"gpt-4o","max_tokens":32,"stream":true,"messages":[{"role":"user","content":"hi"}]}`),
+	)
+	if err != nil {
+		t.Fatalf("new request: %v", err)
+	}
+	req.Header.Set("Authorization", "Bearer tok-oversized-sse")
+	req.Header.Set("Content-Type", "application/json")
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatalf("do request: %v", err)
+	}
+	body, err := io.ReadAll(resp.Body)
+	resp.Body.Close()
+	if err != nil {
+		t.Fatalf("read response: %v", err)
+	}
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("want 200 SSE stream, got %d: %s", resp.StatusCode, string(body))
+	}
+	sseText := string(body)
+	if !strings.Contains(sseText, "event: error") || !strings.Contains(sseText, "exceeded") {
+		t.Fatalf("expected SSE error event mentioning size limit, got:\n%s", sseText)
+	}
+	controlEvents := parseControlEvents(t, &events)
+	found := false
+	for _, ev := range controlEvents {
+		if ev.Type == "conversion_error" && ev.Stage == "stream" && strings.Contains(ev.Detail, "exceeded") {
+			found = true
+			break
+		}
+	}
+	if !found {
+		t.Fatalf("expected conversion_error control event for oversized SSE frame, got %+v", controlEvents)
+	}
+	mu.Lock()
+	aborted, written := upstreamAborted, linesWritten
+	mu.Unlock()
+	if !aborted && written >= 200 {
+		t.Fatalf("expected bridge to close upstream before draining all %d lines", written)
+	}
+
+	// Another lease on the same bridge server still streams normally (including multi-line data and [DONE]).
+	okReq, _ := http.NewRequest(
+		http.MethodPost,
+		srv.URL+"/v1/messages",
+		strings.NewReader(`{"model":"gpt-4o","max_tokens":32,"stream":true,"messages":[{"role":"user","content":"hi"}]}`),
+	)
+	okReq.Header.Set("Authorization", "Bearer tok-healthy-sse")
+	okReq.Header.Set("Content-Type", "application/json")
+	okResp, err := http.DefaultClient.Do(okReq)
+	if err != nil {
+		t.Fatalf("healthy request failed: %v", err)
+	}
+	okBody, _ := io.ReadAll(okResp.Body)
+	okResp.Body.Close()
+	if okResp.StatusCode != http.StatusOK || !strings.Contains(string(okBody), "hello") || !strings.Contains(string(okBody), "message_stop") {
+		t.Fatalf("healthy session affected after oversized frame: status=%d body=%s", okResp.StatusCode, string(okBody))
+	}
+}
+
+func TestStreamSSEFrameCounterResetsPerEvent(t *testing.T) {
+	// Multiple valid events whose combined bytes exceed the per-frame cap must succeed because
+	// processFrame resets the frame byte counter on each blank line.
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/event-stream")
+		w.WriteHeader(http.StatusOK)
+		flusher, _ := w.(http.Flusher)
+		for i := 0; i < 6; i++ {
+			chunk := `data: {"id":"chatcmpl-1","object":"chat.completion.chunk","model":"gpt-4o","choices":[{"index":0,"delta":{"content":"` + strings.Repeat("x", 100) + `"},"finish_reason":null}]}`
+			_, _ = w.Write([]byte(chunk + "\n\n"))
+			if flusher != nil {
+				flusher.Flush()
+			}
+		}
+		_, _ = w.Write([]byte("data: {\"id\":\"chatcmpl-1\",\"object\":\"chat.completion.chunk\",\"model\":\"gpt-4o\",\"choices\":[{\"index\":0,\"delta\":{},\"finish_reason\":\"stop\"}]}\n\n"))
+		_, _ = w.Write([]byte("data: [DONE]\n\n"))
+	}))
+	defer upstream.Close()
+
+	store := newLeaseStore()
+	transports := newTransportPool()
+	defer transports.CloseIdleConnections()
+	bridge := newBridgeServer(store, transports, nil)
+	bridge.maxSSEFrameBytes = 400 // Each frame is ~230 bytes, 6 frames total ~1400 bytes > 400.
+	srv := httptest.NewServer(bridge)
+	defer srv.Close()
+
+	store.Set(Lease{
+		Token:            "tok-multi-frame",
+		UpstreamURL:      upstream.URL + "/v1",
+		AgentProtocol:    "claude",
+		UpstreamProtocol: "openai",
+		AuthKind:         "bearer",
+		APIKey:           "fake-oai-key",
+	})
+
+	req, _ := http.NewRequest(
+		http.MethodPost,
+		srv.URL+"/v1/messages",
+		strings.NewReader(`{"model":"gpt-4o","max_tokens":32,"stream":true,"messages":[{"role":"user","content":"hi"}]}`),
+	)
+	req.Header.Set("Authorization", "Bearer tok-multi-frame")
+	req.Header.Set("Content-Type", "application/json")
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatalf("multi-frame request failed: %v", err)
+	}
+	body, _ := io.ReadAll(resp.Body)
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusOK || strings.Contains(string(body), "event: error") || !strings.Contains(string(body), "message_stop") {
+		t.Fatalf("expected multi-frame stream to pass after per-frame counter reset, got status=%d body=%s", resp.StatusCode, string(body))
+	}
+}

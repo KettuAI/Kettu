@@ -4,6 +4,7 @@ import type { HostMethod } from '@shared/agent-host'
 import { validateCardFiles, type CardFileEntry } from '@shared/market-cards'
 import { HostError } from '../errors'
 import type { MarketCommunityService } from '../marketplace/community'
+import type { CardDrafts } from '../reply-cards/drafts'
 import { pageOf, type ReplyCardStore } from '../reply-cards/store'
 import type { Handlers } from '../rpc'
 
@@ -14,11 +15,14 @@ const entryOf = (file: { path: string; data: Buffer }): CardFileEntry => ({
 
 export function cardHandlers(
   cards: ReplyCardStore,
+  drafts: CardDrafts,
   market: MarketCommunityService,
 ): Pick<Handlers, Extract<HostMethod, `cards.${string}`>> {
   return {
-    'cards.list': async () => ({ cards: await cards.list() }),
-    'cards.page': ({ ref }) => cards.page(ref),
+    'cards.list': async () => ({ cards: await cards.list(), waiting: await drafts.list() }),
+    'cards.page': ({ ref, waiting }) => (waiting ? drafts.page(ref) : cards.page(ref)),
+    'cards.keep': ({ ref, ...words }) => drafts.keep(ref, words),
+    'cards.drop': ({ ref }) => drafts.drop(ref),
     'cards.preview': async ({ id }) => {
       const files = (await market.download(id, 'card')).files.map(entryOf)
       const checked = validateCardFiles(files)

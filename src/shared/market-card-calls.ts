@@ -3,9 +3,23 @@
 import type { CardPreview, CardProblem, InstalledCard } from './market-cards'
 
 export interface CardContract {
-  'cards.list': { params: void; result: { cards: InstalledCard[] } }
-  /** The page that draws a card, its files in it; null when this host does not have it. */
-  'cards.page': { params: { ref: string }; result: { page: string; version: string } | null }
+  /** `waiting` are the ones an agent wrote that the user has not kept; absent on older hosts. */
+  'cards.list': { params: void; result: { cards: InstalledCard[]; waiting?: InstalledCard[] } }
+  /**
+   * The page that draws a card, its files in it; null when this host does not have it. `waiting`
+   * asks for what an agent wrote rather than for what the user kept.
+   */
+  'cards.page': {
+    params: { ref: string; waiting?: boolean }
+    result: { page: string; version: string } | null
+  }
+  /** Keeps a waiting card, over an earlier version of it, with the words the user changed. */
+  'cards.keep': {
+    params: { ref: string; name?: string; description?: string }
+    result: { ok: true; card: InstalledCard } | { ok: false; problems: CardProblem[] }
+  }
+  /** Lets a waiting card go. */
+  'cards.drop': { params: { ref: string }; result: void }
   /** The page and the sample of a listing, to show it before it is installed. */
   'cards.preview': { params: { id: string }; result: CardPreview }
   'cards.installFolder': {
@@ -20,6 +34,8 @@ export interface CardContract {
 export const CARD_METHODS = [
   'cards.list',
   'cards.page',
+  'cards.keep',
+  'cards.drop',
   'cards.preview',
   'cards.installFolder',
   'cards.installMarketplace',

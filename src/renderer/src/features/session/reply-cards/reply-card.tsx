@@ -16,7 +16,7 @@ import {
 } from '@hugeicons/core-free-icons'
 import { HugeiconsIcon } from '@hugeicons/react'
 import { useTranslation } from 'react-i18next'
-import { cardName, findCard } from '@shared/market-cards'
+import { findCard } from '@shared/market-cards'
 import {
   isReplyCardKind,
   parseReplyCard,
@@ -52,9 +52,10 @@ import { Form } from './form'
 import { Gallery } from './gallery'
 import { Links } from './links'
 import { MarketCard } from './market'
-import { openCard, useInstalledCard, useReplyCards } from './market-hooks'
+import { useInstalledCard, useReplyCards } from './market-hooks'
 import { useCardSize, useMeasure } from './measure'
 import { CardText, Icon, StateIcon, Wait } from './parts'
+import { CardOrigin, SaveAsCard } from './own-card'
 import { Points } from './points'
 import { columnKinds, draftBody, hasNumbers, readFiles, stepStates } from './readers'
 import { sendFromCard } from './send'
@@ -397,9 +398,9 @@ function Head({
   onFold: (() => void) | undefined
   onEnlarge: () => void
 }) {
-  const { t, i18n } = useTranslation('session')
-  const { memory, remember, sessionId, page } = useCard()
-  const from = useInstalledCard(sessionId, plain ? '' : card.type)
+  const { t } = useTranslation('session')
+  const { memory, remember, sessionId, entryId, page } = useCard()
+  const from = useInstalledCard(sessionId, entryId, plain ? '' : card.type)
   const drawn = from?.enabled === true || page !== null
   const title = titleOf(card, t)
   const tools = card.done && !NO_TOOLS.has(card.type)
@@ -421,11 +422,8 @@ function Head({
       )}
       {tools && (
         <div className="rc-tools">
-          {from && sessionId !== null && (
-            <button type="button" className="rc-from" onClick={() => openCard(from, sessionId)}>
-              {cardName(from, i18n.language)}
-            </button>
-          )}
+          {from && sessionId !== null && <CardOrigin card={from} sessionId={sessionId} />}
+          {card.type === 'app' && sessionId !== null && <SaveAsCard card={card} />}
           {views && (
             <BlockAction
               label={shows === 'chart' ? t('cards.showTable') : other}

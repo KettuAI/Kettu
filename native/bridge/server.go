@@ -19,13 +19,22 @@ const (
 	maxRequestBodyBytes  = 64 * 1024 * 1024
 	maxErrorBodyBytes    = 32 * 1024
 	maxSSELineBytes      = 16 * 1024 * 1024
+	maxSSEFrameBytes     = 64 * 1024 * 1024
 	defaultCountEstimate = int64(1)
 )
 
 type bridgeServer struct {
-	store      *LeaseStore
-	transports *transportPool
-	writer     *controlWriter
+	store            *LeaseStore
+	transports       *transportPool
+	writer           *controlWriter
+	maxSSEFrameBytes int
+}
+
+func (s *bridgeServer) sseFrameLimit() int {
+	if s.maxSSEFrameBytes > 0 {
+		return s.maxSSEFrameBytes
+	}
+	return maxSSEFrameBytes
 }
 
 func newBridgeServer(store *LeaseStore, transports *transportPool, writer *controlWriter) *bridgeServer {
@@ -409,7 +418,9 @@ func (s *bridgeServer) handleStreamResponse(
 	scanner := bufio.NewScanner(upResp.Body)
 	scanner.Buffer(make([]byte, 64*1024), maxSSELineBytes)
 
-	var frameData [][]byte
+	var frameData []byte
+	hasFrameData := false
+	frameLimit := s.sseFrameLimit()
 	var currentEvent string
 	seenDone := false
 	wroteAny := false
@@ -458,13 +469,14 @@ func (s *bridgeServer) handleStreamResponse(
 	}
 
 	processFrame := func() bool {
-		if len(frameData) == 0 {
+		if !hasFrameData {
 			currentEvent = ""
 			return false
 		}
-		payload := bytes.Join(frameData, []byte("\n"))
+		payload := frameData
 		eventName := currentEvent
-		frameData = frameData[:0]
+		frameData = nil
+		hasFrameData = false
 		currentEvent = ""
 
 		if bytes.Equal(payload, []byte("[DONE]")) {
@@ -526,7 +538,22 @@ func (s *bridgeServer) handleStreamResponse(
 		}
 		if bytes.HasPrefix(line, []byte("data:")) {
 			val := bytes.TrimSpace(line[len("data:"):])
-			frameData = append(frameData, bytes.Clone(val))
+			need := len(val)
+			if hasFrameData {
+				need++
+			}
+			if need > frameLimit-len(frameData) {
+				frameData = nil
+				hasFrameData = false
+				_ = upResp.Body.Close()
+				failStream("stream", "Upstream SSE event exceeded maximum size")
+				return
+			}
+			if hasFrameData {
+				frameData = append(frameData, '\n')
+			}
+			frameData = append(frameData, val...)
+			hasFrameData = true
 			continue
 		}
 		if bytes.HasPrefix(line, []byte("id:")) || bytes.HasPrefix(line, []byte("retry:")) {
@@ -544,7 +571,7 @@ func (s *bridgeServer) handleStreamResponse(
 		return
 	}
 
-	if len(frameData) > 0 {
+	if hasFrameData {
 		if processFrame() {
 			return
 		}
