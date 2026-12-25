@@ -115,6 +115,8 @@ interface Entry {
   /** A JSON message's length as text, or a bytes message's bytes. */
   size: number
   stream: boolean
+  /** Stream identifier when this entry is a stream header, bytes chunk, or stream terminator. */
+  streamId: number | null
   /** 调度优先级：高优小消息可在遵守会话顺序前提下越过排队的普通/大块消息。 */
   priority: Priority
   /** 所属会话 ID（补丁或作用于某会话的回答），用于禁止同会话补丁越过自身回答。 */
@@ -175,6 +177,8 @@ export class Outbox {
   private readonly flushes = new Set<() => void>()
   /** Without acknowledgements, the latest message given to the channel. */
   private sending: Promise<void> = Promise.resolve()
+  /** Active `response.stream` ids belonging to interactive session reads prioritized ahead of bulk transfers. */
+  private readonly priorityStreams = new Set<number>()
   private closed = false
 
   constructor(private readonly options: OutboxOptions) {
@@ -258,9 +262,16 @@ export class Outbox {
       this.sending = sent.catch(() => {})
       return sent
     }
-    this.enqueue(
-      entryOf(message, size, trace ?? null, enqueuedAt, aheadBytes, this.limits.smallMessageBytes),
+    const entry = entryOf(
+      message,
+      size,
+      trace ?? null,
+      enqueuedAt,
+      aheadBytes,
+      this.limits.smallMessageBytes,
+      this.priorityStreams,
     )
+    this.enqueue(entry)
     return Promise.resolve()
   }
 
@@ -345,6 +356,7 @@ export class Outbox {
     this.unackedHighBytes = 0
     this.writingBytes = 0
     this.streamBytes = 0
+    this.priorityStreams.clear()
     this.wake()
     this.flushed()
   }
@@ -411,7 +423,9 @@ export class Outbox {
         waiting.message,
         waiting.size,
         waiting.batch,
+        waiting.trace,
         this.limits.smallMessageBytes,
+        this.priorityStreams,
       )
       this.queuedBytes += size
       return true
@@ -447,6 +461,7 @@ export class Outbox {
           this.now(),
           0,
           this.limits.smallMessageBytes,
+          this.priorityStreams,
         ),
         priority: 'high',
         resync: true,
@@ -508,7 +523,17 @@ export class Outbox {
       return i
     }
 
-    // 2. 没有可立即发出的高优消息时，按队首 FIFO 尝试发送普通/大块消息
+    // 2. Scan normal-priority messages (including interactive session-open answers) ahead of bulk items.
+    for (let i = 0; i < this.queued.length; i++) {
+      const entry = this.queued[i]!
+      if (entry.priority !== 'normal') continue
+      if (entry.batch && paceBlocked) continue
+      if (!this.fitsByteWindow(entry)) continue
+      if (i > 0 && !this.canOvertake(i, entry)) continue
+      return i
+    }
+
+    // 3. Fall back to the oldest queued bulk message in FIFO order.
     const head = this.queued[0]
     if (!head) return -1
     if (head.batch && paceBlocked) return 'pace'
@@ -529,18 +554,22 @@ export class Outbox {
     return false
   }
 
-  /** 检查位于队列 `index` 处的高优消息是否可以安全越过其前面的全部排队消息。 */
+  /** 检查位于队列 `index` 处的消息是否可以安全越过其前面的全部排队消息。 */
   private canOvertake(index: number, entry: Entry): boolean {
     for (let i = 0; i < index; i++) {
       const earlier = this.queued[i]!
+      // Normal-priority messages only overtake bulk entries, preserving FIFO among normal/high items.
+      if (entry.priority === 'normal' && earlier.priority !== 'bulk') return false
+      // Frames of the same byte stream must stay strictly ordered.
+      if (entry.streamId !== null && earlier.streamId === entry.streamId) return false
       // 补丁绝不越过 resync 屏障，也不越过同会话更早的补丁、回答或任何同会话消息
       if (entry.batch) {
         if (earlier.resync) return false
         if (earlier.sessionId !== null && earlier.sessionId === entry.batch.sessionId) return false
       }
-      // 同一会话的回答之间保持 FIFO；同会话回答不越过该会话更早的同状态或回答
+      // Keep answers for the same session behind earlier answers and earlier messages of that session.
       if (entry.isAnswer && entry.sessionId !== null) {
-        if (earlier.isAnswer && earlier.sessionId === entry.sessionId) return false
+        if (earlier.sessionId === entry.sessionId) return false
       }
       // 相同状态键（例如同一会话的两条 session.summary）严格保序，防止旧状态覆盖新状态
       if (entry.key !== null && earlier.key === entry.key) return false
@@ -609,6 +638,29 @@ export class Outbox {
   }
 }
 
+function streamIdOf(message: ChannelMessage): number | null {
+  if (message.kind === 'bytes') return message.stream
+  const value = message.value
+  if (typeof value !== 'object' || value === null) return null
+  const { type, stream } = value as { type?: unknown; stream?: unknown }
+  if (
+    (type === 'response.stream' || type === 'stream.end' || type === 'stream.cancel') &&
+    typeof stream === 'number'
+  ) {
+    return stream
+  }
+  return null
+}
+
+/** Interactive session-read methods whose responses stay ahead of bulk transfers like `files.list`. */
+const INTERACTIVE_SESSION_READ_METHODS: ReadonlySet<string> = new Set([
+  'sessions.open',
+  'sessions.snapshot',
+  'sessions.page',
+  'sessions.pageWindow',
+  'sessions.entry',
+])
+
 function entryOf(
   message: ChannelMessage,
   size: number,
@@ -616,21 +668,33 @@ function entryOf(
   enqueuedAt: number,
   queuedBytes: number,
   smallMessageBytes: number,
+  priorityStreams: Set<number>,
 ): Entry {
   const value = message.kind === 'json' ? message.value : null
   const batch = batchOf(value)
-  const isAnswer =
-    typeof value === 'object' &&
-    value !== null &&
-    ((value as { type?: unknown }).type === 'response' ||
-      (value as { type?: unknown }).type === 'response.stream' ||
-      (value as { type?: unknown }).type === 'error')
+  const type =
+    typeof value === 'object' && value !== null ? (value as { type?: unknown }).type : undefined
+  const streamId = streamIdOf(message)
+  if (
+    type === 'response.stream' &&
+    streamId !== null &&
+    trace?.kind === 'answer' &&
+    INTERACTIVE_SESSION_READ_METHODS.has(trace.method)
+  ) {
+    priorityStreams.add(streamId)
+  }
+  const isAnswer = type === 'response' || type === 'response.stream' || type === 'error'
   const sessionId = batch?.sessionId ?? trace?.sessionId ?? eventSessionId(value)
+  const priority = classifyPriority(message, size, batch, trace, smallMessageBytes, priorityStreams)
+  if ((type === 'stream.end' || type === 'stream.cancel') && streamId !== null) {
+    priorityStreams.delete(streamId)
+  }
   return {
     message,
     size,
     stream: message.kind === 'bytes',
-    priority: classifyPriority(message, size, batch, smallMessageBytes),
+    streamId,
+    priority,
     sessionId,
     isAnswer,
     terminalEvent: terminalOfEvent(value),
@@ -663,17 +727,25 @@ function classifyPriority(
   message: ChannelMessage,
   size: number,
   batch: Batch | null,
+  trace: OutboxTrace | null,
   smallMessageBytes: number,
+  priorityStreams: ReadonlySet<number>,
 ): Priority {
-  if (message.kind === 'bytes') return 'bulk'
+  if (message.kind === 'bytes') return priorityStreams.has(message.stream) ? 'normal' : 'bulk'
   const value = message.value
   if (typeof value !== 'object' || value === null) {
     return size > BULK_MESSAGE_BYTES ? 'bulk' : 'normal'
   }
-  const { type, event } = value as { type?: unknown; event?: unknown }
+  const { type, event, stream } = value as { type?: unknown; event?: unknown; stream?: unknown }
   if (typeof type === 'string' && HIGH_CONTROL_TYPES.has(type)) return 'high'
+  if ((type === 'stream.end' || type === 'stream.cancel') && typeof stream === 'number') {
+    return priorityStreams.has(stream) ? 'normal' : 'bulk'
+  }
   if (type === 'response' || type === 'response.stream' || type === 'error') {
     if (size <= smallMessageBytes) return 'high'
+    if (trace?.kind === 'answer' && INTERACTIVE_SESSION_READ_METHODS.has(trace.method)) {
+      return 'normal'
+    }
     return size > BULK_MESSAGE_BYTES ? 'bulk' : 'normal'
   }
   if (batch !== null) {

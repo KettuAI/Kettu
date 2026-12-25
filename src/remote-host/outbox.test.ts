@@ -651,4 +651,110 @@ describe('Outbox order of terminal messages', () => {
       expect(await written([...backlog('a'), early])).toEqual([0, 1, 2, 3, 4, 7, 5, 6])
     }
   })
+
+  it('prioritizes sessions.open answers ahead of queued bulk files.list and background patches', async () => {
+    const conn = fakeConnection(0)
+    const outbox = new Outbox({
+      acks: true,
+      limits: {
+        inFlight: 16,
+        inFlightBytes: 128 * 1024,
+        highPriorityReserveBytes: 64 * 1024,
+        smallMessageBytes: 16 * 1024,
+      },
+      dropped: () => {},
+      overflowed: () => {},
+    })
+    outbox.attach(conn.connection, 0)
+
+    // Occupy the in-flight byte window so subsequent messages queue.
+    await outbox.push({ kind: 'bytes', stream: 1, data: new Uint8Array(128 * 1024) })
+    expect(conn.sent).toHaveLength(1)
+
+    // Queue a large bulk files.list answer and a large bulk background subagent patch batch.
+    const bulkFiles = { type: 'response', id: 2, result: { entries: 'f'.repeat(80 * 1024) } }
+    const bulkSubPatch = {
+      type: 'event',
+      event: {
+        type: 'session.patches',
+        batch: {
+          sessionId: 'sub-1',
+          seq: 1,
+          patches: [{ op: 'entry.appendText', id: 'a1', text: 'p'.repeat(80 * 1024) }],
+        },
+      },
+    }
+    const openMain = { type: 'response', id: 3, result: { entries: 'm'.repeat(80 * 1024) } }
+    await outbox.push(
+      { kind: 'json', value: bulkFiles },
+      { kind: 'answer', method: 'files.list', startedAt: 10 },
+    )
+    await outbox.push(
+      { kind: 'json', value: bulkSubPatch },
+      { kind: 'live', eventType: 'session.patches', sessionId: 'sub-1', startedAt: 11 },
+    )
+    await outbox.push(
+      { kind: 'json', value: openMain },
+      { kind: 'answer', method: 'sessions.open', sessionId: 'main-1', startedAt: 12 },
+    )
+
+    // Acknowledge the first frame: sessions.open must be sent ahead of files.list and sub-1's bulk patch.
+    outbox.ack(1)
+    expect(conn.sent[1]!.message).toEqual({ kind: 'json', value: openMain })
+  })
+
+  it('prioritizes streamed sessions.open bytes ahead of queued bulk files.list stream chunks while keeping stream order', async () => {
+    const conn = fakeConnection(0)
+    const outbox = new Outbox({
+      acks: true,
+      limits: {
+        inFlight: 16,
+        inFlightBytes: 64 * 1024,
+        highPriorityReserveBytes: 64 * 1024,
+        smallMessageBytes: 16 * 1024,
+      },
+      dropped: () => {},
+      overflowed: () => {},
+    })
+    outbox.attach(conn.connection, 0)
+
+    // Occupy the in-flight byte window.
+    await outbox.push({ kind: 'bytes', stream: 99, data: new Uint8Array(64 * 1024) })
+
+    // Enqueue a streamed files.list (stream 2) and a streamed sessions.open (stream 4).
+    const filesHeader = { type: 'response.stream', id: 10, stream: 2, size: 64 * 1024 }
+    const openHeader = { type: 'response.stream', id: 11, stream: 4, size: 64 * 1024 }
+    const filesChunk = new Uint8Array(32 * 1024).fill(1)
+    const openChunk1 = new Uint8Array(32 * 1024).fill(2)
+    const openChunk2 = new Uint8Array(32 * 1024).fill(3)
+
+    await outbox.push(
+      { kind: 'json', value: filesHeader },
+      { kind: 'answer', method: 'files.list', startedAt: 1 },
+    )
+    await outbox.push({ kind: 'bytes', stream: 2, data: filesChunk })
+    await outbox.push({ kind: 'json', value: { type: 'stream.end', stream: 2 } })
+
+    await outbox.push(
+      { kind: 'json', value: openHeader },
+      { kind: 'answer', method: 'sessions.open', sessionId: 'main-1', startedAt: 2 },
+    )
+    await outbox.push({ kind: 'bytes', stream: 4, data: openChunk1 })
+    await outbox.push({ kind: 'bytes', stream: 4, data: openChunk2 })
+    await outbox.push({ kind: 'json', value: { type: 'stream.end', stream: 4 } })
+
+    // Headers went via high-priority reserve; ack them plus the initial frame so byte chunks drain.
+    outbox.ack(3)
+    const sentAfterHeaders = conn.sent.slice(3).map((item) => item.message)
+    expect(sentAfterHeaders[0]).toEqual({ kind: 'bytes', stream: 4, data: openChunk1 })
+    expect(sentAfterHeaders[1]).toEqual({ kind: 'bytes', stream: 4, data: openChunk2 })
+
+    // Ack stream 4's two chunks: stream.end for stream 4 arrives strictly after its chunks and before files.list's chunk.
+    outbox.ack(5)
+    expect(conn.sent[5]!.message).toEqual({
+      kind: 'json',
+      value: { type: 'stream.end', stream: 4 },
+    })
+    expect(conn.sent[6]!.message).toEqual({ kind: 'bytes', stream: 2, data: filesChunk })
+  })
 })
