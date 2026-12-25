@@ -302,6 +302,10 @@ describe('closed session cached own model (#11332)', () => {
       choices: [{ value: 'kettu_deepseek/v4', name: 'DeepSeek V4' }],
     }
     const second = await launch([providerOnly])
+    // Still on the provider: a model of the own account is not one of its models.
+    await expect(
+      second.sessions.setConfigOption(second.sessionId, 'model', 'anthropic/claude-sonnet-4'),
+    ).rejects.toThrow(HostError)
     await second.sessions.setProvider(second.sessionId, null, true)
     await expect(
       second.sessions.setConfigOption(second.sessionId, 'model', 'no-such-model'),

@@ -1,6 +1,7 @@
 // A model, effort or other option picked while the session's agent is not open: it is kept with the
 // thread and given to the agent as the next message opens it, without opening it for the choice.
 
+import { harnessOf } from '@shared/agents'
 import { isConfigValue, type ConfigOption, type ThreadEntry } from '@shared/thread'
 import { t } from '../i18n'
 import type { SessionRecord } from '../storage'
@@ -42,6 +43,8 @@ export function detachedModelOption(
   value: string | boolean,
 ): ConfigOption | undefined {
   if (live.connection || typeof value !== 'string') return undefined
+  // While a provider is bound its models count, not the account's. Codex leaves a deleted one here.
+  if (live.record.provider && harnessOf(live.record.agentId) !== 'codex') return undefined
   if (liveOption && (liveOption.category !== 'model' || isConfigValue(liveOption, value))) {
     return undefined
   }
