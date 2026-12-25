@@ -14,7 +14,7 @@ import {
 } from '@shared/cross-host-delegation'
 import type { Platform } from '@shared/platform'
 import { isBotRoutineTitle } from '@shared/prompt-headers'
-import { portErrorCode } from '@shared/port-rpc'
+import { formatPortErrorMessage, portErrorCode, toPortRequestError } from '@shared/port-rpc'
 import type {
   TerminalEvent,
   TerminalMethod,
@@ -513,6 +513,10 @@ export function host<M extends HostMethod>(
   return hostAt(routeOf(method, params), method, params)
 }
 
+function rethrowPortError(error: unknown): never {
+  throw toPortRequestError(error)
+}
+
 /** A request to the host named, null being this computer. */
 export function hostAt<M extends HostMethod>(
   hostId: string | null,
@@ -530,12 +534,15 @@ export function hostAt<M extends HostMethod>(
     const request = window.kettu.agents.request(method, params).then((result) => {
       fromLocalHost(method, result, contextSessionId)
       return result
-    })
+    }, rethrowPortError)
     return noteHostRequest(method, given, request)
   }
   const request = window.kettu.hosts
     .request(hostId, method, toHost(method, params, 0))
-    .then((result) => fromHost(hostId, method, result, contextSessionId) as HostResult<M>)
+    .then(
+      (result) => fromHost(hostId, method, result, contextSessionId) as HostResult<M>,
+      rethrowPortError,
+    )
   return noteHostRequest(method, given, request)
 }
 
@@ -598,7 +605,8 @@ async function showOnHosts(
       : {}),
   })
   await dispatchShowOnHosts(sessionIds, showing, {
-    sendLocal: (ids) => window.kettu.agents.request('sessions.show', payload(ids)),
+    sendLocal: (ids) =>
+      window.kettu.agents.request('sessions.show', payload(ids)).catch(rethrowPortError),
     sendRemote: (hostId, ids) => hostAt(hostId, 'sessions.show', payload(ids)),
   })
 }
@@ -1835,11 +1843,11 @@ export function terminalsAt<M extends TerminalMethod>(
   method: M,
   params: TerminalParams<M>,
 ): Promise<TerminalResult<M>> {
-  if (hostId === null) return window.kettu.terminals.request(method, params)
+  if (hostId === null) return window.kettu.terminals.request(method, params).catch(rethrowPortError)
   return window.kettu.hosts.request(hostId, method, toHost(method, params, 0)).then((result) => {
     learnTerminals(hostId, result)
     return result as TerminalResult<M>
-  })
+  }, rethrowPortError)
 }
 
 /**
@@ -1890,11 +1898,8 @@ export const errorCode = portErrorCode
 const UNTRUSTED_IPC_ERROR = /Rejected "[^"]+" (?:call|message) from untrusted sender/
 
 function rawErrorMessage(error: unknown): string {
-  return error instanceof Error
-    ? error.message
-    : typeof error === 'object' && error !== null && 'message' in error
-      ? String((error as { message: unknown }).message)
-      : String(error)
+  if (error instanceof Error && error.message === '' && portErrorCode(error) === null) return ''
+  return formatPortErrorMessage(error)
 }
 
 /** Whether `error` indicates main revoked this window's IPC access until it reloads. */

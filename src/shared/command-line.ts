@@ -22,12 +22,25 @@ export function powershellCommandLine(argv: readonly string[]): string {
   return line.startsWith("'") ? `& ${line}` : line
 }
 
+// eslint-disable-next-line no-control-regex
+const UNQUOTABLE_CMD = /["\x00-\x1f\x7f]/
+
 /**
  * For the Command Prompt. It expands `%NAME%` even between quotes, and a caret escapes only outside
- * them, so each percent sign stands outside the quotes with one.
+ * them, so each percent sign stands outside the quotes with one, and backslashes before `%` or the
+ * closing quote are doubled so `CommandLineToArgvW` preserves them. Returns null when any argument
+ * contains a double quote or control character.
  */
-export function cmdCommandLine(argv: readonly string[]): string {
-  return argv
-    .map((arg) => (PLAIN_WINDOWS.test(arg) ? arg : `"${arg.replaceAll('%', '"^%"')}"`))
-    .join(' ')
+export function cmdCommandLine(argv: readonly string[]): string | null {
+  const parts: string[] = []
+  for (const arg of argv) {
+    if (UNQUOTABLE_CMD.test(arg)) return null
+    if (PLAIN_WINDOWS.test(arg)) {
+      parts.push(arg)
+    } else {
+      const escaped = arg.replace(/(\\+)(?=%|$)/g, '$1$1').replaceAll('%', '"^%"')
+      parts.push(`"${escaped}"`)
+    }
+  }
+  return parts.join(' ')
 }

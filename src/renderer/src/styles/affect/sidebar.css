@@ -1171,10 +1171,8 @@ li[data-row-exit='dust'] > * {
 .kettu-host-body {
   display: flex;
   flex-direction: column;
+  gap: 6px;
   margin-top: var(--kettu-side-row-gap);
-}
-.kettu-host-body > * + * {
-  margin-top: 6px;
 }
 .kettu-host-pins,
 .kettu-host-projects {
@@ -1293,8 +1291,8 @@ li[data-row-exit='dust'] > * {
 .ui-as-app[data-collapsed] .kettu-pg-ungroup-drop {
   display: none;
 }
-.ui-as-app[data-collapsed] .kettu-host-body > * + * {
-  margin-top: 0;
+.ui-as-app[data-collapsed] .kettu-host-body {
+  gap: 0;
 }
 .ui-as-app[data-collapsed] .kettu-pg-body {
   padding-left: 0;

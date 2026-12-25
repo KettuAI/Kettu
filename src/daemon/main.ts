@@ -1,5 +1,6 @@
 // Entry of the `kettu` CLI under Node.js, built into out/daemon/main.cjs beside the hosts' bundles.
 
+import { tightenDir, tightenFile } from '@shared/log/make-folder'
 import { logProcessFailures, openProcessLog, writeLog } from '@shared/log/process-log'
 import { spawn } from 'node:child_process'
 import { mkdtemp, readFile, realpath, rm, writeFile } from 'node:fs/promises'
@@ -64,6 +65,7 @@ import {
   checkLogFolder,
   DataFolderError,
   NO_SYSTEM_ENCRYPTION,
+  prepareDaemonLogFolder,
   prepareDataFolder,
   privateFolder,
 } from './key'
@@ -1101,6 +1103,13 @@ async function run(
     await checkDataFolder(data)
     const logDir = logFolderPath({ platform: process.platform, home, env: process.env, cwd })
     const serviceOutputLog = process.platform === 'darwin' ? logPath(data) : null
+    await prepareDaemonLogFolder({ platform: process.platform, env: process.env }, logDir).catch(
+      () => undefined,
+    )
+    if (serviceOutputLog) {
+      await tightenDir(path.dirname(serviceOutputLog))
+      await tightenFile(serviceOutputLog)
+    }
     const started = guardStart()
     openProcessLog({
       dir: logDir,

@@ -11,6 +11,7 @@ import {
   findDuplicateSshServer,
   findSshServerNameConflict,
   formatSshDialogError,
+  hasSshAddressScheme,
   isConfigSshServer,
   isValidSshHost,
   isValidSshPort,
@@ -492,11 +493,19 @@ function SshEditDialogBody({
                   />
                 </label>
               </div>
-              {duplicate && (
+              {hasSshAddressScheme(host) ? (
+                <small className="ss-field__error" role="alert">
+                  {t('sshServers.addDialog.schemeAddress')}
+                </small>
+              ) : host !== '' && !isValidSshHost(host) ? (
+                <small className="ss-field__error" role="alert">
+                  {t('sshServers.addDialog.invalidAddress')}
+                </small>
+              ) : duplicate ? (
                 <small className="ss-field__error" role="alert">
                   {t('sshServers.addDialog.duplicate', { name: sshServerDisplayName(duplicate) })}
                 </small>
-              )}
+              ) : null}
               <label className="ss-field">
                 <span>{t('sshServers.addDialog.username')}</span>
                 <input

@@ -25,13 +25,16 @@ import {
 import type { PushJob } from './notifier'
 import {
   ACTIVE_ACTIVITY_STALE_S,
+  DEFERRED_END_TTL_MS,
   ENDED_ACTIVITY_STALE_S,
   ERROR_ACTIVITY_STALE_S,
   IMPORTANT_ALERT_TTL_S,
   LIMIT_ACTIVITY_STALE_S,
+  MAX_DEFERRED_ENDS,
   PushSender,
   START_ACTIVITY_STALE_S,
   TURN_ALERT_TTL_S,
+  type DeferredEndDropReason,
 } from './push-sender'
 
 const URL = 'https://push.example.test'
@@ -1743,5 +1746,204 @@ describe('sending a push', () => {
     expect(logged).not.toContain(followToken)
     expect(logged).not.toContain('/private/vault')
     expect(logged).not.toContain('Top Secret Title')
+  })
+
+  it('defers end pushes without an access token, replays once on recovery, enforces TTL and count caps, cancels on sign-out or resumed work, and never logs tokens', async () => {
+    const key = await importRelayKey(await newRelaySeed())
+    const hostId = await relayHostId(key.publicKey)
+    const device = await currentPrimitives().generateKeyPair(false)
+    const updateToken = 'c3'.repeat(32)
+    const followToken = 'f3'.repeat(32)
+
+    let currentNow = 1_762_560_000_000
+    let accessToken: string | null = null
+    let signedOut = false
+    const logs: string[] = []
+    const requests: { token: string; event: string; auth: string | null }[] = []
+    const queuedDeferred: { type: string; token: string }[] = []
+    const droppedDeferred: { type: string; token: string; reason: DeferredEndDropReason }[] = []
+
+    const makePushFor = (extraFollows: { token: string; id: string }[] = []): DevicePush => ({
+      target: {
+        apns: { token: DEVICE_TOKEN, environment: 'sandbox' },
+        activity: {
+          update: updateToken,
+          version: LIVE_ACTIVITY_V4,
+          follows: [
+            { token: followToken, subject: { kind: 'session', sessionId: 's-1' } },
+            ...extraFollows.map((f) => ({
+              token: f.token,
+              subject: { kind: 'session' as const, sessionId: f.id },
+            })),
+          ],
+        },
+      },
+      choices: DEFAULT_CHOICES,
+    })
+
+    let devicePush = makePushFor()
+    const sender = new PushSender({
+      url: URL,
+      key,
+      hostId,
+      hostName: () => 'Studio',
+      token: () => accessToken,
+      signedOut: () => signedOut,
+      device: (id) =>
+        id === 'phone'
+          ? { publicKey: Buffer.from(device.publicKey).toString('base64'), push: devicePush }
+          : null,
+      unregistered: () => {},
+      deferredEndQueued: (job, tokenValue) =>
+        queuedDeferred.push({ type: job.type, token: tokenValue }),
+      deferredEndDropped: (job, tokenValue, reason) =>
+        droppedDeferred.push({ type: job.type, token: tokenValue, reason }),
+      log: (level, message) => logs.push(`${level}: ${message}`),
+      now: () => currentNow,
+      fetch: (async (_url, init) => {
+        const parsed = parsePushRequest(String(init?.body ?? ''))!
+        const event = parsed.push.type === 'liveactivity' ? parsed.push.event : parsed.push.type
+        const headers = new Headers(init?.headers)
+        requests.push({ token: parsed.token, event, auth: headers.get('authorization') })
+        return new Response(null, { status: 200 })
+      }) as typeof fetch,
+    })
+
+    const activityEndJob: PushJob = {
+      deviceId: 'phone',
+      subject: 'activity',
+      type: 'activity',
+      action: 'end',
+      count: 0,
+      sessionId: null,
+      title: null,
+    }
+    const followEndJob: PushJob = {
+      deviceId: 'phone',
+      subject: 'follow:session:s-1',
+      type: 'follow',
+      action: 'end',
+      token: followToken,
+      follow: { kind: 'session', sessionId: 's-1' },
+      endPhase: 'done',
+    }
+    const alertJob: PushJob = {
+      deviceId: 'phone',
+      subject: 's-1',
+      type: 'alert',
+      event: { kind: 'turn-ended', sessionId: 's-1' },
+      title: 'Done',
+      body: 'Ready',
+    }
+
+    // 1. Missing token: alert returns 'no-token', ends return 'deferred' and deduplicate without resetting TTL.
+    expect(sender.send(alertJob)).toBe('no-token')
+    expect(sender.send(activityEndJob)).toBe('deferred')
+    expect(sender.send(followEndJob)).toBe('deferred')
+    currentNow += 60_000
+    expect(sender.send(followEndJob)).toBe('deferred')
+    expect(requests).toEqual([])
+
+    // 2. Token recovers -> each deferred end replays ONCE; calling tokenChanged again sends nothing.
+    accessToken = 'recovered-access-token'
+    sender.tokenChanged()
+    await expect.poll(() => requests.length).toBe(2)
+    expect(requests).toEqual([
+      { token: updateToken, event: 'end', auth: 'Bearer recovered-access-token' },
+      { token: followToken, event: 'end', auth: 'Bearer recovered-access-token' },
+    ])
+    expect(queuedDeferred).toEqual([
+      { type: 'activity', token: updateToken },
+      { type: 'follow', token: followToken },
+    ])
+    sender.tokenChanged()
+    await new Promise((resolve) => setTimeout(resolve, 20))
+    expect(requests).toHaveLength(2)
+
+    // 3. Resuming active work (`update`) while token is missing cancels the deferred `end`.
+    accessToken = null
+    expect(sender.send(followEndJob)).toBe('deferred')
+    expect(
+      sender.send({
+        deviceId: 'phone',
+        subject: 'follow:session:s-1',
+        type: 'follow',
+        action: 'update',
+        token: followToken,
+        follow: { kind: 'session', sessionId: 's-1' },
+        payload: { phase: 'working', count: 1 },
+      }),
+    ).toBe('no-token')
+    accessToken = 'recovered-token-2'
+    sender.tokenChanged()
+    await new Promise((resolve) => setTimeout(resolve, 20))
+    expect(requests).toHaveLength(2)
+
+    // 4. TTL expiration clears deferred end so later token recovery sends nothing.
+    accessToken = null
+    expect(sender.send(activityEndJob)).toBe('deferred')
+    currentNow += DEFERRED_END_TTL_MS + 1_000
+    accessToken = 'recovered-token-3'
+    sender.tokenChanged()
+    await new Promise((resolve) => setTimeout(resolve, 20))
+    expect(requests).toHaveLength(2)
+    expect(droppedDeferred).toContainEqual({
+      type: 'activity',
+      token: updateToken,
+      reason: 'expired',
+    })
+
+    // 5. Explicit sign-out drops deferred ends and refuses deferring new ones.
+    accessToken = null
+    expect(sender.send(followEndJob)).toBe('deferred')
+    signedOut = true
+    sender.accountChanged()
+    expect(droppedDeferred).toContainEqual({
+      type: 'follow',
+      token: followToken,
+      reason: 'signed-out',
+    })
+    expect(sender.send(activityEndJob)).toBe('signed-out')
+    signedOut = false
+    accessToken = 'new-account-token'
+    sender.tokenChanged()
+    await new Promise((resolve) => setTimeout(resolve, 20))
+    expect(requests).toHaveLength(2)
+
+    // 6. Count cap evicts oldest deferred ends beyond MAX_DEFERRED_ENDS.
+    accessToken = null
+    const extraFollows = Array.from({ length: MAX_DEFERRED_ENDS + 2 }, (_, idx) => ({
+      token: idx.toString(16).padStart(64, 'e'),
+      id: `s-cap-${idx}`,
+    }))
+    devicePush = makePushFor(extraFollows)
+    const droppedBeforeCap = droppedDeferred.length
+    for (const item of extraFollows) {
+      expect(
+        sender.send({
+          deviceId: 'phone',
+          subject: `follow:session:${item.id}`,
+          type: 'follow',
+          action: 'end',
+          token: item.token,
+          follow: { kind: 'session', sessionId: item.id },
+          endPhase: 'done',
+        }),
+      ).toBe('deferred')
+    }
+    const evicted = droppedDeferred.slice(droppedBeforeCap)
+    expect(evicted).toEqual([
+      { type: 'follow', token: extraFollows[0]!.token, reason: 'evicted' },
+      { type: 'follow', token: extraFollows[1]!.token, reason: 'evicted' },
+    ])
+
+    // 7. Logs never contain any access, device, activity, or follow tokens.
+    const logged = logs.join('\n')
+    expect(logged).not.toContain('recovered-access-token')
+    expect(logged).not.toContain(updateToken)
+    expect(logged).not.toContain(followToken)
+    expect(logged).not.toContain(DEVICE_TOKEN)
+
+    sender.stop()
   })
 })

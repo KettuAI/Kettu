@@ -348,7 +348,8 @@ export const HOST_REQUEST_LIMITS: Readonly<Record<HostMethod, number | null>> = 
   'routines.list': HOST_MS,
   'routines.create': HOST_MS,
   'routines.update': HOST_MS,
-  'routines.delete': HOST_MS,
+  // Deletes all historical run sessions of a routine before removing it.
+  'routines.delete': NONE,
   'routines.deliveryTargets': HOST_MS,
   'routines.setDelivery': HOST_MS,
   'routines.runNow': AGENT_MS,

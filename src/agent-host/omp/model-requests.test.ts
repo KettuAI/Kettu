@@ -417,5 +417,44 @@ describe('OMP model requests', () => {
         },
       })
     })
+
+    it('masks Cookie, Set-Cookie, auth, session, bearer, and spaced secret keys while preserving session ids and lookalikes', () => {
+      const payload = {
+        headers: {
+          Cookie: 'sid=abc123; csrf=xyz789',
+          'Set-Cookie': ['a=1; Path=/; HttpOnly', 'b=2; Secure'],
+          'sEt-CoOkIe': 'c=3; HttpOnly',
+          'X-Auth': 'x-auth-value',
+        },
+        auth: 'auth-value',
+        session: 'session-value',
+        bearer: 'bearer-value',
+        'api key': 'api-key-value',
+        'private key': 'private-key-value',
+        author: 'Alice',
+        authMode: 'oauth',
+        sessionCount: 4,
+        sessionId: 'kettu-session-1',
+        session_id: 'claude-session-2',
+      }
+      expect(maskStrings(payload, mask)).toEqual({
+        headers: {
+          Cookie: '<redacted>',
+          'Set-Cookie': ['<redacted>', '<redacted>'],
+          'sEt-CoOkIe': '<redacted>',
+          'X-Auth': '<redacted>',
+        },
+        auth: '<redacted>',
+        session: '<redacted>',
+        bearer: '<redacted>',
+        'api key': '<redacted>',
+        'private key': '<redacted>',
+        author: 'Alice',
+        authMode: 'oauth',
+        sessionCount: 4,
+        sessionId: 'kettu-session-1',
+        session_id: 'claude-session-2',
+      })
+    })
   })
 })

@@ -18,6 +18,8 @@ import {
   findDuplicateSshServer,
   findSshServerNameConflict,
   formatSshDialogError,
+  hasSshAddressScheme,
+  isValidSshHost,
   isValidSshPort,
   isValidSshUsername,
   normalizeSshServerName,
@@ -207,8 +209,8 @@ function SshAddDialogBody({
   const port = Number(draft.port.trim() || '22')
   const portValid = /^\d+$/.test(draft.port.trim() || '22') && isValidSshPort(port)
   const host = draft.address.trim()
-  const parsedHost = host ? parseSshAddressInput(host) : null
-  const addressValid = Boolean(parsedHost && parsedHost.username === undefined && !parsedHost.port)
+  const addressScheme = hasSshAddressScheme(host)
+  const addressValid = host !== '' && isValidSshHost(host)
   const username = draft.username.trim()
   const userValid = username.length > 0 && isValidSshUsername(username)
   const name = normalizeSshServerName(draft.name)
@@ -244,17 +246,20 @@ function SshAddDialogBody({
     setDuplicate(findDuplicateSshServer(servers, { host: h, port: p, username: u }) ?? null)
   }
 
-  // Splits `user@host:port` typed or pasted into the address field.
+  // Splits `user@host:port`, `[::1]:22`, or `[::1]` typed or pasted into the address field.
   const splitAddress = (raw: string): boolean => {
     const parts = parseSshAddressInput(raw)
-    if (!parts || (parts.username === undefined && parts.port === undefined)) return false
+    if (!parts) return false
+    const trimmed = raw.trim()
+    const hasSplitParts = parts.username !== undefined || parts.port !== undefined
+    if (!hasSplitParts && parts.host === trimmed) return false
     const next = {
       address: parts.host,
       ...(parts.username !== undefined ? { username: parts.username } : {}),
       ...(parts.port !== undefined ? { port: String(parts.port) } : {}),
     }
     setDraft(next)
-    setSplitNote(raw.trim())
+    setSplitNote(hasSplitParts ? trimmed : null)
     checkDuplicate(parts.host, parts.port ?? port, parts.username ?? username)
     return true
   }
@@ -628,7 +633,9 @@ function SshAddDialogBody({
               spellCheck={false}
               autoComplete="off"
               placeholder={t('sshServers.addDialog.addressPlaceholder')}
-              aria-invalid={(addressTouched && host !== '' && !addressValid) || undefined}
+              aria-invalid={
+                addressScheme || (addressTouched && host !== '' && !addressValid) || undefined
+              }
               onPaste={(event) => {
                 const text = event.clipboardData.getData('text')
                 if (splitAddress(text)) event.preventDefault()
@@ -685,6 +692,10 @@ function SshAddDialogBody({
           <small className="ss-field__ok">
             <Icon icon={CheckmarkCircle02Icon} size={13} />
             {t('sshServers.addDialog.split', { source: splitNote })}
+          </small>
+        ) : addressScheme ? (
+          <small className="ss-field__error" role="alert">
+            {t('sshServers.addDialog.schemeAddress')}
           </small>
         ) : addressTouched && host !== '' && !addressValid ? (
           <small className="ss-field__error" role="alert">

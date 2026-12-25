@@ -21,6 +21,10 @@ const NOTES: ExternalChromeTabChoice = {
   alreadyShared: false,
   ownedByKettu: false,
 }
+const SHARED_NOTES: ExternalChromeTabChoice = {
+  ...NOTES,
+  alreadyShared: true,
+}
 const WORK = {
   instanceId: 'work-1',
   browserName: 'Google Chrome',
@@ -43,23 +47,30 @@ const state = {
   error: null,
 } as unknown as ExternalBrowserSessionState
 
-const browser = { externalChromeTabs: vi.fn(), externalStatus: vi.fn() }
+const browser = {
+  externalChromeTabs: vi.fn(),
+  externalStatus: vi.fn(),
+  externalShareTab: vi.fn(),
+  externalRevokeTab: vi.fn(),
+}
 
 beforeEach(() => {
   applyLanguage('en')
   browser.externalChromeTabs.mockReset()
   browser.externalStatus.mockReset().mockResolvedValue({ extensionInstances: [WORK] })
+  browser.externalShareTab.mockReset().mockResolvedValue(state)
+  browser.externalRevokeTab.mockReset().mockResolvedValue(state)
   Object.assign(window.kettu as unknown as Record<string, unknown>, { browser })
 })
 afterEach(cleanup)
 
-const panel = () =>
+const panel = (override?: Partial<ExternalBrowserSessionState>) =>
   render(
     <TooltipProvider>
       <ExternalBrowserPanel
         sessionId="s1"
         agentName="Codex"
-        state={state}
+        state={{ ...state, ...override } as unknown as ExternalBrowserSessionState}
         onSwitchEngine={() => {}}
       />
     </TooltipProvider>,
@@ -176,5 +187,114 @@ describe('the browser menu when the profiles cannot be read (#10683)', () => {
     await openMenu(view)
     await vi.waitFor(() => expect(alertText()).toContain('gone'))
     expect(document.body.textContent).toContain('Harbor')
+  })
+})
+
+describe('sharing and revoking a Chrome tab when it fails (#11328)', () => {
+  it('keeps the picker open with the failure reason when sharing fails, and retries cleanly', async () => {
+    browser.externalChromeTabs.mockResolvedValue([NOTES])
+    browser.externalShareTab
+      .mockRejectedValueOnce(
+        new Error(
+          "Error invoking remote method 'browser:external-share-tab': ToolFailure: That browser tab is no longer open.",
+        ),
+      )
+      .mockResolvedValueOnce(state)
+
+    await openPicker(panel())
+    await vi.waitFor(() => expect(options()).toHaveLength(1))
+
+    fireEvent.click(document.querySelector('[role="option"]')!)
+    await settle()
+
+    await vi.waitFor(() => expect(alertText()).not.toBeNull())
+    expect(document.querySelector('[role="combobox"]')).not.toBeNull()
+    expect(alertText()).not.toMatch(/ToolFailure|external-share-tab/)
+    expect(alertText()).toMatch(/no longer open/i)
+    expect(document.querySelectorAll('[role="alert"] p')).toHaveLength(2)
+
+    fireEvent.click(button('Try again')!)
+    await settle()
+    await vi.waitFor(() => expect(document.querySelector('[role="combobox"]')).toBeNull())
+    expect(browser.externalShareTab).toHaveBeenCalledTimes(2)
+  })
+
+  it('omits the reason line when sharing fails with an empty message', async () => {
+    browser.externalChromeTabs.mockResolvedValue([NOTES])
+    browser.externalShareTab.mockRejectedValueOnce(new Error(''))
+
+    await openPicker(panel())
+    await vi.waitFor(() => expect(options()).toHaveLength(1))
+    fireEvent.click(document.querySelector('[role="option"]')!)
+    await settle()
+
+    await vi.waitFor(() => expect(alertText()).not.toBeNull())
+    expect(document.querySelectorAll('[role="alert"] p')).toHaveLength(1)
+  })
+
+  it('keeps the picker open with the failure reason when revoking from the picker fails', async () => {
+    browser.externalChromeTabs.mockResolvedValue([SHARED_NOTES])
+    browser.externalRevokeTab.mockRejectedValueOnce(
+      new Error('ToolFailure: Extension request tabs.revoke timed out'),
+    )
+
+    await openPicker(panel())
+    await vi.waitFor(() => expect(options()).toHaveLength(1))
+    fireEvent.click(document.querySelector('[role="option"]')!)
+    await settle()
+
+    await vi.waitFor(() => expect(alertText()).not.toBeNull())
+    expect(document.querySelector('[role="combobox"]')).not.toBeNull()
+    expect(alertText()).not.toMatch(/ToolFailure|tabs\.revoke/)
+    expect(document.querySelectorAll('[role="alert"] p')).toHaveLength(2)
+  })
+
+  it('shows the failure reason in the panel when inline Revoke fails, and clears it on retry', async () => {
+    browser.externalRevokeTab
+      .mockRejectedValueOnce(new Error('ToolFailure: Browser extension is not connected.'))
+      .mockResolvedValueOnce(state)
+
+    panel({
+      tabs: [
+        {
+          id: 't-notes',
+          title: 'Example Notebook',
+          url: 'https://notes.example.com/',
+          owner: 'user',
+          shared: true,
+          attached: true,
+        },
+      ],
+    })
+
+    fireEvent.click(button('Revoke')!)
+    await settle()
+
+    await vi.waitFor(() => expect(alertText()).not.toBeNull())
+    expect(alertText()).not.toContain('ToolFailure')
+    expect(document.querySelectorAll('[role="alert"] p')).toHaveLength(2)
+
+    fireEvent.click(button('Try again')!)
+    await settle()
+    await vi.waitFor(() => expect(alertText()).toBeNull())
+    expect(browser.externalRevokeTab).toHaveBeenCalledTimes(2)
+  })
+
+  it('translates known share errors in zh-CN too', async () => {
+    applyLanguage('zh-CN')
+    browser.externalChromeTabs.mockResolvedValue([NOTES])
+    browser.externalShareTab.mockRejectedValueOnce(
+      new Error('ToolFailure: Internal browser pages cannot be shared with agents.'),
+    )
+
+    const view = panel()
+    fireEvent.click(view.getByText('引入标签'))
+    await settle()
+    await vi.waitFor(() => expect(options()).toHaveLength(1))
+    fireEvent.click(document.querySelector('[role="option"]')!)
+    await settle()
+
+    await vi.waitFor(() => expect(alertText()).toContain('浏览器内部页面无法共享'))
+    expect(alertText()).not.toContain('ToolFailure')
   })
 })
