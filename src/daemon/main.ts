@@ -1032,15 +1032,20 @@ async function until<T>(check: () => Promise<T | null>, ms: number): Promise<T |
 
 async function proxyCli(socket: string, data: string, command: ProxyCliCommand): Promise<number> {
   try {
-    const { text } = await runProxyCommand({
+    const {
+      text,
+      warning,
+      exitCode = 0,
+    } = await runProxyCommand({
       socketPath: socket,
       dataPath: data,
       command,
       env: process.env,
       platform: process.platform,
     })
+    if (warning) process.stderr.write(`kettu: warning: ${warning}\n`)
     out(text)
-    return 0
+    return exitCode
   } catch (error) {
     if (error instanceof ControlError || error instanceof SettingsError) {
       throw new Failure(error.message)

@@ -2,6 +2,7 @@
 // produces for the same work, so a Codex thread reads as it did through codex-acp.
 
 import path from 'node:path'
+import { crlfToLf, encodeOldEol } from '@shared/diff-hunks'
 import { CARRIED_MEDIA_BYTES, type MediaImageType } from '@shared/media'
 import {
   LeadingThinkingStream,
@@ -226,12 +227,22 @@ export function diffHunks(diff: string): ParsedDiffHunk[] | null {
 
 export function fileChangeContent(changes: readonly FileUpdateChange[]): ToolContent[] {
   return changes.flatMap((change): ToolContent[] => {
-    const diff = toLf(change.diff)
+    const diff = crlfToLf(change.diff)
     switch (change.kind.type) {
       case 'add':
         return [{ type: 'diff', path: change.path, oldText: null, newText: diff }]
-      case 'delete':
-        return [{ type: 'diff', path: change.path, oldText: diff, newText: '' }]
+      case 'delete': {
+        const oldEol = encodeOldEol(change.diff)
+        return [
+          {
+            type: 'diff',
+            path: change.path,
+            oldText: diff,
+            newText: '',
+            ...(oldEol ? { oldEol } : {}),
+          },
+        ]
+      }
       default: {
         const target = change.kind.move_path ?? change.path
         const hunks = diffHunks(diff)

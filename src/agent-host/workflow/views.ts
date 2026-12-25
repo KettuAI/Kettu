@@ -106,6 +106,10 @@ export function needsOf(task: TaskRecord): TaskNeed[] {
       stepId: focusStepId,
       reason: tripped.kind,
       rounds: tripped.rounds,
+      ...(tripped.effectiveRounds !== undefined
+        ? { effectiveRounds: tripped.effectiveRounds }
+        : {}),
+      ...(tripped.stoppedRounds !== undefined ? { stoppedRounds: tripped.stoppedRounds } : {}),
       elapsedMs: tripped.elapsedMs,
       limit: tripped.limit,
       maxRounds: task.circuitBreaker.maxRounds,

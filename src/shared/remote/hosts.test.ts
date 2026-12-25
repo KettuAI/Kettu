@@ -74,10 +74,28 @@ describe('parseSshAddress', () => {
       'lin@corp@dev-box',
       '::1',
       'lin@fe80::1%en0',
-      'lin@[::1]:22',
       'ssh://lin@dev-box:2222',
     ]) {
       expect(parseSshAddress({ target })).toEqual({ target })
+    }
+    expect(parseSshAddress({ target: 'lin@[::1]' })).toEqual({ target: 'lin@::1' })
+    expect(parseSshAddress({ target: 'lin@[::1]:22' })).toEqual({
+      target: 'lin@::1',
+      sshPort: 22,
+    })
+    expect(parseSshAddress({ target: '[::1]:2222' })).toEqual({ target: '::1', sshPort: 2222 })
+    expect(parseSshAddress({ target: 'lin@[fe80::1%en0]:2222' })).toEqual({
+      target: 'lin@fe80::1%en0',
+      sshPort: 2222,
+    })
+    expect(parseSshAddress({ target: 'lin@[::1]', sshPort: 2222 })).toEqual({
+      target: 'lin@::1',
+      sshPort: 2222,
+    })
+    expect(parseSshAddress({ target: 'lin@[::1]:22', sshPort: 2222 })).toBeNull()
+    for (const target of ['lin@[::1]:0', 'lin@[::1]:99999', 'lin@[::1]:x', 'lin@[::1]:']) {
+      expect(parseSshAddress({ target }), target).toBeNull()
+      expect(sshTargetProblem(target), target).toBe('port')
     }
     for (const target of [
       '@dev',
@@ -86,6 +104,10 @@ describe('parseSshAddress', () => {
       ':22',
       'lin@:22',
       'lin@[]:22',
+      'lin@[::1]junk',
+      'lin@[::1',
+      'lin@::1]',
+      'lin@[host]:22',
       'ssh://',
       'ssh://@dev',
     ]) {

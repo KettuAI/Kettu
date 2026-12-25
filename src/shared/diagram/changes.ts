@@ -2,8 +2,9 @@
 // names: its pages and their nodes.
 
 import { nodeName } from './drawing'
-import type { Box, Diagram, DiagramEdge, DiagramNode, DiagramPage } from './format'
-import { edgeKeys, isPlaced, parseDiagram } from './format'
+import type { Box, Diagram, DiagramEdge, DiagramNode } from './format'
+import { isPlaced, parseDiagram } from './format'
+import { alignEdges } from './merge'
 
 export interface ChangedNode {
   /** Its page's id, and its own on it. */
@@ -23,8 +24,10 @@ function nodeState(node: DiagramNode): string {
 }
 
 function edgeState(edge: DiagramEdge): string {
-  const { text, route, dashed, arrow, color, fromSide, toSide } = edge
+  const { from, to, text, route, dashed, arrow, color, fromSide, toSide } = edge
   return JSON.stringify([
+    from,
+    to,
     text ?? '',
     route ?? 'elbow',
     dashed ?? false,
@@ -33,12 +36,6 @@ function edgeState(edge: DiagramEdge): string {
     fromSide,
     toSide,
   ])
-}
-
-function edgesOf(page: DiagramPage | undefined): Map<string, DiagramEdge> {
-  if (!page) return new Map()
-  const keys = edgeKeys(page.edges)
-  return new Map(page.edges.map((edge, i) => [keys[i]!, edge]))
 }
 
 /**
@@ -58,17 +55,20 @@ export function changedNodes(before: Diagram, after: Diagram): ChangedNode[] {
       if (!other) change.set(node.id, 'added')
       else if (nodeState(other) !== nodeState(node)) change.set(node.id, 'changed')
     }
-    const oldEdges = edgesOf(old)
-    const newEdges = edgesOf(page)
-    for (const [key, edge] of [...oldEdges, ...newEdges]) {
-      const a = oldEdges.get(key)
-      const b = newEdges.get(key)
-      if (a && b && edgeState(a) === edgeState(b)) continue
+    const oldEdges = old?.edges ?? []
+    const aligned = alignEdges(oldEdges, page.edges)
+    const markEdge = (edge: DiagramEdge): void => {
       const ends = [edge.from, edge.to]
       // An edge to or from a node that came or went says nothing new.
-      if (ends.some((id) => change.get(id) === 'added' || !now.has(id))) continue
+      if (ends.some((id) => change.get(id) === 'added' || !now.has(id))) return
       if (!ends.some((id) => change.has(id))) change.set(edge.from, 'changed')
     }
+    oldEdges.forEach((a, bi) => {
+      const si = aligned.baseToSide.get(bi)
+      if (si === undefined) markEdge(a)
+      else if (edgeState(a) !== edgeState(page.edges[si]!)) markEdge(page.edges[si]!)
+    })
+    for (const si of aligned.added) markEdge(page.edges[si]!)
     for (const node of page.nodes) {
       const kind = change.get(node.id)
       if (kind) out.push({ page: page.id, id: node.id, name: nodeName(node), change: kind })

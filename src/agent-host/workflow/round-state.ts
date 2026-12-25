@@ -1,6 +1,7 @@
 // What a round of a step is, read from its record.
 
 import { stepModeOf, type StepPick } from '@shared/workflow'
+import { HostError, SESSION_CLOSING } from '../errors'
 import { stepOf } from './graph'
 import type { RoundRecord, TaskRecord } from './model'
 
@@ -37,6 +38,30 @@ export function isPickStuck(round: RoundRecord): boolean {
     round.state === 'stuck' &&
     round.picks !== null &&
     (round.stuck?.reason === 'no_pick' || round.stuck?.reason === 'picks_refused')
+  )
+}
+
+/**
+ * Whether `pinStep` should stop and re-queue a stuck round: only recoverable failures whose
+ * pinned target actually changed, never completed rounds gated by `send_back_limit`.
+ */
+export function canTakeOverStuckRound(
+  round: RoundRecord | undefined,
+  resolvedPin: StepPick,
+): round is RoundRecord {
+  return (
+    round !== undefined &&
+    round.stuck?.reason !== 'send_back_limit' &&
+    !samePick(round.by, resolvedPin)
+  )
+}
+
+/** Whether a session send error is a transient busy state rather than a permanent refusal. */
+export function isTransientBusyError(error: unknown): boolean {
+  return (
+    error instanceof HostError &&
+    error.code === 'busy' &&
+    (error.data as { reason?: unknown } | undefined)?.reason !== SESSION_CLOSING
   )
 }
 

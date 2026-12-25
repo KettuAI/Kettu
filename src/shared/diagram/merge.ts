@@ -7,7 +7,6 @@ import {
   type DiagramEdge,
   type DiagramNode,
   type DiagramPage,
-  edgeKeys,
   isPlaced,
 } from './format'
 
@@ -71,6 +70,108 @@ function cleanEdge(edge: DiagramEdge): DiagramEdge {
   if (edge.fromSide !== undefined) out.fromSide = edge.fromSide
   if (edge.toSide !== undefined) out.toSide = edge.toSide
   return out
+}
+
+export type EdgeMatchKind = 'exact' | 'shared' | 'fallback'
+
+export interface EdgeAlignment {
+  baseToSide: Map<number, number>
+  sideToBase: Map<number, number>
+  matchKind: Map<number, EdgeMatchKind>
+  added: number[]
+}
+
+/**
+ * Scores shared explicit (non-default) attributes between two edges with the same endpoints.
+ * Zero means the edges share no distinguishing field beyond `from` and `to`.
+ */
+function sharedFieldScore(a: DiagramEdge, b: DiagramEdge): number {
+  let score = 0
+  if ((a.text ?? '') !== '' && a.text === b.text) score += 8
+  if (a.color !== undefined && a.color === b.color) score += 2
+  if (a.route !== undefined && a.route !== 'elbow' && a.route === b.route) score += 2
+  if (a.dashed && b.dashed) score += 2
+  if (a.arrow !== undefined && a.arrow !== 'end' && a.arrow === b.arrow) score += 2
+  if (a.fromSide !== undefined && a.fromSide === b.fromSide) score += 1
+  if (a.toSide !== undefined && a.toSide === b.toSide) score += 1
+  return score
+}
+
+/**
+ * Aligns edges from `side` back to `base` in memory without adding fields to the file format:
+ * exact content matches first, then shared non-default fields, then order within the same endpoints.
+ */
+export function alignEdges(
+  base: readonly DiagramEdge[],
+  side: readonly DiagramEdge[],
+): EdgeAlignment {
+  const baseToSide = new Map<number, number>()
+  const sideToBase = new Map<number, number>()
+  const matchKind = new Map<number, EdgeMatchKind>()
+  const pair = (bi: number, si: number, kind: EdgeMatchKind): void => {
+    baseToSide.set(bi, si)
+    sideToBase.set(si, bi)
+    matchKind.set(bi, kind)
+  }
+
+  // 1. Exact content match within the same endpoints.
+  side.forEach((sEdge, si) => {
+    if (sideToBase.has(si)) return
+    for (let bi = 0; bi < base.length; bi++) {
+      if (baseToSide.has(bi)) continue
+      if (sameEdge(base[bi]!, sEdge)) {
+        pair(bi, si, 'exact')
+        break
+      }
+    }
+  })
+
+  // 2. Shared non-default fields within the same endpoints (label, color, route, dashed, arrow, sides).
+  const shared: { bi: number; si: number; score: number }[] = []
+  for (let si = 0; si < side.length; si++) {
+    if (sideToBase.has(si)) continue
+    const sEdge = side[si]!
+    for (let bi = 0; bi < base.length; bi++) {
+      if (baseToSide.has(bi)) continue
+      const bEdge = base[bi]!
+      if (bEdge.from !== sEdge.from || bEdge.to !== sEdge.to) continue
+      const score = sharedFieldScore(bEdge, sEdge)
+      if (score > 0) shared.push({ bi, si, score })
+    }
+  }
+  shared.sort((a, b) => b.score - a.score || a.bi - b.bi || a.si - b.si)
+  for (const { bi, si } of shared) {
+    if (baseToSide.has(bi) || sideToBase.has(si)) continue
+    pair(bi, si, 'shared')
+  }
+
+  // 3. Remaining unmatched edges between the same endpoints paired by order.
+  for (let si = 0; si < side.length; si++) {
+    if (sideToBase.has(si)) continue
+    const sEdge = side[si]!
+    for (let bi = 0; bi < base.length; bi++) {
+      if (baseToSide.has(bi)) continue
+      const bEdge = base[bi]!
+      if (bEdge.from !== sEdge.from || bEdge.to !== sEdge.to) continue
+      pair(bi, si, 'fallback')
+      break
+    }
+  }
+
+  const added: number[] = []
+  for (let si = 0; si < side.length; si++) {
+    if (!sideToBase.has(si)) added.push(si)
+  }
+  return { baseToSide, sideToBase, matchKind, added }
+}
+
+function endpointCounts(edges: readonly DiagramEdge[]): Map<string, number> {
+  const counts = new Map<string, number>()
+  for (const edge of edges) {
+    const ends = `${edge.from}>${edge.to}`
+    counts.set(ends, (counts.get(ends) ?? 0) + 1)
+  }
+  return counts
 }
 
 /**
@@ -225,51 +326,88 @@ function mergePage(
   })
   const finalNodeIds = new Set(finalNodes.map((n) => n.id))
 
-  // Merge edges keyed by `edgeKeys` (from>to#n).
-  const keyMap = (edges: readonly DiagramEdge[]): Map<string, DiagramEdge> => {
-    const keys = edgeKeys(edges)
-    return new Map(edges.map((e, i) => [keys[i]!, e]))
+  // Merge edges via in-memory alignment (exact, shared fields, then order) so parallel edges keep
+  // their identities across merges without adding fields to diagram.json.
+  const headAlign = alignEdges(base.edges, head.edges)
+  const incomingAlign = alignEdges(base.edges, incoming.edges)
+  const baseCounts = endpointCounts(base.edges)
+  const headCounts = endpointCounts(head.edges)
+  const incomingCounts = endpointCounts(incoming.edges)
+  const isParallel = (edge: DiagramEdge): boolean => {
+    const ends = `${edge.from}>${edge.to}`
+    return (
+      (baseCounts.get(ends) ?? 0) > 1 ||
+      (headCounts.get(ends) ?? 0) > 1 ||
+      (incomingCounts.get(ends) ?? 0) > 1
+    )
   }
-  const baseEdges = keyMap(base.edges)
-  const headEdges = keyMap(head.edges)
-  const incomingEdges = keyMap(incoming.edges)
 
   const mergedEdges: DiagramEdge[] = []
-  const seenEdges = new Set<string>()
+  const handledBase = new Set<number>()
+  const consumedIncoming = new Set<number>()
   const pushEdge = (edge: DiagramEdge): void => {
     if (finalNodeIds.has(edge.from) && finalNodeIds.has(edge.to)) {
       mergedEdges.push(cleanEdge(edge))
     }
   }
 
-  for (const [key, hEdge] of headEdges) {
-    const bEdge = baseEdges.get(key)
-    const iEdge = incomingEdges.get(key)
-    if (!bEdge) {
-      pushEdge(iEdge && priority === 'incoming' ? iEdge : hEdge)
-      seenEdges.add(key)
+  for (let hi = 0; hi < head.edges.length; hi++) {
+    const hEdge = head.edges[hi]!
+    const bi = headAlign.sideToBase.get(hi)
+    if (bi === undefined) {
+      // Added in head; deduplicate only if incoming added an identical edge.
+      const dupIi = incomingAlign.added.find(
+        (ii) => !consumedIncoming.has(ii) && sameEdge(hEdge, incoming.edges[ii]!),
+      )
+      if (dupIi !== undefined) {
+        consumedIncoming.add(dupIi)
+        pushEdge(priority === 'incoming' ? incoming.edges[dupIi]! : hEdge)
+      } else {
+        pushEdge(hEdge)
+      }
       continue
     }
-    if (!iEdge) {
+
+    handledBase.add(bi)
+    const bEdge = base.edges[bi]!
+    const ii = incomingAlign.baseToSide.get(bi)
+    if (ii === undefined) {
+      // Deleted in incoming: drop unless head modified it.
       if (!sameEdge(bEdge, hEdge)) pushEdge(hEdge)
-      seenEdges.add(key)
       continue
     }
-    if (sameEdge(bEdge, iEdge)) pushEdge(hEdge)
-    else if (sameEdge(bEdge, hEdge)) pushEdge(iEdge)
-    else pushEdge(mergeEdge(bEdge, hEdge, iEdge, priority))
-    seenEdges.add(key)
+
+    consumedIncoming.add(ii)
+    const iEdge = incoming.edges[ii]!
+    if (sameEdge(bEdge, iEdge)) {
+      pushEdge(hEdge)
+    } else if (sameEdge(bEdge, hEdge)) {
+      pushEdge(iEdge)
+    } else if (sameEdge(hEdge, iEdge)) {
+      pushEdge(priority === 'incoming' ? iEdge : hEdge)
+    } else if (
+      isParallel(bEdge) &&
+      headAlign.matchKind.get(bi) === 'fallback' &&
+      incomingAlign.matchKind.get(bi) === 'fallback'
+    ) {
+      // Both sides edited parallel edges between the same endpoints with no shared distinguishing
+      // fields, so keep both rather than risking dropping one side's edit.
+      pushEdge(hEdge)
+      pushEdge(iEdge)
+    } else {
+      pushEdge(mergeEdge(bEdge, hEdge, iEdge, priority))
+    }
   }
 
-  for (const [key, iEdge] of incomingEdges) {
-    if (seenEdges.has(key)) continue
-    const bEdge = baseEdges.get(key)
-    if (!bEdge) {
+  for (let ii = 0; ii < incoming.edges.length; ii++) {
+    if (consumedIncoming.has(ii)) continue
+    const iEdge = incoming.edges[ii]!
+    const bi = incomingAlign.sideToBase.get(ii)
+    if (bi === undefined) {
       pushEdge(iEdge)
-      seenEdges.add(key)
-    } else if (!headEdges.has(key) && !sameEdge(bEdge, iEdge)) {
-      pushEdge(iEdge)
-      seenEdges.add(key)
+    } else if (!handledBase.has(bi)) {
+      // Deleted in head: keep only if incoming modified it.
+      if (!sameEdge(base.edges[bi]!, iEdge)) pushEdge(iEdge)
     }
   }
 
@@ -411,17 +549,16 @@ export function revertHeldNodes(
     // Restore base edges incident to a held node if they were dropped when deleting/changing it,
     // while keeping every user edge that does not conflict with a deleted held node.
     const nextNodeIds = new Set(nextNodes.map((n) => n.id))
-    const localEdgeKeys = new Set(edgeKeys(page.edges))
     const nextEdges = page.edges.filter((e) => nextNodeIds.has(e.from) && nextNodeIds.has(e.to))
     if (basePage) {
-      const baseKeys = edgeKeys(basePage.edges)
+      const aligned = alignEdges(basePage.edges, nextEdges)
       basePage.edges.forEach((edge, i) => {
         const touchesHeld = heldIds.has(edge.from) || heldIds.has(edge.to)
         if (
           touchesHeld &&
           nextNodeIds.has(edge.from) &&
           nextNodeIds.has(edge.to) &&
-          !localEdgeKeys.has(baseKeys[i]!)
+          !aligned.baseToSide.has(i)
         ) {
           nextEdges.push(cleanEdge(edge))
         }
