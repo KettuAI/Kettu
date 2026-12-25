@@ -16,6 +16,10 @@
   min-height: 0;
   flex-direction: column;
 }
+.ks-need-pinned .ui-apc__pending,
+.ks-need-pinned .ui-apc__card {
+  flex: 0 1 auto;
+}
 .ks-need-pinned .ui-apc__head,
 .ks-need-pinned .ui-apc__foot {
   flex: none;
@@ -24,13 +28,28 @@
   padding: 12px;
 }
 .ks-need-pinned .ui-apc__preview {
+  display: flex;
+  flex: 1 1 auto;
+  flex-direction: column;
   min-height: 0;
   max-height: none;
   margin-top: 10px;
+  margin-inline: -2px;
   padding-top: 10px;
-  overscroll-behavior: auto;
+  padding-inline: 2px;
+  padding-bottom: 2px;
+  overflow-y: auto;
+  overscroll-behavior: contain;
 }
 .ks-need-pinned .ui-apc__card > .ui-apc__foot {
   margin-top: 10px;
   padding-top: 10px;
+}
+
+/* Even in a scrolling inspector tab, keep the review body bounded so its footer stays reachable. */
+.ks-need-review:not(.ks-need-pinned) .ui-apc__preview {
+  max-height: min(360px, max(120px, calc(100dvh - 300px)));
+  margin-inline: -2px;
+  padding-inline: 2px;
+  padding-bottom: 2px;
 }
