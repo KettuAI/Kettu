@@ -2955,7 +2955,10 @@ export interface HostContract
     result: void
   }
   // Pins or unpins a sidebar project group globally in the top Pinned section.
-  'projects.pinGroup': { params: { id: string; pinned: boolean }; result: ProjectGroup }
+  'projects.pinGroup': {
+    params: { id: string; pinned: boolean; pinnedAt?: number }
+    result: ProjectGroup
+  }
   // Puts a project just before another of the same host, or last with a null `before`,
   // optionally assigning or clearing its sidebar project group atomically.
   'projects.move': {
