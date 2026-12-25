@@ -470,7 +470,7 @@ function StepDetailBody({
   onOpenNeeds: () => void
   onOpenPin: () => void
 }) {
-  const { t } = useTranslation(['tasks', 'session', 'common'])
+  const { t, i18n } = useTranslation(['tasks', 'session', 'common'])
   const now = useNow()
   const step = view.workflow.steps.find((s) => s.id === stepId) ?? view.workflow.steps[0]
   const summary = step ? view.steps.find((s) => s.id === step.id) : undefined
@@ -766,6 +766,17 @@ function StepDetailBody({
                 {t('inspector.reassign')}
               </Button>
             )}
+          </div>
+        )}
+        {round?.missingTools && round.missingTools.length > 0 && (
+          <div className="rounded-lg bg-[color-mix(in_srgb,var(--attention)_11%,transparent)] px-2.5 py-2 text-small text-(--attention)">
+            {t('inspector.toolsNotCarried', {
+              host: round.hostName ?? remoteHost ?? round.hostId ?? '',
+              names: new Intl.ListFormat(i18n.language, { type: 'conjunction' }).format(
+                round.missingTools,
+              ),
+              count: round.missingTools.length,
+            })}
           </div>
         )}
         {hasBreaker && breakerParts.length > 0 && (

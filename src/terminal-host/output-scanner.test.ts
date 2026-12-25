@@ -59,4 +59,31 @@ describe('OutputScanner private modes', () => {
     scanner.scan('title\x07')
     expect(scanner.title).toBe('my title')
   })
+
+  it('tracks primary OSC 133 A/B prompt marks across chunk splits and ignores continuation prompts', () => {
+    for (const seq of [
+      '\x1b]133;A\x07',
+      '\x1b]133;A;k=i\x07',
+      '\x1b]133;A\x1b\\',
+      '\x1b]133;B\x1b\\',
+    ]) {
+      for (let at = 0; at <= seq.length; at++) {
+        const scanner = new OutputScanner()
+        scanner.scan(seq.slice(0, at))
+        scanner.scan(seq.slice(at))
+        expect(scanner.promptSeq, `${JSON.stringify(seq)} cut at ${at}`).toBe(1)
+      }
+    }
+
+    const scanner = new OutputScanner()
+    // Secondary/continuation prompts (PS2) and right prompts must not count as primary prompts.
+    scanner.scan('\x1b]133;A;k=s\x07> \x1b]133;B\x07')
+    scanner.scan('\x1b]133;A;k=c\x1b\\> \x1b]133;B\x1b\\')
+    scanner.scan('\x1b]133;A;k=r\x07right')
+    expect(scanner.promptSeq).toBe(0)
+
+    // Returning to a primary prompt increments promptSeq again.
+    scanner.scan('\x1b]133;D;0\x07\x1b]133;A\x07% \x1b]133;B\x07')
+    expect(scanner.promptSeq).toBe(2)
+  })
 })

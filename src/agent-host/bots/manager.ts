@@ -5113,6 +5113,13 @@ export class BotManager {
     return this.bots.get(botId)
   }
 
+  /** Workspace directories of local Bots, so terminals can open there as soon as a Bot exists. */
+  workspacePaths(): string[] {
+    return [...this.bots.values()]
+      .filter((bot) => !bot.relocatedTo && !bot.external)
+      .map((bot) => this.storage.workspaceDir(bot.id))
+  }
+
   /** Whether `botId` is an active (non-relocated) Bot owned by this host for config sync. */
   async hasSyncableBot(botId: string): Promise<boolean> {
     await this.load()

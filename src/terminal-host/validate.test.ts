@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest'
+import { splitTerminalInput } from '@shared/terminal-input'
 import { ValidationError, validators } from './validate'
 
 describe('terminal request validators', () => {
@@ -44,6 +45,20 @@ describe('terminal request validators', () => {
     })
     expect(validators['terminals.ack']({ id: 't', chars: 5000 })).toEqual({ id: 't', chars: 5000 })
     expect(validators['terminals.detach']({ id: 't' })).toEqual({ id: 't' })
+
+    // Every chunk produced by splitTerminalInput for oversized pastes passes host validation.
+    for (const payload of [
+      'x'.repeat(70 * 1024),
+      '中'.repeat(25_000),
+      `\x1b[200~${'😀'.repeat(17_000)}\x1b[201~`,
+    ]) {
+      for (const chunk of splitTerminalInput(payload)) {
+        expect(validators['terminals.input']({ id: 't', data: chunk })).toEqual({
+          id: 't',
+          data: chunk,
+        })
+      }
+    }
   })
 
   it.each([

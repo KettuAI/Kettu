@@ -43,6 +43,7 @@ import {
   type StepMode,
   type StepOutput,
   type StepPermissionCap,
+  type StepPick,
   type TaskEnd,
   type Workflow,
   type WorkflowFormat,
@@ -1124,11 +1125,12 @@ export function parseWorkflow(source: string, log?: LogFn): WorkflowRead {
 export function toolProblems(
   workflow: Workflow,
   known: { mcp: ReadonlySet<string>; skills: ReadonlySet<string> },
+  pins?: Record<string, StepPick>,
 ): WorkflowProblem[] {
   const problems: WorkflowProblem[] = []
   workflow.steps.forEach((step, index) => {
-    // 远端步骤运行在另一台主机上，不在本机强校验其所需工具是否安装于本机。
-    if (step.host && !isLocalHostAlias(step.host)) return
+    const targetHost = pins?.[step.id]?.host ?? step.host
+    if (targetHost && !isLocalHostAlias(targetHost)) return
     for (const kind of ['mcp', 'skills'] as const) {
       step.tools[kind].forEach((name, i) => {
         if (!known[kind].has(name) && !marketToolRef(kind === 'mcp' ? 'mcp' : 'skill', name)) {
