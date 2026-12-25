@@ -20,7 +20,6 @@ import {
   isPortableAgent,
   normalizeLocalCustomSkillId,
   withLocalAgentIds,
-  withLocalAgents,
   type HostConfigSyncBridge,
   type HostSyncApplyRequest,
   type HostSyncBotPersonaItem,
@@ -58,6 +57,13 @@ import {
   type SyncRestoreContext,
 } from './manager'
 import { computeSyncChecksum } from './merge'
+import {
+  applySyncedCustomSkillUpserts,
+  applySyncedMcpServerUpserts,
+  applySyncedSkillRefUpserts,
+  type PendingMcpServerUpsert,
+  type PendingSkillRefUpsert,
+} from './market-apply'
 import {
   applyPortableSettings,
   exportPortableWorkspace,
@@ -289,46 +295,6 @@ function mergeSyncedRelayOrder(
     }
   }
   return merged
-}
-
-/**
- * The name to show that a kept skill has on this device. It is not synced, since a version that
- * does not know it would send the skill back without it.
- */
-function localDisplayName(
-  list: readonly MarketSkill[],
-  id: string,
-  name: string,
-): Pick<MarketSkill, 'displayName'> {
-  const displayName = list.find((skill) => skill.id === id && skill.name === name)?.displayName
-  return displayName === undefined ? {} : { displayName }
-}
-
-/**
- * Updates or appends a market entry by stable id. Returns false without modifying the list when
- * another local entry already uses the same name so settings validation does not fail the batch.
- */
-function upsertMarketEntryById<T extends Pick<MarketServer, 'id' | 'name' | 'agents'>>(
-  list: T[],
-  entry: T,
-  kind: 'mcp' | 'skill',
-  log?: DesktopLocalSyncLogger,
-): boolean {
-  const existingIdx = list.findIndex((item) => item.id === entry.id)
-  const nameConflict = list.find((item) => item.id !== entry.id && item.name === entry.name)
-  if (nameConflict) {
-    log?.warn(
-      `Skipped synced ${kind} "${entry.id}" because name "${entry.name}" conflicts with local "${nameConflict.id}"`,
-    )
-    return false
-  }
-  const existing = list[existingIdx]
-  if (existing) {
-    list[existingIdx] = { ...entry, agents: withLocalAgents(entry.agents, existing.agents) }
-  } else {
-    list.push(entry)
-  }
-  return true
 }
 
 /** 读取指定目录下的纯文本 Markdown 文件作为命令或角色条目。 */
@@ -913,14 +879,8 @@ export class DesktopLocalSyncAdapter implements LocalSyncAdapter {
     let nextDisabledBuiltinSkills: string[] | null = null
     let nextKettuMcp: SettingsPatch['mcp'] | null = null
     let workflowsTouched = false
-    const mcpServerUpserts: Array<{
-      itemId: string
-      item: Extract<PortableMcpItem, { kind: 'server' }>
-    }> = []
-    const skillRefUpserts: Array<{
-      itemId: string
-      item: Extract<PortableSkillItem, { kind: 'ref' }>
-    }> = []
+    const mcpServerUpserts: PendingMcpServerUpsert[] = []
+    const skillRefUpserts: PendingSkillRefUpsert[] = []
     const themeUpserts: Array<{
       itemId: string
       item: Exclude<PortableThemeItem, { kind: 'tweak' }>
@@ -1710,190 +1670,41 @@ export class DesktopLocalSyncAdapter implements LocalSyncAdapter {
       }
     }
 
-    // Apply MCP server and skill ref upserts after deletes so replacements in the same batch
-    // succeed immediately, and report name_conflict explicitly so skipped items stay pendingApply.
-    for (const { itemId, item: mcpItem } of mcpServerUpserts) {
-      const list = ensureMcpServers()
-      const existing = list.find((item) => item.id === mcpItem.id)
-      const nextEntry: MarketServer = {
-        id: mcpItem.id,
-        name: mcpItem.name,
-        title: mcpItem.title,
-        source: mcpItem.source,
-        version: mcpItem.version,
-        spec: structuredClone(mcpItem.spec),
-        agents: mcpItem.agents === 'all' ? 'all' : [...mcpItem.agents],
-        on: mcpItem.on,
-        ...(mcpItem.run !== undefined ? { run: structuredClone(mcpItem.run) } : {}),
-        ...(mcpItem.toolsOff !== undefined ? { toolsOff: [...mcpItem.toolsOff] } : {}),
-        ...(existing?.projects !== undefined
-          ? { projects: structuredClone(existing.projects) }
-          : {}),
-        ...(existing?.importedFrom !== undefined
-          ? { importedFrom: structuredClone(existing.importedFrom) }
-          : {}),
-        ...(existing?.importedWith !== undefined
-          ? { importedWith: structuredClone(existing.importedWith) }
-          : {}),
-        ...(mcpItem.terminal !== undefined ? { terminal: mcpItem.terminal } : {}),
-      }
-      if (upsertMarketEntryById(list, nextEntry, 'mcp', this.deps.log)) {
-        mcpServersMutated = true
-      } else {
-        upsertOutcomes.push({
-          domain: 'mcp',
-          itemId,
-          status: 'failed',
-          reason: 'name_conflict',
-        })
-      }
+    if (
+      applySyncedMcpServerUpserts({
+        upserts: mcpServerUpserts,
+        ensureList: ensureMcpServers,
+        outcomes: upsertOutcomes,
+        log: this.deps.log,
+      })
+    ) {
+      mcpServersMutated = true
     }
 
-    for (const { itemId, item: skillItem } of skillRefUpserts) {
-      const list = ensureSkillRefs()
-      const nextEntry: MarketSkill = {
-        id: skillItem.id,
-        name: skillItem.name,
-        ...localDisplayName(list, skillItem.id, skillItem.name),
-        description: skillItem.description,
-        source: skillItem.source,
-        origin: skillItem.origin,
-        version: skillItem.version,
-        agents: skillItem.agents === 'all' ? 'all' : [...skillItem.agents],
-        on: skillItem.on,
-      }
-      if (upsertMarketEntryById(list, nextEntry, 'skill', this.deps.log)) {
-        skillRefsMutated = true
-      } else {
-        upsertOutcomes.push({
-          domain: 'skills',
-          itemId,
-          status: 'failed',
-          reason: 'name_conflict',
-        })
-      }
+    if (
+      applySyncedSkillRefUpserts({
+        upserts: skillRefUpserts,
+        ensureList: ensureSkillRefs,
+        outcomes: upsertOutcomes,
+        log: this.deps.log,
+      })
+    ) {
+      skillRefsMutated = true
     }
 
     // 阶段 1：先经 agent-host 将自建纯文本 Skill 原子落盘，再把指向本机托管目录的元数据写入设置，
     // 确保 host:settings 推送到达时磁盘目录已就绪，且不产生悬空路径。
-    let customSkillsTouched = false
-    if (customSkillUpserts.length > 0) {
-      if (!this.deps.agentHost) {
-        this.deps.log?.warn(
-          `Skipped ${customSkillUpserts.length} synced custom skill(s) because agent-host bridge is unavailable`,
-        )
-        for (const itemId of customSkillUpsertIds) {
-          upsertOutcomes.push({
-            domain: 'skills',
-            itemId,
-            status: 'failed',
-            reason: 'agent_host_unavailable',
-          })
-        }
-      } else {
-        // Filter out name-conflicting custom skills before writing files on agent-host so no
-        // orphaned managed folders are left behind and pendingApply blocks false DELETE tombstones.
-        const currentSkills = nextSkillRefs ?? current.marketplace.skills
-        const pendingCustomSkillUpserts: HostSyncCustomSkillItem[] = []
-        const pendingCustomSkillUpsertIds: string[] = []
-        const pendingCustomSkillNames = new Map<string, string>()
-        for (let i = 0; i < customSkillUpserts.length; i++) {
-          const skill = customSkillUpserts[i]!
-          const itemId = customSkillUpsertIds[i]!
-          const localId = normalizeLocalCustomSkillId(skill.id)
-          const existingConflict = currentSkills.find(
-            (item) => item.id !== localId && item.id !== skill.id && item.name === skill.name,
-          )
-          const batchConflictId = pendingCustomSkillNames.get(skill.name)
-          const conflictId =
-            existingConflict?.id ??
-            (batchConflictId && batchConflictId !== localId ? batchConflictId : null)
-          if (conflictId) {
-            this.deps.log?.warn(
-              `Skipped synced skill "${localId}" because name "${skill.name}" conflicts with local "${conflictId}"`,
-            )
-            upsertOutcomes.push({
-              domain: 'skills',
-              itemId,
-              status: 'failed',
-              reason: 'name_conflict',
-            })
-            continue
-          }
-          pendingCustomSkillNames.set(skill.name, localId)
-          pendingCustomSkillUpserts.push(skill)
-          pendingCustomSkillUpsertIds.push(itemId)
-        }
-        if (pendingCustomSkillUpserts.length > 0) {
-          const stage1 = await this.deps.agentHost
-            .applyChanges({ customSkillUpserts: pendingCustomSkillUpserts })
-            .catch((error: unknown) => {
-              this.deps.log?.warn(`Failed to write synced custom skills: ${errorMessage(error)}`)
-              return null
-            })
-          if (!stage1) {
-            this.deps.log?.warn(
-              'agent-host unavailable while writing custom skills; skipped metadata update',
-            )
-            for (const itemId of pendingCustomSkillUpsertIds) {
-              upsertOutcomes.push({
-                domain: 'skills',
-                itemId,
-                status: 'failed',
-                reason: 'agent_host_unavailable',
-              })
-            }
-          } else {
-            for (const warning of stage1.warnings) this.deps.log?.warn(warning)
-            const stage1Outcomes = stage1.outcomes?.customSkillUpserts
-            const outcomeByOriginalId = new Map<string, SyncApplyItemOutcome>()
-            const outcomeByLocalId = new Map<string, SyncApplyItemOutcome>()
-            for (let i = 0; i < pendingCustomSkillUpsertIds.length; i++) {
-              const skill = pendingCustomSkillUpserts[i]!
-              const outcome = stage1Outcomes?.[i]
-              const recorded: SyncApplyItemOutcome = {
-                domain: 'skills',
-                itemId: pendingCustomSkillUpsertIds[i]!,
-                status: outcome?.status ?? 'applied',
-                ...(outcome?.reason ? { reason: outcome.reason } : {}),
-              }
-              upsertOutcomes.push(recorded)
-              outcomeByOriginalId.set(skill.id, recorded)
-              outcomeByLocalId.set(normalizeLocalCustomSkillId(skill.id), recorded)
-            }
-            if (stage1.appliedCustomSkills.length > 0) {
-              const list = ensureSkillRefs()
-              for (const applied of stage1.appliedCustomSkills) {
-                const entry: MarketSkill = {
-                  id: applied.id,
-                  name: applied.name,
-                  ...localDisplayName(list, applied.id, applied.name),
-                  description: applied.description,
-                  source: 'local',
-                  origin: applied.managedDir,
-                  version: null,
-                  agents: applied.agents === 'all' ? 'all' : [...applied.agents],
-                  on: applied.on,
-                }
-                if (upsertMarketEntryById(list, entry, 'skill', this.deps.log)) {
-                  skillRefsMutated = true
-                  customSkillsTouched = true
-                } else {
-                  const recorded =
-                    (applied.originalId
-                      ? outcomeByOriginalId.get(applied.originalId)
-                      : undefined) ?? outcomeByLocalId.get(applied.id)
-                  if (recorded) {
-                    recorded.status = 'failed'
-                    recorded.reason = 'name_conflict'
-                  }
-                }
-              }
-            }
-          }
-        }
-      }
-    }
+    const customSkillRes = await applySyncedCustomSkillUpserts({
+      upserts: customSkillUpserts,
+      itemIds: customSkillUpsertIds,
+      currentSkills: nextSkillRefs ?? current.marketplace.skills,
+      ensureList: ensureSkillRefs,
+      agentHost: this.deps.agentHost,
+      outcomes: upsertOutcomes,
+      log: this.deps.log,
+    })
+    if (customSkillRes.mutated) skillRefsMutated = true
+    const customSkillsTouched = customSkillRes.touched
 
     // 阶段 2：先提交主进程配置（settings / mcp / skills / themes / sshVault），
     // 避免与阶段 3 中 PluginsService.editSettings 修改 marketplace 发生覆写竞态。
