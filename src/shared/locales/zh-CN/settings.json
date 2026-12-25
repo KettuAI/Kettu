@@ -2780,7 +2780,8 @@
       "stopSkipping": "取消跳过",
       "skippedNote": "已跳过，有更新的版本时再提醒",
       "skippedVersion": "已跳过 {{version}}",
-      "skippedInstalls": "已跳过，但系统已准备好这个更新，退出 Kettu 时仍会安装"
+      "skippedInstalls": "已跳过，但系统已准备好这个更新，退出 Kettu 时仍会安装",
+      "discardedInstalls": "系统已准备好 {{version}}，无法撤销，退出 Kettu 时仍会安装"
     },
     "channel": {
       "name": "更新模式",

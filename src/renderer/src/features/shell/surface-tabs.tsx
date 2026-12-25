@@ -147,6 +147,7 @@ import {
 import {
   createTerminal,
   forgetTerminal,
+  isRunningTerminal,
   killTerminal,
   renameTerminal,
   showTerminal,
@@ -839,8 +840,7 @@ function selectSurface(panel: string, item: Pick<SurfaceItem, 'kind' | 'id' | 'k
 
 /** Whether closing the tab ends something that runs, which asks first. */
 function endsRun(item: SurfaceItem): boolean {
-  const terminal = item.terminal
-  return !!terminal && !terminal.stale && terminal.busy && terminal.exitCode === null
+  return !!item.terminal && isRunningTerminal(item.terminal)
 }
 
 /**

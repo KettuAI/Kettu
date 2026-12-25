@@ -1,4 +1,4 @@
-import { useState, type ReactNode } from 'react'
+import { useEffect, useRef, useState, type ReactNode } from 'react'
 import {
   Clock01Icon,
   GithubIcon,
@@ -224,7 +224,7 @@ export function UpdateRow({
       if (justChecked || state.checkedAt) {
         title = (
           <>
-            {justChecked && (
+            {justChecked && !status.discardedInstallsOnQuit && (
               <span className="k-ok">
                 <Icon icon={Tick02Icon} size={14} />
               </span>
@@ -383,6 +383,16 @@ export function UpdateRow({
         <ControlError error={error} />
         {action && <span className="ui-sg-control">{action}</span>}
       </div>
+      {status.discardedInstallsOnQuit && (
+        <div className="k-beta-inline-note" role="status">
+          <Icon icon={InformationCircleIcon} size={13} />
+          <span>
+            {t('about.updates.discardedInstalls', {
+              version: status.discardedInstallsOnQuit,
+            })}
+          </span>
+        </div>
+      )}
       {showBeta && <BetaVerificationWell />}
     </>
   )
@@ -419,6 +429,7 @@ export function ReleaseChannelRow() {
   const cloudOff = useCloudOffHere()
   const [apply, error] = useApply()
   const [switchedBackVersion, setSwitchedBackVersion] = useState<string | null>(null)
+  const pendingStableWarnRef = useRef(false)
 
   const runningActiveBeta = beta?.status?.isActiveBeta === true
   const currentVersion = beta?.status?.version || updateStatus?.current || beta?.version || ''
@@ -432,8 +443,18 @@ export function ReleaseChannelRow() {
   const showNonDowngradeNote =
     channel === 'stable' && (runningActiveBeta || switchedBackVersion !== null) && currentVersion
 
+  const discardedInstalls = updateStatus?.discardedInstallsOnQuit
+  useEffect(() => {
+    if (!pendingStableWarnRef.current || channel !== 'stable' || !discardedInstalls) return
+    pendingStableWarnRef.current = false
+    toast(t('about.updates.discardedInstalls', { version: discardedInstalls }), undefined, {
+      tone: 'warning',
+    })
+  }, [channel, discardedInstalls, t])
+
   const handleChange = (next: ChannelChoice): void => {
     const leavingBeta = channel === 'beta' && next === 'stable' && runningActiveBeta
+    pendingStableWarnRef.current = channel === 'beta' && next === 'stable'
     if (leavingBeta && currentVersion) {
       setSwitchedBackVersion(currentVersion)
     } else if (next === 'beta') {
