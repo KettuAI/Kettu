@@ -12882,7 +12882,7 @@ export class AgentHost {
         )
       },
       'artifacts.setParams': (params) => artifacts.setParams(params),
-      ...unsavedHandlers(artifacts),
+      ...unsavedHandlers(artifacts, this.artifactTypes),
       'artifacts.runtime': ({ artifactId, message, stream }, { portId, device }) => {
         // A window's frames reach the runtime through main; only a device's remote host relays.
         if (!device) {

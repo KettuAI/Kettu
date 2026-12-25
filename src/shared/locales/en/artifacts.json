@@ -432,9 +432,9 @@
           "edit": "Type into cells and formulas, format and sort. Every pause saves a version."
         },
         "diagram": {
-          "view": "Look around the diagram; click a node to see what leads to it and on from it.",
-          "comment": "Click a node, or drag over several, to pin a comment.",
-          "edit": "Add, move and change nodes. Every pause saves a version."
+          "view": "Look around the diagram; click a step to see what leads to it and on from it.",
+          "comment": "Click a step, or drag over several, to pin a comment.",
+          "edit": "Add, move and connect steps. Every pause saves a version."
         },
         "document": {
           "edit": "Type straight into the document. Every pause saves a version you can undo.",
@@ -1625,15 +1625,220 @@
     }
   },
   "diagram": {
-    "contents": "Pages and nodes",
-    "search": "Find a node",
-    "find": "Find a node…",
-    "noMatch": "No nodes match “{{query}}”",
+    "contents": "Pages and steps",
+    "search": "Find a step",
+    "find": "Find a step…",
+    "noMatch": "No steps match “{{query}}”",
     "noChanged": "Nothing changed since you last looked",
-    "noComments": "No node has comments",
-    "empty": "No nodes",
-    "nodes_one": "{{count}} node",
-    "nodes_other": "{{count}} nodes"
+    "noComments": "No step has comments",
+    "empty": "No steps yet",
+    "nodes_one": "{{count}} step",
+    "nodes_other": "{{count}} steps",
+    "edit": {
+      "tools": {
+        "select": "Select",
+        "hand": "Hand"
+      },
+      "shapes": {
+        "step": "Step",
+        "decision": "Decision",
+        "start-end": "Start / End",
+        "data": "Data",
+        "text": "Text",
+        "note": "Note",
+        "lane": "Swimlane"
+      },
+      "defaults": {
+        "step": "Step",
+        "decision": "Decision?",
+        "start-end": "Start",
+        "data": "Data",
+        "text": "Text",
+        "note": "Note",
+        "lane": "Lane"
+      },
+      "colors": {
+        "default": "Default",
+        "gray": "Gray",
+        "blue": "Blue",
+        "green": "Green",
+        "amber": "Amber",
+        "red": "Red",
+        "violet": "Violet"
+      },
+      "shape": "Shape",
+      "changeShape": "Change shape",
+      "color": "Color",
+      "editText": "Edit text",
+      "duplicate": "Duplicate",
+      "selectConnected": "Select connected",
+      "delete": "Delete",
+      "selectionTools": "Selection tools",
+      "addHere": "Add here",
+      "addPage": "New page",
+      "newPageName": "Page {{number}}",
+      "portHint": "Click to add next step, drag to connect",
+      "tidy": "Tidy",
+      "tidyDown": "Top to bottom",
+      "tidyRight": "Left to right",
+      "tidyLanes": "Tidy swimlanes",
+      "mermaid": "Mermaid source",
+      "mermaidShort": "Mermaid",
+      "align": {
+        "label": "Align",
+        "left": "Align left",
+        "centerX": "Center horizontally",
+        "top": "Align top",
+        "centerY": "Center vertically",
+        "distributeX": "Distribute horizontally",
+        "distributeY": "Distribute vertically"
+      },
+      "edge": {
+        "tools": "Connection tools",
+        "label": "Label",
+        "addLabel": "Add label",
+        "editLabel": "Edit label",
+        "labelPlaceholder": "Connection label…",
+        "route": "Line style",
+        "routes": {
+          "elbow": "Elbow",
+          "curve": "Curve",
+          "line": "Straight"
+        },
+        "dashed": "Dashed",
+        "arrow": "Arrow",
+        "arrows": {
+          "end": "One way",
+          "both": "Two way",
+          "none": "No arrow"
+        },
+        "reverse": "Reverse direction",
+        "rewireHint": "Drag to reconnect",
+        "alreadyConnected": "Already connected"
+      },
+      "props": {
+        "title": "Properties",
+        "none": "Select a step or connection to inspect or change its properties.",
+        "multiCount": "{{count}} selected",
+        "position": "Position and size"
+      },
+      "deletedOne": "Deleted “{{name}}”",
+      "deletedMany": "Deleted {{count}} items",
+      "deletedEdge": "Deleted connection",
+      "heldTitle": "{{agent}} is writing this step",
+      "heldBody": "Wait for the turn to finish before changing it. You can still edit other steps.",
+      "heldMove": "An agent is writing this step — edit other steps while it finishes.",
+      "heldDelete": "Skipped steps currently being written by an agent.",
+      "heldRefused": "That step is being written by an agent right now.",
+      "mermaidCard": {
+        "title": "Mermaid",
+        "copy": "Copy",
+        "copied": "Copied",
+        "hint": "Edit here — the diagram updates live",
+        "placeholder": "flowchart LR\n  A[Start] --> B[Next step]",
+        "errorLine": "Line {{line}}: {{message}}",
+        "keptHint": "Diagram stays on the last valid version until fixed.",
+        "summary": "{{steps}} steps · {{edges}} connections",
+        "summaryWithNotes": "{{steps}} steps · {{edges}} connections · {{notes}} notes kept",
+        "readOnly": "Switch to Edit to change this",
+        "messages": {
+          "too_long": "Text exceeds {{max}} characters",
+          "empty": "Start with a line such as flowchart LR",
+          "not_flowchart": "Start with flowchart or graph, couldn't read “{{got}}”",
+          "bad_direction": "Direction {{direction}} must be LR, RL, TB, TD, or BT",
+          "too_many": "A page holds at most {{nodes}} steps and {{edges}} connections",
+          "unclosed_subgraph": "Swimlane {{id}} is missing an end line",
+          "no_nodes": "No steps in this flowchart yet",
+          "label_too_long": "Text exceeds {{max}} characters",
+          "expected_node": "Expected a step at “{{seen}}”",
+          "expected_node_end": "Expected a step at the end of the line",
+          "bad_id": "Step ids use 1–64 letters, digits, _ or -",
+          "reserved_end": "A step id cannot be named end",
+          "bad_id_chars": "Id at “{{seen}}” can only use letters, digits, _ or -",
+          "unclosed_attrs": "{{id}}@{ is missing a closing }",
+          "unclosed_quote": "Quote in {{id}} is not closed",
+          "unclosed_bracket": "{{id}}{{open}} is missing {{close}}",
+          "expected_class": "Expected a style name after :::",
+          "bad_attrs": "Couldn't read @{ {{body}} }; use @{ shape: rect, label: \"…\" }",
+          "expected_arrow": "Expected a connection arrow such as --> at “{{seen}}”",
+          "unclosed_arrow": "Incomplete arrow at “{{seen}}” (e.g. -->)",
+          "nested_subgraph": "Nested swimlanes aren't supported",
+          "duplicate_subgraph": "Swimlane {{id}} is listed twice; give each its own id",
+          "trailing_after_end": "Unexpected “{{seen}}” after end",
+          "stray_end": "This end has no matching swimlane",
+          "bad_subgraph_direction": "direction accepts LR, RL, TB, or BT",
+          "bad_class_syntax": "Write class as: class A,B green",
+          "class_unknown_node": "class references {{id}}, which isn't defined above",
+          "markdown_label": "Markdown formatting kept as plain text",
+          "html_label": "HTML tags removed, text kept",
+          "unknown_class": "Skipped style {{name}} (use colors such as A:::green)",
+          "bracket_shape": "Shown using the closest matching shape",
+          "unknown_shape": "Shape {{value}} shown as a step",
+          "unknown_attr": "Skipped {{key}} inside @{ }",
+          "thick_arrow": "Thick connection shown as a regular line",
+          "circle_cross_arrow": "Circle/cross ends shown as arrowheads",
+          "hidden_link": "Hidden link (~~~) skipped",
+          "subgraph_direction": "Per-swimlane direction skipped",
+          "class_def": "classDef skipped (color steps with A:::green)",
+          "style": "style skipped (color steps with A:::green)",
+          "link_style": "linkStyle skipped",
+          "click": "click skipped (links and scripts aren't supported)",
+          "acc": "{{word}} skipped",
+          "directive": "%%{ }%% theme settings skipped; diagram follows app theme",
+          "front_matter": "Only title is read from front matter"
+        }
+      },
+      "empty": {
+        "heading": "Where to start",
+        "templates": {
+          "flow": "Flowchart",
+          "lane": "Swimlanes",
+          "mind": "Mind map",
+          "arch": "Architecture"
+        },
+        "words": {
+          "flow": {
+            "start": "Start",
+            "step": "Step",
+            "check": "Condition?",
+            "done": "Done",
+            "revise": "Revise",
+            "yes": "Yes",
+            "no": "No"
+          },
+          "lane": {
+            "requester": "Requester",
+            "handler": "Handler",
+            "reviewer": "Reviewer",
+            "submit": "Submit",
+            "handle": "Process",
+            "approve": "Approved?",
+            "done": "Done",
+            "pass": "Yes",
+            "return": "Return"
+          },
+          "mind": {
+            "topic": "Topic",
+            "first": "Branch 1",
+            "second": "Branch 2",
+            "third": "Branch 3",
+            "detail1": "Detail 1",
+            "detail2": "Detail 2"
+          },
+          "arch": {
+            "client": "Client",
+            "gateway": "Gateway",
+            "serviceA": "Service A",
+            "serviceB": "Service B",
+            "database": "Database"
+          }
+        },
+        "askAgent": "Ask {{agent}} to draw",
+        "askGeneric": "Ask an agent to draw",
+        "pasteMermaid": "Paste Mermaid",
+        "drawBlank": "Draw from scratch"
+      }
+    }
   },
   "diagramPicker": {
     "title": "Insert diagram",
