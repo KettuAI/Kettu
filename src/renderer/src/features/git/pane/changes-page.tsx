@@ -26,7 +26,7 @@ import {
   isLocalProject,
   showFileInManager,
 } from '@renderer/features/files/operations'
-import { Diff } from '@renderer/features/session/markdown'
+import { FilesDiff } from '@renderer/features/files/files-diff'
 import { Glyph } from '@renderer/features/shell/glyph'
 import { fileManagerName } from '@renderer/lib/platform'
 import { cn } from '@renderer/lib/utils'
@@ -73,6 +73,7 @@ import {
   toggledMany,
 } from './commit-selection'
 import { prepareInlineDiff, pruneExpandedPaths, toggleExpandedPath } from './inline-diff-model'
+import { useInlineFileDiff } from './use-inline-file-diff'
 import { isFileTouchedBySession } from './session-changes'
 
 const NO_PATHS: readonly string[] = []
@@ -795,6 +796,7 @@ function InlineDiff({
   const { t } = useTranslation('git')
   const { data, error, retry } = useFileDiff(status.projectPath, file, true)
   const view = useMemo(() => prepareInlineDiff(file, data, error), [file, data, error])
+  const fileDiff = useInlineFileDiff(file, view, data?.newText === null)
 
   let body
   if (view.kind === 'loading') {
@@ -819,7 +821,7 @@ function InlineDiff({
         </div>
       </div>
     )
-  } else if (view.kind !== 'diff') {
+  } else if (view.kind !== 'diff' || !fileDiff) {
     const message =
       view.kind === 'binary'
         ? t('pane.changes.binary')
@@ -879,15 +881,12 @@ function InlineDiff({
           </div>
         )}
         <div data-inline-diff-scroll="" className="max-h-88 overflow-auto overscroll-contain">
-          <Diff
-            path={file.path}
-            oldPath={file.oldPath}
-            oldText={view.oldText}
-            newText={view.newText}
-            patch={view.patch}
-            overflow="scroll"
-            layout="unified"
-            className="git-inline-diff"
+          <FilesDiff
+            fileDiff={fileDiff}
+            diffStyle="unified"
+            selectable={false}
+            twoNumbers={false}
+            className="kg-preview-diff"
           />
         </div>
         {(view.partial || view.truncated) && (

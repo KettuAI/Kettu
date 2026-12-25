@@ -1625,7 +1625,8 @@
   font-weight: var(--weight-semibold);
 }
 
-.kg-det__preview .files-diff.kg-det__diff {
+/* The preview under a changed file and the one beside a commit share the content surface. */
+.files-diff.kg-preview-diff {
   --diffs-light-bg: var(--bg-app);
   --diffs-dark-bg: var(--bg-app);
   --diffs-bg-separator-override: var(--git-bar);
