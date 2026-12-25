@@ -14,8 +14,7 @@ const UNSUPPORTED_SYSTEMD_ENV_DIRECTIVES = new Set([
 ])
 
 export type ParsedServiceEnv =
-  | { ok: true; env: Record<string, string> }
-  | { ok: false; reason: string }
+  { ok: true; env: Record<string, string> } | { ok: false; reason: string }
 
 /** Formats a `NAME=VALUE` entry for systemd `Environment=` (`%` is a specifier; `$` is literal). */
 export function systemdEnvWord(value: string): string {
@@ -38,7 +37,9 @@ function decodeStrictUtf8(raw: Buffer): string | null {
   }
 }
 
-function tokenizeSystemdEnvRhs(rhs: string): { ok: true; tokens: string[] } | { ok: false; reason: string } {
+function tokenizeSystemdEnvRhs(
+  rhs: string,
+): { ok: true; tokens: string[] } | { ok: false; reason: string } {
   const tokens: string[] = []
   let current = ''
   let quote: '"' | "'" | null = null
@@ -112,7 +113,9 @@ function tokenizeSystemdEnvRhs(rhs: string): { ok: true; tokens: string[] } | { 
   return { ok: true, tokens }
 }
 
-function unescapeSystemdSpecifiers(value: string): { ok: true; value: string } | { ok: false; reason: string } {
+function unescapeSystemdSpecifiers(
+  value: string,
+): { ok: true; value: string } | { ok: false; reason: string } {
   let out = ''
   for (let i = 0; i < value.length; i++) {
     const ch = value[i]!
@@ -146,7 +149,7 @@ export function parseSystemdUnitFileEnvironment(raw: Buffer): ParsedServiceEnv {
     const trimmedStart = rawLine.trimStart()
     if (trimmedStart.startsWith('#') || trimmedStart.startsWith(';')) continue
     if (continued !== null) {
-      const joined = `${continued} ${rawLine}`
+      const joined: string = `${continued} ${rawLine}`
       if (joined.endsWith('\\')) {
         continued = joined.slice(0, -1)
       } else {
@@ -218,34 +221,37 @@ export function parseSystemdUnitFileEnvironment(raw: Buffer): ParsedServiceEnv {
 function decodeXmlEntities(text: string): string | null {
   if (text.includes('<')) return null
   let ok = true
-  const decoded = text.replace(/&(#x[0-9a-fA-F]+|#[0-9]+|[A-Za-z]+);/g, (_match, entity: string) => {
-    switch (entity) {
-      case 'amp':
-        return '&'
-      case 'lt':
-        return '<'
-      case 'gt':
-        return '>'
-      case 'quot':
-        return '"'
-      case 'apos':
-        return "'"
-      default:
-        if (entity.startsWith('#x')) {
-          const code = Number.parseInt(entity.slice(2), 16)
-          if (Number.isInteger(code) && code >= 0 && code <= 0x10ffff) {
-            return String.fromCodePoint(code)
+  const decoded = text.replace(
+    /&(#x[0-9a-fA-F]+|#[0-9]+|[A-Za-z]+);/g,
+    (_match, entity: string) => {
+      switch (entity) {
+        case 'amp':
+          return '&'
+        case 'lt':
+          return '<'
+        case 'gt':
+          return '>'
+        case 'quot':
+          return '"'
+        case 'apos':
+          return "'"
+        default:
+          if (entity.startsWith('#x')) {
+            const code = Number.parseInt(entity.slice(2), 16)
+            if (Number.isInteger(code) && code >= 0 && code <= 0x10ffff) {
+              return String.fromCodePoint(code)
+            }
+          } else if (entity.startsWith('#')) {
+            const code = Number.parseInt(entity.slice(1), 10)
+            if (Number.isInteger(code) && code >= 0 && code <= 0x10ffff) {
+              return String.fromCodePoint(code)
+            }
           }
-        } else if (entity.startsWith('#')) {
-          const code = Number.parseInt(entity.slice(1), 10)
-          if (Number.isInteger(code) && code >= 0 && code <= 0x10ffff) {
-            return String.fromCodePoint(code)
-          }
-        }
-        ok = false
-        return ''
-    }
-  })
+          ok = false
+          return ''
+      }
+    },
+  )
   if (!ok) return null
   // Reject bare unescaped ampersands left behind.
   const withoutValid = text.replace(/&(#x[0-9a-fA-F]+|#[0-9]+|amp|lt|gt|quot|apos);/g, '')

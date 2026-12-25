@@ -1397,7 +1397,6 @@ describe('collectDaemonBusyWork (#7472)', () => {
 
     vi.spyOn(AgentFolders.prototype, 'moveCreatedAgents').mockImplementationOnce(async () => {
       abortController.abort(new StartupInterruptedError('SIGTERM'))
-      return []
     })
 
     await expect(

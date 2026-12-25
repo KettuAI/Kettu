@@ -1110,9 +1110,10 @@ async function run(
         if (signal.aborted) throw signal.reason
         const logDir = logFolderPath({ platform: process.platform, home, env: process.env, cwd })
         const serviceOutputLog = process.platform === 'darwin' ? logPath(data) : null
-        await prepareDaemonLogFolder({ platform: process.platform, env: process.env }, logDir).catch(
-          () => undefined,
-        )
+        await prepareDaemonLogFolder(
+          { platform: process.platform, env: process.env },
+          logDir,
+        ).catch(() => undefined)
         if (serviceOutputLog) {
           await tightenDir(path.dirname(serviceOutputLog))
           await tightenFile(serviceOutputLog)

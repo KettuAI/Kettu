@@ -86,12 +86,7 @@ export async function runBoundedDaemonStop(
   try {
     await boundShutdownStep('stores', steps.flushStores, timeouts.storesFlushMs, log)
   } finally {
-    await boundShutdownStep(
-      'control-socket',
-      steps.releaseControl,
-      timeouts.releaseControlMs,
-      log,
-    )
+    await boundShutdownStep('control-socket', steps.releaseControl, timeouts.releaseControlMs, log)
   }
 }
 

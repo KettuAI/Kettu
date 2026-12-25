@@ -921,8 +921,9 @@ export async function installService(
     const previousPlist = await readOptionalBuffer(file)
     const parsedPrevious =
       previousPlist !== null ? parseLaunchAgentPlistEnvironment(previousPlist) : null
-    const effectiveCommand =
-      parsedPrevious?.ok ? mergeServiceCommandEnv(command, parsedPrevious.env) : command
+    const effectiveCommand = parsedPrevious?.ok
+      ? mergeServiceCommandEnv(command, parsedPrevious.env)
+      : command
     const needsBackup = previousPlist !== null && parsedPrevious !== null && !parsedPrevious.ok
     const wasLoaded = await isLaunchAgentLoaded(deps, target)
     const nextPlist = Buffer.from(launchAgent(effectiveCommand, log), 'utf8')
@@ -1024,8 +1025,9 @@ export async function installService(
   const previousUnit = await readOptionalBuffer(file)
   const parsedPrevious =
     previousUnit !== null ? parseSystemdUnitFileEnvironment(previousUnit) : null
-  const effectiveCommand =
-    parsedPrevious?.ok ? mergeServiceCommandEnv(command, parsedPrevious.env) : command
+  const effectiveCommand = parsedPrevious?.ok
+    ? mergeServiceCommandEnv(command, parsedPrevious.env)
+    : command
   let backupFile: string | null = null
   if (previousUnit !== null && parsedPrevious !== null && !parsedPrevious.ok) {
     backupFile = await writeServiceBackup(file, previousUnit)

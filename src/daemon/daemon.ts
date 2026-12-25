@@ -1934,13 +1934,13 @@ export async function startDaemon(options: DaemonOptions): Promise<RunningDaemon
           stopWatchingThemes()
           await runBoundedDaemonStop(
             {
-              flushConfigSync: configSync ? () => configSync.flushAutomatic() : undefined,
+              flushConfigSync: configSync ? () => configSync!.flushAutomatic() : undefined,
               stopSyncAndAccount: () => {
                 configSync?.stop()
                 relayToken?.stop()
                 account?.stop()
               },
-              flushAccount: account ? () => account.flush() : undefined,
+              flushAccount: account ? () => account!.flush() : undefined,
               disposeNativePlugins: () => nativePlugins.dispose(),
               stopHosts: () => running.stop(),
               flushStores: () =>

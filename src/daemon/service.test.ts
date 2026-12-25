@@ -1551,7 +1551,9 @@ WantedBy=default.target
     const rewritten = await readFile(plist, 'utf8')
     expect(rewritten).toContain('<key>KETTU_DAEMON_SERVICE</key>\n\t\t<string>1</string>')
     expect(rewritten).not.toContain('KETTU_DAEMON_DATA')
-    expect(rewritten).toContain('<key>KETTU_RELAY_URL</key>\n\t\t<string>https://relay.example</string>')
+    expect(rewritten).toContain(
+      '<key>KETTU_RELAY_URL</key>\n\t\t<string>https://relay.example</string>',
+    )
     expect(rewritten).toContain('<key>TZ</key>\n\t\t<string>UTC</string>')
     expect(rewritten).toContain(
       `<key>XML_CHARS</key>\n\t\t<string>a &amp; b &lt; c &gt; &quot;d&quot; 'e'</string>`,
@@ -1598,7 +1600,8 @@ WantedBy=default.target
       },
     )
     const failPlist = serviceFile(failDeps)
-    const badXml = '<plist version="1.0"><dict><key>EnvironmentVariables</key><integer>1</integer></dict></plist>'
+    const badXml =
+      '<plist version="1.0"><dict><key>EnvironmentVariables</key><integer>1</integer></dict></plist>'
     await mkdir(failDir, { recursive: true })
     await writeFile(failPlist, badXml)
     await expect(installService(failDeps, COMMAND, dataPath)).rejects.toBeInstanceOf(ServiceError)

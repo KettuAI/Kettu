@@ -160,7 +160,7 @@ describe('runWithShutdownSignals', () => {
 
     const runPromise = runWithShutdownSignals({
       signals: emitter,
-      start: () => new Promise(() => {}),
+      start: () => new Promise<{ stop(): Promise<void> }>(() => {}),
       onStartError: () => 1,
       onStopError: () => {},
       onForceExit: (signal, code) => forced.push({ signal, code }),
