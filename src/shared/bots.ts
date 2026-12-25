@@ -2527,6 +2527,8 @@ export interface BotHostTarget extends HostReach {
   hostId: string | null
   name: string
   platform: Platform
+  /** Kettu version reported by the paired host, when known. */
+  version?: string
   self: boolean
   projects: HostTargetProject[]
   /** Extra non-project folders authorized for the Bot on this computer (populated when filtered for a Bot). */
@@ -3067,7 +3069,13 @@ export interface BotMoveFile {
   linkTarget?: string
 }
 
-export type { BotMoveAvatarFile, BotMoveEntryCheck, BotMoveVerification } from './bot-move'
+export {
+  BOT_MOVE_VERIFIED_SINCE,
+  hostSupportsVerifiedBotMove,
+  type BotMoveAvatarFile,
+  type BotMoveEntryCheck,
+  type BotMoveVerification,
+} from './bot-move'
 
 /** Result of `bots.moveIn`: the moved Bot's view plus disk verification of its transferred files. */
 export type BotMoveInResult = BotView & {

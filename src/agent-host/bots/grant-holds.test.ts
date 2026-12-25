@@ -381,6 +381,7 @@ describe('authorizations an update raised', () => {
             workspace: expectedMoveChecks(bundle.workspace),
             memory: expectedMoveChecks(bundle.memory),
             avatars: [],
+            preservesExecutable: true,
           },
         },
       }

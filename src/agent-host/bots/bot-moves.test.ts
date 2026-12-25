@@ -27,6 +27,7 @@ import {
   type BotRemoteCall,
   type BotRequest,
 } from '@shared/bots'
+import type { Platform } from '@shared/platform'
 import { DEFAULT_SETTINGS, type HostSettings } from '@shared/settings'
 import type { AgentManager } from '../agents'
 import { Diagnostics } from '../diagnostics'
@@ -107,12 +108,17 @@ async function quit(computer: Computer): Promise<void> {
 }
 
 /** Starts Kettu on a computer, over whatever its folder holds. */
-async function start(name: string, other: string): Promise<Computer> {
+async function start(
+  name: string,
+  other: string,
+  options?: { platform?: Platform; otherPlatform?: Platform; otherVersion?: string },
+): Promise<Computer> {
+  const platform = options?.platform ?? 'darwin'
   const dir = path.join(root, name)
   await mkdir(dir, { recursive: true })
   const ref: { bots: BotManager | null } = { bots: null }
   const sessions = new SessionManager({
-    platform: 'darwin',
+    platform,
     agents: {
       hooks: null,
       has: () => true,
@@ -178,7 +184,7 @@ async function start(name: string, other: string): Promise<Computer> {
   }
   const bots = new BotManager({
     userDataPath: dir,
-    platform: 'darwin',
+    platform,
     homeDir: dir,
     hostName: () => name,
     settings,
@@ -195,7 +201,8 @@ async function start(name: string, other: string): Promise<Computer> {
           {
             hostId: other,
             name: other,
-            platform: 'darwin',
+            platform: options?.otherPlatform ?? 'darwin',
+            ...(options?.otherVersion !== undefined ? { version: options.otherVersion } : {}),
             online: true,
             self: false,
             projects: [],
@@ -684,33 +691,40 @@ describe('moving workspace entries, verification and pack avatars', () => {
     expect(await readlink(path.join(dstSpace, 'outside-link'))).toBe(outsideFile)
   })
 
-  it('keeps the original directory when the receiving host drops files, permissions or link targets', async () => {
+  it('refuses before sending any bytes when the target runs an older Kettu version', async () => {
+    await quit(studio)
+    studio = await start('studio', 'laptop', { otherVersion: '0.1.108' })
     const srcSpace = path.join(studio.dir, 'bots', BOT, 'workspace')
     await writeFile(path.join(srcSpace, 'run.sh'), '#!/bin/sh\necho ok\n')
     await chmod(path.join(srcSpace, 'run.sh'), 0o755)
-    await symlink('./run.sh', path.join(srcSpace, 'link'))
 
-    // Simulate a target that omits moveVerification (e.g. older host or incomplete transfer).
-    deliver = async () => ({ ok: true, data: null })
-    await expect(studio.bots.moveHome(BOT, 'laptop')).rejects.toThrow(/kept|verify|complete/i)
-    expect(await has(studio)).toBe(true)
-    expect(await readFile(path.join(srcSpace, 'run.sh'), 'utf8')).toBe('#!/bin/sh\necho ok\n')
-    expect(await readlink(path.join(srcSpace, 'link'))).toBe('./run.sh')
+    const sendSpy = vi.fn(deliver)
+    deliver = sendSpy
 
-    // Even after restarting studio, the original directory must still stay intact.
-    studio = await restart(studio, 'laptop')
+    await expect(studio.bots.moveHome(BOT, 'laptop')).rejects.toThrow(/laptop.*0\.1\.109/i)
+    expect(sendSpy).not.toHaveBeenCalled()
     expect(await has(studio)).toBe(true)
+    expect(await has(laptop)).toBe(false)
     expect(await readFile(path.join(srcSpace, 'run.sh'), 'utf8')).toBe('#!/bin/sh\necho ok\n')
 
-    // Simulate target mismatches for count, size, symlink target and executable bit:
-    // every single mismatch must preserve the original folder on studio.
-    const mismatches: Array<[string, Record<string, unknown>]> = [
+    // Dev builds (0.0.0) remain allowed.
+    await quit(studio)
+    studio = await start('studio', 'laptop', { otherVersion: '0.0.0' })
+    await studio.bots.moveHome(BOT, 'laptop')
+    expect(await has(studio)).toBe(false)
+    expect(await has(laptop)).toBe(true)
+  })
+
+  it('retires the local Bot while keeping the original folder when post-move verification mismatches', async () => {
+    const cases: Array<[string, Record<string, unknown> | null]> = [
+      ['missing verification', null],
       [
         'count',
         {
           workspace: [{ path: 'run.sh', kind: 'file', size: 18, executable: true }],
           memory: [],
           avatars: [],
+          preservesExecutable: true,
         },
       ],
       [
@@ -722,6 +736,7 @@ describe('moving workspace entries, verification and pack avatars', () => {
           ],
           memory: [],
           avatars: [],
+          preservesExecutable: true,
         },
       ],
       [
@@ -733,6 +748,7 @@ describe('moving workspace entries, verification and pack avatars', () => {
           ],
           memory: [],
           avatars: [],
+          preservesExecutable: true,
         },
       ],
       [
@@ -744,18 +760,123 @@ describe('moving workspace entries, verification and pack avatars', () => {
           ],
           memory: [],
           avatars: [],
+          preservesExecutable: true,
         },
       ],
     ]
-    for (const [label, moveVerification] of mismatches) {
-      deliver = async () => ({ ok: true, data: { id: BOT, moveVerification } })
-      await expect(studio.bots.moveHome(BOT, 'laptop'), label).rejects.toThrow(
-        /kept|mismatch|missing|verify/i,
+
+    for (const [label, moveVerification] of cases) {
+      await quit(studio)
+      await quit(laptop)
+      await rm(path.join(root, 'studio'), { recursive: true, force: true })
+      await rm(path.join(root, 'laptop'), { recursive: true, force: true })
+      studio = await studioWithBot()
+      laptop = await start('laptop', 'studio')
+
+      const srcBotDir = path.join(studio.dir, 'bots', BOT)
+      const srcSpace = path.join(srcBotDir, 'workspace')
+      const srcMemory = path.join(studio.dir, 'memory', BOT)
+      await mkdir(srcMemory, { recursive: true })
+      await writeFile(path.join(srcMemory, 'note.md'), 'keep me')
+      await writeFile(path.join(srcSpace, 'run.sh'), '#!/bin/sh\necho ok\n')
+      await chmod(path.join(srcSpace, 'run.sh'), 0o755)
+      await symlink('./run.sh', path.join(srcSpace, 'link'))
+
+      // Target activates the Bot, then returns a mismatched (or absent) verification receipt.
+      deliver = async (bundle) => {
+        const view = await laptop.bots.moveIn(bundle, 'studio')
+        return {
+          ok: true,
+          data: moveVerification
+            ? { ...view, moveVerification }
+            : { ...view, moveVerification: undefined },
+        }
+      }
+
+      let caught: Error | null = null
+      try {
+        await studio.bots.moveHome(BOT, 'laptop')
+      } catch (error) {
+        caught = error as Error
+      }
+      expect(caught, label).not.toBeNull()
+      expect(caught!.message, label).toContain('laptop')
+      expect(caught!.message, label).toContain(srcBotDir)
+
+      // Only one Bot is active (on laptop), even after restarting studio, and original files stay on disk.
+      expect(await has(laptop), label).toBe(true)
+      expect(await has(studio), label).toBe(false)
+      studio = await restart(studio, 'laptop')
+      expect(await has(studio), label).toBe(false)
+      expect(await readFile(path.join(srcSpace, 'run.sh'), 'utf8'), label).toBe(
+        '#!/bin/sh\necho ok\n',
       )
-      expect(await has(studio)).toBe(true)
-      expect(await readFile(path.join(srcSpace, 'run.sh'), 'utf8')).toBe('#!/bin/sh\necho ok\n')
-      expect(await readlink(path.join(srcSpace, 'link'))).toBe('./run.sh')
+      expect(await readlink(path.join(srcSpace, 'link')), label).toBe('./run.sh')
+      expect(await readFile(path.join(srcMemory, 'note.md'), 'utf8'), label).toBe('keep me')
     }
+  })
+
+  it('skips executable bit checks when moving to a Windows host and cleans up on symlink permission failure', async () => {
+    await quit(laptop)
+    await rm(path.join(root, 'laptop'), { recursive: true, force: true })
+    laptop = await start('laptop', 'studio', { platform: 'win32' })
+
+    const srcSpace = path.join(studio.dir, 'bots', BOT, 'workspace')
+    await mkdir(path.join(srcSpace, '.git', 'hooks'), { recursive: true })
+    await writeFile(
+      path.join(srcSpace, '.git', 'hooks', 'pre-commit.sample'),
+      '#!/bin/sh\nexit 0\n',
+    )
+    await chmod(path.join(srcSpace, '.git', 'hooks', 'pre-commit.sample'), 0o755)
+
+    let capturedVerification: unknown = null
+    deliver = async (bundle) => {
+      const view = await laptop.bots.moveIn(bundle, 'studio')
+      capturedVerification = view.moveVerification
+      return { ok: true, data: view }
+    }
+
+    await studio.bots.moveHome(BOT, 'laptop')
+    expect(await has(studio)).toBe(false)
+    expect(await has(laptop)).toBe(true)
+    expect(capturedVerification).toMatchObject({ preservesExecutable: false })
+    expect(
+      await readFile(
+        path.join(laptop.dir, 'bots', BOT, 'workspace', '.git', 'hooks', 'pre-commit.sample'),
+        'utf8',
+      ),
+    ).toBe('#!/bin/sh\nexit 0\n')
+
+    // Now test moving a symlink to a Windows host where symlink creation fails with EPERM:
+    // partial files on destination must be cleaned up and a friendly error returned.
+    await quit(studio)
+    await quit(laptop)
+    await rm(path.join(root, 'studio'), { recursive: true, force: true })
+    await rm(path.join(root, 'laptop'), { recursive: true, force: true })
+    studio = await studioWithBot()
+    laptop = await start('laptop', 'studio', { platform: 'win32' })
+    const srcSpace2 = path.join(studio.dir, 'bots', BOT, 'workspace')
+    await writeFile(path.join(srcSpace2, 'keep.txt'), 'data')
+    await symlink('./keep.txt', path.join(srcSpace2, 'win-link'))
+
+    const { storage: targetStorage } = laptop.bots as unknown as { storage: BotStorage }
+    vi.spyOn(targetStorage, 'createSymlink').mockRejectedValueOnce(
+      Object.assign(new Error('EPERM: operation not permitted, symlink'), { code: 'EPERM' }),
+    )
+    deliver = async (bundle) => {
+      try {
+        const view = await laptop.bots.moveIn(bundle, 'studio')
+        return { ok: true, data: view }
+      } catch (error) {
+        return { ok: false, message: (error as Error).message } as BotRemoteAnswer
+      }
+    }
+
+    await expect(studio.bots.moveHome(BOT, 'laptop')).rejects.toThrow(/win-link.*Developer Mode/i)
+    expect(await has(studio)).toBe(true)
+    expect(await has(laptop)).toBe(false)
+    await expect(stat(path.join(laptop.dir, 'bots', BOT))).rejects.toThrow()
+    expect(await readFile(path.join(srcSpace2, 'keep.txt'), 'utf8')).toBe('data')
   })
 
   it('rejects symlink writes unless opted in and blocks symlink-prefix traversal in writeMoveFiles', async () => {

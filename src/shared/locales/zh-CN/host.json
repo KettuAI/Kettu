@@ -3023,9 +3023,12 @@
       "tooLargeHere": "这个 Bot 的对话、记忆和工作区加起来超过 {{mb}} MB，从别的电脑导出不了，请在它住的那台电脑上导出。"
     },
     "move": {
-      "unverifiedKept": "无法核对「{{name}}」的全部文件是否完整搬到 {{host}}，已保留本机原目录。",
-      "verifyFailedKept": "「{{name}}」搬到 {{host}} 后文件核对不一致（{{detail}}），已保留本机原目录。",
-      "unsupportedEntry": "无法搬运不支持的文件类型「{{path}}」，已保留本机原目录。"
+      "targetNeedsUpdate": "请先把 {{name}} 上的 Kettu 更新到 {{version}} 或更高版本，再把 Bot 搬过去。两边都没有改动。",
+      "unverifiedKept": "「{{name}}」已搬到 {{host}}，但对方未返回文件核对结果。本机原目录保留在 {{path}}。",
+      "verifyFailedKept": "「{{name}}」已搬到 {{host}}，但文件核对不一致（{{detail}}）。本机原目录保留在 {{path}}。",
+      "unsupportedEntry": "无法搬运不支持的文件类型「{{path}}」，已保留本机原目录。",
+      "symlinkWindowsPermission": "无法在 Windows 上创建符号链接「{{path}}」：权限不足。请开启 Windows 开发者模式或以管理员身份运行后再试。",
+      "symlinkFailed": "无法创建符号链接「{{path}}」：{{reason}}。"
     },
     "work": {
       "resumeNeedsUpdate": "这项工作没有接着做。先把 {{name}} 上的 Kettu 更新到 {{version}} 或更高版本，再重新运行。",

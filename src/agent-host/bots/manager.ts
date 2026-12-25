@@ -3597,7 +3597,9 @@ export class BotManager {
     await this.load()
     const bot = this.bots.get(botId)
     if (!bot) throw notFound(`Bot ${botId} not found`)
-    await writeMoveFiles(this.storage.workspaceDir(bot.id), files)
+    await writeMoveFiles(this.storage.workspaceDir(bot.id), files, {
+      platform: this.deps.platform,
+    })
     this.storage.invalidateWorkspaceBytesCache(bot.id)
   }
 
@@ -5480,7 +5482,9 @@ export class BotManager {
 
   private async removeBotRecord(
     botId: string,
-    mode: { kind: 'delete'; keepSessions: boolean } | { kind: 'moved'; hostId: string },
+    mode:
+      | { kind: 'delete'; keepSessions: boolean }
+      | { kind: 'moved'; hostId: string; keepFiles?: boolean },
   ): Promise<void> {
     await this.load()
     const initialBot = this.bots.get(botId)
@@ -5634,7 +5638,9 @@ export class BotManager {
     await this.channels.removeBot(botId)
     const memoryDir = mode.kind === 'delete' ? (this.deps.memoryDir?.(botId) ?? null) : null
     await Promise.all([
-      this.storage.deleteBotDir(botId),
+      mode.kind === 'moved' && mode.keepFiles
+        ? this.storage.retireBotKeepFiles(botId)
+        : this.storage.deleteBotDir(botId),
       memoryDir ? rm(memoryDir, { recursive: true, force: true }) : null,
       this.persistRequests(),
       this.persistHandoffs(),

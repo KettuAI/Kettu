@@ -17,7 +17,9 @@ import {
   type BotMoveFile,
   type BotMoveVerification,
 } from '@shared/bots'
-import { invalidParams } from '../errors'
+import type { Platform } from '@shared/platform'
+import { HostError, invalidParams } from '../errors'
+import { t } from '../i18n'
 
 /** Raised when a Bot's workspace or memory contains an entry type that cannot be moved. */
 export class UnsupportedMoveEntryError extends Error {
@@ -25,6 +27,14 @@ export class UnsupportedMoveEntryError extends Error {
     super(`Cannot move unsupported entry "${relPath}".`)
     this.name = 'UnsupportedMoveEntryError'
   }
+}
+
+export interface WriteMoveFilesOptions {
+  allowSymlinks?: boolean
+  /** Injected host platform so permission restoration and symlink errors do not read process globals. */
+  platform?: Platform
+  /** Overridable symlink creator for tests. */
+  createSymlink?: (target: string, linkPath: string) => Promise<void>
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -125,7 +135,7 @@ async function assertNoSymlinkParents(root: string, relPath: string): Promise<vo
 export async function writeMoveFiles(
   root: string,
   files: readonly BotMoveFile[],
-  options?: { allowSymlinks?: boolean },
+  options?: WriteMoveFilesOptions,
 ): Promise<void> {
   const seen = new Set<string>()
   const nonDirPrefixes = new Set<string>()
@@ -159,6 +169,9 @@ export async function writeMoveFiles(
     }
   }
 
+  const platform = options?.platform ?? 'linux'
+  const makeSymlink = options?.createSymlink ?? ((target, linkPath) => symlink(target, linkPath))
+
   await mkdir(root, { recursive: true })
 
   // 1. Empty folders first.
@@ -169,14 +182,14 @@ export async function writeMoveFiles(
     await mkdir(target, { recursive: true })
   }
 
-  // 2. Regular files next (with permissions restored).
+  // 2. Regular files next (with POSIX permissions restored where supported).
   for (const file of files) {
     if ((file.kind ?? 'file') !== 'file') continue
     await assertNoSymlinkParents(root, file.path)
     const target = path.join(root, ...file.path.split('/'))
     await mkdir(path.dirname(target), { recursive: true })
     await writeFile(target, Buffer.from(file.data, 'base64'))
-    if (typeof file.mode === 'number' && Number.isInteger(file.mode)) {
+    if (platform !== 'win32' && typeof file.mode === 'number' && Number.isInteger(file.mode)) {
       await chmod(target, file.mode & 0o777)
     }
   }
@@ -187,12 +200,25 @@ export async function writeMoveFiles(
     await assertNoSymlinkParents(root, file.path)
     const target = path.join(root, ...file.path.split('/'))
     await mkdir(path.dirname(target), { recursive: true })
-    await symlink(file.linkTarget!, target)
+    try {
+      await makeSymlink(file.linkTarget!, target)
+    } catch (error) {
+      const code = (error as NodeJS.ErrnoException).code
+      if (platform === 'win32' && (code === 'EPERM' || code === 'EACCES')) {
+        throw new HostError('conflict', t('bot.move.symlinkWindowsPermission', { path: file.path }))
+      }
+      const reason = error instanceof Error ? error.message : String(error)
+      throw new HostError('conflict', t('bot.move.symlinkFailed', { path: file.path, reason }))
+    }
   }
 }
 
 /** Reads back every file, symlink and empty folder on disk under `root` to verify a move. */
-export async function inspectMoveFiles(root: string): Promise<BotMoveEntryCheck[]> {
+export async function inspectMoveFiles(
+  root: string,
+  platform: Platform,
+): Promise<BotMoveEntryCheck[]> {
+  const preservesExecutable = platform !== 'win32'
   const checks: BotMoveEntryCheck[] = []
   const walk = async (dir: string, prefix: string): Promise<void> => {
     let entries
@@ -220,10 +246,15 @@ export async function inspectMoveFiles(root: string): Promise<BotMoveEntryCheck[
           path: rel,
           kind: 'file',
           size: info.size,
-          executable: (info.mode & 0o111) !== 0,
+          ...(preservesExecutable ? { executable: (info.mode & 0o111) !== 0 } : {}),
         })
       } else {
-        checks.push({ path: rel, kind: 'file', size: -1, executable: false })
+        checks.push({
+          path: rel,
+          kind: 'file',
+          size: -1,
+          ...(preservesExecutable ? { executable: false } : {}),
+        })
       }
     }
   }
@@ -251,12 +282,12 @@ export function expectedMoveChecks(files: readonly BotMoveFile[]): BotMoveEntryC
     .sort((a, b) => compareNames(a.path, b.path))
 }
 
-/** Verifies every entry's count, kind, byte size, symlink target and executable bit. */
+/** Verifies every entry's count, kind, byte size, symlink target and (when supported) executable bit. */
 export function verifyMoveEntries(
   section: string,
   expected: readonly BotMoveEntryCheck[],
   actual: readonly BotMoveEntryCheck[],
-  options?: { requireExecutable?: boolean },
+  options: { checkExecutable: boolean; requireExecutable?: boolean },
 ): string | null {
   if (actual.length !== expected.length) {
     return `${section} count mismatch: expected ${expected.length}, got ${actual.length}`
@@ -273,7 +304,8 @@ export function verifyMoveEntries(
         return `${section} size mismatch for "${exp.path}": expected ${exp.size}, got ${act.size}`
       }
       if (
-        (options?.requireExecutable === true || exp.executable !== undefined) &&
+        options.checkExecutable &&
+        (options.requireExecutable === true || exp.executable !== undefined) &&
         act.executable !== (exp.executable ?? false)
       ) {
         return `${section} executable bit mismatch for "${exp.path}"`
@@ -306,7 +338,7 @@ export function verifyMoveAvatars(
   return null
 }
 
-function parseEntryChecks(raw: unknown): BotMoveEntryCheck[] | null {
+function parseEntryChecks(raw: unknown, preservesExecutable: boolean): BotMoveEntryCheck[] | null {
   if (!Array.isArray(raw)) return null
   const out: BotMoveEntryCheck[] = []
   for (const item of raw) {
@@ -314,8 +346,12 @@ function parseEntryChecks(raw: unknown): BotMoveEntryCheck[] | null {
     if (item.kind !== 'file' && item.kind !== 'symlink' && item.kind !== 'dir') return null
     if (item.kind === 'file') {
       if (typeof item.size !== 'number' || !Number.isInteger(item.size)) return null
-      if (typeof item.executable !== 'boolean') return null
-      out.push({ path: item.path, kind: 'file', size: item.size, executable: item.executable })
+      if (preservesExecutable) {
+        if (typeof item.executable !== 'boolean') return null
+        out.push({ path: item.path, kind: 'file', size: item.size, executable: item.executable })
+      } else {
+        out.push({ path: item.path, kind: 'file', size: item.size })
+      }
     } else if (item.kind === 'symlink') {
       if (typeof item.linkTarget !== 'string') return null
       out.push({ path: item.path, kind: 'symlink', linkTarget: item.linkTarget })
@@ -330,8 +366,9 @@ function parseEntryChecks(raw: unknown): BotMoveEntryCheck[] | null {
 export function extractMoveVerification(data: unknown): BotMoveVerification | null {
   if (!isRecord(data) || !isRecord(data.moveVerification)) return null
   const mv = data.moveVerification
-  const workspace = parseEntryChecks(mv.workspace)
-  const memory = parseEntryChecks(mv.memory)
+  if (typeof mv.preservesExecutable !== 'boolean') return null
+  const workspace = parseEntryChecks(mv.workspace, mv.preservesExecutable)
+  const memory = parseEntryChecks(mv.memory, mv.preservesExecutable)
   if (!workspace || !memory || !Array.isArray(mv.avatars)) return null
   const avatars: { fileName: string; size: number }[] = []
   for (const item of mv.avatars) {
@@ -345,5 +382,5 @@ export function extractMoveVerification(data: unknown): BotMoveVerification | nu
     }
     avatars.push({ fileName: item.fileName, size: item.size })
   }
-  return { workspace, memory, avatars }
+  return { workspace, memory, avatars, preservesExecutable: mv.preservesExecutable }
 }

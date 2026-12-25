@@ -52,7 +52,13 @@ import {
   SESSION_SCOPE_FEATURE,
 } from '@shared/remote/protocol'
 import type { SessionSnapshot, ThreadEntry } from '@shared/thread'
-import { messageNeedsUpdate, resumeUnsure, tellsRepeats } from './outdated-host'
+import {
+  messageNeedsUpdate,
+  moveNeedsUpdate,
+  resumeUnsure,
+  supportsVerifiedBotMove,
+  tellsRepeats,
+} from './outdated-host'
 
 export type BotDispatchRemoteCall = Extract<BotRemoteCall, { kind: 'dispatch_session' }>
 export type BotCheckFolderRemoteCall = Extract<BotRemoteCall, { kind: 'check_folder' }>
@@ -146,6 +152,7 @@ export async function listRemoteBotTargets(params: {
           hostId: h.id,
           name: hostDisplayName(h),
           platform: h.platform,
+          ...(h.version ? { version: h.version } : {}),
           online: false,
           self: false,
           projects: [],
@@ -176,6 +183,7 @@ export async function listRemoteBotTargets(params: {
           hostId: h.id,
           name: hostDisplayName(h),
           platform: h.platform,
+          ...(h.version ? { version: h.version } : {}),
           online: false,
           self: false,
           projects: [],
@@ -216,6 +224,7 @@ export async function listRemoteBotTargets(params: {
         hostId: h.id,
         name: hostDisplayName(h),
         platform: h.platform,
+        ...(h.version ? { version: h.version } : {}),
         online: true,
         self: false,
         projects,
@@ -1026,12 +1035,21 @@ export async function findRemoteBotRequestSession(params: {
   return { ok: true, data: toRemoteRequestSessionMatch(best) }
 }
 
-/** 将 Bot 迁移包发送到目标远端主机的 `bots.moveIn`。 */
+/** 将 Bot 迁移包发送到目标远端主机的 `bots.moveIn`，旧版主机在发送前即拒绝。 */
 export async function moveRemoteBot(params: {
   call: BotMoveRemoteCall
+  hosts?: readonly HostStatus[]
   callHost(hostId: string, method: string, payload: unknown): Promise<unknown>
 }): Promise<BotRemoteAnswer> {
-  const { call, callHost } = params
+  const { call, hosts, callHost } = params
+  if (hosts && !supportsVerifiedBotMove(hosts, call.hostId)) {
+    return {
+      ok: false,
+      code: 'outdated',
+      message: moveNeedsUpdate(hosts, call.hostId),
+      unsent: true,
+    }
+  }
   const data = await callHost(call.hostId, 'bots.moveIn', call.bundle)
   return { ok: true, data: data ?? null }
 }
@@ -1146,7 +1164,7 @@ export async function handleBotRemoteCall(params: {
       case 'stop_session':
         return await stopRemoteBotSession({ call, callHost })
       case 'move_bot':
-        return await moveRemoteBot({ call, callHost })
+        return await moveRemoteBot({ call, hosts, callHost })
       case 'session_state': {
         const targetHost = hosts.find((host) => host.id === call.hostId)
         return await readRemoteBotSessionState({ call, host: targetHost, callHost })

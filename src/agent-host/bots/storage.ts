@@ -10,8 +10,10 @@ import {
   readdir,
   readFile,
   realpath,
+  rename,
   rm,
   stat,
+  symlink,
   writeFile,
 } from 'node:fs/promises'
 import path from 'node:path'
@@ -2430,6 +2432,24 @@ export class BotStorage {
     this.invalidateWorkspaceBytesCache(botId)
     await rm(this.botDir(botId), { recursive: true, force: true })
     await this.records.removeBot(botId)
+  }
+
+  /**
+   * Retires a Bot record so it does not reload on restart while keeping its folder, workspace,
+   * ROLE.md and avatar files intact on disk.
+   */
+  async retireBotKeepFiles(botId: string): Promise<void> {
+    this.invalidateWorkspaceBytesCache(botId)
+    const dir = this.botDir(botId)
+    await rename(path.join(dir, 'bot.json'), path.join(dir, 'bot.moved.json')).catch((error) => {
+      if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error
+    })
+    await this.records.removeBot(botId)
+  }
+
+  /** Creates a symbolic link on disk (method on storage so tests can simulate permission errors). */
+  createSymlink(target: string, linkPath: string): Promise<void> {
+    return symlink(target, linkPath)
   }
 
   /** Saves an uploaded custom avatar after validating MIME type and <= 64 KB limit. */

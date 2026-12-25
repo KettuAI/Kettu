@@ -3044,9 +3044,12 @@
       "tooLargeHere": "This Bot’s chats, memory and workspace come to more than {{mb}} MB, more than can be exported from another computer. Export it on its home computer."
     },
     "move": {
-      "unverifiedKept": "Could not verify that all files of “{{name}}” arrived intact on {{host}}. The original folder on this computer was kept.",
-      "verifyFailedKept": "Some files of “{{name}}” did not match on {{host}} ({{detail}}). The original folder on this computer was kept.",
-      "unsupportedEntry": "Cannot move unsupported file “{{path}}”. The original folder on this computer was kept."
+      "targetNeedsUpdate": "Update Kettu on {{name}} to {{version}} or later before moving this Bot there. Nothing was changed.",
+      "unverifiedKept": "“{{name}}” is now on {{host}}, but file verification was not returned. Its original folder was kept at {{path}}.",
+      "verifyFailedKept": "“{{name}}” is now on {{host}}, but file verification failed ({{detail}}). Its original folder was kept at {{path}}.",
+      "unsupportedEntry": "Cannot move unsupported file “{{path}}”. The original folder on this computer was kept.",
+      "symlinkWindowsPermission": "Could not create symbolic link “{{path}}” on Windows: permission denied. Turn on Windows Developer Mode or run as administrator, then try again.",
+      "symlinkFailed": "Could not create symbolic link “{{path}}”: {{reason}}."
     },
     "work": {
       "resumeNeedsUpdate": "This work was not resumed. Update Kettu on {{name}} to {{version}} or later, then run it again.",

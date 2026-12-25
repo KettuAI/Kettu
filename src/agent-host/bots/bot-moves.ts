@@ -3,8 +3,10 @@ import path from 'node:path'
 import {
   BOT_EXPORT_MAX_BYTES,
   BOT_MOVE_MAX_BYTES,
+  BOT_MOVE_VERIFIED_SINCE,
   BOT_ROLE_CHARS,
   BOT_TERMINAL_STATUSES,
+  hostSupportsVerifiedBotMove,
   settleBotGrantHolds,
   type Bot,
   type BotAvatar,
@@ -72,7 +74,9 @@ export interface BotMovesHost {
   syncChatArchived(sessionId: string): Promise<unknown>
   removeBotRecord(
     botId: string,
-    mode: { kind: 'delete'; keepSessions: boolean } | { kind: 'moved'; hostId: string },
+    mode:
+      | { kind: 'delete'; keepSessions: boolean }
+      | { kind: 'moved'; hostId: string; keepFiles?: boolean },
   ): Promise<void>
   callRemote(call: BotRemoteCall): Promise<BotRemoteAnswer>
 }
@@ -187,6 +191,15 @@ export class BotMoves {
     if (!hostReachable(target)) {
       throw new HostError('conflict', unreachableText(target, `${target.name} is offline.`))
     }
+    if (!hostSupportsVerifiedBotMove(target.version)) {
+      throw new HostError(
+        'conflict',
+        t('bot.move.targetNeedsUpdate', {
+          name: target.name,
+          version: BOT_MOVE_VERIFIED_SINCE,
+        }),
+      )
+    }
 
     const budget = { left: BOT_MOVE_MAX_BYTES }
     const roleSnapshot = await this.host.refreshRole(bot.id)
@@ -251,8 +264,8 @@ export class BotMoves {
     const res = await this.host.callRemote({ kind: 'move_bot', hostId, bundle })
     if (!res.ok) throw new HostError('conflict', res.message)
 
-    // Never delete the original folder until every moved file, symlink target, size and
-    // executable bit is verified on the destination computer.
+    // The target host has already activated the Bot. Always retire this local copy so only one
+    // Bot stays active, but keep the original files on disk if verification fails or is absent.
     const expectedWorkspace = expectedMoveChecks(workspace)
     const expectedMemory = expectedMoveChecks(memory)
     const expectedAvatars = collectedAvatars.map((entry) => ({
@@ -262,51 +275,70 @@ export class BotMoves {
     const hasFilesToVerify =
       expectedWorkspace.length > 0 || expectedMemory.length > 0 || expectedAvatars.length > 0
     const verification = extractMoveVerification(res.data)
+    let verificationIssue: { kind: 'missing' } | { kind: 'mismatch'; detail: string } | null = null
     if (hasFilesToVerify && !verification) {
-      throw new HostError(
-        'conflict',
-        t('bot.move.unverifiedKept', { name: latestBot.name, host: target.name }),
-      )
-    }
-    if (verification) {
+      verificationIssue = { kind: 'missing' }
+    } else if (verification) {
+      const checkExecutable = verification.preservesExecutable
       const mismatch =
         verifyMoveEntries('workspace', expectedWorkspace, verification.workspace, {
-          requireExecutable: true,
+          checkExecutable,
+          requireExecutable: checkExecutable,
         }) ??
         verifyMoveEntries('memory', expectedMemory, verification.memory, {
-          requireExecutable: true,
+          checkExecutable,
+          requireExecutable: checkExecutable,
         }) ??
         verifyMoveAvatars(expectedAvatars, verification.avatars)
-      if (mismatch) {
-        throw new HostError(
-          'conflict',
-          t('bot.move.verifyFailedKept', {
-            name: latestBot.name,
-            host: target.name,
-            detail: mismatch,
-          }),
-        )
-      }
+      if (mismatch) verificationIssue = { kind: 'mismatch', detail: mismatch }
     }
 
+    const keepFiles = verificationIssue !== null
     // Written down first, so a stop from here on leaves no second Bot at work on this computer.
     const left: Bot = {
       ...(this.host.bots.get(botId) ?? latestBot),
       paused: true,
-      relocatedTo: { hostId, hostName: target.name, at: this.host.now(), leaving: true },
+      relocatedTo: {
+        hostId,
+        hostName: target.name,
+        at: this.host.now(),
+        leaving: true,
+        ...(keepFiles ? { keepFiles: true as const } : {}),
+      },
     }
     this.host.bots.set(botId, left)
     await this.host.persistBot(botId)
     await this.finishLeaving(left)
+
+    if (verificationIssue !== null) {
+      const botDir = this.host.storage.botDir(bot.id)
+      const keptPath = memoryDir && expectedMemory.length > 0 ? `${botDir}, ${memoryDir}` : botDir
+      throw new HostError(
+        'conflict',
+        verificationIssue.kind === 'missing'
+          ? t('bot.move.unverifiedKept', {
+              name: latestBot.name,
+              host: target.name,
+              path: keptPath,
+            })
+          : t('bot.move.verifyFailedKept', {
+              name: latestBot.name,
+              host: target.name,
+              detail: verificationIssue.detail,
+              path: keptPath,
+            }),
+      )
+    }
   }
 
   /** Clears away what is left here of a Bot another computer has taken in, apart from its chats. */
   private async finishLeaving(bot: Bot): Promise<void> {
     const hostId = bot.relocatedTo?.hostId
     if (!hostId) return
+    const keepFiles = bot.relocatedTo?.keepFiles === true
     const memoryDir = this.host.deps.memoryDir?.(bot.id) ?? null
-    await this.host.removeBotRecord(bot.id, { kind: 'moved', hostId })
-    if (memoryDir) await rm(memoryDir, { recursive: true, force: true })
+    await this.host.removeBotRecord(bot.id, { kind: 'moved', hostId, keepFiles })
+    if (memoryDir && !keepFiles) await rm(memoryDir, { recursive: true, force: true })
     this.host.deps.log('info', `Bot ${bot.id} moved to ${bot.relocatedTo?.hostName ?? hostId}`)
   }
 
@@ -435,17 +467,23 @@ export class BotMoves {
     const movedRoleMarkdown = bundle.roleMarkdown.slice(0, BOT_ROLE_CHARS)
     const movedRole: { snapshot: BotRoleSnapshot | null } = { snapshot: null }
     const memoryDir = this.host.deps.memoryDir?.(bot.id) ?? null
+    const platform = this.host.deps.platform
+    const preservesExecutable = platform !== 'win32'
+    const writeOpts = {
+      allowSymlinks: true,
+      platform,
+      createSymlink: (target: string, linkPath: string) =>
+        this.host.storage.createSymlink(target, linkPath),
+    }
     let moveVerification: BotMoveVerification
     try {
       await this.host.writeBot(bot.id, async () => {
         await this.host.storage.saveBotConfig(bot)
         movedRole.snapshot = await this.host.storage.saveRole(bot.id, movedRoleMarkdown)
       })
-      await writeMoveFiles(this.host.storage.workspaceDir(bot.id), bundle.workspace, {
-        allowSymlinks: true,
-      })
+      await writeMoveFiles(this.host.storage.workspaceDir(bot.id), bundle.workspace, writeOpts)
       if (memoryDir && bundle.memory.length > 0) {
-        await writeMoveFiles(memoryDir, bundle.memory, { allowSymlinks: true })
+        await writeMoveFiles(memoryDir, bundle.memory, writeOpts)
       }
       for (const entry of incomingAvatars) {
         await writeFile(
@@ -453,8 +491,11 @@ export class BotMoves {
           Buffer.from(entry.data, 'base64'),
         )
       }
-      const actualWorkspace = await inspectMoveFiles(this.host.storage.workspaceDir(bot.id))
-      const actualMemory = memoryDir ? await inspectMoveFiles(memoryDir) : []
+      const actualWorkspace = await inspectMoveFiles(
+        this.host.storage.workspaceDir(bot.id),
+        platform,
+      )
+      const actualMemory = memoryDir ? await inspectMoveFiles(memoryDir, platform) : []
       const actualAvatars: { fileName: string; size: number }[] = []
       for (const entry of incomingAvatars) {
         const info = await lstat(path.join(this.host.storage.botDir(bot.id), entry.fileName))
@@ -465,8 +506,12 @@ export class BotMoves {
         size: Buffer.from(entry.data, 'base64').byteLength,
       }))
       const mismatch =
-        verifyMoveEntries('workspace', expectedMoveChecks(bundle.workspace), actualWorkspace) ??
-        verifyMoveEntries('memory', expectedMoveChecks(bundle.memory), actualMemory) ??
+        verifyMoveEntries('workspace', expectedMoveChecks(bundle.workspace), actualWorkspace, {
+          checkExecutable: preservesExecutable,
+        }) ??
+        verifyMoveEntries('memory', expectedMoveChecks(bundle.memory), actualMemory, {
+          checkExecutable: preservesExecutable,
+        }) ??
         verifyMoveAvatars(expectedAvatars, actualAvatars)
       if (mismatch) {
         throw new HostError(
@@ -478,6 +523,7 @@ export class BotMoves {
         workspace: actualWorkspace,
         memory: actualMemory,
         avatars: actualAvatars,
+        preservesExecutable,
       }
     } catch (error) {
       await this.host.storage.deleteBotDir(bot.id).catch(() => {})

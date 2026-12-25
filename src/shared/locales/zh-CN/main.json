@@ -294,6 +294,7 @@
     "resetFailed": "远程访问没能重置",
     "noAdmin": "这台电脑不接受这类调用",
     "messageNeedsUpdate": "消息没有发出：{{name}} 上的 Kettu 版本太旧，无法保留消息的来源和权限级别。请把 {{name}} 上的 Kettu 更新到 {{version}} 或更高版本后再试。",
+    "moveNeedsUpdate": "请先把 {{name}} 上的 Kettu 更新到 {{version}} 或更高版本，再把 Bot 搬过去。两边都没有改动。",
     "resumeUnsure": "让 {{name}} 接着做这项工作时没有收到回答，而它的 Kettu 版本太旧，无法确认是否已经接着做了。请先查看这项工作的会话，再选择恢复；想从头再做，就先停止，再重新运行。{{name}} 更新到 {{version}} 或更高版本后，Kettu 会自动确认。"
   },
   "island": {
