@@ -251,6 +251,10 @@
   gap: 14px;
 }
 
+.kettu-imp__list-col:focus {
+  outline: none;
+}
+
 .kettu-imp__preview-col {
   display: flex;
   flex-direction: column;
@@ -365,12 +369,13 @@
 }
 
 .kettu-imp__row[data-picked='true'] {
-  background: var(--bg-hover);
+  background: var(--bg-selected);
 }
 
-.kettu-imp__row[data-active='true'] {
-  background: var(--bg-selected);
-  border-color: var(--border-default);
+/* Keep keyboard focus visible on the active option without mimicking a selected row fill. */
+.kettu-imp__list-col[data-keyboard-focus='true'] .kettu-imp__row[data-active='true'] {
+  outline: var(--border-width-focus) solid var(--focus-ring-color);
+  outline-offset: -1px;
 }
 
 .kettu-imp__row-top {

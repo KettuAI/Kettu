@@ -191,7 +191,7 @@ export type AgentToPluginHost =
       payload: unknown
       deadline?: PluginDeadline
     }
-  | { type: 'deactivate'; requestId: number; pluginId: string }
+  | { type: 'deactivate'; requestId: number; pluginId: string; forget?: boolean }
   | { type: 'enable'; requestId: number; pluginId: string }
   // The plugins disabled before this process started, which a restart must not enable.
   | { type: 'restore'; disabled: { id: string; reason: PluginCrashReason | null }[] }

@@ -727,6 +727,7 @@ export class AgentHost {
       stoppedType: 'host:stopped',
       renewingType: 'host:renewing',
       slowStartType: 'host:slow-start',
+      progressType: 'host:startup-progress',
       stuckType: 'host:stuck',
       onMessage: (message) => this.receive(message),
       onReady: () => this.deps.onReady?.(),

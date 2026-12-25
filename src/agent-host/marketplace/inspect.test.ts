@@ -7,6 +7,7 @@ import { crc32, deflateRawSync, gzipSync } from 'node:zlib'
 import JSZip from 'jszip'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { THEME_PACKAGE_MAX_BYTES } from '@shared/themes'
+import { combineMcpConfigTexts } from '@shared/market-inspect'
 import { HostError } from '../errors'
 import { COMMIT, tarball } from '../testing/tarball'
 import {
@@ -17,6 +18,8 @@ import {
   parseGithubInput,
   readSafeZipFiles,
 } from './inspect'
+import { parseMcpPaste } from './mcp-paste'
+import { SERVER_JSON_MAX_BYTES } from './server-json'
 
 const APP = '0.3.0'
 
@@ -502,5 +505,130 @@ describe('inspectLocalPath & readSafeZipFiles', () => {
     const barePluginRes = await inspectLocalPath(barePluginManifest, APP)
     expect(barePluginRes.items).toEqual([])
     expect(barePluginRes.problem).toMatch(/folder|\.zip/i)
+  })
+
+  it('parses server.json consistently across local folder, single file, zip, and GitHub, and reports problems when unrunnable', async () => {
+    const npmServer = {
+      name: 'io.github.acme/weather',
+      title: 'Weather MCP',
+      version: '1.2.0',
+      description: 'Forecast tools.',
+      packages: [
+        {
+          registryType: 'npm',
+          identifier: '@acme/weather-mcp',
+          version: '1.2.0',
+          transport: { type: 'stdio' },
+          environmentVariables: [{ name: 'WEATHER_KEY', isRequired: true, isSecret: true }],
+        },
+      ],
+    }
+    const remoteServer = {
+      name: 'com.acme/docs',
+      version: '0.5.0',
+      remotes: [{ type: 'streamable-http', url: 'https://docs.acme.example/mcp' }],
+    }
+    const unrunnableServer = {
+      name: 'com.acme/empty',
+      version: '1.0.0',
+      packages: [
+        {
+          registryType: 'nuget',
+          identifier: 'Acme.Empty',
+          version: '1.0.0',
+          transport: { type: 'stdio' },
+        },
+      ],
+    }
+
+    // 1. Local folder containing server.json
+    const folderDir = await put(
+      { 'server.json': JSON.stringify(npmServer) },
+      path.join(root, 'weather-folder'),
+    )
+    const folderRes = await inspectLocalPath(folderDir, APP)
+    expect(folderRes.items).toHaveLength(1)
+    expect(folderRes.items[0]).toMatchObject({
+      kind: 'mcp-server',
+      name: 'Weather MCP',
+      version: '1.2.0',
+      valid: true,
+    })
+    expect(folderRes.items[0]?.mcpConfigText).toBeTruthy()
+
+    // 2. Local single file server.json
+    const singleFile = path.join(root, 'single', 'server.json')
+    await mkdir(path.dirname(singleFile), { recursive: true })
+    await writeFile(singleFile, JSON.stringify(remoteServer), 'utf8')
+    const fileRes = await inspectLocalPath(singleFile, APP)
+    expect(fileRes.items).toHaveLength(1)
+    expect(fileRes.items[0]).toMatchObject({
+      kind: 'mcp-server',
+      version: '0.5.0',
+      valid: true,
+    })
+    expect(fileRes.items[0]?.mcpConfigText).toBeTruthy()
+
+    // 3. Local .zip containing server.json (inside wrapper folder)
+    const zip = new JSZip()
+    zip.file('weather-pkg/server.json', JSON.stringify(npmServer))
+    const zipPath = path.join(root, 'weather.zip')
+    await writeFile(zipPath, await zip.generateAsync({ type: 'nodebuffer' }))
+    const zipRes = await inspectLocalPath(zipPath, APP)
+    expect(zipRes.items).toHaveLength(1)
+    expect(zipRes.items[0]).toMatchObject({
+      kind: 'mcp-server',
+      name: 'Weather MCP',
+      valid: true,
+    })
+    expect(zipRes.items[0]?.mcpConfigText).toBe(folderRes.items[0]?.mcpConfigText)
+
+    // 4. GitHub repository containing server.json
+    const gz = gzipSync(
+      tarball([{ name: 'repo-main/servers/weather/server.json', data: JSON.stringify(npmServer) }]),
+    )
+    const { result: ghRes } = await inspectGithubRepo('acme/mcp-servers', APP, fakeGithubFetch(gz))
+    expect(ghRes.items).toHaveLength(1)
+    expect(ghRes.items[0]).toMatchObject({
+      kind: 'mcp-server',
+      name: 'Weather MCP',
+      valid: true,
+    })
+    expect(ghRes.items[0]?.mcpConfigText).toBe(folderRes.items[0]?.mcpConfigText)
+
+    // 5. Multi-package .zip with nested server.json entries and round-trip into parseMcpPaste
+    const multiZip = new JSZip()
+    multiZip.file('servers/weather/server.json', JSON.stringify(npmServer))
+    multiZip.file('servers/docs/server.json', JSON.stringify(remoteServer))
+    const multiZipPath = path.join(root, 'multi-servers.zip')
+    await writeFile(multiZipPath, await multiZip.generateAsync({ type: 'nodebuffer' }))
+    const multiZipRes = await inspectLocalPath(multiZipPath, APP)
+    expect(multiZipRes.items).toHaveLength(2)
+    const combinedText = combineMcpConfigTexts(multiZipRes.items.map((item) => item.mcpConfigText!))
+    const parsedFromZip = parseMcpPaste(combinedText)
+    expect(parsedFromZip.map((entry) => entry.name).sort()).toEqual(['docs', 'weather'])
+
+    // 6. Unrunnable server.json reports a clear problem instead of silently appearing valid
+    const badFile = path.join(root, 'bad', 'server.json')
+    await mkdir(path.dirname(badFile), { recursive: true })
+    await writeFile(badFile, JSON.stringify(unrunnableServer), 'utf8')
+    const badRes = await inspectLocalPath(badFile, APP)
+    expect(badRes.items).toHaveLength(1)
+    expect(badRes.items[0]?.valid).toBe(false)
+    expect(badRes.items[0]?.mcpConfigText).toBeUndefined()
+    expect(badRes.items[0]?.problem).toBeTruthy()
+
+    // 7. Oversized server.json in a local folder fails cleanly without blowing preview limits
+    const hugeDir = path.join(root, 'huge-server')
+    await mkdir(hugeDir, { recursive: true })
+    await writeFile(
+      path.join(hugeDir, 'server.json'),
+      JSON.stringify({ ...npmServer, description: 'x'.repeat(SERVER_JSON_MAX_BYTES + 64) }),
+      'utf8',
+    )
+    const hugeRes = await inspectLocalPath(hugeDir, APP)
+    expect(hugeRes.items).toHaveLength(1)
+    expect(hugeRes.items[0]?.valid).toBe(false)
+    expect(hugeRes.items[0]?.problem).toMatch(/size limit/i)
   })
 })

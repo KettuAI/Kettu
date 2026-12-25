@@ -46,6 +46,7 @@ import {
   applyTableColumnMarks,
   computeWeightedTableLayout,
   extractTableDataFromNode,
+  hasPicture,
   pickSubrowColumns,
   tableRowSearchIndex,
   tableSize,
@@ -702,7 +703,7 @@ export function MarkdownTable({ node, children, className }: ComponentProps<'tab
                   .map((colIdx) => {
                     const cellEl = row.cells[colIdx]
                     const rawText = hastData?.rows[rowIndex]?.[colIdx] ?? ''
-                    if (!cellEl || rawText === '') return null
+                    if (!cellEl || (rawText === '' && !hasPicture(cellEl.props.node))) return null
                     const label = hastData?.headers[colIdx] ?? ''
                     const labelId = label !== '' ? `${tableId}-r${rowIndex}-c${colIdx}` : undefined
                     return { colIdx, label, labelId, content: cellEl.props.children }

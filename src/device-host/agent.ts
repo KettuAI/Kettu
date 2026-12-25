@@ -2,7 +2,7 @@
 // session and device, its state in Kettu's data folder, its update notice off. Kettu runs only the
 // commands it builds here from checked arguments.
 
-import { spawn } from 'node:child_process'
+import { spawn, type ChildProcess, type SpawnOptions } from 'node:child_process'
 import { createHash } from 'node:crypto'
 import { readFile, rm } from 'node:fs/promises'
 import path from 'node:path'
@@ -33,6 +33,7 @@ import {
 
 const COMMAND_TIMEOUT_MS = 180_000
 const PROBE_TIMEOUT_MS = 120_000
+const ABORT_KILL_GRACE_MS = 2_000
 const SESSION_CLOSE_TIMEOUT_MS = 2_000
 const DAEMON_STOP_TIMEOUT_MS = 4_000
 const DAEMON_REAP_WAIT_MS = 1_500
@@ -78,6 +79,10 @@ export interface AgentActionsOptions {
   idleDaemonMs?: number
   /** Injectable CLI runner for deterministic unit tests. */
   execCli?: (args: string[], signal: AbortSignal, env: Env, timeoutMs: number) => Promise<Output>
+  /** Injectable process spawner for CLI abort/exit lifecycle unit tests. */
+  spawnCli?: (command: string, args: readonly string[], options: SpawnOptions) => ChildProcess
+  /** Grace period between SIGTERM and SIGKILL when aborting a CLI child process. */
+  abortKillGraceMs?: number
   /** Injectable daemon state-file PID reader for unit tests. */
   readDaemonPid?: (stateDir: string) => Promise<number | null>
   /** Injectable fallback daemon reaper for unit tests. */
@@ -992,12 +997,14 @@ export class AgentActions {
     allowFailure = false,
     timeoutMs = COMMAND_TIMEOUT_MS,
   ): Promise<Output> {
+    if (signal.aborted) throw new ActionError('stopped', 'The user stopped the agent')
     const base = await this.env()
     const tools = await this.tools()
     const iosTeamId =
       device.platform === 'ios' && device.kind === 'physical'
         ? await findDevelopmentTeam(base)
         : null
+    if (signal.aborted) throw new ActionError('stopped', 'The user stopped the agent')
     const env = buildAgentDeviceEnv({
       base,
       dataDir: this.dataDir,
@@ -1022,35 +1029,60 @@ export class AgentActions {
     env: Env,
     timeoutMs: number,
   ): Promise<Output> {
+    if (signal.aborted) return Promise.resolve({ code: null, stdout: '', stderr: '' })
     if (this.options.execCli) return this.options.execCli(args, signal, env, timeoutMs)
     const node = nodeCommand(env as NodeJS.ProcessEnv, { platform: this.platform })
+    const spawnProcess = this.options.spawnCli ?? spawn
+    const killGraceMs = this.options.abortKillGraceMs ?? ABORT_KILL_GRACE_MS
     return new Promise<Output>((resolve, reject) => {
-      const child = spawn(node.file, [cli(), ...args], {
+      const child = spawnProcess(node.file, [cli(), ...args], {
         env: node.env,
         stdio: ['ignore', 'pipe', 'pipe'],
         windowsHide: true,
       })
       let stdout = ''
       let stderr = ''
+      let killTimer: ReturnType<typeof setTimeout> | null = null
       child.stdout!.on('data', (chunk: Buffer) => {
         if (stdout.length < MAX_OUTPUT) stdout += chunk.toString()
       })
       child.stderr!.on('data', (chunk: Buffer) => {
         if (stderr.length < MAX_OUTPUT) stderr += chunk.toString()
       })
-      const timer = setTimeout(() => child.kill('SIGTERM'), timeoutMs)
-      const abort = (): void => {
-        child.kill('SIGTERM')
+      const terminate = (): void => {
+        if (typeof child.exitCode === 'number' || typeof child.signalCode === 'string') return
+        try {
+          child.kill('SIGTERM')
+        } catch {
+          return
+        }
+        if (killTimer) return
+        killTimer = setTimeout(() => {
+          if (typeof child.exitCode === 'number' || typeof child.signalCode === 'string') return
+          try {
+            child.kill('SIGKILL')
+          } catch {
+            // Child already exited.
+          }
+        }, killGraceMs)
+        killTimer.unref?.()
       }
-      signal.addEventListener('abort', abort, { once: true })
-      child.once('error', (error) => {
+      const cleanup = (): void => {
         clearTimeout(timer)
-        signal.removeEventListener('abort', abort)
+        if (killTimer) {
+          clearTimeout(killTimer)
+          killTimer = null
+        }
+        signal.removeEventListener('abort', terminate)
+      }
+      const timer = setTimeout(terminate, timeoutMs)
+      signal.addEventListener('abort', terminate, { once: true })
+      child.once('error', (error) => {
+        cleanup()
         reject(error)
       })
       child.once('exit', (code) => {
-        clearTimeout(timer)
-        signal.removeEventListener('abort', abort)
+        cleanup()
         resolve({ code, stdout, stderr })
       })
     })
