@@ -411,4 +411,147 @@ describe('QuitFlow unresponsive page fallback and shutdown handling', () => {
     expect(onCleanExit).toHaveBeenCalledWith('quit')
     expect(mockState.quit).toHaveBeenCalledTimes(1)
   })
+
+  it('opens only one native dialog across repeated navigations, page destruction, and unhandled signals (#11870)', async () => {
+    const win = new FakeWindow(10)
+    mockState.windows = [win]
+    mockState.currentWindow = win
+
+    let resolveBox!: (value: { response: number }) => void
+    mockState.showMessageBox.mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          resolveBox = resolve
+        }),
+    )
+
+    const { quit, shutDown } = makeQuitFlow()
+    expect(quit.request('quit')).toBe(true)
+    await flushMicrotasks()
+
+    const prompt = mockState.sendEvent.mock.calls.find(
+      ([, channel]) => channel === 'app:confirm-quit',
+    )?.[2] as { id: number }
+
+    // Two main-frame navigations, page destruction, unhandled IPC, and another quit request must
+    // still open only a single native dialog whose result all quit callers share.
+    win.webContents.emit('did-start-navigation', { isMainFrame: true, isSameDocument: false })
+    win.webContents.emit('did-start-navigation', { isMainFrame: true, isSameDocument: false })
+    win.webContents.destroyed = true
+    win.webContents.emit('destroyed')
+    quit.unhandled(prompt.id, win.webContents as never)
+    expect(quit.request('quit')).toBe(false)
+    await flushMicrotasks()
+
+    expect(mockState.showMessageBox).toHaveBeenCalledTimes(1)
+
+    // Cancelling the native dialog resets QuitFlow so a subsequent quit prompts again cleanly.
+    resolveBox({ response: 0 })
+    await flushMicrotasks()
+    expect(shutDown).not.toHaveBeenCalled()
+    expect(mockState.quit).not.toHaveBeenCalled()
+
+    const win2 = new FakeWindow(11)
+    mockState.windows = [win2]
+    mockState.currentWindow = win2
+    mockState.showMessageBox.mockResolvedValueOnce({ response: 1 })
+    expect(quit.request('quit')).toBe(true)
+    await flushMicrotasks()
+    const prompt2 = mockState.sendEvent.mock.calls.findLast(
+      ([, channel]) => channel === 'app:confirm-quit',
+    )?.[2] as { id: number }
+    quit.unhandled(prompt2.id, win2.webContents as never)
+    win2.webContents.emit('did-start-navigation', { isMainFrame: true, isSameDocument: false })
+    await flushMicrotasks()
+
+    expect(mockState.showMessageBox).toHaveBeenCalledTimes(2)
+    expect(shutDown).toHaveBeenCalledTimes(1)
+    expect(mockState.quit).toHaveBeenCalledTimes(1)
+  })
+
+  it('never stacks a second native dialog while an earlier externally settled native dialog is still open (#11870)', async () => {
+    const win = new FakeWindow(12)
+    win.webContents.loading = true
+    mockState.windows = [win]
+    mockState.currentWindow = win
+
+    let resolveFirst!: (value: { response: number }) => void
+    let resolveSecond!: (value: { response: number }) => void
+    mockState.showMessageBox
+      .mockImplementationOnce(
+        () =>
+          new Promise((resolve) => {
+            resolveFirst = resolve
+          }),
+      )
+      .mockImplementationOnce(
+        () =>
+          new Promise((resolve) => {
+            resolveSecond = resolve
+          }),
+      )
+
+    const { quit, shutDown } = makeQuitFlow()
+    expect(quit.request('update', false, true, { requestId: 'upd-1' })).toBe(true)
+    await flushMicrotasks()
+    expect(mockState.showMessageBox).toHaveBeenCalledTimes(1)
+
+    // Queue a local quit while the native update dialog is still open, then settle the update
+    // externally (e.g. remote cancellation or idle expiry) while the first native box is on screen.
+    expect(quit.request('quit')).toBe(true)
+    expect(quit.clearPendingUpdate('upd-1')).toBe(true)
+    await flushMicrotasks()
+
+    // Must NOT open a second native dialog on top of the still-open first one.
+    expect(mockState.showMessageBox).toHaveBeenCalledTimes(1)
+
+    // A further quit request shares the waiting prompt rather than opening another box.
+    expect(quit.request('quit')).toBe(false)
+    expect(mockState.showMessageBox).toHaveBeenCalledTimes(1)
+
+    // Once the user dismisses the first native dialog, the queued quit confirmation opens cleanly.
+    resolveFirst({ response: 0 })
+    await flushMicrotasks()
+    expect(mockState.showMessageBox).toHaveBeenCalledTimes(2)
+
+    resolveSecond({ response: 1 })
+    await flushMicrotasks()
+    expect(shutDown).toHaveBeenCalledTimes(1)
+    expect(mockState.quit).toHaveBeenCalledTimes(1)
+  })
+
+  it('skips a waiting native dialog if system shutdown arrives before the previous native box closes (#11870)', async () => {
+    const win = new FakeWindow(13)
+    win.webContents.loading = true
+    mockState.windows = [win]
+    mockState.currentWindow = win
+
+    let resolveFirst!: (value: { response: number }) => void
+    mockState.showMessageBox.mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          resolveFirst = resolve
+        }),
+    )
+
+    const { quit, shutDown, onCleanExit } = makeQuitFlow()
+    expect(quit.request('update', false, true, { requestId: 'upd-2' })).toBe(true)
+    await flushMicrotasks()
+    expect(mockState.showMessageBox).toHaveBeenCalledTimes(1)
+
+    expect(quit.request('quit')).toBe(true)
+    expect(quit.cancelPendingUpdate('upd-2')).toBe(true)
+    await flushMicrotasks()
+    expect(mockState.showMessageBox).toHaveBeenCalledTimes(1)
+
+    quit.systemShutdown()
+    await flushMicrotasks()
+    expect(shutDown).toHaveBeenCalledTimes(1)
+    expect(onCleanExit).toHaveBeenCalledWith('quit')
+    expect(mockState.quit).toHaveBeenCalledTimes(1)
+
+    resolveFirst({ response: 0 })
+    await flushMicrotasks()
+    expect(mockState.showMessageBox).toHaveBeenCalledTimes(1)
+  })
 })

@@ -147,6 +147,10 @@ export class QuitFlow {
   private queuedAfterAsk: QueuedQuitRequest | null = null
   /** Windows currently reported unresponsive by Electron, cleared when responsive again. */
   private readonly unresponsiveWindows = new WeakSet<BrowserWindow>()
+  /** Tracks an active native `dialog.showMessageBox` so a second box never stacks on top. */
+  private nativeDialog: Promise<void> | null = null
+  /** Guards each `PendingAnswer` from entering `askNatively()` more than once. */
+  private readonly nativeAsked = new WeakSet<PendingAnswer>()
   private systemShuttingDown = false
   /** Each page's files with unsaved edits, as it last said. */
   private readonly unsaved = new Map<number, UnsavedFile[]>()
@@ -987,8 +991,15 @@ export class QuitFlow {
   }
 
   private async askNatively(pending: PendingAnswer): Promise<void> {
+    if (this.nativeAsked.has(pending)) return
+    this.nativeAsked.add(pending)
     pending.contents = null
     pending.nativeOpen = true
+    while (this.nativeDialog !== null) {
+      await this.nativeDialog
+      if (this.pending !== pending || this.systemShuttingDown) return
+    }
+    if (this.pending !== pending || this.systemShuttingDown) return
     const {
       reason,
       sessions,
@@ -1030,6 +1041,11 @@ export class QuitFlow {
       defaultId: keepRunning || whenIdle ? 2 : 1,
       noLink: true,
     }
+    let releaseNative!: () => void
+    const active = new Promise<void>((resolve) => {
+      releaseNative = resolve
+    })
+    this.nativeDialog = active
     try {
       const { response } = window
         ? await dialog.showMessageBox(window, options)
@@ -1041,6 +1057,9 @@ export class QuitFlow {
     } catch (error) {
       log.error('Native quit confirmation dialog failed', error)
       pending.resolve({ answer: false, by: 'local' })
+    } finally {
+      if (this.nativeDialog === active) this.nativeDialog = null
+      releaseNative()
     }
   }
 }
@@ -1048,7 +1067,7 @@ export class QuitFlow {
 /** The current window, unless closing hid it: then a question asks as with no window. */
 function shownWindow(): BrowserWindow | null {
   const window = currentWindow()
-  return window && !isHiddenOnClose(window) ? window : null
+  return window && !window.isDestroyed() && !isHiddenOnClose(window) ? window : null
 }
 
 function confirmLabel(
