@@ -2,7 +2,7 @@
 // the full path again and again until it is closed.
 import { EventEmitter } from 'node:events'
 import { existsSync, type FSWatcher } from 'node:fs'
-import { mkdir, mkdtemp, realpath, rm, writeFile } from 'node:fs/promises'
+import { mkdir, mkdtemp, realpath, rename, rm, writeFile } from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
@@ -144,14 +144,18 @@ describe('watchUntilGone', () => {
       expect(errors[0]).toBeInstanceOf(WatchedFolderGoneError)
       expect(fake.closed).toBe(true)
 
-      // Delete + immediate recreate (inode changes) also triggers gone so watchers re-attach.
+      // Replacing the folder with a different inode triggers gone so watchers re-attach.
+      // Create the replacement before unlinking `dir` because ext4/tmpfs can reuse a freed inode
+      // immediately when no real kernel inotify watch pins the old directory.
       await mkdir(dir)
       const errors2: Error[] = []
       const watcher2 = watchUntilGone(dir, { recursive: true }, () => {})
       watcher2.on('error', (error) => errors2.push(error))
       const fake2 = watches[1]!
+      const replacement = path.join(root, 'themes-linux-replacement')
+      await mkdir(replacement)
       await rm(dir, { recursive: true })
-      await mkdir(dir)
+      await rename(replacement, dir)
       fake2.listener('rename', path.basename(dir))
       await vi.waitFor(() => expect(errors2).toHaveLength(1))
       expect(errors2[0]).toBeInstanceOf(WatchedFolderGoneError)
