@@ -3002,6 +3002,7 @@
     "workspaceNotInPackage": "Its workspace files are not in this package. Import its own folder or .zip to bring them.",
     "workspaceNotRestored": "Its workspace files could not be restored: {{reason}}",
     "workspaceFull": "The workspace files are over the total size limit, so this file and those after it were not imported.",
+    "workspaceTooManyFiles": "Workspace import is limited to {{max}} files, so this file was not imported.",
     "fileTooLarge": "The file is larger than {{mb}} MB.",
     "scheduleUnsupported": "Kettu does not support its schedule: {{schedule}}",
     "scriptProjectMissing": "Its project is not in Kettu: {{path}}",
@@ -3046,6 +3047,14 @@
       "noReply": "(No reply)",
       "tooLarge": "This Bot’s chats, memory and workspace come to more than {{mb}} MB, more than one export can hold.",
       "tooLargeHere": "This Bot’s chats, memory and workspace come to more than {{mb}} MB, more than can be exported from another computer. Export it on its home computer."
+    },
+    "move": {
+      "targetNeedsUpdate": "Update Kettu on {{name}} to {{version}} or later before moving this Bot there. Nothing was changed.",
+      "unverifiedKept": "“{{name}}” is now on {{host}}, but file verification was not returned. Its original folder was kept at {{path}}.",
+      "verifyFailedKept": "“{{name}}” is now on {{host}}, but file verification failed ({{detail}}). Its original folder was kept at {{path}}.",
+      "unsupportedEntry": "Cannot move unsupported file “{{path}}”. The original folder on this computer was kept.",
+      "symlinkWindowsPermission": "Could not create symbolic link “{{path}}” on Windows: permission denied. Turn on Windows Developer Mode or run as administrator, then try again.",
+      "symlinkFailed": "Could not create symbolic link “{{path}}”: {{reason}}."
     },
     "work": {
       "resumeNeedsUpdate": "This work was not resumed. Update Kettu on {{name}} to {{version}} or later, then run it again.",

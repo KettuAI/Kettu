@@ -903,6 +903,7 @@ describe('listRemoteBotTargets workingSessions consistency (#3272)', () => {
       hostId: offlineHost.id,
       name: 'Offline Mac',
       platform: 'darwin',
+      version: '0.1.30',
       online: false,
       self: false,
       projects: [],
@@ -1012,6 +1013,7 @@ describe('listRemoteBotTargets workingSessions consistency (#3272)', () => {
         hostId: hungHost.id,
         name: 'Stalled Mac',
         platform: 'darwin',
+        version: '0.1.30',
         online: false,
         self: false,
         projects: [],
@@ -1073,6 +1075,7 @@ describe('listRemoteBotTargets workingSessions consistency (#3272)', () => {
             hostId: 'host-ok',
             name: 'Fast Box',
             platform: 'linux',
+            version: '0.1.30',
             online: true,
             self: false,
             projects: [{ path: '/srv/fast', name: 'fast' }],
@@ -1083,6 +1086,7 @@ describe('listRemoteBotTargets workingSessions consistency (#3272)', () => {
             hostId: 'host-fail',
             name: 'Broken Box',
             platform: 'linux',
+            version: '0.1.30',
             online: false,
             self: false,
             projects: [],
@@ -1277,7 +1281,7 @@ describe('handleBotRemoteCall exhaustive dispatcher', () => {
   }
 
   it('覆盖全部 16 种 BotRemoteCall 分支并正确路由到对应远端 RPC 与结果形态', async () => {
-    const onlineHost = makeHost([LOAD_FEATURE, SESSION_SCOPE_FEATURE])
+    const onlineHost = { ...makeHost([LOAD_FEATURE, SESSION_SCOPE_FEATURE]), version: '0.1.109' }
     const accountContext: BotAccountContextData = {
       hostId: 'home-host',
       accessToken: 'tok-123',
@@ -1441,6 +1445,51 @@ describe('handleBotRemoteCall exhaustive dispatcher', () => {
       op: 'read',
     })
     expect(rpcCalls.find((c) => c.method === 'bots.moveIn')?.payload).toEqual(sampleMoveBundle)
+
+    // move_bot must return bots.moveIn's verification payload rather than discarding it.
+    const moveRes = await handleBotRemoteCall({
+      call: { kind: 'move_bot', hostId: HOST_ID, bundle: sampleMoveBundle },
+      hosts: [onlineHost],
+      openHostIds: new Set([HOST_ID]),
+      getAccountContext: async () => ({ hostId: 'local-host', accessToken: null }),
+      callHost: async () => ({
+        id: 'bot-move-1',
+        moveVerification: {
+          workspace: [],
+          memory: [],
+          avatars: [],
+          preservesExecutable: true,
+        },
+      }),
+    })
+    expect(moveRes).toEqual({
+      ok: true,
+      data: {
+        id: 'bot-move-1',
+        moveVerification: {
+          workspace: [],
+          memory: [],
+          avatars: [],
+          preservesExecutable: true,
+        },
+      },
+    })
+
+    // Older target hosts (< 0.1.109) must be rejected before sending bots.moveIn.
+    const oldCallHost = vi.fn(async () => ({ id: 'should-not-run' }))
+    const oldMoveRes = await handleBotRemoteCall({
+      call: { kind: 'move_bot', hostId: HOST_ID, bundle: sampleMoveBundle },
+      hosts: [{ ...makeHost([SESSION_SCOPE_FEATURE]), version: '0.1.108' }],
+      openHostIds: new Set([HOST_ID]),
+      getAccountContext: async () => ({ hostId: 'local-host', accessToken: null }),
+      callHost: oldCallHost,
+    })
+    expect(oldCallHost).not.toHaveBeenCalled()
+    expect(oldMoveRes).toMatchObject({ ok: false, code: 'outdated', unsent: true })
+    if (!oldMoveRes.ok) {
+      expect(oldMoveRes.message).toContain('Linux Build Box')
+      expect(oldMoveRes.message).toContain('0.1.109')
+    }
   })
 
   it('在旧版远端主机缺失新 RPC 时，archive_session / respond_permission 自动回退兼容方法', async () => {

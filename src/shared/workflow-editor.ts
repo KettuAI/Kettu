@@ -52,6 +52,18 @@ export type WorkflowAiRewriteOutcome =
       readonly message: string | null
     }
 
+export interface WorkflowAiRewriteSnapshot {
+  /** Buffer epoch captured when the AI rewrite started. */
+  readonly epoch: number
+  /** Canonicalized YAML sent to `workflows.plan`. */
+  readonly canonicalYaml: string
+}
+
+export type WorkflowAiRewriteApplyDecision =
+  | { readonly kind: 'apply'; readonly yaml: string; readonly summary: string }
+  | { readonly kind: 'conflict'; readonly yaml: string; readonly summary: string }
+  | { readonly kind: 'stale' }
+
 export interface WorkflowEditorReadResponse {
   readonly entry: WireWorkflowEntry
   readonly text: string | null
@@ -250,6 +262,26 @@ export function resolveWorkflowAiRewrite(
     yaml,
     summary: typeof result.summary === 'string' ? result.summary.trim() : '',
   }
+}
+
+/**
+ * Decides whether a validated `workflows.plan` rewrite can replace the current buffer directly or
+ * must leave the user's concurrent edits untouched until they choose to apply the AI result.
+ */
+export function resolveWorkflowAiRewriteApplication(
+  state: Pick<WorkflowEditorDraftState, 'epoch' | 'canonicalYaml'>,
+  loadState: WorkflowEditorLoadState,
+  snapshot: WorkflowAiRewriteSnapshot,
+  outcome: Extract<WorkflowAiRewriteOutcome, { readonly ok: true }>,
+  hasPendingLocalEdits = false,
+): WorkflowAiRewriteApplyDecision {
+  if (!isWorkflowEditorReady(loadState) || state.epoch !== snapshot.epoch) {
+    return { kind: 'stale' }
+  }
+  if (hasPendingLocalEdits || state.canonicalYaml !== snapshot.canonicalYaml) {
+    return { kind: 'conflict', yaml: outcome.yaml, summary: outcome.summary }
+  }
+  return { kind: 'apply', yaml: outcome.yaml, summary: outcome.summary }
 }
 
 /**

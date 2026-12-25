@@ -83,7 +83,8 @@ export interface DiagramEditorState {
   patchTransient: (patch: (current: Diagram) => Diagram) => void
   undo: () => { pageId: string; stepId: number } | null
   redo: () => { pageId: string; stepId: number } | null
-  undoStep: (stepId: number) => boolean
+  undoStep: (stepId: number) => ReadonlyMap<string, string> | null
+  reservedNodeIds: (pageId: string) => ReadonlySet<string>
   onStepUndone: (listener: (stepId: number) => void) => () => void
   /** Registers a synchronous flush callback invoked before saving or closing (e.g. Mermaid card). */
   registerFlush: (entry: { flush: () => void; pending: () => boolean }) => () => void
@@ -462,14 +463,16 @@ class DiagramEditorSession {
     return { pageId: redone.step.pageId, stepId: redone.step.id }
   }
 
-  undoStep = (stepId: number): boolean => {
-    if (!this.active) return false
+  undoStep = (stepId: number): ReadonlyMap<string, string> | null => {
+    if (!this.active) return null
     const undone = this.history.undoStep(stepId, this.local)
-    if (!undone) return false
+    if (!undone) return null
     this.notifyUndone(undone.step.id)
     this.applyLocal(undone.next, 'undo')
-    return true
+    return undone.remapped
   }
+
+  reservedNodeIds = (pageId: string): ReadonlySet<string> => this.history.knownNodeIds(pageId)
 
   onStepUndone = (listener: (stepId: number) => void): (() => void) => {
     this.undoneListeners.add(listener)
@@ -542,6 +545,7 @@ export function useDiagramEditor(
     undo: session.undo,
     redo: session.redo,
     undoStep: session.undoStep,
+    reservedNodeIds: session.reservedNodeIds,
     onStepUndone: session.onStepUndone,
     registerFlush: session.registerFlush,
     saveNow: session.saveNow,

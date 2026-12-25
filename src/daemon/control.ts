@@ -49,7 +49,12 @@ import { checkListen, type DirectListen } from '@shared/remote/listen'
 import type { DirectAddress } from '@shared/remote/protocol'
 import type { RelayReport } from '@shared/remote/status'
 import type { OwnRelayCheck } from '@shared/remote/own-relay'
-import { checkCustomProxyUrl, normalizeCustomProxyUrl, type ProxySettings } from '@shared/settings'
+import {
+  checkCustomProxyUrl,
+  hasInvalidCustomProxyPort,
+  normalizeCustomProxyUrl,
+  type ProxySettings,
+} from '@shared/settings'
 import { connectPort, listenPorts } from '@shared/socket-port'
 import { publicKeyBytes } from '../remote-host/devices'
 import type { HostState } from './forked-host'
@@ -117,6 +122,8 @@ export interface DirectReport {
   own: DirectAddress[]
   /** What the owner picked to listen on, or null for every address; absent from older daemons. */
   listen?: DirectListen
+  /** True when an invalid `KETTU_DIRECT_LISTEN` keeps direct connections closed for this run. */
+  listenEnvInvalid?: boolean
   /** As the remote host runs them, or null while remote access is not running. */
   status: DirectStatus | null
 }
@@ -310,6 +317,10 @@ export interface ProxyReport {
   ownRelayHosts?: string[]
   /** True when served by a live running daemon; false when read/written offline. */
   live: boolean
+  /** Warning about settings.json state (for example unread or newer version). */
+  warning?: string
+  /** True when the reported proxy is a fallback rather than the persisted configuration. */
+  fallback?: boolean
 }
 
 /** Why the terminal is not turned off, and what takes a device's access away instead. */
@@ -813,7 +824,9 @@ const validators: { [M in ControlMethod]: (raw: unknown) => Params<M> } = {
     if (issue === 'invalid') {
       throw new ControlError(
         'invalid_params',
-        'proxy.url must be a proxy URL such as http://proxy.example.com:8080',
+        hasInvalidCustomProxyPort(value.url)
+          ? 'proxy.url port must be a number from 1 to 65535'
+          : 'proxy.url must be a proxy URL such as http://proxy.example.com:8080',
       )
     }
     if (typeof value.noProxy !== 'string' || value.noProxy.length > 4096) {

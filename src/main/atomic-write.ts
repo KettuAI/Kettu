@@ -1,8 +1,9 @@
 // How Kettu replaces a file: a temporary file beside it that only this write can have made, flushed
 // to disk and renamed over it. Writes of one file take turns in this process; other files never wait.
 
-import { randomBytes } from 'node:crypto'
-import { mkdir, open, realpath, rm } from 'node:fs/promises'
+import { randomBytes, randomInt, randomUUID } from 'node:crypto'
+import { constants as fsConstants } from 'node:fs'
+import { link, lstat, mkdir, open, readFile, realpath, rm } from 'node:fs/promises'
 import path from 'node:path'
 
 /** The names `temporaryPath` gives, and no others: what a crash left is found by them. */
@@ -113,6 +114,265 @@ export function replaceFile(
     } catch (error) {
       await rm(temporary, { force: true }).catch(() => {})
       throw error
+    }
+  })
+}
+
+const fileLocks = new PathQueue()
+const activeFileLockOwners = new Set<string>()
+const LOCK_MODE = 0o600
+const DEFAULT_LOCK_TIMEOUT_MS = 10_000
+const DEFAULT_LOCK_STALE_MS = 30_000
+const DEFAULT_LOCK_CORRUPT_GRACE_MS = 2_000
+const DEFAULT_LOCK_RETRY_MS = 15
+const HARDLINK_UNSUPPORTED_CODES = new Set(['EPERM', 'EXDEV', 'ENOTSUP', 'ENOSYS', 'EACCES'])
+const O_NOFOLLOW = fsConstants.O_NOFOLLOW ?? 0
+
+export interface FileLockOptions {
+  /** Maximum time to wait for another process to release the lock (default 10s). */
+  timeoutMs?: number
+  /** Age after which a lock file is treated as stale even if its PID is alive (default 30s). */
+  staleMs?: number
+  /** Grace window before an unreadable/empty lock file is reclaimed as corrupt (default 2s). */
+  corruptGraceMs?: number
+  /** Base polling wait between lock retries in milliseconds (default 15ms). */
+  retryMs?: number
+}
+
+interface LockFileRecord {
+  pid: number
+  owner: string
+  createdAt: number
+}
+
+interface LockIdentity {
+  dev: number
+  ino: number
+  mtimeMs: number
+  owner: string | null
+}
+
+function isPidAlive(pid: number): boolean {
+  if (!Number.isSafeInteger(pid) || pid <= 0) return false
+  try {
+    process.kill(pid, 0)
+    return true
+  } catch (error) {
+    return (error as NodeJS.ErrnoException).code === 'EPERM'
+  }
+}
+
+function parseLockRecord(text: string): LockFileRecord | null {
+  try {
+    const raw = JSON.parse(text) as Record<string, unknown>
+    if (
+      typeof raw === 'object' &&
+      raw !== null &&
+      typeof raw.pid === 'number' &&
+      Number.isSafeInteger(raw.pid) &&
+      raw.pid > 0 &&
+      typeof raw.owner === 'string' &&
+      raw.owner.length > 0 &&
+      typeof raw.createdAt === 'number' &&
+      Number.isFinite(raw.createdAt)
+    ) {
+      return { pid: raw.pid, owner: raw.owner, createdAt: raw.createdAt }
+    }
+  } catch {
+    // Handled as corrupt/incomplete below.
+  }
+  return null
+}
+
+async function readLockText(lockPath: string): Promise<string | null> {
+  let handle
+  try {
+    handle = await open(lockPath, fsConstants.O_RDONLY | O_NOFOLLOW)
+  } catch {
+    return null
+  }
+  try {
+    return await handle.readFile('utf8')
+  } catch {
+    return null
+  } finally {
+    await handle.close().catch(() => {})
+  }
+}
+
+async function createLockFile(
+  lockPath: string,
+  payload: string,
+): Promise<{ acquired: true; dev: number; ino: number } | { acquired: false }> {
+  const tempPath = await writeTemporary(lockPath, payload, LOCK_MODE)
+  try {
+    const tempInfo = await lstat(tempPath)
+    try {
+      await link(tempPath, lockPath)
+      return { acquired: true, dev: tempInfo.dev, ino: tempInfo.ino }
+    } catch (error) {
+      const code = (error as NodeJS.ErrnoException).code
+      if (code === 'EEXIST') return { acquired: false }
+      if (!code || !HARDLINK_UNSUPPORTED_CODES.has(code)) throw error
+    }
+    // Fallback for filesystems that do not support hard links (e.g. some network or FAT mounts).
+    let handle
+    try {
+      handle = await open(lockPath, 'wx', LOCK_MODE)
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === 'EEXIST') return { acquired: false }
+      throw error
+    }
+    try {
+      await handle.writeFile(payload, 'utf8')
+      const info = await handle.stat()
+      return { acquired: true, dev: info.dev, ino: info.ino }
+    } catch (error) {
+      await rm(lockPath, { force: true }).catch(() => {})
+      throw error
+    } finally {
+      await handle.close().catch(() => {})
+    }
+  } finally {
+    await rm(tempPath, { force: true }).catch(() => {})
+  }
+}
+
+async function reclaimStaleLock(
+  lockPath: string,
+  target: LockIdentity,
+  staleMs: number,
+  corruptGraceMs: number,
+): Promise<void> {
+  const reclaimPath = `${lockPath}.reclaim.${target.dev}-${target.ino}`
+  let handle
+  try {
+    handle = await open(reclaimPath, 'wx', LOCK_MODE)
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== 'EEXIST') return
+    const info = await lstat(reclaimPath).catch(() => null)
+    if (info?.isFile() && Date.now() - info.mtimeMs >= Math.min(staleMs, corruptGraceMs)) {
+      await rm(reclaimPath, { force: true }).catch(() => {})
+    }
+    return
+  }
+  try {
+    await handle.close().catch(() => {})
+    const current = await lstat(lockPath).catch(() => null)
+    if (
+      current?.isFile() &&
+      current.dev === target.dev &&
+      current.ino === target.ino &&
+      current.mtimeMs === target.mtimeMs
+    ) {
+      const raw = await readLockText(lockPath)
+      const currentOwner = raw ? (parseLockRecord(raw)?.owner ?? null) : null
+      if (currentOwner === target.owner) {
+        await rm(lockPath, { force: true }).catch(() => {})
+      }
+    }
+  } finally {
+    await rm(reclaimPath, { force: true }).catch(() => {})
+  }
+}
+
+async function releaseLockFile(
+  lockPath: string,
+  owner: string,
+  identity: { dev: number; ino: number },
+): Promise<void> {
+  try {
+    const info = await lstat(lockPath)
+    if (!info.isFile()) return
+    if (info.dev === identity.dev && info.ino === identity.ino) {
+      await rm(lockPath, { force: true }).catch(() => {})
+      return
+    }
+    const raw = await readFile(lockPath, 'utf8')
+    if (parseLockRecord(raw)?.owner === owner) {
+      await rm(lockPath, { force: true }).catch(() => {})
+    }
+  } catch {
+    // Already removed.
+  }
+}
+
+/**
+ * Serializes access to `file` both in-process and across local processes using `<file>.lock`.
+ * Fails loudly when the lock cannot be acquired (such as read-only storage or timeout) so callers
+ * never run an unlocked read-modify-write silently.
+ */
+export function withFileLock<T>(
+  file: string,
+  task: () => Promise<T>,
+  options: FileLockOptions = {},
+): Promise<T> {
+  const timeoutMs = options.timeoutMs ?? DEFAULT_LOCK_TIMEOUT_MS
+  const staleMs = options.staleMs ?? DEFAULT_LOCK_STALE_MS
+  const corruptGraceMs = options.corruptGraceMs ?? DEFAULT_LOCK_CORRUPT_GRACE_MS
+  const retryMs = Math.max(1, options.retryMs ?? DEFAULT_LOCK_RETRY_MS)
+
+  return fileLocks.run(file, async () => {
+    const lockPath = `${await withoutLinks(path.resolve(file))}.lock`
+    await mkdir(path.dirname(lockPath), { recursive: true })
+    const owner = randomUUID()
+    const deadline = Date.now() + timeoutMs
+    let identity: { dev: number; ino: number }
+
+    for (;;) {
+      const payload = JSON.stringify({ pid: process.pid, owner, createdAt: Date.now() })
+      const attempt = await createLockFile(lockPath, payload)
+      if (attempt.acquired) {
+        identity = { dev: attempt.dev, ino: attempt.ino }
+        activeFileLockOwners.add(owner)
+        break
+      }
+
+      let info
+      try {
+        info = await lstat(lockPath)
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException).code === 'ENOENT') continue
+        throw error
+      }
+      if (!info.isFile()) {
+        throw new Error(`Refusing to use non-file lock at ${lockPath}`)
+      }
+
+      const raw = await readLockText(lockPath)
+      const record = raw ? parseLockRecord(raw) : null
+      const now = Date.now()
+      const stale = record
+        ? !activeFileLockOwners.has(record.owner) &&
+          (record.pid === process.pid ||
+            !isPidAlive(record.pid) ||
+            now - record.createdAt >= staleMs)
+        : now - info.mtimeMs >= corruptGraceMs
+
+      if (stale) {
+        await reclaimStaleLock(
+          lockPath,
+          { dev: info.dev, ino: info.ino, mtimeMs: info.mtimeMs, owner: record?.owner ?? null },
+          staleMs,
+          corruptGraceMs,
+        )
+        continue
+      }
+
+      if (now >= deadline) {
+        throw Object.assign(
+          new Error(`Timed out waiting for lock on ${path.basename(file)}; nothing was saved.`),
+          { code: 'ELOCKTIMEOUT' },
+        )
+      }
+      await new Promise((resolve) => setTimeout(resolve, retryMs + randomInt(0, retryMs)))
+    }
+
+    try {
+      return await task()
+    } finally {
+      activeFileLockOwners.delete(owner)
+      await releaseLockFile(lockPath, owner, identity)
     }
   })
 }
