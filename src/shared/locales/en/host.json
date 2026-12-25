@@ -382,6 +382,10 @@
       "title": "Kettu can't save this session: the disk is full",
       "description": "Free up space on this computer. Until then the conversation stays in memory, and Kettu saves it once there is room."
     },
+    "threadNotSaved": {
+      "title": "Kettu can't save this session right now",
+      "description": "Kettu could not read the saved conversation on disk, so new messages stay in memory until it can be read again without overwriting earlier history."
+    },
     "stopped": {
       "title": "{{agent}} exited before finishing this turn",
       "diskFull": "The disk is full. Free up space on this computer, then resume.",

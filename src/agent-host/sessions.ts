@@ -896,6 +896,14 @@ import {
 } from './sessions/constants'
 import { sanitizedTitle, fallbackTitle, isIgnoredCodexTitle } from './sessions/titles'
 import {
+  noteUnloadedWriteConflict,
+  recoverStoredThread,
+  retryRecoverStoredThread,
+  settleShutdownWrites,
+  surfaceDiskFullNotice,
+  type StoredRecoveryHost,
+} from './sessions/stored-recovery'
+import {
   sessionWithPage,
   isConversationEntry,
   prepareEntryImagesForWrite,
@@ -1584,6 +1592,7 @@ export class SessionManager {
   private readonly requestCards: RequestCards
   private readonly genUiCards: GenUiCards
   private readonly threadPages: ThreadPages
+  private readonly storedRecovery: StoredRecoveryHost
   /** The sessions plugins may know of, and what they are told as those change. */
   readonly pluginSessions: PluginSessions
   private readonly archivedList: ArchivedList
@@ -1849,6 +1858,28 @@ export class SessionManager {
       isArchived: (record) => this.isArchived(record),
       isProjectArchived: (record) => this.isProjectArchived(record),
     })
+    this.storedRecovery = {
+      get threads() {
+        return deps.threads
+      },
+      checkpointMs: this.timings.checkpointMs,
+      maxRetryMs: MAX_RETRY_MS,
+      isStopped: () => this.stopped,
+      now: this.now,
+      isLiveCurrent: (live) => this.live.get(live.id) === live,
+      titleOf: (live) => this.titleOf(live),
+      nextId: (live) => this.nextId(live),
+      hydrateStoredThread: (sessionId, thread) => this.hydrateStoredThread(sessionId, thread),
+      fill: (live, stored) => this.fill(live, stored),
+      emit: (live, patches) => this.emit(live, patches),
+      scheduleFlush: (live) => this.scheduleFlush(live),
+      scheduleCheckpoint: (live) => this.scheduleCheckpoint(live),
+      checkpoint: (live, options) => this.checkpoint(live, options),
+      save: (live) => this.save(live),
+      log: (level, message) => this.deps.diagnostics.log(level, message),
+      attention: (sessionId, kind, title, message) =>
+        this.deps.events.attention(sessionId, kind, title, message),
+    }
     this.subagentRecords = new SubagentRecords({
       deps: this.deps,
       live: this.live,
@@ -2319,6 +2350,7 @@ export class SessionManager {
   }
 
   async flush(): Promise<void> {
+    await settleShutdownWrites(this.live.values())
     await this.promptPrefixes.flush()
     await Promise.all([
       this.deps.file.flush(),
@@ -9907,7 +9939,8 @@ export class SessionManager {
       live.dirty.size > 0 ||
       live.blobs.size > 0 ||
       live.cutAt !== null ||
-      live.setAsideDirty
+      live.setAsideDirty ||
+      live.unloadedStoredRetry === true
     )
   }
 
@@ -9949,6 +9982,21 @@ export class SessionManager {
       return
     }
     if (!canCheckpointStoredThread(live.record) || !this.hasChanges(live)) return
+    if (live.unloadedStoredRetry) {
+      if (afterShutdown || live.closing || live.unloadedRecovering) return
+      if (!final && live.retryAt > this.now()) {
+        this.scheduleCheckpoint(live)
+        return
+      }
+      retryRecoverStoredThread(this.storedRecovery, live)
+      return
+    }
+    if (live.expectEmptyInFlight) {
+      live.checkpointPending = true
+      if (final) live.checkpointPendingFinal = true
+      if (afterShutdown) live.checkpointPendingAfterShutdown = true
+      return
+    }
     if (!final && live.inFlightWrites > 0) {
       // 上一笔写入尚未落盘时不再重复向 writer 排队，待其完成后合并写入最新脏集。
       live.checkpointPending = true
@@ -10019,13 +10067,29 @@ export class SessionManager {
     live.setAsideDirty = false
     const write = ++live.writes
     live.inFlightWrites++
+    if (change.expectEmpty) live.expectEmptyInFlight = true
     live.checkpointPending = false
-    const drainPending = (): void => {
+    live.checkpointPendingFinal = false
+    live.checkpointPendingAfterShutdown = false
+    const drainPending = (succeeded: boolean): void => {
       live.inFlightWrites = Math.max(0, live.inFlightWrites - 1)
+      if (change.expectEmpty) live.expectEmptyInFlight = false
       if (live.inFlightWrites === 0 && live.checkpointPending) {
+        const pendingFinal = live.checkpointPendingFinal === true
+        const pendingAfterShutdown = live.checkpointPendingAfterShutdown === true
         live.checkpointPending = false
-        if (this.live.get(live.id) === live && !this.stopped && this.hasChanges(live)) {
-          this.checkpoint(live)
+        live.checkpointPendingFinal = false
+        live.checkpointPendingAfterShutdown = false
+        if (
+          this.live.get(live.id) === live &&
+          (!this.stopped || (succeeded && pendingAfterShutdown)) &&
+          this.hasChanges(live) &&
+          !live.unloadedStoredRetry
+        ) {
+          this.checkpoint(live, {
+            ...(pendingFinal ? { final: true } : {}),
+            ...(pendingAfterShutdown ? { afterShutdown: true } : {}),
+          })
         }
       }
     }
@@ -10044,13 +10108,13 @@ export class SessionManager {
             downgradeSetAsideImages(live.setAside, setAsidePrepared.downgrades)
           }
         }
-        drainPending()
+        drainPending(true)
         if (this.live.get(live.id) === live) this.trim(live)
         return true
       },
       (error: unknown) => {
         this.writeFailed(live, change, write, error)
-        drainPending()
+        drainPending(false)
         return false
       },
     )
@@ -10079,6 +10143,7 @@ export class SessionManager {
       live.inFlightWrites > 0 ||
       live.replaying ||
       live.partial ||
+      live.unloadedStored ||
       live.rewrite ||
       live.cutAt !== null ||
       live.setAsideDirty ||
@@ -10229,11 +10294,7 @@ export class SessionManager {
   private writeFailed(live: Live, change: ThreadWrite, write: number, error: unknown): void {
     const code = error instanceof ThreadStoreError ? error.code : null
     if (live.unloadedStored && code === 'conflict') {
-      live.partial = true
-      this.deps.diagnostics.log(
-        'warn',
-        `Refusing to overwrite stored thread of session ${live.id} from an unloaded live session`,
-      )
+      noteUnloadedWriteConflict(this.storedRecovery, live, change)
       return
     }
     if (change.replace || code === 'conflict' || code === 'corrupt') {
@@ -10278,68 +10339,20 @@ export class SessionManager {
   reportDiskFull(source: string, sessionId?: string): void {
     this.fullSources.add(source)
     if (this.stopped) return
-    const title = t('notice.diskFull.title')
-    const description = t('notice.diskFull.description')
-    const targets = this.diskFullTargets(sessionId)
-    const notified: Live[] = []
-    for (const live of targets) {
-      if (live.fullNoticed) continue
-      live.fullNoticed = true
-      this.emit(live, [
-        {
-          op: 'entry.add',
-          entry: {
-            kind: 'notice',
-            id: this.nextId(live),
-            severity: 'error',
-            title,
-            description,
-            after: agentEntryBefore(live.thread),
-          },
-        },
-      ])
-      notified.push(live)
-    }
-    const now = this.now()
-    const canAttend =
-      this.diskFullAttentionAt === 0 ||
-      now - this.diskFullAttentionAt >= this.timings.diskFullCooldownMs
-    if (!canAttend) return
-    if (notified.length > 0) {
-      this.diskFullAttentionAt = now
-      const primary = notified[0]!
-      this.deps.events.attention(primary.id, 'error', this.titleOf(primary), title)
-      return
-    }
-    // Even if every session is currently closed (e.g. just dropped after an agent crash), still
-    // raise a throttled attention alert on a shown or recent session so ENOSPC is never silent.
-    if (targets.length === 0) {
-      const fallback = this.diskFullFallbackRecord(sessionId)
-      if (fallback) {
-        this.diskFullAttentionAt = now
-        const label = this.title(fallback.id) ?? this.deps.agents.name(fallback.agentId)
-        this.deps.events.attention(fallback.id, 'error', label, title)
-      }
-    }
-  }
-
-  private diskFullFallbackRecord(sessionId?: string): SessionRecord | null {
-    if (sessionId) {
-      const record = this.records.get(sessionId)
-      return record && record.origin !== 'subagent' ? record : null
-    }
-    for (const shown of this.shown.values()) {
-      for (const id of shown) {
-        const record = this.records.get(id)
-        if (record && record.origin !== 'subagent') return record
-      }
-    }
-    let latest: SessionRecord | null = null
-    for (const record of this.records.values()) {
-      if (record.origin === 'subagent') continue
-      if (!latest || record.updatedAt > latest.updatedAt) latest = record
-    }
-    return latest
+    this.diskFullAttentionAt = surfaceDiskFullNotice(
+      this.storedRecovery,
+      {
+        lives: this.live,
+        records: this.records,
+        shown: this.shown,
+        inFront: (id) => this.inFront(id),
+        title: (id) => this.title(id),
+        agentName: (agentId) => this.deps.agents.name(agentId),
+        cooldownMs: this.timings.diskFullCooldownMs,
+        lastAttentionAt: this.diskFullAttentionAt,
+      },
+      sessionId,
+    )
   }
 
   /** Clears a source from the active disk-full set; resets notice gates once all failing sources recover. */
@@ -10356,23 +10369,6 @@ export class SessionManager {
     for (const live of this.live.values()) live.fullNoticed = false
   }
 
-  private diskFullTargets(sessionId?: string): Live[] {
-    if (sessionId) {
-      const live = this.live.get(sessionId)
-      return live && !live.prepared && !live.closing ? [live] : []
-    }
-    const candidates = [...this.live.values()].filter(
-      (live) => !live.prepared && !live.closing && live.record.origin !== 'subagent',
-    )
-    if (candidates.length === 0) return []
-    const active = candidates.filter(
-      (live) => this.inFront(live.id) || (live.turn !== null && !live.turn.ended),
-    )
-    if (active.length > 0) return active
-    candidates.sort((a, b) => b.record.updatedAt - a.record.updatedAt)
-    return [candidates[0]!]
-  }
-
   // Snapshots and pages: a session's view with the latest page of its thread, from memory while
   // it is live and from the thread store otherwise.
 
@@ -10380,9 +10376,10 @@ export class SessionManager {
   private async readPage<T extends ThreadPage>(
     record: SessionRecord,
     read: (store: ThreadStore) => Promise<T | null>,
+    options?: { anyHead?: boolean },
   ): Promise<T | null> {
     const store = this.deps.threads
-    if (!store || !hasReadableStoredThread(record)) return null
+    if (!store || (!options?.anyHead && !hasReadableStoredThread(record))) return null
     let page: T | null
     try {
       page = await read(store)
@@ -10393,7 +10390,7 @@ export class SessionManager {
       )
       return null
     }
-    if (!page || !this.isCurrent(record, page.head)) return null
+    if (!page || (!options?.anyHead && !this.isCurrent(record, page.head))) return null
     const split = splitLinks(page.entries)
     const entries = sanitizeEntries(split ?? page.entries)
     return {
@@ -17132,6 +17129,7 @@ export class SessionManager {
    */
   async startsSettled(): Promise<void> {
     await Promise.allSettled([...this.starts])
+    await settleShutdownWrites(this.live.values())
   }
 
   /** The thread store closes now: a session that starts later is dropped, not listed empty. */
@@ -18683,7 +18681,12 @@ export class SessionManager {
     // failed state. Similarly, a session whose worktree and branch were both removed stays closed
     // while viewing history and creates a new worktree only when the user actually sends a message.
     if (!this.deps.agents.has(record.agentId) || record.worktree?.removed === 'branch') {
-      const hydrated = await this.hydratePage(sessionId, page)
+      const shown =
+        page ??
+        (await this.readPage(record, (store) => store.page(sessionId, null, null, images, digest), {
+          anyHead: true,
+        }))
+      const hydrated = await this.hydratePage(sessionId, shown)
       await this.botTargets.persistStaleBotTargetCards(record, hydrated?.entries)
       return this.threadPages.storedSnapshot(record, hydrated)
     }
@@ -19423,6 +19426,7 @@ export class SessionManager {
     if (resumed) this.toolReminders.mark(live, 'resume')
     if (useLoad && !renewed) {
       if (live.thread.order.length > 0) live.unloadedStored = false
+      else if (live.unloadedStored) await recoverStoredThread(this.storedRecovery, live)
       this.seedCache(live)
       await this.noteOutsideTail(live.record)
       await this.takeOutside(live, connection)
@@ -19431,6 +19435,9 @@ export class SessionManager {
       }
       await this.reconcileOrphanedSubagents(live, connection, { attachLive: false })
     } else if (!useLoad && !renewed) {
+      if (live.unloadedStored && live.thread.order.length === 0) {
+        await recoverStoredThread(this.storedRecovery, live)
+      }
       await this.takeOutside(live, connection)
       if (resumed && !afterCleanIdleRelease && connection.readLatestTurnReplies) {
         await this.reconcileInterruptedTurn(live, connection)
@@ -19453,6 +19460,8 @@ export class SessionManager {
         ])
       }
       await this.reconcileOrphanedSubagents(live, connection, { attachLive: true })
+    } else if (renewed && live.unloadedStored && live.thread.order.length === 0) {
+      await recoverStoredThread(this.storedRecovery, live, { carryIfRenewed: true })
     }
     if (gone()) return
     live.failure = null
@@ -22831,8 +22840,10 @@ export class SessionManager {
         record.worktree?.removed === 'branch'
       ) {
         const live = this.makeLive(record, true, 'closed')
-        if (!stored) live.unloadedStored = true
-        if (stored && stored.session.config.length > 0) {
+        if (!stored) {
+          live.unloadedStored = true
+          await recoverStoredThread(this.storedRecovery, live)
+        } else if (stored.session.config.length > 0) {
           live.thread.session.config = this.deps.agents.restoreConfig(
             record.agentId,
             stored.session.config,

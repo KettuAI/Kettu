@@ -549,6 +549,20 @@ export interface Live {
   partial: boolean
   /** Started empty because no stored thread was readable; never overwrite non-empty stored rows. */
   unloadedStored?: boolean
+  /** A read error or write conflict happened while unloaded; retry reading and merging before writing. */
+  unloadedStoredRetry?: boolean
+  /** An async recovery read of the stored thread is currently in flight. */
+  unloadedRecovering?: boolean
+  /** The first write carrying `expectEmpty` is currently in flight; later writes wait for its result. */
+  expectEmptyInFlight?: boolean
+  /** A deferred checkpoint waiting on an in-flight write was requested as final. */
+  checkpointPendingFinal?: boolean
+  /** A deferred checkpoint waiting on an in-flight write was requested after shutdown. */
+  checkpointPendingAfterShutdown?: boolean
+  /** Whether the session already surfaced the thread-not-saved error notice. */
+  saveBlockedNoticed?: boolean
+  /** Entry id of the transient thread-not-saved notice, omitted once saving recovers. */
+  saveBlockedNoticeId?: string | null
   /** A replay resolved with zero entries, so an empty snapshot is not cached until entries arrive. */
   emptyReplay: boolean
   /** Bytes of sent attachments for the next checkpoint, by hash. */
