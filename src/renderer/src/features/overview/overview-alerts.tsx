@@ -86,7 +86,13 @@ export function OverviewAlertStrip({ hostFilter }: { hostFilter: string | null }
 
   const offlineHostsWithWork = useMemo(() => {
     const awayRemotes = remotes.filter(
-      (h) => isAway(h.connection) && matchesOverviewHostFilter(h.id, hostFilter),
+      (h) =>
+        isAway(h.connection) &&
+        !(
+          h.connection.state === 'offline' &&
+          (h.connection.disconnected || h.connection.wslPaused || h.connection.sshPaused)
+        ) &&
+        matchesOverviewHostFilter(h.id, hostFilter),
     )
     if (awayRemotes.length === 0) return []
     const busyHostIds = new Set<string>()

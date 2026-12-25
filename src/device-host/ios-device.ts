@@ -16,6 +16,7 @@ import { helperPath } from './runtime'
 const XCRUN = '/usr/bin/xcrun'
 const DDI_MOUNT_TIMEOUT_MS = 60_000
 const DDI_KILL_GRACE_MS = 2_000
+const START_TIMEOUT_MS = 60_000
 const PASTEBOARD_TIMEOUT_MS = 10_000
 
 const KIND_BY_TAG: Record<number, FrameKind> = {
@@ -55,6 +56,7 @@ export interface IosDeviceDriverDeps {
   pasteboardTimeoutMs?: number
   helperPath?: typeof helperPath
   spawn?: (command: string, args: readonly string[], options: SpawnOptions) => ChildProcess
+  startTimeoutMs?: number
   stopGraceMs?: number
 }
 
@@ -223,16 +225,25 @@ export class IosDeviceDriver implements DeviceDriver {
       stdio: ['pipe', 'pipe', 'pipe'],
     })
     this.child = child
+    if (this.stopped) {
+      await this.stop()
+      throw new DriverError('stopped', 'Stopped')
+    }
     child.stdin?.on('error', () => undefined)
     child.stderr?.on('data', (chunk: Buffer) => this.log(chunk.toString().trimEnd()))
     const reader = new FrameReader()
     let phase: 'starting' | 'ready' | 'failed' = 'starting'
     let settle: ((error: Error | null) => void) | null = null
+    let timer: ReturnType<typeof setTimeout> | null = null
     const ready = new Promise<void>((resolve, reject) => {
       settle = (error) => {
         if (!settle) return
         settle = null
         this.abortStart = null
+        if (timer) {
+          clearTimeout(timer)
+          timer = null
+        }
         if (error) {
           phase = 'failed'
           reject(error)
@@ -244,6 +255,10 @@ export class IosDeviceDriver implements DeviceDriver {
           resolve()
         }
       }
+      timer = setTimeout(
+        () => settle?.(new DriverError('start_timeout', t('devices.deviceStreamSlow'))),
+        this.deps.startTimeoutMs ?? START_TIMEOUT_MS,
+      )
     })
     const failStart = (error: Error): boolean => {
       if (phase !== 'starting') return false
@@ -309,6 +324,10 @@ export class IosDeviceDriver implements DeviceDriver {
       if (this.stopped) throw new DriverError('stopped', 'Stopped')
     } catch (error) {
       this.abortStart = null
+      if (timer) {
+        clearTimeout(timer)
+        timer = null
+      }
       if (phase === 'starting') phase = 'failed'
       await this.stop()
       throw error

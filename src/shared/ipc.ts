@@ -73,6 +73,7 @@ import type {
   HostPairingState,
   HostPairStart,
   HostRelayRoute,
+  HostStartupMode,
   HostsStatus,
   SshAddress,
   SshConfigHosts,
@@ -978,6 +979,7 @@ export interface IpcInvokeContract
   'hosts:update-ssh': { args: [id: string]; result: SshManageResult }
   'hosts:change-ssh': { args: [id: string, address: SshAddress]; result: SshManageResult }
   'hosts:reconnect': { args: [id: string]; result: SshManageResult }
+  'hosts:set-ssh-startup': { args: [id: string, startup: HostStartupMode]; result: SshManageResult }
   'hosts:uninstall': { args: [id: string, data: boolean]; result: SshManageResult }
   // Local WSL 2 distributions on Windows: discovery, onboarding, lifecycle, updates, and uninstall.
   'hosts:wsl-distros': { args: []; result: WslDistros }
@@ -1791,6 +1793,8 @@ export interface KettuApi
     changeSsh(id: string, address: SshAddress): Promise<SshManageResult>
     /** Tries a host now, one the user disconnected too; settles once the try did. */
     reconnect(id: string): Promise<SshManageResult>
+    /** Updates the startup policy (`on_launch`, `on_demand`, `manual`) of a host added over SSH. */
+    setSshStartup(id: string, startup: HostStartupMode): Promise<SshManageResult>
     /** Uninstalls Kettu from a host added over SSH, its data too with `data`, then forgets it. */
     uninstall(id: string, data: boolean): Promise<SshManageResult>
     /** Lists local WSL distributions on Windows via `wsl.exe`. */

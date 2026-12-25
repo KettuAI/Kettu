@@ -498,11 +498,15 @@ describe('routine schedule editor: remote sync and conflict handling (#7146)', (
     expect(state.clockInvalid).toBe(true)
 
     // Cancelling (Escape) discards the invalid text and adopts the pending remote schedule.
-    state = cancelScheduleClockText(state, {
+    const cancelled = cancelScheduleClockText(state, {
       saved: remote,
       hostTimeZone: TZ,
+      liveNow: NOW,
       systemZone: TZ,
     })
+    state = cancelled.state
+    expect(cancelled.emitSchedule).toBeNull()
+    expect(cancelled.problem).toBeNull()
     expect(state.draft).toEqual(remote)
     expect(state.days).toEqual([5])
     expect(state.time).toBe('14:30')
@@ -986,5 +990,233 @@ describe('routine schedule editor: answers in reverse order (#8763)', () => {
     // A change made elsewhere afterwards still shows, even back to the earlier value.
     receive({ updatedAt: revisedAt(late, now - 60_000), schedule: every(20) })
     expect(state.draft).toEqual(every(20))
+  })
+})
+
+describe('routine schedule editor: Escape after invalid time (#11483)', () => {
+  const TZ = 'UTC'
+  const FRIDAY_10AM = Date.UTC(2026, 11, 25, 10, 0, 0)
+
+  it('emits pending weekday edits once when Escape restores a valid clock and aligns preview with saved', () => {
+    const saved: Schedule = { kind: 'weekly', days: [1], time: '09:00', timeZone: TZ }
+    const ctx = { saved, hostTimeZone: TZ, liveNow: FRIDAY_10AM, systemZone: TZ }
+    let state = createScheduleEditorState({
+      schedule: saved,
+      saved,
+      hostTimeZone: TZ,
+      clockNow: FRIDAY_10AM,
+      systemZone: TZ,
+    })
+
+    // Type invalid time and commit -> error shown, nothing emitted.
+    const invalid = commitScheduleClockText(state, '24:00', ctx)
+    expect(invalid.problem).toEqual({ reason: 'format', field: 'time', detail: 'use HH:mm' })
+    expect(invalid.emitSchedule).toBeNull()
+    state = invalid.state
+
+    // Select Saturday while clock is invalid -> draft updates, still blocked from emitting.
+    const toggled = toggleScheduleWeekday(state, 6, ctx)!
+    expect(toggled.problem).toEqual({ reason: 'format', field: 'time', detail: 'use HH:mm' })
+    expect(toggled.emitSchedule).toBeNull()
+    state = toggled.state
+
+    // Escape restores 09:00 and immediately emits [1, 6] so saved matches preview (Dec 26).
+    const cancelled = cancelScheduleClockText(state, ctx)
+    expect(cancelled.problem).toBeNull()
+    expect(displayedScheduleClock(cancelled.state, FRIDAY_10AM)).toBe('09:00')
+    expect(cancelled.emitSchedule).toEqual({
+      kind: 'weekly',
+      days: [1, 6],
+      time: '09:00',
+      timeZone: TZ,
+    })
+    const previewNext = nextRuns(cancelled.state.draft, FRIDAY_10AM, { count: 1, timeZone: TZ })[0]!
+      .at
+    const savedNext = nextRuns(cancelled.emitSchedule!, FRIDAY_10AM, { count: 1, timeZone: TZ })[0]!
+      .at
+    expect(previewNext).toBe(savedNext)
+    expect(new Date(savedNext).toISOString()).toBe('2026-12-26T09:00:00.000Z')
+  })
+
+  it('does not emit when Escape cancels an invalid time without other edits or when toggled back', () => {
+    const saved: Schedule = { kind: 'weekly', days: [1], time: '09:00', timeZone: TZ }
+    const ctx = { saved, hostTimeZone: TZ, liveNow: FRIDAY_10AM, systemZone: TZ }
+    let state = createScheduleEditorState({
+      schedule: saved,
+      saved,
+      hostTimeZone: TZ,
+      clockNow: FRIDAY_10AM,
+      systemZone: TZ,
+    })
+
+    // Invalid time only -> Escape must not emit.
+    state = commitScheduleClockText(state, '24:00', ctx).state
+    const cancelledOnlyTime = cancelScheduleClockText(state, ctx)
+    expect(cancelledOnlyTime.problem).toBeNull()
+    expect(cancelledOnlyTime.emitSchedule).toBeNull()
+    expect(isScheduleEditorDirty(cancelledOnlyTime.state)).toBe(false)
+
+    // Repeat with another invalid time, toggle Saturday on then off -> still matches saved, no emit.
+    state = commitScheduleClockText(cancelledOnlyTime.state, '99:99', ctx).state
+    state = toggleScheduleWeekday(state, 6, ctx)!.state
+    state = toggleScheduleWeekday(state, 6, ctx)!.state
+    const cancelledReverted = cancelScheduleClockText(state, ctx)
+    expect(cancelledReverted.problem).toBeNull()
+    expect(cancelledReverted.emitSchedule).toBeNull()
+    expect(isScheduleEditorDirty(cancelledReverted.state)).toBe(false)
+  })
+
+  it('handles Daily, Once (cross-month future and past), and Every on Escape after invalid time', () => {
+    // Daily: cancelling invalid time restores 09:00 without extra emit.
+    const daily: Schedule = {
+      kind: 'weekly',
+      days: [0, 1, 2, 3, 4, 5, 6],
+      time: '09:00',
+      timeZone: TZ,
+    }
+    const dailyCtx = { saved: daily, hostTimeZone: TZ, liveNow: FRIDAY_10AM, systemZone: TZ }
+    let dailyState = createScheduleEditorState({
+      schedule: daily,
+      saved: daily,
+      hostTimeZone: TZ,
+      clockNow: FRIDAY_10AM,
+      systemZone: TZ,
+    })
+    dailyState = commitScheduleClockText(dailyState, '25:00', dailyCtx).state
+    const dailyCancelled = cancelScheduleClockText(dailyState, dailyCtx)
+    expect(dailyCancelled.problem).toBeNull()
+    expect(dailyCancelled.emitSchedule).toBeNull()
+    expect(displayedScheduleClock(dailyCancelled.state, FRIDAY_10AM)).toBe('09:00')
+
+    // Once: invalid time + pick a date next month -> Escape restores 09:00 and emits new Once date.
+    const onceSaved: Schedule = { kind: 'once', at: '2026-12-28T09:00', timeZone: TZ }
+    const onceCtx = { saved: onceSaved, hostTimeZone: TZ, liveNow: FRIDAY_10AM, systemZone: TZ }
+    let onceState = createScheduleEditorState({
+      schedule: onceSaved,
+      saved: onceSaved,
+      hostTimeZone: TZ,
+      clockNow: FRIDAY_10AM,
+      systemZone: TZ,
+    })
+    onceState = commitScheduleClockText(onceState, '24:00', onceCtx).state
+    const pickedNextMonth = setScheduleDate(onceState, '2027-01-15', onceCtx)
+    expect(pickedNextMonth.emitSchedule).toBeNull()
+    const onceCancelled = cancelScheduleClockText(pickedNextMonth.state, onceCtx)
+    expect(onceCancelled.problem).toBeNull()
+    expect(onceCancelled.emitSchedule).toEqual({
+      kind: 'once',
+      at: '2027-01-15T09:00',
+      timeZone: TZ,
+    })
+
+    // Once: invalid time + pick today (09:00 is already past at 10:00) -> Escape surfaces past error, no emit.
+    let oncePastState = createScheduleEditorState({
+      schedule: onceSaved,
+      saved: onceSaved,
+      hostTimeZone: TZ,
+      clockNow: FRIDAY_10AM,
+      systemZone: TZ,
+    })
+    oncePastState = commitScheduleClockText(oncePastState, '24:00', onceCtx).state
+    oncePastState = setScheduleDate(oncePastState, '2026-12-25', onceCtx).state
+    const oncePastCancelled = cancelScheduleClockText(oncePastState, onceCtx)
+    expect(oncePastCancelled.problem).toEqual({ reason: 'past', field: 'time' })
+    expect(oncePastCancelled.emitSchedule).toBeNull()
+
+    // Every: invalid time + change interval -> Escape restores counted-from time and emits new interval.
+    const everySaved: Schedule = { kind: 'every', minutes: 60, from: FRIDAY_10AM }
+    const everyCtx = { saved: everySaved, hostTimeZone: TZ, liveNow: FRIDAY_10AM, systemZone: TZ }
+    let everyState = createScheduleEditorState({
+      schedule: everySaved,
+      saved: everySaved,
+      hostTimeZone: TZ,
+      clockNow: FRIDAY_10AM,
+      systemZone: TZ,
+    })
+    everyState = commitScheduleClockText(everyState, '24:00', everyCtx).state
+    const changedMinutes = setScheduleEveryMinutes(everyState, 30, everyCtx)
+    expect(changedMinutes.emitSchedule).toBeNull()
+    const everyCancelled = cancelScheduleClockText(changedMinutes.state, everyCtx)
+    expect(everyCancelled.problem).toBeNull()
+    expect(everyCancelled.emitSchedule).toEqual({
+      kind: 'every',
+      minutes: 30,
+      from: FRIDAY_10AM,
+    })
+  })
+
+  it('avoids duplicating an already in-flight emit while still emitting newer edits on Escape', () => {
+    const saved: Schedule = { kind: 'weekly', days: [1], time: '09:00', timeZone: TZ }
+    const ctx = { saved, hostTimeZone: TZ, liveNow: FRIDAY_10AM, systemZone: TZ }
+    let state = createScheduleEditorState({
+      schedule: saved,
+      saved,
+      hostTimeZone: TZ,
+      clockNow: FRIDAY_10AM,
+      systemZone: TZ,
+    })
+
+    // Valid toggle emits [1, 6] immediately (in-flight; host has not echoed yet).
+    const first = toggleScheduleWeekday(state, 6, ctx)!
+    expect(first.emitSchedule).toEqual({
+      kind: 'weekly',
+      days: [1, 6],
+      time: '09:00',
+      timeZone: TZ,
+    })
+    state = first.state
+
+    // Invalid clock + Escape without another edit must not re-emit [1, 6].
+    state = commitScheduleClockText(state, '24:00', ctx).state
+    const noDup = cancelScheduleClockText(state, ctx)
+    expect(noDup.problem).toBeNull()
+    expect(noDup.emitSchedule).toBeNull()
+
+    // Invalid clock + toggle Sunday + Escape emits [0, 1, 6] once.
+    state = commitScheduleClockText(noDup.state, '24:00', ctx).state
+    state = toggleScheduleWeekday(state, 0, ctx)!.state
+    const withSunday = cancelScheduleClockText(state, ctx)
+    expect(withSunday.problem).toBeNull()
+    expect(withSunday.emitSchedule).toEqual({
+      kind: 'weekly',
+      days: [0, 1, 6],
+      time: '09:00',
+      timeZone: TZ,
+    })
+  })
+
+  it('does not redundantly emit on Escape for a new routine whose draft was already synced', () => {
+    const initial: Schedule = { kind: 'weekly', days: [1], time: '09:00', timeZone: TZ }
+    const ctx = { saved: null, liveNow: FRIDAY_10AM, systemZone: TZ }
+    let state = createScheduleEditorState({
+      schedule: initial,
+      saved: null,
+      clockNow: FRIDAY_10AM,
+      systemZone: TZ,
+    })
+
+    state = commitScheduleClockText(state, '24:00', ctx).state
+    const toggled = toggleScheduleWeekday(state, 6, ctx)!
+    expect(toggled.emitSchedule).toEqual({
+      kind: 'weekly',
+      days: [1, 6],
+      time: '09:00',
+      timeZone: TZ,
+    })
+    // Parent form echoes toggled schedule back while clock is still invalid.
+    state = syncExternalSchedule(toggled.state, toggled.emitSchedule!, {
+      saved: null,
+      systemZone: TZ,
+    })
+
+    const cancelled = cancelScheduleClockText(state, ctx)
+    expect(cancelled.problem).toBeNull()
+    expect(cancelled.emitSchedule).toBeNull()
+    expect(cancelled.state.draft).toEqual({
+      kind: 'weekly',
+      days: [1, 6],
+      time: '09:00',
+      timeZone: TZ,
+    })
   })
 })

@@ -799,7 +799,7 @@ export default function BotWorkbench({ botId }: { botId: string }) {
         awayBar={awayBar}
         lockedBar={lockedBar}
         composer={
-          external && (
+          external ? (
             <ExternalComposer
               key={chatSessionId}
               bot={bot}
@@ -807,7 +807,7 @@ export default function BotWorkbench({ botId }: { botId: string }) {
               sessionId={chatSessionId}
               hostId={homeHostId}
             />
-          )
+          ) : undefined
         }
         header={
           <>

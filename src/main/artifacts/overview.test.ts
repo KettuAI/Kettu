@@ -1,4 +1,4 @@
-import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
+import { access, mkdir, mkdtemp, readdir, readFile, rename, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
@@ -122,5 +122,131 @@ describe('canvas export and re-import round-trip with index.html frame (#6556)',
     if ('failed' in reimported) return
     expect(reimported.files).toHaveLength(VERSION_FILES)
     expect(reimported.pages).toBe(1)
+  })
+})
+
+describe('writeArtifactFolder precheck and rollback', () => {
+  it('rejects Windows reserved names on win32 before creating any folder or writing any file, while allowing legacy reserved names on POSIX', async () => {
+    await mkdir(path.join(dir, 'stored'), { recursive: true })
+    const files: ArtifactContentFile[] = [
+      await storedFile('index.html', '<h1>ok</h1>'),
+      await storedFile('assets/CON.html', '<p>reserved</p>'),
+    ]
+
+    const winDir = path.join(dir, 'out-win')
+    await expect(writeArtifactFolder(winDir, files, null, { platform: 'win32' })).rejects.toThrow(
+      /assets\/CON\.html.*Windows reserved/,
+    )
+    await expect(access(winDir)).rejects.toThrow()
+
+    if (process.platform !== 'win32') {
+      const posixDir = path.join(dir, 'out-posix')
+      await writeArtifactFolder(posixDir, files, null, { platform: 'linux' })
+      expect(await readFile(path.join(posixDir, 'assets', 'CON.html'), 'utf8')).toBe(
+        '<p>reserved</p>',
+      )
+    }
+  })
+
+  it('rejects overlong UTF-8 segments before writing any file or creating the folder', async () => {
+    await mkdir(path.join(dir, 'stored'), { recursive: true })
+    const longName = `${'漢'.repeat(100)}.txt`
+    const files: ArtifactContentFile[] = [
+      await storedFile('index.html', '<h1>ok</h1>'),
+      {
+        path: longName,
+        file: path.join(dir, 'stored', 'hash-long'),
+        size: 3,
+      },
+    ]
+    await writeFile(files[1]!.file, 'abc', 'utf8')
+
+    const targetDir = path.join(dir, 'out-long')
+    await expect(writeArtifactFolder(targetDir, files, null)).rejects.toThrow(longName)
+    await expect(access(targetDir)).rejects.toThrow()
+  })
+
+  it('removes a newly created destination folder cleanly on mid-copy failure', async () => {
+    await mkdir(path.join(dir, 'stored'), { recursive: true })
+    const freshDir = path.join(dir, 'brand-new-export')
+    const files: ArtifactContentFile[] = [
+      await storedFile('index.html', '<h1>ok</h1>'),
+      await storedFile('assets/a.js', '1'),
+      {
+        path: 'assets/missing.js',
+        file: path.join(dir, 'stored', 'missing'),
+        size: 1,
+      },
+    ]
+
+    await expect(writeArtifactFolder(freshDir, files, null)).rejects.toThrow()
+    await expect(access(freshDir)).rejects.toThrow()
+  })
+
+  it('cleans up newly created files and folders on mid-copy failure without touching pre-existing user files', async () => {
+    await mkdir(path.join(dir, 'stored'), { recursive: true })
+    const existingDir = path.join(dir, 'existing-dest')
+    await mkdir(path.join(existingDir, 'assets'), { recursive: true })
+    await writeFile(path.join(existingDir, 'keep.txt'), 'user-file', 'utf8')
+    await writeFile(path.join(existingDir, 'index.html'), 'original-index', 'utf8')
+    await writeFile(path.join(existingDir, 'assets', 'existing.png'), 'user-img', 'utf8')
+
+    const files: ArtifactContentFile[] = [
+      await storedFile('index.html', 'new-index'),
+      await storedFile('assets/new.js', 'console.log(1)'),
+      await storedFile('fresh/deep/file.txt', 'deep'),
+      {
+        path: 'fresh/deep/missing.txt',
+        file: path.join(dir, 'stored', 'does-not-exist'),
+        size: 5,
+      },
+    ]
+
+    await expect(writeArtifactFolder(existingDir, files, null)).rejects.toThrow()
+
+    // Pre-existing files and folders stay completely untouched with original contents.
+    expect(await readFile(path.join(existingDir, 'keep.txt'), 'utf8')).toBe('user-file')
+    expect(await readFile(path.join(existingDir, 'index.html'), 'utf8')).toBe('original-index')
+    expect(await readFile(path.join(existingDir, 'assets', 'existing.png'), 'utf8')).toBe(
+      'user-img',
+    )
+    // Newly created files and directories are removed, with no leftover temp files.
+    await expect(access(path.join(existingDir, 'assets', 'new.js'))).rejects.toThrow()
+    await expect(access(path.join(existingDir, 'fresh'))).rejects.toThrow()
+    expect((await readdir(existingDir)).sort()).toEqual(['assets', 'index.html', 'keep.txt'])
+    expect(await readdir(path.join(existingDir, 'assets'))).toEqual(['existing.png'])
+  })
+
+  it('restores overwritten pre-existing files and deletes newly created items when commit rename fails partway', async () => {
+    await mkdir(path.join(dir, 'stored'), { recursive: true })
+    const existingDir = path.join(dir, 'existing-commit-fail')
+    await mkdir(existingDir, { recursive: true })
+    await writeFile(path.join(existingDir, 'index.html'), 'original-index', 'utf8')
+    await writeFile(path.join(existingDir, 'keep.txt'), 'untouched', 'utf8')
+
+    const files: ArtifactContentFile[] = [
+      await storedFile('index.html', 'updated-index'),
+      await storedFile('sub/added.js', 'added'),
+      await storedFile('sub/fails.js', 'fails'),
+    ]
+
+    await expect(
+      writeArtifactFolder(existingDir, files, null, {
+        platform: 'linux',
+        rename: async (from, to) => {
+          if (to.endsWith(path.join('sub', 'fails.js'))) {
+            const err = new Error('Simulated rename failure') as NodeJS.ErrnoException
+            err.code = 'EACCES'
+            throw err
+          }
+          await rename(from, to)
+        },
+      }),
+    ).rejects.toThrow('Simulated rename failure')
+
+    expect(await readFile(path.join(existingDir, 'index.html'), 'utf8')).toBe('original-index')
+    expect(await readFile(path.join(existingDir, 'keep.txt'), 'utf8')).toBe('untouched')
+    await expect(access(path.join(existingDir, 'sub'))).rejects.toThrow()
+    expect((await readdir(existingDir)).sort()).toEqual(['index.html', 'keep.txt'])
   })
 })

@@ -1,6 +1,9 @@
 // The files of an artifact: the paths they may have, the limits on them and the types they are
 // served with, alike for the host that keeps them and the clients that serve and export them.
 
+import { isWindowsReservedName } from './file-name'
+import type { Platform } from './platform'
+
 /** The page an artifact opens on; every version has it. */
 export const ARTIFACT_ENTRY = 'index.html'
 
@@ -17,6 +20,8 @@ export const VERSION_BYTES = 64 * MIB
 export const VERSION_FILES = 256
 export const ARTIFACT_PATH_CHARS = 512
 const SEGMENT_CHARS = 255
+const SEGMENT_BYTES = 255
+const UTF8 = new TextEncoder()
 
 // Besides control characters, what Windows refuses in a file name, so every version exports there.
 const REFUSED_CHARACTERS = new Set(['\\', ':', '*', '?', '"', '<', '>', '|'])
@@ -45,6 +50,33 @@ export function artifactPathProblem(path: string): string | null {
     return `starts with ${ARTIFACT_RESERVED}, which Kettu keeps for itself`
   }
   return null
+}
+
+/**
+ * What keeps `path` from being written cleanly to disk on every platform (or on `platform` when
+ * given), or null when every segment is safe. Kept separate from `artifactPathProblem` so older
+ * versions with reserved or overlong segment names remain readable.
+ */
+export function artifactExportPathProblem(path: string, platform?: Platform): string | null {
+  const base = artifactPathProblem(path)
+  if (base) return base
+  for (const segment of path.split('/')) {
+    if (UTF8.encode(segment).byteLength > SEGMENT_BYTES) {
+      return `has a name longer than ${SEGMENT_BYTES} UTF-8 bytes`
+    }
+    if ((platform === undefined || platform === 'win32') && isWindowsReservedName(segment)) {
+      return 'uses a Windows reserved device name'
+    }
+  }
+  return null
+}
+
+/**
+ * What is wrong with `path` for a newly created or newly added artifact file, or null when it is
+ * safe to store and export on every platform.
+ */
+export function newArtifactPathProblem(path: string): string | null {
+  return artifactExportPathProblem(path)
 }
 
 /**

@@ -346,6 +346,9 @@ export function connectionText(
       if (connection.wslPaused) {
         return t(`hosts.state.wsl.${connection.wslPaused}`)
       }
+      if (connection.sshPaused) {
+        return t(`hosts.state.ssh.${connection.sshPaused}`)
+      }
       if (connection.retrying) return t('hosts.state.connecting')
       // Every relay saying the host is not signed in is as offline as no answer at all, and so
       // is any relay reason while this computer keeps off Kettu's cloud.

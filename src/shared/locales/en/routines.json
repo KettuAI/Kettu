@@ -262,6 +262,7 @@
     "name": "Routine name",
     "rename": "Rename",
     "create": "Create routine",
+    "createdToast": "Created “{{name}}”",
     "cancel": "Cancel",
     "runNow": "Run now",
     "markRead": "Mark read",
