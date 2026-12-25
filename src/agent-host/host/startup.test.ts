@@ -8,7 +8,13 @@ import type { HostToMain } from '@shared/host-control'
 import { clearFlagSettings, writeFlagSettings } from '../claude/flag-settings'
 import { stopLeftoverGateways } from '../providers/hermes-gateway'
 import { createPrivateRun, sweepPrivateRuns } from '../providers/private-run'
-import { runPostReadyCleanups, snapshotDirEntries, StartupRunner } from './startup'
+import {
+  createProviderRunsGate,
+  runPostReadyCleanups,
+  safeErrorReason,
+  snapshotDirEntries,
+  StartupRunner,
+} from './startup'
 
 const exists = (target: string): Promise<boolean> =>
   access(target).then(
@@ -112,6 +118,120 @@ describe('StartupRunner', () => {
     expect(summary).not.toContain('C:\\')
     expect(logs.every((entry) => !entry.message.includes('alice'))).toBe(true)
   })
+
+  it('logs sanitized error code or name without leaking paths or command lines', async () => {
+    const logs: Array<{ level: string; message: string }> = []
+    const runner = new StartupRunner({
+      send: () => {},
+      log: (level, message) => logs.push({ level, message }),
+      timings: { stepMs: 30, quickStepMs: 20, slowStepWarnMs: 2_000 },
+    })
+
+    const ebusy = Object.assign(new Error('EBUSY: C:\\Users\\alice\\reminders.json'), {
+      code: 'EBUSY',
+    })
+    await expect(
+      runner.measure('reminders', async () => {
+        throw ebusy
+      }),
+    ).rejects.toThrow(ebusy)
+
+    await runner.run('bots', async () => {
+      throw new TypeError('powershell.exe -Command /Users/alice/secret')
+    })
+
+    let rejectLate!: (err: unknown) => void
+    const lateFail = new Promise<void>((_resolve, reject) => {
+      rejectLate = reject
+    })
+    const lateStep = await runner.run('tasks', () => lateFail)
+    expect(lateStep.timedOut).toBe(true)
+    rejectLate(
+      Object.assign(new Error('database locked at /Users/alice/threads.db'), {
+        name: 'SqliteError',
+        code: 'SQLITE_BUSY',
+      }),
+    )
+    await lateStep.settled
+
+    let releaseFollowUp!: () => void
+    const followUpStep = await runner.run(
+      'plugin-recalls',
+      () =>
+        new Promise<void>((resolve) => {
+          releaseFollowUp = resolve
+        }),
+      {
+        onLateSuccess: () => {
+          throw '/Users/alice/raw-string-error'
+        },
+      },
+    )
+    expect(followUpStep.timedOut).toBe(true)
+    releaseFollowUp()
+    await followUpStep.settled
+
+    expect(
+      logs.some(
+        (e) =>
+          e.message.includes('Startup step "reminders" failed') && e.message.includes('(EBUSY)'),
+      ),
+    ).toBe(true)
+    expect(
+      logs.some(
+        (e) =>
+          e.message.includes('Startup step "bots" failed') && e.message.includes('(TypeError)'),
+      ),
+    ).toBe(true)
+    expect(
+      logs.some(
+        (e) =>
+          e.message.includes('Startup step "tasks" failed in background') &&
+          e.message.includes('(SqliteError:SQLITE_BUSY)'),
+      ),
+    ).toBe(true)
+    expect(logs.some((e) => e.message.includes('background follow-up failed (unknown)'))).toBe(true)
+    expect(safeErrorReason({ name: '/Users/alice/path', code: 'C:\\secret' })).toBe('unknown')
+    for (const entry of logs) {
+      expect(entry.message).not.toContain('alice')
+      expect(entry.message).not.toContain('powershell')
+      expect(entry.message).not.toContain('C:\\')
+    }
+  })
+
+  it('waits on createProviderRunsGate until recovery settles and unblocks at the timeout ceiling', async () => {
+    const logs: string[] = []
+    const gate = createProviderRunsGate(true, 5_000, (_level, message) => logs.push(message))
+    let release!: () => void
+    gate.attach(
+      new Promise<void>((resolve) => {
+        release = resolve
+      }),
+    )
+
+    let unblocked = false
+    const waiting = gate.wait().then(() => {
+      unblocked = true
+    })
+    await Promise.resolve()
+    expect(unblocked).toBe(false)
+
+    release()
+    await waiting
+    expect(unblocked).toBe(true)
+    // Subsequent waits resolve immediately with no warning.
+    await gate.wait()
+    expect(logs).toEqual([])
+
+    const stuckGate = createProviderRunsGate(true, 35, (_level, message) => logs.push(message))
+    stuckGate.attach(new Promise<void>(() => {}))
+    const began = Date.now()
+    await stuckGate.wait()
+    expect(Date.now() - began).toBeGreaterThanOrEqual(20)
+    expect(
+      logs.some((line) => line.includes('Timed out waiting for leftover provider run recovery')),
+    ).toBe(true)
+  })
 })
 
 describe('snapshot-scoped post-ready cleanups', () => {
@@ -179,7 +299,7 @@ describe('snapshot-scoped post-ready cleanups', () => {
         clearFlagSettings: (target, only) => clearFlagSettings(target, only),
       },
       log: (_level, message) => logs.push(message),
-    })
+    }).done
 
     expect(inspectedPids).toEqual([999_999])
     expect(await exists(path.join(flagDir, 'leftover.json'))).toBe(false)

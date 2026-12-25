@@ -2,13 +2,15 @@
 // post-ready steps run after ready, pre-ready steps are bounded, newly created runs/drafts are
 // preserved, and startup progress + step timing logs omit paths and command lines.
 
-import { access, mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises'
+import { access, mkdir, mkdtemp, readFile, rm, unlink, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
+import { DatabaseSync } from 'node:sqlite'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { HostToMain } from '@shared/host-control'
 import { DEFAULT_SETTINGS } from '@shared/settings'
 import { hostSettings } from '../../main/settings-schema'
+import { startOnRun } from '../acp/driver'
 import { flagSettingsFolder, writeFlagSettings } from '../claude/flag-settings'
 import { AgentHost } from '../host'
 import { stopLeftoverGateways } from '../providers/hermes-gateway'
@@ -502,5 +504,456 @@ describe('AgentHost startup non-blocking ready', () => {
     releaseRecalls()
     await vi.waitFor(() => expect(scriptsSynced).toBe(true), { timeout: 2_000 })
     expect(scriptsSyncedBeforeRecalls).toBe(false)
+  })
+
+  it('waits for slow reminders.store.load before host:ready so setting a new reminder keeps existing ones', async () => {
+    const stateDir = path.join(dir, 'state')
+    await mkdir(stateDir, { recursive: true })
+    const remindersPath = path.join(stateDir, 'reminders.json')
+    const now = Date.now()
+    const existingReminder = {
+      id: 'rem-existing',
+      sessionId: 'sess-1',
+      at: now + 60 * 60_000,
+      note: 'keep me',
+      setAt: now - 1_000,
+      updatedAt: now - 1_000,
+      status: 'pending',
+    }
+    await writeFile(remindersPath, JSON.stringify({ version: 1, reminders: [existingReminder] }))
+
+    let releaseReminders!: () => void
+    const remindersGate = new Promise<void>((resolve) => {
+      releaseReminders = resolve
+    })
+    let ready = false
+
+    const startPromise = AgentHost.start({
+      userDataPath: dir,
+      homeDir: dir,
+      appVersion: '0.1.109',
+      platform: process.platform,
+      nodeRuntime: { command: process.execPath, env: {} },
+      fakeAgentPath: null,
+      settings: hostSettings(DEFAULT_SETTINGS, 'en'),
+      baseEnv: { PATH: '', HOME: dir, USERPROFILE: dir },
+      startup: {
+        timings: { stepMs: 120, quickStepMs: 40, slowStepWarnMs: 2_000 },
+      },
+      onCreated: (created) => {
+        const internal = created as unknown as {
+          sessions: { has: (id: string) => boolean }
+          reminders: { store: { load: () => Promise<void> } }
+        }
+        const origHas = internal.sessions.has.bind(internal.sessions)
+        internal.sessions.has = (id: string) => id === 'sess-1' || id === 'sess-2' || origHas(id)
+        const origLoad = internal.reminders.store.load.bind(internal.reminders.store)
+        internal.reminders.store.load = async () => {
+          await remindersGate
+          return origLoad()
+        }
+      },
+      send: (message) => {
+        if (message.type === 'host:ready') ready = true
+      },
+    })
+
+    // Exceeds quickStepMs (40 ms) and stepMs (120 ms): host:ready MUST still wait for reminders.
+    expect(await raceTimeout(startPromise, 180)).toBe('timeout')
+    expect(ready).toBe(false)
+
+    releaseReminders()
+    const host = await startPromise
+    hosts.push(host)
+    expect(ready).toBe(true)
+
+    const store = (
+      host as unknown as {
+        reminders: {
+          store: {
+            set: (params: { sessionId: string; at: number; note?: string }) => unknown
+            flush: () => Promise<void>
+            list: () => Array<{ id: string; sessionId: string }>
+          }
+        }
+      }
+    ).reminders.store
+    store.set({ sessionId: 'sess-2', at: Date.now() + 2 * 60 * 60_000, note: 'new one' })
+    await store.flush()
+
+    const saved = JSON.parse(await readFile(remindersPath, 'utf8')) as {
+      reminders: Array<{ id: string; sessionId: string }>
+    }
+    expect(saved.reminders.map((r) => r.sessionId).sort()).toEqual(['sess-1', 'sess-2'])
+  })
+
+  it('rejects startup without overwriting reminders.json when reminders.store.load fails with EBUSY', async () => {
+    const stateDir = path.join(dir, 'state')
+    await mkdir(stateDir, { recursive: true })
+    const remindersPath = path.join(stateDir, 'reminders.json')
+    const initialJson = JSON.stringify({
+      version: 1,
+      reminders: [
+        {
+          id: 'rem-locked',
+          sessionId: 'sess-1',
+          at: Date.now() + 60 * 60_000,
+          setAt: Date.now() - 1_000,
+          updatedAt: Date.now() - 1_000,
+          status: 'pending',
+        },
+      ],
+    })
+    await writeFile(remindersPath, initialJson)
+
+    let ready = false
+    const logs: string[] = []
+    let createdHost: AgentHost | null = null
+
+    await expect(
+      AgentHost.start({
+        userDataPath: dir,
+        homeDir: dir,
+        appVersion: '0.1.109',
+        platform: process.platform,
+        nodeRuntime: { command: process.execPath, env: {} },
+        fakeAgentPath: null,
+        settings: hostSettings(DEFAULT_SETTINGS, 'en'),
+        baseEnv: { PATH: '', HOME: dir, USERPROFILE: dir },
+        startup: {
+          log: (_level, message) => logs.push(message),
+        },
+        onCreated: (created) => {
+          createdHost = created
+          const internal = created as unknown as {
+            reminders: { store: { load: () => Promise<void> } }
+          }
+          internal.reminders.store.load = async () => {
+            throw Object.assign(new Error(`EBUSY: resource busy ${remindersPath}`), {
+              code: 'EBUSY',
+            })
+          }
+        },
+        send: (message) => {
+          if (message.type === 'host:ready') ready = true
+        },
+      }),
+    ).rejects.toMatchObject({ code: 'EBUSY' })
+
+    if (createdHost) hosts.push(createdHost)
+    expect(ready).toBe(false)
+    expect(await readFile(remindersPath, 'utf8')).toBe(initialJson)
+    expect(
+      logs.some(
+        (line) => line.includes('Startup step "reminders" failed') && line.includes('(EBUSY)'),
+      ),
+    ).toBe(true)
+    expect(logs.every((line) => !line.includes(dir))).toBe(true)
+  })
+
+  it('waits for leftover provider-run SQLite mirror recovery before creating a new private run', async () => {
+    const runsRoot = privateRunsFolder(dir)
+    const userHome = path.join(dir, 'user-sqlite-home')
+    const userDbDir = path.join(userHome, 'db')
+    await mkdir(userDbDir, { recursive: true })
+    const sourceDbPath = path.join(userDbDir, 'summaries.db')
+    const initDb = new DatabaseSync(sourceDbPath)
+    try {
+      initDb.exec(`
+        PRAGMA journal_mode = WAL;
+        CREATE TABLE summaries (id TEXT PRIMARY KEY, title TEXT NOT NULL);
+        INSERT INTO summaries VALUES ('before-crash', 'Existing');
+      `)
+      initDb.exec('PRAGMA wal_checkpoint(TRUNCATE)')
+    } finally {
+      initDb.close()
+    }
+
+    // Create a leftover private run with an unsynced row in its SQLite mirror (simulating a crash).
+    const crashedRun = await createPrivateRun(runsRoot, {
+      files: {},
+      env: {},
+      args: [],
+      mirrors: [
+        {
+          source: userHome,
+          at: 'mirrored',
+          overlay: {},
+          sqliteFiles: ['db/summaries.db'],
+        },
+      ],
+    })
+    const mirroredDbPath = path.join(crashedRun.dir, 'mirrored', 'db', 'summaries.db')
+    const crashWriter = new DatabaseSync(mirroredDbPath)
+    try {
+      crashWriter.prepare('INSERT INTO summaries VALUES (?, ?)').run('from-crash', 'Recovered')
+    } finally {
+      crashWriter.close()
+    }
+    await unlink(`${mirroredDbPath}-shm`).catch(() => {})
+
+    let releaseRecovery!: () => void
+    const recoveryGate = new Promise<void>((resolve) => {
+      releaseRecovery = resolve
+    })
+    let recoveryStarted = false
+    let recoveryCompleted = false
+    let ready = false
+
+    const host = await AgentHost.start({
+      userDataPath: dir,
+      homeDir: dir,
+      appVersion: '0.1.109',
+      platform: process.platform,
+      nodeRuntime: { command: process.execPath, env: {} },
+      fakeAgentPath: null,
+      settings: hostSettings(DEFAULT_SETTINGS, 'en'),
+      baseEnv: { PATH: '', HOME: dir, USERPROFILE: dir },
+      startup: {
+        timings: { providerRunsWaitMs: 5_000 },
+        stopLeftoverGateways: async (root, opts) => {
+          recoveryStarted = true
+          await recoveryGate
+          return stopLeftoverGateways(root, { ...opts, deps: { alive: () => false } })
+        },
+        sweepPrivateRuns: async (root, opts) => {
+          await sweepPrivateRuns(root, opts)
+          recoveryCompleted = true
+        },
+      },
+      send: (message) => {
+        if (message.type === 'host:ready') ready = true
+      },
+    })
+    hosts.push(host)
+    expect(ready).toBe(true)
+    await vi.waitFor(() => expect(recoveryStarted).toBe(true))
+
+    const waitForProviderRuns = (host as unknown as { waitForProviderRuns: () => Promise<void> })
+      .waitForProviderRuns
+
+    let createdRunDir: string | null = null
+    let recoveryDoneWhenCreated = false
+    let closeConn!: () => void
+    const closed = new Promise<void>((resolve) => {
+      closeConn = resolve
+    })
+
+    const launchPromise = startOnRun(
+      runsRoot,
+      {
+        env: {},
+        mirrors: [
+          {
+            source: userHome,
+            at: 'mirrored',
+            overlay: {},
+            sqliteFiles: ['db/summaries.db'],
+          },
+        ],
+      },
+      process.platform,
+      () => ({ closed }),
+      {
+        waitForRunsReady: () => waitForProviderRuns(),
+        createRun: async (root, input) => {
+          recoveryDoneWhenCreated = recoveryCompleted
+          const created = await createPrivateRun(root, input)
+          createdRunDir = created.dir
+          return created
+        },
+      },
+    )
+
+    // New run creation must wait while leftover SQLite recovery is still in flight.
+    expect(await raceTimeout(launchPromise, 100)).toBe('timeout')
+    expect(createdRunDir).toBeNull()
+
+    releaseRecovery()
+    await launchPromise
+
+    expect(recoveryDoneWhenCreated).toBe(true)
+    expect(createdRunDir).not.toBeNull()
+
+    // The newly mirrored SQLite database includes the row recovered from the crashed run.
+    const newMirroredDb = new DatabaseSync(
+      path.join(createdRunDir!, 'mirrored', 'db', 'summaries.db'),
+      {
+        readOnly: true,
+      },
+    )
+    try {
+      expect(newMirroredDb.prepare('SELECT id, title FROM summaries ORDER BY id').all()).toEqual([
+        { id: 'before-crash', title: 'Existing' },
+        { id: 'from-crash', title: 'Recovered' },
+      ])
+    } finally {
+      newMirroredDb.close()
+    }
+
+    closeConn()
+    await vi.waitFor(async () => expect(await exists(createdRunDir!)).toBe(false))
+  })
+
+  it('bounds waiting on a stuck leftover provider-run recovery so new runs do not hang forever', async () => {
+    const runsRoot = privateRunsFolder(dir)
+    await mkdir(path.join(runsRoot, 'run-stuck'), { recursive: true })
+
+    let releaseStuck!: () => void
+    const stuckGate = new Promise<void>((resolve) => {
+      releaseStuck = resolve
+    })
+    const logs: string[] = []
+
+    const host = await AgentHost.start({
+      userDataPath: dir,
+      homeDir: dir,
+      appVersion: '0.1.109',
+      platform: process.platform,
+      nodeRuntime: { command: process.execPath, env: {} },
+      fakeAgentPath: null,
+      settings: hostSettings(DEFAULT_SETTINGS, 'en'),
+      baseEnv: { PATH: '', HOME: dir, USERPROFILE: dir },
+      startup: {
+        timings: { providerRunsWaitMs: 60 },
+        log: (_level, message) => logs.push(message),
+        stopLeftoverGateways: async () => {
+          await stuckGate
+          return 0
+        },
+        sweepPrivateRuns: async () => {},
+      },
+      send: () => {},
+    })
+    hosts.push(host)
+
+    const waitForProviderRuns = (host as unknown as { waitForProviderRuns: () => Promise<void> })
+      .waitForProviderRuns
+    let closeConn!: () => void
+    const closed = new Promise<void>((resolve) => {
+      closeConn = resolve
+    })
+
+    const outcome = await raceTimeout(
+      startOnRun(
+        runsRoot,
+        { files: { 'cfg.json': '{}' }, env: {} },
+        process.platform,
+        () => ({ closed }),
+        { waitForRunsReady: () => waitForProviderRuns() },
+      ),
+      1_500,
+    )
+    expect(outcome).not.toBe('timeout')
+    expect(
+      logs.some((line) => line.includes('Timed out waiting for leftover provider run recovery')),
+    ).toBe(true)
+    expect(logs.every((line) => !line.includes(dir))).toBe(true)
+
+    releaseStuck()
+    closeConn()
+  })
+
+  it('finishes routines.reconcileActiveRuns before routines.start when slow or failing', async () => {
+    // 1) Slow reconcile completes before routines.start() runs.
+    let releaseReconcile!: () => void
+    const reconcileGate = new Promise<void>((resolve) => {
+      releaseReconcile = resolve
+    })
+    const events: string[] = []
+    let ready = false
+
+    const host = await AgentHost.start({
+      userDataPath: dir,
+      homeDir: dir,
+      appVersion: '0.1.109',
+      platform: process.platform,
+      nodeRuntime: { command: process.execPath, env: {} },
+      fakeAgentPath: null,
+      settings: hostSettings(DEFAULT_SETTINGS, 'en'),
+      baseEnv: { PATH: '', HOME: dir, USERPROFILE: dir },
+      onCreated: (created) => {
+        const routines = (
+          created as unknown as {
+            routines: { reconcileActiveRuns: () => Promise<void>; start: () => void }
+          }
+        ).routines
+        routines.reconcileActiveRuns = async () => {
+          events.push('reconcile-start')
+          await reconcileGate
+          events.push('reconcile-end')
+        }
+        const origStart = routines.start.bind(routines)
+        routines.start = () => {
+          events.push('routines-start')
+          origStart()
+        }
+      },
+      send: (message) => {
+        if (message.type === 'host:ready') ready = true
+      },
+    })
+    hosts.push(host)
+
+    expect(ready).toBe(true)
+    expect(events).toEqual(['reconcile-start'])
+
+    releaseReconcile()
+    await vi.waitFor(() => {
+      expect(events).toEqual(['reconcile-start', 'reconcile-end', 'routines-start'])
+    })
+
+    // 2) Failed reconcile still starts the routines scheduler afterwards.
+    const dir2 = await mkdtemp(path.join(tmpdir(), 'kettu-startup-routines-fail-'))
+    try {
+      const failEvents: string[] = []
+      const failLogs: string[] = []
+      const host2 = await AgentHost.start({
+        userDataPath: dir2,
+        homeDir: dir2,
+        appVersion: '0.1.109',
+        platform: process.platform,
+        nodeRuntime: { command: process.execPath, env: {} },
+        fakeAgentPath: null,
+        settings: hostSettings(DEFAULT_SETTINGS, 'en'),
+        baseEnv: { PATH: '', HOME: dir2, USERPROFILE: dir2 },
+        startup: {
+          log: (_level, message) => failLogs.push(message),
+        },
+        onCreated: (created) => {
+          const routines = (
+            created as unknown as {
+              routines: { reconcileActiveRuns: () => Promise<void>; start: () => void }
+            }
+          ).routines
+          routines.reconcileActiveRuns = async () => {
+            failEvents.push('reconcile-fail')
+            throw Object.assign(new Error(`locked ${dir2}`), { code: 'SQLITE_BUSY' })
+          }
+          const origStart = routines.start.bind(routines)
+          routines.start = () => {
+            failEvents.push('routines-start')
+            origStart()
+          }
+        },
+        send: () => {},
+      })
+      hosts.push(host2)
+
+      await vi.waitFor(() => {
+        expect(failEvents).toEqual(['reconcile-fail', 'routines-start'])
+      })
+      expect(
+        failLogs.some(
+          (line) =>
+            line.includes('Could not reconcile active routine runs') &&
+            line.includes('(SQLITE_BUSY)'),
+        ),
+      ).toBe(true)
+      expect(failLogs.every((line) => !line.includes(dir2))).toBe(true)
+    } finally {
+      for (const h of hosts.splice(1)) await h.shutdown()
+      await rm(dir2, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 })
+    }
   })
 })

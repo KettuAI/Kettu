@@ -34,12 +34,15 @@ export interface StartupTimings {
   quickStepMs: number
   /** Duration (ms) above which a single startup step emits an individual slow-step warning. */
   slowStepWarnMs: number
+  /** Maximum time (ms) a new provider session waits for post-ready leftover run recovery. */
+  providerRunsWaitMs: number
 }
 
 export const DEFAULT_STARTUP_TIMINGS: StartupTimings = {
   stepMs: 10_000,
   quickStepMs: 3_000,
   slowStepWarnMs: 2_000,
+  providerRunsWaitMs: 15_000,
 }
 
 /** Optional startup overrides used by deterministic tests to inject slow dependencies or timings. */
@@ -74,9 +77,28 @@ export interface StartupRunnerOptions {
 }
 
 const STEP_NAME_RE = /^[a-z0-9._-]+$/i
+const ERROR_TOKEN_RE = /^[A-Za-z][A-Za-z0-9._-]{0,63}$/
 
 function safeStepName(step: string): string {
   return STEP_NAME_RE.test(step) ? step : 'step'
+}
+
+/** Extracts a path-free error code or name for startup diagnostic logs without leaking messages. */
+export function safeErrorReason(error: unknown): string {
+  if (!error || typeof error !== 'object') return 'unknown'
+  const record = error as { code?: unknown; name?: unknown }
+  const rawCode =
+    typeof record.code === 'string' && ERROR_TOKEN_RE.test(record.code)
+      ? record.code
+      : typeof record.code === 'number' && Number.isFinite(record.code)
+        ? String(record.code)
+        : null
+  const rawName =
+    typeof record.name === 'string' && ERROR_TOKEN_RE.test(record.name) ? record.name : null
+  if (rawCode && rawName && rawName !== 'Error' && rawName !== rawCode) {
+    return `${rawName}:${rawCode}`
+  }
+  return rawCode ?? rawName ?? 'unknown'
 }
 
 function isSafeEntryName(name: string): boolean {
@@ -103,6 +125,8 @@ export class StartupRunner {
       stepMs: options.timings?.stepMs ?? DEFAULT_STARTUP_TIMINGS.stepMs,
       quickStepMs: options.timings?.quickStepMs ?? DEFAULT_STARTUP_TIMINGS.quickStepMs,
       slowStepWarnMs: options.timings?.slowStepWarnMs ?? DEFAULT_STARTUP_TIMINGS.slowStepWarnMs,
+      providerRunsWaitMs:
+        options.timings?.providerRunsWaitMs ?? DEFAULT_STARTUP_TIMINGS.providerRunsWaitMs,
     }
     this.now = options.now ?? Date.now
     this.startedAt = this.now()
@@ -135,7 +159,7 @@ export class StartupRunner {
       this.record(name, this.elapsed(began), 'ok')
       return value
     } catch (error) {
-      this.record(name, this.elapsed(began), 'error')
+      this.record(name, this.elapsed(began), 'error', undefined, error)
       throw error
     }
   }
@@ -153,7 +177,7 @@ export class StartupRunner {
       if (ms >= this.timings.slowStepWarnMs) this.record(name, ms, 'ok')
       return value
     } catch (error) {
-      this.record(name, this.elapsed(began), 'error')
+      this.record(name, this.elapsed(began), 'error', undefined, error)
       throw error
     }
   }
@@ -211,15 +235,21 @@ export class StartupRunner {
         if (options.onLateSuccess) {
           try {
             await options.onLateSuccess(value)
-          } catch {
-            this.options.log('warn', `Startup step "${name}" background follow-up failed`)
+          } catch (error) {
+            this.options.log(
+              'warn',
+              `Startup step "${name}" background follow-up failed (${safeErrorReason(error)})`,
+            )
           }
         }
       },
       (error: unknown) => {
         if (!timedOut) return
         const total = this.elapsed(began)
-        this.options.log('warn', `Startup step "${name}" failed in background after ${total} ms`)
+        this.options.log(
+          'warn',
+          `Startup step "${name}" failed in background after ${total} ms (${safeErrorReason(error)})`,
+        )
         options.onError?.(error)
       },
     )
@@ -256,7 +286,7 @@ export class StartupRunner {
         (error: unknown) => {
           if (timedOut) return
           const ms = this.elapsed(began)
-          this.record(name, ms, 'error')
+          this.record(name, ms, 'error', undefined, error)
           options.onError?.(error)
           finish({ value: options.fallback, timedOut: false, settled: Promise.resolve() })
         },
@@ -279,7 +309,13 @@ export class StartupRunner {
     return Math.max(0, Math.round(this.now() - since))
   }
 
-  private record(step: string, ms: number, outcome: StartupStepOutcome, limitMs?: number): void {
+  private record(
+    step: string,
+    ms: number,
+    outcome: StartupStepOutcome,
+    limitMs?: number,
+    error?: unknown,
+  ): void {
     this.steps.push({ step, ms, outcome })
     if (outcome === 'timeout') {
       this.options.log(
@@ -287,7 +323,10 @@ export class StartupRunner {
         `Startup step "${step}" timed out after ${limitMs ?? ms} ms; continuing in background`,
       )
     } else if (outcome === 'error') {
-      this.options.log('warn', `Startup step "${step}" failed after ${ms} ms`)
+      this.options.log(
+        'warn',
+        `Startup step "${step}" failed after ${ms} ms (${safeErrorReason(error)})`,
+      )
     } else if (ms >= this.timings.slowStepWarnMs) {
       this.options.log('warn', `Startup step "${step}" took ${ms} ms`)
     }
@@ -313,7 +352,7 @@ export async function runPreHostStartup(
   const { options, moves, last } = await startup.measure('folder-change', () =>
     beginFolderChange(given),
   )
-  await startup.run('harness-installs', () =>
+  await startup.measure('harness-installs', () =>
     moveHarnessInstalls(
       path.join(options.userDataPath, 'agents'),
       harnessesFolder(options),
@@ -344,12 +383,76 @@ export interface PostReadyCleanupParams {
   now?: () => number
 }
 
+export interface ProviderRunsGate {
+  /** Waits up to `timeoutMs` for post-ready leftover provider-run recovery to settle. */
+  wait(): Promise<void>
+  /** Connects the post-ready provider-runs cleanup promise once launched after `host:ready`. */
+  attach(cleanup: Promise<void>): void
+}
+
+/**
+ * Coordinates newly started provider sessions with post-ready leftover provider-run recovery so
+ * crashed SQLite mirrors are synced back to the user's database before creating a new mirror,
+ * while bounding the wait so a wedged leftover process can never hang session startup forever.
+ */
+export function createProviderRunsGate(
+  active: boolean,
+  timeoutMs: number,
+  log: (level: 'info' | 'warn', message: string) => void,
+): ProviderRunsGate {
+  const deferred = Promise.withResolvers<void>()
+  let settled = !active
+  if (settled) deferred.resolve()
+  const markSettled = (): void => {
+    if (settled) return
+    settled = true
+    deferred.resolve()
+  }
+  return {
+    attach(cleanup: Promise<void>): void {
+      if (settled) return
+      void cleanup.then(markSettled, markSettled)
+    },
+    wait(): Promise<void> {
+      if (settled) return Promise.resolve()
+      if (timeoutMs <= 0) {
+        log('warn', 'Timed out waiting for leftover provider run recovery after 0 ms; continuing')
+        return Promise.resolve()
+      }
+      return new Promise<void>((resolve) => {
+        let done = false
+        const timer = setTimeout(() => {
+          if (done) return
+          done = true
+          log(
+            'warn',
+            `Timed out waiting for leftover provider run recovery after ${timeoutMs} ms; continuing`,
+          )
+          resolve()
+        }, timeoutMs)
+        timer.unref?.()
+        void deferred.promise.then(() => {
+          if (done) return
+          done = true
+          clearTimeout(timer)
+          resolve()
+        })
+      })
+    },
+  }
+}
+
+export interface PostReadyCleanupResult {
+  done: Promise<void>
+  providerRuns: Promise<void>
+}
+
 /**
  * Runs leftover Claude flag-settings and model-provider gateway/private-run cleanups after
  * `host:ready`, strictly scoped to entries snapshotted before startup so newly created sessions
  * and runs are never touched.
  */
-export function runPostReadyCleanups(params: PostReadyCleanupParams): Promise<void> {
+export function runPostReadyCleanups(params: PostReadyCleanupParams): PostReadyCleanupResult {
   const now = params.now ?? Date.now
   const clearFlags = params.hooks?.clearFlagSettings ?? clearFlagSettings
   const stopGateways = params.hooks?.stopLeftoverGateways ?? stopLeftoverGateways
@@ -365,44 +468,64 @@ export function runPostReadyCleanups(params: PostReadyCleanupParams): Promise<vo
           const ms = Math.max(0, Math.round(now() - began))
           params.log('info', `Post-ready cleanup "claude-flag-settings" finished in ${ms} ms`)
         })
-        .catch(() => {
+        .catch((error: unknown) => {
           const ms = Math.max(0, Math.round(now() - began))
-          params.log('warn', `Post-ready cleanup "claude-flag-settings" failed after ${ms} ms`)
+          params.log(
+            'warn',
+            `Post-ready cleanup "claude-flag-settings" failed after ${ms} ms (${safeErrorReason(error)})`,
+          )
         }),
     )
   }
 
+  let providerRuns: Promise<void> = Promise.resolve()
   if (params.leftoverRuns.length > 0) {
     const began = now()
-    tasks.push(
-      stopGateways(params.runsFolder, {
-        platform: params.platform,
-        onlyRuns: params.leftoverRuns,
-        log: (level, message) => params.log(level, message),
+    providerRuns = stopGateways(params.runsFolder, {
+      platform: params.platform,
+      onlyRuns: params.leftoverRuns,
+      log: (level, message) => params.log(level, message),
+    })
+      .catch((error: unknown) => {
+        params.log(
+          'warn',
+          `Could not stop leftover provider run daemons after startup (${safeErrorReason(error)})`,
+        )
       })
-        .catch(() => {
-          params.log('warn', 'Could not stop leftover provider run daemons after startup')
-        })
-        .then(() => sweepRuns(params.runsFolder, { onlyRuns: params.leftoverRuns }))
-        .then(
-          () => {
-            const ms = Math.max(0, Math.round(now() - began))
-            params.log('info', `Post-ready cleanup "provider-runs" finished in ${ms} ms`)
-          },
-          () => {
-            const ms = Math.max(0, Math.round(now() - began))
-            params.log('warn', `Post-ready cleanup "provider-runs" failed after ${ms} ms`)
-          },
-        ),
-    )
+      .then(() => sweepRuns(params.runsFolder, { onlyRuns: params.leftoverRuns }))
+      .then(
+        () => {
+          const ms = Math.max(0, Math.round(now() - began))
+          params.log('info', `Post-ready cleanup "provider-runs" finished in ${ms} ms`)
+        },
+        (error: unknown) => {
+          const ms = Math.max(0, Math.round(now() - began))
+          params.log(
+            'warn',
+            `Post-ready cleanup "provider-runs" failed after ${ms} ms (${safeErrorReason(error)})`,
+          )
+        },
+      )
+    tasks.push(providerRuns)
   }
 
-  return Promise.all(tasks).then(() => undefined)
+  return {
+    done: Promise.all(tasks).then(() => undefined),
+    providerRuns,
+  }
 }
 
-export interface PostReadyBackfillsParams extends PostReadyCleanupParams {
+export interface PostReadyBackfillsParams {
+  platform: Platform
   userDataPath: string
+  pre: Pick<PreHostStartupResult, 'flagDir' | 'leftoverFlagEntries' | 'runsFolder' | 'leftoverRuns'>
+  providerRunsGate?: ProviderRunsGate
   pendingFileAccessReopen: FileAccessReopenFile | null
+  hooks?: StartupHooks
+  log(level: 'info' | 'warn', message: string): void
+  now?: () => number
+  reconcileRoutines(): Promise<void>
+  startRoutines(): void
   loadAutofix(): Promise<void>
   claimArtifactOwners(owners: readonly { id: string; accountId: string }[]): Promise<number>
   probeFileAccess(): Promise<FileAccessStatus>
@@ -410,7 +533,15 @@ export interface PostReadyBackfillsParams extends PostReadyCleanupParams {
 }
 
 /** Schedules non-blocking backfills, reopen checks, and snapshot cleanups after `host:ready`. */
-export function startPostReadyBackfills(params: PostReadyBackfillsParams): void {
+export function startPostReadyBackfills(params: PostReadyBackfillsParams): PostReadyCleanupResult {
+  void params
+    .reconcileRoutines()
+    .catch((error: unknown) => {
+      params.log('warn', `Could not reconcile active routine runs (${safeErrorReason(error)})`)
+    })
+    .finally(() => {
+      params.startRoutines()
+    })
   void params.loadAutofix().catch((error: unknown) => {
     params.log('warn', `Could not load auto-fix watches: ${(error as Error).message}`)
   })
@@ -433,7 +564,18 @@ export function startPostReadyBackfills(params: PostReadyBackfillsParams): void 
         })
     }, 150).unref?.()
   }
-  void runPostReadyCleanups(params)
+  const cleanups = runPostReadyCleanups({
+    platform: params.platform,
+    flagDir: params.pre.flagDir,
+    leftoverFlagEntries: params.pre.leftoverFlagEntries,
+    runsFolder: params.pre.runsFolder,
+    leftoverRuns: params.pre.leftoverRuns,
+    hooks: params.hooks,
+    log: params.log,
+    now: params.now,
+  })
+  params.providerRunsGate?.attach(cleanups.providerRuns)
+  return cleanups
 }
 
 export interface StartupStoresLoaders {

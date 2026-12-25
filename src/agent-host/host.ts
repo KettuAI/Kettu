@@ -687,6 +687,7 @@ import { McpProblems } from './host/mcp-problems'
 import { sessionOwnMcp } from './host/session-own-mcp'
 import { type HostOptions, harnessesFolder } from './host/options'
 import {
+  createProviderRunsGate,
   loadStartupStores,
   readPendingFileAccessReopen,
   runPreHostStartup,
@@ -1393,6 +1394,7 @@ export class AgentHost {
   private startupLoading = true
   /** Settles once initial workflow task loading has completed (immediately unless bounded past ready). */
   private tasksReady: Promise<void> = Promise.resolve()
+  private waitForProviderRuns: () => Promise<void> = () => Promise.resolve()
   private stopping: Promise<void> | null = null
   private readonly stopStorageWatch: () => void
   private readonly catalog: readonly AgentDefinition[]
@@ -3246,6 +3248,7 @@ export class AgentHost {
       clineHostPath: options.clineHostPath ?? null,
       claudeSettingsDir: flagSettingsFolder(options.userDataPath),
       providerRunsDir: privateRunsFolder(options.userDataPath),
+      waitForProviderRunsReady: () => this.waitForProviderRuns(),
       ...(options.homeDir !== undefined ? { homeDir: options.homeDir } : {}),
       ...(options.detect ? { detect: options.detect } : {}),
       ...(options.protocols ? { protocols: options.protocols } : {}),
@@ -5298,14 +5301,14 @@ export class AgentHost {
       options.userDataPath,
       (level, message) => writeLog(level, 'host', message),
     )
-    await startup.run('external-bots', () => host.externalBots.accounts.load(), { quick: true })
+    await startup.measure('external-bots', () => host.externalBots.accounts.load())
     const botsStep = await startup.run('bots', () => host.bots.load({ deferChannelSync: true }), {
       onLateSuccess: () => {
         host.sendFolders()
         void host.bots.syncChannels()
       },
     })
-    await startup.run('dispatcher', () => host.dispatcher.load(), { quick: true })
+    await startup.measure('dispatcher', () => host.dispatcher.load())
     const reconcileInbox = (): void =>
       reconcileOpenAgentInbox(host.agentInbox, {
         hasSession: (sessionId) => host.sessions.has(sessionId),
@@ -5322,19 +5325,20 @@ export class AgentHost {
     })
     host.tasksReady = tasksStep.settled
     if (!tasksStep.timedOut) reconcileInbox()
-    await startup.run('reminders', () => host.reminders.store.load(), { quick: true })
+    await startup.measure('reminders', () => host.reminders.store.load())
     host.agents.restore(remembered)
     host.agents.restoreRegistry(listing)
     host.agents.restoreManifest(manifest)
     host.agents.restoreUpdates(updates)
-    await startup.run('provider-migration', () => host.migrateLegacyApiKeys(remembered), {
-      onError: (error) =>
+    await startup
+      .measure('provider-migration', () => host.migrateLegacyApiKeys(remembered))
+      .catch((error: unknown) => {
         writeLog(
           'warn',
           'providers',
           `Legacy API key migration failed: ${(error as Error).message}`,
-        ),
-    })
+        )
+      })
     await startup.run('provider-references', () => host.providerReferences.start(), { quick: true })
     host.agents.refreshProviderStates()
     const notReady = (what: string) => (error: unknown) =>
@@ -5380,11 +5384,15 @@ export class AgentHost {
     host.sendServicePorts()
     const catalogsReady = !botsStep.timedOut && !tasksStep.timedOut
     if (catalogsReady) host.startupLoading = false
+    const providerRunsGate = createProviderRunsGate(
+      pre.leftoverRuns.length > 0,
+      startup.timings.providerRunsWaitMs,
+      startupLog,
+    )
+    host.waitForProviderRuns = () => providerRunsGate.wait()
     startup.logSummary()
     options.send({ type: 'host:ready' })
     void host.writeConnect()
-    host.routines.start()
-    void host.routines.reconcileActiveRuns()
     host.reminders.start()
     host.externalBots.accounts.listen()
     if (!botsStep.timedOut) void host.bots.syncChannels()
@@ -5392,24 +5400,24 @@ export class AgentHost {
       host.tasks.startRemote()
       void host.workflowSuggestions.sweep().catch(() => {})
     }
-    if (catalogsReady) {
-      host.scheduleActivity()
-    } else {
+    if (catalogsReady) host.scheduleActivity()
+    else
       void Promise.allSettled([botsStep.settled, tasksStep.settled]).then(() => {
         host.startupLoading = false
         host.scheduleActivity()
       })
-    }
     startPostReadyBackfills({
       platform,
       userDataPath,
-      flagDir: pre.flagDir,
-      leftoverFlagEntries: pre.leftoverFlagEntries,
-      runsFolder: pre.runsFolder,
-      leftoverRuns: pre.leftoverRuns,
+      pre,
+      providerRunsGate,
       pendingFileAccessReopen,
       hooks: options.startup,
       log: startupLog,
+      reconcileRoutines: () => host.routines.reconcileActiveRuns(),
+      startRoutines: () => {
+        if (!host.stopping) host.routines.start()
+      },
       loadAutofix: () => host.autofix.load(),
       claimArtifactOwners: (owners) => host.artifacts.claimOwners(owners),
       probeFileAccess: () => host.probeFileAccess(),
