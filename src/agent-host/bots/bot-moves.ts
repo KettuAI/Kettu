@@ -111,10 +111,11 @@ export class BotMoves {
       }
       avatars.push({ path: fileName, data: bytes.toString('base64') })
     }
-    const avatar =
-      bot.avatar.kind === 'image' || bot.avatar.kind === 'pack'
-        ? (avatars.find((entry) => entry.path === bot.avatar.file) ?? null)
-        : null
+    const primaryAvatarFile =
+      bot.avatar.kind === 'image' || bot.avatar.kind === 'pack' ? bot.avatar.file : null
+    const avatar = primaryAvatarFile
+      ? (avatars.find((entry) => entry.path === primaryAvatarFile) ?? null)
+      : null
     const memoryDir = this.host.deps.memoryDir?.(bot.id) ?? null
     let memory: BotMoveFile[]
     let space: BotMoveFile[]
@@ -206,10 +207,13 @@ export class BotMoves {
       }
       collectedAvatars.push({ fileName, data: bytes.toString('base64') })
     }
-    const avatar: BotMoveBundle['avatar'] =
+    const primaryAvatarFile =
       latestBot.avatar.kind === 'image' || latestBot.avatar.kind === 'pack'
-        ? (collectedAvatars.find((entry) => entry.fileName === latestBot.avatar.file) ?? null)
+        ? latestBot.avatar.file
         : null
+    const avatar: BotMoveBundle['avatar'] = primaryAvatarFile
+      ? (collectedAvatars.find((entry) => entry.fileName === primaryAvatarFile) ?? null)
+      : null
     const memoryDir = this.host.deps.memoryDir?.(bot.id) ?? null
     let memory: BotMoveFile[]
     let workspace: BotMoveFile[]

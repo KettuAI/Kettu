@@ -1447,6 +1447,7 @@ describe('handleBotRemoteCall exhaustive dispatcher', () => {
       call: { kind: 'move_bot', hostId: HOST_ID, bundle: sampleMoveBundle },
       hosts: [makeHost([SESSION_SCOPE_FEATURE])],
       openHostIds: new Set([HOST_ID]),
+      getAccountContext: async () => ({ hostId: 'local-host', accessToken: null }),
       callHost: async () => ({
         id: 'bot-move-1',
         moveVerification: { workspace: [], memory: [], avatars: [] },
