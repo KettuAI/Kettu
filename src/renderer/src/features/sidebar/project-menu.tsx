@@ -220,7 +220,9 @@ export function ProjectMenuItems({
           <DropdownMenuItem key={item} disabled={disabled} onClick={() => newSession(project.path)}>
             <MenuGlyph icon={PencilEdit02Icon} />
             {t('project.menu.newSession')}
-            <DropdownMenuShortcut>{newSessionShortcut}</DropdownMenuShortcut>
+            {newSessionShortcut && (
+              <DropdownMenuShortcut>{newSessionShortcut}</DropdownMenuShortcut>
+            )}
           </DropdownMenuItem>
         )
       case 'newRoutine':
@@ -414,7 +416,9 @@ export function NoProjectMenuItems({
           >
             <MenuGlyph icon={PencilEdit02Icon} />
             {t('project.menu.newSession')}
-            <DropdownMenuShortcut>{newSessionShortcut}</DropdownMenuShortcut>
+            {newSessionShortcut && (
+              <DropdownMenuShortcut>{newSessionShortcut}</DropdownMenuShortcut>
+            )}
           </DropdownMenuItem>
         )
       case 'pin':

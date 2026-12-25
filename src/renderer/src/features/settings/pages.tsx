@@ -198,7 +198,6 @@ export function useClientParts() {
   const cloudOff = useCloudOff()
   const webHasConfigSync = useWebHostStore((s) => s.info?.configSync !== false)
   const general = useGeneralSection()
-  const conversation = useConversationSection()
   const appearance = useAppearanceSection()
   const notifications = useNotificationsSection()
   const shortcuts = useShortcutsSection()
@@ -215,7 +214,6 @@ export function useClientParts() {
       cloudOff,
       showSync,
       general,
-      conversation,
       appearance,
       notifications,
       shortcuts,
@@ -231,7 +229,6 @@ export function useClientParts() {
       cloudOff,
       showSync,
       general,
-      conversation,
       appearance,
       notifications,
       shortcuts,
@@ -278,7 +275,6 @@ export function useSettingsSections(client: ClientParts): SectionDef[][] {
     cloudOff,
     showSync,
     general,
-    conversation,
     appearance,
     notifications,
     shortcuts,
@@ -290,6 +286,7 @@ export function useSettingsSections(client: ClientParts): SectionDef[][] {
     updates,
     about,
   } = client
+  const conversation = useConversationSection()
   const remote = useRemoteSection()
   const agents = useAgentsSection()
   const roles = useRolesSection()
