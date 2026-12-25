@@ -3211,6 +3211,22 @@ export class SessionManager {
     return out
   }
 
+  /** IDs of all unarchived, non-prepared public sessions on this host (for follow liveness). */
+  unarchivedSessionIds(): string[] {
+    const seen = new Set<string>()
+    for (const [id, live] of this.live) {
+      if (live.prepared || live.record.archivedAt !== undefined) continue
+      if (!this.isListedOrigin(live.record.origin)) continue
+      seen.add(id)
+    }
+    for (const [id, record] of this.records) {
+      if (seen.has(id) || record.archivedAt !== undefined) continue
+      if (!this.isListedOrigin(record.origin)) continue
+      seen.add(id)
+    }
+    return [...seen]
+  }
+
   /**
    * 按修订号增量拉取公开会话列表（包含归档会话与子 Agent，排除 routine / task / prepared）。
    * 当 `since <= 0`、`since > listRev`（主机重启或游标异常）或落后于删除墓碑窗口时自动回退全量。

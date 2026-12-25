@@ -13,7 +13,8 @@
   "tags": {
     "4f0d6c2e-6a1b-4c55-9a7e-0f3b8f2d9c11": "37pgYdiTlBTQktcCV9qP7g",
     "activity": "mSX11RJGemqpuCq5B_zlDg",
-    "routines:claude-code": "uEmTvdx5C_4uYHGJEBBFaA"
+    "routines:claude-code": "uEmTvdx5C_4uYHGJEBBFaA",
+    "follow:project:/work/kettu": "1drIyikXzrnXmfQi1Lq3yQ"
   },
   "sealed": [
     {
@@ -87,6 +88,87 @@
       "signed": "a2V0dHUtcHVzaC1jb250ZW50LzEK3p7bfXt9wbTTW2HC7OQ1Nz-DQ8hbeGdNrfx-FG-IK0-FIPAJiTCnVHSLfdy0PvdaDb86DSY4GvTrpKmOqptOansidiI6MSwiaG9zdCI6ImVoN2RkeDVia3NyZ2N5dGw3YmthaTM2c2U0IiwiaG9zdE5hbWUiOiJTdHVkaW8iLCJhdCI6MTc2MjU2MDAwMDAwMCwidGFnIjoibVNYMTFSSkdlbXFwdUNxNUJfemxEZyIsInRpdGxlIjoiRml4IHRoZSBsb2dpbiBmb3JtIiwia2luZCI6IndhaXRpbmciLCJjb3VudCI6Miwic2Vzc2lvbklkIjoiNGYwZDZjMmUtNmExYi00YzU1LTlhN2UtMGYzYjhmMmQ5YzExIn0",
       "signature": "OYyAU5NZvo1IupXMWaoOE7OKGrxXR9CPuCwGGeC6gvvJG69XqMKuEFxiWKvsN3sOo3CJfV7XM4mjgYLRADR5CA",
       "envelope": "AYUg8AmJMKdUdIt93LQ-91oNvzoNJjga9OukqY6qm05qiC2BzKXrqxhng71QdxsX9VGnMycyqyxBTXqBvBYqXNj41cJrgt28Axe7dU1PGvVh0YzsgXXLlDUO4IxZlY8uDzW6MUex6i0weSSnDYMrllnIVYEja1vm6T8EM0w0tDi4C07mrMTE7yL1Gr1HaqV0mxchKrDwIk5WoJSdt8ZvxrCLJEqxscXiEwFFpdLAmjzh0rxDuwlq2MV1apN3WlbLs10Xqg1xx5-8DxAWyXhyTWXPUoPTWhxKie4AiouN7r99_qqTV2fPM8F6tA1RRJ_I_mug37umV819yeY72lesUbu1PNoxItY4Ey9Hk9oM_MXKKzqVM2kHy0MtyKtqoT2jDEnex6ohcVrZL85XQ8HZFltvjoFTxTHfDoxQxCVLp99oHHl7wstbjBbXdtBe"
+    },
+    {
+      "name": "follow",
+      "content": {
+        "v": 1,
+        "host": "eh7ddx5bksrgcytl7bkai36se4",
+        "hostName": "Studio",
+        "at": 1762560000000,
+        "tag": "1drIyikXzrnXmfQi1Lq3yQ",
+        "kind": "follow",
+        "phase": "working",
+        "count": 2,
+        "line": "Build auth module",
+        "since": 1762559940000,
+        "lines": [
+          {
+            "id": "s-1",
+            "title": "Build auth module",
+            "agentId": "claude-code",
+            "done": 2,
+            "total": 4,
+            "waits": false
+          },
+          {
+            "id": "s-2",
+            "title": "Run integration tests",
+            "agentId": "codex",
+            "waits": true
+          }
+        ],
+        "files": 3
+      },
+      "body": "{\"v\":1,\"host\":\"eh7ddx5bksrgcytl7bkai36se4\",\"hostName\":\"Studio\",\"at\":1762560000000,\"tag\":\"1drIyikXzrnXmfQi1Lq3yQ\",\"kind\":\"follow\",\"phase\":\"working\",\"count\":2,\"line\":\"Build auth module\",\"since\":1762559940000,\"lines\":[{\"id\":\"s-1\",\"title\":\"Build auth module\",\"agentId\":\"claude-code\",\"done\":2,\"total\":4,\"waits\":false},{\"id\":\"s-2\",\"title\":\"Run integration tests\",\"agentId\":\"codex\",\"waits\":true}],\"files\":3}",
+      "shared": "Sl2dW6TOLeFyjjv0gDUPJeB-IclH0Z4zdvCbPB4WF0I",
+      "key": "_N7HS4WiamrVouEqCh4Tair1yw4wjyGcWXhF-IDhq2I",
+      "nonce": "9x6IYrBOxm8RwyZP",
+      "signed": "a2V0dHUtcHVzaC1jb250ZW50LzEK3p7bfXt9wbTTW2HC7OQ1Nz-DQ8hbeGdNrfx-FG-IK0-FIPAJiTCnVHSLfdy0PvdaDb86DSY4GvTrpKmOqptOansidiI6MSwiaG9zdCI6ImVoN2RkeDVia3NyZ2N5dGw3YmthaTM2c2U0IiwiaG9zdE5hbWUiOiJTdHVkaW8iLCJhdCI6MTc2MjU2MDAwMDAwMCwidGFnIjoiMWRySXlpa1h6cm5YbWZRaTFMcTN5USIsImtpbmQiOiJmb2xsb3ciLCJwaGFzZSI6IndvcmtpbmciLCJjb3VudCI6MiwibGluZSI6IkJ1aWxkIGF1dGggbW9kdWxlIiwic2luY2UiOjE3NjI1NTk5NDAwMDAsImxpbmVzIjpbeyJpZCI6InMtMSIsInRpdGxlIjoiQnVpbGQgYXV0aCBtb2R1bGUiLCJhZ2VudElkIjoiY2xhdWRlLWNvZGUiLCJkb25lIjoyLCJ0b3RhbCI6NCwid2FpdHMiOmZhbHNlfSx7ImlkIjoicy0yIiwidGl0bGUiOiJSdW4gaW50ZWdyYXRpb24gdGVzdHMiLCJhZ2VudElkIjoiY29kZXgiLCJ3YWl0cyI6dHJ1ZX1dLCJmaWxlcyI6M30",
+      "signature": "j6GHURxlYFBLbdFtdzM1G_ze1vWc2CqCko3X9MTo2SGfa7taHKcgFdTtqoSN6YIp_iRRTRpwy3_Ao6EwOE-xAg",
+      "envelope": "AYUg8AmJMKdUdIt93LQ-91oNvzoNJjga9OukqY6qm05qPgCGzirXdcVkVPnxWYIs_R7z_275NNZMZ9tQUTJ4BwKupdZmNrgyBp80h2IuxAxGjNg0sTFsbMNtwq-4rfTmBTW6MUex6i0weSSnDYMrllnIVYEja1vm6T8EM0w0tDi4C07mrMTE7yL1Gr1HaqV0mxchKrDwIk5WoJSdt8ZvxrCLJEqxscXiEwFFpdLAmjzh0rxDuwlq2MV1NqRdIh7wkkIItRJZ37qcU2MFwidPe2XPUpzTQBQNkfZEo46Zobw3t6iPUGHVOMMm-QhTFNiD-2Xsl7v_Gs9y1LBohhysEfC4No1ldLZ3SG8BwN4K-8SFKByVZD9A3Qk_3_Rn8D2sABnYk7UgJ1bVNscGRJTYBFE1gtxG1W-9Fp8Ignr-SRJWCS8s3dGz2lnQ9TSEE0vHHBlggGFce8DipQfGedO55Y3R4uztbyU35xPHZ6rZraj5kKW6ZrxPT3ZwZgRrOcKCndKf8fu55oLA2ozQWVdye4LVD3N-ozasT_J68iFFyVI74TG6g81R6TYGx2tpukE9KFm7zYC09Fp2hzYZJzlDemJqw9f7taz37gVFTAhSlHVmA4B9qPzWjQtY08R1CoLbDKiyj-MFre6jbhCqrYiBtOxliC70V2rhkzh7kBc_yAIN"
+    },
+    {
+      "name": "running-rows",
+      "content": {
+        "v": 1,
+        "host": "eh7ddx5bksrgcytl7bkai36se4",
+        "hostName": "Studio",
+        "at": 1762560000000,
+        "tag": "mSX11RJGemqpuCq5B_zlDg",
+        "title": "Build auth module",
+        "body": "Running tests",
+        "kind": "running",
+        "sessionId": "4f0d6c2e-6a1b-4c55-9a7e-0f3b8f2d9c11",
+        "agentId": "claude-code",
+        "turnStartedAt": 1762559940000,
+        "runningCount": 3,
+        "project": "Kettu",
+        "rows": [
+          {
+            "kind": "bot",
+            "id": "bot-dev",
+            "name": "Dev",
+            "count": 2,
+            "agentId": "claude-code"
+          },
+          {
+            "kind": "project",
+            "id": "/work/kettu",
+            "name": "Kettu",
+            "count": 1,
+            "agentId": "codex"
+          }
+        ],
+        "rowCount": 2
+      },
+      "body": "{\"v\":1,\"host\":\"eh7ddx5bksrgcytl7bkai36se4\",\"hostName\":\"Studio\",\"at\":1762560000000,\"tag\":\"mSX11RJGemqpuCq5B_zlDg\",\"title\":\"Build auth module\",\"body\":\"Running tests\",\"kind\":\"running\",\"sessionId\":\"4f0d6c2e-6a1b-4c55-9a7e-0f3b8f2d9c11\",\"agentId\":\"claude-code\",\"turnStartedAt\":1762559940000,\"runningCount\":3,\"project\":\"Kettu\",\"rows\":[{\"kind\":\"bot\",\"id\":\"bot-dev\",\"name\":\"Dev\",\"count\":2,\"agentId\":\"claude-code\"},{\"kind\":\"project\",\"id\":\"/work/kettu\",\"name\":\"Kettu\",\"count\":1,\"agentId\":\"codex\"}],\"rowCount\":2}",
+      "shared": "Sl2dW6TOLeFyjjv0gDUPJeB-IclH0Z4zdvCbPB4WF0I",
+      "key": "_N7HS4WiamrVouEqCh4Tair1yw4wjyGcWXhF-IDhq2I",
+      "nonce": "9x6IYrBOxm8RwyZP",
+      "signed": "a2V0dHUtcHVzaC1jb250ZW50LzEK3p7bfXt9wbTTW2HC7OQ1Nz-DQ8hbeGdNrfx-FG-IK0-FIPAJiTCnVHSLfdy0PvdaDb86DSY4GvTrpKmOqptOansidiI6MSwiaG9zdCI6ImVoN2RkeDVia3NyZ2N5dGw3YmthaTM2c2U0IiwiaG9zdE5hbWUiOiJTdHVkaW8iLCJhdCI6MTc2MjU2MDAwMDAwMCwidGFnIjoibVNYMTFSSkdlbXFwdUNxNUJfemxEZyIsInRpdGxlIjoiQnVpbGQgYXV0aCBtb2R1bGUiLCJib2R5IjoiUnVubmluZyB0ZXN0cyIsImtpbmQiOiJydW5uaW5nIiwic2Vzc2lvbklkIjoiNGYwZDZjMmUtNmExYi00YzU1LTlhN2UtMGYzYjhmMmQ5YzExIiwiYWdlbnRJZCI6ImNsYXVkZS1jb2RlIiwidHVyblN0YXJ0ZWRBdCI6MTc2MjU1OTk0MDAwMCwicnVubmluZ0NvdW50IjozLCJwcm9qZWN0IjoiS2V0dHUiLCJyb3dzIjpbeyJraW5kIjoiYm90IiwiaWQiOiJib3QtZGV2IiwibmFtZSI6IkRldiIsImNvdW50IjoyLCJhZ2VudElkIjoiY2xhdWRlLWNvZGUifSx7ImtpbmQiOiJwcm9qZWN0IiwiaWQiOiIvd29yay9rZXR0dSIsIm5hbWUiOiJLZXR0dSIsImNvdW50IjoxLCJhZ2VudElkIjoiY29kZXgifV0sInJvd0NvdW50IjoyfQ",
+      "signature": "cUbT9qbrzTiB7rAI7rBBv4wsemzz3mW5JZejVfBeerYB_5Oem59FBW37DJohAIqAeAgN7K-7Xuw1LipiiEnJBA",
+      "envelope": "AYUg8AmJMKdUdIt93LQ-91oNvzoNJjga9OukqY6qm05qwOfSaZBZ2K2u15iUwAFYWW4BU_eWMpl30MEk8AbOpJUwMf6isYBXFiYiIXyCLQTvCvRoEISn-VCYTyTqHfKeAzW6MUex6i0weSSnDYMrllnIVYEja1vm6T8EM0w0tDi4C07mrMTE7yL1Gr1HaqV0mxchKrDwIk5WoJSdt8ZvxrCLJEqxscXiEwFFpdLAmjzh0rxDuwlq2MV1apN3WlbLs10Xqg1xx5-8DxAWyXhyTWXPUoPTWhxKie4Ajpecoq81-v-LUCDLMoVptxoeSpGI-ma3maO-J89yzvs80xD6GOqiII1zdJ9rT2dH2p0N-sLLLB2WM38HjEBu3_Rm_RHqGBLNkeEldlmPMJIbQsXFRBBoj4wA2myHWthM1j73CVkdCmk5nJTrjBmXtmnDP0rnFF96w3dEcpXrr07QetL-64OS8fzxdT8npFuRYaL5rO6mjPHjMOxYWm0gOVo-K9SSw4WF8Oa27eOVm86GDAwoI9OHR3p1qia9EOQjmy1Vnx07vj76zpYAv2Up0Cwg6Q0Lfw25xoG0sxEmjyZScnUBYXM008Gvu6K05wFGXWMMlAshFs017-eb1EdbkJczVYKAH7-pntc8o_bnZBCuq87eqvJgbdGoUgY2A1jeZqVwmFrPm-lxcUmS21AG-aRSSZXtg62-gAVpkSreHpP4Mu0nJ5e8fXAVgd2Yf9jGRk2vLddWo1FkpyVR8uG_wfRehBMOXzd1UxpK9USmiAbYILbooZZBMQKAjXHi-3OCGOISYaheivsrquo"
     }
   ],
   "request": {

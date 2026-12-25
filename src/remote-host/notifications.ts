@@ -8,8 +8,11 @@ import { parseAttentionParts } from '@shared/attention-parts'
 import { t } from '@shared/hosts-text'
 import type {
   HostActivityBackground,
+  HostActivityFollowData,
+  HostActivityFollowTask,
   HostActivityLimit,
   HostActivityRunning,
+  HostActivitySessionMeta,
   HostActivitySnapshot,
   HostActivityWaitingMeta,
 } from '@shared/host-control'
@@ -19,15 +22,19 @@ import type { HostAttention } from '@shared/remote/host-admin'
 import type { DiscoveryRequestEvent } from '@shared/remote/discovery'
 import {
   DEFAULT_CHOICES,
+  MAX_FOLLOW_PATH,
   encodeSealed,
+  followSubjectKey,
   pushTag,
   type DevicePush,
+  type FollowStepState,
   type LiveQuickOption,
   type LiveQuickOptions,
   type LiveQuickOptionStyle,
   type NotificationsState,
   type NotificationsUpdate,
   type PushActions,
+  type StoredFollowEnd,
 } from '@shared/remote/push'
 import type { RelayKey } from '@shared/remote/relay'
 import { MAX_WITHDRAWN, type NotificationsWithdrawn } from '@shared/remote/web-push'
@@ -66,6 +73,7 @@ export interface DeviceNotificationsOptions {
   storeKey: Uint8Array
   log: LogFn
   fetch?: typeof fetch
+  now?: () => number
   mergeMs?: number
   retry?: PushSenderOptions['retry']
 }
@@ -84,6 +92,184 @@ const MAX_FRONT_DEVICES = 1000
 
 const isId = (value: unknown): value is string =>
   typeof value === 'string' && value.length > 0 && value.length <= 200
+
+const isPath = (value: unknown): value is string =>
+  typeof value === 'string' &&
+  value.length > 0 &&
+  value.length <= MAX_FOLLOW_PATH &&
+  !value.includes('\0')
+
+const FOLLOW_STEP_STATES = new Set<FollowStepState>([
+  'not_reached',
+  'waiting',
+  'running',
+  'needs_you',
+  'done',
+  'error',
+])
+
+function parseStepStates(value: unknown): FollowStepState[] | undefined {
+  if (!Array.isArray(value)) return undefined
+  const out: FollowStepState[] = []
+  for (const item of value.slice(0, 100)) {
+    if (typeof item === 'string' && FOLLOW_STEP_STATES.has(item as FollowStepState)) {
+      out.push(item as FollowStepState)
+    }
+  }
+  return out.length > 0 ? out : undefined
+}
+
+function parseFollowData(value: unknown): HostActivityFollowData | undefined {
+  if (typeof value !== 'object' || value === null || Array.isArray(value)) return undefined
+  const raw = value as Record<string, unknown>
+  const bySession: Record<string, HostActivitySessionMeta> = {}
+  if (
+    typeof raw.bySession === 'object' &&
+    raw.bySession !== null &&
+    !Array.isArray(raw.bySession)
+  ) {
+    let count = 0
+    for (const [sid, entry] of Object.entries(raw.bySession as Record<string, unknown>)) {
+      if (count >= 2000) break
+      if (!isId(sid) || typeof entry !== 'object' || entry === null || Array.isArray(entry)) {
+        continue
+      }
+      const m = entry as Record<string, unknown>
+      const steps = parseStepStates(m.steps)
+      const meta: HostActivitySessionMeta = {
+        ...(isId(m.botId) ? { botId: m.botId } : {}),
+        ...(typeof m.botName === 'string' && m.botName ? { botName: cutText(m.botName, 120) } : {}),
+        ...(m.botMain === true ? { botMain: true as const } : {}),
+        ...(isPath(m.projectPath) ? { projectPath: m.projectPath } : {}),
+        ...(m.scratch === true ? { scratch: true as const } : {}),
+        ...(isId(m.parentId) ? { parentId: m.parentId } : {}),
+        ...(isId(m.taskId) ? { taskId: m.taskId } : {}),
+        ...(steps ? { steps } : {}),
+        ...(typeof m.pullRequest === 'number' &&
+        Number.isSafeInteger(m.pullRequest) &&
+        m.pullRequest > 0
+          ? { pullRequest: m.pullRequest }
+          : {}),
+        ...(typeof m.files === 'number' && Number.isSafeInteger(m.files) && m.files > 0
+          ? { files: m.files }
+          : {}),
+        ...(typeof m.lastLine === 'string' && m.lastLine
+          ? { lastLine: cutText(m.lastLine, 300) }
+          : {}),
+        ...(m.failed === true ? { failed: true as const } : {}),
+        ...(typeof m.endedAt === 'number' && Number.isFinite(m.endedAt) && m.endedAt >= 0
+          ? { endedAt: m.endedAt }
+          : {}),
+      }
+      if (Object.keys(meta).length > 0) {
+        bySession[sid] = meta
+        count++
+      }
+    }
+  }
+  let sessions: string[] | undefined
+  if (Array.isArray(raw.sessions)) {
+    sessions = []
+    for (const item of raw.sessions.slice(0, 10_000)) {
+      if (isId(item)) sessions.push(item)
+    }
+  }
+  let bots: NonNullable<HostActivityFollowData['bots']> | undefined
+  if (typeof raw.bots === 'object' && raw.bots !== null && !Array.isArray(raw.bots)) {
+    bots = {}
+    let count = 0
+    for (const [botId, entry] of Object.entries(raw.bots as Record<string, unknown>)) {
+      if (count >= 500) break
+      if (!isId(botId) || typeof entry !== 'object' || entry === null || Array.isArray(entry)) {
+        continue
+      }
+      const b = entry as Record<string, unknown>
+      if (typeof b.name !== 'string') continue
+      bots[botId] = {
+        name: cutText(b.name, 120),
+        ...(isId(b.mainSessionId) ? { mainSessionId: b.mainSessionId } : {}),
+        ...(b.paused === true ? { paused: true as const } : {}),
+      }
+      count++
+    }
+  }
+  let projects: NonNullable<HostActivityFollowData['projects']> | undefined
+  if (typeof raw.projects === 'object' && raw.projects !== null && !Array.isArray(raw.projects)) {
+    projects = {}
+    let count = 0
+    for (const [projectPath, entry] of Object.entries(raw.projects as Record<string, unknown>)) {
+      if (count >= 1000) break
+      if (
+        !isPath(projectPath) ||
+        typeof entry !== 'object' ||
+        entry === null ||
+        Array.isArray(entry)
+      ) {
+        continue
+      }
+      const p = entry as Record<string, unknown>
+      if (typeof p.name !== 'string') continue
+      projects[projectPath] = { name: cutText(p.name, 120) }
+      count++
+    }
+  }
+  let tasks: Record<string, HostActivityFollowTask> | undefined
+  if (typeof raw.tasks === 'object' && raw.tasks !== null && !Array.isArray(raw.tasks)) {
+    tasks = {}
+    let count = 0
+    for (const [taskId, entry] of Object.entries(raw.tasks as Record<string, unknown>)) {
+      if (count >= 500) break
+      if (!isId(taskId) || typeof entry !== 'object' || entry === null || Array.isArray(entry)) {
+        continue
+      }
+      const t = entry as Record<string, unknown>
+      if (typeof t.title !== 'string' || (t.status !== 'running' && t.status !== 'done')) continue
+      const steps = parseStepStates(t.steps)
+      const sessionIds = Array.isArray(t.sessionIds)
+        ? t.sessionIds.slice(0, 100).filter(isId)
+        : undefined
+      tasks[taskId] = {
+        title: cutText(t.title, 200),
+        ...(isPath(t.projectPath) ? { projectPath: t.projectPath } : {}),
+        status: t.status,
+        ...(t.needsYou === true ? { needsYou: true as const } : {}),
+        ...(t.error === true ? { error: true as const } : {}),
+        ...(steps ? { steps } : {}),
+        ...(typeof t.done === 'number' && Number.isSafeInteger(t.done) && t.done >= 0
+          ? { done: t.done }
+          : {}),
+        ...(typeof t.total === 'number' && Number.isSafeInteger(t.total) && t.total > 0
+          ? { total: t.total }
+          : {}),
+        ...(typeof t.line === 'string' && t.line ? { line: cutText(t.line, 300) } : {}),
+        ...(typeof t.since === 'number' && Number.isFinite(t.since) && t.since >= 0
+          ? { since: t.since }
+          : {}),
+        ...(typeof t.endedAt === 'number' && Number.isFinite(t.endedAt) && t.endedAt >= 0
+          ? { endedAt: t.endedAt }
+          : {}),
+        ...(sessionIds && sessionIds.length > 0 ? { sessionIds } : {}),
+      }
+      count++
+    }
+  }
+  if (
+    Object.keys(bySession).length === 0 &&
+    sessions === undefined &&
+    bots === undefined &&
+    projects === undefined &&
+    tasks === undefined
+  ) {
+    return undefined
+  }
+  return {
+    bySession,
+    ...(sessions !== undefined ? { sessions } : {}),
+    ...(bots !== undefined ? { bots } : {}),
+    ...(projects !== undefined ? { projects } : {}),
+    ...(tasks !== undefined ? { tasks } : {}),
+  }
+}
 
 function parseAnswer(value: unknown): { optionId: string; label: string } | null {
   if (typeof value !== 'object' || value === null) return null
@@ -370,6 +556,7 @@ export function parseHostActivity(value: unknown): HostActivitySnapshot | null {
       }
     }
   }
+  const follow = parseFollowData(raw.follow)
   return {
     running,
     error: parseRecent(raw.error),
@@ -377,6 +564,7 @@ export function parseHostActivity(value: unknown): HostActivitySnapshot | null {
     ...(Array.isArray(raw.background) ? { background: parseRecent(raw.background) } : {}),
     limit,
     waitingMeta,
+    ...(follow ? { follow } : {}),
   }
 }
 
@@ -396,6 +584,9 @@ export class DeviceNotifications {
   constructor(private readonly options: DeviceNotificationsOptions) {
     const { devices } = options
     this.publicKey = encodeSealed(options.key.publicKey)
+    for (const device of devices.list()) {
+      registerTargetSecrets(devices.push(device.id)?.target ?? null)
+    }
     this.sender = new PushSender({
       url: options.url,
       key: options.key,
@@ -412,6 +603,7 @@ export class DeviceNotifications {
       activityStartNotSent: (job) => this.notifier.activityStartNotSent(job),
       log: options.log,
       ...(options.fetch ? { fetch: options.fetch } : {}),
+      ...(options.now ? { now: options.now } : {}),
       ...(options.retry ? { retry: options.retry } : {}),
     })
     this.webSender = new WebPushSender({
@@ -429,6 +621,7 @@ export class DeviceNotifications {
       gone: (deviceId, endpoint) => void this.webGone(deviceId, endpoint),
       log: options.log,
       ...(options.fetch ? { fetch: options.fetch } : {}),
+      ...(options.now ? { now: options.now } : {}),
       ...(options.retry ? { retry: options.retry } : {}),
     })
     this.notifier = new Notifier({
@@ -451,14 +644,22 @@ export class DeviceNotifications {
           job.type === 'activity' && job.action === 'end'
             ? devices.push(job.deviceId)?.target?.activity?.update
             : undefined
+        const spentFollowToken =
+          job.type === 'follow' && job.action === 'end' ? job.token : undefined
         this.sender.send(job)
         this.sendWeb(job)
         // An ended activity's token is spent; only clear the exact token handed to the end push.
         if (spentUpdateToken) {
           void this.dropActivityToken(job.deviceId, spentUpdateToken)
         }
+        if (spentFollowToken) {
+          void this.dropFollowToken(job.deviceId, spentFollowToken)
+        }
       },
       cancel: (deviceId, key) => this.sender.cancel(deviceId, key),
+      setFollowEnd: (deviceId, entry) => void this.setFollowEnd(deviceId, entry),
+      clearFollowEnd: (deviceId, token) => void this.clearFollowEnd(deviceId, token),
+      ...(options.now ? { now: options.now } : {}),
       ...(options.mergeMs === undefined ? {} : { mergeMs: options.mergeMs }),
     })
   }
@@ -478,6 +679,7 @@ export class DeviceNotifications {
           ? {}
           : { activityVersion: target.activity.version }),
         activityKey: Boolean(target?.activity?.key),
+        activityFollows: target?.activity?.follows?.length ?? 0,
       },
       web: push?.web
         ? { endpoint: push.web.endpoint, withdrawn: withdrawn ? [...withdrawn.values()] : [] }
@@ -498,9 +700,7 @@ export class DeviceNotifications {
     const { devices } = this.options
     const before = devices.push(deviceId)
     const target = update.target === undefined ? (before?.target ?? null) : update.target
-    for (const token of [target?.apns.token, target?.activity?.start, target?.activity?.update]) {
-      if (token) addLogSecret(token)
-    }
+    registerTargetSecrets(target)
     let web = before?.web
     if (update.web === null) web = undefined
     else if (update.web) {
@@ -511,10 +711,12 @@ export class DeviceNotifications {
     }
     // A new subscription shows none of the old one's notifications.
     if (web?.endpoint !== before?.web?.endpoint) this.withdrawn.delete(deviceId)
+    const followEnds = pruneFollowEnds(before?.followEnds, target)
     const next: DevicePush = {
       target,
       ...(web ? { web } : {}),
       choices: { ...(before?.choices ?? DEFAULT_CHOICES), ...update.choices },
+      ...(followEnds.length > 0 ? { followEnds } : {}),
     }
     if (!(await devices.setPush(deviceId, next))) return null
     this.notifier.deviceChanged()
@@ -597,7 +799,13 @@ export class DeviceNotifications {
    * withdrawal cannot be silent in browsers, so its tag is kept for the page to close when open.
    */
   private sendWeb(job: PushJob): void {
-    if (job.type === 'activity' || job.subject === DEVICE_REQUEST_SUBJECT) return
+    if (
+      job.type === 'activity' ||
+      job.type === 'follow' ||
+      job.subject === DEVICE_REQUEST_SUBJECT
+    ) {
+      return
+    }
     if (!this.options.devices.push(job.deviceId)?.web) return
     const kept = this.withdrawn.get(job.deviceId)
     if (job.type === 'alert') {
@@ -628,7 +836,11 @@ export class DeviceNotifications {
     const { devices } = this.options
     const push = devices.push(deviceId)
     if (push?.web?.endpoint !== endpoint) return
-    await devices.setPush(deviceId, { target: push.target, choices: push.choices })
+    await devices.setPush(deviceId, {
+      target: push.target,
+      choices: push.choices,
+      ...(push.followEnds?.length ? { followEnds: push.followEnds } : {}),
+    })
     this.withdrawn.delete(deviceId)
     this.notifier.deviceChanged()
   }
@@ -641,6 +853,23 @@ export class DeviceNotifications {
     const { devices } = this.options
     const push = devices.push(deviceId)
     if (!push?.target) return
+    if (token === 'activity-follow') {
+      if (!tokenValue) return
+      const existing = push.target.activity?.follows
+      if (!existing?.some((item) => item.token === tokenValue)) return
+      const nextFollows = existing.filter((item) => item.token !== tokenValue)
+      const target = withoutEmptyActivity({
+        ...push.target,
+        activity: {
+          ...push.target.activity,
+          follows: nextFollows.length > 0 ? nextFollows : undefined,
+        },
+      })
+      const followEnds = pruneFollowEnds(push.followEnds, target)
+      await devices.setPush(deviceId, withFollowEnds(push, target, followEnds))
+      this.notifier.deviceChanged()
+      return
+    }
     // Ignore stale 410s from an older token that has already been replaced.
     if (token === 'device' && tokenValue && push.target.apns.token !== tokenValue) return
     if (token === 'activity-start' && tokenValue && push.target.activity?.start !== tokenValue) {
@@ -660,7 +889,8 @@ export class DeviceNotifications {
               ...(token === 'activity-start' ? { start: undefined } : { update: undefined }),
             },
           })
-    await devices.setPush(deviceId, { ...push, target })
+    const followEnds = pruneFollowEnds(push.followEnds, target)
+    await devices.setPush(deviceId, withFollowEnds(push, target, followEnds))
     this.notifier.deviceChanged()
   }
 
@@ -675,6 +905,82 @@ export class DeviceNotifications {
     })
     await devices.setPush(deviceId, { ...push, target })
   }
+
+  private async dropFollowToken(deviceId: string, spentToken: string): Promise<void> {
+    const { devices } = this.options
+    const push = devices.push(deviceId)
+    const existing = push?.target?.activity?.follows
+    if (!push?.target || !existing?.some((item) => item.token === spentToken)) return
+    const nextFollows = existing.filter((item) => item.token !== spentToken)
+    const target = withoutEmptyActivity({
+      ...push.target,
+      activity: {
+        ...push.target.activity,
+        follows: nextFollows.length > 0 ? nextFollows : undefined,
+      },
+    })
+    const followEnds = pruneFollowEnds(push.followEnds, target)
+    await devices.setPush(deviceId, withFollowEnds(push, target, followEnds))
+  }
+
+  private async setFollowEnd(deviceId: string, entry: StoredFollowEnd): Promise<void> {
+    const { devices } = this.options
+    const push = devices.push(deviceId)
+    const follows = push?.target?.activity?.follows
+    if (!push?.target || !follows?.length) return
+    const key = followSubjectKey(entry.subject)
+    if (
+      !follows.some((item) => item.token === entry.token && followSubjectKey(item.subject) === key)
+    ) {
+      return
+    }
+    const kept = (push.followEnds ?? []).filter(
+      (item) => item.token !== entry.token && followSubjectKey(item.subject) !== key,
+    )
+    kept.push(entry)
+    await devices.setPush(deviceId, { ...push, followEnds: kept })
+  }
+
+  private async clearFollowEnd(deviceId: string, token: string): Promise<void> {
+    const { devices } = this.options
+    const push = devices.push(deviceId)
+    if (!push?.followEnds?.some((item) => item.token === token)) return
+    const next = push.followEnds.filter((item) => item.token !== token)
+    await devices.setPush(deviceId, withFollowEnds(push, push.target, next))
+  }
+}
+
+function withFollowEnds(
+  push: DevicePush,
+  target: DevicePush['target'],
+  followEnds: StoredFollowEnd[],
+): DevicePush {
+  return {
+    target,
+    ...(push.web ? { web: push.web } : {}),
+    choices: push.choices,
+    ...(followEnds.length > 0 ? { followEnds } : {}),
+  }
+}
+
+function registerTargetSecrets(target: DevicePush['target']): void {
+  if (!target) return
+  addLogSecret(target.apns.token)
+  if (target.activity?.start) addLogSecret(target.activity.start)
+  if (target.activity?.update) addLogSecret(target.activity.update)
+  for (const follow of target.activity?.follows ?? []) addLogSecret(follow.token)
+}
+
+function pruneFollowEnds(
+  ends: readonly StoredFollowEnd[] | undefined,
+  target: DevicePush['target'],
+): StoredFollowEnd[] {
+  if (!ends?.length || !target?.activity?.follows?.length) return []
+  const allowed = new Map<string, string>()
+  for (const item of target.activity.follows) {
+    allowed.set(item.token, followSubjectKey(item.subject))
+  }
+  return ends.filter((entry) => allowed.get(entry.token) === followSubjectKey(entry.subject))
 }
 
 /** A target without the Live Activity tokens that are gone, preserving capability metadata. */
@@ -683,8 +989,9 @@ function withoutEmptyActivity(target: NonNullable<DevicePush['target']>): Device
   const update = target.activity?.update
   const version = target.activity?.version
   const key = target.activity?.key
+  const follows = target.activity?.follows?.length ? target.activity.follows : undefined
   const { apns } = target
-  if (!start && !update && version === undefined && key === undefined) return { apns }
+  if (!start && !update && version === undefined && key === undefined && !follows) return { apns }
   return {
     apns,
     activity: {
@@ -692,6 +999,7 @@ function withoutEmptyActivity(target: NonNullable<DevicePush['target']>): Device
       ...(update ? { update } : {}),
       ...(version === undefined ? {} : { version }),
       ...(key === undefined ? {} : { key }),
+      ...(follows ? { follows } : {}),
     },
   }
 }

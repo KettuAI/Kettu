@@ -99,8 +99,64 @@ export const LIVE_ACTIVITY_V1 = 1
 export const LIVE_ACTIVITY_V2 = 2
 /** Adds `waitsOnBackground` and `backgroundTasks` to `turn-ended`, which v2 would show as done. */
 export const LIVE_ACTIVITY_V3 = 3
+/** Adds followed-card pushes (`kind: 'follow'`) and grouped `rows` on multi-session `running`. */
+export const LIVE_ACTIVITY_V4 = 4
 
 const MAX_ACTIVITY_VERSION = 100
+
+/** Maximum followed Live Activity cards accepted per device on a host (matches iOS `Follows.most`). */
+export const MAX_FOLLOWS = 3
+/** Maximum UTF-16 length of a followed project folder path in a push target. */
+export const MAX_FOLLOW_PATH = 1024
+/** Maximum session/task rows shown inside a followed card (`FollowState.mostLines`). */
+export const MAX_FOLLOW_LINES = 3
+/** Maximum grouped Bot/project rows attached to an automatic v4 `running` push. */
+export const MAX_RUNNING_ROWS = 3
+
+/**
+ * What a followed Live Activity watches on this host. Host-local: no `hostId` is included because
+ * `notifications.set` is addressed directly to the target computer.
+ */
+export type FollowSubject =
+  | { kind: 'bot'; botId: string }
+  | { kind: 'project'; path: string }
+  | { kind: 'session'; sessionId: string }
+  | { kind: 'task'; taskId: string }
+
+/** One followed Live Activity card's APNs update token and subject on this host. */
+export interface PushFollowTarget {
+  /** APNs Live Activity update token in lowercase hex. */
+  token: string
+  /** What this card follows on this host. */
+  subject: FollowSubject
+}
+
+/**
+ * Host-only persisted post-completion dismissal deadline for a followed Live Activity, stored with
+ * the device so a host or daemon restart during the 10-minute grace window still sends APNs `end`.
+ */
+export interface StoredFollowEnd {
+  token: string
+  subject: FollowSubject
+  /** Timestamp in ms since epoch when the host sends APNs `end` and drops the follow token. */
+  endAt: number
+  /** Final phase carried by the card (`done` or `failed`); defaults to `done` if omitted. */
+  phase?: 'done' | 'failed'
+}
+
+/** Canonical string key identifying a followed subject on this host. */
+export function followSubjectKey(subject: FollowSubject): string {
+  switch (subject.kind) {
+    case 'bot':
+      return `bot:${subject.botId}`
+    case 'project':
+      return `project:${subject.path}`
+    case 'session':
+      return `session:${subject.sessionId}`
+    case 'task':
+      return `task:${subject.taskId}`
+  }
+}
 
 /** Where the host sends a device's notifications. */
 export interface PushTarget {
@@ -109,11 +165,20 @@ export interface PushTarget {
    * The Live Activity tokens: `start` starts one by push, `update` reaches the one running now,
    * which the device sends once the activity has it. `version` declares the highest Live Activity
    * payload version the device supports (omitted or 1 = legacy waiting-only; 2 = multi-state v2;
-   * 3 = v2 that tells a reply whose background tasks still run from one that is done).
+   * 3 = v2 that tells a reply whose background tasks still run from one that is done;
+   * 4 = adds `kind: 'follow'` followed-card updates and grouped `rows` on multi-session `running`).
    * `key` is an optional dedicated X25519 public key (32 bytes, base64url) used solely for sealing
    * Live Activity envelopes so widget extensions can decrypt without hitting iOS Keychain/securityd.
+   * `follows` replaces the full list of followed cards on this host (at most `MAX_FOLLOWS`); when
+   * omitted, no cards are followed.
    */
-  activity?: { start?: string; update?: string; version?: number; key?: string }
+  activity?: {
+    start?: string
+    update?: string
+    version?: number
+    key?: string
+    follows?: PushFollowTarget[]
+  }
 }
 
 /** What a device wants to hear of this host. */
@@ -164,6 +229,11 @@ export interface DevicePush {
   /** A browser's Web Push subscription (see web-push.ts), which it takes in place of APNs. */
   web?: StoredWebPush
   choices: NotificationChoices
+  /**
+   * Host-only persisted end deadlines for followed Live Activities waiting in their post-completion
+   * grace window. Omitted when empty and never accepted from client `notifications.set`.
+   */
+  followEnds?: StoredFollowEnd[]
 }
 
 /**
@@ -186,6 +256,11 @@ export interface NotificationsState {
     activityUpdate: boolean
     activityVersion?: number
     activityKey?: boolean
+    /**
+     * Number of followed Live Activity cards currently accepted on this host (0 when none).
+     * Absent on older hosts that do not support followed-card pushes.
+     */
+    activityFollows?: number
   }
   /**
    * From a host with the `web-push` feature, the endpoint of the browser's subscription it keeps
@@ -206,6 +281,12 @@ export const NOTIFICATIONS_SET = 'notifications.set'
 const isId = (value: unknown): value is string =>
   typeof value === 'string' && value.length > 0 && value.length <= 200
 
+const isFollowPath = (value: unknown): value is string =>
+  typeof value === 'string' &&
+  value.length > 0 &&
+  value.length <= MAX_FOLLOW_PATH &&
+  !value.includes('\0')
+
 const isApnsToken = (value: unknown): value is string =>
   typeof value === 'string' && APNS_TOKEN.test(value)
 
@@ -214,6 +295,83 @@ const isActivityVersion = (value: unknown): value is number =>
   Number.isSafeInteger(value) &&
   value >= LIVE_ACTIVITY_V1 &&
   value <= MAX_ACTIVITY_VERSION
+
+/** Parses one followed subject on this host, or null if invalid or unknown. */
+export function parseFollowSubject(value: unknown): FollowSubject | null {
+  if (typeof value !== 'object' || value === null || Array.isArray(value)) return null
+  const raw = value as Record<string, unknown>
+  switch (raw.kind) {
+    case 'bot':
+      return isId(raw.botId) ? { kind: 'bot', botId: raw.botId } : null
+    case 'project':
+      return isFollowPath(raw.path) ? { kind: 'project', path: raw.path } : null
+    case 'session':
+      return isId(raw.sessionId) ? { kind: 'session', sessionId: raw.sessionId } : null
+    case 'task':
+      return isId(raw.taskId) ? { kind: 'task', taskId: raw.taskId } : null
+    default:
+      return null
+  }
+}
+
+/**
+ * Leniently parses `target.activity.follows`: drops malformed entries, deduplicates by token and
+ * subject (keeping the first), and caps at `MAX_FOLLOWS`. Never throws or rejects the parent target.
+ */
+export function parseFollowTargets(value: unknown): PushFollowTarget[] {
+  if (!Array.isArray(value)) return []
+  const out: PushFollowTarget[] = []
+  const seenTokens = new Set<string>()
+  const seenSubjects = new Set<string>()
+  for (const entry of value) {
+    if (out.length >= MAX_FOLLOWS) break
+    if (typeof entry !== 'object' || entry === null || Array.isArray(entry)) continue
+    const raw = entry as Record<string, unknown>
+    if (!isApnsToken(raw.token)) continue
+    const subject = parseFollowSubject(raw.subject)
+    if (!subject) continue
+    const key = followSubjectKey(subject)
+    if (seenTokens.has(raw.token) || seenSubjects.has(key)) continue
+    seenTokens.add(raw.token)
+    seenSubjects.add(key)
+    out.push({ token: raw.token, subject })
+  }
+  return out
+}
+
+function parseStoredFollowEnds(
+  value: unknown,
+  follows: readonly PushFollowTarget[] | undefined,
+): StoredFollowEnd[] {
+  if (!Array.isArray(value) || !follows?.length) return []
+  const allowed = new Map<string, string>()
+  for (const item of follows) allowed.set(item.token, followSubjectKey(item.subject))
+  const out: StoredFollowEnd[] = []
+  const seenTokens = new Set<string>()
+  const seenSubjects = new Set<string>()
+  for (const entry of value) {
+    if (out.length >= MAX_FOLLOWS) break
+    if (typeof entry !== 'object' || entry === null || Array.isArray(entry)) continue
+    const raw = entry as Record<string, unknown>
+    if (!isApnsToken(raw.token)) continue
+    const subject = parseFollowSubject(raw.subject)
+    if (!subject) continue
+    if (typeof raw.endAt !== 'number' || !Number.isFinite(raw.endAt) || raw.endAt < 0) continue
+    const key = followSubjectKey(subject)
+    if (allowed.get(raw.token) !== key) continue
+    if (seenTokens.has(raw.token) || seenSubjects.has(key)) continue
+    seenTokens.add(raw.token)
+    seenSubjects.add(key)
+    const phase = raw.phase === 'done' || raw.phase === 'failed' ? raw.phase : undefined
+    out.push({
+      token: raw.token,
+      subject,
+      endAt: raw.endAt,
+      ...(phase ? { phase } : {}),
+    })
+  }
+  return out
+}
 
 /**
  * Whether a device advertises Live Activity v2 support and accepts non-waiting updates
@@ -230,6 +388,12 @@ export function supportsRichLiveActivity(push: DevicePush): boolean {
 export function supportsBackgroundActivity(push: DevicePush): boolean {
   const version = push.target?.activity?.version ?? LIVE_ACTIVITY_V1
   return version >= LIVE_ACTIVITY_V3 && supportsRichLiveActivity(push)
+}
+
+/** Whether a device advertises v4 Live Activity payloads (grouped `running` rows and follows). */
+export function supportsRunningRowsActivity(push: DevicePush): boolean {
+  const version = push.target?.activity?.version ?? LIVE_ACTIVITY_V1
+  return version >= LIVE_ACTIVITY_V4 && supportsRichLiveActivity(push)
 }
 
 /** Decodes a canonical base64url 32-byte X25519 Live Activity public key, or null if invalid. */
@@ -251,12 +415,20 @@ export function parsePushTarget(value: unknown): PushTarget | null {
   const target: PushTarget = { apns: { token, environment } }
   if (activity === undefined) return target
   if (typeof activity !== 'object' || activity === null) return null
-  const { start, update, version, key } = activity as Record<string, unknown>
+  const { start, update, version, key, follows: rawFollows } = activity as Record<string, unknown>
   if (start !== undefined && !isApnsToken(start)) return null
   if (update !== undefined && !isApnsToken(update)) return null
   if (version !== undefined && !isActivityVersion(version)) return null
   if (key !== undefined && decodeActivityKey(key) === null) return null
-  if (start === undefined && update === undefined && version === undefined && key === undefined) {
+  // Malformed `follows` entries are dropped individually so a bad follow never disables all pushes.
+  const follows = parseFollowTargets(rawFollows)
+  if (
+    start === undefined &&
+    update === undefined &&
+    version === undefined &&
+    key === undefined &&
+    follows.length === 0
+  ) {
     return target
   }
   target.activity = {
@@ -264,6 +436,7 @@ export function parsePushTarget(value: unknown): PushTarget | null {
     ...(update === undefined ? {} : { update }),
     ...(version === undefined ? {} : { version }),
     ...(key === undefined ? {} : { key: key as string }),
+    ...(follows.length > 0 ? { follows } : {}),
   }
   return target
 }
@@ -326,17 +499,19 @@ export function parseNotificationsUpdate(value: unknown): NotificationsUpdate | 
 /** A device's stored notifications, or null when they are not ones. */
 export function parseDevicePush(value: unknown): DevicePush | null {
   if (typeof value !== 'object' || value === null) return null
-  const { target, web, choices } = value as Record<string, unknown>
+  const { target, web, choices, followEnds } = value as Record<string, unknown>
   const parsedTarget = target === null ? null : parsePushTarget(target)
   if (target !== null && !parsedTarget) return null
   const parsedWeb = web === undefined ? null : parseStoredWebPush(web)
   if (web !== undefined && !parsedWeb) return null
   const parsedChoices = parseChoices(choices)
   if (!parsedChoices) return null
+  const parsedFollowEnds = parseStoredFollowEnds(followEnds, parsedTarget?.activity?.follows)
   return {
     target: parsedTarget,
     ...(parsedWeb ? { web: parsedWeb } : {}),
     choices: { ...DEFAULT_CHOICES, ...parsedChoices },
+    ...(parsedFollowEnds.length > 0 ? { followEnds: parsedFollowEnds } : {}),
   }
 }
 
@@ -371,6 +546,57 @@ export interface LiveActivityPlan {
   current?: string
   /** 最近完成的步骤标题，用于 4/4 收尾或推进中的迷你步骤轨迹展示。 */
   lastCompleted?: string
+}
+
+/**
+ * Phase of a followed Live Activity card, matching iOS `FollowState.Phase`.
+ * (`quiet` is synthesized locally by the widget when the card's APNs `staleDate` elapses.)
+ */
+export type FollowPhase = 'working' | 'needsYou' | 'background' | 'done' | 'failed' | 'resting'
+
+/** Workflow step status inside a followed task or task row, matching iOS `StepState` raw values. */
+export type FollowStepState = 'not_reached' | 'waiting' | 'running' | 'needs_you' | 'done' | 'error'
+
+/**
+ * One active session or workflow row inside a followed Bot or project card, matching iOS
+ * `FollowState.Line` (at most `MAX_FOLLOW_LINES` = 3 rows).
+ */
+export interface FollowLine {
+  /** Session id (or task id for a workflow row), matching `FollowState.Line.id`. */
+  id: string
+  /** Session or workflow title, matching `FollowState.Line.title`. Omitted when `details` is off. */
+  title: string
+  /** Optional project name for a Bot work row, matching `FollowState.Line.detail`. */
+  detail?: string
+  /** Agent id for the row icon, matching `FollowState.Line.agentId`. */
+  agentId?: string
+  /** Owning local Bot id so iOS can resolve `faceKey` as `<hostId>/<botId>`. */
+  botId?: string
+  /** Ordered workflow step states for a task row, matching `FollowState.Line.steps`. */
+  steps?: FollowStepState[]
+  /** Completed plan steps for the row, matching `FollowState.Line.done`. */
+  done?: number
+  /** Total plan steps for the row, matching `FollowState.Line.total`. */
+  total?: number
+  /** Whether this row waits for user action, matching `FollowState.Line.waits`. */
+  waits?: boolean
+}
+
+/**
+ * One grouped Bot, project, or standalone session row attached to an automatic `running` Live
+ * Activity push on v4+ devices when multiple sessions run and nothing is followed.
+ */
+export interface LiveActivityRunningRow {
+  /** Group kind: a local Bot, a project folder, or an ungrouped scratch session. */
+  kind: 'bot' | 'project' | 'session'
+  /** Bot id (`bot`), project folder path (`project`), or session id (`session`). */
+  id: string
+  /** Display name (Bot name, project name, or session title). Omitted when `details` is off. */
+  name: string
+  /** Number of actively running sessions in this group. */
+  count: number
+  /** Agent id of the newest running session in this group for fallback icon display. */
+  agentId?: string
 }
 
 /** What the host notifies about, as the sealed content says it. */
@@ -451,6 +677,45 @@ export type PushEvent =
       runningCount?: number
       plan?: LiveActivityPlan
       project?: string
+      /**
+       * v4+ only when multiple sessions run and the device follows nothing on this host: up to 3
+       * active rows grouped by Bot and project. Never sent to v3 or earlier devices, or when
+       * `details` is off.
+       */
+      rows?: LiveActivityRunningRow[]
+      /** Total number of distinct running groups corresponding to `rows` (v4+ only). */
+      rowCount?: number
+    }
+  /**
+   * Followed Live Activity card update (`Activity<FollowAttributes>` on iOS). Fields align 1:1
+   * with iOS `FollowState`:
+   * - `phase` -> `FollowState.phase` (`working`, `needsYou`, `background`, `done`, `failed`, `resting`)
+   * - `count` -> `FollowState.count` (running/waiting items, or background tasks; 0 if unnamed/idle)
+   * - `line` -> `FollowState.line` (one-line summary of step, ask, or outcome; omitted when `details` is off)
+   * - `since` -> `FollowState.since` (ms since epoch when work began, for the running clock)
+   * - `lines` -> `FollowState.lines` (up to `MAX_FOLLOW_LINES` = 3 active rows; omitted when `details` is off)
+   * - `done` / `total` -> `FollowState.done` / `FollowState.total` (plan progress for a session/task)
+   * - `steps` -> `FollowState.steps` (workflow step states for a followed task)
+   * - `files` -> `FollowState.files` (changed file count)
+   * - `added` / `removed` -> `FollowState.added` / `FollowState.removed` (diff line counts when known)
+   * - `pullRequest` -> `FollowState.pullRequest` (open PR number; omitted when `details` is off)
+   * - `redacted` -> `true` when `details` is off so only `phase` and `count` are carried
+   */
+  | {
+      kind: 'follow'
+      phase: FollowPhase
+      count: number
+      line?: string
+      since?: number
+      lines?: FollowLine[]
+      done?: number
+      total?: number
+      steps?: FollowStepState[]
+      files?: number
+      added?: number
+      removed?: number
+      pullRequest?: number
+      redacted?: true
     }
   /** 实时活动限额用完态：达到上限的智能体窗口与重置时刻。 */
   | {

@@ -4637,7 +4637,10 @@ export class AgentHost {
       revealPath: (targetPath, isDirectory) => this.revealPath(targetPath, isDirectory),
       media: (real, info) => this.media.grantFile(real, info, null, true),
       describeMedia: (real, info) => this.media.describe(real, info, true),
-      emit: (event) => this.broadcast(event),
+      emit: (event) => {
+        this.broadcast(event)
+        if (event.type === 'bot.changed' || event.type === 'bot.removed') this.scheduleActivity()
+      },
       memoryDir: (botId) => this.memory.botFolder(botId),
       disableRoutines: (botId) => this.routines.disableForBot(botId),
       toolsGiven: (items) => botLibrary.given(items),
@@ -5124,6 +5127,7 @@ export class AgentHost {
       this.broadcast({ type: 'projects.changed', projects, noProject, projectGroups })
       this.sendFolders()
       this.system.forgetMounts()
+      this.scheduleActivity()
       void this.bots
         .reconcileRegisteredProjects(projects)
         .catch((error: unknown) =>
@@ -10430,6 +10434,10 @@ export class AgentHost {
       tasks: this.tasks.activityViews(now),
       stepSessionSummary: (sessionId) =>
         this.sessions.has(sessionId) ? this.sessions.summary(sessionId) : null,
+      bots: this.bots.activityBots(),
+      projects: this.projects.activeNamed(),
+      activeSessionIds: this.sessions.unarchivedSessionIds(),
+      activeTaskIds: this.tasks.activeTaskIds(),
     })
     if (activity) this.options.send({ type: 'host:live-activity', activity })
   }

@@ -1354,6 +1354,17 @@ export class TaskEngine implements TaskSessionHooks {
     return out
   }
 
+  /** IDs of non-archived, non-cancelled, non-dropped tasks on this host (for follow liveness). */
+  activeTaskIds(): string[] {
+    const out: string[] = []
+    for (const task of this.tasks.values()) {
+      if (task.archivedAt !== null) continue
+      if (task.status === 'cancelled' || task.status === 'dropped') continue
+      out.push(task.id)
+    }
+    return out
+  }
+
   get(taskId: string): TaskView {
     return this.view(this.task(taskId))
   }

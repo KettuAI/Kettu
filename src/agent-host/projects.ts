@@ -508,6 +508,13 @@ export class Projects {
     return this.records.map(({ path, name }) => ({ path, name }))
   }
 
+  /** Unarchived projects' primary folders and names, for Live Activity snapshots. */
+  activeNamed(): { path: string; name: string }[] {
+    return this.records
+      .filter((record) => record.archivedAt === undefined)
+      .map(({ path, name }) => ({ path, name }))
+  }
+
   /** The list with each project's repositories, scanning the projects not scanned yet. */
   async listScanned(): Promise<Project[]> {
     await this.scan(this.records)
