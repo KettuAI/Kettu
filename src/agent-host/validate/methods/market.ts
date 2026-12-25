@@ -89,6 +89,7 @@ import { bundleToken } from '../../marketplace/bundles'
 import { acceptedRecall, reportActivityOf, reportCategory, reportText } from '../plugin-safety'
 import { sentBytes } from '@shared/attachments'
 import { THEME_PACKAGE_MAX_BYTES } from '@shared/themes'
+import { isCardRef } from '@shared/market-cards'
 import {
   isValidAvatarPackId,
   isValidAvatarPackAvatarId,
@@ -110,6 +111,11 @@ const BUNDLE_KEY = /^[A-Za-z_][A-Za-z0-9_-]{0,63}$/
 const BUNDLE_VALUE_CHARS = 16_384
 
 /** The changed tools a review window showed, each with the digest the host gave it. */
+function cardRef(o: Record<string, unknown>): string {
+  if (!isCardRef(o.ref)) throw invalidParams('ref must name a card as <author>/<card>')
+  return o.ref
+}
+
 function shownTools(value: unknown): McpShownTool[] {
   if (!Array.isArray(value) || value.length > MAX_TOOLS_OFF) {
     throw invalidParams(`shown must be a list of at most ${MAX_TOOLS_OFF} tools`)
@@ -125,7 +131,7 @@ function shownTools(value: unknown): McpShownTool[] {
 /** Checks the parameters of the `mcp.*`, `market.*`, `avatarPacks.*`, `plugins.*`, `star.*` methods. */
 export function marketValidators(
   platform: Platform,
-): ValidatorsOf<'mcp' | 'market' | 'avatarPacks' | 'plugins' | 'star'> {
+): ValidatorsOf<'mcp' | 'market' | 'avatarPacks' | 'cards' | 'plugins' | 'star'> {
   return {
     'mcp.status': none,
     'mcp.retry': none,
@@ -758,6 +764,20 @@ export function marketValidators(
         ...(listing !== undefined ? { listing } : {}),
       }
     },
+    'cards.list': (params) => {
+      if (params !== undefined && params !== null) fields(params)
+      return undefined
+    },
+    'cards.page': (params) => ({ ref: cardRef(fields(params)) }),
+    'cards.preview': (params) => ({ id: string(fields(params), 'id', 64) }),
+    'cards.installFolder': (params) => ({ path: absolutePath(fields(params), 'path', platform) }),
+    'cards.installMarketplace': (params) => ({ id: string(fields(params), 'id', 64) }),
+    'cards.setEnabled': (params) => {
+      const o = fields(params)
+      if (typeof o.enabled !== 'boolean') throw invalidParams('enabled must be true or false')
+      return { ref: cardRef(o), enabled: o.enabled }
+    },
+    'cards.remove': (params) => ({ ref: cardRef(fields(params)) }),
     'avatarPacks.list': (params) => {
       if (params !== undefined && params !== null) fields(params)
       return undefined

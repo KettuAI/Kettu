@@ -1662,7 +1662,13 @@ export class HostLink {
         return
       }
     }
-    for (const listener of this.messageListeners) listener(message)
+    for (const listener of this.messageListeners) {
+      try {
+        listener(message)
+      } catch (error) {
+        console.error('A channel message listener failed', error)
+      }
+    }
   }
 
   private receiveBytes(session: Session, stream: number, data: Uint8Array): void {

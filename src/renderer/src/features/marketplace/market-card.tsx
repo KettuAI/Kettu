@@ -457,7 +457,7 @@ function WorkflowDiscoverCard({
 
 const COMMUNITY_KIND_KEY: Record<
   PublishKind,
-  'skill' | 'workflow' | 'plugin' | 'mcp' | 'theme' | 'avatarPack'
+  'skill' | 'workflow' | 'plugin' | 'mcp' | 'theme' | 'avatarPack' | 'card'
 > = {
   skill: 'skill',
   workflow: 'workflow',
@@ -466,6 +466,7 @@ const COMMUNITY_KIND_KEY: Record<
   'mcp-server': 'mcp',
   theme: 'theme',
   'avatar-pack': 'avatarPack',
+  card: 'card',
 }
 
 export function CommunityDiscoverCard({

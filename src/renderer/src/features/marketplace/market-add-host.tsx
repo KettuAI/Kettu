@@ -25,7 +25,8 @@ import { installSkill, releaseLocalItems } from './actions'
 import { MarketAddDialogs } from './market-add-dialogs'
 import { itemKey } from './model'
 import { usePluginInstall } from './plugin-hooks'
-import { avatarPackReady } from './ready'
+import { installCardFolder } from '@renderer/stores/market-cards'
+import { avatarPackReady, readyToast } from './ready'
 import { retryWorkflows } from './workflow-actions'
 
 export interface OpenAddOptions {
@@ -225,6 +226,24 @@ export function useMarketAddController(): MarketAddController {
               } else {
                 avatarPackReady(scope, res.pack.name)
                 if (single) setMarketplaceTab('installed', 'avatars')
+              }
+            } catch (error) {
+              toast(
+                t('toast.installFailed', { name: item.name, error: errorMessage(error) }),
+                undefined,
+                { tone: 'warning' },
+              )
+            }
+          } else if (item.kind === 'card') {
+            try {
+              const added = await installCardFolder(scope.hostId, target)
+              if (!added.ok) {
+                toast(added.problems[0]?.message ?? t('cards.failed'), undefined, {
+                  tone: 'warning',
+                })
+              } else {
+                readyToast(t('get.ready.installed', { name: item.name }), t('cards.where'))
+                if (single) setMarketplaceTab('installed', 'cards')
               }
             } catch (error) {
               toast(

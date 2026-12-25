@@ -49,6 +49,10 @@ it('takes the ways out no policy covers before anything of the card runs', () =>
   expect(html.indexOf('own()')).toBeGreaterThan(html.indexOf('window.kettuGenUi'))
 })
 
+it('leaves `window.kettu` to a card, whose own API may have that name', () => {
+  expect(card('<p>Hi</p>')).toMatch(/__kettuPluginFrame\.start\(\{[^<]*"card":true\}\)/)
+})
+
 it('leaves no frame in a card', () => {
   const html = card('<iframe srcdoc="a"></iframe><object data="b"></object><embed src="c">')
   const page = html.slice(html.lastIndexOf('</script>'))

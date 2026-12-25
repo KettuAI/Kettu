@@ -51,7 +51,9 @@ export function PublishLiveDialog({
           ? t('marketplace:sections.mcp')
           : result.kind === 'theme' || result.kind === 'avatar-pack'
             ? t('marketplace:page.tabs.themes')
-            : t('marketplace:sections.plugins')
+            : result.kind === 'card'
+              ? t('marketplace:page.tabs.cards')
+              : t('marketplace:sections.plugins')
 
   return (
     <Dialog protected surface="publish" open onOpenChange={(open) => !open && onDone()}>

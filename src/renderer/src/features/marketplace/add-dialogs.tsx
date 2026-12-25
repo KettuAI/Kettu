@@ -40,7 +40,13 @@ import { isWeb } from '@renderer/lib/platform'
 import { useHostScope } from '@renderer/stores/host-scope'
 import { releaseLocalItems } from './actions'
 import { homeShort } from './model'
-import { kettuPluginSubject, skillSubject, themeSubject, workflowSubject } from './tile-art'
+import {
+  kettuPluginSubject,
+  skillSubject,
+  cardSubject,
+  themeSubject,
+  workflowSubject,
+} from './tile-art'
 import { ItemTile } from './tiles'
 
 const glideItems = pageGlide('.mx-inspect-row:not(:disabled)')
@@ -89,6 +95,9 @@ function InspectItemTile({ item }: { item: MarketInspectItem }) {
       />
     )
   }
+  if (item.kind === 'card') {
+    return <ItemTile subject={cardSubject(item.slug ?? item.name)} size="compact" />
+  }
   if (item.kind === 'avatar-pack') {
     return <ItemTile subject={themeSubject(item.slug ?? item.name)} size="compact" />
   }
@@ -122,6 +131,7 @@ function InspectRow({
     if (item.kind === 'skill') return t('kind.skill')
     if (item.kind === 'workflow') return t('kind.workflow')
     if (item.kind === 'avatar-pack') return t('kind.avatarPack')
+    if (item.kind === 'card') return t('kind.card')
     return t('kind.mcp')
   })()
 

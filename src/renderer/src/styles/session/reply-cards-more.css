@@ -690,6 +690,45 @@ button.rc-picture {
   color: var(--text-secondary);
 }
 
+/* A card from the Marketplace: its own page, over the lines that wait for it. */
+.rc-market {
+  position: relative;
+}
+.rc-market > iframe {
+  display: block;
+  width: 100%;
+  border: 0;
+  background: transparent;
+}
+.rc-market:not([data-drawn]) > iframe {
+  position: absolute;
+  inset: 0;
+  opacity: 0;
+  pointer-events: none;
+}
+.rc-from {
+  height: calc(26 * var(--rc-px));
+  margin-inline-end: calc(3 * var(--rc-px));
+  padding-inline: calc(8 * var(--rc-px));
+  border-radius: calc(8 * var(--rc-r));
+  color: var(--text-secondary);
+  font-size: calc(12.5 * var(--rc-px));
+  line-height: calc(26 * var(--rc-px));
+  white-space: nowrap;
+}
+.rc-from:hover {
+  background: var(--bg-hover);
+  color: var(--text-primary);
+}
+.rc-missing > button {
+  margin-inline-start: calc(4 * var(--rc-px));
+  color: var(--link);
+  font-weight: var(--weight-medium);
+}
+.rc-missing > button:disabled {
+  color: var(--text-tertiary);
+}
+
 /* A card seen being written: each row and mark comes in once. One that is only scrolled to stands
    there at once. */
 .rc[data-live]

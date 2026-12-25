@@ -45,6 +45,9 @@ import { hostIsSince } from '@shared/project-menu'
 import { workflowParallelMinKettuVersion } from '@shared/workflow'
 import { useProjectHostVersion } from '@renderer/features/sidebar/project-menu-model'
 import { AvatarPackAction } from './avatar-pack-listing'
+import { CardAction } from './card-actions'
+import { cardNeeds } from './card-get'
+import { CardSample } from './card-sample'
 import { ComputerRail } from './computer-rail'
 import { pluginListingKey, workflowListingKey } from './computer-things'
 import { Dropdown, Icon } from '@renderer/components/affect/app-shell'
@@ -143,6 +146,7 @@ const KIND = {
   'agent-plugin': 'plugin',
   theme: 'theme',
   'avatar-pack': 'avatarPack',
+  card: 'card',
 } as const satisfies Record<PublishKind, ItemKind>
 
 /** A listing's page as the host gave it; `fresh` reads it again even when one was read before. */
@@ -837,6 +841,7 @@ function ListedOther({
         }),
       ]
     }
+    if (listing.kind === 'card') return cardNeeds(listing.card, t)
     if (listing.kind === 'skill') {
       return [
         {
@@ -1056,6 +1061,8 @@ function ListedOther({
             retry={workflowPreview.retry}
           />
         )}
+
+        {listing.kind === 'card' && !preview && <CardSample of={listing} />}
 
         {screenshots.length > 0 && (
           <ScreenshotsSection
@@ -1447,6 +1454,7 @@ function Actions({
     )
   }
 
+  if (listing.kind === 'card') return <CardAction listing={listing} offline={offline} />
   if (listing.kind === 'avatar-pack')
     return <AvatarPackAction listing={listing} offline={offline} />
   if (listing.kind !== 'mcp-server') return null

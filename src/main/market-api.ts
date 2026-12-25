@@ -14,6 +14,7 @@ import {
   type MarketAvatarPackSample,
   type MarketAvatarPackSummary,
 } from '@shared/avatar-packs'
+import { readCardSummary, type MarketCardSummary } from '@shared/market-cards'
 import { BOT_AVATAR_PALETTES, type BotAvatarPalette } from '@shared/bots'
 import {
   DIRECTORY_CURSOR,
@@ -152,6 +153,7 @@ const KINDS: readonly PublishKind[] = [
   'agent-plugin',
   'theme',
   'avatar-pack',
+  'card',
 ]
 const THEME_PARTS: ReadonlySet<string> = new Set(MARKET_THEME_PARTS)
 const MAX_PREVIEW_COLOR = 100
@@ -502,6 +504,7 @@ export function parseMineListing(value: unknown): MineListing {
     ...parseMinKettuVersion(fields.minKettuVersion),
     ...(base.kind === 'theme' ? parseThemeSummary(fields.theme) : {}),
     ...(base.kind === 'avatar-pack' ? parseAvatarPackSummary(fields.avatarPack) : {}),
+    ...(base.kind === 'card' ? parseCardSummary(fields.card) : {}),
     versions: Array.isArray(fields.versions) ? fields.versions.map(parseVersion) : [],
     installs: {
       total: isCount(installs?.total) ? installs.total : 0,
@@ -751,6 +754,11 @@ function parseAvatarPackAsset(value: unknown): MarketAvatarPackAsset | null {
   return { url, sha256, type }
 }
 
+function parseCardSummary(value: unknown): { card?: MarketCardSummary } {
+  const card = readCardSummary(value)
+  return card ? { card } : {}
+}
+
 function parseAvatarPackSummary(value: unknown): { avatarPack?: MarketAvatarPackSummary } {
   const fields = record(value)
   if (!fields || !isCount(fields.count)) return {}
@@ -838,6 +846,7 @@ function parseListing(value: unknown): MarketListing {
     icon: parseIcon(fields.icon),
     ...(base.kind === 'theme' ? parseThemeSummary(fields.theme) : {}),
     ...(base.kind === 'avatar-pack' ? parseAvatarPackSummary(fields.avatarPack) : {}),
+    ...(base.kind === 'card' ? parseCardSummary(fields.card) : {}),
     ...parseAdds(fields.adds),
     ...(base.kind === 'agent-plugin' ? parseListedNative(fields.native) : {}),
     ...parseServer(fields.server),

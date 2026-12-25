@@ -4,6 +4,7 @@
 import { useState, type ReactNode } from 'react'
 import {
   ArrowRight01Icon,
+  ChartColumnIcon,
   CheckmarkBadge01Icon,
   Flowchart01Icon,
   PaintBoardIcon,
@@ -48,7 +49,7 @@ export function KettuMark() {
   return <OfficialBadge label={t('itemPage.verifiedPublisher')} />
 }
 
-export type ItemKind = 'mcp' | 'plugin' | 'skill' | 'workflow' | 'theme' | 'avatarPack'
+export type ItemKind = 'mcp' | 'plugin' | 'skill' | 'workflow' | 'theme' | 'avatarPack' | 'card'
 
 const KIND_ICON: Record<ItemKind, IconSvgElement> = {
   mcp: PlugSocketIcon,
@@ -57,6 +58,7 @@ const KIND_ICON: Record<ItemKind, IconSvgElement> = {
   workflow: Flowchart01Icon,
   theme: PaintBoardIcon,
   avatarPack: PaintBoardIcon,
+  card: ChartColumnIcon,
 }
 
 /** The kind of an item behind its kind's glyph; a plugin's behind the mark of its harness. */

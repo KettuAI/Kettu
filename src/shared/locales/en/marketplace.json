@@ -14,6 +14,7 @@
       "installed": "Installed",
       "skills": "Skills",
       "workflow": "Workflows",
+      "cards": "Cards",
       "published": "Published",
       "plugins": "Plugins",
       "themes": "Appearance"
@@ -363,7 +364,8 @@
     "skill": "Skill",
     "workflow": "Workflow",
     "theme": "Theme",
-    "avatarPack": "Bot avatar pack"
+    "avatarPack": "Bot avatar pack",
+    "card": "Card"
   },
   "toolbar": {
     "search": "Search",
@@ -466,6 +468,7 @@
   "kindIntro": {
     "plugins": "Extensions that add channels, tools, and integrations across all your agents.",
     "mcp": "Tools, data and services for your agents. Kettu runs each server once, keeps its keys in the Keychain and shares it with every agent.",
+    "cards": "What your agents can draw in a reply. They use one by themselves when it fits.",
     "themes": "Themes and Bot avatar packs for customizing Kettu’s look."
   },
   "notes": {
@@ -3113,6 +3116,7 @@
       "workflows": "Workflows",
       "themes": "Themes",
       "templates": "Templates",
+      "columns": "Its table’s columns",
       "native": "Its own program"
     },
     "common": {
@@ -5547,6 +5551,7 @@
         "skills": "Skills",
         "mcp": "MCP servers",
         "workflow": "Workflows",
+        "cards": "Cards",
         "themes": "Themes",
         "avatars": "Avatar packs"
       },
@@ -5564,6 +5569,7 @@
         "signIn": "Sign in"
       },
       "tabs": {
+        "cards": "Cards",
         "themes": "Themes",
         "avatars": "Avatar packs",
         "builtin": "Built into Kettu"
@@ -5573,6 +5579,7 @@
         "mcp": "Outside tools your agents can call.",
         "skills": "Ways of working your agents read when they need them; you can give one to some agents only.",
         "workflows": "The flows you can pick when you start a request.",
+        "cards": "What your agents can draw in a reply, beside the 20 built-in cards.",
         "themes": "The colors, fonts, background and parts of the whole app.",
         "avatars": "Avatars for your Bots. You change a Bot's avatar in its settings; here you only install and uninstall.",
         "builtin": "What your agents can do with Kettu itself. It comes with the app and can't be uninstalled."
@@ -5798,5 +5805,57 @@
     "goneTitle": "Listing not found",
     "gone": "The link may be incomplete, or its author no longer shares it.",
     "waitsForDialog": "The Marketplace listing opens once you close this dialog"
+  },
+  "cards": {
+    "empty": "No cards here yet",
+    "emptyText": "Cards that others publish show up here.",
+    "failed": "This card cannot be shown here",
+    "you": "You",
+    "builtIn": "Built in",
+    "builtInText": "Always there, on every device",
+    "on": "On",
+    "off": "Off",
+    "updateTo": "{{version}} is available",
+    "update": "Update",
+    "updating": "Updating…",
+    "publish": "Publish",
+    "remove": "Uninstall",
+    "removeOwn": "Uninstall {{name}}?",
+    "removeOwnText": "You made this card yourself and it has not come from the Marketplace. Its files are deleted from this computer.",
+    "removed": "Uninstalled {{name}}",
+    "where": "Agents use it in new sessions when it fits.",
+    "none": "You have no further cards yet.",
+    "browse": "Browse cards",
+    "shows": "What it shows",
+    "needs": {
+      "uses": "Agents use it by themselves",
+      "usesDetail": "When a reply {{use}}",
+      "offline": "It has no network and cannot read your files",
+      "offlineDetail": "It is only given the table in the reply.",
+      "falls": "Where it cannot be drawn, you see its table",
+      "fallsDetail": "So a reply can be read on every device."
+    },
+    "names": {
+      "stats": "Figures",
+      "chart": "Chart",
+      "usage": "Usage",
+      "points": "Points",
+      "compare": "Comparison",
+      "checks": "Checks",
+      "steps": "Progress",
+      "facts": "Facts",
+      "table": "Table",
+      "links": "Links",
+      "files": "Changes",
+      "gallery": "Pictures",
+      "code": "Code",
+      "timeline": "Timeline",
+      "choice": "Choice",
+      "ask": "Questions",
+      "form": "Values",
+      "todo": "To-dos",
+      "draft": "Draft",
+      "app": "App"
+    }
   }
 }

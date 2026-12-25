@@ -14,10 +14,12 @@ export interface CardPlace {
   scale: number
   /** How wide a text is drawn, in the same pixels as `width`. */
   measure: (text: string, size?: number, weight?: number) => number
+  /** The page that draws a card which is only shown, not installed. */
+  page: string | null
   memory: CardMemory
   remember: (change: Partial<CardMemory>) => void
-  /** Sends `text` as the user's message; the card folds to `shown`. */
-  send: (text: string, shown: string) => void
+  /** Sends `text` as the user's message; the card folds to `shown`, or stays as it is for null. */
+  send: (text: string, shown: string | null) => void
 }
 
 export const CardContext = createContext<CardPlace | null>(null)

@@ -37,6 +37,7 @@ const SEARCH_GROUP_ORDER: readonly Exclude<DiscoverKind, 'all'>[] = [
   'skills',
   'mcp',
   'workflow',
+  'cards',
   'themes',
 ]
 

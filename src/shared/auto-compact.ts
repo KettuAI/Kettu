@@ -2,6 +2,7 @@
 // harness's own setting takes, never converted, since the context window changes with the model.
 
 import { AUTO_COMPACT_MAX, AUTO_COMPACT_MIN, harnessOf } from './agents'
+import { hostIsSince } from './project-menu'
 import type { AgentId, HarnessId } from './thread'
 
 /**
@@ -63,11 +64,26 @@ export function takesAutoCompact(id: AgentId): boolean {
   return compactSpec(harnessOf(id)) !== null
 }
 
+/** First host version that supports configuring Antigravity's idle `/compact` threshold. */
+export const AGY_AUTO_COMPACT_SINCE = '0.1.109'
+
 /** Default context share (%) at which Kettu proactively sends `/compact` on idle Antigravity turns. */
 export const AGY_AUTO_COMPACT_DEFAULT_PERCENT = 85
 
 /** Range and unit for Kettu's idle `/compact` threshold on Antigravity. */
 export const AGY_AUTO_COMPACT_SPEC: CompactSpec = { unit: 'percent', ...PERCENT }
+
+/**
+ * Whether a host reporting `version` supports configuring Antigravity's idle `/compact` threshold.
+ * Local desktop hosts (`remote = false`), dev/test builds (`0.0.0`), and hosts at or above
+ * `AGY_AUTO_COMPACT_SINCE` do; older remote/web hosts keep compacting at the fixed 85% default.
+ */
+export function hostSupportsAgyAutoCompact(
+  version: string | null | undefined,
+  remote: boolean,
+): boolean {
+  return !remote || hostIsSince(version, AGY_AUTO_COMPACT_SINCE)
+}
 
 /** Whether the agent's page configures Kettu's own idle `/compact` trigger rather than harness settings. */
 export function takesKettuAutoCompact(id: AgentId): boolean {

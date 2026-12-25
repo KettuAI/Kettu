@@ -14,6 +14,7 @@
       "installed": "已安装",
       "skills": "技能",
       "workflow": "工作流",
+      "cards": "卡片",
       "published": "已发布",
       "plugins": "插件",
       "themes": "外观"
@@ -357,7 +358,8 @@
     "skill": "技能",
     "workflow": "工作流",
     "theme": "主题",
-    "avatarPack": "Bot 头像包"
+    "avatarPack": "Bot 头像包",
+    "card": "卡片"
   },
   "toolbar": {
     "search": "搜索",
@@ -460,6 +462,7 @@
   "kindIntro": {
     "plugins": "为你的所有智能体增加消息频道、工具与集成能力的扩展。",
     "mcp": "为你的智能体提供工具、数据与在线服务。Kettu 只运行一次，将密钥安全保存在钥匙串中，并共享给每个智能体。",
+    "cards": "智能体在回复里能画的东西。用得上的时候，它自己会画。",
     "themes": "自定义 Kettu 外观的主题与 Bot 头像包。"
   },
   "notes": {
@@ -3009,6 +3012,7 @@
       "workflows": "工作流",
       "themes": "主题",
       "templates": "模板",
+      "columns": "表格的列",
       "native": "自己的程序"
     },
     "common": {
@@ -5352,6 +5356,7 @@
         "skills": "技能",
         "mcp": "MCP 服务器",
         "workflow": "工作流",
+        "cards": "卡片",
         "themes": "主题",
         "avatars": "头像包"
       },
@@ -5369,6 +5374,7 @@
         "signIn": "去登录"
       },
       "tabs": {
+        "cards": "卡片",
         "themes": "主题",
         "avatars": "头像包",
         "builtin": "Kettu 自带"
@@ -5378,6 +5384,7 @@
         "mcp": "智能体能调用的外部工具。",
         "skills": "智能体按需读取的做事方法，可以只给部分智能体用。",
         "workflows": "新建需求时能选的流程。",
+        "cards": "除了内置的 20 种，智能体在回复里还能画什么。",
         "themes": "整个 App 的颜色、字体、背景和组件。",
         "avatars": "给 Bot 用的头像。给 Bot 换头像在 Bot 设置里，这里只管装和卸载。",
         "builtin": "智能体用 Kettu 本身能做的事。随 App 自带，不能卸载。"
@@ -5583,5 +5590,57 @@
     "goneTitle": "找不到这个条目",
     "gone": "链接可能不完整，或者作者不再分享它了。",
     "waitsForDialog": "关掉这个对话框后，会打开市场条目"
+  },
+  "cards": {
+    "empty": "这里还没有卡片",
+    "emptyText": "别人发布的卡片会出现在这里。",
+    "failed": "这张卡片在这里画不出来",
+    "you": "你",
+    "builtIn": "内置",
+    "builtInText": "一直都在，每台设备上都有",
+    "on": "已启用",
+    "off": "已停用",
+    "updateTo": "{{version}} 可以更新",
+    "update": "更新",
+    "updating": "正在更新…",
+    "publish": "发布",
+    "remove": "卸载",
+    "removeOwn": "卸载{{name}}？",
+    "removeOwnText": "这张卡片是你自己的，不是从市场装的。卸载会把它的文件从这台电脑上删掉。",
+    "removed": "已卸载{{name}}",
+    "where": "新会话里用得上的时候，智能体会自己用它。",
+    "none": "你还没有装别的卡片。",
+    "browse": "看看有哪些卡片",
+    "shows": "显示什么",
+    "needs": {
+      "uses": "智能体会自己用它",
+      "usesDetail": "什么时候用：{{use}}",
+      "offline": "不能联网，也读不到你的文件",
+      "offlineDetail": "它只拿得到回复里的那张表。",
+      "falls": "画不了的地方会显示成表格",
+      "fallsDetail": "所以回复在哪台设备上都读得懂。"
+    },
+    "names": {
+      "stats": "数字",
+      "chart": "图表",
+      "usage": "用量",
+      "points": "要点",
+      "compare": "对比",
+      "checks": "检查结果",
+      "steps": "进度",
+      "facts": "信息",
+      "table": "表格",
+      "links": "链接",
+      "files": "改动",
+      "gallery": "图片",
+      "code": "代码讲解",
+      "timeline": "时间线",
+      "choice": "选择",
+      "ask": "连问",
+      "form": "参数",
+      "todo": "待办",
+      "draft": "草稿",
+      "app": "小程序"
+    }
   }
 }
