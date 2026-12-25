@@ -14,6 +14,8 @@ import { encodeJsonFrame, FRAME_TAG, FrameReader, frameJson } from './framing'
 import { helperPath } from './runtime'
 
 const XCRUN = '/usr/bin/xcrun'
+const DDI_MOUNT_TIMEOUT_MS = 60_000
+const DDI_KILL_GRACE_MS = 2_000
 
 const KIND_BY_TAG: Record<number, FrameKind> = {
   [FRAME_TAG.description]: 'description',
@@ -41,26 +43,126 @@ export function majorVersion(osVersion: string | null): number {
 }
 
 export interface IosDeviceDriverDeps {
-  mountDdi?: (udid: string, env: Env) => Promise<void>
+  mountDdi?: (udid: string, env: Env, signal: AbortSignal) => Promise<void>
+  spawnDdi?: (command: string, args: readonly string[], options: SpawnOptions) => ChildProcess
+  ddiTimeoutMs?: number
   helperPath?: typeof helperPath
   spawn?: (command: string, args: readonly string[], options: SpawnOptions) => ChildProcess
   stopGraceMs?: number
 }
 
-function defaultMountDdi(udid: string, env: Env): Promise<void> {
-  return new Promise<void>((resolve) =>
-    execFile(
+function summarizeProbeStderr(stderr: string): string | null {
+  for (const rawLine of stderr.split(/\r?\n/)) {
+    const line = rawLine.trim()
+    if (line.length > 0) return line.slice(0, 240)
+  }
+  return null
+}
+
+function terminateChildOnly(child: ChildProcess): void {
+  if (typeof child.exitCode === 'number' || typeof child.signalCode === 'string') return
+  try {
+    child.kill('SIGTERM')
+  } catch {
+    return
+  }
+  const killTimer = setTimeout(() => {
+    if (typeof child.exitCode === 'number' || typeof child.signalCode === 'string') return
+    try {
+      child.kill('SIGKILL')
+    } catch {
+      // Child already exited.
+    }
+  }, DDI_KILL_GRACE_MS)
+  killTimer.unref?.()
+  child.once('exit', () => clearTimeout(killTimer))
+  child.once('error', () => clearTimeout(killTimer))
+}
+
+function defaultMountDdi(
+  udid: string,
+  env: Env,
+  signal: AbortSignal,
+  spawnProcess: (
+    command: string,
+    args: readonly string[],
+    options: SpawnOptions,
+  ) => ChildProcess = spawn,
+  timeoutMs = DDI_MOUNT_TIMEOUT_MS,
+): Promise<void> {
+  if (signal.aborted) return Promise.reject(new DriverError('stopped', 'Stopped'))
+  return new Promise<void>((resolve, reject) => {
+    const child = spawnProcess(
       XCRUN,
       ['devicectl', 'device', 'info', 'ddiServices', '--device', udid],
-      { env, timeout: 60_000 },
-      () => resolve(),
-    ),
-  )
+      { env: env as NodeJS.ProcessEnv, stdio: ['ignore', 'ignore', 'pipe'] },
+    )
+    let stderr = ''
+    let done = false
+    const finish = (error: Error | null): void => {
+      if (done) return
+      done = true
+      clearTimeout(timer)
+      signal.removeEventListener('abort', onAbort)
+      if (error) reject(error)
+      else resolve()
+    }
+    const onAbort = (): void => {
+      terminateChildOnly(child)
+      finish(new DriverError('stopped', 'Stopped'))
+    }
+    const timer = setTimeout(() => {
+      terminateChildOnly(child)
+      finish(new DriverError('ddi-mount-timeout', t('devices.ddiProbeTimedOut')))
+    }, timeoutMs)
+    signal.addEventListener('abort', onAbort, { once: true })
+    child.stderr?.on('data', (chunk: Buffer) => {
+      if (stderr.length < 4_096) stderr += chunk.toString()
+    })
+    child.once('error', (error) => {
+      finish(
+        new DriverError('ddi-not-mounted', t('devices.ddiProbeFailed', { reason: error.message })),
+      )
+    })
+    child.once('exit', (code, exitSignal) => {
+      if (code === 0) {
+        finish(null)
+        return
+      }
+      const reason =
+        summarizeProbeStderr(stderr) ?? `devicectl exited (${code ?? exitSignal ?? 'unknown'})`
+      finish(new DriverError('ddi-not-mounted', t('devices.ddiProbeFailed', { reason })))
+    })
+  })
+}
+
+function raceWithStop(work: Promise<void>, signal: AbortSignal): Promise<void> {
+  if (signal.aborted) {
+    void work.catch(() => undefined)
+    return Promise.reject(new DriverError('stopped', 'Stopped'))
+  }
+  return new Promise<void>((resolve, reject) => {
+    const onAbort = (): void => {
+      reject(new DriverError('stopped', 'Stopped'))
+    }
+    signal.addEventListener('abort', onAbort, { once: true })
+    work.then(
+      () => {
+        signal.removeEventListener('abort', onAbort)
+        resolve()
+      },
+      (error: unknown) => {
+        signal.removeEventListener('abort', onAbort)
+        reject(error)
+      },
+    )
+  })
 }
 
 export class IosDeviceDriver implements DeviceDriver {
   private child: ChildProcess | null = null
   private stopping: Promise<void> | null = null
+  private readonly stopController = new AbortController()
   private abortStart: ((error: Error) => void) | null = null
   private events: DriverEvents | null = null
   private stopped = false
@@ -78,13 +180,31 @@ export class IosDeviceDriver implements DeviceDriver {
   async start(events: DriverEvents): Promise<void> {
     this.events = events
     if (this.stopped) throw new DriverError('stopped', 'Stopped')
-    const mountDdi = this.deps.mountDdi ?? defaultMountDdi
+    const modern = majorVersion(this.osVersion) >= 27
     const findHelper = this.deps.helperPath ?? helperPath
     const spawnProcess = this.deps.spawn ?? spawn
-    // The developer disk image carries the services the helpers need; mounting it is idempotent.
-    await mountDdi(this.udid, this.env)
-    if (this.stopped) throw new DriverError('stopped', 'Stopped')
-    const modern = majorVersion(this.osVersion) >= 27
+    // Only iOS 27+ `kettu-ios-device` uses CoreDevice DDI services; pre-iOS 27 USB screen capture
+    // uses CoreMediaIO/AVFoundation and does not need a DDI probe.
+    if (modern) {
+      const mountDdi =
+        this.deps.mountDdi ??
+        ((udid, env, signal) =>
+          defaultMountDdi(udid, env, signal, this.deps.spawnDdi ?? spawn, this.deps.ddiTimeoutMs))
+      try {
+        await raceWithStop(
+          mountDdi(this.udid, this.env, this.stopController.signal),
+          this.stopController.signal,
+        )
+      } catch (error) {
+        if (this.stopped || (error instanceof DriverError && error.code === 'stopped')) {
+          throw new DriverError('stopped', 'Stopped')
+        }
+        if (error instanceof DriverError) throw error
+        const reason = error instanceof Error ? error.message : String(error)
+        throw new DriverError('ddi-not-mounted', t('devices.ddiProbeFailed', { reason }))
+      }
+      if (this.stopped) throw new DriverError('stopped', 'Stopped')
+    }
     const name = modern ? 'kettu-ios-device' : 'kettu-ios-usb-capture'
     const helper = await findHelper(name, this.resourcesPath)
     if (this.stopped) throw new DriverError('stopped', 'Stopped')
@@ -188,6 +308,7 @@ export class IosDeviceDriver implements DeviceDriver {
 
   async stop(): Promise<void> {
     this.stopped = true
+    this.stopController.abort()
     this.abortStart?.(new DriverError('stopped', 'Stopped'))
     if (this.stopping) return this.stopping
     const child = this.child

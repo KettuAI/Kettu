@@ -3,6 +3,7 @@ import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import {
+  ActionError,
   AgentActions,
   agentDeviceStateDir,
   isAgentDeviceDaemonCommand,
@@ -380,6 +381,268 @@ describe('AgentActions screenshot compression and temp cleanup', () => {
       actions.run('s1', DEVICE_B, { type: 'screenshot' }, controller.signal),
     ).rejects.toThrow('unexpected compressor error')
     await expect(stat(shotPath)).rejects.toThrow()
+    await actions.dispose()
+  })
+})
+
+describe('AgentActions device_logs path parsing, error handling, and privacy (#11131)', () => {
+  it('reads logs from paths containing spaces (macOS Application Support) in JSON and plain text', async () => {
+    const root = await makeTempDir()
+    const dataDir = path.join(root, 'Library', 'Application Support', 'Kettu')
+    const logDir = path.join(dataDir, 'agent-device', 'sessions', 's1')
+    const logPath = path.join(logDir, 'app.log')
+    await mkdir(logDir, { recursive: true })
+    await writeFile(logPath, 'line 1\nline 2\nline 3\nline 4')
+
+    const calls: string[][] = []
+    let mode: 'json' | 'text' = 'json'
+    const actions = new AgentActions(
+      dataDir,
+      async () => ({}),
+      async () => TOOLS,
+      () => {},
+      'darwin',
+      {
+        execCli: async (args) => {
+          calls.push(args)
+          if (args[0] === 'logs' && args[1] === 'path') {
+            return {
+              code: 0,
+              stdout:
+                mode === 'json'
+                  ? JSON.stringify({ ok: true, data: { path: logPath, active: true } })
+                  : `Log file: ${logPath}\n`,
+              stderr: '',
+            }
+          }
+          return { code: 0, stdout: 'ok', stderr: '' }
+        },
+        readDaemonPid: async () => null,
+        reapDaemon: async () => false,
+      },
+    )
+
+    const jsonRes = await actions.run(
+      's1',
+      DEVICE_A,
+      { type: 'logs', lines: 2 },
+      new AbortController().signal,
+    )
+    expect(jsonRes).toEqual({ text: 'line 3\nline 4' })
+    expect(calls.some((args) => args[0] === 'logs' && args[1] === 'start')).toBe(false)
+
+    mode = 'text'
+    const textRes = await actions.run(
+      's1',
+      DEVICE_A,
+      { type: 'logs', lines: 3 },
+      new AbortController().signal,
+    )
+    expect(textRes).toEqual({ text: 'line 2\nline 3\nline 4' })
+    expect(calls.some((args) => args[0] === 'logs' && args[1] === 'start')).toBe(false)
+    await actions.dispose()
+  })
+
+  it('supports Windows drive and UNC log paths with spaces without leaking paths on read failure', async () => {
+    const winPath =
+      'C:\\Users\\Jane Doe\\AppData\\Roaming\\Kettu\\agent-device\\sessions\\s1\\app.log'
+    const uncPath = '\\\\fileserver\\team logs\\Kettu\\app.log'
+    const logged: string[] = []
+    const readPaths: string[] = []
+    let stdout = `Path: ${winPath}`
+
+    const actions = new AgentActions(
+      'C:\\Users\\Jane Doe\\AppData\\Roaming\\Kettu',
+      async () => ({}),
+      async () => TOOLS,
+      (msg) => logged.push(msg),
+      'win32',
+      {
+        execCli: async (args) => {
+          if (args[0] === 'logs' && args[1] === 'path') {
+            return { code: 0, stdout, stderr: '' }
+          }
+          return { code: 0, stdout: 'ok', stderr: '' }
+        },
+        readLogFile: async (filePath) => {
+          readPaths.push(filePath)
+          return 'win-line-1\nwin-line-2'
+        },
+        readDaemonPid: async () => null,
+        reapDaemon: async () => false,
+      },
+    )
+
+    const winRes = await actions.run(
+      's1',
+      DEVICE_A,
+      { type: 'logs', lines: 10 },
+      new AbortController().signal,
+    )
+    expect(readPaths).toEqual([winPath])
+    expect(winRes).toEqual({ text: 'win-line-1\nwin-line-2' })
+
+    stdout = `Log file: ${uncPath} (active)`
+    const uncRes = await actions.run(
+      's1',
+      DEVICE_A,
+      { type: 'logs', lines: 1 },
+      new AbortController().signal,
+    )
+    expect(readPaths).toEqual([winPath, uncPath])
+    expect(uncRes).toEqual({ text: 'win-line-2' })
+    expect(logged.join('\n')).not.toContain('Jane Doe')
+    await actions.dispose()
+  })
+
+  it('reports non-ENOENT read errors without looping into logs start or leaking full user paths', async () => {
+    const root = await makeTempDir()
+    const dataDir = path.join(root, 'Private User Folder', 'Application Support', 'Kettu')
+    // A directory at the .log path deterministically triggers EISDIR across all platforms.
+    const dirAsLog = path.join(dataDir, 'agent-device', 'sessions', 's1', 'app.log')
+    await mkdir(dirAsLog, { recursive: true })
+
+    const calls: string[][] = []
+    const logged: string[] = []
+    const actions = new AgentActions(
+      dataDir,
+      async () => ({}),
+      async () => TOOLS,
+      (msg) => logged.push(msg),
+      'darwin',
+      {
+        execCli: async (args) => {
+          calls.push(args)
+          if (args[0] === 'logs' && args[1] === 'path') {
+            return {
+              code: 0,
+              stdout: JSON.stringify({ ok: true, data: { path: dirAsLog, active: true } }),
+              stderr: '',
+            }
+          }
+          return { code: 0, stdout: 'ok', stderr: '' }
+        },
+        readDaemonPid: async () => null,
+        reapDaemon: async () => false,
+      },
+    )
+
+    let caught: unknown = null
+    try {
+      await actions.run('s1', DEVICE_A, { type: 'logs', lines: 50 }, new AbortController().signal)
+    } catch (error) {
+      caught = error
+    }
+    expect(caught).toBeInstanceOf(ActionError)
+    const message = (caught as ActionError).message
+    expect(message).toMatch(/could not read device logs/i)
+    expect(message).not.toContain(dataDir)
+    expect(message).not.toContain('Private User Folder')
+    expect(logged.join('\n')).not.toContain(dataDir)
+    expect(logged.join('\n')).not.toContain('Private User Folder')
+    expect(calls.some((args) => args[0] === 'logs' && args[1] === 'start')).toBe(false)
+    await actions.dispose()
+  })
+
+  it('starts log capture at most once on missing file and fails clearly instead of looping forever', async () => {
+    const root = await makeTempDir()
+    const dataDir = path.join(root, 'User Space', 'Kettu')
+    const missingLog = path.join(dataDir, 'agent-device', 'sessions', 's1', 'app.log')
+
+    const calls: string[][] = []
+    const logged: string[] = []
+    const actions = new AgentActions(
+      dataDir,
+      async () => ({}),
+      async () => TOOLS,
+      (msg) => logged.push(msg),
+      'darwin',
+      {
+        execCli: async (args) => {
+          calls.push(args)
+          if (args[0] === 'logs' && args[1] === 'path') {
+            return {
+              code: 0,
+              stdout: JSON.stringify({ ok: true, data: { path: missingLog, active: false } }),
+              stderr: '',
+            }
+          }
+          return { code: 0, stdout: 'ok', stderr: '' }
+        },
+        readDaemonPid: async () => null,
+        reapDaemon: async () => false,
+      },
+    )
+
+    // First call starts capture once.
+    const first = await actions.run(
+      's1',
+      DEVICE_A,
+      { type: 'logs', lines: 50 },
+      new AbortController().signal,
+    )
+    expect(first.text).toMatch(/Log capture started/i)
+    expect(calls.filter((args) => args[0] === 'logs' && args[1] === 'start')).toHaveLength(1)
+
+    // Second call while the file is still missing must NOT loop back into `logs start`.
+    let secondError: unknown = null
+    try {
+      await actions.run('s1', DEVICE_A, { type: 'logs', lines: 50 }, new AbortController().signal)
+    } catch (error) {
+      secondError = error
+    }
+    expect(secondError).toBeInstanceOf(ActionError)
+    expect((secondError as ActionError).message).not.toContain('User Space')
+    expect(logged.join('\n')).not.toContain('User Space')
+    expect(calls.filter((args) => args[0] === 'logs' && args[1] === 'start')).toHaveLength(1)
+    await actions.dispose()
+  })
+
+  it('reports logs start failure without claiming capture started or leaking paths', async () => {
+    const root = await makeTempDir()
+    const dataDir = path.join(root, 'Secret User', 'Kettu')
+    const missingLog = path.join(dataDir, 'agent-device', 'sessions', 's1', 'app.log')
+    const logged: string[] = []
+
+    const actions = new AgentActions(
+      dataDir,
+      async () => ({}),
+      async () => TOOLS,
+      (msg) => logged.push(msg),
+      'darwin',
+      {
+        execCli: async (args) => {
+          if (args[0] === 'logs' && args[1] === 'path') {
+            return {
+              code: 0,
+              stdout: JSON.stringify({ ok: true, data: { path: missingLog, active: false } }),
+              stderr: '',
+            }
+          }
+          if (args[0] === 'logs' && args[1] === 'start') {
+            return {
+              code: 1,
+              stdout: '',
+              stderr: `Failed to open ${missingLog}: permission denied`,
+            }
+          }
+          return { code: 0, stdout: 'ok', stderr: '' }
+        },
+        readDaemonPid: async () => null,
+        reapDaemon: async () => false,
+      },
+    )
+
+    let caught: unknown = null
+    try {
+      await actions.run('s1', DEVICE_A, { type: 'logs', lines: 50 }, new AbortController().signal)
+    } catch (error) {
+      caught = error
+    }
+    expect(caught).toBeInstanceOf(ActionError)
+    expect((caught as ActionError).message).toMatch(/could not start device log capture/i)
+    expect((caught as ActionError).message).not.toContain('Secret User')
+    expect(logged.join('\n')).not.toContain('Secret User')
     await actions.dispose()
   })
 })
