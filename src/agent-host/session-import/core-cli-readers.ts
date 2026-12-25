@@ -485,6 +485,28 @@ function cleanCodexPrompt(text: string): string {
   return trimmed
 }
 
+function isInternalCodexSessionMeta(payload: Record<string, unknown>): boolean {
+  const threadSource = nonEmptyString(payload.thread_source ?? payload.threadSource)?.toLowerCase()
+  if (
+    threadSource === 'guardian_review' ||
+    threadSource === 'guardian' ||
+    threadSource === 'subagent' ||
+    threadSource === 'sub_agent'
+  ) {
+    return true
+  }
+  const source = payload.source
+  if (typeof source === 'string') {
+    const lower = source.trim().toLowerCase()
+    return lower === 'subagent' || lower === 'sub_agent' || lower === 'guardian_review'
+  }
+  if (isRecord(source)) {
+    const subagent = source.subagent ?? source.subAgent ?? source.sub_agent
+    if (subagent !== undefined && subagent !== null) return true
+  }
+  return false
+}
+
 function parseCodexLine(line: string): {
   sessionId?: string
   cwd?: string
@@ -492,6 +514,7 @@ function parseCodexLine(line: string): {
   role?: 'user' | 'assistant'
   text?: string
   at?: number
+  internal?: boolean
 } | null {
   let rec: unknown
   try {
@@ -508,6 +531,7 @@ function parseCodexLine(line: string): {
       sessionId: nonEmptyString(payload.id) ?? undefined,
       cwd: nonEmptyString(payload.cwd) ?? undefined,
       at: parseTimestampMs(payload.timestamp) ?? at,
+      ...(isInternalCodexSessionMeta(payload) ? { internal: true } : {}),
     }
   }
   if (rec.type === 'turn_context' && payload) {
@@ -569,6 +593,8 @@ interface CodexFile {
   /** The part read had the whole rollout. */
   whole: boolean
   tooLarge: boolean
+  /** Internal subagent or guardian review rollout excluded from user import lists. */
+  internal?: boolean
 }
 
 /** What a listing read from compressed rollouts, which Codex replaces but never writes to. */
@@ -601,12 +627,14 @@ async function readCodexFile(
   let firstPrompt: string | null = null
   let createdAtMs: number | null = null
   let updatedAtMs: number | null = null
+  let internal = false
   let headMsgs = 0
   let tailMsgs = 0
 
   for (const line of headLines(slice)) {
     const parsed = parseCodexLine(line)
     if (!parsed) continue
+    if (parsed.internal) internal = true
     if (parsed.sessionId) sessionId = parsed.sessionId
     if (parsed.cwd && !cwd) cwd = parsed.cwd
     if (parsed.model && !model) model = parsed.model
@@ -638,6 +666,7 @@ async function readCodexFile(
     messageCount: messages > 0 && (slice.whole || !compressed) ? messages : null,
     whole: slice.whole,
     tooLarge,
+    ...(internal ? { internal: true } : {}),
   }
   if (compressed) {
     compressedFiles.delete(file)
@@ -699,23 +728,28 @@ export const codexDiskReader: DiskSessionReader = {
     const unreadable = files.filter(
       (file, index) => read[index] === 'unreadable' && !shown.has(file.replace(/\.zst$/, '')),
     ).length
-    const sessions = withoutOlderForms(readable).map((item): DiskSessionRecord => {
-      const title = sanitizeSnippet(names.get(item.sessionId) ?? item.firstPrompt, MAX_TITLE_CHARS)
-      return {
-        nativeSessionId: item.sessionId,
-        title,
-        ...(title === null && !item.whole ? { titlePending: true as const } : {}),
-        firstPrompt: item.firstPrompt,
-        createdAtMs: item.createdAtMs,
-        updatedAtMs: item.updatedAtMs,
-        model: item.model,
-        messageCount: item.messageCount,
-        cwd: item.cwd,
-        ...(item.tooLarge ? { tooLarge: true as const } : {}),
-        preferredTier: 'native',
-        sourceFile: item.file,
-      }
-    })
+    const sessions = withoutOlderForms(readable)
+      .filter((item) => !item.internal)
+      .map((item): DiskSessionRecord => {
+        const title = sanitizeSnippet(
+          names.get(item.sessionId) ?? item.firstPrompt,
+          MAX_TITLE_CHARS,
+        )
+        return {
+          nativeSessionId: item.sessionId,
+          title,
+          ...(title === null && !item.whole ? { titlePending: true as const } : {}),
+          firstPrompt: item.firstPrompt,
+          createdAtMs: item.createdAtMs,
+          updatedAtMs: item.updatedAtMs,
+          model: item.model,
+          messageCount: item.messageCount,
+          cwd: item.cwd,
+          ...(item.tooLarge ? { tooLarge: true as const } : {}),
+          preferredTier: 'native',
+          sourceFile: item.file,
+        }
+      })
     return { sessions, ...(unreadable > 0 ? { unreadable } : {}) }
   },
 

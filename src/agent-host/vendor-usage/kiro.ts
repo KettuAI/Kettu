@@ -91,26 +91,43 @@ function profileOf(value: unknown): { arn: string; region: string } | null {
   return region && REGION.test(region) ? { arn: value, region } : null
 }
 
-/** The bonus credits still to spend, each with the day it ends. */
-function bonuses(value: unknown, now: number): ProviderBalance[] {
-  const found: ProviderBalance[] = []
+interface ActiveBonusPool {
+  used: number
+  total: number
+  expiresAt: number | null
+}
+
+const roundCredits = (value: number): number => Math.round(value * 1e6) / 1e6
+
+/** Active, unexpired bonus grants with remaining credits, summed into one resource pack. */
+function activeBonusPool(value: unknown, now: number): ActiveBonusPool | null {
+  let used = 0
+  let total = 0
+  let remaining = 0
+  let earliestExpiry: number | null = null
   for (const item of Array.isArray(value) ? value : []) {
     const bonus = object(item)
-    const total = number(bonus?.usageLimitWithPrecision ?? bonus?.usageLimit)
-    if (!bonus || total === null) continue
+    const limit = number(bonus?.usageLimitWithPrecision ?? bonus?.usageLimit)
+    if (!bonus || limit === null || limit <= 0) continue
     if (typeof bonus.status === 'string' && bonus.status !== 'ACTIVE') continue
     const until = time(bonus.expiresAt)
-    const left = total - (number(bonus.currentUsageWithPrecision ?? bonus.currentUsage) ?? 0)
-    if (left <= 0 || (until !== null && until <= now)) continue
-    const name =
-      typeof bonus.displayName === 'string' && bonus.displayName.trim()
-        ? bonus.displayName.trim().slice(0, 80)
-        : 'Bonus credits'
-    // A balance is told apart by its name, which two grants may share.
-    const again = found.filter((b) => b.label === name || b.label.startsWith(`${name} (`)).length
-    found.push(balance(again ? `${name} (${again + 1})` : name, left, 'credits', until))
+    if (until !== null && until <= now) continue
+    const spent = Math.max(0, number(bonus.currentUsageWithPrecision ?? bonus.currentUsage) ?? 0)
+    const left = limit - spent
+    if (left <= 0) continue
+    used += spent
+    total += limit
+    remaining += left
+    if (until !== null && (earliestExpiry === null || until < earliestExpiry)) {
+      earliestExpiry = until
+    }
   }
-  return found
+  if (total <= 0 || remaining <= 0) return null
+  return {
+    used: roundCredits(used),
+    total: roundCredits(total),
+    expiresAt: earliestExpiry,
+  }
 }
 
 /** The plan and credits of a `GetUsageLimits` reply; null when it tells no credits. */
@@ -123,16 +140,29 @@ export function parseKiroUsage(value: unknown, now: number): VendorUsage | null 
   const total = number(credits.usageLimitWithPrecision ?? credits.usageLimit)
   if (used === null || total === null) return null
 
-  const extra = bonuses(credits.bonuses, now)
+  const bonusPool = activeBonusPool(credits.bonuses, now)
   const overage = object(root.overageConfiguration)?.overageStatus === 'ENABLED'
   const limits: PlanLimit[] = []
   if (total > 0) {
     const resetsAt = time(credits.nextDateReset ?? root.nextDateReset)
     const limit = amountLimit('monthly', 'Monthly', used, total, 'credits', now, resetsAt)
-    if (limit.state === 'reached' && (overage || extra.length > 0)) limit.extraUsage = true
+    if (limit.state === 'reached' && (overage || bonusPool !== null)) limit.extraUsage = true
     limits.push(limit)
   }
-  const balances = [balance('Balance', Math.max(0, total - used), 'credits'), ...extra]
+  if (bonusPool !== null) {
+    limits.push(
+      amountLimit(
+        'resource_pack',
+        'Resource pack',
+        bonusPool.used,
+        bonusPool.total,
+        'credits',
+        now,
+        bonusPool.expiresAt,
+      ),
+    )
+  }
+  const balances: ProviderBalance[] = [balance('Balance', Math.max(0, total - used), 'credits')]
   if (overage) {
     const currency = typeof credits.currency === 'string' ? credits.currency : 'USD'
     balances.push(balance('Paid overage on', number(credits.overageCharges) ?? 0, currency))

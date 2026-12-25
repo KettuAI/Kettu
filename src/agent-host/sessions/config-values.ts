@@ -203,6 +203,8 @@ export function modeOptionId(agentId: AgentId): string | null {
       return CODEX_MODE_ID
     case 'deepseek':
       return DSH_CONFIG.mode
+    case 'codebuddy':
+      return 'mode'
     case 'antigravity':
       return AGY_MODE_OPTION
     case 'grok':

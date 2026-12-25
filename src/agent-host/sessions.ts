@@ -38146,8 +38146,8 @@ export class SessionManager {
         }
       }
     }
-    // Workflow step sessions (and policy-governed unranked sub/remote sessions) apply their
-    // unified permission level before prompting the user.
+    // Workflow step sessions (and policy-governed unranked sub/remote/routine sessions) apply
+    // their unified permission level before prompting the user.
     const policyForGate = live.taskPermission ?? live.record.permissionPolicy ?? null
     const held = this.outsideTurns.isHeld(live)
     const hasPolicyGate =
@@ -38157,13 +38157,21 @@ export class SessionManager {
       live.routineScope === null &&
       !this.autoFixSessions.has(live.id) &&
       (live.record.origin === 'task' ||
-        ((live.record.startedBy !== undefined || live.record.remoteStartedBy !== undefined) &&
+        ((live.record.startedBy !== undefined ||
+          live.record.remoteStartedBy !== undefined ||
+          (live.record.origin === 'routine' && this.routineRunActive(live))) &&
           !isRanked(harnessOf(live.record.agentId)) &&
           policyForGate?.level != null &&
           !this.policyReplacedByMode(live.id)))
     if (hasPolicyGate) {
       const optionId = this.stepAnswer(live, request)
       if (optionId !== null) {
+        const by =
+          live.record.origin === 'task'
+            ? ('task' as const)
+            : live.record.origin === 'routine'
+              ? ('routine' as const)
+              : undefined
         this.emit(live, [
           {
             op: 'entry.update',
@@ -38173,7 +38181,7 @@ export class SessionManager {
               permissionResult: {
                 optionId,
                 kind: 'allow_once',
-                ...(live.record.origin === 'task' ? { by: 'task' as const } : {}),
+                ...(by ? { by } : {}),
               },
             },
           },
