@@ -7,6 +7,7 @@ import {
   lstat,
   mkdir,
   mkdtemp,
+  readdir,
   readFile,
   readlink,
   rm,
@@ -38,7 +39,8 @@ import type { SessionEvents } from '../sessions/deps'
 import { returnedFile, sessionsFile, type SessionRecord } from '../storage'
 import { BotManager } from './manager'
 import type { BotSessionBridge } from './manager-deps'
-import { BotStorage, writeMoveFiles } from './storage'
+import { BOT_ID_RE, BotStorage, writeMoveFiles } from './storage'
+import { isValidBotMemoryId } from '../memory/builtin-driver'
 import { botMoveBundle } from '../validate/bots'
 
 const BOT = 'bot-moving01'
@@ -80,6 +82,7 @@ interface Computer {
   dir: string
   sessions: SessionManager
   bots: BotManager
+  logs: Array<{ level: string; message: string }>
 }
 
 let root: string
@@ -182,6 +185,7 @@ async function start(
     addHandoffEntry: () => null,
     updateHandoffEntry: () => {},
   }
+  const logs: Array<{ level: string; message: string }> = []
   const bots = new BotManager({
     userDataPath: dir,
     platform,
@@ -213,10 +217,12 @@ async function start(
       }
     },
     emit: () => {},
-    log: () => {},
+    log: (level, message) => {
+      logs.push({ level, message })
+    },
   })
   ref.bots = bots
-  const computer = { name, dir, sessions, bots }
+  const computer = { name, dir, sessions, bots, logs }
   running.push(computer)
   await bots.load()
   return computer
@@ -1001,5 +1007,281 @@ describe('moving workspace entries, verification and pack avatars', () => {
       const dataUrl = await laptop.bots.avatars.read(BOT, fileName)
       expect(dataUrl).not.toBeNull()
     }
+  })
+
+  it('sets aside a previously kept folder and memory on move-back without losing files or creating a duplicate Bot', async () => {
+    const srcBotDir = path.join(studio.dir, 'bots', BOT)
+    const srcSpace = path.join(srcBotDir, 'workspace')
+    const srcMemory = path.join(studio.dir, 'memory', BOT)
+    await mkdir(srcMemory, { recursive: true })
+    await writeFile(path.join(srcSpace, 'note.txt'), 'v1')
+    await writeFile(path.join(srcMemory, 'mem.md'), 'old mem')
+
+    // Move away with a tampered verification receipt so studio retires the Bot while keeping files.
+    deliver = async (bundle) => {
+      const view = await laptop.bots.moveIn(bundle, 'studio')
+      return { ok: true, data: { ...view, moveVerification: undefined } }
+    }
+    await expect(studio.bots.moveHome(BOT, 'laptop')).rejects.toThrow(/laptop/)
+    expect(await has(studio)).toBe(false)
+    expect(await has(laptop)).toBe(true)
+
+    // Extra user files left in studio's kept copy, while laptop moves forward to v2.
+    await writeFile(path.join(srcSpace, 'extra-kept.txt'), 'from-old-copy')
+    await writeFile(path.join(srcMemory, 'extra-mem.md'), 'old-extra-mem')
+    await writeFile(path.join(laptop.dir, 'bots', BOT, 'workspace', 'note.txt'), 'v2')
+    await writeFile(path.join(laptop.dir, 'memory', BOT, 'mem.md'), 'new mem')
+
+    // Restore normal delivery and move back to studio.
+    deliver = async (bundle) => {
+      const to = bundle.toHostId === 'laptop' ? laptop : studio
+      try {
+        const view = await to.bots.moveIn(
+          bundle,
+          bundle.toHostId === 'laptop' ? 'studio' : 'laptop',
+        )
+        return { ok: true, data: view }
+      } catch (error) {
+        return { ok: false, message: (error as Error).message } as BotRemoteAnswer
+      }
+    }
+
+    await laptop.bots.moveHome(BOT, 'studio')
+
+    expect(await has(laptop)).toBe(false)
+    expect(await has(studio)).toBe(true)
+    expect(await readFile(path.join(srcSpace, 'note.txt'), 'utf8')).toBe('v2')
+    await expect(stat(path.join(srcSpace, 'extra-kept.txt'))).rejects.toThrow()
+    expect(await readFile(path.join(srcMemory, 'mem.md'), 'utf8')).toBe('new mem')
+    await expect(stat(path.join(srcMemory, 'extra-mem.md'))).rejects.toThrow()
+
+    // Old folders are kept alongside under timestamped names that cannot be read as Bots or memory layers.
+    const botBackups = (await readdir(path.join(studio.dir, 'bots'))).filter((name) =>
+      name.startsWith(`${BOT}.before-move.`),
+    )
+    const memBackups = (await readdir(path.join(studio.dir, 'memory'))).filter((name) =>
+      name.startsWith(`${BOT}.before-move.`),
+    )
+    expect(botBackups).toHaveLength(1)
+    expect(memBackups).toHaveLength(1)
+    expect(BOT_ID_RE.test(botBackups[0]!)).toBe(false)
+    expect(isValidBotMemoryId(memBackups[0]!)).toBe(false)
+
+    const keptBotDir = path.join(studio.dir, 'bots', botBackups[0]!)
+    const keptMemDir = path.join(studio.dir, 'memory', memBackups[0]!)
+    expect(await readFile(path.join(keptBotDir, 'workspace', 'note.txt'), 'utf8')).toBe('v1')
+    expect(await readFile(path.join(keptBotDir, 'workspace', 'extra-kept.txt'), 'utf8')).toBe(
+      'from-old-copy',
+    )
+    expect((await stat(path.join(keptBotDir, 'bot.moved.json'))).isFile()).toBe(true)
+    expect(await readFile(path.join(keptMemDir, 'mem.md'), 'utf8')).toBe('old mem')
+    expect(await readFile(path.join(keptMemDir, 'extra-mem.md'), 'utf8')).toBe('old-extra-mem')
+    expect(studio.logs.some((entry) => entry.message.includes(keptBotDir))).toBe(true)
+    expect(studio.logs.some((entry) => entry.message.includes(keptMemDir))).toBe(true)
+
+    // Restarting studio must NOT load the kept backup folder as a second Bot.
+    studio = await restart(studio, 'laptop')
+    expect((await studio.bots.list()).bots.map((b) => b.id)).toEqual([BOT])
+  })
+
+  it('restores the kept folder and memory verbatim when move-back fails during write or verification', async () => {
+    for (const mode of ['write-failure', 'verify-failure'] as const) {
+      await quit(studio)
+      await quit(laptop)
+      await rm(path.join(root, 'studio'), { recursive: true, force: true })
+      await rm(path.join(root, 'laptop'), { recursive: true, force: true })
+      studio = await studioWithBot()
+      laptop = await start('laptop', 'studio')
+
+      const srcBotDir = path.join(studio.dir, 'bots', BOT)
+      const srcSpace = path.join(srcBotDir, 'workspace')
+      const srcMemory = path.join(studio.dir, 'memory', BOT)
+      await mkdir(srcMemory, { recursive: true })
+      await writeFile(path.join(srcSpace, 'note.txt'), 'v1')
+      await writeFile(path.join(srcMemory, 'mem.md'), 'old mem')
+
+      // Move away keeping original files on studio.
+      deliver = async (bundle) => {
+        const view = await laptop.bots.moveIn(bundle, 'studio')
+        return { ok: true, data: { ...view, moveVerification: undefined } }
+      }
+      await expect(studio.bots.moveHome(BOT, 'laptop')).rejects.toThrow(/laptop/)
+
+      await writeFile(path.join(srcSpace, 'extra-kept.txt'), 'must-survive')
+      await writeFile(path.join(srcMemory, 'extra-mem.md'), 'mem-must-survive')
+      await writeFile(path.join(laptop.dir, 'bots', BOT, 'workspace', 'note.txt'), 'v2')
+      await writeFile(path.join(laptop.dir, 'memory', BOT, 'mem.md'), 'new mem')
+
+      const { storage: studioStorage } = studio.bots as unknown as { storage: BotStorage }
+      if (mode === 'write-failure') {
+        vi.spyOn(studioStorage, 'saveRole').mockRejectedValueOnce(new Error('Disk is full'))
+      } else {
+        // Inject an unexpected file during saveRole so post-write verification detects a mismatch.
+        const realSaveRole = studioStorage.saveRole.bind(studioStorage)
+        vi.spyOn(studioStorage, 'saveRole').mockImplementationOnce(async (...args) => {
+          const snap = await realSaveRole(...args)
+          await writeFile(path.join(srcSpace, 'unexpected.txt'), 'corrupt')
+          return snap
+        })
+      }
+
+      deliver = async (bundle) => {
+        const to = bundle.toHostId === 'laptop' ? laptop : studio
+        try {
+          const view = await to.bots.moveIn(
+            bundle,
+            bundle.toHostId === 'laptop' ? 'studio' : 'laptop',
+          )
+          return { ok: true, data: view }
+        } catch (error) {
+          return { ok: false, message: (error as Error).message } as BotRemoteAnswer
+        }
+      }
+
+      await expect(laptop.bots.moveHome(BOT, 'studio'), mode).rejects.toThrow(
+        mode === 'write-failure' ? /Disk is full/ : /verification failed/i,
+      )
+      expect(await has(laptop), mode).toBe(true)
+      expect(await has(studio), mode).toBe(false)
+
+      // Kept folders are restored verbatim at their original paths with no leftover backup dirs.
+      expect(await readFile(path.join(srcSpace, 'note.txt'), 'utf8'), mode).toBe('v1')
+      expect(await readFile(path.join(srcSpace, 'extra-kept.txt'), 'utf8'), mode).toBe(
+        'must-survive',
+      )
+      await expect(stat(path.join(srcSpace, 'unexpected.txt')), mode).rejects.toThrow()
+      expect((await stat(path.join(srcBotDir, 'bot.moved.json'))).isFile(), mode).toBe(true)
+      await expect(stat(path.join(srcBotDir, 'bot.json')), mode).rejects.toThrow()
+      expect(await readFile(path.join(srcMemory, 'mem.md'), 'utf8'), mode).toBe('old mem')
+      expect(await readFile(path.join(srcMemory, 'extra-mem.md'), 'utf8'), mode).toBe(
+        'mem-must-survive',
+      )
+      expect(
+        (await readdir(path.join(studio.dir, 'bots'))).filter((n) =>
+          n.startsWith(`${BOT}.before-move.`),
+        ),
+        mode,
+      ).toEqual([])
+      expect(
+        (await readdir(path.join(studio.dir, 'memory'))).filter((n) =>
+          n.startsWith(`${BOT}.before-move.`),
+        ),
+        mode,
+      ).toEqual([])
+    }
+  })
+
+  it('stops without writing or deleting when setting aside an existing folder or memory fails', async () => {
+    for (const failOn of ['botDir', 'memoryDir'] as const) {
+      await quit(studio)
+      await quit(laptop)
+      await rm(path.join(root, 'studio'), { recursive: true, force: true })
+      await rm(path.join(root, 'laptop'), { recursive: true, force: true })
+      studio = await studioWithBot()
+      laptop = await start('laptop', 'studio')
+
+      const srcBotDir = path.join(studio.dir, 'bots', BOT)
+      const srcSpace = path.join(srcBotDir, 'workspace')
+      const srcMemory = path.join(studio.dir, 'memory', BOT)
+      await mkdir(srcMemory, { recursive: true })
+      await writeFile(path.join(srcSpace, 'note.txt'), 'v1')
+      await writeFile(path.join(srcMemory, 'mem.md'), 'old mem')
+
+      deliver = async (bundle) => {
+        const view = await laptop.bots.moveIn(bundle, 'studio')
+        return { ok: true, data: { ...view, moveVerification: undefined } }
+      }
+      await expect(studio.bots.moveHome(BOT, 'laptop')).rejects.toThrow(/laptop/)
+      await writeFile(path.join(laptop.dir, 'bots', BOT, 'workspace', 'note.txt'), 'v2')
+
+      const { storage: studioStorage } = studio.bots as unknown as { storage: BotStorage }
+      const realRename = studioStorage.renamePath.bind(studioStorage)
+      const saveSpy = vi.spyOn(studioStorage, 'saveBotConfig')
+      vi.spyOn(studioStorage, 'renamePath').mockImplementation(async (from, to) => {
+        if (failOn === 'botDir' && from === srcBotDir) {
+          throw Object.assign(new Error('EBUSY: folder is locked'), { code: 'EBUSY' })
+        }
+        if (failOn === 'memoryDir' && from === srcMemory) {
+          throw Object.assign(new Error('EBUSY: memory is locked'), { code: 'EBUSY' })
+        }
+        return realRename(from, to)
+      })
+
+      deliver = async (bundle) => {
+        const to = bundle.toHostId === 'laptop' ? laptop : studio
+        try {
+          const view = await to.bots.moveIn(
+            bundle,
+            bundle.toHostId === 'laptop' ? 'studio' : 'laptop',
+          )
+          return { ok: true, data: view }
+        } catch (error) {
+          return { ok: false, message: (error as Error).message } as BotRemoteAnswer
+        }
+      }
+
+      await expect(laptop.bots.moveHome(BOT, 'studio'), failOn).rejects.toThrow(/EBUSY/)
+      expect(saveSpy, failOn).not.toHaveBeenCalled()
+      expect(await has(laptop), failOn).toBe(true)
+      expect(await has(studio), failOn).toBe(false)
+      expect(await readFile(path.join(srcSpace, 'note.txt'), 'utf8'), failOn).toBe('v1')
+      expect(await readFile(path.join(srcMemory, 'mem.md'), 'utf8'), failOn).toBe('old mem')
+      expect(
+        (await readdir(path.join(studio.dir, 'bots'))).filter((n) =>
+          n.startsWith(`${BOT}.before-move.`),
+        ),
+        failOn,
+      ).toEqual([])
+    }
+  })
+
+  it('keeps the backup intact and logs a warning if restoring after a failed moveIn also fails', async () => {
+    const srcBotDir = path.join(studio.dir, 'bots', BOT)
+    const srcSpace = path.join(srcBotDir, 'workspace')
+    await writeFile(path.join(srcSpace, 'note.txt'), 'precious')
+
+    deliver = async (bundle) => {
+      const view = await laptop.bots.moveIn(bundle, 'studio')
+      return { ok: true, data: { ...view, moveVerification: undefined } }
+    }
+    await expect(studio.bots.moveHome(BOT, 'laptop')).rejects.toThrow(/laptop/)
+
+    const { storage: studioStorage } = studio.bots as unknown as { storage: BotStorage }
+    const realRename = studioStorage.renamePath.bind(studioStorage)
+    vi.spyOn(studioStorage, 'saveRole').mockRejectedValueOnce(new Error('Write failed'))
+    vi.spyOn(studioStorage, 'renamePath').mockImplementation(async (from, to) => {
+      // Allow setting aside, then fail the rollback rename back to srcBotDir.
+      if (to === srcBotDir) {
+        throw Object.assign(new Error('EBUSY: cannot restore'), { code: 'EBUSY' })
+      }
+      return realRename(from, to)
+    })
+
+    deliver = async (bundle) => {
+      const to = bundle.toHostId === 'laptop' ? laptop : studio
+      try {
+        const view = await to.bots.moveIn(
+          bundle,
+          bundle.toHostId === 'laptop' ? 'studio' : 'laptop',
+        )
+        return { ok: true, data: view }
+      } catch (error) {
+        return { ok: false, message: (error as Error).message } as BotRemoteAnswer
+      }
+    }
+
+    await expect(laptop.bots.moveHome(BOT, 'studio')).rejects.toThrow(/Write failed/)
+    const backups = (await readdir(path.join(studio.dir, 'bots'))).filter((n) =>
+      n.startsWith(`${BOT}.before-move.`),
+    )
+    expect(backups).toHaveLength(1)
+    expect(
+      await readFile(path.join(studio.dir, 'bots', backups[0]!, 'workspace', 'note.txt'), 'utf8'),
+    ).toBe('precious')
+    expect(
+      studio.logs.some(
+        (entry) => entry.level === 'warn' && entry.message.includes('kept backup in place'),
+      ),
+    ).toBe(true)
   })
 })
