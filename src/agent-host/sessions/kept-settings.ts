@@ -11,7 +11,17 @@ import type { Live } from './live'
 export function valuesToKeep(live: Live): Record<string, string | boolean> {
   const { config, status } = live.thread.session
   const own = agentValues(config)
-  if (status !== 'starting' || !live.first) return own
+  if (status !== 'starting' || !live.first) {
+    if (
+      !live.connection &&
+      live.record.config &&
+      (live.record.keptChoices?.length ?? 0) > 0 &&
+      !config.some((option) => option.category === 'mode')
+    ) {
+      return { ...live.record.config, ...own }
+    }
+    return own
+  }
   const values = mergeStartValues([...config], own, live.startValues)
   const mode = config.find((option) => option.category === 'mode' && option.type === 'select')
   if (mode && live.routineMode !== null) values[mode.id] = live.routineMode
