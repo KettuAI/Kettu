@@ -1,6 +1,16 @@
 // Unit tests for daemon start-up rollback of control socket, lock, runtime pointer, and services.
 
-import { chmod, lstat, mkdir, mkdtemp, readdir, rm, utimes, writeFile } from 'node:fs/promises'
+import {
+  chmod,
+  lstat,
+  mkdir,
+  mkdtemp,
+  readdir,
+  readFile,
+  rm,
+  utimes,
+  writeFile,
+} from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
@@ -387,6 +397,94 @@ describeUnix('startDaemon startup failure rollback', () => {
     expect(combinedStderr).not.toContain('alice')
     expect(combinedStderr).not.toContain('s3cr3t')
     expect(combinedStderr).not.toContain(fixture.dataPath)
+  })
+
+  it('ignores an invalid KETTU_DIRECT_LISTEN without clearing saved direct listen config', async () => {
+    const fixture = await createDaemonFixture()
+    const logDir = path.join(fixture.dataPath, 'logs')
+    await mkdir(fixture.dataPath, { recursive: true, mode: 0o700 })
+    const initial = await SettingsStore.load(fixture.dataPath)
+    initial.update({ remote: { direct: { listen: [{ interface: 'lo' }] } } })
+    await initial.flush()
+
+    const stderrLines: string[] = []
+    openProcessLog({
+      dir: logDir,
+      name: 'daemon',
+      echo: false,
+      stderrLevel: 'warn',
+      writeStderr: (text) => stderrLines.push(text),
+    })
+
+    let directListen: unknown = null
+    vi.spyOn(AgentFolders.prototype, 'moveCreatedAgents').mockImplementationOnce(async () => {
+      directListen = (await callControl(fixture.controlSocket, 'direct.get', undefined, 5000))
+        .listen
+      throw new Error('seen enough')
+    })
+
+    await expect(
+      startDaemon({
+        dataPath: fixture.dataPath,
+        controlSocket: fixture.controlSocket,
+        logDir,
+        version: '0.1.0-test',
+        bundleDir: fixture.dataPath,
+        env: {
+          XDG_RUNTIME_DIR: fixture.xdgRun,
+          KETTU_DIRECT_LISTEN: '0.0.0.0',
+        },
+        debug: false,
+      }),
+    ).rejects.toThrow('seen enough')
+    await flushLog()
+
+    expect(stderrLines.join('')).toMatch(/KETTU_DIRECT_LISTEN.*ignored/i)
+    expect(directListen).toEqual([{ interface: 'lo' }])
+    const savedSettings = JSON.parse(
+      await readFile(path.join(fixture.dataPath, 'settings.json'), 'utf8'),
+    )
+    expect(savedSettings.remote.direct.listen).toEqual([{ interface: 'lo' }])
+    const savedListenCopy = JSON.parse(
+      await readFile(path.join(fixture.dataPath, 'direct-listen.json'), 'utf8'),
+    )
+    expect(savedListenCopy.listen).toEqual([{ interface: 'lo' }])
+  })
+
+  it('rejects live proxy.set when settings.json comes from a newer version and leaves the file untouched', async () => {
+    const fixture = await createDaemonFixture()
+    await mkdir(fixture.dataPath, { recursive: true, mode: 0o700 })
+    const settingsPath = path.join(fixture.dataPath, 'settings.json')
+    const newerContent = JSON.stringify({ version: 999, proxy: { mode: 'off' } })
+    await writeFile(settingsPath, newerContent, 'utf8')
+
+    let liveSetError: unknown = null
+    vi.spyOn(AgentFolders.prototype, 'moveCreatedAgents').mockImplementationOnce(async () => {
+      liveSetError = await callControl(
+        fixture.controlSocket,
+        'proxy.set',
+        { proxy: { mode: 'environment' } },
+        5000,
+      ).catch((error: unknown) => error)
+      throw new Error('seen enough')
+    })
+
+    await expect(
+      startDaemon({
+        dataPath: fixture.dataPath,
+        controlSocket: fixture.controlSocket,
+        version: '0.1.0-test',
+        bundleDir: fixture.dataPath,
+        env: { XDG_RUNTIME_DIR: fixture.xdgRun },
+        debug: false,
+      }),
+    ).rejects.toThrow('seen enough')
+
+    expect(liveSetError).toMatchObject({
+      code: 'unavailable',
+      message: expect.stringMatching(/newer version/i),
+    })
+    expect(await readFile(settingsPath, 'utf8')).toBe(newerContent)
   })
 })
 

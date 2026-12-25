@@ -2554,6 +2554,27 @@ describe('structured diff protocol guards', () => {
           { oldStart: 4, newStart: 4, oldText: 'd\ne\n', newText: 'd\nE\n' },
         ],
       },
+      {
+        type: 'diff',
+        path: 'unknown-create.ts',
+        oldText: null,
+        newText: 'const x = 1\n',
+        beforeUnknown: true,
+      },
+      {
+        type: 'diff',
+        path: 'crlf.ts',
+        oldText: 'a\nb\n',
+        newText: 'a\nc\n',
+        oldEol: 'crlf',
+      },
+      {
+        type: 'diff',
+        path: 'mixed.ts',
+        oldText: 'a\nb\nc\n',
+        newText: 'a\nB\nc\n',
+        oldEol: '1c1l1c',
+      },
     ]
 
     for (const diff of validDiffs) {
@@ -2564,6 +2585,12 @@ describe('structured diff protocol guards', () => {
 
   it('rejects malformed structured diff fields, partial ranges, and invalid hunk arrays', () => {
     const invalidDiffs: unknown[] = [
+      // beforeUnknown and oldEol constraints
+      { type: 'diff', path: 'a.ts', oldText: null, newText: 'b\n', beforeUnknown: false },
+      { type: 'diff', path: 'a.ts', oldText: 'a\n', newText: 'b\n', beforeUnknown: true },
+      { type: 'diff', path: 'a.ts', oldText: null, newText: 'b\n', oldEol: 'crlf' },
+      { type: 'diff', path: 'a.ts', oldText: 'a\n', newText: 'b\n', oldEol: 'invalid' },
+      { type: 'diff', path: 'a.ts', oldText: 'a\n', newText: 'b\n', oldEol: '0c' },
       // 单 Hunk 缺对、非法行号或 oldText 为 null
       { type: 'diff', path: 'a.ts', oldText: 'a\n', newText: 'b\n', oldStart: 5 },
       { type: 'diff', path: 'a.ts', oldText: 'a\n', newText: 'b\n', newStart: 5 },

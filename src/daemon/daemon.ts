@@ -32,9 +32,8 @@ import { matchLocale, resolveLocale } from '@shared/locale'
 import type { MarketAccount, MarketCall } from '@shared/market-publish'
 import { parsePluginSyncBackendId } from '@shared/plugin-sync'
 import { PLUGIN_THEMES_FILE } from '@shared/plugin-themes'
-import { addressKey, MAX_OWN_ADDRESSES, parsePort } from '@shared/remote/address'
+import { addressKey, MAX_OWN_ADDRESSES } from '@shared/remote/address'
 import { deviceId } from '@shared/remote/device'
-import { parseListenWords, type DirectListen } from '@shared/remote/listen'
 import { normalizeHostDisplayName } from '@shared/remote/hosts'
 import { PUSH_URL, PUSH_URL_ENV, pushUrlFrom } from '@shared/remote/push'
 import {
@@ -49,7 +48,6 @@ import {
 import {
   RELAY_LINK_ENV,
   RELAY_LINKS_ENV,
-  RELAY_MODE_ENV,
   parseRelayLink,
   type AddOwnRelayInput,
   type OwnRelayCheck,
@@ -152,7 +150,8 @@ import {
   proxiedFetch,
   validateDaemonCustomProxy,
 } from './proxy'
-import { buildProxyReport } from './proxy-cli'
+import { buildLiveProxyReport } from './proxy-cli'
+import { applyDaemonEnvSettings } from './env-settings'
 import { createDaemonNativePlugins, type DaemonNativePlugins } from './native-plugins'
 import { keyPath, logFolderPath } from './paths'
 import { buildDaemonStartupSummary, type DaemonStartupSummary } from './run-output'
@@ -170,40 +169,13 @@ const log = createLogger('daemon')
 /** Set in the service's environment, so the daemon can say it runs as one. */
 export const SERVICE_ENV = 'KETTU_DAEMON_SERVICE'
 
-/** Names the direct connections' port at every start, in place of the one picked on the first. */
-export const DIRECT_PORT_ENV = 'KETTU_DIRECT_PORT'
-
-/** Names where direct connections listen at every start: `all`, or interfaces and addresses. */
-export const DIRECT_LISTEN_ENV = 'KETTU_DIRECT_LISTEN'
-
-/**
- * Reads `KETTU_DIRECT_LISTEN`; null when it is not as it should be. Someone meant to restrict it
- * then, so the daemon listens nowhere rather than everywhere.
- */
-export function parseListenEnv(text: string): { listen: DirectListen } | null {
-  return parseListenWords(text.split(',').filter((word) => word.trim() !== ''))
-}
-
-/** Opts in to letting paired web clients manage relays, discovery, and device pairing at start. */
-export const WEB_REMOTE_ADMIN_ENV = 'KETTU_WEB_REMOTE_ADMIN'
-
-/** Parses a boolean daemon environment variable (`1`/`true`/`yes`/`on` or `0`/`false`/`no`/`off`). */
-export function parseWebAdminEnv(raw: string): boolean | null {
-  switch (raw.trim().toLowerCase()) {
-    case '1':
-    case 'true':
-    case 'yes':
-    case 'on':
-      return true
-    case '0':
-    case 'false':
-    case 'no':
-    case 'off':
-      return false
-    default:
-      return null
-  }
-}
+export {
+  DIRECT_LISTEN_ENV,
+  DIRECT_PORT_ENV,
+  parseListenEnv,
+  parseWebAdminEnv,
+  WEB_REMOTE_ADMIN_ENV,
+} from './env-settings'
 
 /** How long `kettu verbose on` keeps the detailed records on, as the app's switch. */
 const VERBOSE_MS = 24 * 60 * 60 * 1000
@@ -665,6 +637,8 @@ export async function startDaemon(options: DaemonOptions): Promise<RunningDaemon
       if (slots.length === 0) {
         throw new ControlError('invalid_params', 'At least one relay target is required')
       }
+      const blocked = settings.cannotSaveReason
+      if (blocked) throw new ControlError('unavailable', blocked)
       try {
         settings.reorderRelays(slots)
       } catch (error) {
@@ -679,6 +653,8 @@ export async function startDaemon(options: DaemonOptions): Promise<RunningDaemon
       if (!isRelayRoutingMode(mode)) {
         throw new ControlError('invalid_params', 'Relay mode must be "priority" or "auto"')
       }
+      const blocked = settings.cannotSaveReason
+      if (blocked) throw new ControlError('unavailable', blocked)
       try {
         settings.setRelayMode(mode)
       } catch (error) {
@@ -725,7 +701,14 @@ export async function startDaemon(options: DaemonOptions): Promise<RunningDaemon
       if (problem) throw new ControlError('invalid_params', problem)
       changeSettings({ proxy })
       syncProcessProxy()
-      await settings.flush()
+      try {
+        await settings.flush()
+      } catch (error) {
+        throw new ControlError(
+          'unavailable',
+          `Could not save settings.json: ${error instanceof Error ? error.message : String(error)}`,
+        )
+      }
       return proxyReport()
     },
     'report.build': async ({ request }) =>
@@ -791,7 +774,14 @@ export async function startDaemon(options: DaemonOptions): Promise<RunningDaemon
     'agents.cli.set': async ({ enabled }) => {
       starting()
       changeSettings({ cli: { agents: { enabled } } })
-      await settings.flush()
+      try {
+        await settings.flush()
+      } catch (error) {
+        throw new ControlError(
+          'unavailable',
+          `Could not save settings.json: ${error instanceof Error ? error.message : String(error)}`,
+        )
+      }
       return resolveCliAgentsSettings(settings.get().cli?.agents)
     },
     'sync.status': () => runSyncAction((service) => service.getState()),
@@ -891,46 +881,7 @@ export async function startDaemon(options: DaemonOptions): Promise<RunningDaemon
     identity = await loadHostKey(options.dataPath, (message) => log.warn(message))
     settings = await SettingsStore.load(options.dataPath)
     settingsToFlush = settings
-    // A container publishes a port chosen before it starts, which a random one cannot be.
-    const wantedPort = options.env[DIRECT_PORT_ENV]?.trim()
-    if (wantedPort) {
-      const port = parsePort(wantedPort)
-      if (port === null) {
-        log.error(`${DIRECT_PORT_ENV} must be a port from 1024 to 65535; it is ignored`)
-      } else if (port !== settings.get().remote.direct.port) {
-        settings.update({ remote: { direct: { port } } })
-      }
-    }
-    const wantedListen = options.env[DIRECT_LISTEN_ENV]?.trim()
-    if (wantedListen) {
-      const parsed = parseListenEnv(wantedListen)
-      if (!parsed) {
-        log.error(
-          `${DIRECT_LISTEN_ENV} must be all, or names of interfaces and IP addresses separated ` +
-            'by commas; direct connections do not listen until it is',
-        )
-      }
-      settings.update({ remote: { direct: { listen: parsed ? parsed.listen : [] } } })
-    }
-    const wantedWebAdmin = options.env[WEB_REMOTE_ADMIN_ENV]?.trim()
-    if (wantedWebAdmin) {
-      const enabled = parseWebAdminEnv(wantedWebAdmin)
-      if (enabled === null) {
-        log.error(`${WEB_REMOTE_ADMIN_ENV} must be on/off or 1/0; it is ignored`)
-      } else if (enabled !== settings.get().remote.webRemoteAdmin) {
-        settings.update({ remote: { webRemoteAdmin: enabled } })
-      }
-    }
-    const wantedRelayMode = options.env[RELAY_MODE_ENV]?.trim().toLowerCase()
-    if (wantedRelayMode) {
-      if (isRelayRoutingMode(wantedRelayMode)) {
-        if (wantedRelayMode !== settings.get().remote.relayMode) {
-          settings.setRelayMode(wantedRelayMode)
-        }
-      } else {
-        log.error(`${RELAY_MODE_ENV} must be priority or auto; it is ignored`)
-      }
-    }
+    applyDaemonEnvSettings(settings, options.env, log)
     sshPort = await readSshPort(options.dataPath)
     const skippedUpdate = await readSkippedUpdate(options.dataPath)
     // The daemon always serves devices; the first run picks the direct connections' port, which
@@ -2068,12 +2019,13 @@ export async function startDaemon(options: DaemonOptions): Promise<RunningDaemon
   }
 
   function proxyReport(): ProxyReport {
-    const current = settings.get()
-    return buildProxyReport(current.proxy, options.env, ownRelayBypassUrls(current), true)
+    return buildLiveProxyReport(settings, options.env)
   }
 
   /** Applies a change to the settings, refused with the store's reason when it is not valid. */
   function changeSettings(patch: unknown): void {
+    const blocked = settings.cannotSaveReason
+    if (blocked) throw new ControlError('unavailable', blocked)
     try {
       settings.update(patch)
     } catch (error) {

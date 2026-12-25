@@ -4,12 +4,14 @@
 import os from 'node:os'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
+import { crlfToLf, encodeOldEol } from '@shared/diff-hunks'
 import type { LastRequest } from '@shared/model-requests'
 import { addSpeedSample, latestTime, timeRequest } from '@shared/output-speed'
 import type { Platform } from '@shared/platform'
 import {
   cutToolOutput,
   trimToolOutputDelta,
+  type DiffContent,
   type SessionUsage,
   type SessionUsageCost,
   type ThreadEntry,
@@ -333,19 +335,31 @@ export function toolFacts(name: string, args: unknown, cwd: string): ToolFacts {
     case 'write': {
       const facts = at('edit', shown ? t('dsh.tool.write', { path: shown }) : t('dsh.tool.edit'))
       if (file && typeof input.content === 'string') {
-        facts.content = [{ type: 'diff', path: file, oldText: null, newText: toLf(input.content) }]
+        facts.content = [
+          {
+            type: 'diff',
+            path: file,
+            oldText: null,
+            newText: crlfToLf(input.content),
+            beforeUnknown: true,
+          },
+        ]
       }
       return facts
     }
     case 'edit': {
       const facts = at('edit', shown ? t('dsh.tool.editFile', { path: shown }) : t('dsh.tool.edit'))
       if (file) {
-        facts.content = editsOf(input).map((edit) => ({
-          type: 'diff',
-          path: file,
-          oldText: toLf(edit.oldText),
-          newText: toLf(edit.newText),
-        }))
+        facts.content = editsOf(input).map((edit) => {
+          const oldEol = encodeOldEol(edit.oldText)
+          return {
+            type: 'diff',
+            path: file,
+            oldText: crlfToLf(edit.oldText),
+            newText: crlfToLf(edit.newText),
+            ...(oldEol ? { oldEol } : {}),
+          }
+        })
       }
       return facts
     }
@@ -466,9 +480,7 @@ function resultContent(
   if (name === 'write' && file) {
     const content = record(args).content
     if (typeof content !== 'string') return [...shown]
-    return [
-      { type: 'diff', path: file, oldText: heldBefore(before, content), newText: toLf(content) },
-    ]
+    return [writeDiff(file, before, content)]
   }
   const pictures = images(blocks)
   if (text === '') return pictures
@@ -1726,21 +1738,39 @@ export class SessionMapper {
 }
 
 /**
- * The text a `write` call's file held before it, or null to show only what it wrote: for a new
- * file, when nobody read the file in time, and when what was read is what the call wrote, which a
- * read that came after the call also finds.
+ * Builds a `write` call's diff keeping three before-states distinct:
+ * - `before === null`: confirmed absent before the call (`oldText: null`, safe to delete on undo);
+ * - `before === undefined`: unknown prior state (`oldText: null, beforeUnknown: true`, never delete);
+ * - `typeof before === 'string'`: confirmed existing file, retaining its text and original EOL map
+ *   even when the written text matches (no-op edit rather than file creation).
  */
-function heldBefore(before: string | null | undefined, written: string): string | null {
-  if (before === undefined || before === null) return null
-  const text = toLf(before)
-  return text === toLf(written) ? null : text
+function writeDiff(
+  filePath: string,
+  before: string | null | undefined,
+  written: string,
+): DiffContent {
+  const newText = crlfToLf(written)
+  if (before === null) {
+    return { type: 'diff', path: filePath, oldText: null, newText }
+  }
+  if (before === undefined) {
+    return { type: 'diff', path: filePath, oldText: null, newText, beforeUnknown: true }
+  }
+  const oldEol = encodeOldEol(before)
+  return {
+    type: 'diff',
+    path: filePath,
+    oldText: crlfToLf(before),
+    newText,
+    ...(oldEol ? { oldEol } : {}),
+  }
 }
 
 /** A `write` call's diff with the text its file held before, once that is known. */
 function writeBefore(content: ToolContent[], before: string | null | undefined): ToolContent[] {
   return content.map((item) =>
     item.type === 'diff' && item.oldText === null
-      ? { ...item, oldText: heldBefore(before, item.newText) }
+      ? writeDiff(item.path, before, item.newText)
       : item,
   )
 }

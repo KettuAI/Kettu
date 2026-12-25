@@ -172,6 +172,25 @@ export class HostMutationQueue<T> {
     this.options.onPendingChange?.(hostKey, itemId, buildPendingCounts(item.pending))
   }
 
+  private safeProjectAndNotify(hostKey: string, itemId: string, item: ItemState<T>): void {
+    try {
+      const projected = this.project(item)
+      if (projected !== undefined) {
+        this.options.onStateChange(hostKey, itemId, projected)
+      }
+    } catch {
+      // Projection and state listeners must not abort queue settlement or drop pending entries.
+    }
+  }
+
+  private safeEmitPending(hostKey: string, itemId: string, item: ItemState<T>): void {
+    try {
+      this.emitPending(hostKey, itemId, item)
+    } catch {
+      // Pending-count listeners must not abort queue settlement or drop pending entries.
+    }
+  }
+
   enqueue(hostKey: string, itemId: string, task: QueuedMutation<T>): Promise<T> {
     const host = this.getOrCreateHost(hostKey)
     const item = this.getOrCreateItem(host, itemId)
@@ -192,11 +211,8 @@ export class HostMutationQueue<T> {
       })
       item.mutationEpoch++
 
-      const projected = this.project(item)
-      if (projected !== undefined) {
-        this.options.onStateChange(hostKey, itemId, projected)
-      }
-      this.emitPending(hostKey, itemId, item)
+      this.safeProjectAndNotify(hostKey, itemId, item)
+      this.safeEmitPending(hostKey, itemId, item)
 
       if (!item.draining) {
         void this.drain(hostKey, itemId, item)
@@ -211,34 +227,37 @@ export class HostMutationQueue<T> {
         const head = item.pending[0]!
         const base = item.confirmed
         const startRemovedEpoch = item.removedEpoch
+        let succeeded = false
+        let confirmedNext!: T
+        let executeError: unknown
         try {
-          const confirmedNext = await head.execute(base)
-          item.pending.shift()
-          item.mutationEpoch++
+          confirmedNext = await head.execute(base)
+          succeeded = true
+        } catch (error) {
+          executeError = error
+        }
+        item.pending.shift()
+        item.mutationEpoch++
+        if (succeeded) {
           if (item.removedEpoch === startRemovedEpoch) {
             item.confirmed = confirmedNext
-            const projected = this.project(item)
-            if (projected !== undefined) {
-              this.options.onStateChange(hostKey, itemId, projected)
-            }
+            this.safeProjectAndNotify(hostKey, itemId, item)
           }
-          this.emitPending(hostKey, itemId, item)
+          this.safeEmitPending(hostKey, itemId, item)
           head.resolve(confirmedNext)
-        } catch (error) {
-          item.pending.shift()
-          item.mutationEpoch++
+        } else {
           if (item.removedEpoch === startRemovedEpoch) {
-            const projected = this.project(item)
-            if (projected !== undefined) {
-              this.options.onStateChange(hostKey, itemId, projected)
-            }
+            this.safeProjectAndNotify(hostKey, itemId, item)
           }
-          this.emitPending(hostKey, itemId, item)
-          head.reject(error)
+          this.safeEmitPending(hostKey, itemId, item)
+          head.reject(executeError)
         }
       }
     } finally {
       item.draining = false
+      if (item.pending.length > 0) {
+        void this.drain(hostKey, itemId, item)
+      }
     }
   }
 

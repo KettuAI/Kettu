@@ -228,25 +228,47 @@ describe('tool calls', () => {
     })
   })
 
-  it('show a write as a new file while nobody read what it replaced', () => {
+  it('marks a write as beforeUnknown while nobody read what it replaced, and clean when confirmed absent', () => {
     expect(entries[3]).toMatchObject({
       toolKind: 'edit',
       title: "Write file 'out.txt'",
       content: [
+        {
+          type: 'diff',
+          path: '/work/app/out.txt',
+          oldText: null,
+          newText: 'made by pi\n',
+          beforeUnknown: true,
+        },
+      ],
+    })
+    const call = 'call_96ddf24f0313431db56cca5b'
+    const confirmedNew = run(tools, { before: { [call]: null } }).entries[3]
+    expect(confirmedNew).toMatchObject({
+      content: [
         { type: 'diff', path: '/work/app/out.txt', oldText: null, newText: 'made by pi\n' },
       ],
     })
+    if (confirmedNew?.kind === 'tool' && confirmedNew.content[0]?.type === 'diff') {
+      expect(confirmedNew.content[0].beforeUnknown).toBeUndefined()
+    }
   })
 
-  it('show a write against the text its file held before', () => {
+  it('show a write against the text its file held before, keeping unchanged writes as no-op edits', () => {
     const call = 'call_96ddf24f0313431db56cca5b'
     const withBefore = run(tools, { before: { [call]: 'older\n' } }).entries[3]
     expect(withBefore).toMatchObject({
       content: [{ type: 'diff', oldText: 'older\n', newText: 'made by pi\n' }],
     })
-    // What a late read finds is what the call wrote, which says nothing of the file before.
+    const withCrlf = run(tools, { before: { [call]: 'older\r\n' } }).entries[3]
+    expect(withCrlf).toMatchObject({
+      content: [{ type: 'diff', oldText: 'older\n', newText: 'made by pi\n', oldEol: 'crlf' }],
+    })
+    // An unchanged write to an existing file must never turn into oldText: null (which undo deletes).
     const sameAsWritten = run(tools, { before: { [call]: 'made by pi\n' } }).entries[3]
-    expect(sameAsWritten).toMatchObject({ content: [{ type: 'diff', oldText: null }] })
+    expect(sameAsWritten).toMatchObject({
+      content: [{ type: 'diff', oldText: 'made by pi\n', newText: 'made by pi\n' }],
+    })
   })
 
   it('show a command with its output fenced', () => {

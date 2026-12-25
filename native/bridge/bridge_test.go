@@ -808,3 +808,448 @@ func TestGoldenCodexResponsesToAnthropic(t *testing.T) {
 		t.Fatalf("translated Responses SSE missing expected output: %s", string(body))
 	}
 }
+
+func TestUpstreamRedirectSameOriginPreservesAuthAndBody(t *testing.T) {
+	var mu sync.Mutex
+	var gotAuth, gotCustom, gotBody string
+
+	var upstream *httptest.Server
+	upstream = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/v1/chat/completions":
+			http.Redirect(w, r, upstream.URL+"/v2/chat/completions", http.StatusTemporaryRedirect)
+		case "/v2/chat/completions":
+			b, _ := io.ReadAll(r.Body)
+			mu.Lock()
+			gotAuth = r.Header.Get("Authorization")
+			gotCustom = r.Header.Get("X-Tenant-Header")
+			gotBody = string(b)
+			mu.Unlock()
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{"id":"chatcmpl-1","object":"chat.completion","model":"test","choices":[{"index":0,"message":{"role":"assistant","content":"ok"},"finish_reason":"stop"}]}`))
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer upstream.Close()
+
+	store := newLeaseStore()
+	transports := newTransportPool()
+	defer transports.CloseIdleConnections()
+	srv := httptest.NewServer(newBridgeServer(store, transports, nil))
+	defer srv.Close()
+
+	store.Set(Lease{
+		Token:            "tok-same-origin",
+		UpstreamURL:      upstream.URL + "/v1",
+		AgentProtocol:    "openai",
+		UpstreamProtocol: "openai",
+		AuthKind:         "bearer",
+		APIKey:           "fake-same-origin-key",
+		Headers:          map[string]string{"X-Tenant-Header": "tenant-1"},
+	})
+
+	req, _ := http.NewRequest(http.MethodPost, srv.URL+"/v1/chat/completions", strings.NewReader(`{"model":"test","messages":[{"role":"user","content":"ping"}]}`))
+	req.Header.Set("Authorization", "Bearer tok-same-origin")
+	req.Header.Set("Content-Type", "application/json")
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatalf("same-origin redirect request failed: %v", err)
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		body, _ := io.ReadAll(resp.Body)
+		t.Fatalf("want 200, got %d: %s", resp.StatusCode, string(body))
+	}
+
+	mu.Lock()
+	defer mu.Unlock()
+	if gotAuth != "Bearer fake-same-origin-key" {
+		t.Fatalf("same-origin redirect dropped Authorization: got %q", gotAuth)
+	}
+	if gotCustom != "tenant-1" {
+		t.Fatalf("same-origin redirect dropped custom header: got %q", gotCustom)
+	}
+	if !strings.Contains(gotBody, `"ping"`) {
+		t.Fatalf("same-origin 307 redirect dropped body: got %q", gotBody)
+	}
+}
+
+func TestUpstreamRedirectCrossOriginStripsCredentialsAndBlocksBody(t *testing.T) {
+	var mu sync.Mutex
+	var targetHits int
+	var lastHeaders http.Header
+	var lastMethod string
+	var lastBody string
+
+	target := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		b, _ := io.ReadAll(r.Body)
+		mu.Lock()
+		targetHits++
+		lastHeaders = r.Header.Clone()
+		lastMethod = r.Method
+		lastBody = string(b)
+		mu.Unlock()
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"data":[]}`))
+	}))
+	defer target.Close()
+
+	var redirectStatus int
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		code := redirectStatus
+		mu.Unlock()
+		http.Redirect(w, r, target.URL+"/landed", code)
+	}))
+	defer upstream.Close()
+
+	store := newLeaseStore()
+	transports := newTransportPool()
+	defer transports.CloseIdleConnections()
+	srv := httptest.NewServer(newBridgeServer(store, transports, nil))
+	defer srv.Close()
+
+	cases := []struct {
+		name             string
+		upstreamProtocol string
+		authKind         string
+		apiKey           string
+	}{
+		{"bearer", "openai", "bearer", "fake-bearer-key"},
+		{"x-api-key", "claude", "x-api-key", "fake-x-api-key"},
+		{"gemini", "gemini", "none", "fake-goog-key"},
+	}
+
+	for _, tc := range cases {
+		t.Run("models_302_"+tc.name, func(t *testing.T) {
+			mu.Lock()
+			redirectStatus = http.StatusFound
+			targetHits = 0
+			lastHeaders = nil
+			lastBody = ""
+			mu.Unlock()
+
+			tok := "tok-models-" + tc.name
+			store.Set(Lease{
+				Token:            tok,
+				UpstreamURL:      upstream.URL + "/v1",
+				AgentProtocol:    tc.upstreamProtocol,
+				UpstreamProtocol: tc.upstreamProtocol,
+				AuthKind:         tc.authKind,
+				APIKey:           tc.apiKey,
+				Headers: map[string]string{
+					"api-key":         "fake-alt-key",
+					"Cookie":          "sid=fake-cookie",
+					"X-Custom-Secret": "fake-custom-val",
+				},
+			})
+
+			req, _ := http.NewRequest(http.MethodGet, srv.URL+"/v1/models", nil)
+			req.Header.Set("Authorization", "Bearer "+tok)
+			resp, err := http.DefaultClient.Do(req)
+			if err != nil {
+				t.Fatalf("models request failed: %v", err)
+			}
+			_, _ = io.ReadAll(resp.Body)
+			resp.Body.Close()
+
+			mu.Lock()
+			hits := targetHits
+			hdrs := lastHeaders
+			mu.Unlock()
+			if hits != 1 {
+				t.Fatalf("expected target to receive 1 GET request, got %d", hits)
+			}
+			for _, h := range []string{"Authorization", "x-api-key", "x-goog-api-key", "api-key", "Cookie", "X-Custom-Secret"} {
+				if v := hdrs.Get(h); v != "" {
+					t.Fatalf("cross-origin redirect kept header %s=%q", h, v)
+				}
+			}
+		})
+	}
+
+	// POST + 302 turns into bodyless GET and carries no credentials or body.
+	t.Run("inference_302_no_credentials_no_body", func(t *testing.T) {
+		mu.Lock()
+		redirectStatus = http.StatusFound
+		targetHits = 0
+		lastHeaders = nil
+		lastMethod = ""
+		lastBody = ""
+		mu.Unlock()
+
+		store.Set(Lease{
+			Token:            "tok-post-302",
+			UpstreamURL:      upstream.URL + "/v1",
+			AgentProtocol:    "openai",
+			UpstreamProtocol: "openai",
+			AuthKind:         "bearer",
+			APIKey:           "fake-post-key",
+			Headers:          map[string]string{"X-Custom-Secret": "fake-custom-val"},
+		})
+
+		req, _ := http.NewRequest(http.MethodPost, srv.URL+"/v1/chat/completions", strings.NewReader(`{"model":"test","messages":[{"role":"user","content":"private prompt"}]}`))
+		req.Header.Set("Authorization", "Bearer tok-post-302")
+		req.Header.Set("Content-Type", "application/json")
+		resp, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatalf("post 302 failed: %v", err)
+		}
+		_, _ = io.ReadAll(resp.Body)
+		resp.Body.Close()
+
+		mu.Lock()
+		hits, method, body, hdrs := targetHits, lastMethod, lastBody, lastHeaders
+		mu.Unlock()
+		if hits != 1 || method != http.MethodGet || body != "" {
+			t.Fatalf("unexpected 302 follow: hits=%d method=%q body=%q", hits, method, body)
+		}
+		for _, h := range []string{"Authorization", "X-Custom-Secret"} {
+			if v := hdrs.Get(h); v != "" {
+				t.Fatalf("cross-origin 302 kept header %s=%q", h, v)
+			}
+		}
+	})
+
+	// POST + 307/308 across origins must not resend the request body or credentials.
+	for _, code := range []int{http.StatusTemporaryRedirect, http.StatusPermanentRedirect} {
+		t.Run(http.StatusText(code)+"_blocks_body", func(t *testing.T) {
+			mu.Lock()
+			redirectStatus = code
+			targetHits = 0
+			mu.Unlock()
+
+			store.Set(Lease{
+				Token:            "tok-post-307",
+				UpstreamURL:      upstream.URL + "/v1",
+				AgentProtocol:    "claude",
+				UpstreamProtocol: "claude",
+				AuthKind:         "x-api-key",
+				APIKey:           "fake-claude-key",
+				Headers:          map[string]string{"X-Custom-Secret": "fake-custom-val"},
+			})
+
+			req, _ := http.NewRequest(http.MethodPost, srv.URL+"/v1/messages", strings.NewReader(`{"model":"claude","max_tokens":16,"messages":[{"role":"user","content":"private prompt"}]}`))
+			req.Header.Set("Authorization", "Bearer tok-post-307")
+			req.Header.Set("Content-Type", "application/json")
+			resp, err := http.DefaultClient.Do(req)
+			if err != nil {
+				t.Fatalf("post %d failed: %v", code, err)
+			}
+			_, _ = io.ReadAll(resp.Body)
+			resp.Body.Close()
+
+			if resp.StatusCode != http.StatusBadGateway {
+				t.Fatalf("want 502 on cross-origin %d with body, got %d", code, resp.StatusCode)
+			}
+			mu.Lock()
+			hits := targetHits
+			mu.Unlock()
+			if hits != 0 {
+				t.Fatalf("cross-origin %d with body reached target %d times", code, hits)
+			}
+		})
+	}
+
+	// count_tokens with 307 across origins must not forward body or credentials.
+	t.Run("count_tokens_307_blocks_body", func(t *testing.T) {
+		mu.Lock()
+		redirectStatus = http.StatusTemporaryRedirect
+		targetHits = 0
+		mu.Unlock()
+
+		store.Set(Lease{
+			Token:            "tok-count-307",
+			UpstreamURL:      upstream.URL + "/v1",
+			AgentProtocol:    "claude",
+			UpstreamProtocol: "claude",
+			AuthKind:         "x-api-key",
+			APIKey:           "fake-count-key",
+		})
+
+		req, _ := http.NewRequest(http.MethodPost, srv.URL+"/v1/messages/count_tokens", strings.NewReader(`{"model":"claude","messages":[{"role":"user","content":"private prompt"}]}`))
+		req.Header.Set("Authorization", "Bearer tok-count-307")
+		req.Header.Set("Content-Type", "application/json")
+		resp, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatalf("count_tokens 307 failed: %v", err)
+		}
+		_, _ = io.ReadAll(resp.Body)
+		resp.Body.Close()
+
+		mu.Lock()
+		hits := targetHits
+		mu.Unlock()
+		if hits != 0 {
+			t.Fatalf("cross-origin 307 count_tokens reached target %d times", hits)
+		}
+	})
+}
+
+func TestUpstreamRedirectHTTPSDowngradeStripsCredentialsAndBlocksBody(t *testing.T) {
+	var mu sync.Mutex
+	var plainHits int
+	var lastHeaders http.Header
+
+	plainTarget := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		plainHits++
+		lastHeaders = r.Header.Clone()
+		mu.Unlock()
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"data":[]}`))
+	}))
+	defer plainTarget.Close()
+
+	var redirectStatus int
+	tlsUpstream := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		code := redirectStatus
+		mu.Unlock()
+		http.Redirect(w, r, plainTarget.URL+"/downgraded", code)
+	}))
+	defer tlsUpstream.Close()
+
+	store := newLeaseStore()
+	transports := newTransportPool()
+	defer transports.CloseIdleConnections()
+	if tr, ok := tlsUpstream.Client().Transport.(*http.Transport); ok && tr.TLSClientConfig != nil {
+		transports.direct.TLSClientConfig = tr.TLSClientConfig.Clone()
+	}
+	srv := httptest.NewServer(newBridgeServer(store, transports, nil))
+	defer srv.Close()
+
+	store.Set(Lease{
+		Token:            "tok-downgrade",
+		UpstreamURL:      tlsUpstream.URL + "/v1",
+		AgentProtocol:    "openai",
+		UpstreamProtocol: "openai",
+		AuthKind:         "bearer",
+		APIKey:           "fake-tls-key",
+		Headers:          map[string]string{"X-Custom-Auth": "fake-custom-auth"},
+	})
+
+	// GET 302 from https to http strips Authorization and custom headers.
+	mu.Lock()
+	redirectStatus = http.StatusFound
+	plainHits = 0
+	lastHeaders = nil
+	mu.Unlock()
+
+	reqGet, _ := http.NewRequest(http.MethodGet, srv.URL+"/v1/models", nil)
+	reqGet.Header.Set("Authorization", "Bearer tok-downgrade")
+	respGet, err := http.DefaultClient.Do(reqGet)
+	if err != nil {
+		t.Fatalf("downgrade GET failed: %v", err)
+	}
+	_, _ = io.ReadAll(respGet.Body)
+	respGet.Body.Close()
+
+	mu.Lock()
+	hits, hdrs := plainHits, lastHeaders
+	mu.Unlock()
+	if hits != 1 {
+		t.Fatalf("expected 1 GET hit on plain server, got %d", hits)
+	}
+	for _, h := range []string{"Authorization", "X-Custom-Auth"} {
+		if v := hdrs.Get(h); v != "" {
+			t.Fatalf("https->http redirect kept header %s=%q", h, v)
+		}
+	}
+
+	// POST 307 from https to http refuses to resend body.
+	mu.Lock()
+	redirectStatus = http.StatusTemporaryRedirect
+	plainHits = 0
+	mu.Unlock()
+
+	reqPost, _ := http.NewRequest(http.MethodPost, srv.URL+"/v1/chat/completions", strings.NewReader(`{"model":"test","messages":[{"role":"user","content":"private prompt"}]}`))
+	reqPost.Header.Set("Authorization", "Bearer tok-downgrade")
+	reqPost.Header.Set("Content-Type", "application/json")
+	respPost, err := http.DefaultClient.Do(reqPost)
+	if err != nil {
+		t.Fatalf("downgrade POST failed: %v", err)
+	}
+	_, _ = io.ReadAll(respPost.Body)
+	respPost.Body.Close()
+
+	if respPost.StatusCode != http.StatusBadGateway {
+		t.Fatalf("want 502 on https->http 307 with body, got %d", respPost.StatusCode)
+	}
+	mu.Lock()
+	hits = plainHits
+	mu.Unlock()
+	if hits != 0 {
+		t.Fatalf("https->http 307 with body reached plain server %d times", hits)
+	}
+}
+
+func TestUpstreamCheckRedirectSameHostDowngradeAndBounceBack(t *testing.T) {
+	transports := newTransportPool()
+	defer transports.CloseIdleConnections()
+	client, err := transports.Client("", map[string]string{"X-Lease-Token": "fake-lease-tok"})
+	if err != nil {
+		t.Fatalf("Client: %v", err)
+	}
+	if client.CheckRedirect == nil {
+		t.Fatalf("expected CheckRedirect to be configured")
+	}
+
+	// Same host https -> http downgrade on GET strips Authorization and custom lease headers.
+	first, _ := http.NewRequest(http.MethodGet, "https://api.example.test/v1/models", nil)
+	next, _ := http.NewRequest(http.MethodGet, "http://api.example.test/v1/models", nil)
+	next.Header.Set("Authorization", "Bearer fake-key")
+	next.Header.Set("x-api-key", "fake-key")
+	next.Header.Set("x-goog-api-key", "fake-key")
+	next.Header.Set("api-key", "fake-key")
+	next.Header.Set("Cookie", "sid=fake")
+	next.Header.Set("X-Lease-Token", "fake-lease-tok")
+	if err := client.CheckRedirect(next, []*http.Request{first}); err != nil {
+		t.Fatalf("same-host https->http GET should strip headers and allow follow, got err: %v", err)
+	}
+	for _, h := range []string{"Authorization", "x-api-key", "x-goog-api-key", "api-key", "Cookie", "X-Lease-Token"} {
+		if v := next.Header.Get(h); v != "" {
+			t.Fatalf("same-host https->http kept header %s=%q", h, v)
+		}
+	}
+
+	// Subdomain redirect is a different origin and strips credentials.
+	subNext, _ := http.NewRequest(http.MethodGet, "https://sub.api.example.test/v1/models", nil)
+	subNext.Header.Set("Authorization", "Bearer fake-key")
+	subNext.Header.Set("X-Lease-Token", "fake-lease-tok")
+	if err := client.CheckRedirect(subNext, []*http.Request{first}); err != nil {
+		t.Fatalf("subdomain GET error: %v", err)
+	}
+	if subNext.Header.Get("Authorization") != "" || subNext.Header.Get("X-Lease-Token") != "" {
+		t.Fatalf("subdomain redirect kept credentials: %v", subNext.Header)
+	}
+
+	// Same host https -> http downgrade with request body is rejected.
+	postNext, _ := http.NewRequest(http.MethodPost, "http://api.example.test/v1/messages", strings.NewReader(`{"prompt":"hi"}`))
+	if err := client.CheckRedirect(postNext, []*http.Request{first}); err == nil {
+		t.Fatalf("expected same-host https->http redirect with body to be rejected")
+	}
+
+	// Bounce back A -> B -> A must still strip credentials.
+	hopB, _ := http.NewRequest(http.MethodGet, "https://other.example.test/bounce", nil)
+	backA, _ := http.NewRequest(http.MethodGet, "https://api.example.test/v1/models", nil)
+	backA.Header.Set("Authorization", "Bearer fake-key")
+	backA.Header.Set("X-Lease-Token", "fake-lease-tok")
+	if err := client.CheckRedirect(backA, []*http.Request{first, hopB}); err != nil {
+		t.Fatalf("bounce-back GET error: %v", err)
+	}
+	if backA.Header.Get("Authorization") != "" || backA.Header.Get("X-Lease-Token") != "" {
+		t.Fatalf("bounce-back A->B->A kept credentials: %v", backA.Header)
+	}
+
+	// Redirect limit is enforced.
+	via10 := make([]*http.Request, maxUpstreamRedirects)
+	for i := range via10 {
+		via10[i] = first
+	}
+	sameNext, _ := http.NewRequest(http.MethodGet, "https://api.example.test/v2/models", nil)
+	if err := client.CheckRedirect(sameNext, via10); err == nil {
+		t.Fatalf("expected redirect limit error after %d redirects", maxUpstreamRedirects)
+	}
+}

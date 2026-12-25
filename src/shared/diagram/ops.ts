@@ -55,9 +55,14 @@ export function isFlowShape(shape: NodeShape): boolean {
   return shape !== 'note' && shape !== 'text' && shape !== 'lane'
 }
 
-/** Unique node id on `page`. */
-export function nextNodeId(page: Pick<DiagramPage, 'nodes'>, prefix = 'n'): string {
+/** Unique node id on `page`, skipping any `reserved` ids still referenced by undo history. */
+export function nextNodeId(
+  page: Pick<DiagramPage, 'nodes'>,
+  prefix = 'n',
+  reserved?: ReadonlySet<string>,
+): string {
   const taken = new Set(page.nodes.map((node) => node.id))
+  if (reserved) for (const id of reserved) taken.add(id)
   let n = page.nodes.length + 1
   while (taken.has(`${prefix}${n}`)) n++
   return `${prefix}${n}`
@@ -185,6 +190,7 @@ export function addNodeAt(
   shape: NodeShape,
   text: string,
   placement: { center: Point } | { box: Box },
+  reserved?: ReadonlySet<string>,
 ): { page: DiagramPage; node: PlacedNode } {
   const defaults = SHAPE_DEFAULTS[shape]
   let box: Box
@@ -210,7 +216,7 @@ export function addNodeAt(
   }
   const lane = shape === 'lane' ? undefined : laneAtBox(page.nodes, box)?.id
   const node: PlacedNode = {
-    id: nextNodeId(page, shape === 'lane' ? 'lane' : 'n'),
+    id: nextNodeId(page, shape === 'lane' ? 'lane' : 'n', reserved),
     shape,
     text,
     ...(defaults.color !== undefined && { color: defaults.color }),
@@ -229,6 +235,7 @@ export function addConnectedNode(
   shape: NodeShape,
   text: string,
   dropPoint?: Point,
+  reserved?: ReadonlySet<string>,
 ): { page: DiagramPage; node: PlacedNode; edgeKey: string } | null {
   const fromNode = page.nodes.find((n): n is PlacedNode => n.id === fromId && isPlaced(n))
   if (!fromNode) return null
@@ -246,7 +253,7 @@ export function addConnectedNode(
   const box: Box = { x: pos.x, y: pos.y, w: defaults.w, h: defaults.h }
   const lane = shape === 'lane' ? undefined : (laneAtBox(page.nodes, box)?.id ?? undefined)
   const node: PlacedNode = {
-    id: nextNodeId(page),
+    id: nextNodeId(page, 'n', reserved),
     shape,
     text,
     ...(defaults.color !== undefined && { color: defaults.color }),
@@ -523,6 +530,7 @@ export function deleteSelection(
 export function duplicateNodes(
   page: DiagramPage,
   nodeIds: readonly string[],
+  reserved?: ReadonlySet<string>,
 ): { page: DiagramPage; createdIds: string[] } {
   const idMap = new Map<string, string>()
   const created: DiagramNode[] = []
@@ -533,6 +541,7 @@ export function duplicateNodes(
     const nextId = nextNodeId(
       { nodes: [...working.nodes, ...created] },
       node.shape === 'lane' ? 'lane' : 'n',
+      reserved,
     )
     idMap.set(id, nextId)
     created.push({

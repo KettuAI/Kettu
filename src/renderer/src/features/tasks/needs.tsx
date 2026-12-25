@@ -1091,7 +1091,15 @@ function CircuitBreakerCard({
         <div className="flex flex-col gap-1">
           <span>
             {isRounds
-              ? t('circuitBreaker.roundsBody', { rounds: need.rounds, limit: need.limit })
+              ? (need.stoppedRounds ?? 0) > 0
+                ? t('circuitBreaker.roundsBodyWithStopped', {
+                    rounds: need.rounds,
+                    limit: need.limit,
+                    effective:
+                      need.effectiveRounds ?? Math.max(0, need.rounds - (need.stoppedRounds ?? 0)),
+                    stopped: need.stoppedRounds ?? 0,
+                  })
+                : t('circuitBreaker.roundsBody', { rounds: need.rounds, limit: need.limit })
               : t('circuitBreaker.durationBody', {
                   elapsed: runningFor(need.elapsedMs),
                   limit: need.limit,
