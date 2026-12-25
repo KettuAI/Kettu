@@ -24,10 +24,12 @@ import { whollyChanged } from '@shared/artifact-change-walk'
 import type { Box, CanvasPage } from '@shared/canvas-doc'
 import {
   constrainAxis,
+  dominantAxis,
   marqueeRect,
   selectInMarquee,
   snapBox,
   unionBoxes,
+  type SnapAxis,
 } from '@shared/space-geometry'
 import { AgentCursorStyles, AgentPointer } from '@renderer/components/affect/agent-cursors'
 import { Button } from '@renderer/components/affect/button'
@@ -1665,7 +1667,9 @@ export const CanvasEditor = memo(function CanvasEditor({
       const z = camera.current.z
       let rawDx = (sx - held.sx) / z
       let rawDy = (sy - held.sy) / z
+      let snapAxis: SnapAxis = 'both'
       if (event.shiftKey) {
+        snapAxis = dominantAxis(rawDx, rawDy)
         const locked = constrainAxis(rawDx, rawDy)
         rawDx = locked.x
         rawDy = locked.y
@@ -1681,7 +1685,7 @@ export const CanvasEditor = memo(function CanvasEditor({
       if (event.metaKey || event.ctrlKey || held.others.length === 0) {
         renderGuides(guidesRef.current, [])
       } else {
-        const snapped = snapBox(movedBox, held.others, SNAP_SCREEN_PX / z)
+        const snapped = snapBox(movedBox, held.others, SNAP_SCREEN_PX / z, { axis: snapAxis })
         dx = rawDx + snapped.dx
         dy = rawDy + snapped.dy
         renderGuides(guidesRef.current, snapped.guides)
