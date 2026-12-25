@@ -58,15 +58,16 @@ import { Tooltip, TooltipContent, TooltipTrigger } from '@renderer/components/ui
 import { Glyph } from '@renderer/features/shell/glyph'
 import { hostNoticeRoom } from '@renderer/features/shell/host-notice'
 import {
+  flowLaneEdges,
   headOf,
   intoJoin,
-  laneMiddle,
   layoutFlow,
   pathOf,
   type FlowEdge,
   type FlowLayout,
   type FlowMetrics,
 } from '@renderer/features/tasks/flow-layout'
+import { useEdgeLabelSizes } from '@renderer/features/tasks/use-edge-label-sizes'
 import { cn } from '@renderer/lib/utils'
 
 const METRICS: FlowMetrics = {
@@ -88,6 +89,8 @@ const METRICS: FlowMetrics = {
 const MIN_FIT = 0.35
 const MARGIN = 24
 const TOP = 60
+const EDITOR_EDGE_LABEL_CLASS =
+  'max-w-60 truncate rounded-full px-2 py-0.5 text-[calc(10px*var(--ui-scale))] font-medium whitespace-nowrap'
 
 /** The control of the selected step's node that gets the focus back after a change it made. */
 type NodeControl = 'up' | 'down' | 'node'
@@ -236,7 +239,33 @@ function CanvasInner({
     }
   }, [workflow])
 
-  const layout = useMemo(() => (drawn ? layoutFlow(drawn, METRICS) : null), [drawn])
+  const laneEdges = useMemo(() => (drawn ? flowLaneEdges(drawn) : []), [drawn])
+  const labelEntries = useMemo(() => {
+    if (!workflow) return []
+    return laneEdges.flatMap((edge) => {
+      const sourceStep = workflow.steps.find((s) => s.id === edge.from)
+      const outcomeText = edge.outcomes.join(' / ')
+      const limit =
+        sourceStep?.outcomes.find((o) => o.name === edge.outcomes[0])?.limit ??
+        workflow.sendBackLimit
+      const text = edge.back
+        ? `${outcomeText} · ≤${limit}`
+        : edge.to === 'end:dropped'
+          ? outcomeText || null
+          : null
+      return text ? [{ id: edge.id, text }] : []
+    })
+  }, [laneEdges, workflow])
+  const { labelSizeOf, probe: labelProbe } = useEdgeLabelSizes(
+    labelEntries,
+    EDITOR_EDGE_LABEL_CLASS,
+    { fontSize: 10, padX: 16, height: 18, maxWidth: 240 },
+  )
+
+  const layout = useMemo(
+    () => (drawn ? layoutFlow(drawn, METRICS, { labelSizeOf }) : null),
+    [drawn, labelSizeOf],
+  )
 
   const stepMap = useMemo(
     () => new Map(steps.map((s, i) => [s.id, { step: s, index: i }])),
@@ -388,6 +417,7 @@ function CanvasInner({
 
   return (
     <div ref={box} className="relative min-h-0 flex-1 overflow-hidden bg-(--thread-card)">
+      {labelProbe}
       {syntaxError && (
         <div className="pointer-events-none absolute inset-x-3 top-14 z-20 flex justify-center">
           <span className="rounded-full border border-(--danger-border) bg-(--danger-tint) px-3 py-1 text-small font-medium text-danger shadow-(--thread-card-shadow)">
@@ -809,7 +839,7 @@ const EditorEndNode = memo(function EditorEndNode({ data }: NodeProps) {
 const EditorFlowEdge = memo(function EditorFlowEdge({ data }: EdgeProps) {
   const { edge, label, dashed, back } = data as EdgeData
   const { points, dot } = edge.join ? intoJoin(edge.points) : { points: edge.points, dot: null }
-  const [lx, ly] = back ? laneMiddle(edge.points) : edge.label
+  const [lx, ly] = edge.label
   const strokeColor = back ? 'var(--warning)' : 'var(--text-tertiary)'
 
   return (
@@ -840,7 +870,8 @@ const EditorFlowEdge = memo(function EditorFlowEdge({ data }: EdgeProps) {
           <span
             style={{ transform: `translate(${lx}px, ${ly}px) translate(-50%, -50%)` }}
             className={cn(
-              'pointer-events-none absolute rounded-full px-2 py-0.5 text-[calc(10px*var(--ui-scale))] font-medium whitespace-nowrap shadow-(--thread-card-shadow)',
+              'pointer-events-none absolute shadow-(--thread-card-shadow)',
+              EDITOR_EDGE_LABEL_CLASS,
               back ? 'bg-(--warning-tint) text-warning' : 'bg-surface text-secondary',
             )}
           >

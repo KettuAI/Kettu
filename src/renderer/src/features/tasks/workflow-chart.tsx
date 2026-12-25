@@ -28,14 +28,15 @@ import { Glyph } from '@renderer/features/shell/glyph'
 import { listOf, localStepName } from '@renderer/features/session/new-session/workflow-picks'
 import { cn } from '@renderer/lib/utils'
 import {
+  flowLaneEdges,
   headOf,
   intoJoin,
-  laneMiddle,
   layoutFlow,
   pathOf,
   type FlowEdge,
   type FlowMetrics,
 } from './flow-layout'
+import { useEdgeLabelSizes } from './use-edge-label-sizes'
 import { outcomeTitle, whoPicksText } from './model'
 import { Phrase } from './phrase'
 
@@ -65,6 +66,8 @@ const COMPACT_PARALLEL_METRICS: FlowMetrics = {
 }
 
 const MIN_FIT = 0.72
+const CHART_LABEL_CLASS =
+  'max-w-60 truncate rounded px-1 py-0.5 text-[calc(10px*var(--ui-scale))] leading-none whitespace-nowrap'
 
 export interface WorkflowChartProps {
   workflow: Workflow
@@ -119,19 +122,38 @@ export const WorkflowChart = memo(function WorkflowChart({
     [workflow],
   )
 
+  const laneEdges = useMemo(() => flowLaneEdges(drawn), [drawn])
+  const labelEntries = useMemo(
+    () =>
+      laneEdges.flatMap((edge) => {
+        if ((!edge.back && edge.to !== 'end:dropped') || edge.outcomes.length === 0) return []
+        const text = edge.outcomes
+          .map((o) => outcomeTitle(workflow, edge.from, o))
+          .join(t('tasks:or'))
+        return text ? [{ id: edge.id, text }] : []
+      }),
+    [laneEdges, workflow, t],
+  )
+  const { labelSizeOf, probe: labelProbe } = useEdgeLabelSizes(labelEntries, CHART_LABEL_CLASS, {
+    fontSize: 10,
+    padX: 8,
+    height: 14,
+    maxWidth: 240,
+  })
+
   const { layout, metrics } = useMemo(() => {
-    const probe = layoutFlow(drawn, STANDARD_METRICS)
+    const probe = layoutFlow(drawn, STANDARD_METRICS, { labelSizeOf })
     const rowCounts = new Map<number, number>()
     for (const node of probe.nodes) rowCounts.set(node.row, (rowCounts.get(node.row) ?? 0) + 1)
     const maxParallel = Math.max(1, ...rowCounts.values())
     if (maxParallel >= 2 && room > 0 && probe.width > room - 16) {
       return {
-        layout: layoutFlow(drawn, COMPACT_PARALLEL_METRICS),
+        layout: layoutFlow(drawn, COMPACT_PARALLEL_METRICS, { labelSizeOf }),
         metrics: COMPACT_PARALLEL_METRICS,
       }
     }
     return { layout: probe, metrics: STANDARD_METRICS }
-  }, [drawn, room])
+  }, [drawn, labelSizeOf, room])
 
   const fit = room > 0 ? Math.min(1, Math.max(MIN_FIT, (room - 16) / layout.width)) : 1
 
@@ -151,10 +173,11 @@ export const WorkflowChart = memo(function WorkflowChart({
     <div
       ref={box}
       className={cn(
-        'flex max-h-[380px] min-w-0 justify-center overflow-auto scrollbar-gutter-stable rounded-xl bg-(--bg-code-block) bg-[radial-gradient(var(--thread-line-strong)_0.8px,transparent_1px)] bg-size-[14px_14px] px-2 py-2',
+        'relative flex max-h-[380px] min-w-0 justify-center overflow-auto scrollbar-gutter-stable rounded-xl bg-(--bg-code-block) bg-[radial-gradient(var(--thread-line-strong)_0.8px,transparent_1px)] bg-size-[14px_14px] px-2 py-2',
         className,
       )}
     >
+      {labelProbe}
       {room > 0 && (
         <div
           ref={chartRef}
@@ -210,12 +233,13 @@ export const WorkflowChart = memo(function WorkflowChart({
             {layout.edges.map((edge) => {
               const text = labelOf(edge)
               if (!text) return null
-              const [lx, ly] = laneMiddle(edge.points)
+              const [lx, ly] = edge.label
               return (
                 <span
                   key={`lbl:${edge.id}`}
                   className={cn(
-                    'pointer-events-none absolute -translate-x-1/2 -translate-y-1/2 rounded bg-(--bg-code-block) px-1 py-0.5 text-[calc(10px*var(--ui-scale))] leading-none whitespace-nowrap',
+                    'pointer-events-none absolute -translate-x-1/2 -translate-y-1/2 bg-(--bg-code-block)',
+                    CHART_LABEL_CLASS,
                     edge.back ? 'text-warning' : 'text-(--thread-muted)',
                   )}
                   style={{ left: lx, top: ly }}
