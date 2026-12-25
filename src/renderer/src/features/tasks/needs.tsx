@@ -142,9 +142,11 @@ function Needs({
   return (
     <div ref={root} className={className} {...handlers}>
       {shown.map((need, i) => (
-        <AnswerKeyContext key={keys[i]} value={keys[i]!}>
-          <NeedCard view={view} need={need} />
-        </AnswerKeyContext>
+        <div key={keys[i]} data-need-key={needKey(need)}>
+          <AnswerKeyContext value={keys[i]!}>
+            <NeedCard view={view} need={need} />
+          </AnswerKeyContext>
+        </div>
       ))}
     </div>
   )
