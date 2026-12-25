@@ -268,6 +268,7 @@ import type {
   BotHostTarget,
   BotList,
   BotMoveBundle,
+  BotMoveInResult,
   BotPairingCode,
   BotWorkVisibility,
   BotRequest,
@@ -3253,7 +3254,7 @@ export interface HostContract
   // Moves a Bot whose work has finished to another home computer.
   'bots.moveHome': { params: { botId: string; hostId: string }; result: void }
   // From the computer a Bot moves away from: takes the Bot in here.
-  'bots.moveIn': { params: BotMoveBundle; result: BotView }
+  'bots.moveIn': { params: BotMoveBundle; result: BotMoveInResult }
   'bots.archiveDone': { params: { botId: string }; result: { archived: number } }
   /** Dismisses finished or approval-timed-out requests from the Tasks panel without deleting history. */
   'bots.archiveRequests': {

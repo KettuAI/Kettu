@@ -78,6 +78,7 @@ import {
   signInFailedResult,
   parseRemoteOsOutput,
   REMOTE_OS_PROBE_COMMAND,
+  wrapSshCommandWithCwd,
   SshExecAbortedError,
   SshHostKeyMismatchError,
   SshUnverifiedHostError,
@@ -557,9 +558,7 @@ export class SystemSshTransport implements SshTransport {
       kh = await this.prepareKnownHosts(info, runtimeDir)
       checkPreLaunch()
 
-      const fullCommand = options.cwd
-        ? `cd ${quotePosix(options.cwd)} && (${options.command})`
-        : options.command
+      const fullCommand = wrapSshCommandWithCwd(options.command, options.cwd)
 
       const args = [
         ...this.program.args,

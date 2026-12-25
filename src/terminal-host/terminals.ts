@@ -22,15 +22,18 @@ import type {
   TerminalCommand,
   TerminalInfo,
   TerminalParams,
+  TerminalResult,
   TerminalWaitingSource,
 } from '@shared/terminal-host'
 import { newMoves, type ProjectFolderMove } from '@shared/project-move'
 import { MAX_TERMINAL_NAME, TERMINAL_FLOW, terminalName } from '@shared/terminal-host'
+import { stripTerminalReports } from '@shared/terminal-input'
 import { movePath } from '../agent-host/project-move/rule'
 import { BlockFiles } from './command-block'
 import { commandTitle, typedTitle } from './command-title'
 import { TerminalDsrResponder } from './dsr'
 import { DeviceFlow, FlowControl } from './flow'
+import * as lineInput from './line-input'
 import { OutputScanner } from './output-scanner'
 import { looksLikePasswordPrompt, readsPassword, type TtyModes } from './password'
 import { plainTail } from '@shared/terminal-text'
@@ -195,16 +198,6 @@ const PASTED = /\x1b\[200~[\s\S]*?\x1b\[201~/g
 // An agent's command and text are typed as they are; a control character could act as a key.
 // eslint-disable-next-line no-control-regex
 const AGENT_CONTROL = /[\x00-\x08\x0a-\x1f\x7f]/
-// Terminal protocol replies emitted by xterm.js (focus, DSR/CPR, DA, window/OSC/DCS queries),
-// which must not be treated as a user typing a new command.
-/* eslint-disable no-control-regex */
-const TERMINAL_REPORT_SEQ =
-  /\x1b\[(?:[IO]|\??\d+(?:;\d+)*[Rn]|[?>=][\d;]*c|[1-9]\d*(?:;\d+)*t)|\x1b\]\d+;[^\x07\x1b]*(?:\x07|\x1b\\)|\x1bP[^\x1b]*\x1b\\/g
-/* eslint-enable no-control-regex */
-
-function hasUserKeystroke(data: string): boolean {
-  return data.replace(TERMINAL_REPORT_SEQ, '').length > 0
-}
 
 interface Terminal {
   info: TerminalInfo
@@ -271,21 +264,10 @@ interface Terminal {
   lastPasswordCheckKey: string | null
   quietTimer: NodeJS.Timeout | null
   quietSeq: number // bumped by each output, so a password check that output overtook is dropped
-}
-
-/**
- * The terminal's foreground process as a title, or null when it cannot be read. Linux reports
- * argv[0], which may be a path or "-bash"; macOS reports the short process name.
- */
-function foregroundName(pty: PtyProcess | null): string | null {
-  let raw: unknown
-  try {
-    raw = pty?.process
-  } catch {
-    return null
-  }
-  if (typeof raw !== 'string') return null
-  return (raw.split(/[\\/]/).pop() ?? '').replace(/^-/, '')
+  seenByClient: boolean
+  headlessReplied: boolean
+  lineInput: lineInput.UnsubmittedInputTracker
+  ttyModeProbe: lineInput.TtyModeProbeState | null
 }
 
 /**
@@ -547,6 +529,10 @@ export class TerminalManager {
         lastPasswordCheckKey: null,
         quietTimer: null,
         quietSeq: 0,
+        seenByClient: false,
+        headlessReplied: false,
+        lineInput: new lineInput.UnsubmittedInputTracker(),
+        ttyModeProbe: null,
       }
       if (pending) pending.terminal = terminal
       openingTerminal = terminal
@@ -621,21 +607,24 @@ export class TerminalManager {
   }
 
   /** The output so far, current PTY size, and subsequent data events, for `port`. */
-  attach(port: string, id: string): { replay: string; cols: number; rows: number } {
+  attach(port: string, id: string): TerminalResult<'terminals.attach'> {
     const terminal = this.get(id)
     terminal.lastUsedAt = this.now()
     // Exclude `port` while flushing pending bytes into `replay` so a port already subscribed at
     // `create()` does not receive the same chunk both as `terminal.data` and in `replay`.
     this.flush(terminal, port)
+    const replayed = terminal.seenByClient || terminal.headlessReplied
     if (!this.options.isPortOpen || this.options.isPortOpen(port)) {
       terminal.ports.add(port)
       if (this.isDevice(port)) terminal.devices.reset(port)
       this.watchOrphan(terminal)
     }
+    terminal.seenByClient = true
     return {
       replay: terminal.replay.snapshot(),
       cols: terminal.cols,
       rows: terminal.rows,
+      replayed,
     }
   }
 
@@ -660,15 +649,17 @@ export class TerminalManager {
     const now = this.now()
     terminal.lastUsedAt = now
     if (terminal.pending.length > 0) this.flush(terminal)
+    if (this.options.platform !== 'win32') this.refreshInfo(terminal)
     const inTakeover = this.controls.state(id).kind === 'you'
     const isPasswordPrompt =
       terminal.info.waiting === 'password' || this.endsWithPasswordPrompt(terminal)
     if (inTakeover || isPasswordPrompt) {
       terminal.sensitive.recordUserInput(data, { inTakeover, isPasswordPrompt, now })
     }
-    if (!isPasswordPrompt && data !== CTRL_C && hasUserKeystroke(data)) {
+    if (!isPasswordPrompt && data !== CTRL_C && stripTerminalReports(data).length > 0) {
       terminal.commandSource = 'user'
     }
+    lineInput.recordUserTerminalInput(terminal, data, isPasswordPrompt, this.options)
     // User input may trigger a fresh password prompt with identical text (e.g. wrong password retry).
     terminal.lastPasswordCheckKey = null
     if (PASSWORD_END_INPUT.test(data)) {
@@ -747,8 +738,16 @@ export class TerminalManager {
             return failure('failed', 'The text must not contain control characters')
           }
           const data = call.enter ? `${call.text}\r` : call.text
-          return await this.agentAct(call, (terminal) => {
+          return await this.agentAct(call, async (terminal) => {
             if (!terminal.pty) throw new TerminalError('internal', t('terminal.shellExited'))
+            await lineInput.prepareAgentBusyInput(
+              terminal,
+              () => this.refreshInfo(terminal),
+              this.options,
+            )
+            if (!terminal.pty || terminal.info.exitCode !== null) {
+              throw new TerminalError('internal', t('terminal.shellExited'))
+            }
             terminal.lastUsedAt = this.now()
             terminal.commandSource = 'agent'
             terminal.lastPasswordCheckKey = null
@@ -760,6 +759,7 @@ export class TerminalManager {
               this.clearPasswordWaiting(terminal, true)
             }
             this.noteWindowsInput(terminal, data)
+            lineInput.recordAgentTerminalInput(terminal, call.text, call.enter)
             terminal.pty.write(data)
             return { kind: 'terminal', terminal: agentView(terminal) }
           })
@@ -772,6 +772,7 @@ export class TerminalManager {
               return { kind: 'closed' }
             }
             this.clearPasswordWaiting(terminal, true)
+            lineInput.recordTerminalInput(terminal, CTRL_C)
             terminal.pty?.write(CTRL_C)
             return { kind: 'terminal', terminal: agentView(terminal) }
           })
@@ -1039,44 +1040,21 @@ export class TerminalManager {
     name: string | null,
   ): Promise<TerminalCallAnswer> {
     const target = this.owned(call.sessionId, terminalId)
-    if (call.readOnly && target.info.owner === null) {
-      return failure(
-        'not_allowed',
-        "The session plans, so it may only read the user's terminal, not run commands in it",
-      )
-    }
-    if (!target.pty || target.info.exitCode !== null) {
-      return failure(
-        'failed',
-        `Terminal ${terminalId} has exited. Close it with terminal_stop (close: true) or omit terminalId to open a new terminal.`,
-      )
-    }
-    if (target.command !== null) {
-      return failure(
-        'failed',
-        `Terminal ${terminalId} is still starting its previous command. Wait for it or omit terminalId to open another terminal.`,
-      )
-    }
-    if (this.options.platform !== 'win32') {
-      this.refreshInfo(target)
-      if (target.info.busy) {
-        return failure(
-          'failed',
-          `Terminal ${terminalId} is still running "${target.info.title}". Stop it first, pass another terminalId, or omit terminalId to open a new terminal.`,
+    let busy = false
+    if (target.pty && target.info.exitCode === null && target.command === null) {
+      if (this.options.platform !== 'win32') {
+        this.refreshInfo(target)
+        busy = target.info.busy
+      } else if (this.options.windowsProcesses) {
+        const processes = await Promise.resolve(this.options.windowsProcesses()).catch(() => null)
+        busy = Boolean(
+          processes && hasRunningChildProcess(target.pty.pid, processes, target.windowsBackground),
         )
-      }
-    } else if (this.options.windowsProcesses) {
-      const processes = await Promise.resolve(this.options.windowsProcesses()).catch(() => null)
-      if (
-        processes &&
-        hasRunningChildProcess(target.pty.pid, processes, target.windowsBackground)
-      ) {
-        return failure(
-          'failed',
-          `Terminal ${terminalId} is still running "${target.info.title}". Stop it first, pass another terminalId, or omit terminalId to open a new terminal.`,
-        )
+        if (processes && !busy && target.info.busy) target.lineInput.noteIdle()
       }
     }
+    const problem = lineInput.existingTerminalRunProblem(terminalId, target, call.readOnly, busy)
+    if (problem) return failure(problem.code, problem.message)
     return await this.agentAct(
       {
         kind: 'run',
@@ -1085,12 +1063,7 @@ export class TerminalManager {
         readOnly: call.readOnly,
         passwords: call.passwords,
       },
-      (terminal) => {
-        if (!terminal.pty || terminal.info.exitCode !== null) {
-          throw new TerminalError('internal', t('terminal.shellExited'))
-        }
-        return this.executeInExistingTerminal(terminal, call.command, name)
-      },
+      (terminal) => this.executeInExistingTerminal(terminal, call.command, name),
     )
   }
 
@@ -1105,9 +1078,6 @@ export class TerminalManager {
       deadline: this.now() + CONTROL_WAIT_MS,
     })
     try {
-      if (!terminal.pty || terminal.info.exitCode !== null) {
-        throw new TerminalError('internal', t('terminal.shellExited'))
-      }
       return { result: this.executeInExistingTerminal(terminal, command, name, options) }
     } finally {
       end()
@@ -1120,6 +1090,12 @@ export class TerminalManager {
     name: string | null,
     options: { clearAgentNameWhenUnnamed?: boolean } = {},
   ): Extract<TerminalCallAnswer, { result: unknown }>['result'] {
+    if (!terminal.pty || terminal.info.exitCode !== null) {
+      throw new TerminalError('internal', t('terminal.shellExited'))
+    }
+    if (terminal.lineInput.hasUnsubmitted) {
+      throw new TerminalError('internal', lineInput.unsubmittedInputMessage(terminal.info.id))
+    }
     const now = this.now()
     terminal.lastUsedAt = now
     terminal.commandSource = 'agent'
@@ -1186,18 +1162,21 @@ export class TerminalManager {
 
     if (this.options.platform !== 'win32') {
       this.refreshInfo(terminal)
-      if (terminal.info.busy) return false
+      if (terminal.info.busy || terminal.lineInput.hasUnsubmitted) return false
       return terminal.commandCompleted || quietLongEnough
     }
     if (winProcesses) {
       // Closing the terminal ends what runs behind its prompt too, so only a reuse ignores that.
       const background = options.forReuse ? terminal.windowsBackground : undefined
       if (hasRunningChildProcess(terminal.pty.pid, winProcesses, background)) return false
+      if (terminal.info.busy) terminal.lineInput.noteIdle()
+      if (terminal.lineInput.hasUnsubmitted) return false
       return (
         terminal.commandCompleted ||
         (terminal.commandTypedAt !== null && now - terminal.commandTypedAt >= IDLE_AFTER_MS)
       )
     }
+    if (terminal.lineInput.hasUnsubmitted) return false
     // Windows 下缺少进程快照时严禁盲目自动复用，仅在超限回收且已持续静默时保守放行。
     if (options.forReuse) return false
     return !terminal.info.busy && quietLongEnough
@@ -1439,7 +1418,11 @@ export class TerminalManager {
       readOnly?: boolean
       passwords?: boolean
     },
-    act: (terminal: Terminal) => Extract<TerminalCallAnswer, { result: unknown }>['result'],
+    act: (
+      terminal: Terminal,
+    ) =>
+      | Extract<TerminalCallAnswer, { result: unknown }>['result']
+      | Promise<Extract<TerminalCallAnswer, { result: unknown }>['result']>,
   ): Promise<TerminalCallAnswer> {
     const { sessionId, terminalId: id } = call
     if (call.readOnly && this.owned(sessionId, id).info.owner === null) {
@@ -1472,7 +1455,7 @@ export class TerminalManager {
       return failure('stopped', 'The turn ended before the user handed the terminal back')
     }
     try {
-      return { result: act(this.owned(sessionId, id)) }
+      return { result: await act(this.owned(sessionId, id)) }
     } finally {
       end()
     }
@@ -1608,6 +1591,9 @@ export class TerminalManager {
       terminal.lastPasswordCheckKey = null
       terminal.scanner.reset()
       terminal.dsr.reset()
+      terminal.headlessReplied = false
+      terminal.lineInput.reset()
+      terminal.ttyModeProbe = null
       terminal.sensitive.reset()
       terminal.agentReplay = new ReplayBuffer()
       terminal.flow = new FlowControl()
@@ -1836,7 +1822,7 @@ export class TerminalManager {
     // The first output comes from the shell once it runs, before anything typed can start a
     // command; the name in the foreground then is the shell's own (bash when /bin/sh is bash).
     if (terminal.shellProcess === null && this.options.platform !== 'win32') {
-      terminal.shellProcess = foregroundName(terminal.pty) ?? ''
+      terminal.shellProcess = lineInput.foregroundName(terminal.pty) ?? ''
     }
     terminal.pending += data
     if (terminal.batchTimer !== null) return
@@ -1864,7 +1850,7 @@ export class TerminalManager {
     const safeForAgent = terminal.sensitive.ingestOutput(data, terminal.lastFlushAt)
     if (safeForAgent.length > 0) terminal.agentReplay.append(safeForAgent)
     const prevUrl = terminal.scanner.localUrl
-    terminal.scanner.scan(data)
+    lineInput.scanTerminalOutput(terminal, data)
     if (terminal.scanner.localUrl !== prevUrl) {
       terminal.info.localUrl = terminal.scanner.localUrl
       this.options.sink.info(this.view(terminal))
@@ -1879,6 +1865,7 @@ export class TerminalManager {
       // 无前端 xterm 附着（headless 或已分离）时由 terminal-host 拦截并应答 DSR，防止交互式 CLI 永久阻塞。
       try {
         terminal.pty.write(dsrReplies.join(''))
+        terminal.headlessReplied = true
       } catch {
         // PTY 并发关闭时安全忽略。
       }
@@ -2025,11 +2012,12 @@ export class TerminalManager {
     if (!pty || info.exitCode !== null) return
     let title: string
     let busy = info.busy
+    const prevProgram = terminal.program
     if (this.options.platform === 'win32') {
       const shellTitle = terminal.scanner.title
       title = shellTitle ? programTitle(shellTitle) : terminal.shell.name
     } else {
-      const foreground = foregroundName(pty)
+      const foreground = lineInput.foregroundName(pty)
       if (foreground === null) return
       busy =
         foreground.length > 0 &&
@@ -2044,10 +2032,11 @@ export class TerminalManager {
         void this.readProgram(terminal, pty, foreground)
       }
     }
+    if (busy && terminal.program !== prevProgram) terminal.lineInput.noteBusy(terminal.program)
     if (title === info.title && busy === info.busy) return
     const wasBusy = info.busy
     info.title = title
-    info.busy = busy
+    lineInput.setTerminalBusy(terminal, busy)
     if (busy) {
       terminal.commandCompleted = false
       this.options.sink.info(this.view(terminal))
@@ -2158,6 +2147,7 @@ export class TerminalManager {
     }
     if (!command.text.includes('\n')) {
       this.noteWindowsInput(terminal, command.text)
+      terminal.lineInput.markDirty()
       pty.write(command.text)
       return
     }
@@ -2168,6 +2158,7 @@ export class TerminalManager {
     }
     const pasted = asPaste(command.text)
     this.noteWindowsInput(terminal, pasted)
+    terminal.lineInput.markDirty()
     pty.write(pasted)
   }
 
@@ -2259,12 +2250,12 @@ export class TerminalManager {
         const running = hasRunningChildProcess(terminal.pty.pid, processes)
         if (running) {
           if (!terminal.info.busy) {
-            terminal.info.busy = true
+            lineInput.setTerminalBusy(terminal, true)
             this.options.sink.info(this.view(terminal))
           }
         } else if (terminal.info.busy) {
-          terminal.info.busy = false
           terminal.watchWindowsBusy = false
+          lineInput.setTerminalBusy(terminal, false)
           this.options.sink.info(this.view(terminal))
         } else if (now - terminal.windowsBusyStartedAt >= startTimeoutMs) {
           terminal.watchWindowsBusy = false
@@ -2279,7 +2270,8 @@ export class TerminalManager {
   /** Before `data` is typed: an Enter at the prompt of a Windows shell starts a command. */
   private noteWindowsInput(terminal: Terminal, data: string): void {
     if (this.options.platform !== 'win32' || !this.options.windowsProcesses) return
-    if (!terminal.pty || terminal.watchWindowsBusy || !hasUserKeystroke(data)) return
+    if (!terminal.pty || terminal.watchWindowsBusy || stripTerminalReports(data).length === 0)
+      return
     this.flush(terminal)
     const { windowsCommand } = terminal
     // Typed into the program that runs, not at the prompt.
@@ -2351,6 +2343,7 @@ export class TerminalManager {
           verdict === 'running' ||
           (!command.atPrompt(terminal.tail) &&
             (!processes || !hasNativeChildren(terminal.shell.name)))
+        if (verdict === 'running') terminal.lineInput.noteBusy()
         if (runs && !terminal.info.busy) {
           terminal.info.busy = true
           this.options.sink.info(this.view(terminal))
@@ -2366,7 +2359,8 @@ export class TerminalManager {
     const wasBusy = terminal.info.busy
     terminal.windowsCommand = null
     terminal.windowsBackground = command.background
-    terminal.info.busy = false
+    if (wasBusy) lineInput.setTerminalBusy(terminal, false)
+    else terminal.info.busy = false
     terminal.commandCompleted = true
     if (this.releaseIdleAgentControl(terminal)) return
     if (wasBusy) this.options.sink.info(this.view(terminal))

@@ -6175,8 +6175,8 @@ describe('Bot work waits for offline computers and resumes cut-off work (#3695)'
           }
         }
         if (call.kind === 'move_bot') {
-          await target!.moveIn(call.bundle, 'macbook')
-          return { ok: true, data: null }
+          const moved = await target!.moveIn(call.bundle, 'macbook')
+          return { ok: true, data: moved }
         }
         return { ok: true, data: null }
       },
@@ -6378,8 +6378,8 @@ describe('Bot work waits for offline computers and resumes cut-off work (#3695)'
         }
         if (call.kind === 'move_bot') {
           if (!allowMove) return { ok: false, code: 'failed', message: 'target rejected move' }
-          await target.moveIn(call.bundle, 'macbook')
-          return { ok: true, data: null }
+          const moved = await target.moveIn(call.bundle, 'macbook')
+          return { ok: true, data: moved }
         }
         return { ok: true, data: null }
       },

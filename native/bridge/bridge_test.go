@@ -1253,3 +1253,290 @@ func TestUpstreamCheckRedirectSameHostDowngradeAndBounceBack(t *testing.T) {
 		t.Fatalf("expected redirect limit error after %d redirects", maxUpstreamRedirects)
 	}
 }
+
+type roundTripFunc func(*http.Request) (*http.Response, error)
+
+func (fn roundTripFunc) RoundTrip(req *http.Request) (*http.Response, error) {
+	return fn(req)
+}
+
+func makeFakeResponse(status int, location string, body string) *http.Response {
+	h := make(http.Header)
+	if location != "" {
+		h.Set("Location", location)
+	}
+	return &http.Response{
+		StatusCode: status,
+		Header:     h,
+		Body:       io.NopCloser(strings.NewReader(body)),
+	}
+}
+
+func TestUpstreamRedirectHTTPSUpgradePolicy(t *testing.T) {
+	leaseHeaders := map[string]string{"X-Lease-Token": "fake-lease-tok"}
+	newClient := func(rt roundTripFunc) *http.Client {
+		transports := newTransportPool()
+		t.Cleanup(transports.CloseIdleConnections)
+		client, err := transports.Client("", leaseHeaders)
+		if err != nil {
+			t.Fatalf("Client: %v", err)
+		}
+		client.Transport = rt
+		return client
+	}
+
+	// Same-host http (default 80) -> https (default 443) 308 POST keeps auth, custom headers, and body.
+	t.Run("http_to_https_same_host_308_preserves_headers_and_body", func(t *testing.T) {
+		var hops []*http.Request
+		var bodies []string
+		client := newClient(func(req *http.Request) (*http.Response, error) {
+			b, _ := io.ReadAll(req.Body)
+			hops = append(hops, req.Clone(req.Context()))
+			bodies = append(bodies, string(b))
+			if req.URL.String() == "http://gateway.example.test/v1/messages" {
+				return makeFakeResponse(http.StatusPermanentRedirect, "https://gateway.example.test/v1/messages", ""), nil
+			}
+			return makeFakeResponse(http.StatusOK, "", `{"ok":true}`), nil
+		})
+
+		req, _ := http.NewRequest(http.MethodPost, "http://gateway.example.test/v1/messages", strings.NewReader(`{"model":"test","prompt":"hello"}`))
+		req.Header.Set("Authorization", "Bearer fake-key")
+		req.Header.Set("x-api-key", "fake-x-key")
+		req.Header.Set("X-Lease-Token", "fake-lease-tok")
+		req.Header.Set("Content-Type", "application/json")
+		resp, err := client.Do(req)
+		if err != nil {
+			t.Fatalf("http->https 308 failed: %v", err)
+		}
+		resp.Body.Close()
+
+		if len(hops) != 2 {
+			t.Fatalf("expected 2 hops, got %d", len(hops))
+		}
+		if hops[1].Method != http.MethodPost {
+			t.Fatalf("expected POST on upgraded hop, got %s", hops[1].Method)
+		}
+		if hops[1].Header.Get("Authorization") != "Bearer fake-key" {
+			t.Fatalf("Authorization dropped on http->https upgrade: %q", hops[1].Header.Get("Authorization"))
+		}
+		if hops[1].Header.Get("x-api-key") != "fake-x-key" {
+			t.Fatalf("x-api-key dropped on http->https upgrade: %q", hops[1].Header.Get("x-api-key"))
+		}
+		if hops[1].Header.Get("X-Lease-Token") != "fake-lease-tok" {
+			t.Fatalf("custom lease header dropped on http->https upgrade: %q", hops[1].Header.Get("X-Lease-Token"))
+		}
+		if bodies[1] != `{"model":"test","prompt":"hello"}` {
+			t.Fatalf("body changed on http->https 308: %q", bodies[1])
+		}
+	})
+
+	// Same-host GET http:80 -> https:443 -> https preserves credentials across all hops.
+	t.Run("http_to_https_same_host_get_and_followup_hop_preserves_headers", func(t *testing.T) {
+		var finalHdrs http.Header
+		client := newClient(func(req *http.Request) (*http.Response, error) {
+			switch req.URL.String() {
+			case "http://gateway.example.test:80/v1/models":
+				return makeFakeResponse(http.StatusPermanentRedirect, "https://gateway.example.test:443/v1/models", ""), nil
+			case "https://gateway.example.test:443/v1/models":
+				return makeFakeResponse(http.StatusFound, "https://gateway.example.test/v2/models", ""), nil
+			case "https://gateway.example.test/v2/models":
+				finalHdrs = req.Header.Clone()
+				return makeFakeResponse(http.StatusOK, "", `{"data":[]}`), nil
+			default:
+				t.Fatalf("unexpected URL %s", req.URL)
+				return nil, nil
+			}
+		})
+
+		req, _ := http.NewRequest(http.MethodGet, "http://gateway.example.test:80/v1/models", nil)
+		req.Header.Set("Authorization", "Bearer fake-key")
+		req.Header.Set("x-goog-api-key", "fake-goog-key")
+		req.Header.Set("X-Lease-Token", "fake-lease-tok")
+		resp, err := client.Do(req)
+		if err != nil {
+			t.Fatalf("http->https GET failed: %v", err)
+		}
+		resp.Body.Close()
+
+		if finalHdrs.Get("Authorization") != "Bearer fake-key" ||
+			finalHdrs.Get("x-goog-api-key") != "fake-goog-key" ||
+			finalHdrs.Get("X-Lease-Token") != "fake-lease-tok" {
+			t.Fatalf("same-host upgrade GET dropped headers: %v", finalHdrs)
+		}
+	})
+
+	// Multi-hop: http -> https same host, then 302 to another host strips credentials and body;
+	// 308 to another host is rejected before reaching the other host.
+	t.Run("http_to_https_then_other_host_strips_on_302_and_blocks_on_308", func(t *testing.T) {
+		var landed *http.Request
+		var landedBody string
+		client302 := newClient(func(req *http.Request) (*http.Response, error) {
+			var b []byte
+			if req.Body != nil {
+				b, _ = io.ReadAll(req.Body)
+			}
+			switch req.URL.String() {
+			case "http://gateway.example.test/v1/messages":
+				return makeFakeResponse(http.StatusPermanentRedirect, "https://gateway.example.test/v1/messages", ""), nil
+			case "https://gateway.example.test/v1/messages":
+				return makeFakeResponse(http.StatusFound, "https://other.example.test/landed", ""), nil
+			case "https://other.example.test/landed":
+				landed = req.Clone(req.Context())
+				landedBody = string(b)
+				return makeFakeResponse(http.StatusOK, "", `{}`), nil
+			default:
+				t.Fatalf("unexpected URL %s", req.URL)
+				return nil, nil
+			}
+		})
+
+		req302, _ := http.NewRequest(http.MethodPost, "http://gateway.example.test/v1/messages", strings.NewReader(`{"prompt":"hello"}`))
+		req302.Header.Set("Authorization", "Bearer fake-key")
+		req302.Header.Set("x-api-key", "fake-x-key")
+		req302.Header.Set("X-Lease-Token", "fake-lease-tok")
+		resp, err := client302.Do(req302)
+		if err != nil {
+			t.Fatalf("multi-hop 302 failed: %v", err)
+		}
+		resp.Body.Close()
+
+		if landed == nil {
+			t.Fatalf("expected request to reach other host on 302")
+		}
+		if landed.Method != http.MethodGet || landedBody != "" {
+			t.Fatalf("expected bodyless GET on 302 to other host, got %s body=%q", landed.Method, landedBody)
+		}
+		for _, h := range []string{"Authorization", "x-api-key", "X-Lease-Token"} {
+			if v := landed.Header.Get(h); v != "" {
+				t.Fatalf("other host after upgrade received %s=%q", h, v)
+			}
+		}
+
+		otherHits := 0
+		client308 := newClient(func(req *http.Request) (*http.Response, error) {
+			switch req.URL.String() {
+			case "http://gateway.example.test/v1/messages":
+				return makeFakeResponse(http.StatusPermanentRedirect, "https://gateway.example.test/v1/messages", ""), nil
+			case "https://gateway.example.test/v1/messages":
+				return makeFakeResponse(http.StatusPermanentRedirect, "https://other.example.test/v1/messages", ""), nil
+			default:
+				otherHits++
+				return makeFakeResponse(http.StatusOK, "", `{}`), nil
+			}
+		})
+
+		req308, _ := http.NewRequest(http.MethodPost, "http://gateway.example.test/v1/messages", strings.NewReader(`{"prompt":"hello"}`))
+		req308.Header.Set("Authorization", "Bearer fake-key")
+		req308.Header.Set("X-Lease-Token", "fake-lease-tok")
+		if resp308, err := client308.Do(req308); err == nil {
+			resp308.Body.Close()
+			t.Fatalf("expected 308 to other host after upgrade to be rejected")
+		}
+		if otherHits != 0 {
+			t.Fatalf("other host should not be contacted on 308 with body, got %d hits", otherHits)
+		}
+	})
+
+	// https -> http downgrade (direct or after an upgrade) is still rejected with body and strips on GET.
+	t.Run("https_to_http_downgrade_still_rejected", func(t *testing.T) {
+		plainHits := 0
+		client := newClient(func(req *http.Request) (*http.Response, error) {
+			switch req.URL.String() {
+			case "https://gateway.example.test/v1/messages":
+				return makeFakeResponse(http.StatusPermanentRedirect, "http://gateway.example.test/v1/messages", ""), nil
+			default:
+				plainHits++
+				return makeFakeResponse(http.StatusOK, "", `{}`), nil
+			}
+		})
+
+		req, _ := http.NewRequest(http.MethodPost, "https://gateway.example.test/v1/messages", strings.NewReader(`{"prompt":"hello"}`))
+		req.Header.Set("Authorization", "Bearer fake-key")
+		if resp, err := client.Do(req); err == nil {
+			resp.Body.Close()
+			t.Fatalf("expected https->http 308 POST to be rejected")
+		}
+		if plainHits != 0 {
+			t.Fatalf("https->http 308 reached plain http %d times", plainHits)
+		}
+
+		// Multi-hop http -> https -> http must also reject body resend.
+		hopHits := 0
+		clientBounce := newClient(func(req *http.Request) (*http.Response, error) {
+			switch req.URL.String() {
+			case "http://gateway.example.test/v1/start":
+				return makeFakeResponse(http.StatusPermanentRedirect, "https://gateway.example.test/v1/mid", ""), nil
+			case "https://gateway.example.test/v1/mid":
+				return makeFakeResponse(http.StatusPermanentRedirect, "http://gateway.example.test/v1/end", ""), nil
+			default:
+				hopHits++
+				return makeFakeResponse(http.StatusOK, "", `{}`), nil
+			}
+		})
+		reqBounce, _ := http.NewRequest(http.MethodPost, "http://gateway.example.test/v1/start", strings.NewReader(`{"prompt":"hello"}`))
+		reqBounce.Header.Set("Authorization", "Bearer fake-key")
+		if resp, err := clientBounce.Do(reqBounce); err == nil {
+			resp.Body.Close()
+			t.Fatalf("expected http->https->http 308 POST to be rejected")
+		}
+		if hopHits != 0 {
+			t.Fatalf("http->https->http reached final plain http %d times", hopHits)
+		}
+	})
+
+	// Non-default ports keep strict handling: reject POST 308 with body and strip credentials on GET 302.
+	nonDefaultCases := []struct {
+		name string
+		from string
+		to   string
+	}{
+		{"custom_http_port_to_default_https", "http://gateway.example.test:8080/v1/messages", "https://gateway.example.test/v1/messages"},
+		{"default_http_to_custom_https_port", "http://gateway.example.test/v1/messages", "https://gateway.example.test:8443/v1/messages"},
+		{"custom_http_port_to_custom_https_port", "http://gateway.example.test:8080/v1/messages", "https://gateway.example.test:8443/v1/messages"},
+	}
+	for _, tc := range nonDefaultCases {
+		t.Run("non_default_port_"+tc.name, func(t *testing.T) {
+			postHits := 0
+			clientPost := newClient(func(req *http.Request) (*http.Response, error) {
+				if req.URL.String() == tc.from {
+					return makeFakeResponse(http.StatusPermanentRedirect, tc.to, ""), nil
+				}
+				postHits++
+				return makeFakeResponse(http.StatusOK, "", `{}`), nil
+			})
+			reqPost, _ := http.NewRequest(http.MethodPost, tc.from, strings.NewReader(`{"prompt":"hello"}`))
+			reqPost.Header.Set("Authorization", "Bearer fake-key")
+			reqPost.Header.Set("X-Lease-Token", "fake-lease-tok")
+			if resp, err := clientPost.Do(reqPost); err == nil {
+				resp.Body.Close()
+				t.Fatalf("expected non-default port %s -> %s 308 POST to be rejected", tc.from, tc.to)
+			}
+			if postHits != 0 {
+				t.Fatalf("non-default port 308 POST reached target %d times", postHits)
+			}
+
+			var getHdrs http.Header
+			clientGet := newClient(func(req *http.Request) (*http.Response, error) {
+				if req.URL.String() == tc.from {
+					return makeFakeResponse(http.StatusFound, tc.to, ""), nil
+				}
+				getHdrs = req.Header.Clone()
+				return makeFakeResponse(http.StatusOK, "", `{}`), nil
+			})
+			reqGet, _ := http.NewRequest(http.MethodGet, tc.from, nil)
+			reqGet.Header.Set("Authorization", "Bearer fake-key")
+			reqGet.Header.Set("x-api-key", "fake-x-key")
+			reqGet.Header.Set("X-Lease-Token", "fake-lease-tok")
+			respGet, err := clientGet.Do(reqGet)
+			if err != nil {
+				t.Fatalf("non-default port GET 302 failed: %v", err)
+			}
+			respGet.Body.Close()
+			for _, h := range []string{"Authorization", "x-api-key", "X-Lease-Token"} {
+				if v := getHdrs.Get(h); v != "" {
+					t.Fatalf("non-default port %s -> %s GET kept %s=%q", tc.from, tc.to, h, v)
+				}
+			}
+		})
+	}
+}
