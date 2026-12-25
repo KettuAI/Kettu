@@ -1,7 +1,6 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { Delete02Icon, Layers01Icon } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
-import type { TFunction } from 'i18next'
 import { DOCUMENT_ENTRY } from '@shared/artifact-document-anchors'
 import type { DocWriting } from '@shared/artifact-runtime/document-sheet'
 import { ARTIFACT_ENTRY, isWebPageFile } from '@shared/artifact-files'
@@ -16,7 +15,7 @@ import {
 } from '@shared/artifact-compare'
 import type { ArtifactPosition } from '@shared/artifact-positions'
 import type { ArtifactScrollTarget } from '@shared/artifact-scroll'
-import { waitsForUser } from '@shared/artifact-comments'
+import { isPending, waitsForUser } from '@shared/artifact-comments'
 import { NO_SESSION } from '@shared/artifacts'
 import { CANVAS_SPLIT_NOTE } from '@shared/artifact-canvas'
 import { slotArtifactType } from '@shared/plugin-slots'
@@ -48,8 +47,7 @@ import { hostOfBotKey } from '@renderer/lib/host'
 import { sendErrorMessage } from '@renderer/lib/send-once'
 import { useHostHas, useHostHasRecord } from '@renderer/lib/host-features'
 import { hostOfPath } from '@renderer/lib/host-paths'
-import { basename } from '@renderer/lib/format'
-import { isWeb } from '@renderer/lib/platform'
+import { isMod, isWeb } from '@renderer/lib/platform'
 import {
   hasSavedArtifactScroll,
   savedCamera,
@@ -71,7 +69,6 @@ import {
 import { agentName } from '@renderer/stores/agents'
 import { useBotsStore } from '@renderer/stores/bots'
 import { useConnectionStore } from '@renderer/stores/connection'
-import { usePluginNames } from '@renderer/stores/plugin-names'
 import { useRoutinesStore } from '@renderer/stores/routines'
 import { useSessionsStore } from '@renderer/stores/sessions'
 import { taskGone } from '@renderer/stores/task-absence'
@@ -111,7 +108,7 @@ import { CanvasEditor, type CanvasStates } from './canvas-editor'
 import { CanvasControls, useCanvasState } from './canvas-controls'
 import { saveCanvas, useCanvasUnsaved } from './canvas-unsaved'
 import { changeCount } from './change-words'
-import { canInlineDeckThread, canInlineDiagramThread, canInlineDocThread } from './comment-threads'
+import { CommentSurfaceContext, viewerToolContent } from './comment-surface-context'
 import type { PageActions } from './canvas-view'
 import { DeckPresent } from './deck-present'
 import { DeckSheet } from './deck-sheet'
@@ -119,6 +116,7 @@ import { useDiagramPlace } from './diagram-place'
 import { DiagramPresent } from './diagram-present'
 import { DiagramSheet } from './diagram-sheet'
 import type { ContentsRow } from './contents-parts'
+import { contentsTitle } from './contents-title'
 import { DocumentSheet, type DocOutline } from './document-sheet'
 import { useWorkbook } from './use-workbook'
 import { WorkbookSheet, type BookPlaces } from './workbook-sheet'
@@ -127,7 +125,7 @@ import { AgentFollowLayer } from './agent-follow'
 import type { AgentFollow, AgentSight } from './agent-follow-model'
 import { isEditable, modeKey } from './keys'
 import { ModeKeysContext } from './mode-keys'
-import { artifactKind, type ArtifactKind } from './model'
+import { artifactKind } from './model'
 import { modesOf } from './viewer-modes'
 import { takeVersion } from './saved-version'
 import { guardArtifactLeave, useArtifactTitle } from './unsaved'
@@ -148,14 +146,20 @@ import {
   useListsRead,
 } from './use-artifact'
 import { useComments } from './use-comments'
+import { useArtifactAgentWork, useCommentBatches } from './use-agent-work'
+import { invokeCanvasRevealHandler, registerMountedArtifact } from './comment-stash'
+import { CommentBatchNotice } from './comment-notices'
 import { useDeck, slideName } from './use-deck'
-import { pageIndexOf, useDiagram } from './use-diagram'
+import { useDiagram } from './use-diagram'
+import { useEditedDiagram } from './use-edited-diagram'
 import { staticCanvas, useCanvasDoc } from './use-canvas-doc'
 import { clampSize, useDocActions } from './use-doc-actions'
+import { useDocByline } from './use-doc-byline'
+import { useOpenDiagram } from './use-open-diagram'
 import { noteAuthor, usePresentAgents, useVisitors, useWriter } from './use-present-agents'
 import { useAuthor, useVersions } from './use-versions'
 import { pageChipCount } from './page-names'
-import { canvasContent, useViewerTools, type ToolContent } from './viewer-tools'
+import { useViewerTools, type ToolContent } from './viewer-tools'
 import { ViewerBar, type BarPlace, type BarProps } from './viewer-bar'
 import { ViewerDock } from './viewer-dock'
 import { DaysLeft, DeletedAgo, EarlierRest, Notice } from './viewer-notice'
@@ -165,7 +169,7 @@ import { usePageTitles } from './page-titles'
 import { useSwitcher } from './use-switcher'
 import { ArtifactSurface, ViewerEmpty } from './viewer-parts'
 import { ArtifactShell, ViewerSlot, type LeftCard, type RightContent } from './viewer-shell'
-import { LEFT_W, tierOf } from './viewer-shell-context'
+import { DockAfterContext, LEFT_W, tierOf } from './viewer-shell-context'
 import { SkeletonRows, StageNote } from './viewer-states'
 import './viewer.css'
 
@@ -185,7 +189,7 @@ function editorMode(mode: ViewerMode): EditorMode {
  */
 export default function ArtifactViewer(place: ViewerPlace) {
   const { id } = place
-  const { t, i18n } = useTranslation(['artifacts', 'common'])
+  const { t } = useTranslation(['artifacts', 'common'])
   const panel = place.where === 'panel' ? place : null
   const narrow = useNarrowWindow()
   const phone = usePhoneWindow()
@@ -207,12 +211,20 @@ export default function ArtifactViewer(place: ViewerPlace) {
 
   const state = useViewerState(id, (s) => s)
   const picked = state.version
+  // Transient in-place before-version preview toggled inside a changed comment thread popover.
+  const [reviewBefore, setReviewBefore] = useState<{ id: string; version: number } | null>(null)
+  const reviewBeforeVersion = reviewBefore?.id === id ? reviewBefore.version : null
+  const onPreviewBefore = useCallback(
+    (version: number | null) => setReviewBefore(version === null ? null : { id, version }),
+    [id],
+  )
+  useEffect(() => registerMountedArtifact(id), [id])
   // What is presented, from: a document's frame by its id, or a page's place as a string.
   const [presenting, setPresenting] = useState<string | null>(null)
   const frame = useRef<HTMLDivElement>(null)
   const area = useRef<HTMLDivElement>(null)
   const [since] = useState(() => performance.now())
-  const artifact = useArtifact(id, picked)
+  const artifact = useArtifact(id, reviewBeforeVersion ?? picked)
   const listsRead = useListsRead(id)
   const controls = useMemo(() => new CanvasControls(), [])
   const canvasState = useCanvasState(controls)
@@ -239,22 +251,31 @@ export default function ArtifactViewer(place: ViewerPlace) {
   const deck = useDeck(id, isDeck && shown ? shown.version : null)
   const deckSlide = useDeckSlide(id)
   const diagram = useDiagram(id, isDiagram && shown ? shown.version : null)
-  const diagramPage = diagram ? pageIndexOf(diagram.diagram, state.page) : 0
-  const diagramPages = diagram ? diagram.diagram.pages.length : 0
-  const diagramPageId = diagram?.diagram.pages[diagramPage]?.id ?? null
   // An agent's newest version, which what it changed compares with the version before: a frame,
   // the web page, a slide.
+  const commentBatches = useCommentBatches(id)
   const lastWrite = versions?.[0] ?? null
   const agentWrite =
     lastWrite && lastWrite.author !== null && lastWrite.version > 1 && lastWrite.version === head
       ? { before: lastWrite.version - 1, after: lastWrite.version }
       : null
-  // While a range is new to the user, before and after compares the same versions.
+  const latestBatch = commentBatches?.[0] ?? null
+  const batchCompare =
+    latestBatch &&
+    (latestBatch.status === 'completed' || latestBatch.status === 'stopped') &&
+    latestBatch.afterVersion !== null &&
+    latestBatch.afterVersion === head &&
+    latestBatch.beforeVersion < latestBatch.afterVersion
+      ? { before: latestBatch.beforeVersion, after: latestBatch.afterVersion }
+      : null
+  // While a range is new to the user, before and after compares the same versions; a finished
+  // comment batch compares its two ends so multi-version batches diff as one change.
   const walkRange = useArtifactWalk((s) => s.ranges[id] ?? null)
   const compareRange =
-    walkRange && walkRange.to === head
+    batchCompare ??
+    (walkRange && walkRange.to === head
       ? { before: walkRange.from, after: walkRange.to }
-      : agentWrite
+      : agentWrite)
   const pageChanges = useChanges(
     id,
     compareRange?.before ?? null,
@@ -323,6 +344,12 @@ export default function ArtifactViewer(place: ViewerPlace) {
   useEffect(() => editor?.restyle(), [editor, dark])
   const editing = useEditorState(editor)
   const { threads, error: commentsError } = useComments(id)
+  const agentWork = useArtifactAgentWork(
+    artifact.presence,
+    threads,
+    commentBatches,
+    states.inTrash || states.gone,
+  )
   // A version just written counts as the latest while it loads, so editing goes on across it.
   const latest = !!shown && earlier === null && !states.inTrash && !states.gone
   const viewerPanel = panel?.panel ?? MAIN_ARTIFACT_PANEL
@@ -441,7 +468,7 @@ export default function ArtifactViewer(place: ViewerPlace) {
   const mode: ViewerMode =
     !latest || (state.mode === 'edit' && !editable)
       ? 'view'
-      : offline && state.mode === 'edit'
+      : (offline || reviewBeforeVersion !== null) && state.mode === 'edit'
         ? 'comment'
         : state.mode
   // Commenting on it or editing it keeps its tab, which a preview would give up to the next click;
@@ -453,12 +480,24 @@ export default function ArtifactViewer(place: ViewerPlace) {
   // A canvas document: the latest is edited live on the host, an earlier one only shown.
   const docShown = shown?.doc ?? null
   const legacyCanvas = !!shown?.canvas && !docShown
-  const liveCanvas = useCanvasDoc(id, latest && (!!docShown || legacyCanvas))
+  const liveCanvas = useCanvasDoc(
+    id,
+    latest && reviewBeforeVersion === null && (!!docShown || legacyCanvas),
+  )
   const shownCanvas = useMemo(
-    () => (latest || !docShown ? liveCanvas : staticCanvas(docShown)),
-    [latest, docShown, liveCanvas],
+    () =>
+      (latest && reviewBeforeVersion === null) || !docShown ? liveCanvas : staticCanvas(docShown),
+    [latest, reviewBeforeVersion, docShown, liveCanvas],
   )
   const doc = shownCanvas.doc
+  const edited = useEditedDiagram(
+    id,
+    diagram ?? null,
+    state.page,
+    isDiagram && latest && reviewBeforeVersion === null && !offline,
+  )
+  const { diagram: activeDiagram, page: diagramPage, pageId: diagramPageId } = edited
+  const addDiagramPage = isDiagram && mode === 'edit' ? edited.addPage : null
   const canvasUnsaved = useCanvasUnsaved(id)
   const [savingCanvas, setSavingCanvas] = useState(false)
   // A canvas in the earlier format of one HTML file turns into a canvas document the first time it
@@ -712,61 +751,33 @@ export default function ArtifactViewer(place: ViewerPlace) {
     return out
   }, [doc, threads])
 
-  const commentsShown = state.right === 'comments' || mode === 'comment'
+  const commentsShown =
+    state.right === 'comments' ||
+    mode === 'comment' ||
+    !!agentWork.runningBatch ||
+    !!agentWork.pausedQueue ||
+    !!agentWork.reviewBatch
   const deckSlides = deck?.slides.length ?? 0
   const content = useMemo<ToolContent>(
     () =>
-      shown?.canvas
-        ? canvasContent({
-            id,
-            doc,
-            shown,
-            panel: panel?.panel ?? MAIN_ARTIFACT_PANEL,
-            editor,
-            focusLegacy: (index) => controls.commands?.focus(index),
-          })
-        : isDocument
-          ? {
-              reveal: (thread) => {
-                if (!canInlineDocThread(thread, { latest, commentsOpen: commentsShown })) {
-                  return null
-                }
-                setDocFocus((was) => ({ thread: thread.id, seq: (was?.seq ?? 0) + 1 }))
-                return 'inline'
-              },
-            }
-          : isDeck
-            ? {
-                reveal: (thread) => {
-                  if (
-                    !canInlineDeckThread(thread, {
-                      latest,
-                      commentsOpen: commentsShown,
-                      slideCount: deckSlides,
-                    })
-                  ) {
-                    return null
-                  }
-                  setDocFocus((was) => ({ thread: thread.id, seq: (was?.seq ?? 0) + 1 }))
-                  return 'inline'
-                },
-              }
-            : isDiagram
-              ? {
-                  reveal: (thread) => {
-                    if (!canInlineDiagramThread(thread, { latest, commentsOpen: commentsShown })) {
-                      return null
-                    }
-                    setDocFocus((was) => ({ thread: thread.id, seq: (was?.seq ?? 0) + 1 }))
-                    return 'inline'
-                  },
-                }
-              : {
-                  reveal: (thread) =>
-                    !thread.anchor.missing && thread.anchor.offset !== null && editor
-                      ? editor.revealPin(null, thread.anchor.offset)
-                      : null,
-                },
+      viewerToolContent({
+        id,
+        doc,
+        shown: shown ?? null,
+        panel: panel?.panel ?? MAIN_ARTIFACT_PANEL,
+        editor,
+        focusLegacy: (index) => controls.commands?.focus(index),
+        revealCanvasThread: (thread) => invokeCanvasRevealHandler(id, thread),
+        isDocument,
+        isDeck,
+        isBook,
+        isDiagram,
+        latest,
+        commentsShown,
+        deckSlides,
+        isResolvedTab: () => toolsNow.current.commentTab === 'resolved',
+        focusInline: (thread) => setDocFocus((was) => ({ thread, seq: (was?.seq ?? 0) + 1 })),
+      }),
     [
       id,
       doc,
@@ -776,6 +787,7 @@ export default function ArtifactViewer(place: ViewerPlace) {
       controls,
       isDocument,
       isDeck,
+      isBook,
       isDiagram,
       latest,
       commentsShown,
@@ -796,14 +808,21 @@ export default function ArtifactViewer(place: ViewerPlace) {
     editor,
     editing,
     threads,
+    batches: commentBatches,
+    agentWork,
     commentsError,
     versions,
     versionsError,
+    reviewBeforeVersion,
+    onPreviewBefore,
+    onEnterCommentMode: () => setViewerState(id, { mode: 'comment', right: 'comments' }),
     walk,
     onStep: (direction) => changeWalk.step(direction, state.opened !== null),
     presence: artifact.presence ?? null,
     doc,
     page: state.page,
+    opened: state.opened,
+    controls,
     beside: panel?.projectPath ? { panel: panel.panel, projectPath: panel.projectPath } : null,
     content,
     area,
@@ -869,7 +888,9 @@ export default function ArtifactViewer(place: ViewerPlace) {
     heldRight ??
     (state.right === 'tweaks' && docShown
       ? { key: 'tweaks', body: null, onClose: () => setViewerState(id, { right: null }) }
-      : null)
+      : (state.right === 'mermaid' || state.right === 'props') && isDiagram && diagram
+        ? { key: state.right, body: null, onClose: () => setViewerState(id, { right: null }) }
+        : null)
   const rightKey = right?.key ?? null
 
   const setMode = useCallback(
@@ -963,7 +984,34 @@ export default function ArtifactViewer(place: ViewerPlace) {
       if (!mine) return
       const key = modeKey(event)
       if (key) {
+        if (isDiagram && mode === 'edit' && key === 'view') return
         if (takeMode(key)) event.preventDefault()
+        return
+      }
+      // Mod+Enter opens the comment-batch send popover when unsent drafts exist.
+      if (
+        event.key === 'Enter' &&
+        isMod(event) &&
+        !event.altKey &&
+        latest &&
+        !tools.hasOpenPopover &&
+        (threads ?? []).some(isPending)
+      ) {
+        event.preventDefault()
+        tools.openSendPopover()
+        return
+      }
+      // N / Shift+N steps through open comments (or the active review round).
+      if (
+        !event.metaKey &&
+        !event.ctrlKey &&
+        !event.altKey &&
+        event.key.toLowerCase() === 'n' &&
+        (mode === 'comment' || state.right === 'comments' || tools.hasOpenPopover) &&
+        (threads ?? []).some((th) => th.resolvedAt === null)
+      ) {
+        event.preventDefault()
+        tools.stepThread(event.shiftKey ? -1 : 1)
         return
       }
       // Enter types the picked element's text in place.
@@ -1009,6 +1057,10 @@ export default function ArtifactViewer(place: ViewerPlace) {
     place.where,
     tools,
     mode,
+    isDiagram,
+    latest,
+    state.right,
+    threads,
   ])
 
   // One restore at a time: a second click would restore over the version the first one wrote.
@@ -1033,6 +1085,10 @@ export default function ArtifactViewer(place: ViewerPlace) {
   // the host comes back by itself, the pill says so in the notice's place.
   const noticeSays = useConnectionStore((s) => !isHostReturning(s.agentHost)) && remoteHost === null
   useSaysHostAway(saysOffline && remoteHost === null && !noticeSays)
+  const hasBatchNotice =
+    showing &&
+    latest &&
+    (!!agentWork.runningBatch || !!agentWork.pausedQueue || !!agentWork.reviewBatch)
   if (saysOffline) {
     notice = noticeSays ? null : (
       <Notice
@@ -1149,6 +1205,19 @@ export default function ArtifactViewer(place: ViewerPlace) {
             },
           },
         ]}
+      />
+    )
+  } else if (hasBatchNotice) {
+    notice = (
+      <CommentBatchNotice
+        artifactId={id}
+        agentWork={agentWork}
+        followingSessionId={followingNow}
+        canFollowSession={(sid) => agents.some((a) => a.sessionId === sid)}
+        onToggleFollow={(sid) => (followingNow === sid ? setFollowing(null) : followWriter(sid))}
+        onRevealThread={(thread) => tools.focusThread(thread)}
+        onStartWalk={() => tools.startReviewWalk()}
+        onAllLooksGood={(list) => tools.allLooksGood(list)}
       />
     )
   } else if (showing && followed) {
@@ -1345,28 +1414,12 @@ export default function ArtifactViewer(place: ViewerPlace) {
   // What a document or a deck marks while an agent writes it; a piece of another kind holds all.
   const writerName = writer && latest ? writer.name : null
   const writerPieces = writer?.pieces ?? null
-  // Under a document's title: who wrote the version shown, its project, its day and its number.
-  const shownEntry = shown ? versions?.find((v) => v.version === shown.version) : undefined
-  const authorSession = useSessionsStore((s) =>
-    shownEntry?.author ? (s.byId[shownEntry.author] ?? null) : null,
+  const docByline = useDocByline(
+    isDocument && shown ? shown.version : null,
+    summary ?? null,
+    versions,
+    remoteHost,
   )
-  const authorPlugin = usePluginNames(remoteHost)(shownEntry?.author ?? null)
-  const docByline = useMemo(() => {
-    if (!isDocument || !shown || !summary) return []
-    const parts: string[] = []
-    if (shownEntry?.author === null) parts.push(t('doc.byline.you'))
-    else if (authorSession) {
-      parts.push(agentName(authorSession.agentId, hostOfPath(authorSession.projectPath)))
-    } else if (authorPlugin !== null) parts.push(authorPlugin)
-    if (!summary.scratch) parts.push(basename(summary.project))
-    if (shownEntry) {
-      const day = new Intl.DateTimeFormat(i18n.language, { dateStyle: 'medium' })
-      parts.push(day.format(shownEntry.createdAt))
-    }
-    parts.push(t('viewer.version', { version: shown.version }))
-    if (summary.projectFile) parts.push(t('doc.byline.synced', { path: summary.projectFile }))
-    return parts
-  }, [isDocument, shown, summary, shownEntry, authorSession, authorPlugin, t, i18n.language])
   const writerAgent = writer?.agentId ?? null
   // Who wrote a version, as a changed cell's card names it.
   const bookWriterOf = useCallback(
@@ -1511,6 +1564,8 @@ export default function ArtifactViewer(place: ViewerPlace) {
     writer: file === writingFile ? writerMark : null,
   }))
 
+  const openEmbeddedDiagram = useOpenDiagram(id, besidePanel)
+
   let body: React.ReactNode
   // A canvas document and a diagram draw their own dots.
   const dotted =
@@ -1619,7 +1674,8 @@ export default function ArtifactViewer(place: ViewerPlace) {
             title={title}
             canvas={shownCanvas}
             files={shown.paths}
-            readOnly={!latest}
+            sums={shown.sums}
+            readOnly={!latest || reviewBeforeVersion !== null}
             mode={mode}
             controls={controls}
             editor={latest ? (editor ?? undefined) : undefined}
@@ -1679,7 +1735,7 @@ export default function ArtifactViewer(place: ViewerPlace) {
             walk={sheetWalk}
             comments={{
               threads,
-              shown: latest && (state.right === 'comments' || mode === 'comment'),
+              shown: latest && commentsShown,
               draft: tools.docDraft,
               thread: tools.docThread,
             }}
@@ -1696,6 +1752,8 @@ export default function ArtifactViewer(place: ViewerPlace) {
                 : null
             }
             follow={agentFollow}
+            project={summary?.project ?? null}
+            onOpenDiagram={openEmbeddedDiagram}
             compare={
               pageCompare && compareView.showCompareSwitch
                 ? {
@@ -1722,7 +1780,7 @@ export default function ArtifactViewer(place: ViewerPlace) {
             walk={sheetWalk}
             comments={{
               threads,
-              shown: latest && (state.right === 'comments' || mode === 'comment'),
+              shown: latest && commentsShown,
               draft: tools.docDraft,
               thread: tools.docThread,
             }}
@@ -1740,13 +1798,21 @@ export default function ArtifactViewer(place: ViewerPlace) {
             <DiagramSheet
               id={id}
               read={diagram}
+              editor={edited.editor}
               pageId={state.page}
               latest={latest}
               mode={mode}
+              right={state.right}
+              onMode={setMode}
+              onAddPage={addDiagramPage}
+              onOpenSession={(sessionId) => {
+                const session = useSessionsStore.getState().byId[sessionId]
+                if (session) openSessionWithArtifact(session.id, session.projectPath, id)
+              }}
               walk={sheetWalk}
               comments={{
                 threads,
-                shown: latest && (state.right === 'comments' || mode === 'comment'),
+                shown: latest && commentsShown,
                 draft: tools.docDraft,
                 thread: tools.docThread,
               }}
@@ -1760,6 +1826,7 @@ export default function ArtifactViewer(place: ViewerPlace) {
               }
               onAsked={askShown}
               focusThread={docFocus}
+              writer={writer}
               follow={agentFollow}
             />
           ) : (
@@ -1803,6 +1870,8 @@ export default function ArtifactViewer(place: ViewerPlace) {
             }}
             onHere={onDocHere}
             skipInitialRestore={skipInitialScrollRestore}
+            project={summary?.project ?? null}
+            onOpenDiagram={openEmbeddedDiagram}
           />
         ) : typed ? (
           <div className="avs-paper avs-paper--typed">
@@ -1883,10 +1952,11 @@ export default function ArtifactViewer(place: ViewerPlace) {
   const counted = (at: number, count: number) => t('sheet.changeAt', { number: at + 1, count })
   const diagramWhere = useDiagramPlace(
     id,
-    diagram ?? null,
+    activeDiagram,
     diagramPage,
     writer && writerMark ? { name: writer.name, mark: writerMark } : null,
     writing?.live && writing.place?.kind === 'node' ? writing.place.page : null,
+    addDiagramPage,
   )
   let where: BarPlace | null = null
   if (showing && doc) {
@@ -2044,13 +2114,13 @@ export default function ArtifactViewer(place: ViewerPlace) {
                     frames: t('pages.frames', { count: doc.pages.length }),
                   }),
               }
-            : diagram
+            : activeDiagram
               ? {
                   title: contentsTitle(kind, t),
                   count: t('pages.heading', {
-                    pages: t('pages.chipTotal', { count: diagramPages }),
+                    pages: t('pages.chipTotal', { count: edited.pages }),
                     frames: t('diagram.nodes', {
-                      count: diagram.diagram.pages.reduce((sum, p) => sum + p.nodes.length, 0),
+                      count: activeDiagram.pages.reduce((sum, p) => sum + p.nodes.length, 0),
                     }),
                   }),
                 }
@@ -2306,33 +2376,51 @@ export default function ArtifactViewer(place: ViewerPlace) {
   }
   const bar = <ViewerBar {...barProps} />
 
+  const dockAfter = useMemo(
+    () =>
+      latest && !states.inTrash && !states.gone
+        ? {
+            mode,
+            kind,
+            hasDrafts: (threads ?? []).some(isPending),
+            control: tools.sendControl,
+          }
+        : null,
+    [latest, states.inTrash, states.gone, mode, kind, threads, tools.sendControl],
+  )
+
   const shell = (
     <ModeKeysContext.Provider value={pageModes}>
-      <ArtifactShell
-        where={place.where}
-        bar={bar}
-        frameYields={kind === 'web' || kind === 'sheet'}
-        ground={ground}
-        left={leftCard}
-        right={shellRight}
-        expanded={maximized}
-      >
-        <div ref={area} className="avs-stage" data-fault={states.gone ? 'deleted' : undefined}>
-          {showing && <AgentCursorStyles />}
-          {body}
-          {followLayer}
-          {showing && tools.overlay}
-        </div>
-        {notice && <ViewerSlot slot="pill">{notice}</ViewerSlot>}
-        {opening && (
-          <>
-            <ViewerSlot slot="left">
-              <SkeletonRows nested={kind === 'canvas' || kind === 'diagram'} />
-            </ViewerSlot>
-            <OpeningTools agent={targetName || null} off={askOff ?? t('ask.opening')} />
-          </>
-        )}
-      </ArtifactShell>
+      <CommentSurfaceContext.Provider value={tools.commentSurface}>
+        <DockAfterContext.Provider value={dockAfter}>
+          <ArtifactShell
+            where={place.where}
+            bar={bar}
+            version={barProps.version?.number ?? null}
+            frameYields={kind === 'web' || kind === 'sheet'}
+            ground={ground}
+            left={leftCard}
+            right={shellRight}
+            expanded={maximized}
+          >
+            <div ref={area} className="avs-stage" data-fault={states.gone ? 'deleted' : undefined}>
+              {showing && <AgentCursorStyles />}
+              {body}
+              {followLayer}
+              {showing && tools.overlay}
+            </div>
+            {notice && <ViewerSlot slot="pill">{notice}</ViewerSlot>}
+            {opening && (
+              <>
+                <ViewerSlot slot="left">
+                  <SkeletonRows nested={kind === 'canvas' || kind === 'diagram'} />
+                </ViewerSlot>
+                <OpeningTools agent={targetName || null} off={askOff ?? t('ask.opening')} />
+              </>
+            )}
+          </ArtifactShell>
+        </DockAfterContext.Provider>
+      </CommentSurfaceContext.Provider>
     </ModeKeysContext.Provider>
   )
 
@@ -2360,9 +2448,9 @@ export default function ArtifactViewer(place: ViewerPlace) {
           }}
         />
       )}
-      {presenting !== null && diagram && (
+      {presenting !== null && diagram && activeDiagram && (
         <DiagramPresent
-          read={diagram}
+          read={{ version: edited.editor?.version ?? diagram.version, diagram: activeDiagram }}
           title={title}
           start={presenting}
           onExit={(last) => {
@@ -2389,23 +2477,6 @@ export default function ArtifactViewer(place: ViewerPlace) {
       )}
     </div>
   )
-}
-
-/** What the contents card of a kind lists. */
-function contentsTitle(kind: ArtifactKind, t: TFunction<['artifacts', 'common']>): string {
-  switch (kind) {
-    case 'document':
-      return t('outline.short')
-    case 'slides':
-      return t('deck.slides')
-    case 'sheet':
-      return t('sheet.sheets')
-    case 'web':
-      return t('sheet.files')
-    case 'canvas':
-    case 'diagram':
-      return t('pages.title')
-  }
 }
 
 /** The room a notice and the tools take over a canvas of one file, which its fit keeps clear. */

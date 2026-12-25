@@ -175,6 +175,8 @@ export interface Turn {
   handover?: 'giving' | 'given'
   /** The queued items it took. */
   took?: string[]
+  /** Artifact comment batch ids started or steered into this exact turn. */
+  commentBatchIds?: Set<string>
   /** The inter-session items it sends as one, each with its entry in the thread. */
   batch?: HeldItem[]
   /** Messages the agent took for its next step and has not read yet. */

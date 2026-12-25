@@ -171,6 +171,10 @@ export interface ArtifactSession {
   held?: ArtifactPiece[]
   /** Where its call is writing now, or wrote last in this turn; absent from older hosts. */
   writing?: ArtifactWriting
+  /** Comment thread id this session is currently working on, when known with confidence; null when unknown. */
+  activeThreadId?: string | null
+  /** Active comment batch id this session is working through; null when none. */
+  activeBatchId?: string | null
 }
 
 /**
@@ -234,6 +238,8 @@ export interface VersionSummary {
   author: string | null // a session id; null for the user
   note: string | null
   size: number
+  /** Comment batch id when written while addressing a comment batch; null/absent otherwise. */
+  batchId?: string | null
 }
 
 /** A file of an artifact's version: its path, its size in bytes and the type it is served with. */

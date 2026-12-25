@@ -478,8 +478,12 @@ export function startAgentHost(control: ControlChannel<MainToHost, HostToMain>):
             message.format,
             Number.isSafeInteger(message.sheet) ? message.sheet : undefined,
             message.results,
+            message.diagrams,
           ),
         )
+        break
+      case 'host:artifact-embedded-diagrams-request':
+        withHost((h) => h.artifactEmbeddedDiagrams(message.requestId, message.id, message.version))
         break
       case 'browser-result':
         if (Number.isSafeInteger(message.callId)) {

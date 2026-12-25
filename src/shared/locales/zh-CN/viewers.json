@@ -33,7 +33,7 @@
       "callout": "提示框",
       "rule": "分隔线",
       "math": "公式",
-      "diagram": "图表"
+      "diagram": "流程图"
     },
     "slash": {
       "label": "内容块",
@@ -132,5 +132,36 @@
     "zoomIn": "放大",
     "zoomOut": "缩小",
     "fit": "适应画面"
+  },
+  "embeddedDiagram": {
+    "fallbackTitle": "图",
+    "toolbar": "图操作",
+    "open": "编辑这张图",
+    "viewLarger": "放大查看",
+    "copyMermaid": "复制 Mermaid",
+    "copiedMermaid": "已复制 Mermaid",
+    "remove": "移除这张图",
+    "selectPage": "选择图的页面",
+    "restore": "恢复",
+    "retry": "重试",
+    "deletedTitle": "这张图已删除",
+    "deletedTitleNamed": "“{{title}}”已删除",
+    "deletedDesc": "恢复后会重新在这里显示。",
+    "otherProjectTitle": "这张图在别的项目里",
+    "otherProjectDesc": "这里只能显示同一个项目里的图。",
+    "forbiddenTitle": "无法查看这张图",
+    "forbiddenDesc": "当前账号没有权限读取这张图。",
+    "missingPageTitle": "找不到这一页",
+    "missingPageDesc": "这张图里已经没有“{{page}}”这一页。",
+    "notDiagramTitle": "这里放的不是图",
+    "notDiagramDesc": "请换成一张图。",
+    "notFoundTitle": "找不到这张图",
+    "notFoundDesc": "这张图可能已被彻底删除或不存在。",
+    "tooManyTitle": "这一页里的图太多了",
+    "tooManyDesc": "一份内容最多显示 40 张图，删掉几张后就能正常显示。",
+    "hostOutdatedTitle": "升级 Kettu 后才能查看这张图",
+    "hostOutdatedDesc": "对方电脑上的 Kettu 版本较旧，暂时显示不了这里的图。",
+    "unavailableTitle": "暂时读不到这张图",
+    "unavailableDesc": "请检查连接后重试。"
   }
 }

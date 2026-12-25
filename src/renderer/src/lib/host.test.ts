@@ -117,6 +117,41 @@ describe('the host an artifact request goes to', () => {
         commentN: 2,
       }),
     ).toBe(HOST_A)
+    expect(routeOf('artifacts.commentBatches', { id: id(1) })).toBe(HOST_A)
+    expect(
+      routeOf('artifacts.startCommentBatch', {
+        id: id(1),
+        threadIds: ['thr_01J9Z3K4V5W6X7Y8Z9A0B1C2D3'],
+        sessionId: 's1',
+      }),
+    ).toBe(HOST_A)
+    expect(
+      routeOf('artifacts.stopCommentBatch', {
+        id: id(1),
+        batchId: 'bat_01J9Z3K4V5W6X7Y8Z9A0B1C2D3',
+      }),
+    ).toBe(HOST_A)
+    expect(
+      routeOf('artifacts.reconcileCommentBatch', {
+        id: id(1),
+        batchId: 'bat_01J9Z3K4V5W6X7Y8Z9A0B1C2D3',
+        requestId: 'req-1',
+      }),
+    ).toBe(HOST_A)
+    expect(
+      routeOf('artifacts.dismissCommentBatch', {
+        id: id(1),
+        batchId: 'bat_01J9Z3K4V5W6X7Y8Z9A0B1C2D3',
+      }),
+    ).toBe(HOST_A)
+    expect(
+      routeOf('artifacts.editCommentMessage', {
+        id: id(1),
+        threadId: 'thr_01J9Z3K4V5W6X7Y8Z9A0B1C2D3',
+        commentN: 0,
+        body: 'Reworded',
+      }),
+    ).toBe(HOST_A)
     expect(routeOf('artifacts.runtime', { artifactId: id(1), message: {} })).toBe(HOST_A)
     expect(artifactRefOf(id(1))).toBe(`${HOST_A}:${id(1)}`)
   })

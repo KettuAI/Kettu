@@ -2,14 +2,43 @@
 .k-dgm-pop {
   width: min(320px, calc(100% - 32px));
 }
-.k-dgm-area {
+.k-dgm-area,
+.k-dgm-marquee {
   position: absolute;
   z-index: 2;
   border: 1px solid var(--control-on);
   border-radius: 3px;
-  background: color-mix(in srgb, var(--control-on) 10%, transparent);
+  background: var(--control-on-tint);
   pointer-events: none;
 }
+.k-dgm-resize-box {
+  position: absolute;
+  z-index: 3;
+  border: 1.5px dashed var(--control-on);
+  border-radius: calc(var(--radius) * 0.7);
+  background: color-mix(in srgb, var(--control-on) 6%, transparent);
+  pointer-events: none;
+}
+.k-dgm-ghost {
+  position: absolute;
+  z-index: 2;
+  border: 1.5px dashed var(--control-on);
+  border-radius: calc(var(--radius) * 0.8);
+  background: color-mix(in srgb, var(--control-on) 8%, var(--bg-surface));
+  opacity: 0.65;
+  pointer-events: none;
+}
+.k-dgm-ghost[data-shape='start-end'] {
+  border-radius: 999px;
+}
+.k-dgm-ghost[data-shape='note'] {
+  border-color: var(--diagram-amber-line);
+  background: var(--diagram-amber-fill);
+}
+.k-dgm-ghost[data-shape='lane'] {
+  background: color-mix(in srgb, var(--diagram-cluster-bg) 70%, transparent);
+}
+
 .k-dgm-flash {
   position: absolute;
   z-index: 2;
@@ -54,11 +83,708 @@
   height: 100%;
   background: var(--bg-app);
 }
+
+/* Four connection port dots around the hovered or single-selected flow node. */
+.k-dgm-port {
+  position: absolute;
+  z-index: 4;
+  display: grid;
+  place-items: center;
+  width: 26px;
+  height: 26px;
+  margin: -13px 0 0 -13px;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  cursor: crosshair;
+}
+.k-dgm-port__dot {
+  display: grid;
+  place-items: center;
+  width: 9px;
+  height: 9px;
+  border-radius: 50%;
+  background: var(--bg-surface);
+  box-shadow: 0 0 0 1.5px var(--control-on);
+  color: transparent;
+  transition:
+    width var(--duration-fast) var(--ease-out-quint),
+    height var(--duration-fast) var(--ease-out-quint),
+    background-color var(--duration-fast) ease,
+    color 100ms ease;
+}
+.k-dgm-port:hover .k-dgm-port__dot,
+.k-dgm-port:focus-visible .k-dgm-port__dot {
+  width: 20px;
+  height: 20px;
+  background: var(--control-on);
+  color: var(--on-fill);
+}
+.k-dgm-port:focus-visible {
+  outline: none;
+}
+
+/* Four corner resize handles on a single selected node. */
+.k-dgm-rz {
+  position: absolute;
+  z-index: 4;
+  width: 9px;
+  height: 9px;
+  margin: -4.5px 0 0 -4.5px;
+  border-radius: 2.5px;
+  background: var(--bg-surface);
+  box-shadow: 0 0 0 1.5px var(--control-on);
+}
+
+/* Edge endpoint rewire handles. */
+.k-dgm-eh {
+  position: absolute;
+  z-index: 4;
+  width: 12px;
+  height: 12px;
+  margin: -6px 0 0 -6px;
+  border-radius: 50%;
+  background: var(--bg-surface);
+  box-shadow: 0 0 0 2px var(--control-on);
+  cursor: grab;
+}
+.k-dgm-eh:active {
+  cursor: grabbing;
+}
+
+/* Floating selection context bar. */
+.k-dgm-ctx {
+  position: absolute;
+  z-index: 6;
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  height: 36px;
+  padding: 0 4px;
+  border-radius: var(--radius-lg);
+  background: var(--bg-surface);
+  border: var(--hairline) solid var(--border-default);
+  box-shadow: var(--elevation-popover);
+  white-space: nowrap;
+}
+.k-dgm-ctx__btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  min-width: 28px;
+  height: 28px;
+  padding: 0 6px;
+  border: 0;
+  border-radius: var(--radius);
+  background: transparent;
+  color: var(--text-secondary);
+  font-size: var(--text-small);
+  font-weight: var(--weight-medium);
+  cursor: pointer;
+  transition:
+    background-color var(--duration-fast) ease,
+    color var(--duration-fast) ease;
+}
+.k-dgm-ctx__btn[data-text] {
+  padding: 0 8px;
+  color: var(--text-primary);
+}
+.k-dgm-ctx__btn:hover,
+.k-dgm-ctx__btn[aria-expanded='true'] {
+  background: var(--bg-hover);
+  color: var(--text-primary);
+}
+.k-dgm-ctx__btn[aria-pressed='true'] {
+  background: var(--control-on-tint);
+  color: var(--control-on);
+}
+.k-dgm-ctx__btn:focus-visible {
+  outline: var(--border-width-focus) solid var(--focus-ring-color);
+  outline-offset: -1px;
+}
+.k-dgm-ctx__sep {
+  width: 1px;
+  height: 16px;
+  margin: 0 2px;
+  background: var(--border-subtle);
+}
+
+/* Color swatch dot used in context bar dropdowns and Properties card. */
+.k-dgm-sw {
+  display: inline-block;
+  width: 14px;
+  height: 14px;
+  border-radius: 50%;
+  background: var(--diagram-node-bg);
+  border: 1.5px solid var(--diagram-node-border);
+  flex: none;
+}
+.k-dgm-sw[data-color='gray'] {
+  background: var(--diagram-gray-fill);
+  border-color: var(--diagram-gray-line);
+}
+.k-dgm-sw[data-color='blue'] {
+  background: var(--diagram-blue-fill);
+  border-color: var(--diagram-blue-line);
+}
+.k-dgm-sw[data-color='green'] {
+  background: var(--diagram-green-fill);
+  border-color: var(--diagram-green-line);
+}
+.k-dgm-sw[data-color='amber'] {
+  background: var(--diagram-amber-fill);
+  border-color: var(--diagram-amber-line);
+}
+.k-dgm-sw[data-color='red'] {
+  background: var(--diagram-red-fill);
+  border-color: var(--diagram-red-line);
+}
+.k-dgm-sw[data-color='violet'] {
+  background: var(--diagram-violet-fill);
+  border-color: var(--diagram-violet-line);
+}
+
+/* Point-anchored popup menu (drop-on-empty shape picker & right-click context menu). */
+.k-dgm-menu {
+  position: fixed;
+  z-index: 60;
+  min-width: 184px;
+  max-width: 260px;
+  padding: 4px;
+  border-radius: var(--radius-lg);
+  background: var(--bg-surface);
+  border: var(--hairline) solid var(--border-default);
+  box-shadow: var(--elevation-popover);
+}
+.k-dgm-menu__head {
+  padding: 5px 10px 4px;
+  font-size: var(--text-caption);
+  font-weight: var(--weight-medium);
+  color: var(--text-tertiary);
+}
+.k-dgm-menu__div {
+  height: 1px;
+  margin: 4px 6px;
+  background: var(--border-subtle);
+}
+.k-dgm-menu__item {
+  position: relative;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  min-height: 30px;
+  padding: 0 10px;
+  border: 0;
+  border-radius: var(--radius);
+  background: transparent;
+  color: var(--text-primary);
+  font-size: var(--text-small);
+  text-align: left;
+  cursor: pointer;
+}
+.k-dgm-menu__item:disabled {
+  opacity: 0.45;
+  cursor: default;
+}
+.k-dgm-menu__item[data-danger] {
+  color: var(--danger);
+}
+.k-dgm-menu__item:focus-visible {
+  outline: var(--border-width-focus) solid var(--focus-ring-color);
+  outline-offset: -1px;
+}
+.k-dgm-menu__ic {
+  display: inline-flex;
+  align-items: center;
+  color: var(--text-secondary);
+  flex: none;
+}
+.k-dgm-menu__item[data-danger] .k-dgm-menu__ic {
+  color: var(--danger);
+}
+.k-dgm-menu__label {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.k-dgm-menu__kbd {
+  font-family: inherit;
+  font-size: var(--text-caption);
+  color: var(--text-tertiary);
+}
+.k-dgm-menu__ck {
+  display: inline-flex;
+  color: var(--control-on);
+}
+
+/* Inline text editing overlay: matches the node's exact box, background (transparent over the
+   SVG shape), single outer focus ring, and SVG text metrics so text stays still on open/close. */
+.k-dgm-inline {
+  position: absolute;
+  z-index: 7;
+}
+.k-dgm-inline--node {
+  transform-origin: 0 0;
+  box-sizing: border-box;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 0 12px;
+  border-radius: 8px;
+  background: transparent;
+  outline: 2px solid var(--control-on);
+  outline-offset: 2px;
+}
+.k-dgm-inline--node[data-shape='start-end'] {
+  border-radius: 999px;
+}
+.k-dgm-inline--node[data-shape='decision'] {
+  outline: none;
+}
+.k-dgm-inline--node[data-shape='data'] {
+  padding-top: 10px;
+  outline: none;
+}
+.k-dgm-inline--node[data-shape='note'] {
+  outline: none;
+}
+.k-dgm-inline--node[data-shape='text'] {
+  border-radius: 4px;
+}
+.k-dgm-inline__area {
+  display: block;
+  width: 100%;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: var(--text-primary);
+  font-family: var(--font-sans);
+  font-size: 13px;
+  line-height: 18px;
+  resize: none;
+  outline: none;
+  overflow: hidden;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.k-dgm-inline--node[data-shape='text'] .k-dgm-inline__area {
+  color: var(--text-secondary);
+}
+.k-dgm-inline--node[data-shape='text'][data-color='gray'] .k-dgm-inline__area {
+  color: var(--diagram-gray-line);
+}
+.k-dgm-inline--node[data-shape='text'][data-color='blue'] .k-dgm-inline__area {
+  color: var(--diagram-blue-line);
+}
+.k-dgm-inline--node[data-shape='text'][data-color='green'] .k-dgm-inline__area {
+  color: var(--diagram-green-line);
+}
+.k-dgm-inline--node[data-shape='text'][data-color='amber'] .k-dgm-inline__area {
+  color: var(--diagram-amber-line);
+}
+.k-dgm-inline--node[data-shape='text'][data-color='red'] .k-dgm-inline__area {
+  color: var(--diagram-red-line);
+}
+.k-dgm-inline--node[data-shape='text'][data-color='violet'] .k-dgm-inline__area {
+  color: var(--diagram-violet-line);
+}
+.k-dgm-inline__area[data-align='center'] {
+  text-align: center;
+}
+.k-dgm-inline__area[data-align='left'] {
+  text-align: left;
+}
+.k-dgm-inline--edge {
+  transform: translate(-50%, -50%);
+}
+.k-dgm-inline__edge-input {
+  min-width: 104px;
+  max-width: 220px;
+  height: 26px;
+  padding: 0 8px;
+  border: 2px solid var(--control-on);
+  border-radius: 6px;
+  background: var(--bg-surface);
+  color: var(--text-primary);
+  font-family: var(--font-sans);
+  font-size: 12px;
+  text-align: center;
+  outline: none;
+  box-shadow: 0 0 0 3px var(--control-on-tint);
+}
+
+/* Hide floating handles and context bar via CSS while dragging nodes (zero React re-renders). */
+.kdg-stage[data-dragging] :is(.k-dgm-port, .k-dgm-rz, .k-dgm-eh, .k-dgm-ctx) {
+  display: none;
+}
+
+/* Properties right card layout. */
+.k-dgm-props {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-3);
+}
+.k-dgm-props__grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 6px;
+}
+.k-dgm-field {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  height: 30px;
+  padding: 0 8px;
+  border: var(--hairline) solid var(--border-default);
+  border-radius: var(--radius);
+  background: var(--bg-surface);
+  font-size: var(--text-small);
+}
+.k-dgm-field > span {
+  flex: none;
+  font-size: var(--text-caption);
+  color: var(--text-tertiary);
+}
+.k-dgm-field > input {
+  flex: 1;
+  min-width: 0;
+  width: 0;
+  border: 0;
+  background: transparent;
+  color: var(--text-primary);
+  font: inherit;
+  font-variant-numeric: tabular-nums;
+  text-align: right;
+  outline: none;
+}
+.k-dgm-field:focus-within {
+  border-color: var(--focus-ring-color);
+  box-shadow: 0 0 0 1px var(--focus-ring-color);
+}
+.k-dgm-props__sec {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.k-dgm-props__row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-2);
+}
+.k-dgm-props__label {
+  font-size: var(--text-caption);
+  color: var(--text-secondary);
+}
+.k-dgm-props__shapes {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 6px;
+}
+.k-dgm-props__shape {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 30px;
+  padding: 0 8px;
+  border: var(--hairline) solid var(--border-default);
+  border-radius: var(--radius);
+  background: var(--bg-surface);
+  color: var(--text-secondary);
+  font-size: var(--text-small);
+  cursor: pointer;
+  transition:
+    background-color var(--duration-fast) ease,
+    border-color var(--duration-fast) ease,
+    color var(--duration-fast) ease;
+}
+.k-dgm-props__shape:hover:not(:disabled) {
+  background: var(--bg-hover);
+  color: var(--text-primary);
+}
+.k-dgm-props__shape[data-selected] {
+  border-color: var(--control-on);
+  background: var(--control-on-tint);
+  color: var(--control-on);
+}
+.k-dgm-props__shape:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+.k-dgm-props__swatches {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+.k-dgm-props__sw {
+  display: grid;
+  place-items: center;
+  width: 26px;
+  height: 26px;
+  padding: 0;
+  border: 1.5px solid transparent;
+  border-radius: 50%;
+  background: transparent;
+  cursor: pointer;
+}
+.k-dgm-props__sw:hover:not(:disabled) {
+  background: var(--bg-hover);
+}
+.k-dgm-props__sw[data-selected] {
+  border-color: var(--control-on);
+}
+.k-dgm-props__sw:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+.k-dgm-props__align {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 6px;
+}
+.k-dgm-props__actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding-top: var(--space-2);
+  border-top: var(--hairline) solid var(--border-subtle);
+}
+
+/* Mermaid source right card with synchronized gutter and invalid-line highlight. */
+.k-dgm-mmd {
+  display: flex;
+  flex-direction: column;
+  flex: 1;
+  min-height: 0;
+}
+.k-dgm-mmd__editor {
+  position: relative;
+  display: flex;
+  flex: 0 1 340px;
+  height: 340px;
+  min-height: 180px;
+  overflow: hidden;
+  border-top: var(--hairline) solid var(--border-subtle);
+  font-family: var(--font-mono);
+  font-size: 12px;
+  line-height: 20px;
+}
+.k-dgm-mmd__gutter {
+  flex: none;
+  width: 36px;
+  height: 100%;
+  min-height: 0;
+  box-sizing: border-box;
+  /* Extra bottom room guarantees gutter scrollTop never clamps behind the textarea's scrollTop. */
+  padding: 10px 6px 64px 0;
+  overflow: hidden;
+  border-right: var(--hairline) solid var(--border-subtle);
+  background: var(--bg-subtle);
+  color: var(--text-tertiary);
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+  user-select: none;
+}
+.k-dgm-mmd__num {
+  height: 20px;
+  line-height: 20px;
+}
+.k-dgm-mmd__num[data-error] {
+  color: var(--danger);
+  font-weight: var(--weight-semibold);
+}
+.k-dgm-mmd__code {
+  position: relative;
+  flex: 1;
+  min-width: 0;
+  height: 100%;
+  min-height: 0;
+  overflow: hidden;
+}
+.k-dgm-mmd__lines {
+  position: absolute;
+  inset: 0;
+  box-sizing: border-box;
+  padding: 10px 0 64px;
+  overflow: hidden;
+  pointer-events: none;
+}
+.k-dgm-mmd__line {
+  height: 20px;
+}
+.k-dgm-mmd__line[data-error] {
+  background: color-mix(in srgb, var(--danger) 14%, transparent);
+}
+.k-dgm-mmd__src {
+  position: relative;
+  display: block;
+  width: 100%;
+  height: 100%;
+  box-sizing: border-box;
+  margin: 0;
+  padding: 10px 12px;
+  border: 0;
+  background: transparent;
+  color: var(--text-primary);
+  font: inherit;
+  font-variant-ligatures: none;
+  white-space: pre;
+  overflow: auto;
+  resize: none;
+  outline: none;
+  tab-size: 2;
+}
+.k-dgm-mmd__src::placeholder {
+  color: var(--text-tertiary);
+}
+.k-dgm-mmd__foot {
+  flex: none;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  height: 44px;
+  padding: 0 10px 0 14px;
+  border-top: var(--hairline) solid var(--border-subtle);
+}
+.k-dgm-mmd__status {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: var(--text-small);
+  font-variant-ligatures: none;
+  color: var(--text-tertiary);
+}
+.k-dgm-mmd__status[data-error] {
+  color: var(--danger);
+  font-weight: var(--weight-medium);
+}
+.k-dgm-mmd__copy {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  height: 28px;
+  padding: 0 12px;
+  border: 0;
+  border-radius: var(--radius);
+  background: var(--control-on-tint);
+  color: var(--control-on);
+  font-size: var(--text-small);
+  font-weight: var(--weight-medium);
+  cursor: pointer;
+  transition: background-color var(--duration-fast) ease;
+}
+.k-dgm-mmd__copy:hover:not(:disabled) {
+  background: color-mix(in srgb, var(--control-on) 18%, transparent);
+}
+.k-dgm-mmd__copy:disabled {
+  opacity: 0.45;
+  cursor: default;
+}
+.k-dgm-mmd__copy:focus-visible {
+  outline: var(--border-width-focus) solid var(--focus-ring-color);
+  outline-offset: 1px;
+}
+
+/* Empty diagram starter overlay (4 templates + Ask / Paste Mermaid / Draw blank). */
+.k-dgm-empty {
+  position: absolute;
+  inset: 0;
+  z-index: 3;
+  display: grid;
+  place-content: center;
+  justify-items: center;
+  gap: 18px;
+  padding: 24px 24px 72px;
+  pointer-events: none;
+}
+.k-dgm-empty > * {
+  pointer-events: auto;
+}
+.k-dgm-empty__title {
+  margin: 0;
+  font-size: 16px;
+  font-weight: var(--weight-semibold);
+  color: var(--text-primary);
+}
+.k-dgm-empty__grid {
+  display: grid;
+  grid-template-columns: repeat(4, 148px);
+  gap: 12px;
+}
+.k-dgm-empty[data-tier='narrow'] .k-dgm-empty__grid,
+.k-dgm-empty[data-tier='medium'] .k-dgm-empty__grid {
+  grid-template-columns: repeat(2, minmax(128px, 148px));
+}
+.k-dgm-tpl {
+  display: grid;
+  gap: 8px;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  text-align: left;
+  cursor: pointer;
+}
+.k-dgm-tpl__pv {
+  display: grid;
+  place-items: center;
+  height: 96px;
+  padding: 8px;
+  border-radius: var(--radius-lg);
+  background: var(--bg-surface);
+  border: var(--hairline) solid var(--border-default);
+  box-shadow: var(--elevation-card);
+  overflow: hidden;
+  transition:
+    border-color var(--duration-fast) ease,
+    box-shadow var(--duration-fast) ease;
+}
+.k-dgm-tpl:hover .k-dgm-tpl__pv,
+.k-dgm-tpl:focus-visible .k-dgm-tpl__pv {
+  border-color: var(--control-on);
+  box-shadow:
+    0 0 0 1px var(--control-on),
+    var(--elevation-card);
+}
+.k-dgm-tpl:focus-visible {
+  outline: none;
+}
+.k-dgm-tpl__name {
+  font-size: var(--text-small);
+  font-weight: var(--weight-medium);
+  color: var(--text-primary);
+}
+.k-dgm-empty__acts {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 6px;
+}
+
 @media (prefers-reduced-motion: reduce) {
-  .k-dgm-flash {
+  .k-dgm-flash,
+  .k-dgm-port__dot,
+  .k-dgm-ctx__btn,
+  .k-dgm-props__shape,
+  .k-dgm-tpl__pv {
     animation: none;
+    transition: none;
   }
 }
-:root[data-reduce-motion='always'] .k-dgm-flash {
+:root[data-reduce-motion='always'] .k-dgm-flash,
+:root[data-reduce-motion='always'] .k-dgm-port__dot,
+:root[data-reduce-motion='always'] .k-dgm-ctx__btn,
+:root[data-reduce-motion='always'] .k-dgm-props__shape,
+:root[data-reduce-motion='always'] .k-dgm-tpl__pv {
   animation: none;
+  transition: none;
 }

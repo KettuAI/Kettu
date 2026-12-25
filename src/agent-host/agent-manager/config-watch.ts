@@ -927,9 +927,17 @@ export class ConfigWatch {
     })()
   }
 
-  async reconcileCodexRuntime(slot: Slot, check: CodexConfigCheck): Promise<void> {
+  async reconcileCodexRuntime(
+    slot: Slot,
+    check: CodexConfigCheck,
+    options?: { ignoreHidden?: boolean },
+  ): Promise<void> {
     if (!slot.runtime || (!check.runtimeStale && !check.list.oldProcess)) return
-    const busyCount = busySessionCount(slot, this.host.hooks())
+    // Sign-in refreshes ignore hidden sessions because they run on the old credentials and must
+    // not keep the stale app-server alive; config refreshes still wait for hidden sessions.
+    const busyCount = options?.ignoreHidden
+      ? (this.host.hooks().busySessions ?? this.host.hooks().liveSessions)(slot.id)
+      : busySessionCount(slot, this.host.hooks())
     if (busyCount === 0) {
       // 无正在执行的回合/审批/后台任务：优雅释放空闲会话与 prepared 草稿后停止旧 app-server，
       // 以便拉起新进程加载最新的 model_catalog_json。
@@ -939,7 +947,10 @@ export class ConfigWatch {
       if (this.host.hooks().liveSessions(slot.id) > 0 && this.host.hooks().dropPrepared) {
         await this.host.hooks().dropPrepared?.(slot.id)
       }
-      if (liveSessionCount(slot, this.host.hooks()) === 0) {
+      const liveCount = options?.ignoreHidden
+        ? this.host.hooks().liveSessions(slot.id)
+        : liveSessionCount(slot, this.host.hooks())
+      if (liveCount === 0) {
         await this.host.stopProcess(slot)
         return
       }

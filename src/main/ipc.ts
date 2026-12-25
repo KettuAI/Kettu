@@ -88,7 +88,7 @@ import {
   type NotificationSoundPreset,
   type NotificationSoundScenario,
 } from '@shared/notification-sounds'
-import { isAgentColor } from '@shared/settings'
+import { effectiveDesktopCloudEnabled, isAgentColor } from '@shared/settings'
 import { isComputerPermissionKind } from '@shared/computer-use'
 import type {
   AppInfo,
@@ -1827,7 +1827,7 @@ export function registerIpcHandlers({
     if (owned !== null) remoteHost.answerPairing(owned, add, add ? deviceName(name) : '')
   })
   handle('remote:short-code-create', 2, async (_, value, expiresAt) => {
-    if (!settings.get().cloud.enabled) return null
+    if (!effectiveDesktopCloudEnabled(settings.get())) return null
     const link = typeof value === 'string' && value.length <= MAX_PAIRING_LINK ? value.trim() : ''
     if (!parsePairingLink(link)) return null
     if (typeof expiresAt !== 'number' || !Number.isFinite(expiresAt)) return null
@@ -1844,7 +1844,7 @@ export function registerIpcHandlers({
     })
   })
   handle('remote:short-code-redeem', 1, async (_, code) => {
-    if (!settings.get().cloud.enabled) return { ok: false, reason: 'unreachable' }
+    if (!effectiveDesktopCloudEnabled(settings.get())) return { ok: false, reason: 'unreachable' }
     if (typeof code !== 'string') return { ok: false, reason: 'invalid' }
     return redeemShortPairingCode({
       base: accountBase,
@@ -1853,7 +1853,7 @@ export function registerIpcHandlers({
     })
   })
   handle('remote:short-code-revoke', 1, async (_, code) => {
-    if (!settings.get().cloud.enabled || typeof code !== 'string') return
+    if (!effectiveDesktopCloudEnabled(settings.get()) || typeof code !== 'string') return
     await revokeShortPairingCode({
       base: accountBase,
       code,
@@ -2166,7 +2166,7 @@ export function registerIpcHandlers({
   })
   // 同时支持官方中继（需开启云服务并登录）与自建中继（本地模式或未登录也可免账号发现）。
   handle('hosts:discover', 0, async (): Promise<DiscoveredHosts> => {
-    const cloudEnabled = settings.get().cloud.enabled
+    const cloudEnabled = effectiveDesktopCloudEnabled(settings.get())
     const status = cloudEnabled ? account.status() : null
     const [discovered, clients] = await Promise.all([
       remoteHost.discover(),

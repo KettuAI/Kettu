@@ -6,7 +6,11 @@ import type { AppUpdater, CancellationToken, ProgressInfo, UpdateFileInfo } from
 import { parse as parseYaml } from 'yaml'
 import type { Platform } from '@shared/platform'
 import { localDay } from '@shared/remote/relay-report'
-import type { SettingsFile } from '@shared/settings'
+import {
+  effectiveDesktopCloudEnabled,
+  isOnboardingModeSelected,
+  type SettingsFile,
+} from '@shared/settings'
 import {
   GITHUB_RELEASES_LIST_API_URL,
   LOCAL_UPDATE_INITIATOR,
@@ -74,6 +78,7 @@ import {
   type ChannelCheck,
   type OwnPackage,
 } from './update-channel'
+import { UpdateCheckScheduler } from './update-check-scheduler'
 import {
   clearUpdateHandoff,
   isSafeWindowsExecutableName,
@@ -607,6 +612,8 @@ export class Updater {
   private activeDownloadGeneration: number | null = null
   private activeDownloadId = 0
   private activeDownloadPromise: Promise<void> | null = null
+  private modeSelected: boolean
+  private readonly checkScheduler: UpdateCheckScheduler
 
   constructor(private readonly deps: UpdaterDeps) {
     const current = app.getVersion()
@@ -618,6 +625,18 @@ export class Updater {
     this.arch = deps.arch ?? process.arch
     this.now = deps.now ?? (() => Date.now())
     this.lastChannel = this.updateChannel()
+    this.modeSelected = this.isModeSelected()
+    this.checkScheduler = new UpdateCheckScheduler({
+      firstCheckMs: FIRST_CHECK_MS,
+      intervalMs: CHECK_INTERVAL_MS,
+      stableTryEvery: STABLE_TRY_EVERY,
+      isAllowed: () =>
+        !this.shuttingDown && this.status.state.kind !== 'off' && this.isModeSelected(),
+      isBeta: () => this.updateChannel() === 'beta',
+      isStableUpToDateToday: () => this.stableUpToDateToday() !== null,
+      shouldCheckStableTick: () => !this.stableCheckToday() || this.downloadFailed(),
+      runCheck: () => void this.automaticCheck(),
+    })
     const releaseNotesCachePath =
       deps.releaseNotesCachePath ?? join(app.getPath('userData'), RELEASE_NOTES_CACHE_FILE)
     this.releaseNotesCache = new ReleaseNotesCache(releaseNotesCachePath, {
@@ -690,17 +709,7 @@ export class Updater {
         }),
       )
     if (this.afterMove) void this.continueAfterMove()
-    setTimeout(() => {
-      if (!this.stableUpToDateToday()) void this.automaticCheck()
-      let looks = 0
-      setInterval(() => {
-        looks++
-        const due =
-          this.updateChannel() === 'beta' ||
-          (looks % STABLE_TRY_EVERY === 0 && (!this.stableCheckToday() || this.downloadFailed()))
-        if (due) void this.automaticCheck()
-      }, CHECK_INTERVAL_MS).unref()
-    }, FIRST_CHECK_MS).unref()
+    this.checkScheduler.schedule(false)
   }
 
   /**
@@ -708,6 +717,7 @@ export class Updater {
    * failed check leaves as it was. Resolves once it has finished.
    */
   async check(): Promise<UpdateStatus> {
+    if (!this.isModeSelected()) return this.status
     const { kind } = this.status.state
     if (kind === 'off' || kind === 'moving') return this.status
     if (kind === 'downloading' && this.downloadActive) return this.status
@@ -2583,6 +2593,7 @@ export class Updater {
   /** The system is shutting down, which could kill an installer halfway. */
   systemShutdown(): void {
     this.shuttingDown = true
+    this.checkScheduler.clear()
     this.clearConfirmationWatch()
     if (this.loadedUpdater) {
       this.loadedUpdater.autoInstallOnAppQuit = false
@@ -2597,6 +2608,10 @@ export class Updater {
   }
 
   settingsChanged(settings: SettingsFile, changed: Set<SettingsSection>): void {
+    const wasModeSelected = this.modeSelected
+    const nowModeSelected = isOnboardingModeSelected(settings.onboarding)
+    this.modeSelected = nowModeSelected
+
     let discarded = false
     if (changed.has('updates')) {
       const next: UpdateChannel = settings.updates.channel === 'beta' ? 'beta' : 'stable'
@@ -2606,10 +2621,18 @@ export class Updater {
         discarded = this.switchChannel(previous, next)
       }
     }
+    if (wasModeSelected && !nowModeSelected) {
+      this.checkScheduler.clear()
+      if (this.startedBy === 'auto' && this.downloadActive) this.cancel()
+    } else if (!wasModeSelected && nowModeSelected && this.started) {
+      this.checkScheduler.schedule(true)
+    }
     if (!this.updater) return
     void this.updater.then((updater) => {
       if (changed.has('proxy')) void this.applyProxy(updater, settings)
-      if (changed.has('updates') || changed.has('cloud')) this.sourceChanged()
+      if (changed.has('updates') || changed.has('cloud') || changed.has('onboarding')) {
+        this.sourceChanged()
+      }
       if (changed.has('updates') && !discarded) this.applyUpdateChoice(settings)
     })
   }
@@ -2767,10 +2790,14 @@ export class Updater {
     return generated
   }
 
+  private isModeSelected(): boolean {
+    return isOnboardingModeSelected(this.deps.settings().onboarding)
+  }
+
   /** GitHub only, as chosen or because Kettu's services are off on this computer. */
   private sourceChoice(): SourceChoice {
-    const { cloud, updates } = this.deps.settings()
-    return cloud.enabled ? updates.source : 'github'
+    const settings = this.deps.settings()
+    return effectiveDesktopCloudEnabled(settings) ? settings.updates.source : 'github'
   }
 
   /**
@@ -2791,6 +2818,7 @@ export class Updater {
 
   /** Whether a version found downloads by itself, which a skipped one never does. */
   private autoDownload(settings: SettingsFile, version: string | null): boolean {
+    if (!isOnboardingModeSelected(settings.onboarding)) return false
     if (version && this.isSkipped(version)) return false
     const { automatic } = settings.updates
     // Where it is not installed, Squirrel.Mac must not even prepare it, as it installs what it
@@ -3119,6 +3147,7 @@ export class Updater {
   }
 
   private async automaticCheck(): Promise<void> {
+    if (!this.isModeSelected()) return
     if (this.deps.settings().updates.automatic === 'off') return
     const { kind } = this.status.state
     // A ready update is checked past too, so a newer release replaces it before the restart.
@@ -3588,6 +3617,9 @@ export class Updater {
     }
     let run = this.run.again()
     for (;;) {
+      if (!this.isModeSelected()) {
+        throw new Error('Update download deferred until onboarding mode is selected')
+      }
       // GitHub only, chosen since the check, sends nothing more to any other source.
       if (this.sourceChoice() === 'github' && !run.githubOnly) {
         run = SourceRun.githubOnly(run.stallMs)

@@ -21,9 +21,16 @@ import {
   isArtifactTypeName,
 } from '@shared/artifact-types'
 import { artifactRef } from '@shared/artifacts'
+import {
+  MAX_EMBEDDED_DIAGRAMS,
+  MAX_EMBEDDED_DIAGRAMS_BYTES,
+  type DiagramExportPictures,
+  type ResolvedEmbeddedDiagrams,
+} from '@shared/diagram-embed'
 import type {
   ArtifactContentFile,
   ArtifactContentResult,
+  ArtifactEmbeddedDiagramsResult,
   ArtifactExportResult,
 } from '@shared/host-control'
 import { t } from '../i18n'
@@ -292,6 +299,7 @@ export class RemoteArtifacts {
     format: ArtifactExportFormat,
     sheet?: number,
     results?: unknown,
+    diagrams?: DiagramExportPictures,
   ): Promise<ArtifactExportResult> {
     let result: unknown
     try {
@@ -301,6 +309,7 @@ export class RemoteArtifacts {
         format,
         ...(sheet !== undefined && { sheet }),
         ...(results !== undefined && { results }),
+        ...(diagrams !== undefined && { diagrams }),
       })
     } catch (error) {
       if (codeOf(error) === 'not_found') return { kind: 'not_found' }
@@ -322,6 +331,69 @@ export class RemoteArtifacts {
       exported.push({ path: name, bytes })
     }
     return { kind: 'exported', title, files: exported }
+  }
+
+  /** Embedded diagram snapshots and SVGs resolved on the remote host. */
+  async embeddedDiagrams(
+    hostId: string,
+    id: string,
+    version: number | null,
+  ): Promise<ArtifactEmbeddedDiagramsResult> {
+    try {
+      const raw = (await this.deps.call(hostId, 'artifacts.embeddedDiagrams', {
+        id,
+        ...(version === null ? {} : { version }),
+      })) as Partial<ResolvedEmbeddedDiagrams> | null
+      if (
+        !raw ||
+        typeof raw !== 'object' ||
+        typeof raw.snapshots !== 'object' ||
+        raw.snapshots === null ||
+        Array.isArray(raw.snapshots) ||
+        !Array.isArray(raw.svgs) ||
+        typeof raw.digest !== 'string'
+      ) {
+        return { kind: 'failed', message: t('artifacts.hostExportFailed') }
+      }
+      if (
+        Object.keys(raw.snapshots).length > MAX_EMBEDDED_DIAGRAMS ||
+        raw.svgs.length > MAX_EMBEDDED_DIAGRAMS
+      ) {
+        return { kind: 'failed', message: t('artifacts.hostExportFailed') }
+      }
+      for (const entry of raw.svgs) {
+        if (
+          typeof entry !== 'object' ||
+          entry === null ||
+          typeof entry.key !== 'string' ||
+          typeof entry.svg !== 'string' ||
+          typeof entry.title !== 'string' ||
+          typeof entry.width !== 'number' ||
+          !Number.isFinite(entry.width) ||
+          entry.width <= 0 ||
+          entry.width > 8192 ||
+          typeof entry.height !== 'number' ||
+          !Number.isFinite(entry.height) ||
+          entry.height <= 0 ||
+          entry.height > 8192
+        ) {
+          return { kind: 'failed', message: t('artifacts.hostExportFailed') }
+        }
+      }
+      if (Buffer.byteLength(JSON.stringify(raw), 'utf8') > MAX_EMBEDDED_DIAGRAMS_BYTES) {
+        return { kind: 'failed', message: t('artifacts.hostExportFailed') }
+      }
+      return { kind: 'resolved', resolved: raw as ResolvedEmbeddedDiagrams }
+    } catch (error) {
+      const code = codeOf(error)
+      if (code === 'not_found') return { kind: 'not_found' }
+      if (code === 'unknown_method' || code === 'unsupported') return { kind: 'unsupported' }
+      const message = (error as { message?: unknown } | null)?.message
+      return {
+        kind: 'failed',
+        message: typeof message === 'string' ? message : t('artifacts.hostExportFailed'),
+      }
+    }
   }
 
   private async read(

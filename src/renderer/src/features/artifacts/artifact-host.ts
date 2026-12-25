@@ -74,6 +74,14 @@ export function useArtifactRecord(id: string, record: ArtifactRecord): boolean {
   return isWeb || hostId !== null ? known : true
 }
 
+/** Whether the artifact's host keeps `record`, outside any component. */
+export function hasArtifactRecordNow(id: string, record: ArtifactRecord): boolean {
+  const hostId = artifactHost(id)
+  const scope = hostId === null ? LOCAL_SCOPE : hostScope(hostId)
+  const known = scope.useInfoStore.getState().info?.artifactRecords?.includes(record) ?? false
+  return isWeb || hostId !== null ? known : true
+}
+
 /** Whether the artifact's host answers now, outside any component. */
 function hostConnected(hostId: string | null): boolean {
   return hostId === null

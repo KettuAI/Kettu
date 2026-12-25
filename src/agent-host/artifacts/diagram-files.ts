@@ -1,5 +1,6 @@
 // An agent's write of a diagram made ready to store: Mermaid files turned into the pages they
-// draw, and every node placed, those the version before holds where they stood.
+// draw, concurrent edits merged against the current head when another version landed after the
+// agent's base version, and every node placed while keeping existing nodes where they stood.
 
 import {
   DIAGRAM_FILE,
@@ -10,8 +11,25 @@ import {
   isDiagramId,
   parseDiagram,
 } from '@shared/diagram/format'
+import { mergeDiagrams } from '@shared/diagram/merge'
 import { mermaidSentences, readMermaid } from '@shared/diagram/mermaid'
 import { mergeMermaid, placeDiagram } from '@shared/diagram/update'
+import type { ArtifactStore, FoundVersion } from './store'
+
+/** Reads `diagram.json` from `base` and `mergeHead` (when present) and runs `prepareDiagram`. */
+export async function prepareDiagramFromStore(
+  store: ArtifactStore,
+  sizes: Map<string, number>,
+  changed: Map<string, Buffer | null>,
+  base: FoundVersion | null,
+  mergeHead: FoundVersion | null = null,
+): Promise<DiagramWrite> {
+  const readText = async (found: FoundVersion | null): Promise<string | null> => {
+    const file = found?.files.find((each) => each.path === DIAGRAM_FILE)
+    return file && found ? (await store.bytes(found, file)).toString('utf8') : null
+  }
+  return prepareDiagram(sizes, changed, await readText(base), await readText(mergeHead))
+}
 
 const MERMAID_FILE = /\.(?:mmd|mermaid)$/i
 /** How many of the lines a conversion left out an answer names. */
@@ -43,14 +61,18 @@ function pageId(path: string): string {
 
 /**
  * Changes `changed` and `sizes`, a write over the version whose content is `before`, in place.
+ * When `headBefore` is provided (another version landed since `before`), three-way merges the
+ * agent's changes onto `headBefore` and places only unplaced nodes so user-moved nodes stay put.
  * Content that does not read is left as it is, for the type's own check to refuse.
  */
 export function prepareDiagram(
   sizes: Map<string, number>,
   changed: Map<string, Buffer | null>,
   before: string | null,
+  headBefore: string | null = null,
 ): DiagramWrite {
   const base = read(before)
+  const head = headBefore === null ? null : read(headBefore)
   const files = [...changed].filter(([path, bytes]) => bytes && MERMAID_FILE.test(path)) as [
     string,
     Buffer,
@@ -58,7 +80,10 @@ export function prepareDiagram(
   const given = changed.get(DIAGRAM_FILE)
   if (files.length === 0) {
     const next = given ? read(utf8(given)) : null
-    if (next) store(sizes, changed, placeDiagram(next, base))
+    if (next) {
+      const merged = base && head ? mergeDiagrams(base, head, next, 'incoming') : next
+      store(sizes, changed, placeDiagram(merged, head ?? base))
+    }
     return { notes: [] }
   }
   if (given) {
@@ -115,7 +140,9 @@ export function prepareDiagram(
     changed.delete(path)
     sizes.delete(path)
   }
-  store(sizes, changed, placeDiagram({ ...base, pages }, base))
+  const incoming: Diagram = { ...base, pages }
+  const merged = base && head ? mergeDiagrams(base, head, incoming, 'incoming') : incoming
+  store(sizes, changed, placeDiagram(merged, head ?? base))
   return {
     notes:
       notes.length > NOTES

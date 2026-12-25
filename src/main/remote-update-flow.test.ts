@@ -162,6 +162,7 @@ const BUSY_TERMINAL: BusyTerminal = {
 function makeSettings(overrides?: Partial<SettingsFile['general']>): SettingsFile {
   return {
     ...DEFAULT_SETTINGS,
+    onboarding: { done: true, step: 'welcome' },
     general: {
       ...DEFAULT_SETTINGS.general,
       confirmQuitWhileRunning: true,

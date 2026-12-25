@@ -182,7 +182,7 @@ function head(tip: Point, from: Point): string {
   )
 }
 
-function drawEdge(path: EdgePath): DrawnEdge {
+export function drawEdge(path: EdgePath): DrawnEdge {
   const { points } = path
   const arrow = path.edge.arrow ?? 'end'
   const line = path.curved

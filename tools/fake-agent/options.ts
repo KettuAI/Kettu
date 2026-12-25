@@ -300,7 +300,16 @@ export function chooseScenario(prompt: string, env: Env): ScenarioChoice {
   }
   if (!scenario) {
     const fallback = env.FAKE_AGENT_SCENARIO
-    scenario = fallback && isScenario(fallback) ? fallback : 'basic-turn'
+    if (fallback && isScenario(fallback)) {
+      scenario = fallback
+    } else if (
+      /\bart_[0-9A-HJKMNP-TV-Z]{26}\b/.test(trimmed) &&
+      /\bthr_[0-9A-HJKMNP-TV-Z]{26}\b/.test(trimmed)
+    ) {
+      scenario = 'artifacts'
+    } else {
+      scenario = 'basic-turn'
+    }
   }
 
   const withdraw = flagValue(args, 'withdraw')

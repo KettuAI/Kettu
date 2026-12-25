@@ -76,6 +76,7 @@ import { splitLinks } from './text-links'
 import { AttachedNote } from './attached-note'
 import { RewrittenNote } from './plugin-marks'
 import { ChannelSource } from './channel-source'
+import { CommentBatchCard } from './comment-batch-card'
 import { UserActions } from './message-actions'
 import { ReplyRunChip } from './reply-run-chip'
 import { GenUiActionRow } from '../genui/genui-action-row'
@@ -193,7 +194,9 @@ export const UserEntry = memo(function UserEntry({
   const sent = attachments.length > 0 && (
     <SentAttachments sessionId={sessionId} entryId={entryId} attachments={attachments} />
   )
-  const words = runNotice ? (
+  const words = entry.commentBatch ? (
+    <CommentBatchCard sessionId={sessionId} batch={entry.commentBatch} />
+  ) : runNotice ? (
     <ReplyRunChip terminalId={runNotice.terminalId} command={runNotice.command} />
   ) : (
     <UserContentView content={rest} sessionId={sessionId} entryId={entryId} />

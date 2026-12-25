@@ -70,7 +70,8 @@ import type { ComputerHold } from '@shared/computer-use'
 import type { SettingFacts } from '@shared/host-control'
 import {
   DEFAULT_INBOX_DIR_NAME,
-  marketplaceCatalogEnabled,
+  effectiveDesktopCloudEnabled,
+  isOnboardingModeSelected,
   orderedEnabledOwnRelays,
   resolveEffectiveBrowserProxy,
   stepZoom,
@@ -92,6 +93,7 @@ import { accountFile, loadAccountDeviceId } from './account/store'
 import { AgentFolders } from './agent-folders'
 import { AgentHost, followProjectMoves } from './agent-host'
 import { Artifacts, disableDnsPrefetching } from './artifacts'
+import { artifactsHostBridge } from './artifacts/host-bridge'
 import { artifactScheme } from './artifacts/protocol'
 import { RemoteArtifacts } from './artifacts/remote'
 import {
@@ -220,6 +222,7 @@ import {
 import { Sharing } from './sharing'
 import { KettuUnauthorized } from './sharing/kettu'
 import { onceFetch, type OnceSession } from './sharing/once'
+import { createDesktopNetworkGate, reconcileDesktopAccountChange } from './onboarding-network-gate'
 import { restrictPermissions } from './permissions'
 import { QuitFlow } from './quit'
 import { loadStoredDevices } from './remote-devices'
@@ -595,39 +598,36 @@ async function start(): Promise<void> {
   // Chromium's native Windows/macOS/Linux proxy stack (including PAC and bypass rules).
   const systemProxySession = session.fromPartition('kettu-system-proxy', { cache: false })
   const systemProxyReady = systemProxySession.setProxy({ mode: 'system' })
-  // Off, nothing of this computer reaches Kettu's services: the account, relay, push and sharing.
-  const cloudOn = (): boolean => settings.get().cloud.enabled
-  const marketCatalogOn = (): boolean => marketplaceCatalogEnabled(settings.get().cloud)
   let accountBase = ACCOUNT_URL
   try {
     accountBase = accountBaseUrl(process.env)
   } catch (error) {
     log.error(`Signing in to ${ACCOUNT_URL} instead`, error)
   }
+  const networkGate = createDesktopNetworkGate(() => settings.get(), accountBase)
+  const { modeSelected, cloudOn, marketCatalogOn } = networkGate
   // The Kettu account's requests and avatars, on a session of their own for the same reasons.
   const accountSession = session.fromPartition('kettu-account')
   let accountProxy = accountSession.setProxy(sessionProxy(settings.get().proxy))
-  const accountFetch = guardKettuFetch(
-    async (url, init) => {
-      await accountProxy
-      return accountSession.fetch(url, init) as unknown as Promise<Response>
-    },
-    cloudOn,
-    [accountBase],
-  )
-  // Anonymous public Marketplace catalog reads stay isolated from `accountSession` so Local-mode
-  // catalog calls carry no account cookies, cache, or account-fetch access.
+  const accountFetch = networkGate.sessionFetch(accountSession, () => accountProxy, {
+    extraUrls: [accountBase],
+  })
+  // Anonymous public Marketplace catalog reads stay isolated from `accountSession`.
   const marketPublicSession = session.fromPartition('kettu-marketplace-public', { cache: false })
   let marketPublicProxy = marketPublicSession.setProxy(sessionProxy(settings.get().proxy))
-  const marketPublicFetch = guardKettuFetch(
-    async (url, init) => {
-      await marketPublicProxy
-      return marketPublicSession.fetch(url, init) as unknown as Promise<Response>
-    },
-    cloudOn,
-    [accountBase],
-    { publicMarketplace: marketCatalogOn },
-  )
+  const marketPublicFetch = networkGate.sessionFetch(marketPublicSession, () => marketPublicProxy, {
+    extraUrls: [accountBase],
+    publicMarketplace: true,
+  })
+  networkGate.guardSessions([
+    session.defaultSession,
+    avatarsSession,
+    releaseNotesSession,
+    extensionUpdatesSession,
+    nativePluginsSession,
+    accountSession,
+    marketPublicSession,
+  ])
   const accountAvatars = new Avatars(accountFetch, (url) =>
     accountAvatarRequestUrl(url, accountBase),
   )
@@ -1071,10 +1071,7 @@ async function start(): Promise<void> {
     appVersion: app.getVersion(),
     platform: process.platform,
     arch: process.arch,
-    fetch: async (url, init) => {
-      await extensionUpdatesProxy
-      return extensionUpdatesSession.fetch(url, init) as unknown as Promise<Response>
-    },
+    fetch: networkGate.sessionFetch(extensionUpdatesSession, () => extensionUpdatesProxy),
     settings: () => settings.get(),
     appState,
     listInstances: () => externalBrowser.listExtensionInstances(),
@@ -1269,16 +1266,19 @@ async function start(): Promise<void> {
       const mirrors = mirrorSourcesFromSignedList(appState.get().updateSources)
       return {
         downloadSource: settings.get().updates.source,
-        cloudEnabled: settings.get().cloud.enabled,
+        cloudEnabled: cloudOn(),
         mirrorSources: mirrors.mirrorSources,
         connectTimeoutMs: mirrors.connectTimeoutMs,
         stallTimeoutMs: mirrors.stallTimeoutMs,
       }
     },
-    fetcher: async (url, init) => {
-      await nativePluginsProxy
-      return nativePluginsSession.fetch(url, init) as unknown as Promise<NativePluginFetchResponse>
-    },
+    fetcher: networkGate.sessionFetch(
+      nativePluginsSession,
+      () => nativePluginsProxy,
+    ) as unknown as (
+      url: string,
+      init?: { headers?: Record<string, string>; signal?: AbortSignal },
+    ) => Promise<NativePluginFetchResponse>,
     // A development run installs a bridge built by `pnpm build:bridge`; releases download it.
     bundledSource: (id) =>
       id === DYNAMIC_ISLAND_PLUGIN_ID
@@ -1475,25 +1475,20 @@ async function start(): Promise<void> {
     .catch((error: unknown) => {
       nativePluginsLog.error('初始化客户端原生插件宿主失败', error)
     })
-  // 启动后延迟静默检查独立频道原生插件更新，之后每 6 小时周期复查，避免拖慢冷启动。
-  const NATIVE_PLUGINS_UPDATE_INTERVAL_MS = 6 * 60 * 60_000
-  const checkNativePluginUpdates = (): void => {
-    void nativePluginsReady.then(() => nativePlugins.checkForUpdates().catch(() => undefined))
-  }
-  const nativePluginsUpdateTimer = setTimeout(checkNativePluginUpdates, 30_000)
-  nativePluginsUpdateTimer.unref?.()
-  const nativePluginsUpdateInterval = setInterval(
-    checkNativePluginUpdates,
-    NATIVE_PLUGINS_UPDATE_INTERVAL_MS,
-  )
-  nativePluginsUpdateInterval.unref?.()
+  const startNativePluginUpdateChecks = (immediate: boolean): void =>
+    nativePlugins.startBackgroundUpdateChecks({
+      immediate,
+      delayMs: 30_000,
+      intervalMs: 6 * 60 * 60_000,
+      ready: nativePluginsReady,
+    })
+  if (modeSelected()) startNativePluginUpdateChecks(false)
   nativeTheme.on('updated', () => island.appearanceChanged())
   nativeTheme.on('updated', () => agentHost.pushColorMode(colorMode()))
   const stopWatchingThemes = watchThemeFolder(themesDir, () => themes.refresh({ rescan: true }))
   app.on('will-quit', () => {
     stopWatchingThemes()
-    clearTimeout(nativePluginsUpdateTimer)
-    clearInterval(nativePluginsUpdateInterval)
+    nativePlugins.stopBackgroundUpdateChecks()
     island.quit()
     void nativePlugins.dispose()
   })
@@ -1520,11 +1515,12 @@ async function start(): Promise<void> {
     return keys.default ?? null
   }
   const buildHostSettings = (file: SettingsFile = settings.get()) => {
+    const selected = isOnboardingModeSelected(file.onboarding)
     const keys = ownRelayKeysRef()
     const own = file.remote.ownRelay
     const orderedOwns = orderedEnabledOwnRelays(file.remote)
     const resolved = resolveBotWebhookRoute({
-      cloudEnabled: file.cloud.enabled,
+      cloudEnabled: effectiveDesktopCloudEnabled(file),
       signedIn: accountSignedInRef(),
       officialRelayEnabled: file.remote.relay,
       officialAccessToken: null,
@@ -1543,7 +1539,7 @@ async function start(): Promise<void> {
       webhookRelayId: file.remote.webhookRelayId,
     })
     return {
-      ...hostSettings(file, systemLocale),
+      ...hostSettings(file, systemLocale, { onboardingPending: !selected }),
       webhookRoute: resolved.info,
     }
   }
@@ -2271,7 +2267,7 @@ async function start(): Promise<void> {
               ? await ownRelayCaps.ensure(own.url, own.pin)
               : null
         const resolved = resolveBotWebhookRoute({
-          cloudEnabled: file.cloud.enabled,
+          cloudEnabled: effectiveDesktopCloudEnabled(file),
           signedIn: signedIn(),
           officialRelayEnabled: file.remote.relay,
           officialAccessToken: current?.token ?? null,
@@ -2854,36 +2850,15 @@ async function start(): Promise<void> {
     })
   const genUiFrames = new GenUiFrames()
   const artifacts = new Artifacts({
-    content: (ref, version) => {
-      const { hostId, id } = artifactOn(ref)
-      return hostId === null
-        ? agentHost.artifactContent(id, version)
-        : remoteArtifacts.content(hostId, id, version)
-    },
-    ready: (ref, version, paths) => {
-      const { hostId, id } = artifactOn(ref)
-      return hostId === null ? Promise.resolve() : remoteArtifacts.fetch(hostId, id, version, paths)
-    },
+    ...artifactsHostBridge(agentHost, remoteArtifacts, artifactOn),
     contentDir: join(userDataPath, 'artifacts', 'content'),
     remoteDir: remoteArtifactsDir,
     thumbnailDir: join(userDataPath, 'artifacts', 'thumbnails'),
     importFile: (path, project) => agentHost.artifactImport(path, project),
-    runtime: (ref, message, answer) => {
-      const { hostId, id } = artifactOn(ref)
-      return hostId === null
-        ? agentHost.artifactRuntime(id, message, answer)
-        : remoteArtifacts.runtime(hostId, id, message, answer)
-    },
     viewersDir: join(__dirname, '../viewers'),
     shortcuts: () => settings.get().shortcuts.overrides,
     captureArea: () => settings.get().shortcuts.captureArea,
     passesKeys: (frame) => genUiFrames.passesKeys(frame),
-    exportVersion: (ref, version, format, sheet, results) => {
-      const { hostId, id } = artifactOn(ref)
-      return hostId === null
-        ? agentHost.artifactExport(id, version, format, sheet, results)
-        : remoteArtifacts.exportVersion(hostId, id, version, format, sheet, results)
-    },
   })
   await artifacts.install(session.defaultSession)
   renderArtifactFrame = (id, version, frame) => artifacts.renderFramePng(id, version, frame)
@@ -2903,6 +2878,7 @@ async function start(): Promise<void> {
   // A session of its own, so publishing follows the proxy setting rather than the artifacts'
   // window proxy, and keeps no cookies or storage of its own.
   const sharingSession = session.fromPartition('kettu-sharing')
+  networkGate.guardSessions([sharingSession])
   await sharingSession.setProxy(sessionProxy(settings.get().proxy))
   const sharing = await Sharing.load({
     userDataPath,
@@ -2911,7 +2887,9 @@ async function start(): Promise<void> {
       content: (id, version) => agentHost.artifactContent(id, version),
       artifacts: () => agentHost.artifacts(),
       claimOwner: (id, accountId) => agentHost.claimArtifactOwner(id, accountId),
+      embeddedDiagrams: (id, version) => agentHost.artifactEmbeddedDiagrams(id, version),
     },
+    rasterizeDiagram: (svg, width, height) => artifacts.rasterizeDiagram(svg, width, height),
     kettu: {
       base: accountBase,
       account: () => (cloudOn() ? account.signedIn() : null),
@@ -2979,10 +2957,7 @@ async function start(): Promise<void> {
     userDataDir: userDataPath,
     beforeCacheCleanup: waitForRunningMarked,
     releaseNotesCachePath: join(userDataPath, RELEASE_NOTES_CACHE_FILE),
-    fetchReleaseNotes: async (url, init) => {
-      await releaseNotesProxy
-      return releaseNotesSession.fetch(url, init) as unknown as Promise<Response>
-    },
+    fetchReleaseNotes: networkGate.sessionFetch(releaseNotesSession, () => releaseNotesProxy),
     changed: (status) => {
       hostAdmin?.updatesChanged(status)
       island.updatesChanged()
@@ -3407,6 +3382,8 @@ async function start(): Promise<void> {
     )
   syncCaptureShortcut(settings.get().shortcuts)
   settings.onChange((next, changed) => {
+    const transition = networkGate.observeChange(next)
+
     broadcast('settings:changed', next)
     configSync.localChanged()
     if (changed.has('appearance') || changed.has('general')) {
@@ -3454,7 +3431,8 @@ async function start(): Promise<void> {
       localeChanged ||
       changed.has('general') ||
       changed.has('remote') ||
-      changed.has('cloud')
+      changed.has('cloud') ||
+      transition.modeSelectionChanged
     ) {
       agentHost.pushSettings(buildHostSettings(next))
     }
@@ -3483,10 +3461,8 @@ async function start(): Promise<void> {
       void broadcastInboxChanged()
       hostsChanged()
     }
-    if (changed.has('cloud')) {
-      // The window signs out first, while the service can still be told; this forgets it here.
-      if (!next.cloud.enabled && account.status().state !== 'signed-out') void account.signOut()
-      if (next.cloud.enabled) void account.syncClientName()
+    if (changed.has('cloud') || transition.effectiveCloudChanged) {
+      reconcileDesktopAccountChange(account, next, transition)
       relayToken.update()
       remoteHost.accountChanged()
       remoteHost.relayChanged()
@@ -3494,12 +3470,16 @@ async function start(): Promise<void> {
       agentHost.pushAccount(activeAccountId())
       artifacts.accountChanged()
       sharing.kettuChanged()
+      if (transition.nextCloudOn && transition.effectiveCloudChanged) reconcileSharing?.()
       remoteChanged()
       void remoteOffers.check()
       agentHost.pushMarketAccount(marketAccount())
       void configSync.onAccountChanged()
       betaVerification.onAccountOrCloudChanged()
     }
+    if (transition.modeJustSelected) startNativePluginUpdateChecks(true)
+    else if (transition.modeSelectionChanged && !transition.nextModeSelected)
+      nativePlugins.stopBackgroundUpdateChecks()
     if (changed.has('terminal')) {
       terminalHost.pushSettings(terminalSettings(next))
     }
@@ -3572,7 +3552,7 @@ async function start(): Promise<void> {
     if (changed.has('updates')) {
       betaVerification.onChannelChanged()
     }
-    if (changed.has('updates') || changed.has('cloud')) {
+    if (changed.has('updates') || changed.has('cloud') || transition.modeSelectionChanged) {
       browserExtensionUpdater.settingsChanged()
     }
   })
@@ -3890,8 +3870,9 @@ async function start(): Promise<void> {
   })
 
   agentHost.start()
-  // A sign-in left from before Kettu cloud was turned off is forgotten here, without the service.
-  if (!cloudOn() && account.status().state !== 'signed-out') void account.signOut()
+  // While onboarding has not selected a mode yet, leave any stored account untouched and offline.
+  if (modeSelected() && !settings.get().cloud.enabled && account.status().state !== 'signed-out')
+    void account.signOut()
   if (accountInUse()) void account.syncClientName()
   relayToken.update()
   if (start === 'hidden' || start === 'minimized') {

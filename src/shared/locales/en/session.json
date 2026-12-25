@@ -143,7 +143,7 @@
     "create_artifact_from_type": "Create artifact from type",
     "read_comments": "Read comments",
     "reply_comment": "Reply to comment",
-    "resolve_comment": "Resolve comment",
+    "resolve_comment": "Mark comment changed",
     "read_artifact_data": "Read artifact data",
     "write_artifact_data": "Write artifact data",
     "list_targets": "List computers and projects",
@@ -1325,8 +1325,14 @@
     "undo": "Undo",
     "comments_one": "{{count}} comment · {{text}}",
     "comments_other": "{{count}} comments · {{text}}",
+    "artifactComments_one": "{{count}} comment · {{title}}",
+    "artifactComments_other": "{{count}} comments · {{title}}",
     "count_one": "{{count}} queued",
     "count_other": "{{count}} queued"
+  },
+  "commentBatch": {
+    "count_one": "{{count}} comment",
+    "count_other": "{{count}} comments"
   },
   "interSessionQueue": {
     "label": "Waiting tasks: {{count}}",

@@ -122,6 +122,11 @@ export interface PublishedArtifact {
    * again, and from hosts older than 0.1.102.
    */
   unconfirmed?: ShareAccess
+  /**
+   * One or more embedded diagrams shown on this published page have changed since it was last
+   * published, even if the document or slide deck's own version stayed the same.
+   */
+  diagramsChanged?: boolean
 }
 
 /**

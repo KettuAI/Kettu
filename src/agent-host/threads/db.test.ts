@@ -4942,3 +4942,68 @@ describe('messagesIn', () => {
     db.close()
   })
 })
+
+describe('migration v17 to v18 (artifact comment batches)', () => {
+  it('migrates cleanly while keeping legacy resolved threads resolved and legacy open threads open', () => {
+    const file = tempFile()
+    mkdirSync(path.dirname(file), { recursive: true })
+    const raw = new DatabaseSync(file)
+    raw.exec(`BEGIN; ${schemaAt(17)} PRAGMA user_version = 17; COMMIT;`)
+    raw
+      .prepare(
+        `INSERT INTO artifacts (id, project, title, head, session_id, created_at, updated_at)
+         VALUES ('art_v17', '/p', 'Legacy', 1, 's1', 10, 10)`,
+      )
+      .run()
+    raw
+      .prepare(
+        `INSERT INTO artifact_versions (artifact_id, n, created_at, author, note, pages, size)
+         VALUES ('art_v17', 1, 10, 's1', 'v1', 1, 5)`,
+      )
+      .run()
+    const anchor = JSON.stringify({
+      version: 1,
+      path: 'index.html',
+      page: null,
+      offset: 0,
+      tag: 'p',
+      text: 'Hi',
+      missing: false,
+    })
+    raw
+      .prepare(
+        `INSERT INTO artifact_threads (artifact_id, id, anchor, created_at, resolved_at, sent_at, sent_to)
+         VALUES
+           ('art_v17', 'thr_legacy_resolved', ?, 11, 20, 15, 's1'),
+           ('art_v17', 'thr_legacy_open', ?, 12, NULL, NULL, NULL)`,
+      )
+      .run(anchor, anchor)
+    raw
+      .prepare(
+        `INSERT INTO artifact_comments (artifact_id, thread_id, n, person, session_id, body, created_at, sent_at, sent_to)
+         VALUES
+           ('art_v17', 'thr_legacy_resolved', 0, 'owner', NULL, 'Old fixed', 11, 15, 's1'),
+           ('art_v17', 'thr_legacy_open', 0, 'owner', NULL, 'Still draft', 12, NULL, NULL)`,
+      )
+      .run()
+    raw.close()
+
+    const db = open(file)
+    expect(db.status).toBe('ok')
+    const threads = db.artifactThreads({ id: 'art_v17', project: null })
+    const legacyResolved = threads.find((t) => t.id === 'thr_legacy_resolved')
+    const legacyOpen = threads.find((t) => t.id === 'thr_legacy_open')
+    expect(legacyResolved?.resolvedAt).toBe(20)
+    expect(legacyResolved?.changedAt ?? null).toBeNull()
+    expect(legacyResolved?.batchId ?? null).toBeNull()
+    expect(legacyOpen).toMatchObject({ resolvedAt: null, sentAt: null })
+    expect(legacyOpen?.changedAt ?? null).toBeNull()
+    expect(legacyOpen?.batchId ?? null).toBeNull()
+    expect(db.commentBatchCall({ name: 'commentBatches', params: { id: 'art_v17' } })).toEqual([])
+    db.close()
+
+    const check = new DatabaseSync(file)
+    expect(check.prepare('PRAGMA user_version').get()!.user_version).toBe(SCHEMA_VERSION)
+    check.close()
+  })
+})
