@@ -120,6 +120,7 @@ import {
   type MapperEffect,
   type MapperOutput,
 } from '../session-updates'
+import { readAgyMcpState } from '../sessions/mcp-bridge-fallback'
 import { compareVersions, versionAtLeast } from '../versions'
 import {
   ANTIGRAVITY_ACP_USAGE_VERSION,
@@ -278,7 +279,6 @@ import {
   agySkillCommandNames,
   readAgyContextSnapshot,
   readAgyMaxGenIdx,
-  readAgyMcpConfig,
   scanAgySkillsOnDisk,
 } from './agy-context'
 import {
@@ -1162,6 +1162,7 @@ export class AcpConnection implements AgentConnection {
   private readonly agyMcpServers = new Map<string, readonly string[]>()
   /** Servers seen in agy's own configuration, kept once seen since a running agy keeps them. */
   private readonly agyConfigServers = new Set<string>()
+  kettuMcpDisabled = false
   /** Where each agy session was opened and with which servers, which its sub-agents load with. */
   private readonly agyOpened = new Map<string, { cwd: string; options: SessionOptions }>()
   /** Working directory recorded before session/load or session/resume so mid-resume commands tag immediately. */
@@ -2105,9 +2106,12 @@ export class AcpConnection implements AgentConnection {
   }
 
   /** Adds the servers agy's own configuration declares, which it runs beside Kettu's. */
-  private async readAgyConfigServers(): Promise<void> {
-    const servers = await readAgyMcpConfig(this.hooks.home ?? os.homedir())
-    for (const server of servers) this.agyConfigServers.add(server.name)
+  private async readAgyConfigServers(): Promise<boolean> {
+    return (this.kettuMcpDisabled = await readAgyMcpState(this.hooks, this.agyConfigServers))
+  }
+
+  refreshKettuMcpDisabled(): Promise<boolean> {
+    return this.agy ? this.readAgyConfigServers() : Promise.resolve(false)
   }
 
   /** The names of every MCP server configured for an agy session. */

@@ -3680,7 +3680,7 @@ export class AgentHost {
         stopped: (sessionId) => this.fileAccessTools.stopped(sessionId),
       },
       mcp: {
-        servers: (sessionId, record, connection, suggests, plan = true) => {
+        servers: (sessionId, record, connection, suggests, plan = true, bridge = false) => {
           // Third-party custom providers on Claude Code often do not support Anthropic's Tool
           // Search `defer_loading` beta and fall back to eagerly declaring every MCP tool schema
           // on every turn. Use Kettu's compact `core` gateway listing for them so only core tools
@@ -3693,6 +3693,7 @@ export class AgentHost {
               : this.agents.toolListing(record.agentId)
           const skills = this.marketSkills.loadsSkills(record.agentId)
           const geminiSchema = harness === 'antigravity' || harness === 'gemini'
+          const bridgePath = bridge ? this.mcpBridge : null
           return this.agents.mcpServersByName(record.agentId)
             ? this.artifactService.folderServers(
                 connection,
@@ -3703,6 +3704,7 @@ export class AgentHost {
                 plan,
                 skills,
                 geminiSchema,
+                bridgePath,
               )
             : this.artifactService.servers(
                 sessionId,
@@ -3712,8 +3714,10 @@ export class AgentHost {
                 plan,
                 skills,
                 geminiSchema,
+                bridgePath,
               )
         },
+        hasBridge: () => this.mcpBridge !== null,
         directTools: (sessionId) => this.artifactService.directToolsForSession(sessionId),
         library: async (sessionId, record, connection, transports, taken, project, aside) => {
           const handed = new Map<string, McpHanded>()

@@ -252,6 +252,7 @@ import { isPluginToolName } from '@shared/plugins'
 import type { PluginTools } from '../plugin-runtime/tools'
 import { ExternalHttpListener } from './external-http'
 import { artifactWrite, type ArtifactWrite } from './entries'
+import { buildServiceEntry, SessionBridgePool } from './session-bridge'
 import type { ArtifactData } from './runtime/data'
 import { DATA_READ_TOOLS, DATA_TOOLS, DataTools, isDataToolName } from './runtime/data-tools'
 import {
@@ -704,64 +705,47 @@ function entry(
   tiered = false,
   toolsRevision = 0,
   isDisabled?: (name: string) => boolean,
+  bridge?: { command: string; origin: string } | null,
 ): McpServer[] {
   const keep = (name: string): boolean => !isDisabled?.(name)
-  return [
-    {
-      type: 'http',
-      name: SERVICE_NAME,
-      url,
-      headers: [
-        { name: 'Authorization', value: `Bearer ${token}` },
-        // 目录授权工具集合变化时附带修订请求头，促使按目录缓存 MCP 配置的客户端重新拉取 tools/list，同时保持原 token 不断流。
-        ...(toolsRevision > 0
-          ? [{ name: 'X-Kettu-Tools-Revision', value: String(toolsRevision) }]
-          : []),
-      ],
-      // Kettu 内置安全只读及自带内部确认卡的工具：在所有模式下自动放行，不重复弹出 Agent 权限卡。
-      autoAllow: [
-        ...(plan ? [PLAN_TOOL] : []),
-        ...(suggestMode === 'marker' ? [] : [SUGGEST_TOOL]),
-        ...ARTIFACT_READ_TOOLS,
-        ...DATA_READ_TOOLS,
-        ...TERMINAL_READ_TOOLS,
-        ...BROWSER_READ_TOOLS,
-        ...BROWSER_ASKING_TOOLS,
-        ...DEVICE_READ_TOOLS,
-        ...COMPUTER_READ_TOOLS,
-        REPORT_TOOL,
-        GUIDE_TOOL,
-        FIND_TOOL,
-        ...SKILL_TOOL_NAMES,
-        ...MEMORY_TOOL_NAMES,
-        ...SESSION_TOOLS.map((tool) => tool.name),
-        ...WORKFLOW_TOOL_NAMES,
-        ...MARKET_AUTO_ALLOW,
-        ...EXTENSION_TOOL_NAMES,
-        ...SETTINGS_TOOL_NAMES,
-        ...ROUTINE_TOOL_NAMES,
-        ...MCP_TOOL_NAMES,
-        ...BOT_AUTO_ALLOW_TOOLS,
-        ...GENUI_TOOL_NAMES,
-        ...DECISION_TOOL_NAMES,
-        ...INBOX_TOOL_NAMES,
-        ...FILE_ACCESS_TOOL_NAMES,
-        ...SSH_TOOL_NAMES,
-        // A tiered list's gateway runs only TIERED_TOOLS, every one of which is listed above.
-        ...(tiered ? [GATEWAY_TOOL] : []),
-      ].filter(keep),
-      // 仅在 Auto 权限模式下自动放行的可回滚内置工具（不可逆删除、高危终端命令、桌面点击/键入与插件工具仍需确认）。
-      autoModeAllow: [
-        ...ARTIFACT_AUTO_MODE_TOOLS,
-        ...BROWSER_AUTO_MODE_TOOLS,
-        ...DEVICE_AUTO_MODE_TOOLS,
-        ...TERMINAL_AUTO_MODE_TOOLS,
-        ...COMPUTER_AUTO_MODE_TOOLS,
-      ].filter(keep),
-      prompt,
-      secret: true,
-    },
-  ]
+  const autoAllow = [
+    ...(plan ? [PLAN_TOOL] : []),
+    ...(suggestMode === 'marker' ? [] : [SUGGEST_TOOL]),
+    ...ARTIFACT_READ_TOOLS,
+    ...DATA_READ_TOOLS,
+    ...TERMINAL_READ_TOOLS,
+    ...BROWSER_READ_TOOLS,
+    ...BROWSER_ASKING_TOOLS,
+    ...DEVICE_READ_TOOLS,
+    ...COMPUTER_READ_TOOLS,
+    REPORT_TOOL,
+    GUIDE_TOOL,
+    FIND_TOOL,
+    ...SKILL_TOOL_NAMES,
+    ...MEMORY_TOOL_NAMES,
+    ...SESSION_TOOLS.map((tool) => tool.name),
+    ...WORKFLOW_TOOL_NAMES,
+    ...MARKET_AUTO_ALLOW,
+    ...EXTENSION_TOOL_NAMES,
+    ...SETTINGS_TOOL_NAMES,
+    ...ROUTINE_TOOL_NAMES,
+    ...MCP_TOOL_NAMES,
+    ...BOT_AUTO_ALLOW_TOOLS,
+    ...GENUI_TOOL_NAMES,
+    ...DECISION_TOOL_NAMES,
+    ...INBOX_TOOL_NAMES,
+    ...FILE_ACCESS_TOOL_NAMES,
+    ...SSH_TOOL_NAMES,
+    ...(tiered ? [GATEWAY_TOOL] : []),
+  ].filter(keep)
+  const autoModeAllow = [
+    ...ARTIFACT_AUTO_MODE_TOOLS,
+    ...BROWSER_AUTO_MODE_TOOLS,
+    ...DEVICE_AUTO_MODE_TOOLS,
+    ...TERMINAL_AUTO_MODE_TOOLS,
+    ...COMPUTER_AUTO_MODE_TOOLS,
+  ].filter(keep)
+  return buildServiceEntry({ url, token, prompt, autoAllow, autoModeAllow, toolsRevision, bridge })
 }
 
 function digest(token: string): string {
@@ -805,6 +789,7 @@ export class ArtifactService {
   private readonly folders = new Map<AgentProcess, Map<string, string>>()
   /** Live stateful MCP sessions by `mcp-session-id`, for server-initiated notifications. */
   private readonly mcpSessions = new Map<string, McpHttpSession>()
+  private readonly sessionBridges = new SessionBridgePool()
   /** 对外开放 Kettu MCP 配置、独立 HTTP 服务与连接状态。 */
   private externalConfig: ExternalMcpSettings = { ...DEFAULT_EXTERNAL_MCP_SETTINGS }
   private externalToken: string | null = null
@@ -1056,6 +1041,7 @@ export class ArtifactService {
     this.port = null
     await this.externalHttp.shutdown()
     await this.closeAllExternalConnections()
+    await this.sessionBridges.closeAll()
     const live = [...this.mcpSessions.values()]
     this.mcpSessions.clear()
     await Promise.allSettled(live.map((session) => this.closeMcpSession(session)))
@@ -1195,6 +1181,7 @@ export class ArtifactService {
    */
   async notifyToolsChanged(): Promise<void> {
     await this.notifyMcpSessions([...this.mcpSessions.values()])
+    await this.sessionBridges.notifyAll(this.deps.log)
     const externalServers = [
       ...[...this.externalHttpSessions.values()].map((session) => session.server),
       ...[...this.externalBridges.values()].map((conn) => conn.server),
@@ -1247,6 +1234,7 @@ export class ArtifactService {
       (session) => session.grantKey === grantKey,
     )
     await this.notifyMcpSessions(targets)
+    await this.sessionBridges.notifyGrant(grantKey, this.deps.log)
   }
 
   private async notifyMcpSessions(live: readonly McpHttpSession[]): Promise<void> {
@@ -1860,11 +1848,12 @@ export class ArtifactService {
     plan = true,
     skills = false,
     geminiSchema = false,
+    bridge?: string | null,
   ): McpServer[] {
     const url = this.url
     if (!url) return []
     const grant = this.sessionGrant(sessionId, project, true)
-    return this.ownEntry(url, grant, listing, suggests, plan, skills, geminiSchema)
+    return this.ownEntry(url, grant, listing, suggests, plan, skills, geminiSchema, bridge)
   }
 
   /** Sets what the grant lists and how, and gives the server's entry for it. */
@@ -1876,6 +1865,7 @@ export class ArtifactService {
     plan: boolean,
     skills: boolean,
     geminiSchema = false,
+    bridge?: string | null,
   ): McpServer[] {
     const mode = normalizeSuggestMode(suggests)
     grant.gateway = listing === 'core'
@@ -1918,6 +1908,9 @@ export class ArtifactService {
         (grantSessionId !== null
           ? this.isToolDisabledForSession(name, grantSessionId)
           : !STEP_TOOL_NAMES.includes(name) && this.isToolDisabledForSession(name, null)),
+      bridge && this.port !== null
+        ? { command: bridge, origin: `http://127.0.0.1:${this.port}` }
+        : null,
     )
   }
 
@@ -2007,11 +2000,12 @@ export class ArtifactService {
     plan = true,
     skills = false,
     geminiSchema = false,
+    bridge?: string | null,
   ): McpServer[] {
     const url = this.url
     if (!url) return []
     const grant = this.folderGrant(process, folder, sessionId, true)
-    return this.ownEntry(url, grant, listing, suggests, plan, skills, geminiSchema)
+    return this.ownEntry(url, grant, listing, suggests, plan, skills, geminiSchema, bridge)
   }
 
   private folderGrant(
@@ -2170,6 +2164,7 @@ export class ArtifactService {
 
   /** Closes and removes every stateful MCP session bound to `grantKey`. */
   private closeGrantSessions(grantKey: string): void {
+    void this.sessionBridges.closeGrant(grantKey)
     for (const [id, session] of [...this.mcpSessions]) {
       if (session.grantKey !== grantKey) continue
       this.mcpSessions.delete(id)
@@ -2325,6 +2320,22 @@ export class ArtifactService {
       const caller = this.deps.terminal!.caller(agent, cwd)
       if (!caller) return router.upgradeEmpty(socket, head, name, { agent, session, kettu })
       return router.upgrade(socket, head, caller, name, kettu)
+    }
+    if (name === SERVICE_NAME && req.headers[BRIDGE_AGENT_HEADER] === undefined) {
+      const entry = this.grantEntryOf(req.headers.authorization)
+      if (!entry) return deny(401, 'Kettu does not know this token; reconnect the server')
+      if (!entry.grant.own) return deny(403, "Kettu's own server is off for this agent")
+      entry.grant.connected = true
+      void this.sessionBridges.open({
+        socket,
+        head,
+        grantKey: entry.key,
+        createServer: async () => this.mcpServer(await this.loadedSdk(), entry.grant),
+        isGrantAlive: () => this.grants.get(entry.key) === entry.grant,
+        log: this.deps.log,
+        maxPerGrant: SESSIONS_PER_GRANT,
+      })
+      return
     }
     const router = this.deps.router
     if (!router) return deny(404, 'Not found')
