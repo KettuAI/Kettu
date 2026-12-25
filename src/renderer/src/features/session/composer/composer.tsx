@@ -29,8 +29,6 @@ import {
   executeBotHandoff,
   planBotHandoffAttachments,
 } from '@shared/bot-handoff'
-import { serializeSessionMentionsPrompt } from '@shared/bot-session-mentions'
-import { serializeModelMentionsPrompt } from '@shared/model-mentions'
 import {
   botChatCeiling,
   botChatOfSession,
@@ -38,7 +36,7 @@ import {
   isBotOutsideChat,
   parseLeadingBotMention,
 } from '@shared/bots'
-import { formatBotHandoffResources, stripLeadingBotMention } from '@shared/mention-menu'
+import { stripLeadingBotMention } from '@shared/mention-menu'
 import { botModeAllowedByCeiling } from '@shared/permission-modes'
 import { isGeminiUntrustedFolderError } from '@shared/project-config-consent'
 import { continueResends } from '@shared/continue-turn'
@@ -148,7 +146,6 @@ import { commentsMessage } from '../entries/reply-quote'
 import { CommentList } from './comment-list'
 import { awaitsAnswer, endedOnRejection } from '../turn-phase'
 import { useArrivalFocus } from './arrival-focus'
-import { formatAttachedArtifactsPrompt } from './artifact-attachments'
 import {
   attachmentContent,
   attachmentsBlock,
@@ -156,7 +153,6 @@ import {
   releaseUnusedSavedAttachments,
   type AttachmentsBlock,
 } from './attachments'
-import { formatBrowserAnnotationsPrompt } from './browser-annotations'
 import {
   cancelTurnWithRestore,
   markComposerSendQueued,
@@ -173,8 +169,14 @@ import {
 } from './cross-host-delegation'
 import { carriedProvider, useLastProviderChoice } from './carried-provider'
 import { canOfferDelegation, isDelegatableAgentStatus, setDraftDelegateTarget } from './delegation'
-import { draftQuotes, serializeComposerQuotes } from './draft-quotes'
-import { deletedSessionMentionIds } from './session-mentions'
+import {
+  draftInlineRefs,
+  expandBotHandoffDraft,
+  expandComposerInlineTokens,
+  expandComposerPrompt,
+  expandCrossHostTask,
+  expandSideChatQuestion,
+} from './expand-prompt'
 import { mentionSurfacesOf } from './mention-surfaces'
 import { FoldedOptions, OptionMenus } from './control-row'
 import { useModeControl } from './mode-control'
@@ -1282,11 +1284,14 @@ function ComposerInner({
     }),
   )
   const [crossHostOpen, setCrossHostOpen] = useState(false)
-  const [crossHostInitialTask, setCrossHostInitialTask] = useState('')
+  const [crossHostDraft, setCrossHostDraft] = useState({ raw: '', task: '' })
   const openCrossHostDialog = () => {
     if (starting) return
     const raw = box.editor.current?.text() ?? box.source.text
-    setCrossHostInitialTask(serializeComposerQuotes(raw, draftQuotes(sessionId)))
+    setCrossHostDraft({
+      raw,
+      task: expandCrossHostTask(raw, draftInlineRefs(sessionId, !isBotMain)),
+    })
     setCrossHostOpen(true)
   }
   /** Whether a message can go now, as it is or into the queue. */
@@ -1389,15 +1394,18 @@ function ComposerInner({
   const askBeside = (): boolean => {
     if (!sideOn) return false
     const raw = box.editor.current?.text() ?? box.source.text
-    const question = sideQuestionOf(serializeComposerQuotes(raw, draftQuotes(sessionId)))
-    if (question === null) return false
+    if (sideQuestionOf(raw) === null) return false
     if (attachments.length > 0 || artifacts.length > 0 || browserAnnotations.length > 0) {
       setError(t('attachments.sideNoAttachments'))
       return true
     }
     const taken = box.take()
+    const question = expandSideChatQuestion(taken.prompt, {
+      ...taken,
+      includeModelMode: !isBotMain,
+    })
     openSideChat(sessionId)
-    if (question !== '') {
+    if (question) {
       const override = sideOverride(sessionId)
       const askOverrides = {
         ...(override.model ? { model: override.model } : {}),
@@ -1716,7 +1724,7 @@ function ComposerInner({
   const handoffToBot = (): boolean => {
     if (isBotMain || isSwarmWorker) return false
     const raw = box.editor.current?.text() ?? box.source.text
-    const parsed = parseLeadingBotMention(serializeComposerQuotes(raw, draftQuotes(sessionId)))
+    const parsed = expandBotHandoffDraft(raw, draftInlineRefs(sessionId, false))
     if (!parsed) return false
     const botsState = useBotsStore.getState()
     const target = botByHandle(botsState.byId, parsed.handle, {
@@ -1730,7 +1738,7 @@ function ComposerInner({
     )
     const hasResources =
       readyAttachments.length > 0 || artifacts.length > 0 || browserAnnotations.length > 0
-    if (!parsed.body && !hasResources) return false
+    if (!parsed.body.trim() && !hasResources) return false
     const taken = box.take()
     const botHome = botsState.homes[target.id] ?? botHost(target.id)
     const plan = planBotHandoffAttachments({
@@ -1749,9 +1757,12 @@ function ComposerInner({
       workspaceFolder: folder ? hostPath(folder) : null,
       botHostId: botHome,
     })
-    const withResources = formatBotHandoffResources(parsed.body, plan.resources)
-    const withBrowser = formatBrowserAnnotationsPrompt(withResources, taken.browserAnnotations)
-    const handoffText = formatAttachedArtifactsPrompt(withBrowser, taken.artifacts)
+    const handoffText = expandComposerPrompt({
+      text: parsed.body,
+      handoffResources: plan.resources,
+      browserAnnotations: taken.browserAnnotations,
+      artifacts: taken.artifacts,
+    })
     const requestOnHost = <M extends 'attachments.read' | 'attachments.add' | 'attachments.remove'>(
       targetHostId: string | null,
       method: M,
@@ -1828,17 +1839,18 @@ function ComposerInner({
   const takeContent = (carriesOn = false) => {
     if (carriesOn) return continueContent()
     const taken = box.take()
-    const expandedPrompt = serializeComposerQuotes(taken.prompt, taken.quotes)
-    const withModels = serializeModelMentionsPrompt(expandedPrompt, taken.modelMentions, {
-      includeMode: !isBotMain,
-    })
-    const withSessions = serializeSessionMentionsPrompt(withModels, taken.sessionMentions, {
-      omitSessionIds: deletedSessionMentionIds(taken.sessionMentions),
+    const expandedPrompt = expandComposerInlineTokens({
+      ...taken,
+      text: taken.prompt,
+      includeModelMode: !isBotMain,
     })
     const comments = commentsOf(sessionId)
     keepComments(sessionId)
-    const withBrowser = formatBrowserAnnotationsPrompt(withSessions, taken.browserAnnotations)
-    const withArtifacts = formatAttachedArtifactsPrompt(withBrowser, taken.artifacts)
+    const withArtifacts = expandComposerPrompt({
+      text: expandedPrompt,
+      browserAnnotations: taken.browserAnnotations,
+      artifacts: taken.artifacts,
+    })
     const sent = selection && expandedPrompt.trim() ? selection : null
     const prompt = sent ? selectionPrompt(withArtifacts, sent) : withArtifacts
     if (sent) setPaneSelection(null)
@@ -3620,11 +3632,11 @@ function ComposerInner({
           sessionTitleText={session.title}
           agentId={session.agentId}
           originFullAccess={typeof mode?.value === 'string' && isFullAccessMode(mode.value)}
-          initialTask={crossHostInitialTask}
+          initialTask={crossHostDraft.task}
           onDelegated={() => {
             // Clear the origin draft only if it was prefilled and has not been modified since.
             const currentDraft = box.editor.current?.text() ?? box.source.text
-            if (crossHostInitialTask.trim() !== '' && currentDraft === crossHostInitialTask) {
+            if (crossHostDraft.task.trim() !== '' && currentDraft === crossHostDraft.raw) {
               box.update('', 0)
             }
           }}
