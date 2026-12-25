@@ -5942,6 +5942,9 @@ export class AgentHost {
       this.marketCommunity.clearCache()
       void this.pluginRecalls.refresh()
     }
+    if (!previous.downloadService && next.downloadService) {
+      void this.providerLibrary.refreshManifest()
+    }
     // A skill or server of a recalled plugin that was turned on by itself goes off again.
     if (this.plugins.anyRecalled()) this.applyRecalls()
     if (setLocale(next.locale)) {

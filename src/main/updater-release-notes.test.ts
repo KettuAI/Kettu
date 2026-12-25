@@ -137,6 +137,7 @@ describe('release notes across versions (#10062)', () => {
       } as unknown as AppStateStore,
       settings: () => ({
         ...DEFAULT_SETTINGS,
+        onboarding: { done: true, step: 'welcome' },
         updates: { ...DEFAULT_SETTINGS.updates, source },
       }),
       platform: 'darwin',

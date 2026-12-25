@@ -4090,7 +4090,13 @@ function readStartModes(raw: unknown, problems: string[]): SettingsFile['startMo
   return modes
 }
 
-export function hostSettings(settings: SettingsFile, systemLocale: Locale): HostSettings {
+/** Desktop passes `onboardingPending: true` until first-run mode is chosen; daemon omits it. */
+export function hostSettings(
+  settings: SettingsFile,
+  systemLocale: Locale,
+  options?: { onboardingPending?: boolean },
+): HostSettings {
+  const pending = options?.onboardingPending === true
   const enabledOwnUrls = orderedEnabledOwnRelays(settings.remote).map((entry) => entry.url)
   return {
     ...(settings.unread ? { unread: true } : {}),
@@ -4143,10 +4149,10 @@ export function hostSettings(settings: SettingsFile, systemLocale: Locale): Host
     terminalShellPath: settings.terminal.shellPath ?? null,
     defaultAgent: startingAgent(settings.general),
     computerUse: structuredClone(settings.computerUse),
-    downloadService: settings.cloud.enabled && settings.updates.source === 'auto',
-    marketplaceCatalog: marketplaceCatalogEnabled(settings.cloud),
+    downloadService: !pending && settings.cloud.enabled && settings.updates.source === 'auto',
+    marketplaceCatalog: !pending && marketplaceCatalogEnabled(settings.cloud),
     autoUpdateSafeExtensions: settings.updates.autoUpdateSafeExtensions !== false,
-    checkAgentUpdates: settings.updates.checkAgents !== false,
+    checkAgentUpdates: !pending && settings.updates.checkAgents !== false,
   }
 }
 
