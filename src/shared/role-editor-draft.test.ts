@@ -2,13 +2,17 @@ import { describe, expect, it } from 'vitest'
 import {
   ROLE_DESCRIPTION_CHARS,
   ROLE_FILE_BYTES,
+  ROLE_SLUG_CHARS,
   ROLE_TITLE_CHARS,
   buildRolePreviewMarkdown,
   hasRoleSlugConflict,
   isRoleDraftDirty,
   parseRoleListInput,
   roleMarkdownBytes,
+  roleSlugError,
   sliceRoleChars,
+  slugifyRoleTitle,
+  validRoleSlug,
   validateRoleDraft,
   type RoleDraftFields,
 } from './role-editor-draft'
@@ -338,5 +342,77 @@ describe('role-editor-draft', () => {
         previewBytes: roleMarkdownBytes(colonPreview),
       }),
     ).toBeNull()
+  })
+
+  it('auto-generates valid slugs by trimming leading/trailing dots, hyphens, and underscores and collapsing dots', () => {
+    expect(slugifyRoleTitle('.NET reviewer')).toBe('net-reviewer')
+    expect(slugifyRoleTitle('../Evil Role!@#')).toBe('evil-role')
+    expect(slugifyRoleTitle('.abc')).toBe('abc')
+    expect(slugifyRoleTitle('._-Foo..Bar___')).toBe('foo.bar')
+    expect(slugifyRoleTitle('a...b')).toBe('a.b')
+    expect(slugifyRoleTitle('-abc-')).toBe('abc')
+    expect(slugifyRoleTitle('v1..2 beta')).toBe('v1.2-beta')
+
+    // Punctuation-only or non-ASCII-only titles yield an empty slug (matches existing behavior).
+    expect(slugifyRoleTitle('...')).toBe('')
+    expect(slugifyRoleTitle('._-')).toBe('')
+    expect(slugifyRoleTitle('!@#$%')).toBe('')
+    expect(slugifyRoleTitle('代码审查员')).toBe('')
+
+    // Truncating to 64 characters must not leave a trailing dot, hyphen, or underscore.
+    expect(slugifyRoleTitle(`${'a'.repeat(ROLE_SLUG_CHARS - 1)}.rest`)).toBe(
+      'a'.repeat(ROLE_SLUG_CHARS - 1),
+    )
+    expect(slugifyRoleTitle(`${'a'.repeat(ROLE_SLUG_CHARS - 1)}-rest`)).toBe(
+      'a'.repeat(ROLE_SLUG_CHARS - 1),
+    )
+    expect(slugifyRoleTitle(`${'a'.repeat(ROLE_SLUG_CHARS - 1)}_rest`)).toBe(
+      'a'.repeat(ROLE_SLUG_CHARS - 1),
+    )
+    expect(slugifyRoleTitle(`${'a'.repeat(ROLE_SLUG_CHARS - 4)}._-.tail`)).toBe(
+      'a'.repeat(ROLE_SLUG_CHARS - 4),
+    )
+
+    const samples = [
+      '.NET reviewer',
+      '../Evil Role!@#',
+      '.abc',
+      '...foo...bar...',
+      '___role___',
+      `${'x'.repeat(80)}.md`,
+      `${'x'.repeat(63)}.y`,
+      `${'x'.repeat(63)}-y`,
+      `${'x'.repeat(63)}_y`,
+      '...',
+      '代码审查员',
+    ]
+    for (const sample of samples) {
+      const slug = slugifyRoleTitle(sample)
+      expect(slug === '' || validRoleSlug(slug)).toBe(true)
+    }
+  })
+
+  it('reports slugInvalidStart when a manually entered slug does not start with a letter or digit', () => {
+    const empty = new Set<string>()
+    for (const badStart of ['.net-reviewer', '-abc', '_abc', '.', '..foo', '@role', '中文']) {
+      expect(roleSlugError(badStart)).toBe('slugInvalidStart')
+      expect(
+        validateRoleDraft({
+          title: 'Role',
+          slug: badStart,
+          instructions: 'BODY',
+          previousSlug: null,
+          existingUserSlugs: empty,
+          previewBytes: 64,
+        }),
+      ).toBe('slugInvalidStart')
+    }
+
+    for (const badBody of ['bad..slug', 'abc.', 'abc-', 'abc_', 'a b', 'a'.repeat(65)]) {
+      expect(roleSlugError(badBody)).toBe('slugInvalid')
+    }
+
+    expect(roleSlugError('net-reviewer')).toBeNull()
+    expect(roleSlugError('v1.2_beta-3')).toBeNull()
   })
 })

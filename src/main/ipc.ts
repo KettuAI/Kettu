@@ -2229,7 +2229,7 @@ export function registerIpcHandlers({
   handle('hosts:disconnect', 1, (_, id) =>
     remoteHost.disconnectHost(hostIdArg(id)) ? null : 'unknown_host',
   )
-  handle('hosts:retry', 0, () => remoteHost.resume())
+  handle('hosts:retry', 0, () => remoteHost.resume({ retry: true }))
   handle('hosts:measure-relays', 0, () => remoteHost.measureClientRelays())
   const manageSsh = (id: unknown, action: SshManageAction): Promise<SshManageResult> =>
     remoteHost.manageSshHost(hostIdArg(id), action)

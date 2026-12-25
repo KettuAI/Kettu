@@ -9585,7 +9585,12 @@ export class AgentHost {
     }
     const dir = path.join(this.options.userDataPath, 'agent-reports')
     await mkdir(dir, { recursive: true })
-    return connection.answerQuestion(dir, question.prompt, question.onText, question.signal)
+    const releaseHidden = runtime.beginHiddenSession?.()
+    try {
+      return await connection.answerQuestion(dir, question.prompt, question.onText, question.signal)
+    } finally {
+      releaseHidden?.()
+    }
   }
 
   /** `host:artifact-list-request`: every artifact, for main to publish them and unpublish the gone. */
