@@ -4,6 +4,7 @@
 import { constants } from 'node:fs'
 import { access, copyFile, lstat, rm, stat } from 'node:fs/promises'
 import path from 'node:path'
+import { tightenFile } from '@shared/log/make-folder'
 import { escapeControlChars } from './terminal-text'
 
 /** A report that cannot be saved where the owner said, told in a line of its own. */
@@ -99,4 +100,5 @@ export async function saveReport(
     }
     throw failureOf(error, output)
   }
+  await tightenFile(output)
 }
