@@ -368,6 +368,8 @@ export interface OutlineRow {
   title: string | null
   /** When the message was sent, if it was stored with a time. */
   at?: number
+  /** True when steered into a running turn rather than starting a turn of its own. */
+  steered?: true
 }
 
 export interface StoredOutline {

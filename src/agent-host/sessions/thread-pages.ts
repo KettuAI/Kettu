@@ -996,6 +996,7 @@ export class ThreadPages {
         text: outlineText(entry.content),
         title: titles.get(pos) ?? null,
         ...(entry.at !== undefined && { at: entry.at }),
+        ...(entry.steered === true && { steered: true }),
       })
     }
     return { rows, model: modelOf(current.thread.session.config) }

@@ -822,6 +822,8 @@ export interface OutlineEntry {
   body?: string
   /** When it was sent; absent for messages stored without a time and from older hosts. */
   at?: number
+  /** True when steered into a running turn rather than starting a turn of its own; older hosts leave it out. */
+  steered?: true
 }
 
 export interface OutlineTitle {

@@ -754,7 +754,7 @@ export const MessageOutline = memo(function MessageOutline({
           })}
           <button
             type="button"
-            aria-label={t('thread.outline.label', { count: totalTurns ?? rows.length })}
+            aria-label={t('thread.outline.label', { count: rows.length })}
             aria-haspopup="dialog"
             aria-expanded={cardOpen}
             className="ks-outline__keys focus-ring"

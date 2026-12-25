@@ -1,6 +1,8 @@
 import { describe, expect, it } from 'vitest'
+import type { ThreadEntry } from './thread'
 import { resolveOutlineTotalTurns } from './outline'
 import { alignOutlineList, LIST_PAD, LIST_ROW } from './outline-hover-follow'
+import { turnsFrom } from './rewind'
 
 describe('resolveOutlineTotalTurns', () => {
   it('counts all turns from the host outline including unloaded earlier pages and middle gaps', () => {
@@ -124,6 +126,119 @@ describe('resolveOutlineTotalTurns', () => {
         listed,
         loadedUserIds: [],
         hasState: false,
+        older: null,
+        gap: null,
+      }),
+    ).toBe(2)
+  })
+
+  it('excludes steered mid-turn messages from the turn count across active, reopened, and paged sessions (#11475)', () => {
+    // 2 turns + 1 steered follow-up in a reopened/listed session matches turnsFrom (2, not 3).
+    const entries: ThreadEntry[] = [
+      { kind: 'user', id: 'u-0', content: [{ type: 'text', text: 'Make a list' }] },
+      {
+        kind: 'user',
+        id: 'u-steer',
+        content: [{ type: 'text', text: 'Include dates' }],
+        steered: true,
+      },
+      { kind: 'agent', id: 'a-0', markdown: 'List with dates.', attachments: [], streaming: false },
+      { kind: 'user', id: 'u-1', content: [{ type: 'text', text: 'Sort by date' }] },
+      { kind: 'agent', id: 'a-1', markdown: 'Sorted.', attachments: [], streaming: false },
+    ]
+    const thread = {
+      order: entries.map((e) => e.id),
+      byId: Object.fromEntries(entries.map((e) => [e.id, e])),
+    }
+    const editTurns = turnsFrom(thread, 0)
+    expect(editTurns).toBe(2)
+
+    const listed = [
+      { entryId: 'u-0', pos: 0 },
+      { entryId: 'u-steer', pos: 1, steered: true as const },
+      { entryId: 'u-1', pos: 3 },
+    ]
+    // Active / reopened with host outline.
+    expect(
+      resolveOutlineTotalTurns({
+        listed,
+        loadedUserIds: ['u-0', 'u-steer', 'u-1'],
+        loadedSteeredIds: ['u-steer'],
+        hasState: true,
+        older: null,
+        gap: null,
+      }),
+    ).toBe(editTurns)
+
+    // In-memory before host outline arrives.
+    expect(
+      resolveOutlineTotalTurns({
+        listed: null,
+        loadedUserIds: ['u-0', 'u-steer', 'u-1'],
+        loadedSteeredIds: ['u-steer'],
+        hasState: true,
+        older: null,
+        gap: null,
+      }),
+    ).toBe(editTurns)
+
+    // Newly sent steered message in replica before host outline refreshes does not add a turn.
+    expect(
+      resolveOutlineTotalTurns({
+        listed: [
+          { entryId: 'u-0', pos: 0 },
+          { entryId: 'u-1', pos: 3 },
+        ],
+        loadedUserIds: ['u-0', 'u-1', 'u-new-steer'],
+        loadedSteeredIds: ['u-new-steer'],
+        hasState: true,
+        older: null,
+        gap: null,
+      }),
+    ).toBe(2)
+
+    // Paged session: 40 turns + 1 unloaded steered message before `older` and 1 inside a middle gap.
+    const pagedListed = [
+      ...Array.from({ length: 40 }, (_, i) => ({ entryId: `t-${i}`, pos: i * 3 })),
+      { entryId: 'steer-early', pos: 1, steered: true as const },
+      { entryId: 'steer-gap', pos: 46, steered: true as const },
+    ]
+    expect(
+      resolveOutlineTotalTurns({
+        listed: pagedListed,
+        loadedUserIds: pagedListed.slice(30, 40).map((e) => e.entryId),
+        loadedSteeredIds: [],
+        hasState: true,
+        older: 90,
+        gap: null,
+      }),
+    ).toBe(40)
+    expect(
+      resolveOutlineTotalTurns({
+        listed: pagedListed,
+        loadedUserIds: [
+          ...pagedListed.slice(0, 5).map((e) => e.entryId),
+          'steer-early',
+          ...pagedListed.slice(30, 40).map((e) => e.entryId),
+        ],
+        loadedSteeredIds: ['steer-early'],
+        hasState: true,
+        older: null,
+        gap: { from: 15, before: 90 },
+      }),
+    ).toBe(40)
+
+    // Older host omitting `steered` still excludes loaded steered entries via `loadedSteeredIds`.
+    expect(
+      resolveOutlineTotalTurns({
+        listed: [
+          { entryId: 'u-0', pos: 0 },
+          { entryId: 'u-steer', pos: 1 },
+          { entryId: 'u-1', pos: 3 },
+        ],
+        loadedUserIds: ['u-0', 'u-steer', 'u-1'],
+        loadedSteeredIds: ['u-steer'],
+        hasState: true,
         older: null,
         gap: null,
       }),
