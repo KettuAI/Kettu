@@ -13,6 +13,8 @@ import type { Projects } from '../projects'
 import type { AgentProviderManager } from '../providers/manager'
 import type { ScratchFolders } from '../scratch'
 import { SessionManager } from '../sessions'
+import { isStoredHeadCurrent } from './stored-entries'
+import type { SessionRecord } from '../storage'
 import { returnedFile, sessionsFile } from '../storage'
 import { inThreadWorker } from '../testing/thread-worker'
 import { ThreadStore } from '../threads/store'
@@ -31,7 +33,14 @@ afterEach(async () => {
 })
 
 /** The app with one kind of agent, on a computer so short of memory that idle sessions go at once. */
-async function launch(agentId: AgentId, refuses?: string) {
+async function launch(
+  agentId: AgentId,
+  refuses?: string,
+  options?: {
+    failNewSession?: () => boolean
+    idleRule?: { now: boolean; inView: number; outOfView: number; limit: number }
+  },
+) {
   // The agent forgets the model of a session it closed, so only Kettu knows the choice.
   let model = 'small'
   let effort = 'low'
@@ -62,6 +71,7 @@ async function launch(agentId: AgentId, refuses?: string) {
     },
   ]
   const prompts: string[] = []
+  const promptTexts: string[] = []
   const resumes = vi.fn()
   const connection = {
     isClosed: false,
@@ -69,11 +79,14 @@ async function launch(agentId: AgentId, refuses?: string) {
     register: () => {},
     unregister: () => {},
     reopen: () => {},
-    newSession: async () => ({
-      sessionId: `acp-${prompts.length}`,
-      config: config(),
-      commands: [],
-    }),
+    newSession: async () => {
+      if (options?.failNewSession?.()) throw new Error('The agent is not signed in')
+      return {
+        sessionId: `acp-${prompts.length}`,
+        config: config(),
+        commands: [],
+      }
+    },
     resumeSession: async () => {
       resumes()
       model = 'small'
@@ -89,8 +102,13 @@ async function launch(agentId: AgentId, refuses?: string) {
     },
     closeSession: async () => {},
     cancel: async () => {},
-    prompt: async () => {
+    prompt: async (_id: string, content: readonly { type: string; text?: string }[]) => {
       prompts.push(`${model}/${effort}`)
+      promptTexts.push(
+        content
+          .flatMap((block) => (block.type === 'text' && block.text ? [block.text] : []))
+          .join('\n'),
+      )
       return { stopReason: 'end_turn', tokens: null, models: [] }
     },
   }
@@ -162,8 +180,8 @@ async function launch(agentId: AgentId, refuses?: string) {
         startedSessions: { working: null, reports: null, unarchived: null },
       }) as never,
     idleRelease: {
-      rule: () => ({ now: true, inView: 0, outOfView: 0, limit: 0 }),
-      memoryState: () => 'critical',
+      rule: () => options?.idleRule ?? { now: true, inView: 0, outOfView: 0, limit: 0 },
+      memoryState: () => (options?.idleRule ? 'normal' : 'critical'),
       setActive: () => {},
       notify: () => {},
       guard: { holds: () => false, seen: () => false, noteRead: () => {}, resumed: () => false },
@@ -198,10 +216,13 @@ async function launch(agentId: AgentId, refuses?: string) {
     (await sessions.open(id)).entries.filter((entry) => entry.kind === 'notice')
   return {
     sessions,
+    threads,
     prompts,
+    promptTexts,
     resumes,
     send,
     drop,
+    letGo,
     finished,
     notices,
   }
@@ -277,5 +298,165 @@ describe('the model provider of a session', () => {
     expect(session.provider?.providerId).toBe(expected)
     const takeover = entries.find((entry) => entry.kind === 'takeover')
     expect(takeover).toMatchObject({ provider: expected ? 'DEEPSEEK' : null })
+  })
+})
+
+describe('agent switch before the new agent runs its first turn', () => {
+  const userTexts = (entries: readonly { kind: string; content?: unknown }[]): string[] =>
+    entries.filter((entry) => entry.kind === 'user').map((entry) => JSON.stringify(entry.content))
+
+  it('keeps the conversation when tool-switched without a prompt and released while idle', async () => {
+    const { sessions, promptTexts, send, drop, letGo, finished } = await launch('claude-code')
+    const id = await finished()
+
+    await sessions.switchAgentFromTool(id, { agentId: 'codex' })
+    await drop(id)
+
+    const reopened = await sessions.open(id)
+    expect(reopened.session.agentId).toBe('codex')
+    expect(reopened.entries.some((entry) => entry.kind === 'takeover')).toBe(true)
+    expect(userTexts(reopened.entries).some((text) => text.includes('first'))).toBe(true)
+
+    await send(id, 'second')
+    // The new agent receives carried conversation context on its first turn.
+    expect(promptTexts.at(-1)).toContain('first')
+    expect(promptTexts.at(-1)).toContain('second')
+    await letGo(id)
+
+    const later = await sessions.open(id)
+    const texts = userTexts(later.entries)
+    expect(texts.some((text) => text.includes('first'))).toBe(true)
+    expect(texts.some((text) => text.includes('second'))).toBe(true)
+  })
+
+  it('keeps the conversation when switching to an agent that fails to start and restarting', async () => {
+    let failNew = false
+    const first = await launch('claude-code', undefined, { failNewSession: () => failNew })
+    const id = await first.finished()
+
+    failNew = true
+    await first.sessions
+      .switchAgent({
+        sessionId: id,
+        agentId: 'codex',
+        content: [{ type: 'text', text: 'go on' }],
+      })
+      .catch(() => {})
+    await expect.poll(async () => (await first.sessions.open(id)).session.status).toBe('failed')
+    await stops.pop()!()
+
+    failNew = false
+    const second = await launch('claude-code')
+    const reopened = await second.sessions.open(id)
+    expect(reopened.session.agentId).toBe('codex')
+    expect(reopened.entries.some((entry) => entry.kind === 'takeover')).toBe(true)
+    expect(userTexts(reopened.entries).some((text) => text.includes('first'))).toBe(true)
+
+    await second.send(id, 'third')
+    expect(second.promptTexts.at(-1)).toContain('first')
+    expect(second.promptTexts.at(-1)).toContain('third')
+    await second.letGo(id)
+
+    const later = await second.sessions.open(id)
+    const texts = userTexts(later.entries)
+    expect(texts.some((text) => text.includes('first'))).toBe(true)
+    expect(texts.some((text) => text.includes('third'))).toBe(true)
+  })
+
+  it('keeps the conversation across chained switches before any new agent runs a turn', async () => {
+    const { sessions, finished, send, drop, promptTexts } = await launch('claude-code')
+    const id = await finished()
+
+    await sessions.switchAgentFromTool(id, { agentId: 'codex' })
+    await drop(id)
+
+    await sessions.switchAgentFromTool(id, { agentId: 'gemini' })
+    await drop(id)
+
+    const reopened = await sessions.open(id)
+    expect(reopened.session.agentId).toBe('gemini')
+    expect(reopened.entries.some((entry) => entry.kind === 'takeover')).toBe(true)
+    expect(userTexts(reopened.entries).some((text) => text.includes('first'))).toBe(true)
+
+    await send(id, 'after-two-switches')
+    expect(promptTexts.at(-1)).toContain('first')
+    expect(promptTexts.at(-1)).toContain('after-two-switches')
+  })
+
+  it('recognizes parked and earlier thread heads while a takeover carry is pending', () => {
+    const base = {
+      id: 's1',
+      agentId: 'codex',
+      acpSessionId: '',
+      carry: { entryId: 'e:3', fromTurn: 1 },
+      earlier: [{ agentId: 'claude-code', acpSessionId: 'acp-1', endedAt: 'e:3' }],
+    } as unknown as SessionRecord
+
+    expect(isStoredHeadCurrent(base, { agentId: 'codex', acpSessionId: '' })).toBe(true)
+    expect(isStoredHeadCurrent(base, { agentId: 'claude-code', acpSessionId: 'acp-1' })).toBe(true)
+    expect(isStoredHeadCurrent(base, { agentId: 'gemini', acpSessionId: '' })).toBe(true)
+    expect(isStoredHeadCurrent(base, { agentId: 'claude-code', acpSessionId: 'acp-other' })).toBe(
+      false,
+    )
+
+    // Role handoffs clear earlier acpSessionIds to ''; pre-checkpoint heads for that agent stay valid.
+    const roleHandoff = {
+      ...base,
+      earlier: [{ agentId: 'claude-code', acpSessionId: '', endedAt: 'e:3' }],
+    } as unknown as SessionRecord
+    expect(
+      isStoredHeadCurrent(roleHandoff, { agentId: 'claude-code', acpSessionId: 'acp-1' }),
+    ).toBe(true)
+
+    // Without a pending carry, a mismatched head is not current.
+    const settled = {
+      ...base,
+      acpSessionId: 'acp-2',
+      carry: undefined,
+    } as unknown as SessionRecord
+    expect(isStoredHeadCurrent(settled, { agentId: 'claude-code', acpSessionId: 'acp-1' })).toBe(
+      false,
+    )
+  })
+
+  it('never overwrites an existing non-empty stored thread from a live session revived empty', async () => {
+    const first = await launch('claude-code')
+    const id = await first.finished()
+    const beforeStored = await first.threads.load(id)
+    expect(beforeStored?.entries.some((item) => item.entry.kind === 'user')).toBe(true)
+    await stops.pop()!()
+
+    // Simulate a record whose head mismatches the stored thread so readPage/readThread return null.
+    const second = await launch('claude-code', undefined, {
+      idleRule: { now: false, inView: 60_000, outOfView: 60_000, limit: 4 },
+    })
+    const inner = second.sessions as unknown as {
+      records: Map<string, { acpSessionId: string }>
+    }
+    inner.records.get(id)!.acpSessionId = 'acp-mismatched'
+
+    // Opening falls back to an empty live session and must never overwrite the stored rows.
+    await second.sessions.open(id)
+    await second.drop(id)
+    const afterOpen = await second.threads.load(id)
+    expect(
+      afterOpen?.entries.some(
+        (item) =>
+          item.entry.kind === 'user' && JSON.stringify(item.entry.content).includes('first'),
+      ),
+    ).toBe(true)
+
+    // Sending directly via runRevive also starts empty and must still preserve the stored rows.
+    await second.send(id, 'after-mismatch')
+    await second.drop(id)
+
+    const afterSend = await second.threads.load(id)
+    expect(afterSend).not.toBeNull()
+    expect(
+      afterSend!.entries.some(
+        (item) =>
+          item.entry.kind === 'user' && JSON.stringify(item.entry.content).includes('first'),
+      ),
+    ).toBe(true)
   })
 })

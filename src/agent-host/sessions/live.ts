@@ -547,6 +547,8 @@ export interface Live {
   cutNoticeId: string | null
   /** A replay failed partway, so the thread is not stored until one completes. */
   partial: boolean
+  /** Started empty because no stored thread was readable; never overwrite non-empty stored rows. */
+  unloadedStored?: boolean
   /** A replay resolved with zero entries, so an empty snapshot is not cached until entries arrive. */
   emptyReplay: boolean
   /** Bytes of sent attachments for the next checkpoint, by hash. */

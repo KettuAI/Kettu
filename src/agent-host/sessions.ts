@@ -901,7 +901,12 @@ import {
   prepareEntryImagesForWrite,
   downgradeLiveEntryImages,
   downgradeSetAsideImages,
+  canCheckpointStoredThread,
   hasReadableStoredThread,
+  heldFromPosition,
+  holdsWholeLiveThread,
+  isStoredHeadCurrent,
+  markRewriteFrom,
   sanitizeEntries,
   sanitizePositioned,
   storedSide,
@@ -9943,7 +9948,7 @@ export class SessionManager {
     ) {
       return
     }
-    if (!live.record.acpSessionId || !this.hasChanges(live)) return
+    if (!canCheckpointStoredThread(live.record) || !this.hasChanges(live)) return
     if (!final && live.inFlightWrites > 0) {
       // 上一笔写入尚未落盘时不再重复向 writer 排队，待其完成后合并写入最新脏集。
       live.checkpointPending = true
@@ -9954,12 +9959,13 @@ export class SessionManager {
       return
     }
     let replace = live.rewrite
-    if (replace && !this.holdsWholeThread(live)) {
-      // Replacing the stored thread with part of it would drop the rest.
+    if (replace && !holdsWholeLiveThread(live)) {
       live.rewrite = false
       replace = false
-      this.rewriteFrom(live, 0)
-      live.setAsideDirty = true
+      if (!live.unloadedStored) {
+        markRewriteFrom(live, 0)
+        live.setAsideDirty = true
+      }
       this.deps.diagnostics.log(
         'warn',
         `Session ${live.id} holds only part of its thread; storing it again from position ${live.cutAt}`,
@@ -10003,6 +10009,7 @@ export class SessionManager {
       ...(!replace && live.cutAt !== null ? { cut: live.cutAt } : {}),
       ...(setAsidePrepared ? { setAside: setAsidePrepared.entries } : {}),
       ...(final ? { checkpoint: true } : {}),
+      ...(live.unloadedStored ? { expectEmpty: true } : {}),
     }
     live.dirty = new Set()
     live.sessionDirty = false
@@ -10024,6 +10031,7 @@ export class SessionManager {
     }
     const pending = store.write(live.id, change).then(
       () => {
+        if (change.expectEmpty) live.unloadedStored = false
         live.writeFailures = 0
         live.retryAt = 0
         this.noteDiskWriteSucceeded(`threads:${live.id}`, live.id)
@@ -10203,41 +10211,13 @@ export class SessionManager {
       order.push(entry.id)
     }
     order.sort((a, b) => live.positions.get(a)! - live.positions.get(b)!)
-    live.windowFrom = this.heldFrom(live)
+    live.windowFrom = heldFromPosition(live)
     if (this.leftOut(live) > 0) {
       this.deps.diagnostics.log(
         'warn',
         `Session ${live.id}: ${this.leftOut(live)} earlier entries could not be read back`,
       )
       throw new HostError('unavailable', t('session.earlierUnreadable'))
-    }
-  }
-
-  /** Whether memory holds every entry of the thread, as replacing the stored one needs. */
-  private holdsWholeThread(live: Live): boolean {
-    const { order } = live.thread
-    return live.positions.size === order.length && order.every((id) => live.positions.has(id))
-  }
-
-  /** The lowest position from which memory holds every entry of the thread. */
-  private heldFrom(live: Live): number {
-    let from = 0
-    for (const [id, pos] of live.positions) {
-      if (!(id in live.thread.byId)) from = Math.max(from, pos + 1)
-    }
-    return from
-  }
-
-  /**
-   * The next checkpoint drops the stored thread from this position on, or from the first memory
-   * holds everything after, and writes again what memory holds there.
-   */
-  private rewriteFrom(live: Live, pos: number): void {
-    const from = Math.max(pos, this.heldFrom(live))
-    const cut = Math.min(live.cutAt ?? from, from)
-    live.cutAt = cut
-    for (const [id, at] of live.positions) {
-      if (at >= cut && id in live.thread.byId) live.dirty.add(id)
     }
   }
 
@@ -10248,6 +10228,14 @@ export class SessionManager {
    */
   private writeFailed(live: Live, change: ThreadWrite, write: number, error: unknown): void {
     const code = error instanceof ThreadStoreError ? error.code : null
+    if (live.unloadedStored && code === 'conflict') {
+      live.partial = true
+      this.deps.diagnostics.log(
+        'warn',
+        `Refusing to overwrite stored thread of session ${live.id} from an unloaded live session`,
+      )
+      return
+    }
     if (change.replace || code === 'conflict' || code === 'corrupt') {
       live.rewrite = true
     } else {
@@ -10258,7 +10246,7 @@ export class SessionManager {
       if (write !== live.writes) {
         for (const { pos } of change.entries) from = Math.min(from, pos)
       }
-      if (from !== Infinity) this.rewriteFrom(live, from)
+      if (from !== Infinity) markRewriteFrom(live, from)
     }
     // Kept for the next write, which takes only the bytes it is handed.
     for (const blob of change.blobs ?? []) {
@@ -10655,9 +10643,8 @@ export class SessionManager {
     return entries === page.entries ? page : { ...page, entries }
   }
 
-  /** A thread stored for another ACP session is out of date: the agent's history replaces it. */
   private isCurrent(record: SessionRecord, head: StoredThread['head']): boolean {
-    return head.agentId === record.agentId && head.acpSessionId === record.acpSessionId
+    return isStoredHeadCurrent(record, head)
   }
 
   /** Re-localizes Kettu-managed OMP mode labels on an unattached in-memory session when needed. */
@@ -18716,6 +18703,7 @@ export class SessionManager {
       return this.threadPages.snapshot(sessionId, undefined, images, digest)
     }
     const live = this.makeLive(record, true, 'starting')
+    if (!page) live.unloadedStored = true
     if (page && page.session.config.length > 0) {
       live.thread.session.config = this.deps.agents.restoreConfig(
         record.agentId,
@@ -19434,6 +19422,7 @@ export class SessionManager {
     this.opened(live, config, modelLevels, modelSpeeds)
     if (resumed) this.toolReminders.mark(live, 'resume')
     if (useLoad && !renewed) {
+      if (live.thread.order.length > 0) live.unloadedStored = false
       this.seedCache(live)
       await this.noteOutsideTail(live.record)
       await this.takeOutside(live, connection)
@@ -22842,6 +22831,7 @@ export class SessionManager {
         record.worktree?.removed === 'branch'
       ) {
         const live = this.makeLive(record, true, 'closed')
+        if (!stored) live.unloadedStored = true
         if (stored && stored.session.config.length > 0) {
           live.thread.session.config = this.deps.agents.restoreConfig(
             record.agentId,
@@ -22861,6 +22851,7 @@ export class SessionManager {
       }
       // Nothing stored, an empty cached replay, or nothing readable: replay from the agent.
       const live = this.makeLive(record, true, 'starting')
+      if (!stored) live.unloadedStored = true
       if (stored && stored.session.config.length > 0) {
         live.thread.session.config = this.deps.agents.restoreConfig(
           record.agentId,
@@ -45662,7 +45653,7 @@ export class SessionManager {
           await pending.catch(() => false)
           if (live.lastWrite === pending) break
         }
-        if (!this.hasChanges(live) || !live.saved || !live.record.acpSessionId) break
+        if (!this.hasChanges(live) || !live.saved || !canCheckpointStoredThread(live.record)) break
       }
     }
     if (!live.saved) this.clearPromptPrefix(live.record)

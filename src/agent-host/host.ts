@@ -4053,7 +4053,8 @@ export class AgentHost {
         this.agentInbox.hasOpenFor(sessionId) ||
         this.dispatcher.hasOpenDispatchFrom(sessionId) ||
         this.tasks.hasOpenTaskOf(sessionId) ||
-        this.bots.hasOpenWorkFrom(sessionId),
+        this.bots.hasOpenWorkFrom(sessionId) ||
+        this.reminders.hasOpenFor(sessionId),
       terminalsOpen: (sessionId) => this.terminalsOpen(sessionId),
       workflowStepActive: (sessionId) => this.tasks?.isActiveStepSession(sessionId) ?? false,
       botWorkPermissionRequested: (snapshot) => {
