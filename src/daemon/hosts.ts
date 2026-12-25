@@ -1499,13 +1499,41 @@ export class Hosts {
     return this.agent.state === 'ready'
   }
 
+  /** Waits up to `timeoutMs` for an already starting or restarting agent host to become ready. */
+  private waitForAgentReady(timeoutMs: number): Promise<boolean> {
+    if (this.agent.state === 'ready') return Promise.resolve(true)
+    if (timeoutMs <= 0 || (this.agent.state !== 'starting' && this.agent.state !== 'waiting')) {
+      return Promise.resolve(false)
+    }
+    return new Promise((resolve) => {
+      let settled = false
+      const finish = (ready: boolean): void => {
+        if (settled) return
+        settled = true
+        clearTimeout(timer)
+        resolve(ready)
+      }
+      const timer = setTimeout(() => finish(false), timeoutMs)
+      this.agent.ready().then(
+        () => finish(this.agent.state === 'ready'),
+        () => finish(false),
+      )
+    })
+  }
+
   /** 向 agent-host 请求对外开放 Kettu MCP 的最新实时状态（可选同步轮换本地 HTTP 令牌）。 */
-  externalMcpStatus(
+  async externalMcpStatus(
     rotateToken = false,
     timeoutMs = 10_000,
     retry = false,
+    waitForReadyMs = 0,
   ): Promise<ExternalMcpStatus | null> {
-    if (this.agent.state !== 'ready') return Promise.resolve(null)
+    if (this.agent.state !== 'ready') {
+      if (waitForReadyMs <= 0 || !(await this.waitForAgentReady(waitForReadyMs))) {
+        return null
+      }
+      if (!this.agentReady()) return null
+    }
     const requestId = this.nextExternalMcp++
     return new Promise((resolve) => {
       const done = (status: ExternalMcpStatus | null): void => {

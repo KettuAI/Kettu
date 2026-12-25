@@ -1,4 +1,5 @@
-import { mkdir, readdir, realpath, rm, writeFile } from 'node:fs/promises'
+import { execFileSync } from 'node:child_process'
+import { mkdir, open, readdir, realpath, rm, writeFile } from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
@@ -151,12 +152,15 @@ describe('worktree-attribution (strictly read-only .git inspection)', () => {
         }
         throw Object.assign(new Error('ENOENT'), { code: 'ENOENT' })
       },
-      async readFile(target: string) {
+      async readFileBounded(target: string, maxBytes: number) {
+        expect(maxBytes).toBeGreaterThan(0)
         const lower = target.toLowerCase()
-        if (lower === 'c:\\wt\\feat\\.git') return 'gitdir: /c/repo/.git/worktrees/feat\n'
-        if (lower.endsWith('commondir')) return '../..\n'
-        if (lower.endsWith('head')) return 'ref: refs/heads/win-feat\n'
-        throw Object.assign(new Error('ENOENT'), { code: 'ENOENT' })
+        if (lower === 'c:\\wt\\feat\\.git') {
+          return { text: 'gitdir: /c/repo/.git/worktrees/feat\n', truncated: false }
+        }
+        if (lower.endsWith('commondir')) return { text: '../..\n', truncated: false }
+        if (lower.endsWith('head')) return { text: 'ref: refs/heads/win-feat\n', truncated: false }
+        return null
       },
       async realpath(target: string) {
         return target
@@ -174,4 +178,92 @@ describe('worktree-attribution (strictly read-only .git inspection)', () => {
     expect(second).toEqual(first)
     expect(statCalls).toBe(callsAfterFirst)
   })
+
+  it.skipIf(process.platform === 'win32')(
+    'reads only up to the size cap on huge sparse .git files without loading them into memory',
+    async () => {
+      const root = await makeTempDir('kettu-wt-sparse')
+      const repoDir = path.join(root, 'repo')
+      const gitDir = path.join(repoDir, '.git')
+      const sparseOid = '11223344556677889900aabbccddeeff00112233'
+      const sparseSize = 3 * 1024 * 1024 * 1024 // 3 GiB sparse file (> Node readFile 2 GiB cap)
+
+      await mkdir(gitDir, { recursive: true })
+      const headHandle = await open(path.join(gitDir, 'HEAD'), 'w')
+      try {
+        await headHandle.write('ref: refs/heads/sparse-branch\n', 0, 'utf8')
+        await headHandle.truncate(sparseSize)
+      } finally {
+        await headHandle.close()
+      }
+      const packedHandle = await open(path.join(gitDir, 'packed-refs'), 'w')
+      try {
+        await packedHandle.write(`${sparseOid} refs/heads/sparse-branch\n`, 0, 'utf8')
+        await packedHandle.truncate(sparseSize)
+      } finally {
+        await packedHandle.close()
+      }
+
+      const attr = await attributeDirectory(repoDir, process.platform)
+      expect(attr.branch).toBe('sparse-branch')
+      expect(attr.headOid).toBe(sparseOid)
+    },
+  )
+
+  it('resolves entries before the 2 MiB packed-refs cap and ignores a truncated trailing half-line', async () => {
+    const root = await makeTempDir('kettu-wt-packed-cap')
+    const earlyRepo = path.join(root, 'repo-early')
+    const earlyGit = path.join(earlyRepo, '.git')
+    const cutRepo = path.join(root, 'repo-cut')
+    const cutGit = path.join(cutRepo, '.git')
+    const earlyOid = 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa'
+    const cutOid = 'bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb'
+    const cap = 2 * 1024 * 1024
+
+    const earlyLine = `${earlyOid} refs/heads/early\n`
+    const cutPrefix = `${cutOid} refs/heads/cut`
+    const cutFullLine = `${cutPrefix}-extra-suffix\n`
+    const padChunk = `# ${'x'.repeat(97)}\n` // 100 bytes
+    const targetPrefixBytes = cap - Buffer.byteLength(cutPrefix, 'utf8')
+    let prefix = earlyLine
+    const fullChunks = Math.floor((targetPrefixBytes - Buffer.byteLength(prefix, 'utf8') - 3) / 100)
+    prefix += padChunk.repeat(fullChunks)
+    const remaining = targetPrefixBytes - Buffer.byteLength(prefix, 'utf8')
+    // Fill exact remaining bytes with a comment line ending in '\n'.
+    prefix += `#${'y'.repeat(remaining - 2)}\n`
+    expect(Buffer.byteLength(prefix + cutPrefix, 'utf8')).toBe(cap)
+    const packedContent = prefix + cutFullLine
+
+    await mkdir(earlyGit, { recursive: true })
+    await mkdir(cutGit, { recursive: true })
+    await writeFile(path.join(earlyGit, 'packed-refs'), packedContent, 'utf8')
+    await writeFile(path.join(earlyGit, 'HEAD'), 'ref: refs/heads/early\n', 'utf8')
+    await writeFile(path.join(cutGit, 'packed-refs'), packedContent, 'utf8')
+    await writeFile(path.join(cutGit, 'HEAD'), 'ref: refs/heads/cut\n', 'utf8')
+
+    const earlyAttr = await attributeDirectory(earlyRepo, process.platform)
+    expect(earlyAttr.branch).toBe('early')
+    expect(earlyAttr.headOid).toBe(earlyOid)
+
+    const cutAttr = await attributeDirectory(cutRepo, process.platform)
+    expect(cutAttr.branch).toBe('cut')
+    expect(cutAttr.headOid).toBeNull()
+  })
+
+  it.skipIf(process.platform === 'win32')(
+    'does not block when .git metadata is a named pipe (FIFO)',
+    async () => {
+      const root = await makeTempDir('kettu-wt-fifo')
+      const repoDir = path.join(root, 'repo')
+      const gitDir = path.join(repoDir, '.git')
+      await mkdir(gitDir, { recursive: true })
+      execFileSync('mkfifo', [path.join(gitDir, 'HEAD')])
+      execFileSync('mkfifo', [path.join(gitDir, 'packed-refs')])
+
+      const attr = await attributeDirectory(repoDir, process.platform)
+      expect(attr.cwdExists).toBe(true)
+      expect(attr.branch).toBeNull()
+      expect(attr.headOid).toBeNull()
+    },
+  )
 })
