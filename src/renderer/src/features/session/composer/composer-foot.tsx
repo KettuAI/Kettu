@@ -74,6 +74,8 @@ export interface ComposerFootProps {
   subagent: boolean
   /** On a sub-agent's page, which has no composer to name them: what it runs on. */
   ran?: SubagentNames
+  /** Read-only bar without a composer: branch stays static instead of a hand-off link. */
+  readOnly?: boolean
 }
 
 /** What the right side shows, read only here so that no reading re-renders the composer. */
@@ -199,9 +201,10 @@ function FootBranch({
   swarmWorker,
   agentWorktree,
   ran,
+  readOnly,
 }: ComposerFootProps): ReactNode {
   const { t } = useTranslation('session')
-  if (ran) {
+  if (ran || readOnly) {
     return agentWorktree ? (
       <AgentWorktreeTrayTag worktree={agentWorktree} />
     ) : (
