@@ -85,11 +85,87 @@ export function clampConfigThoughtLevel(config: readonly ConfigOption[]): {
 }
 
 /**
+ * Looks up the user's last manually chosen effort for `modelValue` from `rememberedEfforts`,
+ * resolving `shownAs` aliases (e.g. Claude Code's `default` -> `opus`) when `modelOption` is given.
+ */
+export function rememberedEffortForModel(
+  rememberedEfforts: Readonly<Record<string, string>> | undefined,
+  modelValue: string | null | undefined,
+  modelOption?: Pick<ConfigOption, 'choices'> | null,
+): string | undefined {
+  if (!rememberedEfforts || typeof modelValue !== 'string' || modelValue.length === 0) {
+    return undefined
+  }
+  const direct = rememberedEfforts[modelValue]
+  if (typeof direct === 'string' && direct.length > 0) return direct
+  const choices = modelOption?.choices
+  if (!choices) return undefined
+  const choice = choices.find((item) => item.value === modelValue)
+  if (choice?.shownAs) {
+    const byShownAs = rememberedEfforts[choice.shownAs]
+    if (typeof byShownAs === 'string' && byShownAs.length > 0) return byShownAs
+  }
+  const alias = choices.find((item) => item.shownAs === modelValue)
+  if (alias) {
+    const byAlias = rememberedEfforts[alias.value]
+    if (typeof byAlias === 'string' && byAlias.length > 0) return byAlias
+  }
+  return undefined
+}
+
+/**
+ * Returns the saved effort if `levelOption` currently offers it verbatim; otherwise returns `null`
+ * so callers fall back to the model's own default without clamping down or deleting the saved value.
+ */
+export function supportedRememberedEffort(
+  levelOption: ConfigOption | undefined,
+  savedEffort: string | undefined,
+): string | null {
+  if (
+    !levelOption ||
+    levelOption.category !== 'thought_level' ||
+    levelOption.type !== 'select' ||
+    typeof savedEffort !== 'string' ||
+    savedEffort.length === 0
+  ) {
+    return null
+  }
+  return isConfigValue(levelOption, savedEffort) ? savedEffort : null
+}
+
+function defaultEffortValueFor(
+  target: ConfigOption,
+  known: ConfigOption | undefined,
+  prevValue: string | null,
+  modelChanged: boolean,
+): string {
+  const knownDefault =
+    known && typeof known.value === 'string' && isConfigValue(target, known.value)
+      ? known.value
+      : null
+  const targetDefault =
+    typeof target.value === 'string' && isConfigValue(target, target.value) ? target.value : null
+  if (target === known) return targetDefault ?? target.choices![0]!.value
+  // When switching models on an agent that leaves the previous model's effort value untouched,
+  // prefer the cached default for the target model over the carried-over value.
+  if (
+    knownDefault !== null &&
+    (targetDefault === null || (modelChanged && targetDefault === prevValue))
+  ) {
+    return knownDefault
+  }
+  return targetDefault ?? knownDefault ?? target.choices![0]!.value
+}
+
+/**
  * Reconciles a session's `thought_level` option after switching to `targetModel`:
  * - When `preferKnown` is true (pending/offline switches) or upstream returned the exact same
  *   effort choices as `previousConfig` on a different model (or omitted `thought_level`), applies
  *   the target model's cached `knownLevels[targetModel]` / `noLevels` and carries/clamps the
  *   active effort to a value supported by the target model.
+ * - When `rememberedEffort` is given (and no explicit `pickedEffort` overrides it), restores the
+ *   saved effort verbatim if supported, or falls back to the target model's default without
+ *   clamping down.
  * - Always clamps any `thought_level` select option whose value is outside its offered choices.
  */
 export function reconcileThoughtLevelForModelSwitch(input: {
@@ -99,7 +175,10 @@ export function reconcileThoughtLevelForModelSwitch(input: {
   knownLevels?: Readonly<Record<string, ConfigOption>>
   noLevels?: readonly string[]
   preferKnown?: boolean
+  /** When true, keep an upstream-reported `thought_level` option's choices over cached `knownLevels`. */
+  trustUpstreamChoices?: boolean
   pickedEffort?: string | null
+  rememberedEffort?: string
 }): {
   config: ConfigOption[]
   effortSync: { id: string; value: string } | null
@@ -111,7 +190,9 @@ export function reconcileThoughtLevelForModelSwitch(input: {
     knownLevels,
     noLevels,
     preferKnown = false,
+    trustUpstreamChoices = false,
     pickedEffort = null,
+    rememberedEffort,
   } = input
   const currentThought = config.find(
     (option) => option.category === 'thought_level' && option.type === 'select',
@@ -129,7 +210,8 @@ export function reconcileThoughtLevelForModelSwitch(input: {
     sameSelectChoiceValues(currentThought, prevThought)
 
   const shouldApplyKnown =
-    preferKnown || (modelChanged && (currentThought === undefined || upstreamUnchanged))
+    preferKnown ||
+    (modelChanged && (currentThought === undefined || (!trustUpstreamChoices && upstreamUnchanged)))
 
   const upstreamValue = typeof currentThought?.value === 'string' ? currentThought.value : null
   const prevValue = typeof prevThought?.value === 'string' ? prevThought.value : null
@@ -151,10 +233,14 @@ export function reconcileThoughtLevelForModelSwitch(input: {
     (preferKnown || currentThought === undefined || !sameSelectChoiceValues(currentThought, known))
   ) {
     const resolvedValue =
-      (wantedEffort ? carriedLevel(known, wantedEffort) : null) ??
-      (typeof known.value === 'string' && isConfigValue(known, known.value)
-        ? known.value
-        : known.choices[0]!.value)
+      pickedEffort !== null
+        ? (carriedLevel(known, pickedEffort) ??
+          defaultEffortValueFor(known, known, prevValue, modelChanged))
+        : rememberedEffort !== undefined
+          ? (supportedRememberedEffort(known, rememberedEffort) ??
+            defaultEffortValueFor(known, known, prevValue, modelChanged))
+          : ((wantedEffort ? carriedLevel(known, wantedEffort) : null) ??
+            defaultEffortValueFor(known, known, prevValue, modelChanged))
     const nextOption: ConfigOption = { ...known, value: resolvedValue }
     const nextConfig =
       currentThought !== undefined
@@ -180,10 +266,26 @@ export function reconcileThoughtLevelForModelSwitch(input: {
   ) {
     const resolvedValue =
       carriedLevel(currentThought, pickedEffort) ??
-      (typeof currentThought.value === 'string' &&
-      isConfigValue(currentThought, currentThought.value)
-        ? currentThought.value
-        : currentThought.choices[0]!.value)
+      defaultEffortValueFor(currentThought, known, prevValue, modelChanged)
+    const nextConfig = config.map((option) =>
+      option === currentThought ? { ...option, value: resolvedValue } : option,
+    )
+    const effortSync =
+      upstreamValue !== null && resolvedValue !== upstreamValue
+        ? { id: currentThought.id, value: resolvedValue }
+        : null
+    return { config: nextConfig, effortSync }
+  }
+
+  if (
+    rememberedEffort !== undefined &&
+    currentThought &&
+    currentThought.choices &&
+    currentThought.choices.length > 0
+  ) {
+    const resolvedValue =
+      supportedRememberedEffort(currentThought, rememberedEffort) ??
+      defaultEffortValueFor(currentThought, known, prevValue, modelChanged)
     const nextConfig = config.map((option) =>
       option === currentThought ? { ...option, value: resolvedValue } : option,
     )

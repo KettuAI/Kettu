@@ -1217,3 +1217,129 @@ describe("what a session on one of Kettu's model providers leaves (#10794)", () 
     expect(store.known('omp')).toBe(true)
   })
 })
+
+describe('AgentOptionsStore per-(agent, model) rememberedEfforts (#10227)', () => {
+  const MODELS: ConfigOption = {
+    id: 'model',
+    name: 'Model',
+    category: 'model',
+    type: 'select',
+    value: 'model-a',
+    choices: [
+      { value: 'model-a', name: 'Model A' },
+      { value: 'model-b', name: 'Model B' },
+    ],
+  }
+  const EFFORT_A: ConfigOption = {
+    id: 'effort',
+    name: 'Effort',
+    category: 'thought_level',
+    type: 'select',
+    value: 'medium',
+    choices: [
+      { value: 'low', name: 'Low' },
+      { value: 'medium', name: 'Medium' },
+      { value: 'high', name: 'High' },
+      { value: 'xhigh', name: 'XHigh' },
+    ],
+  }
+  const EFFORT_B: ConfigOption = {
+    ...EFFORT_A,
+    value: 'medium',
+  }
+
+  it('persists per-model manual efforts per agent, preserves model defaults in levels, and survives reload', async () => {
+    const root = await tempFolder('kettu-remembered-efforts-store-')
+    const store = new AgentOptionsStore({
+      file: agentOptionsFile(root, () => {}),
+      changed: () => {},
+    })
+
+    store.started('claude-code', [MODE_OPTION, MODELS, EFFORT_A], '/repo', {
+      'model-a': EFFORT_A,
+      'model-b': EFFORT_B,
+    })
+    store.started('codex', [MODE_OPTION, MODELS, EFFORT_A], '/repo', {
+      'model-a': EFFORT_A,
+      'model-b': EFFORT_B,
+    })
+
+    // Pick xhigh on model-a and low on model-b for claude-code; pick high on model-a for codex.
+    store.chose('claude-code', EFFORT_A, 'xhigh', [
+      MODE_OPTION,
+      MODELS,
+      { ...EFFORT_A, value: 'xhigh' },
+    ])
+    store.chose('claude-code', MODELS, 'model-b', [
+      MODE_OPTION,
+      { ...MODELS, value: 'model-b' },
+      EFFORT_B,
+    ])
+    store.chose('claude-code', EFFORT_B, 'low', [
+      MODE_OPTION,
+      { ...MODELS, value: 'model-b' },
+      { ...EFFORT_B, value: 'low' },
+    ])
+    store.chose('codex', EFFORT_A, 'high', [MODE_OPTION, MODELS, { ...EFFORT_A, value: 'high' }])
+
+    // Cached levels preserve the model's observed default (medium), while rememberedEfforts holds user picks.
+    expect(store.get('claude-code')?.levels['model-a']?.value).toBe('medium')
+    expect(store.get('claude-code')?.levels['model-b']?.value).toBe('medium')
+    expect(store.get('claude-code')?.rememberedEfforts).toEqual({
+      'model-a': 'xhigh',
+      'model-b': 'low',
+    })
+    expect(store.get('codex')?.rememberedEfforts).toEqual({ 'model-a': 'high' })
+    expect(store.rememberedForStart('claude-code')).toEqual({ model: 'model-b' })
+
+    // Updating model-a's catalog without xhigh does NOT delete the saved xhigh value.
+    const narrowA: ConfigOption = {
+      ...EFFORT_A,
+      choices: [
+        { value: 'low', name: 'Low' },
+        { value: 'medium', name: 'Medium' },
+        { value: 'high', name: 'High' },
+      ],
+    }
+    store.started('claude-code', [MODE_OPTION, MODELS, narrowA], '/repo', {
+      'model-a': narrowA,
+      'model-b': EFFORT_B,
+    })
+    expect(store.get('claude-code')?.rememberedEfforts).toEqual({
+      'model-a': 'xhigh',
+      'model-b': 'low',
+    })
+
+    await store.flush()
+    const reloaded = new AgentOptionsStore({
+      file: agentOptionsFile(root, () => {}),
+      changed: () => {},
+    })
+    await reloaded.load()
+    expect(reloaded.get('claude-code')?.rememberedEfforts).toEqual({
+      'model-a': 'xhigh',
+      'model-b': 'low',
+    })
+    expect(reloaded.get('codex')?.rememberedEfforts).toEqual({ 'model-a': 'high' })
+  })
+
+  it('loads legacy agent-options files without rememberedEfforts cleanly', () => {
+    const parsed = parseAgentOptionsFile({
+      version: 1,
+      agents: {
+        'claude-code': {
+          agentId: 'claude-code',
+          config: [MODE_OPTION, MODELS, EFFORT_A],
+          levels: { 'model-a': EFFORT_A },
+          remembered: { model: 'model-a', effort: 'high' },
+          observedAt: 100,
+        },
+      },
+    })
+    expect(typeof parsed).toBe('object')
+    if (typeof parsed !== 'string') {
+      expect(parsed.agents['claude-code']?.rememberedEfforts).toBeUndefined()
+      expect(parsed.agents['claude-code']?.remembered).toEqual({ model: 'model-a', effort: 'high' })
+    }
+  })
+})

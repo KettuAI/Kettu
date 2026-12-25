@@ -1070,6 +1070,7 @@ export const AgentModelPicker = memo(function AgentModelPicker({
             shownOptions?.noLevels,
             shownOptions?.speeds,
             shownOptions?.noSpeeds,
+            shownOptions?.rememberedEfforts,
           )
         : overlayConfig(originalConfig, overrides)
     }

@@ -11,7 +11,9 @@ import {
   lowestEffort,
   namedEffortLevel,
   reconcileThoughtLevelForModelSwitch,
+  rememberedEffortForModel,
   resolveSessionEffectiveEffortLabel,
+  supportedRememberedEffort,
 } from './effort'
 
 function effortOption(
@@ -263,5 +265,66 @@ describe('effort selection helpers', () => {
     expect(
       freshUpstream.config.find((o) => o.id === 'thought_level')?.choices?.map((c) => c.value),
     ).toEqual(['low', 'medium', 'high', 'xhigh', 'max'])
+  })
+
+  it('resolves per-model remembered effort verbatim and falls back to model default when unsupported (#10227)', () => {
+    const modelOpt: ConfigOption = {
+      id: 'model',
+      name: 'Model',
+      category: 'model',
+      type: 'select',
+      value: 'default',
+      choices: [
+        { value: 'default', name: 'Default', shownAs: 'opus' },
+        { value: 'opus', name: 'Opus' },
+        { value: 'sonnet', name: 'Sonnet' },
+      ],
+    }
+
+    // Resolves direct model keys and shownAs aliases without losing isolation across models.
+    const saved = { opus: 'xhigh', sonnet: 'low' }
+    expect(rememberedEffortForModel(saved, 'opus', modelOpt)).toBe('xhigh')
+    expect(rememberedEffortForModel(saved, 'default', modelOpt)).toBe('xhigh')
+    expect(rememberedEffortForModel(saved, 'sonnet', modelOpt)).toBe('low')
+    expect(rememberedEffortForModel(undefined, 'opus', modelOpt)).toBeUndefined()
+
+    // supportedRememberedEffort checks exact support and never clamps down to a lower level.
+    const narrow = effortOption('medium', ['low', 'medium', 'high'])
+    const wide = effortOption('medium', ['low', 'medium', 'high', 'xhigh'])
+    expect(supportedRememberedEffort(wide, 'xhigh')).toBe('xhigh')
+    expect(supportedRememberedEffort(narrow, 'xhigh')).toBeNull()
+
+    // Model switch with supported rememberedEffort restores it and emits effortSync.
+    const toOpus = reconcileThoughtLevelForModelSwitch({
+      config: [
+        { ...modelOpt, value: 'opus' },
+        effortOption('low', ['low', 'medium', 'high', 'xhigh']),
+      ],
+      targetModel: 'opus',
+      previousConfig: [
+        { ...modelOpt, value: 'sonnet' },
+        effortOption('low', ['low', 'medium', 'high', 'xhigh']),
+      ],
+      knownLevels: { opus: wide, sonnet: wide },
+      trustUpstreamChoices: true,
+      rememberedEffort: 'xhigh',
+    })
+    expect(toOpus.effortSync).toEqual({ id: 'thought_level', value: 'xhigh' })
+    expect(toOpus.config.find((o) => o.id === 'thought_level')?.value).toBe('xhigh')
+
+    // Model switch when saved xhigh is no longer supported falls back to model default (medium, NOT high).
+    const unsupported = reconcileThoughtLevelForModelSwitch({
+      config: [{ ...modelOpt, value: 'opus' }, effortOption('high', ['low', 'medium', 'high'])],
+      targetModel: 'opus',
+      previousConfig: [
+        { ...modelOpt, value: 'sonnet' },
+        effortOption('high', ['low', 'medium', 'high']),
+      ],
+      knownLevels: { opus: narrow, sonnet: wide },
+      trustUpstreamChoices: true,
+      rememberedEffort: 'xhigh',
+    })
+    expect(unsupported.effortSync).toEqual({ id: 'thought_level', value: 'medium' })
+    expect(unsupported.config.find((o) => o.id === 'thought_level')?.value).toBe('medium')
   })
 })

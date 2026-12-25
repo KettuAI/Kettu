@@ -1310,6 +1310,8 @@ export interface AgentOptions {
   /** 已观测到不提供速度档位的模型值列表，避免回退显示默认模型的速度选项。 */
   noSpeeds?: string[]
   remembered: Record<string, string | boolean> // the user's last values, by option id
+  /** Last manually chosen `thought_level` value per model (keyed by model value or encoded provider choice). */
+  rememberedEfforts?: Record<string, string>
   // The agent's own values in each folder, by `pathKey`, as its last `session/new` there gave them.
   defaults?: Record<string, Record<string, string | boolean>>
   observedAt: number
@@ -4248,7 +4250,12 @@ export interface HostContract
   // An image or pasted text the thread store keeps for a sent attachment, by its hash.
   'sessions.blob': { params: { sessionId: string; hash: string }; result: AttachmentBytes }
   'sessions.setConfigOption': {
-    params: { sessionId: string; optionId: string; value: string | boolean }
+    params: {
+      sessionId: string
+      optionId: string
+      value: string | boolean
+      remember?: boolean
+    }
     result: void
   }
   // Lists the models the agent offers now in a session that listed them when it attached.

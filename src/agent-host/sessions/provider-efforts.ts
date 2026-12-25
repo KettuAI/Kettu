@@ -12,6 +12,7 @@ import {
 } from '@shared/agent-providers'
 import { hasOwnLevels } from '@shared/provider-start-levels'
 import { harnessOf, type AgentId, type HarnessId } from '@shared/agents'
+import { supportedRememberedEffort } from '@shared/effort'
 import type { ProviderModel } from '@shared/providers'
 import type { ConfigOption, SessionProviderView, SessionView } from '@shared/thread'
 import { managedProviderKey } from '../providers/backup'
@@ -24,6 +25,7 @@ import type { Live } from './live'
 export interface ProviderEffortsHost {
   readonly deps: Pick<SessionManagerDeps, 'agentProviders' | 'options'>
   readonly live: Map<string, Live>
+  isOwnRecord(record: SessionRecord): boolean
   update(live: Live, changes: Partial<SessionView>): void
   persist(live: Live): void
   canReopen(live: Live): boolean
@@ -102,6 +104,12 @@ export class ProviderEfforts {
     const record = await this.host.deps.agentProviders?.getProvider(provider.providerId)
     const config = live.thread.session.config
     const current = effortOf(config)
+    const saved = this.host.isOwnRecord(live.record)
+      ? this.host.deps.options?.rememberedEffortOf(
+          agentId,
+          encodeProviderModelChoice(provider.providerId, provider.model),
+        )
+      : undefined
     const effort = resolveProviderEffortOption({
       harnessId,
       providerView: provider,
@@ -110,7 +118,10 @@ export class ProviderEfforts {
       fallbackOption: current?.type === 'select' ? (current as SelectConfigOption) : undefined,
       pickedValue: undefined,
     })
-    if (effort) return withEffort(config, effort)
+    if (effort) {
+      const restored = supportedRememberedEffort(effort, saved)
+      return withEffort(config, restored !== null ? { ...effort, value: restored } : effort)
+    }
     const none = record?.models.find((model) => model.id === provider.model)?.reasoning === false
     return current && (none || harnessId === 'antigravity') ? withEffort(config, null) : undefined
   }

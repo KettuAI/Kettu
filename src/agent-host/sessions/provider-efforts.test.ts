@@ -41,6 +41,7 @@ function setup(agentId: AgentId = 'claude-code', model = 'relay-model') {
       },
     },
     live: new Map([[live.id, live]]),
+    isOwnRecord: () => true,
     update: (target: Live, changes: Partial<SessionView>) => {
       Object.assign(target.thread.session, changes)
     },
