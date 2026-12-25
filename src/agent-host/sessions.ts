@@ -1150,6 +1150,20 @@ import {
   waitsForMessage,
 } from './sessions/kept-choices'
 import {
+  enforceTakeoverModeAfterApply,
+  prepareTakeoverModeGuard,
+  resolveSameAgentHandoffValues,
+  sameHarnessTakeoverFallback,
+  type HandoffModeDeps,
+  type TakeoverModeGuardState,
+} from './sessions/handoff-mode'
+import {
+  applyDetachedPendingSwitchOnExit,
+  clearPendingConfig as clearPendingConfigOnLive,
+  runPendingSwitchAfterTurn,
+  type PendingSwitchHost,
+} from './sessions/pending-switch'
+import {
   carriedProvider,
   providerLine,
   providerName,
@@ -20629,12 +20643,12 @@ export class SessionManager {
       // Its background work and ephemeral extension UI ended with its process.
       this.endBackground(live)
       this.clearExtensionUi(live)
-      this.clearPendingConfig(live)
       live.agentTurn = false
       const status = live.thread.session.status
       if (!CONNECTED.has(status) || status === 'starting' || status === 'auth_required') {
         // 即使会话处于 auth_required/failed/closed 等非活跃态，若仍有未决目标授权卡片，连接断开后须立即结算。
         if (status === 'starting') continue
+        this.clearPendingConfig(live)
         this.botTargets.reconcileBotTargetAccess(live, { force: 'ended' })
         if (this.waitingCountOf(live) > 0) this.clearPermissions(live, 'withdrawn')
         continue
@@ -20643,6 +20657,14 @@ export class SessionManager {
       // Its attach fails with the exit and ends the turn as a failed attach does, so Retry sends
       // the prompt that never went out, and only once that attach has settled.
       if (turn && attaching) continue
+      const waitForPendingSwitch = live.applyingPendingSwitch
+      if (!waitForPendingSwitch) {
+        if (live.pendingProviderSwitch || live.pendingModelSwitch) {
+          applyDetachedPendingSwitchOnExit(this.pendingSwitchHost(), live)
+        } else {
+          this.clearPendingConfig(live)
+        }
+      }
       const cut = turn !== null && !turn.cancelRequested
       if (turn && !cut) {
         // The user had stopped it, so it ends stopped rather than cut short. The session closes
@@ -20750,7 +20772,23 @@ export class SessionManager {
           )
         }
       }
-      held.push(live.record)
+      if (waitForPendingSwitch) {
+        const recordToClose = live.record
+        void waitForPendingSwitch
+          .catch(() => {})
+          .finally(() => {
+            if (this.live.get(live.id) === live && !live.connection && !live.turn) {
+              this.closeAll([recordToClose], true).catch((error: unknown) => {
+                this.deps.diagnostics.log(
+                  'warn',
+                  `Could not close sessions of ${agentId}: ${(error as Error).message}`,
+                )
+              })
+            }
+          })
+      } else {
+        held.push(live.record)
+      }
     }
     this.syncIdleRelease()
     // With no connection, closing waits for nothing, so no request comes in between.
@@ -21098,7 +21136,9 @@ export class SessionManager {
     }
     this.limitRelayChain.delete(sessionId)
     if (switchAgent) {
-      return this.retryWithSwitchAgent(sessionId, switchAgent, portId, options?.recoverGoneWorktree)
+      return this.userActions.during(sessionId, () =>
+        this.retryWithSwitchAgent(sessionId, switchAgent, portId, options?.recoverGoneWorktree),
+      )
     }
     let live = this.live.get(sessionId)
     if (!live) {
@@ -21436,13 +21476,19 @@ export class SessionManager {
 
     const live = this.live.get(sessionId) ?? (await this.revive(sessionId))
     if (live.opening) await live.opening
-    if (live.closing || this.live.get(sessionId) !== live) return false
+    if (live.closing || live.removing || this.live.get(sessionId) !== live) return false
+    if (live.applyingPendingSwitch) {
+      await live.applyingPendingSwitch.catch(() => {})
+      if (live.closing || live.removing || this.live.get(sessionId) !== live) return false
+      if (live.opening) await live.opening
+      if (live.closing || live.removing || this.live.get(sessionId) !== live) return false
+    }
 
     const prevStatus = live.thread.session.status
     if (
       live.turn ||
       this.hasActiveTransition(live) ||
-      this.isTeardownPending(sessionId) ||
+      this.teardownOver(sessionId) !== null ||
       this.blockingWaitingCount(live) > 0 ||
       (!canSend(prevStatus) && prevStatus !== 'failed' && prevStatus !== 'auth_required')
     ) {
@@ -21481,14 +21527,15 @@ export class SessionManager {
       !this.isLiveCurrent(sessionId, live) ||
       live.turn ||
       this.hasActiveTransition(live) ||
-      this.isTeardownPending(sessionId)
+      this.teardownOver(sessionId) !== null
     ) {
       throw busyError(live.thread.session.status)
     }
+    const provider = this.providerFor(live.record, switchAgent)
     const providerChanged =
-      switchAgent.provider !== undefined &&
-      ((live.record.provider?.providerId ?? null) !== (switchAgent.provider?.providerId ?? null) ||
-        (live.record.provider?.model ?? null) !== (switchAgent.provider?.model ?? null))
+      provider !== undefined &&
+      ((live.record.provider?.providerId ?? null) !== (provider?.providerId ?? null) ||
+        (live.record.provider?.model ?? null) !== (provider?.model ?? null))
 
     const activeHandoff = this.beginHandoff(live)
     try {
@@ -21514,7 +21561,7 @@ export class SessionManager {
           switchAgent.agentId,
           switchAgent.options ?? {},
           switchAgent.summarize === true,
-          switchAgent.provider,
+          provider,
           activeHandoff,
           roleTransition,
         )
@@ -23831,7 +23878,9 @@ export class SessionManager {
     if (!record.provider) this.deps.agents.signedIn(record.agentId)
     // The mode decides what the agent may do unasked, so the session must not run in another
     // one unseen.
-    const modes = wanted.filter((option) => option.category === 'mode')
+    const modes = wanted.filter(
+      (option) => option.category === 'mode' || option.id === CODEX_COLLABORATION_OPTION_ID,
+    )
     if (lostValues(modes, config).length > 0) this.modeLost(live, lostValues(wanted, config))
     return connection
   }
@@ -24230,80 +24279,51 @@ export class SessionManager {
     return this.takeoverValues(agentId, reconciled, carry)
   }
 
-  /**
-   * Extracts compatible `mode` and `thought_level` values from the previous session when
-   * switching between accounts of the same harness, used only as lowest-precedence fallbacks when
-   * the incoming account has no remembered value, startMode, or explicit choice for that slot.
-   */
-  private sameHarnessTakeoverFallback(
-    live: Live,
-    from: AgentId,
-    agentId: AgentId,
-    prevConfig: readonly ConfigOption[],
-    prevRecordConfig: Readonly<Record<string, string | boolean>> | undefined,
-  ): Record<string, string | boolean> {
-    if (from === agentId || harnessOf(from) !== harnessOf(agentId)) return {}
-    const fallback: Record<string, string | boolean> = {}
-
-    const prevThoughtOpt = prevConfig.find(
-      (option) => option.category === 'thought_level' && typeof option.value === 'string',
-    )
-    if (prevThoughtOpt && typeof prevThoughtOpt.value === 'string') {
-      fallback[prevThoughtOpt.id] = prevThoughtOpt.value
-    } else if (prevRecordConfig) {
-      const thoughtIds = new Set<string>(['thought_level', 'effort', 'reasoning_effort'])
-      for (const option of this.knownOptionsOf(from)) {
-        if (option.category === 'thought_level') thoughtIds.add(option.id)
-      }
-      for (const id of thoughtIds) {
-        const raw = prevRecordConfig[id]
-        if (typeof raw === 'string') {
-          fallback[id] = raw
-          break
-        }
-      }
+  private handoffModeDeps(): HandoffModeDeps {
+    return {
+      options: this.deps.options,
+      settings: () => this.deps.settings(),
+      botChatCeiling: this.deps.botChatCeiling,
+      isRankedTarget: (harness) => this.isRankedTarget(harness),
+      allowsAgentFullAccess: (agentId) => this.allowsAgentFullAccess(agentId),
+      modeOptionIdsOf: (agentId, config) => this.modeOptionIdsOf(agentId, config),
+      knownOptionsOf: (agentId) => this.knownOptionsOf(agentId),
+      onWarn: (msg) => this.deps.diagnostics.log('warn', msg),
     }
+  }
 
-    const piModeAllowed =
-      harnessOf(agentId) !== 'pi' ||
-      live.record.origin === 'routine' ||
-      live.record.origin === 'task' ||
-      live.record.origin === 'bot_work' ||
-      piPermissionModesEnabled(this.deps.settings())
-    if (live.routineScope === null && live.routineMode === null && piModeAllowed) {
-      const prevModeOpt = prevConfig.find(
-        (option) => option.category === 'mode' && typeof option.value === 'string',
-      )
-      let prevModeId: string | undefined = prevModeOpt?.id
-      let prevModeVal: string | undefined =
-        typeof prevModeOpt?.value === 'string' ? prevModeOpt.value : undefined
-      if (prevModeVal === undefined && prevRecordConfig) {
-        for (const id of this.modeOptionIdsOf(from)) {
-          const raw = prevRecordConfig[id]
-          if (typeof raw === 'string') {
-            prevModeId = id
-            prevModeVal = raw
-            break
-          }
-        }
-      }
-      if (prevModeVal !== undefined) {
-        const allowFull = !isFullAccessMode(prevModeVal) || this.allowsAgentFullAccess(agentId)
-        const allowChannel =
-          live.record.origin !== 'bot_main' ||
-          live.record.bot?.sourceKind !== 'channel' ||
-          botModeAllowedByCeiling(
-            agentId,
-            prevModeVal,
-            this.deps.botChatCeiling?.(live.record.bot.botId, live.id) ?? 'read',
-          )
-        if (allowFull && allowChannel) {
-          fallback[prevModeId ?? modeOptionId(agentId) ?? 'mode'] = prevModeVal
-        }
-      }
+  private pendingSwitchHost(): PendingSwitchHost {
+    return {
+      options: this.deps.options,
+      agentProviders: this.deps.agentProviders,
+      agents: this.deps.agents,
+      isCurrent: (live) => this.live.get(live.id) === live,
+      isCodexExplicitOfficialAllowed: (agentId) => this.isCodexExplicitOfficialAllowed(agentId),
+      shouldIsolateOfficial: (agentId) => this.shouldIsolateOfficial(agentId),
+      clearPromptPrefix: (record) => this.clearPromptPrefix(record),
+      contextAfterSwitch: (live) => contextAfterSwitch(this.deps, live),
+      nextId: (live) => this.nextId(live),
+      emit: (live, patches) => this.emit(live, patches),
+      emitNotice: (live, notice) => this.emitNotice(live, notice),
+      update: (live, changes) => this.update(live, changes),
+      save: (live) => this.save(live),
+      persist: (live) => this.persist(live),
+      touch: (sessionId) => this.touch(sessionId),
+      pauseQueue: (live) => this.pauseQueue(live),
+      restartSoon: (live) => this.restartSoon(live),
+      syncPendingModelView: (live, base) => this.syncPendingModelView(live, base),
+      applyProviderSwitch: (live, provider, sameProtocol) =>
+        this.applyProviderSwitch(live, provider, sameProtocol),
+      setConfigOptionFromPending: (sessionId, optionId, value, remember) =>
+        this.setConfigOptionInternal(sessionId, optionId, value, {
+          remember,
+          fromPendingSwitch: true,
+        }),
+      setOptionLocally: (live, option, value, remember, from) =>
+        this.setOptionLocally(live, option, value, remember, from),
+      rememberOption: (live, option, value, config) =>
+        this.rememberOption(live, option, value, config),
     }
-
-    return fallback
   }
 
   /**
@@ -24452,48 +24472,23 @@ export class SessionManager {
     const useRecordFallback = !takeover && effectiveOwn.length === 0 && record.config !== undefined
     let values: Record<string, string | boolean>
     let skipRemember: Set<string> | undefined
+    let modeGuard: TakeoverModeGuardState | undefined
     if (takeover) {
       // Pass raw merged takeover values so applyStartOptions switches `model` before resolving
       // per-model `thought_level` / speed choices against the updated config.
       const effectiveCarry = carry!
       values = this.mergedTakeoverValues(record.agentId, config, effectiveCarry, targetMode)
-      const maxRank = effectiveCarry.maxRank
-      if (maxRank !== undefined) {
-        const harness = harnessOf(record.agentId)
-        const ranked = this.isRankedTarget(harness)
-        const allowFull = maxRank >= FULL_ACCESS_RANK && this.allowsAgentFullAccess(record.agentId)
-        const modeIds = this.modeOptionIdsOf(record.agentId, config)
-        for (const option of config) {
-          if (option.category !== 'mode' || option.type !== 'select') continue
-          let raw: string | undefined
-          for (const [k, v] of Object.entries(values)) {
-            if (
-              typeof v === 'string' &&
-              (k === option.id || k === 'mode' || k === SYNTHETIC_MODE_ID || modeIds.has(k))
-            ) {
-              raw = v
-            }
-          }
-          const current = raw ?? String(option.value)
-          let clamped: string | null = null
-          if (ranked) {
-            const candidate = startedMode(harness, current, maxRank, { allowFullAccess: allowFull })
-            if (isValueOf(option, candidate)) clamped = candidate
-          } else if (maxRank < FULL_ACCESS_RANK && !unrankedModeAllowed(current, maxRank)) {
-            const safe = safeUnrankedModeFrom(option.choices?.map((choice) => choice.value) ?? [])
-            if (safe !== null && isValueOf(option, safe)) clamped = safe
-          }
-          if (clamped !== null) {
-            for (const k of Object.keys(values)) {
-              if (k === 'mode' || k === SYNTHETIC_MODE_ID || modeIds.has(k)) delete values[k]
-            }
-            values[option.id] = clamped
-          }
-        }
-      }
+      const modeIds = this.modeOptionIdsOf(record.agentId, config)
       skipRemember = new Set<string>()
       const explicitCarryValues = effectiveCarry.values ?? {}
-      const modeIds = this.modeOptionIdsOf(record.agentId, config)
+      const carrySkipRemember = new Set(effectiveCarry.skipRemember ?? [])
+      const hasExplicitCarryMode = Object.keys(explicitCarryValues).some(
+        (key) => key === 'mode' || key === SYNTHETIC_MODE_ID || modeIds.has(key),
+      )
+      const skipCarryMode =
+        carrySkipRemember.has('mode') ||
+        carrySkipRemember.has(SYNTHETIC_MODE_ID) ||
+        [...modeIds].some((id) => carrySkipRemember.has(id))
       const blockModeRemember =
         effectiveCarry.maxRank !== undefined ||
         targetMode !== undefined ||
@@ -24504,10 +24499,22 @@ export class SessionManager {
         (record.origin === 'bot_main' && !record.botModeChosen)
       for (const key of Object.keys(values)) {
         const isModeKey = key === 'mode' || key === SYNTHETIC_MODE_ID || modeIds.has(key)
-        if ((isModeKey && blockModeRemember) || !(key in explicitCarryValues)) {
+        const explicitlyChosen = isModeKey
+          ? hasExplicitCarryMode && !skipCarryMode
+          : key in explicitCarryValues && !carrySkipRemember.has(key)
+        if ((isModeKey && blockModeRemember) || !explicitlyChosen) {
           skipRemember.add(key)
         }
       }
+      modeGuard = prepareTakeoverModeGuard({
+        deps: this.handoffModeDeps(),
+        agentId: record.agentId,
+        config,
+        own,
+        values,
+        skipRemember,
+        maxRank: effectiveCarry.maxRank,
+      })
     } else {
       values = useRecordFallback ? {} : agentValues(baseWanted)
     }
@@ -24547,6 +24554,18 @@ export class SessionManager {
         resend: resumed || !takeover ? resentOnResume(record.agentId, values) : undefined,
       })
     }
+    if (modeGuard) {
+      config = await enforceTakeoverModeAfterApply({
+        deps: this.handoffModeDeps(),
+        live,
+        connection,
+        config,
+        own,
+        guard: modeGuard,
+        maxRank: carry?.maxRank,
+        gone,
+      })
+    }
     if (record.keptChoices && !gone() && !connection.isClosed) {
       for (const notice of refusedChoices(record, values, config, refused)) {
         this.emitNotice(live, notice)
@@ -24579,6 +24598,14 @@ export class SessionManager {
           (option) => !record.provider || option.category !== 'model',
         )
       : baseWanted
+    if (modeGuard && modeGuard.unsatisfied.length > 0) {
+      wanted = [...wanted]
+      for (const unsat of modeGuard.unsatisfied) {
+        const idx = wanted.findIndex((o) => o.id === unsat.id)
+        if (idx >= 0) wanted[idx] = unsat
+        else wanted.push(unsat)
+      }
+    }
     if (useRecordFallback) {
       const cached = this.deps.options?.get(record.agentId)?.config ?? []
       const extra: ConfigOption[] = []
@@ -26300,100 +26327,8 @@ export class SessionManager {
     return this.applyProviderSwitch(live, provider, sameProtocol)
   }
 
-  /**
-   * 在回合结束后自动落地运行中预约的模型 / 同协议服务商切换；
-   * 若无预约则返回 false（调用方沿原同步路径继续）；有预约则异步落地后再执行 `afterApply`（如出队排队消息）。
-   * 若落地失败则暂停队列并发出明确错误提示，绝不静默沿用旧模型发送排队消息。
-   */
   private applyPendingSwitchAfterTurn(live: Live, afterApply?: () => void): boolean {
-    const pendingProvider = live.pendingProviderSwitch
-    const pendingModel = live.pendingModelSwitch
-    if (!pendingProvider && !pendingModel) return false
-    live.pendingProviderSwitch = null
-    live.pendingModelSwitch = null
-    const run = Promise.resolve().then(async () => {
-      let succeeded = true
-      try {
-        if (pendingProvider) {
-          await this.applyProviderSwitch(
-            live,
-            pendingProvider.provider,
-            pendingProvider.sameProtocol,
-          )
-        }
-        if (live.closing || this.live.get(live.id) !== live) return
-        if (pendingModel) {
-          const option = live.thread.session.config.find((o) => o.id === pendingModel.optionId)
-          if (!option || !isValueOf(option, pendingModel.value)) {
-            this.syncPendingModelView(live, pendingModel.baseThoughtLevel)
-          } else if (live.connection) {
-            await this.setConfigOptionInternal(live.id, pendingModel.optionId, pendingModel.value, {
-              remember: pendingModel.remember,
-              fromPendingSwitch: true,
-            })
-            if (pendingModel.effort && !live.closing && this.live.get(live.id) === live) {
-              const effortOpt =
-                live.thread.session.config.find((o) => o.id === pendingModel.effort!.optionId) ??
-                live.thread.session.config.find(
-                  (o) => o.category === 'thought_level' && o.type === 'select',
-                )
-              if (
-                effortOpt &&
-                isValueOf(effortOpt, pendingModel.effort.value) &&
-                String(effortOpt.value) !== pendingModel.effort.value
-              ) {
-                await this.setConfigOptionInternal(
-                  live.id,
-                  effortOpt.id,
-                  pendingModel.effort.value,
-                  {
-                    remember: pendingModel.effort.remember,
-                    fromPendingSwitch: true,
-                  },
-                )
-              }
-            }
-          } else {
-            // Connection detached (e.g. provider switch or process exit): update local config for next attach.
-            this.setOptionLocally(live, option, pendingModel.value, pendingModel.remember, {
-              previousConfig: restoreBaseThoughtLevel(
-                live.thread.session.config,
-                pendingModel.baseThoughtLevel,
-              ),
-              pickedEffort: pendingModel.effort?.value ?? null,
-            })
-          }
-        }
-      } catch (error) {
-        succeeded = false
-        const failureDetail = agentError(error).message
-        if (!live.closing && this.live.get(live.id) === live) {
-          if (live.thread.session.pendingProvider) {
-            this.update(live, { pendingProvider: null })
-          }
-          this.syncPendingModelView(live, pendingModel?.baseThoughtLevel)
-          this.pauseQueue(live)
-          this.emitNotice(live, {
-            kind: 'notice',
-            severity: 'error',
-            title: t('notice.pendingModelSwitchFailed.title'),
-            description: t('notice.pendingModelSwitchFailed.description', {
-              detail: failureDetail,
-            }),
-          })
-          this.persist(live)
-          this.touch(live.id)
-        }
-      } finally {
-        if (live.applyingPendingSwitch === run) live.applyingPendingSwitch = null
-        this.restartSoon(live)
-      }
-      if (succeeded && !live.closing && this.live.get(live.id) === live && !live.turn) {
-        afterApply?.()
-      }
-    })
-    live.applyingPendingSwitch = run
-    return true
+    return runPendingSwitchAfterTurn(this.pendingSwitchHost(), live, afterApply)
   }
 
   private beginExclusiveReservation(
@@ -26726,23 +26661,26 @@ export class SessionManager {
       const isRoleHandoff = roleTransition !== undefined
       const prevConfig = live.thread.session.config
       const prevRecordConfig = record.config
-      const prevConfigValues: Record<string, string | boolean> =
-        from === agentId && provider === undefined
-          ? prevConfig.length > 0
-            ? Object.fromEntries(prevConfig.map((option) => [option.id, option.value]))
-            : { ...(prevRecordConfig ?? {}) }
-          : {}
-      const fallbackValues = this.sameHarnessTakeoverFallback(
+      const { effectiveValues: initialEffectiveValues, skipRemember: carrySkipRemember } =
+        resolveSameAgentHandoffValues({
+          deps: this.handoffModeDeps(),
+          live,
+          from,
+          agentId,
+          provider,
+          prevConfig,
+          prevRecordConfig,
+          values,
+        })
+      const fallbackValues = sameHarnessTakeoverFallback(
+        this.handoffModeDeps(),
         live,
         from,
         agentId,
         prevConfig,
         prevRecordConfig,
       )
-      let effectiveValues: Record<string, string | boolean> =
-        from === agentId && provider === undefined
-          ? { ...prevConfigValues, ...values }
-          : { ...values }
+      let effectiveValues: Record<string, string | boolean> = initialEffectiveValues
       await this.closeAll(this.descendants(live.id, 'subagent'), true)
       assertOwned()
       await this.letGo(live)
@@ -26888,6 +26826,7 @@ export class SessionManager {
         fromTurn,
         ...(summarize ? { summarize: true } : {}),
         ...(Object.keys(effectiveValues).length > 0 ? { values: effectiveValues } : {}),
+        ...(carrySkipRemember.length > 0 ? { skipRemember: carrySkipRemember } : {}),
         ...(Object.keys(fallbackValues).length > 0 ? { fallbackValues } : {}),
         ...(maxRank !== undefined ? { maxRank } : {}),
       }
@@ -26899,10 +26838,19 @@ export class SessionManager {
       delete record.effort
       delete record.config
       const usage = live.thread.session.usage
+      const cachedOwn = this.deps.options?.get(agentId)?.config ?? []
       const cached =
         from === agentId && provider === undefined && prevConfig.length > 0
           ? prevConfig
-          : (this.deps.options?.get(agentId)?.config ?? [])
+          : cachedOwn.length > 0
+            ? cachedOwn
+            : from === agentId
+              ? prevConfig.filter(
+                  (option) =>
+                    option.category === 'mode' ||
+                    (harnessOf(agentId) === 'codex' && option.id === CODEX_COLLABORATION_OPTION_ID),
+                )
+              : []
       const roleTitle = roleTransition?.kind === 'set' ? roleTransition.role.title : undefined
       const clearedRoleTitle =
         roleTransition?.kind === 'clear' ? roleTransition.previousTitle : undefined
@@ -36803,28 +36751,7 @@ export class SessionManager {
 
   /** Clears stale pending config-switch badges once the underlying connection has been detached. */
   private clearPendingConfig(live: Live): void {
-    const baseThought = live.pendingModelSwitch?.baseThoughtLevel
-    live.pendingModelSwitch = null
-    live.pendingProviderSwitch = null
-    const config = live.thread.session.config
-    const hasPendingOption = config.some((option) => option.pending !== undefined)
-    const hasPendingProvider = Boolean(live.thread.session.pendingProvider)
-    const restoredConfig = restoreBaseThoughtLevel(
-      config.map((option) => {
-        if (option.pending === undefined) return option
-        const rest = { ...option }
-        delete rest.pending
-        return rest
-      }),
-      baseThought,
-    )
-    const configChanged =
-      hasPendingOption || JSON.stringify(restoredConfig) !== JSON.stringify(config)
-    if (!configChanged && !hasPendingProvider) return
-    this.update(live, {
-      ...(configChanged ? { config: restoredConfig } : {}),
-      ...(hasPendingProvider ? { pendingProvider: null } : {}),
-    })
+    clearPendingConfigOnLive({ update: (target, changes) => this.update(target, changes) }, live)
   }
 
   /** The commands that ran on past their turn in their calls stop with the agent's session. */
@@ -39328,6 +39255,11 @@ export class SessionManager {
       if (live.opening || this.hasActiveTransition(live) || this.isTeardownPending(sessionId)) {
         throw busyError(status)
       }
+      const pendingOfficial =
+        !opts.fromPendingSwitch &&
+        this.isTurnBusyForModelSwitch(live) &&
+        live.pendingProviderSwitch !== null &&
+        live.pendingProviderSwitch.provider === null
       const liveOptionFound = live.thread.session.config.find((o) => o.id === optionId)
       const option =
         detachedModelOption(
@@ -39336,6 +39268,7 @@ export class SessionManager {
           liveOptionFound,
           optionId,
           value,
+          { pendingOfficial },
         ) ?? liveOptionFound
       if (!option) throw invalidParams(t('session.noConfigOption', { option: optionId }))
       if (!isValueOf(option, value)) {
@@ -39349,7 +39282,7 @@ export class SessionManager {
         this.isTurnBusyForModelSwitch(live)
       ) {
         const actual = String(option.value)
-        if (value === actual) {
+        if (!pendingOfficial && value === actual) {
           const baseThought = live.pendingModelSwitch?.baseThoughtLevel
           live.pendingModelSwitch = null
           this.syncPendingModelView(live, baseThought)
