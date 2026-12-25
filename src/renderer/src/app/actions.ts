@@ -1733,10 +1733,10 @@ export function sessionRemoved(sessionId: string): void {
 }
 
 /** Takes a session its own host no longer has off the list, as when the host removes it. */
-export function removeGone(sessionId: string): void {
+export function removeGone(sessionId: string, hostId?: string | null): void {
   noteGoneSession(sessionId)
   sessionRemoved(sessionId)
-  forgetSessionHost(sessionId)
+  forgetSessionHost(sessionId, hostId)
 }
 
 /**

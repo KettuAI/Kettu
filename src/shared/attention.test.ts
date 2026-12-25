@@ -143,4 +143,44 @@ describe('attentionNotice and workflow task navigation (#6204)', () => {
     expect(notice!.body).toHaveLength(400)
     expect(notice!.body.endsWith('…')).toBe(true)
   })
+
+  it('scopes notification targets and in-window notices by hostId so duplicate sessionIds stay distinct', () => {
+    const hostA = 'a'.repeat(32)
+    const hostB = 'b'.repeat(32)
+    const msg: HostAttention = {
+      kind: 'turn-ended',
+      sessionId: 'same-uuid',
+      title: 'Finished',
+      body: 'Done',
+    }
+
+    const targetA = attentionTarget(msg, hostA)
+    const targetB = attentionTarget(msg, hostB)
+    const targetLocal = attentionTarget(msg, null)
+    expect(targetA).toEqual({
+      key: `${hostA}:same-uuid`,
+      command: { kind: 'open-session', sessionId: 'same-uuid', hostId: hostA },
+    })
+    expect(targetB).toEqual({
+      key: `${hostB}:same-uuid`,
+      command: { kind: 'open-session', sessionId: 'same-uuid', hostId: hostB },
+    })
+    expect(targetLocal).toEqual({
+      key: 'same-uuid',
+      command: { kind: 'open-session', sessionId: 'same-uuid' },
+    })
+
+    const noticeA = attentionNotice(msg, 'Box A · Finished', hostA)
+    const noticeB = attentionNotice(msg, 'Box B · Finished', hostB)
+    expect(noticeA).toMatchObject({ sessionId: 'same-uuid', hostId: hostA })
+    expect(noticeB).toMatchObject({ sessionId: 'same-uuid', hostId: hostB })
+    expect(attentionNoticeKey(noticeA!)).toBe(`${hostA}:same-uuid`)
+    expect(attentionNoticeKey(noticeB!)).toBe(`${hostB}:same-uuid`)
+    expect(attentionNoticeKey(noticeA!)).not.toBe(attentionNoticeKey(noticeB!))
+    expect(attentionNoticeCommand(noticeA!)).toEqual({
+      kind: 'open-session',
+      sessionId: 'same-uuid',
+      hostId: hostA,
+    })
+  })
 })

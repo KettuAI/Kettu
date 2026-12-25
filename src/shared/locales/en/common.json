@@ -59,6 +59,7 @@
   "errors": {
     "hostRestarted": "A background process of Kettu restarted. Try again.",
     "hostOffline": "The host is not connected. Try again once it is back.",
+    "hostUnknown": "Could not determine which computer this session belongs to.",
     "hostTimeout": "Kettu got no answer in time. Try again.",
     "sendUnsure": "Kettu got no answer in time and cannot tell yet whether the message arrived.",
     "terminalNotAllowed": "This computer does not allow devices to use its terminal.",
@@ -170,6 +171,7 @@
   },
   "deepLink": {
     "sessionNotFound": "That session could not be found in Kettu.",
+    "sessionAmbiguous": "Multiple computers have a session with that ID; include the computer in the link.",
     "artifactNotFound": "That artifact could not be found in Kettu.",
     "requestNotFound": "That request could not be found in Kettu.",
     "projectNotFound": "That project is not registered in Kettu.",

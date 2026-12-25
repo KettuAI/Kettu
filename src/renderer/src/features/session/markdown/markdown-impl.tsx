@@ -37,6 +37,7 @@ import { parseInlineCodeWebUrl } from '@shared/inline-code-url'
 import { fenceBareJson } from '@shared/markdown-bare-json'
 import { resolveMarkdownContainCutoff, syncMarkdownChunkAttributes } from '@shared/markdown-chunks'
 import type { IconGapProps } from '@shared/markdown-icon-link-gap'
+import { remoteImageLabel } from '@shared/markdown-image-label'
 import { shouldPreserveFileLinkLabel } from '@shared/reply-file-link'
 import { isBareThreadRefLabel, parseInlineThreadRef, parseThreadRefLink } from '@shared/thread-refs'
 import {
@@ -290,9 +291,9 @@ export function Link(props: ComponentProps<'a'> & ExtraProps & IconGapProps) {
 
 /**
  * An image: a local file from the media scheme, in the Files pane's preview a project file found
- * from the previewed file's folder, a remote one as a link to it, since the CSP loads nothing
- * remote, one written into the text (inline-images.ts), or a `blob:` picture as it comes. Anything else, such as `//host/x.png`,
- * would resolve against the page, so it stays text.
+ * from the previewed file's folder, a remote one as a link to it named by its alt text, since the
+ * CSP loads nothing remote, one written into the text (inline-images.ts), or a `blob:` picture as
+ * it comes. Anything else, such as `//host/x.png`, would resolve against the page, so it stays text.
  */
 function MarkdownImage(props: ComponentProps<'img'> & ExtraProps) {
   const preview = useContext(PreviewFileContext)
@@ -325,10 +326,8 @@ function MarkdownImage(props: ComponentProps<'img'> & ExtraProps) {
       />
     )
   }
-  const remote = /^https?:/i.test(src) ? URL.parse(src) : null
-  if (remote) {
-    return <ConfirmedLink url={src}>{remote.host}</ConfirmedLink>
-  }
+  const remote = remoteImageLabel(src, props.alt)
+  if (remote !== null) return <ConfirmedLink url={src}>{remote}</ConfirmedLink>
   if (src === TOO_LARGE_IMAGE || src.startsWith('data:')) {
     return (
       <InlineImage

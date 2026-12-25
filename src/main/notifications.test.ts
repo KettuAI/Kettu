@@ -22,6 +22,7 @@ class FakeBrowserWindow {
     send: vi.fn(),
     isDestroyed: () => this.webContentsDestroyed,
     isOffscreen: () => false,
+    isLoadingMainFrame: () => false,
   }
 
   constructor() {
@@ -31,6 +32,14 @@ class FakeBrowserWindow {
   isDestroyed(): boolean {
     return this.destroyed
   }
+
+  isMinimized(): boolean {
+    return false
+  }
+
+  restore = vi.fn()
+  show = vi.fn()
+  focus = vi.fn()
 
   destroyWebContents(): void {
     this.webContentsDestroyed = true
@@ -512,5 +521,71 @@ describe('notification focus detection against auxiliary panel windows (#7516)',
     )
     expect(mockNotificationShow).toHaveBeenCalledTimes(1)
     expect(mockPlay).toHaveBeenCalledWith('pop')
+  })
+
+  it('propagates remote hostId on focused app:attention notices and unfocused notification commands', () => {
+    const hostA = 'a'.repeat(32)
+    const mainWindow = new FakeBrowserWindow()
+    FakeBrowserWindow.focused = mainWindow
+    mockPlay.mockResolvedValue(true)
+
+    const message: HostAttention = {
+      kind: 'turn-ended',
+      sessionId: 'same-uuid',
+      title: 'Finished',
+      body: 'Done on Box A',
+    }
+
+    notifyAttention(message, settingsWith({ turnEnded: true, sound: false }), () => false, {
+      id: hostA,
+      name: 'Box A',
+    })
+
+    expect(mainWindow.webContents.send).toHaveBeenCalledWith('app:attention', {
+      sessionId: 'same-uuid',
+      hostId: hostA,
+      kind: 'turn-ended',
+      title: 'Box A · Finished',
+      body: 'Done on Box A',
+    })
+
+    // Unfocused: clicking OS notification sends open-session with hostId.
+    FakeBrowserWindow.focused = null
+    mainWindow.webContents.send.mockClear()
+    const listeners = new Map<string, (...args: unknown[]) => void>()
+    mockNotificationOn.mockImplementation((event: string, fn: (...args: unknown[]) => void) => {
+      listeners.set(event, fn)
+    })
+
+    notifyAttention(
+      {
+        kind: 'turn-ended',
+        sessionId: 'same-uuid',
+        title: 'Reminder',
+        body: 'Check build',
+        reminder: { id: 'rem-1' },
+      },
+      settingsWith({ permission: true, sound: false }),
+      () => false,
+      { id: hostA, name: 'Box A' },
+    )
+
+    listeners.get('click')?.()
+    expect(mainWindow.webContents.send).toHaveBeenCalledWith('app:command', {
+      kind: 'open-session',
+      sessionId: 'same-uuid',
+      hostId: hostA,
+      reminderId: 'rem-1',
+    })
+
+    mainWindow.webContents.send.mockClear()
+    listeners.get('action')?.({ actionIndex: 1 })
+    expect(mainWindow.webContents.send).toHaveBeenCalledWith('app:command', {
+      kind: 'snooze-reminder',
+      sessionId: 'same-uuid',
+      hostId: hostA,
+      reminder: { id: 'rem-1' },
+      title: 'Box A · Reminder',
+    })
   })
 })

@@ -10,6 +10,7 @@ import type { Project, SessionSummary } from './agent-host'
 import { ARTIFACT_LINK_PREFIX, parseArtifactLink, type ArtifactPlace } from './artifact-links'
 import { sessionBelongsToProject } from './project-ownership'
 import { isKettuDeepLink } from './provider-links'
+import { hostOfSessionKey, rawSessionId, sessionKey } from './session-keys'
 import { REQUEST_ID_RE } from './thread-refs'
 
 /** Hard cap on navigation deep-link length to reject oversized payloads safely. */
@@ -430,24 +431,67 @@ export function resolveRegisteredProjectTarget<
   return { ok: false, reason: 'not_found' }
 }
 
+export type ExistingSessionTargetMatch<S> =
+  { status: 'found'; session: S } | { status: 'not_found' } | { status: 'ambiguous' }
+
+/**
+ * Resolves an existing session target strictly within the requested host scope, supporting both
+ * bare keys and `kettu-host:<hostId>:<rawId>` keys. When `hostId` is omitted and multiple hosts
+ * hold a session with the same raw ID, reports `'ambiguous'` instead of silently guessing.
+ */
+export function resolveExistingSessionTargetMatch<
+  S extends Pick<SessionSummary, 'id' | 'projectPath'>,
+>(
+  sessionsById: Readonly<Record<string, S>>,
+  target: { sessionId: string; hostId?: string },
+  sessionHostOf: (session: S) => string | null,
+): ExistingSessionTargetMatch<S> {
+  const embeddedHost = hostOfSessionKey(target.sessionId)
+  const raw = rawSessionId(target.sessionId)
+  const expectedHost =
+    target.hostId !== undefined
+      ? target.hostId === 'local' || target.hostId === 'self'
+        ? null
+        : target.hostId
+      : embeddedHost !== null
+        ? embeddedHost
+        : undefined
+
+  if (expectedHost !== undefined) {
+    const scoped = sessionKey(expectedHost, raw)
+    const direct = Object.hasOwn(sessionsById, scoped) ? sessionsById[scoped] : undefined
+    if (direct && sessionHostOf(direct) === expectedHost) {
+      return { status: 'found', session: direct }
+    }
+    const bare = scoped !== raw && Object.hasOwn(sessionsById, raw) ? sessionsById[raw] : undefined
+    if (bare && sessionHostOf(bare) === expectedHost) {
+      return { status: 'found', session: bare }
+    }
+    return { status: 'not_found' }
+  }
+
+  const matches: S[] = []
+  for (const session of Object.values(sessionsById)) {
+    if (session.id === raw || rawSessionId(session.id) === raw) {
+      matches.push(session)
+    }
+  }
+  if (matches.length === 1) return { status: 'found', session: matches[0]! }
+  if (matches.length > 1) return { status: 'ambiguous' }
+  return { status: 'not_found' }
+}
+
 /**
  * Resolves an existing session target strictly within the requested host scope.
- * Returns null if the session does not exist or belongs to a different host.
+ * Returns null if the session does not exist, belongs to a different host, or is ambiguous.
  */
 export function resolveExistingSessionTarget<S extends Pick<SessionSummary, 'id' | 'projectPath'>>(
   sessionsById: Readonly<Record<string, S>>,
   target: { sessionId: string; hostId?: string },
   sessionHostOf: (session: S) => string | null,
 ): S | null {
-  const session = sessionsById[target.sessionId]
-  if (!session) return null
-  const actualHost = sessionHostOf(session)
-  if (target.hostId !== undefined) {
-    const expectedHost =
-      target.hostId === 'local' || target.hostId === 'self' ? null : target.hostId
-    return actualHost === expectedHost ? session : null
-  }
-  return session
+  const match = resolveExistingSessionTargetMatch(sessionsById, target, sessionHostOf)
+  return match.status === 'found' ? match.session : null
 }
 
 /**

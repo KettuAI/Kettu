@@ -839,6 +839,9 @@ export type HostToMain =
   | { type: 'host:renewing' }
   // It moves stored files before it can be ready, which may take longer than a start does.
   | { type: 'host:slow-start' }
+  // Names the startup phase advancing before host:ready, so the parent keeps waiting up to its
+  // total startup ceiling and can log where a stalled start stopped.
+  | { type: 'host:startup-progress'; step: string }
   // Every change of a project's folder made here, oldest first, sent at each start: what is stored
   // by the old folder outside the host follows. Whoever takes them makes each once, by its id.
   | { type: 'host:project-moves'; moves: ProjectFolderMove[] }

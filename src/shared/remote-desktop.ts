@@ -499,7 +499,7 @@ export interface RemoteDesktopRemoteContract {
   'remoteDesktop.close': { params: { viewerId: string }; result: { ok: true } }
   'remoteDesktop.takeOver': {
     params: { viewerId: string }
-    result: { mode: 'control'; activeController: RemoteDesktopControllerInfo }
+    result: { mode: RemoteDesktopMode; activeController: RemoteDesktopControllerInfo | null }
   }
   'remoteDesktop.setMode': {
     params: { viewerId: string; mode: RemoteDesktopMode }

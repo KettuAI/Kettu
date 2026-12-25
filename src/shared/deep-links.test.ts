@@ -366,4 +366,32 @@ describe('read-only registered project and existing session resolvers', () => {
     expect(pickProjectNavigationSession(sessions, projectA, projects)?.id).toBe('s-a-extra')
     expect(pickProjectNavigationSession(sessions, projectB, projects)?.id).toBe('s-b-newer')
   })
+
+  it('resolves host-scoped session keys strictly by hostId and rejects ambiguous unscoped matches', () => {
+    const HOST_B = 'fedcba9876543210fedcba9876543210'
+    const shared = 'same-session-uuid'
+    const byId = {
+      [`kettu-host:${REMOTE_HOST}:${shared}`]: {
+        id: `kettu-host:${REMOTE_HOST}:${shared}`,
+        projectPath: `kettu-host:${REMOTE_HOST}:/srv/a`,
+      },
+      [`kettu-host:${HOST_B}:${shared}`]: {
+        id: `kettu-host:${HOST_B}:${shared}`,
+        projectPath: `kettu-host:${HOST_B}:/srv/b`,
+      },
+    }
+    const hostOf = (s: { projectPath: string }) => hostHelpers.hostOfPath(s.projectPath)
+
+    expect(
+      resolveExistingSessionTarget(byId, { sessionId: shared, hostId: REMOTE_HOST }, hostOf)?.id,
+    ).toBe(`kettu-host:${REMOTE_HOST}:${shared}`)
+    expect(
+      resolveExistingSessionTarget(byId, { sessionId: shared, hostId: HOST_B }, hostOf)?.id,
+    ).toBe(`kettu-host:${HOST_B}:${shared}`)
+    expect(
+      resolveExistingSessionTarget(byId, { sessionId: shared, hostId: 'self' }, hostOf),
+    ).toBeNull()
+    // Without hostId, two remote hosts sharing the same raw sessionId are ambiguous -> never guess.
+    expect(resolveExistingSessionTarget(byId, { sessionId: shared }, hostOf)).toBeNull()
+  })
 })

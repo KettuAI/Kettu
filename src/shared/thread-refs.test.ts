@@ -109,6 +109,26 @@ describe('finding the record', () => {
     expect(findThreadRef(target, { [SESSION]: session() }, {}, on(HOST))).not.toBeNull()
     expect(findThreadRef(target, { [SESSION]: session() }, {}, on(null))).toBeNull()
   })
+
+  it('resolves host-scoped session keys without cross-host collision', () => {
+    const hostB = 'fedcba9876543210fedcba9876543210'
+    const keyA = `kettu-host:${HOST}:${SESSION}`
+    const keyB = `kettu-host:${hostB}:${SESSION}`
+    const sessions = {
+      [keyA]: session({ id: keyA, title: 'On A' }),
+      [keyB]: session({ id: keyB, title: 'On B' }),
+    }
+    const targetA = parseThreadRefLink(`kettu://session/${HOST}/${SESSION}`)!
+    const targetB = parseThreadRefLink(`kettu://session/${hostB}/${SESSION}`)!
+    const hostsFor = (expected: string | null): ThreadRefHosts => ({
+      expected,
+      ofSession: (s) => (s.id.startsWith(`kettu-host:${HOST}:`) ? HOST : hostB),
+      ofRequest: () => [],
+    })
+    expect(findThreadRef(targetA, sessions, {}, hostsFor(HOST))?.session?.title).toBe('On A')
+    expect(findThreadRef(targetB, sessions, {}, hostsFor(hostB))?.session?.title).toBe('On B')
+    expect(findThreadRef(targetA, sessions, {}, hostsFor(null))).toBeNull()
+  })
 })
 
 it('shows the live title only for a label that is an id, a link or empty', () => {

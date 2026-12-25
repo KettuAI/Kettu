@@ -1296,17 +1296,40 @@ describe('Kiro CLI credits', () => {
     expect(fetch).not.toHaveBeenCalled()
   })
 
-  it('asks for Kiro CLI to be run when the sign-in is missing, expired or refused', async () => {
+  it('waits for Kiro CLI to renew when only access_token expired and refresh_token is valid', async () => {
     const unsent = reply('{}')
-    for (const token of [null, { ...signIn, expires_at: '2026-12-19T00:00:00Z' }]) {
-      await expect(readKiroUsage(await kiroPlace(token, unsent))).rejects.toThrow(
-        /Run Kiro CLI once/,
-      )
+    const place = await kiroPlace({ ...signIn, expires_at: '2026-12-19T00:00:00Z' }, unsent)
+    const dbFile = place.env.KIRO_TEST_DB_PATH!
+    const beforeBytes = await readFile(dbFile)
+    const error = await readKiroUsage(place).catch((e: unknown) => e)
+    expect(error).toBeInstanceOf(RenewalDueError)
+    expect(unsent).not.toHaveBeenCalled()
+    expect((await readFile(dbFile)).equals(beforeBytes)).toBe(true)
+  })
+
+  it('asks for Kiro CLI to be run when the sign-in is missing, long-lived token expired or refused', async () => {
+    const unsent = reply('{}')
+    const noRefresh = {
+      access_token: SECRET,
+      expires_at: '2026-12-19T00:00:00Z',
+      region: 'us-east-1',
+    }
+    const expiredRefresh = {
+      ...signIn,
+      expires_at: '2026-12-19T00:00:00Z',
+      refresh_expires_at: '2026-12-19T12:00:00Z',
+    }
+    for (const token of [null, noRefresh, expiredRefresh]) {
+      const error = await readKiroUsage(await kiroPlace(token, unsent)).catch((e: unknown) => e)
+      expect(error).toBeInstanceOf(UsageReadError)
+      expect(error).not.toBeInstanceOf(RenewalDueError)
+      expect((error as Error).message).toMatch(/Run Kiro CLI once/)
     }
     expect(unsent).not.toHaveBeenCalled()
     const refused = reply(`{"message":"${SECRET}"}`, 403)
     const error = await readKiroUsage(await kiroPlace(signIn, refused)).catch((e: unknown) => e)
     expect(error).toBeInstanceOf(UsageReadError)
+    expect(error).not.toBeInstanceOf(RenewalDueError)
     expect((error as Error).message).toMatch(/Run Kiro CLI once/)
     expect((error as Error).message).not.toContain(SECRET)
   })

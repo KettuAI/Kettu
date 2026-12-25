@@ -510,6 +510,7 @@ export function webApi(link: HostLink, settings: WebSettings, context: WebHostCo
       notifications: browserNotifications(),
       settings: () => currentSettings,
       inFront,
+      hostId,
       open: (command) => open(hostId === null ? command : commandOn(hostId, command)),
       // The host pushes a page out of view what it pushes any device.
       pushed: () => isPushed,
@@ -537,7 +538,7 @@ export function webApi(link: HostLink, settings: WebSettings, context: WebHostCo
       }
     }
     // In front, a session's turn shows in the page in place of the browser's notification.
-    const notice = inFront() ? attentionNotice(attention) : null
+    const notice = inFront() ? attentionNotice(attention, attention.title, hostId) : null
     if (notice && currentSettings.notifications[attentionSetting(attention)]) {
       for (const listener of notices) listener(notice)
     }

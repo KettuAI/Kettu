@@ -1591,6 +1591,12 @@ span[data-slot='spinner'] {
     text-overflow: ellipsis;
     white-space: nowrap;
   }
+  /* A picture as wide as its column leaves no room for the gap to the next one. */
+  &
+    :is([data-streamdown='table-header-cell'], [data-streamdown='table-cell'])
+    > [data-local-image]:last-child {
+    margin-right: 0;
+  }
   /* A session's live title is cut to its column, which was measured from the id it stands for. */
   & :is([data-streamdown='table-header-cell'], [data-streamdown='table-cell']) [data-live-title] {
     > .thread-link {

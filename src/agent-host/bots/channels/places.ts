@@ -65,31 +65,35 @@ export class ChannelPlaces {
     connections: Map<string, StoredConnection>,
     dms: Map<string, OwnerDmChat>,
   ): Promise<void> {
-    const groupLists = await this.lists.readLists('channel_group', (raw, chatId) => {
-      const group = this.parseGroup(raw, chatId)
-      return group && { chatId, group }
-    })
-    for (const [id, conn] of connections) {
-      const saved = groupLists.get(id)
-      if (!saved) continue
-      const groups: Record<string, StoredGroup> = {}
-      for (const { chatId, group } of saved) {
-        const other = conn.groups[chatId]
-        groups[chatId] = other && groupTime(other) >= groupTime(group) ? other : group
+    if (connections.size > 0) {
+      const groupLists = await this.lists.readLists('channel_group', (raw, chatId) => {
+        const group = this.parseGroup(raw, chatId)
+        return group && { chatId, group }
+      })
+      for (const [id, conn] of connections) {
+        const saved = groupLists.get(id)
+        if (!saved) continue
+        const groups: Record<string, StoredGroup> = {}
+        for (const { chatId, group } of saved) {
+          const other = conn.groups[chatId]
+          groups[chatId] = other && groupTime(other) >= groupTime(group) ? other : group
+        }
+        connections.set(id, { ...conn, groups: { ...conn.groups, ...groups } })
       }
-      connections.set(id, { ...conn, groups: { ...conn.groups, ...groups } })
     }
-    const peerLists = await this.lists.readLists('channel_peer', this.parsePeer)
-    for (const [key, dm] of dms) {
-      const saved = peerLists.get(key)
-      if (!saved) continue
-      const inFile = new Map((dm.peers ?? []).map((peer) => [peer.chatId, peer]))
-      for (const peer of saved) {
-        const other = inFile.get(peer.chatId)
-        if (!other || (other.at ?? 0) < (peer.at ?? 0)) inFile.set(peer.chatId, peer)
+    if (dms.size > 0) {
+      const peerLists = await this.lists.readLists('channel_peer', this.parsePeer)
+      for (const [key, dm] of dms) {
+        const saved = peerLists.get(key)
+        if (!saved) continue
+        const inFile = new Map((dm.peers ?? []).map((peer) => [peer.chatId, peer]))
+        for (const peer of saved) {
+          const other = inFile.get(peer.chatId)
+          if (!other || (other.at ?? 0) < (peer.at ?? 0)) inFile.set(peer.chatId, peer)
+        }
+        const peers = [...inFile.values()].sort((a, b) => (a.at ?? 0) - (b.at ?? 0))
+        dms.set(key, { ...dm, peers })
       }
-      const peers = [...inFile.values()].sort((a, b) => (a.at ?? 0) - (b.at ?? 0))
-      dms.set(key, { ...dm, peers })
     }
   }
 

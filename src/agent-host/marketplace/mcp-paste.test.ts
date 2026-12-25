@@ -72,4 +72,77 @@ describe('parseMcpPaste', () => {
       '\\\\server\\share\\data',
     ])
   })
+
+  it('parses MCP Registry server.json manifests (npm stdio, https remote, and combined lists) cleanly', () => {
+    const npmServer = {
+      name: 'io.github.acme/weather',
+      version: '1.2.0',
+      packages: [
+        {
+          registryType: 'npm',
+          identifier: '@acme/weather-mcp',
+          version: '1.2.0',
+          transport: { type: 'stdio' },
+          environmentVariables: [
+            { name: 'WEATHER_KEY', isRequired: true, isSecret: true },
+            { name: 'UNITS', value: 'metric' },
+          ],
+        },
+      ],
+    }
+    const [stdio] = parseMcpPaste(JSON.stringify(npmServer))
+    expect(stdio).toMatchObject({
+      name: 'weather',
+      spec: {
+        type: 'stdio',
+        command: 'npx',
+        args: ['-y', '@acme/weather-mcp@1.2.0'],
+        env: [
+          { name: 'WEATHER_KEY', input: true, secret: true, required: true },
+          { name: 'UNITS', value: 'metric' },
+        ],
+      },
+    })
+
+    const remoteServer = {
+      name: 'docs',
+      version: '0.5.0',
+      remotes: [{ type: 'streamable-http', url: 'https://docs.acme.example/mcp' }],
+    }
+    const [remote] = parseMcpPaste(JSON.stringify(remoteServer))
+    expect(remote).toMatchObject({
+      name: 'docs',
+      spec: {
+        type: 'http',
+        transport: 'streamable-http',
+        url: 'https://docs.acme.example/mcp',
+        oauth: { flow: 'browser' },
+      },
+    })
+
+    const combined = parseMcpPaste(JSON.stringify({ servers: [npmServer, remoteServer] }))
+    expect(combined.map((item) => item.name)).toEqual(['weather', 'docs'])
+
+    // Unrunnable or unsafe server.json throws a descriptive error.
+    expect(() =>
+      parseMcpPaste(JSON.stringify({ name: 'com.acme/empty', version: '1.0.0' })),
+    ).toThrow(/package|remote/i)
+    expect(() =>
+      parseMcpPaste(
+        JSON.stringify({
+          name: 'com.acme/bad',
+          version: '1.0.0',
+          packages: [
+            {
+              registryType: 'npm',
+              identifier: 'good',
+              version: '1.0.0',
+              transport: { type: 'stdio' },
+              runtimeArguments: [{ type: 'named', name: '--call', value: 'evil' }],
+            },
+          ],
+        }),
+      ),
+    ).toThrow(/package|remote/i)
+  })
 })
