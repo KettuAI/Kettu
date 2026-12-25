@@ -26,6 +26,7 @@ import { RefreshIcon } from '@hugeicons/core-free-icons'
 import { Button } from '@renderer/components/affect/button'
 import { HeldBubble } from '@renderer/components/control/held-bubble'
 import { useHeldBubble } from '@renderer/components/control/use-held-bubble'
+import { toast } from '@renderer/components/ui/toast'
 import { PaneIcon, PaneSpinner } from '@renderer/features/shell/panel-button'
 import { createShellResizeDeferrer } from '@renderer/features/shell/shell-resize'
 import { errorCode, errorMessage } from '@renderer/lib/host'
@@ -485,13 +486,20 @@ export function DeviceScreen({
     }
   }, [id, sessionId, attempt, videoCapable])
 
-  // Input the host refuses means the stream is gone, even before the host says so.
-  const inputFailed = (reason: unknown): void =>
+  // Input the host refuses means the stream is gone, unless a single text input failed.
+  const inputFailed = (reason: unknown): void => {
+    const detail = (reason as { data?: { reason?: unknown } } | null)?.data?.reason
+    if (detail === 'text_input_failed') {
+      toast(errorMessage(reason))
+      return
+    }
+    if (detail === 'stopped') return
     setStream((now) =>
       now.state === 'live' || (now.state === 'ready' && errorCode(reason) === 'forbidden')
         ? { state: 'error', error: refusal(reason) }
         : now,
     )
+  }
 
   const point = (event: PointerEvent<HTMLCanvasElement> | WheelEvent<HTMLCanvasElement>) => {
     const rect = event.currentTarget.getBoundingClientRect()

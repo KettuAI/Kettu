@@ -120,7 +120,9 @@ export function daemonProxyStatusField(
 
 /** Builds a live daemon `ProxyReport`, attaching a settings warning when unreadable or newer. */
 export function buildLiveProxyReport(
-  settings: Pick<SettingsStore, 'get' | 'unread' | 'readOnly'>,
+  settings: Pick<SettingsStore, 'get' | 'unread' | 'readOnly'> & {
+    cannotSaveReason?: string | null
+  },
   env: NodeJS.ProcessEnv,
 ): ProxyReport {
   const current = settings.get()
@@ -150,6 +152,13 @@ export function buildLiveProxyReport(
     return {
       ...report,
       warning: 'settings.json comes from a newer version of Kettu; changes are not saved.',
+    }
+  }
+  if (settings.cannotSaveReason) {
+    return {
+      ...report,
+      warning: settings.cannotSaveReason,
+      fallback: true,
     }
   }
   const proxyWarning = savedDaemonProxyWarning(current.proxy)

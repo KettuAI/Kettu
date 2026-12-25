@@ -108,6 +108,8 @@ export interface DaemonStatus {
   remoteHosts?: { total: number; online: number }
   /** Present when the configured proxy could not be applied and the daemon connects directly. */
   proxyWarning?: string
+  /** Present when settings.json could not be read or cannot be saved on this daemon. */
+  settingsWarning?: string
 }
 
 /** Direct connections: what the settings ask for and what the remote host makes of them. */
