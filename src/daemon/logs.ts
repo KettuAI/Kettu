@@ -283,46 +283,66 @@ async function runFollowLoop(
     }
     return rotations
   }
-  const drainOnce = async (): Promise<void> => {
+  const drainOnce = async (): Promise<boolean> => {
+    let hasMore = false
     const batch: { at: number; line: string }[] = []
     for (const [name, rotations] of await discover(false)) {
-      for (const line of await tails.get(name)!.read(rotations)) {
-        const record = parseRecord(line)
-        if (record && matches(record, filter)) {
-          batch.push({ at: record.at, line: formatRecord(record) })
-        }
-      }
+      if (signal.aborted) return false
+      const more = await tails.get(name)!.readBatch(
+        rotations,
+        (line) => {
+          const record = parseRecord(line)
+          if (record && matches(record, filter)) {
+            batch.push({ at: record.at, line: formatRecord(record) })
+          }
+        },
+        { signal },
+      )
+      if (more) hasMore = true
     }
+    if (signal.aborted) return false
     batch.sort((a, b) => a.at - b.at)
-    for (const { line } of batch) write(line)
+    for (const { line } of batch) {
+      if (signal.aborted) return false
+      write(line)
+    }
+    return hasMore
   }
   let wake: (() => void) | null = null
   const onAbort = (): void => {
     wake?.()
+  }
+  const wait = (ms: number): Promise<void> =>
+    new Promise<void>((resolve) => {
+      const timer = setTimeout(() => {
+        wake = null
+        resolve()
+      }, ms)
+      wake = () => {
+        clearTimeout(timer)
+        wake = null
+        resolve()
+      }
+    })
+  const drainBacklog = async (): Promise<void> => {
+    while (!signal.aborted && (await drainOnce())) {
+      // Yield between bounded batches so abort signals and stdout output progress immediately.
+      await wait(0)
+    }
   }
   signal.addEventListener('abort', onAbort, { once: true })
   try {
     if (signal.aborted) return
     if (seeded) {
       // Drain immediately to emit anything written while the initial records were printed.
-      await drainOnce()
+      await drainBacklog()
     } else {
       await discover(true)
     }
     while (!signal.aborted) {
-      await new Promise<void>((resolve) => {
-        const timer = setTimeout(() => {
-          wake = null
-          resolve()
-        }, pollMs)
-        wake = () => {
-          clearTimeout(timer)
-          wake = null
-          resolve()
-        }
-      })
+      await wait(pollMs)
       if (signal.aborted) return
-      await drainOnce()
+      await drainBacklog()
     }
   } finally {
     signal.removeEventListener('abort', onAbort)

@@ -1,5 +1,6 @@
 // Unit tests for daemon start-up rollback of control socket, lock, runtime pointer, and services.
 
+import http from 'node:http'
 import {
   chmod,
   lstat,
@@ -14,6 +15,9 @@ import {
 import os from 'node:os'
 import path from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
+import { WebSocketServer } from 'ws'
+import { RELAY_LINK_ENV } from '@shared/remote/own-relay'
+import { newRelayToken } from '@shared/remote/relay'
 import {
   flushLog,
   openProcessLog,
@@ -24,6 +28,7 @@ import { createRedactor } from '@shared/log/redact'
 import { Account } from '../main/account'
 import { AgentFolders } from '../main/agent-folders'
 import { MarketKeys } from '../main/market-keys'
+import { OwnRelayAccessKeysStore } from '../main/remote-identity'
 import { RelayToken } from '../main/relay-token'
 import { SettingsStore } from '../main/settings'
 import { SharingStore } from '../main/sharing/store'
@@ -1443,5 +1448,286 @@ describe('collectDaemonBusyWork (#7472)', () => {
     await daemon.stop()
     expect(await exists(fixture.controlSocket)).toBe(false)
     expect(await exists(controlLockPath(fixture.controlSocket))).toBe(false)
+  })
+
+  it('cancels in-flight KETTU_RELAY_LINK check on daemon.stop() and never writes settings or keys after stopping', async () => {
+    const fixture = await createDaemonFixture()
+    vi.spyOn(Hosts.prototype, 'start').mockImplementation(() => {})
+    vi.spyOn(Hosts.prototype, 'stop').mockResolvedValue()
+
+    let infoArrived!: () => void
+    const infoReceived = new Promise<void>((resolve) => {
+      infoArrived = resolve
+    })
+    let releaseInfo!: () => void
+    const infoGate = new Promise<void>((resolve) => {
+      releaseInfo = resolve
+    })
+    let wsUpgrades = 0
+
+    const server = http.createServer((req, res) => {
+      if (req.url === '/v1') {
+        infoArrived()
+        void infoGate.then(() => {
+          if (res.writableEnded) return
+          res.writeHead(200, { 'content-type': 'application/json' })
+          res.end(
+            JSON.stringify({
+              relay: 'kettu',
+              protocol: 1,
+              features: ['access-key'],
+              version: '1.0.0',
+            }),
+          )
+        })
+        return
+      }
+      res.writeHead(404)
+      res.end()
+    })
+    const wss = new WebSocketServer({ server })
+    wss.on('connection', (socket) => {
+      wsUpgrades++
+      socket.send(JSON.stringify({ type: 'challenge', nonce: newRelayToken() }))
+      socket.on('message', () => {
+        socket.send(JSON.stringify({ type: 'ready' }))
+      })
+    })
+
+    await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve))
+    const address = server.address() as { port: number }
+    const fakeKey = `krk_${'a'.repeat(43)}`
+    const relayUrl = `http://127.0.0.1:${address.port}`
+
+    try {
+      const daemon = await startDaemon({
+        dataPath: fixture.dataPath,
+        controlSocket: fixture.controlSocket,
+        version: '0.1.0-test',
+        bundleDir: fixture.dataPath,
+        env: {
+          XDG_RUNTIME_DIR: fixture.xdgRun,
+          [RELAY_LINK_ENV]: `${relayUrl}#key=${fakeKey}`,
+        },
+        debug: false,
+      })
+
+      await infoReceived
+
+      const stopStarted = Date.now()
+      await daemon.stop()
+      expect(Date.now() - stopStarted).toBeLessThan(3_000)
+      expect(await exists(fixture.controlSocket)).toBe(false)
+
+      // Release the slow relay response after stop() returned; the stopped daemon must not write.
+      releaseInfo()
+      await new Promise((resolve) => setTimeout(resolve, 250))
+
+      expect(wsUpgrades).toBe(0)
+      const settingsPath = path.join(fixture.dataPath, 'settings.json')
+      if (await exists(settingsPath)) {
+        const saved = JSON.parse(await readFile(settingsPath, 'utf8')) as {
+          remote?: { ownRelays?: unknown[]; ownRelay?: unknown }
+        }
+        expect(saved.remote?.ownRelays ?? []).toEqual([])
+        expect(saved.remote?.ownRelay ?? null).toBeNull()
+      }
+      const keyFile = path.join(fixture.dataPath, 'remote', 'relay-keys.json')
+      if (await exists(keyFile)) {
+        expect(await readFile(keyFile, 'utf8')).not.toContain(fakeKey)
+      }
+      const legacyKeyFile = path.join(fixture.dataPath, 'remote', 'relay-key')
+      expect(await exists(legacyKeyFile)).toBe(false)
+    } finally {
+      releaseInfo()
+      wss.close()
+      server.closeAllConnections?.()
+      await new Promise<void>((resolve) => server.close(() => resolve()))
+    }
+  })
+
+  it('waits for an in-flight relay env write before releasing control socket and bounds hanging writes with relayEnvStopMs', async () => {
+    const fixture = await createDaemonFixture()
+    vi.spyOn(Hosts.prototype, 'start').mockImplementation(() => {})
+    vi.spyOn(Hosts.prototype, 'stop').mockResolvedValue()
+
+    const server = http.createServer((req, res) => {
+      if (req.url === '/v1') {
+        res.writeHead(200, { 'content-type': 'application/json' })
+        res.end(
+          JSON.stringify({
+            relay: 'kettu',
+            protocol: 1,
+            features: ['access-key'],
+            version: '1.0.0',
+          }),
+        )
+        return
+      }
+      res.writeHead(404)
+      res.end()
+    })
+    const wss = new WebSocketServer({ server })
+    wss.on('connection', (socket) => {
+      socket.send(JSON.stringify({ type: 'challenge', nonce: newRelayToken() }))
+      socket.on('message', () => {
+        socket.send(JSON.stringify({ type: 'ready' }))
+      })
+    })
+
+    await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve))
+    const address = server.address() as { port: number }
+    const fakeKey = `krk_${'b'.repeat(43)}`
+    const relayUrl = `http://127.0.0.1:${address.port}`
+
+    let saveStarted!: () => void
+    const saveInFlight = new Promise<void>((resolve) => {
+      saveStarted = resolve
+    })
+    let releaseSave!: () => void
+    const saveGate = new Promise<void>((resolve) => {
+      releaseSave = resolve
+    })
+    const origSet = OwnRelayAccessKeysStore.prototype.set
+    vi.spyOn(OwnRelayAccessKeysStore.prototype, 'set').mockImplementation(async function (
+      this: OwnRelayAccessKeysStore,
+      id: string,
+      key: string,
+    ) {
+      saveStarted()
+      await saveGate
+      return origSet.call(this, id, key)
+    })
+
+    try {
+      const daemon = await startDaemon({
+        dataPath: fixture.dataPath,
+        controlSocket: fixture.controlSocket,
+        version: '0.1.0-test',
+        bundleDir: fixture.dataPath,
+        env: {
+          XDG_RUNTIME_DIR: fixture.xdgRun,
+          [RELAY_LINK_ENV]: `${relayUrl}#key=${fakeKey}`,
+        },
+        debug: false,
+        shutdownTimeouts: {
+          relayEnvStopMs: 1_500,
+        },
+      })
+
+      await saveInFlight
+      let stopResolved = false
+      const stopPromise = daemon.stop().then(() => {
+        stopResolved = true
+      })
+
+      // Control socket must remain held while the in-flight relay env task has not settled.
+      await new Promise((resolve) => setTimeout(resolve, 60))
+      expect(stopResolved).toBe(false)
+      expect(await exists(fixture.controlSocket)).toBe(true)
+
+      releaseSave()
+      await stopPromise
+      expect(stopResolved).toBe(true)
+      expect(await exists(fixture.controlSocket)).toBe(false)
+    } finally {
+      releaseSave()
+      wss.close()
+      server.closeAllConnections?.()
+      await new Promise<void>((resolve) => server.close(() => resolve()))
+    }
+  })
+
+  it('cancels and awaits in-flight KETTU_RELAY_LINK during startup failure rollback', async () => {
+    const fixture = await createDaemonFixture()
+    let hostsStarted = false
+    vi.spyOn(Hosts.prototype, 'start').mockImplementation(() => {
+      hostsStarted = true
+    })
+    vi.spyOn(Hosts.prototype, 'stop').mockResolvedValue()
+
+    let releaseInfo!: () => void
+    const infoGate = new Promise<void>((resolve) => {
+      releaseInfo = resolve
+    })
+    let wsUpgrades = 0
+
+    const server = http.createServer((req, res) => {
+      if (req.url === '/v1') {
+        void infoGate.then(() => {
+          if (res.writableEnded) return
+          res.writeHead(200, { 'content-type': 'application/json' })
+          res.end(
+            JSON.stringify({
+              relay: 'kettu',
+              protocol: 1,
+              features: ['access-key'],
+              version: '1.0.0',
+            }),
+          )
+        })
+        return
+      }
+      res.writeHead(404)
+      res.end()
+    })
+    const wss = new WebSocketServer({ server })
+    wss.on('connection', (socket) => {
+      wsUpgrades++
+      socket.send(JSON.stringify({ type: 'challenge', nonce: newRelayToken() }))
+      socket.on('message', () => {
+        socket.send(JSON.stringify({ type: 'ready' }))
+      })
+    })
+
+    await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve))
+    const address = server.address() as { port: number }
+    const fakeKey = `krk_${'c'.repeat(43)}`
+    const relayUrl = `http://127.0.0.1:${address.port}`
+
+    const abortController = new AbortController()
+    const origGet = SettingsStore.prototype.get
+    vi.spyOn(SettingsStore.prototype, 'get').mockImplementation(function (this: SettingsStore) {
+      if (hostsStarted && !abortController.signal.aborted) {
+        abortController.abort(new StartupInterruptedError('SIGTERM'))
+      }
+      return origGet.call(this)
+    })
+
+    try {
+      await expect(
+        startDaemon({
+          dataPath: fixture.dataPath,
+          controlSocket: fixture.controlSocket,
+          version: '0.1.0-test',
+          bundleDir: fixture.dataPath,
+          env: {
+            XDG_RUNTIME_DIR: fixture.xdgRun,
+            [RELAY_LINK_ENV]: `${relayUrl}#key=${fakeKey}`,
+          },
+          debug: false,
+          signal: abortController.signal,
+        }),
+      ).rejects.toBeInstanceOf(StartupInterruptedError)
+
+      expect(await exists(fixture.controlSocket)).toBe(false)
+      releaseInfo()
+      await new Promise((resolve) => setTimeout(resolve, 150))
+
+      expect(wsUpgrades).toBe(0)
+      const settingsPath = path.join(fixture.dataPath, 'settings.json')
+      if (await exists(settingsPath)) {
+        const saved = JSON.parse(await readFile(settingsPath, 'utf8')) as {
+          remote?: { ownRelays?: unknown[]; ownRelay?: unknown }
+        }
+        expect(saved.remote?.ownRelays ?? []).toEqual([])
+        expect(saved.remote?.ownRelay ?? null).toBeNull()
+      }
+    } finally {
+      releaseInfo()
+      wss.close()
+      server.closeAllConnections?.()
+      await new Promise<void>((resolve) => server.close(() => resolve()))
+    }
   })
 })

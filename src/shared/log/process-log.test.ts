@@ -23,8 +23,10 @@ import {
   addLogSecret,
   flushLog,
   logEnvironment,
+  logLevel,
   logProcessFailures,
   openProcessLog,
+  openProcessLogFromEnv,
   removeLogSecret,
   resetProcessLogForTests,
   setLogRedactorForTests,
@@ -344,4 +346,40 @@ describe('process log stderr forwarding and redaction (#10958)', () => {
       expect((await stat(outsideFile)).mode & 0o777).toBe(0o644)
     },
   )
+
+  it('falls back to info for Object.prototype keys in KETTU_LOG_LEVEL while accepting valid levels', async () => {
+    for (const bogus of ['constructor', 'toString', '__proto__', 'hasOwnProperty']) {
+      resetProcessLogForTests()
+      const dir = await mkdtemp(path.join(tmpdir(), 'kettu-process-log-level-'))
+      dirs.push(dir)
+      process.env.KETTU_LOG_DIR = dir
+      process.env.KETTU_LOG_LEVEL = bogus
+
+      openProcessLogFromEnv('daemon')
+      expect(logLevel(), bogus).toBe('info')
+      expect(logEnvironment().KETTU_LOG_LEVEL, bogus).toBe('info')
+
+      writeLog('debug', 'daemon', 'should be filtered out')
+      writeLog('info', 'daemon', 'should be written')
+      await flushLog()
+
+      const records = (await readFile(path.join(dir, 'daemon.log'), 'utf8'))
+        .trim()
+        .split('\n')
+        .map((line) => JSON.parse(line) as { level: string; message: string })
+      expect(records.map((record) => record.level)).toEqual(['info'])
+    }
+
+    for (const valid of ['debug', 'info', 'warn', 'error'] as const) {
+      resetProcessLogForTests()
+      const dir = await mkdtemp(path.join(tmpdir(), `kettu-process-log-${valid}-`))
+      dirs.push(dir)
+      process.env.KETTU_LOG_DIR = dir
+      process.env.KETTU_LOG_LEVEL = valid
+
+      openProcessLogFromEnv('daemon')
+      expect(logLevel(), valid).toBe(valid)
+      expect(logEnvironment().KETTU_LOG_LEVEL, valid).toBe(valid)
+    }
+  })
 })
