@@ -2,10 +2,11 @@ import { useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { PLUGIN_VIEW_LIMITS } from '@shared/plugin-views'
 import type { PluginAttached } from '@shared/thread'
+import { cutText } from '@shared/whole-text'
 
 /** The plugin's own word on a failure, on one line and cut short, as it is untrusted text. */
 function pluginSaid(detail: string | undefined): string | null {
-  const line = detail?.replace(/\s+/g, ' ').trim().slice(0, PLUGIN_VIEW_LIMITS.error)
+  const line = detail ? cutText(detail.replace(/\s+/g, ' ').trim(), PLUGIN_VIEW_LIMITS.error) : ''
   return line ? line : null
 }
 
