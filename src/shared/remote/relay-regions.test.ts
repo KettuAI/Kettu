@@ -1,4 +1,4 @@
-import { createPrivateKey, sign } from 'node:crypto'
+import { createPrivateKey, generateKeyPairSync, sign } from 'node:crypto'
 import { describe, expect, it } from 'vitest'
 import vectors from './relay-vectors.json'
 import {
@@ -1622,5 +1622,72 @@ describe('relay region groups, 48-region list capacity, and multi-relay relay.ow
         order: ['own:https://a.example.com', 'official', 'own:https://b.example.com', 'community'],
       },
     })
+  })
+})
+
+describe('RegionSource.verifyDetailed', () => {
+  function makeSignedRegionList(
+    privateKey: ReturnType<typeof generateKeyPairSync>['privateKey'],
+    keyId: string,
+    serial: number,
+    mainOrigin: string,
+  ) {
+    const body = {
+      v: 1,
+      serial,
+      issuedAt: 1_770_000_000 + serial,
+      place: { country: 'US', asn: 64512 },
+      regions: [
+        { id: 'main', name: 'Main', country: 'US', url: mainOrigin, state: 'active' },
+        {
+          id: 'hk-1',
+          name: 'Hong Kong',
+          country: 'HK',
+          url: 'https://hk-1.relay.example.test',
+          state: 'active',
+        },
+      ],
+    }
+    const payload = Buffer.from(JSON.stringify(body)).toString('base64url')
+    const signature = sign(null, Buffer.from(`kettu-regions/1\n${payload}`), privateKey).toString(
+      'base64url',
+    )
+    return { key: keyId, payload, signature }
+  }
+
+  it('distinguishes stale serials from invalid signatures while keeping verify() null', async () => {
+    const mainOrigin = 'https://relay.example.test'
+    const { publicKey, privateKey } = generateKeyPairSync('ed25519')
+    const rawPub = publicKey.export({ format: 'der', type: 'spki' }).subarray(-32)
+    const keys = { k1: rawPub.toString('base64url') }
+    const source = new RegionSource({
+      main: mainOrigin,
+      keys,
+      fetchList: async () => ({ status: 304, etag: null, body: null }),
+      changed: () => {},
+      log: () => {},
+    })
+
+    const newer = makeSignedRegionList(privateKey, 'k1', 12, mainOrigin)
+    const stale = makeSignedRegionList(privateKey, 'k1', 10, mainOrigin)
+    const badSig = { ...newer, signature: 'A'.repeat(86) }
+
+    const ok = await source.verifyDetailed(newer)
+    expect(ok.ok).toBe(true)
+    if (ok.ok) expect(ok.list.serial).toBe(12)
+
+    expect(await source.verifyDetailed(stale)).toEqual({
+      ok: false,
+      reason: 'stale',
+      serial: 10,
+      current: 12,
+    })
+    expect(await source.verify(stale)).toBeNull()
+
+    expect(await source.verifyDetailed(badSig)).toEqual({
+      ok: false,
+      reason: 'invalid',
+    })
+    expect(await source.verify(badSig)).toBeNull()
   })
 })

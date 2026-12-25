@@ -78,6 +78,12 @@ export interface RegionSourceOptions {
   now?: () => number
 }
 
+/** Outcome of verifying a peer-forwarded region list against signing keys and serial floor. */
+export type RegionListVerifyResult =
+  | { ok: true; list: RegionList }
+  | { ok: false; reason: 'invalid' }
+  | { ok: false; reason: 'stale'; serial: number; current: number }
+
 /** The main relay's list for this client, kept current. */
 export class RegionSource {
   list: RegionList | null = null
@@ -143,15 +149,30 @@ export class RegionSource {
 
   /**
    * A list a host or a device forwarded, for the regions it names: verified, and refused below
+   * the newest serial, distinguishing signature/format failures from stale serials. A newer serial
+   * than this client's own list means the main relay has a newer one for here too, which is read
+   * now.
+   */
+  async verifyDetailed(value: unknown): Promise<RegionListVerifyResult> {
+    const list = await verifyRegionList(value, this.main, this.options.keys)
+    if (!list) return { ok: false, reason: 'invalid' }
+    const current = this.serial.current
+    if (!this.serial.take(list.serial)) {
+      return { ok: false, reason: 'stale', serial: list.serial, current }
+    }
+    this.recordVerified(list)
+    if (this.list && list.serial > this.list.serial) this.failed()
+    return { ok: true, list }
+  }
+
+  /**
+   * A list a host or a device forwarded, for the regions it names: verified, and refused below
    * the newest serial. A newer serial than this client's own list means the main relay has a
    * newer one for here too, which is read now.
    */
   async verify(value: unknown): Promise<RegionList | null> {
-    const list = await verifyRegionList(value, this.main, this.options.keys)
-    if (!list || !this.serial.take(list.serial)) return null
-    this.recordVerified(list)
-    if (this.list && list.serial > this.list.serial) this.failed()
-    return list
+    const result = await this.verifyDetailed(value)
+    return result.ok ? result.list : null
   }
 
   /** Records regions from an already-verified official signed list for metadata lookup. */
