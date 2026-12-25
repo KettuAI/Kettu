@@ -19,9 +19,13 @@ export function hasCredentials(url: string): boolean {
   return /^[a-z][a-z0-9+.-]*:\/\/[^/?#]*@/i.test(url.trim())
 }
 
-/** 隐藏代理 URL 中的账号与密码凭据（含 `user:pass@`、`:pass@` 及单令牌 `token@`），避免泄露给智能体或界面提示。 */
+/** Masks inline proxy credentials (both `scheme://user:pass@host` and bare `user:pass@host`). */
 export function redactProxyCredentials(url: string): string {
-  return url.replace(/^([a-z][a-z0-9+.-]*:\/\/)[^/?#]*@/i, '$1•••@')
+  const trimmed = url.trim()
+  if (/^[a-z][a-z0-9+.-]*:\/\//i.test(trimmed)) {
+    return trimmed.replace(/^([a-z][a-z0-9+.-]*:\/\/)[^/?#]*@/i, '$1•••@')
+  }
+  return trimmed.replace(/^[^/?#]*@/, '•••@')
 }
 
 /** Who a proxy's text sends the traffic to: `follow`, `direct` or the address's host alone. */

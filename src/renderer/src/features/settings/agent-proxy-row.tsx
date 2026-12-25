@@ -77,11 +77,13 @@ export function AgentProxyRow({ status }: { status: AgentStatus }) {
   const customNoteKey =
     notice.kind === 'custom-socks-credentials'
       ? 'agents.proxy.socksCredentials'
-      : notice.kind === 'custom-invalid'
-        ? 'agents.proxy.invalid'
-        : notice.kind === 'custom-draft'
-          ? 'agents.proxy.draftNote'
-          : 'agents.proxy.customActiveNote'
+      : notice.kind === 'custom-path-query-fragment'
+        ? 'agents.proxy.pathQueryFragment'
+        : notice.kind === 'custom-invalid'
+          ? 'agents.proxy.invalid'
+          : notice.kind === 'custom-draft'
+            ? 'agents.proxy.draftNote'
+            : 'agents.proxy.customActiveNote'
 
   return (
     <RowShell id="proxy">

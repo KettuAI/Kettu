@@ -49,7 +49,7 @@ import { checkListen, type DirectListen } from '@shared/remote/listen'
 import type { DirectAddress } from '@shared/remote/protocol'
 import type { RelayReport } from '@shared/remote/status'
 import type { OwnRelayCheck } from '@shared/remote/own-relay'
-import { checkCustomProxyUrl, type ProxySettings } from '@shared/settings'
+import { checkCustomProxyUrl, normalizeCustomProxyUrl, type ProxySettings } from '@shared/settings'
 import { connectPort, listenPorts } from '@shared/socket-port'
 import { publicKeyBytes } from '../remote-host/devices'
 import type { HostState } from './forked-host'
@@ -804,6 +804,12 @@ const validators: { [M in ControlMethod]: (raw: unknown) => Params<M> } = {
         'proxy.url cannot include SOCKS credentials; use an HTTP/HTTPS proxy or an unauthenticated local SOCKS bridge',
       )
     }
+    if (issue === 'path-query-fragment') {
+      throw new ControlError(
+        'invalid_params',
+        'proxy.url cannot include a path, query, or fragment; use only scheme://host:port',
+      )
+    }
     if (issue === 'invalid') {
       throw new ControlError(
         'invalid_params',
@@ -822,7 +828,7 @@ const validators: { [M in ControlMethod]: (raw: unknown) => Params<M> } = {
     return {
       proxy: {
         mode: 'custom',
-        url: value.url.trim(),
+        url: normalizeCustomProxyUrl(value.url),
         noProxy: value.noProxy.trim(),
         ...(value.applyToBrowser ? { applyToBrowser: true } : {}),
       },

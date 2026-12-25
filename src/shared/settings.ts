@@ -1172,17 +1172,42 @@ export const SOCKS_PROXY_PROTOCOLS = [
   'socks5h:',
 ] as const
 
-/** 自定义代理地址校验失败原因：`invalid` 表示 URL 格式无效，`socks-credentials` 表示 SOCKS 地址携带了不受支持的用户名或密码。 */
-export type CustomProxyUrlIssue = 'invalid' | 'socks-credentials'
+/**
+ * Custom proxy URL validation issues:
+ * - `invalid`: not a supported http/https/socks proxy URL with a host
+ * - `socks-credentials`: SOCKS proxy URL includes an inline username or password
+ * - `path-query-fragment`: proxy URL includes a path, query string, or fragment
+ */
+export type CustomProxyUrlIssue = 'invalid' | 'socks-credentials' | 'path-query-fragment'
 
 /**
- * 校验自定义代理 URL：
- * - 拦截带用户名或密码的 `socks://` / `socks4://` / `socks4a://` / `socks5://` / `socks5h://` 地址（Electron/Chromium 不支持 SOCKS 账密认证）；
- * - 其余地址须满足合法的 HTTP/HTTPS/SOCKS URL 格式。
+ * Whether a parsed proxy URL carries a path (beyond an optional single trailing `/`), query
+ * string, fragment, or backslash separator.
+ */
+export function hasProxyUrlPathQueryOrFragment(raw: string, parsed?: URL | null): boolean {
+  const trimmed = raw.trim()
+  const url = parsed ?? URL.parse(trimmed)
+  if (!url) return false
+  if (url.pathname !== '' && url.pathname !== '/') return true
+  if (url.search !== '' || url.hash !== '') return true
+  const schemeEnd = trimmed.indexOf('://')
+  if (schemeEnd < 0) return false
+  const afterAuthority = trimmed.slice(schemeEnd + 3)
+  const suffixStart = afterAuthority.search(/[\\/?#]/)
+  if (suffixStart < 0) return false
+  return afterAuthority.slice(suffixStart) !== '/'
+}
+
+/**
+ * Validates a custom proxy URL:
+ * - rejects inline credentials on SOCKS URLs (unsupported by Chromium/Electron)
+ * - requires an explicit supported scheme (`http:`, `https:`, `socks:`, `socks4:`, `socks5:`) with a host
+ * - rejects paths, queries, and fragments (a single trailing `/` is allowed and stripped on save)
  */
 export function checkCustomProxyUrl(raw: string): CustomProxyUrlIssue | null {
   const trimmed = raw.trim()
   if (!trimmed || /\s/.test(trimmed)) return 'invalid'
+  if (!/^[a-z][a-z0-9+.-]*:\/\//i.test(trimmed)) return 'invalid'
   const parsed = URL.parse(trimmed)
   if (!parsed || !parsed.hostname) return 'invalid'
   if (
@@ -1194,7 +1219,20 @@ export function checkCustomProxyUrl(raw: string): CustomProxyUrlIssue | null {
   if (!(CUSTOM_PROXY_PROTOCOLS as readonly string[]).includes(parsed.protocol)) {
     return 'invalid'
   }
+  if (hasProxyUrlPathQueryOrFragment(trimmed, parsed)) {
+    return 'path-query-fragment'
+  }
   return null
+}
+
+/**
+ * Normalizes a custom proxy URL for storage by trimming whitespace and removing a single trailing
+ * slash when the URL is otherwise valid.
+ */
+export function normalizeCustomProxyUrl(raw: string): string {
+  const trimmed = raw.trim()
+  if (checkCustomProxyUrl(trimmed) !== null) return trimmed
+  return trimmed.endsWith('/') ? trimmed.slice(0, -1) : trimmed
 }
 
 /** 判断代理配置是否为带用户名或密码的自定义 SOCKS 代理。 */

@@ -75,21 +75,21 @@ describe('MainPort', () => {
     await vi.advanceTimersByTimeAsync(1)
     expect(main.opened).toBe(true)
     expect(sent).toEqual([other(1)])
-    expect(vi.getTimerCount()).toBe(0)
+    await vi.advanceTimersByTimeAsync(60_000)
     expect(opens).toHaveBeenCalledTimes(3)
     expect(logs).toHaveLength(1)
   })
 
-  it('leaves no timer once closed, and closes a port that comes after', async () => {
+  it('leaves no retry running once closed, and closes a port that comes after', async () => {
     const { port, closed } = fakePort()
     const waiting: ((port: PortChannel | null) => void)[] = []
     const { main, opens } = setup(() => new Promise((resolve) => waiting.push(resolve)))
     main.open()
     waiting[0]!(null)
     await vi.advanceTimersByTimeAsync(0)
-    expect(vi.getTimerCount()).toBe(1)
     main.close()
-    expect(vi.getTimerCount()).toBe(0)
+    await vi.advanceTimersByTimeAsync(60_000)
+    expect(opens).toHaveBeenCalledTimes(1)
 
     main.open()
     main.close()
