@@ -234,14 +234,16 @@ export function sessionMentionHost(ref: SessionMentionRef): string | null {
  * the mention as it was.
  */
 export async function resolveSessionMention(ref: SessionMentionRef): Promise<void> {
-  const { sessionId } = ref
-  const result = await hydrateSessionSummaryResult(sessionId, sessionMentionHost(ref))
-  if (result.status === 'not_found') noteSessionMentionDeleted(sessionId)
+  const hostId = sessionMentionHost(ref)
+  const scopedId = sessionKey(hostId, ref.sessionId)
+  const result = await hydrateSessionSummaryResult(scopedId, hostId)
+  if (result.status === 'not_found') noteSessionMentionDeleted(scopedId)
   else if (result.status === 'found') {
     useSessionMentionsStore.setState((s) => {
-      if (!s.deleted[sessionId]) return s
+      if (!s.deleted[scopedId] && !s.deleted[ref.sessionId]) return s
       const deleted = { ...s.deleted }
-      delete deleted[sessionId]
+      delete deleted[scopedId]
+      delete deleted[ref.sessionId]
       return { deleted }
     })
   }
@@ -252,11 +254,13 @@ export async function resolveSessionMention(ref: SessionMentionRef): Promise<voi
  * not in the loaded list. Pass null for a chip that names no session.
  */
 export function useSessionMentionDeleted(ref: SessionMentionRef | null): boolean {
-  const sessionId = ref?.sessionId ?? null
   const hostId = ref ? sessionMentionHost(ref) : null
+  const sessionId = ref ? sessionKey(hostId, ref.sessionId) : null
   const present = useSessionsStore((s) => sessionId !== null && sessionId in s.byId)
   const unlisted = useSessionsStore((s) => s.loaded && sessionId !== null && !(sessionId in s.byId))
-  const deleted = useSessionMentionsStore((s) => sessionId !== null && !!s.deleted[sessionId])
+  const deleted = useSessionMentionsStore(
+    (s) => sessionId !== null && Boolean(s.deleted[sessionId] || (ref && s.deleted[ref.sessionId])),
+  )
   // Asks again once the host can answer.
   const connection = useOtherHost(hostId)?.connection?.state
   const lazy = useHostSupportsArchivedLazy(hostId)
@@ -273,8 +277,11 @@ export function deletedSessionMentionIds(refs: readonly SessionMentionRef[]): Re
   const { byId } = useSessionsStore.getState()
   const { deleted } = useSessionMentionsStore.getState()
   const out = new Set<string>()
-  for (const { sessionId } of refs) {
-    if (deleted[sessionId] && !(sessionId in byId)) out.add(sessionId)
+  for (const ref of refs) {
+    const scopedId = sessionKey(sessionMentionHost(ref), ref.sessionId)
+    if ((deleted[scopedId] || deleted[ref.sessionId]) && !(scopedId in byId)) {
+      out.add(ref.sessionId)
+    }
   }
   return out
 }

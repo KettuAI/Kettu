@@ -95,6 +95,11 @@ function loadFromStorage(): StashedPrompt[] {
   return parseStashedPrompts(readJson<unknown>(PROMPT_STASH_STORAGE_KEY, null))
 }
 
+/** Reloads in-memory prompt stash after Phase 2 storage migration cleans obsolete bare scopes. */
+export function reloadPromptStashFromStorage(): void {
+  usePromptStashStore.setState({ items: loadFromStorage() })
+}
+
 function persistItems(
   items: readonly StashedPrompt[],
   options?: { allowEviction?: boolean },

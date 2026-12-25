@@ -3,6 +3,7 @@
 // remote session ID field at the renderer ingress boundary to `kettu-host:<hostId>:<rawId>` so
 // duplicate session UUIDs across paired computers never collide in renderer stores or UI.
 
+import { isPluginStarter } from '@shared/plugins'
 import { hostOfSessionKey, rawSessionId, sessionKey } from '@shared/session-keys'
 import { hostOfPath, onHost } from './host-paths'
 
@@ -127,6 +128,106 @@ function qualifyReminderRecord(hostId: string, value: unknown): void {
   }
 }
 
+function qualifyArtifactSummaryRecord(
+  hostId: string,
+  value: unknown,
+  learnArtifactHost: (id: string, hostId: string) => void,
+): void {
+  const record = value as {
+    id?: unknown
+    project?: unknown
+    sessionId?: unknown
+    editing?: unknown
+  } | null
+  if (typeof record?.id !== 'string') return
+  learnArtifactHost(record.id, hostId)
+  if (typeof record.project === 'string' && hostOfPath(record.project) === null) {
+    record.project = onHost(hostId, record.project)
+  }
+  const sid = scopeRemoteSessionId(hostId, record.sessionId)
+  if (sid !== undefined) record.sessionId = sid
+  if (Array.isArray(record.editing)) {
+    record.editing = record.editing.map((item) => scopeRemoteSessionId(hostId, item) ?? item)
+  }
+}
+
+/** Qualifies a host's `artifacts.list` items (projects, `sessionId`, `editing`) in place. */
+export function qualifyRemoteArtifactsList(
+  hostId: string,
+  value: unknown,
+  learnArtifactHost: (id: string, hostId: string) => void,
+): void {
+  for (const artifact of Array.isArray(value) ? value : []) {
+    qualifyArtifactSummaryRecord(hostId, artifact, learnArtifactHost)
+  }
+}
+
+function qualifyArtifactCommentThread(hostId: string, value: unknown): void {
+  if (typeof value !== 'object' || value === null) return
+  const thread = value as {
+    sentTo?: unknown
+    changedBy?: unknown
+    comments?: unknown
+  }
+  const sentTo = scopeRemoteSessionId(hostId, thread.sentTo)
+  if (sentTo !== undefined) thread.sentTo = sentTo
+  const changedBy = scopeRemoteSessionId(hostId, thread.changedBy)
+  if (changedBy !== undefined) thread.changedBy = changedBy
+  if (Array.isArray(thread.comments)) {
+    for (const comment of thread.comments) {
+      const author = (comment as { author?: { session?: unknown } } | null)?.author
+      if (!author) continue
+      const sid = scopeRemoteSessionId(hostId, author.session)
+      if (sid !== undefined) author.session = sid
+    }
+  }
+}
+
+function qualifyArtifactCommentBatch(hostId: string, value: unknown): void {
+  if (typeof value !== 'object' || value === null) return
+  const batch = value as { sessionId?: unknown }
+  const sid = scopeRemoteSessionId(hostId, batch.sessionId)
+  if (sid !== undefined) batch.sessionId = sid
+}
+
+/** Qualifies Swarm & pending inter-session references on a remote `SessionView` / `session.update`. */
+export function qualifyRemoteSessionViewExtras(hostId: string, value: unknown): void {
+  if (typeof value !== 'object' || value === null) return
+  const record = value as {
+    swarm?: { members?: unknown } | null
+    subagent?: { swarmMember?: { coordinatorSessionId?: unknown } | null } | null
+    pendingInterSession?: unknown
+  }
+  if (Array.isArray(record.swarm?.members)) {
+    for (const member of record.swarm.members) {
+      const m = member as { sessionId?: unknown } | null
+      const sid = scopeRemoteSessionId(hostId, m?.sessionId)
+      if (m && sid !== undefined) m.sessionId = sid
+    }
+  }
+  const swarmMember = record.subagent?.swarmMember
+  if (swarmMember) {
+    const coordId = scopeRemoteSessionId(hostId, swarmMember.coordinatorSessionId)
+    if (coordId !== undefined) swarmMember.coordinatorSessionId = coordId
+  }
+  if (Array.isArray(record.pendingInterSession)) {
+    for (const item of record.pendingInterSession) {
+      const task = item as { sourceSessionId?: unknown; sourceHostName?: unknown } | null
+      if (!task || task.sourceHostName) continue
+      const sid = scopeRemoteSessionId(hostId, task.sourceSessionId)
+      if (sid !== undefined) task.sourceSessionId = sid
+    }
+  }
+}
+
+function qualifyMemoryEntryRecord(hostId: string, value: unknown): void {
+  if (typeof value !== 'object' || value === null) return
+  const entry = value as { source?: { sessionId?: unknown } | null }
+  if (!entry.source) return
+  const sid = scopeRemoteSessionId(hostId, entry.source.sessionId)
+  if (sid !== undefined) entry.source.sessionId = sid
+}
+
 /** Qualifies session IDs carried in method-specific remote RPC responses in place. */
 export function qualifyRemoteRpcSessionIds(
   hostId: string,
@@ -198,6 +299,55 @@ export function qualifyRemoteRpcSessionIds(
     if (sid !== undefined) entry.sessionId = sid
     return
   }
+  if (method === 'artifacts.versions' && Array.isArray(result)) {
+    for (const item of result) {
+      const v = item as { author?: unknown } | null
+      if (typeof v?.author === 'string' && v.author.length > 0 && !isPluginStarter(v.author)) {
+        v.author = scopeRemoteSessionId(hostId, v.author) ?? v.author
+      }
+    }
+    return
+  }
+  if (
+    method === 'artifacts.comments' ||
+    method === 'artifacts.comment' ||
+    method === 'artifacts.reply' ||
+    method === 'artifacts.resolve' ||
+    method === 'artifacts.deleteCommentMessage' ||
+    method === 'artifacts.repin' ||
+    method === 'artifacts.editCommentMessage'
+  ) {
+    if (Array.isArray(result)) {
+      for (const thread of result) qualifyArtifactCommentThread(hostId, thread)
+    } else {
+      qualifyArtifactCommentThread(hostId, result)
+    }
+    return
+  }
+  if (
+    method === 'artifacts.commentBatches' ||
+    method === 'artifacts.startCommentBatch' ||
+    method === 'artifacts.stopCommentBatch' ||
+    method === 'artifacts.reconcileCommentBatch'
+  ) {
+    if (Array.isArray(result)) {
+      for (const batch of result) qualifyArtifactCommentBatch(hostId, batch)
+    } else {
+      qualifyArtifactCommentBatch(hostId, result)
+    }
+    return
+  }
+  if (method === 'memory.get') {
+    qualifyMemoryEntryRecord(hostId, result)
+    return
+  }
+  if (method === 'memory.list' || method === 'memory.query') {
+    const items = Array.isArray(result) ? result : (result as { items?: unknown }).items
+    if (Array.isArray(items)) {
+      for (const item of items) qualifyMemoryEntryRecord(hostId, item)
+    }
+    return
+  }
   if (method === 'projects.noProject') {
     qualifyRemoteSessionOrder(hostId, result)
     return
@@ -234,11 +384,34 @@ export function qualifyRemoteEventSessionIds(
       if (sid !== undefined) event.sessionId = sid
       return
     }
-    case 'session.returned': {
+    case 'session.returned':
+    case 'plugins.items': {
       if (typeof event.sessionId === 'string' && event.sessionId.length > 0) {
         const sid = scopeRemoteSessionId(hostId, event.sessionId)
         if (sid !== undefined) event.sessionId = sid
       }
+      return
+    }
+    case 'plugins.ui': {
+      const req = event.request as { kind?: unknown; sessionId?: unknown } | null | undefined
+      if (req?.kind === 'session') {
+        const sid = scopeRemoteSessionId(hostId, req.sessionId)
+        if (sid !== undefined) req.sessionId = sid
+      }
+      return
+    }
+    case 'artifacts.activity': {
+      if (Array.isArray(event.sessions)) {
+        for (const item of event.sessions) {
+          const rec = item as { sessionId?: unknown } | null
+          const sid = scopeRemoteSessionId(hostId, rec?.sessionId)
+          if (rec && sid !== undefined) rec.sessionId = sid
+        }
+      }
+      return
+    }
+    case 'artifacts.commentBatch': {
+      qualifyArtifactCommentBatch(hostId, event.batch)
       return
     }
     case 'workflows.suggestion': {
@@ -253,6 +426,10 @@ export function qualifyRemoteEventSessionIds(
     }
     case 'routine.changed': {
       qualifyRoutineRecord(hostId, event.routine)
+      return
+    }
+    case 'routine.run': {
+      qualifyRoutineRecord(hostId, event.run)
       return
     }
     case 'reminder.changed': {
@@ -346,24 +523,46 @@ export function qualifyRemoteArchivedStats(
 }
 
 /**
- * Translates a BotRequest's `targetHostId` and `sessionId` from its home host's perspective into
- * this window's renderer scope (`kettu-host:<targetHostId>:<rawId>` when running remotely).
+ * Translates a BotRequest's `targetHostId`, `sessionId`, and `source.sessionId` from its home
+ * host's perspective into this window's renderer scope (`kettu-host:<hostId>:<rawId>` when remote).
  */
 export function scopeBotRequestForWindow<
-  R extends { targetHostId: string | null; sessionId: string | null },
+  R extends {
+    targetHostId: string | null
+    sessionId: string | null
+    source?: { sessionId?: string; hostId?: string | null }
+  },
 >(home: string | null, request: R, connectsTo: (hostId: string) => boolean): R {
-  const targetHostId =
+  const resolveHost = (recorded: string | null | undefined): string | null =>
     home === null
-      ? request.targetHostId
-      : request.targetHostId === null
+      ? (recorded ?? null)
+      : recorded === null || recorded === undefined
         ? home
-        : connectsTo(request.targetHostId)
-          ? request.targetHostId
+        : connectsTo(recorded)
+          ? recorded
           : null
+  const targetHostId = resolveHost(request.targetHostId)
   const sessionId =
     request.sessionId && targetHostId !== null
       ? sessionKey(targetHostId, request.sessionId)
       : request.sessionId
-  if (targetHostId === request.targetHostId && sessionId === request.sessionId) return request
-  return { ...request, targetHostId, sessionId }
+  let nextSource = request.source
+  if (request.source?.sessionId) {
+    const sourceHostId = resolveHost(request.source.hostId)
+    const scopedSourceSid =
+      sourceHostId !== null
+        ? (scopeRemoteSessionId(sourceHostId, request.source.sessionId) ?? request.source.sessionId)
+        : request.source.sessionId
+    if (scopedSourceSid !== request.source.sessionId) {
+      nextSource = { ...request.source, sessionId: scopedSourceSid }
+    }
+  }
+  if (
+    targetHostId === request.targetHostId &&
+    sessionId === request.sessionId &&
+    nextSource === request.source
+  ) {
+    return request
+  }
+  return { ...request, targetHostId, sessionId, ...(nextSource ? { source: nextSource } : {}) }
 }

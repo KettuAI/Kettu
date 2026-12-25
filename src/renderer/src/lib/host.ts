@@ -26,6 +26,7 @@ import { hostDownReason, qualifyFolderAnswer, qualifyFolderChange } from './host
 import { hostOfPath, hostPath, onHost } from './host-paths'
 import {
   qualifyRemoteArchivedStats,
+  qualifyRemoteArtifactsList,
   qualifyRemoteBotChats,
   qualifyRemoteBotProposals,
   qualifyRemoteBotRequestSessionRefs,
@@ -33,6 +34,7 @@ import {
   qualifyRemoteRpcSessionIds,
   qualifyRemoteSessionOrder,
   qualifyRemoteSessionSummaryIds,
+  qualifyRemoteSessionViewExtras,
   qualifyRemoteTerminalSessionIds,
   scopeRemoteSessionId,
 } from './host-session-qualify'
@@ -47,12 +49,16 @@ import {
   learnRemoteSessionHosts as learnSessionHosts,
   lookupSessionHost as sessionHost,
   markSessionLocal,
+  normalizeOpenSessionId,
   probeLocalSessionWith,
+  resolveRecordTargetHost,
   resolveSessionHost,
   resolveStrictMethodRoute,
   sessionBotHomeHosts,
   sessionHostUnknownError,
   sessionIdForStrictMethod,
+  sessionKeyForHost,
+  setKnownRemoteHostCheck,
   stripRemoteSessionParam,
   type ShowOnHostsDeps,
 } from './host-session-routing'
@@ -68,11 +74,14 @@ export {
   learnLocalSessions,
   learnSessionHosts,
   markSessionLocal,
+  normalizeOpenSessionId,
   rawSessionId,
+  resolveRecordTargetHost,
   resolveSessionHost,
   sessionHost,
   sessionHostUnknownError,
   sessionKey,
+  sessionKeyForHost,
   type ShowOnHostsDeps,
 }
 
@@ -146,6 +155,7 @@ let knownRemoteHost: (hostId: string) => boolean = () => true
 /** Tells host qualification which remote host IDs this computer connects to. */
 export function followRemoteHosts(test: (hostId: string) => boolean): void {
   knownRemoteHost = test
+  setKnownRemoteHostCheck(test)
 }
 
 const BOT_HOST_PREFIX = 'kettu-host:'
@@ -770,7 +780,7 @@ export function fromHost(
   if (method === 'projects.worktreeSettings' || method === 'projects.updateWorktreeSettings') {
     qualifyWorktreeSettings(hostId, result)
   }
-  if (method === 'artifacts.list') qualifyArtifacts(hostId, result)
+  if (method === 'artifacts.list') qualifyRemoteArtifactsList(hostId, result, learnArtifactHost)
   if (method === 'artifacts.hidden' && Array.isArray(result)) {
     for (const id of result) {
       if (typeof id === 'string') learnArtifactHost(id, hostId)
@@ -823,6 +833,7 @@ export function fromHostEvent(hostId: string, event: HostEvent): HostEvent {
             const changes = patch.changes as { bot?: unknown; title?: unknown }
             dropBotRoutineTitle(changes)
             if (changes.bot) qualifySessionBot(hostId, changes, null, sid)
+            qualifyRemoteSessionViewExtras(hostId, changes)
           }
           qualify(hostId, patch.changes, 0, sessionBotHomeHosts.get(sid))
           break
@@ -1275,18 +1286,6 @@ function learnBots(hostId: string, value: unknown): void {
   }
 }
 
-/** A host's artifacts as the window names their projects, each learned as that host's. */
-function qualifyArtifacts(hostId: string, value: unknown): void {
-  for (const artifact of Array.isArray(value) ? value : []) {
-    const record = artifact as { id?: unknown; project?: unknown } | null
-    if (typeof record?.id !== 'string') continue
-    learnArtifactHost(record.id, hostId)
-    if (typeof record.project === 'string' && hostOfPath(record.project) === null) {
-      record.project = onHost(hostId, record.project)
-    }
-  }
-}
-
 function qualifyProjects(hostId: string, value: unknown): void {
   const list = Array.isArray(value) ? value : [value]
   for (const project of list) {
@@ -1488,6 +1487,12 @@ function qualifyThreadEntry(
       if (senderId !== undefined) record.senderId = senderId
       return
     }
+    case 'computer_app':
+    case 'computer_setup': {
+      const workSid = scopeRemoteSessionId(hostId, record.workSessionId)
+      if (workSid !== undefined) record.workSessionId = workSid
+      return
+    }
     case 'user': {
       if (record.from !== undefined) qualifyFromSession(hostId, record.from, fallbackHomeHostId)
       return
@@ -1508,8 +1513,12 @@ function qualifyThreadEntry(
 function qualifySessionView(hostId: string | null, value: unknown): void {
   if (typeof value !== 'object' || value === null) return
   const fallbackHomeHostId = sessionBotHomeHostOf(value)
-  if (hostId !== null) qualifySession(hostId, value)
-  else qualifySessionBot(null, value)
+  if (hostId !== null) {
+    qualifySession(hostId, value)
+    qualifyRemoteSessionViewExtras(hostId, value)
+  } else {
+    qualifySessionBot(null, value)
+  }
   const view = value as { queue?: unknown }
   if (Array.isArray(view.queue)) {
     for (const item of view.queue) {

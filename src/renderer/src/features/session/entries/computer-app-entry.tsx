@@ -2,7 +2,7 @@ import { memo } from 'react'
 import { DashboardSquare01Icon } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
 import type { ComputerAppAnswer } from '@shared/computer-use'
-import { host } from '@renderer/lib/host'
+import { host, hostOfSessionKey, sessionKeyForHost } from '@renderer/lib/host'
 import { useSessionsStore } from '@renderer/stores/sessions'
 import { openSession } from '@renderer/stores/view'
 import { useEntry, useEntryAnimation } from '../use-thread'
@@ -29,6 +29,7 @@ export const ComputerAppEntry = memo(function ComputerAppEntry({
   const entry = useEntry(sessionId, entryId, 'computer_app')
   const animation = useEntryAnimation(sessionId, entryId)
   if (!entry) return null
+  const workSessionId = sessionKeyForHost(entry.workSessionId, hostOfSessionKey(sessionId))
   const app = entry.appName
   return (
     <AccessCard
@@ -40,7 +41,7 @@ export const ComputerAppEntry = memo(function ComputerAppEntry({
       target={app}
       glyph={DashboardSquare01Icon}
       reason={
-        entry.workSessionId && entry.workSessionTitle ? (
+        workSessionId && entry.workSessionTitle ? (
           <span className="inline-flex flex-wrap items-center gap-x-1.5 gap-y-0.5">
             <span>{t('computerApp.where')}</span>
             <span aria-hidden>·</span>
@@ -48,8 +49,8 @@ export const ComputerAppEntry = memo(function ComputerAppEntry({
               type="button"
               className="underline decoration-current/40 underline-offset-2 hover:text-primary"
               onClick={() => {
-                const work = useSessionsStore.getState().byId[entry.workSessionId!]
-                openSession(entry.workSessionId!, work?.projectPath ?? '')
+                const work = useSessionsStore.getState().byId[workSessionId]
+                openSession(workSessionId, work?.projectPath ?? '')
               }}
             >
               {t('computerApp.fromWorkSession', { title: entry.workSessionTitle })}

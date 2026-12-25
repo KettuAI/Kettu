@@ -15,6 +15,7 @@ import { emitAppEvent } from '@renderer/app/events'
 import { HostPopoverTopLayer } from '@renderer/components/ui/top-layer'
 import { foldersOf } from '@renderer/features/session/composer/mentions'
 import { usePane } from '@renderer/features/split/pane-context'
+import { sessionKeyForHost } from '@renderer/lib/host'
 import { onHost } from '@renderer/lib/host-paths'
 import { formatShortcut, isMod, isWeb } from '@renderer/lib/platform'
 import { cn } from '@renderer/lib/utils'
@@ -58,6 +59,7 @@ import { draftQuotes, useDraftQuotes } from './draft-quotes'
 import { useMentionSurfaces } from './mention-surfaces'
 import { draftModelMentions, useDraftModelMentions } from './model-mentions'
 import { useDraftMentions } from './plugin-mentions'
+import { sessionMentionHost } from './session-mentions'
 import { draftSessionMentions, useDraftSessionMentions } from './session-mentions'
 import type { ComposerEditorHandle } from './editor'
 import type { ChipHooks } from './editor-chips'
@@ -340,10 +342,12 @@ export function usePromptChips({
       return
     }
     if (chip.kind === 'session') {
-      const summary = useSessionsStore.getState().byId[chip.session.sessionId]
-      const targetPath =
-        summary?.projectPath ?? onHost(chip.session.clientHostId ?? null, chip.session.projectPath)
-      openSession(chip.session.sessionId, targetPath)
+      const targetHost = sessionMentionHost(chip.session)
+      const targetId =
+        sessionKeyForHost(chip.session.sessionId, targetHost) ?? chip.session.sessionId
+      const summary = useSessionsStore.getState().byId[targetId]
+      const targetPath = summary?.projectPath ?? onHost(targetHost, chip.session.projectPath)
+      openSession(targetId, targetPath)
       return
     }
     if (chip.kind === 'bot') {

@@ -112,6 +112,7 @@ import type { ExternalProvider } from '@shared/external-bots'
 import { isNarrowWindow, isPhoneWindow, NARROW_WINDOW } from '@renderer/features/shell/narrow'
 import { armStopGuard } from '@renderer/features/session/composer/stop-guard'
 import { hostOfPath } from '@renderer/lib/host-paths'
+import { normalizeOpenSessionId } from '@renderer/lib/host-session-routing'
 import { ensureSessionStorageMigrated } from '@renderer/lib/session-storage-migration'
 import { readJson, writeRaw } from '@renderer/lib/storage'
 import { dropFormDrafts, newBotDraftKey } from '@renderer/stores/form-drafts'
@@ -750,7 +751,12 @@ export function readHostFilter(value: unknown): string | null {
 /** A layout stored by an earlier run, as it was written; `restoredLayout` reads it. */
 export const savedLayout: unknown = saved.layout
 /** The session an earlier run showed, for saves made before the split view. */
-export const lastSessionId = saved.lastSessionId ?? null
+export let lastSessionId = saved.lastSessionId ?? null
+
+/** Updates `lastSessionId` in place after Phase 2 migration resolves a bare remote-only session. */
+export function updateMigratedLastSessionId(from: string, to: string): void {
+  if (lastSessionId === from) lastSessionId = to
+}
 
 export const useViewStore = create<ViewStore>()(() => ({
   newSessionDraft: null,
@@ -2048,10 +2054,11 @@ export function guardViewChange(
 }
 
 export function openSession(
-  sessionId: string,
+  rawId: string,
   projectPath: string,
   options?: { created?: boolean },
 ): void {
+  const sessionId = normalizeOpenSessionId(rawId, projectPath)
   const before = useViewStore.getState()
   const leavesMain = before.main.kind !== 'session' || before.main.sessionId !== sessionId
   guardViewChange(

@@ -2146,7 +2146,11 @@ async function start(): Promise<void> {
         attention as HostAttention,
         settings.get(),
         (sessionId, requestId, optionId) =>
-          hostSessions.request(hostId, 'permissions.respond', { sessionId, requestId, optionId }),
+          hostSessions.request(hostId, 'permissions.respond', {
+            sessionId: rawSessionId(sessionId),
+            requestId,
+            optionId,
+          }),
         { id: hostId, name: hostDisplayName(host) },
       )
     },
@@ -3584,7 +3588,7 @@ async function start(): Promise<void> {
       if (hostId === null) {
         hostRef.current?.browserBound([sessionId])
       } else {
-        hostSessions.request(hostId, 'browser.bind', { sessionId })
+        hostSessions.request(hostId, 'browser.bind', { sessionId: rawSessionId(sessionId) })
       }
     },
     browserExtensionUpdater,
