@@ -1394,6 +1394,105 @@ describe('collectDaemonBusyWork (#7472)', () => {
     ])
   })
 
+  it('saves mcp.external.set and returns pending status when the agent host is not ready', async () => {
+    const fixture = await createDaemonFixture()
+    const logDir = path.join(fixture.dataPath, 'logs')
+    vi.spyOn(Hosts.prototype, 'externalMcpStatus').mockResolvedValue(null)
+
+    let setStatus: Awaited<ReturnType<typeof callControl<'mcp.external.set'>>> | undefined
+    let rotateErr: unknown
+    vi.spyOn(AgentFolders.prototype, 'moveCreatedAgents').mockImplementationOnce(async () => {
+      setStatus = await callControl(
+        fixture.controlSocket,
+        'mcp.external.set',
+        { port: 18998 },
+        5000,
+      )
+      try {
+        await callControl(fixture.controlSocket, 'mcp.external.rotateToken', undefined, 5000)
+      } catch (err) {
+        rotateErr = err
+      }
+      throw new Error('seen enough')
+    })
+
+    await expect(
+      startDaemon({
+        dataPath: fixture.dataPath,
+        controlSocket: fixture.controlSocket,
+        logDir,
+        version: '0.1.0-test',
+        bundleDir: fixture.dataPath,
+        env: { XDG_RUNTIME_DIR: fixture.xdgRun },
+        debug: false,
+      }),
+    ).rejects.toThrow('seen enough')
+
+    expect(setStatus).toMatchObject({
+      enabled: false,
+      httpEnabled: true,
+      configuredPort: 18998,
+      pending: true,
+    })
+    const saved = JSON.parse(
+      await readFile(path.join(fixture.dataPath, 'settings.json'), 'utf8'),
+    ) as { mcp?: { kettu?: { external?: { port?: number } } } }
+    expect(saved.mcp?.kettu?.external?.port).toBe(18998)
+    expect(rotateErr).toMatchObject({
+      code: 'unavailable',
+      message: 'Agent host is not ready yet',
+    })
+  })
+
+  it('rolls back in-memory external MCP settings when flushing settings.json fails', async () => {
+    const fixture = await createDaemonFixture()
+    const logDir = path.join(fixture.dataPath, 'logs')
+    vi.spyOn(Hosts.prototype, 'externalMcpStatus').mockResolvedValue(null)
+    const flushSpy = vi.spyOn(SettingsStore.prototype, 'flush')
+
+    let failedErr: unknown
+    let statusAfterFailure: Awaited<ReturnType<typeof callControl<'mcp.external.set'>>> | undefined
+    vi.spyOn(AgentFolders.prototype, 'moveCreatedAgents').mockImplementationOnce(async () => {
+      flushSpy.mockRejectedValueOnce(new Error('ENOSPC: no space left on device'))
+      try {
+        await callControl(
+          fixture.controlSocket,
+          'mcp.external.set',
+          { enabled: true, port: 18999 },
+          5000,
+        )
+      } catch (err) {
+        failedErr = err
+      }
+      // Empty patch reads current in-memory external MCP settings without mutating them.
+      statusAfterFailure = await callControl(fixture.controlSocket, 'mcp.external.set', {}, 5000)
+      throw new Error('seen enough')
+    })
+
+    await expect(
+      startDaemon({
+        dataPath: fixture.dataPath,
+        controlSocket: fixture.controlSocket,
+        logDir,
+        version: '0.1.0-test',
+        bundleDir: fixture.dataPath,
+        env: { XDG_RUNTIME_DIR: fixture.xdgRun },
+        debug: false,
+      }),
+    ).rejects.toThrow('seen enough')
+
+    expect(failedErr).toMatchObject({
+      code: 'unavailable',
+      message: expect.stringMatching(/Could not save settings\.json.*ENOSPC/),
+    })
+    expect(statusAfterFailure).toMatchObject({
+      enabled: false,
+      httpEnabled: true,
+      configuredPort: 0,
+      pending: true,
+    })
+  })
+
   it('aborts startup cleanly via AbortSignal and rolls back control socket and services', async () => {
     const fixture = await createDaemonFixture()
     const abortController = new AbortController()
