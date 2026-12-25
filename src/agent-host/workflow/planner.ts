@@ -30,7 +30,7 @@ Schema rules:
   - \`short_name\`: compact 1-2 word / 2-6 CJK char prefix (optional, <= 24 chars)
   - \`description\`: one clear sentence (required, <= 240 chars)
   - \`when\`: optional short line saying when to pick this workflow
-  - \`limits\`: optional \`{ send_back?: 1..20, max_rounds?: 1..500, max_minutes?: 1..10080 }\`
+  - \`limits\`: optional \`{ send_back?: 1..20, parallel?: 1..12, max_rounds?: 1..500, max_minutes?: 1..10080 }\`
   - \`steps\`: non-empty list of steps in flow order (1..20 steps)
 - Each step has:
   - \`id\`: lowercase letters, digits, hyphens (unique, e.g. \`brief\`, \`design\`, \`build\`)

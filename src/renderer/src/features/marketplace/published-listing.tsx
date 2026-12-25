@@ -250,7 +250,15 @@ function ListingDetail({
               )}
             />
           )}
-          {!listing.takenDown && <CopyLinkButton url={listing.shareUrl} size="sm" />}
+          {!listing.takenDown && (
+            <CopyLinkButton
+              url={listing.shareUrl}
+              size="sm"
+              minKettuVersion={
+                listing.kind === 'workflow' ? (listing.minKettuVersion ?? null) : null
+              }
+            />
+          )}
           <MoreMenu label={t('published.table.more', { name: listing.name })} items={menu} />
         </div>
       </header>

@@ -116,6 +116,7 @@ import { useScrollbarGutter } from '@renderer/hooks/use-scrollbar-gutter'
 import { useCloudOff } from '@renderer/lib/cloud'
 import { basename, limitPhrase, longAgo, resetTime } from '@renderer/lib/format'
 import { errorMessage, host, hostAt } from '@renderer/lib/host'
+import { prepareWorkflowForHostSave } from '@renderer/lib/workflow-host-save'
 import { hostOfPath } from '@renderer/lib/host-paths'
 import { isMod } from '@renderer/lib/platform'
 import { useClock, useNow } from '@renderer/lib/use-now'
@@ -1553,10 +1554,12 @@ function DraftComposer({
         let targetEntry: WireWorkflowEntry | undefined = workflow
         if (aiDraftReady && aiDraft) {
           try {
+            const prepared = prepareWorkflowForHostSave(aiDraft.yaml, hostId)
             const saved = await hostAt(hostId, 'workflows.save', {
-              text: aiDraft.yaml,
+              text: prepared.text,
               approve: true,
             })
+            prepared.notifyIfStripped()
             targetEntry = saved.entry
             await useWorkflowsStore.getState().load(hostId)
           } catch (error) {

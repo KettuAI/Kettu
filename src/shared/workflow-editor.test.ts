@@ -11,6 +11,7 @@ import {
   patchWorkflowStep,
   planWorkflowStepMove,
 } from './workflow-ast'
+import { prepareWorkflowYamlForHost } from './workflow-parallel'
 import {
   beginWorkflowEditorSave,
   createWorkflowEditorDraftState,
@@ -1398,6 +1399,53 @@ steps:
       expect(shownFieldText(typed, 'plan', 'QA')).toBe('QA ')
       expect(shownFieldText(typed, 'review', 'QA')).toBe('QA')
       expect(shownFieldText(typed, 'plan', 'Undone')).toBe('Undone')
+    })
+  })
+
+  describe('saving limits.parallel to an older computer', () => {
+    it('strips limits.parallel for hosts below 0.1.109 and settles the editor cleanly without leaving it dirty', () => {
+      const ready: WorkflowEditorLoadState = { kind: 'ready' }
+      const withParallel = patchWorkflowMeta(defaultWorkflowYaml(), { parallel: 5 })
+      let state = createWorkflowEditorDraftState(null)
+      state = editWorkflowEditorDraft(state, ready, withParallel)
+      const begun = beginWorkflowEditorSave(state, {
+        loadState: ready,
+        workflowId: null,
+        asCopy: false,
+      })
+      expect(begun.allowed).toBe(true)
+      if (!begun.allowed) return
+
+      const prepared = prepareWorkflowYamlForHost(begun.snapshot.yaml, '0.1.108')
+      expect(prepared.strippedParallel).toBe(true)
+      expect(prepared.previousParallel).toBe(5)
+      expect(prepared.text).not.toContain('parallel:')
+
+      const entry = {
+        id: 'wf-old-host',
+        source: 'user' as const,
+        workflow: null,
+        name: 'Default',
+        problems: [],
+        approval: 'approved' as const,
+        hash: 'a'.repeat(64),
+        origin: null,
+        file: '/tmp/wf-old-host.yaml',
+        addedAt: 1,
+        pins: {},
+      }
+      const settled = settleWorkflowEditorSave(begun.state, {
+        loadState: ready,
+        snapshot: begun.snapshot,
+        workflowId: null,
+        entry,
+        problems: [],
+        savedText: prepared.text,
+      })
+      expect(settled.saved).toBe(true)
+      expect(settled.stillDirty).toBe(false)
+      expect(settled.state.yaml).toBe(prepared.text)
+      expect(settled.state.savedYaml).toBe(prepared.text)
     })
   })
 })

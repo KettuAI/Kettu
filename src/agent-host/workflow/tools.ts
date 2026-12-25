@@ -10,6 +10,7 @@ import {
   DELIVERABLE_TITLE_CHARS,
   DELIVERABLE_URL_CHARS,
   MAX_STEP_DELIVERABLES,
+  MAX_TASK_STEPS,
   PICK_REASON_CHARS,
   REPORT_NOTE_CHARS,
   QUESTION_CHARS,
@@ -1120,7 +1121,10 @@ export class WorkflowTools {
       Partial<Omit<WorkflowStep, 'id' | 'name' | 'by' | 'youReview'>>
     type InspectableWorkflow = Pick<Workflow, 'name' | 'description' | 'when' | 'locales'> &
       Partial<
-        Pick<Workflow, 'shortName' | 'sendBackLimit' | 'maxRounds' | 'maxDurationMinutes'>
+        Pick<
+          Workflow,
+          'shortName' | 'sendBackLimit' | 'parallel' | 'maxRounds' | 'maxDurationMinutes'
+        >
       > & {
         steps: InspectableStep[]
       }
@@ -1187,6 +1191,7 @@ export class WorkflowTools {
         ...(params.version !== undefined ? { version: params.version } : {}),
         limits: {
           send_back: workflow.sendBackLimit ?? null,
+          parallel: workflow.parallel ?? MAX_TASK_STEPS,
           max_rounds: workflow.maxRounds ?? null,
           max_duration_minutes: workflow.maxDurationMinutes ?? null,
         },

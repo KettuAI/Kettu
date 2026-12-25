@@ -27,8 +27,10 @@ import {
 import { useTranslation } from 'react-i18next'
 import {
   LEGACY_OFFICIAL,
+  MAX_TASK_STEPS,
   outcomeName,
   stepName,
+  workflowParallelMinKettuVersion,
   type ApprovedWorkflow,
   type PendingWorkflowRead,
   type Workflow,
@@ -256,7 +258,10 @@ export function WorkflowListing({
           ) : (
             <WorkflowStateBadge state={state} />
           )}
-          <SourceCopyLink listingId={listed?.listingId ?? null} />
+          <SourceCopyLink
+            listingId={listed?.listingId ?? null}
+            minKettuVersion={workflowParallelMinKettuVersion(workflow)}
+          />
           <WorkflowMenu entry={entry} name={name} onRemoved={back} />
         </span>
       </header>
@@ -1182,6 +1187,12 @@ function Facts({ entry }: { entry: WireWorkflowEntry }) {
         <span>
           <small>{t('workflow.facts.sendBack')}</small>
           <b>{t('workflow.facts.sendBackLimit', { count: workflow.sendBackLimit })}</b>
+        </span>
+      )}
+      {workflow && workflow.parallel !== undefined && workflow.parallel !== MAX_TASK_STEPS && (
+        <span>
+          <small>{t('workflow.facts.parallel')}</small>
+          <b>{t('workflow.facts.parallelLimit', { count: workflow.parallel })}</b>
         </span>
       )}
     </div>

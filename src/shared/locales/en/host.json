@@ -2243,6 +2243,7 @@
     "tooLarge": "This version is larger than a version may be, so nothing was installed.",
     "otherKind": "This listing is another kind of item.",
     "noWorkflow": "The listing has no workflow.yaml in UTF-8 text, so nothing was installed.",
+    "needsKettu": "This workflow needs Kettu {{needed}} or later, and this is Kettu {{current}}. Update Kettu to install it.",
     "notListing": "Not a listing of the Kettu Marketplace"
   },
   "plugins": {
