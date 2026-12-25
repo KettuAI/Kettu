@@ -374,6 +374,7 @@ async function createRetrySwitchHarness(options?: {
   return {
     repoDir,
     sessions,
+    optionsStore,
     launchCalls,
     promptCalls,
   }
@@ -522,5 +523,43 @@ describe('sessions.retry with switchAgent (#11565, #11563)', () => {
     await vi.waitFor(() => expect(h.sessions.summary(created.id).status).toBe('ready'))
     expect(h.promptCalls[1]!.config.find((o) => o.id === 'mode')?.value).toBe('plan')
     expect(h.promptCalls[1]!.config.find((o) => o.id === 'model')?.value).toBe('claude-opus-4-6')
+  })
+
+  it('does not overwrite narrowed remembered mode when retrying in Full access across a provider handoff', async () => {
+    let failedOnce = false
+    const h = await createRetrySwitchHarness({
+      onPrompt: async () => {
+        if (!failedOnce) {
+          failedOnce = true
+          throw new AgentRequestError('agent_error', 'provider failed')
+        }
+        return { stopReason: 'end_turn', tokens: null, models: [] }
+      },
+    })
+
+    const created = await h.sessions.create({
+      agentId: CLAUDE_ID,
+      projectPath: h.repoDir,
+      provider: sharedProvider,
+      options: { mode: 'bypassPermissions' },
+      prompt: prompt('Retry in Full access'),
+    })
+    await vi.waitFor(() => expect(h.promptCalls).toHaveLength(1))
+    await vi.waitFor(() => expect(h.sessions.summary(created.id).status).toBe('ready'))
+
+    const modeOpt = h.promptCalls[0]!.config.find((o) => o.id === 'mode')!
+    h.optionsStore.chose(CLAUDE_ID, modeOpt, 'default', h.promptCalls[0]!.config)
+    expect(h.optionsStore.rememberedOf(CLAUDE_ID).mode).toBe('default')
+
+    await h.sessions.retry(created.id, undefined, {
+      agentId: CLAUDE_ID,
+      provider: null,
+      options: { mode: 'bypassPermissions', model: 'claude-opus-4-6' },
+    })
+
+    await vi.waitFor(() => expect(h.promptCalls).toHaveLength(2))
+    await vi.waitFor(() => expect(h.sessions.summary(created.id).status).toBe('ready'))
+    expect(h.promptCalls[1]!.config.find((o) => o.id === 'mode')?.value).toBe('bypassPermissions')
+    expect(h.optionsStore.rememberedOf(CLAUDE_ID).mode).toBe('default')
   })
 })

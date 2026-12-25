@@ -178,6 +178,8 @@ function optionValue(config: readonly ConfigOption[], id: string): string | bool
 }
 
 interface HandoffHarnessOptions {
+  dir?: string
+  repoDir?: string
   settings?: Partial<HostSettings>
   initialConfigFor?: (agentId: AgentId, attach: SessionOptions, callIndex: number) => ConfigOption[]
   offersFullAccess?: (agentId: AgentId) => boolean
@@ -190,8 +192,8 @@ interface HandoffHarnessOptions {
 }
 
 async function createHandoffHarness(opts: HandoffHarnessOptions = {}) {
-  const dir = await makeTempDir('kettu-handoff-mode-')
-  const repoDir = path.join(dir, 'repo')
+  const dir = opts.dir ?? (await makeTempDir('kettu-handoff-mode-'))
+  const repoDir = opts.repoDir ?? path.join(dir, 'repo')
   await mkdir(repoDir, { recursive: true })
 
   const providers = [
@@ -447,6 +449,7 @@ async function createHandoffHarness(opts: HandoffHarnessOptions = {}) {
   await sessions.load()
 
   return {
+    dir,
     repoDir,
     sessions,
     optionsStore,
@@ -779,5 +782,181 @@ describe('handoff permission mode preservation and fail-closed clamping (#11563)
     expect(
       snap.entries.some((entry) => entry.kind === 'notice' && entry.severity === 'warning'),
     ).toBe(true)
+  })
+
+  it('does not overwrite narrowed remembered mode when carrying Full access across custom <-> official handoffs', async () => {
+    const h = await createHandoffHarness()
+    const baseCfg = claudeConfig({ mode: 'default' })
+    const modeOpt = baseCfg.find((o) => o.id === 'mode')!
+
+    // Old session starts in Full access on custom provider.
+    const created = await h.sessions.create({
+      agentId: CLAUDE_ID,
+      projectPath: h.repoDir,
+      provider: customClaude,
+      options: { mode: 'bypassPermissions' },
+      prompt: prompt('Turn 1 on custom in Full access'),
+    })
+    await vi.waitFor(() => expect(h.promptSnapshots).toHaveLength(1))
+    await vi.waitFor(() => expect(h.sessions.summary(created.id).status).toBe('ready'))
+
+    // User later narrows the agent's remembered default mode to 'default'.
+    h.optionsStore.chose(CLAUDE_ID, modeOpt, 'default', baseCfg)
+    expect(h.optionsStore.rememberedOf(CLAUDE_ID).mode).toBe('default')
+
+    // 1. Custom -> Official handoff (renderer passes displayed Full access in options).
+    await h.sessions.switchAgent({
+      sessionId: created.id,
+      agentId: CLAUDE_ID,
+      provider: null,
+      options: { mode: 'bypassPermissions', model: 'claude-opus-4-6' },
+      content: prompt('Turn 2 on official'),
+    })
+    await vi.waitFor(() => expect(h.promptSnapshots).toHaveLength(2))
+    await vi.waitFor(() => expect(h.sessions.summary(created.id).status).toBe('ready'))
+    expect(optionValue(h.promptSnapshots[1]!.config, 'mode')).toBe('bypassPermissions')
+    expect(h.optionsStore.rememberedOf(CLAUDE_ID).mode).toBe('default')
+
+    // 2. Official -> Custom handoff (old client passes empty options, host carries Full access).
+    await h.sessions.switchAgent({
+      sessionId: created.id,
+      agentId: CLAUDE_ID,
+      provider: customClaude,
+      options: {},
+      content: prompt('Turn 3 back on custom'),
+    })
+    await vi.waitFor(() => expect(h.promptSnapshots).toHaveLength(3))
+    await vi.waitFor(() => expect(h.sessions.summary(created.id).status).toBe('ready'))
+    expect(optionValue(h.promptSnapshots[2]!.config, 'mode')).toBe('bypassPermissions')
+    expect(h.optionsStore.rememberedOf(CLAUDE_ID).mode).toBe('default')
+  })
+
+  it('persists carry skipRemember across host restart before first prompt after provider handoff', async () => {
+    const h1 = await createHandoffHarness()
+    const baseCfg = claudeConfig({ mode: 'default' })
+    const modeOpt = baseCfg.find((o) => o.id === 'mode')!
+
+    const created = await h1.sessions.create({
+      agentId: CLAUDE_ID,
+      projectPath: h1.repoDir,
+      provider: customClaude,
+      options: { mode: 'bypassPermissions' },
+      prompt: prompt('Turn 1 in Full access'),
+    })
+    await vi.waitFor(() => expect(h1.promptSnapshots).toHaveLength(1))
+    await vi.waitFor(() => expect(h1.sessions.summary(created.id).status).toBe('ready'))
+
+    h1.optionsStore.chose(CLAUDE_ID, modeOpt, 'default', baseCfg)
+    expect(h1.optionsStore.rememberedOf(CLAUDE_ID).mode).toBe('default')
+
+    // Perform handOver without sending the next turn yet, then reload from disk.
+    const internal = h1.sessions as unknown as {
+      live: Map<string, unknown>
+      handOver: (
+        live: unknown,
+        agentId: AgentId,
+        values: Record<string, string | boolean>,
+        summarize: boolean,
+        provider?: unknown,
+      ) => Promise<void>
+    }
+    await internal.handOver(
+      internal.live.get(created.id),
+      CLAUDE_ID,
+      { mode: 'bypassPermissions' },
+      false,
+      null,
+    )
+    await h1.sessions.flush()
+
+    // Reload persisted record into a brand-new SessionManager simulating host restart before send.
+    const loaded = await sessionsFile(h1.dir, () => {}).load()
+    const persisted = loaded.sessions.find((s) => s.id === created.id)
+    expect(persisted?.carry?.values?.mode).toBe('bypassPermissions')
+    expect(persisted?.carry?.skipRemember).toContain('mode')
+
+    h1.sessions.shutdown()
+    await h1.sessions.flush()
+
+    const h2 = await createHandoffHarness({
+      dir: h1.dir,
+      repoDir: h1.repoDir,
+      initialConfigFor: () => claudeConfig({ mode: 'default' }),
+    })
+    expect(h2.optionsStore.rememberedOf(CLAUDE_ID).mode).toBe('default')
+    await h2.sessions.prompt(created.id, prompt('First turn after restart'))
+    await vi.waitFor(() => expect(h2.promptSnapshots).toHaveLength(1))
+    await vi.waitFor(() => expect(h2.sessions.summary(created.id).status).toBe('ready'))
+    expect(optionValue(h2.promptSnapshots[0]!.config, 'mode')).toBe('bypassPermissions')
+    expect(h2.optionsStore.rememberedOf(CLAUDE_ID).mode).toBe('default')
+  })
+
+  it('remembers a newly chosen permission mode when explicitly changed during provider handoff', async () => {
+    const h = await createHandoffHarness()
+    const baseCfg = claudeConfig({ mode: 'default' })
+    const modeOpt = baseCfg.find((o) => o.id === 'mode')!
+
+    const created = await h.sessions.create({
+      agentId: CLAUDE_ID,
+      projectPath: h.repoDir,
+      provider: customClaude,
+      options: { mode: 'bypassPermissions' },
+      prompt: prompt('Turn 1 in Full access'),
+    })
+    await vi.waitFor(() => expect(h.promptSnapshots).toHaveLength(1))
+    await vi.waitFor(() => expect(h.sessions.summary(created.id).status).toBe('ready'))
+
+    h.optionsStore.chose(CLAUDE_ID, modeOpt, 'default', baseCfg)
+    expect(h.optionsStore.rememberedOf(CLAUDE_ID).mode).toBe('default')
+
+    // User explicitly switches to a different mode ('plan') during the provider handoff.
+    await h.sessions.switchAgent({
+      sessionId: created.id,
+      agentId: CLAUDE_ID,
+      provider: null,
+      options: { mode: 'plan', model: 'claude-opus-4-6' },
+      content: prompt('Turn 2 explicitly switched to Plan'),
+    })
+    await vi.waitFor(() => expect(h.promptSnapshots).toHaveLength(2))
+    await vi.waitFor(() => expect(h.sessions.summary(created.id).status).toBe('ready'))
+    expect(optionValue(h.promptSnapshots[1]!.config, 'mode')).toBe('plan')
+    expect(h.optionsStore.rememberedOf(CLAUDE_ID).mode).toBe('plan')
+  })
+
+  it('does not overwrite remembered mode when maxRank clamps a target whose takeover values omit mode', async () => {
+    const codexApprovalConfig = (): ConfigOption[] =>
+      codexConfig({ mode: 'full-access', collaboration: 'default' }).map((opt) =>
+        opt.category === 'mode' ? { ...opt, id: 'approval_mode' } : opt,
+      )
+    const h = await createHandoffHarness({
+      initialConfigFor: (agentId) =>
+        agentId === CODEX_ID ? codexApprovalConfig() : claudeConfig({ mode: 'default' }),
+    })
+
+    // Seed AgentOptionsStore for Codex with no remembered mode yet; its default initial config starts in full-access.
+    h.optionsStore.seen(CODEX_ID, codexApprovalConfig())
+    expect(h.optionsStore.rememberedOf(CODEX_ID)).toEqual({})
+
+    const created = await h.sessions.create({
+      agentId: CLAUDE_ID,
+      projectPath: h.repoDir,
+      options: { mode: 'default' },
+      prompt: prompt('Turn 1 on Claude'),
+    })
+    await vi.waitFor(() => expect(h.promptSnapshots).toHaveLength(1))
+    await vi.waitFor(() => expect(h.sessions.summary(created.id).status).toBe('ready'))
+
+    // Tool-driven takeover to Codex with maxRank=2 and NO mode key in carry.values.
+    await h.sessions.switchAgentFromTool(created.id, {
+      agentId: CODEX_ID,
+      maxRank: 2,
+    })
+    await h.sessions.prompt(created.id, prompt('Turn 2 clamped on Codex'))
+    await vi.waitFor(() => expect(h.promptSnapshots).toHaveLength(2))
+    await vi.waitFor(() => expect(h.sessions.summary(created.id).status).toBe('ready'))
+
+    // Clamping to 'read-only' (rank 1) must take effect on the session without persisting as remembered default.
+    expect(optionValue(h.promptSnapshots[1]!.config, 'approval_mode')).toBe('read-only')
+    expect(h.optionsStore.rememberedOf(CODEX_ID)).toEqual({})
   })
 })

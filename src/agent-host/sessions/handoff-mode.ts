@@ -9,7 +9,7 @@ import {
   type ModeRank,
 } from '@shared/permission-modes'
 import { piPermissionModesEnabled, type HostSettings } from '@shared/settings'
-import type { AgentId, ConfigOption } from '@shared/thread'
+import type { AgentId, ConfigOption, SessionProviderView } from '@shared/thread'
 import { isValueOf, type AgentOptionsStore } from '../agent-options'
 import { agentError } from '../agent-manager/errors'
 import type { AgentConnection } from '../connection'
@@ -191,6 +191,100 @@ export function sameAgentProviderHandoffModeValues(
 }
 
 /**
+ * Merges carried-over session options with caller-provided handoff `values` on the host side and
+ * returns the keys that represent unchanged carryover (so attaching the new native session will
+ * keep the session's displayed mode without overwriting the agent's remembered default).
+ */
+export function resolveSameAgentHandoffValues(params: {
+  deps: Pick<HandoffModeDeps, 'settings' | 'botChatCeiling' | 'modeOptionIdsOf'>
+  live: Live
+  from: AgentId
+  agentId: AgentId
+  provider: SessionProviderView | null | undefined
+  prevConfig: readonly ConfigOption[]
+  prevRecordConfig: Readonly<Record<string, string | boolean>> | undefined
+  values: Readonly<Record<string, string | boolean>>
+}): {
+  effectiveValues: Record<string, string | boolean>
+  skipRemember: string[]
+} {
+  const { deps, live, from, agentId, provider, prevConfig, prevRecordConfig, values } = params
+  if (from !== agentId) {
+    return { effectiveValues: { ...values }, skipRemember: [] }
+  }
+  const harness = harnessOf(agentId)
+  const modeIds = deps.modeOptionIdsOf(from, prevConfig)
+  const isModeKey = (key: string): boolean =>
+    key === 'mode' || key === SYNTHETIC_MODE_ID || modeIds.has(key)
+  const sameMode = (a: string, b: string): boolean =>
+    a === b ||
+    (isRanked(harness) && normalizeModeAlias(harness, a) === normalizeModeAlias(harness, b))
+
+  const carriedModeValues = sameAgentProviderHandoffModeValues(
+    deps,
+    live,
+    from,
+    prevConfig,
+    prevRecordConfig,
+  )
+  const prevConfigValues: Record<string, string | boolean> =
+    provider === undefined
+      ? prevConfig.length > 0
+        ? Object.fromEntries(prevConfig.map((option) => [option.id, option.value]))
+        : { ...(prevRecordConfig ?? {}) }
+      : carriedModeValues
+
+  const prevModeEntry = Object.entries(carriedModeValues).find(
+    ([key, val]) => isModeKey(key) && typeof val === 'string',
+  )
+  const prevModeVal = typeof prevModeEntry?.[1] === 'string' ? prevModeEntry[1] : undefined
+  const explicitModeEntries = Object.entries(values).filter(
+    ([key, val]) => isModeKey(key) && typeof val === 'string',
+  )
+  const explicitModeVal =
+    explicitModeEntries.length > 0
+      ? (explicitModeEntries[explicitModeEntries.length - 1]![1] as string)
+      : undefined
+
+  const effectiveValues: Record<string, string | boolean> = { ...prevConfigValues }
+  if (explicitModeEntries.length > 0) {
+    for (const key of Object.keys(effectiveValues)) {
+      if (isModeKey(key)) delete effectiveValues[key]
+    }
+  }
+  Object.assign(effectiveValues, values)
+
+  const skipSet = new Set<string>()
+  if (
+    prevModeVal !== undefined &&
+    (explicitModeVal === undefined || sameMode(explicitModeVal, prevModeVal))
+  ) {
+    skipSet.add('mode')
+    for (const key of Object.keys(effectiveValues)) {
+      if (isModeKey(key)) skipSet.add(key)
+    }
+  }
+  if (harness === 'codex') {
+    const prevCollabVal =
+      typeof carriedModeValues[CODEX_COLLABORATION_OPTION_ID] === 'string'
+        ? (carriedModeValues[CODEX_COLLABORATION_OPTION_ID] as string)
+        : undefined
+    const explicitCollabVal =
+      typeof values[CODEX_COLLABORATION_OPTION_ID] === 'string'
+        ? (values[CODEX_COLLABORATION_OPTION_ID] as string)
+        : undefined
+    if (
+      prevCollabVal !== undefined &&
+      (explicitCollabVal === undefined || explicitCollabVal === prevCollabVal)
+    ) {
+      skipSet.add(CODEX_COLLABORATION_OPTION_ID)
+    }
+  }
+
+  return { effectiveValues, skipRemember: [...skipSet] }
+}
+
+/**
  * Picks the widest offered mode in `modeOption` that is no wider than `wantedMode` (and within
  * `maxRank` / full-access capability). Fails closed to rank 1 / safe asking modes on unknown ids.
  */
@@ -341,6 +435,7 @@ export function prepareTakeoverModeGuard(params: {
           if (k === 'mode' || k === SYNTHETIC_MODE_ID || modeIds.has(k)) delete values[k]
         }
         values[option.id] = clamped
+        skipRemember.add(option.id)
       }
     }
   }

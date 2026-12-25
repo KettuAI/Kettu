@@ -931,6 +931,11 @@ export interface PendingCarry {
   /** The values chosen for it, set once its session opens. */
   values?: Record<string, string | boolean>
   /**
+   * Keys inside `values` carried over from the prior session (e.g. displayed permission mode on
+   * provider handoff) that must not overwrite the agent's remembered defaults when applied.
+   */
+  skipRemember?: string[]
+  /**
    * Lowest-precedence takeover fallbacks (below remembered options and startMode), such as
    * same-harness mode/thought_level carryover or Bot chat level defaults.
    */
@@ -1945,6 +1950,9 @@ function carryOf(value: unknown): { carry?: PendingCarry } {
         ),
       )
     : null
+  const skipRemember = Array.isArray(value.skipRemember)
+    ? value.skipRemember.filter((item): item is string => isString(item) && item !== '')
+    : null
   const maxRank =
     value.maxRank === 1 || value.maxRank === 2 || value.maxRank === 3 || value.maxRank === 4
       ? (value.maxRank as ModeRank)
@@ -1955,6 +1963,7 @@ function carryOf(value: unknown): { carry?: PendingCarry } {
       fromTurn: value.fromTurn,
       ...(value.summarize === true ? { summarize: true } : {}),
       ...(values && Object.keys(values).length > 0 ? { values } : {}),
+      ...(skipRemember && skipRemember.length > 0 ? { skipRemember } : {}),
       ...(fallbackValues && Object.keys(fallbackValues).length > 0 ? { fallbackValues } : {}),
       ...(maxRank !== undefined ? { maxRank } : {}),
     },

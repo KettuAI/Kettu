@@ -1149,7 +1149,7 @@ import {
 import {
   enforceTakeoverModeAfterApply,
   prepareTakeoverModeGuard,
-  sameAgentProviderHandoffModeValues,
+  resolveSameAgentHandoffValues,
   sameHarnessTakeoverFallback,
   type HandoffModeDeps,
   type TakeoverModeGuardState,
@@ -24492,6 +24492,14 @@ export class SessionManager {
       const modeIds = this.modeOptionIdsOf(record.agentId, config)
       skipRemember = new Set<string>()
       const explicitCarryValues = effectiveCarry.values ?? {}
+      const carrySkipRemember = new Set(effectiveCarry.skipRemember ?? [])
+      const hasExplicitCarryMode = Object.keys(explicitCarryValues).some(
+        (key) => key === 'mode' || key === SYNTHETIC_MODE_ID || modeIds.has(key),
+      )
+      const skipCarryMode =
+        carrySkipRemember.has('mode') ||
+        carrySkipRemember.has(SYNTHETIC_MODE_ID) ||
+        [...modeIds].some((id) => carrySkipRemember.has(id))
       const blockModeRemember =
         effectiveCarry.maxRank !== undefined ||
         targetMode !== undefined ||
@@ -24502,7 +24510,10 @@ export class SessionManager {
         (record.origin === 'bot_main' && !record.botModeChosen)
       for (const key of Object.keys(values)) {
         const isModeKey = key === 'mode' || key === SYNTHETIC_MODE_ID || modeIds.has(key)
-        if ((isModeKey && blockModeRemember) || !(key in explicitCarryValues)) {
+        const explicitlyChosen = isModeKey
+          ? hasExplicitCarryMode && !skipCarryMode
+          : key in explicitCarryValues && !carrySkipRemember.has(key)
+        if ((isModeKey && blockModeRemember) || !explicitlyChosen) {
           skipRemember.add(key)
         }
       }
@@ -26661,20 +26672,17 @@ export class SessionManager {
       const isRoleHandoff = roleTransition !== undefined
       const prevConfig = live.thread.session.config
       const prevRecordConfig = record.config
-      const prevConfigValues: Record<string, string | boolean> =
-        from === agentId && provider === undefined
-          ? prevConfig.length > 0
-            ? Object.fromEntries(prevConfig.map((option) => [option.id, option.value]))
-            : { ...(prevRecordConfig ?? {}) }
-          : from === agentId
-            ? sameAgentProviderHandoffModeValues(
-                this.handoffModeDeps(),
-                live,
-                from,
-                prevConfig,
-                prevRecordConfig,
-              )
-            : {}
+      const { effectiveValues: initialEffectiveValues, skipRemember: carrySkipRemember } =
+        resolveSameAgentHandoffValues({
+          deps: this.handoffModeDeps(),
+          live,
+          from,
+          agentId,
+          provider,
+          prevConfig,
+          prevRecordConfig,
+          values,
+        })
       const fallbackValues = sameHarnessTakeoverFallback(
         this.handoffModeDeps(),
         live,
@@ -26683,8 +26691,7 @@ export class SessionManager {
         prevConfig,
         prevRecordConfig,
       )
-      let effectiveValues: Record<string, string | boolean> =
-        from === agentId ? { ...prevConfigValues, ...values } : { ...values }
+      let effectiveValues: Record<string, string | boolean> = initialEffectiveValues
       await this.closeAll(this.descendants(live.id, 'subagent'), true)
       assertOwned()
       await this.letGo(live)
@@ -26830,6 +26837,7 @@ export class SessionManager {
         fromTurn,
         ...(summarize ? { summarize: true } : {}),
         ...(Object.keys(effectiveValues).length > 0 ? { values: effectiveValues } : {}),
+        ...(carrySkipRemember.length > 0 ? { skipRemember: carrySkipRemember } : {}),
         ...(Object.keys(fallbackValues).length > 0 ? { fallbackValues } : {}),
         ...(maxRank !== undefined ? { maxRank } : {}),
       }
