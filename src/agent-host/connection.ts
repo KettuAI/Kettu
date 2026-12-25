@@ -734,6 +734,11 @@ export interface SessionOptions {
   /** Plugin folders Kettu adds, for an agent that loads local plugins. */
   localPlugins?: readonly string[]
   /**
+   * Skill folders Kettu linked into the user's own skill folders for the terminal, which this
+   * session's project is not to get: Claude Code and Codex turn them off for the session.
+   */
+  skillsOff?: readonly string[]
+  /**
    * The session's Bot takes nothing the user installed on the computer: the agent leaves out the
    * skills and servers of the user's own configuration, as far as its harness can. The project's
    * own stay.

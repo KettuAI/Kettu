@@ -854,6 +854,7 @@ import {
 import { SessionEntryMap } from './sessions/entry-map'
 import {
   type SessionTimings,
+  type CommandSession,
   type SessionManagerDeps,
   SESSION_TIMINGS,
   type MemoryWritten,
@@ -1772,6 +1773,7 @@ export class SessionManager {
         this.recordCachedCommands(agentId, commands, folderKey, options),
       withToolSkillsForRecord: (record, commands) => this.withToolSkillsForRecord(record, commands),
       skillGenOf: (agentId) => this.skillGenOf(agentId),
+      projectOwnerOf: (projectPath) => this.projectOwnerOf(projectPath),
       removeUnlisted: (sessionId, runtime, acpSessionId) =>
         this.removeUnlisted(sessionId, runtime, acpSessionId),
     })
@@ -19923,16 +19925,20 @@ export class SessionManager {
 
   /**
    * The Marketplace's servers, their keys or its skills changed: the prepared sessions of each agent
-   * for which `changed` holds started with the old ones. Open sessions keep theirs.
+   * for which `changed` holds started with the old ones. Open sessions keep theirs, except those
+   * for which `switched` holds: their project's switch was used, and they take it by themselves.
    */
-  libraryChanged(changed: (agentId: AgentId) => boolean): void {
+  libraryChanged(
+    changed: (agentId: AgentId) => boolean,
+    switched?: (record: SessionRecord) => boolean,
+  ): void {
     const agentIds = new Set<AgentId>([
       ...[...this.live.values()].map((live) => live.record.agentId),
       ...[...this.commandProbeCache.values()].map((entry) => entry.agentId),
       ...(typeof this.deps.agents.ids === 'function' ? this.deps.agents.ids() : []),
     ])
     for (const agentId of agentIds) if (changed(agentId)) this.configChanged(agentId)
-    this.libraryChanges.changed()
+    this.libraryChanges.changed(switched)
   }
 
   /** The user goes on with the old extensions: this change is not mentioned again. */
@@ -25766,7 +25772,7 @@ export class SessionManager {
    */
   private async commandContent(
     agentId: AgentId,
-    record: Pick<SessionRecord, 'commandTools' | 'bot' | 'startedBy' | 'parentId'> | null,
+    record: (CommandSession & Pick<SessionRecord, 'commandTools'>) | null,
     own: readonly SlashCommand[],
     content: UserContent[],
   ): Promise<{ content: UserContent[]; fresh: CommandNeeds | null; run: CommandRun | null }> {

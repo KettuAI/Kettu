@@ -193,8 +193,9 @@ import {
   type McpSpec,
   type McpValue,
 } from '@shared/marketplace'
-import { MAX_MCP_PROJECTS, MAX_TOOLS_OFF, type McpProjects } from '@shared/mcp-insight'
+import { MAX_TOOLS_OFF } from '@shared/mcp-insight'
 import { PLUGIN_NAME, pluginItem } from '@shared/plugins'
+import { withProjects } from '@shared/project-scope'
 import { addressKey, isPort, MAX_OWN_ADDRESSES, parseDirectAddress } from '@shared/remote/address'
 import { checkListen, readListen } from '@shared/remote/listen'
 import type { DirectAddress } from '@shared/remote/protocol'
@@ -234,6 +235,7 @@ import {
 } from '../agent-host/scratch'
 import { parseProjectsFile } from '../agent-host/storage'
 import { readJsonFile } from './json-file'
+import { parseProjects } from './settings-projects-schema'
 import { isRetiredHarness } from '@shared/agents'
 import {
   AUTO_AGENT_HARNESSES,
@@ -1660,9 +1662,7 @@ function parseMarketServer(raw: unknown, path: string, strict: boolean): MarketS
     raw.toolsOff === undefined ? undefined : parseToolsOff(raw.toolsOff, `${path}.toolsOff`)
   if (typeof toolsOff === 'string') return toolsOff
   const projects =
-    raw.projects === undefined
-      ? undefined
-      : parseMcpProjects(raw.projects, `${path}.projects`, strict)
+    raw.projects === undefined ? undefined : parseProjects(raw.projects, `${path}.projects`, strict)
   if (typeof projects === 'string') return projects
   const terminalProblem =
     raw.terminal === undefined ? null : isBoolean(raw.terminal, `${path}.terminal`)
@@ -1696,29 +1696,6 @@ function parseToolsOff(raw: unknown, path: string): string[] | string {
     }
   }
   return [...new Set(raw as string[])]
-}
-
-/** Which projects a server goes to, by their absolute paths. */
-function parseMcpProjects(raw: unknown, path: string, strict: boolean): McpProjects | string {
-  if (!isRecord(raw)) return `"${path}" must be an object`
-  const extra = extraKey(raw, ['mode', 'paths'], path, strict)
-  if (extra) return extra
-  const problem = oneOf('only', 'except')(raw.mode, `${path}.mode`)
-  if (problem) return problem
-  const { paths } = raw
-  if (!Array.isArray(paths) || paths.length > MAX_MCP_PROJECTS) {
-    return `"${path}.paths" must be a list of at most ${MAX_MCP_PROJECTS} folders`
-  }
-  for (const item of paths) {
-    if (
-      typeof item !== 'string' ||
-      item.length > MAX_PATH_LENGTH ||
-      !isAbsolutePath(item, process.platform)
-    ) {
-      return `"${path}.paths" must hold absolute folder paths`
-    }
-  }
-  return { mode: raw.mode as McpProjects['mode'], paths: [...new Set(paths as string[])] }
 }
 
 /** How a server runs, or why it is not that; a file drops what it does not know. */
@@ -1816,6 +1793,7 @@ function parseMarketSkill(raw: unknown, path: string, strict: boolean): MarketSk
     'version',
     'agents',
     'on',
+    'projects',
     'copy',
   ]
   const extra = extraKey(raw, allowed, path, strict)
@@ -1871,6 +1849,9 @@ function parseMarketSkill(raw: unknown, path: string, strict: boolean): MarketSk
   if (typeof served === 'string') return served
   const onProblem = isBoolean(on, `${path}.on`)
   if (onProblem) return onProblem
+  const projects =
+    raw.projects === undefined ? undefined : parseProjects(raw.projects, `${path}.projects`, strict)
+  if (typeof projects === 'string') return projects
   // It names a folder on the host.
   const copied = from === 'local' && typeof copy === 'string' && SKILL_COPY.test(copy)
   if (copy !== undefined && !copied && strict) return `"${path}.copy" is not a skill's copy`
@@ -1884,6 +1865,7 @@ function parseMarketSkill(raw: unknown, path: string, strict: boolean): MarketSk
     version: version as string | null,
     agents: served.agents,
     on: on as boolean,
+    ...(projects ? { projects } : {}),
     ...(copied ? { copy } : {}),
   }
 }
@@ -2710,13 +2692,13 @@ export function effectiveDirect(
   return held && !direct.enabled ? { ...direct, enabled: true } : direct
 }
 
+type MarketItem = Pick<MarketServer | MarketSkill, 'id' | 'name' | 'on' | 'agents' | 'projects'>
+
 /**
  * The list a patch leaves, unless it is the plugin service's own: an item a plugin brought stays,
- * none is added, and only its switch and agents take what the patch says.
+ * none is added, and only its switch, agents and projects take what the patch says.
  */
-function settledPluginItems<
-  T extends { id: string; name: string; on: boolean; agents: 'all' | AgentId[] },
->(list: readonly T[], next: readonly T[]): T[] {
+function settledPluginItems<T extends MarketItem>(list: readonly T[], next: readonly T[]): T[] {
   const dropped = list.find(
     (item) => pluginItem(item.id) !== null && !next.some((other) => other.id === item.id),
   )
@@ -2725,7 +2707,7 @@ function settledPluginItems<
     if (pluginItem(item.id) === null) return item
     const before = list.find((other) => other.id === item.id)
     if (!before) throw new SettingsError(t('settings.pluginItemAdded', { name: item.name }))
-    return { ...before, on: item.on, agents: item.agents }
+    return withProjects({ ...before, on: item.on, agents: item.agents }, item.projects ?? null)
   })
 }
 
@@ -2749,7 +2731,7 @@ function settledCopies(list: readonly MarketSkill[], next: readonly MarketSkill[
  * A kept list with an edit applied; throws when it would then repeat a name or run past `max`,
  * or, unless it is the plugin service's own, drop or add an item a plugin brought.
  */
-function editedList<T extends { id: string; name: string; on: boolean; agents: 'all' | AgentId[] }>(
+function editedList<T extends MarketItem>(
   list: readonly T[],
   edit: ListEdit<T>,
   max: number,
@@ -2784,8 +2766,8 @@ function editedList<T extends { id: string; name: string; on: boolean; agents: '
  * background and direct connections stay on while remote access is. Throws a `SettingsError`
  * when an edit of the servers or skills would leave two with one name, or drop or add an item a
  * plugin brought, which only the plugin service's own patch (`plugins`) may do; any other patch
- * changes such an item's switch and agents alone. Only the skill service's own patch (`copies`)
- * changes which copy a kept skill's files are in.
+ * changes such an item's switch, agents and projects alone. Only the skill service's own patch
+ * (`copies`) changes which copy a kept skill's files are in.
  */
 export function mergeSettings(
   current: SettingsFile,
