@@ -1292,6 +1292,17 @@ export function normalizeCustomProxyUrl(raw: string): string {
   return trimmed.endsWith('/') ? trimmed.slice(0, -1) : trimmed
 }
 
+/**
+ * Whether a saved custom proxy URL is unusable (malformed or includes a path, query, or fragment)
+ * and must be ignored at runtime rather than exported or applied.
+ */
+export function isUnusableSavedCustomProxyUrl(raw: string): boolean {
+  const issue = checkCustomProxyUrl(raw)
+  return (
+    issue === 'invalid' || issue === 'path-query-fragment' || hasProxyUrlPathQueryOrFragment(raw)
+  )
+}
+
 /** 判断代理配置是否为带用户名或密码的自定义 SOCKS 代理。 */
 export function hasUnsupportedSocksProxyCredentials(proxy: ProxySettings): boolean {
   return proxy.mode === 'custom' && checkCustomProxyUrl(proxy.url) === 'socks-credentials'

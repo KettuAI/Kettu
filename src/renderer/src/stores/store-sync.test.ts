@@ -35074,6 +35074,190 @@ describe('renderer store async synchronization races', { timeout: 20_000 }, () =
       expect(localStorage.getItem(`side-draft:${sid}`)).toBeNull()
     })
 
+    it('preserves the latest persisted side draft when quoting from another clean tab without clobbering active typing (#11507)', async () => {
+      vi.resetModules()
+      localStorage.clear()
+      const sid = 'sess-side-quote-crosstab'
+
+      // Tab B loads with an older persisted draft ("version 1"), now clean on disk.
+      localStorage.setItem(`side-draft:${sid}`, JSON.stringify({ text: 'version 1', quote: null }))
+      const tabB = await import('./side-chat')
+      expect(tabB.sideDraft(sid).text).toBe('version 1')
+
+      // Tab A writes a newer draft ("version 2") to shared localStorage.
+      localStorage.setItem(`side-draft:${sid}`, JSON.stringify({ text: 'version 2', quote: null }))
+
+      // Tab B quotes a passage without editing text first: must read latest disk draft before merging.
+      tabB.openSideChat(sid, 'selected passage')
+      tabB.flushSideDrafts()
+
+      const persistedAfterQuote = JSON.parse(localStorage.getItem(`side-draft:${sid}`)!) as {
+        text: string
+        quote: string | null
+      }
+      expect(persistedAfterQuote.text).toBe('version 2')
+      expect(persistedAfterQuote.quote).toBe('selected passage')
+
+      // Clean Tab B also syncs when another tab saves and fires a storage event.
+      localStorage.setItem(
+        `side-draft:${sid}`,
+        JSON.stringify({ text: 'version 3 from A', quote: null }),
+      )
+      tabB.handleSideDraftStorageChange(`side-draft:${sid}`)
+      expect(tabB.sideDraft(sid)).toMatchObject({ text: 'version 3 from A', quote: null })
+
+      // While Tab B has unsaved typing in flight (dirty), an incoming storage event from Tab A must not clobber it.
+      tabB.setSideDraft(sid, { text: 'typing in B' })
+      localStorage.setItem(
+        `side-draft:${sid}`,
+        JSON.stringify({ text: 'typing in A', quote: null }),
+      )
+      tabB.handleSideDraftStorageChange(`side-draft:${sid}`)
+      expect(tabB.sideDraft(sid).text).toBe('typing in B')
+
+      // Flushing Tab B keeps Tab B's text, and a delayed stale storage event does not revert it.
+      tabB.flushSideDrafts()
+      tabB.handleSideDraftStorageChange(`side-draft:${sid}`)
+      expect(tabB.sideDraft(sid).text).toBe('typing in B')
+
+      // Initially empty clean Tab B preserves Tab A's saved question when quoting.
+      const emptySid = 'sess-side-quote-empty-b'
+      expect(tabB.sideDraft(emptySid).text).toBe('')
+      localStorage.setItem(
+        `side-draft:${emptySid}`,
+        JSON.stringify({ text: 'saved in A', quote: null }),
+      )
+      tabB.openSideChat(emptySid, 'passage from B')
+      tabB.flushSideDrafts()
+      expect(JSON.parse(localStorage.getItem(`side-draft:${emptySid}`)!)).toMatchObject({
+        text: 'saved in A',
+        quote: 'passage from B',
+      })
+
+      tabB.clearSideChatSession(sid)
+      tabB.clearSideChatSession(emptySid)
+    })
+
+    it('deduplicates synthesized draft image thumbs, drops thumbs before images over cap, and flags unsaved images (#11499)', async () => {
+      vi.resetModules()
+      localStorage.clear()
+      const sid = 'sess-side-img-cap'
+      const data140k = 'A'.repeat(140_000)
+
+      // 1. 140k base64 image with blob: thumb persists, restores with synthesized data: thumb,
+      // and stays persisted after a subsequent text edit without duplicating thumb + data.
+      const side1 = await import('./side-chat')
+      side1.setSideDraft(sid, {
+        text: 'initial question',
+        images: [
+          {
+            key: 'si-140k',
+            name: 'shot.png',
+            status: 'ready',
+            mimeType: 'image/png',
+            size: 105_000,
+            thumb: 'blob:ephemeral-140k',
+            pixels: { width: 800, height: 600 },
+            scaled: null,
+            data: data140k,
+            blob: null,
+            error: null,
+          },
+        ],
+      })
+      side1.flushSideDrafts()
+      expect(localStorage.getItem(`side-draft:${sid}`)).not.toBeNull()
+
+      vi.resetModules()
+      const side2 = await import('./side-chat')
+      const restored = side2.sideDraft(sid)
+      expect(restored.images).toHaveLength(1)
+      expect(restored.images[0]?.thumb).toBe(`data:image/png;base64,${data140k}`)
+
+      // Edit one character and flush: image must NOT be dropped from persistence.
+      side2.setSideDraft(sid, { text: 'initial question!' })
+      side2.flushSideDrafts()
+      const rawAfterEdit = localStorage.getItem(`side-draft:${sid}`)
+      expect(rawAfterEdit).not.toBeNull()
+      const parsedAfterEdit = JSON.parse(rawAfterEdit!) as {
+        text: string
+        images?: Array<{ thumb: string | null; data: string | null }>
+      }
+      expect(parsedAfterEdit.text).toBe('initial question!')
+      expect(parsedAfterEdit.images).toHaveLength(1)
+      expect(parsedAfterEdit.images?.[0]?.thumb).toBeNull()
+      expect(parsedAfterEdit.images?.[0]?.data).toBe(data140k)
+      expect(side2.useSideChatStore.getState().draftImagesNotSaved[sid]).toBeFalsy()
+
+      // 2. When a distinct thumbnail pushes total bytes past 512 KB, drop thumb first and keep the image.
+      const data220k = 'B'.repeat(220_000)
+      const distinctThumb60k = `data:image/webp;base64,${'C'.repeat(60_000)}`
+      side2.setSideDraft(sid, {
+        text: 'thumb pushes over cap',
+        images: [
+          {
+            key: 'si-220k',
+            name: 'medium.png',
+            status: 'ready',
+            mimeType: 'image/png',
+            size: 165_000,
+            thumb: distinctThumb60k,
+            pixels: { width: 1000, height: 800 },
+            scaled: null,
+            data: data220k,
+            blob: null,
+            error: null,
+          },
+        ],
+      })
+      side2.flushSideDrafts()
+      const rawThumbDropped = JSON.parse(localStorage.getItem(`side-draft:${sid}`)!) as {
+        images?: Array<{ thumb: string | null; data: string | null }>
+      }
+      expect(rawThumbDropped.images).toHaveLength(1)
+      expect(rawThumbDropped.images?.[0]?.thumb).toBeNull()
+      expect(rawThumbDropped.images?.[0]?.data).toBe(data220k)
+      expect(side2.useSideChatStore.getState().draftImagesNotSaved[sid]).toBeFalsy()
+
+      // 3. When image bytes themselves exceed 512 KB even without thumb, keep text only on disk,
+      // keep image in memory, and flag draftImagesNotSaved so the UI informs the user.
+      const data300k = 'D'.repeat(300_000)
+      side2.setSideDraft(sid, {
+        text: 'oversized image text',
+        images: [
+          {
+            key: 'si-300k',
+            name: 'huge.png',
+            status: 'ready',
+            mimeType: 'image/png',
+            size: 225_000,
+            thumb: `data:image/webp;base64,${'E'.repeat(1_000)}`,
+            pixels: { width: 1600, height: 1200 },
+            scaled: null,
+            data: data300k,
+            blob: null,
+            error: null,
+          },
+        ],
+      })
+      side2.flushSideDrafts()
+      const rawFallback = JSON.parse(localStorage.getItem(`side-draft:${sid}`)!) as {
+        text: string
+        images?: unknown[]
+      }
+      expect(rawFallback.text).toBe('oversized image text')
+      expect(rawFallback.images).toBeUndefined()
+      expect(side2.sideDraft(sid).images).toHaveLength(1)
+      expect(side2.useSideChatStore.getState().draftImagesNotSaved[sid]).toBe(true)
+
+      // Removing the oversized image clears the unsaved-images flag.
+      side2.removeSideImage(sid, 'si-300k')
+      side2.flushSideDrafts()
+      expect(side2.useSideChatStore.getState().draftImagesNotSaved[sid]).toBeFalsy()
+
+      side2.clearSideChatSession(sid)
+    })
+
     it('flushes debounced composer drafts when the document becomes hidden before exit', async () => {
       vi.resetModules()
       localStorage.clear()

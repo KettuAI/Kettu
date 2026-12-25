@@ -78,7 +78,7 @@ function stepHasEffect(tray: HTMLElement, step: number): boolean {
     case 8:
       return (
         tray.querySelector(
-          ".kettu-tray-link--ran .ks-ran__effort, .kettu-tray-quota:not([data-alert]), .kettu-tray-context:not([data-level='high'], [data-level='full']) > .kettu-tray-meter__percent",
+          ".kettu-tray-link--ran, .kettu-tray-quota:not([data-alert]), .kettu-tray-context:not([data-level='high'], [data-level='full']) > .kettu-tray-meter__percent",
         ) !== null
       )
     default:

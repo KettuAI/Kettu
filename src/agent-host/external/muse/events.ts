@@ -85,7 +85,7 @@ export function eventSession(event: Json): string | null {
 function remotePath(value: unknown): string | null {
   const given = text(value)?.trim()
   if (!given) return null
-  let path = given.replace(/^file:\/\//, '')
+  let path = given.replace(/^(?:file|sandbox):\/\//, '')
   path = path.replace(/^\/home\/hatch\//, '')
   if (/^[a-z][a-z0-9+.-]*:/i.test(path) || path.startsWith('/')) return null
   return path.split('/').some((part) => part === '..' || part === '') ? null : path
@@ -100,6 +100,7 @@ export function eventFiles(event: Json): ExternalFile[] {
     ...list(payload.resources),
     ...list(data.images).map((item): Json => ({ kind: 'image', ...item })),
     ...list(data.files),
+    ...list(data.videos),
     ...[data.image].flatMap((item): Json[] =>
       list([item]).map((one) => ({ kind: 'image', ...one })),
     ),
@@ -139,25 +140,36 @@ function eventId(event: Json): string {
 function isAside(payload: Json): boolean {
   if (payload.stream_lane === 'subagent' || payload.transcript_surface === 'subagent') return true
   // A reply under a message is a remark in the app, unless the conversation is a thread itself.
-  return payload.reply_to_message_id != null && payload.is_thread !== true
+  return payload.reply_to_message_id != null && payload.is_thread !== true && !isUnasked(payload)
+}
+
+/**
+ * Whether the assistant wrote it by itself, such as what a scheduled task found: Muse has it reply
+ * to the run it came from rather than to a message.
+ */
+function isUnasked(payload: Json): boolean {
+  const metadata = metadataOf(payload)
+  if (metadata.proactive === true) return true
+  const replied = text(payload.reply_to_message_id)
+  return replied !== null && replied === text(metadata.root_message_execution_id)
 }
 
 /** The messages in `events`, the oldest first, and whether the last one is still answered. */
 export function readEvents(events: readonly Json[]): ExternalRead {
   const ordered = [...events].sort((a, b) => seqOf(a) - seqOf(b))
   const messages: ExternalMessage[] = []
-  let files: ExternalFile[] = []
   // Null until the user's last message is in sight: an older one may lie before these events.
   let working: boolean | null = null
   for (const event of ordered) {
     const payload = record(event.payload)
     const name = event.event_name
-    const at = time(event.created_at) ?? time(payload.created_at) ?? time(event.timestamp)
+    const at = [event.occurred_at_ms, event.created_at, payload.created_at, event.timestamp]
+      .map(time)
+      .reduce((first, value) => first ?? value)
     if (name === 'message.user') {
       const words = eventText(event).replace(UPLOADED, '')
       const ref = text(payload.request_id) ?? text(payload.client_message_id)
       const own = eventFiles(event)
-      files = []
       working = true
       if (words.trim() || own.length > 0) {
         messages.push({ id: eventId(event), at, kind: 'user', text: words, files: own, ref })
@@ -165,7 +177,11 @@ export function readEvents(events: readonly Json[]): ExternalRead {
       continue
     }
     if (name === 'delta.presentation') {
-      files.push(...eventFiles(event))
+      // It comes before or after the words it belongs to, so it is a message of its own.
+      const files = eventFiles(event)
+      if (files.length === 0) continue
+      const shown = { text: '', files, streaming: false, proactive: isUnasked(payload) }
+      messages.push({ id: eventId(event), at, kind: 'agent', ...shown })
       continue
     }
     if (name !== 'message.assistant' || isAside(payload)) continue
@@ -176,9 +192,8 @@ export function readEvents(events: readonly Json[]): ExternalRead {
       continue
     }
     const streaming = isStreaming(event, payload)
-    const proactive = metadataOf(payload).proactive === true
-    const own = [...files, ...eventFiles(event)]
-    files = []
+    const proactive = isUnasked(payload)
+    const own = eventFiles(event)
     if (!words.trim() && own.length === 0) {
       if (streaming) working = true
       continue

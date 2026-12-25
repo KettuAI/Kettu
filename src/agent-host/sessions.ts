@@ -50,6 +50,7 @@ import {
   rememberedEffortForModelSwitch,
   rememberMetaFor,
   restoreBaseThoughtLevel,
+  type ProviderSwitchEffort,
 } from './sessions/remembered-efforts'
 import { isSpeedOption, modelHasNoSpeeds } from '@shared/speed-option'
 import { isBotRoutineTitle } from '@shared/prompt-headers'
@@ -26087,7 +26088,8 @@ export class SessionManager {
       delete live.record.cache
       live.lastCacheSample = null
     }
-    const nextConfig = provider ? await this.providerEfforts.switched(live, provider) : undefined
+    const switched = provider ? await this.providerEfforts.switched(live, provider) : undefined
+    const nextConfig = switched?.config
     const modelChanged = prevPid !== nextPid || prev?.model !== provider?.model
     if (modelChanged) {
       live.contextRevision++
@@ -26140,7 +26142,11 @@ export class SessionManager {
             live.id,
             modelOpt.id,
             provider.model,
-            { remember: false, fromPendingSwitch: true },
+            {
+              remember: false,
+              fromPendingSwitch: true,
+              providerSwitchEffort: switched?.effort,
+            },
           ).then(
             () => true,
             () => false,
@@ -39227,6 +39233,7 @@ export class SessionManager {
       remember: boolean
       fromBotLevel?: boolean
       fromPendingSwitch?: boolean
+      providerSwitchEffort?: ProviderSwitchEffort
       /** A turn is open but its prompt has not gone out, so the agent itself is idle. */
       beforePrompt?: true
       /** The owner picked it, for what they write themselves. */
@@ -39616,7 +39623,9 @@ export class SessionManager {
               // A model its agent process did not list when it attached is new to that process.
               if (!this.listedAfterAttach(live, option, effectiveValue)) throw error
               live = await this.attachAgain(live)
-              config = await live.connection!.setConfigOption(
+              if (!live.connection) return
+              connection = live.connection
+              config = await connection.setConfigOption(
                 live.record.acpSessionId,
                 optionId,
                 effectiveValue,
@@ -39643,6 +39652,7 @@ export class SessionManager {
               modelBefore,
               modelAfter: modelAfterRaw,
               eligible: opts.remember && this.shouldRememberOption(live, option),
+              providerSwitchEffort: opts.providerSwitchEffort,
               isCurrent: () => this.live.get(sessionId) === live,
               onWarn: (msg) => this.deps.diagnostics.log('warn', msg),
               onNotice: (entry) => this.emitNotice(live, entry),

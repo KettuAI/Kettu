@@ -16,14 +16,19 @@ export async function signInToMuse(options: {
   program: string
   folder: string
   env: Env
+  /** The browser to open; without one mused picks the first it finds. */
+  browser: string | null
   spawn: HostedSpawn
   signal: AbortSignal
 }): Promise<void> {
-  const { program, folder, env, spawn, signal } = options
+  const { program, folder, env, browser, spawn, signal } = options
   signal.throwIfAborted()
   const child = spawn({
     command: program,
-    args: ['--json', 'login', '--no-attach', '--timeout', String(SIGN_IN_SECONDS)],
+    args: [
+      ...['--json', 'login', '--no-attach', '--timeout', String(SIGN_IN_SECONDS)],
+      ...(browser ? ['--browser', browser] : []),
+    ],
     env: musedEnv(env, folder),
     signal,
   })

@@ -44,10 +44,12 @@ import {
 import { port, type Point } from '@shared/diagram/ports'
 import {
   constrainAxis,
+  dominantAxis,
   marqueeRect,
   selectInMarquee,
   snapBox,
   unionBoxes,
+  type SnapAxis,
   type SpaceBox,
 } from '@shared/space-geometry'
 import { Icon } from '@renderer/components/affect/app-shell'
@@ -384,29 +386,25 @@ export function DiagramStage({
   }
 
   /** Restores direct-DOM transforms & edge paths mutated during a live drag. */
-  const restoreMoveDom = useCallback(
-    (g: Extract<Gesture, { kind: 'move' }>, keepForCommit: boolean) => {
-      if (dragRafRef.current) {
-        cancelAnimationFrame(dragRafRef.current)
-        dragRafRef.current = 0
-      }
-      pendingDragRef.current = null
-      delete rootRef.current?.dataset.dragging
-      setSvgTransforms(g.nodeEls, null)
-      renderGuides(guidesRef.current, [])
-      for (const key of g.touchedEdges) {
-        const cache = g.edgeDom.get(key)
-        if (!cache) continue
-        if (!keepForCommit) {
-          cache.lineEl?.setAttribute('d', cache.origLine)
-          cache.hitEl?.setAttribute('d', cache.origLine)
-          if (cache.headEl) cache.headEl.setAttribute('d', cache.origHeads)
-        }
-        if (cache.labelEl) cache.labelEl.removeAttribute('transform')
-      }
-    },
-    [],
-  )
+  const restoreMoveDom = useCallback((g: Extract<Gesture, { kind: 'move' }>) => {
+    if (dragRafRef.current) {
+      cancelAnimationFrame(dragRafRef.current)
+      dragRafRef.current = 0
+    }
+    pendingDragRef.current = null
+    delete rootRef.current?.dataset.dragging
+    setSvgTransforms(g.nodeEls, null)
+    renderGuides(guidesRef.current, [])
+    for (const key of g.touchedEdges) {
+      const cache = g.edgeDom.get(key)
+      if (!cache) continue
+      cache.lineEl?.setAttribute('d', cache.origLine)
+      cache.hitEl?.setAttribute('d', cache.origLine)
+      if (cache.headEl) cache.headEl.setAttribute('d', cache.origHeads)
+      if (cache.labelEl) cache.labelEl.removeAttribute('transform')
+    }
+    g.touchedEdges.clear()
+  }, [])
 
   /** Cancels any active pointer gesture cleanly (e.g. Escape key or pointercancel). */
   const cancelGesture = useCallback(() => {
@@ -414,7 +412,7 @@ export function DiagramStage({
     if (!g) return
     gestureRef.current = null
     delete rootRef.current?.dataset.panning
-    if (g.kind === 'move') restoreMoveDom(g, false)
+    if (g.kind === 'move') restoreMoveDom(g)
     if (g.kind === 'marquee') onSelectNodes(g.prior)
     if (g.kind === 'pan' && g.marks) area?.onMove(null)
     setMarqueeBox(null)
@@ -890,7 +888,9 @@ export function DiagramStage({
         if (!cur || cur.kind !== 'move' || !pt) return
         let dx = (pt.clientX - cur.sx) / activeCamera.z
         let dy = (pt.clientY - cur.sy) / activeCamera.z
+        let snapAxis: SnapAxis = 'both'
         if (pt.shiftKey) {
+          snapAxis = dominantAxis(dx, dy)
           const locked = constrainAxis(dx, dy)
           dx = locked.x
           dy = locked.y
@@ -904,6 +904,7 @@ export function DiagramStage({
             },
             cur.staticBoxes,
             SNAP_SCREEN_PX / activeCamera.z,
+            { axis: snapAxis },
           )
           dx += snap.dx
           dy += snap.dy
@@ -1094,7 +1095,9 @@ export function DiagramStage({
         if (pt && camera) {
           let dx = (pt.clientX - g.sx) / camera.z
           let dy = (pt.clientY - g.sy) / camera.z
+          let snapAxis: SnapAxis = 'both'
           if (pt.shiftKey) {
+            snapAxis = dominantAxis(dx, dy)
             const locked = constrainAxis(dx, dy)
             dx = locked.x
             dy = locked.y
@@ -1104,6 +1107,7 @@ export function DiagramStage({
               { ...g.startBounds, x: g.startBounds.x + dx, y: g.startBounds.y + dy },
               g.staticBoxes,
               SNAP_SCREEN_PX / camera.z,
+              { axis: snapAxis },
             )
             dx += snap.dx
             dy += snap.dy
@@ -1111,7 +1115,7 @@ export function DiagramStage({
           g.dx = dx
           g.dy = dy
         }
-        restoreMoveDom(g, true)
+        restoreMoveDom(g)
         if (Math.round(g.dx) !== 0 || Math.round(g.dy) !== 0) {
           onMoveNodes(g.dragIds, g.dx, g.dy, g.duplicate)
         }

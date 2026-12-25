@@ -412,6 +412,21 @@ describe('SessionManager side-chat queue and steer', () => {
       () => claude.patchedSide()?.entries.every((entry) => entry.status === 'answered') === true,
     )
   })
+
+  it('records the actual answeredModel on completed follow-session side entries without mutating entry.model (#11481)', async () => {
+    const h = createHarness('codex')
+    const created = await h.sessions.create({ agentId: 'codex', projectPath: projectDir })
+    await h.sessions.watch(created.id, 'p1')
+
+    await h.sessions.sideAsk(created.id, 'Which model answered this?', null, null)
+    await until(() => h.calls.length === 1)
+    h.calls[0]!.resolve({ text: 'Answered by Model A.', synthetic: false, model: 'gpt-5' })
+    await until(() => h.patchedSide()?.entries[0]?.status === 'answered')
+
+    const entry = (await h.side(created.id))?.entries[0]
+    expect(entry?.model).toBeUndefined()
+    expect(entry?.answeredModel).toBe('gpt-5')
+  })
 })
 
 // Minimal valid 1x1 PNG bytes (with real PNG header signature for magic-byte verification).

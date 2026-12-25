@@ -153,6 +153,8 @@ export interface PreviewFile {
   projectPath: string
   /** Relative to the project's root, with `/`. */
   path: string
+  /** Optional Bot session ID authorizing reads from a Bot-granted root folder. */
+  sessionId?: string
 }
 
 export const PreviewFileContext = createContext<PreviewFile | null>(null)

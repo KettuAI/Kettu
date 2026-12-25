@@ -308,6 +308,42 @@ describe('proxy off mode and automatic ownRelay NO_PROXY bypass (#5159)', () => 
     ).toEqual({ PATH: '/usr/bin' })
   })
 
+  it('ignores invalid saved custom proxy URLs with path, query, or fragment instead of exporting them', () => {
+    const base: Env = {
+      PATH: '/usr/bin',
+      HTTP_PROXY: 'http://env-proxy:8080',
+      HTTPS_PROXY: 'http://env-proxy:8080',
+    }
+    for (const badUrl of [
+      'http://alice:s3cr3t@127.0.0.1:3128/path',
+      'http://127.0.0.1:3128?q=1',
+      'http://127.0.0.1:3128#frag',
+      'not-a-url',
+    ]) {
+      expect(
+        applyProxy(base, { mode: 'custom', url: badUrl, noProxy: '.internal' }, 'linux'),
+        badUrl,
+      ).toEqual({ PATH: '/usr/bin' })
+      expect(
+        applyAgentProxy(
+          base,
+          { mode: 'environment' },
+          { mode: 'custom', url: badUrl, noProxy: '.internal' },
+          'linux',
+        ),
+        badUrl,
+      ).toEqual({ PATH: '/usr/bin' })
+    }
+    // Single trailing slash remains valid and normalized.
+    const trailingSlash = applyProxy(
+      base,
+      { mode: 'custom', url: 'http://127.0.0.1:3128/', noProxy: '' },
+      'linux',
+    )
+    expect(trailingSlash.HTTP_PROXY).toBe('http://127.0.0.1:3128')
+    expect(trailingSlash.HTTPS_PROXY).toBe('http://127.0.0.1:3128')
+  })
+
   it('merges ownRelay host into NO_PROXY without duplicating or clobbering user entries', () => {
     const custom: ProxySettings = {
       mode: 'custom',
