@@ -989,7 +989,7 @@ export function documentExtensions({
       },
       heading: { levels: [1, 2, 3, 4, 5, 6] },
     }),
-    TableKit.configure({ table: { resizable: false } }),
+    TableKit.configure({ table: { resizable: false, renderWrapper: true } }),
     TaskList,
     TaskItem.configure({ nested: true }),
     DocumentImage.configure({

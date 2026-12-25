@@ -179,8 +179,25 @@ export async function readLastRequest(
 const MESSAGE_NEEDLES = ['"type":"user"', '"type":"assistant"']
 
 /**
+ * Default `CLAUDE_CODE_ENTRYPOINT` stamped by the TypeScript Agent SDK when Kettu leaves the
+ * variable unset (custom third-party endpoints / cloud backends) or in earlier Kettu builds.
+ */
+const KETTU_SDK_ENTRYPOINT = 'sdk-ts'
+
+/**
+ * Whether a Claude Code transcript or session-lock `entrypoint` belongs to Kettu itself: either
+ * Kettu's configured entrypoint (`own`, normally `kettu` or a user-supplied custom label) or the
+ * TypeScript Agent SDK default (`sdk-ts`). Other SDK clients such as `sdk-cli` or `sdk-py` are
+ * treated as external writers and holders. Another client that also uses `sdk-ts` cannot be
+ * distinguished by entrypoint alone and remains treated as own.
+ */
+function isOwnClaudeEntrypoint(entrypoint: string | null, own: string | null): boolean {
+  return entrypoint === KETTU_SDK_ENTRYPOINT || (own !== null && entrypoint === own)
+}
+
+/**
  * The last message of a transcript's main thread, read backwards from its end. `own` is the entry
- * point Kettu's own Claude Code runs under when it is not an SDK one; null when the transcript has
+ * point Kettu's own Claude Code runs under when it is not `sdk-ts`; null when the transcript has
  * no message or its writer is not recorded.
  */
 export async function readTail(
@@ -206,7 +223,7 @@ export async function readTail(
       const entrypoint = stringOr(json.entrypoint)
       found = {
         uuid,
-        outside: entrypoint !== null && !entrypoint.startsWith('sdk') && entrypoint !== own,
+        outside: entrypoint !== null && !isOwnClaudeEntrypoint(entrypoint, own),
       }
       return true
     },
@@ -339,7 +356,7 @@ export async function findHolder(
     if (typeof pid !== 'number' || !Number.isInteger(pid) || pid <= 0) continue
     if (ownPids?.has(pid)) continue
     const entrypoint = stringOr(entry.entrypoint)
-    if (entrypoint?.startsWith('sdk') || (own !== null && entrypoint === own)) continue
+    if (isOwnClaudeEntrypoint(entrypoint, own)) continue
     if (pid !== filePid && !isAlive(pid)) continue
     return { pid, entrypoint, busy: entry.status === 'busy' }
   }

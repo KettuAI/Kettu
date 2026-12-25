@@ -459,6 +459,34 @@ describe('Markdown 只读预览器安全白名单 HTMLBlock 净化与渲染 (#47
     expect(td.dataset.valign).toBe('middle')
     expect(root!.querySelectorAll('em')[0]!.textContent).toBe('高亮')
     expect(root!.querySelectorAll('code')[0]!.textContent).toBe('v1.0')
+
+    // HTML tables receive the same .tableWrapper scroll container as Markdown tables.
+    const wrappers = root!
+      .querySelectorAll('div')
+      .filter((el) => el.getAttribute('class') === 'tableWrapper')
+    expect(wrappers).toHaveLength(1)
+    expect(wrappers[0]!.childNodes).toHaveLength(1)
+    expect((wrappers[0]!.childNodes[0] as MockElement).tagName).toBe('TABLE')
+  })
+
+  it('wraps top-level HTML tables in .tableWrapper without double-wrapping nested tables or keeping untrusted class attributes', () => {
+    const doc = createMockDocument()
+    const html = [
+      '<table class="untrusted">',
+      '  <tr><td><img src="cat.png" alt="cat" /></td><td><table><tr><td>inner</td></tr></table></td></tr>',
+      '</table>',
+    ].join('\n')
+
+    const root = buildSafeHtmlBlock(html, new Map(), { doc }) as unknown as MockElement | null
+    expect(root).not.toBeNull()
+    const wrappers = root!
+      .querySelectorAll('div')
+      .filter((el) => el.getAttribute('class') === 'tableWrapper')
+    expect(wrappers).toHaveLength(1)
+    const tables = root!.querySelectorAll('table')
+    expect(tables).toHaveLength(2)
+    expect(tables[0]!.getAttribute('class')).toBeNull()
+    expect(tables[1]!.getAttribute('class')).toBeNull()
   })
 
   it('严格拦截 XSS 攻击载荷（script/iframe/object/embed/style/form/svg/on*/危险协议/伪造 data-*）', () => {

@@ -13,6 +13,8 @@ import {
   parseHostStatus,
   parseKnownHost,
   parseSshAddress,
+  parseSshManageAction,
+  sshStartupMode,
   sshTargetProblem,
   parseSshManageResult,
   parseSshPort,
@@ -552,6 +554,14 @@ describe('parseHostStatus', () => {
     })
     expect(connection({ state: 'offline', retrying: 'yes' })).toEqual({ state: 'offline' })
   })
+
+  it('keeps sshPaused on offline connections only for known pause reasons', () => {
+    expect(connection({ state: 'offline', sshPaused: 'idle' })).toEqual({
+      state: 'offline',
+      sshPaused: 'idle',
+    })
+    expect(connection({ state: 'offline', sshPaused: 'bogus' })).toEqual({ state: 'offline' })
+  })
 })
 
 describe('foldedHost', () => {
@@ -627,5 +637,46 @@ describe('parseSshManageResult', () => {
       detail: 'failed',
     })
     expect(parseSshManageResult({ ok: false, reason: 'not_a_reason' })).toBeNull()
+  })
+})
+
+describe('SSH startup mode parsing', () => {
+  const baseHost: KnownHost = {
+    id: '0123456789abcdef0123456789abcdef',
+    publicKey: 'AAAA',
+    name: 'Sandbox',
+    platform: 'linux',
+    version: '0.1.90',
+    addresses: [],
+    deviceName: 'Mac',
+    addedAt: 1,
+    lastOnlineAt: null,
+    removed: false,
+  }
+
+  it('parses optional startup on SshRoute and defaults omitted values to on_launch', () => {
+    expect(sshStartupMode(undefined)).toBe('on_launch')
+    expect(sshStartupMode({ startup: undefined })).toBe('on_launch')
+    for (const startup of ['on_launch', 'on_demand', 'manual'] as const) {
+      const ssh = { target: 'dev@sandbox', port: 47821, startup }
+      expect(parseKnownHost({ ...baseHost, ssh })?.ssh).toEqual(ssh)
+      expect(sshStartupMode(ssh)).toBe(startup)
+    }
+    expect(
+      parseKnownHost({ ...baseHost, ssh: { target: 'dev@sandbox', port: 47821, startup: 'auto' } }),
+    ).toBeNull()
+  })
+
+  it('parses startup SSH management actions and rejects invalid startup values', () => {
+    expect(parseSshManageAction({ kind: 'startup', startup: 'on_demand' })).toEqual({
+      kind: 'startup',
+      startup: 'on_demand',
+    })
+    expect(parseSshManageAction({ kind: 'startup', startup: 'manual' })).toEqual({
+      kind: 'startup',
+      startup: 'manual',
+    })
+    expect(parseSshManageAction({ kind: 'startup', startup: 'invalid' })).toBeNull()
+    expect(parseSshManageAction({ kind: 'startup' })).toBeNull()
   })
 })
