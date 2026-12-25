@@ -157,6 +157,7 @@ function startStepOf(message: unknown): string | null {
  */
 export class UtilityHostCore<ToChild, FromChild extends { type: string }> {
   private child: UtilityProcess | null = null
+  private failedInitChild: UtilityProcess | null = null
   private status: UtilityHostState = 'idle'
   private readonly policy = new RestartPolicy()
   private readonly clients = new Set<WebContents>()
@@ -441,6 +442,7 @@ export class UtilityHostCore<ToChild, FromChild extends { type: string }> {
     this.cleanStop = false
     this.renewing = false
     this.stuck = null
+    this.failedInitChild = null
     this.idleStopping = false
     this.restartAfterIdleStop = false
     this.status = 'starting'
@@ -475,8 +477,6 @@ export class UtilityHostCore<ToChild, FromChild extends { type: string }> {
         resolve()
       })
     })
-    child.postMessage(this.config.initMessage())
-    for (const message of this.config.startMessages?.() ?? []) child.postMessage(message)
     const now = this.now()
     const readyMs = this.config.readyTimeoutMs ?? READY_TIMEOUT_MS
     const maxStartMs = Math.max(readyMs, this.config.maxStartMs ?? MAX_START_MS)
@@ -485,6 +485,26 @@ export class UtilityHostCore<ToChild, FromChild extends { type: string }> {
     this.slowStart = false
     this.lastStartStep = null
     this.awaitReady(child, readyMs, false)
+    try {
+      const init = this.config.initMessage()
+      const startMessages = this.config.startMessages?.() ?? []
+      child.postMessage(init)
+      for (const message of startMessages) child.postMessage(message)
+    } catch (error) {
+      this.record('crash', 'init failed')
+      this.log.error('Could not initialize process', error)
+      if (this.child === child) {
+        this.failedInitChild = child
+        if (this.readyTimer) clearTimeout(this.readyTimer)
+        this.readyTimer = null
+        try {
+          child.kill()
+        } catch (killError) {
+          this.log.error('Could not kill process after failed initialization', killError)
+        }
+      }
+      return
+    }
   }
 
   private awaitReady(child: UtilityProcess, timeoutMs: number, ceiling: boolean): void {
@@ -512,7 +532,7 @@ export class UtilityHostCore<ToChild, FromChild extends { type: string }> {
   }
 
   private receive(child: UtilityProcess, message: unknown): void {
-    if (child !== this.child) return
+    if (child !== this.child || child === this.failedInitChild) return
     if (typeof message !== 'object' || message === null) return
     // Whatever its state, or a process that is stopping would hold back its last messages.
     const confirmed = flowAnswer(message)
@@ -592,6 +612,7 @@ export class UtilityHostCore<ToChild, FromChild extends { type: string }> {
 
   private handleExit(child: UtilityProcess, code: number): void {
     if (child !== this.child) return
+    if (this.failedInitChild === child) this.failedInitChild = null
     this.clearIdleTimer()
     if (this.readyTimer) clearTimeout(this.readyTimer)
     this.readyTimer = null

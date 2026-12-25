@@ -345,4 +345,73 @@ describe('ForkedHost', () => {
     expect(warnings[2]).toBe('after-long')
     expect(warnings[3]).toBe('final-progress')
   })
+
+  it('logs, kills the child, backs off, and fails when initMessage throws', async () => {
+    gate.open()
+    const errors: string[] = []
+    let initCalls = 0
+    makeHost({
+      log: {
+        debug() {},
+        info() {},
+        warn() {},
+        error(message: string) {
+          errors.push(message)
+        },
+      } as unknown as Logger,
+      initMessage: () => {
+        initCalls++
+        throw new Error('corrupt init snapshot')
+      },
+      timings: { readyMs: 500, stopMs: 2_000, killGraceMs: 500 },
+      policy: {
+        initialDelayMs: 40,
+        maxDelayMs: 40,
+        healthyAfterMs: 60_000,
+        maxCrashes: 2,
+        crashWindowMs: 60_000,
+      },
+    })
+
+    await expect(host.ready()).rejects.toThrow('exited too often')
+    expect(host.state).toBe('failed')
+    expect(initCalls).toBe(2)
+    expect(running()).toHaveLength(0)
+    expect(errors.some((line) => /init/i.test(line))).toBe(true)
+  })
+
+  it('recovers via backoff restart when startMessages throws once', async () => {
+    gate.open()
+    const errors: string[] = []
+    let attempts = 0
+    makeHost({
+      log: {
+        debug() {},
+        info() {},
+        warn() {},
+        error(message: string) {
+          errors.push(message)
+        },
+      } as unknown as Logger,
+      startMessages: () => {
+        attempts++
+        if (attempts === 1) throw new Error('transient startMessages failure')
+        return []
+      },
+      timings: { readyMs: 500, stopMs: 2_000, killGraceMs: 500 },
+      policy: {
+        initialDelayMs: 40,
+        maxDelayMs: 40,
+        healthyAfterMs: 60_000,
+        maxCrashes: 3,
+        crashWindowMs: 60_000,
+      },
+    })
+
+    await expectOneProcess()
+    expect(attempts).toBe(2)
+    expect(host.restarts).toBe(1)
+    expect(state.children).toHaveLength(2)
+    expect(errors.some((line) => /init/i.test(line))).toBe(true)
+  })
 })
