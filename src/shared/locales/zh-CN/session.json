@@ -1975,7 +1975,8 @@
       "copyPrompt": "复制提示词",
       "copiedPrompt": "已复制提示词",
       "filter": "筛选消息",
-      "filterCount": "{{matched}}/{{total}}",
+      "totalTurns_other": "共 {{count}} 轮",
+      "filterCount": "{{matched}} / {{total}}",
       "noMatch": "没有消息包含“{{query}}”",
       "running": "运行中",
       "loading": "加载中",
@@ -2771,6 +2772,8 @@
     },
     "stepsBy": "步骤由谁做",
     "worksWith": "适用于",
+    "minKettu": "最低版本",
+    "minKettuWorkflowParallel": "Kettu {{version}} 或更新版本（设置了 limits.parallel，更旧的版本无法读取）",
     "runs": "会运行",
     "changes": "改动",
     "change": {

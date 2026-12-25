@@ -2104,6 +2104,8 @@ export interface MarketPublishEntry {
   publisher: { suggested: string; set?: true } | null
   /** A workflow's flowchart, as its `workflow.yaml` reads; absent for the other kinds. */
   workflow?: Workflow
+  /** Minimum Kettu version required to read/run this version (e.g. `0.1.109`), when higher than baseline. */
+  minKettuVersion?: string
   /**
    * A Kettu plugin's script, if it has one, with the permissions it declares, and what an install
    * would leave out of the package; absent for the other kinds.

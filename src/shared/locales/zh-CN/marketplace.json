@@ -1534,7 +1534,9 @@
       "steps": "步骤",
       "stepsWait_other": "{{steps}} · {{count}} 步等你",
       "sendBack": "退回",
-      "sendBackLimit_other": "每条最多 {{count}} 次"
+      "sendBackLimit_other": "每条最多 {{count}} 次",
+      "parallel": "单任务并行",
+      "parallelLimit_other": "最多同时 {{count}} 步"
     },
     "flow": {
       "title": "流程",
@@ -4720,6 +4722,8 @@
         "runs": "安装时运行",
         "limits": "大小与数量合规",
         "limitsOk": "{{count}} 个文件，{{size}}",
+        "minKettu": "需要 Kettu {{version}} 或更新版本",
+        "minKettuWorkflowParallel": "这个工作流设置了 limits.parallel，更旧的版本无法读取；市场条目会把 Kettu {{version}} 写为最低版本。",
         "other": "其他检查",
         "scan": "安全扫描",
         "scanWait": "发布时运行"
@@ -5563,6 +5567,10 @@
     "needsKettu": "需要 Kettu {{needed}} 或更新，现在是 {{current}}。",
     "needsNewer": "这个种类需要更新版本的 Kettu。",
     "updateKettu": "更新 Kettu",
+    "workflowMinKettuTitle": "需要 Kettu {{version}} 或更新版本",
+    "workflowMinKettuBody": "这个工作流设置了 limits.parallel，需要 Kettu {{version}} 或更新版本。更旧的 Kettu 无法读取或运行它。",
+    "workflowMinKettuConfirm": "继续复制链接",
+    "workflowMinKettuInline": "需要 Kettu {{version}} 或更新版本（使用了 limits.parallel）。",
     "askTitle": "要看这个条目，得先打开市场",
     "askText": "你在设置里关掉了市场。打开后 Kettu 会连接 kettu.sh。",
     "openInBrowser": "在浏览器里看",

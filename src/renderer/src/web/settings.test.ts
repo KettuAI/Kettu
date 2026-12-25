@@ -279,4 +279,34 @@ describe('WebSettings webRemoteAdmin delegation (#4426)', () => {
       { id: 'home', name: 'Home', hostIds: ['home-1'] },
     ])
   })
+
+  it('persists usage.turnDisplay locally without sending it to older hosts and falls back safely', async () => {
+    const olderHostPart = hostSettingsPart(DEFAULT_SETTINGS)
+    const { link, request, emitAdmin } = createFakeSettingsLink(olderHostPart)
+    const storage = memoryStorage()
+    const settings = new WebSettings(storage, 10)
+    settings.attach(link)
+    settings.takeHost(olderHostPart)
+
+    expect(settings.current().usage.turnDisplay).toBe('cost')
+
+    const asTokens = await settings.update({ usage: { turnDisplay: 'tokens' } })
+    expect(asTokens.usage.turnDisplay).toBe('tokens')
+    // Must stay client-local so an older desktop host never rejects an unknown field.
+    expect(request).not.toHaveBeenCalled()
+
+    const asBoth = await settings.update({ usage: { turnDisplay: 'both' } })
+    expect(asBoth.usage.turnDisplay).toBe('both')
+    expect(request).not.toHaveBeenCalled()
+
+    // An older host broadcasting settings.changed without turnDisplay preserves the browser choice.
+    emitAdmin({ type: 'settings.changed', settings: olderHostPart })
+    expect(settings.current().usage.turnDisplay).toBe('both')
+
+    const reloaded = new WebSettings(storage, 10)
+    expect(reloaded.current().usage.turnDisplay).toBe('both')
+
+    storage.setItem('kettu.settings', JSON.stringify({ usage: { turnDisplay: 'bogus' } }))
+    expect(new WebSettings(storage, 10).current().usage.turnDisplay).toBe('cost')
+  })
 })

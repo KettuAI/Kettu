@@ -264,6 +264,8 @@ export interface PublishManifest {
   repository?: string
   /** Screenshot paths in the version's files, in the order shown. */
   screenshots?: string[]
+  /** Minimum Kettu version needed to install and run this version (e.g. `0.1.109`). */
+  minKettuVersion?: string
   /** The harness of the agent that asked to publish, and its session's title. */
   agent?: string
   session?: string
@@ -392,6 +394,8 @@ export interface MineListing {
   avatarPack?: MarketAvatarPackSummary
   /** Its page on the web, which people it is shared with open; null or absent without one. */
   shareUrl?: string | null
+  /** Minimum Kettu version required by the current version, when the listing declares one. */
+  minKettuVersion?: string | null
   versions: MineVersion[]
   /** `days`: the last 30, oldest first. */
   installs: { total: number; week: number; days: number[] }
@@ -542,6 +546,8 @@ export interface MarketListing {
   categories?: string[]
   /** Its page on the web; null or absent for a listing without one. */
   shareUrl?: string | null
+  /** Minimum Kettu version required by the current version, when the listing declares one. */
+  minKettuVersion?: string | null
 }
 
 /**

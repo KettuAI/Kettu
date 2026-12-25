@@ -4,13 +4,14 @@
 import type { TFunction } from 'i18next'
 import type { MarketProblem, MarketProblemCheck } from '@shared/market-publish'
 import type { MarketPublishAsk } from '@shared/thread'
+import { workflowParallelMinKettuVersion } from '@shared/workflow'
 import { bytes } from '@renderer/lib/format'
 
 /** A row's state: passed, failed, something to know (not a failure), or still to come. */
 export type CheckState = 'ok' | 'bad' | 'info' | 'wait'
 
 export interface CheckRow {
-  id: MarketProblemCheck | 'runs' | 'scan' | 'other'
+  id: MarketProblemCheck | 'runs' | 'minKettu' | 'scan' | 'other'
   state: CheckState
   title: string
   /** What it says: why it failed, or what it found. */
@@ -72,6 +73,15 @@ export function checkRows(
   row('limits', t('publishFlow.review.check.limits'), [
     t('publishFlow.review.check.limitsOk', { count: ask.files.length, size: bytes(ask.bytes) }),
   ])
+  const minKettu = ask.minKettuVersion ?? workflowParallelMinKettuVersion(ask.workflow)
+  if (minKettu) {
+    rows.push({
+      id: 'minKettu',
+      state: 'info',
+      title: t('publishFlow.review.check.minKettu', { version: minKettu }),
+      lines: [t('publishFlow.review.check.minKettuWorkflowParallel', { version: minKettu })],
+    })
+  }
   if (unfiled.length > 0) {
     rows.push({
       id: 'other',

@@ -2512,6 +2512,7 @@ function ReviewBody({ flow, back }: { flow: PublishFlow; back: () => void }) {
         <PublishLiveDialog
           result={result}
           version={ask.version ?? result.current ?? ''}
+          minKettuVersion={ask.minKettuVersion ?? null}
           more={waiting.length > 0}
           onDone={() => {
             closeFlow('complete')

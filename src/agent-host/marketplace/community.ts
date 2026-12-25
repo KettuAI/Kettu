@@ -54,7 +54,7 @@ import { replaceFolder } from '../replace-folder'
 import type { LogFn } from '../storage'
 import { parseWorkflow, problemText, workflowHash } from '../workflow/format'
 import type { CommunityOrigin } from '../workflow/library'
-import { NEEDS_FILE_BYTES, neededKettu, needsFile } from './listing-needs'
+import { NEEDS_FILE_BYTES, neededKettu, neededVersion, needsFile } from './listing-needs'
 import { WORKFLOW_FILE, publishLimitsFor, utf8 } from './publish-check'
 import { MarketCallError } from './publish-tools'
 import { catalogServer } from './registry'
@@ -835,12 +835,15 @@ export class MarketCommunityService {
     return this.api(() => this.deps.call({ kind: 'shared', address }))
   }
 
-  /** Whether this Kettu is too old for a listing's current version, from its manifest alone. */
+  /** Whether this Kettu is too old for a listing's current version, from its metadata or manifest. */
   async needs(id: string): Promise<CommunityNeeds> {
     const current = this.deps.appVersion ?? ''
     const listing = await this.listed(id)
+    if (current === '') return { kettu: null, current }
+    const fromListing = neededVersion(listing.minKettuVersion, current)
+    if (fromListing !== null) return { kettu: fromListing, current }
     const name = needsFile(listing.kind)
-    if (name === null || current === '') return { kettu: null, current }
+    if (name === null) return { kettu: null, current }
     const { version } = listing
     const { files } = await this.api(() => this.deps.call({ kind: 'version', id, version }))
     const file = files.find((item) => item.path === name)
@@ -927,7 +930,7 @@ export class MarketCommunityService {
   ): Promise<CommunityWorkflow> {
     const text = await this.workflowText(id, version, { anonymousNotFoundAsAuth })
     if (text === null) return { version, workflow: null, problem: t('marketCommunity.noWorkflow') }
-    const read = parseWorkflow(text)
+    const read = parseWorkflow(text, this.deps.log)
     return read.workflow
       ? { version, workflow: read.workflow, problem: null }
       : { version, workflow: null, problem: read.problems[0] ? problemText(read.problems[0]) : '' }
@@ -988,6 +991,12 @@ export class MarketCommunityService {
     const file = files.find((item) => item.path === WORKFLOW_FILE)
     const text = file ? utf8(file.data) : null
     if (text === null) throw refuse(t('marketCommunity.noWorkflow'))
+    const current = this.deps.appVersion ?? ''
+    const needed =
+      neededVersion(listing.minKettuVersion, current) ?? neededKettu('workflow', text, current)
+    if (needed !== null) {
+      throw refuse(t('marketCommunity.needsKettu', { needed, current }))
+    }
     const entry = await this.addWorkflowVersion(listing, text)
     if (
       options?.approve &&

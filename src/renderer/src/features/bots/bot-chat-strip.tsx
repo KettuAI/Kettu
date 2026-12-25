@@ -6,6 +6,7 @@ import {
   ArrowDown01Icon,
   Cancel01Icon,
   Clock01Icon,
+  Copy01Icon,
   Delete02Icon,
   Home01Icon,
   PencilEdit01Icon,
@@ -26,6 +27,7 @@ import {
   type BotView,
 } from '@shared/bots'
 import { saveBotChatRename } from '@shared/bot-chat-rename'
+import { copyableSessionId } from '@shared/copy-session-id'
 import { Button } from '@renderer/components/ui/button'
 import { EXTERNAL_ABILITIES, externalPlace } from '@shared/external-bots'
 import {
@@ -54,6 +56,7 @@ import { BotChatDeleteDialog, BotChatRenameDialog } from './bot-chat-dialogs'
 import { LoadOlder } from './load-older'
 import { Tooltip, TooltipContent, TooltipTrigger } from '@renderer/components/ui/tooltip'
 import { Glyph, MenuGlyph } from '@renderer/features/shell/glyph'
+import { copySessionId } from '@renderer/lib/clipboard'
 import { fullTime, mediumAgo } from '@renderer/lib/format'
 import { errorMessage } from '@renderer/lib/host'
 import { planBotChatStrip, resolveBotChatChipFlex } from '@renderer/lib/bot-chat-strip'
@@ -509,9 +512,10 @@ function ChatChip({
   onRequestDelete: () => void
   onArchiveOthers: () => void
 }) {
-  const { t } = useTranslation('bots')
+  const { t } = useTranslation(['bots', 'sidebar'])
   const title = useChatTitle(chat)
   const isEmpty = chat.sessionId === null
+  const canCopyId = copyableSessionId(chat) !== null
   // Of an external Bot's chats the title and the main one are the account's.
   const own = !bot.external
   const canSetDefault = own && !isDefault && isBotDefaultCandidate(chat)
@@ -626,6 +630,15 @@ function ChatChip({
               </ContextMenuItem>
             )}
             {own && <ContextMenuSeparator />}
+            {canCopyId && (
+              <>
+                <ContextMenuItem onClick={() => copySessionId(chat)}>
+                  <MenuGlyph icon={Copy01Icon} />
+                  <span>{t('sidebar:row.copySessionId')}</span>
+                </ContextMenuItem>
+                <ContextMenuSeparator />
+              </>
+            )}
             <ContextMenuItem disabled={!canDismiss} onClick={onArchive}>
               <MenuGlyph icon={Archive03Icon} />
               <span>{t('chats.archiveThis')}</span>
@@ -675,7 +688,7 @@ function AllChatsMenu({
   onArchive: (chat: BotChat) => void
   onRequestDelete: (chat: BotChat) => void
 }) {
-  const { t } = useTranslation('bots')
+  const { t } = useTranslation(['bots', 'sidebar'])
   const channelHint = useChannelChatHint(bot)
   const showChat = useBotsStore((s) => s.showChat)
   const restoreChat = useBotsStore((s) => s.restoreChat)
@@ -844,6 +857,12 @@ function AllChatsMenu({
           </div>
         </DropdownMenuGroup>
         <DropdownMenuSeparator />
+        {copyableSessionId(shown) !== null && (
+          <DropdownMenuItem onClick={() => copySessionId(shown)}>
+            <MenuGlyph icon={Copy01Icon} />
+            <span className="min-w-0 flex-1 truncate">{t('sidebar:row.copySessionId')}</span>
+          </DropdownMenuItem>
+        )}
         {shownCanDismiss && (
           <DropdownMenuItem onClick={() => onArchive(shown)}>
             <MenuGlyph icon={shown.sessionId === null ? Cancel01Icon : Archive03Icon} />

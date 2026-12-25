@@ -16,9 +16,12 @@ const PAGE_URL = `https://${PAGE}.pages.example/`
 const ACCOUNT = { id: '6f9619ff-8b86-d011-b42d-00c04fc964ff', email: 'ada@example.com' }
 const START = 1_000_000
 const PNG_BYTES = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a])
+const WAIT_TIMEOUT_MS = 10_000
 
 let dir: string
 let clock = START
+let realSetTimeout = globalThis.setTimeout
+let started: Sharing[] = []
 
 function resolvedDiagram(digest: string, label: string): ResolvedEmbeddedDiagrams {
   const placed = placeDiagram(
@@ -64,9 +67,23 @@ function resolvedDiagram(digest: string, label: string): ResolvedEmbeddedDiagram
   }
 }
 
-async function settle(): Promise<void> {
-  for (let i = 0; i < 60; i++) {
-    await new Promise((resolve) => setImmediate(resolve))
+/**
+ * Waits for real asynchronous work (disk reads/writes, diagram checks, publish calls) until `met`
+ * holds, without advancing the fake clock.
+ */
+async function until(met: () => boolean, what: string): Promise<void> {
+  const deadline = performance.now() + WAIT_TIMEOUT_MS
+  let turns = 0
+  while (!met()) {
+    if (performance.now() >= deadline) {
+      throw new Error(`Timed out waiting for ${what}`)
+    }
+    if (turns < 20) {
+      turns++
+      await new Promise((resolve) => setImmediate(resolve))
+    } else {
+      await new Promise((resolve) => realSetTimeout(resolve, 10))
+    }
   }
 }
 
@@ -124,7 +141,9 @@ async function setupSharing(options?: {
 
   let liveDigest = options?.initialDigest ?? 'digest-v1'
   let liveLabel = 'Step 1'
+  let artifactChecks = 0
   const calls: { method: string; url: string }[] = []
+  const pendingTimers = new Map<ReturnType<typeof setTimeout>, number>()
   const brief: ArtifactBrief = {
     id: DOC_ID,
     version: 1,
@@ -146,7 +165,10 @@ async function setupSharing(options?: {
         type: { name: 'document', format: 1 },
         files: [{ path: CONTENT_ENTRIES.document, file: docFile, size: 64 }],
       }),
-      artifacts: async () => [brief],
+      artifacts: async () => {
+        artifactChecks++
+        return [brief]
+      },
       embeddedDiagrams: async () => ({
         kind: 'resolved',
         resolved: resolvedDiagram(liveDigest, liveLabel),
@@ -186,11 +208,28 @@ async function setupSharing(options?: {
       return new Response(null, { status: 500 })
     },
     now: () => clock,
+    timers: {
+      set(callback, ms) {
+        const timer = setTimeout(() => {
+          pendingTimers.delete(timer)
+          callback()
+        }, ms)
+        pendingTimers.set(timer, ms)
+        return timer
+      },
+      clear(timer) {
+        pendingTimers.delete(timer)
+        clearTimeout(timer)
+      },
+    },
   })
+  started.push(sharing)
 
   return {
     sharing,
     calls,
+    pendingTimers,
+    artifactChecks: () => artifactChecks,
     setDiagram: (digest: string, label: string) => {
       liveDigest = digest
       liveLabel = label
@@ -199,13 +238,17 @@ async function setupSharing(options?: {
 }
 
 beforeEach(async () => {
+  vi.useRealTimers()
+  realSetTimeout = globalThis.setTimeout
   dir = await mkdtemp(join(tmpdir(), 'kettu-sharing-diagrams-'))
   clock = START
+  started = []
   vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
 })
 
 afterEach(async () => {
   vi.useRealTimers()
+  for (const sharing of started) await sharing.flush()
   await rm(dir, { recursive: true, force: true })
 })
 
@@ -243,7 +286,7 @@ describe('Published page embedded diagram staleness', () => {
   })
 
   it('auto-updates a Kettu page after diagram edits settle when automatic publishing is enabled', async () => {
-    const { sharing, calls, setDiagram } = await setupSharing({
+    const { sharing, calls, pendingTimers, setDiagram } = await setupSharing({
       initialDigest: 'digest-v1',
       autoEnabled: true,
     })
@@ -257,21 +300,31 @@ describe('Published page embedded diagram staleness', () => {
     clock += 1_000
     sharing.artifactsChanged()
     vi.advanceTimersByTime(1_100)
-    await settle()
+    // Wait until the quiet-window round finishes and schedules its retry timer (or unexpectedly
+    // sends a PUT), without advancing the fake clock past AUTO_QUIET_MS.
+    await until(
+      () => pendingTimers.size > 0 || calls.some((c) => c.method === 'PUT'),
+      'auto-publish quiet-window check to finish',
+    )
     expect(sharing.status().published[0]?.diagramsChanged).toBe(true)
     expect(calls.filter((c) => c.method === 'PUT')).toHaveLength(0)
+    expect([...pendingTimers.values()]).toEqual([AUTO_QUIET_MS])
 
     // Once quiet for AUTO_QUIET_MS, auto-publish updates the page automatically.
     clock += AUTO_QUIET_MS + 500
     vi.advanceTimersByTime(AUTO_QUIET_MS + 1_000)
-    await settle()
+    await until(() => calls.some((c) => c.method === 'PUT'), 'auto-publish PUT after quiet window')
+    await until(
+      () => sharing.status().published[0]?.diagramsChanged === undefined,
+      'diagramsChanged to clear after auto-update',
+    )
     await sharing.flush()
     expect(calls.filter((c) => c.method === 'PUT')).toHaveLength(1)
     expect(sharing.status().published[0]?.diagramsChanged).toBeUndefined()
   })
 
   it('treats legacy published pages without a stored diagramsDigest as unchanged', async () => {
-    const { sharing, calls } = await setupSharing({
+    const { sharing, calls, artifactChecks, pendingTimers } = await setupSharing({
       initialDigest: 'digest-live',
       legacyPublished: true,
       autoEnabled: true,
@@ -281,9 +334,16 @@ describe('Published page embedded diagram staleness', () => {
     expect(sharing.status().published[0]?.diagramsChanged).toBeUndefined()
 
     clock += AUTO_QUIET_MS + 10_000
+    const before = artifactChecks()
     sharing.artifactsChanged()
     vi.advanceTimersByTime(AUTO_QUIET_MS + 10_000)
-    await settle()
+    await until(() => artifactChecks() > before, 'first auto-publish check to start')
+    // runAuto() serializes rounds, so a second round only reads artifacts after the first round
+    // has finished every async step it triggered.
+    sharing.artifactsChanged()
+    vi.advanceTimersByTime(1_100)
+    await until(() => artifactChecks() > before + 1, 'auto-publish check to finish')
+    expect(pendingTimers.size).toBe(0)
     expect(calls.filter((c) => c.method === 'PUT')).toHaveLength(0)
     expect(sharing.status().published[0]?.diagramsChanged).toBeUndefined()
   })
