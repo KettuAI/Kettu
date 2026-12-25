@@ -3,7 +3,8 @@
 // app keeps it without the system's encryption: in a file only the user can read, 0600 in a 0700
 // folder.
 
-import { chmod, stat } from 'node:fs/promises'
+import { constants as fsConstants, type Stats } from 'node:fs'
+import { access, chmod, lstat, stat } from 'node:fs/promises'
 import path from 'node:path'
 import { makeFolder } from '@shared/log/make-folder'
 import {
@@ -15,19 +16,87 @@ import {
   type IdentityCipher,
   type RemoteIdentity,
 } from '../main/remote-identity'
-import { deviceKeyPath, keyPath } from './paths'
+import { DATA_ENV, deviceKeyPath, keyPath } from './paths'
+import { escapeControlChars } from './terminal-text'
 
 const PRIVATE_FOLDER = 0o700
 const PRIVATE_FILE = 0o600
 
-/** The data folder cannot be made; one line says why, and a stack adds nothing. */
+/** The data folder cannot be used or made; one line says why, and a stack adds nothing. */
 export class DataFolderError extends Error {
-  constructor(folder: string, cause: unknown) {
-    const { code, message } = cause as NodeJS.ErrnoException
-    const reason = code === 'ENOENT' ? 'the folder above it takes no new folders' : message
-    super(`The data folder ${folder} cannot be created: ${reason}`, { cause })
+  constructor(folder: string, cause: unknown, message?: string) {
+    if (message !== undefined) {
+      super(message, { cause })
+    } else {
+      const { code, message: detail } = cause as NodeJS.ErrnoException
+      const reason = code === 'ENOENT' ? 'the folder above it takes no new folders' : detail
+      super(`The data folder ${escapeControlChars(folder)} cannot be created: ${reason}`, {
+        cause,
+      })
+    }
     this.name = 'DataFolderError'
   }
+}
+
+function folderProblem(code: string | undefined, error: unknown): string {
+  switch (code) {
+    case 'ENOTDIR':
+      return 'a part of its path is not a folder'
+    case 'EACCES':
+    case 'EPERM':
+      return 'you have no permission to open it'
+    case 'ELOOP':
+      return 'it has too many symbolic links'
+    case 'ENAMETOOLONG':
+      return 'the path is too long'
+    default:
+      return escapeControlChars((error as Error).message)
+  }
+}
+
+async function checkFolderPath(folder: string, label: string, hint: string | null): Promise<void> {
+  const shown = escapeControlChars(folder)
+  const suffix = hint ? `; ${hint}` : ''
+  const fail = (reason: string, cause: unknown): never => {
+    throw new DataFolderError(
+      folder,
+      cause,
+      `The ${label} ${shown} cannot be used: ${reason}${suffix}`,
+    )
+  }
+  let info: Stats
+  try {
+    info = await stat(folder)
+  } catch (error) {
+    const code = (error as NodeJS.ErrnoException).code
+    if (code === 'ENOENT') {
+      const link = await lstat(folder).catch(() => null)
+      if (link?.isSymbolicLink()) fail('it is a broken symbolic link', error)
+      return
+    }
+    fail(folderProblem(code, error), error)
+  }
+  if (!info.isDirectory()) {
+    fail('it is not a folder', Object.assign(new Error('ENOTDIR'), { code: 'ENOTDIR' }))
+  }
+  try {
+    await access(folder, fsConstants.R_OK | fsConstants.X_OK)
+  } catch (error) {
+    fail(folderProblem((error as NodeJS.ErrnoException).code, error), error)
+  }
+}
+
+/**
+ * Verifies that an existing daemon data folder is a readable directory. A missing folder is
+ * allowed: read-only commands report a stopped daemon or empty logs, and writers create it.
+ */
+export function checkDataFolder(folder: string): Promise<void> {
+  return checkFolderPath(folder, 'data folder', `set ${DATA_ENV} to a folder`)
+}
+
+/** Verifies that an existing log folder is a readable directory (missing is allowed). */
+export function checkLogFolder(folder: string): Promise<void> {
+  return checkFolderPath(folder, 'log folder', null)
 }
 
 /** Creates a folder, or narrows an existing one, so only the user can open it. */

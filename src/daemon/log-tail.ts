@@ -20,10 +20,15 @@ export class LogTail {
   private decoder = new StringDecoder('utf8')
   private rest = ''
   /** Rotated files last written before this are older than what was read. */
-  private since = BigInt(Date.now()) * 1_000_000n
+  private since: bigint
 
   /** `fileAt(0)` is the log, and `fileAt(1)` and up its rotations, the newest first. */
-  constructor(private readonly fileAt: (index: number) => string) {}
+  constructor(
+    private readonly fileAt: (index: number) => string,
+    since = BigInt(Date.now()) * 1_000_000n,
+  ) {
+    this.since = since
+  }
 
   /** Leaves out what the log holds already. */
   async start(): Promise<void> {
@@ -33,17 +38,59 @@ export class LogTail {
     this.offset = Number(file.stat.size)
   }
 
+  /**
+   * Reads every existing rotation and the active log from its start, oldest first, and keeps the
+   * newest file open at the exact byte offset read so later `read()` calls continue without gap
+   * or duplication.
+   */
+  async readAll(rotations: number, onLine: (line: string) => void): Promise<void> {
+    const found: OpenFile[] = []
+    // Rotation shifts files to higher indexes, so scanning upward meets every file without
+    // missing one that rotates while scanning.
+    for (let index = 0; ; index++) {
+      const file = await this.open(index)
+      if (!file) {
+        if (index > rotations + 1) break
+        continue
+      }
+      if (found.some(({ stat }) => same(stat, file.stat))) {
+        await file.handle.close().catch(() => undefined)
+      } else {
+        found.push(file)
+      }
+    }
+    const ordered = found.reverse()
+    let taken = 0
+    try {
+      for (const entry of ordered) {
+        if (this.handle !== null) {
+          if (this.rest !== '') onLine(this.rest)
+          await this.close()
+        }
+        this.handle = entry.handle
+        taken++
+        await this.drain(onLine)
+      }
+    } catch (error) {
+      for (let i = taken; i < ordered.length; i++) {
+        await ordered[i]!.handle.close().catch(() => undefined)
+      }
+      throw error
+    }
+  }
+
   /** The whole lines written since the last call; `rotations` is the highest index there is. */
   async read(rotations: number): Promise<string[]> {
     const lines: string[] = []
+    const push = (line: string): void => void lines.push(line)
     const newer = await this.newer(rotations)
     // Only now, as the file is written to no more once there are newer ones.
-    await this.drain(lines)
+    await this.drain(push)
     for (const { handle } of newer.reverse()) {
       if (this.rest !== '') lines.push(this.rest)
       await this.close()
       this.handle = handle
-      await this.drain(lines)
+      await this.drain(push)
     }
     return lines
   }
@@ -102,7 +149,7 @@ export class LogTail {
   }
 
   /** Reads the open file to its end. */
-  private async drain(lines: string[]): Promise<void> {
+  private async drain(onLine: (line: string) => void): Promise<void> {
     const { handle } = this
     if (!handle) return
     const size = (await handle.stat().catch(() => null))?.size ?? 0
@@ -117,7 +164,7 @@ export class LogTail {
       this.offset += bytesRead
       const parts = (this.rest + this.decoder.write(buffer.subarray(0, bytesRead))).split('\n')
       this.rest = parts.pop()!
-      for (const part of parts) lines.push(part)
+      for (const part of parts) onLine(part)
     }
   }
 }
