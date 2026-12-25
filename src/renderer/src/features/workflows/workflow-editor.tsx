@@ -62,6 +62,7 @@ import {
   hydrateWorkflowEditorDraft,
   isWorkflowEditorDraftDirty,
   isWorkflowEditorReady,
+  mergeWorkflowProblems,
   needsWorkflowEditorSave,
   resolveWorkflowAiPlanProjectPath,
   resolveWorkflowAiRewrite,
@@ -401,7 +402,7 @@ export default function WorkflowEditorPage({
     () =>
       inspection.syntaxError !== null
         ? [{ at: 'yaml', message: inspection.syntaxError }]
-        : [...localProblems, ...serverProblems],
+        : mergeWorkflowProblems(localProblems, serverProblems),
     [inspection.syntaxError, localProblems, serverProblems],
   )
   const totalErrors = allIssues.length
@@ -552,8 +553,12 @@ export default function WorkflowEditorPage({
       }
 
       const liveInspection = inspectWorkflowYamlCached(draftRef.current.yaml)
-      if (liveInspection.syntaxError) {
-        toast(liveInspection.syntaxError, undefined, { tone: 'warning' })
+      const liveValidationError = resolveWorkflowValidationError(
+        liveInspection,
+        draftRef.current.serverProblems,
+      )
+      if (liveValidationError) {
+        toast(liveValidationError, undefined, { tone: 'warning' })
         return null
       }
       const prepared = prepareWorkflowForHostSave(draftRef.current.yaml, hostId)
@@ -1126,13 +1131,15 @@ export default function WorkflowEditorPage({
             size="sm"
             variant={needsSave ? 'default' : 'outline'}
             className={TIGHT_BUTTON}
-            disabled={saving || !editorReady || !!inspection.syntaxError}
+            disabled={saving || !editorReady || totalErrors > 0}
             title={
               saving
                 ? t('editor.saving')
-                : needsSave
-                  ? t('editor.saveApprove')
-                  : t('editor.savedApproved')
+                : validationError
+                  ? t('editor.saveBlocked', { reason: validationError })
+                  : needsSave
+                    ? t('editor.saveApprove')
+                    : t('editor.savedApproved')
             }
             onClick={() => void saveAndApprove(false)}
           >
@@ -1174,7 +1181,7 @@ export default function WorkflowEditorPage({
             </DropdownMenuTrigger>
             <DropdownMenuContent align="end">
               <DropdownMenuItem
-                disabled={saving || !editorReady || !!inspection.syntaxError}
+                disabled={saving || !editorReady || totalErrors > 0}
                 onClick={() => void saveAndApprove(true)}
               >
                 <Glyph icon={Copy01Icon} size={14} />
@@ -1357,6 +1364,7 @@ export default function WorkflowEditorPage({
       otherHosts={otherHosts}
       localHostLabel={localHostLabel}
       disabled={!editorReady || !!inspection.syntaxError}
+      saveDisabled={totalErrors > 0}
       onPatchStep={updateSelectedStep}
       onPatchMeta={updateMeta}
       onUpgradeToV2={handleUpgradeToV2}

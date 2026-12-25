@@ -22,6 +22,7 @@ import {
   isWorkflowEditorDirty,
   isWorkflowEditorDraftDirty,
   isWorkflowEditorReady,
+  mergeWorkflowProblems,
   needsWorkflowEditorSave,
   normalizeWorkflowDraftYaml,
   resolveWorkflowAiPlanProjectPath,
@@ -1544,6 +1545,28 @@ steps:
           summary: 'AI summary',
         }),
       ).toEqual({ kind: 'stale' })
+    })
+  })
+
+  describe('problem deduplication (#11703)', () => {
+    it('deduplicates equivalent local and server problems on the same path while preserving distinct server-only issues', () => {
+      const local = [{ at: 'steps', message: 'must have at least one step' }]
+      const serverSamePath = [{ at: 'steps', message: 'must list at least one step' }]
+      expect(mergeWorkflowProblems(local, serverSamePath)).toEqual(local)
+
+      const serverMixed = [
+        { at: 'steps', message: 'must list at least one step' },
+        { at: 'steps[0].host', message: 'unknown host' },
+      ]
+      expect(mergeWorkflowProblems(local, serverMixed)).toEqual([
+        { at: 'steps', message: 'must have at least one step' },
+        { at: 'steps[0].host', message: 'unknown host' },
+      ])
+
+      const exactDup = [{ at: '', message: 'invalid workflow' }]
+      expect(mergeWorkflowProblems(exactDup, exactDup)).toEqual(exactDup)
+      expect(mergeWorkflowProblems([], serverSamePath)).toEqual(serverSamePath)
+      expect(mergeWorkflowProblems(local, [])).toEqual(local)
     })
   })
 })

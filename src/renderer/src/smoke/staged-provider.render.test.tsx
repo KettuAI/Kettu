@@ -1,4 +1,4 @@
-import { act, cleanup, render } from '@testing-library/react'
+import { act, cleanup, render, waitFor } from '@testing-library/react'
 import { MotionGlobalConfig } from 'motion/react'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import type { ModelProvider } from '@shared/providers'
@@ -656,5 +656,83 @@ describe('staged own model on the button and picker (#11333)', () => {
     })
     expect(trigger().textContent).toContain('GPT-5.9 Codex')
     expect(trigger().textContent).toContain('High')
+  })
+})
+
+describe('remote agent handoff reconciliation (#11533)', () => {
+  const ANTIGRAVITY = 'antigravity' as AgentId
+  const CLAUDE = 'claude-code' as AgentId
+
+  it('clears the staged switch strip once the session agent becomes the staged target', async () => {
+    setSession({ agentId: ANTIGRAVITY, provider: null }, ['u1'])
+    await open()
+    act(() => {
+      setPendingSwitch(SESSION, { agentId: CODEX, values: {}, summarize: true })
+    })
+    expect(document.querySelector('.kettu-switch')).not.toBeNull()
+
+    // Another device completes the handoff to Codex and finishes a reply.
+    act(() => {
+      setSession({ agentId: CODEX, provider: null }, ['u1', 'a1'])
+    })
+    expect(useAgentSwitchStore.getState().pending[SESSION]).toBeUndefined()
+    await waitFor(() => expect(document.querySelector('.kettu-switch')).toBeNull())
+
+    await pressSend()
+    expect(sent()).toEqual(['sessions.queue'])
+  })
+
+  it('keeps a distinct staged switch target when another device switches to a different agent', async () => {
+    setSession({ agentId: ANTIGRAVITY, provider: null }, ['u1'])
+    await open()
+    act(() => {
+      setPendingSwitch(SESSION, { agentId: CLAUDE, values: {}, summarize: true })
+    })
+    expect(document.querySelector('.kettu-switch')).not.toBeNull()
+
+    // Mobile switches the session from Antigravity to Codex, while desktop staged Claude Code.
+    act(() => {
+      setSession({ agentId: CODEX, provider: null }, ['u1', 'a1'])
+    })
+    expect(useAgentSwitchStore.getState().pending[SESSION]?.agentId).toBe(CLAUDE)
+    expect(document.querySelector('.kettu-switch')).not.toBeNull()
+  })
+
+  it('keeps a staged role transition until the session matches that role too', async () => {
+    setSession({ agentId: ANTIGRAVITY, provider: null, role: null }, ['u1'])
+    await open()
+    act(() => {
+      setPendingSwitch(SESSION, {
+        agentId: CODEX,
+        values: {},
+        summarize: true,
+        role: { ref: 'reviewer', title: 'Reviewer' },
+      })
+    })
+
+    // Switching to Codex without the staged role keeps the role handoff staged.
+    act(() => {
+      setSession({ agentId: CODEX, provider: null, role: null }, ['u1', 'a1'])
+    })
+    expect(useAgentSwitchStore.getState().pending[SESSION]?.role?.ref).toBe('reviewer')
+    expect(document.querySelector('.kettu-switch')).not.toBeNull()
+
+    // Once the session also carries that role, the staged switch clears.
+    act(() => {
+      setSession(
+        { agentId: CODEX, provider: null, role: { name: 'reviewer', title: 'Reviewer' } },
+        ['u1', 'a1', 'a2'],
+      )
+    })
+    expect(useAgentSwitchStore.getState().pending[SESSION]).toBeUndefined()
+    await waitFor(() => expect(document.querySelector('.kettu-switch')).toBeNull())
+  })
+
+  it('does not show a stale switch strip when mounting after another device already switched', async () => {
+    setPendingSwitch(SESSION, { agentId: CODEX, values: {}, summarize: true })
+    setSession({ agentId: CODEX, provider: null }, ['u1', 'a1'])
+    await open()
+    expect(useAgentSwitchStore.getState().pending[SESSION]).toBeUndefined()
+    await waitFor(() => expect(document.querySelector('.kettu-switch')).toBeNull())
   })
 })
