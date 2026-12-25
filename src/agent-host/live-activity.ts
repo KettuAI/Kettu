@@ -38,6 +38,7 @@ export const HOST_ACTIVITY_LIMIT_WINDOW_MS = 30 * 60_000
 
 const MAX_RUNNING_ITEMS = 50
 const MAX_RECENT_ITEMS = 10
+const MAX_FOLLOW_ITEMS = 2000
 const MAX_FOLLOW_LINE_CHARS = 300
 const FALLBACK_WORKFLOW_AGENT_ID = 'kettu'
 
@@ -332,6 +333,7 @@ export function buildHostActivitySnapshot(input: HostActivitySnapshotInput): Hos
   const error: HostActivityRecent[] = []
   const ended: HostActivityRecent[] = []
   const background: HostActivityBackground[] = []
+  const followOnlyBackground: HostActivityBackground[] = []
   const waitingMeta: Record<string, HostActivityWaitingMeta> = {}
   const bySession: Record<string, HostActivitySessionMeta> = {}
   const followTasks: Record<string, HostActivityFollowTask> = {}
@@ -341,6 +343,7 @@ export function buildHostActivitySnapshot(input: HostActivitySnapshotInput): Hos
   const runningIds = new Set<string>()
   const errorIds = new Set<string>()
   const endedIds = new Set<string>()
+  const backgroundIds = new Set<string>()
 
   let limitPausedCount = 0
   let latestLimitSession: SessionSummary | null = null
@@ -433,7 +436,8 @@ export function buildHostActivitySnapshot(input: HostActivitySnapshotInput): Hos
     }
     const tasksLeft = backgroundWait(s)
     const counted = tasksLeft ? { backgroundTasks: tasksLeft } : {}
-    if (tasksLeft !== null && heldOpen && !s.lastTurn) {
+    if (tasksLeft !== null && heldOpen && !s.lastTurn && !backgroundIds.has(s.id)) {
+      backgroundIds.add(s.id)
       background.push({ ...recent, endedAt: s.updatedAt, ...counted, turnOpen: true })
     }
     if (
@@ -472,7 +476,10 @@ export function buildHostActivitySnapshot(input: HostActivitySnapshotInput): Hos
     ) {
       const endedAt = input.backgroundEndedAt?.(s) ?? s.lastTurn.endedAt
       if (tasksLeft !== null) {
-        background.push({ ...recent, endedAt: s.lastTurn.endedAt, ...counted })
+        if (!backgroundIds.has(s.id)) {
+          backgroundIds.add(s.id)
+          background.push({ ...recent, endedAt: s.lastTurn.endedAt, ...counted })
+        }
       } else if (
         !repliedWithBackgroundWork(s) &&
         now - endedAt <= HOST_ACTIVITY_ENDED_WINDOW_MS &&
@@ -480,6 +487,26 @@ export function buildHostActivitySnapshot(input: HostActivitySnapshotInput): Hos
       ) {
         endedIds.add(s.id)
         ended.push({ ...recent, endedAt })
+      }
+    }
+    // Followed cards keep showing active background tasks even after the reply is read on desktop
+    // or for bot_work sessions, while the general background list preserves notification filtering.
+    if (tasksLeft !== null && !backgroundIds.has(s.id)) {
+      const allowFollowBackground =
+        heldOpen ||
+        !s.lastTurn ||
+        (s.attention !== 'error' &&
+          s.lastTurn.reason !== 'failed' &&
+          s.lastTurn.reason !== 'limit' &&
+          s.lastTurn.reason !== 'cancelled')
+      if (allowFollowBackground) {
+        backgroundIds.add(s.id)
+        followOnlyBackground.push({
+          ...recent,
+          endedAt: heldOpen ? s.updatedAt : (s.lastTurn?.endedAt ?? s.updatedAt),
+          ...counted,
+          ...(heldOpen ? { turnOpen: true as const } : {}),
+        })
       }
     }
   }
@@ -839,10 +866,19 @@ export function buildHostActivitySnapshot(input: HostActivitySnapshotInput): Hos
     }
   }
 
+  const visibleRunning = running.slice(0, MAX_RUNNING_ITEMS)
+  const followRunning = running.slice(MAX_RUNNING_ITEMS, MAX_RUNNING_ITEMS + MAX_FOLLOW_ITEMS)
+  const visibleBackground = background.slice(0, MAX_RECENT_ITEMS)
+  const followBackground = [...background.slice(MAX_RECENT_ITEMS), ...followOnlyBackground]
+    .sort((a, b) => b.endedAt - a.endedAt)
+    .slice(0, MAX_FOLLOW_ITEMS)
+
   let follow: HostActivityFollowData | undefined
   const hasFollowMeta =
     Object.keys(bySession).length > 0 ||
     Object.keys(followTasks).length > 0 ||
+    followRunning.length > 0 ||
+    followBackground.length > 0 ||
     input.activeSessionIds !== undefined ||
     input.bots !== undefined ||
     input.projects !== undefined ||
@@ -866,6 +902,8 @@ export function buildHostActivitySnapshot(input: HostActivitySnapshotInput): Hos
     }
     follow = {
       bySession,
+      ...(followRunning.length > 0 ? { running: followRunning } : {}),
+      ...(followBackground.length > 0 ? { background: followBackground } : {}),
       ...(input.activeSessionIds !== undefined
         ? { sessions: [...new Set(input.activeSessionIds)].sort() }
         : {}),
@@ -878,10 +916,10 @@ export function buildHostActivitySnapshot(input: HostActivitySnapshotInput): Hos
   }
 
   return {
-    running: running.slice(0, MAX_RUNNING_ITEMS),
+    running: visibleRunning,
     error: error.slice(0, MAX_RECENT_ITEMS),
     ended: ended.slice(0, MAX_RECENT_ITEMS),
-    background: background.slice(0, MAX_RECENT_ITEMS),
+    background: visibleBackground,
     limit,
     waitingMeta,
     ...(follow ? { follow } : {}),

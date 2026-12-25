@@ -1504,11 +1504,12 @@ export function evaluateAgyCommand(
   }
 
   const forms =
-    shell === 'posix' && !ctx.exportsAssignments
+    shell === 'posix'
       ? withoutHarmlessAssignments(
           parsed,
           ctx.platform ?? process.platform,
           ctx.homeDir ?? os.homedir(),
+          Boolean(ctx.exportsAssignments),
         )
       : null
   return (forms ?? [parsed])
