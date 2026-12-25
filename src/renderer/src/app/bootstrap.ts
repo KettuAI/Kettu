@@ -507,7 +507,10 @@ export function onHostEvent(event: HostEvent, hostId: string | null = null): voi
       return
     case 'bot.targetsChanged': {
       const bots = useBotsStore.getState()
-      if (bots.targets.length > 0 && bots.targetsHome === hostId) {
+      if (
+        bots.targetsHome === hostId &&
+        (bots.targets.length > 0 || bots.targetsState.status === 'error')
+      ) {
         void bots.refreshTargets(hostId)
       }
       return
