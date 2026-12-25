@@ -5,9 +5,12 @@
 
 import { ANTIGRAVITY_FULL_ACCESS } from '@shared/agents'
 import { isConfigValue, type ConfigOption, type PendingConfig } from '@shared/thread'
+import { agentEntryBefore } from '../artifacts/entries'
+import type { SessionTarget } from '../connection'
 import { t } from '../i18n'
+import { addEntry, type MapperOutput } from '../session-updates'
 import { compareVersions } from '../versions'
-import { MODE_OPTION } from './agy-plan'
+import { currentMode, MODE_OPTION } from './agy-plan'
 import { isValidAgyModelId } from './agy-model'
 
 export const FULL_ACCESS = ANTIGRAVITY_FULL_ACCESS
@@ -189,6 +192,104 @@ export function mergePreservedConfig(
     if (!seen.has(option.id)) merged.push(option)
   }
   return merged
+}
+
+/** Resolves the localized display name for an Antigravity permission mode value. */
+export function agyModeDisplayName(config: readonly ConfigOption[], value: string | null): string {
+  if (value !== null) {
+    const modeOption = config.find((option) => option.id === MODE_OPTION)
+    const choice = modeOption?.choices?.find((item) => item.value === value)
+    if (choice?.name) return choice.name
+    const key = Object.hasOwn(AGY_MODE_KEYS, value) ? AGY_MODE_KEYS[value] : undefined
+    if (key) return t(`antigravity.mode.${key}.name`)
+    return value
+  }
+  return t('antigravity.mode.default.name')
+}
+
+/** Builds the warning notice shown when an aborted turn clears a pending mode switch due to background work. */
+export function agyPendingSwitchCancelledNotice(
+  config: readonly ConfigOption[],
+  targetMode: string,
+): { title: string; description: string; currentModeId: string | null } {
+  const currentModeId = currentMode(config)
+  return {
+    title: t('antigravity.fullAccess.switchCancelledTitle', {
+      target: agyModeDisplayName(config, targetMode),
+    }),
+    description: t('antigravity.fullAccess.switchCancelledDescription', {
+      current: agyModeDisplayName(config, currentModeId),
+    }),
+    currentModeId,
+  }
+}
+
+type AgyLog = (level: 'info' | 'warn' | 'error', message: string) => void
+
+/** Appends a host-generated notice entry (and optional config update) to an agy session thread. */
+export function applyAgyNotice(
+  target: SessionTarget | undefined,
+  notice: { severity: 'warning' | 'error'; title: string; description?: string },
+  options: { config?: ConfigOption[]; afterAgent?: boolean } = {},
+): void {
+  if (!target) return
+  const ctx = target.context()
+  const out: MapperOutput = {
+    patches: options.config ? [{ op: 'session.update', changes: { config: options.config } }] : [],
+    effects: [],
+  }
+  addEntry(ctx, out, {
+    kind: 'notice',
+    id: ctx.nextId(),
+    severity: notice.severity,
+    title: notice.title,
+    ...(notice.description ? { description: notice.description } : {}),
+    ...(options.afterAgent !== false ? { after: agentEntryBefore(ctx.thread) } : {}),
+  })
+  target.apply(out)
+}
+
+/** Logs a warning and appends a thread notice when an aborted turn clears a pending mode switch. */
+export function reportAgyPendingSwitchCancelled(
+  target: SessionTarget | undefined,
+  config: ConfigOption[],
+  sessionId: string,
+  targetMode: string,
+  log: AgyLog,
+): void {
+  const cancelled = agyPendingSwitchCancelledNotice(config, targetMode)
+  log(
+    'warn',
+    `Cleared pending agy mode switch to ${targetMode} for ${sessionId} after aborted turn while background work is still running (still in ${cancelled.currentModeId ?? 'unknown'})`,
+  )
+  applyAgyNotice(
+    target,
+    { severity: 'warning', title: cancelled.title, description: cancelled.description },
+    { config },
+  )
+}
+
+/** Logs a warning and appends an error notice when a deferred full-access restart fails. */
+export function reportAgySwitchFailed(
+  target: SessionTarget | undefined,
+  config: ConfigOption[],
+  sessionId: string,
+  targetMode: string,
+  full: boolean,
+  error: unknown,
+  log: AgyLog,
+): void {
+  const message = error instanceof Error ? error.message : String(error)
+  log('warn', `Could not switch agy session ${sessionId} to ${targetMode}: ${message}`)
+  applyAgyNotice(
+    target,
+    {
+      severity: 'error',
+      title: t(full ? 'antigravity.fullAccess.enterFailed' : 'antigravity.fullAccess.leaveFailed'),
+      description: message,
+    },
+    { config },
+  )
 }
 
 /** 标记 Antigravity 权限重启与回滚均失败、底层会话进程已在路由器中失联的错误数据键。 */

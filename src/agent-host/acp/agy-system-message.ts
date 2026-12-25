@@ -1,8 +1,12 @@
 // Fence- and inline-code-aware streaming stripper for leaked upstream Antigravity internal
-// `<SYSTEM_MESSAGE>` turn blocks and for user turns the model makes up after its own reply
-// (`<USER_REQUEST>` / `<ADDITIONAL_METADATA>`, the wrappers agy puts around a prompt). Runs on the host before patches reach ThreadDb or any client
-// so leaked system turn wrappers never pollute persisted threads or UIs, while keeping literal
+// `<SYSTEM_MESSAGE>` turn blocks, made-up user turns (`<USER_REQUEST>` / `<ADDITIONAL_METADATA>`),
+// and leaked `<USER_SETTINGS_CHANGE>` blocks. Runs on the host before patches reach ThreadDb or
+// any client so leaked wrappers never pollute persisted threads or UIs, while keeping literal
 // examples inside fenced code blocks, inline code, blockquotes, and ordinary prose untouched.
+
+import type { SessionTarget } from '../connection'
+import { t } from '../i18n'
+import { applyAgyNotice } from './agy-access'
 
 const USER_LINE = 'user'
 const PREAMBLE_PREFIX = 'The following is a <SYSTEM_MESSAGE> not actually sent by the user.'
@@ -16,10 +20,23 @@ const REQUEST_OPEN = '<USER_REQUEST>'
 const REQUEST_CLOSE = '</USER_REQUEST>'
 const METADATA_OPEN = '<ADDITIONAL_METADATA>'
 const METADATA_CLOSE = '</ADDITIONAL_METADATA>'
+const SETTINGS_OPEN = '<USER_SETTINGS_CHANGE>'
+const SETTINGS_CLOSE = '</USER_SETTINGS_CHANGE>'
+const MAX_TURN_OPEN_LEN = Math.max(REQUEST_OPEN.length, METADATA_OPEN.length, SETTINGS_OPEN.length)
 /** How agy starts every metadata block, which tells a real template from an example of one. */
 const METADATA_HEADER = 'The current local time is:'
 /** Cap on the text held while a made-up turn is unproven; a longer one is shown as it is. */
 const MAX_HELD_TURN_CHARS = 65_536
+
+/** Stripped volume above which a turn emits a visible warning notice suggesting compaction. */
+export const AGY_STRIPPED_NOTICE_THRESHOLD_BYTES = 4 * 1024
+
+export interface AgyStrippedSummary {
+  /** Number of made-up turns and `<USER_SETTINGS_CHANGE>` blocks removed. */
+  count: number
+  /** Total UTF-8 bytes of those removed blocks. */
+  bytes: number
+}
 
 /** Max trailing spaces/tabs accepted on standalone header and tag lines. */
 const MAX_LINE_TRAILING_SPACES = 32
@@ -46,8 +63,8 @@ type StripStage =
   | 'turn_open'
   | 'turn_body'
 
-/** Which part of a made-up user turn is being read; `gap` lies between its two blocks. */
-type TurnPart = 'request' | 'gap' | 'metadata'
+/** Which part of a made-up turn or settings block is being read; `gap` lies between request and metadata. */
+type TurnPart = 'request' | 'gap' | 'metadata' | 'settings'
 
 type PreambleTailPhase = 'ws' | 'second_prefix' | 'second_rest'
 type CloseLineState = 'col0' | 'matching' | 'trailing_ws' | 'other'
@@ -78,7 +95,11 @@ function isTagLine(line: string, tag: string): boolean {
 }
 
 function isTurnOpenLine(line: string): boolean {
-  return isTagLine(line, REQUEST_OPEN) || isTagLine(line, METADATA_OPEN)
+  return (
+    isTagLine(line, REQUEST_OPEN) ||
+    isTagLine(line, METADATA_OPEN) ||
+    isTagLine(line, SETTINGS_OPEN)
+  )
 }
 
 /** Splits off the trailing `\r`/`\n` run at the end of a held multi-line candidate buffer. */
@@ -169,14 +190,96 @@ export class AgySystemMessageStripper {
   private turnHeaderSeen = false
   private turnBody = ''
   private turnLine = ''
-  /** Made-up turns removed since the last `takeRemovedTurns`; outlives `reset`. */
+  /** Made-up turns and settings blocks removed since the last drain; outlives `reset`. */
   private removedTurns = 0
+  private removedBytes = 0
+  // Per-turn accumulators for warning notice thresholding (at most one notice per turn).
+  private turnRemovedCount = 0
+  private turnRemovedBytes = 0
+  private turnHadVisibleReply = false
+  private turnNoticeEmitted = false
 
-  /** Returns how many made-up user turns were removed since the last call. */
+  /** Returns how many made-up user turns and settings blocks were removed since the last call. */
   takeRemovedTurns(): number {
-    const count = this.removedTurns
+    return this.takeRemovedStats().count
+  }
+
+  /** Returns count and UTF-8 bytes of removed made-up turns and settings blocks, resetting both. */
+  takeRemovedStats(): AgyStrippedSummary {
+    const stats = { count: this.removedTurns, bytes: this.removedBytes }
     this.removedTurns = 0
-    return count
+    this.removedBytes = 0
+    return stats
+  }
+
+  /** Resets streaming state and per-turn counters for a fresh prompt turn. */
+  beginTurn(): void {
+    this.reset()
+    this.removedTurns = 0
+    this.removedBytes = 0
+    this.turnRemovedCount = 0
+    this.turnRemovedBytes = 0
+    this.turnHadVisibleReply = false
+    this.turnNoticeEmitted = false
+  }
+
+  /** Marks that this turn produced visible assistant content. */
+  noteVisibleOutput(hasContent = true): void {
+    if (hasContent) this.turnHadVisibleReply = true
+  }
+
+  /** Marks that this turn produced non-whitespace visible assistant text. */
+  noteVisibleText(text: string): void {
+    if (text.trim() !== '') this.turnHadVisibleReply = true
+  }
+
+  /** Commits completed message stats into the turn totals at an in-turn message boundary. */
+  commitMessageStats(): AgyStrippedSummary {
+    const stats = this.takeRemovedStats()
+    this.turnRemovedCount += stats.count
+    this.turnRemovedBytes += stats.bytes
+    return stats
+  }
+
+  /** Discards un-committed current-message stats when a full snapshot replaces the same message. */
+  discardMessageStats(): void {
+    this.removedTurns = 0
+    this.removedBytes = 0
+  }
+
+  /**
+   * Drains newly stripped stats and returns at most one warning notice per turn when stripping
+   * left nothing or exceeded 4 KB. Never emits a notice during replay.
+   */
+  settleTurn(
+    mode: 'end' | 'abort' | 'replay',
+    replaying: boolean,
+  ): { stats: AgyStrippedSummary; notice: { title: string; description: string } | null } {
+    const stats = this.commitMessageStats()
+    let notice: { title: string; description: string } | null = null
+    if (mode !== 'replay' && !replaying && !this.turnNoticeEmitted) {
+      notice = agyStrippedWarningNotice({
+        removedCount: this.turnRemovedCount,
+        removedBytes: this.turnRemovedBytes,
+        hadVisibleReply: this.turnHadVisibleReply,
+      })
+      if (notice) this.turnNoticeEmitted = true
+    }
+    if (mode !== 'abort') {
+      this.turnRemovedCount = 0
+      this.turnRemovedBytes = 0
+      this.turnHadVisibleReply = false
+      this.turnNoticeEmitted = false
+    }
+    return { stats, notice }
+  }
+
+  private recordRemovedBlock(closingLine: string): void {
+    this.removedTurns++
+    this.removedBytes +=
+      Buffer.byteLength(this.hold.slice(this.leadingLen), 'utf8') +
+      Buffer.byteLength(this.turnBody, 'utf8') +
+      Buffer.byteLength(closingLine, 'utf8')
   }
 
   /** Resets fence, inline code, and matcher state for a fresh message block or turn. */
@@ -554,10 +657,17 @@ export class AgySystemMessageStripper {
       if (isTurnOpenLine(line)) return false
       if (this.turnPart === 'request') {
         if (isTagLine(line, REQUEST_CLOSE)) this.turnPart = 'gap'
+      } else if (this.turnPart === 'settings') {
+        if (isTagLine(line, SETTINGS_CLOSE)) {
+          this.recordRemovedBlock(line)
+          this.resetTurnState()
+          this.resumeAfterBlock(this.hasEmitted ? this.hold.slice(0, this.leadingLen) : '')
+          return true
+        }
       } else if (!this.turnHeaderSeen) {
         if (line.trim() !== '') return false
       } else if (isTagLine(line, METADATA_CLOSE)) {
-        this.removedTurns++
+        this.recordRemovedBlock(line)
         this.resetTurnState()
         this.resumeAfterBlock(this.hasEmitted ? this.hold.slice(0, this.leadingLen) : '')
         return true
@@ -587,14 +697,18 @@ export class AgySystemMessageStripper {
   private settleOpenTurn(mode: 'end' | 'abort' | 'replay'): string {
     const certain = this.turnCertain || mode === 'abort'
     if (this.stage === 'turn_open') {
-      if (certain && isTurnOpenLine(this.turnLine)) this.removedTurns++
-      else return this.hold
+      if (certain && isTurnOpenLine(this.turnLine)) {
+        this.removedTurns++
+        this.removedBytes += Buffer.byteLength(this.hold.slice(this.leadingLen), 'utf8')
+      } else {
+        return this.hold
+      }
       return ''
     }
     const nested = this.turnPart !== 'gap' && isTurnOpenLine(this.turnLine)
     const empty = this.turnBody.trim() === '' && this.turnLine.trim() === ''
     if (nested || (empty && !certain)) return this.releaseTurn() + this.finish(mode)
-    this.removedTurns++
+    this.recordRemovedBlock(this.turnLine)
     return ''
   }
 
@@ -955,8 +1069,9 @@ export class AgySystemMessageStripper {
         const fits =
           REQUEST_OPEN.startsWith(line) ||
           METADATA_OPEN.startsWith(line) ||
+          SETTINGS_OPEN.startsWith(line) ||
           (!this.sawCr &&
-            line.length <= METADATA_OPEN.length + MAX_LINE_TRAILING_SPACES &&
+            line.length <= MAX_TURN_OPEN_LEN + MAX_LINE_TRAILING_SPACES &&
             isTurnOpenLine(line))
         if (ch !== '\n') {
           if (!fits) return this.mismatchMidLine(ch, inFence, inInlineCode)
@@ -967,7 +1082,11 @@ export class AgySystemMessageStripper {
         }
         if (!isTurnOpenLine(this.turnLine)) return this.mismatchMidLine(ch, inFence, inInlineCode)
         this.hold += ch
-        this.turnPart = isTagLine(this.turnLine, REQUEST_OPEN) ? 'request' : 'metadata'
+        this.turnPart = isTagLine(this.turnLine, REQUEST_OPEN)
+          ? 'request'
+          : isTagLine(this.turnLine, METADATA_OPEN)
+            ? 'metadata'
+            : 'settings'
         this.turnLine = ''
         this.stage = 'turn_body'
         return ''
@@ -1087,11 +1206,59 @@ export class AgySystemMessageStripper {
 }
 
 /**
- * Strips leaked upstream Antigravity `<SYSTEM_MESSAGE>` blocks and made-up user turns from a
- * complete Markdown reply using the exact same fence- and inline-code-aware state machine as streaming.
+ * Builds the per-turn warning notice when stripping leaked Antigravity blocks leaves nothing in
+ * the turn or removes more than 4 KB of content; returns null for small strips beside real text.
+ */
+export function agyStrippedWarningNotice(input: {
+  removedCount: number
+  removedBytes: number
+  hadVisibleReply: boolean
+}): { title: string; description: string } | null {
+  if (input.removedCount <= 0) return null
+  const empty = !input.hadVisibleReply
+  if (!empty && input.removedBytes <= AGY_STRIPPED_NOTICE_THRESHOLD_BYTES) return null
+  return {
+    title: t('antigravity.strippedOutput.title'),
+    description: t(
+      empty
+        ? 'antigravity.strippedOutput.emptyDescription'
+        : 'antigravity.strippedOutput.largeDescription',
+    ),
+  }
+}
+
+/**
+ * Finalizes per-turn stripped statistics, logs removed blocks, and emits at most one thread
+ * warning notice when stripping left nothing or exceeded 4 KB (never during replay).
+ */
+export function reportAgyStrippedTurn(
+  stripper: AgySystemMessageStripper,
+  mode: 'end' | 'abort' | 'replay',
+  sessionId: string,
+  target: SessionTarget | undefined,
+  log: (level: 'info' | 'warn' | 'error', message: string, data?: Record<string, unknown>) => void,
+  options: { afterAgent?: boolean } = {},
+): void {
+  const { stats, notice } = stripper.settleTurn(mode, target?.context().replaying === true)
+  if (stats.count > 0) {
+    log('info', 'agy made-up user turns removed', {
+      sessionId,
+      count: stats.count,
+      bytes: stats.bytes,
+    })
+  }
+  if (notice) {
+    applyAgyNotice(target, { severity: 'warning', ...notice }, options)
+  }
+}
+
+/**
+ * Strips leaked upstream Antigravity `<SYSTEM_MESSAGE>` blocks, made-up user turns, and
+ * `<USER_SETTINGS_CHANGE>` blocks from a complete Markdown reply using the exact same fence- and
+ * inline-code-aware state machine as streaming.
  */
 export function stripAgySystemMessage(markdown: string): string {
-  const markers = [PREAMBLE_PREFIX, REQUEST_OPEN, METADATA_OPEN]
+  const markers = [PREAMBLE_PREFIX, REQUEST_OPEN, METADATA_OPEN, SETTINGS_OPEN]
   if (!markers.some((marker) => markdown.includes(marker))) return markdown
   const stripper = new AgySystemMessageStripper()
   const head = stripper.push(markdown)
