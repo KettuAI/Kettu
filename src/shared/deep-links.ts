@@ -1,12 +1,16 @@
-// Read-only `kettu://` navigation deep links (`kettu://session/<id>`, `kettu://session/<host>/<id>`
+// Read-only `kettu://` navigation deep links (`kettu://session/<id>`, `kettu://session/<host>/<id>`,
+// `kettu://request/<id>`, `kettu://request/<host>/<id>`, `kettu://artifact/<id>[/...]`,
 // and `kettu://project?...`).
 // Shared across main, preload, and renderer without Node.js or DOM globals.
-// Security invariant: navigation deep links ONLY focus existing sessions or already-registered
-// projects; they NEVER execute prompts, register new projects, or mutate application state.
+// Security invariant: navigation deep links ONLY focus existing sessions, artifacts, requests,
+// or already-registered projects; they NEVER execute prompts, register new projects, or mutate
+// application state.
 
 import type { Project, SessionSummary } from './agent-host'
+import { ARTIFACT_LINK_PREFIX, parseArtifactLink, type ArtifactPlace } from './artifact-links'
 import { sessionBelongsToProject } from './project-ownership'
 import { isKettuDeepLink } from './provider-links'
+import { REQUEST_ID_RE } from './thread-refs'
 
 /** Hard cap on navigation deep-link length to reject oversized payloads safely. */
 export const NAVIGATION_DEEP_LINK_MAX_CHARS = 4096
@@ -22,6 +26,22 @@ const PROJECT_ALLOWED_PARAMS: ReadonlySet<string> = new Set(['path', 'id', 'name
 const WINDOWS_ABSOLUTE_RE = /^(?:[A-Za-z]:[\\/]|\\\\[^\\/]+[\\/][^\\/]+)/
 const TRAVERSAL_SEGMENT_RE = /(?:^|[\\/])\.\.(?:[\\/]|$)/
 
+/** Read-only navigation commands sent from main to the renderer for external `kettu://` links. */
+export type DeepLinkAppCommand =
+  | { kind: 'open-project-target'; path?: string; id?: string; hostId?: string }
+  | {
+      kind: 'open-artifact'
+      artifactId: string
+      place?: ArtifactPlace | null
+      fromDeepLink?: boolean
+    }
+  | {
+      kind: 'open-request'
+      requestId: string
+      hostId?: string
+      fromDeepLink?: boolean
+    }
+
 export type NavigationDeepLinkTarget =
   | {
       kind: 'session'
@@ -32,6 +52,16 @@ export type NavigationDeepLinkTarget =
       kind: 'project'
       path?: string
       id?: string
+      hostId?: string
+    }
+  | {
+      kind: 'artifact'
+      artifactId: string
+      place: ArtifactPlace | null
+    }
+  | {
+      kind: 'request'
+      requestId: string
       hostId?: string
     }
 
@@ -115,7 +145,7 @@ export function parseNavigationDeepLink(raw: string): NavigationDeepLinkParseRes
   }
 
   const host = parsed.hostname.toLowerCase()
-  if (host !== 'session' && host !== 'project') {
+  if (host !== 'session' && host !== 'project' && host !== 'artifact' && host !== 'request') {
     return { ok: false, reason: 'not_navigation_link' }
   }
 
@@ -166,6 +196,62 @@ export function parseNavigationDeepLink(raw: string): NavigationDeepLinkParseRes
       target: {
         kind: 'session',
         sessionId: segment,
+        ...(hostId ? { hostId } : {}),
+      },
+    }
+  }
+
+  if (host === 'artifact') {
+    for (const _ of parsed.searchParams.keys()) {
+      return { ok: false, reason: 'invalid_params' }
+    }
+    const trimmedPath = parsed.pathname.replace(/^\/+/, '').replace(/\/+$/, '')
+    if (!trimmedPath) return { ok: false, reason: 'missing_target' }
+    if (trimmedPath.includes('//')) return { ok: false, reason: 'invalid_target' }
+    const location = parseArtifactLink(`${ARTIFACT_LINK_PREFIX}${trimmedPath}`)
+    if (!location) return { ok: false, reason: 'invalid_target' }
+    if (location.place?.kind === 'range' && hasControlChars(location.place.sheet)) {
+      return { ok: false, reason: 'invalid_target' }
+    }
+    return {
+      ok: true,
+      target: {
+        kind: 'artifact',
+        artifactId: location.artifactId,
+        place: location.place,
+      },
+    }
+  }
+
+  if (host === 'request') {
+    for (const key of parsed.searchParams.keys()) {
+      if (!SESSION_ALLOWED_PARAMS.has(key)) {
+        return { ok: false, reason: 'invalid_params' }
+      }
+    }
+    const hostResult = parseOptionalHost(parsed.searchParams)
+    if (!hostResult.ok) return { ok: false, reason: 'invalid_params' }
+
+    const inPath = /^\/+([^/]+)\/([^/]+)\/*$/.exec(parsed.pathname)
+    const pathHost = inPath ? decodeSingleSegment(inPath[1]!) : undefined
+    if (pathHost !== undefined) {
+      if (pathHost === null || !isValidIdentifier(pathHost, MAX_HOST_ID_CHARS)) {
+        return { ok: false, reason: 'invalid_target' }
+      }
+      if (hostResult.hostId) return { ok: false, reason: 'invalid_params' }
+    }
+    const hostId = pathHost ?? hostResult.hostId
+
+    const segment = decodeSingleSegment(inPath ? inPath[2]! : parsed.pathname)
+    if (segment === '') return { ok: false, reason: 'missing_target' }
+    if (segment === null || !REQUEST_ID_RE.test(segment)) {
+      return { ok: false, reason: 'invalid_target' }
+    }
+    return {
+      ok: true,
+      target: {
+        kind: 'request',
+        requestId: segment,
         ...(hostId ? { hostId } : {}),
       },
     }

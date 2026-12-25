@@ -384,7 +384,9 @@ import {
   WAITING_HOST_RECONCILE_MS,
   REPORT_DEBOUNCE_MS,
 } from './manager-timings'
+import { BotQueueDrainer, queuedBotIds } from './queue-drainer'
 import { ROLE_STAT_GUARD_MS, sameRoleStat, roleConflictError } from './role-files'
+import { SignedWebhookDedup } from './webhook-dedup'
 import {
   type RedirectedChatNote,
   isArchivedOrMissingChatError,
@@ -505,9 +507,12 @@ export class BotManager {
   private readonly reportTimers = new Map<string, ReturnType<typeof setTimeout>>()
   /** 正在执行异步汇报投递的 Bot 计数表，用于在防抖取出到送达主会话之间保持主会话活跃不被误释放。 */
   private readonly flushingReports = new Map<string, number>()
-  /** The queue pass running per Bot, and the Bots whose queue changed during it. */
-  private readonly draining = new Map<string, Promise<void>>()
-  private readonly drainAgain = new Set<string>()
+  /** Serializes queue drains across Bots so global concurrency limits are never overshot. */
+  private readonly queueDrainer = new BotQueueDrainer(
+    (botIds) => this.drainQueueOnce(botIds),
+    () => this.wakeWaitingMessages(),
+    () => this.disposed,
+  )
   /** Work that may change files starting now, before it is known whether it got a worktree. */
   private readonly launchingWriters = new Set<string>()
   /** Folders a started session got a worktree in, so starting there needs no wait. */
@@ -681,8 +686,8 @@ export class BotManager {
   private readonly workStalls = new Map<string, WorkStallMonitor>()
   /** Active local work session ID -> request ID index for O(1) streaming activity notifications. */
   private readonly workStallSessionToRequest = new Map<string, string>()
-  /** Kettu signatures of webhook calls already taken, until they could no longer be valid. */
-  private readonly seenSignatures = new Map<string, number>()
+  /** Signed webhook deduplication across settled and in-flight Kettu calls. */
+  private readonly signedWebhooks = new SignedWebhookDedup<RoutedWebhookCall>(WEBHOOK_SEEN_MS)
   /** Webhook work being started, by delivery id, which the same call sent again waits for. */
   private readonly webhookStarts = new Map<string, Promise<unknown>>()
   private readonly webhookTraffic = new WebhookTraffic()
@@ -1191,11 +1196,9 @@ export class BotManager {
       })
     }
     if (this.disposed) return
-    for (const botId of this.bots.keys()) {
-      void this.drainQueue(botId).catch((error: unknown) => {
-        this.deps.log('warn', `Could not start queued work of bot ${botId}: ${String(error)}`)
-      })
-    }
+    void this.drainBots(this.bots.keys()).catch((error: unknown) => {
+      this.deps.log('warn', `Could not start queued Bot work: ${String(error)}`)
+    })
     if (this.disposed) return
     if (this.hasWaitingHostRequests()) {
       void this.reconcileWaitingHosts().catch((error: unknown) => {
@@ -1582,6 +1585,8 @@ export class BotManager {
     this.chatTitleTokens.clear()
     this.startupSettling = false
     this.drainQueuedResumesAgain = false
+    this.queueDrainer.clear()
+    this.signedWebhooks.clear()
     // A message handed over just now leaves the line on disk too, or the next start repeats it.
     const handedOver = settledWithin(
       Promise.all([this.channelInbound.waiting.settled(), this.webhookSessions.settled()]).then(
@@ -5658,9 +5663,8 @@ export class BotManager {
     await this.groups.forget(botId).catch((error: unknown) => {
       this.deps.log('warn', `Could not take Bot ${botId} out of its group: ${String(error)}`)
     })
-    if (releasedStartupSlot || this.hasQueuedResumeWork()) {
-      void this.drainQueuedResumes()
-    }
+    this.scheduleDrainAllQueued()
+    if (releasedStartupSlot || this.hasQueuedResumeWork()) void this.drainQueuedResumes()
     if (mode.kind === 'delete') {
       this.deps.log('info', `Bot deleted: ${botId}`)
     }
@@ -10878,6 +10882,8 @@ export class BotManager {
   /** 统一调度跨 Bot 待恢复中断任务与目标 Bot 的普通排队任务，确保待恢复队列严格按全局优先级补位。 */
   private scheduleDrainForBots(botIds: Iterable<string>): void {
     const ids = [...new Set(botIds)]
+    if (ids.length === 0) return
+    const run = () => (ids.length === 1 ? this.drainQueue(ids[0]!) : this.drainBots(ids))
     if (this.hasQueuedResumeWork()) {
       void this.drainQueuedResumes()
         .catch((error: unknown) => {
@@ -10885,20 +10891,27 @@ export class BotManager {
         })
         .then(() => {
           if (this.disposed) return
-          for (const botId of ids) void this.drainQueue(botId)
+          void run()
         })
       return
     }
-    for (const botId of ids) void this.drainQueue(botId)
+    void run()
   }
 
-  /** Runs the line of the request's Bot and of every other Bot with work waiting for it. */
+  private scheduleDrainAllQueued(extraBotId?: string): void {
+    this.scheduleDrainForBots(
+      queuedBotIds(this.requests.values(), extraBotId ? { include: [extraBotId] } : undefined),
+    )
+  }
+
+  /** Runs the line of the request's Bot and of other Bots with queued work (or explicit waiters). */
   private drainAfter(request: BotRequest, options?: { waitersOnly?: boolean }): void {
-    const botIds = new Set(options?.waitersOnly ? [] : [request.botId])
-    for (const other of this.requests.values()) {
-      if (other.status === 'queued' && other.waitsFor === request.id) botIds.add(other.botId)
-    }
-    this.scheduleDrainForBots(botIds)
+    this.scheduleDrainForBots(
+      queuedBotIds(
+        this.requests.values(),
+        options?.waitersOnly ? { waitsFor: request.id } : { include: [request.botId] },
+      ),
+    )
     this.wakeWaitingMessages()
   }
 
@@ -11057,6 +11070,11 @@ export class BotManager {
     return request
   }
 
+  /** Host-wide concurrency cap was raised or cleared: wake queued work across Bots. */
+  concurrencyLimitChanged(): void {
+    this.scheduleDrainAllQueued()
+  }
+
   /** Work may start again: every Bot's line goes on. */
   runsReleased(): void {
     this.scheduleDrainForBots(this.bots.keys())
@@ -11072,7 +11090,7 @@ export class BotManager {
     let globalRunning = 0
     for (const r of this.requests.values()) {
       if (excludeIds?.has(r.id) || r.archivedAt !== null || r.supersededBy) continue
-      if (holdsBotSlot(r)) {
+      if (holdsBotSlot(r) || this.launching.has(r.id)) {
         globalRunning++
         if (r.botId === bot.id) botRunning++
       }
@@ -12441,15 +12459,7 @@ export class BotManager {
         await this.reconcileHandoffsForRequest(request, { allowSettle: true })
         this.refreshReleaseForRequest(this.bots.get(request.botId), request)
       }
-      const drainBotIds = new Set(touchedBots)
-      for (const request of cancelledRequests) {
-        for (const other of this.requests.values()) {
-          if (other.status === 'queued' && other.waitsFor === request.id) {
-            drainBotIds.add(other.botId)
-          }
-        }
-      }
-      this.scheduleDrainForBots(drainBotIds)
+      this.scheduleDrainForBots(queuedBotIds(this.requests.values(), { include: touchedBots }))
     }
     return elsewhere
   }
@@ -12924,9 +12934,8 @@ export class BotManager {
     await this.reconcileHandoffsForRequest(req, { allowSettle: true })
     this.refreshReleaseForRequest(this.bots.get(req.botId) ?? bot, req)
     this.drainAfter(req)
-    if (releasedStartupSlot || this.hasQueuedResumeWork()) {
-      void this.drainQueuedResumes()
-    }
+    this.scheduleDrainAllQueued()
+    if (releasedStartupSlot || this.hasQueuedResumeWork()) void this.drainQueuedResumes()
     return req
   }
 
@@ -13351,9 +13360,8 @@ export class BotManager {
       const bot = this.bots.get(botId)
       if (bot) await this.emitBotChanged(bot)
     }
-    if (releasedStartupSlot || this.hasQueuedResumeWork()) {
-      void this.drainQueuedResumes()
-    }
+    this.scheduleDrainAllQueued()
+    if (releasedStartupSlot || this.hasQueuedResumeWork()) void this.drainQueuedResumes()
     return { deletedRequestIds, deletedSessionIds }
   }
 
@@ -13446,9 +13454,8 @@ export class BotManager {
       const bot = this.bots.get(botId)
       if (bot) await this.emitBotChanged(bot)
     }
-    if (releasedStartupSlot || this.hasQueuedResumeWork()) {
-      void this.drainQueuedResumes()
-    }
+    this.scheduleDrainAllQueued()
+    if (releasedStartupSlot || this.hasQueuedResumeWork()) void this.drainQueuedResumes()
     return deletedIds
   }
 
@@ -13821,45 +13828,47 @@ export class BotManager {
       const answer = { status: 'rate_limited' as const }
       return answerNow(answer, { answer, cause: 'too_many' })
     }
-    let signature: string | null = null
+    const routeOnce = (): Promise<RoutedWebhookCall> => {
+      this.deps.log('info', `Webhook ${hook.id}: call ${call.deliveryId} for bot ${bot.id}`)
+      return this.routeWebhookCall(bot, hook, call, secret).catch(
+        (error: unknown): RoutedWebhookCall => {
+          const cause = webhookRefusal(error)
+          const reason = outsideReason(error)
+          const detail = this.ownReason(error)
+          // Asks the caller to try again: 429 with `Retry-After`, where `rejected` would be final.
+          const busy = error instanceof HostError && error.code === 'conflict'
+          if (busy || cause === 'host_offline') {
+            return { answer: { status: 'rate_limited' }, reason, ...(cause ? { cause } : {}) }
+          }
+          return {
+            answer: { status: 'rejected', reason },
+            reason,
+            cause: cause ?? 'start_failed',
+            ...(detail ? { detail } : {}),
+          }
+        },
+      )
+    }
+    let outcome: Promise<RoutedWebhookCall>
     if (auth.kind === 'kettu') {
-      for (const [seen, until] of this.seenSignatures) {
-        if (until <= now) this.seenSignatures.delete(seen)
-      }
-      signature = `${hook.id}\n${call.headers['x-kettu-signature']!.trim().toLowerCase()}`
-      // The same signed call again is taken once; one turned down may come again.
-      if (this.seenSignatures.has(signature)) {
+      const signature = `${hook.id}\n${call.headers['x-kettu-signature']!.trim().toLowerCase()}`
+      const resolved = this.signedWebhooks.resolve(
+        signature,
+        () => this.now(),
+        routeOnce,
+        (routed) => routed.answer.status === 'accepted',
+        () => ({ answer: { status: 'accepted' }, outcome: 'repeat' }),
+      )
+      if (!resolved) {
         return answerNow(
           { status: 'accepted' },
           { answer: { status: 'accepted' }, outcome: 'repeat' },
         )
       }
-      this.seenSignatures.set(signature, now + WEBHOOK_SEEN_MS)
+      outcome = resolved
+    } else {
+      outcome = routeOnce()
     }
-    this.deps.log('info', `Webhook ${hook.id}: call ${call.deliveryId} for bot ${bot.id}`)
-    const outcome = this.routeWebhookCall(bot, hook, call, secret)
-      .catch((error: unknown): RoutedWebhookCall => {
-        const cause = webhookRefusal(error)
-        const reason = outsideReason(error)
-        const detail = this.ownReason(error)
-        // Asks the caller to try again: 429 with `Retry-After`, where `rejected` would be final.
-        const busy = error instanceof HostError && error.code === 'conflict'
-        if (busy || cause === 'host_offline') {
-          return { answer: { status: 'rate_limited' }, reason, ...(cause ? { cause } : {}) }
-        }
-        return {
-          answer: { status: 'rejected', reason },
-          reason,
-          cause: cause ?? 'start_failed',
-          ...(detail ? { detail } : {}),
-        }
-      })
-      .then((routed) => {
-        if (signature && routed.answer.status !== 'accepted') {
-          this.seenSignatures.delete(signature)
-        }
-        return routed
-      })
     let timer: ReturnType<typeof setTimeout> | undefined
     const deadline = new Promise<WebhookAnswer>((resolve) => {
       timer = setTimeout(() => resolve({ status: 'accepted' }), WEBHOOK_ANSWER_MS)
@@ -18316,54 +18325,47 @@ export class BotManager {
    * a time per Bot, and a call during a pass runs another after it, so no queued request starts twice.
    */
   private drainQueue(botId: string): Promise<void> {
-    const running = this.draining.get(botId)
-    if (running) {
-      this.drainAgain.add(botId)
-      return running
-    }
-    const pass = (async () => {
-      try {
-        do {
-          this.drainAgain.delete(botId)
-          await this.drainQueueOnce(botId)
-        } while (this.drainAgain.has(botId) && !this.disposed)
-      } finally {
-        this.draining.delete(botId)
-        this.drainAgain.delete(botId)
-      }
-      if (!this.disposed) this.wakeWaitingMessages()
-    })()
-    this.draining.set(botId, pass)
-    return pass
+    return this.queueDrainer.drain([botId])
   }
 
-  private async drainQueueOnce(botId: string): Promise<void> {
+  private drainBots(botIds: Iterable<string>): Promise<void> {
+    return this.queueDrainer.drain(botIds)
+  }
+
+  private async drainQueueOnce(botIds: ReadonlySet<string>): Promise<void> {
     if (this.disposed) return
-    const bot = this.bots.get(botId)
-    if (!bot || bot.paused) return
-    // What waited a day in line expires rather than starting late.
-    await this.expireQueued(botId)
-    if (this.disposed) return
+    const activeBotIds = new Set<string>()
+    for (const botId of botIds) {
+      const bot = this.bots.get(botId)
+      if (!bot || bot.paused) continue
+      activeBotIds.add(botId)
+      // What waited a day in line expires rather than starting late.
+      await this.expireQueued(botId)
+      if (this.disposed) return
+    }
+    if (activeBotIds.size === 0) return
     const queued = [...this.requests.values()]
-      .filter((r) => r.botId === botId && r.status === 'queued')
-      .sort(compareBotQueue)
+      .filter((r) => activeBotIds.has(r.botId) && r.status === 'queued')
+      .sort((a, b) => compareBotQueue(a, b) || a.id.localeCompare(b.id))
     if (queued.length === 0) return
     const { targets: allTargets, remoteOk } = await this.targets.discoverAllTargetsWithStatus()
     if (this.disposed) return
-    const freshBot = this.bots.get(botId) ?? bot
+    const blockedBots = new Set<string>()
     for (const next of queued) {
       if (this.disposed) return
-      if (!isInLine(next)) continue
+      if (blockedBots.has(next.botId) || !isInLine(next)) continue
+      const freshBot = this.bots.get(next.botId)
+      if (!freshBot || freshBot.paused) continue
       let waited = false
       if (next.waitsFor) {
         const wait = this.awaitedState(next)
         if (wait.kind === 'wait') continue
         if (wait.kind === 'fail') {
-          await this.failAwaited(bot, next, wait.before)
+          await this.failAwaited(freshBot, next, wait.before)
           continue
         }
         if (wait.kind === 'cycle') {
-          await this.failCyclicWait(bot, next, wait.before)
+          await this.failCyclicWait(freshBot, next, wait.before)
           continue
         }
         this.clearWait(next)
@@ -18372,12 +18374,12 @@ export class BotManager {
       if (isQueuedResume(next)) {
         // 中断待恢复任务统一由跨 Bot 有序补位队列按优先级续跑，避免被普通队列新建会话或插队。
         void this.drainQueuedResumes()
-        if (!next.waitsFor && !(next.inPlace && this.writerAhead(next))) return
+        if (!next.waitsFor && !(next.inPlace && this.writerAhead(next))) blockedBots.add(next.botId)
         continue
       }
       if (!this.hasConcurrencySlot(freshBot)) {
         // Its wait is over, so it now waits for a slot like any queued work.
-        if (waited) await this.queueAgain(bot, next)
+        if (waited) await this.queueAgain(freshBot, next)
         continue
       }
       if (isReleased(next)) {
@@ -18385,7 +18387,7 @@ export class BotManager {
         const ahead = next.inPlace ? this.writerAhead(next) : null
         if (ahead) {
           this.waitBehind(next, ahead, true)
-          await this.queueAgain(bot, next)
+          await this.queueAgain(freshBot, next)
           continue
         }
         await this.resumeReleased(freshBot, next)
@@ -18393,7 +18395,7 @@ export class BotManager {
       }
       if (next.workspace) {
         this.workLevels.capToEntry(next)
-        await this.launchRequest(bot, next)
+        await this.launchRequest(freshBot, next)
         continue
       }
       const temporary = this.requestTemporaryGrants(freshBot, next)
@@ -18414,11 +18416,11 @@ export class BotManager {
         if (transientRemoteUnavailable) {
           this.holdForHost(next)
           await this.persistRequests()
-          this.syncMainDispatchCard(bot, next)
+          this.syncMainDispatchCard(freshBot, next)
           this.emitRequest(next)
-          await this.emitBotChanged(bot)
+          await this.emitBotChanged(freshBot)
           await this.reconcileHandoffsForRequest(next, { allowSettle: false })
-          this.refreshReleaseForRequest(this.bots.get(bot.id) ?? bot, next)
+          this.refreshReleaseForRequest(this.bots.get(freshBot.id) ?? freshBot, next)
           continue
         }
         next.status = 'failed'
@@ -18426,11 +18428,11 @@ export class BotManager {
         next.endedAt = this.now()
         next.updatedAt = this.now()
         await this.persistRequests()
-        this.syncMainDispatchCard(bot, next)
+        this.syncMainDispatchCard(freshBot, next)
         this.emitRequest(next)
-        await this.emitBotChanged(bot)
+        await this.emitBotChanged(freshBot)
         await this.reconcileHandoffsForRequest(next, { allowSettle: true })
-        this.refreshReleaseForRequest(this.bots.get(bot.id) ?? bot, next)
+        this.refreshReleaseForRequest(this.bots.get(freshBot.id) ?? freshBot, next)
         continue
       }
       if (verdict.source === 'extra_folder') {
@@ -18448,11 +18450,11 @@ export class BotManager {
             next.endedAt = this.now()
             next.updatedAt = this.now()
             await this.persistRequests()
-            this.syncMainDispatchCard(bot, next)
+            this.syncMainDispatchCard(freshBot, next)
             this.emitRequest(next)
-            await this.emitBotChanged(bot)
+            await this.emitBotChanged(freshBot)
             await this.reconcileHandoffsForRequest(next, { allowSettle: true })
-            this.refreshReleaseForRequest(this.bots.get(bot.id) ?? bot, next)
+            this.refreshReleaseForRequest(this.bots.get(freshBot.id) ?? freshBot, next)
             continue
           }
           if (this.disposed) return
@@ -18487,13 +18489,19 @@ export class BotManager {
         delete next.authorizedRoots
       }
       next.projectName = verdict.project.name
+      const currentBot = this.bots.get(next.botId)
+      if (!currentBot || currentBot.paused) continue
+      if (!this.hasConcurrencySlot(currentBot)) {
+        if (waited) await this.queueAgain(currentBot, next)
+        continue
+      }
       const ahead = this.writerAhead(next)
       if (ahead) {
         this.waitBehind(next, ahead, true)
-        await this.queueAgain(bot, next)
+        await this.queueAgain(currentBot, next)
         continue
       }
-      await this.launchRequest(bot, next)
+      await this.launchRequest(currentBot, next)
     }
   }
 

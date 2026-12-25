@@ -3,9 +3,10 @@
 
 import inspector from 'node:inspector'
 import { rmSync } from 'node:fs'
-import { mkdir, rm, writeFile } from 'node:fs/promises'
+import { rm, writeFile } from 'node:fs/promises'
 import { dirname } from 'node:path'
 import { DEBUG_HOST, type DebugStatus } from '../debug'
+import { ensurePrivateFolder, PRIVATE_FILE_MODE, tightenFile } from './make-folder'
 import { writeLog } from './process-log'
 
 /** Set by a parent in a debug run, so the host it forks opens its inspector. */
@@ -111,8 +112,11 @@ export class DebugPortsFile {
     }
     this.writing = this.writing
       // The log folder is made with the first record written, which may come after this.
-      .then(() => mkdir(dirname(file), { recursive: true }))
-      .then(() => writeFile(file, `${JSON.stringify(contents, null, 2)}\n`, { mode: 0o600 }))
+      .then(() => ensurePrivateFolder(dirname(file)))
+      .then(() =>
+        writeFile(file, `${JSON.stringify(contents, null, 2)}\n`, { mode: PRIVATE_FILE_MODE }),
+      )
+      .then(() => tightenFile(file))
       .catch((error: unknown) => {
         writeLog('warn', 'debug', `Could not write the ports file: ${(error as Error).message}`)
       })

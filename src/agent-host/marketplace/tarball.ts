@@ -29,8 +29,16 @@ export function githubSource(text: string): GithubSource | null {
   const url = URL.parse(text.trim())
   if (!url || url.protocol !== 'https:' || url.hostname !== 'github.com') return null
   if (url.username || url.password || url.port) return null
-  const parts = url.pathname.split('/').filter((part) => part !== '')
-  const [owner, rawRepo, kind, ref, ...rest] = parts.map((part) => decodeURIComponent(part))
+  const parts: string[] = []
+  for (const part of url.pathname.split('/')) {
+    if (part === '') continue
+    try {
+      parts.push(decodeURIComponent(part))
+    } catch {
+      return null
+    }
+  }
+  const [owner, rawRepo, kind, ref, ...rest] = parts
   const repo = rawRepo?.replace(/\.git$/, '')
   if (!owner || !repo || !NAME.test(owner) || !NAME.test(repo) || repo === '.' || repo === '..') {
     return null

@@ -192,4 +192,84 @@ describe('collectPaginatedItems', () => {
     expect(items).toEqual([{ name: 'enabled-b' }])
     expect(logs).toEqual([])
   })
+
+  it('treats a page of keyless items as progress and continues to later pages', async () => {
+    const logs: string[] = []
+    let calls = 0
+    const items = await collectPaginatedItems<{ name?: string; id: number }>({
+      serverName: 'keyless-srv',
+      log: (_level, msg) => logs.push(msg),
+      keyOf: (tool) => (typeof tool.name === 'string' ? tool.name : null),
+      fetchPage: async (cursor) => {
+        calls++
+        if (cursor === undefined) {
+          return { items: [{ id: 1 }, { id: 2 }], nextCursor: 'p2' }
+        }
+        return { items: [{ id: 3, name: 'real-tool' }] }
+      },
+    })
+    expect(calls).toBe(2)
+    expect(items).toEqual([{ id: 1 }, { id: 2 }, { id: 3, name: 'real-tool' }])
+    expect(logs).toEqual([])
+  })
+
+  it('still stops when a server endlessly returns keyless items with new cursors', async () => {
+    const pageLogs: string[] = []
+    let pageCalls = 0
+    const pageLimited = await collectPaginatedItems<{ id: number }>({
+      serverName: 'endless-keyless-pages',
+      maxPages: 5,
+      log: (_level, msg) => pageLogs.push(msg),
+      keyOf: () => null,
+      fetchPage: async () => {
+        pageCalls++
+        return { items: [{ id: pageCalls }], nextCursor: `c${pageCalls}` }
+      },
+    })
+    expect(pageCalls).toBe(5)
+    expect(pageLimited).toHaveLength(5)
+    expect(pageLogs).toHaveLength(1)
+    expect(pageLogs[0]).toContain('reached page limit (5)')
+
+    const itemLogs: string[] = []
+    let itemCalls = 0
+    const itemLimited = await collectPaginatedItems<{ id: number }>({
+      serverName: 'endless-keyless-items',
+      maxPages: 20,
+      maxItems: 5,
+      log: (_level, msg) => itemLogs.push(msg),
+      keyOf: () => null,
+      fetchPage: async () => {
+        itemCalls++
+        return {
+          items: [{ id: itemCalls * 2 - 1 }, { id: itemCalls * 2 }],
+          nextCursor: `c${itemCalls}`,
+        }
+      },
+    })
+    expect(itemCalls).toBe(3)
+    expect(itemLimited).toHaveLength(5)
+    expect(itemLogs).toHaveLength(1)
+    expect(itemLogs[0]).toContain('reached tools limit (5)')
+  })
+
+  it('keeps keyless progress even when progressKeys is present and empty', async () => {
+    const logs: string[] = []
+    let calls = 0
+    const items = await collectPaginatedItems<{ name?: string; id: number }>({
+      serverName: 'keyless-progress-keys',
+      log: (_level, msg) => logs.push(msg),
+      keyOf: (tool) => (typeof tool.name === 'string' ? tool.name : null),
+      fetchPage: async (cursor) => {
+        calls++
+        if (cursor === undefined) {
+          return { items: [{ id: 1 }], progressKeys: [], nextCursor: 'p2' }
+        }
+        return { items: [{ id: 2, name: 'named' }], progressKeys: ['named'] }
+      },
+    })
+    expect(calls).toBe(2)
+    expect(items).toEqual([{ id: 1 }, { id: 2, name: 'named' }])
+    expect(logs).toEqual([])
+  })
 })

@@ -117,11 +117,16 @@ interface QuoteSegment {
   docFrom: number
   docTo: number
   atomic: boolean
+  leaf?: boolean
 }
 
-/** Collects text and leaf-text spans inside `node` paired with their document positions. */
+/**
+ * Collects text, leaf-text, and inter-block separator spans inside `node` paired with their
+ * document positions, matching `doc.textBetween(from, to, ' ')` as used when capturing quotes.
+ */
 function quoteSegments(node: PMNode, offset: number, includeLeafText: boolean): QuoteSegment[] {
   const segments: QuoteSegment[] = []
+  let firstBlock = true
   node.descendants((child, pos) => {
     const docFrom = offset + 1 + pos
     if (child.isText && child.text) {
@@ -133,10 +138,20 @@ function quoteSegments(node: PMNode, offset: number, includeLeafText: boolean): 
       })
       return false
     }
-    if (includeLeafText && child.isLeaf) {
-      const leaf = child.type.spec.leafText?.(child)
+    const leaf = includeLeafText && child.isLeaf ? child.type.spec.leafText?.(child) : undefined
+    if (child.isBlock && (child.isTextblock || Boolean(leaf))) {
+      if (firstBlock) firstBlock = false
+      else segments.push({ text: ' ', docFrom, docTo: docFrom, atomic: true })
+    }
+    if (child.isLeaf) {
       if (leaf) {
-        segments.push({ text: leaf, docFrom, docTo: docFrom + child.nodeSize, atomic: true })
+        segments.push({
+          text: leaf,
+          docFrom,
+          docTo: docFrom + child.nodeSize,
+          atomic: true,
+          leaf: true,
+        })
       }
       return false
     }
@@ -228,7 +243,7 @@ function findQuoteRange(
 ): { from: number; to: number } | null {
   const withLeaves = quoteSegments(node, offset, true)
   const hit = matchExact(withLeaves, quote) ?? matchCollapsed(withLeaves, quote)
-  if (hit || !withLeaves.some((s) => s.atomic)) return hit
+  if (hit || !withLeaves.some((s) => s.leaf)) return hit
   const textOnly = quoteSegments(node, offset, false)
   return matchExact(textOnly, quote) ?? matchCollapsed(textOnly, quote)
 }
