@@ -66,6 +66,7 @@ const TAKES: Record<string, string> = {
   'idleSessions.release': 'auto custom never',
   'notifications.soundTiming': 'background always',
   'notifications.sounds': 'approval turnEnded bot subtask error none glass pop tink chime basso',
+  'notifications.toastDuration': '6s 15s 30s manual',
   'startedSessions.reports': 'null 1 100',
   'startedSessions.unarchived': 'null 1 100',
   'startedSessions.working': 'null 1 100',

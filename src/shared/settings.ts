@@ -17,6 +17,13 @@ import type { LanguageSetting, Locale } from './locale'
 import type { MarketServer, MarketSkill } from './marketplace'
 import type { ProjectSortMode } from './project-sort'
 import {
+  DEFAULT_IN_APP_TOAST_DURATION,
+  IN_APP_TOAST_DURATIONS,
+  inAppToastDurationMs,
+  isInAppToastDuration,
+  type InAppToastDuration,
+} from './attention-toast'
+import {
   DEFAULT_NOTIFICATION_SOUND_TIMING,
   DEFAULT_NOTIFICATION_SOUNDS,
   type NotificationSoundMap,
@@ -115,6 +122,13 @@ export {
   resolveTrayIconStyle,
   TRAY_ICON_STYLES,
   type TrayIconStyle,
+}
+export {
+  DEFAULT_IN_APP_TOAST_DURATION,
+  IN_APP_TOAST_DURATIONS,
+  inAppToastDurationMs,
+  isInAppToastDuration,
+  type InAppToastDuration,
 }
 export {
   DEFAULT_REMOTE_DESKTOP_SETTINGS,
@@ -417,6 +431,7 @@ export interface SettingsFile {
     sound: boolean
     soundTiming: NotificationSoundTiming // play only in background or always
     sounds: NotificationSoundMap // per-scenario preset; merged by scenario on update
+    toastDuration: InAppToastDuration // how long in-window attention notices stay before auto-dismissing
     badge: boolean // the Dock icon on macOS, the taskbar button on Windows
     // macOS: the notch island shows what needs the user, in place of the notifications of the
     // kinds it shows, while it runs
@@ -1457,6 +1472,7 @@ export const DEFAULT_SETTINGS: SettingsFile = {
     sound: false,
     soundTiming: DEFAULT_NOTIFICATION_SOUND_TIMING,
     sounds: { ...DEFAULT_NOTIFICATION_SOUNDS },
+    toastDuration: DEFAULT_IN_APP_TOAST_DURATION,
     badge: true,
     island: true,
     islandStyle: 'auto',

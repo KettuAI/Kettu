@@ -215,6 +215,7 @@ export const PORTABLE_SETTINGS_KEYS = [
   'notifications.sound',
   'notifications.soundTiming',
   'notifications.sounds',
+  'notifications.toastDuration',
   'notifications.badge',
   'notifications.island',
   'terminal.fontSize',
