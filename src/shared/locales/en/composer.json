@@ -553,6 +553,7 @@
     "notOnDisk": "It isn't a file on disk, so it can't be attached.",
     "theAgent": "The agent",
     "folderOtherHost": "A folder on this computer can't go to a session on another host. Attach the files in it instead.",
+    "folderWeb": "Folders can't be dropped in the web client. Attach the files inside instead.",
     "tooLargeOtherHost": "Over {{limit}}, too large to send to another host.",
     "btw": "Ask in a side chat, without interrupting this one",
     "sideNoAttachments": "/btw takes text only. Add files in the side chat."

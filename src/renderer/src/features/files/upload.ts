@@ -228,11 +228,13 @@ export async function uploadInto(
 
 /** The files a drop carries, with whether each is a folder, which only the drop can tell. */
 export function droppedFiles(data: DataTransfer): Incoming[] {
-  const items = [...data.items].filter((item) => item.kind === 'file')
+  const items = [...(data.items ?? [])].filter((item) => item.kind === 'file')
   if (items.length === 0) return [...data.files].map((file) => ({ file, folder: false }))
   return items.flatMap((item) => {
-    const file = item.getAsFile()
-    return file ? [{ file, folder: item.webkitGetAsEntry()?.isDirectory ?? false }] : []
+    const entry = item.webkitGetAsEntry?.()
+    const folder = entry?.isDirectory ?? false
+    const file = item.getAsFile() ?? (folder ? new File([], entry?.name ?? '') : null)
+    return file ? [{ file, folder }] : []
   })
 }
 
