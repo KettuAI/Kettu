@@ -272,6 +272,13 @@ export type IslandStyle = (typeof ISLAND_STYLES)[number]
 
 export type ReduceMotion = 'system' | 'always'
 
+/** What Reduce motion comes to: power saving stops all motion, whatever the user chose there. */
+export function shownReduceMotion(
+  appearance: Pick<SettingsFile['appearance'], 'reduceMotion' | 'powerSaving'>,
+): ReduceMotion {
+  return appearance.powerSaving ? 'always' : appearance.reduceMotion
+}
+
 /** How the model picker presents adjustable thinking effort levels. */
 export const EFFORT_STYLES = ['morph', 'vernier', 'spectrum', 'harmonic', 'classic'] as const
 export type EffortStyle = (typeof EFFORT_STYLES)[number]
@@ -402,6 +409,8 @@ export interface SettingsFile {
     codeBlockExpand: boolean // show long markdown code blocks expanded instead of auto-collapsing
     reduceMotion: ReduceMotion
     backgroundMotion: boolean // keep animations playing in a visible window without the focus
+    // Nothing moves, whatever the two above say, and what an agent writes is drawn in larger steps.
+    powerSaving: boolean
     zoom: ZoomLevel // Chromium's page zoom of the whole window
     alwaysOnTop: boolean // 主窗口是否始终置顶于其他应用窗口之上
     sidebarStyle: SidebarStyle // classic list or Activity bar icon column + explorer panel
@@ -1482,6 +1491,7 @@ export const DEFAULT_SETTINGS: SettingsFile = {
     codeBlockExpand: false,
     reduceMotion: 'system',
     backgroundMotion: false,
+    powerSaving: false,
     // 默认 100% 原始缩放，重置（Cmd+0 / 设置页重置）也回到 100%；已保存的自定义缩放（含旧版 110%）保持不变。
     zoom: 1,
     alwaysOnTop: false,

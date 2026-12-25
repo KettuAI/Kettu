@@ -632,11 +632,20 @@ export class ExtensionServer {
     return [...this.connections.values()].filter((c) => c.alive)
   }
 
+  /**
+   * Returns the live connection for `instanceId` when specified, or `null` if that profile is
+   * offline. When `instanceId` is omitted or `null`, falls back to `getDefaultConnection()`.
+   */
   getConnection(instanceId?: string | null): ExtensionConnection | null {
-    if (instanceId) {
+    if (instanceId !== undefined && instanceId !== null) {
       const exact = this.connections.get(instanceId)
-      if (exact?.alive) return exact
+      return exact?.alive ? exact : null
     }
+    return this.getDefaultConnection()
+  }
+
+  /** Returns the preferred default live connection, or the first available live connection. */
+  getDefaultConnection(): ExtensionConnection | null {
     if (this.defaultInstanceId) {
       const preferred = this.connections.get(this.defaultInstanceId)
       if (preferred?.alive) return preferred

@@ -19,7 +19,7 @@ type ToChild =
   | {
       type: 'init'
       start: number
-      mode?: 'normal' | 'slow-progress' | 'livelock' | 'stall-after-progress'
+      mode?: 'normal' | 'slow-progress' | 'livelock' | 'stall-after-progress' | 'long-stderr'
     }
   | { type: 'shutdown' }
   | { type: 'renew' }
@@ -55,6 +55,11 @@ process.on('message', (message) => {
       iv.unref()
     } else if (message.mode === 'stall-after-progress') {
       setTimeout(() => process.send({ type: 'progress', step: 'tasks' }), 60)
+    } else if (message.mode === 'long-stderr') {
+      process.stderr.write('x'.repeat(70 * 1024))
+      process.stderr.write('y'.repeat(10 * 1024) + '\\nafter-long\\n')
+      for (let i = 1; i <= 10; i++) process.stderr.write('step ' + i + '\\r')
+      process.stderr.write('final-progress\\n', () => process.send({ type: 'ready' }))
     } else {
       process.send({ type: 'ready' })
     }
@@ -314,5 +319,30 @@ describe('ForkedHost', () => {
     })
     await expectOneProcess()
     expect(host.restarts).toBe(1)
+  })
+
+  it('bounds long stderr lines and records dropped bytes and CR progress (#11798)', async () => {
+    gate.open()
+    const warnings: string[] = []
+    let starts = 0
+    makeHost({
+      log: {
+        debug() {},
+        info() {},
+        warn(message: string) {
+          warnings.push(message)
+        },
+        error() {},
+      } as unknown as Logger,
+      initMessage: () => ({ type: 'init', start: ++starts, mode: 'long-stderr' }),
+    })
+    await expectOneProcess()
+    await vi.waitFor(() => expect(warnings).toContain('final-progress'))
+    expect(warnings[0]).toContain('truncated')
+    expect(Buffer.byteLength(warnings[0]!, 'utf8')).toBeLessThan(65 * 1024)
+    expect(warnings[1]).toContain('discarded')
+    expect(warnings[1]).toContain(String(16 * 1024))
+    expect(warnings[2]).toBe('after-long')
+    expect(warnings[3]).toBe('final-progress')
   })
 })

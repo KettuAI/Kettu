@@ -557,6 +557,7 @@ export class Projects {
 
   /** Looks for a project's repositories again now; listeners hear of it when it changed. */
   async rescan(record: ProjectRecord): Promise<Project> {
+    await this.refreshMissing(true, this.missingTargetKeys(record.path))
     if (await this.repositories.rescan(record.path, this.scanRequest(record))) this.notify()
     return this.toProject(record)
   }
@@ -1847,8 +1848,8 @@ export class Projects {
   }
 
   /** Marks projects whose folders are gone; they stay listed, so an unmounted drive loses nothing. */
-  refreshMissing(notify = true): Promise<void> {
-    return this.missingRefresher.run({ onlyMissing: false, notify })
+  refreshMissing(notify = true, targetKeys: Set<string> | null = null): Promise<void> {
+    return this.missingRefresher.run({ onlyMissing: false, targetKeys, notify })
   }
 
   /**

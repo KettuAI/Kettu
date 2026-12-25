@@ -11,6 +11,8 @@ import { callControl, ControlError, NotRunning, type ProxyReport } from './contr
 import { prepareDataFolder } from './key'
 import {
   daemonProcessProxyFallback,
+  formatInvalidEnvProxyReason,
+  inspectEnvironmentProxyVars,
   ownRelayBypassUrls,
   savedDaemonProxyWarning,
   validateDaemonCustomProxy,
@@ -71,8 +73,9 @@ export function buildProxyReport(
     }
   }
 
+  const envCheck = proxy.mode === 'environment' ? inspectEnvironmentProxyVars(env) : null
   const effectiveEnv = applyProxy(
-    env,
+    envCheck ? envCheck.sanitized : env,
     proxy,
     toPlatform(platform),
     urls.length > 0 ? { ownRelayUrl: urls[0], ownRelayUrls: urls } : undefined,
@@ -86,6 +89,32 @@ export function buildProxyReport(
     effectiveEnv.all_proxy?.trim() ||
     null
   const effectiveNoProxy = effectiveEnv.NO_PROXY?.trim() || effectiveEnv.no_proxy?.trim() || null
+
+  if (envCheck && envCheck.invalid.length > 0) {
+    const reason = formatInvalidEnvProxyReason(envCheck.invalid)
+    const inactiveDirect = !envCheck.hasValidProxy
+    const warning = envCheck.invalid
+      .map((entry) =>
+        inactiveDirect
+          ? live
+            ? `${entry.warning}. Connecting directly.`
+            : `${entry.warning}. Daemon will connect directly on start.`
+          : `${entry.warning}.`,
+      )
+      .join(' ')
+    return {
+      mode: proxy.mode,
+      url: null,
+      noProxy: '',
+      effectiveUrl: rawEffectiveUrl ? redactProxyCredentials(rawEffectiveUrl) : null,
+      effectiveNoProxy,
+      ownRelayHost: ownRelayHosts[0] ?? null,
+      ...(ownRelayHosts.length > 0 ? { ownRelayHosts } : {}),
+      live,
+      ...(inactiveDirect ? { inactiveDirect: true, inactiveReason: reason } : {}),
+      warning,
+    }
+  }
 
   return {
     mode: proxy.mode,
@@ -102,11 +131,23 @@ export function buildProxyReport(
 /** Optional `proxyWarning` field for `kettu status` when the daemon connects directly instead. */
 export function daemonProxyStatusField(
   proxy: ProxySettings | undefined,
+  env?: NodeJS.ProcessEnv,
 ): { proxyWarning: string } | undefined {
   const savedProblem = proxy ? validateDaemonCustomProxy(proxy) : null
   if (savedProblem !== null) {
     return {
       proxyWarning: `direct (configured proxy is not active: ${savedProblem}; run "kettu proxy clear")`,
+    }
+  }
+  if (proxy?.mode === 'environment' && env) {
+    const { invalid, hasValidProxy } = inspectEnvironmentProxyVars(env)
+    if (invalid.length > 0) {
+      const reason = formatInvalidEnvProxyReason(invalid)
+      return {
+        proxyWarning: hasValidProxy
+          ? `ignoring invalid environment proxy (${reason})`
+          : `direct (environment proxy is not active: ${reason})`,
+      }
     }
   }
   const fallback = daemonProcessProxyFallback()

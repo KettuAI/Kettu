@@ -323,6 +323,10 @@ describe('BotTools argument validation and no-op refusal (#3628)', () => {
         args: { bot: '@dev', grants: [{ kind: 'ssh', serverId: 's1', level: 'full' }] },
         expected: 'Each grant must be',
       },
+      {
+        args: { bot: '@dev', grants: [{ kind: 'ssh', serverId: 's1', level: 'read' }] },
+        expected: 'level "exec"',
+      },
       { args: { bot: '@dev', roleMarkdown: 123 }, expected: 'roleMarkdown must be a string' },
       {
         args: { bot: '@dev', roleMarkdown: 'r'.repeat(BOT_ROLE_CHARS + 1) },
@@ -350,6 +354,29 @@ describe('BotTools argument validation and no-op refusal (#3628)', () => {
     })
     expect(badCreateHandle.isError).toBe(true)
     expect(resultText(badCreateHandle)).toContain('handle must start with')
+
+    const badCreateSshRead = await h.tools.call(h.caller, CREATE_BOT, {
+      name: 'New Bot',
+      grants: [{ kind: 'ssh', serverId: 'prod-1', level: 'read' }],
+    })
+    expect(badCreateSshRead.isError).toBe(true)
+    expect(resultText(badCreateSshRead)).toContain('level "exec"')
+
+    // Full access / auto-apply mode also refuses SSH level "read" instead of silently upgrading.
+    const autoTools = new BotTools({ ...h.deps, canAutoApplyBotChange: () => true })
+    const badAutoCreate = await autoTools.call(h.caller, CREATE_BOT, {
+      name: 'Auto Bot',
+      grants: [{ kind: 'ssh', serverId: 'prod-1', level: 'read' }],
+    })
+    expect(badAutoCreate.isError).toBe(true)
+    expect(resultText(badAutoCreate)).toContain('level "exec"')
+
+    const badAutoUpdate = await autoTools.call(h.caller, UPDATE_BOT, {
+      bot: '@dev',
+      grants: [{ kind: 'ssh', serverId: 'prod-1', level: 'read' }],
+    })
+    expect(badAutoUpdate.isError).toBe(true)
+    expect(resultText(badAutoUpdate)).toContain('level "exec"')
 
     const badDelete = await h.tools.call(h.caller, DELETE_BOT, {
       bot: '@dev',
@@ -399,7 +426,7 @@ describe('BotTools argument validation and no-op refusal (#3628)', () => {
 
     const grants = [
       { kind: 'project', hostId: null, path: '/Users/dev/app', level: 'commands' },
-      { kind: 'ssh', serverId: 'prod-1', level: 'read' },
+      { kind: 'ssh', serverId: 'prod-1', level: 'exec' },
     ]
     // Saved as read or write (full), and a granted server as full access.
     const saved = [

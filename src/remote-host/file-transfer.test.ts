@@ -2752,3 +2752,207 @@ describe('HostFileTransferService leading-space paths (#7228) and long download 
     expect(remaining.some((name) => name.endsWith('.part'))).toBe(false)
   })
 })
+
+describe('HostFileTransferService handlePushFile early abort on write failure and size overflow', () => {
+  function setupBoundedMuxPushHarness(
+    uploadDir: string,
+    serviceOptions: Partial<HostFileTransferServiceOptions> = {},
+    windowBytes = 64 * 1024,
+  ) {
+    const inboxConfig: RemoteInboxSettings = {
+      dir: uploadDir,
+      requireConfirm: false,
+      minFreeBytes: DEFAULT_INBOX_MIN_FREE_BYTES,
+    }
+    const router = new DataLaneRouter()
+    const service = new HostFileTransferService({
+      getInboxConfig: () => inboxConfig,
+      ...serviceOptions,
+    })
+    service.register(router)
+
+    let creditUpdatesFromHost = 0
+    const makeTransport = (peer: () => StreamMux, countHostCredit = false): StreamMuxTransport => ({
+      sendJson: async (value) => {
+        if (
+          countHostCredit &&
+          typeof value === 'object' &&
+          value !== null &&
+          (value as { type?: unknown }).type === 'lane.credit'
+        ) {
+          creditUpdatesFromHost++
+        }
+        queueMicrotask(() => peer().handleMessage({ kind: 'json', value }))
+      },
+      sendBytes: async (stream, data) => {
+        const copy = data.slice()
+        queueMicrotask(() => peer().handleMessage({ kind: 'bytes', stream, data: copy }))
+      },
+    })
+
+    const clientMux: StreamMux = new StreamMux({
+      role: 'initiator',
+      defaultWindowBytes: windowBytes,
+      transport: makeTransport(() => hostMux),
+    })
+    const hostMux: StreamMux = new StreamMux({
+      role: 'responder',
+      defaultWindowBytes: windowBytes,
+      transport: makeTransport(() => clientMux, true),
+      onIncoming: (req) =>
+        router.dispatch({
+          streamId: req.streamId,
+          device: {
+            id: 'dev-1',
+            publicKey: '',
+            name: 'Test',
+            kind: 'desktop',
+            platform: 'macOS',
+            model: '',
+            addedAt: 0,
+            lastConnectedAt: null,
+            account: null,
+          },
+          via: 'direct',
+          target: req.target,
+          initWindow: req.initWindow,
+          ...(req.meta !== undefined ? { meta: req.meta } : {}),
+          accept: (opts) => req.accept(opts),
+          reject: (err) => req.reject(err),
+        }),
+    })
+    cleanups.push(async () => {
+      clientMux.close()
+      hostMux.close()
+    })
+
+    const openDataStream = (
+      _hostId: string,
+      target: Parameters<HostClient['openDataStream']>[1],
+      meta?: Record<string, unknown>,
+      options?: Parameters<HostClient['openDataStream']>[3],
+    ) => clientMux.openStream(target, { ...options, meta })
+
+    return {
+      clientMux,
+      hostMux,
+      openDataStream,
+      get creditUpdatesFromHost() {
+        return creditUpdatesFromHost
+      },
+    }
+  }
+
+  it('aborts immediately without replenishing credit when a multi-window upload hits ENOSPC', async () => {
+    const dir = await mkdtemp(path.join(os.tmpdir(), 'kettu-ft-enospc-abort-'))
+    cleanups.push(() => rm(dir, { recursive: true, force: true }))
+    const uploadDir = path.join(dir, 'upload')
+    await mkdir(uploadDir, { recursive: true })
+
+    // 512 KiB file with a 64 KiB stream window requires multiple credit replenishments to complete.
+    const srcPath = path.join(dir, 'large.bin')
+    const payload = Buffer.alloc(512 * 1024, 0x5a)
+    await writeFile(srcPath, payload)
+
+    let writeCalls = 0
+    let handleClosed = false
+    const harness = setupBoundedMuxPushHarness(uploadDir, {
+      wrapPartHandle: (realHandle) => ({
+        write: async () => {
+          writeCalls++
+          throw Object.assign(new Error('ENOSPC: no space left on device'), { code: 'ENOSPC' })
+        },
+        sync: () => realHandle.sync(),
+        stat: () => realHandle.stat(),
+        close: async () => {
+          handleClosed = true
+          await realHandle.close()
+        },
+      }),
+    })
+
+    let maxSent = 0
+    await expect(
+      pushLocalFileToRemote(
+        harness.openDataStream,
+        'host-1',
+        { localPath: srcPath, targetDir: uploadDir },
+        {
+          onProgress: ({ bytesSent }) => {
+            maxSent = Math.max(maxSent, bytesSent)
+          },
+        },
+      ),
+    ).rejects.toThrow(/ENOSPC/)
+
+    // Host must stop granting credit after the write error so the full 512 KiB is never transferred.
+    expect(harness.creditUpdatesFromHost).toBe(0)
+    expect(maxSent).toBeLessThan(payload.byteLength)
+    expect(writeCalls).toBe(1)
+    expect(handleClosed).toBe(true)
+    expect(await readdir(uploadDir)).toEqual([])
+    await expect.poll(() => harness.clientMux.activeCount).toBe(0)
+    await expect.poll(() => harness.hostMux.activeCount).toBe(0)
+  })
+
+  it('aborts immediately, removes .part, and reports size_overflow even if the sender never sends EOF', async () => {
+    const dir = await mkdtemp(path.join(os.tmpdir(), 'kettu-ft-overflow-abort-'))
+    cleanups.push(() => rm(dir, { recursive: true, force: true }))
+    const uploadDir = path.join(dir, 'upload')
+    await mkdir(uploadDir, { recursive: true })
+
+    let handleClosed = false
+    const harness = setupBoundedMuxPushHarness(uploadDir, {
+      wrapPartHandle: (realHandle) => ({
+        write: (data, offset, length, position) => realHandle.write(data, offset, length, position),
+        sync: () => realHandle.sync(),
+        stat: () => realHandle.stat(),
+        close: async () => {
+          handleClosed = true
+          await realHandle.close()
+        },
+      }),
+    })
+
+    const stream = await harness.openDataStream(
+      'host-1',
+      { kind: 'core', service: 'file-transfer' },
+      {
+        op: 'push-file',
+        transferId: 'overflow-no-eof',
+        filename: 'overflow.bin',
+        sizeBytes: 8,
+        targetDir: uploadDir,
+      },
+    )
+
+    const decoder = new TextDecoder()
+    const frames: Record<string, unknown>[] = []
+    let buf = ''
+    stream.onData((chunk) => {
+      buf += decoder.decode(chunk, { stream: true })
+      stream.consume(chunk.byteLength)
+      for (;;) {
+        const nl = buf.indexOf('\n')
+        if (nl < 0) break
+        const line = buf.slice(0, nl).trim()
+        buf = buf.slice(nl + 1)
+        if (line) frames.push(JSON.parse(line) as Record<string, unknown>)
+      }
+    })
+
+    await vi.waitFor(() => expect(frames.length).toBeGreaterThanOrEqual(1))
+    expect(frames[0]).toMatchObject({ ok: true })
+
+    // Send more bytes than declared sizeBytes and deliberately do NOT call stream.end().
+    await stream.write(Buffer.alloc(32, 0x41))
+
+    await vi.waitFor(() => expect(frames.length).toBeGreaterThanOrEqual(2), { timeout: 3_000 })
+    expect(frames[1]).toMatchObject({ done: false, error: 'size_overflow' })
+    expect(harness.creditUpdatesFromHost).toBe(0)
+    expect(handleClosed).toBe(true)
+    expect(await readdir(uploadDir)).toEqual([])
+    await expect.poll(() => harness.clientMux.activeCount).toBe(0)
+    await expect.poll(() => harness.hostMux.activeCount).toBe(0)
+  })
+})
