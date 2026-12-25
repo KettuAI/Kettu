@@ -146,6 +146,7 @@ export const ISOLATED_UNIT_TESTS = [
   'src/main/media-actions.test.ts',
   'src/main/notification-sound.test.ts',
   'src/main/notifications.test.ts',
+  'src/main/onboarding-network.test.ts',
   'src/main/open-file.test.ts',
   'src/main/page-recovery.test.ts',
   'src/main/remote-host.test.ts',

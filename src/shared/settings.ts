@@ -1786,6 +1786,38 @@ export function marketplaceCatalogEnabled(
   return cloud.enabled !== false || cloud.marketplaceCatalog === true
 }
 
+/**
+ * Whether the desktop user has chosen Local or Account mode during first-run onboarding (or
+ * already completed onboarding). While false, the desktop app must not contact Kettu's servers
+ * or check for updates.
+ */
+export function isOnboardingModeSelected(
+  onboarding: Partial<OnboardingState> | undefined,
+): boolean {
+  if (!onboarding) return true
+  return onboarding.done === true || onboarding.step === 'sign-in' || onboarding.step === 'agents'
+}
+
+/**
+ * Effective Kettu cloud state for the desktop app: only active once a mode has been selected in
+ * onboarding (or onboarding is done) and `cloud.enabled` is true.
+ */
+export function effectiveDesktopCloudEnabled(
+  settings: Pick<SettingsFile, 'cloud' | 'onboarding'>,
+): boolean {
+  return isOnboardingModeSelected(settings.onboarding) && settings.cloud.enabled
+}
+
+/**
+ * Effective public Marketplace catalog state for the desktop app: stays off until onboarding
+ * selects a mode, then follows `marketplaceCatalogEnabled`.
+ */
+export function effectiveDesktopMarketplaceCatalogEnabled(
+  settings: Pick<SettingsFile, 'cloud' | 'onboarding'>,
+): boolean {
+  return isOnboardingModeSelected(settings.onboarding) && marketplaceCatalogEnabled(settings.cloud)
+}
+
 /** Whether Kettu injects its managed permission modes into interactive Pi sessions (off by default). */
 export function piPermissionModesEnabled(
   settings: Partial<Pick<SettingsFile, 'agents'>> | Partial<Pick<HostSettings, 'agents'>>,
