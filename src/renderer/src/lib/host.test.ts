@@ -22,6 +22,7 @@ import {
   dispatchManualCrossHostDelegation,
   dispatchShowOnHosts,
   errorLogSummary,
+  errorMessage,
   followRemoteHosts,
   forgetBotHost,
   forgetHostSessions,
@@ -1594,6 +1595,19 @@ describe('errorLogSummary', () => {
     expect(errorLogSummary(new Error('Connection closed'))).toBe('Connection closed')
     expect(errorLogSummary(new Error('[object Object]'))).toBe('unknown_error')
     expect(errorLogSummary('Plain failure')).toBe('Plain failure')
+  })
+
+  it('formats plain structured errors in errorMessage without returning [object Object]', () => {
+    expect(
+      errorMessage({
+        name: 'PortRequestError',
+        code: 'invalid_params',
+        message: 'host is not a valid SSH host',
+      }),
+    ).toBe('host is not a valid SSH host')
+    expect(errorMessage({ reason: 'Socket closed' })).toBe('Socket closed')
+    expect(errorMessage({ code: 'invalid_params', message: '' })).toBe('invalid_params')
+    expect(errorMessage({})).not.toContain('[object Object]')
   })
 })
 
@@ -4154,5 +4168,17 @@ describe('remote routine Bot resolution with host qualification and store sync (
         remoteErrors: {},
       })
     }
+  })
+})
+
+describe('errorMessage empty Error and structured port errors (#11642)', () => {
+  it('preserves empty plain Error messages while formatting plain PortError rejections', () => {
+    expect(errorMessage(new Error(''))).toBe('')
+    expect(errorLogSummary(new Error(''))).toBe('unknown_error')
+    expect(errorMessage(new PortRequestError({ code: 'internal', message: '' }))).toBe('internal')
+    expect(errorMessage({ code: 'invalid_params', message: 'Host is not valid.' })).toBe(
+      'Host is not valid.',
+    )
+    expect(errorMessage({})).toBe('Unknown error')
   })
 })

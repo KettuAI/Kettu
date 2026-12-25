@@ -665,4 +665,33 @@ describe('applyTerminalProxy', () => {
     expect(result.no_proxy).toBeUndefined()
     expect(result.No_Proxy).toBeUndefined()
   })
+
+  it('ignores invalid saved custom proxy URLs with path, query, or fragment and strips proxy vars', () => {
+    const base = {
+      PATH: '/usr/bin',
+      HTTP_PROXY: 'http://old:8080',
+      HTTPS_PROXY: 'http://old:8080',
+      ZCODE_HTTP_PROXY: 'http://old:8080',
+      ZCODE_NO_PROXY: '.old',
+    }
+    for (const badUrl of [
+      'http://alice:s3cr3t@127.0.0.1:3128/path',
+      'http://127.0.0.1:3128?q=1',
+      'http://127.0.0.1:3128#frag',
+    ]) {
+      const res = applyTerminalProxy(
+        base,
+        { mode: 'custom', url: badUrl, noProxy: '.internal' },
+        'darwin',
+      )
+      expect(res, badUrl).toEqual({ PATH: '/usr/bin' })
+    }
+    const trailingSlash = applyTerminalProxy(
+      base,
+      { mode: 'custom', url: 'http://127.0.0.1:3128/', noProxy: '' },
+      'darwin',
+    )
+    expect(trailingSlash.HTTP_PROXY).toBe('http://127.0.0.1:3128')
+    expect(trailingSlash.ZCODE_HTTP_PROXY).toBe('http://127.0.0.1:3128')
+  })
 })

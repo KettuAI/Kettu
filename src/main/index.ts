@@ -891,6 +891,7 @@ async function start(): Promise<void> {
     restart: () => restartApp(),
     quit: () => app.quit(),
     newSession: () => sendCommand({ kind: 'new-session' }),
+    shortcuts: () => settings.get().shortcuts,
     // As the app menu's item does: Updates shows the answer, the window being closed or not.
     checkForUpdates: () => {
       sendCommand({ kind: 'open-settings', section: 'updates' })
@@ -963,6 +964,7 @@ async function start(): Promise<void> {
       }
     },
     dialogOpened: (tabId, type, accepted) => browserTools?.dialogOpened(tabId, type, accepted),
+    navigationNotice: (tabId, message) => browserTools?.navigationNotice(tabId, message),
     control: (sessionId) => browserTools?.control(sessionId) ?? IDLE_CONTROL,
     isInjecting: (tabId) => browserTools?.isInjecting(tabId) ?? false,
     overlayRequest: (sessionId, request) => {
@@ -3411,11 +3413,10 @@ async function start(): Promise<void> {
       remoteHost.localeChanged()
       terminalHost.localeChanged()
       deviceHost.localeChanged()
-    } else if (changed.has('shortcuts')) {
-      // 快捷键覆写变更时立即重建 macOS 原生菜单以同步加速器展示。
-      installMenu(menuDeps)
     }
     if (changed.has('shortcuts')) {
+      if (!localeChanged) installMenu(menuDeps)
+      tray.updateMenu()
       globalToggleShortcut.sync(next.shortcuts.toggleWindow)
       syncCaptureShortcut(next.shortcuts)
     }

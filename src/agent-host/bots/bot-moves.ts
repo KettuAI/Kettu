@@ -22,6 +22,7 @@ import {
   type BotView,
 } from '@shared/bots'
 import { hostReachable, unreachableText } from '@shared/host-reach'
+import type { Platform } from '@shared/platform'
 import { HostError, invalidParams, notFound } from '../errors'
 import type { AwayBotWork } from '../sessions/moved-bot-chats'
 import { t } from '../i18n'
@@ -29,7 +30,12 @@ import { avatarFiles } from './avatar-files'
 import type { BotChannelManager } from './channels/manager'
 import { botExportName, botExportZip } from './export'
 import { assertMayLeave } from './external'
-import { restoreSetAsideDir, setAsideExistingDir } from './move-files'
+import {
+  canonicalMovePath,
+  restoreSetAsideDir,
+  setAsideExistingDir,
+  validateMoveFiles,
+} from './move-files'
 import {
   type BotStorage,
   UnsupportedMoveEntryError,
@@ -461,7 +467,8 @@ export class BotMoves {
       .filter((r): r is BotRequest => r !== null && r.botId === bot.id)
       .map((r) => ({ ...r, targetHostId: hostOf(r.targetHostId) }))
 
-    const incomingAvatars = collectIncomingAvatars(bundle)
+    const platform = this.host.deps.platform
+    const incomingAvatars = collectIncomingAvatars(bundle, platform)
     const writtenAvatarNames = new Set(incomingAvatars.map((entry) => entry.fileName))
     bot = { ...bot, avatar: reconcileMovedAvatar(bot.avatar, writtenAvatarNames) }
 
@@ -469,7 +476,6 @@ export class BotMoves {
     const movedRole: { snapshot: BotRoleSnapshot | null } = { snapshot: null }
     const botDir = this.host.storage.botDir(bot.id)
     const memoryDir = this.host.deps.memoryDir?.(bot.id) ?? null
-    const platform = this.host.deps.platform
     const preservesExecutable = platform !== 'win32'
     const renamePath = (from: string, to: string) => this.host.storage.renamePath(from, to)
     const writeOpts = {
@@ -477,6 +483,12 @@ export class BotMoves {
       platform,
       createSymlink: (target: string, linkPath: string) =>
         this.host.storage.createSymlink(target, linkPath),
+    }
+
+    // Validate all incoming workspace and memory paths before touching disk or setting aside folders.
+    validateMoveFiles(bundle.workspace, writeOpts)
+    if (memoryDir && bundle.memory.length > 0) {
+      validateMoveFiles(bundle.memory, writeOpts)
     }
 
     // Preserve any non-empty leftover folder/memory from an earlier move (e.g. kept after a
@@ -585,17 +597,26 @@ export class BotMoves {
 
 const SAFE_AVATAR_FILE = /^[a-z0-9._-]+$/i
 
-function collectIncomingAvatars(bundle: BotMoveBundle): BotMoveAvatarFile[] {
+function collectIncomingAvatars(bundle: BotMoveBundle, platform: Platform): BotMoveAvatarFile[] {
   const raw =
     bundle.avatarFiles !== undefined ? bundle.avatarFiles : bundle.avatar ? [bundle.avatar] : []
-  const seen = new Set<string>()
+  const seen = new Map<string, string>()
   const out: BotMoveAvatarFile[] = []
   for (const entry of raw) {
-    if (!isSafeMovePath(entry.fileName) || !SAFE_AVATAR_FILE.test(entry.fileName)) {
+    if (!isSafeMovePath(entry.fileName, platform) || !SAFE_AVATAR_FILE.test(entry.fileName)) {
       throw invalidParams(`Unsafe avatar filename in moved Bot: ${entry.fileName}`)
     }
-    if (seen.has(entry.fileName)) continue
-    seen.add(entry.fileName)
+    const key = canonicalMovePath(entry.fileName, platform)
+    const existing = seen.get(key)
+    if (existing !== undefined) {
+      if (existing !== entry.fileName) {
+        throw invalidParams(
+          `Conflicting avatar filenames in moved Bot: "${existing}" and "${entry.fileName}"`,
+        )
+      }
+      continue
+    }
+    seen.set(key, entry.fileName)
     out.push(entry)
   }
   return out

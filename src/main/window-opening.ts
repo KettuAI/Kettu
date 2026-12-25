@@ -6,10 +6,11 @@ import type { StartMode } from './login-item'
 /** How long a page may take to draw before asking for its window again shows it anyway. */
 export const STUCK_PAGE_MS = 10_000
 
-export type OpeningStep = 'place' | 'show' | 'maximize' | 'minimize' | 'focus'
+export type OpeningStep = 'place' | 'show' | 'maximize' | 'fullScreen' | 'minimize' | 'focus'
 
 export interface OpeningLook {
   maximized: boolean
+  fullScreen?: boolean
   minimized: boolean
   /** Whether the user asked for the window, which then takes the focus. */
   focus: boolean
@@ -17,15 +18,17 @@ export interface OpeningLook {
 
 /** What to do to a hidden window, in order, for it to come up as it was. */
 export function openingSteps(platform: NodeJS.Platform, look: OpeningLook): OpeningStep[] {
-  const maximize: OpeningStep[] = look.maximized ? ['maximize'] : []
+  const fullScreen = look.fullScreen === true && !look.minimized
+  const maximize: OpeningStep[] = !fullScreen && look.maximized ? ['maximize'] : []
+  const enterFullScreen: OpeningStep[] = fullScreen ? ['fullScreen'] : []
   return [
     'place',
     // macOS binds a window to its display only once it shows, so it is placed again and zoomed
-    // after. Elsewhere maximizing a hidden window shows it at its full size, so that comes first:
-    // showing it before would flash the small window.
+    // or entered into full screen after. Elsewhere maximizing a hidden window shows it at its
+    // full size, so that comes first: showing it before would flash the small window.
     ...(platform === 'darwin'
-      ? (['show', 'place', ...maximize] as const)
-      : ([...maximize, 'show'] as const)),
+      ? (['show', 'place', ...maximize, ...enterFullScreen] as const)
+      : ([...maximize, 'show', ...enterFullScreen] as const)),
     ...(look.minimized ? (['minimize'] as const) : look.focus ? (['focus'] as const) : []),
   ]
 }
@@ -39,7 +42,7 @@ export class WindowOpening {
 
   constructor(
     private start: StartMode,
-    private readonly open: (look: Omit<OpeningLook, 'maximized'>) => void,
+    private readonly open: (look: Omit<OpeningLook, 'maximized' | 'fullScreen'>) => void,
     private readonly now: () => number = Date.now,
   ) {
     this.wantedAt = start === 'hidden' ? null : now()
