@@ -511,6 +511,7 @@ export function webApi(link: HostLink, settings: WebSettings, context: WebHostCo
       settings: () => currentSettings,
       inFront,
       hostId,
+      clickHost: hostId === null ? (context.push?.host ?? null) : (pool?.relayIdOf(hostId) ?? null),
       open: (command) => open(hostId === null ? command : commandOn(hostId, command)),
       // The host pushes a page out of view what it pushes any device.
       pushed: () => isPushed,

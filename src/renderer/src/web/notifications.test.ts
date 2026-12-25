@@ -95,7 +95,7 @@ describe('web notifyAttention', () => {
     expect(showNotification.mock.calls[1]?.[1]?.tag).toBe('sess-1')
   })
 
-  it('routes a click on a service-worker attention notification through push-worker and WebPush to open the session', async () => {
+  it('routes a click on a service-worker attention notification by host (own, others, unknown, or omitted)', async () => {
     const showNotification = vi.fn<(title: string, options?: NotificationOptions) => Promise<void>>(
       async () => undefined,
     )
@@ -109,18 +109,6 @@ describe('web notifyAttention', () => {
         }),
       },
     })
-
-    await notifyAttention(permissionAttention, {
-      notifications: throwingNotifications(),
-      settings: () => DEFAULT_SETTINGS,
-      inFront: () => false,
-      hostId: 'remote-host-2',
-      open: vi.fn(),
-    })
-
-    const shownOptions = showNotification.mock.calls[0]?.[1] as
-      (NotificationOptions & { data?: unknown }) | undefined
-    expect(shownOptions?.tag).toBe('remote-host-2:sess-1')
 
     // Simulate the service worker handling notificationclick and messaging the page.
     let clickHandler: ((event: unknown) => void) | null = null
@@ -141,7 +129,6 @@ describe('web notifyAttention', () => {
     }
     handlePush(worker)
 
-    // WebPush without WEB_PUSH_FEATURE synced (hostId still null) must still open local SW clicks.
     const link = {
       state: { kind: 'connecting' } as LinkState,
       onState: () => () => {},
@@ -151,27 +138,99 @@ describe('web notifyAttention', () => {
       link,
       settings: () => DEFAULT_SETTINGS,
       onSettingsChanged: () => () => {},
-      hostId: null,
+      hostId: 'relay-own',
+      others: (relayId, command) =>
+        relayId === 'relay-peer' && command.kind === 'open-session'
+          ? { ...command, hostId: 'peer-host-id' }
+          : null,
     })
     const opened = vi.fn()
     push.onOpen(opened)
     push.start()
 
-    const close = vi.fn()
-    const waits: Promise<unknown>[] = []
-    clickHandler!({
-      notification: { data: shownOptions?.data, close },
-      waitUntil: (promise: Promise<unknown>) => waits.push(promise),
-    })
-    await Promise.all(waits)
+    const clickLastShown = async () => {
+      const shownOptions = showNotification.mock.calls.at(-1)?.[1] as
+        (NotificationOptions & { data?: unknown }) | undefined
+      const close = vi.fn()
+      const waits: Promise<unknown>[] = []
+      clickHandler!({
+        notification: { data: shownOptions?.data, close },
+        waitUntil: (promise: Promise<unknown>) => waits.push(promise),
+      })
+      await Promise.all(waits)
+      expect(close).toHaveBeenCalledTimes(1)
+      return shownOptions
+    }
 
-    expect(close).toHaveBeenCalledTimes(1)
-    expect(focus).toHaveBeenCalledTimes(1)
+    // 1. Known host matching this page -> opens on this page.
+    await notifyAttention(permissionAttention, {
+      notifications: throwingNotifications(),
+      settings: () => DEFAULT_SETTINGS,
+      inFront: () => false,
+      clickHost: push.host,
+      open: vi.fn(),
+    })
+    const ownOptions = await clickLastShown()
+    expect(ownOptions?.data).toEqual({
+      type: 'kettu-notification-click',
+      host: 'relay-own',
+      command: { kind: 'open-session', sessionId: 'sess-1' },
+    })
+    expect(opened).toHaveBeenLastCalledWith({ kind: 'open-session', sessionId: 'sess-1' })
+
+    // 2. Known host belonging to another host in `others` -> opens with that host's command.
+    await notifyAttention(permissionAttention, {
+      notifications: throwingNotifications(),
+      settings: () => DEFAULT_SETTINGS,
+      inFront: () => false,
+      hostId: 'peer-host-id',
+      clickHost: 'relay-peer',
+      open: vi.fn(),
+    })
+    const peerOptions = await clickLastShown()
+    expect(peerOptions?.tag).toBe('peer-host-id:sess-1')
+    expect(peerOptions?.data).toEqual({
+      type: 'kettu-notification-click',
+      host: 'relay-peer',
+      command: { kind: 'open-session', sessionId: 'sess-1' },
+    })
+    expect(opened).toHaveBeenLastCalledWith({
+      kind: 'open-session',
+      sessionId: 'sess-1',
+      hostId: 'peer-host-id',
+    })
+
+    // 3. Known host belonging to neither this page nor `others` (another tab's host) -> ignored.
+    opened.mockClear()
+    await notifyAttention(permissionAttention, {
+      notifications: throwingNotifications(),
+      settings: () => DEFAULT_SETTINGS,
+      inFront: () => false,
+      clickHost: 'relay-unrelated',
+      open: vi.fn(),
+    })
+    await clickLastShown()
+    expect(opened).not.toHaveBeenCalled()
+
+    // 4. Unknown host (omitted) -> keeps existing behavior and opens directly.
+    await notifyAttention(permissionAttention, {
+      notifications: throwingNotifications(),
+      settings: () => DEFAULT_SETTINGS,
+      inFront: () => false,
+      hostId: 'remote-host-2',
+      open: vi.fn(),
+    })
+    const omittedOptions = await clickLastShown()
+    expect(omittedOptions?.data).toEqual({
+      type: 'kettu-notification-click',
+      command: { kind: 'open-session', sessionId: 'sess-1', hostId: 'remote-host-2' },
+    })
     expect(opened).toHaveBeenCalledWith({
       kind: 'open-session',
       sessionId: 'sess-1',
       hostId: 'remote-host-2',
     })
+    expect(focus).toHaveBeenCalled()
   })
 
   it('falls back to the Notification constructor when no service worker is registered and catches Safari TypeError', async () => {

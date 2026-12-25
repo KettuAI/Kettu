@@ -1219,4 +1219,115 @@ describe('webApi avatars and resync recovery', () => {
       expect(playWebNotificationSound).toHaveBeenCalledTimes(1)
     })
   })
+
+  it('includes the relay host id in service-worker attention notification click data for own and pooled hosts', async () => {
+    stubBrowserGlobals()
+    const showNotification = vi.fn<(title: string, options?: NotificationOptions) => Promise<void>>(
+      async () => undefined,
+    )
+    vi.stubGlobal('navigator', {
+      platform: 'MacIntel',
+      userAgent: 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) Chrome/131.0.0.0',
+      languages: ['en-US'],
+      serviceWorker: {
+        getRegistration: vi.fn(async () => ({ showNotification })),
+      },
+    })
+    vi.stubGlobal('document', {
+      visibilityState: 'visible',
+      title: 'Kettu',
+      hasFocus: () => false,
+      addEventListener: vi.fn(),
+      removeEventListener: vi.fn(),
+    })
+    const FakeNotification = vi.fn()
+    Object.defineProperty(FakeNotification, 'permission', { value: 'granted' })
+    vi.stubGlobal('Notification', FakeNotification)
+    vi.stubGlobal('window', {
+      isSecureContext: true,
+      Notification: FakeNotification,
+      addEventListener: vi.fn(),
+      removeEventListener: vi.fn(),
+      focus: vi.fn(),
+      location: { href: 'https://app.kettu.sh/', protocol: 'https:' },
+    })
+
+    const { webApi } = await import('./api')
+    const adminListeners = new Set<(event: unknown) => void>()
+    const poolAttentionListeners = new Set<(hostId: string, attention: unknown) => void>()
+    const link = {
+      state: { kind: 'connecting' } as LinkState,
+      request: vi.fn(async () => null),
+      send: vi.fn(),
+      wake: vi.fn(),
+      onState: () => () => {},
+      onMessage: () => () => {},
+      onAdminEvent: (listener: (event: unknown) => void) => {
+        adminListeners.add(listener)
+        return () => adminListeners.delete(listener)
+      },
+      onHostEvent: () => () => {},
+      onTerminalEvent: () => () => {},
+      onDeviceEvent: () => () => {},
+      onRemoteDesktopEvent: () => () => {},
+    } as unknown as HostLink
+
+    const pool = {
+      onAttention: (listener: (hostId: string, attention: unknown) => void) => {
+        poolAttentionListeners.add(listener)
+        return () => poolAttentionListeners.delete(listener)
+      },
+      nameOf: () => 'Studio',
+      relayIdOf: (hostId: string) => (hostId === 'peer-host-id' ? 'relay-peer' : null),
+    }
+
+    webApi(link, fakeSettings, {
+      id: 'host-1',
+      address: null,
+      known: { name: 'Mac', deviceName: 'Safari' },
+      forget: async () => {},
+      storage: null,
+      push: { active: false, host: 'relay-own', onOpen: () => () => {} } as never,
+      pool: pool as never,
+    })
+
+    for (const listener of adminListeners) {
+      listener({
+        type: 'attention',
+        attention: {
+          kind: 'permission',
+          sessionId: 'sess-own',
+          title: 'Own notice',
+          body: 'Approve own',
+        },
+      })
+    }
+    await vi.waitFor(() => expect(showNotification).toHaveBeenCalledTimes(1))
+    expect(showNotification.mock.calls[0]?.[1]).toMatchObject({
+      tag: 'sess-own',
+      data: {
+        type: 'kettu-notification-click',
+        host: 'relay-own',
+        command: { kind: 'open-session', sessionId: 'sess-own' },
+      },
+    })
+
+    for (const listener of poolAttentionListeners) {
+      listener('peer-host-id', {
+        kind: 'permission',
+        sessionId: 'sess-peer',
+        title: 'Peer notice',
+        body: 'Approve peer',
+      })
+    }
+    await vi.waitFor(() => expect(showNotification).toHaveBeenCalledTimes(2))
+    expect(showNotification.mock.calls[1]?.[1]).toMatchObject({
+      tag: 'peer-host-id:sess-peer',
+      data: {
+        type: 'kettu-notification-click',
+        host: 'relay-peer',
+        command: { kind: 'open-session', sessionId: 'sess-peer' },
+      },
+    })
+  })
 })
