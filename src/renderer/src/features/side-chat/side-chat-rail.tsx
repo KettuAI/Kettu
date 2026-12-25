@@ -33,6 +33,7 @@ import { useTranslation } from 'react-i18next'
 import { useShallow } from 'zustand/react/shallow'
 import { resolveSideChatEffort } from '@shared/agent-providers'
 import { PROMPT_BYTES, SIDE_IMAGE_LIMIT, SIDE_QUOTE_CHARS, sentBytes } from '@shared/attachments'
+import { decideSideChatScroll } from '@shared/side-chat-scroll'
 import type {
   AgentId,
   ConfigOption,
@@ -116,6 +117,7 @@ import {
   attachSidePicture,
   captureSideDraft,
   clearSubmittedSideDraft,
+  consumeSideChatScroll,
   editQueuedSide,
   FOLLOW_SESSION_OVERRIDE,
   removeSideImage,
@@ -250,6 +252,7 @@ const SideChat = memo(function SideChat({
   // never re-renders the entry list or controls unless sendability changes.
   const draftQuote = useSideChatStore((s) => s.drafts[sessionId]?.quote ?? null)
   const draftImages = useSideChatStore((s) => s.drafts[sessionId]?.images ?? NO_DRAFT_IMAGES)
+  const draftImagesNotSaved = useSideChatStore((s) => s.draftImagesNotSaved[sessionId] === true)
   const hasText = useSideChatStore((s) => (s.drafts[sessionId]?.text.trim() ?? '') !== '')
   const overBytes = useSideChatStore((s) => {
     const draft = s.drafts[sessionId]
@@ -394,24 +397,28 @@ const SideChat = memo(function SideChat({
     if (focusAsked > 0 && takeSideChatFocus(sessionId)) input.current?.focus()
   }, [focusAsked, sessionId])
 
-  // Follows the newest answer while the reader is at the bottom, and always to a new question.
+  // Follows the newest answer while the reader is at the bottom, and always to a newly sent question.
   const count = entries.length
   const last = entries[entries.length - 1]
+  const lastId = last?.id ?? null
   const lastLength = last?.answer.length ?? 0
   const lastSteers = last?.steers?.length ?? 0
-  // From 0, so the column opens at its newest answer unless it was left further up.
-  const lastCount = useRef(0)
+  // Null before first layout, so the column opens at its newest answer unless it was left further up.
+  const lastEntryId = useRef<string | null>(null)
   const stopReturn = useRef<(() => void) | null>(null)
   const listed = count > 0 && !needsPick
   useLayoutEffect(() => {
     const box = scroller.current
     const column = list.current
-    if (!listed || !box || !column) return
+    if (!listed || !box || !column) {
+      lastEntryId.current = null
+      return
+    }
     const key = sideChatPlace(sessionId)
     const place = readingPosition(key)
     const entryIds = [...column.children].map((child) => (child as HTMLElement).dataset.messageId)
     if (place && entryIds.includes(place.item)) {
-      lastCount.current = entryIds.length
+      lastEntryId.current = entryIds[entryIds.length - 1] ?? null
       stopReturn.current = attachReturnAnchor({
         viewport: box,
         content: column,
@@ -422,6 +429,8 @@ const SideChat = memo(function SideChat({
         onFallbackEnd: () => {},
         onDone: () => {},
       })
+    } else {
+      lastEntryId.current = null
     }
     const hold = attachScaleHold({
       viewport: box,
@@ -446,15 +455,20 @@ const SideChat = memo(function SideChat({
   useLayoutEffect(() => {
     const box = scroller.current
     if (!box) return
-    const added = count > lastCount.current
-    lastCount.current = count
-    const near = box.scrollHeight - box.scrollTop - box.clientHeight < FOLLOW_PX
-    if (added) {
+    const decision = decideSideChatScroll({
+      prevLastId: lastEntryId.current,
+      lastId,
+      userSentPending: useSideChatStore.getState().pendingScroll[sessionId] !== undefined,
+      nearBottom: box.scrollHeight - box.scrollTop - box.clientHeight < FOLLOW_PX,
+    })
+    lastEntryId.current = decision.nextLastId
+    if (decision.consumeUserSent) consumeSideChatScroll(sessionId)
+    if (decision.cancelReturn) {
       stopReturn.current?.()
       stopReturn.current = null
     }
-    if (added || near) box.scrollTop = box.scrollHeight
-  }, [count, lastLength, last?.status, lastSteers])
+    if (decision.scroll) box.scrollTop = box.scrollHeight
+  }, [sessionId, listed, lastId, lastLength, last?.status, lastSteers])
 
   const ask = (
     question: string,
@@ -1021,6 +1035,10 @@ const SideChat = memo(function SideChat({
             data-selectable=""
           >
             {imageBlockMessage}
+          </p>
+        ) : draftImagesNotSaved && hasImages ? (
+          <p role="status" className="kc-notice" data-selectable="">
+            {t('sideChat.images.notSaved', { count: draftImages.length })}
           </p>
         ) : null}
         <div className="kc-hint">

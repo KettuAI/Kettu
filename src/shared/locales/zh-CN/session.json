@@ -2979,6 +2979,7 @@
       "onlyImages": "侧聊仅支持添加图片附件",
       "unsupported": "{{agent}} 暂不支持在侧聊中接收图片",
       "unsupportedHint": "{{agent}} 不支持图片输入，请移除图片后再发送。",
+      "notSaved_other": "草稿里的图片没存下来，刷新或重启后不会保留。",
       "count_other": "{{count}} 张图片"
     },
     "seconds": "{{n}} 秒",

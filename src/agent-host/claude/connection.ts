@@ -11,7 +11,7 @@ import os from 'node:os'
 import path from 'node:path'
 import { setTimeout as sleep } from 'node:timers/promises'
 import type { AgentAccount, ContextBreakdown, PlanLimit } from '@shared/agent-host'
-import { carriedEffort, carriedLevel } from '@shared/effort'
+import { carriedEffort } from '@shared/effort'
 import { mcpCallOf } from '@shared/mcp-call'
 import type { Platform } from '@shared/platform'
 import type { ConfigOption, PendingElicitation, TokenTotals, ToolEntry } from '@shared/thread'
@@ -68,7 +68,8 @@ import {
 import { isClaudeRowlessCall } from '../plan-tool'
 import { SERVICE_NAME } from '../service-name'
 import { GATEWAY_TOOL } from '../tool-gateway'
-import { nativeSidePrompt, sideOverridesDiffer } from '../side-chat'
+import { activeConfigModel, nativeSidePrompt, sideOverridesDiffer } from '../side-chat'
+import { applyClaudeAnswerOverrides, resolvedClaudeAnswerModel } from './side-answer'
 import { versionAtLeast } from '../versions'
 import {
   autoCompactWindow,
@@ -3525,21 +3526,32 @@ export class ClaudeConnection implements AgentConnection {
     signal: AbortSignal,
     options?: SideQuestionOverrides,
   ): Promise<string> {
+    return (await this.answerQuestionWithUsage(dir, prompt, onText, signal, options)).text
+  }
+
+  async answerQuestionWithUsage(
+    dir: string,
+    prompt: readonly PromptBlock[],
+    onText: (text: string) => void,
+    signal: AbortSignal,
+    options?: SideQuestionOverrides,
+  ): Promise<{ text: string; model: string | null }> {
     const sessionId = randomUUID()
-    const session = await this.open(
-      sessionId,
-      dir,
-      {
-        hidden: 'sample',
-        ...(options?.providerLaunch ? { providerLaunch: options.providerLaunch } : {}),
-      },
-      { resume: false },
-    )
+    const openOpts = options?.providerLaunch
+      ? { hidden: 'sample' as const, providerLaunch: options.providerLaunch }
+      : { hidden: 'sample' as const }
+    const session = await this.open(sessionId, dir, openOpts, { resume: false })
     const cancel = (): void => void this.cancel(sessionId).catch(() => {})
     try {
       signal.throwIfAborted()
       if (options) {
-        await this.applyAnswerOverrides(session, options, signal)
+        await applyClaudeAnswerOverrides(
+          session,
+          options,
+          signal,
+          (optionId, value) => this.applyOption(session, optionId, value),
+          (message) => this.context.hooks.log('warn', message),
+        )
       }
       signal.throwIfAborted()
       const texts: string[] = []
@@ -3549,74 +3561,11 @@ export class ClaudeConnection implements AgentConnection {
       this.send(session, prompt)
       const result = await turn
       if (result.stopReason === 'cancelled') throw new Error(t('agentRun.questionCancelled'))
-      return texts.join('\n\n')
+      const model = resolvedClaudeAnswerModel(result.models, session.config, options)
+      return { text: texts.join('\n\n'), model }
     } finally {
       signal.removeEventListener('abort', cancel)
       await this.removeHidden(sessionId)
-    }
-  }
-
-  private async applyAnswerOverrides(
-    session: Session,
-    options: SideQuestionOverrides,
-    signal: AbortSignal,
-  ): Promise<void> {
-    const wantedModel =
-      typeof options.model === 'string' && options.model.trim() !== '' ? options.model : null
-    if (wantedModel !== null) {
-      const modelOption = session.config.find((o) => o.category === 'model' && o.type === 'select')
-      const resolvedModel = modelOption?.choices?.some((choice) => choice.value === wantedModel)
-        ? wantedModel
-        : (resolveListedModel(session.models, wantedModel, { allowDefault: true })?.value ?? null)
-      if (
-        modelOption &&
-        resolvedModel !== null &&
-        resolvedModel !== modelOption.value &&
-        modelOption.choices?.some((choice) => choice.value === resolvedModel)
-      ) {
-        await this.applyOption(session, OPTION_IDS.model, resolvedModel)
-      }
-    }
-    signal.throwIfAborted()
-    const wantedEffort =
-      typeof options.effort === 'string' && options.effort.trim() !== '' ? options.effort : null
-    if (wantedEffort !== null) {
-      const effortOption = session.config.find(
-        (o) => o.category === 'thought_level' && o.type === 'select',
-      )
-      if (effortOption) {
-        const target = effortOption.choices?.some((choice) => choice.value === wantedEffort)
-          ? wantedEffort
-          : carriedLevel(effortOption, wantedEffort)
-        if (target !== null && target !== effortOption.value) {
-          try {
-            await this.applyOption(session, OPTION_IDS.effort, target)
-          } catch (error) {
-            if (signal.aborted) throw error
-            this.context.hooks.log(
-              'warn',
-              `Could not set thinking effort on hidden Claude question ${session.id} to ${target}: ${errorText(error)}`,
-            )
-          }
-        }
-      }
-    }
-    signal.throwIfAborted()
-    if (typeof options.fast === 'boolean') {
-      const fastOption = session.config.find(
-        (o) => o.id === OPTION_IDS.fast && o.type === 'boolean',
-      )
-      if (fastOption && fastOption.value !== options.fast) {
-        try {
-          await this.applyOption(session, OPTION_IDS.fast, options.fast)
-        } catch (error) {
-          if (signal.aborted) throw error
-          this.context.hooks.log(
-            'warn',
-            `Could not set fast mode on hidden Claude question ${session.id} to ${String(options.fast)}: ${errorText(error)}`,
-          )
-        }
-      }
     }
   }
 
@@ -3817,7 +3766,7 @@ export class ClaudeConnection implements AgentConnection {
     if (!answer || typeof answer.response !== 'string') return { text: '', synthetic: true }
     if (answer.synthetic) return { text: answer.response, synthetic: true }
     events.text(answer.response)
-    return { text: answer.response, synthetic: false }
+    return { text: answer.response, synthetic: false, model: activeConfigModel(session.config) }
   }
 
   // Options.

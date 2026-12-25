@@ -560,21 +560,52 @@ export interface HiddenAnswerRequest {
   timeoutMs?: number
 }
 
+export interface HiddenAnswerResult {
+  text: string
+  model: string | null
+}
+
+/** Extracts the concrete model identifier from a provider launch spec, when present. */
+export function providerLaunchModel(launch: SessionProviderLaunchSpec | undefined): string | null {
+  const raw =
+    launch?.codexThreadConfig?.model ??
+    launch?.opencodeProviderEntry?.modelRef.id ??
+    launch?.acpModel ??
+    launch?.claudeFlagEnv?.ANTHROPIC_MODEL ??
+    launch?.env?.ANTHROPIC_MODEL ??
+    null
+  return typeof raw === 'string' && raw.trim() !== '' ? raw.trim() : null
+}
+
 /**
- * Answers in a hidden session of the agent's own, then removes it: through `answerQuestion` where
- * the agent has it, which streams and runs without tools, else by collecting a prompt's messages.
- * Rejects when the agent cannot open one that leaves no trace, fails, is stopped or takes too long.
+ * Resolves the concrete selected model from a session's config options, preferring a choice's
+ * explicit `modelId` or `shownAs` alias and returning null for an unresolved `'default'` entry.
  */
-export async function answerHidden(
+export function activeConfigModel(config: readonly ConfigOption[]): string | null {
+  const option = config.find((o) => o.category === 'model' && o.type === 'select')
+  if (!option || typeof option.value !== 'string') return null
+  const value = option.value.trim()
+  if (value === '') return null
+  const choice = option.choices?.find((item) => item.value === value)
+  if (choice?.modelId && choice.modelId.trim() !== '') return choice.modelId.trim()
+  if (choice?.shownAs && choice.shownAs.trim() !== '') return choice.shownAs.trim()
+  return value === 'default' ? null : value
+}
+
+/**
+ * Answers in a hidden session of the agent's own, then removes it, returning both the answer text
+ * and the concrete model that produced it when known.
+ */
+export async function answerHiddenWithUsage(
   runtime: HiddenRuntime,
   request: HiddenAnswerRequest,
-): Promise<string> {
+): Promise<HiddenAnswerResult> {
   const { connection } = runtime
   const timeoutMs = request.timeoutMs ?? SIDE_TIMEOUT_MS
   const blocks = sidePromptBlocks(request.prompt, request.images)
   const timeout = AbortSignal.timeout(timeoutMs)
   const signal = AbortSignal.any([request.signal, timeout])
-  if (connection.answerQuestion) {
+  if (connection.answerQuestionWithUsage || connection.answerQuestion) {
     const releaseHidden = runtime.beginHiddenSession?.()
     try {
       let answer = ''
@@ -592,9 +623,16 @@ export async function answerHidden(
         ...(typeof request.fast === 'boolean' ? { fast: request.fast } : {}),
         ...(request.providerLaunch ? { providerLaunch: request.providerLaunch } : {}),
       }
-      return Object.keys(overrides).length > 0
-        ? await connection.answerQuestion(request.dir, blocks, grow, signal, overrides)
-        : await connection.answerQuestion(request.dir, blocks, grow, signal)
+      const hasOverrides = Object.keys(overrides).length > 0
+      if (connection.answerQuestionWithUsage) {
+        return hasOverrides
+          ? await connection.answerQuestionWithUsage(request.dir, blocks, grow, signal, overrides)
+          : await connection.answerQuestionWithUsage(request.dir, blocks, grow, signal)
+      }
+      const text = hasOverrides
+        ? await connection.answerQuestion!(request.dir, blocks, grow, signal, overrides)
+        : await connection.answerQuestion!(request.dir, blocks, grow, signal)
+      return { text, model: request.model ?? providerLaunchModel(request.providerLaunch) }
     } catch (error) {
       if (timeout.aborted) {
         throw new LocalizedError(
@@ -659,10 +697,12 @@ export async function answerHidden(
     signal.throwIfAborted()
     const prompt = request.images && request.images.length > 0 ? blocks : request.prompt
     let messages: string[]
+    let collectedModel: string | null = null
     if (connection.collectWithUsage) {
       const turn = await connection.collectWithUsage(setup.sessionId, prompt)
       runtime.used?.(turn, setup.sessionId)
       messages = turn.texts
+      collectedModel = turn.model ?? turn.models?.[0]?.model ?? null
     } else {
       messages = await connection.collect(setup.sessionId, prompt)
     }
@@ -672,7 +712,14 @@ export async function answerHidden(
     signal.throwIfAborted()
     const answer = messages.join('\n\n')
     request.text(answer)
-    return answer
+    return {
+      text: answer,
+      model:
+        collectedModel ??
+        activeConfigModel(afterModel) ??
+        request.model ??
+        providerLaunchModel(request.providerLaunch),
+    }
   } finally {
     signal.removeEventListener('abort', stop)
     try {
@@ -691,6 +738,18 @@ export async function answerHidden(
       releaseHidden?.()
     }
   }
+}
+
+/**
+ * Answers in a hidden session of the agent's own, then removes it: through `answerQuestion` where
+ * the agent has it, which streams and runs without tools, else by collecting a prompt's messages.
+ * Rejects when the agent cannot open one that leaves no trace, fails, is stopped or takes too long.
+ */
+export async function answerHidden(
+  runtime: HiddenRuntime,
+  request: HiddenAnswerRequest,
+): Promise<string> {
+  return (await answerHiddenWithUsage(runtime, request)).text
 }
 
 export interface ForkAnswerRequest {
@@ -752,8 +811,7 @@ export interface ForkAnswerResult {
 }
 
 function selectedModelOf(config: readonly ConfigOption[]): string | null {
-  const option = config.find((o) => o.category === 'model' && o.type === 'select')
-  return typeof option?.value === 'string' && option.value !== '' ? option.value : null
+  return activeConfigModel(config)
 }
 
 /**
