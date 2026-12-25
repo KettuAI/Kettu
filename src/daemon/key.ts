@@ -95,20 +95,53 @@ export function checkLogFolder(folder: string): Promise<void> {
   return checkFolderPath(folder, 'log folder', null)
 }
 
+function permissionError(
+  target: string,
+  kind: 'folder' | 'key file',
+  cause: unknown,
+): DataFolderError {
+  const shown = escapeControlChars(target)
+  const detail = escapeControlChars(cause instanceof Error ? cause.message : String(cause))
+  const what = kind === 'folder' ? `data folder ${shown}` : `key file ${shown}`
+  return new DataFolderError(
+    target,
+    cause,
+    `The ${what} cannot be made private: ${detail}; check its ownership or set ${DATA_ENV} to another folder`,
+  )
+}
+
+export interface PrivateFolderOps {
+  make?: typeof makeFolder
+  stat?: typeof stat
+  chmod?: typeof chmod
+}
+
 /** Creates a folder, or narrows an existing one, so only the user can open it. */
-export async function privateFolder(folder: string): Promise<void> {
-  await makeFolder(folder, PRIVATE_FOLDER)
-  if (((await stat(folder)).mode & 0o777) !== PRIVATE_FOLDER) await chmod(folder, PRIVATE_FOLDER)
+export async function privateFolder(folder: string, ops?: PrivateFolderOps): Promise<void> {
+  const makeFn = ops?.make ?? makeFolder
+  const statFn = ops?.stat ?? stat
+  const chmodFn = ops?.chmod ?? chmod
+  try {
+    await makeFn(folder, PRIVATE_FOLDER)
+  } catch (error) {
+    throw new DataFolderError(folder, error)
+  }
+  try {
+    if (((await statFn(folder)).mode & 0o777) !== PRIVATE_FOLDER) {
+      await chmodFn(folder, PRIVATE_FOLDER)
+    }
+  } catch (error) {
+    throw permissionError(folder, 'folder', error)
+  }
 }
 
 /** Creates the data folder, or narrows an existing one, so only the user can open it. */
-export async function prepareDataFolder(data: string, make = makeFolder): Promise<void> {
-  try {
-    await make(data, PRIVATE_FOLDER)
-  } catch (error) {
-    throw new DataFolderError(data, error)
-  }
-  await privateFolder(data)
+export async function prepareDataFolder(
+  data: string,
+  make = makeFolder,
+  ops?: Omit<PrivateFolderOps, 'make'>,
+): Promise<void> {
+  await privateFolder(data, { make, ...ops })
 }
 
 /**
@@ -146,18 +179,37 @@ export const NO_SYSTEM_ENCRYPTION: IdentityCipher = {
   plainText: () => true,
 }
 
+async function tightenKeyFile(
+  file: string,
+  warn: (message: string) => void,
+  chmodFn: typeof chmod = chmod,
+): Promise<void> {
+  let isPrivate: boolean | null
+  try {
+    isPrivate = await keyIsPrivate(file)
+  } catch (error) {
+    throw permissionError(file, 'key file', error)
+  }
+  if (isPrivate === false) {
+    try {
+      await chmodFn(file, PRIVATE_FILE)
+    } catch (error) {
+      throw permissionError(file, 'key file', error)
+    }
+    warn(`Others could read ${file}; it is readable only by you again`)
+  }
+}
+
 /** The host's identity, made on first start and kept in the data folder from then on. */
 export async function loadHostKey(
   data: string,
   warn: (message: string) => void,
+  ops?: { chmod?: typeof chmod },
 ): Promise<RemoteIdentity> {
   const file = keyPath(data)
   await privateFolder(path.dirname(file))
   const identity = await loadIdentity(data, NO_SYSTEM_ENCRYPTION)
-  if ((await keyIsPrivate(file)) === false) {
-    await chmod(file, PRIVATE_FILE)
-    warn(`Others could read ${file}; it is readable only by you again`)
-  }
+  await tightenKeyFile(file, warn, ops?.chmod)
   return identity
 }
 
@@ -180,14 +232,12 @@ export function newRelayHostKey(data: string): Promise<RemoteIdentity> {
 export async function loadDeviceHostKey(
   data: string,
   warn: (message: string) => void,
+  ops?: { chmod?: typeof chmod },
 ): Promise<RemoteIdentity> {
   const file = deviceKeyPath(data)
   await privateFolder(path.dirname(file))
   const identity = await loadDeviceKey(data, NO_SYSTEM_ENCRYPTION)
-  if ((await keyIsPrivate(file)) === false) {
-    await chmod(file, PRIVATE_FILE)
-    warn(`Others could read ${file}; it is readable only by you again`)
-  }
+  await tightenKeyFile(file, warn, ops?.chmod)
   return identity
 }
 
