@@ -1,6 +1,6 @@
 import { generateKeyPairSync, sign } from 'node:crypto'
 import { createServer } from 'node:http'
-import { access, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
+import { access, chmod, mkdir, mkdtemp, readdir, readFile, rm, writeFile } from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
@@ -307,15 +307,21 @@ describe('ProviderLibrary security, persistence, local gateways, and sync', () =
 
     const saved = JSON.parse(await readFile(file, 'utf8')) as { providers: unknown[] }
     await writeFile(file, JSON.stringify({ ...saved, providers: [...saved.providers, {}] }))
-    expect((await open()).listComplete).toBe(false)
+    const partial = await open()
+    expect(partial.listComplete).toBe(false)
+    await partial.create({ name: 'Two', endpoints: { chat: 'https://two.example.com/v1' } })
+    const afterPartial = await open()
+    expect(afterPartial.list()).toHaveLength(2)
+    expect(afterPartial.listComplete).toBe(false)
 
     await writeFile(file, '{')
     const broken = await open()
     expect(broken.listComplete).toBe(false)
-    await broken.create(input)
-    const later = await open()
-    expect(later.list()).toHaveLength(1)
-    expect(later.listComplete).toBe(false)
+    expect(broken.isUnread).toBe(true)
+    broken.trustList()
+    expect(broken.listComplete).toBe(false)
+    await expect(broken.create(input)).rejects.toThrow()
+    expect(await readFile(file, 'utf8')).toBe('{')
   })
 
   it('never writes secrets to providers.json or returns them in client payloads or errors', async () => {
@@ -5529,5 +5535,252 @@ describe('bundled 49-provider catalog, single-address detection, and protocol er
     const second = slowWrite('second')
     await Promise.all([first, second, removed])
     await expect(access(dir)).rejects.toThrow('ENOENT')
+  })
+
+  it('refuses to overwrite providers.json after an unreadable start and logs the error', async () => {
+    const dir = await makeTempDir()
+    const file = path.join(dir, 'state', 'providers.json')
+    const logs: string[] = []
+    const make = () =>
+      new ProviderLibrary({
+        userDataPath: dir,
+        saveSecretKey: async () => {},
+        canUseDownloadService: () => false,
+        readRetryMs: [],
+        log: (level, message) => logs.push(`${level}: ${message}`),
+      })
+
+    try {
+      const first = make()
+      await first.load()
+      await first.create({ name: 'One', endpoints: { chat: 'https://one.example.com/v1' } })
+      await first.create({ name: 'Two', endpoints: { chat: 'https://two.example.com/v1' } })
+      await first.flush()
+
+      await chmod(file, 0o000)
+      const second = make()
+      await second.load()
+      expect(second.list()).toEqual([])
+      expect(second.listComplete).toBe(false)
+      expect(second.isUnread).toBe(true)
+      expect(logs.some((line) => /providers\.json/i.test(line))).toBe(true)
+      expect(second.unreadable.notices()).toMatchObject([
+        { kind: 'providers', entries: null, copy: file, untouched: true },
+      ])
+
+      await chmod(file, 0o600)
+      await expect(
+        second.create({ name: 'Three', endpoints: { chat: 'https://three.example.com/v1' } }),
+      ).rejects.toThrow()
+      await expect(
+        second.syncUpsertStructure({
+          kind: 'model_provider',
+          id: 'synced-one',
+          name: 'Synced',
+          icon: 'custom',
+          providerKind: 'custom',
+          presetId: null,
+          followPresetUpdates: false,
+          endpoints: { chat: 'https://synced.example.com/v1' },
+          authKind: 'bearer',
+          headers: {},
+          currency: null,
+          budget: null,
+          models: [],
+          needsCredentials: false,
+        }),
+      ).rejects.toThrow()
+      await expect(second.syncRemoveStructure('synced-one')).rejects.toThrow()
+      await second.flush()
+
+      const saved = JSON.parse(await readFile(file, 'utf8')) as { providers: { name: string }[] }
+      expect(saved.providers.map((p) => p.name)).toEqual(['One', 'Two'])
+
+      // Reloading once readable restores the list and allows writes again.
+      await second.load()
+      expect(second.isUnread).toBe(false)
+      expect(second.unreadable.notices()).toEqual([])
+      expect(second.list().map((p) => p.name)).toEqual(['One', 'Two'])
+    } finally {
+      await chmod(file, 0o600).catch(() => {})
+    }
+  })
+
+  it('keeps a backup of corrupt providers.json and refuses to overwrite it on save', async () => {
+    const dir = await makeTempDir()
+    const stateDir = path.join(dir, 'state')
+    const file = path.join(stateDir, 'providers.json')
+    const brokenContent = '{"version":1,"providers":[{"id":"half'
+    await mkdir(stateDir, { recursive: true })
+    await writeFile(file, brokenContent)
+
+    const logs: string[] = []
+    const library = new ProviderLibrary({
+      userDataPath: dir,
+      saveSecretKey: async () => {},
+      canUseDownloadService: () => false,
+      readRetryMs: [],
+      log: (level, message) => logs.push(`${level}: ${message}`),
+    })
+    await library.load()
+
+    expect(library.list()).toEqual([])
+    expect(library.listComplete).toBe(false)
+    expect(library.isUnread).toBe(true)
+    expect(logs.some((line) => /providers\.json/i.test(line))).toBe(true)
+
+    const copies = (await readdir(stateDir)).filter((name) =>
+      name.startsWith('providers.json.corrupt-'),
+    )
+    expect(copies).toHaveLength(1)
+    expect(await readFile(path.join(stateDir, copies[0]!), 'utf8')).toBe(brokenContent)
+    expect(library.unreadable.notices()).toEqual([
+      {
+        id: copies[0],
+        kind: 'providers',
+        entries: null,
+        copy: path.join(stateDir, copies[0]!),
+      },
+    ])
+
+    await expect(
+      library.create({ name: 'Replacement', endpoints: { chat: 'https://new.example.com/v1' } }),
+    ).rejects.toThrow()
+    expect(await readFile(file, 'utf8')).toBe(brokenContent)
+  })
+
+  it('leaves a newer-version providers.json untouched without making a corrupt copy', async () => {
+    const dir = await makeTempDir()
+    const stateDir = path.join(dir, 'state')
+    const file = path.join(stateDir, 'providers.json')
+    const newerContent = JSON.stringify({ version: 99, providers: [] })
+    await mkdir(stateDir, { recursive: true })
+    await writeFile(file, newerContent)
+
+    const logs: string[] = []
+    const library = new ProviderLibrary({
+      userDataPath: dir,
+      saveSecretKey: async () => {},
+      canUseDownloadService: () => false,
+      readRetryMs: [],
+      log: (level, message) => logs.push(`${level}: ${message}`),
+    })
+    await library.load()
+
+    expect(library.isUnread).toBe(true)
+    expect(library.listComplete).toBe(false)
+    expect(logs.some((line) => /newer/i.test(line))).toBe(true)
+    expect(
+      (await readdir(stateDir)).filter((name) => name.startsWith('providers.json.corrupt-')),
+    ).toEqual([])
+    expect(library.unreadable.notices()).toMatchObject([
+      { kind: 'providers', entries: null, copy: file, untouched: true },
+    ])
+    await expect(
+      library.create({ name: 'Blocked', endpoints: { chat: 'https://new.example.com/v1' } }),
+    ).rejects.toThrow()
+    expect(await readFile(file, 'utf8')).toBe(newerContent)
+  })
+
+  it('fills a default currency for legacy stored model prices missing price.currency', async () => {
+    const dir = await makeTempDir()
+    const stateDir = path.join(dir, 'state')
+    const file = path.join(stateDir, 'providers.json')
+    await mkdir(stateDir, { recursive: true })
+    await writeFile(
+      file,
+      JSON.stringify({
+        version: 1,
+        providers: [
+          {
+            id: 'legacy-relay',
+            name: 'Legacy Relay',
+            icon: 'custom',
+            kind: 'custom',
+            presetId: null,
+            followPresetUpdates: false,
+            endpoints: { chat: 'https://legacy.example.com/v1' },
+            authKind: 'bearer',
+            headers: {},
+            currency: null,
+            balanceSpec: null,
+            balance: null,
+            budget: null,
+            status: { state: 'unknown', checkedAt: null, latencyMs: null, error: null },
+            models: [
+              {
+                id: 'model-legacy-price',
+                contextWindow: 128000,
+                price: { input: 2.5, output: 10 },
+                enabled: true,
+                source: 'custom',
+              },
+              {
+                id: 'model-edited',
+                contextWindow: 128000,
+                price: null,
+                enabled: true,
+                source: 'custom',
+              },
+            ],
+            createdAt: 1,
+            updatedAt: 1,
+          },
+        ],
+      }),
+    )
+
+    const library = new ProviderLibrary({ userDataPath: dir, saveSecretKey: async () => {} })
+    await library.load()
+
+    const loaded = library.get('legacy-relay')!
+    expect(loaded.models[0]?.price).toEqual({ currency: 'USD', input: 2.5, output: 10 })
+
+    const updatedModels = loaded.models.map((m) =>
+      m.id === 'model-edited'
+        ? { ...m, reasoning: true, reasoningLevels: ['low', 'high'] as const }
+        : m,
+    )
+    const validated = validateProviderUpdate({
+      providerId: 'legacy-relay',
+      patch: { models: updatedModels },
+    })
+    const saved = await library.update(validated.providerId, validated.patch)
+    expect(saved.models.find((m) => m.id === 'model-edited')?.reasoningLevels).toEqual([
+      'low',
+      'high',
+    ])
+
+    // Synced legacy models missing price.currency also receive the provider/default currency.
+    const synced = await library.syncUpsertStructure({
+      kind: 'model_provider',
+      id: 'synced-legacy',
+      name: 'Synced Legacy',
+      icon: 'custom',
+      providerKind: 'custom',
+      presetId: null,
+      followPresetUpdates: false,
+      endpoints: { chat: 'https://synced-legacy.example.com/v1' },
+      authKind: 'bearer',
+      headers: {},
+      currency: 'CNY',
+      budget: null,
+      models: [
+        {
+          id: 'model-cny',
+          contextWindow: 64000,
+          price: { input: 1, output: 4 } as never,
+          enabled: true,
+          source: 'custom',
+        },
+      ],
+      needsCredentials: false,
+    })
+    expect(synced.status).toBe('created')
+    expect(library.get('synced-legacy')?.models[0]?.price).toEqual({
+      currency: 'CNY',
+      input: 1,
+      output: 4,
+    })
   })
 })

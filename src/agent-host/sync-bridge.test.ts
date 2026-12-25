@@ -3015,4 +3015,43 @@ describe('AgentHostSyncBridge', () => {
       await devB.dispose()
     }
   })
+
+  it('marks optional.modelProviders unavailable in readSnapshot when providers.json is unread', async () => {
+    const bridge = new AgentHostSyncBridge({
+      plugins: {
+        listForSync: async () => [],
+        syncUpsert: async () => ({ status: 'skipped' }),
+        syncRemove: async () => ({ removed: false }),
+      },
+      marketSkills: {
+        exportCustomSkillsForSync: async () => [],
+        syncUpsertCustomSkill: async () => {
+          throw new Error('unused')
+        },
+        syncDeleteCustomSkill: async () => false,
+        sync: async () => {},
+      },
+      bots: {
+        exportPersonasForSync: async () => [],
+        syncUpsertPersona: async () => ({ status: 'skipped' }),
+        syncDeletePersona: async () => false,
+      },
+      routines: {
+        listRawForSync: async () => [],
+        syncUpsertTemplate: async () => ({ status: 'skipped' }),
+        syncDeleteTemplate: async () => false,
+      },
+      providers: {
+        list: () => [],
+        isUnread: true,
+        syncUpsertStructure: async () => ({ status: 'skipped' }),
+        syncRemoveStructure: async () => false,
+      },
+      listProjects: () => [],
+      log: () => {},
+    })
+
+    const snap = await bridge.readSnapshot()
+    expect(snap.unavailableScopes).toContain('optional.modelProviders')
+  })
 })
