@@ -8,6 +8,7 @@ import { inboundMarks, type ChannelInboundMarks } from './roles'
 import {
   CHANNEL_INBOUND_FILE_MAX_BYTES,
   CHANNEL_INBOUND_MAX_FILES,
+  CHANNEL_INBOUND_MAX_TEXT_CHARS,
   type ChannelInboundFile,
   type ChannelQuotedMessage,
 } from './types'
@@ -41,6 +42,10 @@ export interface InboundFields extends ChannelInboundMarks {
   quoted: ChannelQuotedMessage | null
   /** Files sent with it; never kept with a mention waiting for the owner. */
   files?: ChannelInboundFile[]
+  /** True when incoming text exceeded `CHANNEL_INBOUND_MAX_TEXT_CHARS` and was cut. */
+  textTruncated?: boolean
+  /** Count of incoming files dropped during parsing (over limit, too large, empty, or invalid). */
+  droppedFiles?: number
 }
 
 export function isRecord(value: unknown): value is Record<string, unknown> {
@@ -89,7 +94,14 @@ export function parseQuotedMessage(raw: unknown): ChannelQuotedMessage | null {
 export function withoutFiles(m: InboundFields): InboundFields {
   const rest = { ...m }
   delete rest.files
+  delete rest.droppedFiles
   return rest
+}
+
+export function parseInboundText(raw: unknown): { text: string; truncated: boolean } {
+  if (typeof raw !== 'string') return { text: '', truncated: false }
+  const text = cutText(raw, CHANNEL_INBOUND_MAX_TEXT_CHARS)
+  return { text, truncated: text.length < raw.length }
 }
 
 /** A file's bytes as a plugin sent them in base64; null when it is not base64 or too large. */
@@ -102,25 +114,45 @@ function base64File(raw: unknown): Uint8Array | null {
   return new Uint8Array(Buffer.from(raw, 'base64'))
 }
 
+export interface ParsedInboundFiles {
+  files: ChannelInboundFile[]
+  dropped: number
+}
+
 /**
  * The files a plugin sent with a message: as base64, or as the bytes the plugin API took for the
- * handles of what the plugin downloaded. Ones that cannot be read or are too large are dropped,
- * and at most a few are taken.
+ * handles of what the plugin downloaded. Ones that cannot be read or are too large are counted as
+ * dropped, and at most `CHANNEL_INBOUND_MAX_FILES` are taken.
  */
-export function parseInboundFiles(raw: unknown): ChannelInboundFile[] {
-  if (!Array.isArray(raw)) return []
+export function parseInboundFiles(raw: unknown): ParsedInboundFiles {
+  if (!Array.isArray(raw)) return { files: [], dropped: 0 }
   const files: ChannelInboundFile[] = []
-  for (const item of raw) {
-    if (files.length >= CHANNEL_INBOUND_MAX_FILES) break
-    if (!isRecord(item)) continue
+  let dropped = 0
+  for (let i = 0; i < raw.length; i++) {
+    if (files.length >= CHANNEL_INBOUND_MAX_FILES) {
+      dropped += raw.length - i
+      break
+    }
+    const item = raw[i]
+    if (!isRecord(item)) {
+      dropped++
+      continue
+    }
     const name = shortString(item.name, 200)
     const bytes = item.bytes instanceof Uint8Array ? item.bytes : base64File(item.base64)
-    if (!name || !bytes) continue
-    if (bytes.byteLength === 0 || bytes.byteLength > CHANNEL_INBOUND_FILE_MAX_BYTES) continue
+    if (
+      !name ||
+      !bytes ||
+      bytes.byteLength === 0 ||
+      bytes.byteLength > CHANNEL_INBOUND_FILE_MAX_BYTES
+    ) {
+      dropped++
+      continue
+    }
     const mimeType = shortString(item.mimeType, 128)
     files.push(mimeType ? { name, bytes, mimeType } : { name, bytes })
   }
-  return files
+  return { files, dropped }
 }
 
 /** A group mention kept while the owner is asked; null when it cannot be read. */
@@ -131,12 +163,15 @@ export function parseAsk(raw: unknown): InboundFields | null {
   const senderId = shortString(raw.senderId, 200)
   const senderLabel = shortString(raw.senderLabel, 120)
   if (!dedupId || !chatId || !senderId || !senderLabel || typeof raw.text !== 'string') return null
+  const parsedText = parseInboundText(raw.text)
+  const textTruncated = raw.textTruncated === true || parsedText.truncated
   return {
     dedupId,
     chatId,
     senderId,
     senderLabel,
-    text: cutText(raw.text, 16_000),
+    text: parsedText.text,
+    ...(textTruncated ? { textTruncated: true } : {}),
     isDirect: false,
     threadId: shortString(raw.threadId, 200),
     messageId: shortString(raw.messageId, 200),
