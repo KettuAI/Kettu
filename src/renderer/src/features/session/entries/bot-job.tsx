@@ -8,7 +8,7 @@ import {
   Tick02Icon,
 } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
-import type { BotRequest, BotRequestStatus } from '@shared/bots'
+import { isBotRequestWaitingLimit, type BotRequest, type BotRequestStatus } from '@shared/bots'
 import type { BotReceiptJob } from '@shared/thread'
 import { AgentMark } from '@renderer/components/agents/agent-mark'
 import { Badge } from '@renderer/components/ui/badge'
@@ -45,8 +45,17 @@ function requestStatusBadgeVariant(
 }
 
 /** Semantic status pill for a Bot work request. */
-export function RequestStatusBadge({ status }: { status: BotRequestStatus }) {
+export function RequestStatusBadge({
+  status,
+  continuesAt,
+}: {
+  status: BotRequestStatus
+  continuesAt?: number
+}) {
   const { t } = useTranslation('bots')
+  if (isBotRequestWaitingLimit({ status, continuesAt })) {
+    return <Badge variant="warning">{t('requestStatus.waiting_limit')}</Badge>
+  }
   return <Badge variant={requestStatusBadgeVariant(status)}>{t(`requestStatus.${status}`)}</Badge>
 }
 
@@ -59,6 +68,13 @@ export function JobState({
   request: BotRequest | undefined
 }) {
   const { t } = useTranslation('bots')
+  if (request && isBotRequestWaitingLimit(request)) {
+    return (
+      <span className="ks-botst" data-tone="wait">
+        {t('receipt.status.limit')}
+      </span>
+    )
+  }
   if (status === 'running' || status === 'received') {
     return (
       <span className="ks-botst" data-tone="run">

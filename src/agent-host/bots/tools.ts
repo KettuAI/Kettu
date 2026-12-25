@@ -34,6 +34,7 @@ import {
   isBotGrantLevel,
   isBotHandle,
   isBotPlaceGrant,
+  isBotRequestWaitingLimit,
   normalizeBotLimits,
   normalizeBotProjectPath,
   resolveAuthorizedTarget,
@@ -2706,6 +2707,9 @@ export class BotTools {
         `${req.targetHostName} / ${req.projectName}`,
         `agent=${req.agentId}`,
         `status=${req.status}`,
+        ...(isBotRequestWaitingLimit(req)
+          ? [`waiting_limit_reset=true`, `continuesAt=${new Date(req.continuesAt!).toISOString()}`]
+          : []),
         `level=${effectiveLevel}`,
         `scope=${req.scope.level}`,
         ...(req.requestedMode ? [`requestedMode=${req.requestedMode}`] : []),
@@ -2759,6 +2763,9 @@ export class BotTools {
       const effectiveLevel = effectiveBotRequestLevel(r)
       const meta = [
         `status=${r.status}`,
+        ...(isBotRequestWaitingLimit(r)
+          ? [`waiting_limit_reset=true`, `continuesAt=${new Date(r.continuesAt!).toISOString()}`]
+          : []),
         `level=${effectiveLevel}`,
         ...(r.requestedMode ? [`requestedMode=${r.requestedMode}`] : []),
         ...attemptMeta(r),

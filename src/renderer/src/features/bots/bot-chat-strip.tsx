@@ -23,6 +23,7 @@ import {
   botRequestChatSession,
   isBotDefaultCandidate,
   isBotDefaultChat,
+  isBotRequestWaitingLimit,
   type BotChat,
   type BotView,
 } from '@shared/bots'
@@ -122,7 +123,11 @@ function useChatStates(bot: BotView, chats: readonly BotChat[]): Record<string, 
       if (request.status === 'waiting_user') {
         state.waiting = true
         state.waitingTitle ??= request.waitingTitle ?? request.title
-      } else if (request.status === 'queued' || request.status === 'waiting_host') {
+      } else if (
+        request.status === 'queued' ||
+        request.status === 'waiting_host' ||
+        isBotRequestWaitingLimit(request)
+      ) {
         state.queued++
       } else if (BOT_WORKING_STATUSES.has(request.status)) {
         state.working++
