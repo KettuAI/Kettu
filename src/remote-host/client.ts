@@ -2413,6 +2413,7 @@ class HostLink {
     // The host read main's requests up to the one it names; the rest go again.
     this.requests.attach(session.wire(), resumed ? welcome.resumed!.request : 0)
     if (!resumed) this.mainPort.open()
+    else this.mainPort.ensureOpen()
     this.sendPreference()
     this.resumable = welcome.protocol >= RESUME_VERSION
     this.standbys = welcome.features.includes(STANDBY_FEATURE)

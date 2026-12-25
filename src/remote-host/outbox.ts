@@ -25,6 +25,8 @@ export interface OutboxLimits {
   queuedBytes: number
   /** Messages waiting or not acknowledged, past which the device cannot keep up at all. */
   kept: number
+  /** Hard ceiling on queued bytes after dropping patches and stale states. */
+  keptBytes: number
   /** Bytes of patches that merge into one batch at most. */
   mergedBytes: number
 }
@@ -37,6 +39,7 @@ export const OUTBOX_LIMITS: OutboxLimits = {
   queued: 1024,
   queuedBytes: 8 * 1024 * 1024,
   kept: 4096,
+  keptBytes: 32 * 1024 * 1024,
   mergedBytes: 256 * 1024,
 }
 
@@ -184,8 +187,8 @@ export class Outbox {
   constructor(private readonly options: OutboxOptions) {
     this.limits = { ...OUTBOX_LIMITS, ...options.limits }
     this.now = options.now ?? Date.now
-    this.overflowAt = this.limits.queued
-    this.overflowBytesAt = this.limits.queuedBytes
+    this.overflowAt = Math.min(this.limits.queued, this.limits.kept)
+    this.overflowBytesAt = Math.min(this.limits.queuedBytes, this.limits.keptBytes)
   }
 
   /**
@@ -364,13 +367,32 @@ export class Outbox {
   private enqueue(entry: Entry): void {
     // A merged batch adds its bytes too, so the limits below are checked either way.
     if (!entry.batch || !this.merge(entry.batch, entry.size, entry.trace)) this.append(entry)
-    if (this.queued.length > this.overflowAt || this.queuedBytes > this.overflowBytesAt) {
+    if (
+      this.queued.length > this.overflowAt ||
+      this.queuedBytes > this.overflowBytesAt ||
+      this.queued.length + this.unacked.length > this.limits.kept ||
+      this.exceedsKeptBytes()
+    ) {
       this.overflow()
     }
-    if (this.queued.length + this.unacked.length > this.limits.kept) {
+    if (this.queued.length + this.unacked.length > this.limits.kept || this.exceedsKeptBytes()) {
       return this.options.overflowed()
     }
     this.pump()
+  }
+
+  /**
+   * Whether queued bytes still exceed the hard ceiling after dropping patches and stale states.
+   * A single valid message alone in the queue (at most with a resync marker beside it) stays
+   * deliverable so a large file or session answer up to MAX_MESSAGE is not rejected.
+   */
+  private exceedsKeptBytes(): boolean {
+    if (this.queuedBytes <= this.limits.keptBytes) return false
+    let nonResync = 0
+    for (const entry of this.queued) {
+      if (!entry.resync && ++nonResync > 1) return true
+    }
+    return false
   }
 
   private append(entry: Entry): void {
@@ -470,9 +492,16 @@ export class Outbox {
     this.queuedOther = kept.length
     this.queuedBytes = kept.reduce((sum, item) => sum + item.size, 0)
     if (dropped > 0) this.options.dropped(dropped)
-    // What is left stays until the device reads it, so the next look waits for twice as much.
-    this.overflowAt = Math.max(this.limits.queued, this.queued.length * 2)
-    this.overflowBytesAt = Math.max(this.limits.queuedBytes, this.queuedBytes * 2)
+    // What is left stays until the device reads it, so the next look waits for twice as much,
+    // capped at the hard ceilings so droppable patches still purge before disconnecting.
+    this.overflowAt = Math.min(
+      this.limits.kept,
+      Math.max(this.limits.queued, this.queued.length * 2),
+    )
+    this.overflowBytesAt = Math.min(
+      this.limits.keptBytes,
+      Math.max(this.limits.queuedBytes, this.queuedBytes * 2),
+    )
   }
 
   private pump(): void {
@@ -498,8 +527,12 @@ export class Outbox {
       if (entry.priority === 'high') this.unackedHighBytes += entry.size
       this.transmit(connection, entry)
     }
-    if (this.queued.length <= this.limits.queued) this.overflowAt = this.limits.queued
-    if (this.queuedBytes <= this.limits.queuedBytes) this.overflowBytesAt = this.limits.queuedBytes
+    if (this.queued.length <= this.limits.queued) {
+      this.overflowAt = Math.min(this.limits.queued, this.limits.kept)
+    }
+    if (this.queuedBytes <= this.limits.queuedBytes) {
+      this.overflowBytesAt = Math.min(this.limits.queuedBytes, this.limits.keptBytes)
+    }
   }
 
   /**
