@@ -4590,7 +4590,12 @@ export function openDoc(
       return { ...shown, sideDocs: withDocs(s.sideDocs, panel, kept) }
     }
     const added: DocTab = { ...target, preview }
-    const at = preview ? docs.findIndex((tab) => tab.preview) : -1
+    const at = preview
+      ? docs.findIndex(
+          (tab) =>
+            (target.kind === 'file' ? tab.kind === 'file' : tab.kind !== 'file') && tab.preview,
+        )
+      : -1
     if (at >= 0) {
       replaced = docs[at]!
       const from = docKey(replaced)
