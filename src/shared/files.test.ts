@@ -28,6 +28,7 @@ import {
   isHostPathWithin,
   isMarkdownPath,
   isMarkdownRendered,
+  isNameTooLongError,
   isRelativePathWithin,
   mergeRootFileSearchResults,
   nextFilesDrawerOpenOnWidthChange,
@@ -2572,5 +2573,23 @@ describe('shouldRefreshFilesForGitStatus (#7011)', () => {
         baseStatus({ operation: { kind: 'rebase', step: [2, 3] } }),
       ),
     ).toBe(true)
+  })
+})
+
+describe('isNameTooLongError (#11269)', () => {
+  it('matches structured name_too_long host errors and ignores legacy raw errors', () => {
+    expect(
+      isNameTooLongError({
+        code: 'invalid_params',
+        message: 'This name is too long.',
+        data: { reason: 'name_too_long' },
+      }),
+    ).toBe(true)
+    expect(isNameTooLongError({ code: 'invalid_params', data: { reason: 'is_directory' } })).toBe(
+      false,
+    )
+    expect(isNameTooLongError(new Error('ENAMETOOLONG: name too long'))).toBe(false)
+    expect(isNameTooLongError(null)).toBe(false)
+    expect(isNameTooLongError(undefined)).toBe(false)
   })
 })

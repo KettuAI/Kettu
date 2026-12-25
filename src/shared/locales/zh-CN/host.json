@@ -1026,6 +1026,7 @@
     "moveIntoItself": "{{path}} 不能移动到它自己里面",
     "copyIntoItself": "{{path}} 不能复制到它自己里面",
     "alreadyExists": "{{path}} 已经存在",
+    "nameTooLong": "名字太长。",
     "pathNul": "路径里有 NUL 字符",
     "pathNotRelative": "路径必须是相对于项目的路径",
     "pathDotDot": "路径里不能有 ..",

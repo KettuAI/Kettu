@@ -807,6 +807,11 @@ export function isLinkChangedError(error: unknown): boolean {
   return errorReason(error) === 'link_changed'
 }
 
+/** Whether a file operation failed because a filename or path exceeded the filesystem limit. */
+export function isNameTooLongError(error: unknown): boolean {
+  return errorReason(error) === 'name_too_long'
+}
+
 /** 主机全盘浏览快速入口目录（主目录、桌面、下载、文档、磁盘根）。 */
 export interface HostFsRoot {
   label: string

@@ -411,6 +411,7 @@
     "delete": "删除",
     "items_other": "{{count}} 项",
     "nameInvalid": "不能用这个名字。",
+    "nameTooLong": "名字太长。",
     "nameTaken": "这里已经有“{{name}}”了，换个名字吧。",
     "taken": "那里已经有同名的文件或文件夹。",
     "moveIntoItself": "{{path}} 不能移动到它自己里面",

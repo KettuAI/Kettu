@@ -766,29 +766,50 @@ export function FileTree({
 
   const startRename = (path: string) => onEdit({ kind: 'rename', path })
 
-  const finishEdit = async (typed: string | null) => {
+  const finishEdit = async (typed: string | null): Promise<string | null> => {
     const current = edit
-    onEdit(null)
     if (!current || typed === null) {
+      onEdit(null)
       box.current?.querySelector<HTMLElement>('[tabindex="0"]')?.focus()
-      return
+      return null
     }
     const target = resolveTreeEditTarget(typed, current)
     if (current.kind === 'new') {
-      if (target.kind !== 'path') return
-      if (await createEntry(projectPath, target.path, current.type)) {
+      if (target.kind !== 'path') {
+        onEdit(null)
+        return null
+      }
+      let tooLong = false
+      const ok = await createEntry(projectPath, target.path, current.type, {
+        onNameTooLong: () => {
+          tooLong = true
+        },
+      })
+      if (tooLong) return t('tree.nameTooLong')
+      onEdit(null)
+      if (ok) {
         showPaths([target.path])
         if (current.type === 'file') onOpenFile?.()
       }
-      return
+      return null
     }
     if (target.kind !== 'path') {
+      onEdit(null)
       requestFocusPath(current.path)
-      return
+      return null
     }
-    if (await renameEntry(projectPath, current.path, target.path, targetHostId)) {
+    let tooLong = false
+    const ok = await renameEntry(projectPath, current.path, target.path, targetHostId, {
+      onNameTooLong: () => {
+        tooLong = true
+      },
+    })
+    if (tooLong) return t('tree.nameTooLong')
+    onEdit(null)
+    if (ok) {
       showPaths([target.path], [{ from: current.path, to: target.path }])
     } else requestFocusPath(current.path)
+    return null
   }
 
   /** Why a typed name cannot be used, as the field says while it is typed. */
@@ -1039,7 +1060,7 @@ export function FileTree({
                           : t(row.folder ? 'tree.newFolderLabel' : 'tree.newFileLabel')
                       }
                       problem={nameProblem}
-                      onFinish={(typed) => void finishEdit(typed)}
+                      onFinish={finishEdit}
                     />
                   )
                 }
@@ -1379,15 +1400,47 @@ function NameRow({
   initial: string
   label: string
   problem: (typed: string) => string | null
-  onFinish: (typed: string | null) => void
+  onFinish: (typed: string | null) => Promise<string | null>
 }) {
   const [value, setValue] = useState(initial)
-  const finished = useRef(false)
-  const shown = problem(value)
+  const [serverProblem, setServerProblem] = useState<string | null>(null)
+  const inputRef = useRef<HTMLInputElement>(null)
+  const valueRef = useRef(initial)
+  const didInitialSelect = useRef(false)
+  const mounted = useRef(true)
+  const busy = useRef(false)
+  const closed = useRef(false)
+  useEffect(
+    () => () => {
+      mounted.current = false
+    },
+    [],
+  )
+  const shown = problem(value) ?? serverProblem
   const finish = (typed: string | null) => {
-    if (finished.current) return
-    finished.current = true
-    onFinish(typed)
+    if (closed.current || busy.current) return
+    if (typed === null) {
+      closed.current = true
+      void onFinish(null)
+      return
+    }
+    busy.current = true
+    void onFinish(typed).then(
+      (inlineError) => {
+        busy.current = false
+        if (!mounted.current) return
+        if (inlineError) {
+          if (valueRef.current === typed) setServerProblem(inlineError)
+          inputRef.current?.focus()
+        } else {
+          closed.current = true
+        }
+      },
+      () => {
+        busy.current = false
+        closed.current = true
+      },
+    )
   }
   return (
     <div
@@ -1402,6 +1455,7 @@ function NameRow({
         className="size-4"
       />
       <input
+        ref={inputRef}
         className="kp-node__input"
         aria-label={label}
         aria-invalid={shown !== null || undefined}
@@ -1409,11 +1463,18 @@ function NameRow({
         spellCheck={false}
         autoFocus
         onFocus={(event) => {
+          if (didInitialSelect.current) return
+          didInitialSelect.current = true
           // A file's name is chosen up to its extension, as a file manager does.
           const dot = row.folder ? -1 : initial.lastIndexOf('.')
           event.currentTarget.setSelectionRange(0, dot > 0 ? dot : initial.length)
         }}
-        onChange={(event) => setValue(event.target.value)}
+        onChange={(event) => {
+          const next = event.target.value
+          valueRef.current = next
+          setValue(next)
+          if (serverProblem !== null) setServerProblem(null)
+        }}
         onKeyDown={(event) => {
           event.stopPropagation()
           if (event.nativeEvent.isComposing) return

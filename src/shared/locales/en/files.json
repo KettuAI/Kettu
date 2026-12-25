@@ -424,6 +424,7 @@
     "items_one": "{{count}} item",
     "items_other": "{{count}} items",
     "nameInvalid": "This name can't be used.",
+    "nameTooLong": "This name is too long.",
     "nameTaken": "“{{name}}” already exists here. Choose another name.",
     "taken": "Something with that name is already there.",
     "moveIntoItself": "{{path}} cannot move into itself",
