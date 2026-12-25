@@ -691,7 +691,7 @@ export type MarketCall =
   | { kind: 'featured' }
   | { kind: 'standings'; ids: string[] }
   | { kind: 'version'; id: string; version: string }
-  | { kind: 'file'; id: string; version: string; path: string }
+  | { kind: 'file'; id: string; version: string; path: string; maxBytes?: number }
   | { kind: 'icon'; url: string; preview?: boolean; avatar?: boolean }
   | { kind: 'install'; id: string; version: string; reason: 'install' | 'update' }
   | {

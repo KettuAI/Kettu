@@ -7,6 +7,7 @@ import os from 'node:os'
 import path from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { watchThemeFolder } from '../main/theme-watch'
+import { AutoSync } from '../main/sync/auto-sync'
 import { FilesWatches } from './files-watch'
 import { McpDiscoveryService } from './marketplace/mcp-discovery'
 import { watchSettings } from './prepared'
@@ -118,6 +119,113 @@ describe('watchUntilGone', () => {
     expect(errors[0]).toBeInstanceOf(WatchedFolderGoneError)
     expect(errors[0]).toMatchObject({ code: 'ENOENT' })
   })
+
+  it.skipIf(process.platform === 'win32')(
+    'detects deleted or replaced folders on non-Windows rename events and ignores ordinary renames (#11964)',
+    async () => {
+      const dir = path.join(root, 'themes-linux')
+      await mkdir(dir)
+      const errors: Error[] = []
+      const watcher = watchUntilGone(dir, { recursive: true }, () => {})
+      watcher.on('error', (error) => errors.push(error))
+      const fake = watches[0]!
+
+      // Ordinary file rename and self-event while folder is still intact must not trigger gone.
+      fake.listener('rename', 'other.json')
+      fake.listener('rename', '')
+      await pause(30)
+      expect(errors).toEqual([])
+      expect(fake.closed).toBe(false)
+
+      // Deleting the folder and reporting an empty name (Linux inotify) triggers gone once.
+      await rm(dir, { recursive: true })
+      for (let i = 0; i < 10; i++) fake.listener('rename', '')
+      await vi.waitFor(() => expect(errors).toHaveLength(1))
+      expect(errors[0]).toBeInstanceOf(WatchedFolderGoneError)
+      expect(fake.closed).toBe(true)
+
+      // Delete + immediate recreate (inode changes) also triggers gone so watchers re-attach.
+      await mkdir(dir)
+      const errors2: Error[] = []
+      const watcher2 = watchUntilGone(dir, { recursive: true }, () => {})
+      watcher2.on('error', (error) => errors2.push(error))
+      const fake2 = watches[1]!
+      await rm(dir, { recursive: true })
+      await mkdir(dir)
+      fake2.listener('rename', path.basename(dir))
+      await vi.waitFor(() => expect(errors2).toHaveLength(1))
+      expect(errors2[0]).toBeInstanceOf(WatchedFolderGoneError)
+      expect(fake2.closed).toBe(true)
+
+      // Closing the watcher before the check settles prevents emitting gone.
+      const errors3: Error[] = []
+      const watcher3 = watchUntilGone(dir, { recursive: true }, () => {})
+      watcher3.on('error', (error) => errors3.push(error))
+      const fake3 = watches[2]!
+      await rm(dir, { recursive: true })
+      fake3.listener('rename', '')
+      watcher3.close()
+      await pause(30)
+      expect(errors3).toEqual([])
+    },
+  )
+
+  it.skipIf(process.platform === 'win32')(
+    'recovers watchThemeFolder after Linux-style delete and recreate (#11964)',
+    async () => {
+      const dir = path.join(root, 'themes-recreate')
+      const read = vi.fn(async () => {})
+      const stop = watchThemeFolder(dir, read)
+      await vi.waitFor(() => expect(open(dir)).toHaveLength(1))
+      const first = open(dir)[0]!
+
+      await rm(dir, { recursive: true })
+      first.listener('rename', '')
+      await vi.waitFor(() => expect(first.closed).toBe(true))
+      await vi.waitFor(() => expect(read).toHaveBeenCalledTimes(1))
+
+      await mkdir(dir)
+      await vi.waitFor(() => expect(open(dir)).toHaveLength(1))
+      const second = open(dir)[0]!
+      expect(second).not.toBe(first)
+      await vi.waitFor(() => expect(read).toHaveBeenCalledTimes(2))
+
+      second.listener('change', 'custom.json')
+      await vi.waitFor(() => expect(read).toHaveBeenCalledTimes(3))
+      stop()
+    },
+  )
+
+  it.skipIf(process.platform === 'win32')(
+    're-watches synced folders in AutoSync after delete and recreate (#11964)',
+    async () => {
+      const dir = path.join(root, 'sync-folder')
+      await mkdir(dir)
+      const auto = new AutoSync({
+        folders: [dir],
+        enabled: () => true,
+        online: () => true,
+        hostReady: () => false,
+        ready: async () => false,
+        changes: async () => null,
+        handOver: async () => {},
+        sync: async () => {},
+        warn: () => {},
+      })
+      auto.update()
+      expect(open(dir)).toHaveLength(1)
+      const first = open(dir)[0]!
+
+      await rm(dir, { recursive: true })
+      first.listener('rename', '')
+      await vi.waitFor(() => expect(first.closed).toBe(true))
+
+      await mkdir(dir)
+      await vi.waitFor(() => expect(open(dir)).toHaveLength(1))
+      expect(open(dir)[0]).not.toBe(first)
+      auto.stop()
+    },
+  )
 
   it('takes the path Windows reports for an absolute one', () => {
     expect(path.win32.isAbsolute('\\\\?\\C:\\work\\project\\dist')).toBe(true)

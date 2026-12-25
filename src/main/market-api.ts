@@ -4,6 +4,7 @@
 
 import {
   AVATAR_PACK_IMAGE_MIMES,
+  AVATAR_PACK_MAX_BYTES,
   AVATAR_PACK_MAX_IMAGE_BYTES,
   AVATAR_PACK_MODES,
   AVATAR_PACK_STATES,
@@ -14,7 +15,7 @@ import {
   type MarketAvatarPackSample,
   type MarketAvatarPackSummary,
 } from '@shared/avatar-packs'
-import { readCardSummary, type MarketCardSummary } from '@shared/market-cards'
+import { CARD_LIMITS, readCardSummary, type MarketCardSummary } from '@shared/market-cards'
 import { BOT_AVATAR_PALETTES, type BotAvatarPalette } from '@shared/bots'
 import {
   DIRECTORY_CURSOR,
@@ -31,6 +32,7 @@ import {
   MARKET_PREVIEW_LIMITS,
   MARKET_THEME_PARTS,
   PIN_PATH,
+  PUBLISH_LIMITS,
   VERSION,
   type GithubAccess,
   type GithubSource,
@@ -86,6 +88,7 @@ import {
   parseGradient,
   PREVIEW_TOKENS,
   THEME_MODES,
+  THEME_PACKAGE_MAX_BYTES,
   type ThemeMode,
 } from '@shared/themes'
 import { languageTag } from '@shared/listing-locale'
@@ -103,6 +106,13 @@ const MAX_MESSAGE = 500
 const MAX_PROBLEMS = 100
 const MAX_CHECKS = 50
 const MAX_FINDINGS = 30
+/** Largest byte cap for any listing file across all Marketplace kinds. */
+export const MAX_MARKET_FILE_BYTES = Math.max(
+  PUBLISH_LIMITS.bytes,
+  THEME_PACKAGE_MAX_BYTES,
+  AVATAR_PACK_MAX_BYTES,
+  CARD_LIMITS.bytes,
+)
 
 export type Fetch = (url: string, init: RequestInit) => Promise<Response>
 
@@ -1375,20 +1385,35 @@ export class MarketApi {
     )
   }
 
-  /** A file's bytes, with the SHA-256 the service says it has; the caller checks it. */
+  /**
+   * A file's bytes, with the SHA-256 the service says it has; the caller checks it.
+   * Streams up to `maxBytes` (clamped to `MAX_MARKET_FILE_BYTES`) and cancels oversize responses.
+   */
   async file(
     id: string,
     at: string,
     path: string,
+    maxBytes: number = MAX_MARKET_FILE_BYTES,
   ): Promise<{ bytes: Uint8Array; sha256: string | null }> {
     const parts = path.split('/').map((part) => segment(part, 'file path'))
+    const limit =
+      typeof maxBytes === 'number' && Number.isFinite(maxBytes)
+        ? Math.max(0, Math.min(Math.trunc(maxBytes), MAX_MARKET_FILE_BYTES))
+        : MAX_MARKET_FILE_BYTES
     const response = await this.send(
       `/listings/${listing(id)}/versions/${version(at)}/files/${parts.join('/')}`,
       { method: 'GET' },
     )
     if (!response.ok) await this.refused(response)
-    const bytes = new Uint8Array(await response.arrayBuffer())
-    return { bytes, sha256: response.headers.get('x-content-sha256') }
+    const bytes = await readBody(response, limit)
+    if (bytes === null) {
+      throw new MarketApiError({
+        code: 'too_large',
+        status: null,
+        message: 'The file is too large.',
+      })
+    }
+    return { bytes: new Uint8Array(bytes), sha256: response.headers.get('x-content-sha256') }
   }
 
   /**
@@ -1717,7 +1742,16 @@ export function marketCallOf(value: unknown): MarketCall | null {
         ? (call as MarketCall)
         : null
     case 'file':
-      return id() && at() && isText(call.path, 1024) ? (call as MarketCall) : null
+      return id() &&
+        at() &&
+        isText(call.path, 1024) &&
+        (call.maxBytes === undefined ||
+          (typeof call.maxBytes === 'number' &&
+            Number.isInteger(call.maxBytes) &&
+            call.maxBytes >= 0 &&
+            call.maxBytes <= MAX_MARKET_FILE_BYTES))
+        ? (call as MarketCall)
+        : null
     case 'icon':
       return isText(call.url, 1024) &&
         (call.preview === undefined || typeof call.preview === 'boolean') &&
@@ -1879,7 +1913,7 @@ async function perform(api: MarketApi, call: MarketCall): Promise<unknown> {
     case 'version':
       return api.version(call.id, call.version)
     case 'file': {
-      const { bytes, sha256 } = await api.file(call.id, call.version, call.path)
+      const { bytes, sha256 } = await api.file(call.id, call.version, call.path, call.maxBytes)
       return { data: Buffer.from(bytes).toString('base64'), sha256 }
     }
     case 'icon': {
