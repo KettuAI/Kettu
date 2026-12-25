@@ -183,5 +183,18 @@ describe('macOS InfoPlist localization and permission descriptions (#11171, #112
       expect(zhValue.trim().length).toBeGreaterThan(0)
       expect(zhValue).toMatch(/[\u4e00-\u9fff]/)
     }
+
+    // Camera and microphone prompts explain both USB iPhone/iPad mirroring and agent/terminal commands.
+    for (const key of ['NSCameraUsageDescription', 'NSMicrophoneUsageDescription'] as const) {
+      const enText = en.entries.get(key) ?? ''
+      expect(enText).toMatch(/iPhone/i)
+      expect(enText).toMatch(/iPad/i)
+      expect(enText).toMatch(/agent|terminal/i)
+
+      const zhText = zhHans.entries.get(key) ?? ''
+      expect(zhText).toMatch(/iPhone/)
+      expect(zhText).toMatch(/iPad/)
+      expect(zhText).toMatch(/智能体|终端/)
+    }
   })
 })

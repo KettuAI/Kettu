@@ -17,6 +17,7 @@ import type { AppCommand } from '@shared/ipc'
 import type { HostAttention } from '@shared/remote/host-admin'
 import type { SettingsFile } from '@shared/settings'
 import { playWebNotificationSound } from '@renderer/lib/notification-sound'
+import type { PushClick } from './push-store'
 
 /** The browser's notifications, as far as they are used here. */
 export type BrowserNotifications = Pick<typeof Notification, 'permission' | 'requestPermission'> &
@@ -54,7 +55,10 @@ export function notificationsProblem(
 }
 
 /** Shows what needs the user when this browser allows it, its switch is on and the page is away. */
-export function notifyAttention(attention: HostAttention, deps: WebNotifyDeps): boolean {
+export async function notifyAttention(
+  attention: HostAttention,
+  deps: WebNotifyDeps,
+): Promise<boolean> {
   const target = attentionTarget(attention, deps.hostId)
   const { notifications } = deps
   if (!target || !notifications || notifications.permission !== 'granted') return false
@@ -64,16 +68,35 @@ export function notifyAttention(attention: HostAttention, deps: WebNotifyDeps): 
   const { title, body } = attentionText(attention)
   const background = attentionBackgroundTasks(attention)
   // The tag makes a newer notice for the same session replace the older one.
-  const shown = new notifications(title, {
+  const options: NotificationOptions = {
     body: background > 0 ? (deps.stillRunning?.(background, body) ?? body) : body,
     tag: target.key,
     silent: true,
-  })
-  shown.onclick = () => {
-    shown.close()
-    deps.open(target.command)
   }
-  return true
+  // Safari on iPhone and iPad shows only a service worker's notifications.
+  const registration = await navigator.serviceWorker?.getRegistration().catch(() => undefined)
+  if (registration) {
+    const click: PushClick = {
+      type: 'kettu-notification-click',
+      command: target.command,
+    }
+    try {
+      await registration.showNotification(title, { ...options, data: click })
+      return true
+    } catch {
+      // Fall back to the constructor when the worker is not ready to show notifications.
+    }
+  }
+  try {
+    const shown = new notifications(title, options)
+    shown.onclick = () => {
+      shown.close()
+      deps.open(target.command)
+    }
+    return true
+  } catch {
+    return false
+  }
 }
 
 /** Settings > Notifications' sample: asks the browser the first time, then shows it. */

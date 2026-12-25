@@ -304,6 +304,10 @@ export class WebPush {
   }
 
   private clicked(click: PushClick): void {
+    if (click.host === undefined) {
+      for (const listener of this.opens) listener(click.command)
+      return
+    }
     const elsewhere = this.options.others?.(click.host, click.command)
     if (!elsewhere && this.hostId === null) {
       this.held = click

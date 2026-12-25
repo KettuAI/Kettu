@@ -1,7 +1,7 @@
 import type { ChildProcess } from 'node:child_process'
 import { EventEmitter } from 'node:events'
 import { describe, expect, it, vi } from 'vitest'
-import { t } from '@shared/hosts-text'
+import { setLocale, t } from '@shared/hosts-text'
 import { DriverError, type DriverEvents } from './driver'
 import {
   encodeFrame,
@@ -982,5 +982,51 @@ describe('IosDeviceDriver framing error isolation (#11847)', () => {
     expect(events2.frame).toHaveBeenCalledWith('key', payload)
 
     await driver2.stop()
+  })
+
+  it('localizes the permission helper error in English and Simplified Chinese', async () => {
+    const rawMessage =
+      'macOS denied access to iPhone (not authorized). Allow it under Camera and Microphone in System Settings > Privacy & Security.'
+
+    const startWithPermissionError = async (): Promise<unknown> => {
+      const child = createFakeProcess({ exitOnStdinEnd: true })
+      const driver = new IosDeviceDriver('00008130-PERM', '18.5', null, {}, () => undefined, {
+        helperPath: vi.fn(async () => '/helpers/kettu-ios-usb-capture'),
+        spawn: vi.fn(() => {
+          queueMicrotask(() => {
+            child.stdout.emit(
+              'data',
+              statusFrame({ type: 'error', code: 'permission', message: rawMessage }),
+            )
+          })
+          return child
+        }),
+        stopGraceMs: 15,
+      })
+      return driver.start(createDriverEvents()).then(
+        () => null,
+        (error: unknown) => error,
+      )
+    }
+
+    try {
+      setLocale('en')
+      const enError = await startWithPermissionError()
+      expect(enError).toBeInstanceOf(DriverError)
+      expect((enError as DriverError).code).toBe('permission')
+      expect((enError as DriverError).message).not.toBe(rawMessage)
+      expect((enError as DriverError).message).toContain('System Settings')
+      expect((enError as DriverError).message).toContain('Privacy & Security')
+
+      setLocale('zh-CN')
+      const zhError = await startWithPermissionError()
+      expect(zhError).toBeInstanceOf(DriverError)
+      expect((zhError as DriverError).code).toBe('permission')
+      expect((zhError as DriverError).message).not.toBe(rawMessage)
+      expect((zhError as DriverError).message).toContain('系统设置')
+      expect((zhError as DriverError).message).toContain('隐私与安全性')
+    } finally {
+      setLocale('en')
+    }
   })
 })

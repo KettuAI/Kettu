@@ -33,6 +33,7 @@ const HELPER_ERRORS = [
   'ddi-not-mounted',
   'not-paired',
   'camera-in-use',
+  'permission',
 ] as const
 
 function helperError(code: string, message: unknown): string {
