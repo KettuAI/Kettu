@@ -137,7 +137,17 @@ describe('createDirectory', () => {
     const mkdirMock = vi.fn()
     const statMock = vi.fn()
 
-    for (const badName of ['', '   ', '.', '..', 'a/b', 'a\\b', '../escape', 'x\0y']) {
+    for (const badName of [
+      '',
+      '   ',
+      '.',
+      '..',
+      'a/b',
+      'a\\b',
+      '../escape',
+      'x\0y',
+      '\u6f22'.repeat(86),
+    ]) {
       await expect(
         createDirectory('/work', badName, 'linux', '/home/dev', {
           stat: statMock,

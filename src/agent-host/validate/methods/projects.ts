@@ -699,7 +699,7 @@ export function projectsValidators(
       }
       const name = string(o, 'name', FOLDER_NAME_MAX_CHARS)
       const problem = validateFolderName(name, platform)
-      if (problem !== null) throw invalidParams(folderNameErrorMessage(problem))
+      if (problem !== null) throw invalidParams(folderNameErrorMessage(problem, platform))
       return { parent, name }
     },
     'worktrees.inspect': session,
