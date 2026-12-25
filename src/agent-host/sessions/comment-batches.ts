@@ -5,6 +5,7 @@ import type { CommentBatchMessage } from '@shared/artifact-comments'
 import type { QueuedPrompt } from '@shared/thread'
 import type { SessionRecord } from '../storage'
 import type { Live } from './live'
+import type { ReleasedQueues } from './released-queue'
 
 export interface CommentBatchHooksLike {
   turnStarted(sessionId: string, batchId: string): void
@@ -26,6 +27,7 @@ export interface HeldQueueEntryLike {
 export function commentBatchStateOf(
   live: Live | undefined,
   record: SessionRecord | undefined,
+  releasedQueues?: ReleasedQueues,
 ): {
   hasQueued: boolean
   running: ReadonlySet<string>
@@ -46,7 +48,11 @@ export function commentBatchStateOf(
   const queue = live?.thread.session.queue ?? record?.queue ?? []
   const queued = new Set<string>()
   for (const item of queue) if (item.commentBatch) queued.add(item.commentBatch.batchId)
-  const paused = live ? live.thread.session.queuePaused : (record?.queue?.length ?? 0) > 0
+  const paused = live
+    ? live.thread.session.queuePaused
+    : releasedQueues && record
+      ? releasedQueues.pausedFor(record.id, record.queue)
+      : (record?.queue?.length ?? 0) > 0
   return {
     hasQueued: !!live && live.thread.session.queue.length > 0 && !live.thread.session.queuePaused,
     running,

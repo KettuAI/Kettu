@@ -248,8 +248,8 @@ interface Terminal {
   readyLimit: NodeJS.Timeout | null
   shellStartedAt: number
   heldLine: string | null // the last line when its command was held back
-  /** Resolves once the command is typed or held back, false when it could not be typed. */
-  typed: ((ok: boolean) => void) | null
+  /** Resolves once the command is typed or held back, false on failure, or 'superseded' on restart. */
+  typed: ((ok: boolean | 'superseded') => void) | null
   tail: string // the latest output, for the line the cursor waits on
   lastOutputAt: number
   /** 最近一次被用户或 Agent 操作的时间戳，用于 LRU 回收与复用排序。 */
@@ -1295,8 +1295,9 @@ export class TerminalManager {
   private async blockTyped(id: string): Promise<TerminalCallAnswer> {
     const terminal = this.get(id)
     const typed = terminal.command
-      ? await new Promise<boolean>((resolve) => (terminal.typed = resolve))
+      ? await new Promise<boolean | 'superseded'>((resolve) => (terminal.typed = resolve))
       : terminal.pty !== null
+    if (typed === 'superseded') return failure('stopped', t('terminal.restarted'))
     if (!typed) {
       this.kill(id)
       const { shell, exitCode } = terminal.info
@@ -1539,7 +1540,7 @@ export class TerminalManager {
     const run = async (): Promise<TerminalInfo> => {
       this.ensureOpen(terminal)
       terminal.command = null
-      this.stopTyping(terminal)
+      this.stopTyping(terminal, true)
       const shell = await this.resolveShellSpec()
       this.ensureOpen(terminal)
       const spawnPty = await this.loadPty()
@@ -2375,11 +2376,11 @@ export class TerminalManager {
     this.stopTyping(terminal)
   }
 
-  private stopTyping(terminal: Terminal): void {
+  private stopTyping(terminal: Terminal, superseded = false): void {
     if (terminal.readyTimer) clearTimeout(terminal.readyTimer)
     if (terminal.readyLimit) clearTimeout(terminal.readyLimit)
     terminal.readyTimer = terminal.readyLimit = null
-    terminal.typed?.(false)
+    terminal.typed?.(superseded ? 'superseded' : false)
     terminal.typed = null
   }
 
