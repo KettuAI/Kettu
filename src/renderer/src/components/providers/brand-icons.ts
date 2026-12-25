@@ -94,6 +94,7 @@ const BRAND_ICON_KEYS = [
   'openai',
   'openchat',
   'openrouter',
+  'packycode',
   'perplexity',
   'phind',
   'pika',

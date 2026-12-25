@@ -802,15 +802,14 @@
     "listLabel": "同组会话列表",
     "triggerChild": "{{title}}（同组共 {{count}} 个会话）",
     "triggerParent_other": "同组含 {{count}} 个子会话",
-    "triggerParentActive_other": "{{status}}（同组共 {{count}} 个子会话）",
     "subSessionCount_other": "{{count}} 个子会话",
     "subagentCount_other": "{{count}} 个子智能体",
-    "memberCount_other": "共 {{count}} 个",
     "parentBadge": "父会话",
     "currentBadge": "当前",
     "activity": {
       "waiting": "{{count}} 个待确认",
       "running": "{{count}} 个运行中",
+      "subagentsRunning_other": "{{count}} 个子智能体运行中",
       "active": "{{count}} 个活跃",
       "background": "{{count}} 个后台运行",
       "error": "{{count}} 个出错"
@@ -855,6 +854,8 @@
       "unavailableShort": "无数据",
       "noTokensShort": "无 Token",
       "noCostShort": "无费用",
+      "contextShort": "上下文 {{percent}}%",
+      "rowContext": "上下文 {{used}} / {{size}} tokens",
       "tokensUnavailable": "缺失 Token 数据",
       "costUnavailable": "缺失费用数据",
       "rowCostEstimated": "{{cost}}（按内置价目表估算）",
@@ -1135,8 +1136,8 @@
     "undone": "已撤销",
     "alreadyUndone": "这一轮的文件改动已撤销",
     "undoBusy": "会话运行中，结束后可撤销",
-    "review": "查看",
-    "reviewRepo": "查看 {{repo}} 的改动",
+    "review": "查看对比",
+    "reviewRepo": "查看 {{repo}} 的对比",
     "commit": "提交并创建 PR",
     "commitShort": "提交",
     "commitRepo": "提交 {{repo}} 的改动",
@@ -2356,7 +2357,7 @@
     "inWorktreeBadge": "工作树中",
     "checkedOutIn": "{{branch}} 已在 {{folder}} 中检出",
     "switching": "切换中…",
-    "switchWorktreeHint": "请先提交或暂存更改，或改用新工作树。",
+    "switchWorktreeHint": "请先提交或储藏更改，或改用新工作树。",
     "useNewWorktree": "改用新工作树",
     "showLog": "查看日志",
     "localRunningWarning_other": "此文件夹有 {{count}} 个会话正在运行，切换分支会改动它们的文件。",
@@ -3595,6 +3596,23 @@
     "toast": {
       "switchModelPrefilled": "已切回 Coordinator 并预填 @{{name}} 的换模型指令，请确认后发送",
       "killPrefilled": "已切回 Coordinator 并预填移除 @{{name}} 的安全指令，请确认后发送"
+    }
+  },
+  "external": {
+    "said": "你在 {{name}} App 里说的",
+    "proactive": "{{name}} 主动发来",
+    "handed": "{{name}}交来的",
+    "handedSession": "「{{title}}」交来的",
+    "asks": "{{name}} 要你批准一件事",
+    "answerThere": {
+      "muse": "去 Muse 里处理",
+      "cue": "去 Manus 里处理",
+      "dots": "去 ChatGPT 里处理"
+    },
+    "subtask": {
+      "running": "子任务在做",
+      "success": "子任务做完了",
+      "error": "子任务没做成"
     }
   }
 }

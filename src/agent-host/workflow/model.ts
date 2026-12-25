@@ -1,7 +1,7 @@
 // A task as the agent host keeps it in the thread database, and the database calls on it. Only the
 // host writes these records; the check on reading guards what the engine relies on.
 
-import { isContinuePausedInfo } from '@shared/agent-host'
+import { isContinuePausedInfo, type SessionPinScope } from '@shared/agent-host'
 import { isAgentId } from '@shared/agents'
 import { isTaskPermissionPolicy, type TaskPermissionPolicy } from '@shared/permission-modes'
 import {
@@ -256,6 +256,7 @@ export interface TaskRecord {
   /** Whether the session that started it had come through a channel, which every step keeps. */
   channel?: true
   pinnedAt: number | null
+  pinScope?: SessionPinScope
   archivedAt: number | null
   unread: boolean
   /** The user marked it unread, which only opening it, or writing in it, takes back. */
@@ -647,7 +648,44 @@ export function taskRecordOf(value: unknown): TaskRecord | null {
     isTime(value.createdAt) &&
     isTime(value.updatedAt) &&
     isNullableTime(value.endedAt)
-  return ok ? (structuredClone(value) as unknown as TaskRecord) : null
+  if (!ok) return null
+  const task = structuredClone(value) as unknown as TaskRecord
+  if (task.pinnedAt === null || (task.pinScope !== 'project' && task.pinScope !== 'sidebar')) {
+    delete task.pinScope
+  }
+  return task
+}
+
+/** Applies pin and archive transitions to a task record, clearing any pin when archived. */
+export function applyTaskPinAndArchive(
+  task: TaskRecord,
+  change: { pinned?: boolean; pinScope?: SessionPinScope; archived?: boolean },
+  now: number,
+): void {
+  if (change.pinned === false) {
+    task.pinnedAt = null
+    delete task.pinScope
+  } else if (change.pinned === true) {
+    const nextScope: SessionPinScope = change.pinScope ?? 'global'
+    const currentScope: SessionPinScope | null =
+      task.pinnedAt === null
+        ? null
+        : task.pinScope === 'project' || task.pinScope === 'sidebar'
+          ? task.pinScope
+          : 'global'
+    if (currentScope !== nextScope) {
+      task.pinnedAt = now
+      if (nextScope === 'project' || nextScope === 'sidebar') task.pinScope = nextScope
+      else delete task.pinScope
+    }
+  }
+  if (change.archived !== undefined) {
+    task.archivedAt = change.archived ? now : null
+    if (change.archived) {
+      task.pinnedAt = null
+      delete task.pinScope
+    }
+  }
 }
 
 /** What the thread worker does with tasks, which share its database. */

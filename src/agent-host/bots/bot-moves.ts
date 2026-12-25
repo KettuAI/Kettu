@@ -21,6 +21,7 @@ import type { AwayBotWork } from '../sessions/moved-bot-chats'
 import { t } from '../i18n'
 import type { BotChannelManager } from './channels/manager'
 import { botExportName, botExportZip } from './export'
+import { assertMayLeave } from './external'
 import {
   type BotStorage,
   collectMoveFiles,
@@ -139,6 +140,7 @@ export class BotMoves {
     if (!bot) throw notFound(`Bot ${botId} not found`)
     // The other computer has it already, and only clearing this copy away failed.
     if (bot.relocatedTo?.leaving) return this.finishLeaving(bot)
+    assertMayLeave(bot)
     const unfinished = [...this.host.requests.values()].some(
       (r) => r.botId === botId && !BOT_TERMINAL_STATUSES.has(r.status),
     )
@@ -298,7 +300,7 @@ export class BotMoves {
   async moveIn(bundle: BotMoveBundle, fromHostId: string): Promise<BotView> {
     await this.host.load()
     const parsed = parseMovedBot(bundle.bot)
-    if (!parsed) throw invalidParams('The moved Bot is not a valid Bot.')
+    if (!parsed || parsed.external) throw invalidParams('The moved Bot is not a valid Bot.')
     if (this.host.bots.has(parsed.id)) {
       throw new HostError('conflict', `Bot "${parsed.name}" already lives on this computer.`)
     }

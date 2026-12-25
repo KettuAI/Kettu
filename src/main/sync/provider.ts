@@ -10,6 +10,7 @@ import {
   type BotAvatar,
   type BotSyncMode,
 } from '@shared/bots'
+import { syncedBotTools } from '@shared/bot-tools'
 import {
   disambiguatedPortableProjectKey,
   isPortableAgent,
@@ -205,6 +206,7 @@ export const PORTABLE_SETTINGS_KEYS = [
   'notifications.turnEnded',
   'notifications.error',
   'notifications.routines',
+  'notifications.subSessions',
   'notifications.botWork',
   'notifications.updates',
   'notifications.planLimits',
@@ -566,6 +568,8 @@ export interface PortableBotPersonaItem {
   notify?: Bot['notify']
   collab?: Bot['collab']
   showWorkInProjects?: Bot['showWorkInProjects']
+  ownTools?: Bot['ownTools']
+  installedTools?: boolean
   syncMode?: BotSyncMode
   homeHostId?: string | null
   homeHostName?: string | null
@@ -1710,6 +1714,7 @@ export function sanitizeBotPersona(
     ...(bot.notify !== undefined ? { notify: cloneJson(bot.notify) } : {}),
     ...(bot.collab !== undefined ? { collab: cloneJson(bot.collab) } : {}),
     ...(bot.showWorkInProjects === true ? { showWorkInProjects: true } : {}),
+    ...syncedBotTools(bot),
     syncMode,
     ...(syncMode === 'single_host' && cleanHostId !== null ? { homeHostId: cleanHostId } : {}),
     ...(syncMode === 'single_host' && cleanHostName !== null

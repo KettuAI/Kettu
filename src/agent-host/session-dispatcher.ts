@@ -1,6 +1,7 @@
 // Cross-session and cross-host dispatch in the agent host: finds paired hosts and their projects,
 // starts and messages sessions there, and keeps a persisted ledger that drives completion reports.
 
+import type { BotToolSet } from '@shared/bot-tools'
 import { randomUUID } from 'node:crypto'
 import { mkdir, readFile } from 'node:fs/promises'
 import path from 'node:path'
@@ -12,7 +13,7 @@ import type {
   RemoteDelegationRecordParams,
   SessionSummary,
 } from '@shared/agent-host'
-import { harnessOf, type AgentId } from '@shared/agents'
+import { harnessOf, isExternalAgent, type AgentId } from '@shared/agents'
 import { countHostWorkingSessions, type BotWorkVisibility } from '@shared/bots'
 import {
   ACTIVE_DISPATCH_STATUSES,
@@ -108,6 +109,8 @@ export interface SessionDispatcherDeps {
   platform: Platform
   hostId(): string
   hostName(): string
+  /** The skills and servers of the Bot a session belongs to, null for an ordinary one. */
+  toolsOf?(sessionId: string): BotToolSet | null
   projects(): readonly Project[]
   /** Optional scanned project list (ensures local multi-repo discovery before first list_targets). */
   projectsScanned?(): Promise<readonly Project[]>
@@ -229,6 +232,8 @@ export class SessionDispatcher {
   private remoteTargetsInFlight: Promise<HostBridgeTarget[]> | null = null
   /** Whether the last question about the paired hosts got no answer, so some may be missing. */
   targetsUnanswered = false
+  /** It got none because macOS paused the app. */
+  appPaused = false
   private loaded = false
   private eventsNeeded = false
   private readonly sessionEventListeners = new Set<(event: CliSessionEvent) => void>()
@@ -476,7 +481,7 @@ export class SessionDispatcher {
   }
 
   private degradeCachedRemoteTargets(): HostBridgeTarget[] {
-    this.remoteTargetsCache = this.remoteTargetsCache.map(staleHost)
+    this.remoteTargetsCache = this.remoteTargetsCache.map((host) => staleHost(host, this.appPaused))
     return this.remoteTargetsCache
   }
 
@@ -578,6 +583,7 @@ export class SessionDispatcher {
     const answer = await this.deps.bridge(call).catch(() => null)
     const listed = answer?.ok && Array.isArray(answer.data) ? answer.data : null
     this.targetsUnanswered = listed === null
+    this.appPaused = answer?.ok === false && answer.paused === true
     return listed as HostBridgeTarget[] | null
   }
 
@@ -605,7 +611,7 @@ export class SessionDispatcher {
     const byName = hosts.find((item) => item.name.trim().toLowerCase() === lower)
     if (byName) return byName
     // A host it never got to know may well be paired.
-    if (this.targetsUnanswered && hosts.length === 1) throw hostsUnanswered(clean)
+    if (this.targetsUnanswered && hosts.length === 1) throw hostsUnanswered(clean, this.appPaused)
     const available = hosts
       .map((item) => `${item.name} (${item.hostId ?? 'local'}, ${hostStateText(item)})`)
       .join(', ')
@@ -765,11 +771,12 @@ export class SessionDispatcher {
   }
 
   async listRemoteSessions(hostId: string, projectPath?: string): Promise<SessionSummary[]> {
-    return this.callBridge<SessionSummary[]>({
+    const all = await this.callBridge<SessionSummary[]>({
       kind: 'list_sessions',
       hostId,
       ...(projectPath ? { projectPath } : {}),
     })
+    return all.filter(({ agentId }) => !isExternalAgent(agentId))
   }
 
   async inspectRemoteSession(hostId: string, sessionId: string): Promise<RemoteSessionInspect> {
@@ -846,6 +853,7 @@ export class SessionDispatcher {
     const localHostId = this.deps.hostId().trim() || 'local'
     const localHostName = this.deps.hostName().trim()
     const originTitle = this.deps.sessionTitle(params.originSessionId)
+    const tools = this.deps.toolsOf?.(params.originSessionId)
     const from: FromSession = {
       sessionId: params.originSessionId,
       title: originTitle,
@@ -891,6 +899,7 @@ export class SessionDispatcher {
               hostId: localHostId,
               ...(localHostName ? { hostName: localHostName } : {}),
               sessionId: params.originSessionId,
+              ...(tools ? { tools } : {}),
             },
           }),
     }

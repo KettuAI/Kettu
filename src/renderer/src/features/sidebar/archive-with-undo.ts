@@ -1,14 +1,16 @@
 import { Archive03Icon } from '@hugeicons/core-free-icons'
-import type { SessionSummary } from '@shared/agent-host'
-import { archiveMany, archiveSession, unarchiveSession } from '@renderer/app/actions'
+import type { SessionPinScope, SessionSummary } from '@shared/agent-host'
+import { sessionPinScope } from '@shared/session-pin'
+import { archiveMany, archiveSession, pinSession, unarchiveSession } from '@renderer/app/actions'
 import { isGoneSession } from '@renderer/app/gone-sessions'
 import type { ToastId } from '@renderer/components/affect/toaster'
 import { toast, undoToast } from '@renderer/components/ui/toast'
-import { setTaskArchived } from '@renderer/features/tasks/actions'
+import { setTaskArchived, updateTask } from '@renderer/features/tasks/actions'
 import { offerWorktreeRemoval } from '@renderer/features/worktrees/remove-worktree-model'
 import { errorMessage } from '@renderer/lib/host'
 import { i18n } from '@renderer/lib/i18n'
 import { listedSubSessions, sessionTitle, useSessionsStore } from '@renderer/stores/sessions'
+import { useTasksStore } from '@renderer/stores/tasks'
 import { confirmArchive } from './archive-confirm-model'
 import { markReturning } from './row-exit'
 import { archiveWavesForAlone, rootSessionIds, settle } from './session-menu-model'
@@ -56,6 +58,18 @@ export async function archivePickedWithUndo(
   }
   const { byId } = useSessionsStore.getState()
   const before = sessionIds.flatMap((id) => (byId[id] ? [byId[id]] : []))
+  const sessionPins = new Map<string, SessionPinScope>()
+  for (const s of before) {
+    const scope = sessionPinScope(s)
+    if (scope !== null) sessionPins.set(s.id, scope)
+  }
+  const taskSummaries = useTasksStore.getState().summaries
+  const taskPins = new Map<string, SessionPinScope>()
+  for (const id of taskIds) {
+    const task = taskSummaries[id]
+    const scope = task ? sessionPinScope(task) : null
+    if (scope !== null) taskPins.set(id, scope)
+  }
   const [sessionResults, tasks] = await Promise.all([
     archiveMany(sessionIds, subSessions),
     settle(taskIds, (id) => setTaskArchived(id, true)),
@@ -86,8 +100,18 @@ export async function archivePickedWithUndo(
       onClick: () => {
         markReturning([...sessions, ...tasks.done])
         void Promise.all([
-          settle(sessions, unarchiveSession),
-          settle(tasks.done, (id) => setTaskArchived(id, false)),
+          settle(sessions, async (id) => {
+            await unarchiveSession(id)
+            const prevScope = sessionPins.get(id)
+            if (prevScope) await pinSession(id, true, prevScope).catch(() => {})
+          }),
+          settle(tasks.done, async (id) => {
+            await setTaskArchived(id, false)
+            const prevScope = taskPins.get(id)
+            if (prevScope) {
+              await updateTask(id, { pinned: true, pinScope: prevScope }).catch(() => {})
+            }
+          }),
         ]).then((results) => {
           const failed = results.flatMap((result) => result.errors)
           if (failed.length > 0) toast(errorMessage(failed[0]))
@@ -104,7 +128,8 @@ export async function archivePickedWithUndo(
 }
 
 /** The rows' Archive tool's sessions while its toast is up, which one Undo brings back together. */
-let quickBatch: { toastId: ToastId; ids: string[] } | null = null
+let quickBatch: { toastId: ToastId; ids: string[]; pins: Map<string, SessionPinScope> } | null =
+  null
 /** Until when the rows' Archive tool ignores clicks. */
 let quickQuietUntil = 0
 /**
@@ -135,8 +160,14 @@ export function quickArchiveSession(summary: SessionSummary): void {
   )
 }
 
-function quickArchiveToast(done: readonly string[], title: string): void {
+function quickArchiveToast(
+  done: readonly string[],
+  pins: ReadonlyMap<string, SessionPinScope>,
+  title: string,
+): void {
   const ids = [...(quickBatch?.ids ?? []), ...done]
+  const mergedPins = new Map(quickBatch?.pins ?? [])
+  for (const [id, scope] of pins) mergedPins.set(id, scope)
   const toastId = undoToast(
     {
       title: ids.length === 1 ? title : i18n.t('sidebar:row.archivedCount', { count: ids.length }),
@@ -146,7 +177,11 @@ function quickArchiveToast(done: readonly string[], title: string): void {
       onClick: () => {
         if (quickBatch?.toastId === toastId) quickBatch = null
         markReturning(ids)
-        void settle(ids, unarchiveSession).then(({ errors: failed }) => {
+        void settle(ids, async (id) => {
+          await unarchiveSession(id)
+          const prevScope = mergedPins.get(id)
+          if (prevScope) await pinSession(id, true, prevScope).catch(() => {})
+        }).then(({ errors: failed }) => {
           if (failed.length > 0) toast(errorMessage(failed[0]))
         })
       },
@@ -160,7 +195,7 @@ function quickArchiveToast(done: readonly string[], title: string): void {
       },
     },
   )
-  quickBatch = { toastId, ids }
+  quickBatch = { toastId, ids, pins: mergedPins }
 }
 
 function archiveNow(
@@ -169,9 +204,14 @@ function archiveNow(
   subSessions: boolean,
   quick = false,
 ): void {
-  // Read before archiving: the question names the sessions as they were.
+  // Read before archiving: the question names the sessions as they were, and Undo restores pins.
   const { byId } = useSessionsStore.getState()
   const before = ids.flatMap((id) => (byId[id] ? [byId[id]] : []))
+  const priorPins = new Map<string, SessionPinScope>()
+  for (const s of before) {
+    const scope = sessionPinScope(s)
+    if (scope !== null) priorPins.set(s.id, scope)
+  }
   const subCount = ids.length === 1 && subSessions ? listedSubSessions(byId, ids[0]!).length : 0
   const effectiveTitle =
     ids.length === 1 && subCount > 0 && before[0]
@@ -202,7 +242,7 @@ function archiveNow(
     if (quick && !failure) {
       // The row leaves now, whatever the confirmation took.
       quickQuietUntil = performance.now() + QUICK_QUIET_MS
-      quickArchiveToast(done, effectiveTitle)
+      quickArchiveToast(done, priorPins, effectiveTitle)
       void offerWorktreeRemoval(
         before.filter((s) => done.includes(s.id)),
         'archived',
@@ -218,7 +258,11 @@ function archiveNow(
         label: i18n.t('sidebar:row.undo'),
         onClick: () => {
           markReturning(done)
-          void settle(done, unarchiveSession).then(({ errors: failed }) => {
+          void settle(done, async (id) => {
+            await unarchiveSession(id)
+            const prevScope = priorPins.get(id)
+            if (prevScope) await pinSession(id, true, prevScope).catch(() => {})
+          }).then(({ errors: failed }) => {
             if (failed.length > 0) toast(errorMessage(failed[0]))
           })
         },

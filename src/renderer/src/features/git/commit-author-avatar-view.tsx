@@ -5,9 +5,10 @@ import {
   markCommitAuthorAvatarFailed,
   pickAuthorPalette,
   useCommitAuthorAvatar,
+  type UseCommitAuthorAvatarOptions,
 } from './commit-author-avatar'
 
-export interface CommitAuthorAvatarProps {
+export interface CommitAuthorAvatarProps extends UseCommitAuthorAvatarOptions {
   name: string
   email: string
   size?: 18 | 20
@@ -23,9 +24,20 @@ export const CommitAuthorAvatar = memo(function CommitAuthorAvatar({
   name,
   email,
   size = 18,
+  projectPath,
+  commitOid,
+  onRemote,
+  isGitHubRepo,
+  active = true,
   className,
 }: CommitAuthorAvatarProps) {
-  const { url, imageSrc } = useCommitAuthorAvatar(email)
+  const { url, imageSrc } = useCommitAuthorAvatar(email, {
+    projectPath,
+    commitOid,
+    onRemote,
+    isGitHubRepo,
+    active,
+  })
   const initials = useMemo(() => extractAuthorInitials(name, email), [name, email])
   const palette = useMemo(() => pickAuthorPalette(name, email), [name, email])
   const handleError = useCallback(() => {
@@ -64,7 +76,7 @@ export const CommitAuthorAvatar = memo(function CommitAuthorAvatar({
           className="size-full object-cover"
         />
       ) : (
-        <span className="leading-none font-semibold tracking-tight">{initials}</span>
+        <span className="leading-none font-semibold">{initials}</span>
       )}
     </span>
   )

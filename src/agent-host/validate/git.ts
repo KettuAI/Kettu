@@ -2,19 +2,30 @@
 
 import { MAX_PINNED_MODELS, type SessionCreateWorktree } from '@shared/agent-host'
 import {
+  MAX_DISCUSSION_REPLY_BODY_CHARS,
+  MAX_DISCUSSION_THREAD_ID_CHARS,
+} from '@shared/git-discussions'
+import {
   changeEntryKey,
+  GIT_RESUMABLE_OPERATIONS,
   isChangeStatus,
   isProjectNewSessionWorkspace,
   isSetupMinutes,
+  isValidBranchName,
   isValidStashOid,
   isValidStashRef,
   isValidTagName,
+  MAX_BRANCH_NAME_LENGTH,
+  MAX_COMMIT_ACTION_OIDS,
   MAX_PUSH_TAGS,
+  MAX_TAG_MESSAGE_LENGTH,
+  MAX_TAG_NAME_LENGTH,
   DEFAULT_WORKTREE_SETTINGS,
   GITHUB_PULL_REQUEST_URL,
   MERGE_METHODS,
   SETUP_MINUTES,
   type ChangeSelection,
+  type GitResumableOperation,
   type MergeMethod,
   type ProjectWorktreeSettings,
   type WorktreeInspection,
@@ -51,6 +62,25 @@ export function objectId(o: Fields, key: string): string {
   return value
 }
 
+/** One commit id (`oid`) or a bounded list (`oids`) for cherry-pick / revert. */
+export function commitActionTargets(o: Fields): { oid: string } | { oids: string[] } {
+  const hasOid = o.oid !== undefined
+  const hasOids = o.oids !== undefined
+  if (hasOid && hasOids) throw invalidParams('pass either oid or oids, not both')
+  if (hasOids) {
+    const raw = o.oids
+    if (!Array.isArray(raw) || raw.length === 0 || raw.length > MAX_COMMIT_ACTION_OIDS) {
+      throw invalidParams(`oids must be an array of 1 to ${MAX_COMMIT_ACTION_OIDS} commit ids`)
+    }
+    const oids = raw.map((item: unknown, index) => {
+      const at = `oids[${index}]`
+      return objectId({ [at]: item }, at)
+    })
+    return { oids }
+  }
+  return { oid: objectId(o, 'oid') }
+}
+
 /** A commit id in full, as the commit a merge is held to. */
 export function fullObjectId(o: Fields, key: string): string {
   const value = string(o, key, 64)
@@ -72,6 +102,28 @@ export function mergeUrl(o: Fields, key: string): string {
 export function mergeMethod(o: Fields, key: string): MergeMethod {
   const value = MERGE_METHODS.find((method) => method === o[key])
   if (!value) throw invalidParams(`${key} must be one of ${MERGE_METHODS.join(', ')}`)
+  return value
+}
+
+/** A GitHub GraphQL review thread id or GitLab discussion id; never a CLI flag or traversal. */
+export function discussionThreadId(o: Fields, key: string): string {
+  const value = string(o, key, MAX_DISCUSSION_THREAD_ID_CHARS)
+  if (
+    value === '' ||
+    value.startsWith('-') ||
+    value.includes('..') ||
+    !/^[A-Za-z0-9_+/=-]+$/.test(value)
+  ) {
+    throw invalidParams(`${key} is not a valid discussion id`)
+  }
+  return value
+}
+
+/** A non-blank reply body for a PR/MR review discussion, without NUL bytes. */
+export function discussionReplyBody(o: Fields, key: string): string {
+  const value = string(o, key, MAX_DISCUSSION_REPLY_BODY_CHARS)
+  if (value.includes('\0')) throw invalidParams(`${key} contains a NUL character`)
+  if (value.trim() === '') throw invalidParams(`${key} must not be blank`)
   return value
 }
 
@@ -186,6 +238,45 @@ export function optionalTagNames(o: Fields, key: string): string[] | undefined {
   return out
 }
 
+/** A new local branch name checked against git ref-format rules and leading dashes. */
+export function branchName(o: Fields, key: string): string {
+  const value = string(o, key, MAX_BRANCH_NAME_LENGTH)
+  if (!isValidBranchName(value)) {
+    throw invalidParams(`${key} is not a valid branch name`)
+  }
+  return value
+}
+
+/** A local tag name checked against git ref-format rules and leading dashes. */
+export function tagName(o: Fields, key: string): string {
+  const value = string(o, key, MAX_TAG_NAME_LENGTH)
+  if (!isValidTagName(value)) {
+    throw invalidParams(`${key} is not a valid tag name`)
+  }
+  return value
+}
+
+/** An optional annotation message for a local tag; blank text normalizes to lightweight. */
+export function optionalTagMessage(o: Fields, key: string): string | undefined {
+  if (o[key] === undefined) return undefined
+  const raw = o[key] === '' ? '' : string(o, key, MAX_TAG_MESSAGE_LENGTH)
+  if (raw.includes('\0')) throw invalidParams(`${key} contains a NUL character`)
+  return raw.trim() === '' ? undefined : raw
+}
+
+/** An optional resumable git operation kind (`cherry-pick` or `revert`). */
+export function optionalResumableOperation(
+  o: Fields,
+  key: string,
+): GitResumableOperation | undefined {
+  if (o[key] === undefined) return undefined
+  const found = GIT_RESUMABLE_OPERATIONS.find((kind) => kind === o[key])
+  if (!found) {
+    throw invalidParams(`${key} must be one of ${GIT_RESUMABLE_OPERATIONS.join(', ')}`)
+  }
+  return found
+}
+
 const MAX_SETUP_COMMAND = 8192
 
 const MAX_TEMPLATE = 200
@@ -229,7 +320,11 @@ export function worktreeRequest(value: unknown, platform: Platform): SessionCrea
     if (o.base !== undefined || o.branch !== undefined || o.repositories !== undefined) {
       throw invalidParams('worktree.path cannot be combined with base, branch, or repositories')
     }
-    return { path: absolutePath(o, 'path', platform) }
+    const target = absolutePath(o, 'path', platform)
+    if (/(?:^|[\\/])\.\.(?:$|[\\/])/.test(target)) {
+      throw invalidParams('worktree.path must not contain ".." traversal segments')
+    }
+    return { path: target }
   }
   const branch = o.branch === undefined ? undefined : checkWorktreeBranch(string(o, 'branch', 100))
   const repositories =

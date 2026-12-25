@@ -980,6 +980,11 @@
       "name": "错误",
       "description": "会话出错或智能体停止。"
     },
+    "subSessions": {
+      "name": "子会话",
+      "description": "智能体派出的子会话结束一轮或出错时提醒。默认关闭，需要授权时仍会提醒。",
+      "keywords": "子会话 子智能体 主会话 静默 静音 subagent sub-session"
+    },
     "botWork": {
       "name": "Bot 工作会话",
       "description": "Bot 后台工作会话结束一轮或出错时提醒。默认关闭，不影响 Bot 主对话与普通会话通知。",
@@ -2849,6 +2854,7 @@
     "memory_web": "智能体记下的关于你和各个项目的事，存在 {{host}} 上，交给那里的每个智能体。",
     "hosts": "这台电脑连接的、运行 Kettu 的其他电脑。它们的会话会显示在侧边栏中。",
     "hostsWeb": "这个页面连着的电脑。会话、项目和智能体都在那台电脑上，这里只管这个浏览器怎么连它。",
+    "hostsWebSeveral": "这个网页连接的电脑，会一起显示在侧边栏里。会话、项目和智能体都留在各自的电脑上，这里只管这个浏览器怎么连到它们。",
     "devices": "智能体不用先问就能使用的模拟器和手机。",
     "ssh-servers": "智能体能登录上去执行命令的服务器。",
     "computer-use": "让智能体读取并操作这台电脑上的桌面应用，同一时间只用一个应用、只给一个会话。",
@@ -3134,7 +3140,6 @@
     },
     "hostname": "主机名：{{hostname}}",
     "version": "Kettu {{version}}",
-    "versionOlder": "Kettu {{version}}（较旧）",
     "via": {
       "direct": "直连",
       "directAt": "直连 · {{address}}",
@@ -3161,7 +3166,6 @@
       "communityAt": "赞助中继池 · {{region}}",
       "communityShort": "赞助池 · {{region}}",
       "ownRelayShort": "自建 · {{name}}",
-      "multiRelayBadge": "{{count}} 个中继",
       "multiRelayCount": "已配置 {{count}} 个中继"
     },
     "relayNodes": {
@@ -3266,7 +3270,7 @@
         "stopped_externally": "已在外部停止"
       }
     },
-    "note": "要从手机或其他电脑连接这台电脑，请点击上方「连接手机…」或前往<link>远程控制</link>。「添加电脑…」仅用于粘贴配对链接或 SSH 添加。",
+    "note": "要从手机或其他电脑连接这台电脑，请前往<link>远程控制</link>。「添加电脑…」仅用于粘贴配对链接或 SSH 添加。",
     "plainTextKey": "这台电脑连别的电脑用的密钥存在只有当前用户能读的文件里，因为系统没有钥匙串。",
     "otherAccount": {
       "title_other": "另一个账号的 {{count}} 台电脑",
@@ -3444,7 +3448,6 @@
         "name": "中继偏好",
         "description": "该电脑同时配置了 Kettu 中继与自建中继，可按需指定默认连接方式",
         "auto": "自动择优",
-        "own": "优先自建",
         "official": "仅 Kettu 中继",
         "noteAuto": "直连优先；无直连时在 Kettu 中继与自建中继间按实测延迟自动择优并无缝热备。",
         "noteOwn": "优先使用 {{name}} 的自建中继；自建节点不可达时自动回退至 Kettu 中继（局域网直连始终优先）。",
@@ -3453,7 +3456,6 @@
         "follow": "跟随宿主机",
         "prefer": "指定偏好",
         "preferList": "为这台电脑选择偏好的中继",
-        "preferTarget": "优先 {{target}}",
         "noteFollow": "严格遵循 {{name}} 上设定的中继优先级与自动故障切换顺序（局域网直连始终优先）。",
         "notePrefer": "连接 {{name}} 时优先走「{{target}}」，不可用时自动故障切换到其他已配置中继（局域网直连始终优先）。"
       },
@@ -3631,24 +3633,31 @@
       "self": "这个浏览器在 {{name}} 上",
       "nameDescription": "{{name}} 的设备列表里显示这个名字。",
       "nameOffline": "{{name}} 的设备列表里显示这个名字，页面连着时才能改。",
+      "relayAway": "离线 · 连不上中继",
+      "outdated": {
+        "state": "要刷新这个页面",
+        "title": "要刷新这个页面",
+        "body": "{{name}} 上的 Kettu 不再接受这个页面的版本。刷新页面即可用上最新版。",
+        "action": "刷新"
+      },
       "forget": {
         "name": "从这个浏览器移除 {{name}}",
         "description": "清掉这个浏览器连 {{name}} 用的东西，回到配对页；{{name}} 上的会话和项目不受影响。",
+        "descriptionSeveral": "清除这个浏览器用来连接 {{name}} 的数据，网页继续使用其他电脑；{{name}} 上的会话和项目不受影响。",
         "keywords": "忘记 移除 断开 重新配对 forget remove disconnect",
         "button": "移除…",
         "title": "从这个浏览器移除 {{name}}？",
         "body": "这个浏览器连 {{name}} 用的东西会清掉，页面回到配对页。",
+        "bodySeveral": "清除这个浏览器里 {{name}} 的连接数据，网页会继续使用其他电脑。",
         "confirm": "移除",
         "keepsList": "{{name}} 设备列表里的这个浏览器，直到那边移除"
       },
       "others": {
         "name": "其他电脑",
-        "description": "这个浏览器为这个账号配对过的其他电脑。打开一台，就在这里用它，代替 {{name}}。",
+        "description": "这个浏览器配对过的其他电脑，和 {{name}} 一起显示在侧边栏里。",
         "keywords": "电脑 主机 切换 打开 其他 添加 配对 computers hosts switch",
-        "open": "打开",
         "add": "添加电脑…",
         "addDescription": "让这个浏览器和另一台登录这个账号的电脑配对。",
-        "descriptionRelay": "这个浏览器经这台中继配对过的其他电脑。打开一台就在这里用它，代替 {{name}}。",
         "addDescriptionRelay": "把这个浏览器和另一台用这台中继的电脑配对。"
       }
     },
@@ -5684,12 +5693,23 @@
       "gone": "上游已下架",
       "show": "显示",
       "showPrice": "价格",
-      "showPriceHint": "输入 / 输出，每百万 token",
+      "showPriceHint": "输入 / 输出，每百万 token；≈ 是原厂参考价",
       "showContext": "上下文长度",
-      "perMillion": "{{amount}} / 百万 token",
       "context": "上下文",
       "inputPrice": "输入",
       "outputPrice": "输出",
+      "maxOutput": "最大输出",
+      "reasoning": "推理",
+      "levelSeparator": "、",
+      "images": "图片输入",
+      "supported": "支持",
+      "notSupported": "不支持",
+      "price": "价格",
+      "listPrice": "原厂参考价",
+      "perMillionTokens": "每百万 token",
+      "listPriceHint": "实际价格以服务商为准",
+      "cacheReadPrice": "缓存读取",
+      "cacheWritePrice": "缓存写入",
       "editNamed": "编辑 {{model}}",
       "otherMakers": "其他",
       "matches_other": "{{count}} 个匹配",
@@ -6442,6 +6462,7 @@
       "sessions": "会话",
       "composer": "输入框",
       "terminal": "终端",
+      "git": "Git",
       "inApp": "应用内"
     },
     "global": {
@@ -6540,6 +6561,22 @@
       "toggleTerminal": {
         "name": "显示或隐藏终端",
         "description": "展开或收起当前工作区的内置终端。"
+      },
+      "gitCommit": {
+        "name": "提交",
+        "description": "Git 窗格获得焦点时，提交已勾选的改动。"
+      },
+      "gitCommitAndPush": {
+        "name": "提交并推送",
+        "description": "Git 窗格获得焦点时，提交已勾选的改动并推送。"
+      },
+      "gitNextChange": {
+        "name": "下一处改动",
+        "description": "在打开的对比标签页跳到下一处改动，到头后切到下一个文件。"
+      },
+      "gitPreviousChange": {
+        "name": "上一处改动",
+        "description": "在打开的对比标签页跳到上一处改动，到头后切到上一个文件。"
       }
     },
     "builtin": {

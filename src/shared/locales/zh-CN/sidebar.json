@@ -134,7 +134,21 @@
       "openSettings": "打开设置",
       "showShortcuts": "显示快捷键",
       "toggleSidebar": "显示或隐藏侧边栏",
-      "starKettu": "在 GitHub 上 Star Kettu"
+      "starKettu": "在 GitHub 上 Star Kettu",
+      "gitCommit": "提交…",
+      "gitCommitAndPush": "提交并推送…",
+      "gitFetch": "抓取",
+      "gitPull": "拉取",
+      "gitPullCount_other": "拉取 {{count}} 个提交",
+      "gitPush": "推送",
+      "gitPushCount_other": "推送 {{count}} 个提交",
+      "gitPublishBranch": "发布分支",
+      "gitPublishRepo": "发布仓库…",
+      "gitSwitchBranch": "切换分支…",
+      "gitNewBranch": "新建分支…",
+      "gitNextChange": "下一处改动",
+      "gitPreviousChange": "上一处改动",
+      "gitInit": "初始化 Git"
     },
     "showAll": "显示全部 {{count}} 条",
     "sessionCount_other": "{{count}} 个会话",
@@ -903,8 +917,30 @@
     "daysHours": "{{days}} 天 {{hours}} 小时"
   },
   "pinned": {
-    "label": "已置顶",
-    "sortLabel": "已置顶排序方式"
+    "label": "置顶",
+    "sortLabel": "置顶排序方式",
+    "pin": "置顶",
+    "unpin": "取消置顶",
+    "pinInProject": "项目内置顶",
+    "pinOnComputer": "电脑内置顶",
+    "pinGlobally": "全局置顶",
+    "updateHostFirst": "要先更新 {{name}}",
+    "sortProjects": "项目排序",
+    "sortProjectsMode": {
+      "custom": "手动",
+      "activity": "最近活跃",
+      "name": "名称"
+    },
+    "sortSessions": "会话排序",
+    "collapse": "收起",
+    "expand": "展开",
+    "dropSlot": "拖到这里，全局置顶",
+    "toast": {
+      "sidebar": "已全局置顶",
+      "host": "已在电脑内置顶",
+      "project": "已在项目内置顶",
+      "unpinned": "已取消置顶"
+    }
   },
   "sort": {
     "pin": "置顶顺序",
@@ -986,6 +1022,8 @@
     "thisComputer": "本机",
     "unknown": "另一台电脑",
     "empty": "这台电脑上还没有会话。",
+    "allInPinned": "都在上面的「置顶」里。",
+    "away": "连接上后会在这里显示它的会话。",
     "unread": "没能加载{{name, cjkSpaced}}的会话和项目。",
     "unreadAgents": "没能加载{{name, cjkSpaced}}的智能体。",
     "new": "新建",

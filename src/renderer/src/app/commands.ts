@@ -8,6 +8,7 @@ import {
 import { emitAppEvent } from '@renderer/app/events'
 import { toast } from '@renderer/components/ui/toast'
 import { openBotChat } from '@renderer/features/bots/open-bot-chat'
+import { runGitMenuAction } from '@renderer/features/git/git-menu'
 import { askRemoveDevice } from '@renderer/features/settings/device-remove'
 import { openMarketplaceLink } from '@renderer/features/marketplace/open-link'
 import { openOverviewDecision } from '@renderer/features/overview/use-overview'
@@ -17,7 +18,7 @@ import { recordAction, watchNavigation } from '@renderer/lib/action-log'
 import { sessionHost } from '@renderer/lib/host'
 import { hostOfPath, hostPath } from '@renderer/lib/host-paths'
 import { i18n } from '@renderer/lib/i18n'
-import { isWeb } from '@renderer/lib/platform'
+import { multiHost } from '@renderer/lib/platform'
 import {
   hostSupportsArchivedLazy,
   hydrateSessionSummaryResult,
@@ -145,7 +146,7 @@ export function useAppCommands(): void {
           tasksLoaded: tasks.loaded,
           tasksError: tasks.error,
           localHostFailed: connection === 'failed' || connection === 'revoked',
-          remoteHostsDisabled: isWeb,
+          remoteHostsDisabled: !multiHost,
           selfHostId: hosts.status?.self.hostId ?? null,
           remoteHosts: hosts.status?.hosts ?? null,
           remoteHostsKeyFailed: hosts.status?.keyFailed === true,
@@ -246,6 +247,9 @@ export function useAppCommands(): void {
           break
         case 'toggle-side-panel':
           toggleActiveSidePanel()
+          break
+        case 'git':
+          runGitMenuAction(command.action)
           break
         case 'open-session':
           coordinator.submit(command)

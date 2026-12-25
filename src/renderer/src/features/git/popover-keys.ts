@@ -5,9 +5,10 @@ import { copyOrTell } from '@renderer/lib/clipboard'
 import { longAgo } from '@renderer/lib/format'
 import { isMod } from '@renderer/lib/platform'
 
-/** The branch as the popover names it: the short id when detached. */
+/** The branch's name, also while it is rebased; the short commit id when detached. */
 export function branchName(status: GitStatus): string {
-  const { head } = status
+  const { head, operation } = status
+  if (head.detached && operation?.branch) return operation.branch
   return head.detached ? (head.oid?.slice(0, 7) ?? 'HEAD') : (head.branch ?? 'HEAD')
 }
 
@@ -92,4 +93,18 @@ export function fetchedText(status: GitStatus, now: number, t: TFunction<'git'>)
   return status.lastFetchedAt
     ? t('sync.fetched', { when: longAgo(status.lastFetchedAt, now) })
     : t('sync.neverFetched')
+}
+
+/** Formats an in-progress git operation with its step counter (e.g. `Rebase 2 / 4`, `Cherry-pick 2 of 3`). */
+export function operationStatusText(
+  operation: NonNullable<GitStatus['operation']>,
+  t: TFunction<'git'>,
+): string {
+  const name = t(`next.operation.${operation.kind}`)
+  if (!operation.step) return name
+  const [current, total] = operation.step
+  if (operation.kind === 'cherry-pick' || operation.kind === 'revert') {
+    return `${name} ${t('pane.operation.step', { current, total })}`
+  }
+  return `${name} ${current} / ${total}`
 }

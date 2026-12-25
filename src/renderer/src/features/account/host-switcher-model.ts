@@ -138,7 +138,7 @@ const ONLINE_FILTER_INDICATOR: HostConnectionIndicator = {
 /**
  * 解析侧边栏顶部 HostSwitcher 的展示模式：
  * - 直连 / 自托管中继 Web 端（`isWeb && !isHosted`）：隐藏，避免与底栏主机名重复；
- * - 托管 Web 端（`isWeb && isHosted`）：常驻只读主机标识（主机名 + OS 图标 + 连接态）；
+ * - 只有一台电脑的托管 Web 端：只读主机标识（主机名 + OS 图标 + 连接态）；多台时由底部电脑栏切换；
  * - 单机桌面端（`!isWeb && otherHostCount === 0`）：常驻轻量单机切换器；
  * - 多机桌面端（`!isWeb && otherHostCount > 0`）：完整多机切换器。
  */
@@ -151,7 +151,7 @@ export function resolveHostSwitcherMode({
   isHosted: boolean
   otherHostCount: number
 }): HostSwitcherMode {
-  if (isWeb) return isHosted ? 'hosted-readonly' : 'hidden'
+  if (isWeb) return isHosted && otherHostCount === 0 ? 'hosted-readonly' : 'hidden'
   return otherHostCount > 0 ? 'desktop-multi' : 'desktop-single'
 }
 

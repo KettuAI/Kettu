@@ -145,7 +145,23 @@
       "openSettings": "Open Settings",
       "showShortcuts": "Show keyboard shortcuts",
       "toggleSidebar": "Toggle sidebar",
-      "starKettu": "Star Kettu on GitHub"
+      "starKettu": "Star Kettu on GitHub",
+      "gitCommit": "Commit…",
+      "gitCommitAndPush": "Commit and push…",
+      "gitFetch": "Fetch",
+      "gitPull": "Pull",
+      "gitPullCount_one": "Pull {{count}} commit",
+      "gitPullCount_other": "Pull {{count}} commits",
+      "gitPush": "Push",
+      "gitPushCount_one": "Push {{count}} commit",
+      "gitPushCount_other": "Push {{count}} commits",
+      "gitPublishBranch": "Publish branch",
+      "gitPublishRepo": "Publish repository…",
+      "gitSwitchBranch": "Switch branch…",
+      "gitNewBranch": "New branch…",
+      "gitNextChange": "Next change",
+      "gitPreviousChange": "Previous change",
+      "gitInit": "Initialize Git"
     },
     "showAll": "Show all {{count}}",
     "sessionCount_one": "{{count}} session",
@@ -1007,7 +1023,29 @@
   },
   "pinned": {
     "label": "Pinned",
-    "sortLabel": "Sort pinned items"
+    "sortLabel": "Sort pinned items",
+    "pin": "Pin",
+    "unpin": "Unpin",
+    "pinInProject": "Pin in project",
+    "pinOnComputer": "Pin on this computer",
+    "pinGlobally": "Pin globally",
+    "updateHostFirst": "Update {{name}} first",
+    "sortProjects": "Sort projects",
+    "sortProjectsMode": {
+      "custom": "Manual",
+      "activity": "Recent activity",
+      "name": "Name"
+    },
+    "sortSessions": "Sort sessions",
+    "collapse": "Collapse",
+    "expand": "Expand",
+    "dropSlot": "Drop here to pin globally",
+    "toast": {
+      "sidebar": "Pinned globally",
+      "host": "Pinned on this computer",
+      "project": "Pinned in project",
+      "unpinned": "Unpinned"
+    }
   },
   "sort": {
     "pin": "Pin order",
@@ -1096,6 +1134,8 @@
     "thisComputer": "This computer",
     "unknown": "Another host",
     "empty": "No sessions on this host yet.",
+    "allInPinned": "Everything here is in Pinned above.",
+    "away": "Its sessions show here once it is connected.",
     "unread": "Could not load the sessions and projects of {{name}}.",
     "unreadAgents": "Could not load the agents of {{name}}.",
     "new": "New",

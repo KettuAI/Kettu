@@ -163,6 +163,10 @@
   min-height: calc(52px * var(--ui-scale));
   padding-block: 8px;
 }
+.kettu-search .ui-cmc__item[aria-disabled='true'] {
+  opacity: 0.4;
+  cursor: default;
+}
 .kettu-search .ui-cmc__text:has(.ui-cmc__detail) {
   flex-wrap: wrap;
   row-gap: calc(2px * var(--spacing-scale));

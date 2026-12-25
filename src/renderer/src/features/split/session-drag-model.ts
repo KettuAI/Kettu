@@ -44,6 +44,11 @@ import {
   useSidebarReorderStore,
   type SidebarLiftedRowSnapshot,
 } from './sidebar-reorder'
+import {
+  finishPinDrag,
+  startSessionOrTaskPinDrag,
+  updatePinDragPointer,
+} from '@renderer/features/sidebar/pin-drag-drop'
 
 // Dragging a session into the split or reordering a row within its sidebar group:
 // sidebar rows carry both a session (for split view) and a group/row identity (for in-group
@@ -320,7 +325,7 @@ export function useSessionDragSource(sessionId: string, disabled = false, sortGr
   return { ...draggable, draggableId }
 }
 
-/** A sidebar workflow task row as a drag source for in-group reordering. */
+/** A sidebar workflow task row as a drag source for in-group reordering and pinning. */
 export function useTaskDragSource(
   taskId: string,
   sortGroupKey: string | undefined,
@@ -329,13 +334,16 @@ export function useTaskDragSource(
   const instanceId = useId()
   const draggableId = `task:${taskId}:${instanceId}`
   const data = useMemo<SessionDragData>(
-    () => (sortGroupKey ? { rowId: taskId, groupKey: sortGroupKey, draggableId } : { draggableId }),
+    () =>
+      sortGroupKey
+        ? { rowId: taskId, groupKey: sortGroupKey, draggableId }
+        : { rowId: taskId, draggableId },
     [taskId, sortGroupKey, draggableId],
   )
   const draggable = useDraggable({
     id: draggableId,
     data,
-    disabled: disabled || !sortGroupKey,
+    disabled,
   })
   return { ...draggable, draggableId }
 }
@@ -435,6 +443,7 @@ let activeComposerElement: HTMLElement | null = null
 function updateDragPointer(data: SessionDragData, point: { x: number; y: number }): void {
   lastPointer = point
   reportSidebarDragPointerY(point.y)
+  if (!data.paneId) updatePinDragPointer(point)
   const draggableId = data.draggableId ?? ''
 
   // Sidebar session drags check mounted composers first: over a composer, the composer always
@@ -565,6 +574,7 @@ export function dragStarted(
   sourceElement?: HTMLElement | null,
 ): void {
   cancelSidebarSettle()
+  if (!data.paneId) startSessionOrTaskPinDrag(data.sessionId, data.rowId)
   activeSidebarSnapshot =
     !data.paneId && data.draggableId
       ? captureSidebarLiftedRow({
@@ -655,6 +665,12 @@ export function dragEnded(canceled: boolean): { data: SessionDragData; place: Pl
   })
 
   if (!canceled && dragging && composerBlocked) {
+    finishPinDrag(true)
+    clearSidebarReorderState()
+    return null
+  }
+
+  if (dragging && !dragging.paneId && finishPinDrag(canceled)) {
     clearSidebarReorderState()
     return null
   }

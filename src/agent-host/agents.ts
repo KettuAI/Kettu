@@ -23,7 +23,6 @@ import type {
   ClaudeSettings,
   CodebuddySettings,
   CodebuddySiteChange,
-  HarnessReason,
   InstallOffer,
   InstalledCli,
   McpStatus,
@@ -173,6 +172,7 @@ import {
   withCodexOriginator,
 } from './codex/originator'
 import type { CodexRequest } from './codex/rpc'
+import { holderText, threadHolder } from './codex/thread-holder'
 import { takesSkills } from './marketplace/skill-tools'
 import {
   brewCaskOf,
@@ -257,13 +257,7 @@ import {
 import { HostedRun, type HostedRunHooks } from './hosted-run'
 import { t } from './i18n'
 import { RefusedLightModels } from './light-refusals'
-import {
-  installOffer,
-  installsOnStart,
-  npmConfigKeys,
-  parseNpmConfig,
-  type NpmConfig,
-} from './install-offer'
+import { installOffer, npmConfigKeys, parseNpmConfig, type NpmConfig } from './install-offer'
 import { CliVersions, type CliProbeOptions, type CliVersion } from './installed-cli'
 import { installManifestBinary, manifestUpdateCommand } from './manifest-binary-update'
 import { OpenCodeClient } from './opencode/client'
@@ -330,6 +324,8 @@ import {
   rememberedEntry,
   updateEntry,
 } from './agent-manager/slot'
+import { detectExternal, externalEnv, externalSlot } from './agent-manager/external'
+import { startSpec } from './agent-manager/start-check'
 import {
   type AgentTimings,
   type AgentSessionHooks,
@@ -567,7 +563,7 @@ export class AgentManager {
   has(agentId: AgentId): boolean {
     const slot = this.slots.get(agentId)
     if (!slot) return false
-    if (slot.added || slot.def.plugin) return true
+    if (slot.added || slot.def.plugin || slot.def.external) return true
     return registeredByDefault(slot.def.id, this.deps.settings().agents)
   }
 
@@ -673,10 +669,17 @@ export class AgentManager {
     return this.status(agentId)
   }
 
-  /** Stops an agent a plugin brought and takes it off the list. */
+  addExternalAgent(agentId: AgentId, def: AgentDefinition): void {
+    if (this.slots.has(agentId)) return
+    const slot = externalSlot(agentId, def)
+    this.harnesses.set(agentId, slot.h)
+    this.slots.set(agentId, slot)
+  }
+
+  /** Stops an agent a plugin or an external account brought and takes it off the list. */
   async removePluginAgent(agentId: AgentId): Promise<void> {
     const slot = this.slots.get(agentId)
-    if (!slot?.def.plugin) return
+    if (!slot?.def.plugin && !slot?.def.external) return
     await slot.h.detecting?.catch(() => {})
     if (this.slots.get(agentId) !== slot) return
     this.slots.delete(agentId)
@@ -734,6 +737,7 @@ export class AgentManager {
   }
 
   private async runDetect(h: Harness): Promise<void> {
+    if (h.def.external) return detectExternal(h, this.agentsOf(h))
     const platform = this.deps.platform
     const harnessSettings = this.deps.settings().agents[h.def.id]
     const configuredBinaryPath = harnessSettings?.binaryPath ?? null
@@ -1306,56 +1310,42 @@ export class AgentManager {
     if (changed) this.emit(slot)
   }
 
-  /** Starts the agent if needed; rejects with `agent_unavailable` when it cannot run. */
+  /**
+   * Starts the agent if needed; rejects with `agent_unavailable` when it cannot run. Everything is
+   * checked again after each wait, so between the last check and `slot.starting` nothing else
+   * runs, and callers that waited together share one start.
+   */
   async ensureReady(agentId: AgentId): Promise<AgentRuntime> {
     // A session keeps its agent, which may have been removed since.
-    const slot = this.registeredSlot(agentId)
-    this.assertEnabled(agentId)
-    const { h } = slot
-    await this.detectAll()
-    if (slot.stopping) await slot.stopping
-    if (h.installing) await h.installing.catch(() => {})
     this.registeredSlot(agentId)
     this.assertEnabled(agentId)
-    if (slot.runtime && !slot.runtime.connection.isClosed) return slot.runtime
-    if (slot.runtime?.connection.isClosed) {
-      if (slot.stopping) await slot.stopping
-      else await this.stopProcess(slot)
-      this.registeredSlot(agentId)
+    await this.detectAll()
+    for (let detected = false; ;) {
+      const slot = this.registeredSlot(agentId)
       this.assertEnabled(agentId)
-      if (slot.runtime?.connection.isClosed) slot.runtime = null
-      if (slot.runtime) return slot.runtime
+      const { h } = slot
+      if (slot.stopping) await slot.stopping
+      else if (h.installing) await h.installing.catch(() => {})
+      else if (slot.runtime?.connection.isClosed) await this.clearClosed(slot)
+      else if (slot.runtime) return slot.runtime
+      else if (slot.starting) return slot.starting
+      else if (detected || slot.state === 'failed') {
+        return this.start(slot, startSpec(slot, this.stopped))
+      } else {
+        if (h.detection?.state !== 'available' || (await this.chosenLeft(h))) await this.detect(h)
+        detected = true
+      }
     }
-    if (slot.starting) return slot.starting
-    if (slot.state === 'failed') {
-      throw new HostError(
-        'agent_unavailable',
-        slot.detail ?? t('agent.failedToStart', { agent: slot.name }),
-        { agentId, state: 'failed' },
-      )
-    }
-    if (h.detection?.state !== 'available' || (await this.chosenLeft(h))) await this.detect(h)
-    const detection = h.detection
-    if (detection?.state !== 'available') {
-      throw new HostError(
-        'agent_unavailable',
-        detection?.detail ?? t('agent.notAvailable', { agent: slot.name }),
-        {
-          agentId,
-          state: detection?.state ?? 'not-installed',
-          reason: detection?.reason ?? { kind: 'not-installed' },
-        },
-      )
-    }
-    if (!detection.spec && !installsOnStart(h.def, detection.adapter)) {
-      // Kettu's own copy is gone, and a start no longer installs it unasked.
-      throw new HostError('agent_unavailable', t('agent.notInstalled', { agent: slot.name }), {
-        agentId,
-        state: 'not-installed',
-        reason: { kind: 'not-installed' } satisfies HarnessReason,
+  }
+
+  /** Stops a process whose connection closed, once for all who find it, and lets its runtime go. */
+  private clearClosed(slot: Slot): Promise<void> {
+    slot.clearing ??= this.stopProcess(slot)
+      .then(() => {
+        if (slot.runtime?.connection.isClosed) slot.runtime = null
       })
-    }
-    return this.start(slot, detection.spec)
+      .finally(() => (slot.clearing = null))
+    return slot.clearing
   }
 
   /** Whether the program picked in Settings has gone since it was detected, as after an update. */
@@ -1369,8 +1359,14 @@ export class AgentManager {
    * Launches `spec`, or installs the adapter first when it is null. A new version that does not
    * start gives way to the install that ran before it.
    */
-  private async start(slot: Slot, spec: LaunchSpec | null): Promise<AgentRuntime> {
-    const run = (async () => {
+  private start(slot: Slot, spec: LaunchSpec | null): Promise<AgentRuntime> {
+    const run = this.runStart(slot, spec).finally(() => (slot.starting = null))
+    slot.starting = run
+    return run
+  }
+
+  private async runStart(slot: Slot, spec: LaunchSpec | null): Promise<AgentRuntime> {
+    const launch = async (): Promise<AgentRuntime> => {
       const chosen = spec ?? (await this.installPackage(slot))
       slot.protocol = preferredProtocol(
         slot.def,
@@ -1386,10 +1382,9 @@ export class AgentManager {
         if (!previous) throw error
         return this.launch(slot, previous)
       }
-    })()
-    slot.starting = run
+    }
     try {
-      const runtime = await run
+      const runtime = await launch()
       this.ranVersion(slot)
       this.cleanUpVersions(slot)
       this.sessionsChanged(slot.id)
@@ -1430,8 +1425,6 @@ export class AgentManager {
         agentId: slot.id,
         state: slot.state,
       })
-    } finally {
-      slot.starting = null
     }
   }
 
@@ -1521,6 +1514,7 @@ export class AgentManager {
 
   /** The environment the agent's process starts in. */
   private startEnv(slot: Slot): Env {
+    if (slot.def.external) return externalEnv(this.deps.env.agentEnv(slot.id))
     if (slot.def.plugin) {
       // As a program the plugin runs itself: without the user's credentials.
       const env = programEnv(this.deps.env.agentEnv(slot.id))
@@ -2785,7 +2779,7 @@ export class AgentManager {
    * The manifest in force: the newer of the one read from the download service and the bundled
    * one, or only the bundled one while the download service is not to be asked.
    */
-  private manifest(): HarnessManifest | null {
+  manifest(): HarnessManifest | null {
     const read = this.deps.settings().downloadService ? this.readManifest : null
     const bundled = this.bundledManifest
     if (!read || !bundled) return read ?? bundled
@@ -4908,7 +4902,7 @@ export class AgentManager {
     if (slot.def.id === 'antigravity' && !this.stopped) {
       this.flushPendingAntigravityOptions(slot)
     }
-    if (live > 0 || !slot.runtime) {
+    if (live > 0 || !slot.runtime || slot.def.external?.keepRunning()) {
       if (slot.idleTimer) {
         clearTimeout(slot.idleTimer)
         slot.idleTimer = null
@@ -5391,6 +5385,13 @@ export class AgentManager {
         return this.terminateUnresponsive(slot, launched, reason) !== null
       },
       log: (level, message, data) => diagnostics.log(level, `${slot.name}: ${message}`, data),
+      threadHeld: (threadId, codexHome) => {
+        const { trees } = this.deps
+        if (!trees) return
+        void threadHolder(codexHome, threadId, { trees, asker: slot.launched?.pid ?? null }).then(
+          (holder) => diagnostics.log('warn', holderText(threadId, holder)),
+        )
+      },
       accountRefused: () => {
         if (slot.accountRefused) return
         slot.accountRefused = true
@@ -9859,7 +9860,7 @@ export class AgentManager {
   }
 
   statuses(): AgentStatus[] {
-    return [...this.slots.keys()].map((agentId) => this.status(agentId))
+    return this.ids(true).map((agentId) => this.status(agentId))
   }
 
   /**
@@ -9984,8 +9985,10 @@ export class AgentManager {
     return this.slots.get(agentId)?.init?.raw ?? null
   }
 
-  ids(): AgentId[] {
-    return [...this.slots.keys()].filter((id) => this.has(id))
+  /** Without those of external accounts, which only their Bots know. */
+  ids(all = false): AgentId[] {
+    const shown = [...this.slots.values()].filter((slot) => !slot.def.external)
+    return shown.flatMap(({ id }) => (all || this.has(id) ? [id] : []))
   }
 
   /**
@@ -10083,6 +10086,7 @@ export class AgentManager {
    */
   private emit(slot: Slot): void {
     const { h } = slot
+    if (slot.def.external) return
     slot.agyAcceptedEmail ??= this.usageLimits.sharedAntigravityEmail(slot)
     if (h.task?.state === 'failed' && this.taskSettled(h)) h.task = null
     void this.refreshCliCommand(h)

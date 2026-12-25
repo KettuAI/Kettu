@@ -26,6 +26,7 @@ import {
 import { BotAvatar, type BotAvatarSize } from '@renderer/features/bots/bot-avatar'
 import { TurnDots } from '@renderer/features/session/turn-dots'
 import { Glyph, MenuGlyph } from '@renderer/features/shell/glyph'
+import { useBotGroupsStore } from '@renderer/stores/bot-groups'
 import { openImportBotDialog } from '@renderer/stores/import-bot'
 import { hostGroup } from '@renderer/stores/sessions'
 import { uiScale } from '@renderer/lib/ui-scale'
@@ -33,6 +34,7 @@ import { openBot, useViewStore } from '@renderer/stores/view'
 import {
   BOT_FOLD_ORDER,
   foldStateRank,
+  isBotInTopPinned,
   useBotFoldStates,
   useHostBots,
   useInGroupOrder,
@@ -340,8 +342,15 @@ function BotStrongestState({ state }: { state: BotFoldState }) {
 
 function useHostFoldEntries(hostId: string | null, away: boolean): readonly FoldEntry[] {
   const bots = useHostBots(hostId, away)
+  const botGroupsByHost = useBotGroupsStore((s) => s.byHost)
   const hosts = useMemo(() => [hostId], [hostId])
-  const entries = useMemo(() => bots.map((bot) => ({ bot, away, hostId })), [bots, away, hostId])
+  const entries = useMemo(
+    () =>
+      bots
+        .filter((bot) => !isBotInTopPinned(botGroupsByHost, hostId, bot.id, true))
+        .map((bot) => ({ bot, away, hostId })),
+    [bots, botGroupsByHost, away, hostId],
+  )
   return useInGroupOrder(entries, hosts, false)
 }
 

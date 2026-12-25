@@ -1,0 +1,1649 @@
+/* The parts the Git pane, the branch popover and the history share (features/git/parts). Two
+   surfaces only: the page, and the window gray of a toolbar or a docked bar, with one line where
+   they meet. */
+
+/* Built from the theme's tokens, on every theme scope, so an installed theme colors them too. */
+:root,
+[data-theme] {
+  --git-bar: light-dark(var(--bg-subtle), color-mix(in srgb, var(--bg-surface) 77%, var(--bg-app)));
+  /* What a field or an outlined button is filled with on the gray. */
+  --git-well: var(--bg-raised);
+  --git-line: rgb(from var(--fill-ink) r g b / 9%);
+  --git-button-line: rgb(from var(--fill-ink) r g b / 15%);
+  /* The selected row while its list has the focus, and while it has not. */
+  --git-select: light-dark(
+    rgb(from var(--control-on) r g b / 14%),
+    rgb(from var(--control-on) r g b / 24%)
+  );
+  --git-select-idle: light-dark(
+    rgb(from var(--fill-ink) r g b / 7.5%),
+    rgb(from var(--fill-ink) r g b / 10%)
+  );
+  --git-zebra: light-dark(
+    rgb(from var(--fill-ink) r g b / 1.7%),
+    rgb(from var(--fill-ink) r g b / 2.9%)
+  );
+  --git-pop-bg: light-dark(var(--bg-raised), var(--bg-surface));
+  --git-pop-head: light-dark(
+    var(--git-bar),
+    color-mix(in srgb, var(--fill-ink) 3.5%, var(--bg-surface))
+  );
+}
+
+.kg-bar {
+  flex: none;
+  background: var(--git-bar);
+}
+.kg-bar[data-dock='top'] {
+  border-bottom: var(--git-line-width) solid var(--git-line);
+}
+.kg-bar[data-dock='bottom'] {
+  border-top: var(--git-line-width) solid var(--git-line);
+}
+
+/* A list: its rows sit on one hover fill, and the selected one is blue only while the list has
+   the focus and the window is the one in front. */
+.kg-list {
+  --glide-fill-bg: var(--bg-hover);
+  position: relative;
+  isolation: isolate;
+}
+.kg-row {
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: calc(8px * var(--spacing-scale));
+  min-width: 0;
+  height: var(--git-row-height);
+  padding-inline: calc(8px * var(--spacing-scale));
+  border-radius: var(--git-row-radius);
+  user-select: none;
+}
+.kg-row[data-selected] {
+  background: var(--git-select-idle);
+}
+.kg-list:is(:focus-within, [data-menu-open]) .kg-row[data-selected] {
+  background: var(--git-select);
+}
+:root[data-window-unfocused] .kg-list .kg-row[data-selected] {
+  background: var(--git-select-idle);
+}
+/* Adjacent selected rows join into one continuous band instead of showing rounded notches. */
+.kg-row[data-selected][data-selected-prev] {
+  border-top-left-radius: 0;
+  border-top-right-radius: 0;
+}
+.kg-row[data-selected][data-selected-next] {
+  border-bottom-left-radius: 0;
+  border-bottom-right-radius: 0;
+}
+.kg-row__main {
+  display: flex;
+  flex: 1;
+  align-items: center;
+  gap: calc(8px * var(--spacing-scale));
+  min-width: 0;
+  height: 100%;
+  text-align: start;
+  outline: none;
+}
+/* The row's selection is its focus mark, so the button in it draws no ring of its own. */
+.kg-row:has(> .kg-row__main:focus-visible):not([data-selected]) {
+  background: var(--bg-hover);
+}
+/* The counts and the actions share one cell as wide as the wider, so a hover moves no text. */
+.kg-row__end {
+  display: grid;
+  flex: none;
+  align-items: center;
+  justify-items: end;
+}
+.kg-row__end > * {
+  grid-area: 1 / 1;
+}
+.kg-row__actions {
+  display: flex;
+  min-width: calc(var(--kg-actions, 0) * var(--control-height-sm));
+  justify-content: flex-end;
+  opacity: 0;
+}
+.kg-row:is(:hover, :has(:focus-visible), [data-actions]) .kg-row__actions {
+  opacity: 1;
+}
+.kg-row:is(:hover, :has(:focus-visible), [data-actions])
+  .kg-row__actions:not(:empty)
+  + .kg-row__counts {
+  opacity: 0;
+}
+.kg-row__counts {
+  pointer-events: none;
+}
+
+/* A section's name over its rows. */
+.kg-section {
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: calc(6px * var(--spacing-scale));
+  min-height: calc(24px * var(--ui-scale));
+  padding-inline: calc(8px * var(--spacing-scale));
+  font-size: var(--text-caption);
+  font-weight: var(--weight-semibold);
+  color: var(--text-secondary);
+}
+
+/* The header: 44 px of branch and sync over 36 px of views, whatever state the branch is in. */
+.kg-head {
+  container: kg-head / inline-size;
+  height: calc(80px * var(--ui-scale));
+}
+.kg-head__top {
+  display: flex;
+  align-items: center;
+  gap: calc(8px * var(--spacing-scale));
+  height: calc(44px * var(--ui-scale));
+  padding-inline: calc(10px * var(--spacing-scale));
+}
+.kg-head__views {
+  display: flex;
+  align-items: flex-start;
+  gap: calc(4px * var(--spacing-scale));
+  height: calc(36px * var(--ui-scale) - var(--git-line-width));
+  padding-inline: calc(10px * var(--spacing-scale));
+}
+.kg-head__place {
+  display: inline-flex;
+  flex: 0 1 auto;
+  align-items: stretch;
+  min-width: 0;
+  height: calc(28px * var(--ui-scale));
+  border: var(--git-line-width) solid var(--git-button-line);
+  border-radius: var(--git-button-radius);
+  background: var(--git-well);
+  color: var(--text-primary);
+  overflow: clip;
+}
+.kg-head__place > * + * {
+  border-inline-start: var(--git-line-width) solid var(--git-button-line);
+}
+.kg-head__pick {
+  display: inline-flex;
+  flex: 0 1 auto;
+  align-items: center;
+  gap: calc(6px * var(--spacing-scale));
+  min-width: 0;
+  padding-inline: calc(9px * var(--spacing-scale));
+  font-size: var(--text-control);
+  font-weight: var(--weight-semibold);
+  outline: none;
+}
+.kg-head__pick:is(button):is(:hover, [aria-expanded='true']) {
+  background: var(--bg-hover);
+}
+.kg-head__pick:focus-visible {
+  background: var(--bg-selected);
+}
+.kg-head__pick[data-part='repo'] {
+  max-width: 45%;
+  flex-shrink: 0.5;
+}
+/* Beside the progress of a rebase, a narrow pane keeps the button's icon and gives the branch's
+   name the room of its label. */
+@container kg-head (max-width: 420px) {
+  .kg-head__brief > span {
+    display: none;
+  }
+}
+.kg-head .kg-tabs[data-slot] {
+  height: calc(28px * var(--ui-scale));
+  background: var(--git-select-idle);
+}
+
+/* What stopped, in one line under the header, with the one button that gets past it. */
+.kg-notice {
+  display: flex;
+  align-items: center;
+  gap: calc(8px * var(--spacing-scale));
+  padding: calc(8px * var(--spacing-scale)) calc(10px * var(--spacing-scale))
+    calc(8px * var(--spacing-scale)) calc(14px * var(--spacing-scale));
+  font-size: var(--text-control);
+  color: var(--text-primary);
+}
+
+/* A compact field sitting on the window gray, such as History's search bar. */
+.kg-field {
+  display: flex;
+  align-items: center;
+  gap: calc(6px * var(--spacing-scale));
+  height: var(--control-height);
+  padding-inline: calc(8px * var(--spacing-scale));
+  border: var(--git-line-width) solid var(--git-button-line);
+  border-radius: var(--git-button-radius);
+  background: var(--git-well);
+  color: var(--text-primary);
+}
+.kg-field:focus-within {
+  border-color: var(--control-on);
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--control-on) 22%, transparent);
+}
+
+/* Folder tree rows: 18 px indent per depth, 14 px chevron slot so root files align with folders. */
+.kg-tree {
+  --kg-depth: 0;
+}
+.kg-tree__row {
+  padding-inline-start: calc(
+    8px * var(--spacing-scale) + var(--kg-depth, 0) * 18px * var(--spacing-scale)
+  );
+}
+.kg-tree__car {
+  display: grid;
+  flex: none;
+  place-items: center;
+  width: calc(14px * var(--ui-scale));
+  height: calc(14px * var(--ui-scale));
+  margin-inline: calc(-1px * var(--spacing-scale)) calc(-3px * var(--spacing-scale));
+  color: var(--text-placeholder);
+}
+.kg-tree__folder {
+  color: var(--text-secondary);
+}
+
+/* Compact 14 px checkbox for Git rows and the commit dock footer. */
+.kg-ck[data-slot='checkbox'] {
+  width: calc(14px * var(--ui-scale));
+  height: calc(14px * var(--ui-scale));
+  border-radius: calc(var(--radius) * 2 / 3);
+}
+/* Keep the hit area generous vertically without overlapping the folder chevron or file icon. */
+.kg-ck[data-slot='checkbox']::after {
+  inset: calc(-4px * var(--spacing-scale)) calc(-3px * var(--spacing-scale));
+}
+.kg-ck[data-slot='checkbox']:not([data-checked], [data-indeterminate]) {
+  background: var(--git-well);
+  box-shadow: inset 0 0 0 var(--git-line-width) var(--border-strong);
+}
+
+/* Edge-to-edge bottom commit dock: well input with subject + body, draft button, select-all and split button. */
+.kg-commit {
+  padding: calc(10px * var(--spacing-scale));
+}
+.kg-commit__well {
+  position: relative;
+  min-height: calc(56px * var(--ui-scale));
+  padding: calc(7px * var(--spacing-scale)) calc(32px * var(--spacing-scale))
+    calc(7px * var(--spacing-scale)) calc(10px * var(--spacing-scale));
+  border: var(--git-line-width) solid var(--git-button-line);
+  border-radius: var(--git-button-radius);
+  background: var(--git-well);
+}
+.kg-commit__well:focus-within {
+  border-color: var(--control-on);
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--control-on) 22%, transparent);
+}
+.kg-commit__subject {
+  display: block;
+  width: 100%;
+  background: transparent;
+  font-size: var(--text-ui);
+  line-height: calc(18px * var(--ui-scale));
+  font-weight: var(--weight-medium);
+  color: var(--text-primary);
+  outline: none;
+}
+.kg-commit__subject::placeholder {
+  font-weight: var(--weight-normal);
+  color: var(--text-tertiary);
+}
+.kg-commit__body {
+  display: block;
+  width: 100%;
+  min-height: calc(18px * var(--ui-scale));
+  max-height: calc(120px * var(--ui-scale));
+  margin-top: calc(2px * var(--spacing-scale));
+  resize: none;
+  background: transparent;
+  font-size: var(--text-small);
+  line-height: calc(17px * var(--ui-scale));
+  color: var(--text-secondary);
+  outline: none;
+}
+.kg-commit__body::placeholder {
+  color: var(--text-placeholder);
+}
+.kg-commit__draft {
+  position: absolute;
+  top: calc(3px * var(--spacing-scale));
+  inset-inline-end: calc(3px * var(--spacing-scale));
+}
+.kg-commit__foot {
+  display: flex;
+  align-items: center;
+  gap: calc(7px * var(--spacing-scale));
+  padding: calc(9px * var(--spacing-scale)) 0 0 calc(4px * var(--spacing-scale));
+}
+
+/* Pull request and merge request page: one title, one list, one docked bottom edge. */
+.kg-pr-head {
+  display: flex;
+  flex: none;
+  align-items: flex-start;
+  gap: calc(8px * var(--spacing-scale));
+  padding: calc(12px * var(--spacing-scale)) calc(12px * var(--spacing-scale))
+    calc(10px * var(--spacing-scale)) calc(14px * var(--spacing-scale));
+}
+.kg-pr-title {
+  margin: 0;
+  min-width: 0;
+  font-size: calc(13.5px * var(--ui-scale));
+  line-height: calc(19px * var(--ui-scale));
+  font-weight: var(--weight-semibold);
+  color: var(--text-primary);
+  text-wrap: pretty;
+  overflow-wrap: anywhere;
+}
+.kg-pr-title__num {
+  font-weight: var(--weight-normal);
+  color: var(--text-tertiary);
+}
+.kg-pr-list {
+  border-top: var(--git-line-width) solid var(--git-line);
+  padding: calc(4px * var(--spacing-scale)) calc(6px * var(--spacing-scale));
+}
+.kg-pr-err {
+  margin: 0 calc(8px * var(--spacing-scale)) calc(6px * var(--spacing-scale))
+    calc(32px * var(--spacing-scale));
+  padding: calc(6px * var(--spacing-scale)) calc(10px * var(--spacing-scale));
+  border-radius: var(--radius-md);
+  background: var(--bg-code-block);
+  font-family: var(--font-mono);
+  font-size: var(--text-code-sm);
+  line-height: calc(18px * var(--ui-scale));
+  color: var(--text-secondary);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.kg-max-pr-left .kg-pr-err {
+  background: var(--bg-app);
+  border: var(--git-line-width) solid var(--git-line);
+}
+.kg-pr-dock {
+  display: flex;
+  align-items: center;
+  gap: calc(8px * var(--spacing-scale));
+  padding: calc(11px * var(--spacing-scale)) calc(12px * var(--spacing-scale))
+    calc(12px * var(--spacing-scale)) calc(14px * var(--spacing-scale));
+}
+.kg-pr-empty {
+  display: grid;
+  flex: 1;
+  place-content: center;
+  justify-items: center;
+  gap: calc(16px * var(--spacing-scale));
+  padding: calc(24px * var(--spacing-scale));
+  text-align: center;
+}
+.kg-pr-empty__title {
+  font-size: var(--text-control);
+  font-weight: var(--weight-medium);
+  color: var(--text-secondary);
+}
+.kg-pr-form {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  gap: calc(8px * var(--spacing-scale));
+  min-height: 0;
+  padding: calc(12px * var(--spacing-scale)) calc(14px * var(--spacing-scale));
+}
+.kg-pr-input {
+  border: var(--git-line-width) solid var(--git-button-line);
+  border-radius: var(--git-button-radius);
+  background: var(--git-well);
+  color: var(--text-primary);
+  box-shadow: none;
+}
+.kg-pr-input:focus-visible {
+  border-color: var(--control-on);
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--control-on) 22%, transparent);
+}
+.kg-pr-base {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  gap: calc(4px * var(--spacing-scale));
+  height: var(--control-height-sm);
+  padding: 0 calc(5px * var(--spacing-scale)) 0 calc(8px * var(--spacing-scale));
+  border: 0;
+  border-radius: var(--radius-md);
+  background: transparent;
+  font-size: var(--text-small);
+  color: var(--text-primary);
+  box-shadow: none;
+}
+.kg-pr-base:hover,
+.kg-pr-base[aria-expanded='true'] {
+  background: var(--bg-hover);
+}
+.kg-pr-split {
+  display: inline-flex;
+  flex: none;
+  border-radius: var(--git-button-radius);
+  overflow: hidden;
+}
+.kg-pr-split__main {
+  border-radius: 0;
+}
+.kg-pr-split__menu {
+  border-radius: 0;
+  border-inline-start: var(--git-line-width) solid color-mix(in srgb, currentColor 22%, transparent);
+  padding-inline: calc(6px * var(--spacing-scale));
+}
+
+/* The branch popover: 360 px wide, 38 px header, 36 px section titles, 26 px rows. */
+.kg-pop__head {
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: calc(2px * var(--spacing-scale));
+  height: calc(38px * var(--ui-scale));
+  padding: 0 calc(6px * var(--spacing-scale)) 0 calc(8px * var(--spacing-scale));
+  background: var(--git-pop-head);
+}
+.kg-pop__branch {
+  display: inline-flex;
+  flex: 0 1 auto;
+  align-items: center;
+  gap: calc(6px * var(--spacing-scale));
+  min-width: 0;
+  max-width: 100%;
+  height: var(--git-row-height);
+  padding-inline: calc(6px * var(--spacing-scale));
+  border-radius: var(--git-button-radius);
+  font-size: var(--text-ui);
+  font-weight: var(--weight-semibold);
+  color: var(--text-primary);
+  outline: none;
+}
+.kg-pop__branch:is(:hover, :focus-visible) {
+  background: var(--bg-hover);
+}
+.kg-pop__sec {
+  border-top: var(--git-line-width) solid var(--git-line);
+}
+.kg-pop__sh {
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: calc(6px * var(--spacing-scale));
+  height: calc(36px * var(--ui-scale));
+  padding: 0 calc(10px * var(--spacing-scale)) 0 calc(14px * var(--spacing-scale));
+  font-size: var(--text-ui);
+}
+.kg-pop__body {
+  padding: 0 calc(6px * var(--spacing-scale)) calc(6px * var(--spacing-scale));
+}
+
+/* Commit rail inside the popover: hollow dot for local commits, filled dot for remote ones. */
+.kg-rail__cell {
+  position: relative;
+  display: grid;
+  flex: none;
+  place-items: center;
+  align-self: stretch;
+  width: calc(16px * var(--ui-scale));
+}
+.kg-rail__line {
+  position: absolute;
+  left: 50%;
+  width: 1.5px;
+  transform: translateX(-50%);
+  background: var(--git-graph-lane-0);
+}
+.kg-rail__line[data-part='top'] {
+  top: 0;
+  bottom: 50%;
+}
+.kg-rail__line[data-part='bottom'] {
+  top: 50%;
+  bottom: 0;
+}
+.kg-rail__dot {
+  position: relative;
+  z-index: 1;
+  border-radius: 9999px;
+}
+.kg-rail__dot[data-kind='remote'] {
+  width: calc(8.8px * var(--ui-scale));
+  height: calc(8.8px * var(--ui-scale));
+  background: var(--git-graph-lane-0);
+}
+.kg-rail__dot[data-kind='local'] {
+  width: calc(9.5px * var(--ui-scale));
+  height: calc(9.5px * var(--ui-scale));
+  background: var(--git-pop-bg);
+  box-shadow: inset 0 0 0 1.75px var(--git-graph-lane-0);
+}
+
+/* Split button in commit dock and popover section titles: action and method menu share one outline. */
+.kg-split {
+  display: inline-flex;
+  flex: none;
+  align-items: stretch;
+}
+.kg-split__caret {
+  position: relative;
+}
+.kg-split__caret::before {
+  content: '';
+  position: absolute;
+  inset-block: 0;
+  inset-inline-start: 0;
+  width: var(--git-line-width);
+  background: color-mix(in srgb, currentColor 22%, transparent);
+  pointer-events: none;
+}
+.kg-split__main {
+  border-top-right-radius: 0;
+  border-bottom-right-radius: 0;
+  border-inline-end-width: 0;
+}
+.kg-split__menu {
+  border-top-left-radius: 0;
+  border-bottom-left-radius: 0;
+  border-inline-start-width: var(--git-line-width);
+  padding-inline: calc(5px * var(--spacing-scale));
+}
+.kg-split__menu[data-primary] {
+  border-inline-start-color: color-mix(in srgb, currentColor 22%, transparent);
+}
+
+/* Commit author & co-author avatar stack: overlapping circles that spread rightward in 0.22 s
+   with 4 px gaps over the name without shifting any sibling layout in the row. */
+@property --kg-au-p {
+  syntax: '<number>';
+  inherits: true;
+  initial-value: 0;
+}
+
+.kg-au {
+  --kg-au-p: 0;
+  --kg-au-s: calc(18px * var(--ui-scale));
+  --kg-au-o1: calc(10px * var(--ui-scale));
+  --kg-au-o2: calc(18px * var(--ui-scale));
+  --kg-au-g: calc(22px * var(--ui-scale));
+  --kg-au-w: 0px;
+  --kg-au-n: 1;
+  --kg-au-spread-w: var(--kg-au-s);
+  --kg-au-ring: var(--bg-app);
+  --kg-au-outline: light-dark(
+    rgb(from var(--fill-ink) r g b / 12%),
+    rgb(from var(--fill-ink) r g b / 16%)
+  );
+  display: flex;
+  align-items: center;
+  gap: calc(6px * var(--spacing-scale));
+  min-width: 0;
+  transition: --kg-au-p 0.22s cubic-bezier(0.2, 0.8, 0.2, 1);
+}
+.kg-au[data-size='20'] {
+  --kg-au-s: calc(20px * var(--ui-scale));
+  --kg-au-o1: calc(11px * var(--ui-scale));
+  --kg-au-o2: calc(20px * var(--ui-scale));
+  --kg-au-g: calc(24px * var(--ui-scale));
+}
+.kg-au[data-ring='bar'],
+.kg-bar .kg-au,
+.kg-det .kg-au {
+  --kg-au-ring: var(--git-bar);
+}
+.kg-table__list .kg-row[data-striped]:not([data-selected]) .kg-au {
+  --kg-au-ring: light-dark(
+    color-mix(in srgb, var(--fill-ink) 1.7%, var(--bg-app)),
+    color-mix(in srgb, var(--fill-ink) 2.7%, var(--bg-app))
+  );
+}
+.kg-row[data-selected] .kg-au {
+  --kg-au-ring: light-dark(
+    color-mix(in srgb, var(--fill-ink) 7.5%, var(--bg-app)),
+    color-mix(in srgb, var(--fill-ink) 10%, var(--bg-app))
+  );
+}
+.kg-list:is(:focus-within, [data-menu-open]) .kg-row[data-selected] .kg-au {
+  --kg-au-ring: light-dark(
+    color-mix(in srgb, var(--control-on) 14%, var(--bg-app)),
+    color-mix(in srgb, var(--control-on) 24%, var(--bg-app))
+  );
+}
+:root[data-window-unfocused] .kg-list .kg-row[data-selected] .kg-au {
+  --kg-au-ring: light-dark(
+    color-mix(in srgb, var(--fill-ink) 7.5%, var(--bg-app)),
+    color-mix(in srgb, var(--fill-ink) 10%, var(--bg-app))
+  );
+}
+.kg-au__stack {
+  position: relative;
+  flex: none;
+  width: calc(var(--kg-au-s) + var(--kg-au-w));
+  height: var(--kg-au-s);
+  z-index: 1;
+  outline: none;
+}
+.kg-au__stack:focus-visible {
+  border-radius: 9999px;
+  box-shadow: 0 0 0 2px var(--focus-ring-color);
+}
+/* Invisible hover bridge covering spread faces and 4 px gaps so moving between avatars keeps
+   the stack open while staying at resting width when closed. */
+.kg-au__stack[data-multi]::before {
+  content: '';
+  position: absolute;
+  top: calc(-4px * var(--ui-scale));
+  bottom: calc(-4px * var(--ui-scale));
+  inset-inline-start: 0;
+  width: 100%;
+}
+.kg-au:is(:has(.kg-au__stack[data-multi]:is(:hover, :focus-visible)), [data-open]) {
+  --kg-au-p: 1;
+}
+.kg-au:is(:has(.kg-au__stack[data-multi]:is(:hover, :focus-visible)), [data-open])
+  .kg-au__stack[data-multi]::before {
+  width: var(--kg-au-spread-w);
+}
+.kg-au__name {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.kg-au:has(.kg-au__stack[data-multi]) .kg-au__name {
+  --kg-au-x: calc(
+    var(--kg-au-p) *
+      ((var(--kg-au-n) - 1) * var(--kg-au-g) - var(--kg-au-w) - 3px * var(--ui-scale))
+  );
+  mask-image: linear-gradient(
+    90deg,
+    transparent var(--kg-au-x),
+    rgb(from var(--fill-ink) r g b / 100%)
+      calc(var(--kg-au-x) + var(--kg-au-p) * 5px * var(--ui-scale))
+  );
+}
+.kg-au__face {
+  --kg-au-i: 0;
+  --kg-au-r: 0px;
+  position: absolute;
+  top: 0;
+  inset-inline-start: 0;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: var(--kg-au-s);
+  height: var(--kg-au-s);
+  overflow: hidden;
+  border-radius: 9999px;
+  background: var(--bg-surface);
+  outline: 1px solid var(--kg-au-outline);
+  outline-offset: -1px;
+  transform: translateX(
+    calc(var(--kg-au-r) + var(--kg-au-p) * (var(--kg-au-i) * var(--kg-au-g) - var(--kg-au-r)))
+  );
+  user-select: none;
+}
+.kg-au__stack[data-multi] .kg-au__face {
+  box-shadow: 0 0 0 1.5px var(--kg-au-ring);
+}
+/* Overlapped initials faces stay blank discs until the stack spreads open. */
+.kg-au__stack[data-multi] .kg-au__face:not([data-au-slot='0']) .kg-au__initials {
+  opacity: var(--kg-au-p);
+}
+.kg-au__face[data-extra] {
+  opacity: var(--kg-au-p);
+  pointer-events: none;
+}
+.kg-au:is(:has(.kg-au__stack[data-multi]:is(:hover, :focus-visible)), [data-open])
+  .kg-au__face[data-extra] {
+  pointer-events: auto;
+}
+.kg-au__more {
+  width: auto;
+  min-width: var(--kg-au-s);
+  padding-inline: calc(4px * var(--ui-scale));
+  background: var(--bg-selected);
+  color: var(--text-secondary);
+  font-size: calc(10px * var(--ui-scale));
+  font-weight: var(--weight-semibold);
+  font-variant-numeric: tabular-nums;
+  line-height: 1;
+}
+@media (prefers-reduced-motion: reduce) {
+  .kg-au {
+    transition: none;
+  }
+}
+:root[data-reduce-motion='always'] .kg-au {
+  transition: none;
+}
+
+/* Pull/merge request discussions: dense list rows and inline diff blocks without cards or shadows. */
+.kg-disc-list {
+  display: flex;
+  flex-direction: column;
+}
+.kg-disc {
+  display: flex;
+  flex-direction: column;
+  gap: calc(8px * var(--spacing-scale));
+  padding: calc(10px * var(--spacing-scale)) calc(12px * var(--spacing-scale));
+  border-bottom: var(--git-line-width) solid var(--git-line);
+}
+.kg-disc--resolved {
+  opacity: 0.85;
+}
+.kg-disc__loc {
+  display: flex;
+  align-items: center;
+  gap: calc(6px * var(--spacing-scale));
+  min-width: 0;
+}
+.kg-disc__file {
+  display: flex;
+  flex: 1;
+  align-items: center;
+  gap: calc(6px * var(--spacing-scale));
+  min-width: 0;
+  height: var(--git-row-height);
+  margin-inline: calc(-6px * var(--spacing-scale));
+  padding-inline: calc(6px * var(--spacing-scale));
+  border-radius: var(--git-row-radius);
+  font-size: var(--text-ui);
+  text-align: start;
+}
+.kg-disc__file:is(:hover, :focus-visible) {
+  background: var(--bg-hover);
+}
+.kg-disc__inline-head {
+  display: flex;
+  align-items: center;
+  gap: calc(6px * var(--spacing-scale));
+}
+.kg-disc__collapse {
+  display: inline-flex;
+  align-items: center;
+  gap: calc(5px * var(--spacing-scale));
+  height: calc(22px * var(--ui-scale));
+  padding-inline: calc(4px * var(--spacing-scale));
+  margin-inline-start: calc(-4px * var(--spacing-scale));
+  border-radius: var(--git-row-radius);
+}
+.kg-disc__collapse:is(:hover, :focus-visible) {
+  background: var(--bg-hover);
+}
+.kg-disc__tag {
+  flex: none;
+  height: calc(18px * var(--ui-scale));
+  line-height: calc(18px * var(--ui-scale));
+  padding-inline: calc(6px * var(--spacing-scale));
+  border-radius: var(--radius-sm);
+  background: var(--git-select-idle);
+  font-size: var(--text-caption);
+  color: var(--text-tertiary);
+}
+.kg-disc__comments {
+  display: flex;
+  flex-direction: column;
+  gap: calc(8px * var(--spacing-scale));
+}
+.kg-disc__comment {
+  display: flex;
+  flex-direction: column;
+  gap: calc(4px * var(--spacing-scale));
+  min-width: 0;
+}
+.kg-disc__comment + .kg-disc__comment {
+  padding-top: calc(8px * var(--spacing-scale));
+  border-top: var(--git-line-width) solid var(--git-line);
+}
+.kg-disc__meta {
+  display: flex;
+  align-items: center;
+  gap: calc(6px * var(--spacing-scale));
+  min-width: 0;
+  min-height: calc(20px * var(--ui-scale));
+}
+.kg-disc__ext {
+  opacity: 0;
+}
+.kg-disc__comment:is(:hover, :focus-within) .kg-disc__ext {
+  opacity: 1;
+}
+.kg-disc__body {
+  padding-inline-start: calc(24px * var(--spacing-scale));
+}
+.kg-pr-md {
+  min-width: 0;
+  font-size: var(--text-small);
+  line-height: calc(18px * var(--ui-scale));
+  color: var(--text-primary);
+  overflow-wrap: anywhere;
+}
+.kg-pr-md .markdown {
+  font-size: inherit;
+  line-height: inherit;
+}
+.kg-pr-md .markdown > :first-child {
+  margin-top: 0;
+}
+.kg-pr-md .markdown > :last-child {
+  margin-bottom: 0;
+}
+.kg-pr-md__link {
+  color: var(--link);
+  text-decoration: underline;
+  text-decoration-color: var(--border-strong);
+  text-underline-offset: 2px;
+}
+.kg-pr-md__link:hover {
+  color: var(--link-hover);
+  text-decoration-color: currentcolor;
+}
+.kg-disc__actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: calc(6px * var(--spacing-scale));
+  padding-inline-start: calc(24px * var(--spacing-scale));
+}
+.kg-disc__reply {
+  display: flex;
+  flex-direction: column;
+  gap: calc(6px * var(--spacing-scale));
+  padding-inline-start: calc(24px * var(--spacing-scale));
+}
+.kg-disc__textarea {
+  display: block;
+  width: 100%;
+  min-height: calc(56px * var(--ui-scale));
+  max-height: calc(160px * var(--ui-scale));
+  padding: calc(6px * var(--spacing-scale)) calc(8px * var(--spacing-scale));
+  resize: vertical;
+  font-size: var(--text-small);
+  line-height: calc(18px * var(--ui-scale));
+  outline: none;
+}
+.kg-disc__textarea::placeholder {
+  color: var(--text-placeholder);
+}
+.kg-disc__reply-foot {
+  display: flex;
+  align-items: center;
+  gap: calc(6px * var(--spacing-scale));
+}
+.kg-disc__err {
+  margin: 0;
+  padding-inline-start: calc(24px * var(--spacing-scale));
+  font-size: var(--text-small);
+  color: var(--danger);
+  overflow-wrap: anywhere;
+}
+.kg-disc__reply .kg-disc__err {
+  padding-inline-start: 0;
+}
+.kg-disc-none,
+.kg-disc-truncated {
+  padding: calc(12px * var(--spacing-scale)) calc(14px * var(--spacing-scale));
+  font-size: var(--text-small);
+  color: var(--text-tertiary);
+}
+.kg-disc-resolved-sec {
+  display: flex;
+  flex-direction: column;
+}
+.kg-disc-resolved-toggle {
+  display: flex;
+  align-items: center;
+  gap: calc(6px * var(--spacing-scale));
+  width: 100%;
+  height: var(--git-row-height);
+  padding-inline: calc(12px * var(--spacing-scale));
+  background: var(--git-bar);
+  border-bottom: var(--git-line-width) solid var(--git-line);
+  font-size: var(--text-caption);
+  font-weight: var(--weight-semibold);
+  color: var(--text-tertiary);
+}
+.kg-disc-resolved-toggle:is(:hover, :focus-visible) {
+  color: var(--text-primary);
+}
+.kg-disc-folded {
+  border-top: var(--git-line-width) solid var(--git-line);
+  border-bottom: var(--git-line-width) solid var(--git-line);
+  background: var(--git-bar);
+}
+.kg-disc-folded__btn {
+  display: flex;
+  align-items: center;
+  gap: calc(6px * var(--spacing-scale));
+  width: 100%;
+  height: var(--git-row-height);
+  padding-inline: calc(12px * var(--spacing-scale));
+  text-align: start;
+}
+.kg-disc-folded__btn:is(:hover, :focus-visible) {
+  background: var(--bg-hover);
+}
+
+/* Edge-to-edge bottom ask bar inside Git diffs: line context, well input, primary send button. */
+.kg-diff-ask {
+  padding: calc(8px * var(--spacing-scale)) calc(10px * var(--spacing-scale))
+    calc(8px * var(--spacing-scale)) calc(12px * var(--spacing-scale));
+}
+.kg-diff-ask__row {
+  display: flex;
+  align-items: flex-end;
+  gap: calc(8px * var(--spacing-scale));
+}
+.kg-diff-ask__loc {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  height: var(--control-height);
+  font-size: var(--text-small);
+  line-height: calc(16px * var(--ui-scale));
+  color: var(--text-secondary);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+.kg-diff-ask__field {
+  flex: 1;
+  min-width: 0;
+  height: auto;
+  min-height: var(--control-height);
+  padding: calc(4px * var(--spacing-scale)) calc(8px * var(--spacing-scale));
+}
+.kg-diff-ask__input {
+  display: block;
+  width: 100%;
+  min-height: calc(18px * var(--ui-scale));
+  max-height: calc(96px * var(--ui-scale));
+  padding: 0;
+  border: 0;
+  background: transparent;
+  resize: none;
+  font: inherit;
+  font-size: var(--text-small);
+  line-height: calc(18px * var(--ui-scale));
+  color: var(--text-primary);
+  outline: none;
+}
+.kg-diff-ask__input::placeholder {
+  color: var(--text-tertiary);
+}
+.kg-diff-ask__input:disabled {
+  color: var(--text-disabled);
+  cursor: not-allowed;
+}
+.kg-diff-ask__feedback {
+  margin: calc(5px * var(--spacing-scale)) 0 0;
+  font-size: var(--text-caption);
+  line-height: calc(16px * var(--ui-scale));
+  color: var(--text-tertiary);
+}
+.kg-diff-ask__feedback[data-tone='error'] {
+  color: var(--danger);
+}
+
+/* Maximized Git pane: single 44 px toolbar, connected Fetch / Pull / Push group, resizable split
+   dividers, and three-column History / two-column Changes & PR views. */
+.kg-max-bar {
+  container: kg-max-bar / inline-size;
+  display: flex;
+  align-items: center;
+  gap: calc(8px * var(--spacing-scale));
+  height: calc(44px * var(--ui-scale));
+  padding-inline: calc(10px * var(--spacing-scale));
+  overflow: hidden;
+}
+.kg-max-bar .kg-head__place {
+  min-width: calc(76px * var(--ui-scale));
+  max-width: calc(220px * var(--ui-scale));
+}
+.kg-max-bar .kg-tabs[data-slot] {
+  height: calc(28px * var(--ui-scale));
+  background: var(--git-select-idle);
+}
+.kg-max-search {
+  flex: 0 1 calc(232px * var(--ui-scale));
+  width: calc(232px * var(--ui-scale));
+  min-width: calc(120px * var(--ui-scale));
+  transition:
+    width 160ms ease,
+    flex-basis 160ms ease;
+}
+.kg-max-search[data-expanded] {
+  flex: 0 1 calc(420px * var(--ui-scale));
+  width: min(calc(420px * var(--ui-scale)), 38vw);
+}
+@media (prefers-reduced-motion: reduce) {
+  .kg-max-search {
+    transition: none;
+  }
+}
+:root[data-reduce-motion='always'] .kg-max-search {
+  transition: none;
+}
+
+/* Unified single-field commit filter: chips + inline typing + floating suggestion menu. */
+.kg-filter-field {
+  gap: calc(5px * var(--spacing-scale));
+  padding-inline: calc(8px * var(--spacing-scale));
+  cursor: text;
+}
+.kg-filter-field__track {
+  display: flex;
+  flex: 1 1 0%;
+  align-items: center;
+  gap: calc(4px * var(--spacing-scale));
+  min-width: 0;
+  height: 100%;
+  overflow-x: auto;
+  scrollbar-width: none;
+}
+.kg-filter-field__track::-webkit-scrollbar {
+  display: none;
+}
+.kg-filter-tok {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  gap: calc(3px * var(--spacing-scale));
+  height: calc(18px * var(--ui-scale));
+  max-width: calc(180px * var(--ui-scale));
+  padding: 0 calc(3px * var(--spacing-scale)) 0 calc(5px * var(--spacing-scale));
+  border-radius: calc(4px * var(--ui-scale));
+  background: var(--primary-hover-from);
+  color: var(--primary-foreground);
+  font-size: calc(11.5px * var(--ui-scale));
+  line-height: calc(18px * var(--ui-scale));
+  font-weight: var(--weight-medium);
+  white-space: nowrap;
+}
+.kg-filter-tok__x {
+  display: inline-grid;
+  flex: none;
+  place-items: center;
+  width: calc(14px * var(--ui-scale));
+  height: calc(14px * var(--ui-scale));
+  border-radius: calc(3px * var(--ui-scale));
+  color: currentcolor;
+  opacity: 0.72;
+}
+.kg-filter-tok__x:hover {
+  opacity: 1;
+  background: color-mix(in srgb, currentcolor 14%, transparent);
+}
+.kg-filter-field__input {
+  flex: 1 0 calc(44px * var(--ui-scale));
+  min-width: calc(44px * var(--ui-scale));
+  height: 100%;
+  background: transparent;
+  font-size: var(--text-small);
+  color: var(--text-primary);
+  outline: none;
+}
+.kg-filter-field__input::placeholder {
+  color: var(--text-placeholder);
+}
+.kg-filter-field__clear {
+  display: inline-grid;
+  flex: none;
+  place-items: center;
+  width: calc(18px * var(--ui-scale));
+  height: calc(18px * var(--ui-scale));
+  margin-inline-end: calc(-2px * var(--spacing-scale));
+  border-radius: calc(4px * var(--ui-scale));
+  color: var(--text-tertiary);
+}
+.kg-filter-field__clear:hover {
+  color: var(--text-primary);
+  background: var(--bg-hover);
+}
+.kg-filter-menu {
+  position: relative;
+  isolation: isolate;
+  overflow-x: hidden;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  padding: calc(4px * var(--spacing-scale));
+  border-radius: calc(9px * var(--ui-scale));
+  pointer-events: auto;
+}
+.kg-filter-menu--inline {
+  margin-top: calc(4px * var(--spacing-scale));
+  padding: calc(4px * var(--spacing-scale)) 0 0;
+  border-top: var(--git-line-width) solid var(--git-line);
+  border-radius: 0;
+}
+.kg-filter-menu__head {
+  display: flex;
+  flex: none;
+  align-items: center;
+  height: calc(24px * var(--ui-scale));
+  padding-inline: calc(8px * var(--spacing-scale));
+  font-size: var(--text-caption);
+  font-weight: var(--weight-semibold);
+  color: var(--text-tertiary);
+  user-select: none;
+}
+.kg-filter-menu__item {
+  position: relative;
+  width: 100%;
+  font-size: var(--text-control);
+  color: var(--text-primary);
+  outline: none;
+}
+.kg-filter-av {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  justify-content: center;
+  width: calc(14px * var(--ui-scale));
+  height: calc(14px * var(--ui-scale));
+  overflow: hidden;
+  border-radius: 9999px;
+  font-size: calc(7.5px * var(--ui-scale));
+  outline: 1px solid
+    light-dark(rgb(from var(--fill-ink) r g b / 12%), rgb(from var(--fill-ink) r g b / 16%));
+  outline-offset: -1px;
+}
+.kg-max-bar__tabs {
+  margin-inline-start: calc(4px * var(--spacing-scale));
+}
+@container kg-max-bar (max-width: 860px) {
+  .kg-tgrp__label {
+    display: none;
+  }
+  .kg-tgrp__btn {
+    padding-inline: calc(8px * var(--spacing-scale));
+  }
+  .kg-max-search {
+    flex-basis: calc(164px * var(--ui-scale));
+    width: calc(164px * var(--ui-scale));
+  }
+  .kg-max-search[data-expanded] {
+    flex-basis: calc(260px * var(--ui-scale));
+    width: min(calc(260px * var(--ui-scale)), 36vw);
+  }
+}
+@container kg-max-bar (max-width: 660px) {
+  .kg-max-bar {
+    gap: calc(4px * var(--spacing-scale));
+    padding-inline: calc(6px * var(--spacing-scale));
+  }
+  .kg-max-bar__tabs {
+    margin-inline-start: 0;
+  }
+  .kg-max-bar .kg-tabs [data-slot='tabs-trigger'] {
+    padding-inline: calc(7px * var(--spacing-scale));
+  }
+  .kg-max-bar .kg-head__place {
+    min-width: calc(64px * var(--ui-scale));
+    max-width: calc(96px * var(--ui-scale));
+  }
+  .kg-max-bar .kg-head__pick {
+    gap: calc(4px * var(--spacing-scale));
+    padding-inline: calc(6px * var(--spacing-scale));
+  }
+  .kg-max-bar [data-git-folded-sources] {
+    gap: calc(4px * var(--spacing-scale));
+    max-width: calc(92px * var(--ui-scale));
+    padding-inline: calc(6px * var(--spacing-scale));
+  }
+  .kg-tgrp__btn {
+    padding-inline: calc(5px * var(--spacing-scale));
+  }
+  .kg-tgrp__sizer,
+  .kg-tgrp__content {
+    gap: calc(3px * var(--spacing-scale));
+  }
+}
+@container kg-max-bar (max-width: 580px) {
+  .kg-folded-sources__label {
+    display: none;
+  }
+  .kg-max-bar .kg-head__place {
+    min-width: calc(52px * var(--ui-scale));
+    max-width: calc(72px * var(--ui-scale));
+  }
+  .kg-max-bar .kg-tabs [data-slot='tabs-trigger'] {
+    padding-inline: calc(5px * var(--spacing-scale));
+  }
+}
+
+/* Connected Fetch / Pull / Push group: always present, fixed width across idle / counts / busy. */
+.kg-tgrp {
+  display: inline-flex;
+  flex: none;
+  align-items: stretch;
+  height: calc(28px * var(--ui-scale));
+  border: var(--git-line-width) solid var(--git-button-line);
+  border-radius: var(--git-button-radius);
+  background: var(--git-well);
+  overflow: clip;
+}
+.kg-tgrp__slot {
+  display: inline-flex;
+  align-items: stretch;
+}
+.kg-tgrp__slot + .kg-tgrp__slot {
+  border-inline-start: var(--git-line-width) solid var(--git-line);
+}
+.kg-tgrp__btn {
+  display: grid;
+  place-items: center;
+  height: 100%;
+  padding-inline: calc(10px * var(--spacing-scale));
+  font-size: var(--text-control);
+  font-weight: var(--weight-medium);
+  color: var(--text-primary);
+  white-space: nowrap;
+  outline: none;
+  transition: background-color 120ms ease;
+}
+.kg-tgrp__btn:hover:not(:disabled) {
+  background: var(--bg-hover);
+}
+.kg-tgrp__btn:active:not(:disabled) {
+  background: var(--bg-selected);
+}
+.kg-tgrp__btn:focus-visible {
+  background: var(--bg-selected);
+}
+.kg-tgrp__btn:disabled {
+  color: var(--text-disabled);
+  background: transparent;
+}
+.kg-tgrp__btn--busy:disabled {
+  color: var(--text-secondary);
+}
+.kg-tgrp__sizer,
+.kg-tgrp__content {
+  grid-area: 1 / 1;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: calc(5px * var(--spacing-scale));
+}
+.kg-tgrp__sizer {
+  visibility: hidden;
+  pointer-events: none;
+}
+
+/* Reusable 1 px resizable split separator with a 9 px grab strip. */
+.kg-split-divider {
+  position: relative;
+  flex: none;
+  z-index: 5;
+  background: var(--git-line);
+  outline: none;
+}
+.kg-split-divider--v {
+  width: var(--git-line-width);
+  cursor: col-resize;
+}
+.kg-split-divider--v::after {
+  content: '';
+  position: absolute;
+  inset: 0 calc(-4px * var(--spacing-scale));
+}
+.kg-split-divider--h {
+  height: var(--git-line-width);
+  cursor: row-resize;
+}
+.kg-split-divider--h::after {
+  content: '';
+  position: absolute;
+  inset: calc(-4px * var(--spacing-scale)) 0;
+}
+.kg-split-divider:is(:hover, :focus-visible, [data-dragging]) {
+  background: var(--control-on);
+  box-shadow: 0 0 0 1px var(--control-on);
+}
+
+/* Maximized History left Sources column. */
+.kg-src {
+  width: var(--kg-h-left, calc(180px * var(--ui-scale)));
+  background: var(--git-bar);
+}
+.kg-src__head {
+  height: calc(26px * var(--ui-scale));
+  min-height: calc(26px * var(--ui-scale));
+  padding: calc(4px * var(--spacing-scale)) calc(8px * var(--spacing-scale)) 0
+    calc(10px * var(--spacing-scale));
+  font-size: var(--text-caption);
+  font-weight: var(--weight-semibold);
+  color: var(--text-tertiary);
+}
+.kg-src__row {
+  gap: calc(7px * var(--spacing-scale));
+  padding-inline: calc(10px * var(--spacing-scale)) calc(8px * var(--spacing-scale));
+}
+
+/* Maximized History commit table: 24 px header, full-bleed zebra rows, resizable columns. */
+.kg-table {
+  background: var(--bg-app);
+}
+.kg-table__scroll-wrap {
+  position: relative;
+  display: flex;
+  flex: 1 1 0%;
+  flex-direction: column;
+  min-height: 0;
+}
+/* Suppress native gutter width so headers align to 0 px with rows and stripes/selection reach
+   the right edge; `.kg-table__vbar` overlays the same visual scrollbar over the right padding. */
+.kg-table__scroll {
+  scrollbar-width: none;
+}
+.kg-table__scroll::-webkit-scrollbar {
+  display: none;
+}
+.kg-table__vbar {
+  position: absolute;
+  top: 0;
+  right: 0;
+  bottom: 0;
+  z-index: 6;
+  width: var(--scrollbar-size);
+  padding: var(--scrollbar-inset);
+  pointer-events: auto;
+  border-radius: var(--scrollbar-radius);
+  transition: background-color var(--duration-sm) ease;
+}
+.kg-table__vbar[data-state='idle'] {
+  background: transparent;
+}
+.kg-table__vbar[data-state='scrolling'] {
+  background: transparent;
+}
+.kg-table__vbar[data-state='near'] {
+  background: var(--scrollbar-track-hover);
+}
+.kg-table__vbar[data-state='drag'] {
+  background: var(--scrollbar-track-active);
+}
+.kg-table__vbar[hidden] {
+  display: none;
+}
+.kg-table__vthumb {
+  position: absolute;
+  top: 0;
+  right: var(--scrollbar-inset);
+  width: var(--scrollbar-thumb-size);
+  min-height: 32px;
+  border-radius: var(--scrollbar-radius);
+  background: transparent;
+  will-change: transform;
+  transition:
+    background-color var(--duration-sm) ease,
+    width var(--duration-xs) cubic-bezier(0.22, 1, 0.36, 1);
+}
+.kg-table__vbar[data-state='scrolling'] .kg-table__vthumb {
+  background: var(--scrollbar-thumb);
+}
+.kg-table__vbar[data-state='near'] .kg-table__vthumb {
+  width: var(--scrollbar-thumb-size-hover);
+  background: var(--scrollbar-thumb-hover);
+}
+.kg-table__vbar[data-state='drag'] .kg-table__vthumb {
+  width: var(--scrollbar-thumb-size-hover);
+  background: var(--scrollbar-thumb-active);
+}
+@media (prefers-reduced-motion: reduce) {
+  .kg-table__vbar,
+  .kg-table__vthumb {
+    transition: none;
+  }
+}
+.kg-table__head {
+  display: flex;
+  flex: none;
+  align-items: stretch;
+  height: calc(24px * var(--ui-scale));
+  background: var(--git-bar);
+  border-bottom: var(--git-line-width) solid var(--git-line);
+  font-size: var(--text-caption);
+  font-weight: var(--weight-medium);
+  color: var(--text-tertiary);
+  user-select: none;
+}
+.kg-table__th {
+  position: relative;
+  display: flex;
+  flex: none;
+  align-items: center;
+  min-width: 0;
+  height: 100%;
+  padding-inline: calc(10px * var(--spacing-scale));
+}
+.kg-table__th--subject {
+  flex: 1 1 0%;
+  min-width: calc(180px * var(--ui-scale));
+}
+.kg-table__th--author {
+  width: var(--kg-col-author, calc(120px * var(--ui-scale)));
+}
+.kg-table__th--time {
+  width: var(--kg-col-time, calc(96px * var(--ui-scale)));
+}
+.kg-table__th--id {
+  width: var(--kg-col-id, calc(76px * var(--ui-scale)));
+}
+.kg-table__th--changes {
+  width: var(--kg-col-changes, calc(96px * var(--ui-scale)));
+}
+.kg-table__th--changes .kg-table__th-btn {
+  justify-content: flex-end;
+}
+.kg-table__th--sorted {
+  color: var(--text-primary);
+}
+.kg-table__th[data-drop='before']::after,
+.kg-table__th[data-drop='after']::after {
+  content: '';
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  width: 2px;
+  background: var(--control-on);
+  z-index: 6;
+  pointer-events: none;
+}
+.kg-table__th[data-drop='before']::after {
+  inset-inline-start: 0;
+}
+.kg-table__th[data-drop='after']::after {
+  inset-inline-end: 0;
+}
+.kg-table__th-btn {
+  display: flex;
+  flex: 1;
+  align-items: center;
+  gap: calc(3px * var(--spacing-scale));
+  min-width: 0;
+  height: 100%;
+  text-align: start;
+  white-space: nowrap;
+  outline: none;
+}
+.kg-table__th-btn:hover {
+  color: var(--text-primary);
+}
+.kg-table__th-btn:focus-visible {
+  color: var(--text-primary);
+  text-decoration: underline;
+}
+.kg-table__resize {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  inset-inline-start: calc(-4px * var(--spacing-scale));
+  width: calc(9px * var(--spacing-scale));
+  cursor: col-resize;
+  z-index: 4;
+}
+.kg-table__resize::before {
+  content: '';
+  position: absolute;
+  top: calc(5px * var(--ui-scale));
+  bottom: calc(5px * var(--ui-scale));
+  inset-inline-start: calc(4px * var(--spacing-scale));
+  width: var(--git-line-width);
+  background: var(--git-button-line);
+}
+.kg-table__resize:is(:hover, [data-dragging])::before {
+  top: 0;
+  bottom: 0;
+  background: var(--control-on);
+  box-shadow: 0 0 0 1px var(--control-on);
+}
+
+.kg-table__list {
+  background: var(--bg-app);
+}
+.kg-table__list > .kettu-glide-fill {
+  border-radius: 0;
+}
+.kg-table__list .kg-row {
+  gap: 0;
+  padding-inline: 0;
+  border-radius: 0;
+}
+.kg-table__list .kg-row[data-striped]:not([data-selected]) {
+  background: var(--git-zebra);
+}
+.kg-table__list .kg-row__main {
+  gap: 0;
+}
+.kg-table__c-subject {
+  display: flex;
+  flex: 1 1 0%;
+  align-items: center;
+  gap: calc(6px * var(--spacing-scale));
+  min-width: calc(180px * var(--ui-scale));
+  height: 100%;
+  padding-inline-end: calc(10px * var(--spacing-scale));
+}
+.kg-table__cell {
+  display: flex;
+  flex: none;
+  align-items: center;
+  min-width: 0;
+  height: 100%;
+  padding-inline: calc(10px * var(--spacing-scale));
+}
+.kg-table__cell--author {
+  width: var(--kg-col-author, calc(120px * var(--ui-scale)));
+}
+.kg-table__cell--time {
+  width: var(--kg-col-time, calc(96px * var(--ui-scale)));
+}
+.kg-table__cell--id {
+  width: var(--kg-col-id, calc(76px * var(--ui-scale)));
+}
+.kg-table__cell--changes {
+  width: var(--kg-col-changes, calc(96px * var(--ui-scale)));
+}
+
+/* Maximized History details + embedded unified diff preview. */
+.kg-det {
+  background: var(--git-bar);
+}
+.kg-det--side {
+  width: var(--kg-h-right, calc(316px * var(--ui-scale)));
+}
+.kg-det--bottom {
+  height: var(--kg-h-bottom, calc(240px * var(--ui-scale)));
+}
+.kg-det__preview {
+  background: var(--bg-app);
+  padding-block: calc(4px * var(--spacing-scale));
+}
+/* Compact 26 px menus for Git dropdowns, submenus, selects, and context menus only. */
+.kg-menu {
+  --row-height: var(--git-row-height);
+  border-radius: calc(9px * var(--ui-scale));
+  padding: calc(4px * var(--spacing-scale));
+}
+.kg-menu [data-slot='select-group'] {
+  padding: 0;
+}
+.kg-menu
+  :is(
+    [data-slot$='menu-item'],
+    [data-slot$='sub-trigger'],
+    [data-slot$='checkbox-item'],
+    [data-slot$='radio-item'],
+    [data-slot='select-item']
+  ) {
+  min-height: var(--git-row-height);
+  gap: calc(8px * var(--spacing-scale));
+  padding-block: calc(3px * var(--spacing-scale));
+  border-radius: var(--git-row-radius);
+}
+/* Disabled items with a second reason line and multi-line merge options keep natural height. */
+.kg-menu
+  :is(
+    [data-slot$='menu-item'],
+    [data-slot$='sub-trigger'],
+    [data-slot$='checkbox-item'],
+    [data-slot$='radio-item']
+  )[data-multiline] {
+  padding-block: calc(5px * var(--spacing-scale));
+}
+.kg-menu
+  :is(
+    [data-slot$='menu-item'],
+    [data-slot$='sub-trigger'],
+    [data-slot$='checkbox-item'],
+    [data-slot$='radio-item']
+  )
+  > svg:not([class*='size-']) {
+  width: calc(14px * var(--ui-scale));
+  height: calc(14px * var(--ui-scale));
+}
+.kg-menu > span[aria-hidden]:not([data-menu-thumb]) {
+  border-radius: var(--git-row-radius);
+}
+.kg-menu [data-slot$='menu-separator'] {
+  margin-block: calc(4px * var(--spacing-scale));
+  margin-inline: calc(8px * var(--spacing-scale));
+  background: var(--git-line);
+}
+.kg-menu [data-slot$='menu-label'] {
+  height: calc(24px * var(--ui-scale));
+  font-size: var(--text-caption);
+  font-weight: var(--weight-semibold);
+}
+
+/* The preview under a changed file and the one beside a commit share the content surface. */
+.files-diff.kg-preview-diff {
+  --diffs-light-bg: var(--bg-app);
+  --diffs-dark-bg: var(--bg-app);
+  --diffs-bg-separator-override: var(--git-bar);
+  --diffs-font-size: calc(11px * var(--ui-scale));
+  --diffs-line-height: calc(18px * var(--ui-scale));
+}
+/* Side-panel docked summary when several History commits are selected at once. */
+.kg-hist-multi {
+  max-height: 44%;
+}
+
+/* Maximized Changes & PR left columns sit on window gray. */
+.kg-max-changes-left {
+  width: var(--kg-c-left, calc(252px * var(--ui-scale)));
+  background: var(--git-bar);
+}
+.kg-max-pr-left {
+  width: var(--kg-p-left, calc(340px * var(--ui-scale)));
+  background: var(--git-bar);
+}

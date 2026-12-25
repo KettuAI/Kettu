@@ -27,12 +27,14 @@ import {
   Notification01Icon,
   PauseCircleIcon,
   PieChartIcon,
+  PlugSocketIcon,
   Robot01Icon,
   ServerStack01Icon,
   Shield01Icon,
   SparklesIcon,
   SquareLock01Icon,
   TimeScheduleIcon,
+  ToolsIcon,
   UserSquareIcon,
   ZapIcon,
 } from '@hugeicons/core-free-icons'
@@ -58,7 +60,6 @@ import {
   normalizeBotCollab,
   normalizeBotNotify,
   type BotAccess,
-  type BotAvatar as BotAvatarSpec,
   type BotChanges,
   type BotGrant,
   type BotGrantAsk,
@@ -80,7 +81,7 @@ import {
 } from '@shared/bot-settings-sections'
 import { TIME_LIMITS, type TimeLimitMinutes } from '@shared/routines'
 import type { BotSshAccessDecision } from '@shared/thread'
-import { Dropdown, Icon, Popover } from '@renderer/components/affect/app-shell'
+import { Dropdown, Icon } from '@renderer/components/affect/app-shell'
 import {
   AlertDialog,
   AlertDialogAction,
@@ -125,27 +126,33 @@ import { useResolvedHostLabel, useResolveHostLabel } from '@renderer/stores/host
 import { useOverlayStore } from '@renderer/stores/overlays'
 import { useRoutinesStore } from '@renderer/stores/routines'
 import {
-  clearBotAvatarPick,
   closeBotManage,
   openBotManage,
   openMarketplace,
   openNewSession,
   openSession,
-  useViewStore,
   type BotManagePage,
 } from '@renderer/stores/view'
 import { AgentModelPicker } from './agent-model-picker'
-import { AvatarPicker, type PendingAvatarUpload } from './avatar-picker'
 import { BotAvatar } from './bot-avatar'
 import { BotDescriptionField } from './bot-description-field'
 import { mergeGrants, useBotChannels, useBotTargets, useSshServers } from './bot-page-model'
 import { formatBotCreator } from './bot-provenance'
+import { BotToolsAdd, BotToolsPage } from './bot-tools-page'
 import { BotSettingsStyles } from './bot-settings-styles'
 import { ChannelEntryPage, ChannelEntryRows } from './channel-entries'
 import { Fact, PlainRow, Section } from './entry-rows'
 import { HeldGrants } from './held-grants'
+import { IdentityAvatar } from './identity-avatar'
 import { isPrivateEntry, usesChannel } from './channel-view'
 import { DeleteBotDialog } from './delete-bot-dialog'
+import { ExternalHandoffActs } from './external/handoff-acts'
+import { ExternalIdentityState, ExternalSettings } from './external/settings'
+import {
+  EXTERNAL_SETTINGS_GROUPS,
+  externalSettingsPage,
+  useExternalSettingsText,
+} from './external/settings-pages'
 import { AddGrantRow, GrantRow } from './grant-rows'
 import { RoleEditor } from './new-bot-page'
 import { SshAuditRow, SshGrantRow } from './ssh-grant-rows'
@@ -158,6 +165,7 @@ import './bot-pages.css'
 const PAGE_ICON: Record<BotSettingsPageId, IconSvgElement> = {
   role: UserSquareIcon,
   agent: SparklesIcon,
+  tools: ToolsIcon,
   projects: Folder02Icon,
   ssh: ServerStack01Icon,
   space: InboxIcon,
@@ -221,7 +229,10 @@ export default function BotSettings({ botId, page }: { botId: string; page: BotM
   }, [home])
 
   // The page is the view store's, so that Back and Forward go through the pages.
-  const activePage = resolveBotSettingsPage(page)
+  const account = bot?.external
+  const asked = resolveBotSettingsPage(page)
+  const activePage = account ? externalSettingsPage(asked) : asked
+  const externalText = useExternalSettingsText(bot)
   const [entryView, setEntryView] = useState<EntryView>({ kind: 'list' })
   const [madeSecret, setMadeSecret] = useState<MadeSecret | null>(null)
   const scrollRef = useRef<HTMLDivElement>(null)
@@ -336,6 +347,7 @@ export default function BotSettings({ botId, page }: { botId: string; page: BotM
   const pageBody: Record<BotSettingsPageId, () => ReactNode> = {
     role: () => <RoleSection bot={bot} homeName={homeName} homePlatform={homePlatform} />,
     agent: () => <ModelSection bot={bot} home={home} />,
+    tools: () => <BotToolsPage bot={bot} home={home} />,
     projects: () => <ProjectsPage bot={bot} home={home} targets={targets} />,
     ssh: () => <SshPage bot={bot} home={home} targets={targets} />,
     space: () => <SpacePage bot={bot} home={home} />,
@@ -371,6 +383,14 @@ export default function BotSettings({ botId, page }: { botId: string; page: BotM
     ),
     lifecycle: () => <LifecycleSection bot={bot} />,
   }
+  const pageGroups: readonly (readonly BotSettingsPageId[])[] = account
+    ? EXTERNAL_SETTINGS_GROUPS
+    : BOT_SETTINGS_PAGE_GROUPS
+  const textOfPage = (id: BotSettingsPageId): { title: string; sub: string } =>
+    account
+      ? externalText(externalSettingsPage(id))
+      : { title: t(`manage.pages.${id}`), sub: t(`manage.pageSubs.${id}`, { name }) }
+  const head = textOfPage(activePage)
 
   return (
     <div ref={scrollRef} className="kbs-scroll kbs-scroll--paged">
@@ -399,7 +419,7 @@ export default function BotSettings({ botId, page }: { botId: string; page: BotM
             </div>
             <nav ref={attachNavGlide} className="kbs-toc__nav" aria-label={t('manage.tocLabel')}>
               <div className="kettu-settings__groups">
-                {BOT_SETTINGS_PAGE_GROUPS.map((group, i) => (
+                {pageGroups.map((group, i) => (
                   <div key={i} className="kettu-settings__group">
                     {group.map((id) => {
                       const count = counts[id] ?? 0
@@ -416,8 +436,11 @@ export default function BotSettings({ botId, page }: { botId: string; page: BotM
                           onClick={() => openBotManage(botId, id)}
                           className="ui-as-side__item"
                         >
-                          <Icon icon={PAGE_ICON[id]} size={15} />
-                          <span className="ui-as-side__text">{t(`manage.pages.${id}`)}</span>
+                          <Icon
+                            icon={account && id === 'agent' ? PlugSocketIcon : PAGE_ICON[id]}
+                            size={15}
+                          />
+                          <span className="ui-as-side__text">{textOfPage(id).title}</span>
                           {waiting > 0 && (
                             <span
                               role="img"
@@ -443,15 +466,33 @@ export default function BotSettings({ botId, page }: { botId: string; page: BotM
               aria-labelledby={`bot-settings-heading-${activePage}`}
               className="kbs-sec"
             >
-              <header className="k-page-head">
+              <header
+                className={activePage === 'tools' ? 'k-page-head kbs-head--act' : 'k-page-head'}
+              >
                 <h1 id={`bot-settings-heading-${activePage}`} className="ui-as-page-title">
-                  {t(`manage.pages.${activePage}`)}
+                  {head.title}
                 </h1>
-                <p className="ui-as-page-sub k-page-sub">
-                  {t(`manage.pageSubs.${activePage}`, { name })}
-                </p>
+                {activePage === 'tools' && <BotToolsAdd bot={bot} home={home} />}
+                <p className="ui-as-page-sub k-page-sub">{head.sub}</p>
               </header>
-              <div className="k-groups">{pageBody[activePage]()}</div>
+              <div className="k-groups">
+                {account ? (
+                  <ExternalSettings
+                    page={externalSettingsPage(activePage)}
+                    bot={bot}
+                    account={account}
+                    home={home}
+                    homeName={homeName}
+                    homePlatform={homePlatform}
+                    identity={
+                      <BotIdentity bot={bot} homeName={homeName} homePlatform={homePlatform} />
+                    }
+                    description={<DescriptionSection key={bot.id} bot={bot} />}
+                  />
+                ) : (
+                  pageBody[activePage]()
+                )}
+              </div>
             </section>
           </div>
         </div>
@@ -612,8 +653,6 @@ function BotIdentity({
   const botsById = useBotsStore((s) => s.byId)
   const botHomes = useBotsStore((s) => s.homes)
   const setPaused = useBotsStore((s) => s.setPaused)
-  const uploadAvatar = useBotsStore((s) => s.uploadAvatar)
-  const applyPackAvatar = useBotsStore((s) => s.applyPackAvatar)
   const home = botHomes[bot.id] ?? botHost(bot.id)
   const handleHintId = useId()
   const [name, setName] = useState(bot.name)
@@ -623,19 +662,7 @@ function BotIdentity({
   const [seenBotId, setSeenBotId] = useState(bot.id)
   const [handleSubmitError, setHandleSubmitError] = useState<string | null>(null)
   const skipHandleBlurRef = useRef(false)
-  const [avatarOpen, setAvatarOpen] = useState(false)
-  const [upload, setUpload] = useState<PendingAvatarUpload | null>(null)
   const provenance = formatBotCreator(bot, botsById, t, i18n.language)
-  // Opened with its avatar picker open, as from the Ready toast of an avatar pack.
-  const avatarPick = useViewStore((s) => s.botAvatarPick === bot.id)
-  const [seenAvatarPick, setSeenAvatarPick] = useState(false)
-  if (avatarPick !== seenAvatarPick) {
-    setSeenAvatarPick(avatarPick)
-    if (avatarPick) setAvatarOpen(true)
-  }
-  useEffect(() => {
-    if (avatarPick) clearBotAvatarPick()
-  }, [avatarPick])
 
   if (bot.id !== seenBotId) {
     setSeenBotId(bot.id)
@@ -729,60 +756,7 @@ function BotIdentity({
   return (
     <div className="kbn kbs-ident">
       <div className="kbn-ident">
-        <span className="ui-as-anchor">
-          <button
-            type="button"
-            className="kbn-ident__avatar"
-            aria-label={t('create.changeAvatar')}
-            aria-haspopup="dialog"
-            aria-expanded={avatarOpen}
-            onClick={() => setAvatarOpen((o) => !o)}
-          >
-            <BotAvatar
-              avatar={bot.avatar}
-              name={bot.name}
-              botId={bot.id}
-              imageDataUrl={upload?.previewUrl ?? null}
-              size={56}
-            />
-            <span className="kbn-ident__edit" aria-hidden>
-              <Icon icon={Edit02Icon} size={11} />
-            </span>
-          </button>
-          <Popover
-            open={avatarOpen}
-            onClose={() => setAvatarOpen(false)}
-            className="ui-as-menu kbn-avatar-pop"
-          >
-            <div className="kbn-avatar-pop__body">
-              <AvatarPicker
-                value={bot.avatar}
-                name={bot.name}
-                botId={bot.id}
-                hostId={home}
-                pendingUpload={upload}
-                onChange={(avatar: BotAvatarSpec) => {
-                  if (avatar.kind !== 'image' && avatar.kind !== 'pack') void save({ avatar })
-                }}
-                onPackSelect={(sel) => {
-                  setUpload(null)
-                  applyPackAvatar(bot.id, sel.packId, sel.avatarId, sel.palette, {
-                    sourceHostId: sel.sourceHostId,
-                  }).catch((error: unknown) =>
-                    toast(errorMessage(error), undefined, { tone: 'warning' }),
-                  )
-                }}
-                onUploadReady={(ready) => {
-                  setUpload(ready)
-                  if (!ready) return
-                  uploadAvatar(bot.id, ready.mimeType, ready.dataBase64).catch((error: unknown) =>
-                    toast(errorMessage(error), undefined, { tone: 'warning' }),
-                  )
-                }}
-              />
-            </div>
-          </Popover>
-        </span>
+        <IdentityAvatar bot={bot} home={home} onPick={(avatar) => void save({ avatar })} />
         <div className="kbn-ident__names">
           <input
             className="kbn-ident__name"
@@ -824,7 +798,7 @@ function BotIdentity({
               {t('create.livesOn', { host: homeName })}
             </span>
             {dot}
-            <BotState bot={bot} />
+            {bot.external ? <ExternalIdentityState bot={bot} /> : <BotState bot={bot} />}
             {provenance && (
               <span className="kbs-provenance-part">
                 {dot}
@@ -1156,7 +1130,9 @@ function PendingGrantAskRow({ bot, ask }: { bot: BotView; ask: BotGrantAsk }) {
   const title = ask.ssh
     ? t('sshAccess.askRow', { name })
     : ask.handoff
-      ? t('targetAccess.handoffTitle', { handle: ask.handoff.handle })
+      ? ask.handoff.external
+        ? t('external.handoff.row', { name: ask.handoff.name })
+        : t('targetAccess.handoffTitle', { handle: ask.handoff.handle })
       : ask.unregisterProjectOnly
         ? ask.projectName
           ? t('targetAccess.askRowUnregisterProject', { name })
@@ -1200,6 +1176,12 @@ function PendingGrantAskRow({ bot, ask }: { bot: BotView; ask: BotGrantAsk }) {
               {t('targetAccess.decline')}
             </SetButton>
           </>
+        ) : ask.handoff?.external ? (
+          <ExternalHandoffActs
+            always={ask.handoff.external.always}
+            busy={busy}
+            onAnswer={(decision) => void answerTarget(decision)}
+          />
         ) : ask.handoff ? (
           <>
             <SetButton disabled={busy} onClick={() => void answerTarget('allow_once')}>

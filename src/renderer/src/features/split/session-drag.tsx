@@ -16,7 +16,6 @@ import '@renderer/features/board/drag-overlay.css'
 import { AgentMark } from '@renderer/components/agents/agent-mark'
 import { pressesInside } from '@renderer/components/tab-sensors'
 import { notifyOverlayGeometryChange } from '@renderer/features/browser/overlay-cover'
-import { SUBAGENT_ICON } from '@renderer/features/session/subagent/icon'
 import { Glyph } from '@renderer/features/shell/glyph'
 import { hostOfSession, sessionTitle, useSessionsStore } from '@renderer/stores/sessions'
 import { prefersReducedMotion } from '@renderer/stores/settings'
@@ -565,11 +564,7 @@ function SessionChip() {
       data-overlay-layer=""
       className="flex h-8 max-w-60 items-center gap-[9px] rounded-lg bg-surface py-1.5 pr-2.5 pl-2 text-ui text-primary shadow-menu"
     >
-      {summary.origin === 'subagent' ? (
-        <Glyph icon={SUBAGENT_ICON} size={14} className="shrink-0 text-secondary" />
-      ) : (
-        <AgentMark agent={summary.agentId} size={14} hostId={hostOfSession(summary)} />
-      )}
+      <AgentMark agent={summary.agentId} size={14} hostId={hostOfSession(summary)} />
       <span className="min-w-0 truncate">{sessionTitle(summary)}</span>
       {count > 1 && <span className="shrink-0 text-caption text-tertiary">+{count - 1}</span>}
     </div>

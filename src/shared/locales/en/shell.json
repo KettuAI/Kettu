@@ -10,6 +10,7 @@
   "hostBanner": {
     "restarting": "Restarting the agent host. Your sessions come back by themselves.",
     "reconnecting": "Reconnecting to the host…",
+    "reconnectingTo": "Reconnecting to {{name}}…",
     "stopped": "The agent host stopped and could not be restarted.",
     "windowRevoked": "This window lost access to Kettu. Background tasks are not affected; reload to reconnect.",
     "reloadWindow": "Reload window",
@@ -98,11 +99,16 @@
     "toggleTerminal": "Show or hide the terminal",
     "newTerminal": "New terminal",
     "askSelection": "Ask about the selection",
+    "gitCommit": "Commit",
+    "gitCommitAndPush": "Commit and push",
+    "gitNextChange": "Next change",
+    "gitPreviousChange": "Previous change",
     "groups": {
       "general": "General",
       "sessions": "Sessions",
       "composer": "Composer",
-      "terminal": "Terminal"
+      "terminal": "Terminal",
+      "git": "Git"
     },
     "sideChat": "Open, focus or hide the side chat"
   },
@@ -200,7 +206,6 @@
       "devices": "Mobile device",
       "files": "Files",
       "git": "Git",
-      "gitGraph": "Branch graph",
       "board": "Board",
       "swarm": "Swarm",
       "sideChat": "Side chat",

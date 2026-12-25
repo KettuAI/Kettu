@@ -10,6 +10,7 @@
   "hostBanner": {
     "restarting": "正在重启智能体后台进程，会话会自动恢复。",
     "reconnecting": "正在重连电脑…",
+    "reconnectingTo": "正在重连 {{name}}…",
     "stopped": "智能体后台进程已停止，且无法重启。",
     "windowRevoked": "当前窗口已断开连接，后台运行中的任务不受影响，重新加载窗口即可恢复。",
     "reloadWindow": "重新加载窗口",
@@ -94,11 +95,16 @@
     "toggleTerminal": "显示或隐藏终端",
     "newTerminal": "新建终端",
     "askSelection": "询问选中的内容",
+    "gitCommit": "提交",
+    "gitCommitAndPush": "提交并推送",
+    "gitNextChange": "下一处改动",
+    "gitPreviousChange": "上一处改动",
     "groups": {
       "general": "通用",
       "sessions": "会话",
       "composer": "输入框",
-      "terminal": "终端"
+      "terminal": "终端",
+      "git": "Git"
     },
     "sideChat": "打开、聚焦或收起侧聊"
   },
@@ -196,7 +202,6 @@
       "devices": "移动设备",
       "files": "文件",
       "git": "Git",
-      "gitGraph": "分支图",
       "board": "看板",
       "swarm": "Swarm",
       "sideChat": "侧聊",

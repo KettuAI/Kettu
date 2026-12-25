@@ -6,7 +6,6 @@
 
 import {
   runOf,
-  serverFor,
   specInputs,
   type MarketKeyState,
   type MarketServer,
@@ -15,7 +14,7 @@ import {
 } from '@shared/marketplace'
 import { harnessOf } from '@shared/agents'
 import { mcpFingerprint, type McpEndpoint } from '@shared/mcp-fingerprint'
-import { servedInProject } from '@shared/mcp-insight'
+import { carriesTool, type BotCarry } from '@shared/bot-tools'
 import { ownMcpOf, type OwnMcp } from '@shared/own-mcp'
 import type { NodeRuntime } from '@shared/host-control'
 import { createRedactor } from '@shared/log/redact'
@@ -424,6 +423,8 @@ export function libraryServers(
     reservedNames?: readonly string[]
     /** The session's project, which a server set to some projects only goes to when it names. */
     project?: string
+    /** What the session's Bot carries; null or absent for an ordinary session. */
+    carry?: BotCarry | null
     /** Each server handed, under the name the agent knows it by and how it reaches it. */
     handed?(server: MarketServer, name: string, how: 'router' | 'agent' | 'gateway' | 'own'): void
   },
@@ -508,13 +509,12 @@ export function libraryServers(
   let declared = 0
   for (const server of servers) {
     const named = options.also?.includes(server.name) || options.also?.includes(server.id)
-    if (!serverFor(server, agentId) && !(server.on && named)) continue
     if (
-      options.project !== undefined &&
-      !named &&
-      !servedInProject(server.projects, options.project)
-    )
+      !(server.on && named) &&
+      !carriesTool('mcp', server, options.carry ?? null, agentId, options.project)
+    ) {
       continue
+    }
     const { spec } = server
     if (!runnable(server, keys, options.node)) {
       if (filled(server, keys.get(server.id)) === null) options.skipped?.(server, 'key')

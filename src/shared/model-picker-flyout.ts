@@ -12,10 +12,8 @@ export const MODEL_PICKER_FLYOUT_MAX_WIDTH_PX = 560
 export const MODEL_PICKER_FLYOUT_MAX_OVERLAP_WIDTH_PX = 360
 
 export interface FlyoutWidthInput {
-  /** The width each rated row needs to show its strength bars beside its whole name. */
-  ratedWidths: readonly number[]
-  /** The width the longest row needs without them. */
-  plainWidth: number
+  /** The width the longest row needs. */
+  rowWidth: number
   /** Room beside the menu on the side it opens. */
   room: number
   /** Room across the whole window or clipping container. */
@@ -23,18 +21,12 @@ export interface FlyoutWidthInput {
   minWidth: number
 }
 
-/**
- * The flyout's width, and whether it shows strength bars: only where most rated rows have room for
- * theirs beside a whole name. A longer name then takes its own bars' room.
- */
-export function computeFlyoutWidth(input: FlyoutWidthInput): { width: number; rated: boolean } {
-  const { ratedWidths, plainWidth, room, span, minWidth } = input
-  const most = Math.max(minWidth, Math.min(room, MODEL_PICKER_FLYOUT_MAX_WIDTH_PX))
-  const fitting = ratedWidths.filter((width) => width <= most)
-  const rated = fitting.length > 0 && fitting.length * 2 >= ratedWidths.length
-  const needed = Math.max(minWidth, plainWidth, ...(rated ? ratedWidths : []))
-  const limit = Math.max(most, Math.min(span, plainWidth, MODEL_PICKER_FLYOUT_MAX_OVERLAP_WIDTH_PX))
-  return { width: Math.floor(Math.min(limit, needed)), rated }
+/** The flyout's width: its longest row's, over the menu where there is no room for it beside. */
+export function computeFlyoutWidth(input: FlyoutWidthInput): number {
+  const { rowWidth, room, span, minWidth } = input
+  const beside = Math.min(room, MODEL_PICKER_FLYOUT_MAX_WIDTH_PX)
+  const over = Math.min(span, MODEL_PICKER_FLYOUT_MAX_OVERLAP_WIDTH_PX)
+  return Math.floor(Math.max(minWidth, Math.min(rowWidth, Math.max(beside, over))))
 }
 
 export interface FlyoutVerticalLayoutInput {

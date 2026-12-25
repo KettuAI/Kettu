@@ -20,16 +20,18 @@ function syncedPart(event: HostEvent): { key: string; value: unknown } | null | 
       return {
         key: 'projects',
         value: [
-          event.projectGroups,
-          event.projects.map(({ path, name, icon, scripts, pinnedAt, groupId, archivedAt }) => [
-            path,
-            name,
-            icon,
-            scripts,
-            pinnedAt,
-            groupId,
-            archivedAt,
-          ]),
+          (event.projectGroups ?? []).map(({ id, name, order }) => [id, name, order]),
+          event.projects.map(
+            ({ path, name, icon, scripts, pinnedAt, pinScope, groupId, archivedAt }) => [
+              path,
+              name,
+              icon,
+              scripts,
+              pinScope === 'sidebar' ? undefined : pinnedAt,
+              groupId,
+              archivedAt,
+            ],
+          ),
         ],
       }
     case 'routine.changed': {
@@ -74,6 +76,8 @@ function syncedPart(event: HostEvent): { key: string; value: unknown } | null | 
           bot.notify,
           bot.collab,
           bot.showWorkInProjects,
+          bot.ownTools,
+          bot.installedTools,
           bot.syncMode,
           bot.homeClaimedAt,
           bot.roleHash ?? bot.roleMarkdown,

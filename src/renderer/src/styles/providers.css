@@ -32,7 +32,6 @@
   color: var(--bg-surface);
   font-size: calc(var(--kmp-s, 24px) * 0.38);
   font-weight: var(--weight-semibold);
-  letter-spacing: -0.02em;
   line-height: 1;
 }
 
@@ -472,10 +471,14 @@
   font-size: calc(10.5px * var(--type-scale-caption) * var(--ui-scale));
 }
 
-/* Model menu trigger: muted provider name before model name */
+/* Model menu trigger: the muted source before the model's name, cut before the name is */
 .kmp-prov {
-  color: var(--text-tertiary);
+  flex-shrink: 9999;
+  min-width: 0;
   margin-right: 4px;
+  overflow: hidden;
+  color: var(--text-tertiary);
+  text-overflow: ellipsis;
   white-space: nowrap;
 }
 

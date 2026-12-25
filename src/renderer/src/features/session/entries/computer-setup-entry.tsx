@@ -227,7 +227,7 @@ export const ComputerSetupEntry = memo(function ComputerSetupEntry({
     setError(null)
     try {
       if (step === 'enable') {
-        if (!isWeb && hostId !== null) {
+        if (hostId !== null) {
           await window.kettu.hosts.request(hostId, 'settings.update', {
             patch: { computerUse: { enabled: true } },
           })

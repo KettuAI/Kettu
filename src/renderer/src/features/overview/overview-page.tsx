@@ -98,7 +98,7 @@ import { sendErrorMessage } from '@renderer/lib/send-once'
 import { sendNote } from './send-note'
 import { hostPath } from '@renderer/lib/host-paths'
 import { pageGlide } from '@renderer/lib/row-glide'
-import { isMod, isWeb } from '@renderer/lib/platform'
+import { isMod } from '@renderer/lib/platform'
 import {
   queryProtectedEntryControl,
   queryProtectedOverlayLayers,
@@ -298,9 +298,9 @@ export default function OverviewPage() {
   const recordDoneBlocking = useOverviewUiStore((s) => s.recordDoneBlocking)
   const resetSeq = useViewStore((s) => s.sidebarResetSeq.overview)
 
-  // Effective host filter drops stale remote IDs and ignores filtering on single-host / web.
+  // Effective host filter drops stale remote IDs and ignores filtering with one host.
   const effectiveHostFilter = useMemo(() => {
-    if (!namesHosts || isWeb || rawHostFilter === null) return null
+    if (!namesHosts || rawHostFilter === null) return null
     if (rawHostFilter === THIS_COMPUTER) return THIS_COMPUTER
     return remotes.some((h) => h.id === rawHostFilter) ? rawHostFilter : null
   }, [namesHosts, rawHostFilter, remotes])
@@ -1939,9 +1939,9 @@ export default function OverviewPage() {
     }
   }, [answeredHold, flatVisibleQueue])
 
-  // ---- Host filter dropdown choices (multi-host desktop only) ----
+  // ---- Host filter dropdown choices (with several hosts) ----
   const hostMenuItems = useMemo<MenuItem[]>(() => {
-    if (!namesHosts || isWeb) return []
+    if (!namesHosts) return []
     const current = effectiveHostFilter ?? ALL_HOSTS_MENU
     return [
       {
@@ -2237,7 +2237,7 @@ export default function OverviewPage() {
             <Icon icon={pageIcon('overview')} size={16} />
           </span>
           <h1 className="k-ov-topbar__title">{t('title')}</h1>
-          {namesHosts && !isWeb && hostMenuItems.length > 0 && (
+          {namesHosts && hostMenuItems.length > 0 && (
             <div>
               <Dropdown
                 align="start"

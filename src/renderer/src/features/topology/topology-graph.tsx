@@ -44,6 +44,7 @@ import {
   type PoolNode,
 } from '@shared/remote/topology-relays'
 import { Trans } from '@renderer/components/trans'
+import { isWeb } from '@renderer/lib/platform'
 import { isWindowBlurred, subscribeWindowBlurred } from '@renderer/lib/page-visibility'
 import { DeviceIcon, HostIcon } from '../settings/remote-parts'
 import { kindLabel } from '../settings/remote-text'
@@ -1030,7 +1031,7 @@ function EndNode({
       <span className="topo-node__text">
         <span className="topo-node__name">
           {end.name}
-          {end.self && (center || tile) && (
+          {end.self && !isWeb && (center || tile) && (
             <span className="topo-badge" data-self="">
               {t('remote.topology.thisComputer')}
             </span>

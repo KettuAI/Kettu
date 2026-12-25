@@ -5938,6 +5938,26 @@ describe('Settings › Remote Access Remote Desktop shortcut catalog & locale pa
   })
 })
 
+describe('notifications.subSessions setting (#7346)', () => {
+  it('is off in new and older settings files, survives a reload and goes to the host', async () => {
+    const older = parseSettingsFile({ version: 1, notifications: { turnEnded: true } })
+    expect(older.problems).toEqual([])
+    expect(older.settings.notifications.subSessions).toBe(false)
+
+    const store = await SettingsStore.load(dir)
+    expect(hostSettings(store.get(), 'en').subSessionNotifications).toBe(false)
+    store.update({ notifications: { subSessions: true } })
+    await store.flush()
+    const reloaded = (await SettingsStore.load(dir)).get()
+    expect(hostSettings(reloaded, 'en').subSessionNotifications).toBe(true)
+
+    const part = hostSettingsPart(reloaded)
+    expect(withHostSettings(DEFAULT_SETTINGS, part).notifications.subSessions).toBe(true)
+    delete part.notifications
+    expect(withHostSettings(reloaded, part).notifications.subSessions).toBe(false)
+  })
+})
+
 describe('notifications.botWork setting (#5503)', () => {
   it('defaults to false, validates booleans, persists across reloads, and falls back for legacy files', async () => {
     expect(DEFAULT_SETTINGS.notifications.botWork).toBe(false)
@@ -5975,7 +5995,7 @@ describe('notifications.botWork setting (#5503)', () => {
     })
 
     const part = hostSettingsPart(enabled)
-    expect(part.notifications).toEqual({ botWork: true })
+    expect(part.notifications).toEqual({ subSessions: false, botWork: true })
     expect(withHostSettings(DEFAULT_SETTINGS, part).notifications.botWork).toBe(true)
     expect(withHostSettings(DEFAULT_SETTINGS, part).notifications.turnEnded).toBe(true)
 

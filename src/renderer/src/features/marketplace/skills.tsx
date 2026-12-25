@@ -18,6 +18,7 @@ import {
   UserMultiple02Icon,
 } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
+import { isForChosenBots } from '@shared/bot-tools'
 import { BUILTIN_SKILL_GROUP, type KettuBuiltinGroup } from '@shared/kettu-builtin'
 import type {
   BuiltinSkill,
@@ -63,6 +64,8 @@ import {
   updateManagedSkill,
 } from './actions'
 import { ConfirmDialog, SkillAgentsDialog } from './dialogs'
+import { WhoCanUseMenu } from './bot-access'
+import { useBotRow, useWhoCanUse } from './bots-here'
 import { RemovesList } from './uninstall-parts'
 import { checkInstalledSkillUpdate } from './detail-update-check'
 import { ComputerRail } from './computer-rail'
@@ -432,9 +435,9 @@ function SkillInstructionsSection({ id }: { id: string }) {
   )
 }
 
-/** Right-rail per-agent switch list for an installed skill. */
+/** Who can use an installed skill: every session or chosen Bots, then a switch per agent. */
 function SkillAgentsRailCard({ skill }: { skill: MarketSkill }) {
-  const { t } = useTranslation('marketplace')
+  const { t } = useTranslation(['marketplace', 'bots'])
   const scope = useHostScope()
   const agents = useChoosableAgents()
   const eligible = agents.filter((agent) => agent.skills !== false)
@@ -445,44 +448,50 @@ function SkillAgentsRailCard({ skill }: { skill: MarketSkill }) {
       ? new Intl.ListFormat(currentLocale(), { type: 'conjunction' }).format(summary.excludedNames)
       : ''
 
-  if (eligible.length === 0) return null
+  const chosen = isForChosenBots(skill)
+  if (eligible.length === 0 && !chosen) return null
 
   return (
     <section className="mx-side-group">
-      <h3>{t('redesign.install.whoCanUse')}</h3>
-      <div className="mx-cardlist">
-        {eligible.map((agent) => {
-          const on = isAgentCardPicked(skill.agents, agent.id, eligibleIds)
-          return (
-            <div key={agent.id} className="mx-cardli mx-cardli--center">
-              <span className="mx-cardli__ic" aria-hidden="true">
-                <AgentMark agent={agent.id} size={15} hostId={scope.hostId} dot={null} />
-              </span>
-              <div className="mx-cardli__body">
-                <div className="mx-cardli__title">{agent.name}</div>
-              </div>
-              <div className="mx-cardli__end">
-                <SettingSwitch
-                  label={agent.name}
-                  checked={on}
-                  onChange={() =>
-                    void setSkillAgents(
-                      scope,
-                      skill.id,
-                      toggleAgentCardChoice(skill.agents, agent.id, eligibleIds),
-                    )
-                  }
-                />
-              </div>
-            </div>
-          )
-        })}
-      </div>
-      <p className="mx-side-caption">
-        {summary.allSelected
-          ? t('itemPage.skill.newAgentsGetIt')
-          : t('itemPage.skill.excludedAgentsNote', { agents: excludedText })}
-      </p>
+      <h3>{t('bots:tools.who.label')}</h3>
+      <WhoCanUseMenu kind="skill" item={skill} />
+      {!chosen && (
+        <>
+          <div className="mx-cardlist">
+            {eligible.map((agent) => {
+              const on = isAgentCardPicked(skill.agents, agent.id, eligibleIds)
+              return (
+                <div key={agent.id} className="mx-cardli mx-cardli--center">
+                  <span className="mx-cardli__ic" aria-hidden="true">
+                    <AgentMark agent={agent.id} size={15} hostId={scope.hostId} dot={null} />
+                  </span>
+                  <div className="mx-cardli__body">
+                    <div className="mx-cardli__title">{agent.name}</div>
+                  </div>
+                  <div className="mx-cardli__end">
+                    <SettingSwitch
+                      label={agent.name}
+                      checked={on}
+                      onChange={() =>
+                        void setSkillAgents(
+                          scope,
+                          skill.id,
+                          toggleAgentCardChoice(skill.agents, agent.id, eligibleIds),
+                        )
+                      }
+                    />
+                  </div>
+                </div>
+              )
+            })}
+          </div>
+          <p className="mx-side-caption">
+            {summary.allSelected
+              ? t('itemPage.skill.newAgentsGetIt')
+              : t('itemPage.skill.excludedAgentsNote', { agents: excludedText })}
+          </p>
+        </>
+      )}
     </section>
   )
 }
@@ -719,6 +728,8 @@ function ManagedSkillListing({
       <ItemFactsStrip facts={facts} />
 
       <div className="mx-cols">
+        {kept && <SkillAgentsRailCard skill={kept} />}
+
         <WhatHappensSection items={needs} />
 
         <TryAskingSection prompts={prompts} installed={Boolean(kept)} />
@@ -731,8 +742,6 @@ function ManagedSkillListing({
             foot={<span>{t('skill.howItWorks')}</span>}
           />
         )}
-
-        {kept && <SkillAgentsRailCard skill={kept} />}
 
         {kept?.source === 'local' && (
           <section className="mx-side-group">
@@ -827,19 +836,23 @@ export function KeptSkillControls({
   const agentName = useAgentName()
   const cloudOff = useCloudOffHere()
   const catalogOff = useMarketplaceCatalogOffHere()
+  const botRow = useBotRow('skill', skill)
   const [dialog, setDialog] = useState<'agents' | 'remove' | null>(null)
   const [checkingUpdates, setCheckingUpdates] = useState(false)
   const fromPlugin = isPluginItem(skill.id)
   const pluginOff = usePluginItemOff(skill.id)
   const canPublish =
     !isWeb && !cloudOff && !fromPlugin && skill.source === 'local' && Boolean(skill.origin)
+  const whoCanUse = useWhoCanUse('skill', skill)
   const stateLabel = !skill.on
     ? t('itemPage.state.off')
     : skill.agents === 'all'
       ? t('itemPage.state.onForAllAgents')
-      : skill.agents.length === 1
-        ? t('itemPage.state.onForOneAgent', { agent: agentName(skill.agents[0]!) })
-        : t('itemPage.state.onForAgents', { count: skill.agents.length })
+      : skill.agents.length === 0
+        ? whoCanUse
+        : skill.agents.length === 1
+          ? t('itemPage.state.onForOneAgent', { agent: agentName(skill.agents[0]!) })
+          : t('itemPage.state.onForAgents', { count: skill.agents.length })
   const handleCheckUpdates = async () => {
     if (checkingUpdates) return
     setCheckingUpdates(true)
@@ -939,6 +952,7 @@ export function KeptSkillControls({
                 title: t('get.uninstall.skillFiles'),
                 note: t('get.uninstall.skillFilesNote'),
               },
+              ...botRow,
             ]}
             undoNote={t('get.uninstall.undoNote')}
           />

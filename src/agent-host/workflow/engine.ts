@@ -6,7 +6,7 @@
 import { randomBytes } from 'node:crypto'
 import { realpath, stat } from 'node:fs/promises'
 import path from 'node:path'
-import type { ContinuePausedInfo } from '@shared/agent-host'
+import type { ContinuePausedInfo, SessionPinScope } from '@shared/agent-host'
 import {
   MAX_CHECKED_STEP_PATHS,
   MAX_OUTSIDE_LISTED,
@@ -119,6 +119,7 @@ import { arrowKey, forwardReach, outcomeOf, stepOf } from './graph'
 import { mergeWorkflowOptions } from './host-agents'
 import type { ResolvedWorkflow, WorkflowLibrary } from './library'
 import {
+  applyTaskPinAndArchive,
   TASK_ID,
   type HeldPick,
   type LaneRecord,
@@ -8462,6 +8463,7 @@ export class TaskEngine implements TaskSessionHooks {
     change: {
       title?: string
       pinned?: boolean
+      pinScope?: SessionPinScope
       archived?: boolean
       unread?: boolean
       permissionMode?: WorkflowPermissionMode
@@ -8474,8 +8476,7 @@ export class TaskEngine implements TaskSessionHooks {
         task.titleManuallySet = true
         this.propagateTaskTitle(task)
       }
-      if (change.pinned !== undefined) task.pinnedAt = change.pinned ? this.now() : null
-      if (change.archived !== undefined) task.archivedAt = change.archived ? this.now() : null
+      applyTaskPinAndArchive(task, change, this.now())
       if (change.unread === true) {
         task.unread = true
         task.manualUnread = true
@@ -8486,9 +8487,8 @@ export class TaskEngine implements TaskSessionHooks {
       if (change.permissionMode !== undefined) {
         task.permission = explicitTaskPermission({ permissionMode: change.permissionMode })
       }
-      // Archiving or unarchiving is housekeeping and must not bump the task's real activity time.
       const touchUpdatedAt =
-        change.archived === undefined ||
+        (change.archived === undefined && change.pinned === undefined) ||
         change.title !== undefined ||
         change.permissionMode !== undefined
       this.save(task, { touchUpdatedAt })

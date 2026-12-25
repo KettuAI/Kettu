@@ -255,6 +255,7 @@ function remoteDispatchResult(created: SessionSummary): {
   branch: string | null
   worktree?: boolean
   baseBranch?: string | null
+  missingTools?: string[]
 } {
   const wt = created.worktree
   const worktree =
@@ -269,6 +270,7 @@ function remoteDispatchResult(created: SessionSummary): {
     branch: created.branch,
     ...(worktree !== undefined ? { worktree } : {}),
     ...(baseBranch !== undefined && baseBranch !== null ? { baseBranch } : {}),
+    ...(created.missingBotTools?.length ? { missingTools: created.missingBotTools } : {}),
   }
 }
 
@@ -375,6 +377,8 @@ export async function dispatchRemoteBotSession(params: {
     // Hosts before it ignore it, and their work just has no delivery card.
     ...(useWorktree && call.context ? { botContext: call.context } : {}),
     ...(useWorktree && call.currentBranch ? { currentBranch: true } : {}),
+    // Hosts before it ignore it, and give the session everything they have for all sessions.
+    ...(call.tools ? { botTools: call.tools } : {}),
     ...(call.extraFolder ? { registerProject: false } : {}),
     ...(authorizedRoots !== undefined ? { authorizedRoots } : {}),
     ...(Object.keys(options).length > 0 ? { options } : {}),

@@ -167,6 +167,7 @@
     "choose": "选择"
   },
   "notifications": {
+    "onHost": "{{host}} · {{title}}",
     "stillRunning_other": "本轮已回复，还有 {{count}} 个后台任务 · {{body}}",
     "testTitle": "Kettu",
     "testBody": "通知已打开。这个页面开着时，需要你的智能体会这样找到你。",

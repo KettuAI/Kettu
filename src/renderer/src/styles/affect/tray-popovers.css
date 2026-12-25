@@ -10,7 +10,10 @@
   line-height: calc(20px * var(--ui-scale));
 }
 .kettu-pop.kettu-branch-pop {
-  padding: 14px;
+  width: calc(360px * var(--ui-scale));
+  padding: 0;
+  border-radius: calc(var(--radius) * 11 / 6);
+  background: var(--git-pop-bg);
 }
 .kettu-cache {
   display: flex;
@@ -117,7 +120,6 @@
 .kettu-speed__big strong {
   font-size: calc(28px * var(--type-scale-display) * var(--ui-scale));
   font-weight: var(--weight-semibold);
-  letter-spacing: -0.02em;
   color: var(--composer-ink);
 }
 .kettu-speed__big em {
@@ -347,6 +349,10 @@
   min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
+}
+.kettu-ctx__effort {
+  margin-left: calc(4px * var(--spacing-scale));
+  opacity: 0.72;
 }
 .kettu-ctx__model-icon {
   display: grid;

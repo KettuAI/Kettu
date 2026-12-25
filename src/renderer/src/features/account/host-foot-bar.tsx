@@ -13,10 +13,10 @@ import {
   waitingElsewhere,
   type HostActivity,
 } from '@renderer/features/sidebar/host-activity'
-import { useThisDeviceText } from '@renderer/features/sidebar/this-device'
 import { HostStateText } from '@renderer/features/sidebar/host-groups'
+import { HostRoute } from '@renderer/features/sidebar/host-where'
 import { attachGlideFill, supportsFineHover } from '@renderer/lib/glide-fill'
-import { hostPlatform, isMod, isWeb } from '@renderer/lib/platform'
+import { hostPlatform, isMod } from '@renderer/lib/platform'
 import { useNow } from '@renderer/lib/use-now'
 import { switchHost } from '@renderer/stores/host-switch'
 import { shownHosts, useHostsStore, useOtherHosts, type OtherHost } from '@renderer/stores/hosts'
@@ -43,7 +43,7 @@ function choose(choice: string | null, hosts: readonly OtherHost[]): void {
  */
 export function HostFootBar() {
   const hosts = useOtherHosts()
-  if (isWeb || hosts.length === 0) return null
+  if (hosts.length === 0) return null
   return <FootBar hosts={hosts} />
 }
 
@@ -52,7 +52,6 @@ function FootBar({ hosts }: { hosts: OtherHost[] }) {
   const filter = useViewStore((s) => s.hostFilter)
   const workspaces = useSettingsStore((s) => s.settings.hostWorkspaces)
   const selfName = useThisComputerName()
-  const thisDevice = useThisDeviceText()
   const [open, setOpen] = useState(false)
   const trigger = useRef<HTMLButtonElement>(null)
   const activity = useHostActivity()
@@ -74,15 +73,13 @@ function FootBar({ hosts }: { hosts: OtherHost[] }) {
 
   const onlyOne = shownHosts(hosts, filter, [], workspaces).length === 1
 
-  const status = state.selectedWorkspace
-    ? t('hostBar.count', { count: state.workspaceMemberNames.length })
-    : state.isAllSelected
-      ? t('hostBar.count', { count: hosts.length + 1 })
-      : state.isOnlineSelected
-        ? null
-        : state.selectedRemote
-          ? null
-          : thisDevice
+  const status = state.selectedWorkspace ? (
+    t('hostBar.count', { count: state.workspaceMemberNames.length })
+  ) : state.isAllSelected ? (
+    t('hostBar.count', { count: hosts.length + 1 })
+  ) : state.isOnlineSelected ? null : state.selectedRemote ? null : (
+    <HostRoute hostId={null} />
+  )
   const label = aggregate
     ? t('hostBar.labelAll', { name: state.name })
     : t('hostBar.labelOne', { name: state.name })
@@ -212,7 +209,6 @@ function HostMenu({
   const { t } = useTranslation('sidebar')
   const { t: ts } = useTranslation('settings')
   const selfName = useThisComputerName()
-  const thisDevice = useThisDeviceText()
   const workspaces = useSettingsStore((s) => s.settings.hostWorkspaces)
   const relayNodes = useHostsStore((s) => s.status?.relayNodes ?? null)
   const now = useNow()
@@ -273,7 +269,7 @@ function HostMenu({
           key="self"
           icon={<HostIcon platform={hostPlatform()} className="size-3.5 shrink-0" />}
           name={selfName}
-          end={acts(null) ?? thisDevice}
+          end={acts(null) ?? <HostRoute hostId={null} />}
           checked={entry.checked}
           onSelect={pick(THIS_COMPUTER)}
         />,

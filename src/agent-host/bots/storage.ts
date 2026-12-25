@@ -96,6 +96,7 @@ import {
   type BotWorkspaceList,
   type DeviceBotWorkspaceFileContent,
 } from '@shared/bots'
+import { storedBotTools } from '@shared/bot-tools'
 import { isRequestCause } from '@shared/bot-webhook-answers'
 import { botChatCursor, botPageOf } from '@shared/bot-paging'
 import { startsWithSvg } from '@shared/leading-markup'
@@ -105,8 +106,9 @@ import {
   grantsFromAuthorizedHosts,
   normalizeBotGrants,
 } from '@shared/bot-grants'
-import { isAgentId } from '@shared/agents'
+import { isAgentId, isExternalAgent } from '@shared/agents'
 import { parseBotDelivery } from '@shared/bot-delivery'
+import { parseExternalAccount } from '@shared/external-bots'
 import { isBotChannelReplyLength, type BotChannelReplyLength } from '@shared/plugin-bot-channels'
 import { isWorkflowPermissionMode } from '@shared/permission-modes'
 import type { Platform } from '@shared/platform'
@@ -268,6 +270,8 @@ export interface BotHandoffRecord {
    * through the tools; absent when the Bot's main chat answers it, as for the user's `@handle`.
    */
   requestId?: string
+  /** The session of the external Bot's chat the job was sent in, whose answer settles it. */
+  chatSessionId?: string
   createdAt: number
   updatedAt: number
 }
@@ -1303,6 +1307,8 @@ function parseBotJson(raw: unknown): Bot | null {
     typeof o.mainSessionId === 'string' && o.mainSessionId.length > 0 ? o.mainSessionId : null
   const defaultChatId =
     typeof o.defaultChatId === 'string' && o.defaultChatId.length > 0 ? o.defaultChatId : undefined
+  const external = isExternalAgent(o.agentId) ? parseExternalAccount(o.external) : null
+  if (isExternalAgent(o.agentId) !== (external !== null)) return null
   const chats = normalizeBotChats(o.chats, { mainSessionId, defaultChatId, createdAt })
   const resolvedDefault = botDefaultChat({ chats, mainSessionId, defaultChatId, createdAt })
   return settleBotGrantHolds({
@@ -1313,6 +1319,7 @@ function parseBotJson(raw: unknown): Bot | null {
     ...(o.descriptionCleared === true ? { descriptionCleared: true } : {}),
     avatar,
     agentId: o.agentId,
+    ...(external ? { external } : {}),
     model: typeof o.model === 'string' && o.model.length > 0 ? o.model : null,
     effort: typeof o.effort === 'string' && o.effort.length > 0 ? o.effort : null,
     grants,
@@ -1331,6 +1338,7 @@ function parseBotJson(raw: unknown): Bot | null {
     ...(isDefaultBotCollab(collab) ? {} : { collab }),
     // Kept only when explicitly turned on so new and legacy Bots default to `bot_private`.
     ...(o.showWorkInProjects === true ? { showWorkInProjects: true } : {}),
+    ...storedBotTools(o),
     // Kept only when non-default (`replica`), so absent defaults to `single_host`.
     ...(syncMode === 'replica' ? { syncMode } : {}),
     ...(homeClaimedAt !== undefined ? { homeClaimedAt } : {}),
@@ -1458,6 +1466,9 @@ function parseRequest(raw: unknown): BotRequest | null {
     targetPlatform: platform,
     projectPath: o.projectPath,
     projectName: o.projectName,
+    ...(Array.isArray(o.missingTools) && o.missingTools.every((item) => typeof item === 'string')
+      ? { missingTools: o.missingTools }
+      : {}),
     ...(o.extraFolder === true ? { extraFolder: true } : {}),
     ...(isBotFolderAccess(o.folderAccess) ? { folderAccess: o.folderAccess } : {}),
     ...(Array.isArray(o.authorizedRoots) &&
@@ -1731,6 +1742,9 @@ function parseHandoff(raw: unknown): BotHandoffRecord | null {
     ...(typeof o.requestId === 'string' && o.requestId.length > 0
       ? { requestId: o.requestId }
       : {}),
+    ...(typeof o.chatSessionId === 'string' && o.chatSessionId.length > 0
+      ? { chatSessionId: o.chatSessionId }
+      : {}),
     createdAt,
     updatedAt,
   }
@@ -1783,6 +1797,7 @@ function parseHandoffView(raw: unknown): BotHandoffView | null {
     status: o.status === 'running' ? 'failed' : o.status,
     createdAt: o.createdAt,
     endedAt: typeof o.endedAt === 'number' && Number.isFinite(o.endedAt) ? o.endedAt : null,
+    ...(typeof o.chatId === 'string' && o.chatId.length > 0 ? { chatId: o.chatId } : {}),
   }
 }
 

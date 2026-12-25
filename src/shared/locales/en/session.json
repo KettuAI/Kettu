@@ -829,19 +829,17 @@
     "triggerChild": "{{title}} ({{count}} sessions in group)",
     "triggerParent_one": "{{count}} sub-session in this group",
     "triggerParent_other": "{{count}} sub-sessions in this group",
-    "triggerParentActive_one": "{{status}} ({{count}} sub-session in this group)",
-    "triggerParentActive_other": "{{status}} ({{count}} sub-sessions in this group)",
     "subSessionCount_one": "{{count}} sub-session",
     "subSessionCount_other": "{{count}} sub-sessions",
     "subagentCount_one": "{{count}} sub-agent",
     "subagentCount_other": "{{count}} sub-agents",
-    "memberCount_one": "{{count}} session",
-    "memberCount_other": "{{count}} sessions",
     "parentBadge": "Parent",
     "currentBadge": "Current",
     "activity": {
       "waiting": "{{count}} waiting",
       "running": "{{count}} running",
+      "subagentsRunning_one": "{{count}} sub-agent running",
+      "subagentsRunning_other": "{{count}} sub-agents running",
       "active": "{{count}} active",
       "background": "{{count}} in background",
       "error": "{{count}} failed"
@@ -890,6 +888,8 @@
       "unavailableShort": "No data",
       "noTokensShort": "No tokens",
       "noCostShort": "No cost",
+      "contextShort": "{{percent}}% context",
+      "rowContext": "Context: {{used}} of {{size}} tokens",
       "tokensUnavailable": "Tokens unavailable",
       "costUnavailable": "Cost unavailable",
       "rowCostEstimated": "{{cost}} (estimated from built-in price list)",
@@ -1188,8 +1188,8 @@
     "undone": "Undone",
     "alreadyUndone": "This turn’s file changes were already undone",
     "undoBusy": "Wait until the session finishes running to undo",
-    "review": "Review",
-    "reviewRepo": "Review changes in {{repo}}",
+    "review": "View diff",
+    "reviewRepo": "View diff in {{repo}}",
     "commit": "Commit and open PR",
     "commitShort": "Commit",
     "commitRepo": "Commit changes in {{repo}}",
@@ -3765,6 +3765,23 @@
     "toast": {
       "switchModelPrefilled": "Switched to Coordinator and prefilled model switch request for @{{name}} — review and send",
       "killPrefilled": "Switched to Coordinator and prefilled safe removal request for @{{name}} — review and send"
+    }
+  },
+  "external": {
+    "said": "You wrote this in the {{name}} app",
+    "proactive": "{{name}} wrote on its own",
+    "handed": "Handed over by {{name}}",
+    "handedSession": "Handed over by \"{{title}}\"",
+    "asks": "{{name}} needs your approval",
+    "answerThere": {
+      "muse": "Answer in Muse",
+      "cue": "Answer in Manus",
+      "dots": "Answer in ChatGPT"
+    },
+    "subtask": {
+      "running": "Subtask running",
+      "success": "Subtask finished",
+      "error": "Subtask failed"
     }
   }
 }

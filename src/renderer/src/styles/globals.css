@@ -15,6 +15,7 @@
 @import './session.css';
 @import './control.css';
 @import './composer-tray.css';
+@import './git.css';
 @import './providers.css';
 @import './genui.css';
 @import './decision.css';
@@ -1172,7 +1173,7 @@ span[data-slot='spinner'] {
     margin-bottom: 0;
   }
   /* Media a block's file references name, under it (markdown-impl.tsx). Its captions and
-     buttons are interface, so they stay Inter. */
+     buttons are interface, so they keep its face. */
   & :where([data-media-block]) {
     margin: 0 0 0.75em;
     font-family: var(--font-sans);
@@ -1198,7 +1199,6 @@ span[data-slot='spinner'] {
     font-size: calc(var(--type-ratio-h1) * 1em);
     font-weight: var(--weight-bold);
     line-height: var(--line-height-tight);
-    letter-spacing: -0.012em;
   }
   & [data-streamdown='heading-2'] {
     margin: 1.3333em 0 0.4848em;
@@ -1936,7 +1936,7 @@ span[data-slot='spinner'] {
   font-style: italic;
 }
 
-/* Tool output inside a card: what a tool returned, not the agent's writing, so Inter. */
+/* Tool output inside a card: what a tool returned, not the agent's writing, so the interface face. */
 .markdown-compact {
   font-family: var(--font-sans);
   font-size: var(--ui-size);
@@ -2778,13 +2778,7 @@ body > div[id^='dkettu-mermaid-'] {
   --diffs-bg-separator-override: var(--diff-separator-bg);
 }
 
-/* Compact line height for inline working-tree previews inside the Git changes list. */
-.git-inline-diff {
-  --diffs-line-height: var(--code-line-height);
-  font-variant-ligatures: var(--code-ligatures);
-}
-
-/* The Files pane keeps theme tints; lines picked to mention take the selection's fox tint. */
+/* The Files pane keeps theme tints; selected diff lines take a focus-derived blue tint. */
 .files-diff {
   --diffs-light-bg: var(--diff-bg);
   --diffs-dark-bg: var(--diff-bg);
@@ -2804,14 +2798,16 @@ body > div[id^='dkettu-mermaid-'] {
   --diffs-bg-selection-number-override: var(--diff-selection-bg);
   --diffs-bg-separator-override: var(--diff-separator-bg);
   --diffs-header-font-family: var(--font-mono);
-  --diffs-line-height: calc(21px + var(--code-line-height-offset));
+  --diffs-line-height: var(--code-line-height);
   /* A changed line's tint runs from the numbers into the code without a seam. */
   --diffs-gap-style: none;
   font-variant-ligatures: var(--code-ligatures);
 }
-.files-diff-hunk {
-  font-size: var(--code-size);
-  line-height: calc(21px + var(--code-line-height-offset));
+/* A deleted file is gray as a whole. */
+.files-diff--deleted {
+  --diffs-deletion-color-override: var(--syntax-comment);
+  --diffs-bg-deletion-override: var(--diff-gone);
+  --diffs-bg-deletion-number-override: var(--diff-gone);
 }
 
 /* Restrained plain-Markdown fallback typography inside the in-app Release Notes modal. */
