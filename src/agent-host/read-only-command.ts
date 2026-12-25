@@ -95,12 +95,16 @@ function readSteps(command: string): Word[][] | null {
     } else if (c === '*' || c === '?' || c === '[') {
       add(c, true)
     } else if (c === '{') {
-      // `{}` and `HEAD@{1}` are literal, while a comma or a range would make words of its own.
+      // Only `{}` and `@{...}` (git reflog/upstream syntax) stay literal outside quotes.
       const close = text.indexOf('}', i)
       const inside = close === -1 ? null : text.slice(i + 1, close)
-      if (inside === null || !/^[\w-]*$/.test(inside)) return null
+      const current = word as Word | null
+      const isGitAt = current !== null && current.text.endsWith('@')
+      if (inside === null || !/^[\w-]*$/.test(inside) || (inside !== '' && !isGitAt)) return null
       add(`{${inside}}`)
       i = close
+    } else if (c === '~' && next === '[') {
+      return null
     } else if (c === '$' && next !== '"' && literalDollar(next)) {
       // Before a quote it would open a translated string, whose text comes without the `$`.
       add(c)
@@ -305,12 +309,12 @@ const DOCKER_READS = /^(?:ps|images|logs|inspect|version|info|top|stats|port|his
 
 /** Whether a program with options that write is used without them. */
 function programReads(program: string, args: readonly string[], globbed: boolean): boolean {
+  // Reject any unquoted wildcard expansion on option-checked programs.
+  if (globbed) return false
   if (args.length === 1 && VERSIONED.has(program) && /^(?:--version|-[vV])$/.test(args[0]!)) {
     return true
   }
   if (program === 'command') return args[0] === '-v' || args[0] === '-V'
-  // A glob may match a file named like an option, which only matters where one writes.
-  if (globbed) return false
   switch (program) {
     case 'rg':
       return !args.some((arg) => /^--(?:pre|hostname-bin)(?:=|$)/.test(arg))
@@ -359,7 +363,7 @@ const PLAIN_SETTING = /^(?:LC_ALL|LANG|TZ|NO_COLOR|FORCE_COLOR|COLUMNS)=|^(?:GIT
 
 function stepReads(words: readonly Word[]): boolean {
   let at = 0
-  while (at < words.length && PLAIN_SETTING.test(words[at]!.text)) at++
+  while (at < words.length && !words[at]!.glob && PLAIN_SETTING.test(words[at]!.text)) at++
   const [first, ...rest] = words.slice(at)
   if (!first || first.glob) return false
   const program = first.text.replace(PROGRAM_FOLDER, '')
@@ -372,7 +376,7 @@ function stepReads(words: readonly Word[]): boolean {
   return programReads(
     program,
     args,
-    rest.some((word) => word.glob && /^[*?[]/.test(word.text)),
+    rest.some((word) => word.glob),
   )
 }
 
@@ -380,12 +384,35 @@ function stepReads(words: readonly Word[]): boolean {
 function xargsReads(words: readonly Word[]): boolean {
   let at = 0
   for (; at < words.length && isOption(words[at]!.text); at++) {
+    if (words[at]!.glob) return false
     const option = words[at]!.text
-    if (/^-(?:[nPLI]|-max-args|-max-procs)$/.test(option)) at++
-    else if (!/^-(?:0|r|t|0r|r0|[nPL]\d+|I\S+|-null|-no-run-if-empty)$/.test(option)) return false
+    if (/^-(?:[nPLI]|-max-args|-max-procs)$/.test(option)) {
+      at++
+      if (at >= words.length || words[at]!.glob) return false
+    } else if (!/^-(?:0|r|t|0r|r0|[nPL]\d+|I\S+|-null|-no-run-if-empty)$/.test(option)) {
+      return false
+    }
   }
   const program = words[at]
   return program !== undefined && !program.glob && READS.has(program.text)
+}
+
+/** Whether a PowerShell command contains an unquoted `@` at the start of a word. */
+function hasPowerShellSplat(command: string): boolean {
+  let quote: "'" | '"' | null = null
+  for (let i = 0; i < command.length; i++) {
+    const c = command[i]!
+    if (quote !== null) {
+      if (c === quote) quote = null
+      continue
+    }
+    if (c === "'" || c === '"') {
+      quote = c
+      continue
+    }
+    if (c === '@' && (i === 0 || /[\s;|&]/.test(command[i - 1]!))) return true
+  }
+  return false
 }
 
 const POWERSHELL_READS = new Set(
@@ -400,9 +427,11 @@ const POWERSHELL_READS = new Set(
 /** Whether running `command` as written changes nothing: it only reads files, git or the web. */
 export function readOnlyCommand(command: string, shell: Shell = 'posix'): boolean {
   if (shell === 'powershell') {
+    if (hasPowerShellSplat(command)) return false
     const steps = commandSteps(command, shell)
     return (
       steps?.every(([program = '', ...args]) => {
+        if (args.includes('--%')) return false
         const name = program.toLowerCase()
         return POWERSHELL_READS.has(name) || programReads(name, args, false)
       }) ?? false
