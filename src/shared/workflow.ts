@@ -934,7 +934,10 @@ export interface TaskSummary {
   from?: { sessionId: string } | null
 }
 
-/** A remote step session whose stop failed while offline and waits to be retried on reconnect. */
+/** Why a remote workflow step stop could not complete yet. */
+export type PendingRemoteStopReason = 'offline' | 'failed'
+
+/** A remote step session whose stop failed and waits to be retried. */
 export interface PendingRemoteStop {
   hostId: string
   hostName: string | null
@@ -942,6 +945,18 @@ export interface PendingRemoteStop {
   roundId: string
   stepId: string
   since: number
+  /** Why the stop failed; omitted on records stored before this field (treated as `'offline'`). */
+  reason?: PendingRemoteStopReason
+  /** Remote `turnStartedAt` (remote host clock) of the step's active turn when known. */
+  turnStartedAt?: number | null
+  /** Latest remote `userTurnAt` (remote host clock) observed while this step ran. */
+  userTurnAt?: number | null
+}
+
+function isOptionalNullableFinite(value: unknown): boolean {
+  return (
+    value === undefined || value === null || (typeof value === 'number' && Number.isFinite(value))
+  )
 }
 
 export function isPendingRemoteStop(value: unknown): value is PendingRemoteStop {
@@ -958,7 +973,10 @@ export function isPendingRemoteStop(value: unknown): value is PendingRemoteStop 
     typeof o.stepId === 'string' &&
     o.stepId.length > 0 &&
     typeof o.since === 'number' &&
-    Number.isFinite(o.since)
+    Number.isFinite(o.since) &&
+    (o.reason === undefined || o.reason === 'offline' || o.reason === 'failed') &&
+    isOptionalNullableFinite(o.turnStartedAt) &&
+    isOptionalNullableFinite(o.userTurnAt)
   )
 }
 

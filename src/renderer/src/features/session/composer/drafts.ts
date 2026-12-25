@@ -373,6 +373,72 @@ export function hasMessage(
   )
 }
 
+interface UndoInlineRefs {
+  quotes: DraftQuote[]
+  sessionMentions: SessionMentionRef[]
+  modelMentions: ModelMentionRef[]
+}
+
+// In-memory retention of inline chip records per draft so undoing a deletion even after a flush
+// that emptied the draft (and removed it from memory/storage) restores its metadata for persistence.
+const undoInlineRefs = new Map<string, UndoInlineRefs>()
+
+function rememberUndoRefs(sessionId: string, draft: Draft): void {
+  if (
+    draft.quotes.length === 0 &&
+    draft.sessionMentions.length === 0 &&
+    draft.modelMentions.length === 0
+  ) {
+    return
+  }
+  const entry = undoInlineRefs.get(sessionId) ?? {
+    quotes: [],
+    sessionMentions: [],
+    modelMentions: [],
+  }
+  if (draft.quotes.length > 0) entry.quotes = draft.quotes
+  if (draft.sessionMentions.length > 0) entry.sessionMentions = draft.sessionMentions
+  if (draft.modelMentions.length > 0) entry.modelMentions = draft.modelMentions
+  undoInlineRefs.set(sessionId, entry)
+}
+
+function setUndoRefKind<K extends keyof UndoInlineRefs>(
+  sessionId: string,
+  kind: K,
+  items: UndoInlineRefs[K],
+): void {
+  const existing = undoInlineRefs.get(sessionId)
+  if (items.length === 0) {
+    if (!existing) return
+    existing[kind] = [] as UndoInlineRefs[K]
+    if (
+      existing.quotes.length === 0 &&
+      existing.sessionMentions.length === 0 &&
+      existing.modelMentions.length === 0
+    ) {
+      undoInlineRefs.delete(sessionId)
+    }
+    return
+  }
+  const entry = existing ?? { quotes: [], sessionMentions: [], modelMentions: [] }
+  entry[kind] = items
+  undoInlineRefs.set(sessionId, entry)
+}
+
+function restoreMissingRefs<T extends { id: string }>(
+  current: T[],
+  retained: readonly T[] | undefined,
+  text: string,
+  tokenPrefix: string,
+): T[] {
+  if (!retained || retained.length === 0 || !text.includes(tokenPrefix)) return current
+  const have = new Set(current.map((item) => item.id))
+  const restored = retained.filter(
+    (item) => !have.has(item.id) && text.includes(`${tokenPrefix}${item.id}]]`),
+  )
+  return restored.length > 0 ? [...current, ...restored] : current
+}
+
 function write(sessionId: string, draft: Draft): void {
   store.write(sessionId, draft)
 }
@@ -380,7 +446,23 @@ function write(sessionId: string, draft: Draft): void {
 export function writeDraft(sessionId: string, text: string): void {
   const next = normalizeLineBreaks(text)
   noteDraftText(sessionId, next)
-  write(sessionId, { ...read(sessionId), text: next })
+  const current = read(sessionId)
+  rememberUndoRefs(sessionId, current)
+  const retained = undoInlineRefs.get(sessionId)
+  const quotes = restoreMissingRefs(current.quotes, retained?.quotes, next, '[[quote:')
+  const sessionMentions = restoreMissingRefs(
+    current.sessionMentions,
+    retained?.sessionMentions,
+    next,
+    '[[session:',
+  )
+  const modelMentions = restoreMissingRefs(
+    current.modelMentions,
+    retained?.modelMentions,
+    next,
+    '[[model:',
+  )
+  write(sessionId, { ...current, text: next, quotes, sessionMentions, modelMentions })
 }
 
 export function writeDraftAttachments(sessionId: string, attachments: SavedAttachment[]): void {
@@ -396,6 +478,7 @@ export function writeDraftMentions(sessionId: string, mentions: PluginMentionRef
 }
 
 export function writeDraftQuotes(sessionId: string, quotes: DraftQuote[]): void {
+  setUndoRefKind(sessionId, 'quotes', quotes)
   write(sessionId, { ...read(sessionId), quotes })
 }
 
@@ -403,10 +486,12 @@ export function writeDraftSessionMentions(
   sessionId: string,
   sessionMentions: SessionMentionRef[],
 ): void {
+  setUndoRefKind(sessionId, 'sessionMentions', sessionMentions)
   write(sessionId, { ...read(sessionId), sessionMentions })
 }
 
 export function writeDraftModelMentions(sessionId: string, modelMentions: ModelMentionRef[]): void {
+  setUndoRefKind(sessionId, 'modelMentions', modelMentions)
   write(sessionId, { ...read(sessionId), modelMentions })
 }
 
@@ -592,6 +677,7 @@ export function pruneCardDrafts(sessionId: string, activeKeys: ReadonlySet<strin
 /** Clears both composer and interactive card drafts (including secrets) when a session is deleted. */
 export function clearSessionDrafts(sessionId: string): void {
   noteDraftText(sessionId, '')
+  undoInlineRefs.delete(sessionId)
   secretCardTexts.delete(sessionId)
   store.clear(sessionId)
 }
@@ -616,6 +702,7 @@ export function draftedSessions(): string[] {
 
 export function clearDraft(sessionId: string): void {
   noteDraftText(sessionId, '')
+  undoInlineRefs.delete(sessionId)
   const current = read(sessionId)
   if (Object.keys(current.cards).length > 0) {
     write(sessionId, { ...EMPTY, cards: current.cards })

@@ -185,7 +185,7 @@ import {
   stepTargetSpecs,
 } from './remote'
 import { beginLaunch, launchUnanswered, startMissed } from './remote-launch'
-import { RemoteStopManager } from './remote-stops'
+import { noteRemoteTurn, RemoteStopManager, resetRemoteTurnForSend } from './remote-stops'
 import { checkRoleUses, missingRolesText, type RoleHost, type RoleUse } from './role-check'
 import {
   isMultiRepoWorktree,
@@ -327,6 +327,8 @@ export interface TaskRemoteBridge {
   targetsTimeoutMs?: number
   /** Optional timeout override (ms) for other remote step bridge calls. */
   callTimeoutMs?: number
+  /** Optional timed retry schedule (ms) for connected-but-failing deferred remote stops. */
+  stopRetryDelaysMs?: readonly number[]
 }
 
 /** A step of a task as its start and its end are told: no note, report or text of the task. */
@@ -1040,6 +1042,7 @@ export class TaskEngine implements TaskSessionHooks {
       syncRemoteEvents: () => this.syncRemoteEvents(),
       callRemote: (call, ms) => this.callRemote(call, ms),
       timeoutMs: () => this.remoteCallTimeoutMs(),
+      ...(deps.remote?.stopRetryDelaysMs ? { retryDelaysMs: deps.remote.stopRetryDelaysMs } : {}),
       log: (level, message) => deps.log(level, message),
     })
     this.now = deps.now ?? Date.now
@@ -1217,6 +1220,7 @@ export class TaskEngine implements TaskSessionHooks {
     this.timer = null
     if (this.breakerTimer) clearTimeout(this.breakerTimer)
     this.breakerTimer = null
+    this.remoteStops.close()
     for (const handle of this.deferredChecks) clearImmediate(handle)
     this.deferredChecks.clear()
     this.remoteRuntime.clear()
@@ -4820,7 +4824,8 @@ export class TaskEngine implements TaskSessionHooks {
         if (active) {
           rt.sawActive = true
           const answered = !stillAsks(round, summary) && takeAnswer(round)
-          if (answered || round.awaitingUser) {
+          const turned = noteRemoteTurn(round, summary)
+          if (answered || round.awaitingUser || turned) {
             delete round.awaitingUser
             this.save(task)
           }
@@ -4951,6 +4956,7 @@ export class TaskEngine implements TaskSessionHooks {
             if (again) baseLastTurnAt = again.baseLastTurnAt
             const { asked, requestId } = beginLaunch(round, again, sessionId, baseLastTurnAt)
             if (sessionId) this.remoteStops.clear(task, hostId, sessionId)
+            noteRemoteTurn(round, data.summary, { resetTurn: true })
             this.save(task)
             const own = !task.rounds.some(
               (r) => r !== round && r.hostId === hostId && r.sessionId === sessionId,
@@ -5082,6 +5088,7 @@ export class TaskEngine implements TaskSessionHooks {
           if (sessionId) {
             if (taskPresent && round.state === 'stopped' && round.sessionId === null) {
               round.sessionId = sessionId
+              if (createdSummary) noteRemoteTurn(round, createdSummary)
               this.save(task)
             }
             void this.remoteStops.stopNow(task, round, hostId, sessionId)
@@ -5113,6 +5120,7 @@ export class TaskEngine implements TaskSessionHooks {
         if (createdSummary?.projectPath) {
           round.projectPath = createdSummary.projectPath
         }
+        noteRemoteTurn(round, createdSummary ?? resumed)
         this.byRemoteSession.set(remoteSessionKey(hostId, sessionId!), {
           taskId: task.id,
           roundId: round.id,
@@ -5364,6 +5372,7 @@ export class TaskEngine implements TaskSessionHooks {
           changed = true
         }
         if (!asking && !stillAsks(found.round, summary) && takeAnswer(found.round)) changed = true
+        if (active && noteRemoteTurn(found.round, summary)) changed = true
         if (changed) {
           this.save(found.task)
           this.syncRemoteEvents()
@@ -5560,6 +5569,13 @@ export class TaskEngine implements TaskSessionHooks {
   private resetRemoteRuntimeForSend(roundId: string, baseLastTurnAt?: number | null): number {
     const prev = this.remoteRuntime.get(roundId)
     const sendToken = ++this.nextRemoteSendToken
+    for (const task of this.tasks.values()) {
+      const round = task.rounds.find((r) => r.id === roundId)
+      if (round) {
+        resetRemoteTurnForSend(round)
+        break
+      }
+    }
     this.remoteRuntime.set(roundId, {
       sawActive: false,
       baseLastTurnAt:

@@ -754,6 +754,26 @@ describe('createDebouncedDraftStore (reactive drafts.ts tracking)', () => {
     expect(store.draftedIds().has('s-err')).toBe(true)
     expect(store.read('s-err').text).toBe('hi')
   })
+
+  it('keeps unpruned inline refs in memory across flush so undoing a deletion persists them again', () => {
+    vi.useFakeTimers()
+    const storage = createMemoryStorage()
+    const store = createTestStore(storage)
+
+    store.write('s-undo', { ...EMPTY_DRAFT, text: 'Explain [[quote:q1]] ', quotes: ['q1'] })
+    vi.advanceTimersByTime(350)
+    expect(JSON.parse(storage.data.get('draft:s-undo')!).quotes).toEqual(['q1'])
+
+    // Deleting the token prunes it from storage on flush, while memory keeps it for undo.
+    store.write('s-undo', { ...store.read('s-undo'), text: 'Explain' })
+    vi.advanceTimersByTime(350)
+    expect(JSON.parse(storage.data.get('draft:s-undo')!).quotes).toEqual([])
+
+    // Undoing restores the token; the next flush persists the quote again.
+    store.write('s-undo', { ...store.read('s-undo'), text: 'Explain [[quote:q1]] ' })
+    vi.advanceTimersByTime(350)
+    expect(JSON.parse(storage.data.get('draft:s-undo')!).quotes).toEqual(['q1'])
+  })
 })
 
 describe('prioritizeDraftRows', () => {

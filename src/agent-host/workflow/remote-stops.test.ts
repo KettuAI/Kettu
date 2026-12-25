@@ -65,6 +65,7 @@ async function createRemoteHarness(options: {
   workflow?: string
   stored?: TaskRecord[]
   now?: () => number
+  stopRetryDelaysMs?: readonly number[]
   onRemoteCall: (call: HostBridgeCall) => Promise<HostBridgeAnswer> | HostBridgeAnswer
 }) {
   const dir = mkdtempSync(path.join(os.tmpdir(), 'kettu-remote-stops-'))
@@ -141,6 +142,7 @@ async function createRemoteHarness(options: {
       onEventsNeeded: (needed) => {
         eventsNeeded.push(needed)
       },
+      ...(options.stopRetryDelaysMs ? { stopRetryDelaysMs: options.stopRetryDelaysMs } : {}),
     },
     log: (level, message) => {
       logs.push({ level, message })
@@ -438,5 +440,374 @@ describe('deferred remote stop retry on reconnect and restart (#11114)', () => {
     h.engine.onRemoteEvent({ kind: 'host_online', hostId: HOST, hostName: 'mac-mini' })
     await h.settle()
     expect(stopCalls).toEqual(['remote-cb'])
+  })
+
+  it('retries connected-but-failing stops on a backoff schedule and falls back to host_online once exhausted', async () => {
+    let taskOriginId = ''
+    let stopAttempts = 0
+    let failUntil = 3 // 1st: initial timeout; 2nd: retry 1 failed; 3rd: retry 2 succeeds
+    const retryTimestamps: number[] = []
+
+    const h = await createRemoteHarness({
+      stopRetryDelaysMs: [25, 40, 80],
+      onRemoteCall: (call) => {
+        if (call.kind === 'list_targets') return targetAnswer(true)
+        if (call.kind === 'list_agents') return { ok: true, data: { agents: [], roles: [] } }
+        if (call.kind === 'create_session') {
+          taskOriginId = call.params.remoteStartedBy?.sessionId ?? ''
+          return {
+            ok: true,
+            data: {
+              id: 'remote-timeout',
+              status: 'running',
+              projectPath: '/remote/repo',
+              turnStartedAt: 5_000,
+              userTurnAt: null,
+            },
+          }
+        }
+        if (call.kind === 'inspect_session') {
+          return inspectAnswer(call.sessionId, {
+            remoteStartedBy: { hostId: SELF_HOST, hostName: 'Local Mac', sessionId: taskOriginId },
+            summaryExtra: { status: 'running', turnStartedAt: 5_000, userTurnAt: null },
+          })
+        }
+        if (call.kind === 'stop_session') {
+          stopAttempts++
+          retryTimestamps.push(Date.now())
+          if (stopAttempts === 1) {
+            return {
+              ok: false,
+              code: 'offline',
+              remoteCode: 'timeout',
+              message: 'Timed out after 15000 ms.',
+            }
+          }
+          if (stopAttempts < failUntil) {
+            return { ok: false, code: 'failed', message: 'Temporary remote error' }
+          }
+          return { ok: true, data: { stopped: true } }
+        }
+        return { ok: true, data: null }
+      },
+    })
+
+    const task = await h.engine.start({
+      projectPath: '/local/repo',
+      workflowId: h.workflowId,
+      text: 'Connected timeout retry',
+      agentId: 'claude-code',
+      options: { model: 'opus' },
+    })
+    await h.settle()
+
+    // Cancel while connected -> initial stop times out -> marked reason: 'failed' (not 'offline').
+    await h.engine.cancel(task.id)
+    await new Promise((resolve) => setTimeout(resolve, 10))
+    expect(stopAttempts).toBe(1)
+    expect(h.engine.get(task.id).pendingRemoteStops).toEqual([
+      expect.objectContaining({
+        sessionId: 'remote-timeout',
+        reason: 'failed',
+        turnStartedAt: 5_000,
+      }),
+    ])
+
+    // Without any host_online event, backoff timers retry (25ms -> failed, 40ms -> ok) and clear it.
+    await new Promise((resolve) => setTimeout(resolve, 140))
+    expect(stopAttempts).toBe(3)
+    expect(retryTimestamps[1]! - retryTimestamps[0]!).toBeGreaterThanOrEqual(15)
+    expect(retryTimestamps[2]! - retryTimestamps[1]!).toBeGreaterThanOrEqual(25)
+    expect(h.engine.get(task.id).pendingRemoteStops).toBeUndefined()
+
+    // Exhausted backoff schedule stops polling until host_online arrives.
+    stopAttempts = 0
+    failUntil = 100
+    const exhausted = await createRemoteHarness({
+      stopRetryDelaysMs: [15, 20],
+      onRemoteCall: (call) => {
+        if (call.kind === 'list_targets') return targetAnswer(true)
+        if (call.kind === 'list_agents') return { ok: true, data: { agents: [], roles: [] } }
+        if (call.kind === 'create_session') {
+          taskOriginId = call.params.remoteStartedBy?.sessionId ?? ''
+          return {
+            ok: true,
+            data: {
+              id: 'remote-exhaust',
+              status: 'running',
+              projectPath: '/remote/repo',
+              turnStartedAt: 6_000,
+              userTurnAt: null,
+            },
+          }
+        }
+        if (call.kind === 'inspect_session') {
+          return inspectAnswer(call.sessionId, {
+            remoteStartedBy: { hostId: SELF_HOST, hostName: 'Local Mac', sessionId: taskOriginId },
+            summaryExtra: { status: 'running', turnStartedAt: 6_000, userTurnAt: null },
+          })
+        }
+        if (call.kind === 'stop_session') {
+          stopAttempts++
+          if (stopAttempts < failUntil) {
+            return { ok: false, code: 'failed', message: 'Still busy' }
+          }
+          return { ok: true, data: { stopped: true } }
+        }
+        return { ok: true, data: null }
+      },
+    })
+    const task2 = await exhausted.engine.start({
+      projectPath: '/local/repo',
+      workflowId: exhausted.workflowId,
+      text: 'Exhaust backoff then flush on host_online',
+      agentId: 'claude-code',
+      options: { model: 'opus' },
+    })
+    await exhausted.settle()
+    await exhausted.engine.cancel(task2.id)
+    await new Promise((resolve) => setTimeout(resolve, 120))
+    // 1 initial attempt + 2 timed retries = 3 total, then stops polling.
+    expect(stopAttempts).toBe(3)
+    expect(exhausted.engine.get(task2.id).pendingRemoteStops?.[0]?.reason).toBe('failed')
+
+    failUntil = 1
+    exhausted.engine.onRemoteEvent({ kind: 'host_online', hostId: HOST, hostName: 'mac-mini' })
+    await exhausted.settle()
+    expect(stopAttempts).toBe(4)
+    expect(exhausted.engine.get(task2.id).pendingRemoteStops).toBeUndefined()
+  })
+
+  it('cancels timed retry timers on close() so no retries run after shutdown', async () => {
+    let taskOriginId = ''
+    let inspectCalls = 0
+    let stopCalls = 0
+
+    const h = await createRemoteHarness({
+      stopRetryDelaysMs: [25, 35, 50],
+      onRemoteCall: (call) => {
+        if (call.kind === 'list_targets') return targetAnswer(true)
+        if (call.kind === 'list_agents') return { ok: true, data: { agents: [], roles: [] } }
+        if (call.kind === 'create_session') {
+          taskOriginId = call.params.remoteStartedBy?.sessionId ?? ''
+          return {
+            ok: true,
+            data: { id: 'remote-close', status: 'running', projectPath: '/remote/repo' },
+          }
+        }
+        if (call.kind === 'inspect_session') {
+          inspectCalls++
+          return inspectAnswer(call.sessionId, {
+            remoteStartedBy: { hostId: SELF_HOST, hostName: 'Local Mac', sessionId: taskOriginId },
+          })
+        }
+        if (call.kind === 'stop_session') {
+          stopCalls++
+          return { ok: false, code: 'offline', remoteCode: 'timeout', message: 'Timed out' }
+        }
+        return { ok: true, data: null }
+      },
+    })
+
+    const task = await h.engine.start({
+      projectPath: '/local/repo',
+      workflowId: h.workflowId,
+      text: 'Cancel retries on close',
+      agentId: 'claude-code',
+      options: { model: 'opus' },
+    })
+    await h.settle()
+
+    await h.engine.cancel(task.id)
+    await new Promise((resolve) => setTimeout(resolve, 10))
+    expect(stopCalls).toBe(1)
+    expect(inspectCalls).toBe(0)
+
+    h.engine.close()
+    await new Promise((resolve) => setTimeout(resolve, 140))
+    expect(stopCalls).toBe(1)
+    expect(inspectCalls).toBe(0)
+  })
+
+  it('drops deferred stop without interrupting a user-started new turn or an idle session even with clock skew', async () => {
+    // Coordinator clock is 10 hours AHEAD of the paired computer's clock.
+    const localNow = 1_700_000_000_000
+    const remoteClock = localNow - 10 * 3_600_000
+
+    for (const scenario of [
+      'known-turn-user-followup',
+      'unseen-turn-user-followup',
+      'idle',
+    ] as const) {
+      let online = true
+      let taskOriginId = ''
+      let stopsAfterCancel = 0
+      let cancelled = false
+
+      const h = await createRemoteHarness({
+        now: () => localNow,
+        onRemoteCall: (call) => {
+          if (call.kind === 'list_targets') return targetAnswer(online)
+          if (call.kind === 'list_agents') return { ok: true, data: { agents: [], roles: [] } }
+          if (call.kind === 'create_session') {
+            taskOriginId = call.params.remoteStartedBy?.sessionId ?? ''
+            return {
+              ok: true,
+              data: {
+                id: `remote-${scenario}`,
+                status: scenario === 'unseen-turn-user-followup' ? 'starting' : 'running',
+                projectPath: '/remote/repo',
+                turnStartedAt:
+                  scenario === 'unseen-turn-user-followup' ? null : remoteClock + 1_000,
+                userTurnAt: null,
+              },
+            }
+          }
+          if (call.kind === 'inspect_session') {
+            if (!online) return { ok: false, code: 'offline', message: 'Host offline' }
+            if (scenario === 'idle') {
+              return inspectAnswer(call.sessionId, {
+                remoteStartedBy: {
+                  hostId: SELF_HOST,
+                  hostName: 'Local Mac',
+                  sessionId: taskOriginId,
+                },
+                summaryExtra: {
+                  status: 'ready',
+                  turnStartedAt: null,
+                  lastTurn: { endedAt: remoteClock + 2_000, reason: 'end_turn' },
+                  stillRunning: null,
+                },
+              })
+            }
+            // Step's turn ended, then the user sent their own prompt on the paired computer
+            // (still 10 hours earlier than coordinator's local `since`!).
+            return inspectAnswer(call.sessionId, {
+              remoteStartedBy: {
+                hostId: SELF_HOST,
+                hostName: 'Local Mac',
+                sessionId: taskOriginId,
+              },
+              summaryExtra: {
+                status: 'running',
+                turnStartedAt: remoteClock + 5_000,
+                userTurnAt: remoteClock + 5_000,
+              },
+            })
+          }
+          if (call.kind === 'stop_session') {
+            if (cancelled) stopsAfterCancel++
+            if (!online) return { ok: false, code: 'offline', message: 'Host offline' }
+            return { ok: true, data: { stopped: true } }
+          }
+          return { ok: true, data: null }
+        },
+      })
+
+      const task = await h.engine.start({
+        projectPath: '/local/repo',
+        workflowId: h.workflowId,
+        text: `Do not interrupt (${scenario})`,
+        agentId: 'claude-code',
+        options: { model: 'opus' },
+      })
+      await h.settle()
+
+      online = false
+      await h.engine.cancel(task.id)
+      await h.settle()
+      expect(h.engine.get(task.id).pendingRemoteStops).toHaveLength(1)
+
+      cancelled = true
+      online = true
+      h.engine.onRemoteEvent({ kind: 'host_online', hostId: HOST, hostName: 'mac-mini' })
+      await h.settle()
+
+      expect(stopsAfterCancel).toBe(0)
+      expect(h.engine.get(task.id).pendingRemoteStops).toBeUndefined()
+    }
+  })
+
+  it('still stops when the original step turn is still running (modern and older remote hosts)', async () => {
+    const localNow = 1_700_000_000_000
+    const remoteClock = localNow + 10 * 3_600_000 // Paired computer clock 10 hours ahead
+
+    for (const mode of ['modern-same-turn', 'legacy-host'] as const) {
+      let online = true
+      let taskOriginId = ''
+      let stopsOnReconnect = 0
+      let reconnecting = false
+
+      const h = await createRemoteHarness({
+        now: () => localNow,
+        onRemoteCall: (call) => {
+          if (call.kind === 'list_targets') return targetAnswer(online)
+          if (call.kind === 'list_agents') return { ok: true, data: { agents: [], roles: [] } }
+          if (call.kind === 'create_session') {
+            taskOriginId = call.params.remoteStartedBy?.sessionId ?? ''
+            return {
+              ok: true,
+              data: {
+                id: `remote-${mode}`,
+                status: 'running',
+                projectPath: '/remote/repo',
+                ...(mode === 'modern-same-turn'
+                  ? { turnStartedAt: remoteClock + 1_000, userTurnAt: remoteClock + 900 }
+                  : {}),
+              },
+            }
+          }
+          if (call.kind === 'inspect_session') {
+            if (!online) return { ok: false, code: 'offline', message: 'Host offline' }
+            if (mode === 'legacy-host') {
+              // Older host omits remoteStartedBy, turnStartedAt, and userTurnAt.
+              return inspectAnswer(call.sessionId, {
+                summaryExtra: { status: 'running' },
+              })
+            }
+            return inspectAnswer(call.sessionId, {
+              remoteStartedBy: {
+                hostId: SELF_HOST,
+                hostName: 'Local Mac',
+                sessionId: taskOriginId,
+              },
+              summaryExtra: {
+                status: 'running',
+                turnStartedAt: remoteClock + 1_000,
+                userTurnAt: remoteClock + 900,
+              },
+            })
+          }
+          if (call.kind === 'stop_session') {
+            if (reconnecting) stopsOnReconnect++
+            if (!online) return { ok: false, code: 'offline', message: 'Host offline' }
+            return { ok: true, data: { stopped: true } }
+          }
+          return { ok: true, data: null }
+        },
+      })
+
+      const task = await h.engine.start({
+        projectPath: '/local/repo',
+        workflowId: h.workflowId,
+        text: `Stop original turn (${mode})`,
+        agentId: 'claude-code',
+        options: { model: 'opus' },
+      })
+      await h.settle()
+
+      online = false
+      await h.engine.cancel(task.id)
+      await h.settle()
+      expect(h.engine.get(task.id).pendingRemoteStops).toHaveLength(1)
+
+      reconnecting = true
+      online = true
+      h.engine.onRemoteEvent({ kind: 'host_online', hostId: HOST, hostName: 'mac-mini' })
+      await h.settle()
+
+      expect(stopsOnReconnect).toBe(1)
+      expect(h.engine.get(task.id).pendingRemoteStops).toBeUndefined()
+    }
   })
 })

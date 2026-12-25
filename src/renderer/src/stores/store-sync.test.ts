@@ -35367,4 +35367,222 @@ describe('renderer store async synchronization races', { timeout: 20_000 }, () =
       expect(createCalls[2]?.routable).toBe(true)
     })
   })
+
+  describe('composer prompt expansion and draft persistence (#11118 #11327 #11342 #11528)', () => {
+    it('expands quotes, model mentions, and session mentions through one shared helper across @Bot, /btw, workflow, and cross-host routes (#11327 #11342)', async () => {
+      const expandMod = await import('@renderer/features/session/composer/expand-prompt')
+      const firstPromptMod = await import('@renderer/features/session/new-session/first-prompt')
+      const sessionsMod = await import('@renderer/features/session/composer/session-mentions')
+
+      const quotes = [{ id: 'q1', text: 'quoted snippet' }]
+      const modelMentions = [
+        {
+          kind: 'model' as const,
+          id: 'm1',
+          agentId: 'codex' as const,
+          agentName: 'Codex',
+          harnessId: 'codex',
+          modelId: 'gpt-5',
+          modelName: 'GPT-5',
+          mode: 'plan',
+          modeLabel: 'Plan',
+        },
+      ]
+      const sessionMentions = [
+        {
+          kind: 'session' as const,
+          id: 's1',
+          sessionId: 'sess-alpha',
+          hostId: null,
+          clientHostId: null,
+          projectPath: '/repo',
+          projectName: 'repo',
+          title: 'Alpha Investigation',
+        },
+        {
+          kind: 'session' as const,
+          id: 's2',
+          sessionId: 'sess-gone',
+          hostId: null,
+          clientHostId: null,
+          projectPath: '/repo',
+          projectName: 'repo',
+          title: 'Deleted Session',
+        },
+      ]
+      sessionsMod.noteSessionMentionDeleted('sess-gone')
+
+      // @Bot handoff expands quotes, model (without mode for Bot chats), and session mentions,
+      // while omitting deleted sessions.
+      const handoff = expandMod.expandBotHandoffDraft(
+        '@reviewer Check [[quote:q1]] with [[model:m1]] using [[session:s1]] [[session:s2]]',
+        { quotes, modelMentions, sessionMentions },
+      )
+      expect(handoff?.handle).toBe('reviewer')
+      expect(handoff?.body).not.toContain('[[session:')
+      expect(handoff?.body).not.toContain('[[model:')
+      expect(handoff?.body).not.toContain('[[quote:')
+      expect(handoff?.body).toContain('> quoted snippet')
+      expect(handoff?.body).toContain('Alpha Investigation')
+      expect(handoff?.body).toContain('Referenced sessions (')
+      expect(handoff?.body).toContain('sess-alpha')
+      expect(handoff?.body).not.toContain('sess-gone')
+      expect(handoff?.body).toContain('[@Codex · GPT-5]')
+      expect(handoff?.body).not.toContain('`mode`: `plan`')
+
+      // Deleted-only @Bot handoff collapses to empty body so composer does not send an empty handoff.
+      expect(
+        expandMod.expandBotHandoffDraft('@reviewer [[session:s2]]', {
+          quotes,
+          modelMentions,
+          sessionMentions,
+        }),
+      ).toEqual({ handle: 'reviewer', body: '' })
+
+      // /btw side chat expands quotes, model mentions (with mode in regular sessions), and sessions.
+      const sideQuestion = expandMod.expandSideChatQuestion(
+        '/btw Explain [[quote:q1]] from [[session:s1]] with [[model:m1]]',
+        { quotes, modelMentions, sessionMentions, includeModelMode: true },
+      )
+      expect(sideQuestion).not.toBeNull()
+      expect(sideQuestion).not.toContain('[[session:')
+      expect(sideQuestion).not.toContain('[[model:')
+      expect(sideQuestion).toContain('> quoted snippet')
+      expect(sideQuestion).toContain('Alpha Investigation')
+      expect(sideQuestion).toContain('Referenced sessions (')
+      expect(sideQuestion).toContain('[@Codex · GPT-5 · Plan]')
+      expect(sideQuestion).toContain('`mode`: `plan`')
+
+      // Cross-host delegation task expands inline tokens identically to normal send.
+      const crossHost = expandMod.expandCrossHostTask(
+        'Run fix for [[session:s1]] via [[model:m1]]',
+        { quotes, modelMentions, sessionMentions, includeModelMode: true },
+      )
+      expect(crossHost).toBe(
+        expandMod.expandComposerPrompt({
+          text: 'Run fix for [[session:s1]] via [[model:m1]]',
+          quotes,
+          modelMentions,
+          sessionMentions,
+          includeModelMode: true,
+        }),
+      )
+
+      // Workflow start & AI planning share composeNewSessionDraftText -> expandComposerPrompt.
+      const workflowText = firstPromptMod.composeNewSessionDraftText({
+        text: 'Plan [[quote:q1]] referencing [[session:s1]] with [[model:m1]]',
+        quotes,
+        sessionMentions,
+        modelMentions,
+        browserAnnotations: [],
+        artifacts: [],
+      })
+      expect(workflowText).toBe(
+        expandMod.expandComposerPrompt({
+          text: 'Plan [[quote:q1]] referencing [[session:s1]] with [[model:m1]]',
+          quotes,
+          sessionMentions,
+          modelMentions,
+          browserAnnotations: [],
+          artifacts: [],
+          includeModelMode: true,
+        }),
+      )
+    })
+
+    it('persists undone quotes and inline mentions across reload even after a delayed delete flush (#11528)', async () => {
+      vi.useFakeTimers()
+      try {
+        const draftsMod = await import('@renderer/features/session/composer/drafts')
+        const quotesMod = await import('@renderer/features/session/composer/draft-quotes')
+        const sessionsMod = await import('@renderer/features/session/composer/session-mentions')
+        const modelsMod = await import('@renderer/features/session/composer/model-mentions')
+
+        const s1 = 'sess-11528-with-text'
+        const quote = quotesMod.addDraftQuote(s1, 'Explain ', { text: 'original passage' })!
+        const sessionToken = sessionsMod.addDraftSessionMention(s1, 'Explain ', {
+          sessionId: 'ref-sess-1',
+          hostId: null,
+          clientHostId: null,
+          projectPath: '/repo',
+          projectName: 'repo',
+          title: 'Ref Session',
+        })!
+        const modelToken = modelsMod.addDraftModelMention(s1, 'Explain ', {
+          agentId: 'codex',
+          agentName: 'Codex',
+          harnessId: 'codex',
+          modelId: 'gpt-5',
+          modelName: 'GPT-5',
+        })!
+        const fullText = `Explain ${quotesMod.quoteToken(quote.id)} ${sessionToken} ${modelToken}`
+        draftsMod.writeDraft(s1, fullText)
+        vi.advanceTimersByTime(350)
+
+        // Delete chips while keeping text and wait past the 300 ms debounce flush.
+        draftsMod.writeDraft(s1, 'Explain')
+        vi.advanceTimersByTime(350)
+        const storedAfterDelete = JSON.parse(localStorage.getItem(`draft:${s1}`)!)
+        expect(storedAfterDelete.quotes).toEqual([])
+        expect(storedAfterDelete.sessionMentions).toEqual([])
+        expect(storedAfterDelete.modelMentions).toEqual([])
+
+        // Undo restores the tokens; wait past debounce and simulate a full reload.
+        draftsMod.writeDraft(s1, fullText)
+        vi.advanceTimersByTime(350)
+
+        // Also cover deleting the only quote (emptying the draft so flush removes storage & memory),
+        // then undoing before reload.
+        const s2 = 'sess-11528-quote-only'
+        const soloQuote = quotesMod.addDraftQuote(s2, '', { text: 'solo passage' })!
+        const soloText = `${quotesMod.quoteToken(soloQuote.id)} `
+        draftsMod.writeDraft(s2, soloText)
+        vi.advanceTimersByTime(350)
+        draftsMod.writeDraft(s2, '')
+        vi.advanceTimersByTime(350)
+        expect(localStorage.getItem(`draft:${s2}`)).toBeNull()
+        draftsMod.writeDraft(s2, soloText)
+        vi.advanceTimersByTime(350)
+
+        vi.resetModules()
+        const freshDrafts = await import('@renderer/features/session/composer/drafts')
+        const freshQuotes = await import('@renderer/features/session/composer/draft-quotes')
+        const freshSessions = await import('@renderer/features/session/composer/session-mentions')
+        const freshModels = await import('@renderer/features/session/composer/model-mentions')
+
+        freshQuotes.hydrateDraftQuotes(s1)
+        freshSessions.hydrateDraftSessionMentions(s1)
+        freshModels.hydrateDraftModelMentions(s1)
+        expect(freshQuotes.draftQuotes(s1)).toEqual([quote])
+        expect(freshSessions.draftSessionMentions(s1)).toHaveLength(1)
+        expect(freshModels.draftModelMentions(s1)).toHaveLength(1)
+        expect(
+          freshQuotes.serializeComposerQuotes(
+            freshDrafts.readDraft(s1),
+            freshQuotes.draftQuotes(s1),
+          ),
+        ).toContain('> original passage')
+
+        freshQuotes.hydrateDraftQuotes(s2)
+        expect(freshQuotes.draftQuotes(s2)).toEqual([soloQuote])
+        expect(
+          freshQuotes.serializeComposerQuotes(
+            freshDrafts.readDraft(s2),
+            freshQuotes.draftQuotes(s2),
+          ),
+        ).toBe('> solo passage')
+      } finally {
+        vi.useRealTimers()
+      }
+    })
+
+    it('splits attachment display names on whole UTF-16 characters (#11118)', async () => {
+      const { cutName } = await import('@renderer/features/session/attachments/cut-name')
+      const { endsInFirstHalf } = await import('@shared/whole-text')
+      // Stem length 11: kept = min(5, floor(11/2)) = 5, cut offset 6 falls inside the emoji at [5..6].
+      const [head, tail] = cutName('aaaaa😀bbbb.log')
+      expect(endsInFirstHalf(head)).toBe(false)
+      expect(head + tail).toBe('aaaaa😀bbbb.log')
+    })
+  })
 })
