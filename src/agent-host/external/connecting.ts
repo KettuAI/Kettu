@@ -195,7 +195,7 @@ export class ExternalConnecting {
     if (!accounts.musedAvailable()) {
       throw new ConnectFailure('not_for_computer', 'mused has no program for this computer')
     }
-    const [program, browser] = await Promise.all([accounts.mused(), accounts.musedBrowser()])
+    const [program, browser] = await Promise.all([accounts.mused(signal), accounts.musedBrowser()])
     signal.throwIfAborted()
     const folder = accounts.folder(agentId)
     await mkdir(folder, { recursive: true, mode: 0o700 })

@@ -20,13 +20,14 @@ import {
   type ExternalAccountInfo,
   type ExternalAsk,
   type ExternalClient,
+  type ExternalMessage,
   type ExternalRead,
   type ExternalSend,
   type ExternalSent,
   type Json,
 } from '../types'
 import { approvalDecision, pendingApprovals } from './approvals'
-import { eventSession, readEvents } from './events'
+import { ENDED, eventSession, readEvents } from './events'
 import { musedEnv, musedSignIn } from './program'
 
 const CALL_MS = 60_000
@@ -74,6 +75,8 @@ export class MuseClient implements ExternalClient {
   /** The id the main conversation goes by in the events and approvals, once one named it. */
   private mainId: string | null = null
   private known = new Set<string>()
+  /** Last seen streaming snapshot per conversation, to avoid extra thread polls while growing. */
+  private readonly growing = new Map<string, string>()
 
   constructor(private readonly options: MuseClientOptions) {}
 
@@ -125,23 +128,55 @@ export class MuseClient implements ExternalClient {
       this.mainId ??= events.map(eventSession).find((id) => id !== null) ?? null
     }
     const read = readEvents(events)
-    if (!read.working) return read
-    const last = read.messages.at(-1)
-    const growing = last?.kind === 'agent' && last.streaming
-    if (!growing && (await this.stopped(conversation))) return { ...read, working: false }
+    if (!read.working) {
+      this.growing.delete(conversation)
+      return read
+    }
+    const lastUser = read.messages.findLastIndex((item) => item.kind === 'user')
+    const tail = read.messages.slice(lastUser + 1)
+    const replied = tail.some((item) => item.kind === 'agent' && !item.proactive)
+    const streaming = tail.filter(
+      (item): item is Extract<ExternalMessage, { kind: 'agent' }> =>
+        item.kind === 'agent' && item.streaming,
+    )
+    if (streaming.length > 0) {
+      const signature = streaming
+        .map(
+          (item) =>
+            `${item.id}\0${item.text}\0${item.files.map((file) => file.source ?? file.name).join('\x1f')}`,
+        )
+        .join('\0\0')
+      if (this.growing.get(conversation) !== signature) {
+        this.growing.set(conversation, signature)
+        return { ...read, asks: await this.asks(conversation) }
+      }
+    } else {
+      this.growing.delete(conversation)
+    }
+    if (await this.ended(conversation, replied)) {
+      const messages = read.messages.some((item) => item.kind === 'agent' && item.streaming)
+        ? read.messages.map((item) =>
+            item.kind === 'agent' && item.streaming ? { ...item, streaming: false } : item,
+          )
+        : read.messages
+      return { ...read, working: false, messages }
+    }
     // Something to approve holds the answer up, so it is asked for only while one is awaited.
     return { ...read, asks: await this.asks(conversation) }
   }
 
-  /** Whether the answer was stopped, which the history does not say of one without a word yet. */
-  private async stopped(conversation: string): Promise<boolean> {
+  /** Whether the thread status says the turn is over (file-only answer or interrupted reply). */
+  private async ended(conversation: string, replied: boolean): Promise<boolean> {
     const threads = list((await this.threads()).threads)
     const thread = threads.find((item) =>
       conversation === MAIN_CONVERSATION
-        ? item.is_primary === true
+        ? item.is_primary === true || (this.mainId !== null && item.session_id === this.mainId)
         : item.session_id === conversation,
     )
-    return thread?.status === 'interrupted'
+    const status = text(thread?.status)?.trim().toLowerCase()
+    if (!status) return false
+    if (status === 'interrupted') return true
+    return replied && ENDED.has(status)
   }
 
   private threads(): Promise<Json> {
@@ -218,6 +253,7 @@ export class MuseClient implements ExternalClient {
 
   close(): void {
     this.stopping = true
+    this.growing.clear()
     const stop = this.rpcStop
     this.rpc = null
     this.rpcStop = null
