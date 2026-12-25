@@ -173,6 +173,56 @@ describe('The role editor', () => {
     )
   })
 
+  it('auto-generates deduplicated my-role slugs for non-ASCII names, strips diacritics, and validates manual clear (#11939)', async () => {
+    roles = [role('my-role', 'Existing')]
+    const view = await open('new')
+
+    // Diacritic Latin names normalize to ASCII before slugifying.
+    type(/^Name/, 'Café Über')
+    expect(field(/^Slug/).value).toBe('cafe-uber')
+
+    // Pure Chinese / emoji names fall back to my-role-2 since my-role is taken, and allow saving.
+    type(/^Name/, '代码审查员')
+    expect(field(/^Slug/).value).toBe('my-role-2')
+    expect(
+      view.container.querySelector('.kro-field__hint .k-mid-path')?.getAttribute('title'),
+    ).toBe('marketplace/roles/my-role-2.md')
+    expect(view.container.querySelector('.k-head-actions .k-mid-path')?.getAttribute('title')).toBe(
+      'my-role-2.md',
+    )
+
+    type(/^Role instructions/, 'Review carefully.')
+    expect((screen.getByRole('button', { name: 'Save role' }) as HTMLButtonElement).disabled).toBe(
+      false,
+    )
+
+    // Emoji-only name also produces my-role-2.
+    type(/^Name/, '🦊🚀')
+    expect(field(/^Slug/).value).toBe('my-role-2')
+
+    // Clearing Name back to empty restores an empty slug without showing a fake my-role.md path.
+    type(/^Name/, '')
+    expect(field(/^Slug/).value).toBe('')
+    expect(view.container.querySelector('.kro-field__hint .k-mid-path')).toBeNull()
+    expect(view.container.querySelector('.k-head-actions .k-mid-path')).toBeNull()
+
+    // Manually editing Slug stops automatic updates; manually clearing it shows the required error and hides the file preview.
+    type(/^Name/, '代码审查员')
+    expect(field(/^Slug/).value).toBe('my-role-2')
+    type(/^Slug/, 'custom-slug')
+    type(/^Name/, 'Another Name')
+    expect(field(/^Slug/).value).toBe('custom-slug')
+
+    type(/^Slug/, '')
+    expect(field(/^Slug/).getAttribute('aria-invalid')).toBe('true')
+    expect(view.container.querySelector('.kro-field__error')?.textContent).toMatch(/slug/i)
+    expect(view.container.querySelector('.kro-field__hint .k-mid-path')).toBeNull()
+    expect(view.container.querySelector('.k-head-actions .k-mid-path')).toBeNull()
+    expect((screen.getByRole('button', { name: 'Save role' }) as HTMLButtonElement).disabled).toBe(
+      true,
+    )
+  })
+
   it('merges custom provider models, respects officialDisabled and managed filters, resolves provider efforts, and shows readable model names in the list (#11725)', async () => {
     const providerModelValue = encodeProviderModelChoice('prov-acme', 'claude-opus-4-7')
     const plainProviderModelValue = encodeProviderModelChoice('prov-acme', 'fast-plain')

@@ -1806,6 +1806,7 @@ function FileMedia({
           <video
             src={grant.url}
             controls
+            playsInline
             preload="metadata"
             aria-label={name}
             onLoadedMetadata={(event) => {

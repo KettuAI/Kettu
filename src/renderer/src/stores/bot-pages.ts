@@ -29,8 +29,7 @@ type RequestName = { requestId: string } | { sessionId: string }
 const homeOf = (botId: string): string | null =>
   useBotsStore.getState().homes[botId] ?? botHost(botId)
 
-const listSeqOf = (botId: string): number =>
-  useBotsStore.getState().listSeq[homeOf(botId) ?? ''] ?? 0
+const hostKeyOf = (botId: string): string => homeOf(botId) ?? ''
 
 const running = new Map<string, Promise<void>>()
 
@@ -42,21 +41,67 @@ export const botIdOfSession = (sessionId: string): string | undefined =>
 function once(key: string, load: () => Promise<void>): Promise<void> {
   const known = running.get(key)
   if (known) return known
-  const task = load().finally(() => running.delete(key))
+  const task = load().finally(() => {
+    if (running.get(key) === task) running.delete(key)
+  })
   running.set(key, task)
   return task
 }
 
-/** What was asked for by name, with the list it was asked under; a new list makes it stale. */
-const asked = new Map<string, number>()
+/** What was asked for by name under each host's current list generation; cleared on sync or bot removal. */
+const askedByHost = new Map<string, { seq: number; byBot: Map<string, Set<string>> }>()
 
-function onceAList(botId: string, key: string, load: () => Promise<void>): Promise<void> {
-  const seq = listSeqOf(botId)
-  if (asked.get(key) === seq && !running.has(key)) return Promise.resolve()
-  asked.set(key, seq)
-  return once(key, load).catch((error: unknown) => {
-    asked.delete(key)
-    throw error
+useBotsStore.subscribe((state, prev) => {
+  if (askedByHost.size === 0) return
+  if (state.listSeq !== prev.listSeq) {
+    for (const [hostKey, entry] of askedByHost) {
+      if ((state.listSeq[hostKey] ?? 0) !== entry.seq) askedByHost.delete(hostKey)
+    }
+  }
+  if (state.byId !== prev.byId) {
+    for (const [hostKey, entry] of askedByHost) {
+      for (const botId of entry.byBot.keys()) {
+        if (!(botId in state.byId)) entry.byBot.delete(botId)
+      }
+      if (entry.byBot.size === 0) askedByHost.delete(hostKey)
+    }
+  }
+})
+
+function onceAList(
+  botId: string,
+  key: string,
+  load: (isCurrent: () => boolean) => Promise<void>,
+): Promise<void> {
+  const hostKey = hostKeyOf(botId)
+  const seq = useBotsStore.getState().listSeq[hostKey] ?? 0
+  const isCurrent = (): boolean => {
+    const state = useBotsStore.getState()
+    return (
+      botId in state.byId && hostKeyOf(botId) === hostKey && (state.listSeq[hostKey] ?? 0) === seq
+    )
+  }
+  let hostEntry = askedByHost.get(hostKey)
+  if (hostEntry && hostEntry.seq !== seq) {
+    askedByHost.delete(hostKey)
+    hostEntry = undefined
+  }
+  if (hostEntry?.byBot.get(botId)?.has(key)) return Promise.resolve()
+
+  return once(`${key}\n${hostKey}\n${seq}`, async () => {
+    await load(isCurrent)
+    if (!isCurrent()) return
+    let bucket = askedByHost.get(hostKey)
+    if (!bucket || bucket.seq !== seq) {
+      bucket = { seq, byBot: new Map() }
+      askedByHost.set(hostKey, bucket)
+    }
+    let botKeys = bucket.byBot.get(botId)
+    if (!botKeys) {
+      botKeys = new Set()
+      bucket.byBot.set(botId, botKeys)
+    }
+    botKeys.add(key)
   })
 }
 
@@ -77,7 +122,13 @@ export function loadOlderBotChats(botId: string, list: ChatList): Promise<void> 
       archived: list === 'archived',
       before: from,
     })
-    changeBot(botId, (bot) => addBotChats(bot, result, { list, from }))
+    changeBot(botId, (bot) => {
+      const removed = bot.chatPage?.removed
+      if (!removed || removed.length === 0) return addBotChats(bot, result, { list, from })
+      const gone = new Set(removed)
+      const chats = result.chats.filter((chat) => !gone.has(chat.id))
+      return addBotChats(bot, { ...result, chats }, { list, from })
+    })
   })
 }
 
@@ -96,8 +147,13 @@ export function ensureBotChat(botId: string, name: ChatName): Promise<void> {
   const known = useBotsStore.getState().byId[botId]
   if (!known || !botHasMoreChats(known)) return Promise.resolve()
   if ('sessionId' in name && botChatOfSession(known, name.sessionId)) return Promise.resolve()
-  return onceAList(botId, `chat\n${botId}\n${Object.values(name)[0]}`, async () => {
+  const key =
+    'chatId' in name
+      ? `chat\n${botId}\nid\n${name.chatId}`
+      : `chat\n${botId}\nsession\n${name.sessionId}`
+  return onceAList(botId, key, async (isCurrent) => {
     const result = await hostAt(homeOf(botId), 'bots.chats', { botId, ...name })
+    if (!isCurrent()) return
     changeBot(botId, (bot) => {
       if (result.chats.length > 0) return addBotChats(bot, result)
       if (!('chatId' in name) || !bot.chats?.some((chat) => chat.id === name.chatId)) return bot
@@ -116,9 +172,10 @@ export function useBotChatOfSession(
     [bot, sessionId],
   )
   const missingOf = !chat && bot && botHasMoreChats(bot) ? bot.id : null
+  const seq = useBotsStore((s) => (missingOf ? (s.listSeq[s.homes[missingOf] ?? ''] ?? 0) : 0))
   useEffect(() => {
     if (missingOf && sessionId) void ensureBotChat(missingOf, { sessionId }).catch(() => {})
-  }, [missingOf, sessionId])
+  }, [missingOf, sessionId, seq])
   return chat
 }
 
@@ -159,8 +216,13 @@ export function loadOlderBotRequests(botId: string): Promise<void> {
 /** Loads the requests of an id or a work session, when this window may not have them. */
 export function ensureBotRequest(botId: string, name: RequestName): Promise<void> {
   if (!useBotsStore.getState().olderRequests[botId]) return Promise.resolve()
-  return onceAList(botId, `request\n${botId}\n${Object.values(name)[0]}`, async () => {
+  const key =
+    'requestId' in name
+      ? `request\n${botId}\nid\n${name.requestId}`
+      : `request\n${botId}\nsession\n${name.sessionId}`
+  return onceAList(botId, key, async (isCurrent) => {
     const { requests } = await hostAt(homeOf(botId), 'bots.requests', { botId, ...name })
+    if (!isCurrent()) return
     if (requests.length > 0) useBotsStore.getState().receiveOlderRequests(botId, requests)
   })
 }
@@ -173,9 +235,10 @@ export function useBotRequest(
   const request = useBotsStore((s) => (requestId ? s.requestsById[requestId] : undefined))
   const missing = !request && Boolean(requestId)
   const older = useBotsStore((s) => missing && Boolean(botId && s.olderRequests[botId]))
+  const seq = useBotsStore((s) => (older && botId ? (s.listSeq[s.homes[botId] ?? ''] ?? 0) : 0))
   useEffect(() => {
     if (older && botId && requestId) void ensureBotRequest(botId, { requestId }).catch(() => {})
-  }, [older, botId, requestId])
+  }, [older, botId, requestId, seq])
   return request
 }
 
@@ -189,9 +252,10 @@ export function useBotWorkRequest(
   const botId = summary?.bot?.botId
   const sessionId = summary?.id
   const older = useBotsStore((s) => !request && Boolean(botId && s.olderRequests[botId]))
+  const seq = useBotsStore((s) => (older && botId ? (s.listSeq[s.homes[botId] ?? ''] ?? 0) : 0))
   useEffect(() => {
     if (older && botId && sessionId) void ensureBotRequest(botId, { sessionId }).catch(() => {})
-  }, [older, botId, sessionId])
+  }, [older, botId, sessionId, seq])
   return request
 }
 
