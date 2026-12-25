@@ -33,6 +33,7 @@ import {
 import { botWorkVisibility, isBotPlaceGrant, type BotView } from '@shared/bots'
 import type { Platform } from '@shared/platform'
 import { randomId } from '@shared/random-id'
+import { sessionKey } from '@shared/session-keys'
 import { toast } from '@renderer/components/ui/toast'
 import { botHost, host, hostAt } from '@renderer/lib/host'
 import { hostOfPath, hostPath } from '@renderer/lib/host-paths'
@@ -811,7 +812,8 @@ export function useSessionMentionPreview(
   clientHostId: string | null,
   offline: boolean,
 ): { turnCount: number | null; lastReply: string | null } {
-  const replica = useThreadsStore((s) => s.replicas[sessionId]?.state ?? null)
+  const scopedSessionId = sessionKey(clientHostId, sessionId)
+  const replica = useThreadsStore((s) => s.replicas[scopedSessionId]?.state ?? null)
   const localDerived = useMemo(() => {
     if (!replica) return null
     let userTurns = 0
@@ -836,21 +838,21 @@ export function useSessionMentionPreview(
     lastReply: string | null
   } | null>(null)
 
-  const cachedNow = PREVIEW_CACHE.get(sessionId) ?? null
+  const cachedNow = PREVIEW_CACHE.get(scopedSessionId) ?? null
 
   useEffect(() => {
     if (offline) return
-    const cached = PREVIEW_CACHE.get(sessionId)
+    const cached = PREVIEW_CACHE.get(scopedSessionId)
     if (cached && Date.now() - cached.fetchedAt < PREVIEW_TTL_MS) return
     let cancelled = false
     const callOutputs =
       clientHostId === null
-        ? host('sessions.outputs', { sessionId })
-        : hostAt(clientHostId, 'sessions.outputs', { sessionId })
+        ? host('sessions.outputs', { sessionId: scopedSessionId })
+        : hostAt(clientHostId, 'sessions.outputs', { sessionId: scopedSessionId })
     const callOutline =
       clientHostId === null
-        ? host('sessions.outline', { sessionId })
-        : hostAt(clientHostId, 'sessions.outline', { sessionId })
+        ? host('sessions.outline', { sessionId: scopedSessionId })
+        : hostAt(clientHostId, 'sessions.outline', { sessionId: scopedSessionId })
     void Promise.allSettled([callOutputs, callOutline]).then(([outRes, outlineRes]) => {
       if (cancelled) return
       const lastReply = outRes.status === 'fulfilled' ? plainReplySnippet(outRes.value.reply) : null
@@ -858,16 +860,16 @@ export function useSessionMentionPreview(
         outlineRes.status === 'fulfilled' && outlineRes.value.entries.length > 0
           ? outlineRes.value.entries.length
           : null
-      PREVIEW_CACHE.set(sessionId, { turnCount, lastReply, fetchedAt: Date.now() })
-      setFetched({ sessionId, turnCount, lastReply })
+      PREVIEW_CACHE.set(scopedSessionId, { turnCount, lastReply, fetchedAt: Date.now() })
+      setFetched({ sessionId: scopedSessionId, turnCount, lastReply })
     })
     return () => {
       cancelled = true
     }
-  }, [sessionId, clientHostId, offline])
+  }, [scopedSessionId, clientHostId, offline])
 
   const remoteData =
-    fetched?.sessionId === sessionId
+    fetched?.sessionId === scopedSessionId
       ? fetched
       : cachedNow
         ? { turnCount: cachedNow.turnCount, lastReply: cachedNow.lastReply }

@@ -12,6 +12,7 @@ import {
   type SessionMentionRef,
 } from '@shared/bot-session-mentions'
 import { githubReferenceFromLink, type GitHubRepository, type GitStatus } from '@shared/git'
+import { sessionKey } from '@shared/session-keys'
 import {
   formatModelMentionInlineMarker,
   splitModelMentionsPrompt,
@@ -257,10 +258,11 @@ export function UserContentView({
               role="listitem"
               title={`${item.title}${item.projectPath ? `\n${item.projectPath}` : ''}${item.hostName ? ` · ${item.hostName}` : ''}`}
               onClick={() => {
-                const summary = useSessionsStore.getState().byId[item.sessionId]
+                const targetId = sessionKey(item.clientHostId ?? null, item.sessionId)
+                const summary = useSessionsStore.getState().byId[targetId]
                 const targetPath =
                   summary?.projectPath ?? onHost(item.clientHostId ?? null, item.projectPath)
-                openSession(item.sessionId, targetPath)
+                openSession(targetId, targetPath)
               }}
               className="inline-flex h-6 max-w-72 cursor-pointer items-center gap-1.5 overflow-hidden rounded-md bg-background/60 px-2 text-xs text-secondary shadow-card outline-none transition-colors duration-(--duration-fast) hover:text-primary focus-ring"
             >
@@ -668,11 +670,12 @@ function ChipText({
     if (chip.kind === 'command' || chip.kind === 'quote' || chip.kind === 'model') return null
     if (chip.kind === 'session') {
       return () => {
-        const summary = useSessionsStore.getState().byId[chip.session.sessionId]
+        const targetId = sessionKey(chip.session.clientHostId ?? null, chip.session.sessionId)
+        const summary = useSessionsStore.getState().byId[targetId]
         const targetPath =
           summary?.projectPath ??
           onHost(chip.session.clientHostId ?? null, chip.session.projectPath)
-        openSession(chip.session.sessionId, targetPath)
+        openSession(targetId, targetPath)
       }
     }
     if (chip.kind === 'skill') {

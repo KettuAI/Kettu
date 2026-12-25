@@ -344,7 +344,7 @@ describe('project update and multi-folder host path qualification', () => {
       folders: ['/work/docs', '/work/app', '/work/api'],
     })
     expect(session).toEqual({
-      id: 's1',
+      id: `kettu-host:${HOST_A}:s1`,
       agentId: 'fake-agent',
       projectPath: onHost(HOST_A, '/work/docs'),
       projectOwner: onHost(HOST_A, '/work/app'),
@@ -365,7 +365,7 @@ describe('project update and multi-folder host path qualification', () => {
     ])
     expect(listedSessions).toEqual([
       {
-        id: 's2',
+        id: `kettu-host:${HOST_A}:s2`,
         agentId: 'codex',
         projectPath: onHost(HOST_A, '/work/app'),
         folders: [
@@ -388,7 +388,7 @@ describe('project update and multi-folder host path qualification', () => {
     expect(summaryEvent).toEqual({
       type: 'session.summary',
       summary: {
-        id: 's3',
+        id: `kettu-host:${HOST_A}:s3`,
         agentId: 'claude-code',
         projectPath: onHost(HOST_A, '/work/app'),
         folders: [onHost(HOST_A, '/work/app'), onHost(HOST_A, '/srv/cloud')],
@@ -846,7 +846,7 @@ describe('project update and multi-folder host path qualification', () => {
       },
     })
     expect(created).toEqual({
-      id: 's-wt-1',
+      id: `kettu-host:${HOST_A}:s-wt-1`,
       agentId: 'codex',
       projectPath: onHost(HOST_A, '/work/ws'),
       worktree: {

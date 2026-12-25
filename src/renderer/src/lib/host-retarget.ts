@@ -1,6 +1,7 @@
-// Pure path-retargeting helpers for SessionSummary objects forwarded across hosts.
+// Pure path- and session-key-retargeting helpers for SessionSummary objects forwarded across hosts.
 
 import type { SessionSummary } from '@shared/agent-host'
+import { sessionKey } from '@shared/session-keys'
 import { hostPath, onHost } from './host-paths'
 
 function retargetPath(targetHostId: string | null, value: string): string {
@@ -55,6 +56,10 @@ export function retargetSessionSummary(
 ): SessionSummary {
   return {
     ...summary,
+    id: sessionKey(targetHostId, summary.id),
+    ...(typeof summary.parentId === 'string' && summary.parentId.length > 0
+      ? { parentId: sessionKey(targetHostId, summary.parentId) }
+      : {}),
     projectPath: retargetPath(targetHostId, summary.projectPath),
     ...(typeof summary.projectOwner === 'string'
       ? { projectOwner: retargetPath(targetHostId, summary.projectOwner) }

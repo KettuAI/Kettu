@@ -88,14 +88,17 @@ export function markSessionLocal(sessionId: string, oldRemoteHostId?: string | n
 export function learnRemoteSessionHosts(hostId: string, sessionIds: Iterable<string>): void {
   for (const sessionId of sessionIds) {
     if (!sessionId) continue
-    if (hostOfSessionKey(sessionId) !== null) continue
-    let hosts = provenRemoteSessionHosts.get(sessionId)
+    const embedded = hostOfSessionKey(sessionId)
+    if (embedded !== null && embedded !== hostId) continue
+    const raw = embedded !== null ? rawSessionId(sessionId) : sessionId
+    if (!raw) continue
+    let hosts = provenRemoteSessionHosts.get(raw)
     if (!hosts) {
       hosts = new Set()
-      provenRemoteSessionHosts.set(sessionId, hosts)
+      provenRemoteSessionHosts.set(raw, hosts)
     }
     hosts.add(hostId)
-    hintedRemoteSessionHosts.delete(sessionId)
+    hintedRemoteSessionHosts.delete(raw)
   }
 }
 

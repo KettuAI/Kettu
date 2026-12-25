@@ -1,0 +1,369 @@
+// Inbound remote session-ID qualification helpers extracted from `host.ts`.
+// Remote hosts always send raw host-native session IDs on the wire; this module rewrites every
+// remote session ID field at the renderer ingress boundary to `kettu-host:<hostId>:<rawId>` so
+// duplicate session UUIDs across paired computers never collide in renderer stores or UI.
+
+import { hostOfSessionKey, rawSessionId, sessionKey } from '@shared/session-keys'
+import { hostOfPath, onHost } from './host-paths'
+
+/** Scopes a non-empty bare remote session ID with `hostId` (idempotent if already scoped). */
+export function scopeRemoteSessionId(hostId: string | null, value: unknown): string | undefined {
+  if (typeof value !== 'string' || value.length === 0) return undefined
+  if (hostId === null) return value
+  return hostOfSessionKey(value) === null ? sessionKey(hostId, value) : value
+}
+
+/**
+ * Qualifies `record.id` and `record.parentId` on an incoming remote `SessionSummary` or
+ * `SessionView` in place, returning the raw bare ID so legacy bare-ID routing lookups still
+ * record `hostId` as a proven remote owner.
+ */
+export function qualifyRemoteSessionSummaryIds(
+  hostId: string,
+  record: { id?: unknown; parentId?: unknown },
+): string | null {
+  if (typeof record.id !== 'string' || record.id.length === 0) return null
+  const rawId = rawSessionId(record.id)
+  if (hostOfSessionKey(record.id) === null) {
+    record.id = sessionKey(hostId, record.id)
+  }
+  if (typeof record.parentId === 'string' && record.parentId.length > 0) {
+    if (hostOfSessionKey(record.parentId) === null) {
+      record.parentId = sessionKey(hostId, record.parentId)
+    }
+  }
+  return rawId
+}
+
+/** Qualifies non-`task:` entries in a remote host's `sessionOrder` list in place. */
+export function qualifyRemoteSessionOrder(hostId: string, value: unknown): void {
+  if (typeof value !== 'object' || value === null) return
+  const record = value as { sessionOrder?: unknown }
+  if (!Array.isArray(record.sessionOrder)) return
+  record.sessionOrder = record.sessionOrder.map((entry) => {
+    if (typeof entry !== 'string' || entry.length === 0 || entry.startsWith('task:')) return entry
+    return hostOfSessionKey(entry) === null ? sessionKey(hostId, entry) : entry
+  })
+}
+
+/** Qualifies `sessionId` and `owner.sessionId` on a remote terminal record in place. */
+export function qualifyRemoteTerminalSessionIds(hostId: string, value: unknown): void {
+  if (typeof value !== 'object' || value === null) return
+  const record = value as {
+    sessionId?: unknown
+    owner?: { kind?: unknown; sessionId?: unknown } | null
+  }
+  const sid = scopeRemoteSessionId(hostId, record.sessionId)
+  if (sid !== undefined) record.sessionId = sid
+  if (record.owner?.kind === 'session') {
+    const ownerSid = scopeRemoteSessionId(hostId, record.owner.sessionId)
+    if (ownerSid !== undefined) record.owner.sessionId = ownerSid
+  }
+}
+
+function qualifyTaskRecord(
+  hostId: string,
+  value: unknown,
+  resolveHost: (originHostId: string, remoteHostId: string | null | undefined) => string | null,
+): void {
+  if (typeof value !== 'object' || value === null) return
+  const task = value as {
+    from?: { sessionId?: unknown } | null
+    rounds?: unknown
+  }
+  if (task.from) {
+    const fromSid = scopeRemoteSessionId(hostId, task.from.sessionId)
+    if (fromSid !== undefined) task.from.sessionId = fromSid
+  }
+  if (Array.isArray(task.rounds)) {
+    for (const round of task.rounds) {
+      const r = round as { sessionId?: unknown; hostId?: unknown } | null
+      if (!r || typeof r.sessionId !== 'string' || r.sessionId.length === 0) continue
+      const roundHost =
+        typeof r.hostId === 'string' && r.hostId.length > 0 ? resolveHost(hostId, r.hostId) : hostId
+      const scoped = scopeRemoteSessionId(roundHost, r.sessionId)
+      if (scoped !== undefined) r.sessionId = scoped
+    }
+  }
+}
+
+function qualifyRoutineRecord(hostId: string, value: unknown): void {
+  if (typeof value !== 'object' || value === null) return
+  const record = value as {
+    sessionId?: unknown
+    activeRun?: { sessionId?: unknown } | null
+    lastRun?: { sessionId?: unknown } | null
+    runs?: unknown
+    routines?: unknown
+    routine?: unknown
+  }
+  const sid = scopeRemoteSessionId(hostId, record.sessionId)
+  if (sid !== undefined) record.sessionId = sid
+  if (record.activeRun) {
+    const activeSid = scopeRemoteSessionId(hostId, record.activeRun.sessionId)
+    if (activeSid !== undefined) record.activeRun.sessionId = activeSid
+  }
+  if (record.lastRun) {
+    const lastSid = scopeRemoteSessionId(hostId, record.lastRun.sessionId)
+    if (lastSid !== undefined) record.lastRun.sessionId = lastSid
+  }
+  if (Array.isArray(record.runs)) {
+    for (const run of record.runs) qualifyRoutineRecord(hostId, run)
+  }
+  if (Array.isArray(record.routines)) {
+    for (const routine of record.routines) qualifyRoutineRecord(hostId, routine)
+  }
+  if (record.routine !== undefined) qualifyRoutineRecord(hostId, record.routine)
+}
+
+function qualifyReminderRecord(hostId: string, value: unknown): void {
+  if (typeof value !== 'object' || value === null) return
+  const record = value as { sessionId?: unknown; reminder?: unknown; reminders?: unknown }
+  const sid = scopeRemoteSessionId(hostId, record.sessionId)
+  if (sid !== undefined) record.sessionId = sid
+  if (record.reminder !== undefined) qualifyReminderRecord(hostId, record.reminder)
+  if (Array.isArray(record.reminders)) {
+    for (const reminder of record.reminders) qualifyReminderRecord(hostId, reminder)
+  }
+}
+
+/** Qualifies session IDs carried in method-specific remote RPC responses in place. */
+export function qualifyRemoteRpcSessionIds(
+  hostId: string,
+  method: string,
+  result: unknown,
+  resolveHost: (originHostId: string, remoteHostId: string | null | undefined) => string | null,
+): void {
+  if (typeof result !== 'object' || result === null) return
+  if (method === 'sessions.list' && !Array.isArray(result)) {
+    const delta = result as { removed?: unknown }
+    if (Array.isArray(delta.removed)) {
+      delta.removed = delta.removed.map((id) => scopeRemoteSessionId(hostId, id) ?? id)
+    }
+    return
+  }
+  if (method === 'sessions.search') {
+    const hits = (result as { hits?: unknown }).hits
+    if (Array.isArray(hits)) {
+      for (const hit of hits) {
+        const entry = hit as { sessionId?: unknown } | null
+        const sid = scopeRemoteSessionId(hostId, entry?.sessionId)
+        if (entry && sid !== undefined) entry.sessionId = sid
+      }
+    }
+    return
+  }
+  if (method === 'sessions.archiveCompletedSubsessions') {
+    const record = result as { archived?: unknown; skipped?: unknown }
+    for (const list of [record.archived, record.skipped]) {
+      if (!Array.isArray(list)) continue
+      for (const item of list) {
+        const entry = item as { id?: unknown } | null
+        const sid = scopeRemoteSessionId(hostId, entry?.id)
+        if (entry && sid !== undefined) entry.id = sid
+      }
+    }
+    return
+  }
+  if (method === 'sessions.runningWork' || method === 'sessions.usages') {
+    const sessions = (result as { sessions?: unknown }).sessions
+    if (Array.isArray(sessions)) {
+      for (const item of sessions) {
+        const entry = item as { sessionId?: unknown } | null
+        const sid = scopeRemoteSessionId(hostId, entry?.sessionId)
+        if (entry && sid !== undefined) entry.sessionId = sid
+      }
+    }
+    return
+  }
+  if (method === 'sessions.takeReturned' && Array.isArray(result)) {
+    for (const item of result) {
+      const entry = item as { sessionId?: unknown } | null
+      const sid = scopeRemoteSessionId(hostId, entry?.sessionId)
+      if (entry && sid !== undefined) entry.sessionId = sid
+    }
+    return
+  }
+  if (method === 'workflows.suggestions' && Array.isArray(result)) {
+    for (const item of result) {
+      const entry = item as { sessionId?: unknown } | null
+      const sid = scopeRemoteSessionId(hostId, entry?.sessionId)
+      if (entry && sid !== undefined) entry.sessionId = sid
+    }
+    return
+  }
+  if (method === 'workflows.answerSuggestion') {
+    const entry = result as { sessionId?: unknown }
+    const sid = scopeRemoteSessionId(hostId, entry.sessionId)
+    if (sid !== undefined) entry.sessionId = sid
+    return
+  }
+  if (method === 'projects.noProject') {
+    qualifyRemoteSessionOrder(hostId, result)
+    return
+  }
+  if (method.startsWith('routines.')) {
+    qualifyRoutineRecord(hostId, result)
+    return
+  }
+  if (method.startsWith('reminders.')) {
+    qualifyReminderRecord(hostId, result)
+    return
+  }
+  if (method.startsWith('tasks.')) {
+    if (Array.isArray(result)) {
+      for (const item of result) qualifyTaskRecord(hostId, item, resolveHost)
+    } else {
+      qualifyTaskRecord(hostId, result, resolveHost)
+    }
+  }
+}
+
+/** Qualifies session IDs carried on incoming remote `HostEvent` payloads in place. */
+export function qualifyRemoteEventSessionIds(
+  hostId: string,
+  event: Record<string, unknown>,
+  resolveHost: (originHostId: string, remoteHostId: string | null | undefined) => string | null,
+): void {
+  switch (event.type) {
+    case 'session.removed':
+    case 'session.viewers':
+    case 'browser.tabs':
+    case 'session.returnedCleared': {
+      const sid = scopeRemoteSessionId(hostId, event.sessionId)
+      if (sid !== undefined) event.sessionId = sid
+      return
+    }
+    case 'session.returned': {
+      if (typeof event.sessionId === 'string' && event.sessionId.length > 0) {
+        const sid = scopeRemoteSessionId(hostId, event.sessionId)
+        if (sid !== undefined) event.sessionId = sid
+      }
+      return
+    }
+    case 'workflows.suggestion': {
+      const suggestion = event.suggestion as { sessionId?: unknown } | null | undefined
+      const sid = scopeRemoteSessionId(hostId, suggestion?.sessionId)
+      if (suggestion && sid !== undefined) suggestion.sessionId = sid
+      return
+    }
+    case 'projects.changed': {
+      if (event.noProject !== undefined) qualifyRemoteSessionOrder(hostId, event.noProject)
+      return
+    }
+    case 'routine.changed': {
+      qualifyRoutineRecord(hostId, event.routine)
+      return
+    }
+    case 'reminder.changed': {
+      qualifyReminderRecord(hostId, event.reminder)
+      return
+    }
+    case 'task.changed': {
+      qualifyTaskRecord(hostId, event.task, resolveHost)
+      return
+    }
+    default:
+      return
+  }
+}
+
+/** Qualifies `sessionId` on remote Bot chat items and returns raw IDs for ownership learning. */
+export function qualifyRemoteBotChats(hostId: string, chats: unknown): string[] {
+  const ids: string[] = []
+  for (const chat of Array.isArray(chats) ? (chats as { sessionId?: unknown }[]) : []) {
+    if (typeof chat?.sessionId === 'string' && chat.sessionId.length > 0) {
+      ids.push(rawSessionId(chat.sessionId))
+      const scoped = scopeRemoteSessionId(hostId, chat.sessionId)
+      if (scoped !== undefined) chat.sessionId = scoped
+    }
+  }
+  return ids
+}
+
+/** Qualifies `sessionId` on remote Bot memory proposals in place. */
+export function qualifyRemoteBotProposals(hostId: string, list: unknown): void {
+  if (!Array.isArray(list)) return
+  for (const item of list) {
+    const proposal = item as { sessionId?: unknown; entryId?: unknown } | null
+    if (typeof proposal?.sessionId !== 'string') continue
+    const scoped = scopeRemoteSessionId(hostId, proposal.sessionId)
+    if (scoped !== undefined) proposal.sessionId = scoped
+  }
+}
+
+/** Qualifies a remote Bot request's home-hosted session refs, returning raw hinted escalated IDs. */
+export function qualifyRemoteBotRequestSessionRefs(
+  hostId: string,
+  item: {
+    escalatedSessionId?: unknown
+    source?: { kind?: unknown; sessionId?: unknown } | null
+  },
+): string | null {
+  let hintedEscalated: string | null = null
+  if (typeof item.escalatedSessionId === 'string' && item.escalatedSessionId.length > 0) {
+    hintedEscalated = rawSessionId(item.escalatedSessionId)
+    const scoped = scopeRemoteSessionId(hostId, item.escalatedSessionId)
+    if (scoped !== undefined) item.escalatedSessionId = scoped
+  }
+  if (item.source?.kind === 'main' && typeof item.source.sessionId === 'string') {
+    const scoped = scopeRemoteSessionId(hostId, item.source.sessionId)
+    if (scoped !== undefined) item.source.sessionId = scoped
+  }
+  return hintedEscalated
+}
+
+function qualifyPathCountMap(hostId: string, value: unknown): Record<string, number> | undefined {
+  if (typeof value !== 'object' || value === null || Array.isArray(value)) return undefined
+  const out: Record<string, number> = {}
+  for (const [key, count] of Object.entries(value as Record<string, unknown>)) {
+    if (typeof count !== 'number') continue
+    const qualified = hostOfPath(key) === null ? onHost(hostId, key) : key
+    out[qualified] = count
+  }
+  return out
+}
+
+/** Qualifies `byProject`, `byProjectTopLevel`, and `byBot` keys on `sessions.archivedStats`. */
+export function qualifyRemoteArchivedStats(
+  hostId: string,
+  value: unknown,
+  scopeBotId: (hostId: string, id: string) => string,
+): void {
+  if (typeof value !== 'object' || value === null) return
+  const stats = value as { byProject?: unknown; byProjectTopLevel?: unknown; byBot?: unknown }
+  const byProject = qualifyPathCountMap(hostId, stats.byProject)
+  if (byProject) stats.byProject = byProject
+  const byProjectTopLevel = qualifyPathCountMap(hostId, stats.byProjectTopLevel)
+  if (byProjectTopLevel) stats.byProjectTopLevel = byProjectTopLevel
+  if (typeof stats.byBot === 'object' && stats.byBot !== null && !Array.isArray(stats.byBot)) {
+    const byBot: Record<string, unknown> = {}
+    for (const [key, entry] of Object.entries(stats.byBot as Record<string, unknown>)) {
+      byBot[scopeBotId(hostId, key)] = entry
+    }
+    stats.byBot = byBot
+  }
+}
+
+/**
+ * Translates a BotRequest's `targetHostId` and `sessionId` from its home host's perspective into
+ * this window's renderer scope (`kettu-host:<targetHostId>:<rawId>` when running remotely).
+ */
+export function scopeBotRequestForWindow<
+  R extends { targetHostId: string | null; sessionId: string | null },
+>(home: string | null, request: R, connectsTo: (hostId: string) => boolean): R {
+  const targetHostId =
+    home === null
+      ? request.targetHostId
+      : request.targetHostId === null
+        ? home
+        : connectsTo(request.targetHostId)
+          ? request.targetHostId
+          : null
+  const sessionId =
+    request.sessionId && targetHostId !== null
+      ? sessionKey(targetHostId, request.sessionId)
+      : request.sessionId
+  if (targetHostId === request.targetHostId && sessionId === request.sessionId) return request
+  return { ...request, targetHostId, sessionId }
+}

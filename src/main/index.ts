@@ -20,6 +20,7 @@ import {
   type MessagePortMain,
 } from 'electron'
 import { ATTENTION_SETTING } from '@shared/attention'
+import { hostOfSessionKey, rawSessionId } from '@shared/session-keys'
 import { electronApp } from '@electron-toolkit/utils'
 import { ARTIFACT_ID, parseArtifactRef } from '@shared/artifacts'
 import { BROWSER_PARTITION, isDraftBrowserSession, sessionBrowserTabsOf } from '@shared/browser'
@@ -945,13 +946,19 @@ async function start(): Promise<void> {
   const hostSessionsRef: { current: HostSessions | null } = { current: null }
   let remoteBrowserRef: RemoteBrowser | null = null
   const browserSessionHostOf = (sessionId: string): string | null =>
-    remoteBrowserRef?.hostOf(sessionId) ?? hostSessionsRef.current?.hostOfSession(sessionId) ?? null
+    hostOfSessionKey(sessionId) ??
+    remoteBrowserRef?.hostOf(sessionId) ??
+    hostSessionsRef.current?.hostOfSession(sessionId) ??
+    null
   const browserTabsReporter = new BrowserTabsReporter({
     hostOf: browserSessionHostOf,
     reportLocal: (sessionId, tabs) => hostRef.current?.browserTabs(sessionId, tabs),
     syncLocal: (sessions) => hostRef.current?.syncBrowserTabs(sessions),
     reportRemote: (hostId, sessionId, tabs) =>
-      hostSessionsRef.current?.request(hostId, 'browser.reportTabs', { sessionId, tabs }) ?? false,
+      hostSessionsRef.current?.request(hostId, 'browser.reportTabs', {
+        sessionId: rawSessionId(sessionId),
+        tabs,
+      }) ?? false,
   })
   const browserViews = new BrowserViews({
     window: currentWindow,
