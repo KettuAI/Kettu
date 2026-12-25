@@ -29,6 +29,7 @@ import { avatarFiles } from './avatar-files'
 import type { BotChannelManager } from './channels/manager'
 import { botExportName, botExportZip } from './export'
 import { assertMayLeave } from './external'
+import { restoreSetAsideDir, setAsideExistingDir } from './move-files'
 import {
   type BotStorage,
   UnsupportedMoveEntryError,
@@ -466,15 +467,35 @@ export class BotMoves {
 
     const movedRoleMarkdown = bundle.roleMarkdown.slice(0, BOT_ROLE_CHARS)
     const movedRole: { snapshot: BotRoleSnapshot | null } = { snapshot: null }
+    const botDir = this.host.storage.botDir(bot.id)
     const memoryDir = this.host.deps.memoryDir?.(bot.id) ?? null
     const platform = this.host.deps.platform
     const preservesExecutable = platform !== 'win32'
+    const renamePath = (from: string, to: string) => this.host.storage.renamePath(from, to)
     const writeOpts = {
       allowSymlinks: true,
       platform,
       createSymlink: (target: string, linkPath: string) =>
         this.host.storage.createSymlink(target, linkPath),
     }
+
+    // Preserve any non-empty leftover folder/memory from an earlier move (e.g. kept after a
+    // verification mismatch) under a timestamped sibling path before writing fresh files.
+    const setAsideAt = this.host.now()
+    let keptBotDir: string | null = null
+    let keptMemoryDir: string | null = null
+    try {
+      keptBotDir = await setAsideExistingDir(botDir, setAsideAt, renamePath)
+      if (memoryDir) {
+        keptMemoryDir = await setAsideExistingDir(memoryDir, setAsideAt, renamePath)
+      }
+    } catch (error) {
+      if (keptBotDir) {
+        await restoreSetAsideDir(keptBotDir, botDir, renamePath, this.host.deps.log)
+      }
+      throw error
+    }
+
     let moveVerification: BotMoveVerification
     try {
       await this.host.writeBot(bot.id, async () => {
@@ -486,10 +507,7 @@ export class BotMoves {
         await writeMoveFiles(memoryDir, bundle.memory, writeOpts)
       }
       for (const entry of incomingAvatars) {
-        await writeFile(
-          path.join(this.host.storage.botDir(bot.id), entry.fileName),
-          Buffer.from(entry.data, 'base64'),
-        )
+        await writeFile(path.join(botDir, entry.fileName), Buffer.from(entry.data, 'base64'))
       }
       const actualWorkspace = await inspectMoveFiles(
         this.host.storage.workspaceDir(bot.id),
@@ -498,7 +516,7 @@ export class BotMoves {
       const actualMemory = memoryDir ? await inspectMoveFiles(memoryDir, platform) : []
       const actualAvatars: { fileName: string; size: number }[] = []
       for (const entry of incomingAvatars) {
-        const info = await lstat(path.join(this.host.storage.botDir(bot.id), entry.fileName))
+        const info = await lstat(path.join(botDir, entry.fileName))
         actualAvatars.push({ fileName: entry.fileName, size: info.size })
       }
       const expectedAvatars = incomingAvatars.map((entry) => ({
@@ -528,7 +546,25 @@ export class BotMoves {
     } catch (error) {
       await this.host.storage.deleteBotDir(bot.id).catch(() => {})
       if (memoryDir) await rm(memoryDir, { recursive: true, force: true }).catch(() => {})
+      if (keptBotDir) {
+        await restoreSetAsideDir(keptBotDir, botDir, renamePath, this.host.deps.log)
+      }
+      if (keptMemoryDir && memoryDir) {
+        await restoreSetAsideDir(keptMemoryDir, memoryDir, renamePath, this.host.deps.log)
+      }
       throw error
+    }
+    if (keptBotDir) {
+      this.host.deps.log(
+        'info',
+        `Kept previous folder for Bot ${bot.id} at ${keptBotDir} before moving in`,
+      )
+    }
+    if (keptMemoryDir) {
+      this.host.deps.log(
+        'info',
+        `Kept previous memory folder for Bot ${bot.id} at ${keptMemoryDir} before moving in`,
+      )
     }
     this.host.bots.set(bot.id, bot)
     if (movedRole.snapshot) this.host.roles.set(bot.id, movedRole.snapshot)

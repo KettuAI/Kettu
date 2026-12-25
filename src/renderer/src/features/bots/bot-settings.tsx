@@ -82,6 +82,7 @@ import {
 import { TIME_LIMITS, type TimeLimitMinutes } from '@shared/routines'
 import type { BotSshAccessDecision } from '@shared/thread'
 import { Dropdown, Icon } from '@renderer/components/affect/app-shell'
+import { Trans } from '@renderer/components/trans'
 import {
   AlertDialog,
   AlertDialogAction,
@@ -1924,11 +1925,50 @@ function ComputerSection({
     [targets, resolveTargetName],
   )
   const requestsById = useBotsStore((s) => s.requestsById)
+  const routines = useBotRoutines(bot.id, home)
   const [moveTo, setMoveTo] = useState<BotHostTarget | null>(null)
   const [moving, setMoving] = useState(false)
   const [savingSyncMode, setSavingSyncMode] = useState(false)
   const moveToName = moveTo ? resolveTargetName(moveTo.hostId, moveTo.name) : ''
   const currentSyncMode = botSyncMode(bot)
+  const webhookNames = (bot.webhooks ?? []).map((w) => t('delete.webhook', { name: w.name }))
+  const bold = { b: <b /> }
+  const moveStopItems = [
+    ...(webhookNames.length > 0
+      ? [
+          <Trans
+            key="webhooks"
+            t={t}
+            i18nKey="manage.moveLedgerWebhooks"
+            count={webhookNames.length}
+            values={{ names: webhookNames.join(t('delete.sep')), host: moveToName }}
+            components={bold}
+          />,
+        ]
+      : []),
+    ...(routines.length > 0
+      ? [
+          routines.length === 1 ? (
+            <Trans
+              key="routine"
+              t={t}
+              i18nKey="manage.moveLedgerRoutine"
+              values={{ name: routines[0]!.name, host: homeName }}
+              components={bold}
+            />
+          ) : (
+            <Trans
+              key="routines"
+              t={t}
+              i18nKey="manage.moveLedgerRoutines"
+              count={routines.length}
+              values={{ host: homeName }}
+              components={bold}
+            />
+          ),
+        ]
+      : []),
+  ]
 
   const changeSyncMode = async (nextMode: BotSyncMode) => {
     if (savingSyncMode || nextMode === currentSyncMode) return
@@ -2050,6 +2090,11 @@ function ComputerSection({
               {
                 label: t('manage.moveLedgerMove'),
                 items: [t('manage.moveLedgerMoveItem')],
+              },
+              {
+                label: t('manage.moveLedgerStops'),
+                tone: 'gone',
+                items: moveStopItems,
               },
               {
                 label: t('delete.stays'),

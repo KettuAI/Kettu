@@ -2452,6 +2452,11 @@ export class BotStorage {
     return symlink(target, linkPath)
   }
 
+  /** Renames a file or folder on disk (method on storage so tests can simulate busy/permission errors). */
+  renamePath(from: string, to: string): Promise<void> {
+    return rename(from, to)
+  }
+
   /** Saves an uploaded custom avatar after validating MIME type and <= 64 KB limit. */
   async saveAvatar(
     botId: string,
