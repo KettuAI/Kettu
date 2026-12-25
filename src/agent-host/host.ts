@@ -561,7 +561,7 @@ import { ComputerDriver, probePermissions } from './computer/driver'
 import { ComputerToolsRouter } from './computer/remote-router'
 import { ComputerUse } from './computer/service'
 import { SessionFiles } from './session-files'
-import { SessionToolSets } from './sessions/session-tool-sets'
+import { SessionToolSets, toolProject } from './sessions/session-tool-sets'
 import { SessionManager } from './sessions'
 import type { SessionMcp } from './sessions/deps'
 import {
@@ -685,6 +685,8 @@ import { BridgeCalls } from './host/bridge-calls'
 import { mainPausedCheck } from './host/main-paused'
 import { McpProblems } from './host/mcp-problems'
 import { sessionOwnMcp } from './host/session-own-mcp'
+import { SessionSkills } from './host/session-skills'
+import { projectOwnSkills } from './project-skills'
 import { type HostOptions, harnessesFolder } from './host/options'
 import {
   createProviderRunsGate,
@@ -743,6 +745,7 @@ export class AgentHost {
   private readonly trees: AgentTrees
   readonly sessions: SessionManager
   private readonly toolSets: SessionToolSets
+  private readonly sessionSkills: SessionSkills
   private readonly importDiscovery: SessionImportDiscoveryService
   readonly migration: MigrationService
   /** When idle Claude Code sessions let their agent go, by the setting and the system's memory. */
@@ -2951,13 +2954,8 @@ export class AgentHost {
       skills: {
         of: (sessionId) => {
           if (isExternalStarter(sessionId)) return this.marketSkills.externalSkills()
-          const agentId = this.sessions.sessionAgent(sessionId)
-          if (!agentId) return null
-          const task = this.sessions.sessionTask(sessionId)
-          const step = task ? (this.tasks.toolsOf(task)?.skills ?? []) : []
-          const added = this.sessions.sessionCommandTools(sessionId)?.skills ?? []
-          const carry = this.toolSets.carryOf(this.sessions.toolRecord(sessionId))
-          return this.marketSkills.sessionSkills(agentId, [...step, ...added], carry)
+          const record = this.sessions.toolRecord(sessionId)
+          return record ? this.sessionSkills.read(record) : null
         },
         onRead: (skillName) => {
           void this.skillUsage.recordUsedByName([skillName], this.settings.marketplace.skills)
@@ -3468,6 +3466,13 @@ export class AgentHost {
         ].join(':')
       },
     })
+    this.sessionSkills = new SessionSkills({
+      library: () => this.settings.marketplace,
+      skills: this.marketSkills,
+      toolSets: this.toolSets,
+      terminal: this.skillTerminal,
+      stepSkills: ({ task }) => (task ? (this.tasks.toolsOf(task)?.skills ?? []) : []),
+    })
     this.sessions = new SessionManager({
       runsHeld: () => this.runsHeld(),
       platform,
@@ -3741,7 +3746,7 @@ export class AgentHost {
           return libraryServers(library, this.routedKeys(), record.agentId, transports, {
             platform,
             taken,
-            project: record.projectPath,
+            project: toolProject(record),
             handed: (server, name, how) => {
               handed.set(server.id, { name, how })
               if (how === 'own' && !aside) this.mcpProblems.ownRun(sessionId, server)
@@ -3787,7 +3792,7 @@ export class AgentHost {
           const carry = this.toolSets.carryOf(record)
           const handed = this.settings.marketplace.mcp.filter((server) => {
             const named = server.on && (also.includes(server.name) || also.includes(server.id))
-            return named || carriesTool('mcp', server, carry, record.agentId, record.projectPath)
+            return named || carriesTool('mcp', server, carry, record.agentId, toolProject(record))
           })
           return Object.fromEntries(
             handed.map((server) => [
@@ -3862,27 +3867,11 @@ export class AgentHost {
         },
       },
       botTools: this.toolSets,
-      skills: (record, kettu) =>
-        this.marketSkills.sessionOptions(
-          record.agentId,
-          kettu,
-          [
-            ...(record.task ? (this.tasks.toolsOf(record.task)?.skills ?? []) : []),
-            ...(record.commandTools?.skills ?? []),
-          ],
-          this.toolSets.carryOf(record),
-        ),
+      skills: (record, kettu) => this.sessionSkills.options(record, kettu),
       toolSkills: (record) =>
         this.settings.mcp.kettu.off.includes(record.agentId)
           ? null
-          : this.marketSkills.sessionSkills(
-              record.agentId,
-              [
-                ...(record.task ? (this.tasks.toolsOf(record.task)?.skills ?? []) : []),
-                ...(record.commandTools?.skills ?? []),
-              ],
-              this.toolSets.carryOf(record),
-            ),
+          : this.sessionSkills.read(record),
       roles: {
         resolve: (ref) => this.roles.resolve(ref),
         find: (ref) => this.roles.find(ref),
@@ -3890,22 +3879,7 @@ export class AgentHost {
       plugins: this.pluginHooks,
       commands: {
         expand: (text, own) => this.commands.expand(text, own),
-        extra: (agentId, needs, of) => {
-          const { skills, mcp } = this.settings.marketplace
-          const carry = this.toolSets.carryOf(of)
-          const kept = <T extends { id: string; name: string }>(list: readonly T[], name: string) =>
-            list.find((item) => item.name === name || item.id === name)
-          return {
-            skills: needs.skills.filter((name) => {
-              const skill = kept(skills, name)
-              return !!skill && !carriesTool('skill', skill, carry, agentId)
-            }),
-            mcp: needs.mcp.filter((name) => {
-              const server = kept(mcp, name)
-              return !!server && !carriesTool('mcp', server, carry, agentId)
-            }),
-          }
-        },
+        extra: (agentId, needs, of) => this.sessionSkills.extra(agentId, needs, of),
       },
       memory: this.memory,
       usage: this.usage,
@@ -8076,18 +8050,19 @@ export class AgentHost {
    */
   private extensionPrint(record: Parameters<SessionMcp['library']>[1]): string {
     const { mcp, skills, disabledBuiltinSkills } = this.settings.marketplace
-    const { agentId, projectPath } = record
+    const { agentId } = record
+    const project = toolProject(record)
     const carry = this.toolSets.carryOf(record)
     return createHash('sha256')
       .update(
         JSON.stringify([
           mcp
-            .filter((server) => carriesTool('mcp', server, carry, agentId, projectPath))
+            .filter((server) => carriesTool('mcp', server, carry, agentId, project))
             .map((server) => [server.id, server.name, server.spec, runOf(server).mode === 'agent']),
           this.marketSkills.loadsSkills(agentId)
             ? [
                 skills
-                  .filter((skill) => carriesTool('skill', skill, carry, agentId))
+                  .filter((skill) => carriesTool('skill', skill, carry, agentId, project))
                   .map((skill) => [skill.id, skill.name, skill.version]),
                 disabledBuiltinSkills ?? [],
               ]
@@ -8272,9 +8247,14 @@ export class AgentHost {
     const now = this.settings.marketplace.skills
     const of = (skills: typeof now, agentId: AgentId): string =>
       JSON.stringify(
-        skills.filter((skill) => skillFor(skill, agentId)).map((s) => [s.id, s.name, s.copy]),
+        skills
+          .filter((skill) => skillFor(skill, agentId))
+          .map((s) => [s.id, s.name, s.copy, s.projects]),
       )
-    this.sessions.libraryChanged((agentId) => of(before, agentId) !== of(now, agentId))
+    this.sessions.libraryChanged(
+      (agentId) => of(before, agentId) !== of(now, agentId),
+      (record) => this.sessionSkills.switchedFor(record, before),
+    )
     await this.agents.openCodeSkillsChanged()
   }
 
@@ -11448,6 +11428,12 @@ export class AgentHost {
       'projects.updateWorktreeSettings': ({ path, changes }) =>
         projects.updateWorktreeSettings(projects.match(path).path, changes),
       'projects.mcp': ({ path }) => sessions.inspectProjectMcp(projects.match(path).path),
+      'projects.skills': async ({ path }) => ({
+        skills: await projectOwnSkills(
+          projects.match(path).path,
+          this.options.homeDir ?? os.homedir(),
+        ),
+      }),
       'paths.complete': ({ path }) =>
         completePath(path, this.options.platform, this.options.homeDir ?? os.homedir()),
       'paths.drives': () => listDrives(this.options.platform),

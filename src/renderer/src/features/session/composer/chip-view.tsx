@@ -30,6 +30,7 @@ import {
   useProjectRepository,
   useReferenceData,
 } from '@renderer/features/git/gh-reference-data'
+import { sessionKeyForHost } from '@renderer/lib/host'
 import { hostOfPath, hostPath } from '@renderer/lib/host-paths'
 import { cn } from '@renderer/lib/utils'
 import { loadReference, referenceSummaryOf, useGitStore } from '@renderer/stores/git'
@@ -38,7 +39,7 @@ import { useSessionsStore } from '@renderer/stores/sessions'
 import { loadSiteIcons, useSiteIcon } from '@renderer/stores/site-icons'
 import { shortLinkPath, type Chip } from './chips'
 import { MODE_GLYPH, modeLook } from './modes'
-import { useSessionMentionDeleted } from './session-mentions'
+import { sessionMentionHost, useSessionMentionDeleted } from './session-mentions'
 import { useLevelName } from './level-name'
 import { Glyph } from '@renderer/features/shell/glyph'
 
@@ -230,7 +231,8 @@ function SessionBody({
   const { t } = useTranslation('composer')
   const currentProjectPath = useContext(ProjectPathContext)
   const projects = useProjectsStore((s) => (currentProjectPath ? s.projects : null))
-  const liveSummary = useSessionsStore((s) => s.byId[chip.session.sessionId])
+  const liveSessionId = sessionKeyForHost(chip.session.sessionId, sessionMentionHost(chip.session))
+  const liveSummary = useSessionsStore((s) => (liveSessionId ? s.byId[liveSessionId] : undefined))
 
   const showProject = useMemo(() => {
     if (!chip.session.projectName) return false

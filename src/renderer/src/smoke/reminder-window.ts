@@ -7,10 +7,12 @@ import type { HostEvent } from '@shared/agent-host'
 import type { HostSessionChange } from '@shared/host-sessions'
 import type { AppCommand } from '@shared/ipc'
 import type { SessionReminder } from '@shared/session-reminders'
+import { sessionKey } from '@shared/session-keys'
 import { DEFAULT_SETTINGS } from '@shared/settings'
 
 /** The other computer, which has the session `far`. */
 export const STUDIO = 'studio'
+const FAR_KEY = sessionKey(STUDIO, 'far')
 const HERE = ['first', 'second', 'third']
 
 type Page = Record<PropertyKey, unknown>
@@ -160,8 +162,9 @@ export async function startWindow(client: 'desktop' | 'web') {
       handled.length = 0
     },
     open(sessionId: string) {
-      const { projectPath } = useSessionsStore.getState().byId[sessionId]!
-      act(() => view.openSession(sessionId, projectPath))
+      const key = sessionId === 'far' ? FAR_KEY : sessionId
+      const { projectPath } = useSessionsStore.getState().byId[key]!
+      act(() => view.openSession(key, projectPath))
     },
     back: () => act(() => view.goBack(() => true)),
     hide: (hidden: boolean) => act(() => setWindowHidden(hidden)),
@@ -172,7 +175,7 @@ export async function startWindow(client: 'desktop' | 'web') {
       reading = new Promise<void>((resolve) => (read = resolve))
       online = true
       change('open')
-      await listed('far')
+      await listed(FAR_KEY)
       await settled()
       return { read }
     },

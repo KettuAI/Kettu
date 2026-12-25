@@ -94,6 +94,7 @@ import { ItemTile } from './tiles'
 import { usePluginItemOff } from './plugin-hooks'
 import { isPluginItem } from './plugin-model'
 import { FromPlugin } from './plugin-ui'
+import { SkillProjectsChoice } from './projects-choice'
 import { catalogSkillGet, getSkill } from './skill-get'
 
 export function SkillRow({
@@ -435,7 +436,10 @@ function SkillInstructionsSection({ id }: { id: string }) {
   )
 }
 
-/** Who can use an installed skill: every session or chosen Bots, then a switch per agent. */
+/**
+ * Who can use an installed skill: every session or chosen Bots, then the projects and a switch per
+ * agent.
+ */
 function SkillAgentsRailCard({ skill }: { skill: MarketSkill }) {
   const { t } = useTranslation(['marketplace', 'bots'])
   const scope = useHostScope()
@@ -457,6 +461,7 @@ function SkillAgentsRailCard({ skill }: { skill: MarketSkill }) {
       <WhoCanUseMenu kind="skill" item={skill} />
       {!chosen && (
         <>
+          <SkillProjectsChoice skill={skill} />
           <div className="mx-cardlist">
             {eligible.map((agent) => {
               const on = isAgentCardPicked(skill.agents, agent.id, eligibleIds)

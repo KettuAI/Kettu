@@ -1800,7 +1800,8 @@ export function closeUnlistedPanes(waiting: Set<string>): void {
  */
 export async function removeEmptySessions(): Promise<void> {
   try {
-    await host('sessions.removeEmpty', { keep: draftedSessions() })
+    const localDrafts = draftedSessions().filter((id) => !id.startsWith('kettu-host:'))
+    await host('sessions.removeEmpty', { keep: localDrafts })
   } catch (error) {
     console.warn(`Could not remove the sessions with no message: ${errorMessage(error)}`)
   }

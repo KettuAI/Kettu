@@ -48,6 +48,7 @@ import {
   NEW_SESSION_DRAFT,
   NEW_SESSION_DRAFT_PREFIX,
 } from '@shared/sidebar-drafts'
+import { ensureSessionStorageMigrated } from '@renderer/lib/session-storage-migration'
 import { normalizeLineBreaks } from './editor-selection'
 import { noteDraftText } from './returned-text'
 
@@ -285,7 +286,10 @@ const store = createDebouncedDraftStore<Draft>({
   prefix: PREFIX,
   writeDelayMs: WRITE_DELAY_MS,
   maxDraftBytes: MAX_DRAFT_BYTES,
-  getStorage: () => (typeof localStorage !== 'undefined' ? localStorage : null),
+  getStorage: () => {
+    ensureSessionStorageMigrated()
+    return typeof localStorage !== 'undefined' ? localStorage : null
+  },
   onWarn: (message, error) => {
     if (error !== undefined) console.warn(message, error)
     else console.warn(message)
