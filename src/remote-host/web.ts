@@ -3,6 +3,7 @@
 // message one Noise message. The direct listener hands over each connection that starts with an
 // HTTP request; nothing here listens on its own.
 
+import { createHash } from 'node:crypto'
 import { createReadStream, type Stats } from 'node:fs'
 import { readdir, readFile, stat } from 'node:fs/promises'
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http'
@@ -201,6 +202,7 @@ export class WebServer {
   private files: Promise<Map<string, WebFile> | null> | null = null
   private viewerFiles: Promise<Map<string, WebFile> | null> | null = null
   private readonly gzipped = new GzipCache()
+  private readonly etags = new EtagCache()
 
   constructor(private readonly options: WebServerOptions) {
     // Any other upgrade, such as curl's h2c, gets an HTTP/1.1 answer, where Node.js has the option.
@@ -304,14 +306,18 @@ export class WebServer {
       const worker: Record<string, string> = pathname.startsWith(MEDIA_WORKER_PREFIX)
         ? { 'Service-Worker-Allowed': '/' }
         : {}
-      const cacheControl = isHashedAsset(pathname) ? IMMUTABLE : 'no-cache'
-      const headers = { ...PAGE_HEADERS, ...worker, 'Cache-Control': cacheControl }
-      return this.client(request, response, file, headers)
+      const hashed = isHashedAsset(pathname)
+      const headers = {
+        ...PAGE_HEADERS,
+        ...worker,
+        'Cache-Control': hashed ? IMMUTABLE : 'no-cache',
+      }
+      return this.client(request, response, file, headers, !hashed)
     }
     if (!file && !isPageRoute(pathname)) return plain(response, 404, notFound(request))
     // The client's own routes, such as /pair, are its page too.
     const headers = { ...PAGE_HEADERS, 'Cache-Control': 'no-cache' }
-    return this.client(request, response, file ?? index, headers)
+    return this.client(request, response, file ?? index, headers, true)
   }
 
   /** A file of the web client, a text one compressed for a browser that takes it so. */
@@ -320,20 +326,23 @@ export class WebServer {
     response: ServerResponse,
     file: WebFile,
     headers: Record<string, string>,
+    revalidate: boolean,
   ): Promise<void> {
     const info = await stat(file.file)
-    const etag = entityTag(info)
     const text = isTextType(file.type)
-    const base: Record<string, string> = {
-      ...headers,
-      ETag: etag,
-      'Last-Modified': info.mtime.toUTCString(),
-      ...(text ? { Vary: 'Accept-Encoding' } : {}),
-    }
-    if (isFresh(request, etag, info.mtimeMs)) {
-      response.writeHead(304, base)
-      response.end()
-      return
+    let base: Record<string, string> = text ? { ...headers, Vary: 'Accept-Encoding' } : headers
+    if (revalidate) {
+      const etag = await this.etags.get(file.file, info)
+      base = {
+        ...base,
+        ETag: etag,
+        'Last-Modified': info.mtime.toUTCString(),
+      }
+      if (isFresh(request, etag)) {
+        response.writeHead(304, base)
+        response.end()
+        return
+      }
     }
     if (!text) return send(request, response, file, base, info.size)
     const body = acceptsGzip(request.headers['accept-encoding'])
@@ -508,15 +517,35 @@ function logText(error: unknown): string {
   return typeof log === 'string' ? log : String(message ?? error)
 }
 
+const MAX_ACCEPT_LANGUAGE_BYTES = 512
+const MAX_ACCEPT_LANGUAGE_ENTRIES = 32
+const MAX_ACCEPT_LANGUAGE_PARAMS = 8
+const QUALITY_VALUE = /^(?:0(?:\.\d+)?|1(?:\.0+)?)$/
+
 /** The interface language the browser asks for, which a type's viewer speaks. */
 function requestLocale(request: IncomingMessage): Locale {
-  const header = request.headers['accept-language'] ?? ''
-  const tags = header
-    .slice(0, 512)
-    .split(',')
-    .map((part) => part.split(';')[0]!.trim())
-    .filter((tag) => tag !== '')
-  return matchLocale(tags)
+  const raw = request.headers['accept-language']
+  if (typeof raw !== 'string' || raw.trim() === '') return 'en'
+  const ranked: { tag: string; q: number; index: number }[] = []
+  const parts = raw.slice(0, MAX_ACCEPT_LANGUAGE_BYTES).split(',', MAX_ACCEPT_LANGUAGE_ENTRIES)
+  for (let index = 0; index < parts.length; index++) {
+    const [rawTag = '', ...params] = parts[index]!.split(';', MAX_ACCEPT_LANGUAGE_PARAMS)
+    const tag = rawTag.trim()
+    if (tag === '') continue
+    let q = 1
+    for (const param of params) {
+      const trimmed = param.trim()
+      if (trimmed.length >= 2 && (trimmed[0] === 'q' || trimmed[0] === 'Q') && trimmed[1] === '=') {
+        const value = trimmed.slice(2).trim()
+        if (QUALITY_VALUE.test(value)) q = Number(value)
+        break
+      }
+    }
+    if (q === 0) continue
+    ranked.push({ tag: tag === '*' ? 'en' : tag, q, index })
+  }
+  ranked.sort((a, b) => b.q - a.q || a.index - b.index)
+  return matchLocale(ranked.map((entry) => entry.tag))
 }
 
 /** The request's path with its dot segments resolved and its escapes decoded, or null. */
@@ -561,26 +590,81 @@ function pluginShell(request: IncomingMessage, response: ServerResponse): void {
   response.end(request.method === 'HEAD' ? undefined : body)
 }
 
-function entityTag(info: Pick<Stats, 'size' | 'mtimeMs'>): string {
-  // Weak ETag covers both plain and gzipped representations of the same file.
-  return `W/"${info.size.toString(16)}-${Math.trunc(info.mtimeMs).toString(16)}"`
+const MAX_ETAG_CACHE_ENTRIES = 512
+const STREAM_HASH_THRESHOLD_BYTES = 256 * 1024
+
+interface KeptEtag {
+  size: number
+  mtimeMs: number
+  ctimeMs: number
+  ino: number
+  tag: Promise<string>
 }
 
-function isFresh(request: IncomingMessage, etag: string, mtimeMs: number): boolean {
-  const inm = request.headers['if-none-match']
-  if (typeof inm === 'string' && inm.trim() !== '') {
-    if (inm.trim() === '*') return true
-    const bare = etag.replace(/^W\//, '')
-    return inm.split(',').some((tag) => tag.trim().replace(/^W\//, '') === bare)
+/** Content-based weak ETags cached by file metadata with a bounded entry count. */
+export class EtagCache {
+  private readonly kept = new Map<string, KeptEtag>()
+
+  constructor(private readonly maxEntries = MAX_ETAG_CACHE_ENTRIES) {}
+
+  get(file: string, info: Pick<Stats, 'size' | 'mtimeMs' | 'ctimeMs' | 'ino'>): Promise<string> {
+    const known = this.kept.get(file)
+    if (
+      known &&
+      known.size === info.size &&
+      known.mtimeMs === info.mtimeMs &&
+      known.ctimeMs === info.ctimeMs &&
+      known.ino === info.ino
+    ) {
+      this.kept.delete(file)
+      this.kept.set(file, known)
+      return known.tag
+    }
+    const tag = hashFileTag(file, info.size)
+    const entry: KeptEtag = {
+      size: info.size,
+      mtimeMs: info.mtimeMs,
+      ctimeMs: info.ctimeMs,
+      ino: info.ino,
+      tag,
+    }
+    this.kept.delete(file)
+    while (this.kept.size >= this.maxEntries) {
+      const oldest = this.kept.keys().next().value
+      if (oldest === undefined) break
+      this.kept.delete(oldest)
+    }
+    this.kept.set(file, entry)
+    tag.catch(() => {
+      if (this.kept.get(file) === entry) this.kept.delete(file)
+    })
+    return tag
   }
-  const ims = request.headers['if-modified-since']
-  if (typeof ims === 'string' && ims.trim() !== '') {
-    const since = Date.parse(ims)
-    if (Number.isFinite(since)) {
-      return Math.floor(mtimeMs / 1000) * 1000 <= since
+
+  get size(): number {
+    return this.kept.size
+  }
+}
+
+async function hashFileTag(file: string, size: number): Promise<string> {
+  const hash = createHash('sha256')
+  if (size <= STREAM_HASH_THRESHOLD_BYTES) {
+    hash.update(await readFile(file))
+  } else {
+    for await (const chunk of createReadStream(file)) {
+      hash.update(chunk as Buffer)
     }
   }
-  return false
+  // Weak ETag covers both plain and gzipped representations of the same file.
+  return `W/"${hash.digest('hex').slice(0, 24)}"`
+}
+
+function isFresh(request: IncomingMessage, etag: string): boolean {
+  const inm = request.headers['if-none-match']
+  if (typeof inm !== 'string' || inm.trim() === '') return false
+  if (inm.trim() === '*') return true
+  const bare = etag.replace(/^W\//, '')
+  return inm.split(',').some((tag) => tag.trim().replace(/^W\//, '') === bare)
 }
 
 async function send(
