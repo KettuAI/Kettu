@@ -498,6 +498,7 @@ import {
   isValidAgyModelId,
   pickFallbackAgyModel,
 } from './acp/agy-model'
+import { isKiroCollapsedModelList } from './acp/kiro-models'
 import { AGY_FORK_MIN_VERSION, isAgyForkInvalidPointError } from './acp/agy-fork'
 import {
   allowsBypassPermissions as allowsClaudeBypass,
@@ -2299,6 +2300,14 @@ export class SessionManager {
           !options?.allowAgyShrink &&
           deps.options &&
           isSuspiciousAgyModelShrink(deps.options.get(agentId)?.config ?? [], config)
+        ) {
+          return
+        }
+        if (
+          harnessOf(agentId) === 'kiro' &&
+          !options?.allowKiroShrink &&
+          deps.options &&
+          isKiroCollapsedModelList(deps.options.get(agentId)?.config ?? [], config)
         ) {
           return
         }
@@ -15975,7 +15984,7 @@ export class SessionManager {
           },
         ) ?? [])
     if (own.length > 0 && !poisonedAgyNew && live.record.provider === undefined) {
-      void this.deps.agents.noteOptionsObserved?.(agentId, live.record.projectPath)
+      this.noteSessionOptionsObserved(agentId, live.record.projectPath, cached, own)
     }
     for (const { option, wanted, rememberedId } of replaced) {
       if (live.explicitStartCategories?.has(option.category)) continue
@@ -16523,7 +16532,7 @@ export class SessionManager {
           },
         ) ?? [])
     if (own.length > 0 && !poisonedAgyNew && live.record.provider === undefined)
-      void this.deps.agents.noteOptionsObserved?.(agentId, live.record.projectPath)
+      this.noteSessionOptionsObserved(agentId, live.record.projectPath, cached, own)
     this.update(live, {
       acpSessionId: setup.sessionId,
       config: setup.config,
@@ -17394,7 +17403,7 @@ export class SessionManager {
           },
         ) ?? [])
     if (own.length > 0 && !poisonedAgyNew && live.record.provider === undefined)
-      void this.deps.agents.noteOptionsObserved?.(agentId, live.record.projectPath)
+      this.noteSessionOptionsObserved(agentId, live.record.projectPath, cached, own)
     // A remembered value that a later change outside Kettu replaced is not set again.
     // Workflow step sessions and tool-dispatched sessions carry explicit picks rather than
     // remembered defaults, and Bot sessions preserve explicitly configured model/effort overrides
@@ -17760,6 +17769,23 @@ export class SessionManager {
    * the options are worked on apart from the session's and returned, for the caller to report once
    * all are set; `stop` ends it before the next value.
    */
+  /**
+   * Records observed options for a freshly opened session, or triggers a background options probe
+   * when Kiro returned a collapsed single-model fallback against a cached multi-model list.
+   */
+  private noteSessionOptionsObserved(
+    agentId: AgentId,
+    folder: string,
+    cached: readonly ConfigOption[],
+    own: readonly ConfigOption[],
+  ): void {
+    if (harnessOf(agentId) === 'kiro' && isKiroCollapsedModelList(cached, own)) {
+      void this.deps.agents.readOptions?.(agentId, folder)?.catch(() => {})
+      return
+    }
+    void this.deps.agents.noteOptionsObserved?.(agentId, folder)
+  }
+
   private async applyStartOptions(
     live: Live,
     connection: AgentConnection,
@@ -21906,7 +21932,12 @@ export class SessionManager {
             { onProvider: live.record.provider !== undefined },
           )
           if (setup.config.length > 0 && live.record.provider === undefined) {
-            void this.deps.agents.noteOptionsObserved?.(agentId, live.record.projectPath)
+            this.noteSessionOptionsObserved(
+              agentId,
+              live.record.projectPath,
+              cachedForRebuild,
+              setup.config,
+            )
           }
           this.update(live, {
             acpSessionId: setup.sessionId,
@@ -23530,7 +23561,12 @@ export class SessionManager {
           { onProvider: record.provider !== undefined },
         )
         if (config.length > 0 && record.provider === undefined) {
-          void this.deps.agents.noteOptionsObserved?.(record.agentId, record.projectPath)
+          this.noteSessionOptionsObserved(
+            record.agentId,
+            record.projectPath,
+            cachedForRenew,
+            config,
+          )
         }
       }
     } else if (caps.resumeSession) {
@@ -23662,7 +23698,12 @@ export class SessionManager {
               { onProvider: record.provider !== undefined },
             )
             if (config.length > 0 && record.provider === undefined) {
-              void this.deps.agents.noteOptionsObserved?.(record.agentId, record.projectPath)
+              this.noteSessionOptionsObserved(
+                record.agentId,
+                record.projectPath,
+                cachedForTakeover,
+                config,
+              )
             }
           }
         } else if (missingOmpModel) {
