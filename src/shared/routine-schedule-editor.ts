@@ -793,12 +793,28 @@ export function commitScheduleClockText(
   return setScheduleTime(state, normalized, resolved)
 }
 
-/** Cancels in-progress or invalid clock input (e.g. Escape), restoring the committed clock. */
+/**
+ * Cancels in-progress or invalid clock input (e.g. Escape), restoring the committed clock.
+ * When another field changed while the clock was invalid and the schedule is now valid, emits the
+ * pending schedule so the saved value stays aligned with the preview without double-saving
+ * unchanged or already-emitted schedules.
+ */
 export function cancelScheduleClockText(
   state: ScheduleEditorState,
-  context: Pick<ScheduleEditorContext, 'saved' | 'hostTimeZone' | 'systemZone'>,
-): ScheduleEditorState {
-  if (state.clockText === null && !state.clockInvalid) return state
+  context: ScheduleEditorContext,
+): ScheduleEditorTransition {
+  if (state.clockText === null && !state.clockInvalid) {
+    return {
+      state,
+      problem: validateScheduleEditor(
+        state,
+        context.saved,
+        context.hostTimeZone,
+        context.systemZone,
+      ),
+      emitSchedule: null,
+    }
+  }
   const cleared: ScheduleEditorState = {
     ...state,
     clockText: null,
@@ -806,7 +822,7 @@ export function cancelScheduleClockText(
     fromBeforeTyping: null,
   }
   if (!cleared.hasLocalDraftEdit && cleared.remoteConflict !== null) {
-    return applySyncedSchedule(
+    const adopted = applySyncedSchedule(
       cleared,
       cleared.lastSynced,
       cleared.lastSyncedRef,
@@ -814,8 +830,48 @@ export function cancelScheduleClockText(
       context.hostTimeZone,
       context.systemZone,
     )
+    return {
+      state: adopted,
+      problem: validateScheduleEditor(
+        adopted,
+        context.saved,
+        context.hostTimeZone,
+        context.systemZone,
+      ),
+      emitSchedule: null,
+    }
   }
-  return cleared
+  const lastSent =
+    cleared.pendingEmits.length > 0
+      ? cleared.pendingEmits[cleared.pendingEmits.length - 1]!
+      : cleared.lastSynced
+  if (schedulesEqual(cleared.draft, lastSent)) {
+    const actionNow = resolveActionNow(cleared, context.liveNow)
+    const nextState: ScheduleEditorState = {
+      ...cleared,
+      overrideNow: actionNow > cleared.clockNow ? actionNow : cleared.overrideNow,
+    }
+    const problem = validateScheduleEditor(
+      nextState,
+      context.saved,
+      context.hostTimeZone,
+      context.systemZone,
+    )
+    const isNew = context.saved === null
+    return {
+      state: {
+        ...nextState,
+        hasLocalDraftEdit: isNew
+          ? false
+          : problem !== null ||
+            !schedulesEqual(nextState.draft, nextState.lastSynced) ||
+            nextState.pendingEmits.length > 0,
+      },
+      problem,
+      emitSchedule: null,
+    }
+  }
+  return commitDraft(cleared, cleared.draft, {}, context)
 }
 
 /** Updates the Cron expression draft. */

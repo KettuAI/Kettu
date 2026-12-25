@@ -860,6 +860,8 @@
     "footNote": "入口和 Webhook 建好后在它的「设置 › 入口与触发」里加",
     "cancel": "取消",
     "create": "创建",
+    "createdToast": "已创建「{{name}}」",
+    "openCreated": "打开",
     "missingName": "先起个名字",
     "badHandle": "代号只能用小写字母、数字、- 和 _",
     "noAgent": "这台电脑上没有能跑 Bot 的智能体",

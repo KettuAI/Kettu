@@ -223,21 +223,6 @@ export function ScheduleField({
   const clockValue = displayedScheduleClock(current, effectiveNow)
   const committedClock = committedScheduleClock(current, effectiveNow)
   const clockInvalid = current.clockInvalid || (problem?.field === 'time' && !ran)
-  const cancelClock = () => {
-    setEditor((prev) => {
-      const next = cancelScheduleClockText(prev, {
-        saved,
-        ...(timeZone ? { hostTimeZone: timeZone } : {}),
-      })
-      const nextProblem = validateScheduleEditor(next, saved, timeZone)
-      const key = problemKey(nextProblem)
-      if (lastReported.current !== key) {
-        lastReported.current = key
-        report.current?.(nextProblem)
-      }
-      return next
-    })
-  }
 
   const renderClockField = (label: string) => (
     <ClockField
@@ -247,7 +232,7 @@ export function ScheduleField({
       invalid={clockInvalid}
       onChange={(next) => apply((context) => editScheduleClockText(current, next, context))}
       onCommit={(next) => apply((context) => commitScheduleClockText(current, next, context))}
-      onCancel={cancelClock}
+      onCancel={() => apply((context) => cancelScheduleClockText(current, context))}
     />
   )
 
