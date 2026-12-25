@@ -9,7 +9,7 @@ import { list, record, text, time } from './types'
 const SEEN = 600
 const PENDING = 20
 /** How long a message sent from here may take to be read back. */
-const PENDING_MS = 24 * 60 * 60 * 1000
+export const PENDING_ECHO_MS = 24 * 60 * 60 * 1000
 
 export interface PendingEcho {
   text: string
@@ -125,7 +125,7 @@ export class ExternalChats {
   }
 
   expect(chat: ExternalChat, echo: PendingEcho): void {
-    const from = this.now() - PENDING_MS
+    const from = this.now() - PENDING_ECHO_MS
     chat.pending = [...chat.pending.filter((one) => one.at > from), echo].slice(-PENDING)
     this.save()
   }

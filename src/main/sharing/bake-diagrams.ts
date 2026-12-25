@@ -5,6 +5,7 @@
 import { readFile } from 'node:fs/promises'
 import {
   deckDiagramRefs,
+  LIMITS,
   parseDeck,
   slideSize,
   type Deck,
@@ -57,7 +58,7 @@ function bakeSlide(
   fallback: { diagram: string; unavailable: string; tooMany: string },
 ): Slide {
   const unavailableText = (id: string, page: string | undefined, alt?: string): string =>
-    statusOf(id, page) === 'too_many' ? fallback.tooMany : alt || fallback.unavailable
+    statusOf(id, page) === 'too_many' ? fallback.tooMany : alt?.trim() || fallback.unavailable
 
   const elements: SlideElement[] | undefined = slide.elements?.map((element): SlideElement => {
     if (element.type !== 'diagram') return element
@@ -91,19 +92,20 @@ function bakeSlide(
       const rest = { ...slide } as Record<string, unknown>
       delete rest.diagram
       delete rest.page
+      delete rest.boxes
       const boxes = remapBoxes(slide.boxes, 'diagram', 'image')
       return {
-        ...(rest as Omit<typeof slide, 'layout' | 'diagram' | 'page'>),
+        ...(rest as Omit<typeof slide, 'layout' | 'diagram' | 'page' | 'boxes'>),
         layout: 'image',
         image: path,
-        alt: slide.alt || slide.title || fallback.diagram,
+        alt: slide.alt?.trim() || slide.title?.trim() || fallback.diagram,
         ...(boxes ? { boxes } : {}),
         ...(elements ? { elements } : {}),
       }
     }
     const { width, height } = slideSize(aspect)
     const fallbackElements: SlideElement[] = []
-    if (slide.title) {
+    if (slide.title?.trim()) {
       fallbackElements.push({
         type: 'text',
         role: 'title',
@@ -130,7 +132,7 @@ function bakeSlide(
     if (elements) fallbackElements.push(...elements)
     return {
       layout: 'blank',
-      elements: fallbackElements,
+      elements: fallbackElements.slice(0, LIMITS.elements),
       ...(slide.notes ? { notes: slide.notes } : {}),
     }
   }
@@ -140,7 +142,9 @@ function bakeSlide(
     const rest = { ...slide } as Record<string, unknown>
     delete rest.diagram
     delete rest.page
-    const base = rest as Omit<typeof slide, 'diagram' | 'page'>
+    delete rest.alt
+    delete rest.boxes
+    const base = rest as Omit<typeof slide, 'diagram' | 'page' | 'alt' | 'boxes'>
     if (path) {
       const boxes = remapBoxes(slide.boxes, 'diagram', 'image')
       return {

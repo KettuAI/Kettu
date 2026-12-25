@@ -3,6 +3,7 @@
 import {
   CONFIG_SYNC_CORE_DOMAINS,
   CONFIG_SYNC_OPTIONAL_KEYS,
+  OFFICIAL_SYNC_BACKEND_ID,
   isConfiguredSyncBackendAvailable,
   type ConfigSyncRecoveryCodeResult,
   type ConfigSyncState,
@@ -131,4 +132,79 @@ export function syncInitReport(
     syncStatusReport(state).trimEnd(),
   ]
   return `${lines.join('\n')}\n`
+}
+
+function syncBlockerReason(
+  state: ConfigSyncState,
+  options: { requireEnabled: boolean },
+): string | null {
+  if (!isConfiguredSyncBackendAvailable(state)) {
+    return state.error ?? `Sync storage backend "${state.backendId}" is unavailable.`
+  }
+  if (state.backendId === OFFICIAL_SYNC_BACKEND_ID && state.plan === 'signedOut') {
+    if (state.cloudOff) {
+      return 'Kettu cloud services are off; enable cloud services or switch backends with `kettu sync backend <id>`.'
+    }
+    if (!state.keyInitialized) {
+      return 'Not signed in to a Kettu account and no sync master key is initialized. Run `kettu login` (or switch backends with `kettu sync backend <id>`) and `kettu sync init` / `restore` / `handoff`.'
+    }
+    return 'Not signed in to a Kettu account. Run `kettu login` or switch backends with `kettu sync backend <id>`.'
+  }
+  if (!state.keyInitialized || state.status === 'locked') {
+    return 'Sync is locked because no master key is initialized. Run `kettu sync init`, `kettu sync restore <code>`, or `kettu sync handoff`.'
+  }
+  if (options.requireEnabled && (!state.enabled || state.status === 'disabled')) {
+    return 'Cloud sync is turned off. Run `kettu sync on` first.'
+  }
+  if (state.status === 'pro_required') {
+    return 'Cloud sync requires an eligible Kettu plan for this backend.'
+  }
+  if (state.status === 'generation_mismatch') {
+    return (
+      state.error ??
+      'Remote vault generation mismatch. Run `kettu sync now --accept-reset` to accept the remote vault reset.'
+    )
+  }
+  if (state.status === 'error') {
+    return state.error ?? 'Cloud sync failed.'
+  }
+  return null
+}
+
+/** Returns why `kettu sync now` could not run a sync, or null when it succeeded. */
+export function syncNowFailureReason(state: ConfigSyncState): string | null {
+  return syncBlockerReason(state, { requireEnabled: true })
+}
+
+/** Returns a warning for `kettu sync on` when sync is enabled but cannot run yet. */
+export function syncEnabledWarning(state: ConfigSyncState): string | null {
+  return syncBlockerReason(state, { requireEnabled: false })
+}
+
+/** Prints the `kettu sync now` status report, logs any blocker to stderr, and returns exit code. */
+export function reportSyncNow(
+  state: ConfigSyncState,
+  io: { write(text: string): void; error(message: string): void },
+): number {
+  io.write(syncStatusReport(state))
+  const failure = syncNowFailureReason(state)
+  if (failure) {
+    io.error(failure)
+    return 1
+  }
+  return 0
+}
+
+/** Prints the `kettu sync on|off` status report, warns if enabling cannot sync yet, and exits 0. */
+export function reportSyncSetEnabled(
+  enabled: boolean,
+  state: ConfigSyncState,
+  io: { write(text: string): void; warn(message: string): void },
+): number {
+  io.write(syncStatusReport(state))
+  if (enabled) {
+    const warning = syncEnabledWarning(state)
+    if (warning) io.warn(warning)
+  }
+  return 0
 }

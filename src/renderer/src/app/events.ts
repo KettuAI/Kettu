@@ -70,6 +70,8 @@ export type AppEvent =
   | { kind: 'draft-written'; draft: string; focus?: true }
   // The draft's message had arrived after all, though no answer to it came in time.
   | { kind: 'send-arrived'; draft: string }
+  // The draft's unanswered send changed state (still checking, gave up unconfirmed, or dismissed).
+  | { kind: 'send-state'; draft: string; state: 'checking' | 'unconfirmed' | null }
   | { kind: 'add-attachments' } // Mod+U: the composer's Add files or photos…
   // A captured area of the screen: the composer in use passes `take` what it does with it.
   | { kind: 'attach-capture'; file: File; take: (decide: () => CaptureAnswer) => void }

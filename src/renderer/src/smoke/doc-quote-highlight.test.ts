@@ -6,9 +6,9 @@ import { DocumentCodec } from '@renderer/viewers/document/markdown-doc'
 
 const codec = new DocumentCodec()
 
-/** Builds the `DocMarks` decoration set for `markdown` with `marks` applied via its ProseMirror plugin. */
-function marksDecorations(
-  markdown: string,
+/** Builds the `DocMarks` decoration set for `doc` with `marks` applied via its ProseMirror plugin. */
+function marksDecorationsForDoc(
+  doc: ReturnType<typeof codec.schema.nodeFromJSON>,
   focus: number,
   quote: string,
 ): {
@@ -16,8 +16,6 @@ function marksDecorations(
   set: DecorationSet
   cmarks: Decoration[]
 } {
-  const read = codec.read(markdown)
-  const doc = codec.schema.nodeFromJSON(read.content)
   const plugins = DocMarks.config.addProseMirrorPlugins!.call({
     name: DocMarks.name,
     options: { onHeld: undefined },
@@ -40,6 +38,21 @@ function marksDecorations(
           'kd-cmark',
     )
   return { doc, set, cmarks }
+}
+
+/** Builds the `DocMarks` decoration set for `markdown` with `marks` applied via its ProseMirror plugin. */
+function marksDecorations(
+  markdown: string,
+  focus: number,
+  quote: string,
+): {
+  doc: ReturnType<typeof codec.schema.nodeFromJSON>
+  set: DecorationSet
+  cmarks: Decoration[]
+} {
+  const read = codec.read(markdown)
+  const doc = codec.schema.nodeFromJSON(read.content)
+  return marksDecorationsForDoc(doc, focus, quote)
 }
 
 describe('DocMarks comment quote highlight around inline math', () => {
@@ -163,5 +176,113 @@ describe('DocMarks comment quote highlight around inline math', () => {
     const { doc, cmarks } = marksDecorations(md, 0, '$a + b$ 后面有多个 空格')
     expect(cmarks).toHaveLength(1)
     expect(doc.textBetween(cmarks[0]!.from, cmarks[0]!.to)).toBe('$a  +  b$ 后面有多个   空格')
+  })
+
+  it('highlights quotes spanning multiple paragraphs inside a blockquote', () => {
+    const md = '> first paragraph\n>\n> second paragraph'
+    const parsedDoc = codec.schema.nodeFromJSON(codec.read(md).content)
+    const selectionQuote = parsedDoc
+      .textBetween(0, parsedDoc.content.size, ' ')
+      .replace(/\s+/g, ' ')
+      .trim()
+    expect(selectionQuote).toBe('first paragraph second paragraph')
+
+    const full = marksDecorationsForDoc(parsedDoc, 0, selectionQuote)
+    expect(full.cmarks).toHaveLength(1)
+    expect(parsedDoc.textBetween(full.cmarks[0]!.from, full.cmarks[0]!.to, ' ')).toBe(
+      'first paragraph second paragraph',
+    )
+
+    const partial = marksDecorationsForDoc(parsedDoc, 0, 'paragraph second')
+    expect(partial.cmarks).toHaveLength(1)
+    expect(parsedDoc.textBetween(partial.cmarks[0]!.from, partial.cmarks[0]!.to, ' ')).toBe(
+      'paragraph second',
+    )
+  })
+
+  it('highlights quotes spanning multiple paragraphs inside list items and across items', () => {
+    const md = '- item paragraph one\n\n  item paragraph two\n\n- next list item'
+    const { doc, cmarks } = marksDecorations(md, 0, 'item paragraph one item paragraph two')
+    expect(cmarks).toHaveLength(1)
+    expect(doc.textBetween(cmarks[0]!.from, cmarks[0]!.to, ' ')).toBe(
+      'item paragraph one item paragraph two',
+    )
+
+    const acrossItems = marksDecorations(md, 0, 'paragraph two next list')
+    expect(acrossItems.cmarks).toHaveLength(1)
+    expect(
+      acrossItems.doc.textBetween(acrossItems.cmarks[0]!.from, acrossItems.cmarks[0]!.to, ' '),
+    ).toBe('paragraph two next list')
+  })
+
+  it('highlights quotes spanning multiple paragraphs inside a table cell and across cells', () => {
+    const tableDoc = codec.schema.nodeFromJSON({
+      type: 'doc',
+      content: [
+        {
+          type: 'table',
+          content: [
+            {
+              type: 'tableRow',
+              content: [
+                {
+                  type: 'tableHeader',
+                  content: [{ type: 'paragraph', content: [{ type: 'text', text: 'Col A' }] }],
+                },
+                {
+                  type: 'tableHeader',
+                  content: [{ type: 'paragraph', content: [{ type: 'text', text: 'Col B' }] }],
+                },
+              ],
+            },
+            {
+              type: 'tableRow',
+              content: [
+                {
+                  type: 'tableCell',
+                  content: [
+                    { type: 'paragraph', content: [{ type: 'text', text: 'cell para one' }] },
+                    { type: 'paragraph', content: [{ type: 'text', text: 'cell para two' }] },
+                  ],
+                },
+                {
+                  type: 'tableCell',
+                  content: [
+                    { type: 'paragraph', content: [{ type: 'text', text: 'adjacent cell' }] },
+                  ],
+                },
+              ],
+            },
+          ],
+        },
+      ],
+    })
+
+    const sameCell = marksDecorationsForDoc(tableDoc, 0, 'cell para one cell para two')
+    expect(sameCell.cmarks).toHaveLength(1)
+    expect(tableDoc.textBetween(sameCell.cmarks[0]!.from, sameCell.cmarks[0]!.to, ' ')).toBe(
+      'cell para one cell para two',
+    )
+
+    const acrossCells = marksDecorationsForDoc(tableDoc, 0, 'para two adjacent cell')
+    expect(acrossCells.cmarks).toHaveLength(1)
+    expect(tableDoc.textBetween(acrossCells.cmarks[0]!.from, acrossCells.cmarks[0]!.to, ' ')).toBe(
+      'para two adjacent cell',
+    )
+  })
+
+  it('highlights stored multi-paragraph quotes with and without legacy inline math text', () => {
+    const md = '> value is $x+1$\n>\n> next line'
+    const current = marksDecorations(md, 0, 'value is $x+1$ next line')
+    expect(current.cmarks).toHaveLength(1)
+    expect(current.doc.textBetween(current.cmarks[0]!.from, current.cmarks[0]!.to, ' ')).toBe(
+      'value is $x+1$ next line',
+    )
+
+    const legacy = marksDecorations(md, 0, 'value is next line')
+    expect(legacy.cmarks).toHaveLength(1)
+    expect(legacy.doc.textBetween(legacy.cmarks[0]!.from, legacy.cmarks[0]!.to, ' ')).toBe(
+      'value is $x+1$ next line',
+    )
   })
 })
