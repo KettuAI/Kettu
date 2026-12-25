@@ -57,13 +57,8 @@ function folderProblem(code: string | undefined, error: unknown): string {
 async function checkFolderPath(folder: string, label: string, hint: string | null): Promise<void> {
   const shown = escapeControlChars(folder)
   const suffix = hint ? `; ${hint}` : ''
-  const fail = (reason: string, cause: unknown): never => {
-    throw new DataFolderError(
-      folder,
-      cause,
-      `The ${label} ${shown} cannot be used: ${reason}${suffix}`,
-    )
-  }
+  const problem = (reason: string, cause: unknown): DataFolderError =>
+    new DataFolderError(folder, cause, `The ${label} ${shown} cannot be used: ${reason}${suffix}`)
   let info: Stats
   try {
     info = await stat(folder)
@@ -71,18 +66,18 @@ async function checkFolderPath(folder: string, label: string, hint: string | nul
     const code = (error as NodeJS.ErrnoException).code
     if (code === 'ENOENT') {
       const link = await lstat(folder).catch(() => null)
-      if (link?.isSymbolicLink()) fail('it is a broken symbolic link', error)
+      if (link?.isSymbolicLink()) throw problem('it is a broken symbolic link', error)
       return
     }
-    fail(folderProblem(code, error), error)
+    throw problem(folderProblem(code, error), error)
   }
   if (!info.isDirectory()) {
-    fail('it is not a folder', Object.assign(new Error('ENOTDIR'), { code: 'ENOTDIR' }))
+    throw problem('it is not a folder', Object.assign(new Error('ENOTDIR'), { code: 'ENOTDIR' }))
   }
   try {
     await access(folder, fsConstants.R_OK | fsConstants.X_OK)
   } catch (error) {
-    fail(folderProblem((error as NodeJS.ErrnoException).code, error), error)
+    throw problem(folderProblem((error as NodeJS.ErrnoException).code, error), error)
   }
 }
 
