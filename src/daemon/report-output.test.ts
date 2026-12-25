@@ -89,4 +89,12 @@ describe('where kettu report saves its zip', () => {
     )
     expect(await readdir(folder)).toEqual(['built.zip', 'mine.zip'])
   })
+
+  it('escapes control characters and newlines in refused output paths', async () => {
+    const weird = path.join(folder, 'missing\x1b[2J\nnext', 'mine.zip')
+    const msg = await refusal(weird)
+    expect(msg).not.toContain('\x1b')
+    expect(msg).not.toContain('\n')
+    expect(msg).toContain('\\x1b[2J\\nnext')
+  })
 })

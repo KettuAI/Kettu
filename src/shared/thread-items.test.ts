@@ -438,3 +438,119 @@ describe('rounds that background work sets off (#10219)', () => {
     }
   })
 })
+
+describe('finished replies before steered messages', () => {
+  const names = (signature: string, live = false) => {
+    const order = [...signature].map((char, i) => `${char}${i}`)
+    const items = buildItems(order, signature, live, true)
+    return {
+      items,
+      kinds: items.map((item) => (item.type === 'entry' ? item.id : item.type)),
+    }
+  }
+
+  it('keeps a completed reply visible when the user steers a follow-up before turn end', () => {
+    const { items, kinds } = names('uhashthae')
+    expect(kinds).toEqual(['u0', 'turn_steps', 'a2', 's3', 'turn_steps', 'a7', 'reply'])
+    expect(items[1]).toMatchObject({ type: 'turn_steps', ids: ['h1'] })
+    expect(items[4]).toMatchObject({ type: 'turn_steps', ids: ['h4', 't5', 'h6'] })
+
+    const multi = names('uhashta' + 'shtae')
+    expect(multi.kinds).toEqual([
+      'u0',
+      'turn_steps',
+      'a2',
+      's3',
+      'turn_steps',
+      'a6',
+      's7',
+      'turn_steps',
+      'a10',
+      'reply',
+    ])
+
+    // While the turn is still running, nothing folds early and no reply footer appears yet.
+    const running = names('uhasht', true)
+    expect(running.kinds).toEqual(['u0', 'run', 'a2', 's3', 'run', 'status'])
+  })
+
+  it('keeps a completed reply visible when a sub-session report steers into the turn', () => {
+    const afterReply = names('utastae')
+    expect(afterReply.kinds).toEqual(['u0', 'turn_steps', 'a2', 's3', 'turn_steps', 'a5', 'reply'])
+
+    // When a steered report arrived before the reply finished, a mid-turn turn_end divides it.
+    const withRoundBreak = names('utsaetae')
+    expect(withRoundBreak.kinds).toEqual([
+      'u0',
+      'turn_steps',
+      's2',
+      'a3',
+      'reply',
+      'turn_steps',
+      'a6',
+      'reply',
+    ])
+  })
+
+  it('still folds ordinary intermediate commentary before work, with or without a steer', () => {
+    const plain = names('uhatae')
+    expect(plain.kinds).toEqual(['u0', 'turn_steps', 'a4', 'reply'])
+    expect(plain.items[1]).toMatchObject({ type: 'turn_steps', ids: ['h1', 'a2', 't3'] })
+
+    const steeredAfterWork = names('uhatstae')
+    expect(steeredAfterWork.kinds).toEqual(['u0', 'turn_steps', 's4', 'turn_steps', 'a6', 'reply'])
+    expect(steeredAfterWork.items[1]).toMatchObject({
+      type: 'turn_steps',
+      ids: ['h1', 'a2', 't3'],
+    })
+
+    // Commentary before tool folds while the finished reply after the tool stays visible above s.
+    const commentaryThenReply = names('uhatastae')
+    expect(commentaryThenReply.kinds).toEqual([
+      'u0',
+      'turn_steps',
+      'a4',
+      's5',
+      'turn_steps',
+      'a7',
+      'reply',
+    ])
+    expect(commentaryThenReply.items[1]).toMatchObject({
+      type: 'turn_steps',
+      ids: ['h1', 'a2', 't3'],
+    })
+
+    // Info notices keep their pre-answer vs post-answer rule inside the pre-steer segment too.
+    expect(names('utaistae').kinds).toEqual([
+      'u0',
+      'turn_steps',
+      'a2',
+      'i3',
+      's4',
+      'turn_steps',
+      'a6',
+      'reply',
+    ])
+    expect(names('utiastae').kinds).toEqual([
+      'u0',
+      'turn_steps',
+      'a3',
+      's4',
+      'turn_steps',
+      'a6',
+      'reply',
+    ])
+
+    // If the turn ends on work with no answer after work in any segment, keep its only text.
+    const noAnswerAnywhere = names('uhatste')
+    expect(noAnswerAnywhere.kinds).toEqual([
+      'u0',
+      'turn_steps',
+      'a2',
+      'turn_steps',
+      's4',
+      'turn_steps',
+      'reply',
+    ])
+  })
+})

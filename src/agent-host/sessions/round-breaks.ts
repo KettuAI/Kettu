@@ -53,8 +53,10 @@ export function segmentEnd(live: Live, turn: Turn, id: string, now: number): Pat
 interface State {
   /** Background work ended, and no round has taken it up yet. */
   ended: 'idle' | 'inTurn' | null
+  /** The turn that owned an `inTurn` end or pending break, so a new user turn clears it. */
+  turn: Turn | null
   /** The agent went on by itself; the round begins with what it sends next. */
-  next: { background: boolean } | null
+  next: { background: boolean; auto?: boolean } | null
 }
 
 interface RoundBreaksDeps {
@@ -69,10 +71,14 @@ export class RoundBreaks {
 
   /** The output with what divides the thread before the first entry of the agent's own round. */
   divide(live: Live, output: MapperOutput): MapperOutput {
-    const state = this.states.get(live) ?? { ended: null, next: null }
+    const state = this.states.get(live) ?? { ended: null, turn: null, next: null }
     this.states.set(live, state)
-    // A message of the user's takes up what ended before it.
-    if (state.ended === 'idle' && live.turn && !live.turn.byAgent) state.ended = null
+    // A new message of the user's takes up what ended before it and starts clean from earlier turns.
+    if (live.turn && !live.turn.byAgent && (state.ended === 'idle' || live.turn !== state.turn)) {
+      state.ended = null
+      state.next = null
+      state.turn = live.turn
+    }
     let named = false
     for (const effect of output.effects) named = this.follow(live, state, effect) || named
     const effects = output.effects.filter((effect) => effect.kind !== 'roundResumed')
@@ -140,9 +146,18 @@ export class RoundBreaks {
   private follow(live: Live, state: State, effect: MapperEffect): boolean {
     const { session } = live.thread
     switch (effect.kind) {
-      case 'roundResumed':
-        state.next = { background: effect.background || state.next?.background === true }
+      case 'roundResumed': {
+        const auto = effect.background === undefined
+        const background =
+          effect.background ?? (harnessOf(live.record.agentId) !== 'codex' && state.ended !== null)
+        if (auto) state.ended = null
+        state.next = {
+          background: background || state.next?.background === true,
+          auto: auto && !background && state.next?.background !== true,
+        }
+        state.turn = live.turn
         return true
+      }
       case 'agentTurn': {
         if (effect.phase !== 'started') return false
         // Codex starts turns of its own for a goal, never for work that ended.
@@ -151,11 +166,17 @@ export class RoundBreaks {
           harnessOf(live.record.agentId) !== 'codex' &&
           (state.ended === 'idle' || (state.ended === 'inTurn' && soon))
         state.ended = null
-        state.next = { background: background || state.next?.background === true }
+        state.next = {
+          background: background || (state.turn === live.turn && state.next?.background === true),
+        }
+        state.turn = live.turn
         return false
       }
       case 'waitingBackground':
-        if (!effect.waiting && session.waitingBackground) state.next = { background: true }
+        if (!effect.waiting && session.waitingBackground) {
+          state.next = { background: true }
+          state.turn = live.turn
+        }
         return false
       case 'backgroundRunning':
         if (!effect.running && live.background) this.ended(live, state)
@@ -178,8 +199,16 @@ export class RoundBreaks {
   private ended(live: Live, state: State): void {
     if (live.replaying) return
     // The end of the work can come after the start of the turn it set off.
-    if (state.next && live.turn?.byAgent && harnessOf(live.record.agentId) !== 'codex') {
+    if (
+      state.next &&
+      (live.turn?.byAgent || state.next.auto) &&
+      harnessOf(live.record.agentId) !== 'codex'
+    ) {
       state.next.background = true
-    } else state.ended = live.turn ? 'inTurn' : 'idle'
+      state.next.auto = false
+    } else {
+      state.ended = live.turn ? 'inTurn' : 'idle'
+      state.turn = live.turn
+    }
   }
 }

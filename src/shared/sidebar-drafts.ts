@@ -411,8 +411,8 @@ export function createDebouncedDraftStore<TDraft extends DraftContentSummary>(
       const storage = safeStorage()
       if (storage) {
         storage.setItem(key(sessionId), value)
-        // Keep the flushed draft in memory so the next keystroke avoids re-reading and parsing storage.
-        memory.set(sessionId, persisted)
+        // Keep the full in-memory draft across flushes so undoing a deleted inline chip can
+        // re-persist its metadata on the next save while storage only holds active tokens.
         dirty.delete(sessionId)
       }
     } catch (error) {

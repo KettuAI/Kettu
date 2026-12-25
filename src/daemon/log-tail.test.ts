@@ -119,4 +119,32 @@ describe('LogTail', () => {
     read.push(...(await tail.read(ROTATIONS)))
     expect(read).toEqual(written)
   })
+
+  it('readAll reads existing rotations and continues seamlessly across appends, partial lines, and rotations', async () => {
+    const dir = await mkdtemp(path.join(tmpdir(), 'kettu-log-tail-all-'))
+    cleanup.push(() => rm(dir, { recursive: true, force: true }))
+    const fileAt = (index: number): string =>
+      path.join(dir, `daemon${index ? `.${index}` : ''}.log`)
+    await writeFile(fileAt(2), 'r1\nr2\n')
+    await writeFile(fileAt(1), 'r3\n')
+    await writeFile(fileAt(0), 'r4\npart-')
+
+    const tail = new LogTail(fileAt)
+    cleanup.push(() => tail.close())
+    const initial: string[] = []
+    await tail.readAll(2, (line) => initial.push(line))
+    expect(initial).toEqual(['r1', 'r2', 'r3', 'r4'])
+
+    await appendFile(fileAt(0), 'five\nr6\n')
+    await utimes(fileAt(0), WRITTEN, WRITTEN)
+    await rm(fileAt(ROTATIONS), { force: true })
+    for (let index = ROTATIONS - 1; index >= 0; index--) {
+      await rename(fileAt(index), fileAt(index + 1)).catch(() => undefined)
+    }
+    await writeFile(fileAt(0), 'r7\n')
+    await utimes(fileAt(0), WRITTEN, WRITTEN)
+
+    expect(await tail.read(ROTATIONS)).toEqual(['part-five', 'r6', 'r7'])
+    expect(await tail.read(ROTATIONS)).toEqual([])
+  })
 })
