@@ -307,6 +307,7 @@
     "remoteBanner": "跨主机桥接 · {{host}}",
     "toolsNotCarried_other": "{{host}} 上没有 {{names}}，这一步没带上",
     "pendingRemoteStop_other": "{{hosts}} 离线时未能停下步骤（{{steps}}），重新连上后会自动补发停止。",
+    "pendingRemoteStopRetry_other": "还没能停下 {{hosts}} 上的步骤（{{steps}}），会再试。",
     "reassign": "改派",
     "autoPool": {
       "title": "Auto 候选模型池",
