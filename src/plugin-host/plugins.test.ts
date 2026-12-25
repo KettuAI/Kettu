@@ -820,3 +820,153 @@ describe('botChannel.send QuickJS hook contract (#7500)', () => {
     expect(errored.errors).toEqual(['Error: upstream 502'])
   })
 })
+
+describe('load failure backoff', () => {
+  it('backs off repeated load errors from 5s up to 60s without disabling, and clears on enable, deactivate, or script change', async () => {
+    let source = `throw new Error('boom at load')`
+    let reads = 0
+    let stamp: { mtimeMs: number; size: number } | null = { mtimeMs: 1000, size: 30 }
+    const clock = { now: 1_000_000 }
+    const logs: { pluginId: string; level: string; text: string }[] = []
+    const manager = new PluginManager({
+      engine,
+      functions: HOST_FUNCTIONS,
+      forward: async () => null,
+      readScript: async () => {
+        reads++
+        return source
+      },
+      statScript: async () => (stamp ? { ...stamp } : null),
+      log: (pluginId, level, text) => logs.push({ pluginId, level, text }),
+      now: () => clock.now,
+      limits: LIMITS,
+    })
+    const plugin: PluginScript = {
+      id: 'broken',
+      scriptPath: '/broken.js',
+      activation: ['event:test'],
+    }
+
+    // Failure 1 -> 5s backoff.
+    const firstErr = await manager.activate(plugin, 'event:test').catch((e: unknown) => e)
+    expect(firstErr).toBeInstanceOf(PluginRequestError)
+    expect((firstErr as PluginRequestError).code).toBe('failed')
+    expect((firstErr as PluginRequestError).message).toContain('boom at load')
+    expect(reads).toBe(1)
+    expect(state(manager, 'broken')).toMatchObject({ state: 'idle', crashes: 0, reason: null })
+
+    // Calls inside the 5s window reject immediately with the same error without re-reading.
+    clock.now += 4_999
+    const cachedErr = await manager.activate(plugin, 'event:test').catch((e: unknown) => e)
+    expect(cachedErr).toBeInstanceOf(PluginRequestError)
+    expect((cachedErr as PluginRequestError).code).toBe((firstErr as PluginRequestError).code)
+    expect((cachedErr as PluginRequestError).message).toBe((firstErr as PluginRequestError).message)
+    expect(reads).toBe(1)
+    expect(logs).toHaveLength(1)
+
+    // Advance 1ms to exit the 5s window, then verify doubling: 10s -> 20s -> 40s -> 60s -> 60s.
+    let expectedReads = 1
+    let currentWindow = 1
+    for (const nextWindow of [10_000, 20_000, 40_000, 60_000, 60_000]) {
+      clock.now += currentWindow
+      await expect(manager.activate(plugin, 'event:test')).rejects.toThrow('boom at load')
+      expectedReads++
+      expect(reads).toBe(expectedReads)
+      // Still blocked 1ms before the new window expires.
+      clock.now += nextWindow - 1
+      await expect(manager.activate(plugin, 'event:test')).rejects.toThrow('boom at load')
+      expect(reads).toBe(expectedReads)
+      // Never auto-disabled by load errors.
+      expect(state(manager, 'broken')).toMatchObject({ state: 'idle', crashes: 0, reason: null })
+      currentWindow = 1
+    }
+
+    // Script file mtime change clears backoff immediately.
+    stamp = { mtimeMs: 2000, size: 30 }
+    await expect(manager.activate(plugin, 'event:test')).rejects.toThrow('boom at load')
+    expectedReads++
+    expect(reads).toBe(expectedReads)
+    // Backoff restarted at 5s (not 60s) because the script file changed.
+    clock.now += 4_999
+    await expect(manager.activate(plugin, 'event:test')).rejects.toThrow('boom at load')
+    expect(reads).toBe(expectedReads)
+    clock.now += 1
+    await expect(manager.activate(plugin, 'event:test')).rejects.toThrow('boom at load')
+    expectedReads++
+    expect(reads).toBe(expectedReads)
+
+    // Script file size change clears backoff immediately even with identical mtime.
+    stamp = { mtimeMs: 2000, size: 35 }
+    await expect(manager.activate(plugin, 'event:test')).rejects.toThrow('boom at load')
+    expectedReads++
+    expect(reads).toBe(expectedReads)
+
+    // enable() clears backoff immediately.
+    manager.enable('broken')
+    await expect(manager.activate(plugin, 'event:test')).rejects.toThrow('boom at load')
+    expectedReads++
+    expect(reads).toBe(expectedReads)
+
+    // deactivate(id, true) (plugin update/reinstall) clears backoff immediately and loads fixed script.
+    source = `exports.ok = () => 'fixed'`
+    manager.deactivate('broken', true)
+    await manager.activate(plugin, 'event:test')
+    expectedReads++
+    expect(reads).toBe(expectedReads)
+    expect(await manager.call('broken', 'ok', [], 'call')).toBe('fixed')
+  })
+
+  it('backs off unreadable and oversized scripts and clears as soon as the file appears or changes', async () => {
+    let missing = true
+    let reads = 0
+    const clock = { now: 2_000_000 }
+    const manager = new PluginManager({
+      engine,
+      functions: HOST_FUNCTIONS,
+      forward: async () => null,
+      readScript: async () => {
+        reads++
+        if (missing) throw new Error('ENOENT')
+        return 'x'.repeat(9 * 1024 * 1024)
+      },
+      statScript: async () => (missing ? null : { mtimeMs: 5000, size: 9 * 1024 * 1024 }),
+      log: () => {},
+      now: () => clock.now,
+      limits: LIMITS,
+    })
+    const plugin: PluginScript = {
+      id: 'missing',
+      scriptPath: '/missing.js',
+      activation: ['event:test'],
+    }
+
+    expect(await code(manager.activate(plugin, 'event:test'))).toBe('failed')
+    expect(reads).toBe(1)
+    // Still missing inside 5s backoff: rejected without re-reading.
+    expect(await code(manager.activate(plugin, 'event:test'))).toBe('failed')
+    expect(reads).toBe(1)
+
+    // File appears on disk: stamp changes from null -> non-null, clearing backoff immediately.
+    missing = false
+    expect(await code(manager.activate(plugin, 'event:test'))).toBe('too_large')
+    expect(reads).toBe(2)
+    // Oversized script also backs off without re-reading while unchanged.
+    expect(await code(manager.activate(plugin, 'event:test'))).toBe('too_large')
+    expect(reads).toBe(2)
+    expect(state(manager, 'missing')).toMatchObject({ state: 'idle', crashes: 0, reason: null })
+  })
+
+  it('keeps deadline crash counting at load unchanged', async () => {
+    const { manager, wake, clock } = setup()
+    for (let crash = 1; crash <= 3; crash++) {
+      expect(await code(wake('spin-load', `for (;;) {}`))).toBe('crashed')
+      clock.now += 100
+      expect(state(manager, 'spin-load')?.crashes).toBe(crash)
+    }
+    expect(state(manager, 'spin-load')).toMatchObject({
+      state: 'disabled',
+      crashes: 3,
+      reason: 'deadline',
+    })
+  })
+})
