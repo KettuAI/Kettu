@@ -6,6 +6,7 @@ import {
   type PendingProviderSwitch,
   type SessionProviderTarget,
 } from '@shared/agent-providers'
+import { CODEX_COLLABORATION_OPTION_ID } from '@shared/permission-modes'
 import type { ModelProvider } from '@shared/providers'
 import { peerSpeedOptionIds } from '@shared/speed-option'
 import type { AgentId, ConfigOption, SessionProviderView } from '@shared/thread'
@@ -77,8 +78,19 @@ export function buildStagedOwnConfig(params: {
   if (ownOptions?.config.some(isModelSelect)) {
     const built = startConfig(ownOptions, picks, { startMode: false })
     const sessionMode = sessionConfig.find((option) => option.category === 'mode')
-    const withoutMode = built.filter((option) => option.category !== 'mode')
-    return sessionMode ? [sessionMode, ...withoutMode] : withoutMode
+    const sessionCollab = !(CODEX_COLLABORATION_OPTION_ID in (providerSwitch.targetOptions ?? {}))
+      ? sessionConfig.find((option) => option.id === CODEX_COLLABORATION_OPTION_ID)
+      : undefined
+    const withoutMode = built
+      .filter((option) => option.category !== 'mode')
+      .map((option) =>
+        sessionCollab && option.id === CODEX_COLLABORATION_OPTION_ID ? sessionCollab : option,
+      )
+    const withCollab =
+      sessionCollab && !withoutMode.some((option) => option.id === CODEX_COLLABORATION_OPTION_ID)
+        ? [...withoutMode, sessionCollab]
+        : withoutMode
+    return sessionMode ? [sessionMode, ...withCollab] : withCollab
   }
   if (sessionConfig.length > 0) {
     return preparedConfig(

@@ -75,6 +75,7 @@ ipcRenderer.on('app:confirm-quit', (_, request: QuitRequest) => {
     return
   }
   for (const listener of quitListeners) listener(request)
+  send('app:confirm-quit-shown', request.id)
 })
 
 // A command can arrive before the page subscribes, for example from a notification that

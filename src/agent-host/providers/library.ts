@@ -1731,6 +1731,7 @@ export class ProviderLibrary implements ProviderLibraryService {
   async test(input: ProviderTestInput): Promise<ProviderTestResult> {
     const existing = input.providerId ? this.entries.get(input.providerId) : undefined
     if (input.providerId && !existing) {
+      this.assertWritable()
       throw new HostError('not_found', `Provider "${input.providerId}" was not found.`)
     }
     const startGeneration = existing ? this.getConfigGeneration(existing.id) : null
@@ -1762,6 +1763,9 @@ export class ProviderLibrary implements ProviderLibraryService {
       input.balanceSpec !== undefined &&
       !sameBalanceSpec(input.balanceSpec, existing.balanceSpec),
     )
+    if (existing && !overridesConnection) {
+      this.assertWritable()
+    }
 
     const sameEndpointTarget = Boolean(
       existing &&
@@ -1913,8 +1917,11 @@ export class ProviderLibrary implements ProviderLibraryService {
     }
 
     if (existing && !overridesConnection) {
-      const current = this.entries.get(existing.id)
-      if (current && !this.stopped && this.getConfigGeneration(existing.id) === startGeneration) {
+      const committed = await this.runSerializedWrite(async () => {
+        const current = this.entries.get(existing.id)
+        if (!current || this.stopped || this.getConfigGeneration(existing.id) !== startGeneration) {
+          return false
+        }
         const checkedAt = this.now()
         const state: ProviderStatus['state'] =
           result.outcome === 'ok'
@@ -1924,7 +1931,8 @@ export class ProviderLibrary implements ProviderLibraryService {
               : result.outcome === 'unreachable'
                 ? 'unreachable'
                 : 'error'
-        current.status = {
+        const nextEntry = cloneProvider(current)
+        nextEntry.status = {
           state,
           checkedAt,
           latencyMs: result.latencyMs,
@@ -1934,57 +1942,62 @@ export class ProviderLibrary implements ProviderLibraryService {
           ...(result.protocols ? { protocols: result.protocols } : {}),
         }
         const balanceSpecMatches =
-          !overridesBalanceSpec && sameBalanceSpec(current.balanceSpec, startBalanceSpec)
+          !overridesBalanceSpec && sameBalanceSpec(nextEntry.balanceSpec, startBalanceSpec)
         if (balanceSpecMatches) {
           if (
             detectedBalanceSpec &&
-            (!current.balanceSpec || current.balanceSpec.reader === 'auto')
+            (!nextEntry.balanceSpec || nextEntry.balanceSpec.reader === 'auto')
           ) {
-            current.balanceSpec = cloneBalanceSpec(detectedBalanceSpec)
+            nextEntry.balanceSpec = cloneBalanceSpec(detectedBalanceSpec)
           } else if (
             shouldAutoDetectBalance &&
             !detectedBalanceSpec &&
             result.outcome === 'ok' &&
-            current.balanceSpec?.reader === 'auto'
+            nextEntry.balanceSpec?.reader === 'auto'
           ) {
-            current.balanceSpec = null
+            nextEntry.balanceSpec = null
           }
           const hasValidExistingBalance =
-            current.balance !== null &&
-            (current.balance.total !== null || current.balance.unlimited === true)
+            nextEntry.balance !== null &&
+            (nextEntry.balance.total !== null || nextEntry.balance.unlimited === true)
           if (
             balance &&
             (balance.total !== null || balance.unlimited || !hasValidExistingBalance)
           ) {
-            current.balance = balance
+            nextEntry.balance = balance
           }
         }
-        if (
+        const updatesModels =
           result.outcome === 'ok' &&
           input.probeMode !== 'minimal_request' &&
           input.endpoints === undefined &&
           input.baseUrl === undefined
-        ) {
-          this.noteModelsAnswer(current.id, checkedAt)
-          const merged = mergeUpstreamModels(current.models, listed, {
-            ...this.mergeOptions(current, checkedAt),
+        if (updatesModels) {
+          const merged = mergeUpstreamModels(nextEntry.models, listed, {
+            ...this.mergeOptions(nextEntry, checkedAt),
             complete: result.modelsComplete !== false,
           })
-          if (result.modelsComplete !== false) this.reconnected.delete(current.id)
           if (merged.changed) {
-            current.models = merged.models
-            current.updatedAt = checkedAt
+            nextEntry.models = merged.models
+            nextEntry.updatedAt = checkedAt
           }
         }
-        await this.persist()
-        this.notify()
-      }
+        await this.writeEntriesSnapshot(this.withEntry(existing.id, nextEntry))
+        this.entries.set(existing.id, nextEntry)
+        if (updatesModels) {
+          this.noteModelsAnswer(existing.id, checkedAt)
+          if (result.modelsComplete !== false) this.reconnected.delete(existing.id)
+        }
+        return true
+      })
+      if (committed) this.notify()
     }
     return result
   }
 
   /** Reads the balance now, whenever it was read last, sharing a read that is under way. */
   async refreshBalance(providerId: string): Promise<ProviderBalance | null> {
+    this.assertWritable()
     const current = this.entries.get(providerId)
     if (!current) throw new HostError('not_found', `Provider "${providerId}" was not found.`)
     if (isLocalEndpoints(current.endpoints) || !current.balanceSpec) return null
@@ -2078,21 +2091,23 @@ export class ProviderLibrary implements ProviderLibraryService {
       ) {
         return { balance: latest?.balance ?? null, changed: false }
       }
-      if (detectedSpec) latest.balanceSpec = cloneBalanceSpec(detectedSpec)
-      const last = latest.balance
-      latest.balance =
+      const nextEntry = cloneProvider(latest)
+      if (detectedSpec) nextEntry.balanceSpec = cloneBalanceSpec(detectedSpec)
+      const last = nextEntry.balance
+      nextEntry.balance =
         balance?.error && last && (last.total !== null || last.unlimited)
           ? { ...last, error: balance.error }
           : balance
-      const next = latest.balance
-      await this.writeEntriesSnapshot([...this.entries.values()].map(cloneProvider))
-      return { balance: next, changed: true }
+      await this.writeEntriesSnapshot(this.withEntry(providerId, nextEntry))
+      this.entries.set(providerId, nextEntry)
+      return { balance: nextEntry.balance, changed: true }
     })
     if (saved.changed) this.notify()
     return saved.balance ? structuredClone(saved.balance) : null
   }
 
   async syncModels(providerId: string): Promise<ProviderSyncModelsResult> {
+    this.assertWritable()
     const current = this.entries.get(providerId)
     if (!current) throw new HostError('not_found', `Provider "${providerId}" was not found.`)
     this.assertNotHeld(current)
@@ -2113,71 +2128,76 @@ export class ProviderLibrary implements ProviderLibraryService {
       )
     }
 
-    const latest = this.entries.get(providerId)
-    if (!latest) throw new HostError('not_found', `Provider "${providerId}" was not found.`)
-    if (this.stopped || this.getConfigGeneration(providerId) !== generation) {
-      throw new HostError('unavailable', 'Provider configuration changed while syncing models.')
-    }
-
-    const checkedAt = this.now()
-    this.noteModelsAnswer(providerId, checkedAt)
-
-    const catalogComplete = probe.modelsComplete !== false
-    const listed = agentModelsOf(probe.models).map((model) => withPublicContext(model))
-    const upstreamIds = new Set(listed.map((model) => model.id))
-    const currentIds = new Set(latest.models.map((model) => model.id))
-
-    const added = listed.filter((model) => !currentIds.has(model.id))
-    const missing: string[] = []
-    const unchanged: string[] = []
-    for (const model of latest.models) {
-      if (upstreamIds.has(model.id)) {
-        unchanged.push(model.id)
-      } else if (catalogComplete) {
-        missing.push(model.id)
+    const result = await this.runSerializedWrite(async () => {
+      this.assertWritable()
+      const latest = this.entries.get(providerId)
+      if (!latest) throw new HostError('not_found', `Provider "${providerId}" was not found.`)
+      if (this.stopped || this.getConfigGeneration(providerId) !== generation) {
+        throw new HostError('unavailable', 'Provider configuration changed while syncing models.')
       }
-    }
 
-    // Flag missing models in state so UI reflects them immediately even before removal.
-    let flaggedChanged = false
-    for (const model of latest.models) {
-      if (upstreamIds.has(model.id)) {
-        if (model.missingUpstream) {
-          delete model.missingUpstream
-          delete model.missingSince
+      const checkedAt = this.now()
+      const catalogComplete = probe.modelsComplete !== false
+      const listed = agentModelsOf(probe.models).map((model) => withPublicContext(model))
+      const upstreamIds = new Set(listed.map((model) => model.id))
+      const currentIds = new Set(latest.models.map((model) => model.id))
+
+      const added = listed.filter((model) => !currentIds.has(model.id))
+      const missing: string[] = []
+      const unchanged: string[] = []
+      for (const model of latest.models) {
+        if (upstreamIds.has(model.id)) {
+          unchanged.push(model.id)
+        } else if (catalogComplete) {
+          missing.push(model.id)
+        }
+      }
+
+      // Flag missing models on a clone first so disk write failures leave in-memory state intact.
+      const nextEntry = cloneProvider(latest)
+      let flaggedChanged = false
+      for (const model of nextEntry.models) {
+        if (upstreamIds.has(model.id)) {
+          if (model.missingUpstream) {
+            delete model.missingUpstream
+            delete model.missingSince
+            flaggedChanged = true
+          }
+        } else if (catalogComplete && !model.missingUpstream) {
+          model.missingUpstream = true
+          model.missingSince = checkedAt
           flaggedChanged = true
         }
-      } else if (catalogComplete && !model.missingUpstream) {
-        model.missingUpstream = true
-        model.missingSince = checkedAt
-        flaggedChanged = true
       }
-    }
-    // `/v1/models` sync never probes inference routes, so preserve existing per-protocol probe
-    // results instead of overwriting verified `unsupported`/`error`/`ok` states.
-    latest.status = {
-      state: 'connected',
-      checkedAt,
-      latencyMs: probe.latencyMs,
-      error: null,
-      errorKind: null,
-      httpStatus: probe.httpStatus ?? 200,
-      ...(latest.status.protocols ? { protocols: latest.status.protocols } : {}),
-    }
-    if (flaggedChanged) {
-      latest.updatedAt = checkedAt
-    }
-    await this.persist()
-    this.notify()
+      // `/v1/models` sync never probes inference routes, so preserve existing per-protocol probe
+      // results instead of overwriting verified `unsupported`/`error`/`ok` states.
+      nextEntry.status = {
+        state: 'connected',
+        checkedAt,
+        latencyMs: probe.latencyMs,
+        error: null,
+        errorKind: null,
+        httpStatus: probe.httpStatus ?? 200,
+        ...(nextEntry.status.protocols ? { protocols: nextEntry.status.protocols } : {}),
+      }
+      if (flaggedChanged) {
+        nextEntry.updatedAt = checkedAt
+      }
+      await this.writeEntriesSnapshot(this.withEntry(providerId, nextEntry))
+      this.entries.set(providerId, nextEntry)
+      this.noteModelsAnswer(providerId, checkedAt)
 
-    return {
-      providerId,
-      upstreamCount: listed.length,
-      added,
-      missing,
-      unchanged,
-      modelsComplete: catalogComplete,
-    }
+      return {
+        providerId,
+        upstreamCount: listed.length,
+        added,
+        missing,
+        unchanged,
+        modelsComplete: catalogComplete,
+      }
+    })
+    this.notify()
+    return result
   }
 
   async applyModelSync(input: ProviderSyncApplyInput): Promise<ModelProvider> {
@@ -2293,86 +2313,103 @@ export class ProviderLibrary implements ProviderLibraryService {
       fetch: this.fetchFn,
     })
 
-    const current = this.entries.get(providerId)
-    // Skip applying stale probe results (and avoid stamping freshness) if the provider's
-    // endpoints, auth configuration, or API key changed while the request was in flight.
-    if (!current || this.stopped || this.getConfigGeneration(providerId) !== generation) {
-      return UNCHANGED
-    }
-
-    const checkedAt = this.now()
-    this.modelsAskedAt.set(providerId, checkedAt)
-
     if (probe.outcome === 'ok') {
-      this.modelsCheckedAt.set(providerId, checkedAt)
-      this.modelFacts.offered(probe.models, current.models)
-      const merged = mergeUpstreamModels(current.models, probe.models, {
-        ...this.mergeOptions(current, checkedAt),
-        complete: probe.modelsComplete !== false,
+      const committed = await this.runSerializedWrite(async () => {
+        const current = this.entries.get(providerId)
+        // Skip applying stale probe results (and avoid stamping freshness) if the provider's
+        // endpoints, auth configuration, or API key changed while the request was in flight.
+        if (!current || this.stopped || this.getConfigGeneration(providerId) !== generation) {
+          return { changed: false, shouldTellChecked: false }
+        }
+        const checkedAt = this.now()
+        this.modelsAskedAt.set(providerId, checkedAt)
+        this.modelFacts.offered(probe.models, current.models)
+        const merged = mergeUpstreamModels(current.models, probe.models, {
+          ...this.mergeOptions(current, checkedAt),
+          complete: probe.modelsComplete !== false,
+        })
+        const statusChanged = current.status.state !== 'connected'
+        if (!merged.changed && !statusChanged) {
+          this.modelsCheckedAt.set(providerId, checkedAt)
+          if (probe.modelsComplete !== false) this.reconnected.delete(providerId)
+          const told = this.modelsCheckTold.get(providerId)
+          const shouldTellChecked = told === undefined || checkedAt - told >= CHECK_TOLD_EVERY_MS
+          if (shouldTellChecked) this.modelsCheckTold.set(providerId, checkedAt)
+          return { changed: false, shouldTellChecked }
+        }
+        const nextEntry = cloneProvider(current)
+        if (merged.changed) {
+          nextEntry.models = merged.models
+          nextEntry.updatedAt = checkedAt
+        }
+        if (statusChanged) {
+          nextEntry.status = {
+            state: 'connected',
+            checkedAt,
+            latencyMs: probe.latencyMs,
+            error: null,
+            errorKind: null,
+            httpStatus: probe.httpStatus ?? 200,
+            ...(nextEntry.status.protocols ? { protocols: nextEntry.status.protocols } : {}),
+          }
+        }
+        await this.writeEntriesSnapshot(this.withEntry(providerId, nextEntry))
+        this.entries.set(providerId, nextEntry)
+        this.modelsCheckedAt.set(providerId, checkedAt)
+        if (probe.modelsComplete !== false) this.reconnected.delete(providerId)
+        this.modelsCheckTold.set(providerId, checkedAt)
+        return { changed: true, shouldTellChecked: false }
       })
-      if (probe.modelsComplete !== false) this.reconnected.delete(providerId)
-      const statusChanged = current.status.state !== 'connected'
-      if (!merged.changed && !statusChanged) {
-        const told = this.modelsCheckTold.get(providerId)
-        if (told === undefined || checkedAt - told >= CHECK_TOLD_EVERY_MS) {
-          this.modelsCheckTold.set(providerId, checkedAt)
-          for (const listener of this.checkedListeners) listener()
-        }
-        return UNCHANGED
+      if (committed.shouldTellChecked) {
+        for (const listener of this.checkedListeners) listener()
       }
-      this.modelsCheckTold.set(providerId, checkedAt)
-      if (merged.changed) {
-        current.models = merged.models
-        current.updatedAt = checkedAt
-      }
-      if (statusChanged) {
-        current.status = {
-          state: 'connected',
-          checkedAt,
-          latencyMs: probe.latencyMs,
-          error: null,
-          errorKind: null,
-          httpStatus: probe.httpStatus ?? 200,
-          ...(current.status.protocols ? { protocols: current.status.protocols } : {}),
-        }
-      }
-      await this.persist()
-      this.notify()
-      return { changed: true }
+      if (committed.changed) this.notify()
+      return { changed: committed.changed }
     }
 
     // A remote address that does not answer may be this computer's connection. A refused key counts
     // only where the models were listed before, since some providers refuse everyone there. One that
     // was not running and now answers, though not with models, runs again.
-    const runsAgain = current.status.state === 'unreachable' && probe.outcome !== 'unreachable'
-    const state =
-      probe.outcome === 'unreachable' && isLocal
-        ? 'unreachable'
-        : probe.outcome === 'auth_error' &&
-            this.secretKeysHydrated &&
-            current.models.some((m) => m.source === 'synced')
-          ? 'auth_error'
-          : runsAgain
-            ? 'unknown'
-            : null
-    if (state !== null && current.status.state !== state) {
-      current.status = {
-        state,
-        checkedAt,
-        latencyMs: probe.latencyMs,
-        error: state === 'unknown' ? null : probe.message,
-        errorKind:
-          state === 'unknown'
-            ? null
-            : (probe.errorKind ?? (state === 'unreachable' ? 'not_running' : null)),
-        httpStatus: state === 'unreachable' ? null : (probe.httpStatus ?? null),
-        ...(current.status.protocols ? { protocols: current.status.protocols } : {}),
+    const changed = await this.runSerializedWrite(async () => {
+      const current = this.entries.get(providerId)
+      if (!current || this.stopped || this.getConfigGeneration(providerId) !== generation) {
+        return false
       }
-      await this.persist()
-      this.notify()
-      return { changed: true, failed: true }
-    }
-    return { changed: false, failed: true }
+      const checkedAt = this.now()
+      this.modelsAskedAt.set(providerId, checkedAt)
+      const runsAgain = current.status.state === 'unreachable' && probe.outcome !== 'unreachable'
+      const state =
+        probe.outcome === 'unreachable' && isLocal
+          ? 'unreachable'
+          : probe.outcome === 'auth_error' &&
+              this.secretKeysHydrated &&
+              current.models.some((m) => m.source === 'synced')
+            ? 'auth_error'
+            : runsAgain
+              ? 'unknown'
+              : null
+      if (state !== null && current.status.state !== state) {
+        const nextEntry = cloneProvider(current)
+        nextEntry.status = {
+          state,
+          checkedAt,
+          latencyMs: probe.latencyMs,
+          error: state === 'unknown' ? null : probe.message,
+          errorKind:
+            state === 'unknown'
+              ? null
+              : (probe.errorKind ?? (state === 'unreachable' ? 'not_running' : null)),
+          httpStatus: state === 'unreachable' ? null : (probe.httpStatus ?? null),
+          ...(nextEntry.status.protocols ? { protocols: nextEntry.status.protocols } : {}),
+        }
+        await this.writeEntriesSnapshot(this.withEntry(providerId, nextEntry))
+        this.entries.set(providerId, nextEntry)
+        return true
+      }
+      return false
+    })
+    if (changed) this.notify()
+    return { changed, failed: true }
   }
 
   /** Asks the providers that were last asked a while ago, whoever has the app open. */

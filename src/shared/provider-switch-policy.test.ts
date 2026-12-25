@@ -336,4 +336,148 @@ describe('providerHandoffTarget', () => {
       options: { model: 'gpt-5.9-codex' },
     })
   })
+
+  it('preserves displayed permission mode on handoff back to official and to custom provider (#11563)', () => {
+    const claudePlanConfig = [
+      {
+        id: 'mode',
+        name: 'Mode',
+        category: 'mode' as const,
+        type: 'select' as const,
+        value: 'plan',
+        choices: [
+          { value: 'default', name: 'Ask' },
+          { value: 'plan', name: 'Plan' },
+          { value: 'acceptEdits', name: 'Accept edits' },
+          { value: 'bypassPermissions', name: 'Full access' },
+        ],
+      },
+      {
+        id: 'model',
+        name: 'Model',
+        category: 'model' as const,
+        type: 'select' as const,
+        value: 'claude-sonnet-4-6',
+        choices: [{ value: 'claude-sonnet-4-6', name: 'Claude Sonnet 4.6' }],
+      },
+    ]
+
+    const toOfficial = providerHandoffTarget({
+      agentId: 'claude-code' as AgentId,
+      modelOptionId: 'model',
+      sessionConfig: claudePlanConfig,
+      providerSwitch: {
+        target: { kind: 'official' },
+        targetProviderName: 'Claude',
+        targetModel: 'Claude Sonnet 4.6',
+        targetModelValue: 'claude-sonnet-4-6',
+        targetModelOptionId: 'model',
+        mode: 'handoff',
+        reason: 'official-boundary',
+        previousTarget: {
+          kind: 'provider',
+          providerId: 'deepseek',
+          protocol: 'anthropic',
+          model: 'deepseek-v4',
+        },
+        previousModelValue: 'deepseek-v4',
+      },
+    })
+    expect(toOfficial).toEqual({
+      agentId: 'claude-code',
+      provider: null,
+      options: {
+        mode: 'plan',
+        model: 'claude-sonnet-4-6',
+      },
+    })
+
+    const toProvider = providerHandoffTarget({
+      agentId: 'claude-code' as AgentId,
+      modelOptionId: 'model',
+      sessionConfig: claudePlanConfig,
+      providerSwitch: {
+        target: {
+          kind: 'provider',
+          providerId: 'deepseek',
+          protocol: 'anthropic',
+          model: 'deepseek-v4',
+        },
+        targetProviderName: 'DeepSeek',
+        targetModel: 'DeepSeek V4',
+        targetModelValue: 'deepseek-v4',
+        mode: 'handoff',
+        reason: 'official-boundary',
+        previousTarget: { kind: 'official' },
+        previousModelValue: 'claude-sonnet-4-6',
+      },
+    })
+    expect(toProvider).toEqual({
+      agentId: 'claude-code',
+      provider: {
+        providerId: 'deepseek',
+        protocol: 'anthropic',
+        model: 'deepseek-v4',
+      },
+      options: {
+        mode: 'plan',
+      },
+    })
+
+    const codexPlanConfig = [
+      {
+        id: 'mode',
+        name: 'Mode',
+        category: 'mode' as const,
+        type: 'select' as const,
+        value: 'agent',
+        choices: [
+          { value: 'read-only', name: 'Read only' },
+          { value: 'agent', name: 'Auto' },
+        ],
+      },
+      {
+        id: 'collaboration_mode',
+        name: 'Collaboration',
+        category: 'other' as const,
+        type: 'select' as const,
+        value: 'plan',
+        choices: [
+          { value: 'default', name: 'Default' },
+          { value: 'plan', name: 'Plan' },
+        ],
+      },
+    ]
+
+    const codexToOfficial = providerHandoffTarget({
+      agentId: 'codex' as AgentId,
+      modelOptionId: 'model',
+      sessionConfig: codexPlanConfig,
+      providerSwitch: {
+        target: { kind: 'official' },
+        targetProviderName: 'ChatGPT',
+        targetModel: 'GPT-5.9 Codex',
+        targetModelValue: 'gpt-5.9-codex',
+        targetModelOptionId: 'model',
+        mode: 'handoff',
+        reason: 'official-boundary',
+        previousTarget: {
+          kind: 'provider',
+          providerId: 'deepseek',
+          protocol: 'responses',
+          model: 'v4',
+        },
+        previousModelValue: 'v4',
+      },
+    })
+    expect(codexToOfficial).toEqual({
+      agentId: 'codex',
+      provider: null,
+      options: {
+        mode: 'agent',
+        collaboration_mode: 'plan',
+        model: 'gpt-5.9-codex',
+      },
+    })
+  })
 })

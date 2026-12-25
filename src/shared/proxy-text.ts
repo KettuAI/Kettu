@@ -23,9 +23,9 @@ export function hasCredentials(url: string): boolean {
 export function redactProxyCredentials(url: string): string {
   const trimmed = url.trim()
   if (/^[a-z][a-z0-9+.-]*:\/\//i.test(trimmed)) {
-    return trimmed.replace(/^([a-z][a-z0-9+.-]*:\/\/)[^/?#]*@/i, '$1•••@')
+    return trimmed.replace(/^([a-z][a-z0-9+.-]*:\/\/)[^/?#\\]*@/i, '$1•••@')
   }
-  return trimmed.replace(/^[^/?#]*@/, '•••@')
+  return trimmed.replace(/^[^/?#\\]*@/, '•••@')
 }
 
 /** Who a proxy's text sends the traffic to: `follow`, `direct` or the address's host alone. */

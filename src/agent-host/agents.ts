@@ -8023,14 +8023,12 @@ export class AgentManager {
           remoteLogoutError = error
         }
       }
-      // Stop before deleting credentials so the child releases token files (especially on Windows);
-      // only count user sessions so hidden sessions on the old account do not block logout.
-      if (
-        (slot.runtime || slot.launched || slot.starting) &&
-        this.hooks.liveSessions(agentId) === 0
-      ) {
-        await this.stopProcess(slot)
+      // Release idle and prepared sessions before stopping so the child releases token files
+      // (especially on Windows), while leaving busy sessions untouched.
+      if (this.hooks.liveSessions(agentId) > 0) {
+        await this.hooks.accountChanged(agentId)
       }
+      await this.stopIdleAgyAfterRelease(slot)
       try {
         await removeAgyLocalSignIn(ownHome, this.deps.platform)
       } catch (error) {
@@ -8097,6 +8095,7 @@ export class AgentManager {
       this.usageLimits.clearAntigravityLimitsDeferred(slot)
       this.emit(slot)
       await this.hooks.accountChanged(agentId)
+      await this.stopIdleAgyAfterRelease(slot)
       if (remoteLogoutError !== null) {
         throw this.agyRemoteLogoutError(slot, remoteLogoutError)
       }
@@ -8139,6 +8138,21 @@ export class AgentManager {
     }
     this.emit(slot)
     await this.hooks.accountChanged(agentId)
+    if (slot.def.id === 'antigravity') {
+      await this.stopIdleAgyAfterRelease(slot)
+    }
+  }
+
+  private async stopIdleAgyAfterRelease(slot: Slot): Promise<void> {
+    if (this.hooks.liveSessions(slot.id) > 0 && this.hooks.dropPrepared) {
+      await this.hooks.dropPrepared(slot.id)
+    }
+    if (
+      (slot.runtime || slot.launched || slot.starting) &&
+      this.hooks.liveSessions(slot.id) === 0
+    ) {
+      await this.stopProcess(slot)
+    }
   }
 
   private agyLocalLogoutError(

@@ -13,6 +13,7 @@ import {
 import { toast } from '@renderer/components/ui/toast'
 import { useReason } from '@renderer/features/settings/theme-reason'
 import { ReplaceDialog, type Conflict } from '@renderer/features/settings/theme-replace-dialog'
+import { requestThemeReplace } from '@renderer/features/settings/theme-replace-store'
 import { useMarketplaceCatalogOffHere } from '@renderer/features/settings/use-cloud-off-here'
 import { errorMessage } from '@renderer/lib/host'
 import { i18n } from '@renderer/lib/i18n'
@@ -379,9 +380,45 @@ export async function uninstallMarketplaceTheme({
         void window.kettu.themes
           .installMarketplace(listingId, { use: wasChosen })
           .then(async (result) => {
-            await syncLocalThemesAfterMutation(undoVersion)
-            void scopeOfHost(null).useMarketplaceStore.getState().loadCommunityInstalled(true)
-            if (result.status === 'failed') {
+            if (result.status === 'conflict') {
+              requestThemeReplace(result, (token) => {
+                const replaceVersion = localThemesPushVersion()
+                void window.kettu.themes
+                  .replace(token)
+                  .then(async (replaced) => {
+                    if (replaced.status === 'installed') {
+                      await syncLocalThemesAfterMutation(replaceVersion)
+                      void scopeOfHost(null)
+                        .useMarketplaceStore.getState()
+                        .loadCommunityInstalled(true)
+                    } else if (replaced.status === 'failed') {
+                      toast(
+                        i18n.t('marketplace:themes.installFailed', {
+                          name,
+                          reason: formatReason(replaced.error),
+                        }),
+                        undefined,
+                        { tone: 'warning' },
+                      )
+                    }
+                  })
+                  .catch((error: unknown) => {
+                    toast(
+                      i18n.t('marketplace:themes.installFailed', {
+                        name,
+                        reason: errorMessage(error),
+                      }),
+                      undefined,
+                      { tone: 'warning' },
+                    )
+                  })
+              })
+              return
+            }
+            if (result.status === 'installed') {
+              await syncLocalThemesAfterMutation(undoVersion)
+              void scopeOfHost(null).useMarketplaceStore.getState().loadCommunityInstalled(true)
+            } else if (result.status === 'failed') {
               toast(
                 i18n.t('marketplace:themes.installFailed', {
                   name,

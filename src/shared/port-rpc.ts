@@ -70,6 +70,17 @@ export function isPortError(value: unknown): value is PortError {
   )
 }
 
+/**
+ * Rehydrates a plain `PortError` / `PortRejection` object (such as one crossing Electron's
+ * `contextBridge`, where `Error` own properties are stripped) back into a `PortRequestError`
+ * instance so `instanceof Error`, `error.message`, and `String(error)` always work.
+ */
+export function toPortRequestError(error: unknown): unknown {
+  if (error instanceof Error) return error
+  if (isPortError(error)) return new PortRequestError(error)
+  return error
+}
+
 /** The code of a host or port error, if it has one. */
 export function portErrorCode(error: unknown): string | null {
   if (typeof error === 'object' && error !== null && 'code' in error) {

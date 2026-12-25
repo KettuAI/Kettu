@@ -507,8 +507,8 @@ export interface SideChatEntry {
   images?: SideChatImage[]
   /** The agent that answers it, which is another one for a session whose route is `none`. */
   agentId: AgentId
-  /** Optional model override requested for this side question. */
-  model?: string | null
+  model?: string | null // Optional model override requested for this side question.
+  answeredModel?: string | null // Model that answered this side question, recorded on completion.
   /** Optional reasoning effort override requested for this side question. */
   effort?: string | null
   /** Optional fast-mode override requested for this side question. */

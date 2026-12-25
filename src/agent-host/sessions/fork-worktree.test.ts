@@ -404,6 +404,9 @@ describe('worktree fork and copyBotWorkSession cwd and context (#7593)', () => {
     await vi.waitFor(() =>
       expect(restarted.resumeCalls.length + restarted.loadCalls.length).toBeGreaterThan(0),
     )
+    await vi.waitFor(async () => {
+      expect((await restarted.sessions.snapshot(forked.id)).session.status).toBe('ready')
+    })
     const attachCall = restarted.resumeCalls[0] ?? restarted.loadCalls[0]!
     expect(attachCall.cwd).toBe(newRepoA)
     expect(attachCall.options?.additionalDirectories).toEqual([newRepoB])
@@ -515,6 +518,9 @@ describe('worktree fork and copyBotWorkSession cwd and context (#7593)', () => {
     await vi.waitFor(() =>
       expect(restarted.resumeCalls.length + restarted.loadCalls.length).toBeGreaterThan(0),
     )
+    await vi.waitFor(async () => {
+      expect((await restarted.sessions.snapshot(forked.id)).session.status).toBe('ready')
+    })
     const attachCall = restarted.resumeCalls[0] ?? restarted.loadCalls[0]!
     expect(attachCall.cwd).toBe(newWtCwd)
   })
@@ -662,6 +668,9 @@ describe('worktree fork and copyBotWorkSession cwd and context (#7593)', () => {
     await vi.waitFor(() =>
       expect(restarted.resumeCalls.length + restarted.loadCalls.length).toBeGreaterThan(0),
     )
+    await vi.waitFor(async () => {
+      expect((await restarted.sessions.snapshot(copied.id)).session.status).toBe('ready')
+    })
     const attachCall = restarted.resumeCalls[0] ?? restarted.loadCalls[0]!
     expect(attachCall.cwd).toBe(copyRepoA)
     expect(attachCall.options?.additionalDirectories).toEqual([copyRepoB])
@@ -1250,6 +1259,10 @@ describe('pre-takeover reply fork worktree handling (#7214)', () => {
     await expect(forking).rejects.toThrow()
     await vi.waitFor(() => {
       expect(h.removeCalls.some((wt) => wt.path === createdForkWtPath)).toBe(true)
+    })
+    // Wait for the turn started by switchAgent to finish so shutdown/flush drains all state writes.
+    await vi.waitFor(async () => {
+      expect((await h.sessions.snapshot(h.source.id)).session.status).toBe('ready')
     })
   })
 })

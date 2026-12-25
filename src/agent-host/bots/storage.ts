@@ -1587,11 +1587,13 @@ export function parseMovedRequest(raw: unknown): BotRequest | null {
 
 export {
   UnsupportedMoveEntryError,
+  canonicalMovePath,
   collectMoveFiles,
   expectedMoveChecks,
   extractMoveVerification,
   inspectMoveFiles,
   isSafeMovePath,
+  validateMoveFiles,
   verifyMoveAvatars,
   verifyMoveEntries,
   writeMoveFiles,

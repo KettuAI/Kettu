@@ -26,15 +26,11 @@ import { parseListenWords, type DirectListen } from '@shared/remote/listen'
 import type { DirectAddress } from '@shared/remote/protocol'
 import { isRelayHostId, isRelayRoutingMode, type RelayRoutingMode } from '@shared/remote/relay'
 import type { ReportExtra, ReportRangeName } from '@shared/report'
-import {
-  checkCustomProxyUrl,
-  hasInvalidCustomProxyPort,
-  normalizeCustomProxyUrl,
-  type ProxySettings,
-} from '@shared/settings'
+import { normalizeCustomProxyUrl, type ProxySettings } from '@shared/settings'
 import type { UpdateChannel } from '@shared/updates'
 import { ADDRESS_PROBLEM, LISTEN_PROBLEM, PORT_PROBLEM } from './control'
 import { LOG_LEVELS, LOG_PROCESSES } from './logs'
+import { validateDaemonCustomProxy } from './proxy'
 import { quoteCliValue as quote } from './terminal-text'
 
 export type Command =
@@ -305,7 +301,7 @@ added to NO_PROXY so the daemon connects to your relay directly.
 
 Subcommands:
   status                       Show active mode, redacted proxy URL and effective NO_PROXY (default)
-  set <url>                    Set a custom proxy URL (http://, https://, socks5://, etc.)
+  set <url>                    Set a custom proxy URL (http://, https://, socks://, or socks5://)
   set --mode <mode>            Set proxy mode explicitly: custom (requires <url>), environment, or off
   clear                        Reset proxy mode to environment and clear any custom proxy URL
   off                          Disable proxy completely (ignore environment proxy variables)
@@ -865,27 +861,11 @@ function proxySetCommand(rawUrl: string | null, given: Given): Command {
       message: `Proxy URL must be at most ${MAX_PROXY_URL_LENGTH} characters`,
     }
   }
-  const issue = checkCustomProxyUrl(url)
-  if (issue === 'socks-credentials') {
+  const problem = validateDaemonCustomProxy({ mode: 'custom', url, noProxy: '' })
+  if (problem !== null) {
     return {
       kind: 'usage',
-      message:
-        'SOCKS proxy URLs cannot include credentials; use an HTTP/HTTPS proxy or an unauthenticated local SOCKS bridge',
-    }
-  }
-  if (issue === 'path-query-fragment') {
-    return {
-      kind: 'usage',
-      message:
-        'Proxy URL cannot include a path, query, or fragment; use only scheme://host:port such as http://proxy.example.com:8080',
-    }
-  }
-  if (issue === 'invalid') {
-    return {
-      kind: 'usage',
-      message: hasInvalidCustomProxyPort(url)
-        ? 'Proxy URL port must be a number from 1 to 65535'
-        : 'Proxy URL must be an http, https, or socks URL such as http://proxy.example.com:8080',
+      message: problem,
     }
   }
   const normalizedUrl = normalizeCustomProxyUrl(url)

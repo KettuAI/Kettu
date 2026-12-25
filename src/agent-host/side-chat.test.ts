@@ -832,6 +832,61 @@ describe('side-chat model, effort and fast overrides', () => {
     expect(parsed?.entries[1]?.fast).toBeUndefined()
   })
 
+  it('parses answeredModel on stored side-chat entries while staying compatible with legacy entries (#11481)', () => {
+    const parsed = parseSideChat({
+      answerAgent: null,
+      entries: [
+        {
+          id: 'e-recorded',
+          question: 'With answeredModel',
+          quote: null,
+          agentId: 'codex',
+          answeredModel: 'gpt-5',
+          route: 'codex',
+          status: 'answered',
+          answer: 'Recorded.',
+          steps: [],
+          saw: null,
+          error: null,
+          askedAt: 1_000,
+          answeredAt: 2_000,
+        },
+        {
+          id: 'e-legacy',
+          question: 'Legacy without answeredModel',
+          quote: null,
+          agentId: 'codex',
+          route: 'codex',
+          status: 'answered',
+          answer: 'Legacy.',
+          steps: [],
+          saw: null,
+          error: null,
+          askedAt: 2_000,
+          answeredAt: 3_000,
+        },
+        {
+          id: 'e-bad',
+          question: 'Malformed answeredModel',
+          quote: null,
+          agentId: 'codex',
+          answeredModel: '   ',
+          route: 'codex',
+          status: 'answered',
+          answer: 'Clean.',
+          steps: [],
+          saw: null,
+          error: null,
+          askedAt: 3_000,
+          answeredAt: 4_000,
+        },
+      ],
+    })
+    expect(parsed?.entries[0]?.answeredModel).toBe('gpt-5')
+    expect(parsed?.entries[1]?.answeredModel).toBeUndefined()
+    expect(parsed?.entries[2]?.answeredModel).toBeUndefined()
+  })
+
   it('resolves modelId aliases in answerFork before carrying effort onto the target model', async () => {
     const setCalls: Array<{ sessionId: string; optionId: string; value: string | boolean }> = []
     const runtime = {

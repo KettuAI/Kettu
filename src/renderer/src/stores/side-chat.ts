@@ -77,6 +77,10 @@ interface SideChatStore {
   drafts: Record<string, SideDraft>
   /** By session id: monotonic per-field draft edit versions for in-flight send guards. */
   draftVersions: Record<string, SideDraftVersion>
+  /** By session id: true when ready draft images could not be persisted to storage. */
+  draftImagesNotSaved: Record<string, boolean>
+  /** By session id: token for a user-initiated side question awaiting its new entry to scroll into view. */
+  pendingScroll: Record<string, number>
   /** By session id: side-chat agent/model/effort/fast overrides (all null = follow current session). */
   overrides: Record<string, SideConfigOverride>
   /** Asks for the focus in a session's side chat input once it shows; gone when it was taken. */
@@ -116,9 +120,19 @@ const reservedSideImages = new Map<string, number>()
 const sideEditsInFlight = new Set<string>()
 const sideDraftTimers = new Map<string, ReturnType<typeof setTimeout>>()
 const dirtySideDrafts = new Set<string>()
+/** Sessions whose local in-memory draft is not fully represented on disk (oversized, quota error, or adding/failed images). */
+const unpersistedSideDrafts = new Set<string>()
+/** Last raw localStorage value read or written per session for cross-tab invalidation checks. */
+const lastPersistedSideRaw = new Map<string, string>()
 
 let nextSideImageKey = 1
 let nextSideDraftVersion = 1
+let nextSideSendToken = 1
+let syncingSideFromStorage = false
+
+function hasLocalSideEdits(sessionId: string): boolean {
+  return dirtySideDrafts.has(sessionId) || unpersistedSideDrafts.has(sessionId)
+}
 
 function sideDraftStorage(): Storage | null {
   try {
@@ -194,7 +208,10 @@ function loadPersistedSideDrafts(): Record<string, SideDraft> {
       const raw = storage.getItem(storageKey)
       if (!raw) continue
       const parsed = parsePersistedSideDraft(raw)
-      if (parsed) drafts[sessionId] = parsed
+      if (parsed) {
+        drafts[sessionId] = parsed
+        lastPersistedSideRaw.set(sessionId, raw)
+      }
     }
   } catch {
     // Ignore storage read errors and start with empty in-memory side-chat drafts.
@@ -202,12 +219,38 @@ function loadPersistedSideDrafts(): Record<string, SideDraft> {
   return drafts
 }
 
-function serializeSideDraft(draft: SideDraft): string | null {
+function isSameSourceThumb(thumb: string | null, mimeType: string, data: string | null): boolean {
+  if (!thumb || data === null) return false
+  if (thumb === `data:${mimeType};base64,${data}`) return true
+  const marker = ';base64,'
+  const idx = thumb.indexOf(marker)
+  return thumb.startsWith('data:') && idx > 5 && thumb.slice(idx + marker.length) === data
+}
+
+interface SerializedSideDraft {
+  json: string | null
+  imagesDropped: boolean
+  hasReadyImages: boolean
+  hasPendingOrFailedImages: boolean
+  textOnlyJson: string | null
+}
+
+function serializeSideDraft(draft: SideDraft): SerializedSideDraft {
+  let hasPendingOrFailedImages = false
   const readyImages: PersistedSideDraftImage[] = draft.images.flatMap((img) => {
-    if (img.status !== 'ready' || !img.mimeType || (img.data === null && img.blob === null)) {
+    if (img.status !== 'ready') {
+      hasPendingOrFailedImages = true
       return []
     }
-    const thumb = img.thumb && !img.thumb.startsWith('blob:') ? img.thumb : null
+    if (!img.mimeType || (img.data === null && img.blob === null)) {
+      return []
+    }
+    const thumb =
+      img.thumb &&
+      !img.thumb.startsWith('blob:') &&
+      !isSameSourceThumb(img.thumb, img.mimeType, img.data)
+        ? img.thumb
+        : null
     return [
       {
         name: img.name,
@@ -221,17 +264,77 @@ function serializeSideDraft(draft: SideDraft): string | null {
       },
     ]
   })
-  if (draft.text === '' && draft.quote === null && readyImages.length === 0) return null
+  const hasReadyImages = readyImages.length > 0
+  const hasTextOrQuote = draft.text !== '' || draft.quote !== null
+  const rawTextOnlyJson = hasTextOrQuote
+    ? JSON.stringify({ text: draft.text, quote: draft.quote })
+    : null
+  const textOnlyJson =
+    rawTextOnlyJson !== null && rawTextOnlyJson.length * 2 <= MAX_SIDE_DRAFT_BYTES
+      ? rawTextOnlyJson
+      : null
+  if (!hasTextOrQuote && !hasReadyImages) {
+    return {
+      json: null,
+      imagesDropped: false,
+      hasReadyImages: false,
+      hasPendingOrFailedImages,
+      textOnlyJson: null,
+    }
+  }
   const full: PersistedSideDraft = {
     text: draft.text,
     quote: draft.quote,
-    ...(readyImages.length > 0 ? { images: readyImages } : {}),
+    ...(hasReadyImages ? { images: readyImages } : {}),
   }
   const fullJson = JSON.stringify(full)
-  if (fullJson.length * 2 <= MAX_SIDE_DRAFT_BYTES) return fullJson
-  if (draft.text === '' && draft.quote === null) return null
-  const textOnlyJson = JSON.stringify({ text: draft.text, quote: draft.quote })
-  return textOnlyJson.length * 2 <= MAX_SIDE_DRAFT_BYTES ? textOnlyJson : null
+  if (fullJson.length * 2 <= MAX_SIDE_DRAFT_BYTES) {
+    return {
+      json: fullJson,
+      imagesDropped: false,
+      hasReadyImages,
+      hasPendingOrFailedImages,
+      textOnlyJson,
+    }
+  }
+  if (hasReadyImages && readyImages.some((img) => img.thumb !== null)) {
+    const withoutThumbs: PersistedSideDraft = {
+      text: draft.text,
+      quote: draft.quote,
+      images: readyImages.map((img) => ({ ...img, thumb: null })),
+    }
+    const withoutThumbsJson = JSON.stringify(withoutThumbs)
+    if (withoutThumbsJson.length * 2 <= MAX_SIDE_DRAFT_BYTES) {
+      return {
+        json: withoutThumbsJson,
+        imagesDropped: false,
+        hasReadyImages,
+        hasPendingOrFailedImages,
+        textOnlyJson,
+      }
+    }
+  }
+  return {
+    json: textOnlyJson,
+    imagesDropped: hasReadyImages,
+    hasReadyImages,
+    hasPendingOrFailedImages,
+    textOnlyJson,
+  }
+}
+
+function setDraftImagesNotSavedFlag(sessionId: string, notSaved: boolean): void {
+  const current = useSideChatStore.getState().draftImagesNotSaved[sessionId] === true
+  if (current === notSaved) return
+  useSideChatStore.setState((s) => {
+    if (notSaved) {
+      return { draftImagesNotSaved: { ...s.draftImagesNotSaved, [sessionId]: true } }
+    }
+    if (!(sessionId in s.draftImagesNotSaved)) return s
+    const draftImagesNotSaved = { ...s.draftImagesNotSaved }
+    delete draftImagesNotSaved[sessionId]
+    return { draftImagesNotSaved }
+  })
 }
 
 function writePersistedSideDraft(sessionId: string): void {
@@ -242,20 +345,65 @@ function writePersistedSideDraft(sessionId: string): void {
   }
   dirtySideDrafts.delete(sessionId)
   const storage = sideDraftStorage()
-  if (!storage) return
   const draft = useSideChatStore.getState().drafts[sessionId]
-  const storageKey = `${SIDE_DRAFT_PREFIX}${sessionId}`
-  try {
-    if (!draft) {
-      storage.removeItem(storageKey)
-      return
-    }
-    const serialized = serializeSideDraft(draft)
-    if (serialized === null) storage.removeItem(storageKey)
-    else storage.setItem(storageKey, serialized)
-  } catch {
-    // Keep the draft in memory when storage is full or unavailable.
+  if (!storage) {
+    if (draft) unpersistedSideDrafts.add(sessionId)
+    else unpersistedSideDrafts.delete(sessionId)
+    return
   }
+  const storageKey = `${SIDE_DRAFT_PREFIX}${sessionId}`
+  if (!draft) {
+    unpersistedSideDrafts.delete(sessionId)
+    lastPersistedSideRaw.delete(sessionId)
+    setDraftImagesNotSavedFlag(sessionId, false)
+    try {
+      storage.removeItem(storageKey)
+    } catch {
+      // Ignore storage removal errors.
+    }
+    return
+  }
+  const serialized = serializeSideDraft(draft)
+  let imagesDropped = serialized.imagesDropped
+  let writeFailed = false
+  let writtenRaw: string | null = null
+  try {
+    if (serialized.json === null) {
+      storage.removeItem(storageKey)
+      writtenRaw = null
+    } else {
+      storage.setItem(storageKey, serialized.json)
+      writtenRaw = serialized.json
+    }
+  } catch {
+    writeFailed = true
+    if (serialized.hasReadyImages) imagesDropped = true
+    // If saving with images hit browser storage quota, still try preserving text and quote.
+    if (serialized.textOnlyJson !== null && serialized.json !== serialized.textOnlyJson) {
+      try {
+        storage.setItem(storageKey, serialized.textOnlyJson)
+        writtenRaw = serialized.textOnlyJson
+      } catch {
+        // Keep the full draft in memory when storage is completely full.
+      }
+    }
+  }
+  const nonEmpty = draft.text !== '' || draft.quote !== null || draft.images.length > 0
+  const fullyPersisted =
+    !writeFailed &&
+    !imagesDropped &&
+    !serialized.hasPendingOrFailedImages &&
+    !(serialized.json === null && nonEmpty)
+  if (fullyPersisted) {
+    unpersistedSideDrafts.delete(sessionId)
+  } else {
+    unpersistedSideDrafts.add(sessionId)
+  }
+  if (!writeFailed || writtenRaw !== null) {
+    if (writtenRaw === null) lastPersistedSideRaw.delete(sessionId)
+    else lastPersistedSideRaw.set(sessionId, writtenRaw)
+  }
+  setDraftImagesNotSavedFlag(sessionId, imagesDropped)
 }
 
 function scheduleSideDraftWrite(sessionId: string): void {
@@ -273,9 +421,109 @@ export function flushSideDrafts(): void {
   for (const sessionId of [...dirtySideDrafts]) writePersistedSideDraft(sessionId)
 }
 
+function syncCleanSideDraft(sessionId: string): void {
+  if (!sessionId || hasLocalSideEdits(sessionId)) return
+  const storage = sideDraftStorage()
+  if (!storage) return
+  let raw: string | null
+  try {
+    raw = storage.getItem(`${SIDE_DRAFT_PREFIX}${sessionId}`)
+  } catch {
+    return
+  }
+  const previousRaw = lastPersistedSideRaw.get(sessionId) ?? null
+  if (raw === previousRaw) return
+  const parsed = raw !== null ? parsePersistedSideDraft(raw) : null
+  if (raw !== null) lastPersistedSideRaw.set(sessionId, raw)
+  else lastPersistedSideRaw.delete(sessionId)
+  const toRevoke = new Set<string>()
+  syncingSideFromStorage = true
+  try {
+    useSideChatStore.setState((s) => {
+      const prev = s.drafts[sessionId]
+      if (prev) {
+        for (const img of prev.images) {
+          if (img.thumb) toRevoke.add(img.thumb)
+        }
+      }
+      const next: Partial<SideChatStore> = {}
+      if (sessionId in s.draftImagesNotSaved) {
+        const draftImagesNotSaved = { ...s.draftImagesNotSaved }
+        delete draftImagesNotSaved[sessionId]
+        next.draftImagesNotSaved = draftImagesNotSaved
+      }
+      if (parsed === null) {
+        if (!prev) return Object.keys(next).length > 0 ? next : s
+        const drafts = { ...s.drafts }
+        delete drafts[sessionId]
+        next.drafts = drafts
+      } else {
+        next.drafts = { ...s.drafts, [sessionId]: parsed }
+      }
+      const prevDraft = prev ?? EMPTY
+      const nextDraft = parsed ?? EMPTY
+      const textChanged = nextDraft.text !== prevDraft.text
+      const quoteChanged = nextDraft.quote !== prevDraft.quote
+      if (textChanged || quoteChanged) {
+        const prevVersion = s.draftVersions[sessionId] ?? INITIAL_DRAFT_VERSION
+        next.draftVersions = {
+          ...s.draftVersions,
+          [sessionId]: {
+            text: textChanged ? nextSideDraftVersion++ : prevVersion.text,
+            quote: quoteChanged ? nextSideDraftVersion++ : prevVersion.quote,
+          },
+        }
+      }
+      return next
+    })
+  } finally {
+    syncingSideFromStorage = false
+  }
+  for (const url of toRevoke) revokeObjectUrlIfBlob(url)
+}
+
+/**
+ * Reconciles clean cached side-chat drafts from current storage on cross-tab `storage` events
+ * without clobbering active unsaved edits in this tab.
+ */
+export function handleSideDraftStorageChange(eventKey: string | null): void {
+  if (eventKey === null) {
+    const ids = new Set<string>([
+      ...Object.keys(useSideChatStore.getState().drafts),
+      ...lastPersistedSideRaw.keys(),
+    ])
+    const storage = sideDraftStorage()
+    if (storage) {
+      try {
+        for (let i = 0; i < storage.length; i++) {
+          const storageKey = storage.key(i)
+          if (storageKey?.startsWith(SIDE_DRAFT_PREFIX)) {
+            const sessionId = storageKey.slice(SIDE_DRAFT_PREFIX.length)
+            if (sessionId) ids.add(sessionId)
+          }
+        }
+      } catch {
+        // Ignore storage enumeration errors.
+      }
+    }
+    for (const sessionId of ids) syncCleanSideDraft(sessionId)
+    return
+  }
+  if (!eventKey.startsWith(SIDE_DRAFT_PREFIX)) return
+  syncCleanSideDraft(eventKey.slice(SIDE_DRAFT_PREFIX.length))
+}
+
+function onSideDraftStorageEvent(event: StorageEvent): void {
+  const storage = sideDraftStorage()
+  if (event.storageArea && storage && event.storageArea !== storage) return
+  handleSideDraftStorageChange(event.key)
+}
+
 export const useSideChatStore = create<SideChatStore>(() => ({
   drafts: loadPersistedSideDrafts(),
   draftVersions: {},
+  draftImagesNotSaved: {},
+  pendingScroll: {},
   overrides: {},
   focus: {},
   seen: {},
@@ -285,7 +533,7 @@ export const useSideChatStore = create<SideChatStore>(() => ({
 }))
 
 useSideChatStore.subscribe((state, previous) => {
-  if (state.drafts === previous.drafts) return
+  if (syncingSideFromStorage || state.drafts === previous.drafts) return
   const ids = new Set([...Object.keys(previous.drafts), ...Object.keys(state.drafts)])
   for (const sessionId of ids) {
     if (state.drafts[sessionId] === previous.drafts[sessionId]) continue
@@ -300,6 +548,7 @@ useSideChatStore.subscribe((state, previous) => {
 if (typeof window !== 'undefined' && typeof window.addEventListener === 'function') {
   window.addEventListener('pagehide', flushSideDrafts)
   window.addEventListener('beforeunload', flushSideDrafts)
+  window.addEventListener('storage', onSideDraftStorageEvent)
 }
 if (typeof document !== 'undefined' && typeof document.addEventListener === 'function') {
   document.addEventListener('visibilitychange', () => {
@@ -334,6 +583,7 @@ export function sideDraft(sessionId: string): SideDraft {
 }
 
 export function setSideDraft(sessionId: string, changes: Partial<SideDraft>): void {
+  syncCleanSideDraft(sessionId)
   const toRevoke = new Set<string>()
   useSideChatStore.setState((s) => {
     const prev = s.drafts[sessionId]
@@ -360,14 +610,22 @@ export function setSideDraft(sessionId: string, changes: Partial<SideDraft>): vo
     const versionPatch = nextVersion
       ? { draftVersions: { ...s.draftVersions, [sessionId]: nextVersion } }
       : {}
+    const clearNotSaved =
+      next.images.length === 0 && sessionId in s.draftImagesNotSaved
+        ? (() => {
+            const draftImagesNotSaved = { ...s.draftImagesNotSaved }
+            delete draftImagesNotSaved[sessionId]
+            return { draftImagesNotSaved }
+          })()
+        : {}
     const isEmpty = next.text === '' && next.quote === null && next.images.length === 0
     if (isEmpty) {
-      if (!prev) return nextVersion ? versionPatch : s
+      if (!prev) return nextVersion ? { ...versionPatch, ...clearNotSaved } : s
       const drafts = { ...s.drafts }
       delete drafts[sessionId]
-      return { drafts, ...versionPatch }
+      return { drafts, ...versionPatch, ...clearNotSaved }
     }
-    return { drafts: { ...s.drafts, [sessionId]: next }, ...versionPatch }
+    return { drafts: { ...s.drafts, [sessionId]: next }, ...versionPatch, ...clearNotSaved }
   })
   for (const url of toRevoke) revokeObjectUrlIfBlob(url)
 }
@@ -455,11 +713,19 @@ export function clearSubmittedSideDraft(sessionId: string, submitted: SubmittedS
     const versionPatch = nextVersion
       ? { draftVersions: { ...s.draftVersions, [sessionId]: nextVersion } }
       : {}
+    const clearNotSaved =
+      nextImages.length === 0 && sessionId in s.draftImagesNotSaved
+        ? (() => {
+            const draftImagesNotSaved = { ...s.draftImagesNotSaved }
+            delete draftImagesNotSaved[sessionId]
+            return { draftImagesNotSaved }
+          })()
+        : {}
     const isEmpty = nextText === '' && nextQuote === null && nextImages.length === 0
     if (isEmpty) {
       const drafts = { ...s.drafts }
       delete drafts[sessionId]
-      return { drafts, ...versionPatch }
+      return { drafts, ...versionPatch, ...clearNotSaved }
     }
     return {
       drafts: {
@@ -467,6 +733,7 @@ export function clearSubmittedSideDraft(sessionId: string, submitted: SubmittedS
         [sessionId]: { text: nextText, quote: nextQuote, images: nextImages },
       },
       ...versionPatch,
+      ...clearNotSaved,
     }
   })
   for (const url of toRevoke) revokeObjectUrlIfBlob(url)
@@ -474,15 +741,40 @@ export function clearSubmittedSideDraft(sessionId: string, submitted: SubmittedS
 
 /** Drops all side-chat draft, override, focus, and seen state for a removed or archived session. */
 export function clearSideChatSession(sessionId: string): void {
+  const timer = sideDraftTimers.get(sessionId)
+  if (timer) {
+    clearTimeout(timer)
+    sideDraftTimers.delete(sessionId)
+  }
+  dirtySideDrafts.delete(sessionId)
+  unpersistedSideDrafts.delete(sessionId)
+  lastPersistedSideRaw.delete(sessionId)
+  try {
+    sideDraftStorage()?.removeItem(`${SIDE_DRAFT_PREFIX}${sessionId}`)
+  } catch {
+    // Ignore storage removal errors.
+  }
   const toRevoke = new Set<string>()
   useSideChatStore.setState((s) => {
     const prevDraft = s.drafts[sessionId]
     const hasDraft = prevDraft !== undefined
     const hasDraftVersion = sessionId in s.draftVersions
+    const hasNotSaved = sessionId in s.draftImagesNotSaved
+    const hasPendingScroll = sessionId in s.pendingScroll
     const hasOverride = sessionId in s.overrides
     const hasFocus = sessionId in s.focus
     const hasSeen = sessionId in s.seen
-    if (!hasDraft && !hasDraftVersion && !hasOverride && !hasFocus && !hasSeen) return s
+    if (
+      !hasDraft &&
+      !hasDraftVersion &&
+      !hasNotSaved &&
+      !hasPendingScroll &&
+      !hasOverride &&
+      !hasFocus &&
+      !hasSeen
+    ) {
+      return s
+    }
     if (prevDraft) {
       for (const img of prevDraft.images) {
         if (img.thumb) toRevoke.add(img.thumb)
@@ -498,6 +790,16 @@ export function clearSideChatSession(sessionId: string): void {
       const draftVersions = { ...s.draftVersions }
       delete draftVersions[sessionId]
       next.draftVersions = draftVersions
+    }
+    if (hasNotSaved) {
+      const draftImagesNotSaved = { ...s.draftImagesNotSaved }
+      delete draftImagesNotSaved[sessionId]
+      next.draftImagesNotSaved = draftImagesNotSaved
+    }
+    if (hasPendingScroll) {
+      const pendingScroll = { ...s.pendingScroll }
+      delete pendingScroll[sessionId]
+      next.pendingScroll = pendingScroll
     }
     if (hasOverride) {
       const overrides = { ...s.overrides }
@@ -607,6 +909,7 @@ export function attachSideImages(
   files: readonly File[],
   options?: { pasted?: boolean },
 ): { added: number; skippedNonImages: number; overflow: number } {
+  syncCleanSideDraft(sessionId)
   const imageFiles = files.filter(isImageFile)
   const skippedNonImages = files.length - imageFiles.length
   if (imageFiles.length === 0) {
@@ -680,6 +983,7 @@ export async function attachSidePicture(
   picture: { name: string | null; thumb?: string | null },
   read: () => Promise<File>,
 ): Promise<boolean> {
+  syncCleanSideDraft(sessionId)
   if (sideImageRoom(sessionId) <= 0) return false
   const current = sideDraft(sessionId).images
   const key = `si${nextSideImageKey++}`
@@ -746,6 +1050,7 @@ export function queuedSideBlock(
  * Leaves the draft untouched and returns false when its images or the joined quotes do not fit.
  */
 export function restoreQueuedSide(sessionId: string, item: SideChatQueuedItem): boolean {
+  syncCleanSideDraft(sessionId)
   if (queuedSideBlock(sessionId, item) !== null) return false
   const images = item.images ?? []
   const current = sideDraft(sessionId)
@@ -843,6 +1148,7 @@ export function storedImageInputs(
 /** Selects a session's side chat tab with the focus in its input, a passage quoted when given. */
 export function openSideChat(sessionId: string, quote?: string): void {
   toggleSideChat(sessionId, true)
+  syncCleanSideDraft(sessionId)
   useSideChatStore.setState((s) => {
     const focus = { ...s.focus, [sessionId]: (s.focus[sessionId] ?? 0) + 1 }
     if (quote === undefined) return { focus }
@@ -859,6 +1165,26 @@ export function openSideChat(sessionId: string, quote?: string): void {
       focus,
     }
   })
+}
+
+function clearPendingSideScroll(sessionId: string, token?: number): void {
+  const current = useSideChatStore.getState().pendingScroll[sessionId]
+  if (current === undefined) return
+  if (token !== undefined && current !== token) return
+  useSideChatStore.setState((s) => {
+    const now = s.pendingScroll[sessionId]
+    if (now === undefined || (token !== undefined && now !== token)) return s
+    const pendingScroll = { ...s.pendingScroll }
+    delete pendingScroll[sessionId]
+    return { pendingScroll }
+  })
+}
+
+/** Consumes the pending user-send scroll marker for `sessionId`, returning whether one was set. */
+export function consumeSideChatScroll(sessionId: string): boolean {
+  if (!(sessionId in useSideChatStore.getState().pendingScroll)) return false
+  clearPendingSideScroll(sessionId)
+  return true
 }
 
 /**
@@ -932,7 +1258,11 @@ export function askSide(
   const latest = latestAnswerEnd(
     useThreadsStore.getState().replicas[sessionId]?.state?.session.sideChat,
   )
-  useSideChatStore.setState((s) => ({ seen: { ...s.seen, [sessionId]: latest } }))
+  const sendToken = nextSideSendToken++
+  useSideChatStore.setState((s) => ({
+    seen: { ...s.seen, [sessionId]: latest },
+    pendingScroll: { ...s.pendingScroll, [sessionId]: sendToken },
+  }))
   // Asked while the pane is closed, the question shows once it opens rather than the old place.
   leaveThread(sideChatPlace(sessionId), null)
   const params = {
@@ -945,7 +1275,7 @@ export function askSide(
     ...(overrides?.fast !== undefined ? { fast: overrides.fast } : {}),
     ...(images && images.length > 0 ? { images: [...images] } : {}),
   }
-  return sendOnce({
+  const promise = sendOnce({
     place: 'side-chat',
     hostId: sessionHost(sessionId),
     scope: sessionId,
@@ -955,6 +1285,15 @@ export function askSide(
       host('sessions.sideAsk', { ...params, ...(mode ? { mode } : {}), requestId }),
     onArrived,
   })
+  void promise.then(
+    (result) => {
+      if (result.outcome !== 'started') clearPendingSideScroll(sessionId, sendToken)
+    },
+    () => {
+      clearPendingSideScroll(sessionId, sendToken)
+    },
+  )
+  return promise
 }
 
 /** Removes one pending question from the session's side-chat queue. */

@@ -436,9 +436,12 @@ export function useComputerUseSection(): SectionDef {
   const [pickingBlockedApp, setPickingBlockedApp] = useState(false)
   const remove = (id: string) => {
     setRemoveError(null)
+    const current = scope.useSettingsStore.getState().settings.computerUse.allowedApps
     scope.useSettingsStore
       .getState()
-      .update({ computerUse: { allowedApps: allowedApps.filter((app) => app.id !== id) } })
+      .update({
+        computerUse: { allowedApps: current.filter((app) => !sameComputerAppId(app.id, id)) },
+      })
       .catch((e: unknown) => setRemoveError(errorMessage(e)))
   }
   const addBlocked = async (app: ComputerApp) => {

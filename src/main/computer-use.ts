@@ -439,6 +439,7 @@ export interface ResolveComputerAppDeps {
     options: { timeout: number; maxBuffer: number; killSignal: NodeJS.Signals },
   ) => Promise<{ stdout: string }>
   readFile?: (filePath: string) => Promise<string>
+  fileExists?: (filePath: string) => Promise<boolean>
   timeoutMs?: number
 }
 
@@ -621,6 +622,71 @@ function cannotIdentifyAppError(name: string): Error {
   return new Error(t('computer.cannotIdentifyApp', { name }))
 }
 
+async function macPlistExists(filePath: string): Promise<boolean> {
+  try {
+    await access(filePath, constants.F_OK)
+    return true
+  } catch (error) {
+    const code = (error as NodeJS.ErrnoException | null)?.code
+    if (code === 'ENOENT' || code === 'ENOTDIR') return false
+    throw error
+  }
+}
+
+type ExtractedPlistString = { value: string; foundKey: boolean }
+
+function classifyPlistExtractError(error: unknown): 'missing' | 'non-string' | 'fatal' {
+  if (!error || typeof error !== 'object') return 'fatal'
+  const e = error as {
+    code?: unknown
+    killed?: unknown
+    signal?: unknown
+    stderr?: unknown
+    message?: unknown
+  }
+  if (e.killed || e.signal) return 'fatal'
+  if (e.code !== undefined && e.code !== 1) return 'fatal'
+  const detail = `${typeof e.stderr === 'string' ? e.stderr : ''}\n${typeof e.message === 'string' ? e.message : ''}`
+  if (/expected to be string/i.test(detail)) return 'non-string'
+  if (/No value at that key path/i.test(detail)) return 'missing'
+  return 'fatal'
+}
+
+async function extractMacPlistString(
+  exec: NonNullable<ResolveComputerAppDeps['execFile']>,
+  plistPath: string,
+  key: string,
+  options: { timeout: number; maxBuffer: number; killSignal: NodeJS.Signals },
+): Promise<ExtractedPlistString> {
+  try {
+    const { stdout } = await exec(
+      '/usr/bin/plutil',
+      ['-extract', key, 'raw', '-expect', 'string', '-o', '-', '--', plistPath],
+      options,
+    )
+    return { value: stdout.replace(/\r?\n$/, '').trim(), foundKey: true }
+  } catch (error) {
+    const kind = classifyPlistExtractError(error)
+    if (kind === 'non-string') return { value: '', foundKey: true }
+    if (kind === 'missing') return { value: '', foundKey: false }
+    throw error
+  }
+}
+
+async function findMacInfoPlistPath(
+  bundlePath: string,
+  exists: (filePath: string) => Promise<boolean>,
+): Promise<string | null> {
+  const candidates = [
+    join(bundlePath, 'Contents', 'Info.plist'),
+    join(bundlePath, 'WrappedBundle', 'Info.plist'),
+  ]
+  for (const candidate of candidates) {
+    if (await exists(candidate)) return candidate
+  }
+  return null
+}
+
 /**
  * Resolves a picked desktop application path into the same `{ id, name }` identity Computer use
  * policy matches on that platform: bundle id (lowercased) on macOS, executable filename elsewhere.
@@ -642,29 +708,56 @@ export async function resolveComputerAppFromPath(
     let plistName = ''
     if (/\.app$/i.test(bundlePath)) {
       const exec = deps.execFile ?? runOsascript
-      const timeout = deps.timeoutMs ?? ICON_TIMEOUT_MS
-      let parsed: unknown
+      const exists = deps.fileExists ?? macPlistExists
+      const execOptions = {
+        timeout: deps.timeoutMs ?? ICON_TIMEOUT_MS,
+        maxBuffer: JXA_MAX_BUFFER,
+        killSignal: 'SIGKILL' as const,
+      }
+      let plistPath: string | null
       try {
-        const { stdout } = await exec(
-          '/usr/bin/plutil',
-          ['-convert', 'json', '-o', '-', join(bundlePath, 'Contents', 'Info.plist')],
-          { timeout, maxBuffer: JXA_MAX_BUFFER, killSignal: 'SIGKILL' },
-        )
-        parsed = JSON.parse(stdout)
+        plistPath = await findMacInfoPlistPath(bundlePath, exists)
       } catch {
         throw cannotIdentifyAppError(fallbackName || file)
       }
-      if (typeof parsed !== 'object' || parsed === null || Array.isArray(parsed)) {
+      if (!plistPath) throw cannotIdentifyAppError(fallbackName || file)
+      try {
+        const idField = await extractMacPlistString(
+          exec,
+          plistPath,
+          'CFBundleIdentifier',
+          execOptions,
+        )
+        if (idField.value) bundleId = normalizeComputerAppId(idField.value)
+        const displayNameField = await extractMacPlistString(
+          exec,
+          plistPath,
+          'CFBundleDisplayName',
+          execOptions,
+        )
+        plistName = displayNameField.value
+        let foundAnyKey = idField.foundKey || displayNameField.foundKey
+        if (!plistName) {
+          const nameField = await extractMacPlistString(
+            exec,
+            plistPath,
+            'CFBundleName',
+            execOptions,
+          )
+          plistName = nameField.value
+          foundAnyKey = foundAnyKey || nameField.foundKey
+        }
+        if (!foundAnyKey) {
+          // None of the expected bundle keys existed; confirm the plist root is a dictionary
+          // (rejecting arrays or bare OpenStep strings like plain text files) before falling back.
+          await exec(
+            '/usr/bin/plutil',
+            ['-replace', '__kettu_root_check', '-bool', 'true', '-o', '/dev/null', '--', plistPath],
+            execOptions,
+          )
+        }
+      } catch {
         throw cannotIdentifyAppError(fallbackName || file)
-      }
-      const plist = parsed as Record<string, unknown>
-      if (typeof plist.CFBundleIdentifier === 'string') {
-        bundleId = normalizeComputerAppId(plist.CFBundleIdentifier)
-      }
-      if (typeof plist.CFBundleDisplayName === 'string' && plist.CFBundleDisplayName.trim()) {
-        plistName = plist.CFBundleDisplayName.trim()
-      } else if (typeof plist.CFBundleName === 'string' && plist.CFBundleName.trim()) {
-        plistName = plist.CFBundleName.trim()
       }
     }
     // Only fall back to the `.app` bundle filename when Info.plist was read cleanly and genuinely
