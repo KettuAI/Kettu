@@ -7114,7 +7114,8 @@ export class AgentManager {
 
   /** 判断终端登录结束后是否应先停掉无活跃会话的空转进程，避免旧进程缓存登录前的未登录态。 */
   private shouldRestartIdleAfterSignIn(slot: Slot): boolean {
-    if (!slot.runtime || liveSessionCount(slot, this.hooks) > 0) return false
+    // Only count user sessions: hidden sessions run on pre-sign-in state.
+    if (!slot.runtime || this.hooks.liveSessions(slot.id) > 0) return false
     return ![
       'codex',
       'claude-code',
@@ -7162,13 +7163,13 @@ export class AgentManager {
     if (afterSignIn && this.shouldRestartIdleAfterSignIn(slot)) {
       await this.stopProcess(slot)
     } else if (afterSignIn && slot.def.id === 'codex' && slot.runtime) {
-      // app-server reads auth.json only as it starts, so a running one keeps the old credentials.
+      // app-server reads auth.json only at start; ignore hidden sessions on the old credentials.
       const check = await this.configWatch.inspectCodexConfig(slot)
-      await this.configWatch.reconcileCodexRuntime(slot, {
-        ...check,
-        runtimeStale: true,
-        stale: true,
-      })
+      await this.configWatch.reconcileCodexRuntime(
+        slot,
+        { ...check, runtimeStale: true, stale: true },
+        { ignoreHidden: true },
+      )
     }
     let authStatusRead = false
     if (
@@ -8206,11 +8207,11 @@ export class AgentManager {
           remoteLogoutError = error
         }
       }
-      // Stop an idle runtime before removing local credentials so the child process does not
-      // hold token files open (especially on Windows without delete sharing).
+      // Stop before deleting credentials so the child releases token files (especially on Windows);
+      // only count user sessions so hidden sessions on the old account do not block logout.
       if (
         (slot.runtime || slot.launched || slot.starting) &&
-        liveSessionCount(slot, this.hooks) === 0
+        this.hooks.liveSessions(agentId) === 0
       ) {
         await this.stopProcess(slot)
       }
@@ -8399,7 +8400,8 @@ export class AgentManager {
     }
     slot.signInAbort?.abort()
     await this.hooks.accountChanged(agentId)
-    if (slot.runtime && liveSessionCount(slot, this.hooks) === 0) {
+    // Only count user sessions: hidden sessions run on expired credentials.
+    if (slot.runtime && this.hooks.liveSessions(agentId) === 0) {
       await this.stopProcess(slot)
     }
     const env = this.deps.env.agentEnv(agentId)
@@ -8728,10 +8730,11 @@ export class AgentManager {
     const prevFileKey = slot.apiKey
     const prevSignIn = slot.signIn
     slot.apiKey = state.fileKey
+    // Only count user sessions: hidden sessions run on the old key.
     if (
       (options?.afterSignIn || prevFileKey !== state.fileKey) &&
       slot.runtime &&
-      liveSessionCount(slot, this.hooks) === 0
+      this.hooks.liveSessions(slot.id) === 0
     ) {
       await this.stopProcess(slot)
     }
@@ -9038,7 +9041,8 @@ export class AgentManager {
     slot.signIn = 'unknown'
     slot.credentialExpired = false
     await this.hooks.accountChanged(slot.id)
-    if (slot.runtime && liveSessionCount(slot, this.hooks) === 0) await this.stopProcess(slot)
+    // Only count user sessions: hidden sessions run on the old credentials.
+    if (slot.runtime && this.hooks.liveSessions(slot.id) === 0) await this.stopProcess(slot)
     this.emit(slot)
   }
 
