@@ -403,7 +403,7 @@ describe('LineTransport', () => {
           async send(raw) {
             const msg = raw as Message
             upstreamSeen.push(msg)
-            if ('id' in msg && msg.method === 'initialize') {
+            if (isRequest(msg) && msg.method === 'initialize') {
               queueMicrotask(() => {
                 up.onmessage?.({
                   jsonrpc: '2.0',
@@ -482,7 +482,7 @@ describe('LineTransport', () => {
           async send(raw) {
             const msg = raw as Message
             upstreamSeen.push(msg)
-            if ('id' in msg && msg.method === 'initialize') {
+            if (isRequest(msg) && msg.method === 'initialize') {
               queueMicrotask(() => {
                 up.onmessage?.({
                   jsonrpc: '2.0',
@@ -494,7 +494,7 @@ describe('LineTransport', () => {
                   },
                 } as JSONRPCMessage)
               })
-            } else if ('id' in msg && msg.method === 'tools/call') {
+            } else if (isRequest(msg) && msg.method === 'tools/call') {
               toolSeenResolve?.()
             }
           },
