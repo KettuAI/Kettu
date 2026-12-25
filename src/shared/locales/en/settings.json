@@ -3195,6 +3195,7 @@
       "openRemote": "Open Remote control"
     },
     "away": {
+      "connect": "Connect",
       "reconnect": "Reconnect",
       "switchAccount": "Switch account",
       "wakeWsl": "Wake & connect"
@@ -3340,6 +3341,9 @@
         "idle": "Ready to wake",
         "disconnected": "Disconnected",
         "stopped_externally": "Stopped externally"
+      },
+      "ssh": {
+        "idle": "Standby"
       }
     },
     "note": "To reach this computer from a phone or another computer, open <link>Remote control</link>. “Add computer…” is for pairing links and SSH.",
@@ -3641,7 +3645,20 @@
         "confirmTerminate": "Update"
       },
       "ssh": {
+        "connect": "Connect",
+        "disconnect": "Disconnect",
         "reconnect": "Reconnect now",
+        "startup": {
+          "name": "Connection mode",
+          "on_launch": "On launch",
+          "on_demand": "On demand",
+          "manual": "Manual",
+          "hint": {
+            "on_launch": "Automatically connects over SSH when Kettu starts and retries if the connection drops.",
+            "on_demand": "Stays in standby at launch without waking the remote host; connects when you switch to it or click Connect, and returns to standby if disconnected.",
+            "manual": "Never connects or retries automatically; stays in standby until you explicitly click Connect."
+          }
+        },
         "change": "Change…",
         "targetPort": "{{target}} · port {{port}}",
         "changeTitle": "SSH address of {{name}}",
@@ -3665,6 +3682,8 @@
           "update": "Could not update Kettu on {{name}}.",
           "address": "Could not log in at {{target}}. The address stays as it was.",
           "reconnect": "Could not reach {{name}}.",
+          "disconnect": "Could not disconnect {{name}}.",
+          "startup": "Could not save connection mode for {{name}}.",
           "uninstall": "Could not uninstall Kettu from {{name}}."
         }
       },
