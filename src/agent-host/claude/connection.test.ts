@@ -8063,7 +8063,7 @@ describe('background tasks', () => {
       events,
       new AbortController().signal,
     )
-    expect(answer).toEqual({ text: 'Because.', synthetic: false })
+    expect(answer).toEqual({ text: 'Because.', synthetic: false, model: 'claude-opus-4-7' })
     expect(texts).toEqual(['Because.'])
     expect(query.calls).toContainEqual({
       method: 'askSideQuestion',
@@ -8119,6 +8119,18 @@ describe('background tasks', () => {
       ),
     ).rejects.toBeInstanceOf(SideQuestionUnsupported)
 
+    // When the session runs on a concrete model, native sideQuestion records it on the answer.
+    await s.connection.setConfigOption(sessionId, 'model', 'haiku')
+    s.sdk.sideAnswer = { response: 'Quick answer.', synthetic: false }
+    expect(
+      await s.connection.sideQuestion!(
+        sessionId,
+        { question: 'Fast check?', history: [] },
+        events,
+        new AbortController().signal,
+      ),
+    ).toEqual({ text: 'Quick answer.', synthetic: false, model: 'haiku' })
+
     query.finish()
     await turn
   })
@@ -8143,6 +8155,7 @@ describe('background tasks', () => {
     expect(answer).toEqual({
       text: 'Yes, by opening the same repository there.',
       synthetic: false,
+      model: 'claude-opus-4-7',
     })
     expect(texts).toEqual(['Yes, by opening the same repository there.'])
     expect(ask.question).toBe('Can this project resume on another computer?')
