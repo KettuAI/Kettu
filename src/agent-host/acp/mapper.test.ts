@@ -1864,21 +1864,95 @@ describe('extensions and helpers', () => {
       state: 'ok',
       observedAt: now,
     }
-    // Same active reset window: stale lower read must not regress 90% warning down to 50%.
-    expect(mergeReadLimit(liveWarning, staleRead, now, { monotonic: true })).toEqual(liveWarning)
+    // Same active reset window: stale lower read from an earlier response must not regress 90% warning down to 50%.
+    expect(
+      mergeReadLimit(liveWarning, staleRead, now, {
+        monotonic: true,
+        responseAt: liveWarning.observedAt - 1_000,
+      }),
+    ).toEqual(liveWarning)
     // Tolerance for minute-vs-second rounding on resetsAt within the same window.
     expect(
       mergeReadLimit(liveWarning, { ...staleRead, resetsAt: resetsAt + 15_000 }, now, {
         monotonic: true,
+        responseAt: liveWarning.observedAt - 1_000,
       }),
     ).toEqual(liveWarning)
 
     // Higher read in the same active window still advances usedPercent while preserving warning.
     const higherRead: PlanLimit = { ...staleRead, usedPercent: 95 }
-    expect(mergeReadLimit(liveWarning, higherRead, now, { monotonic: true })).toEqual({
+    expect(
+      mergeReadLimit(liveWarning, higherRead, now, {
+        monotonic: true,
+        responseAt: liveWarning.observedAt - 1_000,
+      }),
+    ).toEqual({
       ...higherRead,
       state: 'warning',
     })
+
+    // Fresh response (>= before.observedAt) in the same window lets reached 100% recover to 20% ok.
+    const liveReached: PlanLimit = {
+      window: 'five_hour',
+      label: '5-hour',
+      usedPercent: 100,
+      resetsAt,
+      state: 'reached',
+      extraUsage: true,
+      observedAt: now - 5_000,
+    }
+    const recoveredRead: PlanLimit = {
+      window: 'five_hour',
+      label: '5-hour',
+      usedPercent: 20,
+      resetsAt,
+      state: 'ok',
+      observedAt: now,
+    }
+    expect(
+      mergeReadLimit(liveReached, recoveredRead, now, {
+        monotonic: true,
+        responseAt: liveReached.observedAt + 1_000,
+      }),
+    ).toEqual(recoveredRead)
+
+    // Without a response timestamp, a read with a percentage still clears reached (#1341).
+    expect(mergeReadLimit(liveReached, recoveredRead, now, { monotonic: true })).toEqual(
+      recoveredRead,
+    )
+
+    // Fresh response (>= before.observedAt) in the same window lets 90% warning drop to 10% (5-hour and weekly).
+    const upgradedFiveHour: PlanLimit = { ...staleRead, usedPercent: 10 }
+    expect(
+      mergeReadLimit(liveWarning, upgradedFiveHour, now, {
+        monotonic: true,
+        responseAt: liveWarning.observedAt + 1_000,
+      }),
+    ).toMatchObject({ window: 'five_hour', usedPercent: 10 })
+
+    const weeklyResetsAt = resetsAt + 6 * 86_400_000
+    const liveWeeklyWarning: PlanLimit = {
+      window: 'seven_day',
+      label: 'Weekly',
+      usedPercent: 90,
+      resetsAt: weeklyResetsAt,
+      state: 'warning',
+      observedAt: now - 5_000,
+    }
+    const upgradedWeekly: PlanLimit = {
+      window: 'seven_day',
+      label: 'Weekly',
+      usedPercent: 10,
+      resetsAt: weeklyResetsAt,
+      state: 'ok',
+      observedAt: now,
+    }
+    expect(
+      mergeReadLimit(liveWeeklyWarning, upgradedWeekly, now, {
+        monotonic: true,
+        responseAt: liveWeeklyWarning.observedAt + 1_000,
+      }),
+    ).toMatchObject({ window: 'seven_day', usedPercent: 10 })
 
     // Once the window resets by wall clock, usage drops cleanly to the new window's reading.
     const afterReset = resetsAt + 1_000
@@ -1890,20 +1964,34 @@ describe('extensions and helpers', () => {
       state: 'ok',
       observedAt: afterReset,
     }
-    expect(mergeReadLimit(liveWarning, resetRead, afterReset, { monotonic: true })).toEqual(
-      resetRead,
-    )
+    expect(
+      mergeReadLimit(liveWarning, resetRead, afterReset, {
+        monotonic: true,
+        responseAt: liveWarning.observedAt - 1_000,
+      }),
+    ).toEqual(resetRead)
 
     // Even before local clock passes resetsAt, a new reset timestamp lets usage drop and clears warning.
-    expect(mergeReadLimit(liveWarning, resetRead, now, { monotonic: true })).toEqual(resetRead)
+    expect(
+      mergeReadLimit(liveWarning, resetRead, now, {
+        monotonic: true,
+        responseAt: liveWarning.observedAt - 1_000,
+      }),
+    ).toEqual(resetRead)
 
     // mergeReadLimits forwards monotonic protection across windows.
-    expect(mergeReadLimits([liveWarning], [staleRead], now, { monotonic: true })).toEqual([
-      liveWarning,
-    ])
-    expect(mergeReadLimits([liveWarning], [resetRead], afterReset, { monotonic: true })).toEqual([
-      resetRead,
-    ])
+    expect(
+      mergeReadLimits([liveWarning], [staleRead], now, {
+        monotonic: true,
+        responseAt: liveWarning.observedAt - 1_000,
+      }),
+    ).toEqual([liveWarning])
+    expect(
+      mergeReadLimits([liveWarning], [resetRead], afterReset, {
+        monotonic: true,
+        responseAt: liveWarning.observedAt - 1_000,
+      }),
+    ).toEqual([resetRead])
   })
 
   describe('extra usage', () => {

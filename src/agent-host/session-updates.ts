@@ -1014,13 +1014,36 @@ export function allowedLimit(limit: PlanLimit): PlanLimit {
 
 const SAME_WINDOW_TOLERANCE_MS = 60_000
 
+const readLimitsResponseAt = new WeakMap<readonly PlanLimit[], number>()
+
+/**
+ * Tags a `readLimits()` result array with the epoch ms of the API response that populated it
+ * (host-internal only; never serialized onto wire `PlanLimit` objects).
+ */
+export function withLimitsResponseAt(limits: PlanLimit[], at: number | null): PlanLimit[] {
+  if (typeof at === 'number' && Number.isFinite(at)) readLimitsResponseAt.set(limits, at)
+  return limits
+}
+
+/** Reads the internal API response timestamp attached by `withLimitsResponseAt`, if any. */
+export function limitsResponseAt(limits: readonly PlanLimit[]): number | null {
+  return readLimitsResponseAt.get(limits) ?? null
+}
+
 /** Options controlling how polled limit reads merge over previously known windows. */
 export interface MergeReadLimitOptions {
   /**
-   * Within the same active reset window, prevent a lower polled reading from regressing a higher
-   * live reading (e.g. Claude Code's cached in-memory `get_usage` after a newer `rate_limit_event`).
+   * Within the same active reset window, prevent a stale lower polled reading from regressing a
+   * higher live reading (e.g. Claude Code's cached in-memory `get_usage` after a newer
+   * `rate_limit_event`).
    */
   monotonic?: boolean
+  /**
+   * Epoch ms of the API response that produced this polled reading, when known. Readings strictly
+   * older than `before.observedAt` cannot regress a higher reading in the same active window;
+   * readings at or after `before.observedAt` are adopted even when lower (e.g. after an upgrade).
+   */
+  responseAt?: number | null
 }
 
 function differentWindow(before: PlanLimit, read: PlanLimit): boolean {
@@ -1066,7 +1089,12 @@ export function mergeReadLimit(
     sameActiveWindow(before, read, now) &&
     (read.usedPercent === null || read.usedPercent < before.usedPercent)
   ) {
-    return before
+    const hasResponseAt =
+      typeof options.responseAt === 'number' && Number.isFinite(options.responseAt)
+    const staleReading = hasResponseAt
+      ? options.responseAt! < before.observedAt
+      : !(before.state === 'reached' && read.usedPercent !== null)
+    if (staleReading) return before
   }
   const merged = readOver(before, read, now)
   if (
@@ -1094,13 +1122,17 @@ export function mergeReadLimits(
   options?: MergeReadLimitOptions,
 ): PlanLimit[] {
   if (read.length === 0) return [...known]
+  const resolvedOptions =
+    options?.monotonic && options.responseAt === undefined
+      ? { ...options, responseAt: limitsResponseAt(read) }
+      : options
   const listed = new Set(read.map((limit) => limit.window))
   const merged = read.map((limit) =>
     mergeReadLimit(
       known.find((before) => before.window === limit.window),
       limit,
       now,
-      options,
+      resolvedOptions,
     ),
   )
   const inUse = merged.some((limit) => limit.extraUsage)

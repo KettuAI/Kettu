@@ -19,6 +19,7 @@ import type { AgentConnection, ConnectionHooks } from '../connection'
 import { Diagnostics } from '../diagnostics'
 import type { ProcessDriver } from '../driver'
 import { TextRing } from '../ring'
+import { withLimitsResponseAt } from '../session-updates'
 import { EnvironmentService } from '../shell-env'
 import type { AgentsFile } from '../storage'
 import { tempFolder } from '../testing/temp'
@@ -762,23 +763,104 @@ describe('the limits of any agent after an account switch', () => {
       observedAt: liveAt,
     })
 
-    // Stale refreshLimits returning 50% for the same resetWindow1 must not regress 90% warning.
-    nextReadByAgent.set('claude-code', [
-      {
-        window: 'five_hour',
-        label: '5-hour',
-        usedPercent: 50,
-        resetsAt: resetWindow1,
-        state: 'ok',
-        observedAt: liveAt + 100,
-      },
-    ])
+    // Stale refreshLimits from an earlier API response returning 50% for the same resetWindow1 must not regress 90% warning.
+    nextReadByAgent.set(
+      'claude-code',
+      withLimitsResponseAt(
+        [
+          {
+            window: 'five_hour',
+            label: '5-hour',
+            usedPercent: 50,
+            resetsAt: resetWindow1,
+            state: 'ok',
+            observedAt: liveAt + 100,
+          },
+        ],
+        liveAt - 500,
+      ),
+    )
     await agents.refreshLimits('claude-code', { force: true })
     expect(agents.status('claude-code').limits).toEqual([
       expect.objectContaining({
         window: 'five_hour',
         usedPercent: 90,
         state: 'warning',
+        resetsAt: resetWindow1,
+      }),
+    ])
+
+    // 1b. A fresher response (>= before.observedAt) in the same window lets 90% warning drop to 10% (both 5-hour and weekly).
+    const weeklyReset = resetWindow1 + 6 * 86_400_000
+    agents.setLimit('claude-code', {
+      window: 'seven_day',
+      label: 'Weekly',
+      usedPercent: 90,
+      resetsAt: weeklyReset,
+      state: 'warning',
+      observedAt: liveAt,
+    })
+    nextReadByAgent.set(
+      'claude-code',
+      withLimitsResponseAt(
+        [
+          {
+            window: 'five_hour',
+            label: '5-hour',
+            usedPercent: 10,
+            resetsAt: resetWindow1,
+            state: 'ok',
+            observedAt: liveAt + 150,
+          },
+          {
+            window: 'seven_day',
+            label: 'Weekly',
+            usedPercent: 10,
+            resetsAt: weeklyReset,
+            state: 'ok',
+            observedAt: liveAt + 150,
+          },
+        ],
+        liveAt + 100,
+      ),
+    )
+    await agents.refreshLimits('claude-code', { force: true })
+    expect(agents.status('claude-code').limits).toEqual([
+      expect.objectContaining({ window: 'five_hour', usedPercent: 10, resetsAt: resetWindow1 }),
+      expect.objectContaining({ window: 'seven_day', usedPercent: 10, resetsAt: weeklyReset }),
+    ])
+
+    // 1c. 100% reached clears to 20% ok in the same window once a newer API response reports 20%.
+    agents.setLimit('claude-code', {
+      window: 'five_hour',
+      label: '5-hour',
+      usedPercent: 100,
+      resetsAt: resetWindow1,
+      state: 'reached',
+      observedAt: liveAt + 160,
+    })
+    nextReadByAgent.set(
+      'claude-code',
+      withLimitsResponseAt(
+        [
+          {
+            window: 'five_hour',
+            label: '5-hour',
+            usedPercent: 20,
+            resetsAt: resetWindow1,
+            state: 'ok',
+            observedAt: liveAt + 200,
+          },
+        ],
+        liveAt + 180,
+      ),
+    )
+    await agents.refreshLimits('claude-code', { force: true })
+    expect(agents.status('claude-code').limits).toEqual([
+      expect.objectContaining({
+        window: 'five_hour',
+        usedPercent: 20,
+        state: 'ok',
         resetsAt: resetWindow1,
       }),
     ])

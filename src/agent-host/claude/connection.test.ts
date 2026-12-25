@@ -33,6 +33,7 @@ import type { HostedContext, HostedSpawnOptions } from '../driver'
 import { libraryServers, parseMarketKeys, type OwnServer } from '../marketplace/servers'
 import { askSmallModelWithModel } from '../outline-titles'
 import { planMarkdown } from '../plan-revision'
+import { limitsResponseAt } from '../session-updates'
 import {
   newTurnScope,
   type MapperContext,
@@ -9331,9 +9332,10 @@ describe('the connection', () => {
     })
 
     // Before second replies, first is the most recently active session (50%).
-    expect(await s.connection.readLimits?.()).toMatchObject([
-      { window: 'five_hour', usedPercent: 50 },
-    ])
+    const firstRead = await s.connection.readLimits?.()
+    expect(firstRead).toMatchObject([{ window: 'five_hour', usedPercent: 50 }])
+    const firstAt = limitsResponseAt(firstRead!)
+    expect(typeof firstAt).toBe('number')
 
     // Once second receives a reply, readLimits must query second (90%), not idle first or third.
     s.sdk.script = (query) => {
@@ -9343,9 +9345,9 @@ describe('the connection', () => {
     }
     await s.connection.prompt(second.sessionId, [{ type: 'text', text: 'second turn' }])
 
-    expect(await s.connection.readLimits?.()).toMatchObject([
-      { window: 'five_hour', usedPercent: 90 },
-    ])
+    const secondRead = await s.connection.readLimits?.()
+    expect(secondRead).toMatchObject([{ window: 'five_hour', usedPercent: 90 }])
+    expect(limitsResponseAt(secondRead!)).toBeGreaterThanOrEqual(firstAt!)
 
     // If first later receives a live rate_limit_event, first becomes the freshest session.
     firstQuery.usage_EXPERIMENTAL_MAY_CHANGE_DO_NOT_RELY_ON_THIS_API_YET = async () => ({
@@ -9369,6 +9371,13 @@ describe('the connection', () => {
     expect(await s.connection.readLimits?.()).toMatchObject([
       { window: 'five_hour', usedPercent: 94 },
     ])
+
+    // Without any open sessions, a temporary session's reading is tagged with a fresh timestamp.
+    const fresh = await setup()
+    const beforeTemp = Date.now()
+    const tempRead = await fresh.connection.readLimits?.()
+    expect(tempRead?.length).toBeGreaterThan(0)
+    expect(limitsResponseAt(tempRead!)).toBeGreaterThanOrEqual(beforeTemp)
   })
 
   it('classifies auth status fallback as gateway when user settings.json configures ANTHROPIC_AUTH_TOKEN', async () => {

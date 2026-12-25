@@ -1,6 +1,8 @@
 // Tracks which open Claude Code session most recently received an API response so `readLimits`
 // queries the process holding the freshest cached rate-limit headers.
 
+import type { PlanLimit } from '@shared/agent-host'
+import { withLimitsResponseAt } from '../session-updates'
 import { SYNTHETIC_MODEL } from './mapper'
 import type { AssistantMessage, Query, ResultMessage, SdkMessage, StreamEvent } from './sdk'
 
@@ -34,10 +36,10 @@ export function isApiResponseMessage(message: SdkMessage): boolean {
  */
 export class LimitsSessionTracker {
   private seq = 0
-  private readonly lastResponse = new WeakMap<object, number>()
+  private readonly lastResponse = new WeakMap<object, { seq: number; at: number }>()
 
-  note(session: object, message: SdkMessage): void {
-    if (isApiResponseMessage(message)) this.lastResponse.set(session, ++this.seq)
+  note(session: object, message: SdkMessage, at = Date.now()): void {
+    if (isApiResponseMessage(message)) this.lastResponse.set(session, { seq: ++this.seq, at })
   }
 
   pick<T extends LimitsSessionCandidate>(sessions: Iterable<T>): T | undefined {
@@ -47,12 +49,25 @@ export class LimitsSessionTracker {
       if (!session.query || session.stale || session.quiet || session.options.providerLaunch) {
         continue
       }
-      const seq = this.lastResponse.get(session) ?? 0
+      const seq = this.lastResponse.get(session)?.seq ?? 0
       if (!best || seq > bestSeq) {
         best = session
         bestSeq = seq
       }
     }
     return best
+  }
+
+  /**
+   * Tags polled limits with the API response time behind them:
+   * - For an open session, the timestamp of its last observed live API response (or null if none).
+   * - For a freshly spawned temporary session (`open === undefined`), `now`: a new CLI process
+   *   holds no stale in-memory headers from earlier turns (CLI 2.1.356 returns `rate_limits: null`
+   *   without a network fetch, so any populated limits from a temporary process come from a fresh
+   *   request made during this read).
+   */
+  tagLimits(open: object | undefined, limits: PlanLimit[], now = Date.now()): PlanLimit[] {
+    const at = open ? (this.lastResponse.get(open)?.at ?? null) : now
+    return withLimitsResponseAt(limits, at)
   }
 }
