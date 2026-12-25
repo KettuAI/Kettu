@@ -508,6 +508,7 @@ function isInternalCodexSessionMeta(payload: Record<string, unknown>): boolean {
 }
 
 function parseCodexLine(line: string): {
+  sessionMeta?: true
   sessionId?: string
   cwd?: string
   model?: string
@@ -528,6 +529,7 @@ function parseCodexLine(line: string): {
 
   if (rec.type === 'session_meta' && payload) {
     return {
+      sessionMeta: true,
       sessionId: nonEmptyString(payload.id) ?? undefined,
       cwd: nonEmptyString(payload.cwd) ?? undefined,
       at: parseTimestampMs(payload.timestamp) ?? at,
@@ -628,14 +630,18 @@ async function readCodexFile(
   let createdAtMs: number | null = null
   let updatedAtMs: number | null = null
   let internal = false
+  let metaSeen = false
   let headMsgs = 0
   let tailMsgs = 0
 
   for (const line of headLines(slice)) {
     const parsed = parseCodexLine(line)
     if (!parsed) continue
-    if (parsed.internal) internal = true
-    if (parsed.sessionId) sessionId = parsed.sessionId
+    if (parsed.sessionMeta && !metaSeen) {
+      metaSeen = true
+      if (parsed.sessionId) sessionId = parsed.sessionId
+      if (parsed.internal) internal = true
+    }
     if (parsed.cwd && !cwd) cwd = parsed.cwd
     if (parsed.model && !model) model = parsed.model
     if (parsed.at !== undefined && createdAtMs === null) createdAtMs = parsed.at
@@ -728,9 +734,8 @@ export const codexDiskReader: DiskSessionReader = {
     const unreadable = files.filter(
       (file, index) => read[index] === 'unreadable' && !shown.has(file.replace(/\.zst$/, '')),
     ).length
-    const sessions = withoutOlderForms(readable)
-      .filter((item) => !item.internal)
-      .map((item): DiskSessionRecord => {
+    const sessions = withoutOlderForms(readable.filter((item) => !item.internal)).map(
+      (item): DiskSessionRecord => {
         const title = sanitizeSnippet(
           names.get(item.sessionId) ?? item.firstPrompt,
           MAX_TITLE_CHARS,
@@ -749,7 +754,8 @@ export const codexDiskReader: DiskSessionReader = {
           preferredTier: 'native',
           sourceFile: item.file,
         }
-      })
+      },
+    )
     return { sessions, ...(unreadable > 0 ? { unreadable } : {}) }
   },
 
