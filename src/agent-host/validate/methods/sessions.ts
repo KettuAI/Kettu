@@ -1184,12 +1184,19 @@ export function sessionsValidators(
           ...(o.expected === undefined ? {} : { expected: inspection(o.expected, platform) }),
         }
       }
+      if (o.op === 'recheck_gone') {
+        return {
+          sessionId: id,
+          op: 'recheck_gone' as const,
+          ...(o.turnEndedAt === undefined ? {} : { turnEndedAt: count(o, 'turnEndedAt') }),
+        }
+      }
       if (o.op === 'sync') {
         const delivery = parseBotDelivery(o.delivery)
         if (!delivery) throw invalidParams('delivery must be a Bot delivery')
         return { sessionId: id, op: 'sync' as const, delivery }
       }
-      throw invalidParams('op must be read, sync or clean')
+      throw invalidParams('op must be read, sync, clean or recheck_gone')
     },
     'sessions.dispatchRemote': (params) => {
       const o = fields(params)

@@ -33,6 +33,14 @@ export function botSessionAbove(
   return null
 }
 
+/**
+ * The project whose choice of skills and servers a session follows: the one it belongs to, also
+ * while it works in another folder of that project.
+ */
+export function toolProject(record: Pick<SessionRecord, 'projectPath' | 'projectOwner'>): string {
+  return record.projectOwner ?? record.projectPath
+}
+
 export interface SessionToolSetsDeps {
   library(): BotToolLibrary
   /** A Bot of this computer, undefined for one of another or one that is gone. */

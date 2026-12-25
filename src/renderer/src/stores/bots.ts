@@ -68,6 +68,7 @@ import {
   type StashedPrompt,
 } from '@shared/prompt-stash'
 import { isPermissionScope } from '@shared/routines'
+import { scopeBotRequestForWindow } from '@renderer/lib/host-session-qualify'
 import type { UserContent } from '@shared/thread'
 import {
   botHost,
@@ -83,7 +84,9 @@ import {
   learnBotHost,
   learnBotRequestHost,
   markSessionLocal,
+  rawSessionId,
   relinkBotWork,
+  resolveRecordTargetHost,
 } from '@renderer/lib/host'
 import { avatarPackHostKey, useAvatarPacksStore } from './avatar-packs'
 import { loadBotGroups } from './bot-groups'
@@ -641,10 +644,7 @@ export function followBotHosts(test: (hostId: string) => boolean): void {
  * terms, null being the home host itself, and this computer by its id.
  */
 function seenFrom(home: string | null, request: BotRequest): BotRequest {
-  if (home === null) return request
-  const target = request.targetHostId
-  if (target === null) return { ...request, targetHostId: home }
-  return connectsTo(target) ? request : { ...request, targetHostId: null }
+  return scopeBotRequestForWindow(home, request, connectsTo)
 }
 
 /** Points the work another host sent here at that host's Bot, once its requests are known. */
@@ -1655,8 +1655,10 @@ export const useBotsStore = create<BotsStore>()((set, get) => ({
 
   async copyAsMySession(sessionId, botId) {
     const homeHost = botId ? (get().homes[botId] ?? botHost(botId)) : null
-    const res = await hostAt(homeHost, 'bots.copyAsMySession', { sessionId })
-    const targetHost = homeHost === null ? res.hostId : res.hostId === null ? homeHost : res.hostId
+    const res = await hostAt(homeHost, 'bots.copyAsMySession', {
+      sessionId: rawSessionId(sessionId),
+    })
+    const targetHost = resolveRecordTargetHost(homeHost, res.hostId)
     const copied =
       targetHost !== null
         ? (fromHost(
@@ -1927,7 +1929,7 @@ export const useBotsStore = create<BotsStore>()((set, get) => ({
     try {
       await hostAt(home, 'bots.answerMemoryProposal', {
         botId,
-        sessionId: proposal.sessionId,
+        sessionId: rawSessionId(proposal.sessionId),
         entryId: proposal.entryId,
         decision,
       })

@@ -557,6 +557,8 @@ export type {
   ProjectDeclaredMcpServer,
   ProjectMcpOverview,
 } from './project-mcp-view'
+import type { ProjectSkillOverview } from './project-skill-view'
+export type { ProjectOwnSkill, ProjectSkillOverview } from './project-skill-view'
 import type { TurnPhase } from './turn-phase'
 import type { TurnUndoFileDigest, TurnUndoPreview, TurnUndoResult } from './turn-undo'
 import type {
@@ -3008,6 +3010,9 @@ export interface HostContract
   }
   // Read-only overview of project-declared MCP servers (`.mcp.json`, etc.) and folder consent status.
   'projects.mcp': { params: { path: string }; result: ProjectMcpOverview }
+  // The skills the project's own folder brings (`.claude/skills`, `.agents/skills`, etc.), which
+  // agents find by themselves. It only reads. Older hosts lack it, so a client lists none.
+  'projects.skills': { params: { path: string }; result: ProjectSkillOverview }
   // The entries of a folder on the host that start as `path`'s last part does, for a path being
   // typed: absolute, or `~` for the home folder. It only reads; a folder it cannot read lists none.
   'paths.complete': { params: { path: string }; result: PathCompletion }
@@ -5506,6 +5511,7 @@ export const HOST_METHODS = [
   'projects.setWorktreeSettings',
   'projects.updateWorktreeSettings',
   'projects.mcp',
+  'projects.skills',
   'paths.complete',
   'paths.drives',
   'paths.places',

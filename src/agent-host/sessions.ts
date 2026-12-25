@@ -854,6 +854,7 @@ import {
 import { SessionEntryMap } from './sessions/entry-map'
 import {
   type SessionTimings,
+  type CommandSession,
   type SessionManagerDeps,
   SESSION_TIMINGS,
   type MemoryWritten,
@@ -1772,6 +1773,7 @@ export class SessionManager {
         this.recordCachedCommands(agentId, commands, folderKey, options),
       withToolSkillsForRecord: (record, commands) => this.withToolSkillsForRecord(record, commands),
       skillGenOf: (agentId) => this.skillGenOf(agentId),
+      projectOwnerOf: (projectPath) => this.projectOwnerOf(projectPath),
       removeUnlisted: (sessionId, runtime, acpSessionId) =>
         this.removeUnlisted(sessionId, runtime, acpSessionId),
     })
@@ -7386,6 +7388,18 @@ export class SessionManager {
       this.saveRecord(sessionId)
       return {}
     }
+    if (op.op === 'recheck_gone') {
+      const outcome = await this.recheckExternallyRemovedBotWorktree(sessionId, {
+        ...(op.turnEndedAt !== undefined ? { turnEndedAt: op.turnEndedAt } : {}),
+        beforeInspect: async () => {
+          await this.deps
+            .git()
+            ?.fetch(record.projectPath)
+            .catch(() => {})
+        },
+      })
+      return { result: outcome }
+    }
     // A merge done on the remote shows once the project's remote is fetched.
     if (op.why === 'merged')
       await this.deps
@@ -7492,15 +7506,50 @@ export class SessionManager {
     return worktreeUnsettled(state) === null
   }
 
-  private markBotWorktreeGone(worktreePath: string): void {
+  private markBotWorktreeGone(
+    worktreePath: string,
+    removed: 'branch' | 'worktree' = 'branch',
+  ): void {
     const key = pathKey(worktreePath, this.deps.platform)
     this.preparing.delete(key)
     this.missingWorktrees.delete(key)
     this.keptWorktrees.delete(key)
     this.worktrees.markWorktree(worktreePath, (item) => {
-      item.removed = 'branch'
+      item.removed = removed
       delete item.pending
     })
+  }
+
+  /**
+   * Non-destructively checks whether a Bot worktree was already deleted externally with all
+   * commits merged or its branch deleted. Never removes files or branches on disk, skips git/fetch
+   * when the folder is still on disk, and never treats unmounted/unreachable paths as removed.
+   */
+  async recheckExternallyRemovedBotWorktree(
+    sessionId: string,
+    options: {
+      turnEndedAt?: number
+      workEndedAt?: number
+      beforeInspect?: () => Promise<void>
+    } = {},
+  ): Promise<'gone' | 'kept'> {
+    const record = this.live.get(sessionId)?.record ?? this.records.get(sessionId)
+    const worktree = record?.worktree
+    if (!worktree || worktree.path === '' || !this.deps.worktrees) return 'kept'
+    if (record.externalWorktree === true || worktree.externalWorktree === true) return 'kept'
+    if (worktree.removed !== undefined) return 'gone'
+    const { lastTurn } = this.live.get(sessionId)?.record ?? record
+    if (turnIsLater(lastTurn, options)) return 'kept'
+    if (this.worktreeActiveHold(worktree.path, sessionId) !== null) return 'kept'
+    const checked = await this.worktrees.checkExternallyRemoved(
+      sessionId,
+      record,
+      worktree,
+      options.beforeInspect,
+    )
+    if (!checked.gone) return 'kept'
+    this.markBotWorktreeGone(worktree.path, checked.branchExists ? 'worktree' : 'branch')
+    return 'gone'
   }
 
   /** The session's latest turn, running or ended, to tell later whether another one started. */
@@ -7615,7 +7664,11 @@ export class SessionManager {
       throw error
     }
     if (state.unreachable) return keep('unknown')
-    if (!state.exists && !state.branchExists && !(why === 'merged' && state.unlisted)) {
+    if (
+      !state.exists &&
+      !state.branchExists &&
+      !(why === 'merged' && (state.unlisted || state.unsavedHead))
+    ) {
       this.markBotWorktreeGone(worktree.path)
       return 'gone'
     }
@@ -19923,16 +19976,20 @@ export class SessionManager {
 
   /**
    * The Marketplace's servers, their keys or its skills changed: the prepared sessions of each agent
-   * for which `changed` holds started with the old ones. Open sessions keep theirs.
+   * for which `changed` holds started with the old ones. Open sessions keep theirs, except those
+   * for which `switched` holds: their project's switch was used, and they take it by themselves.
    */
-  libraryChanged(changed: (agentId: AgentId) => boolean): void {
+  libraryChanged(
+    changed: (agentId: AgentId) => boolean,
+    switched?: (record: SessionRecord) => boolean,
+  ): void {
     const agentIds = new Set<AgentId>([
       ...[...this.live.values()].map((live) => live.record.agentId),
       ...[...this.commandProbeCache.values()].map((entry) => entry.agentId),
       ...(typeof this.deps.agents.ids === 'function' ? this.deps.agents.ids() : []),
     ])
     for (const agentId of agentIds) if (changed(agentId)) this.configChanged(agentId)
-    this.libraryChanges.changed()
+    this.libraryChanges.changed(switched)
   }
 
   /** The user goes on with the old extensions: this change is not mentioned again. */
@@ -25766,7 +25823,7 @@ export class SessionManager {
    */
   private async commandContent(
     agentId: AgentId,
-    record: Pick<SessionRecord, 'commandTools' | 'bot' | 'startedBy' | 'parentId'> | null,
+    record: (CommandSession & Pick<SessionRecord, 'commandTools'>) | null,
     own: readonly SlashCommand[],
     content: UserContent[],
   ): Promise<{ content: UserContent[]; fresh: CommandNeeds | null; run: CommandRun | null }> {

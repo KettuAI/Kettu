@@ -668,6 +668,7 @@ export function projectsValidators(
       }
     },
     'projects.mcp': folder,
+    'projects.skills': folder,
     'paths.complete': (params) => {
       const value = string(fields(params), 'path', PATH_CHARS)
       if (value.includes('\0')) throw invalidParams('path contains a NUL character')

@@ -25,6 +25,9 @@ describe('bot-grant-schema single source of truth', () => {
       } else {
         expect(schema.properties).toHaveProperty('serverId')
         expect(schema.properties).not.toHaveProperty('hostId')
+        const levelProp = schema.properties.level as { enum: string[]; description: string }
+        expect(levelProp.enum).toEqual(['exec'])
+        expect(levelProp.description.toLowerCase()).toContain('full access')
       }
     }
   })
@@ -85,6 +88,21 @@ describe('bot-grant-schema single source of truth', () => {
         level: 'full',
       }),
     ).toEqual({ ok: false })
+    // Tool input rejects SSH level "read" while stored-grant validation still accepts legacy records.
+    expect(
+      parseBotGrantInput({
+        kind: 'ssh',
+        serverId: 'prod-1',
+        level: 'read',
+      }),
+    ).toEqual({ ok: false })
+    expect(
+      isBotGrant({
+        kind: 'ssh',
+        serverId: 'prod-1',
+        level: 'read',
+      }),
+    ).toBe(true)
   })
 
   it('allows only already-held mcp_tool grants to round-trip and refuses new ones', () => {
