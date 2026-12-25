@@ -28,7 +28,7 @@ import { isProjectArchived, useProjectsStore } from '@renderer/stores/projects'
 
 interface Shell {
   id: 'terminal' | 'powershell' | 'cmd'
-  line(argv: readonly string[]): string
+  line(argv: readonly string[]): string | null
 }
 
 const SHELLS: readonly Shell[] = isWindows
@@ -135,26 +135,45 @@ export function CommandLineAccess({ cli }: { cli: CliAgentsCommand | null | unde
           {error}
         </p>
       )}
-      {enabled && cli && (
-        <div className="mx-bi-ext-foot">
-          <code className="mx-bi-cli-code" data-selectable="">
-            {SHELLS[0]!.line(argv(runArgs))}
-          </code>
-          {SHELLS.map((shell) => (
-            <Button
-              key={shell.id}
-              size="sm"
-              variant="secondary"
-              onClick={() => copy(shell.id, shell.line(argv(runArgs)))}
-            >
-              {copyLabel(shell.id, shell)}
-            </Button>
-          ))}
-          <Button size="sm" variant="ghost" onClick={() => setOpen(true)}>
-            {t('builtinPage.commandLine.more')}
-          </Button>
-        </div>
-      )}
+      {enabled &&
+        cli &&
+        (() => {
+          const runArgv = argv(runArgs)
+          const rendered = SHELLS.map((shell) => ({ shell, line: shell.line(runArgv) }))
+          const preview = rendered.find((item) => item.line !== null)?.line ?? null
+          const hasCmdUnavailable = rendered.some(
+            (item) => item.shell.id === 'cmd' && item.line === null,
+          )
+          return (
+            <div className="mx-bi-ext-foot">
+              {preview !== null && (
+                <code className="mx-bi-cli-code" data-selectable="">
+                  {preview}
+                </code>
+              )}
+              {rendered.map(({ shell, line }) =>
+                line === null ? null : (
+                  <Button
+                    key={shell.id}
+                    size="sm"
+                    variant="secondary"
+                    onClick={() => copy(shell.id, line)}
+                  >
+                    {copyLabel(shell.id, shell)}
+                  </Button>
+                ),
+              )}
+              <Button size="sm" variant="ghost" onClick={() => setOpen(true)}>
+                {t('builtinPage.commandLine.more')}
+              </Button>
+              {hasCmdUnavailable && (
+                <p className="mx-bi-cli-unavailable">
+                  {t('builtinPage.commandLine.cmdUnavailable')}
+                </p>
+              )}
+            </div>
+          )
+        })()}
 
       <Dialog open={open} onOpenChange={setOpen}>
         <DialogContent showCloseButton>
@@ -170,6 +189,13 @@ export function CommandLineAccess({ cli }: { cli: CliAgentsCommand | null | unde
                 {SHELLS.map((shell) => {
                   const key = `${example.id}:${shell.id}`
                   const line = shell.line(argv(example.args))
+                  if (line === null) {
+                    return (
+                      <p key={shell.id} className="mx-bi-cli-unavailable">
+                        {t('builtinPage.commandLine.cmdUnavailable')}
+                      </p>
+                    )
+                  }
                   return (
                     <div key={shell.id} className="mx-bi-cli-line">
                       <code className="mx-bi-cli-code" data-selectable="">

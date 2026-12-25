@@ -25,6 +25,7 @@ import { useFileDragStore } from '@renderer/features/files/file-drag'
 import { InboxAskPrompt } from '@renderer/features/files/inbox-ask'
 import { TransferTray } from '@renderer/features/files/transfer-tray'
 import { LinkConfirmHost } from '@renderer/features/session/link-confirm'
+import { ThemeReplaceHost } from '@renderer/features/settings/theme-replace-dialog'
 import { useViewerStore } from '@renderer/stores/viewer'
 import { useTimeAsk } from '@renderer/features/reminders/model'
 import { DebugRestartDialog } from '@renderer/features/shell/debug-mode'
@@ -618,6 +619,7 @@ export function App() {
           </PartBoundary>
         )}
         <LinkConfirmHost />
+        <ThemeReplaceHost />
         <UnsavedGuardHost />
         {boardDragMounted && (
           <PartBoundary>
