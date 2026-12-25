@@ -6,8 +6,9 @@ import {
   type TerminalWaitingSource,
 } from '@shared/terminal-host'
 import type { SessionSummary } from '@shared/agent-host'
+import { isScheduledOnlyBackground, resolveScheduledFireAt } from '@shared/scheduled-tasks'
 import type { BackgroundTaskView, ComputerUseView } from '@shared/thread'
-import { timeLeft } from '@renderer/lib/format'
+import { countdown, scheduledTime, timeLeft } from '@renderer/lib/format'
 
 export type DockPriority = 1 | 2 | 3 | 4 | 5
 export type DockTone = 'agent' | 'asks' | 'you' | 'computer' | 'neutral'
@@ -20,6 +21,7 @@ export interface BackgroundWork {
   monitors: number
   workflows: number
   scheduled: number
+  nextScheduledAt?: number
   reportsBack: boolean
   unnamed: boolean
 }
@@ -284,28 +286,27 @@ export function runningSince(item: BackgroundItem): number | null {
 }
 
 /**
- * Extracts a live schedule hint for a single running timer or a single running cron task so the
- * dock can show a live countdown or cron expression when only one scheduled item is active.
+ * Extracts the earliest next-trigger timestamp and optional cron expression across active
+ * scheduled tasks so the dock can show the next trigger time instead of a running spinner.
  */
-export function selectScheduleHint(tasks: readonly BackgroundTaskView[] | undefined): ScheduleHint {
+export function selectScheduleHint(
+  tasks: readonly BackgroundTaskView[] | undefined,
+  now = Date.now(),
+): ScheduleHint {
   if (!tasks || tasks.length === 0) return { fireAt: null, cron: null }
   let fireAt: number | null = null
-  let timerCount = 0
   let cron: string | null = null
-  let cronCount = 0
+  let scheduledCount = 0
   for (const task of tasks) {
     if (task.status !== 'running' || !task.schedule) continue
-    if (task.schedule.mode === 'timer' && task.schedule.fireAt !== undefined) {
-      timerCount++
-      if (fireAt === null || task.schedule.fireAt < fireAt) fireAt = task.schedule.fireAt
-    } else if (task.schedule.mode === 'cron' && task.schedule.cron) {
-      cronCount++
-      if (cron === null) cron = task.schedule.cron
-    }
+    const mode = task.schedule.mode
+    if (mode !== 'timer' && mode !== 'cron') continue
+    scheduledCount++
+    const nextAt = resolveScheduledFireAt(task.schedule, now)
+    if (nextAt !== null && (fireAt === null || nextAt < fireAt)) fireAt = nextAt
+    if (mode === 'cron' && task.schedule.cron && cron === null) cron = task.schedule.cron
   }
-  if (timerCount === 1 && cronCount === 0) return { fireAt, cron: null }
-  if (cronCount === 1 && timerCount === 0) return { fireAt: null, cron }
-  return { fireAt: null, cron: null }
+  return { fireAt, cron: scheduledCount === 1 ? cron : null }
 }
 
 export interface BackgroundDisplay {
@@ -332,6 +333,7 @@ export function formatBackgroundDisplay(
   const { commands, subagents, monitors, workflows, scheduled } = work
   const total = backgroundTotal(work)
   const reportsHint = work.reportsBack ? t('stillRunning.reportsBack') : null
+  const now = nowMs ?? Date.now()
 
   if (total === 0) {
     return {
@@ -339,6 +341,31 @@ export function formatBackgroundDisplay(
       summary: t('stillRunning.summaryUnnamed'),
       hint: reportsHint,
       hasCountdown: false,
+    }
+  }
+
+  if (isScheduledOnlyBackground(work)) {
+    const nextAt = hint.fireAt ?? work.nextScheduledAt ?? null
+    let nextHint: string
+    let hasCountdown = false
+    if (nextAt !== null) {
+      const remaining = nextAt - now
+      if (remaining > 0 && remaining < 60_000) {
+        hasCountdown = true
+        nextHint = t('stillRunning.nextIn', { left: countdown(remaining) })
+      } else {
+        nextHint = t('stillRunning.nextAt', { time: scheduledTime(nextAt, now) })
+      }
+    } else if (hint.cron !== null) {
+      nextHint = t('stillRunning.cronExpr', { cron: hint.cron })
+    } else {
+      nextHint = t('stillRunning.waitingForTime')
+    }
+    return {
+      headline: t('stillRunning.dockScheduled', { count: scheduled }),
+      summary: t('stillRunning.scheduled', { count: scheduled }),
+      hint: nextHint,
+      hasCountdown,
     }
   }
 

@@ -2,7 +2,8 @@ import { mkdir, mkdtemp, rm } from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import type { AgentId, BackgroundTaskView, ConfigOption, StoredThread } from '@shared/thread'
+import type { AgentId, BackgroundTaskView, ConfigOption } from '@shared/thread'
+import type { StoredThread } from '../threads/model'
 import type { AgentManager } from '../agents'
 import type { AgentConnection, PromptBlock, PromptResult, SessionTarget } from '../connection'
 import { Diagnostics } from '../diagnostics'
@@ -209,6 +210,7 @@ async function createScheduledHarness(options?: {
     threads,
     diagnostics,
     events,
+    platform: 'darwin',
     now: clock,
     settings: () =>
       ({

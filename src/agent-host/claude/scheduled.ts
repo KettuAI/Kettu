@@ -236,7 +236,7 @@ export class ClaudeScheduledTracker {
     block: { content?: unknown; is_error?: boolean },
     tool: { name: string; input?: unknown } | undefined,
     structured: unknown,
-    entryId: string | undefined,
+    entryId: string | null | undefined,
     background: ReadonlyMap<string, BackgroundTaskView>,
   ): void {
     if (ctx.replaying || !tool) return
@@ -261,7 +261,7 @@ export class ClaudeScheduledTracker {
       text,
       structured,
       block.is_error === true,
-      entryId,
+      entryId ?? undefined,
       ctx.now,
       background.values(),
       out.effects,

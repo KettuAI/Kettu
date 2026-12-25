@@ -8588,7 +8588,6 @@ describe('background tasks', () => {
       session_id: sessionId,
       message: {
         id: 'm-cron-1',
-        role: 'assistant',
         content: [
           {
             type: 'tool_use',
@@ -8644,7 +8643,6 @@ describe('background tasks', () => {
       session_id: sessionId,
       message: {
         id: 'm-list-err',
-        role: 'assistant',
         content: [{ type: 'tool_use', id: 'tu-list-err', name: 'CronList', input: {} }],
       },
     })
@@ -8673,7 +8671,6 @@ describe('background tasks', () => {
       session_id: sessionId,
       message: {
         id: 'm-list-empty',
-        role: 'assistant',
         content: [{ type: 'tool_use', id: 'tu-list-empty', name: 'CronList', input: {} }],
       },
     })
@@ -8702,7 +8699,6 @@ describe('background tasks', () => {
       session_id: sessionId,
       message: {
         id: 'm-cron-2',
-        role: 'assistant',
         content: [
           {
             type: 'tool_use',
@@ -8732,7 +8728,6 @@ describe('background tasks', () => {
       session_id: sessionId,
       message: {
         id: 'm-del-2',
-        role: 'assistant',
         content: [
           { type: 'tool_use', id: 'tu-del-2', name: 'CronDelete', input: { id: 'job-rec-2' } },
         ],

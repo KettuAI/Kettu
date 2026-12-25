@@ -80,6 +80,7 @@ type FoldedHostStatusTuple = readonly [
   running: number,
   starting: number,
   background: number,
+  scheduled: number,
   failed: number,
   interrupted: number,
   unread: number,
@@ -93,11 +94,13 @@ type FoldedHostStatusTuple = readonly [
   bgMonitors: number,
   bgWorkflows: number,
   bgScheduled: number,
+  bgNextScheduledAt: number | undefined,
   bgUnnamed: boolean,
 ]
 
 const EMPTY_FOLDED_HOST_TUPLE: FoldedHostStatusTuple = [
   null,
+  0,
   0,
   0,
   0,
@@ -115,6 +118,7 @@ const EMPTY_FOLDED_HOST_TUPLE: FoldedHostStatusTuple = [
   0,
   0,
   0,
+  undefined,
   false,
 ]
 
@@ -197,6 +201,7 @@ export const FoldedHostStatus = memo(function FoldedHostStatus({
     running,
     starting,
     background,
+    scheduled,
     failed,
     interrupted,
     unread,
@@ -210,6 +215,7 @@ export const FoldedHostStatus = memo(function FoldedHostStatus({
     bgMonitors,
     bgWorkflows,
     bgScheduled,
+    bgNextScheduledAt,
     bgUnnamed,
   ] = useSessionsStore(
     useShallow((s): FoldedHostStatusTuple => {
@@ -233,6 +239,7 @@ export const FoldedHostStatus = memo(function FoldedHostStatus({
         next.counts.running,
         next.counts.starting,
         next.counts.background,
+        next.counts.scheduled,
         next.counts.failed,
         next.counts.interrupted,
         next.counts.unread,
@@ -246,6 +253,7 @@ export const FoldedHostStatus = memo(function FoldedHostStatus({
         bg?.monitors ?? 0,
         bg?.workflows ?? 0,
         bg?.scheduled ?? 0,
+        bg?.nextScheduledAt,
         Boolean(bg?.unnamed),
       ]
     }),
@@ -260,12 +268,15 @@ export const FoldedHostStatus = memo(function FoldedHostStatus({
             ...(bgMonitors > 0 ? { monitors: bgMonitors } : {}),
             ...(bgWorkflows > 0 ? { workflows: bgWorkflows } : {}),
             ...(bgScheduled > 0 ? { scheduled: bgScheduled } : {}),
+            ...(bgScheduled > 0 && bgNextScheduledAt !== undefined
+              ? { nextScheduledAt: bgNextScheduledAt }
+              : {}),
             ...(bgUnnamed ? { unnamed: true } : {}),
           }
         : null
     return {
       kind,
-      counts: { waiting, running, starting, background, failed, interrupted, unread },
+      counts: { waiting, running, starting, background, scheduled, failed, interrupted, unread },
       background: bgObj,
       hasWaiting,
       hasRunning,
@@ -285,6 +296,7 @@ export const FoldedHostStatus = memo(function FoldedHostStatus({
     running,
     starting,
     background,
+    scheduled,
     failed,
     interrupted,
     unread,
@@ -298,6 +310,7 @@ export const FoldedHostStatus = memo(function FoldedHostStatus({
     bgMonitors,
     bgWorkflows,
     bgScheduled,
+    bgNextScheduledAt,
     bgUnnamed,
   ])
   const indicator = status ? (

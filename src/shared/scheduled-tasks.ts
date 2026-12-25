@@ -76,3 +76,16 @@ export function backgroundWorkState(
 export function isScheduledOnlyBackground(still: BackgroundWorkCounts | null | undefined): boolean {
   return backgroundWorkState(still) === 'scheduled'
 }
+
+/**
+ * Whether the session's latest turn ended on an active usage/plan limit (so sending an `ask_agent`
+ * cancel prompt would fail immediately against the exhausted model quota).
+ */
+export function isQuotaLimitedTurn(
+  lastTurn: { reason?: string; limit?: { resetsAt?: number | null } | null } | null | undefined,
+  now = Date.now(),
+): boolean {
+  if (lastTurn?.reason !== 'limit') return false
+  const resetsAt = lastTurn.limit?.resetsAt
+  return !(typeof resetsAt === 'number' && Number.isFinite(resetsAt) && now >= resetsAt)
+}

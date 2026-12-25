@@ -1512,6 +1512,7 @@
     "working": "Working",
     "replying": "Replying",
     "waitingForYou": "Waiting for you",
+    "scheduled": "{{count}} scheduled",
     "idle": "Idle",
     "paused": "Paused",
     "offline": "Offline",
@@ -1521,9 +1522,11 @@
     "replyingEmptyHint": "Background work sessions will appear here when {{name}} starts one.",
     "barWaiting": "{{count}} waiting",
     "barWorking": "{{count}} working",
+    "barScheduled": "{{count}} scheduled",
     "workingTime": "Working · {{time}}",
     "footToday": "{{count}} today",
     "footWorking": "{{count}} working",
+    "footScheduled": "{{count}} scheduled",
     "footNothingRunning": "nothing running",
     "allowOnce": "Allow once",
     "alwaysAllow": "Always allow",
@@ -1551,6 +1554,7 @@
     "groups": {
       "you": "Waiting for you",
       "running": "Working",
+      "scheduled": "Scheduled",
       "queued": "Queued",
       "host": "Waiting for a computer",
       "paused": "Came in while paused",
@@ -1709,7 +1713,12 @@
     "pausedWebhook": "Webhook: {{name}}",
     "pausedDirect": "Private chat",
     "pausedSep": ": ",
-    "moveToFront": "Move to front"
+    "moveToFront": "Move to front",
+    "scheduledWaiting": "Waiting for trigger",
+    "scheduledNext": "Next {{time}}",
+    "scheduledInChat": "In {{chat}}",
+    "scheduledCount_one": "{{count}} scheduled task",
+    "scheduledCount_other": "{{count}} scheduled tasks"
   },
   "space": {
     "filesCount_one": "{{count}} file",

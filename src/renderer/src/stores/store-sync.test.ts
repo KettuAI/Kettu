@@ -31252,6 +31252,7 @@ describe('renderer store async synchronization races', { timeout: 20_000 }, () =
           },
           useEffect: mockEffect,
           useLayoutEffect: mockEffect,
+          useSyncExternalStore: <T>(_sub: unknown, snap: () => T) => snap(),
         }
         return { ...mocked, default: mocked }
       })
@@ -31291,6 +31292,34 @@ describe('renderer store async synchronization races', { timeout: 20_000 }, () =
           loadEarlier: vi.fn(),
         }),
       }))
+
+      vi.doMock('@renderer/features/board/scheduled-task-control', async () => {
+        const actual = await vi.importActual<
+          typeof import('@renderer/features/board/scheduled-task-control')
+        >('@renderer/features/board/scheduled-task-control')
+        return {
+          ...actual,
+          useTaskStopAction: (
+            _sessionId: string,
+            _task: unknown,
+            capability: import('@shared/thread').BackgroundTaskStopCapability = 'none',
+            isScheduled = false,
+          ) => ({
+            mode: actual.resolveTaskStopControl({
+              capability,
+              isScheduled,
+              quotaLimited: false,
+              restartState: null,
+            }),
+            capability,
+            isScheduled,
+            quotaLimited: false,
+            restarting: false,
+            summary: null,
+            onRestart: vi.fn(),
+          }),
+        }
+      })
 
       const { CommandLogsDialog } = await import('@renderer/features/board/command-logs-dialog')
       type SessionCommandRun =

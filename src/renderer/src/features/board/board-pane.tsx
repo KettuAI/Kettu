@@ -26,6 +26,7 @@ import {
   type BoardSectionId,
 } from '@shared/board'
 import { changedFileCount } from '@shared/git'
+import { isScheduledTask } from '@shared/scheduled-tasks'
 import { arrange } from '@shared/theme-components/layout'
 import type { BackgroundTaskView, ThreadEntry, ToolEntry } from '@shared/thread'
 import { Tooltip, TooltipContent, TooltipTrigger } from '@renderer/components/ui/tooltip'
@@ -902,12 +903,22 @@ export function BoardContent({
       const singleLayer =
         liveTasks.length === 0 && (endedTasks.length > 0 || plainCommandRuns.length > 0)
       const drawerOpen = isDrawerOpen(id)
-      const rollup =
-        liveTasks.length > 0
-          ? t('section.rollupRunning', { count: liveTasks.length })
-          : t('section.rollupEnded', {
-              count: hasBackground ? endedTasks.length : plainCommandRuns.length,
-            })
+      const executingTasks = liveTasks.filter((task) => !isScheduledTask(task))
+      const scheduledTasks = liveTasks.filter(isScheduledTask)
+      const rollupParts: ReactNode[] = []
+      if (executingTasks.length > 0) {
+        rollupParts.push(t('section.rollupRunning', { count: executingTasks.length }))
+      }
+      if (scheduledTasks.length > 0) {
+        rollupParts.push(t('section.rollupScheduled', { count: scheduledTasks.length }))
+      }
+      if (rollupParts.length === 0) {
+        rollupParts.push(
+          t('section.rollupEnded', {
+            count: hasBackground ? endedTasks.length : plainCommandRuns.length,
+          }),
+        )
+      }
       const endedList =
         endedTasks.length > 0 ? (
           <div className="kb-ended">
@@ -930,8 +941,8 @@ export function BoardContent({
           title={t('sections.terminals')}
           open={singleLayer ? isSingleLayerOpen(id) : open}
           onToggleOpen={() => (singleLayer ? toggleSingleLayer(id) : toggleBoardSection(id))}
-          rollup={rollup}
-          rollupDot={liveTasks.length > 0 ? 'green' : failedEnded > 0 ? 'danger' : null}
+          rollup={joinRollup(rollupParts)}
+          rollupDot={executingTasks.length > 0 ? 'green' : failedEnded > 0 ? 'danger' : null}
           remainingCount={singleLayer ? 0 : endedTasks.length}
           remainingHasFailure={singleLayer ? false : failedEnded > 0}
           moreLabel={t('section.moreEnded')}

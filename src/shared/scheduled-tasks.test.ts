@@ -6,7 +6,12 @@ import {
   sessionBackgroundWorkState,
   type StillRunning,
 } from './agent-host'
-import { earliestScheduledFireAt, isScheduledTask, resolveScheduledFireAt } from './scheduled-tasks'
+import {
+  earliestScheduledFireAt,
+  isQuotaLimitedTurn,
+  isScheduledTask,
+  resolveScheduledFireAt,
+} from './scheduled-tasks'
 
 describe('scheduled task classification and next-fire resolution', () => {
   it('separates waiting scheduled jobs from actively executing background work', () => {
@@ -113,5 +118,13 @@ describe('scheduled task classification and next-fire resolution', () => {
       now,
     )
     expect(earliest).toBe(now + 15 * 60_000)
+
+    expect(isQuotaLimitedTurn(null, now)).toBe(false)
+    expect(isQuotaLimitedTurn({ reason: 'end_turn' }, now)).toBe(false)
+    expect(isQuotaLimitedTurn({ reason: 'limit' }, now)).toBe(true)
+    expect(isQuotaLimitedTurn({ reason: 'limit', limit: { resetsAt: now + 60_000 } }, now)).toBe(
+      true,
+    )
+    expect(isQuotaLimitedTurn({ reason: 'limit', limit: { resetsAt: now - 1 } }, now)).toBe(false)
   })
 })

@@ -20,6 +20,7 @@ import {
   applyPatches,
   threadEntries,
   threadFromSnapshot,
+  type BackgroundTaskView,
   type ThreadEntry,
   type ThreadState,
 } from '@shared/thread'
@@ -4721,14 +4722,16 @@ describe("agy's waiting-on-background detection", () => {
                 {
                   pid: rootProc.pid,
                   ppid: 1,
+                  pgid: rootProc.pid,
                   startedAt: rootProc.startedAt,
                   command: 'agy --acp',
                 },
               ]
-            : [{ pid: 99999, ppid: 1, startedAt: 1_700_000_000_000, command: 'other' }]
+            : [{ pid: 99999, ppid: 1, pgid: 99999, startedAt: 1_700_000_000_000, command: 'other' }]
         },
-        signal: () => {},
-        signalGroup: () => {},
+        kill: () => {},
+        taskkill: async () => {},
+        delay: async () => {},
       },
     })
     await agy.connection.initialize('1.0.0')
