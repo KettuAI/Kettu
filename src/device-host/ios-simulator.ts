@@ -348,7 +348,8 @@ export class IosSimulatorDriver implements DeviceDriver {
       const declaredLength = Number(response.headers.get('content-length'))
       if (Number.isFinite(declaredLength) && declaredLength > maxBytes) {
         void response.body?.cancel().catch(() => {})
-        throw new DriverError('screenshot', 'Screenshot response is too large')
+        this.log(`Simulator screenshot rejected: content-length ${declaredLength} exceeds limit`)
+        throw new DriverError('screenshot', t('devices.screenshotTooLarge'))
       }
       if (response.body) {
         const chunks: Uint8Array[] = []
@@ -361,7 +362,8 @@ export class IosSimulatorDriver implements DeviceDriver {
             total += next.value.byteLength
             if (total > maxBytes) {
               void reader.cancel().catch(() => {})
-              throw new DriverError('screenshot', 'Screenshot response is too large')
+              this.log(`Simulator screenshot rejected: ${total} bytes exceeds limit`)
+              throw new DriverError('screenshot', t('devices.screenshotTooLarge'))
             }
             chunks.push(next.value)
           }
@@ -378,14 +380,20 @@ export class IosSimulatorDriver implements DeviceDriver {
       }
       const buffer = await Promise.race([response.arrayBuffer(), req.aborted])
       if (buffer.byteLength > maxBytes) {
-        throw new DriverError('screenshot', 'Screenshot response is too large')
+        this.log(`Simulator screenshot rejected: ${buffer.byteLength} bytes exceeds limit`)
+        throw new DriverError('screenshot', t('devices.screenshotTooLarge'))
       }
       return new Uint8Array(buffer)
     } catch (error) {
       if (error instanceof DriverError) throw error
       if (this.stopped) throw new DriverError('stopped', 'Stopped')
-      if (req.isTimedOut()) throw new DriverError('screenshot', 'Screenshot timed out')
-      throw new DriverError('screenshot', error instanceof Error ? error.message : String(error))
+      if (req.isTimedOut()) {
+        this.log('Simulator screenshot timed out')
+        throw new DriverError('screenshot', t('devices.screenshotTimedOut'))
+      }
+      const detail = error instanceof Error ? error.message || error.name : String(error)
+      this.log(`Simulator screenshot failed: ${detail}`)
+      throw new DriverError('screenshot', t('devices.screenshotError'))
     } finally {
       req.dispose()
     }
@@ -524,6 +532,9 @@ export class IosSimulatorDriver implements DeviceDriver {
       dispose: () => {
         clearTimeout(timer)
         stopSignal.removeEventListener('abort', onStop)
+        if (!controller.signal.aborted) {
+          controller.abort(new Error('request disposed'))
+        }
       },
     }
   }
@@ -671,7 +682,7 @@ export class IosSimulatorDriver implements DeviceDriver {
       if (error instanceof FramingError) {
         this.consecutiveFramingErrors += 1
         if (this.consecutiveFramingErrors >= MAX_CONSECUTIVE_FRAMING_ERRORS) {
-          this.end(message)
+          this.end(t('devices.simulatorStopped', { code: 'protocol' }))
           return
         }
       }

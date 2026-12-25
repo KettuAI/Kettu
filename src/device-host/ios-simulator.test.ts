@@ -2,6 +2,7 @@ import type { ChildProcess } from 'node:child_process'
 import { EventEmitter } from 'node:events'
 import { PassThrough } from 'node:stream'
 import { describe, expect, it, vi } from 'vitest'
+import { t } from '@shared/hosts-text'
 import { DriverError, type DriverEvents } from './driver'
 import { FRAME_TAG, encodeFrame, MAX_FRAME_BYTES } from './framing'
 import { IosSimulatorDriver, type IosSimulatorDriverDeps } from './ios-simulator'
@@ -206,10 +207,11 @@ function withWatchdog<T>(promise: Promise<T>, ms: number): Promise<T> {
 }
 
 describe('IosSimulatorDriver screenshot/frame timeouts and cache recovery (#11853)', () => {
-  it('times out a stalled screenshot (headers and body) and rejects oversized screenshots', async () => {
+  it('times out a stalled screenshot (headers and body), rejects oversized/failed screenshots with localized text, and logs raw errors', async () => {
     const child = createFakeProcess({ exitOnKill: true })
     const hanging = makeHangingFetch()
-    let mode: 'hang' | 'hang-body' | 'oversize' = 'hang'
+    const logs: string[] = []
+    let mode: 'hang' | 'hang-body' | 'oversize' | 'network' = 'hang'
     const fetchMock = vi.fn<typeof fetch>(async (input, init) => {
       const url = String(input)
       if (url.includes('/stream.avcc')) return hanging.fetch(input, init)
@@ -225,9 +227,10 @@ describe('IosSimulatorDriver screenshot/frame timeouts and cache recovery (#1185
           { status: 200 },
         )
       }
+      if (mode === 'network') throw new Error('ECONNRESET raw socket error')
       return new Response(new Uint8Array(64), { status: 200 })
     })
-    const driver = new IosSimulatorDriver('SIM-SHOT', {}, () => undefined, {
+    const driver = new IosSimulatorDriver('SIM-SHOT', {}, (msg) => logs.push(msg), {
       ...baseDeps({
         spawn: vi.fn(() => {
           queueMicrotask(() =>
@@ -245,18 +248,88 @@ describe('IosSimulatorDriver screenshot/frame timeouts and cache recovery (#1185
     await driver.start(createDriverEvents())
 
     await expect(withWatchdog(driver.screenshot(), 300)).rejects.toSatisfy(
-      (err: unknown) => err instanceof DriverError && err.code === 'screenshot',
+      (err: unknown) =>
+        err instanceof DriverError &&
+        err.code === 'screenshot' &&
+        err.message === t('devices.screenshotTimedOut'),
     )
 
     mode = 'hang-body'
     await expect(withWatchdog(driver.screenshot(), 300)).rejects.toSatisfy(
-      (err: unknown) => err instanceof DriverError && err.code === 'screenshot',
+      (err: unknown) =>
+        err instanceof DriverError &&
+        err.code === 'screenshot' &&
+        err.message === t('devices.screenshotTimedOut'),
     )
 
     mode = 'oversize'
     await expect(driver.screenshot()).rejects.toSatisfy(
-      (err: unknown) => err instanceof DriverError && err.code === 'screenshot',
+      (err: unknown) =>
+        err instanceof DriverError &&
+        err.code === 'screenshot' &&
+        err.message === t('devices.screenshotTooLarge'),
     )
+
+    mode = 'network'
+    await expect(driver.screenshot()).rejects.toSatisfy(
+      (err: unknown) =>
+        err instanceof DriverError &&
+        err.code === 'screenshot' &&
+        err.message === t('devices.screenshotError') &&
+        !err.message.includes('ECONNRESET'),
+    )
+    expect(logs.some((msg) => msg.includes('ECONNRESET'))).toBe(true)
+
+    await driver.stop()
+  })
+
+  it('aborts remaining sibling image fetches when an earlier frame image fails', async () => {
+    const child = createFakeProcess({ exitOnKill: true })
+    const hanging = makeHangingFetch()
+    let secondImageSignal: AbortSignal | undefined
+    const chromeTwoImages = {
+      ...VALID_CHROME,
+      buttons: [
+        {
+          image: 'first-fail.png',
+          frame: { x: 0, y: 100, width: 10, height: 40 },
+          onTop: false,
+        },
+      ],
+    }
+    const fetchMock = vi.fn<typeof fetch>(async (input, init) => {
+      const url = String(input)
+      if (url.includes('/stream.avcc')) return hanging.fetch(input, init)
+      if (url.endsWith('/api')) {
+        return new Response(JSON.stringify({ chrome: chromeTwoImages }), { status: 200 })
+      }
+      if (url.includes('image=first-fail.png')) {
+        return new Response(null, { status: 500 })
+      }
+      if (url.includes('image=frame.png')) {
+        secondImageSignal = init?.signal ?? undefined
+        return hanging.fetch(input, init)
+      }
+      return new Response(null, { status: 404 })
+    })
+    const driver = new IosSimulatorDriver('SIM-SIBLING', {}, () => undefined, {
+      ...baseDeps({
+        spawn: vi.fn(() => {
+          queueMicrotask(() =>
+            child.stdout.write('{"url":"http://127.0.0.1:45678","token":"tok"}\n'),
+          )
+          return child
+        }),
+        createWebSocket: vi.fn(() => makeFakeWebSocket()),
+        fetch: fetchMock,
+      }),
+      frameTimeoutMs: 10_000,
+    })
+
+    await driver.start(createDriverEvents())
+    expect(await withWatchdog(driver.frame(), 300)).toBeNull()
+    expect(secondImageSignal).toBeDefined()
+    expect(secondImageSignal?.aborted).toBe(true)
 
     await driver.stop()
   })
@@ -351,6 +424,7 @@ describe('IosSimulatorDriver repeated framing error bound (#11847)', () => {
     vi.useFakeTimers()
     try {
       const child = createFakeProcess({ exitOnKill: true })
+      const logs: string[] = []
       let streamCalls = 0
       const oversized = new Uint8Array(4)
       new DataView(oversized.buffer).setUint32(0, MAX_FRAME_BYTES + 1, false)
@@ -366,7 +440,7 @@ describe('IosSimulatorDriver repeated framing error bound (#11847)', () => {
           { status: 200 },
         )
       })
-      const driver = new IosSimulatorDriver('SIM-BAD-FRAME', {}, () => undefined, {
+      const driver = new IosSimulatorDriver('SIM-BAD-FRAME', {}, (msg) => logs.push(msg), {
         ...baseDeps({
           spawn: vi.fn(() => {
             queueMicrotask(() =>
@@ -384,7 +458,9 @@ describe('IosSimulatorDriver repeated framing error bound (#11847)', () => {
       await vi.advanceTimersByTimeAsync(10_000)
 
       expect(events.ended).toHaveBeenCalledTimes(1)
-      expect(events.ended.mock.calls[0]?.[0]).toContain(String(MAX_FRAME_BYTES + 1))
+      expect(events.ended).toHaveBeenCalledWith(t('devices.simulatorStopped', { code: 'protocol' }))
+      expect(events.ended.mock.calls[0]?.[0]).not.toContain(String(MAX_FRAME_BYTES + 1))
+      expect(logs.some((msg) => msg.includes(String(MAX_FRAME_BYTES + 1)))).toBe(true)
       const callsAtEnd = streamCalls
       expect(callsAtEnd).toBeLessThanOrEqual(5)
 

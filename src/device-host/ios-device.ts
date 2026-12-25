@@ -309,14 +309,13 @@ export class IosDeviceDriver implements DeviceDriver {
           }
         }
       } catch (error) {
-        const message =
-          (error instanceof Error ? error.message || error.name : String(error)) ||
-          t('devices.deviceStreamStopped', { code: 'protocol' })
-        this.log(`Device stream error: ${message}`)
-        if (failStart(new DriverError('protocol', message))) return
+        const detail = error instanceof Error ? error.message || error.name : String(error)
+        this.log(`Device stream error: ${detail}`)
+        const stopped = t('devices.deviceStreamStopped', { code: 'protocol' })
+        if (failStart(new DriverError('protocol', stopped))) return
         if (phase === 'ready') {
           phase = 'failed'
-          this.end(message)
+          this.end(stopped)
         }
       }
     })
