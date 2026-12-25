@@ -3,7 +3,11 @@ import { access, constants, lstat, readFile, readlink, stat } from 'node:fs/prom
 import { posix, win32 } from 'node:path'
 import { withLongPaths } from '@shared/git'
 import type { Platform } from '@shared/platform'
-import type { ProxySettings } from '@shared/settings'
+import {
+  isUnusableSavedCustomProxyUrl,
+  normalizeCustomProxyUrl,
+  type ProxySettings,
+} from '@shared/settings'
 import {
   buildWindowsBashArgs,
   gitBashCandidatesFromPath,
@@ -669,8 +673,17 @@ export function applyTerminalProxy(
     return out
   }
   if (proxy.mode !== 'custom') return env
-  const url = proxy.url.trim()
-  if (!url) return env
+  const rawUrl = proxy.url.trim()
+  if (!rawUrl) return env
+  if (isUnusableSavedCustomProxyUrl(rawUrl)) {
+    const out = { ...env }
+    for (const name of [...PROXY_ENV_NAMES, 'ZCODE_HTTP_PROXY', 'ZCODE_NO_PROXY']) {
+      deleteEnvKey(out, name, platform)
+      deleteEnvKey(out, name.toLowerCase(), platform)
+    }
+    return out
+  }
+  const url = normalizeCustomProxyUrl(rawUrl)
   const out = { ...env }
   for (const name of PROXY_ENV_NAMES) {
     deleteEnvKey(out, name, platform)

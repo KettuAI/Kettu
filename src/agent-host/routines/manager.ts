@@ -67,6 +67,12 @@ import { pathKey } from '../paths'
 import type { JsonFile, LogFn, RoutinesFile } from '../storage'
 import type { ThreadStore } from '../threads/store'
 import type { RoutineCallName, RoutineCalls, RoutineRunStats } from './calls'
+import {
+  clearRunsForDelete,
+  deleteRoutineSessions,
+  disableRoutineForDelete,
+  haltPendingRunsForDelete,
+} from './delete'
 import type { RoutineSessionHooks, RoutineSessions, RunTurnResult } from './hooks'
 import { deliverRun } from './deliver'
 import { OldRuns } from './old-runs'
@@ -894,44 +900,49 @@ export class RoutinesManager {
     if (!this.loaded) await this.load()
     const inFlight = this.deleting.get(routineId)
     if (inFlight) return inFlight
-    this.routineOf(routineId)
+    const routine = this.routineOf(routineId)
+    let succeeded = false
     const deleting = Promise.resolve()
-      .then(() => this.deleteInner(routineId))
+      .then(async () => {
+        await this.deleteInner(routineId)
+        succeeded = true
+      })
       .finally(() => {
-        if (this.deleting.get(routineId) === deleting) {
-          this.deleting.delete(routineId)
+        if (this.deleting.get(routineId) === deleting) this.deleting.delete(routineId)
+        if (!succeeded && this.routines.has(routineId)) {
+          this.scheduler.refresh()
+          void this.publish(routineId)
         }
       })
     this.deleting.set(routineId, deleting)
+    const disabled = disableRoutineForDelete(routine, this.now())
+    if (disabled) {
+      this.routines.set(routineId, disabled)
+      this.save()
+    }
+    this.scheduler.refresh()
+    haltPendingRunsForDelete(this.runs, routineId, {
+      dequeue: (id) => this.dequeue(id),
+      stopClock: (live) => this.stopClock(live),
+    })
+    this.setWorking()
     return deleting
   }
 
   private async deleteInner(routineId: string): Promise<void> {
-    const sessions = new Set<string>()
-    let before: number | null = null
-    for (;;) {
-      const page: { runs: RoutineRun[]; older: number | null } = await this.call('page', {
-        routineId,
-        before,
-        limit: RUNS_PAGE,
-      })
-      for (const run of page.runs) if (run.sessionId) sessions.add(run.sessionId)
-      if (page.older === null) break
-      before = page.older
-    }
-    for (const live of this.runs.values()) {
-      if (live.run.routineId === routineId && live.run.sessionId) {
-        sessions.add(live.run.sessionId)
-      }
-    }
-    for (const sessionId of sessions) {
-      if (!this.deps.sessions.has(sessionId)) continue
-      await this.deps.sessions.delete(sessionId).catch((error: unknown) => {
+    await deleteRoutineSessions({
+      readPage: (before, limit) => this.call('page', { routineId, before, limit }),
+      liveSessionIds: () =>
+        [...this.runs.values()].flatMap((live) =>
+          live.run.routineId === routineId && live.run.sessionId ? [live.run.sessionId] : [],
+        ),
+      sessions: this.deps.sessions,
+      onError: (error) => {
         this.deps.log('warn', `Could not delete the session of a run: ${messageOf(error)}`)
-      })
-    }
-    this.clearRunsOf(routineId)
+      },
+    })
     await this.call('remove', { routineId })
+    this.clearRunsOf(routineId)
     this.routines.delete(routineId)
     this.scheduleGenerations.delete(routineId)
     this.lastViews.delete(routineId)
@@ -944,19 +955,8 @@ export class RoutinesManager {
   }
 
   private clearRunsOf(routineId: string): void {
-    for (const [runId, live] of [...this.runs]) {
-      if (live.run.routineId !== routineId) continue
-      live.abort?.abort()
-      this.stopClock(live)
-      this.runs.delete(runId)
-      if (live.run.sessionId && this.bySession.get(live.run.sessionId) === runId) {
-        this.bySession.delete(live.run.sessionId)
-      }
-    }
-    this.queued.splice(
-      0,
-      this.queued.length,
-      ...this.queued.filter((runId) => this.runs.has(runId)),
+    clearRunsForDelete(this.runs, this.bySession, this.queued, routineId, (live) =>
+      this.stopClock(live),
     )
   }
 
