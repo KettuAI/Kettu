@@ -57,7 +57,7 @@ export type DiffTabView =
   | { kind: 'too-large'; reason: FileDiffTooLargeReason }
   | { kind: 'same' }
   | { kind: 'patch'; patch: string }
-  | { kind: 'full'; oldText: string | null; newText: string }
+  | { kind: 'full'; oldText: string | null; newText: string | null }
 
 /** Toggles one file path's expanded state without affecting other expanded files. */
 export function toggleExpandedPath(open: ReadonlySet<string>, path: string): ReadonlySet<string> {
@@ -662,5 +662,5 @@ export function prepareDiffTabView(result: FileDiff | null, error: string | null
     return { kind: 'too-large', reason: result.tooLargeReason ?? 'file-too-large' }
   }
   if (result.oldText === result.newText) return { kind: 'same' }
-  return { kind: 'full', oldText: result.oldText, newText: result.newText ?? '' }
+  return { kind: 'full', oldText: result.oldText, newText: result.newText }
 }

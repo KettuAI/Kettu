@@ -16,6 +16,7 @@ import { allowsTerminal, useHostsStore } from '@renderer/stores/hosts'
 import {
   findProjectForRepoPath,
   isPathWithinRepo,
+  isProjectRepository,
   isSingleRootRepoProject,
   needsRepositorySummaries,
   resolveActiveRepository,
@@ -243,7 +244,7 @@ function MainAreaContent() {
     const resolved: string[] = []
     for (const folder of rawList) {
       const project = findProjectForRepoPath(projects, folder)
-      if (!project || isSingleRootRepoProject(project)) {
+      if (!project || isSingleRootRepoProject(project) || !isProjectRepository(project)) {
         resolved.push(folder)
         continue
       }
@@ -329,6 +330,7 @@ function MainAreaContent() {
             prefill={main.prefill ?? null}
             hostId={main.hostId ?? null}
             groupName={main.groupName ?? null}
+            connect={main.connect ?? null}
           />
         </PartBoundary>
       </PageSheet>

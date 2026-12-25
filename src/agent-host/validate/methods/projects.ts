@@ -34,9 +34,14 @@ import {
 } from '@shared/project-groups'
 import { type ProjectFolderLink, fileReadLimit, FILE_READ_LIMIT } from '@shared/files'
 import {
+  MAX_PINNED_BOT_ORDER,
   MAX_PINNED_PROJECT_ORDER,
   PINNED_NO_PROJECT_KEY,
+  type HostPinScope,
+  type PinnedProjectSortMode,
   type PinnedSessionSortMode,
+  isHostPinScope,
+  isPinnedProjectSortMode,
   isPinnedSessionSortMode,
   isSessionSortMode,
   MAX_SESSION_ORDER,
@@ -50,14 +55,21 @@ import {
   optionalTagNames,
   refName,
   objectId,
+  commitActionTargets,
   fullObjectId,
   mergeMethod,
   mergeUrl,
+  discussionThreadId,
+  discussionReplyBody,
   gitPaths,
   gitPath,
   gitChangeEntries,
   optionalStashOid,
   stashRef,
+  branchName,
+  tagName,
+  optionalTagMessage,
+  optionalResumableOperation,
   WATCHED_REFERENCES,
 } from '../git'
 import { isTextEncoding } from '@shared/text-encoding'
@@ -67,16 +79,37 @@ import {
   validateFolderName,
   folderNameErrorMessage,
 } from '@shared/folder-name'
+import { MAX_BRANCH_LENGTH } from '@shared/branch-name'
+import { switchBranchNameProblem } from '@shared/git-switch'
 import {
   isRepositoryName,
+  isValidGraphFilterValue,
+  isValidGraphRef,
+  GIT_COMMIT_AVATAR_MAX_EMAIL_CHARS,
+  GIT_COMMIT_AVATAR_MAX_EMAILS_PER_ENTRY,
+  GIT_COMMIT_AVATAR_MAX_ENTRIES,
+  GIT_GRAPH_FILTER_MAX_ITEMS,
+  GIT_GRAPH_FILTER_MAX_TIMESTAMP_MS,
+  GIT_GRAPH_FILTER_MAX_VALUE_LENGTH,
+  GIT_GRAPH_FILTER_MIN_TIMESTAMP_MS,
   GIT_GRAPH_MAX_LIMIT,
   GIT_GRAPH_MAX_SKIP,
   MAX_STASH_MESSAGE_LENGTH,
   GITHUB_PULL_REQUEST_URL,
   githubReferenceOf,
   GITHUB_LOGIN,
+  type BranchGraphFilter,
 } from '@shared/git'
 import { ATTACHMENT_BYTES } from '@shared/attachments'
+import {
+  isValidDiffChangeRef,
+  PARTIAL_COMMIT_MAX_CHANGES_PER_FILE,
+  PARTIAL_COMMIT_MAX_FILES,
+  PARTIAL_COMMIT_MAX_TOTAL_CHANGES,
+  SHA256_HEX_RE,
+  UNDO_TOKEN_RE,
+  type PartialFileCommit,
+} from '@shared/diff-change'
 import { thumbnail } from '../sessions'
 import type { ValidatorsOf } from './types'
 import { requestShapes } from './shapes'
@@ -89,6 +122,173 @@ const HELD_ATTACHMENTS = 100_000
 const isHostPath = (value: string): boolean =>
   value.length <= PATH_CHARS && /^kettu-host:[0-9a-f]{32}:[\s\S]+$/.test(value)
 
+const isPinnedProjectGroupKey = (value: string): boolean =>
+  /^project-group:(?:[0-9a-f]{32}:)?[^\s\0]{1,128}$/.test(value)
+
+function validatePinnedProjectOrder(raw: unknown, platform: Platform): string[] {
+  if (!Array.isArray(raw) || raw.length > MAX_PINNED_PROJECT_ORDER) {
+    throw invalidParams(`order must be an array of at most ${MAX_PINNED_PROJECT_ORDER} entries`)
+  }
+  const seen = new Set<string>()
+  const order: string[] = []
+  for (const entry of raw) {
+    if (
+      typeof entry !== 'string' ||
+      entry.length === 0 ||
+      entry.length > PATH_CHARS ||
+      entry.includes('\0')
+    ) {
+      throw invalidParams('each order entry must be a valid pinned project key')
+    }
+    const valid =
+      entry === PINNED_NO_PROJECT_KEY ||
+      /^no-project:[0-9a-f]{32}$/.test(entry) ||
+      isPinnedProjectGroupKey(entry) ||
+      isHostPath(entry) ||
+      isAbsolutePath(entry, platform)
+    if (!valid) {
+      throw invalidParams('each order entry must be an absolute path or pinned folder key')
+    }
+    if (!seen.has(entry)) {
+      seen.add(entry)
+      order.push(entry)
+    }
+  }
+  return order
+}
+
+function validateGraphFilterList(raw: unknown, key: string): string[] {
+  if (!Array.isArray(raw) || raw.length > GIT_GRAPH_FILTER_MAX_ITEMS) {
+    throw invalidParams(
+      `filter.${key} must be an array of at most ${GIT_GRAPH_FILTER_MAX_ITEMS} strings`,
+    )
+  }
+  const out: string[] = []
+  for (const item of raw) {
+    if (typeof item !== 'string' || !isValidGraphFilterValue(item)) {
+      throw invalidParams(
+        `filter.${key} items must be 1..${GIT_GRAPH_FILTER_MAX_VALUE_LENGTH} chars without control characters`,
+      )
+    }
+    out.push(item.trim())
+  }
+  return out
+}
+
+function validateGraphFilterTimestamp(raw: unknown, key: string): number {
+  if (
+    typeof raw !== 'number' ||
+    !Number.isSafeInteger(raw) ||
+    raw < GIT_GRAPH_FILTER_MIN_TIMESTAMP_MS ||
+    raw > GIT_GRAPH_FILTER_MAX_TIMESTAMP_MS
+  ) {
+    throw invalidParams(`filter.${key} must be a valid Unix millisecond timestamp`)
+  }
+  return raw
+}
+
+function validateGraphFilter(raw: unknown): BranchGraphFilter {
+  const o = fields(raw)
+  const messages =
+    o.messages === undefined ? undefined : validateGraphFilterList(o.messages, 'messages')
+  const authors =
+    o.authors === undefined ? undefined : validateGraphFilterList(o.authors, 'authors')
+  const paths = o.paths === undefined ? undefined : validateGraphFilterList(o.paths, 'paths')
+  let text: string | undefined
+  if (o.text !== undefined) {
+    if (typeof o.text !== 'string' || !isValidGraphFilterValue(o.text, { allowTab: true })) {
+      throw invalidParams(
+        `filter.text must be 1..${GIT_GRAPH_FILTER_MAX_VALUE_LENGTH} chars without newlines or NUL`,
+      )
+    }
+    text = o.text
+  }
+  const since = o.since === undefined ? undefined : validateGraphFilterTimestamp(o.since, 'since')
+  const until = o.until === undefined ? undefined : validateGraphFilterTimestamp(o.until, 'until')
+  return {
+    ...(messages === undefined ? {} : { messages }),
+    ...(authors === undefined ? {} : { authors }),
+    ...(paths === undefined ? {} : { paths }),
+    ...(text === undefined ? {} : { text }),
+    ...(since === undefined ? {} : { since }),
+    ...(until === undefined ? {} : { until }),
+  }
+}
+
+function optionalPartialVersion(o: Record<string, unknown>, key: string): string | null {
+  const value = o[key]
+  if (value === null) return null
+  if (typeof value !== 'string' || !SHA256_HEX_RE.test(value)) {
+    throw invalidParams(`${key} must be null or a 64-character lowercase hex SHA-256 digest`)
+  }
+  return value
+}
+
+function optionalPartialFiles(
+  o: Record<string, unknown>,
+  paths: readonly string[],
+): PartialFileCommit[] | undefined {
+  if (o.partialFiles === undefined) return undefined
+  if (!Array.isArray(o.partialFiles)) {
+    throw invalidParams('partialFiles must be an array')
+  }
+  if (o.partialFiles.length === 0) return undefined
+  if (o.partialFiles.length > PARTIAL_COMMIT_MAX_FILES) {
+    throw invalidParams(`partialFiles may contain at most ${PARTIAL_COMMIT_MAX_FILES} entries`)
+  }
+  const allowedPaths = new Set(paths)
+  const seen = new Set<string>()
+  const out: PartialFileCommit[] = []
+  let totalChanges = 0
+  for (const raw of o.partialFiles) {
+    const entry = fields(raw)
+    const path = gitPath(entry, 'path')
+    if (!allowedPaths.has(path)) {
+      throw invalidParams(`partialFiles path must also appear in paths: ${path}`)
+    }
+    if (seen.has(path)) {
+      throw invalidParams(`duplicate partialFiles entry for ${path}`)
+    }
+    seen.add(path)
+    const oldPath =
+      entry.oldPath === null || entry.oldPath === undefined ? null : gitPath(entry, 'oldPath')
+    const oldVersion = optionalPartialVersion(entry, 'oldVersion')
+    const newVersion = optionalPartialVersion(entry, 'newVersion')
+    if (oldVersion === null && newVersion === null) {
+      throw invalidParams(
+        'partialFiles entry must specify at least one of oldVersion or newVersion',
+      )
+    }
+    if (!Array.isArray(entry.changes) || entry.changes.length === 0) {
+      throw invalidParams('partialFiles entry must contain a non-empty changes array')
+    }
+    if (entry.changes.length > PARTIAL_COMMIT_MAX_CHANGES_PER_FILE) {
+      throw invalidParams(
+        `partialFiles entry may contain at most ${PARTIAL_COMMIT_MAX_CHANGES_PER_FILE} changes`,
+      )
+    }
+    totalChanges += entry.changes.length
+    if (totalChanges > PARTIAL_COMMIT_MAX_TOTAL_CHANGES) {
+      throw invalidParams(
+        `partialFiles may contain at most ${PARTIAL_COMMIT_MAX_TOTAL_CHANGES} changes in total`,
+      )
+    }
+    const changes = entry.changes.map((rawChange) => {
+      if (!isValidDiffChangeRef(rawChange)) {
+        throw invalidParams('partialFiles changes must contain valid diff change locators')
+      }
+      return {
+        oldStart: rawChange.oldStart,
+        oldCount: rawChange.oldCount,
+        newStart: rawChange.newStart,
+        newCount: rawChange.newCount,
+        contentHash: rawChange.contentHash,
+      }
+    })
+    out.push({ path, oldPath, oldVersion, newVersion, changes })
+  }
+  return out
+}
 /** Checks the parameters of the `projects.*`, `paths.*`, `worktrees.*`, `links.*`, `git.*`, `media.*`, `attachments.*`, `files.*`, `fs.*`, `projectConfig.*`, `fileAccess.*` methods. */
 export function projectsValidators(
   platform: Platform,
@@ -266,10 +466,25 @@ export function projectsValidators(
     'projects.touch': folder,
     'projects.pin': (params) => {
       const o = fields(params)
+      let scope: HostPinScope | undefined
+      if (o.scope !== undefined) {
+        if (!isHostPinScope(o.scope)) {
+          throw invalidParams('scope must be global or sidebar')
+        }
+        scope = o.scope
+      }
       return {
         path: o.path === null ? null : absolutePath(o, 'path', platform),
         pinned: flag(o, 'pinned'),
+        ...(scope !== undefined ? { scope } : {}),
       }
+    },
+    'projects.pinGroup': (params) => {
+      const o = fields(params)
+      if (!isValidProjectGroupId(o.id)) {
+        throw invalidParams('id must be a valid project group id')
+      }
+      return { id: o.id, pinned: flag(o, 'pinned') }
     },
     'projects.move': (params) => {
       const o = fields(params)
@@ -342,8 +557,22 @@ export function projectsValidators(
     },
     'projects.setPinnedOrder': (params) => {
       const o = fields(params)
-      if (!Array.isArray(o.order) || o.order.length > MAX_PINNED_PROJECT_ORDER) {
-        throw invalidParams(`order must be an array of at most ${MAX_PINNED_PROJECT_ORDER} entries`)
+      return { order: validatePinnedProjectOrder(o.order, platform) }
+    },
+    'projects.setPinnedProjectSort': (params) => {
+      const o = fields(params)
+      if (!isPinnedProjectSortMode(o.sort)) {
+        throw invalidParams('sort must be one of custom, activity, name')
+      }
+      const sort: PinnedProjectSortMode = o.sort
+      const order =
+        o.order !== undefined ? validatePinnedProjectOrder(o.order, platform) : undefined
+      return { sort, ...(order !== undefined ? { order } : {}) }
+    },
+    'projects.setPinnedBotOrder': (params) => {
+      const o = fields(params)
+      if (!Array.isArray(o.order) || o.order.length > MAX_PINNED_BOT_ORDER) {
+        throw invalidParams(`order must be an array of at most ${MAX_PINNED_BOT_ORDER} entries`)
       }
       const seen = new Set<string>()
       const order: string[] = []
@@ -351,18 +580,10 @@ export function projectsValidators(
         if (
           typeof entry !== 'string' ||
           entry.length === 0 ||
-          entry.length > PATH_CHARS ||
+          entry.length > 256 ||
           entry.includes('\0')
         ) {
-          throw invalidParams('each order entry must be a valid pinned project key')
-        }
-        const valid =
-          entry === PINNED_NO_PROJECT_KEY ||
-          /^no-project:[0-9a-f]{32}$/.test(entry) ||
-          isHostPath(entry) ||
-          isAbsolutePath(entry, platform)
-        if (!valid) {
-          throw invalidParams('each order entry must be an absolute path or pinned folder key')
+          throw invalidParams('each order entry must be a non-empty string up to 256 chars')
         }
         if (!seen.has(entry)) {
           seen.add(entry)
@@ -556,12 +777,46 @@ export function projectsValidators(
     },
     'git.mergePullRequest': (params) => {
       const o = fields(params)
+      if (o.deleteBranch !== undefined && typeof o.deleteBranch !== 'boolean') {
+        throw invalidParams('deleteBranch must be a boolean')
+      }
       return {
         projectPath: absolutePath(o, 'projectPath', platform),
         url: mergeUrl(o, 'url'),
         headOid: fullObjectId(o, 'headOid'),
         base: refName(o, 'base'),
         method: mergeMethod(o, 'method'),
+        ...(o.deleteBranch !== undefined ? { deleteBranch: o.deleteBranch } : {}),
+      }
+    },
+    'git.checkFailures': (params) => {
+      const o = fields(params)
+      return { projectPath: absolutePath(o, 'projectPath', platform), url: mergeUrl(o, 'url') }
+    },
+    'git.pullRequestFiles': (params) => {
+      const o = fields(params)
+      return { projectPath: absolutePath(o, 'projectPath', platform), url: mergeUrl(o, 'url') }
+    },
+    'git.pullRequestDiscussions': (params) => {
+      const o = fields(params)
+      return { projectPath: absolutePath(o, 'projectPath', platform), url: mergeUrl(o, 'url') }
+    },
+    'git.replyPullRequestDiscussion': (params) => {
+      const o = fields(params)
+      return {
+        projectPath: absolutePath(o, 'projectPath', platform),
+        url: mergeUrl(o, 'url'),
+        threadId: discussionThreadId(o, 'threadId'),
+        body: discussionReplyBody(o, 'body'),
+      }
+    },
+    'git.resolvePullRequestDiscussion': (params) => {
+      const o = fields(params)
+      return {
+        projectPath: absolutePath(o, 'projectPath', platform),
+        url: mergeUrl(o, 'url'),
+        threadId: discussionThreadId(o, 'threadId'),
+        resolved: flag(o, 'resolved'),
       }
     },
     'git.commit': (params) => {
@@ -571,7 +826,13 @@ export function projectsValidators(
     'git.changes': project,
     'git.commitMessage': (params) => {
       const o = fields(params)
-      return { projectPath: absolutePath(o, 'projectPath', platform), paths: gitPaths(o, 'paths') }
+      const paths = gitPaths(o, 'paths')
+      const partialFiles = optionalPartialFiles(o, paths)
+      return {
+        projectPath: absolutePath(o, 'projectPath', platform),
+        paths,
+        ...(partialFiles !== undefined ? { partialFiles } : {}),
+      }
     },
     'git.pullRequestDraft': (params) => {
       const o = fields(params)
@@ -585,11 +846,48 @@ export function projectsValidators(
     },
     'git.fileDiff': (params) => {
       const o = fields(params)
+      const ref = o.ref === null || o.ref === undefined ? null : objectId(o, 'ref')
+      const baseRef = o.baseRef === null || o.baseRef === undefined ? null : objectId(o, 'baseRef')
+      const toWorkingTree = optionalFlag(o, 'toWorkingTree')
+      if (baseRef !== null && ref === null) {
+        throw invalidParams('baseRef requires ref')
+      }
+      if (toWorkingTree === true && ref === null) {
+        throw invalidParams('toWorkingTree requires a commit ref')
+      }
+      if (toWorkingTree === true && baseRef !== null) {
+        throw invalidParams('toWorkingTree cannot be combined with baseRef')
+      }
       return {
         projectPath: absolutePath(o, 'projectPath', platform),
         path: gitPath(o, 'path'),
         oldPath: o.oldPath === null || o.oldPath === undefined ? null : gitPath(o, 'oldPath'),
-        ref: o.ref === null || o.ref === undefined ? null : objectId(o, 'ref'),
+        ref,
+        ...(baseRef !== null ? { baseRef } : {}),
+        ...(toWorkingTree === undefined ? {} : { toWorkingTree }),
+      }
+    },
+    'git.diffImages': (params) => {
+      const o = fields(params)
+      const ref = o.ref === null || o.ref === undefined ? null : objectId(o, 'ref')
+      const baseRef = o.baseRef === null || o.baseRef === undefined ? null : objectId(o, 'baseRef')
+      const toWorkingTree = optionalFlag(o, 'toWorkingTree')
+      if (baseRef !== null && ref === null) {
+        throw invalidParams('baseRef requires ref')
+      }
+      if (toWorkingTree === true && ref === null) {
+        throw invalidParams('toWorkingTree requires a commit ref')
+      }
+      if (toWorkingTree === true && baseRef !== null) {
+        throw invalidParams('toWorkingTree cannot be combined with baseRef')
+      }
+      return {
+        projectPath: absolutePath(o, 'projectPath', platform),
+        path: gitPath(o, 'path'),
+        oldPath: o.oldPath === null || o.oldPath === undefined ? null : gitPath(o, 'oldPath'),
+        ref,
+        ...(baseRef !== null ? { baseRef } : {}),
+        ...(toWorkingTree === undefined ? {} : { toWorkingTree }),
       }
     },
     'git.branches': project,
@@ -620,18 +918,117 @@ export function projectsValidators(
         }
         skip = o.skip
       }
+      let head: boolean | undefined
+      if (o.head !== undefined) {
+        if (typeof o.head !== 'boolean') {
+          throw invalidParams('head must be a boolean')
+        }
+        head = o.head
+      }
+      let ref: string | undefined
+      if (o.ref !== undefined) {
+        if (typeof o.ref !== 'string' || !isValidGraphRef(o.ref)) {
+          throw invalidParams(
+            'ref must be a valid refs/heads/*, refs/remotes/*, or refs/tags/* ref',
+          )
+        }
+        ref = o.ref
+      }
+      let stats: boolean | undefined
+      if (o.stats !== undefined) {
+        if (typeof o.stats !== 'boolean') {
+          throw invalidParams('stats must be a boolean')
+        }
+        stats = o.stats
+      }
+      let filter: BranchGraphFilter | undefined
+      if (o.filter !== undefined) {
+        filter = validateGraphFilter(o.filter)
+      }
+      const requestId = optionalString(o, 'requestId', ID_CHARS)
+      if (requestId !== undefined && (!requestId.trim() || requestId.includes('\0'))) {
+        throw invalidParams('requestId must be a non-blank string without NUL')
+      }
       return {
         projectPath,
         ...(limit === undefined ? {} : { limit }),
         ...(skip === undefined ? {} : { skip }),
+        ...(head === undefined ? {} : { head }),
+        ...(ref === undefined ? {} : { ref }),
+        ...(stats === undefined ? {} : { stats }),
+        ...(filter === undefined ? {} : { filter }),
+        ...(requestId === undefined ? {} : { requestId }),
+      }
+    },
+    'git.cancelGraph': (params) => {
+      const o = fields(params)
+      const requestId = string(o, 'requestId', ID_CHARS)
+      if (!requestId.trim() || requestId.includes('\0')) {
+        throw invalidParams('requestId must be a non-blank string without NUL')
+      }
+      return {
+        projectPath: absolutePath(o, 'projectPath', platform),
+        requestId,
       }
     },
     'git.switchBranch': (params) => {
       const o = fields(params)
+      const create = flag(o, 'create')
+      const remote = o.remote === undefined ? undefined : refName(o, 'remote')
+      const remoteBranch = o.remoteBranch === undefined ? undefined : refName(o, 'remoteBranch')
+      if (create && (remote !== undefined || remoteBranch !== undefined)) {
+        throw invalidParams('create cannot be combined with remote or remoteBranch')
+      }
+      if (remoteBranch !== undefined && remote === undefined) {
+        throw invalidParams('remoteBranch requires remote')
+      }
+      const stash = optionalFlag(o, 'stash')
+      const includeUntracked = optionalFlag(o, 'includeUntracked')
+      const bringChanges = optionalFlag(o, 'bringChanges')
+      let stashMessage: string | undefined
+      if (o.stashMessage !== undefined) {
+        const raw = o.stashMessage === '' ? '' : string(o, 'stashMessage', MAX_STASH_MESSAGE_LENGTH)
+        if (raw.includes('\0') || raw.includes('\r') || raw.includes('\n')) {
+          throw invalidParams('stashMessage must not contain NUL or newline characters')
+        }
+        const trimmed = raw.trim()
+        if (trimmed !== '') stashMessage = trimmed
+      }
       return {
         projectPath: absolutePath(o, 'projectPath', platform),
         branch: refName(o, 'branch'),
-        create: flag(o, 'create'),
+        create,
+        ...(remote !== undefined ? { remote } : {}),
+        ...(remoteBranch !== undefined ? { remoteBranch } : {}),
+        ...(stash !== undefined ? { stash } : {}),
+        ...(includeUntracked !== undefined ? { includeUntracked } : {}),
+        ...(stashMessage !== undefined ? { stashMessage } : {}),
+        ...(bringChanges !== undefined ? { bringChanges } : {}),
+      }
+    },
+    'git.createBranchWorktree': (params) => {
+      const o = fields(params)
+      const branch = string(o, 'branch', MAX_BRANCH_LENGTH)
+      if (switchBranchNameProblem(branch, MAX_BRANCH_LENGTH) !== null) {
+        throw invalidParams('branch is not a valid worktree branch name')
+      }
+      const from = o.from === undefined ? undefined : objectId(o, 'from')
+      const bringChanges = optionalFlag(o, 'bringChanges')
+      let stashMessage: string | undefined
+      if (o.stashMessage !== undefined) {
+        const raw = o.stashMessage === '' ? '' : string(o, 'stashMessage', MAX_STASH_MESSAGE_LENGTH)
+        if (raw.includes('\0') || raw.includes('\r') || raw.includes('\n')) {
+          throw invalidParams('stashMessage must not contain NUL or newline characters')
+        }
+        const trimmed = raw.trim()
+        if (trimmed !== '') stashMessage = trimmed
+      }
+      return {
+        projectPath: absolutePath(o, 'projectPath', platform),
+        branch,
+        ...(from !== undefined ? { from } : {}),
+        ...(bringChanges !== undefined ? { bringChanges } : {}),
+        ...(stashMessage !== undefined ? { stashMessage } : {}),
       }
     },
     'git.publishBranch': (params) => {
@@ -648,12 +1045,31 @@ export function projectsValidators(
       const message = string(o, 'message', 65_536)
       if (message.trim() === '') throw invalidParams('message must not be blank')
       if (message.includes('\0')) throw invalidParams('message contains a NUL character')
+      const paths = gitPaths(o, 'paths')
+      const partialFiles = optionalPartialFiles(o, paths)
       return {
         projectPath: absolutePath(o, 'projectPath', platform),
         message,
-        paths: gitPaths(o, 'paths'),
+        paths,
+        ...(partialFiles !== undefined ? { partialFiles } : {}),
       }
     },
+    'git.amendCommit': (params) => {
+      const o = fields(params)
+      const message = string(o, 'message', 65_536)
+      if (message.trim() === '') throw invalidParams('message must not be blank')
+      if (message.includes('\0')) throw invalidParams('message contains a NUL character')
+      const paths = gitPaths(o, 'paths')
+      const partialFiles = optionalPartialFiles(o, paths)
+      return {
+        projectPath: absolutePath(o, 'projectPath', platform),
+        message,
+        paths,
+        expectedHead: fullObjectId(o, 'expectedHead'),
+        ...(partialFiles !== undefined ? { partialFiles } : {}),
+      }
+    },
+    'git.init': project,
     'git.discardChanges': (params) => {
       const o = fields(params)
       const projectPath = absolutePath(o, 'projectPath', platform)
@@ -674,6 +1090,57 @@ export function projectsValidators(
       }
       return { projectPath, paths: gitPaths(o, 'paths') }
     },
+    'git.revertDiffChange': (params) => {
+      const o = fields(params)
+      const oldVersion = string(o, 'oldVersion', 64)
+      if (!SHA256_HEX_RE.test(oldVersion)) {
+        throw invalidParams('oldVersion must be a 64-character lowercase hex SHA-256 digest')
+      }
+      const newVersion = string(o, 'newVersion', 64)
+      if (!SHA256_HEX_RE.test(newVersion)) {
+        throw invalidParams('newVersion must be a 64-character lowercase hex SHA-256 digest')
+      }
+      if (!isValidDiffChangeRef(o.change)) {
+        throw invalidParams('change must be a valid diff change locator')
+      }
+      return {
+        projectPath: absolutePath(o, 'projectPath', platform),
+        path: gitPath(o, 'path'),
+        oldPath: o.oldPath === null || o.oldPath === undefined ? null : gitPath(o, 'oldPath'),
+        oldVersion,
+        newVersion,
+        change: {
+          oldStart: o.change.oldStart,
+          oldCount: o.change.oldCount,
+          newStart: o.change.newStart,
+          newCount: o.change.newCount,
+          contentHash: o.change.contentHash,
+        },
+      }
+    },
+    'git.undoRevertDiffChange': (params) => {
+      const o = fields(params)
+      const oldVersion = string(o, 'oldVersion', 64)
+      if (!SHA256_HEX_RE.test(oldVersion)) {
+        throw invalidParams('oldVersion must be a 64-character lowercase hex SHA-256 digest')
+      }
+      const currentVersion = string(o, 'currentVersion', 64)
+      if (!SHA256_HEX_RE.test(currentVersion)) {
+        throw invalidParams('currentVersion must be a 64-character lowercase hex SHA-256 digest')
+      }
+      const undoToken = string(o, 'undoToken', 64)
+      if (!UNDO_TOKEN_RE.test(undoToken)) {
+        throw invalidParams('undoToken must be a valid revert undo token')
+      }
+      return {
+        projectPath: absolutePath(o, 'projectPath', platform),
+        path: gitPath(o, 'path'),
+        oldPath: o.oldPath === null || o.oldPath === undefined ? null : gitPath(o, 'oldPath'),
+        oldVersion,
+        currentVersion,
+        undoToken,
+      }
+    },
     'git.stashes': project,
     'git.stashPush': (params) => {
       const o = fields(params)
@@ -687,10 +1154,12 @@ export function projectsValidators(
         if (trimmed !== '') message = trimmed
       }
       const includeUntracked = optionalFlag(o, 'includeUntracked')
+      const paths = o.paths === undefined ? undefined : gitPaths(o, 'paths')
       return {
         projectPath: absolutePath(o, 'projectPath', platform),
         ...(message === undefined ? {} : { message }),
         ...(includeUntracked === undefined ? {} : { includeUntracked }),
+        ...(paths === undefined ? {} : { paths }),
       }
     },
     'git.stashApply': (params) => {
@@ -718,6 +1187,71 @@ export function projectsValidators(
         projectPath: absolutePath(o, 'projectPath', platform),
         ref: stashRef(o, 'ref'),
         ...(oid === undefined ? {} : { oid }),
+      }
+    },
+    'git.createBranch': (params) => {
+      const o = fields(params)
+      const checkout = optionalFlag(o, 'checkout')
+      return {
+        projectPath: absolutePath(o, 'projectPath', platform),
+        branch: branchName(o, 'branch'),
+        from: objectId(o, 'from'),
+        ...(checkout === undefined ? {} : { checkout }),
+      }
+    },
+    'git.createTag': (params) => {
+      const o = fields(params)
+      const message = optionalTagMessage(o, 'message')
+      return {
+        projectPath: absolutePath(o, 'projectPath', platform),
+        name: tagName(o, 'name'),
+        oid: objectId(o, 'oid'),
+        ...(message === undefined ? {} : { message }),
+      }
+    },
+    'git.cherryPick': (params) => {
+      const o = fields(params)
+      return {
+        projectPath: absolutePath(o, 'projectPath', platform),
+        ...commitActionTargets(o),
+      }
+    },
+    'git.revert': (params) => {
+      const o = fields(params)
+      return {
+        projectPath: absolutePath(o, 'projectPath', platform),
+        ...commitActionTargets(o),
+      }
+    },
+    'git.continueOperation': (params) => {
+      const o = fields(params)
+      const kind = optionalResumableOperation(o, 'kind')
+      return {
+        projectPath: absolutePath(o, 'projectPath', platform),
+        ...(kind === undefined ? {} : { kind }),
+      }
+    },
+    'git.abortOperation': (params) => {
+      const o = fields(params)
+      const kind = optionalResumableOperation(o, 'kind')
+      return {
+        projectPath: absolutePath(o, 'projectPath', platform),
+        ...(kind === undefined ? {} : { kind }),
+      }
+    },
+    'git.compareWorkingTree': (params) => {
+      const o = fields(params)
+      return {
+        projectPath: absolutePath(o, 'projectPath', platform),
+        oid: objectId(o, 'oid'),
+      }
+    },
+    'git.compareCommits': (params) => {
+      const o = fields(params)
+      return {
+        projectPath: absolutePath(o, 'projectPath', platform),
+        base: objectId(o, 'base'),
+        head: objectId(o, 'head'),
       }
     },
     'git.pullRequest': (params) => {
@@ -791,6 +1325,36 @@ export function projectsValidators(
       const login = string(fields(params), 'login', 128)
       if (!GITHUB_LOGIN.test(login)) throw invalidParams('login is not a GitHub login')
       return { login }
+    },
+    'git.commitAuthorAvatars': (params) => {
+      const o = fields(params)
+      const projectPath = absolutePath(o, 'projectPath', platform)
+      if (!Array.isArray(o.commits) || o.commits.length > GIT_COMMIT_AVATAR_MAX_ENTRIES) {
+        throw invalidParams(
+          `commits must be an array of at most ${GIT_COMMIT_AVATAR_MAX_ENTRIES} entries`,
+        )
+      }
+      const commits = o.commits.map((rawEntry: unknown, index: number) => {
+        const entry = fields(rawEntry)
+        const oid = objectId(entry, 'oid')
+        if (
+          !Array.isArray(entry.emails) ||
+          entry.emails.length === 0 ||
+          entry.emails.length > GIT_COMMIT_AVATAR_MAX_EMAILS_PER_ENTRY
+        ) {
+          throw invalidParams(
+            `commits[${index}].emails must have 1 to ${GIT_COMMIT_AVATAR_MAX_EMAILS_PER_ENTRY} entries`,
+          )
+        }
+        const emails = entry.emails.map((rawEmail: unknown, emailIndex: number) => {
+          const at = `commits[${index}].emails[${emailIndex}]`
+          const email = string({ [at]: rawEmail }, at, GIT_COMMIT_AVATAR_MAX_EMAIL_CHARS).trim()
+          if (!email) throw invalidParams(`${at} must not be empty`)
+          return email
+        })
+        return { oid, emails }
+      })
+      return { projectPath, commits }
     },
     'git.currentPullRequest': project,
     'git.tools': none,

@@ -48,6 +48,16 @@ export type SearchAction =
   | 'showShortcuts'
   | 'toggleSidebar'
   | 'starKettu'
+  | 'gitCommit'
+  | 'gitCommitAndPush'
+  | 'gitFetch'
+  | 'gitPull'
+  | 'gitPush'
+  | 'gitSwitchBranch'
+  | 'gitNewBranch'
+  | 'gitNextChange'
+  | 'gitPreviousChange'
+  | 'gitInit'
 
 export const SEARCH_ACTIONS: readonly SearchAction[] = [
   'newSession',
@@ -68,6 +78,16 @@ export const SEARCH_ACTIONS: readonly SearchAction[] = [
   'showShortcuts',
   'toggleSidebar',
   'starKettu',
+  'gitCommit',
+  'gitCommitAndPush',
+  'gitFetch',
+  'gitPull',
+  'gitPush',
+  'gitSwitchBranch',
+  'gitNewBranch',
+  'gitNextChange',
+  'gitPreviousChange',
+  'gitInit',
 ]
 
 export type SearchScope = GlobalSearchScope
@@ -168,6 +188,8 @@ export type SearchEntry = EntryBase &
         kind: 'action'
         action: SearchAction
         shortcut: string | null
+        /** Keeps the row visible while skipping it when the command cannot run right now. */
+        disabled?: boolean
         /** What it does, for an action on what the window shows. */
         run?: () => void
       }

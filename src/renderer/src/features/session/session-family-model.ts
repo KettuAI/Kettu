@@ -14,6 +14,7 @@ import {
   partitionFamilyMembers,
   type FamilyMemberStatus,
 } from '@shared/session-family-finished'
+import { subagentRunning } from '@shared/session-groups'
 import type { SessionUsage, SessionUsageCost } from '@shared/thread'
 import {
   hasKnownSessionTokens,
@@ -390,6 +391,13 @@ export function formatMemberUsageTooltip(
   const usage = usageState.usage
   const tokOk = hasKnownTokens(usage)
   const costOk = hasKnownCost(usage)
+  const context = tokOk || costOk ? null : contextShare(usage)
+  if (context !== null && usage) {
+    return t('sessionFamily.usage.rowContext', {
+      used: formatters.exactCount(usage.used),
+      size: formatters.exactCount(usage.size),
+    })
+  }
   if (!tokOk && !costOk) return t('sessionFamily.usage.rowUnavailable')
 
   const parts: string[] = []
@@ -418,6 +426,11 @@ export function formatMemberUsageTooltip(
     parts.push(t('sessionFamily.usage.costUnavailable'))
   }
   return parts.join(' \u00b7 ')
+}
+
+/** How full a session's context is, from 0 to 1; null while its size is unknown. */
+export function contextShare(usage: SessionUsage | null | undefined): number | null {
+  return usage && usage.used > 0 && usage.size > 0 ? usage.used / usage.size : null
 }
 
 /** Total input tokens of a session (`input + cacheRead + cacheWrite`), matching per-session UI. */
@@ -606,80 +619,48 @@ export type FamilyTriggerTone =
   'waiting' | 'running' | 'background' | 'error' | 'subagents' | 'default'
 
 export interface FamilyTriggerSummary {
-  /** Activity aggregated over descendants only (excluding the family root). */
-  childActivity: FamilyActivity
   /** Visual and wording mode for the header parent chip. */
   tone: FamilyTriggerTone
-  /** Highlighted count shown as the chip's primary label. */
+  /** The count its tone speaks of: those waiting, running, in the background or failed, or all. */
   primaryCount: number
-  /** Total descendant count in the family (`family.childCount`). */
-  totalCount: number
-  /** Whether to display a subdued total alongside the active count. */
-  showSubduedTotal: boolean
+  /** The sub-agents of the root that run now, as many as its row in the sidebar counts. */
+  runningSubagents: number
+  /** The number beside the chip's icon: those sub-agents, else the sub-sessions that run. */
+  running: number
 }
 
-/**
- * Derives the header parent chip state so active/running sub-agents stand out instead of
- * emphasizing large historical finished counts.
- */
+/** The sub-agents of the family's root with those they started, but not a sub-session's own. */
+function rootSubagents(family: SessionFamily): SessionSummary[] {
+  const under = new Set([family.root.id])
+  const found: SessionSummary[] = []
+  // Parents come before their children.
+  for (const { summary } of family.members) {
+    if (summary.origin !== 'subagent' || !summary.parentId || !under.has(summary.parentId)) continue
+    under.add(summary.id)
+    found.push(summary)
+  }
+  return found
+}
+
+/** What the header's chip says of the root's sub-agents and sub-sessions: first what needs a look. */
 export function summarizeFamilyTrigger(family: SessionFamily): FamilyTriggerSummary {
   const children = family.members.filter((m) => !m.isRoot)
-  const childActivity = summarizeFamilyActivity(children)
-  const totalCount = family.childCount
-
-  if (childActivity.waitingCount > 0) {
-    return {
-      childActivity,
-      tone: 'waiting',
-      primaryCount: childActivity.waitingCount,
-      totalCount,
-      showSubduedTotal: totalCount > childActivity.waitingCount,
-    }
-  }
-  const running = childActivity.runningCount + childActivity.startingCount
-  if (running > 0) {
-    return {
-      childActivity,
-      tone: 'running',
-      primaryCount: running,
-      totalCount,
-      showSubduedTotal: totalCount > running,
-    }
-  }
-  if (childActivity.backgroundCount > 0) {
-    return {
-      childActivity,
-      tone: 'background',
-      primaryCount: childActivity.backgroundCount,
-      totalCount,
-      showSubduedTotal: totalCount > childActivity.backgroundCount,
-    }
-  }
-  if (childActivity.errorCount > 0) {
-    return {
-      childActivity,
-      tone: 'error',
-      primaryCount: childActivity.errorCount,
-      totalCount,
-      showSubduedTotal: totalCount > childActivity.errorCount,
-    }
-  }
-  if (children.length > 0 && children.every((m) => m.summary.origin === 'subagent')) {
-    return {
-      childActivity,
-      tone: 'subagents',
-      primaryCount: totalCount,
-      totalCount,
-      showSubduedTotal: false,
-    }
-  }
-  return {
-    childActivity,
-    tone: 'default',
-    primaryCount: totalCount,
-    totalCount,
-    showSubduedTotal: false,
-  }
+  const activity = summarizeFamilyActivity(children)
+  const runningSubagents = rootSubagents(family).filter(subagentRunning).length
+  const running = runningSubagents || children.filter((m) => subagentRunning(m.summary)).length
+  const says = (tone: FamilyTriggerTone, primaryCount: number): FamilyTriggerSummary => ({
+    tone,
+    primaryCount,
+    runningSubagents,
+    running,
+  })
+  if (activity.waitingCount > 0) return says('waiting', activity.waitingCount)
+  const active = activity.runningCount + activity.startingCount
+  if (active > 0) return says('running', running || active)
+  if (activity.backgroundCount > 0) return says('background', activity.backgroundCount)
+  if (activity.errorCount > 0) return says('error', activity.errorCount)
+  const onlySubagents = children.every((m) => m.summary.origin === 'subagent')
+  return says(onlySubagents ? 'subagents' : 'default', family.childCount)
 }
 
 /**
@@ -709,4 +690,29 @@ export function mergeFamilyUsageSources(
     })
   }
   return merged
+}
+
+/** How many run, by name when they are sub-agents. */
+export function runningText(t: TFunction<'session'>, summary: FamilyTriggerSummary): string {
+  return summary.runningSubagents > 0
+    ? t('sessionFamily.activity.subagentsRunning', { count: summary.runningSubagents })
+    : t('sessionFamily.activity.running', { count: summary.running })
+}
+
+/** What the chip of a session with others under it says. */
+export function parentChipText(t: TFunction<'session'>, summary: FamilyTriggerSummary): string {
+  switch (summary.tone) {
+    case 'waiting':
+      return t('sessionFamily.activity.waiting', { count: summary.primaryCount })
+    case 'running':
+      return runningText(t, summary)
+    case 'background':
+      return t('sessionFamily.activity.active', { count: summary.primaryCount })
+    case 'error':
+      return t('sessionFamily.activity.error', { count: summary.primaryCount })
+    case 'subagents':
+      return t('sessionFamily.subagentCount', { count: summary.primaryCount })
+    case 'default':
+      return t('sessionFamily.subSessionCount', { count: summary.primaryCount })
+  }
 }

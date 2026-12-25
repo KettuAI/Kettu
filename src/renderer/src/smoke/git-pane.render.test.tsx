@@ -1,6 +1,6 @@
-import { act, cleanup, render } from '@testing-library/react'
+import { act, cleanup, fireEvent, render } from '@testing-library/react'
 import { afterEach, expect, it } from 'vitest'
-import type { ChangedFile, GitStatus } from '@shared/git'
+import type { BranchGraphCommit, ChangedFile, GitStatus } from '@shared/git'
 import { TooltipProvider } from '@renderer/components/ui/tooltip'
 import GitPane from '@renderer/features/git/pane/git-pane'
 import { setGitPaneTab, useGitStore } from '@renderer/stores/git'
@@ -39,11 +39,55 @@ function status(projectPath: string, updatedAt = 1): GitStatus {
   }
 }
 
+const SAMPLE_COMMITS: BranchGraphCommit[] = [
+  {
+    oid: 'a'.repeat(40),
+    shortOid: 'aaaaaaa',
+    parents: ['b'.repeat(40)],
+    subject: 'feat(refund): keep order locked',
+    authorName: 'Mia Zhou',
+    authorEmail: 'mia@example.com',
+    authoredAt: 1_735_000_000_000,
+    refs: [{ name: 'main', kind: 'head', current: true }],
+    onRemote: true,
+  },
+  {
+    oid: 'b'.repeat(40),
+    shortOid: 'bbbbbbb',
+    parents: [],
+    subject: 'chore: initial setup',
+    authorName: 'Lin Chen',
+    authorEmail: 'lin@example.com',
+    authoredAt: 1_734_900_000_000,
+    refs: [],
+    onRemote: true,
+  },
+]
+
 // The page's requests never answer, but the commit box only shows once the changes are known.
+let graphHandler: (params: Record<string, unknown>) => Promise<unknown> = () =>
+  Promise.resolve({
+    commits: [],
+    headOid: 'a'.repeat(40),
+    currentBranch: 'main',
+    detached: false,
+    hasMore: false,
+    nextSkip: 0,
+    remotes: [],
+  })
+const cancelledRequests: string[] = []
+
 Object.assign(window.kettu, {
   agents: {
-    request: (method: string) =>
-      method === 'git.changes' ? Promise.resolve(FILES) : new Promise(() => {}),
+    request: (method: string, params?: Record<string, unknown>) =>
+      method === 'git.changes'
+        ? Promise.resolve(FILES)
+        : method === 'git.graph'
+          ? graphHandler(params ?? {})
+          : method === 'git.cancelGraph'
+            ? (cancelledRequests.push(String(params?.requestId ?? '')),
+              Promise.resolve({ cancelled: true }))
+            : new Promise(() => {}),
     onEvent: () => () => {},
     onConnection: () => () => {},
   },
@@ -51,9 +95,20 @@ Object.assign(window.kettu, {
 
 afterEach(() => {
   cleanup()
+  cancelledRequests.length = 0
+  graphHandler = () =>
+    Promise.resolve({
+      commits: [],
+      headOid: 'a'.repeat(40),
+      currentBranch: 'main',
+      detached: false,
+      hasMore: false,
+      nextSkip: 0,
+      remotes: [],
+    })
 })
 
-it('keeps one stash bar across tab, repository and status changes', async () => {
+it('keeps one commit box across tab, repository and status changes', async () => {
   seedStores()
   useGitStore.setState({ status: { [APP]: status(APP), [SITE]: status(SITE) } })
   const guard = mountGuard()
@@ -65,30 +120,144 @@ it('keeps one stash bar across tab, repository and status changes', async () => 
   try {
     const { container, rerender } = render(pane(APP), guard.rootOptions)
     await settle()
-    const bars = () => container.querySelectorAll('[data-git-stash]').length
-    expect(bars()).toBe(1)
-    // Without the commit box beside it the bar never piled up, so the test would prove nothing.
-    expect(container.querySelector('textarea')).not.toBeNull()
+    const boxes = () => container.querySelectorAll('[data-git-commit-box]').length
+    expect(boxes()).toBe(1)
+    expect(container.querySelector('[data-git-stash]')).toBeNull()
 
-    for (const tab of ['commits', 'pr'] as const) {
+    for (const tab of ['history', 'pr'] as const) {
       act(() => setGitPaneTab('panel', tab))
       await settle()
-      expect(bars()).toBe(0)
+      expect(boxes()).toBe(0)
       act(() => setGitPaneTab('panel', 'changes'))
       await settle()
-      expect(bars()).toBe(1)
+      expect(boxes()).toBe(1)
     }
 
     for (const path of [SITE, APP]) {
       rerender(pane(path))
       await settle()
-      expect(bars()).toBe(1)
+      expect(boxes()).toBe(1)
     }
 
     act(() => useGitStore.setState((s) => ({ status: { ...s.status, [APP]: status(APP, 2) } })))
     await settle()
-    expect(bars()).toBe(1)
+    expect(boxes()).toBe(1)
     guard.expectNoCrash('Git pane')
+  } finally {
+    guard.restore()
+  }
+})
+
+it('renders the maximized Git pane with one toolbar, sync group, and one commit box', async () => {
+  seedStores()
+  useGitStore.setState({ status: { [APP]: status(APP) } })
+  const guard = mountGuard()
+  try {
+    const { container, rerender } = render(
+      <TooltipProvider delay={0}>
+        <GitPane projectPath={APP} panel="panel-max" maximized />
+      </TooltipProvider>,
+      guard.rootOptions,
+    )
+    await settle()
+    expect(container.querySelector('[data-git-maximized-toolbar]')).not.toBeNull()
+    expect(container.querySelectorAll('[data-git-sync]').length).toBe(3)
+    expect(container.querySelectorAll('[data-git-commit-box]').length).toBe(1)
+    expect(container.querySelector('[data-git-maximized-changes]')).not.toBeNull()
+
+    act(() => setGitPaneTab('panel-max', 'history'))
+    await settle()
+    expect(container.querySelector('[data-git-maximized-history]')).not.toBeNull()
+    expect(container.querySelectorAll('[data-git-commit-box]').length).toBe(0)
+
+    // Restoring keeps rendering cleanly without dropping into a crash.
+    rerender(
+      <TooltipProvider delay={0}>
+        <GitPane projectPath={APP} panel="panel-max" maximized={false} />
+      </TooltipProvider>,
+    )
+    await settle()
+    expect(container.querySelector('[data-git-maximized-toolbar]')).toBeNull()
+    guard.expectNoCrash('Maximized Git pane')
+  } finally {
+    guard.restore()
+  }
+})
+
+it('filters commits through one token search field and clears empty results', async () => {
+  seedStores()
+  useGitStore.setState({ status: { [APP]: status(APP) } })
+  const seenFilters: unknown[] = []
+  graphHandler = (params) => {
+    const filter = params.filter as { messages?: string[]; paths?: string[] } | undefined
+    if (filter) seenFilters.push(filter)
+    const commits = !filter
+      ? SAMPLE_COMMITS
+      : filter.paths?.includes('missing')
+        ? []
+        : [SAMPLE_COMMITS[0]!]
+    return Promise.resolve({
+      commits,
+      headOid: 'a'.repeat(40),
+      currentBranch: 'main',
+      detached: false,
+      hasMore: false,
+      nextSkip: commits.length,
+      remotes: [],
+    })
+  }
+  const guard = mountGuard()
+  try {
+    act(() => setGitPaneTab('panel-filter', 'history'))
+    const { container } = render(
+      <TooltipProvider delay={0}>
+        <GitPane projectPath={APP} panel="panel-filter" maximized />
+      </TooltipProvider>,
+      guard.rootOptions,
+    )
+    await settle()
+    const input = container.querySelector<HTMLInputElement>(
+      '[data-git-history-filter] input[role="combobox"]',
+    )
+    expect(input).not.toBeNull()
+
+    // Typing opens message / path / text / matching-author suggestions; ArrowDown + Enter picks path.
+    fireEvent.focus(input!)
+    fireEvent.change(input!, { target: { value: 'missing' } })
+    await settle()
+    expect(document.querySelector('[data-history-filter-menu]')).not.toBeNull()
+    expect(document.querySelector('[data-filter-option="message"]')).not.toBeNull()
+    expect(document.querySelector('[data-filter-option="path"]')).not.toBeNull()
+    expect(document.querySelector('[data-filter-option="text"]')).not.toBeNull()
+
+    fireEvent.keyDown(input!, { key: 'ArrowDown' })
+    fireEvent.keyDown(input!, { key: 'Enter' })
+    await settle()
+    expect(container.querySelectorAll('[data-filter-token="path"]').length).toBe(1)
+    expect(seenFilters).toContainEqual({ paths: ['missing'] })
+    expect(container.querySelector('[data-history-no-matches]')).not.toBeNull()
+
+    // Clicking Clear filters restores unfiltered commits without hiding the search field.
+    const clearBtn = container.querySelector<HTMLButtonElement>('[data-history-filter-clear]')
+    expect(clearBtn).not.toBeNull()
+    fireEvent.click(clearBtn!)
+    await settle()
+    expect(container.querySelectorAll('[data-filter-token]').length).toBe(0)
+    expect(container.querySelector('[data-history-no-matches]')).toBeNull()
+
+    // Backspace on an empty input removes the last token; Escape clears remaining tokens.
+    fireEvent.change(input!, { target: { value: 'Mia' } })
+    await settle()
+    expect(document.querySelector('[data-filter-option="author"]')).not.toBeNull()
+    fireEvent.keyDown(input!, { key: 'Enter' })
+    await settle()
+    expect(container.querySelectorAll('[data-filter-token="message"]').length).toBe(1)
+
+    fireEvent.keyDown(input!, { key: 'Backspace' })
+    await settle()
+    expect(container.querySelectorAll('[data-filter-token]').length).toBe(0)
+
+    guard.expectNoCrash('History commit filter')
   } finally {
     guard.restore()
   }

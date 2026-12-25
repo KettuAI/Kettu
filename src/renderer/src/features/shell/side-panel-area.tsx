@@ -115,7 +115,6 @@ const BoardPane = lazyPart(() => import('@renderer/features/board/board-pane'))
 const SwarmPane = lazyPart(() => import('@renderer/features/swarm/swarm-pane'))
 const SideChatPane = lazyPart(() => import('@renderer/features/side-chat/side-chat-rail'))
 const GitPane = lazyPart(() => import('@renderer/features/git/pane/git-pane'))
-const BranchGraphPane = lazyPart(() => import('@renderer/features/git/pane/branch-graph-pane'))
 const ArtifactsListPane = lazyPart(() => import('@renderer/features/artifacts/side-list'))
 const PluginPane = lazyPart(() => import('@renderer/features/plugin-views/plugin-pane'))
 const BrowserPane = lazyPart(() =>
@@ -131,7 +130,6 @@ const SIDE_PANE_ATTR: Record<SidePane, string> = {
   file: 'files',
   diff: 'diff',
   git: 'git',
-  gitGraph: 'git-graph',
   browser: 'browser',
   devices: 'devices',
   surfaces: 'surfaces',
@@ -312,7 +310,8 @@ export function SidePanelArea({
       dockTerminal &&
       s.bottomTerminalOpen[dockPanel] === true,
   )
-  const maximized = (useViewStore((s) => s.sidePaneMaximized) || compactPane) && !!pane
+  const sidePaneMaximized = useViewStore((s) => s.sidePaneMaximized)
+  const maximized = (sidePaneMaximized || compactPane) && !!pane
   const terminalPanel = placement === 'bottom' ? dockPanel : panel
   const terminalProjectPath = placement === 'bottom' ? dockProjectPath : projectPath
   const terminalOpen = placement === 'bottom' ? bottomOpen : pane === 'terminal'
@@ -324,6 +323,8 @@ export function SidePanelArea({
     maximized,
     phone,
   )
+  const gitMaximized =
+    (sidePaneMaximized || (glide === 'close' && wasMaximized)) && !phone && !!held
   const renderPanel = heldPanel
   const renderProjectPath = heldProjectPath
   // The user's use of the panel, its menus or its edge, which an agent's terminal then never closes.
@@ -945,15 +946,13 @@ export function SidePanelArea({
                           )
                         ) : held === 'git' ? (
                           renderProjectPath ? (
-                            <GitPane panel={renderPanel} projectPath={renderProjectPath} />
+                            <GitPane
+                              panel={renderPanel}
+                              projectPath={renderProjectPath}
+                              maximized={gitMaximized}
+                            />
                           ) : (
                             <UnavailablePane kind="git" reason="noProject" />
-                          )
-                        ) : held === 'gitGraph' ? (
-                          renderProjectPath ? (
-                            <BranchGraphPane panel={renderPanel} projectPath={renderProjectPath} />
-                          ) : (
-                            <UnavailablePane kind="gitGraph" reason="noProject" />
                           )
                         ) : held === 'browser' ? (
                           <BrowserPane panel={renderPanel} maximized={maximized} />

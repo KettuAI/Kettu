@@ -37,6 +37,8 @@
     "weeksShort": "{{count}} w",
     "justNow": "just now",
     "yesterday": "yesterday",
+    "yesterdayTitle": "Yesterday",
+    "yesterdayAt": "Yesterday {{time}}",
     "onDate": "on {{date}}",
     "minAgo": "{{count}} min ago",
     "hAgo": "{{count}} h ago",

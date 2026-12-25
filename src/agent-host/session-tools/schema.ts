@@ -381,6 +381,11 @@ export const SESSION_TOOLS: Tool[] = [
               description:
                 'True when the computer cannot be asked right now: online and the rest are as last seen.',
             },
+            paused: {
+              type: 'boolean',
+              description:
+                'True when it cannot be asked because macOS paused Kettu on this computer for lack of memory.',
+            },
             self: { type: 'boolean' },
             working_sessions: { type: ['integer', 'null'] },
             projects: {

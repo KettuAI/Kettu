@@ -1,6 +1,5 @@
-import { useEffect, useMemo, useRef, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState, type KeyboardEvent } from 'react'
 import {
-  Alert02Icon,
   Cancel01Icon,
   FolderAddIcon,
   GitCompareIcon,
@@ -9,7 +8,10 @@ import {
   Search01Icon,
 } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
-import { pullRequestNumberPrefix } from '@shared/git'
+import { changedFileCount, GIT_CHANGES_LIMIT, type ChangedFile } from '@shared/git'
+import { planCommitActions } from '@shared/git-commit'
+import { HISTORY_GRAPH_MAX_SIDE_LANES } from '@shared/git-history-graph'
+import { matchesShortcutEvent, resolveShortcut } from '@shared/shortcuts'
 import { emitAppEvent } from '@renderer/app/events'
 import { Button } from '@renderer/components/ui/button'
 import { Skeleton } from '@renderer/components/ui/skeleton'
@@ -19,10 +21,13 @@ import { HostFolderDialog } from '@renderer/features/session/new-session/host-fo
 import { LinkSessionContext } from '@renderer/features/session/open-link'
 import { TurnDots } from '@renderer/features/session/turn-dots'
 import { Glyph } from '@renderer/features/shell/glyph'
-import { PaneBody, PaneContext, PaneEmpty, PaneIcon } from '@renderer/features/shell/panel-button'
+import { PaneBody, PaneEmpty, PaneIcon } from '@renderer/features/shell/panel-button'
 import { errorMessage, host } from '@renderer/lib/host'
 import { hostOfPath, hostPath } from '@renderer/lib/host-paths'
-import { cn } from '@renderer/lib/utils'
+import { platform } from '@renderer/lib/platform'
+import { isShortcutRecordingActive } from '@renderer/lib/shortcuts'
+import { getCommitAction } from '@renderer/stores/git-commit-action'
+import { useSettingsStore } from '@renderer/stores/settings'
 import {
   addProjectRepository,
   cancelProjectDeepScan,
@@ -38,6 +43,7 @@ import {
   useGitStore,
   type GitPaneTab,
 } from '@renderer/stores/git'
+import { prunePartialSelections } from '@renderer/stores/git-partial-selection'
 import {
   findProjectForRepoPath,
   formatRepoLocation,
@@ -56,24 +62,78 @@ import {
 import { useProjectsStore } from '@renderer/stores/projects'
 import { useSessionsStore } from '@renderer/stores/sessions'
 import { panelSession } from '@renderer/stores/view'
-import { PILL } from '../pr-part'
-import { BADGE } from '../pr-text'
-import { useChanges } from '../use-git-data'
+import { handOffText } from '../hand-off'
+import { HistoryScopePicker, HistorySearchButton } from '../history/history-controls'
+import { HistoryFilterField } from '../history/history-filter-field'
+import { branchGraphFilterKey } from '../history/history-filter-model'
+import { HistoryPage } from '../history/history-page'
+import { useHistoryScope } from '../history/history-scope'
+import { useHistoryFilter, useHistoryMatchStepper } from '../history/history-search'
+import { HistorySourcesPopover } from '../history/history-sources'
+import { historySourceGraphTarget, type HistorySource } from '../history/history-sources-model'
+import { MaximizedHistory } from '../history/maximized-history'
+import { useHistoryGraph } from '../history/use-history-graph'
+import { openChangeDiff } from '../open-change-diff'
+import { GitBar, GitNotice } from '../parts/bar'
+import { GitIconButton } from '../parts/button'
+import { cappedCount } from '../parts/capped-count'
+import { EMPTY_LIST_SELECTION, type ListSelectionState } from '../parts/list-selection'
+import { pushRefused } from '../sync'
+import { useBranches, useChanges, useStashes } from '../use-git-data'
+import { ChangesMoreItems } from './changes-more-menu'
 import { ChangesPage } from './changes-page'
-import { CommitBox } from './commit-box'
+import { useChangesViewPrefs } from './changes-view-prefs'
+import { CommitBox, type CommitBoxHandle } from './commit-box'
 import { committable, followChanges } from './commit-selection'
-import { CommitsPage } from './commits-page'
-import { Note } from './pane-ui'
-import { PaneTools, PaneTop, SyncStrip, type PaneTopRepoContext } from './pane-top'
-import { PullRequestPage } from './pr-page'
+import { MaximizedChanges } from './maximized-changes'
+import { MaximizedPullRequest } from './maximized-pr'
+import {
+  DEFAULT_HISTORY_SORT,
+  useMaximizedGitPrefs,
+  type HistoryTableSort,
+} from './maximized-prefs'
+import { MaximizedToolbar } from './maximized-toolbar'
+import { openGitPane } from './open-pane'
+import { PaneHeader, type PaneRepoContext } from './pane-header'
+import { RefusedPush, SyncButton } from './pane-sync'
+import { prPageHasPrimaryAction } from './pr-data'
+import { PrHeaderTools, PullRequestPage } from './pr-page'
 import { formatDeepScanProgress, notifyDeepScanResult } from './repo-discovery'
-import { StashSection } from './stash-section'
+import { useSessionTouchedPaths } from './session-changes'
+
+const MAX_SAVED_SELECTIONS = 24
+const savedHistorySelection = new Map<string, ListSelectionState>()
+
+function readSavedHistorySelection(key: string): ListSelectionState {
+  return savedHistorySelection.get(key) ?? EMPTY_LIST_SELECTION
+}
+
+function writeSavedHistorySelection(key: string, state: ListSelectionState): void {
+  if (state.selected.size === 0) {
+    savedHistorySelection.delete(key)
+    return
+  }
+  savedHistorySelection.delete(key)
+  savedHistorySelection.set(key, state)
+  if (savedHistorySelection.size > MAX_SAVED_SELECTIONS) {
+    const oldest = savedHistorySelection.keys().next().value
+    if (oldest !== undefined) savedHistorySelection.delete(oldest)
+  }
+}
 
 /**
- * The side panel's Git pane: the repository & branch switcher, where the branch stands against its
- * remote, and three pages: working tree changes with commit box, commits and pull request.
+ * The side panel's Git pane: a header with the branch and how it stands to its remote, and three
+ * pages: working tree changes with commit box, history (graph + commits) and pull request.
  */
-export default function GitPane({ panel, projectPath }: { panel: string; projectPath: string }) {
+export default function GitPane({
+  panel,
+  projectPath,
+  maximized = false,
+}: {
+  panel: string
+  projectPath: string
+  maximized?: boolean
+}) {
   const { t } = useTranslation('git')
   const projects = useProjectsStore((s) => s.projects)
   const sessionId = panelSession(panel)
@@ -203,7 +263,7 @@ export default function GitPane({ panel, projectPath }: { panel: string; project
     activeRepoRoot !== null &&
     !repoItems.some((item) => sameRepoPath(item.root, activeRepoRoot))
 
-  const repoContext = useMemo<PaneTopRepoContext | null>(() => {
+  const repoContext = useMemo<PaneRepoContext | null>(() => {
     if (taskWorktree && worktreeRoot && session && activeRepoRoot && worktreeItems.length > 0) {
       return {
         projectPath: worktreeRoot,
@@ -269,27 +329,208 @@ export default function GitPane({ panel, projectPath }: { panel: string; project
   const glab = useGitStore((s) => glabStateOf(s, hostId, status?.remote?.gitlab))
   const isGitLab = !status?.remote?.github && !!status?.remote?.gitlab
   const tab = useGitStore((s) => s.paneTab[panel] ?? 'changes')
-  const textarea = useRef<HTMLTextAreaElement>(null)
+  const failed = useGitStore((s) => (activeRepoRoot ? (s.failed[activeRepoRoot] ?? null) : null))
+  const commitBoxRef = useRef<CommitBoxHandle>(null)
+  const selectedFileRef = useRef<ChangedFile | null>(null)
+  const maxSearchInputRef = useRef<HTMLInputElement>(null)
+  const historyScrollTopRef = useRef<Record<string, number>>({})
+  const visitedNarrowHistoryRef = useRef(false)
+  const autoOpenedMaxHistoryRef = useRef(false)
+  const [selectedChange, setSelectedChange] = useState<{ repo: string; file: ChangedFile } | null>(
+    null,
+  )
+  const [historySelected, setHistorySelected] = useState<{
+    key: string
+    state: ListSelectionState
+  }>({
+    key: '',
+    state: EMPTY_LIST_SELECTION,
+  })
+  const [customHistorySource, setCustomHistorySource] = useState<{
+    repo: string
+    source: HistorySource
+  } | null>(null)
+  const [historySort, setHistorySort] = useState<HistoryTableSort>(DEFAULT_HISTORY_SORT)
+  const [historyLeftFolded, setHistoryLeftFolded] = useState(false)
+  const [historyCompactSearch, setHistoryCompactSearch] = useState(false)
   const [rescanning, setRescanning] = useState(false)
   const [deepScanPending, setDeepScanPending] = useState(false)
   const [cancellingDeepScan, setCancellingDeepScan] = useState(false)
   const [pickingFolder, setPickingFolder] = useState(false)
   const [browsingRemote, setBrowsingRemote] = useState(false)
-  const [stashTrigger, setStashTrigger] = useState(0)
   const deepScanProgress = useGitStore((s) => (ownerPath ? (s.deepScan[ownerPath] ?? null) : null))
   const isDeepScanning = deepScanPending || deepScanProgress !== null
   const ownerRemoteHostId = ownerPath ? hostOfPath(ownerPath) : null
   const repo = !!status?.repo
   const changesPath = status?.projectPath ?? activeRepoRoot ?? ''
   const changes = useChanges(changesPath, repo)
+  const stashes = useStashes(
+    changesPath,
+    repo && (tab === 'changes' || (maximized && tab === 'history')),
+  )
+  const branchesRefreshKey = `${status?.head.branch ?? ''}:${status?.head.oid ?? ''}:${status?.lastFetchedAt ?? 0}`
+  const branches = useBranches(
+    changesPath,
+    repo && maximized && tab === 'history',
+    branchesRefreshKey,
+  )
+  const viewPrefs = useChangesViewPrefs()
+  const maximizedPrefs = useMaximizedGitPrefs()
+  const sessionTouchedPaths = useSessionTouchedPaths(
+    sessionId,
+    status?.repo?.root ?? changesPath,
+    projectPath,
+  )
+  const [historyScope, setHistoryScope] = useHistoryScope()
+
+  const activeSelectedChange =
+    selectedChange && selectedChange.repo === changesPath ? selectedChange.file : null
+  const historySelectionKey = `${panel}\0${changesPath}`
+  const historySelection =
+    historySelected.key === historySelectionKey
+      ? historySelected.state
+      : readSavedHistorySelection(historySelectionKey)
+
+  // Default maximized History to All branches when entered fresh, while preserving narrow scope
+  // and loaded pages when maximizing from an already-visited narrow History tab.
+  useEffect(() => {
+    if (tab !== 'history') return
+    if (!maximized) {
+      visitedNarrowHistoryRef.current = true
+      return
+    }
+    if (!visitedNarrowHistoryRef.current && !autoOpenedMaxHistoryRef.current) {
+      autoOpenedMaxHistoryRef.current = true
+      if (historyScope !== 'all' && historySelection.selected.size === 0) {
+        setHistoryScope('all')
+      }
+    }
+  }, [historyScope, historySelection.selected.size, maximized, setHistoryScope, tab])
+
+  const headBranch = status?.head.branch ?? null
+  const effectiveHistorySource = useMemo<HistorySource>(() => {
+    if (maximized && customHistorySource && customHistorySource.repo === changesPath) {
+      return customHistorySource.source
+    }
+    if (historyScope === 'branch' && headBranch) {
+      return { kind: 'local', name: headBranch }
+    }
+    return { kind: 'all' }
+  }, [changesPath, customHistorySource, headBranch, historyScope, maximized])
+
+  const graphTarget = useMemo(() => {
+    if (!maximized || !status) return { scope: historyScope, ref: null as string | null }
+    return historySourceGraphTarget(effectiveHistorySource, status, historyScope)
+  }, [effectiveHistorySource, historyScope, maximized, status])
+
+  // Keep stats stable across maximize <-> restore so toggling layout never drops loaded commits.
+  const wantsCommitStats = maximizedPrefs.visibleColumns.includes('changes')
+
+  const baseHistoryGraph = useHistoryGraph({
+    projectPath: changesPath,
+    scope: graphTarget.scope,
+    ref: graphTarget.ref,
+    maxColumns: maximized ? undefined : HISTORY_GRAPH_MAX_SIDE_LANES,
+    stats: wantsCommitStats,
+    status,
+    enabled: repo && tab === 'history',
+  })
+  const historyFilter = useHistoryFilter(changesPath, baseHistoryGraph.commits)
+  const activeFilterKey = branchGraphFilterKey(historyFilter.filter)
+  const filteredHistoryGraph = useHistoryGraph({
+    projectPath: changesPath,
+    scope: graphTarget.scope,
+    ref: graphTarget.ref,
+    maxColumns: maximized ? undefined : HISTORY_GRAPH_MAX_SIDE_LANES,
+    stats: wantsCommitStats,
+    status,
+    filter: historyFilter.filter,
+    enabled: repo && tab === 'history' && historyFilter.filter !== null,
+  })
+
+  const isGitHubRepo = Boolean(
+    status?.remote?.github || (status?.push?.kind === 'remote' && status.push.github),
+  )
+  const historyEmpty =
+    status?.head.oid === null ||
+    (!historyFilter.hasActiveFilter &&
+      baseHistoryGraph.loaded &&
+      baseHistoryGraph.commits.length === 0)
+  const historySearchOpen =
+    !maximized &&
+    tab === 'history' &&
+    !historyEmpty &&
+    (historyFilter.open || historyFilter.hasActiveFilter)
+
+  const sideFilterActive = !maximized && historyFilter.filter !== null
+  const sideMatchStepper = useHistoryMatchStepper(
+    baseHistoryGraph.commits,
+    filteredHistoryGraph.commits,
+    filteredHistoryGraph.hasMore,
+    sideFilterActive && filteredHistoryGraph.loaded && !filteredHistoryGraph.stopped,
+  )
+
+  const sideFilterStatus: 'searching' | 'stopped' | 'no-matches' | null = !sideFilterActive
+    ? null
+    : filteredHistoryGraph.stopped
+      ? 'stopped'
+      : (filteredHistoryGraph.slowLoading ||
+            (filteredHistoryGraph.loading && filteredHistoryGraph.hasPickaxe)) &&
+          filteredHistoryGraph.commits.length === 0
+        ? 'searching'
+        : filteredHistoryGraph.loaded &&
+            !filteredHistoryGraph.loading &&
+            filteredHistoryGraph.commits.length === 0 &&
+            !filteredHistoryGraph.error
+          ? 'no-matches'
+          : null
+
+  const sideDirectMatches =
+    sideFilterActive &&
+    sideFilterStatus === null &&
+    filteredHistoryGraph.loaded &&
+    filteredHistoryGraph.commits.length > 0 &&
+    sideMatchStepper.matchedOids.length === 0
+
+  const sideHistoryGraph =
+    sideFilterActive && (filteredHistoryGraph.error || sideDirectMatches)
+      ? filteredHistoryGraph
+      : baseHistoryGraph
+
+  const sideFadeMatchOids =
+    sideFilterActive &&
+    sideFilterStatus === null &&
+    !sideDirectMatches &&
+    filteredHistoryGraph.loaded &&
+    !filteredHistoryGraph.error
+      ? sideMatchStepper.matchedOidSet
+      : null
+
+  const sideMatchCounter =
+    !sideFilterActive || sideFilterStatus !== null || !filteredHistoryGraph.loaded
+      ? null
+      : sideMatchStepper.matchedOids.length > 0
+        ? `${sideMatchStepper.activeMatchPosition + 1} / ${sideMatchStepper.matchedOids.length}${sideMatchStepper.hasMoreMatches ? '+' : ''}`
+        : sideDirectMatches
+          ? `${filteredHistoryGraph.commits.length}${filteredHistoryGraph.hasMore ? '+' : ''}`
+          : null
+
+  const activeMaximizedGraph =
+    historyFilter.filter !== null ? filteredHistoryGraph : baseHistoryGraph
+
+  const historyScrollKey = `${changesPath}\0${graphTarget.scope}\0${graphTarget.ref ?? ''}`
+  const getInitialHistoryScrollTop = useCallback(
+    () => historyScrollTopRef.current[historyScrollKey] ?? 0,
+    [historyScrollKey],
+  )
 
   // Files left out of the commit stay left out while they are staged, unstaged or renamed.
   useEffect(() => {
     if (!changes.data || changes.error !== null) return
     const current = useGitStore.getState().leftOut[changesPath]
-    if (!current) return
-    const next = followChanges(changes.data, current)
-    if (next !== current) setLeftOut(changesPath, [...next])
+    const next = current ? followChanges(changes.data, current) : []
+    if (current && next !== current) setLeftOut(changesPath, [...next])
+    prunePartialSelections(changesPath, changes.data, next)
   }, [changes, changesPath])
 
   // Load multi-repo summaries on demand when opening a task-folder worktree or multi-repo project.
@@ -311,6 +552,139 @@ export default function GitPane({ panel, projectPath }: { panel: string; project
   }
   const files = changes.data
   const tickable = files ? committable(files).length : 0
+  const hasConflicts =
+    (status?.changes.conflicted ?? 0) > 0 ||
+    (files?.some((file) => file.status === 'conflicted') ?? false)
+  // The list stops at its limit, so what lies past it is counted by the status.
+  const count = status
+    ? files && files.length < GIT_CHANGES_LIMIT
+      ? files.length
+      : changedFileCount(status.changes)
+    : 0
+  const refused = !!status && pushRefused(status, failed)
+  const askToRebase = (): void => {
+    const text = status && handOffText('handOffRebase', status, pr, files, t)
+    if (text) handOff(text)
+  }
+  const focusCommit = useCallback(() => {
+    commitBoxRef.current?.focus()
+  }, [])
+  const handleSelectFile = useCallback(
+    (file: ChangedFile | null) => {
+      selectedFileRef.current = file
+      setSelectedChange(file ? { repo: changesPath, file } : null)
+    },
+    [changesPath],
+  )
+  const handleHistorySelectionChange = useCallback(
+    (state: ListSelectionState) => {
+      writeSavedHistorySelection(historySelectionKey, state)
+      setHistorySelected({ key: historySelectionKey, state })
+    },
+    [historySelectionKey],
+  )
+  const handleHistoryScrollTopChange = useCallback(
+    (scrollTop: number) => {
+      historyScrollTopRef.current[historyScrollKey] = scrollTop
+    },
+    [historyScrollKey],
+  )
+  const handleSelectHistorySource = useCallback(
+    (source: HistorySource) => {
+      if (source.kind === 'all') {
+        setCustomHistorySource(null)
+        setHistoryScope('all')
+        return
+      }
+      if (source.kind === 'local' && headBranch && source.name === headBranch) {
+        setCustomHistorySource(null)
+        setHistoryScope('branch')
+        return
+      }
+      setCustomHistorySource({ repo: changesPath, source })
+      if (historyScope !== 'all') setHistoryScope('all')
+    },
+    [changesPath, headBranch, historyScope, setHistoryScope],
+  )
+  const handleFocusMaximizedSearch = useCallback(() => {
+    const input = maxSearchInputRef.current
+    if (input) {
+      input.focus()
+      input.select()
+      return
+    }
+    const trigger = document.querySelector<HTMLButtonElement>('[data-git-maximized-search-btn]')
+    trigger?.click()
+  }, [])
+  const handleCompareAll = (): void => {
+    if (!status || !files || files.length === 0) return
+    const current = selectedFileRef.current
+    const target =
+      (current &&
+        files.find((file) => file.path === current.path && file.status === current.status)) ??
+      files[0]!
+    const isSubRepo = !sameRepoPath(status.projectPath, projectPath)
+    openChangeDiff(status, target, null, {
+      preview: true,
+      fromPanel: true,
+      ...(isSubRepo ? { panelProjectPath: projectPath } : {}),
+    })
+  }
+  const handlePaneKeyDown = (event: KeyboardEvent<HTMLDivElement>): void => {
+    if (!status?.repo) return
+    if (
+      event.defaultPrevented ||
+      event.nativeEvent.isComposing ||
+      event.keyCode === 229 ||
+      isShortcutRecordingActive()
+    ) {
+      return
+    }
+    const target = event.target as HTMLElement | null
+    if (
+      target &&
+      (target.tagName === 'INPUT' ||
+        target.tagName === 'TEXTAREA' ||
+        target.tagName === 'SELECT' ||
+        target.isContentEditable)
+    ) {
+      return
+    }
+    const overrides = useSettingsStore.getState().settings.shortcuts?.overrides
+    const action: 'commit' | 'push' | null = matchesShortcutEvent(
+      event.nativeEvent,
+      resolveShortcut('gitCommitAndPush', overrides),
+      platform,
+    )
+      ? 'push'
+      : matchesShortcutEvent(event.nativeEvent, resolveShortcut('gitCommit', overrides), platform)
+        ? 'commit'
+        : null
+    if (!action) return
+    if (tab === 'changes' && !hasConflicts && tickable > 0) {
+      event.preventDefault()
+      commitBoxRef.current?.submit(action)
+      return
+    }
+    if (!hasConflicts && count > 0 && !useGitStore.getState().running[status.projectPath]) {
+      const plan = planCommitActions({
+        status,
+        pr,
+        gh,
+        glab,
+        remembered: getCommitAction(status.projectPath),
+      })
+      if (plan.items[action].enabled) {
+        event.preventDefault()
+        openGitPane(projectPath, {
+          tab: 'changes',
+          commit: { only: null, action },
+          panel,
+          repoRoot: status.projectPath,
+        })
+      }
+    }
+  }
 
   const handleEmptyRescan = async (): Promise<void> => {
     if (!ownerPath || rescanning || isDeepScanning) return
@@ -386,12 +760,6 @@ export default function GitPane({ panel, projectPath }: { panel: string; project
       setPickingFolder(false)
     }
   }
-
-  const activeRepoName =
-    repoContext && activeRepoRoot
-      ? (repoItems.find((item) => sameRepoPath(item.root, activeRepoRoot))?.name ??
-        repoPathBasename(activeRepoRoot))
-      : null
 
   const emptyProgressText = deepScanProgress
     ? formatDeepScanProgress(t, deepScanProgress)
@@ -487,90 +855,300 @@ export default function GitPane({ panel, projectPath }: { panel: string; project
 
   return (
     <LinkSessionContext value={sessionId}>
-      <PaneBody data-git-pane={activeRepoRoot ?? projectPath}>
+      <PaneBody data-git-pane={activeRepoRoot ?? projectPath} onKeyDown={handlePaneKeyDown}>
         {body || !status ? (
           <div className="kp-body">{body}</div>
         ) : (
           <Tabs
             value={tab}
-            onValueChange={(next) => setGitPaneTab(panel, next as GitPaneTab)}
+            onValueChange={(next) => {
+              const nextTab = next as GitPaneTab
+              if (nextTab !== 'history' && !maximized && historyFilter.open) {
+                historyFilter.closeSearch()
+              }
+              setGitPaneTab(panel, nextTab)
+            }}
             className="min-h-0 flex-1 gap-0"
           >
-            <PaneContext tools={<PaneTools status={status} />}>
-              <TabsList variant="line" className="h-full justify-start px-0 pt-0 pb-1.25">
-                <TabsTrigger value="changes" className="flex-none">
-                  {t('pane.tab.changes')}
-                  {tickable > 0 && <span className="text-tertiary tabular">{tickable}</span>}
-                </TabsTrigger>
-                <TabsTrigger value="commits" className="flex-none">
-                  {t('pane.tab.commits')}
-                </TabsTrigger>
-                <TabsTrigger value="pr" className="flex-none">
-                  {t(isGitLab ? 'pane.tab.mr' : 'pane.tab.pr')}
-                  {pr && (
-                    <span className={cn(PILL, 'h-4 px-1.25 tabular', BADGE[pr.state])}>
-                      {pullRequestNumberPrefix(pr)}
-                      {pr.number}
-                    </span>
-                  )}
-                </TabsTrigger>
-              </TabsList>
-            </PaneContext>
-            <div className="flex min-h-0 flex-1 flex-col px-2.5 pt-2 pb-2.5">
-              <PaneTop status={status} panel={panel} repo={repoContext} />
-              {status.stale && (
-                <div className="pb-2">
-                  <Note icon={Alert02Icon} tone="warn">
-                    {t('pane.stale')}
-                  </Note>
-                </div>
-              )}
-              <SyncStrip status={status} pr={pr} gh={gh} files={files} onHandOff={handOff} />
-              <TabsContent value="changes" className={PAGE}>
-                <ChangesPage
-                  key={status.projectPath}
-                  panel={panel}
-                  panelProjectPath={projectPath}
-                  status={status}
-                  changes={changes}
-                  textarea={textarea}
-                  onRequestStash={() => setStashTrigger((n) => n + 1)}
-                />
+            {maximized ? (
+              <MaximizedToolbar
+                status={status}
+                repo={repoContext}
+                gh={gh}
+                tabs={
+                  <TabsList className="kg-tabs">
+                    <TabsTrigger value="changes" className="flex-none">
+                      {t('pane.tab.changes')}
+                      {count > 0 && (
+                        <span className="text-tertiary tabular">
+                          {cappedCount(count, GIT_CHANGES_LIMIT)}
+                        </span>
+                      )}
+                    </TabsTrigger>
+                    <TabsTrigger value="history" className="flex-none">
+                      {t('pane.tab.history')}
+                    </TabsTrigger>
+                    <TabsTrigger value="pr" className="flex-none">
+                      {t(isGitLab ? 'pane.tab.mr' : 'pane.tab.pr')}
+                    </TabsTrigger>
+                  </TabsList>
+                }
+                leadingTools={
+                  tab === 'history' && historyLeftFolded && !historyEmpty ? (
+                    <HistorySourcesPopover
+                      status={status}
+                      branchList={branches.data}
+                      stashes={stashes.data ?? []}
+                      selected={effectiveHistorySource}
+                      onSelect={handleSelectHistorySource}
+                      onStashChanged={stashes.refresh}
+                    />
+                  ) : null
+                }
+                trailingTools={
+                  tab === 'history' && !historyEmpty ? (
+                    <HistoryFilterField
+                      projectPath={changesPath}
+                      isGitHubRepo={isGitHubRepo}
+                      filter={historyFilter}
+                      variant="toolbar"
+                      compact={historyCompactSearch}
+                      searching={filteredHistoryGraph.loading || filteredHistoryGraph.loadingMore}
+                      inputRef={maxSearchInputRef}
+                    />
+                  ) : tab === 'pr' ? (
+                    <PrHeaderTools status={status} pr={pr} gh={gh} />
+                  ) : null
+                }
+                more={
+                  tab === 'changes' ? (
+                    <ChangesMoreItems
+                      status={status}
+                      files={files}
+                      changesError={changes.error}
+                      stashes={stashes.data ?? []}
+                      prefs={viewPrefs}
+                      onStashDone={stashes.refresh}
+                    />
+                  ) : null
+                }
+              />
+            ) : (
+              <PaneHeader
+                status={status}
+                panel={panel}
+                repo={repoContext}
+                sync={
+                  !refused && (
+                    <SyncButton
+                      status={status}
+                      gh={gh}
+                      primary={
+                        tab === 'history' ||
+                        (tab === 'changes' && files !== null && count === 0) ||
+                        (tab === 'pr' && !prPageHasPrimaryAction(status, pr, gh, glab))
+                      }
+                      onRebase={askToRebase}
+                    />
+                  )
+                }
+                tabs={
+                  historySearchOpen ? (
+                    <HistoryFilterField
+                      projectPath={changesPath}
+                      isGitHubRepo={isGitHubRepo}
+                      filter={historyFilter}
+                      variant="panel"
+                      autoFocus
+                      searching={filteredHistoryGraph.loading || filteredHistoryGraph.loadingMore}
+                      matchCounter={sideMatchCounter}
+                      showMatchNav={sideMatchStepper.matchedOids.length > 0}
+                      hasMatches={sideMatchStepper.matchedOids.length > 0}
+                      onPrevMatch={sideMatchStepper.prevMatch}
+                      onNextMatch={sideMatchStepper.nextMatch}
+                      onCloseSearch={historyFilter.closeSearch}
+                    />
+                  ) : (
+                    <TabsList className="kg-tabs">
+                      <TabsTrigger value="changes" className="flex-none">
+                        {t('pane.tab.changes')}
+                        {count > 0 && (
+                          <span className="text-tertiary tabular">
+                            {cappedCount(count, GIT_CHANGES_LIMIT)}
+                          </span>
+                        )}
+                      </TabsTrigger>
+                      <TabsTrigger value="history" className="flex-none">
+                        {t('pane.tab.history')}
+                      </TabsTrigger>
+                      <TabsTrigger value="pr" className="flex-none">
+                        {t(isGitLab ? 'pane.tab.mr' : 'pane.tab.pr')}
+                      </TabsTrigger>
+                    </TabsList>
+                  )
+                }
+                tools={
+                  tab === 'changes' ? (
+                    count > 0 && (
+                      <GitIconButton
+                        icon={GitCompareIcon}
+                        label={t('pane.changes.compareAll')}
+                        disabled={!files || files.length === 0}
+                        onClick={handleCompareAll}
+                      />
+                    )
+                  ) : tab === 'history' && !historySearchOpen && !historyEmpty ? (
+                    <div className="flex h-(--control-height) items-center gap-0.5">
+                      <HistoryScopePicker scope={historyScope} onScopeChange={setHistoryScope} />
+                      <HistorySearchButton onClick={historyFilter.openSearch} />
+                    </div>
+                  ) : tab === 'pr' ? (
+                    <PrHeaderTools status={status} pr={pr} gh={gh} />
+                  ) : null
+                }
+                more={
+                  tab === 'changes' ? (
+                    <ChangesMoreItems
+                      status={status}
+                      files={files}
+                      changesError={changes.error}
+                      stashes={stashes.data ?? []}
+                      prefs={viewPrefs}
+                      onStashDone={stashes.refresh}
+                    />
+                  ) : null
+                }
+              />
+            )}
+            {refused && <RefusedPush status={status} onRebase={askToRebase} />}
+            {status.stale && <GitNotice tone="warn">{t('pane.stale')}</GitNotice>}
+            <div className="flex min-h-0 flex-1 flex-col">
+              <TabsContent value="changes" className={CHANGES_PAGE}>
+                {maximized ? (
+                  <MaximizedChanges
+                    key={status.projectPath}
+                    panel={panel}
+                    panelProjectPath={projectPath}
+                    sessionId={sessionId}
+                    status={status}
+                    changes={changes}
+                    viewPrefs={viewPrefs}
+                    maximizedPrefs={maximizedPrefs}
+                    sessionTouchedPaths={sessionTouchedPaths}
+                    selectedFile={activeSelectedChange}
+                    onSelectFile={handleSelectFile}
+                    commitBoxRef={commitBoxRef}
+                    focusCommit={focusCommit}
+                    onHandOff={handOff}
+                  />
+                ) : (
+                  <ChangesPage
+                    key={status.projectPath}
+                    panel={panel}
+                    panelProjectPath={projectPath}
+                    sessionId={sessionId}
+                    status={status}
+                    changes={changes}
+                    flat={viewPrefs.flat}
+                    groupBySession={viewPrefs.groupBySession}
+                    sessionTouchedPaths={sessionTouchedPaths}
+                    focusCommit={focusCommit}
+                    selectedFilePath={activeSelectedChange?.path ?? null}
+                    onSelectFile={handleSelectFile}
+                    onHandOff={handOff}
+                  />
+                )}
               </TabsContent>
-              <TabsContent value="commits" className={PAGE}>
-                <CommitsPage status={status} panelProjectPath={projectPath} />
+              <TabsContent value="history" className="flex min-h-0 flex-1 flex-col overflow-hidden">
+                {maximized ? (
+                  <MaximizedHistory
+                    status={status}
+                    panelProjectPath={projectPath}
+                    scope={graphTarget.scope}
+                    graph={activeMaximizedGraph}
+                    filterKey={activeFilterKey}
+                    onClearFilter={historyFilter.clearFilters}
+                    prefs={maximizedPrefs}
+                    branchList={branches.data}
+                    stashes={stashes.data ?? []}
+                    source={effectiveHistorySource}
+                    onSelectSource={handleSelectHistorySource}
+                    onStashChanged={stashes.refresh}
+                    sort={historySort}
+                    onSortChange={setHistorySort}
+                    selection={historySelection}
+                    onSelectionChange={handleHistorySelectionChange}
+                    getInitialScrollTop={getInitialHistoryScrollTop}
+                    onScrollTopChange={handleHistoryScrollTopChange}
+                    onOpenChanges={() => setGitPaneTab(panel, 'changes')}
+                    onFocusSearch={handleFocusMaximizedSearch}
+                    onLeftFoldedChange={setHistoryLeftFolded}
+                    onCompactSearchChange={setHistoryCompactSearch}
+                  />
+                ) : (
+                  <HistoryPage
+                    status={status}
+                    panelProjectPath={projectPath}
+                    scope={historyScope}
+                    graph={sideHistoryGraph}
+                    searchOpen={historySearchOpen}
+                    onOpenSearch={historyFilter.openSearch}
+                    onCloseSearch={historyFilter.closeSearch}
+                    fadeMatchOids={sideFadeMatchOids}
+                    activeMatchOid={sideFadeMatchOids ? sideMatchStepper.activeCommitOid : null}
+                    activeMatchPosition={
+                      sideFadeMatchOids ? sideMatchStepper.activeMatchPosition : -1
+                    }
+                    hideGraph={sideDirectMatches}
+                    filterStatus={sideFilterStatus}
+                    filterHasPickaxe={filteredHistoryGraph.hasPickaxe}
+                    onStopFilter={filteredHistoryGraph.stop}
+                    onRetryFilter={filteredHistoryGraph.refresh}
+                    onClearFilter={historyFilter.clearFilters}
+                    selection={historySelection}
+                    onSelectionChange={handleHistorySelectionChange}
+                    getInitialScrollTop={getInitialHistoryScrollTop}
+                    onScrollTopChange={handleHistoryScrollTopChange}
+                    onOpenChanges={() => setGitPaneTab(panel, 'changes')}
+                  />
+                )}
               </TabsContent>
-              <TabsContent value="pr" className={PAGE}>
-                <PullRequestPage
-                  status={status}
-                  pr={pr}
-                  gh={gh}
-                  glab={glab}
-                  files={files}
-                  changesError={changes.error}
-                  panel={panel}
-                  onHandOff={handOff}
-                />
+              <TabsContent value="pr" className="flex min-h-0 flex-1 flex-col overflow-hidden">
+                {maximized ? (
+                  <MaximizedPullRequest
+                    status={status}
+                    pr={pr}
+                    gh={gh}
+                    glab={glab}
+                    files={files}
+                    changesError={changes.error}
+                    panel={panel}
+                    panelProjectPath={projectPath}
+                    maximizedPrefs={maximizedPrefs}
+                    onHandOff={handOff}
+                  />
+                ) : (
+                  <PullRequestPage
+                    status={status}
+                    pr={pr}
+                    gh={gh}
+                    glab={glab}
+                    files={files}
+                    changesError={changes.error}
+                    panel={panel}
+                    panelProjectPath={projectPath}
+                    onHandOff={handOff}
+                  />
+                )}
               </TabsContent>
-              {/* Siblings need distinct keys, or React loses track of one and leaves its bar behind. */}
-              {tab === 'changes' && (
-                <StashSection
-                  key={`stash:${status.projectPath}`}
-                  status={status}
-                  files={files}
-                  changesError={changes.error}
-                  saveTrigger={stashTrigger}
-                />
-              )}
-              {tab === 'changes' && tickable > 0 && (
+              {!maximized && tab === 'changes' && !hasConflicts && tickable > 0 && (
                 <CommitBox
                   key={`commit:${status.projectPath}`}
+                  ref={commitBoxRef}
                   status={status}
                   files={files}
                   changesError={changes.error}
                   panel={panel}
-                  textarea={textarea}
-                  repoName={activeRepoName}
                 />
               )}
             </div>
@@ -594,15 +1172,24 @@ export default function GitPane({ panel, projectPath }: { panel: string; project
   )
 }
 
-const PAGE = 'flex min-h-0 flex-1 flex-col overflow-y-auto overscroll-contain pt-1'
+const CHANGES_PAGE = 'flex min-h-0 flex-1 flex-col overflow-hidden'
 
 function Loading() {
   return (
-    <div className="flex flex-col gap-2.5 px-3.5" aria-busy="true">
-      <Skeleton className="h-7 w-44" />
-      <Skeleton className="h-9 w-full" />
-      <Skeleton className="h-6 w-56" />
-      <Skeleton className="h-32 w-full" />
+    <div aria-busy="true">
+      <GitBar dock="top" className="kg-head">
+        <div className="kg-head__top">
+          <Skeleton className="h-7 w-44" />
+        </div>
+        <div className="kg-head__views">
+          <Skeleton className="h-7 w-48" />
+        </div>
+      </GitBar>
+      <div className="flex flex-col gap-2.5 px-3.5 pt-3">
+        <Skeleton className="h-3 w-56" />
+        <Skeleton className="h-3 w-44" />
+        <Skeleton className="h-3 w-52" />
+      </div>
     </div>
   )
 }

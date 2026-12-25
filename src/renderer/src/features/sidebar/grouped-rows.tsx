@@ -41,6 +41,7 @@ import {
   type GroupSectionDrag,
 } from './group-drag'
 import { DraggableSlot } from './group-section'
+import { finishPinDrag, startProjectOrBotPinDrag, updatePinDragPointer } from './pin-drag-drop'
 
 function DragBridges({ registry }: { registry: DragRegistry }) {
   const entries = useSyncExternalStore(
@@ -126,6 +127,7 @@ export function GroupedRows<T extends GroupItem, G extends ProjectGroup>({
   hideEmpty = false,
   canDragItems,
   canDragGroups: groupsDraggable,
+  dragPinKind,
   rowSelector,
   allowDrop,
   onMoveItem,
@@ -140,6 +142,8 @@ export function GroupedRows<T extends GroupItem, G extends ProjectGroup>({
   hideEmpty?: boolean
   canDragItems: boolean
   canDragGroups: boolean
+  /** When set, dragging an item into Pinned pins it globally. */
+  dragPinKind?: 'project' | 'bot'
   /** The row itself inside an item's slot, apart from what it unfolds below. */
   rowSelector: string
   /** Refuses a drop that the item cannot make. */
@@ -331,18 +335,25 @@ export function GroupedRows<T extends GroupItem, G extends ProjectGroup>({
       if (!data) return
       draggingRef.current = data
       setDragging(data)
-      setDrop(resolveDropAt(data, pointerOf(event)))
+      const pt = pointerOf(event)
+      if (dragPinKind && data.kind === 'item') {
+        startProjectOrBotPinDrag(dragPinKind, data.path)
+        updatePinDragPointer(pt)
+      }
+      setDrop(resolveDropAt(data, pt))
     },
-    [resolveDropAt, setDrop],
+    [dragPinKind, resolveDropAt, setDrop],
   )
 
   const handleDragMove = useCallback(
     (event: DragMoveEvent) => {
       const source = draggingRef.current
       if (!source) return
-      setDrop(resolveDropAt(source, pointerOf(event)))
+      const pt = pointerOf(event)
+      if (dragPinKind && source.kind === 'item') updatePinDragPointer(pt)
+      setDrop(resolveDropAt(source, pt))
     },
-    [resolveDropAt, setDrop],
+    [dragPinKind, resolveDropAt, setDrop],
   )
 
   const handleDragEnd = useCallback(
@@ -352,11 +363,12 @@ export function GroupedRows<T extends GroupItem, G extends ProjectGroup>({
       dropTargetRef.current = null
       setDragging(null)
       setDropTarget(null)
+      if (dragPinKind && finishPinDrag(event.canceled)) return
       if (event.canceled || !target) return
       if (target.kind === 'group-slot') onReorderGroups(target.nextIds)
       else onMoveItem(target.draggedPath, target.plan)
     },
-    [onMoveItem, onReorderGroups],
+    [dragPinKind, onMoveItem, onReorderGroups],
   )
 
   const moveGroupByDelta = (groupId: string, delta: -1 | 1) => {

@@ -9,6 +9,7 @@ import {
 } from '@shared/git'
 import { HostError } from '../errors'
 import { t } from '../i18n'
+import { insideRoot } from './details'
 import { commandFailureText, failureText, GIT_TIMEOUT_MS, type Exec } from './exec'
 import { logOf } from './operations'
 
@@ -113,20 +114,28 @@ async function runStashWrite(exec: Exec, cwd: string, args: string[]): Promise<s
 export interface StashPushOptions {
   message?: string
   includeUntracked?: boolean
+  paths?: readonly string[]
 }
 
-/** Saves working tree changes onto the stash stack; rejects when nothing was saved. */
+/** Saves working tree changes (optionally limited to `paths`) onto the stash stack; rejects when nothing was saved. */
 export async function stashPush(
   exec: Exec,
   cwd: string,
   options: StashPushOptions = {},
 ): Promise<string> {
   const message = checkStashMessage(options.message)
-  // `--message=<value>` and trailing `--` prevent option or pathspec injection from user input.
-  const args = ['stash', 'push']
+  const paths =
+    options.paths && options.paths.length > 0
+      ? [...new Set(options.paths.map((file) => (insideRoot(cwd, file), file)))]
+      : []
+  // `--literal-pathspecs`, `--message=<value>`, and `--` prevent option or pathspec injection.
+  const args =
+    paths.length > 0
+      ? ['-c', 'core.quotepath=false', '--literal-pathspecs', 'stash', 'push']
+      : ['stash', 'push']
   if (options.includeUntracked) args.push('--include-untracked')
   if (message !== undefined) args.push(`--message=${message}`)
-  args.push('--')
+  args.push('--', ...paths)
   const log = await runStashWrite(exec, cwd, args)
   if (NO_LOCAL_CHANGES_RE.test(log)) {
     throw new Error(t('git.stashNothingToSave'))

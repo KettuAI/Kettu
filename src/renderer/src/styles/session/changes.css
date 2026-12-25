@@ -195,6 +195,7 @@
 .ks-changes__repo-actions {
   display: flex;
   flex: none;
+  align-items: center;
   gap: var(--space-1);
   margin-left: auto;
 }
@@ -241,6 +242,7 @@
 }
 .ks-changes__actions {
   display: flex;
+  align-items: center;
   gap: var(--space-1);
   margin-left: auto;
 }
@@ -596,8 +598,26 @@
 }
 
 /* A subagent's card, on Tool Call Card's measures; it opens the subagent's session. */
+/* What a sub-agent runs on, wherever one is listed: its model, and its effort quieter after it. */
+.ks-ran {
+  display: inline-flex;
+  gap: calc(4px * var(--spacing-scale));
+  min-width: 0;
+  white-space: nowrap;
+}
+.ks-ran__model {
+  min-width: 0;
+  overflow: hidden;
+  color: var(--text-secondary);
+  text-overflow: ellipsis;
+}
+.ks-ran__effort {
+  flex: none;
+  color: var(--text-tertiary);
+}
 .ks-subagent {
   position: relative;
+  container: ks-subagent / inline-size;
   overflow: hidden;
   border-radius: var(--subagent-radius);
   background-color: var(--subagent-bg);
@@ -638,9 +658,6 @@
 .ks-subagent__head:active {
   background: var(--pressed);
 }
-.ks-subagent__icon {
-  color: var(--thread-muted);
-}
 .ks-subagent__name {
   flex: none;
   max-width: 50%;
@@ -658,13 +675,47 @@
   text-overflow: ellipsis;
 }
 .ks-subagent__meta {
+  display: flex;
   flex: 0 1 auto;
   min-width: 0;
+  margin-left: auto;
   overflow: hidden;
-  text-overflow: ellipsis;
   font-size: var(--text-small);
   color: var(--thread-muted);
   white-space: nowrap;
+}
+.ks-subagent__stats {
+  flex: none;
+  white-space: pre;
+}
+.ks-subagent[data-waiting] .ks-subagent__said {
+  color: var(--attention);
+}
+/* Short of room its type goes first, then the tools and the time, then the effort, and in the
+   narrowest places the model. */
+@container ks-subagent (inline-size < 540px) {
+  .ks-subagent__desc {
+    display: none;
+  }
+}
+@container ks-subagent (inline-size < 480px) {
+  .ks-subagent:not([data-waiting]) .ks-ran + .ks-subagent__stats {
+    display: none;
+  }
+}
+@container ks-subagent (inline-size < 380px) {
+  .ks-subagent__meta .ks-ran__effort {
+    display: none;
+  }
+}
+@container ks-subagent (inline-size < 290px) {
+  .ks-subagent__name {
+    flex: 0 1 auto;
+    max-width: none;
+  }
+  .ks-subagent__meta {
+    display: none;
+  }
 }
 .ks-subagent__chevron {
   color: var(--thread-faint);

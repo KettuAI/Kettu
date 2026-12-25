@@ -1,0 +1,198 @@
+/* External Bots: connecting an account at another service, and what its Bot's page has of its own. */
+
+/* ---------- The service's mark as an avatar ---------- */
+
+.kxb-mark {
+  display: grid;
+  place-items: center;
+  width: 100%;
+  height: 100%;
+  background: var(--bg-surface);
+  color: var(--text-primary);
+}
+.kxb-mark[data-tint] {
+  background: color-mix(in srgb, var(--kxb-tint) 24%, var(--bg-surface));
+}
+.kxb-mark > svg {
+  width: 62%;
+  height: 62%;
+}
+.kxb-mark > svg[data-external-mark='muse'] {
+  width: 70%;
+  height: 70%;
+}
+.kxb-mark[data-away] > svg {
+  filter: grayscale(1);
+  opacity: 0.55;
+}
+
+/* ---------- Connecting an account ---------- */
+
+.kxb-kind {
+  width: max-content;
+  margin: 0 0 26px;
+}
+.kbg-row__lead:has(> .kxb-tile) {
+  place-items: center start;
+  width: auto;
+  height: auto;
+}
+.kxb-tile {
+  display: block;
+  width: calc(32px * var(--ui-scale));
+  height: calc(32px * var(--ui-scale));
+  overflow: hidden;
+  border-radius: calc(var(--radius) * 3 / 2);
+  box-shadow: inset 0 0 0 var(--hairline) var(--line);
+}
+.kxb-tile > .kxb-mark {
+  background: none;
+}
+.kxb-name {
+  padding: 0 6px;
+  margin-left: -6px;
+  overflow: hidden;
+  font-family: var(--font-display);
+  font-size: calc(22px * var(--type-scale-display) * var(--ui-scale));
+  line-height: calc(30px * var(--ui-scale));
+  font-weight: var(--weight-semibold);
+  color: var(--strong);
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+.kxb-body {
+  margin-top: 24px;
+}
+.kxb-body .kbg-row .ui-sg-label small {
+  white-space: normal;
+  text-wrap: pretty;
+}
+.kxb-body > .kbb-banner {
+  align-items: flex-start;
+  margin: 16px 0 0;
+}
+.kxb-body > .kbb-banner > svg {
+  margin-top: 1px;
+}
+.kxb-ident {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 8px 12px;
+}
+.kxb-ident .k-input {
+  width: calc(180px * var(--ui-scale));
+}
+.kxb-swatches {
+  display: inline-flex;
+  align-items: center;
+  gap: calc(9px * var(--spacing-scale));
+  width: auto;
+  padding: 0 4px;
+}
+.kxb-key.k-input {
+  width: calc(220px * var(--ui-scale));
+  font-family: var(--font-mono);
+}
+.kxb-wait {
+  display: grid;
+  justify-items: center;
+  padding: 46px 20px 38px;
+  text-align: center;
+}
+.kxb-wait__icon {
+  color: var(--text-tertiary);
+}
+.kxb-wait__icon[data-tone='warn'] {
+  color: var(--attention);
+}
+.kxb-wait b {
+  margin-top: 16px;
+  font-size: calc(15px * var(--type-scale-heading) * var(--ui-scale));
+  font-weight: var(--weight-semibold);
+  color: var(--text-primary);
+}
+.kxb-wait p {
+  margin: 4px 0 20px;
+  font-size: var(--ui-size);
+  color: var(--text-secondary);
+  text-wrap: pretty;
+}
+.kxb-wait__actions {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: var(--space-2);
+}
+
+/* ---------- Writing to the account ---------- */
+
+.kxb-composer[data-text-only] .ui-ccc__icon-btn {
+  display: none;
+}
+.kxb-traymark {
+  display: inline-grid;
+  place-items: center;
+  width: calc(18px * var(--ui-scale));
+  height: calc(18px * var(--ui-scale));
+  color: var(--text-primary);
+}
+
+/* ---------- Signing in again ---------- */
+
+.kxb-again__foot {
+  display: flex;
+  justify-content: flex-end;
+}
+.kxb-again .kbb-banner {
+  align-items: flex-start;
+  margin: 0;
+}
+
+/* ---------- The column of its page ---------- */
+
+.kxb-side {
+  margin: 0 0 14px;
+  overflow: hidden;
+  border-radius: calc(var(--radius) * 2);
+  background: var(--bg-subtle);
+}
+.kxb-side__row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-height: calc(42px * var(--ui-scale));
+  padding: 8px 12px;
+  font-size: var(--ui-size);
+  color: var(--text-primary);
+}
+.kxb-side__row + .kxb-side__row {
+  box-shadow: inset 0 var(--hairline) 0 var(--border-subtle);
+}
+.kxb-side__row > svg {
+  flex: none;
+  color: var(--text-secondary);
+}
+a.kxb-side__row {
+  transition: background-color var(--duration-fast) ease;
+}
+a.kxb-side__row:hover {
+  background: var(--bg-hover);
+}
+.kxb-side__text {
+  flex: 1;
+  min-width: 0;
+}
+.kxb-side__text small {
+  display: block;
+  font-size: var(--text-small);
+  line-height: 1.45;
+  color: var(--text-tertiary);
+}
+.kxb-none {
+  padding: 2px 8px;
+  font-size: var(--text-small);
+  line-height: 1.5;
+  color: var(--text-tertiary);
+}

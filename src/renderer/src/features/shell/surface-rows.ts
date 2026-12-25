@@ -8,7 +8,6 @@ import {
   DashboardSquare02Icon,
   Folder01Icon,
   GitBranchIcon,
-  GitForkIcon,
   ShapesIcon,
   StackStarIcon,
 } from '@hugeicons/core-free-icons'
@@ -79,7 +78,6 @@ export const SURFACE_ICON: Record<SurfaceRowId | SingleTab, IconSvgElement> = {
   devices: ComputerPhoneSyncIcon,
   files: Folder01Icon,
   git: GitBranchIcon,
-  gitGraph: GitForkIcon,
   board: DashboardSquare02Icon,
   swarm: SWARM_ICON,
   artifacts: StackStarIcon,

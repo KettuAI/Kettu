@@ -4,6 +4,7 @@
 import { create } from 'zustand'
 import type { HostParams, Project, SessionSummary } from '@shared/agent-host'
 import { normalizeProjectPathKey, pathBelongsToProject } from '@shared/project-ownership'
+import { isGloballyPinned } from '@shared/session-pin'
 import {
   appendTaskStepDraftAttachments,
   clearTaskDrafts,
@@ -107,6 +108,7 @@ function sameTaskSummary(a: TaskSummary | undefined, b: TaskSummary): boolean {
     a.error !== b.error ||
     a.running !== b.running ||
     a.pinnedAt !== b.pinnedAt ||
+    a.pinScope !== b.pinScope ||
     a.archivedAt !== b.archivedAt ||
     a.unread !== b.unread ||
     a.manualUnread !== b.manualUnread ||
@@ -455,7 +457,7 @@ export function stepTask(taskId: string | undefined | null): TaskSummary | undef
   return taskId ? useTasksStore.getState().summaries[taskId] : undefined
 }
 
-/** The tasks a project's group lists: neither pinned nor archived, the latest first. */
+/** The tasks a project's group lists: neither globally/host pinned nor archived, the latest first. */
 export function listedTasks(
   summaries: Record<string, TaskSummary>,
   projectPath: string | readonly string[],
@@ -469,13 +471,13 @@ export function listedTasks(
     matches = (task) => targetKeys.has(normalizeProjectPathKey(task.projectPath))
   }
   return Object.values(summaries)
-    .filter((task) => matches(task) && !task.pinnedAt && !task.archivedAt)
+    .filter((task) => matches(task) && !isGloballyPinned(task) && !task.archivedAt)
     .sort((a, b) => b.updatedAt - a.updatedAt)
 }
 
 /**
- * The tasks belonging to `project` under primary-path precedence: neither pinned nor archived,
- * excluding tasks whose `projectPath` belongs to another project's primary path.
+ * The tasks belonging to `project` under primary-path precedence: neither globally/host pinned
+ * nor archived, excluding tasks whose `projectPath` belongs to another project's primary path.
  */
 export function listedProjectTasks(
   summaries: Record<string, TaskSummary>,
@@ -485,17 +487,17 @@ export function listedProjectTasks(
   return Object.values(summaries)
     .filter(
       (task) =>
-        !task.pinnedAt &&
+        !isGloballyPinned(task) &&
         !task.archivedAt &&
         pathBelongsToProject(task.projectPath, project, allProjects),
     )
     .sort((a, b) => b.updatedAt - a.updatedAt)
 }
 
-/** The pinned tasks across the projects, in the order they were pinned. */
+/** The globally or computer-pinned tasks across the projects, in the order they were pinned. */
 export function pinnedTasks(summaries: Record<string, TaskSummary>): TaskSummary[] {
   return Object.values(summaries)
-    .filter((task) => !!task.pinnedAt && !task.archivedAt)
+    .filter((task) => isGloballyPinned(task) && !task.archivedAt)
     .sort((a, b) => (a.pinnedAt ?? 0) - (b.pinnedAt ?? 0))
 }
 

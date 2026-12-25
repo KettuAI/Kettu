@@ -78,7 +78,9 @@ import {
   type InstalledPackage,
 } from './chosen-program'
 import type { AdapterLookup } from './codex-binary'
+import type { AgentConnection } from './connection'
 import { isDesktopAppBinary } from './desktop-app-binary'
+import type { HostedContext } from './driver'
 import { findCommand, findCommands, needsShell, type Env } from './find-command'
 import { inNpmRange, usable, type HarnessRule } from './harness-manifest'
 import { t, type HostKey } from './i18n'
@@ -195,6 +197,12 @@ export interface AgentDefinition {
   registryId: string
   /** The plugin that added it, for one that is not Kettu's own. */
   plugin?: NonNullable<AgentStatus['plugin']>
+  /** The account elsewhere an external Bot stands for; no list of agents shows one. */
+  external?: {
+    connect(context: HostedContext): AgentConnection
+    /** It listens for what the assistant sends on its own, so it does not stop while idle. */
+    keepRunning(): boolean
+  }
   /** Variables its process gets and no command line shows, since they may hold secrets. */
   launchEnv?: Readonly<Record<string, string>>
   /** The protocol it speaks; ACP when not given. */

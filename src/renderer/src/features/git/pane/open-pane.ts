@@ -1,4 +1,5 @@
 import type { Project } from '@shared/agent-host'
+import type { CommitAction } from '@shared/git-commit'
 import { newSession } from '@renderer/app/actions'
 import {
   activeBotPageId,
@@ -10,7 +11,6 @@ import {
   clearCommitBoxProblem,
   selectProjectRepository,
   setGitPaneTab,
-  setPaneGraphRepo,
   useGitStore,
   type GitPaneTab,
 } from '@renderer/stores/git'
@@ -21,7 +21,6 @@ import {
   hasSessionSidePanel,
   newSessionPanel,
   openSession,
-  openSingleTab,
   paneProjectPath,
   panelOf,
   toggleSidePane,
@@ -31,10 +30,10 @@ import {
 export interface OpenGitPane {
   tab: GitPaneTab
   /**
-   * Opens the commit box too: its focus, the files it is for, or all of them with null, and
-   * whether Mod+Enter commits and pushes.
+   * Opens the commit box too: its focus, the files it is for (or all of them with null),
+   * and the commit action to prepare.
    */
-  commit?: { only: string[] | null; andPush: boolean }
+  commit?: { only: string[] | null; action: CommitAction }
   /** The side panel to open it in; the one in focus when it works in the project, by default. */
   panel?: string
   /** Repository root to select in the Git pane for multi-repository projects. */
@@ -150,10 +149,4 @@ export function openProjectRepoInGitPane(project: Project, repoRoot: string): vo
   const panel = newSessionPanel(project.path)
   setGitPaneTab(panel, 'changes')
   toggleSidePane(panel, 'git', true)
-}
-
-/** Opens or focuses the dedicated read-only Branch Graph tab in `panel`. */
-export function openBranchGraph(panel: string, repoRoot?: string): void {
-  if (repoRoot) setPaneGraphRepo(panel, repoRoot)
-  openSingleTab(panel, 'gitGraph', { fromPanel: true })
 }

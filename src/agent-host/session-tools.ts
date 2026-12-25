@@ -32,7 +32,7 @@ import {
 } from '@shared/host-dispatch'
 import {
   hostReachable,
-  HOSTS_UNANSWERED,
+  hostsUnansweredText,
   hostStateText,
   reachFields,
   unreachableText,
@@ -1018,7 +1018,8 @@ export class SessionTools {
       })),
     }))
     const lines = targets.map(targetLine)
-    if (this.deps.dispatcher?.targetsUnanswered) lines.push(HOSTS_UNANSWERED)
+    const { dispatcher } = this.deps
+    if (dispatcher?.targetsUnanswered) lines.push(hostsUnansweredText(dispatcher.appPaused))
     return result(lines.join('\n'), { targets: structured })
   }
 

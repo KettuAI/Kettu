@@ -20,6 +20,7 @@ import { configureAgyWorker } from './acp/agy-worker-client'
 import type { ProtocolBridgeAnswer } from './bridge'
 import { createGitService } from './git'
 import { AgentHost } from './host'
+import type { HostOptions } from './host/options'
 import { nodeThreadWorker } from './threads/store'
 import { nodeUsageWorker } from './usage/store'
 
@@ -66,6 +67,16 @@ function protocolBridgeAnswerOf(message: { path: unknown; error: unknown }): Pro
   }
 }
 
+/** Stand-ins for the services external Bots are at (`tools/fake-external`), for development. */
+function fakeExternalOf(env: NodeJS.ProcessEnv): HostOptions['fakeExternal'] {
+  const { KETTU_FAKE_MUSED: mused, KETTU_FAKE_CODEX: codex, KETTU_FAKE_EXTERNAL: server } = env
+  return {
+    ...(mused ? { mused } : {}),
+    ...(codex ? { codex } : {}),
+    ...(server ? { server } : {}),
+  }
+}
+
 export function startAgentHost(control: ControlChannel<MainToHost, HostToMain>): StartedAgentHost {
   const send = (message: HostToMain): void => control.send(message)
   let host: Promise<AgentHost> | null = null
@@ -86,6 +97,7 @@ export function startAgentHost(control: ControlChannel<MainToHost, HostToMain>):
       sessionRouterPath: message.sessionRouterPath,
       clineHostPath: message.clineHostPath,
       mcpBridgePath: message.mcpBridgePath ?? null,
+      processControlPath: message.processControlPath ?? null,
       mcpCommandPath: message.mcpCommandPath ?? null,
       appImagePath: message.appImagePath ?? null,
       settings: message.settings,
@@ -107,6 +119,7 @@ export function startAgentHost(control: ControlChannel<MainToHost, HostToMain>):
         createdHost = created
       },
       git: (deps) => createGitService(deps),
+      ...(message.isPackaged ? {} : { fakeExternal: fakeExternalOf(process.env) }),
       mirrorTraffic: !message.isPackaged && process.env.KETTU_ACP_LOG === '1',
       threadWorker: (data) =>
         nodeThreadWorker(new Worker(message.threadWorkerPath, { workerData: data })),

@@ -975,6 +975,11 @@
       "name": "错误",
       "description": "会话出错或智能体停止。"
     },
+    "subSessions": {
+      "name": "子会话",
+      "description": "智能体派出的子会话结束一轮或出错时提醒。默认关闭，需要授权时仍会提醒。",
+      "keywords": "子会话 子智能体 主会话 静默 静音 subagent sub-session"
+    },
     "botWork": {
       "name": "Bot 工作会话",
       "description": "Bot 后台工作会话结束一轮或出错时提醒。默认关闭，不影响 Bot 主对话与普通会话通知。",
@@ -6452,6 +6457,7 @@
       "sessions": "会话",
       "composer": "输入框",
       "terminal": "终端",
+      "git": "Git",
       "inApp": "应用内"
     },
     "global": {
@@ -6550,6 +6556,22 @@
       "toggleTerminal": {
         "name": "显示或隐藏终端",
         "description": "展开或收起当前工作区的内置终端。"
+      },
+      "gitCommit": {
+        "name": "提交",
+        "description": "Git 窗格获得焦点时，提交已勾选的改动。"
+      },
+      "gitCommitAndPush": {
+        "name": "提交并推送",
+        "description": "Git 窗格获得焦点时，提交已勾选的改动并推送。"
+      },
+      "gitNextChange": {
+        "name": "下一处改动",
+        "description": "在打开的对比标签页跳到下一处改动，到头后切到下一个文件。"
+      },
+      "gitPreviousChange": {
+        "name": "上一处改动",
+        "description": "在打开的对比标签页跳到上一处改动，到头后切到上一个文件。"
       }
     },
     "builtin": {
