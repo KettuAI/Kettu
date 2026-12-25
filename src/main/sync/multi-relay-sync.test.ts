@@ -45,6 +45,25 @@ async function makeTempDir(prefix: string): Promise<string> {
   return dir
 }
 
+/** Loads a SettingsStore and flushes its debounced JsonFileWriter before temp dirs are removed. */
+async function loadSettings(dir: string): Promise<SettingsStore> {
+  const store = await SettingsStore.load(dir)
+  cleanups.push(() => store.flush())
+  return store
+}
+
+function trackManager(manager: ConfigSyncManager): ConfigSyncManager {
+  cleanups.push(() => manager.dispose())
+  return manager
+}
+
+function trackService(service: ConfigSyncService): ConfigSyncService {
+  cleanups.push(async () => {
+    service.stop()
+  })
+  return service
+}
+
 describe('multi-relay config sync backend IDs and per-ID sync adapter (#5930)', () => {
   it('encodes, parses, and validates own-relay:<id> backend identifiers', () => {
     expect(ownRelaySyncBackendId('home')).toBe('own-relay:home')
@@ -58,7 +77,7 @@ describe('multi-relay config sync backend IDs and per-ID sync adapter (#5930)', 
 
   it('lists each enabled own relay with sync support as own-relay:<id> and binds per-ID keys strictly', async () => {
     const dir = await makeTempDir('kettu-sync-multi-backend-')
-    const settings = await SettingsStore.load(dir)
+    const settings = await loadSettings(dir)
     const home = settings.addOwnRelay({
       id: 'home',
       name: 'Home Relay',
@@ -89,47 +108,49 @@ describe('multi-relay config sync backend IDs and per-ID sync adapter (#5930)', 
       })
 
     const createdFor: string[] = []
-    const service = new ConfigSyncService({
-      userDataPath: dir,
-      getDeviceId: () => 'dev-1',
-      getDeviceName: () => 'Mac',
-      getAccountStatus: () => ({ state: 'signed-out', reason: null, failure: null }),
-      isCloudEnabled: () => false,
-      getAccessToken: async () => null,
-      identityCipher: NO_SYSTEM_ENCRYPTION,
-      adapter: new DesktopLocalSyncAdapter({ userDataPath: dir, settings }),
-      listOwnRelaySyncConfigs,
-      createBackend: (backendId) => {
-        createdFor.push(backendId)
-        return {
-          id: backendId,
-          status: async () => ({
-            enabled: true,
-            vaultGeneration: 1,
-            cursor: 0,
-            usedBytes: 0,
-            quotaBytes: 1024 * 1024,
-          }),
-          list: async () => ({ vaultGeneration: 1, nextCursor: 0, items: [] }),
-          get: async () => null,
-          put: async () => ({
-            ok: true as const,
-            etag: 'e1',
-            revision: 1,
-            updatedAt: Date.now(),
-            vaultGeneration: 1,
-            usedBytes: 0,
-          }),
-          delete: async () => ({
-            ok: true as const,
-            revision: 1,
-            updatedAt: Date.now(),
-            vaultGeneration: 1,
-          }),
-          reset: async () => ({ vaultGeneration: 2, usedBytes: 0 }),
-        }
-      },
-    })
+    const service = trackService(
+      new ConfigSyncService({
+        userDataPath: dir,
+        getDeviceId: () => 'dev-1',
+        getDeviceName: () => 'Mac',
+        getAccountStatus: () => ({ state: 'signed-out', reason: null, failure: null }),
+        isCloudEnabled: () => false,
+        getAccessToken: async () => null,
+        identityCipher: NO_SYSTEM_ENCRYPTION,
+        adapter: new DesktopLocalSyncAdapter({ userDataPath: dir, settings }),
+        listOwnRelaySyncConfigs,
+        createBackend: (backendId) => {
+          createdFor.push(backendId)
+          return {
+            id: backendId,
+            status: async () => ({
+              enabled: true,
+              vaultGeneration: 1,
+              cursor: 0,
+              usedBytes: 0,
+              quotaBytes: 1024 * 1024,
+            }),
+            list: async () => ({ vaultGeneration: 1, nextCursor: 0, items: [] }),
+            get: async () => null,
+            put: async () => ({
+              ok: true as const,
+              etag: 'e1',
+              revision: 1,
+              updatedAt: Date.now(),
+              vaultGeneration: 1,
+              usedBytes: 0,
+            }),
+            delete: async () => ({
+              ok: true as const,
+              revision: 1,
+              updatedAt: Date.now(),
+              vaultGeneration: 1,
+            }),
+            reset: async () => ({ vaultGeneration: 2, usedBytes: 0 }),
+          }
+        },
+      }),
+    )
 
     const state = await service.getState()
     const ownOptions = state.availableBackends.filter((b) => b.kind === 'own-relay')
@@ -154,8 +175,8 @@ describe('multi-relay config sync backend IDs and per-ID sync adapter (#5930)', 
   it('syncs multi-relay hosts-network prefs and per-ID service:own-relay-key:<id> secrets across machines', async () => {
     const dirA = await makeTempDir('kettu-sync-machine-a-')
     const dirB = await makeTempDir('kettu-sync-machine-b-')
-    const settingsA = await SettingsStore.load(dirA)
-    const settingsB = await SettingsStore.load(dirB)
+    const settingsA = await loadSettings(dirA)
+    const settingsB = await loadSettings(dirB)
 
     const a1 = settingsA.addOwnRelay({
       id: 'home',
@@ -339,8 +360,8 @@ describe('multi-relay config sync backend IDs and per-ID sync adapter (#5930)', 
   it('syncs concurrent ownRelays and unrelated relay-prefs edits across two devices without LWW loss', async () => {
     const dirA = await makeTempDir('kettu-sync-own-lww-a-')
     const dirB = await makeTempDir('kettu-sync-own-lww-b-')
-    const settingsA = await SettingsStore.load(dirA)
-    const settingsB = await SettingsStore.load(dirB)
+    const settingsA = await loadSettings(dirA)
+    const settingsB = await loadSettings(dirB)
 
     let keysA: Record<string, string> = {}
     let keysB: Record<string, string> = {}
@@ -491,26 +512,30 @@ describe('multi-relay config sync backend IDs and per-ID sync adapter (#5930)', 
     }
 
     const enabledDomains: ConfigSyncDomain[] = ['hosts-network', 'secrets']
-    const managerA = new ConfigSyncManager({
-      accountId: 'acc-own-lww',
-      deviceId: 'dev-a',
-      dataDir: path.join(dirA, 'sync'),
-      keyStore: new InMemorySyncKeyStore(),
-      backend,
-      adapter: adapterA,
-      enabledDomains,
-      requireExecutableGate: false,
-    })
-    const managerB = new ConfigSyncManager({
-      accountId: 'acc-own-lww',
-      deviceId: 'dev-b',
-      dataDir: path.join(dirB, 'sync'),
-      keyStore: new InMemorySyncKeyStore(),
-      backend,
-      adapter: adapterB,
-      enabledDomains,
-      requireExecutableGate: false,
-    })
+    const managerA = trackManager(
+      new ConfigSyncManager({
+        accountId: 'acc-own-lww',
+        deviceId: 'dev-a',
+        dataDir: path.join(dirA, 'sync'),
+        keyStore: new InMemorySyncKeyStore(),
+        backend,
+        adapter: adapterA,
+        enabledDomains,
+        requireExecutableGate: false,
+      }),
+    )
+    const managerB = trackManager(
+      new ConfigSyncManager({
+        accountId: 'acc-own-lww',
+        deviceId: 'dev-b',
+        dataDir: path.join(dirB, 'sync'),
+        keyStore: new InMemorySyncKeyStore(),
+        backend,
+        adapter: adapterB,
+        enabledDomains,
+        requireExecutableGate: false,
+      }),
+    )
 
     const { recoveryCode } = await managerA.initializeNewKey()
     await managerB.importRecoveryCode(recoveryCode)
@@ -614,8 +639,8 @@ describe('multi-relay config sync backend IDs and per-ID sync adapter (#5930)', 
   it('guards service:own-relay-key:* with secrets.ownRelay on decryption failure and recovers cleanly (#7538)', async () => {
     const dirA = await makeTempDir('kettu-sync-own-unavailable-a-')
     const dirB = await makeTempDir('kettu-sync-own-unavailable-b-')
-    const settingsA = await SettingsStore.load(dirA)
-    const settingsB = await SettingsStore.load(dirB)
+    const settingsA = await loadSettings(dirA)
+    const settingsB = await loadSettings(dirB)
 
     const PREFIX = Buffer.from('ENC:')
     let decryptLockedA = false
@@ -806,26 +831,30 @@ describe('multi-relay config sync backend IDs and per-ID sync adapter (#5930)', 
       },
     })
 
-    const managerA1 = new ConfigSyncManager({
-      accountId: 'acc-7538',
-      deviceId: 'dev-a',
-      dataDir: path.join(dirA, 'sync'),
-      keyStore: keyStoreA,
-      backend,
-      adapter: buildAdapterA(),
-      enabledDomains,
-      requireExecutableGate: false,
-    })
-    const managerB = new ConfigSyncManager({
-      accountId: 'acc-7538',
-      deviceId: 'dev-b',
-      dataDir: path.join(dirB, 'sync'),
-      keyStore: keyStoreB,
-      backend,
-      adapter: adapterB,
-      enabledDomains,
-      requireExecutableGate: false,
-    })
+    const managerA1 = trackManager(
+      new ConfigSyncManager({
+        accountId: 'acc-7538',
+        deviceId: 'dev-a',
+        dataDir: path.join(dirA, 'sync'),
+        keyStore: keyStoreA,
+        backend,
+        adapter: buildAdapterA(),
+        enabledDomains,
+        requireExecutableGate: false,
+      }),
+    )
+    const managerB = trackManager(
+      new ConfigSyncManager({
+        accountId: 'acc-7538',
+        deviceId: 'dev-b',
+        dataDir: path.join(dirB, 'sync'),
+        keyStore: keyStoreB,
+        backend,
+        adapter: adapterB,
+        enabledDomains,
+        requireExecutableGate: false,
+      }),
+    )
 
     const { recoveryCode } = await managerA1.initializeNewKey()
     await managerB.importRecoveryCode(recoveryCode)
@@ -854,16 +883,18 @@ describe('multi-relay config sync backend IDs and per-ID sync adapter (#5930)', 
     expect(localWhileLocked.unavailableScopes).toContain('secrets.ownRelay')
     expect(localWhileLocked.secretsVault?.ownRelayKeys).toBeUndefined()
 
-    const managerA2 = new ConfigSyncManager({
-      accountId: 'acc-7538',
-      deviceId: 'dev-a',
-      dataDir: path.join(dirA, 'sync'),
-      keyStore: keyStoreA,
-      backend,
-      adapter: adapterA2,
-      enabledDomains,
-      requireExecutableGate: false,
-    })
+    const managerA2 = trackManager(
+      new ConfigSyncManager({
+        accountId: 'acc-7538',
+        deviceId: 'dev-a',
+        dataDir: path.join(dirA, 'sync'),
+        keyStore: keyStoreA,
+        backend,
+        adapter: adapterA2,
+        enabledDomains,
+        requireExecutableGate: false,
+      }),
+    )
 
     // Modify unrelated domains on Device A (settings + cloudflareToken) while ownRelay is locked.
     settingsA.update({ remote: { allowUserForwards: false } })
