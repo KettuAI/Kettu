@@ -2885,6 +2885,7 @@ export interface HostContract
     result: PublishResult
   }
   'projects.list': { params: void; result: Project[] }
+  'projects.refreshMissing': { params: { path?: string } | void; result: Project[] }
   // Whether to ask the user first, as the folder is an extra one of a project that lost its own.
   'projects.checkOpen': { params: { path: string }; result: ProjectOpenCheck }
   // A folder some project has opens that project, also one that lost its own folder, since not
@@ -5458,6 +5459,7 @@ export const HOST_METHODS = [
   'market.convertListing',
   'market.publishFolder',
   'projects.list',
+  'projects.refreshMissing',
   'projects.add',
   'projects.update',
   'projects.rescan',

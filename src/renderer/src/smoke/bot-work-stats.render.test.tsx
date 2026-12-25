@@ -451,7 +451,10 @@ describe('Bot work session stats', () => {
     expect(container.querySelector('.kettu-tray-context')).toBeNull()
     expect(container.querySelector('.kettu-tray-quota')).toBeNull()
     expect(container.querySelector('.kettu-tray-hit')).toBeNull()
-    expect(container.querySelector('.kettu-tray__group--end')?.children).toHaveLength(0)
+    const end = container.querySelector('.kettu-tray__group--end')
+    expect([...(end?.children ?? [])].map((one) => one.className)).toEqual([
+      expect.stringContaining('kettu-tray-link--ran'),
+    ])
   })
 
   it('renders no meter buttons or zero placeholders when the agent reports no stats', async () => {
@@ -480,7 +483,9 @@ describe('Bot work session stats', () => {
     expect(container.querySelector('.kettu-tray-context')).toBeNull()
     expect(container.querySelector('.kettu-tray-quota')).toBeNull()
     expect(container.querySelector('.kettu-tray-hit')).toBeNull()
-    expect(container.querySelector('.kettu-tray__group--end')?.textContent ?? '').toBe('')
+    expect(container.querySelector('.kettu-tray__group--end')?.textContent).toBe(
+      'Claude Sonnet 4.6',
+    )
   })
 
   it('honors usage.turnDisplay in Bot work SessionView replies and leaves ordinary sessions unchanged', async () => {

@@ -63,6 +63,7 @@ import { clearPlaceOutlineCache } from '@renderer/features/artifacts/place-outli
 import { saveBackSyncStopped } from '@renderer/features/artifacts/save-back'
 import { clearArtifactThumbnailsCache } from '@renderer/features/artifacts/thumbnails'
 import { watchDrafts } from '@renderer/stores/artifact-drafts'
+import { recheckMissingProjects, watchMissingProjects } from './missing-projects'
 import { watchUnsavedCanvases } from '@renderer/features/artifacts/canvas-unsaved'
 import { watchViewerEdits } from '@renderer/features/artifacts/viewer-edits'
 import { clearWaitingRepliesCache } from '@renderer/features/artifacts/waiting-replies'
@@ -1136,6 +1137,7 @@ export function bootstrap(): Promise<unknown> {
   watchUnsavedCanvases()
   watchDrafts()
   watchViewerEdits()
+  watchMissingProjects()
   followShownSession()
   followUsageHosts()
   // A project list that fills after launch, as after a failed first read, leaves the launch view.
@@ -1328,7 +1330,11 @@ export function bootstrap(): Promise<unknown> {
   })
   followWindowFocus(
     onDesktopWindowFocus
-      ? (listener) => onDesktopWindowFocus.call(window.kettu.app, listener)
+      ? (listener) =>
+          onDesktopWindowFocus.call(window.kettu.app, (focused) => {
+            listener(focused)
+            if (focused) void recheckMissingProjects()
+          })
       : undefined,
   )
   window.addEventListener('online', () => {
@@ -1338,6 +1344,7 @@ export function bootstrap(): Promise<unknown> {
     showFront()
     refreshShownProject()
     refreshWatchedFiles()
+    void recheckMissingProjects()
     refreshOpenCodeLimits({ force: false, onlyWhenNeedsRecovery: false, includeRemote: false })
   })
   // 窗口短时隐藏时延迟 15s 再向宿主发送空引用列表，避免快速切窗造成 <1 items>/<0 items> 震荡。

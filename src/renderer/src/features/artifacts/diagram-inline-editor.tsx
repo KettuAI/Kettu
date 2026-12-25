@@ -147,6 +147,7 @@ export function DiagramInlineEditor({
           onBlur={() => finish('stay')}
           onKeyDown={(event) => {
             if (composingRef.current || event.nativeEvent.isComposing || event.keyCode === 229) {
+              if (event.key === 'Escape') event.stopPropagation()
               return
             }
             if (event.key === 'Enter') {
@@ -202,6 +203,7 @@ export function DiagramInlineEditor({
           onBlur={() => finish('stay')}
           onKeyDown={(event) => {
             if (composingRef.current || event.nativeEvent.isComposing || event.keyCode === 229) {
+              if (event.key === 'Escape') event.stopPropagation()
               return
             }
             if (event.key === 'Enter') {
@@ -272,6 +274,7 @@ export function DiagramInlineEditor({
         onBlur={() => finish('stay')}
         onKeyDown={(event) => {
           if (composingRef.current || event.nativeEvent.isComposing || event.keyCode === 229) {
+            if (event.key === 'Escape') event.stopPropagation()
             return
           }
           if (event.key === 'Enter' && !event.shiftKey) {

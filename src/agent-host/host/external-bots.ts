@@ -96,6 +96,7 @@ export class HostExternalBots {
         renewed: (botId) => bots().renewed(botId),
       },
       deps.connecting,
+      (message) => log('warn', message),
     )
   }
 

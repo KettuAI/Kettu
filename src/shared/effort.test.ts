@@ -364,4 +364,72 @@ describe('effort selection helpers', () => {
     expect(rememberedEffortForModel(saved, 'claude-opus-4-7', choicesV2)).toBeUndefined()
     expect(rememberedEffortForModel(saved, 'opus', choicesV2)).toBeUndefined()
   })
+
+  it('emits effortSync when upstream omits thought_level during a model switch only when resolved effort differs (#11606)', () => {
+    const modelOpt = (value: string): ConfigOption => ({
+      id: 'model',
+      name: 'Model',
+      category: 'model',
+      type: 'select',
+      value,
+      choices: [
+        { value: 'model-a', name: 'Model A' },
+        { value: 'model-b', name: 'Model B' },
+        { value: 'model-plain', name: 'Model Plain' },
+      ],
+    })
+    const knownLevels = {
+      'model-a': effortOption('medium', ['low', 'medium', 'high']),
+      'model-b': effortOption('medium', ['low', 'medium', 'high']),
+    }
+
+    // 1. Upstream omits thought_level, remembered effort ('low') differs from model-b default ('medium') -> must sync!
+    const rememberedDiffers = reconcileThoughtLevelForModelSwitch({
+      config: [modelOpt('model-b')],
+      targetModel: 'model-b',
+      previousConfig: [modelOpt('model-a'), effortOption('medium', ['low', 'medium', 'high'])],
+      knownLevels,
+      trustUpstreamChoices: true,
+      rememberedEffort: 'low',
+    })
+    expect(rememberedDiffers.config.find((o) => o.id === 'thought_level')?.value).toBe('low')
+    expect(rememberedDiffers.effortSync).toEqual({ id: 'thought_level', value: 'low' })
+
+    // 2. Upstream omits thought_level, previous model ran at 'high', remembered effort for model-b is 'medium' (matches default, differs from prevValue) -> must sync!
+    const differsFromPrev = reconcileThoughtLevelForModelSwitch({
+      config: [modelOpt('model-b')],
+      targetModel: 'model-b',
+      previousConfig: [modelOpt('model-a'), effortOption('high', ['low', 'medium', 'high'])],
+      knownLevels,
+      trustUpstreamChoices: true,
+      rememberedEffort: 'medium',
+    })
+    expect(differsFromPrev.config.find((o) => o.id === 'thought_level')?.value).toBe('medium')
+    expect(differsFromPrev.effortSync).toEqual({ id: 'thought_level', value: 'medium' })
+
+    // 3. Upstream omits thought_level, resolved effort equals BOTH known default and previous model effort -> no redundant sync!
+    const unchanged = reconcileThoughtLevelForModelSwitch({
+      config: [modelOpt('model-b')],
+      targetModel: 'model-b',
+      previousConfig: [modelOpt('model-a'), effortOption('medium', ['low', 'medium', 'high'])],
+      knownLevels,
+      trustUpstreamChoices: true,
+      rememberedEffort: 'medium',
+    })
+    expect(unchanged.config.find((o) => o.id === 'thought_level')?.value).toBe('medium')
+    expect(unchanged.effortSync).toBeNull()
+
+    // 4. Target model has no effort levels (noLevels or unknown) -> never emits effortSync.
+    const unsupported = reconcileThoughtLevelForModelSwitch({
+      config: [modelOpt('model-plain')],
+      targetModel: 'model-plain',
+      previousConfig: [modelOpt('model-a'), effortOption('high', ['low', 'medium', 'high'])],
+      knownLevels,
+      noLevels: ['model-plain'],
+      trustUpstreamChoices: true,
+      rememberedEffort: 'low',
+    })
+    expect(unsupported.config.find((o) => o.category === 'thought_level')).toBeUndefined()
+    expect(unsupported.effortSync).toBeNull()
+  })
 })

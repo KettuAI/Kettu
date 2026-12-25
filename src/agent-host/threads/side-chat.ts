@@ -167,6 +167,10 @@ function entryOf(value: unknown): SideChatEntry | null {
     : []
   const model =
     typeof value.model === 'string' && value.model.trim() !== '' ? value.model : undefined
+  const answeredModel =
+    typeof value.answeredModel === 'string' && value.answeredModel.trim() !== ''
+      ? value.answeredModel
+      : undefined
   const effort =
     typeof value.effort === 'string' && value.effort.trim() !== '' ? value.effort : undefined
   const fast = typeof value.fast === 'boolean' ? value.fast : undefined
@@ -177,6 +181,7 @@ function entryOf(value: unknown): SideChatEntry | null {
     ...(images.length > 0 ? { images } : {}),
     agentId: agentId as AgentId,
     ...(model !== undefined ? { model } : {}),
+    ...(answeredModel !== undefined ? { answeredModel } : {}),
     ...(effort !== undefined ? { effort } : {}),
     ...(fast !== undefined ? { fast } : {}),
     route: route as SideChatEntry['route'],
