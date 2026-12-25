@@ -203,6 +203,33 @@ describe('createRedactor', () => {
       `{"session":"${REDACTED}","X-Session":"${REDACTED}"}`,
     )
     expect(redact('session=sess-secret-val other=ok')).toBe(`session=${REDACTED} other=ok`)
+    expect(
+      redact(
+        'Host: example.com\nSession: sess-header-val\r\nX-Session: xsess-header-val\nX-Auth: xauth-header-val\nAuth: auth-header-val',
+      ),
+    ).toBe(
+      `Host: example.com\nSession: ${REDACTED}\r\nX-Session: ${REDACTED}\nX-Auth: ${REDACTED}\nAuth: ${REDACTED}`,
+    )
+    expect(redact('Session:\nHost: example.com')).toBe('Session:\nHost: example.com')
+
+    const nestedAuthSession = JSON.stringify({
+      level: 'info',
+      message: JSON.stringify({
+        auth: 'nested-auth-val',
+        session: 'nested-sess-val',
+        'X-Auth': 'nested-xauth-val',
+        'X-Session': 'nested-xsess-val',
+      }),
+    })
+    expect(
+      JSON.parse((JSON.parse(redact(nestedAuthSession)) as { message: string }).message),
+    ).toEqual({
+      auth: REDACTED,
+      session: REDACTED,
+      'X-Auth': REDACTED,
+      'X-Session': REDACTED,
+    })
+
     expect(redact('{"bearer":"tok-value-123"}')).toBe(`{"bearer":"${REDACTED}"}`)
     expect(redact('bearer=tok-value-123 other=ok')).toBe(`bearer=${REDACTED} other=ok`)
     expect(
@@ -244,6 +271,21 @@ describe('createRedactor', () => {
     ]) {
       expect(redact(record)).toBe(record)
       expect(() => JSON.parse(redact(record))).not.toThrow()
+    }
+  })
+
+  it('keeps prose error messages with "... session:" and "... auth:" intact', () => {
+    const proseMessages = [
+      'Could not prepare a codex session: ENOENT: no such file or directory',
+      'Could not refresh the Codex token during account/read, falling back to cached auth: EACCES: permission denied',
+      "Could not delete a step's session: EBUSY",
+      'Could not prepare a user session: ENOENT',
+      'Could not read cached api auth: ETIMEDOUT',
+    ]
+    for (const message of proseMessages) {
+      expect(redact(message)).toBe(message)
+      const record = JSON.stringify({ level: 'warn', message })
+      expect(redact(record)).toBe(record)
     }
   })
 })

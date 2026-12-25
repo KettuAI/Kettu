@@ -23,11 +23,21 @@ const URL_PASSWORD = /\b([a-z][a-z0-9+.-]*:\/\/[^\s:/@"']+:)[^\s@/"']+@/gi
 const NAMED_SECRET_KEY =
   /\b[A-Za-z0-9_.-]*(?:api[_ -]?key|secret|token|passw(?:or)?d|pwd|credential|private[_ -]?key|access[_ -]?key|cookie|bearer|auth[_ -]?(?:key|header)|session[_ -]?key)[A-Za-z0-9_.-]*(\\"|["'])?\s*[:=]\s*/gi
 // Whole-name or prefix-qualified `auth` / `session` keys; excludes lookalikes such as `author`,
-// `authMode`, `sessionCount`, and Kettu's own `sessionId` / `session_id` / `parent-session` ids.
-const BOUNDED_AUTH_KEY =
-  /(?<![A-Za-z0-9_./-])(?:(?:x(?:-[A-Za-z0-9_]+)*|proxy|basic|http|api|client|user|custom)[_ -])?auth\b(?![_.-])(\\"|["'])?\s*[:=]\s*/gi
-const BOUNDED_SESSION_KEY =
-  /(?<![A-Za-z0-9_./-])(?:(?:x(?:-[A-Za-z0-9_]+)*|user|auth|web|app|http)[_ -])?session\b(?![_.-])(\\"|["'])?\s*[:=]\s*/gi
+// `authMode`, `sessionCount`, Kettu's own `sessionId` / `session_id` / `parent-session` ids, and
+// prose error messages like "... codex session: ENOENT" or "... cached auth: EACCES". Matches
+// quoted fields (JSON and escaped JSON), `key=value` assignments, and line-start HTTP headers.
+const AUTH_KEY_PREFIX = '(?:x(?:-[A-Za-z0-9_]+)*|proxy|basic|http|api|client|user|custom)'
+const SESSION_KEY_PREFIX = '(?:x(?:-[A-Za-z0-9_]+)*|user|auth|web|app|http)'
+
+function boundedKeyPattern(prefix: string, word: string): RegExp {
+  const quoted = `(\\\\"|["'])(?:${prefix}[_ -])?${word}\\1\\s*[:=]\\s*`
+  const assigned = `(?<![A-Za-z0-9_./-])(?:${prefix}[_-])?${word}\\b(?![_.-])[ \\t]*=[ \\t]*`
+  const headerLine = `^[ \\t]*(?:${prefix}[_-])?${word}\\b(?![_.-])[ \\t]*:[ \\t]*`
+  return new RegExp(`(?:${quoted}|${assigned}|${headerLine})`, 'gim')
+}
+
+const BOUNDED_AUTH_KEY = boundedKeyPattern(AUTH_KEY_PREFIX, 'auth')
+const BOUNDED_SESSION_KEY = boundedKeyPattern(SESSION_KEY_PREFIX, 'session')
 // Values that a secret-like name may carry without being a secret: counts such as inputTokens.
 const PLAIN_VALUE = /^(?:\d+(?:\.\d+)?|true|false|null|undefined|none|\*+|<redacted>)$/i
 const BEARER_PREFIX = /^(Bearer|Basic)(\s+)([\s\S]+)$/i
