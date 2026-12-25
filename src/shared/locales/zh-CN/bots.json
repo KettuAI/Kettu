@@ -1493,6 +1493,8 @@
       "day": "{{date}}"
     },
     "all": "全部 {{count}}",
+    "showAllToday": "显示全部 {{count}} 件",
+    "showLessToday": "收起",
     "doneTitle": "做完",
     "doneSub": "最近 7 天 · {{count}} 件",
     "byChat": "按对话",

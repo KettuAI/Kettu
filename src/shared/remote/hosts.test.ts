@@ -517,6 +517,19 @@ describe('parseHostStatus', () => {
       relay,
     })
   })
+
+  it('keeps retrying on offline connections only when strictly true', () => {
+    expect(connection({ state: 'offline', retrying: true })).toEqual({
+      state: 'offline',
+      retrying: true,
+    })
+    expect(connection({ state: 'offline', relay: 'unreachable', retrying: true })).toEqual({
+      state: 'offline',
+      relay: 'unreachable',
+      retrying: true,
+    })
+    expect(connection({ state: 'offline', retrying: 'yes' })).toEqual({ state: 'offline' })
+  })
 })
 
 describe('foldedHost', () => {

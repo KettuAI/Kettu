@@ -1099,8 +1099,10 @@ export class RemoteHost {
   }
 
   /** The computer woke from sleep: the host reads its addresses again and tries its hosts. */
-  resume(): void {
-    this.host?.post({ type: 'remote-host:resume' })
+  resume(options?: { retry?: boolean }): void {
+    this.host?.post(
+      options?.retry ? { type: 'remote-host:resume', retry: true } : { type: 'remote-host:resume' },
+    )
   }
 
   /** Renames a device, settled once persisted and reported; false when it could not. */

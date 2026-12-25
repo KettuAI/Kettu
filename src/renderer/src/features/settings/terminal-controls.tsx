@@ -6,7 +6,7 @@ import { DEFAULT_SETTINGS } from '@shared/settings'
 import { errorMessage } from '@renderer/lib/host'
 import { useHostPlatform } from '@renderer/lib/host-platform'
 import { useHostScope } from '@renderer/stores/host-scope'
-import { ControlError, SetButton, SettingSwitch } from './controls'
+import { ControlError, MiddlePath, SetButton, SettingSwitch } from './controls'
 import { useApply } from './use-apply'
 import { useSettings } from './use-settings'
 
@@ -31,9 +31,11 @@ export function ShellPicker() {
   return (
     <>
       <ControlError error={error ?? pickError} />
-      <span title={shellPath ?? undefined} className={isProgram ? 'k-value k-mono' : 'k-value'}>
-        {shellPath ?? program}
-      </span>
+      {shellPath ? (
+        <MiddlePath path={shellPath} className="k-value k-mono" />
+      ) : (
+        <span className={isProgram ? 'k-value k-mono' : 'k-value'}>{program}</span>
+      )}
       <SetButton onClick={() => void choose()}>{t('terminal.shell.choose')}</SetButton>
       {shellPath && (
         <SetButton variant="ghost" onClick={() => apply({ terminal: { shellPath: null } })}>

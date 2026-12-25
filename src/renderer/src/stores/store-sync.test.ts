@@ -13702,6 +13702,229 @@ describe('renderer store async synchronization races', { timeout: 20_000 }, () =
       // Non-dialog errors remain intact when closing a dialog.
       expect(syncMod.useConfigSyncStore.getState().actionError).toBe('Network offline')
     })
+
+    it('attributes rejected toggle, backend, and vault errors only to their owning surface without mutating synced status', async () => {
+      const boom = new Error('saveConfig failed: disk full')
+      const reject = () => Promise.reject(boom)
+      vi.stubGlobal('window', {
+        kettu: {
+          client: 'desktop',
+          app: { setUnsaved: setUnsavedMock },
+          configSync: {
+            setEnabled: vi.fn(reject),
+            syncNow: vi.fn(reject),
+            setDomainEnabled: vi.fn(reject),
+            setBotPersonasBackupOnly: vi.fn(reject),
+            takeoverBot: vi.fn(reject),
+            setRelayPushEnabled: vi.fn(reject),
+            setAutoTrustKeyHandoff: vi.fn(reject),
+            setRequireExecutableGate: vi.fn(reject),
+            setBackend: vi.fn(reject),
+            resetCloudVault: vi.fn(reject),
+            resolveGateItems: vi.fn(reject),
+            restoreWithRecoveryCode: vi.fn(reject),
+            requestKeyHandoff: vi.fn(reject),
+            approveKeyHandoff: vi.fn(reject),
+            rejectKeyHandoff: vi.fn(reject),
+            getRecoveryCode: vi.fn(reject),
+            resolveConflict: vi.fn(reject),
+            restoreSnapshot: vi.fn(reject),
+            enableFresh: vi.fn(reject),
+            getState: vi.fn(async () => makeSyncState({ enabled: true, status: 'idle' })),
+            onChange: vi.fn(() => () => {}),
+          },
+        },
+      })
+
+      const syncMod = await import('./config-sync')
+      const initialState = makeSyncState({ enabled: true, status: 'idle', keyInitialized: true })
+      const resetStore = () =>
+        syncMod.useConfigSyncStore.setState({
+          state: initialState,
+          loaded: true,
+          busy: null,
+          actionError: null,
+          actionErrorFor: null,
+          latestRecovery: null,
+        })
+
+      const scenarios: ReadonlyArray<{
+        run: () => Promise<unknown>
+        expectedAction: string
+        expectedTarget: import('@shared/config-sync').SyncActionErrorTarget
+      }> = [
+        {
+          run: () => syncMod.useConfigSyncStore.getState().setEnabled(false),
+          expectedAction: 'set-enabled',
+          expectedTarget: 'master',
+        },
+        {
+          run: () => syncMod.useConfigSyncStore.getState().syncNow(),
+          expectedAction: 'sync-now',
+          expectedTarget: 'master',
+        },
+        {
+          run: () => syncMod.useConfigSyncStore.getState().setDomainEnabled('settings', false),
+          expectedAction: 'domain:settings',
+          expectedTarget: 'domain:settings',
+        },
+        {
+          run: () => syncMod.useConfigSyncStore.getState().setDomainEnabled('botPersonas', true),
+          expectedAction: 'domain:botPersonas',
+          expectedTarget: 'domain:botPersonas',
+        },
+        {
+          run: () => syncMod.useConfigSyncStore.getState().setBotPersonasBackupOnly(true),
+          expectedAction: 'bot-personas-backup-only',
+          expectedTarget: 'bot-personas-backup-only',
+        },
+        {
+          run: () => syncMod.useConfigSyncStore.getState().takeoverBot('bot-1'),
+          expectedAction: 'takeover:bot-1',
+          expectedTarget: 'remote-bot-backups',
+        },
+        {
+          run: () => syncMod.useConfigSyncStore.getState().setRelayPushEnabled(false),
+          expectedAction: 'relay-push',
+          expectedTarget: 'relay-push',
+        },
+        {
+          run: () => syncMod.useConfigSyncStore.getState().setAutoTrustKeyHandoff(false),
+          expectedAction: 'auto-trust-handoff',
+          expectedTarget: 'auto-trust-handoff',
+        },
+        {
+          run: () => syncMod.useConfigSyncStore.getState().setRequireExecutableGate(true),
+          expectedAction: 'require-executable-gate',
+          expectedTarget: 'require-executable-gate',
+        },
+        {
+          run: () => syncMod.useConfigSyncStore.getState().setBackend('plugin-s3'),
+          expectedAction: 'set-backend',
+          expectedTarget: 'backend',
+        },
+        {
+          run: () => syncMod.useConfigSyncStore.getState().setBackend('own-relay', 'own-relay'),
+          expectedAction: 'set-backend:own-relay',
+          expectedTarget: 'free-hero',
+        },
+        {
+          run: () => syncMod.useConfigSyncStore.getState().setBackend('plugin-s3', 'plugin'),
+          expectedAction: 'set-backend:plugin',
+          expectedTarget: 'free-plugin-backend',
+        },
+        {
+          run: () => syncMod.useConfigSyncStore.getState().resetCloudVault(),
+          expectedAction: 'reset-vault',
+          expectedTarget: 'reset-vault',
+        },
+        {
+          run: () => syncMod.useConfigSyncStore.getState().enableFresh(),
+          expectedAction: 'enable-fresh',
+          expectedTarget: 'onboarding-hero',
+        },
+        {
+          run: () =>
+            syncMod.useConfigSyncStore
+              .getState()
+              .resolveGateItems({ approveIds: ['g1'], rejectIds: [] }),
+          expectedAction: 'resolve-gate',
+          expectedTarget: 'dialog-gate',
+        },
+        {
+          run: () => syncMod.useConfigSyncStore.getState().restoreWithRecoveryCode('bad-code'),
+          expectedAction: 'restore-code',
+          expectedTarget: 'dialog-key',
+        },
+        {
+          run: () => syncMod.useConfigSyncStore.getState().requestKeyHandoff('peer-1'),
+          expectedAction: 'request-handoff',
+          expectedTarget: 'dialog-key',
+        },
+        {
+          run: () => syncMod.useConfigSyncStore.getState().approveKeyHandoff('req-1'),
+          expectedAction: 'approve-handoff',
+          expectedTarget: 'dialog-key',
+        },
+        {
+          run: () => syncMod.useConfigSyncStore.getState().rejectKeyHandoff('req-1'),
+          expectedAction: 'reject-handoff',
+          expectedTarget: 'dialog-key',
+        },
+        {
+          run: () => syncMod.useConfigSyncStore.getState().loadRecoveryCode(),
+          expectedAction: 'get-recovery',
+          expectedTarget: 'dialog-key',
+        },
+        {
+          run: () => syncMod.useConfigSyncStore.getState().resolveConflict('c-1', 'local'),
+          expectedAction: 'conflict:c-1',
+          expectedTarget: 'dialog-conflict',
+        },
+        {
+          run: () => syncMod.useConfigSyncStore.getState().restoreSnapshot('snap-1'),
+          expectedAction: 'snapshot:snap-1',
+          expectedTarget: 'dialog-conflict',
+        },
+      ]
+
+      for (const scenario of scenarios) {
+        resetStore()
+        await expect(scenario.run()).rejects.toThrow('saveConfig failed: disk full')
+        const after = syncMod.useConfigSyncStore.getState()
+        expect(after.busy).toBeNull()
+        expect(after.state?.status).toBe('idle')
+        expect(after.actionError).toBe('saveConfig failed: disk full')
+        expect(after.actionErrorFor).toBe(scenario.expectedAction)
+        expect(
+          syncMod.syncActionErrorForTarget(
+            after.actionError,
+            after.actionErrorFor,
+            scenario.expectedTarget,
+          ),
+        ).toBe('saveConfig failed: disk full')
+        if (scenario.expectedTarget !== 'master') {
+          expect(
+            syncMod.syncActionErrorForTarget(after.actionError, after.actionErrorFor, 'master'),
+          ).toBeNull()
+        }
+        if (scenario.expectedTarget !== 'onboarding-hero') {
+          expect(
+            syncMod.syncActionErrorForTarget(
+              after.actionError,
+              after.actionErrorFor,
+              'onboarding-hero',
+            ),
+          ).toBeNull()
+        }
+      }
+
+      // Opening Reset dialog does not clear unrelated row errors, and closing dialogs keeps reset-vault error.
+      syncMod.useConfigSyncStore.setState({
+        actionError: 'saveConfig failed: disk full',
+        actionErrorFor: 'domain:settings',
+      })
+      syncMod.useSyncDialogStore.getState().openReset()
+      expect(syncMod.useConfigSyncStore.getState().actionError).toBe('saveConfig failed: disk full')
+      syncMod.useSyncDialogStore.getState().close()
+      expect(syncMod.useConfigSyncStore.getState().actionError).toBe('saveConfig failed: disk full')
+
+      syncMod.useConfigSyncStore.setState({
+        actionError: 'reset failed',
+        actionErrorFor: 'reset-vault',
+      })
+      syncMod.useSyncDialogStore.getState().openKey('recovery')
+      syncMod.useSyncDialogStore.getState().close()
+      expect(syncMod.useConfigSyncStore.getState().actionError).toBe('reset failed')
+
+      syncMod.useConfigSyncStore.setState({
+        actionError: 'copy failed',
+        actionErrorFor: 'copy-recovery',
+      })
+      syncMod.useSyncDialogStore.getState().openKey('recovery')
+      syncMod.useSyncDialogStore.getState().close()
+      expect(syncMod.useConfigSyncStore.getState().actionError).toBeNull()
+    })
   })
 
   describe('marketplace connections null-state push and OAuth install flow (#7554)', () => {

@@ -1549,6 +1549,8 @@
       "day": "{{date}}"
     },
     "all": "All {{count}}",
+    "showAllToday": "Show all {{count}}",
+    "showLessToday": "Show less",
     "doneTitle": "Done",
     "doneSub": "Last 7 days · {{count}}",
     "byChat": "By chat",

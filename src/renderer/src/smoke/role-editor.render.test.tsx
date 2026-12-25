@@ -113,4 +113,41 @@ describe('The role editor', () => {
     const { settings } = useViewStore.getState()
     expect(settings.item).toMatch(/edit:critic$/)
   })
+
+  it('auto-generates valid slugs for dot-prefixed names, explains bad manual starts, and middle-truncates long paths', async () => {
+    const view = await open('new')
+
+    type(/^Name/, '.NET reviewer')
+    expect(field(/^Slug/).value).toBe('net-reviewer')
+    expect(field(/^Slug/).getAttribute('aria-invalid')).toBeNull()
+
+    type(/^Name/, '../Evil Role!@#')
+    expect(field(/^Slug/).value).toBe('evil-role')
+    expect(field(/^Slug/).getAttribute('aria-invalid')).toBeNull()
+
+    // Long name generates a 64-char slug and renders middle-truncated path previews with full hover title.
+    type(/^Name/, 'a'.repeat(80))
+    const longSlug = 'a'.repeat(64)
+    expect(field(/^Slug/).value).toBe(longSlug)
+    const hintPath = view.container.querySelector('.kro-field__hint .k-mid-path')
+    expect(hintPath?.getAttribute('title')).toBe(`marketplace/roles/${longSlug}.md`)
+    expect(hintPath?.querySelector('.k-mid-path__tail')?.textContent).toMatch(/\.md$/)
+    const headerPath = view.container.querySelector('.k-head-actions .k-mid-path')
+    expect(headerPath?.getAttribute('title')).toBe(`${longSlug}.md`)
+    expect(headerPath?.querySelector('.k-mid-path__tail')?.textContent).toMatch(/\.md$/)
+
+    // Manually typing an invalid starting character shows a start-specific error in English.
+    type(/^Slug/, '.net-reviewer')
+    expect(field(/^Slug/).getAttribute('aria-invalid')).toBe('true')
+    expect(view.container.querySelector('.kro-field__error')?.textContent).toMatch(
+      /start with a letter or digit/i,
+    )
+
+    // Same error in Simplified Chinese.
+    act(() => applyLanguage('zh-CN'))
+    await settle()
+    expect(view.container.querySelector('.kro-field__error')?.textContent).toContain(
+      '以字母或数字开头',
+    )
+  })
 })

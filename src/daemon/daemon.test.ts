@@ -1,9 +1,16 @@
 // Unit tests for daemon start-up rollback of control socket, lock, runtime pointer, and services.
 
-import { chmod, lstat, mkdir, mkdtemp, rm, utimes, writeFile } from 'node:fs/promises'
+import { chmod, lstat, mkdir, mkdtemp, readdir, rm, utimes, writeFile } from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
+import {
+  flushLog,
+  openProcessLog,
+  resetProcessLogForTests,
+  setLogRedactorForTests,
+} from '@shared/log/process-log'
+import { createRedactor } from '@shared/log/redact'
 import { Account } from '../main/account'
 import { AgentFolders } from '../main/agent-folders'
 import { MarketKeys } from '../main/market-keys'
@@ -15,6 +22,7 @@ import { ConfigSyncService } from '../main/sync/service'
 import { callControl, NotRunning, serveControl, type ControlHandlers } from './control'
 import { claimControlSocket, controlLockPath, type ClaimedControlSocket } from './control-socket'
 import { collectDaemonBusyWork, createDaemonStorageCleanup, startDaemon } from './daemon'
+import { formatDaemonStartLine, formatDaemonStopLine } from './run-output'
 import { Hosts } from './hosts'
 import { DaemonNativePlugins } from './native-plugins'
 import { resetDaemonProcessProxyForTests } from './proxy'
@@ -28,6 +36,7 @@ const activeClaims: ClaimedControlSocket[] = []
 
 afterEach(async () => {
   vi.restoreAllMocks()
+  resetProcessLogForTests()
   resetDaemonProcessProxyForTests()
   while (activeClaims.length > 0) {
     await activeClaims
@@ -243,6 +252,203 @@ describeUnix('startDaemon startup failure rollback', () => {
     if (process.platform === 'linux') {
       expect(await exists(fixture.runtimeRecord)).toBe(false)
     }
+  })
+
+  it('starts without crashing when saved proxy.url has a path, warns without credentials, and rejects invalid live proxy.set', async () => {
+    const fixture = await createDaemonFixture()
+    const logDir = path.join(fixture.dataPath, 'logs')
+    await mkdir(fixture.dataPath, { recursive: true, mode: 0o700 })
+    await writeFile(
+      path.join(fixture.dataPath, 'settings.json'),
+      JSON.stringify({
+        version: 1,
+        proxy: {
+          mode: 'custom',
+          url: 'http://alice:s3cr3t@127.0.0.1:18080/some/path',
+          noProxy: '',
+        },
+      }),
+      'utf8',
+    )
+
+    const stderrLines: string[] = []
+    openProcessLog({
+      dir: logDir,
+      name: 'daemon',
+      echo: false,
+      stderrLevel: 'warn',
+      writeStderr: (text) => stderrLines.push(text),
+    })
+
+    let liveSetError: unknown = null
+    let socks4Error: unknown = null
+    let afterSet: unknown = null
+    vi.spyOn(AgentFolders.prototype, 'moveCreatedAgents').mockImplementationOnce(async () => {
+      liveSetError = await callControl(
+        fixture.controlSocket,
+        'proxy.set',
+        { proxy: { mode: 'custom', url: 'http://127.0.0.1:18080/bad', noProxy: '' } },
+        5000,
+      ).catch((error: unknown) => error)
+      socks4Error = await callControl(
+        fixture.controlSocket,
+        'proxy.set',
+        { proxy: { mode: 'custom', url: 'socks4://127.0.0.1:1080', noProxy: '' } },
+        5000,
+      ).catch((error: unknown) => error)
+      afterSet = await callControl(fixture.controlSocket, 'proxy.get', undefined, 5000)
+      throw new Error('seen enough')
+    })
+
+    await expect(
+      startDaemon({
+        dataPath: fixture.dataPath,
+        controlSocket: fixture.controlSocket,
+        logDir,
+        version: '0.1.0-test',
+        bundleDir: fixture.dataPath,
+        env: { XDG_RUNTIME_DIR: fixture.xdgRun },
+        debug: false,
+      }),
+    ).rejects.toThrow('seen enough')
+    await flushLog()
+
+    const combinedStderr = stderrLines.join('')
+    expect(combinedStderr).toContain('proxy.url')
+    expect(combinedStderr).toContain('kettu proxy clear')
+    expect(combinedStderr).not.toContain('alice')
+    expect(combinedStderr).not.toContain('s3cr3t')
+
+    // settings.json must not have been quarantined as corrupt.
+    const files = await readdir(fixture.dataPath)
+    expect(files.filter((name) => name.includes('.corrupt-'))).toEqual([])
+
+    // Live proxy.set rejects with the real reason instead of "The daemon could not answer".
+    expect(liveSetError).toMatchObject({
+      code: 'invalid_params',
+      message: expect.stringMatching(/path, query, or fragment/i),
+    })
+    expect(socks4Error).toMatchObject({
+      code: 'invalid_params',
+      message: expect.stringMatching(/not supported/i),
+    })
+    // Rejected updates must not overwrite the previously stored proxy.
+    expect(afterSet).toMatchObject({
+      mode: 'custom',
+      url: 'http://•••@127.0.0.1:18080/some/path',
+    })
+  })
+
+  it('starts without crashing when environment proxy omits scheme and forwards redacted warnings to stderr', async () => {
+    const fixture = await createDaemonFixture()
+    const logDir = path.join(fixture.dataPath, 'logs')
+    await mkdir(fixture.dataPath, { recursive: true, mode: 0o700 })
+    await writeFile(path.join(fixture.dataPath, 'settings.json'), '{not valid json', 'utf8')
+
+    const stderrLines: string[] = []
+    setLogRedactorForTests(createRedactor({ home: fixture.dataPath }))
+    openProcessLog({
+      dir: logDir,
+      name: 'daemon',
+      echo: false,
+      stderrLevel: 'warn',
+      writeStderr: (text) => stderrLines.push(text),
+    })
+
+    let reachedAdmin = false
+    vi.spyOn(AgentFolders.prototype, 'moveCreatedAgents').mockImplementationOnce(async () => {
+      reachedAdmin = true
+      throw new Error('seen enough')
+    })
+
+    await expect(
+      startDaemon({
+        dataPath: fixture.dataPath,
+        controlSocket: fixture.controlSocket,
+        logDir,
+        version: '0.1.0-test',
+        bundleDir: fixture.dataPath,
+        env: {
+          XDG_RUNTIME_DIR: fixture.xdgRun,
+          HTTPS_PROXY: '127.0.0.1:7890',
+          HTTP_PROXY: 'alice:s3cr3t@127.0.0.1:7890/bad',
+          KETTU_DIRECT_PORT: 'abc',
+        },
+        debug: false,
+      }),
+    ).rejects.toThrow('seen enough')
+    await flushLog()
+
+    expect(reachedAdmin).toBe(true)
+    const combinedStderr = stderrLines.join('')
+    expect(combinedStderr).toContain('KETTU_DIRECT_PORT')
+    expect(combinedStderr).toContain('HTTP_PROXY')
+    expect(combinedStderr).toContain('settings.json')
+    expect(combinedStderr).not.toContain('alice')
+    expect(combinedStderr).not.toContain('s3cr3t')
+    expect(combinedStderr).not.toContain(fixture.dataPath)
+  })
+})
+
+describe('daemon foreground/service startup and exit formatting (#10958)', () => {
+  it('formats version, redacted data folder, listening address, and stop reason with log redaction', () => {
+    const redact = createRedactor({ home: '/Users/alice', secrets: () => ['secret-token-1234'] })
+
+    expect(
+      formatDaemonStartLine(
+        {
+          version: '0.1.109',
+          pid: 42,
+          dataPath: '/Users/alice/kettu-data',
+          controlSocket: '/Users/alice/kettu-data/control.sock',
+          directPort: 4567,
+          directEnabled: true,
+          directListen: null,
+        },
+        redact,
+      ),
+    ).toBe(
+      'Kettu daemon 0.1.109 listening on *:4567 (control: ~/kettu-data/control.sock), data in ~/kettu-data\n',
+    )
+
+    expect(
+      formatDaemonStartLine(
+        {
+          version: '0.1.109',
+          pid: 42,
+          dataPath: '/Users/alice/kettu-data',
+          controlSocket: '/Users/alice/kettu-data/control.sock',
+          directPort: 4567,
+          directEnabled: true,
+          directListen: [{ interface: 'eth0' }, { address: '::1' }],
+        },
+        redact,
+      ),
+    ).toBe(
+      'Kettu daemon 0.1.109 listening on eth0:4567, [::1]:4567 (control: ~/kettu-data/control.sock), data in ~/kettu-data\n',
+    )
+
+    expect(
+      formatDaemonStartLine(
+        {
+          version: '0.1.109',
+          pid: 42,
+          dataPath: '/Users/alice/kettu-data',
+          controlSocket: '/Users/alice/kettu-data/control.sock',
+          directPort: 4567,
+          directEnabled: true,
+          directListen: [],
+        },
+        redact,
+      ),
+    ).toContain('direct off (no listen addresses)')
+
+    expect(formatDaemonStopLine('received SIGTERM', redact)).toBe(
+      'Kettu daemon stopped (received SIGTERM)\n',
+    )
+    expect(formatDaemonStopLine('failed with Bearer secret-token-1234', redact)).toBe(
+      'Kettu daemon stopped (failed with Bearer <redacted>)\n',
+    )
   })
 })
 

@@ -736,6 +736,42 @@ export function PathText({ path, missing }: { path: string; missing?: boolean })
   )
 }
 
+const MIDDLE_PATH_TAIL_CHARS = 10
+
+function splitMiddlePath(value: string, tailChars = MIDDLE_PATH_TAIL_CHARS): [string, string] {
+  const chars = Array.from(value)
+  if (tailChars <= 0 || chars.length <= tailChars + 1) return [value, '']
+  const splitAt = chars.length - tailChars
+  return [chars.slice(0, splitAt).join(''), chars.slice(splitAt).join('')]
+}
+
+/**
+ * Single-line path or filename that stays inside its container, truncates in the middle so the
+ * end of the filename stays visible, and shows the full path on hover.
+ */
+export function MiddlePath({
+  path,
+  title = path,
+  as = 'span',
+  className,
+  tailChars = MIDDLE_PATH_TAIL_CHARS,
+}: {
+  path: string
+  title?: string
+  as?: 'span' | 'code'
+  className?: string
+  tailChars?: number
+}) {
+  const [head, tail] = splitMiddlePath(path, tailChars)
+  const Tag = as
+  return (
+    <Tag title={title} data-selectable="" className={cn('k-mid-path', className)}>
+      <span className="k-mid-path__head">{head}</span>
+      {tail && <span className="k-mid-path__tail">{tail}</span>}
+    </Tag>
+  )
+}
+
 // The padding holds the blur's soft edge, so nothing paints past the box; a shown value keeps it.
 const MASK_BOX = 'inline-block rounded-full px-1.5 whitespace-nowrap'
 
