@@ -68,6 +68,7 @@ import {
   botQueueKey,
   botRequestChatSession,
   holdsBotSlot,
+  isBotRequestWaitingLimit,
   type BotChat,
   type BotHostTarget,
   type BotRequest,
@@ -157,7 +158,9 @@ import {
   botLastLikeRun,
   botNotDoneCategory,
   botNotDoneItemBuckets,
+  botTaskDetailTimestamp,
   botTaskLists,
+  botTaskRowPartState,
   botWorkedMs,
   canArchiveBotRequest,
   expiryHoursLeft,
@@ -178,7 +181,9 @@ import { answerDelivery } from './discard-work'
 import { revealBotRequest } from './reveal-request'
 import { useBotMemoryAccess } from './use-bot-memory-access'
 import { useBotRequestSource } from './use-bot-request-source'
-import { ProfilePart } from './profile-part'
+import { BotScheduledGroup } from './bot-scheduled'
+import { useBotScheduledTasks, type BotScheduledSummary } from './use-bot-scheduled'
+import { BotProfileStatus, ProfilePart } from './profile-part'
 
 /** The section's rows; the cards that ask for an answer keep a surface of their own. */
 const glideSection = pageGlide(
@@ -360,6 +365,7 @@ export const BotProfileColumn = memo(function BotProfileColumn({
   const [todayExpandedScope, setTodayExpandedScope] = useState<string | null>(null)
   const todayShowAll = todayExpandedScope === todayScopeKey
   const extras = useBotTaskExtras(bot)
+  const scheduled = useBotScheduledTasks(bot)
   const lists = useMemo(() => botTaskLists(requests, now), [requests, now])
   const todaySummary = useMemo(
     () =>
@@ -493,58 +499,15 @@ export const BotProfileColumn = memo(function BotProfileColumn({
     status: bot.status,
     workingTotal,
     totalWaiting,
+    scheduledCount: scheduled.count,
   })
-  let statusNode: ReactNode
-  switch (panelStatus) {
-    case 'offline':
-      statusNode = (
-        <>
-          <span className="kbp-status-dot kbp-status-dot--muted" aria-hidden />
-          <span>{t('profile.offline')}</span>
-        </>
-      )
-      break
-    case 'paused':
-      statusNode = (
-        <>
-          <span className="kbp-status-dot kbp-status-dot--muted" aria-hidden />
-          <span>{t('profile.paused')}</span>
-        </>
-      )
-      break
-    case 'working_on':
-      statusNode = (
-        <>
-          <TurnDots phase="working" className="text-(--thread-fox)" />
-          <span>{t('profile.workingOn', { count: workingTotal })}</span>
-        </>
-      )
-      break
-    case 'replying':
-      statusNode = (
-        <>
-          <TurnDots phase="working" className="text-(--thread-fox)" />
-          <span>{t('profile.replying')}</span>
-        </>
-      )
-      break
-    case 'waiting':
-      statusNode = (
-        <>
-          <span className="kbp-fdot" aria-hidden />
-          <span>{t('profile.waitingForYou')}</span>
-        </>
-      )
-      break
-    case 'idle':
-      statusNode = (
-        <>
-          <span className="kbp-idle-dot" aria-hidden />
-          <span>{t('profile.idle')}</span>
-        </>
-      )
-      break
-  }
+  const statusNode = (
+    <BotProfileStatus
+      status={panelStatus}
+      workingTotal={workingTotal}
+      scheduledCount={scheduled.count}
+    />
+  )
 
   const roleLine = firstRoleSentence(bot.description || bot.roleMarkdown)
   const visibleNotDone = useMemo(
@@ -576,7 +539,9 @@ export const BotProfileColumn = memo(function BotProfileColumn({
             ? t('profile.footWorking', { count: workingTotal })
             : panelStatus === 'replying'
               ? t('profile.replying')
-              : t('profile.footNothingRunning')}
+              : scheduled.count > 0
+                ? t('profile.footScheduled', { count: scheduled.count })
+                : t('profile.footNothingRunning')}
         </span>
       </span>
       <button type="button" className="kbp-foot-v__link" onClick={() => setBotRecord(bot.id, true)}>
@@ -719,6 +684,7 @@ export const BotProfileColumn = memo(function BotProfileColumn({
                 face={avatarStatus}
                 working={workingTotal}
                 waiting={totalWaiting}
+                scheduled={scheduled.count}
                 today={todaySummary.footerCount}
                 role={roleLine}
                 hostId={botHost(bot.id)}
@@ -785,6 +751,7 @@ export const BotProfileColumn = memo(function BotProfileColumn({
                     lists={lists}
                     todaySummary={todaySummary}
                     needsYou={needsYou}
+                    scheduled={scheduled}
                     notDoneCount={visibleNotDone.length}
                     extras={extras}
                     now={now}
@@ -1013,6 +980,7 @@ function TaskGroups({
   lists,
   todaySummary,
   needsYou,
+  scheduled,
   notDoneCount,
   extras,
   now,
@@ -1028,6 +996,7 @@ function TaskGroups({
   lists: ReturnType<typeof botTaskLists>
   todaySummary: BotTodaySummary
   needsYou: BotNeedsYouAggregation
+  scheduled: BotScheduledSummary
   notDoneCount: number
   extras: BotTaskExtra[]
   now: number
@@ -1074,7 +1043,7 @@ function TaskGroups({
   ]
 
   const shownActive = activeGroups.filter((group) => group.items.length > 0)
-  const isIdle = needsYou.items.length === 0 && shownActive.length === 0
+  const isIdle = needsYou.items.length === 0 && shownActive.length === 0 && scheduled.count === 0
   const emptyState = resolveBotTasksEmptyState({
     isIdle,
     notDoneCount,
@@ -1179,6 +1148,8 @@ function TaskGroups({
           ))}
         </div>
       ))}
+
+      <BotScheduledGroup bot={bot} summary={scheduled} now={now} offline={offline} />
 
       {todaySummary.headerCount > 0 && (
         <div className="kbp-grp-v" data-bot-today="">
@@ -2094,6 +2065,7 @@ function TaskRow({
   let meta: ReactNode
   let quickActs: ReactNode
   const live = status === 'running' || status === 'received'
+  const waitingLimit = isBotRequestWaitingLimit(request)
 
   if (status === 'delivered') {
     tile = <Glyph icon={CheckmarkCircle02Icon} size={15.5} />
@@ -2139,9 +2111,14 @@ function TaskRow({
     const elapsed = minutesSince(request.startedAt ?? request.createdAt, now, t)
     const summaryLine = request.summary?.split('\n')[0]?.trim() || null
     said = summaryLine
-    when = offline && syncedAt ? t('tasks.syncedAt', { time: clockTime(syncedAt) }) : elapsed
+    if (waitingLimit) tile = <Glyph icon={Clock01Icon} size={15} />
+    when = waitingLimit
+      ? t('tasks.waitingLimitAt', { time: clockTime(request.continuesAt!) })
+      : offline && syncedAt
+        ? t('tasks.syncedAt', { time: clockTime(syncedAt) })
+        : elapsed
     endNode =
-      offline && syncedAt ? (
+      waitingLimit || (offline && syncedAt) ? (
         <span>{when}</span>
       ) : (
         <>
@@ -2263,10 +2240,10 @@ function TaskRow({
   return (
     <TaskPart
       kind="session"
-      state={live ? 'running' : status === 'queued' ? 'queued' : (tileTone ?? 'ended')}
+      state={botTaskRowPartState(request, tileTone === 'done')}
       title={request.title}
       detail={said}
-      working={live && !(offline && syncedAt)}
+      working={live && !waitingLimit && !(offline && syncedAt)}
       time={when}
       project={place}
       branch={request.branch}
@@ -2532,7 +2509,8 @@ function TaskDetail({
 
   const status = request.status
   const ended = BOT_TERMINAL_STATUSES.has(status)
-  const live = status === 'running' || status === 'received'
+  const waitingLimit = isBotRequestWaitingLimit(request)
+  const live = (status === 'running' || status === 'received') && !waitingLimit
   const released = isReleasedRequest(request)
   const interruptedWaiting = isInterruptedWaitingRequest(request)
   const approvalWaiting = status === 'waiting_user' && !interruptedWaiting
@@ -2573,6 +2551,9 @@ function TaskDetail({
     stateText = t('tasks.state.running', {
       time: minutesSince(request.startedAt ?? request.createdAt, now, t),
     })
+  } else if (waitingLimit) {
+    stateTone = 'warn'
+    stateText = t('tasks.waitingLimit')
   } else if (interruptedWaiting) {
     stateTone = 'warn'
     stateText = t('tasks.interrupted')
@@ -2615,14 +2596,7 @@ function TaskDetail({
     stateText = status === 'expired' ? t('tasks.expired') : t('tasks.cancelled')
   }
 
-  const stateTime =
-    status === 'delivered' || ended
-      ? clockTime(request.endedAt ?? request.updatedAt)
-      : status === 'approval_timeout'
-        ? clockTime(request.releasedAt ?? request.updatedAt)
-        : live
-          ? clockTime(request.startedAt ?? request.createdAt)
-          : clockTime(request.updatedAt)
+  const stateTime = clockTime(botTaskDetailTimestamp(request))
 
   const minutesLeft = approvalWaiting ? approvalMinutesLeft(request, now) : null
 
@@ -2651,25 +2625,27 @@ function TaskDetail({
   if (notCarried) steps.push({ state: 'done', title: notCarried, detail: '' })
   const workingState: TimelineStep['state'] = !started
     ? 'todo'
-    : live
+    : live || waitingLimit
       ? 'run'
       : status === 'delivered'
         ? 'done'
         : status === 'waiting_user' || released
           ? 'run'
           : 'bad'
-  const workingWarn = status === 'waiting_user' || released
-  const workingDetail = interruptedWaiting
-    ? t('tasks.stepInterrupted', { time: clockTime(request.updatedAt) })
-    : approvalWaiting || released
-      ? (request.waitingTitle ?? t('tasks.steps.waitingAnswer'))
-      : sessionLost
-        ? t('tasks.stepSessionLost')
-        : status === 'failed' || status === 'cancelled' || status === 'expired'
-          ? t('tasks.stepStopped', { time: clockTime(request.endedAt ?? request.updatedAt) })
-          : awaited
-            ? t('tasks.steps.waitingFor', { title: awaited.title })
-            : who
+  const workingWarn = waitingLimit || status === 'waiting_user' || released
+  const workingDetail = waitingLimit
+    ? t('tasks.stepWaitingLimit', { time: clockTime(request.continuesAt!) })
+    : interruptedWaiting
+      ? t('tasks.stepInterrupted', { time: clockTime(request.updatedAt) })
+      : approvalWaiting || released
+        ? (request.waitingTitle ?? t('tasks.steps.waitingAnswer'))
+        : sessionLost
+          ? t('tasks.stepSessionLost')
+          : status === 'failed' || status === 'cancelled' || status === 'expired'
+            ? t('tasks.stepStopped', { time: clockTime(request.endedAt ?? request.updatedAt) })
+            : awaited
+              ? t('tasks.steps.waitingFor', { title: awaited.title })
+              : who
   steps.push({
     state: workingState,
     warn: workingWarn,

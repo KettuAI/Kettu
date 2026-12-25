@@ -5,6 +5,7 @@ import { isBotToolReceipt, type BotToolReceipt } from './bot-tools'
 import { isAgentId, type AgentId } from './agents'
 import type { CommentBatchMessage } from './artifact-comments'
 import type { PublishThemeCheckSummary } from './market-inspect'
+import type { BackgroundTaskSchedule } from './scheduled-tasks'
 import { AGENT_INBOX_LIMITS, isAgentInboxKind, type AgentInboxKind } from './agent-inbox'
 import {
   normalizeBotAvatar,
@@ -547,23 +548,7 @@ export interface SideChatSaw {
   fellBackFrom: 'claude' | 'codex' | 'fork' | null
 }
 
-/** Optional schedule or monitor metadata for timers, recurring crons, and timeout-watched commands. */
-export interface BackgroundTaskSchedule {
-  /** One-shot countdown timer, recurring cron job, or timeout-monitored command. */
-  mode: 'timer' | 'cron' | 'timeout'
-  /** When a one-shot timer or next timeout check is due, in ms since epoch. */
-  fireAt?: number
-  /** Configured duration or notification timeout in seconds. */
-  durationSeconds?: number
-  /** Standard 5-field cron expression for recurring jobs. */
-  cron?: string
-  /** Early-cancel condition for one-shot timers (`never`, `any`, or sender id). */
-  condition?: string
-  /** Whether the task is a daemon that outlives its turn. */
-  daemon?: boolean
-  /** Maximum number of triggers for a bounded recurring job. */
-  maxIterations?: number
-}
+export type { BackgroundTaskSchedule }
 
 /** 后台任务在看板上的停止能力分级。 */
 export type BackgroundTaskStopCapability = 'native' | 'process_tree' | 'ask_agent' | 'none'

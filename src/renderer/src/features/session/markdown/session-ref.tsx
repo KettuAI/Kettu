@@ -9,6 +9,7 @@ import {
 } from '@hugeicons/core-free-icons'
 import { HugeiconsIcon } from '@hugeicons/react'
 import { useTranslation } from 'react-i18next'
+import { isBotRequestWaitingLimit } from '@shared/bots'
 import { toClientHostId } from '@shared/bot-session-mentions'
 import type { IconGapProps } from '@shared/markdown-icon-link-gap'
 import {
@@ -136,6 +137,9 @@ function Mark({ mark }: { mark: ThreadRefMark }) {
 function useStateLabel(record: ThreadRefRecord, mark: ThreadRefMark): string {
   const { t } = useTranslation(['session', 'bots'])
   const { request } = record
+  if (request && isBotRequestWaitingLimit(request)) {
+    return t('bots:requestStatus.waiting_limit')
+  }
   // Delivered work that waits for a choice needs the user, whatever its own status says.
   return request && !(request.status === 'delivered' && mark === 'waiting')
     ? t(`bots:requestStatus.${request.status}`)

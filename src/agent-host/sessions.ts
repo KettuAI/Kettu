@@ -1087,9 +1087,11 @@ import { RoutineOwnerTurns } from './sessions/routine-owner-turns'
 import { WorktreeWentOnError, BotReportStallError } from './sessions/turn-errors'
 import {
   canSend,
+  computeStillRunning,
   reportsTasks,
   callsRunningOn,
   defaultCancelTaskPrompt,
+  isQuotaLimitedTurn,
 } from './sessions/agent-tasks'
 import { removedWhileStarting, routineStartCancelled } from './sessions/start-cancelled'
 import { isExternalBotSource, botMemoryOnFinish } from './sessions/bot-sessions'
@@ -2415,6 +2417,18 @@ export class SessionManager {
           Math.max(at + CONTINUE_AFTER_RESET_MS, this.now() + CONTINUE_AFTER_START_MS),
         )
       }
+    } else {
+      let dropped = false
+      for (const record of this.records.values()) {
+        if (
+          record.lastTurn?.reason === 'limit' &&
+          typeof record.lastTurn.continuesAt === 'number'
+        ) {
+          record.lastTurn = { ...record.lastTurn, continuesAt: null }
+          dropped = true
+        }
+      }
+      if (dropped) this.saveIndex()
     }
   }
 
@@ -7371,11 +7385,24 @@ export class SessionManager {
     return outcome === 'merged_kept' ? { result: 'kept', merged: true } : { result: outcome }
   }
 
+  private hasPlannedContinue(record: SessionRecord | undefined): boolean {
+    return (
+      record?.lastTurn?.reason === 'limit' &&
+      typeof record.lastTurn.continuesAt === 'number' &&
+      Number.isFinite(record.lastTurn.continuesAt)
+    )
+  }
+
   /** 返回会话当前阻止空闲释放或自动清理的持有原因（如 background/scheduled/turn）；无持有时返回 null。 */
   sessionHoldReason(sessionId: string): string | null {
     const live = this.live.get(sessionId)
-    if (!live) return null
-    return this.activeSessionHoldReason(live)
+    if (live) {
+      const reason = this.activeSessionHoldReason(live)
+      if (reason !== null) return reason
+    }
+    return this.hasPlannedContinue(live?.record ?? this.records.get(sessionId))
+      ? 'limit-continue'
+      : null
   }
 
   /** 检查目标工作树下的会话是否仍被后台任务、定时唤醒或活跃运行持有，持有期间禁止自动清理。 */
@@ -7386,11 +7413,16 @@ export class SessionManager {
     const seen = new Set<string>()
     const candidates: Live[] = []
     const primary = this.live.get(primarySessionId)
+    const primaryRecord = primary?.record ?? this.records.get(primarySessionId)
+    if (primaryRecord && this.hasPlannedContinue(primaryRecord)) {
+      return { sessionId: primaryRecord.id, reason: 'limit-continue' }
+    }
     if (primary && !primary.prepared) {
       seen.add(primary.id)
       candidates.push(primary)
     }
     for (const user of this.worktrees.worktreeUsers(worktreePath)) {
+      if (this.hasPlannedContinue(user)) return { sessionId: user.id, reason: 'limit-continue' }
       if (seen.has(user.id)) continue
       const live = this.live.get(user.id)
       if (!live || live.prepared) continue
@@ -8281,7 +8313,11 @@ export class SessionManager {
     if (record.parentId !== null) {
       throw new HostError('restricted', t('session.botWork.readOnly'))
     }
-    if (this.isWorkSessionActive(sessionId) || this.deps.botWorkHasActiveRequest?.(sessionId)) {
+    if (
+      this.isWorkSessionActive(sessionId) ||
+      this.deps.botWorkHasActiveRequest?.(sessionId) ||
+      this.hasPlannedContinue(record)
+    ) {
       throw new HostError('restricted', t('session.botWork.archiveRunning'))
     }
   }
@@ -13184,8 +13220,10 @@ export class SessionManager {
       case 'scheduled':
         live.scheduled = effect.jobs
         live.scheduledRecurring = effect.recurring ?? 0
+        this.showStillRunning(live)
         this.refreshRelease(live)
         this.syncRunningSnapshot()
+        if (this.underBot(live.id)) this.touch(live.id)
         if (effect.jobs === 0 && !live.replaying) this.idleReports.scheduleIdleCheck(live.id)
         break
       case 'waitingBackground':
@@ -22146,66 +22184,16 @@ export class SessionManager {
    * when the session is inactive or nothing runs in the background.
    */
   private stillRunning(live: Live): StillRunning | null {
-    const { status, waitingBackground } = live.thread.session
-    if (live.record.origin === 'subagent') return null
-    const idleWaiting = status === 'running' && waitingBackground === true
-    if (status !== 'ready' && status !== 'running' && status !== 'awaiting_permission') {
-      return null
-    }
-    const hasSwarm = Boolean(live.thread.session.swarm)
-    const subagents = this.workingSubagents(live).length
-    const workingSwarmMembers =
-      live.thread.session.swarm?.members.filter(
-        (member) => member.role !== 'coordinator' && member.state === 'working',
-      ).length ?? 0
-    const activeSubagents = Math.max(subagents, workingSwarmMembers)
-
-    let commands = 0
-    let monitors = 0
-    let workflows = 0
-    let scheduled = 0
-    let passiveDaemons = 0
-    for (const task of live.thread.session.background ?? []) {
-      if (task.status !== 'running') continue
-      if (task.schedule?.mode === 'timer' || task.schedule?.mode === 'cron') scheduled++
-      else if (task.kind === 'monitor') monitors++
-      else if (
-        (task.daemon === true && !task.schedule) ||
-        (hasSwarm && activeSubagents === 0 && task.kind === 'shell' && !task.schedule)
-      ) {
-        passiveDaemons++
-      } else if (task.kind === 'workflow') {
-        workflows++
-      } else {
-        commands++
-      }
-    }
-    const totalScheduled = Math.max(scheduled, live.scheduled)
-    if (commands + monitors + workflows + totalScheduled + activeSubagents === 0) {
-      if (
-        !idleWaiting &&
-        !(status === 'ready' && live.background && live.connection?.reportsBack === true)
-      ) {
-        return null
-      }
-      if (passiveDaemons > 0 || hasSwarm || live.turn?.notifiedByWait === true) {
-        return null
-      }
-      return {
-        commands: 0,
-        subagents: 0,
-        reportsBack: idleWaiting || live.connection?.reportsBack === true,
-        unnamed: true,
-      }
-    }
-    return {
-      commands,
-      subagents: activeSubagents,
-      ...(monitors > 0 ? { monitors } : {}),
-      ...(workflows > 0 ? { workflows } : {}),
-      ...(totalScheduled > 0 ? { scheduled: totalScheduled } : {}),
-      reportsBack: idleWaiting || live.connection?.reportsBack === true,
-    }
+    return computeStillRunning({
+      origin: live.record.origin,
+      session: live.thread.session,
+      workingSubagents: this.workingSubagents(live).length,
+      scheduledCount: live.scheduled,
+      backgroundRunning: live.background,
+      notifiedByWait: live.turn?.notifiedByWait === true,
+      reportsBack: live.connection?.reportsBack === true,
+      now: this.now(),
+    })
   }
 
   /** Sends the session's summary again once its running background work changed. */
@@ -36902,6 +36890,16 @@ export class SessionManager {
       throw new HostError('restricted', t('session.backgroundTaskNotStoppable', { agent }))
     }
     if (capability === 'ask_agent') {
+      if (isQuotaLimitedTurn(live.record.lastTurn, this.now())) {
+        throw new HostError(
+          'restricted',
+          t(
+            task.schedule?.survivesRestart
+              ? 'session.backgroundTaskCancelQuotaReachedPersisted'
+              : 'session.backgroundTaskCancelQuotaReached',
+          ),
+        )
+      }
       const promptText =
         connection.cancelTaskPrompt?.(live.record.acpSessionId, taskId) ??
         defaultCancelTaskPrompt(task)

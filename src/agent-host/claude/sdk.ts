@@ -120,13 +120,21 @@ export type PostModelSwitchHook = (
   options: { signal: AbortSignal },
 ) => Promise<Record<string, never>>
 
+/** One scheduled cron or wakeup entry reported by Claude Code's `Stop` hook. */
+export interface SessionCronSummary {
+  id: string
+  schedule: string
+  recurring: boolean
+  prompt: string
+}
+
 /** The session's main thread stopped at the end of a turn. */
 export interface StopHookInput {
   hook_event_name: 'Stop'
   session_id: string
   stop_hook_active: boolean
   /** The cron jobs, wakeups and `/loop`s that will wake the session later; older CLIs leave it out. */
-  session_crons?: unknown[]
+  session_crons?: SessionCronSummary[]
 }
 
 export type StopHook = (

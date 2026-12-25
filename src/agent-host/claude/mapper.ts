@@ -21,6 +21,7 @@ import { kettuGatewayCallOf } from '@shared/mcp-call'
 import { addSpeedSample, latestTime, timeRequest } from '@shared/output-speed'
 import { agentEntryBefore } from '../artifacts/entries'
 import { t } from '../i18n'
+import { ClaudeScheduledTracker } from './scheduled'
 import { isSleepToolName } from '../interruptible-wait'
 import { cacheTtlOfUsage } from '../prompt-cache'
 import {
@@ -317,6 +318,7 @@ export class ClaudeMapper {
   private readonly running = new Map<string, string>()
   private readonly tasks = new Map<string, Task>()
   private readonly taskInputs = new Map<string, Record<string, unknown>>()
+  readonly scheduled = new ClaudeScheduledTracker()
   /** The commands and monitors the agent left running and those that ended since, oldest first. */
   private readonly background = new Map<string, BackgroundTaskView>()
   /**
@@ -1149,6 +1151,7 @@ export class ClaudeMapper {
       return out
     }
     const existingId = findActiveToolEntryId(ctx, block.tool_use_id)
+    this.scheduled.applyBlock(ctx, out, block, tool, structured, existingId, this.background)
     if (!ctx.replaying && isSleepToolName(name)) {
       const waitId =
         existingId ?? findToolEntryId(ctx, block.tool_use_id) ?? `t:${block.tool_use_id}`
@@ -2217,7 +2220,7 @@ export class ClaudeMapper {
   }
 
   /** The list as the host shows it: every running task and the latest ones that ended. */
-  private backgroundDelivery(): Delivery[] {
+  backgroundDelivery(): Delivery[] {
     // Tasks that ended in the same millisecond drop the one that started first.
     const ended = [...this.background.values()]
       .map((task, index) => ({ task, index }))
@@ -2227,7 +2230,7 @@ export class ClaudeMapper {
       this.background.delete(task.id)
       this.inferredEnded.delete(task.id)
     }
-    const tasks = [...this.background.values()].map((task) => ({ ...task }))
+    const tasks = this.scheduled.mergeTasks(this.background)
     return [
       {
         sessionId: this.sessionId,
@@ -2257,7 +2260,8 @@ export class ClaudeMapper {
           },
         ]
       : []
-    if (this.background.size === 0) return work
+    const hadScheduled = this.scheduled.clear()
+    if (this.background.size === 0 && !hadScheduled) return work
     this.background.clear()
     return [...this.backgroundDelivery(), ...work]
   }
