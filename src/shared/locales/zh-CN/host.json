@@ -69,6 +69,7 @@
     "attachmentUnreadable": "Kettu 无法读取 {{name}}。",
     "attachmentDenied": "Kettu 没有读取 {{name}} 的权限。",
     "otherConfigFolder": "这个会话是在配置目录 {{path}} 下开始的，它的智能体已不再使用这个目录，所以无法在这里继续。",
+    "agyLoadFallbackFailed": "{{agent}} 无法恢复这个会话，自动通过 session/load 重新加载也失败了：{{reason}}",
     "topLevelOnly": "只有顶层会话可以置顶",
     "cannotArchive": "这个会话不能单独归档",
     "archived": "这个会话已归档",

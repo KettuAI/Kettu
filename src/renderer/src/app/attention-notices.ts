@@ -14,12 +14,13 @@ import {
 } from '@shared/attention-toast'
 import { botChatOfSession, botSessionTitle } from '@shared/bots'
 import type { Locale } from '@shared/locale'
+import { sessionKey } from '@shared/session-keys'
 import { dismissToast, eventToast } from '@renderer/components/ui/toast'
 import { openBotChat } from '@renderer/features/bots/open-bot-chat'
 import { noticeOfReminder } from '@renderer/features/reminders/notices'
 import { currentLocale, i18n } from '@renderer/lib/i18n'
 import { shownBotChatSession, useBotsStore } from '@renderer/stores/bots'
-import { sessionTitle, useSessionsStore } from '@renderer/stores/sessions'
+import { hostOfSession, sessionTitle, useSessionsStore } from '@renderer/stores/sessions'
 import { useSettingsStore } from '@renderer/stores/settings'
 import { taskGone } from '@renderer/stores/task-absence'
 import { useTasksStore } from '@renderer/stores/tasks'
@@ -87,16 +88,29 @@ export function buildAttentionToastContent(
   }
 }
 
+function resolveNoticeSessionId(sessionId: string, hostId?: string): string {
+  const byId = useSessionsStore.getState().byId
+  if (!hostId) return sessionId
+  const scoped = sessionKey(hostId, sessionId)
+  if (byId[scoped]) return scoped
+  const bare = byId[sessionId]
+  return bare && hostOfSession(bare) === hostId ? sessionId : scoped
+}
+
 function isNoticeVisible(notice: AttentionNotice): boolean {
   const view = useViewStore.getState()
   if (isTaskAttentionNotice(notice)) {
     if (shownTaskId(view) === notice.taskId) return true
-    if (notice.sessionId && shownLayoutSessions(view).includes(notice.sessionId)) return true
+    if (notice.sessionId) {
+      const sid = resolveNoticeSessionId(notice.sessionId, notice.hostId)
+      if (shownLayoutSessions(view).includes(sid)) return true
+    }
     return false
   }
-  if (shownLayoutSessions(view).includes(notice.sessionId)) return true
+  const sid = resolveNoticeSessionId(notice.sessionId, notice.hostId)
+  if (shownLayoutSessions(view).includes(sid)) return true
   const activeBotId = shownBotId(view)
-  return Boolean(activeBotId && shownBotChatSession(activeBotId) === notice.sessionId)
+  return Boolean(activeBotId && shownBotChatSession(activeBotId) === sid)
 }
 
 function openNoticeTarget(notice: AttentionNotice): boolean {
@@ -106,7 +120,8 @@ function openNoticeTarget(notice: AttentionNotice): boolean {
     openTask(command.taskId)
     return true
   }
-  const summary = useSessionsStore.getState().byId[command.sessionId]
+  const sid = resolveNoticeSessionId(command.sessionId, command.hostId)
+  const summary = useSessionsStore.getState().byId[sid]
   if (!summary) return false
   if (summary.origin === 'bot_main' && !summary.archivedAt && summary.bot) {
     openBotChat(summary.bot.botId, summary.id)
@@ -152,7 +167,11 @@ const controller = createAttentionToastController({
 
 export function noticeOf(notice: AttentionNotice): void {
   if (!isTaskAttentionNotice(notice) && notice.reminder) {
-    noticeOfReminder(notice, notice.sessionId, notice.reminder)
+    noticeOfReminder(
+      notice,
+      resolveNoticeSessionId(notice.sessionId, notice.hostId),
+      notice.reminder,
+    )
     return
   }
   controller.push(notice)
@@ -170,7 +189,8 @@ function titleOf(notice: AttentionNotice): string {
       tasks.summaries[notice.taskId]?.title ?? tasks.views[notice.taskId]?.title ?? notice.title
     return raw.replace(/\s+/g, ' ').trim() || notice.title.replace(/\s+/g, ' ').trim()
   }
-  const summary = useSessionsStore.getState().byId[notice.sessionId]
+  const summary =
+    useSessionsStore.getState().byId[resolveNoticeSessionId(notice.sessionId, notice.hostId)]
   const bot = summary?.bot ? useBotsStore.getState().byId[summary.bot.botId] : undefined
   // A Bot's chat reads as the chat strip names it, "Dev · Main chat"; work sessions keep theirs.
   const chat = bot && summary ? botChatOfSession(bot, summary.id) : null

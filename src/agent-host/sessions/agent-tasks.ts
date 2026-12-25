@@ -12,6 +12,7 @@ export interface StillRunningInput {
   session: SessionView
   workingSubagents: number
   scheduledCount: number
+  backgroundRunning: boolean
   notifiedByWait: boolean
   reportsBack: boolean
   now: number
@@ -54,11 +55,18 @@ export function computeStillRunning(input: StillRunningInput): StillRunning | nu
   const totalScheduled = Math.max(scheduled, input.scheduledCount)
   const nextScheduledAt = totalScheduled > 0 ? earliestScheduledFireAt(background, input.now) : null
   if (commands + monitors + workflows + totalScheduled + activeSubagents === 0) {
-    if (!idleWaiting) return null
+    if (!idleWaiting && !(status === 'ready' && input.backgroundRunning && input.reportsBack)) {
+      return null
+    }
     if (passiveDaemons > 0 || hasSwarm || input.notifiedByWait) {
       return null
     }
-    return { commands: 0, subagents: 0, reportsBack: true, unnamed: true }
+    return {
+      commands: 0,
+      subagents: 0,
+      reportsBack: idleWaiting || input.reportsBack,
+      unnamed: true,
+    }
   }
   return {
     commands,

@@ -37,6 +37,7 @@ const toastMock = vi.fn()
 const attachmentHosts = new Map<string, string>()
 const terminalHosts = new Map<string, string>()
 const sessionHosts = new Map<string, string>()
+let pairedRemoteHostsActive = false
 const taskHosts = new Map<string, string>()
 const ownBots = new Set<string>()
 const remoteBotHosts = new Map<string, Set<string>>()
@@ -104,8 +105,31 @@ vi.mock('@renderer/lib/host', () => ({
   artifactHost: () => null,
   learnArtifactHost: () => {},
   sessionHost: (id: string) => sessionHosts.get(id) ?? null,
+  resolveSessionHost: (id: string) => {
+    if (sessionHosts.has(id)) return sessionHosts.get(id)!
+    return pairedRemoteHostsActive ? undefined : null
+  },
+  probeLocalSessionSummary: async (id: string) => {
+    const res = (await hostAtMock(null, 'sessions.summary', { sessionId: id })) as {
+      summary?: SessionSummary | null
+    } | null
+    return res?.summary ?? null
+  },
+  probeLocalSession: async (id: string) => {
+    const res = (await hostAtMock(null, 'sessions.summary', { sessionId: id })) as {
+      summary?: SessionSummary | null
+    } | null
+    return Boolean(res?.summary)
+  },
+  markSessionLocal: (id: string) => {
+    sessionHosts.delete(id)
+  },
+  sessionHostUnknownError: () =>
+    new Error('Could not determine which computer this session belongs to.'),
   learnSessionHosts: () => {},
-  forgetSessionHost: (id: string) => sessionHosts.delete(id),
+  forgetSessionHost: (id: string, hostId?: string | null) => {
+    if (hostId === undefined || sessionHosts.get(id) === hostId) sessionHosts.delete(id)
+  },
   routineHost: (id: string) => mockHostOfBotKey(id),
   learnAgentInboxHost: () => {},
   botHost: (id: string) => mockBotHost(id),
@@ -307,6 +331,7 @@ describe('renderer store async synchronization races', { timeout: 20_000 }, () =
     attachmentHosts.clear()
     terminalHosts.clear()
     sessionHosts.clear()
+    pairedRemoteHostsActive = false
     taskHosts.clear()
     ownBots.clear()
     remoteBotHosts.clear()
@@ -10259,6 +10284,48 @@ describe('renderer store async synchronization races', { timeout: 20_000 }, () =
       ).toEqual({ status: 'found', summary: restored })
       expect(calls).toBe(2)
       expect(sessionsMod.useSessionsStore.getState().byId['gone-1']).toEqual(restored)
+    })
+
+    it('probes local read-only when session host is unknown in multi-host mode and rejects if absent (#11158)', async () => {
+      const archivedMod = await import('./archived-sessions')
+      const sessionsMod = await import('./sessions')
+      pairedRemoteHostsActive = true
+      const calls: Array<{ hostId: string | null; method: string; params: unknown }> = []
+      const localWorkflowStep = makeHydratedSummary('local-workflow-step', {
+        projectPath: '/local/proj',
+      })
+      hostAtMock.mockImplementation((hostId: string | null, method: string, params?: unknown) => {
+        calls.push({ hostId, method, params })
+        const sid = (params as { sessionId?: string } | undefined)?.sessionId
+        if (hostId === null && method === 'sessions.summary' && sid === localWorkflowStep.id) {
+          return Promise.resolve({ summary: localWorkflowStep, related: [] })
+        }
+        return Promise.resolve({ summary: null })
+      })
+
+      // Unknown bare ID absent from local: one read-only local summary probe, then host_unknown.
+      const res = await archivedMod.hydrateSessionSummaryResult('unknown-bare-id', undefined, {
+        includeFamily: true,
+      })
+      expect(res.status).toBe('error')
+      if (res.status === 'error') expect(res.code).toBe('host_unknown')
+      expect(calls).toEqual([
+        { hostId: null, method: 'sessions.summary', params: { sessionId: 'unknown-bare-id' } },
+      ])
+
+      // Unknown bare ID present on local (e.g. workflow step not in initial list): probes local
+      // read-only, learns it, and hydrates cleanly.
+      calls.length = 0
+      const found = await archivedMod.hydrateSessionSummaryResult(localWorkflowStep.id, undefined, {
+        includeFamily: true,
+      })
+      expect(found).toEqual({ status: 'found', summary: localWorkflowStep })
+      expect(sessionsMod.useSessionsStore.getState().byId[localWorkflowStep.id]).toEqual(
+        localWorkflowStep,
+      )
+      expect(
+        calls.every((call) => call.hostId === null && call.method === 'sessions.summary'),
+      ).toBe(true)
     })
 
     it('distinguishes offline remote hosts from legacy online hosts without archived-sessions-lazy', async () => {

@@ -301,7 +301,7 @@ added to NO_PROXY so the daemon connects to your relay directly.
 
 Subcommands:
   status                       Show active mode, redacted proxy URL and effective NO_PROXY (default)
-  set <url>                    Set a custom proxy URL (http://, https://, socks5://, etc.)
+  set <url>                    Set a custom proxy URL (http://, https://, socks://, or socks5://)
   set --mode <mode>            Set proxy mode explicitly: custom (requires <url>), environment, or off
   clear                        Reset proxy mode to environment and clear any custom proxy URL
   off                          Disable proxy completely (ignore environment proxy variables)

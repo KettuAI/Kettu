@@ -9,7 +9,7 @@ import type { BotRequest } from './bots'
 import type { HostConnection } from './remote/hosts'
 import {
   pickProjectNavigationSession,
-  resolveExistingSessionTarget,
+  resolveExistingSessionTargetMatch,
   resolveRegisteredProjectTarget,
 } from './deep-links'
 
@@ -21,6 +21,7 @@ export const DEEP_LINK_REMOTE_TIMEOUT_MS = 15_000
 
 export type DeepLinkFailureReason =
   | 'session_not_found'
+  | 'session_ambiguous'
   | 'artifact_not_found'
   | 'request_not_found'
   | 'project_not_found'
@@ -467,7 +468,7 @@ export function createDeepLinkNavigationCoordinator<
     timedOut: boolean,
   ): DeepLinkResolution<S, P, A, R> | 'wait' => {
     const hostId = targetHostId(command.hostId)
-    const found = resolveExistingSessionTarget(
+    const match = resolveExistingSessionTargetMatch(
       snapshot.sessionsById,
       {
         sessionId: command.sessionId,
@@ -475,11 +476,14 @@ export function createDeepLinkNavigationCoordinator<
       },
       options.sessionHostOf,
     )
-    if (found) {
-      return { kind: 'open-session', summary: found, entryId: command.entryId ?? null }
+    if (match.status === 'found') {
+      return { kind: 'open-session', summary: match.session, entryId: command.entryId ?? null }
+    }
+    const notify = Boolean(command.fromDeepLink)
+    if (match.status === 'ambiguous') {
+      return { kind: 'failed', reason: 'session_ambiguous', notify }
     }
 
-    const notify = Boolean(command.fromDeepLink)
     if (timedOut) {
       return { kind: 'failed', reason: 'timed_out', notify }
     }

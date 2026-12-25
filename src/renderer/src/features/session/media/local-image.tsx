@@ -64,6 +64,7 @@ export function LocalImage({
       : null
   return (
     <span
+      data-local-image=""
       style={widthLimits ? { width: `min(${widthLimits.join(', ')})` } : undefined}
       className="mr-1.5 inline-flex max-w-[min(100%,600px)] flex-col align-top"
     >

@@ -183,7 +183,6 @@ import { guardMainNavigation } from '@renderer/stores/unsaved-guard'
 import {
   botPanel,
   closeBotManage,
-  openBotEditor,
   openBotManage,
   setBotPagePanel,
   toggleTerminal,
@@ -204,6 +203,7 @@ import { BotWorkNow } from './bot-work-now'
 import { BotWorkRecord } from './bot-work-record'
 import { useBotOpenWork } from './use-bot-open-work'
 import { BotLockedComposer, BotStateBanner } from './bot-state-banner'
+import { BotUnavailable } from './bot-unavailable'
 import { ExternalColumn } from './external/column'
 import { ExternalComposer, ExternalNewChat } from './external/composer'
 import { ExternalStateBanner } from './external/state-banner'
@@ -256,6 +256,10 @@ export default function BotWorkbench({ botId }: { botId: string }) {
   const refreshTargets = useBotsStore((s) => s.refreshTargets)
   const listWorkspace = useBotsStore((s) => s.listWorkspace)
   const loadMemoryProposals = useBotsStore((s) => s.loadMemoryProposals)
+  const botsLoaded = useBotsStore((s) => s.loaded)
+  const loadBots = useBotsStore((s) => s.load)
+  const hostsLoaded = useHostsStore((s) => s.status !== null)
+  const [retryingBot, setRetryingBot] = useState(false)
   const shownChatId = useBotsStore((s) => s.chatShown?.[botId] ?? null)
   const chats = useMemo(() => (bot ? botChats(bot) : []), [bot])
   const openChats = useMemo(() => chats.filter((chat) => !chat.archived), [chats])
@@ -288,6 +292,18 @@ export default function BotWorkbench({ botId }: { botId: string }) {
     }) ?? backupHostId
   const home = useOtherHost(homeHostId)
   const offline = Boolean(home && isAway(home.connection)) || Boolean(!liveBot && backupBot)
+  const hostLoading = useBotsStore((s) => {
+    if (homeHostId === null) return false
+    if (homeHostId in s.loadingHosts) return true
+    if (!hostsLoaded) return true
+    return (
+      Boolean(home) && !offline && !(homeHostId in s.loadedHosts) && !(homeHostId in s.remoteErrors)
+    )
+  })
+  const handleRetryBot = useCallback(() => {
+    setRetryingBot(true)
+    void loadBots(homeHostId).finally(() => setRetryingBot(false))
+  }, [homeHostId, loadBots])
   const localName = useLocalHostLabel(t('thisComputer'))
   const selfName = useHostsStore((s) => s.status?.self.name?.trim() || null)
   const webHostName = useWebHostStore((s) => s.host?.name?.trim() || null)
@@ -655,18 +671,15 @@ export default function BotWorkbench({ botId }: { botId: string }) {
 
   if (!bot || !chat) {
     return (
-      <div
-        data-kettu-region="bot"
-        className={cn(
-          'flex h-full flex-col items-center justify-center gap-3 p-6 text-center',
-          SHEET,
-        )}
-      >
-        <p className="text-small text-secondary">{t('sidebar.empty')}</p>
-        <Button type="button" size="sm" onClick={() => openBotEditor(null)}>
-          {t('newBot')}
-        </Button>
-      </div>
+      <BotUnavailable
+        hostId={homeHostId}
+        hostName={homeHostId !== null ? (home?.name ?? backupBot?.homeHostName ?? null) : hostName}
+        offline={offline}
+        hostLoading={hostLoading}
+        botsLoaded={botsLoaded}
+        retrying={retryingBot}
+        onRetry={handleRetryBot}
+      />
     )
   }
 

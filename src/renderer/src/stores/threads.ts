@@ -61,6 +61,7 @@ import {
   type ThreadFlushMode,
 } from './frame-batch'
 import { useSessionsStore } from './sessions'
+import { reconcilePendingSwitch } from './agent-switch'
 import {
   KEEP_OBSERVED_DESKTOP,
   KEEP_OBSERVED_WEB,
@@ -594,6 +595,7 @@ function receiveSnapshot(
     writingStalled,
     clockOffset: clockOffsetOf(snapshot),
   })
+  reconcilePendingSwitch(sessionId, state.session)
   // The snapshot does not say which tools finished since this window last followed the thread.
   const advanced = seq > (previous?.seq ?? 0) || previous?.epoch !== snapshot.epoch
   if (previous?.state ? advanced : isTurnRunning(state.session)) {
@@ -827,6 +829,7 @@ function flush(mode: ThreadFlushMode = 'all'): void {
       }
       noteMediaChanges(batch.sessionId, prevState, state, batch.patches)
       cleanupSettledCardDrafts(batch.sessionId, prevState, state, batch.patches, resets)
+      reconcilePendingSwitch(batch.sessionId, state.session)
     } catch (error) {
       if (!(error instanceof UnknownEntryError)) console.error(error)
       refetch.add(batch.sessionId)

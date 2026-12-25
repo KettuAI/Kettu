@@ -58,6 +58,7 @@
   "errors": {
     "hostRestarted": "Kettu 的后台进程已重启，请重试。",
     "hostOffline": "这台电脑没有连上，等它回来后再试。",
+    "hostUnknown": "无法确定这个会话属于哪台电脑。",
     "hostTimeout": "Kettu 没有及时得到响应，请重试。",
     "sendUnsure": "Kettu 没有及时得到响应，还不确定消息有没有送达。",
     "terminalNotAllowed": "这台电脑不允许设备使用它的终端。",
@@ -168,6 +169,7 @@
   },
   "deepLink": {
     "sessionNotFound": "未在 Kettu 中找到该会话。",
+    "sessionAmbiguous": "多台电脑上都存在该 ID 的会话，请在链接中指定电脑。",
     "artifactNotFound": "未在 Kettu 中找到该产物。",
     "requestNotFound": "未在 Kettu 中找到该请求。",
     "projectNotFound": "该项目尚未在 Kettu 中注册。",

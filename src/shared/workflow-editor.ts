@@ -298,6 +298,37 @@ export function isWorkflowDraftDirty(currentYaml: string, baselineYaml: string):
 }
 
 /**
+ * Combines client AST validation problems with host-reported problems without double-counting
+ * equivalent issues on the same field path (for example when client and host report the same
+ * empty-steps or missing-field problem with different wording). Distinct server-only problems
+ * on other paths are preserved.
+ */
+export function mergeWorkflowProblems(
+  localProblems: readonly WorkflowProblem[],
+  serverProblems: readonly WorkflowProblem[],
+): readonly WorkflowProblem[] {
+  if (serverProblems.length === 0) return localProblems
+  if (localProblems.length === 0) return serverProblems
+  const localPaths = new Set<string>()
+  const seenExact = new Set<string>()
+  for (const problem of localProblems) {
+    const at = problem.at.trim()
+    if (at) localPaths.add(at)
+    seenExact.add(`${at}\0${problem.message.trim()}`)
+  }
+  const merged: WorkflowProblem[] = [...localProblems]
+  for (const problem of serverProblems) {
+    const at = problem.at.trim()
+    const key = `${at}\0${problem.message.trim()}`
+    if (seenExact.has(key)) continue
+    if (at && localPaths.has(at)) continue
+    seenExact.add(key)
+    merged.push(problem)
+  }
+  return merged
+}
+
+/**
  * Resolves the blocking YAML validation reason shown in the shared unsaved-changes prompt
  * (disabling Save while keeping all three buttons visible).
  */

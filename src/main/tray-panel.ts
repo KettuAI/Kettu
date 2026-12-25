@@ -15,6 +15,7 @@ import {
   type TrayWidgetItem,
 } from '@shared/tray'
 import { limitBroadcasts, sendCommand } from './events'
+import type { IslandTarget } from './island/bridge'
 import { liveContents } from './live-contents'
 import { createLogger } from './log'
 import { loadRenderer, rendererPage } from './renderer'
@@ -62,7 +63,8 @@ export function panelHeight(value: unknown): number | null {
 }
 
 /** Where main sends the user: the panel's targets, and a session, as the island opens one. */
-export type OpenTarget = TrayTarget | { kind: 'session'; sessionId: string; entryId?: string }
+export type OpenTarget =
+  TrayTarget | { kind: 'session'; sessionId: string; hostId?: string; entryId?: string }
 
 const PAGE_COMMANDS = {
   usage: 'open-usage',
@@ -106,9 +108,39 @@ export function openTrayTarget(target: OpenTarget): void {
       sendCommand({
         kind: 'open-session',
         sessionId: target.sessionId,
+        ...(target.hostId !== undefined ? { hostId: target.hostId } : {}),
         ...(target.entryId !== undefined ? { entryId: target.entryId } : {}),
       })
   }
+}
+
+/** Brings the main window forward for a Dynamic Island click, preserving the target's host scope. */
+export function openIslandTarget(target: IslandTarget | null): void {
+  if (target?.kind === 'task') {
+    sendCommand({ kind: 'open-task', taskId: target.taskId })
+    return
+  }
+  if (target?.kind === 'overview-request') {
+    sendCommand({
+      kind: 'open-overview-request',
+      sessionId: target.sessionId,
+      hostId: target.hostKey === 'local' ? 'self' : target.hostKey,
+      entryId: target.entryId,
+    })
+    return
+  }
+  openTrayTarget(
+    target === null
+      ? { kind: 'app' }
+      : target.kind === 'new-session'
+        ? { kind: 'new-session' }
+        : {
+            kind: 'session',
+            sessionId: target.sessionId,
+            hostId: target.hostKey === 'local' ? 'self' : target.hostKey,
+            ...(target.entryId !== undefined ? { entryId: target.entryId } : {}),
+          },
+  )
 }
 
 export interface TrayPanelDeps {
@@ -171,7 +203,13 @@ export class TrayPanel {
       liveContents(window)?.send('tray:hidden', null)
       this.closing = setTimeout(() => {
         this.closing = null
-        if (!this.shown) this.alive()?.destroy()
+        if (!this.shown) {
+          const stale = this.alive()
+          if (stale) {
+            this.window = null
+            stale.destroy()
+          }
+        }
       }, KEEP_AFTER_HIDE_MS)
     }
     this.deps.onHidden?.()
@@ -252,6 +290,8 @@ export class TrayPanel {
     let window = this.alive()
     // A page that is gone, or that let the last opening run out, makes way for a fresh one.
     if (window && (this.failed || !liveContents(window))) {
+      // Detach before destroying so the synchronous `closed` event ignores the stale window.
+      this.window = null
       window.destroy()
       window = null
     }
@@ -343,7 +383,9 @@ export class TrayPanel {
     window.webContents.on('will-navigate', (event, url) => {
       if (rendererPage(url) !== 'tray') event.preventDefault()
     })
-    window.webContents.on('render-process-gone', () => window.destroy())
+    window.webContents.on('render-process-gone', () => {
+      if (!window.isDestroyed()) window.destroy()
+    })
     window.webContents.on('did-fail-load', (_event, code, description) =>
       log.error(`The panel did not load: ${code} ${description}`),
     )

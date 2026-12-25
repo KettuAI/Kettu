@@ -103,11 +103,12 @@ export class PluginManager {
     return this.active(pluginId).hook(name, payload, deadline)
   }
 
-  /** Unloads the plugin; it stays known, with its crashes. */
-  deactivate(pluginId: string): void {
+  /** Unloads the plugin; with `forget`, also drops its disabled state and crash history. */
+  deactivate(pluginId: string, forget = false): void {
     const entry = this.entries.get(pluginId)
     if (!entry) return
     this.unload(entry)
+    if (forget) this.entries.delete(pluginId)
     this.changed()
   }
 

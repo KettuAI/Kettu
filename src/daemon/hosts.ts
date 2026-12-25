@@ -556,6 +556,7 @@ export class Hosts {
       stoppedType: 'host:stopped',
       renewingType: 'host:renewing',
       slowStartType: 'host:slow-start',
+      progressType: 'host:startup-progress',
       stuckType: 'host:stuck',
       onReady: () => {
         if (this.logLevel) this.agent.post({ type: 'host:log-level', ...this.logLevel })

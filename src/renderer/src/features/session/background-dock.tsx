@@ -174,6 +174,7 @@ function StopButton({
   title,
   name,
   icon,
+  stops,
   busy,
   disabled,
   onClick,
@@ -182,6 +183,8 @@ function StopButton({
   title: string
   name?: string
   icon: typeof StopIcon
+  /** Ends the work itself, in the red of every other stop; a request or a dead end stays gray. */
+  stops?: boolean
   busy?: boolean
   disabled?: boolean
   onClick?: () => void
@@ -189,7 +192,7 @@ function StopButton({
   const button = (
     <button
       type="button"
-      className="ks-tray-btn ks-tray-btn--quiet"
+      className={`ks-tray-btn ks-tray-btn--${stops ? 'danger' : 'quiet'}`}
       title={title}
       aria-label={name}
       disabled={disabled || busy}
@@ -245,6 +248,7 @@ function TaskItem({ task, ...props }: ItemProps & { task: BackgroundTaskView }) 
           title: task.title,
         })}
         icon={StopIcon}
+        stops
         busy={stopping}
         onClick={stop}
       />
@@ -343,6 +347,7 @@ function AgentItem({ child, ...props }: ItemProps & { child: SessionSummary }) {
             title={tBoard('actions.stopTitle', { title })}
             name={tBoard('actions.stopTitle', { title })}
             icon={StopIcon}
+            stops
             busy={stopping}
             onClick={stop}
           />

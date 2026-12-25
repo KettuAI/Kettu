@@ -30,14 +30,44 @@ const local = (name: string) => name.slice(name.indexOf(':') + 1)
 export function parseXml(source: string): XmlNode | null {
   const root: XmlNode = { name: '#root', attrs: {}, children: [], text: '' }
   const stack: XmlNode[] = [root]
-  const tag = /<(\/?)([A-Za-z_][\w.:-]*)((?:\s+[^\s=/>]+\s*=\s*(?:"[^"]*"|'[^']*'))*)\s*(\/?)>/g
+  const tag = /<(\/?)([A-Za-z_][\w.:-]*)((?:\s+[^\s=/>]+\s*=\s*(?:"[^"]*"|'[^']*'))*)\s*(\/?)>/y
   const attr = /([^\s=/>]+)\s*=\s*(?:"([^"]*)"|'([^']*)')/g
-  const text = source.replace(/<\?[\s\S]*?\?>|<!--[\s\S]*?-->/g, '')
-  let last = 0
-  for (const match of text.matchAll(tag)) {
+  let pos = 0
+  while (pos < source.length) {
+    const lt = source.indexOf('<', pos)
     const top = stack[stack.length - 1]!
-    top.text += unescapeXml(text.slice(last, match.index))
-    last = match.index + match[0].length
+    if (lt === -1) {
+      top.text += unescapeXml(source.slice(pos))
+      break
+    }
+    if (lt > pos) top.text += unescapeXml(source.slice(pos, lt))
+    if (source.startsWith('<![CDATA[', lt)) {
+      const end = source.indexOf(']]>', lt + 9)
+      if (end === -1) break
+      top.text += source.slice(lt + 9, end)
+      pos = end + 3
+      continue
+    }
+    if (source.startsWith('<!--', lt)) {
+      const end = source.indexOf('-->', lt + 4)
+      if (end === -1) break
+      pos = end + 3
+      continue
+    }
+    if (source.startsWith('<?', lt)) {
+      const end = source.indexOf('?>', lt + 2)
+      if (end === -1) break
+      pos = end + 2
+      continue
+    }
+    tag.lastIndex = lt
+    const match = tag.exec(source)
+    if (!match) {
+      top.text += '<'
+      pos = lt + 1
+      continue
+    }
+    pos = tag.lastIndex
     const [, closing, name, attrs, selfClosing] = match
     if (closing) {
       if (stack.length > 1 && stack[stack.length - 1]!.name === local(name!)) stack.pop()

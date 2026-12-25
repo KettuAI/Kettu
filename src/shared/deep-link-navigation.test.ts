@@ -1041,4 +1041,55 @@ describe('createDeepLinkNavigationCoordinator', () => {
       notify: true,
     })
   })
+
+  it('reports session_ambiguous when two paired hosts hold the same sessionId and hostId is omitted', () => {
+    const shared = 'shared-uuid-dup'
+    const sA = makeSession(`kettu-host:${HOST_A}:${shared}`, `kettu-host:${HOST_A}:/srv/a`)
+    const sB = makeSession(`kettu-host:${HOST_B}:${shared}`, `kettu-host:${HOST_B}:/srv/b`)
+    const resolutions: unknown[] = []
+    const hydrateSession = vi.fn()
+
+    const coordinator = createDeepLinkNavigationCoordinator({
+      getSnapshot: () => ({
+        sessionsById: { [sA.id]: sA, [sB.id]: sB },
+        sessionsLoaded: true,
+        sessionsError: null,
+        projects: [],
+        projectsLoaded: true,
+        projectsError: null,
+        localHostFailed: false,
+        remoteHostsDisabled: false,
+        remoteHosts: [
+          { id: HOST_A, connection: { state: 'online' } },
+          { id: HOST_B, connection: { state: 'online' } },
+        ],
+        remoteHostsKeyFailed: false,
+        isRemoteHostListed: () => true,
+        isRemoteHostListsFailed: () => false,
+        canHydrateSession: () => true,
+      }),
+      projectPathHelpers: hostHelpers,
+      sessionHostOf: (s) => hostHelpers.hostOfPath(s.projectPath),
+      hydrateSession,
+      onResolve: (resolution) => resolutions.push(resolution),
+    })
+
+    // Without hostId -> ambiguous, must NOT silently query local or guess a host.
+    coordinator.submit({ kind: 'open-session', sessionId: shared, fromDeepLink: true })
+    expect(resolutions.at(-1)).toEqual({
+      kind: 'failed',
+      reason: 'session_ambiguous',
+      notify: true,
+    })
+    expect(hydrateSession).not.toHaveBeenCalled()
+
+    // With explicit hostId -> opens exact matching host's session.
+    coordinator.submit({
+      kind: 'open-session',
+      sessionId: shared,
+      hostId: HOST_B,
+      fromDeepLink: true,
+    })
+    expect(resolutions.at(-1)).toEqual({ kind: 'open-session', summary: sB, entryId: null })
+  })
 })

@@ -1802,6 +1802,11 @@
   "view": {
     "couldntOpen": "无法打开此会话",
     "hostSilent": "智能体后台进程没有响应。",
+    "sessionNotFound": "找不到此会话",
+    "sessionNotFoundOnHost": "在 {{host}} 上找不到此会话。它可能已被删除，或该电脑仍在同步中。",
+    "sessionNotFoundBody": "找不到此会话。它可能已被删除，或所属电脑仍在同步中。",
+    "hostUnknownTitle": "无法确定此会话属于哪台电脑",
+    "hostUnknownBody": "为避免打开错误的会话，Kettu 不会悄悄回退到本机。请确认配对电脑已连接后重试。",
     "stopped": "{{agent}} 已停止",
     "couldNotContinue": "{{agent}} 无法继续此会话。",
     "signInToContinue": "登录 {{agent}} 以继续",

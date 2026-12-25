@@ -450,9 +450,25 @@ export type BotTargetAccessOutcome =
     }
   | { decision: 'decline' | 'expired' | 'ended' }
 
-/** How far a Bot may go in a granted project, folder or computer, lowest first. */
-export const BOT_GRANT_LEVELS = ['read', 'write', 'commands', 'full'] as const
-export type BotGrantLevel = (typeof BOT_GRANT_LEVELS)[number]
+import {
+  BOT_GRANT_LEVELS,
+  BOT_SSH_GRANT_LEVELS,
+  isBotGrant,
+  isBotGrantLevel,
+  isBotSshGrantLevel,
+  type BotGrantLevel,
+  type BotSshGrantLevel,
+} from './bot-grant-schema'
+
+export {
+  BOT_GRANT_LEVELS,
+  BOT_SSH_GRANT_LEVELS,
+  isBotGrant,
+  isBotGrantLevel,
+  isBotSshGrantLevel,
+  type BotGrantLevel,
+  type BotSshGrantLevel,
+}
 
 /**
  * The two ways a project, folder or computer is granted: Read (look, search, answer; change
@@ -474,10 +490,6 @@ export function botLevelOfAccess(access: BotAccess): BotGrantLevel {
 export function upgradeBotGrantLevel(level: BotGrantLevel): BotGrantLevel {
   return botLevelOfAccess(botAccessOfLevel(level))
 }
-
-/** How far a Bot may go on a granted Kettu-managed SSH server. */
-export const BOT_SSH_GRANT_LEVELS = ['read', 'exec'] as const
-export type BotSshGrantLevel = (typeof BOT_SSH_GRANT_LEVELS)[number]
 
 export const BOT_MAX_GRANTS = 200
 
@@ -3332,86 +3344,6 @@ export function isBotTargetAccessOutcome(value: unknown): value is BotTargetAcce
     )
   }
   return false
-}
-
-export function isBotGrantLevel(value: unknown): value is BotGrantLevel {
-  return (BOT_GRANT_LEVELS as readonly unknown[]).includes(value)
-}
-
-export function isBotSshGrantLevel(value: unknown): value is BotSshGrantLevel {
-  return (BOT_SSH_GRANT_LEVELS as readonly unknown[]).includes(value)
-}
-
-const GRANT_KEYS: Record<BotGrant['kind'], ReadonlySet<string>> = {
-  project: new Set(['kind', 'hostId', 'hostName', 'path', 'name', 'level']),
-  folder: new Set(['kind', 'hostId', 'hostName', 'path', 'name', 'level']),
-  computer: new Set(['kind', 'hostId', 'hostName', 'level']),
-  ssh: new Set(['kind', 'serverId', 'name', 'level']),
-  mcp_tool: new Set(['kind', 'server', 'tool', 'grantedAt']),
-}
-
-/** Valid concrete MCP server or tool identifier: non-empty, no whitespace, wildcards, or control characters. */
-const BOT_MCP_IDENTIFIER_RE = /^[^\s*?,;]+$/
-
-function isValidBotMcpIdentifier(value: string): boolean {
-  if (!BOT_MCP_IDENTIFIER_RE.test(value)) return false
-  for (let i = 0; i < value.length; i++) {
-    const code = value.charCodeAt(i)
-    if (code <= 0x1f || code === 0x7f) return false
-  }
-  return true
-}
-
-/** Whether a value is a well-formed grant with no unknown keys. */
-export function isBotGrant(value: unknown): value is BotGrant {
-  if (typeof value !== 'object' || value === null || Array.isArray(value)) return false
-  const o = value as Record<string, unknown>
-  if (
-    o.kind !== 'project' &&
-    o.kind !== 'folder' &&
-    o.kind !== 'computer' &&
-    o.kind !== 'ssh' &&
-    o.kind !== 'mcp_tool'
-  ) {
-    return false
-  }
-  if (!Object.keys(o).every((key) => GRANT_KEYS[o.kind as BotGrant['kind']].has(key))) return false
-  const optionalText = (v: unknown) => v === undefined || (typeof v === 'string' && v.length <= 200)
-  if (o.kind === 'mcp_tool') {
-    if (typeof o.server !== 'string' || typeof o.tool !== 'string') return false
-    const server = o.server.trim()
-    const tool = o.tool.trim()
-    return (
-      server.length > 0 &&
-      server.length <= 128 &&
-      isValidBotMcpIdentifier(server) &&
-      tool.length > 0 &&
-      tool.length <= 256 &&
-      isValidBotMcpIdentifier(tool) &&
-      (o.grantedAt === undefined ||
-        (typeof o.grantedAt === 'number' && Number.isFinite(o.grantedAt) && o.grantedAt >= 0))
-    )
-  }
-  if (o.kind === 'ssh') {
-    return (
-      typeof o.serverId === 'string' &&
-      o.serverId.trim().length > 0 &&
-      o.serverId.length <= 200 &&
-      optionalText(o.name) &&
-      isBotSshGrantLevel(o.level)
-    )
-  }
-  const hostOk =
-    o.hostId === null ||
-    (typeof o.hostId === 'string' && o.hostId.trim().length > 0 && o.hostId.length <= 200)
-  if (!hostOk || !optionalText(o.hostName) || !isBotGrantLevel(o.level)) return false
-  if (o.kind === 'computer') return true
-  return (
-    typeof o.path === 'string' &&
-    o.path.trim().length > 0 &&
-    o.path.length <= 4096 &&
-    optionalText(o.name)
-  )
 }
 
 /** Default authorized host list for a brand new Bot: local Home Host only (all registered projects). */

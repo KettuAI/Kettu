@@ -3,6 +3,8 @@ import { botHasMoreChats } from '@shared/bot-paging'
 import { botChatOfSession, botChats } from '@shared/bots'
 import { emitAppEvent } from '@renderer/app/events'
 import { backTo } from '@renderer/app/history'
+import { botKey, hostOfBotKey } from '@renderer/lib/host'
+import { hostOfPath } from '@renderer/lib/host-paths'
 import { ensureBotChat } from '@renderer/stores/bot-pages'
 import { useBotsStore } from '@renderer/stores/bots'
 import { revealMessage } from '@renderer/stores/reveal'
@@ -59,9 +61,15 @@ type SessionHome = Pick<SessionSummary, 'id' | 'projectPath' | 'origin' | 'archi
 
 /** The Bot whose workbench shows this session: an unarchived chat with the Bot itself. */
 export function botOfChatSession(
-  session: Pick<SessionHome, 'origin' | 'archivedAt' | 'bot'>,
+  session: Pick<SessionHome, 'origin' | 'archivedAt' | 'bot' | 'projectPath'>,
 ): string | null {
-  return session.origin === 'bot_main' && !session.archivedAt ? (session.bot?.botId ?? null) : null
+  if (session.origin !== 'bot_main' || session.archivedAt || !session.bot?.botId) return null
+  if (hostOfBotKey(session.bot.botId) !== null) return session.bot.botId
+  const sessionHostId = hostOfPath(session.projectPath)
+  if (sessionHostId !== null && session.bot.homeHostId == null) {
+    return botKey(sessionHostId, session.bot.botId)
+  }
+  return session.bot.botId
 }
 
 /** Opens a session where it lives: a Bot's chat in the Bot's workbench, any other as a session. */

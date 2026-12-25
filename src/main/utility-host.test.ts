@@ -8,7 +8,8 @@ import {
 } from './utility-host-core'
 
 type ToChild = { type: 'init' } | { type: 'connect'; windowId: number } | { type: 'shutdown' }
-type FromChild = { type: 'ready' | 'stopped' | 'renewing' | 'slow' | 'stuck' }
+type FromChild =
+  { type: 'ready' | 'stopped' | 'renewing' | 'slow' | 'stuck' } | { type: 'progress'; step: string }
 
 class FakeChild extends EventEmitter {
   pid = 1234
@@ -488,6 +489,92 @@ describe('UtilityHost that starts itself again', () => {
     expect(sent.at(-1)).toEqual({ failed: true, reason: 'projects.json is locked' })
     host.restart()
     expect(sent.at(-1)).toEqual({ failed: false })
+  })
+})
+
+describe('UtilityHost startup progress and total ceiling', () => {
+  function startWithProgress(overrides: { readyTimeoutMs?: number; maxStartMs?: number } = {}) {
+    vi.useFakeTimers()
+    const { runtime, children } = createFakeRuntime()
+    const host = new UtilityHostCore<ToChild, FromChild>(
+      {
+        label: 'test-host',
+        channel: 'agent-host',
+        modulePath: '/fake/host.js',
+        serviceName: 'Test Host',
+        initMessage: () => ({ type: 'init' }),
+        connectMessage: (windowId) => ({ type: 'connect', windowId }),
+        shutdownMessage: { type: 'shutdown' },
+        readyType: 'ready',
+        stoppedType: 'stopped',
+        slowStartType: 'slow',
+        progressType: 'progress',
+        readyTimeoutMs: overrides.readyTimeoutMs ?? 20_000,
+        maxStartMs: overrides.maxStartMs ?? 120_000,
+        onMessage: () => {},
+        now: () => Date.now(),
+      },
+      runtime,
+    )
+    host.start()
+    return { host, children }
+  }
+
+  it('extends the 20s startup timeout while progress keeps arriving and reaches ready', async () => {
+    const { host, children } = startWithProgress()
+    await vi.advanceTimersByTimeAsync(15_000)
+    children[0]!.emit('message', { type: 'progress', step: 'stores' })
+    await vi.advanceTimersByTimeAsync(15_000)
+    expect(children[0]!.killed).toBe(false)
+    children[0]!.emit('message', { type: 'progress', step: 'bots' })
+    await vi.advanceTimersByTimeAsync(15_000)
+    expect(children[0]!.killed).toBe(false)
+    children[0]!.emitReady()
+    expect(host.state).toBe('ready')
+    await vi.advanceTimersByTimeAsync(120_000)
+    expect(children[0]!.killed).toBe(false)
+  })
+
+  it('kills and restarts a process that stalls after reporting progress', async () => {
+    const { host, children } = startWithProgress()
+    await vi.advanceTimersByTimeAsync(15_000)
+    children[0]!.emit('message', { type: 'progress', step: 'tasks' })
+    await vi.advanceTimersByTimeAsync(19_999)
+    expect(children[0]!.killed).toBe(false)
+    await vi.advanceTimersByTimeAsync(1)
+    expect(children[0]!.killed).toBe(true)
+
+    children[0]!.emit('exit', 0)
+    expect(host.state).toBe('waiting')
+    await vi.advanceTimersByTimeAsync(5_000)
+    expect(children).toHaveLength(2)
+    expect(host.state).toBe('starting')
+  })
+
+  it('kills and restarts a process that emits progress indefinitely past the total ceiling', async () => {
+    const { host, children } = startWithProgress({ readyTimeoutMs: 20_000, maxStartMs: 60_000 })
+    for (let elapsed = 0; elapsed < 50_000; elapsed += 10_000) {
+      await vi.advanceTimersByTimeAsync(10_000)
+      children[0]!.emit('message', { type: 'progress', step: 'looping' })
+      expect(children[0]!.killed).toBe(false)
+    }
+    await vi.advanceTimersByTimeAsync(9_999)
+    expect(children[0]!.killed).toBe(false)
+    await vi.advanceTimersByTimeAsync(1)
+    expect(children[0]!.killed).toBe(true)
+
+    children[0]!.emit('exit', 0)
+    expect(host.state).toBe('waiting')
+  })
+
+  it('does not shrink slow-start timeout when progress arrives after slow-start', async () => {
+    const { host, children } = startWithProgress()
+    children[0]!.emit('message', { type: 'slow' })
+    children[0]!.emit('message', { type: 'progress', step: 'folder-change' })
+    await vi.advanceTimersByTimeAsync(10 * 60_000)
+    expect(children[0]!.killed).toBe(false)
+    children[0]!.emitReady()
+    expect(host.state).toBe('ready')
   })
 })
 

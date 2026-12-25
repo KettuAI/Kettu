@@ -10,8 +10,8 @@ import type {
 } from '@shared/cross-host-delegation'
 import {
   dispatchManualCrossHostDelegation,
-  forgetSessionHost,
   learnSessionHosts,
+  markSessionLocal,
 } from '@renderer/lib/host'
 import { hostPath, onHost } from '@renderer/lib/host-paths'
 import { useHostsStore } from '@renderer/stores/hosts'
@@ -56,7 +56,7 @@ export function openRemoteDelegatedSession(target: {
   if (target.targetHostId !== null) {
     learnSessionHosts(target.targetHostId, [target.targetSessionId])
   } else {
-    forgetSessionHost(target.targetSessionId)
+    markSessionLocal(target.targetSessionId)
   }
   openSession(target.targetSessionId, onHost(target.targetHostId, rawProjectPath))
   return true

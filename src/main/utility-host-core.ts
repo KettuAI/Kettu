@@ -117,6 +117,12 @@ export interface UtilityHostConfig<ToChild, FromChild extends { type: string }> 
   renewingType?: FromChild['type']
   /** Says that this start does long work first, so it gets `SLOW_START_MS` to be ready. */
   slowStartType?: FromChild['type']
+  /** Says that startup is advancing through steps; extends the ready wait up to `maxStartMs`. */
+  progressType?: FromChild['type']
+  /** Inactivity timeout while starting before the child is killed (default 20 s). */
+  readyTimeoutMs?: number
+  /** Hard total timeout while starting even when progress keeps arriving (default 120 s). */
+  maxStartMs?: number
   /** Carries a `message` for the user on why it cannot run, shown once it stays down. */
   stuckType?: FromChild['type']
   onMessage(message: FromChild): void
@@ -129,10 +135,19 @@ export interface UtilityHostConfig<ToChild, FromChild extends { type: string }> 
 }
 
 const READY_TIMEOUT_MS = 20_000
+/** Hard ceiling for a starting process that reports progress without becoming ready. */
+const MAX_START_MS = 120_000
 /** Long enough to move a very large history, and still an end for one that hangs. */
 const SLOW_START_MS = 30 * 60_000
 const KILL_GRACE_MS = 2000
 const HISTORY_LIMIT = 100
+
+/** Extracts a safe static step label from a startup progress message. */
+function startStepOf(message: unknown): string | null {
+  const step = (message as { step?: unknown }).step
+  if (typeof step !== 'string' || step.length === 0 || step.length > 64) return null
+  return /^[a-z0-9._-]+$/i.test(step) ? step : null
+}
 
 /**
  * Runs one utility process: forks it, hands a MessagePort to every page that asks, restarts it
@@ -152,6 +167,10 @@ export class UtilityHostCore<ToChild, FromChild extends { type: string }> {
   private restartTimer: NodeJS.Timeout | null = null
   private readyTimer: NodeJS.Timeout | null = null
   private idleTimer: NodeJS.Timeout | null = null
+  private startBeganAt = 0
+  private startDeadlineAt = 0
+  private slowStart = false
+  private lastStartStep: string | null = null
   private exited: Promise<void> | null = null
   private cleanStop = false
   private renewing = false
@@ -457,15 +476,38 @@ export class UtilityHostCore<ToChild, FromChild extends { type: string }> {
     })
     child.postMessage(this.config.initMessage())
     for (const message of this.config.startMessages?.() ?? []) child.postMessage(message)
-    this.awaitReady(child, READY_TIMEOUT_MS)
+    const now = this.now()
+    const readyMs = this.config.readyTimeoutMs ?? READY_TIMEOUT_MS
+    const maxStartMs = Math.max(readyMs, this.config.maxStartMs ?? MAX_START_MS)
+    this.startBeganAt = now
+    this.startDeadlineAt = now + maxStartMs
+    this.slowStart = false
+    this.lastStartStep = null
+    this.awaitReady(child, readyMs, false)
   }
 
-  private awaitReady(child: UtilityProcess, timeoutMs: number): void {
+  private awaitReady(child: UtilityProcess, timeoutMs: number, ceiling: boolean): void {
     if (this.readyTimer) clearTimeout(this.readyTimer)
     this.readyTimer = setTimeout(() => {
-      this.log.error(`No ready message within ${timeoutMs} ms; killing it`)
-      child.kill()
+      this.readyTimer = null
+      if (child !== this.child || this.status !== 'starting') return
+      this.killStalledStart(child, ceiling ? this.now() - this.startBeganAt : timeoutMs, ceiling)
     }, timeoutMs)
+  }
+
+  private killStalledStart(child: UtilityProcess, ms: number, ceiling: boolean): void {
+    if (this.readyTimer) clearTimeout(this.readyTimer)
+    this.readyTimer = null
+    const step = this.lastStartStep ? ` (last step: ${this.lastStartStep})` : ''
+    if (ceiling && !this.slowStart) {
+      this.log.error(
+        `No ready message within ${Math.max(0, Math.round(ms))} ms total startup limit${step}; killing it`,
+      )
+    } else {
+      const shownMs = this.slowStart ? SLOW_START_MS : ms
+      this.log.error(`No ready message within ${shownMs} ms${step}; killing it`)
+    }
+    child.kill()
   }
 
   private receive(child: UtilityProcess, message: unknown): void {
@@ -486,6 +528,8 @@ export class UtilityHostCore<ToChild, FromChild extends { type: string }> {
     if (typed.type === this.config.readyType) {
       if (this.readyTimer) clearTimeout(this.readyTimer)
       this.readyTimer = null
+      this.slowStart = false
+      this.lastStartStep = null
       if (this.status !== 'starting') return
       this.status = 'ready'
       this.lastActivityAt = this.now()
@@ -504,7 +548,25 @@ export class UtilityHostCore<ToChild, FromChild extends { type: string }> {
       return
     }
     if (typed.type === this.config.slowStartType) {
-      if (this.status === 'starting') this.awaitReady(child, SLOW_START_MS)
+      if (this.status === 'starting') {
+        this.slowStart = true
+        this.startDeadlineAt = this.now() + SLOW_START_MS
+        this.awaitReady(child, SLOW_START_MS, true)
+      }
+      return
+    }
+    if (this.config.progressType && typed.type === this.config.progressType) {
+      if (this.status !== 'starting') return
+      const step = startStepOf(message)
+      if (step) this.lastStartStep = step
+      if (this.slowStart) return
+      const remaining = this.startDeadlineAt - this.now()
+      const readyMs = this.config.readyTimeoutMs ?? READY_TIMEOUT_MS
+      if (remaining <= 0) {
+        this.killStalledStart(child, this.now() - this.startBeganAt, true)
+        return
+      }
+      this.awaitReady(child, Math.min(readyMs, remaining), remaining <= readyMs)
       return
     }
     if (typed.type === this.config.renewingType) {
@@ -532,6 +594,8 @@ export class UtilityHostCore<ToChild, FromChild extends { type: string }> {
     this.clearIdleTimer()
     if (this.readyTimer) clearTimeout(this.readyTimer)
     this.readyTimer = null
+    this.slowStart = false
+    this.lastStartStep = null
     this.child = null
     this.exited = null
     this.runtime.onInspector(this.config.label, null)
