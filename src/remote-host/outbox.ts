@@ -515,8 +515,10 @@ export class Outbox {
         continue
       }
       if (picked < 0) break
+      const overtakes = this.queued.slice(0, picked).some((e) => listRevision(e.message) !== null)
       const [entry] = this.queued.splice(picked, 1)
       if (!entry) break
+      if (overtakes) entry.message = withoutListRevision(entry.message)
       this.queuedBytes = Math.max(0, this.queuedBytes - entry.size)
       if (entry.batch) this.lastPatches = this.now()
       else this.queuedOther--
@@ -821,6 +823,31 @@ function eventSessionId(value: unknown): string | null {
     return (ev.summary as { id: string }).id
   }
   return null
+}
+
+/** The session list revision an event brings the device to, or null when it carries none. */
+function listRevision(message: ChannelMessage): number | null {
+  if (message.kind !== 'json') return null
+  const { type, event } = (message.value ?? {}) as { type?: unknown; event?: unknown }
+  if (type !== 'event' || typeof event !== 'object' || event === null) return null
+  const { type: kind, rev } = event as { type?: unknown; rev?: unknown }
+  if (kind !== 'session.summary' && kind !== 'session.removed') return null
+  return typeof rev === 'number' ? rev : null
+}
+
+/**
+ * The event without its list revision. One sent ahead of earlier changes must not say the device
+ * has the list up to it: should the connection end before those arrive, the device would ask only
+ * for what came after them.
+ */
+function withoutListRevision(message: ChannelMessage): ChannelMessage {
+  if (listRevision(message) === null) return message
+  const value = (message as Extract<ChannelMessage, { kind: 'json' }>).value as {
+    event: Record<string, unknown>
+  }
+  const event = { ...value.event }
+  delete event.rev
+  return { kind: 'json', value: { ...value, event } }
 }
 
 /** The terminal a `terminal.*` event is about. */

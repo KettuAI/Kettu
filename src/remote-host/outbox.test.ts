@@ -509,6 +509,40 @@ describe('Outbox 按字节流控与高优插队调度', () => {
     ])
   })
 
+  it('leaves the list revision out of a summary sent ahead of earlier changes', async () => {
+    const conn = fakeConnection()
+    const outbox = new Outbox({
+      acks: true,
+      limits: { inFlight: 1 },
+      dropped: () => {},
+      overflowed: () => {},
+    })
+    outbox.attach(conn.connection, 0)
+    const summary = (id: string, rev: number, permissionCount: number): ChannelMessage => ({
+      kind: 'json',
+      value: {
+        type: 'event',
+        event: { type: 'session.summary', summary: { id, permissionCount }, rev },
+      },
+    })
+    await outbox.push(summary('first', 1, 0))
+    await outbox.push(summary('earlier', 2, 0))
+    await outbox.push(summary('waiting', 3, 1))
+    await outbox.push(summary('later', 4, 0))
+    for (let received = 1; received <= 3; received++) outbox.ack(received)
+
+    const events = conn.sent.map(
+      ({ message }) =>
+        (message as { value: { event: { summary: { id: string }; rev?: number } } }).value.event,
+    )
+    expect(events.map((event) => [event.summary.id, event.rev])).toEqual([
+      ['first', 1],
+      ['waiting', undefined],
+      ['earlier', 2],
+      ['later', 4],
+    ])
+  })
+
   it('coalesces repeated queued session.summary updates by stateKey while preserving newer causal order', async () => {
     const conn = fakeConnection(0)
     const dropped: number[] = []

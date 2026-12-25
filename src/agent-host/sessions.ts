@@ -1367,14 +1367,21 @@ export class SessionManager {
   private readonly idleReports: IdleReportController
   /** Whether each started session last counted as unfinished work for its starter or parent. */
   private readonly busyShown = new Map<string, boolean>()
-  /** 会话列表全局单调递增修订号，仅在公开列表（新增/变更/删除）发生变动时递增。 */
-  private listRev = 0
+  /**
+   * The session list's revision, one more with each change to the public list. It is counted in
+   * memory from the time this host started, so one a client kept from an earlier start is always
+   * below `tombstoneFloorRev` and gets the whole list, never a part of it.
+   */
+  private listRev: number
   /** 每个公开会话最近一次列表变更对应的修订号。 */
   private readonly summaryRevs = new Map<string, number>()
   /** 公开会话的删除墓碑记录（按 rev 递增排列，按上限滑动截断）。 */
   private readonly removedLog: { id: string; rev: number; projectKey: string | null }[] = []
-  /** 被淘汰墓碑的最大修订号；若客户端 `since < tombstoneFloorRev`，必须回退全量列表。 */
-  private tombstoneFloorRev = 0
+  /**
+   * The lowest revision whose changes since are all known: where this start began, then the latest
+   * tombstone let go. A client below it gets the whole list.
+   */
+  private tombstoneFloorRev: number
   /** `/context` reports running, by session id. */
   private readonly contextRuns = new Map<string, Promise<ContextBreakdown | null>>()
   private readonly contextEstimateRuns = new WeakMap<Live, Promise<ContextEstimates | null>>()
@@ -1785,6 +1792,8 @@ export class SessionManager {
     }
     this.timings = baseTimings
     this.now = deps.now ?? Date.now
+    this.listRev = Math.max(1, this.now())
+    this.tombstoneFloorRev = this.listRev
     this.commandLists = new CommandLists({
       deps: this.deps,
       live: this.live,
@@ -2459,7 +2468,6 @@ export class SessionManager {
     }
     if (repairedTitleIds.length > 0) this.saveIndex(repairedTitleIds)
     if (hasListed) {
-      if (this.listRev === 0) this.listRev = 1
       for (const record of file.sessions) {
         if (this.isListed(record)) this.summaryRevs.set(record.id, this.listRev)
       }
