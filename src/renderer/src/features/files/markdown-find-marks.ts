@@ -28,7 +28,7 @@ function isSkippedText(node: Text, root: Element): boolean {
       if (
         cur.hasAttribute('inert') ||
         cur.hasAttribute('hidden') ||
-        cur.getAttribute('aria-hidden') === 'true' ||
+        (cur.getAttribute('aria-hidden') === 'true' && !cur.classList.contains('katex-html')) ||
         cur.classList.contains('sr-only') ||
         cur.classList.contains('kd-code-head') ||
         cur.classList.contains('katex-mathml')

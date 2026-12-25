@@ -52,7 +52,7 @@ export function SourceCopyLink({
 export function UpdateKettuButton() {
   const { t } = useTranslation('marketplace')
   return (
-    <Button size="md" variant="primary" onClick={openUpdatesFromCommand}>
+    <Button size="lg" variant="primary" className="mx-hero-cta" onClick={openUpdatesFromCommand}>
       {t('share.updateKettu')}
     </Button>
   )

@@ -5,6 +5,11 @@ import { useCallback, useState, type ReactNode } from 'react'
 import { useTranslation } from 'react-i18next'
 import type { BundlePlan } from '@shared/market-community'
 import type { MarketInspectItem } from '@shared/market-inspect'
+import {
+  defaultSmartAddTab,
+  type SmartAddKind,
+  type SmartAddTab,
+} from '@shared/marketplace-discover'
 import type { ThemeInstallResult } from '@shared/themes'
 import { toast } from '@renderer/components/ui/toast'
 import type { Conflict } from '@renderer/features/settings/theme-replace-dialog'
@@ -16,16 +21,20 @@ import { useHostScope } from '@renderer/stores/host-scope'
 import { loadLocalThemes } from '@renderer/stores/themes'
 import { openMarketplace, setMarketplaceTab } from '@renderer/stores/view'
 import { installSkill, releaseLocalItems } from './actions'
-import type { SmartAddTab } from './add-dialogs'
 import { MarketAddDialogs } from './market-add-dialogs'
 import { itemKey } from './model'
 import { usePluginInstall } from './plugin-hooks'
 import { avatarPackReady } from './ready'
 import { retryWorkflows } from './workflow-actions'
 
+export interface OpenAddOptions {
+  kind?: SmartAddKind
+  tab?: SmartAddTab
+}
+
 export interface MarketAddController {
-  /** Opens the Add dialog: GitHub, a folder or file, or an MCP server. */
-  openAdd: () => void
+  /** Opens the Add dialog: GitHub, a folder or file, or an MCP server, optionally pre-selecting a category. */
+  openAdd: (options?: OpenAddOptions) => void
   /** Opens the Add dialog on its GitHub tab, as search with no results does. */
   openAddGithub: () => void
   /** Imports what the agents already have, from Installed › Skills › Found elsewhere. */
@@ -39,7 +48,7 @@ export function useMarketAddController(): MarketAddController {
   const themeReason = useReason()
   const pluginInstall = usePluginInstall()
 
-  const [smartAddTab, setSmartAddTab] = useState<SmartAddTab | null>(null)
+  const [smartAdd, setSmartAdd] = useState<{ tab: SmartAddTab; kind: SmartAddKind } | null>(null)
   const [mcpDialog, setMcpDialog] = useState<{ open: boolean; initialText: string }>({
     open: false,
     initialText: '',
@@ -229,7 +238,12 @@ export function useMarketAddController(): MarketAddController {
     setLocalSkills([])
   }, [localSkills, scope])
 
-  const openAddGithub = useCallback(() => setSmartAddTab('github'), [])
+  const openAdd = useCallback((options?: OpenAddOptions) => {
+    const kind: SmartAddKind = options?.kind ?? 'auto'
+    const tab: SmartAddTab = options?.tab ?? defaultSmartAddTab(kind)
+    setSmartAdd({ tab, kind })
+  }, [])
+  const openAddGithub = useCallback(() => setSmartAdd({ tab: 'github', kind: 'auto' }), [])
   const openImportAgents = useCallback(
     (targetHostId?: string | null) =>
       setImportHostId(targetHostId !== undefined ? targetHostId : scope.hostId),
@@ -238,8 +252,8 @@ export function useMarketAddController(): MarketAddController {
 
   const dialogs = (
     <MarketAddDialogs
-      smartAddTab={smartAddTab}
-      onSmartAddTabChange={setSmartAddTab}
+      smartAdd={smartAdd}
+      onSmartAddChange={setSmartAdd}
       importHostId={importHostId}
       onImportHostIdChange={setImportHostId}
       mcpDialog={mcpDialog}
@@ -258,7 +272,7 @@ export function useMarketAddController(): MarketAddController {
   )
 
   return {
-    openAdd: openAddGithub,
+    openAdd,
     openAddGithub,
     openImportAgents,
     dialogs,

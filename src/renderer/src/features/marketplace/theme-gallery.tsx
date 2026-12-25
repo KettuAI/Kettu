@@ -500,6 +500,7 @@ export function ThemesGalleryView({
     hasMorePages: model.hasMorePages,
     nextCursor: model.nextCursor,
     needsFullBuffer: model.needsFullBuffer,
+    readyCount: model.readyCount,
     loadingMore: model.loadingMore,
     moreError: model.moreError,
     pageSize: THEMES_PAGE_SIZE,

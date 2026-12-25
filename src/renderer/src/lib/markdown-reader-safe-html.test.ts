@@ -1077,4 +1077,32 @@ describe('DocumentCodec GFM tables with inline math pipes and HTML captions (#64
     const base = codec.base(editRead, doc)
     expect(codec.write(doc, base).text).toBe(md)
   })
+
+  it('keeps empty formulas and dollar runs as literal text without swallowing prose and exposes formula renderText', () => {
+    const md =
+      '空公式测试：行内双美元 $$ $$、空反斜杠括号 \\( \\)、空反斜杠方括号 \\[ \\]、四个美元 $$$$、正常公式 $$x+y$$ 与 $a+b$。'
+    const view = codec.readForView(md)
+    expect(collectInlineMathLatex(view.content)).toEqual(['x+y', 'a+b'])
+
+    const doc = codec.schema.nodeFromJSON(view.content)
+    const plain = doc.textBetween(0, doc.content.size, '\n')
+    expect(plain).toContain('$$ $$')
+    expect(plain).toContain('\\( \\)')
+    expect(plain).toContain('\\[ \\]')
+    expect(plain).toContain('$$$$')
+    expect(plain).toContain('$x+y$')
+    expect(plain).toContain('$a+b$')
+
+    const editRead = codec.read(md)
+    const editDoc = codec.schema.nodeFromJSON(editRead.content)
+    const base = codec.base(editRead, editDoc)
+    expect(codec.write(editDoc, base).text).toBe(md)
+  })
+
+  it('does not parse adjacent shell variables or currency as inline math', () => {
+    const md =
+      '一共花了 $5 和 $10。Shell 变量：$HOME、$PATH、$USER、${KUBECONFIG}，路径 $HOME/$USER 与 $PATH:$GOPATH。'
+    const view = codec.readForView(md)
+    expect(collectInlineMathLatex(view.content)).toEqual([])
+  })
 })

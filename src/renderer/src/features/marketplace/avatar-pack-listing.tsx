@@ -59,8 +59,9 @@ export function AvatarPackAction({
   }
   return (
     <Button
-      size="md"
+      size="lg"
       variant="primary"
+      className="mx-hero-cta"
       disabled={offline}
       loading={busy}
       onClick={() => void install()}

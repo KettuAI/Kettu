@@ -304,8 +304,9 @@ function McpListing({ id, tab, back }: { id: string; tab: MarketplaceTab; back: 
           <>
             {entry && (
               <Button
-                size="md"
+                size="lg"
                 variant="primary"
+                className="mx-hero-cta"
                 disabled={offline}
                 loading={busy || Boolean(installing && installing.phase !== 'failed')}
                 onClick={() => installOnHost(scope.hostId)}

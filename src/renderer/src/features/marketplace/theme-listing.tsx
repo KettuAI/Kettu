@@ -423,15 +423,18 @@ export function ThemeListingPage({
         actions={
           <>
             {preview ? (
-              <Button disabled>{t('marketplace:get.verb.use')}</Button>
+              <Button size="lg" variant="primary" className="mx-hero-cta" disabled>
+                {t('marketplace:get.verb.use')}
+              </Button>
             ) : action.hostName !== null ? (
               <RemoteThemeActions action={action} installable={needsKettu === null} />
             ) : installed ? (
               <>
                 {action.updateVersion && (
                   <Button
-                    size="md"
+                    size="lg"
                     variant="primary"
+                    className="mx-hero-cta"
                     loading={action.busy === 'update'}
                     onClick={() => void action.install({ update: true })}
                   >
@@ -445,8 +448,9 @@ export function ThemeListingPage({
                   </span>
                 ) : (
                   <Button
-                    size="md"
+                    size={action.updateVersion ? 'md' : 'lg'}
                     variant={action.updateVersion ? 'secondary' : 'primary'}
+                    className={action.updateVersion ? undefined : 'mx-hero-cta'}
                     loading={action.busy === 'use'}
                     onClick={() => void action.useTheme()}
                   >
@@ -458,8 +462,9 @@ export function ThemeListingPage({
               <UpdateKettuButton />
             ) : (
               <Button
-                size="md"
-                variant="secondary"
+                size="lg"
+                variant="primary"
+                className="mx-hero-cta"
                 disabled={action.cloudOff}
                 loading={action.busy === 'install'}
                 onClick={() => void action.install()}
