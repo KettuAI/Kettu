@@ -526,7 +526,7 @@ describe('agent switch before the new agent runs its first turn', () => {
         return new AgentRequestError(
           'agent_error',
           'No conversation found with session ID: acp-gone',
-          { code: -32002 },
+          -32002,
         )
       },
     })
@@ -640,9 +640,9 @@ describe('agent switch before the new agent runs its first turn', () => {
     await expect
       .poll(async () => {
         const stored = await third.threads.load(id)
-        const texts = (stored?.entries ?? [])
-          .filter((item) => item.entry.kind === 'user')
-          .map((item) => JSON.stringify(item.entry.content))
+        const texts = (stored?.entries ?? []).flatMap((item) =>
+          item.entry.kind === 'user' ? [JSON.stringify(item.entry.content)] : [],
+        )
         return (
           texts.some((text) => text.includes('first')) &&
           texts.some((text) => text.includes('after-transient-error')) &&

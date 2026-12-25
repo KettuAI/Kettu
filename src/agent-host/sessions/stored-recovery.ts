@@ -9,7 +9,7 @@ import type { Live } from './live'
 import { sanitizePositioned } from './stored-entries'
 
 export interface StoredRecoveryHost {
-  readonly threads: ThreadStore | undefined
+  readonly threads: ThreadStore | null | undefined
   readonly checkpointMs: number
   readonly maxRetryMs: number
   isStopped(): boolean
@@ -77,7 +77,7 @@ function remapEntry(
   if ('after' in entry) {
     const prevAfter = entry.after
     const nextAfter =
-      prevAfter === null
+      prevAfter === null || prevAfter === undefined
         ? agentEntryBefore(live.thread)
         : (idMap.get(prevAfter) ??
           (prevAfter in live.thread.byId ? prevAfter : agentEntryBefore(live.thread)))
@@ -157,7 +157,7 @@ export function mergeRecoveredStoredThread(
     live.dirty = new Set()
     live.rewrite = false
     live.cutAt = null
-    live.setAside = undefined
+    live.setAside = null
     live.setAsideDirty = false
     live.emptyReplay = false
 
@@ -343,7 +343,7 @@ export function surfaceDiskFullNotice(
     records: ReadonlyMap<string, SessionRecord>
     shown: ReadonlyMap<string, ReadonlySet<string>>
     inFront: (sessionId: string) => boolean
-    title: (sessionId: string) => string | null
+    title: (sessionId: string) => string | null | undefined
     agentName: (agentId: SessionRecord['agentId']) => string
     cooldownMs: number
     lastAttentionAt: number
