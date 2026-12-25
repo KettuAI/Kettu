@@ -178,6 +178,7 @@ async function startHost(
   } as ConstructorParameters<typeof SessionManager>[0])
 
   const reports: string[] = []
+  const removeCompleted = new Set<string>()
   const bridge = {
     createMainSession: async () => ({ sessionId: 'main-1' }),
     createWorkSession: (params) => sessions.createBotWorkSession(params),
@@ -208,7 +209,13 @@ async function startHost(
     isBotWorktreeMerged: (id) => sessions.isBotWorktreeMerged(id),
     recheckExternallyRemovedBotWorktree: (id, opts) =>
       sessions.recheckExternallyRemovedBotWorktree(id, opts),
-    removeBotWorktree: (id, why, opts) => sessions.removeBotWorktree(id, why, opts),
+    removeBotWorktree: async (id, why, opts) => {
+      try {
+        return await sessions.removeBotWorktree(id, why, opts)
+      } finally {
+        removeCompleted.add(id)
+      }
+    },
   } as BotSessionBridge
 
   const bots = new BotManager({
@@ -276,8 +283,20 @@ async function startHost(
       },
       { timeout: 10_000 },
     )
-    // Allow initial cleanUpUndelivered to finish (keeps because commit is unpushed/unmerged).
-    await new Promise((resolve) => setTimeout(resolve, 60))
+    // Wait deterministically for initial cleanUpUndelivered and sibling recheck to settle
+    // (keeps because commit is unpushed/unmerged) before simulating external worktree deletion.
+    const internal = bots as unknown as {
+      deliveryCleaning: Set<string>
+      deliveryRechecks: Map<string, boolean>
+    }
+    await vi.waitFor(
+      () => {
+        expect(removeCompleted.has(sessionId)).toBe(true)
+        expect(internal.deliveryCleaning.has(req.id)).toBe(false)
+        expect(internal.deliveryRechecks.size).toBe(0)
+      },
+      { timeout: 10_000 },
+    )
     return { requestId: req.id, sessionId, wtPath, branch }
   }
 
