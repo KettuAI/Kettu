@@ -188,6 +188,7 @@
   },
   "notice": {
     "downloadBlocked": "Kettu 的浏览器会拦截下载",
+    "formResubmit": "已允许 {{origin}}。请重新提交表单以发送数据。",
     "loadFailed": "此页面未能加载：{{error}}",
     "openWithHttp": "改用 http:// 打开",
     "crashed": "此页面已崩溃",
@@ -263,6 +264,10 @@
     "pickTabsTitle": "选择要共享给当前会话的 Chrome 标签",
     "pickTabsEmpty": "Chrome 中暂无可共享的网页标签。",
     "pickTabsFailed": "读取 Chrome 标签失败",
+    "shareTabFailed": "共享此 Chrome 标签失败",
+    "revokeTabFailed": "收回此 Chrome 标签失败",
+    "tabClosed": "该标签页已关闭。",
+    "internalTabNotShareable": "浏览器内部页面无法共享。",
     "profilesFailed": "读取浏览器 Profile 失败",
     "browserTimeout": "浏览器没有及时响应。",
     "searchTabs": "按标题或网址搜索标签",
