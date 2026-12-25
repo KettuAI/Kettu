@@ -106,6 +106,31 @@ describe('safeName', () => {
     expect(safeName('Auxiliaries', 'fallback')).toBe('Auxiliaries')
   })
 
+  it('strips bidirectional and zero-width format characters while preserving ZWNJ and ZWJ', () => {
+    const invisible =
+      '\u061c\u200b\u200e\u200f\u202a\u202b\u202c\u202d\u202e\u2060\u2066\u2067\u2068\u2069\ufeff'
+
+    expect(safeName(`report${invisible}name.txt`, 'fallback')).toBe('reportname.txt')
+    expect(safeName('report\u202efdp.exe', 'fallback')).toBe('reportfdp.exe')
+    expect(safeName('\ufeff\u200bQuarterly\u2060 Report\u200e', 'fallback')).toBe(
+      'Quarterly Report',
+    )
+
+    // Keeps U+200C (ZWNJ) for scripts like Persian/Hindi and U+200D (ZWJ) for emoji sequences.
+    expect(safeName('می\u200cخواهم', 'fallback')).toBe('می\u200cخواهم')
+    expect(safeName('👨\u200d👩\u200d👧\u200d👦 team', 'fallback')).toBe(
+      '👨\u200d👩\u200d👧\u200d👦 team',
+    )
+
+    // Empty and Windows reserved checks run after removing invisible characters.
+    expect(safeName(invisible, 'fallback')).toBe('fallback')
+    expect(safeName(`\u200b . ${invisible} . \ufeff`, 'fallback')).toBe('fallback')
+    expect(safeName('C\u200bON.txt', 'fallback')).toBe('fallback')
+    expect(safeName('\u202eNUL', 'fallback')).toBe('fallback')
+    expect(safeName('\ufeffCOM1 .md', 'fallback')).toBe('fallback')
+    expect(safeName('', `${invisible}CON`)).toBe('file')
+  })
+
   it('matches Windows reserved device names including superscripts, console devices, and trailing spaces', () => {
     for (const reserved of [
       'CON',
