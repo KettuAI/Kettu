@@ -144,6 +144,7 @@ export const PORTABLE_SETTINGS_KEYS = [
   // from another archives nothing until its own user saw how many sessions would go.
   'general.archiveInactiveDays',
   'general.documentProjectFiles',
+  'general.replyCards',
   'general.lightModel',
   'general.localizeUpstreamTitles',
   'general.sessionTitleConstraints',

@@ -19,6 +19,7 @@ import {
   BoardPlacement,
   GuidedQuestions,
   NewSessionBoard,
+  ReplyCardsChoice,
   RestoreAttachmentsOnCancel,
   RestorePromptOnCancel,
 } from './conversation-controls'
@@ -128,6 +129,12 @@ export function useConversationSection(): SectionDef {
         render: () => (
           <AutoTranslateThoughts label={t('conversation.autoTranslateThoughts.name')} />
         ),
+      },
+      {
+        id: 'reply-cards',
+        setting: 'conversation.reply-cards',
+        group: display,
+        render: () => <ReplyCardsChoice label={t('conversation.replyCards.name')} />,
       },
       {
         id: 'session-titles',

@@ -43,6 +43,7 @@ import {
   MAX_SAVED_OWN_RELAYS,
   type RelayRoutingMode,
 } from './remote/relay'
+import type { ReplyCardMode } from './reply-cards/types'
 import type { CustomShortcutOverrides } from './shortcuts'
 import type { HostWorkspace } from './host-workspaces'
 
@@ -348,6 +349,7 @@ export interface SettingsFile {
     agentPasswords: boolean // agents type passwords and codes the user gave them or the project holds
     strictPermissions: boolean // require confirmation cards for non-dangerous actions (off by default)
     documentProjectFiles: boolean // a document an agent makes in a project is saved there and kept in sync
+    replyCards: ReplyCardMode // whether agents draw cards in their replies by themselves
     lightModel: LightModel // replaced whole
     localizeUpstreamTitles: boolean // localize upstream English session titles for non-English UI
     sessionTitleConstraints: string // optional custom naming constraints appended to session title prompts
@@ -1437,6 +1439,7 @@ export const DEFAULT_SETTINGS: SettingsFile = {
     agentPasswords: false,
     strictPermissions: false,
     documentProjectFiles: false,
+    replyCards: 'auto',
     lightModel: { mode: 'small' },
     localizeUpstreamTitles: true,
     sessionTitleConstraints: '',
@@ -1827,6 +1830,8 @@ export interface HostSettings {
   botWorkNotifications?: boolean
   /** Notify when a session another session's agent started finishes a turn or fails; off by default. */
   subSessionNotifications?: boolean
+  /** Whether agents draw cards in their replies; omitted means `auto`. */
+  replyCards?: ReplyCardMode
   agentPasswords: boolean // agents may type passwords and codes, at a terminal's password prompt too
   /** Require confirmation cards for non-dangerous guardrails; defaults to false when omitted. */
   strictPermissions?: boolean
