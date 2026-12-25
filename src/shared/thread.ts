@@ -3109,6 +3109,10 @@ export type ToolContent =
       oldLineCount?: number
       /** 归一化前修改后文件的总行数（可选）。 */
       newLineCount?: number
+      /** True when `oldText` is null because prior existence/content was unknown (never delete on undo). */
+      beforeUnknown?: true
+      /** Pre-change line-ending map (`'crlf'` or RLE `(?:[1-9]\d*[cl])+`) when normalized from CRLF/mixed. */
+      oldEol?: string
     }
   | { type: 'ref'; ref: ContentRef }
 
@@ -4339,6 +4343,18 @@ export function isToolContent(value: unknown): value is ToolContent {
       }
       if (value.atStart !== undefined && typeof value.atStart !== 'boolean') return false
       if (value.atEnd !== undefined && typeof value.atEnd !== 'boolean') return false
+      if (
+        value.beforeUnknown !== undefined &&
+        (value.beforeUnknown !== true || value.oldText !== null)
+      )
+        return false
+      if (
+        value.oldEol !== undefined &&
+        (value.oldText === null ||
+          typeof value.oldEol !== 'string' ||
+          !/^(?:crlf|(?:[1-9]\d*[cl])+)$/.test(value.oldEol))
+      )
+        return false
 
       const hasInlineRange = value.oldStart !== undefined || value.newStart !== undefined
       const hasInlineBoundary = value.atStart !== undefined || value.atEnd !== undefined

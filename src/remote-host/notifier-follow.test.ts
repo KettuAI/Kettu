@@ -989,4 +989,94 @@ describe('Notifier followed Live Activity cards (#9844)', () => {
       vi.useRealTimers()
     }
   })
+
+  it('merges follow.running and follow.background without duplicating ids, preserves newest background line, and avoids false gone', () => {
+    vi.useFakeTimers()
+    try {
+      const now = 1_762_560_000_000
+      vi.setSystemTime(now)
+      const device = makeDevice([
+        { token: FOLLOW_TOKEN_1, subject: { kind: 'session', sessionId: 's-overflow-run' } },
+        { token: FOLLOW_TOKEN_2, subject: { kind: 'project', path: '/work/kettu' } },
+      ])
+      const jobs: PushJob[] = []
+      const notifier = new Notifier({
+        devices: () => [device],
+        showing: () => false,
+        foreground: () => false,
+        send: (job) => jobs.push(job),
+        mergeMs: 10,
+      })
+
+      // s-overflow-run is only in follow.running (and absent from follow.sessions); project has
+      // one unread background entry in snap.background and one newer read entry in follow.background,
+      // plus a duplicate id to verify deduplication.
+      notifier.setActivity({
+        running: [],
+        error: [],
+        ended: [],
+        background: [
+          {
+            sessionId: 's-bg-older',
+            agentId: 'claude-code',
+            title: 'Older unread',
+            body: 'Older bg',
+            endedAt: now - 10_000,
+            backgroundTasks: 1,
+          },
+        ],
+        limit: null,
+        waitingMeta: {},
+        follow: {
+          bySession: {
+            's-bg-older': { projectPath: '/work/kettu' },
+            's-bg-newer': { projectPath: '/work/kettu' },
+          },
+          running: [
+            {
+              sessionId: 's-overflow-run',
+              agentId: 'codex',
+              title: 'Overflow run',
+              body: 'Compiling',
+              turnStartedAt: now - 2_000,
+              parentId: null,
+            },
+          ],
+          background: [
+            {
+              sessionId: 's-bg-older',
+              agentId: 'claude-code',
+              title: 'Older unread duplicate',
+              body: 'Duplicate should be ignored',
+              endedAt: now - 10_000,
+              backgroundTasks: 99,
+            },
+            {
+              sessionId: 's-bg-newer',
+              agentId: 'claude-code',
+              title: 'Newer read',
+              body: 'Newer read bg',
+              endedAt: now - 1_000,
+              backgroundTasks: 2,
+            },
+          ],
+          sessions: [],
+          projects: { '/work/kettu': { name: 'Kettu' } },
+        },
+      })
+      vi.advanceTimersByTime(20)
+
+      expect(followJobsOf(jobs, FOLLOW_TOKEN_1).at(-1)).toMatchObject({
+        action: 'update',
+        payload: { phase: 'working', count: 1, line: 'Compiling' },
+      })
+      expect(followJobsOf(jobs, FOLLOW_TOKEN_2).at(-1)).toMatchObject({
+        action: 'update',
+        payload: { phase: 'background', count: 3, line: 'Newer read bg' },
+      })
+      notifier.stop()
+    } finally {
+      vi.useRealTimers()
+    }
+  })
 })

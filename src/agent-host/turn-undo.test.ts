@@ -3,12 +3,15 @@ import { access, link, mkdir, readFile, rm, stat, symlink, writeFile } from 'nod
 import path from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
 import { compactDiffItem } from '@shared/diff-hunks'
-import type { DiffContent, ToolEntry } from '@shared/thread'
+import { applyPatches, threadFromSnapshot, type DiffContent, type ToolEntry } from '@shared/thread'
 import type * as acp from '@agentclientprotocol/sdk/unstable'
 import { inWholeFile } from './acp/agy-tools'
 import { toolContent } from './acp/mapper'
+import { resultContent as claudeResultContent, toolView as claudeToolView } from './claude/tools'
 import { diffHunks } from './codex/mapper'
 import type { InPlaceHandle } from './files'
+import { SessionMapper as PiSessionMapper } from './pi/mapper'
+import { newTurnScope } from './session-updates'
 import { applyTurnUndo, collectTurnFileOps, previewTurnUndo } from './turn-undo'
 import { tempFolder } from './testing/temp'
 
@@ -2247,5 +2250,477 @@ describe('turn-undo engine non-diff edit planning (#7768)', () => {
     expect(applied.status).toBe('conflict')
     expect(await readFile(fileA, 'utf8')).toBe('export const a = 2\n')
     expect(await readFile(extB, 'utf8')).toBe('export const b = 2\n')
+  })
+})
+
+function runPiWriteEntry(
+  cwd: string,
+  filePath: string,
+  content: string,
+  before: string | null | undefined,
+): ToolEntry {
+  const mapper = new PiSessionMapper(cwd)
+  let thread = threadFromSnapshot({
+    session: {
+      id: 's1',
+      agentId: 'pi',
+      acpSessionId: 'p1',
+      title: 'Pi',
+      projectPath: cwd,
+      status: 'running',
+      config: [],
+      commands: [],
+      usage: null,
+      error: null,
+      turnStartedAt: null,
+      turnStartUsed: null,
+      createdAt: 0,
+      updatedAt: 0,
+      parentId: null,
+      origin: 'user',
+      subagent: null,
+      routine: null,
+      queue: [],
+      queuePaused: false,
+    },
+    entries: [],
+    seq: 0,
+  })
+  const scope = newTurnScope()
+  let seq = 0
+  const ctx = () => ({
+    thread,
+    replaying: false,
+    cancelling: false,
+    scope,
+    now: 1,
+    nextId: () => `e:${++seq}`,
+    sessionIdFor: () => null,
+  })
+  const events = [
+    {
+      type: 'tool_execution_start',
+      toolCallId: 'call_w1',
+      toolName: 'write',
+      args: { path: filePath, content },
+    },
+    {
+      type: 'tool_execution_end',
+      toolCallId: 'call_w1',
+      toolName: 'write',
+      result: { content: [{ type: 'text', text: 'ok' }] },
+      isError: false,
+    },
+  ] as const
+  for (const event of events) {
+    const out = mapper.event(event as never, ctx(), before)
+    if (out && out.patches.length > 0) thread = applyPatches(thread, out.patches)
+  }
+  const entry = thread.order.map((id) => thread.byId[id]!).find((e) => e.kind === 'tool')
+  if (!entry || entry.kind !== 'tool') throw new Error('Expected Pi write tool entry')
+  return entry
+}
+
+describe('turn-undo byte-exact preservation and safe write handling', () => {
+  it('preserves exact CRLF bytes when an edit inserts an LF line and when restoring a deleted CRLF file', async () => {
+    const root = await makeWorkspace()
+    const edited = path.join(root, 'crlf.txt')
+    const deleted = path.join(root, 'run.bat')
+    const editedBefore = Buffer.from('a\r\nb\r\nc\r\n', 'utf8')
+    const deletedBefore = Buffer.from('@echo off\r\necho hi\r\n', 'utf8')
+
+    // Turn added one LF line into a CRLF file and deleted a CRLF batch file.
+    await writeFile(edited, Buffer.from('a\r\nb\r\nadded\nc\r\n', 'utf8'))
+
+    const entries = [
+      tool({
+        id: 't-crlf-edit',
+        content: [{ type: 'diff', path: edited, oldText: 'b\nc', newText: 'b\nadded\nc' }],
+      }),
+      tool({
+        id: 't-crlf-delete',
+        toolKind: 'delete',
+        content: [
+          { type: 'diff', path: deleted, oldText: '@echo off\r\necho hi\r\n', newText: '' },
+        ],
+      }),
+    ]
+
+    const preview = await previewTurnUndo({ workRoot: root, entries, platform: process.platform })
+    expect(preview.canApply).toBe(true)
+    const result = await applyTurnUndo({
+      workRoot: root,
+      entries,
+      expectedDigests: preview.fileDigests,
+      platform: process.platform,
+    })
+    expect(result.status).toBe('applied')
+    expect((await readFile(edited)).equals(editedBefore)).toBe(true)
+    expect((await readFile(deleted)).equals(deletedBefore)).toBe(true)
+  })
+
+  it('preserves exact bytes for mixed CRLF/LF line endings and bare CR characters inside lines', async () => {
+    const root = await makeWorkspace()
+    const mixed = path.join(root, 'mixed.txt')
+    const bareCr = path.join(root, 'progress.py')
+    const mixedBefore = Buffer.from('one\r\ntwo\nthree\r\nfour\r\n', 'utf8')
+    const bareCrBefore = Buffer.from('progress = "10%\r100%"\nkeep\nline\n', 'utf8')
+
+    await writeFile(mixed, Buffer.from('one\r\nTWO\nthree\r\nfour\r\n', 'utf8'))
+    await writeFile(bareCr, Buffer.from('progress = "10%\r100%"\nchanged\nline\n', 'utf8'))
+
+    const entries = [
+      tool({
+        id: 't-mixed',
+        content: [
+          {
+            type: 'diff',
+            path: mixed,
+            oldText: 'one\ntwo\nthree\nfour\n',
+            newText: 'one\nTWO\nthree\nfour\n',
+          },
+        ],
+      }),
+      tool({
+        id: 't-bare-cr',
+        content: [{ type: 'diff', path: bareCr, oldText: 'keep', newText: 'changed' }],
+      }),
+    ]
+
+    const preview = await previewTurnUndo({ workRoot: root, entries, platform: process.platform })
+    expect(preview.canApply).toBe(true)
+    const result = await applyTurnUndo({
+      workRoot: root,
+      entries,
+      expectedDigests: preview.fileDigests,
+      platform: process.platform,
+    })
+    expect(result.status).toBe('applied')
+    expect((await readFile(mixed)).equals(mixedBefore)).toBe(true)
+    expect((await readFile(bareCr)).equals(bareCrBefore)).toBe(true)
+  })
+
+  it('preserves exact bytes for files without a trailing newline', async () => {
+    const root = await makeWorkspace()
+    const crlfNoEof = path.join(root, 'no-eof-crlf.txt')
+    const mixedNoEof = path.join(root, 'no-eof-mixed.txt')
+    const crlfBefore = Buffer.from('alpha\r\nbeta', 'utf8')
+    const mixedBefore = Buffer.from('one\r\ntwo\nthree', 'utf8')
+
+    // Turn added a trailing LF to the first file and edited the last line of the second.
+    await writeFile(crlfNoEof, Buffer.from('alpha\r\nbeta\n', 'utf8'))
+    await writeFile(mixedNoEof, Buffer.from('one\r\ntwo\nTHREE', 'utf8'))
+
+    const entries = [
+      tool({
+        id: 't-no-eof-1',
+        content: [
+          { type: 'diff', path: crlfNoEof, oldText: 'alpha\nbeta', newText: 'alpha\nbeta\n' },
+        ],
+      }),
+      tool({
+        id: 't-no-eof-2',
+        content: [{ type: 'diff', path: mixedNoEof, oldText: 'two\nthree', newText: 'two\nTHREE' }],
+      }),
+    ]
+
+    const preview = await previewTurnUndo({ workRoot: root, entries, platform: process.platform })
+    expect(preview.canApply).toBe(true)
+    const result = await applyTurnUndo({
+      workRoot: root,
+      entries,
+      expectedDigests: preview.fileDigests,
+      platform: process.platform,
+    })
+    expect(result.status).toBe('applied')
+    expect((await readFile(crlfNoEof)).equals(crlfBefore)).toBe(true)
+    expect((await readFile(mixedNoEof)).equals(mixedBefore)).toBe(true)
+  })
+
+  it('never deletes an existing > 1 MiB file when Pi write had no before snapshot', async () => {
+    const root = await makeWorkspace()
+    const bigFile = path.join(root, 'fixtures.json')
+    const bigBefore = Buffer.alloc(1024 * 1024 + 1, 0x61) // 1 MiB + 1 byte of 'a'
+    await writeFile(bigFile, bigBefore)
+
+    // Pi readBefore returns undefined for > 1 MiB files; write then replaced it with small text.
+    const written = 'replacement text\n'
+    const entry = runPiWriteEntry(root, bigFile, written, undefined)
+    await writeFile(bigFile, Buffer.from(written, 'utf8'))
+
+    const preview = await previewTurnUndo({
+      workRoot: root,
+      entries: [entry],
+      platform: process.platform,
+    })
+    expect(preview.canApply).toBe(false)
+    expect(preview.affectedFiles[0]).toMatchObject({
+      path: 'fixtures.json',
+      status: 'unsupported',
+      reason: 'missing_before_snapshot',
+    })
+    expect(preview.affectedFiles[0]!.action).not.toBe('delete')
+    expect(preview.conflicts).toEqual([
+      { path: 'fixtures.json', reason: 'missing_before_snapshot' },
+    ])
+
+    const result = await applyTurnUndo({
+      workRoot: root,
+      entries: [entry],
+      expectedDigests: preview.fileDigests,
+      platform: process.platform,
+    })
+    expect(result.status).toBe('conflict')
+    expect(await exists(bigFile)).toBe(true)
+    expect((await readFile(bigFile)).equals(Buffer.from(written, 'utf8'))).toBe(true)
+
+    // And when the > 1 MiB file itself remains on disk, undo refuses with too_large and leaves bytes identical.
+    await writeFile(bigFile, bigBefore)
+    const bigPreview = await previewTurnUndo({
+      workRoot: root,
+      entries: [entry],
+      platform: process.platform,
+    })
+    expect(bigPreview.canApply).toBe(false)
+    expect(bigPreview.conflicts).toEqual([{ path: 'fixtures.json', reason: 'too_large' }])
+    expect((await readFile(bigFile)).equals(bigBefore)).toBe(true)
+  })
+
+  it('never deletes or corrupts a binary file on disk or after an unknown-before Pi write', async () => {
+    const root = await makeWorkspace()
+    const binFile = path.join(root, 'asset.bin')
+    const binBefore = Buffer.from([
+      0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0xff, 0xfe,
+    ])
+    await writeFile(binFile, binBefore)
+
+    // Case 1: binary file still on disk -> blocked as binary_or_unreadable, bytes untouched.
+    const editEntry = tool({
+      id: 't-bin',
+      content: [{ type: 'diff', path: binFile, oldText: 'old', newText: 'new' }],
+    })
+    const binPreview = await previewTurnUndo({
+      workRoot: root,
+      entries: [editEntry],
+      platform: process.platform,
+    })
+    expect(binPreview.canApply).toBe(false)
+    expect(binPreview.conflicts).toEqual([{ path: 'asset.bin', reason: 'binary_or_unreadable' }])
+    const binApply = await applyTurnUndo({
+      workRoot: root,
+      entries: [editEntry],
+      expectedDigests: binPreview.fileDigests,
+      platform: process.platform,
+    })
+    expect(binApply.status).toBe('conflict')
+    expect((await readFile(binFile)).equals(binBefore)).toBe(true)
+
+    // Case 2: binary file overwritten by Pi write (readBefore -> undefined) -> never deleted.
+    const written = 'overwritten with text\n'
+    const writeEntry = runPiWriteEntry(root, binFile, written, undefined)
+    await writeFile(binFile, Buffer.from(written, 'utf8'))
+    const overwritePreview = await previewTurnUndo({
+      workRoot: root,
+      entries: [writeEntry],
+      platform: process.platform,
+    })
+    expect(overwritePreview.canApply).toBe(false)
+    expect(overwritePreview.affectedFiles[0]!.action).not.toBe('delete')
+    expect(overwritePreview.conflicts).toEqual([
+      { path: 'asset.bin', reason: 'missing_before_snapshot' },
+    ])
+    const overwriteApply = await applyTurnUndo({
+      workRoot: root,
+      entries: [writeEntry],
+      expectedDigests: overwritePreview.fileDigests,
+      platform: process.platform,
+    })
+    expect(overwriteApply.status).toBe('conflict')
+    expect(await exists(binFile)).toBe(true)
+    expect((await readFile(binFile)).equals(Buffer.from(written, 'utf8'))).toBe(true)
+  })
+
+  it('treats an unchanged Pi write to an existing file as a no-op and keeps exact bytes', async () => {
+    const root = await makeWorkspace()
+    const settingsFile = path.join(root, 'local.settings.json')
+    const rawContent = '{\r\n  "theme": "dark"\r\n}\r\n'
+    const beforeBytes = Buffer.from(rawContent, 'utf8')
+    await writeFile(settingsFile, beforeBytes)
+
+    const entry = runPiWriteEntry(root, settingsFile, rawContent, rawContent)
+    const preview = await previewTurnUndo({
+      workRoot: root,
+      entries: [entry],
+      platform: process.platform,
+    })
+    expect(preview.canApply).toBe(true)
+    expect(preview.affectedFiles[0]).toMatchObject({
+      path: 'local.settings.json',
+      action: 'revert',
+      status: 'ready',
+    })
+
+    const result = await applyTurnUndo({
+      workRoot: root,
+      entries: [entry],
+      expectedDigests: preview.fileDigests,
+      platform: process.platform,
+    })
+    expect(result).toEqual({
+      status: 'applied',
+      revertedFiles: [],
+      deletedFiles: [],
+      restoredFiles: [],
+    })
+    expect(await exists(settingsFile)).toBe(true)
+    expect((await readFile(settingsFile)).equals(beforeBytes)).toBe(true)
+  })
+
+  it('restores original CRLF bytes when Pi write overwrites a CRLF file with LF text', async () => {
+    const root = await makeWorkspace()
+    const file = path.join(root, 'windows.ini')
+    const rawBefore = '[app]\r\nmode=dev\r\n'
+    const beforeBytes = Buffer.from(rawBefore, 'utf8')
+    const rawAfter = '[app]\nmode=dev\n'
+    await writeFile(file, Buffer.from(rawAfter, 'utf8'))
+
+    const entry = runPiWriteEntry(root, file, rawAfter, rawBefore)
+    const preview = await previewTurnUndo({
+      workRoot: root,
+      entries: [entry],
+      platform: process.platform,
+    })
+    expect(preview.canApply).toBe(true)
+    const result = await applyTurnUndo({
+      workRoot: root,
+      entries: [entry],
+      expectedDigests: preview.fileDigests,
+      platform: process.platform,
+    })
+    expect(result.status).toBe('applied')
+    expect((await readFile(file)).equals(beforeBytes)).toBe(true)
+  })
+
+  it('still deletes a Pi write when readBefore confirmed the file did not exist (before === null)', async () => {
+    const root = await makeWorkspace()
+    const created = path.join(root, 'created.txt')
+    const written = 'created in this turn\n'
+    await writeFile(created, Buffer.from(written, 'utf8'))
+
+    const entry = runPiWriteEntry(root, created, written, null)
+    const preview = await previewTurnUndo({
+      workRoot: root,
+      entries: [entry],
+      platform: process.platform,
+    })
+    expect(preview.canApply).toBe(true)
+    expect(preview.affectedFiles[0]).toMatchObject({
+      path: 'created.txt',
+      action: 'delete',
+      status: 'ready',
+    })
+    const result = await applyTurnUndo({
+      workRoot: root,
+      entries: [entry],
+      expectedDigests: preview.fileDigests,
+      platform: process.platform,
+    })
+    expect(result).toEqual({
+      status: 'applied',
+      revertedFiles: [],
+      deletedFiles: ['created.txt'],
+      restoredFiles: [],
+    })
+    expect(await exists(created)).toBe(false)
+  })
+
+  it('blocks deletion for Claude Write without creation confirmation and restores CRLF originalFile', async () => {
+    const root = await makeWorkspace()
+    const unconfirmed = path.join(root, 'existing.txt')
+    const confirmedNew = path.join(root, 'new.txt')
+    const updatedCrlf = path.join(root, 'config.ini')
+
+    const existingBytes = Buffer.from('new body\n', 'utf8')
+    await writeFile(unconfirmed, existingBytes)
+    await writeFile(confirmedNew, Buffer.from('hello\n', 'utf8'))
+    await writeFile(updatedCrlf, Buffer.from('a=2\nb=2\n', 'utf8'))
+
+    // 1. Missing structured result -> stays beforeUnknown: true -> never deletes.
+    const view1 = claudeToolView('Write', { file_path: unconfirmed, content: 'new body\n' }, root)
+    const res1 = claudeResultContent(
+      'Write',
+      { type: 'tool_result', tool_use_id: 'w1', content: 'ok' },
+      undefined,
+      view1.content,
+    )
+    const entry1 = tool({ id: 't-cl-1', content: res1 ?? view1.content })
+    const preview1 = await previewTurnUndo({
+      workRoot: root,
+      entries: [entry1],
+      platform: process.platform,
+    })
+    expect(preview1.canApply).toBe(false)
+    expect(preview1.affectedFiles[0]!.action).not.toBe('delete')
+    expect(preview1.conflicts).toEqual([
+      { path: 'existing.txt', reason: 'missing_before_snapshot' },
+    ])
+    const apply1 = await applyTurnUndo({
+      workRoot: root,
+      entries: [entry1],
+      expectedDigests: preview1.fileDigests,
+      platform: process.platform,
+    })
+    expect(apply1.status).toBe('conflict')
+    expect(await exists(unconfirmed)).toBe(true)
+    expect((await readFile(unconfirmed)).equals(existingBytes)).toBe(true)
+
+    // 2. Structured { type: 'create' } -> confirmed create -> undo deletes cleanly.
+    const view2 = claudeToolView('Write', { file_path: confirmedNew, content: 'hello\n' }, root)
+    const res2 = claudeResultContent(
+      'Write',
+      { type: 'tool_result', tool_use_id: 'w2', content: 'File created.' },
+      { type: 'create', filePath: confirmedNew, originalFile: null },
+      view2.content,
+    )
+    const entry2 = tool({ id: 't-cl-2', content: res2 ?? view2.content })
+    const preview2 = await previewTurnUndo({
+      workRoot: root,
+      entries: [entry2],
+      platform: process.platform,
+    })
+    expect(preview2.canApply).toBe(true)
+    expect(preview2.affectedFiles[0]).toMatchObject({ path: 'new.txt', action: 'delete' })
+    const apply2 = await applyTurnUndo({
+      workRoot: root,
+      entries: [entry2],
+      expectedDigests: preview2.fileDigests,
+      platform: process.platform,
+    })
+    expect(apply2.status).toBe('applied')
+    expect(await exists(confirmedNew)).toBe(false)
+
+    // 3. Structured { originalFile: 'a=1\r\nb=2\r\n' } -> restores exact CRLF bytes.
+    const view3 = claudeToolView('Write', { file_path: updatedCrlf, content: 'a=2\nb=2\n' }, root)
+    const res3 = claudeResultContent(
+      'Write',
+      { type: 'tool_result', tool_use_id: 'w3', content: 'File updated.' },
+      { type: 'update', filePath: updatedCrlf, originalFile: 'a=1\r\nb=2\r\n' },
+      view3.content,
+    )
+    const entry3 = tool({ id: 't-cl-3', content: res3 ?? view3.content })
+    const preview3 = await previewTurnUndo({
+      workRoot: root,
+      entries: [entry3],
+      platform: process.platform,
+    })
+    expect(preview3.canApply).toBe(true)
+    const apply3 = await applyTurnUndo({
+      workRoot: root,
+      entries: [entry3],
+      expectedDigests: preview3.fileDigests,
+      platform: process.platform,
+    })
+    expect(apply3.status).toBe('applied')
+    expect((await readFile(updatedCrlf)).equals(Buffer.from('a=1\r\nb=2\r\n', 'utf8'))).toBe(true)
   })
 })

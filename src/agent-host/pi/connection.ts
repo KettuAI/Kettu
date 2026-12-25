@@ -71,6 +71,7 @@ import {
   statsMessage,
   type ParsedCommand,
 } from './commands'
+import { readBefore, writtenBefore, type Before } from './before'
 import { buildPiBranches, readPiSessionEntries, resolveEffectiveLeaf } from './branches'
 import { dialogOf } from './dialogs'
 import { PiExtensionUi } from './extension-ui'
@@ -205,8 +206,6 @@ const PENDING_EVENTS = 2_000
 const STDERR_TAIL = 2_000
 const PAGE_SIZE = 50
 const CHANGELOG_CHARS = 20_000
-/** A file larger than this is not read to show what a `write` replaced. */
-const BEFORE_BYTES = 1024 * 1024
 const RESOURCE_NOT_FOUND = -32002
 const MAX_TIMER_MS = 2 ** 31 - 1
 export const PI_SIGN_IN_METHOD = 'pi_terminal_login'
@@ -357,9 +356,6 @@ interface PendingGate {
   pluginChecked: boolean
   rechecking: boolean
 }
-
-/** The text a file held before a `write` call: null for a new file, undefined when unknown. */
-type Before = string | null | undefined
 
 /** Original payload of a steered message waiting in Pi's steering queue. */
 interface PendingSteer {
@@ -3175,7 +3171,7 @@ export class PiConnection implements AgentConnection {
     const args = session.mapper.call(callId)?.args
     const file = toolPath(args, session.cwd)
     const content = (args as { content?: unknown } | undefined)?.content
-    const text: Before = name === 'write' && typeof content === 'string' ? content : undefined
+    const text: Before = name === 'write' ? writtenBefore(content) : undefined
     for (const [id, noted] of proc.befores) {
       if (id !== callId && (file === null || noted.file === file)) {
         proc.befores.set(id, { file: noted.file, text: Promise.resolve(text) })
@@ -4663,16 +4659,6 @@ function sameNonce(expected: string, actual: string): boolean {
   const a = Buffer.from(expected, 'utf8')
   const b = Buffer.from(actual, 'utf8')
   return a.length === b.length && timingSafeEqual(a, b)
-}
-
-async function readBefore(file: string): Promise<Before> {
-  try {
-    const info = await stat(file)
-    if (!info.isFile() || info.size > BEFORE_BYTES) return undefined
-    return await readFile(file, 'utf8')
-  } catch (error) {
-    return (error as NodeJS.ErrnoException).code === 'ENOENT' ? null : undefined
-  }
 }
 
 /** Pi's changelog, in the package the program belongs to; null when it is not found there. */

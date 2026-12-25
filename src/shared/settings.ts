@@ -1230,9 +1230,34 @@ export function hasProxyUrlPathQueryOrFragment(raw: string, parsed?: URL | null)
 }
 
 /**
+ * Whether a raw custom proxy URL with a supported scheme specifies an explicit numeric port
+ * outside the valid TCP/UDP range (1 to 65535), such as `:0`, `:00`, or `:65536`.
+ */
+export function hasInvalidCustomProxyPort(raw: string): boolean {
+  const trimmed = raw.trim()
+  if (!trimmed || /\s/.test(trimmed)) return false
+  const schemeMatch = /^([a-z][a-z0-9+.-]*):\/\//i.exec(trimmed)
+  if (!schemeMatch) return false
+  const protocol = `${schemeMatch[1]!.toLowerCase()}:`
+  if (!(CUSTOM_PROXY_PROTOCOLS as readonly string[]).includes(protocol)) return false
+  const afterScheme = trimmed.slice(schemeMatch[0].length)
+  const authorityEnd = afterScheme.search(/[\\/?#]/)
+  const authority = authorityEnd < 0 ? afterScheme : afterScheme.slice(0, authorityEnd)
+  const at = authority.lastIndexOf('@')
+  const hostPort = at < 0 ? authority : authority.slice(at + 1)
+  const portMatch = hostPort.startsWith('[')
+    ? /^\[[^\]]+\]:(\d+)$/.exec(hostPort)
+    : /^[^:]+:(\d+)$/.exec(hostPort)
+  if (!portMatch) return false
+  const port = Number(portMatch[1])
+  return !Number.isSafeInteger(port) || port < 1 || port > 65535
+}
+
+/**
  * Validates a custom proxy URL:
  * - rejects inline credentials on SOCKS URLs (unsupported by Chromium/Electron)
  * - requires an explicit supported scheme (`http:`, `https:`, `socks:`, `socks4:`, `socks5:`) with a host
+ * - rejects port 0 (WHATWG URL accepts `:0`, which is not a usable proxy port)
  * - rejects paths, queries, and fragments (a single trailing `/` is allowed and stripped on save)
  */
 export function checkCustomProxyUrl(raw: string): CustomProxyUrlIssue | null {
@@ -1241,6 +1266,7 @@ export function checkCustomProxyUrl(raw: string): CustomProxyUrlIssue | null {
   if (!/^[a-z][a-z0-9+.-]*:\/\//i.test(trimmed)) return 'invalid'
   const parsed = URL.parse(trimmed)
   if (!parsed || !parsed.hostname) return 'invalid'
+  if (parsed.port === '0') return 'invalid'
   if (
     (SOCKS_PROXY_PROTOCOLS as readonly string[]).includes(parsed.protocol) &&
     (parsed.username !== '' || parsed.password !== '')

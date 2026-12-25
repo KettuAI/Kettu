@@ -706,6 +706,10 @@ export interface HostActivityFollowTask {
  */
 export interface HostActivityFollowData {
   bySession: Record<string, HostActivitySessionMeta>
+  /** Running entries beyond the general `running` cap so followed subjects stay resolved. */
+  running?: HostActivityRunning[]
+  /** Background-waiting entries omitted from or beyond the general `background` list. */
+  background?: HostActivityBackground[]
   /** Unarchived, non-prepared public session ids currently on this host. */
   sessions?: string[]
   /** Local Bots currently on this host (excluding relocated Bots), keyed by `botId`. */

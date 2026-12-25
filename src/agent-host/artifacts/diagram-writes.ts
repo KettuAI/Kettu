@@ -8,6 +8,7 @@ import { DIAGRAM_FILE, diagramText, parseDiagram, type Diagram } from '@shared/d
 import { mergeDiagrams } from '@shared/diagram/merge'
 import { placeDiagram } from '@shared/diagram/update'
 import { HostError } from '../errors'
+import { t } from '../i18n'
 import { ArtifactError, type ArtifactStore, type FoundVersion } from './store'
 import { ContentError, type ArtifactTypes } from './types/registry'
 
@@ -66,6 +67,18 @@ export async function writeDiagram(
       throw new HostError('invalid_params', `${input.id} is not a diagram`)
     }
     store.refuseDeleted(head)
+    if (
+      !Number.isSafeInteger(input.baseVersion) ||
+      input.baseVersion < 1 ||
+      input.baseVersion > head.artifact.head
+    ) {
+      throw new ArtifactError(
+        'conflict',
+        t('artifacts.noVersion', { id: head.artifact.id, version: input.baseVersion }),
+        { version: head.artifact.head, deleted: false, changed: [] },
+        `${head.artifact.id} is at version ${head.artifact.head}, not version ${input.baseVersion}`,
+      )
+    }
     const { text: headText, diagram: headDiagram } = await readVersionDiagram(store, head)
 
     let merged = false

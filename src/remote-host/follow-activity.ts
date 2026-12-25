@@ -4,6 +4,7 @@
 // notification choices (`onlyAway`, `muted`, `liveActivityProgress`).
 
 import type {
+  HostActivityBackground,
   HostActivityRunning,
   HostActivitySessionMeta,
   HostActivitySnapshot,
@@ -110,6 +111,38 @@ const followCardKey = (deviceId: string, token: string): string => `${deviceId}\
 
 function sessionMeta(snap: HostActivitySnapshot, sessionId: string): HostActivitySessionMeta {
   return snap.follow?.bySession[sessionId] ?? {}
+}
+
+/** Combines capped general `running` entries with follow overflow entries without duplicating ids. */
+function allRunningOf(snap: HostActivitySnapshot): readonly HostActivityRunning[] {
+  const extra = snap.follow?.running
+  if (!extra?.length) return snap.running
+  const seen = new Set(snap.running.map((item) => item.sessionId))
+  const merged = [...snap.running]
+  for (const item of extra) {
+    if (!seen.has(item.sessionId)) {
+      seen.add(item.sessionId)
+      merged.push(item)
+    }
+  }
+  return merged
+}
+
+/** Combines general `background` entries with follow-retained read/overflow entries newest first. */
+function allBackgroundOf(snap: HostActivitySnapshot): readonly HostActivityBackground[] {
+  const base = snap.background ?? []
+  const extra = snap.follow?.background
+  if (!extra?.length) return base
+  const seen = new Set(base.map((item) => item.sessionId))
+  const merged = [...base]
+  for (const item of extra) {
+    if (!seen.has(item.sessionId)) {
+      seen.add(item.sessionId)
+      merged.push(item)
+    }
+  }
+  merged.sort((a, b) => b.endedAt - a.endedAt)
+  return merged
 }
 
 function followUrgentKey(payload: FollowActivityPayload): string {
@@ -734,10 +767,10 @@ export class FollowTracker {
         if (follow.sessions === undefined) return false
         if (follow.sessions.includes(subject.sessionId)) return false
         return !(
-          snap.running.some((item) => item.sessionId === subject.sessionId) ||
+          allRunningOf(snap).some((item) => item.sessionId === subject.sessionId) ||
           snap.error.some((item) => item.sessionId === subject.sessionId) ||
           snap.ended.some((item) => item.sessionId === subject.sessionId) ||
-          (snap.background ?? []).some((item) => item.sessionId === subject.sessionId) ||
+          allBackgroundOf(snap).some((item) => item.sessionId === subject.sessionId) ||
           Object.hasOwn(snap.waitingMeta, subject.sessionId) ||
           this.options.waiting().has(subject.sessionId)
         )
@@ -776,11 +809,11 @@ export class FollowTracker {
     }
     const waitingSet = new Set(waitingSessions.map((item) => item.sessionId))
 
-    const running = snap.running.filter(
+    const running = allRunningOf(snap).filter(
       (item) =>
         !item.waitsOnBackground && this.coversSession(subject, item.sessionId, snap, item.parentId),
     )
-    const background = (snap.background ?? []).filter((item) =>
+    const background = allBackgroundOf(snap).filter((item) =>
       this.coversSession(subject, item.sessionId, snap),
     )
     const errors = snap.error.filter(

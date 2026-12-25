@@ -38,8 +38,15 @@
       "entries_other": "{{count}} Bot records could not be read",
       "whole": "The Bots' chats and work requests could not be read"
     },
+    "providers": {
+      "entries_one": "{{count}} model provider could not be read",
+      "entries_other": "{{count}} model providers could not be read",
+      "whole": "The model provider list could not be read"
+    },
     "copy": "The original is kept at {{path}}",
     "copyName": "The original is kept as {{name}}",
+    "untouched": "{{path}} was left unchanged and changes are not saved until it can be read",
+    "untouchedName": "{{name}} was left unchanged and changes are not saved until it can be read",
     "show": "Show in folder"
   },
   "unread": {

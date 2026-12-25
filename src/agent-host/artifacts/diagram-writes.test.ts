@@ -290,4 +290,79 @@ describe('host-side diagram editing, node locks, and concurrent merge', () => {
     expect(res.version).toBe(1)
     expect((await readHead()).version).toBe(1)
   })
+
+  it('rejects writeDiagram with baseVersion ahead of head as a conflict without overwriting', async () => {
+    const { id, store, types, readHead } = await fixture()
+    const v1 = await readHead()
+    const edited: Diagram = {
+      ...v1.diagram,
+      pages: v1.diagram.pages.map((p) => ({
+        ...p,
+        nodes: p.nodes.map((n) => (n.id === 'a' ? { ...n, text: 'Keep v2' } : n)),
+      })),
+    }
+    const saved = await writeDiagram(store, types, {
+      id,
+      baseVersion: 1,
+      text: diagramText(edited),
+    })
+    expect(saved.version).toBe(2)
+
+    await expect(
+      writeDiagram(store, types, {
+        id,
+        baseVersion: 99,
+        text: diagramText(v1.diagram),
+      }),
+    ).rejects.toMatchObject({ code: 'conflict', reason: 'conflict' })
+
+    // Even when text matches head, a future baseVersion must still report conflict.
+    const v2 = await readHead()
+    await expect(
+      writeDiagram(store, types, {
+        id,
+        baseVersion: 99,
+        text: diagramText(v2.diagram),
+      }),
+    ).rejects.toMatchObject({ code: 'conflict', reason: 'conflict' })
+
+    const after = await readHead()
+    expect(after.version).toBe(2)
+    expect(after.diagram.pages[0]!.nodes.find((n) => n.id === 'a')?.text).toBe('Keep v2')
+  })
+
+  it('merges concurrent delete and edit on parallel edges without resurrecting the deleted edge', async () => {
+    const { id, store, types, readHead, agentUpdate } = await fixture()
+    // Replace v1 with a page containing two parallel edges between a and b.
+    const initRes = await agentUpdate({
+      base_version: 1,
+      files: [{ path: 'diagram.mmd', content: 'flowchart LR\n  a[A] -->|x| b[B]\n  a -->|y| b' }],
+    })
+    expect(initRes.isError).toBeFalsy()
+    const v2 = await readHead()
+    const p2 = v2.diagram.pages[0]!
+    expect(p2.edges).toHaveLength(2)
+
+    // User deletes edge "x", leaving only "y".
+    const userDeletedX: Diagram = {
+      pages: [{ ...p2, edges: p2.edges.filter((e) => e.text !== 'x') }],
+    }
+    const savedUser = await writeDiagram(store, types, {
+      id,
+      baseVersion: v2.version,
+      text: diagramText(userDeletedX),
+    })
+    expect(savedUser.version).toBe(3)
+
+    // Agent concurrently edits "y" -> "y2" from v2 (which still has "x").
+    const agentRes = await agentUpdate({
+      base_version: v2.version,
+      files: [{ path: 'diagram.mmd', content: 'flowchart LR\n  a[A] -->|x| b[B]\n  a -->|y2| b' }],
+    })
+    expect(agentRes.isError).toBeFalsy()
+
+    const v4 = await readHead()
+    expect(v4.diagram.pages[0]!.edges).toHaveLength(1)
+    expect(v4.diagram.pages[0]!.edges[0]).toMatchObject({ from: 'a', to: 'b', text: 'y2' })
+  })
 })
