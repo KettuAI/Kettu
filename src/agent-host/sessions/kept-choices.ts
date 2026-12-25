@@ -1,7 +1,7 @@
 // A model, effort or other option picked while the session's agent is not open: it is kept with the
 // thread and given to the agent as the next message opens it, without opening it for the choice.
 
-import type { ConfigOption, ThreadEntry } from '@shared/thread'
+import { isConfigValue, type ConfigOption, type ThreadEntry } from '@shared/thread'
 import { t } from '../i18n'
 import type { SessionRecord } from '../storage'
 import { isTakeoverCarry } from './fork'
@@ -28,6 +28,104 @@ export function keepChoice(record: SessionRecord, optionId: string, value: strin
     record.carry = { ...record.carry, values: { ...record.carry.values, [optionId]: value } }
   }
   record.keptChoices = [...new Set([...(record.keptChoices ?? []), optionId])]
+}
+
+/**
+ * Resolves a cached `model` option for a detached session whose live config lacks `optionId` or
+ * does not list `value` (for example after `setProvider(null)` or before the session has opened).
+ */
+export function detachedModelOption(
+  live: Live,
+  cachedConfig: readonly ConfigOption[] | undefined,
+  liveOption: ConfigOption | undefined,
+  optionId: string,
+  value: string | boolean,
+): ConfigOption | undefined {
+  if (live.connection || typeof value !== 'string') return undefined
+  if (liveOption && (liveOption.category !== 'model' || isConfigValue(liveOption, value))) {
+    return undefined
+  }
+  return cachedConfig?.find(
+    (option) =>
+      option.id === optionId && option.category === 'model' && isConfigValue(option, value),
+  )
+}
+
+/**
+ * Applies `value` onto `previousConfig` for a detached session, inserting `option` when absent or
+ * replacing an incompatible option (such as a provider-only model list) with `option`.
+ */
+export function applyLocalOption(
+  previousConfig: readonly ConfigOption[],
+  option: ConfigOption,
+  value: string | boolean,
+): ConfigOption[] {
+  const nextOption = { ...option, value } as ConfigOption
+  delete nextOption.pending
+  let matched = false
+  const mapped = previousConfig.map((item): ConfigOption => {
+    if (item.id !== option.id) return item
+    matched = true
+    const base = isConfigValue(item, value) ? item : option
+    const updated = { ...base, value } as ConfigOption
+    delete updated.pending
+    return updated
+  })
+  return matched ? mapped : [...mapped, nextOption]
+}
+
+/**
+ * Fills `values` from `record.config` when the stored thread had no real options (full fallback),
+ * or fills missing non-model options (such as a saved mode) when `effectiveOwn` only holds a
+ * locally-staged option inserted onto an empty config.
+ */
+export function applyRecordConfigFallback(params: {
+  record: SessionRecord
+  offeredConfig: readonly ConfigOption[]
+  effectiveOwn: readonly ConfigOption[]
+  values: Record<string, string | boolean>
+  useRecordFallback: boolean
+  knownModeId: string | null
+  syntheticModeId: string
+  targetMode?: string
+}): void {
+  const {
+    record,
+    offeredConfig,
+    effectiveOwn,
+    values,
+    useRecordFallback,
+    knownModeId,
+    syntheticModeId,
+    targetMode,
+  } = params
+  if (!record.config) return
+  if (!useRecordFallback && effectiveOwn.some((option) => option.category === 'mode')) return
+  const offeredModes = offeredConfig.filter((option) => option.category === 'mode')
+  const singleOfferedMode = offeredModes.length === 1 ? offeredModes[0] : undefined
+  const hasOwnModel = effectiveOwn.some((option) => option.category === 'model')
+  for (const [id, rawValue] of Object.entries(record.config)) {
+    const mappedMode =
+      !offeredConfig.some((option) => option.id === id) &&
+      singleOfferedMode &&
+      (id === syntheticModeId || id === knownModeId) &&
+      isConfigValue(singleOfferedMode, rawValue)
+    const targetId = mappedMode ? singleOfferedMode.id : id
+    if (!useRecordFallback) {
+      if (targetId in values) continue
+      const offered = offeredConfig.find((option) => option.id === targetId)
+      if (hasOwnModel && offered?.category === 'model') continue
+      if (effectiveOwn.some((option) => option.id === targetId)) continue
+    }
+    values[targetId] = rawValue
+  }
+  if (targetMode !== undefined) {
+    const modeOption = offeredConfig.find(
+      (option) =>
+        option.category === 'mode' && option.type === 'select' && isConfigValue(option, targetMode),
+    )
+    if (modeOption) values[modeOption.id] = targetMode
+  }
 }
 
 /**

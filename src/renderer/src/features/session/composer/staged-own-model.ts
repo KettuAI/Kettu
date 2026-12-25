@@ -8,12 +8,7 @@ import {
 } from '@shared/agent-providers'
 import type { ModelProvider } from '@shared/providers'
 import { peerSpeedOptionIds } from '@shared/speed-option'
-import {
-  isConfigValue,
-  type AgentId,
-  type ConfigOption,
-  type SessionProviderView,
-} from '@shared/thread'
+import type { AgentId, ConfigOption, SessionProviderView } from '@shared/thread'
 import type { ProviderModelSelection } from '@renderer/features/agents/agent-model-picker'
 import type { OptionValues } from '@renderer/stores/agent-options'
 import {
@@ -42,27 +37,6 @@ export function ownModelOptionId(params: {
     params.sessionConfig.find(isModelSelect)?.id ??
     params.ownOptions?.config.find(isModelSelect)?.id
   )
-}
-
-/**
- * Finds the live session model option only when the host's current `session.config` accepts
- * `modelValue`, avoiding a `sessions.setConfigOption` call that the host would reject on a
- * closed session with empty config or provider-only choices.
- */
-export function liveModelOptionForPick(
-  sessionConfig: readonly ConfigOption[],
-  modelValue: string,
-  preferredOptionId?: string | null,
-): SelectOption | undefined {
-  if (!modelValue) return undefined
-  const preferred = preferredOptionId
-    ? sessionConfig.find(
-        (option): option is SelectOption =>
-          option.id === preferredOptionId && isModelSelect(option),
-      )
-    : undefined
-  const option = preferred ?? sessionConfig.find(isModelSelect)
-  return option && isConfigValue(option, modelValue) ? option : undefined
 }
 
 /** Whether a handoff back to the agent's own account with a chosen model is currently staged. */

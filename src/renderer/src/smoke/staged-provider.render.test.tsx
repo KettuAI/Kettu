@@ -302,46 +302,26 @@ describe('handoff from a closed session (#11332)', () => {
       role: 'reviewer',
       options: { model: 'gpt-5.9-codex' },
     })
+  })
 
-    // Empty closed session (no turns -> apply-in-place via sessions.setProvider):
-    // 1) If setProvider leaves session.config empty, do not send setConfigOption the host refuses.
-    calls = []
-    cleanup()
-    dropStagedSwitch(SESSION)
+  it('sends the chosen own model for Codex without turns when live config lists only the provider model', async () => {
+    seedClosedOptions()
     requestOverride = (method) => {
       if (method === 'sessions.setProvider') {
-        return Promise.resolve({ applied: 'in-place', provider: null, pending: false })
-      }
-      return undefined
-    }
-    setSession({ status: 'closed', provider: DEEPSEEK, config: [] }, [])
-
-    await open()
-    await act(async () => {
-      document.querySelector<HTMLButtonElement>('.ui-mdpc__trigger')!.click()
-    })
-    await act(async () => {
-      ;[...document.querySelectorAll<HTMLElement>('[role="option"]')]
-        .find((el) => el.getAttribute('aria-label')?.startsWith('GPT-5.9 Codex'))!
-        .click()
-    })
-    await settle()
-    expect(calls.filter((c) => c.method === 'sessions.setProvider')).toHaveLength(1)
-    expect(calls.filter((c) => c.method === 'sessions.setConfigOption')).toHaveLength(0)
-
-    // 2) If setProvider revives/populates session.config before resolving, follow up with setConfigOption.
-    calls = []
-    cleanup()
-    dropStagedSwitch(SESSION)
-    requestOverride = (method) => {
-      if (method === 'sessions.setProvider') {
-        setSession({ status: 'closed', provider: null, config: [modelOption] }, [])
         return Promise.resolve({ applied: 'in-place', provider: null, pending: false })
       }
       if (method === 'sessions.setConfigOption') return Promise.resolve()
       return undefined
     }
-    setSession({ status: 'closed', provider: DEEPSEEK, config: [] }, [])
+    const providerOnlyModel: ConfigOption = {
+      id: 'model',
+      name: 'Model',
+      category: 'model',
+      type: 'select',
+      value: DEEPSEEK.model,
+      choices: [{ value: DEEPSEEK.model, name: 'DeepSeek V4' }],
+    }
+    setSession({ status: 'closed', provider: DEEPSEEK, config: [providerOnlyModel] }, [])
 
     await open()
     await act(async () => {
@@ -360,6 +340,94 @@ describe('handoff from a closed session (#11332)', () => {
         params: { sessionId: SESSION, optionId: 'model', value: 'gpt-5.9-codex' },
       },
     ])
+  })
+
+  it('sends the chosen own model for a same-protocol agent with empty config and shows host refusals', async () => {
+    seedClosedOptions()
+    const OPENCODE = 'opencode' as AgentId
+    const opencodeModel: ConfigOption = {
+      id: 'model',
+      name: 'Model',
+      category: 'model',
+      type: 'select',
+      value: 'openai/gpt-5',
+      choices: [
+        { value: 'openai/gpt-5', name: 'GPT-5' },
+        { value: 'anthropic/claude-sonnet-4', name: 'Claude Sonnet 4' },
+      ],
+    }
+    useAgentsStore.setState((s) => ({
+      ...s,
+      order: s.order.includes(OPENCODE) ? s.order : [...s.order, OPENCODE],
+      byId: {
+        ...s.byId,
+        [OPENCODE]: {
+          ...s.byId[CODEX]!,
+          id: OPENCODE,
+          harnessId: 'opencode',
+          harnessName: 'OpenCode',
+          name: 'OpenCode',
+        },
+      },
+    }))
+    useAgentOptionsStore.setState((s) => ({
+      ...s,
+      loaded: true,
+      byId: {
+        ...s.byId,
+        [OPENCODE]: {
+          agentId: OPENCODE,
+          config: [opencodeModel],
+          remembered: {},
+          levels: {},
+          observedAt: 1,
+        },
+      },
+    }))
+    requestOverride = (method) => {
+      if (method === 'sessions.setProvider') {
+        return Promise.resolve({ applied: 'next-turn', provider: null, pending: false })
+      }
+      if (method === 'sessions.setConfigOption') {
+        return Promise.reject(new Error('Model not allowed'))
+      }
+      return undefined
+    }
+    setSession({ agentId: OPENCODE, status: 'closed', provider: DEEPSEEK, config: [] }, ['u1'])
+
+    render(
+      <TooltipProvider>
+        <Composer
+          sessionId={SESSION}
+          agentName="OpenCode"
+          trayAgentId={OPENCODE}
+          trayHostId={null}
+        />
+      </TooltipProvider>,
+    )
+    await settle()
+    await act(async () => {
+      document.querySelector<HTMLButtonElement>('.ui-mdpc__trigger')!.click()
+    })
+    await act(async () => {
+      ;[...document.querySelectorAll<HTMLElement>('[role="option"]')]
+        .find((el) => el.getAttribute('aria-label')?.startsWith('Claude Sonnet 4'))!
+        .click()
+    })
+    await settle()
+    expect(calls.filter((c) => c.method === 'sessions.setProvider')).toEqual([
+      {
+        method: 'sessions.setProvider',
+        params: { sessionId: SESSION, provider: null, sameProtocol: true },
+      },
+    ])
+    expect(calls.filter((c) => c.method === 'sessions.setConfigOption')).toEqual([
+      {
+        method: 'sessions.setConfigOption',
+        params: { sessionId: SESSION, optionId: 'model', value: 'anthropic/claude-sonnet-4' },
+      },
+    ])
+    expect(document.querySelector('[role="alert"]')?.textContent).toContain('Model not allowed')
   })
 })
 

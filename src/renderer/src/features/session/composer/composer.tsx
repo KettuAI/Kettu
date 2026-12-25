@@ -191,7 +191,6 @@ import {
   buildStagedOwnConfig,
   carryStagedOwnOptions,
   isStagedOwnHandoff,
-  liveModelOptionForPick,
   mergePendingRoleProviderValues,
   ownModelOptionId,
   withStagedOwnOption,
@@ -2156,12 +2155,12 @@ function ComposerInner({
       if (nextView !== null || !selection.modelId) return true
       const latestConfig =
         useThreadsStore.getState().replicas[sessionId]?.state?.session.config ?? session.config
-      const liveModel = liveModelOptionForPick(
-        latestConfig,
-        selection.modelId,
-        selection.modelOptionId,
-      )
-      return liveModel ? setLiveOption(liveModel.id, selection.modelId) : true
+      const modelId = ownModelOptionId({
+        pickedOptionId: selection.modelOptionId,
+        sessionConfig: latestConfig,
+        ownOptions: optionsOn(useAgentOptionsStore.getState(), hostId)[session.agentId],
+      })
+      return modelId ? setLiveOption(modelId, selection.modelId) : true
     }
 
     if (decision.action === 'cancel-pending' || decision.action === 'queue-provider') {
