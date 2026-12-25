@@ -2843,9 +2843,8 @@ export function mergeSettings(
   if (patch.computerUse !== undefined) {
     const cu = edit('computerUse')
     if (cu.blockedApps.length > 0 && cu.allowedApps.length > 0) {
-      const blockedIds = new Set(cu.blockedApps.map((app) => normalizeComputerAppId(app.id)))
       cu.allowedApps = cu.allowedApps.filter(
-        (app) => !blockedIds.has(normalizeComputerAppId(app.id)),
+        (app) => !cu.blockedApps.some((blocked) => sameComputerAppId(blocked.id, app.id)),
       )
     }
   }
@@ -3464,11 +3463,9 @@ export function parseSettingsFile(raw: unknown): LoadedSettings {
     normalizeTrayIconColor(settings.appearance.trayIconColor) ?? DEFAULT_TRAY_ICON_COLOR
   settings.notifications.sounds = normalizeNotificationSounds(settings.notifications.sounds)
   if (settings.computerUse.blockedApps.length > 0 && settings.computerUse.allowedApps.length > 0) {
-    const blockedIds = new Set(
-      settings.computerUse.blockedApps.map((app) => normalizeComputerAppId(app.id)),
-    )
     settings.computerUse.allowedApps = settings.computerUse.allowedApps.filter(
-      (app) => !blockedIds.has(normalizeComputerAppId(app.id)),
+      (app) =>
+        !settings.computerUse.blockedApps.some((blocked) => sameComputerAppId(blocked.id, app.id)),
     )
   }
   if (raw.agents !== undefined) {
@@ -4167,7 +4164,8 @@ export function withAllowedComputerApp(current: SettingsFile, app: unknown): Set
     return current
   }
   const next = structuredClone(current)
-  next.computerUse.allowedApps.push({ id: app.id, name: app.name })
+  const id = normalizeComputerAppId(app.id)
+  next.computerUse.allowedApps.push({ id, name: app.name.trim() || id })
   return next
 }
 
