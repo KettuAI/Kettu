@@ -11,7 +11,10 @@ const PROBE = 'plainvalue'
 /** A copy of some JSON with the secrets in its strings masked, by their shape or their name. */
 export function maskStrings<T>(value: T, mask: Mask): T {
   // Only the value tells: the name itself may change too, such as a path in the home folder.
-  const hides = (name: string, v: string): boolean => !mask(`${name}=${v}`).endsWith(`=${v}`)
+  const hides = (name: string, v: string): boolean => {
+    const quoted = JSON.stringify(v)
+    return !mask(`${JSON.stringify(name)}:${quoted}`).endsWith(`:${quoted}`)
+  }
   const secretNames = new Map<string, boolean>()
   const secret = (name: string): boolean => {
     let known = secretNames.get(name)
@@ -31,7 +34,10 @@ export function maskStrings<T>(value: T, mask: Mask): T {
     if (typeof v === 'string') return text(v, name)
     if (Array.isArray(v)) return v.map((item) => walk(item, name))
     if (v && typeof v === 'object') {
-      return Object.fromEntries(Object.entries(v).map(([key, item]) => [key, walk(item, key)]))
+      const inherited = name !== null && secret(name) ? name : null
+      return Object.fromEntries(
+        Object.entries(v).map(([key, item]) => [key, walk(item, inherited ?? key)]),
+      )
     }
     return v
   }

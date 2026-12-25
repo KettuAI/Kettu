@@ -64,6 +64,8 @@ interface HostChoice {
 export interface StepInspectorHandle {
   /** Commits the fields that otherwise wait for Enter or blur. */
   commitDrafts: () => void
+  /** True when a blur-committed field holds unsynced user edits. */
+  hasPendingDrafts: () => boolean
 }
 
 export interface StepInspectorProps {
@@ -264,6 +266,20 @@ export function StepInspector({
       commitRole()
       commitProject()
       commitStepId()
+    },
+    hasPendingDrafts: () => {
+      if (!step) return false
+      if (idDraftState?.stepId === step.id && idDraftState.value.trim() !== step.id) return true
+      if (roleDraftState?.stepId === step.id && roleDraftState.value.trim() !== (step.role ?? '')) {
+        return true
+      }
+      if (
+        projectDraftState?.stepId === step.id &&
+        projectDraftState.value.trim() !== (step.project ?? '')
+      ) {
+        return true
+      }
+      return false
     },
   }))
 

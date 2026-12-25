@@ -8,6 +8,7 @@ import {
 } from '@shared/agent-host'
 import type { ModelProvider } from '@shared/providers'
 import type { TokenUnit } from '@shared/settings'
+import { taskNeedKey } from '@shared/task-workbench'
 import {
   canRunWorkflowSteps,
   isLocalHostAlias,
@@ -21,7 +22,6 @@ import {
   type Workflow,
   type StepPick,
   type StuckReason,
-  type TaskNeed,
   type TaskStepSummary,
   type TaskSummary,
   type TaskView,
@@ -395,20 +395,7 @@ export function openStepSession(
 }
 
 /** A key for a need, stable while it waits. */
-export function needKey(need: TaskNeed): string {
-  switch (need.kind) {
-    case 'person':
-    case 'review':
-    case 'asking':
-    case 'stuck':
-      return `${need.kind}:${need.roundId}`
-    case 'blocked':
-    case 'end_merge':
-      return `${need.kind}:${need.stepId}`
-    case 'circuit_breaker':
-      return `circuit_breaker:${need.reason}`
-  }
-}
+export const needKey = taskNeedKey
 
 /** Where the steps after `stepId` lead, by name, for an Approve button: the next steps or the end. */
 export function nextAfter(view: TaskView, round: RoundView): string | null {

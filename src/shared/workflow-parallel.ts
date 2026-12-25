@@ -5,6 +5,7 @@
 import { isMap, isScalar, parseDocument, type YAMLMap } from 'yaml'
 import {
   MAX_TASK_STEPS,
+  MAX_WORKFLOW_PARALLEL,
   WORKFLOW_FORMAT_V2,
   WORKFLOW_PARALLEL_SINCE,
   hostSupportsWorkflowParallel,
@@ -86,6 +87,8 @@ export interface HostWorkflowYamlResult {
   text: string
   /** True when `limits.parallel` was removed because the target computer predates 0.1.109. */
   strippedParallel: boolean
+  /** True when `limits.parallel` is invalid, so stripping was skipped to preserve validation errors. */
+  invalidParallel: boolean
   previousParallel: number | null
   /** Non-null when the user must be told the older computer runs 3 steps at a time. */
   notice: HostWorkflowParallelNotice | null
@@ -94,32 +97,47 @@ export interface HostWorkflowYamlResult {
 /**
  * Strips `limits.parallel` (pruning an empty `limits` map) when saving a workflow to a computer
  * running a Kettu version older than `WORKFLOW_PARALLEL_SINCE`, whose parser rejects unknown keys
- * inside `limits`.
+ * inside `limits`. Invalid values are left untouched so validation reports them first.
  */
 export function prepareWorkflowYamlForHost(
   raw: string,
   hostVersion: string | null | undefined,
 ): HostWorkflowYamlResult {
-  if (hostSupportsWorkflowParallel(hostVersion)) {
-    return { text: raw, strippedParallel: false, previousParallel: null, notice: null }
+  const unchanged: HostWorkflowYamlResult = {
+    text: raw,
+    strippedParallel: false,
+    invalidParallel: false,
+    previousParallel: null,
+    notice: null,
   }
+  if (hostSupportsWorkflowParallel(hostVersion)) return unchanged
   const parsed = parseV2Root(raw)
-  if (!parsed) return { text: raw, strippedParallel: false, previousParallel: null, notice: null }
+  if (!parsed) return unchanged
   const limitsPair = pairOf(parsed.root, 'limits')
-  if (!limitsPair || !isMap(limitsPair.value)) {
-    return { text: raw, strippedParallel: false, previousParallel: null, notice: null }
-  }
+  if (!limitsPair || !isMap(limitsPair.value)) return unchanged
   const parallelPair = pairOf(limitsPair.value, 'parallel')
-  if (!parallelPair) {
-    return { text: raw, strippedParallel: false, previousParallel: null, notice: null }
+  if (!parallelPair) return unchanged
+  const isEmptyValue =
+    parallelPair.value === null ||
+    parallelPair.value === undefined ||
+    (isScalar(parallelPair.value) &&
+      (parallelPair.value.value === null || parallelPair.value.value === undefined))
+  const rawVal = isScalar(parallelPair.value) ? parallelPair.value.value : undefined
+  const isValidInt =
+    typeof rawVal === 'number' &&
+    Number.isInteger(rawVal) &&
+    rawVal >= 1 &&
+    rawVal <= MAX_WORKFLOW_PARALLEL
+  if (!isEmptyValue && !isValidInt) {
+    return { ...unchanged, invalidParallel: true }
   }
-  const rawVal = isScalar(parallelPair.value) ? parallelPair.value.value : null
-  const previousParallel = typeof rawVal === 'number' && Number.isInteger(rawVal) ? rawVal : null
+  const previousParallel = isValidInt ? rawVal : null
   limitsPair.value.delete('parallel')
   if (limitsPair.value.items.length === 0) parsed.root.delete('limits')
   return {
     text: parsed.doc.toString(STRINGIFY_OPTS),
     strippedParallel: true,
+    invalidParallel: false,
     previousParallel,
     notice: { hostVersion: hostVersion ?? '', fallbackParallel: MAX_TASK_STEPS },
   }

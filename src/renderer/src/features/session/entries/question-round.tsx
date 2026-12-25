@@ -1,6 +1,7 @@
-import { useId, useRef, useState, type ComponentProps } from 'react'
+import { useEffect, useId, useMemo, useRef, useState, type ComponentProps } from 'react'
 import { useTranslation } from 'react-i18next'
 import { Tick02Icon } from '@hugeicons/core-free-icons'
+import { restoreQuestionCardDraft } from '@shared/card-drafts'
 import type { PendingQuestion } from '@shared/thread'
 import { splitRecommended } from '@shared/recommended'
 import { DEFAULT_SETTINGS } from '@shared/settings'
@@ -10,6 +11,7 @@ import { ExperimentCard } from '@renderer/components/affect/experiment-card'
 import { rowGlide } from '@renderer/lib/row-glide'
 import { cn } from '@renderer/lib/utils'
 import { useSettingsStore } from '@renderer/stores/settings'
+import { clearCardDraft, flushDraft, readCardDraft, writeCardDraft } from '../composer/drafts'
 import { hintOf, useChoiceCard } from './choice-card'
 import { respondToQuestions } from './helpers'
 import { CardError, QuestionCard } from './question-card'
@@ -67,8 +69,33 @@ function QuestionRoundCard({
   const permission = entry.permission!
   const questions = permission.questions!
   const count = questions.length
-  const [state, setState] = useState(() => startQuestions(count))
   const targetSessionId = respondSessionId ?? sessionId
+  const secretIndices = useMemo(
+    () => new Set(questions.flatMap((q, index) => (q.secret ? [index] : []))),
+    [questions],
+  )
+  const [state, setState] = useState(() =>
+    restoreQuestionCardDraft(
+      readCardDraft(targetSessionId, permission.requestId, secretIndices),
+      count,
+    ),
+  )
+  const touchedRef = useRef(false)
+  const submittedRef = useRef(false)
+  const updateState = (next: typeof state | ((s: typeof state) => typeof state)) => {
+    touchedRef.current = true
+    setState(next)
+  }
+  useEffect(() => {
+    if (!touchedRef.current || submittedRef.current) return
+    writeCardDraft(
+      targetSessionId,
+      permission.requestId,
+      { kind: 'question', ...state },
+      secretIndices,
+    )
+  }, [targetSessionId, permission.requestId, state, secretIndices])
+  useEffect(() => () => flushDraft(targetSessionId), [targetSessionId])
   const { answering, error, away, send } = useAnswering(sessionId, targetSessionId)
   const root = useRef<HTMLDivElement>(null)
   const busy = away || answering !== null
@@ -80,7 +107,11 @@ function QuestionRoundCard({
     const sent = await send('submit', () =>
       respondToQuestions(targetSessionId, permission.requestId, toAnswers(from)),
     )
-    if (sent && focused) emitAppEvent({ kind: 'focus-composer' })
+    if (sent) {
+      submittedRef.current = true
+      clearCardDraft(targetSessionId, permission.requestId)
+      if (focused) emitAppEvent({ kind: 'focus-composer' })
+    }
   }
 
   return (
@@ -122,7 +153,7 @@ function QuestionRoundCard({
                 agentName={agentName}
                 disabled={busy}
                 onChoose={(choice) =>
-                  setState((s) => {
+                  updateState((s) => {
                     const at = { ...s, step: index }
                     const picked = s.drafts[index]!.choices.includes(choice)
                     return picked && !question.multiSelect
@@ -130,7 +161,9 @@ function QuestionRoundCard({
                       : choose(at, question, choice)
                   })
                 }
-                onType={(text) => setState((s) => typeText({ ...s, step: index }, question, text))}
+                onType={(text) =>
+                  updateState((s) => typeText({ ...s, step: index }, question, text))
+                }
               />
             ))}
           </div>
