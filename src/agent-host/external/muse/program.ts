@@ -103,3 +103,8 @@ export function musedEnv(env: Env, folder: string): Env {
     MUSED_DOWNLOAD_DIR: path.join(folder, 'files'),
   }
 }
+
+/** The file `mused login` keeps the sign-in of an account in. */
+export function musedSignIn(folder: string): string {
+  return path.join(folder, 'config', 'accounts', 'default', 'auth.json')
+}

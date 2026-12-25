@@ -790,6 +790,35 @@ const LENIENT_FIELDS: Partial<Record<FieldSection, Record<string, (value: unknow
   },
 }
 
+const LENIENT_RECORD_KEYS = new Set(['pluginSlots', 'pluginKinds', 'customLogPaths'])
+const LENIENT_STRING_KEYS = new Set(['sidebarStyle'])
+const APPEARANCE_NORMALIZERS: Record<string, (value: unknown) => unknown> = {
+  codeSize: migrateCodeSize,
+  textSize: normalizeTextSize,
+  zoom: normalizeZoom,
+  appIcon: normalizeAppIcon,
+}
+
+/** Normalizes one setting field with the same lenient readers `parseSettingsFile` uses. */
+export function normalizeLenientSettingField(
+  section: string,
+  key: string,
+  value: unknown,
+): { handled: true; value: unknown } | { handled: false } {
+  if (section === 'appearance' && Object.hasOwn(APPEARANCE_NORMALIZERS, key)) {
+    const normalized = APPEARANCE_NORMALIZERS[key]!(value)
+    return normalized === null ? { handled: false } : { handled: true, value: normalized }
+  }
+  const lenient = LENIENT_FIELDS[section as FieldSection]?.[key]
+  if (!lenient) return { handled: false }
+  const holds = LENIENT_RECORD_KEYS.has(key)
+    ? isRecord(value)
+    : LENIENT_STRING_KEYS.has(key)
+      ? typeof value === 'string'
+      : Array.isArray(value)
+  return holds ? { handled: true, value: lenient(value) } : { handled: false }
+}
+
 /** Converts a scratch root validation issue code into a localized user-facing error message. */
 export function scratchRootErrorMessage(issue: ScratchRootIssue): string {
   switch (issue) {
@@ -2814,9 +2843,8 @@ export function mergeSettings(
   if (patch.computerUse !== undefined) {
     const cu = edit('computerUse')
     if (cu.blockedApps.length > 0 && cu.allowedApps.length > 0) {
-      const blockedIds = new Set(cu.blockedApps.map((app) => normalizeComputerAppId(app.id)))
       cu.allowedApps = cu.allowedApps.filter(
-        (app) => !blockedIds.has(normalizeComputerAppId(app.id)),
+        (app) => !cu.blockedApps.some((blocked) => sameComputerAppId(blocked.id, app.id)),
       )
     }
   }
@@ -3377,17 +3405,6 @@ export function parseSettingsFile(raw: unknown): LoadedSettings {
     for (const [key, check] of Object.entries(fields)) {
       if (!(key in value)) continue
       if (section === 'appearance' && TOOLBAR_APPEARANCE_KEYS.has(key)) continue
-      if (section === 'appearance' && key === 'codeSize') {
-        const migrated = migrateCodeSize(value[key])
-        if (migrated === null) {
-          problems.push(
-            `"appearance.codeSize" must be a whole number from ${CODE_SIZE_MIN} to ${CODE_SIZE_MAX}`,
-          )
-        } else {
-          target[key] = migrated
-        }
-        continue
-      }
       if (section === 'shortcuts' && key === 'overrides') {
         target[key] = readShortcutOverrides(value[key], problems)
         continue
@@ -3409,11 +3426,9 @@ export function parseSettingsFile(raw: unknown): LoadedSettings {
         else target[key] = normalizeBrowserProxy(value[key] as BrowserProxySettings)
         continue
       }
-      const lenient = LENIENT_FIELDS[section]?.[key]
-      const keyed = key === 'pluginSlots' || key === 'pluginKinds'
-      const holds = Array.isArray(value[key]) || (keyed && isRecord(value[key]))
-      if (lenient && holds) {
-        target[key] = lenient(value[key])
+      const lenient = normalizeLenientSettingField(section, key, value[key])
+      if (lenient.handled) {
+        target[key] = lenient.value
         continue
       }
       const problem = check(value[key], `${section}.${key}`)
@@ -3440,25 +3455,17 @@ export function parseSettingsFile(raw: unknown): LoadedSettings {
       }
     }
   }
-  const normalizedAppIcon = normalizeAppIcon(settings.appearance.appIcon)
-  if (normalizedAppIcon) settings.appearance.appIcon = normalizedAppIcon
   settings.appearance.trayIconStyle =
     settings.appearance.trayIconStyle === null
       ? null
       : (normalizeTrayIconStyle(settings.appearance.trayIconStyle) ?? null)
   settings.appearance.trayIconColor =
     normalizeTrayIconColor(settings.appearance.trayIconColor) ?? DEFAULT_TRAY_ICON_COLOR
-  const normalizedTextSize = normalizeTextSize(settings.appearance.textSize)
-  if (normalizedTextSize !== null) settings.appearance.textSize = normalizedTextSize
-  const normalizedZoom = normalizeZoom(settings.appearance.zoom)
-  if (normalizedZoom !== null) settings.appearance.zoom = normalizedZoom
   settings.notifications.sounds = normalizeNotificationSounds(settings.notifications.sounds)
   if (settings.computerUse.blockedApps.length > 0 && settings.computerUse.allowedApps.length > 0) {
-    const blockedIds = new Set(
-      settings.computerUse.blockedApps.map((app) => normalizeComputerAppId(app.id)),
-    )
     settings.computerUse.allowedApps = settings.computerUse.allowedApps.filter(
-      (app) => !blockedIds.has(normalizeComputerAppId(app.id)),
+      (app) =>
+        !settings.computerUse.blockedApps.some((blocked) => sameComputerAppId(blocked.id, app.id)),
     )
   }
   if (raw.agents !== undefined) {
@@ -4157,7 +4164,8 @@ export function withAllowedComputerApp(current: SettingsFile, app: unknown): Set
     return current
   }
   const next = structuredClone(current)
-  next.computerUse.allowedApps.push({ id: app.id, name: app.name })
+  const id = normalizeComputerAppId(app.id)
+  next.computerUse.allowedApps.push({ id, name: app.name.trim() || id })
   return next
 }
 

@@ -22,6 +22,7 @@ import {
 } from './proxy'
 import { buildProxyReport, formatProxyReport, runProxyCommand } from './proxy-cli'
 import { buildDaemonInstallEnv } from './remote-updater'
+import { runningReport } from './report'
 
 const cleanup: Array<{ server?: ControlServer; dir: string }> = []
 
@@ -166,6 +167,15 @@ describe('kettu proxy CLI argument parsing (#5159)', () => {
     expect(parseCommand(['proxy', 'set']).kind).toBe('usage')
     expect(parseCommand(['proxy', 'set', 'not-a-url']).kind).toBe('usage')
     expect(parseCommand(['proxy', 'set', 'ftp://proxy.example:21']).kind).toBe('usage')
+    for (const unsupported of ['socks4://127.0.0.1:1080', 'socks4a://127.0.0.1:1080']) {
+      const parsed = parseCommand(['proxy', 'set', unsupported])
+      expect(parsed.kind, unsupported).toBe('usage')
+      if (parsed.kind === 'usage') {
+        expect(parsed.message, unsupported).toMatch(/http/i)
+        expect(parsed.message, unsupported).toMatch(/https/i)
+        expect(parsed.message, unsupported).toMatch(/socks5/i)
+      }
+    }
     expect(parseCommand(['proxy', 'set', 'socks5://user:pass@127.0.0.1:1080']).kind).toBe('usage')
     for (const badPortUrl of [
       'http://127.0.0.1:0',
@@ -180,14 +190,24 @@ describe('kettu proxy CLI argument parsing (#5159)', () => {
     }
     for (const bad of [
       'http://127.0.0.1:18080/some/path',
+      'http://alice:s3cr3t@127.0.0.1:18080/some/path',
       'http://127.0.0.1:18080//',
       'http://127.0.0.1:18080?a=1',
+      'http://alice:s3cr3t@127.0.0.1:18080?a=1',
       'http://127.0.0.1:18080#frag',
+      'http://alice:s3cr3t@127.0.0.1:18080#frag',
     ]) {
       const parsed = parseCommand(['proxy', 'set', bad])
-      expect(parsed.kind).toBe('usage')
-      if (parsed.kind === 'usage') expect(parsed.message).toMatch(/path|query|fragment/i)
+      expect(parsed.kind, bad).toBe('usage')
+      if (parsed.kind === 'usage') {
+        expect(parsed.message, bad).toMatch(/path|query|fragment/i)
+        expect(parsed.message, bad).not.toContain('alice')
+        expect(parsed.message, bad).not.toContain('s3cr3t')
+      }
     }
+    const socks4 = parseCommand(['proxy', 'set', 'socks4://127.0.0.1:1080'])
+    expect(socks4.kind).toBe('usage')
+    if (socks4.kind === 'usage') expect(socks4.message).toMatch(/not supported/i)
     expect(parseCommand(['proxy', 'set', '--mode', 'bogus']).kind).toBe('usage')
     expect(parseCommand(['proxy', 'set', 'http://127.0.0.1:7897', '--mode', 'off']).kind).toBe(
       'usage',
@@ -463,6 +483,95 @@ describe('kettu proxy live control and offline settings.json execution (#5159)',
     expect(afterClear.proxy).toEqual({ mode: 'environment' })
   })
 
+  it('rejects unsupported daemon proxy protocols offline without writing settings.json', async () => {
+    const dataDir = await makeTempDir('kettu-proxy-offline-socks4-')
+    const socketPath = path.join(dataDir, 'missing.sock')
+
+    await expect(
+      runProxyCommand({
+        socketPath,
+        dataPath: dataDir,
+        command: {
+          kind: 'proxy-set',
+          proxy: { mode: 'custom', url: 'socks4://127.0.0.1:1080', noProxy: '' },
+        },
+        env: {},
+        platform: 'linux',
+      }),
+    ).rejects.toMatchObject({
+      name: 'ControlError',
+      code: 'invalid_params',
+      message: expect.stringMatching(/http.*https.*socks5/i),
+    })
+
+    expect(await readdir(dataDir)).toEqual([])
+  })
+
+  it('reports persisted unsupported custom proxy as inactive and connecting directly in both offline and live status', async () => {
+    const dataDir = await makeTempDir('kettu-proxy-persisted-socks4-')
+    await writeFile(
+      path.join(dataDir, 'settings.json'),
+      JSON.stringify({
+        version: 1,
+        proxy: { mode: 'custom', url: 'socks4://127.0.0.1:1080', noProxy: '.corp' },
+      }),
+      'utf8',
+    )
+
+    const offline = await runProxyCommand({
+      socketPath: path.join(dataDir, 'missing.sock'),
+      dataPath: dataDir,
+      command: { kind: 'proxy-status' },
+      env: {},
+      platform: 'linux',
+    })
+    expect(offline.report.mode).toBe('custom')
+    expect(offline.report.url).toBe('socks4://127.0.0.1:1080')
+    expect(offline.report.effectiveUrl).toBeNull()
+    expect(offline.report.effectiveNoProxy).toBeNull()
+    expect(offline.report.inactiveDirect).toBe(true)
+    expect(offline.warning).toMatch(/not supported|direct/i)
+    expect(offline.text).toMatch(/Effective proxy:\s*direct/i)
+    expect(offline.text).toMatch(/not be applied|not active/i)
+
+    const liveReport = buildProxyReport(
+      { mode: 'custom', url: 'socks4://127.0.0.1:1080', noProxy: '.corp' },
+      {},
+      null,
+      true,
+      'linux',
+    )
+    expect(liveReport.effectiveUrl).toBeNull()
+    expect(liveReport.inactiveDirect).toBe(true)
+    const liveFormatted = formatProxyReport(liveReport, 'status')
+    expect(liveFormatted).toMatch(/Effective proxy:\s*direct/i)
+    expect(liveFormatted).toMatch(/not active/i)
+
+    const statusText = runningReport(
+      {
+        version: '0.1.0-test',
+        pid: 1234,
+        startedAt: Date.now(),
+        stopping: false,
+        dataPath: '/data',
+        service: false,
+        key: { storage: 'file', path: '/data/remote/identity.json', private: true },
+        hosts: {
+          agent: { state: 'ready', pid: 1235, restarts: 0 },
+          terminal: { state: 'idle', pid: null, restarts: 0 },
+          remote: { state: 'ready', pid: 1236, restarts: 0 },
+        },
+        connectedDevices: 0,
+        direct: null,
+        proxyWarning:
+          'direct (configured proxy is not active: proxy.url protocol is not supported by the daemon; run "kettu proxy clear")',
+      },
+      'signed out',
+    )
+    expect(statusText).toContain('Proxy:')
+    expect(statusText).toMatch(/direct.*not active/i)
+  })
+
   it('refuses offline proxy writes without modifying settings.json when it comes from a newer version or is corrupt', async () => {
     const newerDir = await makeTempDir('kettu-proxy-newer-')
     const newerFile = path.join(newerDir, 'settings.json')
@@ -556,6 +665,37 @@ describe('kettu proxy live control and offline settings.json execution (#5159)',
     expect(invalidRes.warning).toMatch(/proxy\.mode/i)
     expect(invalidRes.warning).toMatch(/fallback/i)
     expect(await readFile(invalidFile, 'utf8')).toBe(invalidContent)
+
+    const badUrlDir = await makeTempDir('kettu-proxy-status-bad-url-')
+    const badUrlFile = path.join(badUrlDir, 'settings.json')
+    const badUrlContent = JSON.stringify({
+      version: 1,
+      proxy: {
+        mode: 'custom',
+        url: 'http://alice:s3cr3t@127.0.0.1:3128/path',
+        noProxy: '',
+      },
+    })
+    await writeFile(badUrlFile, badUrlContent, 'utf8')
+
+    const badUrlRes = await runProxyCommand({
+      socketPath: path.join(badUrlDir, 'missing.sock'),
+      dataPath: badUrlDir,
+      command: { kind: 'proxy-status' },
+      env: {},
+      platform: 'linux',
+    })
+    expect(badUrlRes.report.mode).toBe('custom')
+    expect(badUrlRes.report.url).toBe('http://•••@127.0.0.1:3128/path')
+    expect(badUrlRes.report.effectiveUrl).toBeNull()
+    expect(badUrlRes.warning).toMatch(/proxy\.url|path, query, or fragment/i)
+    expect(badUrlRes.warning).toMatch(/kettu proxy clear/i)
+    expect(badUrlRes.warning).not.toContain('alice')
+    expect(badUrlRes.warning).not.toContain('s3cr3t')
+    expect(badUrlRes.text).toMatch(/direct/i)
+    expect(badUrlRes.text).not.toContain('alice')
+    expect(badUrlRes.text).not.toContain('s3cr3t')
+    expect(await readFile(badUrlFile, 'utf8')).toBe(badUrlContent)
   })
 
   it('handles concurrent multi-process offline writes without ENOENT or lost updates (#11162)', async () => {

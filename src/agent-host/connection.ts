@@ -1205,6 +1205,14 @@ export interface AgentConnection {
     signal: AbortSignal,
     options?: SideQuestionOverrides,
   ): Promise<string>
+  /** Same as `answerQuestion`, also returning the concrete model that produced the answer. */
+  answerQuestionWithUsage?(
+    dir: string,
+    prompt: readonly PromptBlock[],
+    onText: (text: string) => void,
+    signal: AbortSignal,
+    options?: SideQuestionOverrides,
+  ): Promise<{ text: string; model: string | null }>
 
   /**
    * The current use of the agent's plan limits, answered by the agent itself. Without it the host

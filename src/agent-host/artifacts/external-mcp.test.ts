@@ -1,4 +1,6 @@
+import { EventEmitter } from 'node:events'
 import { chmod, mkdtemp, rm, stat } from 'node:fs/promises'
+import http from 'node:http'
 import net from 'node:net'
 import os from 'node:os'
 import path from 'node:path'
@@ -163,6 +165,7 @@ function readJsonLine(socket: net.Socket): Promise<Record<string, unknown>> {
 }
 
 afterEach(async () => {
+  vi.useRealTimers()
   await Promise.all(services.splice(0).map((service) => service.stop()))
   await Promise.all(tempDirs.splice(0).map((dir) => rm(dir, { recursive: true, force: true })))
 })
@@ -898,10 +901,51 @@ describe('external MCP connection cleanup on stateless requests and handshake er
     expect(internals.externalBridges.size).toBe(0)
   })
 
+  function mockExternalHttpServer(occupied: () => boolean) {
+    const listenAttempts: number[] = []
+    const spy = vi.spyOn(http, 'createServer').mockImplementation((() => {
+      const emitter = new EventEmitter()
+      let boundPort: number | null = null
+      const fakeServer = Object.assign(emitter, {
+        listen(port: number, _host: string, cb?: () => void) {
+          listenAttempts.push(port)
+          queueMicrotask(() => {
+            if (occupied()) {
+              const error = Object.assign(
+                new Error(`listen EADDRINUSE: address already in use 127.0.0.1:${port}`),
+                { code: 'EADDRINUSE' },
+              )
+              emitter.emit('error', error)
+            } else {
+              boundPort = port
+              cb?.()
+            }
+          })
+          return fakeServer
+        },
+        close(cb?: () => void) {
+          boundPort = null
+          queueMicrotask(() => cb?.())
+          return fakeServer
+        },
+        closeAllConnections() {},
+        unref() {
+          return fakeServer
+        },
+        address() {
+          return boundPort === null
+            ? null
+            : { address: '127.0.0.1', family: 'IPv4', port: boundPort }
+        },
+      })
+      return fakeServer as unknown as http.Server
+    }) as typeof http.createServer)
+    return { listenAttempts, restore: () => spy.mockRestore() }
+  }
+
   it('auto-recovers external HTTP server after an occupied fixed port is freed', async () => {
-    const blocker = net.createServer()
-    await new Promise<void>((resolve) => blocker.listen(0, '127.0.0.1', resolve))
-    const occupiedPort = (blocker.address() as net.AddressInfo).port
+    const occupiedPort = 45_121
+    let occupied = true
     let notified = 0
     const service = await createService({
       external: {
@@ -912,6 +956,8 @@ describe('external MCP connection cleanup on stateless requests and handshake er
         retryDelaysMs: [20, 40, 80, 160],
       },
     })
+    const httpMock = mockExternalHttpServer(() => occupied)
+    vi.useFakeTimers()
 
     try {
       const token = 'kettu_mcp_retry_port_token_0123456789012345'
@@ -922,27 +968,30 @@ describe('external MCP connection cleanup on stateless requests and handshake er
       expect(first.port).toBeNull()
       expect(first.error).toContain(`Port ${occupiedPort} is already in use`)
 
-      await new Promise<void>((resolve) => blocker.close(() => resolve()))
+      occupied = false
+      await vi.advanceTimersByTimeAsync(20)
 
-      await expect.poll(() => service.externalListeningPort, { timeout: 5_000 }).toBe(occupiedPort)
+      expect(service.externalListeningPort).toBe(occupiedPort)
       expect(service.externalError).toBeNull()
       expect(service.externalHttpUrl).toBe(`http://127.0.0.1:${occupiedPort}/mcp`)
       expect(notified).toBe(1)
+      expect(httpMock.listenAttempts).toEqual([occupiedPort, occupiedPort])
     } finally {
-      blocker.close()
+      vi.useRealTimers()
+      httpMock.restore()
     }
   })
 
   it('retries binding immediately when re-configured with the same port after retries are exhausted', async () => {
-    const blocker = net.createServer()
-    await new Promise<void>((resolve) => blocker.listen(0, '127.0.0.1', resolve))
-    const occupiedPort = (blocker.address() as net.AddressInfo).port
+    const occupiedPort = 45_122
+    let occupied = true
     const service = await createService({
       external: {
         resolveContext: (dir) => ({ project: dir ?? '/repo', folder: dir ?? '/repo' }),
         retryDelaysMs: [],
       },
     })
+    const httpMock = mockExternalHttpServer(() => occupied)
 
     try {
       const token = 'kettu_mcp_manual_retry_token_01234567890123'
@@ -953,7 +1002,7 @@ describe('external MCP connection cleanup on stateless requests and handshake er
       expect(failed.port).toBeNull()
       expect(failed.error).toContain(`Port ${occupiedPort} is already in use`)
 
-      await new Promise<void>((resolve) => blocker.close(() => resolve()))
+      occupied = false
 
       const retried = await service.configureExternal(
         { enabled: true, httpEnabled: true, port: occupiedPort },
@@ -962,21 +1011,23 @@ describe('external MCP connection cleanup on stateless requests and handshake er
       expect(retried.error).toBeNull()
       expect(retried.port).toBe(occupiedPort)
       expect(service.externalListeningPort).toBe(occupiedPort)
+      expect(httpMock.listenAttempts).toEqual([occupiedPort, occupiedPort])
     } finally {
-      blocker.close()
+      httpMock.restore()
     }
   })
 
   it('cancels pending external port retries when HTTP is disabled or stopped', async () => {
-    const blocker = net.createServer()
-    await new Promise<void>((resolve) => blocker.listen(0, '127.0.0.1', resolve))
-    const occupiedPort = (blocker.address() as net.AddressInfo).port
+    const occupiedPort = 45_123
+    let occupied = true
     const service = await createService({
       external: {
         resolveContext: (dir) => ({ project: dir ?? '/repo', folder: dir ?? '/repo' }),
         retryDelaysMs: [30, 30, 30],
       },
     })
+    const httpMock = mockExternalHttpServer(() => occupied)
+    vi.useFakeTimers()
 
     try {
       const token = 'kettu_mcp_cancel_retry_token_01234567890123'
@@ -991,12 +1042,14 @@ describe('external MCP connection cleanup on stateless requests and handshake er
         { enabled: true, httpEnabled: false, port: occupiedPort },
         null,
       )
-      await new Promise<void>((resolve) => blocker.close(() => resolve()))
-      await new Promise((resolve) => setTimeout(resolve, 120))
+      occupied = false
+      await vi.advanceTimersByTimeAsync(120)
       expect(service.externalListeningPort).toBeNull()
       expect(service.externalError).toBeNull()
+      expect(httpMock.listenAttempts).toEqual([occupiedPort])
     } finally {
-      blocker.close()
+      vi.useRealTimers()
+      httpMock.restore()
     }
   })
 })

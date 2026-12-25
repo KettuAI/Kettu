@@ -412,4 +412,56 @@ describe('publishing embedded diagrams without leaking diagram data', () => {
     })
     expect(prepared?.diagramsDigest).toBe('digest-1')
   })
+
+  it('bakes end-of-document reference-style diagrams and strips mixed-case Kettu:// refs on publish', async () => {
+    const refDoc = path.join(dir, 'ref-and-mixed.md')
+    writeFileSync(
+      refDoc,
+      [
+        '# Release spec',
+        '',
+        '![Public flow][flow]',
+        '',
+        `![Mixed scheme](Kettu://artifact/${FOREIGN_ID})`,
+        '',
+        `[flow]: kettu://artifact/${DIAGRAM_ID}/page/public`,
+      ].join('\n'),
+    )
+
+    const prepared = await preparePublishedDiagrams({
+      id: DOC_ID,
+      version: 1,
+      type: { name: 'document', format: 1 },
+      files: [{ path: CONTENT_ENTRIES.document, file: refDoc, size: 200 }],
+      embeddedDiagrams: async () => ({ kind: 'resolved', resolved: resolvedFor('public') }),
+      rasterize: async () => PNG_BYTES,
+    })
+
+    expect(prepared).not.toBeNull()
+    const published = prepared!.entryBytes.toString('utf8')
+    expect(prepared!.extraFiles).toHaveLength(1)
+    expect(published).toContain('![Public flow](images/kettu-diagram-1.png)')
+    expect(published).toContain('*(Mixed scheme)*')
+    expect(published).not.toMatch(/kettu:\/\//i)
+    expect(published).not.toContain(DIAGRAM_ID)
+    expect(published).not.toContain(FOREIGN_ID)
+
+    // Document containing ONLY a mixed-case Kettu:// reference must not skip baking.
+    const mixedOnly = path.join(dir, 'mixed-only.md')
+    writeFileSync(mixedOnly, `# Only mixed\n\n![Mixed](Kettu://artifact/${FOREIGN_ID})\n`)
+    const preparedMixed = await preparePublishedDiagrams({
+      id: DOC_ID,
+      version: 1,
+      type: { name: 'document', format: 1 },
+      files: [{ path: CONTENT_ENTRIES.document, file: mixedOnly, size: 100 }],
+      embeddedDiagrams: async () => ({
+        kind: 'resolved',
+        resolved: { snapshots: {}, svgs: [], digest: '' },
+      }),
+      rasterize: async () => PNG_BYTES,
+    })
+    expect(preparedMixed).not.toBeNull()
+    expect(preparedMixed!.entryBytes.toString('utf8')).toContain('*(Mixed)*')
+    expect(preparedMixed!.entryBytes.toString('utf8')).not.toMatch(/kettu:\/\//i)
+  })
 })

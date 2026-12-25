@@ -43,7 +43,6 @@ import { basename } from '@renderer/lib/format'
 import { botRequestHost, errorMessage, host } from '@renderer/lib/host'
 import { sessionFolder } from '@renderer/lib/session-folder'
 import { onThemeStyleChange } from '@renderer/lib/theme-style'
-import { useHostModelProviders } from '@renderer/stores/agent-providers'
 import { agentName, agentsOn, isAgentRemoved, useAgentsStore } from '@renderer/stores/agents'
 import { useBotChatOfSession, useBotWorkRequest } from '@renderer/stores/bot-pages'
 import { useBotsStore } from '@renderer/stores/bots'
@@ -60,8 +59,8 @@ import { composerRunState } from './composer/composer-state'
 import { addDraftQuote, quoteToken } from './composer/draft-quotes'
 import { botDraftId, flushDraft, readDraft, writeDraft } from './composer/drafts'
 import type { SelectOption } from './composer/levels'
-import { nameOfModel } from './composer/model-list'
 import { isSelect } from './composer/options'
+import { useSessionNames } from './subagent/model'
 import { useSessionView } from './use-thread'
 
 const NO_CONFIG: ConfigOption[] = []
@@ -108,7 +107,7 @@ export function BotWorkBar({ summary }: { summary: SessionSummary }) {
       }
     }),
   )
-  const { providers: hostProviders } = useHostModelProviders(hostId)
+  const ran = useSessionNames(summary)
   const config = session?.config ?? NO_CONFIG
   const effectiveProvider = resolveEffectiveProvider({
     optimistic: undefined,
@@ -130,11 +129,6 @@ export function BotWorkBar({ summary }: { summary: SessionSummary }) {
     () => (effectiveProvider ? modelOptionForValue(undefined, effectiveProvider.model) : undefined),
     [effectiveProvider],
   )
-  const modelName = effectiveProvider
-    ? (hostProviders
-        .find((p) => p.id === effectiveProvider.providerId)
-        ?.models.find((m) => m.id === effectiveProvider.model)?.name ?? effectiveProvider.model)
-    : (nameOfModel(modelOption) ?? summary.model ?? null)
   const sessionStatus = session?.status ?? summary.status
   const { starting, activeRunning } = composerRunState({
     status: sessionStatus,
@@ -576,8 +570,9 @@ export function BotWorkBar({ summary }: { summary: SessionSummary }) {
           limitModel={limitModel}
           activeProviderId={activeProviderId}
           providerLimitModel={providerLimitModel}
-          model={modelName}
+          model={ran.model}
           subagent={false}
+          ran={ran}
           readOnly
         />
       </div>

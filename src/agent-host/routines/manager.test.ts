@@ -3,6 +3,7 @@ import os from 'node:os'
 import path from 'node:path'
 import { describe, expect, it, vi } from 'vitest'
 import type { PlanLimit, SessionSummary } from '@shared/agent-host'
+import { HOST_REQUEST_LIMITS } from '@shared/host-request-limits'
 import { encodeProviderModelChoice } from '@shared/agent-providers'
 import type { HostSyncRoutineItem } from '@shared/config-sync-bridge'
 import type { LimitView } from '@shared/plan-limits'
@@ -3092,5 +3093,127 @@ describe('the notice of an ended run', () => {
     const long = await said({ output: `Long\n${'x'.repeat(65_520)} ${key} end` })
     expect(long.full).not.toContain('sk-')
     expect(long.full).toMatch(/\n\n[^\n]*cut off[^\n]*$/)
+  })
+})
+
+describe('deleting routines with many historical runs (#11588)', () => {
+  function seedHistoricalRuns(h: ReturnType<typeof setup>, count: number): string[] {
+    const sessionIds: string[] = []
+    for (let i = 1; i <= count; i++) {
+      const sessionId = `hist-s-${i}`
+      sessionIds.push(sessionId)
+      h.live.add(sessionId)
+      h.store.runs.set(`hist-run-${i}`, {
+        id: `hist-run-${i}`,
+        routineId: ID,
+        trigger: 'schedule',
+        scheduledFor: NOW - i * 60_000,
+        count: 1,
+        status: 'succeeded',
+        reason: null,
+        sessionId,
+        startedAt: NOW - i * 60_000,
+        endedAt: NOW - i * 60_000 + 1_000,
+        workingMs: 1_000,
+        stopReason: 'end_turn',
+        error: null,
+        output: 'ok',
+        usage: null,
+        changedFiles: [],
+        seen: true,
+      })
+    }
+    return sessionIds
+  }
+
+  it('uses an unbounded host request timeout tier for routines.delete', () => {
+    expect(HOST_REQUEST_LIMITS['routines.delete']).toBeNull()
+  })
+
+  it('deactivates immediately, deletes historical sessions with bounded concurrency, and reuses in-flight deletion', async () => {
+    let inFlight = 0
+    let maxInFlight = 0
+    const gates = new Map<string, ReturnType<typeof deferred>>()
+    const h = setup({
+      onDeleteSession: async (sessionId) => {
+        inFlight++
+        maxInFlight = Math.max(maxInFlight, inFlight)
+        const gate = deferred()
+        gates.set(sessionId, gate)
+        await gate.promise
+        inFlight--
+        h.live.delete(sessionId)
+        h.manager.hooks.sessionGone(sessionId)
+      },
+    })
+    await h.manager.load()
+    h.manager.start()
+    const sessionIds = seedHistoricalRuns(h, 10)
+
+    const d1 = h.manager.delete(ID)
+    const d2 = h.manager.delete(ID)
+    await vi.waitFor(() => expect(gates.size).toBeGreaterThan(0), { timeout: 10_000 })
+    await settle()
+
+    // Routine must already be persisted as disabled so no scheduled run can fire while deleting.
+    expect(h.saved.at(-1)?.routines.find((r) => r.id === ID)?.enabled).toBe(false)
+    h.advance(nextRuns(ROUTINE.trigger.schedule, NOW, { count: 1 })[0]!.at)
+    await settle()
+    expect(h.createdRuns).toEqual([])
+
+    // Historical session deletion runs concurrently (> 1) but strictly bounded (< all 10 at once).
+    expect(maxInFlight).toBeGreaterThan(1)
+    expect(maxInFlight).toBeLessThan(sessionIds.length)
+    expect(inFlight).toBe(maxInFlight)
+
+    // Release batches as workers advance until all 10 sessions finish.
+    while (h.deletedSessions.length < sessionIds.length || inFlight > 0) {
+      for (const [id, gate] of [...gates]) {
+        gates.delete(id)
+        gate.resolve()
+      }
+      await settle()
+    }
+
+    await Promise.all([d1, d2])
+    expect(new Set(h.deletedSessions)).toEqual(new Set(sessionIds))
+    expect(h.deletedSessions).toHaveLength(sessionIds.length)
+    expect(h.live.size).toBe(0)
+    expect(h.events.at(-1)).toBe(`removed ${ID}`)
+    expect((await h.manager.list()).routines).toEqual([])
+  })
+
+  it('keeps the routine visible and disabled when deletion fails mid-way so retrying cleans up cleanly', async () => {
+    const h = setup()
+    await h.manager.load()
+    h.manager.start()
+    seedHistoricalRuns(h, 3)
+
+    const origRoutine = h.store.routine.bind(h.store)
+    let failRemove = true
+    h.store.routine = async (name, params) => {
+      if (name === 'remove' && failRemove) {
+        failRemove = false
+        throw new Error('database busy')
+      }
+      return origRoutine(name, params)
+    }
+
+    await expect(h.manager.delete(ID)).rejects.toThrow('database busy')
+    await settle()
+
+    // Routine was not removed from the list (still retryable) and stays disabled so it will not trigger again.
+    const listed = await h.manager.list()
+    expect(listed.routines).toHaveLength(1)
+    expect(listed.routines[0]).toMatchObject({ id: ID, enabled: false })
+    expect(h.events.includes(`removed ${ID}`)).toBe(false)
+    h.advance(nextRuns(ROUTINE.trigger.schedule, NOW, { count: 1 })[0]!.at)
+    await settle()
+    expect(h.createdRuns).toEqual([])
+
+    // Retrying delete completes cleanly.
+    await h.manager.delete(ID)
+    expect((await h.manager.list()).routines).toEqual([])
+    expect(h.events.at(-1)).toBe(`removed ${ID}`)
   })
 })

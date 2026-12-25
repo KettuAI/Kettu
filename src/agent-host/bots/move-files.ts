@@ -46,13 +46,116 @@ function compareNames(a: string, b: string): number {
   return a < b ? -1 : a > b ? 1 : 0
 }
 
-/** Whether a path from another computer stays inside the folder it is written to. */
-export function isSafeMovePath(relPath: string): boolean {
-  if (relPath.length === 0 || relPath.length > 1024) return false
-  if (relPath.startsWith('/') || relPath.includes('\\') || relPath.includes('\0')) return false
-  return relPath
-    .split('/')
-    .every((part) => part.length > 0 && part !== '.' && part !== '..' && !/^[a-z]:$/i.test(part))
+const WINDOWS_FORBIDDEN_CHARS = /[<>:"|?*]/
+const WINDOWS_RESERVED_NAME_RE =
+  /^(?:con|prn|aux|nul|com[1-9\u00b9\u00b2\u00b3]|lpt[1-9\u00b9\u00b2\u00b3])(?:[ ]*\.|$)/i
+
+function hasControlChar(part: string): boolean {
+  for (let i = 0; i < part.length; i++) {
+    if (part.charCodeAt(i) < 0x20) return true
+  }
+  return false
+}
+
+function movePathIssue(relPath: string, platform: Platform = 'linux'): string | null {
+  if (relPath.length === 0 || relPath.length > 1024) {
+    return `Unsafe path in moved files: ${relPath}`
+  }
+  if (relPath.startsWith('/') || relPath.includes('\\') || relPath.includes('\0')) {
+    return `Unsafe path in moved files: ${relPath}`
+  }
+  for (const part of relPath.split('/')) {
+    if (part.length === 0 || part === '.' || part === '..' || /^[a-z]:$/i.test(part)) {
+      return `Unsafe path in moved files: ${relPath}`
+    }
+    if (platform === 'win32') {
+      if (part.endsWith('.') || part.endsWith(' ')) {
+        return `Path segment cannot end with a period or space on Windows: ${relPath}`
+      }
+      if (WINDOWS_FORBIDDEN_CHARS.test(part) || hasControlChar(part)) {
+        return `Path contains characters not allowed on Windows: ${relPath}`
+      }
+      if (WINDOWS_RESERVED_NAME_RE.test(part)) {
+        return `Path uses a reserved device name on Windows: ${relPath}`
+      }
+    }
+  }
+  return null
+}
+
+/** Canonical comparison key for `relPath` under the target platform's filesystem semantics. */
+export function canonicalMovePath(relPath: string, platform: Platform): string {
+  return platform === 'win32' || platform === 'darwin'
+    ? relPath.normalize('NFC').toLowerCase()
+    : relPath
+}
+
+/** Whether a path from another computer stays inside and is valid for the folder on `platform`. */
+export function isSafeMovePath(relPath: string, platform: Platform = 'linux'): boolean {
+  return movePathIssue(relPath, platform) === null
+}
+
+/**
+ * Validates every entry in a move/import batch before anything is written to disk:
+ * rejects unsafe or Windows-invalid segments, duplicate/case-folded/NFC-colliding paths,
+ * conflicting directory spellings, and path-prefix collisions, naming both colliding paths.
+ */
+export function validateMoveFiles(
+  files: readonly BotMoveFile[],
+  options?: Pick<WriteMoveFilesOptions, 'allowSymlinks' | 'platform'>,
+): void {
+  const platform = options?.platform ?? 'linux'
+  const seenByKey = new Map<string, string>()
+  for (const file of files) {
+    const issue = movePathIssue(file.path, platform)
+    if (issue) throw invalidParams(issue)
+    const key = canonicalMovePath(file.path, platform)
+    const existing = seenByKey.get(key)
+    if (existing !== undefined) {
+      throw invalidParams(
+        existing === file.path
+          ? `Duplicate path in moved files: "${file.path}"`
+          : `Conflicting paths in moved files: "${existing}" and "${file.path}"`,
+      )
+    }
+    seenByKey.set(key, file.path)
+    const kind = file.kind ?? 'file'
+    if (kind === 'symlink') {
+      if (!options?.allowSymlinks) {
+        throw invalidParams(`Symlinks are not allowed here: ${file.path}`)
+      }
+      if (
+        typeof file.linkTarget !== 'string' ||
+        file.linkTarget.length === 0 ||
+        file.linkTarget.length > 4096 ||
+        file.linkTarget.includes('\0')
+      ) {
+        throw invalidParams(`Invalid symlink target for ${file.path}`)
+      }
+    }
+  }
+
+  const dirsByKey = new Map<string, { dir: string; file: string }>()
+  for (const file of files) {
+    const parts = file.path.split('/')
+    for (let i = 1; i < parts.length; i++) {
+      const ancestor = parts.slice(0, i).join('/')
+      const ancestorKey = canonicalMovePath(ancestor, platform)
+      const entryCollision = seenByKey.get(ancestorKey)
+      if (entryCollision !== undefined) {
+        throw invalidParams(`Path "${file.path}" collides with another entry "${entryCollision}"`)
+      }
+      const prevDir = dirsByKey.get(ancestorKey)
+      if (prevDir !== undefined && prevDir.dir !== ancestor) {
+        throw invalidParams(
+          `Conflicting folder paths in moved files: "${prevDir.file}" and "${file.path}"`,
+        )
+      }
+      if (prevDir === undefined) {
+        dirsByKey.set(ancestorKey, { dir: ancestor, file: file.path })
+      }
+    }
+  }
 }
 
 /**
@@ -138,37 +241,7 @@ export async function writeMoveFiles(
   files: readonly BotMoveFile[],
   options?: WriteMoveFilesOptions,
 ): Promise<void> {
-  const seen = new Set<string>()
-  const nonDirPrefixes = new Set<string>()
-  for (const file of files) {
-    if (!isSafeMovePath(file.path)) throw invalidParams(`Unsafe path in moved files: ${file.path}`)
-    if (seen.has(file.path)) throw invalidParams(`Duplicate path in moved files: ${file.path}`)
-    seen.add(file.path)
-    const kind = file.kind ?? 'file'
-    if (kind === 'symlink') {
-      if (!options?.allowSymlinks) {
-        throw invalidParams(`Symlinks are not allowed here: ${file.path}`)
-      }
-      if (
-        typeof file.linkTarget !== 'string' ||
-        file.linkTarget.length === 0 ||
-        file.linkTarget.length > 4096 ||
-        file.linkTarget.includes('\0')
-      ) {
-        throw invalidParams(`Invalid symlink target for ${file.path}`)
-      }
-    }
-    nonDirPrefixes.add(file.path)
-  }
-  for (const file of files) {
-    const parts = file.path.split('/')
-    for (let i = 1; i < parts.length; i++) {
-      const ancestor = parts.slice(0, i).join('/')
-      if (nonDirPrefixes.has(ancestor)) {
-        throw invalidParams(`Path collides with another entry: ${file.path}`)
-      }
-    }
-  }
+  validateMoveFiles(files, options)
 
   const platform = options?.platform ?? 'linux'
   const makeSymlink = options?.createSymlink ?? ((target, linkPath) => symlink(target, linkPath))

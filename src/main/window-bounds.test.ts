@@ -27,6 +27,7 @@ describe('placeWindow', () => {
     ).toEqual({
       bounds: { x: -1760, y: 120, width: 1400, height: 900 },
       maximized: false,
+      fullScreen: false,
     })
 
     const rightSaved = {
@@ -38,6 +39,7 @@ describe('placeWindow', () => {
     ).toEqual({
       bounds: { x: 2720, y: 100, width: 1500, height: 920 },
       maximized: true,
+      fullScreen: false,
     })
   })
 
@@ -85,6 +87,7 @@ describe('placeWindow', () => {
     expect(placed).toEqual({
       bounds: { x: 580, y: 283, width: 1400, height: 900 },
       maximized: false,
+      fullScreen: false,
     })
 
     // The user is at the smaller right monitor: the window fits it whole, and stays maximized.
@@ -98,7 +101,7 @@ describe('placeWindow', () => {
         MIN_WINDOW_SIZE,
         small,
       ),
-    ).toEqual({ bounds: small, maximized: true })
+    ).toEqual({ bounds: small, maximized: true, fullScreen: false })
   })
 
   it.each([
@@ -144,7 +147,7 @@ describe('captureWindowState', () => {
       workAreas: THREE_MONITORS,
       platform: 'darwin',
     })
-    expect(captured.state).toEqual({ bounds: lastNormalOnLeft, maximized: true })
+    expect(captured.state).toEqual({ bounds: lastNormalOnLeft, maximized: true, fullScreen: false })
     expect(matchingWorkArea(captured.state.bounds, THREE_MONITORS)).toBe(LEFT_SIDE)
   })
 
@@ -183,6 +186,7 @@ describe('captureWindowState', () => {
     expect(captured.state).toEqual({
       bounds: { x: -1700, y: 111, width: 1280, height: 820 },
       maximized: false,
+      fullScreen: false,
     })
     expect(captured.nextLastNormalBounds).toEqual(captured.state.bounds)
   })
@@ -211,6 +215,7 @@ describe('boundsNeedReapply and parseWindowState', () => {
     ).toEqual({
       bounds: { x: -1760, y: 120, width: 1280, height: 820 },
       maximized: false,
+      fullScreen: false,
     })
     expect(
       parseWindowState({
@@ -226,5 +231,89 @@ describe('boundsNeedReapply and parseWindowState', () => {
         maximized: false,
       }),
     ).toBeNull()
+  })
+
+  it('persists and restores fullScreen state while keeping normal bounds and reading legacy files', () => {
+    // Legacy v1 window-state.json without fullScreen still loads with fullScreen: false.
+    expect(
+      parseWindowState({
+        version: 1,
+        bounds: { x: 100, y: 120, width: 1280, height: 820 },
+        maximized: false,
+      }),
+    ).toEqual({
+      bounds: { x: 100, y: 120, width: 1280, height: 820 },
+      maximized: false,
+      fullScreen: false,
+    })
+    expect(
+      parseWindowState({
+        version: 1,
+        bounds: { x: 100, y: 120, width: 1280, height: 820 },
+        maximized: false,
+        fullScreen: true,
+      }),
+    ).toEqual({
+      bounds: { x: 100, y: 120, width: 1280, height: 820 },
+      maximized: false,
+      fullScreen: true,
+    })
+    expect(
+      parseWindowState({
+        version: 1,
+        bounds: { x: 100, y: 120, width: 1280, height: 820 },
+        maximized: false,
+        fullScreen: 'yes',
+      }),
+    ).toBeNull()
+
+    // Capturing while fullScreen keeps the remembered normal bounds instead of display bounds.
+    const lastNormal: Rect = { x: -1760, y: 120, width: 1320, height: 860 }
+    const capturedFullScreen = captureWindowState({
+      currentBounds: { x: -1920, y: 0, width: 1920, height: 1080 },
+      normalBounds: { x: 640, y: 300, width: 1280, height: 820 },
+      lastNormalBounds: lastNormal,
+      maximized: false,
+      fullScreen: true,
+      workAreas: THREE_MONITORS,
+      platform: 'darwin',
+    })
+    expect(capturedFullScreen.state).toEqual({
+      bounds: lastNormal,
+      maximized: false,
+      fullScreen: true,
+    })
+    expect(capturedFullScreen.nextLastNormalBounds).toEqual(lastNormal)
+
+    // Restoring placement preserves fullScreen.
+    expect(
+      placeWindow(
+        capturedFullScreen.state,
+        THREE_MONITORS,
+        MIDDLE_PRIMARY,
+        DEFAULT_WINDOW_SIZE,
+        MIN_WINDOW_SIZE,
+      ),
+    ).toEqual({
+      bounds: lastNormal,
+      maximized: false,
+      fullScreen: true,
+    })
+
+    // Leaving fullScreen restores normal bounds with fullScreen: false.
+    const capturedNormal = captureWindowState({
+      currentBounds: lastNormal,
+      normalBounds: lastNormal,
+      lastNormalBounds: lastNormal,
+      maximized: false,
+      fullScreen: false,
+      workAreas: THREE_MONITORS,
+      platform: 'darwin',
+    })
+    expect(capturedNormal.state).toEqual({
+      bounds: lastNormal,
+      maximized: false,
+      fullScreen: false,
+    })
   })
 })

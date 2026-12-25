@@ -32,8 +32,8 @@ export function keepChoice(record: SessionRecord, optionId: string, value: strin
 }
 
 /**
- * Resolves a cached `model` option for a detached session whose live config lacks `optionId` or
- * does not list `value` (for example after `setProvider(null)` or before the session has opened).
+ * Resolves a cached `model` option for a detached session (or a busy session whose queued switch
+ * returns to the agent's own account) when live config lacks `optionId` or does not list `value`.
  */
 export function detachedModelOption(
   live: Live,
@@ -41,11 +41,21 @@ export function detachedModelOption(
   liveOption: ConfigOption | undefined,
   optionId: string,
   value: string | boolean,
+  options?: { pendingOfficial?: boolean },
 ): ConfigOption | undefined {
-  if (live.connection || typeof value !== 'string') return undefined
-  // While a provider is bound its models count, not the account's. Codex leaves a deleted one here.
-  if (live.record.provider && harnessOf(live.record.agentId) !== 'codex') return undefined
-  if (liveOption && (liveOption.category !== 'model' || isConfigValue(liveOption, value))) {
+  const pendingOfficial = options?.pendingOfficial === true
+  const connected = live.connection !== null && !live.connection.isClosed
+  if ((connected && !pendingOfficial) || typeof value !== 'string') return undefined
+  // While a provider is bound its models count, not the account's (unless queueing a switch back
+  // to the own account). Codex leaves a deleted one here.
+  if (live.record.provider && !pendingOfficial && harnessOf(live.record.agentId) !== 'codex') {
+    return undefined
+  }
+  if (
+    !pendingOfficial &&
+    liveOption &&
+    (liveOption.category !== 'model' || isConfigValue(liveOption, value))
+  ) {
     return undefined
   }
   return cachedConfig?.find(

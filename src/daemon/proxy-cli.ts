@@ -7,9 +7,15 @@ import { redactProxyCredentials } from '@shared/proxy-text'
 import { applyProxy, extractNoProxyHost } from '../agent-host/shell-env'
 import { inspectSettingsFile, SettingsStore } from '../main/settings'
 import type { Command } from './args'
-import { callControl, NotRunning, type ProxyReport } from './control'
+import { callControl, ControlError, NotRunning, type ProxyReport } from './control'
 import { prepareDataFolder } from './key'
-import { ownRelayBypassUrls, type OwnRelayBypassInput } from './proxy'
+import {
+  daemonProcessProxyFallback,
+  ownRelayBypassUrls,
+  savedDaemonProxyWarning,
+  validateDaemonCustomProxy,
+  type OwnRelayBypassInput,
+} from './proxy'
 
 export type ProxyCliCommand = Extract<
   Command,
@@ -40,6 +46,31 @@ export function buildProxyReport(
       : Array.isArray(ownRelayUrl)
         ? ownRelayUrl.map((u) => u.trim()).filter(Boolean)
         : []
+  const ownRelayHosts = [
+    ...new Set(urls.map((u) => extractNoProxyHost(u)).filter((h): h is string => h !== null)),
+  ]
+  const customProblem = validateDaemonCustomProxy(proxy)
+  if (proxy.mode === 'custom' && customProblem !== null) {
+    const savedWarning = savedDaemonProxyWarning(proxy)
+    return {
+      mode: proxy.mode,
+      url: redactProxyCredentials(proxy.url),
+      noProxy: proxy.noProxy,
+      effectiveUrl: null,
+      effectiveNoProxy: null,
+      ownRelayHost: ownRelayHosts[0] ?? null,
+      ...(ownRelayHosts.length > 0 ? { ownRelayHosts } : {}),
+      live,
+      inactiveDirect: true,
+      inactiveReason: customProblem,
+      warning:
+        savedWarning ??
+        (live
+          ? `Configured proxy is not active (${customProblem}); daemon is connecting directly; run "kettu proxy clear" to remove it.`
+          : `Configured proxy is not supported by the daemon (${customProblem}); daemon will connect directly on start; run "kettu proxy clear" to remove it.`),
+    }
+  }
+
   const effectiveEnv = applyProxy(
     env,
     proxy,
@@ -55,9 +86,6 @@ export function buildProxyReport(
     effectiveEnv.all_proxy?.trim() ||
     null
   const effectiveNoProxy = effectiveEnv.NO_PROXY?.trim() || effectiveEnv.no_proxy?.trim() || null
-  const ownRelayHosts = [
-    ...new Set(urls.map((u) => extractNoProxyHost(u)).filter((h): h is string => h !== null)),
-  ]
 
   return {
     mode: proxy.mode,
@@ -71,13 +99,46 @@ export function buildProxyReport(
   }
 }
 
+/** Optional `proxyWarning` field for `kettu status` when the daemon connects directly instead. */
+export function daemonProxyStatusField(
+  proxy: ProxySettings | undefined,
+): { proxyWarning: string } | undefined {
+  const savedProblem = proxy ? validateDaemonCustomProxy(proxy) : null
+  if (savedProblem !== null) {
+    return {
+      proxyWarning: `direct (configured proxy is not active: ${savedProblem}; run "kettu proxy clear")`,
+    }
+  }
+  const fallback = daemonProcessProxyFallback()
+  if (fallback.direct) {
+    return {
+      proxyWarning: `direct (configured proxy is not active${fallback.reason ? `: ${fallback.reason}` : ''})`,
+    }
+  }
+  return undefined
+}
+
 /** Builds a live daemon `ProxyReport`, attaching a settings warning when unreadable or newer. */
 export function buildLiveProxyReport(
   settings: Pick<SettingsStore, 'get' | 'unread' | 'readOnly'>,
   env: NodeJS.ProcessEnv,
 ): ProxyReport {
   const current = settings.get()
-  const report = buildProxyReport(current.proxy, env, ownRelayBypassUrls(current), true)
+  let report = buildProxyReport(current.proxy, env, ownRelayBypassUrls(current), true)
+  const runtimeFallback = daemonProcessProxyFallback()
+  if (runtimeFallback.direct && !report.inactiveDirect) {
+    const reason = runtimeFallback.reason
+    report = {
+      ...report,
+      effectiveUrl: null,
+      effectiveNoProxy: null,
+      inactiveDirect: true,
+      ...(reason ? { inactiveReason: reason } : {}),
+      warning: reason
+        ? `Configured proxy is not active (${reason}); daemon is connecting directly.`
+        : 'Configured proxy is not active; daemon is connecting directly.',
+    }
+  }
   if (settings.unread) {
     return {
       ...report,
@@ -89,6 +150,13 @@ export function buildLiveProxyReport(
     return {
       ...report,
       warning: 'settings.json comes from a newer version of Kettu; changes are not saved.',
+    }
+  }
+  const proxyWarning = savedDaemonProxyWarning(current.proxy)
+  if (proxyWarning && !report.warning) {
+    return {
+      ...report,
+      warning: proxyWarning,
     }
   }
   return report
@@ -115,8 +183,21 @@ export function formatProxyReport(
   lines.push(`Proxy mode: ${report.mode}`)
   if (report.mode === 'custom') {
     lines.push(`Proxy URL: ${report.url ?? '(none)'}`)
+    if (report.inactiveDirect) {
+      const reason = report.inactiveReason ? `: ${report.inactiveReason}` : ''
+      lines.push(
+        report.live
+          ? `Effective proxy: direct (configured proxy is not active${reason}; run "kettu proxy clear" or set a supported URL)`
+          : `Effective proxy: direct (configured proxy will not be applied on start${reason}; run "kettu proxy clear" or set a supported URL)`,
+      )
+    } else if (report.effectiveUrl === null) {
+      lines.push('Effective proxy: direct (saved proxy URL is invalid and ignored)')
+    }
   } else if (report.mode === 'off') {
     lines.push('Effective proxy: direct (proxy disabled)')
+  } else if (report.inactiveDirect) {
+    const reason = report.inactiveReason ? `: ${report.inactiveReason}` : ''
+    lines.push(`Effective proxy: direct (environment proxy is not active${reason})`)
   } else {
     lines.push(
       `Effective proxy: ${report.effectiveUrl ?? 'direct (no environment proxy configured)'}`,
@@ -236,7 +317,7 @@ export async function runProxyCommand(
             'settings.json comes from a newer version of Kettu; some settings may not be recognized.',
         }
       }
-      return { report, text }
+      return { report, text, ...(report.warning ? { warning: report.warning } : {}) }
     }
   }
 
@@ -254,6 +335,8 @@ export async function runProxyCommand(
     return { report, text: formatProxyReport(report, action) }
   } catch (error) {
     if (!(error instanceof NotRunning)) throw error
+    const problem = validateDaemonCustomProxy(nextProxy)
+    if (problem) throw new ControlError('invalid_params', problem)
     await prepareDataFolder(dataPath)
     const current = await SettingsStore.updateOnDisk(dataPath, { proxy: nextProxy })
     const report = buildProxyReport(

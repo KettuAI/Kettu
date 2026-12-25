@@ -1763,6 +1763,7 @@ describe('Explicit bare model provider resolution and runtime config sync (#6703
     const codexLaunches: SessionOptions[] = []
     const codexSetConfigCalls: { optionId: string; value: string | boolean }[] = []
     const observedCarries: Array<Record<string, string | boolean> | undefined> = []
+    const observedSkipRemembers: Array<string[] | undefined> = []
 
     const store = sessionsFile(dir, () => {})
     const codexConnection: Partial<AgentConnection> = {
@@ -1894,7 +1895,12 @@ describe('Explicit bare model provider resolution and runtime config sync (#6703
     const baseSave = store.save.bind(store)
     store.save = (data) => {
       for (const rec of data.sessions) {
-        if (rec?.carry) observedCarries.push(rec.carry.values ? { ...rec.carry.values } : undefined)
+        if (rec?.carry) {
+          observedCarries.push(rec.carry.values ? { ...rec.carry.values } : undefined)
+          observedSkipRemembers.push(
+            rec.carry.skipRemember ? [...rec.carry.skipRemember] : undefined,
+          )
+        }
       }
       baseSave(data)
     }
@@ -1937,6 +1943,7 @@ describe('Explicit bare model provider resolution and runtime config sync (#6703
 
     // 2) Switch provider on the same agent with a conflicting encoded model option.
     observedCarries.length = 0
+    observedSkipRemembers.length = 0
     codexSetConfigCalls.length = 0
     await sessions.switchAgent(
       {
@@ -1953,7 +1960,9 @@ describe('Explicit bare model provider resolution and runtime config sync (#6703
     )
     await vi.waitFor(() => expect(sessions.summary(created.id).status).toBe('ready'))
 
-    expect(observedCarries[0]).toEqual({ reasoning_effort: 'high' })
+    // Same-agent provider handoff carries the session's displayed mode without marking it as an explicit default.
+    expect(observedCarries[0]).toEqual({ mode: 'agent', reasoning_effort: 'high' })
+    expect(observedSkipRemembers[0]).toContain('mode')
     expect(codexLaunches[1]?.providerLaunch?.codexThreadConfig).toMatchObject({
       modelProvider: 'kettu_prov-b',
       model: 'gpt-6.4-nova',

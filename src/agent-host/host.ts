@@ -8763,7 +8763,10 @@ export class AgentHost {
   power(state: 'suspend' | 'resume'): void {
     // While runs are held the schedule stays stopped, and goes on once they are released.
     if (state === 'suspend' || !this.folderChange.held) this.routines.power(state)
-    if (state === 'resume') this.reminders.store.woke()
+    if (state === 'resume') {
+      this.reminders.store.woke()
+      void this.projects.recheckMissing()
+    }
     void this.bots.power(state).catch((error: unknown) => {
       writeLog('warn', 'bots', `Could not settle Bot work after ${state}: ${String(error)}`)
     })
@@ -11368,24 +11371,11 @@ export class AgentHost {
         void projects.refreshMissing()
         return projects.listScanned()
       },
+      'projects.refreshMissing': (params) => projects.recheckMissing(params?.path),
       'projects.add': ({ path, asNew }) => projects.add(path, { asNew }),
-      'projects.update': ({
-        path,
-        name,
-        folders,
-        icon,
-        ignoreRepositories,
-        scripts,
-        groupId,
-        folderLink,
-      }) =>
+      'projects.update': ({ path, folderLink, ...rest }) =>
         projects.update(projects.matchPrimary(path), {
-          ...(name !== undefined ? { name } : {}),
-          ...(folders !== undefined ? { folders } : {}),
-          ...(icon !== undefined ? { icon } : {}),
-          ...(ignoreRepositories !== undefined ? { ignoreRepositories } : {}),
-          ...(scripts !== undefined ? { scripts } : {}),
-          ...(groupId !== undefined ? { groupId } : {}),
+          ...rest,
           ...(folderLink !== undefined
             ? { checkNewFolder: (canonical) => this.checkLinkedFolder(folderLink, canonical) }
             : {}),

@@ -35074,6 +35074,190 @@ describe('renderer store async synchronization races', { timeout: 20_000 }, () =
       expect(localStorage.getItem(`side-draft:${sid}`)).toBeNull()
     })
 
+    it('preserves the latest persisted side draft when quoting from another clean tab without clobbering active typing (#11507)', async () => {
+      vi.resetModules()
+      localStorage.clear()
+      const sid = 'sess-side-quote-crosstab'
+
+      // Tab B loads with an older persisted draft ("version 1"), now clean on disk.
+      localStorage.setItem(`side-draft:${sid}`, JSON.stringify({ text: 'version 1', quote: null }))
+      const tabB = await import('./side-chat')
+      expect(tabB.sideDraft(sid).text).toBe('version 1')
+
+      // Tab A writes a newer draft ("version 2") to shared localStorage.
+      localStorage.setItem(`side-draft:${sid}`, JSON.stringify({ text: 'version 2', quote: null }))
+
+      // Tab B quotes a passage without editing text first: must read latest disk draft before merging.
+      tabB.openSideChat(sid, 'selected passage')
+      tabB.flushSideDrafts()
+
+      const persistedAfterQuote = JSON.parse(localStorage.getItem(`side-draft:${sid}`)!) as {
+        text: string
+        quote: string | null
+      }
+      expect(persistedAfterQuote.text).toBe('version 2')
+      expect(persistedAfterQuote.quote).toBe('selected passage')
+
+      // Clean Tab B also syncs when another tab saves and fires a storage event.
+      localStorage.setItem(
+        `side-draft:${sid}`,
+        JSON.stringify({ text: 'version 3 from A', quote: null }),
+      )
+      tabB.handleSideDraftStorageChange(`side-draft:${sid}`)
+      expect(tabB.sideDraft(sid)).toMatchObject({ text: 'version 3 from A', quote: null })
+
+      // While Tab B has unsaved typing in flight (dirty), an incoming storage event from Tab A must not clobber it.
+      tabB.setSideDraft(sid, { text: 'typing in B' })
+      localStorage.setItem(
+        `side-draft:${sid}`,
+        JSON.stringify({ text: 'typing in A', quote: null }),
+      )
+      tabB.handleSideDraftStorageChange(`side-draft:${sid}`)
+      expect(tabB.sideDraft(sid).text).toBe('typing in B')
+
+      // Flushing Tab B keeps Tab B's text, and a delayed stale storage event does not revert it.
+      tabB.flushSideDrafts()
+      tabB.handleSideDraftStorageChange(`side-draft:${sid}`)
+      expect(tabB.sideDraft(sid).text).toBe('typing in B')
+
+      // Initially empty clean Tab B preserves Tab A's saved question when quoting.
+      const emptySid = 'sess-side-quote-empty-b'
+      expect(tabB.sideDraft(emptySid).text).toBe('')
+      localStorage.setItem(
+        `side-draft:${emptySid}`,
+        JSON.stringify({ text: 'saved in A', quote: null }),
+      )
+      tabB.openSideChat(emptySid, 'passage from B')
+      tabB.flushSideDrafts()
+      expect(JSON.parse(localStorage.getItem(`side-draft:${emptySid}`)!)).toMatchObject({
+        text: 'saved in A',
+        quote: 'passage from B',
+      })
+
+      tabB.clearSideChatSession(sid)
+      tabB.clearSideChatSession(emptySid)
+    })
+
+    it('deduplicates synthesized draft image thumbs, drops thumbs before images over cap, and flags unsaved images (#11499)', async () => {
+      vi.resetModules()
+      localStorage.clear()
+      const sid = 'sess-side-img-cap'
+      const data140k = 'A'.repeat(140_000)
+
+      // 1. 140k base64 image with blob: thumb persists, restores with synthesized data: thumb,
+      // and stays persisted after a subsequent text edit without duplicating thumb + data.
+      const side1 = await import('./side-chat')
+      side1.setSideDraft(sid, {
+        text: 'initial question',
+        images: [
+          {
+            key: 'si-140k',
+            name: 'shot.png',
+            status: 'ready',
+            mimeType: 'image/png',
+            size: 105_000,
+            thumb: 'blob:ephemeral-140k',
+            pixels: { width: 800, height: 600 },
+            scaled: null,
+            data: data140k,
+            blob: null,
+            error: null,
+          },
+        ],
+      })
+      side1.flushSideDrafts()
+      expect(localStorage.getItem(`side-draft:${sid}`)).not.toBeNull()
+
+      vi.resetModules()
+      const side2 = await import('./side-chat')
+      const restored = side2.sideDraft(sid)
+      expect(restored.images).toHaveLength(1)
+      expect(restored.images[0]?.thumb).toBe(`data:image/png;base64,${data140k}`)
+
+      // Edit one character and flush: image must NOT be dropped from persistence.
+      side2.setSideDraft(sid, { text: 'initial question!' })
+      side2.flushSideDrafts()
+      const rawAfterEdit = localStorage.getItem(`side-draft:${sid}`)
+      expect(rawAfterEdit).not.toBeNull()
+      const parsedAfterEdit = JSON.parse(rawAfterEdit!) as {
+        text: string
+        images?: Array<{ thumb: string | null; data: string | null }>
+      }
+      expect(parsedAfterEdit.text).toBe('initial question!')
+      expect(parsedAfterEdit.images).toHaveLength(1)
+      expect(parsedAfterEdit.images?.[0]?.thumb).toBeNull()
+      expect(parsedAfterEdit.images?.[0]?.data).toBe(data140k)
+      expect(side2.useSideChatStore.getState().draftImagesNotSaved[sid]).toBeFalsy()
+
+      // 2. When a distinct thumbnail pushes total bytes past 512 KB, drop thumb first and keep the image.
+      const data220k = 'B'.repeat(220_000)
+      const distinctThumb60k = `data:image/webp;base64,${'C'.repeat(60_000)}`
+      side2.setSideDraft(sid, {
+        text: 'thumb pushes over cap',
+        images: [
+          {
+            key: 'si-220k',
+            name: 'medium.png',
+            status: 'ready',
+            mimeType: 'image/png',
+            size: 165_000,
+            thumb: distinctThumb60k,
+            pixels: { width: 1000, height: 800 },
+            scaled: null,
+            data: data220k,
+            blob: null,
+            error: null,
+          },
+        ],
+      })
+      side2.flushSideDrafts()
+      const rawThumbDropped = JSON.parse(localStorage.getItem(`side-draft:${sid}`)!) as {
+        images?: Array<{ thumb: string | null; data: string | null }>
+      }
+      expect(rawThumbDropped.images).toHaveLength(1)
+      expect(rawThumbDropped.images?.[0]?.thumb).toBeNull()
+      expect(rawThumbDropped.images?.[0]?.data).toBe(data220k)
+      expect(side2.useSideChatStore.getState().draftImagesNotSaved[sid]).toBeFalsy()
+
+      // 3. When image bytes themselves exceed 512 KB even without thumb, keep text only on disk,
+      // keep image in memory, and flag draftImagesNotSaved so the UI informs the user.
+      const data300k = 'D'.repeat(300_000)
+      side2.setSideDraft(sid, {
+        text: 'oversized image text',
+        images: [
+          {
+            key: 'si-300k',
+            name: 'huge.png',
+            status: 'ready',
+            mimeType: 'image/png',
+            size: 225_000,
+            thumb: `data:image/webp;base64,${'E'.repeat(1_000)}`,
+            pixels: { width: 1600, height: 1200 },
+            scaled: null,
+            data: data300k,
+            blob: null,
+            error: null,
+          },
+        ],
+      })
+      side2.flushSideDrafts()
+      const rawFallback = JSON.parse(localStorage.getItem(`side-draft:${sid}`)!) as {
+        text: string
+        images?: unknown[]
+      }
+      expect(rawFallback.text).toBe('oversized image text')
+      expect(rawFallback.images).toBeUndefined()
+      expect(side2.sideDraft(sid).images).toHaveLength(1)
+      expect(side2.useSideChatStore.getState().draftImagesNotSaved[sid]).toBe(true)
+
+      // Removing the oversized image clears the unsaved-images flag.
+      side2.removeSideImage(sid, 'si-300k')
+      side2.flushSideDrafts()
+      expect(side2.useSideChatStore.getState().draftImagesNotSaved[sid]).toBeFalsy()
+
+      side2.clearSideChatSession(sid)
+    })
+
     it('flushes debounced composer drafts when the document becomes hidden before exit', async () => {
       vi.resetModules()
       localStorage.clear()
@@ -35895,6 +36079,416 @@ describe('renderer store async synchronization races', { timeout: 20_000 }, () =
       } finally {
         vi.useRealTimers()
       }
+    })
+  })
+
+  describe('cross-session unsaved file preview pinning and release guards (#11414)', () => {
+    function makeSession(
+      id: string,
+      projectPath: string,
+      overrides: Partial<SessionSummary> = {},
+    ): SessionSummary {
+      return {
+        id,
+        agentId: 'claude-code',
+        projectPath,
+        scratch: false,
+        title: id,
+        status: 'ready',
+        attention: 'none',
+        permissionCount: 0,
+        createdAt: 1,
+        updatedAt: 10,
+        parentId: null,
+        origin: 'user',
+        routine: null,
+        description: null,
+        missing: false,
+        branch: null,
+        pr: null,
+        cache: null,
+        model: null,
+        pinnedAt: null,
+        archivedAt: null,
+        acpSessionId: null,
+        ...overrides,
+      }
+    }
+
+    it('pins an already-dirty conflicted file opened as preview in another session and preserves its buffer when browsing other files', async () => {
+      const filesMod = await import('./files')
+      const viewMod = await import('./view')
+      const sessionsMod = await import('./sessions')
+
+      const project = '/project'
+      const s1 = 's-dirty-1'
+      const s2 = 's-dirty-2'
+      let diskA = makeTextContent('a.ts', 'v0', 'v0')
+      const writes: string[] = []
+
+      hostMock.mockImplementation((method: string, params?: { path?: string }) => {
+        if (method === 'files.read') {
+          if (params?.path === 'a.ts') return Promise.resolve(diskA)
+          return Promise.resolve(makeTextContent(params?.path ?? 'b.ts', 'other', 'v0'))
+        }
+        if (method === 'files.write') {
+          writes.push(params?.path ?? '')
+          return Promise.resolve({ version: 'v9', size: 1 })
+        }
+        return Promise.resolve(undefined)
+      })
+
+      sessionsMod.useSessionsStore
+        .getState()
+        .setAll([makeSession(s1, project), makeSession(s2, project)])
+
+      // 1. Session 1 opens and edits a.ts, then external disk change creates a conflict.
+      viewMod.openSession(s1, project)
+      filesMod.notePanel(s1, project)
+      filesMod.openFile(project, 'a.ts', null, { preview: true, fromPanel: true })
+      await flushMicrotasks()
+
+      filesMod.putBuffer(project, {
+        path: 'a.ts',
+        version: 'v0',
+        base: EditorState.create({ doc: 'v0' }).doc,
+        state: EditorState.create({ doc: 'unsaved draft' }),
+        scroll: null,
+        jumped: 0,
+      })
+      filesMod.setDirty(project, 'a.ts', true)
+
+      diskA = makeTextContent('a.ts', 'external disk', 'v2')
+      filesMod.readAgain(project, 'a.ts')
+      await flushMicrotasks()
+      expect(
+        filesMod.useFilesStore.getState().open[project]?.find((f) => f.path === 'a.ts')
+          ?.changedOnDisk,
+      ).toBe(true)
+
+      // 2. Session 2 single-clicks a.ts as preview: must be pinned because shared buffer is dirty.
+      viewMod.openSession(s2, project)
+      filesMod.notePanel(s2, project)
+      filesMod.openFile(project, 'a.ts', null, { preview: true, fromPanel: true })
+      await flushMicrotasks()
+
+      const s2TabA = viewMod.useViewStore
+        .getState()
+        .sideDocs[s2]?.find((tab) => tab.kind === 'file' && tab.id === 'a.ts')
+      expect(s2TabA?.preview).toBe(false)
+
+      // 3. Session 1 closes a.ts (via batch close / single close): Session 2 still holds it.
+      viewMod.openSession(s1, project)
+      const batch = await filesMod.closeFileTabsBatch(s1, project, ['a.ts'])
+      expect(batch.closed).toEqual(['a.ts'])
+      expect(filesMod.getBuffer(project, 'a.ts')?.state.sliceDoc()).toBe('unsaved draft')
+
+      // 4. Session 2 single-clicks b.ts to preview it: a.ts must remain open with its draft.
+      viewMod.openSession(s2, project)
+      filesMod.openFile(project, 'b.ts', null, { preview: true, fromPanel: true })
+      await flushMicrotasks()
+
+      expect(writes).toEqual([])
+      expect(viewMod.useViewStore.getState().sideDocs[s2]?.map((t) => t.id)).toEqual([
+        'a.ts',
+        'b.ts',
+      ])
+      expect(filesMod.getBuffer(project, 'a.ts')?.state.sliceDoc()).toBe('unsaved draft')
+      expect(filesMod.unsavedFiles()).toEqual([{ projectPath: project, path: 'a.ts' }])
+
+      // Closing the last remaining reference in Session 2 asks before discarding.
+      expect(filesMod.asksBeforeClose(s2, project, 'a.ts')).toBe(true)
+      expect(filesMod.useFilesStore.getState().pending).toEqual({
+        projectPath: project,
+        panel: s2,
+        path: 'a.ts',
+      })
+    })
+
+    it('pins dirty multi-root files by resolved tab id when opened as preview in another session', async () => {
+      const filesMod = await import('./files')
+      const viewMod = await import('./view')
+      const sessionsMod = await import('./sessions')
+
+      const mainRoot = '/workspace/main'
+      const extraRoot = '/workspace/extra'
+      const tabId = `${extraRoot}\0pkg/a.ts`
+      const s1 = 's-multi-1'
+      const s2 = 's-multi-2'
+
+      hostMock.mockImplementation((method: string, params?: { path?: string }) => {
+        if (method === 'files.read') {
+          return Promise.resolve(makeTextContent(params?.path ?? 'pkg/a.ts', 'v0', 'v0'))
+        }
+        return Promise.resolve(undefined)
+      })
+
+      sessionsMod.useSessionsStore
+        .getState()
+        .setAll([makeSession(s1, mainRoot), makeSession(s2, mainRoot)])
+
+      viewMod.openSession(s1, mainRoot)
+      filesMod.notePanel(s1, mainRoot)
+      filesMod.openFile(mainRoot, 'pkg/a.ts', null, {
+        root: extraRoot,
+        preview: true,
+        fromPanel: true,
+      })
+      await flushMicrotasks()
+
+      filesMod.putBuffer(mainRoot, {
+        path: tabId,
+        version: 'v0',
+        base: EditorState.create({ doc: 'v0' }).doc,
+        state: EditorState.create({ doc: 'multi-root edit' }),
+        scroll: null,
+        jumped: 0,
+      })
+      filesMod.setDirty(mainRoot, tabId, true)
+
+      viewMod.openSession(s2, mainRoot)
+      filesMod.notePanel(s2, mainRoot)
+      filesMod.openFile(mainRoot, 'pkg/a.ts', null, {
+        root: extraRoot,
+        preview: true,
+        fromPanel: true,
+      })
+      await flushMicrotasks()
+
+      const s2Tab = viewMod.useViewStore
+        .getState()
+        .sideDocs[s2]?.find((tab) => tab.kind === 'file' && tab.id === tabId)
+      expect(s2Tab?.preview).toBe(false)
+    })
+
+    it('never replaces or drops a dirty preview tab on last reference even if preview flag remained set', async () => {
+      const filesMod = await import('./files')
+      const viewMod = await import('./view')
+      const sessionsMod = await import('./sessions')
+
+      const project = '/project-guard'
+      const panel = 's-last-preview'
+      hostMock.mockImplementation((method: string, params?: { path?: string }) => {
+        if (method === 'files.read') {
+          return Promise.resolve(makeTextContent(params?.path ?? 'x.ts', 'v0', 'v0'))
+        }
+        return Promise.resolve(undefined)
+      })
+
+      sessionsMod.useSessionsStore.getState().setAll([makeSession(panel, project)])
+
+      viewMod.openSession(panel, project)
+      filesMod.notePanel(panel, project)
+      // Simulate a dirty file whose sole tab somehow still carries preview: true.
+      viewMod.openFileTab(panel, { kind: 'file', id: 'a.ts' }, { preview: true })
+      filesMod.showOpenFile(project, { kind: 'file', id: 'a.ts', preview: true })
+      await flushMicrotasks()
+
+      filesMod.putBuffer(project, {
+        path: 'a.ts',
+        version: 'v0',
+        base: EditorState.create({ doc: 'v0' }).doc,
+        state: EditorState.create({ doc: 'sole draft' }),
+        scroll: null,
+        jumped: 0,
+      })
+      // Directly mark open file dirty without going through setDirty to test the replacement guard.
+      filesMod.useFilesStore.setState((s) => ({
+        open: {
+          ...s.open,
+          [project]: (s.open[project] ?? []).map((f) =>
+            f.path === 'a.ts' ? { ...f, dirty: true, changedOnDisk: true } : f,
+          ),
+        },
+      }))
+
+      filesMod.openFile(project, 'b.ts', null, { preview: true, fromPanel: true })
+      await flushMicrotasks()
+
+      const tabs = viewMod.useViewStore.getState().sideDocs[panel] ?? []
+      expect(tabs.map((t) => ({ id: t.id, preview: t.preview }))).toEqual([
+        { id: 'a.ts', preview: false },
+        { id: 'b.ts', preview: true },
+      ])
+      expect(filesMod.getBuffer(project, 'a.ts')?.state.sliceDoc()).toBe('sole draft')
+      expect(filesMod.unsavedFiles()).toEqual([{ projectPath: project, path: 'a.ts' }])
+    })
+
+    it('does not let openDiff preview replace an open file preview tab in the Files workspace', async () => {
+      const filesMod = await import('./files')
+      const viewMod = await import('./view')
+      const sessionsMod = await import('./sessions')
+
+      const project = '/project-diff-preview'
+      const panel = 's-diff-preview'
+      hostMock.mockImplementation((method: string, params?: { path?: string }) => {
+        if (method === 'files.read') {
+          return Promise.resolve(makeTextContent(params?.path ?? 'a.ts', 'v0', 'v0'))
+        }
+        if (method === 'git.fileDiff') {
+          return Promise.resolve(makeDiff('c.ts', '@@ -1 +1 @@\n-old\n+new\n'))
+        }
+        return Promise.resolve(undefined)
+      })
+
+      sessionsMod.useSessionsStore.getState().setAll([makeSession(panel, project)])
+
+      viewMod.openSession(panel, project)
+      filesMod.notePanel(panel, project)
+      filesMod.openFile(project, 'a.ts', null, { preview: true, fromPanel: true })
+      await flushMicrotasks()
+
+      filesMod.openDiff(
+        project,
+        { path: 'c.ts', oldPath: null, ref: null, projectFile: 'c.ts' },
+        { preview: true, fromPanel: true },
+      )
+      await flushMicrotasks()
+
+      const tabs = viewMod.useViewStore.getState().sideDocs[panel] ?? []
+      expect(tabs.some((t) => t.kind === 'file' && t.id === 'a.ts')).toBe(true)
+      expect(tabs.some((t) => t.kind === 'diff' && t.path === 'c.ts')).toBe(true)
+      expect(filesMod.useFilesStore.getState().open[project]?.some((f) => f.path === 'a.ts')).toBe(
+        true,
+      )
+    })
+
+    it('pins dirty preview tabs in panels not yet registered via notePanel and does not count out-of-view archived sessions in heldElsewhere', async () => {
+      const filesMod = await import('./files')
+      const viewMod = await import('./view')
+      const sessionsMod = await import('./sessions')
+
+      const project = '/project-archived'
+      const s1 = 's-live'
+      const s2 = 's-archived'
+      let diskA = makeTextContent('a.ts', 'v0', 'v0')
+
+      hostMock.mockImplementation((method: string, params?: { path?: string }) => {
+        if (method === 'files.read') {
+          if (params?.path === 'a.ts') return Promise.resolve(diskA)
+          return Promise.resolve(makeTextContent(params?.path ?? 'x.ts', 'v0', 'v0'))
+        }
+        return Promise.resolve(undefined)
+      })
+
+      sessionsMod.useSessionsStore
+        .getState()
+        .setAll([makeSession(s1, project), makeSession(s2, project)])
+
+      // s2 has a.ts in persisted sideDocs without notePanel(s2, project) ever called.
+      viewMod.openFileTab(s2, { kind: 'file', id: 'a.ts' }, { preview: true })
+
+      viewMod.openSession(s1, project)
+      filesMod.notePanel(s1, project)
+      filesMod.openFile(project, 'a.ts', null, { preview: true, fromPanel: true })
+      await flushMicrotasks()
+
+      filesMod.putBuffer(project, {
+        path: 'a.ts',
+        version: 'v0',
+        base: EditorState.create({ doc: 'v0' }).doc,
+        state: EditorState.create({ doc: 'edited' }),
+        scroll: null,
+        jumped: 0,
+      })
+      filesMod.setDirty(project, 'a.ts', true)
+
+      // setDirty must also pin s2's preview tab even though s2 wasn't in panelProjects yet.
+      expect(
+        viewMod.useViewStore
+          .getState()
+          .sideDocs[s2]?.find((tab) => tab.kind === 'file' && tab.id === 'a.ts')?.preview,
+      ).toBe(false)
+
+      diskA = makeTextContent('a.ts', 'external', 'v2')
+      filesMod.readAgain(project, 'a.ts')
+      await flushMicrotasks()
+
+      // Archive s2 (out of view). Closing a.ts in s1 must prompt instead of treating archived s2 as holding it.
+      sessionsMod.useSessionsStore.setState((s) => ({
+        byId: {
+          ...s.byId,
+          [s2]: { ...s.byId[s2]!, archivedAt: Date.now() },
+        },
+      }))
+
+      expect(filesMod.asksBeforeClose(s1, project, 'a.ts')).toBe(true)
+      const batch = await filesMod.closeFileTabsBatch(s1, project, ['a.ts'])
+      expect(batch.closed).toEqual([])
+      expect(batch.blocked).toEqual([{ path: 'a.ts', reason: 'conflict', error: null }])
+      expect(filesMod.getBuffer(project, 'a.ts')?.state.sliceDoc()).toBe('edited')
+    })
+
+    it('guards requestCloseFileTab against move-reopen races during autosave and ignores forgotten deleted panels', async () => {
+      const filesMod = await import('./files')
+      const viewMod = await import('./view')
+      const sessionsMod = await import('./sessions')
+
+      const project = '/project-close-race'
+      const s1 = 's-close-1'
+      const s2 = 's-deleted-2'
+      const write = deferred<{ version: string; size: number }>()
+      hostMock.mockImplementation((method: string, params?: { path?: string }) => {
+        if (method === 'files.read') {
+          return Promise.resolve(makeTextContent(params?.path ?? 'a.ts', 'v0', 'v0'))
+        }
+        if (method === 'files.write') return write.promise
+        return Promise.resolve(undefined)
+      })
+
+      sessionsMod.useSessionsStore
+        .getState()
+        .setAll([makeSession(s1, project), makeSession(s2, project)])
+      viewMod.openSession(s1, project)
+      filesMod.notePanel(s1, project)
+      filesMod.notePanel(s2, project)
+
+      // Open dirty a.ts in s1 and a preview tab in s2; removing s2 must make s1 ask before closing.
+      viewMod.openFileTab(s1, { kind: 'file', id: 'a.ts' })
+      viewMod.openFileTab(s2, { kind: 'file', id: 'a.ts' }, { preview: true })
+      filesMod.showOpenFile(project, { kind: 'file', id: 'a.ts', preview: false })
+      await flushMicrotasks()
+      filesMod.putBuffer(project, {
+        path: 'a.ts',
+        version: 'v0',
+        base: EditorState.create({ doc: 'v0' }).doc,
+        state: EditorState.create({ doc: 'first draft' }),
+        scroll: null,
+        jumped: 0,
+      })
+      filesMod.setDirty(project, 'a.ts', true)
+
+      // Simulate deleting s2: session leaves store and forgetFilePanel clears panelProjects.
+      sessionsMod.useSessionsStore.getState().remove(s2)
+      filesMod.forgetFilePanel(s2)
+
+      // Request single close in s1: autosave starts; file moves to b.ts and a new dirty a.ts opens.
+      filesMod.requestCloseFileTab(s1, project, 'a.ts')
+      filesMod.followMoves(project, [{ from: 'a.ts', to: 'b.ts' }])
+      viewMod.openFileTab(s1, { kind: 'file', id: 'a.ts' })
+      filesMod.showOpenFile(project, { kind: 'file', id: 'a.ts', preview: false })
+      await flushMicrotasks()
+      filesMod.putBuffer(project, {
+        path: 'a.ts',
+        version: 'v0',
+        base: EditorState.create({ doc: 'v0' }).doc,
+        state: EditorState.create({ doc: 'replacement draft' }),
+        scroll: null,
+        jumped: 0,
+      })
+      filesMod.setDirty(project, 'a.ts', true)
+
+      write.resolve({ version: 'v1', size: 11 })
+      await flushMicrotasks()
+
+      // The replacement a.ts must remain open with its unsaved draft intact.
+      expect(viewMod.useViewStore.getState().sideDocs[s1]?.map((t) => t.id)).toEqual([
+        'b.ts',
+        'a.ts',
+      ])
+      expect(filesMod.getBuffer(project, 'a.ts')?.state.sliceDoc()).toBe('replacement draft')
+      // Closing replacement a.ts now (with s2 deleted) must prompt instead of treating s2 as active.
+      expect(filesMod.asksBeforeClose(s1, project, 'a.ts')).toBe(true)
     })
   })
 })

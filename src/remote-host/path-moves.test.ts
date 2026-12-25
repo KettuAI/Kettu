@@ -845,6 +845,26 @@ describe("the web client's link moving between relay regions", () => {
     'compares once for pings that keep coming back slow, and at once when woken',
     { timeout: 60_000 },
     async () => {
+      // Drive the fake clock explicitly in 1 ms async steps instead of relying on Vitest's
+      // `expect.poll` (which synchronously calls `vi.advanceTimersByTime(50)` on each retry and
+      // can jump past WebCrypto encryption or the keepalive answer window on busy CI runners).
+      await stopClock()
+      vi.useFakeTimers({
+        toFake: ['setTimeout', 'clearTimeout', 'setInterval', 'clearInterval', 'Date'],
+      })
+      const advanceUntil = async (
+        predicate: () => boolean,
+        maxFakeMs = 30_000,
+        label = 'condition',
+      ): Promise<void> => {
+        for (let elapsed = 0; elapsed <= maxFakeMs; elapsed++) {
+          if (predicate()) return
+          await crypto.subtle.digest('SHA-256', new Uint8Array(1))
+          await vi.advanceTimersByTimeAsync(1)
+        }
+        throw new Error(`Timed out waiting for ${label} within ${maxFakeMs} ms of fake time`)
+      }
+
       const hostDir = tempDir()
       const hostKey = await generateKeyPair()
       const browserKey = await generateKeyPair()
@@ -873,22 +893,23 @@ describe("the web client's link moving between relay regions", () => {
       })
       cleanups.push(() => server.stop('stopping'))
 
-      // Once jittering, every other message the host hears comes 120 ms late, in order, so the
-      // route's median stays low and each of those pings is far slower than it while remaining
-      // well under the 500 ms keepalive answerMs budget.
+      // Baseline pings take ~12 ms (10 ms + 2 ms transport) so a single scheduler tick never looks
+      // like 2x RTT; once jittering, every other message comes 120 ms late (far above 2x median
+      // while staying well under the 500 ms keepalive answerMs budget).
       const jitter = { on: false, baseline: 0, heard: 0, slow: 0, slowDone: 0 }
       const jittery = (transport: Transport): Transport => ({
         ...transport,
         onMessage: (listener) => {
           let queue = Promise.resolve()
           return transport.onMessage((message) => {
-            const wait = jitter.on && ++jitter.heard % 2 === 0 ? 120 : 0
-            if (wait > 0) jitter.slow++
+            const slow = jitter.on && ++jitter.heard % 2 === 0
+            const wait = slow ? 120 : 10
+            if (slow) jitter.slow++
             else if (!jitter.on) jitter.baseline++
             queue = queue
               .then(() => new Promise<void>((done) => setTimeout(done, wait)))
               .then(() => {
-                if (wait > 0) jitter.slowDone++
+                if (slow) jitter.slowDone++
                 listener(message)
               })
           })
@@ -896,6 +917,7 @@ describe("the web client's link moving between relay regions", () => {
       })
       // Connecting and every comparison try the other route, which is down.
       const tries = { other: 0 }
+      const states: LinkState['kind'][] = []
       const link = new HostLink({
         dial: async () => {
           const [deviceEnd, hostEnd] = memoryTransports()
@@ -926,34 +948,41 @@ describe("the web client's link moving between relay regions", () => {
         hello: hello({ kind: 'web', version: '1.0.0', platform: 'Chrome' }),
         keepalive: { quietMs: 25, answerMs: 500 },
       })
+      link.onState((state) => {
+        if (state.kind !== states.at(-1)) states.push(state.kind)
+      })
       cleanups.push(() => link.stop())
       link.start()
-      await expect.poll(() => link.state.kind, { timeout: 15_000 }).toBe('connected')
+      await advanceUntil(() => link.state.kind === 'connected', 5_000, 'connected')
       const dialed = tries.other
       const compared = (): number => tries.other - dialed
       // A few quick pings first, so the route has a median to be slower than.
-      await expect.poll(() => jitter.baseline, { timeout: 15_000 }).toBeGreaterThanOrEqual(5)
+      await advanceUntil(() => jitter.baseline >= 5, 10_000, 'baseline pings')
+      expect(compared()).toBe(0)
 
       // However many come back slow, the routes are compared once within the gap.
       jitter.on = true
-      await expect.poll(() => jitter.slowDone, { timeout: 25_000 }).toBeGreaterThanOrEqual(5)
-      await expect.poll(compared, { timeout: 15_000 }).toBe(1)
+      await advanceUntil(() => jitter.slowDone >= 5, 15_000, 'slow pings')
+      await advanceUntil(() => compared() === 1, 5_000, 'first slow comparison')
       const slowAfterFirstCompare = jitter.slowDone
-      await expect
-        .poll(() => jitter.slowDone, { timeout: 15_000 })
-        .toBeGreaterThanOrEqual(slowAfterFirstCompare + 2)
+      await advanceUntil(
+        () => jitter.slowDone >= slowAfterFirstCompare + 2,
+        10_000,
+        'additional slow pings within gap',
+      )
       expect(compared()).toBe(1)
 
       // Coming to the front compares at once, however soon after the last comparison.
       link.wake()
-      await expect.poll(compared, { timeout: 15_000 }).toBe(2)
+      await advanceUntil(() => compared() === 2, 5_000, 'wake comparison')
       expect(link.state.kind).toBe('connected')
 
       // So does the route failing: it drains, and with nowhere to move the link leaves it.
       let left = false
       link.drained('relay here', () => (left = true))
-      await expect.poll(compared, { timeout: 15_000 }).toBe(3)
-      await expect.poll(() => left, { timeout: 15_000 }).toBe(true)
+      await advanceUntil(() => compared() === 3, 5_000, 'drained comparison')
+      await advanceUntil(() => left, 5_000, 'drained callback')
+      expect(states).toEqual(['connecting', 'connected'])
     },
   )
 })

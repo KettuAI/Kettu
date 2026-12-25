@@ -1371,6 +1371,8 @@
     "branchHint": "会话从这个分支开始",
     "commitHint": "会话从这个提交开始",
     "missingLine": "这个项目的文件夹不见了，请换一个项目。",
+    "recheck": "重新检测",
+    "rechecking": "检测中…",
     "chooseProjectFirst": "先选择项目",
     "chooseAgentFirst": "先选择智能体",
     "noAgent": "没有可用的智能体，先添加或启用一个再开始。",
@@ -2979,6 +2981,7 @@
       "onlyImages": "侧聊仅支持添加图片附件",
       "unsupported": "{{agent}} 暂不支持在侧聊中接收图片",
       "unsupportedHint": "{{agent}} 不支持图片输入，请移除图片后再发送。",
+      "notSaved_other": "草稿里的图片没存下来，刷新或重启后不会保留。",
       "count_other": "{{count}} 张图片"
     },
     "seconds": "{{n}} 秒",

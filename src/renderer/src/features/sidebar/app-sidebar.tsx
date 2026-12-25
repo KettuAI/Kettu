@@ -208,6 +208,7 @@ import {
   useHasNoProjectRow,
 } from './sidebar-group-actions'
 import { ProjectFolderState } from './project-folder-state'
+import { recheckMissingProjects } from '@renderer/app/missing-projects'
 import { RemoveProjectDialog } from './remove-project'
 import { GroupRenameHints } from './rename-hints'
 import { RenameScope } from './rename-scope'
@@ -2136,7 +2137,10 @@ export const ProjectGroup = memo(function ProjectGroup({
   if (hasStatusFilters ? rows.length === 0 : !project && tree.length === 0 && !hasNewSessionDraft) {
     return null
   }
-  const toggle = () => toggleGroup(key)
+  const toggle = () => {
+    toggleGroup(key)
+    if (project?.missing) void recheckMissingProjects(project.path)
+  }
   const newLabel = project ? t('project.newSessionIn', { name }) : t('project.newSessionNoProject')
   const canStart = !project?.missing && !away
   const hasEndContent = showDraftPill || Boolean(remoteHostPill) || Boolean(folderSummary)

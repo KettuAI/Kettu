@@ -2,12 +2,15 @@
 // into what the user changed meanwhile, before the next sync looks for local changes.
 
 import type { SyncConflictCopy } from '@shared/config-sync'
+import type { SyncApplyResult, SyncApplySettingOutcome } from './manager'
+import { computeSyncChecksum } from './merge'
 import { isClearedSetting, type ExportedSyncItems } from './provider'
 import {
   mergeSettingValue,
   mergesSetting,
   recordToUpload,
   sameValue,
+  settingDefaults,
   type HeldEntries,
   type SettingConflict,
   type SettingFields,
@@ -22,11 +25,15 @@ export interface PersistedSettingsGroupState {
   /** True while local field changes have not yet been confirmed by a successful remote PUT. */
   pendingUpload?: boolean
   /**
-   * Remote-winning field records from a confirmed push conflict merge that have not yet been
-   * applied to the local adapter. Replayed before local reconciliation on the next sync round so
-   * unapplied local values are never mistaken for fresh user edits.
+   * Remote-winning field records from a confirmed push conflict merge or per-field apply failure
+   * that have not yet been applied to the local adapter. Replayed before local reconciliation on
+   * the next sync round so unapplied local values are never mistaken for fresh user edits.
    */
   pendingApplyFields?: SettingFields
+  /** Failure or deferral reasons for keys in `pendingApplyFields`. */
+  pendingApplyReasons?: Record<string, string>
+  /** Checksums of leniently normalized local values written for remote records so they are not re-uploaded. */
+  writtenChecksums?: Record<string, string>
   /** The fields as last seen in the cloud, which a merge compares both sides with. */
   base?: { etag: string; fields: SettingFields }
   /** Earlier values in the cloud of settings that merge, newest first. */
@@ -76,7 +83,9 @@ export interface SettingsRecoveryDeps<S extends State> {
     waiting: SettingFields,
   ): void
   /** Writes settings to this device, after a snapshot when that loses any of their content. */
-  apply(settings: Record<string, unknown>): Promise<void>
+  apply(settings: Record<string, unknown>): Promise<SyncApplyResult | void>
+  /** Reads exported local settings after applying so normalized writes record `writtenChecksums`. */
+  readLocal?(): Promise<ExportedSyncItems['settings']>
   save(): Promise<void>
 }
 
@@ -113,7 +122,11 @@ function planGroup<S extends State>(
     const current =
       applied !== undefined || !isClearedSetting(key, local[key]) ? local[key] : undefined
     if (sameValue(current, theirs.value)) continue
-    if (sameValue(current, applied?.deleted ? undefined : applied?.value)) {
+    const matchesWritten =
+      current !== undefined &&
+      group.writtenChecksums?.[key] !== undefined &&
+      computeSyncChecksum(current) === group.writtenChecksums[key]
+    if (matchesWritten || sameValue(current, applied?.deleted ? undefined : applied?.value)) {
       plan.apply[key] = settingToApply(key, local[key], theirs.value)
       continue
     }
@@ -156,6 +169,7 @@ function commit<S extends State>(
   groupId: string,
   pending: SettingFields,
   plan: Plan,
+  failedOutcomes: ReadonlyMap<string, string>,
 ): void {
   const group = state.settingsGroups[groupId]!
   if (group.etag !== null && group.base?.etag !== group.etag) {
@@ -163,21 +177,38 @@ function commit<S extends State>(
     const fields = cloudFieldsOf(group) ?? { ...group.base?.fields, ...pending }
     group.base = { etag: group.etag, fields: structuredClone(fields) }
   }
-  Object.assign(group.fields, structuredClone(plan.records))
-  for (const { lamport } of Object.values(plan.records)) {
-    state.lamport = Math.max(state.lamport, lamport)
+  const remainingPending: SettingFields = {}
+  const remainingReasons: Record<string, string> = {}
+  for (const [key, record] of Object.entries(plan.records)) {
+    if (failedOutcomes.has(key)) {
+      if (pending[key]) remainingPending[key] = structuredClone(pending[key]!)
+      const reason = failedOutcomes.get(key)
+      if (reason) remainingReasons[key] = reason
+      continue
+    }
+    group.fields[key] = structuredClone(record)
+    state.lamport = Math.max(state.lamport, record.lamport)
   }
-  delete group.pendingApplyFields
+  if (Object.keys(remainingPending).length > 0) {
+    group.pendingApplyFields = remainingPending
+    if (Object.keys(remainingReasons).length > 0) group.pendingApplyReasons = remainingReasons
+    else delete group.pendingApplyReasons
+  } else {
+    delete group.pendingApplyFields
+    delete group.pendingApplyReasons
+  }
   if (plan.upload) group.pendingUpload = true
-  if (plan.conflicts.length === 0) return
-  const found = [...deps.openConflicts(state, groupId), ...plan.conflicts]
+  const settledConflicts = plan.conflicts.filter(({ key }) => !failedOutcomes.has(key))
+  if (settledConflicts.length === 0) return
+  const found = [...deps.openConflicts(state, groupId), ...settledConflicts]
   deps.trackConflicts(state, groupId, found, deps.now(), pending)
 }
 
 /**
  * Settles what waits in every group of `draft`, and in `state`, which is saved at once: a later
- * error must not have the next sync apply it over an edit made since. A group that fails stays as
- * it was. Returns why, by group, and whether anything was written here.
+ * error must not have the next sync apply it over an edit made since. A group that throws stays as
+ * it was; individual settings reported as failed stay in `pendingApplyFields` without blocking the
+ * rest of the group. Returns why, by group, and whether anything was written here.
  */
 export async function recoverPendingSettings<S extends State>(
   deps: SettingsRecoveryDeps<S>,
@@ -194,11 +225,27 @@ export async function recoverPendingSettings<S extends State>(
     const before = structuredClone({ group, conflicts: draft.conflicts })
     try {
       const plan = planGroup(deps, draft, group, pending, local)
-      if (Object.keys(plan.apply).length > 0) {
-        applied = true
-        await deps.apply(plan.apply)
+      const applyKeys = Object.keys(plan.apply)
+      let applyResult: SyncApplyResult | void = undefined
+      if (applyKeys.length > 0) {
+        applyResult = await deps.apply(plan.apply)
       }
-      commit(deps, draft, groupId, pending, plan)
+      const failedOutcomes = new Map<string, string>()
+      for (const outcome of applyResult?.settings ?? []) {
+        if (outcome.status === 'failed' || outcome.status === 'deferred') {
+          failedOutcomes.set(outcome.key, outcome.reason ?? outcome.status)
+        }
+      }
+      const succeededApplyKeys = applyKeys.filter((key) => !failedOutcomes.has(key))
+      if (succeededApplyKeys.length > 0) applied = true
+      commit(deps, draft, groupId, pending, plan, failedOutcomes)
+      if (succeededApplyKeys.length > 0 && deps.readLocal) {
+        const afterLocal = await deps.readLocal()
+        noteWrittenSettings(succeededApplyKeys, afterLocal, draft.settingsGroups, () => groupId)
+      }
+      const stateChanged =
+        !sameValue(before.group, group) || !sameValue(before.conflicts, draft.conflicts)
+      if (!stateChanged) continue
     } catch (error) {
       draft.settingsGroups[groupId] = before.group
       draft.conflicts = before.conflicts
@@ -211,4 +258,299 @@ export async function recoverPendingSettings<S extends State>(
     await deps.save()
   }
   return { applied, failed }
+}
+
+/**
+ * Carries over `writtenChecksums` and still-pending `pendingApplyFields` for fields whose logical
+ * cloud record did not change during a pull, keeping `next.fields[key]` at the applied local baseline.
+ */
+export function carryGroupMetadata(
+  previous: PersistedSettingsGroupState,
+  next: PersistedSettingsGroupState,
+): void {
+  if (previous.writtenChecksums) {
+    const kept: Record<string, string> = {}
+    for (const [key, checksum] of Object.entries(previous.writtenChecksums)) {
+      const prevRec = previous.fields[key]
+      const nextRec = next.fields[key]
+      if (
+        prevRec &&
+        nextRec &&
+        !prevRec.deleted &&
+        !nextRec.deleted &&
+        sameValue(prevRec.value, nextRec.value)
+      ) {
+        kept[key] = checksum
+      }
+    }
+    if (Object.keys(kept).length > 0) next.writtenChecksums = kept
+  }
+  if (previous.pendingApplyFields) {
+    for (const [key, pendingRec] of Object.entries(previous.pendingApplyFields)) {
+      const nextRec = next.fields[key]
+      if (
+        !nextRec ||
+        nextRec.deleted !== pendingRec.deleted ||
+        !sameValue(nextRec.value, pendingRec.value)
+      ) {
+        continue
+      }
+      ;(next.pendingApplyFields ??= {})[key] = structuredClone(nextRec)
+      const reason = previous.pendingApplyReasons?.[key]
+      if (reason) (next.pendingApplyReasons ??= {})[key] = reason
+      if (previous.fields[key]) next.fields[key] = structuredClone(previous.fields[key]!)
+      else delete next.fields[key]
+    }
+  }
+}
+
+/**
+ * Records per-setting outcomes returned by `LocalSyncAdapter.applyRemoteChanges`. Settings that
+ * failed validation or write move into `pendingApplyFields` with their reason while restoring the
+ * applied baseline to what was on disk before the pull so no false local edit is ever uploaded.
+ */
+export function recordSettingsApplyOutcomes(
+  appliedSettings: Readonly<Record<string, unknown>>,
+  result: SyncApplyResult | void,
+  settingsGroups: Record<string, PersistedSettingsGroupState>,
+  preApplyFields: ReadonlyMap<string, SettingRecord | undefined>,
+  exportedBefore: Readonly<Record<string, unknown>>,
+  deviceId: string,
+  groupOf: (key: string) => string,
+): string[] {
+  const outcomeByKey = new Map<string, SyncApplySettingOutcome>()
+  for (const outcome of result?.settings ?? []) {
+    outcomeByKey.set(outcome.key, outcome)
+  }
+  const appliedKeys: string[] = []
+  for (const key of Object.keys(appliedSettings)) {
+    const group = settingsGroups[groupOf(key)]
+    if (!group) continue
+    const outcome = outcomeByKey.get(key)
+    if (outcome && (outcome.status === 'failed' || outcome.status === 'deferred')) {
+      const attempted = group.fields[key]
+      if (attempted) {
+        ;(group.pendingApplyFields ??= {})[key] = structuredClone(attempted)
+        if (outcome.reason) {
+          ;(group.pendingApplyReasons ??= {})[key] = outcome.reason
+        } else if (group.pendingApplyReasons) {
+          delete group.pendingApplyReasons[key]
+          if (Object.keys(group.pendingApplyReasons).length === 0) delete group.pendingApplyReasons
+        }
+      }
+      const known = preApplyFields.get(key)
+      const before = exportedBefore[key]
+      if (known) group.fields[key] = structuredClone(known)
+      else if (before === undefined || isClearedSetting(key, before)) delete group.fields[key]
+      else {
+        group.fields[key] = {
+          value: structuredClone(before),
+          lamport: 0,
+          updatedAt: 0,
+          deviceId,
+        }
+      }
+      if (group.writtenChecksums) {
+        delete group.writtenChecksums[key]
+        if (Object.keys(group.writtenChecksums).length === 0) delete group.writtenChecksums
+      }
+    } else {
+      appliedKeys.push(key)
+      if (group.pendingApplyFields) {
+        delete group.pendingApplyFields[key]
+        if (Object.keys(group.pendingApplyFields).length === 0) delete group.pendingApplyFields
+      }
+      if (group.pendingApplyReasons) {
+        delete group.pendingApplyReasons[key]
+        if (Object.keys(group.pendingApplyReasons).length === 0) delete group.pendingApplyReasons
+      }
+    }
+  }
+  return appliedKeys
+}
+
+/**
+ * Notes settings whose applied local value differs from the cloud record (for example after
+ * lenient normalization of an older version's value) so later syncs do not push them back.
+ */
+export function noteWrittenSettings(
+  appliedKeys: readonly string[],
+  exportedAfter: Readonly<Record<string, unknown>>,
+  settingsGroups: Record<string, PersistedSettingsGroupState>,
+  groupOf: (key: string) => string,
+): void {
+  for (const key of appliedKeys) {
+    const group = settingsGroups[groupOf(key)]
+    const record = group?.fields[key]
+    if (!group || !record || record.deleted || group.pendingApplyFields?.[key]) continue
+    const localValue = exportedAfter[key]
+    if (localValue === undefined) continue
+    const localChecksum = computeSyncChecksum(localValue)
+    const recordChecksum = computeSyncChecksum(record.value)
+    if (localChecksum !== recordChecksum) {
+      ;(group.writtenChecksums ??= {})[key] = localChecksum
+    } else if (group.writtenChecksums) {
+      delete group.writtenChecksums[key]
+      if (Object.keys(group.writtenChecksums).length === 0) delete group.writtenChecksums
+    }
+  }
+}
+
+/** Settles `pendingApplyFields` of one group after `applyPendingSettingsGroup` runs. */
+export function settlePendingSettingsGroup(
+  group: PersistedSettingsGroupState,
+  attemptedKeys: readonly string[],
+  result: SyncApplyResult | void,
+): string[] {
+  const pending = group.pendingApplyFields
+  if (!pending) return []
+  const failedReasons = new Map<string, string>()
+  for (const outcome of result?.settings ?? []) {
+    if (outcome.status === 'failed' || outcome.status === 'deferred') {
+      failedReasons.set(outcome.key, outcome.reason ?? outcome.status)
+    }
+  }
+  const succeededKeys: string[] = []
+  for (const fieldKey of attemptedKeys) {
+    if (failedReasons.has(fieldKey)) {
+      const reason = failedReasons.get(fieldKey)
+      if (reason) (group.pendingApplyReasons ??= {})[fieldKey] = reason
+      continue
+    }
+    if (pending[fieldKey]) {
+      group.fields[fieldKey] = structuredClone(pending[fieldKey]!)
+      delete pending[fieldKey]
+      succeededKeys.push(fieldKey)
+    }
+    if (group.pendingApplyReasons) {
+      delete group.pendingApplyReasons[fieldKey]
+    }
+  }
+  if (Object.keys(pending).length === 0) {
+    delete group.pendingApplyFields
+    delete group.pendingApplyReasons
+  } else if (group.pendingApplyReasons && Object.keys(group.pendingApplyReasons).length === 0) {
+    delete group.pendingApplyReasons
+  }
+  return succeededKeys
+}
+
+/** Plans which pending fields of one group can be applied without overwriting newer local edits. */
+export function planPendingSettingsGroup(
+  group: PersistedSettingsGroupState,
+  localSettings: Readonly<Record<string, unknown>>,
+): { settingsToApply: Record<string, unknown>; attemptedKeys: string[] } {
+  const pending = group.pendingApplyFields
+  if (!pending) return { settingsToApply: {}, attemptedKeys: [] }
+  const settingsToApply: Record<string, unknown> = {}
+  const attemptedKeys: string[] = []
+  for (const [fieldKey, rec] of Object.entries(pending)) {
+    const known = group.fields[fieldKey]
+    const current = localSettings[fieldKey]
+    const matchesWritten =
+      current !== undefined &&
+      group.writtenChecksums?.[fieldKey] !== undefined &&
+      computeSyncChecksum(current) === group.writtenChecksums[fieldKey]
+    // Changed here while the sync ran: the next one merges the waiting value into it.
+    const edited = known
+      ? !known.deleted &&
+        current !== undefined &&
+        !sameValue(current, known.value) &&
+        !matchesWritten
+      : current !== undefined && !isClearedSetting(fieldKey, current)
+    if (edited && !sameValue(current, rec.value)) {
+      continue
+    }
+    attemptedKeys.push(fieldKey)
+    if (!rec.deleted) settingsToApply[fieldKey] = settingToApply(fieldKey, current, rec.value)
+  }
+  return { settingsToApply, attemptedKeys }
+}
+
+/**
+ * Reconciles exported local settings against tracked group records, respecting pending remote
+ * applies and `writtenChecksums` from lenient normalization so unchanged values are never pushed.
+ */
+export function reconcileSettingsGroups<S extends State>(params: {
+  localSettings: Record<string, unknown>
+  now: number
+  state: S
+  deviceId: string
+  groupOf: (key: string) => string
+  heldEntries: (state: S) => HeldEntries
+  trackConflicts: (state: S, groupId: string, now: number) => void
+}): Set<string> {
+  const { localSettings, now, state, deviceId, groupOf } = params
+  const dirtyGroups = new Set<string>()
+  for (const group of Object.values(state.settingsGroups)) {
+    const cloudFields = cloudFieldsOf(group)
+    if (cloudFields && group.etag !== null && group.base?.etag !== group.etag) {
+      group.base = { etag: group.etag, fields: structuredClone(cloudFields) }
+      delete group.history
+    }
+  }
+  const held = params.heldEntries(state)
+  const defaults = settingDefaults()
+  const grouped: Record<string, Record<string, unknown>> = {}
+  for (const [key, value] of Object.entries(localSettings)) {
+    const groupId = groupOf(key)
+    grouped[groupId] ??= {}
+    grouped[groupId]![key] = value
+  }
+
+  for (const [groupId, fields] of Object.entries(grouped)) {
+    const stateGroup = state.settingsGroups[groupId] ?? {
+      etag: null,
+      revision: 0,
+      fields: {},
+    }
+    let changed = false
+    for (const [fieldKey, val] of Object.entries(fields)) {
+      if (stateGroup.pendingApplyFields?.[fieldKey]) continue
+      const existing = stateGroup.fields[fieldKey]
+      // Never set as far as sync knows, so nothing was cleared.
+      if ((!existing || existing.deleted) && isClearedSetting(fieldKey, val)) continue
+      const nextChecksum = computeSyncChecksum(val)
+      if (stateGroup.writtenChecksums?.[fieldKey] === nextChecksum) continue
+      if (stateGroup.writtenChecksums && fieldKey in stateGroup.writtenChecksums) {
+        delete stateGroup.writtenChecksums[fieldKey]
+        if (Object.keys(stateGroup.writtenChecksums).length === 0) {
+          delete stateGroup.writtenChecksums
+        }
+      }
+      const prevChecksum =
+        existing && !existing.deleted ? computeSyncChecksum(existing.value) : null
+      if (nextChecksum !== prevChecksum) {
+        const untouchedDefault =
+          (!existing || existing.lamport === 0) && sameValue(val, defaults[fieldKey])
+        if (!untouchedDefault) state.lamport += 1
+        stateGroup.fields[fieldKey] = {
+          value: structuredClone(val),
+          lamport: untouchedDefault ? 0 : state.lamport,
+          updatedAt: untouchedDefault && !existing ? 0 : now,
+          deviceId,
+          ...(mergesSetting(fieldKey) ? { merges: true as const } : {}),
+        }
+        const waiting = held.get(fieldKey)
+        const inCloud = stateGroup.base?.fields[fieldKey]
+        if (waiting && recordToUpload(stateGroup.fields[fieldKey], waiting, inCloud) === inCloud) {
+          state.settingsGroups[groupId] = stateGroup
+        } else changed = true
+      }
+    }
+    if (changed) {
+      stateGroup.pendingUpload = true
+      state.settingsGroups[groupId] = stateGroup
+      dirtyGroups.add(groupId)
+    } else if (
+      (stateGroup.etag === null && Object.keys(stateGroup.fields).length > 0) ||
+      stateGroup.pendingUpload === true
+    ) {
+      stateGroup.pendingUpload = true
+      state.settingsGroups[groupId] = stateGroup
+      dirtyGroups.add(groupId)
+    }
+    if (held.size > 0) params.trackConflicts(state, groupId, now)
+  }
+  return dirtyGroups
 }

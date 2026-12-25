@@ -312,6 +312,12 @@ export function projectsValidators(
   }
   return {
     'projects.list': none,
+    'projects.refreshMissing': (params) => {
+      if (params === undefined) return undefined
+      const o = fields(params)
+      if (o.path === undefined) return {}
+      return { path: absolutePath(o, 'path', platform) }
+    },
     'projects.add': (params) => {
       const asNew = optionalFlag(fields(params), 'asNew')
       return { ...folder(params), ...(asNew !== undefined ? { asNew } : {}) }
