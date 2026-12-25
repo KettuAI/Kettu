@@ -81,6 +81,7 @@ import type { AdapterLookup } from './codex-binary'
 import type { AgentConnection } from './connection'
 import { isDesktopAppBinary } from './desktop-app-binary'
 import type { HostedContext } from './driver'
+import type { OptionsFreshness } from './agent-manager/options-freshness'
 import { findCommand, findCommands, needsShell, type Env } from './find-command'
 import { inNpmRange, usable, type HarnessRule } from './harness-manifest'
 import { t, type HostKey } from './i18n'
@@ -309,6 +310,11 @@ export interface AgentDefinition {
    */
   modelCatalogScope?: ModelCatalogScope
   /**
+   * Custom model-options freshness policy for harnesses that watch external config files or read
+   * models outside a hidden session; defaults to `GENERIC_OPTIONS_FRESHNESS`.
+   */
+  optionsFreshness?: OptionsFreshness
+  /**
    * Shares its sign-in and session history with the vendor's own apps, so signing out and deleting
    * a session say what reaches them (agy 1.5.9 and the Antigravity app).
    */
@@ -523,6 +529,7 @@ export function buildCatalog(fakeAgentPath: string | null): AgentDefinition[] {
             name: def.name,
             registryId: def.registryId,
             ...(def.modelCatalogScope ? { modelCatalogScope: def.modelCatalogScope } : {}),
+            ...(def.optionsFreshness ? { optionsFreshness: def.optionsFreshness } : {}),
           }
         }
       }
