@@ -792,8 +792,20 @@ steps:
         { kind: 'directory', listingKind: 'workflow', cursor: 'page-2' },
         { kind: 'version', id: official.id, version: '1.0.0' },
         { kind: 'version', id: popular.id, version: '1.0.0' },
-        { kind: 'file', id: official.id, version: '1.0.0', path: 'workflow.yaml' },
-        { kind: 'file', id: popular.id, version: '1.0.0', path: 'workflow.yaml' },
+        {
+          kind: 'file',
+          id: official.id,
+          version: '1.0.0',
+          path: 'workflow.yaml',
+          maxBytes: Buffer.byteLength(f.files['workflow.yaml']!),
+        },
+        {
+          kind: 'file',
+          id: popular.id,
+          version: '1.0.0',
+          path: 'workflow.yaml',
+          maxBytes: Buffer.byteLength(f.files['workflow.yaml']!),
+        },
       ])
     })
 
@@ -815,7 +827,13 @@ steps:
       expect(f.calls.slice(-3)).toEqual([
         { kind: 'directory', listingKind: 'workflow' },
         { kind: 'version', id: 'abcdefgh23', version: '1.0.1' },
-        { kind: 'file', id: 'abcdefgh23', version: '1.0.1', path: 'workflow.yaml' },
+        {
+          kind: 'file',
+          id: 'abcdefgh23',
+          version: '1.0.1',
+          path: 'workflow.yaml',
+          maxBytes: Buffer.byteLength(f.files['workflow.yaml']!),
+        },
       ])
     })
 
@@ -1048,7 +1066,13 @@ steps:
         workflow: { name: 'Release notes', steps: [{ id: 'draft', youReview: true }] },
       })
       expect(f.calls.filter((call) => call.kind === 'file')).toEqual([
-        { kind: 'file', id: 'abcdefgh23', version: '1.0.0', path: 'workflow.yaml' },
+        {
+          kind: 'file',
+          id: 'abcdefgh23',
+          version: '1.0.0',
+          path: 'workflow.yaml',
+          maxBytes: Buffer.byteLength(f.files['workflow.yaml']!),
+        },
       ])
       expect(f.calls.some((call) => call.kind === 'install')).toBe(false)
       expect(await written()).toEqual([])
@@ -1588,5 +1612,53 @@ steps:
       kettu: null,
       current: '0.1.102',
     })
+  })
+
+  it('bounds file downloads by declared size and reports too_large as a file mismatch (#11966)', async () => {
+    const cardJson = '{"name":"Card"}'
+    const f = fake({
+      listings: { abcdefgh23: listing({ kind: 'card' }) },
+      files: { 'card.json': cardJson },
+    })
+    const ok = service(f)
+    await ok.download('abcdefgh23', 'card')
+    const fileCall = f.calls.find((c) => c.kind === 'file')
+    expect(fileCall).toEqual({
+      kind: 'file',
+      id: 'abcdefgh23',
+      version: '1.0.0',
+      path: 'card.json',
+      maxBytes: Buffer.byteLength(cardJson),
+    })
+
+    // When main cancels an oversize stream with too_large, download reports the same mismatch error.
+    const oversize = new MarketCommunityService({
+      userDataPath: path.join(root, 'oversize'),
+      log: () => {},
+      account: () => ACCOUNT,
+      kept: () => [],
+      call: (async (call: MarketCall) => {
+        if (call.kind === 'listing') return listing({ kind: 'card' })
+        if (call.kind === 'version') {
+          return {
+            files: [
+              { path: 'card.json', size: Buffer.byteLength(cardJson), sha256: sha(cardJson) },
+            ],
+          }
+        }
+        if (call.kind === 'file') {
+          throw new MarketCallError({
+            code: 'too_large',
+            status: null,
+            message: 'The file is too large.',
+          })
+        }
+        throw new Error(`unexpected ${call.kind}`)
+      }) as never,
+      installWorkflow: () => {
+        throw new Error('unexpected')
+      },
+    })
+    await expect(oversize.download('abcdefgh23', 'card')).rejects.toThrow(/card\.json/)
   })
 })

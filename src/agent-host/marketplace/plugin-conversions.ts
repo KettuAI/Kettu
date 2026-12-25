@@ -3,7 +3,7 @@
 // conversion left out is kept for the publish card of the folder it wrote.
 
 import path from 'node:path'
-import type { MarketCall, MarketResults } from '@shared/market-publish'
+import { PUBLISH_LIMITS, type MarketCall, type MarketResults } from '@shared/market-publish'
 import type { Platform } from '@shared/platform'
 import type { PluginConversion, PluginConverted } from '@shared/plugin-convert'
 import { HostError } from '../errors'
@@ -105,7 +105,24 @@ export class PluginConverter {
       while (next < listed.files.length) {
         const at = next++
         const file = listed.files[at]!
-        const answer = await this.deps.call({ kind: 'file', id, version, path: file.path })
+        let answer: MarketResults['file']
+        try {
+          answer = await this.deps.call({
+            kind: 'file',
+            id,
+            version,
+            path: file.path,
+            maxBytes: Math.min(file.size, PUBLISH_LIMITS.bytes),
+          })
+        } catch (error) {
+          if (error instanceof MarketCallError && error.failure.code === 'too_large') {
+            throw new HostError(
+              'invalid_params',
+              t('marketCommunity.mismatch', { path: file.path }),
+            )
+          }
+          throw error
+        }
         const data = Buffer.from(answer.data, 'base64')
         if (!matches(file, data, answer.sha256)) {
           throw new HostError('invalid_params', t('marketCommunity.mismatch', { path: file.path }))

@@ -3,7 +3,7 @@
 
 import type { FSWatcher } from 'node:fs'
 import { networkInterfaces } from 'node:os'
-import { watchUntilGone } from '../../agent-host/watch-until-gone'
+import { WatchedFolderGoneError, watchUntilGone, whenBack } from '../../agent-host/watch-until-gone'
 
 /** Between two looks at the cloud while nothing else asks for one. */
 export const PULL_INTERVAL_MS = 30 * 60_000
@@ -192,9 +192,19 @@ export class AutoSync {
       if (this.watchers.has(folder)) continue
       try {
         const watcher = watchUntilGone(folder, { persistent: false }, () => this.localChanged())
-        watcher.on('error', () => {
+        watcher.on('error', (error) => {
           watcher.close()
-          this.watchers.delete(folder)
+          if (this.watchers.get(folder) === watcher) this.watchers.delete(folder)
+          if (error instanceof WatchedFolderGoneError) {
+            whenBack(
+              folder,
+              () => this.active && !this.watchers.has(folder),
+              () => {
+                this.watchFolders()
+                this.localChanged()
+              },
+            )
+          }
         })
         this.watchers.set(folder, watcher)
       } catch {
