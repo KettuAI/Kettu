@@ -1860,3 +1860,62 @@ describe('projects one migration names twice (#9362)', () => {
     expect(added).toEqual([at('new')])
   })
 })
+
+describe('workspace file count limit reporting', () => {
+  it('reports real count and skipped overflow files for both folder and .zip imports', async () => {
+    const dir = await makeTempDir()
+    const totalFiles = 205
+    const folder = path.join(dir, 'many-files-bot')
+    await mkdir(path.join(folder, 'space'), { recursive: true })
+    await writeFile(path.join(folder, 'ROLE.md'), '# Many Files\n')
+
+    const zip = new JSZip()
+    zip.file('ROLE.md', '# Many Files\n')
+    for (let i = 1; i <= totalFiles; i++) {
+      const name = `file-${String(i).padStart(3, '0')}.md`
+      await writeFile(path.join(folder, 'space', name), `content ${i}\n`)
+      zip.file(`space/${name}`, `content ${i}\n`)
+    }
+    const zipPath = path.join(dir, 'many-files-bot.zip')
+    await writeFile(zipPath, await zip.generateAsync({ type: 'nodebuffer' }))
+
+    for (const target of [folder, zipPath]) {
+      const inspected = await inspectOfflineMigrationTarget(target)
+      const bot = inspected.plan.bots[0]!
+      expect(bot.workspaceFileCount).toBe(totalFiles)
+      expect(bot.workspaceMarkdownCount).toBe(totalFiles)
+      const previewOverflow = inspected.plan.skipped.filter((s) => s.category === 'unsupported')
+      expect(previewOverflow).toHaveLength(5)
+      expect(previewOverflow.map((s) => s.path)).toEqual([
+        'file-201.md',
+        'file-202.md',
+        'file-203.md',
+        'file-204.md',
+        'file-205.md',
+      ])
+
+      const extracted = await extractBotWorkspaceFilesFromTarget(target, 'Many Files')
+      expect(extracted.files).toHaveLength(200)
+      const extractOverflow = extracted.skipped.filter((s) => s.category === 'unsupported')
+      expect(extractOverflow).toHaveLength(5)
+      expect(extractOverflow.map((s) => s.path)).toEqual([
+        'file-201.md',
+        'file-202.md',
+        'file-203.md',
+        'file-204.md',
+        'file-205.md',
+      ])
+
+      const { service, written } = testService(dir)
+      const preview = await service.inspectOffline({ scanId: 's-many', targetPath: target })
+      const receipt = await service.apply({
+        plan: preview.plan,
+        offlineHandle: preview.offlineHandle,
+        options: BOTS_ONLY,
+      })
+      expect(written).toHaveLength(200)
+      const receiptOverflow = receipt.skippedItems.filter((s) => s.category === 'unsupported')
+      expect(receiptOverflow).toHaveLength(5)
+    }
+  })
+})

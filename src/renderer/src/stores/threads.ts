@@ -1,6 +1,10 @@
 import { useEffect } from 'react'
 import { create } from 'zustand'
 import {
+  cleanupSettledCardDrafts,
+  pruneThreadCardDrafts,
+} from '@renderer/features/session/composer/card-draft-sync'
+import {
   applyPatches,
   coalescePatches,
   hasToolDigest,
@@ -589,6 +593,9 @@ function receiveSnapshot(
     markSessionMediaStale(sessionId, mediaFolders(sessionId, state))
     if (!isTurnRunning(state.session)) recheckStaleMedia()
   }
+  if (gap === null) {
+    pruneThreadCardDrafts(sessionId, state)
+  }
   scheduleWritingStallCheck(now)
   if (overflowed) {
     queueMicrotask(() => {
@@ -812,6 +819,7 @@ function flush(mode: ThreadFlushMode = 'all'): void {
         writingStalled,
       }
       noteMediaChanges(batch.sessionId, prevState, state, batch.patches)
+      cleanupSettledCardDrafts(batch.sessionId, prevState, state, batch.patches, resets)
     } catch (error) {
       if (!(error instanceof UnknownEntryError)) console.error(error)
       refetch.add(batch.sessionId)

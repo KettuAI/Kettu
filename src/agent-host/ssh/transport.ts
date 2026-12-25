@@ -322,3 +322,14 @@ export function isSsh2AuthError(error: Error & { level?: string; code?: string }
   const classified = classifySshProbeError(error.message, { errnoCode: error.code })
   return isSshCredentialErrorCode(classified)
 }
+
+/**
+ * Wraps `command` to run in `cwd` inside a subshell, ending `command` with a newline before `)`
+ * so a trailing here-document terminator or `#` comment cannot swallow the closing parenthesis.
+ */
+export function wrapSshCommandWithCwd(command: string, cwd?: string): string {
+  if (!cwd) return command
+  const quoted = `'${cwd.replace(/'/g, `'\\''`)}'`
+  const newline = command.endsWith('\n') ? '' : '\n'
+  return `cd ${quoted} && (${command}${newline})`
+}

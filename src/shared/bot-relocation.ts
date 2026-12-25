@@ -11,6 +11,8 @@ export interface BotRelocationInfo {
   at: number
   /** The other computer has the Bot, and this copy is still to be cleared away. */
   leaving?: true
+  /** Keep the original Bot folder on disk when clearing away after a verification mismatch. */
+  keepFiles?: true
 }
 
 /** Normalizes persisted relocation metadata from untrusted JSON. */
@@ -23,5 +25,11 @@ export function normalizeBotRelocation(raw: unknown): BotRelocationInfo | undefi
   const hostName =
     typeof o.hostName === 'string' && o.hostName.trim().length > 0 ? o.hostName.trim() : null
   if (!hostId && !hostName) return undefined
-  return { hostId, hostName, at, ...(o.leaving === true ? { leaving: true as const } : {}) }
+  return {
+    hostId,
+    hostName,
+    at,
+    ...(o.leaving === true ? { leaving: true as const } : {}),
+    ...(o.keepFiles === true ? { keepFiles: true as const } : {}),
+  }
 }

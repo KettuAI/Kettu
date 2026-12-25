@@ -11,6 +11,14 @@ import {
   type BrowserElementAnnotation,
 } from '@shared/browser'
 import {
+  isSessionCardDraftEmpty,
+  parseSessionCardDrafts,
+  pruneSessionCardDrafts,
+  sanitizeSessionCardDraftForStorage,
+  type SessionCardDraft,
+  type SessionCardDraftMap,
+} from '@shared/card-drafts'
+import {
   isModelMentionRef,
   MODEL_MENTION_LIMIT,
   type ModelMentionRef,
@@ -114,11 +122,14 @@ interface Draft {
   delegateTarget: DelegateTarget | null
   /** The send of this draft that got no answer; kept only as long as the draft holds something. */
   pendingSend: PendingSend | null
+  /** Unsent per-request drafts for interactive cards in this session (non-secret fields only). */
+  cards: SessionCardDraftMap
 }
 
 const WRITE_DELAY_MS = 300
 const MAX_DRAFT_BYTES = 1024 * 1024
 const PREFIX = 'draft:'
+const EMPTY_CARDS: SessionCardDraftMap = {}
 const EMPTY: Draft = {
   text: '',
   attachments: [],
@@ -131,6 +142,7 @@ const EMPTY: Draft = {
   browserAnnotations: [],
   delegateTarget: null,
   pendingSend: null,
+  cards: EMPTY_CARDS,
 }
 
 const isRecord = (value: unknown): value is Record<string, unknown> =>
@@ -207,6 +219,7 @@ export function parseDraft(raw: string): Draft {
           browserAnnotations,
           delegateTarget,
           pendingSend: isPendingSend(value.pendingSend) ? value.pendingSend : null,
+          cards: parseSessionCardDrafts(value.cards),
         }
       }
     } catch {
@@ -225,19 +238,22 @@ export function parseDraft(raw: string): Draft {
     browserAnnotations: [],
     delegateTarget: null,
     pendingSend: null,
+    cards: EMPTY_CARDS,
   }
 }
+
+const isComposerEmpty = (draft: Draft): boolean =>
+  !draft.text &&
+  draft.attachments.length === 0 &&
+  draft.comments.length === 0 &&
+  draft.artifacts.length === 0 &&
+  draft.browserAnnotations.length === 0 &&
+  draft.delegateTarget === null
 
 const store = createDebouncedDraftStore<Draft>({
   empty: EMPTY,
   parse: parseDraft,
-  isEmptyForPersistence: (draft) =>
-    !draft.text &&
-    draft.attachments.length === 0 &&
-    draft.comments.length === 0 &&
-    draft.artifacts.length === 0 &&
-    draft.browserAnnotations.length === 0 &&
-    draft.delegateTarget === null,
+  isEmptyForPersistence: (draft) => isComposerEmpty(draft) && Object.keys(draft.cards).length === 0,
   prepareForPersistence: (draft) => {
     let persisted = draft
     if (persisted.quotes.length > 0) {
@@ -416,6 +432,170 @@ export function writePendingSend(sessionId: string, pendingSend: PendingSend | n
   write(sessionId, { ...read(sessionId), pendingSend })
 }
 
+interface SecretQuestionMemory {
+  count: number
+  step: number
+  review: boolean
+  texts: Record<number, string>
+}
+
+// Secret question texts stay in memory only and are never written to localStorage.
+const secretCardTexts = new Map<string, Map<string, SecretQuestionMemory>>()
+
+function clearSecretCardText(sessionId: string, cardKey: string): void {
+  const byCard = secretCardTexts.get(sessionId)
+  if (!byCard) return
+  byCard.delete(cardKey)
+  if (byCard.size === 0) secretCardTexts.delete(sessionId)
+}
+
+export function readCardDraft(
+  sessionId: string,
+  cardKey: string,
+  secretIndices?: ReadonlySet<number>,
+): SessionCardDraft | null {
+  const stored = read(sessionId).cards[cardKey] ?? null
+  const secret = secretCardTexts.get(sessionId)?.get(cardKey)
+  if (!secret) return stored
+  if (stored && stored.kind === 'question') {
+    return {
+      ...stored,
+      drafts: stored.drafts.map((item, index) => {
+        if (secretIndices && !secretIndices.has(index)) return item
+        const text = secret.texts[index]
+        return text !== undefined && text !== '' ? { choices: [...item.choices], text } : item
+      }),
+    }
+  }
+  if (stored !== null) return stored
+  return {
+    kind: 'question',
+    step: secret.step,
+    review: secret.review,
+    drafts: Array.from({ length: secret.count }, (_, index) => ({
+      choices: [],
+      text: !secretIndices || secretIndices.has(index) ? (secret.texts[index] ?? '') : '',
+    })),
+  }
+}
+
+export function writeCardDraft(
+  sessionId: string,
+  cardKey: string,
+  draft: SessionCardDraft,
+  secretIndices?: ReadonlySet<number>,
+): void {
+  if (!sessionId || !cardKey) return
+  if (draft.kind === 'question' && secretIndices && secretIndices.size > 0) {
+    const texts: Record<number, string> = {}
+    let hasSecret = false
+    for (const index of secretIndices) {
+      const value = draft.drafts[index]?.text ?? ''
+      if (value !== '') {
+        texts[index] = value
+        hasSecret = true
+      }
+    }
+    if (hasSecret) {
+      let byCard = secretCardTexts.get(sessionId)
+      if (!byCard) {
+        byCard = new Map()
+        secretCardTexts.set(sessionId, byCard)
+      }
+      byCard.set(cardKey, {
+        count: draft.drafts.length,
+        step: draft.step,
+        review: draft.review,
+        texts,
+      })
+    } else {
+      clearSecretCardText(sessionId, cardKey)
+    }
+  } else {
+    clearSecretCardText(sessionId, cardKey)
+  }
+
+  const sanitized = sanitizeSessionCardDraftForStorage(draft, secretIndices)
+  const current = read(sessionId)
+  if (isSessionCardDraftEmpty(sanitized)) {
+    if (!(cardKey in current.cards)) return
+    const nextCards = { ...current.cards }
+    delete nextCards[cardKey]
+    const nextDraft = { ...current, cards: nextCards }
+    if (isComposerEmpty(nextDraft) && Object.keys(nextCards).length === 0) {
+      store.clear(sessionId)
+    } else {
+      write(sessionId, nextDraft)
+    }
+    return
+  }
+  write(sessionId, {
+    ...current,
+    cards: { ...current.cards, [cardKey]: sanitized },
+  })
+}
+
+export function clearCardDraft(sessionId: string, cardKey: string): void {
+  if (!sessionId || !cardKey) return
+  clearSecretCardText(sessionId, cardKey)
+  const current = read(sessionId)
+  if (!(cardKey in current.cards)) return
+  const nextCards = { ...current.cards }
+  delete nextCards[cardKey]
+  const nextDraft = { ...current, cards: nextCards }
+  if (isComposerEmpty(nextDraft) && Object.keys(nextCards).length === 0) {
+    store.clear(sessionId)
+  } else {
+    write(sessionId, nextDraft)
+    store.flush(sessionId)
+  }
+}
+
+/**
+ * Clears `cardKey` from `sessionId`, and also from any other session holding that same request ID
+ * (for example an escalated Bot work request whose draft was kept on the Bot's main session).
+ */
+export function clearCardDraftByRequest(sessionId: string, cardKey: string): void {
+  if (!cardKey) return
+  if (sessionId) clearCardDraft(sessionId, cardKey)
+  for (const id of new Set([...store.draftIds(), ...secretCardTexts.keys()])) {
+    if (id === sessionId) continue
+    if (cardKey in read(id).cards || secretCardTexts.get(id)?.has(cardKey)) {
+      clearCardDraft(id, cardKey)
+    }
+  }
+}
+
+/** Drops card drafts for `sessionId` whose keys are no longer active on the thread. */
+export function pruneCardDrafts(sessionId: string, activeKeys: ReadonlySet<string>): void {
+  if (!sessionId) return
+  const byCard = secretCardTexts.get(sessionId)
+  if (byCard) {
+    for (const key of [...byCard.keys()]) {
+      if (!activeKeys.has(key)) byCard.delete(key)
+    }
+    if (byCard.size === 0) secretCardTexts.delete(sessionId)
+  }
+  const current = read(sessionId)
+  if (Object.keys(current.cards).length === 0) return
+  const nextCards = pruneSessionCardDrafts(current.cards, activeKeys)
+  if (nextCards === current.cards) return
+  const nextDraft = { ...current, cards: nextCards }
+  if (isComposerEmpty(nextDraft) && Object.keys(nextCards).length === 0) {
+    store.clear(sessionId)
+  } else {
+    write(sessionId, nextDraft)
+    store.flush(sessionId)
+  }
+}
+
+/** Clears both composer and interactive card drafts (including secrets) when a session is deleted. */
+export function clearSessionDrafts(sessionId: string): void {
+  noteDraftText(sessionId, '')
+  secretCardTexts.delete(sessionId)
+  store.clear(sessionId)
+}
+
 /** Writes a pending draft now, for example when the composer unmounts. */
 export function flushDraft(sessionId: string): void {
   store.flush(sessionId)
@@ -436,6 +616,12 @@ export function draftedSessions(): string[] {
 
 export function clearDraft(sessionId: string): void {
   noteDraftText(sessionId, '')
+  const current = read(sessionId)
+  if (Object.keys(current.cards).length > 0) {
+    write(sessionId, { ...EMPTY, cards: current.cards })
+    store.flush(sessionId)
+    return
+  }
   store.clear(sessionId)
 }
 

@@ -40,6 +40,7 @@ export function prepareWorkflowForHostSave(
   return {
     text: prepared.text,
     strippedParallel: prepared.strippedParallel,
+    invalidParallel: prepared.invalidParallel,
     previousParallel: prepared.previousParallel,
     notice,
     notifyIfStripped: () => {

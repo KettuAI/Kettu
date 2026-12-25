@@ -3,12 +3,19 @@
 
 import path from 'node:path'
 import { harnessOf, type AgentId } from '@shared/agents'
-import type { HostBridgeTarget, RemoteAgentCatalog } from '@shared/host-dispatch'
+import type { BotToolItem, BotToolSet } from '@shared/bot-tools'
+import type {
+  HostBridgeCreateSessionParams,
+  HostBridgeTarget,
+  RemoteAgentCatalog,
+} from '@shared/host-dispatch'
+import type { FromSession } from '@shared/thread'
 import { resolveWorkflowStepPermission, type TaskPermissionPolicy } from '@shared/permission-modes'
 import {
   isLocalHostAlias,
   type BlockedReason,
   type StepPick,
+  type StepTools,
   type WorkflowStep,
 } from '@shared/workflow'
 import { fallbackOptionIds } from './host-agents'
@@ -210,4 +217,124 @@ export function remoteSessionOptions(
   }
 
   return options
+}
+
+/**
+ * Converts a workflow step's named skills and MCP servers into a closed `BotToolSet`
+ * (`installed: false`) so a paired computer hands the remote step only what it names.
+ */
+export function stepToolSet(tools: StepTools): BotToolSet | null {
+  const items: BotToolItem[] = [
+    ...tools.skills.map((name): BotToolItem => ({
+      kind: 'skill',
+      id: name,
+      name,
+      source: 'local',
+      byName: true,
+    })),
+    ...tools.mcp.map((name): BotToolItem => ({
+      kind: 'mcp',
+      id: name,
+      name,
+      source: 'manual',
+      byName: true,
+    })),
+  ]
+  return items.length > 0 ? { items, installed: false } : null
+}
+
+/** Resolves whether a workflow step runs locally or on a paired computer, or why it is blocked. */
+export function resolveStepHostTarget(input: {
+  task: Pick<TaskRecord, 'pins' | 'projectPath'>
+  step: WorkflowStep
+  workflowPins: Record<string, StepPick>
+  hasRemote: boolean
+  selfHostId: string
+  selfHostName: string
+  targets: readonly HostBridgeTarget[]
+  fetchedAt: number
+  now: number
+  ttlMs: number
+}):
+  | { kind: 'local' }
+  | { kind: 'blocked'; reason: BlockedReason; refresh?: boolean }
+  | {
+      kind: 'remote'
+      target: HostBridgeTarget
+      hostId: string
+      hostName: string
+      projectPath: string | null
+    } {
+  const specs = stepTargetSpecs(input.task, input.step, input.workflowPins)
+  if (specs.host === null || isSelfHostRef(specs.host, input.selfHostId, input.selfHostName)) {
+    return { kind: 'local' }
+  }
+  if (!input.hasRemote) {
+    return { kind: 'blocked', reason: { kind: 'host_offline', host: specs.host, hostId: null } }
+  }
+  const target = findRemoteTarget(input.targets, specs.host)
+  const stale = input.now - input.fetchedAt > input.ttlMs
+  if (!target) {
+    return {
+      kind: 'blocked',
+      reason: { kind: 'host_unknown', host: specs.host },
+      refresh: stale || input.fetchedAt === 0,
+    }
+  }
+  if (!target.online || !target.hostId) {
+    return {
+      kind: 'blocked',
+      reason: { kind: 'host_offline', host: target.name, hostId: target.hostId },
+      refresh: stale,
+    }
+  }
+  const resolvedProject = resolveRemoteProject(target, specs.project, input.task.projectPath)
+  if ('blocked' in resolvedProject) {
+    return { kind: 'blocked', reason: resolvedProject.blocked, refresh: stale }
+  }
+  return {
+    kind: 'remote',
+    target,
+    hostId: target.hostId,
+    hostName: target.name,
+    projectPath: resolvedProject.projectPath,
+  }
+}
+
+/** Builds `sessions.create` params for a remote workflow step, including its named `BotToolSet`. */
+export function buildRemoteCreateParams(input: {
+  step: WorkflowStep
+  pick: StepPick
+  projectPath: string | null
+  permission: TaskPermissionPolicy | null
+  catalog: RemoteAgentCatalog | null
+  promptText: string
+  title: string
+  selfHostId: string
+  coordinatorName: string
+  originSessionId: string
+  from?: FromSession
+}): HostBridgeCreateSessionParams {
+  const { step, pick, projectPath, permission, catalog, promptText, title } = input
+  const options = remoteSessionOptions(pick, permission, catalog)
+  const tools = stepToolSet(step.tools)
+  return {
+    agentId: pick.agentId,
+    projectPath,
+    options,
+    ...(permission?.level ? { permissionMode: permission.level } : {}),
+    ...(step.allowedPaths && step.allowedPaths.length > 0
+      ? { allowedPaths: [...step.allowedPaths] }
+      : {}),
+    prompt: [{ type: 'text' as const, text: promptText }],
+    title,
+    ...(step.role === undefined ? {} : { role: step.role }),
+    remoteStartedBy: {
+      hostId: input.selfHostId,
+      hostName: input.coordinatorName,
+      sessionId: input.originSessionId,
+      ...(tools ? { tools } : {}),
+    },
+    ...(input.from ? { from: input.from } : {}),
+  }
 }

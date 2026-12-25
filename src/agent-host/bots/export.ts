@@ -18,8 +18,10 @@ export interface BotExportChat {
 export interface BotExportInput {
   bot: Bot
   roleMarkdown: string
-  /** The uploaded avatar image, when the Bot has one. */
+  /** The uploaded or primary pack avatar image, when the Bot has one. */
   avatar: BotMoveFile | null
+  /** Every file the Bot's avatar uses (state images, motion rig JSON and rig assets). */
+  avatars?: BotMoveFile[]
   chats: BotExportChat[]
   memory: BotMoveFile[]
   space: BotMoveFile[]
@@ -65,7 +67,12 @@ export async function botExportZip(input: BotExportInput): Promise<Uint8Array> {
   const zip = new JSZip()
   zip.file('bot.json', `${JSON.stringify(definitionOf(input.bot), null, 2)}\n`)
   zip.file('ROLE.md', input.roleMarkdown)
-  if (input.avatar) zip.file(input.avatar.path, input.avatar.data, { base64: true })
+  const avatarEntries = new Map<string, BotMoveFile>()
+  if (input.avatar) avatarEntries.set(input.avatar.path, input.avatar)
+  for (const file of input.avatars ?? []) avatarEntries.set(file.path, file)
+  for (const file of avatarEntries.values()) {
+    zip.file(file.path, file.data, { base64: true })
+  }
   input.chats.forEach((chat, index) => {
     // The number keeps chats of the same title apart.
     const stem = safeName(chat.title.trim() || t('bot.export.chat'), 'chat')
@@ -74,7 +81,22 @@ export async function botExportZip(input: BotExportInput): Promise<Uint8Array> {
       chatMarkdown(chat, input.agentName),
     )
   })
-  for (const file of input.memory) zip.file(`memory/${file.path}`, file.data, { base64: true })
-  for (const file of input.space) zip.file(`space/${file.path}`, file.data, { base64: true })
-  return zip.generateAsync({ type: 'uint8array', compression: 'DEFLATE' })
+  const addMoveFiles = (prefix: string, files: readonly BotMoveFile[]): void => {
+    for (const file of files) {
+      const entryPath = `${prefix}/${file.path}`
+      if (file.kind === 'dir') {
+        zip.folder(entryPath)
+      } else if (file.kind === 'symlink') {
+        zip.file(entryPath, file.linkTarget ?? '', { unixPermissions: 0o120777 })
+      } else {
+        zip.file(entryPath, file.data, {
+          base64: true,
+          ...(file.mode !== undefined ? { unixPermissions: 0o100000 | (file.mode & 0o777) } : {}),
+        })
+      }
+    }
+  }
+  addMoveFiles('memory', input.memory)
+  addMoveFiles('space', input.space)
+  return zip.generateAsync({ type: 'uint8array', compression: 'DEFLATE', platform: 'UNIX' })
 }

@@ -9,7 +9,8 @@ import type { CommentBatchMessage } from '@shared/artifact-comments'
 import { emitAppEvent } from '@renderer/app/events'
 import { Icon } from '@renderer/components/affect/app-shell'
 import { requestArtifactThreadFocus } from '@renderer/features/artifacts/comment-stash'
-import { hasSessionSidePanel, openArtifact, openArtifactTab } from '@renderer/stores/view'
+import { resolveSessionSidePanel } from '@renderer/features/shell/session-side-panel'
+import { openArtifact, openArtifactTab } from '@renderer/stores/view'
 import './comment-batch-card.css'
 
 export function CommentBatchCard({
@@ -24,8 +25,9 @@ export function CommentBatchCard({
 
   const jumpTo = (threadId: string) => {
     requestArtifactThreadFocus(batch.artifactId, threadId)
-    if (hasSessionSidePanel(sessionId)) {
-      openArtifactTab(sessionId, batch.artifactId)
+    const panel = resolveSessionSidePanel(sessionId)
+    if (panel) {
+      openArtifactTab(panel, batch.artifactId)
     } else {
       openArtifact(batch.artifactId)
     }

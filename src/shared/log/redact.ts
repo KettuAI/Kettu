@@ -9,20 +9,181 @@ const MIN_SECRET_LENGTH = 8
 const PRIVATE_KEY =
   /-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----[\s\S]*?(?:-----END [A-Z0-9 ]*PRIVATE KEY-----|$)/g
 const BEARER = /\b(Bearer|Basic)\s+[A-Za-z0-9._~+/=-]{8,}/g
-const AUTH_HEADER =
-  /\b((?:proxy-)?authorization\b["']?\s*[:=]\s*["']?)(?!Bearer\b|Basic\b)[^\s"',;]+/gi
+const AUTH_HEADER_KEY = /\b(?:proxy-)?authorization\b(\\"|["'])?\s*[:=]\s*/gi
 const API_KEY = /\bsk-[A-Za-z0-9_-]{16,}/g
 const GITHUB_TOKEN = /\b(?:gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,})/g
 const AWS_KEY = /\b(?:AKIA|ASIA)[0-9A-Z]{16}\b/g
 const JWT = /\beyJ[A-Za-z0-9_-]{8,}\.eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}/g
 const URL_PASSWORD = /\b([a-z][a-z0-9+.-]*:\/\/[^\s:/@"']+:)[^\s@/"']+@/gi
-// A name like api_key, token or password, then `=` or `:`, then its value. A quoted name is
-// matched with its closing quote, as in JSON. A value never starts an object or array, whose own
-// names are checked one by one, so masked JSON still parses.
-const NAMED_SECRET =
-  /\b([A-Za-z0-9_.-]*(?:api[_-]?key|secret|token|passw(?:or)?d|pwd|credential|private[_-]?key|access[_-]?key)[A-Za-z0-9_.-]*["']?\s*[:=]\s*["']?)([^\s"'&,;{}[\]]+)/gi
+// A name like api_key, token or password, then `=` or `:`. A quoted name is matched with its
+// closing quote, as in JSON, including JSON-escaped quotes inside serialized log strings.
+const NAMED_SECRET_KEY =
+  /\b[A-Za-z0-9_.-]*(?:api[_-]?key|secret|token|passw(?:or)?d|pwd|credential|private[_-]?key|access[_-]?key)[A-Za-z0-9_.-]*(\\"|["'])?\s*[:=]\s*/gi
 // Values that a secret-like name may carry without being a secret: counts such as inputTokens.
 const PLAIN_VALUE = /^(?:\d+(?:\.\d+)?|true|false|null|undefined|none|\*+|<redacted>)$/i
+const BEARER_PREFIX = /^(Bearer|Basic)(\s+)([\s\S]+)$/i
+const CLOSING_DELIM = /\s*(?:[,}\]]|$)/y
+const UNQUOTED_SECRET_VALUE = /[^\s"'&,;{}[\]]+/y
+const UNQUOTED_AUTH_VALUE = /[^\s"',;]+/y
+
+interface ScannedValue {
+  open: string
+  inner: string
+  close: string
+  end: number
+}
+
+/**
+ * Reads a single quoted (`\"...\"`, `"..."`, `'...'`) or unquoted value starting at `start`.
+ * Quoted values span spaces and punctuation up to their closing quote (or line end if truncated)
+ * without crossing into an enclosing JSON string; objects and arrays are left to their own keys.
+ */
+function isClosingDelim(text: string, index: number): boolean {
+  CLOSING_DELIM.lastIndex = index
+  return CLOSING_DELIM.test(text)
+}
+
+function scanValue(
+  text: string,
+  start: number,
+  keyQuoted: boolean,
+  unquotedPattern: RegExp,
+): ScannedValue | null {
+  if (start >= text.length) return null
+
+  if (text.startsWith('\\"', start)) {
+    if (!keyQuoted && isClosingDelim(text, start + 2)) return null
+    let i = start + 2
+    while (i < text.length) {
+      const ch = text[i]!
+      if (ch === '\r' || ch === '\n' || ch === '"') break
+      if (ch === '\\') {
+        const next = text[i + 1]
+        if (next === '"') {
+          return { open: '\\"', inner: text.slice(start + 2, i), close: '\\"', end: i + 2 }
+        }
+        if (next === '\\') {
+          const third = text[i + 2]
+          if (third === '"') break
+          if (third === '\\' && (text[i + 3] === '"' || text[i + 3] === '\\')) {
+            i += 4
+            continue
+          }
+          if (third !== undefined && third !== '\\' && third !== '\r' && third !== '\n') {
+            i += 3
+            continue
+          }
+          i += 2
+          continue
+        }
+        if (next !== undefined && next !== '\r' && next !== '\n') {
+          i += 2
+          continue
+        }
+        break
+      }
+      i++
+    }
+    return { open: '\\"', inner: text.slice(start + 2, i), close: '', end: i }
+  }
+
+  const first = text[start]!
+  if (first === '"') {
+    if (!keyQuoted && isClosingDelim(text, start + 1)) return null
+    let i = start + 1
+    while (i < text.length) {
+      const ch = text[i]!
+      if (ch === '\r' || ch === '\n') break
+      if (ch === '\\') {
+        if (i + 1 < text.length && text[i + 1] !== '\r' && text[i + 1] !== '\n') {
+          i += 2
+          continue
+        }
+        break
+      }
+      if (ch === '"') {
+        return { open: '"', inner: text.slice(start + 1, i), close: '"', end: i + 1 }
+      }
+      i++
+    }
+    return { open: '"', inner: text.slice(start + 1, i), close: '', end: i }
+  }
+
+  if (first === "'") {
+    if (!keyQuoted && isClosingDelim(text, start + 1)) return null
+    let i = start + 1
+    let firstDoubleQuote = -1
+    while (i < text.length) {
+      const ch = text[i]!
+      if (ch === '\r' || ch === '\n') break
+      if (ch === '\\') {
+        if (i + 1 < text.length && text[i + 1] !== '\r' && text[i + 1] !== '\n') {
+          i += 2
+          continue
+        }
+        break
+      }
+      if (ch === "'") {
+        return { open: "'", inner: text.slice(start + 1, i), close: "'", end: i + 1 }
+      }
+      if (ch === '"' && firstDoubleQuote === -1) firstDoubleQuote = i
+      i++
+    }
+    const end = firstDoubleQuote !== -1 ? firstDoubleQuote : i
+    return { open: "'", inner: text.slice(start + 1, end), close: '', end }
+  }
+
+  unquotedPattern.lastIndex = start
+  const match = unquotedPattern.exec(text)
+  if (!match) return null
+  return { open: '', inner: match[0], close: '', end: start + match[0].length }
+}
+
+function redactKeyValues(
+  text: string,
+  keyPattern: RegExp,
+  unquotedPattern: RegExp,
+  preserveBearerScheme: boolean,
+): string {
+  keyPattern.lastIndex = 0
+  let out = ''
+  let cursor = 0
+  let match: RegExpExecArray | null
+  while ((match = keyPattern.exec(text)) !== null) {
+    const keyEnd = match.index + match[0].length
+    const scanned = scanValue(text, keyEnd, match[1] !== undefined, unquotedPattern)
+    if (!scanned) continue
+    if (scanned.inner === '') {
+      keyPattern.lastIndex = scanned.end
+      continue
+    }
+
+    let replacement: string | null = null
+    if (preserveBearerScheme) {
+      if (scanned.open === '') {
+        if (!/^(?:Bearer|Basic)\b/i.test(scanned.inner) && !PLAIN_VALUE.test(scanned.inner)) {
+          replacement = REDACTED
+        }
+      } else {
+        const bearer = BEARER_PREFIX.exec(scanned.inner)
+        if (bearer) {
+          replacement = `${bearer[1]}${bearer[2]}${REDACTED}`
+        } else if (!PLAIN_VALUE.test(scanned.inner)) {
+          replacement = REDACTED
+        }
+      }
+    } else if (!PLAIN_VALUE.test(scanned.inner)) {
+      replacement = REDACTED
+    }
+
+    if (replacement !== null) {
+      out += text.slice(cursor, keyEnd) + scanned.open + replacement + scanned.close
+      cursor = scanned.end
+    }
+    keyPattern.lastIndex = scanned.end
+  }
+  return cursor === 0 ? text : out + text.slice(cursor)
+}
 
 function escapeRegExp(text: string): string {
   return text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
@@ -53,15 +214,14 @@ export function createRedactor(options: RedactorOptions = {}): Redactor {
     out = out
       .replace(PRIVATE_KEY, REDACTED)
       .replace(BEARER, (_, scheme: string) => `${scheme} ${REDACTED}`)
-      .replace(AUTH_HEADER, (_, name: string) => `${name}${REDACTED}`)
+    out = redactKeyValues(out, AUTH_HEADER_KEY, UNQUOTED_AUTH_VALUE, true)
+    out = out
       .replace(API_KEY, REDACTED)
       .replace(GITHUB_TOKEN, REDACTED)
       .replace(AWS_KEY, REDACTED)
       .replace(JWT, REDACTED)
       .replace(URL_PASSWORD, (_, prefix: string) => `${prefix}${REDACTED}@`)
-      .replace(NAMED_SECRET, (match, name: string, value: string) =>
-        PLAIN_VALUE.test(value) ? match : `${name}${REDACTED}`,
-      )
+    out = redactKeyValues(out, NAMED_SECRET_KEY, UNQUOTED_SECRET_VALUE, false)
     for (const home of homes) out = out.replace(home, '~')
     return out
   }

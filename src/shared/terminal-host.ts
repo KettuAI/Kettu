@@ -110,7 +110,7 @@ export interface TerminalContract {
   'terminals.list': { params: { projectPath?: string }; result: TerminalInfo[] }
   'terminals.attach': {
     params: { id: string }
-    result: { replay: string; cols?: number; rows?: number }
+    result: { replay: string; cols?: number; rows?: number; replayed?: boolean }
   }
   /** 取消当前端口对单个终端输出流的订阅，并同步释放对应流控水位。 */
   'terminals.detach': { params: { id: string }; result: void }

@@ -3,7 +3,7 @@
 // from unmounting the composer, and keying drafts by (taskId, stepId) isolates unsent state per
 // step across switches, remounts, and in-flight submissions.
 
-import type { RoundView, TaskSummary, TaskView } from './workflow'
+import type { RoundView, TaskDeliverable, TaskNeed, TaskSummary, TaskView } from './workflow'
 
 export const TASK_MAIN_PANEL_ID = 'task-main'
 export const TASK_INSPECTOR_PANEL_ID = 'task-inspector'
@@ -428,4 +428,317 @@ export function clearTaskDrafts<TAttachment extends TaskStepDraftAttachmentLike>
     next[key] = value
   }
   return changed ? next : drafts
+}
+
+/** Stable identifier for a pending task need, matching its round, step, or circuit-breaker kind. */
+export function taskNeedKey(need: TaskNeed): string {
+  switch (need.kind) {
+    case 'person':
+    case 'review':
+    case 'asking':
+    case 'stuck':
+      return `${need.kind}:${need.roundId}`
+    case 'blocked':
+    case 'end_merge':
+      return `${need.kind}:${need.stepId}`
+    case 'circuit_breaker':
+      return `circuit_breaker:${need.reason}`
+  }
+}
+
+export interface TaskNeedDraft<
+  TAttachment extends TaskStepDraftAttachmentLike = TaskStepDraftAttachmentLike,
+> {
+  readonly text: string
+  readonly choice: string | null
+  readonly attachments: readonly TAttachment[]
+  readonly error: string | null
+}
+
+export type TaskNeedDraftMap<
+  TAttachment extends TaskStepDraftAttachmentLike = TaskStepDraftAttachmentLike,
+> = Readonly<Record<string, TaskNeedDraft<TAttachment>>>
+
+export interface AppendTaskNeedDraftAttachmentsResult<
+  TAttachment extends TaskStepDraftAttachmentLike,
+> {
+  readonly drafts: TaskNeedDraftMap<TAttachment>
+  readonly accepted: readonly TAttachment[]
+  readonly overflow: readonly TAttachment[]
+}
+
+export const EMPTY_TASK_NEED_DRAFT: TaskNeedDraft<never> = Object.freeze({
+  text: '',
+  choice: null,
+  attachments: EMPTY_ATTACHMENTS,
+  error: null,
+})
+
+/** Collision-free map key for `(taskId, needKey)`. Returns `null` when either identifier is empty. */
+export function taskNeedDraftKey(taskId: string, needKey: string): string | null {
+  if (!taskId || !needKey) return null
+  return `${taskPrefix(taskId)}${needKey}`
+}
+
+export function isTaskNeedDraftEmpty<TAttachment extends TaskStepDraftAttachmentLike>(
+  draft: TaskNeedDraft<TAttachment>,
+): boolean {
+  return (
+    draft.text === '' &&
+    draft.choice === null &&
+    draft.attachments.length === 0 &&
+    draft.error === null
+  )
+}
+
+export function getTaskNeedDraft<TAttachment extends TaskStepDraftAttachmentLike>(
+  drafts: TaskNeedDraftMap<TAttachment>,
+  taskId: string,
+  needKey: string,
+): TaskNeedDraft<TAttachment> {
+  const key = taskNeedDraftKey(taskId, needKey)
+  if (key === null) return EMPTY_TASK_NEED_DRAFT
+  return drafts[key] ?? EMPTY_TASK_NEED_DRAFT
+}
+
+function writeTaskNeedDraft<TAttachment extends TaskStepDraftAttachmentLike>(
+  drafts: TaskNeedDraftMap<TAttachment>,
+  key: string,
+  nextDraft: TaskNeedDraft<TAttachment>,
+): TaskNeedDraftMap<TAttachment> {
+  const prev = drafts[key]
+  if (isTaskNeedDraftEmpty(nextDraft)) {
+    if (prev === undefined) return drafts
+    const copy: Record<string, TaskNeedDraft<TAttachment>> = { ...drafts }
+    delete copy[key]
+    return copy
+  }
+  if (
+    prev !== undefined &&
+    prev.text === nextDraft.text &&
+    prev.choice === nextDraft.choice &&
+    prev.attachments === nextDraft.attachments &&
+    prev.error === nextDraft.error
+  ) {
+    return drafts
+  }
+  return { ...drafts, [key]: nextDraft }
+}
+
+export function setTaskNeedDraftText<TAttachment extends TaskStepDraftAttachmentLike>(
+  drafts: TaskNeedDraftMap<TAttachment>,
+  taskId: string,
+  needKey: string,
+  text: string,
+): TaskNeedDraftMap<TAttachment> {
+  const key = taskNeedDraftKey(taskId, needKey)
+  if (key === null) return drafts
+  const prev = drafts[key] ?? EMPTY_TASK_NEED_DRAFT
+  if (prev.text === text) return drafts
+  return writeTaskNeedDraft(drafts, key, { ...prev, text })
+}
+
+export function setTaskNeedDraftChoice<TAttachment extends TaskStepDraftAttachmentLike>(
+  drafts: TaskNeedDraftMap<TAttachment>,
+  taskId: string,
+  needKey: string,
+  choice: string | null,
+): TaskNeedDraftMap<TAttachment> {
+  const key = taskNeedDraftKey(taskId, needKey)
+  if (key === null) return drafts
+  const prev = drafts[key] ?? EMPTY_TASK_NEED_DRAFT
+  if (prev.choice === choice) return drafts
+  return writeTaskNeedDraft(drafts, key, { ...prev, choice })
+}
+
+export function appendTaskNeedDraftAttachments<TAttachment extends TaskStepDraftAttachmentLike>(
+  drafts: TaskNeedDraftMap<TAttachment>,
+  taskId: string,
+  needKey: string,
+  incoming: readonly TAttachment[],
+  maxAttachments: number,
+): AppendTaskNeedDraftAttachmentsResult<TAttachment> {
+  if (incoming.length === 0) {
+    return { drafts, accepted: [], overflow: [] }
+  }
+  const key = taskNeedDraftKey(taskId, needKey)
+  if (key === null) {
+    return { drafts, accepted: [], overflow: [...incoming] }
+  }
+  const prev = drafts[key] ?? EMPTY_TASK_NEED_DRAFT
+  const room = Math.max(0, maxAttachments - prev.attachments.length)
+  const accepted = incoming.slice(0, room)
+  const overflow = incoming.slice(room)
+  if (accepted.length === 0) {
+    return { drafts, accepted: [], overflow }
+  }
+  const nextDrafts = writeTaskNeedDraft(drafts, key, {
+    ...prev,
+    attachments: [...prev.attachments, ...accepted],
+  })
+  return { drafts: nextDrafts, accepted, overflow }
+}
+
+export function mergeTaskNeedDraftAttachments<TAttachment extends TaskStepDraftAttachmentLike>(
+  drafts: TaskNeedDraftMap<TAttachment>,
+  taskId: string,
+  needKey: string,
+  updated: readonly TAttachment[],
+): TaskNeedDraftMap<TAttachment> {
+  if (updated.length === 0) return drafts
+  const key = taskNeedDraftKey(taskId, needKey)
+  if (key === null) return drafts
+  const prev = drafts[key]
+  if (!prev || prev.attachments.length === 0) return drafts
+  const byId = new Map<string, TAttachment>()
+  for (const item of updated) byId.set(item.id, item)
+  let changed = false
+  const merged = prev.attachments.map((item) => {
+    const replacement = byId.get(item.id)
+    if (replacement === undefined || replacement === item) return item
+    changed = true
+    return replacement
+  })
+  if (!changed) return drafts
+  return writeTaskNeedDraft(drafts, key, { ...prev, attachments: merged })
+}
+
+export function removeTaskNeedDraftAttachment<TAttachment extends TaskStepDraftAttachmentLike>(
+  drafts: TaskNeedDraftMap<TAttachment>,
+  taskId: string,
+  needKey: string,
+  attachmentId: string,
+): TaskNeedDraftMap<TAttachment> {
+  const key = taskNeedDraftKey(taskId, needKey)
+  if (key === null) return drafts
+  const prev = drafts[key]
+  if (!prev) return drafts
+  const remaining = prev.attachments.filter((item) => item.id !== attachmentId)
+  if (remaining.length === prev.attachments.length) return drafts
+  const remainingErrors = remaining.flatMap((item) => (item.error ? [item.error] : []))
+  const nextError = remainingErrors.length > 0 ? remainingErrors.join(' · ') : null
+  return writeTaskNeedDraft(drafts, key, {
+    ...prev,
+    attachments: remaining.length === 0 ? EMPTY_ATTACHMENTS : remaining,
+    error: nextError,
+  })
+}
+
+export function setTaskNeedDraftError<TAttachment extends TaskStepDraftAttachmentLike>(
+  drafts: TaskNeedDraftMap<TAttachment>,
+  taskId: string,
+  needKey: string,
+  error: string | null,
+): TaskNeedDraftMap<TAttachment> {
+  const key = taskNeedDraftKey(taskId, needKey)
+  if (key === null) return drafts
+  const prev = drafts[key] ?? EMPTY_TASK_NEED_DRAFT
+  if (prev.error === error) return drafts
+  return writeTaskNeedDraft(drafts, key, { ...prev, error })
+}
+
+export function clearTaskNeedDraft<TAttachment extends TaskStepDraftAttachmentLike>(
+  drafts: TaskNeedDraftMap<TAttachment>,
+  taskId: string,
+  needKey: string,
+): TaskNeedDraftMap<TAttachment> {
+  const key = taskNeedDraftKey(taskId, needKey)
+  if (key === null || !(key in drafts)) return drafts
+  const copy: Record<string, TaskNeedDraft<TAttachment>> = { ...drafts }
+  delete copy[key]
+  return copy
+}
+
+/** Drops drafts for needs on `taskId` that are no longer active, preserving other tasks' drafts. */
+export function pruneTaskNeedDrafts<TAttachment extends TaskStepDraftAttachmentLike>(
+  drafts: TaskNeedDraftMap<TAttachment>,
+  taskId: string,
+  activeNeedKeys: ReadonlySet<string>,
+): TaskNeedDraftMap<TAttachment> {
+  if (!taskId) return drafts
+  const prefix = taskPrefix(taskId)
+  let changed = false
+  const next: Record<string, TaskNeedDraft<TAttachment>> = {}
+  for (const [key, value] of Object.entries(drafts)) {
+    if (key.startsWith(prefix)) {
+      const needKey = key.slice(prefix.length)
+      if (!activeNeedKeys.has(needKey)) {
+        changed = true
+        continue
+      }
+    }
+    next[key] = value
+  }
+  return changed ? next : drafts
+}
+
+/** Drops every need card draft belonging to `taskId` (for example when a task is deleted). */
+export function clearTaskNeedDrafts<TAttachment extends TaskStepDraftAttachmentLike>(
+  drafts: TaskNeedDraftMap<TAttachment>,
+  taskId: string,
+): TaskNeedDraftMap<TAttachment> {
+  if (!taskId) return drafts
+  const prefix = taskPrefix(taskId)
+  let changed = false
+  const next: Record<string, TaskNeedDraft<TAttachment>> = {}
+  for (const [key, value] of Object.entries(drafts)) {
+    if (key.startsWith(prefix)) {
+      changed = true
+      continue
+    }
+    next[key] = value
+  }
+  return changed ? next : drafts
+}
+
+export interface FocusNeedDocumentSource {
+  readonly deliverables?: readonly TaskDeliverable[]
+  readonly rounds: readonly {
+    readonly id: string
+    readonly document?: { readonly artifactId: string } | null
+  }[]
+}
+
+/**
+ * Resolves the latest visible document artifact to preview beside the task workbench when
+ * focusing a waiting `person` or `review` need from the pinned banner.
+ *
+ * - For `review`, prefers the specific waiting round's document before falling back to the latest
+ *   visible document deliverable.
+ * - For `person`, picks the latest visible document deliverable produced by upstream steps
+ *   (falling back to the latest round document if `deliverables` has not listed it yet).
+ * - Other need kinds return `null`.
+ */
+export function resolveFocusNeedDocumentId(
+  view: FocusNeedDocumentSource,
+  need: TaskNeed,
+  hiddenArtifactIds?: ReadonlySet<string>,
+): string | null {
+  if (need.kind !== 'person' && need.kind !== 'review') return null
+  const isVisible = (artifactId: string | undefined | null): artifactId is string =>
+    Boolean(artifactId) && !hiddenArtifactIds?.has(artifactId!)
+
+  if (need.kind === 'review') {
+    const round = view.rounds.find((item) => item.id === need.roundId)
+    if (isVisible(round?.document?.artifactId)) {
+      return round!.document!.artifactId
+    }
+  }
+
+  const deliverables = view.deliverables ?? []
+  for (let i = deliverables.length - 1; i >= 0; i--) {
+    const item = deliverables[i]!
+    if (item.kind === 'document' && isVisible(item.artifactId)) {
+      return item.artifactId
+    }
+  }
+
+  for (let i = view.rounds.length - 1; i >= 0; i--) {
+    const doc = view.rounds[i]?.document
+    if (isVisible(doc?.artifactId)) {
+      return doc!.artifactId
+    }
+  }
+
+  return null
 }

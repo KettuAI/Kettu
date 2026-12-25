@@ -64,3 +64,39 @@ export function resolveSidePanelToggleAction(input: SidePanelToggleInput): SideP
 
   return { kind: 'open', panel: target.panel, projectPath: target.projectPath }
 }
+
+export interface SessionSidePanelInput {
+  /** Current `view.main.kind`. */
+  mainKind: string
+  /** Current task ID when `mainKind === 'task'`. */
+  mainTaskId: string | null
+  /** Whether the active task page mounts a `SidePanelArea` (true when it has a working folder). */
+  taskHasSidePanel: boolean
+  /** Session ID requesting a side-panel artifact/preview open. */
+  sessionId: string | null | undefined
+  /** Whether `sessionId` belongs to a Bot board panel (no session side panel). */
+  isBotPanel: boolean
+}
+
+/**
+ * Resolves which mounted `SidePanelArea` panel key a session-scoped open action should target,
+ * or `null` when no side panel is mounted and the caller should open the full-page view instead.
+ *
+ * - Bot pages and Bot board panels never mount a session side panel (`null`).
+ * - Task pages mount `SidePanelArea` under `task:<taskId>` when the task has a working folder, so
+ *   embedded step conversations open artifact tabs in the visible task side panel instead of an
+ *   unmounted per-session bucket.
+ * - Folderless task pages do not mount `SidePanelArea`, so callers fall back to full-page (`null`).
+ * - Regular session views target `sessionId` itself.
+ */
+export function resolveSessionSidePanelTarget(input: SessionSidePanelInput): string | null {
+  if (!input.sessionId) return null
+  if (input.mainKind === 'bot' || input.isBotPanel) return null
+  if (input.mainKind === 'task') {
+    if (input.mainTaskId && input.taskHasSidePanel) {
+      return `task:${input.mainTaskId}`
+    }
+    return null
+  }
+  return input.sessionId
+}

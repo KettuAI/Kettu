@@ -1019,7 +1019,13 @@ describe('resolveProviderEffortOption and resolvePickerEffortOption', () => {
       pickedValue: 'high',
     })
     expect(claudeResolved?.value).toBe('high')
-    expect(claudeResolved?.choices.map((c) => c.value)).toEqual(['low', 'medium', 'high', 'max'])
+    expect(claudeResolved?.choices.map((c) => c.value)).toEqual([
+      'low',
+      'medium',
+      'high',
+      'xhigh',
+      'max',
+    ])
 
     // Pi reasoning model falls back without letting a degenerate off placeholder override default.
     const piResolved = resolveProviderEffortOption({
@@ -1104,7 +1110,7 @@ describe('resolveProviderEffortOption and resolvePickerEffortOption', () => {
       })?.choices.map((c) => c.value)
     expect(levelsOf('claude-opus-5-6')).toEqual(['low', 'medium', 'high', 'xhigh', 'max'])
     expect(levelsOf('claude-sonnet-4-6')).toEqual(['low', 'medium', 'high', 'max'])
-    expect(levelsOf('some-other-model')).toEqual(['low', 'medium', 'high', 'max'])
+    expect(levelsOf('some-other-model')).toEqual(['low', 'medium', 'high', 'xhigh', 'max'])
     for (const id of ['claude-opus-5-6', 'claude-sonnet-4-6', 'some-other-model']) {
       expect(providerModelEffortLevels('claude-code', { id })).toEqual(levelsOf(id))
     }
@@ -1157,6 +1163,83 @@ describe('resolveProviderEffortOption and resolvePickerEffortOption', () => {
     })
     expect(sessionResolved?.value).toBe('high')
     expect(sessionResolved?.choices.map((c) => c.value)).toEqual(['low', 'medium', 'high', 'xhigh'])
+  })
+
+  it('includes xhigh in default Claude Code levels for unversioned custom models', () => {
+    expect(providerModelEffortLevels('claude-code', { id: 'custom-gateway/my-model' })).toEqual([
+      'low',
+      'medium',
+      'high',
+      'xhigh',
+      'max',
+    ])
+  })
+
+  it('restores remembered per-model effort in resolvePickerEffortOption for custom models without affecting Bot mode', () => {
+    const officialFallback = makeEffortOption('reasoning_effort', 'medium', [
+      'low',
+      'medium',
+      'high',
+    ])
+    const rememberedEfforts = {
+      [encodeProviderModelChoice('p-custom', 'gpt-6.3-astra')]: 'low',
+    }
+
+    const restored = resolvePickerEffortOption({
+      isBotMode: false,
+      harnessId: 'codex',
+      providerView: { providerId: 'p-custom', protocol: 'responses', model: 'gpt-6.3-astra' },
+      providerRecord: customProvider,
+      knownLevels: undefined,
+      fallbackOption: officialFallback,
+      pickedValue: undefined,
+      rememberedEfforts,
+    })
+    expect(restored?.value).toBe('low')
+
+    // Unremembered custom provider model uses its own default instead of leaking official fallback.
+    const unremembered = resolvePickerEffortOption({
+      isBotMode: false,
+      harnessId: 'codex',
+      providerView: { providerId: 'p-custom', protocol: 'responses', model: 'reasoner-opencode' },
+      providerRecord: customProvider,
+      knownLevels: undefined,
+      fallbackOption: makeEffortOption('reasoning_effort', 'high', [
+        'low',
+        'medium',
+        'high',
+        'xhigh',
+      ]),
+      pickedValue: undefined,
+      rememberedEfforts,
+    })
+    expect(unremembered?.value).toBe('medium')
+
+    // Explicit draft pick (e.g. after one Alt+E) takes precedence over remembered value.
+    const picked = resolvePickerEffortOption({
+      isBotMode: false,
+      harnessId: 'codex',
+      providerView: { providerId: 'p-custom', protocol: 'responses', model: 'gpt-6.3-astra' },
+      providerRecord: customProvider,
+      knownLevels: undefined,
+      fallbackOption: officialFallback,
+      pickedValue: 'medium',
+      rememberedEfforts,
+    })
+    expect(picked?.value).toBe('medium')
+
+    // Bot mode ignores user rememberedEfforts.
+    const botMode = resolvePickerEffortOption({
+      isBotMode: true,
+      harnessId: 'codex',
+      providerView: { providerId: 'p-custom', protocol: 'responses', model: 'gpt-6.3-astra' },
+      providerRecord: customProvider,
+      knownLevels: undefined,
+      fallbackOption: officialFallback,
+      pickedValue: undefined,
+      rememberedEfforts,
+    })
+    expect(botMode?.value).toBe('medium')
   })
 
   it('preserves explicit reasoningLevels, usable cached levels, non-reasoning models, and built-in models', () => {

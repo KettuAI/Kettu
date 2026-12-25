@@ -327,4 +327,41 @@ describe('effort selection helpers', () => {
     expect(unsupported.effortSync).toEqual({ id: 'thought_level', value: 'medium' })
     expect(unsupported.config.find((o) => o.id === 'thought_level')?.value).toBe('medium')
   })
+
+  it('keeps concrete model effort preferences isolated when an alias retargets to a new version', () => {
+    const choicesV1: ConfigOption = {
+      id: 'model',
+      name: 'Model',
+      category: 'model',
+      type: 'select',
+      value: 'opus',
+      choices: [
+        { value: 'default', name: 'Default', shownAs: 'opus' },
+        { value: 'opus', name: 'Opus 4.6' },
+        { value: 'claude-opus-4-6', name: 'Opus 4.6', shownAs: 'opus' },
+      ],
+    }
+    const choicesV2: ConfigOption = {
+      id: 'model',
+      name: 'Model',
+      category: 'model',
+      type: 'select',
+      value: 'opus',
+      choices: [
+        { value: 'default', name: 'Default', shownAs: 'opus' },
+        { value: 'opus', name: 'Opus 4.7' },
+        { value: 'claude-opus-4-7', name: 'Opus 4.7', shownAs: 'opus' },
+        { value: 'claude-opus-4-6', name: 'Opus 4.6' },
+      ],
+    }
+
+    const saved = { 'claude-opus-4-6': 'high' }
+    expect(rememberedEffortForModel(saved, 'opus', choicesV1)).toBe('high')
+    expect(rememberedEffortForModel(saved, 'default', choicesV1)).toBe('high')
+    expect(rememberedEffortForModel(saved, 'claude-opus-4-6', choicesV1)).toBe('high')
+
+    expect(rememberedEffortForModel(saved, 'claude-opus-4-6', choicesV2)).toBe('high')
+    expect(rememberedEffortForModel(saved, 'claude-opus-4-7', choicesV2)).toBeUndefined()
+    expect(rememberedEffortForModel(saved, 'opus', choicesV2)).toBeUndefined()
+  })
 })
