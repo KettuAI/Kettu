@@ -195,6 +195,7 @@ import { AgentFiles } from './agent-files'
 import { agentOptionsFile, AgentOptionsStore, startModeIn } from './agent-options'
 import { endStaysQuiet } from './attention'
 import { formatHistoryTurn } from './carried-context'
+import { sendSessionPatches } from './patch-fanout'
 import { SessionDispatcher } from './session-dispatcher'
 import { dispatchOnce } from './sessions/dispatch-once'
 import { toolAgentStatus } from './session-tools/status'
@@ -4128,52 +4129,7 @@ export class AgentHost {
       },
       events: {
         patches: (counted, portIds, legacy, withImageRefs) => {
-          const batch = { ...counted, epoch: this.epoch }
-          if (!legacy && !withImageRefs) {
-            this.hub.send(portIds, { type: 'session.patches', batch })
-            return
-          }
-          const modernRefs: string[] = []
-          const modernInline: string[] = []
-          const olderRefs: string[] = []
-          const olderInline: string[] = []
-          for (const portId of portIds) {
-            const device = this.hub.deviceOf(portId)
-            const wantsAppend = !device || device.toolOutputAppend === true
-            // Local windows (`device === null`) and peers advertising both `image-refs` and
-            // `patch-image-refs` receive stored blob refs; older peers keep inline bytes.
-            const wantsImageRefs =
-              withImageRefs !== undefined &&
-              (!device || (device.imageRefs === true && device.patchImageRefs === true))
-            if (wantsAppend) {
-              if (wantsImageRefs) modernRefs.push(portId)
-              else modernInline.push(portId)
-            } else {
-              if (wantsImageRefs) olderRefs.push(portId)
-              else olderInline.push(portId)
-            }
-          }
-          if (modernRefs.length > 0) {
-            this.hub.send(modernRefs, {
-              type: 'session.patches',
-              batch: withImageRefs ? withImageRefs(batch) : batch,
-            })
-          }
-          if (modernInline.length > 0) {
-            this.hub.send(modernInline, { type: 'session.patches', batch })
-          }
-          if (olderRefs.length > 0 || olderInline.length > 0) {
-            const downgraded = legacy ? { ...legacy(), epoch: this.epoch } : batch
-            if (olderRefs.length > 0) {
-              this.hub.send(olderRefs, {
-                type: 'session.patches',
-                batch: withImageRefs ? withImageRefs(downgraded) : downgraded,
-              })
-            }
-            if (olderInline.length > 0) {
-              this.hub.send(olderInline, { type: 'session.patches', batch: downgraded })
-            }
-          }
+          sendSessionPatches(this.hub, this.epoch, counted, portIds, legacy, withImageRefs)
         },
         summary: (summary, portIds, rev) => {
           const event: HostEvent =

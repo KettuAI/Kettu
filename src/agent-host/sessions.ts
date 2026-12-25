@@ -308,7 +308,6 @@ import {
   trailingRetryableNotice,
   trailingSameErrorNotice,
   turnFailedNoticeState,
-  stripToolOutputMeta,
   threadEntries,
   threadFromSnapshot,
   UnknownEntryError,
@@ -908,9 +907,10 @@ import {
   type StoredRecoveryHost,
 } from './sessions/stored-recovery'
 import {
-  batchHasLargeInlineImages,
-  extractLiveBatchImageRefs,
+  downgradeOutputPatches,
+  livePatchImageRefs,
   lookupLiveBlob,
+  trackInFlightBlobs,
   sessionWithPage,
   isConversationEntry,
   prepareEntryImagesForWrite,
@@ -9908,40 +9908,11 @@ export class SessionManager {
       const batch: PatchBatch = { sessionId: live.id, seq: live.seq, patches }
       let cachedLegacy: PatchBatch | null = null
       const legacy = patches.some((patch) => patch.op === 'entry.appendOutput')
-        ? () => (cachedLegacy ??= this.downgradeOutputPatches(live, batch))
+        ? () => (cachedLegacy ??= downgradeOutputPatches(live.thread.byId, batch))
         : undefined
-      const withImageRefs = batchHasLargeInlineImages(patches)
-        ? (source: PatchBatch) => {
-            const { batch: next, addedBlob } = extractLiveBatchImageRefs(
-              live.blobs,
-              live.inFlightBlobs,
-              source,
-            )
-            if (addedBlob) this.scheduleCheckpoint(live)
-            return next
-          }
-        : undefined
+      const withImageRefs = livePatchImageRefs(live, patches, () => this.scheduleCheckpoint(live))
       this.deps.events.patches(batch, [...ports], legacy, withImageRefs)
     }
-  }
-
-  /** 将批次内的 `entry.appendOutput` 透明降级为当前完整内容的 `entry.update`，兼容未协商新能力的旧设备。 */
-  private downgradeOutputPatches(live: Live, batch: PatchBatch): PatchBatch {
-    const downgraded: Patch[] = []
-    for (const patch of batch.patches) {
-      if (patch.op !== 'entry.appendOutput') {
-        downgraded.push(patch)
-        continue
-      }
-      const entry = live.thread.byId[patch.id]
-      if (entry?.kind !== 'tool') continue
-      downgraded.push({
-        op: 'entry.update',
-        id: patch.id,
-        changes: { content: stripToolOutputMeta(entry.content) },
-      })
-    }
-    return { ...batch, patches: coalescePatches(downgraded) }
   }
 
   private nextId(live: Live, prefix = 'e'): string {
@@ -10081,9 +10052,7 @@ export class SessionManager {
     live.sessionDirty = false
     live.rewrite = false
     const write = ++live.writes
-    if (blobs.length > 0) {
-      live.inFlightBlobs.set(write, new Map(blobs.map((blob) => [blob.hash, blob])))
-    }
+    trackInFlightBlobs(live.inFlightBlobs, write, blobs)
     live.blobs = new Map()
     live.cutAt = null
     live.setAsideDirty = false

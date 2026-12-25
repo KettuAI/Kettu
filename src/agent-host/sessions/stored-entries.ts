@@ -2,8 +2,10 @@
 
 import { createHash } from 'node:crypto'
 import {
+  coalescePatches,
   harnessOf,
   stripLegacyBotContextFromEntry,
+  stripToolOutputMeta,
   type Patch,
   type PatchBatch,
   type SessionView,
@@ -536,6 +538,56 @@ export function extractLiveBatchImageRefs(
     },
   })
   return { batch: extracted.changed ? { ...batch, patches: extracted.patches } : batch, addedBlob }
+}
+
+/** Builds a lazy live-patch image-ref converter when `patches` contains inline images over the limit. */
+export function livePatchImageRefs(
+  live: {
+    blobs: Map<string, StoredBlob>
+    inFlightBlobs: ReadonlyMap<number, ReadonlyMap<string, StoredBlob>>
+  },
+  patches: readonly Patch[],
+  onBlobAdded: () => void,
+): ((source: PatchBatch) => PatchBatch) | undefined {
+  if (!batchHasLargeInlineImages(patches)) return undefined
+  return (source) => {
+    const { batch, addedBlob } = extractLiveBatchImageRefs(live.blobs, live.inFlightBlobs, source)
+    if (addedBlob) onBlobAdded()
+    return batch
+  }
+}
+
+/** Keeps blobs currently being written to SQLite readable via `sessions.blob` until the write settles. */
+export function trackInFlightBlobs(
+  inFlightBlobs: Map<number, ReadonlyMap<string, StoredBlob>>,
+  write: number,
+  blobs: readonly StoredBlob[],
+): void {
+  if (blobs.length > 0) {
+    inFlightBlobs.set(write, new Map(blobs.map((blob) => [blob.hash, blob])))
+  }
+}
+
+/** Downgrades `entry.appendOutput` patches to full `entry.update` patches for legacy peers. */
+export function downgradeOutputPatches(
+  byId: Readonly<Record<string, ThreadEntry>>,
+  batch: PatchBatch,
+): PatchBatch {
+  const downgraded: Patch[] = []
+  for (const patch of batch.patches) {
+    if (patch.op !== 'entry.appendOutput') {
+      downgraded.push(patch)
+      continue
+    }
+    const entry = byId[patch.id]
+    if (entry?.kind !== 'tool') continue
+    downgraded.push({
+      op: 'entry.update',
+      id: patch.id,
+      changes: { content: stripToolOutputMeta(entry.content) },
+    })
+  }
+  return { ...batch, patches: coalescePatches(downgraded) }
 }
 
 /** 仅按精确匹配的字符串将单个条目内已落盘的大图片 base64 降级为 blob 引用。 */
