@@ -539,6 +539,9 @@
     opacity var(--duration-base) ease,
     translate var(--duration-card-in) var(--kettu-picker-glide);
 }
+.kettu-agent-picker__head-who .kettu-agent-picker__head-detail {
+  margin-left: calc(8px * var(--spacing-scale));
+}
 .kettu-agent-picker .kettu-agent-picker__cols.ui-mdpc__cols {
   position: absolute;
   right: 0;

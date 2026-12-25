@@ -5,6 +5,8 @@
 // (Apache-2.0, Copyright OpenAI):
 // https://github.com/openai/codex/tree/rust-v0.166.0/codex-rs/app-server-protocol
 
+import type { GatewayRow } from '../agent-gateway/listing'
+
 export type RequestId = string | number
 
 export interface ClientInfo {
@@ -478,6 +480,8 @@ export interface Model {
   /** Catalog default service tier id for this model, when one is configured. */
   defaultServiceTier?: string | null
   isDefault: boolean
+  /** Set by Kettu on a model of the gateway Codex's configuration names. */
+  gateway?: GatewayRow
 }
 
 export interface ModelListResponse {

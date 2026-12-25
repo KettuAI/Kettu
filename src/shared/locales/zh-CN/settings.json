@@ -2540,6 +2540,13 @@
       "body": "它和 Antigravity 应用、CLI 共用一份登录，三处会一起退出。",
       "confirm": "退出登录"
     },
+    "gateway": {
+      "title": "自定义模型网关",
+      "unlisted": "还没读到网关的模型列表，菜单里先用 {{agent}} 自带的模型。",
+      "fromFile": "地址和 key 读自 {{file}}。",
+      "fromFileUntouched": "地址和 key 读自 {{file}}，Kettu 不改这个文件。",
+      "fromEnvironment": "地址和 key 来自环境变量。"
+    },
     "modelProviders": {
       "models_other": "{{count}} 个模型",
       "unread": "{{name}} 启动过一次后显示。",

@@ -4,7 +4,7 @@
 import { canonicalClaudeModel } from '@shared/agents'
 import type { ModelInfo } from './sdk'
 
-type Listed = Pick<ModelInfo, 'value' | 'resolvedModel' | 'displayName'>
+type Listed = Pick<ModelInfo, 'value' | 'resolvedModel' | 'displayName' | 'gateway'>
 
 export interface ModelRow {
   /** The name, with the context size when the model is offered with both. */
@@ -90,6 +90,8 @@ export function modelRows(models: readonly Listed[]): Map<string, ModelRow> {
   )
   const groups = new Map<string, Listed[]>()
   for (const model of models) {
+    // Each model of a gateway is a row of its own, which its list already settled.
+    if (model.gateway) continue
     if (model.value === DEFAULT_MODEL || OWN_ROW.has(canonicalClaudeModel(model.value))) continue
     const key = modelKey(model)
     groups.set(key, [...(groups.get(key) ?? []), model])
@@ -117,7 +119,7 @@ export function modelRows(models: readonly Listed[]): Map<string, ModelRow> {
   }
   // Default shows as the alias of its model; without one it keeps a row of its own.
   const standard = models.find((model) => model.value === DEFAULT_MODEL)
-  if (standard?.resolvedModel) {
+  if (standard?.resolvedModel && !standard.gateway) {
     const head = heads.get(modelKey(standard))
     const row = head && ((runsLong(standard) ? head.long : head.short) ?? head.any)
     if (row) rows.set(DEFAULT_MODEL, { name: standard.displayName, shownAs: row.value })
