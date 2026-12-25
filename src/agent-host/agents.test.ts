@@ -1598,11 +1598,12 @@ describe('Cursor CLI --list-models empty-cache discovery', () => {
     let config: ConfigOption[] = [model]
     let observedAt = hours(1)
     let program: string | null = null
+    let known = false
     let named = 0
     const { optionsSeen } = h.agents.hooks
     h.agents.hooks = {
       ...h.agents.hooks,
-      optionsKnown: () => true,
+      optionsKnown: () => known,
       optionsMeta: () => ({ observedAt, configFingerprint: null, config, program }),
       optionsProgramSeen: (_id, mark) => {
         program = mark
@@ -1616,9 +1617,13 @@ describe('Cursor CLI --list-models empty-cache discovery', () => {
       },
     }
     try {
+      // Keep the cache unknown until `noteOptionsObserved` records `program`, so `detectAll()`'s
+      // background version probe does not treat the unseeded `program: null` as a legacy stale
+      // cache and race a background `readOptions('cursor')` against test setup.
       await h.agents.detectAll()
       await h.agents.noteOptionsObserved('cursor')
       expect(program).not.toBeNull()
+      known = true
       await h.agents.readOptions('cursor')
       expect(asked).toBe(0)
 

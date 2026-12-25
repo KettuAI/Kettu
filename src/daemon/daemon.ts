@@ -3,6 +3,7 @@
 // settings, so a change from the CLI comes through the control socket and applies at once.
 
 import { resolveCliAgentsSettings } from '@shared/cli-agents'
+import { resolveExternalMcpSettings } from '@shared/external-mcp'
 import {
   isOwnRelaySyncBackendId,
   parseOwnRelaySyncBackendId,
@@ -130,7 +131,11 @@ import { AlreadyRunning, claimControlSocket, type ClaimedControlSocket } from '.
 import { detectServiceCgroupProcesses, mergeBusyTerminals } from './cgroup-processes'
 import { isUnavailable, type HostTimings } from './forked-host'
 import { Hosts } from './hosts'
-import { shouldRetryExternalMcpBind } from './mcp-cli'
+import {
+  pendingExternalMcpStatus,
+  rollbackExternalMcpSettings,
+  shouldRetryExternalMcpBind,
+} from './mcp-cli'
 import { takeDebugRun } from './debug'
 import {
   keyIsPrivate,
@@ -773,17 +778,22 @@ export async function startDaemon(options: DaemonOptions): Promise<RunningDaemon
     'mcp.external.set': async (patch) => {
       const running = starting()
       requireWritableDaemonSettings(settings)
-      const prev = settings.get().mcp.kettu.external
+      const prev = resolveExternalMcpSettings(settings.get().mcp.kettu.external)
       if (Object.keys(patch).length > 0) {
-        await saveSettingsChange({ mcp: { kettu: { external: patch } } })
+        try {
+          await saveSettingsChange({ mcp: { kettu: { external: patch } } })
+        } catch (error) {
+          rollbackExternalMcpSettings(settings, prev)
+          throw error
+        }
       }
-      const retry = shouldRetryExternalMcpBind(prev, settings.get().mcp.kettu.external, patch)
-      const status = await running.externalMcpStatus(false, 10_000, retry)
-      if (!status) throw new ControlError('unavailable', 'Agent host is not ready yet')
-      return status
+      const next = settings.get().mcp.kettu.external
+      const retry = shouldRetryExternalMcpBind(prev, next, patch)
+      const status = await running.externalMcpStatus(false, 10_000, retry, 10_000)
+      return status ?? pendingExternalMcpStatus(next)
     },
     'mcp.external.rotateToken': async () => {
-      const status = await starting().externalMcpStatus(true)
+      const status = await starting().externalMcpStatus(true, 10_000, false, 10_000)
       if (!status) throw new ControlError('unavailable', 'Agent host is not ready yet')
       return status
     },
