@@ -2804,7 +2804,7 @@ body > div[id^='dkettu-mermaid-'] {
   --diffs-bg-selection-number-override: var(--diff-selection-bg);
   --diffs-bg-separator-override: var(--diff-separator-bg);
   --diffs-header-font-family: var(--font-mono);
-  --diffs-line-height: calc(21px + var(--code-line-height-offset));
+  --diffs-line-height: var(--code-line-height);
   /* A changed line's tint runs from the numbers into the code without a seam. */
   --diffs-gap-style: none;
   font-variant-ligatures: var(--code-ligatures);

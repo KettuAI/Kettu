@@ -296,8 +296,9 @@ async function runLogClause(
 
 /**
  * Reads one page of commits across local branches, remote-tracking branches, tags, and HEAD in
- * topological order (or reverse chronological order when filtered), along with each commit's
- * refs, whether a remote has it, and whether older commits remain.
+ * date-ordered topological order (`--date-order`, keeping every child ahead of its parents while
+ * interleaving branches newest-first), along with each commit's refs, whether a remote has it, and
+ * whether older commits remain.
  */
 export async function readBranchGraph(
   exec: Exec,

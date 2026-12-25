@@ -200,7 +200,7 @@ export function buildBranchGraphLogArgs(options: BuildBranchGraphLogArgsOptions)
   args.push('log', ...revArgs)
 
   if (filter === null) {
-    args.push('--topo-order')
+    args.push('--date-order')
   }
 
   args.push('--no-show-signature', '--encoding=UTF-8', `--skip=${skip}`, `--max-count=${maxCount}`)

@@ -57,6 +57,7 @@ import {
 import { GitButton } from '../parts/button'
 import { GitContextMenu } from '../parts/context-menu'
 import {
+  focusListRowIfFree,
   pointAnchor as menuPointAnchor,
   type GitContextMenuAnchor,
 } from '../parts/context-menu-anchor'
@@ -79,6 +80,7 @@ import { CommitContextMenuItems } from './commit-menu'
 import { HistoryCommitRow, HistoryWipRow } from './history-commit-row'
 import { HistoryFilterEmptyState } from './history-filter-field'
 import { HistoryGraphColumn } from './history-graph-column'
+import { HistoryTableScrollbar } from './history-table-scrollbar'
 import type { HistoryGraphData } from './use-history-graph'
 
 const DEFAULT_VIEWPORT_HEIGHT = 480
@@ -886,7 +888,7 @@ export function HistoryTable({
 
   if (graph.loading && graph.commits.length === 0) {
     return (
-      <div data-git-col="commits" className="flex min-h-0 min-w-0 flex-1 flex-col">
+      <div data-git-col="commits" className="kg-table flex min-h-0 min-w-0 flex-1 flex-col">
         <div className="kg-table__head" />
         <div className="flex flex-1 flex-col gap-1 px-2 py-1.5" aria-busy="true">
           {Array.from({ length: 14 }, (_, idx) => (
@@ -901,7 +903,7 @@ export function HistoryTable({
     return (
       <div
         data-git-col="commits"
-        className="grid flex-1 place-items-center content-center gap-2 px-6 py-10 text-center"
+        className="kg-table grid flex-1 place-items-center content-center gap-2 px-6 py-10 text-center"
       >
         <span className="text-control font-medium text-secondary">
           {t('pane.history.loadFailed')}
@@ -929,7 +931,7 @@ export function HistoryTable({
       <div
         data-git-col="commits"
         data-history-empty=""
-        className="grid flex-1 place-items-center content-center px-6 py-10 text-center"
+        className="kg-table grid flex-1 place-items-center content-center px-6 py-10 text-center"
       >
         <span className="text-control font-medium text-secondary">{t('pane.history.empty')}</span>
       </div>
@@ -1014,7 +1016,7 @@ export function HistoryTable({
               aria-sort={
                 isSorted ? (sort.direction === 'asc' ? 'ascending' : 'descending') : 'none'
               }
-              draggable
+              draggable={resizingCol === null}
               onDragStart={(event) => handleColumnDragStart(event, col)}
               onDragOver={(event) => handleColumnDragOver(event, col)}
               onDrop={(event) => handleColumnDrop(event, col)}
@@ -1038,6 +1040,15 @@ export function HistoryTable({
                   })}
                   data-col-resizer={sepTarget.col}
                   data-dragging={resizingCol === sepTarget.col || undefined}
+                  draggable={false}
+                  onMouseDown={(event) => {
+                    event.preventDefault()
+                    event.stopPropagation()
+                  }}
+                  onDragStart={(event) => {
+                    event.preventDefault()
+                    event.stopPropagation()
+                  }}
                   onPointerDown={(event) => startColumnResize(event, sepTarget.col, sepTarget.edge)}
                   onDoubleClick={(event) => {
                     event.stopPropagation()
@@ -1125,191 +1136,195 @@ export function HistoryTable({
         </DropdownMenu>
       )}
 
-      <div
-        ref={bindScrollRef}
-        onScroll={handleScroll}
-        onKeyDown={handleKeyDown}
-        data-history-table-scroll=""
-        className="min-h-0 flex-1 overflow-x-hidden overflow-y-auto overscroll-contain"
-      >
+      <div className="kg-table__scroll-wrap">
         <div
-          ref={listRef}
-          role="listbox"
-          aria-multiselectable="true"
-          aria-label={t('pane.history.listLabel')}
-          style={{ height: totalHeight }}
-          className="kg-list kg-table__list w-full"
+          ref={bindScrollRef}
+          onScroll={handleScroll}
+          onKeyDown={handleKeyDown}
+          data-history-table-scroll=""
+          className="kg-table__scroll min-h-0 flex-1 overflow-x-hidden overflow-y-auto overscroll-contain"
         >
-          {showGraphNow && (
-            <HistoryGraphColumn
-              rows={graph.layout.rows}
-              isOnRemote={isOnRemote}
-              laneCount={laneCount}
-              startIndex={clampedStart}
-              endIndex={clampedEnd}
-              headOid={graph.headOid}
-              hasMore={graph.hasMore}
-              leftOffset={graphLeftOffset}
-              baseRowHeight={GIT_ROW_HEIGHT}
-            />
-          )}
+          <div
+            ref={listRef}
+            role="listbox"
+            aria-multiselectable="true"
+            aria-label={t('pane.history.listLabel')}
+            data-menu-open={commitMenuOpen ? '' : undefined}
+            style={{ height: totalHeight }}
+            className="kg-list kg-table__list w-full"
+          >
+            {showGraphNow && (
+              <HistoryGraphColumn
+                rows={graph.layout.rows}
+                isOnRemote={isOnRemote}
+                laneCount={laneCount}
+                startIndex={clampedStart}
+                endIndex={clampedEnd}
+                headOid={graph.headOid}
+                hasMore={graph.hasMore}
+                leftOffset={graphLeftOffset}
+                baseRowHeight={GIT_ROW_HEIGHT}
+              />
+            )}
 
-          {displayRows.slice(clampedStart, clampedEnd).map((rowLayout, offset) => {
-            const index = clampedStart + offset
-            const top = index * rowHeight
-            const rowStyle: CSSProperties = {
-              position: 'absolute',
-              top: 0,
-              left: 0,
-              right: 0,
-              transform: `translate3d(0, ${top}px, 0)`,
-            }
+            {displayRows.slice(clampedStart, clampedEnd).map((rowLayout, offset) => {
+              const index = clampedStart + offset
+              const top = index * rowHeight
+              const rowStyle: CSSProperties = {
+                position: 'absolute',
+                top: 0,
+                left: 0,
+                right: 0,
+                transform: `translate3d(0, ${top}px, 0)`,
+              }
 
-            if (rowLayout.isWip || rowLayout.oid === HISTORY_WIP_OID) {
+              if (rowLayout.isWip || rowLayout.oid === HISTORY_WIP_OID) {
+                return (
+                  <HistoryWipRow
+                    key={HISTORY_WIP_OID}
+                    label={t('pane.history.uncommittedChanges')}
+                    graphWidth={graphWidth}
+                    totalCount={totalRows}
+                    dimmed={false}
+                    variant="table"
+                    subjectOrder={subjectOrder}
+                    tabIndex={focusableOid === HISTORY_WIP_OID ? 0 : -1}
+                    style={rowStyle}
+                    registerRowRef={registerRowRef}
+                    onOpenChanges={onOpenChanges}
+                  />
+                )
+              }
+
+              const commit = graph.commitsByOid.get(rowLayout.oid)
+              if (!commit) return null
+              const isSelected = selection.selected.has(commit.oid)
+              const prevRow = index > 0 ? displayRows[index - 1] : null
+              const nextRow = index + 1 < totalRows ? displayRows[index + 1] : null
+              const selectedPrev =
+                isSelected &&
+                prevRow !== null &&
+                !prevRow.isWip &&
+                prevRow.oid !== HISTORY_WIP_OID &&
+                selection.selected.has(prevRow.oid)
+              const selectedNext =
+                isSelected &&
+                nextRow !== null &&
+                !nextRow.isWip &&
+                nextRow.oid !== HISTORY_WIP_OID &&
+                selection.selected.has(nextRow.oid)
+              const offBranch = graph.headAncestors !== null && !graph.headAncestors.has(commit.oid)
+              const inView = index >= range.visibleStart && index < range.visibleEnd
+
+              const trailingSlot = (
+                <>
+                  {showAuthor && (
+                    <span
+                      className="kg-table__cell kg-table__cell--author text-small text-tertiary"
+                      style={{ order: orderByCol.get('author') }}
+                    >
+                      <CommitAuthors
+                        people={commitPeople(commit)}
+                        size={18}
+                        mode="list"
+                        projectPath={status.projectPath}
+                        commitOid={commit.oid}
+                        onRemote={commit.onRemote}
+                        isGitHubRepo={isGitHubRepo}
+                        lookupActive={inView}
+                        className="w-full"
+                      />
+                    </span>
+                  )}
+                  {showTime && (
+                    <TableCommitTime
+                      authoredAt={commit.authoredAt}
+                      language={i18n.language}
+                      order={orderByCol.get('time') ?? 2}
+                    />
+                  )}
+                  {showId && (
+                    <span
+                      className="kg-table__cell kg-table__cell--id font-mono text-code-sm text-tertiary tabular"
+                      style={{ order: orderByCol.get('id') }}
+                      title={commit.oid}
+                    >
+                      {commit.shortOid}
+                    </span>
+                  )}
+                  {showChanges && (
+                    <span
+                      className="kg-table__cell kg-table__cell--changes justify-end"
+                      style={{ order: orderByCol.get('changes') }}
+                    >
+                      <LineCounts
+                        insertions={commit.insertions ?? null}
+                        deletions={commit.deletions ?? null}
+                        columns
+                      />
+                    </span>
+                  )}
+                </>
+              )
+
               return (
-                <HistoryWipRow
-                  key={HISTORY_WIP_OID}
-                  label={t('pane.history.uncommittedChanges')}
-                  graphWidth={graphWidth}
+                <HistoryCommitRow
+                  key={commit.oid}
+                  commit={commit}
+                  rowIndex={index}
                   totalCount={totalRows}
+                  graphWidth={graphWidth}
+                  scope={scope}
+                  remotes={graph.remotes}
+                  selected={isSelected}
+                  selectedPrev={selectedPrev}
+                  selectedNext={selectedNext}
+                  offBranch={offBranch}
                   dimmed={false}
+                  activeMatch={false}
+                  language={i18n.language}
                   variant="table"
+                  refPlacement="before-subject"
                   subjectOrder={subjectOrder}
-                  tabIndex={focusableOid === HISTORY_WIP_OID ? 0 : -1}
+                  striped={index % 2 === 1}
+                  tabIndex={focusableOid === commit.oid ? 0 : -1}
+                  trailingSlot={trailingSlot}
                   style={rowStyle}
                   registerRowRef={registerRowRef}
-                  onOpenChanges={onOpenChanges}
+                  onSelect={handleSelectRow}
+                  onContextMenu={handleRowContextMenu}
                 />
               )
-            }
-
-            const commit = graph.commitsByOid.get(rowLayout.oid)
-            if (!commit) return null
-            const isSelected = selection.selected.has(commit.oid)
-            const prevRow = index > 0 ? displayRows[index - 1] : null
-            const nextRow = index + 1 < totalRows ? displayRows[index + 1] : null
-            const selectedPrev =
-              isSelected &&
-              prevRow !== null &&
-              !prevRow.isWip &&
-              prevRow.oid !== HISTORY_WIP_OID &&
-              selection.selected.has(prevRow.oid)
-            const selectedNext =
-              isSelected &&
-              nextRow !== null &&
-              !nextRow.isWip &&
-              nextRow.oid !== HISTORY_WIP_OID &&
-              selection.selected.has(nextRow.oid)
-            const offBranch = graph.headAncestors !== null && !graph.headAncestors.has(commit.oid)
-            const inView = index >= range.visibleStart && index < range.visibleEnd
-
-            const trailingSlot = (
-              <>
-                {showAuthor && (
-                  <span
-                    className="kg-table__cell kg-table__cell--author text-small text-tertiary"
-                    style={{ order: orderByCol.get('author') }}
-                  >
-                    <CommitAuthors
-                      people={commitPeople(commit)}
-                      size={18}
-                      mode="list"
-                      projectPath={status.projectPath}
-                      commitOid={commit.oid}
-                      onRemote={commit.onRemote}
-                      isGitHubRepo={isGitHubRepo}
-                      lookupActive={inView}
-                      className="w-full"
-                    />
-                  </span>
-                )}
-                {showTime && (
-                  <TableCommitTime
-                    authoredAt={commit.authoredAt}
-                    language={i18n.language}
-                    order={orderByCol.get('time') ?? 2}
-                  />
-                )}
-                {showId && (
-                  <span
-                    className="kg-table__cell kg-table__cell--id font-mono text-code-sm text-tertiary tabular"
-                    style={{ order: orderByCol.get('id') }}
-                    title={commit.oid}
-                  >
-                    {commit.shortOid}
-                  </span>
-                )}
-                {showChanges && (
-                  <span
-                    className="kg-table__cell kg-table__cell--changes justify-end"
-                    style={{ order: orderByCol.get('changes') }}
-                  >
-                    <LineCounts
-                      insertions={commit.insertions ?? null}
-                      deletions={commit.deletions ?? null}
-                      columns
-                    />
-                  </span>
-                )}
-              </>
-            )
-
-            return (
-              <HistoryCommitRow
-                key={commit.oid}
-                commit={commit}
-                rowIndex={index}
-                totalCount={totalRows}
-                graphWidth={graphWidth}
-                scope={scope}
-                remotes={graph.remotes}
-                selected={isSelected}
-                selectedPrev={selectedPrev}
-                selectedNext={selectedNext}
-                offBranch={offBranch}
-                dimmed={false}
-                activeMatch={false}
-                language={i18n.language}
-                variant="table"
-                refPlacement="before-subject"
-                subjectOrder={subjectOrder}
-                striped={index % 2 === 1}
-                tabIndex={focusableOid === commit.oid ? 0 : -1}
-                trailingSlot={trailingSlot}
-                style={rowStyle}
-                registerRowRef={registerRowRef}
-                onSelect={handleSelectRow}
-                onContextMenu={handleRowContextMenu}
-              />
-            )
-          })}
-        </div>
-
-        {(graph.loadingMore || graph.loadMoreError || graph.hasMore) && (
-          <div className="flex items-center justify-center py-2 text-caption text-tertiary">
-            {graph.loadingMore ? (
-              <span className="inline-flex items-center gap-2">
-                <span className="inline-flex items-center gap-1.5">
-                  <Spinner className="size-3" />
-                  <span>{t('pane.history.loadingMore')}</span>
-                </span>
-                {graph.filtered && (
-                  <Button variant="quiet" size="xs" onClick={graph.stop}>
-                    {t('pane.history.filter.stop')}
-                  </Button>
-                )}
-              </span>
-            ) : graph.loadMoreError ? (
-              <Button variant="quiet" size="xs" onClick={graph.loadMore}>
-                {t('pane.changes.retry')}
-              </Button>
-            ) : (
-              <Button variant="quiet" size="xs" onClick={graph.loadMore}>
-                {t('pane.history.loadMore')}
-              </Button>
-            )}
+            })}
           </div>
-        )}
+
+          {(graph.loadingMore || graph.loadMoreError || graph.hasMore) && (
+            <div className="flex items-center justify-center py-2 text-caption text-tertiary">
+              {graph.loadingMore ? (
+                <span className="inline-flex items-center gap-2">
+                  <span className="inline-flex items-center gap-1.5">
+                    <Spinner className="size-3" />
+                    <span>{t('pane.history.loadingMore')}</span>
+                  </span>
+                  {graph.filtered && (
+                    <Button variant="quiet" size="xs" onClick={graph.stop}>
+                      {t('pane.history.filter.stop')}
+                    </Button>
+                  )}
+                </span>
+              ) : graph.loadMoreError ? (
+                <Button variant="quiet" size="xs" onClick={graph.loadMore}>
+                  {t('pane.changes.retry')}
+                </Button>
+              ) : (
+                <Button variant="quiet" size="xs" onClick={graph.loadMore}>
+                  {t('pane.history.loadMore')}
+                </Button>
+              )}
+            </div>
+          )}
+        </div>
+        <HistoryTableScrollbar scrollEl={scrollEl} />
       </div>
 
       {commitMenuState && (
@@ -1318,6 +1333,13 @@ export function HistoryTable({
           anchor={commitMenuState.anchor}
           fromPoint
           align="start"
+          finalFocus={() =>
+            focusListRowIfFree(
+              () =>
+                rowRefs.current.get(commitMenuState.commits[0]?.oid ?? '') ??
+                (focusableOid ? rowRefs.current.get(focusableOid) : null),
+            )
+          }
           className="w-64"
           onOpenChange={setCommitMenuOpen}
           onClosed={() => setCommitMenuState(null)}

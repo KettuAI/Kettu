@@ -40,7 +40,7 @@ import { openFile } from '@renderer/stores/files'
 import { openChangeDiff, repoFileInProject } from '../open-change-diff'
 import { GitButton } from '../parts/button'
 import { GitContextMenu } from '../parts/context-menu'
-import { pointAnchor, type PointAnchor } from '../parts/context-menu-anchor'
+import { focusListRowIfFree, pointAnchor, type PointAnchor } from '../parts/context-menu-anchor'
 import { LineCounts } from '../parts/counts'
 import { GitFileLabel, GitRowMain } from '../parts/list'
 import { gitRowsGlide, moveInGitList } from '../parts/list-rows'
@@ -203,6 +203,7 @@ export const HistoryCommitDetails = memo(function HistoryCommitDetails({
     <div
       ref={setRoot}
       data-history-details={commit.oid}
+      data-menu-open={fileMenuOpen ? '' : undefined}
       onKeyDown={moveInGitList}
       style={variant === 'inline' ? { ...style, paddingInlineStart: graphWidth } : style}
       className={cn(
@@ -333,6 +334,13 @@ export const HistoryCommitDetails = memo(function HistoryCommitDetails({
         <GitContextMenu
           open={fileMenuOpen}
           anchor={fileMenu.anchor}
+          finalFocus={() =>
+            focusListRowIfFree(() =>
+              rootRef.current?.querySelector<HTMLElement>(
+                `[data-history-file="${CSS.escape(fileMenu.file.path)}"] .kg-row__main`,
+              ),
+            )
+          }
           onOpenChange={setFileMenuOpen}
           onClosed={() => setFileMenu(null)}
         >

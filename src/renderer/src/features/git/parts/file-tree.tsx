@@ -23,6 +23,7 @@ import { Glyph } from '@renderer/features/shell/glyph'
 import { isMod } from '@renderer/lib/platform'
 import { cn } from '@renderer/lib/utils'
 import { GitSection } from './bar'
+import { focusListRowIfFree } from './context-menu-anchor'
 import { GIT_MENU_CLASS } from './menu'
 import { LineCounts } from './counts'
 import {
@@ -780,6 +781,7 @@ export function GitFileTree({
       role="tree"
       aria-label={ariaLabel}
       aria-multiselectable={multiSelect || undefined}
+      data-menu-open={menuOpen ? '' : undefined}
       onKeyDown={handleKeyDown}
       className={cn('kg-list kg-tree flex min-h-0 flex-1 flex-col', className)}
     >
@@ -821,6 +823,17 @@ export function GitFileTree({
             sideOffset={0}
             align="start"
             alignOffset={4}
+            finalFocus={() =>
+              focusListRowIfFree(
+                () =>
+                  rootRef.current?.querySelector<HTMLElement>(
+                    `[data-tree-row-key="${CSS.escape(menuState.rowKey)}"] .kg-row__main`,
+                  ) ??
+                  rootRef.current?.querySelector<HTMLElement>(
+                    '.kg-row[data-selected] .kg-row__main',
+                  ),
+              )
+            }
             className={GIT_MENU_CLASS}
           >
             {menuState.multiFiles && renderMultiContextMenu

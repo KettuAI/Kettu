@@ -31,7 +31,11 @@ import { openChangeDiff } from '../open-change-diff'
 import { GitBar } from '../parts/bar'
 import { GitButton } from '../parts/button'
 import { GitContextMenu } from '../parts/context-menu'
-import { pointAnchor, type GitContextMenuAnchor } from '../parts/context-menu-anchor'
+import {
+  focusListRowIfFree,
+  pointAnchor,
+  type GitContextMenuAnchor,
+} from '../parts/context-menu-anchor'
 import { GIT_ROW_HEIGHT, gitVirtualRowsGlide } from '../parts/list-rows'
 import {
   EMPTY_LIST_SELECTION,
@@ -949,6 +953,7 @@ export function HistoryPage({
           role="listbox"
           aria-multiselectable="true"
           aria-label={t('pane.history.listLabel')}
+          data-menu-open={menuOpen ? '' : undefined}
           style={{ height: totalHeight }}
           className="kg-list w-full"
         >
@@ -1128,6 +1133,13 @@ export function HistoryPage({
           anchor={menuState.anchor}
           fromPoint={menuState.fromPoint}
           align={menuState.fromPoint ? 'start' : 'end'}
+          finalFocus={() =>
+            focusListRowIfFree(
+              () =>
+                rowRefs.current.get(menuState.triggerOid) ??
+                listRef.current?.querySelector<HTMLElement>('.kg-row[data-selected] .kg-row__main'),
+            )
+          }
           className="w-64"
           onOpenChange={setMenuOpen}
           onClosed={() => setMenuState(null)}

@@ -14,10 +14,13 @@ import { PaneIcon } from '@renderer/features/shell/panel-button'
 import { rowsOfChange, type DiffChange } from './diff-changes'
 import type { DiffPartialControl, DiffRevertControl } from './split-diff'
 
+type UnifiedBandTone = 'add' | 'del' | 'gone'
+
 interface ChangeBand {
   index: number
   top: number
   bottom: number
+  tone: UnifiedBandTone
 }
 
 function sameBands(a: readonly ChangeBand[], b: readonly ChangeBand[]): boolean {
@@ -25,6 +28,7 @@ function sameBands(a: readonly ChangeBand[], b: readonly ChangeBand[]): boolean 
   for (let i = 0; i < a.length; i++) {
     if (
       a[i]!.index !== b[i]!.index ||
+      a[i]!.tone !== b[i]!.tone ||
       Math.abs(a[i]!.top - b[i]!.top) > 0.5 ||
       Math.abs(a[i]!.bottom - b[i]!.bottom) > 0.5
     ) {
@@ -96,23 +100,34 @@ export function UnifiedDiffActions({
     if (!shadowRoot) return
     const scrollerTop = scroller.getBoundingClientRect().top
     const scrollTop = scroller.scrollTop
+    const isDeletedFile = scroller.querySelector('.files-diff--deleted') !== null
     const next: ChangeBand[] = []
     for (let i = 0; i < changes.length; i++) {
       const sides = rowsOfChange(shadowRoot, changes[i]!)
       if (sides.length === 0) continue
       let top = Infinity
       let bottom = -Infinity
+      let topRowType: string | undefined
       for (const { first, last } of sides) {
         const firstRect = first.getBoundingClientRect()
         const lastRect = last.getBoundingClientRect()
-        if (firstRect.top < top) top = firstRect.top
+        if (firstRect.top < top) {
+          top = firstRect.top
+          topRowType = first.dataset.lineType
+        }
         if (lastRect.bottom > bottom) bottom = lastRect.bottom
       }
       if (!Number.isFinite(top) || !Number.isFinite(bottom)) continue
+      const tone: UnifiedBandTone = isDeletedFile
+        ? 'gone'
+        : topRowType === 'change-deletion'
+          ? 'del'
+          : 'add'
       next.push({
         index: i,
         top: Math.round(top - scrollerTop + scrollTop),
         bottom: Math.round(bottom - scrollerTop + scrollTop),
+        tone,
       })
     }
     setBands((prev) => (sameBands(prev, next) ? prev : next))
@@ -197,7 +212,8 @@ export function UnifiedDiffActions({
           <div
             key={band.index}
             className="kp-diff-uni-group"
-            style={{ top: band.top + 1 }}
+            style={{ top: band.top }}
+            data-tone={band.tone}
             data-unified-change-idx={band.index}
           >
             {revert && (

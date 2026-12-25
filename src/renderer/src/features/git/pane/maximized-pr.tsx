@@ -174,7 +174,7 @@ export function MaximizedPullRequest({
       <div
         ref={rootRef}
         data-git-maximized-pr=""
-        className="flex min-h-0 flex-1 flex-col overflow-hidden"
+        className="flex min-h-0 flex-1 flex-col overflow-hidden bg-(--bg-app)"
       >
         <div
           className={cn(
@@ -631,7 +631,7 @@ function MaximizedPrSplit({
 
       <div
         data-git-col="pr-detail"
-        className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden"
+        className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden bg-(--bg-app)"
       >
         {activeSelection?.kind === 'discussions' ? (
           <PrDiscussionsView

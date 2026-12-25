@@ -497,11 +497,33 @@ button.ksd__fold:focus-visible {
 }
 .kp-diff-uni-group {
   position: absolute;
-  right: calc(8px * var(--spacing-scale));
+  right: 0;
   display: inline-flex;
   align-items: center;
   gap: calc(3px * var(--spacing-scale));
+  height: var(--code-line-height);
+  padding: 0 calc(8px * var(--spacing-scale)) 0 calc(6px * var(--spacing-scale));
   pointer-events: none;
+}
+.kp-diff-uni-group[data-tone='add'] {
+  --kp-uni-tint: var(--diff-add);
+}
+.kp-diff-uni-group[data-tone='del'] {
+  --kp-uni-tint: var(--diff-del);
+}
+.kp-diff-uni-group[data-tone='gone'] {
+  --kp-uni-tint: var(--diff-gone);
+}
+.kp-diff-uni-group:has(
+  :is(.kp-diff-uni-revert, .kp-diff-uni-check):is(
+    [data-visible],
+    [data-excluded],
+    :hover,
+    :focus-visible
+  )
+) {
+  background:
+    linear-gradient(var(--kp-uni-tint, transparent), var(--kp-uni-tint, transparent)), var(--bg-app);
 }
 .kp-diff-uni-revert {
   display: grid;

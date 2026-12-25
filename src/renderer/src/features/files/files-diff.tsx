@@ -12,6 +12,7 @@ import { useDiffsPool } from '@renderer/features/session/markdown/diff-pool'
 import { useDark } from '@renderer/hooks/use-dark'
 import { cn } from '@renderer/lib/utils'
 import type { DiffStyle } from '@renderer/stores/diff-style'
+import { applyUnifiedWordHighlights, computeUnifiedWordHighlights } from './unified-word-diff'
 
 // @pierre/diffs mixes a changed row's tint into the background once more, which leaves a
 // translucent tint all but invisible, so the tints are laid on as they are.
@@ -35,7 +36,8 @@ const FIND_HIGHLIGHTS = [
   '::highlight(file-find-current){background-color:color-mix(in srgb,var(--attention-dot) 45%,transparent)}',
 ].join('')
 
-const CODE_SPACING = '[data-code]{padding-block:6px}'
+const CODE_SPACING =
+  '[data-code]{padding-block:6px}[data-diff-span]{padding:1px 0;border-radius:2px}'
 const LINE_ANNOTATIONS =
   '[data-line-annotation]{white-space:normal;font-family:var(--font-sans);line-height:normal}'
 
@@ -105,6 +107,10 @@ function FilesDiffImpl<LAnnotation = undefined>({
   const oneSided = fileDiff.type === 'new' || fileDiff.type === 'deleted'
   const unified = !oneSided && diffStyle === 'unified'
   const twoNumbers = unified && showTwoNumbersOption
+  const wordHighlights = useMemo(
+    () => (unified ? computeUnifiedWordHighlights(fileDiff) : null),
+    [fileDiff, unified],
+  )
   // A file with one side is one color all over, which needs no bar along it.
   const indicators = oneSided
     ? ('none' as const)
@@ -122,7 +128,7 @@ function FilesDiffImpl<LAnnotation = undefined>({
       expandUnchanged,
       // One click unfolds all the lines of a strip.
       expansionLineCount: Number.MAX_SAFE_INTEGER,
-      lineDiffType: 'word' as const,
+      lineDiffType: unified ? ('none' as const) : ('word' as const),
       disableFileHeader: true,
       preferredHighlighter: 'shiki-js' as const,
       enableLineSelection: selectable,
@@ -130,7 +136,10 @@ function FilesDiffImpl<LAnnotation = undefined>({
       onPostRender: (container: HTMLElement, _: unknown, phase: PostRenderPhase) => {
         if (phase === 'unmount') return
         translate(container)
-        if (twoNumbers && container.shadowRoot) numberOldLines(container.shadowRoot)
+        if (container.shadowRoot) {
+          if (twoNumbers) numberOldLines(container.shadowRoot)
+          if (wordHighlights) applyUnifiedWordHighlights(container.shadowRoot, wordHighlights)
+        }
         onDrawn?.()
       },
       unsafeCSS:
@@ -148,8 +157,10 @@ function FilesDiffImpl<LAnnotation = undefined>({
       diffStyle,
       indicators,
       expandUnchanged,
+      unified,
       selectable,
       twoNumbers,
+      wordHighlights,
       onSelect,
       translate,
       onDrawn,

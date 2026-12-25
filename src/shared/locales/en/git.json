@@ -855,7 +855,7 @@
     "fetched": "Fetched {{remote}}",
     "fetchedNew_one": "Fetched · {{count}} new commit on {{branch}}",
     "fetchedNew_other": "Fetched · {{count}} new commits on {{branch}}",
-    "fetchedNothing": "Fetched · nothing new on {{branch}}",
+    "fetchedNothing": "Fetched, no new commits",
     "pulled_one": "Pulled {{count}} commit",
     "pulled_other": "Pulled {{count}} commits",
     "pulledNothing": "Pulled · nothing new on {{branch}}",

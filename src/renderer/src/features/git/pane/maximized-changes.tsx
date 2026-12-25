@@ -239,7 +239,7 @@ export function MaximizedChanges({
       <div
         ref={rootRef}
         data-git-maximized-changes=""
-        className="flex min-h-0 flex-1 flex-col overflow-hidden"
+        className="flex min-h-0 flex-1 flex-col overflow-hidden bg-(--bg-app)"
       >
         <ChangesPage
           key={status.projectPath}
@@ -319,7 +319,10 @@ export function MaximizedChanges({
         </>
       )}
 
-      <div data-git-col="diff" className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden">
+      <div
+        data-git-col="diff"
+        className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden bg-(--bg-app)"
+      >
         {diffTab ? (
           <DiffPreview
             key={`${diffProject}\0${diffTab.repoPath ?? ''}\0${diffTab.path}`}

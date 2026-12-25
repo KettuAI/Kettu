@@ -775,4 +775,96 @@ describe('readBranchGraph', () => {
     expect(inFlightCancelled.cancelled).toBe(true)
     expect(inFlightCancelled.commits).toEqual([])
   })
+
+  it('orders All branches by commit time (--date-order) while keeping every child before its parents', async () => {
+    const fixture = await createFixture()
+    cleanups.push(() => fixture.cleanup())
+
+    const t0 = 1_740_000_000
+    const base = await commitFile(fixture.repo, 'base.txt', '0\n', 'base', {
+      timestampSec: t0,
+    })
+
+    // Interleave commits across main and two side branches so --topo-order would group one whole
+    // branch ahead of another, while --date-order interleaves newest-first by commit timestamp.
+    gitSync(fixture.repo, 'checkout', '-q', '-b', 'feat/alpha', base)
+    const alphaOld = await commitFile(fixture.repo, 'alpha.txt', '1\n', 'alpha old', {
+      timestampSec: t0 + 100,
+    })
+
+    gitSync(fixture.repo, 'checkout', '-q', 'main')
+    const mainMid = await commitFile(fixture.repo, 'main.txt', '1\n', 'main mid', {
+      timestampSec: t0 + 200,
+    })
+
+    gitSync(fixture.repo, 'checkout', '-q', 'feat/alpha')
+    const alphaNew = await commitFile(fixture.repo, 'alpha.txt', '2\n', 'alpha new', {
+      timestampSec: t0 + 300,
+    })
+
+    gitSync(fixture.repo, 'checkout', '-q', '-b', 'feat/beta', base)
+    const betaMid = await commitFile(fixture.repo, 'beta.txt', '1\n', 'beta mid', {
+      timestampSec: t0 + 250,
+    })
+
+    gitSync(fixture.repo, 'checkout', '-q', 'main')
+    const mainNewest = await commitFile(fixture.repo, 'main.txt', '2\n', 'main newest', {
+      timestampSec: t0 + 400,
+    })
+
+    // Also verify clock skew: a child commit whose timestamp is older than its parent still
+    // appears strictly before its parent under --date-order.
+    gitSync(fixture.repo, 'checkout', '-q', 'feat/beta')
+    const betaSkewChild = await commitFile(fixture.repo, 'beta.txt', '2\n', 'beta skew child', {
+      timestampSec: t0 + 150,
+    })
+    gitSync(fixture.repo, 'checkout', '-q', 'main')
+
+    const logArgs = buildBranchGraphLogArgs({
+      revArgs: ['--branches', '--remotes', '--tags', 'HEAD'],
+      skip: 0,
+      maxCount: 20,
+      stats: false,
+      filter: null,
+    })
+    expect(logArgs).toContain('--date-order')
+    expect(logArgs).not.toContain('--topo-order')
+
+    // Read across multiple small pages to confirm pagination stays duplicate-free and gap-free.
+    const snapshot = await readBranchGraphRefs(fixture.exec, fixture.repo)
+    const all: Awaited<ReturnType<typeof readBranchGraph>>['commits'] = []
+    let skip = 0
+    for (;;) {
+      const page = await readBranchGraph(
+        fixture.exec,
+        fixture.repo,
+        { head: false, limit: 2, skip },
+        snapshot,
+      )
+      all.push(...page.commits)
+      if (!page.hasMore) break
+      skip = page.nextSkip
+    }
+
+    const oids = all.map((c) => c.oid)
+    expect(new Set(oids).size).toBe(oids.length)
+    expect(oids).toHaveLength(7)
+
+    // Interleaved chronological order across branches:
+    // mainNewest (t+400) > alphaNew (t+300) > mainMid (t+200) > alphaOld (t+100) > base (t+0).
+    expect(oids.indexOf(mainNewest)).toBeLessThan(oids.indexOf(alphaNew))
+    expect(oids.indexOf(alphaNew)).toBeLessThan(oids.indexOf(mainMid))
+    expect(oids.indexOf(mainMid)).toBeLessThan(oids.indexOf(alphaOld))
+    expect(oids.indexOf(alphaOld)).toBeLessThan(oids.indexOf(base))
+
+    // Strict topological parent-after-child invariant holds even with clock-skewed betaSkewChild.
+    const indexByOid = new Map(oids.map((oid, i) => [oid, i]))
+    for (const commit of all) {
+      const childIdx = indexByOid.get(commit.oid)!
+      for (const parent of commit.parents) {
+        expect(indexByOid.get(parent)!).toBeGreaterThan(childIdx)
+      }
+    }
+    expect(indexByOid.get(betaSkewChild)!).toBeLessThan(indexByOid.get(betaMid)!)
+  })
 })
