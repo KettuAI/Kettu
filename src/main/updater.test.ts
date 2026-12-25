@@ -734,4 +734,22 @@ describe('macOS updates off the system volume (#8782)', () => {
     expect(mockState.move).not.toHaveBeenCalled()
     expect(updater.getStatus().state).toMatchObject({ kind: 'error', move: true })
   })
+
+  it('skipInstallOnQuit disables autoInstallOnAppQuit for plain app restarts when an update is ready', async () => {
+    const settings = makeSettings()
+    const updater = new Updater({
+      appState: makeAppState(),
+      settings: () => ({ ...settings, updates: { ...settings.updates, automatic: 'download' } }),
+      platform: 'win32',
+      requestRestart: () => true,
+      waitableSessions: async () => 0,
+      requestMove: () => true,
+    })
+    await updater.check()
+    const auto = mockState.autoUpdater!
+    expect(auto.autoInstallOnAppQuit).toBe(true)
+
+    updater.skipInstallOnQuit()
+    expect(auto.autoInstallOnAppQuit).toBe(false)
+  })
 })

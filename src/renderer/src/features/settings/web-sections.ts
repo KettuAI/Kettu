@@ -22,7 +22,7 @@ const LEFT_OUT: Partial<Record<SectionDef['id'], readonly string[] | 'all'>> = {
   layout: ['toolbar-pin'],
   notifications: ['badge'],
   permissions: ['allowed-sites'],
-  advanced: ['browser-proxy'],
+  advanced: ['browser-proxy', 'restart'],
 }
 
 /**

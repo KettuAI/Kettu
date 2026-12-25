@@ -582,6 +582,7 @@ export function webApi(link: HostLink, settings: WebSettings, context: WebHostCo
       // A page cannot read its own pixels.
       captureRect: async () => null,
       respondQuit: async () => {},
+      restart: async () => {},
       onConfirmQuit: never,
       onConfirmQuitResolved: never,
       setUnsaved: () => {},

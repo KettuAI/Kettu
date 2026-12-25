@@ -138,6 +138,15 @@ export interface TrayHostAgents {
   agents: TrayHostAgent[]
 }
 
+/** One-way messages the menu bar panel sends to main, taken from its own page alone. */
+export interface TraySends {
+  'tray:open': [target: TrayTarget]
+  'tray:restart': []
+  'tray:quit': []
+  'tray:hide': []
+  'tray:resize': [height: number]
+}
+
 /** What the panel's preload exposes as `window.kettu`: the reads it shares and its own calls. */
 export interface TrayPanelApi {
   platform: KettuApi['platform']
@@ -157,6 +166,7 @@ export interface TrayPanelApi {
   }
   tray: {
     open(target: TrayTarget): void
+    restart(): void
     quit(): void
     hide(): void
     /** The page's height, which the window takes. */

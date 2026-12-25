@@ -276,10 +276,18 @@ const store = createDebouncedDraftStore<Draft>({
   },
 })
 
-// A window that closes or reloads within the write delay would lose the last words typed.
+function flushAllDrafts(): void {
+  for (const sessionId of store.draftIds()) store.flush(sessionId)
+}
+
+// A window that hides, closes, or reloads within the write delay would lose the last words typed.
 if (typeof window !== 'undefined' && typeof window.addEventListener === 'function') {
-  window.addEventListener('pagehide', () => {
-    for (const sessionId of store.draftIds()) store.flush(sessionId)
+  window.addEventListener('pagehide', flushAllDrafts)
+  window.addEventListener('beforeunload', flushAllDrafts)
+}
+if (typeof document !== 'undefined' && typeof document.addEventListener === 'function') {
+  document.addEventListener('visibilitychange', () => {
+    if (document.visibilityState === 'hidden') flushAllDrafts()
   })
 }
 

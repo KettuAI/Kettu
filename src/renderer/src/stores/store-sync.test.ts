@@ -34929,4 +34929,83 @@ describe('renderer store async synchronization races', { timeout: 20_000 }, () =
       expect(shown()).toBeUndefined()
     })
   })
+
+  describe('draft persistence across restart', () => {
+    it('persists side-chat text, quote, and ready images to localStorage and restores them on reload', async () => {
+      vi.resetModules()
+      localStorage.clear()
+      const side1 = await import('./side-chat')
+      const sid = 'sess-side-persist-9825'
+      side1.setSideDraft(sid, {
+        text: 'keep this side question',
+        quote: 'quoted line',
+        images: [
+          {
+            key: 'si1',
+            name: 'shot.png',
+            status: 'ready',
+            mimeType: 'image/png',
+            size: 16,
+            thumb: 'blob:ephemeral',
+            pixels: { width: 2, height: 2 },
+            scaled: null,
+            data: 'AA==',
+            blob: null,
+            error: null,
+          },
+        ],
+      })
+      side1.flushSideDrafts()
+
+      vi.resetModules()
+      const side2 = await import('./side-chat')
+      const restored = side2.sideDraft(sid)
+      expect(restored.text).toBe('keep this side question')
+      expect(restored.quote).toBe('quoted line')
+      expect(restored.images).toHaveLength(1)
+      expect(restored.images[0]).toMatchObject({
+        name: 'shot.png',
+        status: 'ready',
+        mimeType: 'image/png',
+        data: 'AA==',
+        thumb: 'data:image/png;base64,AA==',
+      })
+
+      side2.clearSideChatSession(sid)
+      expect(localStorage.getItem(`side-draft:${sid}`)).toBeNull()
+    })
+
+    it('flushes debounced composer drafts when the document becomes hidden before exit', async () => {
+      vi.resetModules()
+      localStorage.clear()
+      const listeners = new Map<string, Set<() => void>>()
+      const fakeDoc = {
+        visibilityState: 'visible',
+        addEventListener: (type: string, cb: () => void) => {
+          const set = listeners.get(type) ?? new Set()
+          set.add(cb)
+          listeners.set(type, set)
+        },
+        dispatchEvent: (event: Event) => {
+          for (const cb of listeners.get(event.type) ?? []) cb()
+          return true
+        },
+      }
+      vi.stubGlobal('document', fakeDoc)
+      try {
+        const drafts = await import('@renderer/features/session/composer/drafts')
+        const sid = 'sess-composer-hidden-9825'
+        drafts.writeDraft(sid, 'unsent before instant restart')
+        expect(localStorage.getItem(`draft:${sid}`)).toBeNull()
+
+        fakeDoc.visibilityState = 'hidden'
+        fakeDoc.dispatchEvent(new Event('visibilitychange'))
+
+        expect(localStorage.getItem(`draft:${sid}`)).toContain('unsent before instant restart')
+        drafts.clearDraft(sid)
+      } finally {
+        vi.unstubAllGlobals()
+      }
+    })
+  })
 })

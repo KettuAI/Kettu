@@ -728,6 +728,8 @@
   },
   "export": {
     "menu": "Export conversation…",
+    "sideChatTitle": "Side chat — {{title}}",
+    "sideChatFrom": "Side chat from: {{title}}",
     "exporting": "Exporting “{{title}}”…",
     "exported": "Exported “{{title}}”",
     "failed": "Could not export “{{title}}”: {{error}}",

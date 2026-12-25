@@ -409,6 +409,7 @@ const PANEL_CHANNELS = new Set<string>([
   'agent-host:connect',
   'agent-host:restart',
   'tray:open',
+  'tray:restart',
   'tray:quit',
   'tray:hide',
   'tray:resize',
@@ -1120,6 +1121,10 @@ export function registerIpcHandlers({
       )
     }
     quit.respond(id as number, answer)
+  })
+
+  handle('app:restart', 0, () => {
+    quit.restart(() => prepareRelaunch(isDebugRun()))
   })
 
   handle('settings:get', 0, () => settings.get())
@@ -2727,6 +2732,9 @@ export function registerIpcHandlers({
 export function registerTrayIpc(panel: TrayPanel, hostAgents: TrayHostAgentsFeed): void {
   on('tray:open', (event, target) => {
     if (panel.owns(event.sender) && isTrayTarget(target)) panel.open(target)
+  })
+  on('tray:restart', (event) => {
+    if (panel.owns(event.sender)) panel.restart()
   })
   on('tray:quit', (event) => {
     if (panel.owns(event.sender)) panel.quit()
