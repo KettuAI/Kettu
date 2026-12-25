@@ -23,7 +23,9 @@
   },
   "rail": {
     "show": "Show file list",
-    "hide": "Hide file list"
+    "hide": "Hide file list",
+    "resize": "Resize file list",
+    "resizeHint": "Drag to resize. Double-click to reset width."
   },
   "search": {
     "modeLabel": "Search mode",
