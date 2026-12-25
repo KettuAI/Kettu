@@ -2,18 +2,19 @@
 // relay selector, keeping all relay choices inside the single Relay card.
 
 import { useRef, useState } from 'react'
-import { ArrowRight01Icon, Shield01Icon, Tick02Icon } from '@hugeicons/core-free-icons'
+import { ArrowRight01Icon, Tick02Icon } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
 import { hostDisplayName, type HostRelayRoute, type HostStatus } from '@shared/remote/hosts'
 import { WEBHOOKS_FEATURE } from '@shared/remote/relay'
 import { Icon } from '@renderer/components/affect/app-shell'
 import { Dialog, DialogClose } from '@renderer/components/ui/dialog'
+import { RadioGroup } from '@renderer/components/ui/radio-group'
 import { toast } from '@renderer/components/ui/toast'
 import { errorMessage } from '@renderer/lib/host'
 import { useHostsStore } from '@renderer/stores/hosts'
 import { useRemoteStore } from '@renderer/stores/remote'
 import { useSettingsStore } from '@renderer/stores/settings'
-import { ControlError, Pill, Segmented, SetButton, SettingSelect } from './controls'
+import { ControlError, Pill, SetButton, SettingSelect } from './controls'
 import { changeHost, hostChainItemLabel, hostHasDualRelay, mainRelayOrigin } from './host-text'
 import { relayLatencyTier } from './relay-latency'
 import {
@@ -26,6 +27,7 @@ import {
 import { DeviceTile, HostIcon } from './remote-parts'
 import { BlockLine, RowGroup, RowLine, RowShell, RowText, Thing } from './rows'
 import {
+  Choice,
   SettingsDialogBody,
   SettingsDialogContent,
   SettingsDialogFooter,
@@ -34,8 +36,8 @@ import {
 import { attachRelayNodesGlide } from './settings-glide'
 
 /**
- * Per-computer outgoing relay overrides summary row inside Settings › Remote access › Relay.
- * Opens a modal to configure per-host `relayRoute` overrides for paired multi-relay computers.
+ * Per-computer outgoing relay route summary row inside Settings › Remote access › Relay.
+ * Opens a modal to configure per-host `relayRoute` preferences for paired multi-relay computers.
  */
 export function RelayOverridesRow() {
   const { t } = useTranslation('settings')
@@ -45,22 +47,31 @@ export function RelayOverridesRow() {
   const [open, setOpen] = useState(false)
   const trigger = useRef<HTMLButtonElement>(null)
 
-  const multiRelayHosts = (hosts ?? []).filter(
-    (host) => !host.ssh && !host.wsl && hostHasDualRelay(host, mainRelayUrl, relayNodes),
+  const relayHosts = (hosts ?? []).filter((host) => !host.ssh && !host.wsl)
+  const multiRelayHosts = relayHosts.filter((host) =>
+    hostHasDualRelay(host, mainRelayUrl, relayNodes),
   )
   const overriddenCount = multiRelayHosts.filter(
     (host) => host.relayRoute !== undefined && host.relayRoute !== 'follow',
   ).length
 
+  const emptyReason =
+    relayHosts.length > 0
+      ? t('remote.relay.overrides.singleRoute')
+      : t('remote.relay.overrides.none')
   const description =
     multiRelayHosts.length === 0
-      ? t('remote.relay.overrides.none')
+      ? emptyReason
       : overriddenCount > 0
-        ? t('remote.relay.overrides.customized', {
-            count: overriddenCount,
-            total: multiRelayHosts.length,
-          })
-        : t('remote.relay.overrides.allFollow', { count: multiRelayHosts.length })
+        ? multiRelayHosts.length === 1
+          ? t('remote.relay.overrides.customizedSingle')
+          : t('remote.relay.overrides.customized', {
+              count: overriddenCount,
+              total: multiRelayHosts.length,
+            })
+        : multiRelayHosts.length === 1
+          ? t('remote.relay.overrides.allFollowSingle')
+          : t('remote.relay.overrides.allFollow', { count: multiRelayHosts.length })
 
   return (
     <>
@@ -82,15 +93,19 @@ export function RelayOverridesRow() {
             {t('remote.relay.overrides.dialogDescription')}
           </SettingsDialogHeader>
           <SettingsDialogBody>
-            <div className="k-groups">
-              {multiRelayHosts.map((host) => (
-                <RowGroup key={host.id}>
-                  <RowShell>
-                    <HostRelayPreferenceBlock host={host} />
-                  </RowShell>
-                </RowGroup>
-              ))}
-            </div>
+            {multiRelayHosts.length === 0 ? (
+              <p className="k-block-note">{emptyReason}</p>
+            ) : (
+              <div className="k-groups">
+                {multiRelayHosts.map((host) => (
+                  <RowGroup key={host.id}>
+                    <RowShell>
+                      <HostRelayPreferenceBlock host={host} />
+                    </RowShell>
+                  </RowGroup>
+                ))}
+              </div>
+            )}
           </SettingsDialogBody>
           <SettingsDialogFooter>
             <DialogClose render={<SetButton size="md" variant="primary" />}>
@@ -105,7 +120,7 @@ export function RelayOverridesRow() {
 
 /**
  * Per-host relay preference control for a paired computer that advertises >= 2 relays:
- * Follow host policy / Auto (fastest) / Prefer a specific relay in the host's configured chain.
+ * Follow that computer's setting / Pick the fastest / Prefer a specific relay.
  */
 function HostRelayPreferenceBlock({ host }: { host: HostStatus }) {
   const { t } = useTranslation('settings')
@@ -148,17 +163,13 @@ function HostRelayPreferenceBlock({ host }: { host: HostStatus }) {
   }
 
   const preferredItem = chain.find((item) => item.slot === ui.preferredSlot) ?? null
-  const explain =
-    ui.mode === 'follow'
-      ? t('hosts.page.relayPreference.noteFollow', { name })
-      : ui.mode === 'auto'
-        ? t('hosts.page.relayPreference.noteAuto')
-        : preferredItem
-          ? t('hosts.page.relayPreference.notePrefer', {
-              name,
-              target: hostChainItemLabel(t, preferredItem),
-            })
-          : t('hosts.page.relayPreference.noteAuto')
+  const preferDescription =
+    ui.mode === 'prefer' && preferredItem
+      ? t('hosts.page.relayPreference.notePrefer', {
+          name,
+          target: hostChainItemLabel(t, preferredItem),
+        })
+      : t('hosts.page.relayPreference.notePreferGeneric', { name })
 
   return (
     <div className="k-block">
@@ -171,85 +182,109 @@ function HostRelayPreferenceBlock({ host }: { host: HostStatus }) {
         }
       >
         <ControlError error={error} />
-        <Segmented<HostRelayPreferenceMode>
-          size="md"
-          label={t('hosts.page.relayPreference.name')}
-          value={ui.mode}
-          options={[
-            { value: 'follow', label: t('hosts.page.relayPreference.follow') },
-            { value: 'auto', label: t('hosts.page.relayPreference.auto') },
-            { value: 'prefer', label: t('hosts.page.relayPreference.prefer') },
-          ]}
-          onChange={chooseMode}
-        />
       </BlockLine>
-      {ui.mode === 'prefer' && chain.length > 0 && (
-        <ul
-          ref={attachRelayNodesGlide}
-          className="k-inset k-list k-relay-nodes"
-          role="radiogroup"
-          aria-label={t('hosts.page.relayPreference.preferList')}
+      {chain.length < 2 ? (
+        <p className="k-block-note">{t('remote.relay.overrides.hostSingleRoute', { name })}</p>
+      ) : (
+        <RadioGroup
+          aria-label={t('hosts.page.relayPreference.name')}
+          value={ui.mode}
+          onValueChange={(next) => chooseMode(next as HostRelayPreferenceMode)}
+          className="kettu-sd__choices"
         >
-          {chain.map((item) => {
-            const selected = ui.preferredSlot === item.slot
-            const tier = relayLatencyTier(item.rtt)
-            const ms = tier !== null && item.rtt !== null ? Math.round(item.rtt) || 0 : null
-            const label = hostChainItemLabel(t, item)
-            const sub =
-              item.kind === 'own' && item.origin
-                ? item.pinned
-                  ? `${relayHostLabel(item.origin)} · ${t('remote.relay.own.state.pinned')}`
-                  : relayHostLabel(item.origin)
-                : item.kind === 'official'
-                  ? t('remote.relay.combo.supportsRd')
-                  : t('hosts.page.rdPath.communitySkippedShort')
-            return (
-              <li key={item.slot} className="k-relay-node-item">
-                <button
-                  type="button"
-                  role="radio"
-                  aria-checked={selected}
-                  className="k-list__row k-relay-node"
-                  data-selected={selected || undefined}
-                  onClick={() => void choose(hostRelayRouteFromSlot(item.slot))}
+          <Choice
+            value="follow"
+            checked={ui.mode === 'follow'}
+            title={t('hosts.page.relayPreference.follow')}
+            description={t('hosts.page.relayPreference.noteFollow', { name })}
+          />
+          <Choice
+            value="auto"
+            checked={ui.mode === 'auto'}
+            title={t('hosts.page.relayPreference.auto')}
+            description={t('hosts.page.relayPreference.noteAuto')}
+          />
+          <Choice
+            value="prefer"
+            checked={ui.mode === 'prefer'}
+            title={t('hosts.page.relayPreference.prefer')}
+            description={preferDescription}
+            extra={
+              ui.mode === 'prefer' && chain.length > 0 ? (
+                <ul
+                  ref={attachRelayNodesGlide}
+                  className="k-inset k-list k-relay-nodes"
+                  role="radiogroup"
+                  aria-label={t('hosts.page.relayPreference.preferList')}
                 >
-                  <span className="k-relay-node__check k-relay-node__check--radio" aria-hidden>
-                    {selected && <Icon icon={Tick02Icon} size={11} />}
-                  </span>
-                  <span className="k-relay-node__text">
-                    <span className="k-list__name k-relay-node__title">
-                      <span>{label}</span>
-                      {item.kind === 'official' && (
-                        <Pill className="ks-badge-pro">{t('remote.relay.combo.proBadge')}</Pill>
-                      )}
-                      {item.kind === 'community' && (
-                        <Pill>{t('remote.relay.combo.freeBadge')}</Pill>
-                      )}
-                      {item.kind === 'own' && (
-                        <Pill>{t('remote.relay.combo.selfHostedBadge')}</Pill>
-                      )}
-                    </span>
-                    <span className="k-relay-node__sub">{sub}</span>
-                  </span>
-                  {ms !== null && tier !== null ? (
-                    <Pill tone={item.active ? 'success' : undefined}>
-                      <span className="k-num k-relay-node__latency" data-latency-tier={tier}>
-                        {t('remote.relay.rtt', { ms })}
-                      </span>
-                    </Pill>
-                  ) : item.active ? (
-                    <Pill tone="success">{t('hosts.relayNodes.state.inUse')}</Pill>
-                  ) : null}
-                </button>
-              </li>
-            )
-          })}
-        </ul>
+                  {chain.map((item) => {
+                    const selected = ui.preferredSlot === item.slot
+                    const tier = relayLatencyTier(item.rtt)
+                    const ms = tier !== null && item.rtt !== null ? Math.round(item.rtt) || 0 : null
+                    const label = hostChainItemLabel(t, item)
+                    const sub =
+                      item.kind === 'own' && item.origin
+                        ? item.pinned
+                          ? `${relayHostLabel(item.origin)} · ${t('remote.relay.own.state.pinned')}`
+                          : relayHostLabel(item.origin)
+                        : item.kind === 'official'
+                          ? t('remote.relay.combo.supportsRd')
+                          : t('hosts.page.rdPath.communitySkippedShort')
+                    return (
+                      <li key={item.slot} className="k-relay-node-item">
+                        <button
+                          type="button"
+                          role="radio"
+                          aria-checked={selected}
+                          className="k-list__row k-relay-node"
+                          data-selected={selected || undefined}
+                          onClick={() => void choose(hostRelayRouteFromSlot(item.slot))}
+                        >
+                          <span
+                            className="k-relay-node__check k-relay-node__check--radio"
+                            aria-hidden
+                          >
+                            {selected && <Icon icon={Tick02Icon} size={11} />}
+                          </span>
+                          <span className="k-relay-node__text">
+                            <span className="k-list__name k-relay-node__title">
+                              <span>{label}</span>
+                              {item.kind === 'official' && (
+                                <Pill className="ks-badge-pro">
+                                  {t('remote.relay.combo.proBadge')}
+                                </Pill>
+                              )}
+                              {item.kind === 'community' && (
+                                <Pill>{t('remote.relay.combo.freeBadge')}</Pill>
+                              )}
+                              {item.kind === 'own' && (
+                                <Pill>{t('remote.relay.combo.selfHostedBadge')}</Pill>
+                              )}
+                            </span>
+                            <span className="k-relay-node__sub">{sub}</span>
+                          </span>
+                          {ms !== null && tier !== null ? (
+                            <Pill tone={item.active ? 'success' : undefined}>
+                              <span
+                                className="k-num k-relay-node__latency"
+                                data-latency-tier={tier}
+                              >
+                                {t('remote.relay.rtt', { ms })}
+                              </span>
+                            </Pill>
+                          ) : item.active ? (
+                            <Pill tone="success">{t('hosts.relayNodes.state.inUse')}</Pill>
+                          ) : null}
+                        </button>
+                      </li>
+                    )
+                  })}
+                </ul>
+              ) : undefined
+            }
+          />
+        </RadioGroup>
       )}
-      <div className="k-inset k-inset--callout k-inset--info">
-        <Icon icon={Shield01Icon} size={15} />
-        <span>{explain}</span>
-      </div>
     </div>
   )
 }
