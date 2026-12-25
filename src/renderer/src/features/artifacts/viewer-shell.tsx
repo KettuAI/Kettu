@@ -45,6 +45,7 @@ import {
   TIGHT_PX,
   tierOf,
   useShell,
+  type BarSave,
   type FoldedZoom,
   type ShellValue,
   type Slot,
@@ -140,6 +141,7 @@ export interface LeftCard {
 export function ArtifactShell({
   where,
   bar,
+  version = null,
   frameYields,
   ground,
   left,
@@ -149,6 +151,8 @@ export function ArtifactShell({
 }: {
   where: 'main' | 'panel'
   bar: ReactNode
+  /** Current shown version number, used to filter no-op saves from the top-bar save slot. */
+  version?: number | null
   /**
    * The content's frame ends where the right card begins. The other kinds are told how much the card
    * covers and make room themselves.
@@ -170,6 +174,7 @@ export function ArtifactShell({
   const wasLeftPoppedRef = useRef(false)
   const [width, setWidth] = useState(0)
   const [foldedZoom, setFoldedZoom] = useState<FoldedZoom | null>(null)
+  const [barSave, setBarSave] = useState<BarSave | null>(null)
   const full = where === 'main' || expanded
   const [targets, setTargets] = useState<Record<Slot, HTMLElement | null>>(NO_SHELL.targets)
   const [cards, setCards] = useState<{ left: HTMLElement | null; right: HTMLElement | null }>(
@@ -419,6 +424,9 @@ export function ArtifactShell({
       leftCard: hasLeft ? { shown: leftShown, popped: leftPops, setShown: setLeft } : null,
       foldedZoom,
       setFoldedZoom,
+      version,
+      barSave,
+      setBarSave,
     }),
     [
       where,
@@ -438,6 +446,8 @@ export function ArtifactShell({
       hasLeft,
       setLeft,
       foldedZoom,
+      version,
+      barSave,
     ],
   )
 

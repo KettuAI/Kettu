@@ -52,7 +52,6 @@ import { useModeKeys } from './mode-keys'
 import { Waiting } from './page-frame'
 import { copyFromSheet } from './sheet-copy'
 import { sheetSave } from './sheet-save'
-import { SaveChip } from './tool-parts'
 import { useSheetUnsaved } from './unsaved'
 import { CLIENT } from './viewer-edits'
 import { useFrameKept } from './use-frame-kept'
@@ -66,7 +65,7 @@ import {
   type DockAsk,
   type DockTool,
 } from './viewer-dock'
-import { useShell } from './viewer-shell-context'
+import { useBarSave, useShell } from './viewer-shell-context'
 import './document-sheet.css'
 import './workbook-sheet.css'
 
@@ -1119,7 +1118,7 @@ function BookTools({
   onUndo: () => void
 }) {
   const { t } = useTranslation('artifacts')
-  const { tier } = useShell()
+  useBarSave(save ? sheetSave(save, t) : null, onRetry)
   const undo = {
     label: t('doc.undo'),
     icon: Undo02Icon,
@@ -1173,17 +1172,6 @@ function BookTools({
           group: 'save',
           node: <DockButton {...undo} onClick={onUndo} />,
           more: [{ ...undo, onSelect: onUndo }],
-        },
-        save && {
-          id: 'save',
-          group: 'save',
-          node: (
-            <SaveChip
-              save={sheetSave(save, t)}
-              compact={tier !== 'wide' && save.state !== 'failed'}
-              onRetry={onRetry}
-            />
-          ),
         },
         ...(editing
           ? [

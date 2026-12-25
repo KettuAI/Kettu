@@ -1,6 +1,8 @@
-import { createContext, useContext } from 'react'
+import { createContext, useContext, useEffect, useRef } from 'react'
 import type { SideCards, SideRoom } from '@shared/artifact-fit'
+import { createBarSaveTracker, resolveBarSave } from '@shared/bar-save'
 import type { MenuItem } from '@renderer/components/affect/app-shell'
+import type { SaveState } from './tool-parts'
 
 /**
  * How much room the viewer has, by its own width and nothing else: wide keeps labels and both
@@ -42,6 +44,12 @@ export interface FoldedZoom {
   items: MenuItem[]
 }
 
+/** Transient edit save status shown in place of the top bar's version label. */
+export interface BarSave {
+  save: SaveState
+  onRetry: () => void
+}
+
 /** The room the open cards cover at each side, which a fit or a jump to something keeps clear. */
 export interface Insets {
   left: number
@@ -67,6 +75,11 @@ export interface ShellValue {
   /** The zoom while the bar's More holds it. */
   foldedZoom: FoldedZoom | null
   setFoldedZoom: (zoom: FoldedZoom | null) => void
+  /** Current shown version number, so no-op saves that do not advance it stay quiet. */
+  version: number | null
+  /** Transient save status published by the active editor to the top bar's version slot. */
+  barSave: BarSave | null
+  setBarSave: (save: BarSave | null) => void
 }
 
 export const ShellContext = createContext<ShellValue | null>(null)
@@ -84,9 +97,62 @@ export const NO_SHELL: ShellValue = {
   leftCard: null,
   foldedZoom: null,
   setFoldedZoom: () => {},
+  version: null,
+  barSave: null,
+  setBarSave: () => {},
 }
 
 /** The shell around the content: its width tier, the room its cards take and its slots. */
 export function useShell(): ShellValue {
   return useContext(ShellContext) ?? NO_SHELL
+}
+
+/** How long "Saved as vN" / "Undone" stays in the version slot before returning to the version label. */
+const BAR_SAVE_SETTLE_MS = 3200
+
+/** Publishes an editor's save state to the top bar's version slot so the bottom dock stays still. */
+export function useBarSave(save: SaveState | null, onRetry: () => void): void {
+  const { setBarSave, version } = useShell()
+  const retryRef = useRef(onRetry)
+  const versionRef = useRef(version)
+  const trackerRef = useRef(createBarSaveTracker(version))
+  useEffect(() => {
+    retryRef.current = onRetry
+    versionRef.current = version
+  })
+  const key = !save
+    ? ''
+    : save.state === 'pending'
+      ? 'pending'
+      : save.state === 'saved'
+        ? `saved:${save.version}:${save.edits}`
+        : save.state === 'undone'
+          ? `undone:${save.version}`
+          : `failed:${save.text ?? ''}:${save.error}:${save.retry !== false}`
+  useEffect(() => {
+    if (key === '') {
+      trackerRef.current = createBarSaveTracker(version)
+    } else if (
+      trackerRef.current.pendingBase === null &&
+      version !== null &&
+      (trackerRef.current.baseVersion === null || version > trackerRef.current.baseVersion)
+    ) {
+      trackerRef.current = { baseVersion: version, pendingBase: null }
+    }
+  }, [version, key])
+  useEffect(() => {
+    const { next, visible } = resolveBarSave(trackerRef.current, save, versionRef.current)
+    trackerRef.current = next
+    if (!visible) {
+      setBarSave(null)
+      return
+    }
+    setBarSave({ save: visible, onRetry: () => retryRef.current() })
+    if (visible.state !== 'saved' && visible.state !== 'undone') return
+    const timer = setTimeout(() => setBarSave(null), BAR_SAVE_SETTLE_MS)
+    return () => clearTimeout(timer)
+    // Key encodes every rendered field of `save`; callback and live version go through refs.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [key, setBarSave])
+  useEffect(() => () => setBarSave(null), [setBarSave])
 }

@@ -385,7 +385,7 @@
         "canvas": {
           "view": "浏览各页，打开一个画框来细看。",
           "comment": "点画框上任意位置钉一条评论。",
-          "edit": "选中、移动和修改元素，每次停顿都会存成一个版本。"
+          "edit": "拖动画框来排布、新建或排整齐；打开画框可编辑内部元素。"
         },
         "web": {
           "view": "像访客一样使用页面：链接、按钮和表单都能用。",
@@ -554,6 +554,33 @@
     "focusPage": "聚焦",
     "pngFailed": "无法保存图片。{{error}}",
     "fitWidth": "适合宽度",
+    "presets": {
+      "desktop": "桌面",
+      "phone": "手机",
+      "tablet": "平板",
+      "wide": "16:9"
+    },
+    "arrange": {
+      "addFrame": "画框",
+      "tidy": "排整齐",
+      "delete": "删除",
+      "deletedOne": "已删除「{{name}}」",
+      "deletedMany": "已删除 {{count}} 个画框",
+      "cannotDeleteWriting": "{{agent}} 正在写「{{name}}」",
+      "cannotDeleteWritingMany": "{{agent}} 正在写选中的 {{count}} 个画框",
+      "cannotDeleteWritingHint": "现在可以挪动它，等这轮写完后再删。",
+      "cannotDeleteWritingGeneric": "智能体正在写这个画框，现在可以挪动它，等这轮写完后再删。"
+    },
+    "props": {
+      "title": "属性",
+      "name": "名称",
+      "width": "宽度",
+      "height": "高度",
+      "widthShort": "宽",
+      "heightShort": "高",
+      "none": "选中一个画框，查看或修改它的位置和大小。",
+      "multi": "已选中 {{count}} 个画框，可以一起拖动或排整齐。"
+    },
     "tooLarge": "这块画布已达到大小上限，删掉一些笔迹或标注后才能继续编辑。",
     "unsaved": {
       "lead": "还没保存",
