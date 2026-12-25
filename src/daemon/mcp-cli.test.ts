@@ -143,4 +143,39 @@ describe('kettu mcp CLI exit codes', () => {
     expect(stdout.join('')).toContain('kettu mcp port 4568')
     expect(stderr).toEqual([])
   })
+
+  it('exits zero and explains saved settings take effect after startup when status is pending', async () => {
+    const pending = makeStatus({
+      enabled: false,
+      httpEnabled: true,
+      configuredPort: 18998,
+      httpUrl: null,
+      httpPort: null,
+      httpToken: null,
+      httpError: null,
+      bridgeCommand: null,
+      bridgeArgs: [],
+      toolCount: 0,
+      activeConnections: 0,
+      pending: true,
+    })
+    const stdout: string[] = []
+    const stderr: string[] = []
+    const code = await runExternalMcpCommand(
+      { call: async () => pending as never },
+      { kind: 'mcp-set', patch: { port: 18998 } },
+      {
+        write: (text) => stdout.push(text),
+        error: (msg) => stderr.push(msg),
+        platform: 'linux',
+      },
+    )
+    expect(code).toBe(0)
+    expect(stderr).toEqual([])
+    const text = stdout.join('')
+    expect(text).toContain('18998')
+    expect(text).toMatch(/saved/i)
+    expect(text).toMatch(/take effect/i)
+    expect(text).not.toContain('Tools exposed:')
+  })
 })

@@ -33,6 +33,14 @@ export function externalMcpReport(
 ): string {
   const lines: string[] = []
   lines.push(`External Kettu MCP: ${status.enabled ? 'on' : 'off'}`)
+  if (status.pending) {
+    const portMode = status.configuredPort === 0 ? 'auto' : String(status.configuredPort)
+    lines.push(`Local HTTP: ${status.httpEnabled ? 'on' : 'off'} (configured port: ${portMode})`)
+    lines.push(
+      'Saved; changes will take effect once the agent host finishes starting. Run `kettu mcp status` once startup finishes to check live status.',
+    )
+    return `${lines.join('\n')}\n`
+  }
   lines.push(`Tools exposed: ${status.toolCount} (active connections: ${status.activeConnections})`)
   if (!status.enabled) {
     lines.push('Run `kettu mcp on` to enable external local agents to connect.')
@@ -111,4 +119,48 @@ export function shouldRetryExternalMcpBind(
     next.httpEnabled &&
     (patch.port !== undefined || patch.httpEnabled === true || patch.enabled === true)
   )
+}
+
+/** Builds a pending status for saved external MCP settings when the agent host is not ready yet. */
+export function pendingExternalMcpStatus(
+  raw: Partial<ExternalMcpSettings> | null | undefined,
+): ExternalMcpStatus {
+  const saved = resolveExternalMcpSettings(raw)
+  return {
+    enabled: saved.enabled,
+    httpEnabled: saved.httpEnabled,
+    configuredPort: saved.port,
+    httpUrl: null,
+    httpPort: null,
+    httpToken: null,
+    httpError: null,
+    bridgeCommand: null,
+    bridgeArgs: [],
+    toolCount: 0,
+    activeConnections: 0,
+    pending: true,
+  }
+}
+
+/** Reverts in-memory external MCP settings if persisting settings.json fails after updating them. */
+export function rollbackExternalMcpSettings(
+  settings: {
+    get(): { mcp: { kettu: { external?: Partial<ExternalMcpSettings> | null } } }
+    update(patch: unknown): unknown
+  },
+  prev: ExternalMcpSettings,
+): void {
+  const current = resolveExternalMcpSettings(settings.get().mcp.kettu.external)
+  if (
+    current.enabled === prev.enabled &&
+    current.httpEnabled === prev.httpEnabled &&
+    current.port === prev.port
+  ) {
+    return
+  }
+  try {
+    settings.update({ mcp: { kettu: { external: prev } } })
+  } catch {
+    // Ignore rollback errors so the original save failure is preserved.
+  }
 }
