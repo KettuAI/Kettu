@@ -17,7 +17,9 @@ import { runProgram, type ProgramOptions, type ProgramRun } from '../adapter-ins
 import type { McpServer } from '../connection'
 import type { Env } from '../find-command'
 import { frontmatter } from '../marketplace/frontmatter'
+import { collectPaginatedItems } from '../mcp-router/pagination'
 import { fetchThrough } from '../network'
+import type { LogFn } from '../storage'
 import { sqliteWalStatSignature, statSqliteWithWal } from './agy-sqlite'
 import {
   mapAgyContextBreakdown,
@@ -746,6 +748,7 @@ export type FetchFn = typeof globalThis.fetch
 async function probeHttpMcpTools(
   server: Extract<McpServer, { url: string }>,
   fetchFn: FetchFn,
+  log?: LogFn,
 ): Promise<number | null> {
   const controller = new AbortController()
   const timer = setTimeout(() => controller.abort(), MCP_TIMEOUT_MS)
@@ -782,10 +785,32 @@ async function probeHttpMcpTools(
         clientInfo: { name: 'Kettu', version: '1.0.0' },
       },
     })
-    const listed = await post({ jsonrpc: '2.0', id: 2, method: 'tools/list', params: {} })
-    const result = isRecord(listed) && isRecord(listed.result) ? listed.result : null
-    if (!result || !Array.isArray(result.tools)) return null
-    return estimateMcpToolList(result.tools)
+    let requestId = 2
+    let firstPageFailed = false
+    const tools = await collectPaginatedItems<unknown>({
+      serverName: server.name,
+      log,
+      keyOf: (item) => (isRecord(item) && typeof item.name === 'string' ? item.name : null),
+      fetchPage: async (cursor) => {
+        const listed = await post({
+          jsonrpc: '2.0',
+          id: requestId++,
+          method: 'tools/list',
+          params: cursor === undefined ? {} : { cursor },
+        })
+        const result = isRecord(listed) && isRecord(listed.result) ? listed.result : null
+        if (!result || !Array.isArray(result.tools)) {
+          if (cursor === undefined) firstPageFailed = true
+          return { items: [], nextCursor: undefined }
+        }
+        return {
+          items: result.tools,
+          nextCursor: typeof result.nextCursor === 'string' ? result.nextCursor : undefined,
+        }
+      },
+    })
+    if (firstPageFailed) return null
+    return estimateMcpToolList(tools)
   } catch {
     return null
   } finally {
@@ -809,6 +834,7 @@ export interface AgyContextDeps {
   geminiDir?: string
   run?: (options: ProgramOptions) => Promise<ProgramRun>
   fetch?: FetchFn
+  log?: LogFn
   now?: () => number
   /**
    * Whether spawning a short-lived `agy -p "/skills"` subprocess is currently safe.
@@ -905,7 +931,7 @@ export class AgyContextEstimator {
         if (server.type !== 'http') return { name: server.name, tokens: null }
         return {
           name: server.name,
-          tokens: await probeHttpMcpTools(server, fetchFn),
+          tokens: await probeHttpMcpTools(server, fetchFn, this.deps.log),
         }
       }),
     )

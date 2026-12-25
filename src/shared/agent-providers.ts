@@ -117,6 +117,8 @@ export interface PendingProviderSwitch {
   target: SessionProviderTarget
   targetProviderName: string
   targetModel: string
+  /** Chosen model option value sent to the host on handoff to the agent's own account. */
+  targetModelValue?: string
   mode: 'same-protocol' | 'handoff'
   reason?: 'protocol' | 'thinking-format' | 'official-boundary'
   /** 切换前的目标，便于用户在发出下一轮前撤销。 */

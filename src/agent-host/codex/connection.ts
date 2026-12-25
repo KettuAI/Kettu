@@ -48,6 +48,7 @@ import {
 import type { AgentTransport } from '../driver'
 import type { Env } from '../find-command'
 import { t } from '../i18n'
+import { collectPaginatedItems } from '../mcp-router/pagination'
 import {
   stripSuggestionMarker,
   SuggestionMarkerStripper,
@@ -5304,20 +5305,22 @@ export class CodexConnection implements AgentConnection {
   }
 
   private async mcpPages(threadId: string | null): Promise<McpServerStatus[]> {
-    const servers: McpServerStatus[] = []
-    const seen = new Set<string>()
-    let cursor: string | null = null
-    do {
-      const page: ListMcpServerStatusResponse = await this.call<ListMcpServerStatusResponse>(
-        'mcpServerStatus/list',
-        { cursor, detail: 'toolsAndAuthOnly', ...(threadId ? { threadId } : {}) },
-      )
-      servers.push(...page.data)
-      cursor = page.nextCursor
-      if (cursor !== null && seen.has(cursor)) break
-      if (cursor !== null) seen.add(cursor)
-    } while (cursor !== null)
-    return servers
+    return collectPaginatedItems<McpServerStatus>({
+      source: 'Codex',
+      itemLabel: 'MCP servers',
+      log: (level, message) => this.hooks.log(level, message),
+      keyOf: (server) => server.name,
+      fetchPage: async (cursor) => {
+        const page: ListMcpServerStatusResponse = await this.call<ListMcpServerStatusResponse>(
+          'mcpServerStatus/list',
+          { cursor: cursor ?? null, detail: 'toolsAndAuthOnly', ...(threadId ? { threadId } : {}) },
+        )
+        return {
+          items: page.data,
+          nextCursor: page.nextCursor,
+        }
+      },
+    })
   }
 
   /** `/mcp reconnect`: reloads the MCP configuration, then waits for the servers to start. */

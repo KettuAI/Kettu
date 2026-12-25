@@ -5,7 +5,6 @@
 // leaves the tools turned off, and those of an untrusted server that changed since the user
 // accepted them, out of lists and refuses calls to them, and records each call's metadata. Keys and tokens stay here: agents only ever hold the caller's token.
 
-import { append } from '@shared/append'
 import { createHash, randomUUID } from 'node:crypto'
 import { stat } from 'node:fs/promises'
 import type http from 'node:http'
@@ -60,6 +59,7 @@ import {
   type Message,
 } from './jsonrpc'
 import { absenceOf, type BridgeAsker } from './absent'
+import { collectPaginatedItems } from './pagination'
 import { toolGuard, type ToolChanges } from './tool-changes'
 import { LineTransport, StatelessTransport } from './transports'
 
@@ -257,6 +257,8 @@ interface ClientEntry {
   serverId: string
   spec: string
   sharing: Sharing
+  /** Upstream tool names per request cursor before `filterTools`, for pagination progress checks. */
+  rawToolsByCursor: Map<string, string[]>
 }
 
 /** The one session a caller stands for, or null for a folder's token several sessions share. */
@@ -575,6 +577,7 @@ export class McpRouter {
     caller: RouterCaller,
     down: Transport,
     closed?: () => void,
+    listedRawTools?: LinkPolicy['listedRawTools'],
   ): Link {
     const instance = this.instanceFor(server, caller)
     const linked: Linked = { link: null as never, caller, serverId: server.id }
@@ -585,14 +588,18 @@ export class McpRouter {
         this.links.delete(linked)
         closed?.()
       },
-      this.policy(server.id, caller),
+      this.policy(server.id, caller, listedRawTools),
     )
     this.links.add(linked)
     return linked.link
   }
 
   /** What a caller may use of a server, read from the library and the session as they are now. */
-  private policy(serverId: string, caller: RouterCaller): LinkPolicy {
+  private policy(
+    serverId: string,
+    caller: RouterCaller,
+    listedRawTools?: LinkPolicy['listedRawTools'],
+  ): LinkPolicy {
     return {
       toolOff: (name) =>
         this.deps
@@ -611,6 +618,7 @@ export class McpRouter {
           outcome,
           ...(caller.terminal ? { terminal: { ...caller.terminal, folder: caller.folder } } : {}),
         }),
+      ...(listedRawTools ? { listedRawTools } : {}),
     }
   }
 
@@ -835,15 +843,21 @@ export class McpRouter {
    */
   client(server: MarketServer, caller: RouterCaller): Promise<Client> {
     if (this.closing) return Promise.reject(new Error('The router is closed'))
+    return this.ensureClient(server, caller).promise
+  }
+
+  private ensureClient(server: MarketServer, caller: RouterCaller): ClientEntry {
     const key = `${caller.key}|${server.id}`
     const held = this.clients.get(key)
-    if (held) return held.promise
+    if (held) return held
+    const rawToolsByCursor = new Map<string, string[]>()
     const entry: ClientEntry = {
       promise: null as never,
       callerKey: caller.key,
       serverId: server.id,
       spec: specDigest(server.spec),
       sharing: sharingOf(server),
+      rawToolsByCursor,
     }
     const made = (async () => {
       const sdk = await this.loadSdk()
@@ -851,9 +865,18 @@ export class McpRouter {
         throw new Error('The server stopped')
       }
       const [mine, theirs] = sdk.InMemoryTransport.createLinkedPair()
-      const link = this.link(server, caller, theirs, () => {
-        if (this.clients.get(key) === entry) this.clients.delete(key)
-      })
+      const link = this.link(
+        server,
+        caller,
+        theirs,
+        () => {
+          if (this.clients.get(key) === entry) this.clients.delete(key)
+        },
+        (cursor, names) => {
+          if (rawToolsByCursor.size >= 256) rawToolsByCursor.clear()
+          rawToolsByCursor.set(cursor ?? '', names)
+        },
+      )
       const client = new sdk.Client({ name: 'kettu', version: this.deps.appVersion })
       try {
         await theirs.start()
@@ -876,20 +899,28 @@ export class McpRouter {
       if (this.clients.get(key) === entry) this.clients.delete(key)
     })
     this.clients.set(key, entry)
-    return made
+    return entry
   }
 
   /** A server's tools for the gateway, read as an agent would, so kept answers serve it too. */
   async tools(server: MarketServer, caller: RouterCaller): Promise<Tool[]> {
-    const client = await this.client(server, caller)
-    const tools: Tool[] = []
-    let cursor: string | undefined
-    do {
-      const page = await client.listTools(cursor === undefined ? undefined : { cursor })
-      append(tools, page.tools)
-      cursor = page.nextCursor
-    } while (cursor !== undefined && tools.length < 2000)
-    return tools
+    if (this.closing) throw new Error('The router is closed')
+    const entry = this.ensureClient(server, caller)
+    const client = await entry.promise
+    return collectPaginatedItems<Tool>({
+      serverName: server.name,
+      log: this.deps.log,
+      keyOf: (tool) => tool.name,
+      fetchPage: async (cursor) => {
+        const page = await client.listTools(cursor === undefined ? undefined : { cursor })
+        const progressKeys = entry.rawToolsByCursor.get(cursor ?? '')
+        return {
+          items: page.tools,
+          nextCursor: page.nextCursor,
+          ...(progressKeys !== undefined ? { progressKeys } : {}),
+        }
+      },
+    })
   }
 
   /** A call of the gateway's to one of a server's tools, on behalf of `caller`. */
