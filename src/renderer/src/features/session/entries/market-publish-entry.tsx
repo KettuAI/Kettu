@@ -16,6 +16,7 @@ import { useTranslation } from 'react-i18next'
 import type { ListingVisibility } from '@shared/market-publish'
 import { listedSystems } from '@shared/plugin-native'
 import type { MarketPublishAsk as Ask, MarketPublishEntry as Entry } from '@shared/thread'
+import { workflowParallelMinKettuVersion } from '@shared/workflow'
 import { emitAppEvent } from '@renderer/app/events'
 import { Icon } from '@renderer/components/affect/app-shell'
 import { ApprovalCard } from '@renderer/components/affect/approval-card'
@@ -228,6 +229,16 @@ function Facts({
           </dt>
           <dd>
             <WorksWith item={entry.item} />
+          </dd>
+        </div>
+      )}
+      {publish && (entry.minKettuVersion ?? workflowParallelMinKettuVersion(entry.workflow)) && (
+        <div>
+          <dt>{t('marketPublish.minKettu')}</dt>
+          <dd>
+            {t('marketPublish.minKettuWorkflowParallel', {
+              version: entry.minKettuVersion ?? workflowParallelMinKettuVersion(entry.workflow),
+            })}
           </dd>
         </div>
       )}

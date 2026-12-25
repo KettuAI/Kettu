@@ -1570,4 +1570,24 @@ describe('publishing from GitHub', () => {
     await expect(api(fetch).unpin(LISTING.id, 'visibility')).rejects.toThrow('Not a field')
     await expect(api(fetch).dismissDraft(LISTING.id, '../x')).rejects.toThrow('Not a draft')
   })
+
+  it('preserves valid minKettuVersion on listings and ignores invalid values', async () => {
+    const validItem = {
+      ...LISTING,
+      kind: 'workflow',
+      version: '1.0.0',
+      versions: ['1.0.0'],
+      installs: 0,
+      minKettuVersion: '0.1.109',
+    }
+    const invalidItem = {
+      ...validItem,
+      id: 'z234567234',
+      minKettuVersion: 'not-a-version',
+    }
+    const { fetch } = fake(() => json(200, { items: [validItem, invalidItem], next: null }))
+    const dir = await api(fetch).directory({ kind: 'workflow' })
+    expect(dir.items[0]?.minKettuVersion).toBe('0.1.109')
+    expect(dir.items[1]?.minKettuVersion).toBeUndefined()
+  })
 })

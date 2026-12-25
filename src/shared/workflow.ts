@@ -12,6 +12,7 @@ import {
   type TaskPermissionPolicy,
   type WorkflowPermissionMode,
 } from './permission-modes'
+import { hostIsSince } from './project-menu'
 import type { AgentId, HarnessId } from './thread'
 
 /** How a step names an MCP server, a skill or a role. */
@@ -45,12 +46,36 @@ export const MAX_WORKFLOW_DURATION_MINUTES = 10_080
 export const DEFAULT_EXTEND_ROUNDS = 5
 /** Default incremental minutes granted when resuming from a global duration circuit breaker. */
 export const DEFAULT_EXTEND_DURATION_MINUTES = 30
-/** Step sessions working at once in one task, so one task never holds every free session. */
+/** Step sessions working at once in one task by default, so one task never holds every free session. */
 export const MAX_TASK_STEPS = 3
+/** Upper bound for optional per-task `limits.parallel` in workflow definitions. */
+export const MAX_WORKFLOW_PARALLEL = 12
+/** First Kettu version whose workflow parser accepts `limits.parallel`. */
+export const WORKFLOW_PARALLEL_SINCE = '0.1.109'
 /** Step sessions working at once across every task of the host, as the user may set it. */
 export const WORKING_STEP_LIMITS = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12] as const
 export type WorkingStepLimit = (typeof WORKING_STEP_LIMITS)[number]
 export const DEFAULT_WORKING_STEPS: WorkingStepLimit = 6
+
+/** Whether a host reporting `version` accepts `limits.parallel` in workflow YAML. */
+export function hostSupportsWorkflowParallel(version: string | null | undefined): boolean {
+  return hostIsSince(version, WORKFLOW_PARALLEL_SINCE)
+}
+
+/** Effective concurrent step cap for one task: workflow `limits.parallel` (default 3) capped by host limit. */
+export function effectiveTaskParallelLimit(
+  workflow: Pick<Workflow, 'parallel'>,
+  globalLimit: number,
+): number {
+  return Math.min(workflow.parallel ?? MAX_TASK_STEPS, globalLimit)
+}
+
+/** Minimum Kettu version required by `workflow`'s `limits.parallel`, or null when not set. */
+export function workflowParallelMinKettuVersion(
+  workflow: Pick<Workflow, 'parallel'> | null | undefined,
+): string | null {
+  return workflow?.parallel !== undefined ? WORKFLOW_PARALLEL_SINCE : null
+}
 
 /** Every harness Kettu supports can run workflow steps. */
 export const WORKFLOW_STEP_HARNESSES: readonly HarnessId[] = HARNESS_IDS.filter(
@@ -265,6 +290,8 @@ export interface Workflow {
   tags?: string[]
   locales: Record<string, WorkflowLocale>
   sendBackLimit: number
+  /** Optional per-task parallel step limit (`limits.parallel`, 1..12); omitted defaults to `MAX_TASK_STEPS` (3). */
+  parallel?: number
   /** Optional global circuit breaker: max total step rounds across a task; omitted = unlimited. */
   maxRounds?: number
   /** Optional global circuit breaker: max total active duration in minutes; omitted = unlimited. */

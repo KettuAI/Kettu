@@ -2771,6 +2771,8 @@
     },
     "stepsBy": "步骤由谁做",
     "worksWith": "适用于",
+    "minKettu": "最低版本",
+    "minKettuWorkflowParallel": "Kettu {{version}} 或更新版本（设置了 limits.parallel，更旧的版本无法读取）",
     "runs": "会运行",
     "changes": "改动",
     "change": {
