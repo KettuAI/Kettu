@@ -727,6 +727,7 @@ export function pictures(
               () => {
                 const box = el('div', 'tiptap-mathematics-render kd-math-block')
                 box.dataset.type = 'block-math'
+                box.dataset.latex = trimmed
                 box.dataset.pos = String(pos)
                 const inner = document.createElement('div')
                 inner.className = 'block-math-inner'

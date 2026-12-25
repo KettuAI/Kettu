@@ -17,7 +17,8 @@ import { BlockMath, InlineMath } from '@tiptap/extension-mathematics'
 import { TableKit } from '@tiptap/extension-table'
 import { StarterKit } from '@tiptap/starter-kit'
 import { formatDiagramMarkdown, parseDiagramRef } from '@shared/diagram-embed'
-import { drawTex, KATEX_OPTIONS } from '@renderer/features/session/markdown/tex'
+import { formulaSource } from '@renderer/features/session/markdown/formula-copy'
+import { drawTex, KATEX_OPTIONS, type TexError } from '@renderer/features/session/markdown/tex'
 
 /** The callouts GitHub's Markdown knows, written `> [!NOTE]`. */
 export const CALLOUT_KINDS = ['note', 'tip', 'important', 'warning', 'caution'] as const
@@ -377,10 +378,11 @@ function findInlineMathStart(src: string): number {
   return -1
 }
 
-/** 解析行内 `\(...\)` 或 `\[...\]` 公式（不跨反引号与空行，兼容内部 `\\` 换行）。 */
-function tokenizeBackslashInlineMath(
-  src: string,
-): { type: 'inlineMath'; raw: string; latex: string } | undefined {
+type InlineMathToken =
+  { type: 'inlineMath'; raw: string; latex: string } | { type: 'text'; raw: string; text: string }
+
+/** 解析行内 `\(...\)` 或 `\[...\]` 公式（不跨反引号与空行，兼容内部 `\\` 换行）；空公式按原文保留。 */
+function tokenizeBackslashInlineMath(src: string): InlineMathToken | undefined {
   const opener = src[1]
   if (src[0] !== '\\' || (opener !== '(' && opener !== '[')) return undefined
   const closer = opener === '(' ? ')' : ']'
@@ -391,9 +393,10 @@ function tokenizeBackslashInlineMath(
     if (ch === '\\') {
       const next = src[i + 1]
       if (next === closer) {
+        const raw = src.slice(0, i + 2)
         const latex = src.slice(2, i).trim()
-        if (!latex) return undefined
-        return { type: 'inlineMath', raw: src.slice(0, i + 2), latex }
+        if (!latex) return { type: 'text', raw, text: raw }
+        return { type: 'inlineMath', raw, latex }
       }
       // 连续两个反斜杠（如 LaTeX 换行 `\\`）作为整体跳过，避免误把 `\\)` 识别为闭合。
       if (next === '\\') i++
@@ -402,11 +405,16 @@ function tokenizeBackslashInlineMath(
   return undefined
 }
 
-/** 解析嵌入段落中的行内 `$$...$$` 公式（不跨反引号与空行，兼容内部 `\$`）。 */
-function tokenizeDoubleDollarInlineMath(
-  src: string,
-): { type: 'inlineMath'; raw: string; latex: string } | undefined {
-  if (!src.startsWith('$$') || src[2] === '$') return undefined
+/** 解析嵌入段落中的行内 `$$...$$` 公式（不跨反引号与空行，兼容内部 `\$`）；空公式与连续 3+ `$` 整段按原文保留。 */
+function tokenizeDoubleDollarInlineMath(src: string): InlineMathToken | undefined {
+  if (!src.startsWith('$$')) return undefined
+  // 连续 3 个及以上 `$`（如 `$$$$`）整段作为普通文本消耗，防止尾部 `$$` 被误当成后续公式起点。
+  if (src[2] === '$') {
+    let runEnd = 3
+    while (src[runEnd] === '$') runEnd++
+    const raw = src.slice(0, runEnd)
+    return { type: 'text', raw, text: raw }
+  }
   for (let i = 2; i < src.length; i++) {
     const ch = src[i]
     if (ch === '`') return undefined
@@ -416,16 +424,27 @@ function tokenizeDoubleDollarInlineMath(
       if (next && next !== '\n' && next !== '`') i++
       continue
     }
-    if (ch === '$' && src[i + 1] === '$' && src[i + 2] !== '$') {
-      const latex = src.slice(2, i).trim()
-      if (!latex) return undefined
-      return { type: 'inlineMath', raw: src.slice(0, i + 2), latex }
+    if (ch === '$') {
+      let runEnd = i + 1
+      while (src[runEnd] === '$') runEnd++
+      if (runEnd - i === 2) {
+        const raw = src.slice(0, runEnd)
+        const latex = src.slice(2, i).trim()
+        // 空公式 `$$ $$` 必须整段作为普通文本消耗，防止其闭合 `$$` 与后文另一个 `$$` 配对吞掉正文。
+        if (!latex) return { type: 'text', raw, text: raw }
+        return { type: 'inlineMath', raw, latex }
+      }
+      i = runEnd - 1
     }
   }
   return undefined
 }
 
-/** 解析遵循 Pandoc 规则的单 `$...$` 行内公式（避免误判 `$5 and $10` 价格与跨反引号代码）。 */
+const SHELL_VAR_SEPARATOR = /^[,;:/([{=|+、，；：（【《]$/
+const SHELL_VAR_START = /^[A-Za-z_{]$/
+const SHELL_VAR_BODY = /^(?:[A-Za-z_][A-Za-z0-9_]+|\{[A-Za-z_][A-Za-z0-9_]*\})$/
+
+/** 解析遵循 Pandoc 规则的单 `$...$` 行内公式（避免误判 `$5 and $10` 价格、相邻 shell 变量与跨反引号代码）。 */
 function tokenizeSingleDollarInlineMath(
   src: string,
 ): { type: 'inlineMath'; raw: string; latex: string } | undefined {
@@ -441,10 +460,19 @@ function tokenizeSingleDollarInlineMath(
       continue
     }
     if (ch === '$') {
-      if (isWhitespaceChar(src[i - 1])) return undefined
+      const prev = src[i - 1]
+      if (isWhitespaceChar(prev)) return undefined
       const after = src[i + 1]
       if (after === '$' || (after !== undefined && after >= '0' && after <= '9')) return undefined
-      const latex = src.slice(1, i).trim()
+      const body = src.slice(1, i)
+      if (
+        after !== undefined &&
+        SHELL_VAR_START.test(after) &&
+        ((prev !== undefined && SHELL_VAR_SEPARATOR.test(prev)) || SHELL_VAR_BODY.test(body))
+      ) {
+        return undefined
+      }
+      const latex = body.trim()
       if (!latex) return undefined
       return { type: 'inlineMath', raw: src.slice(0, i + 1), latex }
     }
@@ -562,8 +590,37 @@ export function matchBlockMath(src: string): { raw: string; latex: string } | nu
   return null
 }
 
+/** Writes the formula source with KaTeX's error span marked, never leaving the container blank. */
+function renderMathErrorSource(target: HTMLElement, latex: string, error: TexError): void {
+  const doc = target.ownerDocument
+  const code = doc.createElement('code')
+  code.title = error.message
+  const shown = latex || '$$'
+  const start = latex ? error.start : 0
+  const end = latex ? error.end : shown.length
+  const before = shown.slice(0, start)
+  const bad = shown.slice(start, end)
+  const after = shown.slice(end)
+  if (before) code.append(before)
+  if (bad) {
+    const mark = doc.createElement('mark')
+    mark.textContent = bad
+    code.append(mark)
+  }
+  if (after) code.append(after)
+  target.replaceChildren(code)
+}
+
 // 对齐对话区的行内数学公式识别能力：支持 Pandoc 规则单 `$...$`、`\(...\)`、行内 `\[...\]` 与行内 `$$...$$`。
 const InlineMaths = InlineMath.extend({
+  extendNodeSchema(extension) {
+    return extension.name === this.name
+      ? { leafText: (node: PMNode) => formulaSource(String(node.attrs.latex ?? ''), false) }
+      : {}
+  },
+  renderText({ node }) {
+    return formulaSource(String(node.attrs.latex ?? ''), false)
+  },
   markdownTokenizer: {
     name: 'inlineMath',
     level: 'inline',
@@ -573,10 +630,47 @@ const InlineMaths = InlineMath.extend({
       tokenizeDoubleDollarInlineMath(src) ??
       tokenizeSingleDollarInlineMath(src),
   },
+  addNodeView() {
+    return ({ node, getPos }) => {
+      const latex = String(node.attrs.latex ?? '')
+      const wrapper = document.createElement('span')
+      wrapper.className = 'tiptap-mathematics-render'
+      if (this.editor.isEditable) wrapper.classList.add('tiptap-mathematics-render--editable')
+      wrapper.dataset.type = 'inline-math'
+      wrapper.setAttribute('data-latex', latex)
+      const error = drawTex(latex, false, wrapper)
+      if (error) {
+        renderMathErrorSource(wrapper, latex, error)
+        wrapper.classList.add('inline-math-error')
+      }
+      const handleClick = (event: MouseEvent) => {
+        event.preventDefault()
+        event.stopPropagation()
+        const pos = getPos()
+        if (pos == null) return
+        this.options.onClick?.(node, pos)
+      }
+      if (this.options.onClick) wrapper.addEventListener('click', handleClick)
+      return {
+        dom: wrapper,
+        destroy() {
+          wrapper.removeEventListener('click', handleClick)
+        },
+      }
+    }
+  },
 })
 
 // 扩展块级数学公式：支持 0–3 空格缩进、内部 `\$`、多行 display 环境及 `\[...\]` 语法。
 const BlockMaths = BlockMath.extend({
+  extendNodeSchema(extension) {
+    return extension.name === this.name
+      ? { leafText: (node: PMNode) => formulaSource(String(node.attrs.latex ?? ''), true) }
+      : {}
+  },
+  renderText({ node }) {
+    return formulaSource(String(node.attrs.latex ?? ''), true)
+  },
   markdownTokenizer: {
     name: 'blockMath',
     level: 'block',
@@ -589,6 +683,39 @@ const BlockMaths = BlockMath.extend({
       if (!matched) return undefined
       return { type: 'blockMath', raw: matched.raw, latex: matched.latex }
     },
+  },
+  addNodeView() {
+    return ({ node, getPos }) => {
+      const latex = String(node.attrs.latex ?? '')
+      const wrapper = document.createElement('div')
+      const inner = document.createElement('div')
+      wrapper.className = 'tiptap-mathematics-render'
+      if (this.editor.isEditable) wrapper.classList.add('tiptap-mathematics-render--editable')
+      inner.className = 'block-math-inner'
+      wrapper.dataset.type = 'block-math'
+      wrapper.setAttribute('data-latex', latex)
+      const error = drawTex(latex, true, inner)
+      if (error) {
+        renderMathErrorSource(wrapper, latex, error)
+        wrapper.classList.add('block-math-error')
+      } else {
+        wrapper.append(inner)
+      }
+      const handleClick = (event: MouseEvent) => {
+        event.preventDefault()
+        event.stopPropagation()
+        const pos = getPos()
+        if (pos == null) return
+        this.options.onClick?.(node, pos)
+      }
+      if (this.options.onClick) wrapper.addEventListener('click', handleClick)
+      return {
+        dom: wrapper,
+        destroy() {
+          wrapper.removeEventListener('click', handleClick)
+        },
+      }
+    }
   },
 })
 
@@ -606,7 +733,7 @@ export function hydrateRawMath(container: HTMLElement, draw: typeof drawTex = dr
     el.classList.add('tiptap-mathematics-render')
     const error = draw(latex, false, el)
     if (error) {
-      el.textContent = latex
+      renderMathErrorSource(el, latex, error)
       el.classList.add('inline-math-error')
     } else {
       el.classList.remove('inline-math-error')
@@ -621,7 +748,7 @@ export function hydrateRawMath(container: HTMLElement, draw: typeof drawTex = dr
     inner.className = 'block-math-inner'
     const error = draw(latex, true, inner)
     if (error) {
-      el.textContent = latex
+      renderMathErrorSource(el, latex, error)
       el.classList.add('block-math-error')
     } else {
       el.classList.remove('block-math-error')
@@ -638,6 +765,7 @@ export function hydrateRawMath(container: HTMLElement, draw: typeof drawTex = dr
     const wrapper = doc.createElement('div')
     wrapper.className = 'tiptap-mathematics-render kd-math-block'
     wrapper.dataset.type = 'block-math'
+    wrapper.dataset.latex = latex
     const inner = doc.createElement('div')
     inner.className = 'block-math-inner'
     if (draw(latex, true, inner) === null) {

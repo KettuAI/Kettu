@@ -61,6 +61,7 @@ import type { ViewerConfig, ViewerView } from '@shared/artifact-types'
 import { Empty, EmptyDescription, EmptyHeader } from '@renderer/components/ui/empty'
 import { Skeleton } from '@renderer/components/ui/skeleton'
 import { createCodePlugin } from '@renderer/features/session/markdown/code-plugin'
+import { copyFormulas } from '@renderer/features/session/markdown/formula-copy'
 import { kettuCodeTheme } from '@renderer/features/session/markdown/kettu-code-theme'
 import { cn } from '@renderer/lib/utils'
 import { markReady, readSection, settled } from '../common/boot'
@@ -95,6 +96,9 @@ import { slashMenu, slashOpen, type BlockCommand } from './slash'
 import { SlashMenu } from './slash-menu'
 import { TableBar } from './table-bar'
 import { copyThroughWindow, report, useDiagrams, useDrive } from './use-drive'
+
+// The document viewer runs inside its own frame document; copy drawn formulas as raw LaTeX there too.
+document.addEventListener('copy', copyFormulas)
 
 interface DocDiagramCtx {
   snapshots: EmbeddedDiagramSnapshots
