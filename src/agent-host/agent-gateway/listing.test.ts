@@ -16,12 +16,13 @@ const served = (id: string, more: Partial<ProviderModel> = {}): ProviderModel =>
 
 const gateway = (
   offered: ProviderModel[],
-  more: { known?: string[]; named?: string[] } = {},
+  more: { known?: string[]; named?: string[]; menu?: string[] } = {},
 ): GatewayModelList => ({
   address: 'gateway.example',
   offered,
   known: new Set([...offered.map((model) => model.id), ...(more.known ?? [])]),
-  named: new Set(more.named ?? []),
+  named: new Set([...(more.named ?? []), ...(more.menu ?? [])]),
+  menu: more.menu ?? [],
 })
 
 const own = (value: string, resolvedModel?: string): ModelInfo => ({
@@ -114,6 +115,49 @@ describe('claudeModelsOn', () => {
     expect(shown.map(([value]) => value)).toEqual(['default', 'kimi-k3', 'opus'])
   })
 
+  it('keeps the names, words and order of a menu the settings spell out, new models first', () => {
+    const spelled = (value: string, displayName: string): ModelInfo => ({
+      ...own(value),
+      displayName,
+      description: 'via relay',
+    })
+    const { shown, as, choices } = rows(
+      claudeModelsOn(
+        [
+          own('default', 'auto/kimi-k3[1m]'),
+          own('opus', 'auto/kimi-k3[1m]'),
+          spelled('not-listed', 'Private'),
+          spelled('glm-5.2', 'GLM 5.2 · Team'),
+          spelled('auto/kimi-k3[1m]', 'Kimi K3 · Team'),
+        ],
+        gateway(
+          [
+            served('glm-5.3', { isNew: true }),
+            served('auto/kimi-k3'),
+            served('glm-5.2', { contextWindow: 200_000 }),
+            served('qwen4-max'),
+          ],
+          { menu: ['not-listed', 'glm-5.2', 'auto/kimi-k3[1m]'] },
+        ),
+      ),
+    )
+    expect(shown).toEqual([
+      ['glm-5.3', 'glm-5.3'],
+      ['not-listed', 'Private'],
+      ['glm-5.2', 'GLM 5.2 · Team'],
+      ['auto/kimi-k3[1m]', 'Kimi K3 · Team'],
+      ['qwen4-max', 'qwen4-max'],
+    ])
+    expect(as).toEqual({
+      default: 'auto/kimi-k3[1m]',
+      'auto/kimi-k3': 'auto/kimi-k3[1m]',
+      opus: 'auto/kimi-k3[1m]',
+    })
+    expect(choices.filter((one) => one.value === 'glm-5.2')).toEqual([
+      expect.objectContaining({ description: 'via relay', contextWindow: 200_000 }),
+    ])
+  })
+
   it("leaves the agent's own list without one of the gateway's", () => {
     const models = [own('default'), own('opus', 'claude-opus-5-6')]
     expect(claudeModelsOn(models, null)).toEqual(models)
@@ -141,7 +185,28 @@ describe('codexModelsOn', () => {
       ['kimi-k3', false],
       ['gpt-6-luna', true],
     ])
+    expect(listed[0]!.displayName).toBe('gpt-6.1-sol')
     expect(listed[0]!.defaultReasoningEffort).toBe('high')
     expect(listed[1]!.supportedReasoningEfforts.length).toBeGreaterThan(0)
+  })
+
+  it("keeps the names and the order of the user's own catalog", () => {
+    const listed = codexModelsOn(
+      [
+        { ...model('private'), displayName: 'Private' },
+        { ...model('kimi-k3'), displayName: 'Kimi K3' },
+        { ...model('gpt-6.1-sol'), displayName: 'GPT-6.1-Sol' },
+      ],
+      gateway([served('gpt-6.1-sol'), served('glm-5.2'), served('kimi-k3')], {
+        menu: ['private', 'kimi-k3', 'gpt-6.1-sol'],
+      }),
+    )
+    expect(listed.map((one) => one.displayName)).toEqual([
+      'Private',
+      'Kimi K3',
+      '6.1 Sol',
+      'glm-5.2',
+    ])
+    expect(listed.some((one) => one.hidden)).toBe(false)
   })
 })

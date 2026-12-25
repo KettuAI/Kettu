@@ -5,6 +5,7 @@ import type { PickerModel } from '@renderer/components/affect/model-picker'
 import type { MenuGateway } from '@renderer/features/agents/menu-gateway'
 import {
   VIA_GATEWAY,
+  gatewayContext,
   ownModelEnds,
   ownModelItem,
   ownSourceName,
@@ -72,7 +73,7 @@ export function pickerModels(
       : about || modelId
     // The agent's Default takes the bars of the model it runs, when the agent says which.
     const runs = read.choice.modelId
-    const ends = gateway ? ownModelEnds(read, account) : ''
+    const context = gateway ? gatewayContext(read, account) : ''
     const rating = read.isDefault
       ? runs
         ? modelRating({ value: runs, name: usesOf(read) ?? runs })
@@ -86,7 +87,7 @@ export function pickerModels(
       ...(caption ? { caption } : {}),
       ...(gateway && read.choice.isNew ? { mark: gateway.newLabel } : {}),
       ...(gateway?.down ? { disabled: true } : {}),
-      ...(ends ? { flyDetail: ends } : {}),
+      ...(context ? { flyDetail: context } : {}),
       icon: <ModelMark read={read} agentId={agentId} />,
       ...(rating ?? {}),
     }
