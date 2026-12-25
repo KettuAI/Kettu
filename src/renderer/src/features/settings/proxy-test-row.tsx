@@ -131,7 +131,9 @@ export function ProxyTestRow({ agentId, url, disabled, resetKey }: ProxyTestRowP
               {t(
                 current.outcome.issue === 'socks-credentials'
                   ? 'advanced.proxy.socksCredentials'
-                  : 'advanced.proxy.invalid',
+                  : current.outcome.issue === 'path-query-fragment'
+                    ? 'advanced.proxy.pathQueryFragment'
+                    : 'advanced.proxy.invalid',
               )}
             </span>
           </>

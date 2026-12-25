@@ -1330,6 +1330,7 @@
       "url": "URL",
       "noProxyFor": "No proxy for",
       "invalid": "Enter a URL such as http://127.0.0.1:8899",
+      "pathQueryFragment": "Proxy URLs cannot include a path, query, or fragment. Use only scheme://host:port, such as http://127.0.0.1:8899.",
       "socksCredentials": "SOCKS proxies with a username or password are not supported by Electron. Use an HTTP/HTTPS proxy, Follow global / No proxy, or a local unauthenticated SOCKS bridge instead.",
       "draftNote": "Takes effect as soon as you enter a valid proxy URL; applies only to the built-in browser.",
       "customActiveNote": "Applies only to the built-in browser partition and takes effect immediately. Local dev servers and loopback addresses stay direct.",
@@ -1560,6 +1561,7 @@
         "overriddenCustom": "The built-in browser currently uses its own custom proxy ({{url}}), so this toggle is overridden. Change it in <link>Browser proxy</link> below."
       },
       "invalid": "Enter a URL such as http://proxy.example.com:8080",
+      "pathQueryFragment": "Proxy URLs cannot include a path, query, or fragment. Use only scheme://host:port, such as http://proxy.example.com:8080.",
       "socksCredentials": "SOCKS proxies with a username or password are not supported by Electron and break account refresh and remote relay connections. Use Environment & system, an HTTP/HTTPS proxy, or a local unauthenticated SOCKS bridge instead.",
       "environmentNote": "Uses environment proxy variables first, falling back to the system proxy until a URL is in.",
       "browserFollowNote": "The built-in browser follows the system proxy by default. To set or disable a proxy just for the browser, use <link>Browser proxy</link> below.",
@@ -1876,6 +1878,7 @@
       "url": "URL",
       "noProxyFor": "No proxy for",
       "invalid": "Enter a URL such as http://proxy.example.com:8080",
+      "pathQueryFragment": "Proxy URLs cannot include a path, query, or fragment. Use only scheme://host:port, such as http://proxy.example.com:8080.",
       "socksCredentials": "SOCKS proxies with a username or password are not supported. Use an HTTP/HTTPS proxy, Follow global / No proxy, or a local unauthenticated SOCKS bridge instead.",
       "draftNote": "Enter a valid proxy URL to save. Takes effect on this agent’s next start.",
       "customActiveNote": "Applies only to this agent and takes effect on its next start. Localhost addresses stay direct.",

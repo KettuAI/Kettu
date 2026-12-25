@@ -3,6 +3,7 @@
 import {
   checkCustomProxyUrl,
   DEFAULT_AGENT_PROXY,
+  normalizeCustomProxyUrl,
   type AgentProxyMode,
   type AgentProxySettings,
   type CustomProxyUrlIssue,
@@ -84,17 +85,18 @@ export function liveAgentProxyIssue(
 ): CustomProxyUrlIssue | null {
   const showingCustom = displayedAgentProxyMode(proxy, draft) === 'custom'
   if (!showingCustom) return null
+  const immediate = checkCustomProxyUrl(draft.url)
   return (
     draft.urlIssue ??
-    (checkCustomProxyUrl(draft.url) === 'socks-credentials' ? 'socks-credentials' : null)
+    (immediate === 'socks-credentials' || immediate === 'path-query-fragment' ? immediate : null)
   )
 }
 
-/** Updates the URL draft, flagging unsupported SOCKS credentials immediately. */
+/** Updates the URL draft, immediately surfacing SOCKS-credentials and path/query/fragment issues. */
 export function updateAgentProxyUrl(draft: AgentProxyDraft, nextUrl: string): AgentProxyDraft {
   const issue = checkCustomProxyUrl(nextUrl)
-  if (issue === 'socks-credentials') {
-    return { ...draft, url: nextUrl, urlIssue: 'socks-credentials' }
+  if (issue === 'socks-credentials' || issue === 'path-query-fragment') {
+    return { ...draft, url: nextUrl, urlIssue: issue }
   }
   return { ...draft, url: nextUrl, urlIssue: null }
 }
@@ -120,16 +122,17 @@ export function saveAgentProxyDraft(
       nextSetting: null,
     }
   }
+  const normalizedUrl = normalizeCustomProxyUrl(trimmedUrl)
   const trimmedNoProxy = draft.noProxy.trim()
   const cleanDraft: AgentProxyDraft = {
-    url: trimmedUrl,
+    url: normalizedUrl,
     noProxy: trimmedNoProxy,
     choosing: false,
     urlIssue: null,
   }
   if (
     current.mode === 'custom' &&
-    current.url === trimmedUrl &&
+    current.url === normalizedUrl &&
     current.noProxy === trimmedNoProxy
   ) {
     return { draft: cleanDraft, nextSetting: null }
@@ -138,7 +141,7 @@ export function saveAgentProxyDraft(
     draft: cleanDraft,
     nextSetting: {
       mode: 'custom',
-      url: trimmedUrl,
+      url: normalizedUrl,
       noProxy: trimmedNoProxy,
     },
   }
@@ -185,6 +188,7 @@ export type AgentProxyStatusNotice =
   | { kind: 'follow-environment' }
   | { kind: 'direct' }
   | { kind: 'custom-socks-credentials' }
+  | { kind: 'custom-path-query-fragment' }
   | { kind: 'custom-invalid' }
   | { kind: 'custom-draft' }
   | { kind: 'custom-active' }
@@ -208,6 +212,7 @@ export function agentProxyStatusNotice(
   if (shown === 'direct') return { kind: 'direct' }
   const issue = liveAgentProxyIssue(agentProxy, draft)
   if (issue === 'socks-credentials') return { kind: 'custom-socks-credentials' }
+  if (issue === 'path-query-fragment') return { kind: 'custom-path-query-fragment' }
   if (issue === 'invalid') return { kind: 'custom-invalid' }
   if (agentProxy.mode !== 'custom') return { kind: 'custom-draft' }
   return { kind: 'custom-active' }

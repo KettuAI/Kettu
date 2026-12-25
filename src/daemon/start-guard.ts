@@ -1,7 +1,7 @@
 // A `kettu run` that ends before the daemon started must not look like a success: a service manager
 // takes exit code 0 for a daemon that was stopped, and does not start it again.
 
-import { writeLog } from '@shared/log/process-log'
+import { echoesStderr, writeLog } from '@shared/log/process-log'
 
 const UNFINISHED = 'The daemon stopped before it had started'
 
@@ -21,7 +21,10 @@ export function guardStart(target: StartGuardProcess = process): () => void {
   const onExit = (code: number): void => {
     if (code !== 0) return
     writeLog('error', 'daemon', UNFINISHED)
-    target.stderr.write(`kettu: ${UNFINISHED}\n`)
+    // Avoid duplicating the error line when the process log already writes errors to process.stderr.
+    if (target !== process || !echoesStderr('error')) {
+      target.stderr.write(`kettu: ${UNFINISHED}\n`)
+    }
     target.exitCode = 1
   }
   target.once('exit', onExit)

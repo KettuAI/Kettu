@@ -50,6 +50,12 @@ export interface ProcessLogOptions {
   verbose?: boolean
   /** Also prints each record, for a terminal or a development run. */
   echo?: boolean
+  /** Destination for `echo` lines; defaults to `console.log`. */
+  writeEcho?: (line: string) => void
+  /** Minimum level whose redacted records are also written to stderr. */
+  stderrLevel?: LogLevel
+  /** Destination for `stderrLevel` lines; defaults to `process.stderr.write`. */
+  writeStderr?: (text: string) => void
   /** Whether this process prunes the folder; one process per folder does. */
   prune?: boolean
 }
@@ -67,12 +73,19 @@ const sideFiles = new Map<string, RotatingFile>()
 const beforeOpen: { record: Record<string, unknown>; urgent: boolean }[] = []
 const original = { log: console.log.bind(console) }
 
+const defaultWriteStderr = (text: string): void => {
+  process.stderr.write(text)
+}
+
 let processName = 'process'
 let dir: string | null = null
 let file: RotatingFile | null = null
 let level: LogLevel = 'info'
 let verbose = false
 let echo = true
+let writeEcho: (line: string) => void = original.log
+let stderrLevel: LogLevel | null = null
+let writeStderr: (text: string) => void = defaultWriteStderr
 let prunes = false
 let pruning: Promise<void> | null = null
 let redact: Redactor = createRedactor({ home: os.homedir(), secrets: () => secrets })
@@ -84,6 +97,9 @@ export function openProcessLog(options: ProcessLogOptions): void {
   level = options.level ?? 'info'
   verbose = options.verbose ?? false
   echo = options.echo ?? false
+  writeEcho = options.writeEcho ?? original.log
+  stderrLevel = options.stderrLevel ?? null
+  writeStderr = options.writeStderr ?? defaultWriteStderr
   prunes = options.prune ?? false
   file = new RotatingFile({
     dir: options.dir,
@@ -97,6 +113,34 @@ export function openProcessLog(options: ProcessLogOptions): void {
   }
   prune()
   process.once('exit', flushLogSync)
+}
+
+/** Whether `writeLog` already prints records of `recordLevel` to stderr. */
+export function echoesStderr(recordLevel: LogLevel): boolean {
+  return stderrLevel !== null && RANK[recordLevel] >= RANK[stderrLevel]
+}
+
+/** Only for tests: closes open files and restores default process-log state. */
+export function resetProcessLogForTests(): void {
+  process.off('exit', flushLogSync)
+  const closing = file
+  file = null
+  if (closing) void closing.close()
+  for (const side of sideFiles.values()) void side.close()
+  sideFiles.clear()
+  rates.clear()
+  beforeOpen.length = 0
+  processName = 'process'
+  dir = null
+  level = 'info'
+  verbose = false
+  echo = true
+  writeEcho = original.log
+  stderrLevel = null
+  writeStderr = defaultWriteStderr
+  prunes = false
+  pruning = null
+  redact = createRedactor({ home: os.homedir(), secrets: () => secrets })
 }
 
 /** Opens the log a parent named in the environment, and removes those variables from it. */
@@ -198,6 +242,15 @@ export function currentOperation(): string | undefined {
   return operations.getStore()
 }
 
+function formatExtraData(data: Record<string, unknown> | undefined): string {
+  if (!data || Object.keys(data).length === 0) return ''
+  try {
+    return ` ${JSON.stringify(data)}`
+  } catch {
+    return ' <unserializable>'
+  }
+}
+
 export function writeLog(
   recordLevel: LogLevel,
   source: string,
@@ -207,22 +260,26 @@ export function writeLog(
   if (RANK[recordLevel] < RANK[level]) return
   if (!admit(source)) return
   const op = operations.getStore()
+  const truncated =
+    message.length > LOG_LIMITS.messageChars
+      ? `${message.slice(0, LOG_LIMITS.messageChars)}... (${message.length} chars)`
+      : message
   const record: Record<string, unknown> = {
     time: new Date().toISOString(),
     level: recordLevel,
     process: processName,
     source,
-    message:
-      message.length > LOG_LIMITS.messageChars
-        ? `${message.slice(0, LOG_LIMITS.messageChars)}... (${message.length} chars)`
-        : message,
+    message: truncated,
   }
   if (op) record['op'] = op
   if (data && Object.keys(data).length > 0) record['data'] = data
   emit(record, recordLevel === 'error')
-  if (echo) {
+  if (echoesStderr(recordLevel)) {
+    const line = `[${String(record['time'])}] [${recordLevel}] [${source}] ${truncated}${formatExtraData(data)}`
+    writeStderr(`${redact(line)}\n`)
+  } else if (echo) {
     // Always stdout: a parent reads a host's stderr as failure output and logs it itself.
-    original.log(`[${String(record['time'])}] [${recordLevel}] [${source}] ${message}`)
+    writeEcho(redact(`[${String(record['time'])}] [${recordLevel}] [${source}] ${truncated}`))
   }
 }
 

@@ -29,7 +29,7 @@ import { applyProxy } from '../agent-host/shell-env'
 import { AccountApi, accountBaseUrl, clientInfo } from '../main/account/service'
 import { accountFile, loadAccountDeviceId, readAccount } from '../main/account/store'
 import { readJsonFile } from '../main/json-file'
-import { parseSettingsFile } from '../main/settings-schema'
+import { parseSettingsFile, SettingsError } from '../main/settings-schema'
 import { nodeSystemReleaseForRun } from '../main/system-name'
 import { accountLine, login, logout } from './account'
 import { runAgentsCli } from './agents-cli'
@@ -43,7 +43,7 @@ import {
   type ControlClient,
   type DaemonStatus,
 } from './control'
-import { AlreadyRunning, SERVICE_ENV, startDaemon } from './daemon'
+import { AlreadyRunning, SERVICE_ENV, startDaemon, type RunningDaemon } from './daemon'
 import { endWithOutput } from './closed-output'
 import { markDebugRun, unmarkDebugRun } from './debug'
 import { changePort, directReport, showDirect } from './direct'
@@ -71,6 +71,7 @@ import { syncInitReport, syncStatusReport } from './sync-cli'
 import { guardStart } from './start-guard'
 import { terminalCommand } from './terminal'
 import { confirmDaemonRestart, type RestartGuardAction } from './restart-guard'
+import { formatDaemonStartLine, formatDaemonStopLine } from './run-output'
 import { resolveCliDaemonTarget, resolveServiceInstallTarget } from './runtime'
 import {
   inspectSystemdService,
@@ -1030,7 +1031,9 @@ async function proxyCli(socket: string, data: string, command: ProxyCliCommand):
     out(text)
     return 0
   } catch (error) {
-    if (error instanceof ControlError) throw new Failure(error.message)
+    if (error instanceof ControlError || error instanceof SettingsError) {
+      throw new Failure(error.message)
+    }
     throw error
   }
 }
@@ -1066,32 +1069,64 @@ async function run(
     openProcessLog({
       dir: logDir,
       name: 'daemon',
-      // A service's output goes to the journal or launchd's file; the log file has it already.
-      echo: process.stdout.isTTY === true,
+      // Warnings and errors go to stderr everywhere (terminal, journald, docker logs, launchd);
+      // ordinary info stays in the log file so service output is neither flooded nor duplicated.
+      echo: false,
+      stderrLevel: 'warn',
       prune: true,
     })
     logProcessFailures({ rejections: false })
-    const daemon = await startDaemon({
-      dataPath: data,
-      controlSocket: socket,
-      logDir,
-      version,
-      bundleDir: __dirname,
-      env: process.env,
-      debug: command.debug,
-    }).catch((error: unknown) => {
-      writeLog('error', 'daemon', `The daemon did not start: ${(error as Error)?.message ?? error}`)
-      throw error
-    })
+    let daemon: RunningDaemon
+    try {
+      daemon = await startDaemon({
+        dataPath: data,
+        controlSocket: socket,
+        logDir,
+        version,
+        bundleDir: __dirname,
+        env: process.env,
+        debug: command.debug,
+      })
+    } catch (error) {
+      const known =
+        error instanceof Failure ||
+        error instanceof AlreadyRunning ||
+        error instanceof DataFolderError ||
+        isDiskRefusal(error)
+      const detail = known ? (error as Error).message : ((error as Error)?.stack ?? String(error))
+      writeLog('error', 'daemon', `The daemon did not start: ${detail}`)
+      return 1
+    }
     started()
-    await new Promise<void>((resolve, reject) => {
-      const stop = (): void => {
-        void daemon.stop().then(resolve, reject)
-      }
-      process.on('SIGTERM', stop)
-      process.on('SIGINT', stop)
-      process.on('SIGHUP', stop)
-    })
+    out(formatDaemonStartLine(daemon.summary))
+    let exitReason: string
+    try {
+      exitReason = await new Promise<string>((resolve, reject) => {
+        let stopping = false
+        const onSignal = (signal: NodeJS.Signals): void => {
+          if (stopping) return
+          stopping = true
+          process.off('SIGTERM', onSignal)
+          process.off('SIGINT', onSignal)
+          process.off('SIGHUP', onSignal)
+          void daemon.stop().then(
+            () => resolve(`received ${signal}`),
+            (error: unknown) => reject(error),
+          )
+        }
+        process.on('SIGTERM', onSignal)
+        process.on('SIGINT', onSignal)
+        process.on('SIGHUP', onSignal)
+      })
+    } catch (error) {
+      writeLog(
+        'error',
+        'daemon',
+        `The daemon stopped with an error: ${(error as Error)?.stack ?? String(error)}`,
+      )
+      return 1
+    }
+    out(formatDaemonStopLine(exitReason))
     return 0
   }
 

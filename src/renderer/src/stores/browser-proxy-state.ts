@@ -4,6 +4,7 @@ import {
   appliesCustomProxyToBrowser,
   checkCustomProxyUrl,
   DEFAULT_BROWSER_PROXY,
+  normalizeCustomProxyUrl,
   type BrowserProxyMode,
   type BrowserProxySettings,
   type CustomProxyUrlIssue,
@@ -85,20 +86,21 @@ export function liveBrowserProxyIssue(
 ): CustomProxyUrlIssue | null {
   const showingCustom = displayedBrowserProxyMode(proxy, draft) === 'custom'
   if (!showingCustom) return null
+  const immediate = checkCustomProxyUrl(draft.url)
   return (
     draft.urlIssue ??
-    (checkCustomProxyUrl(draft.url) === 'socks-credentials' ? 'socks-credentials' : null)
+    (immediate === 'socks-credentials' || immediate === 'path-query-fragment' ? immediate : null)
   )
 }
 
-/** 更新 URL 输入框草稿：命中带账密 SOCKS 立即标错，否则清除已有的旧校验错误。 */
+/** Updates the URL input draft, immediately surfacing SOCKS-credentials and path/query/fragment issues. */
 export function updateBrowserProxyUrl(
   draft: BrowserProxyDraft,
   nextUrl: string,
 ): BrowserProxyDraft {
   const issue = checkCustomProxyUrl(nextUrl)
-  if (issue === 'socks-credentials') {
-    return { ...draft, url: nextUrl, urlIssue: 'socks-credentials' }
+  if (issue === 'socks-credentials' || issue === 'path-query-fragment') {
+    return { ...draft, url: nextUrl, urlIssue: issue }
   }
   return { ...draft, url: nextUrl, urlIssue: null }
 }
@@ -124,16 +126,17 @@ export function saveBrowserProxyDraft(
       nextSetting: null,
     }
   }
+  const normalizedUrl = normalizeCustomProxyUrl(trimmedUrl)
   const trimmedNoProxy = draft.noProxy.trim()
   const cleanDraft: BrowserProxyDraft = {
-    url: trimmedUrl,
+    url: normalizedUrl,
     noProxy: trimmedNoProxy,
     choosing: false,
     urlIssue: null,
   }
   if (
     current.mode === 'custom' &&
-    current.url === trimmedUrl &&
+    current.url === normalizedUrl &&
     current.noProxy === trimmedNoProxy
   ) {
     return { draft: cleanDraft, nextSetting: null }
@@ -142,7 +145,7 @@ export function saveBrowserProxyDraft(
     draft: cleanDraft,
     nextSetting: {
       mode: 'custom',
-      url: trimmedUrl,
+      url: normalizedUrl,
       noProxy: trimmedNoProxy,
     },
   }
@@ -189,6 +192,7 @@ export type BrowserProxyStatusNotice =
   | { kind: 'follow-system' }
   | { kind: 'direct' }
   | { kind: 'custom-socks-credentials' }
+  | { kind: 'custom-path-query-fragment' }
   | { kind: 'custom-invalid' }
   | { kind: 'custom-draft' }
   | { kind: 'custom-active' }
@@ -212,6 +216,7 @@ export function browserProxyStatusNotice(
   if (shown === 'direct') return { kind: 'direct' }
   const issue = liveBrowserProxyIssue(browserProxy, draft)
   if (issue === 'socks-credentials') return { kind: 'custom-socks-credentials' }
+  if (issue === 'path-query-fragment') return { kind: 'custom-path-query-fragment' }
   if (issue === 'invalid') return { kind: 'custom-invalid' }
   if (browserProxy.mode !== 'custom') return { kind: 'custom-draft' }
   return { kind: 'custom-active' }

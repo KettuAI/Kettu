@@ -74,11 +74,13 @@ export function BrowserProxyRow({ label }: { label: ReactNode }) {
   const customNoteKey =
     notice.kind === 'custom-socks-credentials'
       ? 'browser.proxy.socksCredentials'
-      : notice.kind === 'custom-invalid'
-        ? 'browser.proxy.invalid'
-        : notice.kind === 'custom-draft'
-          ? 'browser.proxy.draftNote'
-          : 'browser.proxy.customActiveNote'
+      : notice.kind === 'custom-path-query-fragment'
+        ? 'browser.proxy.pathQueryFragment'
+        : notice.kind === 'custom-invalid'
+          ? 'browser.proxy.invalid'
+          : notice.kind === 'custom-draft'
+            ? 'browser.proxy.draftNote'
+            : 'browser.proxy.customActiveNote'
 
   return (
     <>
