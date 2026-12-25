@@ -1232,6 +1232,10 @@ export interface ConfigOption {
     canonicalId?: string
     /** Upstream model family id (e.g. `mimo-flash-free`) when reported. */
     family?: string
+    /** Its context window in tokens, for a model of the gateway the agent's configuration names. */
+    contextWindow?: number
+    /** That gateway began to list it within the last week. */
+    isNew?: true
   }[]
   idleOnly?: boolean // can change only while no turn runs
   /** A boolean's inherited value; null until the agent has resolved its settings. */

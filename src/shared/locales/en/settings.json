@@ -2557,6 +2557,13 @@
       "body": "It shares its sign-in with the Antigravity app and CLI; all three will be signed out.",
       "confirm": "Sign out"
     },
+    "gateway": {
+      "title": "Custom model gateway",
+      "unlisted": "The gateway has not listed its models yet, so the menu shows the ones {{agent}} brings.",
+      "fromFile": "The address and key come from {{file}}.",
+      "fromFileUntouched": "The address and key come from {{file}}, which Kettu leaves as it is.",
+      "fromEnvironment": "The address and key come from environment variables."
+    },
     "modelProviders": {
       "models_one": "{{count}} model",
       "models_other": "{{count}} models",

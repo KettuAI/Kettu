@@ -12,26 +12,19 @@ import {
   applyProviderModelsBatchSet,
 } from '@shared/provider-mutation-queue'
 import { providerNewModels, seriesSuccessor } from '@shared/provider-new-models'
-import {
-  PROVIDER_NEW_MODELS,
-  type ModelProvider,
-  type ProviderModel,
-  type ProviderPreset,
-} from '@shared/providers'
+import type { ModelProvider, ProviderModel, ProviderPreset } from '@shared/providers'
 import { Icon } from '@renderer/components/affect/app-shell'
 import { useRefresh } from '@renderer/components/refresh'
 import { RefreshIcon } from '@renderer/components/refresh-icon'
-import { mediumAgo } from '@renderer/lib/format'
 import { errorMessage } from '@renderer/lib/host'
-import { useNow } from '@renderer/lib/use-now'
 import type { ProvidersScopeActions } from '@renderer/stores/providers'
-import { SetButton, SettingSelect } from '../controls'
+import { SetButton } from '../controls'
 import { enabledModelsCount } from './helpers'
 import { ModelDialog, type ModelDialogTarget } from './model-dialog'
 import { ModelFactsMenu } from './model-facts-menu'
 import { ModelMakerPicker } from './model-maker-picker'
-
-const JUST_NOW_MS = 60_000
+import { useModelsReadLabel } from './models-read-label'
+import { NewModelsRow } from './new-models-row'
 
 /** `model` as the preset or the provider describes it, without the user's edits. */
 function unedited(model: ProviderModel, preset: ProviderPreset | null): ProviderModel {
@@ -88,35 +81,6 @@ function GoneRow({
   )
 }
 
-function NewModelsRow({
-  provider,
-  onChange,
-}: {
-  provider: ModelProvider
-  onChange: (policy: (typeof PROVIDER_NEW_MODELS)[number]) => void
-}) {
-  const { t } = useTranslation('settings')
-  const policy = providerNewModels(provider)
-  return (
-    <div className="kmp-models__foot">
-      <span>
-        {t('providers.newModels.title')}
-        <small>{t(`providers.newModels.${policy}Hint`)}</small>
-      </span>
-      <SettingSelect
-        label={t('providers.newModels.title')}
-        value={policy}
-        className="w-auto"
-        options={PROVIDER_NEW_MODELS.map((value) => ({
-          value,
-          label: t(`providers.newModels.${value}`),
-        }))}
-        onChange={onChange}
-      />
-    </div>
-  )
-}
-
 export function ProviderModelsSection({
   provider,
   preset,
@@ -131,8 +95,8 @@ export function ProviderModelsSection({
   onError: (message: string | null) => void
 }) {
   const { t } = useTranslation('settings')
-  const now = useNow()
   const { run, phase } = useRefresh()
+  const updated = useModelsReadLabel(provider.modelsCheckedAt ?? null, phase)
   const [dialogOpen, setDialogOpen] = useState(false)
   const [target, setTarget] = useState<ModelDialogTarget>({ model: null })
 
@@ -150,16 +114,6 @@ export function ProviderModelsSection({
     setTarget(next)
     setDialogOpen(true)
   }
-
-  const checkedAt = provider.modelsCheckedAt ?? null
-  const updated =
-    phase === 'turning'
-      ? t('providers.models.updating')
-      : checkedAt === null
-        ? t('providers.models.update')
-        : now - checkedAt < JUST_NOW_MS
-          ? t('providers.models.updatedNow')
-          : t('providers.models.updatedAgo', { ago: mediumAgo(checkedAt, now) })
 
   return (
     <section className="kmp-sec" aria-label={t('providers.detail.models.group')}>
@@ -221,7 +175,7 @@ export function ProviderModelsSection({
           />
           {provider.models.length > 0 && (
             <NewModelsRow
-              provider={provider}
+              policy={providerNewModels(provider)}
               onChange={(newModels) => guard(actions.updateProvider(provider.id, { newModels }))}
             />
           )}

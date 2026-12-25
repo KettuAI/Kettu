@@ -28,6 +28,7 @@ import type {
   ToolAutoReview,
   UserContent,
 } from '@shared/thread'
+import type { GatewayModelList } from './agent-gateway/listing'
 import type { Shell } from './command-safety'
 import type { AgySuggestMode, CodexSuggestMode } from './next-message'
 import type { MarkerSuggestStatus } from './next-message-marker'
@@ -188,6 +189,8 @@ export interface ConnectionHooks {
   codexCredits?(state: 'available' | 'unavailable', observedAt: number): void
   /** The providers an agent that signs in to each one itself lists models from (Pi). */
   modelProviders?(providers: ModelProvider[]): void
+  /** The models of the gateway the agent's own configuration names; null leaves the agent's own. */
+  gatewayModels?(): Promise<GatewayModelList | null>
   /**
    * The sign-in method an answer shows, for an agent that names it only that way, such as Google
    * Antigravity by its plan; null when the answer shows none.
