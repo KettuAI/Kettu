@@ -276,7 +276,10 @@ export interface SessionMcp {
     connection: AgentConnection,
     suggests: ServiceSuggestMode,
     plan?: boolean,
+    bridge?: boolean,
   ): McpServer[]
+  /** Whether the local stdio MCP bridge helper binary is available on this host. */
+  hasBridge?(): boolean
   /**
    * Resolves the session's upfront direct MCP tool names (e.g. for Pi deferred-exposure sync
    * with `#4435` empty-memory deferring). Optional for tests and non-deferred hosts.

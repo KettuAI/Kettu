@@ -687,6 +687,16 @@ export class DualAcpConnection implements AgentConnection {
     this.delegate?.reopen(sessionId)
   }
 
+  get kettuMcpDisabled(): boolean {
+    return this.delegate?.kettuMcpDisabled === true
+  }
+
+  refreshKettuMcpDisabled(): Promise<boolean> {
+    return this.delegate?.refreshKettuMcpDisabled
+      ? this.delegate.refreshKettuMcpDisabled()
+      : Promise.resolve(this.kettuMcpDisabled)
+  }
+
   rootOf(id: string): string {
     return this.delegate ? this.delegate.rootOf(id) : id
   }
