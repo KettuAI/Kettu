@@ -43,6 +43,13 @@ export function switchHost(choice: string | null, connecting: boolean): void {
     ) {
       effectiveConnecting = true
       void window.kettu.hosts.wakeWsl(choice)
+    } else if (
+      target?.ssh?.startup === 'on_demand' &&
+      target.connection.state === 'offline' &&
+      target.connection.sshPaused === 'idle'
+    ) {
+      effectiveConnecting = true
+      void window.kettu.hosts.reconnect(choice)
     }
   }
   if (
