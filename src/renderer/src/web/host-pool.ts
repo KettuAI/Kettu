@@ -334,6 +334,7 @@ export class HostPool {
     chooseKeyFile: () => refused('use SSH'),
     updateSsh: () => refused('use SSH'),
     changeSsh: () => refused('use SSH'),
+    setSshStartup: () => refused('use SSH'),
     uninstall: () => refused('use SSH'),
     wslDistros: () => refused('use WSL'),
     addWsl: () => refused('use WSL'),

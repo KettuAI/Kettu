@@ -143,6 +143,7 @@ import {
   effectiveClaudeEnv,
   hasClaudeAuthToken,
   hasCustomClaudeBaseUrl,
+  listGatewayModels,
   mapAccount,
   mapAuthStatus,
   mapContextUsage,
@@ -1942,13 +1943,14 @@ export class ClaudeConnection implements AgentConnection {
         effectiveEntrypointEnv[key] = value
       }
     }
+    const effectiveSettings = { ...settings.values, env: effectiveEntrypointEnv }
     applyEntrypoint(env as Env, cliPlatform, {
-      customEndpoint: usesCustomClaudeEndpoint(
-        env as Env,
-        { ...settings.values, env: effectiveEntrypointEnv },
-        cliPlatform,
-      ),
+      customEndpoint: usesCustomClaudeEndpoint(env as Env, effectiveSettings, cliPlatform),
     })
+    // Kettu reads the models of its own providers itself, and a bare session shows no list.
+    if (!options.providerLaunch && !bare) {
+      listGatewayModels(env as Env, effectiveSettings, cliPlatform)
+    }
     // Written last, so nothing that could still fail leaves them behind.
     const launchFiles: string[] = []
     let settingsFile: string | null = null

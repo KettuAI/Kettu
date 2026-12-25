@@ -100,6 +100,29 @@ export function markRewriteFrom(
   }
 }
 
+/**
+ * Drops positions and dirty marks of entries removed by `thread.truncate` and marks the next
+ * checkpoint to cut from the truncated position so re-added entries never conflict with old rows.
+ */
+export function trackTruncate(
+  live: {
+    thread: Pick<ThreadState, 'byId'>
+    positions: Map<string, number>
+    cutAt: number | null
+    dirty: Set<string>
+  },
+  entryId: string,
+): void {
+  const pos = live.positions.get(entryId)
+  const at = pos ?? 0
+  for (const [id, itemPos] of [...live.positions]) {
+    if (itemPos < at || id in live.thread.byId) continue
+    live.positions.delete(id)
+    live.dirty.delete(id)
+  }
+  if (pos !== undefined) markRewriteFrom(live, pos)
+}
+
 /** Strips legacy `<kettu-bot-context>` preambles from user entries, keeping the input array when unchanged. */
 /** Strips legacy `<kettu-bot-context>` preambles and any stray reply-tail suggestion markers. */
 function sanitizeEntry(entry: ThreadEntry): ThreadEntry {

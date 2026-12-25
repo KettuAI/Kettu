@@ -4,6 +4,7 @@
 
 import {
   Mark,
+  mergeAttributes,
   Node,
   type AnyExtension,
   type JSONContent,
@@ -12,7 +13,7 @@ import {
 import type { DOMOutputSpec, Node as PMNode } from '@tiptap/pm/model'
 import { NodeSelection, Plugin } from '@tiptap/pm/state'
 import { Image, type ImageOptions } from '@tiptap/extension-image'
-import { TaskItem, TaskList } from '@tiptap/extension-list'
+import { TaskItem, TaskList, type TaskItemOptions } from '@tiptap/extension-list'
 import { BlockMath, InlineMath } from '@tiptap/extension-mathematics'
 import { TableKit } from '@tiptap/extension-table'
 import { StarterKit } from '@tiptap/starter-kit'
@@ -947,6 +948,82 @@ const DocumentImage = Image.extend<ImageOptions & { nodeView: NodeViewRenderer |
   },
 })
 
+interface DocumentTaskItemOptions extends TaskItemOptions {
+  readOnly: boolean
+}
+
+/**
+ * Task list item whose checkbox becomes non-interactive (`disabled`, non-focusable) whenever the
+ * document is read-only while preserving its native checkbox role, checked state, and label for
+ * assistive technology.
+ */
+const DocumentTaskItem = TaskItem.extend<DocumentTaskItemOptions>({
+  addOptions() {
+    const parent = this.parent?.()
+    return {
+      nested: true,
+      HTMLAttributes: {},
+      taskListTypeName: 'taskList',
+      ...parent,
+      readOnly: false,
+    }
+  },
+  renderHTML({ node, HTMLAttributes }) {
+    return [
+      'li',
+      mergeAttributes(this.options.HTMLAttributes, HTMLAttributes, { 'data-type': this.name }),
+      [
+        'label',
+        [
+          'input',
+          {
+            type: 'checkbox',
+            checked: node.attrs.checked ? 'checked' : null,
+            ...(this.options.readOnly ? { disabled: 'disabled', tabindex: '-1' } : {}),
+          },
+        ],
+        ['span'],
+      ],
+      ['div', 0],
+    ]
+  },
+  addNodeView() {
+    const parentView = this.parent?.()
+    if (!parentView) return null
+    return (props) => {
+      const view = parentView(props)
+      const checkbox = view.dom.querySelector<HTMLInputElement>('input[type="checkbox"]')
+      if (!checkbox) return view
+      const syncReadOnly = () => {
+        const isReadOnly =
+          this.options.readOnly || (!props.editor.isEditable && !this.options.onReadOnlyChecked)
+        checkbox.disabled = isReadOnly
+        if (isReadOnly) checkbox.tabIndex = -1
+        else checkbox.removeAttribute('tabindex')
+      }
+      syncReadOnly()
+      const onUpdate = () => syncReadOnly()
+      props.editor.on('update', onUpdate)
+      const parentUpdate = view.update
+      const parentDestroy = view.destroy
+      return {
+        ...view,
+        update: (updatedNode, decorations, innerDecorations) => {
+          const kept = parentUpdate
+            ? parentUpdate(updatedNode, decorations, innerDecorations)
+            : true
+          if (kept) syncReadOnly()
+          return kept
+        },
+        destroy: () => {
+          props.editor.off('update', onUpdate)
+          parentDestroy?.()
+        },
+      }
+    }
+  },
+})
+
 /** What the editor adds to how nodes draw and answer clicks; the Markdown never sees it. */
 export interface DocumentViews {
   heads?: CalloutOptions['heads']
@@ -962,6 +1039,8 @@ export interface DocumentViews {
   imageNodeView?: NodeViewRenderer
   /** Treats Markdown images as inline nodes (used by read-only file previews so inline, linked, list, and table images render natively). */
   inlineImages?: boolean
+  /** Renders task-list checkboxes as read-only (`disabled`, non-focusable) in static/read-only views. */
+  readOnlyTaskItems?: boolean
 }
 
 /** Every extension the document's schema is made of, with their Markdown. */
@@ -973,6 +1052,7 @@ export function documentExtensions({
   diagramNodeView,
   imageNodeView,
   inlineImages = false,
+  readOnlyTaskItems = false,
 }: DocumentViews = {}): AnyExtension[] {
   return [
     (inlineImages ? InlineImageDocumentStarterKit : DocumentStarterKit).configure({
@@ -989,9 +1069,9 @@ export function documentExtensions({
       },
       heading: { levels: [1, 2, 3, 4, 5, 6] },
     }),
-    TableKit.configure({ table: { resizable: false } }),
+    TableKit.configure({ table: { resizable: false, renderWrapper: true } }),
     TaskList,
-    TaskItem.configure({ nested: true }),
+    DocumentTaskItem.configure({ nested: true, readOnly: readOnlyTaskItems }),
     DocumentImage.configure({
       inline: inlineImages,
       allowBase64: false,

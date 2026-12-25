@@ -44,15 +44,21 @@ export const MAX_IDENTITY_FILE = 1024
 /** The longest WSL distribution name kept. */
 export const MAX_WSL_DISTRO = 255
 
-/** When Kettu automatically wakes and connects a local WSL 2 distribution on Windows. */
-export type WslStartupMode = 'on_launch' | 'on_demand' | 'manual'
+/** When Kettu automatically connects a host (local WSL 2 or SSH). */
+export type HostStartupMode = 'on_launch' | 'on_demand' | 'manual'
 
-const WSL_STARTUP_MODES: readonly string[] = ['on_launch', 'on_demand', 'manual']
+/** When Kettu automatically wakes and connects a local WSL 2 distribution on Windows. */
+export type WslStartupMode = HostStartupMode
+
+const HOST_STARTUP_MODES: readonly string[] = ['on_launch', 'on_demand', 'manual']
+
+/** Whether `value` is a valid host startup mode. */
+export function isHostStartupMode(value: unknown): value is HostStartupMode {
+  return typeof value === 'string' && HOST_STARTUP_MODES.includes(value)
+}
 
 /** Whether `value` is a valid WSL startup mode. */
-export function isWslStartupMode(value: unknown): value is WslStartupMode {
-  return typeof value === 'string' && WSL_STARTUP_MODES.includes(value)
-}
+export const isWslStartupMode = isHostStartupMode
 
 /** How a local WSL 2 host on Windows is reached, and its lifecycle policy. */
 export interface WslRoute {
@@ -99,6 +105,14 @@ export type WslPauseReason = 'idle' | 'disconnected' | 'stopped_externally'
 const WSL_PAUSE_REASONS: readonly string[] = ['idle', 'disconnected', 'stopped_externally']
 
 /**
+ * Why an SSH host is intentionally in standby instead of retrying automatically:
+ * - `'idle'`: configured as `on_demand` or `manual` and waiting for explicit or on-demand connect
+ */
+export type SshPauseReason = 'idle'
+
+const SSH_PAUSE_REASONS: readonly string[] = ['idle']
+
+/**
  * How ssh reaches a machine: the address the user typed or the alias their SSH config names,
  * and, for an address typed by hand, the SSH server's port and the key file ssh is to use alone.
  */
@@ -114,6 +128,15 @@ export interface SshAddress {
 export interface SshRoute extends SshAddress {
   /** On that machine's loopback alone. */
   port: number
+  /** When Kettu automatically connects this SSH host; omitted means `'on_launch'`. */
+  startup?: HostStartupMode
+}
+
+/** Effective startup policy of an SSH host (defaults to `'on_launch'` when omitted). */
+export function sshStartupMode(
+  route: Pick<SshRoute, 'startup'> | null | undefined,
+): HostStartupMode {
+  return route?.startup ?? 'on_launch'
 }
 
 /** The most machines Add host lists from the user's SSH config. */
@@ -305,6 +328,7 @@ export type HostConnection =
       state: 'offline'
       relay?: RelayProblem
       wslPaused?: WslPauseReason
+      sshPaused?: SshPauseReason
       disconnected?: true
       retrying?: true
     }
@@ -529,6 +553,8 @@ export type SshManageAction =
   | { kind: 'uninstall'; data: boolean }
   /** Tries it at once, not waiting for the next try; settles once the try did. */
   | { kind: 'reconnect' }
+  /** Changes when Kettu automatically connects this SSH host. */
+  | { kind: 'startup'; startup: HostStartupMode }
 
 /** Why an action on a host added over SSH did not happen. */
 export type SshManageFailure =
@@ -586,9 +612,10 @@ export function parseSshManageResult(value: unknown): SshManageResult | null {
 /** An action as it crosses a process, its address checked, or null when it is not one. */
 export function parseSshManageAction(value: unknown): SshManageAction | null {
   if (typeof value !== 'object' || value === null) return null
-  const { kind, address, data } = value as Record<string, unknown>
+  const { kind, address, data, startup } = value as Record<string, unknown>
   if (kind === 'update' || kind === 'reconnect') return { kind }
   if (kind === 'uninstall') return typeof data === 'boolean' ? { kind, data } : null
+  if (kind === 'startup') return isHostStartupMode(startup) ? { kind, startup } : null
   if (kind !== 'address') return null
   const parsed = parseSshAddress(address)
   return parsed ? { kind, address: parsed } : null
@@ -998,10 +1025,11 @@ function keptSshAddress(value: object): SshAddress | null {
 
 function parseSshRoute(value: unknown): SshRoute | null {
   if (typeof value !== 'object' || value === null) return null
-  const { target, port } = value as Record<string, unknown>
+  const { target, port, startup } = value as Record<string, unknown>
   const address = keptSshAddress(value)
   if (address === null || address.target !== target || !isPort(port)) return null
-  return { ...address, port }
+  if (startup !== undefined && !isHostStartupMode(startup)) return null
+  return { ...address, port, ...(startup !== undefined ? { startup } : {}) }
 }
 
 /** A WSL distribution name as selected or persisted: non-empty, no leading `-`, no control chars. */
@@ -1123,6 +1151,7 @@ function parseConnection(value: unknown): HostConnection | null {
     terminal,
     features,
     wslPaused,
+    sshPaused,
     disconnected,
     retrying,
     rtt,
@@ -1133,10 +1162,14 @@ function parseConnection(value: unknown): HostConnection | null {
     const paused = WSL_PAUSE_REASONS.includes(wslPaused as string)
       ? (wslPaused as WslPauseReason)
       : undefined
+    const sshPause = SSH_PAUSE_REASONS.includes(sshPaused as string)
+      ? (sshPaused as SshPauseReason)
+      : undefined
     return {
       state,
       ...(RELAY_PROBLEMS.includes(relay as string) ? { relay: relay as RelayProblem } : {}),
       ...(paused ? { wslPaused: paused } : {}),
+      ...(sshPause ? { sshPaused: sshPause } : {}),
       ...(disconnected === true ? { disconnected } : {}),
       ...(retrying === true ? { retrying } : {}),
     }

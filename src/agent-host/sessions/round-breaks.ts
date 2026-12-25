@@ -8,7 +8,7 @@ import type { Patch, ThreadEntry, ThreadState } from '@shared/thread'
 import { agentEntryBefore } from '../artifacts/entries'
 import { t } from '../i18n'
 import type { MapperEffect, MapperOutput } from '../session-updates'
-import type { Live, Turn } from './live'
+import { resetWaitSegment, type Live, type Turn } from './live'
 
 /** How soon after a turn the agent goes on for work that ended while the turn still ran. */
 const GOES_ON_MS = 5_000
@@ -109,10 +109,7 @@ export class RoundBreaks {
     const open = !tail.ended && !tail.marked
     if (open && turn?.hadOutput && !live.replaying) {
       patches.push(segmentEnd(live, turn, this.deps.nextId(live), now))
-      turn.segmentStartedAt = now
-      turn.settledByWait = false
-      turn.waitingTurnEndId = null
-      turn.hadOutput = false
+      resetWaitSegment(turn, now, { spontaneous: true })
     } else if (open && live.replaying && !background) {
       // History does not say how long the reply took.
       patches.push({

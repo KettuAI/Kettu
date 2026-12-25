@@ -24,6 +24,7 @@ import {
   computeScrollOffsets,
   findNextChangeFromScroll,
   maxDiffLineDisplayWidth,
+  scrollLeftForHorizontalSpan,
   scrollTopForChange,
   scrollTopForSegmentLine,
   scrollTopForSideLine,
@@ -201,6 +202,44 @@ function clientXAtCol(codeEl: HTMLElement, col: number): number | null {
     return range.getBoundingClientRect().right
   }
   return null
+}
+
+/** Measures the viewport `[left, right]` X bounds of UTF-16 span `[startCol, endCol)` in `codeEl`. */
+function measureCodeSpanClientX(
+  codeEl: HTMLElement,
+  startCol: number,
+  endCol: number,
+): [left: number, right: number] | null {
+  if (endCol <= startCol) return null
+  const walker = document.createTreeWalker(codeEl, NodeFilter.SHOW_TEXT)
+  let seen = 0
+  let startNode: Text | null = null
+  let startOffset = 0
+  let endNode: Text | null = null
+  let endOffset = 0
+  for (let node = walker.nextNode() as Text | null; node; node = walker.nextNode() as Text | null) {
+    const len = node.data.length
+    if (startNode === null && startCol <= seen + len) {
+      startNode = node
+      startOffset = Math.max(0, Math.min(len, startCol - seen))
+    }
+    if (endNode === null && endCol <= seen + len) {
+      endNode = node
+      endOffset = Math.max(0, Math.min(len, endCol - seen))
+      break
+    }
+    seen += len
+  }
+  if (startNode && endNode) {
+    const range = document.createRange()
+    range.setStart(startNode, startOffset)
+    range.setEnd(endNode, endOffset)
+    const rect = range.getBoundingClientRect()
+    if (rect.right > rect.left) return [rect.left, rect.right]
+  }
+  const left = clientXAtCol(codeEl, startCol)
+  const right = clientXAtCol(codeEl, endCol)
+  return left !== null && right !== null && right > left ? [left, right] : null
 }
 
 /** Resolves a viewport X coordinate to an exact UTF-16 column inside a mounted `.ksd__code`. */
@@ -509,6 +548,8 @@ function SplitDiffImpl({
     [findQuery, layout, newLines, oldLines],
   )
   const findResultRef = useRef(findResult)
+  const activeMatchIndexRef = useRef(activeMatchIndex)
+  const pendingFindMatchRef = useRef<{ match: SplitFindMatch; waitingFold: boolean } | null>(null)
 
   // Keep latest values in refs inside layout effects so imperative scroll/wheel handlers read
   // fresh state without mutating refs during render.
@@ -526,7 +567,16 @@ function SplitDiffImpl({
     metricsRef.current = metrics
     maxScrollXRef.current = maxScrollX
     findResultRef.current = findResult
+    activeMatchIndexRef.current = activeMatchIndex
   })
+
+  const applyScrollX = useCallback((next: number) => {
+    const clamped = Math.max(0, Math.min(maxScrollXRef.current, next))
+    if (clamped === scrollXRef.current) return
+    scrollXRef.current = clamped
+    stickyRef.current?.style.setProperty('--ksd-sx', `${-clamped}px`)
+    if (xbarRef.current) xbarRef.current.scrollLeft = clamped
+  }, [])
 
   const paintActions = useCallback((offsetLeft: number, offsetRight: number) => {
     paintSplitGutterActions(
@@ -693,14 +743,13 @@ function SplitDiffImpl({
       const next = Math.max(0, Math.min(limit, scrollXRef.current + dx))
       if (next !== scrollXRef.current) {
         event.preventDefault()
-        scrollXRef.current = next
-        stickyRef.current?.style.setProperty('--ksd-sx', `${-next}px`)
-        if (xbarRef.current) xbarRef.current.scrollLeft = next
+        pendingFindMatchRef.current = null
+        applyScrollX(next)
       }
     }
     viewport.addEventListener('wheel', onWheel, { passive: false })
     return () => viewport.removeEventListener('wheel', onWheel)
-  }, [scrollerRef])
+  }, [applyScrollX, scrollerRef])
 
   const emitTextSelection = useCallback((next: SplitTextSelection | null) => {
     if (sameSplitSelection(textSelectionRef.current, next)) return
@@ -911,34 +960,65 @@ function SplitDiffImpl({
     })
   }, [])
 
+  const scrollMatchHorizontally = useCallback(
+    (match: SplitFindMatch): boolean => {
+      const pane = match.side === 'left' ? leftPaneRef.current : rightPaneRef.current
+      if (!pane) return false
+      const lineIndex = match.side === 'left' ? match.oldIndex : match.newIndex
+      const row = pane.querySelector<HTMLElement>(`.ksd__row[data-line-index="${lineIndex}"]`)
+      if (!row) return false
+      const limit = maxScrollXRef.current
+      if (limit <= 0) return true
+      const paneRect = pane.getBoundingClientRect()
+      if (paneRect.width <= 0) return true
+
+      let bounds: [number, number] | null = null
+      if (match.index === activeMatchIndexRef.current) {
+        const marks = row.querySelectorAll<HTMLElement>('.ksd__find--cur')
+        if (marks.length > 0) {
+          let minLeft = Infinity
+          let maxRight = -Infinity
+          for (const mark of marks) {
+            const rect = mark.getBoundingClientRect()
+            if (rect.width <= 0 && rect.height <= 0) continue
+            if (rect.left < minLeft) minLeft = rect.left
+            if (rect.right > maxRight) maxRight = rect.right
+          }
+          if (Number.isFinite(minLeft) && Number.isFinite(maxRight) && maxRight > minLeft) {
+            bounds = [minLeft, maxRight]
+          }
+        }
+      }
+      if (!bounds) {
+        const codeEl = row.querySelector<HTMLElement>('.ksd__code')
+        if (codeEl) bounds = measureCodeSpanClientX(codeEl, match.start, match.end)
+      }
+      if (!bounds) return true
+
+      const curX = scrollXRef.current
+      const nextX = scrollLeftForHorizontalSpan(
+        curX,
+        limit,
+        paneRect.width,
+        bounds[0] - paneRect.left + curX,
+        bounds[1] - paneRect.left + curX,
+      )
+      applyScrollX(nextX)
+      return true
+    },
+    [applyScrollX],
+  )
+
   const scrollToMatch = useCallback(
     (match: SplitFindMatch) => {
       const viewport = scrollerRef.current
       if (!viewport) return
       if (match.foldKey) {
+        pendingFindMatchRef.current = { match, waitingFold: true }
         expandFold(match.foldKey)
-        requestAnimationFrame(() => {
-          const curLayout = layoutRef.current
-          const segIdx = curLayout.segments.findIndex(
-            (seg) =>
-              seg.kind === 'same' &&
-              match.newIndex >= seg.newIndex &&
-              match.newIndex < seg.newIndex + seg.count,
-          )
-          if (segIdx < 0) return
-          const seg = curLayout.segments[segIdx]!
-          const lineOff = seg.kind === 'same' ? match.newIndex - seg.newIndex : 0
-          const target = scrollTopForSegmentLine(
-            curLayout,
-            segIdx,
-            lineOff,
-            viewportHeightRef.current,
-          )
-          viewport.scrollTop = target
-          paintScroll(target, true)
-        })
         return
       }
+      pendingFindMatchRef.current = { match, waitingFold: false }
       const target = scrollTopForSegmentLine(
         layoutRef.current,
         match.segIndex,
@@ -947,15 +1027,56 @@ function SplitDiffImpl({
       )
       viewport.scrollTop = target
       paintScroll(target, true)
+      if (scrollMatchHorizontally(match)) {
+        pendingFindMatchRef.current = null
+      }
     },
-    [expandFold, paintScroll, scrollerRef],
+    [expandFold, paintScroll, scrollMatchHorizontally, scrollerRef],
   )
+
+  // Complete deferred vertical (after fold expansion) and horizontal scroll once the virtualized
+  // target row has mounted into its pane.
+  useLayoutEffect(() => {
+    const pending = pendingFindMatchRef.current
+    if (!pending) return
+    const { match } = pending
+    if (pending.waitingFold) {
+      const curLayout = layoutRef.current
+      const segIdx = curLayout.segments.findIndex(
+        (seg) =>
+          seg.kind === 'same' &&
+          match.newIndex >= seg.newIndex &&
+          match.newIndex < seg.newIndex + seg.count,
+      )
+      if (segIdx < 0) return
+      const viewport = scrollerRef.current
+      if (!viewport) return
+      const seg = curLayout.segments[segIdx]!
+      const lineOff = seg.kind === 'same' ? match.newIndex - seg.newIndex : 0
+      const target = scrollTopForSegmentLine(curLayout, segIdx, lineOff, viewportHeightRef.current)
+      pending.waitingFold = false
+      viewport.scrollTop = target
+      paintScroll(target, true)
+    }
+    if (scrollMatchHorizontally(match)) {
+      pendingFindMatchRef.current = null
+    }
+  }, [
+    layout,
+    windowOffsets,
+    expandedFolds,
+    activeMatchIndex,
+    paintScroll,
+    scrollMatchHorizontally,
+    scrollerRef,
+  ])
 
   const prevQueryRef = useRef('')
   useEffect(() => {
     const total = findResult?.matches.length ?? 0
     const capped = findResult?.capped ?? false
     onFindSummary({ total, capped })
+    if (findQuery.length === 0) pendingFindMatchRef.current = null
     if (findQuery !== prevQueryRef.current) {
       prevQueryRef.current = findQuery
       const first = findResult?.matches[0]
@@ -1587,6 +1708,7 @@ function SplitDiffImpl({
           style={{ top: item.y }}
           data-split-row=""
           data-line={item.lineNumber}
+          data-line-index={item.lineIndex}
           data-line-type={lineType}
           data-change={item.changeKind ?? undefined}
           data-selected-line={rowSelected ? '' : undefined}
@@ -1795,6 +1917,7 @@ function SplitDiffImpl({
           className="ksd__xbar"
           onScroll={(event) => {
             const next = Math.max(0, Math.min(maxScrollX, event.currentTarget.scrollLeft))
+            if (next !== scrollXRef.current) pendingFindMatchRef.current = null
             scrollXRef.current = next
             stickyRef.current?.style.setProperty('--ksd-sx', `${-next}px`)
           }}

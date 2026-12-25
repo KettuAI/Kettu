@@ -1833,7 +1833,7 @@ export class FilesService {
           const currentInfo = await this.entryStat(real, source)
           const there = await lstat(destination).catch((error: unknown) => {
             if (isGone(error)) return null
-            throw error
+            throw this.nameTooLongError(error)
           })
           // Only a change of case finds the entry itself there; another name of a hard link does not.
           const itself =
@@ -1848,7 +1848,7 @@ export class FilesService {
       )
     } catch (error) {
       await this.removeEmptyFolders(created)
-      throw error
+      throw this.nameTooLongError(error)
     }
   }
 
@@ -2005,7 +2005,7 @@ export class FilesService {
               const done = moved[i]!
               await rename(done.to, done.from).catch(() => {})
             }
-            throw error
+            throw this.nameTooLongError(error)
           }
           return moved.map((m) => m.target)
         },
@@ -2883,7 +2883,7 @@ export class FilesService {
         resolved = await realpath(next)
       } catch (error) {
         if (isGone(error)) return
-        throw error
+        throw this.nameTooLongError(error)
       }
       if (!this.within(top, resolved)) {
         throw invalidParams(t('files.outsideProject', { path: relative }))
@@ -2972,7 +2972,7 @@ export class FilesService {
       return { dir: real, created }
     } catch (error) {
       await this.removeEmptyFolders(created)
-      throw error
+      throw this.nameTooLongError(error)
     }
   }
 
@@ -3015,6 +3015,13 @@ export class FilesService {
   private taken(error: unknown, relative: string): Error {
     if ((error as NodeJS.ErrnoException | undefined)?.code === 'EEXIST') {
       return new HostError('conflict', t('files.alreadyExists', { path: relative }))
+    }
+    return this.nameTooLongError(error)
+  }
+
+  private nameTooLongError(error: unknown): Error {
+    if ((error as NodeJS.ErrnoException | undefined)?.code === 'ENAMETOOLONG') {
+      return invalidParams(t('files.nameTooLong'), { reason: 'name_too_long' })
     }
     return error instanceof Error ? error : new Error(String(error))
   }
@@ -3158,6 +3165,6 @@ export class FilesService {
     if (code === 'EISDIR') {
       return invalidParams(t('files.notFile', { path: subject }), { reason: 'is_directory' })
     }
-    return error instanceof Error ? error : new Error(String(error))
+    return this.nameTooLongError(error)
   }
 }

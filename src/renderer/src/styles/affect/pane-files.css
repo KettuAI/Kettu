@@ -957,7 +957,32 @@
   min-width: 0;
   min-height: 0;
   height: 100%;
+  /* Keep editor overlays (such as CodeMirror's find panel) inside the stage stacking context so
+     they never paint over or intercept clicks on the sibling file list rail/drawer. */
+  isolation: isolate;
   background: var(--bg-surface);
+}
+/* Compact CodeMirror's search bar in narrow editor panes so input, prev, next, and close stay usable
+   without overflowing or squeezing out the editor. */
+@container cm-search-panel (inline-size < 340px) {
+  .kp-doc [data-code-editor] .cm-panel.cm-search input[name='search'] {
+    order: -2;
+    flex: 1 1 calc(100% - 36px);
+  }
+}
+@container cm-search-panel (inline-size < 240px) {
+  .kp-doc [data-code-editor] .cm-panel.cm-search {
+    gap: 4px;
+    padding: 4px 6px;
+  }
+  .kp-doc [data-code-editor] .cm-panel.cm-search button[name='select'],
+  .kp-doc [data-code-editor] .cm-panel.cm-search label,
+  .kp-doc [data-code-editor] .cm-panel.cm-search br,
+  .kp-doc [data-code-editor] .cm-panel.cm-search input[name='replace'],
+  .kp-doc [data-code-editor] .cm-panel.cm-search button[name='replace'],
+  .kp-doc [data-code-editor] .cm-panel.cm-search button[name='replaceAll'] {
+    display: none;
+  }
 }
 .kp-files-ws__doc {
   position: relative;

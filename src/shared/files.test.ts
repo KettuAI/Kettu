@@ -24,10 +24,12 @@ import {
   hostFileBrowserReducer,
   hostFilePreviewReducer,
   initialFilesNarrowDrawerOpen,
+  isCurrentTreeEditSession,
   isHostFilePreviewDirty,
   isHostPathWithin,
   isMarkdownPath,
   isMarkdownRendered,
+  isNameTooLongError,
   isRelativePathWithin,
   mergeRootFileSearchResults,
   nextFilesDrawerOpenOnWidthChange,
@@ -2572,5 +2574,100 @@ describe('shouldRefreshFilesForGitStatus (#7011)', () => {
         baseStatus({ operation: { kind: 'rebase', step: [2, 3] } }),
       ),
     ).toBe(true)
+  })
+})
+
+describe('isNameTooLongError (#11269)', () => {
+  it('matches structured name_too_long host errors and ignores legacy raw errors', () => {
+    expect(
+      isNameTooLongError({
+        code: 'invalid_params',
+        message: 'This name is too long.',
+        data: { reason: 'name_too_long' },
+      }),
+    ).toBe(true)
+    expect(isNameTooLongError({ code: 'invalid_params', data: { reason: 'is_directory' } })).toBe(
+      false,
+    )
+    expect(isNameTooLongError(new Error('ENAMETOOLONG: name too long'))).toBe(false)
+    expect(isNameTooLongError(null)).toBe(false)
+    expect(isNameTooLongError(undefined)).toBe(false)
+  })
+})
+
+describe('isCurrentTreeEditSession', () => {
+  it('keeps a newer inline edit alive when an earlier async edit finishes', () => {
+    const renameA = { kind: 'rename' as const, path: 'a.txt' }
+    const newFile = { kind: 'new' as const, folder: '', type: 'file' as const }
+    const renameB = { kind: 'rename' as const, path: 'b.txt' }
+    const reopenedA = { kind: 'rename' as const, path: 'a.txt' }
+
+    expect(
+      isCurrentTreeEditSession({
+        mounted: true,
+        startedProjectPath: '/repo',
+        currentProjectPath: '/repo',
+        startedEdit: renameA,
+        currentEdit: renameA,
+      }),
+    ).toBe(true)
+
+    // Replaced by a new file or another rename while waiting on the host -> stale completion.
+    expect(
+      isCurrentTreeEditSession({
+        mounted: true,
+        startedProjectPath: '/repo',
+        currentProjectPath: '/repo',
+        startedEdit: renameA,
+        currentEdit: newFile,
+      }),
+    ).toBe(false)
+    expect(
+      isCurrentTreeEditSession({
+        mounted: true,
+        startedProjectPath: '/repo',
+        currentProjectPath: '/repo',
+        startedEdit: renameA,
+        currentEdit: renameB,
+      }),
+    ).toBe(false)
+    // Even reopening rename on the same path starts a distinct edit session.
+    expect(
+      isCurrentTreeEditSession({
+        mounted: true,
+        startedProjectPath: '/repo',
+        currentProjectPath: '/repo',
+        startedEdit: renameA,
+        currentEdit: reopenedA,
+      }),
+    ).toBe(false)
+    // Cleared edit, switched project, or unmounted tree -> stale completion.
+    expect(
+      isCurrentTreeEditSession({
+        mounted: true,
+        startedProjectPath: '/repo',
+        currentProjectPath: '/repo',
+        startedEdit: renameA,
+        currentEdit: null,
+      }),
+    ).toBe(false)
+    expect(
+      isCurrentTreeEditSession({
+        mounted: true,
+        startedProjectPath: '/repo',
+        currentProjectPath: '/other-repo',
+        startedEdit: renameA,
+        currentEdit: renameA,
+      }),
+    ).toBe(false)
+    expect(
+      isCurrentTreeEditSession({
+        mounted: false,
+        startedProjectPath: '/repo',
+        currentProjectPath: '/repo',
+        startedEdit: renameA,
+        currentEdit: renameA,
+      }),
+    ).toBe(false)
   })
 })

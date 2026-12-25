@@ -814,6 +814,8 @@
     "newLevel": "新加的给",
     "addCount_other": "添加 {{count}} 个",
     "loading": "正在读取电脑…",
+    "loadFailed": "没能读取电脑和项目列表。",
+    "noComputers": "暂时没有可用电脑",
     "removeNamed": "移除 {{name}}",
     "sshFrom": "{{home}} 上 Kettu 保管的服务器",
     "access": {
@@ -858,6 +860,8 @@
     "footNote": "入口和 Webhook 建好后在它的「设置 › 入口与触发」里加",
     "cancel": "取消",
     "create": "创建",
+    "createdToast": "已创建「{{name}}」",
+    "openCreated": "打开",
     "missingName": "先起个名字",
     "badHandle": "代号只能用小写字母、数字、- 和 _",
     "noAgent": "这台电脑上没有能跑 Bot 的智能体",
@@ -1113,6 +1117,7 @@
     "homeOffline": "现在不在线。",
     "sentenceSep": "",
     "moveHomeNone": "没有别的在线电脑",
+    "targetsLoadFailed": "没能读取可迁移的电脑列表。",
     "notify": "通知",
     "notifyKinds": {
       "waiting": "等你时",

@@ -96,6 +96,7 @@
     "simulatorNotStarted": "The simulator stream has not started",
     "simulatorStopped": "The simulator stream stopped (exit {{code}})",
     "screenshotFailed": "Screenshot failed ({{status}})",
+    "deviceStreamSlow": "The phone screen did not start. Unlock the phone, reconnect the cable, and try again.",
     "deviceStreamStopped": "The device stream stopped (exit {{code}})",
     "ddiProbeFailed": "Could not prepare the developer disk image: {{reason}}",
     "ddiProbeTimedOut": "Preparing the developer disk image timed out",

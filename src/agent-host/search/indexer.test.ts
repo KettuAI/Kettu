@@ -2,7 +2,7 @@ import { mkdtempSync, rmSync } from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
-import { afterEach, describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import { queryWords } from '@shared/search-fold'
 import type { ThreadEntry } from '@shared/thread'
 import { ThreadDb } from '../threads/db'
@@ -15,6 +15,7 @@ const dirs: string[] = []
 const head: ThreadHead = { agentId: 'claude-code', acpSessionId: 'acp-1' }
 
 afterEach(() => {
+  vi.restoreAllMocks()
   for (const dir of dirs.splice(0)) rmSync(dir, { recursive: true, force: true })
 })
 
@@ -534,7 +535,7 @@ describe('Indexer streaming deferral and crash recovery', () => {
       await indexer.rebuild(['bot-work-1', 'bot-work-2'])
       expect(
         indexer
-          .current()
+          .current()!
           .find(queryWords('COMMON_EXCLUSION_TOKEN'))
           .map((c) => c.sessionId),
       ).toEqual(['user-keep'])
@@ -545,7 +546,7 @@ describe('Indexer streaming deferral and crash recovery', () => {
       await afterInclude
       expect(
         indexer
-          .current()
+          .current()!
           .find(queryWords('LATE_EXCLUDED_WRITE_TOKEN'))
           .map((c) => c.sessionId),
       ).toEqual(['bot-work-1'])
@@ -665,7 +666,7 @@ describe('Indexer streaming deferral and crash recovery', () => {
       await initialIdle
 
       const assertIndexedHits = () => {
-        const current = indexer.current()
+        const current = indexer.current()!
         expect(
           current.find(queryWords('REINDEX_AUDIO_TOKEN')).map((c) => [c.sessionId, c.pos]),
         ).toEqual([['s-media-idx', 0]])
@@ -698,8 +699,8 @@ describe('Indexer streaming deferral and crash recovery', () => {
 
       // 3) Excluded session is absent from search-*.db, so IndexReads.findIn() falls back to
       // IndexReads.findInThreadDb() -> ThreadDb.messagesIn().
-      expect(indexer.current().mark('s-media-excluded')).toBeNull()
-      expect(indexer.current().find(queryWords('FALLBACK_AUDIO_TOKEN'))).toEqual([])
+      expect(indexer.current()!.mark('s-media-excluded')).toBeNull()
+      expect(indexer.current()!.find(queryWords('FALLBACK_AUDIO_TOKEN'))).toEqual([])
       expect(
         reads.findIn('s-media-excluded', queryWords('FALLBACK_AUDIO_TOKEN'), 10).matches,
       ).toEqual([{ pos: 0, entryId: 'FALLBACK-u-audio', role: 'user', occurrences: 1 }])
@@ -729,6 +730,252 @@ describe('Indexer streaming deferral and crash recovery', () => {
       }
     } finally {
       reads.close()
+      indexer.stop()
+      db.close()
+    }
+  })
+
+  it('recovers from remove failure during damaged-index rebuild without getting stuck on a closed handle (#11753)', async () => {
+    const { threadFile, indexFile } = tempPaths()
+    const db = ThreadDb.open(threadFile, () => {})
+    const index = SearchIndex.open(indexFile, () => {})
+    const logs: Array<{ level: string; message: string }> = []
+    let resolveIdle: (() => void) | null = null
+    const nextIdle = (): Promise<void> =>
+      new Promise((resolve) => {
+        resolveIdle = resolve
+      })
+
+    const indexer = new Indexer(
+      db,
+      index,
+      indexFile,
+      (level, message) => {
+        logs.push({ level, message })
+      },
+      {
+        startDelayMs: 60_000,
+        retryMs: 25,
+        sliceRestMs: 0,
+        onIdle: () => resolveIdle?.(),
+      },
+    )
+    const reads = new IndexReads(indexFile, db, () => {}, indexer)
+
+    try {
+      commitWrite(db, indexer, 's-existing', {
+        head,
+        entries: [{ pos: 0, entry: user('u0', 'EXISTING_BEFORE_CORRUPTION') }],
+      })
+
+      // Simulate transient file-lock failure on the first two remove attempts.
+      const realRemove = SearchIndex.remove.bind(SearchIndex)
+      let removeCalls = 0
+      vi.spyOn(SearchIndex, 'remove').mockImplementation((file: string) => {
+        removeCalls++
+        if (removeCalls <= 2) {
+          throw Object.assign(new Error('EBUSY: resource busy or locked'), { code: 'EBUSY' })
+        }
+        realRemove(file)
+      })
+
+      // Trigger corruption during a live write.
+      vi.spyOn(index, 'apply').mockImplementationOnce(() => {
+        throw Object.assign(new Error('database disk image is malformed'), { errcode: 11 })
+      })
+
+      const recovered = nextIdle()
+      commitWrite(db, indexer, 's-new', {
+        head,
+        entries: [{ pos: 0, entry: user('u1', 'WRITTEN_AT_CORRUPTION') }],
+      })
+
+      // While rebuild is pending after the lock failure, reads must not throw on a closed handle.
+      expect(() => reads.find(queryWords('EXISTING_BEFORE_CORRUPTION'))).not.toThrow()
+      expect(reads.find(queryWords('EXISTING_BEFORE_CORRUPTION')).candidates).toEqual([])
+      expect(
+        reads.findIn('s-existing', queryWords('EXISTING_BEFORE_CORRUPTION'), 10).matches,
+      ).toEqual([])
+      expect(
+        reads.snippets(queryWords('EXISTING_BEFORE_CORRUPTION'), [
+          { sessionId: 's-existing', pos: 0 },
+        ]),
+      ).toEqual([])
+
+      // Additional writes while waiting for retry must not fail or touch the closed handle.
+      commitWrite(db, indexer, 's-during', {
+        head,
+        entries: [{ pos: 0, entry: user('u2', 'WRITTEN_DURING_LOCK') }],
+      })
+
+      // Wait for the scheduled retries to succeed once the lock clears.
+      await vi.waitFor(() => expect(removeCalls).toBeGreaterThanOrEqual(3), { timeout: 2_000 })
+      await recovered
+
+      expect(
+        reads.find(queryWords('EXISTING_BEFORE_CORRUPTION')).candidates.map((c) => c.sessionId),
+      ).toEqual(['s-existing'])
+      expect(
+        reads.find(queryWords('WRITTEN_AT_CORRUPTION')).candidates.map((c) => c.sessionId),
+      ).toEqual(['s-new'])
+      expect(
+        reads.find(queryWords('WRITTEN_DURING_LOCK')).candidates.map((c) => c.sessionId),
+      ).toEqual(['s-during'])
+
+      // Identical rebuild-failure log must not repeat across consecutive failed retries.
+      const rebuildErrors = logs.filter(
+        (entry) => entry.level === 'error' && entry.message.includes('EBUSY'),
+      )
+      expect(rebuildErrors).toHaveLength(1)
+    } finally {
+      reads.close()
+      indexer.stop()
+      db.close()
+    }
+  })
+
+  it('recovers via scheduled retry when manual rebuild() fails after closing the old index (#11753)', async () => {
+    const { threadFile, indexFile } = tempPaths()
+    const db = ThreadDb.open(threadFile, () => {})
+    const index = SearchIndex.open(indexFile, () => {})
+    let resolveIdle: (() => void) | null = null
+    const nextIdle = (): Promise<void> =>
+      new Promise((resolve) => {
+        resolveIdle = resolve
+      })
+
+    const indexer = new Indexer(db, index, indexFile, () => {}, {
+      startDelayMs: 60_000,
+      retryMs: 25,
+      sliceRestMs: 0,
+      onIdle: () => resolveIdle?.(),
+    })
+    const reads = new IndexReads(indexFile, db, () => {}, indexer)
+
+    try {
+      commitWrite(db, indexer, 's-manual', {
+        head,
+        entries: [{ pos: 0, entry: user('u0', 'MANUAL_REBUILD_TOKEN') }],
+      })
+
+      const realRemove = SearchIndex.remove.bind(SearchIndex)
+      let removeCalls = 0
+      vi.spyOn(SearchIndex, 'remove').mockImplementation((file: string) => {
+        removeCalls++
+        if (removeCalls === 1) {
+          throw Object.assign(new Error('EBUSY: resource busy or locked'), { code: 'EBUSY' })
+        }
+        realRemove(file)
+      })
+
+      const recovered = nextIdle()
+      await expect(indexer.rebuild()).rejects.toThrow('EBUSY')
+
+      // Reads during recovery wait must not throw on a closed handle.
+      expect(() => reads.find(queryWords('MANUAL_REBUILD_TOKEN'))).not.toThrow()
+      expect(reads.find(queryWords('MANUAL_REBUILD_TOKEN')).candidates).toEqual([])
+
+      await vi.waitFor(() => expect(removeCalls).toBeGreaterThanOrEqual(2), { timeout: 2_000 })
+      await recovered
+
+      expect(
+        reads.find(queryWords('MANUAL_REBUILD_TOKEN')).candidates.map((c) => c.sessionId),
+      ).toEqual(['s-manual'])
+    } finally {
+      reads.close()
+      indexer.stop()
+      db.close()
+    }
+  })
+
+  it('releases a read-only IndexReads before removing the index, keeps reads safe during open failure, and reopens after recovery (#11753)', async () => {
+    const { threadFile, indexFile } = tempPaths()
+    const db = ThreadDb.open(threadFile, () => {})
+    const index = SearchIndex.open(indexFile, () => {})
+    const readerDb = ThreadDb.openReader(threadFile, () => {})
+    const readerReads = new IndexReads(indexFile, readerDb, () => {}, null)
+    const order: string[] = []
+    let resolveIdle: (() => void) | null = null
+    const nextIdle = (): Promise<void> =>
+      new Promise((resolve) => {
+        resolveIdle = resolve
+      })
+
+    const indexer = new Indexer(db, index, indexFile, () => {}, {
+      startDelayMs: 60_000,
+      retryMs: 25,
+      sliceRestMs: 0,
+      beforeRebuild: () => {
+        order.push('suspend-reader')
+        readerReads.suspend()
+      },
+      afterRebuild: () => {
+        order.push('resume-reader')
+        readerReads.resume()
+      },
+      onIdle: () => resolveIdle?.(),
+    })
+
+    try {
+      commitWrite(db, indexer, 's-ro', {
+        head,
+        entries: [{ pos: 0, entry: user('u0', 'READER_RELEASE_TOKEN') }],
+      })
+
+      // Open the read-only handle on the index first.
+      expect(
+        readerReads.find(queryWords('READER_RELEASE_TOKEN')).candidates.map((c) => c.sessionId),
+      ).toEqual(['s-ro'])
+
+      const openReaderSpy = vi.spyOn(SearchIndex, 'openReader')
+      const realRemove = SearchIndex.remove.bind(SearchIndex)
+      vi.spyOn(SearchIndex, 'remove').mockImplementation((file: string) => {
+        order.push('remove')
+        realRemove(file)
+      })
+      const realOpen = SearchIndex.open.bind(SearchIndex)
+      let openAttempts = 0
+      vi.spyOn(SearchIndex, 'open').mockImplementation((file, log, options) => {
+        openAttempts++
+        order.push(`open:${openAttempts}`)
+        if (openAttempts === 1) {
+          throw Object.assign(new Error('EBUSY: cannot open while locked'), { code: 'EBUSY' })
+        }
+        return realOpen(file, log, options)
+      })
+
+      vi.spyOn(index, 'apply').mockImplementationOnce(() => {
+        throw Object.assign(new Error('database disk image is malformed'), { errcode: 11 })
+      })
+
+      const recovered = nextIdle()
+      commitWrite(db, indexer, 's-ro', {
+        head,
+        entries: [{ pos: 1, entry: agent('a1', 'READER_RECOVERED_TOKEN', false) }],
+      })
+
+      // Wait until the first failed open attempt has run, then verify reader stays closed & safe.
+      await vi.waitFor(() => expect(openAttempts).toBeGreaterThanOrEqual(1), { timeout: 2_000 })
+      const opensBefore = openReaderSpy.mock.calls.length
+      if (openAttempts === 1) {
+        const during = readerReads.find(queryWords('READER_RELEASE_TOKEN'))
+        expect(during.candidates).toEqual([])
+        expect(during.indexing).toEqual({ done: 0, total: 1 })
+        expect(openReaderSpy.mock.calls.length).toBe(opensBefore)
+      }
+
+      await vi.waitFor(() => expect(openAttempts).toBeGreaterThanOrEqual(2), { timeout: 2_000 })
+      await recovered
+
+      expect(order.indexOf('suspend-reader')).toBeLessThan(order.indexOf('remove'))
+      expect(order.indexOf('open:2')).toBeLessThan(order.indexOf('resume-reader'))
+
+      expect(
+        readerReads.find(queryWords('READER_RECOVERED_TOKEN')).candidates.map((c) => c.sessionId),
+      ).toEqual(['s-ro'])
+    } finally {
+      readerReads.close()
+      readerDb.close()
       indexer.stop()
       db.close()
     }

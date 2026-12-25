@@ -18,6 +18,7 @@ import {
 import { decodeRelayBytes, encodeRelayBytes, relayHostId } from '@shared/remote/relay'
 import { parseWithdrawn, WEB_PUSH_FEATURE, type WebPushSubscription } from '@shared/remote/web-push'
 import type { SettingsFile } from '@shared/settings'
+import { isAppleMobile } from './device-name'
 import {
   loadPushRecord,
   savePushRecord,
@@ -32,14 +33,6 @@ export type PushProblem = 'insecure' | 'home-screen' | 'unsupported' | 'denied'
 /** How long the page waits for its service worker before it subscribes without one: not at all. */
 const WORKER_WAIT_MS = 10_000
 
-function isAppleMobile(): boolean {
-  // iPadOS asks for desktop pages, so it tells itself apart only by its touch points.
-  return (
-    /\b(iPhone|iPad|iPod)\b/.test(navigator.userAgent) ||
-    (/\bMacintosh\b/.test(navigator.userAgent) && navigator.maxTouchPoints > 1)
-  )
-}
-
 function standalone(): boolean {
   return (
     (navigator as Navigator & { standalone?: boolean }).standalone === true ||
@@ -51,7 +44,9 @@ function standalone(): boolean {
 export function pushProblem(): PushProblem | null {
   if (!window.isSecureContext || !('serviceWorker' in navigator)) return 'insecure'
   // Safari on iPhone and iPad gives push only to a page opened from the Home Screen.
-  if (isAppleMobile() && !standalone()) return 'home-screen'
+  if (isAppleMobile(navigator.userAgent, navigator.maxTouchPoints) && !standalone()) {
+    return 'home-screen'
+  }
   if (!('PushManager' in window) || !('Notification' in window)) return 'unsupported'
   return Notification.permission === 'denied' ? 'denied' : null
 }
