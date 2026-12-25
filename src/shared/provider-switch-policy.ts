@@ -6,7 +6,7 @@ import {
   type ProviderSwitchMode,
   type SessionProviderTarget,
 } from './agent-providers'
-import type { PendingSessionProvider, SessionProviderView } from './thread'
+import type { AgentId, PendingSessionProvider, SessionProviderView } from './thread'
 
 export type ProviderHandoffReason = 'protocol' | 'thinking-format' | 'official-boundary'
 
@@ -72,11 +72,43 @@ export function resolveEffectiveProvider(params: {
       ? {
           providerId: params.localSwitch.target.providerId,
           protocol: params.localSwitch.target.protocol,
-          model: params.localSwitch.targetModel,
+          model: params.localSwitch.target.model,
         }
       : null
   }
   return params.sessionProvider ?? null
+}
+
+export interface ProviderHandoffTarget {
+  agentId: AgentId
+  provider: SessionProviderView | null
+  options?: Record<string, string>
+}
+
+/** Builds the `sessions.switchAgent` / `sessions.retry` target for a staged provider handoff. */
+export function providerHandoffTarget(params: {
+  agentId: AgentId
+  providerSwitch: PendingProviderSwitch | null
+  modelOptionId: string | undefined
+}): ProviderHandoffTarget | null {
+  const { agentId, providerSwitch, modelOptionId } = params
+  if (providerSwitch?.mode !== 'handoff') return null
+  const provider: SessionProviderView | null =
+    providerSwitch.target.kind === 'provider'
+      ? {
+          providerId: providerSwitch.target.providerId,
+          protocol: providerSwitch.target.protocol,
+          model: providerSwitch.target.model,
+        }
+      : null
+  const modelValue = providerSwitch.targetModelValue
+  return {
+    agentId,
+    provider,
+    ...(provider === null && modelOptionId && modelValue
+      ? { options: { [modelOptionId]: modelValue } }
+      : {}),
+  }
 }
 
 export type RunningHandoffTitleKey =

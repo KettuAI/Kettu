@@ -191,6 +191,7 @@ import { nameOfModel, shownChoice } from './model-list'
 import {
   buildRunningPendingProviderNotice,
   decideProviderSelection,
+  providerHandoffTarget,
   resolveEffectiveProvider,
   runningHandoffToastKeys,
   type ProviderHandoffReason,
@@ -2039,24 +2040,12 @@ function ComposerInner({
   }
 
   // Where the staged handoff to another provider, or back to the agent's own sign-in, goes.
-  const handoffTarget = () => {
-    if (providerSwitch?.mode !== 'handoff') return null
-    const provider: SessionProviderView | null =
-      providerSwitch.target.kind === 'provider'
-        ? {
-            providerId: providerSwitch.target.providerId,
-            protocol: providerSwitch.target.protocol,
-            model: providerSwitch.targetModel,
-          }
-        : null
-    return {
+  const handoffTarget = () =>
+    providerHandoffTarget({
       agentId: session.agentId,
-      provider,
-      ...(provider === null && model && providerSwitch.targetModel
-        ? { options: { [model.id]: providerSwitch.targetModel } }
-        : {}),
-    }
-  }
+      providerSwitch,
+      modelOptionId: model?.id,
+    })
 
   const providerHandoffNow = (carriesOn = false) => {
     const target = handoffTarget()
@@ -2215,6 +2204,7 @@ function ComposerInner({
         target,
         targetProviderName,
         targetModel,
+        targetModelValue: selection.modelId,
         mode: 'same-protocol',
         previousTarget,
         previousModelValue,
@@ -2247,6 +2237,7 @@ function ComposerInner({
       target,
       targetProviderName,
       targetModel,
+      targetModelValue: selection.modelId,
       mode: 'handoff',
       reason: decision.reason,
       previousTarget,
