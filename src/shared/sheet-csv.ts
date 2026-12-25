@@ -13,9 +13,13 @@ import { hiddenLines } from './sheet-lines'
 export interface CsvCell {
   text: string
   formula: string | null
+  /** True when the exported text comes from a string value rather than a number, boolean or formula. */
+  isText?: boolean
 }
 
 const EMPTY: CsvCell = { text: '', formula: null }
+const PURE_NUMBER = /^[+-]?(?:\d+\.?\d*|\.\d+)(?:[eE][+-]?\d+)?$/
+const FORMULA_PREFIX = /^[=+\-@\t\r]/
 
 /** Every row of a sheet as CSV has it, up to its last filled cell, hidden ones included. */
 export function csvCells(book: Workbook, sheet: WorkbookSheet): CsvCell[][] {
@@ -29,6 +33,7 @@ export function csvCells(book: Workbook, sheet: WorkbookSheet): CsvCell[][] {
     grid[row]![col] = {
       text: text ?? (typeof shown === 'boolean' ? String(shown).toUpperCase() : `${shown ?? ''}`),
       formula,
+      ...(typeof value === 'string' ? { isText: true } : {}),
     }
   }
   return grid
@@ -36,6 +41,14 @@ export function csvCells(book: Workbook, sheet: WorkbookSheet): CsvCell[][] {
 
 function csvField(value: string): string {
   return /[",\n\r]/.test(value) || value !== value.trim() ? `"${value.replace(/"/g, '""')}"` : value
+}
+
+/** Prefixes exported text cells that start with a formula-trigger character unless they are numbers. */
+function exportedCsvText(cell: CsvCell): string {
+  if (cell.isText && FORMULA_PREFIX.test(cell.text) && !PURE_NUMBER.test(cell.text)) {
+    return `'${cell.text}`
+  }
+  return cell.text
 }
 
 /**
@@ -48,7 +61,7 @@ export function sheetCsv(book: Workbook, sheet: WorkbookSheet): string {
   return csvCells(book, sheet)
     .filter((_, row) => !hidden.row(row))
     .map((row) => row.filter((_, col) => !hidden.column(col)))
-    .map((row) => `${row.map((cell) => csvField(cell.text)).join(',')}\r\n`)
+    .map((row) => `${row.map((cell) => csvField(exportedCsvText(cell))).join(',')}\r\n`)
     .join('')
 }
 

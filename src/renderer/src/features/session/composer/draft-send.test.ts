@@ -48,6 +48,13 @@ beforeEach(() => {
     addEventListener: () => {},
     removeEventListener: () => {},
     kettu: {
+      agents: {
+        request: async (method: string, params: { requestId: string }) => {
+          expect(method).toBe('sessions.checkSend')
+          asked.push(params.requestId)
+          return { sent: arrived.has(params.requestId) }
+        },
+      },
       hosts: {
         request: async (_hostId: string, method: string, params: { requestId: string }) => {
           expect(method).toBe('sessions.checkSend')
@@ -177,6 +184,45 @@ describe('a draft whose send timed out', () => {
     )
     expect(app.readPendingSend('s1')).toBeNull()
     expect(asked).toEqual([])
+  })
+
+  it('stops polling a local host after bounded checks, marks unconfirmed while keeping requestId for safe retry, and lets the user dismiss (#11278)', async () => {
+    const app = await openApp()
+    const made = app.draftSend('s1', 's1', app.taken('Ship locally'), ['opus'])
+    app.writeDraft('s1', 'Ship locally')
+    app.keepDraftSend('s1', null, made, TIMEOUT)
+
+    // Bounded local checks finish well under a minute instead of polling for half an hour.
+    await vi.advanceTimersByTimeAsync(25_000)
+    expect(asked.length).toBeLessThanOrEqual(5)
+    expect(asked.length).toBeGreaterThanOrEqual(2)
+    expect(app.readDraft('s1')).toBe('Ship locally')
+    expect(app.readPendingSend('s1')).toMatchObject({
+      requestId: made.pending.requestId,
+      unsure: true,
+      unconfirmed: true,
+    })
+
+    // Retrying the same draft still reuses the original requestId so the host cannot duplicate it.
+    const retried = app.draftSend('s1', 's1', app.taken('Ship locally'), ['opus'])
+    expect(retried.again).toBe(true)
+    expect(retried.pending.requestId).toBe(made.pending.requestId)
+
+    // Reloading does not restart endless polling for an already unconfirmed send.
+    const countAfterGiveUp = asked.length
+    const reloaded = await openApp()
+    reloaded.watchDraftSend('s1', null)
+    await vi.advanceTimersByTimeAsync(25_000)
+    expect(asked.length).toBe(countAfterGiveUp)
+    expect(reloaded.readPendingSend('s1')).toMatchObject({
+      requestId: made.pending.requestId,
+      unconfirmed: true,
+    })
+
+    // Dismissing clears the stuck pending state while keeping the user's draft text intact.
+    reloaded.dismissPendingSend('s1')
+    expect(reloaded.readPendingSend('s1')).toBeNull()
+    expect(reloaded.readDraft('s1')).toBe('Ship locally')
   })
 })
 

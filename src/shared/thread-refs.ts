@@ -8,7 +8,7 @@ import { botDeliveryWaits } from './bot-delivery'
 import { findBotWorkRequest, type BotRequest } from './bots'
 
 const LINK_RE = /^kettu:\/\/(session|request)\/(?:([A-Za-z0-9_-]{1,128})\/)?([A-Za-z0-9_-]{1,200})$/
-const REQUEST_ID_RE = /^req-[0-9a-f]{12}$/
+export const REQUEST_ID_RE = /^req-[0-9a-f]{12}$/
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
 
 export interface ThreadRefTarget {

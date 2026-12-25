@@ -513,6 +513,121 @@ describe('Gemini CLI reader (#8436)', () => {
       cacheRead: 100,
     })
   })
+
+  it('imports subagent JSONL transcripts under chats/<mainSessionId>/ attributed to the project without double counting', async () => {
+    const home = tempDir()
+    const projDir = path.join(home, '.gemini', 'tmp', 'proj-sub')
+    const chatsDir = path.join(projDir, 'chats')
+    const subDir = path.join(chatsDir, 'parent-1111')
+    const deepDir = path.join(subDir, 'nested')
+    mkdirSync(deepDir, { recursive: true })
+    writeFileSync(path.join(projDir, '.project_root'), '/repo/gemini-sub\n', 'utf8')
+
+    writeFileSync(
+      path.join(chatsDir, 'session-2026-12-20-parent.jsonl'),
+      `${[
+        JSON.stringify({ sessionId: 'parent-1111', kind: 'main' }),
+        JSON.stringify({
+          id: 'm1',
+          type: 'gemini',
+          model: 'gemini-2.5-pro',
+          timestamp: '2026-12-20T10:00:00Z',
+          tokens: { input: 1000, output: 100, cached: 0, thoughts: 0 },
+        }),
+      ].join('\n')}\n`,
+      'utf8',
+    )
+
+    const subFile = path.join(subDir, 'sub-2222.jsonl')
+    writeFileSync(
+      subFile,
+      `${[
+        JSON.stringify({ sessionId: 'sub-2222', kind: 'subagent' }),
+        JSON.stringify({
+          id: 'm1',
+          type: 'gemini',
+          model: 'gemini-2.5-pro',
+          timestamp: '2026-12-20T10:01:00Z',
+          tokens: { input: 50000, output: 5000, cached: 10000, thoughts: 2000 },
+        }),
+      ].join('\n')}\n`,
+      'utf8',
+    )
+
+    // Non-jsonl files and deeper subdirectories inside chats/<mainSessionId>/ are ignored.
+    writeFileSync(
+      path.join(subDir, 'metadata.json'),
+      JSON.stringify({
+        sessionId: 'ignored-meta',
+        messages: [
+          {
+            id: 'x1',
+            type: 'gemini',
+            model: 'gemini-2.5-pro',
+            tokens: { input: 999, output: 99, cached: 0, thoughts: 0 },
+          },
+        ],
+      }),
+      'utf8',
+    )
+    writeFileSync(
+      path.join(deepDir, 'too-deep.jsonl'),
+      `${[
+        JSON.stringify({ sessionId: 'deep-1', kind: 'subagent' }),
+        JSON.stringify({
+          id: 'd1',
+          type: 'gemini',
+          model: 'gemini-2.5-pro',
+          tokens: { input: 777, output: 77, cached: 0, thoughts: 0 },
+        }),
+      ].join('\n')}\n`,
+      'utf8',
+    )
+
+    const scan = createScanContext(home)
+    expect(await geminiReader.scan(scan.ctx)).toBe(true)
+    expect(scan.rows.map((r) => r.key).sort()).toEqual([
+      'gemini:parent-1111:m1',
+      'gemini:sub-2222:m1',
+    ])
+    expect(scan.rows.find((r) => r.key === 'gemini:sub-2222:m1')).toMatchObject({
+      agentId: 'gemini',
+      sessionId: 'parent-1111',
+      project: '/repo/gemini-sub',
+      model: 'gemini-2.5-pro',
+      input: 40000,
+      output: 5000,
+      reasoning: 2000,
+      cacheRead: 10000,
+    })
+
+    // Unchanged subagent file is not re-read on the next scan.
+    const countAfterFirst = scan.rows.length
+    expect(await geminiReader.scan(scan.ctx)).toBe(true)
+    expect(scan.rows).toHaveLength(countAfterFirst)
+
+    // Updating a message in place keeps the same deterministic key (deduplicated on upsert).
+    appendFileSync(
+      subFile,
+      `${JSON.stringify({
+        id: 'm1',
+        type: 'gemini',
+        model: 'gemini-2.5-pro',
+        timestamp: '2026-12-20T10:01:05Z',
+        tokens: { input: 52000, output: 5500, cached: 10000, thoughts: 2100 },
+      })}\n`,
+      'utf8',
+    )
+    expect(await geminiReader.scan(scan.ctx)).toBe(true)
+    const updatedRows = scan.rows.slice(countAfterFirst)
+    expect(updatedRows).toHaveLength(1)
+    expect(updatedRows[0]).toMatchObject({
+      key: 'gemini:sub-2222:m1',
+      input: 42000,
+      output: 5500,
+      reasoning: 2100,
+    })
+  })
 })
 
 describe('GitHub Copilot CLI reader (#8436)', () => {

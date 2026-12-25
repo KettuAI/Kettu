@@ -103,13 +103,16 @@ export function parseChannelWaiting(raw: unknown): ChannelWaitingMessage | null 
     return null
   }
   if (!fields) return null
+  const cleanFields = { ...fields }
+  delete cleanFields.textTruncated
+  delete cleanFields.droppedFiles
   return {
     requestId,
     at,
     level,
     ...(raw.told === true ? { told: true as const } : {}),
     message: {
-      ...fields,
+      ...cleanFields,
       // Whole, as the files kept for it are named at its end.
       text: kept.text as string,
       botId,

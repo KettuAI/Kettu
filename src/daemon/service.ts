@@ -6,6 +6,7 @@ import { execFile } from 'node:child_process'
 import { randomBytes } from 'node:crypto'
 import { lstat, mkdir, readFile, rename, rm, stat, writeFile } from 'node:fs/promises'
 import path from 'node:path'
+import { ensurePrivateFolder } from '@shared/log/make-folder'
 import { DATA_ENV, logPath } from './paths'
 
 export const LAUNCH_AGENT_LABEL = 'sh.kettu.daemon'
@@ -907,7 +908,7 @@ export async function installService(
       )
     }
     const log = logPath(dataPath)
-    await mkdir(path.dirname(log), { recursive: true, mode: 0o700 })
+    await ensurePrivateFolder(path.dirname(log))
     await mkdir(path.dirname(file), { recursive: true })
     const target = `${domain}/${LAUNCH_AGENT_LABEL}`
     const previousPlist = await readOptionalBuffer(file)

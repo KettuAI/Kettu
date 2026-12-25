@@ -1,5 +1,6 @@
 // Gemini CLI local usage log reader:
-// Scans `<GEMINI_CLI_HOME|HOME>/.gemini/tmp/<project>/chats/session-*.json(l)` read-only.
+// Scans `<GEMINI_CLI_HOME|HOME>/.gemini/tmp/<project>/chats/session-*.json(l)` and
+// `<mainSessionId>/*.jsonl` subagent transcripts read-only.
 // Replays JSONL session logs (supporting $set, $rewindTo, and per-id message upserts), reads
 // `.project_root` for project attribution, subtracts cached tokens from Gemini's cache-inclusive
 // `input`, and stores `thoughts` in `reasoning` (reported apart from `output`).
@@ -31,6 +32,7 @@ type JsonRecord = Record<string, unknown>
 interface CandidateFile {
   file: string
   projectDir: string | null
+  parentSession?: string | null
 }
 
 interface PendingFile extends CandidateFile {
@@ -119,6 +121,29 @@ async function readProjectRoot(projectHashDir: string): Promise<string | null> {
   }
 }
 
+async function listSubagentFolder(
+  subDir: string,
+  projectDir: string | null,
+  parentSession: string,
+  log: ScanContext['log'],
+): Promise<CandidateFile[]> {
+  let entries: Dirent[]
+  try {
+    entries = await readdir(subDir, { withFileTypes: true })
+  } catch (error) {
+    if (!isMissing(error)) log('warn', `Could not list ${subDir}: ${(error as Error).message}`)
+    return []
+  }
+  const out: CandidateFile[] = []
+  for (const entry of entries) {
+    if (entry.isDirectory()) continue
+    if (entry.name.endsWith('.jsonl')) {
+      out.push({ file: path.join(subDir, entry.name), projectDir, parentSession })
+    }
+  }
+  return out
+}
+
 async function listChatsFolder(
   chatsDir: string,
   projectDir: string | null,
@@ -133,18 +158,41 @@ async function listChatsFolder(
   }
   const names = new Set(entries.map((entry) => entry.name))
   const out: CandidateFile[] = []
+  const subdirs: Dirent[] = []
   for (const entry of entries) {
-    if (entry.isDirectory()) continue
-    if (!entry.name.startsWith('session-')) continue
-    if (entry.name.endsWith('.jsonl')) {
-      out.push({ file: path.join(chatsDir, entry.name), projectDir })
-    } else if (entry.name.endsWith('.json')) {
-      // Migrated sessions leave the legacy .json beside .jsonl; skip the legacy copy.
-      const migrated = `${entry.name.slice(0, -5)}.jsonl`
-      if (!names.has(migrated)) {
-        out.push({ file: path.join(chatsDir, entry.name), projectDir })
-      }
+    if (entry.isDirectory()) {
+      subdirs.push(entry)
+      continue
     }
+    const isSessionFile =
+      entry.name.startsWith('session-') &&
+      (entry.name.endsWith('.jsonl') || entry.name.endsWith('.json'))
+    if (isSessionFile) {
+      if (entry.name.endsWith('.jsonl')) {
+        out.push({ file: path.join(chatsDir, entry.name), projectDir })
+      } else {
+        // Migrated sessions leave the legacy .json beside .jsonl; skip the legacy copy.
+        const migrated = `${entry.name.slice(0, -5)}.jsonl`
+        if (!names.has(migrated)) {
+          out.push({ file: path.join(chatsDir, entry.name), projectDir })
+        }
+      }
+      continue
+    }
+    if (entry.isSymbolicLink()) subdirs.push(entry)
+  }
+  if (subdirs.length > 0) {
+    await Promise.all(
+      subdirs.map(async (entry) => {
+        const files = await listSubagentFolder(
+          path.join(chatsDir, entry.name),
+          projectDir,
+          entry.name,
+          log,
+        )
+        append(out, files)
+      }),
+    )
   }
   return out
 }
@@ -305,7 +353,8 @@ async function readSessionFile(
 
   if (doc) {
     const fallbackSession = path.basename(item.file, path.extname(item.file))
-    const sessionId = doc.sessionId ?? fallbackSession
+    const recordSession = doc.sessionId ?? fallbackSession
+    const sessionId = item.parentSession ?? recordSession
     for (let i = 0; i < doc.messages.length; i++) {
       const msg = doc.messages[i]!
       if (msg.type !== 'gemini') continue
@@ -326,7 +375,7 @@ async function readSessionFile(
       const at = Number.isFinite(parsedAt) ? parsedAt : fallbackAt
 
       rows.push({
-        key: `gemini:${sessionId}:${msgId}`,
+        key: `gemini:${recordSession}:${msgId}`,
         source: 'log',
         agentId,
         sessionId,

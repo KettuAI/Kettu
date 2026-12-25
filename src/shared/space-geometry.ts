@@ -31,6 +31,14 @@ export interface SnapResult {
   guides: SnapGuide[]
 }
 
+/** Which axis `snapBox` snaps and emits alignment guides on. */
+export type SnapAxis = 'x' | 'y' | 'both'
+
+export interface SnapOptions {
+  /** Restrict snapping and guides to a single axis (e.g. during Shift-constrained drags). */
+  axis?: SnapAxis
+}
+
 export interface TidyOptions {
   /** Horizontal gap between adjacent items in a row, in space units. */
   columnGap?: number
@@ -100,9 +108,14 @@ export function selectInMarquee<T extends SpaceItem>(
   return items.filter((item) => boxesOverlap(item, rect)).map((item) => item.id)
 }
 
+/** The axis a Shift-drag locks onto; horizontal wins ties, matching `constrainAxis`. */
+export function dominantAxis(dx: number, dy: number): 'x' | 'y' {
+  return Math.abs(dx) >= Math.abs(dy) ? 'x' : 'y'
+}
+
 /** Locks a drag delta to the dominant axis (horizontal or vertical), as Shift-drag does. */
 export function constrainAxis(dx: number, dy: number): SpacePoint {
-  return Math.abs(dx) >= Math.abs(dy) ? { x: dx, y: 0 } : { x: 0, y: dy }
+  return dominantAxis(dx, dy) === 'x' ? { x: dx, y: 0 } : { x: 0, y: dy }
 }
 
 function axisStops(box: SpaceBox, axis: 'x' | 'y'): [number, number, number] {
@@ -112,42 +125,50 @@ function axisStops(box: SpaceBox, axis: 'x' | 'y'): [number, number, number] {
 }
 
 /**
- * Snaps `moving` to the edges and middles of `others` within `tolerance` space units on each axis,
- * returning the shift and deduplicated alignment guides. When a center line aligns on an axis, edge
- * guides on that axis are omitted so equal-sized boxes do not show redundant lines across labels.
+ * Snaps `moving` to the edges and middles of `others` within `tolerance` space units on each
+ * enabled axis, returning the shift and deduplicated alignment guides. When a center line aligns
+ * on an axis, edge guides on that axis are omitted so equal-sized boxes do not show redundant
+ * lines across labels.
  */
 export function snapBox(
   moving: SpaceBox,
   others: readonly SpaceBox[],
   tolerance: number,
+  options?: SnapOptions,
 ): SnapResult {
   if (others.length === 0 || tolerance <= 0) return { dx: 0, dy: 0, guides: [] }
 
-  const xs = axisStops(moving, 'x')
-  const ys = axisStops(moving, 'y')
+  const snapX = options?.axis !== 'y'
+  const snapY = options?.axis !== 'x'
+  const xs = snapX ? axisStops(moving, 'x') : null
+  const ys = snapY ? axisStops(moving, 'y') : null
   let bestDx: number | null = null
   let bestDy: number | null = null
 
   for (const other of others) {
-    for (const target of axisStops(other, 'x')) {
-      for (const source of xs) {
-        const delta = target - source
-        if (
-          Math.abs(delta) <= tolerance &&
-          (bestDx === null || Math.abs(delta) < Math.abs(bestDx))
-        ) {
-          bestDx = delta
+    if (xs) {
+      for (const target of axisStops(other, 'x')) {
+        for (const source of xs) {
+          const delta = target - source
+          if (
+            Math.abs(delta) <= tolerance &&
+            (bestDx === null || Math.abs(delta) < Math.abs(bestDx))
+          ) {
+            bestDx = delta
+          }
         }
       }
     }
-    for (const target of axisStops(other, 'y')) {
-      for (const source of ys) {
-        const delta = target - source
-        if (
-          Math.abs(delta) <= tolerance &&
-          (bestDy === null || Math.abs(delta) < Math.abs(bestDy))
-        ) {
-          bestDy = delta
+    if (ys) {
+      for (const target of axisStops(other, 'y')) {
+        for (const source of ys) {
+          const delta = target - source
+          if (
+            Math.abs(delta) <= tolerance &&
+            (bestDy === null || Math.abs(delta) < Math.abs(bestDy))
+          ) {
+            bestDy = delta
+          }
         }
       }
     }
@@ -161,29 +182,33 @@ export function snapBox(
     width: moving.width,
     height: moving.height,
   }
-  const snappedX = axisStops(snapped, 'x')
-  const snappedY = axisStops(snapped, 'y')
+  const snappedX = snapX ? axisStops(snapped, 'x') : null
+  const snappedY = snapY ? axisStops(snapped, 'y') : null
 
   const raw: SnapGuide[] = []
   for (const other of others) {
-    for (const target of axisStops(other, 'x')) {
-      if (snappedX.some((s) => Math.abs(s - target) < GUIDE_EPSILON)) {
-        raw.push({
-          axis: 'x',
-          at: target,
-          from: Math.min(other.y, snapped.y),
-          to: Math.max(other.y + other.height, snapped.y + snapped.height),
-        })
+    if (snappedX) {
+      for (const target of axisStops(other, 'x')) {
+        if (snappedX.some((s) => Math.abs(s - target) < GUIDE_EPSILON)) {
+          raw.push({
+            axis: 'x',
+            at: target,
+            from: Math.min(other.y, snapped.y),
+            to: Math.max(other.y + other.height, snapped.y + snapped.height),
+          })
+        }
       }
     }
-    for (const target of axisStops(other, 'y')) {
-      if (snappedY.some((s) => Math.abs(s - target) < GUIDE_EPSILON)) {
-        raw.push({
-          axis: 'y',
-          at: target,
-          from: Math.min(other.x, snapped.x),
-          to: Math.max(other.x + other.width, snapped.x + snapped.width),
-        })
+    if (snappedY) {
+      for (const target of axisStops(other, 'y')) {
+        if (snappedY.some((s) => Math.abs(s - target) < GUIDE_EPSILON)) {
+          raw.push({
+            axis: 'y',
+            at: target,
+            from: Math.min(other.x, snapped.x),
+            to: Math.max(other.x + other.width, snapped.x + snapped.width),
+          })
+        }
       }
     }
   }

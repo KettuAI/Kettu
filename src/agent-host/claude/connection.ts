@@ -98,6 +98,7 @@ import {
   type InheritedEffort,
   type SessionChoices,
 } from './config'
+import { LimitsSessionTracker } from './limits-session'
 import { ClaudeMapper, mapCommands, MODE_OPTION_ID, SYNTHETIC_MODEL, type Delivery } from './mapper'
 import {
   ANSWER_IN_REPLY,
@@ -1003,6 +1004,7 @@ export class ClaudeConnection implements AgentConnection {
   /** Detected or observed Claude Code CLI version used for capability gating. */
   private cliVersion: string | null = null
   private readonly sessions = new Map<string, Session>()
+  private readonly limitsSessions = new LimitsSessionTracker()
   /**
    * The window each model's latest unclamped result reported, by provider and lowercase id, for the
    * sessions without a result yet whose context report is clamped to the auto-compact window.
@@ -2339,6 +2341,7 @@ export class ClaudeConnection implements AgentConnection {
 
   private handle(session: Session, message: SdkMessage): void {
     if (session.quiet) return
+    this.limitsSessions.note(session, message)
     let turn = session.turn
     if (message.type === 'system') {
       const system = message as SystemMessage
@@ -4645,10 +4648,7 @@ export class ClaudeConnection implements AgentConnection {
   async readLimits(): Promise<PlanLimit[]> {
     // Reported again even when unchanged, since the reader may have forgotten it.
     this.account = null
-    // A session on a model provider answers for the provider, not the agent's own sign-in.
-    const open = [...this.sessions.values()].find(
-      (session) => session.query && !session.stale && !session.options.providerLaunch,
-    )
+    const open = this.limitsSessions.pick(this.sessions.values())
     let temporary: Session | null = null
     if (!open) {
       try {
@@ -4672,7 +4672,7 @@ export class ClaudeConnection implements AgentConnection {
       const answer = await query.usage_EXPERIMENTAL_MAY_CHANGE_DO_NOT_RELY_ON_THIS_API_YET({
         skipBehaviors: true,
       })
-      return mapUsageLimits(answer, Date.now())
+      return this.limitsSessions.tagLimits(open, mapUsageLimits(answer, Date.now()))
     } catch (error) {
       this.context.hooks.log(
         'warn',
