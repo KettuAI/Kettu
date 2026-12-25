@@ -10,6 +10,20 @@ import { canonicalModel, estimateRowCost, normalizeModel, PRICES, type UsageRow 
 /** Harnesses whose output leaves the reasoning out, so the total adds it (OpenCode's own does). */
 const REASONING_APART: ReadonlySet<HarnessId> = new Set(['opencode'])
 
+/**
+ * Reasoning tokens reported apart from `output` (and therefore not already counted inside
+ * `tokens.output`). Qwen Code uses either convention depending on the backing provider, which
+ * `tokens.total` settles.
+ */
+function separateReasoning(harness: HarnessId, tokens: TokenTotals): number {
+  const thought = tokens.thought ?? 0
+  if (thought <= 0) return 0
+  if (REASONING_APART.has(harness)) return thought
+  if (harness !== 'qwen') return 0
+  const base = tokens.input + tokens.output + (tokens.cacheRead ?? 0) + (tokens.cacheWrite ?? 0)
+  return tokens.total === base + thought ? thought : 0
+}
+
 export interface RecordedTurn {
   /** Kettu's session id. */
   sessionId: string
@@ -33,7 +47,8 @@ export function recordRows(turn: RecordedTurn): UsageRow[] {
       : turn.tokens
         ? [{ model: turn.model ?? '', tokens: turn.tokens }]
         : []
-  const apart = REASONING_APART.has(harnessOf(turn.agentId))
+  const harness = harnessOf(turn.agentId)
+  const apart = REASONING_APART.has(harness)
   const rows = new Map<string, UsageRow>()
   for (const { model: name, tokens } of reported) {
     const model = normalizeModel(name)
@@ -56,7 +71,8 @@ export function recordRows(turn: RecordedTurn): UsageRow[] {
     }
     row.input += tokens.input
     row.output += tokens.output
-    if (row.reasoning !== null) row.reasoning += tokens.thought ?? 0
+    const reasoning = separateReasoning(harness, tokens)
+    if (apart || reasoning > 0) row.reasoning = (row.reasoning ?? 0) + reasoning
     row.cacheRead += tokens.cacheRead ?? 0
     row.cacheWrite += tokens.cacheWrite ?? 0
     rows.set(key, row)
