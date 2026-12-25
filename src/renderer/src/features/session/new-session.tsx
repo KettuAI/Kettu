@@ -195,16 +195,12 @@ import {
 import { DropOverlay } from './attachments/drop-overlay'
 import { useFileDrop } from './attachments/use-file-drop'
 import {
-  formatAttachedArtifactsPrompt,
   keepHostArtifactAttachments,
   useDraftArtifactAttachments,
 } from './composer/artifact-attachments'
 import { attachmentsBlock } from './composer/attachments'
-import {
-  formatBrowserAnnotationsPrompt,
-  useDraftBrowserAnnotations,
-} from './composer/browser-annotations'
-import { draftQuotes, serializeComposerQuotes } from './composer/draft-quotes'
+import { useDraftBrowserAnnotations } from './composer/browser-annotations'
+import { draftInlineRefs, expandComposerPrompt } from './composer/expand-prompt'
 import { clearArrived } from './composer/draft-send'
 import { draftMentions } from './composer/plugin-mentions'
 import { mentionSurfacesOf } from './composer/mention-surfaces'
@@ -220,8 +216,7 @@ import { useAddMenu } from './composer/add-menu'
 import { StartStyles } from './composer/affect-styles'
 import { COMPOSER_EDITOR_SIZE } from './composer/box-height'
 import { PromptBox, type SlashNote } from './composer/prompt-box'
-import { draftModelMentions } from './composer/model-mentions'
-import { draftSessionMentions, toastRemovedMentions } from './composer/session-mentions'
+import { toastRemovedMentions } from './composer/session-mentions'
 import { Notice } from './composer/notice'
 import { PromptStashTray } from './composer/prompt-stash-tray'
 import { StartFoot } from './composer/start-foot'
@@ -1378,15 +1373,11 @@ function DraftComposer({
         } as const)
       : ({ mode: 'follow' } as const)
     try {
-      const expandedPrompt = serializeComposerQuotes(taken.prompt, taken.quotes)
       const view = await useTasksStore.getState().start(
         {
           projectPath: taskPath,
           workflowId: entry.id,
-          text: formatAttachedArtifactsPrompt(
-            formatBrowserAnnotationsPrompt(expandedPrompt, taken.browserAnnotations),
-            taken.artifacts,
-          ),
+          text: expandComposerPrompt({ ...taken, text: taken.prompt }),
           agentId,
           autoAgent: usesAutoMode,
           options,
@@ -1515,7 +1506,12 @@ function DraftComposer({
       // instead of kicking the user out to a plain chat session.
       if (aiGenerateMode && taskPath) {
         const rawText = editor.current?.text() ?? box.source.text
-        const planPrompt = serializeComposerQuotes(rawText, draftQuotes(draftKey)).trim()
+        const planPrompt = expandComposerPrompt({
+          text: rawText,
+          ...draftInlineRefs(draftKey),
+          browserAnnotations,
+          artifacts,
+        }).trim()
         if (!planPrompt) return
         await runWorkflowAiPlan({
           hostId,
@@ -1599,9 +1595,7 @@ function DraftComposer({
         : null
       const { baseText, content } = buildNewSessionFirstPrompt({
         rawText,
-        quotes: draftQuotes(draftKey),
-        sessionMentions: draftSessionMentions(draftKey),
-        modelMentions: draftModelMentions(draftKey),
+        ...draftInlineRefs(draftKey),
         browserAnnotations,
         artifacts,
         attachments,

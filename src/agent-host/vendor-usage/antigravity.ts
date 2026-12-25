@@ -397,12 +397,13 @@ export function parseAntigravityUsage(reply: unknown, now: number): VendorUsage 
             left = 0
           }
         }
-        if (left !== null && left >= 0 && left <= 1) {
+        if (left !== null && left >= 0) {
+          const remaining = Math.min(1, left)
           pushLimit(
             percentLimit(
               `${kind.window}_${slug(name)}`,
               `${kind.label} · ${name}`,
-              100 - left * 100,
+              100 - remaining * 100,
               now,
               resetsAt,
             ),
@@ -416,9 +417,13 @@ export function parseAntigravityUsage(reply: unknown, now: number): VendorUsage 
 
       // Untimed bucket (no 5h/weekly window and no reset time) with an actual fraction or credit amount.
       if (left === null && bucket.disabled === true) left = 0
-      if (left !== null && left >= 0 && left <= 1) {
+      if (left !== null && left >= 0) {
+        const remaining = Math.min(1, left)
         const untimed = untimedBucketWindowFor(name, bucketName, usedWindows)
-        pushLimit(percentLimit(untimed.window, untimed.label, 100 - left * 100, now, null), models)
+        pushLimit(
+          percentLimit(untimed.window, untimed.label, 100 - remaining * 100, now, null),
+          models,
+        )
       } else if (amount !== null && amount >= 0) {
         balances.push(balance(balanceTitle(name, bucketName), amount, 'credits'))
       }

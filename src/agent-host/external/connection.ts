@@ -20,7 +20,7 @@ import {
   type SessionTarget,
 } from '../connection'
 import type { MapperOutput } from '../session-updates'
-import type { ExternalChat, ExternalChats, PendingEcho } from './chats'
+import { PENDING_ECHO_MS, type ExternalChat, type ExternalChats, type PendingEcho } from './chats'
 import { entryIdOf, externalChanges, externalEntry } from './entries'
 import { holds, lastSent, lostMessages } from './lost-entries'
 import {
@@ -661,15 +661,19 @@ export class ExternalConnection implements AgentConnection {
     chat: ExternalChat,
     message: ExternalMessage & { kind: 'user' },
   ): PendingEcho | null {
+    const cutoff = this.now() - PENDING_ECHO_MS
+    const active = chat.pending.filter((one) => one.at > cutoff)
+    if (active.length !== chat.pending.length) {
+      chat.pending = active
+      this.options.chats.save()
+    }
     const said = plain(message.text)
-    const index = chat.pending.findIndex((one) =>
-      one.ref && message.ref
-        ? one.ref === message.ref
-        : one.text === said || (one.text !== '' && said.startsWith(one.text)),
+    const index = active.findIndex((one) =>
+      one.ref && message.ref ? one.ref === message.ref : one.text === said,
     )
-    const echo = chat.pending[index]
+    const echo = active[index]
     if (!echo) return null
-    chat.pending = chat.pending.filter((one) => one !== echo)
+    chat.pending = active.filter((one) => one !== echo)
     return echo
   }
 

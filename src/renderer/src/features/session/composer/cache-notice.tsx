@@ -1,3 +1,4 @@
+import { memo, type ComponentProps } from 'react'
 import {
   Alert02Icon,
   Cancel01Icon,
@@ -6,8 +7,9 @@ import {
   Timer02Icon,
   UserSwitchIcon,
 } from '@hugeicons/core-free-icons'
-import { motion } from 'motion/react'
+import { AnimatePresence, motion } from 'motion/react'
 import { useTranslation } from 'react-i18next'
+import { harnessOf, type AgentId } from '@shared/agents'
 import type { PendingProviderSwitch, ProviderDownNoticeState } from '@shared/agent-providers'
 import { CACHE_NOTICE_MIN_TOKENS, type PromptCacheDrop } from '@shared/prompt-cache'
 import { Trans } from '@renderer/components/trans'
@@ -17,6 +19,7 @@ import { tokens, usd } from '@renderer/lib/format'
 import { fadeExit, glide } from '@renderer/lib/motion'
 import { Glyph } from '@renderer/features/shell/glyph'
 import { StateRow } from '../tray-state'
+import type { PendingSendState } from './draft-send'
 import { Notice } from './notice'
 
 export { CACHE_NOTICE_MIN_TOKENS }
@@ -432,3 +435,178 @@ export function GeminiFolderTrustNotice({
     </Notice>
   )
 }
+
+/**
+ * Shown above the composer when a send timed out without a response: while checking, lets the user
+ * dismiss; once bounded checks stop without confirming delivery, offers a safe deduplicated retry
+ * (reusing the same `requestId`) or dismiss while keeping the draft intact.
+ */
+export function SendUnsureNotice({
+  state,
+  canRetry,
+  onRetry,
+  onDismiss,
+}: {
+  state: Exclude<PendingSendState, null>
+  canRetry: boolean
+  onRetry: () => void
+  onDismiss: () => void
+}) {
+  const { t } = useTranslation(['composer', 'common'])
+  const checking = state === 'checking'
+  const title = checking ? t('prompt.sendUnsureTitle') : t('prompt.sendUnconfirmedTitle')
+  const body = checking ? t('prompt.sendUnsure') : t('prompt.sendUnconfirmed')
+  return (
+    <Notice
+      kind="send-unsure"
+      place="above"
+      tone="warning"
+      icon={Alert02Icon}
+      title={title}
+      note={body}
+      busy={checking}
+      buttons={
+        checking
+          ? []
+          : [
+              {
+                id: 'retry',
+                label: t('prompt.sendRetry'),
+                main: true,
+                disabled: !canRetry,
+                onPress: onRetry,
+              },
+            ]
+      }
+      close={{ label: t('common:actions.dismiss'), onPress: onDismiss }}
+    >
+      <motion.div
+        role="alert"
+        data-send-unsure-notice={state}
+        initial={{ opacity: 0, y: 6 }}
+        animate={{ opacity: 1, y: 0 }}
+        exit={fadeExit}
+        transition={glide}
+        className="kettu-cache-notice kmp-switch"
+        data-tone="warn"
+      >
+        <Glyph icon={Alert02Icon} className="mt-0.5 size-4 shrink-0" />
+        <div className="min-w-0 flex-1">
+          <b>{title}</b>
+          <p>{body}</p>
+          {!checking && (
+            <div className="kmp-actions">
+              <Button variant="ghost" size="xs" disabled={!canRetry} onClick={onRetry}>
+                {t('prompt.sendRetry')}
+              </Button>
+            </div>
+          )}
+        </div>
+        <Button
+          variant="ghost"
+          size="icon-xs"
+          aria-label={t('common:actions.dismiss')}
+          onClick={onDismiss}
+        >
+          <Glyph icon={Cancel01Icon} />
+        </Button>
+      </motion.div>
+    </Notice>
+  )
+}
+
+export const ComposerNotices = memo(function ComposerNotices({
+  sharedAccount,
+  sessionId,
+  agentId,
+  folder,
+  geminiTrustPrompt,
+  geminiTrustModeName,
+  trustingGeminiFolder,
+  onTrustGeminiFolder,
+  onDismissGeminiTrust,
+  activeProviderDown,
+  effectiveProviderModel,
+  retryingDown,
+  onRetryProviderDown,
+  onSwitchModelFromProviderDown,
+  onDismissProviderDown,
+  shownProviderSwitch,
+  providerSwitchLabel,
+  currentProviderLabel,
+  onUndoProviderSwitch,
+  onDismissProviderSwitch,
+  pendingSendState,
+  canRetrySendUnsure,
+  onRetrySendUnsure,
+  onDismissSendUnsure,
+}: {
+  sharedAccount: ComponentProps<typeof SharedAccountNotice> | null
+  sessionId: string
+  agentId: AgentId
+  folder: string
+  geminiTrustPrompt: { optionId: string; value: string | boolean } | null
+  geminiTrustModeName: string
+  trustingGeminiFolder: boolean
+  onTrustGeminiFolder: () => void
+  onDismissGeminiTrust: () => void
+  activeProviderDown: ProviderDownNoticeState | null
+  effectiveProviderModel: string | null
+  retryingDown: boolean
+  onRetryProviderDown: () => void
+  onSwitchModelFromProviderDown: (down: ProviderDownNoticeState) => void
+  onDismissProviderDown: (down: ProviderDownNoticeState) => void
+  shownProviderSwitch: PendingProviderSwitch | null
+  providerSwitchLabel: string
+  currentProviderLabel: string
+  onUndoProviderSwitch: () => void
+  onDismissProviderSwitch: () => void
+  pendingSendState: PendingSendState
+  canRetrySendUnsure: boolean
+  onRetrySendUnsure: () => void
+  onDismissSendUnsure: () => void
+}) {
+  return (
+    <AnimatePresence initial={false}>
+      {sharedAccount ? (
+        <SharedAccountNotice key="shared-account" {...sharedAccount} />
+      ) : geminiTrustPrompt && harnessOf(agentId) === 'gemini' ? (
+        <GeminiFolderTrustNotice
+          key={`gemini-trust:${sessionId}:${folder}`}
+          folderName={folder.split(/[\\/]/).filter(Boolean).pop() ?? folder}
+          modeName={geminiTrustModeName}
+          busy={trustingGeminiFolder}
+          onTrust={onTrustGeminiFolder}
+          onDismiss={onDismissGeminiTrust}
+        />
+      ) : activeProviderDown ? (
+        <ProviderDownNotice
+          key={`provider-down:${activeProviderDown.kind}:${activeProviderDown.providerId}`}
+          down={activeProviderDown}
+          modelName={effectiveProviderModel}
+          retrying={retryingDown}
+          onRetry={onRetryProviderDown}
+          onSwitchModel={() => onSwitchModelFromProviderDown(activeProviderDown)}
+          onDismiss={() => onDismissProviderDown(activeProviderDown)}
+        />
+      ) : shownProviderSwitch ? (
+        <ProviderSwitchNotice
+          key="provider-switch-notice"
+          pending={shownProviderSwitch}
+          targetLabel={providerSwitchLabel}
+          currentProviderName={currentProviderLabel}
+          onUndo={onUndoProviderSwitch}
+          onDismiss={onDismissProviderSwitch}
+        />
+      ) : pendingSendState ? (
+        <SendUnsureNotice
+          key={`send-unsure:${sessionId}:${pendingSendState}`}
+          state={pendingSendState}
+          canRetry={canRetrySendUnsure}
+          onRetry={onRetrySendUnsure}
+          onDismiss={onDismissSendUnsure}
+        />
+      ) : null}
+    </AnimatePresence>
+  )
+})

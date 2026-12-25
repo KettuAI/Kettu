@@ -29,8 +29,6 @@ import {
   executeBotHandoff,
   planBotHandoffAttachments,
 } from '@shared/bot-handoff'
-import { serializeSessionMentionsPrompt } from '@shared/bot-session-mentions'
-import { serializeModelMentionsPrompt } from '@shared/model-mentions'
 import {
   botChatCeiling,
   botChatOfSession,
@@ -38,7 +36,7 @@ import {
   isBotOutsideChat,
   parseLeadingBotMention,
 } from '@shared/bots'
-import { formatBotHandoffResources, stripLeadingBotMention } from '@shared/mention-menu'
+import { stripLeadingBotMention } from '@shared/mention-menu'
 import { botModeAllowedByCeiling } from '@shared/permission-modes'
 import { isGeminiUntrustedFolderError } from '@shared/project-config-consent'
 import { continueResends } from '@shared/continue-turn'
@@ -148,7 +146,6 @@ import { commentsMessage } from '../entries/reply-quote'
 import { CommentList } from './comment-list'
 import { awaitsAnswer, endedOnRejection } from '../turn-phase'
 import { useArrivalFocus } from './arrival-focus'
-import { formatAttachedArtifactsPrompt } from './artifact-attachments'
 import {
   attachmentContent,
   attachmentsBlock,
@@ -156,7 +153,6 @@ import {
   releaseUnusedSavedAttachments,
   type AttachmentsBlock,
 } from './attachments'
-import { formatBrowserAnnotationsPrompt } from './browser-annotations'
 import {
   cancelTurnWithRestore,
   markComposerSendQueued,
@@ -173,14 +169,20 @@ import {
 } from './cross-host-delegation'
 import { carriedProvider, useLastProviderChoice } from './carried-provider'
 import { canOfferDelegation, isDelegatableAgentStatus, setDraftDelegateTarget } from './delegation'
-import { draftQuotes, serializeComposerQuotes } from './draft-quotes'
-import { deletedSessionMentionIds } from './session-mentions'
+import {
+  draftInlineRefs,
+  expandBotHandoffDraft,
+  expandComposerInlineTokens,
+  expandComposerPrompt,
+  expandCrossHostTask,
+  expandSideChatQuestion,
+} from './expand-prompt'
 import { mentionSurfacesOf } from './mention-surfaces'
 import { FoldedOptions, OptionMenus } from './control-row'
 import { useModeControl } from './mode-control'
 import { ModeSwitchStrip } from './mode-switch-strip'
 import { composerExtraSelectOptions, isSelect, onCycleKeys } from './options'
-import { clearArrived, draftSend, keepDraftSend, runsWith } from './draft-send'
+import { clearArrived, dismissPendingSend, draftSend, keepDraftSend, runsWith } from './draft-send'
 import { hasMessage } from './drafts'
 import { HistoryHeader } from './history-header'
 import { RewoundHeader } from './rewound-header'
@@ -217,10 +219,7 @@ import {
   CACHE_NOTICE_MIN_TOKENS,
   CacheDropNotice,
   CacheNotice,
-  GeminiFolderTrustNotice,
-  SharedAccountNotice,
-  ProviderDownNotice,
-  ProviderSwitchNotice,
+  ComposerNotices,
 } from './cache-notice'
 import { ContinueButton, QueueButton, SendButton, StopButton } from './send-button'
 import { ThemedTools } from './themed-tools'
@@ -597,86 +596,6 @@ const ComposerCacheRow = memo(function ComposerCacheRow({
     )
   }
   return null
-})
-
-const ComposerNotices = memo(function ComposerNotices({
-  sharedAccount,
-  sessionId,
-  agentId,
-  folder,
-  geminiTrustPrompt,
-  geminiTrustModeName,
-  trustingGeminiFolder,
-  onTrustGeminiFolder,
-  onDismissGeminiTrust,
-  activeProviderDown,
-  effectiveProviderModel,
-  retryingDown,
-  onRetryProviderDown,
-  onSwitchModelFromProviderDown,
-  onDismissProviderDown,
-  shownProviderSwitch,
-  providerSwitchLabel,
-  currentProviderLabel,
-  onUndoProviderSwitch,
-  onDismissProviderSwitch,
-}: {
-  sharedAccount: ReturnType<typeof useSharedAccount>['notice']
-  sessionId: string
-  agentId: AgentId
-  folder: string
-  geminiTrustPrompt: { optionId: string; value: string | boolean } | null
-  geminiTrustModeName: string
-  trustingGeminiFolder: boolean
-  onTrustGeminiFolder: () => void
-  onDismissGeminiTrust: () => void
-  activeProviderDown: ProviderDownNoticeState | null
-  effectiveProviderModel: string | null
-  retryingDown: boolean
-  onRetryProviderDown: () => void
-  onSwitchModelFromProviderDown: (down: ProviderDownNoticeState) => void
-  onDismissProviderDown: (down: ProviderDownNoticeState) => void
-  shownProviderSwitch: PendingProviderSwitch | null
-  providerSwitchLabel: string
-  currentProviderLabel: string
-  onUndoProviderSwitch: () => void
-  onDismissProviderSwitch: () => void
-}) {
-  return (
-    <AnimatePresence initial={false}>
-      {sharedAccount ? (
-        <SharedAccountNotice key="shared-account" {...sharedAccount} />
-      ) : geminiTrustPrompt && harnessOf(agentId) === 'gemini' ? (
-        <GeminiFolderTrustNotice
-          key={`gemini-trust:${sessionId}:${folder}`}
-          folderName={folder.split(/[\\/]/).filter(Boolean).pop() ?? folder}
-          modeName={geminiTrustModeName}
-          busy={trustingGeminiFolder}
-          onTrust={onTrustGeminiFolder}
-          onDismiss={onDismissGeminiTrust}
-        />
-      ) : activeProviderDown ? (
-        <ProviderDownNotice
-          key={`provider-down:${activeProviderDown.kind}:${activeProviderDown.providerId}`}
-          down={activeProviderDown}
-          modelName={effectiveProviderModel}
-          retrying={retryingDown}
-          onRetry={onRetryProviderDown}
-          onSwitchModel={() => onSwitchModelFromProviderDown(activeProviderDown)}
-          onDismiss={() => onDismissProviderDown(activeProviderDown)}
-        />
-      ) : shownProviderSwitch ? (
-        <ProviderSwitchNotice
-          key="provider-switch-notice"
-          pending={shownProviderSwitch}
-          targetLabel={providerSwitchLabel}
-          currentProviderName={currentProviderLabel}
-          onUndo={onUndoProviderSwitch}
-          onDismiss={onDismissProviderSwitch}
-        />
-      ) : null}
-    </AnimatePresence>
-  )
 })
 
 const NO_PROVIDERS: readonly ModelProvider[] = []
@@ -1282,11 +1201,14 @@ function ComposerInner({
     }),
   )
   const [crossHostOpen, setCrossHostOpen] = useState(false)
-  const [crossHostInitialTask, setCrossHostInitialTask] = useState('')
+  const [crossHostDraft, setCrossHostDraft] = useState({ raw: '', task: '' })
   const openCrossHostDialog = () => {
     if (starting) return
     const raw = box.editor.current?.text() ?? box.source.text
-    setCrossHostInitialTask(serializeComposerQuotes(raw, draftQuotes(sessionId)))
+    setCrossHostDraft({
+      raw,
+      task: expandCrossHostTask(raw, draftInlineRefs(sessionId, !isBotMain)),
+    })
     setCrossHostOpen(true)
   }
   /** Whether a message can go now, as it is or into the queue. */
@@ -1389,15 +1311,18 @@ function ComposerInner({
   const askBeside = (): boolean => {
     if (!sideOn) return false
     const raw = box.editor.current?.text() ?? box.source.text
-    const question = sideQuestionOf(serializeComposerQuotes(raw, draftQuotes(sessionId)))
-    if (question === null) return false
+    if (sideQuestionOf(raw) === null) return false
     if (attachments.length > 0 || artifacts.length > 0 || browserAnnotations.length > 0) {
       setError(t('attachments.sideNoAttachments'))
       return true
     }
     const taken = box.take()
+    const question = expandSideChatQuestion(taken.prompt, {
+      ...taken,
+      includeModelMode: !isBotMain,
+    })
     openSideChat(sessionId)
-    if (question !== '') {
+    if (question) {
       const override = sideOverride(sessionId)
       const askOverrides = {
         ...(override.model ? { model: override.model } : {}),
@@ -1716,7 +1641,7 @@ function ComposerInner({
   const handoffToBot = (): boolean => {
     if (isBotMain || isSwarmWorker) return false
     const raw = box.editor.current?.text() ?? box.source.text
-    const parsed = parseLeadingBotMention(serializeComposerQuotes(raw, draftQuotes(sessionId)))
+    const parsed = expandBotHandoffDraft(raw, draftInlineRefs(sessionId, false))
     if (!parsed) return false
     const botsState = useBotsStore.getState()
     const target = botByHandle(botsState.byId, parsed.handle, {
@@ -1730,7 +1655,7 @@ function ComposerInner({
     )
     const hasResources =
       readyAttachments.length > 0 || artifacts.length > 0 || browserAnnotations.length > 0
-    if (!parsed.body && !hasResources) return false
+    if (!parsed.body.trim() && !hasResources) return false
     const taken = box.take()
     const botHome = botsState.homes[target.id] ?? botHost(target.id)
     const plan = planBotHandoffAttachments({
@@ -1749,9 +1674,12 @@ function ComposerInner({
       workspaceFolder: folder ? hostPath(folder) : null,
       botHostId: botHome,
     })
-    const withResources = formatBotHandoffResources(parsed.body, plan.resources)
-    const withBrowser = formatBrowserAnnotationsPrompt(withResources, taken.browserAnnotations)
-    const handoffText = formatAttachedArtifactsPrompt(withBrowser, taken.artifacts)
+    const handoffText = expandComposerPrompt({
+      text: parsed.body,
+      handoffResources: plan.resources,
+      browserAnnotations: taken.browserAnnotations,
+      artifacts: taken.artifacts,
+    })
     const requestOnHost = <M extends 'attachments.read' | 'attachments.add' | 'attachments.remove'>(
       targetHostId: string | null,
       method: M,
@@ -1828,17 +1756,18 @@ function ComposerInner({
   const takeContent = (carriesOn = false) => {
     if (carriesOn) return continueContent()
     const taken = box.take()
-    const expandedPrompt = serializeComposerQuotes(taken.prompt, taken.quotes)
-    const withModels = serializeModelMentionsPrompt(expandedPrompt, taken.modelMentions, {
-      includeMode: !isBotMain,
-    })
-    const withSessions = serializeSessionMentionsPrompt(withModels, taken.sessionMentions, {
-      omitSessionIds: deletedSessionMentionIds(taken.sessionMentions),
+    const expandedPrompt = expandComposerInlineTokens({
+      ...taken,
+      text: taken.prompt,
+      includeModelMode: !isBotMain,
     })
     const comments = commentsOf(sessionId)
     keepComments(sessionId)
-    const withBrowser = formatBrowserAnnotationsPrompt(withSessions, taken.browserAnnotations)
-    const withArtifacts = formatAttachedArtifactsPrompt(withBrowser, taken.artifacts)
+    const withArtifacts = expandComposerPrompt({
+      text: expandedPrompt,
+      browserAnnotations: taken.browserAnnotations,
+      artifacts: taken.artifacts,
+    })
     const sent = selection && expandedPrompt.trim() ? selection : null
     const prompt = sent ? selectionPrompt(withArtifacts, sent) : withArtifacts
     if (sent) setPaneSelection(null)
@@ -2603,7 +2532,14 @@ function ComposerInner({
         // Once queued, a failed steer leaves the message in the queue, not lost.
         if (steer && itemId) {
           host('sessions.steer', { sessionId, itemId })
-            .then(() => markComposerSendQueued(sessionId, trackedId, null))
+            .then(() => {
+              const stillQueued =
+                useThreadsStore
+                  .getState()
+                  .replicas[sessionId]?.state?.session.queue.some((item) => item.id === itemId) ??
+                false
+              if (!stillQueued) markComposerSendQueued(sessionId, trackedId, null)
+            })
             .catch((e: unknown) => {
               // One sent again may have left the queue already.
               if (!again) setError(errorMessage(e))
@@ -3051,11 +2987,6 @@ function ComposerInner({
       {sendControlFor}
     </BoxReads>
   )
-  const shownError =
-    error ??
-    (blocked && !blocked.adding ? blocked.message : null) ??
-    blockedEnter.refused ??
-    configError
 
   const activeProviderDown = providerDown.down
   const officialAccountLabel =
@@ -3092,6 +3023,24 @@ function ComposerInner({
         })
       : null
   const shownProviderSwitch = runningPendingProviderNotice ?? providerSwitch
+  const higherNoticeShown =
+    sharedAccount.notice !== null ||
+    (geminiTrustPrompt !== null && harnessOf(session.agentId) === 'gemini') ||
+    activeProviderDown !== null ||
+    shownProviderSwitch !== null
+  const showSendUnsureNotice = box.pendingSendState !== null && !higherNoticeShown
+  const shownError =
+    (showSendUnsureNotice &&
+    (error === t('prompt.sendUnsure') || error === t('prompt.sendUnconfirmed'))
+      ? null
+      : error) ??
+    (blocked && !blocked.adding ? blocked.message : null) ??
+    blockedEnter.refused ??
+    configError
+  const retryHolds = useBoxText(box, (text) => box.pendingSendState !== null && holdsMessage(text))
+  const retryAbility = can(retryHolds, blocked)
+  const canRetrySendUnsure =
+    !box.disabled && (retryAbility.canSend || retryAbility.canQueue || isSwarmBoardDraft)
 
   const stableKeyDown = useStableCallback(onKeyDown)
   const stablePickModel = useStableCallback(handlePickModel)
@@ -3119,6 +3068,12 @@ function ComposerInner({
     } else {
       setProviderSwitch(null)
     }
+  })
+  const stableRetrySendUnsure = useStableCallback(() => {
+    send()
+  })
+  const stableDismissSendUnsure = useStableCallback(() => {
+    dismissPendingSend(sessionId)
   })
   const stableCancelEditingSuggestion = useStableCallback((cardId: string) => {
     useSuggestionsStore.getState().stopEditing(sessionId, cardId)
@@ -3254,11 +3209,7 @@ function ComposerInner({
   const closeTrayRef = useRef<(() => void) | null>(null)
   const closeQueueFan = useCallback(() => closeQueueRef.current?.(), [])
   const closeTray = useCallback(() => closeTrayRef.current?.(), [])
-  const otherNoticeShown =
-    sharedAccount.notice !== null ||
-    (geminiTrustPrompt !== null && harnessOf(session.agentId) === 'gemini') ||
-    activeProviderDown !== null ||
-    shownProviderSwitch !== null
+  const otherNoticeShown = higherNoticeShown || box.pendingSendState !== null
   const boxText = useMemo(() => ({ source: box.source }), [box.source])
   const cacheRow = useMemo(
     () => (
@@ -3458,6 +3409,10 @@ function ComposerInner({
         currentProviderLabel={currentProviderLabel}
         onUndoProviderSwitch={stableUndoProviderSwitch}
         onDismissProviderSwitch={stableDismissProviderSwitch}
+        pendingSendState={box.pendingSendState}
+        canRetrySendUnsure={canRetrySendUnsure}
+        onRetrySendUnsure={stableRetrySendUnsure}
+        onDismissSendUnsure={stableDismissSendUnsure}
       />
       <ComposerQueueSlot sessionId={sessionId} onBeforeOpen={closeTray} closeRef={closeQueueRef} />
       <ChatComposer
@@ -3620,11 +3575,11 @@ function ComposerInner({
           sessionTitleText={session.title}
           agentId={session.agentId}
           originFullAccess={typeof mode?.value === 'string' && isFullAccessMode(mode.value)}
-          initialTask={crossHostInitialTask}
+          initialTask={crossHostDraft.task}
           onDelegated={() => {
             // Clear the origin draft only if it was prefilled and has not been modified since.
             const currentDraft = box.editor.current?.text() ?? box.source.text
-            if (crossHostInitialTask.trim() !== '' && currentDraft === crossHostInitialTask) {
+            if (crossHostDraft.task.trim() !== '' && currentDraft === crossHostDraft.raw) {
               box.update('', 0)
             }
           }}

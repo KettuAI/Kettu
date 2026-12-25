@@ -38,6 +38,7 @@ import {
   type PluginBotChannelConnectionDecl,
 } from '@shared/plugin-bot-channels'
 import {
+  BOT_OTHER_ROLE,
   BOT_OWNER_ROLE,
   botChannelRoles,
   type BotRoleAccess,
@@ -2618,9 +2619,13 @@ export class BotChannelManager {
         return { accepted: true, action: 'paired', botId: bot.id }
       }
 
+      const roles = botChannelRoles(installed.channel, conn.roles)
       const sender = this.senderOf(installed, bot, conn, m)
       const unknown = { accepted: false, action: 'ignored' as const, botId: bot.id }
       if (sender.access === 'ignore') {
+        if (!roles.some((item) => item.id === sender.role)) {
+          this.warnUnknownRole(key, bot.id, sender.role, roles)
+        }
         commitDedup()
         // Whoever just set the Bot up and has yet to pair hears how; nobody else gets an answer.
         if (usesPairing && m.isDirect && this.ownersOf(conn, spec).length === 0) {
@@ -2668,6 +2673,19 @@ export class BotChannelManager {
       }
       return this.deliver(installed, bot, conn.id, cmd, m, reply, commitDedup)
     })
+  }
+
+  /** Logs when an inbound message is ignored because its role is absent from the channel's declared roles. */
+  private warnUnknownRole(
+    channelKey: string,
+    botId: string | null,
+    role: string,
+    roles: readonly PluginBotChannelRole[],
+  ): void {
+    this.deps.log(
+      'warn',
+      `Inbound channel message ignored due to unrecognized role (channel=${channelKey}${botId ? ` bot=${botId}` : ''} role=${role} declared=${roles.map((item) => item.id).join(',')})`,
+    )
   }
 
   /** Who sent `m` to `bot`, and what the owner lets them do there. */
@@ -2852,8 +2870,14 @@ export class BotChannelManager {
     if (!join || !ask) return
     const bot = this.deps.botById(botId)
     if (!bot || isBotPrivate(bot) || !this.runningConnections.has(conn.id)) return
+    const roles = botChannelRoles(installed.channel, conn.roles)
     const { role, access } = this.senderOf(installed, bot, conn, ask)
-    if (access === 'ignore') return
+    if (access === 'ignore') {
+      if (!roles.some((item) => item.id === role)) {
+        this.warnUnknownRole(channelKey, bot.id, role, roles)
+      }
+      return
+    }
     await this.deliver(
       installed,
       bot,
@@ -2963,11 +2987,16 @@ export class BotChannelManager {
         return { accepted: true, action: 'paired' }
       }
       const paired = cfg.ownerIds.includes(m.senderId)
+      const sharedRoles = botChannelRoles(installed.channel)
       const answered = this.deps
         .bots()
         .filter((b) => botAllowsSharedChannel(b, key, cfg.defaultBotId))
         .some((b) => this.senderOf(installed, b, null, m, paired).access !== 'ignore')
       if (usesPairing && !paired && !answered) {
+        const role = m.role && m.role !== BOT_OWNER_ROLE ? m.role : BOT_OTHER_ROLE
+        if (!sharedRoles.some((item) => item.id === role)) {
+          this.warnUnknownRole(key, null, role, sharedRoles)
+        }
         commitDedup()
         if (m.isDirect) {
           await this.sendInboundReply(
@@ -3058,6 +3087,9 @@ export class BotChannelManager {
       }
       const { role, access } = this.senderOf(installed, targetBot, null, m, paired)
       if (access === 'ignore') {
+        if (!sharedRoles.some((item) => item.id === role)) {
+          this.warnUnknownRole(key, targetBot.id, role, sharedRoles)
+        }
         commitDedup()
         const reason = 'The sender gets no answer'
         return { accepted: false, action: 'ignored', botId: targetBot.id, reason }

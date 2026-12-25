@@ -1,9 +1,12 @@
-import { chmod, mkdir, mkdtemp, readFile, rm, stat, writeFile } from 'node:fs/promises'
+import { chmod, mkdir, mkdtemp, readFile, rm, stat, symlink, writeFile } from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { importRelayKey, relayHostId } from '@shared/remote/relay'
 import {
+  checkDataFolder,
+  checkLogFolder,
+  DataFolderError,
   keyIsPrivate,
   loadDeviceHostKey,
   loadHostKey,
@@ -51,6 +54,50 @@ describeUnix('prepareDataFolder', () => {
     await expect(prepareDataFolder('/sys/kettu-test', refused('EPERM'))).rejects.toThrow(
       'The data folder /sys/kettu-test cannot be created: EPERM: refused',
     )
+  })
+})
+
+describeUnix('checkDataFolder and checkLogFolder', () => {
+  it('accepts an existing readable folder and a not-yet-created path', async () => {
+    await expect(checkDataFolder(dir)).resolves.toBeUndefined()
+    await expect(checkDataFolder(path.join(dir, 'does-not-exist'))).resolves.toBeUndefined()
+    await expect(checkLogFolder(path.join(dir, 'missing-logs'))).resolves.toBeUndefined()
+  })
+
+  it('rejects a regular file, a path beneath a regular file, and a broken symlink with DataFolderError', async () => {
+    const file = path.join(dir, 'datafile')
+    await writeFile(file, 'x')
+
+    const directErr = await checkDataFolder(file).catch((err: unknown) => err)
+    expect(directErr).toBeInstanceOf(DataFolderError)
+    expect((directErr as Error).message).toContain('is not a folder')
+    expect((directErr as Error).message).toContain('KETTU_DAEMON_DATA')
+
+    const nestedErr = await checkDataFolder(path.join(file, 'nested')).catch((err: unknown) => err)
+    expect(nestedErr).toBeInstanceOf(DataFolderError)
+    expect((nestedErr as Error).message).toContain('not a folder')
+
+    const logErr = await checkLogFolder(path.join(file, 'logs')).catch((err: unknown) => err)
+    expect(logErr).toBeInstanceOf(DataFolderError)
+    expect((logErr as Error).message).toContain('log folder')
+
+    const broken = path.join(dir, 'broken-link')
+    await symlink(path.join(dir, 'nonexistent-target'), broken)
+    const linkErr = await checkDataFolder(broken).catch((err: unknown) => err)
+    expect(linkErr).toBeInstanceOf(DataFolderError)
+    expect((linkErr as Error).message).toContain('broken symbolic link')
+  })
+
+  it.skipIf(process.getuid?.() === 0)('rejects an unreadable folder', async () => {
+    const locked = path.join(dir, 'locked')
+    await mkdir(locked, { mode: 0o000 })
+    try {
+      const err = await checkDataFolder(locked).catch((thrown: unknown) => thrown)
+      expect(err).toBeInstanceOf(DataFolderError)
+      expect((err as Error).message).toContain('no permission')
+    } finally {
+      await chmod(locked, 0o700)
+    }
   })
 })
 

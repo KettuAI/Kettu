@@ -35210,5 +35210,379 @@ describe('renderer store async synchronization races', { timeout: 20_000 }, () =
           ?.reasoning_effort,
       ).toBeUndefined()
     })
+
+    it('deletes empty pick maps in settlePick and receiveAgentOptions and keeps subsequent new sessions routable (#11443)', async () => {
+      const optionsMod = await import('./agent-options')
+      const actionsMod = await import('@renderer/app/actions')
+      const viewMod = await import('./view')
+      const layoutMod = await import('@renderer/features/split/layout')
+
+      const baseEntry = {
+        agentId: 'codex' as AgentId,
+        config: [
+          {
+            id: 'mode',
+            name: 'Mode',
+            category: 'mode' as const,
+            type: 'select' as const,
+            value: 'default',
+            choices: [
+              { value: 'default', name: 'Default' },
+              { value: 'plan', name: 'Plan' },
+            ],
+          },
+          {
+            id: 'thought_level',
+            name: 'Thinking',
+            category: 'thought_level' as const,
+            type: 'select' as const,
+            value: 'high',
+            choices: [
+              { value: 'high', name: 'High' },
+              { value: 'xhigh', name: 'Extra High' },
+            ],
+          },
+        ],
+        levels: {},
+        remembered: {},
+        startMode: 'default',
+        provisional: false,
+        observedAt: 1,
+      }
+      const key = optionsMod.agentKey(null, 'codex')
+      optionsMod.useAgentOptionsStore.setState({
+        loaded: true,
+        byId: { codex: baseEntry },
+        picks: {},
+        prepared: null,
+      })
+
+      // 1. settlePick removes the agent key when the last pick settles.
+      optionsMod.pickOption(null, 'codex', 'thought_level', 'xhigh')
+      optionsMod.settlePick(null, 'codex', 'thought_level', 'xhigh')
+      expect(
+        optionsMod.picksOf(optionsMod.useAgentOptionsStore.getState(), null, 'codex'),
+      ).toBeUndefined()
+      expect(key in optionsMod.useAgentOptionsStore.getState().picks).toBe(false)
+
+      // 2. receiveAgentOptions removes the agent key when dropping a stale mode pick empties it.
+      optionsMod.pickOption(null, 'codex', 'mode', 'plan')
+      optionsMod.receiveAgentOptions({ ...baseEntry, startMode: 'full-access' }, null)
+      expect(
+        optionsMod.picksOf(optionsMod.useAgentOptionsStore.getState(), null, 'codex'),
+      ).toBeUndefined()
+      expect(key in optionsMod.useAgentOptionsStore.getState().picks).toBe(false)
+
+      // 3. Modifying an option for one new session settles cleanly so the next new session still sends routable: true.
+      const createdSummary = (id: string, projectPath: string): SessionSummary => ({
+        id,
+        agentId: 'codex',
+        projectPath,
+        scratch: false,
+        acpSessionId: null,
+        status: 'ready',
+        title: `Session ${id}`,
+        createdAt: 100,
+        updatedAt: 200,
+        parentId: null,
+        origin: 'user',
+        attention: 'none',
+        permissionCount: 0,
+        archivedAt: null,
+        pinnedAt: null,
+        routine: null,
+        description: null,
+        missing: false,
+        branch: null,
+        pr: null,
+        cache: null,
+        model: null,
+      })
+      const createdSnapshot = (id: string, projectPath: string): SessionSnapshot => {
+        const snap = makeSnapshot(id, 1)
+        return { ...snap, session: { ...snap.session, id, agentId: 'codex', projectPath } }
+      }
+      const createCalls: HostParams<'sessions.create'>[] = []
+      let createdIndex = 0
+      hostMock.mockImplementation((method: string, params?: unknown) => {
+        if (method === 'sessions.create') {
+          createCalls.push(params as HostParams<'sessions.create'>)
+          const id = `sess-route-${++createdIndex}`
+          return Promise.resolve(createdSummary(id, '/project'))
+        }
+        if (method === 'sessions.snapshot') {
+          const id = (params as { sessionId?: string } | undefined)?.sessionId ?? 'sess-route-1'
+          return Promise.resolve(createdSnapshot(id, '/project'))
+        }
+        return Promise.resolve(undefined)
+      })
+
+      const resetNewPane = () => {
+        viewMod.openNewSession('/project', 'codex')
+        return layoutMod.focusedPane(viewMod.useViewStore.getState().layout).id
+      }
+
+      const pane1 = resetNewPane()
+      optionsMod.pickOption(null, 'codex', 'thought_level', 'xhigh')
+      await actionsMod.createSession(
+        'codex',
+        '/project',
+        null,
+        [{ type: 'text', text: 'First prompt with custom effort' }],
+        { thought_level: 'xhigh' },
+        null,
+        pane1,
+      )
+      expect(createCalls[0]?.routable).toBeUndefined()
+      expect(
+        optionsMod.picksOf(optionsMod.useAgentOptionsStore.getState(), null, 'codex'),
+      ).toBeUndefined()
+
+      const pane2 = resetNewPane()
+      await actionsMod.createSession(
+        'codex',
+        '/project',
+        null,
+        [{ type: 'text', text: 'Next prompt without option overrides' }],
+        null,
+        null,
+        pane2,
+      )
+      expect(createCalls[1]?.routable).toBe(true)
+
+      // 4. Even if an empty picks object were somehow present, routable still treats it as no overrides.
+      const pane3 = resetNewPane()
+      optionsMod.useAgentOptionsStore.setState((s) => ({
+        picks: { ...s.picks, [key]: {} },
+      }))
+      await actionsMod.createSession(
+        'codex',
+        '/project',
+        null,
+        [{ type: 'text', text: 'Defensive empty picks check' }],
+        null,
+        null,
+        pane3,
+      )
+      expect(createCalls[2]?.routable).toBe(true)
+    })
+  })
+
+  describe('composer prompt expansion and draft persistence (#11118 #11327 #11342 #11528)', () => {
+    it('expands quotes, model mentions, and session mentions through one shared helper across @Bot, /btw, workflow, and cross-host routes (#11327 #11342)', async () => {
+      const expandMod = await import('@renderer/features/session/composer/expand-prompt')
+      const firstPromptMod = await import('@renderer/features/session/new-session/first-prompt')
+      const sessionsMod = await import('@renderer/features/session/composer/session-mentions')
+
+      const quotes = [{ id: 'q1', text: 'quoted snippet' }]
+      const modelMentions = [
+        {
+          kind: 'model' as const,
+          id: 'm1',
+          agentId: 'codex' as const,
+          agentName: 'Codex',
+          harnessId: 'codex',
+          modelId: 'gpt-5',
+          modelName: 'GPT-5',
+          mode: 'plan',
+          modeLabel: 'Plan',
+        },
+      ]
+      const sessionMentions = [
+        {
+          kind: 'session' as const,
+          id: 's1',
+          sessionId: 'sess-alpha',
+          hostId: null,
+          clientHostId: null,
+          projectPath: '/repo',
+          projectName: 'repo',
+          title: 'Alpha Investigation',
+        },
+        {
+          kind: 'session' as const,
+          id: 's2',
+          sessionId: 'sess-gone',
+          hostId: null,
+          clientHostId: null,
+          projectPath: '/repo',
+          projectName: 'repo',
+          title: 'Deleted Session',
+        },
+      ]
+      sessionsMod.noteSessionMentionDeleted('sess-gone')
+
+      // @Bot handoff expands quotes, model (without mode for Bot chats), and session mentions,
+      // while omitting deleted sessions.
+      const handoff = expandMod.expandBotHandoffDraft(
+        '@reviewer Check [[quote:q1]] with [[model:m1]] using [[session:s1]] [[session:s2]]',
+        { quotes, modelMentions, sessionMentions },
+      )
+      expect(handoff?.handle).toBe('reviewer')
+      expect(handoff?.body).not.toContain('[[session:')
+      expect(handoff?.body).not.toContain('[[model:')
+      expect(handoff?.body).not.toContain('[[quote:')
+      expect(handoff?.body).toContain('> quoted snippet')
+      expect(handoff?.body).toContain('Alpha Investigation')
+      expect(handoff?.body).toContain('Referenced sessions (')
+      expect(handoff?.body).toContain('sess-alpha')
+      expect(handoff?.body).not.toContain('sess-gone')
+      expect(handoff?.body).toContain('[@Codex · GPT-5]')
+      expect(handoff?.body).not.toContain('`mode`: `plan`')
+
+      // Deleted-only @Bot handoff collapses to empty body so composer does not send an empty handoff.
+      expect(
+        expandMod.expandBotHandoffDraft('@reviewer [[session:s2]]', {
+          quotes,
+          modelMentions,
+          sessionMentions,
+        }),
+      ).toEqual({ handle: 'reviewer', body: '' })
+
+      // /btw side chat expands quotes, model mentions (with mode in regular sessions), and sessions.
+      const sideQuestion = expandMod.expandSideChatQuestion(
+        '/btw Explain [[quote:q1]] from [[session:s1]] with [[model:m1]]',
+        { quotes, modelMentions, sessionMentions, includeModelMode: true },
+      )
+      expect(sideQuestion).not.toBeNull()
+      expect(sideQuestion).not.toContain('[[session:')
+      expect(sideQuestion).not.toContain('[[model:')
+      expect(sideQuestion).toContain('> quoted snippet')
+      expect(sideQuestion).toContain('Alpha Investigation')
+      expect(sideQuestion).toContain('Referenced sessions (')
+      expect(sideQuestion).toContain('[@Codex · GPT-5 · Plan]')
+      expect(sideQuestion).toContain('`mode`: `plan`')
+
+      // Cross-host delegation task expands inline tokens identically to normal send.
+      const crossHost = expandMod.expandCrossHostTask(
+        'Run fix for [[session:s1]] via [[model:m1]]',
+        { quotes, modelMentions, sessionMentions, includeModelMode: true },
+      )
+      expect(crossHost).toBe(
+        expandMod.expandComposerPrompt({
+          text: 'Run fix for [[session:s1]] via [[model:m1]]',
+          quotes,
+          modelMentions,
+          sessionMentions,
+          includeModelMode: true,
+        }),
+      )
+
+      // Workflow start & AI planning share composeNewSessionDraftText -> expandComposerPrompt.
+      const workflowText = firstPromptMod.composeNewSessionDraftText({
+        text: 'Plan [[quote:q1]] referencing [[session:s1]] with [[model:m1]]',
+        quotes,
+        sessionMentions,
+        modelMentions,
+        browserAnnotations: [],
+        artifacts: [],
+      })
+      expect(workflowText).toBe(
+        expandMod.expandComposerPrompt({
+          text: 'Plan [[quote:q1]] referencing [[session:s1]] with [[model:m1]]',
+          quotes,
+          sessionMentions,
+          modelMentions,
+          browserAnnotations: [],
+          artifacts: [],
+          includeModelMode: true,
+        }),
+      )
+    })
+
+    it('persists undone quotes and inline mentions across reload even after a delayed delete flush (#11528)', async () => {
+      vi.useFakeTimers()
+      try {
+        const draftsMod = await import('@renderer/features/session/composer/drafts')
+        const quotesMod = await import('@renderer/features/session/composer/draft-quotes')
+        const sessionsMod = await import('@renderer/features/session/composer/session-mentions')
+        const modelsMod = await import('@renderer/features/session/composer/model-mentions')
+
+        const s1 = 'sess-11528-with-text'
+        const quote = quotesMod.addDraftQuote(s1, 'Explain ', { text: 'original passage' })!
+        const sessionToken = sessionsMod.addDraftSessionMention(s1, 'Explain ', {
+          sessionId: 'ref-sess-1',
+          hostId: null,
+          clientHostId: null,
+          projectPath: '/repo',
+          projectName: 'repo',
+          title: 'Ref Session',
+        })!
+        const modelToken = modelsMod.addDraftModelMention(s1, 'Explain ', {
+          agentId: 'codex',
+          agentName: 'Codex',
+          harnessId: 'codex',
+          modelId: 'gpt-5',
+          modelName: 'GPT-5',
+        })!
+        const fullText = `Explain ${quotesMod.quoteToken(quote.id)} ${sessionToken} ${modelToken}`
+        draftsMod.writeDraft(s1, fullText)
+        vi.advanceTimersByTime(350)
+
+        // Delete chips while keeping text and wait past the 300 ms debounce flush.
+        draftsMod.writeDraft(s1, 'Explain')
+        vi.advanceTimersByTime(350)
+        const storedAfterDelete = JSON.parse(localStorage.getItem(`draft:${s1}`)!)
+        expect(storedAfterDelete.quotes).toEqual([])
+        expect(storedAfterDelete.sessionMentions).toEqual([])
+        expect(storedAfterDelete.modelMentions).toEqual([])
+
+        // Undo restores the tokens; wait past debounce and simulate a full reload.
+        draftsMod.writeDraft(s1, fullText)
+        vi.advanceTimersByTime(350)
+
+        // Also cover deleting the only quote (emptying the draft so flush removes storage & memory),
+        // then undoing before reload.
+        const s2 = 'sess-11528-quote-only'
+        const soloQuote = quotesMod.addDraftQuote(s2, '', { text: 'solo passage' })!
+        const soloText = `${quotesMod.quoteToken(soloQuote.id)} `
+        draftsMod.writeDraft(s2, soloText)
+        vi.advanceTimersByTime(350)
+        draftsMod.writeDraft(s2, '')
+        vi.advanceTimersByTime(350)
+        expect(localStorage.getItem(`draft:${s2}`)).toBeNull()
+        draftsMod.writeDraft(s2, soloText)
+        vi.advanceTimersByTime(350)
+
+        vi.resetModules()
+        const freshDrafts = await import('@renderer/features/session/composer/drafts')
+        const freshQuotes = await import('@renderer/features/session/composer/draft-quotes')
+        const freshSessions = await import('@renderer/features/session/composer/session-mentions')
+        const freshModels = await import('@renderer/features/session/composer/model-mentions')
+
+        freshQuotes.hydrateDraftQuotes(s1)
+        freshSessions.hydrateDraftSessionMentions(s1)
+        freshModels.hydrateDraftModelMentions(s1)
+        expect(freshQuotes.draftQuotes(s1)).toEqual([quote])
+        expect(freshSessions.draftSessionMentions(s1)).toHaveLength(1)
+        expect(freshModels.draftModelMentions(s1)).toHaveLength(1)
+        expect(
+          freshQuotes.serializeComposerQuotes(
+            freshDrafts.readDraft(s1),
+            freshQuotes.draftQuotes(s1),
+          ),
+        ).toContain('> original passage')
+
+        freshQuotes.hydrateDraftQuotes(s2)
+        expect(freshQuotes.draftQuotes(s2)).toEqual([soloQuote])
+        expect(
+          freshQuotes.serializeComposerQuotes(
+            freshDrafts.readDraft(s2),
+            freshQuotes.draftQuotes(s2),
+          ),
+        ).toBe('> solo passage')
+      } finally {
+        vi.useRealTimers()
+      }
+    })
+
+    it('splits attachment display names on whole UTF-16 characters (#11118)', async () => {
+      const { cutName } = await import('@renderer/features/session/attachments/cut-name')
+      const { endsInFirstHalf } = await import('@shared/whole-text')
+      // Stem length 11: kept = min(5, floor(11/2)) = 5, cut offset 6 falls inside the emoji at [5..6].
+      const [head, tail] = cutName('aaaaa😀bbbb.log')
+      expect(endsInFirstHalf(head)).toBe(false)
+      expect(head + tail).toBe('aaaaa😀bbbb.log')
+    })
   })
 })

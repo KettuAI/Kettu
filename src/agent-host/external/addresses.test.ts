@@ -41,6 +41,116 @@ describe('the key of cue', () => {
     expect(calls).toHaveLength(1)
   })
 
+  it('refuses non-public hosts and credentialed URLs for file downloads', async () => {
+    const calls: string[] = []
+    const fetch = ((url: unknown) => {
+      calls.push(String(url))
+      return Promise.resolve(new Response('x'))
+    }) as typeof globalThis.fetch
+    const client = new CueClient(new CueApi({ key: () => Promise.resolve('key-1'), fetch }), fetch)
+    for (const url of [
+      'https://127.0.0.1/a.png',
+      'https://10.0.0.1/a.png',
+      'https://169.254.169.254/a.png',
+      'https://[::1]/a.png',
+      'https://localhost/a.png',
+      'https://files.local/a.png',
+      'https://user:pass@files.example/a.png',
+    ]) {
+      await expect(client.file(url), url).rejects.toThrow(ExternalError)
+    }
+    expect(calls).toEqual([])
+  })
+
+  it('validates each redirect target for file downloads', async () => {
+    const calls: { url: string; redirect?: RequestInit['redirect'] }[] = []
+    const fetch = ((url: unknown, init?: RequestInit) => {
+      const href = String(url)
+      calls.push({ url: href, redirect: init?.redirect })
+      if (href === 'https://files.example/hop-ok') {
+        return Promise.resolve(
+          new Response(null, {
+            status: 302,
+            headers: { location: 'https://cdn.files.example/final.png' },
+          }),
+        )
+      }
+      if (href === 'https://files.example/hop-private') {
+        return Promise.resolve(
+          new Response(null, {
+            status: 302,
+            headers: { location: 'https://127.0.0.1/internal.png' },
+          }),
+        )
+      }
+      if (href === 'https://files.example/hop-http') {
+        return Promise.resolve(
+          new Response(null, {
+            status: 301,
+            headers: { location: 'http://cdn.files.example/plain.png' },
+          }),
+        )
+      }
+      return Promise.resolve(new Response('ok-bytes'))
+    }) as typeof globalThis.fetch
+    const client = new CueClient(new CueApi({ key: () => Promise.resolve('key-1'), fetch }), fetch)
+
+    expect((await client.file('https://files.example/hop-ok')).toString()).toBe('ok-bytes')
+    expect(calls.every((call) => call.redirect === 'manual')).toBe(true)
+
+    calls.length = 0
+    await expect(client.file('https://files.example/hop-private')).rejects.toThrow(ExternalError)
+    expect(calls.map((c) => c.url)).toEqual(['https://files.example/hop-private'])
+
+    calls.length = 0
+    await expect(client.file('https://files.example/hop-http')).rejects.toThrow(ExternalError)
+    expect(calls.map((c) => c.url)).toEqual(['https://files.example/hop-http'])
+
+    const looping = new CueClient(new CueApi({ key: () => Promise.resolve('key-1'), fetch }), (() =>
+      Promise.resolve(
+        new Response(null, { status: 302, headers: { location: 'https://files.example/loop' } }),
+      )) as typeof globalThis.fetch)
+    await expect(looping.file('https://files.example/loop')).rejects.toThrow(ExternalError)
+  })
+
+  it('aborts streamed file downloads as soon as received bytes exceed the 20 MB limit', async () => {
+    const chunkSize = 5 * 1024 * 1024
+    let pulled = 0
+    let cancelled = false
+    let aborted = false
+    const fetch = ((_url: unknown, init?: RequestInit) => {
+      init?.signal?.addEventListener('abort', () => {
+        aborted = true
+      })
+      const stream = new ReadableStream<Uint8Array>({
+        pull(controller) {
+          if (pulled >= 10) {
+            controller.close()
+            return
+          }
+          pulled++
+          controller.enqueue(new Uint8Array(chunkSize))
+        },
+        cancel() {
+          cancelled = true
+        },
+      })
+      // Deliberately provide a smaller content-length to ensure streaming counts actual bytes.
+      return Promise.resolve(
+        new Response(stream, {
+          status: 200,
+          headers: { 'content-length': '1024' },
+        }),
+      )
+    }) as typeof globalThis.fetch
+    const client = new CueClient(new CueApi({ key: () => Promise.resolve('key-1'), fetch }), fetch)
+
+    await expect(client.file('https://files.example/large.bin')).rejects.toThrow(ExternalError)
+    // 5 chunks = 25 MB (> 20 MB), stopping before pulling further chunks.
+    expect(pulled).toBeLessThanOrEqual(6)
+    expect(cancelled || aborted).toBe(true)
+  })
+
   it('is not asked for without one', async () => {
     const fetch = (() => Promise.reject(new Error('asked'))) as typeof globalThis.fetch
     const api = new CueApi({ key: () => Promise.resolve(null), fetch })

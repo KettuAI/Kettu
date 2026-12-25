@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest'
+import { parseAgentsCommand } from './agents-cli'
 import { parseCommand } from './args'
 import { LOG_PROCESSES, noRecordsText } from './logs'
 
@@ -137,5 +138,59 @@ describe('kettu logs --process', () => {
     expect(noRecordsText({ ...all, process: 'daemon', since: 1 })).toBe(
       'No records from daemon match the other options.',
     )
+  })
+})
+
+describe('CLI validation error escaping and truncation', () => {
+  const hasRawControl = (text: string): boolean => {
+    for (let i = 0; i < text.length; i++) {
+      const code = text.charCodeAt(i)
+      if (code <= 0x1f || (code >= 0x7f && code <= 0x9f)) return true
+    }
+    return false
+  }
+
+  it('escapes control characters, OSC sequences, and newlines in echoed arguments', () => {
+    const cases: Array<readonly string[]> = [
+      ['\x1b[2J\x1b[Hcleared'],
+      ['logs', '--level', '\x1b]8;;https://example.invalid\x07click\x1b]8;;\x07'],
+      ['foo\nsecond-line'],
+      ['--bad\r\x08\x7f\u009bopt'],
+    ]
+    for (const argv of cases) {
+      const parsed = parseCommand(argv)
+      expect(parsed.kind, JSON.stringify(argv)).toBe('usage')
+      if (parsed.kind === 'usage') {
+        expect(hasRawControl(parsed.message), parsed.message).toBe(false)
+        expect(parsed.message).not.toContain('\n')
+      }
+    }
+    const clearCmd = parseCommand(['\x1b[2J\x1b[Hcleared'])
+    expect(clearCmd).toEqual({
+      kind: 'usage',
+      message: "Unknown command '\\x1b[2J\\x1b[Hcleared'",
+    })
+    const newlineCmd = parseCommand(['foo\nsecond-line'])
+    expect(newlineCmd).toEqual({
+      kind: 'usage',
+      message: "Unknown command 'foo\\nsecond-line'",
+    })
+  })
+
+  it('truncates oversized echoed arguments in validation errors', () => {
+    const huge = 'a'.repeat(100_000)
+    const parsed = parseCommand([huge])
+    expect(parsed.kind).toBe('usage')
+    if (parsed.kind === 'usage') {
+      expect(parsed.message.length).toBeLessThan(150)
+      expect(parsed.message).toContain('...')
+    }
+    const agentsParsed = parseAgentsCommand([`\x1b[31m${huge}`])
+    expect(agentsParsed.kind).toBe('usage')
+    if (agentsParsed.kind === 'usage') {
+      expect(hasRawControl(agentsParsed.message)).toBe(false)
+      expect(agentsParsed.message.length).toBeLessThan(150)
+      expect(agentsParsed.message).toContain('...')
+    }
   })
 })
