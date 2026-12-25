@@ -4719,6 +4719,27 @@ describe('notification sound settings validation, merging, and legacy persistenc
     ).toThrow()
     expect(() => validateSettingsPatch({ notifications: { sounds: 'glass' } })).toThrow()
   })
+
+  it('defaults notifications.toastDuration to 6s, persists presets, fills legacy files, and rejects invalid values (#9979)', async () => {
+    expect(DEFAULT_SETTINGS.notifications.toastDuration).toBe('6s')
+
+    for (const duration of ['6s', '15s', '30s', 'manual'] as const) {
+      const patch = validateSettingsPatch({ notifications: { toastDuration: duration } })
+      const store = await SettingsStore.load(dir)
+      store.update(patch)
+      await store.flush()
+      expect((await SettingsStore.load(dir)).get().notifications.toastDuration).toBe(duration)
+    }
+
+    await writeFile(
+      join(dir, 'settings.json'),
+      JSON.stringify({ version: 1, notifications: { sound: true } }),
+    )
+    expect((await SettingsStore.load(dir)).get().notifications.toastDuration).toBe('6s')
+
+    expect(() => validateSettingsPatch({ notifications: { toastDuration: '10s' } })).toThrow()
+    expect(() => validateSettingsPatch({ notifications: { toastDuration: 6000 } })).toThrow()
+  })
 })
 
 describe('appearance.trayWidgets setting', () => {
