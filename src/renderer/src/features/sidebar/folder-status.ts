@@ -71,7 +71,11 @@ export function collapsedFolderStatus(
   const activeRunning = collected.counts.running > 0 || collected.hasConcurrentRunning
   const starting = !activeRunning && collected.counts.starting > 0
   const background =
-    !activeRunning && !starting && collected.counts.background > 0 ? collected.background : null
+    !activeRunning &&
+    !starting &&
+    (collected.counts.background > 0 || collected.counts.scheduled > 0)
+      ? collected.background
+      : null
 
   return {
     kind: collected.kind,
@@ -101,6 +105,8 @@ function primaryText(t: TFunction<'sidebar'>, kind: FolderIndicatorKind, count: 
       return t('folderStatus.starting', { count })
     case 'background':
       return t('folderStatus.background', { count })
+    case 'scheduled':
+      return t('folderStatus.scheduled', { count })
     case 'failed':
       return t('folderStatus.failed', { count })
     case 'interrupted':
@@ -120,6 +126,8 @@ function shortText(t: TFunction<'sidebar'>, kind: FolderIndicatorKind, count: nu
       return t('folderStatus.short.starting', { count })
     case 'background':
       return t('folderStatus.short.background', { count })
+    case 'scheduled':
+      return t('folderStatus.short.scheduled', { count })
     case 'failed':
       return t('folderStatus.short.failed', { count })
     case 'interrupted':

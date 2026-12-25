@@ -11,6 +11,7 @@ import {
 } from 'react'
 import {
   Add01Icon,
+  Clock01Icon,
   Folder01Icon,
   Globe02Icon,
   Note01Icon,
@@ -1296,6 +1297,20 @@ function BotTopBarStatusButton({ bot }: { bot: BotView }) {
       >
         <TurnDots phase="working" className="text-(--thread-fox)" />
         <span>{t('profile.barWorking', { count: counts.working })}</span>
+      </Button>
+    )
+  }
+  if (counts.scheduled > 0) {
+    return (
+      <Button
+        type="button"
+        variant="ghost"
+        size="sm"
+        className="kbw-bar-btn kbp-bar-status"
+        onClick={() => openBotColumn(bot.id, 'tasks')}
+      >
+        <Glyph icon={Clock01Icon} size={13} className="text-secondary" />
+        <span>{t('profile.barScheduled', { count: counts.scheduled })}</span>
       </Button>
     )
   }

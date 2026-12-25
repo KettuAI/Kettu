@@ -1468,6 +1468,7 @@
     "working": "在做",
     "replying": "回复中",
     "waitingForYou": "等你",
+    "scheduled": "已安排 {{count}} 个",
     "idle": "空闲",
     "paused": "已暂停",
     "offline": "离线",
@@ -1477,9 +1478,11 @@
     "replyingEmptyHint": "需要后台执行时，{{name}} 会把工作会话列在这里。",
     "barWaiting": "{{count}} 等你",
     "barWorking": "{{count}} 在做",
+    "barScheduled": "{{count}} 已安排",
     "workingTime": "在做 · {{time}}",
     "footToday": "今天 {{count}}",
     "footWorking": "在做 {{count}}",
+    "footScheduled": "已安排 {{count}} 个",
     "footNothingRunning": "没有在做的",
     "allowOnce": "仅这一次",
     "alwaysAllow": "总是允许",
@@ -1504,6 +1507,7 @@
     "groups": {
       "you": "等你",
       "running": "在做",
+      "scheduled": "已安排",
       "queued": "排队",
       "host": "等电脑上线",
       "paused": "暂停时来的",
@@ -1654,7 +1658,12 @@
     "pausedWebhook": "Webhook：{{name}}",
     "pausedDirect": "私聊",
     "pausedSep": "：",
-    "moveToFront": "移到最前"
+    "moveToFront": "移到最前",
+    "scheduledWaiting": "等待到点触发",
+    "scheduledNext": "下次 {{time}}",
+    "scheduledInChat": "在「{{chat}}」中",
+    "openScheduledChat": "打开对话",
+    "scheduledCount_other": "{{count}} 个定时任务"
   },
   "space": {
     "filesCount_other": "{{count}} 个文件",

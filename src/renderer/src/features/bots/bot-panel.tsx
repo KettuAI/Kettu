@@ -181,7 +181,9 @@ import { answerDelivery } from './discard-work'
 import { revealBotRequest } from './reveal-request'
 import { useBotMemoryAccess } from './use-bot-memory-access'
 import { useBotRequestSource } from './use-bot-request-source'
-import { ProfilePart } from './profile-part'
+import { BotScheduledGroup } from './bot-scheduled'
+import { useBotScheduledTasks, type BotScheduledSummary } from './use-bot-scheduled'
+import { BotProfileStatus, ProfilePart } from './profile-part'
 
 /** The section's rows; the cards that ask for an answer keep a surface of their own. */
 const glideSection = pageGlide(
@@ -363,6 +365,7 @@ export const BotProfileColumn = memo(function BotProfileColumn({
   const [todayExpandedScope, setTodayExpandedScope] = useState<string | null>(null)
   const todayShowAll = todayExpandedScope === todayScopeKey
   const extras = useBotTaskExtras(bot)
+  const scheduled = useBotScheduledTasks(bot)
   const lists = useMemo(() => botTaskLists(requests, now), [requests, now])
   const todaySummary = useMemo(
     () =>
@@ -496,58 +499,15 @@ export const BotProfileColumn = memo(function BotProfileColumn({
     status: bot.status,
     workingTotal,
     totalWaiting,
+    scheduledCount: scheduled.count,
   })
-  let statusNode: ReactNode
-  switch (panelStatus) {
-    case 'offline':
-      statusNode = (
-        <>
-          <span className="kbp-status-dot kbp-status-dot--muted" aria-hidden />
-          <span>{t('profile.offline')}</span>
-        </>
-      )
-      break
-    case 'paused':
-      statusNode = (
-        <>
-          <span className="kbp-status-dot kbp-status-dot--muted" aria-hidden />
-          <span>{t('profile.paused')}</span>
-        </>
-      )
-      break
-    case 'working_on':
-      statusNode = (
-        <>
-          <TurnDots phase="working" className="text-(--thread-fox)" />
-          <span>{t('profile.workingOn', { count: workingTotal })}</span>
-        </>
-      )
-      break
-    case 'replying':
-      statusNode = (
-        <>
-          <TurnDots phase="working" className="text-(--thread-fox)" />
-          <span>{t('profile.replying')}</span>
-        </>
-      )
-      break
-    case 'waiting':
-      statusNode = (
-        <>
-          <span className="kbp-fdot" aria-hidden />
-          <span>{t('profile.waitingForYou')}</span>
-        </>
-      )
-      break
-    case 'idle':
-      statusNode = (
-        <>
-          <span className="kbp-idle-dot" aria-hidden />
-          <span>{t('profile.idle')}</span>
-        </>
-      )
-      break
-  }
+  const statusNode = (
+    <BotProfileStatus
+      status={panelStatus}
+      workingTotal={workingTotal}
+      scheduledCount={scheduled.count}
+    />
+  )
 
   const roleLine = firstRoleSentence(bot.description || bot.roleMarkdown)
   const visibleNotDone = useMemo(
@@ -579,7 +539,9 @@ export const BotProfileColumn = memo(function BotProfileColumn({
             ? t('profile.footWorking', { count: workingTotal })
             : panelStatus === 'replying'
               ? t('profile.replying')
-              : t('profile.footNothingRunning')}
+              : scheduled.count > 0
+                ? t('profile.footScheduled', { count: scheduled.count })
+                : t('profile.footNothingRunning')}
         </span>
       </span>
       <button type="button" className="kbp-foot-v__link" onClick={() => setBotRecord(bot.id, true)}>
@@ -722,6 +684,7 @@ export const BotProfileColumn = memo(function BotProfileColumn({
                 face={avatarStatus}
                 working={workingTotal}
                 waiting={totalWaiting}
+                scheduled={scheduled.count}
                 today={todaySummary.footerCount}
                 role={roleLine}
                 hostId={botHost(bot.id)}
@@ -788,6 +751,7 @@ export const BotProfileColumn = memo(function BotProfileColumn({
                     lists={lists}
                     todaySummary={todaySummary}
                     needsYou={needsYou}
+                    scheduled={scheduled}
                     notDoneCount={visibleNotDone.length}
                     extras={extras}
                     now={now}
@@ -1016,6 +980,7 @@ function TaskGroups({
   lists,
   todaySummary,
   needsYou,
+  scheduled,
   notDoneCount,
   extras,
   now,
@@ -1031,6 +996,7 @@ function TaskGroups({
   lists: ReturnType<typeof botTaskLists>
   todaySummary: BotTodaySummary
   needsYou: BotNeedsYouAggregation
+  scheduled: BotScheduledSummary
   notDoneCount: number
   extras: BotTaskExtra[]
   now: number
@@ -1077,7 +1043,7 @@ function TaskGroups({
   ]
 
   const shownActive = activeGroups.filter((group) => group.items.length > 0)
-  const isIdle = needsYou.items.length === 0 && shownActive.length === 0
+  const isIdle = needsYou.items.length === 0 && shownActive.length === 0 && scheduled.count === 0
   const emptyState = resolveBotTasksEmptyState({
     isIdle,
     notDoneCount,
@@ -1182,6 +1148,8 @@ function TaskGroups({
           ))}
         </div>
       ))}
+
+      <BotScheduledGroup bot={bot} summary={scheduled} now={now} offline={offline} />
 
       {todaySummary.headerCount > 0 && (
         <div className="kbp-grp-v" data-bot-today="">

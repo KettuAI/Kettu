@@ -178,6 +178,15 @@ export function resetTime(at: number, now = Date.now()): string {
   return days > 0 && days <= 6 ? format().weekdayClock.format(at) : format().monthDay.format(at)
 }
 
+/** When a scheduled job next triggers: clock time today, weekday+time within six days, date+time beyond. */
+export function scheduledTime(at: number, now = Date.now()): string {
+  const days = daysAhead(at, now)
+  if (days === 0) return format().clock.format(at)
+  return days > 0 && days <= 6
+    ? format().weekdayClock.format(at)
+    : format().monthDayClock.format(at)
+}
+
 /** `resetTime` for a tag that has little room: the weekday alone within six days. */
 export function resetDay(at: number, now = Date.now()): string {
   const days = daysAhead(at, now)

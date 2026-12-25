@@ -673,6 +673,44 @@ describe('buildHostActivitySnapshot 工作流实时活动聚合', () => {
       expect(snap.background).toMatchObject([{ backgroundTasks: 3, turnOpen: true }])
       expect(parseHostActivity(JSON.parse(JSON.stringify(snap)))).toEqual(snap)
     })
+
+    it('keeps scheduled-only waiting_background sessions out of running and background while forwarding optional scheduled metadata', () => {
+      const nextAt = BASE_NOW + 3 * 60 * 60_000
+      const waitingScheduled = makeSession({
+        id: 'session-scheduled',
+        status: 'running',
+        phase: 'waiting_background',
+        attention: 'none',
+        lastTurn: null,
+        stillRunning: {
+          commands: 0,
+          subagents: 0,
+          scheduled: 1,
+          nextScheduledAt: nextAt,
+          reportsBack: true,
+        },
+      })
+      const snap = buildHostActivitySnapshot({
+        now: BASE_NOW,
+        sessions: [waitingScheduled],
+        tasks: [],
+      })
+      expect(snap.running).toEqual([])
+      expect(snap.background ?? []).toEqual([])
+      expect(snap.follow?.bySession['session-scheduled']).toMatchObject({
+        scheduled: 1,
+        nextScheduledAt: nextAt,
+      })
+      expect(parseHostActivity(JSON.parse(JSON.stringify(snap)))).toEqual(snap)
+
+      // Once the scheduled job actually fires and wakes the turn, it enters running immediately.
+      const fired = buildHostActivitySnapshot({
+        now: nextAt,
+        sessions: [{ ...waitingScheduled, phase: 'thinking' }],
+        tasks: [],
+      })
+      expect(fired.running).toMatchObject([{ sessionId: 'session-scheduled' }])
+    })
   })
 
   it('任务完成进入 ended 2 分钟窗口，超时或已读后自然清空', () => {
