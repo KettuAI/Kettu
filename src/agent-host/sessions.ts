@@ -604,7 +604,8 @@ import {
   type SessionEndedFailure,
   type SessionFailureReason,
 } from '@shared/session-failure'
-import { combineReportTexts, crossHostReportText, reportText } from './session-tools/reports'
+import { combineReportTexts, crossHostReportText } from './session-tools/reports'
+import { IdleReportController } from './sessions/idle-reports'
 import { toolAgentStatus } from './session-tools/status'
 import type {
   StoppedSessionRef,
@@ -1332,6 +1333,7 @@ export class SessionManager {
   private readonly reportsOwed = new Map<string, number>()
   /** Monotonic per-session stop epoch used to cancel in-flight report microtasks after `stop_session`. */
   private readonly reportStopEpoch = new Map<string, number>()
+  private readonly idleReports: IdleReportController
   /** Whether each started session last counted as unfinished work for its starter or parent. */
   private readonly busyShown = new Map<string, boolean>()
   /** 会话列表全局单调递增修订号，仅在公开列表（新增/变更/删除）发生变动时递增。 */
@@ -2055,6 +2057,37 @@ export class SessionManager {
       workHold: (family) => this.familyWorkHold(family),
     })
     this.sends = new Sends(deps.sends ?? null, () => this.now())
+    this.idleReports = new IdleReportController({
+      stopped: () => this.stopped,
+      now: () => this.now(),
+      getLive: (sessionId) => this.live.get(sessionId),
+      getRecord: (sessionId) => this.records.get(sessionId),
+      allRecords: () => this.records.values(),
+      agentName: (sessionId) => this.agentName(sessionId),
+      toolName: (sessionId) => this.toolName(sessionId),
+      stopEpochOf: (sessionId) => this.reportStopEpoch.get(sessionId) ?? 0,
+      reportableCallerOf: (live, entryId) => this.reportableCallerOf(live, entryId),
+      turnRoundOf: (live, entryId) => turnRoundOf(live.thread, entryId),
+      pendingWorkOf: (sessionId) => {
+        const curLive = this.live.get(sessionId)
+        const curRecord = curLive?.record ?? this.records.get(sessionId)
+        return curRecord
+          ? summarizeReportPendingWork(sessionId, this.runningWork([sessionId]), {
+              waitingRequests: this.waitingRequestsOf(curRecord, curLive),
+            })
+          : null
+      },
+      oweReport: (starterId) => this.oweReport(starterId),
+      deliverReport: (starterId, text, from, isStillValid) =>
+        this.deliverReport(starterId, text, from, isStillValid),
+      saveRecord: (sessionId, writeNow) => {
+        if (this.records.has(sessionId)) {
+          this.saveIndex(sessionId)
+          if (writeNow) this.writeIndexNow()
+        }
+      },
+      logWarn: (message) => this.deps.diagnostics.log('warn', message),
+    })
     const importedSessions = {
       deps: this.deps,
       records: this.records,
@@ -13113,8 +13146,14 @@ export class SessionManager {
         live.background = effect.running
         live.backgroundListed = effect.listed
         this.refreshRelease(live)
-        if (!live.replaying) this.syncRunningSnapshot()
+        if (!live.replaying) {
+          this.showStillRunning(live)
+          this.syncRunningSnapshot()
+        }
         if ((changed || listedChanged) && this.underBot(live.id)) this.touch(live.id)
+        if (changed && !effect.running && !live.replaying) {
+          this.idleReports.scheduleIdleCheck(live.id)
+        }
         break
       }
       case 'scheduled':
@@ -13122,6 +13161,7 @@ export class SessionManager {
         live.scheduledRecurring = effect.recurring ?? 0
         this.refreshRelease(live)
         this.syncRunningSnapshot()
+        if (effect.jobs === 0 && !live.replaying) this.idleReports.scheduleIdleCheck(live.id)
         break
       case 'waitingBackground':
         this.setWaitingBackground(live, effect.waiting)
@@ -13153,6 +13193,7 @@ export class SessionManager {
         this.showStillRunning(live)
         this.syncRunningSnapshot()
         if (this.underBot(live.id)) this.touch(live.id)
+        if (!live.replaying) this.idleReports.scheduleIdleCheck(live.id)
         break
       case 'suggestion': {
         // One that comes once the next turn started, as a queued message, is about the last one.
@@ -20627,6 +20668,10 @@ export class SessionManager {
       live.connectionAgentId = null
       this.releaseLiveBridgeLease(live)
       // Its background work and ephemeral extension UI ended with its process.
+      const hadActiveTurn = live.turn?.ended === false
+      if (!hadActiveTurn && live.record.pendingIdleReports?.length) {
+        this.idleReports.flush(live.id, null, { reason: 'agent_stopped' }, { writeNow: true })
+      }
       this.endBackground(live)
       this.clearExtensionUi(live)
       this.clearPendingConfig(live)
@@ -22057,11 +22102,21 @@ export class SessionManager {
     }
     const totalScheduled = Math.max(scheduled, live.scheduled)
     if (commands + monitors + workflows + totalScheduled + activeSubagents === 0) {
-      if (!idleWaiting) return null
+      if (
+        !idleWaiting &&
+        !(status === 'ready' && live.background && live.connection?.reportsBack === true)
+      ) {
+        return null
+      }
       if (passiveDaemons > 0 || hasSwarm || live.turn?.notifiedByWait === true) {
         return null
       }
-      return { commands: 0, subagents: 0, reportsBack: true, unnamed: true }
+      return {
+        commands: 0,
+        subagents: 0,
+        reportsBack: idleWaiting || live.connection?.reportsBack === true,
+        unnamed: true,
+      }
     }
     return {
       commands,
@@ -36778,6 +36833,7 @@ export class SessionManager {
 
   /** The agent's background work ended with its process: its tasks are gone from the list. */
   private endBackground(live: Live): void {
+    const hadBackground = live.background || live.scheduled > 0
     this.endCallsRunningOn(live)
     live.background = false
     live.backgroundListed = false
@@ -36790,8 +36846,10 @@ export class SessionManager {
       })
     }
     this.showStillRunning(live)
+    if (hadBackground && this.underBot(live.id)) this.touch(live.id)
     this.syncRunningSnapshot()
     this.deps.agents.sessionActivityChanged?.(live.record.agentId)
+    this.idleReports.scheduleIdleCheck(live.id)
   }
 
   /** Ephemeral extension UI belongs to the live agent process and clears on teardown. */
@@ -38535,6 +38593,7 @@ export class SessionManager {
       this.deps.botWorkPermissionSettled?.(live.id, requestId, result)
     }
     this.updateBadge()
+    this.idleReports.scheduleIdleCheck(live.id)
   }
 
   /**
@@ -40673,6 +40732,7 @@ export class SessionManager {
         outcome: 'Session archived',
       })
       for (const item of all) {
+        this.idleReports.flush(item.id, 'cancelled', null, { writeNow: true })
         await this.decisions.withdrawSessionDecisions(item.id)
         this.projectGate.withdraw(item.id)
       }
@@ -43975,6 +44035,7 @@ export class SessionManager {
     // stopped sessions so a late report cannot wake the caller after `stop_session`.
     for (const id of stoppedSessionIds) {
       this.reportStopEpoch.set(id, (this.reportStopEpoch.get(id) ?? 0) + 1)
+      this.idleReports.clearForStop(id)
     }
     const starterIds = new Set<string>()
     for (const item of [...childSessionRecords, record]) {
@@ -44675,112 +44736,17 @@ export class SessionManager {
     if (!list.includes(entryId)) list.push(entryId)
   }
 
-  /**
-   * Resolves the ordered, sender-deduplicated local report targets for `turn`: keeps the latest
-   * eligible entry per `(hostId, sessionId)` sender while preserving first-seen sender order and
-   * ordering `startedBy` first when present.
-   */
   private turnReportTargets(live: Live, turn: Turn): Array<{ starterId: string; entryId: string }> {
-    const candidates: string[] = []
-    if (turn.entryId !== null && !turn.reportEntryIds?.includes(turn.entryId)) {
-      candidates.push(turn.entryId)
-    }
-    if (turn.reportEntryIds) candidates.push(...turn.reportEntryIds)
-    if (candidates.length === 0) return []
-
-    const bySender = new Map<string, { starterId: string; entryId: string }>()
-    for (const entryId of candidates) {
-      const target = this.reportableCallerOf(live, entryId)
-      if (!target) continue
-      bySender.set(target.senderKey, { starterId: target.starterId, entryId })
-    }
-    if (bySender.size === 0) return []
-
-    const targets = [...bySender.values()]
-    const startedBy = live.record.startedBy
-    if (startedBy && targets.length > 1) {
-      const idx = targets.findIndex((target) => target.starterId === startedBy)
-      if (idx > 0) {
-        const [starter] = targets.splice(idx, 1)
-        targets.unshift(starter!)
-      }
-    }
-    return targets
+    return this.idleReports.turnReportTargets(live, turn)
   }
 
-  /**
-   * Tells every local caller session that asked for a report on this turn (its opening prompt or
-   * any steered inter-session follow-up without `report: false`) that the turn ended. Not while
-   * the session closes, which the user or the host chose.
-   */
   private reportTurn(
     live: Live,
     turn: Turn,
     stopReason: StopReason | null,
     failure: SessionEndedFailure | null = null,
   ): void {
-    if (turn.suppressReport || this.stopped || live.closing) return
-    const targets = this.turnReportTargets(live, turn)
-    if (targets.length === 0) return
-
-    const agent = this.agentName(live.id)
-    const completedAt = this.now()
-    const endedFailure =
-      stopReason === null ? sanitizeSessionEndedFailure(failure, completedAt) : null
-    const stopEpoch = this.reportStopEpoch.get(live.id) ?? 0
-    const isStillValid = (): boolean => (this.reportStopEpoch.get(live.id) ?? 0) === stopEpoch
-
-    const planned = targets.map(({ starterId, entryId }) => {
-      const round = turnRoundOf(live.thread, entryId)
-      const pos = live.positions.get(entryId)
-      const settle = this.oweReport(starterId)
-      const from: FromSession = {
-        sessionId: live.id,
-        title: this.toolName(live.id),
-        ended: {
-          agent,
-          stopReason,
-          ...(round !== undefined ? { round } : {}),
-          completedAt,
-          entryId,
-          ...(pos !== undefined ? { pos } : {}),
-          ...(endedFailure
-            ? {
-                failureReason: endedFailure.reason,
-                ...(endedFailure.retryAt !== undefined ? { retryAt: endedFailure.retryAt } : {}),
-              }
-            : {}),
-        },
-      }
-      return { starterId, round, from, settle }
-    })
-
-    queueMicrotask(() => {
-      if (!isStillValid()) {
-        for (const { settle } of planned) settle()
-        return
-      }
-      // Snapshot pending work after finishTurn/endTurn finish synchronously so cancelled blocking
-      // permissions are cleared while non-blocking user-input requests and background work remain.
-      const currentLive = this.live.get(live.id)
-      const currentRecord = currentLive?.record ?? this.records.get(live.id)
-      const pendingWork = currentRecord
-        ? summarizeReportPendingWork(live.id, this.runningWork([live.id]), {
-            waitingRequests: this.waitingRequestsOf(currentRecord, currentLive),
-          })
-        : null
-      for (const { starterId, round, from, settle } of planned) {
-        const text = reportText(agent, live.id, stopReason, round, endedFailure, { pendingWork })
-        void this.deliverReport(starterId, text, from, isStillValid)
-          .catch((error: unknown) => {
-            this.deps.diagnostics.log(
-              'warn',
-              `Could not report to session ${starterId}: ${(error as Error).message}`,
-            )
-          })
-          .finally(settle)
-      }
-    })
+    this.idleReports.reportTurn(live, turn, stopReason, failure)
   }
 
   /**
@@ -45946,6 +45912,7 @@ export class SessionManager {
       if (!this.has(sessionId)) return
       const all = [...this.descendants(sessionId), record]
       for (const item of all) {
+        this.idleReports.flush(item.id, 'cancelled', null, { writeNow: true })
         await this.decisions.withdrawSessionDecisions(item.id)
         this.clearContinueTimer(item.id)
         this.continueRetries.delete(item.id)
@@ -46893,6 +46860,7 @@ export class SessionManager {
       }
     }
 
+    this.idleReports.flushAllOnStartup()
     return marked
   }
 

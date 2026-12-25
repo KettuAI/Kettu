@@ -30,6 +30,7 @@ import {
   type WorktreeRepositoryRecord,
 } from '@shared/git'
 import { parseBotDelivery, type BotDelivery } from '@shared/bot-delivery'
+import { parsePendingIdleReports, type PendingIdleReport } from './sessions/idle-reports'
 import { BOT_ROLE_ID } from '@shared/bot-channel-roles'
 import { storedDelivery } from '@shared/routine-delivery'
 import { isRoutineHold } from '@shared/routine-hold'
@@ -730,6 +731,8 @@ export interface SessionRecord {
   queue?: QueuedPrompt[] // prompts that were waiting when it was saved
   /** Inter-session reports and tool messages waiting outside the user-visible composer queue. */
   pendingInterSession?: QueuedPrompt[]
+  /** Callers that got a "not idle" report and await one final idle or terminal notification. */
+  pendingIdleReports?: PendingIdleReport[]
   ultracode?: boolean // legacy override, read only when migrating an old thread
   customTitle?: string // the user's own title, which wins over the agent's
   cache?: PromptCache // the main thread's prompt cache as its last turn left it, for the sidebar
@@ -2237,6 +2240,7 @@ export function parseSessionsFile(
       branch: item.branch,
       ...queueOf(item.queue),
       ...pendingInterSessionOf(item.pendingInterSession),
+      ...parsePendingIdleReports(item.pendingIdleReports),
       ...(typeof item.ultracode === 'boolean' ? { ultracode: item.ultracode } : {}),
       ...(isString(item.customTitle) ? { customTitle: item.customTitle } : {}),
       ...cacheOf(item.cache),
