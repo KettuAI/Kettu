@@ -1,9 +1,11 @@
 import { useTranslation } from 'react-i18next'
+import { isTurnUsageDisplay } from '@shared/settings'
 import type { AgentId, TurnUsage } from '@shared/thread'
-import { isSubscriptionAccount, summarizeTurnUsage } from '@shared/turn-usage'
+import { formatTurnUsageTrigger, isSubscriptionAccount } from '@shared/turn-usage'
 import { useTokenUnit } from '@renderer/hooks/use-token-unit'
 import { exactCount, exactTurnCost, tokens, turnCost } from '@renderer/lib/format'
 import { agentsOn, useAgentsStore } from '@renderer/stores/agents'
+import { useSettingsStore } from '@renderer/stores/settings-store'
 
 export function formatDisplayedCost(amount: number, estimated: boolean, exact = false): string {
   const formatted = exact ? exactTurnCost(amount) : turnCost(amount)
@@ -29,7 +31,7 @@ export function useTurnSubscription(
   return usage?.subscription ?? inferred ?? false
 }
 
-/** What a turn cost in short, or its tokens where no price is known; null when neither is. */
+/** What a turn's usage button shows per `usage.turnDisplay`, falling back to tokens when unpriced. */
 export function useTurnCost(
   usage: TurnUsage | null,
   agentId: AgentId | null,
@@ -37,20 +39,20 @@ export function useTurnCost(
 ): { text: string; title: string } | null {
   const { t } = useTranslation('session')
   const tokenUnit = useTokenUnit()
+  const display = useSettingsStore((s) => {
+    const raw = s.settings?.usage?.turnDisplay
+    return isTurnUsageDisplay(raw) ? raw : 'cost'
+  })
   const subscription = useTurnSubscription(usage, agentId, hostId)
-  if (!usage || usage.models.length === 0) return null
-  const { totalTokens } = summarizeTurnUsage(usage)
-  if (totalTokens <= 0) return null
-  if (usage.costUsd === null) {
-    return {
-      text: t('turnUsage.tokensShort', { tokens: tokens(totalTokens, tokenUnit) }),
-      title: `${exactCount(totalTokens)} · ${t('turnUsage.noPrice')}`,
-    }
-  }
-  return {
-    text: formatDisplayedCost(usage.costUsd, subscription),
-    title: subscription
-      ? `${formatDisplayedCost(usage.costUsd, true, true)} · ${t('turnUsage.subscriptionNote')}`
-      : formatDisplayedCost(usage.costUsd, false, true),
-  }
+  return formatTurnUsageTrigger({
+    usage,
+    display,
+    subscription,
+    formatTokens: (totalTokens) =>
+      t('turnUsage.tokensShort', { tokens: tokens(totalTokens, tokenUnit) }),
+    formatExactTokens: exactCount,
+    formatCost: formatDisplayedCost,
+    noPriceLabel: t('turnUsage.noPrice'),
+    subscriptionNote: t('turnUsage.subscriptionNote'),
+  })
 }

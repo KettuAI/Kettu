@@ -572,6 +572,14 @@
       "locale": "跟随语言",
       "kmb": "K / M / B"
     },
+    "turnDisplay": {
+      "name": "回复用量按钮",
+      "description": "每条回复下方用量按钮显示的内容。没有已知价格的模型始终显示 Token。",
+      "keywords": "回复 本轮 用量 按钮 费用 金额 Token 两者 美元 价格 turn usage cost tokens both",
+      "cost": "费用",
+      "tokens": "Token",
+      "both": "两者"
+    },
     "clear": {
       "name": "清除 Kettu 的记录",
       "description": "只删 Kettu 自己统计的数据，智能体自己的日志不受影响。",

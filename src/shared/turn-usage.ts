@@ -3,6 +3,7 @@
 
 import type { AgentAccount, PlanLimit } from './agent-host'
 import { harnessOf, type AgentId } from './agents'
+import type { TurnUsageDisplay } from './settings'
 import type { SessionUsage, SessionUsageCost } from './thread'
 
 /** Per-model token and cost breakdown for one completed turn. */
@@ -138,6 +139,67 @@ export function summarizeTurnUsage(usage: Pick<TurnUsage, 'models'>): TurnUsageT
     totalTokens,
     totalInput,
     cacheHitRate: totalInput > 0 ? cacheRead / totalInput : null,
+  }
+}
+
+export interface TurnUsageTriggerFormat {
+  usage: TurnUsage | null
+  display: TurnUsageDisplay
+  subscription: boolean
+  formatTokens: (totalTokens: number) => string
+  formatExactTokens: (totalTokens: number) => string
+  formatCost: (usd: number, estimated: boolean, exact?: boolean) => string
+  noPriceLabel: string
+  subscriptionNote: string
+}
+
+/**
+ * Computes the compact label and hover title for the per-turn usage button under a reply.
+ * Unpriced turns always show tokens regardless of `display`; priced turns follow `display`
+ * (`cost`, `tokens`, or `both`). Returns null when the turn has no positive token total.
+ */
+export function formatTurnUsageTrigger({
+  usage,
+  display,
+  subscription,
+  formatTokens,
+  formatExactTokens,
+  formatCost,
+  noPriceLabel,
+  subscriptionNote,
+}: TurnUsageTriggerFormat): { text: string; title: string } | null {
+  if (!usage || usage.models.length === 0) return null
+  const { totalTokens } = summarizeTurnUsage(usage)
+  if (totalTokens <= 0) return null
+
+  const tokensText = formatTokens(totalTokens)
+  const exactTokens = formatExactTokens(totalTokens)
+  if (usage.costUsd === null) {
+    return {
+      text: tokensText,
+      title: `${exactTokens} · ${noPriceLabel}`,
+    }
+  }
+
+  const costText = formatCost(usage.costUsd, subscription, false)
+  const exactCost = formatCost(usage.costUsd, subscription, true)
+  const costTitle = subscription ? `${exactCost} · ${subscriptionNote}` : exactCost
+
+  if (display === 'tokens') {
+    return {
+      text: tokensText,
+      title: `${exactTokens} · ${costTitle}`,
+    }
+  }
+  if (display === 'both') {
+    return {
+      text: `${tokensText} · ${costText}`,
+      title: `${exactTokens} · ${costTitle}`,
+    }
+  }
+  return {
+    text: costText,
+    title: costTitle,
   }
 }
 

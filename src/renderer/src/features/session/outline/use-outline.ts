@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useSyncExternalStore } from 'react'
 import { useShallow } from 'zustand/react/shallow'
-import { firstLine, outlineText } from '@shared/outline'
+import { firstLine, outlineText, resolveOutlineTotalTurns } from '@shared/outline'
 import { errorMessage, host } from '@renderer/lib/host'
 import { useSettingsStore } from '@renderer/stores/settings'
 import { useThreadsStore } from '@renderer/stores/threads'
@@ -35,6 +35,8 @@ export interface OutlineRow {
  */
 export function useOutline(sessionId: string): {
   rows: OutlineRow[]
+  /** Full turn count across loaded and unloaded history, or null when unloaded history is not counted yet. */
+  totalTurns: number | null
   /** For the list opening: lists again, and asks for the missing titles if the setting allows. */
   opened: () => void
   /** Refreshes the outline rows from local storage without triggering an LLM title request. */
@@ -125,6 +127,18 @@ export function useOutline(sessionId: string): {
     return out
   }, [sessionId, listed, known, userIds])
 
+  const totalTurns = useMemo(
+    () =>
+      resolveOutlineTotalTurns({
+        listed,
+        loadedUserIds: userIds,
+        hasState,
+        older,
+        gap,
+      }),
+    [listed, userIds, hasState, older, gap],
+  )
+
   const opened = useCallback(() => {
     refresh()
     if (!useSettingsStore.getState().settings.thread.outlineSummaries) return
@@ -139,5 +153,5 @@ export function useOutline(sessionId: string): {
       })
   }, [sessionId, rows, refresh])
 
-  return { rows, opened, refresh }
+  return { rows, totalTurns, opened, refresh }
 }

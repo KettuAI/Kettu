@@ -89,6 +89,19 @@
   gap: var(--space-2);
   min-width: 0;
 }
+.kc-q-wrap {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: calc(3px * var(--spacing-scale));
+  min-width: 0;
+}
+.kc-q__meta {
+  display: inline-flex;
+  align-items: center;
+  font-size: calc(11.5px * var(--type-scale-caption) * var(--ui-scale));
+  color: var(--text-tertiary);
+}
 .kc-q {
   align-self: flex-end;
   max-width: 88%;
@@ -245,6 +258,8 @@
   color: var(--text-secondary);
 }
 .kc-acts__time {
+  display: inline-flex;
+  align-items: center;
   margin-left: 4px;
   font-size: calc(11.5px * var(--type-scale-caption) * var(--ui-scale));
   color: var(--text-tertiary);

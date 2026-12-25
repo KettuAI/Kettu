@@ -6,6 +6,7 @@ import {
   type WindowKind,
   type WindowParts,
 } from '@shared/plan-limits'
+import { formatExactMessageTime } from '@shared/message-time'
 import type { TokenUnit } from '@shared/settings'
 import { formatCompactAgo } from '@shared/sidebar-activity-time'
 import { formatCostAxis, USD_FORMAT } from '@shared/usage-trend-layout'
@@ -185,7 +186,7 @@ export function resetDay(at: number, now = Date.now()): string {
 }
 
 export function fullTime(at: number): string {
-  return format().full.format(at)
+  return formatExactMessageTime(at, currentLocale())
 }
 
 /** The calendar date with the year: "Dec 31, 2026", "2026年12月31日". */

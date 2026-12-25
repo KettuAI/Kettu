@@ -36,6 +36,7 @@ import {
   TERMINAL_FONT_SIZE_PRESETS,
   TEXT_SIZE_PRESETS,
   TOKEN_UNITS,
+  TURN_USAGE_DISPLAYS,
 } from '@shared/settings'
 import { lockedNow } from '@shared/proxy-text'
 import { asksAlways, CATALOG, coerce, mergePatches, present } from '@shared/settings-catalog'
@@ -3921,6 +3922,7 @@ describe('legacy Antigravity plan limits off-list setting', () => {
       sidebar: 'today',
       limits: 'used',
       tokenUnit: 'locale',
+      turnDisplay: 'cost',
       indicators: ['context', 'quota', 'reset'],
     })
     expect('antigravityLimitsOff' in loaded.get().usage).toBe(false)
@@ -3946,6 +3948,7 @@ describe('legacy Antigravity plan limits off-list setting', () => {
       sidebar: 'today',
       limits: 'used',
       tokenUnit: 'locale',
+      turnDisplay: 'cost',
       indicators: ['context', 'quota', 'reset'],
     })
     expect('antigravityLimitsOff' in merged.usage).toBe(false)
@@ -4503,6 +4506,7 @@ describe('usage.tokenUnit setting (#3482)', () => {
       sidebar: 'cost',
       limits: 'used',
       tokenUnit: 'locale',
+      turnDisplay: 'cost',
       indicators: ['context', 'quota', 'reset'],
     })
 
@@ -4541,11 +4545,71 @@ describe('usage.tokenUnit setting (#3482)', () => {
       sidebar: 'today',
       limits: 'used',
       tokenUnit: 'kmb',
+      turnDisplay: 'cost',
       indicators: ['context', 'quota', 'reset'],
     })
 
     for (const bad of ['auto', 'metric', '', 1, null, []]) {
       expect(() => validateSettingsPatch({ usage: { tokenUnit: bad } })).toThrow()
+    }
+  })
+})
+
+describe('usage.turnDisplay setting', () => {
+  it('defaults to cost for fresh and legacy files, loads valid values, and sanitizes invalid ones', async () => {
+    expect((await SettingsStore.load(dir)).get().usage.turnDisplay).toBe('cost')
+
+    // Legacy files without turnDisplay fall back cleanly to cost.
+    await save({ version: 1, usage: { fromComputer: true, tokenUnit: 'kmb' } })
+    const legacy = (await SettingsStore.load(dir)).get().usage
+    expect(legacy).toEqual({
+      fromComputer: true,
+      sidebar: 'today',
+      limits: 'used',
+      tokenUnit: 'kmb',
+      turnDisplay: 'cost',
+      indicators: ['context', 'quota', 'reset'],
+    })
+
+    for (const mode of TURN_USAGE_DISPLAYS) {
+      await save({ version: 1, usage: { turnDisplay: mode } })
+      expect((await SettingsStore.load(dir)).get().usage.turnDisplay).toBe(mode)
+    }
+
+    for (const bad of ['all', 'usd', '', 1, null, {}]) {
+      await save({ version: 1, usage: { turnDisplay: bad } })
+      expect((await SettingsStore.load(dir)).get().usage.turnDisplay).toBe('cost')
+    }
+  })
+
+  it('validates patches, persists updates, stays client-scoped, and registers in settings-catalog', async () => {
+    const patch = validateSettingsPatch({ usage: { turnDisplay: 'both' } })
+    expect(patch).toEqual({ usage: { turnDisplay: 'both' } })
+    expect(mergeSettings(DEFAULT_SETTINGS, patch).usage.turnDisplay).toBe('both')
+
+    const store = await SettingsStore.load(dir)
+    store.update({ usage: { turnDisplay: 'tokens' } })
+    await store.flush()
+    expect((await SettingsStore.load(dir)).get().usage.turnDisplay).toBe('tokens')
+
+    // Client-scoped preference: stays out of hostSettingsPart and survives sync with older hosts.
+    expect('turnDisplay' in hostSettingsPart(store.get()).usage).toBe(false)
+    expect(splitSettingsPatch({ usage: { fromComputer: true, turnDisplay: 'tokens' } })).toEqual({
+      host: { usage: { fromComputer: true } },
+      client: { usage: { turnDisplay: 'tokens' } },
+    })
+
+    const hostWithLogs = mergeSettings(DEFAULT_SETTINGS, { usage: { fromComputer: true } })
+    const synced = withHostSettings(store.get(), hostSettingsPart(hostWithLogs))
+    expect(synced.usage.turnDisplay).toBe('tokens')
+
+    expect(CATALOG['usage.turn-display']).toBeDefined()
+    expect(CATALOG['usage.turn-display'].section).toBe('storage')
+    expect(CATALOG['usage.turn-display'].row).toBe('turn-display')
+    expect(PORTABLE_SETTINGS_KEYS).toContain('usage.turnDisplay')
+
+    for (const bad of ['all', 'usd', '', 1, null, []]) {
+      expect(() => validateSettingsPatch({ usage: { turnDisplay: bad } })).toThrow()
     }
   })
 })
