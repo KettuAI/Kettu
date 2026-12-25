@@ -222,6 +222,7 @@ function setup(overrides?: {
       }),
       save: (data: RoutinesFile) => saved.push(structuredClone(data)),
       flush: async () => {},
+      flushWritten: async () => true,
     } as unknown as JsonFile<RoutinesFile>)
   // What a client shows, fed by the events alone.
   const shown = new Map<string, RoutineView>()
@@ -1477,6 +1478,7 @@ describe('RoutinesManager', () => {
         load: async () => ({ version: 1, routines: [piRoutine] }),
         save: () => {},
         flush: async () => {},
+        flushWritten: async () => true,
       } as unknown as JsonFile<RoutinesFile>,
       threads: store as unknown as ThreadStore,
       sessions: {
@@ -2130,6 +2132,7 @@ describe('RoutinesManager', () => {
       },
       save: () => {},
       flush: async () => {},
+      flushWritten: async () => true,
     } as unknown as JsonFile<RoutinesFile>
     const h = setup({ file })
 
@@ -2193,6 +2196,7 @@ describe('RoutinesManager', () => {
       },
       save: () => {},
       flush: async () => {},
+      flushWritten: async () => true,
     } as unknown as JsonFile<RoutinesFile>
     const hRetry = setup({ file: retryFile })
 
@@ -2330,6 +2334,10 @@ describe('RoutinesManager', () => {
       save: (data: RoutinesFile) => saved.push(structuredClone(data)),
       flush: async () => {
         flushCount += 1
+      },
+      flushWritten: async () => {
+        flushCount += 1
+        return true
       },
     } as unknown as JsonFile<RoutinesFile>
     const preparedBots: string[] = []
@@ -3215,5 +3223,234 @@ describe('deleting routines with many historical runs (#11588)', () => {
     await h.manager.delete(ID)
     expect((await h.manager.list()).routines).toEqual([])
     expect(h.events.at(-1)).toBe(`removed ${ID}`)
+  })
+})
+
+describe('starting run time limits', () => {
+  it('times out runs stuck in starting, frees slots for queued runs, and cleans up a late createRun session', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    try {
+      const r1: Routine = { ...ROUTINE, id: 'r-119580000001', timeLimitMinutes: 15 }
+      const r2: Routine = { ...ROUTINE, id: 'r-119580000002', timeLimitMinutes: 15 }
+      const r3: Routine = { ...ROUTINE, id: 'r-119580000003', timeLimitMinutes: 15 }
+      const createGates = new Map<string, ReturnType<typeof deferred>>()
+      const signals = new Map<string, AbortSignal | undefined>()
+      const createdIds: string[] = []
+      const live = new Set<string>()
+      const cancelled: string[] = []
+      const deleted: string[] = []
+      const store = new FakeRuns()
+      const file = {
+        status: 'ok',
+        backupPath: null,
+        readOnly: false,
+        load: async () => ({ version: 1, routines: [r1, r2, r3].map((r) => ({ ...r })) }),
+        save: () => {},
+        flush: async () => {},
+        flushWritten: async () => true,
+      } as unknown as JsonFile<RoutinesFile>
+
+      const manager = new RoutinesManager({
+        userDataPath: '/data',
+        file,
+        threads: store as unknown as ThreadStore,
+        sessions: {
+          createRun: async (params) => {
+            signals.set(params.routine.routineId, params.signal)
+            const gate = createGates.get(params.routine.routineId)
+            if (gate) await gate.promise
+            const id = `s-${createdIds.length + 1}`
+            createdIds.push(id)
+            live.add(id)
+            manager.hooks.sessionCreated(id, params.routine)
+            return { id, branch: null } as SessionSummary
+          },
+          cancel: async (sessionId) => {
+            cancelled.push(sessionId)
+          },
+          delete: async (sessionId) => {
+            deleted.push(sessionId)
+            live.delete(sessionId)
+            manager.hooks.sessionGone(sessionId)
+          },
+          has: (sessionId) => live.has(sessionId),
+          runHold: () => null,
+          settledRunHold: async () => null,
+          summary: () => null,
+        },
+        agents: {
+          limits: () => [],
+          modelOption: () => undefined,
+          readLimits: async () => {},
+          name: () => 'Claude Code',
+        },
+        log: () => {},
+        events: {
+          changed: () => {},
+          removed: () => {},
+          run: () => {},
+          working: () => {},
+          attention: () => {},
+          paused: () => {},
+        },
+        resolveProject: async (folder) => folder,
+        timings: { minuteMs: 2 },
+        now: () => NOW,
+      })
+
+      createGates.set(r1.id, deferred())
+      createGates.set(r2.id, deferred())
+      await manager.load()
+
+      const run1 = await manager.runNow(r1.id)
+      const run2 = await manager.runNow(r2.id)
+      const run3 = await manager.runNow(r3.id)
+      await settle()
+
+      expect(run1.status).toBe('starting')
+      expect(run2.status).toBe('starting')
+      expect(run3.status).toBe('queued')
+      expect(createdIds).toEqual([])
+
+      await vi.advanceTimersByTimeAsync(15 * 2)
+      await settle()
+
+      expect(signals.get(r1.id)?.aborted).toBe(true)
+      expect(signals.get(r2.id)?.aborted).toBe(true)
+      expect(store.runs.get(run1.id)?.status).toBe('timed_out')
+      expect(store.runs.get(run2.id)?.status).toBe('timed_out')
+      // Queued third run starts once the hung slots are freed.
+      expect(store.runs.get(run3.id)?.status).toBe('running')
+      expect(createdIds).toEqual(['s-1'])
+
+      // Late createRun resolving after timeout must clean up its orphan session and never revert run1.
+      createGates.get(r1.id)!.resolve()
+      await settle()
+      expect(cancelled).toContain('s-2')
+      expect(deleted).toContain('s-2')
+      expect(live.has('s-2')).toBe(false)
+      expect(store.runs.get(run1.id)?.status).toBe('timed_out')
+    } finally {
+      vi.clearAllTimers()
+      vi.useRealTimers()
+    }
+  })
+
+  it('uses a fallback starting ceiling when timeLimitMinutes is absent and releases the Bot start lock on timeout', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    try {
+      // 1) Routine without a finite positive timeLimitMinutes still times out while starting.
+      const unlimited = {
+        ...ROUTINE,
+        id: 'r-119580000010',
+        timeLimitMinutes: undefined as unknown as Routine['timeLimitMinutes'],
+      }
+      const hUnlimited = setup({
+        initialRoutines: [unlimited],
+        timings: { minuteMs: 2 },
+      })
+      await hUnlimited.manager.load()
+      const gate = hUnlimited.holdCreate()
+      const unlimitedRun = await hUnlimited.manager.runNow(unlimited.id)
+      await settle()
+
+      await vi.advanceTimersByTimeAsync(9 * 2)
+      await settle()
+      expect(hUnlimited.store.runs.get(unlimitedRun.id)?.status).toBe('starting')
+
+      await vi.advanceTimersByTimeAsync(2 * 2)
+      await settle()
+      expect(hUnlimited.store.runs.get(unlimitedRun.id)?.status).toBe('timed_out')
+      expect(hUnlimited.manager.activeRuns()).toEqual([])
+      gate.release()
+      await settle()
+
+      // 2) Hung Bot prepareRun releases the per-Bot start lock on timeout so the next run proceeds.
+      const botA: Routine = {
+        ...ROUTINE,
+        id: 'r-119580000011',
+        botId: 'bot-1',
+        timeLimitMinutes: 15,
+      }
+      const botB: Routine = {
+        ...ROUTINE,
+        id: 'r-119580000012',
+        botId: 'bot-1',
+        timeLimitMinutes: 30,
+      }
+      const hungPrepare = deferred()
+      const preparedIds: string[] = []
+      const hBot = setup({
+        initialRoutines: [botA, botB],
+        timings: { minuteMs: 2 },
+        bots: {
+          prepareRun: async (_botId, routine) => {
+            preparedIds.push(routine.id)
+            if (routine.id === botA.id) await hungPrepare.promise
+            return {
+              ok: true,
+              scope: routine.scope,
+              prompt: routine.prompt,
+              worktree: false,
+              bot: {
+                botId: 'bot-1',
+                role: 'work',
+                requestId: `req-${routine.id}`,
+                homeHostId: null,
+              },
+            }
+          },
+          recordRun: async () => {},
+          notifyRunEnded: async () => {},
+        },
+      })
+      await hBot.manager.load()
+      const runA = await hBot.manager.runNow(botA.id)
+      const runB = await hBot.manager.runNow(botB.id)
+      await settle()
+
+      expect(preparedIds).toEqual([botA.id])
+      expect(hBot.store.runs.get(runA.id)?.status).toBe('starting')
+      expect(hBot.store.runs.get(runB.id)?.status).toBe('starting')
+
+      await vi.advanceTimersByTimeAsync(15 * 2)
+      await settle()
+
+      expect(hBot.store.runs.get(runA.id)?.status).toBe('timed_out')
+      expect(preparedIds).toEqual([botA.id, botB.id])
+      expect(hBot.store.runs.get(runB.id)?.status).toBe('running')
+    } finally {
+      vi.clearAllTimers()
+      vi.useRealTimers()
+    }
+  })
+
+  it('re-arms a starting run time limit on power resume and when timeLimitMinutes changes', async () => {
+    const slow: Routine = { ...ROUTINE, id: 'r-119580000020', timeLimitMinutes: 60 }
+    const hResume = setup({ initialRoutines: [slow], timings: { minuteMs: 1000 } })
+    await hResume.manager.load()
+    const g1 = hResume.holdCreate()
+    const run1 = await hResume.manager.runNow(slow.id)
+    await settle()
+
+    hResume.setNow(NOW + 61_000)
+    hResume.manager.power('resume')
+    await settle()
+    expect(hResume.store.runs.get(run1.id)?.status).toBe('timed_out')
+    g1.release()
+    await settle()
+
+    const hUpdate = setup({ initialRoutines: [slow], timings: { minuteMs: 1000 } })
+    await hUpdate.manager.load()
+    const g2 = hUpdate.holdCreate()
+    const run2 = await hUpdate.manager.runNow(slow.id)
+    await settle()
+
+    hUpdate.setNow(NOW + 20_000)
+    await hUpdate.manager.update(slow.id, { timeLimitMinutes: 15 })
+    await settle()
+    expect(hUpdate.store.runs.get(run2.id)?.status).toBe('timed_out')
+    g2.release()
+    await settle()
   })
 })
