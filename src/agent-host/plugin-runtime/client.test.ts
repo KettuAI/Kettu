@@ -1664,4 +1664,75 @@ describe('plugin runtime log ring buffer and secret redaction', () => {
       await new Promise<void>((resolve) => server.close(() => resolve()))
     }
   })
+
+  it('clears host load-failure backoff on plugin update (unregister/register) and enable()', async () => {
+    let source = `throw new Error('broken v1')`
+    let reads = 0
+    const clock = { now: 1_000_000 }
+    const service = createPluginService({
+      engine,
+      readScript: async (scriptPath) => {
+        if (scriptPath === '/steady.js') return `exports.ok = () => 'steady'`
+        reads++
+        return source
+      },
+      log: () => {},
+      now: () => clock.now,
+      limits: { callMs: 100, answerMs: 1000 },
+    })
+    const client = new PluginHostClient({
+      want: () => {},
+      functions: {},
+      log: () => {},
+      timings: { startMs: 1000, idleStopMs: 5000, crashWindowMs: 5000 },
+    })
+    const [agentEnd, hostEnd] = pair()
+    service.connect(hostEnd)
+    const starting = client.start()
+    client.attach(agentEnd)
+    await starting
+
+    try {
+      const installed = new InstalledScripts(client, (_id, error) => {
+        throw error
+      })
+      const steady = {
+        id: 'steady',
+        scriptPath: '/steady.js',
+        activation: ['command:run'],
+        revision: 'steady-1',
+        permissions: [],
+      }
+      const targetV1 = {
+        id: 'target',
+        scriptPath: '/target.js',
+        activation: ['command:run'],
+        revision: 'v1',
+        permissions: [],
+      }
+      await installed.sync([steady, targetV1])
+      await client.activate('steady', 'command:run')
+
+      await expect(client.activate('target', 'command:run')).rejects.toThrow('broken v1')
+      expect(reads).toBe(1)
+      // Still inside 5s backoff: rejected without re-reading script.
+      await expect(client.activate('target', 'command:run')).rejects.toThrow('broken v1')
+      expect(reads).toBe(1)
+
+      // enable() clears load-failure backoff immediately.
+      await client.enable('target')
+      await expect(client.activate('target', 'command:run')).rejects.toThrow('broken v1')
+      expect(reads).toBe(2)
+
+      // Updating the plugin (same scriptPath, new revision) unregisters and clears backoff immediately.
+      source = `exports.ok = () => 'fixed v2'`
+      await installed.sync([steady, { ...targetV1, revision: 'v2' }])
+      await client.activate('target', 'command:run')
+      expect(reads).toBe(3)
+      expect(await client.call('target', 'ok', [])).toBe('fixed v2')
+    } finally {
+      client.stop()
+      service.stop()
+    }
+  })
 })
