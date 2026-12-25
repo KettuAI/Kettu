@@ -47,7 +47,7 @@ import {
 } from '../mcp-router/router'
 import { LineTransport } from '../mcp-router/transports'
 import type { Duplex } from 'node:stream'
-import type { McpToolSummary } from '@shared/agent-host'
+import type { McpToolGroup, McpToolSummary } from '@shared/agent-host'
 import {
   isBuiltinToolDisabled,
   KETTU_BUILTIN_GROUPS,
