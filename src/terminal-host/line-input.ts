@@ -4,9 +4,13 @@
 // `terminal_run` never appends its command onto what the user typed. Once Enter is pressed on an
 // uncertain line at the prompt, reliable proof that the shell returned to a clean prompt—either an
 // OSC 133 primary prompt mark or a foreground child process transitioning busy -> idle with no
-// intervening user input—clears the dirty flag again.
+// intervening user input—clears the dirty flag again. When a foreground program itself reads keys
+// (alternate screen active or non-canonical tty mode `icanon === false`), keys typed while it runs
+// count as consumed by that program and the line state restores to what it was before it started.
 
+import type { Platform } from '@shared/platform'
 import { stripTerminalReports } from '@shared/terminal-input'
+import type { TtyModes } from './password'
 
 const PASTE_START = '\x1b[200~'
 const PASTE_END = '\x1b[201~'
@@ -30,24 +34,33 @@ export function mayContinueAcrossLines(line: string): boolean {
   )
 }
 
+/**
+ * The terminal's foreground process as a title, or null when it cannot be read. Linux reports
+ * argv[0], which may be a path or "-bash"; macOS reports the short process name.
+ */
+export function foregroundName(pty: { readonly process: string } | null): string | null {
+  let raw: unknown
+  try {
+    raw = pty?.process
+  } catch {
+    return null
+  }
+  if (typeof raw !== 'string') return null
+  return (raw.split(/[\\/]/).pop() ?? '').replace(/^-/, '')
+}
+
 export interface RecordInputOptions {
   /** True while the terminal holds the alternate screen buffer (e.g. vim, less, htop). */
   alternateScreen?: boolean
   /** True while the terminal waits for a password response. */
   isPasswordPrompt?: boolean
-  /** True while a foreground child process is running (typeahead must not clear on exit). */
+  /** True while a foreground child process is running. */
   busy?: boolean
 }
 
-/**
- * Post-Enter recovery state while `unsubmitted` is still conservatively true:
- * - `none`: no clean prompt-level Enter has been pressed since the latest input.
- * - `awaiting`: Enter was pressed at an idle prompt on an uncertain line; waiting for either a
- *   primary OSC 133 prompt mark or a child process starting (`busy`).
- * - `running`: a child process started after that Enter with no user input since; returning to
- *   idle proves the submitted command finished and the prompt is empty again.
- */
 type RecoveryState = 'none' | 'awaiting' | 'running'
+type BusyInputState = 'none' | 'consumed' | 'pending' | 'typeahead'
+type BusyRawMode = 'unknown' | 'raw' | 'canonical'
 
 /** Tracks whether unsubmitted text may currently sit on a terminal's input line. */
 export class UnsubmittedInputTracker {
@@ -57,9 +70,31 @@ export class UnsubmittedInputTracker {
   /** Simple printable text typed since the last clean prompt, or null when line state is uncertain. */
   private line: string | null = ''
   private recovery: RecoveryState = 'none'
+  private busyActive = false
+  private busyProgram: string | null = null
+  private busyProgramSeq = 0
+  private busyRawMode: BusyRawMode = 'unknown'
+  private busyProbeInFlight = false
+  private busyInputState: BusyInputState = 'none'
+  private preBusyDirty = false
 
   get hasUnsubmitted(): boolean {
     return this.unsubmitted || this.inBracketedPaste
+  }
+
+  /** Monotonic token for the active foreground program; changes on program switch or exit. */
+  get currentProbeKey(): number {
+    return this.busyProgramSeq
+  }
+
+  /** Whether a non-alternate-screen busy program has input waiting for a one-time `icanon` check. */
+  get needsTtyModeProbe(): boolean {
+    return (
+      this.busyActive &&
+      this.busyInputState === 'pending' &&
+      this.busyRawMode === 'unknown' &&
+      !this.busyProbeInFlight
+    )
   }
 
   reset(): void {
@@ -68,6 +103,13 @@ export class UnsubmittedInputTracker {
     this.pasteCarry = ''
     this.line = ''
     this.recovery = 'none'
+    this.busyActive = false
+    this.busyProgram = null
+    this.busyProgramSeq += 1
+    this.busyRawMode = 'unknown'
+    this.busyProbeInFlight = false
+    this.busyInputState = 'none'
+    this.preBusyDirty = false
   }
 
   /** Marks the line as holding unsubmitted text whose exact contents are uncertain. */
@@ -85,17 +127,70 @@ export class UnsubmittedInputTracker {
     this.recovery = 'none'
   }
 
-  /** Called when a foreground child process starts running in this terminal. */
-  noteBusy(): void {
-    if (this.recovery === 'awaiting') this.recovery = 'running'
+  /** Called when a foreground child process starts running (or switches to another program). */
+  noteBusy(program: string | null = null): void {
+    if (!this.busyActive) {
+      this.busyActive = true
+      if (this.recovery === 'awaiting') this.recovery = 'running'
+      this.preBusyDirty = this.unsubmitted && this.recovery !== 'running'
+      this.busyProgram = program
+      this.busyProgramSeq += 1
+      this.busyRawMode = 'unknown'
+      this.busyProbeInFlight = false
+      this.busyInputState = 'none'
+      return
+    }
+    if (program !== this.busyProgram) {
+      this.busyProgram = program
+      this.busyProgramSeq += 1
+      this.busyRawMode = 'unknown'
+      this.busyProbeInFlight = false
+    }
   }
 
   /** Called when the running foreground child process finishes and the shell is idle again. */
   noteIdle(): void {
-    if (this.inBracketedPaste || this.recovery !== 'running') return
-    this.unsubmitted = false
-    this.line = ''
-    this.recovery = 'none'
+    if (this.inBracketedPaste) {
+      this.clearBusyState()
+      return
+    }
+    if (this.busyActive) {
+      const inputState = this.busyInputState
+      const preDirty = this.preBusyDirty
+      this.clearBusyState()
+      if (inputState === 'consumed') {
+        this.unsubmitted = preDirty
+        this.line = preDirty ? null : ''
+        this.recovery = 'none'
+      } else if (inputState === 'none' && this.recovery === 'running') {
+        this.unsubmitted = false
+        this.line = ''
+        this.recovery = 'none'
+      }
+      return
+    }
+    if (this.recovery === 'running') {
+      this.unsubmitted = false
+      this.line = ''
+      this.recovery = 'none'
+    }
+  }
+
+  /** Claims the single `ttyModes` probe for the current foreground program, or null if unnecessary. */
+  beginTtyModeProbe(): number | null {
+    if (!this.busyActive || this.busyRawMode !== 'unknown' || this.busyProbeInFlight) return null
+    this.busyProbeInFlight = true
+    return this.busyProgramSeq
+  }
+
+  /** Applies the `icanon` probe result only if it still matches the active foreground program. */
+  finishTtyModeProbe(probeKey: number, rawInput: boolean): void {
+    if (!this.busyActive || this.busyProgramSeq !== probeKey) return
+    this.busyProbeInFlight = false
+    this.busyRawMode = rawInput ? 'raw' : 'canonical'
+    if (this.busyInputState === 'pending') {
+      this.busyInputState = rawInput ? 'consumed' : 'typeahead'
+    }
   }
 
   /** Updates line state for bytes written to the pty; pure xterm protocol replies are ignored. */
@@ -106,6 +201,8 @@ export class UnsubmittedInputTracker {
     const text = this.pasteCarry + data
     this.pasteCarry = ''
 
+    const alt = options.alternateScreen === true
+    const inBusyProgram = this.busyActive && options.busy === true
     let i = 0
     let prevWasBareEsc = false
     while (i < text.length) {
@@ -114,6 +211,7 @@ export class UnsubmittedInputTracker {
         this.unsubmitted = true
         this.line = null
         this.recovery = 'none'
+        if (inBusyProgram) this.noteBusyKey(alt)
         prevWasBareEsc = false
         i += PASTE_START.length
         continue
@@ -123,6 +221,7 @@ export class UnsubmittedInputTracker {
         this.unsubmitted = true
         this.line = null
         this.recovery = 'none'
+        if (inBusyProgram) this.noteBusyKey(alt)
         prevWasBareEsc = false
         i += PASTE_END.length
         continue
@@ -135,6 +234,7 @@ export class UnsubmittedInputTracker {
           this.unsubmitted = true
           this.line = null
           this.recovery = 'none'
+          if (inBusyProgram) this.noteBusyKey(alt)
           this.pasteCarry = tail
           break
         }
@@ -143,6 +243,7 @@ export class UnsubmittedInputTracker {
         this.unsubmitted = true
         this.line = null
         this.recovery = 'none'
+        if (inBusyProgram) this.noteBusyKey(alt)
         prevWasBareEsc = false
         i += 1
         continue
@@ -151,12 +252,17 @@ export class UnsubmittedInputTracker {
       const ch = text[i]!
       const code = text.charCodeAt(i)
       if (ch === '\x03') {
-        if (!options.alternateScreen) {
+        if (!alt) {
           this.unsubmitted = false
           this.line = ''
+          if (inBusyProgram) {
+            this.preBusyDirty = false
+            this.busyInputState = 'none'
+          }
         } else {
           this.unsubmitted = true
           this.line = null
+          if (inBusyProgram) this.noteBusyKey(true)
         }
         this.recovery = 'none'
         prevWasBareEsc = false
@@ -166,6 +272,12 @@ export class UnsubmittedInputTracker {
           this.unsubmitted = false
           this.line = ''
           this.recovery = 'none'
+          if (inBusyProgram) this.busyInputState = 'none'
+        } else if (inBusyProgram) {
+          this.unsubmitted = true
+          this.line = null
+          this.recovery = 'none'
+          this.noteBusyKey(alt)
         } else if (!this.unsubmitted) {
           this.line = ''
           this.recovery = 'none'
@@ -177,10 +289,8 @@ export class UnsubmittedInputTracker {
           this.unsubmitted = true
           this.line = null
           // Alt+Enter (`ESC CR`) inserts a newline without submitting; Enter typed while a
-          // foreground process is already busy is typeahead whose completion cannot be proven
-          // by the current command's exit or prompt.
-          this.recovery =
-            !prevWasBareEsc && !options.alternateScreen && !options.busy ? 'awaiting' : 'none'
+          // foreground process is already busy is handled in the `inBusyProgram` branch above.
+          this.recovery = !prevWasBareEsc && !alt && !options.busy ? 'awaiting' : 'none'
         }
         prevWasBareEsc = false
         i += 1
@@ -188,6 +298,7 @@ export class UnsubmittedInputTracker {
         this.unsubmitted = true
         this.line = null
         this.recovery = 'none'
+        if (inBusyProgram) this.noteBusyKey(alt)
         const next = advanceEscapeSequence(text, i)
         prevWasBareEsc = next === i + 1
         i = next
@@ -195,11 +306,13 @@ export class UnsubmittedInputTracker {
         this.unsubmitted = true
         this.line = null
         this.recovery = 'none'
+        if (inBusyProgram) this.noteBusyKey(alt)
         prevWasBareEsc = false
         i += 1
       } else {
         this.unsubmitted = true
         this.recovery = 'none'
+        if (inBusyProgram) this.noteBusyKey(alt)
         prevWasBareEsc = false
         if (this.line !== null) {
           if (this.line.length < MAX_TRACKED_LINE) this.line += ch
@@ -208,6 +321,27 @@ export class UnsubmittedInputTracker {
         i += 1
       }
     }
+  }
+
+  private noteBusyKey(alternateScreen: boolean): void {
+    if (!this.busyActive || this.busyInputState === 'typeahead') return
+    if (alternateScreen || this.busyRawMode === 'raw') {
+      if (this.busyInputState === 'none') this.busyInputState = 'consumed'
+    } else if (this.busyRawMode === 'canonical') {
+      this.busyInputState = 'typeahead'
+    } else {
+      this.busyInputState = 'pending'
+    }
+  }
+
+  private clearBusyState(): void {
+    this.busyActive = false
+    this.busyProgram = null
+    this.busyProgramSeq += 1
+    this.busyRawMode = 'unknown'
+    this.busyProbeInFlight = false
+    this.busyInputState = 'none'
+    this.preBusyDirty = false
   }
 }
 
@@ -231,9 +365,18 @@ function advanceEscapeSequence(text: string, start: number): number {
   return start + 1
 }
 
+export interface TtyModeProbeState {
+  key: number
+  promise: Promise<void>
+}
+
 export interface LineInputHost {
-  info: { busy: boolean }
+  info: { busy: boolean; exitCode: number | null }
+  program: string | null
+  shell: { name: string }
+  shellProcess: string | null
   lineInput: UnsubmittedInputTracker
+  ttyModeProbe: TtyModeProbeState | null
   scanner: {
     readonly alternateScreen: boolean
     readonly promptSeq: number
@@ -261,19 +404,94 @@ export function recordTerminalInput(
   })
 }
 
+export interface BusyTtyProbeEnv<P extends { readonly process: string }> {
+  platform: Platform
+  ttyModes?: (pty: P) => Promise<TtyModes | null>
+}
+
+export function recordUserTerminalInput<P extends { readonly process: string }>(
+  terminal: LineInputHost & { pty: P | null },
+  data: string,
+  isPasswordPrompt: boolean,
+  env: BusyTtyProbeEnv<P>,
+): void {
+  recordTerminalInput(terminal, data, isPasswordPrompt)
+  if (!isPasswordPrompt && terminal.lineInput.needsTtyModeProbe) {
+    void probeBusyTtyMode(terminal, env)
+  }
+}
+
 export function recordAgentTerminalInput(
   terminal: LineInputHost,
   text: string,
   enter: boolean,
 ): void {
-  if (enter) recordTerminalInput(terminal, `${text}\r`)
-  else if (text.length > 0) terminal.lineInput.markDirty()
+  recordTerminalInput(terminal, enter ? `${text}\r` : text)
 }
 
 export function setTerminalBusy(terminal: LineInputHost, busy: boolean): void {
   terminal.info.busy = busy
-  if (busy) terminal.lineInput.noteBusy()
+  if (busy) terminal.lineInput.noteBusy(terminal.program)
   else terminal.lineInput.noteIdle()
+}
+
+/**
+ * Probes `ttyModes` once for the active foreground program to distinguish raw/non-canonical
+ * interactive programs (e.g. `less -X`, interactive pickers) from canonical programs (`sleep`),
+ * verifying before and after the read that the foreground is still the same non-shell process.
+ */
+export function probeBusyTtyMode<P extends { readonly process: string }>(
+  terminal: LineInputHost & { pty: P | null },
+  env: BusyTtyProbeEnv<P>,
+): Promise<void> {
+  const { pty, program } = terminal
+  if (
+    env.platform === 'win32' ||
+    !pty ||
+    !terminal.info.busy ||
+    !program ||
+    terminal.scanner.alternateScreen
+  ) {
+    return Promise.resolve()
+  }
+  if (terminal.ttyModeProbe?.key === terminal.lineInput.currentProbeKey) {
+    return terminal.ttyModeProbe.promise
+  }
+  const probeKey = terminal.lineInput.beginTtyModeProbe()
+  if (probeKey === null) return Promise.resolve()
+  const isSameNonShell = (): boolean => {
+    const fg = foregroundName(pty)
+    return Boolean(
+      fg && fg === program && fg !== terminal.shell.name && fg !== terminal.shellProcess,
+    )
+  }
+  if (!env.ttyModes || !isSameNonShell()) {
+    terminal.lineInput.finishTtyModeProbe(probeKey, false)
+    return Promise.resolve()
+  }
+  const readModes = env.ttyModes
+  const promise = (async () => {
+    const modes = await readModes(pty).catch(() => null)
+    if (terminal.pty !== pty || terminal.info.exitCode !== null || !isSameNonShell()) return
+    terminal.lineInput.finishTtyModeProbe(probeKey, modes !== null && !modes.icanon)
+  })().finally(() => {
+    if (terminal.ttyModeProbe?.promise === promise) terminal.ttyModeProbe = null
+  })
+  terminal.ttyModeProbe = { key: probeKey, promise }
+  return promise
+}
+
+/** Refreshes POSIX foreground state and resolves any needed `icanon` probe before agent input. */
+export async function prepareAgentBusyInput<P extends { readonly process: string }>(
+  terminal: LineInputHost & { pty: P | null },
+  refresh: () => void,
+  env: BusyTtyProbeEnv<P>,
+): Promise<void> {
+  if (env.platform !== 'win32') refresh()
+  if (terminal.info.busy && !terminal.scanner.alternateScreen) {
+    await probeBusyTtyMode(terminal, env)
+    if (env.platform !== 'win32' && terminal.pty && terminal.info.exitCode === null) refresh()
+  }
 }
 
 export function unsubmittedInputMessage(terminalId: string): string {

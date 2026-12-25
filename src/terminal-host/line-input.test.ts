@@ -194,4 +194,50 @@ describe('UnsubmittedInputTracker', () => {
     altEnter.noteIdle()
     expect(altEnter.hasUnsubmitted).toBe(true)
   })
+
+  it('restores pre-busy state after an interactive program consumes keys, and keeps typeahead dirty', () => {
+    // 1. Clean before vim -> keys inside alternate screen -> restored clean after exit.
+    const vim = new UnsubmittedInputTracker()
+    vim.noteBusy('vim')
+    vim.recordInput('ihello\x1b:wq\r', { busy: true, alternateScreen: true })
+    expect(vim.needsTtyModeProbe).toBe(false)
+    vim.noteIdle()
+    expect(vim.hasUnsubmitted).toBe(false)
+
+    // 2. Dirty before program -> keys consumed in raw mode -> restored dirty after exit.
+    const preDirty = new UnsubmittedInputTracker()
+    preDirty.recordInput('rm -rf ')
+    preDirty.noteBusy('less')
+    preDirty.recordInput(' ', { busy: true })
+    expect(preDirty.needsTtyModeProbe).toBe(true)
+    const probeKey = preDirty.beginTtyModeProbe()!
+    preDirty.finishTtyModeProbe(probeKey, true)
+    preDirty.recordInput('q', { busy: true })
+    preDirty.noteIdle()
+    expect(preDirty.hasUnsubmitted).toBe(true)
+
+    // 3. Stale probe result after program switches or exits is ignored.
+    const stale = new UnsubmittedInputTracker()
+    stale.noteBusy('less')
+    stale.recordInput(' ', { busy: true })
+    const oldKey = stale.beginTtyModeProbe()!
+    stale.noteIdle()
+    stale.recordInput('rm -rf ')
+    stale.finishTtyModeProbe(oldKey, true)
+    expect(stale.hasUnsubmitted).toBe(true)
+
+    // 4. Switching foreground program mid-run invalidates cached raw mode.
+    const switched = new UnsubmittedInputTracker()
+    switched.noteBusy('less')
+    switched.recordInput(' ', { busy: true })
+    const lessKey = switched.beginTtyModeProbe()!
+    switched.finishTtyModeProbe(lessKey, true)
+    switched.noteBusy('sleep')
+    switched.recordInput('rm -rf ', { busy: true })
+    expect(switched.needsTtyModeProbe).toBe(true)
+    const sleepKey = switched.beginTtyModeProbe()!
+    switched.finishTtyModeProbe(sleepKey, false)
+    switched.noteIdle()
+    expect(switched.hasUnsubmitted).toBe(true)
+  })
 })

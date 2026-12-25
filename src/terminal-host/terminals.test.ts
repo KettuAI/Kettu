@@ -54,7 +54,10 @@ class FakePty implements PtyProcess {
 }
 
 function host(
-  modes: TtyModes | null | (() => TtyModes) = { echo: false, icanon: false },
+  modes: TtyModes | null | (() => TtyModes | null | Promise<TtyModes | null>) = {
+    echo: false,
+    icanon: false,
+  },
   commandLine: (pty: PtyProcess) => Promise<string[] | null> = async () => null,
   projectPaths: string[] = ['/work/app'],
 ) {
@@ -3855,6 +3858,141 @@ describe('unsubmitted user input guards on terminal_run', () => {
         terminalId: id,
       }),
     ).toMatchObject({ error: { code: 'failed' } })
+
+    await manager.dispose()
+  })
+
+  it('restores clean state after interactive programs consume keys (less -X, vim, agent terminal_input) while keeping canonical typeahead and late probes safe', async () => {
+    let modes: TtyModes | null = { echo: false, icanon: false }
+    const ttyModes = vi.fn(async (): Promise<TtyModes | null> => modes)
+    const { manager, ptys } = host(ttyModes)
+    const id = terminalOf(await manager.agentCall(RUN))
+    const pty = ptys[0]!
+    pty.emit('\x1b[?2004h% ')
+    await vi.advanceTimersByTimeAsync(500)
+    pty.process = 'node'
+    pty.emit('building\r\n')
+    await vi.advanceTimersByTimeAsync(200)
+    pty.process = 'zsh'
+    pty.emit('% ')
+    await vi.advanceTimersByTimeAsync(200)
+    manager.turnEnded('s1')
+
+    // 1. `less -X` (no alternate screen, icanon off): Space + q exits -> reusable, probed only once.
+    manager.input(id, 'git log\r')
+    pty.process = 'less'
+    pty.emit('commit 1\r\n')
+    await vi.advanceTimersByTimeAsync(150)
+    ttyModes.mockClear()
+    manager.input(id, ' ')
+    await vi.advanceTimersByTimeAsync(10)
+    manager.input(id, 'q')
+    expect(ttyModes).toHaveBeenCalledTimes(1)
+    pty.process = 'zsh'
+    pty.emit('% ')
+    await vi.advanceTimersByTimeAsync(150)
+    expect(
+      await manager.agentCall({ ...RUN, command: 'echo after-less', terminalId: id }),
+    ).toMatchObject({ result: { kind: 'terminal', terminal: { id }, reused: true } })
+    pty.process = 'node'
+    pty.emit('after-less\r\n')
+    await vi.advanceTimersByTimeAsync(150)
+    pty.process = 'zsh'
+    pty.emit('% ')
+    await vi.advanceTimersByTimeAsync(150)
+    manager.turnEnded('s1')
+
+    // 2. `vim` in alternate screen: i, text, Esc, :wq Enter -> exits cleanly without spawning stty.
+    manager.input(id, 'vim note.txt\r')
+    pty.process = 'vim'
+    pty.emit('\x1b[?1049h~')
+    await vi.advanceTimersByTimeAsync(150)
+    ttyModes.mockClear()
+    manager.input(id, 'i')
+    manager.input(id, 'hello')
+    manager.input(id, '\x1b')
+    manager.input(id, ':wq\r')
+    expect(ttyModes).not.toHaveBeenCalled()
+    pty.emit('\x1b[?1049l% ')
+    pty.process = 'zsh'
+    await vi.advanceTimersByTimeAsync(150)
+    expect(
+      await manager.agentCall({ ...RUN, command: 'echo after-vim', terminalId: id }),
+    ).toMatchObject({ result: { kind: 'terminal', terminal: { id }, reused: true } })
+    pty.process = 'node'
+    pty.emit('after-vim\r\n')
+    await vi.advanceTimersByTimeAsync(150)
+    pty.process = 'zsh'
+    pty.emit('% ')
+    await vi.advanceTimersByTimeAsync(150)
+    manager.turnEnded('s1')
+
+    // 3. `sleep` with icanon on: user types ahead -> still refused after sleep exits.
+    modes = { echo: true, icanon: true }
+    manager.input(id, 'sleep 30\r')
+    pty.process = 'sleep'
+    pty.emit('\r\n')
+    await vi.advanceTimersByTimeAsync(150)
+    manager.input(id, 'rm -rf ')
+    await vi.advanceTimersByTimeAsync(10)
+    pty.process = 'zsh'
+    pty.emit('% ')
+    await vi.advanceTimersByTimeAsync(150)
+    expect(
+      await manager.agentCall({ ...RUN, command: 'echo after-sleep', terminalId: id }),
+    ).toMatchObject({ error: { code: 'failed' } })
+    expect(pty.written.at(-1)).toBe('rm -rf ')
+
+    // 4. Late ttyModes probe resolving AFTER program exits must not clear fresh shell typing.
+    manager.input(id, '\x03')
+    modes = { echo: false, icanon: false }
+    manager.input(id, 'git diff\r')
+    pty.process = 'less'
+    pty.emit('diff --git\r\n')
+    await vi.advanceTimersByTimeAsync(150)
+    let finishLateProbe!: (m: TtyModes | null) => void
+    ttyModes.mockImplementationOnce(
+      () =>
+        new Promise<TtyModes | null>((resolve) => {
+          finishLateProbe = resolve
+        }),
+    )
+    manager.input(id, 'q')
+    // Program exits before stty resolves, and the user starts typing a new command on zsh.
+    pty.process = 'zsh'
+    pty.emit('% ')
+    await vi.advanceTimersByTimeAsync(150)
+    manager.input(id, 'rm -rf tmp')
+    // Now the stale stty probe finally returns `icanon: false` (e.g. from zsh's own line editor).
+    finishLateProbe({ echo: false, icanon: false })
+    await Promise.resolve()
+    await Promise.resolve()
+    expect(
+      await manager.agentCall({ ...RUN, command: 'echo after-late', terminalId: id }),
+    ).toMatchObject({ error: { code: 'failed' } })
+    expect(pty.written.at(-1)).toBe('rm -rf tmp')
+
+    // 5. Agent calls `terminal_input` with `q` (no Enter) to quit `less` -> reusable afterward.
+    manager.input(id, '\x03')
+    await manager.agentCall({ ...RUN, command: 'git log', terminalId: id })
+    pty.process = 'less'
+    pty.emit('commit 2\r\n')
+    await vi.advanceTimersByTimeAsync(150)
+    modes = { echo: false, icanon: false }
+    await manager.agentCall({
+      kind: 'input',
+      sessionId: 's1',
+      terminalId: id,
+      text: 'q',
+      enter: false,
+    })
+    expect(pty.written.at(-1)).toBe('q')
+    pty.process = 'zsh'
+    pty.emit('% ')
+    await vi.advanceTimersByTimeAsync(150)
+    expect(
+      await manager.agentCall({ ...RUN, command: 'echo after-agent-q', terminalId: id }),
+    ).toMatchObject({ result: { kind: 'terminal', terminal: { id }, reused: true } })
 
     await manager.dispose()
   })
