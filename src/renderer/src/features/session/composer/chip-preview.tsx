@@ -15,6 +15,7 @@ import {
 import { REFERENCE_CARD_CLASS, ReferenceCard } from '@renderer/features/git/gh-reference'
 import { Glyph } from '@renderer/features/shell/glyph'
 import { compactAgo, fileUrlPath, relativePath } from '@renderer/lib/format'
+import { sessionKeyForHost } from '@renderer/lib/host'
 import { hostOfPath } from '@renderer/lib/host-paths'
 import { hostPlatform, isMac } from '@renderer/lib/platform'
 import { useSiteDomains } from '@renderer/lib/site-domain'
@@ -39,7 +40,10 @@ import { useLevelName } from './level-name'
 function SessionChipPreview({ chip }: { chip: Extract<Chip, { kind: 'session' }> }) {
   const { t } = useTranslation('composer')
   const now = useNow()
-  const summary = useSessionsStore((s) => s.byId[chip.session.sessionId])
+  const targetSessionId =
+    sessionKeyForHost(chip.session.sessionId, sessionMentionHost(chip.session)) ??
+    chip.session.sessionId
+  const summary = useSessionsStore((s) => s.byId[targetSessionId])
   const deleted = useSessionMentionDeleted(chip.session)
   const clientHostId =
     summary !== undefined ? hostOfSession(summary) : sessionMentionHost(chip.session)
@@ -50,7 +54,7 @@ function SessionChipPreview({ chip }: { chip: Extract<Chip, { kind: 'session' }>
     chip.session.hostName ||
     (clientHostId ? t('place.unknownHost') : null)
   const { turnCount, lastReply } = useSessionMentionPreview(
-    chip.session.sessionId,
+    targetSessionId,
     clientHostId,
     offline || deleted,
   )

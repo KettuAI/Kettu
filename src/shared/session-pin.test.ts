@@ -314,4 +314,28 @@ describe('reorderPinnedProjectOrder', () => {
     expect(reorderPinnedProjectOrder(null, ['A1', 'A2'], -1, 1, ['A1', 'A2'])).toBeNull()
     expect(reorderPinnedProjectOrder(null, ['A1', 'A2'], 0, 2, ['A1', 'A2'])).toBeNull()
   })
+
+  it('preserves legacy bare custom pin order for host-scoped remote sessions (#11158)', () => {
+    const hostA = 'a'.repeat(32)
+    const rows = [
+      {
+        id: 'local-1',
+        projectPinned: false,
+        pinnedAt: 100,
+        updatedAt: 100,
+        createdAt: 100,
+        title: 'Local',
+      },
+      {
+        id: `kettu-host:${hostA}:remote-1`,
+        projectPinned: false,
+        pinnedAt: 200,
+        updatedAt: 200,
+        createdAt: 200,
+        title: 'Remote',
+      },
+    ]
+    rows.sort(compareSortableSidebarRows('custom', ['remote-1', 'local-1'], 'bottom'))
+    expect(rows.map((r) => r.id)).toEqual([`kettu-host:${hostA}:remote-1`, 'local-1'])
+  })
 })

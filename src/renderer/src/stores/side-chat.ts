@@ -6,6 +6,7 @@ import type { SideChatAskResult, SideChatImageInput } from '@shared/agent-host'
 import { prepareImage } from '@renderer/features/session/composer/image-work'
 import { leaveThread, sideChatPlace } from '@renderer/features/session/reading-position'
 import { errorMessage, host, sessionHost } from '@renderer/lib/host'
+import { ensureSessionStorageMigrated } from '@renderer/lib/session-storage-migration'
 import { sendOnce } from '@renderer/lib/send-once'
 import { i18n } from '@renderer/lib/i18n'
 import { useThreadsStore } from '@renderer/stores/threads'
@@ -136,6 +137,7 @@ function hasLocalSideEdits(sessionId: string): boolean {
 
 function sideDraftStorage(): Storage | null {
   try {
+    ensureSessionStorageMigrated()
     return typeof localStorage !== 'undefined' ? localStorage : null
   } catch {
     return null

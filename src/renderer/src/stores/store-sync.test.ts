@@ -14,6 +14,7 @@ import type { FileContent } from '@shared/files'
 import type { FileDiff, ProjectWorktreeSettings } from '@shared/git'
 import type { RoutineView } from '@shared/routines'
 import { resolveRoutineBot } from '@shared/routine-bot'
+import { rawSessionId, sessionKey } from '@shared/session-keys'
 import { ATTACHMENT_LIMIT } from '@shared/attachments'
 import type {
   AgentId,
@@ -10433,7 +10434,7 @@ describe('renderer store async synchronization races', { timeout: 20_000 }, () =
       })
       const archived: Record<string, SessionSummary> = {
         'arch-local': makeHydratedSummary('arch-local'),
-        'arch-remote': makeHydratedSummary('arch-remote', {
+        'arch-remote': makeHydratedSummary(sessionKey('host-lazy', 'arch-remote'), {
           projectPath: 'kettu-host:host-lazy:/proj',
         }),
       }
@@ -10444,7 +10445,7 @@ describe('renderer store async synchronization races', { timeout: 20_000 }, () =
       hostAtMock.mockImplementation(
         (hostId: string | null, method: string, params?: { sessionId: string }) => {
           if (method !== 'sessions.summary') return Promise.resolve(undefined)
-          const id = params!.sessionId
+          const id = rawSessionId(params!.sessionId)
           return Promise.resolve({ summary: homes[id] === hostId ? archived[id] : null })
         },
       )
@@ -33312,7 +33313,7 @@ describe('renderer store async synchronization races', { timeout: 20_000 }, () =
         // Open a session on homeOnlineId (outside Company).
         const homeProjectPath = onHost(homeOnlineId, '/srv/home-app')
         const remoteSession: SessionSummary = {
-          id: 'sess-home',
+          id: sessionKey(homeOnlineId, 'sess-home'),
           agentId: 'claude-code',
           projectPath: homeProjectPath,
           scratch: false,

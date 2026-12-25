@@ -166,9 +166,9 @@ describe('A reference in a reply', () => {
 })
 
 it('opens a sent session chip on the computer this window knows it by', async () => {
-  for (const [sessionId, hostId, projectPath] of [
-    ['unlisted-there', null, onHost(HOST, '/srv/app')],
-    ['unlisted-here', SELF, '/srv/app'],
+  for (const [sessionId, hostId, projectPath, expectedSessionId] of [
+    ['unlisted-there', null, onHost(HOST, '/srv/app'), `kettu-host:${HOST}:unlisted-there`],
+    ['unlisted-here', SELF, '/srv/app', 'unlisted-here'],
   ] as const) {
     act(() => openOverview())
     const text = serializeSessionMentionsPrompt(`See ${sessionMentionToken('m1')} first`, [
@@ -191,7 +191,7 @@ it('opens a sent session chip on the computer this window knows it by', async ()
     )
     fireEvent.click(chip!)
     await settle()
-    expect(shownView()).toEqual({ kind: 'session', sessionId, projectPath })
+    expect(shownView()).toEqual({ kind: 'session', sessionId: expectedSessionId, projectPath })
     cleanup()
   }
 })

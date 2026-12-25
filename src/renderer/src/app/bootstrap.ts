@@ -35,9 +35,14 @@ import {
   host,
   hostAt,
   learnSessionHosts,
+  probeLocalSession,
   reloadAppWindow,
   sessionHost,
 } from '@renderer/lib/host'
+import {
+  finalizeSessionStorageMigration,
+  hasPendingSessionStorageMigration,
+} from '@renderer/lib/session-storage-migration'
 import { whenHostHas } from '@renderer/lib/host-features'
 import { hostOfPath } from '@renderer/lib/host-paths'
 import { syncScrollbarStyles } from '@renderer/lib/conditional-styles'
@@ -280,6 +285,7 @@ import {
   refreshOpenCodeLimits,
   usageChanged,
 } from '@renderer/stores/usage'
+import { reloadPromptStashFromStorage } from '@renderer/stores/prompt-stash'
 import {
   clearLayoutForPageRecovery,
   closeHiddenArtifacts,
@@ -297,6 +303,7 @@ import {
   shownLayoutSessions,
   shownTaskId,
   THIS_COMPUTER,
+  updateMigratedLastSessionId,
   useViewStore,
 } from '@renderer/stores/view'
 import { takeHomeMoved } from '@renderer/web/home-moved'
@@ -641,12 +648,33 @@ export function onHostEvent(event: HostEvent, hostId: string | null = null): voi
   }
 }
 
+/** Finishes Phase 2 storage key cleanup once this computer's session list has loaded. */
+async function finalizePendingSessionMigration(): Promise<void> {
+  if (typeof localStorage === 'undefined' || !hasPendingSessionStorageMigration(localStorage)) {
+    return
+  }
+  const { loaded, error, byId } = useSessionsStore.getState()
+  if (!loaded || error !== null) return
+  const localIds = new Set<string>()
+  for (const id of Object.keys(byId)) {
+    if (hostOfSessionKey(id) === null) localIds.add(id)
+  }
+  const checkLocal = hostSupportsArchivedLazy(null)
+    ? (bareId: string) => probeLocalSession(bareId).catch(() => null)
+    : undefined
+  const result = await finalizeSessionStorageMigration(localStorage, localIds, checkLocal)
+  if (result.migratedLastSessionId) {
+    updateMigratedLastSessionId(result.migratedLastSessionId.from, result.migratedLastSessionId.to)
+  }
+  if (result.changedPromptStash) reloadPromptStashFromStorage()
+}
+
 /** What the shell needs before it can show a session. */
 function loadSessionState(): Promise<unknown> {
   return Promise.allSettled([
     readList(null, 'lists', () =>
       Promise.all([useProjectsStore.getState().refresh(), useSessionsStore.getState().refresh()]),
-    ),
+    ).then(() => finalizePendingSessionMigration()),
     useRoutinesStore.getState().load(),
     useBotsStore.getState().load(),
     useTasksStore.getState().load(),
@@ -775,7 +803,7 @@ async function hydrateSavedLaunchSessions(): Promise<void> {
       }
     }
   }
-  if (lastSessionId && !byId[lastSessionId]) {
+  if (lastSessionId && hostOfSessionKey(lastSessionId) === null && !byId[lastSessionId]) {
     missing.add(lastSessionId)
   }
   if (missing.size === 0) return
