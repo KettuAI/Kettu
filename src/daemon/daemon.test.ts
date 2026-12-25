@@ -1037,4 +1037,62 @@ describe('collectDaemonBusyWork (#7472)', () => {
       terminalsCovered: true,
     })
   })
+
+  it('requests a bind retry when mcp.external.set re-applies the same fixed port', async () => {
+    const fixture = await createDaemonFixture()
+    const logDir = path.join(fixture.dataPath, 'logs')
+    const calls: Array<{ rotateToken: boolean; retry: boolean }> = []
+
+    vi.spyOn(Hosts.prototype, 'externalMcpStatus').mockImplementation(
+      async (rotateToken = false, _timeoutMs?: number, retry = false) => {
+        calls.push({ rotateToken, retry })
+        return {
+          enabled: true,
+          httpEnabled: true,
+          configuredPort: 4568,
+          httpUrl: null,
+          httpPort: null,
+          httpToken: null,
+          httpError: 'Port 4568 is already in use on 127.0.0.1',
+          bridgeCommand: 'kettu',
+          bridgeArgs: ['mcp', 'connect', 'kettu'],
+          toolCount: 1,
+          activeConnections: 0,
+        }
+      },
+    )
+
+    vi.spyOn(AgentFolders.prototype, 'moveCreatedAgents').mockImplementationOnce(async () => {
+      // Enable external MCP + set port 4568 (settings change: no redundant retry flag needed).
+      await callControl(
+        fixture.controlSocket,
+        'mcp.external.set',
+        { enabled: true, httpEnabled: true, port: 4568 },
+        5000,
+      )
+      // Re-setting the exact same port 4568 must request an explicit retry.
+      await callControl(fixture.controlSocket, 'mcp.external.set', { port: 4568 }, 5000)
+      // Disabling HTTP never requests a bind retry.
+      await callControl(fixture.controlSocket, 'mcp.external.set', { httpEnabled: false }, 5000)
+      throw new Error('seen enough')
+    })
+
+    await expect(
+      startDaemon({
+        dataPath: fixture.dataPath,
+        controlSocket: fixture.controlSocket,
+        logDir,
+        version: '0.1.0-test',
+        bundleDir: fixture.dataPath,
+        env: { XDG_RUNTIME_DIR: fixture.xdgRun },
+        debug: false,
+      }),
+    ).rejects.toThrow('seen enough')
+
+    expect(calls).toEqual([
+      { rotateToken: false, retry: false },
+      { rotateToken: false, retry: true },
+      { rotateToken: false, retry: false },
+    ])
+  })
 })

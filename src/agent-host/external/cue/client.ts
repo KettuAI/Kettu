@@ -22,6 +22,8 @@ import {
   type ExternalSent,
   type Json,
 } from '../types'
+import { isPrivateDnsError } from '../../marketplace/mcp-fetch'
+import { isPublicHost } from '../../plugin-runtime/public-address'
 import type { CueApi } from './api'
 import { cueAnswer, readCueEvents } from './events'
 
@@ -29,6 +31,9 @@ import { cueAnswer, readCueEvents } from './events'
 const MAIN_TASK = 'agent-default-main_task'
 const MAX_IMAGE = 20 * 1024 * 1024
 const MAX_FILE = 20 * 1024 * 1024
+const FILE_TIMEOUT_MS = 60_000
+const MAX_FILE_REDIRECTS = 5
+const REDIRECT_STATUSES: ReadonlySet<number> = new Set([301, 302, 303, 307, 308])
 /** How many tasks an assistant started are shown with their conversation. */
 const SUBTASKS = 20
 /** They change slowly, and each look counts against the reads the API takes. */
@@ -135,17 +140,57 @@ export class CueClient implements ExternalClient {
     })
   }
 
-  /** A file of an answer lies at an address of its own, which gets no key. */
+  /** A file of an answer lies at a public HTTPS address of its own, which gets no key. */
   async file(source: string): Promise<Buffer> {
-    const url = URL.parse(source)
-    if (url?.protocol !== 'https:') throw new ExternalError('refused', 'Not a secure address')
-    const response = await this.fetch(url, { signal: AbortSignal.timeout(60_000) })
-    if (!response.ok) throw new ExternalError('not_found', `Status ${response.status}`)
-    const size = Number(response.headers.get('content-length') ?? 0)
-    if (size > MAX_FILE) throw new ExternalError('refused', 'The file is too large')
-    const data = Buffer.from(await response.arrayBuffer())
-    if (data.length > MAX_FILE) throw new ExternalError('refused', 'The file is too large')
-    return data
+    let current = parsePublicFileUrl(source)
+    const abort = new AbortController()
+    const timeout = setTimeout(
+      () => abort.abort(new ExternalError('unreachable', 'File download timed out')),
+      FILE_TIMEOUT_MS,
+    )
+    timeout.unref?.()
+    try {
+      for (let hops = 0; ; hops++) {
+        let response: Response
+        try {
+          response = await this.fetch(current, {
+            redirect: 'manual',
+            signal: abort.signal,
+          })
+        } catch (error) {
+          if (error instanceof ExternalError) throw error
+          if (
+            isPrivateDnsError(error) ||
+            (error instanceof Error && error.name === 'McpEndpointError')
+          ) {
+            throw new ExternalError('refused', 'Not a permitted file address')
+          }
+          throw new ExternalError('unreachable', (error as Error).message)
+        }
+        const location = response.headers.get('location')
+        if (REDIRECT_STATUSES.has(response.status) && location !== null) {
+          void response.body?.cancel()
+          if (hops >= MAX_FILE_REDIRECTS) {
+            throw new ExternalError('refused', 'Too many redirects')
+          }
+          current = parsePublicFileUrl(location, current.href)
+          continue
+        }
+        if (!response.ok) {
+          void response.body?.cancel()
+          throw new ExternalError('not_found', `Status ${response.status}`)
+        }
+        const announced = Number(response.headers.get('content-length') ?? 0)
+        if (Number.isFinite(announced) && announced > MAX_FILE) {
+          void response.body?.cancel()
+          abort.abort()
+          throw new ExternalError('refused', 'The file is too large')
+        }
+        return await readBoundedBody(response, MAX_FILE, abort)
+      }
+    } finally {
+      clearTimeout(timeout)
+    }
   }
 
   close(): void {}
@@ -244,3 +289,48 @@ const inOrder = (messages: ExternalMessage[]): ExternalMessage[] =>
     .map((message, index) => ({ message, index }))
     .sort((a, b) => (a.message.at ?? 0) - (b.message.at ?? 0) || a.index - b.index)
     .map(({ message }) => message)
+
+function parsePublicFileUrl(source: string, base?: string): URL {
+  const url = base ? URL.parse(source, base) : URL.parse(source)
+  if (
+    !url ||
+    url.protocol !== 'https:' ||
+    !isPublicHost(url.hostname) ||
+    url.username !== '' ||
+    url.password !== ''
+  ) {
+    throw new ExternalError('refused', 'Not a permitted file address')
+  }
+  return url
+}
+
+async function readBoundedBody(
+  response: Response,
+  maxBytes: number,
+  abort: AbortController,
+): Promise<Buffer> {
+  if (!response.body) {
+    const data = Buffer.from(await response.arrayBuffer())
+    if (data.length > maxBytes) throw new ExternalError('refused', 'The file is too large')
+    return data
+  }
+  const reader = response.body.getReader()
+  const chunks: Uint8Array[] = []
+  let total = 0
+  try {
+    for (;;) {
+      const { done, value } = await reader.read()
+      if (done) break
+      total += value.byteLength
+      if (total > maxBytes) {
+        await reader.cancel().catch(() => {})
+        abort.abort()
+        throw new ExternalError('refused', 'The file is too large')
+      }
+      chunks.push(value)
+    }
+    return Buffer.concat(chunks, total)
+  } finally {
+    reader.releaseLock()
+  }
+}

@@ -3,8 +3,14 @@
 // prompt it printed before the command showing again. Reading the process table starts a
 // PowerShell, so output decides when that is worth it, never a fixed fast poll.
 
+import { stripTerminalReports } from '@shared/terminal-input'
 import { plainTail } from '@shared/terminal-text'
 import { commandProcesses, isRemoteClient, type WindowsProcess } from './windows-busy'
+
+// A bracketed paste, whose line ends do not submit what is typed.
+// eslint-disable-next-line no-control-regex
+const PASTED = /\x1b\[200~[\s\S]*?\x1b\[201~/g
+const CTRL_C = '\x03'
 
 // How soon a started command is first looked at.
 const FIRST_CHECK_MS = 1_000
@@ -43,6 +49,7 @@ export class WindowsCommandWatch {
   /** What the last check left running behind the prompt. */
   background: ReadonlySet<number>
   private checkedAt: number | null = null
+  private interruptedAt: number | null = null
   private withoutProcess = 0
   private failures = 0
   private startedLine = false
@@ -60,6 +67,11 @@ export class WindowsCommandWatch {
     this.startedLine ||= data.includes('\n')
   }
 
+  /** Marks Ctrl+C input so the next process-table check runs soon instead of waiting on slow poll. */
+  interrupted(at: number): void {
+    this.interruptedAt = at
+  }
+
   /** Whether the cursor is back behind a prompt, on a line after the command's own. */
   atPrompt(tail: string): boolean {
     if (!this.startedLine) return false
@@ -74,15 +86,19 @@ export class WindowsCommandWatch {
     const { lastOutputAt } = terminal
     if (this.checkedAt === null) {
       const first = this.typedAt + FIRST_CHECK_MS
-      return this.atPrompt(terminal.tail)
-        ? Math.min(first, lastOutputAt + PROMPT_SETTLED_MS)
-        : first
+      const promptDue = this.atPrompt(terminal.tail) ? lastOutputAt + PROMPT_SETTLED_MS : Infinity
+      const interruptDue =
+        this.interruptedAt !== null ? this.interruptedAt + PROMPT_SETTLED_MS : Infinity
+      return Math.min(first, promptDue, interruptDue)
     }
     const since = this.checkedAt
     if (this.failures > 0) {
       return since + Math.min(SLOW_GAP_MS, RETRY_MS * 2 ** Math.min(this.failures - 1, 5))
     }
     if (this.withoutProcess > 0) return since + MIN_CHECK_GAP_MS
+    if (this.interruptedAt !== null && this.interruptedAt > since) {
+      return Math.max(this.interruptedAt + PROMPT_SETTLED_MS, since + MIN_CHECK_GAP_MS)
+    }
     if (lastOutputAt <= since) return since + SLOW_GAP_MS
     if (this.atPrompt(terminal.tail)) {
       return Math.max(lastOutputAt + PROMPT_SETTLED_MS, since + MIN_CHECK_GAP_MS)
@@ -125,4 +141,108 @@ export class WindowsCommandWatch {
     this.background = new Set([...this.background, ...running.map((process) => process.pid)])
     return 'idle'
   }
+}
+
+export interface WindowsCommandState {
+  shell: { readonly name: string }
+  pty: { readonly pid: number } | null
+  info: { busy: boolean; exitCode: number | null; commandHeld?: true }
+  autoRun: boolean
+  command: unknown | null
+  watchWindowsBusy: boolean
+  windowsCommand: WindowsCommandWatch | null
+  windowsPrompt: string | null
+  windowsBackground: ReadonlySet<number>
+  commandCompleted: boolean
+  tail: string
+}
+
+/** Whether a Windows command was submitted or is starting and has not yet been confirmed idle. */
+export function isWindowsCommandPending(terminal: WindowsCommandState, enabled: boolean): boolean {
+  if (!enabled || !terminal.pty || terminal.info.exitCode !== null || terminal.info.busy) {
+    return false
+  }
+  return (
+    terminal.windowsCommand !== null ||
+    (terminal.autoRun && terminal.command !== null && !terminal.info.commandHeld)
+  )
+}
+
+/** Records Ctrl+C against an active Windows command watch; returns true when rescheduling is needed. */
+export function interruptWindowsCommand(terminal: WindowsCommandState, now: number): boolean {
+  if (!terminal.windowsCommand) return false
+  terminal.windowsCommand.interrupted(now)
+  return true
+}
+
+/** Updates Windows command watch state right before `data` is written to the PTY. */
+export function noteWindowsCommandInput(
+  terminal: WindowsCommandState,
+  data: string,
+  now: number,
+  enabled: boolean,
+): { schedule: boolean; changed: boolean } {
+  if (
+    !enabled ||
+    !terminal.pty ||
+    terminal.watchWindowsBusy ||
+    terminal.command !== null ||
+    stripTerminalReports(data).length === 0
+  ) {
+    return { schedule: false, changed: false }
+  }
+  const { windowsCommand } = terminal
+  const interrupted = data.includes(CTRL_C) && interruptWindowsCommand(terminal, now)
+  // Typed into the program that runs, not at the prompt.
+  if (windowsCommand && !windowsCommand.atPrompt(terminal.tail)) {
+    return { schedule: interrupted, changed: false }
+  }
+  terminal.windowsPrompt ??= cursorLine(terminal.tail)
+  if (!data.replace(PASTED, '').includes('\r')) {
+    return { schedule: interrupted, changed: false }
+  }
+  const hadPending = isWindowsCommandPending(terminal, enabled)
+  const hadCompleted = terminal.commandCompleted
+  terminal.commandCompleted = false
+  terminal.windowsCommand = new WindowsCommandWatch(
+    terminal.shell.name,
+    now,
+    terminal.windowsPrompt,
+    terminal.windowsBackground,
+  )
+  terminal.windowsPrompt = null
+  return { schedule: true, changed: !hadPending || hadCompleted }
+}
+
+/** Evaluates one Windows process-table check for an active command watch. */
+export function evaluateWindowsCommandCheck(
+  terminal: WindowsCommandState,
+  command: WindowsCommandWatch,
+  at: number,
+  processes: readonly WindowsProcess[] | null,
+): { verdict: CommandVerdict; runs: boolean } {
+  const verdict = command.check(at, terminal.tail, terminal.pty!.pid, processes)
+  if (verdict === 'idle') return { verdict, runs: false }
+  // Without a reading to go by, a command that has not come back to a prompt still runs; one
+  // reading without a process only waits for the next.
+  const runs =
+    verdict === 'running' ||
+    (!command.atPrompt(terminal.tail) && (!processes || !hasNativeChildren(terminal.shell.name)))
+  return { verdict, runs }
+}
+
+/** Applies a confirmed Windows command completion to `terminal` and reports what changed. */
+export function finishWindowsCommand(
+  terminal: WindowsCommandState,
+  command: WindowsCommandWatch,
+  enabled: boolean,
+): { wasBusy: boolean; changed: boolean } {
+  const wasBusy = terminal.info.busy
+  const wasPending = isWindowsCommandPending(terminal, enabled)
+  const wasCompleted = terminal.commandCompleted
+  terminal.windowsCommand = null
+  terminal.windowsBackground = command.background
+  if (!wasBusy) terminal.info.busy = false
+  terminal.commandCompleted = true
+  return { wasBusy, changed: wasBusy || wasPending || !wasCompleted }
 }

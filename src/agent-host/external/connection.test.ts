@@ -147,7 +147,7 @@ async function start(
     send: () => {},
     startMode: () => null,
   }
-  const chats = new ExternalChats(path.join(root, 'chats.json'), Date.now, () => {})
+  const chats = new ExternalChats(path.join(root, 'chats.json'), options.now ?? Date.now, () => {})
   await chats.load()
   const connection = new ExternalConnection({
     client: service.client(),
@@ -345,5 +345,48 @@ describe('ExternalConnection', () => {
     expect(after.seen.heard.at(-1)).toMatchObject({ words: ['Booked'], working: false })
     expect(after.seen.effects.map((one) => one.kind)).toEqual(['agentTurn', 'agentTurn'])
     expect(after.lines()).toEqual(['user: Book it', 'own: Still at it', 'agent: Booked'])
+  })
+
+  it('does not treat a longer user message with the same prefix as a pending echo', async () => {
+    let clock = 1_700_000_000_000
+    const service = new Service()
+    service.onSend = () => {
+      // Simulate the service not returning the echo yet when another message arrives in the app.
+      service.working = true
+    }
+    const { say, settle, lines } = await start(service, newThread(), { now: () => clock })
+    const turn = say('yes')
+    await expect.poll(() => service.sent.length).toBe(1)
+
+    service.user('yes, and also check tests')
+    await settle()
+    expect(lines()).toEqual(['user: yes', 'app: yes, and also check tests'])
+
+    service.user('yes')
+    service.agent('Done')
+    service.working = false
+    clock += 100
+    await expect(turn).resolves.toMatchObject({ stopReason: 'end_turn' })
+    expect(lines()).toEqual(['user: yes', 'app: yes, and also check tests', 'agent: Done'])
+  })
+
+  it('ignores expired pending echo entries when recognizing user messages', async () => {
+    let clock = 1_700_000_000_000
+    const service = new Service()
+    service.onSend = () => {
+      service.working = true
+    }
+    const before = await start(service, newThread(), { now: () => clock })
+    void before.say('yes').catch(() => {})
+    await expect.poll(() => service.sent.length).toBe(1)
+    await before.chats.flush()
+    before.connection.close()
+
+    // Advance more than 24 hours so the saved pending echo is stale.
+    clock += 25 * 60 * 60 * 1000
+    service.working = false
+    service.user('yes')
+    const after = await start(service, before.seen.thread, { now: () => clock })
+    expect(after.lines()).toEqual(['user: yes', 'app: yes'])
   })
 })

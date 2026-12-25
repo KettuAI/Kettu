@@ -484,6 +484,17 @@ describe('redaction, secret extraction, and argv helpers', () => {
     expect(
       redactKettuDeepLink('kettu://provider/import?preset=deepseek&key=sk-secret#key=sk-fragment'),
     ).toBe('kettu://provider/import')
+    expect(
+      redactKettuDeepLink('kettu://request/0123456789abcdef0123456789abcdef/req-0123456789ab'),
+    ).toBe('kettu://request/[host]/req-0123456789ab')
+    expect(
+      redactKettuDeepLink(
+        'kettu://artifact/art_01M8YG41KWYR99RSENN8EMKZHW/section/private-heading',
+      ),
+    ).toBe('kettu://artifact/art_01M8YG41KWYR99RSENN8EMKZHW/[place]')
+    expect(redactKettuDeepLink('kettu://artifact/art_01M8YG41KWYR99RSENN8EMKZHW')).toBe(
+      'kettu://artifact/art_01M8YG41KWYR99RSENN8EMKZHW',
+    )
     expect(redactKettuDeepLink('https://example.com/?key=sk-secret')).toBe('[non-kettu-url]')
   })
 

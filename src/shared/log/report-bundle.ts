@@ -18,7 +18,7 @@ import {
   type ReportRequest,
 } from '../report'
 import type { SettingsFile } from '../settings'
-import { makeFolder } from './make-folder'
+import { ensurePrivateFolder, PRIVATE_FILE_MODE, tightenFile } from './make-folder'
 import { VERBOSE_PREFIX } from './process-log'
 
 export type ReportContent = string | Uint8Array
@@ -495,9 +495,10 @@ export async function writeReport(parts: ReportParts, dir: string): Promise<Repo
         message: `The report is ${zip.byteLength} bytes, over ${REPORT_MAX_BYTES}`,
       }
     }
-    await makeFolder(dir)
+    await ensurePrivateFolder(dir)
     const file = path.join(dir, `${randomUUID()}.zip`)
-    await fs.writeFile(file, zip, { mode: 0o600 })
+    await fs.writeFile(file, zip, { mode: PRIVATE_FILE_MODE })
+    await tightenFile(file)
     return { ok: true, file, files: reportListing(files), size: zip.byteLength }
   } catch (error) {
     return { ok: false, reason: 'failed', message: (error as Error).message }

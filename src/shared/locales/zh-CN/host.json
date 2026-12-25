@@ -3122,6 +3122,8 @@
         "notSent": "没发出去。",
         "answered": "这条回帖已经处理过了。",
         "filesUnsent_other": "有 {{count}} 个文件没能发出去。",
+        "inboundFilesDropped_other": "有 {{count}} 个文件没能收到（单条最多 {{maxFiles}} 个文件，单个不超过 {{maxMb}} MB）。",
+        "inboundTextTruncated": "你的消息超过 {{maxChars}} 个字符，后面的内容没能收到。",
         "filesChanged": "{{names}} 找不到了或改过了。再点一次「发出」，就不带它发。",
         "waitingTitle": "回帖等你发出 · {{chat}}",
         "statusTitle": "{{name}} 的状态",

@@ -1,7 +1,11 @@
 import { createHash } from 'node:crypto'
 import { describe, expect, it, vi } from 'vitest'
-import type { ThreadEntry } from '@shared/thread'
-import { prepareEntryImagesForWrite } from './stored-entries'
+import type { Patch, ThreadEntry } from '@shared/thread'
+import {
+  batchHasLargeInlineImages,
+  extractPatchImages,
+  prepareEntryImagesForWrite,
+} from './stored-entries'
 import { INLINE_MEDIA_LIMIT, type PositionedEntry, type StoredBlob } from '../threads/model'
 
 type UserEntry = Extract<ThreadEntry, { kind: 'user' }>
@@ -110,5 +114,100 @@ describe('prepareEntryImagesForWrite base64/SHA-256 deduplication', () => {
     expect(freshBlobs).toHaveLength(1)
     expect(freshBlobs[0]!.hash).toBe(expectedHash)
     expect(attempt3.entries).toEqual(attempt1.entries)
+  })
+})
+
+describe('extractPatchImages live patch extraction', () => {
+  it('extracts images over INLINE_MEDIA_LIMIT in entry.add and entry.update while preserving small images and sharing WeakMap hashes with checkpoints', () => {
+    const largeBytes = Buffer.alloc(INLINE_MEDIA_LIMIT + 512, 0x55)
+    const largeBase64 = largeBytes.toString('base64')
+    const expectedHash = createHash('sha256').update(largeBytes).digest('hex')
+    const smallBase64 = Buffer.alloc(128, 0x11).toString('base64')
+
+    const toolAdd: Patch = {
+      op: 'entry.add',
+      entry: {
+        kind: 'tool',
+        id: 't:1',
+        title: 'Screenshot',
+        toolKind: 'other',
+        status: 'completed',
+        locations: [],
+        content: [
+          { type: 'ref', ref: { kind: 'image', mimeType: 'image/png', data: largeBase64 } },
+          { type: 'ref', ref: { kind: 'image', mimeType: 'image/png', data: smallBase64 } },
+        ],
+        permission: null,
+        permissionResult: null,
+      },
+    }
+    const agentUpdate: Patch = {
+      op: 'entry.update',
+      id: 'a:1',
+      changes: {
+        attachments: [{ kind: 'image', mimeType: 'image/png', data: largeBase64 }],
+      },
+    }
+    const smallOnly: Patch = {
+      op: 'entry.update',
+      id: 't:2',
+      changes: {
+        content: [
+          { type: 'ref', ref: { kind: 'image', mimeType: 'image/png', data: smallBase64 } },
+        ],
+      },
+    }
+
+    expect(batchHasLargeInlineImages([smallOnly])).toBe(false)
+    expect(batchHasLargeInlineImages([toolAdd, agentUpdate, smallOnly])).toBe(true)
+
+    const decodeAndHash = vi.fn((input: string) => {
+      const bytes = Buffer.from(input, 'base64')
+      return { bytes, hash: createHash('sha256').update(bytes).digest('hex') }
+    })
+    const decode = vi.fn((input: string) => Buffer.from(input, 'base64'))
+    const stored = new Map<string, StoredBlob>()
+
+    const extracted = extractPatchImages([toolAdd, agentUpdate, smallOnly], {
+      hasBlob: (hash) => stored.has(hash),
+      onBlob: (blob) => stored.set(blob.hash, blob),
+      decodeAndHash,
+      decode,
+    })
+
+    expect(extracted.changed).toBe(true)
+    expect(decodeAndHash).toHaveBeenCalledTimes(1)
+    expect(decode).toHaveBeenCalledTimes(0)
+    expect(stored.size).toBe(1)
+    expect(Buffer.from(stored.get(expectedHash)!.data).equals(largeBytes)).toBe(true)
+
+    expect(extracted.patches[0]).toMatchObject({
+      op: 'entry.add',
+      entry: {
+        content: [
+          { type: 'ref', ref: { kind: 'image', mimeType: 'image/png', blob: expectedHash } },
+          { type: 'ref', ref: { kind: 'image', mimeType: 'image/png', data: smallBase64 } },
+        ],
+      },
+    })
+    expect(extracted.patches[1]).toEqual({
+      op: 'entry.update',
+      id: 'a:1',
+      changes: {
+        attachments: [{ kind: 'image', mimeType: 'image/png', blob: expectedHash }],
+      },
+    })
+    expect(extracted.patches[2]).toBe(smallOnly)
+
+    // Subsequent checkpoint reuses the cached hash without re-hashing or re-decoding when blob is already present.
+    const checkpointBlobs = [...stored.values()]
+    const prepared = prepareEntryImagesForWrite(
+      [{ pos: 0, entry: toolAdd.entry }],
+      checkpointBlobs,
+      { decodeAndHash, decode },
+    )
+    expect(decodeAndHash).toHaveBeenCalledTimes(1)
+    expect(decode).toHaveBeenCalledTimes(0)
+    expect(prepared.downgrades.get('t:1')?.get(largeBase64)).toBe(expectedHash)
   })
 })

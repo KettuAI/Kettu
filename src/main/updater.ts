@@ -75,6 +75,7 @@ import {
   ChannelChecks,
   removeOwnPackage,
   settles,
+  SquirrelTracker,
   type ChannelCheck,
   type OwnPackage,
 } from './update-channel'
@@ -555,13 +556,8 @@ export class Updater {
   /** Deduplicates concurrent `refreshConfirmation()` calls while preserving a follow-up pass. */
   private confirmationRefreshInFlight: Promise<UpdateStatus> | null = null
   private confirmationRefreshQueued = false
-  /**
-   * macOS: Squirrel.Mac preparing the update just downloaded. Until it has, a restart would install
-   * the update it prepared before, as electron-updater only knows that one was prepared.
-   */
-  private squirrelPreparing: Promise<void> | null = null
-  /** macOS: the version Squirrel.Mac was handed, which it installs on any quit from then on. */
-  private squirrelVersion: string | null = null
+  /** macOS: tracks the package handed to Squirrel.Mac, which it installs on any quit once prepared. */
+  private readonly squirrel = new SquirrelTracker(squirrel, log, SQUIRREL_PREPARE_MS)
   /** Active or most recently settled request id for remote/local update tracking. */
   private activeRequestId: string | null = null
   /** Initiator of the current or most recent update operation. */
@@ -1576,7 +1572,7 @@ export class Updater {
     const pollState: 'unknown' | 'busy' | 'idle' =
       sessions === null || terminals === null
         ? 'unknown'
-        : sessions === 0 && terminals === 0 && kind === 'ready' && !this.squirrelPreparing
+        : sessions === 0 && terminals === 0 && kind === 'ready' && !this.squirrel.preparing
           ? 'idle'
           : 'busy'
 
@@ -2458,9 +2454,9 @@ export class Updater {
       app.quit()
       return
     }
-    if (this.squirrelPreparing) {
+    if (this.squirrel.preparing) {
       log.info('Waiting for Squirrel.Mac to prepare the update before restarting')
-      await this.squirrelPreparing
+      await this.squirrel.preparing
     }
     await this.flush()
     const targetVersion = this.targetVersion()
@@ -2574,30 +2570,7 @@ export class Updater {
 
   /** Follows Squirrel.Mac preparing the update just downloaded, which electron-updater asked for. */
   private followSquirrel(version: string): void {
-    const preparing = new Promise<void>((done) => {
-      const finish = (message: string): void => {
-        clearTimeout(timer)
-        squirrel.off('update-downloaded', prepared)
-        squirrel.off('error', failed)
-        log.info(message)
-        if (this.squirrelPreparing === preparing) this.squirrelPreparing = null
-        done()
-      }
-      const prepared = (): void => finish(`Squirrel.Mac prepared ${version}`)
-      // electron-updater reports the error itself.
-      const failed = (): void => {
-        if (this.squirrelVersion === version) this.squirrelVersion = null
-        finish(`Squirrel.Mac could not prepare ${version}`)
-      }
-      const timer = setTimeout(
-        () => finish(`Squirrel.Mac did not prepare ${version} in ${SQUIRREL_PREPARE_MS / 1000} s`),
-        SQUIRREL_PREPARE_MS,
-      )
-      squirrel.on('update-downloaded', prepared)
-      squirrel.on('error', failed)
-    })
-    this.squirrelPreparing = preparing
-    this.squirrelVersion = version
+    this.squirrel.follow(version, () => this.publish())
   }
 
   /** The system is shutting down, which could kill an installer halfway. */
@@ -2711,7 +2684,7 @@ export class Updater {
     this.run = null
     this.foundRelease = null
     this.stagedChannel = null
-    this.squirrelPreparing = null
+    this.squirrel.discardPending()
     this.alreadyLaunchedInstaller = false
     if (this.loadedUpdater) {
       this.loadedUpdater.autoInstallOnAppQuit = false
@@ -3107,6 +3080,10 @@ export class Updater {
         })
         autoUpdater.on('error', (error) => {
           if (this.downloadActive) return
+          if (this.squirrel.isDiscardedError(error)) {
+            log.debug(`Ignored Squirrel.Mac error from discarded update: ${errorMessage(error)}`)
+            return
+          }
           if (this.staleCheck()) return
           if (isCancellationError(error, this.CancellationError)) {
             log.debug(`Ignored updater cancellation error: ${errorMessage(error)}`)
@@ -3115,7 +3092,9 @@ export class Updater {
           if (this.checking === null) {
             const allowReadyError =
               this.status.state.kind === 'ready' &&
-              (this.squirrelPreparing !== null || this.restartingPhase)
+              (this.squirrel.preparing !== null ||
+                this.squirrel.isActiveError(error) ||
+                this.restartingPhase)
             if (!allowReadyError) {
               log.debug(`Ignored late updater error outside active step: ${errorMessage(error)}`)
               return
@@ -3803,6 +3782,7 @@ export class Updater {
     else if (state.kind === 'error') phase = 'failed'
     else phase = state.kind
 
+    const discardedInstallsOnQuit = this.squirrel.discardedVersion(state)
     return {
       state: base.state,
       mode: base.mode,
@@ -3813,10 +3793,11 @@ export class Updater {
       dismissed: base.dismissed,
       skipped: this.skippedVersion(),
       ...(state.kind === 'ready' &&
-      state.version === this.squirrelVersion &&
+      state.version === this.squirrel.version &&
       this.isSkipped(state.version)
         ? { skippedInstallsOnQuit: true }
         : {}),
+      ...(discardedInstallsOnQuit ? { discardedInstallsOnQuit } : {}),
       restartWhenIdle: base.restartWhenIdle,
       phase,
       requestId: this.confirmation?.requestId ?? this.activeRequestId,

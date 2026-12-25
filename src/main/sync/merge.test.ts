@@ -87,7 +87,7 @@ describe('sync merge engine & local backup rollback', () => {
     expect(Object.keys(pruned.kept)).toEqual([])
   })
 
-  it('reports no conflict over fields that 0.1.94 and earlier leave out (#9080)', () => {
+  it('preserves newer LATER_FIELDS when one side is an earlier-version subset (#9080, #11620)', () => {
     const record = (deviceId: string, value: Record<string, unknown>) =>
       createActiveRecord({
         domain: 'optional',
@@ -98,12 +98,208 @@ describe('sync merge engine & local backup rollback', () => {
         deviceId,
         baseChecksum: null,
       })
-    const local = record('dev_a', { name: 'OpenAI', endpointsModified: true, routeId: 'cn' })
-    const same = record('dev_b', { name: 'OpenAI' })
-    const merged = mergeCollectionItem(local, same)
-    expect(merged).toMatchObject({ winner: 'remote', conflict: null })
-    expect(merged.record.baseChecksum).toBe(same.checksum)
-    expect(mergeCollectionItem(local, record('dev_b', { name: 'Other' })).winner).toBe('conflict')
+    const newer = record('dev_a', { name: 'OpenAI', endpointsModified: true, routeId: 'cn' })
+    const older = record('dev_b', { name: 'OpenAI' })
+    // Remote is an earlier-version subset of local -> keep local instead of wiping newer fields.
+    const keepLocal = mergeCollectionItem(newer, older)
+    expect(keepLocal).toMatchObject({ winner: 'local', conflict: null })
+    expect(keepLocal.record.value).toEqual(newer.value)
+    // Local is an earlier-version subset of remote -> adopt remote.
+    const adoptRemote = mergeCollectionItem(older, newer)
+    expect(adoptRemote).toMatchObject({ winner: 'remote', conflict: null })
+    expect(adoptRemote.record.value).toEqual(newer.value)
+    expect(adoptRemote.record.baseChecksum).toBe(newer.checksum)
+    expect(mergeCollectionItem(newer, record('dev_b', { name: 'Other' })).winner).toBe('conflict')
+  })
+
+  it('handles every LATER_FIELDS kind directionally and flags concurrent edits as conflicts (#11620)', () => {
+    const make = (
+      domain: 'optional' | 'secrets',
+      itemId: string,
+      deviceId: string,
+      value: Record<string, unknown>,
+      baseChecksum: string | null = null,
+    ) =>
+      createActiveRecord({
+        domain,
+        itemId,
+        value,
+        lamport: 1,
+        updatedAt: 100,
+        deviceId,
+        baseChecksum,
+      })
+
+    // 1. model_provider: modelEdits, models[].priceCleared, endpointsModified, routeId
+    const mpBase = {
+      kind: 'model_provider',
+      id: 'openai',
+      name: 'OpenAI',
+      models: [{ id: 'm1', name: 'M1', price: null }],
+    }
+    const mp94 = { ...mpBase }
+    const mp97 = { ...mpBase, endpointsModified: true, routeId: 'cn' }
+    const mp99 = {
+      ...mp97,
+      models: [{ id: 'm1', name: 'M1', price: null, priceCleared: true }],
+    }
+    const mpCurrent = {
+      ...mp99,
+      modelEdits: [{ id: 'm1', fields: ['name'] }],
+    }
+
+    // Earlier-version subsets in either direction converge to the newer form.
+    for (const [olderVal, newerVal] of [
+      [mp94, mp97],
+      [mp94, mp99],
+      [mp94, mpCurrent],
+      [mp97, mp99],
+      [mp97, mpCurrent],
+      [mp99, mpCurrent],
+    ] as const) {
+      const olderRec = make('optional', 'model-provider:openai', 'dev_old', olderVal)
+      const newerRec = make('optional', 'model-provider:openai', 'dev_new', newerVal)
+      const aSeesOld = mergeCollectionItem(newerRec, olderRec)
+      expect(aSeesOld).toMatchObject({ winner: 'local', conflict: null })
+      expect(aSeesOld.record.value).toEqual(newerVal)
+
+      const oldSeesNew = mergeCollectionItem(olderRec, newerRec)
+      expect(oldSeesNew).toMatchObject({ winner: 'remote', conflict: null })
+      expect(oldSeesNew.record.value).toEqual(newerVal)
+    }
+
+    // Concurrent edits to modelEdits, priceCleared, endpointsModified, and routeId -> conflict.
+    const mpEditA = make('optional', 'model-provider:openai', 'dev_a', {
+      ...mp99,
+      modelEdits: [{ id: 'm1', fields: ['name'] }],
+    })
+    const mpEditB = make('optional', 'model-provider:openai', 'dev_b', {
+      ...mp99,
+      modelEdits: [{ id: 'm1', fields: ['price'] }],
+    })
+    expect(mergeCollectionItem(mpEditA, mpEditB)).toMatchObject({
+      winner: 'conflict',
+      conflict: { localValue: mpEditA.value, remoteValue: mpEditB.value },
+    })
+
+    const mpPriceClearedA = make('optional', 'model-provider:openai', 'dev_a', {
+      ...mp97,
+      models: [{ id: 'm1', name: 'M1', price: null, priceCleared: true }],
+      modelEdits: [],
+    })
+    const mpPriceClearedB = make('optional', 'model-provider:openai', 'dev_b', {
+      ...mp97,
+      models: [{ id: 'm1', name: 'M1', price: null }],
+      modelEdits: [],
+    })
+    expect(mergeCollectionItem(mpPriceClearedA, mpPriceClearedB).winner).toBe('conflict')
+
+    const mpEndpointsModA = make('optional', 'model-provider:openai', 'dev_a', {
+      ...mpBase,
+      endpointsModified: true,
+      modelEdits: [],
+    })
+    const mpEndpointsModB = make('optional', 'model-provider:openai', 'dev_b', {
+      ...mpBase,
+      endpointsModified: false,
+      modelEdits: [],
+    })
+    expect(mergeCollectionItem(mpEndpointsModA, mpEndpointsModB).winner).toBe('conflict')
+
+    const mpRouteA = make('optional', 'model-provider:openai', 'dev_a', {
+      ...mpBase,
+      endpointsModified: true,
+      routeId: 'cn',
+      modelEdits: [],
+    })
+    const mpRouteB = make('optional', 'model-provider:openai', 'dev_b', {
+      ...mpBase,
+      endpointsModified: true,
+      routeId: 'us',
+      modelEdits: [],
+    })
+    expect(mergeCollectionItem(mpRouteA, mpRouteB).winner).toBe('conflict')
+
+    // 2. provider_key: addresses
+    const pkOld = make('secrets', 'provider-key:openai', 'dev_old', {
+      kind: 'provider_key',
+      providerId: 'openai',
+      apiKey: 'key-test-000000000001',
+    })
+    const pkNewA = make('secrets', 'provider-key:openai', 'dev_a', {
+      kind: 'provider_key',
+      providerId: 'openai',
+      apiKey: 'key-test-000000000001',
+      addresses: ['https://a.example.com/v1'],
+    })
+    const pkNewB = make('secrets', 'provider-key:openai', 'dev_b', {
+      kind: 'provider_key',
+      providerId: 'openai',
+      apiKey: 'key-test-000000000001',
+      addresses: ['https://b.example.com/v1'],
+    })
+    expect(mergeCollectionItem(pkNewA, pkOld)).toMatchObject({ winner: 'local', conflict: null })
+    expect(mergeCollectionItem(pkOld, pkNewA)).toMatchObject({ winner: 'remote', conflict: null })
+    expect(mergeCollectionItem(pkNewA, pkNewB)).toMatchObject({
+      winner: 'conflict',
+      conflict: { localValue: pkNewA.value, remoteValue: pkNewB.value },
+    })
+
+    // 3. routine: keepAllRunSessions, hold
+    const routineBase = {
+      kind: 'routine',
+      id: 'r-0123456789ab',
+      name: 'Check',
+      keptRunSessions: 200,
+    }
+    const routineOld = make('optional', 'routine:r-0123456789ab', 'dev_old', routineBase)
+    const routineMid = make('optional', 'routine:r-0123456789ab', 'dev_mid', {
+      ...routineBase,
+      keepAllRunSessions: true,
+    })
+    const routineNewA = make('optional', 'routine:r-0123456789ab', 'dev_a', {
+      ...routineBase,
+      keepAllRunSessions: true,
+      hold: null,
+    })
+    const routineNewB = make('optional', 'routine:r-0123456789ab', 'dev_b', {
+      ...routineBase,
+      keepAllRunSessions: false,
+      hold: null,
+    })
+    const routineHoldB = make('optional', 'routine:r-0123456789ab', 'dev_b', {
+      ...routineBase,
+      keepAllRunSessions: true,
+      hold: { outside: true, level: 'read' },
+    })
+    const routineOnlyHoldB = make('optional', 'routine:r-0123456789ab', 'dev_b', {
+      ...routineBase,
+      hold: { outside: true, level: 'read' },
+    })
+
+    expect(mergeCollectionItem(routineNewA, routineOld)).toMatchObject({
+      winner: 'local',
+      conflict: null,
+    })
+    expect(mergeCollectionItem(routineOld, routineNewA)).toMatchObject({
+      winner: 'remote',
+      conflict: null,
+    })
+    expect(mergeCollectionItem(routineNewA, routineMid)).toMatchObject({
+      winner: 'local',
+      conflict: null,
+    })
+    expect(mergeCollectionItem(routineMid, routineNewA)).toMatchObject({
+      winner: 'remote',
+      conflict: null,
+    })
+    expect(mergeCollectionItem(routineMid, routineOld)).toMatchObject({
+      winner: 'local',
+      conflict: null,
+    })
+    expect(mergeCollectionItem(routineNewA, routineNewB).winner).toBe('conflict')
+    expect(mergeCollectionItem(routineNewA, routineHoldB).winner).toBe('conflict')
+    expect(mergeCollectionItem(routineMid, routineOnlyHoldB).winner).toBe('conflict')
   })
 
   it('preserves both local and remote copies on concurrent edits without silent data loss', () => {

@@ -62,7 +62,7 @@ const LATER_FIELDS: Readonly<Record<string, readonly ((item: SyncedItem) => Sync
     without('endpointsModified', 'routeId'),
   ],
   provider_key: [without('addresses')],
-  routine: [without('keepAllRunSessions', 'hold')],
+  routine: [without('hold'), without('keepAllRunSessions')],
 }
 
 /** The item as each earlier version that knows less of it keeps it, the earliest version last. */
@@ -335,17 +335,34 @@ export function mergeCollectionItem<T = unknown>(
     }
   }
 
-  // They differ only in what an earlier version leaves out: nothing for the user to choose between.
-  if (
-    l.value !== null &&
-    r.value !== null &&
-    computeSyncChecksum(withoutLaterFields(l.value)) ===
-      computeSyncChecksum(withoutLaterFields(r.value))
-  ) {
-    return {
-      winner: 'remote',
-      record: { ...structuredClone(r), baseChecksum: r.checksum },
-      conflict: null,
+  // One side is an earlier-version form of the other (it only omits fields added later):
+  // keep whichever side carries the newer fields, and fall through to conflict handling
+  // when both sides hold distinct edits to newer fields.
+  if (l.value !== null && r.value !== null) {
+    const localChecksum = l.checksum ?? computeSyncChecksum(l.value)
+    const remoteChecksum = r.checksum ?? computeSyncChecksum(r.value)
+    const remoteIsEarlierForm = earlierForms(l.value).some(
+      (form) => computeSyncChecksum(form) === remoteChecksum,
+    )
+    const localIsEarlierForm = earlierForms(r.value).some(
+      (form) => computeSyncChecksum(form) === localChecksum,
+    )
+    if (remoteIsEarlierForm && !localIsEarlierForm) {
+      return {
+        winner: 'local',
+        record: {
+          ...structuredClone(l),
+          lamport: Math.max(l.lamport, r.lamport) + 1,
+        },
+        conflict: null,
+      }
+    }
+    if (localIsEarlierForm && !remoteIsEarlierForm) {
+      return {
+        winner: 'remote',
+        record: { ...structuredClone(r), baseChecksum: r.checksum },
+        conflict: null,
+      }
     }
   }
 

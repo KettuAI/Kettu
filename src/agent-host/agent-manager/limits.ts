@@ -804,9 +804,9 @@ export class UsageLimits {
     const now = Date.now()
     slot.limitsReadAt = now
     this.clearLimitsError(slot)
-    const mergedRaw = throughGateway(slot)
-      ? []
-      : mergeReadLimits([...slot.limits.values()], limits, now)
+    const known = [...slot.limits.values()]
+    const opts = slot.def.id === 'claude-code' ? { monotonic: true } : undefined
+    const mergedRaw = throughGateway(slot) ? [] : mergeReadLimits(known, limits, now, opts)
     const merged =
       slot.def.id === 'codex' && limits.length === 0
         ? pruneStaleCodexSpendLimits(mergedRaw)
