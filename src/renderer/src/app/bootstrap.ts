@@ -392,7 +392,7 @@ export function onHostEvent(event: HostEvent, hostId: string | null = null): voi
       if (unlisted) noteRemovedPrepared(event.sessionId)
       // A host before 0.1.104 could list a prepared session just before it removed it.
       if (!unlisted || prevSummary) sessionRemoved(event.sessionId)
-      if (hostId !== null) forgetSessionHost(event.sessionId)
+      forgetSessionHost(event.sessionId, hostId)
       // Every window hears of these, most of a session it never knew.
       if (event.prepared && !prevSummary) return
       if (!prevSummary || prevSummary.archivedAt !== null) {

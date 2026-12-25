@@ -25,34 +25,55 @@ import type {
 import { hostDownReason, qualifyFolderAnswer, qualifyFolderChange } from './host-folder-change'
 import { hostOfPath, hostPath, onHost } from './host-paths'
 import {
+  dispatchShowOnHosts,
   followPairedRemoteHosts,
   forgetAllHostSessions,
   forgetSessionHost,
+  hintRemoteSessionHosts,
   learnLocalResultSessions,
   learnLocalSessions,
   learnRemoteSessionHosts as learnSessionHosts,
   lookupSessionHost as sessionHost,
+  markSessionLocal,
+  probeLocalSessionWith,
   resolveSessionHost,
   resolveStrictMethodRoute,
   sessionBotHomeHosts,
   sessionHostUnknownError,
+  sessionIdForStrictMethod,
   stripRemoteSessionParam,
+  type ShowOnHostsDeps,
 } from './host-session-routing'
 import { i18n } from './i18n'
 import { keepArtifactHosts, keptArtifactHosts } from './kept-artifact-hosts'
 import { noteHostRequest } from './own-answers'
 
 export {
+  dispatchShowOnHosts,
   followPairedRemoteHosts,
   forgetSessionHost,
   hostOfSessionKey,
   learnLocalSessions,
   learnSessionHosts,
+  markSessionLocal,
   rawSessionId,
   resolveSessionHost,
   sessionHost,
   sessionHostUnknownError,
   sessionKey,
+  type ShowOnHostsDeps,
+}
+
+/** Read-only probe asking this computer whether it owns an unknown bare session ID. */
+export function probeLocalSessionSummary(sessionId: string): Promise<SessionSummary | null> {
+  return probeLocalSessionWith(sessionId, (id) =>
+    hostAt(null, 'sessions.summary', { sessionId: id }),
+  )
+}
+
+/** Read-only boolean check asking this computer whether it owns an unknown bare session ID. */
+export async function probeLocalSession(sessionId: string): Promise<boolean> {
+  return (await probeLocalSessionSummary(sessionId)) !== null
 }
 
 /**
@@ -503,8 +524,13 @@ export function host<M extends HostMethod>(
     return showOnHosts(sessionIds, focused, opened) as Promise<HostResult<M>>
   }
   const target = resolveStrictMethodRoute(method, params, routeOf)
-  if (target === undefined) return Promise.reject(sessionHostUnknownError())
-  return hostAt(target, method, params)
+  if (target !== undefined) return hostAt(target, method, params)
+  const sessionId = sessionIdForStrictMethod(method, params)
+  if (!sessionId) return Promise.reject(sessionHostUnknownError())
+  return probeLocalSession(sessionId).then((isLocal) => {
+    if (!isLocal) throw sessionHostUnknownError()
+    return hostAt(null, method, params)
+  })
 }
 
 function rethrowPortError(error: unknown): never {
@@ -540,51 +566,6 @@ export function hostAt<M extends HostMethod>(
   return noteHostRequest(method, given, request)
 }
 
-export interface ShowOnHostsDeps {
-  sendLocal(sessionIds: string[]): Promise<unknown>
-  sendRemote(hostId: string, sessionIds: string[]): Promise<unknown>
-  hostOf?(sessionId: string): string | null | undefined
-}
-
-/**
- * Each host hears which of its sessions the window shows, a host that showed some none now.
- * Awaits local and remote deliveries so callers know when a remote host did not acknowledge.
- */
-export async function dispatchShowOnHosts(
-  sessionIds: string[],
-  shownHosts: Set<string>,
-  deps: ShowOnHostsDeps,
-): Promise<void> {
-  const hostOf = deps.hostOf ?? resolveSessionHost
-  const byHost = new Map<string | null, string[]>([[null, []]])
-  for (const hostId of shownHosts) byHost.set(hostId, [])
-  for (const sessionId of sessionIds) {
-    const hostId = hostOf(sessionId)
-    if (hostId === undefined) continue
-    byHost.set(hostId, [...(byHost.get(hostId) ?? []), sessionId])
-  }
-  shownHosts.clear()
-  for (const [id, ids] of byHost) {
-    if (id !== null && ids.length > 0) shownHosts.add(id)
-  }
-  const remoteEntries = [...byHost].filter(([hostId]) => hostId !== null) as [string, string[]][]
-  const settled = await Promise.allSettled([
-    deps.sendLocal(byHost.get(null)!),
-    ...remoteEntries.map(([hostId, ids]) => deps.sendRemote(hostId, ids)),
-  ])
-  // Keep any remote host whose clear (`[]`) failed so the next sync retries clearing it.
-  for (let i = 0; i < remoteEntries.length; i++) {
-    const [hostId, ids] = remoteEntries[i]!
-    if (ids.length === 0 && settled[i + 1]?.status === 'rejected') {
-      shownHosts.add(hostId)
-    }
-  }
-  const firstRejected = settled.find(
-    (item): item is PromiseRejectedResult => item.status === 'rejected',
-  )
-  if (firstRejected) throw firstRejected.reason
-}
-
 /** Each host hears which of its sessions the window shows, a host that showed some none now. */
 async function showOnHosts(
   sessionIds: string[],
@@ -603,6 +584,7 @@ async function showOnHosts(
     sendLocal: (ids) =>
       window.kettu.agents.request('sessions.show', payload(ids)).catch(rethrowPortError),
     sendRemote: (hostId, ids) => hostAt(hostId, 'sessions.show', payload(ids)),
+    probeLocal: probeLocalSession,
   })
 }
 
@@ -1212,7 +1194,7 @@ function learnBots(hostId: string, value: unknown): void {
     const scopedBotId = item.botId as string
     if (typeof item.prompt === 'string') learnBotRequestHost(item.id, hostId)
     if (typeof item.escalatedSessionId === 'string') {
-      learnSessionHosts(hostId, [item.escalatedSessionId])
+      hintRemoteSessionHosts(hostId, [item.escalatedSessionId])
     }
     if (
       item.workspace === true &&
@@ -1222,9 +1204,9 @@ function learnBots(hostId: string, value: unknown): void {
       learnBotWorkspaceHost(scopedBotId, item.projectPath, hostId)
     }
   }
-  if (typeof record.botSessionId === 'string') learnSessionHosts(hostId, [record.botSessionId])
+  if (typeof record.botSessionId === 'string') hintRemoteSessionHosts(hostId, [record.botSessionId])
   if (typeof record.sessionId === 'string' && record.bot) {
-    learnSessionHosts(hostId, [record.sessionId])
+    hintRemoteSessionHosts(hostId, [record.sessionId])
   }
 }
 
@@ -1502,7 +1484,7 @@ function learnSearchHits(hostId: string, value: unknown): void {
     const id = (hit as { sessionId?: unknown } | null)?.sessionId
     if (typeof id === 'string' && id.length > 0) ids.push(id)
   }
-  if (ids.length > 0) learnSessionHosts(hostId, ids)
+  if (ids.length > 0) hintRemoteSessionHosts(hostId, ids)
 }
 
 function qualifyWorktreeSettings(hostId: string, value: unknown): void {
@@ -1687,11 +1669,14 @@ export async function dispatchManualCrossHostDelegation(
   const qualifiedSummary = retargetSessionSummary(effectiveTargetHostId, result.summary)
 
   if (effectiveTargetHostId !== null) {
+    if (input.originHostId !== null && input.originHostId !== effectiveTargetHostId) {
+      forgetSessionHost(qualifiedSummary.id, input.originHostId)
+    }
     if (deps.learnSessionHost) deps.learnSessionHost(effectiveTargetHostId, qualifiedSummary.id)
     else learnSessionHosts(effectiveTargetHostId, [qualifiedSummary.id])
   } else {
     if (deps.forgetSessionHost) deps.forgetSessionHost(qualifiedSummary.id)
-    else forgetSessionHost(qualifiedSummary.id)
+    markSessionLocal(qualifiedSummary.id, input.originHostId)
   }
   deps.upsertSession?.(qualifiedSummary)
   return { delegationId: result.delegationId, summary: qualifiedSummary }
@@ -1709,7 +1694,7 @@ function qualifyAgentInboxItem(hostId: string, value: unknown): void {
     options?: unknown
   }
   if (typeof record.id === 'string') agentInboxHosts.set(record.id, hostId)
-  if (typeof record.sessionId === 'string') learnSessionHosts(hostId, [record.sessionId])
+  if (typeof record.sessionId === 'string') hintRemoteSessionHosts(hostId, [record.sessionId])
   if (typeof record.botId === 'string' && record.botId.length > 0) {
     record.botId = botKey(hostId, record.botId)
   }

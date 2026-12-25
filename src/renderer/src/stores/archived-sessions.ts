@@ -19,6 +19,7 @@ import {
   errorMessage,
   hostAt,
   learnSessionHosts,
+  probeLocalSessionSummary,
   resolveSessionHost,
   sessionHostUnknownError,
 } from '@renderer/lib/host'
@@ -396,11 +397,26 @@ export function hydrateSessionSummaryResult(
         ? hostIdHint
         : resolveSessionHost(sessionId)
   if (targetHostId === undefined) {
-    return Promise.resolve({
-      status: 'error',
-      code: 'host_unknown',
-      error: errorMessage(sessionHostUnknownError()),
-    })
+    return probeLocalSessionSummary(sessionId).then(
+      (probed): Promise<SessionSummaryHydrationResult> | SessionSummaryHydrationResult => {
+        if (!probed) {
+          return {
+            status: 'error',
+            code: 'host_unknown',
+            error: errorMessage(sessionHostUnknownError()),
+          }
+        }
+        if (!includeFamily) {
+          useSessionsStore.getState().upsertMany([probed], { hydrated: true })
+          return { status: 'found', summary: probed }
+        }
+        return hydrateSessionSummaryResult(sessionId, null, options)
+      },
+      (error: unknown): SessionSummaryHydrationResult => ({
+        status: 'error',
+        error: errorMessage(error),
+      }),
+    )
   }
   if (!hostSupportsArchivedLazy(targetHostId)) {
     if (existing) return Promise.resolve({ status: 'found', summary: existing })

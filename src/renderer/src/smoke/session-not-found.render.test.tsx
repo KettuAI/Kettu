@@ -96,7 +96,7 @@ describe('SessionView missing and unknown-host recovery (#11158)', () => {
     expect(localRequest).not.toHaveBeenCalled()
   })
 
-  it('shows host-unknown guidance with Retry and never silently queries local when host cannot be determined', async () => {
+  it('probes local read-only once and shows host-unknown guidance with Retry when absent everywhere', async () => {
     followPairedRemoteHosts(() => true)
     render(
       <TooltipProvider>
@@ -106,7 +106,10 @@ describe('SessionView missing and unknown-host recovery (#11158)', () => {
     )
     await settle()
 
-    expect(localRequest).not.toHaveBeenCalled()
+    expect(localRequest).toHaveBeenCalledTimes(1)
+    expect(localRequest).toHaveBeenCalledWith('sessions.summary', {
+      sessionId: 'unknown-bare-sess',
+    })
     expect(remoteRequest).not.toHaveBeenCalled()
     const alert = screen.getByRole('alert')
     expect(alert.textContent).toContain("Couldn't tell which computer owns this session")

@@ -1,19 +1,29 @@
 // Host ownership tracking and strict routing resolution for renderer session requests.
-// Extracted from `host.ts` so remote session host isolation, local-session ownership tracking,
-// and strict no-silent-local-fallback rules stay self-contained and easy to test.
+// Extracted from `host.ts` so remote session host isolation, proven vs. hinted ownership,
+// read-only local fallback probing, and strict no-silent-local-fallback rules stay self-contained.
 
 import { PortRequestError } from '@shared/port-rpc'
 import { hostOfSessionKey, rawSessionId } from '@shared/session-keys'
 
 /**
- * Remote hosts that own a bare session ID (`bareSessionId -> Set<hostId>`), used for legacy
- * bare-ID routing and ambiguity detection. Scoped `kettu-host:<hostId>:<rawId>` keys always
- * carry their own host directly and never collide here.
+ * Remote hosts that have PROVEN they own a bare session ID (via `sessions.list`, `sessions.summary`,
+ * `sessions.open`/`snapshot`, `session.summary`, `session.patches`, or explicit host-scoped hydration).
+ * Scoped `kettu-host:<hostId>:<rawId>` keys carry their host directly and never collide here.
  */
-const remoteSessionHosts = new Map<string, Set<string>>()
+const provenRemoteSessionHosts = new Map<string, Set<string>>()
+
+/**
+ * Remote hosts that merely MENTIONED a bare session ID (via `agentInbox`, `sessions.search`, or
+ * Bot payloads like `botSessionId`/`escalatedSessionId`). Never overrides or creates ambiguity
+ * against a proven local or remote owner.
+ */
+const hintedRemoteSessionHosts = new Map<string, Set<string>>()
 
 /** Session IDs confirmed to belong to this computer (`hostId === null`). */
 const knownLocalSessions = new Set<string>()
+
+/** In-flight read-only local `sessions.summary` probes deduplicated by bare session ID. */
+const localProbesInFlight = new Map<string, Promise<unknown>>()
 
 /** Whether this computer currently has at least one paired remote host configured. */
 let hasPairedRemotes: () => boolean = () => false
@@ -36,46 +46,6 @@ export function sessionHostUnknownError(): PortRequestError {
   })
 }
 
-/** Records session IDs confirmed to live on this computer (`hostId === null`). */
-export function learnLocalSessions(sessionIds: Iterable<string>): void {
-  for (const sessionId of sessionIds) {
-    if (!sessionId || hostOfSessionKey(sessionId) !== null) continue
-    knownLocalSessions.add(sessionId)
-  }
-}
-
-/** Records sessions learned from `hostId` (scoped keys carry their host; bare keys track remote hosts). */
-export function learnRemoteSessionHosts(hostId: string, sessionIds: Iterable<string>): void {
-  for (const sessionId of sessionIds) {
-    if (!sessionId) continue
-    const embedded = hostOfSessionKey(sessionId)
-    if (embedded !== null) continue
-    let hosts = remoteSessionHosts.get(sessionId)
-    if (!hosts) {
-      hosts = new Set()
-      remoteSessionHosts.set(sessionId, hosts)
-    }
-    hosts.add(hostId)
-  }
-}
-
-/** Forgets one session's host ownership entry (local or remote). */
-export function forgetOneSessionHost(sessionId: string): void {
-  if (!sessionId) return
-  const embedded = hostOfSessionKey(sessionId)
-  if (embedded !== null) {
-    const raw = rawSessionId(sessionId)
-    const hosts = remoteSessionHosts.get(raw)
-    if (hosts) {
-      hosts.delete(embedded)
-      if (hosts.size === 0) remoteSessionHosts.delete(raw)
-    }
-    return
-  }
-  knownLocalSessions.delete(sessionId)
-  remoteSessionHosts.delete(sessionId)
-}
-
 /**
  * Raw `bot.homeHostId` recorded on each `bot_work` session (in the session host's own
  * perspective: null for a same-host Bot, or a paired host ID for a cross-host Bot), used when
@@ -84,17 +54,121 @@ export function forgetOneSessionHost(sessionId: string): void {
  */
 export const sessionBotHomeHosts = new Map<string, string | null>()
 
-/** Forgets a session the host removed. */
-export function forgetSessionHost(sessionId: string): void {
-  forgetOneSessionHost(sessionId)
+/** Records session IDs confirmed to live on this computer (`hostId === null`). */
+export function learnLocalSessions(sessionIds: Iterable<string>): void {
+  for (const sessionId of sessionIds) {
+    if (!sessionId || hostOfSessionKey(sessionId) !== null) continue
+    knownLocalSessions.add(sessionId)
+    hintedRemoteSessionHosts.delete(sessionId)
+  }
+}
+
+/**
+ * Marks a session as owned by this computer and removes stale remote ownership entries
+ * (only `oldRemoteHostId` when specified, otherwise all remote entries for that bare ID).
+ */
+export function markSessionLocal(sessionId: string, oldRemoteHostId?: string | null): void {
+  if (!sessionId) return
+  const raw = rawSessionId(sessionId)
+  if (!raw) return
+  if (typeof oldRemoteHostId === 'string') {
+    deleteHostFromMap(provenRemoteSessionHosts, raw, oldRemoteHostId)
+    deleteHostFromMap(hintedRemoteSessionHosts, raw, oldRemoteHostId)
+  } else {
+    provenRemoteSessionHosts.delete(raw)
+    hintedRemoteSessionHosts.delete(raw)
+  }
+  knownLocalSessions.add(raw)
+}
+
+/**
+ * Records proven remote session ownership for `hostId` (from summaries, snapshots, lists,
+ * patches, or explicit host-scoped hydration). Clears any prior mere-mention hints.
+ */
+export function learnRemoteSessionHosts(hostId: string, sessionIds: Iterable<string>): void {
+  for (const sessionId of sessionIds) {
+    if (!sessionId) continue
+    if (hostOfSessionKey(sessionId) !== null) continue
+    let hosts = provenRemoteSessionHosts.get(sessionId)
+    if (!hosts) {
+      hosts = new Set()
+      provenRemoteSessionHosts.set(sessionId, hosts)
+    }
+    hosts.add(hostId)
+    hintedRemoteSessionHosts.delete(sessionId)
+  }
+}
+
+/**
+ * Records a non-authoritative mention of `sessionId` arriving from `hostId` (e.g. an Agent Inbox
+ * item, search hit, or Bot reference). Ignored whenever a proven local or remote owner is already
+ * known so a mention on host A never adds a second owner to a session proven to run on host B.
+ */
+export function hintRemoteSessionHosts(hostId: string, sessionIds: Iterable<string>): void {
+  for (const sessionId of sessionIds) {
+    if (!sessionId || hostOfSessionKey(sessionId) !== null) continue
+    if (knownLocalSessions.has(sessionId) || provenRemoteSessionHosts.has(sessionId)) continue
+    let hosts = hintedRemoteSessionHosts.get(sessionId)
+    if (!hosts) {
+      hosts = new Set()
+      hintedRemoteSessionHosts.set(sessionId, hosts)
+    }
+    hosts.add(hostId)
+  }
+}
+
+function deleteHostFromMap(map: Map<string, Set<string>>, key: string, hostId: string): void {
+  const hosts = map.get(key)
+  if (!hosts) return
+  hosts.delete(hostId)
+  if (hosts.size === 0) map.delete(key)
+}
+
+/**
+ * Forgets session ownership. When `hostId` is given (`null` for local, or a remote host ID),
+ * removes ONLY that computer's ownership so a session moved between computers is not lost when
+ * the previous computer reports removal.
+ */
+export function forgetSessionHost(sessionId: string, hostId?: string | null): void {
+  if (!sessionId) return
+  const embedded = hostOfSessionKey(sessionId)
+  const raw = embedded !== null ? rawSessionId(sessionId) : sessionId
+  const targetHost = hostId !== undefined ? hostId : embedded !== null ? embedded : undefined
+
+  if (targetHost === null) {
+    knownLocalSessions.delete(raw)
+    if (!provenRemoteSessionHosts.has(raw) && !hintedRemoteSessionHosts.has(raw)) {
+      sessionBotHomeHosts.delete(sessionId)
+    }
+    return
+  }
+  if (typeof targetHost === 'string') {
+    deleteHostFromMap(provenRemoteSessionHosts, raw, targetHost)
+    deleteHostFromMap(hintedRemoteSessionHosts, raw, targetHost)
+    if (
+      !knownLocalSessions.has(raw) &&
+      !provenRemoteSessionHosts.has(raw) &&
+      !hintedRemoteSessionHosts.has(raw)
+    ) {
+      sessionBotHomeHosts.delete(sessionId)
+    }
+    return
+  }
+  knownLocalSessions.delete(raw)
+  provenRemoteSessionHosts.delete(raw)
+  hintedRemoteSessionHosts.delete(raw)
   sessionBotHomeHosts.delete(sessionId)
 }
 
 /** Forgets all bare remote session host entries learned for `hostId` without touching other hosts. */
 export function forgetAllHostSessions(hostId: string): void {
-  for (const [sessionId, hosts] of remoteSessionHosts) {
+  for (const [sessionId, hosts] of provenRemoteSessionHosts) {
     hosts.delete(hostId)
-    if (hosts.size === 0) remoteSessionHosts.delete(sessionId)
+    if (hosts.size === 0) provenRemoteSessionHosts.delete(sessionId)
+  }
+  for (const [sessionId, hosts] of hintedRemoteSessionHosts) {
+    hosts.delete(hostId)
+    if (hosts.size === 0) hintedRemoteSessionHosts.delete(sessionId)
   }
   for (const sessionId of [...sessionBotHomeHosts.keys()]) {
     if (hostOfSessionKey(sessionId) === hostId || lookupSessionHost(sessionId) === hostId) {
@@ -107,9 +181,10 @@ export function forgetAllHostSessions(hostId: string): void {
  * Resolves the owning host of `sessionId`:
  * - Scoped `kettu-host:<hostId>:<rawId>` -> `<hostId>` (always unambiguous)
  * - Known local bare ID -> `null`
- * - Unambiguously learned bare remote ID -> `<hostId>`
- * - Ambiguous bare ID (owned by multiple remote hosts) -> `undefined`
- * - Unknown bare ID with paired remote hosts present -> `undefined` (NEVER silently falls back to local!)
+ * - Single proven remote owner -> `<hostId>` (ignores any mere mentions on other hosts)
+ * - Multiple proven remote owners -> `undefined` (ambiguous)
+ * - Single hinted remote owner (no proven owner yet) -> `<hostId>`
+ * - Unknown bare ID with paired remote hosts present -> `undefined` (caller must probe local read-only or reject)
  * - Unknown bare ID with NO paired remote hosts (single-host mode) -> `null` (unchanged behavior)
  */
 export function resolveSessionHost(sessionId: string): string | null | undefined {
@@ -117,18 +192,18 @@ export function resolveSessionHost(sessionId: string): string | null | undefined
   const embedded = hostOfSessionKey(sessionId)
   if (embedded !== null) return embedded
   if (knownLocalSessions.has(sessionId)) return null
-  const hosts = remoteSessionHosts.get(sessionId)
-  if (hosts && hosts.size === 1) {
-    return hosts.values().next().value!
-  }
-  if (hosts && hosts.size > 1) return undefined
+  const proven = provenRemoteSessionHosts.get(sessionId)
+  if (proven && proven.size === 1) return proven.values().next().value!
+  if (proven && proven.size > 1) return undefined
+  const hinted = hintedRemoteSessionHosts.get(sessionId)
+  if (hinted && hinted.size === 1) return hinted.values().next().value!
+  if (hinted && hinted.size > 1) return undefined
   return hasPairedRemotes() ? undefined : null
 }
 
 /**
- * Best-effort host lookup returning `string` for a known remote host, else `null` (for local or
- * unknown). Routing paths MUST use `resolveSessionHost` instead so unknown hosts never silently
- * fall back to local.
+ * Best-effort host lookup returning `string` for a known remote host, else `null`.
+ * Routing paths MUST use `resolveSessionHost` instead so unknown hosts never silently fall back to local.
  */
 export function lookupSessionHost(sessionId: string): string | null {
   const resolved = resolveSessionHost(sessionId)
@@ -136,23 +211,90 @@ export function lookupSessionHost(sessionId: string): string | null {
 }
 
 /**
+ * Deduplicated read-only local probe for an unknown bare session ID: calls `readLocalSummary`
+ * (at most one request in flight per ID) and records the session as proven local if found.
+ * Never caches a negative miss so immediate retries always re-check.
+ */
+export function probeLocalSessionWith<S extends { id?: unknown }>(
+  sessionId: string,
+  readLocalSummary: (id: string) => Promise<{ summary?: S | null } | null | undefined>,
+): Promise<S | null> {
+  if (!sessionId || hostOfSessionKey(sessionId) !== null) return Promise.resolve(null)
+  const resolved = resolveSessionHost(sessionId)
+  if (typeof resolved === 'string') return Promise.resolve(null)
+  // Multiple remote hosts have already proven ownership of this bare ID — treat as ambiguous.
+  const proven = provenRemoteSessionHosts.get(sessionId)
+  if (proven && proven.size > 1) return Promise.resolve(null)
+  const pending = localProbesInFlight.get(sessionId) as Promise<S | null> | undefined
+  if (pending) return pending
+
+  const run = new Promise<{ summary?: S | null } | null | undefined>((resolve) => {
+    resolve(readLocalSummary(sessionId))
+  })
+    .then((result): S | null => {
+      const summary = result?.summary ?? null
+      if (summary) {
+        const ids = [sessionId]
+        if (typeof summary.id === 'string' && summary.id) ids.push(summary.id)
+        learnLocalSessions(ids)
+        return summary
+      }
+      return null
+    })
+    .finally(() => {
+      if (localProbesInFlight.get(sessionId) === run) localProbesInFlight.delete(sessionId)
+    })
+  localProbesInFlight.set(sessionId, run)
+  return run
+}
+
+/**
  * Learns confirmed local session IDs from a local agent-host RPC result so strict multi-host
- * routing continues to route those local sessions to this computer.
+ * routing continues to route those local sessions to this computer without needing a probe.
  */
 export function learnLocalResultSessions(method: string, result: unknown): void {
   if (typeof result !== 'object' || result === null) return
-  if (method === 'sessions.list' && Array.isArray(result)) {
+  if (method === 'sessions.list' || method === 'tasks.sessions') {
+    const list = Array.isArray(result)
+      ? result
+      : Array.isArray((result as { sessions?: unknown }).sessions)
+        ? ((result as { sessions: unknown[] }).sessions as unknown[])
+        : null
+    if (!list) return
     const ids: string[] = []
-    for (const item of result) {
+    for (const item of list) {
       const id = (item as { id?: unknown } | null)?.id
       if (typeof id === 'string') ids.push(id)
     }
     learnLocalSessions(ids)
     return
   }
-  if (method === 'sessions.create') {
+  if (
+    method === 'sessions.create' ||
+    method === 'sessions.prepare' ||
+    method === 'sessions.fork' ||
+    method === 'sessions.import' ||
+    method === 'sessions.delegate' ||
+    method === 'worktrees.remove'
+  ) {
     const id = (result as { id?: unknown }).id
     if (typeof id === 'string') learnLocalSessions([id])
+    return
+  }
+  if (method === 'sessions.copyBotWork') {
+    const id = (result as { session?: { id?: unknown } }).session?.id
+    if (typeof id === 'string') learnLocalSessions([id])
+    return
+  }
+  if (method === 'sessions.importBatch') {
+    const results = (result as { results?: unknown }).results
+    if (!Array.isArray(results)) return
+    const ids: string[] = []
+    for (const item of results) {
+      const id = (item as { session?: { id?: unknown } } | null)?.session?.id
+      if (typeof id === 'string') ids.push(id)
+    }
+    learnLocalSessions(ids)
     return
   }
   if (method === 'sessions.summary') {
@@ -201,6 +343,18 @@ export function learnLocalResultSessions(method: string, result: unknown): void 
     if (typeof sid === 'string') learnLocalSessions([sid])
     return
   }
+  if (method === 'bots.prepareChat') {
+    const preparedId = (result as { preparedId?: unknown }).preparedId
+    if (typeof preparedId === 'string') learnLocalSessions([preparedId])
+    return
+  }
+  if (method === 'bots.copyAsMySession') {
+    const record = result as { hostId?: unknown; session?: { id?: unknown } }
+    if (record.hostId === null && typeof record.session?.id === 'string') {
+      markSessionLocal(record.session.id)
+    }
+    return
+  }
   if (method.startsWith('bots.')) {
     const ids: string[] = []
     const collectBot = (bot: unknown): void => {
@@ -240,31 +394,39 @@ export function learnLocalResultSessions(method: string, result: unknown): void 
   }
 }
 
+/** Extracts the session ID parameter driving strict session routing, or null if not session-routed. */
+export function sessionIdForStrictMethod(method: string, params: unknown): string | null {
+  const fields = (params ?? {}) as Record<string, unknown>
+  if (
+    method.startsWith('artifacts.') ||
+    method.startsWith('routines.') ||
+    method.startsWith('tasks.') ||
+    method.startsWith('agentInbox.') ||
+    method.startsWith('bots.') ||
+    method.startsWith('memory.') ||
+    (method.startsWith('files.') && typeof fields.projectPath === 'string')
+  ) {
+    return null
+  }
+  if (typeof fields.sessionId === 'string') return fields.sessionId
+  if (typeof fields.parentId === 'string' && typeof fields.projectPath !== 'string') {
+    return fields.parentId
+  }
+  return null
+}
+
 /**
  * Resolves strict session routing for `host()`: returns `undefined` when a session-keyed method's
- * owning host cannot be determined (so `host()` rejects with `host_unknown` instead of silently
- * falling back to local), or delegates to `fallbackRoute` for non-session-routed methods.
+ * owning host cannot be determined (so `host()` runs a read-only local probe or rejects with
+ * `host_unknown`), or delegates to `fallbackRoute` for non-session-routed methods.
  */
 export function resolveStrictMethodRoute(
   method: string,
   params: unknown,
   fallbackRoute: (method: string, params: unknown) => string | null,
 ): string | null | undefined {
-  const fields = (params ?? {}) as Record<string, unknown>
-  if (
-    !method.startsWith('artifacts.') &&
-    !method.startsWith('routines.') &&
-    !method.startsWith('tasks.') &&
-    !method.startsWith('agentInbox.') &&
-    !method.startsWith('bots.') &&
-    !method.startsWith('memory.') &&
-    !(method.startsWith('files.') && typeof fields.projectPath === 'string')
-  ) {
-    if (typeof fields.sessionId === 'string') return resolveSessionHost(fields.sessionId)
-    if (typeof fields.parentId === 'string' && typeof fields.projectPath !== 'string') {
-      return resolveSessionHost(fields.parentId)
-    }
-  }
+  const sessionId = sessionIdForStrictMethod(method, params)
+  if (sessionId !== null) return resolveSessionHost(sessionId)
   return fallbackRoute(method, params)
 }
 
@@ -302,4 +464,66 @@ export function stripRemoteSessionParam(method: string, key: string, value: unkn
     return value.map((item) => (typeof item === 'string' ? rawSessionId(item) : item))
   }
   return undefined
+}
+
+export interface ShowOnHostsDeps {
+  sendLocal(sessionIds: string[]): Promise<unknown>
+  sendRemote(hostId: string, sessionIds: string[]): Promise<unknown>
+  hostOf?(sessionId: string): string | null | undefined
+  probeLocal?(sessionId: string): Promise<boolean>
+}
+
+/**
+ * Each host hears which of its sessions the window shows, a host that showed some none now.
+ * Awaits local and remote deliveries so callers know when a remote host did not acknowledge.
+ */
+export async function dispatchShowOnHosts(
+  sessionIds: string[],
+  shownHosts: Set<string>,
+  deps: ShowOnHostsDeps,
+): Promise<void> {
+  const hostOf = deps.hostOf ?? resolveSessionHost
+  const byHost = new Map<string | null, string[]>([[null, []]])
+  for (const hostId of shownHosts) byHost.set(hostId, [])
+  const unknownIds: string[] = []
+  for (const sessionId of sessionIds) {
+    const hostId = hostOf(sessionId)
+    if (hostId === undefined) {
+      unknownIds.push(sessionId)
+      continue
+    }
+    byHost.set(hostId, [...(byHost.get(hostId) ?? []), sessionId])
+  }
+  if (unknownIds.length > 0 && deps.probeLocal) {
+    const checked = await Promise.all(
+      unknownIds.map((id) =>
+        deps.probeLocal!(id)
+          .then((ok) => (ok ? id : null))
+          .catch(() => null),
+      ),
+    )
+    for (const id of checked) {
+      if (id !== null) byHost.get(null)!.push(id)
+    }
+  }
+  shownHosts.clear()
+  for (const [id, ids] of byHost) {
+    if (id !== null && ids.length > 0) shownHosts.add(id)
+  }
+  const remoteEntries = [...byHost].filter(([hostId]) => hostId !== null) as [string, string[]][]
+  const settled = await Promise.allSettled([
+    deps.sendLocal(byHost.get(null)!),
+    ...remoteEntries.map(([hostId, ids]) => deps.sendRemote(hostId, ids)),
+  ])
+  // Keep any remote host whose clear (`[]`) failed so the next sync retries clearing it.
+  for (let i = 0; i < remoteEntries.length; i++) {
+    const [hostId, ids] = remoteEntries[i]!
+    if (ids.length === 0 && settled[i + 1]?.status === 'rejected') {
+      shownHosts.add(hostId)
+    }
+  }
+  const firstRejected = settled.find(
+    (item): item is PromiseRejectedResult => item.status === 'rejected',
+  )
+  if (firstRejected) throw firstRejected.reason
 }
