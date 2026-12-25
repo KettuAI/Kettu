@@ -307,10 +307,18 @@ export function reconcileThoughtLevelForModelSwitch(input: {
             out.splice(modelIdx >= 0 ? modelIdx + 1 : out.length, 0, nextOption)
             return out
           })()
+    const knownDefault = typeof known.value === 'string' ? known.value : null
+    const needsSyncWhenOmitted =
+      (knownDefault !== null && resolvedValue !== knownDefault) ||
+      (prevValue !== null && resolvedValue !== prevValue)
     const effortSync =
-      upstreamValue !== null && resolvedValue !== upstreamValue
-        ? { id: nextOption.id, value: resolvedValue }
-        : null
+      upstreamValue !== null
+        ? resolvedValue !== upstreamValue
+          ? { id: nextOption.id, value: resolvedValue }
+          : null
+        : needsSyncWhenOmitted
+          ? { id: nextOption.id, value: resolvedValue }
+          : null
     return { config: nextConfig, effortSync }
   }
 
