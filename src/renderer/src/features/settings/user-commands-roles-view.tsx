@@ -6,7 +6,7 @@ import { useTranslation } from 'react-i18next'
 import { Icon } from '@renderer/components/affect/app-shell'
 import { isWeb } from '@renderer/lib/platform'
 import { useHostScope } from '@renderer/stores/host-scope'
-import { SetButton } from './controls'
+import { MiddlePath, SetButton } from './controls'
 import { PlaceAction } from './places'
 import { ItemLine, Thing } from './rows'
 import './user-commands-roles.css'
@@ -73,7 +73,11 @@ export function CommandsFolderRow() {
               <div key={cmd.name} className="k-user-cr__item">
                 <div className="k-user-cr__text">
                   <code>/{cmd.name}</code>
-                  <span>{cmd.description || shortPath(cmd.file)}</span>
+                  {cmd.description ? (
+                    <span>{cmd.description}</span>
+                  ) : (
+                    <MiddlePath path={shortPath(cmd.file)} title={cmd.file} />
+                  )}
                 </div>
                 {!isWeb && <PlaceAction path={cmd.file} icon />}
               </div>
@@ -182,7 +186,11 @@ export function RolesFolderControl() {
             <div key={role.name} className="k-user-cr__item">
               <div className="k-user-cr__text">
                 <b>{role.title}</b>
-                <span>{role.description || shortPath(role.file)}</span>
+                {role.description ? (
+                  <span>{role.description}</span>
+                ) : (
+                  <MiddlePath path={shortPath(role.file)} title={role.file} />
+                )}
               </div>
               {!isWeb && <PlaceAction path={role.file} icon />}
             </div>

@@ -31,8 +31,10 @@ import {
   resolveFreePluginBackendRowState,
   resolveSyncMasterStatusRowView,
   summarizePendingApprovals,
+  syncActionErrorForTarget,
   useConfigSyncStore,
   useSyncDialogStore,
+  type SyncActionErrorTarget,
   type SyncBackendUnavailableReason,
 } from '@renderer/stores/config-sync'
 import { toast } from '@renderer/components/ui/toast'
@@ -52,12 +54,25 @@ function openSyncPluginsInMarketplace(): void {
   openMarketplace({ tab: 'plugins' })
 }
 
+/** Renders the store's action error only when it belongs to `target`. */
+export function SyncActionError({
+  target,
+  wrap = false,
+}: {
+  target: SyncActionErrorTarget
+  wrap?: boolean
+}) {
+  const error = useConfigSyncStore((s) =>
+    syncActionErrorForTarget(s.actionError, s.actionErrorFor, target),
+  )
+  return <ControlError error={error} wrap={wrap} />
+}
+
 /** 状态页头部主开关与同步状态行。 */
 export function SyncMasterStatusRow() {
   const { t } = useTranslation('settings')
   const state = useConfigSyncStore((s) => s.state)
   const busy = useConfigSyncStore((s) => s.busy)
-  const actionError = useConfigSyncStore((s) => s.actionError)
   const syncNow = useConfigSyncStore((s) => s.syncNow)
   const setEnabled = useConfigSyncStore((s) => s.setEnabled)
   const openKey = useSyncDialogStore((s) => s.openKey)
@@ -128,7 +143,7 @@ export function SyncMasterStatusRow() {
         </small>
       </span>
       <span className="ui-sg-control">
-        <ControlError error={actionError} />
+        <SyncActionError target="master" />
         <span className="ks-inline-actions">
           {keyMismatch && (
             <SetButton
@@ -366,8 +381,8 @@ export function SyncMasterKeyRow() {
             size="sm"
             icon={<Icon icon={Key01Icon} size={14} />}
             onClick={() => {
-              void loadRecoveryCode().catch(() => {})
               openKey('recovery')
+              void loadRecoveryCode().catch(() => {})
             }}
           >
             {t('sync.crypto.viewRecovery')}
@@ -396,6 +411,7 @@ export function SyncAutoTrustHandoffRow() {
         <small>{t('sync.crypto.autoTrustHandoffDesc')}</small>
       </span>
       <span className="ui-sg-control">
+        <SyncActionError target="auto-trust-handoff" />
         <SettingSwitch
           label={t('sync.crypto.autoTrustHandoffName')}
           checked={state.autoTrustPairedKeyHandoff}
@@ -422,6 +438,7 @@ export function SyncExecutableGateRow() {
         <small>{t('sync.crypto.executableGateDesc')}</small>
       </span>
       <span className="ui-sg-control">
+        <SyncActionError target="require-executable-gate" />
         <SettingSwitch
           label={t('sync.crypto.executableGateName')}
           checked={state.requireExecutableGate}
@@ -548,6 +565,7 @@ export function SyncBackendRow() {
           </span>
         </span>
       </div>
+      <SyncActionError target="backend" wrap />
       {ownRelayBackends.length > 1 && (
         <div className="k-inset k-inset--callout k-inset--info">
           <Icon icon={Shield01Icon} size={15} />
@@ -563,9 +581,6 @@ export function SyncRelayPushRow() {
   const { t } = useTranslation('settings')
   const state = useConfigSyncStore((s) => s.state)
   const busy = useConfigSyncStore((s) => s.busy)
-  const actionError = useConfigSyncStore((s) =>
-    s.actionErrorFor === 'relay-push' ? s.actionError : null,
-  )
   const setRelayPushEnabled = useConfigSyncStore((s) => s.setRelayPushEnabled)
   if (!state) return null
 
@@ -576,7 +591,7 @@ export function SyncRelayPushRow() {
         <small>{t('sync.backend.relayPushDesc')}</small>
       </span>
       <span className="ui-sg-control">
-        <ControlError error={actionError} />
+        <SyncActionError target="relay-push" />
         <SettingSwitch
           label={t('sync.backend.relayPushName')}
           checked={state.relayPushEnabled}
@@ -602,6 +617,7 @@ export function SyncResetVaultRow() {
         <small>{t('sync.danger.resetDesc')}</small>
       </span>
       <span className="ui-sg-control">
+        <SyncActionError target="reset-vault" />
         <DangerButton disabled={!backendAvailable} onClick={openReset}>
           {t('sync.danger.resetButton')}
         </DangerButton>
@@ -615,7 +631,6 @@ export function SyncOnboardingHeroCard() {
   const { t } = useTranslation('settings')
   const state = useConfigSyncStore((s) => s.state)
   const busy = useConfigSyncStore((s) => s.busy)
-  const actionError = useConfigSyncStore((s) => s.actionError)
   const enableFresh = useConfigSyncStore((s) => s.enableFresh)
   const openKey = useSyncDialogStore((s) => s.openKey)
   const backendAvailable = state ? isConfiguredSyncBackendAvailable(state) : true
@@ -678,7 +693,7 @@ export function SyncOnboardingHeroCard() {
           )}
         </div>
         {isWeb && <p className="ks-onboard__desc">{t('sync.onboarding.webHostOnlyNote')}</p>}
-        <ControlError error={actionError} wrap />
+        <SyncActionError target="onboarding-hero" wrap />
         <div className="ks-boundary-grid">
           <div className="ks-boundary-box">
             <b>{t('sync.onboarding.syncedTitle')}</b>
@@ -711,9 +726,6 @@ export function SyncFreeHeroCard() {
   const canSignIn = !isWeb || isHosted
   const state = useConfigSyncStore((s) => s.state)
   const busy = useConfigSyncStore((s) => s.busy)
-  const actionError = useConfigSyncStore((s) =>
-    s.actionErrorFor === 'set-backend:own-relay' ? s.actionError : null,
-  )
   const setBackend = useConfigSyncStore((s) => s.setBackend)
   const ownRelayBackends =
     state?.availableBackends.filter((item) => item.kind === 'own-relay') ?? []
@@ -771,7 +783,7 @@ export function SyncFreeHeroCard() {
         {ownRelayUnavailableReason && (
           <p className="ks-onboard__desc">{ownRelayUnavailableReason}</p>
         )}
-        <ControlError error={actionError} wrap />
+        <SyncActionError target="free-hero" wrap />
       </div>
     </div>
   )
@@ -782,9 +794,6 @@ export function SyncFreePluginBackendRow() {
   const { t } = useTranslation('settings')
   const state = useConfigSyncStore((s) => s.state)
   const busy = useConfigSyncStore((s) => s.busy)
-  const actionError = useConfigSyncStore((s) =>
-    s.actionErrorFor === 'set-backend:plugin' ? s.actionError : null,
-  )
   const setBackend = useConfigSyncStore((s) => s.setBackend)
 
   const { hasInstalledPlugins, pluginBackends, selectedBackendId } =
@@ -819,7 +828,7 @@ export function SyncFreePluginBackendRow() {
         <small>{t('sync.free.pluginBackendInstalledDesc', { count: pluginBackends.length })}</small>
       </span>
       <span className="ui-sg-control">
-        <ControlError error={actionError} />
+        <SyncActionError target="free-plugin-backend" />
         <span className="ks-inline-actions ks-inline-actions--wrap">
           <SettingSelect
             label={t('sync.free.pluginBackendName')}
@@ -873,6 +882,7 @@ export function SyncRemoteBotBackupsRow() {
         <small>{t('sync.optional.remoteBotBackups.description')}</small>
       </span>
       <span className="ui-sg-control">
+        <SyncActionError target="remote-bot-backups" />
         <span className="ks-inline-actions ks-inline-actions--wrap">
           {backups.map((item) => (
             <SetButton
