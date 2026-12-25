@@ -37,6 +37,7 @@ import { SKILL_TOOL_NAMES } from '../marketplace/skill-tools'
 import { MEMORY_TOOL_NAMES } from '../memory/tools'
 import { SUGGEST_TOOL } from '../next-message'
 import { PLAN_TOOL, PLAN_TOOLS } from '../plan-tool'
+import { CARD_TOOL_NAMES } from '../reply-cards/tools'
 import { REPORT_TOOL, REPORT_TOOLS } from '../report-tool'
 import { ROUTINE_ASKING_TOOLS, ROUTINE_TOOL_NAMES } from '../routines/tools'
 import { SESSION_TOOLS } from '../session-tools/schema'
@@ -147,6 +148,7 @@ export const EXTERNAL_EXCLUDED_TOOLS: ReadonlySet<string> = new Set([
   SUGGEST_TOOL,
   REPORT_TOOL,
   ...GENUI_TOOL_NAMES,
+  ...CARD_TOOL_NAMES,
   ...DECISION_TOOL_NAMES,
   ...INBOX_TOOL_NAMES,
   'open_settings',
@@ -258,6 +260,7 @@ export function serviceEntry(
     ...MCP_TOOL_NAMES,
     ...BOT_AUTO_ALLOW_TOOLS,
     ...GENUI_TOOL_NAMES,
+    ...CARD_TOOL_NAMES,
     ...DECISION_TOOL_NAMES,
     ...INBOX_TOOL_NAMES,
     ...FILE_ACCESS_TOOL_NAMES,

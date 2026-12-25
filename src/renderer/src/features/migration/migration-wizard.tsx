@@ -1,5 +1,5 @@
 // Centered 640px Migration Wizard Dialog (#3451) across 3 stages:
-// 1. On-demand download, strict SHA-256 verification & isolated read-only scan (cancelable)
+// 1. On-demand download, signature verification & isolated read-only scan (cancelable)
 // 2. Review & confirm with native right-aligned SettingSwitch toggles (ZERO leading checkboxes)
 // 3. Idempotent completion receipt with automatic cache cleanup & expandable skipped details
 
@@ -236,6 +236,9 @@ function MigrationWizardDialog({ wizard }: { wizard: MigrationWizardState }) {
     }
   }, [applying, hostId, importBots, importProjects, importRepoInitScripts, importSessions, preview])
 
+  // Nothing was found because it could not be read, which is not the same as nothing being there.
+  const unread = preview?.plan.warnings[0]
+
   const hasAnySelected =
     (preview?.summary.projectsTotal ?? 0) > 0 && importProjects
       ? true
@@ -394,10 +397,19 @@ function MigrationWizardDialog({ wizard }: { wizard: MigrationWizardState }) {
               preview.summary.botsTotal === 0 &&
               preview.summary.repoInitScriptsCount === 0 ? (
                 <Notice
-                  variant="info"
-                  title={t('settings:migration.wizard.emptyTitle', { tool: toolLabel })}
+                  variant={unread ? 'error' : 'info'}
+                  title={
+                    unread
+                      ? t('settings:migration.wizard.unreadableTitle', { tool: toolLabel })
+                      : t('settings:migration.wizard.emptyTitle', { tool: toolLabel })
+                  }
                 >
-                  {t('settings:migration.wizard.emptyDescription')}
+                  {unread
+                    ? t('settings:migration.wizard.unreadableDescription', {
+                        tool: toolLabel,
+                        reason: unread.message,
+                      })
+                    : t('settings:migration.wizard.emptyDescription')}
                 </Notice>
               ) : (
                 <>

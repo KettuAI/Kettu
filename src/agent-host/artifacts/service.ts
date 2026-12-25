@@ -131,6 +131,7 @@ import {
 import { pathKey } from '../paths'
 import type { Platform } from '@shared/platform'
 import { replyCardsPrompt, type ReplyCardMode, type ReplyCardOffer } from '@shared/reply-cards'
+import { CARD_TOOLS, isCardToolName, type CardTools } from '../reply-cards/tools'
 import { isReportToolName, REPORT_TOOL, ReportTools, type ReportToolsDeps } from '../report-tool'
 import { COMPUTER_TOOLS } from '../computer/tools'
 import {
@@ -283,6 +284,8 @@ export interface ArtifactServiceDeps extends ArtifactToolsDeps {
   bots?: BotTools
   /** In-session Generative Interactive UI (`render_ui`) tool group. */
   genui?: GenUiTools
+  /** The tool a card for replies is made with (`save_card`). */
+  cards?: CardTools
   /** Whether agents draw cards in their replies; without it they are told of none. */
   replyCards?: () => { mode: ReplyCardMode; offers: readonly ReplyCardOffer[] }
   /** Visual decision (`request_decision`) tool group. */
@@ -654,10 +657,11 @@ export class ArtifactService {
 
   /** Kettu's own tools as a plugin may see them: what this host has now and the user left on. */
   toolsForPlugins(): Tool[] {
-    const { genui, decision, inbox } = this.deps
+    const { genui, cards, decision, inbox } = this.deps
     const tools = [
       ...this.hostTools(),
       ...(genui ? GENUI_TOOLS : []),
+      ...(cards?.on() ? CARD_TOOLS : []),
       ...(decision ? DECISION_TOOLS : []),
       ...(inbox ? INBOX_TOOLS : []),
     ]
@@ -1477,6 +1481,7 @@ export class ArtifactService {
       ...(this.deps.mcp ? MCP_TOOLS : []),
       ...botTools,
       ...(this.deps.genui ? GENUI_TOOLS : []),
+      ...(this.deps.cards?.on() ? CARD_TOOLS : []),
       ...(this.deps.decision ? DECISION_TOOLS : []),
       ...(this.deps.inbox ? INBOX_TOOLS : []),
       ...(this.deps.fileAccess ? FILE_ACCESS_TOOLS : []),
@@ -3104,6 +3109,15 @@ export class ArtifactService {
     if (genui && isGenUiToolName(name)) {
       try {
         return await genui.call(caller, name, input)
+      } catch (error) {
+        this.deps.log('error', `${name} failed: ${(error as Error).message}`)
+        throw new McpError(ErrorCode.InternalError, `${name} failed: ${(error as Error).message}`)
+      }
+    }
+    const cards = this.deps.cards
+    if (cards?.on() && isCardToolName(name)) {
+      try {
+        return await cards.call(caller, name, input)
       } catch (error) {
         this.deps.log('error', `${name} failed: ${(error as Error).message}`)
         throw new McpError(ErrorCode.InternalError, `${name} failed: ${(error as Error).message}`)

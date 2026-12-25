@@ -51,7 +51,7 @@ import {
   type ProjectScript,
 } from '@shared/project-scripts'
 import type { RoutineDraft, RoutineView } from '@shared/routines'
-import type { SessionImportTier } from '@shared/session-import'
+import { opensInAnyFolder, type SessionImportTier } from '@shared/session-import'
 import type { Project, SessionSummary } from '@shared/agent-host'
 import { configLocations } from '../agent-details'
 import { notFound } from '../errors'
@@ -149,6 +149,21 @@ function mapTier(tier: MigratedSession['tier']): SessionImportTier {
   if (tier === 'A') return 'native'
   if (tier === 'B') return 'resumable'
   return 'replica'
+}
+
+/**
+ * How a session comes in. One whose folder is gone would not be found by most harnesses from
+ * anywhere else, so it comes as a copy of its history.
+ */
+function importTierOf(
+  session: MigratedSession,
+  target: SessionTarget,
+  cwdExists: boolean,
+): SessionImportTier {
+  if (target.forceReplica) return 'replica'
+  if (!cwdExists && !(target.knownHarness && opensInAnyFolder(target.knownHarness)))
+    return 'replica'
+  return mapTier(session.tier)
 }
 
 /** Checks whether a 5-field cron expression looks structurally valid before passing to RoutinesManager. */
@@ -564,7 +579,7 @@ export class MigrationService {
         sessionsAlreadyImported += 1
         continue
       }
-      const effectiveTier = target.forceReplica ? 'replica' : mapTier(session.tier)
+      const effectiveTier = importTierOf(session, target, await dirExists(session.cwd))
       if (effectiveTier === 'replica') sessionsReplicaCount += 1
       else sessionsNativeCount += 1
     }
@@ -734,10 +749,6 @@ export class MigrationService {
           continue
         }
 
-        const effectiveTier: SessionImportTier = target.forceReplica
-          ? 'replica'
-          : mapTier(session.tier)
-
         let turns: DiskReplicaTurn[] = (session.transcript ?? []).map((turn) => {
           const parsedTs = turn.timestamp ? Date.parse(turn.timestamp) : NaN
           return {
@@ -752,20 +763,13 @@ export class MigrationService {
 
         const cwdExists = await dirExists(session.cwd)
         const rootExists = await dirExists(session.projectRoot)
-        if (!cwdExists && !rootExists) {
-          warnings.push({
-            source: session.source,
-            code: 'session_cwd_missing',
-            label,
-            message: t('migration.folderMissing', { path: session.cwd }),
-            path: session.cwd,
-          })
-          sessionsFailed += 1
-          continue
-        }
+        // Its history is worth keeping also when its project was deleted or moved: it goes into
+        // the repository around the folder, or else into No project.
+        const noProject = !cwdExists && !rootExists
+        const effectiveTier = importTierOf(session, target, cwdExists)
 
         // Only sessions with no native history come with a transcript; the others' is on disk.
-        if (target.isolated && turns.length === 0) {
+        if (effectiveTier === 'replica' && turns.length === 0) {
           const nativeSessionId = session.nativeSessionId?.trim()
           const stored =
             nativeSessionId && target.knownHarness
@@ -783,7 +787,11 @@ export class MigrationService {
           }
           if (turns.length === 0) {
             // An empty copy would only keep a later run from bringing the real session.
-            failSession(t('migration.isolatedHistoryMissing', { path: target.sourceDir }))
+            failSession(
+              target.isolated
+                ? t('migration.isolatedHistoryMissing', { path: target.sourceDir })
+                : t('migration.historyMissing'),
+            )
             continue
           }
         }
@@ -791,14 +799,18 @@ export class MigrationService {
         const importParams: TitledImportParams = {
           agentId: target.agentId,
           acpSessionId: target.importId,
-          projectPath: rootExists ? session.projectRoot : session.cwd,
-          overrideCwd: cwdExists ? session.cwd : session.projectRoot,
+          ...(noProject
+            ? { projectPath: null }
+            : {
+                projectPath: rootExists ? session.projectRoot : session.cwd,
+                overrideCwd: cwdExists ? session.cwd : session.projectRoot,
+              }),
           ...(target.sourceHarness ? { sourceHarnessId: target.sourceHarness } : {}),
           ...(target.configDir !== null ? { configDir: target.configDir } : {}),
           tier: effectiveTier,
           ...(session.title ? { title: session.title } : {}),
-          autoAddProject: options.importProjects,
-          ...(session.externalWorktree ? { externalWorktree: true } : {}),
+          autoAddProject: options.importProjects && !noProject,
+          ...(session.externalWorktree && cwdExists ? { externalWorktree: true } : {}),
           ...(effectiveTier === 'replica'
             ? {
                 replica: {

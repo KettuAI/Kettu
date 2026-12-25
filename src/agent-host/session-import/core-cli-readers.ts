@@ -10,6 +10,7 @@ import type { Platform } from '@shared/platform'
 import type { PreviewTurn } from '@shared/session-import'
 import { AGY_APP_DATA_DIRS } from '../acp/agy-store'
 import { claudeEntrypoint } from '../claude/entrypoint'
+import { isContextualUserText } from '../codex/context-usage'
 import { HostError } from '../errors'
 import { getEnv } from '../find-command'
 import { t } from '../i18n'
@@ -479,13 +480,7 @@ export const claudeDiskReader: DiskSessionReader = {
 
 function cleanCodexPrompt(text: string): string {
   const trimmed = text.trim()
-  if (
-    trimmed.startsWith('<environment_context>') ||
-    trimmed.startsWith('# AGENTS.md instructions') ||
-    trimmed.startsWith('<INSTRUCTIONS>')
-  ) {
-    return ''
-  }
+  if (trimmed.startsWith('# AGENTS.md instructions') || isContextualUserText(trimmed)) return ''
   return trimmed
 }
 

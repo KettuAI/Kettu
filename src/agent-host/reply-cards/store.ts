@@ -33,6 +33,8 @@ const MAX_DEPTH = 6
 interface SourceNote {
   source: CardSource
   installedAt: number
+  /** The session whose agent wrote a card the user has not kept yet. */
+  waiting?: string
 }
 
 /** What the user and time add to the folders: the cards turned off, and when each was last drawn. */
@@ -43,7 +45,7 @@ interface CardsState {
 
 export type CardOutcome = { ok: true; card: InstalledCard } | { ok: false; problems: CardProblem[] }
 
-async function readFolder(root: string): Promise<CardFileEntry[]> {
+export async function readCardFiles(root: string): Promise<CardFileEntry[]> {
   const files: CardFileEntry[] = []
   let total = 0
   const walk = async (folder: string, prefix: string, depth: number): Promise<void> => {
@@ -82,8 +84,65 @@ export function pageOf(page: string, files: readonly CardFileEntry[]): string {
   return withCardAssets(page, assets)
 }
 
+/** The card in a folder of this host's; null for one that does not pass. */
+export async function readCard(
+  folder: string,
+  ref: string,
+  enabled: boolean,
+): Promise<InstalledCard | null> {
+  const checked = validateCardFiles(await readCardFiles(folder))
+  if (!checked.ok) return null
+  const note = await readFile(path.join(folder, SOURCE_FILE), 'utf8')
+    .then((text) => JSON.parse(text) as Partial<SourceNote> | null)
+    .catch(() => null)
+  const { version, name, description, locales, use, columns, options, license } = checked.manifest
+  return {
+    version,
+    name,
+    description,
+    ...(locales ? { locales } : {}),
+    use,
+    columns,
+    ...(options ? { options } : {}),
+    ...(license ? { license } : {}),
+    // A listing may go by another name than its folder says; the block names the listing.
+    id: ref.slice(ref.indexOf('/') + 1),
+    ref,
+    author: ref.slice(0, ref.indexOf('/')),
+    source: note?.source ?? { kind: 'local' },
+    sample: checked.sample,
+    enabled,
+    installedAt: typeof note?.installedAt === 'number' ? note.installedAt : 0,
+    ...(ref.startsWith(`${OWN_CARDS}/`) ? { folder } : {}),
+    ...(typeof note?.waiting === 'string' ? { waiting: note.waiting } : {}),
+  }
+}
+
+/** Writes a card's files with a note of where they came from, over what is at `target`. */
+export async function writeCard(
+  target: string,
+  files: readonly CardFileEntry[],
+  note: SourceNote,
+): Promise<void> {
+  const staging = path.join(path.dirname(target), `${STAGING}${randomUUID()}`)
+  try {
+    for (const file of files) {
+      const at = path.join(staging, file.path)
+      await mkdir(path.dirname(at), { recursive: true })
+      await writeFile(at, file.bytes)
+    }
+    await writeFile(path.join(staging, SOURCE_FILE), `${JSON.stringify(note, null, 2)}\n`)
+    await replaceFolder(staging, target)
+  } catch (error) {
+    await rm(staging, { recursive: true, force: true }).catch(() => {})
+    throw error
+  }
+}
+
 export class ReplyCardStore {
   readonly root: string
+  /** Called after the cards or what is on changed. */
+  onChange: () => void = () => {}
   private cards: InstalledCard[] = []
   private state: CardsState = { off: [], used: {} }
   private loading: Promise<void> | null = null
@@ -102,7 +161,7 @@ export class ReplyCardStore {
     return store
   }
 
-  private folder(ref: string): string {
+  folder(ref: string): string {
     if (!isCardRef(ref)) throw new Error(`Not a card: ${ref}`)
     return path.join(this.root, ref.replace('/', '@'))
   }
@@ -130,33 +189,8 @@ export class ReplyCardStore {
     this.cards = cards.sort((a, b) => b.installedAt - a.installedAt || a.ref.localeCompare(b.ref))
   }
 
-  private async read(ref: string): Promise<InstalledCard | null> {
-    const folder = this.folder(ref)
-    const checked = validateCardFiles(await readFolder(folder))
-    if (!checked.ok) return null
-    const note = await readFile(path.join(folder, SOURCE_FILE), 'utf8')
-      .then((text) => JSON.parse(text) as Partial<SourceNote> | null)
-      .catch(() => null)
-    const { version, name, description, locales, use, columns, options, license } = checked.manifest
-    return {
-      version,
-      name,
-      description,
-      ...(locales ? { locales } : {}),
-      use,
-      columns,
-      ...(options ? { options } : {}),
-      ...(license ? { license } : {}),
-      // A listing may go by another name than its folder says; the block names the listing.
-      id: ref.slice(ref.indexOf('/') + 1),
-      ref,
-      author: ref.slice(0, ref.indexOf('/')),
-      source: note?.source ?? { kind: 'local' },
-      sample: checked.sample,
-      enabled: !this.state.off.includes(ref),
-      installedAt: typeof note?.installedAt === 'number' ? note.installedAt : 0,
-      ...(ref.startsWith(`${OWN_CARDS}/`) ? { folder } : {}),
-    }
+  private read(ref: string): Promise<InstalledCard | null> {
+    return readCard(this.folder(ref), ref, !this.state.off.includes(ref))
   }
 
   private async readState(): Promise<CardsState> {
@@ -194,6 +228,7 @@ export class ReplyCardStore {
     // What is still being written is what the next reading must find.
     this.loading = this.writing.then(() => this.load())
     await this.loading
+    this.onChange()
   }
 
   /** The listings the installed cards came from, to learn of newer versions. */
@@ -207,7 +242,7 @@ export class ReplyCardStore {
   async installFolder(folder: string): Promise<CardOutcome> {
     let files: CardFileEntry[]
     try {
-      files = await readFolder(folder)
+      files = await readCardFiles(folder)
     } catch (error) {
       return { ok: false, problems: [{ path: CARD_MANIFEST, message: (error as Error).message }] }
     }
@@ -237,20 +272,7 @@ export class ReplyCardStore {
       return { ok: false, problems: [{ path: CARD_MANIFEST, message: 'The card has no name.' }] }
     }
     const ref = `${author}/${id}`
-    const staging = path.join(this.root, `${STAGING}${randomUUID()}`)
-    try {
-      for (const file of files) {
-        const at = path.join(staging, file.path)
-        await mkdir(path.dirname(at), { recursive: true })
-        await writeFile(at, file.bytes)
-      }
-      const note: SourceNote = { source, installedAt: Date.now() }
-      await writeFile(path.join(staging, SOURCE_FILE), `${JSON.stringify(note, null, 2)}\n`)
-      await replaceFolder(staging, this.folder(ref))
-    } catch (error) {
-      await rm(staging, { recursive: true, force: true }).catch(() => {})
-      throw error
-    }
+    await writeCard(this.folder(ref), files, { source, installedAt: Date.now() })
     await this.reload()
     const card = this.cards.find((installed) => installed.ref === ref)
     if (!card) throw new Error('The card could not be read after it was installed.')
@@ -270,13 +292,14 @@ export class ReplyCardStore {
     const off = this.state.off.filter((other) => other !== ref)
     await this.writeState({ ...this.state, off: enabled ? off : [...off, ref] })
     this.cards = this.cards.map((card) => (card.ref === ref ? { ...card, enabled } : card))
+    this.onChange()
   }
 
   /** The page of a card, with its files in it, and a note that it was drawn. */
   async page(ref: string): Promise<{ page: string; version: string } | null> {
     const card = (await this.list()).find((installed) => installed.ref === ref)
     if (!card) return null
-    const files = await readFolder(this.folder(ref)).catch(() => [])
+    const files = await readCardFiles(this.folder(ref)).catch(() => [])
     const checked = validateCardFiles(files)
     if (!checked.ok) return null
     void this.writeState({

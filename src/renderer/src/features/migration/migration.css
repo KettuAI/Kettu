@@ -1,7 +1,7 @@
 /* Styles for Settings › Import & Migration, the 640px centered Migration Wizard, and the
    first-run onboarding migration banner. Strictly references theme tokens from tokens.css. */
 
-/* ---- Settings rows: quiet neutral 32x32 monogram tiles & detection pills */
+/* ---- Settings rows: 32x32 tiles & detection pills */
 
 .k-mig-tile {
   display: inline-flex;
@@ -17,6 +17,24 @@
   font-weight: var(--weight-semibold);
   color: var(--strong);
   user-select: none;
+}
+
+/* A tool's own app icon, the same in both themes. */
+.k-mig-tile--mark {
+  background: var(--brand-import-tile);
+  color: var(--brand-import-ink);
+}
+
+.k-mig-tile--mark svg {
+  width: 64%;
+}
+
+.k-mig-tile--mark[data-source='orca'] svg {
+  width: 88%;
+}
+
+.k-mig-tile--mark[data-source='t3'] svg {
+  width: 70%;
 }
 
 .k-mig-source-row {

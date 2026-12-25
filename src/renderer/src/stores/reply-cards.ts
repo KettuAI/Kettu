@@ -25,6 +25,8 @@ export interface CardMemory {
   open?: boolean
   /** What a card from the Marketplace asked to have kept. */
   kept?: unknown
+  /** The agent was asked to save the page as a card. */
+  saving?: boolean
   /** How tall such a card was drawn, in pixels. */
   height?: number
 }

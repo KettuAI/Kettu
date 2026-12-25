@@ -50,6 +50,34 @@
   color: var(--text-tertiary);
   font-size: calc(12px * var(--ui-scale));
 }
+.mx-cc-own {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  min-height: calc(214px * var(--ui-scale));
+  padding: 16px 28px;
+  border: 1px dashed var(--border-strong);
+  border-radius: 14px;
+  color: var(--text-secondary);
+  font-size: calc(12.5px * var(--ui-scale));
+  line-height: 1.5;
+  text-align: center;
+  transition:
+    border-color var(--duration-xs) ease,
+    color var(--duration-xs) ease;
+}
+.mx-cc-own > b {
+  margin-top: 4px;
+  color: var(--text-primary);
+  font-size: calc(13.5px * var(--ui-scale));
+  font-weight: var(--weight-semibold);
+}
+.mx-cc-own:hover {
+  border-color: var(--text-tertiary);
+  color: var(--text-primary);
+}
 .mx-cc-wait {
   min-height: calc(214px * var(--ui-scale));
 }

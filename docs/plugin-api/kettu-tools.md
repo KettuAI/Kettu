@@ -298,6 +298,7 @@ Tabs, terminals, simulators, control of the desktop and SSH connections the scri
 | `post_inbox`                    | `tools`               | yes             |
 | `render_ui`                     | `tools`               | yes             |
 | `request_decision`              | `tools`               | yes             |
+| `save_card`                     | `tools`               | yes             |
 
 | Closed to plugins            | Since                                                                              |
 | ---------------------------- | ---------------------------------------------------------------------------------- |

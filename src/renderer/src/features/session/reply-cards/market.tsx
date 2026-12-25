@@ -8,18 +8,20 @@ import { errorMessage, hostAt, sessionHost } from '@renderer/lib/host'
 import { cardPage, installCard, type CardPage } from '@renderer/stores/market-cards'
 import { useCard } from './card-context'
 import { CardFrame } from './market-frame'
-import { useInstalledCard } from './market-hooks'
+import { KeepCard } from './keep-card'
+import { useInstalledCard, useShowsWaiting } from './market-hooks'
 import { WaitRows } from './parts'
 import { DataTable } from './table'
 
 /** A card from the Marketplace: drawn by its own page, or its table where that cannot be. */
 export function MarketCard({ card }: { card: ReplyCard }) {
-  const { sessionId, page } = useCard()
-  const installed = useInstalledCard(sessionId, card.type)
+  const { sessionId, entryId, page } = useCard()
+  const installed = useInstalledCard(sessionId, entryId, card.type)
   if (page !== null) return <Drawn card={card} page={page} name={card.type} />
   if (installed === undefined) return <WaitRows count={3} />
   if (installed?.enabled && sessionId !== null) {
-    return <Installed key={installed.installedAt} card={card} by={installed} on={sessionId} />
+    const drawnBy = `${installed.version} ${installed.installedAt}`
+    return <Installed key={drawnBy} card={card} by={installed} on={sessionId} />
   }
   return (
     <>
@@ -33,8 +35,11 @@ export function MarketCard({ card }: { card: ReplyCard }) {
 
 function Installed({ card, by, on }: { card: ReplyCard; by: InstalledCard; on: string }) {
   const { i18n } = useTranslation('session')
+  const { entryId } = useCard()
   // Null once the host turned out not to have it.
   const [read, setRead] = useState<CardPage | null | undefined>()
+  const [failure, setFailure] = useState<string | null>(null)
+  const decides = useShowsWaiting(on, entryId, by) && card.done
   useEffect(() => {
     let live = true
     const settle = (page: CardPage | null) => {
@@ -47,10 +52,25 @@ function Installed({ card, by, on }: { card: ReplyCard; by: InstalledCard; on: s
   }, [on, by])
   if (read === undefined) return <WaitRows count={3} />
   if (read === null) return <DataTable card={card} plain />
-  return <Drawn card={card} page={read.page} name={cardName(by, i18n.language)} />
+  return (
+    <>
+      <Drawn card={card} page={read.page} name={cardName(by, i18n.language)} onFail={setFailure} />
+      {decides && <KeepCard card={by} page={read.page} failure={failure} />}
+    </>
+  )
 }
 
-function Drawn({ card, page, name }: { card: ReplyCard; page: string; name: string }) {
+function Drawn({
+  card,
+  page,
+  name,
+  onFail,
+}: {
+  card: ReplyCard
+  page: string
+  name: string
+  onFail?: (reason: string) => void
+}) {
   const { t, i18n } = useTranslation('session')
   const { narrow, scale, memory, remember, send } = useCard()
   const [failed, setFailed] = useState(false)
@@ -78,7 +98,10 @@ function Drawn({ card, page, name }: { card: ReplyCard; page: string; name: stri
       scale={scale}
       height={memory.height}
       onHeight={(height) => remember({ height })}
-      onFail={() => setFailed(true)}
+      onFail={(reason) => {
+        setFailed(true)
+        onFail?.(reason)
+      }}
       onSend={(text) => send(t('cards.market.said', { card: card.type, text }), null)}
       onKeep={(value) => remember({ kept: value })}
     />

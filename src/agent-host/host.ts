@@ -445,7 +445,9 @@ import { pluginCatalog } from './host/plugin-catalog'
 import { avatarHandlers } from './host/avatar-handlers'
 import { botGroupHandlers } from './host/bot-group-handlers'
 import { cardHandlers } from './host/card-handlers'
+import { CardDrafts } from './reply-cards/drafts'
 import { ReplyCardStore } from './reply-cards/store'
+import { CardTools } from './reply-cards/tools'
 import { HostExternalBots } from './host/external-bots'
 import { pluginChoiceHandlers } from './host/plugin-choices'
 import { createPluginControl } from './host/plugin-control'
@@ -878,6 +880,7 @@ export class AgentHost {
   private readonly artifactPositions: ArtifactPositionStore
   private readonly fileEncodings: FileEncodingStore
   private readonly replyCards: ReplyCardStore
+  private readonly cardDrafts: CardDrafts
   private readonly artifactProjectFiles: ArtifactProjectFiles
   /** Browser calls sent to the desktop apps that sent their turns. */
   private readonly deviceBrowser: DeviceBrowserCalls
@@ -1568,6 +1571,9 @@ export class AgentHost {
     this.artifactPositions = new ArtifactPositionStore(options.userDataPath, log)
     this.fileEncodings = new FileEncodingStore(options.userDataPath, log)
     this.replyCards = ReplyCardStore.open(options.userDataPath, log)
+    const cardsChanged = () => this.hub.broadcast({ type: 'cards.changed' })
+    this.replyCards.onChange = cardsChanged
+    this.cardDrafts = new CardDrafts(this.replyCards, cardsChanged)
     this.publishDrafts = new PublishDrafts(options.userDataPath, log)
     this.publishStaging = new PublishStaging()
     this.githubPublish = new GithubPublish({
@@ -2958,6 +2964,7 @@ export class AgentHost {
       mcp: this.mcpTools,
       bots: this.botTools,
       genui: this.genuiTools,
+      cards: new CardTools(this.cardDrafts, () => this.settings.replyCards !== 'off'),
       decision: this.decisionTools,
       inbox: this.inboxTools,
       fileAccess: this.fileAccessTools,
@@ -4793,7 +4800,8 @@ export class AgentHost {
       getEnv: () => this.env.agentEnv('claude-code'),
       fetchImpl: options.migratorFetch ?? network.fetchFor('claude-code'),
       ...(options.migratorReleaseBaseUrl ? { releaseBaseUrl: options.migratorReleaseBaseUrl } : {}),
-      ...(options.migratorPinned ? { pinned: options.migratorPinned } : {}),
+      ...(options.migratorKeys ? { keys: options.migratorKeys } : {}),
+      useMirror: () => this.settings.downloadService,
       log: (level, message) => writeLog(level, 'migration', message),
     })
     this.migration = new MigrationService({
@@ -12209,7 +12217,7 @@ export class AgentHost {
       'bots.dismissIdle': ({ botIds }) => this.bots.dismissIdle(botIds),
       ...botGroupHandlers(this.bots.groups),
       ...avatarHandlers(this.bots, this.marketCommunity, this.marketIcons),
-      ...cardHandlers(this.replyCards, this.marketCommunity),
+      ...cardHandlers(this.replyCards, this.cardDrafts, this.marketCommunity),
       ...this.externalBots.handlers(this.bots.external),
       'bots.listTargets': async (params) => ({
         targets: await this.bots.listTargets(params?.botId, undefined, {

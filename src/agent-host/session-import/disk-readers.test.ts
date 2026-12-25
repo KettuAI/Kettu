@@ -980,6 +980,39 @@ describe('session ids and links that lead out of the sessions folder (#8698)', (
   })
 })
 
+describe('what Codex adds under the user’s name', () => {
+  it('is left out of the turns', async () => {
+    const id = '11111111-2222-4333-8444-555555555555'
+    const folder = path.join(root, '.codex', 'sessions', '2026', '12', '01')
+    await mkdir(folder, { recursive: true })
+    const says = (role: string, text: string): string =>
+      JSON.stringify({
+        type: 'response_item',
+        payload: { type: 'message', role, content: [{ type: 'input_text', text }] },
+      })
+    await writeFile(
+      path.join(folder, `rollout-2026-12-01T10-00-00-${id}.jsonl`),
+      [
+        says('user', '# AGENTS.md instructions\n\n<INSTRUCTIONS>\nUse tabs.\n</INSTRUCTIONS>'),
+        says('user', '<turn_aborted>\nThe user interrupted the previous turn.\n</turn_aborted>'),
+        says('user', 'Fix the login page'),
+        says('assistant', 'Fixed.'),
+      ].join('\n'),
+    )
+    const turns = await codexDiskReader.extractTurns!(
+      {
+        configDir: path.join(root, '.codex'),
+        env: {},
+        home: root,
+        platform: process.platform as Platform,
+        now: () => Date.now(),
+      },
+      id,
+    )
+    expect(turns.map((turn) => turn.text)).toEqual(['Fix the login page', 'Fixed.'])
+  })
+})
+
 describe('sessions with more messages than an import takes (#8875)', () => {
   const TOTAL = 1_100
   const role = (i: number): string => (i % 2 === 0 ? 'user' : 'assistant')

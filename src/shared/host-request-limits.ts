@@ -439,6 +439,8 @@ export const HOST_REQUEST_LIMITS: Readonly<Record<HostMethod, number | null>> = 
   'avatarPacks.previewAsset': HOST_MS,
   'cards.list': HOST_MS,
   'cards.page': HOST_MS,
+  'cards.keep': HOST_MS,
+  'cards.drop': HOST_MS,
   'cards.preview': AGENT_MS,
   'cards.installFolder': HOST_MS,
   'cards.installMarketplace': AGENT_MS,
