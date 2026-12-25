@@ -3021,7 +3021,10 @@
     "setupMinutes": "setupMinutes must be one of {{choices}}"
   },
   "migration": {
-    "helperNotTrusted": "This version of Kettu carries no trusted checksum for the migration helper (kettu-migrate.mjs), so it does not download or run it. You can still import a migration folder or a Bot export (.zip).",
+    "helperNotTrusted": "The migration helper that was downloaded is not signed by Kettu, so it was not run. Try again later or on another network.",
+    "helperTooOld": "Only an old version of the migration helper is available ({{version}}, and Kettu needs {{min}} or later). Try again later.",
+    "helperUnreachable": "Kettu could not download the migration helper: {{reason}}. Check the connection or the proxy, then try again.",
+    "historyMissing": "None of its messages could be read.",
     "helperAddressNotHttps": "The migration helper can only be downloaded from an https address. Check KETTU_MIGRATE_BASE_URL.",
     "packageGone": "Kettu can no longer read the package you chose. Choose the file or folder again, then import it.",
     "severalBots": "This package holds more than one Bot, in these folders: {{folders}}. Import each folder on its own.",

@@ -33,44 +33,20 @@ export const SKIPPED_ITEM_CATEGORIES = [
 ] as const
 export type SkippedItemCategory = (typeof SKIPPED_ITEM_CATEGORIES)[number]
 
-/** The one `kettu-migrate.mjs` release a version of Kettu runs. */
-export interface PinnedMigrator {
-  tag: string
-  version: string
-  /** Null until the release is out; without both values Kettu runs no helper. */
-  sizeBytes: number | null
-  sha256: string | null
-}
+/**
+ * The oldest `kettu-migrate.mjs` this version of Kettu runs, so that nobody can serve one back that
+ * a later release fixed. Raise it when a fix in the helper matters for safety.
+ */
+export const MIGRATOR_MIN_VERSION = '0.1.0'
 
 /**
- * Kettu runs a helper only when its bytes match the size and SHA-256 here, never on the word of
- * the manifest downloaded beside it. Moving to another release changes these values together.
+ * Where the helper's releases are, laid out as GitHub's: `latest/download/<file>` and
+ * `download/v<version>/<file>`. What is served has to be signed, so no source has to be trusted.
  */
-export const PINNED_MIGRATOR: PinnedMigrator = {
-  tag: 'v0.1.0',
-  version: '0.1.0',
-  sizeBytes: null,
-  sha256: null,
-}
-/** A pinned helper whose size and SHA-256 are both known. */
-export interface TrustedMigrator extends PinnedMigrator {
-  sizeBytes: number
-  sha256: string
-}
-
-/**
- * The helper `pinned` allows, or null while it carries no checksum. The one place that decides
- * whether a version of Kettu can migrate: the runner refuses without it, and hosts report it as
- * `MigrationDetectResult.canMigrate`.
- */
-export function trustedMigrator(pinned: PinnedMigrator): TrustedMigrator | null {
-  const { sizeBytes, sha256 } = pinned
-  return sizeBytes === null || sha256 === null ? null : { ...pinned, sizeBytes, sha256 }
-}
-
-/** Where releases are, each in a folder named by its tag. */
-export const MIGRATOR_RELEASES_URL = 'https://github.com/KettuAI/migrate/releases/download'
+export const MIGRATOR_GITHUB_URL = 'https://github.com/KettuAI/migrate/releases'
+export const MIGRATOR_MIRROR_URL = 'https://download.kettu.sh/migrate'
 export const MIGRATOR_MANIFEST_FILENAME = 'manifest.json'
+export const MIGRATOR_SIGNATURE_FILENAME = 'manifest.json.sig'
 export const MIGRATOR_BUNDLE_FILENAME = 'kettu-migrate.mjs'
 export const MIGRATOR_MAX_BUNDLE_BYTES = 2 * 1024 * 1024
 export const MIGRATOR_MAX_MANIFEST_BYTES = 64 * 1024
@@ -87,6 +63,8 @@ export const MIGRATION_MAX_TRANSCRIPT_TURNS = 500
 export const MIGRATION_MAX_TEXT_CHARS = 200_000
 
 const SHA256_HEX_RE = /^[0-9a-f]{64}$/
+/** It becomes part of the bundle's address. */
+const MIGRATOR_VERSION_RE = /^\d+\.\d+\.\d+$/
 
 export interface MigratorBundleInfo {
   filename: typeof MIGRATOR_BUNDLE_FILENAME
@@ -250,8 +228,8 @@ export interface MigrationDetectResult {
   sources: DetectedSource[]
   cache: MigrationCacheStatus
   /**
-   * Whether this host's version can migrate from another tool. Hosts that leave it out cannot: no
-   * helper had been published for any of their versions.
+   * Whether this host's version can migrate from another tool. Hosts that leave it out or say no
+   * are of a version from before the helper was published.
    */
   canMigrate?: boolean
 }
@@ -518,7 +496,9 @@ export function validateMigratorManifest(raw: unknown): ManifestValidationResult
     }
   }
   const version = readNonEmptyString(raw.version, 64)
-  if (!version) return { ok: false, error: 'Migrator manifest is missing a valid version' }
+  if (!version || !MIGRATOR_VERSION_RE.test(version)) {
+    return { ok: false, error: 'Migrator manifest is missing a valid version' }
+  }
   const minNodeVersion = readNonEmptyString(raw.minNodeVersion, 32)
   if (!minNodeVersion) {
     return { ok: false, error: 'Migrator manifest is missing a valid minNodeVersion' }
@@ -528,13 +508,8 @@ export function validateMigratorManifest(raw: unknown): ManifestValidationResult
   if (!Array.isArray(raw.sources) || raw.sources.length === 0 || raw.sources.length > 20) {
     return { ok: false, error: 'Migrator manifest sources must be a non-empty list' }
   }
-  const sources: MigrationSourceId[] = []
-  for (const item of raw.sources) {
-    if (!isMigrationSourceId(item)) {
-      return { ok: false, error: `Unknown migrator source: ${String(item)}` }
-    }
-    if (!sources.includes(item)) sources.push(item)
-  }
+  // A newer helper may know tools this version of Kettu does not offer yet.
+  const sources = MIGRATION_SOURCE_IDS.filter((id) => (raw.sources as unknown[]).includes(id))
   if (!isRecord(raw.bundle)) {
     return { ok: false, error: 'Migrator manifest is missing bundle metadata' }
   }
