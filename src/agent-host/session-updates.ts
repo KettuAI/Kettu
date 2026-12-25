@@ -193,8 +193,9 @@ export type MapperEffect =
   | { kind: 'agentTurn'; phase: 'ended'; result: PromptResult }
   | { kind: 'agentTurn'; phase: 'failed'; error: unknown }
   // The agent goes on by itself after it gave its reply, which may be within one run of its:
-  // because background work ended, or for something else that spoke to it.
-  | { kind: 'roundResumed'; background: boolean }
+  // because background work ended, for something else that spoke to it, or without saying why
+  // (when omitted, RoundBreaks infers whether background work ended during the turn).
+  | { kind: 'roundResumed'; background?: boolean }
   // The session's own thread sent a request to its model, which renews its prompt cache, with what
   // it read from and wrote to that cache when the agent says.
   | { kind: 'request'; cache?: RequestCache }
