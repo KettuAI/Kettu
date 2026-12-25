@@ -3,6 +3,8 @@
 import type { ProjectIcon, ProjectRepository } from '@shared/agent-host'
 import {
   ARTIFACT_KEEP_DELETED_MS,
+  artifactModifiedAt,
+  compareArtifactsByModifiedAt,
   type ArtifactSession,
   type ArtifactSummary,
 } from '@shared/artifacts'
@@ -52,20 +54,12 @@ export function isUnseen(artifact: ArtifactSummary): boolean {
 /** When this device last showed each artifact, by id. */
 export type OpenedTimes = Readonly<Record<string, number>>
 
-/** The later of when this device last showed it and when its latest version was made. */
-export function recency(artifact: ArtifactSummary, opened: OpenedTimes): number {
-  return Math.max(opened[artifact.id] ?? 0, artifact.updatedAt)
-}
-
-/** The `count` artifacts the page's Recent order puts first. */
+/** The `count` artifacts most recently modified. */
 export function latestArtifacts(
   list: readonly ArtifactSummary[],
-  opened: OpenedTimes,
   count: number,
 ): ArtifactSummary[] {
-  return [...list]
-    .sort((a, b) => recency(b, opened) - recency(a, opened) || a.id.localeCompare(b.id))
-    .slice(0, count)
+  return [...list].sort(compareArtifactsByModifiedAt).slice(0, count)
 }
 
 /** Opened times as stored, keeping only well-formed entries. */
@@ -143,7 +137,6 @@ export interface ListContext {
   }[]
   /** Names in the interface language, with numbers in numeric order. */
   collator: Intl.Collator
-  opened: OpenedTimes
 }
 
 /** Folded for matching: no case, no accents. */
@@ -211,11 +204,11 @@ export function groupArtifacts(
   arrange: ArtifactArrange,
   context: ListContext,
 ): Group[] {
-  const time = (artifact: ArtifactSummary): number => recency(artifact, context.opened)
+  const time = (artifact: ArtifactSummary): number => artifactModifiedAt(artifact) ?? 0
   const cards = [...list].sort((a, b) =>
     arrange === 'name'
-      ? context.collator.compare(a.title, b.title) || time(b) - time(a)
-      : time(b) - time(a) || a.id.localeCompare(b.id),
+      ? context.collator.compare(a.title, b.title) || compareArtifactsByModifiedAt(a, b)
+      : compareArtifactsByModifiedAt(a, b),
   )
   if (cards.length === 0) return []
   if (arrange === 'recent' || arrange === 'name') {

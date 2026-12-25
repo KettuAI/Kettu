@@ -127,7 +127,7 @@ export const ArtifactCard = memo(function ArtifactCard({
   agentHost: string | null
   /** What the line says before the time while the artifact is there, part by part. */
   what: readonly string[]
-  /** When it was written, or opened here; the line ends with it. */
+  /** When the artifact's content was last modified; the line ends with it. */
   at: number | null
   /** Another host's name, after the time; never this computer's. */
   host?: string | null

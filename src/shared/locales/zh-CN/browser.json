@@ -141,6 +141,8 @@
     "done": "完成",
     "activeHint": "点击页面元素，将其作为引用添加到当前会话输入框",
     "disabledNoPage": "标注 · 请先打开可标注的网页",
+    "disabledLoading": "标注 · 请等待页面加载完成",
+    "disabledUnresponsive": "标注 · 页面没有响应",
     "disabledAgent": "标注 · 请先从 {{agent}} 接管页面"
   },
   "find": {
