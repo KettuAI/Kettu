@@ -1590,4 +1590,63 @@ describe('publishing from GitHub', () => {
     expect(dir.items[0]?.minKettuVersion).toBe('0.1.109')
     expect(dir.items[1]?.minKettuVersion).toBeUndefined()
   })
+
+  it('streams listing file downloads up to maxBytes and cancels oversize bodies (#11966)', async () => {
+    let pulled = 0
+    let canceled = false
+    const body = new ReadableStream<Uint8Array>(
+      {
+        pull(controller) {
+          pulled++
+          if (pulled <= 100) {
+            controller.enqueue(new Uint8Array(64))
+            return
+          }
+          controller.close()
+        },
+        cancel() {
+          canceled = true
+        },
+      },
+      { highWaterMark: 0 },
+    )
+    const { fetch } = fake(() => new Response(body, { status: 200 }))
+    await expect(api(fetch).file('abcdefgh23', '1.0.0', 'card.json', 100)).rejects.toMatchObject({
+      failure: { code: 'too_large', status: null },
+    })
+    expect(pulled).toBe(2)
+    expect(canceled).toBe(true)
+
+    // marketCallOf accepts optional maxBytes for old callers and rejects invalid bounds.
+    expect(
+      marketCallOf({ kind: 'file', id: 'abcdefgh23', version: '1.0.0', path: 'SKILL.md' }),
+    ).not.toBeNull()
+    expect(
+      marketCallOf({
+        kind: 'file',
+        id: 'abcdefgh23',
+        version: '1.0.0',
+        path: 'SKILL.md',
+        maxBytes: 128,
+      }),
+    ).toMatchObject({ kind: 'file', maxBytes: 128 })
+    expect(
+      marketCallOf({
+        kind: 'file',
+        id: 'abcdefgh23',
+        version: '1.0.0',
+        path: 'SKILL.md',
+        maxBytes: -1,
+      }),
+    ).toBeNull()
+    expect(
+      marketCallOf({
+        kind: 'file',
+        id: 'abcdefgh23',
+        version: '1.0.0',
+        path: 'SKILL.md',
+        maxBytes: 100 * 1024 * 1024,
+      }),
+    ).toBeNull()
+  })
 })

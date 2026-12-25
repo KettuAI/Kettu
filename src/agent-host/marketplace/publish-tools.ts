@@ -1780,7 +1780,7 @@ export class MarketTools {
         let lines: { added: number; removed: number } | null = null
         if (comparable(file, was.size) && compared < COMPARE_FILES) {
           compared++
-          lines = await this.lines(listing.id, current, file)
+          lines = await this.lines(listing.id, current, file, was.size)
         }
         out.push({
           path: file.path,
@@ -1803,9 +1803,16 @@ export class MarketTools {
     id: string,
     version: string,
     file: CheckedFile,
+    oldSize: number,
   ): Promise<{ added: number; removed: number } | null> {
     try {
-      const old = await this.deps.call({ kind: 'file', id, version, path: file.path })
+      const old = await this.deps.call({
+        kind: 'file',
+        id,
+        version,
+        path: file.path,
+        maxBytes: Math.max(0, Math.min(oldSize, COMPARE_BYTES)),
+      })
       return lineChanges(
         Buffer.from(old.data, 'base64').toString('utf8'),
         file.data.toString('utf8'),
@@ -2402,7 +2409,7 @@ function findingSummaryLines(listing: MineListing): string[] {
 }
 
 function comparable(file: CheckedFile, oldSize: number): boolean {
-  return file.text && file.size <= COMPARE_BYTES && oldSize <= COMPARE_BYTES
+  return file.text && file.size <= COMPARE_BYTES && oldSize >= 0 && oldSize <= COMPARE_BYTES
 }
 
 function problemLine(problem: MarketProblem): string {

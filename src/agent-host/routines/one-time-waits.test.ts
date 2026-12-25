@@ -8,7 +8,7 @@ import type { RoutineWaitReason } from '@shared/routine-wait'
 import type { Routine, RoutineRun, RoutineView } from '@shared/routines'
 import type { ConfigOption } from '@shared/thread'
 import { highPlanUsage } from '../bots/agent-checks'
-import { routinesFile, type JsonFile, type RoutinesFile } from '../storage'
+import { JsonFile, parseRoutinesFile, writeFileAtomic, type RoutinesFile } from '../storage'
 import type { ThreadStore } from '../threads/store'
 import type { RoutineCallName } from './calls'
 import type { RunTurnResult } from './hooks'
@@ -83,16 +83,34 @@ class Computer {
   readonly shown = new Map<string, RoutineView>()
   readonly runs = new Map<string, RoutineRun>()
   manager!: RoutinesManager
-  private file!: JsonFile<RoutinesFile>
+  file!: JsonFile<RoutinesFile>
+  /** Optional hook overriding disk writes for routines.json (for testing write failures). */
+  onWriteFile: ((filePath: string, contents: string) => Promise<void>) | null = null
+  writeAttempts = 0
   private timer: (() => void) | null = null
   /** The reads and writes of the file under way. */
   private disk = 0
   private readonly live = new Map<string, string>()
 
   async boot(routines?: Routine[]): Promise<this> {
-    const file = routinesFile(dir, () => {})
-    const flush = file.flush.bind(file)
-    file.flush = () => this.onDisk(flush())
+    const file = new JsonFile<RoutinesFile>({
+      file: path.join(dir, 'state', 'routines.json'),
+      version: 1,
+      migrations: {},
+      parse: parseRoutinesFile,
+      empty: () => ({ version: 1, routines: [] }),
+      log: () => {},
+      writeFile: async (filePath, contents) => {
+        this.writeAttempts++
+        if (this.onWriteFile) {
+          await this.onWriteFile(filePath, contents)
+          return
+        }
+        await writeFileAtomic(filePath, contents)
+      },
+    })
+    const flushWritten = file.flushWritten.bind(file)
+    file.flushWritten = () => this.onDisk(flushWritten())
     this.file = file
     if (routines) {
       this.file.save({ version: 1, routines })
@@ -461,6 +479,116 @@ describe('a one-time routine that could not run at its time (#10187)', () => {
     expect(c.started).toEqual([])
     await c.at(DUE + 60 * MINUTE)
     expect(c.started).toEqual([HOURLY.id])
+  })
+
+  it('defers an owed one-time run when persisting the wait removal fails, frees its slot, and retries later', async () => {
+    const c = await held([ONCE, HOURLY])
+    const attemptsBefore = c.writeAttempts
+    c.onWriteFile = async () => {
+      throw Object.assign(new Error('ENOSPC: no space left on device'), { code: 'ENOSPC' })
+    }
+
+    await c.report([])
+    expect(c.started).toEqual([])
+    expect(c.shown.get(ID)).toMatchObject({
+      enabled: true,
+      waiting: { for: 'plan_limit', at: DUE },
+    })
+    expect(c.manager.activeRuns()).toEqual([])
+    // Must not spin in an immediate retry loop.
+    expect(c.writeAttempts - attemptsBefore).toBeLessThanOrEqual(2)
+
+    // Another routine can still start immediately because the slot was released.
+    await c.manager.runNow(HOURLY.id)
+    await c.settle()
+    expect(c.started).toEqual([HOURLY.id])
+    await c.end(HOURLY.id)
+
+    // Once writes succeed again, the next scheduler pass starts the owed run once and clears disk.
+    c.onWriteFile = null
+    await c.at(DUE + MINUTE)
+    expect(c.started).toEqual([HOURLY.id, ID])
+    expect(c.owedAtStart).toEqual([false, false])
+
+    // Restarting afterwards never executes the owed one-time run a second time.
+    await c.restart()
+    await c.at(DUE + 2 * MINUTE)
+    expect(c.started).toEqual([HOURLY.id, ID])
+  })
+
+  it('does not restore stale waiting when the routine is rescheduled, disabled, or deleted during a failing take() flush', async () => {
+    const startBlockedWrite = (c: Computer) => {
+      let entered!: () => void
+      const inWrite = new Promise<void>((resolve) => {
+        entered = resolve
+      })
+      let rejectWrite!: (error: Error) => void
+      let blocked = true
+      c.onWriteFile = () => {
+        if (!blocked) return Promise.reject(new Error('disk full'))
+        blocked = false
+        entered()
+        return new Promise<void>((_resolve, reject) => {
+          rejectWrite = reject
+        })
+      }
+      return { inWrite, fail: () => rejectWrite(new Error('ENOSPC')) }
+    }
+
+    // 1) Rescheduled while flush is in flight: keep new schedule without old waiting.
+    const rescheduled = await held()
+    const g1 = startBlockedWrite(rescheduled)
+    const report1 = rescheduled.report([])
+    await g1.inWrite
+    await rescheduled.manager.update(ID, {
+      trigger: {
+        kind: 'schedule',
+        schedule: { kind: 'once', at: '2026-11-25T13:00', timeZone: 'UTC' },
+      },
+    })
+    g1.fail()
+    await report1
+    expect(rescheduled.started).toEqual([])
+    expect((await rescheduled.manager.list()).routines[0]).toMatchObject({
+      enabled: true,
+      trigger: {
+        kind: 'schedule',
+        schedule: { kind: 'once', at: '2026-11-25T13:00', timeZone: 'UTC' },
+      },
+    })
+    expect((await rescheduled.manager.list()).routines[0]?.waiting).toBeUndefined()
+
+    // 2) Disabled while flush is in flight: stays disabled with no waiting.
+    const disabled = await held()
+    const g2 = startBlockedWrite(disabled)
+    const report2 = disabled.report([])
+    await g2.inWrite
+    await disabled.manager.update(ID, { enabled: false })
+    g2.fail()
+    await report2
+    expect(disabled.started).toEqual([])
+    expect((await disabled.manager.list()).routines[0]?.enabled).toBe(false)
+    expect((await disabled.manager.list()).routines[0]?.waiting).toBeUndefined()
+
+    // 3) Deleted while flush is in flight: stays deleted and is not resurrected.
+    const deleted = await held()
+    const g3 = startBlockedWrite(deleted)
+    const report3 = deleted.report([])
+    await g3.inWrite
+    const deleting = deleted.manager.delete(ID)
+    g3.fail()
+    await Promise.all([report3, deleting])
+    expect(deleted.started).toEqual([])
+    expect((await deleted.manager.list()).routines).toEqual([])
+  })
+
+  it('does not start an owed one-time run when routines.json is read-only', async () => {
+    const c = await held()
+    c.file.readOnly = true
+    await c.report([])
+    expect(c.started).toEqual([])
+    expect(c.shown.get(ID)?.waiting).toEqual({ for: 'plan_limit', at: DUE })
+    expect(c.manager.activeRuns()).toEqual([])
   })
 })
 
