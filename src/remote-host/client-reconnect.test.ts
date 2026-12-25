@@ -6,6 +6,7 @@ import { mkdtemp, rm } from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
+import type { PortChannel } from '@shared/port-channel'
 import type { HostConnection } from '@shared/remote/hosts'
 import { generateKeyPair } from '@shared/remote/noise'
 import type { Transport } from '@shared/remote/transport'
@@ -15,11 +16,64 @@ import { DeviceStore } from './devices'
 import { HostStore } from './hosts'
 import { PairingCodes } from './pairing'
 import { RemoteServer } from './server'
-import { memoryPorts, memoryTransports } from './testing/memory'
 
 const base64 = (bytes: Uint8Array): string => Buffer.from(bytes).toString('base64')
 const log = (): void => {}
 const cleanups: (() => Promise<void>)[] = []
+let realSetTimeout = globalThis.setTimeout
+
+/** Two connected in-memory transports delivered on microtasks so handshakes need no clock ticks. */
+function instantTransports(): [Transport, Transport] {
+  const listeners: (((message: Uint8Array) => void) | null)[] = [null, null]
+  const waiting: Uint8Array[][] = [[], []]
+  const closeListeners: (() => void)[][] = [[], []]
+  let closed = false
+  const close = (): void => {
+    if (closed) return
+    closed = true
+    queueMicrotask(() => {
+      for (const side of closeListeners) for (const notify of side.splice(0)) notify()
+    })
+  }
+  const end = (self: 0 | 1): Transport => {
+    const other = self === 0 ? 1 : 0
+    return {
+      send: (message) => {
+        if (closed) return
+        const copy = message.slice()
+        queueMicrotask(() => {
+          if (closed) return
+          const listener = listeners[other]
+          if (listener) listener(copy)
+          else waiting[other]!.push(copy)
+        })
+      },
+      onMessage: (listener) => {
+        listeners[self] = listener
+        for (const message of waiting[self]!.splice(0)) listener(message)
+      },
+      onClose: (listener) => {
+        if (closed) queueMicrotask(listener)
+        else closeListeners[self]!.push(listener)
+      },
+      close,
+      buffered: () => 0,
+      drained: () => Promise.resolve(),
+      pause: () => {},
+      resume: () => {},
+    }
+  }
+  return [end(0), end(1)]
+}
+
+function noopPort(): PortChannel {
+  return {
+    send: () => {},
+    onMessage: () => {},
+    onClose: () => {},
+    close: () => {},
+  }
+}
 
 afterEach(async () => {
   vi.useRealTimers()
@@ -78,7 +132,7 @@ async function setup(
     pairing: new PairingCodes({ hostKey: hostKey.publicKey, addresses: () => [], send: () => {} }),
     host: { name: 'Studio', platform: 'darwin', version: '1.0.0-test' },
     uploads: path.join(dir, 'uploads'),
-    openAgentPort: async () => memoryPorts()[0],
+    openAgentPort: async () => noopPort(),
     changed: () => {},
     log,
   })
@@ -92,6 +146,8 @@ async function setup(
     addresses: [{ host: '127.0.0.1', port: 47821 }],
   }))!
 
+  vi.useRealTimers()
+  realSetTimeout = globalThis.setTimeout
   vi.useFakeTimers({
     toFake: ['setTimeout', 'clearTimeout', 'setInterval', 'clearInterval', 'Date'],
   })
@@ -101,7 +157,7 @@ async function setup(
   const connections: HostConnection[] = []
 
   const connectToServer = (): Transport => {
-    const [deviceEnd, hostEnd] = memoryTransports()
+    const [deviceEnd, hostEnd] = instantTransports()
     server.accept(hostEnd, 'direct')
     return deviceEnd
   }
@@ -111,7 +167,7 @@ async function setup(
     hosts,
     client: { kind: 'desktop', version: '1.0.0-test', platform: 'macOS' },
     name: () => 'Laptop',
-    openMainPort: async () => memoryPorts()[0],
+    openMainPort: async () => noopPort(),
     changed: () => {
       const current = client.statusOf(host.id)?.connection
       if (current) connections.push(current)
@@ -155,10 +211,10 @@ async function flush(): Promise<void> {
   }
 }
 
-async function advanceUntilOnline(connection: () => HostConnection, steps = 40): Promise<void> {
-  for (let i = 0; i < steps && connection().state !== 'online'; i++) {
-    await flush()
-    await vi.advanceTimersByTimeAsync(5)
+async function advanceUntilOnline(connection: () => HostConnection): Promise<void> {
+  const deadline = performance.now() + 10_000
+  while (connection().state !== 'online' && performance.now() < deadline) {
+    await new Promise<void>((resolve) => realSetTimeout(resolve, 5))
   }
 }
 
