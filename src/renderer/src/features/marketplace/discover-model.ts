@@ -6,10 +6,13 @@ import type { CatalogServer, CatalogSkill, MarketCatalog, MarketSkills } from '@
 import {
   communityDescription,
   communityName,
+  kettuId,
   mergeCommunityLocales,
   workflowLocalesToMarket,
   type CommunityItem,
 } from '@shared/market-community'
+import { thingKey } from '@shared/marketplace-computers'
+import type { MarketDirectorySort, PublishableKind } from '@shared/market-publish'
 import { nativePluginLocaleText, type NativePluginRecord } from '@shared/native-plugins'
 import type { WireWorkflowEntry } from '@shared/workflow'
 import { currentLocale } from '@renderer/lib/i18n'
@@ -18,9 +21,13 @@ import {
   MCP_CATEGORY_ORDER,
   SKILL_SCENARIO_ORDER,
   communityPaginationMeta,
+  communitySortFor,
+  compareByRecent,
+  countRecentReadyEntries,
   formatCatalogPublisher,
   inferMcpCategory,
   inferSkillScenario,
+  parseUpdatedTimestamp,
   scoreSearchCandidate,
   splitHighlightSegments,
   type CatalogSort,
@@ -32,6 +39,7 @@ import {
 } from '@shared/marketplace-discover'
 import type { CommunityPages, MarketSearchState } from '@renderer/stores/marketplace'
 import { SEARCH_MAX, communityScopeKey } from '@renderer/stores/marketplace'
+import { pluginListingKey, workflowListingKey } from './computer-things'
 import {
   catalogServers,
   fromCatalog,
@@ -582,6 +590,8 @@ export interface KindPaginationMeta {
   nextCursor: string | null
   /** True when client-side filtering or A-Z sorting requires buffering all cursor pages before slicing. */
   needsFullBuffer: boolean
+  /** Finalized prefix count when sorting by `'recent'` across server pages + local entries. */
+  readyCount?: number
   loadingMore: boolean
   moreError: string | null
   localCount: number
@@ -590,11 +600,20 @@ export interface KindPaginationMeta {
 
 const communityTotalOf = communityPaginationMeta
 
+function oldestServerTimestamp(items: readonly CommunityItem[] | undefined): number | null {
+  let oldest: number | null = null
+  for (const item of items ?? []) {
+    const ts = parseUpdatedTimestamp(item.updatedAt)
+    if (ts !== null && (oldest === null || ts < oldest)) oldest = ts
+  }
+  return oldest
+}
+
 export interface McpPageModel extends KindPaginationMeta {
   entries: DiscoverEntry[]
   categoryCounts: Record<McpCategory | 'all', number>
   pending: boolean
-  communityScope: { kind: 'mcp-server' }
+  communityScope: { kind: 'mcp-server'; sort?: MarketDirectorySort }
 }
 
 /** Builds the MCP servers kind page: one unified list with use-category counts and Sort. */
@@ -603,13 +622,18 @@ export function buildMcpPageModel(
   opts: { category: McpCategory | 'all'; sort: CatalogSort },
   locale: string = currentLocale(),
 ): McpPageModel {
-  const scope = { kind: 'mcp-server' as const }
+  const serverSort = communitySortFor(opts.sort)
+  const scope: { kind: 'mcp-server'; sort?: MarketDirectorySort } = serverSort
+    ? { kind: 'mcp-server', sort: serverSort }
+    : { kind: 'mcp-server' }
   const pages = src.catalogOff ? undefined : src.communityPages[communityScopeKey(scope)]
   const comm = communityTotalOf(pages)
   const pending = !src.catalog && src.catalogPending && (src.catalogOff || !pages || pages.loading)
 
   interface RankedMcp {
     entry: DiscoverEntry
+    title: string
+    updatedAt: number | null
     category: McpCategory
     order: number
   }
@@ -632,6 +656,8 @@ export function buildMcpPageModel(
       const entry = mcpEntry(server)
       all.push({
         entry,
+        title: entry.title,
+        updatedAt: parseUpdatedTimestamp(server.updated),
         category: inferMcpCategory({
           id: server.id,
           title: server.title,
@@ -651,6 +677,8 @@ export function buildMcpPageModel(
     seen.add(entry.key)
     all.push({
       entry,
+      title: entry.title,
+      updatedAt: parseUpdatedTimestamp(item.updatedAt),
       category: inferMcpCategory({
         id: item.slug,
         title: entry.title,
@@ -681,11 +709,15 @@ export function buildMcpPageModel(
     opts.category === 'all' ? all : all.filter((row) => row.category === opts.category)
 
   const sorted = [...filtered].sort((a, b) => {
-    if (opts.sort === 'az') {
-      return a.entry.title.localeCompare(b.entry.title)
-    }
+    if (opts.sort === 'az') return a.title.localeCompare(b.title)
+    if (opts.sort === 'recent') return compareByRecent(a, b)
     return a.order - b.order
   })
+
+  const readyCount =
+    opts.sort === 'recent' && opts.category === 'all'
+      ? countRecentReadyEntries(sorted, oldestServerTimestamp(pages?.items), comm.hasMorePages)
+      : undefined
 
   return {
     entries: sorted.map((row) => row.entry),
@@ -696,6 +728,7 @@ export function buildMcpPageModel(
     hasMorePages: comm.hasMorePages,
     nextCursor: comm.nextCursor,
     needsFullBuffer: opts.category !== 'all' || opts.sort === 'az',
+    readyCount,
     loadingMore: comm.loadingMore,
     moreError: comm.moreError,
     localCount: catalogCount,
@@ -707,7 +740,7 @@ export function buildMcpPageModel(
 export interface SimpleKindPageModel extends KindPaginationMeta {
   entries: DiscoverEntry[]
   pending: boolean
-  communityScope: { kind: 'agent-plugin' | 'workflow' }
+  communityScope: { kind: 'agent-plugin' | 'workflow'; sort?: MarketDirectorySort }
 }
 
 /** Builds the Plugins kind page: one unified list mixing native and marketplace plugins. */
@@ -716,7 +749,10 @@ export function buildPluginsPageModel(
   opts: { sort: CatalogSort },
   locale: string = currentLocale(),
 ): SimpleKindPageModel {
-  const scope = { kind: 'agent-plugin' as const }
+  const serverSort = communitySortFor(opts.sort)
+  const scope: { kind: 'agent-plugin'; sort?: MarketDirectorySort } = serverSort
+    ? { kind: 'agent-plugin', sort: serverSort }
+    : { kind: 'agent-plugin' }
   const pages = src.catalogOff ? undefined : src.communityPages[communityScopeKey(scope)]
   const comm = communityTotalOf(pages)
   const nativeEntries = src.nativePlugins.map((plugin) => nativePluginEntry(plugin, locale))
@@ -725,23 +761,36 @@ export function buildPluginsPageModel(
 
   interface RankedItem {
     entry: DiscoverEntry
-    installs: number
+    title: string
+    updatedAt: number | null
     order: number
   }
   const all: RankedItem[] = []
   let idx = 0
   for (const entry of nativeEntries) {
-    all.push({ entry, installs: 0, order: idx++ })
+    all.push({ entry, title: entry.title, updatedAt: null, order: idx++ })
   }
   for (const item of pages?.items ?? []) {
-    all.push({ entry: communityEntry(item, locale), installs: item.installs ?? 0, order: idx++ })
+    const entry = communityEntry(item, locale)
+    all.push({
+      entry,
+      title: entry.title,
+      updatedAt: parseUpdatedTimestamp(item.updatedAt),
+      order: idx++,
+    })
   }
 
   // Keep server cursor order in Popular view so later cursor pages append cleanly without reshuffling viewed pages.
   const sorted = [...all].sort((a, b) => {
-    if (opts.sort === 'az') return a.entry.title.localeCompare(b.entry.title)
+    if (opts.sort === 'az') return a.title.localeCompare(b.title)
+    if (opts.sort === 'recent') return compareByRecent(a, b)
     return a.order - b.order
   })
+
+  const readyCount =
+    opts.sort === 'recent'
+      ? countRecentReadyEntries(sorted, oldestServerTimestamp(pages?.items), comm.hasMorePages)
+      : undefined
 
   return {
     entries: sorted.map((row) => row.entry),
@@ -751,6 +800,7 @@ export function buildPluginsPageModel(
     hasMorePages: comm.hasMorePages,
     nextCursor: comm.nextCursor,
     needsFullBuffer: opts.sort === 'az',
+    readyCount,
     loadingMore: comm.loadingMore,
     moreError: comm.moreError,
     localCount: nativeEntries.length,
@@ -765,7 +815,10 @@ export function buildWorkflowsPageModel(
   opts: { sort: CatalogSort },
   locale: string = currentLocale(),
 ): SimpleKindPageModel {
-  const scope = { kind: 'workflow' as const }
+  const serverSort = communitySortFor(opts.sort)
+  const scope: { kind: 'workflow'; sort?: MarketDirectorySort } = serverSort
+    ? { kind: 'workflow', sort: serverSort }
+    : { kind: 'workflow' }
   const pages = src.catalogOff ? undefined : src.communityPages[communityScopeKey(scope)]
   const comm = communityTotalOf(pages)
   const addedCommunity = src.workflows.filter((entry) => workflowGroup(entry) === 'community')
@@ -775,6 +828,8 @@ export function buildWorkflowsPageModel(
 
   interface RankedItem {
     entry: DiscoverEntry
+    title: string
+    updatedAt: number | null
     order: number
   }
   const all: RankedItem[] = []
@@ -785,7 +840,13 @@ export function buildWorkflowsPageModel(
     if (seenListingIds.has(rawItem.id)) continue
     seenListingIds.add(rawItem.id)
     const item = withInstalledWorkflowLocales(rawItem, installedByListing.get(rawItem.id))
-    all.push({ entry: communityEntry(item, locale), order: idx++ })
+    const entry = communityEntry(item, locale)
+    all.push({
+      entry,
+      title: entry.title,
+      updatedAt: parseUpdatedTimestamp(rawItem.updatedAt),
+      order: idx++,
+    })
   }
 
   let extraLocalCount = 0
@@ -793,13 +854,20 @@ export function buildWorkflowsPageModel(
     const lid = wf.origin?.kind === 'community' ? wf.origin.listingId : null
     if (lid && seenListingIds.has(lid)) continue
     extraLocalCount++
-    all.push({ entry: workflowEntry(wf, locale), order: idx++ })
+    const entry = workflowEntry(wf, locale)
+    all.push({ entry, title: entry.title, updatedAt: null, order: idx++ })
   }
 
   const sorted = [...all].sort((a, b) => {
-    if (opts.sort === 'az') return a.entry.title.localeCompare(b.entry.title)
+    if (opts.sort === 'az') return a.title.localeCompare(b.title)
+    if (opts.sort === 'recent') return compareByRecent(a, b)
     return a.order - b.order
   })
+
+  const readyCount =
+    opts.sort === 'recent'
+      ? countRecentReadyEntries(sorted, oldestServerTimestamp(pages?.items), comm.hasMorePages)
+      : undefined
 
   return {
     entries: sorted.map((row) => row.entry),
@@ -809,6 +877,7 @@ export function buildWorkflowsPageModel(
     hasMorePages: comm.hasMorePages,
     nextCursor: comm.nextCursor,
     needsFullBuffer: opts.sort === 'az',
+    readyCount,
     loadingMore: comm.loadingMore,
     moreError: comm.moreError,
     localCount: extraLocalCount,
@@ -831,7 +900,7 @@ export interface ThemesGalleryModel extends KindPaginationMeta {
   entries: ThemeGalleryEntry[]
   modeCounts: Record<ThemeModeFilter, number>
   pending: boolean
-  communityScope: { kind: 'theme' }
+  communityScope: { kind: 'theme'; sort?: MarketDirectorySort }
 }
 
 function themeEntryModeBucket(modes: readonly ('light' | 'dark')[]): 'both' | 'light' | 'dark' {
@@ -848,15 +917,19 @@ export function buildThemesGalleryModel(
   opts: { mode: ThemeModeFilter; sort: CatalogSort; includeBuiltIn: boolean },
   locale: string = currentLocale(),
 ): ThemesGalleryModel {
-  const scope = { kind: 'theme' as const }
+  const serverSort = communitySortFor(opts.sort)
+  const scope: { kind: 'theme'; sort?: MarketDirectorySort } = serverSort
+    ? { kind: 'theme', sort: serverSort }
+    : { kind: 'theme' }
   const pages = src.catalogOff ? undefined : src.communityPages[communityScopeKey(scope)]
   const comm = communityTotalOf(pages)
   const pending = !src.catalogOff && (!pages || (pages.at === 0 && pages.loading))
 
   interface RankedTheme {
     entry: ThemeGalleryEntry
+    title: string
+    updatedAt: number | null
     bucket: 'both' | 'light' | 'dark'
-    installs: number
     builtIn: boolean
     order: number
   }
@@ -867,8 +940,9 @@ export function buildThemesGalleryModel(
   if (opts.includeBuiltIn) {
     all.push({
       entry: { kind: 'builtin', key: 'theme:kettu', name: 'Kettu', modes: ['light', 'dark'] },
+      title: 'Kettu',
+      updatedAt: null,
       bucket: 'both',
-      installs: Number.MAX_SAFE_INTEGER,
       builtIn: true,
       order: idx++,
     })
@@ -880,16 +954,18 @@ export function buildThemesGalleryModel(
     const rawModes = item.theme?.modes
     const modes: readonly ('light' | 'dark')[] =
       rawModes && rawModes.length > 0 ? rawModes : ['light', 'dark']
+    const name = communityName(item, locale)
     all.push({
       entry: {
         kind: 'marketplace',
         key: itemKey({ kind: 'community', id: item.id }),
-        name: communityName(item, locale),
+        name,
         item,
         modes,
       },
+      title: name,
+      updatedAt: parseUpdatedTimestamp(item.updatedAt),
       bucket: themeEntryModeBucket(modes),
-      installs: item.installs ?? 0,
       builtIn: false,
       order: idx++,
     })
@@ -909,11 +985,15 @@ export function buildThemesGalleryModel(
   const filtered = opts.mode === 'all' ? all : all.filter((row) => row.bucket === opts.mode)
 
   const sorted = [...filtered].sort((a, b) => {
-    if (opts.sort === 'az') {
-      return a.entry.name.localeCompare(b.entry.name)
-    }
+    if (opts.sort === 'az') return a.title.localeCompare(b.title)
+    if (opts.sort === 'recent') return compareByRecent(a, b)
     return Number(b.builtIn) - Number(a.builtIn) || a.order - b.order
   })
+
+  const readyCount =
+    opts.sort === 'recent' && opts.mode === 'all'
+      ? countRecentReadyEntries(sorted, oldestServerTimestamp(pages?.items), comm.hasMorePages)
+      : undefined
 
   return {
     entries: sorted.map((row) => row.entry),
@@ -924,6 +1004,7 @@ export function buildThemesGalleryModel(
     hasMorePages: comm.hasMorePages,
     nextCursor: comm.nextCursor,
     needsFullBuffer: opts.mode !== 'all' || opts.sort === 'az',
+    readyCount,
     loadingMore: comm.loadingMore,
     moreError: comm.moreError,
     localCount: builtInCount,
@@ -937,7 +1018,7 @@ export interface SkillsPageModel extends KindPaginationMeta {
   scenarioCounts: Record<SkillScenario | 'all', number>
   publishers: { name: string; count: number }[]
   pending: boolean
-  communityScope: { kind: 'skill' }
+  communityScope: { kind: 'skill'; sort?: MarketDirectorySort }
 }
 
 /** Builds the Skills kind page data with scenario counts, publisher filter, and sort order. */
@@ -946,13 +1027,18 @@ export function buildSkillsPageModel(
   opts: { scenario: SkillScenario | 'all'; publisher: string; sort: SkillSort },
   locale: string = currentLocale(),
 ): SkillsPageModel {
-  const scope = { kind: 'skill' as const }
+  const serverSort = communitySortFor(opts.sort)
+  const scope: { kind: 'skill'; sort?: MarketDirectorySort } = serverSort
+    ? { kind: 'skill', sort: serverSort }
+    : { kind: 'skill' }
   const pages = src.catalogOff ? undefined : src.communityPages[communityScopeKey(scope)]
   const comm = communityTotalOf(pages)
   const pending = !src.skills && src.skillsPending && (src.catalogOff || !pages || pages.loading)
 
   interface RankedSkill {
     entry: DiscoverEntry
+    title: string
+    updatedAt: number | null
     scenario: SkillScenario
     publisher: string
     order: number
@@ -968,6 +1054,8 @@ export function buildSkillsPageModel(
     seen.add(entry.key)
     all.push({
       entry,
+      title: entry.title,
+      updatedAt: null,
       scenario: factsOfSkill(skill).scenario,
       publisher: formatCatalogPublisher(skill.publisher),
       order: idx++,
@@ -982,6 +1070,8 @@ export function buildSkillsPageModel(
     seen.add(entry.key)
     all.push({
       entry,
+      title: entry.title,
+      updatedAt: parseUpdatedTimestamp(item.updatedAt),
       scenario: inferSkillScenario({
         name: item.slug,
         description: item.description,
@@ -1026,13 +1116,17 @@ export function buildSkillsPageModel(
       : byPublisher.filter((row) => row.scenario === opts.scenario)
 
   const sorted = [...filtered].sort((a, b) => {
-    if (opts.sort === 'az') {
-      return a.entry.title.localeCompare(b.entry.title)
-    }
+    if (opts.sort === 'az') return a.title.localeCompare(b.title)
+    if (opts.sort === 'recent') return compareByRecent(a, b)
     return a.order - b.order
   })
 
   const unfiltered = opts.publisher === 'all' && opts.scenario === 'all'
+  const readyCount =
+    opts.sort === 'recent' && unfiltered
+      ? countRecentReadyEntries(sorted, oldestServerTimestamp(pages?.items), comm.hasMorePages)
+      : undefined
+
   return {
     entries: sorted.map((row) => row.entry),
     scenarioCounts,
@@ -1043,6 +1137,7 @@ export function buildSkillsPageModel(
     hasMorePages: comm.hasMorePages,
     nextCursor: comm.nextCursor,
     needsFullBuffer: !unfiltered || opts.sort === 'az',
+    readyCount,
     loadingMore: comm.loadingMore,
     moreError: comm.moreError,
     localCount: catalogCount,
@@ -1058,14 +1153,24 @@ export interface SearchBuckets {
   all: DiscoverEntry[]
   counts: Record<DiscoverKind, number>
   pending: boolean
-  /** True when the community search scope has a next cursor page on the host. */
+  /** True while the active category-scoped search has not yet settled. */
+  scopedPending: boolean
+  /** True when the unified community search scope has a next cursor page on the host. */
   hasMorePages: boolean
-  /** True while loading the next page of community search results. */
+  /** True while loading the next page of unified community search results. */
   loadingMore: boolean
-  /** Error from the last failed next-page community search request, if any. */
+  /** Error from the last failed next-page unified community search request, if any. */
   moreError: string | null
-  /** Community search scope backing these results, or null when catalog is off / query is empty. */
+  /** Community search scope backing unified results, or null when catalog is off / query is empty. */
   communityScope: { q: string } | null
+  /** Category-scoped community search scope when searching inside one category. */
+  scopedCommunityScope: { kind: PublishableKind; q: string } | null
+  /** True when the active category-scoped community search has further server pages. */
+  scopedHasMorePages: boolean
+  /** True while loading the next page of category-scoped community search results. */
+  scopedLoadingMore: boolean
+  /** Error from the last failed next-page category-scoped community search request, if any. */
+  scopedMoreError: string | null
   /** Whether the MCP Registry's answer is among these: it takes no query under 3 characters. */
   registry: 'searched' | 'short' | 'pending' | 'failed'
   /** Why the Kettu Marketplace's own answer is missing, or null. */
@@ -1165,12 +1270,26 @@ function rankServers(entries: DiscoverEntry[], query: string, locale: string): D
   ]
 }
 
+const discoverKindToPublishKind = (kind: DiscoverKind): PublishableKind | null =>
+  kind === 'plugins'
+    ? 'agent-plugin'
+    : kind === 'skills'
+      ? 'skill'
+      : kind === 'mcp'
+        ? 'mcp-server'
+        : kind === 'workflow'
+          ? 'workflow'
+          : kind === 'themes'
+            ? 'theme'
+            : null
+
 /** Collects relevance-ranked search matches across all kinds plus top 3 Best matches. */
 export function buildSearchBuckets(
   src: DiscoverSources,
   query: string,
   registry: string | null,
   locale: string = currentLocale(),
+  scopedKind: DiscoverKind = 'all',
 ): SearchBuckets {
   const installedWorkflows = installedWorkflowByListing(src.workflows)
   const enrich = (item: CommunityItem) =>
@@ -1181,13 +1300,41 @@ export function buildSearchBuckets(
     ? src.communityPages[communityScopeKey(communityScope)]
     : undefined
   const comm = communityTotalOf(allCommunitySearch)
-  const allCommunityItems = src.catalogOff
-    ? []
-    : allCommunitySearch
-      ? [...allCommunitySearch.yours, ...allCommunitySearch.items].map(enrich)
-      : (src.communityPages[communityScopeKey({})]?.items ?? [])
-          .map(enrich)
-          .filter((item) => communityMatches(item, query, locale))
+
+  const scopedPublishKind = discoverKindToPublishKind(scopedKind)
+  const scopedCommunityScope =
+    !src.catalogOff && communityQuery && scopedPublishKind
+      ? { kind: scopedPublishKind, q: communityQuery }
+      : null
+  const scopedCommunitySearch = scopedCommunityScope
+    ? src.communityPages[communityScopeKey(scopedCommunityScope)]
+    : undefined
+  const scopedComm = communityTotalOf(scopedCommunitySearch)
+
+  const communitySeen = new Set<string>()
+  const allCommunityItems: CommunityItem[] = []
+  const pushCommunity = (item: CommunityItem) => {
+    if (communitySeen.has(item.id)) return
+    communitySeen.add(item.id)
+    allCommunityItems.push(enrich(item))
+  }
+  if (!src.catalogOff) {
+    if (scopedCommunitySearch) {
+      for (const item of [...scopedCommunitySearch.yours, ...scopedCommunitySearch.items]) {
+        pushCommunity(item)
+      }
+    }
+    if (allCommunitySearch) {
+      for (const item of [...allCommunitySearch.yours, ...allCommunitySearch.items]) {
+        pushCommunity(item)
+      }
+    } else if (!scopedCommunitySearch) {
+      for (const item of src.communityPages[communityScopeKey({})]?.items ?? []) {
+        const enriched = enrich(item)
+        if (communityMatches(enriched, query, locale)) pushCommunity(enriched)
+      }
+    }
+  }
 
   const seenPlugin = new Set<string>()
   const rawPlugins: DiscoverEntry[] = []
@@ -1307,7 +1454,28 @@ export function buildSearchBuckets(
 
   const pending =
     Boolean(src.search?.query === registry && src.search.loading && all.length === 0) ||
-    Boolean(allCommunitySearch?.loading && allCommunitySearch.at === 0 && all.length === 0)
+    Boolean(allCommunitySearch?.loading && allCommunitySearch.at === 0 && all.length === 0) ||
+    Boolean(scopedCommunitySearch?.loading && scopedCommunitySearch.at === 0 && all.length === 0)
+
+  const scopedCount =
+    scopedKind === 'all'
+      ? all.length
+      : { plugins, skills, mcp, workflow, themes }[scopedKind].length
+  const scopedPending =
+    scopedKind === 'all'
+      ? pending
+      : Boolean(
+          scopedKind === 'mcp' &&
+          src.search?.query === registry &&
+          src.search.loading &&
+          scopedCount === 0,
+        ) ||
+        Boolean(
+          scopedCommunitySearch?.loading && scopedCommunitySearch.at === 0 && scopedCount === 0,
+        ) ||
+        Boolean(
+          scopedCommunityScope !== null && scopedCommunitySearch === undefined && scopedCount === 0,
+        )
 
   const registrySearch = src.search?.query === registry ? src.search : null
   const registryState =
@@ -1321,7 +1489,7 @@ export function buildSearchBuckets(
 
   return {
     registry: registryState,
-    communityError: allCommunitySearch?.error ?? null,
+    communityError: scopedCommunitySearch?.error ?? allCommunitySearch?.error ?? null,
     byKind: { plugins, skills, mcp, workflow, themes },
     remainingByKind,
     bestMatches,
@@ -1335,10 +1503,15 @@ export function buildSearchBuckets(
       themes: themes.length,
     },
     pending,
+    scopedPending,
     hasMorePages: comm.hasMorePages,
     loadingMore: comm.loadingMore,
     moreError: comm.moreError,
     communityScope,
+    scopedCommunityScope,
+    scopedHasMorePages: scopedComm.hasMorePages,
+    scopedLoadingMore: scopedComm.loadingMore,
+    scopedMoreError: scopedComm.moreError,
   }
 }
 
@@ -1372,5 +1545,29 @@ export function entryDescription(
       const text = nativePluginLocaleText(entry.plugin.manifest, locale)
       return text.summary ?? text.description ?? null
     }
+  }
+}
+
+/** Stable presence key matching multi-computer installation maps for a DiscoverEntry. */
+export function presenceKeyOf(entry: DiscoverEntry): string | null {
+  switch (entry.kind) {
+    case 'mcp':
+      return thingKey('mcp', entry.server.id)
+    case 'skill':
+      return thingKey('skills', entry.skill.id)
+    case 'workflow':
+      return entry.workflow.origin?.kind === 'community'
+        ? workflowListingKey(entry.workflow.origin.listingId)
+        : thingKey('workflows', entry.workflow.id)
+    case 'native':
+      return thingKey('native', entry.plugin.id)
+    case 'community':
+      if (entry.item.kind === 'skill') return thingKey('skills', kettuId(entry.item.id))
+      if (entry.item.kind === 'mcp-server') return thingKey('mcp', kettuId(entry.item.id))
+      if (entry.item.kind === 'agent-plugin' || entry.item.kind === 'plugin') {
+        return pluginListingKey(entry.item.id)
+      }
+      if (entry.item.kind === 'workflow') return workflowListingKey(entry.item.id)
+      return null
   }
 }

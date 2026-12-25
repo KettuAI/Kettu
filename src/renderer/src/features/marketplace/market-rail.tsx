@@ -20,7 +20,9 @@ import {
 } from '@hugeicons/core-free-icons'
 import type { IconSvgElement } from '@hugeicons/react'
 import { useTranslation } from 'react-i18next'
+import type { DiscoverSearchKind, SmartAddKind } from '@shared/marketplace-discover'
 import { Icon } from '@renderer/components/affect/app-shell'
+import { Button } from '@renderer/components/affect/button'
 import { Popover, PopoverContent, PopoverTrigger } from '@renderer/components/ui/popover'
 import {
   Tooltip,
@@ -110,16 +112,72 @@ export function RailAddButton({ disabled, onAdd }: { disabled: boolean; onAdd: (
   )
 }
 
+/** Visible header "Add" button for category pages and Installed; collapses to icon + tooltip on narrow panes. */
+export function MarketHeaderAddButton({
+  kind = 'auto',
+  disabled = false,
+  onClick,
+}: {
+  kind?: SmartAddKind
+  disabled?: boolean
+  onClick: () => void
+}) {
+  const { t } = useTranslation('marketplace')
+  const tooltipText =
+    kind === 'auto'
+      ? t('add.headerTooltipAll')
+      : t('add.headerTooltip', { category: t(`v5.add.kinds.${kind}`) })
+
+  return (
+    <TooltipProvider delay={180}>
+      <Tooltip>
+        <TooltipTrigger
+          render={
+            <Button
+              size="md"
+              variant="secondary"
+              className="mk4-add-btn"
+              disabled={disabled}
+              aria-label={tooltipText}
+              icon={<Icon icon={PlusSignIcon} size={14} />}
+              onClick={onClick}
+            >
+              {t('add.button')}
+            </Button>
+          }
+        />
+        <TooltipContent side="bottom" sideOffset={6}>
+          {tooltipText}
+        </TooltipContent>
+      </Tooltip>
+    </TooltipProvider>
+  )
+}
+
+function searchScopeLabel(
+  t: ReturnType<typeof useTranslation<'marketplace'>>['t'],
+  scope: DiscoverSearchKind,
+): string | null {
+  if (scope === 'all') return null
+  return scope === 'mcp' ? t('sections.mcp') : t(`page.tabs.${scope}`)
+}
+
 /** Settings-style search card inside the rail (or inside the compact search popover). */
 function RailSearchField({
   value,
   onChange,
+  searchScope = 'all',
+  searching = false,
+  onClearScope,
   inputRef,
   showShortcut = true,
   onEscapeEmpty,
 }: {
   value: string
   onChange: (next: string) => void
+  searchScope?: DiscoverSearchKind
+  searching?: boolean
+  onClearScope?: () => void
   inputRef: RefObject<HTMLInputElement | null>
   showShortcut?: boolean
   onEscapeEmpty?: () => void
@@ -127,44 +185,79 @@ function RailSearchField({
   const { t } = useTranslation('marketplace')
   const { t: tc } = useTranslation('common')
   const filled = value.trim().length > 0
+  const categoryLabel = searchScopeLabel(t, searchScope)
+  const scopedActive = Boolean(searching && categoryLabel)
+  const placeholder = categoryLabel
+    ? t('rail.searchCategoryPlaceholder', { category: categoryLabel })
+    : t('rail.searchPlaceholder')
+  const ariaLabel = categoryLabel
+    ? t('rail.searchCategoryPlaceholder', { category: categoryLabel })
+    : t('page.search')
 
   return (
-    <label className="mk4-search" data-filled={filled || undefined}>
-      <Icon icon={Search01Icon} size={15} />
-      <input
-        ref={inputRef}
-        type="search"
-        value={value}
-        placeholder={t('rail.searchPlaceholder')}
-        aria-label={t('page.search')}
-        onChange={(event) => onChange(event.target.value)}
-        onKeyDown={(event) => {
-          if (event.key !== 'Escape' || event.nativeEvent.isComposing) return
-          event.stopPropagation()
-          if (value) {
-            onChange('')
-          } else {
-            event.currentTarget.blur()
-            onEscapeEmpty?.()
-          }
-        }}
-      />
-      {value ? (
-        <button
-          type="button"
-          className="mk4-search__clear"
-          aria-label={tc('actions.clear')}
-          onClick={() => {
-            onChange('')
-            inputRef.current?.focus()
+    <div
+      className="mk4-search"
+      data-filled={filled || undefined}
+      data-scoped={scopedActive || undefined}
+    >
+      <div className="mk4-search__row" onClick={() => inputRef.current?.focus()}>
+        <Icon icon={Search01Icon} size={15} />
+        <input
+          ref={inputRef}
+          type="search"
+          value={value}
+          placeholder={placeholder}
+          aria-label={ariaLabel}
+          onChange={(event) => onChange(event.target.value)}
+          onKeyDown={(event) => {
+            if (event.key !== 'Escape' || event.nativeEvent.isComposing) return
+            event.stopPropagation()
+            if (value) {
+              onChange('')
+            } else {
+              event.currentTarget.blur()
+              onEscapeEmpty?.()
+            }
           }}
-        >
-          <Icon icon={Cancel01Icon} size={10} />
-        </button>
-      ) : (
-        showShortcut && <kbd aria-hidden="true">{formatShortcut('Mod+F')}</kbd>
+        />
+        {value ? (
+          <button
+            type="button"
+            className="mk4-search__clear"
+            aria-label={tc('actions.clear')}
+            onClick={(event) => {
+              event.stopPropagation()
+              onChange('')
+              inputRef.current?.focus()
+            }}
+          >
+            <Icon icon={Cancel01Icon} size={10} />
+          </button>
+        ) : (
+          showShortcut && <kbd aria-hidden="true">{formatShortcut('Mod+F')}</kbd>
+        )}
+      </div>
+      {scopedActive && categoryLabel && (
+        <div className="mk4-search__scope">
+          <span className="mk4-search__scope-label">
+            {t('rail.searchingInCategory', { category: categoryLabel })}
+          </span>
+          {onClearScope && (
+            <button
+              type="button"
+              className="mk4-search__scope-all"
+              aria-label={t('rail.searchAllCategoriesAria')}
+              onClick={() => {
+                onClearScope()
+                inputRef.current?.focus()
+              }}
+            >
+              {t('rail.searchAllCategories')}
+            </button>
+          )}
+        </div>
       )}
-    </label>
+    </div>
   )
 }
 
@@ -222,7 +315,9 @@ export interface MarketRailProps {
   activeTab: MarketplaceTab
   searching: boolean
   searchQuery: string
+  searchScope?: DiscoverSearchKind
   onSearchChange: (next: string) => void
+  onClearSearchScope?: () => void
   onSelectTab: (tab: MarketplaceTab) => void
   showPublishing: boolean
   disabled: boolean
@@ -245,7 +340,9 @@ export function MarketRail({
   activeTab,
   searching,
   searchQuery,
+  searchScope = 'all',
   onSearchChange,
+  onClearSearchScope,
   onSelectTab,
   showPublishing,
   disabled,
@@ -406,6 +503,11 @@ export function MarketRail({
 
   if (!overlay && mode === 'hidden') return null
 
+  const compactCategoryLabel = searchScopeLabel(t, searchScope)
+  const compactSearchLabel = compactCategoryLabel
+    ? t('rail.searchCategoryPlaceholder', { category: compactCategoryLabel })
+    : t('rail.searchPlaceholder')
+
   const railContent = (
     <nav
       className="mk4-rail"
@@ -426,7 +528,7 @@ export function MarketRail({
                         className="mk4-railbtn"
                         data-card=""
                         data-filled={searchQuery.trim().length > 0 || undefined}
-                        aria-label={t('page.search')}
+                        aria-label={compactSearchLabel}
                         aria-expanded={compactSearchOpen}
                       />
                     }
@@ -437,14 +539,17 @@ export function MarketRail({
               />
               <TooltipContent side="right" sideOffset={8}>
                 {searchQuery.trim()
-                  ? `${t('rail.searchPlaceholder')} · ${searchQuery.trim()}`
-                  : t('rail.searchPlaceholder')}
+                  ? `${compactSearchLabel} · ${searchQuery.trim()}`
+                  : compactSearchLabel}
               </TooltipContent>
             </Tooltip>
             <PopoverContent side="right" align="start" sideOffset={8} className="mk4-search-pop">
               <RailSearchField
                 value={searchQuery}
                 onChange={onSearchChange}
+                searchScope={searchScope}
+                searching={searching}
+                onClearScope={onClearSearchScope}
                 inputRef={compactSearchInputRef}
                 showShortcut={false}
                 onEscapeEmpty={() => setCompactSearchOpen(false)}
@@ -482,6 +587,9 @@ export function MarketRail({
           <RailSearchField
             value={searchQuery}
             onChange={onSearchChange}
+            searchScope={searchScope}
+            searching={searching}
+            onClearScope={onClearSearchScope}
             inputRef={searchInputRef}
             showShortcut={!overlay}
             onEscapeEmpty={onCloseOverlay}

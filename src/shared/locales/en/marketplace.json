@@ -22,6 +22,8 @@
   },
   "add": {
     "button": "Add",
+    "headerTooltip": "Add to {{category}}",
+    "headerTooltipAll": "Add from GitHub, folder, or MCP",
     "heading": "Add your own",
     "mcp": "An MCP server…",
     "mcpLine": "A command to run, or a URL",
@@ -99,9 +101,17 @@
   },
   "search": {
     "noneTitle": "Nothing found for “{{query}}”",
+    "noneInCategoryOtherHave": "No {{kind}} matched “{{query}}”. Showing results from other categories.",
+    "viewAllResults": "Show all",
     "searchedRegistry": "Searched the Marketplace and the MCP Registry.",
     "searchedShort": "Searched the Marketplace only. The MCP Registry takes at least 3 characters.",
     "searchedFailed": "Searched the Marketplace only. The MCP Registry did not answer.",
+    "localSearchedAll": "Kettu’s catalog is off in Local mode. Searched your installed items, GitHub Skills, and the MCP Registry.",
+    "localSearchedMcp": "Kettu’s catalog is off in Local mode. Searched your installed servers and the MCP Registry.",
+    "localSearchedShort": "Kettu’s catalog is off in Local mode. Enter at least 3 characters to also search the MCP Registry.",
+    "localSearchedFailed": "Kettu’s catalog is off in Local mode, and the MCP Registry did not answer.",
+    "localSearchedSkills": "Kettu’s catalog is off in Local mode. Searched your installed Skills and GitHub repositories.",
+    "localSearchedInstalledOnly": "Kettu’s catalog is off in Local mode. Searched items installed on this computer only.",
     "noneLoadedYetTitle": "None in loaded results yet",
     "noneLoadedYet": "No {{kind}} matched “{{query}}” in the results loaded so far. Load more to check the rest.",
     "noneLoadedYetAll": "No items matched “{{query}}” in the results loaded so far. Load more to check the rest.",
@@ -117,6 +127,9 @@
     "resultsTitle": "Results for “{{query}}”",
     "resultsSubtitle": "{{total}} across the Marketplace",
     "resultsSubtitleWithInstalled": "{{total}} across the Marketplace · {{installed}} already installed",
+    "scopedSubtitle": "{{total}} in {{kind}}",
+    "scopedSubtitleWithInstalled": "{{total}} in {{kind}} · {{installed}} already installed",
+    "scopedOtherCategoriesSubtitle": "None in {{kind}} · {{total}} in other categories",
     "installedOnlySubtitle": "{{installed}} already installed",
     "installedHeading": "Installed"
   },
@@ -410,6 +423,7 @@
     "showMore": "Show {{count}} more",
     "sort": {
       "popular": "Popular",
+      "recent": "Recently updated",
       "official": "Official first",
       "az": "A–Z"
     },
@@ -4940,6 +4954,10 @@
   "rail": {
     "updates": "Updates",
     "searchPlaceholder": "Search",
+    "searchCategoryPlaceholder": "Search {{category}}",
+    "searchingInCategory": "Searching {{category}}",
+    "searchAllCategories": "All",
+    "searchAllCategoriesAria": "Search all categories",
     "openSections": "Show Marketplace sections",
     "closeSections": "Close Marketplace sections",
     "discoverSubtitle": "Install once, and every agent on this computer can use it.",
@@ -5514,6 +5532,17 @@
     "add": {
       "title": "Add",
       "subtitle": "Bring something in from outside; Kettu works out what it is.",
+      "subtitleForKind": "Adding to {{kind}} · Kettu still recognizes any package automatically.",
+      "kindLabel": "Category",
+      "kinds": {
+        "auto": "Auto",
+        "plugins": "Plugins",
+        "skills": "Skills",
+        "mcp": "MCP servers",
+        "workflow": "Workflows",
+        "themes": "Themes",
+        "avatars": "Avatar packs"
+      },
       "tabGithub": "GitHub",
       "tabLocal": "Folder or file",
       "tabMcp": "MCP server",

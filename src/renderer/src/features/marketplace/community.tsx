@@ -373,7 +373,7 @@ function PreviewInstall({ listing }: { listing: MarketListing }) {
   return (
     <Tooltip>
       <TooltipTrigger render={<span tabIndex={0} />}>
-        <Button disabled>
+        <Button size="lg" variant="primary" className="mx-hero-cta" disabled>
           {listing.kind === 'workflow'
             ? t('get.verb.installAndApprove')
             : listing.kind === 'theme'
@@ -1395,8 +1395,9 @@ function Actions({
       </>
     ) : (
       <Button
-        size="md"
+        size="lg"
         variant="primary"
+        className="mx-hero-cta"
         disabled={offline}
         loading={skillBusy}
         onClick={() => !skillBusy && void getSkill(scope, listingSkillGet(listing))}
@@ -1409,8 +1410,9 @@ function Actions({
   if (listing.kind === 'workflow') {
     return (
       <Button
-        size="md"
+        size="lg"
         variant="primary"
+        className="mx-hero-cta"
         disabled={offline}
         loading={busy}
         onClick={() =>
@@ -1441,8 +1443,9 @@ function Actions({
     return (
       <>
         <Button
-          size="md"
+          size="lg"
           variant="primary"
+          className="mx-hero-cta"
           disabled={offline}
           loading={mcpBusy}
           onClick={() => {
@@ -1501,7 +1504,14 @@ function UpdateButton({
 }) {
   const { t } = useTranslation('marketplace')
   return (
-    <Button loading={busy} disabled={disabled} onClick={() => !busy && onClick()}>
+    <Button
+      size="lg"
+      variant="primary"
+      className="mx-hero-cta"
+      loading={busy}
+      disabled={disabled}
+      onClick={() => !busy && onClick()}
+    >
       {busy ? t('community.updating') : t('community.update', { version })}
     </Button>
   )
