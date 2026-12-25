@@ -29,11 +29,13 @@ import type { GitStatus, RepositorySummary } from '@shared/git'
 import { harnessOf } from '@shared/agents'
 import { resolveBotHomeHost } from '@shared/new-session-targets'
 import {
+  encodeProviderModelChoice,
   providerEffortOptionId,
   resolveAgentDefaultProviderView,
   resolveProviderEffortOption,
   supportsModelProviders,
 } from '@shared/agent-providers'
+import { rememberedEffortForModel, supportedRememberedEffort } from '@shared/effort'
 import {
   captureTaskPermissionFromConfig,
   CODEX_COLLABORATION_OPTION_ID,
@@ -1184,7 +1186,7 @@ function DraftComposer({
       effortOptId && typeof activePicks?.[effortOptId] === 'string'
         ? (activePicks[effortOptId] as string)
         : undefined
-    return resolveProviderEffortOption({
+    const resolved = resolveProviderEffortOption({
       harnessId,
       providerView: displayProvider,
       providerRecord,
@@ -1192,7 +1194,26 @@ function DraftComposer({
       fallbackOption: rawEffort,
       pickedValue: picked,
     })
-  }, [agentId, displayProvider, rawEffort, hostProviders, activePicks, cachedEntry?.levels])
+    if (resolved && displayProvider && picked === undefined) {
+      const saved = rememberedEffortForModel(
+        cachedEntry?.rememberedEfforts,
+        encodeProviderModelChoice(displayProvider.providerId, displayProvider.model),
+      )
+      const restored = supportedRememberedEffort(resolved, saved)
+      if (restored !== null && restored !== resolved.value) {
+        return { ...resolved, value: restored }
+      }
+    }
+    return resolved
+  }, [
+    agentId,
+    displayProvider,
+    rawEffort,
+    hostProviders,
+    activePicks,
+    cachedEntry?.levels,
+    cachedEntry?.rememberedEfforts,
+  ])
   // 供 Workflow 执行蓝图实时展示当前所选 Agent、Model 与思考力度（所见即所得）。
   const sessionPick = useMemo<StepPick | null>(() => {
     if (!agentId) return null
@@ -2086,11 +2107,11 @@ function DraftComposer({
     modelOptionId,
     pendingOptions,
   }: UnifiedModelPick): void => {
-    for (const [optId, optVal] of Object.entries(pendingOptions)) {
-      setOption(hostId, nextAgentId, optId, optVal)
-    }
     if (modelOptionId && modelValue !== null) {
       setOption(hostId, nextAgentId, modelOptionId, modelValue)
+    }
+    for (const [optId, optVal] of Object.entries(pendingOptions)) {
+      setOption(hostId, nextAgentId, optId, optVal)
     }
     if (nextAgentId !== agentId) {
       choose(nextAgentId)
