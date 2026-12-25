@@ -16,6 +16,7 @@ import {
   ArrowUpRight01Icon,
   Calendar03Icon,
   Copy01Icon,
+  Edit02Icon,
   MoreHorizontalIcon,
   PauseIcon,
   PlayIcon,
@@ -251,6 +252,7 @@ function RoutineBody({ routine }: { routine: RoutineView }) {
   const [initialEditingPrompt] = useState(() => saver.getState().prompt.draft !== null)
   const { name, prompt } = displayedRoutineFields(draftState, routine)
   const error = activeRoutineEditingError(draftState) ?? pageError
+  const nameField = useRef<HTMLInputElement>(null)
   const nameCancelled = useRef(false)
 
   // Keep external editingDrafts reconciled with live saved routine fields when the host updates.
@@ -381,27 +383,48 @@ function RoutineBody({ routine }: { routine: RoutineView }) {
         <>
           <span inert={away} className={cn('k-routine__title', away && 'opacity-50')}>
             <RoutineMark agent={routine.agentId} hostId={hostId} />
-            <input
-              className="k-routine__name"
-              value={name}
-              maxLength={ROUTINE_NAME_CHARS}
-              aria-label={t('routine.name')}
-              title={t('routine.rename')}
-              autoComplete="off"
-              spellCheck={false}
-              onChange={(event) => saver.edit('name', event.target.value)}
-              onBlur={saveName}
-              onKeyDown={(event) => {
-                if (event.key === 'Enter' && !event.nativeEvent.isComposing) {
-                  event.preventDefault()
-                  event.currentTarget.blur()
-                } else if (event.key === 'Escape' && !event.nativeEvent.isComposing) {
-                  event.preventDefault()
-                  nameCancelled.current = true
-                  event.currentTarget.blur()
-                }
-              }}
-            />
+            <span className="k-routine__name-wrap">
+              <input
+                ref={nameField}
+                className="k-routine__name"
+                value={name}
+                maxLength={ROUTINE_NAME_CHARS}
+                aria-label={t('routine.name')}
+                title={t('routine.rename')}
+                autoComplete="off"
+                spellCheck={false}
+                onChange={(event) => saver.edit('name', event.target.value)}
+                onBlur={saveName}
+                onKeyDown={(event) => {
+                  if (event.nativeEvent.isComposing || event.keyCode === 229) return
+                  if (event.key === 'Enter') {
+                    event.preventDefault()
+                    event.currentTarget.blur()
+                  } else if (event.key === 'Escape') {
+                    event.preventDefault()
+                    nameCancelled.current = true
+                    event.currentTarget.blur()
+                  }
+                }}
+              />
+              <button
+                type="button"
+                className="k-routine__rename"
+                aria-label={t('routine.rename')}
+                title={t('routine.rename')}
+                onMouseDown={(event) => {
+                  if (document.activeElement === nameField.current) event.preventDefault()
+                }}
+                onClick={() => {
+                  const input = nameField.current
+                  if (!input) return
+                  input.focus()
+                  input.select()
+                }}
+              >
+                <Icon icon={Edit02Icon} size={13} />
+              </button>
+            </span>
           </span>
           <span
             className="k-routine__state"
@@ -932,20 +955,47 @@ function NewRoutineForm({
         <>
           <span className="k-routine__title">
             <RoutineMark agent={agentId} hostId={hostId} />
-            <input
-              ref={nameField}
-              className="k-routine__name"
-              value={name}
-              maxLength={ROUTINE_NAME_CHARS}
-              placeholder={t('routine.untitled')}
-              aria-label={t('routine.name')}
-              autoComplete="off"
-              spellCheck={false}
-              onChange={(event) => {
-                markDirty()
-                setName(event.target.value)
-              }}
-            />
+            <span className="k-routine__name-wrap">
+              <input
+                ref={nameField}
+                className="k-routine__name"
+                value={name}
+                maxLength={ROUTINE_NAME_CHARS}
+                placeholder={t('routine.untitled')}
+                aria-label={t('routine.name')}
+                title={t('routine.rename')}
+                autoComplete="off"
+                spellCheck={false}
+                onChange={(event) => {
+                  markDirty()
+                  setName(event.target.value)
+                }}
+                onKeyDown={(event) => {
+                  if (event.nativeEvent.isComposing || event.keyCode === 229) return
+                  if (event.key === 'Enter' || event.key === 'Escape') {
+                    event.preventDefault()
+                    event.currentTarget.blur()
+                  }
+                }}
+              />
+              <button
+                type="button"
+                className="k-routine__rename"
+                aria-label={t('routine.rename')}
+                title={t('routine.rename')}
+                onMouseDown={(event) => {
+                  if (document.activeElement === nameField.current) event.preventDefault()
+                }}
+                onClick={() => {
+                  const input = nameField.current
+                  if (!input) return
+                  input.focus()
+                  input.select()
+                }}
+              >
+                <Icon icon={Edit02Icon} size={13} />
+              </button>
+            </span>
           </span>
           <span className="k-routine__state">
             <span>{t('routine.notSaved')}</span>

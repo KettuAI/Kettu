@@ -3,9 +3,13 @@ import { DEFAULT_SCHEDULE, isOutdatedRoutine, revisedAt, type Schedule } from '@
 import { nextRuns } from '@shared/schedule'
 import {
   acceptRemoteSchedule,
-  blurScheduleEveryFromText,
+  cancelScheduleClockText,
   chooseScheduleSegment,
+  commitScheduleClockText,
+  committedScheduleClock,
   createScheduleEditorState,
+  displayedScheduleClock,
+  editScheduleClockText,
   editorEditTimeZone,
   editorNow,
   isScheduleEditorDirty,
@@ -13,7 +17,6 @@ import {
   schedulesEqual,
   setScheduleCronExpression,
   setScheduleDate,
-  setScheduleEveryFromText,
   setScheduleEveryMinutes,
   setScheduleTime,
   syncExternalSchedule,
@@ -450,7 +453,7 @@ describe('routine schedule editor: remote sync and conflict handling (#7146)', (
     ).toBe(afterEcho2)
   })
 
-  it('defers remote sync while typing an incomplete Every counted-from time and adopts it on blur', () => {
+  it('defers remote sync while editing or showing an invalid clock and adopts it on cancel', () => {
     const initial: Schedule = { kind: 'every', minutes: 60, from: NOW }
     let state = createScheduleEditorState({
       schedule: initial,
@@ -461,7 +464,7 @@ describe('routine schedule editor: remote sync and conflict handling (#7146)', (
     })
 
     // User starts typing an incomplete clock value.
-    const typing = setScheduleEveryFromText(state, '14:', {
+    const typing = editScheduleClockText(state, '14:', {
       saved: initial,
       hostTimeZone: TZ,
       liveNow: NOW,
@@ -478,11 +481,24 @@ describe('routine schedule editor: remote sync and conflict handling (#7146)', (
       hostTimeZone: TZ,
       systemZone: TZ,
     })
-    expect(state.fromText).toBe('14:')
+    expect(state.clockText).toBe('14:')
     expect(state.remoteConflict).toEqual(remote)
 
-    // Blurring discards the incomplete text and adopts the pending remote schedule.
-    state = blurScheduleEveryFromText(state, {
+    // Blurring an invalid clock keeps the user's text with an error instead of silently reverting.
+    const blurred = commitScheduleClockText(state, '14:', {
+      saved: remote,
+      hostTimeZone: TZ,
+      liveNow: NOW,
+      systemZone: TZ,
+    })
+    state = blurred.state
+    expect(blurred.problem).toEqual({ reason: 'format', field: 'time', detail: 'use HH:mm' })
+    expect(blurred.emitSchedule).toBeNull()
+    expect(state.clockText).toBe('14:')
+    expect(state.clockInvalid).toBe(true)
+
+    // Cancelling (Escape) discards the invalid text and adopts the pending remote schedule.
+    state = cancelScheduleClockText(state, {
       saved: remote,
       hostTimeZone: TZ,
       systemZone: TZ,
@@ -490,7 +506,8 @@ describe('routine schedule editor: remote sync and conflict handling (#7146)', (
     expect(state.draft).toEqual(remote)
     expect(state.days).toEqual([5])
     expect(state.time).toBe('14:30')
-    expect(state.fromText).toBeNull()
+    expect(state.clockText).toBeNull()
+    expect(state.clockInvalid).toBe(false)
     expect(state.remoteConflict).toBeNull()
   })
 })
@@ -833,19 +850,108 @@ describe('routine schedule editor: retyping the counted-from time (#8761)', () =
     const context = { saved, liveNow: now }
     let state = createScheduleEditorState({ schedule: saved, saved, clockNow: now })
 
-    const cleared = setScheduleEveryFromText(state, '', context)
-    const retyped = setScheduleEveryFromText(cleared.state, '14:30', context)
+    const cleared = editScheduleClockText(state, '', context)
+    const retyped = commitScheduleClockText(cleared.state, '1430', context)
     expect(retyped.state.draft).toEqual(saved)
     expect(retyped.emitSchedule).toBeNull()
+    expect(displayedScheduleClock(retyped.state, now)).toBe('14:30')
 
-    // Typing over the time passes through 01:30, which is saved and echoed back on the way.
-    const partial = setScheduleEveryFromText(state, '01:30', context)
+    // Changing to another time moves start to today; typing the original time again restores it.
+    const moved = commitScheduleClockText(state, '1:30', context)
     const today = new Date(2026, 11, 22, 1, 30).getTime()
-    expect(partial.emitSchedule).toEqual({ kind: 'every', minutes: 50, from: today })
-    state = syncExternalSchedule(partial.state, partial.emitSchedule!, context)
-    const finished = setScheduleEveryFromText(state, '14:30', context)
-    expect(finished.emitSchedule).toEqual(saved)
-    expect(nextRuns(finished.state.draft, now)).toEqual(nextRuns(saved, now))
+    expect(moved.emitSchedule).toEqual({ kind: 'every', minutes: 50, from: today })
+    state = syncExternalSchedule(moved.state, moved.emitSchedule!, context)
+    expect(displayedScheduleClock(state, now)).toBe('01:30')
+
+    const editingBack = editScheduleClockText(state, '14:30', context)
+    const finished = commitScheduleClockText(editingBack.state, '14:30', context)
+    expect(finished.emitSchedule).toEqual({
+      kind: 'every',
+      minutes: 50,
+      from: new Date(2026, 11, 22, 14, 30).getTime(),
+    })
+  })
+})
+
+describe('routine schedule editor: direct clock text validation (#10576)', () => {
+  const TZ = 'Asia/Shanghai'
+  const NOW = Date.parse('2026-12-21T07:00:00+08:00')
+
+  it('normalizes 8:00, 08:00, and 0800 on commit across daily, weekly, once, and every', () => {
+    const daily: Schedule = {
+      kind: 'weekly',
+      days: [0, 1, 2, 3, 4, 5, 6],
+      time: '09:00',
+      timeZone: TZ,
+    }
+    const ctx = { saved: daily, hostTimeZone: TZ, liveNow: NOW, systemZone: TZ }
+    let state = createScheduleEditorState({
+      schedule: daily,
+      saved: daily,
+      hostTimeZone: TZ,
+      clockNow: NOW,
+      systemZone: TZ,
+    })
+
+    // Typing does not prematurely mark invalid or save.
+    const typing = editScheduleClockText(state, '8:0', ctx)
+    expect(typing.problem).toBeNull()
+    expect(typing.emitSchedule).toBeNull()
+    expect(displayedScheduleClock(typing.state, NOW)).toBe('8:0')
+
+    // Committing '8:00' normalizes to '08:00' and emits.
+    const committed = commitScheduleClockText(typing.state, '8:00', ctx)
+    expect(committed.problem).toBeNull()
+    expect(displayedScheduleClock(committed.state, NOW)).toBe('08:00')
+    expect(committed.emitSchedule).toEqual({ ...daily, time: '08:00' })
+
+    // Committing '0800' in Once normalizes to '08:00'.
+    state = chooseScheduleSegment(committed.state, 'once', ctx).state
+    const onceCommitted = commitScheduleClockText(state, '0800', ctx)
+    expect(onceCommitted.problem).toBeNull()
+    expect(onceCommitted.emitSchedule).toEqual({
+      kind: 'once',
+      at: '2026-12-21T08:00',
+      timeZone: TZ,
+    })
+  })
+
+  it('keeps invalid typed text without silently changing or saving it, and recovers when fixed', () => {
+    const weekly: Schedule = { kind: 'weekly', days: [1, 2, 3, 4, 5], time: '09:00', timeZone: TZ }
+    const ctx = { saved: weekly, hostTimeZone: TZ, liveNow: NOW, systemZone: TZ }
+    let state = createScheduleEditorState({
+      schedule: weekly,
+      saved: weekly,
+      hostTimeZone: TZ,
+      clockNow: NOW,
+      systemZone: TZ,
+    })
+
+    for (const bad of ['800', '24:00', '8:60', '']) {
+      const invalid = commitScheduleClockText(state, bad, ctx)
+      expect(invalid.problem).toEqual({ reason: 'format', field: 'time', detail: 'use HH:mm' })
+      expect(invalid.emitSchedule).toBeNull()
+      expect(displayedScheduleClock(invalid.state, NOW)).toBe(bad)
+      expect(committedScheduleClock(invalid.state, NOW)).toBe('09:00')
+      expect(invalid.state.draft).toEqual(weekly)
+      state = invalid.state
+    }
+
+    // Toggling a weekday while clock is invalid must not emit an unvalidated schedule.
+    const toggled = toggleScheduleWeekday(state, 6, ctx)!
+    expect(toggled.problem).toEqual({ reason: 'format', field: 'time', detail: 'use HH:mm' })
+    expect(toggled.emitSchedule).toBeNull()
+
+    // Fixing to a valid time clears the error and commits with the updated weekdays.
+    const fixed = commitScheduleClockText(toggled.state, ' 8：15 ', ctx)
+    expect(fixed.problem).toBeNull()
+    expect(displayedScheduleClock(fixed.state, NOW)).toBe('08:15')
+    expect(fixed.emitSchedule).toEqual({
+      kind: 'weekly',
+      days: [1, 2, 3, 4, 5, 6],
+      time: '08:15',
+      timeZone: TZ,
+    })
   })
 })
 

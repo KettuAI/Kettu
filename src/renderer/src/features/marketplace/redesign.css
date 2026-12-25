@@ -3902,9 +3902,41 @@
   flex-direction: column;
   gap: 14px;
 }
+.mx-smart-kinds {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.mx-smart-kind {
+  height: calc(26px * var(--ui-scale));
+  padding: 0 10px;
+  border-radius: 999px;
+  border: 1px solid var(--hairline);
+  background: var(--bg-app);
+  color: var(--muted);
+  font: 500 calc(12px * var(--ui-scale)) / 1 var(--font-sans);
+  cursor: pointer;
+  transition:
+    background var(--duration-xs) ease,
+    border-color var(--duration-xs) ease,
+    color var(--duration-xs) ease;
+}
+.mx-smart-kind:hover {
+  background: var(--chip);
+  color: var(--ink);
+}
+.mx-smart-kind[aria-pressed='true'] {
+  border-color: var(--accent);
+  background: color-mix(in srgb, var(--accent) 11%, transparent);
+  color: var(--accent);
+}
+.mx-smart-kind:focus-visible {
+  outline: 2px solid var(--focus);
+  outline-offset: 1px;
+}
 .mx-smart-tabs {
   display: grid;
-  grid-template-columns: repeat(4, minmax(0, 1fr));
+  grid-template-columns: repeat(3, minmax(0, 1fr));
   gap: 6px;
 }
 .mx-source-tab {

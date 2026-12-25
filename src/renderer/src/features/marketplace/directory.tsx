@@ -7,6 +7,14 @@ import type { SkillRepository } from '@shared/marketplace'
 import { ArrowLeft01Icon, ArrowRight01Icon, RefreshIcon } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
 import type { PublishableKind } from '@shared/market-publish'
+import {
+  communitySortFor,
+  type CatalogSort,
+  type DiscoverSearchKind,
+  type SmartAddKind,
+  type SmartAddTab,
+  type SortableMarketCategory,
+} from '@shared/marketplace-discover'
 import { EmptyState, Icon } from '@renderer/components/affect/app-shell'
 import { Button } from '@renderer/components/affect/button'
 import {
@@ -36,7 +44,6 @@ import {
   buildSearchBuckets,
   buildThemesGalleryModel,
   searchFailedEmpty,
-  type CatalogSort,
   type DiscoverKind,
   type DiscoverSectionModel,
   type DiscoverSources,
@@ -55,7 +62,8 @@ import {
   SortDropdown,
   WorkflowsKindPage,
 } from './discover-views'
-import { MarketPageHead, MarketRailToggleButton } from './market-rail'
+import { MarketHeaderAddButton, MarketPageHead, MarketRailToggleButton } from './market-rail'
+import { useCategorySort, useCategorySortPrefs } from './market-sort-prefs'
 import { useNativePluginsStore } from './native-plugin-hooks'
 import { notifyMarketUpdateCheckCompleted } from './needs-inbox-store'
 import { InstalledView, YourListingsPage } from './lazy-views'
@@ -81,24 +89,36 @@ const tabToPublishKind = (tab: MarketplaceTab): PublishableKind | null =>
             ? 'theme'
             : null
 
-function communityScopeFor(tab: MarketplaceTab, query: string): CommunityScope {
+function communityScopeFor(
+  tab: MarketplaceTab,
+  query: string,
+  sortPrefs?: Readonly<Record<SortableMarketCategory, CatalogSort>>,
+): CommunityScope {
   const kind = tabToPublishKind(tab)
   const q = query.slice(0, SEARCH_MAX)
-  // Search always loads the unified community scope so kind filters show true counts across all kinds.
+  // Search loads the unified community scope so kind chips show counts across all categories.
   if (q) return { q }
-  return kind ? { kind } : {}
+  if (!kind) return {}
+  const sort = sortPrefs ? communitySortFor(sortPrefs[tab as SortableMarketCategory]) : undefined
+  return sort ? { kind, sort } : { kind }
 }
 
 export function Directory({
   tab,
   subtab,
   forceSearch = false,
+  searchKind = 'all',
+  onSearchKindChange,
+  onOpenAdd,
   onOpenAddGithub,
   onOpenImport,
 }: {
   tab: MarketplaceTab
   subtab: MarketplaceInstalledTab
   forceSearch?: boolean
+  searchKind?: DiscoverSearchKind
+  onSearchKindChange?: (next: DiscoverSearchKind) => void
+  onOpenAdd?: (options?: { kind?: SmartAddKind; tab?: SmartAddTab }) => void
   onOpenAddGithub: () => void
   onOpenImport?: (targetHostId?: string | null) => void
 }) {
@@ -170,10 +190,21 @@ export function Directory({
   const accountState = useAccountStore((s) => s.status?.state ?? null)
   const cloudOff = useCloudOffHere()
   const catalogOff = useMarketplaceCatalogOffHere()
+  const sortPrefs = useCategorySortPrefs()
 
-  const communityKey = !isInstalledView
-    ? communityScopeKey(communityScopeFor(isSearching ? 'all' : tab, activeSearchQuery))
+  const effectiveSearchKind: DiscoverSearchKind = isSearching ? searchKind : 'all'
+  const primaryCommunityScope = !isInstalledView
+    ? communityScopeFor(isSearching ? 'all' : tab, activeSearchQuery, sortPrefs)
     : null
+  const communityKey = primaryCommunityScope ? communityScopeKey(primaryCommunityScope) : null
+  const scopedSearchPublishKind =
+    isSearching && effectiveSearchKind !== 'all' ? tabToPublishKind(effectiveSearchKind) : null
+  const scopedSearchScope: CommunityScope | null =
+    isSearching && activeSearchQuery && scopedSearchPublishKind
+      ? { kind: scopedSearchPublishKind, q: activeSearchQuery.slice(0, SEARCH_MAX) }
+      : null
+  const scopedCommunityKey = scopedSearchScope ? communityScopeKey(scopedSearchScope) : null
+
   useEffect(() => {
     const store = useMarketplaceStore.getState()
     if (!activeSearchQuery) store.clearCommunitySearch()
@@ -183,12 +214,15 @@ export function Directory({
       }
       return
     }
-    if (communityKey !== null) {
-      store.ensureCommunity(communityScopeFor(isSearching ? 'all' : tab, activeSearchQuery))
+    if (primaryCommunityScope !== null) {
+      store.ensureCommunity(primaryCommunityScope)
     }
-    // communityKey tracks tab and activeSearchQuery together.
+    if (scopedSearchScope !== null) {
+      store.ensureCommunity(scopedSearchScope)
+    }
+    // communityKey & scopedCommunityKey encode tab, sort, searchKind and activeSearchQuery together.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [communityKey, catalogOff, useMarketplaceStore])
+  }, [communityKey, scopedCommunityKey, catalogOff, useMarketplaceStore])
 
   const prevCatalogOff = useRef(catalogOff)
   useEffect(() => {
@@ -205,11 +239,11 @@ export function Directory({
       useMarketplaceStore.setState({ communityPages: {} })
       void store.loadCommunity({}, true)
       void store.loadFeatured(true)
-      if (communityKey !== null && communityKey !== communityScopeKey({})) {
-        void store.loadCommunity(
-          communityScopeFor(isSearching ? 'all' : tab, activeSearchQuery),
-          true,
-        )
+      if (primaryCommunityScope !== null && communityKey !== communityScopeKey({})) {
+        void store.loadCommunity(primaryCommunityScope, true)
+      }
+      if (scopedSearchScope !== null) {
+        void store.loadCommunity(scopedSearchScope, true)
       }
       if (tab === 'themes') {
         void store.loadCommunity({ kind: 'avatar-pack' }, true)
@@ -226,11 +260,11 @@ export function Directory({
     if (stale) {
       useMarketplaceStore.setState({ communityPages: {} })
       void store.loadCommunity({}, true)
-      if (communityKey !== null && communityKey !== communityScopeKey({})) {
-        void store.loadCommunity(
-          communityScopeFor(isSearching ? 'all' : tab, activeSearchQuery),
-          true,
-        )
+      if (primaryCommunityScope !== null && communityKey !== communityScopeKey({})) {
+        void store.loadCommunity(primaryCommunityScope, true)
+      }
+      if (scopedSearchScope !== null) {
+        void store.loadCommunity(scopedSearchScope, true)
       }
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -240,9 +274,15 @@ export function Directory({
   const searchBuckets = useMemo(
     () =>
       isSearching
-        ? buildSearchBuckets(discoverSources, activeSearchQuery, registry, i18n.language)
+        ? buildSearchBuckets(
+            discoverSources,
+            activeSearchQuery,
+            registry,
+            i18n.language,
+            effectiveSearchKind,
+          )
         : null,
-    [isSearching, discoverSources, activeSearchQuery, registry, i18n.language],
+    [isSearching, discoverSources, activeSearchQuery, registry, i18n.language, effectiveSearchKind],
   )
   const installedMatches = useInstalledSearchMatches(isSearching ? activeSearchQuery : '')
 
@@ -280,6 +320,7 @@ export function Directory({
               query=""
               subtab={subtab}
               onSubtabChange={(next) => setMarketplaceSubtab(next)}
+              onOpenAdd={onOpenAdd}
               onOpenImport={onOpenImport ?? (() => {})}
               checkingUpdates={checkingUpdates}
               latestCheckedAt={latestCheckedAt}
@@ -294,10 +335,14 @@ export function Directory({
             registry={registry}
             src={discoverSources}
             searchBuckets={searchBuckets}
+            searchKind={effectiveSearchKind}
+            onSearchKindChange={onSearchKindChange}
             installedMatches={installedMatches}
             expandedSectionId={expandedSectionId}
             onExpandSection={onExpandSection}
+            onOpenAdd={onOpenAdd}
             onOpenAddGithub={onOpenAddGithub}
+            sortPrefs={sortPrefs}
           />
         )}
       </MarketAway>
@@ -308,15 +353,19 @@ export function Directory({
 function AppearanceKindPage({
   src,
   communityAvatarPacks,
+  onOpenAdd,
 }: {
   src: DiscoverSources
   communityAvatarPacks: DiscoverSources['communityPages'][string]['items']
+  onOpenAdd?: (options?: { kind?: SmartAddKind; tab?: SmartAddTab }) => void
 }) {
   const { t, i18n } = useTranslation('marketplace')
   const scope = useHostScope()
+  const offline = useHostAway(scope.hostId) !== null
   const [filter, setFilter] = useListMemory<AppearanceFilter>('themes.filter', 'all')
-  const [sort, setSort] = useListMemory<CatalogSort>('themes.sort', 'popular')
+  const [sort, setSort] = useCategorySort('themes')
   const [mode, setMode] = useListMemory<ThemeModeFilter>('themes.mode', 'all')
+  const addKind: SmartAddKind = filter === 'avatars' ? 'avatars' : 'themes'
 
   const themesSummary = useMemo(() => {
     const model = buildThemesGalleryModel(
@@ -332,7 +381,18 @@ function AppearanceKindPage({
       <MarketPageHead
         title={t('page.tabs.themes')}
         subtitle={t('kindIntro.themes')}
-        end={filter !== 'avatars' ? <SortDropdown sort={sort} onChange={setSort} /> : undefined}
+        end={
+          <>
+            {filter !== 'avatars' && <SortDropdown sort={sort} onChange={setSort} />}
+            {onOpenAdd && (
+              <MarketHeaderAddButton
+                kind={addKind}
+                disabled={offline}
+                onClick={() => onOpenAdd({ kind: addKind })}
+              />
+            )}
+          </>
+        }
       />
       <AppearanceDiscoverView
         filter={filter}
@@ -360,20 +420,28 @@ function DiscoverBody({
   registry,
   src,
   searchBuckets,
+  searchKind,
+  onSearchKindChange,
   installedMatches,
   expandedSectionId,
   onExpandSection,
+  onOpenAdd,
   onOpenAddGithub,
+  sortPrefs,
 }: {
   kind: DiscoverKind
   query: string
   registry: string | null
   src: DiscoverSources
   searchBuckets: SearchBuckets | null
+  searchKind: DiscoverSearchKind
+  onSearchKindChange?: (next: DiscoverSearchKind) => void
   installedMatches: InstalledSearchMatches
   expandedSectionId: string | null
   onExpandSection: (id: string | null) => void
+  onOpenAdd?: (options?: { kind?: SmartAddKind; tab?: SmartAddTab }) => void
   onOpenAddGithub: () => void
+  sortPrefs: Readonly<Record<SortableMarketCategory, CatalogSort>>
 }) {
   const { t, i18n } = useTranslation('marketplace')
   const locale = i18n.language
@@ -408,7 +476,11 @@ function DiscoverBody({
         kind={kind}
         registry={registry}
         query={query}
-        communityScope={searchBuckets?.communityScope ?? undefined}
+        communityScope={
+          isSearching
+            ? (searchBuckets?.scopedCommunityScope ?? searchBuckets?.communityScope ?? undefined)
+            : communityScopeFor(kind, query, sortPrefs)
+        }
         searchFailed={
           searchBuckets !== null && searchFailedEmpty(searchBuckets, installedMatches.total)
         }
@@ -419,19 +491,25 @@ function DiscoverBody({
         <DiscoverSearchView
           query={query}
           buckets={searchBuckets}
+          searchKind={searchKind}
+          onSearchKindChange={onSearchKindChange}
           installedMatches={installedMatches}
           onOpenAddGithub={onOpenAddGithub}
         />
       ) : kind === 'skills' ? (
-        <SkillsKindPage src={src} />
+        <SkillsKindPage src={src} onOpenAdd={onOpenAdd} />
       ) : kind === 'mcp' ? (
-        <McpKindPage src={src} />
+        <McpKindPage src={src} onOpenAdd={onOpenAdd} />
       ) : kind === 'plugins' ? (
-        <PluginsKindPage src={src} />
+        <PluginsKindPage src={src} onOpenAdd={onOpenAdd} />
       ) : kind === 'workflow' ? (
-        <WorkflowsKindPage src={src} />
+        <WorkflowsKindPage src={src} onOpenAdd={onOpenAdd} />
       ) : kind === 'themes' ? (
-        <AppearanceKindPage src={src} communityAvatarPacks={communityAvatarPacks} />
+        <AppearanceKindPage
+          src={src}
+          communityAvatarPacks={communityAvatarPacks}
+          onOpenAdd={onOpenAdd}
+        />
       ) : expandedSection ? (
         <section className="mx-dsec">
           <div className="mx-crumb-row">

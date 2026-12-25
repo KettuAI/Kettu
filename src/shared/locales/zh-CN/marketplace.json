@@ -22,6 +22,8 @@
   },
   "add": {
     "button": "添加",
+    "headerTooltip": "添加{{category}}",
+    "headerTooltipAll": "添加（GitHub、本地文件或 MCP）",
     "heading": "自己添加",
     "mcp": "MCP 服务器…",
     "mcpLine": "要运行的命令，或一个 URL",
@@ -97,9 +99,17 @@
   },
   "search": {
     "noneTitle": "没有找到“{{query}}”",
+    "noneInCategoryOtherHave": "「{{kind}}」中没有找到“{{query}}”，以下为其他分类的结果。",
+    "viewAllResults": "查看全部",
     "searchedRegistry": "已搜索市场和 MCP Registry。",
     "searchedShort": "只搜索了市场，输入至少 3 个字符才会搜索 MCP Registry。",
     "searchedFailed": "只搜索了市场，MCP Registry 没有响应。",
+    "localSearchedAll": "本地模式下已关闭 Kettu 目录，仅搜索了已安装项目、GitHub 技能和 MCP Registry。",
+    "localSearchedMcp": "本地模式下已关闭 Kettu 目录，仅搜索了已安装的服务器和 MCP Registry。",
+    "localSearchedShort": "本地模式下已关闭 Kettu 目录，输入至少 3 个字符才会同时搜索 MCP Registry。",
+    "localSearchedFailed": "本地模式下已关闭 Kettu 目录，且 MCP Registry 没有响应。",
+    "localSearchedSkills": "本地模式下已关闭 Kettu 目录，仅搜索了已安装的技能和 GitHub 技能仓库。",
+    "localSearchedInstalledOnly": "本地模式下已关闭 Kettu 目录，仅搜索了这台电脑上已安装的项目。",
     "noneLoadedYetTitle": "已加载结果中暂无匹配项",
     "noneLoadedYet": "目前已加载的结果中没有匹配“{{query}}”的{{kind}}，可继续加载后续结果。",
     "noneLoadedYetAll": "目前已加载的结果中没有匹配“{{query}}”的条目，可继续加载后续结果。",
@@ -115,6 +125,9 @@
     "resultsTitle": "“{{query}}”的搜索结果",
     "resultsSubtitle": "市场中共 {{total}} 项",
     "resultsSubtitleWithInstalled": "市场中共 {{total}} 项 · 已安装 {{installed}} 项",
+    "scopedSubtitle": "「{{kind}}」中共 {{total}} 项",
+    "scopedSubtitleWithInstalled": "「{{kind}}」中共 {{total}} 项 · 已安装 {{installed}} 项",
+    "scopedOtherCategoriesSubtitle": "「{{kind}}」中无结果 · 其他分类共 {{total}} 项",
     "installedOnlySubtitle": "已安装 {{installed}} 项",
     "installedHeading": "已安装"
   },
@@ -404,6 +417,7 @@
     "showMore": "再显示 {{count}} 项",
     "sort": {
       "popular": "热门",
+      "recent": "最近更新",
       "official": "官方优先",
       "az": "名称 A–Z"
     },
@@ -4767,6 +4781,10 @@
   "rail": {
     "updates": "更新",
     "searchPlaceholder": "搜索",
+    "searchCategoryPlaceholder": "搜索{{category}}",
+    "searchingInCategory": "正在搜索：{{category}}",
+    "searchAllCategories": "全部",
+    "searchAllCategoriesAria": "搜索全部分类",
     "openSections": "显示市场分区",
     "closeSections": "关闭市场分区",
     "discoverSubtitle": "安装一次，这台电脑上的每个智能体都能使用。",
@@ -5320,6 +5338,17 @@
     "add": {
       "title": "添加",
       "subtitle": "从外面加进来，Kettu 会认出是什么",
+      "subtitleForKind": "当前分类：{{kind}}，Kettu 仍会自动识别包类型",
+      "kindLabel": "分类",
+      "kinds": {
+        "auto": "自动识别",
+        "plugins": "插件",
+        "skills": "技能",
+        "mcp": "MCP 服务器",
+        "workflow": "工作流",
+        "themes": "主题",
+        "avatars": "头像包"
+      },
       "tabGithub": "GitHub",
       "tabLocal": "文件夹或文件",
       "tabMcp": "MCP 服务器",

@@ -185,6 +185,17 @@
   padding-top: 2px;
 }
 
+/* Unified detail-page primary CTA sizing: uses the existing AffectUI lg button height
+   with a consistent minimum width so short verbs ("Use", "Install") carry clear hierarchy. */
+.mx-hero-cta,
+.k-mkt-listing .mx-hero__act .ui-buttonc[data-size='lg']:not([data-icon-only]),
+.mx-theme-home__hero-acts .ui-buttonc[data-size='lg']:not([data-icon-only]),
+.k-mkt-head__act .ui-buttonc[data-size='lg']:not([data-icon-only]) {
+  --px: 16px;
+  min-width: calc(96px * var(--ui-scale));
+  max-width: 100%;
+}
+
 /* Installed state pill beside the switch */
 .mx-state-pill {
   display: inline-flex;
