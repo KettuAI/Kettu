@@ -10,6 +10,8 @@ const OTHER = pluginSlotKey('p000000000002', 'line')
 /** An island that runs, whose reads of the plugins' entries fail while `failing`. */
 async function setup() {
   const state = { asked: 0, failing: true, enabled: true, lines: [KEY] as PluginSlotKey[] }
+  const warnings: string[] = []
+  let spawns = 0
   let say: (chunk: Uint8Array) => void = () => {}
   let exit: (code: number | null, signal: string | null) => void = () => {}
   let hostClosed = () => {}
@@ -32,7 +34,10 @@ async function setup() {
     version: '0.1.0',
     locale: () => 'en',
     strings: () => ({}),
-    spawn: () => Promise.resolve(helper),
+    spawn: () => {
+      spawns++
+      return Promise.resolve(helper)
+    },
     connectLocal: (onEvent, onClose) => {
       hostSays = onEvent
       hostClosed = onClose
@@ -55,7 +60,7 @@ async function setup() {
     pluginLines: () => state.lines,
     noticeAction: () => {},
     status: () => {},
-    log: { info: () => {}, warn: () => {}, error: () => {} },
+    log: { info: () => {}, warn: (message) => warnings.push(message), error: () => {} },
   })
   const emit = (message: IslandToMain) =>
     say(new TextEncoder().encode(`${JSON.stringify(message)}\n`))
@@ -66,6 +71,8 @@ async function setup() {
   expect(bridge.showing()).toBe(true)
   return {
     state,
+    warnings,
+    spawns: () => spawns,
     bridge,
     emit,
     restartHost: () => {
@@ -160,13 +167,21 @@ describe("the plugins' lines on the island after a failed read", () => {
     expect(state.asked).toBe(3)
   })
 
-  it('leaves no timer once it is turned off', async () => {
-    const { state, bridge } = await setup()
+  it('stops retrying once it is turned off or has no lines', async () => {
+    const { state, warnings, spawns, bridge } = await setup()
     state.enabled = false
     bridge.settingsChanged()
     await pass(1_000)
-    expect(vi.getTimerCount()).toBe(0)
+    warnings.length = 0
     await pass(3_600_000)
     expect(state.asked).toBe(1)
+    expect(warnings).toEqual([])
+    expect(spawns()).toBe(1)
+
+    const second = await setup()
+    second.state.lines = []
+    second.bridge.settingsChanged()
+    await pass(3_600_000)
+    expect(second.state.asked).toBe(1)
   })
 })

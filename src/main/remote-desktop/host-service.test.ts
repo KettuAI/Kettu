@@ -4685,3 +4685,415 @@ describe('Remote Desktop handleAgentCall concurrent open coalescing and TOCTOU m
     }
   })
 })
+
+describe('controller-state change notifications across transports', () => {
+  function createControlLaneViewer() {
+    const sent: RemoteDesktopLanePortMessage[] = []
+    const decoder = new RemoteDesktopControlDecoder()
+    const controlMessages: RemoteDesktopHostToViewerControl[] = []
+    let onMessageCb: ((msg: unknown) => void) | null = null
+    let onCloseCb: (() => void) | null = null
+    let closed = false
+
+    const port: PortChannel<RemoteDesktopLanePortMessage> = {
+      send: (msg) => {
+        sent.push(msg)
+        if (msg.type === 'lane.data') {
+          const decoded = decoder.push(msg.data)
+          expect(decoded.ok).toBe(true)
+          if (decoded.ok) {
+            controlMessages.push(...(decoded.messages as RemoteDesktopHostToViewerControl[]))
+          }
+        }
+      },
+      onMessage: (cb) => {
+        onMessageCb = cb
+      },
+      onClose: (cb) => {
+        onCloseCb = cb
+        if (closed) cb()
+      },
+      close: () => {
+        if (closed) return
+        closed = true
+        onCloseCb?.()
+      },
+    }
+
+    return {
+      port,
+      sent,
+      controlMessages,
+      modeChanges: () =>
+        controlMessages.filter(
+          (m): m is Extract<RemoteDesktopHostToViewerControl, { type: 'mode.changed' }> =>
+            m.type === 'mode.changed',
+        ),
+      sendControl: (msg: Record<string, unknown>) => {
+        onMessageCb?.({
+          type: 'lane.data',
+          data: encodeRemoteDesktopControlMessage(msg as never),
+        })
+      },
+      sendLaneClose: () => {
+        onMessageCb?.({ type: 'lane.close' })
+      },
+      dropAbnormally: () => {
+        if (closed) return
+        closed = true
+        onCloseCb?.()
+      },
+    }
+  }
+
+  async function settle(): Promise<void> {
+    for (let i = 0; i < 8; i++) await Promise.resolve()
+    await new Promise((r) => setTimeout(r, 15))
+  }
+
+  async function createMultiViewerHarness() {
+    const bridge = new MockPluginBridge()
+    const settings: RemoteDesktopSettings = {
+      ...DEFAULT_REMOTE_DESKTOP_SETTINGS,
+      enabled: true,
+    }
+    const service = new RemoteDesktopHostService({
+      supported: true,
+      platform: 'darwin',
+      getSettings: () => settings,
+      program: '/fake/bin',
+      bridge,
+    })
+
+    const connectDataLane = async (
+      viewerId: string,
+      deviceId: string,
+      deviceName: string,
+      mode: 'control' | 'view',
+      takeOver = false,
+    ) => {
+      const harness = createControlLaneViewer()
+      service.connectDataLanePort(
+        { deviceId, deviceName, via: 'direct', role: 'owner' },
+        REMOTE_DESKTOP_CONTROL_CHANNEL,
+        { viewerId, mode, takeOver },
+        harness.port,
+      )
+      await settle()
+      return harness
+    }
+
+    const connectRpc = async (deviceId: string, deviceName: string, mode: 'control' | 'view') => {
+      const pair = createMemoryPortPair()
+      service.connectRemotePort({ deviceId, deviceName, via: 'direct', role: 'owner' }, pair.host)
+      const opened = (await pair.rpc('remoteDesktop.open', { mode })) as {
+        viewerId: string
+        mode: 'control' | 'view'
+        activeController: { viewerId: string } | null
+      }
+      return {
+        pair,
+        viewerId: opened.viewerId,
+        opened,
+        modeChanges: () =>
+          pair.clientEvents.filter(
+            (e): e is Extract<RemoteDesktopEvent, { type: 'remoteDesktop.modeChanged' }> =>
+              e.type === 'remoteDesktop.modeChanged',
+          ),
+      }
+    }
+
+    return { bridge, service, connectDataLane, connectRpc }
+  }
+
+  it('notifies all connected viewers across Data Lane and RPC on takeOver without granting extra control', async () => {
+    const h = await createMultiViewerHarness()
+    try {
+      const a = await h.connectDataLane('rd_a', 'dev-a', 'Mac A', 'control')
+      const b = await h.connectDataLane('rd_b', 'dev-b', 'Mac B', 'control')
+      const c = await h.connectDataLane('rd_c', 'dev-c', 'Mac C', 'view')
+      const rpc = await h.connectRpc('dev-rpc', 'iPad RPC', 'view')
+
+      // Initial session.ready / open carries rd_a as activeController, with zero modeChanged yet.
+      expect(a.controlMessages.find((m) => m.type === 'session.ready')).toMatchObject({
+        mode: 'control',
+        activeController: { viewerId: 'rd_a' },
+      })
+      expect(b.controlMessages.find((m) => m.type === 'session.ready')).toMatchObject({
+        mode: 'view',
+        activeController: { viewerId: 'rd_a' },
+      })
+      expect(c.controlMessages.find((m) => m.type === 'session.ready')).toMatchObject({
+        mode: 'view',
+        activeController: { viewerId: 'rd_a' },
+      })
+      expect(rpc.opened.activeController?.viewerId).toBe('rd_a')
+      expect(a.modeChanges()).toEqual([])
+      expect(b.modeChanges()).toEqual([])
+      expect(c.modeChanges()).toEqual([])
+      expect(rpc.modeChanges()).toEqual([])
+
+      // Table case 1: rd_b takes over while three viewers + RPC viewer are connected.
+      b.sendControl({ type: 'session.takeOver' })
+      await settle()
+
+      expect(a.modeChanges()).toEqual([
+        expect.objectContaining({
+          viewerId: 'rd_a',
+          mode: 'view',
+          activeController: expect.objectContaining({ viewerId: 'rd_b', deviceName: 'Mac B' }),
+        }),
+      ])
+      expect(b.modeChanges()).toEqual([
+        expect.objectContaining({
+          viewerId: 'rd_b',
+          mode: 'control',
+          activeController: expect.objectContaining({ viewerId: 'rd_b', deviceName: 'Mac B' }),
+        }),
+      ])
+      expect(c.modeChanges()).toEqual([
+        expect.objectContaining({
+          viewerId: 'rd_c',
+          mode: 'view',
+          activeController: expect.objectContaining({ viewerId: 'rd_b', deviceName: 'Mac B' }),
+        }),
+      ])
+      expect(rpc.modeChanges()).toEqual([
+        expect.objectContaining({
+          viewerId: rpc.viewerId,
+          mode: 'view',
+          activeController: expect.objectContaining({ viewerId: 'rd_b', deviceName: 'Mac B' }),
+        }),
+      ])
+
+      // Permission check: passive viewer rd_c requesting setMode control while rd_b holds control
+      // must be denied without changing controller or emitting notifications.
+      c.sendControl({ type: 'session.setMode', mode: 'control' })
+      await settle()
+      expect(h.service.getStatus().activeController?.viewerId).toBe('rd_b')
+      expect(a.modeChanges()).toHaveLength(1)
+      expect(b.modeChanges()).toHaveLength(1)
+      expect(c.modeChanges()).toHaveLength(1)
+      expect(rpc.modeChanges()).toHaveLength(1)
+
+      // Permission check: only rd_b's input reaches the plugin; rd_a and rd_c inputs are dropped.
+      const keyEvent = { kind: 'key', code: 'KeyX', action: 'press' } as const
+      a.sendControl({ type: 'input', event: keyEvent })
+      c.sendControl({ type: 'input', event: keyEvent })
+      b.sendControl({ type: 'input', event: keyEvent })
+      await settle()
+      expect(
+        h.bridge.viewerHandles.get('rd_a')!.sentControls.filter((m) => m.type === 'input'),
+      ).toHaveLength(0)
+      expect(
+        h.bridge.viewerHandles.get('rd_c')!.sentControls.filter((m) => m.type === 'input'),
+      ).toHaveLength(0)
+      expect(
+        h.bridge.viewerHandles.get('rd_b')!.sentControls.filter((m) => m.type === 'input'),
+      ).toHaveLength(1)
+    } finally {
+      await h.service.dispose()
+    }
+  })
+
+  it('notifies all connected viewers on release and on a new control grant when no controller exists', async () => {
+    const h = await createMultiViewerHarness()
+    try {
+      const a = await h.connectDataLane('rd_a', 'dev-a', 'Mac A', 'control')
+      const b = await h.connectDataLane('rd_b', 'dev-b', 'Mac B', 'control')
+      const c = await h.connectDataLane('rd_c', 'dev-c', 'Mac C', 'view')
+      const rpc = await h.connectRpc('dev-rpc', 'iPad RPC', 'view')
+
+      // Table case 2a: rd_a releases control via setMode view.
+      a.sendControl({ type: 'session.setMode', mode: 'view' })
+      await settle()
+
+      expect(a.modeChanges()).toEqual([
+        expect.objectContaining({ viewerId: 'rd_a', mode: 'view', activeController: null }),
+      ])
+      expect(b.modeChanges()).toEqual([
+        expect.objectContaining({ viewerId: 'rd_b', mode: 'view', activeController: null }),
+      ])
+      expect(c.modeChanges()).toEqual([
+        expect.objectContaining({ viewerId: 'rd_c', mode: 'view', activeController: null }),
+      ])
+      expect(rpc.modeChanges()).toEqual([
+        expect.objectContaining({ viewerId: rpc.viewerId, mode: 'view', activeController: null }),
+      ])
+
+      // Redundant release from a view-only viewer sends no duplicate notifications, and input from
+      // the released viewer is strictly dropped.
+      a.sendControl({ type: 'session.setMode', mode: 'view' })
+      a.sendControl({
+        type: 'input',
+        event: { kind: 'key', code: 'KeyR', action: 'press' },
+      })
+      await settle()
+      expect(
+        h.bridge.viewerHandles.get('rd_a')!.sentControls.filter((m) => m.type === 'input'),
+      ).toHaveLength(0)
+      expect(a.modeChanges()).toHaveLength(1)
+      expect(b.modeChanges()).toHaveLength(1)
+      expect(c.modeChanges()).toHaveLength(1)
+      expect(rpc.modeChanges()).toHaveLength(1)
+
+      // Table case 2b: with no controller, rd_b requests control via setMode control.
+      b.sendControl({ type: 'session.setMode', mode: 'control' })
+      await settle()
+
+      expect(a.modeChanges()).toHaveLength(2)
+      expect(a.modeChanges()[1]).toMatchObject({
+        viewerId: 'rd_a',
+        mode: 'view',
+        activeController: { viewerId: 'rd_b', deviceName: 'Mac B' },
+      })
+      expect(b.modeChanges()).toHaveLength(2)
+      expect(b.modeChanges()[1]).toMatchObject({
+        viewerId: 'rd_b',
+        mode: 'control',
+        activeController: { viewerId: 'rd_b', deviceName: 'Mac B' },
+      })
+      expect(c.modeChanges()).toHaveLength(2)
+      expect(c.modeChanges()[1]).toMatchObject({
+        viewerId: 'rd_c',
+        mode: 'view',
+        activeController: { viewerId: 'rd_b', deviceName: 'Mac B' },
+      })
+      expect(rpc.modeChanges()).toHaveLength(2)
+      expect(rpc.modeChanges()[1]).toMatchObject({
+        viewerId: rpc.viewerId,
+        mode: 'view',
+        activeController: { viewerId: 'rd_b', deviceName: 'Mac B' },
+      })
+
+      // Host-side read-only demotion notifies everyone, then a brand-new viewer opening with
+      // mode: 'control' when no controller exists notifies existing viewers without duplicating
+      // mode.changed to the newly opened viewer.
+      await h.service.demoteActiveControllerToReadOnly()
+      await settle()
+      expect(a.modeChanges()).toHaveLength(3)
+      expect(a.modeChanges()[2]).toMatchObject({ mode: 'view', activeController: null })
+      expect(b.modeChanges()).toHaveLength(3)
+      expect(b.modeChanges()[2]).toMatchObject({ mode: 'view', activeController: null })
+      expect(c.modeChanges()).toHaveLength(3)
+      expect(c.modeChanges()[2]).toMatchObject({ mode: 'view', activeController: null })
+      expect(rpc.modeChanges()).toHaveLength(3)
+      expect(rpc.modeChanges()[2]).toMatchObject({ mode: 'view', activeController: null })
+
+      const d = await h.connectDataLane('rd_d', 'dev-d', 'Mac D', 'control')
+      expect(d.controlMessages.find((m) => m.type === 'session.ready')).toMatchObject({
+        viewerId: 'rd_d',
+        mode: 'control',
+        activeController: { viewerId: 'rd_d' },
+      })
+      expect(d.modeChanges()).toEqual([])
+      expect(a.modeChanges()).toHaveLength(4)
+      expect(a.modeChanges()[3]).toMatchObject({
+        viewerId: 'rd_a',
+        mode: 'view',
+        activeController: { viewerId: 'rd_d' },
+      })
+      expect(b.modeChanges()).toHaveLength(4)
+      expect(b.modeChanges()[3]).toMatchObject({
+        viewerId: 'rd_b',
+        mode: 'view',
+        activeController: { viewerId: 'rd_d' },
+      })
+      expect(c.modeChanges()).toHaveLength(4)
+      expect(c.modeChanges()[3]).toMatchObject({
+        viewerId: 'rd_c',
+        mode: 'view',
+        activeController: { viewerId: 'rd_d' },
+      })
+      expect(rpc.modeChanges()).toHaveLength(4)
+      expect(rpc.modeChanges()[3]).toMatchObject({
+        viewerId: rpc.viewerId,
+        mode: 'view',
+        activeController: { viewerId: 'rd_d' },
+      })
+    } finally {
+      await h.service.dispose()
+    }
+  })
+
+  it('notifies remaining viewers on clean lane.close and abnormal controller disconnect, never the closed viewer', async () => {
+    const h = await createMultiViewerHarness()
+    try {
+      const a = await h.connectDataLane('rd_a', 'dev-a', 'Mac A', 'control')
+      const b = await h.connectDataLane('rd_b', 'dev-b', 'Mac B', 'control')
+      const c = await h.connectDataLane('rd_c', 'dev-c', 'Mac C', 'view')
+      const rpc = await h.connectRpc('dev-rpc', 'iPad RPC', 'view')
+
+      // Table case 3: active controller rd_a disconnects cleanly via lane.close.
+      a.sendLaneClose()
+      await settle()
+
+      expect(h.service.getStatus().activeController).toBeNull()
+      expect(a.modeChanges()).toEqual([])
+      expect(b.modeChanges()).toEqual([
+        expect.objectContaining({ viewerId: 'rd_b', mode: 'view', activeController: null }),
+      ])
+      expect(c.modeChanges()).toEqual([
+        expect.objectContaining({ viewerId: 'rd_c', mode: 'view', activeController: null }),
+      ])
+      expect(rpc.modeChanges()).toEqual([
+        expect.objectContaining({ viewerId: rpc.viewerId, mode: 'view', activeController: null }),
+      ])
+
+      // Grant control to rd_b, then drop rd_b's transport abnormally (no lane.close).
+      b.sendControl({ type: 'session.setMode', mode: 'control' })
+      await settle()
+      expect(a.modeChanges()).toEqual([])
+      expect(b.modeChanges()).toHaveLength(2)
+      expect(c.modeChanges()).toHaveLength(2)
+      expect(rpc.modeChanges()).toHaveLength(2)
+
+      const bChangesBeforeDrop = b.modeChanges().length
+      b.dropAbnormally()
+      await settle()
+
+      expect(h.service.getStatus().activeController).toBeNull()
+      expect(b.modeChanges()).toHaveLength(bChangesBeforeDrop)
+      expect(a.modeChanges()).toEqual([])
+      expect(c.modeChanges()).toHaveLength(3)
+      expect(c.modeChanges()[2]).toMatchObject({
+        viewerId: 'rd_c',
+        mode: 'view',
+        activeController: null,
+      })
+      expect(rpc.modeChanges()).toHaveLength(3)
+      expect(rpc.modeChanges()[2]).toMatchObject({
+        viewerId: rpc.viewerId,
+        mode: 'view',
+        activeController: null,
+      })
+
+      // Also verify abnormal disconnect of an RPC controller notifies remaining Data Lane viewers.
+      await rpc.pair.rpc('remoteDesktop.setMode', { viewerId: rpc.viewerId, mode: 'control' })
+      await settle()
+      expect(c.modeChanges()).toHaveLength(4)
+      expect(c.modeChanges()[3]).toMatchObject({
+        viewerId: 'rd_c',
+        mode: 'view',
+        activeController: { viewerId: rpc.viewerId },
+      })
+
+      const rpcChangesBeforeDrop = rpc.modeChanges().length
+      rpc.pair.client.close()
+      await settle()
+
+      expect(h.service.getStatus().activeController).toBeNull()
+      expect(rpc.modeChanges()).toHaveLength(rpcChangesBeforeDrop)
+      expect(b.modeChanges()).toHaveLength(bChangesBeforeDrop)
+      expect(a.modeChanges()).toEqual([])
+      expect(c.modeChanges()).toHaveLength(5)
+      expect(c.modeChanges()[4]).toMatchObject({
+        viewerId: 'rd_c',
+        mode: 'view',
+        activeController: null,
+      })
+    } finally {
+      await h.service.dispose()
+    }
+  })
+})
