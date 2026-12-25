@@ -3,10 +3,16 @@
 import type { LastTurn } from '@shared/agent-host'
 import type { ReportPendingWork } from '@shared/host-dispatch'
 import { sanitizeSessionEndedFailure, type SessionEndedFailure } from '@shared/session-failure'
-import type { FromSession, StopReason } from '@shared/thread'
+import type { FromSession, Patch, StopReason } from '@shared/thread'
 import { reportText } from '../session-tools/reports'
 import type { SessionRecord } from '../storage'
 import type { Live, Turn } from './live'
+
+/**
+ * Delay before reporting an idle `waitingBackground` reply segment to parent callers when the
+ * underlying agent prompt stays open without active background work.
+ */
+export const WAITING_BACKGROUND_REPORT_MS = 30_000
 
 /** A caller that received a "not idle" report and awaits one final idle/terminal notification. */
 export interface PendingIdleReport {
@@ -61,6 +67,10 @@ export interface IdleReportHost {
   reportableCallerOf(live: Live, entryId: string): { starterId: string; senderKey: string } | null
   turnRoundOf(live: Live, entryId: string): number | undefined
   pendingWorkOf(sessionId: string): ReportPendingWork | null
+  hasActiveBackgroundWorkForWait?(live: Live): boolean
+  hasImmediateFollowUp?(live: Live): boolean
+  blockingWaitingCount?(live: Live): number
+  hasOwedReports?(sessionId: string): boolean
   oweReport(starterId: string): () => void
   deliverReport(
     starterId: string,
@@ -111,6 +121,7 @@ function outcomeFromRecord(
  */
 export class IdleReportController {
   private readonly checkingIdle = new Set<string>()
+  private readonly waitingTimers = new Map<string, ReturnType<typeof setTimeout>>()
 
   constructor(private readonly host: IdleReportHost) {}
 
@@ -147,6 +158,91 @@ export class IdleReportController {
   }
 
   /**
+   * Schedules a delayed `end_turn` report when a running turn settles into `waitingBackground`
+   * with output, no immediate follow-up, and no active background work, so callers are not stuck
+   * waiting forever if the agent never resolves `session/prompt`.
+   */
+  scheduleWaitingReport(
+    live: Live,
+    turn: Turn | null,
+    options: {
+      hadSegmentOutput: boolean
+      hadAutoCompact: boolean
+      hasImmediateFollowUp: boolean
+    },
+  ): void {
+    this.cancelWaitingReport(live.id)
+    if (this.host.stopped() || live.closing || live.removing) return
+    if (!turn || turn.ended || turn.suppressReport || turn.cancelRequested || turn.reportedByWait) {
+      return
+    }
+    if (!options.hadSegmentOutput || options.hadAutoCompact || options.hasImmediateFollowUp) return
+    if (this.host.hasActiveBackgroundWorkForWait?.(live)) return
+    const hasTargets = this.unreportedTargets(live, turn).length > 0
+    const hasDeferred = (live.record.pendingIdleReports?.length ?? 0) > 0
+    if (!hasTargets && !hasDeferred) return
+    const sessionId = live.id
+    const timer = setTimeout(() => {
+      if (this.waitingTimers.get(sessionId) !== timer) return
+      this.waitingTimers.delete(sessionId)
+      this.fireWaitingReport(sessionId, live, turn)
+    }, WAITING_BACKGROUND_REPORT_MS)
+    this.waitingTimers.set(sessionId, timer)
+  }
+
+  /** Cancels any pending delayed waiting-background report timer for `sessionId`. */
+  cancelWaitingReport(sessionId: string): void {
+    const timer = this.waitingTimers.get(sessionId)
+    if (!timer) return
+    clearTimeout(timer)
+    this.waitingTimers.delete(sessionId)
+  }
+
+  /** Clears all waiting-background report timers on host shutdown. */
+  shutdown(): void {
+    for (const timer of this.waitingTimers.values()) clearTimeout(timer)
+    this.waitingTimers.clear()
+  }
+
+  /**
+   * Records that new non-user turn output arrived; if the turn had left `waitingBackground`
+   * spontaneously after an earlier waiting report, allow the new reply segment to report again.
+   */
+  noteTurnOutput(turn: Turn, patch: Patch): void {
+    if (patch.op === 'entry.add' && patch.entry.kind === 'user') return
+    if (turn.waitSpontaneousWake) {
+      turn.waitSpontaneousWake = false
+      turn.waitReported?.clear()
+    }
+  }
+
+  private unreportedTargets(live: Live, turn: Turn): Array<{ starterId: string; entryId: string }> {
+    const targets = this.turnReportTargets(live, turn)
+    if (!turn.waitReported || turn.waitReported.size === 0) return targets
+    return targets.filter((target) => turn.waitReported!.get(target.starterId) !== target.entryId)
+  }
+
+  private fireWaitingReport(sessionId: string, expectedLive: Live, turn: Turn): void {
+    if (this.host.stopped()) return
+    const live = this.host.getLive(sessionId)
+    if (!live || live !== expectedLive || live.closing || live.removing) return
+    if (live.turn !== turn || turn.ended || turn.suppressReport || turn.cancelRequested) return
+    if (turn.reportedByWait) return
+    if (
+      live.thread.session.status !== 'running' ||
+      live.thread.session.waitingBackground !== true
+    ) {
+      return
+    }
+    if (live.autoSteering || live.deliveringInterSession || live.steeringInFlight.size > 0) return
+    if ((this.host.blockingWaitingCount?.(live) ?? 0) > 0) return
+    if (this.host.hasImmediateFollowUp?.(live)) return
+    if (this.host.hasActiveBackgroundWorkForWait?.(live)) return
+    turn.reportedByWait = true
+    this.reportTurn(live, turn, 'end_turn', null, { fromWaitingBackground: true })
+  }
+
+  /**
    * Delivers turn-end reports for `turn` and settles any deferred idle waiters once the session
    * becomes truly idle or reaches a terminal failure/cancellation outcome.
    */
@@ -155,9 +251,12 @@ export class IdleReportController {
     turn: Turn,
     stopReason: StopReason | null,
     failure: SessionEndedFailure | null = null,
+    options?: { fromWaitingBackground?: boolean },
   ): void {
+    this.cancelWaitingReport(live.id)
     if (turn.suppressReport || this.host.stopped() || live.closing) return
-    const targets = this.turnReportTargets(live, turn)
+    const fromWaitingBackground = options?.fromWaitingBackground === true
+    const targets = this.unreportedTargets(live, turn)
     const targetStarterIds = new Set(targets.map((target) => target.starterId))
     const deferredCandidates = (live.record.pendingIdleReports ?? []).filter(
       (item) => !targetStarterIds.has(item.starterId),
@@ -165,6 +264,10 @@ export class IdleReportController {
     if (targets.length === 0 && deferredCandidates.length === 0) {
       this.checkAncestors(live.id)
       return
+    }
+    if (fromWaitingBackground && targets.length > 0) {
+      const reported = (turn.waitReported ??= new Map())
+      for (const { starterId, entryId } of targets) reported.set(starterId, entryId)
     }
 
     const agent = this.host.agentName(live.id)
@@ -229,8 +332,16 @@ export class IdleReportController {
       }
 
       const terminalOutcome = stopReason === null || stopReason === 'cancelled'
+      const waitingIdle =
+        fromWaitingBackground &&
+        currentLive !== undefined &&
+        currentLive.turn === turn &&
+        !turn.ended &&
+        currentLive.thread.session.waitingBackground === true &&
+        !(this.host.hasActiveBackgroundWorkForWait?.(currentLive) ?? false)
       const shouldSettleDeferred =
-        currentRecord !== undefined && ((pendingWork === null && !activeTurn) || terminalOutcome)
+        currentRecord !== undefined &&
+        ((pendingWork === null && (!activeTurn || waitingIdle)) || terminalOutcome)
 
       if (shouldSettleDeferred && deferredOwed.length > 0) {
         const deferredToDeliver: Array<{ item: PendingIdleReport; settle: () => void }> = []
@@ -282,14 +393,31 @@ export class IdleReportController {
       const current = live?.record ?? this.host.getRecord(sessionId)
       if (!current?.pendingIdleReports?.length) return
       if (live && (live.closing || live.replaying)) return
+      const waitingIdle =
+        live !== undefined &&
+        live.turn !== null &&
+        !live.turn.ended &&
+        live.turn.reportedByWait === true &&
+        live.thread.session.waitingBackground === true &&
+        !live.autoSteering &&
+        !live.deliveringInterSession &&
+        live.steeringInFlight.size === 0 &&
+        !(this.host.hasActiveBackgroundWorkForWait?.(live) ?? false) &&
+        !(this.host.hasImmediateFollowUp?.(live) ?? false) &&
+        !(this.host.hasOwedReports?.(sessionId) ?? false)
       if (
         live &&
-        (live.turn !== null || live.agentTurn || live.first !== null || live.heldFirst !== null)
+        ((live.turn !== null && !waitingIdle) ||
+          live.agentTurn ||
+          live.first !== null ||
+          live.heldFirst !== null)
       ) {
         return
       }
       if (this.host.pendingWorkOf(sessionId) !== null) return
-      const { stopReason, failure } = outcomeFromRecord(current, live, this.host.now())
+      const { stopReason, failure } = waitingIdle
+        ? { stopReason: 'end_turn' as const, failure: null }
+        : outcomeFromRecord(current, live, this.host.now())
       this.flush(sessionId, stopReason, failure)
       this.checkAncestors(sessionId)
     })
@@ -318,6 +446,7 @@ export class IdleReportController {
     failure: SessionEndedFailure | null = null,
     options?: { excludeStarterId?: string; writeNow?: boolean },
   ): void {
+    this.cancelWaitingReport(sessionId)
     if (this.host.stopped()) return
     const record = this.host.getLive(sessionId)?.record ?? this.host.getRecord(sessionId)
     const items = record?.pendingIdleReports
@@ -355,6 +484,7 @@ export class IdleReportController {
 
   /** Clears pending idle reports when a session is stopped via `stop_session`. */
   clearForStop(sessionId: string, callerSessionId?: string): void {
+    this.cancelWaitingReport(sessionId)
     const record = this.host.getLive(sessionId)?.record ?? this.host.getRecord(sessionId)
     if (!record?.pendingIdleReports?.length) return
     if (callerSessionId !== undefined) {

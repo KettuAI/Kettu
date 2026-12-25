@@ -114,6 +114,133 @@ describe('readEvents', () => {
     const files = message?.kind === 'agent' ? message.files : []
     expect(files.map((file) => file.source)).toEqual([null, 'out/a.png'])
   })
+
+  it('filters subagent and remark delta.presentation events while keeping proactive and thread ones', () => {
+    const shown = (seq: number, id: string, file: string, more = {}) => ({
+      seq,
+      event_name: 'delta.presentation',
+      message_id: id,
+      payload: {
+        message_id: id,
+        kind: 'file',
+        data: { file: { path: `sandbox://workspace/${file}`, mime: 'text/plain' } },
+        ...more,
+      },
+    })
+    const { messages, working } = readEvents([
+      user(1, 'u1', 'Work on it'),
+      shown(2, 'f-sub1', 'sub1.txt', { stream_lane: 'subagent' }),
+      shown(3, 'f-sub2', 'sub2.txt', { transcript_surface: 'subagent' }),
+      shown(4, 'f-remark', 'remark.txt', { reply_to_message_id: 'a0' }),
+      shown(5, 'f-thread', 'thread.txt', { reply_to_message_id: 'a0', is_thread: true }),
+      shown(6, 'f-pro1', 'pro1.txt', {
+        reply_to_message_id: 'run-2',
+        metadata: { root_message_execution_id: 'run-2' },
+      }),
+      shown(7, 'f-pro2', 'pro2.txt', {
+        reply_to_message_id: 'x',
+        metadata: { proactive: true },
+      }),
+    ])
+    // A presentation alone does not settle working in readEvents.
+    expect(working).toBe(true)
+    expect(
+      messages.map((m) =>
+        m.kind === 'agent'
+          ? { id: m.id, proactive: m.proactive, sources: m.files.map((f) => f.source) }
+          : { id: m.id, kind: m.kind },
+      ),
+    ).toEqual([
+      { id: 'u1', kind: 'user' },
+      { id: 'f-thread', proactive: false, sources: ['workspace/thread.txt'] },
+      { id: 'f-pro1', proactive: true, sources: ['workspace/pro1.txt'] },
+      { id: 'f-pro2', proactive: true, sources: ['workspace/pro2.txt'] },
+    ])
+  })
+
+  it('deduplicates same-source files within a turn while keeping first occurrence, null sources, and later turns', () => {
+    const shown = (seq: number, id: string, paths: string[]) => ({
+      seq,
+      event_name: 'delta.presentation',
+      message_id: id,
+      payload: {
+        message_id: id,
+        kind: 'file',
+        data: { files: paths.map((p) => ({ path: p, mime: 'text/plain' })) },
+      },
+    })
+
+    // Turn 1: presentation before assistant with duplicate source + unique source + null sources.
+    const { messages, working } = readEvents([
+      user(1, 'u1', 'First turn'),
+      shown(2, 'p1', ['sandbox://workspace/a.txt', 'sandbox://workspace/../../outside.txt']),
+      agent(3, 'a1', 'Here is the file', {
+        status: 'completed',
+        data: {
+          files: [
+            { path: 'sandbox://workspace/a.txt', mime: 'text/plain' },
+            { path: 'sandbox://workspace/b.txt', mime: 'text/plain' },
+            { path: 'sandbox://workspace/../../outside2.txt', mime: 'text/plain' },
+          ],
+        },
+      }),
+      // Duplicate presentation after assistant becomes empty and is dropped.
+      shown(4, 'p2', ['sandbox://workspace/b.txt']),
+      // Turn 2: same source is kept again in a new turn; textless duplicate assistant is dropped
+      // but still settles working when completed.
+      user(5, 'u2', 'Second turn'),
+      shown(6, 'p3', ['sandbox://workspace/a.txt']),
+      agent(7, 'a2', '', {
+        status: 'completed',
+        data: { files: [{ path: 'sandbox://workspace/a.txt', mime: 'text/plain' }] },
+      }),
+    ])
+
+    expect(working).toBe(false)
+    expect(
+      messages.map((m) =>
+        m.kind === 'agent'
+          ? { id: m.id, text: m.text, sources: m.files.map((f) => f.source) }
+          : { id: m.id, kind: m.kind },
+      ),
+    ).toEqual([
+      { id: 'u1', kind: 'user' },
+      { id: 'p1', text: '', sources: ['workspace/a.txt', null] },
+      { id: 'a1', text: 'Here is the file', sources: ['workspace/b.txt', null] },
+      { id: 'u2', kind: 'user' },
+      { id: 'p3', text: '', sources: ['workspace/a.txt'] },
+    ])
+  })
+
+  it('does not let filtered subagent presentations consume file sources for main answers', () => {
+    const { messages } = readEvents([
+      user(1, 'u1', 'Generate report'),
+      {
+        seq: 2,
+        event_name: 'delta.presentation',
+        message_id: 'sub-p',
+        payload: {
+          message_id: 'sub-p',
+          stream_lane: 'subagent',
+          kind: 'file',
+          data: { file: { path: 'sandbox://workspace/report.txt', mime: 'text/plain' } },
+        },
+      },
+      agent(3, 'a1', 'Report ready', {
+        status: 'completed',
+        data: { files: [{ path: 'sandbox://workspace/report.txt', mime: 'text/plain' }] },
+      }),
+    ])
+    expect(messages).toMatchObject([
+      { id: 'u1', kind: 'user' },
+      {
+        id: 'a1',
+        kind: 'agent',
+        text: 'Report ready',
+        files: [{ source: 'workspace/report.txt' }],
+      },
+    ])
+  })
 })
 
 describe('approvals', () => {

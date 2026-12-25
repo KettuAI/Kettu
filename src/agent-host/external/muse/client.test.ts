@@ -274,6 +274,133 @@ describe('MuseClient reading', () => {
     expect((await running.read('s1', 10)).working).toBe(true)
     running.close()
   })
+
+  it('settles file-only answers on ended thread status, but ignores stale completed before any reply', async () => {
+    // Stale completed status right after user sent a message (no agent content yet) stays working.
+    const stale = clientOf(answers('completed')).client
+    expect((await stale.read('s1', 10)).working).toBe(true)
+    stale.close()
+
+    // Proactive message after user message does not count as the answer to the user's message.
+    const withProactive = clientOf({
+      muse_history: {
+        ok: true,
+        events: [
+          ...asked,
+          {
+            seq: 2,
+            event_name: 'delta.presentation',
+            payload: {
+              message_id: 'p1',
+              kind: 'file',
+              metadata: { proactive: true },
+              data: { file: { path: 'sandbox://workspace/pro.txt', mime: 'text/plain' } },
+            },
+          },
+        ],
+      },
+      muse_threads: { ok: true, threads: [{ session_id: 's1', status: 'completed' }] },
+      muse_raw: { ok: true, result: { approvals: [] } },
+    }).client
+    expect((await withProactive.read('s1', 10)).working).toBe(true)
+    withProactive.close()
+
+    const fileOnlyEvents = [
+      ...asked,
+      {
+        seq: 2,
+        event_name: 'delta.presentation',
+        payload: {
+          message_id: 'f1',
+          kind: 'file',
+          data: { file: { path: 'sandbox://workspace/out.txt', mime: 'text/plain' } },
+        },
+      },
+    ]
+
+    for (const status of ['completed', 'done', 'failed', 'cancelled']) {
+      const done = clientOf({
+        muse_history: { ok: true, events: fileOnlyEvents },
+        muse_threads: { ok: true, threads: [{ session_id: 's1', status }] },
+        muse_raw: { ok: true, result: { approvals: [] } },
+      }).client
+      expect((await done.read('s1', 10)).working).toBe(false)
+      done.close()
+    }
+
+    for (const status of ['running', 'idle', 'pending']) {
+      const active = clientOf({
+        muse_history: { ok: true, events: fileOnlyEvents },
+        muse_threads: { ok: true, threads: [{ session_id: 's1', status }] },
+        muse_raw: { ok: true, result: { approvals: [] } },
+      }).client
+      expect((await active.read('s1', 10)).working).toBe(true)
+      active.close()
+    }
+  })
+
+  it('checks thread status only when a growing message stops changing and settles interrupted streaming', async () => {
+    let text = 'Part 1'
+    let status = 'running'
+    const called: string[] = []
+    const spawn: HostedSpawn = (options) =>
+      createFakeChild(options.signal, (req, self) => {
+        if (req.id === undefined) return
+        const { name } = (req.params ?? {}) as { name?: string }
+        if (req.method === 'tools/call') called.push(name!)
+        const content =
+          name === 'muse_history'
+            ? {
+                ok: true,
+                events: [
+                  ...asked,
+                  {
+                    seq: 2,
+                    event_name: 'message.assistant',
+                    payload: { message_id: 'a1', content: text, streaming: true },
+                  },
+                ],
+              }
+            : name === 'muse_threads'
+              ? { ok: true, threads: [{ session_id: 's1', status }] }
+              : { ok: true, result: { approvals: [] } }
+        const result = req.method === 'tools/call' ? { structuredContent: content } : {}
+        self.send({ jsonrpc: '2.0', id: req.id, result })
+      }).child
+    const client = new MuseClient({ folder, env: {}, spawn, program: async () => '/fake/mused' })
+
+    // Poll 1: first read of growing message must not query muse_threads.
+    const r1 = await client.read('s1', 10)
+    expect(r1.working).toBe(true)
+    expect(r1.messages[1]).toMatchObject({ kind: 'agent', streaming: true, text: 'Part 1' })
+    expect(called.filter((c) => c === 'muse_threads')).toHaveLength(0)
+
+    // Poll 2: text grew, still must not query muse_threads.
+    text = 'Part 1 and 2'
+    const r2 = await client.read('s1', 10)
+    expect(r2.working).toBe(true)
+    expect(r2.messages[1]).toMatchObject({ kind: 'agent', streaming: true, text: 'Part 1 and 2' })
+    expect(called.filter((c) => c === 'muse_threads')).toHaveLength(0)
+
+    // Poll 3: text unchanged, queries muse_threads; still running.
+    const r3 = await client.read('s1', 10)
+    expect(r3.working).toBe(true)
+    expect(r3.messages[1]).toMatchObject({ kind: 'agent', streaming: true })
+    expect(called.filter((c) => c === 'muse_threads')).toHaveLength(1)
+
+    // Poll 4: text unchanged and thread interrupted -> settles working and streaming.
+    status = 'interrupted'
+    const r4 = await client.read('s1', 10)
+    expect(r4.working).toBe(false)
+    expect(r4.messages[1]).toMatchObject({ kind: 'agent', streaming: false, text: 'Part 1 and 2' })
+    expect(called.filter((c) => c === 'muse_threads')).toHaveLength(2)
+
+    // Poll 5: subsequent read of the same stalled history stays settled (does not oscillate).
+    const r5 = await client.read('s1', 10)
+    expect(r5.working).toBe(false)
+    expect(r5.messages[1]).toMatchObject({ kind: 'agent', streaming: false })
+    client.close()
+  })
 })
 
 describe('MuseClient account', () => {

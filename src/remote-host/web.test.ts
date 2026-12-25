@@ -1,4 +1,4 @@
-import { mkdirSync, mkdtempSync, rmSync, statSync, writeFileSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, rmSync, statSync, utimesSync, writeFileSync } from 'node:fs'
 import { request as httpRequest, type IncomingHttpHeaders } from 'node:http'
 import { connect, createServer, type Server, type Socket } from 'node:net'
 import os from 'node:os'
@@ -211,6 +211,136 @@ describe('the direct port web client SPA routes with cache-busting query params'
     } finally {
       spaWeb.endAll()
       await new Promise((resolve) => spaListener.close(resolve))
+      rmSync(webRoot, { recursive: true, force: true })
+    }
+  })
+
+  it('serves /assets/pdfjs/ and unhashed assets with no-cache, ETag/Last-Modified, and 304 while keeping hashed assets immutable (#11755)', async () => {
+    const webRoot = mkdtempSync(path.join(os.tmpdir(), 'kettu-web-pdfjs-'))
+    mkdirSync(path.join(webRoot, 'assets', 'pdfjs', 'cmaps'), { recursive: true })
+    mkdirSync(path.join(webRoot, 'assets', 'pdfjs', 'standard_fonts'), { recursive: true })
+    writeFileSync(
+      path.join(webRoot, 'index.html'),
+      '<!doctype html><html><body>kettu-web</body></html>',
+    )
+    writeFileSync(path.join(webRoot, 'assets', 'index-DVoHNO1c.js'), 'console.log("app")')
+    writeFileSync(path.join(webRoot, 'assets', 'media-worker-B3x_K9aZ.js'), 'self.onmessage=null')
+    writeFileSync(path.join(webRoot, 'assets', 'plain.js'), 'console.log("plain")')
+    const cmapFile = path.join(webRoot, 'assets', 'pdfjs', 'cmaps', 'Adobe-GB1-UCS2.bcmap')
+    const fontFile = path.join(
+      webRoot,
+      'assets',
+      'pdfjs',
+      'standard_fonts',
+      'LiberationSans-BoldItalic.ttf',
+    )
+    const fallbackFile = path.join(webRoot, 'assets', 'pdfjs', 'jbig2_nowasm_fallback.js')
+    const licenseFile = path.join(webRoot, 'assets', 'pdfjs', 'cmaps', 'LICENSE')
+    writeFileSync(cmapFile, 'cmap-v1')
+    writeFileSync(fontFile, 'font-v1')
+    writeFileSync(fallbackFile, 'export const decoder = "v1";\n'.repeat(100))
+    writeFileSync(licenseFile, 'Apache-2.0')
+
+    const pdfWeb = new WebServer({
+      root: webRoot,
+      server: {
+        accept: () => {},
+        refusedOne: () => {},
+        frameFile: async () => null,
+      },
+      limits: new HandshakeLimits(),
+      log: () => {},
+    })
+    const pdfListener = createServer((socket) => pdfWeb.take(socket))
+    await new Promise<void>((resolve) => pdfListener.listen(0, '127.0.0.1', resolve))
+    const addr = pdfListener.address()
+    const pdfBase = `http://127.0.0.1:${typeof addr === 'object' && addr ? addr.port : 0}`
+
+    try {
+      // Hashed Vite assets remain immutable.
+      const hashed = await fetch(`${pdfBase}/assets/index-DVoHNO1c.js`)
+      expect(hashed.status).toBe(200)
+      expect(hashed.headers.get('cache-control')).toBe('public, max-age=31536000, immutable')
+
+      const worker = await fetch(`${pdfBase}/assets/media-worker-B3x_K9aZ.js`)
+      expect(worker.status).toBe(200)
+      expect(worker.headers.get('cache-control')).toBe('public, max-age=31536000, immutable')
+      expect(worker.headers.get('service-worker-allowed')).toBe('/')
+
+      // Unhashed assets and the entire /assets/pdfjs/ subtree must use no-cache with validators.
+      for (const pathname of [
+        '/assets/plain.js',
+        '/assets/pdfjs/cmaps/Adobe-GB1-UCS2.bcmap',
+        '/assets/pdfjs/standard_fonts/LiberationSans-BoldItalic.ttf',
+        '/assets/pdfjs/jbig2_nowasm_fallback.js',
+        '/assets/pdfjs/cmaps/LICENSE',
+      ]) {
+        const res = await fetch(`${pdfBase}${pathname}`)
+        expect(res.status, pathname).toBe(200)
+        expect(res.headers.get('cache-control'), pathname).toBe('no-cache')
+        expect(res.headers.get('etag'), pathname).toBeTruthy()
+        expect(res.headers.get('last-modified'), pathname).toBeTruthy()
+      }
+
+      // Conditional GET/HEAD returns 304 Not Modified for matching ETag or Last-Modified.
+      const cmapRes = await fetch(`${pdfBase}/assets/pdfjs/cmaps/Adobe-GB1-UCS2.bcmap`)
+      const cmapEtag = cmapRes.headers.get('etag')!
+      const cmapLastMod = cmapRes.headers.get('last-modified')!
+      expect(await cmapRes.text()).toBe('cmap-v1')
+
+      const notModEtag = await fetch(`${pdfBase}/assets/pdfjs/cmaps/Adobe-GB1-UCS2.bcmap`, {
+        headers: { 'If-None-Match': cmapEtag },
+      })
+      expect(notModEtag.status).toBe(304)
+      expect(notModEtag.headers.get('cache-control')).toBe('no-cache')
+      expect(notModEtag.headers.get('etag')).toBe(cmapEtag)
+      expect(await notModEtag.text()).toBe('')
+
+      const notModHead = await fetch(`${pdfBase}/assets/pdfjs/cmaps/Adobe-GB1-UCS2.bcmap`, {
+        method: 'HEAD',
+        headers: { 'If-None-Match': `"other", ${cmapEtag}` },
+      })
+      expect(notModHead.status).toBe(304)
+
+      const notModDate = await fetch(`${pdfBase}/assets/pdfjs/cmaps/Adobe-GB1-UCS2.bcmap`, {
+        headers: { 'If-Modified-Since': cmapLastMod },
+      })
+      expect(notModDate.status).toBe(304)
+
+      // If-None-Match takes precedence over If-Modified-Since per RFC 9110.
+      const mismatchEtag = await fetch(`${pdfBase}/assets/pdfjs/cmaps/Adobe-GB1-UCS2.bcmap`, {
+        headers: { 'If-None-Match': '"stale"', 'If-Modified-Since': cmapLastMod },
+      })
+      expect(mismatchEtag.status).toBe(200)
+      expect(await mismatchEtag.text()).toBe('cmap-v1')
+
+      // Text/gzipped pdfjs JS also supports 304 revalidation and Vary: Accept-Encoding.
+      const jsRes = await fetch(`${pdfBase}/assets/pdfjs/jbig2_nowasm_fallback.js`, {
+        headers: { 'Accept-Encoding': 'gzip' },
+      })
+      const jsEtag = jsRes.headers.get('etag')!
+      expect(jsRes.headers.get('cache-control')).toBe('no-cache')
+      expect(jsRes.headers.get('vary')).toBe('Accept-Encoding')
+
+      const js304 = await fetch(`${pdfBase}/assets/pdfjs/jbig2_nowasm_fallback.js`, {
+        headers: { 'Accept-Encoding': 'gzip', 'If-None-Match': jsEtag },
+      })
+      expect(js304.status).toBe(304)
+      expect(js304.headers.get('vary')).toBe('Accept-Encoding')
+
+      // Updating the file on disk invalidates the validator and returns 200 with fresh content.
+      writeFileSync(cmapFile, 'cmap-v2-upgraded')
+      const future = new Date(Date.now() + 5_000)
+      utimesSync(cmapFile, future, future)
+      const updated = await fetch(`${pdfBase}/assets/pdfjs/cmaps/Adobe-GB1-UCS2.bcmap`, {
+        headers: { 'If-None-Match': cmapEtag },
+      })
+      expect(updated.status).toBe(200)
+      expect(updated.headers.get('etag')).not.toBe(cmapEtag)
+      expect(await updated.text()).toBe('cmap-v2-upgraded')
+    } finally {
+      pdfWeb.endAll()
+      await new Promise((resolve) => pdfListener.close(resolve))
       rmSync(webRoot, { recursive: true, force: true })
     }
   })
