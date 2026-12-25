@@ -575,8 +575,8 @@ import { REPORTS_PER_DAY, type ReportDraft } from './report-tool'
 import {
   createAgyAutoCompactState,
   effectiveAgyContextUsage,
-  isAgyContextAboveAutoCompactThreshold,
   observeAgyAutoCompactUsage,
+  recordAgyAutoCompactAttempt,
   shouldTriggerAgyAutoCompact,
 } from './acp/agy-compact'
 import {
@@ -31595,14 +31595,17 @@ export class SessionManager {
     const turnCount = state.cleanTurnCount
     state.eligibleTurn = null
     this.startIdleCompact(live, `Proactive Antigravity /compact (${usage.used}/${usage.size})`, {
-      settled: (outcome) => {
-        live.agyAutoCompact.lastAttempt = {
+      settled: (outcome) =>
+        recordAgyAutoCompactAttempt(live.agyAutoCompact, {
           turnCount,
-          baselineUsed: usage.used,
-          baselineSize: usage.size,
           outcome,
-        }
-      },
+          preUsage: usage,
+          postUsage: effectiveAgyContextUsage(
+            live.thread.session.usage,
+            live.thread.session.context?.breakdown,
+          ),
+          thresholdPercent: this.agyAutoCompactThreshold(),
+        }),
     })
     return true
   }
@@ -34374,18 +34377,15 @@ export class SessionManager {
             : null
       } else {
         live.agyAutoCompact.eligibleTurn = null
-        if (
-          (autoCompact || (stopReason === 'end_turn' && isCompactCommand(turn.content))) &&
-          observedUsage &&
-          (autoCompactFailed ||
-            isAgyContextAboveAutoCompactThreshold(observedUsage, thresholdPercent))
-        ) {
-          live.agyAutoCompact.lastAttempt = {
+        if (autoCompact || (stopReason === 'end_turn' && isCompactCommand(turn.content))) {
+          recordAgyAutoCompactAttempt(live.agyAutoCompact, {
             turnCount: live.agyAutoCompact.cleanTurnCount,
-            baselineUsed: observedUsage.used,
-            baselineSize: observedUsage.size,
             outcome: autoCompactFailed ? 'failed' : 'succeeded',
-          }
+            preUsage: observedUsage,
+            postUsage: observedUsage,
+            fallbackSize: effectiveUsage?.size ?? live.thread.session.usage?.size ?? null,
+            thresholdPercent,
+          })
         }
       }
     }
