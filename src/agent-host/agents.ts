@@ -317,10 +317,6 @@ import {
   type Move,
   rememberedJson,
   runsPerSession,
-  type OpenCodeConfigCheck,
-  type CodexConfigCheck,
-  type ClaudeConfigCheck,
-  type GenericOptionsCheck,
   rememberedCapabilities,
   unavailable,
   rememberedEntry,
@@ -398,6 +394,7 @@ import {
   trackHiddenSession,
 } from './agent-manager/hidden-activity'
 import { ConfigWatch } from './agent-manager/config-watch'
+import { optionsFreshnessOf, type OptionsFreshnessCheck } from './agent-manager/options-freshness'
 
 export class AgentManager {
   /** By the harness's id, and by its agent's for one a plugin added. */
@@ -530,7 +527,7 @@ export class AgentManager {
       readOptions: (agentId, folder) => this.readOptions(agentId, folder),
       readFirstOptions: (agentId, force) => this.readFirstOptions(agentId, force),
       detect: (h) => this.detect(h),
-      usesGenericOptionsFreshness: (slot) => this.usesGenericOptionsFreshness(slot),
+      afterOpenings: (slot) => this.afterOpenings(slot),
       refreshProviders: (slot, force) => this.refreshProviders(slot, force),
       chosenFolder: (slot) => this.chosenFolder(slot),
       readZCodeSignIn: (slot) => this.readZCodeSignIn(slot),
@@ -6366,126 +6363,48 @@ export class AgentManager {
     }
     const putBack = this.configWatch.beforeOptionsStart(slot)
     const wasRunning = Boolean(slot.runtime)
-    let openCodeCheck: OpenCodeConfigCheck | null = null
-    let codexCheck: CodexConfigCheck | null = null
-    let claudeCheck: ClaudeConfigCheck | null = null
-    let genericCheck: GenericOptionsCheck | null = null
-    const { cursor } = this.configWatch
-    const list = () => (openCodeCheck ?? codexCheck ?? claudeCheck)?.list
+    const freshness = optionsFreshnessOf(slot.def)
+    const ctx = this.configWatch.freshnessContext()
+    let check: OptionsFreshnessCheck | null = null
     let shouldStart = start
     let autoStartedForConfig = false
     try {
-      if (slot.def.id === 'opencode') {
-        openCodeCheck = await this.configWatch.inspectOpenCodeConfig(slot, folder)
-        if (openCodeCheck.needsRead) {
-          await this.configWatch.reconcileOpenCodeRuntime(slot, folder, openCodeCheck)
-          if (!slot.runtime && (await this.configWatch.canStartOpenCodeForRefresh(slot))) {
-            shouldStart = true
-            autoStartedForConfig = !start
-          }
+      if (freshness.readBackground) {
+        return await freshness.readBackground(ctx, slot, { start, log })
+      }
+      check = freshness.inspect ? await freshness.inspect(ctx, slot, folder) : null
+      if (check?.needsRead) {
+        if (freshness.reconcile) {
+          const action = await freshness.reconcile(ctx, slot, folder, check, {
+            mode: 'background',
+            start,
+          })
+          if (action === 'defer') return null
         }
-      } else if (slot.def.id === 'codex') {
-        codexCheck = await this.configWatch.inspectCodexConfig(slot)
-        if (codexCheck.needsRead) {
-          await this.configWatch.reconcileCodexRuntime(slot, codexCheck)
-          if (!slot.runtime && (await this.configWatch.canStartOpenCodeForRefresh(slot))) {
-            shouldStart = true
-            autoStartedForConfig = !start
-          }
-        }
-      } else if (slot.def.id === 'claude-code') {
-        claudeCheck = await this.configWatch.inspectClaudeConfig(slot, folder)
-        if (claudeCheck.needsRead) {
-          await this.configWatch.reconcileClaudeRuntime(slot, claudeCheck)
-          const busyCount = busySessionCount(slot, this.hooks)
-          if (slot.runtime && busyCount > 0 && !start) {
-            // 存在忙碌会话时延迟后台刷新，避免在回合执行中抢占资源或干扰正在运行的会话。
-            slot.claudeRefreshPending = true
-            slot.claudeProbedFingerprint = claudeCheck.probeKey
-            return null
-          }
-          if (!slot.runtime && (await this.configWatch.canStartOpenCodeForRefresh(slot))) {
-            shouldStart = true
-            autoStartedForConfig = !start
-          }
-        }
-      } else if (this.usesGenericOptionsFreshness(slot)) {
-        genericCheck = await this.configWatch.inspectGenericOptions(slot)
-        if (
-          genericCheck.stale &&
-          !slot.runtime &&
-          (await this.configWatch.canStartOpenCodeForRefresh(slot))
-        ) {
+        if (!slot.runtime && (await this.configWatch.canStartOpenCodeForRefresh(slot))) {
           shouldStart = true
           autoStartedForConfig = !start
         }
       }
-      if (slot.def.id === 'cursor') {
-        if (slot.h.detection === null) await this.detectAll()
-        if (!(await cursor.due(slot))) return null
-        const hasSpec = slot.h.detection?.state === 'available' && Boolean(slot.h.detection.spec)
-        if (!hasSpec && !slot.runtime) {
-          if (!shouldStart) return null
-          await this.ensureReady(agentId)
-          if (!(await cursor.due(slot)) || (slot.signIn as string) === 'required') return null
-        }
-        return await cursor.read(slot, log, { strict: false })
-      }
-      if (slot.def.id === 'hermes') {
-        const stale = await this.usageLimits.hasStaleHermesConfig(slot)
-        if (!start && this.hooks.optionsKnown(agentId) && !stale) return null
-        return await this.usageLimits.readHermesConfigModels(slot, log)
-      }
-      if (slot.def.id === 'zcode') {
-        if (slot.h.detection === null) await this.detectAll()
-        if ((slot.signIn as string) === 'required') return null
-        const hasSpec = slot.h.detection?.state === 'available' && Boolean(slot.h.detection.spec)
-        if (!hasSpec && !slot.runtime) return null
-        const check = await this.usageLimits.inspectZCodeConfig(slot)
-        if (!start && this.hooks.optionsKnown(agentId) && !check.stale) return null
-        return await this.usageLimits.readZCodeConfigOptions(slot)
-      }
       const runtime = shouldStart ? await this.ensureReady(agentId) : this.runtime(agentId)
       if (!runtime?.connection.unpromptedSessions) {
-        if (runtime) this.configWatch.lists.unread(slot, list(), true)
-        if (runtime && genericCheck) {
-          const current = await this.configWatch.computeGenericOptionsFingerprint(slot)
-          slot.genericOptionsUnsupportedFingerprint =
-            current.fingerprint ?? genericCheck.fingerprint
-        }
+        if (runtime) await freshness.unread?.(ctx, slot, check, 'unsupported', 'background')
         return null
       }
-      if (list()?.stale) await runtime.connection.refreshModels?.()
+      if (check?.list?.stale) await runtime.connection.refreshModels?.()
       const config = await this.readInHiddenSession(slot, runtime, log, folder, {
         retryDegradedAgy: slot.def.id === 'antigravity',
-        externalConfigChanged: Boolean(codexCheck?.stale),
+        externalConfigChanged: Boolean(check?.externalConfigChanged),
       })
-      if (slot.def.id === 'opencode' && config && config.length > 0) {
-        this.configWatch.recordOpenCodeOptionsObserved(slot, folder, openCodeCheck)
-      } else if (slot.def.id === 'codex' && config && config.length > 0) {
-        this.configWatch.recordCodexOptionsObserved(slot, codexCheck)
-      } else if (slot.def.id === 'claude-code' && config && config.length > 0) {
-        this.configWatch.recordClaudeOptionsObserved(slot, folder, claudeCheck)
-      } else if (this.usesGenericOptionsFreshness(slot)) {
-        if (config && config.length > 0) {
-          const healthyModels =
-            hasModelOption(config) &&
-            !(
-              slot.def.id === 'antigravity' &&
-              antigravityLimitsExpectMultipleModels([...slot.limits.values()]) &&
-              validAgyModelChoices(config).length <= 1
-            )
-          await this.configWatch.recordGenericOptionsObserved(slot, genericCheck, healthyModels)
-        } else if (genericCheck?.stale) {
-          this.configWatch.genericOptionsUnread(slot, genericCheck.fingerprint)
-        }
+      if (config && config.length > 0) {
+        await freshness.record?.(ctx, slot, folder, check, config)
       } else {
-        this.configWatch.lists.unread(slot, list())
+        await freshness.unread?.(ctx, slot, check, config ? 'empty' : 'error_or_null', 'background')
       }
       return config
     } catch (error) {
-      this.configWatch.lists.unread(slot, list())
       if (error instanceof AgentRequestError && error.kind === 'auth_required') {
+        await freshness.unread?.(ctx, slot, check, 'auth_required', 'background')
         if (await this.checkProxyUnreachable(agentId, error)) {
           slot.proxySuppressedAuth = true
           return null
@@ -6494,9 +6413,7 @@ export class AgentManager {
         return null
       }
       this.noteNetworkError(agentId, error)
-      if (genericCheck?.stale) {
-        this.configWatch.genericOptionsUnread(slot, genericCheck.fingerprint)
-      }
+      await freshness.unread?.(ctx, slot, check, 'error_or_null', 'background')
       // A background config-change refresh (e.g. mid-edit invalid JSON) must not wedge the slot
       // in `failed` and block subsequent refreshes once the user saves valid config.
       if (autoStartedForConfig) putBack()
@@ -6535,100 +6452,36 @@ export class AgentManager {
     const agentId = slot.id
     const known = (): boolean => !force && this.hooks.optionsKnown(agentId)
     const wasKnown = this.hooks.optionsKnown(agentId)
-    if (slot.def.id === 'cursor') {
-      if (slot.h.detection === null) await this.detectAll()
-      await this.afterOpenings(slot)
-      await slot.limitsRun?.catch(() => {})
-      await slot.optionsRun?.catch(() => {})
-      const { cursor } = this.configWatch
-      if ((!force && !(await cursor.due(slot))) || slot.signIn === 'required') return
-      if (!slot.runtime && !(slot.h.detection?.state === 'available' && slot.h.detection.spec)) {
-        await this.ensureReady(agentId)
-        if (known() || (slot.signIn as string) === 'required') return
-      }
-      const log = (message: string): void =>
-        this.deps.diagnostics.log('warn', `${slot.name}: ${message}`)
-      await cursor.read(slot, log, { strict: true })
+    const freshness = optionsFreshnessOf(slot.def)
+    const ctx = this.configWatch.freshnessContext()
+    const log = (message: string): void =>
+      this.deps.diagnostics.log('warn', `${slot.name}: ${message}`)
+    if (freshness.readFirst) {
+      await freshness.readFirst(ctx, slot, { force, known, log })
       return
     }
-    if (slot.def.id === 'hermes') {
-      await this.afterOpenings(slot)
-      await slot.limitsRun?.catch(() => {})
-      await slot.optionsRun?.catch(() => {})
-      if (slot.signIn === 'required') return
-      const stale = await this.usageLimits.hasStaleHermesConfig(slot)
-      if (this.hooks.optionsKnown(agentId) && !stale) return
-      const log = (message: string): void =>
-        this.deps.diagnostics.log('warn', `${slot.name}: ${message}`)
-      await this.usageLimits.readHermesConfigModels(slot, log)
-      return
-    }
-    if (slot.def.id === 'zcode') {
-      if (slot.h.detection === null) await this.detectAll()
-      await this.afterOpenings(slot)
-      await slot.limitsRun?.catch(() => {})
-      await slot.optionsRun?.catch(() => {})
-      if (slot.signIn === 'required') return
-      const check = await this.usageLimits.inspectZCodeConfig(slot)
-      if (this.hooks.optionsKnown(agentId) && !check.stale) return
-      const hasSpec = slot.h.detection?.state === 'available' && Boolean(slot.h.detection.spec)
-      if (!hasSpec && !slot.runtime) {
-        await this.ensureReady(agentId)
-        if ((slot.signIn as string) === 'required') return
-        const afterReady = await this.usageLimits.inspectZCodeConfig(slot)
-        if (this.hooks.optionsKnown(agentId) && !afterReady.stale) return
-      }
-      await this.usageLimits.readZCodeConfigOptions(slot)
-      return
-    }
-    let openCodeCheck: OpenCodeConfigCheck | null = null
-    let codexCheck: CodexConfigCheck | null = null
-    let claudeCheck: ClaudeConfigCheck | null = null
-    let genericCheck: GenericOptionsCheck | null = null
-    if (slot.def.id === 'opencode') {
-      openCodeCheck = await this.configWatch.inspectOpenCodeConfig(slot, undefined)
-      if (openCodeCheck.needsRead) {
-        await this.configWatch.reconcileOpenCodeRuntime(slot, undefined, openCodeCheck)
-      }
-    } else if (slot.def.id === 'codex') {
-      codexCheck = await this.configWatch.inspectCodexConfig(slot)
-      if (codexCheck.needsRead) {
-        await this.configWatch.reconcileCodexRuntime(slot, codexCheck)
-      }
-    } else if (slot.def.id === 'claude-code') {
-      claudeCheck = await this.configWatch.inspectClaudeConfig(slot, undefined)
-      if (claudeCheck.needsRead) {
-        await this.configWatch.reconcileClaudeRuntime(slot, claudeCheck)
-      }
-    } else if (this.usesGenericOptionsFreshness(slot)) {
-      genericCheck = await this.configWatch.inspectGenericOptions(slot)
+    let check: OptionsFreshnessCheck | null = freshness.inspect
+      ? await freshness.inspect(ctx, slot, undefined)
+      : null
+    if (check?.needsRead && freshness.reconcile) {
+      await freshness.reconcile(ctx, slot, undefined, check, { mode: 'first', start: true })
     }
     const putBack = this.configWatch.beforeOptionsStart(slot)
-    const runtime = await this.ensureReady(agentId).catch((error: unknown) => {
+    const runtime = await this.ensureReady(agentId).catch(async (error: unknown) => {
       // The kept options still serve, and are read again after a while.
       if (known()) {
         putBack()
-        this.configWatch.lists.unread(slot, (openCodeCheck ?? codexCheck ?? claudeCheck)?.list)
-        if (genericCheck?.stale) {
-          this.configWatch.genericOptionsUnread(slot, genericCheck.fingerprint)
-        }
+        await freshness.unread?.(ctx, slot, check, 'start_failed', 'first')
       }
       throw error
     })
     await this.afterOpenings(slot)
     await slot.limitsRun?.catch(() => {})
     await slot.optionsRun?.catch(() => {})
-    if (genericCheck?.stale && this.hooks.optionsKnown(agentId)) {
-      genericCheck = await this.configWatch.inspectGenericOptions(slot)
+    if (check && freshness.reinspectAfterStart) {
+      check = await freshness.reinspectAfterStart(ctx, slot, check)
     }
-    if (
-      !wasKnown &&
-      this.hooks.optionsKnown(agentId) &&
-      !openCodeCheck?.needsRead &&
-      !codexCheck?.needsRead &&
-      !claudeCheck?.needsRead &&
-      !genericCheck?.stale
-    ) {
+    if (!wasKnown && this.hooks.optionsKnown(agentId) && !check?.needsRead) {
       return
     }
     if (slot.signIn === 'required') return
@@ -6641,25 +6494,19 @@ export class AgentManager {
       return
     }
     if (!runtime.connection.unpromptedSessions) {
-      if (genericCheck) {
-        const current = await this.configWatch.computeGenericOptionsFingerprint(slot)
-        slot.genericOptionsUnsupportedFingerprint = current.fingerprint ?? genericCheck.fingerprint
-      }
+      await freshness.unread?.(ctx, slot, check, 'unsupported', 'first')
       return
     }
-    const log = (message: string): void =>
-      this.deps.diagnostics.log('warn', `${slot.name}: ${message}`)
-    const list = (openCodeCheck ?? codexCheck ?? claudeCheck)?.list
     let read: ConfigOption[] | null
     try {
-      if (force || list?.stale) await runtime.connection.refreshModels?.()
+      if (force || check?.list?.stale) await runtime.connection.refreshModels?.()
       read = await this.readInHiddenSession(slot, runtime, log, undefined, {
         retryDegradedAgy: slot.def.id === 'antigravity',
-        externalConfigChanged: Boolean(codexCheck?.stale),
+        externalConfigChanged: Boolean(check?.externalConfigChanged),
       })
     } catch (error) {
-      this.configWatch.lists.unread(slot, list)
       if (error instanceof AgentRequestError && error.kind === 'auth_required') {
+        await freshness.unread?.(ctx, slot, check, 'auth_required', 'first')
         if (await this.checkProxyUnreachable(agentId, error)) {
           slot.proxySuppressedAuth = true
           throw new HostError('agent_error', agentError(error).message)
@@ -6668,16 +6515,11 @@ export class AgentManager {
         return
       }
       this.noteNetworkError(agentId, error)
-      if (genericCheck?.stale) {
-        this.configWatch.genericOptionsUnread(slot, genericCheck.fingerprint)
-      }
+      await freshness.unread?.(ctx, slot, check, 'error_or_null', 'first')
       throw agentError(error)
     }
     if (!read) {
-      this.configWatch.lists.unread(slot, list)
-      if (genericCheck?.stale) {
-        this.configWatch.genericOptionsUnread(slot, genericCheck.fingerprint)
-      }
+      await freshness.unread?.(ctx, slot, check, 'error_or_null', 'first')
       throw new HostError(
         'agent_unavailable',
         t('agent.noOptions', {
@@ -6686,25 +6528,10 @@ export class AgentManager {
         }),
       )
     }
-    if (slot.def.id === 'opencode' && read.length > 0) {
-      this.configWatch.recordOpenCodeOptionsObserved(slot, undefined, openCodeCheck)
-    } else if (slot.def.id === 'codex' && read.length > 0) {
-      this.configWatch.recordCodexOptionsObserved(slot, codexCheck)
-    } else if (slot.def.id === 'claude-code' && read.length > 0) {
-      this.configWatch.recordClaudeOptionsObserved(slot, undefined, claudeCheck)
-    } else if (this.usesGenericOptionsFreshness(slot)) {
-      if (read.length > 0) {
-        const healthyModels =
-          hasModelOption(read) &&
-          !(
-            slot.def.id === 'antigravity' &&
-            antigravityLimitsExpectMultipleModels([...slot.limits.values()]) &&
-            validAgyModelChoices(read).length <= 1
-          )
-        await this.configWatch.recordGenericOptionsObserved(slot, genericCheck, healthyModels)
-      } else if (genericCheck?.stale) {
-        this.configWatch.genericOptionsUnread(slot, genericCheck.fingerprint)
-      }
+    if (read.length > 0) {
+      await freshness.record?.(ctx, slot, undefined, check, read)
+    } else {
+      await freshness.unread?.(ctx, slot, check, 'empty', 'first')
     }
   }
 
@@ -6848,7 +6675,8 @@ export class AgentManager {
             }
             if (setup.config.length > 0) {
               // In Kettu's own folder a new default is the vendor's, not a change of the user's.
-              const keepChoices = !folder && this.usesGenericOptionsFreshness(slot)
+              const keepChoices =
+                !folder && optionsFreshnessOf(slot.def).keepDefaultFolderChoices === true
               const seenOptions = {
                 ...(allowShrink ? { allowAgyShrink: true } : {}),
                 ...(options?.externalConfigChanged ? { externalConfigChanged: true } : {}),
@@ -6913,17 +6741,6 @@ export class AgentManager {
       releaseHidden?.()
       if (isAgy) slot.agyProbingOptions = false
     }
-  }
-
-  private usesGenericOptionsFreshness(slot: Slot): boolean {
-    return (
-      slot.def.id !== 'opencode' &&
-      slot.def.id !== 'codex' &&
-      slot.def.id !== 'claude-code' &&
-      slot.def.id !== 'hermes' &&
-      slot.def.id !== 'zcode' &&
-      slot.def.id !== 'cursor'
-    )
   }
 
   /**
@@ -7301,7 +7118,7 @@ export class AgentManager {
         this.configWatch.forgetOptionsFailures(slot)
       }
       if (
-        this.usesGenericOptionsFreshness(slot) &&
+        optionsFreshnessOf(slot.def).refreshAfterAccountCheck &&
         slot.signIn !== 'required' &&
         (await this.configWatch.hasStaleConfigOptions(agentId))
       ) {

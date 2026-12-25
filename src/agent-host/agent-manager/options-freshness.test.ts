@@ -1,0 +1,631 @@
+// Behavioral matrix tests for per-harness model-options freshness across first read, background
+// refresh, expiry check, external sync, and observed-options recording. Uses temp directories and
+// in-process fake agents only; never reads real user configs or spawns real CLIs.
+
+import { agent, methods, RequestError } from '@agentclientprotocol/sdk/unstable'
+import { chmod, mkdir, writeFile } from 'node:fs/promises'
+import path from 'node:path'
+import { afterEach, describe, expect, it } from 'vitest'
+import { DEFAULT_SETTINGS, type HostSettings } from '@shared/settings'
+import type { AgentId } from '@shared/thread'
+import { AcpConnection, inProcessTransport } from '../acp/connection'
+import { AgentOptionsStore, hasModelOption, type AgentOptionsFile } from '../agent-options'
+import type { ExitInfo, SpawnedAgent } from '../agent-process'
+import { AgentManager } from '../agents'
+import { CLAUDE_CODE } from '../agents/claude-code'
+import { CODEX } from '../agents/codex'
+import { CURSOR } from '../agents/cursor'
+import { HERMES } from '../agents/hermes'
+import { OPENCODE } from '../agents/opencode'
+import { QODER } from '../agents/qoder'
+import { ZCODE } from '../agents/zcode'
+import type { AgentDefinition } from '../catalog'
+import type { AgentDriver } from '../driver'
+import { Diagnostics } from '../diagnostics'
+import { EnvironmentService } from '../shell-env'
+import type { JsonFile } from '../storage'
+import { tempFolder } from '../testing/temp'
+
+const cleanup: (() => Promise<void>)[] = []
+
+afterEach(async () => {
+  for (const stop of cleanup.splice(0)) await stop()
+})
+
+const acpModelOption = (models: readonly string[]) => ({
+  type: 'select' as const,
+  id: 'model',
+  name: 'Model',
+  category: 'model' as const,
+  currentValue: models[0]!,
+  options: models.map((value) => ({ value, name: value })),
+})
+
+async function setupHarness(options: {
+  def: AgentDefinition
+  initialModels?: readonly string[]
+  rememberedModel?: string
+  observedAt?: number
+  deletes?: boolean
+  detected?: boolean
+  version?: string
+  beforeDetect?: (dir: string) => Promise<void>
+}) {
+  const dir = await tempFolder(`kettu-freshness-${options.def.id}-`)
+  const program = path.join(
+    dir,
+    process.platform === 'win32' ? `${options.def.id}.cmd` : options.def.id,
+  )
+  await writeFile(program, '#!/bin/sh\nexit 0\n')
+  await chmod(program, 0o755)
+
+  const vendor = {
+    models: ['m-1', 'm-2'] as string[],
+    empty: false,
+    fail: null as null | 'auth_required' | 'network',
+  }
+  const counts = {
+    launches: 0,
+    stops: 0,
+    opened: 0,
+    liveSessions: 0,
+    activeSessions: 0,
+    busySessions: 0,
+    seenOptions: [] as Array<{ keepChoices?: boolean; externalConfigChanged?: boolean }>,
+  }
+
+  let saved: AgentOptionsFile = {
+    version: 1,
+    agents: options.initialModels
+      ? ({
+          [options.def.id]: {
+            agentId: options.def.id,
+            config: [
+              {
+                id: 'model',
+                name: 'Model',
+                category: 'model',
+                type: 'select',
+                value: options.initialModels[0]!,
+                choices: options.initialModels.map((value) => ({ value, name: value })),
+              },
+            ],
+            levels: {},
+            remembered: options.rememberedModel ? { model: options.rememberedModel } : {},
+            pinned: [],
+            observedAt: options.observedAt ?? Date.now(),
+          },
+        } as AgentOptionsFile['agents'])
+      : {},
+  }
+
+  const store = new AgentOptionsStore({
+    file: {
+      load: async () => saved,
+      save: (next: AgentOptionsFile) => {
+        saved = next
+      },
+      flush: async () => {},
+    } as unknown as JsonFile<AgentOptionsFile>,
+    changed: () => {},
+  })
+  await store.load()
+
+  const deletes = options.deletes ?? true
+  const version = options.version ?? '2.0.0'
+  const app = () =>
+    agent({ name: options.def.id })
+      .onRequest(methods.agent.initialize, () => ({
+        protocolVersion: 1,
+        agentInfo: { name: options.def.id, version },
+        agentCapabilities: {
+          sessionCapabilities: { close: {}, list: {}, ...(deletes ? { delete: {} } : {}) },
+        },
+        authMethods: [],
+      }))
+      .onRequest(methods.agent.session.new, () => {
+        if (vendor.fail === 'auth_required') throw RequestError.authRequired()
+        if (vendor.fail === 'network') throw new RequestError(-32603, 'fetch failed')
+        counts.opened++
+        return {
+          sessionId: `s-${counts.opened}`,
+          configOptions: vendor.empty ? [] : [acpModelOption(vendor.models)],
+        }
+      })
+      .onRequest(methods.agent.session.delete, () => ({}))
+      .onRequest(methods.agent.session.close, () => ({}))
+
+  const driver: AgentDriver = {
+    kind: 'process',
+    connect: (_transport, { def, hooks }) =>
+      AcpConnection.connect(inProcessTransport(app()), {
+        ...hooks,
+        agentId: def.id,
+        name: def.name,
+      }),
+  }
+
+  const settings = {
+    ...DEFAULT_SETTINGS,
+    initialSetupDone: true,
+    agents: { [options.def.id]: { enabled: true } },
+  } as unknown as HostSettings
+
+  const platform = process.platform === 'win32' ? 'win32' : process.platform
+  const baseEnv = {
+    PATH: '',
+    HOME: dir,
+    USERPROFILE: dir,
+    XDG_CONFIG_HOME: path.join(dir, '.config'),
+    XDG_DATA_HOME: path.join(dir, '.local', 'share'),
+    CODEX_HOME: path.join(dir, '.codex'),
+    CLAUDE_CONFIG_DIR: path.join(dir, '.claude'),
+    HERMES_HOME: path.join(dir, '.hermes'),
+    ZCODE_DATA_BASE_DIR: dir,
+  }
+
+  const agents = new AgentManager({
+    catalog: [options.def],
+    platform,
+    homeDir: dir,
+    nodeRuntime: { command: process.execPath, env: {} },
+    appVersion: '0.1.100',
+    env: new EnvironmentService({
+      platform,
+      nodeRuntime: { command: process.execPath, env: {} },
+      baseEnv,
+      resolve: async ({ baseEnv: resolved }) => ({
+        env: resolved,
+        source: 'inherited',
+        shell: null,
+        durationMs: 0,
+        warning: null,
+      }),
+      probe: async () => ({ nodeVersion: '24.0.0', npmPath: null, nodePath: process.execPath }),
+    }),
+    diagnostics: new Diagnostics(),
+    detect: async () =>
+      options.detected === false
+        ? { state: 'not-installed', detail: 'missing', reason: { kind: 'not-installed' } }
+        : {
+            state: 'available',
+            spec: {
+              command: program,
+              args: ['acp'],
+              env: {},
+              shell: false,
+              display: { command: program, args: ['acp'], env: {} },
+            },
+            adapter: null,
+            cli: { path: program, version, variable: null, problem: null },
+          },
+    launcher: {
+      launch: (): SpawnedAgent => {
+        counts.launches++
+        let end!: (info: ExitInfo) => void
+        const exited = new Promise<ExitInfo>((resolve) => (end = resolve))
+        const stop = async (): Promise<ExitInfo> => {
+          counts.stops++
+          end({ code: 0, signal: null })
+          return exited
+        }
+        return {
+          pid: 12_000 + counts.launches,
+          startedAt: Date.now(),
+          transport: {},
+          child: {},
+          exited,
+          hasExited: false,
+          stop,
+          kill: async () => void (await stop()),
+        } as unknown as SpawnedAgent
+      },
+    },
+    drivers: {
+      acp: driver,
+      'acp-providers': driver,
+      'acp-folders': driver,
+      'claude-sdk': driver,
+      'codex-app-server': driver,
+      'opencode-server': driver,
+      'zcode-cli': driver,
+    },
+    settings: () => settings,
+    reportsDir: path.join(dir, 'reports'),
+    adaptersDir: dir,
+    probeCli: async () => ({ version }),
+    status: () => {},
+    processes: () => {},
+    authCommands: () => {},
+  })
+
+  agents.hooks = {
+    liveSessions: () => counts.liveSessions,
+    activeSessions: () => counts.activeSessions,
+    busySessions: () => counts.busySessions,
+    agentExited: () => {},
+    signedIn: () => {},
+    accountChanged: () => {},
+    optionsKnown: (agentId: AgentId) => store.known(agentId),
+    optionsMeta: (agentId: AgentId) => {
+      const entry = store.get(agentId)
+      return entry
+        ? {
+            observedAt: entry.observedAt,
+            configFingerprint: store.configFingerprint(agentId),
+            program: store.programOf(agentId),
+            hasModelOption: hasModelOption(entry.config),
+            config: entry.config,
+          }
+        : null
+    },
+    optionsFingerprintSeen: (agentId, mark) => store.setConfigFingerprint(agentId, mark),
+    optionsProgramSeen: (agentId, mark) => store.setProgram(agentId, mark),
+    optionsSeen: (agentId, config, folder, levels, speeds, seenOpts) => {
+      counts.seenOptions.push({
+        keepChoices: seenOpts?.keepChoices,
+        externalConfigChanged: seenOpts?.externalConfigChanged,
+      })
+      store.started(agentId, config, folder, levels, speeds, seenOpts)
+    },
+    configChanged: () => {},
+  }
+
+  cleanup.push(() => agents.stopAll())
+  if (options.beforeDetect) await options.beforeDetect(dir)
+  await agents.detectAll()
+
+  const models = () =>
+    store
+      .get(options.def.id)
+      ?.config.find((option) => option.category === 'model')
+      ?.choices?.map((choice) => choice.value)
+
+  return { dir, agents, store, vendor, counts, models }
+}
+
+describe('opencode options freshness paths', () => {
+  it('tracks user/project opencode.json changes across first read, background refresh, stale check, sync, and noteObserved', async () => {
+    const h = await setupHarness({ def: OPENCODE })
+    const userConfigDir = path.join(h.dir, '.config', 'opencode')
+    const projectDir = path.join(h.dir, 'project-oc')
+    await mkdir(userConfigDir, { recursive: true })
+    await mkdir(projectDir, { recursive: true })
+    await writeFile(path.join(userConfigDir, 'opencode.json'), '{"model":"m-1"}')
+
+    // First read populates models and baselines fingerprints.
+    await h.agents.readFirstOptions('opencode')
+    expect(h.models()).toEqual(['m-1', 'm-2'])
+    expect(h.counts.seenOptions.at(-1)?.keepChoices).toBeUndefined()
+    expect(await h.agents.hasStaleConfigOptions('opencode')).toBe(false)
+    expect(await h.agents.syncExternalConfig('opencode')).toBe(false)
+
+    // Edit user config while idle -> stale; syncExternalConfig stops old runtime; background read refreshes.
+    await writeFile(path.join(userConfigDir, 'opencode.json'), '{"model":"m-3","extra":true}')
+    expect(await h.agents.hasStaleConfigOptions('opencode')).toBe(true)
+    expect(await h.agents.syncExternalConfig('opencode')).toBe(true)
+    expect(h.agents.runtime('opencode')).toBeNull()
+
+    h.vendor.models = ['m-1', 'm-2', 'm-3']
+    await h.agents.readOptions('opencode')
+    expect(h.models()).toEqual(['m-1', 'm-2', 'm-3'])
+    expect(await h.agents.hasStaleConfigOptions('opencode')).toBe(false)
+
+    // Edit user config while an active session is running -> defers restart and suppresses repeated stale probe.
+    h.counts.liveSessions = 1
+    h.counts.activeSessions = 1
+    await writeFile(path.join(userConfigDir, 'opencode.json'), '{"model":"m-4","more":"content"}')
+    expect(await h.agents.hasStaleConfigOptions('opencode')).toBe(true)
+    await h.agents.noteOptionsObserved('opencode')
+    expect(await h.agents.hasStaleConfigOptions('opencode')).toBe(false)
+
+    // Project config edit makes folder stale even when user config is already recorded.
+    h.counts.liveSessions = 0
+    h.counts.activeSessions = 0
+    await h.agents.stop('opencode')
+    await h.agents.readOptions('opencode', projectDir)
+    expect(await h.agents.hasStaleConfigOptions('opencode', projectDir)).toBe(false)
+    await writeFile(path.join(projectDir, 'opencode.json'), '{"provider":{"local":{}}}')
+    expect(await h.agents.hasStaleConfigOptions('opencode', projectDir)).toBe(true)
+  })
+})
+
+describe('claude-code options freshness paths', () => {
+  it('defers background refresh while busy but still reads on first read, and tracks settings.json changes', async () => {
+    const h = await setupHarness({ def: CLAUDE_CODE })
+    const claudeDir = path.join(h.dir, '.claude')
+    await mkdir(claudeDir, { recursive: true })
+    await writeFile(path.join(claudeDir, 'settings.json'), '{"model":"m-1"}')
+
+    await h.agents.readFirstOptions('claude-code')
+    expect(h.models()).toEqual(['m-1', 'm-2'])
+    expect(h.counts.seenOptions.at(-1)?.keepChoices).toBeUndefined()
+    expect(await h.agents.hasStaleConfigOptions('claude-code')).toBe(false)
+    expect(await h.agents.syncExternalConfig('claude-code')).toBe(false)
+
+    // Modify settings.json while a session is busy -> background readOptions defers without probing.
+    await writeFile(path.join(claudeDir, 'settings.json'), '{"model":"m-3","env":{"X":"1"}}')
+    expect(await h.agents.hasStaleConfigOptions('claude-code')).toBe(true)
+    h.counts.liveSessions = 1
+    h.counts.activeSessions = 1
+    h.counts.busySessions = 1
+    const openedBefore = h.counts.opened
+    await h.agents.readOptions('claude-code')
+    expect(h.counts.opened).toBe(openedBefore)
+    // Probed fingerprint recorded during deferral suppresses repeated stale true while busy.
+    expect(await h.agents.hasStaleConfigOptions('claude-code')).toBe(false)
+
+    // First read does NOT defer when busy (preserved behavior difference vs background refresh).
+    h.vendor.models = ['m-1', 'm-2', 'm-3']
+    await h.agents.readFirstOptions('claude-code', true)
+    expect(h.counts.opened).toBe(openedBefore + 1)
+    expect(h.models()).toEqual(['m-1', 'm-2', 'm-3'])
+
+    // Idle syncExternalConfig reconciles and stops runtime when stale.
+    h.counts.liveSessions = 0
+    h.counts.activeSessions = 0
+    h.counts.busySessions = 0
+    await writeFile(path.join(claudeDir, 'settings.json'), '{"model":"m-4"}')
+    expect(await h.agents.syncExternalConfig('claude-code')).toBe(true)
+    expect(h.agents.runtime('claude-code')).toBeNull()
+    await h.agents.noteOptionsObserved('claude-code')
+    expect(await h.agents.hasStaleConfigOptions('claude-code')).toBe(false)
+  })
+})
+
+describe('codex options freshness paths', () => {
+  it('passes externalConfigChanged when config.toml changes and handles syncExternalConfig and noteOptionsObserved', async () => {
+    const h = await setupHarness({ def: CODEX })
+    const codexDir = path.join(h.dir, '.codex')
+    await mkdir(codexDir, { recursive: true })
+    await writeFile(path.join(codexDir, 'config.toml'), 'model = "m-1"\n')
+
+    await h.agents.readFirstOptions('codex')
+    expect(h.models()).toEqual(['m-1', 'm-2'])
+    expect(await h.agents.hasStaleConfigOptions('codex')).toBe(false)
+    expect(await h.agents.syncExternalConfig('codex')).toBe(false)
+
+    await writeFile(path.join(codexDir, 'config.toml'), 'model = "m-3"\nreasoning = "high"\n')
+    expect(await h.agents.hasStaleConfigOptions('codex')).toBe(true)
+    expect(await h.agents.syncExternalConfig('codex')).toBe(true)
+    expect(h.agents.runtime('codex')).toBeNull()
+
+    h.vendor.models = ['m-1', 'm-2', 'm-3']
+    await h.agents.readOptions('codex')
+    expect(h.counts.seenOptions.at(-1)?.externalConfigChanged).toBe(true)
+    expect(h.models()).toEqual(['m-1', 'm-2', 'm-3'])
+    expect(await h.agents.hasStaleConfigOptions('codex')).toBe(false)
+
+    // noteOptionsObserved updates fingerprint directly when idle.
+    await writeFile(path.join(codexDir, 'config.toml'), 'model = "m-4"\n')
+    expect(await h.agents.hasStaleConfigOptions('codex')).toBe(true)
+    await h.agents.stop('codex')
+    await h.agents.noteOptionsObserved('codex')
+    expect(await h.agents.hasStaleConfigOptions('codex')).toBe(false)
+  })
+})
+
+describe('direct-read harnesses (hermes, zcode, cursor) freshness paths', () => {
+  it('preserves Hermes force-skip on readFirstOptions, start-read on readConfig, and binary-free stale check', async () => {
+    const h = await setupHarness({ def: HERMES, detected: false })
+    const hermesDir = path.join(h.dir, '.hermes')
+    await mkdir(hermesDir, { recursive: true })
+    await writeFile(path.join(hermesDir, 'config.yaml'), 'model:\n  default: hermes-a\n')
+
+    await h.agents.readFirstOptions('hermes')
+    expect(h.models()).toEqual(['hermes-a'])
+    expect(await h.agents.hasStaleConfigOptions('hermes')).toBe(false)
+    expect(await h.agents.syncExternalConfig('hermes')).toBe(false)
+
+    // Even with force=true, unchanged config.yaml skips re-reading in readFirstOptions and refreshOptions reports 'read'.
+    const seenBefore = h.counts.seenOptions.length
+    await h.agents.readFirstOptions('hermes', true)
+    expect(h.counts.seenOptions.length).toBe(seenBefore)
+    expect(await h.agents.refreshOptions('hermes')).toBe('read')
+
+    // readConfig (start=true) still reads directly even when unchanged.
+    const cfg = await h.agents.readConfig('hermes', h.dir)
+    expect(cfg?.find((option) => option.category === 'model')?.value).toBe('hermes-a')
+    expect(h.counts.seenOptions.length).toBe(seenBefore + 1)
+
+    // Changing config.yaml makes hasStaleConfigOptions true even with detected=false, and noteOptionsObserved clears it.
+    await writeFile(path.join(hermesDir, 'config.yaml'), 'model:\n  default: hermes-b\n')
+    expect(await h.agents.hasStaleConfigOptions('hermes')).toBe(true)
+    await h.agents.noteOptionsObserved('hermes')
+    expect(await h.agents.hasStaleConfigOptions('hermes')).toBe(false)
+  })
+
+  it('preserves ZCode force-skip on readFirstOptions and no-ensureReady on readConfig when undetected', async () => {
+    const h = await setupHarness({ def: ZCODE, detected: false })
+    const zcodeDir = path.join(h.dir, '.zcode', 'v2')
+    await mkdir(zcodeDir, { recursive: true })
+    await writeFile(
+      path.join(zcodeDir, 'provider_config.json'),
+      JSON.stringify({ defaultModelSelection: { provider: 'zai', model: 'glm-5' } }),
+    )
+
+    // Without detected spec or runtime, readConfig returns null without starting ZCode.
+    expect(await h.agents.readConfig('zcode', h.dir)).toBeNull()
+    expect(h.counts.launches).toBe(0)
+    expect(await h.agents.syncExternalConfig('zcode')).toBe(false)
+
+    // With detected spec, readFirstOptions reads from provider_config.json; unchanged force=true skips re-read.
+    const zcodeConfig = (modelId: string) =>
+      JSON.stringify({
+        schemaVersion: 1,
+        config: {
+          defaultModelSelection: { providerId: 'magpie', modelId },
+          providerConfigRules: {
+            providerRules: [
+              {
+                providerId: 'magpie',
+                providerName: 'Magpie',
+                config: {
+                  access: { type: 'api-key', apiKey: 'sk-zcode-test' },
+                  personalModelIds: [modelId],
+                },
+              },
+            ],
+          },
+        },
+      })
+    const detected = await setupHarness({
+      def: ZCODE,
+      detected: true,
+      beforeDetect: async (root) => {
+        const detectedDir = path.join(root, '.zcode', 'v2')
+        await mkdir(detectedDir, { recursive: true })
+        await writeFile(path.join(detectedDir, 'provider_config.json'), zcodeConfig('group/glm-5'))
+      },
+    })
+    const detectedDir = path.join(detected.dir, '.zcode', 'v2')
+    await detected.agents.readFirstOptions('zcode')
+    expect(await detected.agents.hasStaleConfigOptions('zcode')).toBe(false)
+    const seenBefore = detected.counts.seenOptions.length
+    await detected.agents.readFirstOptions('zcode', true)
+    expect(detected.counts.seenOptions.length).toBe(seenBefore)
+    expect(await detected.agents.refreshOptions('zcode')).toBe('read')
+
+    // Editing provider_config.json makes it stale; noteOptionsObserved updates fingerprint.
+    await writeFile(path.join(detectedDir, 'provider_config.json'), zcodeConfig('group/glm-6'))
+    expect(await detected.agents.hasStaleConfigOptions('zcode')).toBe(true)
+    await detected.agents.noteOptionsObserved('zcode')
+    expect(await detected.agents.hasStaleConfigOptions('zcode')).toBe(false)
+  })
+
+  it('skips Cursor readConfig when cursor options are not due and returns false for syncExternalConfig', async () => {
+    const h = await setupHarness({
+      def: CURSOR,
+      initialModels: ['cursor-a'],
+      observedAt: Date.now(),
+    })
+    await h.agents.noteOptionsObserved('cursor')
+    expect(await h.agents.hasStaleConfigOptions('cursor')).toBe(false)
+    expect(await h.agents.syncExternalConfig('cursor')).toBe(false)
+    expect(await h.agents.readConfig('cursor', h.dir)).toBeNull()
+    expect(h.counts.launches).toBe(0)
+  })
+})
+
+describe('generic options freshness path', () => {
+  it('keeps default-folder choices, skips busy background refresh, and leaves optionsFailures unchanged on auth_required', async () => {
+    const h = await setupHarness({
+      def: QODER,
+      initialModels: ['m-1', 'm-2'],
+      rememberedModel: 'm-2',
+      observedAt: Date.now() - 8 * 60 * 60_000,
+    })
+
+    expect(await h.agents.syncExternalConfig('qoder')).toBe(false)
+    expect(await h.agents.hasStaleConfigOptions('qoder')).toBe(true)
+
+    // Busy generic agent is skipped by refreshStaleConfigOptions.
+    h.counts.busySessions = 1
+    await h.agents.refreshStaleConfigOptions()
+    expect(h.counts.launches).toBe(0)
+    h.counts.busySessions = 0
+
+    // Default-folder read passes keepChoices: true to preserve remembered selection.
+    await h.agents.readOptions('qoder')
+    expect(h.counts.seenOptions.at(-1)?.keepChoices).toBe(true)
+    expect(await h.agents.hasStaleConfigOptions('qoder')).toBe(false)
+
+    // auth_required error during stale read sets signIn='required' without bumping optionsFailures.
+    const inner = h.agents as unknown as {
+      slots: Map<string, { optionsFailures: number; genericOptionsFingerprint: string | null }>
+    }
+    const slot = inner.slots.get('qoder')!
+    slot.genericOptionsFingerprint = 'runtime:0.0.1|bin:/old'
+    h.vendor.fail = 'auth_required'
+    await h.agents.readOptions('qoder')
+    expect(h.agents.status('qoder').signIn).toBe('required')
+    expect(slot.optionsFailures).toBe(0)
+  })
+
+  it('does not mark lists unread on unsupported or empty readFirstOptions for config-watched harnesses', async () => {
+    const h = await setupHarness({
+      def: OPENCODE,
+      initialModels: ['m-1'],
+      observedAt: Date.now() - 8 * 60 * 60_000,
+    })
+    h.vendor.empty = true
+    const inner = h.agents as unknown as { slots: Map<string, { optionsFailures: number }> }
+    const slot = inner.slots.get('opencode')!
+
+    // readFirstOptions with empty config [] does NOT call lists.unread (preserved difference vs readOptions).
+    await h.agents.readFirstOptions('opencode')
+    expect(slot.optionsFailures).toBe(0)
+
+    // Background readOptions with empty config [] DOES call lists.unread when list was stale.
+    await h.agents.readOptions('opencode')
+    expect(slot.optionsFailures).toBe(1)
+
+    // Also verify unsupported runtime in readFirstOptions vs readOptions.
+    const unsupported = await setupHarness({
+      def: OPENCODE,
+      initialModels: ['m-1'],
+      observedAt: Date.now() - 8 * 60 * 60_000,
+      deletes: false,
+    })
+    const uSlot = (
+      unsupported.agents as unknown as {
+        slots: Map<string, { optionsFailures: number; modelListHeldUntil: number }>
+      }
+    ).slots.get('opencode')!
+    await unsupported.agents.readFirstOptions('opencode')
+    expect(uSlot.optionsFailures).toBe(0)
+    await unsupported.agents.readOptions('opencode')
+    expect(uSlot.optionsFailures).toBe(1)
+    expect(uSlot.modelListHeldUntil).toBe(Number.POSITIVE_INFINITY)
+  })
+
+  it('dispatches a custom harness optionsFreshness policy without branching on harness id', async () => {
+    const calls: string[] = []
+    let stale = true
+    const customDef: AgentDefinition = {
+      ...QODER,
+      optionsFreshness: {
+        async inspect() {
+          calls.push('inspect')
+          return { needsRead: stale }
+        },
+        async reconcile(_ctx, _slot, _folder, _check, { mode }) {
+          calls.push(`reconcile:${mode}`)
+          return 'continue'
+        },
+        record(_ctx, _slot, _folder, _check, config) {
+          calls.push(`record:${config.length}`)
+          stale = false
+        },
+        async isStale() {
+          calls.push('isStale')
+          return stale
+        },
+        async syncExternal() {
+          calls.push('syncExternal')
+          return stale
+        },
+        async noteObserved() {
+          calls.push('noteObserved')
+          stale = false
+        },
+      },
+    }
+    const h = await setupHarness({ def: customDef })
+    expect(await h.agents.hasStaleConfigOptions('qoder')).toBe(true)
+    expect(await h.agents.syncExternalConfig('qoder')).toBe(true)
+    await h.agents.readOptions('qoder')
+    expect(h.counts.seenOptions.at(-1)?.keepChoices).toBeUndefined()
+    expect(await h.agents.hasStaleConfigOptions('qoder')).toBe(false)
+    await h.agents.noteOptionsObserved('qoder')
+    expect(calls).toEqual([
+      'isStale',
+      'syncExternal',
+      'inspect',
+      'reconcile:background',
+      'record:1',
+      'isStale',
+      'noteObserved',
+    ])
+  })
+})

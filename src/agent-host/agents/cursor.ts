@@ -1,3 +1,4 @@
+import { CURSOR_OPTIONS_FRESHNESS } from '../agent-manager/options-freshness'
 import type { AgentDefinition } from '../catalog'
 
 export const CURSOR: AgentDefinition = {
@@ -16,4 +17,5 @@ export const CURSOR: AgentDefinition = {
   installs: {
     archive: {},
   },
+  optionsFreshness: CURSOR_OPTIONS_FRESHNESS,
 }
