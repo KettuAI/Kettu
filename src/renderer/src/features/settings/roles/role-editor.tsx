@@ -45,11 +45,15 @@ import { UnsavedDot } from '@renderer/components/unsaved-prompt'
 import { listedOrigins } from '@renderer/features/agents/model-origins'
 import { modelLists, nameParts } from '@renderer/features/session/composer/model-list'
 import { isSelect } from '@renderer/features/session/composer/options'
-import { menuAgents } from '@renderer/features/session/new-session/start-options'
+import {
+  menuAgents,
+  resolveProviderChoiceLabel,
+} from '@renderer/features/session/new-session/start-options'
 import { errorMessage } from '@renderer/lib/host'
 import { isMod } from '@renderer/lib/platform'
 import { isShortcutRecordingActive } from '@renderer/lib/shortcuts'
 import { optionsOn, useAgentOptionsStore } from '@renderer/stores/agent-options'
+import { useHostModelProviders } from '@renderer/stores/agent-providers'
 import { agentsOn, usableAgents, useAgentsStore } from '@renderer/stores/agents'
 import { useHostScope } from '@renderer/stores/host-scope'
 import { loadKettuRoles } from '@renderer/stores/kettu-roles'
@@ -267,6 +271,9 @@ export function RoleEditorPage({
     return (opt?.choices ?? []).filter((c) => !c.shownAs || c.value === model)
   }, [selectedAgentOptions, model])
 
+  const { providers } = useHostModelProviders(hostId)
+  // A role's file may name a provider's model, which the agent's own list leaves out.
+  const unlisted = resolveProviderChoiceLabel(model, providers)
   const account = agents.find((status) => status.id === agent)?.account
   const modelItems = useMemo(() => {
     const lists = modelLists(modelChoices, undefined)
@@ -661,7 +668,13 @@ export function RoleEditorPage({
                     { value: '', label: t('roles.editor.followAgentDefault') },
                     ...modelItems,
                     ...(model && !modelChoices.some((c) => c.value === model)
-                      ? [{ value: model, label: model }]
+                      ? [
+                          {
+                            value: model,
+                            label: unlisted?.modelName ?? model,
+                            ...(unlisted ? { lead: unlisted.origin, hint: unlisted.origin } : {}),
+                          },
+                        ]
                       : []),
                   ]}
                   onChange={(next) => {
