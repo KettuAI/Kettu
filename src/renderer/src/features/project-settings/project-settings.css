@@ -1,0 +1,661 @@
+/* Project settings: the pages on the left, one page on the right. The size is the same for every
+   page and project; only the page scrolls. */
+.kettu-ps.kettu-sd.ui-as {
+  display: grid;
+  grid-template-columns: calc(172px * var(--ui-scale)) minmax(0, 1fr);
+  grid-template-rows: minmax(0, 1fr);
+  gap: 0;
+  height: min(484px * var(--ui-scale), var(--dialog-room));
+  overflow: hidden;
+  padding: 0;
+  font-size: calc(13px * var(--ui-scale));
+  line-height: calc(20px * var(--ui-scale));
+  color: var(--shell-text);
+}
+.kettu-ps :where(h2, h3, p, b, i) {
+  margin: 0;
+  font-style: normal;
+}
+
+/* The pages */
+.kettu-ps__nav {
+  display: flex;
+  min-width: 0;
+  min-height: 0;
+  flex-direction: column;
+  gap: 12px;
+  overflow-y: auto;
+  padding: 16px 8px;
+  border-right: 1px solid var(--border-subtle);
+  background: color-mix(in srgb, var(--bg-subtle) 50%, transparent);
+}
+.kettu-ps__who {
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: 9px;
+  padding: 0 8px;
+}
+.kettu-ps__who > div {
+  min-width: 0;
+}
+.kettu-ps__who :is(b, span) {
+  display: block;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.kettu-ps__who b {
+  font-weight: 600;
+  line-height: calc(18px * var(--ui-scale));
+  color: var(--shell-strong);
+}
+.kettu-ps__who div > span {
+  font-size: calc(11.5px * var(--ui-scale));
+  line-height: calc(15px * var(--ui-scale));
+  color: var(--shell-muted);
+}
+.kettu-ps__pages {
+  position: relative;
+  isolation: isolate;
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  --glide-fill-bg: var(--shell-hover);
+}
+.kettu-ps__pages > button {
+  display: flex;
+  flex: none;
+  height: calc(30px * var(--ui-scale));
+  align-items: center;
+  gap: 8px;
+  padding: 0 8px;
+  border-radius: 8px;
+  text-align: left;
+  color: var(--shell-text);
+}
+.kettu-ps__pages > button[aria-current] {
+  background: var(--shell-chip-hover);
+  color: var(--shell-ink);
+  font-weight: 500;
+}
+.kettu-ps__pages > button > span {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.kettu-ps__pages > button > i {
+  margin-left: auto;
+  font-size: calc(12px * var(--ui-scale));
+  font-weight: 400;
+  font-variant-numeric: tabular-nums;
+  color: var(--shell-faint);
+}
+
+/* One page */
+.kettu-ps__page {
+  display: flex;
+  min-width: 0;
+  min-height: 0;
+  flex-direction: column;
+}
+.kettu-ps__head {
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: 4px;
+  padding: 14px 12px 10px 24px;
+  transition: box-shadow var(--duration-fast) var(--ease-standard);
+}
+.kettu-ps__head[data-scrolled] {
+  box-shadow: 0 1px 0 var(--border-subtle);
+}
+.kettu-ps__head h2 {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  font-size: calc(16px * var(--ui-scale));
+  font-weight: 500;
+  line-height: calc(28px * var(--ui-scale));
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--shell-strong);
+}
+.kettu-ps__body {
+  display: flex;
+  flex: 1;
+  min-height: 0;
+  flex-direction: column;
+  gap: 12px;
+  overflow-y: auto;
+  padding: 1px var(--page-pad) 20px;
+  --page-pad: 24px;
+}
+.kettu-ps__body > * {
+  flex: none;
+}
+.kettu-ps__lead {
+  margin-bottom: -2px;
+  font-size: calc(12px * var(--ui-scale));
+  line-height: calc(18px * var(--ui-scale));
+  color: var(--shell-muted);
+}
+
+/* Cards of one-line rows */
+.kettu-ps__card {
+  border-radius: 12px;
+  background: var(--bg-surface);
+  box-shadow: var(--shell-card-shadow);
+}
+.kettu-ps__list {
+  overflow: hidden;
+}
+.kettu-ps__row {
+  position: relative;
+  display: flex;
+  width: 100%;
+  height: calc(36px * var(--ui-scale));
+  align-items: center;
+  gap: 9px;
+  padding: 0 12px;
+  text-align: left;
+  --row-text: 39px;
+}
+.kettu-ps__row[data-tile] {
+  height: calc(40px * var(--ui-scale));
+  gap: 10px;
+  padding-left: 10px;
+  --row-text: calc(20px + 26px * var(--ui-scale));
+}
+.kettu-ps__row + .kettu-ps__row::before {
+  position: absolute;
+  top: 0;
+  right: 0;
+  left: var(--row-text);
+  height: 1px;
+  background: var(--border-subtle);
+  content: '';
+}
+.kettu-ps__row[aria-expanded] {
+  padding-left: 12px;
+}
+.kettu-ps__row[aria-expanded] + .kettu-ps__row::before {
+  left: 0;
+}
+.kettu-ps__row[aria-expanded] .kettu-ps__end > svg {
+  transition: transform var(--duration-base) var(--ease-standard);
+}
+.kettu-ps__row[aria-expanded='true'] .kettu-ps__end > svg {
+  transform: rotate(90deg);
+}
+.kettu-ps__row[data-fresh] {
+  animation: kettu-ps-in var(--duration-open) ease;
+}
+@keyframes kettu-ps-in {
+  from {
+    opacity: 0;
+  }
+}
+.kettu-ps__icon {
+  display: grid;
+  flex: none;
+  min-width: 18px;
+  place-items: center;
+  color: var(--shell-muted);
+  transition: opacity var(--duration-base) ease;
+}
+.kettu-ps__row[data-off] > .kettu-ps__icon {
+  opacity: 0.45;
+}
+.kettu-ps__name,
+.kettu-ps__name > button {
+  min-width: 0;
+  overflow: hidden;
+  font-weight: 500;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--shell-ink);
+}
+.kettu-ps__name {
+  flex: 0 1 auto;
+}
+.kettu-ps__name > button {
+  display: block;
+  max-width: 100%;
+  border-radius: 4px;
+}
+.kettu-ps__name > button:hover {
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
+.kettu-ps__row[data-off] :is(.kettu-ps__name, .kettu-ps__name > button) {
+  font-weight: 400;
+  color: var(--shell-muted);
+}
+.kettu-ps__note {
+  min-width: 0;
+  flex: 0 100 auto;
+  overflow: hidden;
+  font-size: calc(12px * var(--ui-scale));
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--shell-muted);
+}
+.kettu-ps__note[data-tone='danger'] {
+  color: var(--danger);
+}
+.kettu-ps__fold-label {
+  color: var(--shell-muted);
+}
+.kettu-ps__end {
+  position: relative;
+  display: flex;
+  min-width: 24px;
+  min-height: 24px;
+  flex: none;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 8px;
+  margin-left: auto;
+  color: var(--shell-faint);
+}
+.kettu-ps__end > i {
+  font-variant-numeric: tabular-nums;
+}
+.kettu-ps__branch {
+  max-width: 150px;
+  overflow: hidden;
+  font-family: var(--font-mono);
+  font-size: calc(11.5px * var(--ui-scale));
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+/* The row's action takes the place of its branch while the row is pointed at; nothing moves. */
+.kettu-ps__action {
+  position: absolute;
+  z-index: 1;
+  top: 0;
+  right: -5px;
+  display: flex;
+  height: 100%;
+  align-items: center;
+  opacity: 0;
+}
+.kettu-ps__row:hover .kettu-ps__action,
+.kettu-ps__action:focus-within {
+  opacity: 1;
+}
+.kettu-ps__row:hover .kettu-ps__action ~ *,
+.kettu-ps__action:focus-within ~ * {
+  opacity: 0;
+}
+@media (hover: none) {
+  .kettu-ps__action {
+    position: static;
+    order: 1;
+    opacity: 1;
+  }
+  .kettu-ps__row:hover .kettu-ps__action ~ * {
+    opacity: 1;
+  }
+}
+.kettu-ps__text-btn {
+  height: 24px;
+  flex: none;
+  padding: 0 8px;
+  border-radius: 6px;
+  font-size: calc(12px * var(--ui-scale));
+  white-space: nowrap;
+  color: var(--shell-muted);
+}
+.kettu-ps__text-btn:hover {
+  background: var(--shell-chip-hover);
+  color: var(--shell-ink);
+}
+.kettu-ps__end > .kettu-ps__text-btn:last-child {
+  margin-right: -8px;
+}
+.kettu-ps__stack {
+  display: inline-flex;
+}
+.kettu-ps__stack > * {
+  box-shadow: 0 0 0 1.5px var(--bg-surface);
+}
+.kettu-ps__stack > * + * {
+  margin-left: -4px;
+}
+
+/* A heading over a card */
+.kettu-ps__group {
+  margin-top: 4px;
+}
+.kettu-ps__group-head {
+  display: flex;
+  min-height: 24px;
+  align-items: center;
+  gap: 6px;
+  margin-bottom: 4px;
+  padding-left: 2px;
+  font-size: calc(12px * var(--ui-scale));
+  color: var(--shell-muted);
+}
+.kettu-ps__group-head > h3 {
+  min-width: 0;
+  overflow: hidden;
+  font-size: inherit;
+  font-weight: 500;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.kettu-ps__group-head > i {
+  font-variant-numeric: tabular-nums;
+  color: var(--shell-faint);
+}
+.kettu-ps__group-actions {
+  display: flex;
+  flex: none;
+  align-items: center;
+  margin-right: 4px;
+  margin-left: auto;
+}
+
+/* Settings: a label and its control on one line, or the control under it */
+.kettu-ps__setting {
+  position: relative;
+  padding: 10px 12px 10px 14px;
+}
+.kettu-ps__setting + .kettu-ps__setting::before {
+  position: absolute;
+  top: 0;
+  right: 0;
+  left: 14px;
+  height: 1px;
+  background: var(--border-subtle);
+  content: '';
+}
+.kettu-ps__setting-main {
+  display: flex;
+  min-height: 32px;
+  align-items: center;
+  gap: 14px;
+}
+.kettu-ps__setting-text {
+  flex: 1;
+  min-width: min-content;
+}
+.kettu-ps__setting-text > label {
+  display: block;
+  white-space: nowrap;
+  font-weight: 500;
+  color: var(--shell-ink);
+}
+.kettu-ps__setting-text > span {
+  display: block;
+  font-size: calc(12px * var(--ui-scale));
+  line-height: calc(18px * var(--ui-scale));
+  color: var(--shell-muted);
+}
+.kettu-ps__setting[data-stacked] {
+  padding-bottom: 12px;
+}
+.kettu-ps__setting[data-stacked] > .kettu-ps__setting-main {
+  flex-direction: column;
+  align-items: stretch;
+  gap: 7px;
+}
+.kettu-ps__setting[data-stacked] .kettu-ps__setting-text {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 12px;
+}
+.kettu-ps__setting[data-stacked] .kettu-ps__setting-text > label {
+  flex: none;
+}
+.kettu-ps__setting[data-stacked] .kettu-ps__setting-text > span {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.kettu-ps__name-field {
+  width: calc(232px * var(--ui-scale));
+  height: calc(32px * var(--ui-scale));
+  flex: none;
+}
+.kettu-ps__value {
+  min-width: 0;
+  flex: 0 1 auto;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--shell-muted);
+}
+.kettu-ps__value[data-missing] {
+  color: var(--danger);
+}
+.kettu-ps__parts {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.kettu-ps__parts > button {
+  display: inline-flex;
+  height: calc(22px * var(--ui-scale));
+  align-items: center;
+  gap: 5px;
+  padding: 0 7px;
+  border-radius: 6px;
+  background: var(--dialog-well);
+  font-size: calc(12px * var(--ui-scale));
+  line-height: 1;
+  color: var(--shell-muted);
+}
+.kettu-ps__parts > button:hover:not(:disabled) {
+  background: var(--shell-chip-hover);
+  color: var(--shell-ink);
+}
+.kettu-ps__parts code {
+  font-family: var(--font-mono);
+  font-size: calc(11px * var(--ui-scale));
+  color: var(--shell-text);
+}
+
+/* Search over the skills */
+.kettu-ps__bar {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-bottom: -2px;
+}
+.kettu-ps__no-hit {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 10px;
+  padding: 26px 16px 24px;
+  color: var(--shell-muted);
+}
+
+/* Messages */
+.kettu-ps__error {
+  padding-top: 6px;
+  font-size: calc(12px * var(--ui-scale));
+  line-height: calc(18px * var(--ui-scale));
+  overflow-wrap: anywhere;
+  color: var(--danger);
+}
+.kettu-ps__body > .kettu-ps__error {
+  margin-top: -8px;
+  padding-inline: 2px;
+}
+.kettu-ps__error[data-tone='plain'] {
+  color: var(--shell-muted);
+}
+.kettu-ps__notice {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 9px 10px 9px 12px;
+  border-radius: 10px;
+  background: var(--dialog-well);
+}
+.kettu-ps__notice > svg {
+  flex: none;
+  color: var(--shell-muted);
+}
+.kettu-ps__notice[data-tone='warning'] > svg {
+  color: var(--warning);
+}
+.kettu-ps__notice[data-tone='danger'] > svg {
+  color: var(--danger);
+}
+.kettu-ps__notice > p {
+  flex: 1;
+  min-width: 0;
+}
+.kettu-ps__notice b {
+  display: block;
+  font-weight: 500;
+  color: var(--shell-ink);
+}
+.kettu-ps__notice p > span {
+  display: block;
+  font-size: calc(12px * var(--ui-scale));
+  line-height: calc(18px * var(--ui-scale));
+  overflow-wrap: anywhere;
+  color: var(--shell-muted);
+}
+.kettu-ps__nothing {
+  display: flex;
+  flex: 1 !important;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 2px;
+  padding-bottom: 34px;
+  text-align: center;
+  color: var(--shell-muted);
+}
+.kettu-ps__nothing > b {
+  margin-top: 8px;
+  font-weight: 500;
+  color: var(--shell-ink);
+}
+.kettu-ps__nothing > button {
+  margin-top: 12px;
+}
+
+/* The menu that adds a folder */
+.kettu-ps-add {
+  width: calc(268px * var(--ui-scale));
+  gap: 0;
+  padding: 5px;
+}
+.kettu-ps-add hr {
+  height: 1px;
+  margin: 5px 8px;
+  border: 0;
+  background: var(--border-subtle);
+}
+.kettu-ps-add__search {
+  display: flex;
+  height: calc(30px * var(--ui-scale));
+  align-items: center;
+  gap: 8px;
+  padding: 0 8px;
+  color: var(--shell-muted);
+}
+.kettu-ps-add__search > input {
+  min-width: 0;
+  flex: 1;
+  outline: none;
+  background: none;
+  font-size: calc(13px * var(--ui-scale));
+  color: var(--shell-text);
+}
+.kettu-ps-add__search > input::placeholder {
+  color: var(--shell-faint);
+}
+.kettu-ps-add__heading {
+  padding: 5px 8px 3px;
+  font-size: calc(12px * var(--ui-scale));
+  line-height: calc(16px * var(--ui-scale));
+  color: var(--shell-muted);
+}
+.kettu-ps-add__projects {
+  max-height: calc(180px * var(--ui-scale));
+  overflow-y: auto;
+}
+.kettu-ps-add__item {
+  position: relative;
+  display: flex;
+  width: 100%;
+  height: calc(30px * var(--ui-scale));
+  align-items: center;
+  gap: 8px;
+  padding: 0 8px;
+  border-radius: 8px;
+  outline: none;
+  font-size: calc(13px * var(--ui-scale));
+  text-align: left;
+  color: var(--shell-text);
+}
+.kettu-ps-add__none {
+  padding: 6px 8px;
+  font-size: calc(12px * var(--ui-scale));
+  color: var(--shell-muted);
+}
+.kettu-ps-add__path {
+  display: flex;
+  gap: 6px;
+  padding: 3px;
+}
+.kettu-ps-add .kettu-ps__error {
+  padding: 2px 8px 5px;
+}
+
+/* The bar lies in the padding, so what a page shows is as wide with it as without. */
+@media (hover: hover) and (pointer: fine) {
+  .kettu-ps__body {
+    padding-right: calc(var(--page-pad) - var(--scrollbar-size));
+    scrollbar-gutter: stable;
+  }
+}
+
+/* A narrow window has the pages in a row above the page */
+@media (max-width: 40rem) {
+  .kettu-ps.kettu-sd.ui-as {
+    grid-template-columns: minmax(0, 1fr);
+    grid-template-rows: auto minmax(0, 1fr);
+  }
+  .kettu-ps__nav {
+    gap: 8px;
+    overflow: hidden;
+    padding: 12px 8px 8px;
+    border-right: 0;
+    border-bottom: 1px solid var(--border-subtle);
+  }
+  .kettu-ps__pages {
+    flex-direction: row;
+    overflow-x: auto;
+    margin: -3px;
+    padding: 3px;
+    scrollbar-width: none;
+  }
+  .kettu-ps__head {
+    padding-left: 16px;
+  }
+  .kettu-ps__body {
+    --page-pad: 16px;
+  }
+  .kettu-ps__pages > button > i {
+    margin-left: 0;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .kettu-ps__row[data-fresh] {
+    animation: none;
+  }
+}

@@ -15,7 +15,7 @@ import {
   DialogTitle,
 } from '@renderer/components/ui/dialog'
 import { DialogList, DialogListItem, DialogSub } from '@renderer/components/ui/dialog-parts'
-import { validateAdditionalFolder } from '@renderer/features/sidebar/edit-project-model'
+import { validateAdditionalFolder } from '@renderer/features/project-settings/folders-model'
 import { errorMessage } from '@renderer/lib/host'
 import { hostOfPath, onHost } from '@renderer/lib/host-paths'
 import { revealFolder } from '@renderer/stores/files'
