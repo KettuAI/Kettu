@@ -156,6 +156,12 @@
   scrollbar-width: var(--scrollbar-width);
   animation: adk-pull var(--duration-lg) var(--ease-out-quint) both;
 }
+.adk-held-shield {
+  position: absolute;
+  inset: 0;
+  z-index: 3;
+  cursor: not-allowed;
+}
 .adk-grid__wall {
   display: grid;
   grid-template-columns: repeat(var(--adk-cols), minmax(0, 1fr));
@@ -288,7 +294,7 @@
   display: inline-flex;
   gap: 4px;
 }
-.adk-rail__pic > .k-marks > :is(.k-marks__writer, .k-marks__cm) {
+.adk-rail__pic > .k-marks > .k-marks__cm {
   height: 16px;
   padding: 0 4px;
   border-radius: 999px;
@@ -298,6 +304,10 @@
 .adk-rail__pic .k-marks__writer {
   width: auto;
   align-items: center;
+}
+.adk-rail__pic .k-who-badge {
+  width: 18px;
+  height: 18px;
 }
 .adk-rail__pic .k-marks__dot {
   box-shadow: 0 0 0 2px var(--card);

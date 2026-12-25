@@ -224,6 +224,11 @@
   background: color-mix(in srgb, var(--control-on) 17%, transparent);
   color: var(--control-on);
 }
+.avs-pill__in > .ui-buttonc.ui-buttonc[aria-pressed='true'],
+.avs-pill__in > .ui-buttonc.ui-buttonc[aria-pressed='true']:hover:not(:disabled) {
+  background: var(--artifact-writing-tint);
+  color: var(--artifact-writing-ink);
+}
 /* What it gives up to fit, step by step (viewer-notice.tsx). */
 .avs-pill__in:not([data-level='0']) .avs-pill__rest:not([data-keep]),
 .avs-pill__in:is([data-level='0'], [data-level='1']) .avs-pill__short,

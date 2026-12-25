@@ -1,6 +1,31 @@
-import { useCallback, useRef, type ReactNode } from 'react'
+import { createContext, useCallback, useContext, useEffect, useRef, type ReactNode } from 'react'
 import type { AgentId } from '@shared/agents'
 import type { ArtifactWriting } from '@shared/artifacts'
+import type { FrameLink } from './frame-link'
+
+/** Shared viewer-level follow state so any surface or embedded iframe stops follow on user wheel/drag. */
+export interface FollowControl {
+  following: boolean
+  stop: () => void
+}
+
+const NO_FOLLOW_CONTROL: FollowControl = { following: false, stop: () => {} }
+
+export const FollowControlContext = createContext<FollowControl>(NO_FOLLOW_CONTROL)
+
+export function useFollowControl(): FollowControl {
+  return useContext(FollowControlContext)
+}
+
+/** Wires an embedded artifact iframe's wheel/drag/Escape signals to stop active following. */
+export function useFrameFollowStop(link: FrameLink | null): void {
+  const { following, stop } = useFollowControl()
+  useEffect(() => {
+    if (!link || !following) return
+    link.followMoved(stop)
+    return () => link.followMoved(null)
+  }, [link, following, stop])
+}
 
 /**
  * Where the agent's place is from what the view shows: in it, above or below it, or elsewhere, as

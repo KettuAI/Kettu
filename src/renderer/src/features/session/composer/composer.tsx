@@ -21,8 +21,6 @@ import {
   isProviderUnreachable,
   providerEffortOptionId,
   resolveProviderEffortOption,
-  resolveProviderRoute,
-  routeUpstreamProtocol,
   type PendingProviderSwitch,
   type ProviderDownNoticeState,
 } from '@shared/agent-providers'
@@ -188,6 +186,15 @@ import { HistoryHeader } from './history-header'
 import { RewoundHeader } from './rewound-header'
 import { dialStops, type SelectOption } from './levels'
 import { nameOfModel, shownChoice } from './model-list'
+import {
+  buildProviderSelectionTargets,
+  buildStagedOwnConfig,
+  carryStagedOwnOptions,
+  isStagedOwnHandoff,
+  mergePendingRoleProviderValues,
+  ownModelOptionId,
+  withStagedOwnOption,
+} from './staged-own-model'
 import {
   buildRunningPendingProviderNotice,
   decideProviderSelection,
@@ -1430,8 +1437,23 @@ function ComposerInner({
     ...(sideOn ? { onSideChat: () => openSideChat(sessionId) } : {}),
   })
 
+  const ownAgentOptions = useAgentOptionsStore((s) => optionsOn(s, hostId)[session.agentId])
+  const stagedOwnHandoff =
+    !pending && !mustSwitch && isStagedOwnHandoff(providerSwitch, effectiveProvider)
+  const stagedOwnConfig = useMemo(
+    () =>
+      !pending && !mustSwitch
+        ? buildStagedOwnConfig({
+            providerSwitch,
+            effectiveProvider,
+            sessionConfig: session.config,
+            ownOptions: ownAgentOptions,
+          })
+        : null,
+    [pending, mustSwitch, providerSwitch, effectiveProvider, session.config, ownAgentOptions],
+  )
   // An agent that is gone takes no settings; the one picked to carry on shows its own.
-  const config = pendingConfig ?? (mustSwitch ? NO_CONFIG : session.config)
+  const config = pendingConfig ?? (mustSwitch ? NO_CONFIG : (stagedOwnConfig ?? session.config))
   const mode = config.find((o): o is SelectOption => o.category === 'mode' && isSelect(o))
   const model = config.find((o): o is SelectOption => o.category === 'model' && isSelect(o))
   const rawEffort = config.find(
@@ -1590,6 +1612,10 @@ function ComposerInner({
     setConfigError(null)
     if (pending) {
       updatePendingSwitch(sessionId, { values: { ...pending.values, [optionId]: value } })
+      return Promise.resolve(true)
+    }
+    if (stagedOwnHandoff && optionId !== mode?.id) {
+      setProviderSwitch(withStagedOwnOption(providerSwitch!, optionId, value))
       return Promise.resolve(true)
     }
     return setLiveOption(optionId, value)
@@ -2044,7 +2070,11 @@ function ComposerInner({
     providerHandoffTarget({
       agentId: session.agentId,
       providerSwitch,
-      modelOptionId: model?.id,
+      modelOptionId: ownModelOptionId({
+        pickedOptionId: providerSwitch?.targetModelOptionId,
+        sessionConfig: session.config,
+        ownOptions: ownAgentOptions,
+      }),
     })
 
   const providerHandoffNow = (carriesOn = false) => {
@@ -2089,47 +2119,22 @@ function ComposerInner({
     setConfigError(null)
     providerDown.clear()
     const currentView = session.provider ?? null
-    const currentProtocol =
-      currentView?.protocol ??
-      (() => {
-        if (!currentView) return 'anthropic' as const
-        const rec = hostProviders.find((p) => p.id === currentView.providerId)
-        const protocol = rec
-          ? routeUpstreamProtocol(resolveProviderRoute(harnessOf(session.agentId), rec))
-          : null
-        return protocol ?? ('anthropic' as const)
-      })()
-    const previousTarget = currentView
-      ? ({
-          kind: 'provider',
-          providerId: currentView.providerId,
-          protocol: currentProtocol,
-          model: currentView.model,
-        } as const)
-      : ({ kind: 'official' } as const)
-    const previousModelValue = currentView ? currentView.model : model ? String(model.value) : ''
-    const nextView: SessionProviderView | null =
-      selection.provider && selection.protocol
-        ? {
-            providerId: selection.provider.id,
-            protocol: selection.protocol,
-            model: selection.modelId,
-          }
-        : null
-    const target = nextView
-      ? ({
-          kind: 'provider',
-          providerId: nextView.providerId,
-          protocol: selection.protocol!,
-          model: nextView.model,
-        } as const)
-      : ({ kind: 'official' } as const)
-    const officialLabel =
-      agentInfo.account && agentInfo.account.kind !== 'none' && agentInfo.account.label
-        ? agentInfo.account.label
-        : t('providers.officialGroup')
-    const targetProviderName = selection.provider ? selection.provider.name : officialLabel
-    const targetModel = nextView ? nextView.model : selection.modelName
+    const {
+      previousTarget,
+      previousModelValue,
+      nextView,
+      target,
+      targetProviderName,
+      targetModel,
+    } = buildProviderSelectionTargets({
+      agentId: session.agentId,
+      currentView,
+      currentModelValue: model ? String(model.value) : '',
+      hostProviders,
+      selection,
+      account: agentInfo.account,
+      officialFallbackLabel: t('providers.officialGroup'),
+    })
 
     const decision = decideProviderSelection({
       turnBusy,
@@ -2146,6 +2151,18 @@ function ComposerInner({
       return
     }
 
+    const applyOwnModelAfterProvider = (): Promise<boolean> | boolean => {
+      if (nextView !== null || !selection.modelId) return true
+      const latestConfig =
+        useThreadsStore.getState().replicas[sessionId]?.state?.session.config ?? session.config
+      const modelId = ownModelOptionId({
+        pickedOptionId: selection.modelOptionId,
+        sessionConfig: latestConfig,
+        ownOptions: optionsOn(useAgentOptionsStore.getState(), hostId)[session.agentId],
+      })
+      return modelId ? setLiveOption(modelId, selection.modelId) : true
+    }
+
     if (decision.action === 'cancel-pending' || decision.action === 'queue-provider') {
       const reqSeq = ++providerReqSeq.current
       const sameProtocol = decision.action === 'queue-provider' ? decision.sameProtocol : false
@@ -2157,13 +2174,7 @@ function ComposerInner({
         provider: nextView,
         sameProtocol,
       })
-        .then(() => {
-          if (providerReqSeq.current !== reqSeq) return true
-          if (nextView === null && model && selection.modelId) {
-            return set(model.id, selection.modelId)
-          }
-          return true
-        })
+        .then(() => (providerReqSeq.current === reqSeq ? applyOwnModelAfterProvider() : true))
         .catch((e: unknown) => {
           const msg = errorMessage(e)
           setConfigError(msg)
@@ -2184,13 +2195,7 @@ function ComposerInner({
         provider: nextView,
         sameProtocol: false,
       })
-        .then(() => {
-          if (providerReqSeq.current !== reqSeq) return true
-          if (nextView === null && model && selection.modelId) {
-            return set(model.id, selection.modelId)
-          }
-          return true
-        })
+        .then(() => (providerReqSeq.current === reqSeq ? applyOwnModelAfterProvider() : true))
         .catch((e: unknown) => setConfigError(errorMessage(e)))
         .finally(() => {
           if (providerReqSeq.current === reqSeq) setOptimisticProvider(undefined)
@@ -2205,6 +2210,7 @@ function ComposerInner({
         targetProviderName,
         targetModel,
         targetModelValue: selection.modelId,
+        ...(selection.modelOptionId ? { targetModelOptionId: selection.modelOptionId } : {}),
         mode: 'same-protocol',
         previousTarget,
         previousModelValue,
@@ -2216,13 +2222,7 @@ function ComposerInner({
         provider: nextView,
         sameProtocol: true,
       })
-        .then(() => {
-          if (providerReqSeq.current !== reqSeq) return true
-          if (nextView === null && model && selection.modelId) {
-            return set(model.id, selection.modelId)
-          }
-          return true
-        })
+        .then(() => (providerReqSeq.current === reqSeq ? applyOwnModelAfterProvider() : true))
         .catch((e: unknown) => {
           if (providerReqSeq.current === reqSeq) setProviderSwitch(null)
           setConfigError(errorMessage(e))
@@ -2233,11 +2233,17 @@ function ComposerInner({
       return
     }
 
+    const carriedOptions =
+      nextView === null
+        ? carryStagedOwnOptions(providerSwitch, selection.modelId, ownAgentOptions)
+        : undefined
     setProviderSwitch({
       target,
       targetProviderName,
       targetModel,
       targetModelValue: selection.modelId,
+      ...(selection.modelOptionId ? { targetModelOptionId: selection.modelOptionId } : {}),
+      ...(carriedOptions ? { targetOptions: carriedOptions } : {}),
       mode: 'handoff',
       reason: decision.reason,
       previousTarget,
@@ -2437,8 +2443,11 @@ function ComposerInner({
     setDraftDelegateTarget(sessionId, null)
     if (targetAgentId === session.agentId && !mustSwitch) {
       if (pending?.role !== undefined) {
-        const own = session.config.find((o) => o.category === 'model')
-        const modelId = modelOptionId ?? own?.id
+        const modelId = ownModelOptionId({
+          pickedOptionId: modelOptionId,
+          sessionConfig: session.config,
+          ownOptions: optionsOn(useAgentOptionsStore.getState(), hostId)[targetAgentId],
+        })
         setPendingSwitch(sessionId, {
           agentId: targetAgentId,
           values: {
@@ -2496,15 +2505,18 @@ function ComposerInner({
         : null
     if (targetAgentId === session.agentId && !mustSwitch) {
       if (pending?.role !== undefined) {
-        const own = session.config.find((o) => o.category === 'model')
-        const baseValues = pending.agentId === targetAgentId ? pending.values : {}
-        const nextValues = { ...baseValues, ...pendingOptions }
-        if (nextView === null) {
-          if (own) nextValues[own.id] = selection.modelId
-        } else {
-          if (own) delete nextValues[own.id]
-          delete nextValues.model
-        }
+        const modelId = ownModelOptionId({
+          pickedOptionId: selection.modelOptionId,
+          sessionConfig: session.config,
+          ownOptions: optionsOn(useAgentOptionsStore.getState(), hostId)[targetAgentId],
+        })
+        const nextValues = mergePendingRoleProviderValues({
+          baseValues: pending.agentId === targetAgentId ? pending.values : {},
+          pendingOptions,
+          nextView,
+          modelId,
+          modelValue: selection.modelId,
+        })
         setPendingSwitch(sessionId, {
           agentId: targetAgentId,
           values: nextValues,
@@ -2527,27 +2539,17 @@ function ComposerInner({
     }
     setProviderSwitch(null)
     const entry = optionsOn(useAgentOptionsStore.getState(), hostId)[targetAgentId]
-    const modelId = entry?.config.find((o) => o.category === 'model')?.id
+    const modelId = selection.modelOptionId ?? entry?.config.find((o) => o.category === 'model')?.id
+    const nextValues = mergePendingRoleProviderValues({
+      baseValues: pending && pending.agentId === targetAgentId ? pending.values : {},
+      pendingOptions,
+      nextView,
+      modelId,
+      modelValue: selection.modelId,
+    })
     if (pending && pending.agentId === targetAgentId) {
-      const nextValues = { ...pending.values, ...pendingOptions }
-      if (nextView === null) {
-        if (modelId) nextValues[modelId] = selection.modelId
-      } else {
-        if (modelId) delete nextValues[modelId]
-        delete nextValues.model
-      }
-      updatePendingSwitch(sessionId, {
-        provider: nextView,
-        values: nextValues,
-      })
+      updatePendingSwitch(sessionId, { provider: nextView, values: nextValues })
       return
-    }
-    const nextValues = { ...pendingOptions }
-    if (nextView === null) {
-      if (modelId) nextValues[modelId] = selection.modelId
-    } else {
-      if (modelId) delete nextValues[modelId]
-      delete nextValues.model
     }
     setPendingSwitch(sessionId, {
       agentId: targetAgentId,
@@ -2796,7 +2798,7 @@ function ComposerInner({
     const next = nextChoice(levels.stops, levels.shown)
     if (next === undefined || next === current) return true
     stepped.current[option.id] = { from: reported, to: next }
-    if (pending) {
+    if (pending || stagedOwnHandoff) {
       void set(option.id, next)
       return true
     }

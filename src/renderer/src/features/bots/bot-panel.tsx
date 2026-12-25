@@ -56,7 +56,9 @@ import {
   BOT_TODAY_INITIAL_LIMIT,
   localStartOfDay,
   nextLocalMidnight,
+  resolveBotNotDoneTasks,
   resolveBotTodayTasks,
+  type BotNotDoneItem,
   type BotTodaySummary,
 } from '@shared/bot-today-tasks'
 import {
@@ -125,7 +127,7 @@ import { useThemeComponent } from '@renderer/features/theme-components/hooks'
 import { pageGlide } from '@renderer/lib/row-glide'
 import { BotAvatar } from './bot-avatar'
 import { useBotAvatarStatus } from './bot-avatar-status'
-import { HandoffTaskRow } from './bot-handoff-task-row'
+import { HandoffTaskRow, NotDoneHandoffRow, NotDoneSingleHandoff } from './bot-handoff-task-row'
 import { useBotLastSync } from './bot-last-sync'
 import { useBotChannels } from './bot-page-model'
 import {
@@ -153,8 +155,8 @@ import {
   deliveryBaseName,
   botErrorOneLine,
   botLastLikeRun,
-  botNotDoneBuckets,
   botNotDoneCategory,
+  botNotDoneItemBuckets,
   botTaskLists,
   botWorkedMs,
   canArchiveBotRequest,
@@ -545,7 +547,10 @@ export const BotProfileColumn = memo(function BotProfileColumn({
   }
 
   const roleLine = firstRoleSentence(bot.description || bot.roleMarkdown)
-  const visibleNotDone = lists.notDone
+  const visibleNotDone = useMemo(
+    () => resolveBotNotDoneTasks({ bot, requests, now }),
+    [bot, requests, now],
+  )
   const sheetOpen =
     view === 'tasks' && tasksPage.kind === 'list' && dockOpen && visibleNotDone.length >= 2
 
@@ -818,7 +823,8 @@ export const BotProfileColumn = memo(function BotProfileColumn({
 
           {view === 'tasks' && visibleNotDone.length > 0 && (
             <NotDoneDock
-              requests={visibleNotDone}
+              bot={bot}
+              items={visibleNotDone}
               open={sheetOpen}
               onOpenChange={setDockOpen}
               now={now}
@@ -1360,10 +1366,15 @@ function NotDoneDot({ status }: { status: BotRequest['status'] }) {
   return <span className={`kbp-sdot kbp-sdot--${tone}`} aria-hidden="true" />
 }
 
-function dockLeadStatus(requests: readonly BotRequest[]): BotRequest['status'] {
-  if (requests.some((item) => item.status === 'failed')) return 'failed'
-  if (requests.some((item) => item.status === 'approval_timeout')) return 'approval_timeout'
-  return requests[0]?.status ?? 'expired'
+function dockLeadStatus(items: readonly BotNotDoneItem[]): BotRequest['status'] {
+  if (items.some((item) => item.kind === 'handoff' || item.request.status === 'failed')) {
+    return 'failed'
+  }
+  if (items.some((item) => item.kind === 'request' && item.request.status === 'approval_timeout')) {
+    return 'approval_timeout'
+  }
+  const first = items[0]
+  return first?.kind === 'request' ? first.request.status : 'failed'
 }
 
 function notDoneMetaLine(request: BotRequest, t: T): string {
@@ -1387,11 +1398,13 @@ function notDoneMetaLine(request: BotRequest, t: T): string {
     .join(' · ')
 }
 
-function formatNotDoneSummary(requests: readonly BotRequest[], t: T): string | null {
-  const buckets = botNotDoneBuckets(requests, 3)
+function formatNotDoneSummary(items: readonly BotNotDoneItem[], t: T): string | null {
+  const buckets = botNotDoneItemBuckets(items, 3)
   if (buckets.length === 0) return null
   if (buckets.length === 1 && buckets[0]!.category === 'failed') {
-    const sample = requests.map((item) => botErrorOneLine(item.error)).find(Boolean)
+    const sample = items
+      .map((item) => (item.kind === 'request' ? botErrorOneLine(item.request.error) : null))
+      .find(Boolean)
     return sample ?? null
   }
   return buckets
@@ -1501,7 +1514,8 @@ function NotDoneRow({
 }
 
 function NotDoneDock({
-  requests,
+  bot,
+  items,
   open,
   onOpenChange,
   now,
@@ -1509,7 +1523,8 @@ function NotDoneDock({
   onSelect,
   actions,
 }: {
-  requests: readonly BotRequest[]
+  bot: BotView
+  items: readonly BotNotDoneItem[]
   open: boolean
   onOpenChange: (open: boolean) => void
   now: number
@@ -1518,10 +1533,14 @@ function NotDoneDock({
   actions: TaskActions
 }) {
   const { t } = useTranslation('bots')
-  if (requests.length === 0) return null
+  if (items.length === 0) return null
 
-  if (requests.length === 1) {
-    const request = requests[0]!
+  if (items.length === 1) {
+    const item = items[0]!
+    if (item.kind === 'handoff') {
+      return <NotDoneSingleHandoff bot={bot} handoff={item.handoff} now={now} />
+    }
+    const request = item.request
     const busy =
       actions.busy === request.id ||
       actions.busy === 'archive-all' ||
@@ -1605,10 +1624,12 @@ function NotDoneDock({
     )
   }
 
-  const archivable = requests.filter(canArchiveBotRequest)
+  const archivable = items.flatMap((item) =>
+    item.kind === 'request' && canArchiveBotRequest(item.request) ? [item.request] : [],
+  )
   const busyAll = actions.busy === 'archive-all'
-  const lead = dockLeadStatus(requests)
-  const summary = formatNotDoneSummary(requests, t)
+  const lead = dockLeadStatus(items)
+  const summary = formatNotDoneSummary(items, t)
 
   return (
     <div className="kbp-dock">
@@ -1617,7 +1638,7 @@ function NotDoneDock({
           <span className="kbp-dock__sheet-title">
             <NotDoneDot status={lead} />
             <strong>{t('tasks.groups.notDone')}</strong>
-            <em>{requests.length}</em>
+            <em>{items.length}</em>
           </span>
           <span className="kbp-dock__sheet-tools">
             {!offline && archivable.length > 0 && (
@@ -1645,16 +1666,26 @@ function NotDoneDock({
           </span>
         </div>
         <div ref={glideNotDone} className="kbp-dock__sheet-list">
-          {requests.map((request) => (
-            <NotDoneRow
-              key={request.id}
-              request={request}
-              now={now}
-              offline={offline}
-              onOpen={() => onSelect(request.id)}
-              actions={actions}
-            />
-          ))}
+          {items.map((item) =>
+            item.kind === 'request' ? (
+              <NotDoneRow
+                key={item.key}
+                request={item.request}
+                now={now}
+                offline={offline}
+                onOpen={() => onSelect(item.request.id)}
+                actions={actions}
+              />
+            ) : (
+              <NotDoneHandoffRow
+                key={item.key}
+                bot={bot}
+                handoff={item.handoff}
+                now={now}
+                onOpen={() => onOpenChange(false)}
+              />
+            ),
+          )}
         </div>
       </div>
 
@@ -1666,7 +1697,7 @@ function NotDoneDock({
           onClick={() => onOpenChange(!open)}
         >
           <NotDoneDot status={lead} />
-          <strong>{t('tasks.notDoneCount', { count: requests.length })}</strong>
+          <strong>{t('tasks.notDoneCount', { count: items.length })}</strong>
           {summary && (
             <span className="kbp-dock__bar-hint" title={summary}>
               {summary}

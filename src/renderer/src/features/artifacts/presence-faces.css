@@ -1,0 +1,221 @@
+/* Who is here: an agent's own mark, your account picture with a device badge, or a globe with
+   the published page's visitors. An orange arc turns only while an agent is writing; a solid
+   orange ring marks the one you are following. */
+
+.k-pfcs {
+  --pfc: round(calc(var(--avs-ctl) - 4px), 2px);
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  gap: 4px;
+  height: var(--avs-ctl);
+  -webkit-app-region: no-drag;
+}
+.avs[data-full] .k-pfcs {
+  gap: 6px;
+}
+
+.k-pfc {
+  position: relative;
+  display: grid;
+  flex: none;
+  place-items: center;
+  width: var(--pfc);
+  height: var(--pfc);
+  padding: 0;
+  border: 0;
+  border-radius: 50%;
+  background: var(--bg-raised);
+  box-shadow: inset 0 0 0 1px var(--border-default);
+  color: var(--text-primary);
+  cursor: pointer;
+  -webkit-app-region: no-drag;
+  transition:
+    background-color var(--duration-fast) ease,
+    opacity var(--duration-fast) ease,
+    transform var(--duration-fast) ease;
+}
+
+.k-pfc:hover,
+.k-pfc[aria-expanded='true'] {
+  background: var(--bg-hover);
+}
+
+.k-pfc:focus-visible {
+  outline: calc(var(--border-width-focus) + 0.5px) solid var(--focus-ring-color);
+  outline-offset: 2px;
+}
+
+.k-pfc__mark {
+  display: grid;
+  place-items: center;
+  width: round(calc(var(--pfc) * 0.58), 2px);
+  height: round(calc(var(--pfc) * 0.58), 2px);
+}
+
+.k-pfc__mark > svg,
+.k-pfc__mark > img,
+.k-pfc__mark [data-agent-mark] > svg {
+  width: 100%;
+  height: 100%;
+}
+
+.k-pfc__img {
+  display: block;
+  width: 100%;
+  height: 100%;
+  border-radius: 50%;
+  object-fit: cover;
+}
+
+.k-pfc__you {
+  display: grid;
+  place-items: center;
+  width: 100%;
+  height: 100%;
+  border-radius: 50%;
+  background: linear-gradient(135deg, var(--avatar-from), var(--avatar-to));
+  font: var(--weight-semibold) calc(10px * var(--type-scale-caption) * var(--ui-scale)) / 1
+    var(--font-sans);
+  color: var(--on-fill);
+}
+
+.k-pfc[data-writing] {
+  box-shadow:
+    inset 0 0 0 1px var(--border-default),
+    0 0 0 2px color-mix(in srgb, var(--artifact-writing) 22%, transparent);
+}
+
+.k-pfc[data-writing]::after {
+  content: '';
+  position: absolute;
+  inset: -2px;
+  border-radius: 50%;
+  background: conic-gradient(from 0deg, transparent 60deg, var(--artifact-writing) 360deg);
+  -webkit-mask: radial-gradient(
+    farthest-side,
+    transparent calc(100% - 2px),
+    var(--text-primary) calc(100% - 1.5px)
+  );
+  mask: radial-gradient(
+    farthest-side,
+    transparent calc(100% - 2px),
+    var(--text-primary) calc(100% - 1.5px)
+  );
+  animation: k-pfc-spin 900ms linear infinite;
+  animation-delay: var(--k-pfc-t, 0ms);
+  pointer-events: none;
+}
+
+.k-pfc[data-following] {
+  background: var(--artifact-writing-tint);
+  box-shadow: 0 0 0 2px var(--artifact-writing);
+}
+
+.k-pfc[data-following]::after {
+  display: none;
+}
+
+.k-pfc__dv {
+  position: absolute;
+  right: -4px;
+  bottom: -3px;
+  display: grid;
+  place-items: center;
+  width: 14px;
+  height: 14px;
+  border-radius: 50%;
+  background: var(--bg-app);
+  color: var(--text-primary);
+  pointer-events: none;
+}
+
+.k-pfc__dv > svg {
+  width: 10px;
+  height: 10px;
+}
+
+.k-pfc--visitors {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  width: max-content;
+  width: calc-size(max-content, round(up, size, 2px));
+  padding: 0 7px;
+  border-radius: 999px;
+  font: var(--weight-medium) var(--text-small) / 1 var(--font-sans);
+  font-variant-numeric: tabular-nums;
+  color: var(--text-secondary);
+}
+
+.k-pfc--visitors > svg {
+  flex: none;
+  width: 12px;
+  height: 12px;
+  color: var(--text-tertiary);
+}
+
+.k-pfc--more {
+  background: var(--bg-hover);
+  font: var(--weight-semibold) calc(10.5px * var(--type-scale-caption) * var(--ui-scale)) / 1
+    var(--font-sans);
+  font-variant-numeric: tabular-nums;
+  color: var(--text-secondary);
+}
+
+/* Smaller spinning face used inside the comment-batch top notice. */
+.k-pfc--sm {
+  --pfc: round(18px * var(--ui-scale), 2px);
+  margin: 0 4px 0 -2px;
+  cursor: default;
+}
+
+.k-pfc--sm .k-pfc__mark {
+  width: round(calc(var(--pfc) * 0.62), 2px);
+  height: round(calc(var(--pfc) * 0.62), 2px);
+}
+
+.k-pfc-menu-img {
+  display: block;
+  width: 16px;
+  height: 16px;
+  border-radius: 50%;
+  object-fit: cover;
+}
+
+.k-pfc-menu-you {
+  display: grid;
+  place-items: center;
+  width: 16px;
+  height: 16px;
+  border-radius: 50%;
+  background: linear-gradient(135deg, var(--avatar-from), var(--avatar-to));
+  font: var(--weight-semibold) 9px / 1 var(--font-sans);
+  color: var(--on-fill);
+}
+
+@keyframes k-pfc-spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .k-pfc {
+    transition: none;
+  }
+  .k-pfc[data-writing]::after {
+    animation: none;
+    background: var(--artifact-writing);
+  }
+}
+
+:root[data-reduce-motion='always'] .k-pfc {
+  transition: none;
+}
+
+:root[data-reduce-motion='always'] .k-pfc[data-writing]::after {
+  animation: none;
+  background: var(--artifact-writing);
+}

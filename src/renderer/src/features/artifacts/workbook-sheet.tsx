@@ -41,7 +41,14 @@ import { Icon, type MenuItem } from '@renderer/components/affect/app-shell'
 import { dropUnsaved, useArtifactUnsavedStore } from '@renderer/stores/artifact-unsaved'
 import type { ViewerMode } from '@renderer/stores/artifact-viewer'
 import { ArtifactIframe } from './artifact-iframe'
-import { cellSoFar, useFollowScroll, type AgentFollow } from './agent-follow-model'
+import {
+  cellSoFar,
+  useFollowScroll,
+  useFrameFollowStop,
+  type AgentFollow,
+} from './agent-follow-model'
+import { showHeldLockToast } from './held-lock'
+import { WriterBadge } from './row-marks'
 import { toast } from '@renderer/components/ui/toast'
 import { TurnDots } from '@renderer/features/session/turn-dots'
 import { rangeKey, type PlaceAsk, type SheetWalk } from './change-walk'
@@ -145,6 +152,8 @@ export function WorkbookSheet({
   asked,
   onAsked,
   focusThread,
+  followThread = null,
+  held = null,
   follow = null,
   onPlaces,
   writerOf,
@@ -170,6 +179,10 @@ export function WorkbookSheet({
   onAsked: (seq: number) => void
   /** A thread chosen in the comments card, to go to and open. */
   focusThread: { thread: string; seq: number } | null
+  /** Active comment thread spot to bring into view while following without opening it. */
+  followThread?: { sheet: number; range: string | null; key: string } | null
+  /** Agent holding the workbook during its running turn (blocks direct edits; comments stay open). */
+  held?: { sessionId: string; name: string; live: boolean; onFollow?: () => void } | null
   /** The agent writing it, for its cursor and Follow. */
   follow?: AgentFollow | null
   /** The sheets and the one shown, for the bar and a CSV export. */
@@ -352,6 +365,7 @@ export function WorkbookSheet({
   const [src] = useState(() => pageUrl(url, shown.version))
   const link = useMemo(() => new FrameLink(origin, () => {}), [origin])
   useModeKeys(link)
+  useFrameFollowStop(link)
   const { reportSaveState, resetUnsaved } = useSheetUnsaved({
     id,
     slot: 'sheet',
@@ -426,6 +440,15 @@ export function WorkbookSheet({
           setSave(report)
           frameKept.report(place, report)
           reportSaveState(report.state)
+          if (held && latest && (report.state === 'refused' || report.state === 'conflict')) {
+            showHeldLockToast(t, {
+              agent: held.name,
+              where: sheetName || null,
+              live: held.live,
+              action: 'edit',
+              onFollow: held.onFollow ?? null,
+            })
+          }
           return
         case 'kept':
           frameKept.long(place, report.seq, report.kept)
@@ -479,14 +502,19 @@ export function WorkbookSheet({
     return () => registerWalkHome(null)
   }, [registerWalkHome, goTo])
 
+  /** Programmatic sheet switch (follow/walk) that preserves walk-home state. */
+  const selectSheet = useCallback((index: number) => {
+    setSheet(index)
+    setDraft(null)
+    setOpenThread(null)
+  }, [])
+
   const showSheet = useCallback(
     (index: number) => {
       cancelWalkHome()
-      setSheet(index)
-      setDraft(null)
-      setOpenThread(null)
+      selectSheet(index)
     },
-    [cancelWalkHome],
+    [cancelWalkHome, selectSheet],
   )
 
   const namesKey = JSON.stringify(sheets.flatMap((name, i) => (hidden.has(i) ? [] : [[i, name]])))
@@ -524,9 +552,18 @@ export function WorkbookSheet({
     const { range, sheet: at } = agentAt.current
     if (!revealSeq || !range || at < 0) return
     markRevealed()
-    showSheet(at)
+    selectSheet(at)
     goTo(range)
-  }, [revealSeq, markRevealed, showSheet, goTo])
+  }, [revealSeq, markRevealed, selectSheet, goTo])
+  const [followThreadSeen, setFollowThreadSeen] = useState('')
+  if (followThread && followThreadSeen !== followThread.key) {
+    setFollowThreadSeen(followThread.key)
+    if (followThread.sheet >= 0) selectSheet(followThread.sheet)
+    if (followThread.range && parseRange(followThread.range)) goTo(followThread.range)
+  }
+  useEffect(() => {
+    if (followThreadSeen) markRevealed()
+  }, [followThreadSeen, markRevealed])
   const movedByUser = followScroll.moved
   const lastSheet = useRef(sheet)
   useEffect(() => {
@@ -603,13 +640,24 @@ export function WorkbookSheet({
         : rangeAnchor(version, sheet, sheetName, 'A1'),
     )
   }
-  const format = (value: BookFormat, color?: string) =>
+  const format = (value: BookFormat, color?: string) => {
+    if (held && latest) {
+      showHeldLockToast(t, {
+        agent: held.name,
+        where: sheetName || null,
+        live: held.live,
+        action: 'edit',
+        onFollow: held.onFollow ?? null,
+      })
+      return
+    }
     link.post({
       v: RUNTIME_VERSION,
       kind: 'select-book-format',
       format: value,
       ...(color && { color }),
     })
+  }
 
   // The sheets as the contents card lists them, with what changed and who comments on them.
   const commented = new Map<number, number>()
@@ -631,7 +679,10 @@ export function WorkbookSheet({
         changed: last.length > 0,
         mark: marking && last.length > 0 ? t('pages.version', { version: changedIn }) : null,
         comments: commented.get(i) ?? 0,
-        writer: follow && i === agentSheet ? follow.mark : null,
+        writer:
+          follow && i === agentSheet ? (
+            <WriterBadge agentId={follow.agentId} hostId={follow.hostId} name={follow.name} />
+          ) : null,
       },
     ]
   })

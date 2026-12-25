@@ -1,10 +1,12 @@
 import { describe, expect, it } from 'vitest'
 import type { BotDelivery } from '@shared/bot-delivery'
+import { resolveBotTasksEmptyState } from '@shared/bot-sidebar-state'
 import type { BotHandoffView, BotRequest, BotView } from '@shared/bots'
 import {
   BOT_TODAY_INITIAL_LIMIT,
   localStartOfDay,
   nextLocalMidnight,
+  resolveBotNotDoneTasks,
   resolveBotTodayTasks,
 } from './bot-today-tasks'
 
@@ -336,5 +338,186 @@ describe('resolveBotTodayTasks', () => {
     expect(summary.headerCount).toBe(2)
     expect(summary.footerCount).toBe(2)
     expect(summary.items.map((item) => item.key)).toEqual(['handoff:ho-ok', 'done-1'])
+  })
+})
+
+describe('resolveBotNotDoneTasks', () => {
+  const todayNoon = new Date(2026, 11, 25, 12, 0, 0, 0).getTime()
+  const dayStart = localStartOfDay(todayNoon)
+
+  function makeHandoff(overrides: Partial<BotHandoffView> = {}): BotHandoffView {
+    return {
+      id: 'ho-1',
+      fromBotId: 'bot-1',
+      toBotId: 'bot-2',
+      fromSessionId: 's-1',
+      title: 'Handed task',
+      chain: ['bot-1', 'bot-2'],
+      status: 'failed',
+      createdAt: dayStart + 10_000,
+      endedAt: dayStart + 90_000,
+      ...overrides,
+    }
+  }
+
+  it('places today failed outgoing handoffs in Not done without changing Today counts or duplicating completed handoffs', () => {
+    const handoffs: BotHandoffView[] = [
+      // Today's direct failed outgoing handoff -> MUST be in Not done only
+      makeHandoff({
+        id: 'ho-fail-today',
+        status: 'failed',
+        endedAt: dayStart + 180_000,
+      }),
+      // Today's passed-on failed outgoing handoff (bot-2 -> bot-3) -> MUST be in Not done only
+      makeHandoff({
+        id: 'ho-passed-fail',
+        fromBotId: 'bot-2',
+        toBotId: 'bot-3',
+        chain: ['bot-1', 'bot-2', 'bot-3'],
+        status: 'failed',
+        endedAt: dayStart + 120_000,
+      }),
+      // Yesterday's failed outgoing handoff -> MUST appear in neither Today nor Not done
+      makeHandoff({
+        id: 'ho-fail-yesterday',
+        status: 'failed',
+        createdAt: dayStart - 3_600_000,
+        endedAt: dayStart - 60_000,
+      }),
+      // Today's completed outgoing handoff -> MUST stay in Today only, never in Not done
+      makeHandoff({
+        id: 'ho-done-today',
+        status: 'completed',
+        endedAt: dayStart + 200_000,
+      }),
+      // Still-running outgoing handoff -> handled by handoffTaskRows, not Today or Not done
+      makeHandoff({
+        id: 'ho-running',
+        status: 'running',
+        endedAt: undefined,
+      }),
+      // Incoming failed handoff -> belongs to this Bot's own work, excluded from Not done
+      makeHandoff({
+        id: 'ho-incoming-fail',
+        fromBotId: 'bot-2',
+        toBotId: 'bot-1',
+        chain: ['bot-2', 'bot-1'],
+        status: 'failed',
+        endedAt: dayStart + 190_000,
+      }),
+    ]
+
+    const requests: BotRequest[] = [
+      makeRequest({
+        id: 'req-done',
+        status: 'delivered',
+        endedAt: dayStart + 150_000,
+        updatedAt: dayStart + 150_000,
+      }),
+      makeRequest({
+        id: 'req-fail',
+        status: 'failed',
+        endedAt: dayStart + 160_000,
+        updatedAt: dayStart + 160_000,
+      }),
+      makeRequest({
+        id: 'req-fail-archived',
+        status: 'failed',
+        endedAt: dayStart + 170_000,
+        updatedAt: dayStart + 170_000,
+        archivedAt: dayStart + 175_000,
+      }),
+      makeRequest({
+        id: 'req-timeout-yesterday',
+        status: 'approval_timeout',
+        endedAt: dayStart - 60_000,
+        updatedAt: dayStart - 60_000,
+      }),
+      makeRequest({
+        id: 'req-fail-yesterday',
+        status: 'failed',
+        endedAt: dayStart - 30_000,
+        updatedAt: dayStart - 30_000,
+      }),
+      // Superseded failed attempt followed by delivered retry -> must not stay in Not done
+      makeRequest({
+        id: 'req-retry-1',
+        status: 'failed',
+        endedAt: dayStart + 100_000,
+        updatedAt: dayStart + 100_000,
+        supersededBy: 'req-retry-2',
+      }),
+      makeRequest({
+        id: 'req-retry-2',
+        taskId: 'req-retry-1',
+        attempt: 2,
+        status: 'delivered',
+        endedAt: dayStart + 110_000,
+        updatedAt: dayStart + 110_000,
+      }),
+    ]
+
+    const bot = makeBot({ handoffs })
+    const today = resolveBotTodayTasks({ bot, requests, now: todayNoon })
+    const notDone = resolveBotNotDoneTasks({ bot, requests, now: todayNoon })
+
+    // Failed handoffs do not change Today header/footer counts.
+    expect(today.headerCount).toBe(3)
+    expect(today.footerCount).toBe(3)
+    expect(today.items.map((item) => item.key)).toEqual([
+      'handoff:ho-done-today',
+      'req-done',
+      'req-retry-2',
+    ])
+
+    // Today's failed outgoing handoffs join Not done newest-first; completed & yesterday stay out.
+    expect(notDone.map((item) => item.key)).toEqual([
+      'handoff:ho-fail-today',
+      'req-fail',
+      'handoff:ho-passed-fail',
+      'req-timeout-yesterday',
+    ])
+
+    // No overlap between Today and Not done.
+    const todayKeys = new Set(today.items.map((item) => item.key))
+    for (const item of notDone) {
+      expect(todayKeys.has(item.key)).toBe(false)
+    }
+  })
+
+  it('keeps a solo failed outgoing handoff visible when the Bot has no other tasks and rolls it off at local midnight', () => {
+    const beforeMidnight = new Date(2026, 11, 25, 23, 59, 59, 999).getTime()
+    const atMidnight = nextLocalMidnight(beforeMidnight)
+    const bot = makeBot({
+      handoffs: [
+        makeHandoff({
+          id: 'ho-solo-fail',
+          status: 'failed',
+          createdAt: beforeMidnight - 120_000,
+          endedAt: beforeMidnight - 10_000,
+        }),
+      ],
+    })
+
+    const todayBefore = resolveBotTodayTasks({ bot, requests: [], now: beforeMidnight })
+    const notDoneBefore = resolveBotNotDoneTasks({ bot, requests: [], now: beforeMidnight })
+
+    expect(todayBefore.headerCount).toBe(0)
+    expect(todayBefore.footerCount).toBe(0)
+    expect(notDoneBefore).toHaveLength(1)
+    expect(notDoneBefore[0]).toMatchObject({ kind: 'handoff', key: 'handoff:ho-solo-fail' })
+    // With 1 failed handoff and no other tasks, the empty-state guard hides the idle card so the dock shows.
+    expect(
+      resolveBotTasksEmptyState({
+        isIdle: true,
+        notDoneCount: notDoneBefore.length,
+        offline: false,
+        paused: false,
+        status: 'idle',
+      }),
+    ).toBe('none')
+
+    const notDoneAfter = resolveBotNotDoneTasks({ bot, requests: [], now: atMidnight })
+    expect(notDoneAfter).toHaveLength(0)
   })
 })

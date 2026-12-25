@@ -92,10 +92,29 @@
 .avs-bar__right {
   justify-content: flex-end;
 }
+/* Zero-intrinsic-width slot: faces are positioned inside it so coming, going, writing, and
+   following never change flex/grid min-content or shift any sibling button. */
 .avs-bar__faces {
-  display: flex;
-  flex: none;
-  margin-left: auto;
+  position: relative;
+  flex: 1 1 0;
+  min-width: 0;
+  height: var(--avs-ctl);
+}
+.avs-bar__right > .avs-bar__faces > .k-pfcs {
+  position: absolute;
+  top: 0;
+  right: 6px;
+  bottom: 0;
+}
+.avs-bar__left > .avs-bar__faces > .k-pfcs {
+  position: absolute;
+  top: 0;
+  right: 2px;
+  bottom: 0;
+}
+/* Narrow pane: version yields first (stays in More) so a writing agent's face stays visible. */
+.avs-bar__left[data-tight-ver] > .avs-ver {
+  display: none;
 }
 
 /* Every word the bar may show, laid out unseen, so what fits is measured and not guessed. */
@@ -572,34 +591,4 @@ button.avs-bar__switch:hover,
 }
 :root[data-reduce-motion='always'] .avs-ver__dot {
   animation: none;
-}
-
-/* ---------- Who is here ---------- */
-
-.avs-bar .ui-agc.k-av-faces {
-  margin: 0 6px 0 2px;
-}
-.avs:not([data-full]) .k-av-faces .ui-agc__face {
-  width: round(20px * var(--ui-scale), 2px);
-  height: round(20px * var(--ui-scale), 2px);
-  margin-left: -4px;
-  font-size: calc(10px * var(--type-scale-caption) * var(--ui-scale));
-  box-shadow:
-    0 0 0 1.5px var(--bg-app),
-    inset 0 0 0 0.5px var(--border-default);
-}
-.avs:not([data-full]) .k-av-faces .ui-agc__face:first-child {
-  margin-left: 0;
-}
-.avs:not([data-full]) .k-av-faces .ui-agc__face-more {
-  width: auto;
-  min-width: 20px;
-  padding: 0 5px;
-}
-.avs:not([data-full]) .k-av-faces :is(.ui-agc__face-mark, .ui-agc__face-mark svg) {
-  width: 12px;
-  height: 12px;
-}
-.avs:not([data-full]) .k-av-faces .ui-agc__face-initial {
-  font-size: calc(10px * var(--type-scale-caption) * var(--ui-scale));
 }

@@ -82,7 +82,7 @@ export function resolveEffectiveProvider(params: {
 export interface ProviderHandoffTarget {
   agentId: AgentId
   provider: SessionProviderView | null
-  options?: Record<string, string>
+  options?: Record<string, string | boolean>
 }
 
 /** Builds the `sessions.switchAgent` / `sessions.retry` target for a staged provider handoff. */
@@ -101,13 +101,19 @@ export function providerHandoffTarget(params: {
           model: providerSwitch.target.model,
         }
       : null
+  const optionId = providerSwitch.targetModelOptionId ?? modelOptionId
   const modelValue = providerSwitch.targetModelValue
+  const options: Record<string, string | boolean> =
+    provider === null
+      ? {
+          ...(providerSwitch.targetOptions ?? {}),
+          ...(optionId && modelValue ? { [optionId]: modelValue } : {}),
+        }
+      : {}
   return {
     agentId,
     provider,
-    ...(provider === null && modelOptionId && modelValue
-      ? { options: { [modelOptionId]: modelValue } }
-      : {}),
+    ...(Object.keys(options).length > 0 ? { options } : {}),
   }
 }
 

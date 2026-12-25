@@ -148,7 +148,7 @@ export const SCENARIO_DESCRIPTIONS: Record<ScenarioName, { description: string; 
     hint:
       '--read <artifact id> --site <image in the project> --type <document|slides|sheet> ' +
       '--from <folder in the project>... --until-cancel --child <id> ' +
-      '--meta <session id|none> --execute --write <artifact id> --every <ms a streamed piece waits>',
+      '--meta <session id|none> --execute --write <artifact id> --frame <file|id|name> --every <ms a streamed piece waits>',
   },
   'open-site': {
     description: 'Opens a site through the browser tools, which asks the user for a new one',
@@ -215,6 +215,7 @@ export interface ScenarioOptions {
   meta: string | null // artifacts: the session id the calls name instead; none names none
   execute: boolean // artifacts: the calls run inside one tool call, as OpenCode's Code Mode runs them
   write: string | null // artifacts: the artifact to change with one write whose arguments stream
+  frame: string | null // artifacts: canvas frame file, id or name to target with --write or --read
   everyMs: number // artifacts: how long each streamed piece of a write's arguments waits
   silent: boolean // error, crash: fails before writing anything
   summaries: boolean // reasoning: short summaries in place of the raw reasoning
@@ -339,6 +340,7 @@ export function chooseScenario(prompt: string, env: Env): ScenarioChoice {
     meta: flagValue(args, 'meta') || null,
     execute: flagValue(args, 'execute') !== undefined,
     write: flagValue(args, 'write') || null,
+    frame: flagValue(args, 'frame') || null,
     everyMs: parseNumber(flagValue(args, 'every')) ?? 90,
     silent: flagValue(args, 'silent') !== undefined,
     summaries: flagValue(args, 'summaries') !== undefined,

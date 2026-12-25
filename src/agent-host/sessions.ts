@@ -1107,7 +1107,14 @@ import { SubagentRecords } from './sessions/subagent-records'
 import { subagentTurnUsage } from './sessions/subagent-turn-usage'
 import { tellOwnPlan } from './sessions/own-plan'
 import { UserActions } from './sessions/user-actions'
-import { keepChoice, refusedChoices, waitsForMessage } from './sessions/kept-choices'
+import {
+  applyLocalOption,
+  applyRecordConfigFallback,
+  detachedModelOption,
+  keepChoice,
+  refusedChoices,
+  waitsForMessage,
+} from './sessions/kept-choices'
 import {
   carriedProvider,
   providerLine,
@@ -24441,28 +24448,17 @@ export class SessionManager {
     } else {
       values = useRecordFallback ? {} : agentValues(baseWanted)
     }
-    if (useRecordFallback && record.config) {
-      const offeredModes = config.filter((option) => option.category === 'mode')
-      const singleOfferedMode = offeredModes.length === 1 ? offeredModes[0] : undefined
-      for (const [id, rawValue] of Object.entries(record.config)) {
-        if (
-          !config.some((option) => option.id === id) &&
-          singleOfferedMode &&
-          (id === SYNTHETIC_MODE_ID || id === modeOptionId(record.agentId)) &&
-          isValueOf(singleOfferedMode, rawValue)
-        ) {
-          values[singleOfferedMode.id] = rawValue
-        } else {
-          values[id] = rawValue
-        }
-      }
-      if (targetMode !== undefined) {
-        const modeOption = config.find(
-          (option) =>
-            option.category === 'mode' && option.type === 'select' && isValueOf(option, targetMode),
-        )
-        if (modeOption) values[modeOption.id] = targetMode
-      }
+    if (!takeover && record.config) {
+      applyRecordConfigFallback({
+        record,
+        offeredConfig: config,
+        effectiveOwn,
+        values,
+        useRecordFallback,
+        knownModeId: modeOptionId(record.agentId),
+        syntheticModeId: SYNTHETIC_MODE_ID,
+        targetMode,
+      })
     }
     for (const id of attemptedOmitted) {
       if (!config.some((candidate) => candidate.id === id)) delete values[id]
@@ -39319,19 +39315,14 @@ export class SessionManager {
         throw busyError(status)
       }
       const liveOptionFound = live.thread.session.config.find((o) => o.id === optionId)
-      const cachedCodexModelOption =
-        !live.connection &&
-        harnessOf(live.record.agentId) === 'codex' &&
-        typeof value === 'string' &&
-        (!liveOptionFound ||
-          (liveOptionFound.category === 'model' && !isValueOf(liveOptionFound, value)))
-          ? this.deps.options
-              ?.get(live.record.agentId)
-              ?.config.find(
-                (o) => o.id === optionId && o.category === 'model' && isValueOf(o, value),
-              )
-          : undefined
-      const option = cachedCodexModelOption ?? liveOptionFound
+      const option =
+        detachedModelOption(
+          live,
+          this.deps.options?.get(live.record.agentId)?.config,
+          liveOptionFound,
+          optionId,
+          value,
+        ) ?? liveOptionFound
       if (!option) throw invalidParams(t('session.noConfigOption', { option: optionId }))
       if (!isValueOf(option, value)) {
         throw invalidParams(t('session.notAChoice', { value: String(value), option: option.name }))
@@ -39859,12 +39850,7 @@ export class SessionManager {
     from: { previousConfig?: ConfigOption[]; pickedEffort?: string | null } = {},
   ): void {
     const { previousConfig = live.thread.session.config, ...picked } = from
-    const rawNext = previousConfig.map((item): ConfigOption => {
-      if (item.id !== option.id) return item
-      const rest = { ...item, value } as ConfigOption
-      delete rest.pending
-      return rest
-    })
+    const rawNext = applyLocalOption(previousConfig, option, value)
     const modelBefore = modelOf(previousConfig)
     const modelAfter = modelOf(rawNext)
     const modelChanged = modelBefore !== null && modelAfter !== null && modelAfter !== modelBefore

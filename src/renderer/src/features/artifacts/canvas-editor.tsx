@@ -8,7 +8,7 @@ import {
   useState,
   type ReactNode,
 } from 'react'
-import { Comment01Icon, PlusSignIcon } from '@hugeicons/core-free-icons'
+import { Comment01Icon, PlusSignIcon, SparklesIcon } from '@hugeicons/core-free-icons'
 import { HugeiconsIcon } from '@hugeicons/react'
 import { animate, type AnimationPlaybackControls, type Transition } from 'motion/react'
 import { useTranslation } from 'react-i18next'
@@ -32,7 +32,7 @@ import {
 import { AgentCursorStyles, AgentPointer } from '@renderer/components/affect/agent-cursors'
 import { Button } from '@renderer/components/affect/button'
 import { AgentMark } from '@renderer/components/agents/agent-mark'
-import { dismissToast, toast, undoToast } from '@renderer/components/ui/toast'
+import { dismissToast, undoToast } from '@renderer/components/ui/toast'
 import type { ToastId } from '@renderer/components/affect/toaster'
 import { createShellResizeDeferrer } from '@renderer/features/shell/shell-resize'
 import { useHostHas } from '@renderer/lib/host-features'
@@ -104,8 +104,8 @@ import { ViewerSlot } from './viewer-shell'
 import { sideRoom, useShell } from './viewer-shell-context'
 import { useFailedFrames } from './frame-failures'
 import { PieceFault, StageNote } from './viewer-states'
-import type { AgentFollow } from './agent-follow-model'
-import { TurnDots } from '@renderer/features/session/turn-dots'
+import { useFollowControl, type AgentFollow } from './agent-follow-model'
+import { showHeldLockToast } from './held-lock'
 import './canvas-editor.css'
 
 export { NoteView }
@@ -114,12 +114,17 @@ export type { DocPageActions }
 /** What the viewer knows of the canvas besides its document: who writes which frame, and more. */
 export interface CanvasStates {
   /** The frames an agent's running turn holds, which take no direct edit until it ends. */
-  held: ReadonlyMap<string, { name: string; mark: ReactNode }>
+  held: ReadonlyMap<
+    string,
+    { sessionId: string; name: string; mark: ReactNode; badge: ReactNode; live: boolean }
+  >
   /**
    * The frame an agent's call is writing now, ringed in the writing color, and the session writing
    * it, whose flag stands for it there in place of its pointer.
    */
   writing?: { frame: string; session?: string } | null
+  /** Follows the session holding a frame (offered from the held-delete toast). */
+  onFollowSession?: (sessionId: string) => void
   /** What a frame not loaded says while the computer is offline, or null while it answers. */
   waitingFor: string | null
   /** Asking the agent: the whole canvas, or to repair a frame that cannot show; null for none. */
@@ -981,9 +986,14 @@ export const CanvasEditor = memo(function CanvasEditor({
     // Only a new ask moves the view; the frame's place alone does not.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [followReveal])
-  const followMoved = useRef(follow?.onMoved)
+  const followControl = useFollowControl()
+  const followMoved = useRef<(() => void) | undefined>(undefined)
   useLayoutEffect(() => {
-    followMoved.current = follow?.following ? follow.onMoved : undefined
+    followMoved.current = followControl.following
+      ? followControl.stop
+      : follow?.following
+        ? follow.onMoved
+        : undefined
   })
 
   // Reload loads every live page again, in place.
@@ -1121,19 +1131,17 @@ export const CanvasEditor = memo(function CanvasEditor({
       const { deletable, blocked } = splitDeletableFrames(ids, pages, states?.held)
       if (blocked.length > 0) {
         const first = blocked[0]!
-        toast(
-          blocked.length === 1
-            ? t('canvas.arrange.cannotDeleteWriting', {
-                agent: first.agent,
-                name: first.page.name,
-              })
-            : t('canvas.arrange.cannotDeleteWritingMany', {
-                agent: first.agent,
-                count: blocked.length,
-              }),
-          undefined,
-          { tone: 'warning', description: t('canvas.arrange.cannotDeleteWritingHint') },
-        )
+        const heldEntry = states?.held.get(first.page.id)
+        showHeldLockToast(t, {
+          agent: first.agent,
+          where: blocked.length === 1 ? first.page.name : null,
+          live: heldEntry?.live ?? false,
+          action: 'delete',
+          onFollow:
+            heldEntry && states?.onFollowSession
+              ? () => states.onFollowSession!(heldEntry.sessionId)
+              : null,
+        })
       }
       if (deletable.length === 0) return
       const delIds = deletable.map((p) => p.id)
@@ -1167,6 +1175,7 @@ export const CanvasEditor = memo(function CanvasEditor({
       readOnly,
       pages,
       states?.held,
+      states?.onFollowSession,
       t,
       canvas,
       shownSelection,
@@ -1296,7 +1305,7 @@ export const CanvasEditor = memo(function CanvasEditor({
         deleteFrames(shownSelection)
         return
       }
-      if (event.key === 'Escape' && shownSelection.length > 0) {
+      if (event.key === 'Escape' && !following && shownSelection.length > 0) {
         event.preventDefault()
         setSelection([])
         return
@@ -1352,7 +1361,17 @@ export const CanvasEditor = memo(function CanvasEditor({
       window.removeEventListener('keyup', onWinKeyUp)
       window.removeEventListener('blur', onWinBlur)
     }
-  }, [arrangeMode, where, canvas, pages, shownSelection, setSelection, deleteFrames, revealFrame])
+  }, [
+    arrangeMode,
+    where,
+    canvas,
+    pages,
+    following,
+    shownSelection,
+    setSelection,
+    deleteFrames,
+    revealFrame,
+  ])
 
   // The page in the middle of the view, for the faces of the user's other devices.
   const lastViewed = useRef<string | null>(null)
@@ -1362,14 +1381,14 @@ export const CanvasEditor = memo(function CanvasEditor({
       const { x, y, z } = camera.current
       const cx = (view.current.width / 2 - x) / z
       const cy = (view.current.height / 2 - y) / z
-      const page = pages.find((p) => contains(p, cx, cy))?.id ?? null
+      const page = pages.find((p) => contains(p, cx, cy))?.id ?? shownKey ?? null
       if (page !== lastViewed.current) {
         lastViewed.current = page
         onViewPage(page)
       }
     }, 1000)
     return () => clearInterval(timer)
-  }, [pages, onViewPage])
+  }, [pages, shownKey, onViewPage])
 
   // Where each agent's pointer rests: on the element its write changed, else on its page.
   const agentPages = useMemo(() => {
@@ -1429,13 +1448,25 @@ export const CanvasEditor = memo(function CanvasEditor({
     [agentPages, located],
   )
 
-  // Following an agent keeps its page in view.
+  // Following an agent keeps its frame in view across canvas pages without opening it.
   const followed = following ? agents.find((a) => a.sessionId === following) : undefined
-  const followedPage = followed ? agentPages.get(followed.sessionId) : undefined
+  const followedTarget = useMemo(() => {
+    if (!followed || !doc) return null
+    const focus = followed.focus
+    if (!focus) return null
+    return doc.pages.find((p) => (focus.page ? p.id === focus.page : p.file === focus.path)) ?? null
+  }, [followed, doc])
   useEffect(() => {
-    if (!followedPage || openedRef.current) return
-    revealFrame(followedPage, FOLLOW_TOP)
-  }, [followedPage, revealFrame])
+    if (!followedTarget || openedRef.current) return
+    if (followedTarget.canvas !== shownKey) {
+      revealAsked.current = followedTarget.id
+      revealUnder.current = FOLLOW_TOP
+      setViewerState(artifactId, { page: followedTarget.canvas, selection: [], opened: null })
+      return
+    }
+    const placed = pages.find((p) => p.id === followedTarget.id)
+    if (placed) revealFrame(placed, FOLLOW_TOP)
+  }, [followedTarget, shownKey, artifactId, pages, revealFrame])
 
   /** A spot on the screen in canvas pixels. */
   const toCanvas = (sx: number, sy: number): { x: number; y: number } => {
@@ -1666,6 +1697,7 @@ export const CanvasEditor = memo(function CanvasEditor({
       if (!held.moved) {
         if (Math.hypot(sx - held.sx, sy - held.sy) <= DRAG_SLOP) return
         held.moved = true
+        followMoved.current?.()
       }
       const nowCanvas = toCanvas(sx, sy)
       const rect = marqueeRect(held.start, nowCanvas)
@@ -1775,14 +1807,9 @@ export const CanvasEditor = memo(function CanvasEditor({
   const faultOf = (p: { file: string }): number | null =>
     !isBlank(p) ? (failedFrames.get(p.file) ?? null) : null
   const faults = new Set(pages.filter((p) => faultOf(p) !== null).map((p) => p.id))
-  // The Pages card marks a frame the agent's call writes now with the turn's dots, else its mark.
+  // The Pages card marks every held or writing frame with its agent's colored mark badge.
   const writingMarks = states
-    ? new Map(
-        [...states.held].map(([id, w]) => [
-          id,
-          states.writing?.frame === id ? <TurnDots phase="working" /> : w.mark,
-        ]),
-      )
+    ? new Map([...states.held].map(([id, w]) => [id, w.badge]))
     : undefined
   const drawing = new Map<string, CanvasAgent>()
   for (const a of agents) {
@@ -1992,11 +2019,8 @@ export const CanvasEditor = memo(function CanvasEditor({
                     onDelete={arrangeMode ? () => deleteFrames([p.id]) : undefined}
                   />
                 )}
-                {states?.held.get(p.id) && (
-                  <FrameFlag
-                    writer={states.held.get(p.id)!}
-                    live={states.writing?.frame === p.id}
-                  />
+                {!acted && states?.held.get(p.id) && (
+                  <FrameFlag writer={states.held.get(p.id)!} live={states.held.get(p.id)!.live} />
                 )}
               </div>
             )
@@ -2032,7 +2056,7 @@ export const CanvasEditor = memo(function CanvasEditor({
                           <Button
                             size="sm"
                             variant="secondary"
-                            icon={<span className="aps-ask__mark">{states.ask.mark}</span>}
+                            icon={<HugeiconsIcon icon={SparklesIcon} size={14} strokeWidth={1.9} />}
                             onClick={() => states.ask!.repair(p.file, reason)}
                           >
                             {t('sheet.ask', { agent: states.ask.agent })}
@@ -2091,7 +2115,14 @@ export const CanvasEditor = memo(function CanvasEditor({
           <div className="ui-agc k-ce-agents">
             {agents.map((agent) => {
               const at = pointerAt(agent)
-              if (!at || states?.writing?.session === agent.sessionId) return null
+              const hasHeldFlag =
+                states?.writing?.session === agent.sessionId ||
+                [...(states?.held.values() ?? [])].some((h) => h.sessionId === agent.sessionId)
+              // Readers show only their top-bar face, and writers whose frame already carries
+              // a crisp FrameFlag + orange frame outline never overlap it with a giant bubble.
+              if (!at || agent.doing === 'read' || hasHeldFlag) {
+                return null
+              }
               return (
                 <div key={agent.sessionId}>
                   {at.box && agent.doing === 'write' && (
@@ -2275,7 +2306,7 @@ export const CanvasEditor = memo(function CanvasEditor({
             <Button
               size="sm"
               variant="secondary"
-              icon={<span className="aps-ask__mark">{states.ask.mark}</span>}
+              icon={<HugeiconsIcon icon={SparklesIcon} size={14} strokeWidth={1.9} />}
               onClick={states.ask.whole}
             >
               {t('sheet.ask', { agent: states.ask.agent })}
