@@ -53,6 +53,11 @@ export const MIGRATOR_MAX_MANIFEST_BYTES = 64 * 1024
 export const MIGRATION_MAX_PROJECTS = 2_000
 export const MIGRATION_MAX_SESSIONS = 10_000
 export const MIGRATION_MAX_BOTS = 200
+export const MIGRATION_MAX_BOT_ID_CHARS = 256
+export const MIGRATION_MAX_BOT_NAME_CHARS = 128
+export const MIGRATION_MAX_BOT_HANDLE_CHARS = 128
+export const MIGRATION_MAX_BOT_SKILL_REFS = 200
+export const MIGRATION_MAX_BOT_SKILL_REF_CHARS = 256
 export const MIGRATION_MAX_WORKSPACE_FILES = 200
 export const MIGRATION_MAX_BOT_MEMORIES = 500
 export const MIGRATION_MAX_BOT_ROUTINES = 200
@@ -750,12 +755,16 @@ export function validateMigrationPlanV1(raw: unknown): PlanValidationResult {
     if (!isRecord(entry) || !isMigrationSourceId(entry.source)) {
       return { ok: false, error: `bots[${i}] is invalid` }
     }
-    const id = readNonEmptyString(entry.id, 256)
-    const name = readNonEmptyString(entry.name, 128)
-    const handle = readNonEmptyString(entry.handle, 128)
+    const id = readNonEmptyString(entry.id, MIGRATION_MAX_BOT_ID_CHARS)
+    const name = readNonEmptyString(entry.name, MIGRATION_MAX_BOT_NAME_CHARS)
+    const handle = readNonEmptyString(entry.handle, MIGRATION_MAX_BOT_HANDLE_CHARS)
     const roleMarkdown = readString(entry.roleMarkdown ?? '', MIGRATION_MAX_TEXT_CHARS)
     const sourcePath = readNonEmptyString(entry.sourcePath, 4096)
-    const skillRefs = readStringArray(entry.skillRefs ?? [], 200, 256)
+    const skillRefs = readStringArray(
+      entry.skillRefs ?? [],
+      MIGRATION_MAX_BOT_SKILL_REFS,
+      MIGRATION_MAX_BOT_SKILL_REF_CHARS,
+    )
     if (!id || !name || !handle || roleMarkdown === null || !sourcePath || !skillRefs) {
       return { ok: false, error: `bots[${i}] is missing required fields` }
     }
