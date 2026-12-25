@@ -658,6 +658,8 @@ export interface BotStorageOptions {
   now?: () => number
   /** The Bots' database; one in this process when absent. */
   records?: BotRecordStore
+  /** Overrides directory reads in tests to reproduce concurrent cleanup races. */
+  readDir?: typeof readdir
 }
 /** Leading bytes checked for a NUL to tell a binary file, as git does. */
 const WORKSPACE_BINARY_PROBE_BYTES = 8_000
@@ -748,8 +750,9 @@ async function listWorkspaceDir(
   relPosix: string,
   rootReal: string,
   platform: Platform,
+  readDir: typeof readdir = readdir,
 ): Promise<BotWorkspaceEntry[]> {
-  const dirents = await readdir(targetReal, { withFileTypes: true })
+  const dirents = await readDir(targetReal, { withFileTypes: true })
   const entries: BotWorkspaceEntry[] = []
   for (const dirent of dirents) {
     const fullPath = path.join(targetReal, dirent.name)
@@ -1781,6 +1784,7 @@ export class BotStorage {
   private readonly workspaceBytesCacheTtlMs: number
   private readonly workspaceScanOptions?: WorkspaceBytesScanOptions
   private readonly now: () => number
+  private readonly readDir: typeof readdir
   private readonly workspaceBytesCache = new Map<string, WorkspaceBytesCacheEntry>()
   private readonly workspaceBytesInFlight = new Map<string, WorkspaceBytesInFlightEntry>()
   private readonly workspaceBytesGeneration = new Map<string, number>()
@@ -1805,6 +1809,7 @@ export class BotStorage {
     )
     this.workspaceScanOptions = options?.workspaceScanOptions
     this.now = options?.now ?? (() => Date.now())
+    this.readDir = options?.readDir ?? readdir
     this.records = new BotRecords(
       options?.records ?? localBotRecords(userDataPath, log),
       log,
@@ -1995,21 +2000,30 @@ export class BotStorage {
   /** The three parts of a Bot's space, each with its top-level entries. */
   async listSpace(botId: string, platform: Platform): Promise<BotSpaceList> {
     const rootReal = await realpath(await this.ensureWorkspace(botId))
+    const listIfPresent = async (dir: string, rel: string): Promise<BotWorkspaceEntry[]> => {
+      try {
+        return await listWorkspaceDir(dir, rel, rootReal, platform, this.readDir)
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException).code === 'ENOENT') return []
+        throw error
+      }
+    }
     const part = async (folder: string): Promise<BotWorkspaceEntry[]> => {
       const target = path.join(rootReal, folder)
       let real: string
       try {
         real = await realpath(target)
-      } catch {
-        return []
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException).code === 'ENOENT') return []
+        throw error
       }
       // A part replaced by a link out of the space lists nothing.
       if (!withinWorkspaceRoot(real, rootReal, platform)) return []
-      return listWorkspaceDir(real, folder, rootReal, platform)
+      return listIfPresent(real, folder)
     }
     const folders = new Set(Object.values(BOT_SPACE_FOLDERS))
     const [root, notes, inbox, temp, totalBytes] = await Promise.all([
-      listWorkspaceDir(rootReal, '', rootReal, platform),
+      listIfPresent(rootReal, ''),
       part(BOT_SPACE_FOLDERS.notes),
       part(BOT_SPACE_FOLDERS.inbox),
       part(BOT_SPACE_FOLDERS.temp),
@@ -2144,7 +2158,7 @@ export class BotStorage {
       throw invalidParams('Workspace path is not a directory')
     }
     const [entries, totalBytes] = await Promise.all([
-      listWorkspaceDir(targetReal, relPosix, rootReal, platform),
+      listWorkspaceDir(targetReal, relPosix, rootReal, platform, this.readDir),
       this.readWorkspaceBytes(botId, rootReal),
     ])
     return {

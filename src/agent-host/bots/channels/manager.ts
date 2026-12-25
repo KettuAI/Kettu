@@ -66,6 +66,7 @@ import {
   isRecord,
   parseAsk,
   parseInboundFiles,
+  parseInboundText,
   parseQuotedMessage,
   privateChatTitle,
   shortString,
@@ -2444,7 +2445,7 @@ export class BotChannelManager {
     const chatId = this.requireString(rawMessage, 'chatId', 200)
     const senderId = this.requireString(rawMessage, 'senderId', 200)
     const senderLabel = this.requireString(rawMessage, 'senderLabel', 120)
-    const text = typeof rawMessage.text === 'string' ? cutText(rawMessage.text, 16_000) : ''
+    const { text, truncated: textTruncated } = parseInboundText(rawMessage.text)
     const isDirect = rawMessage.isDirect === true
     const threadId = shortString(rawMessage.threadId, 200)
     const messageId = shortString(rawMessage.messageId, 200)
@@ -2455,7 +2456,7 @@ export class BotChannelManager {
       ? privateChatTitle(rawMessage.chatTitle)
       : shortString(rawMessage.chatTitle, 200)
     const quoted = parseQuotedMessage(rawMessage.quoted)
-    const files = parseInboundFiles(rawMessage.files)
+    const { files, dropped: droppedFiles } = parseInboundFiles(rawMessage.files)
     // Two Bots in one group would answer each other without end.
     const own = [...this.connections.values()].some(
       (conn) => conn.channelKey === key && conn.identity?.id === senderId,
@@ -2466,6 +2467,8 @@ export class BotChannelManager {
     const fields: InboundFields = {
       ...inboundMarks(rawMessage),
       ...(files.length > 0 ? { files } : {}),
+      ...(textTruncated ? { textTruncated: true } : {}),
+      ...(droppedFiles > 0 ? { droppedFiles } : {}),
       dedupId,
       chatId,
       senderId,
@@ -2719,7 +2722,7 @@ export class BotChannelManager {
     const command = await this.runCommand(bot, installed.channelKey, cmd, m, reply, commitDedup)
     if (command) return command
     const body = m.text.trim()
-    if (!body && !m.files?.length) {
+    if (!body && !m.files?.length && !m.droppedFiles) {
       commitDedup?.()
       return { accepted: false, action: 'ignored', reason: 'Empty message body' }
     }
@@ -3070,7 +3073,7 @@ export class BotChannelManager {
         commitDedup,
       )
       if (command) return command
-      if (!cleanedText && !m.files?.length) {
+      if (!cleanedText && !m.files?.length && !m.droppedFiles) {
         commitDedup()
         return { accepted: false, action: 'ignored', reason: 'Empty message body' }
       }
@@ -3194,6 +3197,8 @@ export class BotChannelManager {
       ...(m.chatTitle ? { chatTitle: m.chatTitle } : {}),
       ...(m.quoted ? { quoted: m.quoted } : {}),
       ...(m.files?.length ? { files: m.files } : {}),
+      ...(m.textTruncated ? { textTruncated: true } : {}),
+      ...(m.droppedFiles ? { droppedFiles: m.droppedFiles } : {}),
     }
     let res: { accepted: boolean; reply?: string; reason?: string }
     try {

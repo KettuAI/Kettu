@@ -6061,6 +6061,14 @@ export class AgentHost {
         )
       })
     }
+    const prevBotMax = previous.bots?.maxConcurrent ?? null
+    const nextBotMax = next.bots?.maxConcurrent ?? null
+    if (
+      prevBotMax !== nextBotMax &&
+      (nextBotMax === null || (prevBotMax !== null && nextBotMax > prevBotMax))
+    ) {
+      this.bots.concurrencyLimitChanged()
+    }
     const prevFolders = configFolders(this.catalog, previous)
     const nextFolders = configFolders(this.catalog, next)
     this.env.setConfigFolders(nextFolders)
