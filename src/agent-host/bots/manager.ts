@@ -521,6 +521,15 @@ export class BotManager {
     (botIds) => this.drainQueueOnce(botIds),
     () => this.wakeWaitingMessages(),
     () => this.disposed,
+    {
+      now: () => this.now(),
+      onError: (error, botIds) => {
+        this.deps.log(
+          'warn',
+          `Could not drain queued Bot work (${[...botIds].join(', ')}): ${String(error)}`,
+        )
+      },
+    },
   )
   /** Work that may change files starting now, before it is known whether it got a worktree. */
   private readonly launchingWriters = new Set<string>()
@@ -10971,7 +10980,15 @@ export class BotManager {
   private scheduleDrainForBots(botIds: Iterable<string>): void {
     const ids = [...new Set(botIds)]
     if (ids.length === 0) return
-    const run = () => (ids.length === 1 ? this.drainQueue(ids[0]!) : this.drainBots(ids))
+    const run = () => {
+      const task = ids.length === 1 ? this.drainQueue(ids[0]!) : this.drainBots(ids)
+      void task.catch((error: unknown) => {
+        this.deps.log(
+          'warn',
+          `Could not drain queued Bot work (${ids.join(', ')}): ${String(error)}`,
+        )
+      })
+    }
     if (this.hasQueuedResumeWork()) {
       void this.drainQueuedResumes()
         .catch((error: unknown) => {
@@ -10979,11 +10996,11 @@ export class BotManager {
         })
         .then(() => {
           if (this.disposed) return
-          void run()
+          run()
         })
       return
     }
-    void run()
+    run()
   }
 
   private scheduleDrainAllQueued(extraBotId?: string): void {
