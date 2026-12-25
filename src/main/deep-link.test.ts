@@ -112,7 +112,7 @@ describe('createDeepLinkDispatcher', () => {
     expect(commands).toEqual([{ kind: 'import-provider-invalid', reason: 'invalid_endpoint' }])
   })
 
-  it('ignores non-provider kettu URLs without dispatching a command', () => {
+  it('ignores unsupported kettu URLs without dispatching a command', () => {
     const commands: AppCommand[] = []
     const dispatcher = createDeepLinkDispatcher({
       isQuitting: () => false,
@@ -122,8 +122,70 @@ describe('createDeepLinkDispatcher', () => {
     })
     dispatcher.markReady()
 
-    expect(dispatcher.handle('kettu://artifact/art_01M8YG41KWYR99RSENN8EMKZHW')).toBe(false)
+    expect(dispatcher.handle('kettu://unknown/foo')).toBe(false)
     expect(commands).toEqual([])
+  })
+
+  it('routes valid artifact and request navigation deep links without logging hosts or places', () => {
+    const logs: Array<{ level: string; message: string; meta?: Record<string, unknown> }> = []
+    const commands: AppCommand[] = []
+    const dispatcher = createDeepLinkDispatcher({
+      isQuitting: () => false,
+      registerSecret: () => {},
+      sendCommand: (c) => commands.push(c),
+      log: {
+        info: (message, meta) => logs.push({ level: 'info', message, meta }),
+        warn: (message, meta) => logs.push({ level: 'warn', message, meta }),
+      },
+    })
+
+    const artifactId = 'art_01M8YG41KWYR99RSENN8EMKZHW'
+    const remoteHost = '0123456789abcdef0123456789abcdef'
+    expect(dispatcher.handle(`kettu://artifact/${artifactId}/section/private-plan`)).toBe(true)
+    expect(dispatcher.handle(`kettu://request/${remoteHost}/req-0123456789ab`)).toBe(true)
+    expect(commands).toEqual([])
+
+    dispatcher.markReady()
+    expect(commands).toEqual([
+      {
+        kind: 'open-artifact',
+        artifactId,
+        place: { kind: 'section', slug: 'private-plan' },
+        fromDeepLink: true,
+      },
+      {
+        kind: 'open-request',
+        requestId: 'req-0123456789ab',
+        hostId: remoteHost,
+        fromDeepLink: true,
+      },
+    ])
+    expect(JSON.stringify(logs)).not.toContain('private-plan')
+    expect(JSON.stringify(logs)).not.toContain(remoteHost)
+  })
+
+  it('rejects malformed artifact and request links without dispatching commands', () => {
+    const commands: AppCommand[] = []
+    const warnings: Array<{ message: string; meta?: Record<string, unknown> }> = []
+    const dispatcher = createDeepLinkDispatcher({
+      isQuitting: () => false,
+      registerSecret: () => {},
+      sendCommand: (c) => commands.push(c),
+      log: {
+        info: () => {},
+        warn: (message, meta) => warnings.push({ message, meta }),
+      },
+    })
+    dispatcher.markReady()
+
+    expect(dispatcher.handle('kettu://artifact/art_bad')).toBe(false)
+    expect(dispatcher.handle('kettu://artifact/art_01M8YG41KWYR99RSENN8EMKZHW?delete=true')).toBe(
+      false,
+    )
+    expect(dispatcher.handle('kettu://request/not-a-request')).toBe(false)
+    expect(dispatcher.handle('kettu://request/req-0123456789ab?approve=true')).toBe(false)
+    expect(commands).toEqual([])
+    expect(warnings).toHaveLength(4)
   })
 
   it('routes valid session and project navigation deep links without logging sensitive paths', () => {
