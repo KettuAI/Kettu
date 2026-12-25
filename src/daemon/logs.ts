@@ -175,7 +175,9 @@ export async function followLogs(
   filter: LogFilter,
   write: (text: string) => void,
   signal: AbortSignal,
+  pollMs = FOLLOW_MS,
 ): Promise<void> {
+  if (signal.aborted) return
   const tails = new Map<string, LogTail>()
   const follow = async (first: boolean): Promise<Map<string, number>> => {
     const rotations = new Map<string, number>()
@@ -190,12 +192,24 @@ export async function followLogs(
     }
     return rotations
   }
+  let wake: (() => void) | null = null
+  const onAbort = (): void => {
+    wake?.()
+  }
+  signal.addEventListener('abort', onAbort, { once: true })
   try {
     await follow(true)
     while (!signal.aborted) {
       await new Promise<void>((resolve) => {
-        const timer = setTimeout(resolve, FOLLOW_MS)
-        signal.addEventListener('abort', () => (clearTimeout(timer), resolve()), { once: true })
+        const timer = setTimeout(() => {
+          wake = null
+          resolve()
+        }, pollMs)
+        wake = () => {
+          clearTimeout(timer)
+          wake = null
+          resolve()
+        }
       })
       if (signal.aborted) return
       for (const [name, rotations] of await follow(false)) {
@@ -206,6 +220,7 @@ export async function followLogs(
       }
     }
   } finally {
+    signal.removeEventListener('abort', onAbort)
     for (const tail of tails.values()) await tail.close()
   }
 }

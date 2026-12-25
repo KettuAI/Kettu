@@ -29,7 +29,7 @@ import { applyProxy } from '../agent-host/shell-env'
 import { AccountApi, accountBaseUrl, clientInfo } from '../main/account/service'
 import { accountFile, loadAccountDeviceId, readAccount } from '../main/account/store'
 import { readJsonFile } from '../main/json-file'
-import { parseSettingsFile } from '../main/settings-schema'
+import { parseSettingsFile, SettingsError } from '../main/settings-schema'
 import { nodeSystemReleaseForRun } from '../main/system-name'
 import { accountLine, login, logout } from './account'
 import { runAgentsCli } from './agents-cli'
@@ -43,8 +43,14 @@ import {
   type ControlClient,
   type DaemonStatus,
 } from './control'
-import { AlreadyRunning, SERVICE_ENV, startDaemon } from './daemon'
-import { endWithOutput } from './closed-output'
+import { AlreadyRunning, SERVICE_ENV, startDaemon, type RunningDaemon } from './daemon'
+import {
+  createOutputErrorRecorder,
+  endWithOutput,
+  ignoreOutputErrors,
+  writeOutputSafely,
+  type OutputStreamName,
+} from './closed-output'
 import { markDebugRun, unmarkDebugRun } from './debug'
 import { changePort, directReport, showDirect } from './direct'
 import {
@@ -64,13 +70,19 @@ import { runRequestCommand, watchRequests } from './requests'
 import { DaemonSignIn } from './sign-in'
 import { ownRelayBypassUrls, proxiedFetch, type OwnRelayBypassInput } from './proxy'
 import { runProxyCommand, type ProxyCliCommand } from './proxy-cli'
-import { controlSocketPath, DATA_ENV, dataPath, logFolderPath } from './paths'
+import { controlSocketPath, DATA_ENV, dataPath, logFolderPath, logPath } from './paths'
 import { terminalQuestions, type ConfirmTerminal } from './questions'
 import { devicesReport, runningReport, stoppedReport, webAdminReport } from './report'
 import { syncInitReport, syncStatusReport } from './sync-cli'
 import { guardStart } from './start-guard'
 import { terminalCommand } from './terminal'
 import { confirmDaemonRestart, type RestartGuardAction } from './restart-guard'
+import {
+  formatDaemonStartLine,
+  formatDaemonStopLine,
+  SERVICE_OUTPUT_TRIM_INTERVAL_MS,
+  trimServiceOutputLog,
+} from './run-output'
 import { resolveCliDaemonTarget, resolveServiceInstallTarget } from './runtime'
 import {
   inspectSystemdService,
@@ -1030,7 +1042,9 @@ async function proxyCli(socket: string, data: string, command: ProxyCliCommand):
     out(text)
     return 0
   } catch (error) {
-    if (error instanceof ControlError) throw new Failure(error.message)
+    if (error instanceof ControlError || error instanceof SettingsError) {
+      throw new Failure(error.message)
+    }
     throw error
   }
 }
@@ -1040,6 +1054,7 @@ async function run(
     Command,
     { kind: 'help' | 'proxy-help' | 'version' | 'usage' | 'mcp' | 'bridge' | 'agents' }
   >,
+  recordRunOutputError?: (stream: OutputStreamName, error: unknown) => void,
 ) {
   const home = os.homedir()
   const cwd = process.cwd()
@@ -1062,36 +1077,85 @@ async function run(
       )
     }
     const logDir = logFolderPath({ platform: process.platform, home, env: process.env, cwd })
+    const serviceOutputLog = process.platform === 'darwin' ? logPath(data) : null
     const started = guardStart()
     openProcessLog({
       dir: logDir,
       name: 'daemon',
-      // A service's output goes to the journal or launchd's file; the log file has it already.
-      echo: process.stdout.isTTY === true,
+      // Warnings and errors go to stderr everywhere (terminal, journald, docker logs, launchd);
+      // ordinary info stays in the log file so service output is neither flooded nor duplicated.
+      echo: false,
+      stderrLevel: 'warn',
+      writeStderr: (text) =>
+        void writeOutputSafely(process.stderr, text, (error) =>
+          recordRunOutputError?.('stderr', error),
+        ),
+      onStderrError: (error) => recordRunOutputError?.('stderr', error),
       prune: true,
+      ...(serviceOutputLog
+        ? {
+            pruneExclude: [serviceOutputLog],
+            onPrune: () => trimServiceOutputLog(serviceOutputLog).then(() => undefined),
+            pruneIntervalMs: SERVICE_OUTPUT_TRIM_INTERVAL_MS,
+          }
+        : {}),
     })
     logProcessFailures({ rejections: false })
-    const daemon = await startDaemon({
-      dataPath: data,
-      controlSocket: socket,
-      logDir,
-      version,
-      bundleDir: __dirname,
-      env: process.env,
-      debug: command.debug,
-    }).catch((error: unknown) => {
-      writeLog('error', 'daemon', `The daemon did not start: ${(error as Error)?.message ?? error}`)
-      throw error
-    })
+    let daemon: RunningDaemon
+    try {
+      daemon = await startDaemon({
+        dataPath: data,
+        controlSocket: socket,
+        logDir,
+        version,
+        bundleDir: __dirname,
+        env: process.env,
+        debug: command.debug,
+      })
+    } catch (error) {
+      const known =
+        error instanceof Failure ||
+        error instanceof AlreadyRunning ||
+        error instanceof DataFolderError ||
+        isDiskRefusal(error)
+      const detail = known ? (error as Error).message : ((error as Error)?.stack ?? String(error))
+      writeLog('error', 'daemon', `The daemon did not start: ${detail}`)
+      return 1
+    }
     started()
-    await new Promise<void>((resolve, reject) => {
-      const stop = (): void => {
-        void daemon.stop().then(resolve, reject)
-      }
-      process.on('SIGTERM', stop)
-      process.on('SIGINT', stop)
-      process.on('SIGHUP', stop)
-    })
+    writeOutputSafely(process.stdout, formatDaemonStartLine(daemon.summary), (error) =>
+      recordRunOutputError?.('stdout', error),
+    )
+    let exitReason: string
+    try {
+      exitReason = await new Promise<string>((resolve, reject) => {
+        let stopping = false
+        const onSignal = (signal: NodeJS.Signals): void => {
+          if (stopping) return
+          stopping = true
+          process.off('SIGTERM', onSignal)
+          process.off('SIGINT', onSignal)
+          process.off('SIGHUP', onSignal)
+          void daemon.stop().then(
+            () => resolve(`received ${signal}`),
+            (error: unknown) => reject(error),
+          )
+        }
+        process.on('SIGTERM', onSignal)
+        process.on('SIGINT', onSignal)
+        process.on('SIGHUP', onSignal)
+      })
+    } catch (error) {
+      writeLog(
+        'error',
+        'daemon',
+        `The daemon stopped with an error: ${(error as Error)?.stack ?? String(error)}`,
+      )
+      return 1
+    }
+    writeOutputSafely(process.stdout, formatDaemonStopLine(exitReason), (error) =>
+      recordRunOutputError?.('stdout', error),
+    )
     return 0
   }
 
@@ -1435,9 +1499,11 @@ function mcpBridge(args: string[]): Promise<number> {
   })
 }
 
-/** Commands whose work does not stop half way when nothing reads their output any more. */
+/**
+ * Commands whose work does not stop half way when nothing reads their output any more. `run` is
+ * handled separately by `ignoreOutputErrors` so any stdout/stderr write error keeps it alive.
+ */
 const FINISHES: ReadonlySet<Command['kind']> = new Set([
-  'run',
   'restart',
   'service-install',
   'service-uninstall',
@@ -1446,7 +1512,24 @@ const FINISHES: ReadonlySet<Command['kind']> = new Set([
 
 async function main(argv: string[]): Promise<number> {
   const command = parseCommand(argv)
-  endWithOutput(FINISHES.has(command.kind))
+  const recordRunOutputError =
+    command.kind === 'run'
+      ? createOutputErrorRecorder((stream, detail) => {
+          // File-only so a failing stderr never triggers another stderr write.
+          writeLog(
+            'warn',
+            'daemon',
+            `Could not write daemon ${stream} output (${detail}); continuing with log file only`,
+            undefined,
+            { fileOnly: true },
+          )
+        })
+      : null
+  if (recordRunOutputError) {
+    ignoreOutputErrors(process, recordRunOutputError)
+  } else {
+    endWithOutput(FINISHES.has(command.kind))
+  }
   if (command.kind === 'help') {
     out(HELP)
     return 0
@@ -1515,7 +1598,7 @@ async function main(argv: string[]): Promise<number> {
     return 1
   }
   try {
-    return await run(command)
+    return await run(command, recordRunOutputError ?? undefined)
   } catch (error) {
     const known =
       error instanceof Failure ||
@@ -1525,9 +1608,14 @@ async function main(argv: string[]): Promise<number> {
       error instanceof ServiceError ||
       error instanceof UpdateError ||
       isDiskRefusal(error)
-    process.stderr.write(
-      `kettu: ${known ? (error as Error).message : ((error as Error)?.stack ?? String(error))}\n`,
-    )
+    const line = `kettu: ${known ? (error as Error).message : ((error as Error)?.stack ?? String(error))}\n`
+    if (recordRunOutputError) {
+      writeOutputSafely(process.stderr, line, (writeErr) =>
+        recordRunOutputError('stderr', writeErr),
+      )
+    } else {
+      process.stderr.write(line)
+    }
     return error instanceof Failure ? error.code : 1
   }
 }

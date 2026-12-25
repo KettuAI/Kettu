@@ -1,8 +1,9 @@
-import { mkdtemp, rm, writeFile } from 'node:fs/promises'
+import { getEventListeners } from 'node:events'
+import { appendFile, mkdtemp, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
-import { readLogs, type LogFilter } from './logs'
+import { followLogs, readLogs, type LogFilter } from './logs'
 
 const dirs: string[] = []
 afterEach(async () => {
@@ -62,5 +63,39 @@ describe('readLogs', () => {
     const texts = Array.from({ length: 3000 }, (_, i) => `${i} ${'\u4f60'.repeat(i % 400)}\u2028.`)
     const text = texts.map((message, i) => `${line(i, message)}\nnot a record\r\n\n`).join('')
     expect(messages(await readLogs(await folder({ 'daemon.log': text }), ALL))).toEqual(texts)
+  })
+})
+
+describe('followLogs', () => {
+  it('keeps abort listener count constant across poll cycles and cleans up on abort', async () => {
+    const dir = await folder({ 'daemon.log': `${line(0, 'initial')}\n` })
+    const controller = new AbortController()
+    const seen: string[] = []
+    const samples: number[] = []
+
+    const running = followLogs(dir, ALL, (text) => seen.push(text), controller.signal, 15)
+
+    for (let i = 0; i < 6; i++) {
+      await new Promise((resolve) => setTimeout(resolve, 25))
+      samples.push(getEventListeners(controller.signal, 'abort').length)
+    }
+
+    await appendFile(path.join(dir, 'daemon.log'), `${line(10, 'live')}\n`)
+    await new Promise((resolve) => setTimeout(resolve, 40))
+
+    controller.abort()
+    await running
+
+    expect(Math.max(...samples)).toBeLessThanOrEqual(1)
+    expect(getEventListeners(controller.signal, 'abort')).toHaveLength(0)
+    expect(messages(seen)).toEqual(['live'])
+  })
+
+  it('leaves zero listeners when called with an already-aborted signal', async () => {
+    const dir = await folder({ 'daemon.log': `${line(0, 'initial')}\n` })
+    const controller = new AbortController()
+    controller.abort()
+    await followLogs(dir, ALL, () => undefined, controller.signal, 15)
+    expect(getEventListeners(controller.signal, 'abort')).toHaveLength(0)
   })
 })

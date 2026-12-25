@@ -8,6 +8,7 @@ import {
   useState,
   type ChangeEvent,
   type ReactNode,
+  type Ref,
 } from 'react'
 import {
   Alert02Icon,
@@ -186,6 +187,7 @@ function ReviewCard({ view, roundId }: { view: TaskView; roundId: string }) {
   const round = view.rounds.find((r) => r.id === roundId)
   const [note, setNote] = useState('')
   const [empty, setEmpty] = useState(false)
+  const noteRef = useRef<HTMLTextAreaElement>(null)
   const { busy, error, run } = useTaskRequest(view.id)
   const { threads } = useComments(round?.document?.artifactId ?? null)
   const room = useCardRoom()
@@ -212,7 +214,7 @@ function ReviewCard({ view, roundId }: { view: TaskView; roundId: string }) {
   return (
     <ProtectedSurface surface="permission" elevated>
       <div
-        className={cn('min-w-0', room !== null && 'ks-need-pinned')}
+        className={cn('ks-need-review min-w-0', room !== null && 'ks-need-pinned')}
         style={{ maxHeight: room ?? undefined }}
       >
         <p className="mb-1.5 truncate px-1 text-hint text-(--thread-muted)">
@@ -235,6 +237,7 @@ function ReviewCard({ view, roundId }: { view: TaskView; roundId: string }) {
             // A send back must give the next round something to fix.
             if (!note.trim() && comments === 0) {
               setEmpty(true)
+              noteRef.current?.focus()
               return
             }
             void answer(false)
@@ -270,6 +273,7 @@ function ReviewCard({ view, roundId }: { view: TaskView; roundId: string }) {
                 </span>
               )}
               <NoteField
+                ref={noteRef}
                 value={note}
                 onChange={(value) => {
                   setNote(value)
@@ -1194,7 +1198,7 @@ function MarkdownNote({ text, maxHeight = 120 }: { text: string; maxHeight?: num
       maxHeight={maxHeight}
       more={t('sentBack.more')}
       less={t('sentBack.less')}
-      buttonClassName="-mx-1.5 mt-1"
+      buttonClassName="mt-1"
     >
       <Markdown markdown={text} className="markdown-compact" />
     </Clamp>
@@ -1202,16 +1206,19 @@ function MarkdownNote({ text, maxHeight = 120 }: { text: string; maxHeight?: num
 }
 
 function NoteField({
+  ref,
   value,
   onChange,
   placeholder,
 }: {
+  ref?: Ref<HTMLTextAreaElement>
   value: string
   onChange: (value: string) => void
   placeholder: string
 }) {
   return (
     <textarea
+      ref={ref}
       rows={1}
       value={value}
       placeholder={placeholder}
@@ -1224,7 +1231,7 @@ function NoteField({
           event.currentTarget.blur()
         }
       }}
-      className="field-sizing-content max-h-40 min-h-9 w-full resize-none rounded-[9px] bg-(--bg-surface) px-2.5 py-2 text-small text-(--thread-ink) shadow-[inset_0_0_0_0.5px_var(--border-strong)] outline-none placeholder:text-(--thread-faint) focus-visible:shadow-[inset_0_0_0_1px_var(--focus)]"
+      className="field-sizing-content max-h-40 min-h-9 w-full resize-none rounded-[9px] bg-(--bg-surface) px-2.5 py-2 text-small text-(--thread-ink) shadow-[inset_0_0_0_0.5px_var(--border-strong)] outline-none placeholder:text-(--thread-faint) focus-visible:shadow-[inset_0_0_0_1.5px_var(--focus)]"
     />
   )
 }
