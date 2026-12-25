@@ -2,7 +2,7 @@
 // the full path again and again until it is closed.
 import { EventEmitter } from 'node:events'
 import { existsSync, type FSWatcher } from 'node:fs'
-import { mkdir, mkdtemp, realpath, rm, writeFile } from 'node:fs/promises'
+import { mkdir, mkdtemp, realpath, rename, rm, writeFile } from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
@@ -26,7 +26,10 @@ type FakeStatResult = { dev: number; ino: number; birthtimeMs: number }
 
 const { watches, fakeWatch, fakeStat } = vi.hoisted(() => ({
   watches: [] as FakeWatch[],
-  fakeWatch: { open: null as unknown as (dir: string, listener: Listener) => unknown },
+  fakeWatch: {
+    useReal: false,
+    open: null as unknown as (dir: string, listener: Listener) => unknown,
+  },
   fakeStat: { override: null as ((target: string) => FakeStatResult | null) | null },
 }))
 
@@ -34,7 +37,10 @@ vi.mock('node:fs', async (original) => {
   const fs = await original<typeof import('node:fs')>()
   return {
     ...fs,
-    watch: (dir: string, _options: unknown, listener: Listener) => fakeWatch.open(dir, listener),
+    watch: (dir: string, options: unknown, listener: Listener) =>
+      fakeWatch.useReal
+        ? (fs.watch as (d: string, o: unknown, l: Listener) => FSWatcher)(dir, options, listener)
+        : fakeWatch.open(dir, listener),
     statSync: (target: string, ...rest: unknown[]) =>
       fakeStat.override?.(target) ??
       (fs.statSync as (...args: unknown[]) => unknown)(target, ...rest),
@@ -102,6 +108,7 @@ beforeEach(async () => {
 })
 afterEach(async () => {
   vi.useRealTimers()
+  fakeWatch.useReal = false
   fakeStat.override = null
   for (const w of watches.splice(0)) w.close()
   await rm(root, { recursive: true, force: true })
@@ -182,17 +189,71 @@ describe('watchUntilGone', () => {
       expect(errors2[0]).toBeInstanceOf(WatchedFolderGoneError)
       expect(fake2.closed).toBe(true)
 
+      // Replacing the folder with a distinct inode via rename also triggers gone (#11978).
+      const errorsRename: Error[] = []
+      const watcherRename = watchUntilGone(dir, { recursive: true }, () => {})
+      watcherRename.on('error', (error) => errorsRename.push(error))
+      const fakeRename = watches[2]!
+      const replacement = path.join(root, 'themes-linux-replacement')
+      await mkdir(replacement)
+      await rm(dir, { recursive: true })
+      await rename(replacement, dir)
+      fakeRename.listener('rename', path.basename(dir))
+      await vi.waitFor(() => expect(errorsRename).toHaveLength(1))
+      expect(errorsRename[0]).toBeInstanceOf(WatchedFolderGoneError)
+      expect(fakeRename.closed).toBe(true)
+
       // Closing the watcher before the check settles prevents emitting gone.
       const errors3: Error[] = []
       const watcher3 = watchUntilGone(dir, { recursive: true }, () => {})
       watcher3.on('error', (error) => errors3.push(error))
-      const fake3 = watches[2]!
+      const fake3 = watches[3]!
       await rm(dir, { recursive: true })
       fake3.listener('rename', '')
       watcher3.close()
       await pause(30)
       expect(errors3).toEqual([])
     },
+  )
+
+  it.skipIf(process.platform === 'win32')(
+    'emits WatchedFolderGoneError on a real fs.watch when the folder is deleted and immediately recreated (#11964)',
+    async () => {
+      for (const recursive of [true, false]) {
+        const dir = path.join(root, `real-recreate-${recursive ? 'rec' : 'flat'}`)
+        await mkdir(dir)
+        // Let the filesystem settle before attaching so FSEvents/inotify starts cleanly.
+        await pause(40)
+        fakeWatch.useReal = true
+        const watcher = watchUntilGone(dir, { recursive, persistent: false }, () => {})
+        try {
+          const goneError = new Promise<Error>((resolve, reject) => {
+            const timer = setTimeout(
+              () =>
+                reject(
+                  new Error(
+                    `Timed out waiting for WatchedFolderGoneError (recursive=${String(recursive)})`,
+                  ),
+                ),
+              3_000,
+            )
+            watcher.on('error', (error) => {
+              clearTimeout(timer)
+              resolve(error)
+            })
+          })
+          await pause(40)
+          await rm(dir, { recursive: true })
+          await mkdir(dir)
+          const error = await goneError
+          expect(error).toBeInstanceOf(WatchedFolderGoneError)
+        } finally {
+          watcher.close()
+          fakeWatch.useReal = false
+        }
+      }
+    },
+    10_000,
   )
 
   it.skipIf(process.platform === 'win32')(
