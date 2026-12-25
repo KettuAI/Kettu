@@ -127,8 +127,26 @@
   line-height: calc(16px * var(--ui-scale));
   color: var(--muted);
 }
+.kro-field__hint--path {
+  display: flex;
+  align-items: baseline;
+  min-width: 0;
+  max-width: 100%;
+}
+.kro-field__hint-affix {
+  flex: none;
+  white-space: pre;
+}
 .kro-field__hint code {
   font-family: var(--font-mono);
+}
+.kro-editor .ui-ss-head > span:first-child {
+  flex: none;
+}
+.kro-editor .ui-ss-head > .k-head-actions {
+  flex: 0 1 auto;
+  min-width: 0;
+  max-width: 100%;
 }
 .kro-field__error {
   font-size: var(--text-small);

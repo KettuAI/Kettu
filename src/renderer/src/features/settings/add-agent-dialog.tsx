@@ -62,6 +62,7 @@ import { providerProblemOf } from './providers/provider-problem-kind'
 import { harnessVersion } from './agent-helpers'
 import {
   LoadingDots,
+  MiddlePath,
   PathText,
   Segmented,
   SetButton,
@@ -857,9 +858,10 @@ export function AddAgentDialog({
                         <div className="k-agy-slot">
                           <div className="k-agy-slot__lead">
                             <Icon icon={FolderOpenIcon} size={15} />
-                            <span className="k-agy-slot__title k-mono font-normal text-secondary">
-                              {agySlugPreview(trimmed)}
-                            </span>
+                            <MiddlePath
+                              path={agySlugPreview(trimmed)}
+                              className="k-agy-slot__title k-mono font-normal text-secondary"
+                            />
                           </div>
                           <span className="k-agy-tag">{t('agents.antigravity.autoManaged')}</span>
                         </div>

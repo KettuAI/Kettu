@@ -20,6 +20,7 @@ import {
   roleDraftFields,
   roleMarkdownBytes,
   roleSaveParams,
+  roleSlugError,
   slugifyRoleTitle,
   validRoleSlug,
   validateRoleDraft,
@@ -60,7 +61,14 @@ import { loadKettuRoles } from '@renderer/stores/kettu-roles'
 import { runWithoutUnsavedGuard, useUnsavedGuard } from '@renderer/stores/unsaved-guard'
 import { settingsBack, useViewStore } from '@renderer/stores/view'
 import { useLevelName } from '@renderer/features/session/composer/level-name'
-import { ControlError, DangerButton, SetButton, SetInput, SettingSelect } from '../controls'
+import {
+  ControlError,
+  DangerButton,
+  MiddlePath,
+  SetButton,
+  SetInput,
+  SettingSelect,
+} from '../controls'
 import { Group, ItemPageHeader } from '../rows'
 import {
   ROLE_EDITOR_ITEM_COPY_PREFIX,
@@ -72,6 +80,7 @@ import {
 } from './role-templates'
 
 const FALLBACK_EFFORTS = ['low', 'medium', 'high', 'xhigh', 'max'] as const
+const SLOT = '\uE001'
 
 function pickUniqueCopySlug(base: string, taken: ReadonlySet<string>): string {
   const cleaned = validRoleSlug(base) ? base : 'custom-role'
@@ -320,6 +329,11 @@ export function RoleEditorPage({
 
   const previewBytes = useMemo(() => roleMarkdownBytes(preview), [preview])
   const trimmedSlug = slug.trim()
+  const roleFileName = `${trimmedSlug || 'my-role'}.md`
+  const roleFilePath = `marketplace/roles/${roleFileName}`
+  const [slugHintBefore = '', slugHintAfter = ''] = t('roles.editor.slugHint', {
+    path: SLOT,
+  }).split(SLOT)
   const titleError =
     countRoleChars(normalizeRoleOneLine(title)) > ROLE_TITLE_CHARS
       ? t('roles.editor.titleTooLong', { max: ROLE_TITLE_CHARS })
@@ -329,10 +343,13 @@ export function RoleEditorPage({
       ? t('roles.editor.descriptionTooLong', { max: ROLE_DESCRIPTION_CHARS })
       : null
   const slugConflict = hasRoleSlugConflict(trimmedSlug, existingUserSlugs, effectivePreviousSlug)
+  const slugFormatError = trimmedSlug ? roleSlugError(trimmedSlug) : null
   const slugError = !trimmedSlug
     ? null
-    : !validRoleSlug(trimmedSlug)
-      ? t('roles.editor.slugInvalid')
+    : slugFormatError !== null
+      ? slugFormatError === 'slugInvalidStart'
+        ? t('roles.editor.slugInvalidStart')
+        : t('roles.editor.slugInvalid')
       : slugConflict
         ? t('roles.editor.slugExists')
         : null
@@ -607,10 +624,12 @@ export function RoleEditorPage({
               {slugError ? (
                 <span className="kro-field__error">{slugError}</span>
               ) : (
-                <span className="kro-field__hint">
-                  {t('roles.editor.slugHint', {
-                    file: `${trimmedSlug || 'my-role'}.md`,
-                  })}
+                <span className="kro-field__hint kro-field__hint--path" title={roleFilePath}>
+                  {slugHintBefore && (
+                    <span className="kro-field__hint-affix">{slugHintBefore}</span>
+                  )}
+                  <MiddlePath path={roleFilePath} />
+                  {slugHintAfter && <span className="kro-field__hint-affix">{slugHintAfter}</span>}
                 </span>
               )}
             </label>
@@ -788,7 +807,7 @@ export function RoleEditorPage({
 
       <Group
         label={t('roles.editor.previewTitle')}
-        actions={<code className="k-code">{`${trimmedSlug || 'my-role'}.md`}</code>}
+        actions={<MiddlePath as="code" path={roleFileName} className="k-code" />}
       >
         <div className="k-row">
           <div className="k-block">
