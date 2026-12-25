@@ -112,6 +112,7 @@ import type { ExternalProvider } from '@shared/external-bots'
 import { isNarrowWindow, isPhoneWindow, NARROW_WINDOW } from '@renderer/features/shell/narrow'
 import { armStopGuard } from '@renderer/features/session/composer/stop-guard'
 import { hostOfPath } from '@renderer/lib/host-paths'
+import { ensureSessionStorageMigrated } from '@renderer/lib/session-storage-migration'
 import { readJson, writeRaw } from '@renderer/lib/storage'
 import { dropFormDrafts, newBotDraftKey } from '@renderer/stores/form-drafts'
 import { resetArtifactsListState, useArtifactsStore } from '@renderer/stores/artifacts'
@@ -738,6 +739,7 @@ interface Persisted {
 }
 
 const KEY = 'view:v1'
+ensureSessionStorageMigrated()
 const saved = readJson<Partial<Persisted>>(KEY, {})
 
 /** 从持久化存储读取 `hostFilter`，向后兼容旧版 `null`、`THIS_COMPUTER`、远端 ID 与新版 `ONLINE_HOSTS`。 */

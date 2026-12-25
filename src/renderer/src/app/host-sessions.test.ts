@@ -1109,6 +1109,133 @@ describe('host-sessions connection epoch and readLists failure guards', () => {
     expect(afterRemove[keyBChild]?.parentId).toBe(keyBParent)
     expect(afterRemove['shared-parent']?.title).toBe('Parent Local')
   })
+
+  it('keeps thread replicas and outbound RPCs isolated when two peers share a sessionId (#11158)', async () => {
+    const storage = createQuotaStorage()
+    const sentRequests: Array<{ hostId: string; method: string; params: unknown }> = []
+    const env = await setupModule(storage, {
+      request: (hostId, method, params) => {
+        sentRequests.push({ hostId, method, params })
+        if (method === 'sessions.list') {
+          const projectPath = hostId === HOST_A ? '/repo/a' : '/repo/b'
+          return Promise.resolve([
+            makeRawSummary('same-uuid', {
+              projectPath,
+              title: hostId === HOST_A ? 'Session on A' : 'Session on B',
+            }),
+          ])
+        }
+        if (method === 'sessions.open') {
+          const projectPath = hostId === HOST_A ? '/repo/a' : '/repo/b'
+          return Promise.resolve({
+            session: makeRawSummary('same-uuid', {
+              projectPath,
+              title: hostId === HOST_A ? 'Session on A' : 'Session on B',
+            }),
+            entries: [
+              {
+                kind: 'user',
+                id: 'u-1',
+                content: [{ type: 'text', text: hostId === HOST_A ? 'hello A' : 'hello B' }],
+                at: 100,
+              },
+            ],
+            seq: 1,
+            older: null,
+            plan: null,
+          })
+        }
+        if (method === 'projects.list') return Promise.resolve([])
+        return Promise.resolve(undefined)
+      },
+    })
+    env.useHostsStore.setState({
+      status: {
+        self: { id: 'self', name: 'Local', platform: 'darwin', version: '0.1.0' },
+        hosts: [
+          {
+            id: HOST_A,
+            name: 'Peer A',
+            platform: 'linux',
+            connection: { state: 'online', relay: 'self', features: [] },
+          },
+          {
+            id: HOST_B,
+            name: 'Peer B',
+            platform: 'darwin',
+            connection: { state: 'online', relay: 'self', features: [] },
+          },
+        ],
+      } as never,
+    })
+
+    const { host } = await import('@renderer/lib/host')
+    const { focusSession, receiveBatch, useThreadsStore } = await import('@renderer/stores/threads')
+
+    env.initHostSessions({
+      ...env.handlers,
+      event: (_hostId, event) => {
+        if (event.type === 'session.patches') {
+          receiveBatch(event.batch)
+        }
+      },
+    })
+    env.emitSession(HOST_A, { kind: 'open' })
+    env.emitSession(HOST_B, { kind: 'open' })
+    await flushMicrotasks()
+    await flushMicrotasks()
+
+    const keyA = `kettu-host:${HOST_A}:same-uuid`
+    const keyB = `kettu-host:${HOST_B}:same-uuid`
+
+    // Open both sessions simultaneously through focusSession (exercises real threads.ts pipeline).
+    await focusSession(keyA)
+    await focusSession(keyB)
+
+    // Wire requests stripped kettu-host:<hostId>: and hit each peer with raw 'same-uuid'.
+    const openCalls = sentRequests.filter((r) => r.method === 'sessions.open')
+    expect(openCalls).toEqual([
+      { hostId: HOST_A, method: 'sessions.open', params: { sessionId: 'same-uuid' } },
+      { hostId: HOST_B, method: 'sessions.open', params: { sessionId: 'same-uuid' } },
+    ])
+
+    // Live patches for Peer A must only update Peer A's replica, leaving Peer B untouched.
+    env.emitSession(HOST_A, {
+      kind: 'event',
+      event: {
+        type: 'session.patches',
+        batch: {
+          sessionId: 'same-uuid',
+          seq: 2,
+          patches: [
+            {
+              op: 'entry.add',
+              entry: { kind: 'agent', id: 'a-1', markdown: 'Reply from A', at: 200 },
+            },
+          ],
+        },
+      } as never,
+    })
+
+    const replicaA = useThreadsStore.getState().replicas[keyA]?.state
+    const replicaB = useThreadsStore.getState().replicas[keyB]?.state
+    expect(replicaA?.order).toEqual(['u-1', 'a-1'])
+    expect(replicaB?.order).toEqual(['u-1'])
+
+    // Sending a prompt to keyB goes strictly to HOST_B with raw 'same-uuid'.
+    sentRequests.length = 0
+    await host('sessions.prompt', {
+      sessionId: keyB,
+      content: [{ type: 'text', text: 'follow-up B' }],
+    })
+    expect(sentRequests).toEqual([
+      {
+        hostId: HOST_B,
+        method: 'sessions.prompt',
+        params: { sessionId: 'same-uuid', content: [{ type: 'text', text: 'follow-up B' }] },
+      },
+    ])
+  })
 })
 
 describe("another host's model providers (#9267)", () => {

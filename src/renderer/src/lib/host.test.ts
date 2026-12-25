@@ -86,6 +86,7 @@ import type {
   SessionSummary,
 } from '@shared/agent-host'
 import { pairedHostTargets } from '@renderer/features/session/composer/cross-host-delegation'
+import { migrateSessionStorage, SESSION_STORAGE_MIGRATION_KEY } from './session-storage-migration'
 import {
   botByHandle,
   botsHostClosed,
@@ -4764,5 +4765,288 @@ describe('strict session host resolution and no silent local fallback (#11158)',
   it('keeps single-host behavior unchanged when no paired remote hosts exist', async () => {
     followPairedRemoteHosts(() => false)
     expect(resolveSessionHost('any-local-archived-session')).toBeNull()
+  })
+
+  it('scopes all inbound remote RPCs/events by hostId while stripping scope on outbound toHost', () => {
+    const scopedA = `kettu-host:${HOST_A}:dup-1`
+    const scopedB = `kettu-host:${HOST_B}:dup-1`
+
+    // Delta sessions.list qualifies changed and removed without colliding across peers.
+    const deltaA = fromHost(HOST_A, 'sessions.list', {
+      changed: [{ id: 'dup-1', parentId: 'dup-p', agentId: 'codex', projectPath: '/a' }],
+      removed: ['dup-old'],
+    }) as { changed: Array<{ id: string; parentId: string }>; removed: string[] }
+    const deltaB = fromHost(HOST_B, 'sessions.list', {
+      changed: [{ id: 'dup-1', parentId: 'dup-p', agentId: 'codex', projectPath: '/b' }],
+      removed: ['dup-old'],
+    }) as { changed: Array<{ id: string; parentId: string }>; removed: string[] }
+    expect(deltaA.changed[0]?.id).toBe(scopedA)
+    expect(deltaA.changed[0]?.parentId).toBe(`kettu-host:${HOST_A}:dup-p`)
+    expect(deltaA.removed).toEqual([`kettu-host:${HOST_A}:dup-old`])
+    expect(deltaB.changed[0]?.id).toBe(scopedB)
+    expect(deltaB.changed[0]?.parentId).toBe(`kettu-host:${HOST_B}:dup-p`)
+    expect(deltaB.removed).toEqual([`kettu-host:${HOST_B}:dup-old`])
+
+    // Snapshot entries (subagent, session_started, session_message, user.from) qualify per host.
+    const snapA = fromHost(HOST_A, 'sessions.open', {
+      session: { id: 'dup-1', agentId: 'codex', projectPath: '/a' },
+      entries: [
+        { kind: 'subagent', id: 'e1', sessionId: 'sub-1' },
+        { kind: 'session_started', id: 'e2', sessionId: 'started-1' },
+        { kind: 'session_message', id: 'e3', senderId: 'sender-1', content: [] },
+        { kind: 'user', id: 'e4', from: { sessionId: 'from-1', title: 'From' }, content: [] },
+        {
+          kind: 'user',
+          id: 'e5',
+          from: { sessionId: 'ext-chat', plugin: 'telegram', title: 'TG' },
+          content: [],
+        },
+      ],
+    }) as {
+      session: { id: string }
+      entries: Array<Record<string, unknown>>
+    }
+    expect(snapA.session.id).toBe(scopedA)
+    expect(snapA.entries[0]?.sessionId).toBe(`kettu-host:${HOST_A}:sub-1`)
+    expect(snapA.entries[1]?.sessionId).toBe(`kettu-host:${HOST_A}:started-1`)
+    expect(snapA.entries[2]?.senderId).toBe(`kettu-host:${HOST_A}:sender-1`)
+    expect((snapA.entries[3]?.from as { sessionId: string }).sessionId).toBe(
+      `kettu-host:${HOST_A}:from-1`,
+    )
+    // Plugin chat IDs are NOT Kettu session IDs and must stay untouched.
+    expect((snapA.entries[4]?.from as { sessionId: string }).sessionId).toBe('ext-chat')
+
+    // Search hits, runningWork, usages, archiveCompletedSubsessions, reminders, routines, projects.sessionOrder.
+    const searchA = fromHost(HOST_A, 'sessions.search', {
+      hits: [{ sessionId: 'dup-1' }],
+    }) as { hits: Array<{ sessionId: string }> }
+    expect(searchA.hits[0]?.sessionId).toBe(scopedA)
+
+    const runningA = fromHost(HOST_A, 'sessions.runningWork', {
+      sessions: [{ sessionId: 'dup-1' }],
+    }) as { sessions: Array<{ sessionId: string }> }
+    expect(runningA.sessions[0]?.sessionId).toBe(scopedA)
+
+    const remindersA = fromHost(HOST_A, 'reminders.list', {
+      reminders: [{ id: 'rem-1', sessionId: 'dup-1' }],
+    }) as { reminders: Array<{ sessionId: string }> }
+    expect(remindersA.reminders[0]?.sessionId).toBe(scopedA)
+
+    const projectsA = fromHost(HOST_A, 'projects.list', [
+      { path: '/a', name: 'A', sessionOrder: ['dup-1', 'task:t-1'] },
+    ]) as Array<{ sessionOrder: string[] }>
+    expect(projectsA[0]?.sessionOrder).toEqual([scopedA, 'task:t-1'])
+
+    // Session events qualify sessionId per host.
+    const removedEvt = fromHostEvent(HOST_A, {
+      type: 'session.removed',
+      sessionId: 'dup-1',
+    } as HostEvent)
+    expect(removedEvt.type === 'session.removed' && removedEvt.sessionId).toBe(scopedA)
+    const tabsEvt = fromHostEvent(HOST_B, {
+      type: 'browser.tabs',
+      sessionId: 'dup-1',
+      tabs: [],
+    } as HostEvent)
+    expect(tabsEvt.type === 'browser.tabs' && tabsEvt.sessionId).toBe(scopedB)
+
+    // Outbound toHost always strips kettu-host:<hostId>: back to raw host-native session IDs.
+    expect(toHost('sessions.prompt', { sessionId: scopedA, content: [] }, 0)).toEqual({
+      sessionId: 'dup-1',
+      content: [],
+    })
+    expect(toHost('sessions.show', { sessionIds: [scopedA], opened: [scopedA] }, 0)).toEqual({
+      sessionIds: ['dup-1'],
+      opened: ['dup-1'],
+    })
+    expect(
+      toHost(
+        'projects.setSessionSort',
+        { path: onHost(HOST_A, '/a'), order: [scopedA, 'task:t-1'] },
+        0,
+      ),
+    ).toEqual({
+      path: '/a',
+      order: ['dup-1', 'task:t-1'],
+    })
+
+    forgetHostSessions(HOST_A)
+    forgetHostSessions(HOST_B)
+  })
+
+  it('migrates persisted localStorage remote session keys without data loss or clobbering local (#11158)', () => {
+    const createStore = (initial: Record<string, string> = {}): Storage => {
+      const map = new Map<string, string>(Object.entries(initial))
+      return {
+        get length() {
+          return map.size
+        },
+        clear: () => map.clear(),
+        getItem: (k: string) => map.get(k) ?? null,
+        key: (i: number) => [...map.keys()][i] ?? null,
+        removeItem: (k: string) => {
+          map.delete(k)
+        },
+        setItem: (k: string, v: string) => {
+          map.set(k, v)
+        },
+      }
+    }
+
+    // 1. Single-host local-only storage: zero writes, completely unchanged.
+    const localOnly = createStore({
+      'view:v1': JSON.stringify({
+        lastSessionId: 'local-1',
+        layout: {
+          focus: 'p1',
+          root: {
+            kind: 'pane',
+            id: 'p1',
+            share: 1,
+            view: { kind: 'session', sessionId: 'local-1', projectPath: '/local/app' },
+          },
+        },
+      }),
+      'draft:local-1': JSON.stringify({ text: 'hello local', attachments: [] }),
+    })
+    expect(migrateSessionStorage(localOnly)).toBe(false)
+    expect(localOnly.getItem(SESSION_STORAGE_MIGRATION_KEY)).toBeNull()
+    expect(localOnly.getItem('draft:local-1')).toContain('hello local')
+
+    // 2. Multi-host storage with unambiguous remote IDs, local IDs, and a colliding bare ID.
+    const storage = createStore({
+      'hosts.sessions.hosts': JSON.stringify([HOST_A, HOST_B]),
+      [`hosts.sessions:${HOST_A}`]: JSON.stringify({
+        sessions: [
+          { id: 'remote-only-a', parentId: null, projectPath: onHost(HOST_A, '/a') },
+          { id: 'colliding-id', parentId: null, projectPath: onHost(HOST_A, '/a') },
+          { id: 'local-and-a', parentId: null, projectPath: onHost(HOST_A, '/a') },
+        ],
+        projects: [],
+      }),
+      [`hosts.sessions:${HOST_B}`]: JSON.stringify({
+        sessions: [{ id: 'colliding-id', parentId: null, projectPath: onHost(HOST_B, '/b') }],
+        projects: [],
+      }),
+      'view:v1': JSON.stringify({
+        lastSessionId: 'remote-only-a',
+        expandedParents: ['remote-only-a', 'local-and-a'],
+        familyFinishedExpanded: ['remote-only-a'],
+        panelOrder: ['remote-only-a', 'new:project:/local'],
+        sidePanes: { 'remote-only-a': 'files', 'local-and-a': 'git' },
+        sideDocs: {
+          'remote-only-a': [{ id: 'd1', file: { kind: 'agent', sessionId: 'remote-only-a' } }],
+        },
+        layout: {
+          focus: 'p1',
+          root: {
+            kind: 'split',
+            id: 's1',
+            share: 1,
+            direction: 'row',
+            children: [
+              {
+                kind: 'pane',
+                id: 'p1',
+                share: 0.34,
+                view: {
+                  kind: 'session',
+                  sessionId: 'colliding-id',
+                  projectPath: onHost(HOST_A, '/a'),
+                },
+              },
+              {
+                kind: 'pane',
+                id: 'p2',
+                share: 0.33,
+                view: {
+                  kind: 'session',
+                  sessionId: 'colliding-id',
+                  projectPath: onHost(HOST_B, '/b'),
+                },
+              },
+              {
+                kind: 'pane',
+                id: 'p3',
+                share: 0.33,
+                view: {
+                  kind: 'session',
+                  sessionId: 'local-and-a',
+                  projectPath: '/local/proj',
+                },
+              },
+            ],
+          },
+        },
+      }),
+      'draft:remote-only-a': JSON.stringify({ text: 'remote draft', attachments: [] }),
+      'draft:new:sub:remote-only-a': JSON.stringify({ text: 'sub draft', attachments: [] }),
+      'draft:local-and-a': JSON.stringify({ text: 'local draft must stay', attachments: [] }),
+      'side-draft:remote-only-a': JSON.stringify({ text: 'side question', quote: null }),
+      'browser-pages:v1': JSON.stringify({
+        'remote-only-a': { pages: [{ id: 'tab-1', url: 'http://localhost:3000' }], selected: 0 },
+        'local-and-a': { pages: [{ id: 'tab-2', url: 'http://localhost:4000' }], selected: 0 },
+      }),
+      'kettu.prompt-stash.v1': JSON.stringify({
+        version: 1,
+        items: [
+          { id: 'st-1', scopeKey: 'remote-only-a', text: 'stashed remote' },
+          { id: 'st-2', scopeKey: 'new:sub:remote-only-a', text: 'stashed sub' },
+          { id: 'st-3', scopeKey: 'local-and-a', text: 'stashed local' },
+        ],
+      }),
+    })
+
+    const scopedA = `kettu-host:${HOST_A}:remote-only-a`
+    expect(migrateSessionStorage(storage)).toBe(true)
+    expect(storage.getItem(SESSION_STORAGE_MIGRATION_KEY)).toBe('1')
+
+    // View state migrated: unambiguous remote -> scoped; colliding panes resolved via projectPath; local untouched.
+    const viewAfter = JSON.parse(storage.getItem('view:v1') ?? '{}') as {
+      lastSessionId: string
+      expandedParents: string[]
+      familyFinishedExpanded: string[]
+      panelOrder: string[]
+      sidePanes: Record<string, string>
+      sideDocs: Record<string, Array<{ file: { sessionId: string } }>>
+      layout: { root: { children: Array<{ view: { sessionId: string } }> } }
+    }
+    expect(viewAfter.lastSessionId).toBe(scopedA)
+    expect(viewAfter.expandedParents).toEqual([scopedA, 'local-and-a'])
+    expect(viewAfter.familyFinishedExpanded).toEqual([scopedA])
+    expect(viewAfter.panelOrder).toEqual([scopedA, 'new:project:/local'])
+    expect(viewAfter.sidePanes).toEqual({ [scopedA]: 'files', 'local-and-a': 'git' })
+    expect(viewAfter.sideDocs[scopedA]?.[0]?.file.sessionId).toBe(scopedA)
+    expect(viewAfter.layout.root.children.map((c) => c.view.sessionId)).toEqual([
+      `kettu-host:${HOST_A}:colliding-id`,
+      `kettu-host:${HOST_B}:colliding-id`,
+      'local-and-a',
+    ])
+
+    // Drafts, side-drafts, browser pages, and prompt stash migrated without losing or clobbering local.
+    expect(storage.getItem(`draft:${scopedA}`)).toContain('remote draft')
+    expect(storage.getItem('draft:remote-only-a')).toBeNull()
+    expect(storage.getItem(`draft:new:sub:${scopedA}`)).toContain('sub draft')
+    expect(storage.getItem('draft:local-and-a')).toContain('local draft must stay')
+    expect(storage.getItem(`side-draft:${scopedA}`)).toContain('side question')
+    expect(storage.getItem('side-draft:remote-only-a')).toBeNull()
+
+    const pagesAfter = JSON.parse(storage.getItem('browser-pages:v1') ?? '{}') as Record<
+      string,
+      unknown
+    >
+    expect(Object.keys(pagesAfter).sort()).toEqual([scopedA, 'local-and-a'].sort())
+
+    const stashAfter = JSON.parse(storage.getItem('kettu.prompt-stash.v1') ?? '{}') as {
+      items: Array<{ scopeKey: string }>
+    }
+    expect(stashAfter.items.map((i) => i.scopeKey)).toEqual([
+      scopedA,
+      `new:sub:${scopedA}`,
+      'local-and-a',
+    ])
+
+    // Running a second time is strictly idempotent.
+    expect(migrateSessionStorage(storage)).toBe(false)
   })
 })
