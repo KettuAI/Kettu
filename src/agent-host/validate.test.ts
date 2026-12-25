@@ -1508,6 +1508,23 @@ describe('createValidators', () => {
     rejects(() => windows['paths.mkdir']({ parent: 'C:\\Users\\me', name: 'CON' }))
     rejects(() => windows['paths.mkdir']({ parent: 'C:\\Users\\me', name: 'bad:name' }))
     rejects(() => windows['paths.mkdir']({ parent: 'C:\\Users\\me', name: 'trailing.' }))
+
+    const linux = createValidators('linux')
+    expect(linux['paths.mkdir']({ parent: '/home/me', name: '\u6f22'.repeat(85) })).toEqual({
+      parent: '/home/me',
+      name: '\u6f22'.repeat(85),
+    })
+    rejects(() => linux['paths.mkdir']({ parent: '/home/me', name: '\u6f22'.repeat(86) }))
+    expect(posix['paths.mkdir']({ parent: '/Users/me', name: '\u6f22'.repeat(200) })).toEqual({
+      parent: '/Users/me',
+      name: '\u6f22'.repeat(200),
+    })
+    expect(windows['paths.mkdir']({ parent: 'C:\\Users\\me', name: '\u6f22'.repeat(200) })).toEqual(
+      {
+        parent: 'C:\\Users\\me',
+        name: '\u6f22'.repeat(200),
+      },
+    )
   })
 
   it('requires an absolute project path to archive or unarchive a project', () => {

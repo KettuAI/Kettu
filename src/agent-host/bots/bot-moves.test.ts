@@ -1530,9 +1530,13 @@ describe('moving workspace entries, verification and pack avatars', () => {
       expect(isSafeMovePath(badWin, 'linux'), badWin).toBe(true)
     }
 
-    // Per-segment limits: 255 UTF-8 bytes on linux; 255 UTF-16 code units on win32/darwin.
+    // Per-segment limits: 255 UTF-8 bytes on linux; 255 UTF-16 code units on win32/darwin
+    // (empirically verified on macOS APFS: 255 CJK / 765 UTF-8 bytes and 127 emoji + 'a' / 255 UTF-16
+    // units succeed; 256 CJK and 128 emoji fail with ENAMETOOLONG).
     const cjk85 = '\u4e2d'.repeat(85) // 85 UTF-16 units, 255 UTF-8 bytes
     const cjk86 = '\u4e2d'.repeat(86) // 86 UTF-16 units, 258 UTF-8 bytes
+    const cjk255 = '\u4e2d'.repeat(255) // 255 UTF-16 units, 765 UTF-8 bytes
+    const cjk256 = '\u4e2d'.repeat(256) // 256 UTF-16 units, 768 UTF-8 bytes
     const emoji127 = '\u{1f600}'.repeat(127) // 254 UTF-16 units, 508 UTF-8 bytes
     const emoji128 = '\u{1f600}'.repeat(128) // 256 UTF-16 units, 512 UTF-8 bytes
     expect(isSafeMovePath('a'.repeat(255), 'linux')).toBe(true)
@@ -1543,20 +1547,22 @@ describe('moving workspace entries, verification and pack avatars', () => {
       expect(isSafeMovePath('a'.repeat(255), platform), platform).toBe(true)
       expect(isSafeMovePath('a'.repeat(256), platform), platform).toBe(false)
       expect(isSafeMovePath(cjk86, platform), platform).toBe(true)
+      expect(isSafeMovePath(cjk255, platform), platform).toBe(true)
+      expect(isSafeMovePath(cjk256, platform), platform).toBe(false)
       expect(isSafeMovePath(emoji127, platform), platform).toBe(true)
       expect(isSafeMovePath(emoji128, platform), platform).toBe(false)
     }
 
-    // Full Unicode case-folding collisions on case-insensitive targets; legal on linux.
-    const foldPairs: readonly [string, string][] = [
+    // 1-to-1 Unicode case-folding collisions on both win32 (NTFS $UpCase) and darwin (APFS).
+    const simpleFoldPairs: readonly [string, string][] = [
       ['\u017f.txt', 'S.txt'], // long s vs S
       ['\u03c2.txt', '\u03c3.txt'], // final sigma vs sigma
       ['\u03b1\u03c2', '\u03b1\u03c3'], // word-final sigma vs medial sigma
-      ['\u00df.txt', 'ss.txt'], // sharp s vs ss
       ['\u00df.txt', '\u1e9e.txt'], // sharp s vs capital sharp s
       ['\u00b5.txt', '\u03bc.txt'], // micro sign vs Greek mu
+      ['\u212a.txt', 'k.txt'], // Kelvin sign vs k
     ]
-    for (const [first, second] of foldPairs) {
+    for (const [first, second] of simpleFoldPairs) {
       expect(() =>
         validateMoveFiles(
           [
@@ -1586,6 +1592,48 @@ describe('moving workspace entries, verification and pack avatars', () => {
         )
         await expect(stat(dest)).rejects.toThrow()
       }
+    }
+
+    // Multi-character case-folding expansions (sharp s / ss, ligatures, U+0130 / i+dot) collide
+    // on APFS (darwin, empirically verified on macOS APFS) but coexist under 1-to-1 NTFS upcase
+    // on win32 and linux.
+    const multiCharFoldPairs: readonly [string, string][] = [
+      ['stra\u00dfe.txt', 'strasse.txt'],
+      ['\ufb00.txt', 'ff.txt'],
+      ['\ufb01.txt', 'fi.txt'],
+      ['\u0130.txt', 'i\u0307.txt'],
+    ]
+    for (const [first, second] of multiCharFoldPairs) {
+      for (const platform of ['linux', 'win32'] as const) {
+        expect(
+          () =>
+            validateMoveFiles(
+              [
+                { path: first, kind: 'file', data: '' },
+                { path: second, kind: 'file', data: '' },
+              ],
+              { platform },
+            ),
+          `${platform}:${first}:${second}`,
+        ).not.toThrow()
+      }
+      const dest = path.join(root, `fold-darwin-${Buffer.from(first).toString('hex')}`)
+      await expect(
+        writeMoveFiles(
+          dest,
+          [
+            { path: 'ok.txt', kind: 'file', data: b64('ok') },
+            { path: first, kind: 'file', data: b64('1') },
+            { path: second, kind: 'file', data: b64('2') },
+          ],
+          { platform: 'darwin' },
+        ),
+      ).rejects.toThrow(
+        new RegExp(
+          `${first.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}.*${second.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}`,
+        ),
+      )
+      await expect(stat(dest)).rejects.toThrow()
     }
 
     // Whole-batch rejection before writing any earlier file for CONIN$ and oversized segments.

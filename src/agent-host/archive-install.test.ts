@@ -1,10 +1,20 @@
-import { lstat, mkdtemp, readFile, readlink, rm, stat, writeFile } from 'node:fs/promises'
+import {
+  lstat,
+  mkdir,
+  mkdtemp,
+  readFile,
+  readdir,
+  readlink,
+  rm,
+  stat,
+  writeFile,
+} from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
 import { crc32, gzipSync } from 'node:zlib'
 import JSZip from 'jszip'
 import { afterEach, describe, expect, it } from 'vitest'
-import { extractArchive, normalizeArchiveEntry } from './archive-install'
+import { extractArchive, extractSingleTarGzEntry, normalizeArchiveEntry } from './archive-install'
 
 const dirs: string[] = []
 
@@ -43,6 +53,40 @@ interface TestTarEntry {
   linkname?: string
 }
 
+function buildTarHeader(
+  name: string,
+  type: string,
+  size: number,
+  mode: number,
+  linkname?: string,
+): Buffer {
+  const header = Buffer.alloc(512, 0)
+  Buffer.from(name, 'utf8').copy(header, 0, 0, 100)
+  header.write(`${mode.toString(8).padStart(7, '0')}\0`, 100, 8, 'ascii')
+  header.write('0000000\0', 108, 8, 'ascii')
+  header.write('0000000\0', 116, 8, 'ascii')
+  header.write(`${size.toString(8).padStart(11, '0')}\0`, 124, 12, 'ascii')
+  header.write('00000000000\0', 136, 12, 'ascii')
+  header.fill(0x20, 148, 156)
+  header[156] = type.charCodeAt(0)
+  if (linkname) {
+    Buffer.from(linkname, 'utf8').copy(header, 157, 0, 100)
+  }
+  header.write('ustar\0', 257, 6, 'ascii')
+  header.write('00', 263, 2, 'ascii')
+  let sum = 0
+  for (let i = 0; i < 512; i++) sum += header[i]!
+  header.write(`${sum.toString(8).padStart(6, '0')}\0 `, 148, 8, 'ascii')
+  return header
+}
+
+function appendTarBlock(blocks: Buffer[], data: Buffer): void {
+  if (data.length === 0) return
+  blocks.push(data)
+  const pad = (512 - (data.length % 512)) % 512
+  if (pad > 0) blocks.push(Buffer.alloc(pad, 0))
+}
+
 /** Builds a raw POSIX tar buffer without path sanitization so security tests can craft malicious entries. */
 function buildTar(entries: readonly TestTarEntry[]): Buffer {
   const blocks: Buffer[] = []
@@ -54,30 +98,20 @@ function buildTar(entries: readonly TestTarEntry[]): Buffer {
           ? entry.content
           : Buffer.from(entry.content ?? '', 'utf8')
         : Buffer.alloc(0)
-    const header = Buffer.alloc(512, 0)
-    Buffer.from(entry.name, 'utf8').copy(header, 0, 0, 100)
+    const nameBytes = Buffer.from(entry.name, 'utf8')
+    if (nameBytes.length > 100) {
+      const meta = Buffer.concat([nameBytes, Buffer.from([0])])
+      blocks.push(buildTarHeader('././@LongLink', 'L', meta.length, 0o644))
+      appendTarBlock(blocks, meta)
+    }
+    if (entry.linkname && Buffer.byteLength(entry.linkname, 'utf8') > 100) {
+      const meta = Buffer.concat([Buffer.from(entry.linkname, 'utf8'), Buffer.from([0])])
+      blocks.push(buildTarHeader('././@LongLink', 'K', meta.length, 0o644))
+      appendTarBlock(blocks, meta)
+    }
     const mode = entry.mode ?? (type === '5' ? 0o755 : 0o644)
-    header.write(`${mode.toString(8).padStart(7, '0')}\0`, 100, 8, 'ascii')
-    header.write('0000000\0', 108, 8, 'ascii')
-    header.write('0000000\0', 116, 8, 'ascii')
-    header.write(`${data.length.toString(8).padStart(11, '0')}\0`, 124, 12, 'ascii')
-    header.write('00000000000\0', 136, 12, 'ascii')
-    header.fill(0x20, 148, 156)
-    header[156] = type.charCodeAt(0)
-    if (entry.linkname) {
-      Buffer.from(entry.linkname, 'utf8').copy(header, 157, 0, 100)
-    }
-    header.write('ustar\0', 257, 6, 'ascii')
-    header.write('00', 263, 2, 'ascii')
-    let sum = 0
-    for (let i = 0; i < 512; i++) sum += header[i]!
-    header.write(`${sum.toString(8).padStart(6, '0')}\0 `, 148, 8, 'ascii')
-    blocks.push(header)
-    if (data.length > 0) {
-      blocks.push(data)
-      const pad = (512 - (data.length % 512)) % 512
-      if (pad > 0) blocks.push(Buffer.alloc(pad, 0))
-    }
+    blocks.push(buildTarHeader(entry.name, type, data.length, mode, entry.linkname))
+    appendTarBlock(blocks, data)
   }
   blocks.push(Buffer.alloc(1024, 0))
   return Buffer.concat(blocks)
@@ -278,7 +312,7 @@ describe('extractArchive', () => {
     )
     await expect(extractArchive(hardlinkTgz, path.join(dir, 'hl-out'))).rejects.toThrow(/hardlink/i)
 
-    // Case-insensitive collisions are rejected in both zip and tar.gz.
+    // Case-insensitive collisions are rejected on case-insensitive platforms in both zip and tar.gz.
     const collisionZip = path.join(dir, 'collision.zip')
     await writeFile(
       collisionZip,
@@ -287,10 +321,6 @@ describe('extractArchive', () => {
         { name: 'bin/agent', content: 'b' },
       ]),
     )
-    await expect(extractArchive(collisionZip, path.join(dir, 'col-zip-out'))).rejects.toThrow(
-      /conflicting|duplicate/i,
-    )
-
     const collisionTgz = path.join(dir, 'collision.tar.gz')
     await writeFile(
       collisionTgz,
@@ -301,9 +331,14 @@ describe('extractArchive', () => {
         ]),
       ),
     )
-    await expect(extractArchive(collisionTgz, path.join(dir, 'col-tgz-out'))).rejects.toThrow(
-      /conflicting|duplicate/i,
-    )
+    for (const platform of ['darwin', 'win32'] as const) {
+      await expect(
+        extractArchive(collisionZip, path.join(dir, `col-zip-${platform}`), { platform }),
+      ).rejects.toThrow(/conflicting|duplicate/i)
+      await expect(
+        extractArchive(collisionTgz, path.join(dir, `col-tgz-${platform}`), { platform }),
+      ).rejects.toThrow(/conflicting|duplicate/i)
+    }
 
     // Traversal directory entry in zip is rejected even though JSZip strips `..` on directories.
     const dirSlipZip = path.join(dir, 'dir-slip.zip')
@@ -481,6 +516,215 @@ describe('extractArchive', () => {
     expect(await readFile(path.join(zipOut, 'bin', 'agent'), 'utf8')).toContain('echo zip')
     if (process.platform !== 'win32') {
       expect((await stat(path.join(zipOut, 'libexec', 'agent-bin'))).mode & 0o777).toBe(0o755)
+    }
+  })
+
+  it('validates NFC/NFD and trailing dot/space collisions, colons, segment byte lengths, Windows names, and symlink targets whole-archive', async () => {
+    const dir = await tempDir()
+
+    const expectRejectedClean = async (
+      label: string,
+      entries: readonly {
+        name: string
+        content?: string
+        type?: '0' | '2' | '5'
+        linkname?: string
+      }[],
+      platform: 'linux' | 'darwin' | 'win32',
+    ) => {
+      const zipEntries: TestZipEntry[] = entries.map((e) =>
+        e.type === '2'
+          ? { name: e.name, content: e.linkname ?? '', unixMode: 0o120777 }
+          : e.type === '5'
+            ? { name: e.name.endsWith('/') ? e.name : `${e.name}/`, unixMode: 0o040755 }
+            : { name: e.name, content: e.content ?? 'x' },
+      )
+      const zipFile = path.join(dir, `${label}-${platform}.zip`)
+      const zipOut = path.join(dir, `${label}-${platform}-zip-out`)
+      await writeFile(zipFile, buildRawZip(zipEntries))
+      await expect(
+        extractArchive(zipFile, zipOut, { platform }),
+        `zip:${label}:${platform}`,
+      ).rejects.toThrow()
+      await expect(stat(zipOut), `zip-clean:${label}:${platform}`).rejects.toThrow()
+
+      const tgzFile = path.join(dir, `${label}-${platform}.tar.gz`)
+      const tgzOut = path.join(dir, `${label}-${platform}-tgz-out`)
+      await writeFile(tgzFile, gzipSync(buildTar(entries)))
+      await expect(
+        extractArchive(tgzFile, tgzOut, { platform }),
+        `tgz:${label}:${platform}`,
+      ).rejects.toThrow()
+      await expect(stat(tgzOut), `tgz-clean:${label}:${platform}`).rejects.toThrow()
+    }
+
+    // NFC/NFD collisions and trailing dot/space collisions are rejected on every platform with zero leftovers.
+    for (const platform of ['linux', 'darwin', 'win32'] as const) {
+      await expectRejectedClean(
+        'nfc-nfd',
+        [
+          { name: 'good.txt', content: 'ok' },
+          { name: 'caf\u00e9.txt', content: 'nfc' },
+          { name: 'cafe\u0301.txt', content: 'nfd' },
+        ],
+        platform,
+      )
+      await expectRejectedClean(
+        'trailing-dot-pair',
+        [
+          { name: 'good.txt', content: 'ok' },
+          { name: 'foo.', content: 'a' },
+          { name: 'foo', content: 'b' },
+        ],
+        platform,
+      )
+      await expectRejectedClean(
+        'trailing-space-pair',
+        [
+          { name: 'good.txt', content: 'ok' },
+          { name: 'bar ', content: 'a' },
+          { name: 'bar', content: 'b' },
+        ],
+        platform,
+      )
+      // Colons anywhere in a segment (NTFS ADS / cross-platform) are rejected everywhere.
+      await expectRejectedClean(
+        'colon',
+        [
+          { name: 'good.txt', content: 'ok' },
+          { name: 'foo:bar.txt', content: 'ads' },
+        ],
+        platform,
+      )
+      // Segments exceeding 255 UTF-8 bytes are rejected everywhere without leaving earlier files.
+      await expectRejectedClean(
+        'overlong-seg',
+        [
+          { name: 'good.txt', content: 'ok' },
+          { name: `${'\u6f22'.repeat(100)}.txt`, content: 'too-long' },
+        ],
+        platform,
+      )
+      // Symlink targets with colons or overlong segments are rejected too.
+      await expectRejectedClean(
+        'sym-colon',
+        [
+          { name: 'good.txt', content: 'ok' },
+          { name: 'link', type: '2', linkname: 'foo:bar.txt' },
+        ],
+        platform,
+      )
+      await expectRejectedClean(
+        'sym-overlong',
+        [
+          { name: 'good.txt', content: 'ok' },
+          { name: 'link', type: '2', linkname: `${'\u6f22'.repeat(100)}.txt` },
+        ],
+        platform,
+      )
+    }
+
+    // Windows reserved names, forbidden characters, and trailing dots/spaces are rejected on win32.
+    for (const [idx, badName] of [
+      'CON.txt',
+      'nul',
+      'aux .txt',
+      'CONIN$',
+      'CLOCK$.md',
+      'COM\u00b9.txt',
+      'COM1/data.txt',
+      'bad<name>.txt',
+      'what?.txt',
+      'trailing.',
+      'trailing ',
+    ].entries()) {
+      await expectRejectedClean(
+        `win-bad-${idx}`,
+        [
+          { name: 'good.txt', content: 'ok' },
+          { name: badName, content: 'bad' },
+        ],
+        'win32',
+      )
+    }
+    await expectRejectedClean(
+      'win-sym-reserved',
+      [
+        { name: 'good.txt', content: 'ok' },
+        { name: 'bin/link', type: '2', linkname: '../CON.txt' },
+      ],
+      'win32',
+    )
+
+    // Pre-existing empty output directory (like installArchive's partial dir) is left spotless on mid-stream error.
+    const preExistingOut = path.join(dir, 'pre-existing-empty')
+    await mkdir(preExistingOut)
+    const midFailTgz = path.join(dir, 'mid-fail.tar.gz')
+    await writeFile(
+      midFailTgz,
+      gzipSync(
+        buildTar([
+          { name: 'good.txt', content: 'ok' },
+          { name: 'CON.txt', content: 'bad' },
+        ]),
+      ),
+    )
+    await expect(extractArchive(midFailTgz, preExistingOut, { platform: 'win32' })).rejects.toThrow(
+      /reserved/i,
+    )
+    expect(await readdir(preExistingOut)).toEqual([])
+
+    // Valid non-ASCII entries succeed.
+    const validUtf8Zip = path.join(dir, 'utf8-ok.zip')
+    await writeFile(
+      validUtf8Zip,
+      buildRawZip([
+        { name: '\u8bf4\u660e.txt', content: 'cn' },
+        { name: 'caf\u00e9.txt', content: 'nfc' },
+      ]),
+    )
+    const utf8Out = path.join(dir, 'utf8-out')
+    await extractArchive(validUtf8Zip, utf8Out, { platform: 'win32' })
+    expect(await readFile(path.join(utf8Out, '\u8bf4\u660e.txt'), 'utf8')).toBe('cn')
+    expect(await readFile(path.join(utf8Out, 'caf\u00e9.txt'), 'utf8')).toBe('nfc')
+
+    // Linux allows distinct-case entries without false rejection. Test through
+    // extractSingleTarGzEntry on every host OS, and full disk extraction on Linux.
+    const linuxCaseTgz = path.join(dir, 'linux-case.tar.gz')
+    await writeFile(
+      linuxCaseTgz,
+      gzipSync(
+        buildTar([
+          { name: 'Bin/agent', content: 'upper' },
+          { name: 'bin/agent', content: 'lower' },
+        ]),
+      ),
+    )
+    const stagedLinux = path.join(dir, 'staged-agent')
+    await expect(
+      extractSingleTarGzEntry(linuxCaseTgz, stagedLinux, 'agent', { platform: 'linux' }),
+    ).resolves.toBe(true)
+    expect(await readFile(stagedLinux, 'utf8')).toBe('upper')
+    for (const ciPlatform of ['darwin', 'win32'] as const) {
+      await expect(
+        extractSingleTarGzEntry(linuxCaseTgz, path.join(dir, `staged-${ciPlatform}`), 'agent', {
+          platform: ciPlatform,
+        }),
+      ).rejects.toThrow(/conflicting|duplicate/i)
+    }
+    if (process.platform === 'linux') {
+      const linuxCaseZip = path.join(dir, 'linux-case.zip')
+      await writeFile(
+        linuxCaseZip,
+        buildRawZip([
+          { name: 'Bin/agent', content: 'upper' },
+          { name: 'bin/agent', content: 'lower' },
+        ]),
+      )
+      const linuxOut = path.join(dir, 'linux-case-out')
+      await extractArchive(linuxCaseZip, linuxOut, { platform: 'linux' })
+      expect(await readFile(path.join(linuxOut, 'Bin', 'agent'), 'utf8')).toBe('upper')
+      expect(await readFile(path.join(linuxOut, 'bin', 'agent'), 'utf8')).toBe('lower')
     }
   })
 })
