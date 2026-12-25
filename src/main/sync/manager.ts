@@ -4443,8 +4443,18 @@ export class ConfigSyncManager {
       group.base = { etag: written.etag, fields: structuredClone(written.fields) }
       group.history = extendHistory(history, base, written.fields)
       group.fields = nextAppliedFields
-      if (Object.keys(pendingApplyFields).length > 0) group.pendingApplyFields = pendingApplyFields
-      else delete group.pendingApplyFields
+      if (Object.keys(pendingApplyFields).length > 0) {
+        group.pendingApplyFields = pendingApplyFields
+        if (group.pendingApplyReasons) {
+          for (const key of Object.keys(group.pendingApplyReasons)) {
+            if (!Object.hasOwn(pendingApplyFields, key)) delete group.pendingApplyReasons[key]
+          }
+          if (Object.keys(group.pendingApplyReasons).length === 0) delete group.pendingApplyReasons
+        }
+      } else {
+        delete group.pendingApplyFields
+        delete group.pendingApplyReasons
+      }
       return {
         pendingApplyFields,
         conflicts: this.trackSettingConflicts(this.state, groupId, conflicts, now),
