@@ -509,8 +509,7 @@ describe('CliAgentsService & ArtifactService /cli/agents security and RPC flows'
     // 2. Event-driven wait blocks until turn 1 completes and returns full untruncated reply (>10KB)
     const longReply = 'R'.repeat(12_500)
     const waitPromise = h.post({ action: 'wait', id: sessionId, turn: 1, timeoutSec: 5 })
-    await new Promise((r) => setTimeout(r, 25))
-    expect(h.listeners.size).toBe(1)
+    await vi.waitFor(() => expect(h.listeners.size).toBe(1), { timeout: 10_000 })
 
     const live = h.store.get(sessionId)!
     live.reply = longReply
@@ -556,7 +555,7 @@ describe('CliAgentsService & ArtifactService /cli/agents security and RPC flows'
 
     // 5. Waiting on turn 2 resolves on awaiting_permission event
     const waitPermPromise = h.post({ action: 'wait', id: sessionId, turn: 2, timeoutSec: 5 })
-    await new Promise((r) => setTimeout(r, 20))
+    await vi.waitFor(() => expect(h.listeners.size).toBe(1), { timeout: 10_000 })
     live.session.status = 'awaiting_permission'
     live.permissionCount = 2
     h.emit({ hostId: null, sessionId, kind: 'update' })
