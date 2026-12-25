@@ -34,6 +34,7 @@ import { useDefaultLayout } from 'react-resizable-panels'
 import {
   DEFAULT_SEND_BACK_LIMIT,
   MAX_TASK_STEPS,
+  MAX_WORKFLOW_PARALLEL,
   type StepMode,
   type WireWorkflowEntry,
 } from '@shared/workflow'
@@ -550,6 +551,13 @@ export default function WorkflowEditorPage({
         toast(liveInspection.syntaxError, undefined, { tone: 'warning' })
         return null
       }
+      const prepared = prepareWorkflowForHostSave(draftRef.current.yaml, hostId)
+      if (prepared.invalidParallel) {
+        toast(t('editor.parallelLimitRangeError', { max: MAX_WORKFLOW_PARALLEL }), undefined, {
+          tone: 'warning',
+        })
+        return null
+      }
 
       const begun = beginWorkflowEditorSave(draftRef.current, {
         loadState: loadStateRef.current,
@@ -568,7 +576,6 @@ export default function WorkflowEditorPage({
       }
       const runSave = async (): Promise<WireWorkflowEntry | null> => {
         try {
-          const prepared = prepareWorkflowForHostSave(snapshot.yaml, hostId)
           const res = await hostAt(hostId, 'workflows.save', {
             ...(snapshot.targetId ? { workflowId: snapshot.targetId } : {}),
             text: prepared.text,
