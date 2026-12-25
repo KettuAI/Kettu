@@ -1244,6 +1244,9 @@ async function run(
     out(
       `Installed ${installed.file}\nThe daemon is running (pid ${started.pid}); its log: ${logs}\n`,
     )
+    for (const notice of installed.notices ?? []) {
+      out(`${notice}\n`)
+    }
     if (process.platform === 'linux') {
       const procVersion = await readFile('/proc/version', 'utf8').catch(() => undefined)
       if (isWslLinux(process.platform, process.env, procVersion)) {

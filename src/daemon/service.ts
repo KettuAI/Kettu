@@ -8,6 +8,16 @@ import { lstat, mkdir, readFile, rename, rm, stat, writeFile } from 'node:fs/pro
 import path from 'node:path'
 import { ensurePrivateFolder } from '@shared/log/make-folder'
 import { DATA_ENV, logPath } from './paths'
+import {
+  findUnforwardedServiceEnvNames,
+  formatBackupNotice,
+  formatUnforwardedEnvNotice,
+  mergeServiceCommandEnv,
+  parseLaunchAgentPlistEnvironment,
+  parseSystemdUnitFileEnvironment,
+  systemdEnvWord,
+  writeServiceBackup,
+} from './service-env'
 
 export const LAUNCH_AGENT_LABEL = 'sh.kettu.daemon'
 export const SYSTEMD_UNIT = 'kettu.service'
@@ -174,7 +184,7 @@ function systemdWord(value: string): string {
 export function systemdUnit(command: ServiceCommand): string {
   const exec = [command.program, ...command.args].map(systemdWord).join(' ')
   const env = Object.entries(command.env)
-    .map(([name, value]) => systemdWord(`${name}=${value}`))
+    .map(([name, value]) => systemdEnvWord(`${name}=${value}`))
     .join(' ')
   return `[Unit]
 Description=Kettu daemon
@@ -280,15 +290,6 @@ async function exists(file: string): Promise<boolean> {
     return true
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code === 'ENOENT') return false
-    throw error
-  }
-}
-
-async function readOptionalFile(file: string): Promise<string | null> {
-  try {
-    return await readFile(file, 'utf8')
-  } catch (error) {
-    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return null
     throw error
   }
 }
@@ -889,6 +890,12 @@ export interface Installed {
   log: string | null
   /** Why the service may stop when the user logs out, if it may. */
   warning: string | null
+  /** Informational notices (backup of unparseable previous file, unforwarded shell env names). */
+  notices?: string[]
+  /** Backup path when an existing service file could not be parsed before rewriting. */
+  backupFile?: string | null
+  /** Sorted names (never values) of KETTU_* and proxy vars in the shell not written to the service. */
+  unforwardedEnv?: string[]
 }
 
 /** Writes the service file and starts the service, replacing one already there. */
@@ -912,13 +919,19 @@ export async function installService(
     await mkdir(path.dirname(file), { recursive: true })
     const target = `${domain}/${LAUNCH_AGENT_LABEL}`
     const previousPlist = await readOptionalBuffer(file)
+    const parsedPrevious =
+      previousPlist !== null ? parseLaunchAgentPlistEnvironment(previousPlist) : null
+    const effectiveCommand =
+      parsedPrevious?.ok ? mergeServiceCommandEnv(command, parsedPrevious.env) : command
+    const needsBackup = previousPlist !== null && parsedPrevious !== null && !parsedPrevious.ok
     const wasLoaded = await isLaunchAgentLoaded(deps, target)
-    const nextPlist = Buffer.from(launchAgent(command, log), 'utf8')
+    const nextPlist = Buffer.from(launchAgent(effectiveCommand, log), 'utf8')
     const plistUnchanged =
       previousPlist !== null && previousPlist.equals(nextPlist) && (await isRegularFile(file))
     const stagedFile = stagedTempPath(file)
     let stagedWritten = false
     let stagedReplaced = false
+    let backupFile: string | null = null
     let bootoutAttempted = false
     let bootoutSucceeded = false
     let bootstrapAttempted = false
@@ -945,6 +958,9 @@ export async function installService(
         bootoutSucceeded = true
       }
       if (!plistUnchanged) {
+        if (needsBackup && previousPlist !== null) {
+          backupFile = await writeServiceBackup(file, previousPlist)
+        }
         await rename(stagedFile, file)
         stagedReplaced = true
       }
@@ -955,7 +971,20 @@ export async function installService(
       bootstrapAttempted = true
       const result = await bootstrapLaunchAgent(deps, domain, file, retryDelays)
       if (result.code !== 0) throw failure(`launchctl bootstrap ${domain} ${file}`, result)
-      return { file, log, warning: null }
+      const unforwardedEnv = findUnforwardedServiceEnvNames(deps.env, effectiveCommand.env)
+      const notices: string[] = []
+      if (backupFile) notices.push(formatBackupNotice(backupFile))
+      if (unforwardedEnv.length > 0) {
+        notices.push(formatUnforwardedEnvNotice(file, unforwardedEnv, deps.platform))
+      }
+      return {
+        file,
+        log,
+        warning: null,
+        ...(notices.length > 0 ? { notices } : {}),
+        ...(backupFile ? { backupFile } : {}),
+        ...(unforwardedEnv.length > 0 ? { unforwardedEnv } : {}),
+      }
     } catch (error) {
       // Restore the previous plist and LaunchAgent state if replacement failed after mutating
       // disk or unloading the old service.
@@ -966,6 +995,9 @@ export async function installService(
           } else {
             await writeFileAtomic(file, previousPlist)
           }
+        }
+        if (backupFile) {
+          await rm(backupFile, { force: true }).catch(() => {})
         }
         if (
           wasLoaded &&
@@ -989,9 +1021,17 @@ export async function installService(
   const systemctl = await createSystemctlRunner(deps)
   const file = path.join(await resolveSystemdUnitDir(deps, systemctl), SYSTEMD_UNIT)
   await mkdir(path.dirname(file), { recursive: true })
-  const previousUnit = await readOptionalFile(file)
+  const previousUnit = await readOptionalBuffer(file)
+  const parsedPrevious =
+    previousUnit !== null ? parseSystemdUnitFileEnvironment(previousUnit) : null
+  const effectiveCommand =
+    parsedPrevious?.ok ? mergeServiceCommandEnv(command, parsedPrevious.env) : command
+  let backupFile: string | null = null
+  if (previousUnit !== null && parsedPrevious !== null && !parsedPrevious.ok) {
+    backupFile = await writeServiceBackup(file, previousUnit)
+  }
   let reloaded = false
-  await writeFile(file, systemdUnit(command))
+  await writeFile(file, systemdUnit(effectiveCommand))
   try {
     await systemctl.run(['daemon-reload'])
     reloaded = true
@@ -1012,16 +1052,28 @@ export async function installService(
       } else {
         await writeFile(file, previousUnit)
       }
+      if (backupFile) await rm(backupFile, { force: true }).catch(() => {})
       if (reloaded) await systemctl.tryRun(['daemon-reload'])
     } catch {
       // Preserve the original systemctl failure.
     }
     throw error
   }
+  const unforwardedEnv = findUnforwardedServiceEnvNames(deps.env, effectiveCommand.env)
+  const notices: string[] = []
+  if (backupFile) notices.push(formatBackupNotice(backupFile))
+  if (unforwardedEnv.length > 0) {
+    notices.push(formatUnforwardedEnvNotice(file, unforwardedEnv, deps.platform))
+  }
+  const extra = {
+    ...(notices.length > 0 ? { notices } : {}),
+    ...(backupFile ? { backupFile } : {}),
+    ...(unforwardedEnv.length > 0 ? { unforwardedEnv } : {}),
+  }
   // Without linger, systemd stops the user's services when their last session ends.
   const username = systemdUserName(deps)
   if (username && (await isLingerEnabled(deps, username))) {
-    return { file, log: null, warning: null }
+    return { file, log: null, warning: null, ...extra }
   }
   // Pass the username explicitly so loginctl resolves the UID via NSS instead of requiring
   // the caller's process to belong to a systemd-logind session cgroup (e.g. WSL2 terminals).
@@ -1037,6 +1089,7 @@ export async function installService(
         : `${failure(`loginctl ${lingerArgs.join(' ')}`, linger).message}\n` +
           'The service stops when you log out until linger is on: ' +
           `sudo loginctl enable-linger ${userLabel}`,
+    ...extra,
   }
 }
 
