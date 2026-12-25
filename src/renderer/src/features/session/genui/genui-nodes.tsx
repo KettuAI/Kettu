@@ -1,4 +1,4 @@
-import { Fragment, useMemo, useState } from 'react'
+import { Fragment, useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import {
   ArrowDown01Icon,
   ArrowRight01Icon,
@@ -19,6 +19,7 @@ import {
   type GenUiButtonNode,
   type GenUiChartNode,
   type GenUiNode,
+  type GenUiNumberInputNode,
   type GenUiSectionNode,
   type GenUiState,
   type GenUiTableNode,
@@ -26,6 +27,7 @@ import {
   type GenUiTone,
   type GenUiValue,
 } from '@shared/genui'
+import { commitNumberInput, parseLiveNumber, stepNumberInput } from '@shared/numeric-input'
 import { SegmentedControl } from '@renderer/components/affect/segmented-control'
 import { Bar } from '@renderer/components/ui/bar'
 import { cn } from '@renderer/lib/utils'
@@ -33,12 +35,18 @@ import { rowGlide } from '@renderer/lib/row-glide'
 
 const glideChecks = rowGlide('.ks-genui-check:not(:has(:disabled))')
 
+export interface GenUiDraftControls {
+  commit: () => void
+  reset: () => void
+}
+
 export interface GenUiRenderContext {
   state: GenUiState
   readOnly: boolean
   busy: boolean
   onChange: (key: string, value: GenUiValue) => void
   onButton: (button: GenUiButtonNode) => void
+  registerDraft?: (controls: GenUiDraftControls) => () => void
 }
 
 const CHART_PALETTE = [
@@ -295,62 +303,8 @@ export function GenUiNodeView({ node, ctx }: { node: GenUiNode; ctx: GenUiRender
       )
     }
 
-    case 'number_input': {
-      const current =
-        typeof ctx.state[node.bind] === 'number'
-          ? (ctx.state[node.bind] as number)
-          : (node.min ?? 0)
-      const step = node.step ?? 1
-      const clamp = (n: number): number => {
-        let out = n
-        if (node.min !== undefined) out = Math.max(node.min, out)
-        if (node.max !== undefined) out = Math.min(node.max, out)
-        return out
-      }
-      return (
-        <div className="ks-genui-field">
-          <label className="ks-genui-field__label" htmlFor={`genui-num-${node.bind}`}>
-            {node.label}
-          </label>
-          <div className="ks-genui-number">
-            <button
-              type="button"
-              className="ks-genui-number__step"
-              disabled={ctx.readOnly || ctx.busy || (node.min !== undefined && current <= node.min)}
-              onClick={() => ctx.onChange(node.bind, clamp(current - step))}
-              aria-label={`Decrease ${node.label}`}
-            >
-              −
-            </button>
-            <input
-              id={`genui-num-${node.bind}`}
-              type="number"
-              className="ks-genui-input ks-genui-number__input"
-              value={current}
-              min={node.min}
-              max={node.max}
-              step={step}
-              placeholder={node.placeholder}
-              disabled={ctx.readOnly || ctx.busy}
-              onChange={(e) => {
-                const parsed = Number(e.target.value)
-                if (Number.isFinite(parsed)) ctx.onChange(node.bind, clamp(parsed))
-              }}
-            />
-            <button
-              type="button"
-              className="ks-genui-number__step"
-              disabled={ctx.readOnly || ctx.busy || (node.max !== undefined && current >= node.max)}
-              onClick={() => ctx.onChange(node.bind, clamp(current + step))}
-              aria-label={`Increase ${node.label}`}
-            >
-              +
-            </button>
-            {node.unit && <span className="ks-genui-number__unit">{node.unit}</span>}
-          </div>
-        </div>
-      )
-    }
+    case 'number_input':
+      return <NumberInputView node={node} ctx={ctx} />
 
     case 'text_input': {
       const current =
@@ -589,6 +543,162 @@ export function GenUiButtonView({
       )}
       <span>{interpolateGenUiText(button.label, ctx.state)}</span>
     </button>
+  )
+}
+
+function NumberInputView({ node, ctx }: { node: GenUiNumberInputNode; ctx: GenUiRenderContext }) {
+  const rawStateValue = ctx.state[node.bind]
+  const current = typeof rawStateValue === 'number' ? rawStateValue : (node.min ?? 0)
+  const step = node.step ?? 1
+  const bounds = useMemo(() => ({ min: node.min, max: node.max }), [node.min, node.max])
+
+  // Null means the field is not actively holding an edited draft, so it mirrors `current`.
+  const [draft, setDraft] = useState<string | null>(null)
+  const [focused, setFocused] = useState(false)
+  const [shownCurrent, setShownCurrent] = useState(current)
+  const [lastEmitted, setLastEmitted] = useState<number | null>(null)
+
+  if (shownCurrent !== current) {
+    setShownCurrent(current)
+    if (!focused && draft !== null && current !== lastEmitted) {
+      setDraft(null)
+    }
+  }
+  if (ctx.readOnly && draft !== null) {
+    setDraft(null)
+  }
+
+  const latestRef = useRef({
+    draft,
+    current,
+    rawStateValue,
+    step,
+    bounds,
+    bind: node.bind,
+    onChange: ctx.onChange,
+  })
+  useEffect(() => {
+    latestRef.current = {
+      draft,
+      current,
+      rawStateValue,
+      step,
+      bounds,
+      bind: node.bind,
+      onChange: ctx.onChange,
+    }
+  })
+
+  const commitNow = useCallback(() => {
+    const s = latestRef.current
+    if (s.draft === null) return
+    const result = commitNumberInput(s.draft, s.current, s.bounds)
+    s.draft = null
+    setDraft(null)
+    if (result.valid && result.value !== s.rawStateValue) {
+      s.current = result.value
+      s.rawStateValue = result.value
+      setLastEmitted(result.value)
+      s.onChange(s.bind, result.value)
+    }
+  }, [])
+
+  const resetDraft = useCallback(() => {
+    latestRef.current.draft = null
+    setDraft(null)
+    setLastEmitted(null)
+  }, [])
+
+  const registerDraft = ctx.registerDraft
+  useEffect(() => {
+    if (!registerDraft) return
+    return registerDraft({ commit: commitNow, reset: resetDraft })
+  }, [registerDraft, commitNow, resetDraft])
+
+  const stepBy = (direction: 1 | -1) => {
+    const s = latestRef.current
+    const prevRaw = s.rawStateValue
+    const source = s.draft ?? String(s.current)
+    const next = stepNumberInput(source, direction, s.step, s.current, s.bounds)
+    s.draft = null
+    s.current = next
+    s.rawStateValue = next
+    setDraft(null)
+    setLastEmitted(next)
+    if (next !== prevRaw) s.onChange(s.bind, next)
+  }
+
+  const displayed = ctx.readOnly ? String(current) : (draft ?? String(current))
+
+  return (
+    <div className="ks-genui-field">
+      <label className="ks-genui-field__label" htmlFor={`genui-num-${node.bind}`}>
+        {node.label}
+      </label>
+      <div className="ks-genui-number">
+        <button
+          type="button"
+          className="ks-genui-number__step"
+          disabled={ctx.readOnly || ctx.busy || (node.min !== undefined && current <= node.min)}
+          onClick={() => stepBy(-1)}
+          aria-label={`Decrease ${node.label}`}
+        >
+          −
+        </button>
+        <input
+          id={`genui-num-${node.bind}`}
+          type="text"
+          inputMode="decimal"
+          role="spinbutton"
+          aria-valuemin={node.min}
+          aria-valuemax={node.max}
+          aria-valuenow={current}
+          className="ks-genui-input ks-genui-number__input"
+          value={displayed}
+          placeholder={node.placeholder}
+          disabled={ctx.readOnly || ctx.busy}
+          onFocus={() => setFocused(true)}
+          onChange={(e) => {
+            const nextRaw = e.target.value
+            latestRef.current.draft = nextRaw
+            setDraft(nextRaw)
+            const live = parseLiveNumber(nextRaw, bounds)
+            if (live !== null && live !== latestRef.current.rawStateValue) {
+              latestRef.current.current = live
+              latestRef.current.rawStateValue = live
+              setLastEmitted(live)
+              ctx.onChange(node.bind, live)
+            }
+          }}
+          onBlur={() => {
+            setFocused(false)
+            commitNow()
+          }}
+          onKeyDown={(e) => {
+            if (e.nativeEvent.isComposing || e.keyCode === 229) return
+            if (e.key === 'Enter' && !e.metaKey && !e.ctrlKey) {
+              commitNow()
+              e.currentTarget.blur()
+              return
+            }
+            if (e.key === 'ArrowUp' || e.key === 'ArrowDown') {
+              e.preventDefault()
+              stepBy(e.key === 'ArrowUp' ? 1 : -1)
+            }
+          }}
+        />
+        <button
+          type="button"
+          className="ks-genui-number__step"
+          disabled={ctx.readOnly || ctx.busy || (node.max !== undefined && current >= node.max)}
+          onClick={() => stepBy(1)}
+          aria-label={`Increase ${node.label}`}
+        >
+          +
+        </button>
+        {node.unit && <span className="ks-genui-number__unit">{node.unit}</span>}
+      </div>
+    </div>
   )
 }
 

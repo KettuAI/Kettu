@@ -32,6 +32,7 @@ export interface FindAnswer {
 
 export class IndexReads {
   private opened: { index: SearchIndex; id: string } | null = null
+  private suspended = false
 
   constructor(
     private readonly file: string,
@@ -138,6 +139,17 @@ export class IndexReads {
     this.opened = null
   }
 
+  /** Releases the read-only handle and refuses to reopen until `resume()` is called. */
+  suspend(): void {
+    this.suspended = true
+    this.close()
+  }
+
+  /** Allows opening the search index again after a rebuild finishes. */
+  resume(): void {
+    this.suspended = false
+  }
+
   /** Nothing is indexed yet, because the file is not there or not readable: all is still to do. */
   private unbuilt(): BuildProgress | null {
     const total = this.db.threadCount()
@@ -150,6 +162,7 @@ export class IndexReads {
   }
 
   private index(): SearchIndex | null {
+    if (this.suspended) return null
     if (this.indexer) return this.indexer.current()
     let id: string
     try {

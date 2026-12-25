@@ -1099,16 +1099,13 @@ export function BrowserPane({ panel, maximized }: { panel: string; maximized: bo
             )}
             {!readOnly && sessionId && state.originRequest && (
               <OriginBar
+                key={`${sessionId}:${state.originRequest.id}`}
                 request={state.originRequest}
                 agent={agentId}
                 hostId={hostId}
                 agentName={agentId ? agentName(agentId, hostId) : ''}
                 onAnswer={(decision) =>
-                  void window.kettu.browser.answerOrigin(
-                    sessionId,
-                    state.originRequest!.id,
-                    decision,
-                  )
+                  window.kettu.browser.answerOrigin(sessionId, state.originRequest!.id, decision)
                 }
               />
             )}
