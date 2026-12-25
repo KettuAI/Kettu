@@ -453,6 +453,8 @@
     "aiSendShort": "改写",
     "aiUpdating": "更新中…",
     "aiUpdatedToast": "AI 已原地更新流程图（可随时撤销）",
+    "aiSkippedEditedToast": "已保留你的修改：AI 改写期间流程有变动",
+    "aiApplyAnyway": "采用 AI 版本",
     "noAgentForAi": "当前主机没有可用的 Agent 来执行 AI 改写",
     "aiUnsavedTitle": "前往新会话由 AI 改写流程？",
     "aiUnsavedDesc": "AI 改写将携带当前工作流 YAML 打开一个新会话。检测到你还有未保存的修改，建议先保存草稿再继续，避免改动丢失。",

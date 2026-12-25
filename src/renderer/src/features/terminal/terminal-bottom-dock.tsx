@@ -64,6 +64,7 @@ import { host } from '@renderer/lib/host'
 import { hostOfPath } from '@renderer/lib/host-paths'
 import { formatShortcut } from '@renderer/lib/platform'
 import { useFormattedShortcut } from '@renderer/lib/shortcuts'
+import { resolveInlineRenameValue } from '@shared/inline-rename'
 import { pressPoint, useRenameCaret, type CaretPoint } from '@renderer/lib/rename-caret'
 import { useThemeComponent } from '@renderer/features/theme-components/hooks'
 import { ThemedControl } from '@renderer/features/theme-components/themed-control'
@@ -906,13 +907,20 @@ function DockTabNameInput({
   label: string
   onFinish: (value: string | null, restoreFocus: boolean) => void
 }) {
+  const [openedWith] = useState(initial)
   const finished = useRef(false)
   const field = useRef<HTMLInputElement>(null)
   useRenameCaret(field, caretAt)
   const finish = (value: string | null, restoreFocus: boolean) => {
     if (finished.current) return
     finished.current = true
-    onFinish(value, restoreFocus)
+    const resolved = resolveInlineRenameValue({
+      value,
+      openedWith,
+      current: initial,
+      allowEmpty: true,
+    })
+    onFinish(resolved.commit ? resolved.value : null, restoreFocus)
   }
   return (
     <div className="kp-stab__rename">
@@ -920,7 +928,7 @@ function DockTabNameInput({
         ref={field}
         autoFocus
         aria-label={label}
-        defaultValue={initial}
+        defaultValue={openedWith}
         autoComplete="off"
         spellCheck={false}
         onBlur={(e) => finish(e.currentTarget.value, false)}
