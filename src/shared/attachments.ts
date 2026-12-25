@@ -1,6 +1,8 @@
 // Limits of the attachments a message carries, checked in the composer and again by the host,
 // and the rules both use to tell how an attachment is sent.
 
+import { cutText, repairCutText } from './whole-text'
+
 /** Attachments in one prompt. */
 export const ATTACHMENT_LIMIT = 20
 
@@ -127,7 +129,7 @@ export function lineCount(text: string): number {
 export function textThumb(text: string): string {
   const lines = text
     .split(/\r\n|\r|\n/, PREVIEW_LINES)
-    .map((line) => line.slice(0, PREVIEW_LINE_CHARS))
+    .map((line) => repairCutText(cutText(line, PREVIEW_LINE_CHARS)))
   return `data:text/plain;charset=utf-8;lines=${lineCount(text)},${encodeURIComponent(lines.join('\n'))}`
 }
 

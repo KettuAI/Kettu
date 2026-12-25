@@ -7,6 +7,7 @@ import {
   readdir,
   readFile,
   readlink,
+  rename,
   symlink,
   writeFile,
 } from 'node:fs/promises'
@@ -383,4 +384,75 @@ export function extractMoveVerification(data: unknown): BotMoveVerification | nu
     avatars.push({ fileName: item.fileName, size: item.size })
   }
   return { workspace, memory, avatars, preservesExecutable: mv.preservesExecutable }
+}
+
+function formatMoveBackupStamp(nowMs: number): string {
+  const d = new Date(nowMs)
+  const pad = (n: number, len = 2) => String(n).padStart(len, '0')
+  return `${d.getUTCFullYear()}${pad(d.getUTCMonth() + 1)}${pad(d.getUTCDate())}-${pad(d.getUTCHours())}${pad(d.getUTCMinutes())}${pad(d.getUTCSeconds())}-${pad(d.getUTCMilliseconds(), 3)}`
+}
+
+async function pathExists(target: string): Promise<boolean> {
+  try {
+    await lstat(target)
+    return true
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return false
+    throw error
+  }
+}
+
+/**
+ * If `dir` already exists on disk and is non-empty (or is not a directory), renames it aside in
+ * the same parent folder under `<name>.before-move.<timestamp>` (which cannot match `BOT_ID_RE`
+ * or `isValidBotMemoryId`) so incoming move writes start from a clean target.
+ * Returns the backup path, or `null` when `dir` is absent or already an empty directory.
+ */
+export async function setAsideExistingDir(
+  dir: string,
+  nowMs: number,
+  renameFn: (from: string, to: string) => Promise<void> = rename,
+): Promise<string | null> {
+  let info
+  try {
+    info = await lstat(dir)
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return null
+    throw error
+  }
+  if (info.isDirectory()) {
+    const entries = await readdir(dir)
+    if (entries.length === 0) return null
+  }
+  const parent = path.dirname(dir)
+  const base = path.basename(dir)
+  const stamp = formatMoveBackupStamp(nowMs)
+  let candidate = path.join(parent, `${base}.before-move.${stamp}`)
+  for (let suffix = 2; await pathExists(candidate); suffix++) {
+    candidate = path.join(parent, `${base}.before-move.${stamp}.${suffix}`)
+  }
+  await renameFn(dir, candidate)
+  return candidate
+}
+
+/**
+ * Restores a directory previously moved aside back to `originalPath`. If restoring fails, leaves
+ * the backup untouched in place and logs a warning rather than deleting it.
+ */
+export async function restoreSetAsideDir(
+  backupPath: string,
+  originalPath: string,
+  renameFn: (from: string, to: string) => Promise<void>,
+  log: (level: 'info' | 'warn' | 'error', message: string) => void,
+): Promise<boolean> {
+  try {
+    await renameFn(backupPath, originalPath)
+    return true
+  } catch (error) {
+    log(
+      'warn',
+      `Could not restore previous folder ${backupPath} to ${originalPath}; kept backup in place: ${error instanceof Error ? error.message : String(error)}`,
+    )
+    return false
+  }
 }

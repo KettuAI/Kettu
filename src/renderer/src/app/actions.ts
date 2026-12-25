@@ -565,7 +565,7 @@ export async function createSession(
     view?.kind === 'new' &&
     !view.agentChosen &&
     !parentId &&
-    !submittedPicks &&
+    (!submittedPicks || Object.keys(submittedPicks).length === 0) &&
     provider === undefined &&
     retriedMessageId === null
   const isNewWorktreeRequest =

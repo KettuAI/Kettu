@@ -737,26 +737,41 @@ function PinnedNeedsBar({ view, onFocusNeed }: { view: TaskView; onFocusNeed: ()
   )
 }
 
-/** Notice shown while one or more remote step sessions still wait for their host to reconnect and stop. */
+/** Notice shown while one or more remote step sessions still wait to be stopped. */
 function PendingRemoteStopsBar({ view }: { view: TaskView }) {
   const { t, i18n } = useTranslation('tasks')
   const pending = view.pendingRemoteStops
   if (!pending || pending.length === 0) return null
   const fmt = new Intl.ListFormat(i18n.language, { type: 'conjunction' })
-  const hosts = fmt.format([...new Set(pending.map((item) => item.hostName ?? item.hostId))])
-  const steps = fmt.format([
-    ...new Set(pending.map((item) => stepPrefixOf(view.workflow, item.stepId, i18n.language))),
-  ])
+  const offline = pending.filter((item) => (item.reason ?? 'offline') === 'offline')
+  const retrying = pending.filter((item) => item.reason === 'failed')
+  const line = (
+    items: typeof pending,
+    key: 'inspector.pendingRemoteStop' | 'inspector.pendingRemoteStopRetry',
+  ) =>
+    t(key, {
+      hosts: fmt.format([...new Set(items.map((item) => item.hostName ?? item.hostId))]),
+      steps: fmt.format([
+        ...new Set(items.map((item) => stepPrefixOf(view.workflow, item.stepId, i18n.language))),
+      ]),
+      count: items.length,
+    })
+  const lines = [
+    ...(offline.length > 0 ? [line(offline, 'inspector.pendingRemoteStop')] : []),
+    ...(retrying.length > 0 ? [line(retrying, 'inspector.pendingRemoteStopRetry')] : []),
+  ]
   return (
     <div className="shrink-0 border-b border-(--border-subtle) px-5 py-2">
       <div
         data-thread-column=""
-        className="mx-auto flex w-full max-w-(--thread-column) items-center gap-2 rounded-xl bg-[color-mix(in_srgb,var(--attention)_11%,transparent)] px-3 py-2 text-small text-(--attention)"
+        className="mx-auto flex w-full max-w-(--thread-column) flex-col gap-1.5 rounded-xl bg-[color-mix(in_srgb,var(--attention)_11%,transparent)] px-3 py-2 text-small text-(--attention)"
       >
-        <Glyph icon={Alert02Icon} size={14} className="shrink-0" />
-        <span className="min-w-0 font-medium">
-          {t('inspector.pendingRemoteStop', { hosts, steps, count: pending.length })}
-        </span>
+        {lines.map((text, idx) => (
+          <div key={idx} className="flex items-center gap-2">
+            <Glyph icon={Alert02Icon} size={14} className="shrink-0" />
+            <span className="min-w-0 font-medium">{text}</span>
+          </div>
+        ))}
       </div>
     </div>
   )

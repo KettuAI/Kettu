@@ -163,6 +163,8 @@ export interface RoundRecord {
   titleLocked?: boolean
   /** Named skills or MCP servers the paired computer lacked when this remote round started. */
   missingTools?: string[]
+  /** Remote-clock turn snapshot observed while this round ran, for safe deferred stops. */
+  remoteTurn?: { startedAt?: number | null; userTurnAt?: number | null }
   /**
    * A used-up plan limit stopped its session's last turn, and when the session carries on; absent
    * from a round stored before.
@@ -496,6 +498,11 @@ function isRound(value: unknown): value is RoundRecord {
     (value.generatedTitle === undefined || isNullableString(value.generatedTitle)) &&
     (value.titleLocked === undefined || typeof value.titleLocked === 'boolean') &&
     (value.missingTools === undefined || isStringList(value.missingTools)) &&
+    (value.remoteTurn === undefined ||
+      (isRecord(value.remoteTurn) &&
+        (value.remoteTurn.startedAt === undefined || isNullableTime(value.remoteTurn.startedAt)) &&
+        (value.remoteTurn.userTurnAt === undefined ||
+          isNullableTime(value.remoteTurn.userTurnAt)))) &&
     (value.limited === undefined ||
       value.limited === null ||
       (isBlocked(value.limited) && value.limited.kind === 'limit'))
