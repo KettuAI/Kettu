@@ -897,4 +897,106 @@ describe('external MCP connection cleanup on stateless requests and handshake er
     expect(internals.externalContexts.size).toBe(0)
     expect(internals.externalBridges.size).toBe(0)
   })
+
+  it('auto-recovers external HTTP server after an occupied fixed port is freed', async () => {
+    const blocker = net.createServer()
+    await new Promise<void>((resolve) => blocker.listen(0, '127.0.0.1', resolve))
+    const occupiedPort = (blocker.address() as net.AddressInfo).port
+    let notified = 0
+    const service = await createService({
+      external: {
+        resolveContext: (dir) => ({ project: dir ?? '/repo', folder: dir ?? '/repo' }),
+        onHttpListening: () => {
+          notified++
+        },
+        retryDelaysMs: [20, 40, 80, 160],
+      },
+    })
+
+    try {
+      const token = 'kettu_mcp_retry_port_token_0123456789012345'
+      const first = await service.configureExternal(
+        { enabled: true, httpEnabled: true, port: occupiedPort },
+        token,
+      )
+      expect(first.port).toBeNull()
+      expect(first.error).toContain(`Port ${occupiedPort} is already in use`)
+
+      await new Promise<void>((resolve) => blocker.close(() => resolve()))
+
+      await expect.poll(() => service.externalListeningPort, { timeout: 5_000 }).toBe(occupiedPort)
+      expect(service.externalError).toBeNull()
+      expect(service.externalHttpUrl).toBe(`http://127.0.0.1:${occupiedPort}/mcp`)
+      expect(notified).toBe(1)
+    } finally {
+      blocker.close()
+    }
+  })
+
+  it('retries binding immediately when re-configured with the same port after retries are exhausted', async () => {
+    const blocker = net.createServer()
+    await new Promise<void>((resolve) => blocker.listen(0, '127.0.0.1', resolve))
+    const occupiedPort = (blocker.address() as net.AddressInfo).port
+    const service = await createService({
+      external: {
+        resolveContext: (dir) => ({ project: dir ?? '/repo', folder: dir ?? '/repo' }),
+        retryDelaysMs: [],
+      },
+    })
+
+    try {
+      const token = 'kettu_mcp_manual_retry_token_01234567890123'
+      const failed = await service.configureExternal(
+        { enabled: true, httpEnabled: true, port: occupiedPort },
+        token,
+      )
+      expect(failed.port).toBeNull()
+      expect(failed.error).toContain(`Port ${occupiedPort} is already in use`)
+
+      await new Promise<void>((resolve) => blocker.close(() => resolve()))
+
+      const retried = await service.configureExternal(
+        { enabled: true, httpEnabled: true, port: occupiedPort },
+        token,
+      )
+      expect(retried.error).toBeNull()
+      expect(retried.port).toBe(occupiedPort)
+      expect(service.externalListeningPort).toBe(occupiedPort)
+    } finally {
+      blocker.close()
+    }
+  })
+
+  it('cancels pending external port retries when HTTP is disabled or stopped', async () => {
+    const blocker = net.createServer()
+    await new Promise<void>((resolve) => blocker.listen(0, '127.0.0.1', resolve))
+    const occupiedPort = (blocker.address() as net.AddressInfo).port
+    const service = await createService({
+      external: {
+        resolveContext: (dir) => ({ project: dir ?? '/repo', folder: dir ?? '/repo' }),
+        retryDelaysMs: [30, 30, 30],
+      },
+    })
+
+    try {
+      const token = 'kettu_mcp_cancel_retry_token_01234567890123'
+      const first = await service.configureExternal(
+        { enabled: true, httpEnabled: true, port: occupiedPort },
+        token,
+      )
+      expect(first.port).toBeNull()
+      expect(first.error).toContain(`Port ${occupiedPort} is already in use`)
+
+      await service.configureExternal(
+        { enabled: true, httpEnabled: false, port: occupiedPort },
+        null,
+      )
+      await new Promise<void>((resolve) => blocker.close(() => resolve()))
+      await new Promise((resolve) => setTimeout(resolve, 120))
+      expect(service.externalListeningPort).toBeNull()
+      expect(service.externalError).toBeNull()
+    } finally {
+      blocker.close()
+    }
+  })
 })

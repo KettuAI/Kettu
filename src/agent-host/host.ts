@@ -2960,6 +2960,7 @@ export class AgentHost {
       external: {
         resolveContext: (rawDir) => this.resolveExternalMcpContext(rawDir),
         onDisconnect: (connId) => this.releaseExternalMcpResources(connId),
+        onHttpListening: () => this.sendServicePorts(),
       },
       libraryServer: (serverId) =>
         this.settings.marketplace.mcp.find((server) => server.id === serverId) ?? null,
@@ -7418,13 +7419,37 @@ export class AgentHost {
   }
 
   /** 响应 daemon 主进程的状态查询或令牌轮换请求，等待配置落稳后回传最新状态。 */
-  async externalMcpStatusForHost(requestId: number, rotateToken = false): Promise<void> {
+  async externalMcpStatusForHost(
+    requestId: number,
+    rotateToken = false,
+    retry = false,
+  ): Promise<void> {
     if (rotateToken) {
       const task = this.externalMcpSyncChain.then(async () => {
         this.externalMcpToken = await rotateExternalMcpToken(this.options.userDataPath)
         const external = resolveExternalMcpSettings(this.settings.mcp.kettu.external)
         await this.artifactService.configureExternal(external, this.externalMcpToken)
         this.sendServicePorts()
+      })
+      this.externalMcpSyncChain = task.then(
+        () => undefined,
+        () => undefined,
+      )
+      await task
+    } else if (retry) {
+      const task = this.externalMcpSyncChain.then(async () => {
+        const external = resolveExternalMcpSettings(this.settings.mcp.kettu.external)
+        if (
+          external.enabled &&
+          external.httpEnabled &&
+          this.artifactService.externalListeningPort === null
+        ) {
+          if (this.externalMcpToken === null) {
+            this.externalMcpToken = await loadOrCreateExternalMcpToken(this.options.userDataPath)
+          }
+          await this.artifactService.configureExternal(external, this.externalMcpToken)
+          this.sendServicePorts()
+        }
       })
       this.externalMcpSyncChain = task.then(
         () => undefined,
