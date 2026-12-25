@@ -1395,6 +1395,17 @@
     "takeoverLedgerReconnect": "Reconnect",
     "takeoverLedgerReconnectItem": "External channels here as needed"
   },
+  "unavailable": {
+    "title": "Bot temporarily unavailable",
+    "body": "This Bot can't be opened right now. It may still be loading, its computer may be offline, or it may no longer exist.",
+    "loadingTitle": "Loading Bot…",
+    "loadingBody": "Loading Bots on this computer.",
+    "loadingHostBody": "Loading Bots from {{host}}.",
+    "offlineTitle": "{{host}} is offline",
+    "offlineBody": "This Bot lives on {{host}}. You can open it once that computer is back online.",
+    "retry": "Retry",
+    "goBack": "Go back"
+  },
   "syncMode": {
     "title": "Cross-device sync",
     "singleHost": "Single instance (Home Host)",

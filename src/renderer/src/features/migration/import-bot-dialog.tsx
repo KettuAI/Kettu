@@ -31,7 +31,7 @@ import { SettingsDialogContent } from '@renderer/features/settings/settings-dial
 import { SETTINGS_CORE_STYLES } from '@renderer/features/settings/settings-styles'
 import { storageBytes } from '@renderer/lib/format'
 import { glideRef } from '@renderer/lib/row-glide'
-import { errorMessage, hostAt } from '@renderer/lib/host'
+import { botKey, errorMessage, hostAt } from '@renderer/lib/host'
 import { hostOfPath, hostPath } from '@renderer/lib/host-paths'
 import { usePersistentStyles } from '@renderer/lib/persistent-styles'
 import { useBotsStore } from '@renderer/stores/bots'
@@ -409,7 +409,7 @@ export function ImportBotDialog({
       }
       await useBotsStore.getState().load(hostId)
       if (result.createdBotIds?.[0]) {
-        openBot(result.createdBotIds[0])
+        openBot(botKey(hostId, result.createdBotIds[0]))
       }
       toast(t('bots:importDialog.importedToast', { name: proposedIdentity.name }))
       onClose()

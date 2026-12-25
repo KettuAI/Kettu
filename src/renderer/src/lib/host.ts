@@ -968,7 +968,20 @@ export function qualifySessionBot(
   if (sessionHostId === null && typeof homeHostId === 'string') {
     learnDeviceHomeHost(homeHostId, bot.botId, bot.requestId)
   }
-  const ownerHost = resolveBotHomeHost(sessionHostId, homeHostId)
+  const reqHost = typeof bot.requestId === 'string' ? botRequestHosts.get(bot.requestId) : undefined
+  let ownerHost: string | null
+  if (reqHost !== undefined && knownRemoteHost(reqHost)) {
+    ownerHost = reqHost
+  } else if (
+    sessionHostId !== null &&
+    typeof homeHostId === 'string' &&
+    hostOfBotKey(bot.botId) === homeHostId
+  ) {
+    // Preserve an already-scoped cached remote Bot key when hosts have not loaded yet on startup.
+    ownerHost = homeHostId
+  } else {
+    ownerHost = resolveBotHomeHost(sessionHostId, homeHostId)
+  }
   const scopedBotId = botKey(ownerHost, bot.botId)
   bot.botId = scopedBotId
   if (record?.origin === 'bot_main' || bot.role === 'main') {
@@ -978,20 +991,28 @@ export function qualifySessionBot(
 }
 
 /**
- * The local work sessions whose Bot key changes now that their sender's host is known, re-keyed;
+ * Work sessions whose Bot key changes now that their sender's host is known, re-keyed;
  * a session often arrives before the list of the host that sent it.
  */
 export function relinkBotWork(summaries: Iterable<SessionSummary>): SessionSummary[] {
   const sent = [...summaries].filter(
-    (summary) =>
-      summary.origin === 'bot_work' &&
-      typeof summary.bot?.homeHostId === 'string' &&
-      sessionHost(summary.id) === null,
+    (summary) => summary.origin === 'bot_work' && typeof summary.bot?.homeHostId === 'string',
   )
-  for (const { bot } of sent) learnDeviceHomeHost(bot!.homeHostId!, bot!.botId, bot!.requestId)
+  for (const summary of sent) {
+    if (sessionHost(summary.id) === null) {
+      learnDeviceHomeHost(summary.bot!.homeHostId!, summary.bot!.botId, summary.bot!.requestId)
+    }
+  }
   return sent.flatMap((summary) => {
     const bot = summary.bot!
-    const botId = botKey(resolveBotHomeHost(null, bot.homeHostId), bot.botId)
+    const sHost = sessionHost(summary.id)
+    const reqHost =
+      typeof bot.requestId === 'string' ? botRequestHosts.get(bot.requestId) : undefined
+    const ownerHost =
+      reqHost !== undefined && knownRemoteHost(reqHost)
+        ? reqHost
+        : resolveBotHomeHost(sHost, bot.homeHostId)
+    const botId = botKey(ownerHost, bot.botId)
     return botId === bot.botId ? [] : [{ ...summary, bot: { ...bot, botId } }]
   })
 }
@@ -1147,10 +1168,19 @@ function learnBots(hostId: string, value: unknown): void {
     displayPath?: unknown
     request?: unknown
     requests?: unknown
+    runs?: unknown
     sessionId?: unknown
     botSessionId?: unknown
   }
   learnChatHosts(hostId, record.chats)
+  if (Array.isArray(record.runs)) {
+    for (const run of record.runs) {
+      const r = run as { routineId?: unknown; session?: unknown } | null
+      if (!r) continue
+      qualifyRoutineId(hostId, r)
+      if (r.session !== undefined) qualifySession(hostId, r.session)
+    }
+  }
   const bots = Array.isArray(record.bots) ? record.bots : [record.bot ?? value]
   for (const bot of bots) {
     const item = bot as {
@@ -1535,76 +1565,8 @@ function qualifyWorktree(hostId: string, value: unknown): void {
   }
 }
 
-function retargetPath(targetHostId: string | null, value: string): string {
-  const raw = hostPath(value)
-  return targetHostId !== null ? onHost(targetHostId, raw) : raw
-}
-
-function retargetNonEmptyPath(targetHostId: string | null, value: string): string {
-  return value === '' ? '' : retargetPath(targetHostId, value)
-}
-
-function retargetWorktree(
-  targetHostId: string | null,
-  worktree: NonNullable<SessionSummary['worktree']>,
-): NonNullable<SessionSummary['worktree']> {
-  return {
-    ...worktree,
-    path: retargetNonEmptyPath(targetHostId, worktree.path),
-    ...(typeof worktree.cwd === 'string'
-      ? { cwd: retargetNonEmptyPath(targetHostId, worktree.cwd) }
-      : {}),
-    ...(Array.isArray(worktree.repositories)
-      ? {
-          repositories: worktree.repositories.map((entry) => ({
-            ...entry,
-            repo: retargetNonEmptyPath(targetHostId, entry.repo),
-            path: retargetNonEmptyPath(targetHostId, entry.path),
-          })),
-        }
-      : {}),
-    ...(Array.isArray(worktree.kept)
-      ? {
-          kept: worktree.kept.map((entry) => ({
-            ...entry,
-            repo: retargetNonEmptyPath(targetHostId, entry.repo),
-            path: retargetNonEmptyPath(targetHostId, entry.path),
-          })),
-        }
-      : {}),
-  }
-}
-
-/**
- * Re-qualifies every host-scoped path field on a `SessionSummary` (`projectPath`, `projectOwner`,
- * `folders`, `worktree`, `agentWorktree`) to match `targetHostId` (unqualified when null).
- * Strips any prior `kettu-host:<other>:` prefix first so summaries forwarded through a different
- * origin host never keep that host's prefix.
- */
-export function retargetSessionSummary(
-  targetHostId: string | null,
-  summary: SessionSummary,
-): SessionSummary {
-  return {
-    ...summary,
-    projectPath: retargetPath(targetHostId, summary.projectPath),
-    ...(typeof summary.projectOwner === 'string'
-      ? { projectOwner: retargetPath(targetHostId, summary.projectOwner) }
-      : {}),
-    ...(Array.isArray(summary.folders)
-      ? { folders: summary.folders.map((folder) => retargetPath(targetHostId, folder)) }
-      : {}),
-    ...(summary.worktree ? { worktree: retargetWorktree(targetHostId, summary.worktree) } : {}),
-    ...(summary.agentWorktree
-      ? {
-          agentWorktree: {
-            ...summary.agentWorktree,
-            path: retargetNonEmptyPath(targetHostId, summary.agentWorktree.path),
-          },
-        }
-      : {}),
-  }
-}
+import { retargetSessionSummary } from './host-retarget'
+export { retargetSessionSummary }
 
 export interface DispatchManualCrossHostDelegationDeps {
   requestAt?: typeof hostAt
@@ -1765,6 +1727,12 @@ function qualify(
       ) {
         outcome.botId = botKey(hostId, outcome.botId)
       }
+    }
+  } else {
+    // entry.update patches for settled bot_change cards carry `outcome` without repeating `kind`.
+    const outcome = record.outcome as { kind?: unknown; botId?: unknown } | null | undefined
+    if (outcome?.kind === 'done' && typeof outcome.botId === 'string' && outcome.botId.length > 0) {
+      outcome.botId = botKey(hostId, outcome.botId)
     }
   }
   if (record.from !== undefined && typeof record.from === 'object' && record.from !== null) {
