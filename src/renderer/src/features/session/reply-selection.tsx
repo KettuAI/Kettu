@@ -182,6 +182,7 @@ export function ReplyToSelection({
   }, [writing, passage])
 
   const close = (keepAnswer = false) => {
+    writingRef.current = false
     setOpen(false)
     setWriting(false)
     if (!keepAnswer) setAnswer('')
@@ -208,6 +209,7 @@ export function ReplyToSelection({
     if (!after || after.isCollapsed || after.rangeCount === 0) {
       dismissed.current = ''
     }
+    passageRef.current = null
     setPassage(null)
   }
 
@@ -262,6 +264,7 @@ export function ReplyToSelection({
     if (answerFor.current !== passage.text) setAnswer('')
     answerFor.current = passage.text
     opener.current = document.activeElement instanceof HTMLElement ? document.activeElement : null
+    writingRef.current = true
     setWriting(true)
   }
 
@@ -284,25 +287,51 @@ export function ReplyToSelection({
     const root = content.current
     if (!root) return
     let frame = 0
-    const settle = () => {
+    const apply = (fromFrame: boolean) => {
+      if (writingRef.current) return
+      const found = readSelection(root, viewport.current)
+      if (!found) {
+        passageRef.current = null
+        setPassage(null)
+        setOpen(false)
+        return
+      }
+      if (found.selected === dismissed.current) return
+      if (
+        fromFrame &&
+        passageRef.current?.selected === found.selected &&
+        passageRef.current.entryId === found.entryId
+      ) {
+        return
+      }
+      // Update passageRef synchronously so a late selectionchange for this same selection sees the
+      // new text before React's passive effects run and does not close the popover.
+      passageRef.current = found
+      setPassage(found)
+      setOpen(true)
+    }
+    const settle = (event: Event) => {
+      if (event.target instanceof Node && box.current?.contains(event.target)) return
       cancelAnimationFrame(frame)
-      frame = requestAnimationFrame(() => {
-        if (writingRef.current) return
-        const found = readSelection(root, viewport.current)
-        if (found?.selected === dismissed.current) return
-        setPassage(found)
-        setOpen(found !== null)
-      })
+      apply(false)
+      // Re-check on the next frame for interactions where selection settles right after pointerup
+      // (such as mouseup collapsing a click inside an existing selection).
+      frame = requestAnimationFrame(() => apply(true))
     }
     const changed = () => {
       if (writingRef.current) return
-      const text = window.getSelection()?.toString().trim()
+      const text = window.getSelection()?.toString().trim() ?? ''
       if (text !== dismissed.current) dismissed.current = ''
-      if (text !== passageRef.current?.selected) setOpen(false)
+      if (!text || text !== passageRef.current?.selected) {
+        cancelAnimationFrame(frame)
+        passageRef.current = null
+        setOpen(false)
+      }
     }
     // The button never takes focus, so the popover's own Esc handling does not see the key.
     const escape = (event: globalThis.KeyboardEvent) => {
       if (event.key !== 'Escape' || writingRef.current) return
+      cancelAnimationFrame(frame)
       dismissed.current = passageRef.current?.selected ?? ''
       setOpen(false)
     }

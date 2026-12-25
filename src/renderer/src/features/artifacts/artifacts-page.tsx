@@ -28,7 +28,7 @@ import {
 } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
 import { useShallow } from 'zustand/react/shallow'
-import { NO_SESSION, type ArtifactSummary } from '@shared/artifacts'
+import { artifactModifiedAt, NO_SESSION, type ArtifactSummary } from '@shared/artifacts'
 import { shownAccess } from '@shared/sharing'
 import type { AgentId } from '@shared/thread'
 import {
@@ -217,9 +217,12 @@ function openFromPage(id: string, { history = false, at }: { history?: boolean; 
 function VersionTime({ artifact }: { artifact: ArtifactSummary }) {
   const { t } = useTranslation('artifacts')
   const now = useNow()
+  const at = artifactModifiedAt(artifact)
   return (
     <span>
-      {t('card.when', { version: artifact.version, time: longAgo(artifact.updatedAt, now) })}
+      {at !== null
+        ? t('card.when', { version: artifact.version, time: longAgo(at, now) })
+        : t('card.version', { version: artifact.version })}
     </span>
   )
 }
@@ -231,7 +234,7 @@ function isPublished(id: string): boolean {
 }
 
 /**
- * Every artifact as a card, the most recently opened first or as the user arranges them, under
+ * Every artifact as a card, the most recently modified first or as the user arranges them, under
  * its search and filters, with what changed since the user last opened it; Recently deleted is a
  * row at the foot, open with `deleted`.
  */
@@ -256,7 +259,6 @@ export default function ArtifactsPage({ deleted }: { deleted: boolean }) {
   const agentFilter = useArtifactsStore((s) => s.agentFilter)
   const statusFilter = useArtifactsStore((s) => s.statusFilter)
   const onlyChanged = useArtifactsStore((s) => s.onlyChanged)
-  const openedAt = useArtifactsStore((s) => s.openedAt)
   const importFailed = useArtifactsStore((s) => s.importFailed)
   const foldedGroups = useArtifactsStore((s) => s.foldedGroups)
   const binOpen = useArtifactsStore((s) => s.binOpen)
@@ -456,8 +458,8 @@ export default function ArtifactsPage({ deleted }: { deleted: boolean }) {
     [filtered, filter],
   )
   const groups = useMemo(
-    () => groupArtifacts(shown, arrange, { projects, collator, opened: openedAt }),
-    [shown, arrange, projects, collator, openedAt],
+    () => groupArtifacts(shown, arrange, { projects, collator }),
+    [shown, arrange, projects, collator],
   )
   const changedCount = useMemo(() => (list ? list.filter(isUnseen).length : 0), [list])
   const orderedLiveIds = useMemo(
@@ -686,11 +688,8 @@ export default function ArtifactsPage({ deleted }: { deleted: boolean }) {
     },
     [sessions, t],
   )
-  // The time the line ends with: when it was opened here or written, whichever is later.
-  const timeOf = (artifact: ArtifactSummary): number => {
-    const opened = openedAt[artifact.id] ?? 0
-    return opened > artifact.updatedAt ? opened : artifact.updatedAt
-  }
+  // The time the line ends with: when the artifact's content was last modified.
+  const timeOf = (artifact: ArtifactSummary): number | null => artifactModifiedAt(artifact)
   const query = filter.trim()
 
   const toggleSelectionRef = useRef(toggleCardSelection)
@@ -1516,7 +1515,7 @@ const ArtifactTileCell = memo(function ArtifactTileCell({
   artifact: ArtifactSummary
   agent: AgentId | null
   agentHost: string | null
-  at: number
+  at: number | null
   host: string | null
   projectLabel: string
   sessionLabel: string

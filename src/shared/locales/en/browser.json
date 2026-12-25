@@ -145,6 +145,8 @@
     "done": "Done",
     "activeHint": "Click an element on the page to reference it in the composer",
     "disabledNoPage": "Annotate · Open a web page first",
+    "disabledLoading": "Annotate · Page is still loading",
+    "disabledUnresponsive": "Annotate · Page is not responding",
     "disabledAgent": "Annotate · Take over the page from {{agent}} first"
   },
   "find": {

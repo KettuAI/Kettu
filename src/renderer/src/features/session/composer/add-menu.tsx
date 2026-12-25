@@ -78,10 +78,23 @@ export function useAddMenu({
   const webFolderSupported = !onHome || webFolderAttachments !== false
   const webFileSupported = !onHome || webFileAttachments !== false
   const browserPanel = sidePanel
-  const hasPage = useBrowserStore((s) => {
+  const browserPage = useBrowserStore((s) => {
     const page = browserPanel ? s.bySession[browserPanel] : undefined
     // A released tab keeps its address for the pane, with no live page behind it.
-    return !!page?.url && !page.tabs.find((tab) => tab.id === page.selected)?.released
+    if (!page?.url || page.tabs.find((tab) => tab.id === page.selected)?.released) {
+      return 'none' as const
+    }
+    if (page.loading) return 'loading' as const
+    if (page.notice?.kind === 'unresponsive') return 'unresponsive' as const
+    if (
+      page.notice?.kind === 'crashed' ||
+      page.notice?.kind === 'load-failed' ||
+      page.notice?.kind === 'cert-error'
+    ) {
+      return 'unavailable' as const
+    }
+    if (page.pageReady === false) return 'none' as const
+    return 'ready' as const
   })
   // Only a page in front draws a frame to capture; verify this session's browser is displayed.
   const pageShown = useViewStore(
@@ -122,11 +135,17 @@ export function useAddMenu({
   const folderDisabled = isRemoteTarget ? !targetOnline || !webFolderSupported || full : full
   const shot = full
     ? t('attachments.atMost')
-    : !hasPage
+    : browserPage === 'none'
       ? t('attachments.noPage')
       : !pageShown
         ? t('attachments.openBrowser')
-        : undefined
+        : browserPage === 'loading'
+          ? t('attachments.pageLoading')
+          : browserPage === 'unresponsive'
+            ? t('attachments.pageUnresponsive')
+            : browserPage === 'unavailable'
+              ? t('attachments.pageUnavailable')
+              : undefined
   const added = useComposerItems(box)
   const rawSections: ComposerAddSection[] = [
     {
