@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import {
   CONFIRM_WAITS_MS,
+  LOCAL_CONFIRM_WAITS_MS,
   confirmSend,
   fingerprint,
   isPendingSend,
@@ -30,7 +31,14 @@ describe('nextSend', () => {
   it('reads back what was stored and refuses the rest', () => {
     const pending = nextSend(null, sent, newId)
     expect(isPendingSend(JSON.parse(JSON.stringify(pending)))).toBe(true)
-    for (const bad of [null, 'x', { ...pending, requestId: ' ' }, { ...pending, unsure: 'yes' }]) {
+    expect(isPendingSend({ ...pending, unsure: true, unconfirmed: true })).toBe(true)
+    for (const bad of [
+      null,
+      'x',
+      { ...pending, requestId: ' ' },
+      { ...pending, unsure: 'yes' },
+      { ...pending, unconfirmed: false },
+    ]) {
       expect(isPendingSend(bad)).toBe(false)
     }
   })
@@ -69,5 +77,20 @@ describe('confirmSend', () => {
     expect(await run([failure('unknown_method')])).toEqual({ arrived: false, asked: 1 })
     expect(await run([true], () => false)).toEqual({ arrived: false, asked: 0 })
     expect(await run([false])).toEqual({ arrived: false, asked: CONFIRM_WAITS_MS.length })
+  })
+
+  it('uses a custom bounded wait schedule when provided (#11278)', async () => {
+    let asked = 0
+    const arrived = await confirmSend({
+      ask: async () => {
+        asked += 1
+        return { sent: false }
+      },
+      current: () => true,
+      wait: async () => {},
+      waits: LOCAL_CONFIRM_WAITS_MS,
+    })
+    expect(arrived).toBe(false)
+    expect(asked).toBe(LOCAL_CONFIRM_WAITS_MS.length)
   })
 })

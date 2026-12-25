@@ -182,7 +182,7 @@ import { FoldedOptions, OptionMenus } from './control-row'
 import { useModeControl } from './mode-control'
 import { ModeSwitchStrip } from './mode-switch-strip'
 import { composerExtraSelectOptions, isSelect, onCycleKeys } from './options'
-import { clearArrived, draftSend, keepDraftSend, runsWith } from './draft-send'
+import { clearArrived, dismissPendingSend, draftSend, keepDraftSend, runsWith } from './draft-send'
 import { hasMessage } from './drafts'
 import { HistoryHeader } from './history-header'
 import { RewoundHeader } from './rewound-header'
@@ -219,10 +219,7 @@ import {
   CACHE_NOTICE_MIN_TOKENS,
   CacheDropNotice,
   CacheNotice,
-  GeminiFolderTrustNotice,
-  SharedAccountNotice,
-  ProviderDownNotice,
-  ProviderSwitchNotice,
+  ComposerNotices,
 } from './cache-notice'
 import { ContinueButton, QueueButton, SendButton, StopButton } from './send-button'
 import { ThemedTools } from './themed-tools'
@@ -599,86 +596,6 @@ const ComposerCacheRow = memo(function ComposerCacheRow({
     )
   }
   return null
-})
-
-const ComposerNotices = memo(function ComposerNotices({
-  sharedAccount,
-  sessionId,
-  agentId,
-  folder,
-  geminiTrustPrompt,
-  geminiTrustModeName,
-  trustingGeminiFolder,
-  onTrustGeminiFolder,
-  onDismissGeminiTrust,
-  activeProviderDown,
-  effectiveProviderModel,
-  retryingDown,
-  onRetryProviderDown,
-  onSwitchModelFromProviderDown,
-  onDismissProviderDown,
-  shownProviderSwitch,
-  providerSwitchLabel,
-  currentProviderLabel,
-  onUndoProviderSwitch,
-  onDismissProviderSwitch,
-}: {
-  sharedAccount: ReturnType<typeof useSharedAccount>['notice']
-  sessionId: string
-  agentId: AgentId
-  folder: string
-  geminiTrustPrompt: { optionId: string; value: string | boolean } | null
-  geminiTrustModeName: string
-  trustingGeminiFolder: boolean
-  onTrustGeminiFolder: () => void
-  onDismissGeminiTrust: () => void
-  activeProviderDown: ProviderDownNoticeState | null
-  effectiveProviderModel: string | null
-  retryingDown: boolean
-  onRetryProviderDown: () => void
-  onSwitchModelFromProviderDown: (down: ProviderDownNoticeState) => void
-  onDismissProviderDown: (down: ProviderDownNoticeState) => void
-  shownProviderSwitch: PendingProviderSwitch | null
-  providerSwitchLabel: string
-  currentProviderLabel: string
-  onUndoProviderSwitch: () => void
-  onDismissProviderSwitch: () => void
-}) {
-  return (
-    <AnimatePresence initial={false}>
-      {sharedAccount ? (
-        <SharedAccountNotice key="shared-account" {...sharedAccount} />
-      ) : geminiTrustPrompt && harnessOf(agentId) === 'gemini' ? (
-        <GeminiFolderTrustNotice
-          key={`gemini-trust:${sessionId}:${folder}`}
-          folderName={folder.split(/[\\/]/).filter(Boolean).pop() ?? folder}
-          modeName={geminiTrustModeName}
-          busy={trustingGeminiFolder}
-          onTrust={onTrustGeminiFolder}
-          onDismiss={onDismissGeminiTrust}
-        />
-      ) : activeProviderDown ? (
-        <ProviderDownNotice
-          key={`provider-down:${activeProviderDown.kind}:${activeProviderDown.providerId}`}
-          down={activeProviderDown}
-          modelName={effectiveProviderModel}
-          retrying={retryingDown}
-          onRetry={onRetryProviderDown}
-          onSwitchModel={() => onSwitchModelFromProviderDown(activeProviderDown)}
-          onDismiss={() => onDismissProviderDown(activeProviderDown)}
-        />
-      ) : shownProviderSwitch ? (
-        <ProviderSwitchNotice
-          key="provider-switch-notice"
-          pending={shownProviderSwitch}
-          targetLabel={providerSwitchLabel}
-          currentProviderName={currentProviderLabel}
-          onUndo={onUndoProviderSwitch}
-          onDismiss={onDismissProviderSwitch}
-        />
-      ) : null}
-    </AnimatePresence>
-  )
 })
 
 const NO_PROVIDERS: readonly ModelProvider[] = []
@@ -2615,7 +2532,14 @@ function ComposerInner({
         // Once queued, a failed steer leaves the message in the queue, not lost.
         if (steer && itemId) {
           host('sessions.steer', { sessionId, itemId })
-            .then(() => markComposerSendQueued(sessionId, trackedId, null))
+            .then(() => {
+              const stillQueued =
+                useThreadsStore
+                  .getState()
+                  .replicas[sessionId]?.state?.session.queue.some((item) => item.id === itemId) ??
+                false
+              if (!stillQueued) markComposerSendQueued(sessionId, trackedId, null)
+            })
             .catch((e: unknown) => {
               // One sent again may have left the queue already.
               if (!again) setError(errorMessage(e))
@@ -3063,11 +2987,6 @@ function ComposerInner({
       {sendControlFor}
     </BoxReads>
   )
-  const shownError =
-    error ??
-    (blocked && !blocked.adding ? blocked.message : null) ??
-    blockedEnter.refused ??
-    configError
 
   const activeProviderDown = providerDown.down
   const officialAccountLabel =
@@ -3104,6 +3023,24 @@ function ComposerInner({
         })
       : null
   const shownProviderSwitch = runningPendingProviderNotice ?? providerSwitch
+  const higherNoticeShown =
+    sharedAccount.notice !== null ||
+    (geminiTrustPrompt !== null && harnessOf(session.agentId) === 'gemini') ||
+    activeProviderDown !== null ||
+    shownProviderSwitch !== null
+  const showSendUnsureNotice = box.pendingSendState !== null && !higherNoticeShown
+  const shownError =
+    (showSendUnsureNotice &&
+    (error === t('prompt.sendUnsure') || error === t('prompt.sendUnconfirmed'))
+      ? null
+      : error) ??
+    (blocked && !blocked.adding ? blocked.message : null) ??
+    blockedEnter.refused ??
+    configError
+  const retryHolds = useBoxText(box, (text) => box.pendingSendState !== null && holdsMessage(text))
+  const retryAbility = can(retryHolds, blocked)
+  const canRetrySendUnsure =
+    !box.disabled && (retryAbility.canSend || retryAbility.canQueue || isSwarmBoardDraft)
 
   const stableKeyDown = useStableCallback(onKeyDown)
   const stablePickModel = useStableCallback(handlePickModel)
@@ -3131,6 +3068,12 @@ function ComposerInner({
     } else {
       setProviderSwitch(null)
     }
+  })
+  const stableRetrySendUnsure = useStableCallback(() => {
+    send()
+  })
+  const stableDismissSendUnsure = useStableCallback(() => {
+    dismissPendingSend(sessionId)
   })
   const stableCancelEditingSuggestion = useStableCallback((cardId: string) => {
     useSuggestionsStore.getState().stopEditing(sessionId, cardId)
@@ -3266,11 +3209,7 @@ function ComposerInner({
   const closeTrayRef = useRef<(() => void) | null>(null)
   const closeQueueFan = useCallback(() => closeQueueRef.current?.(), [])
   const closeTray = useCallback(() => closeTrayRef.current?.(), [])
-  const otherNoticeShown =
-    sharedAccount.notice !== null ||
-    (geminiTrustPrompt !== null && harnessOf(session.agentId) === 'gemini') ||
-    activeProviderDown !== null ||
-    shownProviderSwitch !== null
+  const otherNoticeShown = higherNoticeShown || box.pendingSendState !== null
   const boxText = useMemo(() => ({ source: box.source }), [box.source])
   const cacheRow = useMemo(
     () => (
@@ -3470,6 +3409,10 @@ function ComposerInner({
         currentProviderLabel={currentProviderLabel}
         onUndoProviderSwitch={stableUndoProviderSwitch}
         onDismissProviderSwitch={stableDismissProviderSwitch}
+        pendingSendState={box.pendingSendState}
+        canRetrySendUnsure={canRetrySendUnsure}
+        onRetrySendUnsure={stableRetrySendUnsure}
+        onDismissSendUnsure={stableDismissSendUnsure}
       />
       <ComposerQueueSlot sessionId={sessionId} onBeforeOpen={closeTray} closeRef={closeQueueRef} />
       <ChatComposer

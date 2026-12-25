@@ -776,6 +776,7 @@ interface PendingPrompt {
   waitingConfig: boolean
   cancelledWhileWaitingConfig: boolean
   cancelTrace: AcpCancelTrace | null
+  done: Promise<void>
   cancel(trace?: AcpCancelTrace | null): void
   reject(error: unknown): void
 }
@@ -4621,6 +4622,10 @@ export class AcpConnection implements AgentConnection {
   } {
     let resolveCancelled!: () => void
     let rejectClosed!: (error: unknown) => void
+    let resolveDone!: () => void
+    const done = new Promise<void>((resolve) => {
+      resolveDone = resolve
+    })
     const settled = new Promise<'cancelled'>((resolve, reject) => {
       resolveCancelled = () => resolve('cancelled')
       rejectClosed = reject
@@ -4628,6 +4633,7 @@ export class AcpConnection implements AgentConnection {
     // Avoid unhandled rejections if connection close settles after preparation finishes.
     settled.catch(() => {})
     const finish = (): void => {
+      resolveDone()
       const group = this.pendingPrompts.get(sessionId)
       if (!group) return
       group.delete(pending)
@@ -4641,6 +4647,7 @@ export class AcpConnection implements AgentConnection {
       waitingConfig: false,
       cancelledWhileWaitingConfig: false,
       cancelTrace: null,
+      done,
       cancel: (trace = null) => {
         if (pending.settled) return
         pending.settled = true
@@ -6034,6 +6041,12 @@ export class AcpConnection implements AgentConnection {
     prompt: readonly PromptBlock[],
   ): Promise<'injected' | 'promptRequired'> {
     if (this.agy && steersAgy(this.version)) {
+      // Wait for an in-flight pre-prompt setup on this session to hand off synchronously to
+      // `this.chains` instead of returning `promptRequired` during the config/metrics gap.
+      const pending = this.pendingPrompts.get(sessionId)
+      if (!this.chains.has(sessionId) && pending && pending.size > 0) {
+        await Promise.all([...pending].map((item) => item.done))
+      }
       // agy takes the message as a prompt of its own, which ends the one before it.
       const chain = this.chains.get(sessionId)
       if (!chain) return 'promptRequired'
