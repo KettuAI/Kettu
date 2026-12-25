@@ -329,6 +329,36 @@ describe('context estimates', () => {
     })
     expect(server.sent('mcpServerStatus/list')).toHaveLength(1)
   })
+
+  it('stops paginating mcpServerStatus/list on empty pages and deduplicates server names', async () => {
+    const { server, connection, logs } = await connect()
+    const connected = { runtimeStatus: 'connected', toolsError: null, authStatus: 'unsupported' }
+    let calls = 0
+    server.on('mcpServerStatus/list', ({ cursor }) => {
+      calls++
+      if (cursor === null) {
+        return {
+          nextCursor: 'p2',
+          data: [{ ...connected, name: 'files', tools: {} }],
+        }
+      }
+      if (cursor === 'p2') {
+        return {
+          nextCursor: 'p3',
+          data: [{ ...connected, name: 'files', tools: {} }],
+        }
+      }
+      return { nextCursor: `p${calls + 1}`, data: [] }
+    })
+    const { sessionId } = await connection.newSession('/repo')
+
+    expect(await connection.readContextEstimates(sessionId, '/repo')).toEqual({
+      skills: [],
+      mcpServers: [{ name: 'files', tokens: 0 }],
+    })
+    expect(calls).toBe(2)
+    expect(logs.some((entry) => entry.includes('Codex'))).toBe(true)
+  })
 })
 
 describe('sessions', () => {

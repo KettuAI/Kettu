@@ -1,4 +1,4 @@
-import type { AgentOptions } from '@shared/agent-host'
+import type { AgentAccount, AgentOptions } from '@shared/agent-host'
 import { harnessOf } from '@shared/agents'
 import {
   decodeProviderModelChoice,
@@ -10,35 +10,39 @@ import {
   type AgentProvidersConfig,
 } from '@shared/agent-providers'
 import { offeredProviderModels, providerModelsCleared, type ModelProvider } from '@shared/providers'
-import {
-  resolveModelDisambiguators,
-  type ModelDisambiguationItem,
-} from '@shared/provider-model-display'
 import type { AgentId, ConfigOption } from '@shared/thread'
 import {
+  listedOrigins,
+  providerModelOrigin,
+  type BoundSource,
+} from '@renderer/features/agents/model-origins'
+import {
   modelLists,
+  nameParts,
   rawChoiceModelId,
   resolveProviderModelName,
   shownValue,
-  splitChoiceName,
 } from '@renderer/features/session/composer/model-list'
-import { hostOfEndpoints } from './providers/helpers'
 
 export type ModelChoice = NonNullable<ConfigOption['choices']>[number]
 
 export interface SettingsModelChoice extends ModelChoice {
-  /** Visible row label (with group prefix stripped when a group header is shown). */
+  /** The model's name alone; its group tells the source. */
   label: string
-  /** Full upstream model ID for tooltips and disambiguation. */
+  /** Full upstream model ID for tooltips. */
   rawModelId: string
-  /** Quiet trailing distinguishing word when another model in the agent's list shares `label`. */
-  disambiguator?: string
+  /** At its row's end: its upstream below a heading with the source, else the source too. */
+  from: string
+  /** Its source and upstream, for a field that shows it in one line. */
+  origin: string
 }
 
 export interface SettingsModelGroup {
-  /** Stable unique key per group (handles multiple providers sharing a display name). */
+  /** The source's ID, unique also among providers of one name. */
   key: string
-  group: string | null
+  /** The source's name, as the heading of its models. */
+  group: string
+  /** Whether the agent has models of several sources, which the headings then tell apart. */
   showHeader: boolean
   models: SettingsModelChoice[]
 }
@@ -47,23 +51,15 @@ export interface AgentModelProviderContext {
   agentId: AgentId
   providers: readonly ModelProvider[]
   config?: AgentProvidersConfig | null
-  /** Localized source label for official models when colliding with provider models. */
+  /** The agent's account, whose name its own models go under. */
+  account?: AgentAccount | null
+  /** What the agent's own models go under while its account has no name. */
   officialLabel?: string
 }
 
-interface RawSettingsGroup {
-  key: string
-  group: string | null
-  sourceId: string
-  sourceName: string
-  sourceHint?: string
-  models: Array<{ choice: ModelChoice; rawModelId: string }>
-}
-
 /**
- * An agent's selectable models grouped by source: native/official models (omitted when
- * `officialDisabled` is true) followed by each routable bound Model API provider, with
- * same-name rows annotated using the shared disambiguation helper.
+ * An agent's selectable models grouped by source: its own (omitted when `officialDisabled` is
+ * true) followed by each routable bound Model API provider.
  */
 export function modelGroups(
   options: AgentOptions | undefined,
@@ -71,130 +67,67 @@ export function modelGroups(
 ): SettingsModelGroup[] {
   const harnessId = providerCtx ? harnessOf(providerCtx.agentId) : null
   const providerSupported = Boolean(harnessId && supportsModelProviders(harnessId))
-  const officialDisabled = Boolean(
-    providerSupported && providerCtx?.config?.officialDisabled === true,
-  )
-  const officialLabel = providerCtx?.officialLabel?.trim() ?? ''
-  const rawGroups: RawSettingsGroup[] = []
+  const officialDisabled = providerSupported && providerCtx?.config?.officialDisabled === true
 
   const option = options?.config.find((o) => o.category === 'model' && o.type === 'select')
-  const rawOfficialChoices = (option?.choices ?? []).filter(
-    (choice) => choice.shownAs === undefined && !isKettuManagedModelChoice(choice),
+  const lists = modelLists(
+    (option?.choices ?? []).filter((choice) => !isKettuManagedModelChoice(choice)),
+    undefined,
   )
-  const officialReads =
-    rawOfficialChoices.length > 0 ? modelLists(rawOfficialChoices, undefined).all : undefined
 
-  if (!officialDisabled) {
-    const byGroup = new Map<string | null, RawSettingsGroup>()
-    for (const choice of rawOfficialChoices) {
-      const group = choice.group ?? null
-      const existing = byGroup.get(group)
-      const entry = { choice, rawModelId: rawChoiceModelId(choice) }
-      if (existing) {
-        existing.models.push(entry)
-      } else {
-        const created: RawSettingsGroup = {
-          key: `official:${rawGroups.length}:${group ?? ''}`,
-          group,
-          sourceId: group ? `official:${group}` : '',
-          sourceName: group ?? officialLabel,
-          models: [entry],
-        }
-        byGroup.set(group, created)
-        rawGroups.push(created)
-      }
-    }
-  }
-
-  if (providerCtx && harnessId && providerSupported && providerCtx.config?.bindings.length) {
+  const bound: BoundSource[] = []
+  if (providerCtx && harnessId && providerSupported) {
     const byId = new Map(providerCtx.providers.map((p) => [p.id, p]))
-    for (const binding of providerCtx.config.bindings) {
+    for (const binding of providerCtx.config?.bindings ?? []) {
       const provider = byId.get(binding.providerId)
       if (!provider || providerModelsCleared(provider)) continue
       if (resolveProviderRoute(harnessId, provider, binding).kind === 'unavailable') continue
-      const candidates = offeredProviderModels(provider)
-      const list = (
-        candidates.length > 0
-          ? candidates
-          : binding.mainModel?.trim()
-            ? [{ id: binding.mainModel.trim(), name: binding.mainModel.trim() }]
-            : []
-      ).filter((m) => protocolsForModel(harnessId, m.id).length > 0)
-      if (list.length === 0) continue
-      const host = hostOfEndpoints(provider.endpoints)
-      rawGroups.push({
-        key: `provider:${provider.id}`,
-        group: provider.name,
-        sourceId: provider.id,
-        sourceName: provider.name,
-        ...(host ? { sourceHint: host } : {}),
-        models: list.map((m) => ({
-          choice: {
-            value: encodeProviderModelChoice(provider.id, m.id),
-            name: resolveProviderModelName(m.id, m.name, officialReads),
-            group: provider.name,
-            modelId: m.id,
-          },
-          rawModelId: m.id,
-        })),
-      })
+      bound.push({ provider, binding })
     }
   }
 
-  const disambiguationItems: ModelDisambiguationItem[] = []
-  const prepared = rawGroups.map((raw) => {
-    const showHeader =
-      raw.group !== null &&
-      (rawGroups.length > 1 ||
-        raw.models.some((m) => decodeProviderModelChoice(m.choice.value) !== null))
-    const items = raw.models.map(({ choice, rawModelId }) => {
-      const label = showHeader ? splitChoiceName(choice)[1] : choice.name
-      disambiguationItems.push({
-        key: choice.value,
-        displayName: label,
-        modelId: rawModelId,
-        sourceId: raw.sourceId,
-        sourceName: raw.sourceName,
-        ...(raw.sourceHint ? { sourceHint: raw.sourceHint } : {}),
-      })
-      return { choice, label, rawModelId }
-    })
-    return { key: raw.key, group: raw.group, showHeader, items }
+  const origins = listedOrigins({
+    lists: officialDisabled ? null : lists,
+    account: providerCtx?.account,
+    ownName: providerCtx?.officialLabel?.trim() ?? '',
+    bound,
   })
-
-  const disambiguators = resolveModelDisambiguators(disambiguationItems)
-  return prepared.map((group) => ({
-    key: group.key,
-    group: group.group,
-    showHeader: group.showHeader,
-    models: group.items.map(({ choice, label, rawModelId }) => {
-      const disambiguator = disambiguators.get(choice.value)
-      return {
-        ...choice,
-        label,
-        rawModelId,
-        ...(disambiguator ? { disambiguator } : {}),
-      }
-    }),
-  }))
-}
-
-function appendDisambiguator(
-  providerName: string | undefined,
-  display: string,
-  disambiguator: string | undefined,
-): string {
-  if (!providerName) return disambiguator ? `${display} · ${disambiguator}` : display
-  if (!disambiguator) return `${providerName} · ${display}`
-  const normProvider = providerName.trim().toLowerCase()
-  const normDetail = disambiguator.trim().toLowerCase()
-  if (normDetail === normProvider) return `${providerName} · ${display}`
-  const prefix = `${providerName.trim()} · `
-  if (normDetail.startsWith(prefix.toLowerCase())) {
-    const rest = disambiguator.trim().slice(prefix.length).trim()
-    return rest ? `${providerName} · ${display} · ${rest}` : `${providerName} · ${display}`
+  const several = new Set([...origins.values()].map(({ sourceId }) => sourceId)).size > 1
+  const groups = new Map<string, SettingsModelGroup>()
+  const add = (choice: ModelChoice, label: string, rawModelId: string): void => {
+    const origin = origins.get(choice.value)
+    const key = origin?.sourceId ?? ''
+    const group = groups.get(key) ?? {
+      key,
+      group: origin?.source ?? '',
+      showHeader: several && !!origin?.source,
+      models: [],
+    }
+    group.models.push({
+      ...choice,
+      label,
+      rawModelId,
+      from: (group.showHeader ? origin?.upstream : origin?.line) ?? '',
+      origin: origin?.lead ?? '',
+    })
+    groups.set(key, group)
   }
-  return `${providerName} · ${display} · ${disambiguator}`
+  if (!officialDisabled) {
+    for (const read of lists.all)
+      add(read.choice, nameParts(read).name, rawChoiceModelId(read.choice))
+  }
+  for (const { provider, binding } of bound) {
+    const offered = offeredProviderModels(provider)
+    const main = binding?.mainModel?.trim()
+    const models = offered.length > 0 || !main ? offered : [{ id: main, name: main }]
+    for (const model of models) {
+      if (harnessId && protocolsForModel(harnessId, model.id).length === 0) continue
+      const name = resolveProviderModelName(model.id, model.name, lists.all)
+      const value = encodeProviderModelChoice(provider.id, model.id)
+      add({ value, name, group: provider.name, modelId: model.id }, name, model.id)
+    }
+  }
+  return [...groups.values()]
 }
 
 /** The value whose row stands for a saved model now, which the lists hold in its place. */
@@ -203,26 +136,47 @@ export function rowValue(options: AgentOptions | undefined, model: string): stri
   return shownValue(option?.choices ?? [], model) ?? model
 }
 
-/** The display name of an agent's official model or encoded Model API model choice. */
+/** An agent's model for a field that shows it in one line: where it comes from, and its name. */
 export function modelName(
   options: AgentOptions | undefined,
   model: string,
   providerCtx?: AgentModelProviderContext,
-): string | null {
+): { origin: string; name: string } | null {
   const groups = modelGroups(options, providerCtx)
   const listed = groups.flatMap((g) => g.models).find((m) => m.value === rowValue(options, model))
+  if (listed) return { origin: listed.origin, name: listed.label }
   const decoded = decodeProviderModelChoice(model)
   if (decoded) {
-    const provider = providerCtx?.providers.find((p) => p.id === decoded.providerId)
-    const entry = provider?.models.find((m) => m.id === decoded.modelId)
-    const display = listed?.label ?? resolveProviderModelName(decoded.modelId, entry?.name)
-    return appendDisambiguator(provider?.name, display, listed?.disambiguator)
-  }
-  if (listed) {
-    return listed.disambiguator ? `${listed.label} · ${listed.disambiguator}` : listed.name
+    const providers = providerCtx?.providers ?? []
+    const entry = providers
+      .find((p) => p.id === decoded.providerId)
+      ?.models.find((m) => m.id === decoded.modelId)
+    return {
+      origin: providerModelOrigin(providers, decoded),
+      name: resolveProviderModelName(decoded.modelId, entry?.name),
+    }
   }
   const option = options?.config.find((o) => o.category === 'model' && o.type === 'select')
-  return option?.choices?.find((choice) => choice.value === model)?.name ?? null
+  const name = option?.choices?.find((choice) => choice.value === model)?.name
+  return name ? { origin: '', name } : null
+}
+
+/**
+ * What a field with the agent's mark shows for its model: where that comes from, or the agent when
+ * it is of its own account, then the name. `title` says it whole.
+ */
+export function pinnedFace(
+  agent: string,
+  named: { origin: string; name: string } | null,
+  model: string,
+  effort?: string | null,
+): { lead: string; value: string; title: string } {
+  const value = [named?.name ?? model, effort].filter(Boolean).join(' · ')
+  return {
+    lead: named?.origin || agent,
+    value,
+    title: [agent, named?.origin, value].filter(Boolean).join(' · '),
+  }
 }
 
 /** A pinned choice as one radio value: the agent and the model, which no model id holds. */

@@ -1,6 +1,4 @@
 import type { KeyboardEvent, ReactNode } from 'react'
-import type { AccountPlan } from '@shared/account'
-import { isPaidPlan } from '@shared/account-usage'
 import type { LimitLevel } from '@shared/plan-limits'
 import type { ProfileMenuItem } from '@renderer/components/affect/profile-menu'
 import type { ActiveComponent } from '@renderer/features/theme-components/active'
@@ -50,7 +48,6 @@ export function ThemedAccountMenu({
   name,
   line,
   state,
-  plan,
   groups,
   picture,
   profile,
@@ -61,7 +58,6 @@ export function ThemedAccountMenu({
   name: string
   line: string
   state: string
-  plan: AccountPlan | null
   groups: readonly (readonly AccountEntry[])[]
   picture: ReactNode
   profile: { label: string; onPress: () => void } | undefined
@@ -75,8 +71,8 @@ export function ThemedAccountMenu({
         name,
         line,
         state,
-        ...(plan ? { plan: plan.name } : {}),
-        paid: plan !== null && isPaidPlan(plan),
+        // The menu names no plan; templates written for one still read the field.
+        paid: false,
         groups: groups
           .filter((entries) => entries.length > 0)
           .map((entries, at) => {

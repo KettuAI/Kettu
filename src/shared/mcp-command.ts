@@ -1,6 +1,7 @@
 /**
- * A command line split into its words as a shell would split it: spaces separate them, quotes
- * keep spaces in one, and a backslash keeps the next character. Null while a quote is open.
+ * A command line split into its words: spaces separate them, quotes keep spaces in one, and a
+ * backslash escapes only a following space or quote so Windows drive and UNC paths stay intact.
+ * Null while a quote is open.
  */
 export function splitCommand(line: string): string[] | null {
   const words: string[] = []
@@ -11,12 +12,12 @@ export function splitCommand(line: string): string[] | null {
     const char = line[i]!
     if (quote) {
       if (char === quote) quote = null
-      else if (char === '\\' && quote === '"' && i + 1 < line.length) word += line[++i]
+      else if (char === '\\' && quote === '"' && line[i + 1] === '"') word += line[++i]
       else word += char
     } else if (char === '"' || char === "'") {
       quote = char
       has = true
-    } else if (char === '\\' && i + 1 < line.length) {
+    } else if (char === '\\' && i + 1 < line.length && /[\s"']/.test(line[i + 1]!)) {
       word += line[++i]
       has = true
     } else if (/\s/.test(char)) {

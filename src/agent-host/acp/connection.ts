@@ -1802,6 +1802,7 @@ export class AcpConnection implements AgentConnection {
           ...(hooks.agyGeminiDir ? { geminiDir: hooks.agyGeminiDir } : {}),
           ...(hooks.isBusy ? { canSpawnCli: () => !hooks.isBusy!() } : {}),
           ...(hooks.fetch ? { fetch: hooks.fetch } : {}),
+          log: (level, message) => hooks.log(level, message),
         })
       this.offersFullAccess = () => this.fullAccess
       this.readLiveLimits = (existingLimits) => this.readAgyLiveLimits(existingLimits)

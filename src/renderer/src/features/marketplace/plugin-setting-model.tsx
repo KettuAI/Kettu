@@ -4,7 +4,7 @@
 import { useCallback } from 'react'
 import { useTranslation } from 'react-i18next'
 import { useShallow } from 'zustand/react/shallow'
-import { supportsModelProviders } from '@shared/agent-providers'
+import { encodeProviderModelChoice, supportsModelProviders } from '@shared/agent-providers'
 import { harnessOf, type AgentId } from '@shared/agents'
 import { modelChoice, type PluginModelChoice } from '@shared/plugin-settings'
 import { settingTitle } from '@shared/plugins'
@@ -25,9 +25,17 @@ import {
   DropdownMenuSubTrigger,
   DropdownMenuTrigger,
 } from '@renderer/components/ui/dropdown-menu'
+import { listedOrigins, providerModelOrigin } from '@renderer/features/agents/model-origins'
+import { UpstreamWord } from '@renderer/features/agents/model-words'
 import { readFirstOptions } from '@renderer/features/session/new-session/prepared'
 import { SelectFace } from '@renderer/features/settings/controls'
-import { modelGroups, modelName, rowValue } from '@renderer/features/settings/model-picker-options'
+import {
+  modelGroups,
+  modelName,
+  pinnedFace,
+  rowValue,
+} from '@renderer/features/settings/model-picker-options'
+import { ModelRadioGroups } from '@renderer/features/settings/model-radio-groups'
 import { currentLocale } from '@renderer/lib/i18n'
 import { agentKey, optionsOn, useAgentOptionsStore } from '@renderer/stores/agent-options'
 import { useHostModelProviders } from '@renderer/stores/agent-providers'
@@ -61,6 +69,7 @@ export function ModelSetting({ setting, value, onCommit }: FieldProps) {
     agentId,
     providers,
     config: configs[agentId],
+    account: agents.find(({ id }) => id === agentId)?.account,
     officialLabel: t('settings:agents.modelProviders.officialDefault'),
   })
   // An agent's models are read only once the menu opens, since a first read starts the agent.
@@ -76,29 +85,43 @@ export function ModelSetting({ setting, value, onCommit }: FieldProps) {
   const provider =
     choice && 'provider' in choice ? providers.find((item) => item.id === choice.provider) : null
   const agent = choice && 'agent' in choice ? (choice.agent as AgentId) : null
-  const shown =
+  const face =
     choice === null
-      ? t('plugin.field.notSet')
+      ? { value: t('plugin.field.notSet') }
       : 'provider' in choice
-        ? `${provider?.name ?? choice.provider} · ${
-            provider?.models.find((model) => model.id === choice.model)?.name ?? choice.model
-          }`
-        : `${agentName(agent!, hostId)} · ${
-            modelName(options[agent!], choice.model, contextOf(agent!)) ?? choice.model
-          }`
+        ? pinnedFace(
+            '',
+            {
+              origin:
+                providerModelOrigin(providers, {
+                  providerId: choice.provider,
+                  modelId: choice.model,
+                }) || choice.provider,
+              name:
+                provider?.models.find((model) => model.id === choice.model)?.name || choice.model,
+            },
+            choice.model,
+          )
+        : pinnedFace(
+            agentName(agent!, hostId),
+            modelName(options[agent!], choice.model, contextOf(agent!)),
+            choice.model,
+          )
   const pick = (next: PluginModelChoice | null): void => {
     if (keyOf(next) !== current) void onCommit(next)
   }
   const offered = providers
     .map((item) => ({ provider: item, models: offeredProviderModels(item) }))
     .filter(({ models }) => models.length > 0)
+  const origins = listedOrigins({ lists: null, account: null, ownName: '', bound: offered })
+  const originOf = (providerId: string, modelId: string) =>
+    origins.get(encodeProviderModelChoice(providerId, modelId))
 
   return (
     <DropdownMenu onOpenChange={(open) => open && readModels()}>
       <DropdownMenuTrigger
         className="ui-ss-select k-select"
         aria-label={settingTitle(setting, currentLocale())}
-        title={shown}
       >
         <SelectFace
           mark={
@@ -114,7 +137,7 @@ export function ModelSetting({ setting, value, onCommit }: FieldProps) {
               <AgentMark agent={agent!} hostId={hostId} />
             )
           }
-          value={shown}
+          {...face}
           placeholder={choice === null}
         />
       </DropdownMenuTrigger>
@@ -139,7 +162,9 @@ export function ModelSetting({ setting, value, onCommit }: FieldProps) {
                       presetId={item.presetId}
                       size={15}
                     />
-                    <span className="min-w-0 flex-1 truncate">{item.name}</span>
+                    <span className="min-w-0 flex-1 truncate">
+                      {originOf(item.id, models[0]!.id)?.source ?? item.name}
+                    </span>
                   </DropdownMenuSubTrigger>
                   <DropdownMenuSubContent className="max-w-80">
                     <DropdownMenuRadioGroup value={current}>
@@ -156,6 +181,7 @@ export function ModelSetting({ setting, value, onCommit }: FieldProps) {
                             <span className="min-w-0 flex-1 truncate">
                               {model.name || model.id}
                             </span>
+                            <UpstreamWord upstream={originOf(item.id, model.id)?.upstream} />
                           </DropdownMenuRadioItem>
                         )
                       })}
@@ -198,30 +224,11 @@ export function ModelSetting({ setting, value, onCommit }: FieldProps) {
                     </DropdownMenuSubTrigger>
                     <DropdownMenuSubContent className="max-w-80">
                       <DropdownMenuRadioGroup value={current}>
-                        {groups.map(({ key, group, showHeader, models }) => (
-                          <DropdownMenuGroup key={key}>
-                            {showHeader && <DropdownMenuLabel>{group}</DropdownMenuLabel>}
-                            {models.map((model) => {
-                              const next = { agent: item.id, model: model.value }
-                              return (
-                                <DropdownMenuRadioItem
-                                  key={model.value}
-                                  value={keyOf(next)}
-                                  title={model.rawModelId || model.label}
-                                  closeOnClick
-                                  onClick={() => pick(next)}
-                                >
-                                  <span className="min-w-0 flex-1 truncate">{model.label}</span>
-                                  {model.disambiguator && (
-                                    <span className="max-w-32 shrink-0 truncate text-hint text-tertiary">
-                                      {model.disambiguator}
-                                    </span>
-                                  )}
-                                </DropdownMenuRadioItem>
-                              )
-                            })}
-                          </DropdownMenuGroup>
-                        ))}
+                        <ModelRadioGroups
+                          groups={groups}
+                          valueOf={(model) => keyOf({ agent: item.id, model: model.value })}
+                          onPick={(model) => pick({ agent: item.id, model: model.value })}
+                        />
                       </DropdownMenuRadioGroup>
                     </DropdownMenuSubContent>
                   </DropdownMenuSub>

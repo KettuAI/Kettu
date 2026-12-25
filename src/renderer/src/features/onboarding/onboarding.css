@@ -306,10 +306,6 @@
   color: var(--control-on);
   background: var(--control-on-tint);
 }
-.kob-badge[data-tone='quiet'] {
-  color: var(--shell-text);
-  background: var(--bg-hover);
-}
 .kob-agents {
   padding: 5px;
 }

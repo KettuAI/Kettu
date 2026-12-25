@@ -42,6 +42,7 @@ import { Popover, PopoverContent, PopoverTrigger } from '@renderer/components/ui
 import { MODE_GLYPH, modeLook } from '@renderer/features/session/composer/modes'
 import { Markdown } from '@renderer/features/session/markdown'
 import { useAutoPoolCatalog } from '@renderer/features/session/new-session/workflow-auto-pool'
+import { ModelWords } from '@renderer/features/agents/model-words'
 import { AutoModelPoolPicker } from '@renderer/features/session/new-session/workflow-auto-pool-picker'
 import { SessionView } from '@renderer/features/session/session-view'
 import { TurnDots } from '@renderer/features/session/turn-dots'
@@ -593,7 +594,9 @@ function StepDetailBody({
               {step.by === 'you'
                 ? t('flow.yourCall')
                 : pick
-                  ? (models.model ?? pickLine(pick, effectiveHostId, models))
+                  ? models.model
+                    ? [models.origin, models.model].filter(Boolean).join(' · ')
+                    : pickLine(pick, effectiveHostId, models)
                   : t('flow.picksAtStart')}
             </div>
           </div>
@@ -840,9 +843,10 @@ function StepDetailBody({
                       {agentName(candidate.agentId, taskHostId)}
                     </span>
                     <span className="text-tertiary">·</span>
-                    <span className="max-w-28 truncate text-secondary">
-                      {modelLabel(candidate.agentId, candidate.model)}
-                    </span>
+                    <ModelWords
+                      {...modelLabel(candidate.agentId, candidate.model)}
+                      className="max-w-48 text-secondary"
+                    />
                   </span>
                 ))}
               </div>

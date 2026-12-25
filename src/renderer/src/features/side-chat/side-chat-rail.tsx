@@ -1158,6 +1158,7 @@ const SideEntry = memo(function SideEntry({
   const levelName = useLevelName()
   const allOptions = useAgentOptionsStore((s) => optionsOn(s, hostId))
   const { providers: hostProviders } = useHostModelProviders(hostId)
+  const account = useAgentsStore((s) => agentsOn(s, hostId).byId[entry.agentId]?.account)
   const [copied, setCopied] = useState(false)
   const waiting = entry.status === 'answering'
   const seconds =
@@ -1168,6 +1169,7 @@ const SideEntry = memo(function SideEntry({
     entry.model
       ? sideModelLabel(
           entry.agentId,
+          account,
           entry.model,
           ownAgent,
           sessionConfig,

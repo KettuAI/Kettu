@@ -35,7 +35,7 @@ const FAILURES: Record<HostPairingFailure, string> = {
   other_account: 'The host is signed in to another Kettu account.',
   other_host: 'That pairing link belongs to a different host.',
   device_limit:
-    'Your Kettu plan has reached its device limit. Remove an unused device or upgrade your plan before adding another host.',
+    'Your Kettu account has reached its device limit. Remove an unused device before adding another host.',
   ssh_missing: 'No ssh command was found on this computer.',
   ssh_unreachable: 'Could not reach the SSH server.',
   ssh_auth: 'SSH authentication failed; load your key into ssh-agent or pass --identity.',

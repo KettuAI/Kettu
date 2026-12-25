@@ -2111,7 +2111,6 @@ async function start(): Promise<void> {
     const status = account.status()
     if (status.state === 'signed-in') {
       facts['account.account'] = status.account.email
-      facts['account.plan'] = status.plan?.name ?? null
       facts['account.subscription'] = status.subscription
       facts['account.points'] = status.points
       if (status.plan && status.usage) {

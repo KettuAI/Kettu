@@ -292,7 +292,7 @@ export function ModelCandidateMentionItem({
         <span className="truncate font-medium text-primary">{candidate.modelName}</span>
         <span className="shrink-0 truncate text-hint text-tertiary">{candidate.agentName}</span>
         {candidate.providerName && (
-          <span className="max-w-28 shrink-0 truncate rounded bg-subtle px-1 py-0.5 text-caption leading-none text-tertiary">
+          <span className="max-w-48 min-w-0 shrink-9999 truncate rounded bg-subtle px-1 py-0.5 text-caption leading-none text-tertiary">
             {candidate.providerName}
           </span>
         )}

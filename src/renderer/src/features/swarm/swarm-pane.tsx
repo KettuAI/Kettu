@@ -25,6 +25,7 @@ import {
   type StreamMessage,
 } from '@renderer/components/affect/collaboration-stream'
 import { Spinner } from '@renderer/components/ui/spinner'
+import { ModelWords } from '@renderer/features/agents/model-words'
 import { Glyph } from '@renderer/features/shell/glyph'
 import { cn } from '@renderer/lib/utils'
 import { revealMessage } from '@renderer/stores/reveal'
@@ -33,6 +34,7 @@ import { openSession, panelSession } from '@renderer/stores/view'
 import { BoardText } from './board-text'
 import { SwarmMemberAvatar, SwarmYouAvatar } from './swarm-avatar'
 import { swarmMemberColorVar } from './swarm-model'
+import { useSwarmModelNames } from './use-swarm-model'
 import {
   clearSwarmApprovalOpen,
   reconcileSwarmFocus,
@@ -198,15 +200,34 @@ export function SwarmPane({ panel, maximized = false }: { panel: string; maximiz
     return map
   }, [lanes])
 
+  const modelOf = useSwarmModelNames(ctx.coordinatorSessionId)
+
   const laneAgents = useMemo<LaneAgent[]>(() => {
     if (!lanes) return []
-    return lanes.agents.map((agent) => ({
-      id: agent.id,
-      name: agent.name,
-      ...(agent.model ? { model: agent.model } : {}),
-      avatar: <SwarmMemberAvatar name={agent.name} colorKey={agent.colorKey} size={24} />,
-    }))
-  }, [lanes])
+    return lanes.agents.map((agent) => {
+      const model = modelOf(agent.model)
+      return {
+        id: agent.id,
+        name: agent.name,
+        ...(model
+          ? {
+              model: model.label,
+              modelWords: (
+                <ModelWords
+                  className={cn(
+                    '[&_.kmp-prov>:not(:last-child)]:hidden',
+                    model.origin && 'text-secondary',
+                  )}
+                  origin={model.origin}
+                  name={model.name}
+                />
+              ),
+            }
+          : {}),
+        avatar: <SwarmMemberAvatar name={agent.name} colorKey={agent.colorKey} size={24} />,
+      }
+    })
+  }, [lanes, modelOf])
 
   const laneTasks = useMemo<LaneTask[]>(() => {
     if (!lanes) return []
@@ -225,14 +246,17 @@ export function SwarmPane({ panel, maximized = false }: { panel: string; maximiz
 
   const streamAgents = useMemo<StreamAgent[]>(() => {
     if (!lanes) return []
-    return lanes.agents.map((agent) => ({
-      id: agent.id,
-      name: agent.name,
-      ...(agent.model ? { model: agent.model } : {}),
-      color: swarmMemberColorVar(agent.colorKey),
-      avatar: <SwarmMemberAvatar name={agent.name} colorKey={agent.colorKey} size={16} />,
-    }))
-  }, [lanes])
+    return lanes.agents.map((agent) => {
+      const model = modelOf(agent.model)
+      return {
+        id: agent.id,
+        name: agent.name,
+        ...(model ? { model: model.label } : {}),
+        color: swarmMemberColorVar(agent.colorKey),
+        avatar: <SwarmMemberAvatar name={agent.name} colorKey={agent.colorKey} size={16} />,
+      }
+    })
+  }, [lanes, modelOf])
 
   const boardMessages = useMemo(
     () => (snapshot ? deriveSwarmBoardMessages(snapshot, approvals) : []),
@@ -252,7 +276,7 @@ export function SwarmPane({ panel, maximized = false }: { panel: string; maximiz
   const streamMessages = useMemo<StreamMessage[]>(() => {
     if (!snapshot) return []
     const modelByMember = new Map(
-      snapshot.members.map((m) => [m.name.trim().toLowerCase(), m.model] as const),
+      snapshot.members.map((m) => [m.name.trim().toLowerCase(), modelOf(m.model)?.label] as const),
     )
     return boardMessages.map((msg) => {
       const model = modelByMember.get(msg.from.toLowerCase())
@@ -278,7 +302,7 @@ export function SwarmPane({ panel, maximized = false }: { panel: string; maximiz
         details: { facts },
       }
     })
-  }, [snapshot, boardMessages, t])
+  }, [snapshot, boardMessages, modelOf, t])
 
   const handleFocusChange = useCallback(
     (next: string | null) => {
