@@ -1,10 +1,13 @@
 // Pure navigation helpers for resolving host-scoped Bot view targets and unavailable-Bot states.
 
-import type { BotSessionRef } from './agent-host'
+import type { BotSessionRef } from './bots'
 import { hostOfScopedBotId, rawBotIdFromKey, scopedBotIdForHost } from './bot-sidebar-dedupe'
 
 export interface ResolveBotSessionTargetInput {
-  bot: Pick<BotSessionRef, 'botId' | 'requestId' | 'homeHostId'>
+  bot: Pick<BotSessionRef, 'botId'> & {
+    requestId?: string | null
+    homeHostId?: string | null
+  }
   /** Host where the session itself lives (`null` for this computer). */
   sessionHostId: string | null
   /** Authoritative host-scoped `request.botId` from the Bot store when the request is known. */
