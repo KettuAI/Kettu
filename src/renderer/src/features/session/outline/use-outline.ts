@@ -52,12 +52,17 @@ export function useOutline(sessionId: string): {
   )
   const hasState = order !== undefined
   // A user message stays one, so the kinds are read when the order changes, not on every patch.
-  const userIds = useMemo(() => {
+  const { userIds, steeredUserIds } = useMemo(() => {
     const byId = useThreadsStore.getState().replicas[sessionId]?.state?.byId
-    return (order ?? []).filter((id) => {
+    const ids: string[] = []
+    const steered = new Set<string>()
+    for (const id of order ?? []) {
       const entry = byId?.[id]
-      return entry?.kind === 'user' && !entry.from && !entry.approval && !entry.kettu
-    })
+      if (entry?.kind !== 'user' || entry.from || entry.approval || entry.kettu) continue
+      ids.push(id)
+      if (entry.steered === true) steered.add(id)
+    }
+    return { userIds: ids, steeredUserIds: steered }
   }, [sessionId, order])
   const userIdSet = useMemo(() => new Set(userIds), [userIds])
 
@@ -132,11 +137,12 @@ export function useOutline(sessionId: string): {
       resolveOutlineTotalTurns({
         listed,
         loadedUserIds: userIds,
+        loadedSteeredIds: steeredUserIds,
         hasState,
         older,
         gap,
       }),
-    [listed, userIds, hasState, older, gap],
+    [listed, userIds, steeredUserIds, hasState, older, gap],
   )
 
   const opened = useCallback(() => {

@@ -851,6 +851,8 @@
     "addCount_one": "Add {{count}}",
     "addCount_other": "Add {{count}}",
     "loading": "Reading computers…",
+    "loadFailed": "Couldn’t read computers and projects.",
+    "noComputers": "No computers available",
     "removeNamed": "Remove {{name}}",
     "sshFrom": "Servers Kettu holds on {{home}}",
     "access": {
@@ -896,6 +898,8 @@
     "footNote": "Add entries and webhooks in its Settings › Triggers & Collab once it is created",
     "cancel": "Cancel",
     "create": "Create",
+    "createdToast": "Created “{{name}}”",
+    "openCreated": "Open",
     "missingName": "Give it a name first",
     "badHandle": "A handle uses lowercase letters, digits, - and _",
     "noAgent": "No agent on this computer can run a Bot",
@@ -1156,6 +1160,7 @@
     "homeOffline": "It is offline now.",
     "sentenceSep": " ",
     "moveHomeNone": "No other computer is online",
+    "targetsLoadFailed": "Couldn’t load computers for moving.",
     "notify": "Notifications",
     "notifyKinds": {
       "waiting": "When it waits for you",

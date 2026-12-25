@@ -96,7 +96,7 @@ export function WebNotificationsNote() {
   const push = pushProblem()
   // Safari on iPhone and iPad has no notifications in a tab at all, which is no matter of https.
   const problem = push === 'home-screen' ? null : notificationsProblem(browserNotifications())
-  const chrome = browserDevice(navigator.userAgent).browser === 'Chrome'
+  const chrome = browserDevice(navigator.userAgent, navigator.maxTouchPoints).browser === 'Chrome'
   return (
     <>
       {problem && <GroupNote>{t(`notifications.${problem}`)}</GroupNote>}

@@ -96,6 +96,7 @@
     "simulatorNotStarted": "模拟器的画面还没有启动",
     "simulatorStopped": "模拟器的画面已停止（退出：{{code}}）",
     "screenshotFailed": "截图失败（{{status}}）",
+    "deviceStreamSlow": "手机画面一直没有启动。请解锁手机、重新插拔数据线后再试。",
     "deviceStreamStopped": "设备的画面已停止（退出：{{code}}）",
     "ddiProbeFailed": "无法准备开发者磁盘映像：{{reason}}",
     "ddiProbeTimedOut": "准备开发者磁盘映像超时",

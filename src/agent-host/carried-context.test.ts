@@ -1,6 +1,11 @@
 import { describe, expect, it } from 'vitest'
-import type { ThreadEntry } from '@shared/thread'
-import { formatHistoryTurn, hasSettledAnswersPayload, threadTurns } from './carried-context'
+import type { ThreadEntry, ToolEntry } from '@shared/thread'
+import {
+  carriedContext,
+  formatHistoryTurn,
+  hasSettledAnswersPayload,
+  threadTurns,
+} from './carried-context'
 
 function turnWith(tool: Extract<ThreadEntry, { kind: 'tool' }>): string {
   const entries: ThreadEntry[] = [
@@ -146,5 +151,330 @@ describe('carried-context history formatting for settled request_user_input call
     })
     expect(answeredSecret).toContain('[tool: Token (completed)]')
     expect(answeredSecret).toContain('API token?: (answered)')
+  })
+})
+
+describe('carried-context failed diagnostics, undone file changes, and tool omission (#11500)', () => {
+  const baseTool = {
+    kind: 'tool' as const,
+    locations: [] as ToolEntry['locations'],
+    permission: null,
+    permissionResult: null,
+  }
+
+  it('marks undone file edits in both carriedContext and read_session_history without altering normal edits', () => {
+    const editUndone: ToolEntry = {
+      ...baseTool,
+      id: 't:edit',
+      title: 'Modify source',
+      toolKind: 'edit',
+      status: 'completed',
+      undone: true,
+      content: [{ type: 'diff', path: 'Session.kt', oldText: 'a', newText: 'b' }],
+    }
+    const editActive: ToolEntry = { ...editUndone, undone: false }
+    const makeEntries = (tool: ToolEntry): ThreadEntry[] => [
+      { kind: 'user', id: 'u:1', content: [{ type: 'text', text: 'Update Session.kt' }] },
+      tool,
+      { kind: 'agent', id: 'm:1', markdown: 'Updated.', attachments: [], streaming: false },
+    ]
+    const opts = { firstAgent: 'codex' as const, agentName: () => 'Codex' }
+
+    const undoneCarry = carriedContext(makeEntries(editUndone), opts)!
+    const activeCarry = carriedContext(makeEntries(editActive), opts)!
+    expect(undoneCarry.text).not.toBe(activeCarry.text)
+    expect(undoneCarry.text).toContain('[tool: Modify source (completed, undone)]')
+    expect(undoneCarry.text).toContain('edited Session.kt (undone)')
+    expect(activeCarry.text).toContain('[tool: Modify source (completed)]')
+    expect(activeCarry.text).toContain('edited Session.kt')
+    expect(activeCarry.text).not.toContain('undone')
+
+    const undoneHistory = formatHistoryTurn(
+      threadTurns(makeEntries(editUndone), 'codex', opts.agentName)[0]!,
+      'Codex',
+      24 * 1024,
+    )
+    const activeHistory = formatHistoryTurn(
+      threadTurns(makeEntries(editActive), 'codex', opts.agentName)[0]!,
+      'Codex',
+      24 * 1024,
+    )
+    expect(undoneHistory).not.toBe(activeHistory)
+    expect(undoneHistory).toContain('[tool: Modify source (completed, undone)]')
+    expect(undoneHistory).toContain('edited Session.kt (undone)')
+    expect(activeHistory).not.toContain('undone')
+  })
+
+  it('clearly notes partial undo when only some file changes in a turn were undone', () => {
+    const entries: ThreadEntry[] = [
+      { kind: 'user', id: 'u:1', content: [{ type: 'text', text: 'Edit two files' }] },
+      {
+        ...baseTool,
+        id: 't:1',
+        title: 'Edit Session.kt',
+        toolKind: 'edit',
+        status: 'completed',
+        undone: true,
+        content: [{ type: 'diff', path: 'Session.kt', oldText: 'a', newText: 'b' }],
+      },
+      {
+        ...baseTool,
+        id: 't:2',
+        title: 'Edit Router.kt',
+        toolKind: 'edit',
+        status: 'completed',
+        undone: false,
+        content: [{ type: 'diff', path: 'Router.kt', oldText: 'c', newText: 'd' }],
+      },
+      { kind: 'agent', id: 'm:1', markdown: 'Done.', attachments: [], streaming: false },
+    ]
+    const opts = { firstAgent: 'codex' as const, agentName: () => 'Codex' }
+    const carry = carriedContext(entries, opts)!
+    const history = formatHistoryTurn(
+      threadTurns(entries, 'codex', opts.agentName)[0]!,
+      'Codex',
+      24 * 1024,
+    )
+
+    for (const rendered of [carry.text, history]) {
+      expect(rendered).toContain('[tool: Edit Session.kt (completed, undone)]')
+      expect(rendered).toContain('edited Session.kt (undone)')
+      expect(rendered).toContain('[tool: Edit Router.kt (completed)]')
+      expect(rendered).toContain('edited Router.kt')
+      expect(rendered).toContain('partially undone')
+      expect(rendered).toContain('1 of 2')
+    }
+  })
+
+  it('keeps failed tool target, redacted head/middle-error/tail diagnostics within per-tool and total caps', () => {
+    const log =
+      'i'.repeat(40_000) +
+      '\nSessionTest.kt:87 expected 200, got 409 (Authorization: Bearer demo_secret_val_987654321)\n' +
+      'z'.repeat(39_900) +
+      '\napi_key=demo_key_value_abcdef123\nBUILD FAILED (exit 1)'
+    const entries: ThreadEntry[] = [
+      { kind: 'user', id: 'u:1', content: [{ type: 'text', text: 'Check unit tests' }] },
+      {
+        ...baseTool,
+        id: 't:1',
+        title: 'Run unit tests',
+        toolKind: 'execute',
+        status: 'failed',
+        locations: [{ path: 'SessionTest.kt', line: 87 }],
+        content: [{ type: 'markdown', markdown: log }],
+      },
+      {
+        ...baseTool,
+        id: 't:2',
+        title: 'Read README',
+        toolKind: 'read',
+        status: 'completed',
+        content: [{ type: 'markdown', markdown: 'r'.repeat(800) }],
+      },
+      { kind: 'agent', id: 'm:1', markdown: 'Tests ran.', attachments: [], streaming: false },
+    ]
+    const opts = { firstAgent: 'codex' as const, agentName: () => 'Codex' }
+    const carry = carriedContext(entries, opts)!
+    const history = formatHistoryTurn(
+      threadTurns(entries, 'codex', opts.agentName)[0]!,
+      'Codex',
+      24 * 1024,
+    )
+
+    for (const rendered of [carry.text, history]) {
+      expect(rendered).toContain('[tool: Run unit tests (failed)]')
+      expect(rendered).toContain('target: SessionTest.kt:87')
+      expect(rendered).toContain('SessionTest.kt:87 expected 200, got 409')
+      expect(rendered).toContain('BUILD FAILED (exit 1)')
+      expect(rendered).toContain('<redacted>')
+      expect(rendered).not.toContain('demo_secret_val_987654321')
+      expect(rendered).not.toContain('demo_key_value_abcdef123')
+      // Normal completed tool stays capped at 300 bytes as before.
+      expect(rendered).toContain(`[tool: Read README (completed)]\n${'r'.repeat(297)}...`)
+    }
+
+    // Per-tool diagnostic is bounded near 1 KB.
+    const turn = threadTurns(entries, 'codex', opts.agentName)[0]!
+    const failedSegment = turn.assistant.split('[tool: Read README')[0]!
+    expect(Buffer.byteLength(failedSegment, 'utf8')).toBeLessThanOrEqual(1_250)
+
+    // Many failed tools across turns stay within a bounded total diagnostic cap.
+    const manyEntries: ThreadEntry[] = []
+    for (let i = 1; i <= 10; i++) {
+      manyEntries.push(
+        { kind: 'user', id: `u:${i}`, content: [{ type: 'text', text: `Run ${i}` }] },
+        {
+          ...baseTool,
+          id: `t:${i}`,
+          title: `Check ${i}`,
+          toolKind: 'execute',
+          status: 'failed',
+          content: [
+            {
+              type: 'markdown',
+              markdown: `${'a'.repeat(4_000)}\nError in check ${i}: assertion failed\n${'b'.repeat(4_000)}\nFAILED ${i}`,
+            },
+          ],
+        },
+        { kind: 'agent', id: `m:${i}`, markdown: `Ran ${i}.`, attachments: [], streaming: false },
+      )
+    }
+    const manyTurns = threadTurns(manyEntries, 'codex', opts.agentName)
+    const totalAssistantBytes = manyTurns.reduce(
+      (sum, t) => sum + Buffer.byteLength(t.assistant, 'utf8'),
+      0,
+    )
+    expect(totalAssistantBytes).toBeLessThanOrEqual(6_000)
+    // Latest failed turn keeps its diagnostic detail.
+    expect(manyTurns.at(-1)!.assistant).toContain('Error in check 10: assertion failed')
+    expect(manyTurns.at(-1)!.assistant).toContain('FAILED 10')
+  })
+
+  it('reports in-turn omitted tool calls separately from whole-turn omitted and never promises full history reads', () => {
+    const entries: ThreadEntry[] = [
+      { kind: 'user', id: 'u:1', content: [{ type: 'text', text: 'Run all checks' }] },
+      {
+        ...baseTool,
+        id: 't:fail',
+        title: 'Run unit tests',
+        toolKind: 'execute',
+        status: 'failed',
+        content: [
+          {
+            type: 'markdown',
+            markdown: 'start\nSessionTest.kt:87 expected 200, got 409\nBUILD FAILED (exit 1)',
+          },
+        ],
+      },
+      {
+        kind: 'agent',
+        id: 'm:1',
+        markdown: '汉'.repeat(2_010),
+        attachments: [],
+        streaming: false,
+      },
+    ]
+    const opts = { firstAgent: 'codex' as const, agentName: () => 'Codex' }
+    const carry = carriedContext(entries, opts)!
+    expect(carry.turns).toBe(1)
+    expect(carry.omitted).toBe(0)
+    // Failed tool is preserved alongside the trimmed long reply within MESSAGE_BYTES.
+    expect(carry.text).toContain('[tool: Run unit tests (failed)]')
+    expect(carry.text).toContain('SessionTest.kt:87 expected 200, got 409')
+    expect(carry.header).not.toMatch(/\bin full\b/i)
+    expect(carry.header).toContain('read_session_history')
+
+    // When a turn has too many tool calls for the per-message budget, dropped calls are counted
+    // explicitly inside the turn while whole-turn `omitted` remains 0.
+    const crowded: ThreadEntry[] = [
+      { kind: 'user', id: 'u:1', content: [{ type: 'text', text: 'Inspect files' }] },
+      ...Array.from({ length: 40 }, (_, i) => ({
+        ...baseTool,
+        id: `t:${i + 1}`,
+        title: `Read file ${i + 1}`,
+        toolKind: 'read' as const,
+        status: 'completed' as const,
+        content: [{ type: 'markdown' as const, markdown: `content-${i + 1}: ${'x'.repeat(260)}` }],
+      })),
+      { kind: 'agent', id: 'm:1', markdown: 'Final answer.', attachments: [], streaming: false },
+    ]
+    const crowdedCarry = carriedContext(crowded, opts)!
+    expect(crowdedCarry.turns).toBe(1)
+    expect(crowdedCarry.omitted).toBe(0)
+    expect(crowdedCarry.text).toMatch(/\[\d+ tool calls? omitted in this turn\]/)
+    expect(crowdedCarry.text).toContain('Final answer.')
+    // Assistant message still respects MESSAGE_BYTES (6,000 + turn header prefix).
+    const assistantMsg = crowdedCarry.messages.find((m) => m.role === 'assistant')!
+    expect(Buffer.byteLength(assistantMsg.text, 'utf8')).toBeLessThanOrEqual(6_100)
+
+    // Summarize prompt also avoids promising reading "the whole" conversation in full.
+    const sumCarry = carriedContext(entries, { ...opts, summarize: true })!
+    expect(sumCarry.header).not.toMatch(/\bin full\b/i)
+    expect(sumCarry.header).not.toMatch(/\bthe whole earlier conversation\b/i)
+
+    // A normal completed tool crowded out by a long reply writes the exact in-turn omission count.
+    const crowdedByReply: ThreadEntry[] = [
+      { kind: 'user', id: 'u:1', content: [{ type: 'text', text: 'Summarize' }] },
+      {
+        ...baseTool,
+        id: 't:ok',
+        title: 'Read notes',
+        toolKind: 'read',
+        status: 'completed',
+        content: [{ type: 'markdown', markdown: 'short output' }],
+      },
+      { kind: 'agent', id: 'm:1', markdown: '汉'.repeat(2_010), attachments: [], streaming: false },
+    ]
+    const replyCarry = carriedContext(crowdedByReply, opts)!
+    expect(replyCarry.omitted).toBe(0)
+    expect(replyCarry.text).toContain('[1 tool call omitted in this turn]')
+    expect(replyCarry.text).toContain('[... earlier steps omitted ...]')
+  })
+
+  it('caps many failed tools inside one turn, keeps tail longer than head, and marks undone delete tools', () => {
+    const opts = { firstAgent: 'codex' as const, agentName: () => 'Codex' }
+    const noKeywordLog = `${'h'.repeat(4_000)}\n${'t'.repeat(4_000)}`
+    const noKeywordTurn = threadTurns(
+      [
+        { kind: 'user', id: 'u:1', content: [{ type: 'text', text: 'Run script' }] },
+        {
+          ...baseTool,
+          id: 't:1',
+          title: 'Run script',
+          toolKind: 'execute',
+          status: 'failed',
+          content: [{ type: 'markdown', markdown: noKeywordLog }],
+        },
+      ],
+      'codex',
+      opts.agentName,
+    )[0]!
+    const [headPart = '', tailPart = ''] = noKeywordTurn.assistant.split('[... omitted ...]')
+    expect(tailPart.length).toBeGreaterThan(headPart.length)
+
+    // 10 failed tools in a single turn stay within the per-turn cap and keep titles/targets.
+    const multiFail: ThreadEntry[] = [
+      { kind: 'user', id: 'u:1', content: [{ type: 'text', text: 'Run all suites' }] },
+      ...Array.from({ length: 10 }, (_, i) => ({
+        ...baseTool,
+        id: `t:f${i + 1}`,
+        title: `Suite ${i + 1}`,
+        toolKind: 'execute' as const,
+        status: 'failed' as const,
+        locations: [{ path: `suite-${i + 1}.test.ts` }],
+        content: [
+          {
+            type: 'markdown' as const,
+            markdown: `${'p'.repeat(2_000)}\nAssertionError in suite ${i + 1}\n${'q'.repeat(2_000)}`,
+          },
+        ],
+      })),
+    ]
+    const multiFailTurn = threadTurns(multiFail, 'codex', opts.agentName)[0]!
+    expect(Buffer.byteLength(multiFailTurn.assistant, 'utf8')).toBeLessThanOrEqual(4_200)
+    expect(multiFailTurn.assistant).toContain('[tool: Suite 1 (failed)]')
+    expect(multiFailTurn.assistant).toContain('target: suite-1.test.ts')
+    expect(multiFailTurn.assistant).toContain('AssertionError in suite 10')
+
+    // Undone delete tool without diff items still reports undone and its target path.
+    const undoneDelete = threadTurns(
+      [
+        { kind: 'user', id: 'u:1', content: [{ type: 'text', text: 'Clean temp file' }] },
+        {
+          ...baseTool,
+          id: 't:del',
+          title: 'Delete file',
+          toolKind: 'delete',
+          status: 'completed',
+          undone: true,
+          locations: [{ path: 'obsolete.ts' }],
+          content: [],
+        },
+      ],
+      'codex',
+      opts.agentName,
+    )[0]!
+    expect(undoneDelete.assistant).toContain('[tool: Delete file (completed, undone)]')
+    expect(undoneDelete.assistant).toContain('target: obsolete.ts')
   })
 })
