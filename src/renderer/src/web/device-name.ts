@@ -10,8 +10,19 @@ export interface BrowserDevice {
   platform: string
 }
 
-export function browserDevice(userAgent: string): BrowserDevice {
-  const { system, platform } = systemInfoOf(userAgent)
+/** Whether a desktop Mac user agent belongs to iPadOS (distinguished only by touch points). */
+function isDesktopIPad(userAgent: string, maxTouchPoints = 0): boolean {
+  return /\bMacintosh\b/.test(userAgent) && maxTouchPoints > 1
+}
+
+/** Whether this browser runs on iPhone, iPad (including desktop-mode iPadOS) or iPod. */
+export function isAppleMobile(userAgent: string, maxTouchPoints = 0): boolean {
+  // iPadOS asks for desktop pages, so it tells itself apart only by its touch points.
+  return /\b(iPhone|iPad|iPod)\b/.test(userAgent) || isDesktopIPad(userAgent, maxTouchPoints)
+}
+
+export function browserDevice(userAgent: string, maxTouchPoints = 0): BrowserDevice {
+  const { system, platform } = systemInfoOf(userAgent, maxTouchPoints)
   return { browser: browserOf(userAgent), system, platform }
 }
 
@@ -29,9 +40,11 @@ function browserOf(agent: string): string {
   return 'Browser'
 }
 
-function systemInfoOf(agent: string): { system: string; platform: string } {
+function systemInfoOf(agent: string, maxTouchPoints = 0): { system: string; platform: string } {
   if (/\biPhone\b/.test(agent)) return { system: 'iPhone', platform: 'iOS' }
-  if (/\biPad\b/.test(agent)) return { system: 'iPad', platform: 'iPadOS' }
+  if (/\biPad\b/.test(agent) || isDesktopIPad(agent, maxTouchPoints)) {
+    return { system: 'iPad', platform: 'iPadOS' }
+  }
   if (/\biPod\b/.test(agent)) return { system: 'iPod', platform: 'iOS' }
   if (/\bAndroid\b/.test(agent)) return { system: 'Android', platform: 'Android' }
   if (/\bMac OS X\b|\bMacintosh\b/.test(agent)) return { system: 'Mac', platform: 'macOS' }
