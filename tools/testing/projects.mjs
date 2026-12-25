@@ -149,6 +149,7 @@ export const ISOLATED_UNIT_TESTS = [
   'src/main/onboarding-network.test.ts',
   'src/main/open-file.test.ts',
   'src/main/page-recovery.test.ts',
+  'src/main/quit.test.ts',
   'src/main/remote-host.test.ts',
   'src/main/remote-update-flow.test.ts',
   'src/main/renderer.test.ts',

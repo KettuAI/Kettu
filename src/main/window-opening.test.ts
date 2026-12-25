@@ -34,6 +34,44 @@ describe('openingSteps', () => {
       'minimize',
     ])
   })
+
+  it('restores fullScreen after showing on macOS and skips it when minimized', () => {
+    expect(
+      openingSteps('darwin', {
+        maximized: false,
+        fullScreen: true,
+        minimized: false,
+        focus: false,
+      }),
+    ).toEqual(['place', 'show', 'place', 'fullScreen'])
+
+    expect(
+      openingSteps('darwin', {
+        maximized: true,
+        fullScreen: true,
+        minimized: false,
+        focus: true,
+      }),
+    ).toEqual(['place', 'show', 'place', 'fullScreen', 'focus'])
+
+    expect(
+      openingSteps('win32', {
+        maximized: false,
+        fullScreen: true,
+        minimized: false,
+        focus: false,
+      }),
+    ).toEqual(['place', 'show', 'fullScreen'])
+
+    expect(
+      openingSteps('darwin', {
+        maximized: false,
+        fullScreen: true,
+        minimized: true,
+        focus: false,
+      }),
+    ).toEqual(['place', 'show', 'place', 'minimize'])
+  })
 })
 
 describe('WindowOpening', () => {
