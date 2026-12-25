@@ -2274,6 +2274,7 @@ describe('agent terminal reuse, caps, idle control release, shell caching and de
     expect((await manager.list()).find((t) => t.id === firstId)?.control).toEqual({ kind: 'idle' })
     manager.input(firstId, 'x')
     expect(ptys[0]!.written.at(-1)).toBe('x')
+    manager.input(firstId, '\x03')
 
     // 未传 terminalId 且无名称冲突时，自动复用同目录空闲 Agent 终端而非新建 Shell。
     const second = await manager.agentCall({
@@ -3393,7 +3394,12 @@ describe('terminal attach dimensions and pending flush', () => {
     ptys[0]!.emit('second-\x1b[6n')
 
     const snapshot = manager.attach('win:1', id)
-    expect(snapshot).toEqual({ replay: 'first-second-\x1b[6n', cols: 80, rows: 24 })
+    expect(snapshot).toEqual({
+      replay: 'first-second-\x1b[6n',
+      cols: 80,
+      rows: 24,
+      replayed: true,
+    })
     // `win:1` must not also receive `second-` via `terminal.data`, while `win:2` still does.
     expect(delivered).toEqual([{ id, data: 'second-\x1b[6n', ports: ['win:2'] }])
     // Frontends are subscribed, so terminal-host must not synthesize a headless DSR reply.
@@ -3404,6 +3410,205 @@ describe('terminal attach dimensions and pending flush', () => {
     await vi.advanceTimersByTimeAsync(TERMINAL_FLOW.batchMs + 1)
     ptys[0]!.emit('third')
     expect(delivered).toEqual([{ id, data: 'third', ports: ['win:1', 'win:2'] }])
+    await manager.dispose()
+  })
+
+  it('reports replayed only after a client attached or headless DSR replied', async () => {
+    const ptys: FakePty[] = []
+    const projects = new ProjectRegistry('darwin', async (p) => p)
+    projects.set(['/work/app'])
+    const manager = new TerminalManager({
+      platform: 'darwin',
+      appVersion: '0.0.0',
+      env: { SHELL: '/bin/zsh' },
+      projects,
+      findOnPath: async () => null,
+      loadPty: async () => () => {
+        const pty = new FakePty()
+        ptys.push(pty)
+        return pty
+      },
+      sink: {
+        data: () => undefined,
+        replay: () => undefined,
+        info: () => undefined,
+        removed: () => undefined,
+      },
+    })
+
+    const { id } = await manager.create('win:1', {
+      projectPath: '/work/app',
+      cols: 80,
+      rows: 24,
+    })
+    ptys[0]!.emit('\x1b[c% ')
+    const first = manager.attach('win:1', id)
+    expect(first.replayed).toBe(false)
+
+    // Reattaching after detach (e.g. off-screen eviction or reload) marks the history as replayed.
+    manager.detachTerminal('win:1', id)
+    const second = manager.attach('win:1', id)
+    expect(second.replayed).toBe(true)
+
+    // Headless agent terminal whose DSR query was already answered by the host reports replayed on first attach.
+    const headlessId = terminalOf(
+      await manager.agentCall({
+        kind: 'run',
+        sessionId: 's1',
+        agentId: 'claude-code',
+        folder: '/work/app',
+        command: 'gh auth login',
+      }),
+    )
+    ptys[1]!.emit('\x1b[6n')
+    await vi.advanceTimersByTimeAsync(TERMINAL_FLOW.batchMs + 1)
+    expect(ptys[1]!.written).toContain('\x1b[1;1R')
+    const headlessAttach = manager.attach('win:1', headlessId)
+    expect(headlessAttach.replayed).toBe(true)
+    await manager.dispose()
+  })
+})
+
+describe('unsubmitted user input guards on terminal_run', () => {
+  beforeEach(() => vi.useFakeTimers())
+  afterEach(() => vi.useRealTimers())
+
+  async function idleAgentTerminal() {
+    const { manager, ptys } = host(() => ({ echo: true, icanon: true }))
+    const id = terminalOf(await manager.agentCall(RUN))
+    const pty = ptys[0]!
+    pty.emit('\x1b[?2004h% ')
+    await vi.advanceTimersByTimeAsync(500)
+    pty.process = 'node'
+    pty.emit('building\r\n')
+    await vi.advanceTimersByTimeAsync(1_000)
+    pty.process = 'zsh'
+    pty.emit('done\r\n% ')
+    await vi.advanceTimersByTimeAsync(5_000)
+    manager.turnEnded('s1')
+    return { manager, ptys, pty, id }
+  }
+
+  it('opens a new terminal instead of reusing one with unsubmitted user typing', async () => {
+    const { manager, ptys, pty, id } = await idleAgentTerminal()
+    manager.input(id, 'rm -rf dist')
+    pty.emit('rm -rf dist')
+    await vi.advanceTimersByTimeAsync(5_000)
+
+    const answer = await manager.agentCall({ ...RUN, command: 'pnpm test' })
+    expect(answer).toMatchObject({ result: { kind: 'terminal' } })
+    expect(ptys).toHaveLength(2)
+    expect(terminalOf(answer)).not.toBe(id)
+    expect(pty.written.at(-1)).toBe('rm -rf dist')
+    await manager.dispose()
+  })
+
+  it('refuses explicit terminalId reuse with unsubmitted user input without clearing the line', async () => {
+    const { manager, ptys, pty, id } = await idleAgentTerminal()
+    manager.input(id, 'rm -rf dist')
+    pty.emit('rm -rf dist')
+
+    const answer = await manager.agentCall({ ...RUN, command: 'pnpm test', terminalId: id })
+    expect(answer).toMatchObject({ error: { code: 'failed' } })
+    if ('error' in answer) {
+      expect(answer.error.message).toMatch(/unsubmitted/i)
+    }
+    expect(ptys).toHaveLength(1)
+    expect(pty.written.at(-1)).toBe('rm -rf dist')
+    await manager.dispose()
+  })
+
+  it('keeps unsubmitted paste, continuation lines, and allowed user terminals safe while allowing clean reuse', async () => {
+    const { manager, ptys, pty, id } = await idleAgentTerminal()
+
+    // Terminal focus/query reports must not block auto-reuse.
+    manager.input(id, '\x1b[I\x1b[?2004;2$y\x1b[O')
+    const okReuse = await manager.agentCall({ ...RUN, command: 'echo clean' })
+    expect(okReuse).toMatchObject({
+      result: { kind: 'terminal', terminal: { id }, reused: true },
+    })
+    pty.process = 'node'
+    pty.emit('clean\r\n')
+    await vi.advanceTimersByTimeAsync(200)
+    pty.process = 'zsh'
+    pty.emit('% ')
+    await vi.advanceTimersByTimeAsync(2_000)
+    manager.turnEnded('s1')
+
+    // Multi-line bracketed paste containing CR sits unsubmitted on the shell line.
+    manager.input(id, '\x1b[200~rm -rf /tmp/x\recho hi\x1b[201~')
+    const afterPaste = await manager.agentCall({ ...RUN, command: 'pnpm test' })
+    expect(afterPaste).toMatchObject({ result: { kind: 'terminal' } })
+    expect(terminalOf(afterPaste)).not.toBe(id)
+    expect(ptys).toHaveLength(2)
+
+    // Explicit terminalId on an allowed user terminal with unsubmitted typing refuses without writing.
+    const user = await manager.create('win:1', {
+      projectPath: '/work/app',
+      sessionId: 's1',
+      cols: 80,
+      rows: 24,
+    })
+    const userPty = ptys.at(-1)!
+    await manager.agentCall({ kind: 'allow', sessionId: 's1', terminalId: user.id, allowed: true })
+    manager.input(user.id, 'sudo \\\r')
+    const refusedUser = await manager.agentCall({
+      ...RUN,
+      command: 'whoami',
+      terminalId: user.id,
+    })
+    expect(refusedUser).toMatchObject({ error: { code: 'failed' } })
+    expect(userPty.written).toEqual(['sudo \\\r'])
+
+    // Takeover + unsubmitted typing + handBack while terminal_run waits still refuses to append.
+    const thirdId = terminalOf(afterPaste)
+    const thirdPty = ptys[1]!
+    thirdPty.emit('\x1b[?2004h% ')
+    await vi.advanceTimersByTimeAsync(500)
+    thirdPty.process = 'node'
+    thirdPty.emit('ok\r\n')
+    await vi.advanceTimersByTimeAsync(500)
+    thirdPty.process = 'zsh'
+    thirdPty.emit('% ')
+    await vi.advanceTimersByTimeAsync(500)
+    // Start a run that keeps turn control, let user take over, type without Enter, and hand back.
+    await manager.agentCall({ ...RUN, command: 'true', terminalId: thirdId })
+    thirdPty.process = 'zsh'
+    thirdPty.emit('% ')
+    await vi.advanceTimersByTimeAsync(200)
+    expect(manager.takeOver(thirdId)).toBe(true)
+    const waiting = manager.agentCall({ ...RUN, command: 'pnpm lint', terminalId: thirdId })
+    manager.input(thirdId, 'rm -rf ')
+    expect(manager.handBack(thirdId)).toBe(true)
+    const afterHandBack = await waiting
+    expect(afterHandBack).toMatchObject({ error: { code: 'failed' } })
+    expect(thirdPty.written.at(-1)).toBe('rm -rf ')
+
+    // Agent terminal_input with enter: false leaves unsubmitted text that blocks terminal_run.
+    const cleanUser = await manager.create('win:1', {
+      projectPath: '/work/app',
+      sessionId: 's1',
+      cols: 80,
+      rows: 24,
+      command: { text: 'git reset --hard', run: false },
+    })
+    const prefilledPty = ptys.at(-1)!
+    prefilledPty.emit('\x1b[?2004h% ')
+    await vi.advanceTimersByTimeAsync(500)
+    await manager.agentCall({
+      kind: 'allow',
+      sessionId: 's1',
+      terminalId: cleanUser.id,
+      allowed: true,
+    })
+    const refusedPrefilled = await manager.agentCall({
+      ...RUN,
+      command: 'git status',
+      terminalId: cleanUser.id,
+    })
+    expect(refusedPrefilled).toMatchObject({ error: { code: 'failed' } })
+    expect(prefilledPty.written).toEqual(['git reset --hard'])
+
     await manager.dispose()
   })
 })
