@@ -4814,11 +4814,16 @@ export interface SlotRunRequest {
   artifact?: { id: string; title: string; type: ArtifactKind }
   /** For `browser.action`: always an http or https address, without a name or password in it. */
   page?: { url: string; title: string }
-  /** For a project's menu. */
+  /**
+   * For a project's menu; and from Kettu 0.1.109 for `composer.action` and the composer's menu in
+   * New session when a project is chosen and the plugin has `workspace.read` or
+   * `sessions.summary`. May be missing (when no project is chosen, in an open session, or without
+   * those permissions), so check before using it.
+   */
   project?: {
     projectKey: string
     projectName: string | null
-    /** With `projects.paths`. */
+    /** Only with `projects.paths`. */
     projectPath?: string
   }
   /** For an item or a result: the `id` the script gave it; left out for an item without one. */

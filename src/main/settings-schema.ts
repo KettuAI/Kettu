@@ -36,6 +36,7 @@ import {
   resolveExternalMcpSettings,
   type ExternalMcpSettings,
 } from '@shared/external-mcp'
+import { IN_APP_TOAST_DURATIONS } from '@shared/attention-toast'
 import { AUTOFIX_FAILURES_MAX, AUTOFIX_FAILURES_MIN } from '@shared/autofix'
 import { BROWSER_ENGINE_MODES, BROWSER_IDLE_DETACH_MODES } from '@shared/browser'
 import { PROJECT_SORT_MODES } from '@shared/project-sort'
@@ -152,7 +153,13 @@ import {
   normalizeBrowserProxy,
   normalizeProxy,
 } from './settings-proxy-schema'
-import { isComputerApp, isStopShortcut } from '@shared/computer-use'
+import {
+  isComputerApp,
+  isStopShortcut,
+  normalizeComputerAppId,
+  sameComputerAppId,
+  type ComputerApp,
+} from '@shared/computer-use'
 import { REMOTE_DESKTOP_QUALITIES } from '@shared/remote-desktop'
 import { sanitizeHostWorkspaces, validateHostWorkspaces } from '@shared/host-workspaces'
 import {
@@ -551,12 +558,32 @@ const isComputerApps: Check = (value, path) => {
   }
   const ids = new Set<string>()
   for (const app of value) {
-    if (!isComputerApp(app) || Object.keys(app).length !== 2 || ids.has(app.id)) {
+    if (!isComputerApp(app) || Object.keys(app).length !== 2) {
       return `"${path}" must list apps as { id, name }, each id once`
     }
-    ids.add(app.id)
+    const key = normalizeComputerAppId(app.id)
+    if (!key || ids.has(key)) {
+      return `"${path}" must list apps as { id, name }, each id once`
+    }
+    ids.add(key)
   }
   return null
+}
+
+/** Reads stored Computer use app entries leniently: drops malformed rows and merges case-only duplicates. */
+function readComputerApps(value: unknown): ComputerApp[] {
+  if (!Array.isArray(value)) return []
+  const out: ComputerApp[] = []
+  const seen = new Set<string>()
+  for (const entry of value) {
+    if (!isComputerApp(entry)) continue
+    const id = normalizeComputerAppId(entry.id)
+    if (!id || seen.has(id)) continue
+    seen.add(id)
+    out.push({ id, name: entry.name.trim() || id })
+    if (out.length >= MAX_ALLOWED_APPS) break
+  }
+  return out
 }
 
 const isLinkSites: Check = (value, path) => {
@@ -757,6 +784,9 @@ const LENIENT_FIELDS: Partial<Record<FieldSection, Record<string, (value: unknow
     indicators: readUsageIndicators,
     disabledLogAgents: readDisabledLogAgents,
     customLogPaths: readCustomLogPaths,
+  },
+  computerUse: {
+    blockedApps: readComputerApps,
   },
 }
 
@@ -1011,6 +1041,7 @@ const SECTION_FIELDS = {
     sound: isBoolean,
     soundTiming: oneOf(...NOTIFICATION_SOUND_TIMINGS),
     sounds: isNotificationSoundMap,
+    toastDuration: oneOf(...IN_APP_TOAST_DURATIONS),
     badge: isBoolean,
     island: isBoolean,
     islandStyle: oneOf(...ISLAND_STYLES),
@@ -1082,6 +1113,7 @@ const SECTION_FIELDS = {
     enabled: isBoolean,
     allowRemoteAgentAutomation: isBoolean,
     allowedApps: isComputerApps,
+    blockedApps: isComputerApps,
     pauseOnUse: isBoolean,
     stopShortcut: isStopShortcutValue,
   },
@@ -2779,6 +2811,15 @@ export function mergeSettings(
   if (normalizedZoom !== null && normalizedZoom !== next.appearance.zoom) {
     edit('appearance').zoom = normalizedZoom
   }
+  if (patch.computerUse !== undefined) {
+    const cu = edit('computerUse')
+    if (cu.blockedApps.length > 0 && cu.allowedApps.length > 0) {
+      const blockedIds = new Set(cu.blockedApps.map((app) => normalizeComputerAppId(app.id)))
+      cu.allowedApps = cu.allowedApps.filter(
+        (app) => !blockedIds.has(normalizeComputerAppId(app.id)),
+      )
+    }
+  }
   if (patch.shortcuts?.overrides !== undefined) {
     edit('shortcuts').overrides = sanitizeShortcutOverrides(patch.shortcuts.overrides)
   }
@@ -3412,6 +3453,14 @@ export function parseSettingsFile(raw: unknown): LoadedSettings {
   const normalizedZoom = normalizeZoom(settings.appearance.zoom)
   if (normalizedZoom !== null) settings.appearance.zoom = normalizedZoom
   settings.notifications.sounds = normalizeNotificationSounds(settings.notifications.sounds)
+  if (settings.computerUse.blockedApps.length > 0 && settings.computerUse.allowedApps.length > 0) {
+    const blockedIds = new Set(
+      settings.computerUse.blockedApps.map((app) => normalizeComputerAppId(app.id)),
+    )
+    settings.computerUse.allowedApps = settings.computerUse.allowedApps.filter(
+      (app) => !blockedIds.has(normalizeComputerAppId(app.id)),
+    )
+  }
   if (raw.agents !== undefined) {
     if (!isRecord(raw.agents)) problems.push('"agents" must be an object')
     else {
@@ -4097,8 +4146,14 @@ export function hostSettings(
 /** Always allows an app that a session's card allowed, once, keeping the list's order. */
 export function withAllowedComputerApp(current: SettingsFile, app: unknown): SettingsFile {
   if (!isComputerApp(app)) throw new SettingsError('An allowed app needs an id and a name')
+  if (current.computerUse.blockedApps.some((blocked) => sameComputerAppId(blocked.id, app.id))) {
+    return current
+  }
   const allowed = current.computerUse.allowedApps
-  if (allowed.some((known) => known.id === app.id) || allowed.length >= MAX_ALLOWED_APPS) {
+  if (
+    allowed.some((known) => sameComputerAppId(known.id, app.id)) ||
+    allowed.length >= MAX_ALLOWED_APPS
+  ) {
     return current
   }
   const next = structuredClone(current)

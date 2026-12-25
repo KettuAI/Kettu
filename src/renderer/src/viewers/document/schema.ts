@@ -614,7 +614,7 @@ function renderMathErrorSource(target: HTMLElement, latex: string, error: TexErr
 // 对齐对话区的行内数学公式识别能力：支持 Pandoc 规则单 `$...$`、`\(...\)`、行内 `\[...\]` 与行内 `$$...$$`。
 const InlineMaths = InlineMath.extend({
   extendNodeSchema(extension) {
-    return extension.name === this.name
+    return extension.name === InlineMath.name
       ? { leafText: (node: PMNode) => formulaSource(String(node.attrs.latex ?? ''), false) }
       : {}
   },
@@ -664,7 +664,7 @@ const InlineMaths = InlineMath.extend({
 // 扩展块级数学公式：支持 0–3 空格缩进、内部 `\$`、多行 display 环境及 `\[...\]` 语法。
 const BlockMaths = BlockMath.extend({
   extendNodeSchema(extension) {
-    return extension.name === this.name
+    return extension.name === BlockMath.name
       ? { leafText: (node: PMNode) => formulaSource(String(node.attrs.latex ?? ''), true) }
       : {}
   },

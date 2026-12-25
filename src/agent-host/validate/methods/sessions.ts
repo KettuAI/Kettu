@@ -1321,7 +1321,13 @@ export function sessionsValidators(
       if (typeof value === 'string' && (value.length === 0 || value.length > TEXT_CHARS)) {
         throw invalidParams(`value must be 1 to ${TEXT_CHARS} characters`)
       }
-      return { sessionId: sessionId(o), optionId: string(o, 'optionId', ID_CHARS), value }
+      const remember = optionalFlag(o, 'remember')
+      return {
+        sessionId: sessionId(o),
+        optionId: string(o, 'optionId', ID_CHARS),
+        value,
+        ...(remember !== undefined ? { remember } : {}),
+      }
     },
     'sessions.refreshModels': session,
     'sessions.applyMcp': session,

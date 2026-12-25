@@ -6163,7 +6163,7 @@ describe('AgentManager officialDisabled limit clearing (#6702)', () => {
     )
 
     // 3. Backend rejecting a turn revokes extraUsage and bumps observedAt.
-    agents.noteCodexLimitRejected('codex', baseNow + 15_000)
+    agents.noteLimitRejected('codex', baseNow + 15_000)
     const afterReject = agents.status('codex').limits.find((l) => l.window === 'seven_day')
     expect(afterReject?.extraUsage).toBeUndefined()
     expect(afterReject?.observedAt).toBe(baseNow + 15_000)
@@ -6262,7 +6262,7 @@ describe('AgentManager officialDisabled limit clearing (#6702)', () => {
     expect(covered()).toEqual(['other_models'])
 
     // Money left covers both; a spent team pool stops a member whose own limit is not reached.
-    agents.noteCursorLimitRejected('cursor', start + 3000)
+    agents.noteLimitRejected('cursor', start + 3000)
     expect(covered()).toEqual([])
     read(start + 4000, {
       individualLimit: 5000,
@@ -6276,7 +6276,7 @@ describe('AgentManager officialDisabled limit clearing (#6702)', () => {
     expect(covered()).toEqual(['auto', 'other_models'])
 
     // After a refusal the same money left proves nothing; more of it does.
-    agents.noteCursorLimitRejected('cursor', start + 7000)
+    agents.noteLimitRejected('cursor', start + 7000)
     read(start + 8000, { individualLimit: 5000, individualRemaining: 900 })
     expect(covered()).toEqual([])
     read(start + 9000, { individualLimit: 9000, individualRemaining: 4900 })

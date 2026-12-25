@@ -14,6 +14,7 @@ import type { RowDef, SectionDef } from './model'
 import {
   NotificationPreview,
   NotificationSwitch,
+  NotificationToastDuration,
   WebNotificationsNote,
 } from './notification-controls'
 import { PromptCacheDropNotice, PromptCacheExpiryNotice } from './conversation-controls'
@@ -133,6 +134,12 @@ export function useNotificationsSection(): SectionDef {
       render: () => (
         <PromptCacheExpiryNotice label={t('conversation.promptCacheExpiryNotice.name')} />
       ),
+    },
+    {
+      id: 'toast-duration',
+      setting: 'notifications.toast-duration',
+      group: how,
+      render: () => <NotificationToastDuration label={t('notifications.toastDuration.name')} />,
     },
     {
       id: 'sound',

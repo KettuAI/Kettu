@@ -12,6 +12,7 @@ import { createPortal } from 'react-dom'
 import { Alert02Icon } from '@hugeicons/core-free-icons'
 import { HugeiconsIcon, type IconSvgElement } from '@hugeicons/react'
 import { useTranslation } from 'react-i18next'
+import { DEFAULT_EVENT_TOAST_DURATION_MS } from '@shared/attention-toast'
 import {
   Toaster as AffectToaster,
   toast as affectToast,
@@ -285,8 +286,13 @@ export function progressToast(title: string) {
  */
 export function eventToast(
   content: { title: string; description?: string; warning?: boolean },
-  action: { label: string; onClick: () => void },
-  options: { id?: ToastId; onClose?: () => void } = {},
+  action: ToastActionSpec,
+  options: {
+    id?: ToastId
+    duration?: number
+    secondaryAction?: ToastActionSpec
+    onClose?: () => void
+  } = {},
 ): ToastId {
   const id = affectToast(content.title, {
     ...(options.id !== undefined && { id: options.id }),
@@ -301,7 +307,8 @@ export function eventToast(
     ) : undefined,
     tone: content.warning ? 'warning' : undefined,
     action: actionOf(action),
-    duration: 6000,
+    secondaryAction: options.secondaryAction ? actionOf(options.secondaryAction) : undefined,
+    duration: options.duration ?? DEFAULT_EVENT_TOAST_DURATION_MS,
     onDismiss: (closed) => {
       onDismiss(closed)
       options.onClose?.()

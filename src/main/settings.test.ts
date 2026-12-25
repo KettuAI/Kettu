@@ -3394,6 +3394,7 @@ describe('host computerUse setting exposure to paired devices', () => {
     enabled.computerUse = {
       enabled: true,
       allowedApps: [{ id: 'com.apple.Safari', name: 'Safari' }],
+      blockedApps: [{ id: 'com.example.bank', name: 'Bank' }],
       pauseOnUse: false,
       stopShortcut: 'Control+Alt+Command+K',
       allowRemoteAgentAutomation: true,
@@ -3415,7 +3416,7 @@ describe('host computerUse setting exposure to paired devices', () => {
     delete olderPart.computerUse
     expect(withHostSettings(enabled, olderPart).computerUse).toEqual(DEFAULT_SETTINGS.computerUse)
 
-    // Malformed entries from a partial payload are sanitized safely.
+    // Malformed entries from a partial payload (including an older host omitting blockedApps) are sanitized safely.
     const partialPart = structuredClone(offPart)
     partialPart.computerUse = {
       enabled: true,
@@ -3426,10 +3427,11 @@ describe('host computerUse setting exposure to paired devices', () => {
       pauseOnUse: 'yes' as unknown as boolean,
       stopShortcut: 'not-a-shortcut',
       allowRemoteAgentAutomation: 'true' as unknown as boolean,
-    }
+    } as unknown as typeof partialPart.computerUse
     expect(withHostSettings(disabled, partialPart).computerUse).toEqual({
       enabled: true,
       allowedApps: [{ id: 'com.apple.Finder', name: 'Finder' }],
+      blockedApps: [],
       pauseOnUse: DEFAULT_SETTINGS.computerUse.pauseOnUse,
       stopShortcut: DEFAULT_SETTINGS.computerUse.stopShortcut,
       allowRemoteAgentAutomation: false,
@@ -3442,6 +3444,7 @@ describe('host computerUse setting exposure to paired devices', () => {
     })
     expect(readOnlyHostKeys({ computerUse: { enabled: true } })).toEqual([])
     expect(readOnlyHostKeys({ computerUse: { allowedApps: [] } })).toEqual([])
+    expect(readOnlyHostKeys({ computerUse: { blockedApps: [] } })).toEqual([])
     expect(readOnlyHostKeys({ computerUse: {} })).toEqual([])
     expect(readOnlyHostKeys({ computerUse: { allowRemoteAgentAutomation: true } })).toEqual([
       'computerUse.allowRemoteAgentAutomation',
@@ -3466,6 +3469,105 @@ describe('host computerUse setting exposure to paired devices', () => {
     const remoteAgentEntry = CATALOG['computer-use.allow-remote-agent-automation']
     expect(remoteAgentEntry.kind).toBe('info')
     expect(remoteAgentEntry.patch).toBeUndefined()
+  })
+
+  it('defaults missing computerUse.blockedApps on old settings files, strips blocked apps from allowedApps, and prevents re-allowing blocked apps', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'kettu-settings-blocked-apps-'))
+    try {
+      // Old settings.json without blockedApps loads cleanly with blockedApps: [].
+      await writeFile(
+        join(dir, 'settings.json'),
+        JSON.stringify({
+          version: 1,
+          computerUse: {
+            enabled: true,
+            allowedApps: [
+              { id: 'com.apple.TextEdit', name: 'TextEdit' },
+              { id: 'com.apple.notes', name: 'Notes' },
+            ],
+            pauseOnUse: true,
+            stopShortcut: '',
+          },
+        }),
+      )
+      const store = await SettingsStore.load(dir)
+      expect(store.get().computerUse.blockedApps).toEqual([])
+      expect(store.get().computerUse.allowedApps).toEqual([
+        { id: 'com.apple.TextEdit', name: 'TextEdit' },
+        { id: 'com.apple.notes', name: 'Notes' },
+      ])
+
+      // Adding an app to blockedApps removes it from allowedApps (case-insensitively by id).
+      store.update({
+        computerUse: {
+          blockedApps: [{ id: 'com.apple.textedit', name: 'TextEdit' }],
+        },
+      })
+      expect(store.get().computerUse.blockedApps).toEqual([
+        { id: 'com.apple.textedit', name: 'TextEdit' },
+      ])
+      expect(store.get().computerUse.allowedApps).toEqual([
+        { id: 'com.apple.notes', name: 'Notes' },
+      ])
+
+      // Always-allowing a blocked app via session card is a no-op and never puts it back into allowedApps.
+      store.allowComputerApp({ id: 'Com.Apple.TextEdit', name: 'TextEdit' })
+      expect(store.get().computerUse.allowedApps).toEqual([
+        { id: 'com.apple.notes', name: 'Notes' },
+      ])
+
+      // Patching allowedApps with a blocked app strips the blocked app so blockedApps always wins.
+      store.update({
+        computerUse: {
+          allowedApps: [
+            { id: 'com.apple.textedit', name: 'TextEdit' },
+            { id: 'com.apple.notes', name: 'Notes' },
+          ],
+        },
+      })
+      expect(store.get().computerUse.allowedApps).toEqual([
+        { id: 'com.apple.notes', name: 'Notes' },
+      ])
+    } finally {
+      await rm(dir, { recursive: true, force: true })
+    }
+  })
+
+  it('keeps valid computerUse.blockedApps entries and merges case-only duplicates when settings.json contains corrupt entries', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'kettu-settings-blocked-lenient-'))
+    try {
+      await writeFile(
+        join(dir, 'settings.json'),
+        JSON.stringify({
+          version: 1,
+          computerUse: {
+            enabled: true,
+            allowedApps: [
+              { id: 'Com.Example.Bank', name: 'Acme Bank' },
+              { id: 'com.example.notes', name: 'Mock Notes' },
+            ],
+            blockedApps: [
+              { id: 123, name: 'Corrupt Entry' },
+              { id: 'Com.Example.Bank', name: 'Acme Bank', extraField: 'ignored' },
+              { id: 'com.example.bank', name: 'Acme Bank Duplicate' },
+              { id: 'com.example.vault', name: 'Acme Vault' },
+            ],
+            pauseOnUse: true,
+            stopShortcut: '',
+          },
+        }),
+      )
+      const store = await SettingsStore.load(dir)
+      expect(store.get().computerUse.blockedApps).toEqual([
+        { id: 'com.example.bank', name: 'Acme Bank' },
+        { id: 'com.example.vault', name: 'Acme Vault' },
+      ])
+      expect(store.get().computerUse.allowedApps).toEqual([
+        { id: 'com.example.notes', name: 'Mock Notes' },
+      ])
+    } finally {
+      await rm(dir, { recursive: true, force: true })
+    }
   })
 
   it('migrates legacy remote.terminal=false to true on load and always allows devices in terminalSettings', async () => {
@@ -4783,6 +4885,27 @@ describe('notification sound settings validation, merging, and legacy persistenc
       validateSettingsPatch({ notifications: { sounds: { unknownScenario: 'glass' } } }),
     ).toThrow()
     expect(() => validateSettingsPatch({ notifications: { sounds: 'glass' } })).toThrow()
+  })
+
+  it('defaults notifications.toastDuration to 6s, persists presets, fills legacy files, and rejects invalid values (#9979)', async () => {
+    expect(DEFAULT_SETTINGS.notifications.toastDuration).toBe('6s')
+
+    for (const duration of ['6s', '15s', '30s', 'manual'] as const) {
+      const patch = validateSettingsPatch({ notifications: { toastDuration: duration } })
+      const store = await SettingsStore.load(dir)
+      store.update(patch)
+      await store.flush()
+      expect((await SettingsStore.load(dir)).get().notifications.toastDuration).toBe(duration)
+    }
+
+    await writeFile(
+      join(dir, 'settings.json'),
+      JSON.stringify({ version: 1, notifications: { sound: true } }),
+    )
+    expect((await SettingsStore.load(dir)).get().notifications.toastDuration).toBe('6s')
+
+    expect(() => validateSettingsPatch({ notifications: { toastDuration: '10s' } })).toThrow()
+    expect(() => validateSettingsPatch({ notifications: { toastDuration: 6000 } })).toThrow()
   })
 })
 

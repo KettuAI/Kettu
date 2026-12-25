@@ -4,6 +4,7 @@
 
 import { defaultAgentChoice, defaultAgentPatch } from './agent-availability'
 import { isFullAccessMode, isUnrestrictedSandboxMode, takesOptionalPermissionModes } from './agents'
+import { IN_APP_TOAST_DURATIONS } from './attention-toast'
 import { AUTOFIX_FAILURES_MAX, AUTOFIX_FAILURES_MIN } from './autofix'
 import { takesAutoCompact, takesKettuAutoCompact } from './auto-compact'
 import {
@@ -1597,6 +1598,25 @@ const ENTRIES = {
     on: (ctx) => ctx.desktop,
     ...flag('notifications', 'plugins', (file) => file.notifications.plugins),
   },
+  'notifications.toast-duration': {
+    section: 'notifications',
+    row: 'toast-duration',
+    group: 'notifications.groups.how',
+    name: 'notifications.toastDuration.name',
+    description: 'notifications.toastDuration.description',
+    keywords: 'notifications.toastDuration.keywords',
+    part: 'desktop',
+    access: 'change',
+    ...pick(
+      'notifications',
+      'toastDuration',
+      (file) => file.notifications.toastDuration,
+      IN_APP_TOAST_DURATIONS.map((value) => ({
+        value,
+        label: { key: `notifications.toastDuration.${value}` },
+      })),
+    ),
+  },
   'notifications.sound': {
     section: 'notifications',
     row: 'sound',
@@ -2513,6 +2533,17 @@ const ENTRIES = {
     part: 'desktop',
     kind: 'list',
     get: (file) => file.computerUse.allowedApps.length,
+  },
+  'computer-use.blocked-apps': {
+    section: 'permissions',
+    row: 'blocked-apps',
+    group: 'computer.groups.blockedApps',
+    name: 'computer.groups.blockedApps',
+    description: 'computer.blockedApps.description',
+    keywords: 'computer.blockedApps.keywords',
+    part: 'desktop',
+    kind: 'list',
+    get: (file) => file.computerUse.blockedApps.length,
   },
 
   // ---- Project config
