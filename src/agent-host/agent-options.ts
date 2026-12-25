@@ -51,6 +51,7 @@ import {
   type CachedAgentCommands,
 } from './agent-options-codec'
 import { hasEmptyAgyModelTable, isSuspiciousAgyModelShrink } from './acp/agy-model'
+import { isKiroCollapsedModelList } from './acp/kiro-models'
 import { missingCursorModels } from './acp/cursor-models'
 import { nameDevinModels } from './acp/devin-models'
 import { afterProviderRun, hasAgentOptions } from './agent-manager/provider-run-options'
@@ -1083,6 +1084,7 @@ export class AgentOptionsStore {
     modelSpeeds?: Readonly<Record<string, ConfigOption | null>>,
     options?: {
       allowAgyShrink?: boolean
+      allowKiroShrink?: boolean
       externalConfigChanged?: boolean
       keepChoices?: boolean
       onProvider?: boolean
@@ -1110,6 +1112,14 @@ export class AgentOptionsStore {
       (hasEmptyAgyModelTable(config, { requireModelOption: true }) ||
         !hasModelOption(config) ||
         (!options?.allowAgyShrink && isSuspiciousAgyModelShrink(current.config, config)))
+    ) {
+      return []
+    }
+    if (
+      harnessOf(agentId) === 'kiro' &&
+      current &&
+      !options?.allowKiroShrink &&
+      isKiroCollapsedModelList(current.config, config)
     ) {
       return []
     }
@@ -1266,6 +1276,9 @@ export class AgentOptionsStore {
           !hasModelOption(config) ||
           isSuspiciousAgyModelShrink(current.config, config))
       ) {
+        return
+      }
+      if (harnessOf(agentId) === 'kiro' && isKiroCollapsedModelList(current.config, config)) {
         return
       }
       if (

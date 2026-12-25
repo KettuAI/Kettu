@@ -10,6 +10,7 @@ import { amountLimit, balance, number, object, time, type VendorUsage } from './
 import {
   askVendor,
   parseSignIn,
+  RenewalDueError,
   UsageReadError,
   variable,
   type SignInPlace,
@@ -144,29 +145,66 @@ export function parseKiroUsage(value: unknown, now: number): VendorUsage | null 
   }
 }
 
-/** Reads the credits with the CLI's own sign-in, only from AWS in the region it belongs to. */
-export async function readKiroUsage(place: SignInPlace): Promise<VendorUsage> {
-  const rows = await storedRows(place)
+export type KiroTokenState = 'live' | 'renewal_due' | 'expired' | 'missing' | 'unreadable'
+
+type InspectedKiroTokens =
+  | { kind: 'live'; token: Record<string, unknown>; access: string }
+  | { kind: 'renewal_due' | 'expired' | 'missing' }
+
+/** Classifies stored Kiro tokens without mutating the database or refreshing credentials. */
+function inspectTokens(rows: StoredRows | null, now: number): InspectedKiroTokens {
   let expired = false
-  let token: Record<string, unknown> | null = null
-  let access: string | null = null
+  let renewable = false
   for (const row of rows?.tokens ?? []) {
     const stored = row === null ? null : object(parseSignIn(row))
     const secret = text(stored?.access_token)
-    if (!secret) continue
-    const until = time(stored?.expires_at)
-    if (until !== null && until <= place.now) {
-      expired = true
+    const refresh = text(stored?.refresh_token)
+    const refreshUntil = time(
+      stored?.refresh_expires_at ?? stored?.refresh_token_expires_at ?? stored?.refreshExpiresAt,
+    )
+    const canRenew = Boolean(refresh) && (refreshUntil === null || refreshUntil > now)
+    if (!secret) {
+      if (canRenew) renewable = true
+      else if (refresh) expired = true
       continue
     }
-    token = stored
-    access = secret
-    break
+    const until = time(stored?.expires_at)
+    if (until !== null && until <= now) {
+      if (canRenew) renewable = true
+      else expired = true
+      continue
+    }
+    return { kind: 'live', token: stored!, access: secret }
   }
+  if (renewable) return { kind: 'renewal_due' }
+  if (expired) return { kind: 'expired' }
+  return { kind: 'missing' }
+}
+
+/** Read-only check of whether Kiro's stored token is live, due for renewal, expired, or missing. */
+export async function inspectKiroTokenState(
+  place: Pick<SignInPlace, 'env' | 'home' | 'platform' | 'now'>,
+): Promise<KiroTokenState> {
+  try {
+    const rows = await storedRows(place)
+    return inspectTokens(rows, place.now).kind
+  } catch {
+    return 'unreadable'
+  }
+}
+
+/** Reads the credits with the CLI's own sign-in, only from AWS in the region it belongs to. */
+export async function readKiroUsage(place: SignInPlace): Promise<VendorUsage> {
+  const rows = await storedRows(place)
+  const inspected = inspectTokens(rows, place.now)
   // Told as a failed read and not as signed out, so a wrong guess never stands before a session.
-  if (!token || !access) {
-    throw new UsageReadError(t(expired ? 'usageRead.kiro.expired' : 'usageRead.kiro.notSignedIn'))
+  if (inspected.kind !== 'live') {
+    if (inspected.kind === 'renewal_due') throw new RenewalDueError(VENDOR)
+    throw new UsageReadError(
+      t(inspected.kind === 'expired' ? 'usageRead.kiro.expired' : 'usageRead.kiro.notSignedIn'),
+    )
   }
+  const { token, access } = inspected
 
   const profile =
     profileOf(token.profile_arn) ??
