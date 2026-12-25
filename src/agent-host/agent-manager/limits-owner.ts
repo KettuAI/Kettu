@@ -4,6 +4,7 @@
 
 import { createHash } from 'node:crypto'
 import type { AgentSessionHooks } from './deps'
+import { busySessionCount } from './hidden-activity'
 import { RenewalDueError } from '../vendor-usage/stored-sign-in'
 import type { Slot } from './slot'
 
@@ -129,7 +130,7 @@ export function runsOnOldAccount(slot: Slot): boolean {
  * so with one the process counts as the old account's until it is replaced.
  */
 export function processMoved(slot: Slot, hooks: AgentSessionHooks): void {
-  if ((hooks.busySessions ?? hooks.liveSessions)(slot.id) === 0) slot.runEpoch = slot.accountEpoch
+  if (busySessionCount(slot, hooks) === 0) slot.runEpoch = slot.accountEpoch
 }
 
 /** Whether to say that the limits of the account just switched to are being read. */

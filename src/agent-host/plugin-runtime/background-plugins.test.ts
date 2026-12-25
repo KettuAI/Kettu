@@ -162,8 +162,12 @@ describe('waking a plugin on its schedules', () => {
       expect(wakes).toEqual([{ name: 'default', due: begun + 15 * MINUTE, missed: 2 }])
       await pass(15 * MINUTE)
       expect(wakes).toHaveLength(2)
+      // Advance into the final look window right before the next due wake, then dispose:
+      // disposing must cancel the pending wake timer so nothing wakes at the due time.
+      await pass(15 * MINUTE - 1_000)
       plugins.dispose()
-      expect(vi.getTimerCount()).toBe(0)
+      await pass(60 * MINUTE)
+      expect(wakes).toHaveLength(2)
     },
   )
 })

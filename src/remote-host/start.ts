@@ -2588,7 +2588,7 @@ export function startRemoteHost(
           communitySwitch.current?.resume()
           for (const active of ownSwitches.values()) active.switch.current?.resume()
         })
-        withRunning(() => client?.resume())
+        withRunning(() => (message.retry ? client?.retryOffline() : client?.resume()))
         break
       case 'remote-host:rename-device': {
         const { requestId, id, name } = message

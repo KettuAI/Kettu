@@ -21,7 +21,8 @@ import {
 import { isBotWorkProjectVisible } from '@shared/bots'
 import { foldBulk, queryWords } from '@shared/search-fold'
 import { LEGACY_OFFICIAL } from '@shared/workflow'
-import { artifactKind, recency } from '@renderer/features/artifacts/model'
+import { artifactModifiedAt } from '@shared/artifacts'
+import { artifactKind } from '@renderer/features/artifacts/model'
 import { settingRow } from '@renderer/features/marketplace/plugin-model'
 import { workflowDescription, workflowName } from '@renderer/features/marketplace/workflow-model'
 import { languageText, surfaceTitle } from '@renderer/features/plugin-views/plugin-text'
@@ -36,7 +37,6 @@ import { useWindowArtifacts } from '@renderer/features/artifacts/window-artifact
 import { useShownRoutines } from '@renderer/features/routines/window-routines'
 import { artifactHost, errorMessage, hostAt, routineHost } from '@renderer/lib/host'
 import { hostSupportsArchivedLazy, useArchivedStatsStore } from '@renderer/stores/archived-sessions'
-import { useArtifactsStore } from '@renderer/stores/artifacts'
 import { useBotsStore } from '@renderer/stores/bots'
 import { useHostsStore, useLocalHostLabel, useOtherHosts } from '@renderer/stores/hosts'
 import { useWebHostStore } from '@renderer/stores/web-host'
@@ -795,7 +795,6 @@ function useArtifactEntries(): SearchEntry[] {
   const { t } = useTranslation('artifacts')
   // An away host's artifacts cannot be opened, so they are not offered.
   const { list, away } = useWindowArtifacts()
-  const openedAt = useArtifactsStore((s) => s.openedAt)
   const projectName = useProjectName()
   const hostName = useHostName()
   const namesHosts = useNamesHosts()
@@ -808,21 +807,21 @@ function useArtifactEntries(): SearchEntry[] {
         const kind = artifactKind(artifact)
         const project = projectName(artifact.scratch ? null : artifact.project)
         const label = t(`page.kinds.${kind}`)
-        const at = recency(artifact, openedAt)
+        const modifiedAt = artifactModifiedAt(artifact)
         const host = named ? hostName(artifactHost(artifact.id)) : null
         return {
           kind: 'artifact',
           key: `artifact:${artifact.id}`,
           title: artifact.title,
           meta: [project, host, label, `v${artifact.version}`].filter(Boolean).join(' · '),
-          trailing: shortAgo(at),
+          trailing: modifiedAt !== null ? shortAgo(modifiedAt) : null,
           haystack: haystackOf(artifact.title, project, label, host),
-          at,
+          at: modifiedAt ?? 0,
           artifactId: artifact.id,
           artifactKind: kind,
         }
       }),
-    [list, away, openedAt, projectName, named, hostName, t],
+    [list, away, projectName, named, hostName, t],
   )
 }
 

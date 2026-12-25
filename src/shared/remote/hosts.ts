@@ -298,13 +298,15 @@ export type HostConnection =
   /**
    * Not reached; tried again with backoff unless `wslPaused` names why a local WSL host is waiting
    * for an explicit wake, or the user `disconnected` it, which lasts until they reconnect it or
-   * Kettu restarts. `relay` says what the relay answered, if anything.
+   * Kettu restarts. `relay` says what the relay answered, if anything. `retrying` is set while an
+   * explicit reconnect attempt is under way.
    */
   | {
       state: 'offline'
       relay?: RelayProblem
       wslPaused?: WslPauseReason
       disconnected?: true
+      retrying?: true
     }
   | { state: 'stopped'; reason: HostStop }
 
@@ -1055,6 +1057,7 @@ function parseConnection(value: unknown): HostConnection | null {
     features,
     wslPaused,
     disconnected,
+    retrying,
     rtt,
     standbyRelay,
   } = value as Record<string, unknown>
@@ -1068,6 +1071,7 @@ function parseConnection(value: unknown): HostConnection | null {
       ...(RELAY_PROBLEMS.includes(relay as string) ? { relay: relay as RelayProblem } : {}),
       ...(paused ? { wslPaused: paused } : {}),
       ...(disconnected === true ? { disconnected } : {}),
+      ...(retrying === true ? { retrying } : {}),
     }
   }
   if (state === 'online') {

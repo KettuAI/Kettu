@@ -1,0 +1,82 @@
+// Counts active hidden sessions per live runtime so idle stops and idle restarts wait for them.
+
+import type { HiddenRuntime } from '../reports'
+import type { AgentRuntime, AgentSessionHooks } from './deps'
+import type { Slot } from './slot'
+
+const activeHidden = new WeakMap<AgentRuntime, Set<symbol>>()
+
+/** Active hidden sessions currently running on `slot`'s live runtime. */
+export function hiddenSessionCount(slot: Slot): number {
+  return slot.runtime ? (activeHidden.get(slot.runtime)?.size ?? 0) : 0
+}
+
+/** Connected user sessions plus active hidden sessions running on `slot`. */
+export function liveSessionCount(slot: Slot, hooks: AgentSessionHooks): number {
+  return hooks.liveSessions(slot.id) + hiddenSessionCount(slot)
+}
+
+/** Active user sessions (excluding un-adopted prepared drafts) plus active hidden sessions. */
+export function activeSessionCount(slot: Slot, hooks: AgentSessionHooks): number {
+  return (hooks.activeSessions ?? hooks.liveSessions)(slot.id) + hiddenSessionCount(slot)
+}
+
+/** Busy user sessions plus active hidden sessions running on `slot`. */
+export function busySessionCount(slot: Slot, hooks: AgentSessionHooks): number {
+  return (hooks.busySessions ?? hooks.liveSessions)(slot.id) + hiddenSessionCount(slot)
+}
+
+/** Tracks one hidden session on `runtime` until released, notifying `onChange` on each transition. */
+export function trackHiddenSession(
+  slot: Slot,
+  runtime: AgentRuntime,
+  onChange: () => void,
+): () => void {
+  if (slot.runtime !== runtime) return () => {}
+  let active = activeHidden.get(runtime)
+  if (!active) {
+    active = new Set<symbol>()
+    activeHidden.set(runtime, active)
+  }
+  const token = Symbol('hidden-session')
+  active.add(token)
+  onChange()
+  let released = false
+  return () => {
+    if (released) return
+    released = true
+    if (!active.delete(token)) return
+    if (slot.runtime !== runtime) return
+    onChange()
+  }
+}
+
+/** Runs `work` while holding an active hidden-session lease on `runtime`. */
+export async function withHiddenSession<T>(
+  runtime: Pick<HiddenRuntime, 'beginHiddenSession'>,
+  work: () => Promise<T>,
+): Promise<T> {
+  const release = runtime.beginHiddenSession?.()
+  try {
+    return await work()
+  } finally {
+    release?.()
+  }
+}
+
+/** Opens a hidden session, runs `work` with its id, and closes it while holding the runtime active. */
+export function runInHiddenSession<T>(
+  runtime: AgentRuntime,
+  cwd: string,
+  kind: 'limits' | 'options',
+  work: (sessionId: string) => Promise<T>,
+): Promise<T> {
+  return withHiddenSession(runtime, async () => {
+    const { sessionId } = await runtime.connection.newSession(cwd, { hidden: kind })
+    try {
+      return await work(sessionId)
+    } finally {
+      await runtime.connection.closeSession(sessionId).catch(() => {})
+    }
+  })
+}

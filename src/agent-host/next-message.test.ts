@@ -5,9 +5,12 @@ import {
   codexSuggestMode,
   echoesInternalPrompt,
   planModeOn,
+  resolvedAgySuggestMode,
+  resolvedCodexSuggestMode,
   SUGGEST_MARKER_PROMPT,
   suggestionRoute,
   suggestionText,
+  switchedSuggestRoute,
 } from './next-message'
 
 function modeConfig(value: string): ConfigOption[] {
@@ -105,5 +108,39 @@ describe('next-message suggestion prompt and plan-mode gating (#5562)', () => {
     expect(echoesInternalPrompt(SUGGEST_MARKER_PROMPT)).toBe(true)
     expect(suggestionText(SUGGEST_MARKER_PROMPT)).toBeNull()
     expect(suggestionText('Run the unit tests now')).toBe('Run the unit tests now')
+  })
+
+  it('re-selects default suggestRoute when switching back to earlier Codex or Antigravity threads (#10979)', () => {
+    expect(switchedSuggestRoute('codex', 'bot_main', true, true, 'marker', 'marker')).toBe('marker')
+    expect(switchedSuggestRoute('codex', 'user', true, true, 'marker', 'fork')).toBe('fork')
+    expect(switchedSuggestRoute('codex', 'user', false, true, 'marker', 'marker')).toBe('off')
+    expect(switchedSuggestRoute('codex', 'user', true, false, 'marker', 'marker')).toBeUndefined()
+    expect(
+      switchedSuggestRoute('codex', 'subagent', true, true, 'marker', 'marker'),
+    ).toBeUndefined()
+
+    expect(switchedSuggestRoute('antigravity', 'bot_main', true, true, 'marker', 'marker')).toBe(
+      'marker',
+    )
+    expect(switchedSuggestRoute('antigravity', 'user', true, true, 'tool', 'marker')).toBe('tool')
+    expect(switchedSuggestRoute('antigravity', 'user', false, true, 'marker', 'marker')).toBe('off')
+    expect(
+      switchedSuggestRoute('claude-code', 'user', true, true, 'marker', 'marker'),
+    ).toBeUndefined()
+
+    // Legacy fallbacks still apply only when unpinned on an existing non-fresh session.
+    expect(resolvedCodexSuggestMode({ acpSessionId: 'thr-1' }, false)).toBe('fork')
+    expect(resolvedCodexSuggestMode({ acpSessionId: 'thr-1', suggestRoute: 'marker' }, false)).toBe(
+      'marker',
+    )
+    expect(
+      resolvedAgySuggestMode({ acpSessionId: 'agy-1', systemPromptSentTo: 'agy-1' }, false),
+    ).toBe('tool')
+    expect(
+      resolvedAgySuggestMode(
+        { acpSessionId: 'agy-1', systemPromptSentTo: 'agy-1', suggestRoute: 'marker' },
+        false,
+      ),
+    ).toBe('marker')
   })
 })

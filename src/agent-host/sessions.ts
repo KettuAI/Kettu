@@ -648,6 +648,7 @@ import {
   resolvedScopeAnswer,
   withinResolvedScope,
 } from './routines/scope'
+import { withHiddenSession } from './agent-manager/hidden-activity'
 import { CONTEXT_REPORT, runReport, type HiddenRuntime } from './reports'
 import type { WorktreeBranchRemoval, WorktreeInspection } from './worktrees/api'
 import { worktreeHeld, worktreeUnsettled, type WorktreeUnsettled } from './worktrees/held-work'
@@ -697,9 +698,11 @@ import {
 import { SideChatQueue, answersForOthers } from './side-chat'
 import {
   agySuggestMode,
-  codexSuggestMode,
+  applySwitchedSuggestRoute,
   echoesInternalPrompt,
   planModeOn,
+  resolvedAgySuggestMode,
+  resolvedCodexSuggestMode,
   SUGGEST_MARKER_PROMPT,
   SUGGEST_QUESTION,
   SUGGEST_TIMEOUT_MS,
@@ -12172,48 +12175,12 @@ export class SessionManager {
     return record.origin === 'bot_main' && !isExternalBotSource(record.bot?.sourceKind)
   }
 
-  /**
-   * The Antigravity suggestion mode for `record`: uses the route pinned at creation, falls back to
-   * `'tool'` for legacy sessions that already received instructions before route persistence, and
-   * reads `KETTU_AGY_SUGGEST` for fresh sessions.
-   */
   private resolvedAgySuggestMode(record: SessionRecord, freshPrefix = false): AgySuggestMode {
-    if (
-      record.suggestRoute === 'marker' ||
-      record.suggestRoute === 'tool' ||
-      record.suggestRoute === 'off'
-    ) {
-      return record.suggestRoute
-    }
-    if (
-      !freshPrefix &&
-      record.acpSessionId !== '' &&
-      (record.systemPromptSentTo === record.acpSessionId ||
-        record.memorySentTo === record.acpSessionId)
-    ) {
-      return 'tool'
-    }
-    return agySuggestMode()
+    return resolvedAgySuggestMode(record, freshPrefix)
   }
 
-  /**
-   * The Codex suggestion mode for `record`: uses the route pinned at creation, falls back to
-   * `'fork'` for legacy sessions that already started before route persistence so resuming them
-   * keeps `developerInstructions` stable for prompt caching, and reads `KETTU_CODEX_SUGGEST` for
-   * fresh sessions.
-   */
   private resolvedCodexSuggestMode(record: SessionRecord, freshPrefix = false): CodexSuggestMode {
-    if (
-      record.suggestRoute === 'marker' ||
-      record.suggestRoute === 'fork' ||
-      record.suggestRoute === 'off'
-    ) {
-      return record.suggestRoute
-    }
-    if (!freshPrefix && record.acpSessionId !== '') {
-      return 'fork'
-    }
-    return codexSuggestMode()
+    return resolvedCodexSuggestMode(record, freshPrefix)
   }
 
   /**
@@ -19463,22 +19430,24 @@ export class SessionManager {
     if (cachedModel) return { config: cached, fallbackModel: cachedModel }
 
     if (typeof connection.newSession === 'function' && !connection.isClosed) {
-      let createdId: string | null = null
       try {
-        const opened = await connection.newSession(projectPath, { hidden: 'options' })
-        createdId = opened.sessionId
-        const restored = this.deps.agents.restoreConfig(
-          live.record.agentId,
-          opened.config,
-          live.record,
-        )
-        return { config: restored, fallbackModel: pickModel(restored) }
+        return await withHiddenSession(runtime, async () => {
+          const opened = await connection.newSession(projectPath, { hidden: 'options' })
+          try {
+            const restored = this.deps.agents.restoreConfig(
+              live.record.agentId,
+              opened.config,
+              live.record,
+            )
+            return { config: restored, fallbackModel: pickModel(restored) }
+          } finally {
+            if (runtime.init.capabilities.closeSession && !connection.isClosed) {
+              await connection.closeSession(opened.sessionId).catch(() => {})
+            }
+          }
+        })
       } catch {
         // Fall through to cached config if probing fails.
-      } finally {
-        if (createdId && runtime.init.capabilities.closeSession && !connection.isClosed) {
-          await connection.closeSession(createdId).catch(() => {})
-        }
       }
     }
     return { config: cached, fallbackModel: cachedModel }
@@ -25356,7 +25325,9 @@ export class SessionManager {
         // A query opened to read gets what an attach hands the agent, so that what Kettu adds,
         // its MCP servers above all, counts as the next turn sends it.
         options = await this.attachOptions(sessionId, record, runtime, { aside: true })
-        breakdown = await connection.readContext(record.acpSessionId, workDir(record), options)
+        breakdown = await withHiddenSession(runtime, () =>
+          connection.readContext!(record.acpSessionId, workDir(record), options!),
+        )
       } catch (error) {
         throw agentError(error)
       } finally {
@@ -26862,9 +26833,9 @@ export class SessionManager {
       } else {
         record.acpSessionId = ''
         delete record.configDir
-        delete record.memorySentTo
-        delete record.systemPromptSentTo
       }
+      delete record.memorySentTo
+      delete record.systemPromptSentTo
       this.clearPromptPrefix(record)
       delete record.outsideTail
       record.agentId = agentId
@@ -26896,7 +26867,7 @@ export class SessionManager {
         if (nextExplicitOfficial) record.explicitOfficial = true
         else delete record.explicitOfficial
       }
-      delete record.suggestRoute
+      applySwitchedSuggestRoute(record, this.wantsPromptSuggestions(record))
       if (earlier.length > 0) record.earlier = earlier
       record.carry = {
         entryId,

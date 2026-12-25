@@ -18,6 +18,7 @@ import { useTranslation } from 'react-i18next'
 import { Trans } from '@renderer/components/trans'
 import type { RoutineRef } from '@shared/routines'
 import { parseGenUiActionNotice } from '@shared/genui'
+import { splitLeadingThinking } from '@shared/leading-thinking'
 import { parseReplyRunNotice } from '@shared/terminal-agent'
 import {
   entryTextLineage,
@@ -318,6 +319,8 @@ export const AgentEntry = memo(function AgentEntry({ sessionId, entryId }: Entry
   const themed = useThemeComponent('thread.reply')
   const entry = useEntry(sessionId, entryId, 'agent')
   const animation = useEntryAnimation(sessionId, entryId)
+  const thoughtExpand = useSettingsStore((s) => s.settings.thread.thoughtExpand)
+  const revealNonce = useFindRevealNonce(sessionId, entryId)
   const writing = useThreadsStore((s) => replicaWritingId(s.replicas[sessionId]) === entryId)
   // A reply shown already written never shows its label, so only one written while shown has the
   // dots, for the label to fade out when it is done.
@@ -340,6 +343,30 @@ export const AgentEntry = memo(function AgentEntry({ sessionId, entryId }: Entry
       </Alert>
     )
   }
+  // Legacy threads recorded before host-side splitting may still store a leading
+  // `<thinking>...</thinking>` block or placeholder in agent markdown. Apply the same rule at
+  // display time without rewriting saved history.
+  const leadingSplit = !entry.streaming ? splitLeadingThinking(entry.markdown) : null
+  const leadingThought = leadingSplit?.thought ?? null
+  const bodyMarkdown = leadingSplit ? leadingSplit.body : entry.markdown
+  const hasBody = bodyMarkdown !== '' || entry.attachments.length > 0 || Boolean(entry.proactive)
+  if (leadingThought === null && !hasBody) return null
+  const thoughtView =
+    leadingThought !== null ? (
+      <ThoughtSummaryView
+        sessionId={sessionId}
+        entryId={entryId}
+        markdown={leadingThought}
+        streaming={false}
+        textLineage={entryTextLineage(entry)}
+        maxHeight={90}
+        defaultOpen={thoughtExpand === 'expanded'}
+        resetKey={thoughtExpand}
+        forceOpenNonce={revealNonce}
+        className={hasBody ? undefined : animation}
+      />
+    ) : null
+  if (!hasBody) return thoughtView
   const writingLabel = t('thread.phase.writing', { count: 1 })
   const own = {
     'data-kettu-slot': 'message-agent',
@@ -367,7 +394,7 @@ export const AgentEntry = memo(function AgentEntry({ sessionId, entryId }: Entry
           <EntryIdContext value={entryId}>
             <ReplyContext value={sessionId}>
               <Markdown
-                markdown={entry.markdown}
+                markdown={bodyMarkdown}
                 streaming={entry.streaming}
                 textLineage={entryTextLineage(entry)}
                 bareJson
@@ -412,8 +439,7 @@ export const AgentEntry = memo(function AgentEntry({ sessionId, entryId }: Entry
       {message}
     </div>
   )
-  if (!themed) return drawn
-  return (
+  const reply = themed ? (
     <ThemedReply
       of={themed}
       sessionId={sessionId}
@@ -423,6 +449,15 @@ export const AgentEntry = memo(function AgentEntry({ sessionId, entryId }: Entry
       root={{ ...own, className: animation }}
       fallback={drawn}
     />
+  ) : (
+    drawn
+  )
+  if (!thoughtView) return reply
+  return (
+    <div className={cn('flex min-w-0 flex-col gap-2', animation)}>
+      {thoughtView}
+      {reply}
+    </div>
   )
 })
 

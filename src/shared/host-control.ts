@@ -1333,8 +1333,9 @@ export type MainToRemoteHost =
   // The session's page is gone: its forwards on that host close.
   | { type: 'remote-host:forward-close'; hostId: string; sessionId: string }
   // The computer woke from sleep, maybe on another network: the direct addresses are read again
-  // and the hosts not connected are tried at once.
-  | { type: 'remote-host:resume' }
+  // and the hosts not connected are tried at once. When `retry` is true, explicit offline retry
+  // aborts any stalled automatic dial and exposes retrying state.
+  | { type: 'remote-host:resume'; retry?: boolean }
   // Renames a paired device; answered by remote-host:device-renamed when requestId is given.
   | { type: 'remote-host:rename-device'; requestId?: number; id: string; name: string }
   // Opens a pairing code for the asker `codeId` names, voiding any code still open; its progress

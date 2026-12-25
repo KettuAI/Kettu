@@ -195,6 +195,11 @@ export interface AgentRuntime {
   used?(turn: CollectedTurn, sessionId: string): void
   /** Its models refused to the account signed in now, for lightweight tasks to leave out. */
   refusedModels?(): Set<string>
+  /**
+   * Marks a hidden session as active on this runtime until the returned release callback runs, so
+   * idle stops and idle restarts wait for it.
+   */
+  beginHiddenSession?(): () => void
 }
 
 /** What the session layer tells the agents, and hears back. */
