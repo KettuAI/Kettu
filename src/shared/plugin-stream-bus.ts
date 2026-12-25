@@ -547,7 +547,7 @@ export function encodeTier2Message(message: unknown): Uint8Array {
 }
 
 export type Tier2DecodeResult =
-  | { ok: true; messages: unknown[] }
+  | { ok: true; messages: unknown[]; byteLengths: number[] }
   | { ok: false; code: 'message_too_large' | 'invalid_json'; message: string }
 
 /**
@@ -562,7 +562,7 @@ export class Tier2MessageDecoder {
     if (this.failed) {
       return { ok: false, code: 'invalid_json', message: 'Tier 2 decoder is in failed state' }
     }
-    if (chunk.byteLength === 0) return { ok: true, messages: [] }
+    if (chunk.byteLength === 0) return { ok: true, messages: [], byteLengths: [] }
 
     if (this.buffer.byteLength === 0) {
       this.buffer = chunk.slice()
@@ -574,6 +574,7 @@ export class Tier2MessageDecoder {
     }
 
     const messages: unknown[] = []
+    const byteLengths: number[] = []
     let offset = 0
 
     while (this.buffer.byteLength - offset >= TIER2_MESSAGE_HEADER_BYTES) {
@@ -601,6 +602,7 @@ export class Tier2MessageDecoder {
         return this.fail('invalid_json', 'Tier 2 message is not valid UTF-8 JSON')
       }
       messages.push(parsed)
+      byteLengths.push(total)
       offset += total
     }
 
@@ -608,7 +610,12 @@ export class Tier2MessageDecoder {
       this.buffer = offset === this.buffer.byteLength ? EMPTY_BYTES : this.buffer.slice(offset)
     }
 
-    return { ok: true, messages }
+    return { ok: true, messages, byteLengths }
+  }
+
+  /** Wire bytes currently buffered for an incomplete trailing message frame. */
+  get bufferedBytes(): number {
+    return this.buffer.byteLength
   }
 
   /** 判断在收到 EOF 时是否存在未完整收尾的截断尾部字节。 */

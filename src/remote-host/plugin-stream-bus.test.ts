@@ -644,6 +644,199 @@ describe('Tier 2 轻量消息通道与 256 KiB 硬上限', () => {
     await rawStream.done
     expect(hostClosedError).toMatchObject({ code: 'invalid_params' })
   })
+
+  it('holds back receive credit until onMessage is registered, then flushes pending messages in order without loss or duplicates', async () => {
+    const pluginId = 'sh.kettu.tier2-backpressure'
+    const perms = makePermissions({
+      [pluginId]: { enabled: true, permissions: ['remote.stream'] },
+    })
+    const env = await setupEndToEndPair({ clientPermissions: perms, hostPermissions: perms })
+
+    let accepted: ReturnType<
+      Parameters<Parameters<typeof env.hostBus.registerMessageHandler>[2]>[0]['accept']
+    > | null = null
+    env.hostBus.registerMessageHandler(pluginId, 'delayed', (req) => {
+      accepted = req.accept({ initWindow: 128 * 1024 })
+    })
+
+    const sender = await env.clientBus.openMessageChannel(pluginId, env.knownHost.id, 'delayed')
+    const chunk = 'z'.repeat(60 * 1024)
+
+    // First two 60 KiB messages fit inside the 128 KiB window; the third must stall waiting for credit.
+    await sender.send({ seq: 1, chunk })
+    await sender.send({ seq: 2, chunk })
+    let thirdSent = false
+    const thirdPromise = sender.send({ seq: 3, chunk }).then(() => {
+      thirdSent = true
+    })
+    void thirdPromise.catch(() => {})
+
+    await new Promise((resolve) => setTimeout(resolve, 60))
+    expect(thirdSent).toBe(false)
+
+    // Delayed consumer attaches: buffered messages 1 & 2 flush in order and credit unblocks message 3.
+    const received: number[] = []
+    const allThree = new Promise<void>((resolve) => {
+      const unsub = accepted!.onMessage((msg) => {
+        const seq = (msg as { seq: number }).seq
+        received.push(seq)
+        if (seq === 3) {
+          unsub()
+          resolve()
+        }
+      })
+    })
+
+    await thirdPromise
+    await allThree
+    expect(thirdSent).toBe(true)
+    expect(received).toEqual([1, 2, 3])
+
+    // After unsubscribing, further messages pause flow control again until a new listener attaches.
+    await sender.send({ seq: 4, chunk })
+    await sender.send({ seq: 5, chunk })
+    let sixthSent = false
+    const sixthPromise = sender.send({ seq: 6, chunk }).then(() => {
+      sixthSent = true
+    })
+    void sixthPromise.catch(() => {})
+
+    await new Promise((resolve) => setTimeout(resolve, 60))
+    expect(sixthSent).toBe(false)
+
+    const secondBatch: number[] = []
+    const allSix = new Promise<void>((resolve) => {
+      accepted!.onMessage((msg) => {
+        secondBatch.push((msg as { seq: number }).seq)
+        if (secondBatch.length === 3) resolve()
+      })
+    })
+
+    await sixthPromise
+    await allSix
+    expect(sixthSent).toBe(true)
+    expect(secondBatch).toEqual([4, 5, 6])
+
+    await sender.end()
+    await accepted!.end()
+    await sender.done
+  })
+
+  it('preserves remaining messages when a listener unsubscribes mid-chunk', async () => {
+    const pluginId = 'sh.kettu.tier2-mid-unsub'
+    const perms = makePermissions({
+      [pluginId]: { enabled: true, permissions: ['remote.stream'] },
+    })
+    const env = await setupEndToEndPair({ clientPermissions: perms, hostPermissions: perms })
+
+    let accepted: ReturnType<
+      Parameters<Parameters<typeof env.hostBus.registerMessageHandler>[2]>[0]['accept']
+    > | null = null
+    const firstSeen: number[] = []
+    let unsubFirst: (() => void) | null = null
+    env.hostBus.registerMessageHandler(pluginId, 'mid-unsub', (req) => {
+      accepted = req.accept()
+      unsubFirst = accepted.onMessage((msg) => {
+        const seq = (msg as { seq: number }).seq
+        firstSeen.push(seq)
+        if (seq === 1) unsubFirst?.()
+      })
+    })
+
+    // Write two framed Tier 2 messages in one raw chunk so both decode together.
+    const rawStream = await env.clientBus.openStream(pluginId, env.knownHost.id, 'mid-unsub')
+    const combined = concatBytes([encodeTier2Message({ seq: 1 }), encodeTier2Message({ seq: 2 })])
+    await rawStream.write(combined)
+    await rawStream.end()
+
+    // Wait for message 1 to be delivered and unsubscribe first listener; message 2 stays queued.
+    await new Promise<void>((resolve) => {
+      const check = (): void => {
+        if (firstSeen.length >= 1) resolve()
+        else setTimeout(check, 5)
+      }
+      check()
+    })
+    expect(firstSeen).toEqual([1])
+
+    const secondSeen: number[] = []
+    accepted!.onMessage((msg) => {
+      secondSeen.push((msg as { seq: number }).seq)
+    })
+    expect(secondSeen).toEqual([2])
+
+    await accepted!.end()
+    await rawStream.done
+  })
+
+  it('cancels the channel when pending messages exceed the count limit with no onMessage listener', async () => {
+    const pluginId = 'sh.kettu.tier2-count-cap'
+    const perms = makePermissions({
+      [pluginId]: { enabled: true, permissions: ['remote.stream'] },
+    })
+    const env = await setupEndToEndPair({ clientPermissions: perms, hostPermissions: perms })
+
+    let hostCloseError: unknown = null
+    let senderCloseError: unknown = null
+    env.hostBus.registerMessageHandler(pluginId, 'flood-count', (req) => {
+      const ch = req.accept()
+      ch.onClose((err) => {
+        hostCloseError = err
+      })
+    })
+
+    const sender = await env.clientBus.openMessageChannel(pluginId, env.knownHost.id, 'flood-count')
+    sender.onClose((err) => {
+      senderCloseError = err
+    })
+    try {
+      for (let i = 0; i < 400; i++) {
+        await sender.send({ i })
+      }
+      await sender.end()
+    } catch {
+      // Expected once host cancels the channel mid-flood.
+    }
+    await sender.done
+
+    expect(hostCloseError).toMatchObject({ code: 'busy' })
+    expect(senderCloseError).toMatchObject({ code: 'busy' })
+  })
+
+  it('cancels the channel when pending bytes exceed the byte limit with no onMessage listener', async () => {
+    const pluginId = 'sh.kettu.tier2-byte-cap'
+    const perms = makePermissions({
+      [pluginId]: { enabled: true, permissions: ['remote.stream'] },
+    })
+    const env = await setupEndToEndPair({ clientPermissions: perms, hostPermissions: perms })
+
+    let hostCloseError: unknown = null
+    let senderCloseError: unknown = null
+    env.hostBus.registerMessageHandler(pluginId, 'flood-bytes', (req) => {
+      const ch = req.accept({ initWindow: 2 * 1024 * 1024 })
+      ch.onClose((err) => {
+        hostCloseError = err
+      })
+    })
+
+    const sender = await env.clientBus.openMessageChannel(pluginId, env.knownHost.id, 'flood-bytes')
+    sender.onClose((err) => {
+      senderCloseError = err
+    })
+    const body = 'b'.repeat(200 * 1024)
+    try {
+      for (let i = 0; i < 8; i++) {
+        await sender.send({ i, body })
+      }
+      await sender.end()
+    } catch {
+      // Expected if host cancels before the loop finishes.
+    }
+    await sender.done
+
+    expect(hostCloseError).toMatchObject({ code: 'busy' })
+    expect(senderCloseError).toMatchObject({ code: 'busy' })
+  })
 })
 
 describe('严格跨插件命名空间隔离、权限校验与配对主机脱敏', () => {
