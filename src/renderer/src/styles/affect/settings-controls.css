@@ -59,6 +59,25 @@
   font-weight: var(--weight-medium);
   color: var(--ink);
 }
+:is(.kettu-settings, .kettu-sd) .k-mid-path {
+  display: inline-flex;
+  align-items: baseline;
+  max-width: 100%;
+  min-width: 0;
+  overflow: hidden;
+  white-space: nowrap;
+}
+:is(.kettu-settings, .kettu-sd) .k-mid-path__head {
+  flex: 0 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: pre;
+}
+:is(.kettu-settings, .kettu-sd) .k-mid-path__tail {
+  flex: 0 0 auto;
+  white-space: pre;
+}
 :is(.kettu-settings, .kettu-sd) :is(.ui-sg-row, .k-block, [data-kc='settings.row']) .ui-as-menu {
   min-width: calc(210px * var(--ui-scale));
 }

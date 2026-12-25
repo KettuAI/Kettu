@@ -32,7 +32,7 @@ import { agentName } from '@renderer/stores/agents'
 import { useHostScope } from '@renderer/stores/host-scope'
 import { loadKettuRoles } from '@renderer/stores/kettu-roles'
 import { openSettingsItem, useViewStore } from '@renderer/stores/view'
-import { ControlError, Pill, SetButton } from '../controls'
+import { ControlError, MiddlePath, Pill, SetButton } from '../controls'
 import type { GroupDef, RowDef, SectionDef } from '../model'
 import { PlaceAction } from '../places'
 import { EmptyRow, ItemLine, Notice, PageHeader, PendingCard, RowLine, Thing } from '../rows'
@@ -406,7 +406,7 @@ export function useRolesSection(): SectionDef {
                       name={
                         <>
                           <span className="k-name">{role.title}</span>
-                          <code className="k-code">{role.slug}</code>
+                          <MiddlePath as="code" path={role.slug} className="k-code" />
                         </>
                       }
                     >
@@ -478,7 +478,7 @@ export function useRolesSection(): SectionDef {
                         <>
                           <span className="k-name">{role.title}</span>
                           {role.origin.kind === 'plugin' && <Pill>{role.origin.title}</Pill>}
-                          <code className="k-code">{role.ref}</code>
+                          <MiddlePath as="code" path={role.ref} className="k-code" />
                         </>
                       }
                     >
