@@ -285,8 +285,9 @@ export function PluginControls({
       <PluginStateMark plugin={plugin} />
       {localPath && !isWeb && !cloudOff && (
         <Button
-          size="sm"
+          size={isPublished ? 'sm' : 'lg'}
           variant={isPublished ? 'secondary' : 'primary'}
+          className={isPublished ? undefined : 'mx-hero-cta'}
           icon={<Icon icon={Upload01Icon} size={14} />}
           onClick={handlePublishClick}
         >
@@ -786,7 +787,13 @@ export function PluginListingAction({
       <>
         {plugin.held && (
           <>
-            <Button disabled={offline} onClick={() => setUpdating(true)}>
+            <Button
+              size="lg"
+              variant="primary"
+              className="mx-hero-cta"
+              disabled={offline}
+              onClick={() => setUpdating(true)}
+            >
               {t('plugin.row.viewUpdate')}
             </Button>
             <PluginUpdateDialog plugin={plugin} open={updating} onOpenChange={setUpdating} />
@@ -799,6 +806,9 @@ export function PluginListingAction({
   return (
     <>
       <Button
+        size="lg"
+        variant="primary"
+        className="mx-hero-cta"
         disabled={offline}
         loading={reading}
         onClick={() =>

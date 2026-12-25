@@ -15,6 +15,13 @@ import type {
   MarketInspectItem,
   MarketInspectLocalResult,
 } from '@shared/market-inspect'
+import {
+  SMART_ADD_KINDS,
+  defaultSmartAddTab,
+  preferredInspectKeys,
+  type SmartAddKind,
+  type SmartAddTab,
+} from '@shared/marketplace-discover'
 import { Icon } from '@renderer/components/affect/app-shell'
 import { Dialog, DialogClose } from '@renderer/components/ui/dialog'
 import { Input } from '@renderer/components/ui/input'
@@ -38,11 +45,12 @@ import { ItemTile } from './tiles'
 
 const glideItems = pageGlide('.mx-inspect-row:not(:disabled)')
 
-export type SmartAddTab = 'github' | 'local' | 'mcp'
+export type { SmartAddKind, SmartAddTab }
 
 export interface SmartAddDialogProps {
   open: boolean
   initialTab?: SmartAddTab
+  initialKind?: SmartAddKind
   onOpenChange: (open: boolean) => void
   onInstallGithubItems: (items: MarketInspectItem[], canonicalUrl: string) => void
   onInstallLocalItems: (items: MarketInspectItem[]) => void
@@ -227,7 +235,8 @@ export function SmartAddDialog(props: SmartAddDialogProps) {
 }
 
 function SmartAddBody({
-  initialTab = 'github',
+  initialTab,
+  initialKind = 'auto',
   onOpenChange,
   onInstallGithubItems,
   onInstallLocalItems,
@@ -237,7 +246,13 @@ function SmartAddBody({
 }: SmartAddDialogProps) {
   const { t } = useTranslation(['marketplace', 'common'])
   const scope = useHostScope()
-  const [tab, setTab] = useState<SmartAddTab>(initialTab)
+  const [kind, setKind] = useState<SmartAddKind>(initialKind)
+  const [tab, setTab] = useState<SmartAddTab>(initialTab ?? defaultSmartAddTab(initialKind))
+
+  const selectKind = (next: SmartAddKind) => {
+    setKind(next)
+    if (next !== 'auto') setTab(defaultSmartAddTab(next))
+  }
 
   // GitHub scan state
   const [githubInput, setGithubInput] = useState('')
@@ -280,9 +295,7 @@ function SmartAddBody({
     try {
       const inspected = await scope.request('market.inspectGithub', { url: trimmed })
       setGithubResult(inspected)
-      const validKeys = inspected.items.filter((item) => item.valid).map((item) => item.key)
-      // Pre-select all valid items when there is 1, or the first valid item when multi-package.
-      setGithubSelected(new Set(validKeys.length === 1 ? validKeys : validKeys.slice(0, 1)))
+      setGithubSelected(new Set(preferredInspectKeys(inspected.items, kind, false)))
       if (inspected.items.length === 0) {
         setGithubError(t('marketplace:redesign.smartAdd.githubEmpty'))
       }
@@ -308,8 +321,7 @@ function SmartAddBody({
       }
       unpacked.current = inspected.items
       setLocalResult(inspected)
-      const validKeys = inspected.items.filter((item) => item.valid).map((item) => item.key)
-      setLocalSelected(new Set(validKeys))
+      setLocalSelected(new Set(preferredInspectKeys(inspected.items, kind, true)))
       if (inspected.items.length === 0) {
         setLocalError(inspected.problem ?? t('marketplace:redesign.smartAdd.localEmpty'))
       }
@@ -390,14 +402,34 @@ function SmartAddBody({
   ]
 
   const localDesktop = !isWeb && scope.hostId === null
+  const headerSubtitle =
+    kind === 'auto'
+      ? t('marketplace:v5.add.subtitle')
+      : t('marketplace:v5.add.subtitleForKind', {
+          kind: t(`marketplace:v5.add.kinds.${kind}`),
+        })
 
   return (
     <>
       <SettingsDialogHeader title={t('marketplace:v5.add.title')}>
-        {t('marketplace:v5.add.subtitle')}
+        {headerSubtitle}
       </SettingsDialogHeader>
 
       <SettingsDialogBody className="mx-smart-add-body">
+        <div className="mx-smart-kinds" role="group" aria-label={t('marketplace:v5.add.kindLabel')}>
+          {SMART_ADD_KINDS.map((item) => (
+            <button
+              key={item}
+              type="button"
+              className="mx-smart-kind"
+              aria-pressed={kind === item}
+              onClick={() => selectKind(item)}
+            >
+              {t(`marketplace:v5.add.kinds.${item}`)}
+            </button>
+          ))}
+        </div>
+
         <div className="mx-smart-tabs" role="tablist" aria-label={t('marketplace:add.button')}>
           {tabs.map((item) => (
             <button

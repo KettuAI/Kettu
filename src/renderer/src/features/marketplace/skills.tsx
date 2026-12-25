@@ -654,7 +654,9 @@ function ManagedSkillListing({
             )}
             {kept && updateInfo?.hasUpdate && (
               <Button
-                size="md"
+                size="lg"
+                variant="primary"
+                className="mx-hero-cta"
                 disabled={offline}
                 loading={busy}
                 onClick={() => void updateManagedSkill(scope, kept)}
@@ -664,8 +666,13 @@ function ManagedSkillListing({
             )}
             {kept?.source === 'local' && (
               <Button
-                size="md"
-                variant={source?.state === 'changed' ? 'primary' : 'secondary'}
+                size={source?.state === 'changed' && !updateInfo?.hasUpdate ? 'lg' : 'md'}
+                variant={
+                  source?.state === 'changed' && !updateInfo?.hasUpdate ? 'primary' : 'secondary'
+                }
+                className={
+                  source?.state === 'changed' && !updateInfo?.hasUpdate ? 'mx-hero-cta' : undefined
+                }
                 disabled={offline}
                 loading={busy}
                 icon={<Icon icon={RefreshIcon} size={14} />}
@@ -681,8 +688,9 @@ function ManagedSkillListing({
             ) : (
               entry && (
                 <Button
-                  size="md"
+                  size="lg"
                   variant="primary"
+                  className="mx-hero-cta"
                   loading={busy}
                   disabled={Boolean(sameName) || offline || Boolean(entry.blocked)}
                   onClick={() => installSkillOnHost(scope.hostId)}

@@ -391,8 +391,9 @@ export function McpInstalledPage({
     }
     return (
       <Button
-        size="sm"
+        size="lg"
         variant="primary"
+        className="mx-hero-cta"
         loading={updatingServer}
         onClick={() => void applyInlineCommunityUpdate()}
       >
@@ -503,20 +504,31 @@ export function McpInstalledPage({
       {needsSignIn && !hasOAuth && <McpSignIn server={server} />}
       {waiting && (
         <Button
-          size="sm"
-          variant="primary"
+          size={inlineUpdateAction ? 'md' : 'lg'}
+          variant={inlineUpdateAction ? 'secondary' : 'primary'}
+          className={inlineUpdateAction ? undefined : 'mx-hero-cta'}
           onClick={() => openPluginSetting(waiting.plugin.id, waiting.settings[0]!.key)}
         >
           {t('marketplace:v5.installed.steps.openSettings')}
         </Button>
       )}
       {!waiting && !needsSignIn && changes && (
-        <Button size="sm" variant="primary" onClick={() => setReviewingTools(true)}>
+        <Button
+          size={inlineUpdateAction ? 'md' : 'lg'}
+          variant={inlineUpdateAction ? 'secondary' : 'primary'}
+          className={inlineUpdateAction ? undefined : 'mx-hero-cta'}
+          onClick={() => setReviewingTools(true)}
+        >
           {t('marketplace:mcp.review')}
         </Button>
       )}
       {!needsSignIn && !changes && hasError && (
-        <Button size="sm" variant="primary" onClick={checkConnection}>
+        <Button
+          size={inlineUpdateAction ? 'md' : 'lg'}
+          variant={inlineUpdateAction ? 'secondary' : 'primary'}
+          className={inlineUpdateAction ? undefined : 'mx-hero-cta'}
+          onClick={checkConnection}
+        >
           {t('common:actions.retry')}
         </Button>
       )}

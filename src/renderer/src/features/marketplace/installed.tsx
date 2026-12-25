@@ -16,7 +16,12 @@ import {
 import { useTranslation } from 'react-i18next'
 import { listingIdOf } from '@shared/market-community'
 import type { ComputerFacts, OtherComputerItem } from '@shared/marketplace-computers'
-import { summarizeListDescription } from '@shared/marketplace-discover'
+import {
+  smartAddKindForInstalledSubtab,
+  summarizeListDescription,
+  type SmartAddKind,
+  type SmartAddTab,
+} from '@shared/marketplace-discover'
 import { partitionNeedsYou, type NeedsYouCandidate } from '@shared/marketplace-installed'
 import type { MarketServer } from '@shared/marketplace'
 import { changedCount } from '@shared/mcp-insight'
@@ -79,7 +84,7 @@ import { InstalledTabs, type InstalledTabItem } from './installed-tabs'
 import { InstalledThemesSection } from './installed-themes'
 import { RemoteInstalledThemesSection } from './installed-themes-remote'
 import { collectUpdateCandidates, runUpdates, type UpdateCandidate } from './installed-updates'
-import { MarketPageHead } from './market-rail'
+import { MarketHeaderAddButton, MarketPageHead } from './market-rail'
 import { McpSignIn } from './mcp-sign-in'
 import { DriftDialog } from './mcp-terminal'
 import { McpToolChangesDialog } from './mcp-tool-changes'
@@ -175,6 +180,8 @@ export interface InstalledViewProps {
   query: string
   subtab: MarketplaceInstalledTab
   onSubtabChange: (next: MarketplaceInstalledTab) => void
+  /** Opens the unified Add dialog with the current Installed category pre-selected. */
+  onOpenAdd?: (options?: { kind?: SmartAddKind; tab?: SmartAddTab }) => void
   /** Imports what agents already have, from Skills › Found elsewhere. */
   onOpenImport: (hostId?: string | null) => void
   checkingUpdates?: boolean
@@ -353,6 +360,7 @@ function HostInstalledView({
   query,
   subtab,
   onSubtabChange,
+  onOpenAdd,
   onOpenImport,
   checkingUpdates = false,
   latestCheckedAt = null,
@@ -1072,6 +1080,8 @@ function HostInstalledView({
     [installedCountLabel, checkedText].filter((part): part is string => Boolean(part)).join(' · ')
   )
 
+  const addKind = smartAddKindForInstalledSubtab(subtab)
+
   const headEnd = (
     <>
       {onCheckAllUpdates && (
@@ -1095,6 +1105,13 @@ function HostInstalledView({
         >
           {t('marketplace:computers.compare.button')}
         </Button>
+      )}
+      {onOpenAdd && (
+        <MarketHeaderAddButton
+          kind={addKind}
+          disabled={offline}
+          onClick={() => onOpenAdd({ kind: addKind })}
+        />
       )}
     </>
   )
