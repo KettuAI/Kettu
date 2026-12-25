@@ -1909,7 +1909,8 @@ export class UsageLimits {
   async releaseAfterAntigravitySwitch(slot: Slot): Promise<void> {
     void this.cancelAntigravityUsage(slot)
     await this.host.hooks().accountChanged(slot.id)
-    if (slot.runtime && liveSessionCount(slot, this.host.hooks()) === 0) {
+    // Only count user sessions: hidden sessions run on the old account.
+    if (slot.runtime && this.host.hooks().liveSessions(slot.id) === 0) {
       await this.host.stopProcess(slot)
     }
   }
