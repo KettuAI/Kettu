@@ -60,6 +60,7 @@ import { ChangeBadge } from './change-badge'
 import { columnOf, NO_PATHS, saveColumn } from './column'
 import { ExternalSymlinkNotice, ExternalSymlinkRow } from './external-symlinks'
 import { TruncatedListNotice } from './truncated-notice'
+import { TruncatedName } from './truncated-name'
 import { useAnchoredFileHover } from './file-hover-anchor'
 import { AnchoredFileHoverPopover } from './file-hover-popover'
 import { FileTypeIcon } from './file-type-icon'
@@ -617,7 +618,6 @@ export function MultiRootFileTree({
                 <button
                   key={row.key}
                   type="button"
-                  title={row.root.path}
                   tabIndex={tabIndex}
                   role="treeitem"
                   data-kettu-slot="file-tree-row"
@@ -646,7 +646,7 @@ export function MultiRootFileTree({
                     )}
                   </span>
                   <span className="flex min-w-0 flex-1 items-baseline gap-1.5 overflow-hidden">
-                    <span className="truncate text-primary">{row.root.name}</span>
+                    <TruncatedName text={row.root.name} className="truncate text-primary" />
                     {row.root.hint && (
                       <span className="shrink-0 truncate text-caption font-normal text-disabled">
                         {row.root.hint}
@@ -684,7 +684,6 @@ export function MultiRootFileTree({
               <button
                 key={row.key}
                 type="button"
-                title={row.root.isPrimary ? row.path : `${row.root.label}/${row.path}`}
                 tabIndex={tabIndex}
                 role="treeitem"
                 data-kettu-slot="file-tree-row"
@@ -748,7 +747,7 @@ export function MultiRootFileTree({
                   className="size-4"
                 />
                 <span className="kp-node__name">
-                  <span>{nameOf(row.path)}</span>
+                  <TruncatedName text={nameOf(row.path)} />
                 </span>
                 {row.loading && <PaneSpinner />}
                 {change && <ChangeBadge status={change} />}

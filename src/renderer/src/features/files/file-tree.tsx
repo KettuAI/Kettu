@@ -91,6 +91,7 @@ import { columnOf, NO_PATHS, saveColumn } from './column'
 import { DeletePrompt, type Deleting } from './delete-prompt'
 import { ExternalSymlinkNotice, ExternalSymlinkRow } from './external-symlinks'
 import { TruncatedListNotice } from './truncated-notice'
+import { TruncatedName } from './truncated-name'
 import { finishFileComposerDrag, moveFileComposerDrag, startFileComposerDrag } from './file-drag'
 import { useAnchoredFileHover } from './file-hover-anchor'
 import { AnchoredFileHoverPopover } from './file-hover-popover'
@@ -1321,7 +1322,6 @@ function TreeItem({
     <button
       ref={setRefs}
       type="button"
-      title={row.path}
       tabIndex={tabIndex}
       onClick={onClick}
       onDoubleClick={onDoubleClick}
@@ -1347,7 +1347,7 @@ function TreeItem({
       <Chevron folder={row.folder} />
       <FileTypeIcon path={row.path} folder={row.folder} open={open} className="size-4" />
       <span className="kp-node__name">
-        <span>{nameOf(row.path)}</span>
+        <TruncatedName text={nameOf(row.path)} />
       </span>
       {loading && <PaneSpinner />}
       {reviewCount > 0 && <span className="kp-node__reviews">{reviewCount}</span>}

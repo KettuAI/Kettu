@@ -5,7 +5,10 @@ import {
   useMemo,
   useRef,
   useState,
+  type CSSProperties,
+  type KeyboardEvent as ReactKeyboardEvent,
   type MouseEvent,
+  type PointerEvent as ReactPointerEvent,
   type ReactNode,
   type RefObject,
 } from 'react'
@@ -31,9 +34,15 @@ import {
   ViewIcon,
 } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
-import { useDefaultLayout } from 'react-resizable-panels'
 import { useShallow } from 'zustand/react/shallow'
 import { filterProjectPaths, projectTurnPaths } from '@shared/file-location'
+import {
+  clampFilesRailWidth,
+  dragFilesRailWidth,
+  filesRailWidthBounds,
+  stepFilesRailWidth,
+  type FilesRailMode,
+} from '@shared/files-rail-width'
 import {
   initialFilesNarrowDrawerOpen,
   nextFilesDrawerOpenOnWidthChange,
@@ -46,7 +55,7 @@ import type { ChangeStatus } from '@shared/git'
 import { resolveMultiRootOpenFile } from '@shared/multi-root-tree'
 import type { ThreadState } from '@shared/thread'
 import { onAppEvent } from '@renderer/app/events'
-import { createShellResizeDeferrer } from '@renderer/features/shell/shell-resize'
+import { beginShellResize, createShellResizeDeferrer } from '@renderer/features/shell/shell-resize'
 import { SegmentedControl } from '@renderer/components/affect/segmented-control'
 import {
   DropdownMenu,
@@ -57,11 +66,6 @@ import {
   DropdownMenuShortcut,
   DropdownMenuTrigger,
 } from '@renderer/components/ui/dropdown-menu'
-import {
-  ResizableHandle,
-  ResizablePanel,
-  ResizablePanelGroup,
-} from '@renderer/components/ui/resizable'
 import { Skeleton } from '@renderer/components/ui/skeleton'
 import { toast } from '@renderer/components/ui/toast'
 import { Tooltip, TooltipContent, TooltipTrigger } from '@renderer/components/ui/tooltip'
@@ -78,8 +82,13 @@ import {
 } from '@renderer/features/shell/panel-button'
 import { errorMessage, host } from '@renderer/lib/host'
 import { formatShortcut, isWeb } from '@renderer/lib/platform'
-import { layoutStorage } from '@renderer/lib/storage'
+import { cn } from '@renderer/lib/utils'
 import { fileReviewTabId, useFileReviews } from '@renderer/stores/file-reviews'
+import {
+  resetFilesRailWidth,
+  setFilesRailWidth,
+  useFilesRailWidth,
+} from '@renderer/stores/files-rail-width'
 import {
   openDiff,
   openFile,
@@ -125,6 +134,7 @@ import { openInEditor } from './open-in-editor'
 import { toLocalDesktopPath, useIsLocallyOpenablePath } from './wsl-local'
 import { collectKnownFolders, folderOf, isWithin, rankPaths, type PathMatch } from './paths'
 import { TruncatedListNotice } from './truncated-notice'
+import { TruncatedName } from './truncated-name'
 import { uploadInto, useUploadDrop, type Incoming } from './upload'
 import { ReplacePrompt } from './upload-prompt'
 import { VirtualRows } from './virtual-rows'
@@ -253,8 +263,13 @@ function FilesWorkspace({ projectPath, panel }: FilesPanelProps) {
   const [prevHasOpenFiles, setPrevHasOpenFiles] = useState(hasOpenFiles)
 
   const wsRef = useRef<HTMLDivElement>(null)
+  const railRef = useRef<HTMLElement>(null)
+  const resizerRef = useRef<HTMLDivElement>(null)
+  const dragCleanupRef = useRef<(() => void) | null>(null)
   const [wide, setWide] = useState(true)
+  const [workspaceWidth, setWorkspaceWidth] = useState(0)
   const prevWideRef = useRef<boolean | null>(null)
+  const preferredRailWidth = useFilesRailWidth((s) => s.width)
 
   if (prevHasOpenFiles !== hasOpenFiles) {
     setPrevHasOpenFiles(hasOpenFiles)
@@ -293,8 +308,10 @@ function FilesWorkspace({ projectPath, panel }: FilesPanelProps) {
     const el = wsRef.current
     if (!el) return
     const check = () => {
-      if (el.clientWidth === 0) return
-      syncWidth(el.clientWidth >= WIDE_WORKSPACE_PX)
+      const width = el.clientWidth
+      if (width === 0) return
+      setWorkspaceWidth((prev) => (prev === width ? prev : width))
+      syncWidth(width >= WIDE_WORKSPACE_PX)
     }
     check()
     const resizeDefer = createShellResizeDeferrer(el, check)
@@ -384,13 +401,151 @@ function FilesWorkspace({ projectPath, panel }: FilesPanelProps) {
   }, [columnKey, matchingReveal])
 
   const effectiveScope: RailScope = agentTurnPaths.size > 0 ? scope : 'all'
+  const railMode: FilesRailMode = wide ? 'docked' : 'overlay'
+  const railBounds = filesRailWidthBounds(workspaceWidth, railMode)
+  const renderedRailWidth = clampFilesRailWidth(preferredRailWidth, workspaceWidth, railMode)
 
-  const railLayout = useDefaultLayout({
-    id: 'files-right-rail',
-    panelIds: railOpen && wide ? ['files-stage', 'files-rail'] : ['files-stage'],
-    storage: layoutStorage,
-    onlySaveAfterUserInteractions: true,
-  })
+  useEffect(() => () => dragCleanupRef.current?.(), [])
+  useEffect(() => {
+    if (!railOpen) dragCleanupRef.current?.()
+  }, [railOpen])
+
+  const applyRailDomWidth = (width: number) => {
+    if (railRef.current) railRef.current.style.width = `${width}px`
+    wsRef.current?.style.setProperty('--files-drawer-width', `${width}px`)
+    resizerRef.current?.setAttribute('aria-valuenow', String(width))
+  }
+
+  const onRailResizePointerDown = (event: ReactPointerEvent<HTMLDivElement>) => {
+    if (event.button !== 0) return
+    const wsEl = wsRef.current
+    const railEl = railRef.current
+    const handle = resizerRef.current ?? event.currentTarget
+    if (!wsEl || !railEl) return
+    const room = wsEl.clientWidth || workspaceWidth
+    if (room <= 0) return
+
+    dragCleanupRef.current?.()
+    event.preventDefault()
+    event.stopPropagation()
+
+    const pointerId = event.pointerId
+    handle.setPointerCapture?.(pointerId)
+
+    const wsRect = wsEl.getBoundingClientRect()
+    const scale = wsEl.offsetWidth > 0 && wsRect.width > 0 ? wsRect.width / wsEl.offsetWidth : 1
+    const modeAtStart: FilesRailMode = room >= WIDE_WORKSPACE_PX ? 'docked' : 'overlay'
+    const startX = event.clientX
+    const startWidth = railEl.offsetWidth || renderedRailWidth
+    const releaseShellResize = beginShellResize(wsEl)
+
+    wsEl.dataset.railResizing = ''
+    handle.dataset.separator = 'active'
+
+    let latest = startWidth
+    let moved = false
+    let finished = false
+
+    const finish = (commit: boolean) => {
+      if (finished) return
+      finished = true
+
+      handle.removeEventListener('pointermove', onMove)
+      handle.removeEventListener('pointerup', onUp)
+      handle.removeEventListener('pointercancel', onCancel)
+      handle.removeEventListener('lostpointercapture', onUp)
+      window.removeEventListener('blur', onUp)
+      window.removeEventListener('keydown', onEscape, true)
+      dragCleanupRef.current = null
+
+      try {
+        if (handle.hasPointerCapture?.(pointerId)) {
+          handle.releasePointerCapture?.(pointerId)
+        }
+      } catch {
+        // Ignore if capture was already released.
+      }
+
+      delete wsEl.dataset.railResizing
+      delete handle.dataset.separator
+
+      if (commit && moved) {
+        setFilesRailWidth(latest)
+        applyRailDomWidth(latest)
+      } else {
+        const restored = clampFilesRailWidth(
+          useFilesRailWidth.getState().width,
+          wsEl.clientWidth || room,
+          modeAtStart,
+        )
+        applyRailDomWidth(restored)
+      }
+
+      releaseShellResize()
+    }
+
+    const onMove = (moveEvent: PointerEvent) => {
+      if (moveEvent.pointerId !== pointerId) return
+      if (moveEvent.isTrusted && moveEvent.buttons === 0) {
+        finish(true)
+        return
+      }
+      const next = dragFilesRailWidth(
+        startWidth,
+        (moveEvent.clientX - startX) / (scale || 1),
+        room,
+        modeAtStart,
+      )
+      if (next === latest) return
+      moved = true
+      latest = next
+      applyRailDomWidth(next)
+    }
+
+    const onUp = (upEvent: Event) => {
+      if (upEvent instanceof PointerEvent && upEvent.pointerId !== pointerId) return
+      finish(true)
+    }
+    const onCancel = (cancelEvent: PointerEvent) => {
+      if (cancelEvent.pointerId !== pointerId) return
+      finish(false)
+    }
+    const onEscape = (keyEvent: globalThis.KeyboardEvent) => {
+      if (keyEvent.key !== 'Escape') return
+      keyEvent.preventDefault()
+      finish(false)
+    }
+
+    dragCleanupRef.current = () => finish(false)
+    handle.addEventListener('pointermove', onMove)
+    handle.addEventListener('pointerup', onUp)
+    handle.addEventListener('pointercancel', onCancel)
+    handle.addEventListener('lostpointercapture', onUp)
+    window.addEventListener('blur', onUp)
+    window.addEventListener('keydown', onEscape, true)
+  }
+
+  const onRailResizeDoubleClick = () => {
+    dragCleanupRef.current?.()
+    const next = resetFilesRailWidth()
+    const room = wsRef.current?.clientWidth || workspaceWidth
+    applyRailDomWidth(clampFilesRailWidth(next, room, railMode))
+  }
+
+  const onRailResizeKeyDown = (event: ReactKeyboardEvent<HTMLDivElement>) => {
+    const room = wsRef.current?.clientWidth || workspaceWidth
+    if (room <= 0) return
+    const next = stepFilesRailWidth(renderedRailWidth, room, railMode, event.key, event.shiftKey)
+    if (next === undefined) return
+    event.preventDefault()
+    if (next === null) {
+      const reset = resetFilesRailWidth()
+      applyRailDomWidth(clampFilesRailWidth(reset, room, railMode))
+    } else {
+      setFilesRailWidth(next)
+      applyRailDomWidth(next)
+    }
+  }
 
   const pendingFocusRef = useRef(false)
   const [focusTick, setFocusTick] = useState(0)
@@ -509,7 +664,11 @@ function FilesWorkspace({ projectPath, panel }: FilesPanelProps) {
 
   return (
     <PaneBody data-files-panel={projectPath}>
-      <div ref={wsRef} className="kp-files-ws">
+      <div
+        ref={wsRef}
+        className="kp-files-ws"
+        style={{ '--files-drawer-width': `${renderedRailWidth}px` } as CSSProperties}
+      >
         <FileTabBar
           panel={panel}
           projectPath={projectPath}
@@ -520,47 +679,36 @@ function FilesWorkspace({ projectPath, panel }: FilesPanelProps) {
           onSelectTab={dismissNarrowDrawer}
         />
         <div className="kp-files-ws__body">
-          {wide ? (
-            <ResizablePanelGroup
-              orientation="horizontal"
-              defaultLayout={railLayout.defaultLayout}
-              onLayoutChanged={railLayout.onLayoutChanged}
-              className="h-full min-h-0 min-w-0 flex-1"
+          {stage}
+          {railOpen && (
+            <aside
+              ref={railRef}
+              className={cn('kp-rail', !wide && 'kp-rail--drawer')}
+              style={{ width: renderedRailWidth }}
+              aria-label={t('panel.title')}
+              onPointerDown={!wide ? (event) => event.stopPropagation() : undefined}
             >
-              <ResizablePanel id="files-stage" minSize={240} className="min-w-0">
-                {stage}
-              </ResizablePanel>
-              {railOpen && (
-                <>
-                  <ResizableHandle className="kp-rail-resizer app-region-no-drag" />
-                  <ResizablePanel
-                    id="files-rail"
-                    defaultSize="236px"
-                    minSize={180}
-                    maxSize={380}
-                    groupResizeBehavior="preserve-pixel-size"
-                    className="min-w-0"
-                  >
-                    <aside className="kp-rail" aria-label={t('panel.title')}>
-                      {rail}
-                    </aside>
-                  </ResizablePanel>
-                </>
-              )}
-            </ResizablePanelGroup>
-          ) : (
-            <>
-              {stage}
-              {drawerOpen && (
-                <aside
-                  className="kp-rail kp-rail--drawer"
-                  aria-label={t('panel.title')}
-                  onPointerDown={(event) => event.stopPropagation()}
-                >
-                  {rail}
-                </aside>
-              )}
-            </>
+              <div
+                ref={resizerRef}
+                role="separator"
+                tabIndex={0}
+                aria-orientation="vertical"
+                aria-label={t('rail.resize')}
+                aria-valuemin={railBounds.min}
+                aria-valuemax={railBounds.max}
+                aria-valuenow={renderedRailWidth}
+                title={t('rail.resizeHint')}
+                data-slot="resizable-handle"
+                className="kp-rail-resizer app-region-no-drag"
+                onMouseDown={(event) => {
+                  if (event.button === 0) event.preventDefault()
+                }}
+                onPointerDown={onRailResizePointerDown}
+                onDoubleClick={onRailResizeDoubleClick}
+                onKeyDown={onRailResizeKeyDown}
+              />
+              {rail}
+            </aside>
           )}
         </div>
       </div>
@@ -1362,14 +1510,13 @@ function FileRow({
     data: { path, rootPath: targetRoot, displayPath },
   })
   const nameStart = path.lastIndexOf('/') + 1
+  const name = path.slice(nameStart)
   const marked = new Set(positions)
   const folder = folderOf(path)
-  const title = root ? `${root.label}/${path}` : path
   return (
     <button
       ref={dragRef}
       type="button"
-      title={title}
       tabIndex={tabIndex}
       aria-current={selected || undefined}
       onPointerEnter={onPointerEnter}
@@ -1388,11 +1535,11 @@ function FileRow({
     >
       <FileTypeIcon path={path} projectPath={targetRoot ?? projectPath} className="size-4" />
       <span className="flex min-w-0 flex-1 items-baseline gap-1.5">
-        <span className="max-w-full shrink-0 truncate text-primary">
-          {[...path.slice(nameStart)].map((char, i) =>
+        <TruncatedName text={name} className="max-w-full shrink-0 truncate text-primary">
+          {[...name].map((char, i) =>
             marked.has(nameStart + i) ? <mark key={i}>{char}</mark> : char,
           )}
-        </span>
+        </TruncatedName>
         {folder && <span className="min-w-0 truncate text-caption text-disabled">{folder}</span>}
       </span>
       {root && <span className="shrink-0 pl-2 text-caption text-disabled">{root.label}</span>}
@@ -1515,11 +1662,10 @@ function SearchResults({
         {(i) => {
           const row = rows[i]!
           if (row.kind === 'file') {
-            const title = multiRoot ? `${row.root.label}/${row.path}` : row.path
             return (
-              <div key={`f:${row.root.path}\0${row.path}`} title={title} className="kp-node__group">
+              <div key={`f:${row.root.path}\0${row.path}`} className="kp-node__group">
                 <FileTypeIcon path={row.path} projectPath={row.root.path} className="size-4" />
-                <span className="min-w-0 flex-1 truncate">{row.path}</span>
+                <TruncatedName text={row.path} className="min-w-0 flex-1 truncate" />
                 {multiRoot && (
                   <span className="shrink-0 pl-2 text-caption font-normal text-disabled">
                     {row.root.label}
