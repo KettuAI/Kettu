@@ -843,7 +843,8 @@ describe('cross-host computer use (#5903)', () => {
     const blockedMixedCase = await h.service.callRemote('dev-1', CALLER, 'computer_list_windows', {
       pid: 12,
     })
-    expect(code(blockedMixedCase)).toBe('blocked')
+    expect(blockedMixedCase.isError).toBe(true)
+    expect(blockedMixedCase.structuredContent?.code).toBe('blocked')
     h.settings.blockedApps = []
 
     // Turning allowRemoteAgentAutomation off immediately tears down the active remote hold.
