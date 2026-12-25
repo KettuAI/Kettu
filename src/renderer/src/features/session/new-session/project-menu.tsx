@@ -23,6 +23,7 @@ import {
 } from '@renderer/components/ui/combobox'
 import { InputGroupAddon } from '@renderer/components/ui/input-group'
 import { BotAvatar } from '@renderer/features/bots/bot-avatar'
+import { useFilteredBotEntries } from '@renderer/features/bots/use-paused-bot-filter'
 import { HostIcon } from '@renderer/features/settings/remote-parts'
 import { errorMessage, hostAt } from '@renderer/lib/host'
 import { hostOfPath, hostPath } from '@renderer/lib/host-paths'
@@ -147,18 +148,22 @@ export function ProjectMenu({
   const [query, setQuery] = useState('')
   const [botsExpanded, setBotsExpanded] = useState(false)
   const searching = query.trim().length > 0
+  // Follow the sidebar's "Hide paused Bots" choice while browsing; search always finds paused Bots.
+  const listedBotTargets = useFilteredBotEntries(botTargets, {
+    enabled: showBots && !searching,
+  }).visible
   const groups = useMemo(
     () =>
       projectGroups(projects, hosts, host, {
         pinnedOrder,
-        ...(showBots && botTargets.length > 0
+        ...(showBots && listedBotTargets.length > 0
           ? {
-              bots: botTargets.map((entry) => entry.bot),
+              bots: listedBotTargets.map((entry) => entry.bot),
               botsExpanded: botsExpanded || searching,
             }
           : {}),
       }),
-    [projects, hosts, host, pinnedOrder, showBots, botTargets, botsExpanded, searching],
+    [projects, hosts, host, pinnedOrder, showBots, listedBotTargets, botsExpanded, searching],
   )
   const listed = useMemo(
     () => (host === undefined ? projects : projects.filter((p) => hostOfPath(p.path) === host)),
@@ -253,7 +258,7 @@ export function ProjectMenu({
           setQuery('')
           setBotsExpanded(false)
         } else if (showBots && botId) {
-          const selectedIndex = botTargets.findIndex((entry) => entry.bot.id === botId)
+          const selectedIndex = listedBotTargets.findIndex((entry) => entry.bot.id === botId)
           setBotsExpanded(selectedIndex >= BOT_COLLAPSED_LIMIT)
         }
       }}

@@ -12,6 +12,7 @@ import { isGloballyPinned, isSidebarPinned } from '@shared/session-pin'
 import type { GlobalSidebarBotEntry } from '@shared/sidebar-bots'
 import { sortPinnedEntries, sortPinnedProjectsByMode } from '@shared/sidebar-pin-model'
 import { filterSidebarRowsByStatus } from '@shared/sidebar-view'
+import { useFilteredBotEntries } from '@renderer/features/bots/use-paused-bot-filter'
 import { newSessionDraftId, useDraftedSelector } from '@renderer/features/session/composer/drafts'
 import { rawBotId } from '@renderer/lib/host'
 import { hostOfPath } from '@renderer/lib/host-paths'
@@ -115,6 +116,21 @@ export function usePinnedSectionModel({
   const sessOrder = localNoProject?.pinnedSessionOrder
 
   // ── 1. Bots block (pinned Bot groups first, then individually pinned Bots) ──
+  const allHostBotEntries = useMemo(() => {
+    if (!botsLoaded) return [] as GlobalSidebarBotEntry[]
+    return hosts.flatMap((hostId) => {
+      const hostAway = hostId !== null && awaySet.has(hostId)
+      return visibleBotsForHost({
+        byId: botsById,
+        homes: botHomes,
+        hostId,
+        remoteBotBackups,
+        away: hostAway,
+      }).map((bot) => ({ bot, hostId, away: hostAway }))
+    })
+  }, [botsLoaded, hosts, awaySet, botsById, botHomes, remoteBotBackups])
+  const filteredPinnedCandidates = useFilteredBotEntries(allHostBotEntries)
+
   const { botGroups, botGroupMembers, bots } = useMemo(() => {
     if (!botsLoaded) {
       return {
@@ -151,37 +167,27 @@ export function usePinnedSectionModel({
       entry: GlobalSidebarBotEntry
     }[] = []
 
-    for (const hostId of hosts) {
-      const hostAway = hostId !== null && awaySet.has(hostId)
+    for (const entry of filteredPinnedCandidates.visible) {
+      const { bot, hostId } = entry
       const state = botGroupsByHost[hostId ?? '']
-      const hostBots = visibleBotsForHost({
-        byId: botsById,
-        homes: botHomes,
-        hostId,
-        remoteBotBackups,
-        away: hostAway,
-      })
-      for (const bot of hostBots) {
-        const rawId = rawBotId(bot.id)
-        const pin = state?.pins?.[rawId]
-        const inGlobalPins = pin != null && (hasHostLayer ? pin.pinScope === 'sidebar' : true)
-        const entry: GlobalSidebarBotEntry = { bot, hostId, away: hostAway }
-        if (inGlobalPins) {
-          individualRaw.push({
-            key: bot.id,
-            pinnedAt: pin.pinnedAt,
-            foldedFromHost: pin.pinScope !== 'sidebar',
-            entry,
-          })
-          continue
-        }
-        // Individually host-pinned Bots leave their group too (one thing in one place).
-        if (pin != null) continue
-        const groupId = state?.members[rawId]
-        if (!groupId) continue
-        const rowId = pinnedGroupPartKeys.get(botGroupKey({ hostId, groupId }))
-        if (rowId) membersByRow.get(rowId)?.push(entry)
+      const rawId = rawBotId(bot.id)
+      const pin = state?.pins?.[rawId]
+      const inGlobalPins = pin != null && (hasHostLayer ? pin.pinScope === 'sidebar' : true)
+      if (inGlobalPins) {
+        individualRaw.push({
+          key: bot.id,
+          pinnedAt: pin.pinnedAt,
+          foldedFromHost: pin.pinScope !== 'sidebar',
+          entry,
+        })
+        continue
       }
+      // Individually host-pinned Bots leave their group too (one thing in one place).
+      if (pin != null) continue
+      const groupId = state?.members[rawId]
+      if (!groupId) continue
+      const rowId = pinnedGroupPartKeys.get(botGroupKey({ hostId, groupId }))
+      if (rowId) membersByRow.get(rowId)?.push(entry)
     }
 
     const sortedBots = sortPinnedEntries(individualRaw, botOrder).map((item) => item.entry)
@@ -190,17 +196,7 @@ export function usePinnedSectionModel({
       botGroupMembers: membersByRow,
       bots: sortedBots,
     }
-  }, [
-    botsLoaded,
-    hosts,
-    botGroupsByHost,
-    hasHostLayer,
-    botOrder,
-    awaySet,
-    botsById,
-    botHomes,
-    remoteBotBackups,
-  ])
+  }, [botsLoaded, hosts, botGroupsByHost, hasHostLayer, botOrder, filteredPinnedCandidates.visible])
 
   // ── 2. Projects block (pinned project groups first, then pinned projects & No project) ──
   const scratchHosts = useSessionsStore(

@@ -622,6 +622,8 @@ interface ViewStore {
   globalBotOrder: string[]
   /** Where the user put the merged list's Bot groups, by the keys of their computers' groups. */
   globalBotGroupOrder: string[]
+  /** Whether idle paused Bots are hidden in the Bot list and Bot pickers. */
+  hidePausedBots: boolean
   /** 用户在侧边栏中手动展开子对话列表的 Bot ID 集合。 */
   expandedBots: Record<string, boolean>
   /** Parent sessions the user collapsed or expanded; others follow activity. */
@@ -705,6 +707,7 @@ interface Persisted {
   botOrder?: Record<string, string[]>
   globalBotOrder?: string[]
   globalBotGroupOrder?: string[]
+  hidePausedBots?: boolean
   expandedBots?: Record<string, boolean>
   expandedParents: Record<string, boolean>
   familyFinishedExpanded?: Record<string, boolean>
@@ -789,6 +792,7 @@ export const useViewStore = create<ViewStore>()(() => ({
   globalBotGroupOrder: Array.isArray(saved.globalBotGroupOrder)
     ? saved.globalBotGroupOrder.filter((id): id is string => typeof id === 'string')
     : [],
+  hidePausedBots: saved.hidePausedBots === true,
   expandedBots: savedBooleanMap(saved.expandedBots),
   expandedParents: saved.expandedParents ?? {},
   familyFinishedExpanded: savedBooleanMap(saved.familyFinishedExpanded),
@@ -1207,6 +1211,7 @@ function serializePersistedView(state: ViewStore): string {
     botOrder: state.botOrder,
     globalBotOrder: state.globalBotOrder,
     globalBotGroupOrder: state.globalBotGroupOrder,
+    hidePausedBots: state.hidePausedBots,
     expandedBots: state.expandedBots,
     // Limit persisted expanded parents so 500+ parent sessions do not bloat localStorage.
     expandedParents: remembered(state.expandedParents),
@@ -1271,6 +1276,7 @@ useViewStore.subscribe((state, previous) => {
     state.botOrder === previous.botOrder &&
     state.globalBotOrder === previous.globalBotOrder &&
     state.globalBotGroupOrder === previous.globalBotGroupOrder &&
+    state.hidePausedBots === previous.hidePausedBots &&
     state.expandedBots === previous.expandedBots &&
     state.expandedParents === previous.expandedParents &&
     state.familyFinishedExpanded === previous.familyFinishedExpanded &&
@@ -2862,6 +2868,14 @@ export function toggleSessionStatusFilter(filter: SidebarStatusFilter): void {
 export function clearSessionStatusFilters(): void {
   if (useViewStore.getState().sessionStatusFilters.length === 0) return
   useViewStore.setState({ sessionStatusFilters: [] })
+  flushPersistedView()
+}
+
+/** Sets whether idle paused Bots are hidden in the sidebar Bot list and Bot pickers. */
+export function setHidePausedBots(hide: boolean): void {
+  const next = Boolean(hide)
+  if (useViewStore.getState().hidePausedBots === next) return
+  useViewStore.setState({ hidePausedBots: next })
   flushPersistedView()
 }
 
