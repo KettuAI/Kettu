@@ -1,7 +1,18 @@
 // Unit tests for RotatingFile and pruneLogFolder: ensures active open log files are not unlinked
 // during pruning and that POSIX external/cross-process unlinks reopen cleanly without losing writes.
 
-import { mkdtemp, readFile, rm, utimes, writeFile } from 'node:fs/promises'
+import {
+  chmod,
+  lstat,
+  mkdir,
+  mkdtemp,
+  readFile,
+  rm,
+  stat,
+  symlink,
+  utimes,
+  writeFile,
+} from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
@@ -135,4 +146,72 @@ describe('RotatingFile and pruneLogFolder (#6160)', () => {
       await writer.close()
     }
   })
+
+  it.skipIf(process.platform === 'win32')(
+    'creates log folders as 0700 and new, rotated, and flushSync log files as 0600 without changing parent folders',
+    async () => {
+      const root = await makeTempDir()
+      const sharedParent = path.join(root, 'shared-state')
+      await mkdir(sharedParent, { mode: 0o755 })
+      await chmod(sharedParent, 0o755)
+
+      const logDir = path.join(sharedParent, 'logs')
+      const writer = new RotatingFile({ dir: logDir, name: 'daemon', maxBytes: 16, files: 3 })
+      try {
+        writer.write('first-line-0123456\n')
+        await writer.flush()
+        expect((await stat(sharedParent)).mode & 0o777).toBe(0o755)
+        expect((await stat(logDir)).mode & 0o777).toBe(0o700)
+        expect((await stat(writer.path)).mode & 0o777).toBe(0o600)
+
+        // Trigger rotation and verify both rotated archive and fresh active file stay 0600.
+        writer.write('second-line-0123456\n')
+        await writer.flush()
+        expect((await stat(path.join(logDir, 'daemon.1.log'))).mode & 0o777).toBe(0o600)
+        expect((await stat(writer.path)).mode & 0o777).toBe(0o600)
+
+        // Verify flushSync on a fresh folder also creates 0700 dir and 0600 file.
+        const syncDir = path.join(sharedParent, 'sync-logs')
+        const syncWriter = new RotatingFile({
+          dir: syncDir,
+          name: 'exit',
+          maxBytes: 4096,
+          files: 2,
+        })
+        try {
+          syncWriter.write('exit-line\n')
+          syncWriter.flushSync()
+          expect((await stat(sharedParent)).mode & 0o777).toBe(0o755)
+          expect((await stat(syncDir)).mode & 0o777).toBe(0o700)
+          expect((await stat(syncWriter.path)).mode & 0o777).toBe(0o600)
+        } finally {
+          await syncWriter.close()
+        }
+      } finally {
+        await writer.close()
+      }
+    },
+  )
+
+  it.skipIf(process.platform === 'win32')(
+    'does not follow a symlinked log folder to alter permissions on its target',
+    async () => {
+      const root = await makeTempDir()
+      const outside = path.join(root, 'outside')
+      await mkdir(outside, { mode: 0o755 })
+      await chmod(outside, 0o755)
+      const linkDir = path.join(root, 'logs-link')
+      await symlink(outside, linkDir)
+
+      const writer = new RotatingFile({ dir: linkDir, name: 'daemon', maxBytes: 4096, files: 2 })
+      try {
+        writer.write('hello\n')
+        await writer.flush()
+        expect((await lstat(linkDir)).isSymbolicLink()).toBe(true)
+        expect((await stat(outside)).mode & 0o777).toBe(0o755)
+      } finally {
+        await writer.close()
+      }
+    },
+  )
 })

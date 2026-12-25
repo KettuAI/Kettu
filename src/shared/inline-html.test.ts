@@ -91,7 +91,6 @@ describe('the limit of a page', () => {
 describe('the references of a text', () => {
   // What they were found with before, whose time grew with the square of the text.
   const before = {
-    static: /\b((?:import|export)\s+(?:[\s\S]*?\s+from\s+)?)(["'])([^"']+)\2/g,
     dynamic: /\b(import\s*\(\s*)(["'])([^"']+)\2(\s*\))/g,
     cssImport:
       /@import\s+(?:url\(\s*(?:"([^"]+)"|'([^']+)'|([^)\s]+))\s*\)|"([^"]+)"|'([^']+)')([^;]*);/gi,
@@ -100,7 +99,6 @@ describe('the references of a text', () => {
   const js = ['import', 'export', ' ', ' ', '\n', ' from ', 'from', '"', "'", 'a', '(', ')', "'a'"]
   const css = ['@import ', 'url(', 'url(', ' ', ' ', '"', "'", 'a', '"a"', ')', ')', ';']
   const cases = [
-    { parts: js, old: before.static, now: staticImports, target: [3] },
     { parts: ['import(', 'import', ...js], old: before.dynamic, now: dynamicImports, target: [3] },
     { parts: css, old: before.cssImport, now: cssImports, target: [1, 2, 3, 4, 5] },
     { parts: css, old: before.cssUrl, now: cssUrls, target: [1, 2, 3] },
@@ -134,6 +132,118 @@ describe('the references of a text', () => {
       found += actual.length
     }
     expect(found).toBeGreaterThan(100)
+  })
+})
+
+describe('static module imports', () => {
+  function collectStatic(code: string) {
+    const next = staticImports(code)
+    const found: ReturnType<typeof next>[] = []
+    for (let one = next(0); one; one = next(one.end)) {
+      expect(code.slice(one.index, one.end)).toBe(
+        one.prefix + one.quote + one.target + one.quote + one.suffix,
+      )
+      found.push(one)
+    }
+    return found.map((item) => item!.target)
+  }
+
+  it('finds side-effect imports before named imports without crossing statements', () => {
+    expect(collectStatic("import './side.js';\nimport b from './b.js'")).toEqual([
+      './side.js',
+      './b.js',
+    ])
+    expect(
+      collectStatic("import './a.js'\nimport './b.js'\nexport { c }\nimport d from './d.js'"),
+    ).toEqual(['./a.js', './b.js', './d.js'])
+    expect(collectStatic("export const x = 1;\nimport b from './b.js'")).toEqual(['./b.js'])
+  })
+
+  it('finds minified static imports and re-exports without spaces', () => {
+    const code = [
+      'import"./side.js";',
+      'import{x}from"./x.js";',
+      "import{a,b as c}from'./abc.js';",
+      'import*as ns from"./ns.js";',
+      'import d,{y}from"./dy.js";',
+      'import e,*as all from"./all.js";',
+      'export{x}from"./ex.js";',
+      'export*from"./star.js";',
+      'export*as z from"./z.js";',
+      'export{"a-b"as c}from"./str.js";',
+      'import from from"./from.js";',
+    ].join('')
+    expect(collectStatic(code)).toEqual([
+      './side.js',
+      './x.js',
+      './abc.js',
+      './ns.js',
+      './dy.js',
+      './all.js',
+      './ex.js',
+      './star.js',
+      './z.js',
+      './str.js',
+      './from.js',
+    ])
+  })
+
+  it('ignores import-like text inside strings, comments, template literals and regexes', () => {
+    const code = [
+      `const s1 = 'import "./s1.js"; import a from "./s2.js"';`,
+      `const s2 = "import './s3.js'; export * from './s4.js'";`,
+      `const s3 = "escaped \\"import './s5.js'\\"";`,
+      `// import './c1.js'`,
+      `/* import x from './c2.js' */`,
+      "const t1 = `import './t1.js'`;",
+      "const t2 = `head ${ { k: '}' } } import './t2.js' ${`import './t3.js'`} export * from './t4.js'`;",
+      `const r1 = /"/;`,
+      `import './real1.js';`,
+      `const r2 = /import '.\\/r2.js'/;`,
+      `const r3 = obj.import; const r4 = import.meta.url;`,
+      `const dyn = import('./dyn.js');`,
+      `import{ok}from"./real2.js";`,
+    ].join('\n')
+    expect(collectStatic(code)).toEqual(['./real1.js', './real2.js'])
+  })
+
+  it('inlines side-effect, minified and dynamic imports while leaving literal text untouched', async () => {
+    const files = {
+      'index.html': '<script type="module" src="main.js"></script>',
+      'main.js': [
+        `import './side.js';`,
+        `import{val}from"./x.js";`,
+        `const text = "import './side.js'";`,
+        'const tpl = `import{val}from"./x.js"`;',
+        `// import './side.js'`,
+        `const load = () => import('./dyn.js');`,
+        `console.log(val, text, tpl, load);`,
+      ].join('\n'),
+      'side.js': 'window.__side = true;',
+      'x.js': 'export const val = 42;',
+      'dyn.js': 'export default 7;',
+    }
+    const { page } = await inlined(files)
+    expect(typeof page).toBe('string')
+    const html = page as string
+    expect(html).not.toMatch(/^import '\.\/side\.js'/m)
+    expect(html).not.toMatch(/^import\{val\}from"\.\/x\.js"/m)
+    expect(html).not.toContain("import('./dyn.js')")
+    expect(html).toContain(`const text = "import './side.js'";`)
+    expect(html).toContain('const tpl = `import{val}from"./x.js"`;')
+    expect(html).toContain(`// import './side.js'`)
+    const dataUrls = html.match(/data:text\/javascript;charset=utf-8;base64,[A-Za-z0-9+/=]+/g) ?? []
+    expect(dataUrls).toHaveLength(3)
+  })
+
+  it('stays linear on repeated incomplete import and export keywords', () => {
+    for (const input of [
+      'import '.repeat(20_000),
+      'export { '.repeat(10_000),
+      'import { a, '.repeat(10_000),
+    ]) {
+      expect(collectStatic(input)).toEqual([])
+    }
   })
 })
 

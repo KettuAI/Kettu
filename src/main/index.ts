@@ -107,6 +107,7 @@ import { renderDecisionHtmlPng } from './genui/render-png'
 import { appPageUrl, appScheme, serveAppPage } from './app-page'
 import { AppStateStore } from './app-state'
 import { cleanStaleMounts } from './appimage'
+import { cleanStaleCrashpadHandlers } from './mac-crashpad'
 import { BetaVerificationService } from './beta-verification'
 import {
   APP_USER_MODEL_ID,
@@ -962,6 +963,7 @@ async function start(): Promise<void> {
       }
     },
     dialogOpened: (tabId, type, accepted) => browserTools?.dialogOpened(tabId, type, accepted),
+    navigationNotice: (tabId, message) => browserTools?.navigationNotice(tabId, message),
     control: (sessionId) => browserTools?.control(sessionId) ?? IDLE_CONTROL,
     isInjecting: (tabId) => browserTools?.isInjecting(tabId) ?? false,
     overlayRequest: (sessionId, request) => {
@@ -3918,6 +3920,14 @@ async function start(): Promise<void> {
       void cleanStaleMounts({ log }).catch((error: unknown) =>
         log.warn(`Could not look for mounts left by earlier versions: ${String(error)}`),
       )
+    } else if (process.platform === 'darwin' && app.isPackaged) {
+      void cleanStaleCrashpadHandlers({
+        isPackaged: true,
+        crashDumpsDir: app.getPath('crashDumps'),
+        productName: app.name,
+        currentVersion: app.getVersion(),
+        log,
+      }).catch(() => log.warn('Could not check for stale crashpad handlers from earlier versions'))
     }
     browserExtensionUpdater.start()
     betaVerification.start()

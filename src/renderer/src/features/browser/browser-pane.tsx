@@ -38,6 +38,7 @@ import {
   MIN_BROWSER_FRAME_SIDE,
   MIN_DEVTOOLS_FRAME_SIDE,
   MIN_DEVTOOLS_PANEL_HEIGHT,
+  originLabel,
   PANE_PAGE_SIZE_MODES,
   PAGE_SIZES,
   SIZE_LINE_ROOM,
@@ -1565,10 +1566,17 @@ function Notice({
       ? notice.httpFallbackUrl
       : undefined
   return (
-    <div role="status" className="kp-origin" data-answered="" data-denied="">
+    <div
+      role="status"
+      className="kp-origin"
+      data-answered=""
+      data-denied={notice.kind === 'form-resubmit' ? undefined : ''}
+    >
       <span className="kp-origin__text">
         <span className="truncate">
           {notice.kind === 'download-blocked' && t('notice.downloadBlocked')}
+          {notice.kind === 'form-resubmit' &&
+            t('notice.formResubmit', { origin: originLabel(notice.origin) })}
           {notice.kind === 'load-failed' && t('notice.loadFailed', { error: notice.description })}
           {notice.kind === 'crashed' && t('notice.crashed')}
           {notice.kind === 'unresponsive' && t('notice.unresponsive')}
@@ -1579,27 +1587,30 @@ function Notice({
           {t('actions.openExternal')}
         </button>
       )}
-      {!readOnly && notice.kind !== 'download-blocked' && sessionId && (
-        <span className="kp-notice__acts">
-          {httpFallbackUrl && (
+      {!readOnly &&
+        notice.kind !== 'download-blocked' &&
+        notice.kind !== 'form-resubmit' &&
+        sessionId && (
+          <span className="kp-notice__acts">
+            {httpFallbackUrl && (
+              <button
+                type="button"
+                onClick={() => onNavigate(httpFallbackUrl)}
+                data-browser-http-fallback=""
+                className="kp-link"
+              >
+                {t('notice.openWithHttp')}
+              </button>
+            )}
             <button
               type="button"
-              onClick={() => onNavigate(httpFallbackUrl)}
-              data-browser-http-fallback=""
+              onClick={() => void window.kettu.browser.reload(sessionId)}
               className="kp-link"
             >
-              {t('notice.openWithHttp')}
+              {notice.kind === 'load-failed' ? t('actions.tryAgain') : t('actions.reload')}
             </button>
-          )}
-          <button
-            type="button"
-            onClick={() => void window.kettu.browser.reload(sessionId)}
-            className="kp-link"
-          >
-            {notice.kind === 'load-failed' ? t('actions.tryAgain') : t('actions.reload')}
-          </button>
-        </span>
-      )}
+          </span>
+        )}
     </div>
   )
 }

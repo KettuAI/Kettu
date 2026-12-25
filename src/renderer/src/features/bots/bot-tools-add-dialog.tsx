@@ -7,7 +7,7 @@ import { useTranslation } from 'react-i18next'
 import { botToolOf, isForChosenBots } from '@shared/bot-tools'
 import type { BotView } from '@shared/bots'
 import { kettuId } from '@shared/market-community'
-import type { CatalogServer } from '@shared/marketplace'
+import { displayTitle, type CatalogServer } from '@shared/marketplace'
 import { summarizeListDescription } from '@shared/marketplace-discover'
 import { Icon } from '@renderer/components/affect/app-shell'
 import { lazyPart } from '@renderer/components/lazy-part'
@@ -164,7 +164,25 @@ function useOffers(bot: BotView, query: string) {
       id: tool.kept.id,
       from: { kept: tool },
     }))
-    .filter((offer) => !query || matchesText([offer.title, offer.line], query))
+    .filter(
+      (offer) =>
+        !query ||
+        matchesText(
+          [
+            offer.title,
+            offer.line,
+            'kept' in offer.from ? offer.from.kept.kept.name : null,
+            ...('kept' in offer.from && offer.from.kept.kind === 'skill'
+              ? [
+                  displayTitle(offer.from.kept.kept.name),
+                  offer.from.kept.kept.displayName,
+                  offer.from.kept.kept.description,
+                ]
+              : []),
+          ],
+          query,
+        ),
+    )
   const foundOffers: Offer[] = found
     .map((tool) => ({
       ...tool,
@@ -172,7 +190,9 @@ function useOffers(bot: BotView, query: string) {
       id: tool.key,
       from: { found: tool },
     }))
-    .filter((offer) => !query || matchesText([offer.title, offer.line], query))
+    .filter(
+      (offer) => !query || matchesText([offer.title, displayTitle(offer.title), offer.line], query),
+    )
   // What the Bot does not have although the computer does: all of it, or what other Bots have.
   const apart = (offer: Offer) => leaves || (isChosenOnly(offer) && !had.has(offer.key))
   const carried = keptOffers.filter((offer) => !apart(offer))

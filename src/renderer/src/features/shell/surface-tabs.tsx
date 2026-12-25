@@ -123,11 +123,10 @@ import {
 } from '@renderer/stores/devices'
 import {
   asksBeforeClose,
-  autoSaveFile,
   closeFileDoc,
   closeFileTab,
   notePanel,
-  useFilesStore,
+  requestCloseFileTab,
 } from '@renderer/stores/files'
 import { useTerminalAllowed } from '@renderer/stores/hosts'
 import { usePluginSurfaces } from '@renderer/stores/plugin-surfaces'
@@ -147,6 +146,7 @@ import {
 import {
   createTerminal,
   forgetTerminal,
+  isRunningTerminal,
   killTerminal,
   renameTerminal,
   showTerminal,
@@ -839,8 +839,7 @@ function selectSurface(panel: string, item: Pick<SurfaceItem, 'kind' | 'id' | 'k
 
 /** Whether closing the tab ends something that runs, which asks first. */
 function endsRun(item: SurfaceItem): boolean {
-  const terminal = item.terminal
-  return !!terminal && !terminal.stale && terminal.busy && terminal.exitCode === null
+  return !!item.terminal && isRunningTerminal(item.terminal)
 }
 
 /**
@@ -1092,19 +1091,7 @@ export function SurfaceTabs({
         if (view.sidePane[panel] === 'files' || view.sidePane[panel] === 'file') {
           const activeFile = shownFileTab(view, panel)
           if (activeFile && projectPath) {
-            const open = useFilesStore
-              .getState()
-              .open[projectPath]?.find((f) => f.path === activeFile.id)
-            if ((open?.dirty || open?.saving) && !open.changedOnDisk && !open.agent) {
-              void autoSaveFile(projectPath, activeFile.id).then((saved) => {
-                if (saved) closeFileTab(panel, projectPath, activeFile.id)
-                else if (!asksBeforeClose(panel, projectPath, activeFile.id)) {
-                  closeFileTab(panel, projectPath, activeFile.id)
-                }
-              })
-            } else if (!asksBeforeClose(panel, projectPath, activeFile.id)) {
-              closeFileTab(panel, projectPath, activeFile.id)
-            }
+            requestCloseFileTab(panel, projectPath, activeFile.id)
             return
           }
         }

@@ -113,7 +113,14 @@ import {
 } from './ask-user'
 import { formatBlockedWaitReason } from './blocked-reason'
 import { BranchWorktrees, type TaskWorktreeRemoval } from './branch-worktrees'
-import { endMergeRefusal } from './end-merge'
+import { reopenEndedTask, settleTrippedBreakerPause } from './breaker'
+import {
+  canResumeStuckEndMerge,
+  endMergeRefusal,
+  finalizeCompletedRound,
+  recoverStrandedEnding,
+  syncUserEndMergeOnBoot,
+} from './end-merge'
 import type { MergeResult, TaskGit } from './git'
 import { parseWorkflow } from './format'
 import { arrowKey, forwardReach, outcomeOf, stepOf } from './graph'
@@ -131,6 +138,7 @@ import {
 } from './model'
 import {
   STEP_HARNESSES,
+  allowsAutoFallbackTarget,
   blockedFor,
   checkPick,
   collidesWithReviewed,
@@ -1085,6 +1093,15 @@ export class TaskEngine implements TaskSessionHooks {
           if (changed) this.save(task)
           continue
         }
+        if (
+          recoverStrandedEnding(
+            task,
+            (stepId) => isInteractiveStep(task, stepId),
+            (round, reason, detail) => this.stick(round, reason, detail),
+          )
+        ) {
+          changed = true
+        }
         for (const round of task.rounds) {
           if (round.asking) {
             // Pending permission/question cards live in memory and do not survive a restart.
@@ -1098,6 +1115,15 @@ export class TaskEngine implements TaskSessionHooks {
             round.state = 'queued'
             changed = true
           } else if ((round.state === 'working' || round.state === 'picking') && !round.limited) {
+            const endMergeBoot = syncUserEndMergeOnBoot(
+              task,
+              round,
+              isInteractiveStep(task, round.stepId),
+            )
+            if (endMergeBoot.handled) {
+              if (endMergeBoot.changed) changed = true
+              continue
+            }
             if (!round.sessionId) {
               // Interrupted before a step session was persisted; surface as stuck for explicit retry.
               this.stick(
@@ -6504,7 +6530,11 @@ export class TaskEngine implements TaskSessionHooks {
   }
 
   /** After a report and its picks: the user reviews it, or its arrow is followed. */
-  private async afterReport(task: TaskRecord, round: RoundRecord): Promise<CheckNext> {
+  private async afterReport(
+    task: TaskRecord,
+    round: RoundRecord,
+    reporting = true,
+  ): Promise<CheckNext> {
     const step = stepOf(task.workflow, round.stepId)!
     if (step.youReview) {
       round.state = 'reviewing'
@@ -6514,7 +6544,7 @@ export class TaskEngine implements TaskSessionHooks {
       this.pump()
       return { kind: 'review' }
     }
-    return this.follow(task, round, true)
+    return this.follow(task, round, reporting)
   }
 
   /** Closes a round whose outcome is followed now. */
@@ -6799,6 +6829,12 @@ export class TaskEngine implements TaskSessionHooks {
     if (round.sessionId && !round.hostId) this.deps.sessions.withdrawPending(round.sessionId)
   }
 
+  private stopRoundSession(task: TaskRecord, round: RoundRecord): void {
+    if (!round.sessionId) return
+    if (round.hostId) void this.remoteStops.stopNow(task, round, round.hostId, round.sessionId)
+    else void this.deps.sessions.cancel(round.sessionId).catch(() => {})
+  }
+
   private stopRound(task: TaskRecord, round: RoundRecord): void {
     round.state = 'stopped'
     round.endedAt ??= this.now()
@@ -6807,14 +6843,7 @@ export class TaskEngine implements TaskSessionHooks {
     delete round.pausedByCircuitBreaker
     this.interruptedRemoteOnBoot.delete(round.id)
     this.leaveWorking(round)
-    if (round.sessionId) {
-      const sessionId = round.sessionId
-      if (round.hostId) {
-        void this.remoteStops.stopNow(task, round, round.hostId, sessionId)
-      } else {
-        void this.deps.sessions.cancel(sessionId).catch(() => {})
-      }
-    }
+    this.stopRoundSession(task, round)
   }
 
   private stick(round: RoundRecord, reason: StuckReason, detail: string | null): void {
@@ -6939,12 +6968,13 @@ export class TaskEngine implements TaskSessionHooks {
   }
 
   private finish(task: TaskRecord, end: TaskEnd | null): void {
+    const now = this.now()
     task.status = end ?? 'cancelled'
     task.end = end
     task.ending = null
-    task.endedAt = this.now()
+    task.endedAt = now
     task.unread = true
-    if (task.circuitBreaker) task.circuitBreaker.tripped = null
+    settleTrippedBreakerPause(task, now)
     for (const round of task.rounds) delete round.pausedByCircuitBreaker
     for (const lane of task.lanes)
       if (lane.id !== MAIN && lane.state === 'open') lane.state = 'abandoned'
@@ -7359,39 +7389,37 @@ export class TaskEngine implements TaskSessionHooks {
         if (outside.error !== null) throw new HostError('conflict', outside.error)
         if (outside.files.length > 0) {
           this.stickOutside(task, round, outside)
-          if (round.sessionId && round.hostId) {
-            void this.remoteStops.stopNow(task, round, round.hostId, round.sessionId)
-          } else if (round.sessionId) {
-            void this.deps.sessions.cancel(round.sessionId).catch(() => {})
-          }
+          this.stopRoundSession(task, round)
           return this.view(task)
         }
       }
-      this.leaveWorking(round)
-      if (round.sessionId) {
-        if (round.hostId) {
-          void this.remoteStops.stopNow(task, round, round.hostId, round.sessionId)
-        } else {
-          void this.deps.sessions.cancel(round.sessionId).catch(() => {})
-          this.deps.agentInbox?.resolveOpenForSessions?.([round.sessionId], {
-            kinds: ['failed'],
-            autoGeneratedOnly: true,
-            label: 'Resolved',
-            outcome: 'Step completed',
-          })
-        }
-      }
+      const prevOutcome = round.outcome
+      const prevNote = round.note
       round.outcome = outcome.name
       const note = params.note?.trim() || null
       if (note !== null) round.note = note
-      round.endedAt = this.now()
-      round.stuck = null
-      round.limited = null
-      round.reminded = false
-      if (note) {
-        this.maybeGenerateStepTitle(task, round, note)
+      const next = await this.afterReport(task, round, false)
+      if (next.kind === 'retry') {
+        if (task.ending?.roundId !== round.id) {
+          round.outcome = prevOutcome
+          round.note = prevNote
+          this.save(task)
+        }
+        return this.view(task)
       }
-      await this.afterReport(task, round)
+      this.leaveWorking(round)
+      const roundDirty = finalizeCompletedRound(round, this.now())
+      this.stopRoundSession(task, round)
+      if (round.sessionId && !round.hostId) {
+        this.deps.agentInbox?.resolveOpenForSessions?.([round.sessionId], {
+          kinds: ['failed'],
+          autoGeneratedOnly: true,
+          label: 'Resolved',
+          outcome: 'Step completed',
+        })
+      }
+      if (note) this.maybeGenerateStepTitle(task, round, note)
+      if (roundDirty) this.save(task, { touchUpdatedAt: false })
       return this.view(task)
     })
   }
@@ -7453,13 +7481,7 @@ export class TaskEngine implements TaskSessionHooks {
           }
         : null
 
-      if (task.status !== 'running') {
-        task.status = 'running'
-        task.end = null
-        task.endedAt = null
-        task.ending = null
-        for (const r of task.rounds) delete r.pausedByCircuitBreaker
-      }
+      reopenEndedTask(task, this.now())
 
       const isReusableLane = (id: string): boolean =>
         task.lanes.some((l) => l.id === id && (l.id === MAIN || l.state === 'open'))
@@ -7507,6 +7529,7 @@ export class TaskEngine implements TaskSessionHooks {
             })
           }
           await this.follow(task, fresh)
+          this.armBreakerTimer()
           await this.releaseInputAttachments(releaseIds)
           return this.view(task)
         }
@@ -7552,9 +7575,12 @@ export class TaskEngine implements TaskSessionHooks {
     const ending = task.ending
     const endingRound = task.rounds.find((r) => r.id === ending?.roundId)
     if (ending && endingRound?.stepId === stepId) {
+      const hadAgentOwner = ending.byAgent === true
+      const wasWorking = WORKING.has(endingRound.state)
       const ended = await this.end(task, endingRound, ending.end)
+      if (ended && wasWorking) this.stopRoundSession(task, endingRound)
       // An agent that gave up on the conflicts goes on with them, with the user's note.
-      if (ended || endingRound.state !== 'stuck' || !task.ending) {
+      if (ended || !canResumeStuckEndMerge(hadAgentOwner, endingRound) || !task.ending) {
         this.save(task)
         this.pump()
         return this.view(task)
@@ -7817,18 +7843,19 @@ export class TaskEngine implements TaskSessionHooks {
     return this.locked(() => {
       const task = this.task(taskId)
       if (task.status !== 'running') return this.view(task)
+      const now = this.now()
       for (const round of task.rounds) {
         delete round.pausedByCircuitBreaker
         if (LIVE.has(round.state)) this.stopRound(task, round)
       }
       task.waiting = []
       task.ending = null
-      if (task.circuitBreaker) task.circuitBreaker.tripped = null
+      settleTrippedBreakerPause(task, now)
       for (const lane of task.lanes) {
         if (lane.id !== MAIN && lane.state === 'open') lane.state = 'abandoned'
       }
       task.status = 'cancelled'
-      task.endedAt = this.now()
+      task.endedAt = now
       this.save(task)
       void this.branches.clean(task)
       this.deps.agentInbox?.resolveOpenForTask(task.id, this.localSessionIdsOf(task), {
@@ -8203,7 +8230,7 @@ export class TaskEngine implements TaskSessionHooks {
       if (!cb?.tripped) throw new HostError('conflict', t('tasks.notPausedByBreaker'))
       const now = this.now()
       const tripped = cb.tripped
-      cb.pausedMs += Math.max(0, now - tripped.at)
+      settleTrippedBreakerPause(task, now)
       const text = options.note?.trim() || null
 
       if (options.unlimited === true) {
@@ -8225,7 +8252,6 @@ export class TaskEngine implements TaskSessionHooks {
           cb.maxDurationMinutes = base + delta
         }
       }
-      cb.tripped = null
 
       // Resume rounds that were gracefully paused in-flight when the circuit breaker tripped.
       for (const round of task.rounds) {
@@ -8421,27 +8447,21 @@ export class TaskEngine implements TaskSessionHooks {
     })
   }
 
-  /** Whether an automatic plan-limit account handoff to `(agentId, model)` stays inside the step's Auto scope. */
+  /** Whether an automatic plan-limit account handoff to `(agentId, model)` stays inside the task's policy. */
   allowsAutoFallback(sessionId: string, agentId: AgentId, model: string): boolean {
     const found = this.roundOfSession(sessionId)
     if (!found) return true
-    const { task, round } = found
-    const step = stepOf(task.workflow, round.stepId)
+    const step = stepOf(found.task.workflow, found.round.stepId)
     if (!step) return true
-    if (!this.isAutoModeTask(task) && step.role === undefined) return true
-    const pool = effectiveAutoPool(task)
-    if (pool !== null && !isInAutoModelPool(pool, agentId, model)) return false
-    const agent = this.deps.agents().find((a) => a.id === agentId)
-    if (!agent || agent.disabled || agent.missing || !STEP_HARNESSES.has(agent.harness)) {
-      return false
-    }
-    if (!this.deps.library.autoPick(agent.id, agent.apiKey).allowed) return false
-    if (step.reviewOf.length > 0 && !task.allowSharedReviewSteps?.includes(step.id)) {
-      if (reviewed(task, step).some((done) => done.agentId === agentId && done.model === model)) {
-        return false
-      }
-    }
-    return true
+    return allowsAutoFallbackTarget({
+      task: found.task,
+      step,
+      autoModeTask: this.isAutoModeTask(found.task),
+      agentId,
+      model,
+      agents: this.deps.agents(),
+      allowed: (a) => this.deps.library.autoPick(a.id, a.apiKey).allowed,
+    })
   }
 
   update(
@@ -8839,13 +8859,7 @@ export class TaskEngine implements TaskSessionHooks {
         const { question } = round
         this.leaveWorking(round)
         if (question) round.question = question
-        if (round.sessionId) {
-          if (round.hostId) {
-            void this.remoteStops.stopNow(task, round, round.hostId, round.sessionId)
-          } else {
-            void this.deps.sessions.cancel(round.sessionId).catch(() => {})
-          }
-        }
+        this.stopRoundSession(task, round)
       }
     }
     this.deps.log(

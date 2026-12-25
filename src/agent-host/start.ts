@@ -383,7 +383,12 @@ export function startAgentHost(control: ControlChannel<MainToHost, HostToMain>):
         break
       case 'host:external-mcp-status-request':
         withHost(
-          (h) => void h.externalMcpStatusForHost(message.requestId, message.rotateToken === true),
+          (h) =>
+            void h.externalMcpStatusForHost(
+              message.requestId,
+              message.rotateToken === true,
+              message.retry === true,
+            ),
         )
         break
       case 'host:update-resume-request':

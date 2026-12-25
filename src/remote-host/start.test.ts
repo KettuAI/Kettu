@@ -618,6 +618,29 @@ describe('startRemoteHost relay switch cold start and token transitions', () => 
     }
   })
 
+  it('notifies DeviceNotifications on remote-host:token recovery and remote-host:account change', async () => {
+    const tokenSpy = vi.spyOn(DeviceNotifications.prototype, 'tokenChanged')
+    const accountSpy = vi.spyOn(DeviceNotifications.prototype, 'accountChanged')
+    try {
+      const { harness } = await createHarness()
+      tokenSpy.mockClear()
+      accountSpy.mockClear()
+
+      harness.send({ type: 'remote-host:account', account: 'acct-1' })
+      await expect.poll(() => accountSpy.mock.calls.length, { timeout: 5_000 }).toBe(1)
+
+      harness.send({ type: 'remote-host:token', token: null, relay: null })
+      harness.send({ type: 'remote-host:token', token: 'tok-1', relay: null })
+      await expect.poll(() => tokenSpy.mock.calls.length, { timeout: 5_000 }).toBe(1)
+
+      harness.send({ type: 'remote-host:account', account: null })
+      await expect.poll(() => accountSpy.mock.calls.length, { timeout: 5_000 }).toBe(2)
+    } finally {
+      tokenSpy.mockRestore()
+      accountSpy.mockRestore()
+    }
+  })
+
   it('ignores empty relayGroups from main so kr1 official entitlements still activate officialSwitch', async () => {
     vi.stubEnv(REGION_KEYS_ENV, `${vectors.regions.key.id}=${vectors.regions.key.publicKey}`)
     mockState.signedList = signedRegionsList([

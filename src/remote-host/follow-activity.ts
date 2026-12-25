@@ -41,6 +41,9 @@ export const followTagSubject = (subject: FollowSubject): string =>
 /** Sender cancellation key for transient followed-card updates (scoped to one token). */
 export const followUpdateKey = (token: string): string => `follow:${token}`
 
+/** Sender cancellation key for followed-card `end` pushes (scoped to one token). */
+export const followEndKey = (token: string): string => `follow-end:${token}`
+
 /** Semantic payload sent to a followed Live Activity card (`Activity<FollowAttributes>` on iOS). */
 export interface FollowActivityPayload {
   phase: FollowPhase
@@ -75,7 +78,7 @@ export interface FollowPushJob {
 export interface FollowTrackerOptions {
   devices(): { id: string; push: DevicePush }[]
   foreground?(deviceId: string): boolean
-  send(job: FollowPushJob): void
+  send(job: FollowPushJob): unknown
   cancel?(deviceId: string, key: string): void
   setFollowActive?(deviceId: string, entry: PushFollowTarget): void
   setFollowEnd?(deviceId: string, entry: StoredFollowEnd): void
@@ -103,8 +106,57 @@ interface FollowStateTrack {
   /** Scheduled ms timestamp when APNs `end` must dismiss this finished card. */
   endAt?: number
   endPhase?: 'done' | 'failed'
+  /** Timestamp (ms) of the outcome that put this card into its terminal grace window. */
+  terminalAt?: number
   /** Cached terminal payload kept across the 10-minute grace window after `snap.ended` expires. */
   terminalPayload?: FollowActivityPayload
+}
+
+interface OutcomeCandidate {
+  at: number
+  line?: string
+  /** Breaks exact timestamp ties (for example, parent session over child or unread over read). */
+  priority?: number
+}
+
+function pickLatestOutcome(candidates: readonly OutcomeCandidate[]): OutcomeCandidate | undefined {
+  let best: OutcomeCandidate | undefined
+  for (const item of candidates) {
+    if (
+      !best ||
+      item.at > best.at ||
+      (item.at === best.at && (item.priority ?? 0) > (best.priority ?? 0))
+    ) {
+      best = item
+    }
+  }
+  return best
+}
+
+/**
+ * Resolves terminal failure vs success uniformly across session, Bot, project, and task cards:
+ * a recent failure wins unless a covered success finished strictly after it.
+ */
+function resolveTerminalOutcome(
+  failures: readonly OutcomeCandidate[],
+  successes: readonly OutcomeCandidate[],
+):
+  | { phase: 'failed'; at: number; line?: string }
+  | { phase: 'resting'; at?: number; line?: string } {
+  const latestFailure = pickLatestOutcome(failures)
+  const latestSuccess = pickLatestOutcome(successes)
+  if (latestFailure && (!latestSuccess || latestSuccess.at <= latestFailure.at)) {
+    return {
+      phase: 'failed',
+      at: latestFailure.at,
+      ...(latestFailure.line ? { line: latestFailure.line } : {}),
+    }
+  }
+  return {
+    phase: 'resting',
+    ...(latestSuccess ? { at: latestSuccess.at } : {}),
+    ...(latestSuccess?.line ? { line: latestSuccess.line } : {}),
+  }
 }
 
 const followCardKey = (deviceId: string, token: string): string => `${deviceId}\n${token}`
@@ -366,6 +418,7 @@ export class FollowTracker {
         fingerprint: RESTORED_FOLLOW_FINGERPRINT,
         endAt: entry.endAt,
         endPhase: entry.phase ?? 'done',
+        terminalAt: Math.max(0, entry.endAt - FOLLOW_DONE_END_MS),
       })
       this.scheduleEnd(device.id, entry.token, entry.endAt, now, initial)
     }
@@ -402,12 +455,21 @@ export class FollowTracker {
     this.endTimers.delete(cardKey)
   }
 
+  /** Clears tracked state once a previously deferred `end` push is queued or discarded. */
+  endSettled(deviceId: string, token: string): void {
+    const cardKey = followCardKey(deviceId, token)
+    this.clearThrottle(cardKey)
+    this.clearEnd(cardKey)
+    this.states.delete(cardKey)
+  }
+
   private dropTrack(deviceId: string, token: string): void {
     const cardKey = followCardKey(deviceId, token)
     this.clearThrottle(cardKey)
     this.clearEnd(cardKey)
     this.states.delete(cardKey)
     this.options.cancel?.(deviceId, followUpdateKey(token))
+    this.options.cancel?.(deviceId, followEndKey(token))
   }
 
   private updateCardIn(deviceId: string, token: string, waitMs: number): void {
@@ -511,9 +573,7 @@ export class FollowTracker {
     const cardKey = followCardKey(deviceId, token)
     this.clearThrottle(cardKey)
     this.clearEnd(cardKey)
-    this.states.delete(cardKey)
-    this.options.clearFollowEnd?.(deviceId, token)
-    this.options.send({
+    const result = this.options.send({
       deviceId,
       subject: followTagSubject(subject),
       type: 'follow',
@@ -522,6 +582,9 @@ export class FollowTracker {
       follow: subject,
       endPhase,
     })
+    if (result === 'deferred') return
+    this.states.delete(cardKey)
+    this.options.clearFollowEnd?.(deviceId, token)
   }
 
   private updateCard(
@@ -571,6 +634,7 @@ export class FollowTracker {
       const hadEnd = state?.endAt !== undefined
       if (hadEnd) {
         this.clearEnd(cardKey)
+        this.options.cancel?.(deviceId, followEndKey(token))
         if (!this.options.setFollowActive) {
           this.options.clearFollowEnd?.(deviceId, token)
         }
@@ -638,9 +702,17 @@ export class FollowTracker {
     const enteringTerminal =
       raw.phase === 'failed' || state?.seenActive === true || state?.endAt !== undefined
     if (enteringTerminal) {
+      const newerSuccess =
+        raw.phase === 'resting' &&
+        state?.endPhase === 'failed' &&
+        evaluated.outcomeAt !== undefined &&
+        state.terminalAt !== undefined &&
+        evaluated.outcomeAt > state.terminalAt
       const finalPhase: 'done' | 'failed' =
-        raw.phase === 'failed' ? 'failed' : (state?.endPhase ?? 'done')
-      let endAt = state?.endAt
+        raw.phase === 'failed' ? 'failed' : newerSuccess ? 'done' : (state?.endPhase ?? 'done')
+      const terminalAt =
+        evaluated.outcomeAt ?? (raw.phase === 'failed' || newerSuccess ? now : state?.terminalAt)
+      let endAt = newerSuccess ? undefined : state?.endAt
       if (endAt === undefined) {
         endAt = now + FOLLOW_DONE_END_MS
         this.options.setFollowEnd?.(deviceId, { token, subject, endAt, phase: finalPhase })
@@ -659,7 +731,10 @@ export class FollowTracker {
             fingerprint: '',
             endAt,
             endPhase: finalPhase,
-            ...(state?.terminalPayload ? { terminalPayload: state.terminalPayload } : {}),
+            ...(terminalAt !== undefined ? { terminalAt } : {}),
+            ...(state?.terminalPayload && !newerSuccess
+              ? { terminalPayload: state.terminalPayload }
+              : {}),
           })
           return
         }
@@ -668,7 +743,10 @@ export class FollowTracker {
       }
 
       const terminal: FollowActivityPayload =
-        state?.endAt !== undefined && raw.phase === 'resting' && state.terminalPayload
+        state?.endAt !== undefined &&
+        !newerSuccess &&
+        raw.phase === 'resting' &&
+        state.terminalPayload
           ? { ...state.terminalPayload, phase: finalPhase }
           : { ...raw, phase: finalPhase }
       this.scheduleEnd(deviceId, token, endAt, now)
@@ -683,17 +761,23 @@ export class FollowTracker {
           fingerprint: '',
           endAt,
           endPhase: finalPhase,
+          ...(terminalAt !== undefined ? { terminalAt } : {}),
           terminalPayload: terminal,
         })
         return
       }
 
       const fingerprint = JSON.stringify(terminal)
-      if (state?.fingerprint === RESTORED_FOLLOW_FINGERPRINT && finalPhase === state.endPhase) {
+      if (
+        !newerSuccess &&
+        state?.fingerprint === RESTORED_FOLLOW_FINGERPRINT &&
+        finalPhase === state.endPhase
+      ) {
         this.states.set(cardKey, {
           ...state,
           endAt,
           endPhase: finalPhase,
+          ...(terminalAt !== undefined ? { terminalAt } : {}),
           terminalPayload: terminal,
         })
         return
@@ -719,6 +803,7 @@ export class FollowTracker {
         lastSentAt: now,
         endAt,
         endPhase: finalPhase,
+        ...(terminalAt !== undefined ? { terminalAt } : {}),
         terminalPayload: terminal,
       })
       return
@@ -748,8 +833,19 @@ export class FollowTracker {
           meta.botId === subject.botId ||
           snap.follow?.bots?.[subject.botId]?.mainSessionId === sessionId
         )
-      case 'project':
-        return !meta.scratch && !meta.botMain && meta.projectPath === subject.path
+      case 'project': {
+        if (!meta.scratch && !meta.botMain && meta.projectPath === subject.path) return true
+        const tasks = snap.follow?.tasks
+        if (!tasks) return false
+        if (meta.taskId && tasks[meta.taskId]?.projectPath === subject.path) return true
+        if (tasks[sessionId]?.projectPath === subject.path) return true
+        for (const task of Object.values(tasks)) {
+          if (task.projectPath === subject.path && task.sessionIds?.includes(sessionId)) {
+            return true
+          }
+        }
+        return false
+      }
       case 'session':
         return sessionId === subject.sessionId || resolvedParent === subject.sessionId
       case 'task': {
@@ -789,7 +885,7 @@ export class FollowTracker {
     snap: HostActivitySnapshot,
     now: number,
     seenActive: boolean,
-  ): { gone: true } | { gone: false; payload: FollowActivityPayload } {
+  ): { gone: true } | { gone: false; payload: FollowActivityPayload; outcomeAt?: number } {
     if (this.subjectGone(subject, snap)) return { gone: true }
 
     const waitingSessions: { sessionId: string; count: number; body?: string; title?: string }[] =
@@ -841,6 +937,44 @@ export class FollowTracker {
           .sort((a, b) => (b.meta.endedAt ?? 0) - (a.meta.endedAt ?? 0))
       : []
 
+    const errorAtBySession = new Map<string, number>()
+    for (const item of errors) {
+      const prev = errorAtBySession.get(item.sessionId)
+      if (prev === undefined || item.endedAt > prev)
+        errorAtBySession.set(item.sessionId, item.endedAt)
+    }
+    const preferredSessionId = subject.kind === 'session' ? subject.sessionId : undefined
+    const sessionFailures: OutcomeCandidate[] = [
+      ...errors.map((item) => ({
+        at: item.endedAt,
+        line: item.body ?? item.title,
+        priority: item.sessionId === preferredSessionId ? 3 : 2,
+      })),
+      ...readFailed.map(({ sessionId, meta }) => ({
+        at: meta.endedAt ?? now,
+        line: meta.lastLine,
+        priority: sessionId === preferredSessionId ? 1 : 0,
+      })),
+    ]
+    const sessionSuccesses = (preferTitle = false): OutcomeCandidate[] => [
+      ...ended.map((item) => ({
+        at: item.endedAt,
+        line: preferTitle ? (item.title ?? item.body) : item.body,
+        priority: 2,
+      })),
+      ...coveredMeta
+        .filter(({ sessionId, meta }) => {
+          if (meta.failed === true || meta.endedAt === undefined) return false
+          const errAt = errorAtBySession.get(sessionId)
+          return errAt === undefined || meta.endedAt > errAt
+        })
+        .map(({ meta }) => ({
+          at: meta.endedAt!,
+          line: meta.lastLine,
+          priority: 1,
+        })),
+    ]
+
     const buildLine = (
       sessionId: string,
       waits: boolean,
@@ -871,7 +1005,6 @@ export class FollowTracker {
         const taskNeedsYou = waitingCount > 0 || task?.needsYou === true
         const taskRunning = running.filter((item) => !waitingSet.has(item.sessionId))
         const firstRun = running[0]
-        const firstErr = errors[0]
         const firstEnded = ended[0]
         const steps =
           task?.steps ?? (firstRun ? sessionMeta(snap, firstRun.sessionId).steps : undefined)
@@ -894,18 +1027,6 @@ export class FollowTracker {
             },
           }
         }
-        if (taskRunning.length === 0 && (firstErr || task?.error === true)) {
-          const line = firstErr?.body ?? task?.line ?? firstErr?.title
-          return {
-            gone: false,
-            payload: {
-              phase: 'failed',
-              count: 0,
-              ...(line ? { line } : {}),
-              ...progress,
-            },
-          }
-        }
         if (taskRunning.length > 0 || (task?.status === 'running' && !task.error)) {
           const line = firstRun?.body ?? firstRun?.plan?.current ?? task?.line
           const since = firstRun?.turnStartedAt ?? task?.since
@@ -920,9 +1041,48 @@ export class FollowTracker {
             },
           }
         }
-        const line = firstEnded?.body ?? task?.line
+        if (background.length > 0) {
+          const tasks = background.reduce((sum, item) => sum + (item.backgroundTasks ?? 0), 0)
+          const line = background[0]?.body ?? background[0]?.title ?? task?.line
+          return {
+            gone: false,
+            payload: {
+              phase: 'background',
+              count: tasks,
+              ...(line ? { line } : {}),
+              ...progress,
+            },
+          }
+        }
+        const taskFailures: OutcomeCandidate[] = [
+          ...sessionFailures,
+          ...(task?.error === true
+            ? [{ at: task.endedAt ?? now, line: task.line ?? task.title, priority: 4 }]
+            : []),
+        ]
+        const taskSuccesses: OutcomeCandidate[] = [
+          ...sessionSuccesses(false),
+          ...(task && task.status === 'done' && !task.error && task.endedAt !== undefined
+            ? [{ at: task.endedAt, line: task.line, priority: 3 }]
+            : []),
+        ]
+        const resolved = resolveTerminalOutcome(taskFailures, taskSuccesses)
+        if (resolved.phase === 'failed') {
+          return {
+            gone: false,
+            outcomeAt: resolved.at,
+            payload: {
+              phase: 'failed',
+              count: 0,
+              ...(resolved.line ? { line: resolved.line } : {}),
+              ...progress,
+            },
+          }
+        }
+        const line = resolved.line ?? firstEnded?.body ?? task?.line
         return {
           gone: false,
+          ...(resolved.at !== undefined ? { outcomeAt: resolved.at } : {}),
           payload: {
             phase: 'resting',
             count: 0,
@@ -975,18 +1135,6 @@ export class FollowTracker {
             },
           }
         }
-        if (errors.length > 0 || readFailed.length > 0) {
-          const err = errors.find((item) => item.sessionId === subject.sessionId) ?? errors[0]
-          const line = err?.body ?? err?.title ?? readFailed[0]?.meta.lastLine
-          return {
-            gone: false,
-            payload: {
-              phase: 'failed',
-              count: 0,
-              ...(line ? { line } : {}),
-            },
-          }
-        }
         if (background.length > 0) {
           const tasks = background.reduce((sum, item) => sum + (item.backgroundTasks ?? 0), 0)
           const line = background[0]?.body ?? background[0]?.title
@@ -999,9 +1147,22 @@ export class FollowTracker {
             },
           }
         }
-        const line = ended[0]?.body ?? parentMeta.lastLine
+        const resolved = resolveTerminalOutcome(sessionFailures, sessionSuccesses(false))
+        if (resolved.phase === 'failed') {
+          return {
+            gone: false,
+            outcomeAt: resolved.at,
+            payload: {
+              phase: 'failed',
+              count: 0,
+              ...(resolved.line ? { line: resolved.line } : {}),
+            },
+          }
+        }
+        const line = resolved.line ?? ended[0]?.body ?? parentMeta.lastLine
         return {
           gone: false,
+          ...(resolved.at !== undefined ? { outcomeAt: resolved.at } : {}),
           payload: {
             phase: 'resting',
             count: 0,
@@ -1057,17 +1218,6 @@ export class FollowTracker {
             },
           }
         }
-        if (errors.length > 0 || readFailed.length > 0) {
-          const line = errors[0]?.body ?? errors[0]?.title ?? readFailed[0]?.meta.lastLine
-          return {
-            gone: false,
-            payload: {
-              phase: 'failed',
-              count: 0,
-              ...(line ? { line } : {}),
-            },
-          }
-        }
         if (background.length > 0) {
           const tasks = background.reduce((sum, item) => sum + (item.backgroundTasks ?? 0), 0)
           const line = background[0]?.body ?? background[0]?.title
@@ -1080,13 +1230,26 @@ export class FollowTracker {
             },
           }
         }
+        const resolved = resolveTerminalOutcome(sessionFailures, sessionSuccesses(false))
+        if (resolved.phase === 'failed') {
+          return {
+            gone: false,
+            outcomeAt: resolved.at,
+            payload: {
+              phase: 'failed',
+              count: 0,
+              ...(resolved.line ? { line: resolved.line } : {}),
+            },
+          }
+        }
         const latestMeta = [...coveredMeta]
-          .filter((item) => item.meta.lastLine || item.meta.files)
+          .filter((item) => item.meta.failed !== true && (item.meta.lastLine || item.meta.files))
           .sort((a, b) => (b.meta.endedAt ?? 0) - (a.meta.endedAt ?? 0))[0]
-        const line = ended[0]?.body ?? latestMeta?.meta.lastLine
+        const line = resolved.line ?? ended[0]?.body ?? latestMeta?.meta.lastLine
         const files = ended[0]?.changedFiles ?? latestMeta?.meta.files
         return {
           gone: false,
+          ...(resolved.at !== undefined ? { outcomeAt: resolved.at } : {}),
           payload: {
             phase: 'resting',
             count: 0,
@@ -1105,7 +1268,8 @@ export class FollowTracker {
         let extraTaskNeeds = 0
         for (const [taskId, task] of projectTasks) {
           if (!task.needsYou) continue
-          const alreadyWaiting = (task.sessionIds ?? []).some((sid) => waitingSet.has(sid))
+          const alreadyWaiting =
+            waitingSet.has(taskId) || (task.sessionIds ?? []).some((sid) => waitingSet.has(sid))
           if (alreadyWaiting) continue
           extraTaskNeeds++
           waitingTaskSessions.add(taskId)
@@ -1131,6 +1295,37 @@ export class FollowTracker {
             if (aTop !== bTop) return aTop - bTop
             return b.turnStartedAt - a.turnStartedAt
           })
+        const coveredRunningIds = new Set(running.map((item) => item.sessionId))
+        const extraRunningTasks: [
+          string,
+          NonNullable<HostActivitySnapshot['follow']>['tasks'] extends
+            Record<string, infer T> | undefined
+            ? T
+            : never,
+        ][] = []
+        const runningTaskRows: FollowLine[] = []
+        for (const [taskId, task] of projectTasks) {
+          if (task.status !== 'running' || task.error || task.needsYou) continue
+          const alreadyTracked =
+            coveredRunningIds.has(taskId) ||
+            waitingSet.has(taskId) ||
+            waitingTaskSessions.has(taskId) ||
+            (task.sessionIds ?? []).some(
+              (sid) =>
+                coveredRunningIds.has(sid) || waitingSet.has(sid) || waitingTaskSessions.has(sid),
+            )
+          if (alreadyTracked) continue
+          extraRunningTasks.push([taskId, task])
+          runningTaskRows.push({
+            id: taskId,
+            title: task.title || 'Workflow',
+            ...(task.steps ? { steps: task.steps } : {}),
+            ...(task.done !== undefined && task.total !== undefined
+              ? { done: task.done, total: task.total }
+              : {}),
+            waits: false,
+          })
+        }
         const filesTotal =
           ended.reduce((sum, item) => sum + (item.changedFiles ?? 0), 0) ||
           coveredMeta.reduce((sum, item) => sum + (item.meta.files ?? 0), 0)
@@ -1147,6 +1342,7 @@ export class FollowTracker {
             ...waitingSessions.map((item) => buildLine(item.sessionId, true, false)),
             ...waitingTaskRows,
             ...runningNotWaiting.map((item) => buildLine(item.sessionId, false, false)),
+            ...runningTaskRows,
           ].slice(0, MAX_FOLLOW_LINES)
           const line =
             waitingSessions[0]?.body ??
@@ -1163,35 +1359,35 @@ export class FollowTracker {
             },
           }
         }
-        if (running.length > 0) {
-          const since = running.reduce(
-            (min, item) => Math.min(min, item.turnStartedAt),
-            running[0]!.turnStartedAt,
-          )
-          const lines = runningNotWaiting
-            .slice(0, MAX_FOLLOW_LINES)
-            .map((item) => buildLine(item.sessionId, false, false))
-          const line = runningNotWaiting[0]?.title ?? running[0]!.title
+        const totalRunning = running.length + extraRunningTasks.length
+        if (totalRunning > 0) {
+          const sinceCandidates = [
+            ...running.map((item) => item.turnStartedAt),
+            ...extraRunningTasks
+              .map(([, task]) => task.since)
+              .filter((val): val is number => val !== undefined),
+          ]
+          const since =
+            sinceCandidates.length > 0
+              ? sinceCandidates.reduce((min, val) => Math.min(min, val), sinceCandidates[0]!)
+              : undefined
+          const lines = [
+            ...runningNotWaiting.map((item) => buildLine(item.sessionId, false, false)),
+            ...runningTaskRows,
+          ].slice(0, MAX_FOLLOW_LINES)
+          const line =
+            runningNotWaiting[0]?.title ??
+            running[0]?.title ??
+            extraRunningTasks[0]?.[1].title ??
+            extraRunningTasks[0]?.[1].line
           return {
             gone: false,
             payload: {
               phase: 'working',
-              count: running.length,
+              count: totalRunning,
               ...(line ? { line } : {}),
-              since,
+              ...(since !== undefined ? { since } : {}),
               ...(lines.length > 0 ? { lines } : {}),
-              ...extras,
-            },
-          }
-        }
-        if (errors.length > 0 || readFailed.length > 0) {
-          const line = errors[0]?.body ?? errors[0]?.title ?? readFailed[0]?.meta.lastLine
-          return {
-            gone: false,
-            payload: {
-              phase: 'failed',
-              count: 0,
-              ...(line ? { line } : {}),
               ...extras,
             },
           }
@@ -1209,12 +1405,52 @@ export class FollowTracker {
             },
           }
         }
+        const projectFailures: OutcomeCandidate[] = [
+          ...sessionFailures,
+          ...projectTasks
+            .filter(
+              ([, task]) =>
+                task.error === true &&
+                (task.endedAt === undefined || now - task.endedAt < ERROR_ACTIVITY_MS),
+            )
+            .map(([, task]) => ({
+              at: task.endedAt ?? now,
+              line: task.line ?? task.title,
+              priority: 2,
+            })),
+        ]
+        const projectSuccesses: OutcomeCandidate[] = [
+          ...sessionSuccesses(true),
+          ...projectTasks
+            .filter(
+              ([, task]) => task.status === 'done' && !task.error && task.endedAt !== undefined,
+            )
+            .map(([, task]) => ({
+              at: task.endedAt!,
+              line: task.line ?? task.title,
+              priority: 1,
+            })),
+        ]
+        const resolved = resolveTerminalOutcome(projectFailures, projectSuccesses)
+        if (resolved.phase === 'failed') {
+          return {
+            gone: false,
+            outcomeAt: resolved.at,
+            payload: {
+              phase: 'failed',
+              count: 0,
+              ...(resolved.line ? { line: resolved.line } : {}),
+              ...extras,
+            },
+          }
+        }
         const latestMeta = [...coveredMeta]
-          .filter((item) => item.meta.lastLine)
+          .filter((item) => item.meta.failed !== true && item.meta.lastLine)
           .sort((a, b) => (b.meta.endedAt ?? 0) - (a.meta.endedAt ?? 0))[0]
-        const line = ended[0]?.title ?? ended[0]?.body ?? latestMeta?.meta.lastLine
+        const line = resolved.line ?? ended[0]?.title ?? ended[0]?.body ?? latestMeta?.meta.lastLine
         return {
           gone: false,
+          ...(resolved.at !== undefined ? { outcomeAt: resolved.at } : {}),
           payload: {
             phase: 'resting',
             count: 0,

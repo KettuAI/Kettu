@@ -308,7 +308,6 @@ import {
   trailingRetryableNotice,
   trailingSameErrorNotice,
   turnFailedNoticeState,
-  stripToolOutputMeta,
   threadEntries,
   threadFromSnapshot,
   UnknownEntryError,
@@ -908,6 +907,10 @@ import {
   type StoredRecoveryHost,
 } from './sessions/stored-recovery'
 import {
+  downgradeOutputPatches,
+  livePatchImageRefs,
+  lookupLiveBlob,
+  trackInFlightBlobs,
   sessionWithPage,
   isConversationEntry,
   prepareEntryImagesForWrite,
@@ -9919,29 +9922,11 @@ export class SessionManager {
       const batch: PatchBatch = { sessionId: live.id, seq: live.seq, patches }
       let cachedLegacy: PatchBatch | null = null
       const legacy = patches.some((patch) => patch.op === 'entry.appendOutput')
-        ? () => (cachedLegacy ??= this.downgradeOutputPatches(live, batch))
+        ? () => (cachedLegacy ??= downgradeOutputPatches(live.thread.byId, batch))
         : undefined
-      this.deps.events.patches(batch, [...ports], legacy)
+      const withImageRefs = livePatchImageRefs(live, patches, () => this.scheduleCheckpoint(live))
+      this.deps.events.patches(batch, [...ports], legacy, withImageRefs)
     }
-  }
-
-  /** 将批次内的 `entry.appendOutput` 透明降级为当前完整内容的 `entry.update`，兼容未协商新能力的旧设备。 */
-  private downgradeOutputPatches(live: Live, batch: PatchBatch): PatchBatch {
-    const downgraded: Patch[] = []
-    for (const patch of batch.patches) {
-      if (patch.op !== 'entry.appendOutput') {
-        downgraded.push(patch)
-        continue
-      }
-      const entry = live.thread.byId[patch.id]
-      if (entry?.kind !== 'tool') continue
-      downgraded.push({
-        op: 'entry.update',
-        id: patch.id,
-        changes: { content: stripToolOutputMeta(entry.content) },
-      })
-    }
-    return { ...batch, patches: coalescePatches(downgraded) }
   }
 
   private nextId(live: Live, prefix = 'e'): string {
@@ -10080,10 +10065,11 @@ export class SessionManager {
     live.dirty = new Set()
     live.sessionDirty = false
     live.rewrite = false
+    const write = ++live.writes
+    trackInFlightBlobs(live.inFlightBlobs, write, blobs)
     live.blobs = new Map()
     live.cutAt = null
     live.setAsideDirty = false
-    const write = ++live.writes
     live.inFlightWrites++
     if (change.expectEmpty) live.expectEmptyInFlight = true
     live.checkpointPending = false
@@ -10091,6 +10077,7 @@ export class SessionManager {
     live.checkpointPendingAfterShutdown = false
     const pending = store.write(live.id, change).then(
       () => {
+        live.inFlightBlobs.delete(write)
         if (change.expectEmpty) live.unloadedStored = false
         live.writeFailures = 0
         live.retryAt = 0
@@ -10110,6 +10097,7 @@ export class SessionManager {
       },
       (error: unknown) => {
         this.writeFailed(live, change, write, error)
+        live.inFlightBlobs.delete(write)
         drainPendingCheckpoint(this.storedRecovery, live, change, false)
         return false
       },
@@ -10955,6 +10943,7 @@ export class SessionManager {
       partial: false,
       emptyReplay: false,
       blobs: new Map(),
+      inFlightBlobs: new Map(),
       keeper: null,
       pendingWorkflowResults: [],
       replayWorkflowResults: null,
@@ -27802,12 +27791,10 @@ export class SessionManager {
     return (await this.deps.threads?.mentions(sessionId, text)) ?? false
   }
 
-  /** A sent attachment's bytes: from memory until the thread store has them. */
   private async storedBlob(sessionId: string, hash: string): Promise<StoredBlob | null> {
     const live = this.live.get(sessionId)
-    const pending = live?.blobs.get(hash)
-    if (pending) return pending
-    return (await this.deps.threads?.blob(sessionId, hash)) ?? null
+    const held = live ? lookupLiveBlob(live.blobs, live.inFlightBlobs, hash) : null
+    return held ?? (await this.deps.threads?.blob(sessionId, hash)) ?? null
   }
 
   // The queue: Kettu's own, for every agent, since ACP has none. One turn runs at a time,

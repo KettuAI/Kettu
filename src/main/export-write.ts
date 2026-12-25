@@ -51,6 +51,8 @@ export interface ExportReadHandle {
 
 export interface ExportWriteDeps {
   platform?: Platform
+  /** Optional explicit POSIX file mode to apply to the exported file (ignored on win32). */
+  mode?: number
   lstat?: (
     filePath: string,
   ) => Promise<Pick<Stats, 'isDirectory' | 'isFile' | 'isSymbolicLink' | 'mode' | 'nlink'>>
@@ -66,6 +68,7 @@ export interface ExportWriteDeps {
 
 interface ResolvedOps {
   platform: Platform
+  mode: number | undefined
   lstat: NonNullable<ExportWriteDeps['lstat']>
   stat: NonNullable<ExportWriteDeps['stat']>
   realpath: NonNullable<ExportWriteDeps['realpath']>
@@ -104,6 +107,7 @@ function isDirError(targetPath: string): NodeJS.ErrnoException {
 function resolveOps(deps: ExportWriteDeps = {}): ResolvedOps {
   return {
     platform: deps.platform ?? currentPlatform(),
+    mode: deps.mode,
     lstat: deps.lstat ?? lstat,
     stat: deps.stat ?? stat,
     realpath: deps.realpath ?? realpath,
@@ -262,7 +266,8 @@ export async function streamExportFileAtomic(
   }
 
   const dir = path.dirname(resolved.destination)
-  const openMode = ops.platform === 'win32' ? 0o666 : (resolved.mode ?? 0o666)
+  const targetMode = ops.mode ?? resolved.mode
+  const openMode = ops.platform === 'win32' ? 0o666 : (targetMode ?? 0o666)
   const { tempPath, handle } = await openExclusiveTemp(dir, openMode, ops)
   let activeHandle: ExportFileHandle | null = handle
   let offset = 0
@@ -270,8 +275,8 @@ export async function streamExportFileAtomic(
     await write(async (chunk) => {
       offset = (await writeAll(handle, chunk, offset)) as number
     })
-    if (resolved.mode !== undefined) {
-      await preserveMode(handle, resolved.mode, ops.platform)
+    if (targetMode !== undefined) {
+      await preserveMode(handle, targetMode, ops.platform)
     }
     await handle.sync()
     activeHandle = null

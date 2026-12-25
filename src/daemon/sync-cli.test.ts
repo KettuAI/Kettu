@@ -1,7 +1,21 @@
+import { mkdtemp, rm } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import path from 'node:path'
 import { describe, expect, it } from 'vitest'
-import type { ConfigSyncState } from '@shared/config-sync'
+import type { ConfigSyncState, SyncStorageBackend } from '@shared/config-sync'
+import { InMemorySyncKeyStore } from '../main/sync/crypto'
+import type { LocalSyncAdapter } from '../main/sync/manager'
+import { ConfigSyncService } from '../main/sync/service'
 import { HELP, parseCommand } from './args'
-import { formatSyncBytes, syncInitReport, syncStatusReport } from './sync-cli'
+import {
+  formatSyncBytes,
+  reportSyncNow,
+  reportSyncSetEnabled,
+  syncEnabledWarning,
+  syncInitReport,
+  syncNowFailureReason,
+  syncStatusReport,
+} from './sync-cli'
 
 function makeState(overrides: Partial<ConfigSyncState> = {}): ConfigSyncState {
   return {
@@ -200,5 +214,209 @@ describe('kettu sync CLI report formatting', () => {
     expect(missingPluginReport).toContain('Cloud sync: off (error)')
     expect(missingPluginReport).toContain('Backend:    plugin:p112233445566:webdav (unavailable)')
     expect(missingPluginReport).toContain('kettu sync backend <id>')
+  })
+})
+
+describe('kettu sync now and sync on guardrails (#11107)', () => {
+  it('fails sync now with a clear reason when signed out, missing master key, locked, or off', () => {
+    const signedOutNoKey = makeState({
+      backendId: 'kettu-cloud',
+      plan: 'signedOut',
+      enabled: true,
+      keyInitialized: false,
+      keyFingerprint: null,
+      status: 'locked',
+    })
+    expect(syncNowFailureReason(signedOutNoKey)).toMatch(/sign in|not signed in/i)
+
+    const signedInNoKey = makeState({
+      backendId: 'kettu-cloud',
+      plan: 'free',
+      enabled: true,
+      keyInitialized: false,
+      keyFingerprint: null,
+      status: 'locked',
+    })
+    expect(syncNowFailureReason(signedInNoKey)).toMatch(/master key/i)
+
+    const lockedLocalBackend = makeState({
+      backendId: 'own-relay',
+      plan: 'signedOut',
+      enabled: true,
+      keyInitialized: false,
+      keyFingerprint: null,
+      status: 'locked',
+    })
+    expect(syncNowFailureReason(lockedLocalBackend)).toMatch(/master key|locked/i)
+
+    const disabledSync = makeState({
+      backendId: 'own-relay',
+      plan: 'signedOut',
+      enabled: false,
+      keyInitialized: true,
+      status: 'disabled',
+    })
+    expect(syncNowFailureReason(disabledSync)).toMatch(/off|disabled/i)
+
+    const healthyOfficial = makeState({
+      backendId: 'kettu-cloud',
+      plan: 'free',
+      enabled: true,
+      keyInitialized: true,
+      status: 'idle',
+    })
+    expect(syncNowFailureReason(healthyOfficial)).toBeNull()
+
+    const healthyLocalBackend = makeState({
+      backendId: 'own-relay',
+      plan: 'signedOut',
+      enabled: true,
+      keyInitialized: true,
+      status: 'idle',
+    })
+    expect(syncNowFailureReason(healthyLocalBackend)).toBeNull()
+  })
+
+  it('warns on sync on when sync is enabled but cannot sync yet', () => {
+    const signedOutLocked = makeState({
+      backendId: 'kettu-cloud',
+      plan: 'signedOut',
+      enabled: true,
+      keyInitialized: false,
+      keyFingerprint: null,
+      status: 'locked',
+    })
+    expect(syncEnabledWarning(signedOutLocked)).toMatch(/sign in|not signed in/i)
+
+    const lockedOnly = makeState({
+      backendId: 'own-relay',
+      plan: 'signedOut',
+      enabled: true,
+      keyInitialized: false,
+      keyFingerprint: null,
+      status: 'locked',
+    })
+    expect(syncEnabledWarning(lockedOnly)).toMatch(/master key|locked/i)
+
+    const readyLocal = makeState({
+      backendId: 'own-relay',
+      plan: 'signedOut',
+      enabled: true,
+      keyInitialized: true,
+      status: 'idle',
+    })
+    expect(syncEnabledWarning(readyLocal)).toBeNull()
+  })
+
+  it('reports non-zero for sync now and warns for sync on with ConfigSyncService on a fake backend', async () => {
+    const dir = await mkdtemp(path.join(tmpdir(), 'kettu-sync-cli-'))
+    const fakeBackend: SyncStorageBackend = {
+      id: 'fake-backend',
+      status: async () => ({
+        enabled: true,
+        vaultGeneration: 1,
+        cursor: 0,
+        usedBytes: 0,
+        quotaBytes: 1024 * 1024,
+      }),
+      list: async () => ({ vaultGeneration: 1, nextCursor: 0, items: [] }),
+      get: async () => null,
+      put: async () => ({
+        ok: true,
+        etag: 'e1',
+        revision: 1,
+        updatedAt: Date.now(),
+        vaultGeneration: 1,
+      }),
+      delete: async () => ({ ok: true, revision: 1, updatedAt: Date.now(), vaultGeneration: 1 }),
+      reset: async () => ({ vaultGeneration: 2, usedBytes: 0 }),
+    }
+    const emptyAdapter: LocalSyncAdapter = {
+      readLocalInput: async () => ({ settings: {} }),
+      applyRemoteChanges: async () => {},
+      restoreBackupState: async () => {},
+    }
+    const service = new ConfigSyncService({
+      userDataPath: dir,
+      getDeviceId: () => 'dev-1',
+      getDeviceName: () => 'Test Host',
+      getAccountStatus: () => ({ state: 'signed-out', reason: null, failure: null }),
+      isCloudEnabled: () => true,
+      getAccessToken: async () => null,
+      keyStore: new InMemorySyncKeyStore(),
+      adapter: emptyAdapter,
+      createBackend: () => fakeBackend,
+      listPluginBackends: () => [
+        { id: 'plugin:test:fake', name: 'Fake Sync', kind: 'plugin', requiresPro: false },
+      ],
+    })
+    try {
+      await service.start()
+
+      // Signed out, no master key, sync off: sync now fails with exit 1 and explains why.
+      const errorsBeforeOn: string[] = []
+      expect(
+        reportSyncNow(await service.syncNow(), {
+          write: () => {},
+          error: (msg) => errorsBeforeOn.push(msg),
+        }),
+      ).toBe(1)
+      expect(errorsBeforeOn[0]).toMatch(/not signed in/i)
+
+      // sync on succeeds (exit 0) but warns that sync cannot run yet.
+      const warningsOn: string[] = []
+      expect(
+        reportSyncSetEnabled(true, await service.setEnabled(true), {
+          write: () => {},
+          warn: (msg) => warningsOn.push(msg),
+        }),
+      ).toBe(0)
+      expect(warningsOn[0]).toMatch(/not signed in/i)
+
+      // sync now and sync now --accept-reset still exit 1 while locked & signed out.
+      const errorsLocked: string[] = []
+      expect(
+        reportSyncNow(await service.syncNow({ acceptGenerationReset: true }), {
+          write: () => {},
+          error: (msg) => errorsLocked.push(msg),
+        }),
+      ).toBe(1)
+      expect(errorsLocked[0]).toMatch(/not signed in/i)
+
+      // sync off never emits a warning.
+      const warningsOff: string[] = []
+      expect(
+        reportSyncSetEnabled(false, await service.setEnabled(false), {
+          write: () => {},
+          warn: (msg) => warningsOff.push(msg),
+        }),
+      ).toBe(0)
+      expect(warningsOff).toEqual([])
+
+      // Switching to an available local plugin backend without a key still warns/fails as locked.
+      await service.setBackend('plugin:test:fake')
+      const pluginWarnings: string[] = []
+      expect(
+        reportSyncSetEnabled(true, await service.setEnabled(true), {
+          write: () => {},
+          warn: (msg) => pluginWarnings.push(msg),
+        }),
+      ).toBe(0)
+      expect(pluginWarnings[0]).toMatch(/master key/i)
+
+      // Initializing a master key on the fake backend lets sync now succeed cleanly.
+      await service.enableFresh()
+      const errorsReady: string[] = []
+      expect(
+        reportSyncNow(await service.syncNow(), {
+          write: () => {},
+          error: (msg) => errorsReady.push(msg),
+        }),
+      ).toBe(0)
+      expect(errorsReady).toEqual([])
+    } finally {
+      service.stop()
+      await rm(dir, { recursive: true, force: true })
+    }
   })
 })
