@@ -10,8 +10,10 @@ import { modelHasNoLevels } from '@shared/effort'
 import type { ModelProvider } from '@shared/providers'
 import type { AgentId, ConfigOption } from '@shared/thread'
 import type { SelectOption } from '@renderer/features/session/composer/levels'
+import { providerModelOrigin } from '@renderer/features/agents/model-origins'
 import {
   defaultUses,
+  nameParts,
   resolveProviderModelName,
   type ModelRead,
 } from '@renderer/features/session/composer/model-list'
@@ -157,7 +159,7 @@ export function resolveTriggerModelName(
   }
   return (
     (ownRead?.isDefault ? defaultUses(ownRead, allModels) : null) ??
-    ownRead?.name ??
+    (ownRead && nameParts(ownRead).name) ??
     (savedModel?.trim() || null) ??
     agentDisplayName ??
     agentId
@@ -176,7 +178,7 @@ export function formatBotModelDisplay(
   const provider = providers.find((p) => p.id === decoded.providerId)
   const entry = provider?.models.find((m) => m.id === decoded.modelId)
   const modelName = resolveProviderModelName(decoded.modelId, entry?.name)
-  return provider ? `${provider.name} · ${modelName}` : modelName
+  return [providerModelOrigin(providers, decoded), modelName].filter(Boolean).join(' · ')
 }
 
 export interface PickerHostHydrationDeps {

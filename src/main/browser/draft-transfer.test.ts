@@ -97,6 +97,8 @@ class FakeWebContents extends EventEmitter {
 
   setWindowOpenHandler(): void {}
 
+  setVisualZoomLevelLimits = vi.fn().mockResolvedValue(undefined)
+
   stopFindInPage = vi.fn()
   closeDevTools = vi.fn()
 
@@ -265,6 +267,7 @@ describe('draft browser context lifecycle & atomic transfer (#4907)', () => {
     const view2 = createdViews[1]!
     view2.webContents.title = 'Preview App'
     view2.webContents.emit('page-title-updated', {}, 'Preview App')
+    view2.webContents.emit('did-stop-loading')
 
     // Draft tabs must never be reported to the agent host before a real session exists.
     expect(reportedLocal.size).toBe(0)

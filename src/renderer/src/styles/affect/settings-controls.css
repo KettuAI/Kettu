@@ -9,6 +9,18 @@
   white-space: nowrap;
   text-overflow: ellipsis;
 }
+/* A model with where it comes from: the field takes more room, and the name is cut last. */
+.ui-ss-select.k-select:not(.k-select--full):has(> .kmp-prov) {
+  width: max-content;
+  min-width: calc(210px * var(--ui-scale));
+  max-width: min(100%, calc(360px * var(--ui-scale)));
+}
+.ui-ss-select.k-select > .kmp-prov {
+  margin-right: 0;
+}
+.ui-ss-select.k-select > .kmp-prov + .k-select__value {
+  flex: 1 1 auto;
+}
 .ui-ss-select.k-select > .k-select__lead {
   display: grid;
   flex: none;
@@ -46,6 +58,25 @@
 :is(.kettu-settings, .kettu-sd) .k-path__name {
   font-weight: var(--weight-medium);
   color: var(--ink);
+}
+:is(.kettu-settings, .kettu-sd) .k-mid-path {
+  display: inline-flex;
+  align-items: baseline;
+  max-width: 100%;
+  min-width: 0;
+  overflow: hidden;
+  white-space: nowrap;
+}
+:is(.kettu-settings, .kettu-sd) .k-mid-path__head {
+  flex: 0 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: pre;
+}
+:is(.kettu-settings, .kettu-sd) .k-mid-path__tail {
+  flex: 0 0 auto;
+  white-space: pre;
 }
 :is(.kettu-settings, .kettu-sd) :is(.ui-sg-row, .k-block, [data-kc='settings.row']) .ui-as-menu {
   min-width: calc(210px * var(--ui-scale));

@@ -1,11 +1,18 @@
-import { memo, useMemo } from 'react'
-import type { FileDiffMetadata, PostRenderPhase, SelectedLineRange } from '@pierre/diffs'
+import { memo, useMemo, type ReactNode } from 'react'
+import type {
+  DiffLineAnnotation,
+  FileDiffMetadata,
+  PostRenderPhase,
+  SelectedLineRange,
+} from '@pierre/diffs'
 import { FileDiff, WorkerPoolContext } from '@pierre/diffs/react'
 import { useCodeThemes } from '@renderer/features/session/markdown/code-themes'
 import { useDiffLabels } from '@renderer/features/session/markdown/diff-labels'
 import { useDiffsPool } from '@renderer/features/session/markdown/diff-pool'
 import { useDark } from '@renderer/hooks/use-dark'
+import { cn } from '@renderer/lib/utils'
 import type { DiffStyle } from '@renderer/stores/diff-style'
+import { applyUnifiedWordHighlights, computeUnifiedWordHighlights } from './unified-word-diff'
 
 // @pierre/diffs mixes a changed row's tint into the background once more, which leaves a
 // translucent tint all but invisible, so the tints are laid on as they are.
@@ -29,7 +36,10 @@ const FIND_HIGHLIGHTS = [
   '::highlight(file-find-current){background-color:color-mix(in srgb,var(--attention-dot) 45%,transparent)}',
 ].join('')
 
-const CODE_SPACING = '[data-code]{padding-block:6px}'
+const CODE_SPACING =
+  '[data-code]{padding-block:6px}[data-diff-span]{padding:1px 0;border-radius:2px}'
+const LINE_ANNOTATIONS =
+  '[data-line-annotation]{white-space:normal;font-family:var(--font-sans);line-height:normal}'
 
 // A line above and one below the change gone to.
 const CURRENT_CHANGE = [
@@ -63,29 +73,48 @@ function numberOldLines(root: ShadowRoot): void {
  * The Files pane's diff of a parsed change, a bar along each changed line, unchanged runs folded,
  * lines selectable by their numbers to mention them.
  */
-function FilesDiffImpl({
+function FilesDiffImpl<LAnnotation = undefined>({
   fileDiff,
   diffStyle,
-  selected,
+  selected = null,
   onSelect,
   onDrawn,
+  selectable = true,
+  twoNumbers: showTwoNumbersOption = true,
+  lineAnnotations,
+  renderAnnotation,
+  expandUnchanged = false,
+  className,
 }: {
   fileDiff: FileDiffMetadata
   diffStyle: DiffStyle
-  selected: SelectedLineRange | null
-  onSelect: (range: SelectedLineRange | null) => void
+  selected?: SelectedLineRange | null
+  onSelect?: (range: SelectedLineRange | null) => void
   /** After each time the rows were drawn, which can replace them. */
-  onDrawn: () => void
+  onDrawn?: () => void
+  /** Whether clicking line numbers selects lines for mentioning. */
+  selectable?: boolean
+  /** Shows both old and new line numbers in unified mode; false keeps a compact single column. */
+  twoNumbers?: boolean
+  lineAnnotations?: DiffLineAnnotation<LAnnotation>[]
+  renderAnnotation?: (annotation: DiffLineAnnotation<LAnnotation>) => ReactNode
+  expandUnchanged?: boolean
+  className?: string
 }) {
   const dark = useDark()
   const theme = useCodeThemes()
   const translate = useDiffLabels()
   const oneSided = fileDiff.type === 'new' || fileDiff.type === 'deleted'
-  const twoNumbers = !oneSided && diffStyle === 'unified'
+  const unified = !oneSided && diffStyle === 'unified'
+  const twoNumbers = unified && showTwoNumbersOption
+  const wordHighlights = useMemo(
+    () => (unified ? computeUnifiedWordHighlights(fileDiff) : null),
+    [fileDiff, unified],
+  )
   // A file with one side is one color all over, which needs no bar along it.
   const indicators = oneSided
     ? ('none' as const)
-    : twoNumbers
+    : unified
       ? ('classic' as const)
       : ('bars' as const)
   const options = useMemo(
@@ -96,28 +125,46 @@ function FilesDiffImpl({
       overflow: 'scroll' as const,
       diffIndicators: indicators,
       hunkSeparators: 'line-info' as const,
+      expandUnchanged,
       // One click unfolds all the lines of a strip.
       expansionLineCount: Number.MAX_SAFE_INTEGER,
-      lineDiffType: 'word' as const,
+      lineDiffType: unified ? ('none' as const) : ('word' as const),
       disableFileHeader: true,
       preferredHighlighter: 'shiki-js' as const,
-      enableLineSelection: true,
-      onLineSelected: onSelect,
+      enableLineSelection: selectable,
+      ...(selectable && onSelect ? { onLineSelected: onSelect } : {}),
       onPostRender: (container: HTMLElement, _: unknown, phase: PostRenderPhase) => {
         if (phase === 'unmount') return
         translate(container)
-        if (twoNumbers && container.shadowRoot) numberOldLines(container.shadowRoot)
-        onDrawn()
+        if (container.shadowRoot) {
+          if (twoNumbers) numberOldLines(container.shadowRoot)
+          if (wordHighlights) applyUnifiedWordHighlights(container.shadowRoot, wordHighlights)
+        }
+        onDrawn?.()
       },
       unsafeCSS:
         TINTS_AS_GIVEN +
         FLAT_SEPARATOR +
         CODE_SPACING +
+        LINE_ANNOTATIONS +
         CURRENT_CHANGE +
         FIND_HIGHLIGHTS +
         (twoNumbers ? TWO_NUMBERS : ''),
     }),
-    [dark, theme, diffStyle, indicators, twoNumbers, onSelect, translate, onDrawn],
+    [
+      dark,
+      theme,
+      diffStyle,
+      indicators,
+      expandUnchanged,
+      unified,
+      selectable,
+      twoNumbers,
+      wordHighlights,
+      onSelect,
+      translate,
+      onDrawn,
+    ],
   )
   const { pool, generation } = useDiffsPool()
   return (
@@ -126,11 +173,17 @@ function FilesDiffImpl({
         key={generation}
         fileDiff={fileDiff}
         options={options}
-        selectedLines={selected}
-        className={fileDiff.type === 'deleted' ? 'files-diff files-diff--deleted' : 'files-diff'}
+        lineAnnotations={lineAnnotations}
+        renderAnnotation={renderAnnotation}
+        selectedLines={selectable ? selected : undefined}
+        className={cn(
+          'files-diff',
+          fileDiff.type === 'deleted' && 'files-diff--deleted',
+          className,
+        )}
       />
     </WorkerPoolContext.Provider>
   )
 }
 
-export const FilesDiff = memo(FilesDiffImpl)
+export const FilesDiff = memo(FilesDiffImpl) as typeof FilesDiffImpl

@@ -43,13 +43,15 @@ import {
 import { Icon } from '@renderer/components/affect/app-shell'
 import { ChooseModelsRows } from '@renderer/components/providers/choose-models'
 import { Tooltip, TooltipContent, TooltipTrigger } from '@renderer/components/ui/tooltip'
+import { listedOrigins, ownModelEnds } from '@renderer/features/agents/model-origins'
 import { useModelRefresh } from '@renderer/features/agents/use-model-refresh'
 import {
   keptAs,
   modelLists,
+  nameParts,
+  rawChoiceModelId,
   resolveProviderModelName,
   shownValues,
-  splitQualifier,
 } from '@renderer/features/session/composer/model-list'
 import { ModelMark, ProviderModelMark } from '@renderer/features/session/composer/model-mark'
 import { isSelect } from '@renderer/features/session/composer/options'
@@ -90,9 +92,14 @@ interface FavoriteModelItem {
   value: string
   /** Raw model id used to match per-model auto-compact rows (null for provider-prefixed choices). */
   compactKey: string | null
+  /** The full model ID, for the row's tooltip. */
+  modelId: string
   name: string
   short: string
+  /** Under its name: where it comes from and its context length. */
   under: string
+  /** The same below a heading that names the source. */
+  underHeading: string
   sourceKey: string
   sourceLabel: string
   icon: ReactNode
@@ -193,11 +200,6 @@ export const FavoriteModelsGroup = memo(
     const allItems = useMemo<FavoriteModelItem[]>(() => {
       const items: FavoriteModelItem[] = []
       if (!sourcesKnown) return items
-      const officialLabel =
-        status.account && status.account.kind !== 'none' && status.account.label
-          ? status.account.label
-          : t('agents.modelProviders.officialDefault')
-
       const enabledProviders = supportsModelProviders(status.harnessId)
         ? providerConfig.bindings
             .map((binding) => {
@@ -210,26 +212,35 @@ export const FavoriteModelsGroup = memo(
             .filter((item): item is NonNullable<typeof item> => item !== null)
         : []
 
-      const hasOfficial = Boolean(!officialDisabled && lists && lists.all.length > 0)
-      const multiSource = (hasOfficial ? 1 : 0) + enabledProviders.length > 1
+      const origins = listedOrigins({
+        lists: officialDisabled ? null : lists,
+        account: status.account,
+        ownName: t('agents.modelProviders.officialDefault'),
+        bound: enabledProviders,
+      })
+      const where = (value: string, ends: string) => {
+        const origin = origins.get(value)
+        return {
+          under: [origin?.line, ends].filter(Boolean).join(' · '),
+          underHeading: [origin?.upstream, ends].filter(Boolean).join(' · '),
+          sourceKey: origin?.sourceId ?? '',
+          sourceLabel: origin?.source ?? '',
+        }
+      }
 
       if (!officialDisabled && lists) {
         for (const read of lists.all) {
-          const [short, qualifier] = read.isDefault ? [read.name, ''] : splitQualifier(read.name)
-          const own = lists.several && read.provider ? read.provider : null
-          const sourcePart = own ?? (multiSource ? officialLabel : '')
-          const under = [qualifier, sourcePart].filter(Boolean).join(' · ')
+          const { name, short } = nameParts(read)
           const normalizedCompact = claude ? canonicalClaudeModel(read.value) : read.value
           const compactKey =
             claude && isSyntheticClaudeGatewayAlias(normalizedCompact) ? null : normalizedCompact
           items.push({
             value: read.value,
             compactKey,
-            name: read.name,
+            modelId: rawChoiceModelId(read.choice),
+            name,
             short,
-            under,
-            sourceKey: own ? `__official__:${own}` : '__official__',
-            sourceLabel: own ?? officialLabel,
+            ...where(read.value, ownModelEnds(read, status.account)),
             icon: <ModelMark read={read} agentId={status.id} />,
           })
         }
@@ -250,16 +261,14 @@ export const FavoriteModelsGroup = memo(
         for (const model of candidates) {
           const displayName = resolveProviderModelName(model.id, model.name, lists?.all)
           const ctx = model.contextWindow ? formatContextTokens(model.contextWindow) : ''
-          const idNote = displayName !== model.id ? model.id : ''
-          const under = [provider.name, idNote, ctx].filter(Boolean).join(' · ')
+          const value = encodeProviderModelChoice(provider.id, model.id)
           items.push({
-            value: encodeProviderModelChoice(provider.id, model.id),
+            value,
             compactKey: null,
+            modelId: model.id,
             name: displayName,
             short: displayName,
-            under,
-            sourceKey: provider.id,
-            sourceLabel: provider.name,
+            ...where(value, ctx),
             icon: (
               <ProviderModelMark
                 modelId={model.id}
@@ -604,6 +613,7 @@ export const FavoriteModelsGroup = memo(
                       <div key={item.value} className={DEFERRED_MODEL_ROW_CLASS}>
                         <ModelLine
                           item={item}
+                          headed
                           on={false}
                           full={full}
                           fullText={fullText}
@@ -823,6 +833,7 @@ function CompactCustomPicker({
 /** A model's row inside the Models table: drag handle, icon, name, Menu home switch, auto-compact picker. */
 const ModelLine = memo(function ModelLine({
   item,
+  headed = false,
   on,
   full = false,
   fullText,
@@ -832,6 +843,8 @@ const ModelLine = memo(function ModelLine({
   onToggle,
 }: {
   item: FavoriteModelItem
+  /** Whether it stands below a heading that names its source. */
+  headed?: boolean
   on: boolean
   full?: boolean
   fullText?: string
@@ -841,10 +854,12 @@ const ModelLine = memo(function ModelLine({
   onToggle: (value: string, add: boolean) => void
 }) {
   const { t } = useTranslation('settings')
-  const move = t('agents.favorites.move', { name: item.name })
+  const under = headed ? item.underHeading : item.under
+  const fullName = [item.under, item.name].filter(Boolean).join(' · ')
+  const move = t('agents.favorites.move', { name: fullName })
   const control = (
     <SettingSwitch
-      label={item.name}
+      label={fullName}
       checked={on}
       disabled={full}
       onChange={() => onToggle(item.value, !on)}
@@ -869,9 +884,9 @@ const ModelLine = memo(function ModelLine({
         <span className="k-sort-icon" aria-hidden>
           {item.icon}
         </span>
-        <span className="ui-sg-label">
+        <span className="ui-sg-label" title={item.modelId}>
           <b>{item.short}</b>
-          {item.under && <small>{item.under}</small>}
+          {under && <small>{under}</small>}
         </span>
       </div>
       <span className="k-models-row__pin">

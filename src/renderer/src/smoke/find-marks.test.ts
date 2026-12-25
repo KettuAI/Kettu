@@ -1,24 +1,25 @@
 // The marks of a session's find in a real Chromium, which alone draws a diff in its shadow root and
 // has the CSS Custom Highlight API. Runs in the Chrome of the computer, and is skipped without one.
 // KETTU_FIND_MARKS_SHOTS names a folder that takes a picture of the marks in each theme.
-import { existsSync, mkdtempSync, rmSync } from 'node:fs'
+import { mkdtempSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { chromium, type Browser, type Page } from 'playwright-core'
+import type { Browser, Page } from 'playwright-core'
 import { build, preview, type PreviewServer } from 'vite'
 import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest'
 import type { ThreadEntry } from '@shared/thread'
+import {
+  CHROME,
+  SMOKE_CLEANUP_TIMEOUT_MS,
+  closeSmokeBrowser,
+  launchSmokeBrowser,
+  type SmokeBrowserHandle,
+} from './browser'
 import type { FindMarksPage, FindMarksThread } from './find-marks/page'
 
 const ROOT = fileURLToPath(new URL('../../../../', import.meta.url))
 const SHOTS = process.env.KETTU_FIND_MARKS_SHOTS
-const CHROME = [
-  '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome',
-  '/usr/bin/google-chrome',
-  '/usr/bin/chromium',
-  'C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe',
-].find((path) => existsSync(path))
 
 declare const window: { findMarks: FindMarksPage; innerWidth: number }
 
@@ -56,7 +57,8 @@ const edit = (id: string): ThreadEntry =>
 
 describe.skipIf(!CHROME)('the marks of a find in Chromium', () => {
   let dir: string
-  let server: PreviewServer
+  let server: PreviewServer | undefined
+  let launched: SmokeBrowserHandle | undefined
   let browser: Browser
   let page: Page
   const errors: Error[] = []
@@ -78,14 +80,18 @@ describe.skipIf(!CHROME)('the marks of a find in Chromium', () => {
       build: { outDir: dir },
       preview: { host: '127.0.0.1', port: 0 },
     })
-    browser = await chromium.launch({ executablePath: CHROME! })
+    launched = await launchSmokeBrowser(CHROME!)
+    browser = launched.browser
   }, 240_000)
 
   afterAll(async () => {
-    await browser?.close()
-    await server?.close()
-    rmSync(dir, { recursive: true, force: true })
-  })
+    await closeSmokeBrowser({
+      browser: launched?.browser,
+      browserServer: launched?.browserServer,
+      server,
+      dir,
+    })
+  }, SMOKE_CLEANUP_TIMEOUT_MS)
 
   afterEach(async () => {
     await page?.close()
@@ -99,7 +105,7 @@ describe.skipIf(!CHROME)('the marks of a find in Chromium', () => {
     })
     page.setDefaultTimeout(8_000)
     page.on('pageerror', (error) => errors.push(error))
-    await page.goto(server.resolvedUrls!.local[0]!)
+    await page.goto(server!.resolvedUrls!.local[0]!)
     // Wide enough for a diff side by side.
     await page.addStyleTag({ content: '.ks-thread__column { max-width: none !important; }' })
     await page.evaluate((shown) => window.findMarks.show(shown), thread)

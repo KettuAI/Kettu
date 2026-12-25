@@ -13,7 +13,7 @@ import {
 } from '@hugeicons/core-free-icons'
 import { resolveAgentSourceStatus } from '@shared/agent-availability'
 import type { DelegateTargetAgent } from '@shared/agent-host'
-import type { ArtifactSummary } from '@shared/artifacts'
+import { artifactModifiedAt, type ArtifactSummary } from '@shared/artifacts'
 import { isFullAccessMode, isUnrestrictedSandboxMode } from '@shared/agents'
 import type { GrantedBotSessionRow, SessionBrowseScope } from '@shared/bot-session-mentions'
 import {
@@ -292,7 +292,7 @@ export function ModelCandidateMentionItem({
         <span className="truncate font-medium text-primary">{candidate.modelName}</span>
         <span className="shrink-0 truncate text-hint text-tertiary">{candidate.agentName}</span>
         {candidate.providerName && (
-          <span className="max-w-28 shrink-0 truncate rounded bg-subtle px-1 py-0.5 text-caption leading-none text-tertiary">
+          <span className="max-w-48 min-w-0 shrink-9999 truncate rounded bg-subtle px-1 py-0.5 text-caption leading-none text-tertiary">
             {candidate.providerName}
           </span>
         )}
@@ -647,6 +647,7 @@ export function ArtifactMentionItem({
   onChoose: () => void
 }) {
   const now = useNow()
+  const modifiedAt = artifactModifiedAt(artifact)
   return (
     <div
       role="option"
@@ -669,9 +670,11 @@ export function ArtifactMentionItem({
           <span className="max-w-32 shrink-0 truncate text-hint text-tertiary">{projectName}</span>
         )}
       </span>
-      <span className="ml-4 shrink-0 text-caption text-tertiary tabular-nums whitespace-nowrap">
-        {compactAgo(artifact.updatedAt, now)}
-      </span>
+      {modifiedAt !== null && (
+        <span className="ml-4 shrink-0 text-caption text-tertiary tabular-nums whitespace-nowrap">
+          {compactAgo(modifiedAt, now)}
+        </span>
+      )}
     </div>
   )
 }

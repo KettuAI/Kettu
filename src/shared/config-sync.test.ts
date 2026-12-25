@@ -9,9 +9,11 @@ import {
   CONFIG_SYNC_COLLECTION_DOMAINS,
   CONFIG_SYNC_CORE_DOMAINS,
   CONFIG_SYNC_DOMAINS,
+  CONFIG_SYNC_OPTIONAL_KEYS,
   decodeSyncItemId,
   encodeSyncItemId,
   isConfiguredSyncBackendAvailable,
+  isSyncDialogActionError,
   isSyncMasterKeyExistsError,
   isUsingOwnRelaySyncBackend,
   isUsingPluginSyncBackend,
@@ -20,6 +22,7 @@ import {
   OFFICIAL_SYNC_BACKEND_ID,
   OWN_RELAY_SYNC_BACKEND_ID,
   resolveFreePluginBackendRowState,
+  resolveSyncActionErrorTarget,
   resolveSyncHandoffDialogView,
   resolveSyncMasterStatusRowView,
   resolveSyncPageMode,
@@ -31,9 +34,11 @@ import {
   SYNC_ITEM_ID_PATTERN,
   SYNC_MASTER_KEY_EXISTS_CODE,
   SYNC_MASTER_KEY_EXISTS_MESSAGE,
+  syncActionErrorForTarget,
   type ConfigSyncBackendOption,
   type ConfigSyncKeyHandoffRequest,
   type ConfigSyncState,
+  type SyncActionErrorTarget,
   type SyncBackendUnavailableReason,
 } from './config-sync'
 
@@ -828,5 +833,122 @@ describe('同步 itemId 契约校验与确定性可逆编码（#4911 / #4908）'
       expect(CONFIG_SYNC_COLLECTION_DOMAINS).toContain(domain)
     }
     expect(new Set([...CONFIG_SYNC_CORE_DOMAINS, 'optional'])).toEqual(new Set(CONFIG_SYNC_DOMAINS))
+  })
+})
+
+describe('sync action error routing', () => {
+  const ALL_TARGETS: readonly SyncActionErrorTarget[] = [
+    'master',
+    ...CONFIG_SYNC_CORE_DOMAINS.map((key) => `domain:${key}` as const),
+    ...CONFIG_SYNC_OPTIONAL_KEYS.map((key) => `domain:${key}` as const),
+    'bot-personas-backup-only',
+    'remote-bot-backups',
+    'auto-trust-handoff',
+    'require-executable-gate',
+    'backend',
+    'relay-push',
+    'reset-vault',
+    'onboarding-hero',
+    'free-hero',
+    'free-plugin-backend',
+    'dialog-gate',
+    'dialog-key',
+    'dialog-conflict',
+  ]
+
+  it('routes every sync action to exactly one owning surface with no leaks to master or dialogs', () => {
+    const cases: ReadonlyArray<readonly [string, SyncActionErrorTarget]> = [
+      ['set-enabled', 'master'],
+      ['sync-now', 'master'],
+      ...CONFIG_SYNC_CORE_DOMAINS.map(
+        (key) => [`domain:${key}`, `domain:${key}` as SyncActionErrorTarget] as const,
+      ),
+      ...CONFIG_SYNC_OPTIONAL_KEYS.map(
+        (key) => [`domain:${key}`, `domain:${key}` as SyncActionErrorTarget] as const,
+      ),
+      ['bot-personas-backup-only', 'bot-personas-backup-only'],
+      ['takeover:bot-1', 'remote-bot-backups'],
+      ['auto-trust-handoff', 'auto-trust-handoff'],
+      ['require-executable-gate', 'require-executable-gate'],
+      ['set-backend', 'backend'],
+      ['relay-push', 'relay-push'],
+      ['reset-vault', 'reset-vault'],
+      ['enable-fresh', 'onboarding-hero'],
+      ['set-backend:own-relay', 'free-hero'],
+      ['set-backend:plugin', 'free-plugin-backend'],
+      ['resolve-gate', 'dialog-gate'],
+      ['restore-code', 'dialog-key'],
+      ['request-handoff', 'dialog-key'],
+      ['approve-handoff', 'dialog-key'],
+      ['reject-handoff', 'dialog-key'],
+      ['get-recovery', 'dialog-key'],
+      ['copy-recovery', 'dialog-key'],
+      ['conflict:c-1', 'dialog-conflict'],
+      ['snapshot:s-1', 'dialog-conflict'],
+    ]
+
+    const msg = 'saveConfig failed: disk full'
+    for (const [action, expectedTarget] of cases) {
+      expect(resolveSyncActionErrorTarget(action)).toBe(expectedTarget)
+      const matchedTargets = ALL_TARGETS.filter(
+        (target) => syncActionErrorForTarget(msg, action, target) === msg,
+      )
+      expect(matchedTargets).toEqual([expectedTarget])
+    }
+
+    // Empty or unknown actions never leak onto any surface.
+    for (const unknown of [
+      null,
+      undefined,
+      '',
+      'unknown',
+      'domain:unknown',
+      'conflict:',
+      'snapshot:',
+      'takeover:',
+    ]) {
+      expect(resolveSyncActionErrorTarget(unknown)).toBeNull()
+      for (const target of ALL_TARGETS) {
+        expect(syncActionErrorForTarget(msg, unknown ?? null, target)).toBeNull()
+      }
+    }
+    expect(syncActionErrorForTarget(null, 'sync-now', 'master')).toBeNull()
+  })
+
+  it('classifies only modal dialog actions as dialog-scoped errors', () => {
+    for (const dialogAction of [
+      'resolve-gate',
+      'restore-code',
+      'request-handoff',
+      'approve-handoff',
+      'reject-handoff',
+      'get-recovery',
+      'copy-recovery',
+      'conflict:c-1',
+      'snapshot:s-1',
+    ]) {
+      expect(isSyncDialogActionError(dialogAction)).toBe(true)
+    }
+
+    for (const pageAction of [
+      'set-enabled',
+      'sync-now',
+      'domain:settings',
+      'domain:botPersonas',
+      'bot-personas-backup-only',
+      'takeover:bot-1',
+      'auto-trust-handoff',
+      'require-executable-gate',
+      'set-backend',
+      'set-backend:own-relay',
+      'set-backend:plugin',
+      'relay-push',
+      'reset-vault',
+      'enable-fresh',
+      null,
+      undefined,
+    ]) {
+      expect(isSyncDialogActionError(pageAction)).toBe(false)
+    }
   })
 })

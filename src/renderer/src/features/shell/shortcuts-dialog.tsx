@@ -82,6 +82,7 @@ export function ShortcutsDialog() {
               <div className="flex flex-col gap-5">
                 <ShortcutGroup group="sessions" rows={rows} />
                 <ShortcutGroup group="composer" rows={rows} />
+                <ShortcutGroup group="git" rows={rows} />
               </div>
             </div>
           )}

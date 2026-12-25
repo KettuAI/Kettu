@@ -103,6 +103,7 @@ export function forwardedKey(
   }
   // 动态匹配当前生效的可自定义快捷键：只要已自定义覆写或由页面接管（非 macOS 原生菜单已注册项），均转发到渲染进程。
   for (const def of CUSTOMIZABLE_SHORTCUTS) {
+    if (def.focusScope) continue
     if (
       def.id === 'toggleSwarm' ||
       def.id === 'jumpToMessage' ||

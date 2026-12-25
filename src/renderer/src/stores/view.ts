@@ -108,6 +108,7 @@ import { getReenterableRemoteDesktopSession } from '@renderer/stores/remote-desk
 import type { RoutineExampleId } from '@renderer/features/routines/examples'
 import type { RoutineDuplicateDraft } from '@renderer/features/routines/model'
 import type { BotAvatar, BotCreatedBy, BotExampleId, BotGrant, BotLimits } from '@shared/bots'
+import type { ExternalProvider } from '@shared/external-bots'
 import { isNarrowWindow, isPhoneWindow, NARROW_WINDOW } from '@renderer/features/shell/narrow'
 import { armStopGuard } from '@renderer/features/session/composer/stop-guard'
 import { hostOfPath } from '@renderer/lib/host-paths'
@@ -188,6 +189,8 @@ type PageView =
       hostId?: string | null
       /** The name of the sidebar group the new Bot goes into. */
       groupName?: string
+      /** Connecting an account at another service: which one to pick, or the one picked. */
+      connect?: 'choose' | ExternalProvider
     }
   // The Artifacts page, opened from the sidebar; with `deleted`, its Recently deleted view.
   | { kind: 'artifacts'; deleted?: true }
@@ -403,10 +406,16 @@ export type DocTarget =
       oldPath: string | null
       /** The commit, or null for the working tree against HEAD. */
       ref: string | null
+      /** When true with a non-null `ref`, compares `ref` against the working tree. */
+      toWorkingTree?: boolean
       /** Optional base commit when comparing two refs (e.g. a PR merge-base to head). */
       baseRef?: string | null
       /** Pull/merge request URL when this diff belongs to a PR's changed files list. */
       prUrl?: string
+      /** Target branch name of the PR/MR shown on the left side of split diffs. */
+      prBase?: string
+      /** Source branch name of the PR/MR shown on the right side of split diffs. */
+      prHead?: string
       /** The same file as the project names it, or null when it lies outside the project. */
       projectFile: string | null
       /** Repository root when viewing a diff from a sub-repository or added repository folder. */
@@ -1054,7 +1063,8 @@ function validDocTab(value: unknown): value is DocTab {
   if (tab.kind === 'diff') {
     return (
       typeof tab.path === 'string' &&
-      [tab.oldPath, tab.ref, tab.projectFile, tab.repoPath].every(optionalText)
+      [tab.oldPath, tab.ref, tab.projectFile, tab.repoPath].every(optionalText) &&
+      (tab.toWorkingTree == null || typeof tab.toWorkingTree === 'boolean')
     )
   }
   if (tab.kind !== 'plugin') return true
@@ -3113,12 +3123,14 @@ export function openBotEditor(
     prefill,
     hostId = null,
     groupName,
+    connect,
   }: {
     replace?: boolean
     example?: BotExampleId
     prefill?: BotPrefillDraft
     hostId?: string | null
     groupName?: string
+    connect?: 'choose' | ExternalProvider
   } = {},
 ): void {
   if (botId !== null) {
@@ -3138,6 +3150,7 @@ export function openBotEditor(
           ...(prefill ? { prefill } : {}),
           ...(botId === null && hostId !== null ? { hostId } : {}),
           ...(groupName ? { groupName } : {}),
+          ...(connect ? { connect } : {}),
         },
         settings: { ...s.settings, open: false },
       }))
@@ -5614,7 +5627,7 @@ export function viewKey(view: HistoryView): string {
     case 'bot':
       return `bot:${view.botId}`
     case 'bot-edit':
-      return `bot-edit:${view.botId ?? view.example ?? 'new'}${view.hostId ? `@${view.hostId}` : ''}`
+      return `bot-edit:${view.botId ?? view.example ?? 'new'}${view.hostId ? `@${view.hostId}` : ''}${view.connect && view.connect !== 'choose' ? `+${view.connect}` : ''}`
     case 'artifacts':
       return view.deleted ? 'artifacts:deleted' : 'artifacts'
     case 'marketplace': {

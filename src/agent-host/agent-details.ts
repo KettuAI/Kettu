@@ -654,6 +654,7 @@ export function configLocations(
       )
     }
     case 'plugin':
+    case 'external':
     case 'fake-agent':
       return []
   }

@@ -11,6 +11,7 @@ import { flushSync } from 'react-dom'
 import { useTranslation } from 'react-i18next'
 import { fitChangedChips, type ChipFit, type ChipRowMetrics } from '@shared/artifact-change-chips'
 import {
+  artifactModifiedAt,
   THUMBNAIL_HEIGHT,
   THUMBNAIL_WIDTH,
   type ArtifactSummary,
@@ -298,7 +299,7 @@ function EntryCard({
         what={what}
         at={
           version?.createdAt ??
-          (summary && summary.version === entry.version ? summary.updatedAt : null)
+          (summary && summary.version === entry.version ? artifactModifiedAt(summary) : null)
         }
         note={update ? version?.note : null}
         changes={

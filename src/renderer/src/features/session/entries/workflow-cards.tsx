@@ -19,6 +19,7 @@ import { errorMessage, sessionHost } from '@renderer/lib/host'
 import { cn } from '@renderer/lib/utils'
 import { useFindRevealNonce } from '@renderer/stores/find'
 import { optionsOn, useAgentOptionsStore } from '@renderer/stores/agent-options'
+import { useHostModelProviders } from '@renderer/stores/agent-providers'
 import { agentName } from '@renderer/stores/agents'
 import { hostOfSession, useSessionsStore } from '@renderer/stores/sessions'
 import { loadFullEntry } from '@renderer/stores/threads'
@@ -351,6 +352,7 @@ function PickCard({
   const { hostId, task } = useCaller(sessionId)
   const { nameOf } = useStepText(task)
   const options = useAgentOptionsStore((s) => optionsOn(s, hostId))
+  const { providers } = useHostModelProviders(hostId)
   const steps = [...new Set(call.picks.map((p) => p.step))]
   return (
     <CardShell tone={call.accepted ? 'good' : 'bad'}>
@@ -361,11 +363,11 @@ function PickCard({
       />
       {call.picks.map((pick, i) => {
         const agentId = pick.agent as AgentId
-        const names = pickNames(options[agentId], {
-          agentId,
-          model: pick.model,
-          effort: pick.effort,
-        })
+        const names = pickNames(
+          options[agentId],
+          { agentId, model: pick.model, effort: pick.effort },
+          providers,
+        )
         const effort = pick.effort ? levelName(pick.effort, names.effort) : null
         const who = agentName(agentId, hostId)
         const lines = call.checks?.find((c) => c.step === pick.step)?.lines
@@ -379,7 +381,10 @@ function PickCard({
               return t(`workflow.check.lines.pick.${line.check}`, { agent: who })
             case 'model':
               return names.model
-                ? t('workflow.check.lines.pick.model', { agent: who, model: names.model })
+                ? t('workflow.check.lines.pick.model', {
+                    agent: who,
+                    model: [names.origin, names.model].filter(Boolean).join(' · '),
+                  })
                 : t('workflow.check.lines.pick.modelPlain', { agent: who })
             case 'effort':
               return effort
@@ -400,7 +405,7 @@ function PickCard({
               <span className="font-medium text-primary">{who}</span>
               {(names.model || effort) && (
                 <span className="text-secondary">
-                  {[names.model, effort].filter(Boolean).join(' · ')}
+                  {[names.origin, names.model, effort].filter(Boolean).join(' · ')}
                 </span>
               )}
               {steps.length > 1 && <span className="text-tertiary">· {nameOf(pick.step)}</span>}

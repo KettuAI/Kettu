@@ -25,7 +25,7 @@ import { parseListenWords, type DirectListen } from '@shared/remote/listen'
 import type { DirectAddress } from '@shared/remote/protocol'
 import { isRelayHostId, isRelayRoutingMode, type RelayRoutingMode } from '@shared/remote/relay'
 import type { ReportExtra, ReportRangeName } from '@shared/report'
-import { checkCustomProxyUrl, type ProxySettings } from '@shared/settings'
+import { checkCustomProxyUrl, normalizeCustomProxyUrl, type ProxySettings } from '@shared/settings'
 import type { UpdateChannel } from '@shared/updates'
 import { ADDRESS_PROBLEM, LISTEN_PROBLEM, PORT_PROBLEM } from './control'
 import { LOG_LEVELS, LOG_PROCESSES } from './logs'
@@ -868,6 +868,13 @@ function proxySetCommand(rawUrl: string | null, given: Given): Command {
         'SOCKS proxy URLs cannot include credentials; use an HTTP/HTTPS proxy or an unauthenticated local SOCKS bridge',
     }
   }
+  if (issue === 'path-query-fragment') {
+    return {
+      kind: 'usage',
+      message:
+        'Proxy URL cannot include a path, query, or fragment; use only scheme://host:port such as http://proxy.example.com:8080',
+    }
+  }
   if (issue === 'invalid') {
     return {
       kind: 'usage',
@@ -875,6 +882,7 @@ function proxySetCommand(rawUrl: string | null, given: Given): Command {
         'Proxy URL must be an http, https, or socks URL such as http://proxy.example.com:8080',
     }
   }
+  const normalizedUrl = normalizeCustomProxyUrl(url)
   const noProxy = (noProxyOption ?? '').trim()
   if (noProxy.length > MAX_PROXY_NO_PROXY_LENGTH) {
     return {
@@ -886,7 +894,7 @@ function proxySetCommand(rawUrl: string | null, given: Given): Command {
     kind: 'proxy-set',
     proxy: {
       mode: 'custom',
-      url,
+      url: normalizedUrl,
       noProxy,
     },
   }

@@ -1,3 +1,5 @@
+import { CURLED_APP_ICONS } from '@shared/settings'
+import { canonicalJson } from './merge'
 import type { SettingFields, SettingRecord } from './settings-merge'
 
 /**
@@ -10,7 +12,10 @@ interface SplitSetting {
   parent: string
   /** The part, or undefined when the value does not say. */
   read(value: unknown): unknown
-  /** The value without the part, as released versions take it. */
+  /**
+   * The value without the part, as released versions take it. Undefined when nothing is left that
+   * they take: the setting then stays out of the upload, and they keep what they have.
+   */
   without(value: unknown): unknown
   /** The value with the part set. */
   with(value: unknown, part: unknown): unknown
@@ -48,7 +53,21 @@ function entry(parent: string, name: string): SplitSetting {
   }
 }
 
+/**
+ * A setting that is one choice, of which released versions refuse `later`. The choice travels whole
+ * under its own key, and under the setting's key only when released versions take it.
+ */
+function choice(parent: string, later: readonly string[]): SplitSetting {
+  return {
+    parent,
+    read: (value) => value,
+    without: (value) => (later.includes(value as string) ? undefined : value),
+    with: (_, part) => part,
+  }
+}
+
 export const SPLIT_SETTINGS = {
+  'appearance.appIcon.choice': choice('appearance.appIcon', CURLED_APP_ICONS),
   'idleSessions.compact': field('idleSessions', 'compact'),
   'usage.indicators.cacheHit': entry('usage.indicators', 'cacheHit'),
 } as const satisfies Record<string, SplitSetting>
@@ -91,13 +110,15 @@ export function splitRecords(fields: SettingFields): SettingFields {
   let result = fields
   for (const [key, split] of SPLIT) {
     const record = Object.hasOwn(result, split.parent) ? result[split.parent] : undefined
-    if (!record || record.deleted || !saysPart(split, record.value)) continue
+    if (!record || record.deleted) continue
+    const rest = split.without(record.value)
+    if (rest === undefined || canonicalJson(rest) === canonicalJson(record.value)) continue
     const { lamport, updatedAt, deviceId } = record
     const part: SettingRecord = { value: split.read(record.value), lamport, updatedAt, deviceId }
     result = {
       [key]: part,
       ...result,
-      [split.parent]: { ...record, value: split.without(record.value) },
+      [split.parent]: { ...record, value: rest },
     }
   }
   return result

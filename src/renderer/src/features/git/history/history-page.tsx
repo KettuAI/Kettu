@@ -20,13 +20,43 @@ import {
 import { Button } from '@renderer/components/ui/button'
 import { Skeleton } from '@renderer/components/ui/skeleton'
 import { Spinner } from '@renderer/components/ui/spinner'
+import { toast } from '@renderer/components/ui/toast'
+import { copyOrTell } from '@renderer/lib/clipboard'
+import { errorMessage, host } from '@renderer/lib/host'
+import { isMod } from '@renderer/lib/platform'
 import { useUiScale } from '@renderer/lib/ui-scale'
+import { openGitDialog, useGitStore } from '@renderer/stores/git'
+import { executeCherryPick, executeRevert } from '@renderer/stores/git-commit-actions'
+import { openChangeDiff } from '../open-change-diff'
+import { GitBar } from '../parts/bar'
 import { GitButton } from '../parts/button'
+import { GitContextMenu } from '../parts/context-menu'
+import {
+  focusListRowIfFree,
+  pointAnchor,
+  type GitContextMenuAnchor,
+} from '../parts/context-menu-anchor'
 import { GIT_ROW_HEIGHT, gitVirtualRowsGlide } from '../parts/list-rows'
+import {
+  EMPTY_LIST_SELECTION,
+  extendListSelection,
+  orderedSelection,
+  pruneListSelection,
+  selectForContextMenu,
+  singleListSelection,
+  toggleListSelection,
+  type ListSelectionState,
+} from '../parts/list-selection'
+import { BranchSwitcherPopover, type BranchFromCommit } from '../switcher'
+import { loadCommit } from '../use-git-data'
+import { CommitAuthors } from './commit-authors'
+import { commitPeople } from './commit-authors-model'
+import { CommitContextMenuItems } from './commit-menu'
 import { HistoryCommitDetails } from './history-commit-details'
 import { HistoryCommitRow, HistoryWipRow } from './history-commit-row'
+import { HistoryFilterEmptyState } from './history-filter-field'
 import { HistoryGraphColumn } from './history-graph-column'
-import type { HistorySearchController } from './history-search'
+import { HistoryMultiCommitDetails } from './history-multi-commit-details'
 import type { HistoryGraphData } from './use-history-graph'
 
 const DEFAULT_VIEWPORT_HEIGHT = 480
@@ -34,13 +64,16 @@ const OVERSCAN_ROWS = 18
 const WINDOW_HYSTERESIS_ROWS = 5
 const LOAD_MORE_THRESHOLD_PX = 240
 const DEFAULT_EXPANDED_HEIGHT = 120
+const WIDE_ROW_AUTHOR_MIN_WIDTH = 560
 
 interface VirtualRange {
   start: number
   end: number
+  visibleStart: number
+  visibleEnd: number
 }
 
-const EMPTY_RANGE: VirtualRange = { start: 0, end: 0 }
+const EMPTY_RANGE: VirtualRange = { start: 0, end: 0, visibleStart: 0, visibleEnd: 0 }
 
 function rowTopAt(
   index: number,
@@ -96,6 +129,8 @@ function computeVirtualRange(
   return {
     start: Math.max(0, visibleStart - OVERSCAN_ROWS),
     end: Math.min(totalRows, visibleEnd + OVERSCAN_ROWS),
+    visibleStart,
+    visibleEnd: Math.min(totalRows, visibleEnd),
   }
 }
 
@@ -104,8 +139,28 @@ export interface HistoryPageProps {
   panelProjectPath?: string
   scope: HistoryScope
   graph: HistoryGraphData
-  search: HistorySearchController
+  searchOpen?: boolean
+  onOpenSearch?: () => void
+  onCloseSearch?: () => void
+  /** Fade mode: non-null OID set keeps matches lit and fades non-matching rows. */
+  fadeMatchOids?: ReadonlySet<string> | null
+  activeMatchOid?: string | null
+  activeMatchPosition?: number
+  /** Hides branch graph column (used when showing older Git-filtered matches directly). */
+  hideGraph?: boolean
+  /** Centered status override while searching slowly, stopped, or when filter has 0 matches. */
+  filterStatus?: 'searching' | 'stopped' | 'no-matches' | null
+  filterHasPickaxe?: boolean
+  onStopFilter?: () => void
+  onRetryFilter?: () => void
+  onClearFilter?: () => void
   onOpenChanges: () => void
+  /** Controlled multi-selection shared across narrow <-> maximized transitions. */
+  selection?: ListSelectionState
+  onSelectionChange?: (next: ListSelectionState) => void
+  /** Initial scrollTop getter restored when returning from the maximized History table. */
+  getInitialScrollTop?: () => number
+  onScrollTopChange?: (scrollTop: number) => void
   /** Optional custom author renderer in rows (for future co-author avatar stacks). */
   renderRowAuthor?: (commit: BranchGraphCommit) => ReactNode
   /** Optional custom author renderer in details (for future co-author avatar stacks). */
@@ -117,15 +172,31 @@ export interface HistoryPageProps {
 /**
  * Unified History tab combining the branch graph on the left and commits on the right in shared
  * 26 px virtualized `.kg-row` items. Supports 5,000+ commits smoothly, single-commit inline
- * expansion, search dimming/navigation, and an uncommitted-changes row at the top.
+ * expansion, multi-commit range/toggle selection, search dimming/navigation, and an
+ * uncommitted-changes row at the top.
  */
 export function HistoryPage({
   status,
   panelProjectPath,
   scope,
   graph,
-  search,
+  searchOpen = false,
+  onOpenSearch,
+  onCloseSearch,
+  fadeMatchOids = null,
+  activeMatchOid = null,
+  activeMatchPosition = -1,
+  hideGraph = false,
+  filterStatus = null,
+  filterHasPickaxe = false,
+  onStopFilter,
+  onRetryFilter,
+  onClearFilter,
   onOpenChanges,
+  selection: controlledSelection,
+  onSelectionChange,
+  getInitialScrollTop,
+  onScrollTopChange,
   renderRowAuthor,
   renderDetailsAuthor,
   onCommitContextMenu,
@@ -133,23 +204,84 @@ export function HistoryPage({
   const { t, i18n } = useTranslation('git')
   const scale = useUiScale()
   const rowHeight = GIT_ROW_HEIGHT * scale
+  const running = useGitStore((s) => s.running[status.projectPath]?.kind ?? null)
 
   const viewKey = `${status.projectPath}\0${scope}`
+  const [localSelectionState, setLocalSelectionState] = useState<{
+    key: string
+    selection: ListSelectionState
+  }>({ key: viewKey, selection: EMPTY_LIST_SELECTION })
   const [expandedState, setExpandedState] = useState<{ key: string; oid: string | null }>({
     key: viewKey,
     oid: null,
   })
   const [expandedHeight, setExpandedHeight] = useState(DEFAULT_EXPANDED_HEIGHT)
-  const expandedOid = expandedState.key === viewKey ? expandedState.oid : null
+  const [viewportWidth, setViewportWidth] = useState(0)
+  const [scrollEl, setScrollEl] = useState<HTMLDivElement | null>(null)
 
-  const scrollRef = useRef<HTMLDivElement>(null)
+  const rawSelection =
+    controlledSelection !== undefined
+      ? controlledSelection
+      : localSelectionState.key === viewKey
+        ? localSelectionState.selection
+        : EMPTY_LIST_SELECTION
+  const validCommitOids = useMemo<ReadonlySet<string>>(
+    () => new Set(graph.commitsByOid.keys()),
+    [graph.commitsByOid],
+  )
+  const selection = useMemo(
+    () => pruneListSelection(rawSelection, validCommitOids),
+    [rawSelection, validCommitOids],
+  )
+  const updateSelection = useCallback(
+    (next: ListSelectionState) => {
+      if (onSelectionChange) {
+        onSelectionChange(next)
+        return
+      }
+      setLocalSelectionState({ key: viewKey, selection: next })
+    },
+    [onSelectionChange, viewKey],
+  )
+
+  const selectedCommits = useMemo(
+    () => orderedSelection(graph.commits, (commit) => commit.oid, selection.selected),
+    [graph.commits, selection.selected],
+  )
+  const expandedOid =
+    selectedCommits.length <= 1 && expandedState.key === viewKey ? expandedState.oid : null
+
+  const [menuState, setMenuState] = useState<{
+    commits: BranchGraphCommit[]
+    triggerOid: string
+    anchor: GitContextMenuAnchor
+    fromPoint: boolean
+  } | null>(null)
+  const [menuOpen, setMenuOpen] = useState(false)
+  const [branchFromState, setBranchFromState] = useState<{
+    commit: BranchFromCommit
+    anchor: GitContextMenuAnchor
+  } | null>(null)
+
+  const scrollRef = useRef<HTMLDivElement | null>(null)
+  const bindScrollRef = useCallback((el: HTMLDivElement | null) => {
+    scrollRef.current = el
+    setScrollEl(el)
+  }, [])
   const listRef = useRef<HTMLDivElement>(null)
   const rowRefs = useRef(new Map<string, HTMLButtonElement>())
   const viewportHeightRef = useRef(DEFAULT_VIEWPORT_HEIGHT)
   const scrollRafRef = useRef<number | null>(null)
+  const appliedInitialRef = useRef<string | null>(null)
+  const prevViewKeyRef = useRef(viewKey)
 
   const rows = graph.layout.rows
   const totalRows = rows.length
+
+  const selectableOids = useMemo(
+    () => rows.filter((row) => !row.isWip && row.oid !== HISTORY_WIP_OID).map((row) => row.oid),
+    [rows],
+  )
 
   const rowIndexByOid = useMemo(() => {
     const map = new Map<string, number>()
@@ -158,7 +290,9 @@ export function HistoryPage({
   }, [rows])
 
   const activeExpandedOid =
-    expandedOid !== null && graph.commitsByOid.has(expandedOid) ? expandedOid : null
+    selectedCommits.length <= 1 && expandedOid !== null && graph.commitsByOid.has(expandedOid)
+      ? expandedOid
+      : null
   const expandedRowIndex =
     activeExpandedOid !== null ? (rowIndexByOid.get(activeExpandedOid) ?? -1) : -1
   const effectiveExpandedHeight = expandedRowIndex >= 0 ? expandedHeight : 0
@@ -176,6 +310,7 @@ export function HistoryPage({
     loadingMore: graph.loadingMore,
     loadMoreError: graph.loadMoreError,
     loadMore: graph.loadMore,
+    onScrollTopChange,
   })
   useLayoutEffect(() => {
     latestRef.current = {
@@ -187,6 +322,7 @@ export function HistoryPage({
       loadingMore: graph.loadingMore,
       loadMoreError: graph.loadMoreError,
       loadMore: graph.loadMore,
+      onScrollTopChange,
     }
   }, [
     effectiveExpandedHeight,
@@ -195,6 +331,7 @@ export function HistoryPage({
     graph.loadMore,
     graph.loadMoreError,
     graph.loadingMore,
+    onScrollTopChange,
     rowHeight,
     totalRows,
   ])
@@ -225,6 +362,9 @@ export function HistoryPage({
         force ||
         existing.end > cur.totalRows ||
         existing.start >= existing.end ||
+        Math.abs(existing.visibleStart - visibleStart) >= WINDOW_HYSTERESIS_ROWS ||
+        Math.abs(existing.visibleEnd - Math.min(cur.totalRows, visibleEnd)) >=
+          WINDOW_HYSTERESIS_ROWS ||
         (existing.start > 0 && visibleStart < existing.start + WINDOW_HYSTERESIS_ROWS) ||
         (existing.end < cur.totalRows && visibleEnd > existing.end - WINDOW_HYSTERESIS_ROWS)
       if (!needUpdate) return existing
@@ -236,43 +376,66 @@ export function HistoryPage({
         cur.expandedRowIndex,
         cur.effectiveExpandedHeight,
       )
-      return next.start === existing.start && next.end === existing.end ? existing : next
+      return next.start === existing.start &&
+        next.end === existing.end &&
+        next.visibleStart === existing.visibleStart &&
+        next.visibleEnd === existing.visibleEnd
+        ? existing
+        : next
     })
   }, [])
 
-  // Reset scroll position when switching repository or scope.
+  // Restore scroll position when returning from maximized view, or reset to 0 on repo/scope switch.
   useLayoutEffect(() => {
     const scroller = scrollRef.current
-    if (scroller) scroller.scrollTop = 0
     const height = scroller?.clientHeight || viewportHeightRef.current
     if (height > 0) viewportHeightRef.current = height
-    syncRange(0, height, true)
-  }, [viewKey, syncRange])
 
-  // Re-sync mounted window whenever rows, scale, or expanded height change.
-  useLayoutEffect(() => {
-    const scroller = scrollRef.current
-    const scrollTop = scroller?.scrollTop ?? 0
-    const height = scroller?.clientHeight || viewportHeightRef.current
-    if (height > 0) viewportHeightRef.current = height
-    syncRange(scrollTop, height, true)
-  }, [effectiveExpandedHeight, expandedRowIndex, rowHeight, syncRange, totalRows])
+    if (prevViewKeyRef.current !== viewKey) {
+      prevViewKeyRef.current = viewKey
+      appliedInitialRef.current = viewKey
+      if (scroller) scroller.scrollTop = 0
+      onScrollTopChange?.(0)
+      syncRange(0, height, true)
+      return
+    }
+
+    if (scroller && appliedInitialRef.current !== viewKey && totalRows > 0) {
+      appliedInitialRef.current = viewKey
+      const maxScroll = Math.max(0, totalRows * rowHeight + effectiveExpandedHeight - height)
+      const target = Math.max(0, Math.min(maxScroll, getInitialScrollTop?.() ?? 0))
+      scroller.scrollTop = target
+      syncRange(target, height, true)
+      return
+    }
+
+    syncRange(scroller?.scrollTop ?? 0, height, true)
+  }, [
+    effectiveExpandedHeight,
+    getInitialScrollTop,
+    onScrollTopChange,
+    rowHeight,
+    syncRange,
+    totalRows,
+    viewKey,
+  ])
 
   useEffect(() => {
-    const scroller = scrollRef.current
-    if (!scroller) return
+    if (!scrollEl) return
     const measure = () => {
-      const nextHeight = scroller.clientHeight
+      const nextWidth = scrollEl.clientWidth
+      if (nextWidth > 0) setViewportWidth((prev) => (prev === nextWidth ? prev : nextWidth))
+      const nextHeight = scrollEl.clientHeight
       if (nextHeight <= 0) return
       viewportHeightRef.current = nextHeight
-      syncRange(scroller.scrollTop, nextHeight)
+      syncRange(scrollEl.scrollTop, nextHeight)
     }
     measure()
     if (typeof ResizeObserver === 'undefined') return
     const observer = new ResizeObserver(measure)
-    observer.observe(scroller)
+    observer.observe(scrollEl)
     return () => observer.disconnect()
-  }, [syncRange])
+  }, [scrollEl, syncRange])
 
   useEffect(
     () => () => {
@@ -289,6 +452,7 @@ export function HistoryPage({
       if (!scroller) return
       const height = scroller.clientHeight || viewportHeightRef.current
       if (height > 0) viewportHeightRef.current = height
+      latestRef.current.onScrollTopChange?.(scroller.scrollTop)
       syncRange(scroller.scrollTop, height)
 
       const state = latestRef.current
@@ -323,25 +487,43 @@ export function HistoryPage({
 
   // Scroll the active search hit into view whenever the user steps through matches.
   useEffect(() => {
-    if (!search.open || !search.activeCommitOid) return
-    const idx = rowIndexByOid.get(search.activeCommitOid)
+    if (!searchOpen || !activeMatchOid) return
+    const idx = rowIndexByOid.get(activeMatchOid)
     if (idx !== undefined) scrollRowIntoView(idx)
-  }, [
-    rowIndexByOid,
-    scrollRowIntoView,
-    search.activeCommitOid,
-    search.activeMatchPosition,
-    search.open,
-  ])
+  }, [activeMatchOid, activeMatchPosition, rowIndexByOid, scrollRowIntoView, searchOpen])
 
   const handleSelectCommit = useCallback(
-    (oid: string) => {
-      setExpandedState((prev) => ({
-        key: viewKey,
-        oid: prev.key === viewKey && prev.oid === oid ? null : oid,
-      }))
+    (oid: string, event?: MouseEvent<HTMLButtonElement>) => {
+      if (event?.shiftKey) {
+        const next = extendListSelection(selection, selectableOids, oid, {
+          additive: isMod(event),
+          fallbackAnchor: activeExpandedOid,
+        })
+        updateSelection(next)
+        if (next.selected.size !== 1) setExpandedState({ key: viewKey, oid: null })
+        rowRefs.current.get(oid)?.focus({ preventScroll: true })
+        return
+      }
+      if (event && isMod(event)) {
+        const next = toggleListSelection(selection, oid)
+        updateSelection(next)
+        if (next.selected.size !== 1) setExpandedState({ key: viewKey, oid: null })
+        rowRefs.current.get(oid)?.focus({ preventScroll: true })
+        return
+      }
+      if (
+        selection.selected.size === 1 &&
+        selection.selected.has(oid) &&
+        activeExpandedOid === oid
+      ) {
+        updateSelection(EMPTY_LIST_SELECTION)
+        setExpandedState({ key: viewKey, oid: null })
+        return
+      }
+      updateSelection(singleListSelection(oid))
+      setExpandedState({ key: viewKey, oid })
     },
-    [viewKey],
+    [activeExpandedOid, selectableOids, selection, updateSelection, viewKey],
   )
 
   const registerRowRef = useCallback((oid: string, el: HTMLButtonElement | null) => {
@@ -349,45 +531,324 @@ export function HistoryPage({
     else rowRefs.current.delete(oid)
   }, [])
 
+  const openCommitDiff = useCallback(
+    (commit: BranchGraphCommit) => {
+      void loadCommit(status.projectPath, commit.oid).then(
+        (details) => {
+          const first = details.files[0]
+          if (!first) {
+            toast(t('pane.history.noChangedFiles'), undefined, { tone: 'info' })
+            return
+          }
+          openChangeDiff(status, first, commit.oid, {
+            preview: true,
+            fromPanel: true,
+            ...(panelProjectPath ? { panelProjectPath } : {}),
+          })
+        },
+        (error: unknown) => {
+          toast(errorMessage(error), undefined, { tone: 'warning' })
+        },
+      )
+    },
+    [panelProjectPath, status, t],
+  )
+
+  const compareFirstAndLast = useCallback(
+    (commits: readonly BranchGraphCommit[]) => {
+      if (commits.length < 2) return
+      const newest = commits[0]!
+      const oldest = commits[commits.length - 1]!
+      void host('git.compareCommits', {
+        projectPath: status.projectPath,
+        base: oldest.oid,
+        head: newest.oid,
+      }).then(
+        (files) => {
+          const first = files[0]
+          if (!first) {
+            toast(t('pane.history.noCommitsDiff'), undefined, { tone: 'info' })
+            return
+          }
+          openChangeDiff(status, first, newest.oid, {
+            preview: true,
+            fromPanel: true,
+            baseRef: oldest.oid,
+            ...(panelProjectPath ? { panelProjectPath } : {}),
+          })
+        },
+        (error: unknown) => {
+          toast(errorMessage(error), undefined, { tone: 'warning' })
+        },
+      )
+    },
+    [panelProjectPath, status, t],
+  )
+
+  const compareCommitWithWorkingTree = useCallback(
+    (commit: BranchGraphCommit) => {
+      void host('git.compareWorkingTree', {
+        projectPath: status.projectPath,
+        oid: commit.oid,
+      }).then(
+        (files) => {
+          const first = files[0]
+          if (!first) {
+            toast(t('pane.history.noWorkingTreeDiff'), undefined, { tone: 'info' })
+            return
+          }
+          openChangeDiff(status, first, commit.oid, {
+            preview: true,
+            fromPanel: true,
+            toWorkingTree: true,
+            ...(panelProjectPath ? { panelProjectPath } : {}),
+          })
+        },
+        (error: unknown) => {
+          toast(errorMessage(error), undefined, { tone: 'warning' })
+        },
+      )
+    },
+    [panelProjectPath, status, t],
+  )
+
+  const commitsForMenu = useCallback(
+    (commit: BranchGraphCommit): BranchGraphCommit[] => {
+      const next = selectForContextMenu(selection, commit.oid)
+      if (next !== selection) updateSelection(next)
+      const list = orderedSelection(graph.commits, (item) => item.oid, next.selected)
+      return list.length > 0 ? list : [commit]
+    },
+    [graph.commits, selection, updateSelection],
+  )
+
+  const handleOpenCommitContextMenu = useCallback(
+    (event: MouseEvent<HTMLElement>, commit: BranchGraphCommit) => {
+      if (onCommitContextMenu) {
+        onCommitContextMenu(event, commit)
+        return
+      }
+      event.preventDefault()
+      event.stopPropagation()
+      const commits = commitsForMenu(commit)
+      setMenuState({
+        commits,
+        triggerOid: commit.oid,
+        anchor: pointAnchor(event.clientX, event.clientY),
+        fromPoint: true,
+      })
+      setMenuOpen(true)
+    },
+    [commitsForMenu, onCommitContextMenu],
+  )
+
+  const handleOpenCommitRowMenu = useCallback(
+    (anchor: HTMLElement, commit: BranchGraphCommit) => {
+      const commits = commitsForMenu(commit)
+      setMenuState({ commits, triggerOid: commit.oid, anchor, fromPoint: false })
+      setMenuOpen(true)
+    },
+    [commitsForMenu],
+  )
+
+  const handleCreateBranchFromCommit = useCallback(
+    (commit: BranchGraphCommit) => {
+      const anchor = rowRefs.current.get(commit.oid) ?? menuState?.anchor ?? null
+      setBranchFromState({
+        commit: { oid: commit.oid, shortOid: commit.shortOid, subject: commit.subject },
+        anchor,
+      })
+    },
+    [menuState?.anchor],
+  )
+
+  const handleCreateTagOnCommit = useCallback(
+    (commit: BranchGraphCommit) => {
+      openGitDialog(status.projectPath, {
+        kind: 'createTag',
+        oid: commit.oid,
+        shortOid: commit.shortOid,
+        subject: commit.subject,
+      })
+    },
+    [status.projectPath],
+  )
+
+  const handleCherryPick = useCallback(
+    (commits: readonly BranchGraphCommit[]) => {
+      void executeCherryPick(status, commits, { onConflict: onOpenChanges })
+    },
+    [onOpenChanges, status],
+  )
+
+  const handleRevert = useCallback(
+    (commits: readonly BranchGraphCommit[]) => {
+      void executeRevert(status, commits, { onConflict: onOpenChanges })
+    },
+    [onOpenChanges, status],
+  )
+
+  const handleCopyCommitIds = useCallback((commits: readonly BranchGraphCommit[]) => {
+    if (commits.length === 0) return
+    void copyOrTell(commits.map((commit) => commit.oid).join('\n'))
+  }, [])
+
   const handleKeyDown = useCallback(
     (event: KeyboardEvent<HTMLDivElement>) => {
       if (event.nativeEvent.isComposing || event.keyCode === 229) return
       if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === 'f') {
         event.preventDefault()
-        search.openSearch()
+        onOpenSearch?.()
         return
       }
       if (event.key === 'Escape') {
-        if (search.open) {
+        if (searchOpen) {
           event.preventDefault()
-          search.closeSearch()
+          onCloseSearch?.()
+          return
+        }
+        if (selectedCommits.length > 1) {
+          event.preventDefault()
+          const keep = selection.focus ?? selectedCommits[0]!.oid
+          updateSelection(singleListSelection(keep))
+          setExpandedState({ key: viewKey, oid: null })
           return
         }
         if (activeExpandedOid !== null) {
           event.preventDefault()
+          updateSelection(EMPTY_LIST_SELECTION)
           setExpandedState({ key: viewKey, oid: null })
         }
         return
       }
-      if (event.key !== 'ArrowDown' && event.key !== 'ArrowUp') return
-      if (event.altKey || event.metaKey || event.ctrlKey || event.shiftKey) return
-      // Let nested file rows inside expanded details move with their own list keys.
-      if (event.target instanceof Element && event.target.closest('[data-history-details]')) return
+      const inDetails =
+        event.target instanceof Element &&
+        event.target.closest('[data-history-details], [data-history-multi-details]') !== null
+      if (inDetails) return
+
       const targetRow =
         event.target instanceof Element ? event.target.closest('[data-history-row]') : null
-      const currentOid = targetRow?.getAttribute('data-history-row') ?? null
+      const focusedOid = targetRow?.getAttribute('data-history-row') ?? null
+      const focusedCommit =
+        focusedOid && focusedOid !== HISTORY_WIP_OID
+          ? (graph.commitsByOid.get(focusedOid) ?? null)
+          : null
+
+      if (
+        event.key === 'Enter' &&
+        !event.altKey &&
+        !event.metaKey &&
+        !event.ctrlKey &&
+        !event.shiftKey &&
+        event.target instanceof Element &&
+        !event.target.closest('[data-history-row-more]')
+      ) {
+        if (selectedCommits.length > 1) {
+          event.preventDefault()
+          compareFirstAndLast(selectedCommits)
+          return
+        }
+        if (focusedCommit) {
+          event.preventDefault()
+          openCommitDiff(focusedCommit)
+          return
+        }
+      }
+      if (
+        isMod(event) &&
+        !event.shiftKey &&
+        !event.altKey &&
+        event.key.toLowerCase() === 'c' &&
+        !window.getSelection()?.toString()
+      ) {
+        if (selectedCommits.length > 1) {
+          event.preventDefault()
+          handleCopyCommitIds(selectedCommits)
+          return
+        }
+        if (focusedCommit) {
+          event.preventDefault()
+          void copyOrTell(focusedCommit.oid)
+          return
+        }
+      }
+
+      if (
+        event.key !== 'ArrowDown' &&
+        event.key !== 'ArrowUp' &&
+        event.key !== 'Home' &&
+        event.key !== 'End' &&
+        event.key !== 'PageDown' &&
+        event.key !== 'PageUp'
+      ) {
+        return
+      }
+      if (event.altKey || event.metaKey || event.ctrlKey) return
+
+      const currentOid = focusedOid ?? selection.focus
       const currentIndex = currentOid ? (rowIndexByOid.get(currentOid) ?? -1) : -1
-      const delta = event.key === 'ArrowDown' ? 1 : -1
-      const nextIndex = Math.max(0, Math.min(totalRows - 1, currentIndex + delta))
+      const pageStep = Math.max(
+        1,
+        Math.floor((scrollRef.current?.clientHeight || DEFAULT_VIEWPORT_HEIGHT) / rowHeight) - 1,
+      )
+      const firstCommitIndex = rows[0]?.isWip || rows[0]?.oid === HISTORY_WIP_OID ? 1 : 0
+      const minIndex = event.shiftKey ? firstCommitIndex : 0
+      let nextIndex = currentIndex
+      if (event.key === 'ArrowDown') {
+        nextIndex = Math.min(totalRows - 1, currentIndex < 0 ? minIndex : currentIndex + 1)
+      } else if (event.key === 'ArrowUp') {
+        nextIndex = Math.max(minIndex, currentIndex < 0 ? totalRows - 1 : currentIndex - 1)
+      } else if (event.key === 'Home') {
+        nextIndex = minIndex
+      } else if (event.key === 'End') {
+        nextIndex = totalRows - 1
+      } else if (event.key === 'PageDown') {
+        nextIndex = Math.min(totalRows - 1, (currentIndex < 0 ? minIndex : currentIndex) + pageStep)
+      } else if (event.key === 'PageUp') {
+        nextIndex = Math.max(minIndex, (currentIndex < 0 ? totalRows - 1 : currentIndex) - pageStep)
+      }
+
       if (nextIndex === currentIndex || nextIndex < 0 || nextIndex >= totalRows) return
       event.preventDefault()
-      scrollRowIntoView(nextIndex)
       const nextOid = rows[nextIndex]!.oid
+      if (event.shiftKey) {
+        if (nextOid !== HISTORY_WIP_OID) {
+          const fallbackAnchor = currentOid && currentOid !== HISTORY_WIP_OID ? currentOid : nextOid
+          const next = extendListSelection(selection, selectableOids, nextOid, {
+            fallbackAnchor,
+          })
+          updateSelection(next)
+          if (next.selected.size !== 1) setExpandedState({ key: viewKey, oid: null })
+        }
+      } else if (nextOid !== HISTORY_WIP_OID) {
+        updateSelection(singleListSelection(nextOid))
+        setExpandedState({ key: viewKey, oid: null })
+      }
+      scrollRowIntoView(nextIndex)
       requestAnimationFrame(() => {
         rowRefs.current.get(nextOid)?.focus({ preventScroll: true })
       })
     },
-    [activeExpandedOid, rowIndexByOid, rows, scrollRowIntoView, search, totalRows, viewKey],
+    [
+      activeExpandedOid,
+      compareFirstAndLast,
+      graph.commitsByOid,
+      handleCopyCommitIds,
+      onCloseSearch,
+      onOpenSearch,
+      openCommitDiff,
+      rowHeight,
+      rowIndexByOid,
+      rows,
+      scrollRowIntoView,
+      searchOpen,
+      selectableOids,
+      selectedCommits,
+      selection,
+      totalRows,
+      updateSelection,
+      viewKey,
+    ],
   )
 
   const isOnRemote = useCallback(
@@ -398,16 +859,17 @@ export function HistoryPage({
     [graph.commitsByOid],
   )
 
-  const searchActive = search.open && search.query.trim().length > 0
-  const matchedOidSet = useMemo(() => {
-    if (!searchActive) return null
-    const set = new Set<string>()
-    for (const commitIndex of search.matches) {
-      const oid = graph.commits[commitIndex]?.oid
-      if (oid) set.add(oid)
-    }
-    return set
-  }, [graph.commits, search.matches, searchActive])
+  if (filterStatus) {
+    return (
+      <HistoryFilterEmptyState
+        kind={filterStatus}
+        hasPickaxe={filterHasPickaxe}
+        onStop={onStopFilter}
+        onRetry={onRetryFilter}
+        onClear={onClearFilter}
+      />
+    )
+  }
 
   if (graph.loading && graph.commits.length === 0) {
     return (
@@ -426,13 +888,21 @@ export function HistoryPage({
           {t('pane.history.loadFailed')}
         </span>
         <span className="max-w-72 text-small text-tertiary">{graph.error.split('\n')[0]}</span>
-        <GitButton inRow label={t('pane.changes.retry')} onClick={graph.refresh} className="mt-1" />
+        <div className="mt-1 flex items-center gap-2">
+          <GitButton inRow label={t('pane.changes.retry')} onClick={graph.refresh} />
+          {graph.filtered && onClearFilter && (
+            <GitButton inRow label={t('pane.history.filter.clear')} onClick={onClearFilter} />
+          )}
+        </div>
       </div>
     )
   }
 
   // Empty repository: one line, without an empty graph.
   if (graph.loaded && graph.commits.length === 0) {
+    if (graph.filtered) {
+      return <HistoryFilterEmptyState kind="no-matches" onClear={onClearFilter} />
+    }
     return (
       <div
         data-history-empty=""
@@ -443,143 +913,271 @@ export function HistoryPage({
     )
   }
 
+  const fadeActive = fadeMatchOids !== null
   const laneCount =
     scope === 'branch'
       ? 1
       : Math.min(HISTORY_GRAPH_MAX_SIDE_LANES, Math.max(1, graph.layout.maxLanes))
-  const graphWidth = historyGraphColumnMetrics(laneCount).width * scale
+  const graphWidth = hideGraph ? 8 * scale : historyGraphColumnMetrics(laneCount).width * scale
   const totalHeight = totalRows * rowHeight + effectiveExpandedHeight
   const clampedStart = Math.min(range.start, totalRows)
   const clampedEnd = Math.min(range.end, totalRows)
   const expandedCommit =
     activeExpandedOid !== null ? (graph.commitsByOid.get(activeExpandedOid) ?? null) : null
+  const showDefaultRowAuthors =
+    !renderRowAuthor && viewportWidth >= WIDE_ROW_AUTHOR_MIN_WIDTH * scale
+  const isGitHubRepo = Boolean(
+    status.remote?.github || (status.push?.kind === 'remote' && status.push.github),
+  )
+
+  const isOidSelected = (oid: string): boolean =>
+    selection.selected.has(oid) || (fadeActive && activeMatchOid === oid)
+  const resolvedMenuCommits = menuState
+    ? menuState.commits.map((commit) => graph.commitsByOid.get(commit.oid) ?? commit)
+    : []
 
   return (
     <div
-      ref={scrollRef}
-      onScroll={handleScroll}
-      onKeyDown={handleKeyDown}
       data-history-pane={status.projectPath}
       data-history-scope-view={scope}
-      className="min-h-0 flex-1 overflow-x-hidden overflow-y-auto overscroll-contain px-1.5 py-1"
+      className="flex min-h-0 flex-1 flex-col overflow-hidden"
     >
       <div
-        ref={listRef}
-        role="listbox"
-        aria-label={t('pane.history.listLabel')}
-        style={{ height: totalHeight }}
-        className="kg-list w-full"
+        ref={bindScrollRef}
+        onScroll={handleScroll}
+        onKeyDown={handleKeyDown}
+        className="min-h-0 flex-1 overflow-x-hidden overflow-y-auto overscroll-contain px-1.5 py-1"
       >
-        <HistoryGraphColumn
-          rows={rows}
-          isOnRemote={isOnRemote}
-          laneCount={laneCount}
-          startIndex={clampedStart}
-          endIndex={clampedEnd}
-          headOid={graph.headOid}
-          hasMore={graph.hasMore}
-          baseRowHeight={GIT_ROW_HEIGHT}
-          expandedRowIndex={expandedRowIndex}
-          expandedHeight={effectiveExpandedHeight}
-        />
-
-        {rows.slice(clampedStart, clampedEnd).map((rowLayout, offset) => {
-          const index = clampedStart + offset
-          const top = rowTopAt(index, rowHeight, expandedRowIndex, effectiveExpandedHeight)
-          const rowStyle = {
-            position: 'absolute' as const,
-            top: 0,
-            left: 0,
-            right: 0,
-            transform: `translate3d(0, ${top}px, 0)`,
-          }
-
-          if (rowLayout.isWip || rowLayout.oid === HISTORY_WIP_OID) {
-            return (
-              <HistoryWipRow
-                key={HISTORY_WIP_OID}
-                label={t('pane.history.uncommittedChanges')}
-                graphWidth={graphWidth}
-                totalCount={totalRows}
-                dimmed={searchActive}
-                style={rowStyle}
-                registerRowRef={registerRowRef}
-                onOpenChanges={onOpenChanges}
-              />
-            )
-          }
-
-          const commit = graph.commitsByOid.get(rowLayout.oid)
-          if (!commit) return null
-          const isMatched = matchedOidSet === null || matchedOidSet.has(commit.oid)
-          const isActiveMatch = searchActive && search.activeCommitOid === commit.oid
-          const isSelected = activeExpandedOid === commit.oid || isActiveMatch
-          const offBranch = graph.headAncestors !== null && !graph.headAncestors.has(commit.oid)
-
-          return (
-            <HistoryCommitRow
-              key={commit.oid}
-              commit={commit}
-              rowIndex={index}
-              totalCount={totalRows}
-              graphWidth={graphWidth}
-              scope={scope}
-              remotes={graph.remotes}
-              selected={isSelected}
-              expanded={activeExpandedOid === commit.oid}
-              offBranch={offBranch}
-              dimmed={searchActive && !isMatched}
-              activeMatch={isActiveMatch}
-              language={i18n.language}
-              authorSlot={renderRowAuthor?.(commit)}
-              style={rowStyle}
-              registerRowRef={registerRowRef}
-              onSelect={handleSelectCommit}
-              onContextMenu={onCommitContextMenu}
+        <div
+          ref={listRef}
+          role="listbox"
+          aria-multiselectable="true"
+          aria-label={t('pane.history.listLabel')}
+          data-menu-open={menuOpen ? '' : undefined}
+          style={{ height: totalHeight }}
+          className="kg-list w-full"
+        >
+          {!hideGraph && (
+            <HistoryGraphColumn
+              rows={rows}
+              isOnRemote={isOnRemote}
+              laneCount={laneCount}
+              startIndex={clampedStart}
+              endIndex={clampedEnd}
+              headOid={graph.headOid}
+              hasMore={graph.hasMore}
+              baseRowHeight={GIT_ROW_HEIGHT}
+              expandedRowIndex={expandedRowIndex}
+              expandedHeight={effectiveExpandedHeight}
             />
-          )
-        })}
+          )}
 
-        {expandedCommit && expandedRowIndex >= clampedStart && expandedRowIndex < clampedEnd && (
-          <HistoryCommitDetails
-            key={`details:${expandedCommit.oid}`}
-            projectPath={status.projectPath}
-            panelProjectPath={panelProjectPath}
-            status={status}
-            commit={expandedCommit}
-            graphWidth={graphWidth}
-            variant="inline"
-            authorSlot={renderDetailsAuthor?.(expandedCommit)}
-            onHeightChange={setExpandedHeight}
-            style={{
-              position: 'absolute',
+          {rows.slice(clampedStart, clampedEnd).map((rowLayout, offset) => {
+            const index = clampedStart + offset
+            const top = rowTopAt(index, rowHeight, expandedRowIndex, effectiveExpandedHeight)
+            const rowStyle = {
+              position: 'absolute' as const,
               top: 0,
               left: 0,
               right: 0,
-              transform: `translate3d(0, ${rowTopAt(expandedRowIndex, rowHeight, expandedRowIndex, effectiveExpandedHeight) + rowHeight}px, 0)`,
-            }}
-          />
+              transform: `translate3d(0, ${top}px, 0)`,
+            }
+
+            if (rowLayout.isWip || rowLayout.oid === HISTORY_WIP_OID) {
+              return (
+                <HistoryWipRow
+                  key={HISTORY_WIP_OID}
+                  label={t('pane.history.uncommittedChanges')}
+                  graphWidth={graphWidth}
+                  totalCount={totalRows}
+                  dimmed={fadeActive}
+                  style={rowStyle}
+                  registerRowRef={registerRowRef}
+                  onOpenChanges={onOpenChanges}
+                />
+              )
+            }
+
+            const commit = graph.commitsByOid.get(rowLayout.oid)
+            if (!commit) return null
+            const isMatched = !fadeActive || fadeMatchOids.has(commit.oid)
+            const isActiveMatch = fadeActive && activeMatchOid === commit.oid
+            const isSelected = isOidSelected(commit.oid)
+            const prevRow = index > 0 ? rows[index - 1] : null
+            const nextRow = index + 1 < totalRows ? rows[index + 1] : null
+            const selectedPrev =
+              isSelected &&
+              expandedRowIndex !== index - 1 &&
+              prevRow !== null &&
+              !prevRow.isWip &&
+              prevRow.oid !== HISTORY_WIP_OID &&
+              isOidSelected(prevRow.oid)
+            const selectedNext =
+              isSelected &&
+              expandedRowIndex !== index &&
+              nextRow !== null &&
+              !nextRow.isWip &&
+              nextRow.oid !== HISTORY_WIP_OID &&
+              isOidSelected(nextRow.oid)
+            const offBranch = graph.headAncestors !== null && !graph.headAncestors.has(commit.oid)
+            const inView = index >= range.visibleStart && index < range.visibleEnd
+            const rowAuthorSlot = renderRowAuthor ? (
+              renderRowAuthor(commit)
+            ) : showDefaultRowAuthors ? (
+              <CommitAuthors
+                people={commitPeople(commit)}
+                size={18}
+                mode="list"
+                projectPath={status.projectPath}
+                commitOid={commit.oid}
+                onRemote={commit.onRemote}
+                isGitHubRepo={isGitHubRepo}
+                lookupActive={inView}
+                className="w-[calc(124px*var(--ui-scale))] shrink-0 text-small text-tertiary"
+              />
+            ) : undefined
+
+            return (
+              <HistoryCommitRow
+                key={commit.oid}
+                commit={commit}
+                rowIndex={index}
+                totalCount={totalRows}
+                graphWidth={graphWidth}
+                scope={scope}
+                remotes={graph.remotes}
+                selected={isSelected}
+                selectedPrev={selectedPrev}
+                selectedNext={selectedNext}
+                expanded={activeExpandedOid === commit.oid}
+                offBranch={offBranch}
+                dimmed={fadeActive && !isMatched}
+                activeMatch={isActiveMatch}
+                language={i18n.language}
+                authorSlot={rowAuthorSlot}
+                actionsOpen={menuOpen && menuState?.triggerOid === commit.oid}
+                moreLabel={t('pane.history.commitActions')}
+                style={rowStyle}
+                registerRowRef={registerRowRef}
+                onSelect={handleSelectCommit}
+                onContextMenu={handleOpenCommitContextMenu}
+                onOpenMenu={onCommitContextMenu ? undefined : handleOpenCommitRowMenu}
+              />
+            )
+          })}
+
+          {expandedCommit && expandedRowIndex >= clampedStart && expandedRowIndex < clampedEnd && (
+            <HistoryCommitDetails
+              key={`details:${expandedCommit.oid}`}
+              projectPath={status.projectPath}
+              panelProjectPath={panelProjectPath}
+              status={status}
+              commit={expandedCommit}
+              graphWidth={graphWidth}
+              variant="inline"
+              authorSlot={renderDetailsAuthor?.(expandedCommit)}
+              onHeightChange={setExpandedHeight}
+              style={{
+                position: 'absolute',
+                top: 0,
+                left: 0,
+                right: 0,
+                transform: `translate3d(0, ${rowTopAt(expandedRowIndex, rowHeight, expandedRowIndex, effectiveExpandedHeight) + rowHeight}px, 0)`,
+              }}
+            />
+          )}
+        </div>
+
+        {(graph.loadingMore || graph.loadMoreError || graph.hasMore) && (
+          <div className="flex items-center justify-center py-2 text-caption text-tertiary">
+            {graph.loadingMore ? (
+              <span className="inline-flex items-center gap-2">
+                <span className="inline-flex items-center gap-1.5">
+                  <Spinner className="size-3" />
+                  <span>{t('pane.history.loadingMore')}</span>
+                </span>
+                {graph.filtered && (
+                  <Button variant="quiet" size="xs" onClick={graph.stop}>
+                    {t('pane.history.filter.stop')}
+                  </Button>
+                )}
+              </span>
+            ) : graph.loadMoreError ? (
+              <Button variant="quiet" size="xs" onClick={graph.loadMore}>
+                {t('pane.changes.retry')}
+              </Button>
+            ) : (
+              <Button variant="quiet" size="xs" onClick={graph.loadMore}>
+                {t('pane.history.loadMore')}
+              </Button>
+            )}
+          </div>
         )}
       </div>
 
-      {(graph.loadingMore || graph.loadMoreError || graph.hasMore) && (
-        <div className="flex items-center justify-center py-2 text-caption text-tertiary">
-          {graph.loadingMore ? (
-            <span className="inline-flex items-center gap-1.5">
-              <Spinner className="size-3" />
-              <span>{t('pane.history.loadingMore')}</span>
-            </span>
-          ) : graph.loadMoreError ? (
-            <Button variant="quiet" size="xs" onClick={graph.loadMore}>
-              {t('pane.changes.retry')}
-            </Button>
-          ) : (
-            <Button variant="quiet" size="xs" onClick={graph.loadMore}>
-              {t('pane.history.loadMore')}
-            </Button>
-          )}
-        </div>
+      {selectedCommits.length > 1 && (
+        <GitBar dock="bottom" className="kg-hist-multi flex flex-col overflow-hidden">
+          <HistoryMultiCommitDetails
+            projectPath={status.projectPath}
+            panelProjectPath={panelProjectPath}
+            status={status}
+            commits={selectedCommits}
+            variant="dock"
+          />
+        </GitBar>
       )}
+
+      {menuState && (
+        <GitContextMenu
+          open={menuOpen}
+          anchor={menuState.anchor}
+          fromPoint={menuState.fromPoint}
+          align={menuState.fromPoint ? 'start' : 'end'}
+          finalFocus={() =>
+            focusListRowIfFree(
+              () =>
+                rowRefs.current.get(menuState.triggerOid) ??
+                listRef.current?.querySelector<HTMLElement>('.kg-row[data-selected] .kg-row__main'),
+            )
+          }
+          className="w-64"
+          onOpenChange={setMenuOpen}
+          onClosed={() => setMenuState(null)}
+        >
+          <CommitContextMenuItems
+            commits={resolvedMenuCommits}
+            status={status}
+            scope={scope}
+            headAncestors={graph.headAncestors}
+            running={running}
+            onOpenDiff={openCommitDiff}
+            onCompareFirstAndLast={compareFirstAndLast}
+            onCompareWorkingTree={compareCommitWithWorkingTree}
+            onCreateBranch={handleCreateBranchFromCommit}
+            onCreateTag={handleCreateTagOnCommit}
+            onCherryPick={handleCherryPick}
+            onRevert={handleRevert}
+            onCopyIds={handleCopyCommitIds}
+          />
+        </GitContextMenu>
+      )}
+
+      <BranchSwitcherPopover
+        status={status}
+        open={branchFromState !== null}
+        anchor={branchFromState?.anchor ?? null}
+        initialMode={
+          branchFromState
+            ? { kind: 'create', fromCommit: branchFromState.commit, standalone: true }
+            : undefined
+        }
+        side="bottom"
+        align="start"
+        sideOffset={4}
+        onOpenChange={(next) => {
+          if (!next) setBranchFromState(null)
+        }}
+      />
     </div>
   )
 }

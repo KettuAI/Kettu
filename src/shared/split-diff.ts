@@ -92,6 +92,39 @@ export interface SplitFoldSegment {
   hu: number
 }
 
+export interface SplitLineAnnotation {
+  key: string
+  side: 'left' | 'right'
+  /** 1-based line number after which the annotation appears. */
+  lineNumber: number
+  /** Measured height in px. */
+  height: number
+}
+
+export interface SplitNoteSegment {
+  kind: 'note'
+  key: string
+  side: 'left' | 'right'
+  lineNumber: number
+  yl: number
+  hl: number
+  yr: number
+  hr: number
+  u: number
+  hu: number
+}
+
+export interface SplitChangeNote {
+  key: string
+  side: 'left' | 'right'
+  lineNumber: number
+  /** 0-based line offset within the change segment after which this note renders. */
+  afterOffset: number
+  /** Top pixel Y on `side` in full-pane coordinates. */
+  y: number
+  height: number
+}
+
 export interface SplitChangeSegment {
   kind: 'change'
   /** 0-based index matching diffChanges(fileDiff).list[changeIndex]. */
@@ -109,9 +142,11 @@ export interface SplitChangeSegment {
   hr: number
   u: number
   hu: number
+  notes?: readonly SplitChangeNote[]
 }
 
-export type SplitSegment = SplitSameSegment | SplitFoldSegment | SplitChangeSegment
+export type SplitSegment =
+  SplitSameSegment | SplitFoldSegment | SplitChangeSegment | SplitNoteSegment
 
 export interface SplitDiffLayout {
   segments: readonly SplitSegment[]
@@ -202,10 +237,22 @@ export function buildSplitLayout(
   input: SplitDiffInput,
   expandedFolds: ReadonlySet<string>,
   metrics: SplitDiffMetrics = DEFAULT_SPLIT_METRICS,
+  annotations: readonly SplitLineAnnotation[] = [],
 ): SplitDiffLayout {
   const { rowHeight, foldHeight, padTop, padBottom } = metrics
   const contextLines = metrics.contextLines ?? DEFAULT_SPLIT_METRICS.contextLines
   const minFoldLines = metrics.minFoldLines ?? DEFAULT_SPLIT_METRICS.minFoldLines
+
+  const leftNotes = new Map<number, SplitLineAnnotation[]>()
+  const rightNotes = new Map<number, SplitLineAnnotation[]>()
+  for (const ann of annotations) {
+    if (ann.height <= 0 || ann.lineNumber < 1) continue
+    const map = ann.side === 'left' ? leftNotes : rightNotes
+    const list = map.get(ann.lineNumber)
+    if (list) list.push(ann)
+    else map.set(ann.lineNumber, [ann])
+  }
+  const hasNotes = leftNotes.size > 0 || rightNotes.size > 0
 
   const segments: SplitSegment[] = []
   const changes: SplitChangeSegment[] = []
@@ -213,7 +260,26 @@ export function buildSplitLayout(
   let yr = padTop
   let u = padTop
 
-  const pushSame = (
+  const pushNote = (ann: SplitLineAnnotation) => {
+    const h = ann.height
+    segments.push({
+      kind: 'note',
+      key: ann.key,
+      side: ann.side,
+      lineNumber: ann.lineNumber,
+      yl,
+      hl: h,
+      yr,
+      hr: h,
+      u,
+      hu: h,
+    })
+    yl += h
+    yr += h
+    u += h
+  }
+
+  const pushSamePlain = (
     oldIndex: number,
     newIndex: number,
     oldLine: number,
@@ -239,6 +305,45 @@ export function buildSplitLayout(
     yl += h
     yr += h
     u += h
+  }
+
+  const pushSame = (
+    oldIndex: number,
+    newIndex: number,
+    oldLine: number,
+    newLine: number,
+    count: number,
+  ) => {
+    if (count <= 0) return
+    if (!hasNotes) {
+      pushSamePlain(oldIndex, newIndex, oldLine, newLine, count)
+      return
+    }
+    let runStart = 0
+    for (let k = 0; k < count; k++) {
+      const lAnns = leftNotes.get(oldLine + k)
+      const rAnns = rightNotes.get(newLine + k)
+      if (!lAnns && !rAnns) continue
+      pushSamePlain(
+        oldIndex + runStart,
+        newIndex + runStart,
+        oldLine + runStart,
+        newLine + runStart,
+        k - runStart + 1,
+      )
+      if (lAnns) for (const ann of lAnns) pushNote(ann)
+      if (rAnns) for (const ann of rAnns) pushNote(ann)
+      runStart = k + 1
+    }
+    if (runStart < count) {
+      pushSamePlain(
+        oldIndex + runStart,
+        newIndex + runStart,
+        oldLine + runStart,
+        newLine + runStart,
+        count - runStart,
+      )
+    }
   }
 
   const pushFold = (
@@ -281,8 +386,43 @@ export function buildSplitLayout(
     newCount: number,
   ) => {
     const changeKind: SplitChangeKind = oldCount === 0 ? 'add' : newCount === 0 ? 'gone' : 'mod'
-    const hl = oldCount * rowHeight
-    const hr = newCount * rowHeight
+    let extraLeft = 0
+    let extraRight = 0
+    const notes: SplitChangeNote[] = []
+    if (hasNotes) {
+      for (let k = 0; k < oldCount; k++) {
+        const lAnns = leftNotes.get(oldLine + k)
+        if (!lAnns) continue
+        for (const ann of lAnns) {
+          notes.push({
+            key: ann.key,
+            side: 'left',
+            lineNumber: oldLine + k,
+            afterOffset: k,
+            y: yl + (k + 1) * rowHeight + extraLeft,
+            height: ann.height,
+          })
+          extraLeft += ann.height
+        }
+      }
+      for (let k = 0; k < newCount; k++) {
+        const rAnns = rightNotes.get(newLine + k)
+        if (!rAnns) continue
+        for (const ann of rAnns) {
+          notes.push({
+            key: ann.key,
+            side: 'right',
+            lineNumber: newLine + k,
+            afterOffset: k,
+            y: yr + (k + 1) * rowHeight + extraRight,
+            height: ann.height,
+          })
+          extraRight += ann.height
+        }
+      }
+    }
+    const hl = oldCount * rowHeight + extraLeft
+    const hr = newCount * rowHeight + extraRight
     const hu = Math.max(hl, hr)
     const seg: SplitChangeSegment = {
       kind: 'change',
@@ -300,6 +440,7 @@ export function buildSplitLayout(
       hr,
       u,
       hu,
+      ...(notes.length > 0 ? { notes } : {}),
     }
     segments.push(seg)
     changes.push(seg)
@@ -363,12 +504,20 @@ export function buildSplitLayout(
       for (const block of hunk.hunkContent) {
         if (block.type !== 'change') continue
         rawChanges.push({
-          oldIndex: block.deletionLineIndex,
+          oldIndex: Math.max(0, block.deletionLineIndex),
           oldCount: block.deletions,
-          newIndex: block.additionLineIndex,
+          newIndex: Math.max(0, block.additionLineIndex),
           newCount: block.additions,
         })
       }
+    }
+
+    const foldHasNotes = (oldStart: number, newStart: number, len: number): boolean => {
+      if (!hasNotes) return false
+      for (let k = 0; k < len; k++) {
+        if (leftNotes.has(oldStart + k) || rightNotes.has(newStart + k)) return true
+      }
+      return false
     }
 
     const emitUnchanged = (
@@ -383,7 +532,11 @@ export function buildSplitLayout(
       const keepAfter = isLast ? 0 : contextLines
       const hidden = count - keepBefore - keepAfter
       const key = `fold:${oldIndex + keepBefore + 1}:${newIndex + keepBefore + 1}`
-      if (hidden >= minFoldLines && !expandedFolds.has(key)) {
+      if (
+        hidden >= minFoldLines &&
+        !expandedFolds.has(key) &&
+        !foldHasNotes(oldIndex + keepBefore + 1, newIndex + keepBefore + 1, hidden)
+      ) {
         pushSame(oldIndex, newIndex, oldIndex + 1, newIndex + 1, keepBefore)
         pushFold(
           key,
@@ -598,10 +751,57 @@ export function scrollTopForSegmentLine(
   const seg = layout.segments[segIndex]
   if (!seg) return 0
   const localY =
-    seg.kind === 'fold'
+    seg.kind === 'fold' || seg.kind === 'note'
       ? seg.hu / 2
       : Math.min(seg.hu, lineOffset * layout.rowHeight + layout.rowHeight / 2)
   return scrollTopForUnifiedY(layout, seg.u + localY, viewportHeight)
+}
+
+/** Computes a `scrollTop` that scrolls `(side, lineNumber)` (and any note under it) into view. */
+export function scrollTopForSideLine(
+  layout: SplitDiffLayout,
+  side: 'left' | 'right',
+  lineNumber: number,
+  viewportHeight: number,
+): number {
+  for (let i = 0; i < layout.segments.length; i++) {
+    const seg = layout.segments[i]!
+    if (seg.kind === 'note') {
+      if (seg.side === side && seg.lineNumber === lineNumber) {
+        return scrollTopForUnifiedY(layout, seg.u, viewportHeight)
+      }
+      continue
+    }
+    if (seg.kind === 'same') {
+      const start = side === 'left' ? seg.oldLine : seg.newLine
+      if (lineNumber >= start && lineNumber < start + seg.count) {
+        return scrollTopForSegmentLine(layout, i, lineNumber - start, viewportHeight)
+      }
+      continue
+    }
+    if (seg.kind === 'change') {
+      const start = side === 'left' ? seg.oldLine : seg.newLine
+      const count = side === 'left' ? seg.oldCount : seg.newCount
+      if (count > 0 && lineNumber >= start && lineNumber < start + count) {
+        const offset = lineNumber - start
+        let localY = offset * layout.rowHeight + layout.rowHeight / 2
+        if (seg.notes) {
+          for (const note of seg.notes) {
+            if (note.side === side && note.afterOffset < offset) localY += note.height
+          }
+        }
+        return scrollTopForUnifiedY(layout, seg.u + Math.min(seg.hu, localY), viewportHeight)
+      }
+      continue
+    }
+    if (seg.kind === 'fold') {
+      const start = side === 'left' ? seg.oldLine : seg.newLine
+      if (seg.count > 0 && lineNumber >= start && lineNumber < start + seg.count) {
+        return scrollTopForUnifiedY(layout, seg.u + seg.hu / 2, viewportHeight)
+      }
+    }
+  }
+  return 0
 }
 
 /**
@@ -876,6 +1076,56 @@ export function computeChangeWordHighlights(
   return { left, right }
 }
 
+export interface UnifiedWordHighlights {
+  /** 1-based old file line number -> highlighted character column ranges. */
+  deletions: ReadonlyMap<number, readonly ColRange[]>
+  /** 1-based new file line number -> highlighted character column ranges. */
+  additions: ReadonlyMap<number, readonly ColRange[]>
+}
+
+/**
+ * Computes per-line 1-based word-diff highlight ranges across every modified block of a diff using
+ * `computeChangeWordHighlights`, so unified and split views highlight the exact same tokens.
+ */
+export function computeUnifiedWordHighlights(input: {
+  type?: string
+  deletionLines: readonly string[]
+  additionLines: readonly string[]
+  hunks: readonly SplitDiffInputHunk[]
+}): UnifiedWordHighlights {
+  const deletions = new Map<number, readonly ColRange[]>()
+  const additions = new Map<number, readonly ColRange[]>()
+  if (input.type === 'new' || input.type === 'deleted') {
+    return { deletions, additions }
+  }
+
+  for (const hunk of input.hunks) {
+    const firstDel = hunk.deletionStart + (hunk.deletionCount === 0 ? 1 : 0)
+    const firstAdd = hunk.additionStart + (hunk.additionCount === 0 ? 1 : 0)
+    for (const block of hunk.hunkContent) {
+      if (block.type !== 'change' || block.deletions === 0 || block.additions === 0) continue
+      const result = computeChangeWordHighlights(input.deletionLines, input.additionLines, {
+        changeKind: 'mod',
+        oldIndex: block.deletionLineIndex,
+        oldCount: block.deletions,
+        newIndex: block.additionLineIndex,
+        newCount: block.additions,
+      })
+      if (!result) continue
+      for (const [oldIdx, ranges] of result.left) {
+        if (ranges.length === 0) continue
+        deletions.set(firstDel + (oldIdx - hunk.deletionLineIndex), ranges)
+      }
+      for (const [newIdx, ranges] of result.right) {
+        if (ranges.length === 0) continue
+        additions.set(firstAdd + (newIdx - hunk.additionLineIndex), ranges)
+      }
+    }
+  }
+
+  return { deletions, additions }
+}
+
 /**
  * Intersects syntax-highlighted tokens with optional word-diff ranges and find-in-file match spans
  * in linear time, preserving every token's syntax color and style across highlight boundaries.
@@ -1045,6 +1295,8 @@ export function searchSplitDiff(
           break outer
         }
       }
+    } else if (seg.kind === 'note') {
+      continue
     } else if (seg.kind === 'fold') {
       if (!seg.expandable || seg.oldIndex < 0 || seg.newIndex < 0) continue
       for (let k = 0; k < seg.count; k++) {
@@ -1070,4 +1322,235 @@ export function searchSplitDiff(
   }
 
   return { matches, capped, leftByLine, rightByLine }
+}
+
+const ZERO_WIDTH_RE = /\p{Mn}|\p{Me}|\p{Cf}/u
+const EXTENDED_PICTOGRAPHIC_RE = /\p{Extended_Pictographic}/u
+
+function isFullwidthCodePoint(cp: number): boolean {
+  return (
+    (cp >= 0x1100 && cp <= 0x115f) ||
+    cp === 0x231a ||
+    cp === 0x231b ||
+    cp === 0x2329 ||
+    cp === 0x232a ||
+    (cp >= 0x23e9 && cp <= 0x23ec) ||
+    cp === 0x23f0 ||
+    cp === 0x23f3 ||
+    cp === 0x25fd ||
+    cp === 0x25fe ||
+    cp === 0x2614 ||
+    cp === 0x2615 ||
+    (cp >= 0x2648 && cp <= 0x2653) ||
+    cp === 0x267f ||
+    cp === 0x2693 ||
+    cp === 0x26a1 ||
+    cp === 0x26aa ||
+    cp === 0x26ab ||
+    cp === 0x26bd ||
+    cp === 0x26be ||
+    cp === 0x26c4 ||
+    cp === 0x26c5 ||
+    cp === 0x26ce ||
+    cp === 0x26d4 ||
+    cp === 0x26ea ||
+    cp === 0x26f2 ||
+    cp === 0x26f3 ||
+    cp === 0x26f5 ||
+    cp === 0x26fa ||
+    cp === 0x26fd ||
+    cp === 0x2705 ||
+    cp === 0x270a ||
+    cp === 0x270b ||
+    cp === 0x2728 ||
+    cp === 0x274c ||
+    cp === 0x274e ||
+    (cp >= 0x2753 && cp <= 0x2755) ||
+    cp === 0x2757 ||
+    (cp >= 0x2795 && cp <= 0x2797) ||
+    cp === 0x27b0 ||
+    cp === 0x27bf ||
+    cp === 0x2b1b ||
+    cp === 0x2b1c ||
+    cp === 0x2b50 ||
+    cp === 0x2b55 ||
+    (cp >= 0x2e80 && cp <= 0x303e) ||
+    (cp >= 0x3041 && cp <= 0x33ff) ||
+    (cp >= 0x3400 && cp <= 0x4dbf) ||
+    (cp >= 0x4e00 && cp <= 0xa4cf) ||
+    (cp >= 0xa960 && cp <= 0xa97c) ||
+    (cp >= 0xac00 && cp <= 0xd7a3) ||
+    (cp >= 0xf900 && cp <= 0xfaff) ||
+    (cp >= 0xfe10 && cp <= 0xfe19) ||
+    (cp >= 0xfe30 && cp <= 0xfe6f) ||
+    (cp >= 0xff01 && cp <= 0xff60) ||
+    (cp >= 0xffe0 && cp <= 0xffe6) ||
+    (cp >= 0x16fe0 && cp <= 0x16fe4) ||
+    cp === 0x16ff0 ||
+    cp === 0x16ff1 ||
+    (cp >= 0x17000 && cp <= 0x187f7) ||
+    (cp >= 0x18800 && cp <= 0x18cd5) ||
+    (cp >= 0x18d00 && cp <= 0x18d08) ||
+    (cp >= 0x1aff0 && cp <= 0x1b2fb) ||
+    cp === 0x1f004 ||
+    cp === 0x1f0cf ||
+    cp === 0x1f18e ||
+    (cp >= 0x1f191 && cp <= 0x1f19a) ||
+    (cp >= 0x1f1e6 && cp <= 0x1f1ff) ||
+    (cp >= 0x1f200 && cp <= 0x1f2ff) ||
+    (cp >= 0x1f300 && cp <= 0x1f64f) ||
+    (cp >= 0x1f680 && cp <= 0x1f6ff) ||
+    (cp >= 0x1f7e0 && cp <= 0x1f7eb) ||
+    (cp >= 0x1f900 && cp <= 0x1f9ff) ||
+    (cp >= 0x1fa70 && cp <= 0x1faff) ||
+    (cp >= 0x20000 && cp <= 0x3fffd)
+  )
+}
+
+function isZeroWidthCodePoint(cp: number, ch: string): boolean {
+  if (cp < 0x20 || (cp >= 0x7f && cp <= 0x9f)) return true
+  if (
+    (cp >= 0x0300 && cp <= 0x036f) ||
+    (cp >= 0x1160 && cp <= 0x11ff) ||
+    (cp >= 0xd7b0 && cp <= 0xd7ff) ||
+    (cp >= 0xfe00 && cp <= 0xfe0f) ||
+    (cp >= 0xe0100 && cp <= 0xe01ef)
+  ) {
+    return true
+  }
+  return ZERO_WIDTH_RE.test(ch)
+}
+
+const isRegionalIndicator = (cp: number): boolean => cp >= 0x1f1e6 && cp <= 0x1f1ff
+const isSkinToneModifier = (cp: number): boolean => cp >= 0x1f3fb && cp <= 0x1f3ff
+
+/**
+ * Computes the monospace display column width of a single line (after stripping any trailing EOL):
+ * ASCII printable characters count as 1, CJK/fullwidth/emoji count as 2, combining and format
+ * characters count as 0 (handling ZWJ sequences, variation selectors, skin-tone modifiers, and
+ * regional indicator flag pairs), and tabs advance to the next `tabSize` tab stop.
+ */
+export function lineDisplayWidth(rawLine: string, tabSize = 8): number {
+  const line = stripLineEol(rawLine)
+  const step = tabSize > 0 ? tabSize : 8
+  let col = 0
+  let afterZwj = false
+  let pendingFlag = false
+  let prevWidth = 0
+
+  for (let i = 0; i < line.length;) {
+    const code = line.charCodeAt(i)
+    // Fast path for printable ASCII (the common case in source code).
+    if (code >= 0x20 && code <= 0x7e) {
+      col += 1
+      prevWidth = 1
+      afterZwj = false
+      pendingFlag = false
+      i += 1
+      continue
+    }
+    if (code === 0x09) {
+      const advance = step - (col % step)
+      col += advance
+      prevWidth = 0
+      afterZwj = false
+      pendingFlag = false
+      i += 1
+      continue
+    }
+
+    const cp = line.codePointAt(i)!
+    const len = cp > 0xffff ? 2 : 1
+    const ch = line.slice(i, i + len)
+    i += len
+
+    if (cp === 0x200d) {
+      afterZwj = true
+      pendingFlag = false
+      continue
+    }
+    if (cp === 0xfe0f) {
+      // Emoji presentation selector widens a 1-cell base symbol (e.g. U+2764 heart) to 2 cells.
+      if (prevWidth === 1) {
+        col += 1
+        prevWidth = 2
+      }
+      continue
+    }
+    if (cp === 0x20e3) {
+      // Combining enclosing keycap turns a preceding 1-cell digit/#/* into a 2-cell keycap glyph.
+      if (prevWidth === 1) {
+        col += 1
+        prevWidth = 2
+      }
+      continue
+    }
+    if (isSkinToneModifier(cp) && prevWidth > 0) {
+      afterZwj = false
+      pendingFlag = false
+      continue
+    }
+    if (isZeroWidthCodePoint(cp, ch)) {
+      continue
+    }
+
+    if (isRegionalIndicator(cp)) {
+      if (pendingFlag) {
+        pendingFlag = false
+      } else {
+        col += 2
+        prevWidth = 2
+        pendingFlag = true
+      }
+      afterZwj = false
+      continue
+    }
+    pendingFlag = false
+
+    const wide = isFullwidthCodePoint(cp) || (cp >= 0x80 && EXTENDED_PICTOGRAPHIC_RE.test(ch))
+    if (afterZwj) {
+      // A ZWJ-joined emoji combines into the preceding glyph cell without adding width.
+      afterZwj = false
+      if (wide) continue
+    }
+    const w = wide ? 2 : 1
+    col += w
+    prevWidth = w
+  }
+  return col
+}
+
+export interface WidestDiffLine {
+  width: number
+  line: string
+  /** Candidate with the most UTF-16 code units, in case a long ASCII line is wider in pixels than a CJK line of slightly larger column count. */
+  longestCharLine: string
+}
+
+/**
+ * Finds the maximum monospace display width (and candidate widest line) across both sides of a
+ * split diff without touching the DOM.
+ */
+export function maxDiffLineDisplayWidth(
+  oldLines: readonly string[],
+  newLines: readonly string[],
+  tabSize = 8,
+): WidestDiffLine {
+  let width = 0
+  let line = ''
+  let longestCharLine = ''
+  const scan = (lines: readonly string[]) => {
+    for (let i = 0; i < lines.length; i++) {
+      const stripped = stripLineEol(lines[i]!)
+      if (stripped.length > longestCharLine.length) longestCharLine = stripped
+      const w = lineDisplayWidth(stripped, tabSize)
+      if (w > width) {
+        width = w
+        line = stripped
+      }
+    }
+  }
+  scan(oldLines)
+  scan(newLines)
+  return { width, line, longestCharLine }
 }

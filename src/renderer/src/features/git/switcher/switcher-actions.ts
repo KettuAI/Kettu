@@ -2,7 +2,7 @@
 // checkouts, stash-and-switch recovery, and new-worktree branch creation while returning structured
 // outcomes rendered in place without opening dialogs on top of a popover.
 
-import type { ChangedFile, GitStatus } from '@shared/git'
+import type { ChangedFile, GitCommitActionFailure, GitStatus } from '@shared/git'
 import {
   isSwitchBranchFailure,
   type SwitchBranchFailure,
@@ -10,12 +10,18 @@ import {
 } from '@shared/git-switch'
 import { errorCode, errorMessage, host } from '@renderer/lib/host'
 import { runGitOperation, useGitStore } from '@renderer/stores/git'
-import { runBranchSwitch, runCreateBranchWorktree } from '@renderer/stores/git-switch'
+import {
+  runBranchSwitch,
+  runCreateBranchFromCommit,
+  runCreateBranchWorktree,
+} from '@renderer/stores/git-switch'
 import { failureOf, lastLine, parseConflictFiles } from '../sync'
 
 export interface SwitchRequestTarget {
   branch: string
   create: boolean
+  /** Optional commit id to cut the new branch from (when creating from History). */
+  from?: string
   /** Set when checking out a remote-only branch (creates a local tracking branch). */
   remote?: string
   remoteBranch?: string
@@ -46,12 +52,11 @@ export type SwitchExecutionOutcome =
 
 const WORKTREE_USED_RE = /'([^']+)' is already (?:used by worktree|checked out) at '([^']+)'/i
 
-async function enrichLegacyOverwriteFiles(
+async function enrichOverwritePaths(
   projectPath: string,
-  log: string,
+  paths: readonly string[],
+  mentionsUntracked: boolean,
 ): Promise<{ files: SwitchOverwriteFile[]; hasUntracked: boolean }> {
-  const paths = parseConflictFiles(log)
-  const mentionsUntracked = /untracked working tree files/i.test(log)
   const changes: ChangedFile[] = await host('git.changes', { projectPath }).catch(() => [])
   const byPath = new Map(changes.map((file) => [file.path, file]))
   const files: SwitchOverwriteFile[] = paths.map((filePath) => {
@@ -77,6 +82,27 @@ async function enrichLegacyOverwriteFiles(
     files,
     hasUntracked: mentionsUntracked || files.some((file) => file.untracked),
   }
+}
+
+async function enrichLegacyOverwriteFiles(
+  projectPath: string,
+  log: string,
+): Promise<{ files: SwitchOverwriteFile[]; hasUntracked: boolean }> {
+  const paths = parseConflictFiles(log)
+  const mentionsUntracked = /untracked working tree files/i.test(log)
+  return enrichOverwritePaths(projectPath, paths, mentionsUntracked)
+}
+
+function isCommitActionOverwrite(
+  value: unknown,
+): value is GitCommitActionFailure & { reason: 'would-overwrite'; files: string[] } {
+  if (typeof value !== 'object' || value === null) return false
+  const data = value as Record<string, unknown>
+  return (
+    data.reason === 'would-overwrite' &&
+    Array.isArray(data.files) &&
+    data.files.every((file) => typeof file === 'string')
+  )
 }
 
 function fromStructuredFailure(failure: SwitchBranchFailure): SwitchExecutionOutcome {
@@ -121,6 +147,16 @@ async function classifyFailure(
   if (isSwitchBranchFailure(structured)) {
     return fromStructuredFailure(structured)
   }
+  if (isCommitActionOverwrite(structured) && structured.files.length > 0) {
+    const mentionsUntracked = /untracked working tree files/i.test(structured.log ?? '')
+    const enriched = await enrichOverwritePaths(projectPath, structured.files, mentionsUntracked)
+    return {
+      kind: 'overwrite',
+      branch,
+      files: enriched.files,
+      hasUntracked: enriched.hasUntracked,
+    }
+  }
   const log = errorMessage(error)
   if (failureOf(log) === 'localChanges') {
     const enriched = await enrichLegacyOverwriteFiles(projectPath, log)
@@ -156,6 +192,7 @@ export async function performBranchSwitch(
   if (target.create && target.newWorktree) {
     const res = await runCreateBranchWorktree(projectPath, {
       branch: target.branch,
+      ...(target.from !== undefined ? { from: target.from } : {}),
       bringChanges: target.bringChanges === true && hasChanges,
     })
     if (res.ok) {
@@ -175,6 +212,41 @@ export async function performBranchSwitch(
   const stashFirst = options?.stashFirst === true
   const willStash = stashFirst || (target.create && target.bringChanges === false && hasChanges)
   const includeUntracked = options?.includeUntracked ?? hasUntracked
+
+  if (target.create && target.from !== undefined) {
+    if (willStash) {
+      const stashed = await runGitOperation(projectPath, {
+        kind: 'stashPush',
+        ...(includeUntracked ? { includeUntracked: true } : {}),
+      })
+      if (!stashed) {
+        const log = useGitStore.getState().failed[projectPath]?.log ?? ''
+        return { kind: 'failed', detail: lastLine(log) || log }
+      }
+    }
+    const created = await runCreateBranchFromCommit(projectPath, {
+      branch: target.branch,
+      from: target.from,
+    })
+    if (created.ok) {
+      return {
+        kind: 'switched',
+        branch: target.branch,
+        created: true,
+        stashed: willStash,
+      }
+    }
+    if (willStash) {
+      const detail = errorMessage(created.error)
+      return {
+        kind: 'stashedThenFailed',
+        branch: target.branch,
+        stashRef: 'stash@{0}',
+        detail: lastLine(detail) || detail,
+      }
+    }
+    return classifyFailure(projectPath, target.branch, created.error)
+  }
 
   const res = await runBranchSwitch(projectPath, {
     kind: 'switch',

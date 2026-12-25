@@ -1,4 +1,7 @@
-// What a Bot asks its owner before it hands on work from outside that may only read.
+// What is asked of the user before a job goes to another Bot: work from outside that may only read,
+// and any job for a Bot whose account lies at another service.
+
+import type { ExternalProvider } from './external-bots'
 
 /** The Bot the job would go to, and all of what it would be given. */
 export interface BotHandoffAsk {
@@ -6,6 +9,8 @@ export interface BotHandoffAsk {
   name: string
   handle: string
   text: string
+  /** The job leaves for an account at this service; `always` when the user may allow it for good. */
+  external?: { provider: ExternalProvider; always: boolean }
 }
 
 export function isBotHandoffAsk(value: unknown): value is BotHandoffAsk {

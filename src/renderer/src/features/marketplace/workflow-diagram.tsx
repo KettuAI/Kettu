@@ -42,14 +42,15 @@ import {
 import { Icon } from '@renderer/components/affect/app-shell'
 import { AgentMark } from '@renderer/components/agents/agent-mark'
 import {
+  flowLaneEdges,
   headOf,
   intoJoin,
-  laneMiddle,
   layoutFlow,
   pathOf,
   type FlowEdge,
   type FlowMetrics,
 } from '@renderer/features/tasks/flow-layout'
+import { useEdgeLabelSizes } from '@renderer/features/tasks/use-edge-label-sizes'
 
 /**
  * Unified top-to-bottom vertical layout metrics matching the Stage 1 planning blueprint and Stage 2
@@ -113,7 +114,32 @@ function Canvas({ workflow, pins }: { workflow: Workflow; pins?: Record<string, 
     () => ({ ...workflow, steps: workflow.steps.map((step) => ({ ...step, youReview: false })) }),
     [workflow],
   )
-  const layout = useMemo(() => layoutFlow(drawn, METRICS), [drawn])
+  const laneEdges = useMemo(() => flowLaneEdges(drawn), [drawn])
+  const labelEntries = useMemo(
+    () =>
+      laneEdges.flatMap((edge) => {
+        if (!edge.back && edge.to !== 'end:dropped') return []
+        const step = workflow.steps.find((s) => s.id === edge.from)
+        if (!step) return []
+        const name = edge.outcomes
+          .map((o) => outcomeName(workflow, edge.from, o, locale))
+          .join(t('tasks:or'))
+        const limit =
+          step.outcomes.find((o) => o.name === edge.outcomes[0])?.limit ?? workflow.sendBackLimit
+        const text = edge.back
+          ? `${name}${t('tasks:separator')}${t('tasks:flow.upTo', { limit })}`
+          : name
+        return text ? [{ id: edge.id, text }] : []
+      }),
+    [laneEdges, workflow, locale, t],
+  )
+  const { labelSizeOf, probe: labelProbe } = useEdgeLabelSizes(labelEntries, 'k-flow__label', {
+    fontSize: 10.5,
+    padX: 12,
+    height: 16,
+    maxWidth: 184,
+  })
+  const layout = useMemo(() => layoutFlow(drawn, METRICS, { labelSizeOf }), [drawn, labelSizeOf])
   const stepIndexById = useMemo(
     () => new Map(workflow.steps.map((s, i) => [s.id, i])),
     [workflow.steps],
@@ -221,6 +247,7 @@ function Canvas({ workflow, pins }: { workflow: Workflow; pins?: Record<string, 
       className="k-flow"
       style={{ height }}
     >
+      {labelProbe}
       <ReactFlow
         nodes={nodes}
         edges={edges}
@@ -275,7 +302,7 @@ const FlowArrow = memo(function FlowArrow({ data }: EdgeProps) {
   const { edge, label, dashed } = data as ArrowData
   // Into a join the arrow stops at its dot.
   const { points, dot } = edge.join ? intoJoin(edge.points) : { points: edge.points, dot: null }
-  const [x, y] = laneMiddle(edge.points)
+  const [x, y] = edge.label
   return (
     <>
       <BaseEdge

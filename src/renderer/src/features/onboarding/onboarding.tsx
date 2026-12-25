@@ -449,14 +449,7 @@ function SignIn({
               </span>
             )}
             <span className="kob-account__who">
-              <b>
-                {account.name ?? account.email}
-                {plan && (
-                  <span className="kob-badge" data-tone="quiet">
-                    {plan.name}
-                  </span>
-                )}
-              </b>
+              <b>{account.name ?? account.email}</b>
               {account.name && <small>{account.email}</small>}
             </span>
           </div>

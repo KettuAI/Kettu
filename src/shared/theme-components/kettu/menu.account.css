@@ -59,20 +59,6 @@ b,
 b {
   font-weight: 500;
 }
-i {
-  flex: none;
-  padding: 0 6px;
-  border-radius: 5px;
-  background: var(--bg-selected);
-  color: var(--text-secondary);
-  font-size: var(--text-caption);
-  font-style: normal;
-  font-weight: 500;
-  line-height: calc(17px * var(--ui-scale));
-}
-i[data-paid='true'] {
-  color: var(--control-on);
-}
 .line {
   color: var(--text-tertiary);
   font-size: var(--text-small);

@@ -723,6 +723,65 @@ describe('settings newer than 0.1.96 (#9593)', () => {
   )
 })
 
+describe('app icons newer than a released version (#10712)', () => {
+  const ICON = 'appearance.appIcon'
+  const CHOICE = 'appearance.appIcon.choice'
+  const start = (appIcon: string): Settings => ({ appearance: { appIcon, theme: 'system' } })
+
+  async function shared() {
+    const { vault, device, cloud } = setup()
+    const a = await device('dev_a', start('ink'))
+    await a.sync()
+    const b = await device('dev_b', start('kettu'))
+    await settle(vault, [a, b])
+    expect(b.get(ICON)).toBe('ink')
+    return { vault, device, cloud, a, b }
+  }
+
+  it('reach the other devices under a key released versions skip', async () => {
+    const { vault, device, cloud, a, b } = await shared()
+    a.set(ICON, 'curled-night')
+    await a.sync()
+    await settle(vault, [a, b])
+    expect(b.get(ICON)).toBe('curled-night')
+    // A released version goes on with the icon it has.
+    const fields = await cloud('appearance')
+    expect(fields[ICON]?.value).toBe('ink')
+    expect(fields[CHOICE]?.value).toBe('curled-night')
+
+    const c = await device('dev_c', start('kettu'))
+    await settle(vault, [a, b, c])
+    expect(c.get(ICON)).toBe('curled-night')
+
+    // Other settings do not bring the older icon back.
+    b.set('appearance.theme', 'dark')
+    await b.sync()
+    await settle(vault, [a, b, c])
+    expect([a, b, c].map((it) => it.get(ICON))).toEqual(Array(3).fill('curled-night'))
+
+    // Back to the very icon released versions still have.
+    b.set(ICON, 'ink')
+    await b.sync()
+    await settle(vault, [a, b, c])
+    expect([a, b, c].map((it) => it.get(ICON))).toEqual(Array(3).fill('ink'))
+  })
+
+  it('give way to an icon chosen later on a released version', async () => {
+    const { vault, cloud, a, b } = await shared()
+    a.set(ICON, 'curled-warm')
+    await a.sync()
+    await settle(vault, [a, b])
+    await cloud('appearance', (fields) => ({
+      ...fields,
+      [ICON]: { value: 'paper', lamport: 99, updatedAt: 1_730_000_000_000, deviceId: 'dev_old' },
+    }))
+    await a.sync()
+    await settle(vault, [a, b])
+    expect([a.get(ICON), b.get(ICON)]).toEqual(['paper', 'paper'])
+    expect((await cloud('appearance'))[CHOICE]?.value).toBe('paper')
+  })
+})
+
 describe('what closing the window does, with a device on 0.1.96 (#8675)', () => {
   const startWith = (choice: CloseBehavior): Settings => ({
     general: { ...closeBehaviorPatch(choice).general, trayIcon: true },

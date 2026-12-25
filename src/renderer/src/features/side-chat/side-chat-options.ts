@@ -1,4 +1,4 @@
-import type { AgentOptions } from '@shared/agent-host'
+import type { AgentAccount, AgentOptions } from '@shared/agent-host'
 import {
   decodeProviderModelChoice,
   encodeProviderModelChoice,
@@ -14,21 +14,18 @@ import {
   type ConfigOption,
   type SessionProviderView,
 } from '@shared/thread'
+import { listedOrigins, type ListedOrigin } from '@renderer/features/agents/model-origins'
 import { splitName, type SelectOption } from '@renderer/features/session/composer/levels'
 import {
   modelLists,
+  nameParts,
   resolveProviderModelName,
-  splitQualifier,
   type ModelRead,
 } from '@renderer/features/session/composer/model-list'
 import { isSelect } from '@renderer/features/session/composer/options'
 import { isFast, isSpeedSelect } from '@renderer/features/session/composer/switch-options'
 import { resolveProviderChoiceLabel } from '@renderer/features/session/new-session/start-options'
-import {
-  clearedBoundProvidersFor,
-  usableBoundProvidersFor,
-  useAgentProvidersStore,
-} from '@renderer/stores/agent-providers'
+import { clearedBoundProvidersFor, usableBoundProvidersFor } from '@renderer/stores/agent-providers'
 import type { SideConfigOverride } from '@renderer/stores/side-chat'
 
 const FAST_ALIAS_RE = /^(fast|priority)$/i
@@ -74,6 +71,8 @@ export interface SideAgentModels {
   officialChoices: SideModelChoice[]
   providerChoices: SideModelChoice[]
   allChoices: SideModelChoice[]
+  /** Where each of them comes from, by its value. */
+  origins: Map<string, ListedOrigin>
 }
 
 /**
@@ -82,11 +81,16 @@ export interface SideAgentModels {
  */
 export function buildSideAgentModels({
   agentId,
+  account,
+  ownName,
   baseOption,
   providers,
   providerConfig,
 }: {
   agentId: AgentId
+  account: AgentAccount | null | undefined
+  /** What the agent's own models go under while its account has no name. */
+  ownName: string
   baseOption: SelectOption | undefined
   providers: readonly ModelProvider[]
   providerConfig: AgentProvidersConfig | null | undefined
@@ -95,7 +99,7 @@ export function buildSideAgentModels({
   const providerCapable = supportsModelProviders(harnessId)
   const officialDisabled = Boolean(providerCapable && providerConfig?.officialDisabled === true)
   const rawOfficial = (baseOption?.choices ?? []).filter((c) => !isKettuManagedModelChoice(c))
-  const officialReads = rawOfficial.length > 0 ? modelLists(rawOfficial, undefined).all : undefined
+  const officialLists = rawOfficial.length > 0 ? modelLists(rawOfficial, undefined) : null
   const officialChoices = officialDisabled ? [] : rawOfficial
 
   const usableBound = providerCapable
@@ -115,7 +119,7 @@ export function buildSideAgentModels({
       if (providerChoices.some((c) => c.value === encoded)) continue
       providerChoices.push({
         value: encoded,
-        name: resolveProviderModelName(m.id, m.name, officialReads),
+        name: resolveProviderModelName(m.id, m.name, officialLists?.all),
         group: provider.name,
         modelId: m.id,
       })
@@ -129,49 +133,59 @@ export function buildSideAgentModels({
     officialChoices,
     providerChoices,
     allChoices: [...officialChoices, ...providerChoices],
+    origins: listedOrigins({
+      lists: officialDisabled ? null : officialLists,
+      account,
+      ownName,
+      bound: usableBound,
+    }),
   }
 }
 
-export function shortModelName(
+/** A model as the controls name it: where it comes from, and its name without what qualifies it. */
+export interface SideModelName {
+  origin: string
+  name: string
+}
+
+export function sideModelName(
   read: ModelRead | null,
   rawValue: string | null,
-  providers?: readonly ModelProvider[],
-): string | null {
-  if (rawValue) {
-    const decoded = resolveProviderChoiceLabel(rawValue, providers ?? [])
-    if (decoded) return decoded.modelName
+  providers: readonly ModelProvider[],
+  origins: ReadonlyMap<string, ListedOrigin>,
+): SideModelName | null {
+  const decoded = resolveProviderChoiceLabel(rawValue, providers)
+  if (decoded) {
+    return { origin: origins.get(rawValue!)?.lead ?? decoded.origin, name: decoded.modelName }
   }
-  if (read) {
-    const [short] = read.isDefault ? [read.name] : splitQualifier(read.name)
-    return short
-  }
+  if (read) return { origin: origins.get(read.value)?.lead ?? '', name: nameParts(read).short }
   if (!rawValue) return null
   const [, rest] = splitName(rawValue)
-  return rest || rawValue
+  return { origin: '', name: rest || rawValue }
 }
+
+export const sideModelText = (model: SideModelName | null): string | null =>
+  model && [model.origin, model.name].filter(Boolean).join(' · ')
 
 /** Human-friendly label for a model value stored on a side-chat entry. */
 export function sideModelLabel(
   agentId: AgentId,
+  account: AgentAccount | null | undefined,
   modelValue: string,
   sessionAgentId: AgentId,
   sessionConfig: readonly ConfigOption[],
   allOptions: Partial<Record<AgentId, AgentOptions>>,
-  providers?: readonly ModelProvider[],
+  providers: readonly ModelProvider[],
 ): string {
-  const resolvedProviders =
-    providers ?? useAgentProvidersStore.getState().byHost.__local__?.providers ?? []
-  const providerLabel = resolveProviderChoiceLabel(modelValue, resolvedProviders)
-  if (providerLabel) return providerLabel.modelName
   const option =
     (agentId === sessionAgentId ? modelOptionOf(sessionConfig) : undefined) ??
     modelOptionOf(allOptions[agentId]?.config)
-  if (option) {
-    const lists = modelLists(option.choices, modelValue)
-    const label = shortModelName(lists.chosen, modelValue, resolvedProviders)
-    if (label) return label
-  }
-  return shortModelName(null, modelValue, resolvedProviders) ?? modelValue
+  const lists = option ? modelLists(option.choices, modelValue) : null
+  const origins = listedOrigins({ lists, account, ownName: '' })
+  return (
+    sideModelText(sideModelName(lists?.chosen ?? null, modelValue, providers, origins)) ??
+    modelValue
+  )
 }
 
 /** Whether a same-agent Claude side-chat override differs from the parent session's active config. */
@@ -211,20 +225,29 @@ export function sideOverridesDifferFromSession(
   return false
 }
 
-export function groupByProvider(
+/** The models of one source, below its heading where the agent has several sources. */
+export interface SideModelGroup {
+  key: string
+  heading: string
+  items: ModelRead[]
+}
+
+export function groupBySource(
   models: readonly ModelRead[],
-): Array<{ provider: string; items: ModelRead[] }> {
-  const groups: Array<{ provider: string; items: ModelRead[] }> = []
-  const byProvider = new Map<string, ModelRead[]>()
+  origins: ReadonlyMap<string, ListedOrigin>,
+): SideModelGroup[] {
+  const several = new Set([...origins.values()].map((one) => one.sourceId)).size > 1
+  const groups = new Map<string, SideModelGroup>()
   for (const item of models) {
-    const key = item.provider || ''
-    let list = byProvider.get(key)
-    if (!list) {
-      list = []
-      byProvider.set(key, list)
-      groups.push({ provider: key, items: list })
+    const origin = origins.get(item.value)
+    const key = origin?.sourceId ?? ''
+    const group = groups.get(key) ?? {
+      key,
+      heading: several ? (origin?.source ?? '') : '',
+      items: [],
     }
-    list.push(item)
+    group.items.push(item)
+    groups.set(key, group)
   }
-  return groups
+  return [...groups.values()]
 }

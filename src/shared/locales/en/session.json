@@ -1188,8 +1188,8 @@
     "undone": "Undone",
     "alreadyUndone": "This turn’s file changes were already undone",
     "undoBusy": "Wait until the session finishes running to undo",
-    "review": "Review",
-    "reviewRepo": "Review changes in {{repo}}",
+    "review": "View diff",
+    "reviewRepo": "View diff in {{repo}}",
     "commit": "Commit and open PR",
     "commitShort": "Commit",
     "commitRepo": "Commit changes in {{repo}}",
@@ -3771,6 +3771,23 @@
     "toast": {
       "switchModelPrefilled": "Switched to Coordinator and prefilled model switch request for @{{name}} — review and send",
       "killPrefilled": "Switched to Coordinator and prefilled safe removal request for @{{name}} — review and send"
+    }
+  },
+  "external": {
+    "said": "You wrote this in the {{name}} app",
+    "proactive": "{{name}} wrote on its own",
+    "handed": "Handed over by {{name}}",
+    "handedSession": "Handed over by \"{{title}}\"",
+    "asks": "{{name}} needs your approval",
+    "answerThere": {
+      "muse": "Answer in Muse",
+      "cue": "Answer in Manus",
+      "dots": "Answer in ChatGPT"
+    },
+    "subtask": {
+      "running": "Subtask running",
+      "success": "Subtask finished",
+      "error": "Subtask failed"
     }
   }
 }

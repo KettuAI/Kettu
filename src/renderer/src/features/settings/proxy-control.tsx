@@ -7,6 +7,7 @@ import {
   appliesCustomProxyToBrowser,
   checkCustomProxyUrl,
   DEFAULT_BROWSER_PROXY,
+  normalizeCustomProxyUrl,
   type CustomProxyUrlIssue,
 } from '@shared/settings'
 import { wrongBypassRanges } from '@shared/proxy-bypass'
@@ -69,12 +70,14 @@ export function Proxy({ label }: { label: ReactNode }) {
       setUrlIssue(issue)
       return false
     }
+    const normalized = normalizeCustomProxyUrl(trimmed)
+    if (normalized !== url) setUrl(normalized)
     setUrlIssue(null)
     const trimmedNoProxy = noProxy.trim()
     const currentBrowser = appliesCustomProxyToBrowser(proxy)
     if (
       proxy.mode === 'custom' &&
-      proxy.url === trimmed &&
+      proxy.url === normalized &&
       proxy.noProxy === trimmedNoProxy &&
       currentBrowser === nextApplyToBrowser
     ) {
@@ -83,7 +86,7 @@ export function Proxy({ label }: { label: ReactNode }) {
     apply({
       proxy: {
         mode: 'custom',
-        url: trimmed,
+        url: normalized,
         noProxy: trimmedNoProxy,
         ...(nextApplyToBrowser ? { applyToBrowser: true } : {}),
       },
@@ -111,18 +114,21 @@ export function Proxy({ label }: { label: ReactNode }) {
       requestAnimationFrame(() => urlInput.current?.focus())
     }
   }
+  const liveCheck = custom ? checkCustomProxyUrl(url) : null
   const liveIssue =
     urlIssue ??
-    (custom && checkCustomProxyUrl(url) === 'socks-credentials' ? 'socks-credentials' : null)
+    (liveCheck === 'socks-credentials' || liveCheck === 'path-query-fragment' ? liveCheck : null)
   const invalid = liveIssue !== null
   const note =
     liveIssue === 'socks-credentials'
       ? 'advanced.proxy.socksCredentials'
-      : liveIssue === 'invalid'
-        ? 'advanced.proxy.invalid'
-        : inUse
-          ? null
-          : 'advanced.proxy.environmentNote'
+      : liveIssue === 'path-query-fragment'
+        ? 'advanced.proxy.pathQueryFragment'
+        : liveIssue === 'invalid'
+          ? 'advanced.proxy.invalid'
+          : inUse
+            ? null
+            : 'advanced.proxy.environmentNote'
   return (
     <>
       <BlockLine text={label}>
@@ -154,8 +160,11 @@ export function Proxy({ label }: { label: ReactNode }) {
                 const next = e.target.value
                 setUrl(next)
                 const nextIssue = checkCustomProxyUrl(next)
-                if (nextIssue === 'socks-credentials') setUrlIssue('socks-credentials')
-                else if (urlIssue) setUrlIssue(null)
+                if (nextIssue === 'socks-credentials' || nextIssue === 'path-query-fragment') {
+                  setUrlIssue(nextIssue)
+                } else if (urlIssue) {
+                  setUrlIssue(null)
+                }
               }}
               onBlur={() => (url.trim() || proxy.mode === 'custom') && save()}
               onKeyDown={(e) => e.key === 'Enter' && !isComposing(e) && save()}

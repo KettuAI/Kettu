@@ -797,6 +797,9 @@ const api: KettuApi = {
     retry: () => invoke('unread-files:retry'),
     onChanged: subscribe('unread-files:changed'),
   },
+  gitMenu: {
+    setState: (state) => send('app:set-git-menu', state),
+  },
 }
 
 contextBridge.exposeInMainWorld('kettu', api)

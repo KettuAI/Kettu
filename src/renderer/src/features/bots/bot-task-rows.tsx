@@ -46,6 +46,7 @@ import { isInteractiveRowTarget } from './bot-tasks'
 import { ChannelMark } from './channel-mark'
 import { useChannelName, useChannelView } from './channel-view'
 import { TaskPart } from './bot-task-part'
+import { ExternalHandoffActs } from './external/handoff-acts'
 
 const Sep = () => <span className="kbp-sep-dot">·</span>
 
@@ -444,7 +445,9 @@ export function GrantAskRow({
     : ask.ssh
       ? t('sshAccess.askRow', { name })
       : ask.handoff
-        ? t('targetAccess.handoffTitle', { handle: ask.handoff.handle })
+        ? ask.handoff.external
+          ? t('external.handoff.row', { name: ask.handoff.name })
+          : t('targetAccess.handoffTitle', { handle: ask.handoff.handle })
         : ask.unregisterProjectOnly
           ? ask.projectName
             ? t('targetAccess.askRowUnregisterProject', { name })
@@ -459,7 +462,9 @@ export function GrantAskRow({
   const desc = ask.ssh
     ? t('profile.grantSsh', { name, bot: bot.name })
     : ask.handoff
-      ? t('profile.grantHandoff', { ...ask.handoff, bot: bot.name })
+      ? ask.handoff.external
+        ? ask.handoff.text
+        : t('profile.grantHandoff', { ...ask.handoff, bot: bot.name })
       : ask.unregisterProjectOnly
         ? ask.projectName
           ? t('profile.grantUnregisterProject', { name, bot: bot.name })
@@ -549,6 +554,12 @@ export function GrantAskRow({
                 {t('targetAccess.decline')}
               </Button>
             </>
+          ) : ask.handoff?.external ? (
+            <ExternalHandoffActs
+              always={ask.handoff.external.always}
+              busy={busy}
+              onAnswer={(decision) => void answerTarget(decision)}
+            />
           ) : ask.handoff ? (
             <>
               <Button

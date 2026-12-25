@@ -534,6 +534,7 @@ export function rememberedEntry(
   slot: Slot,
   officialDisabled = false,
 ): AgentsFile['agents'][AgentId] | null {
+  if (slot.def.external) return null
   const account = slot.account?.kind === 'none' ? null : slot.account
   const limits = officialDisabled ? [] : [...slot.limits.values()]
   const balances = officialDisabled ? [] : slot.balances

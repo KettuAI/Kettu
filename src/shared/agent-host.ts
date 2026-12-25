@@ -11,7 +11,13 @@ import type {
   MarketAvatarPackAsset,
   PackAvatarBundle,
 } from './avatar-packs'
+import type {
+  GitAmendCommitParams,
+  GitCommitChangesParams,
+  GitCommitMessageParams,
+} from './diff-change'
 import type { GitSwitchContract } from './git-switch'
+import { GIT_GRAPH_METHODS, type GitGraphContract } from './git-graph-filter'
 import type { IdleArchiveDays } from './idle-archive'
 import type { CommentBatchMessage } from './artifact-comments'
 import type { KettuBuiltinGroup } from './kettu-builtin'
@@ -322,7 +328,14 @@ import type {
 import type { HostLoad, HostLoadWatch } from './host-load'
 import type { IdleReleaseState } from './idle-release'
 import type { ModeRank, WorkflowPermissionMode } from './permission-modes'
+import type { AgentProtocol } from './agent-protocol'
+export type { AgentProtocol } from './agent-protocol'
 import type { BotGroup, BotGroupsState } from './bot-groups'
+import {
+  EXTERNAL_BOT_METHODS,
+  type ExternalBotContract,
+  type ExternalConnectEvent,
+} from './external-bots'
 import type { BotHandoffPayload } from './bot-handoff'
 import type { ProjectGroup } from './project-groups'
 export {
@@ -469,11 +482,13 @@ import type {
   MemoryProvidersUpdate,
   MemoryScope,
 } from './memory'
+import type { GitDiscussionsContract } from './git-discussions'
+import { GIT_COMMIT_ACTION_METHODS } from './git'
 import type {
-  BranchGraphPage,
   BranchList,
   ChangedFile,
   ChangeSelection,
+  CommitAuthorAvatarLookupEntry,
   CommitDetails,
   GitDiffContract,
   GitOperation,
@@ -493,8 +508,9 @@ import type {
   RepositorySummary,
   RepositoryVisibility,
   SessionWorktree,
-  StashEntry,
   WorktreeInspection,
+  GitCommitActionContract,
+  GitStashContract,
 } from './git'
 import type { PortConnectionState } from './port-rpc'
 import type { PathCompletion, PathPlaces } from './remote/host-admin'
@@ -1056,19 +1072,6 @@ export interface AgyIsolationInfo {
     cmd: string
   }
 }
-
-/** How Kettu talks to an agent; each protocol has its driver in `src/agent-host/drivers.ts`. */
-export type AgentProtocol =
-  | 'acp'
-  | 'acp-folders'
-  | 'acp-providers'
-  | 'claude-sdk'
-  | 'cline-sdk'
-  | 'codex-app-server'
-  | 'dsh-sdk'
-  | 'opencode-server'
-  | 'pi-rpc'
-  | 'zcode-cli'
 
 export interface AgentStatus {
   id: AgentId
@@ -2402,7 +2405,12 @@ export interface HostContract
     ArtifactEditsContract,
     ArtifactCommentsContract,
     GitDiffContract,
-    GitSwitchContract {
+    GitDiscussionsContract,
+    GitSwitchContract,
+    GitStashContract,
+    GitCommitActionContract,
+    GitGraphContract,
+    ExternalBotContract {
   'agents.list': { params: void; result: AgentStatus[] }
   'agents.check': { params: { agentId?: AgentId }; result: AgentStatus[] }
   'agents.reloadEnvironment': { params: void; result: AgentStatus[] }
@@ -4369,7 +4377,7 @@ export interface HostContract
   'git.changes': { params: { projectPath: string }; result: ChangedFile[] }
   // A commit message for the files' working tree changes, paths as `git.commitChanges` takes them,
   // written by the project's preferred agent from the diffs and the repository's recent commits.
-  'git.commitMessage': { params: { projectPath: string; paths: string[] }; result: string }
+  'git.commitMessage': { params: GitCommitMessageParams; result: string }
   // A pull request's title and description for the branch against `base`, written by the
   // project's preferred agent from the branch's commits and files.
   'git.pullRequestDraft': {
@@ -4381,48 +4389,21 @@ export interface HostContract
     result: LogCommit[]
   }
   'git.branches': { params: { projectPath: string }; result: BranchList }
-  // Read-only paginated commit graph across branches, tags, and HEAD (or HEAD first-parent when `head` is true).
-  'git.graph': {
-    params: { projectPath: string; limit?: number; skip?: number; head?: boolean }
-    result: BranchGraphPage
-  }
   // Pushes the branch, which has no upstream yet, to one of the repository's remotes and tracks it.
   'git.publishBranch': {
     params: { projectPath: string; remote: string; tags?: string[] }
     result: GitOperation
   }
   // Commits the files' working tree changes, paths relative to the repository root, and nothing else.
-  'git.commitChanges': {
-    params: { projectPath: string; message: string; paths: string[] }
-    result: GitOperation
-  }
+  'git.commitChanges': { params: GitCommitChangesParams; result: GitOperation }
+  // Amends HEAD with the selected files' working tree changes after re-verifying inside the git
+  // lock that HEAD still matches `expectedHead`, is not pushed to any remote, and is not a merge commit.
+  'git.amendCommit': { params: GitAmendCommitParams; result: GitOperation }
   'git.init': { params: { projectPath: string }; result: GitOperation }
   // Puts the files back as HEAD has them; an untracked or added file is removed.
   // `entries` names exact `(path, status)` records; `paths` alone is refused when ambiguous.
   'git.discardChanges': {
     params: { projectPath: string; paths?: string[]; entries?: ChangeSelection[] }
-    result: GitOperation
-  }
-  // Lists stash entries, newest first (`stash@{0}` first).
-  'git.stashes': { params: { projectPath: string }; result: StashEntry[] }
-  // Saves working tree changes onto the stash stack.
-  'git.stashPush': {
-    params: { projectPath: string; message?: string; includeUntracked?: boolean }
-    result: GitOperation
-  }
-  // Applies a stash entry onto the working tree while keeping it on the stack.
-  'git.stashApply': {
-    params: { projectPath: string; ref: string; oid?: string }
-    result: GitOperation
-  }
-  // Applies a stash entry and removes it from the stack when it applies cleanly.
-  'git.stashPop': {
-    params: { projectPath: string; ref: string; oid?: string }
-    result: GitOperation
-  }
-  // Permanently removes a stash entry from the stack.
-  'git.stashDrop': {
-    params: { projectPath: string; ref: string; oid?: string }
     result: GitOperation
   }
   'git.pullRequest': { params: { url: string; fresh?: boolean }; result: PullRequest }
@@ -4441,6 +4422,11 @@ export interface HostContract
   }
   // A chip's author; null when GitHub's avatar host has no picture for the login.
   'git.avatarUrl': { params: { login: string }; result: string | null }
+  // Commit author and co-author GitHub avatars looked up via the user's gh for rows in view.
+  'git.commitAuthorAvatars': {
+    params: { projectPath: string; commits: CommitAuthorAvatarLookupEntry[] }
+    result: Record<string, string | null>
+  }
   'git.currentPullRequest': { params: { projectPath: string }; result: PullRequest | null }
   'git.tools': { params: void; result: GitTools }
   'autofix.toggle': { params: AutoFixToggleParams; result: AutoFixWatch }
@@ -5657,6 +5643,7 @@ export const HOST_METHODS = [
   'bots.sendMain',
   'bots.resetMain',
   'bots.newChat',
+  ...EXTERNAL_BOT_METHODS,
   'bots.prepareChat',
   'bots.discardPrepared',
   'bots.listCommands',
@@ -5797,6 +5784,9 @@ export const HOST_METHODS = [
   'git.mergePullRequest',
   'git.checkFailures',
   'git.pullRequestFiles',
+  'git.pullRequestDiscussions',
+  'git.replyPullRequestDiscussion',
+  'git.resolvePullRequestDiscussion',
   'git.commit',
   'git.changes',
   'git.commitMessage',
@@ -5804,12 +5794,15 @@ export const HOST_METHODS = [
   'git.incoming',
   'git.fileDiff',
   'git.diffImages',
+  'git.revertDiffChange',
+  'git.undoRevertDiffChange',
   'git.branches',
-  'git.graph',
+  ...GIT_GRAPH_METHODS,
   'git.switchBranch',
   'git.createBranchWorktree',
   'git.publishBranch',
   'git.commitChanges',
+  'git.amendCommit',
   'git.init',
   'git.discardChanges',
   'git.stashes',
@@ -5817,12 +5810,14 @@ export const HOST_METHODS = [
   'git.stashApply',
   'git.stashPop',
   'git.stashDrop',
+  ...GIT_COMMIT_ACTION_METHODS,
   'git.pullRequest',
   'git.issue',
   'git.stack',
   'git.searchReferences',
   'git.watchReferences',
   'git.avatarUrl',
+  'git.commitAuthorAvatars',
   'git.currentPullRequest',
   'git.tools',
   'autofix.toggle',
@@ -6195,6 +6190,7 @@ export type HostEvent =
   | { type: 'bot.changed'; bot: BotView } // Bot definition, role, channels or aggregate status changed
   | { type: 'bot.removed'; botId: string }
   | { type: 'bot.groupsChanged'; state: BotGroupsState } // This host's Bot groups or who is in them changed
+  | ExternalConnectEvent
   | { type: 'bot.request'; request: BotRequest } // Dispatched work or offline pending item updated
   | { type: 'bot.requestsRemoved'; botId: string; requestIds: string[] }
   | { type: 'bot.memoryProposals'; botId: string; proposals: BotMemoryProposal[] } // Bot memories waiting for the user
