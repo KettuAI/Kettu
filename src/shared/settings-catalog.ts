@@ -1537,6 +1537,17 @@ const ENTRIES = {
     access: 'change',
     ...flag('notifications', 'error', (file) => file.notifications.error),
   },
+  'notifications.sub-sessions': {
+    section: 'notifications',
+    row: 'sub-sessions',
+    group: 'notifications.groups.when',
+    name: 'notifications.subSessions.name',
+    description: 'notifications.subSessions.description',
+    keywords: 'notifications.subSessions.keywords',
+    part: 'host',
+    access: 'change',
+    ...flag('notifications', 'subSessions', (file) => file.notifications.subSessions),
+  },
   'notifications.bot-work': {
     section: 'notifications',
     row: 'bot-work',
@@ -4206,6 +4217,10 @@ const ENTRIES = {
   'shortcuts.focusComposer': customShortcut('focusComposer'),
   'shortcuts.sideChat': customShortcut('sideChat'),
   'shortcuts.toggleTerminal': customShortcut('toggleTerminal'),
+  'shortcuts.gitCommit': customShortcut('gitCommit'),
+  'shortcuts.gitCommitAndPush': customShortcut('gitCommitAndPush'),
+  'shortcuts.gitNextChange': customShortcut('gitNextChange'),
+  'shortcuts.gitPreviousChange': customShortcut('gitPreviousChange'),
 } as const satisfies Record<string, CatalogEntry>
 
 export type SettingId = keyof typeof ENTRIES

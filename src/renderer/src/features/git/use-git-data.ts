@@ -1,5 +1,12 @@
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
-import type { BranchList, ChangedFile, CommitDetails, FileDiff, StashEntry } from '@shared/git'
+import type {
+  BranchList,
+  ChangedFile,
+  CommitDetails,
+  FileDiff,
+  LogCommit,
+  StashEntry,
+} from '@shared/git'
 import { BoundedMap } from '@renderer/lib/bounded-map'
 import { errorMessage, host } from '@renderer/lib/host'
 import { hostOfPath, onHost } from '@renderer/lib/host-paths'
@@ -250,6 +257,18 @@ export function useChanges(projectPath: string, enabled: boolean): Loaded<Change
   return useLive(projectPath, enabled, (updatedAt) => loadChanges(projectPath, key, updatedAt), key)
 }
 
+/** Loads commits on the upstream that HEAD does not have yet while `enabled`. */
+export function useIncoming(projectPath: string, enabled: boolean): Loaded<LogCommit[]> {
+  const repoRoot = useGitStore((s) => s.status[projectPath]?.repo?.root ?? null)
+  const key = changesRepoKey(projectPath, repoRoot)
+  return useLive(
+    projectPath,
+    enabled,
+    () => host('git.incoming', { projectPath, from: 'upstream' }),
+    key,
+  )
+}
+
 export interface StashListState extends Loaded<StashEntry[]> {
   refresh: () => void
 }
@@ -311,10 +330,15 @@ export interface BranchesState extends Loaded<BranchList> {
 }
 
 /**
- * Reads the repository's branches each time `open` turns true. The last list stays while the same
- * repository is read again; another repository's is never returned, nor is a late answer kept.
+ * Reads the repository's branches each time `open` turns true (or `refreshKey` changes while open).
+ * The last list stays while the same repository is read again; another repository's is never
+ * returned, nor is a late answer kept.
  */
-export function useBranches(projectPath: string, open: boolean): BranchesState {
+export function useBranches(
+  projectPath: string,
+  open: boolean,
+  refreshKey?: string | number,
+): BranchesState {
   const repoRoot = useGitStore((s) => s.status[projectPath]?.repo?.root ?? null)
   const key = changesRepoKey(projectPath, repoRoot)
   const [state, setState] = useState<BranchesState>({ data: null, error: null, key })
@@ -329,7 +353,7 @@ export function useBranches(projectPath: string, open: boolean): BranchesState {
     return () => {
       live = false
     }
-  }, [open, projectPath, key])
+  }, [open, projectPath, key, refreshKey])
 
   return useMemo(() => (state.key === key ? state : { data: null, error: null, key }), [state, key])
 }
@@ -365,8 +389,9 @@ function commitFileDiffKey(
   projectPath: string,
   oid: string,
   file: Pick<ChangedFile, 'path' | 'oldPath'>,
+  baseRef: string | null = null,
 ): string {
-  return `${projectPath}\0${oid}\0${file.path}\0${file.oldPath ?? ''}`
+  return `${projectPath}\0${baseRef ?? ''}\0${oid}\0${file.path}\0${file.oldPath ?? ''}`
 }
 
 function rememberCommitFileDiff(key: string, entry: CachedCommitFileDiff): void {
@@ -379,14 +404,15 @@ function rememberCommitFileDiff(key: string, entry: CachedCommitFileDiff): void 
   }
 }
 
-/** Loads one file's diff in an immutable commit against its first parent, cached per session. */
+/** Loads one file's diff in an immutable commit (against `baseRef` or its first parent), cached per session. */
 export function loadCommitFileDiff(
   projectPath: string,
   oid: string,
   file: Pick<ChangedFile, 'path' | 'oldPath'>,
   force = false,
+  baseRef: string | null = null,
 ): Promise<FileDiff> {
-  const key = commitFileDiffKey(projectPath, oid, file)
+  const key = commitFileDiffKey(projectPath, oid, file, baseRef)
   const cached = commitFileDiffCache.get(key)
   const choices = useEncodingChoices.getState().count
   if (!force && cached?.choices === choices) {
@@ -398,6 +424,7 @@ export function loadCommitFileDiff(
     path: file.path,
     oldPath: file.oldPath,
     ref: oid,
+    ...(baseRef ? { baseRef } : {}),
   })
   const entry: CachedCommitFileDiff = { choices, load }
   rememberCommitFileDiff(key, entry)
@@ -418,14 +445,15 @@ export function clearCommitCaches(): void {
   commitFileDiffCache.clear()
 }
 
-/** Loads one file's read-only diff for a specific commit while `enabled`. */
+/** Loads one file's read-only diff for a specific commit (or `baseRef..oid`) while `enabled`. */
 export function useCommitFileDiff(
   projectPath: string,
   oid: string,
   file: Pick<ChangedFile, 'path' | 'oldPath'>,
   enabled: boolean,
+  baseRef: string | null = null,
 ): FileDiffState {
-  const key = commitFileDiffKey(projectPath, oid, file)
+  const key = commitFileDiffKey(projectPath, oid, file, baseRef)
   const choices = useEncodingChoices((s) => s.count)
   const [attempt, setAttempt] = useState(0)
   const forceNext = useRef(false)
@@ -440,7 +468,7 @@ export function useCommitFileDiff(
     let live = true
     const force = forceNext.current
     forceNext.current = false
-    loadCommitFileDiff(projectPath, oid, file, force).then(
+    loadCommitFileDiff(projectPath, oid, file, force, baseRef).then(
       (data) => live && setState({ data, error: null, key }),
       (error: unknown) =>
         live &&

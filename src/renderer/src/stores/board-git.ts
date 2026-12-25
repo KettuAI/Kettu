@@ -436,7 +436,10 @@ export function resolveBoardGitContext({
         const unborn = liveReady ? !live.head.oid : !!repoSummary?.unborn
         const detached = liveReady
           ? live.head.detached
-          : repoSummary !== undefined && !repoSummary.failed && !unborn && item.branch === null
+          : repoSummary !== undefined &&
+            !repoSummary.failed &&
+            !unborn &&
+            repoSummary.branch === null
         const conflicted = liveReady ? live.changes.conflicted : 0
         const insertions = liveReady ? live.changes.insertions : 0
         const deletions = liveReady ? live.changes.deletions : 0
@@ -524,7 +527,7 @@ export function patchRepositorySummaryFromStatus(
 ): RepositorySummary {
   if (!status.repo) return summary
   const unborn = !status.head.oid
-  const branch = unborn ? null : status.head.branch
+  const branch = status.head.branch
   const next: RepositorySummary = {
     root: summary.root,
     name: summary.name,
@@ -538,6 +541,7 @@ export function patchRepositorySummaryFromStatus(
     gitlab: status.remote?.gitlab ?? null,
   }
   if (unborn) next.unborn = true
+  if (status.head.detached && status.head.oid) next.detachedAt = status.head.oid
   return next
 }
 

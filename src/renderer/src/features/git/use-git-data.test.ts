@@ -279,9 +279,22 @@ vi.mock('@renderer/lib/i18n', () => ({
 vi.mock('@renderer/stores/files', () => ({
   diffId: ({ path }: { path: string }) => path,
   diffKey: (projectPath: string, id: string) => `${projectPath}\0${id}`,
+  refreshFiles: vi.fn(),
   useFilesStore: (selector: (s: { diffs: Record<string, never> }) => unknown) =>
     selector({ diffs: {} }),
 }))
+
+import {
+  clearAllPartialForProject,
+  collectPartialFileCommits,
+  prunePartialSelections,
+  restoreFileSelection,
+  snapshotFileSelection,
+  syncDiffSnapshot,
+  toggleDiffChange,
+  useGitPartialSelectionStore,
+  type DiffChangeSnapshot,
+} from '@renderer/stores/git-partial-selection'
 
 import { onHost } from '@renderer/lib/host-paths'
 import {
@@ -1606,6 +1619,130 @@ describe('the steps from the default branch to a pull request (#10169)', () => {
     fails = null
     expect(await run()).toMatchObject({ kind: 'done' })
     expect(writes).toEqual(['switch', 'push'])
+  })
+
+  it('forwards partial file selections and clears them after commit', async () => {
+    const sentPartial: unknown[] = []
+    const prevImpl = hostMock.getMockImplementation()!
+    hostMock.mockImplementation(async (method, params) => {
+      if (method === 'git.commitChanges') {
+        sentPartial.push((params as { partialFiles?: unknown }).partialFiles)
+      }
+      return prevImpl(method, params)
+    })
+
+    const snapshot: DiffChangeSnapshot = {
+      path: 'app.txt',
+      oldPath: null,
+      oldVersion: 'a'.repeat(64),
+      newVersion: 'b'.repeat(64),
+      changes: [
+        { oldStart: 1, oldCount: 1, newStart: 1, newCount: 1, contentHash: '1'.repeat(64) },
+        { oldStart: 5, oldCount: 1, newStart: 5, newCount: 1, contentHash: '3'.repeat(64) },
+      ],
+    }
+    useGitPartialSelectionStore.setState({ byProject: {} })
+    toggleDiffChange(repo, snapshot, 1)
+
+    expect(await run(['secret.txt'])).toMatchObject({ kind: 'done' })
+    expect(sentPartial).toEqual([
+      [
+        {
+          path: 'app.txt',
+          oldPath: null,
+          oldVersion: 'a'.repeat(64),
+          newVersion: 'b'.repeat(64),
+          changes: [snapshot.changes[0]],
+        },
+      ],
+    ])
+    expect(collectPartialFileCommits(repo, ['app.txt'])).toEqual([])
+  })
+})
+
+describe('git partial selection store (#11097)', () => {
+  const repo = '/workspace/partial-repo'
+  const c1 = {
+    oldStart: 1,
+    oldCount: 1,
+    newStart: 1,
+    newCount: 1,
+    contentHash: '1'.repeat(64),
+  }
+  const c2 = {
+    oldStart: 6,
+    oldCount: 1,
+    newStart: 6,
+    newCount: 1,
+    contentHash: '3'.repeat(64),
+  }
+  const c3 = {
+    oldStart: 12,
+    oldCount: 1,
+    newStart: 12,
+    newCount: 1,
+    contentHash: '5'.repeat(64),
+  }
+  const baseSnap: DiffChangeSnapshot = {
+    path: 'src/app.ts',
+    oldPath: null,
+    oldVersion: 'a'.repeat(64),
+    newVersion: 'b'.repeat(64),
+    changes: [c1, c2, c3],
+  }
+
+  beforeEach(() => {
+    useGitStore.setState({ status: {}, leftOut: {}, running: {}, failed: {} })
+    useGitPartialSelectionStore.setState({ byProject: {} })
+  })
+
+  it('moves file to leftOut when unticking its last change and re-enables single change on tick', () => {
+    toggleDiffChange(repo, baseSnap, 0)
+    toggleDiffChange(repo, baseSnap, 2)
+    expect(collectPartialFileCommits(repo, ['src/app.ts'])[0]?.changes).toEqual([c2])
+
+    // Unticking the last remaining ticked change unticks the whole file in leftOut.
+    toggleDiffChange(repo, baseSnap, 1)
+    expect(useGitStore.getState().leftOut[repo]).toContain('src/app.ts')
+    expect(collectPartialFileCommits(repo, ['src/app.ts'])).toEqual([])
+
+    // Ticking one change inside an unticked file enables only that change.
+    toggleDiffChange(repo, baseSnap, 1)
+    expect(useGitStore.getState().leftOut[repo] ?? []).not.toContain('src/app.ts')
+    expect(collectPartialFileCommits(repo, ['src/app.ts'])[0]?.changes).toEqual([c2])
+  })
+
+  it('keeps excluded changes across file edits and starts new changes ticked', () => {
+    toggleDiffChange(repo, baseSnap, 1) // exclude c2
+    const c4 = {
+      oldStart: 20,
+      oldCount: 0,
+      newStart: 20,
+      newCount: 2,
+      contentHash: '7'.repeat(64),
+    }
+    syncDiffSnapshot(repo, {
+      ...baseSnap,
+      newVersion: 'c'.repeat(64),
+      changes: [c1, c2, c3, c4],
+    })
+    const collected = collectPartialFileCommits(repo, ['src/app.ts'])
+    expect(collected).toHaveLength(1)
+    expect(collected[0]!.newVersion).toBe('c'.repeat(64))
+    expect(collected[0]!.changes).toEqual([c1, c3, c4])
+  })
+
+  it('saves and restores partial selection across single-change revert and undo', () => {
+    toggleDiffChange(repo, baseSnap, 2)
+    const saved = snapshotFileSelection(repo, 'src/app.ts', null)
+    clearAllPartialForProject(repo)
+    expect(collectPartialFileCommits(repo, ['src/app.ts'])).toEqual([])
+
+    restoreFileSelection(repo, 'src/app.ts', null, saved)
+    expect(collectPartialFileCommits(repo, ['src/app.ts'])[0]?.changes).toEqual([c1, c2])
+
+    prunePartialSelections(repo, [changedFile('other.ts')], [])
+    expect(collectPartialFileCommits(repo, ['src/app.ts'])).toEqual([])
   })
 })
 

@@ -76,7 +76,7 @@ function flattenHunkLines(fileDiff: FileDiffMetadata): AnnotatedDiffLine[] {
   return out
 }
 
-function findHunkForRange(
+export function findHunkForRange(
   fileDiff: FileDiffMetadata,
   start: number,
   end: number,
@@ -232,6 +232,62 @@ function lineSpan(rows: readonly SelectedRow[], side: SelectionSide): [number, n
 }
 
 /**
+ * Extracts a structured `PreviewChatContextInput` for the `changeIndex`-th change run of
+ * `fileDiff` (matching `diffChanges(fileDiff).list[changeIndex]`), carrying both removed and added
+ * lines and exact line numbers even for partial patches.
+ */
+export function extractDiffChangeContext(
+  fileDiff: FileDiffMetadata,
+  changeIndex: number,
+  displayPath: string,
+): PreviewChatContextInput | null {
+  if (changeIndex < 0) return null
+  let index = 0
+  for (const hunk of fileDiff.hunks) {
+    const firstDeletion = hunk.deletionStart + (hunk.deletionCount === 0 ? 1 : 0)
+    const firstAddition = hunk.additionStart + (hunk.additionCount === 0 ? 1 : 0)
+    for (const block of hunk.hunkContent) {
+      if (block.type !== 'change') continue
+      if (index !== changeIndex) {
+        index++
+        continue
+      }
+      const deletionStart = firstDeletion + block.deletionLineIndex - hunk.deletionLineIndex
+      const additionStart = firstAddition + block.additionLineIndex - hunk.additionLineIndex
+      const rows: string[] = []
+      for (let i = 0; i < block.deletions; i++) {
+        rows.push(`-${stripLineEnd(fileDiff.deletionLines[block.deletionLineIndex + i] ?? '')}`)
+      }
+      for (let i = 0; i < block.additions; i++) {
+        rows.push(`+${stripLineEnd(fileDiff.additionLines[block.additionLineIndex + i] ?? '')}`)
+      }
+      const lines: [number, number] | null =
+        block.additions > 0
+          ? [additionStart, additionStart + block.additions - 1]
+          : block.deletions > 0
+            ? [deletionStart, deletionStart + block.deletions - 1]
+            : null
+      const diffSide: PreviewChatDiffSide =
+        block.additions > 0 && block.deletions > 0
+          ? 'mixed'
+          : block.additions > 0
+            ? 'additions'
+            : 'deletions'
+      return {
+        path: displayPath,
+        name: nameOf(displayPath),
+        kind: 'diff',
+        lines,
+        diffSide,
+        hunkHeader: hunkHeader(hunk),
+        text: rows.join('\n'),
+      }
+    }
+  }
+  return null
+}
+
+/**
  * Extracts a structured `PreviewChatContextInput` from a `@pierre/diffs` gutter line selection,
  * supporting addition/context ranges, deletion-only ranges, and mixed ranges spanning a hunk.
  */
@@ -281,13 +337,18 @@ export function extractDiffSelectionContext(
 
 /**
  * Measures the bounding rectangle of the currently selected `[data-selected-line]` elements inside
- * `@pierre/diffs`'s shadow root, clamped to the scroll container's visible bounds.
+ * either the custom side-by-side split view or `@pierre/diffs`'s shadow root, clamped to the scroll
+ * container's visible bounds.
  */
 export function measureSelectedDiffLinesRect(scroller: HTMLElement | null): AnchorRect | null {
   if (!scroller) return null
-  const shadowRoot = scroller.querySelector(DIFFS_TAG_NAME)?.shadowRoot
-  if (!shadowRoot) return null
-  const rows = shadowRoot.querySelectorAll<HTMLElement>('[data-line][data-selected-line]')
+  const splitRows = scroller.querySelectorAll<HTMLElement>('[data-split-row][data-selected-line]')
+  const shadowRoot =
+    splitRows.length === 0 ? scroller.querySelector(DIFFS_TAG_NAME)?.shadowRoot : null
+  const rows =
+    splitRows.length > 0
+      ? splitRows
+      : (shadowRoot?.querySelectorAll<HTMLElement>('[data-line][data-selected-line]') ?? [])
   if (rows.length === 0) return null
 
   const bounds = scroller.getBoundingClientRect()
@@ -328,8 +389,9 @@ export interface DiffDomSelection {
 }
 
 /**
- * Reads a user's mouse/keyboard text selection inside `@pierre/diffs`'s shadow DOM and maps it
- * back to line numbers, diff side, hunk header, and a clamped viewport anchor rect.
+ * Reads a user's mouse/keyboard text selection inside either the side-by-side split view or
+ * `@pierre/diffs`'s shadow DOM and maps it back to line numbers, diff side, hunk header, and a
+ * clamped viewport anchor rect.
  */
 export function readDiffDomSelection(
   scroller: HTMLElement | null,
@@ -337,11 +399,87 @@ export function readDiffDomSelection(
   displayPath: string,
 ): DiffDomSelection | null {
   if (!scroller) return null
+  const winSelection = window.getSelection()
+  const isSplit =
+    scroller.closest('[data-split-diff]') !== null ||
+    scroller.querySelector('[data-split-row]') !== null
+
+  if (isSplit) {
+    if (!winSelection || winSelection.isCollapsed || winSelection.rangeCount === 0) return null
+    const range = winSelection.getRangeAt(0)
+    if (!scroller.contains(range.startContainer) || !scroller.contains(range.endContainer)) {
+      return null
+    }
+    const text = winSelection.toString().trim()
+    if (!text) return null
+    const bounds = scroller.getBoundingClientRect()
+    if (bounds.width <= 0 || bounds.height <= 0) return null
+    const rawRect = range.getBoundingClientRect()
+    if (rawRect.width === 0 && rawRect.height === 0) return null
+    if (rawRect.bottom <= bounds.top || rawRect.top >= bounds.bottom) return null
+
+    const startLineEl = lineElementOf(range.startContainer)
+    const endLineEl = lineElementOf(range.endContainer)
+    const pane = startLineEl?.closest<HTMLElement>('[data-side]')
+    const paneSide = pane?.dataset.side === 'left' ? 'deletions' : 'additions'
+    const allRows = Array.from((pane ?? scroller).querySelectorAll<HTMLElement>('[data-split-row]'))
+    const matchedRows: HTMLElement[] = []
+    const lineTypes = new Set<string>()
+    for (const row of allRows) {
+      if (range.intersectsNode(row)) {
+        matchedRows.push(row)
+        const type = row.getAttribute('data-line-type')
+        if (type) lineTypes.add(type)
+      }
+    }
+    const startNum = startLineEl ? Number(startLineEl.getAttribute('data-line')) : NaN
+    const endNum = endLineEl ? Number(endLineEl.getAttribute('data-line')) : NaN
+    let lines: [number, number] | null = null
+    if (Number.isFinite(startNum) && startNum > 0 && Number.isFinite(endNum) && endNum > 0) {
+      lines = [Math.min(startNum, endNum), Math.max(startNum, endNum)]
+    } else if (matchedRows.length > 0) {
+      const nums = matchedRows
+        .map((row) => Number(row.getAttribute('data-line')))
+        .filter((n) => Number.isFinite(n) && n > 0)
+      if (nums.length > 0) lines = [Math.min(...nums), Math.max(...nums)]
+    }
+    const diffSide: PreviewChatDiffSide = paneSide
+    const hunk = lines ? findHunkForRange(fileDiff, lines[0], lines[1], paneSide) : null
+    const hasDel = lineTypes.has('change-deletion')
+    const hasAdd = lineTypes.has('change-addition')
+    let excerpt = text
+    if ((hasDel || hasAdd) && matchedRows.length > 1) {
+      excerpt = matchedRows
+        .map((row) => {
+          const type = row.getAttribute('data-line-type')
+          const prefix = type === 'change-addition' ? '+' : type === 'change-deletion' ? '-' : ' '
+          return `${prefix}${stripLineEnd(row.textContent ?? '')}`
+        })
+        .join('\n')
+    }
+    const rect = clampRectToBounds(
+      { left: rawRect.left, top: rawRect.top, right: rawRect.right, bottom: rawRect.bottom },
+      bounds,
+    )
+    return {
+      key: `${lines?.join('-') ?? 'text'}:${diffSide}:${excerpt}`,
+      context: {
+        path: displayPath,
+        name: nameOf(displayPath),
+        kind: 'diff',
+        lines,
+        diffSide,
+        hunkHeader: hunk ? hunkHeader(hunk) : null,
+        text: excerpt,
+      },
+      rect,
+    }
+  }
+
   const host = scroller.querySelector(DIFFS_TAG_NAME)
   const shadowRoot = host?.shadowRoot as ShadowSelectableRoot | null | undefined
   if (!shadowRoot) return null
 
-  const winSelection = window.getSelection()
   let range: Range | null = null
   let text = ''
 

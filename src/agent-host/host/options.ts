@@ -35,6 +35,8 @@ export interface HostOptions {
   platform: Platform
   nodeRuntime: NodeRuntime
   fakeAgentPath: string | null
+  /** Programs and a server in place of the services external Bots are at, only for development. */
+  fakeExternal?: { mused?: string; codex?: string; server?: string }
   /** The session router's bundle, which a per-session agent's process runs under. */
   sessionRouterPath?: string | null
   /** The bundle of the process that runs Cline's SDK; without it Cline runs over ACP. */
@@ -44,6 +46,8 @@ export interface HostOptions {
    * commands.
    */
   mcpBridgePath?: string | null
+  /** The macOS addon that tells whether the system suspended the desktop app's main process. */
+  processControlPath?: string | null
   /**
    * The installed protocol converter's binary, downloaded first when missing; without it main or
    * the daemon is asked through host:protocol-bridge.

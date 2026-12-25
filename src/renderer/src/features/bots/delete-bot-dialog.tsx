@@ -35,23 +35,25 @@ import { useBotsStore } from '@renderer/stores/bots'
 import { useRoutinesStore } from '@renderer/stores/routines'
 import { sessionArchived, useSessionsStore } from '@renderer/stores/sessions'
 import { useBotChannels } from './bot-page-model'
+import { DisconnectDialog } from './external/disconnect-dialog'
 import { useUninstalledWith } from './bot-tools-model'
 import './bot-pages.css'
 
 const SHOWN_PROJECTS = 2
 const NO_STRINGS: readonly string[] = []
 
-export function DeleteBotDialog({
-  bot,
-  open,
-  onOpenChange,
-  onDeleted,
-}: {
+interface DeleteBotProps {
   bot: BotView
   open: boolean
   onOpenChange: (open: boolean) => void
   onDeleted: () => void
-}) {
+}
+
+export function DeleteBotDialog(props: DeleteBotProps) {
+  return props.bot.external ? <DisconnectDialog {...props} /> : <DeleteOwnBotDialog {...props} />
+}
+
+function DeleteOwnBotDialog({ bot, open, onOpenChange, onDeleted }: DeleteBotProps) {
   const { t, i18n } = useTranslation('bots')
   const removeBot = useBotsStore((s) => s.remove)
   const exportBot = useBotsStore((s) => s.exportBot)

@@ -662,7 +662,12 @@
     "askRowMigrateProject": "将 {{name}} 迁移为项目授权",
     "askRead": "读取",
     "askWrite": "修改",
-    "askHost": "使用"
+    "askHost": "使用",
+    "handoffExternal": "把活交给 {{name}}",
+    "handoffLeaves": "这段话会发到 {{name}} 的云端，记在你的 {{name}} 账号里",
+    "handoffOnce": "只这一次",
+    "handoffAlways": "以后都可以",
+    "handoffAlwaysLine": "以后交给 <b>@{{handle}}</b> 不再问"
   },
   "sshAccess": {
     "askRow": "允许用 {{name}}",
@@ -698,7 +703,11 @@
     "revealFile": "在它的工作区里显示 {{name}}",
     "revealFailed": "没能显示这个文件。",
     "privacy": "{{from}} 看不到 {{name}} 的记忆和工作区，只看得到这次交回的东西",
-    "privacySession": "这个会话看不到 {{name}} 的记忆和工作区，只看得到这次交回的东西"
+    "privacySession": "这个会话看不到 {{name}} 的记忆和工作区，只看得到这次交回的东西",
+    "ticketExternal": "发到了你的 {{name}} 账号",
+    "backLater": "后来又发来",
+    "privacyExternal": "{{from}} 只看得到这件活的回复，看不到你和 {{name}} 的其他对话",
+    "privacyExternalSession": "这个会话只看得到这件活的回复，看不到你和 {{name}} 的其他对话"
   },
   "collab": {
     "privateMark": "私密：只有你",
@@ -786,6 +795,7 @@
     "online": "{{platform}} · 在线",
     "offline": "离线 · 上线后能用",
     "unanswered": "暂时问不到",
+    "paused": "暂时问不到：内存不足，macOS 暂停了 Kettu",
     "added": "已添加",
     "noProjects": "这台电脑还没有项目",
     "noMatch": "没有匹配的",
@@ -1987,6 +1997,247 @@
       "one": "只给「{{name}}」",
       "many_other": "{{count}} 个 Bot",
       "none": "没有 Bot 在用"
+    }
+  },
+  "external": {
+    "keyNote": "存进这台电脑的钥匙串。<page>去 Manus 生成一个</page>",
+    "kind": {
+      "muse": "非官方连接",
+      "cue": "官方接口",
+      "dots": "实验"
+    },
+    "account": {
+      "muse": "你的 Muse 账号",
+      "cue": "你的 cue 账号",
+      "dots": "你的 ChatGPT 账号"
+    },
+    "connect": {
+      "own": "在 Kettu 里建",
+      "external": "连接外部账号",
+      "choose": "选一个账号",
+      "chooseNote": "连上就直接进它的主对话。跟它说话，就是跟你在那边的账号说话。",
+      "kept": "登录信息只存在这台电脑上，不经过 Kettu 的服务器。",
+      "what": {
+        "muse": "接着聊你 Muse 里的对话，也能开新的",
+        "cue": "接着聊你 cue 里的对话",
+        "dots": "只有一段对话，只能发文字"
+      },
+      "count_other": "已经连了 {{count}} 个",
+      "connect": "连接",
+      "connectTo": "连接 {{name}}",
+      "another": "再连一个",
+      "anotherOf": "再连一个 {{name}}",
+      "on": "连在 {{host}} 上",
+      "identity": "名称与标识色",
+      "identityNote": "用来分清不同账号，以后能改",
+      "color": "标识色",
+      "program": "连接程序",
+      "programNote": "mused {{version}}，开源（MIT）",
+      "programReady": "已装好",
+      "programLater": "登录时下载，4 MB",
+      "programNone": "这台电脑用不了",
+      "signIn": "登录信息",
+      "signInNote": "只存在这台电脑上，不经过 Kettu 的服务器",
+      "signInApart": "和别的账号分开存，互不影响",
+      "can": "你能做什么",
+      "canMuse": "接着聊 Muse 里的对话、开新对话，批准它要做的事",
+      "dotsSignIn": "登录",
+      "dotsSignInNote": "沿用这台电脑上 Codex 的 ChatGPT 登录",
+      "dotsSignedOut": "这台电脑上的 Codex 还没登录，要在浏览器里登录 ChatGPT",
+      "dotsOther": "在浏览器里登录另一个 ChatGPT 账号",
+      "dotsNoCodex": "要先在这台电脑上装好 Codex",
+      "signedIn": "已登录",
+      "codex": {
+        "signed_out": "未登录",
+        "missing": "未安装"
+      },
+      "dotsChats": "对话",
+      "dotsChatsNote": "只有一段，不能新开，也不能切换",
+      "dotsSend": "能发什么",
+      "dotsSendNote": "只能发文字，图片和文件发不了",
+      "browser": "用浏览器登录",
+      "waiting": "在浏览器里登录 {{name}}",
+      "waitingNote": "会打开一个新窗口，登录好自动回到这里。",
+      "reopen": "重新打开浏览器",
+      "preparing": "正在准备",
+      "checking": "正在确认账号",
+      "moment": "马上就好。",
+      "percent": "已下载 {{percent}}%",
+      "duplicate": "这个账号已经连过了",
+      "duplicateNote": "它就是侧栏里的「{{name}}」。要加另一个，请换个账号登录。",
+      "open": "打开 {{name}}",
+      "otherAccount": "换个账号登录",
+      "olderHost": "那台电脑上的 Kettu 版本太旧，更新后才能连接外部账号。"
+    },
+    "failed": {
+      "signed_out": "没有登录成功，请再试一次。",
+      "wrong_key": "这个 key 用不了，请检查有没有复制完整。",
+      "other_account": "登录的是另一个账号。要连它，请到「新建 Bot」里再连一个。",
+      "other_account_named": "登录的是另一个账号（{{name}}）。要连它，请到「新建 Bot」里再连一个。",
+      "no_browser": "这台电脑上没有找到能用的浏览器，请先装好 Chrome 或 Edge。",
+      "no_codex": "这台电脑上没有装 Codex，装好以后再连接。",
+      "no_dot": "这个 ChatGPT 账号里还没有 dots，请先在 ChatGPT 里打开它。",
+      "not_for_computer": "这台电脑暂时不能连接 {{name}}。",
+      "unreachable": "连不上 {{name}}，请检查网络后再试。",
+      "failed": "没有连上：{{message}}"
+    },
+    "riskMuse": "<b>这不是 Muse 官方提供的连接，可能违反它的服务条款。</b>Muse 改版后可能会断开，账号也可能被限制或停用。点「用浏览器登录」就表示你接受。",
+    "riskDots": "<b>这是实验功能，不是 OpenAI 官方提供的连接，可能违反它的使用条款。</b>可能随时用不了，账号也可能被限制或停用。点按钮继续就表示你接受。",
+    "line": {
+      "signed_out": "要重新登录",
+      "unreachable": "连不上，正在重试"
+    },
+    "disconnect": {
+      "menu": "断开连接…",
+      "title": "断开「{{name}}」？",
+      "note": "{{service}} 里的对话不会动，以后还能再连。",
+      "goes": "会从 Kettu 删掉",
+      "signIn": "这台电脑上的<b>登录信息</b>",
+      "chats_other": "<b>{{count}} 个对话</b>在 Kettu 里的副本",
+      "confirm": "断开"
+    },
+    "chats": {
+      "open": "在 Kettu 里打开的",
+      "others": "{{name}} 里的其他对话",
+      "older_other": "显示更早的 {{count}} 段",
+      "mainHint": "别处 @{{handle}} 会发到这里",
+      "archiveNote": "归档只是在 Kettu 里收起来，{{name}} 里的对话不动。"
+    },
+    "composer": {
+      "say": "发消息给 {{name}}…",
+      "to": {
+        "muse": "发到你的 Muse 账号",
+        "cue": "发到你的 cue 账号",
+        "dots": "发到你的 dots"
+      },
+      "toNamed": {
+        "muse": "发到「{{name}}」的 Muse 账号",
+        "cue": "发到「{{name}}」的 cue 账号",
+        "dots": "发到「{{name}}」的 dots"
+      },
+      "addImages": "添加图片",
+      "textOnly": "{{name}} 只能收文字",
+      "imagesOnly": "{{name}} 只收文字和图片，请先去掉其他文件",
+      "newNote": "会在你的 {{name}} 账号里新开一段，在 {{name}} App 里也看得到。",
+      "sending": "正在发给 {{name}}…",
+      "signedOut": "重新登录以后才能发消息",
+      "unreachable": "连上以后才能发消息",
+      "paused": "恢复以后才能发消息"
+    },
+    "away": {
+      "signedOut": "<b>{{name}} 的登录过期了</b> · 重新登录就能接着聊，对话都还在。",
+      "unreachable": "<b>连不上 {{name}}</b> · 正在自动重试。",
+      "synced": "上次同步是 {{time}}。",
+      "retry": "现在重试",
+      "signIn": "重新登录",
+      "title": "重新登录「{{name}}」",
+      "note": "用原来那个 {{name}} 账号登录，对话都还在。",
+      "noteKey": "换一个新的 key，还是原来那个 {{name}} 账号，对话都还在。",
+      "done": "「{{name}}」已重新登录",
+      "paused": "这段时间的消息，恢复以后会补上。"
+    },
+    "status": {
+      "ready": "已连接",
+      "signedOut": "要重新登录",
+      "unreachable": "连不上",
+      "asks": "等你批准"
+    },
+    "panel": {
+      "receive": "接收主动消息",
+      "receiveNote": "它主动找你时，在这里提醒",
+      "open": {
+        "muse": "在 Muse 里打开",
+        "cue": "在 Manus 里打开",
+        "dots": "在 ChatGPT 里打开"
+      },
+      "openNote": {
+        "muse": "权限和记忆在那边改",
+        "cue": "它的设置在那边改",
+        "dots": "要批准的事在那边处理"
+      },
+      "jobs": "交给它的活",
+      "noJobs": "别的 Bot 或会话交给它的活会列在这里。",
+      "from": "{{name}} 交的",
+      "fromSession": "会话交的",
+      "back": "已经交回",
+      "working": "在做",
+      "yesterday": "昨天"
+    },
+    "handoff": {
+      "row": "把活交给 {{name}}"
+    },
+    "settings": {
+      "pages": {
+        "agent": "连接",
+        "lifecycle": "暂停与断开"
+      },
+      "subs": {
+        "role": "名字、代号和颜色，用来分清几个 {{service}} 账号。",
+        "agent": "Kettu 怎么连到你的 {{service}} 账号。",
+        "bots": "别的 Bot 能不能把活交给 {{name}}。",
+        "notifications": "{{name}} 什么时候提醒你。",
+        "computer": "{{name}} 连在哪台电脑上。",
+        "lifecycle": "先停一停，或者把 {{name}} 从 Kettu 拿掉。"
+      },
+      "color": "颜色",
+      "colorNote": "头像的底色，在它出现的地方都一样",
+      "account": "账号",
+      "signedInOn": "在 {{host}} 上登录",
+      "synced": "{{when}}同步过",
+      "sep": "，",
+      "newKey": "换 key",
+      "receiveNote": "{{name}} 主动找你时，在这里提醒你",
+      "via": {
+        "program": "连接程序",
+        "way": "连接方式"
+      },
+      "through": {
+        "cue": "Manus 开放接口",
+        "dots": "Codex 的 ChatGPT 登录"
+      },
+      "throughNote": {
+        "muse": "开源（MIT），运行在 {{host}} 上，随 Kettu 一起更新",
+        "cue": "用你生成的 key，存在 {{host}} 的钥匙串里",
+        "dots": "实验功能，OpenAI 改版后可能用不了"
+      },
+      "there": "在 {{name}} 里管理",
+      "rights": "权限和记忆",
+      "rightsNote": "{{name}} 能访问什么、记得什么，都在 {{name}} 里改",
+      "open": {
+        "muse": "打开 Muse",
+        "cue": "打开 Manus",
+        "dots": "打开 ChatGPT"
+      },
+      "accept": "你在场时，别的 Bot 能交活过来",
+      "acceptNote": {
+        "muse": "交活的内容会发到你的 Muse 账号，结果只回到交活的那个 Bot",
+        "cue": "交活的内容会发到你的 cue 账号，结果只回到交活的那个 Bot",
+        "dots": "交活的内容会发到你的 ChatGPT 账号，结果只回到交活的那个 Bot"
+      },
+      "oneWay": "{{name}} 只回复交给它的活，不会主动找 Kettu 里的 Bot。",
+      "allowed": "不用再问的",
+      "allowedNote": "你点过「以后都可以」的 Bot，交活时不再问你。",
+      "allowedAt": "{{when}} 允许的",
+      "today": "今天 {{time}}",
+      "askAgain": "改回每次问",
+      "notify": {
+        "waiting": "等你时",
+        "done": "来消息时",
+        "failed": "出错时"
+      },
+      "notifyNote": {
+        "waiting": "有事要你批准",
+        "done": "它回复了你，或者主动找你",
+        "failed": "消息没发出去，或者对方出错"
+      },
+      "homeHolds": "登录信息和对话副本只存在这台电脑上",
+      "homeStays": "不能搬到别的电脑。想在另一台上用，就在那台上再连一次。",
+      "paused": "暂停了",
+      "pausedNote": "恢复以后，这段时间里的消息会补上",
+      "pauseNote": "Kettu 不再收发消息，{{name}} 那边照常",
+      "disconnect": "断开连接",
+      "disconnectNote": "从 Kettu 拿掉，{{name}} 里的对话不动",
+      "disconnectOpen": "断开…"
     }
   }
 }

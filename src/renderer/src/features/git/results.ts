@@ -18,6 +18,8 @@ export type OperationName =
   | 'publish'
   | 'switch'
   | 'commit'
+  | 'amend'
+  | 'init'
   | 'discard'
   | 'stash'
   | 'stashApply'
@@ -40,9 +42,13 @@ export type ResultKey =
   | 'result.switched'
   | 'result.committed'
   | 'result.committedDetached'
+  | 'result.amended'
+  | 'result.amendedDetached'
+  | 'result.initialized'
   | 'result.discardedOne'
   | 'result.discarded'
   | 'result.stashed'
+  | 'result.stashedMany'
   | 'result.stashApplied'
   | 'result.stashPopped'
   | 'result.stashDropped'
@@ -74,6 +80,7 @@ export function offersPullRequest(status: GitStatus, hasPr: boolean): boolean {
   return (
     !hasPr &&
     !!status.remote?.github &&
+    status.head.oid !== null &&
     status.head.branch !== null &&
     status.head.branch !== status.defaultBranch
   )
@@ -155,14 +162,26 @@ export function successNote(
         ? note('result.committedDetached', { count }, 'success', null)
         : note('result.committed', { count, branch }, 'success', next)
     }
+    case 'amend': {
+      const next = after.push?.kind === 'remote' || after.push?.kind === 'noRemote' ? 'push' : null
+      const count = request.paths.length
+      return after.head.branch === null
+        ? note('result.amendedDetached', { count }, 'success', null)
+        : note('result.amended', { count, branch }, 'success', next)
+    }
+    case 'init':
+      return note('result.initialized', { name: fileName(after.projectPath) }, 'success')
     case 'discard': {
       const paths = [...new Set(request.entries?.map((entry) => entry.path) ?? request.paths ?? [])]
       return paths.length === 1
         ? note('result.discardedOne', { name: fileName(paths[0]!) }, 'success')
         : note('result.discarded', { count: paths.length }, 'success')
     }
-    case 'stashPush':
+    case 'stashPush': {
+      const count = request.fileCount ?? request.paths?.length ?? 0
+      if (count > 0) return note('result.stashedMany', { count }, 'success')
       return note('result.stashed', {}, 'success')
+    }
     case 'stashApply':
       return note('result.stashApplied', { ref: request.ref }, 'success')
     case 'stashPop':
@@ -181,6 +200,8 @@ export const OPERATION: Record<GitOperationRequest['kind'], OperationName> = {
   publishRepo: 'publish',
   switch: 'switch',
   commit: 'commit',
+  amend: 'amend',
+  init: 'init',
   discard: 'discard',
   stashPush: 'stash',
   stashApply: 'stashApply',

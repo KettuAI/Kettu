@@ -147,9 +147,9 @@ async function readRepositorySummaryDetailed(
   }
   const parsed = parsePorcelainStatus(status.stdout)
   const entries = parsePorcelainEntries(status.stdout)
-  // An unborn branch has a name in git's output but no commit to compare.
+  // Keep the branch name git reports even on an unborn repository (oid === null).
   const unborn = parsed.oid === null
-  const branch = unborn ? null : parsed.branch
+  const branch = parsed.branch
   const configEntries = options.configEntries ?? fetchedConfigEntries
   const remote = configEntries ? pickRemote(configEntries, branch) : null
   let upstreamName: string | null =
@@ -184,6 +184,7 @@ async function readRepositorySummaryDetailed(
       github: remote ? parseGithubRemote(remote.url) : null,
       gitlab: remote ? parseGitlabRemote(remote.url, gitlabOptions) : null,
       ...(unborn ? { unborn: true as const } : {}),
+      ...(parsed.detached && parsed.oid !== null ? { detachedAt: parsed.oid } : {}),
     },
     statusDurationMs,
     statusTimedOut,

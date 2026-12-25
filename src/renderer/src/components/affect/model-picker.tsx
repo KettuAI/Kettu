@@ -84,10 +84,10 @@ export type PickerModel = {
   note?: ReactNode;
   /** Kettu: 悬停或聚焦该模型行时底部展示的自定义说明 */
   caption?: string;
-  /** Kettu: footer caption override while hovering or selecting this row in More models */
-  flyCaption?: string;
-  /** Kettu: quiet trailing disambiguator shown on More models rows that share a display name */
+  /** Kettu: quiet words at the end of its row in More models, such as the upstream */
   flyDetail?: string;
+  /** Kettu: colors `flyDetail` when it says why the model cannot be used */
+  flyTone?: "bad" | "gone";
   /** Kettu: the name its row shows; the trigger and the row's tooltip keep `name` */
   short?: string;
   /** Kettu: subtle secondary badge after the model name, e.g. "Current" for an unpinned active row */
@@ -1593,7 +1593,7 @@ export function ModelPicker({
   };
   useEffect(() => () => window.clearTimeout(flyTimer.current), []);
   const flyWidths = useFlyWidths(flyRef, flyListRef, flyOpen, `${cardKey ?? ""}\n${remainingMore.map((m) => m.id).join("\n")}`);
-  const [flyFit, setFlyFit] = useState<{ width: number; rated: boolean } | null>(null);
+  const [flyWidth, setFlyWidth] = useState<number>();
   // Beside the menu on the side with room, aligned with the More models row, allowed to rise above
   // a compact menu, clamped within the viewport/clipping container, and capped via --ui-mdpc-fly-room
   useLayoutEffect(() => {
@@ -1609,9 +1609,9 @@ export function ModelPicker({
       const minWidth = flyWidths?.minWidth ?? fly.offsetWidth;
       const placed = flySideFor(box.left, box.right, start, end, minWidth);
       const sideRoom = placed === "right" ? end - 12 - (box.right + 6) : box.left - 6 - (start + 12);
-      const fit = flyWidths ? computeFlyoutWidth({ ...flyWidths, room: sideRoom, span: end - start - 24 }) : null;
-      const width = fit?.width ?? fly.offsetWidth;
-      setFlyFit((prev) => (prev?.width === fit?.width && prev?.rated === fit?.rated ? prev : fit));
+      const fit = flyWidths ? computeFlyoutWidth({ ...flyWidths, room: sideRoom, span: end - start - 24 }) : undefined;
+      const width = fit ?? fly.offsetWidth;
+      setFlyWidth(fit);
       const nextNudge =
         placed === "right"
           ? Math.min(0, end - 12 - (box.right + 6 + width))
@@ -1674,7 +1674,7 @@ export function ModelPicker({
       window.removeEventListener("resize", schedulePosition);
       pop?.removeEventListener("transitionend", onPopTransitionEnd);
     };
-  }, [flyOpen, query, promoted, shownMore.length, moreNote, cardKey, room, lift, shift, placedSide, anchorPos, flyWidths, flyFit]);
+  }, [flyOpen, query, promoted, shownMore.length, moreNote, cardKey, room, lift, shift, placedSide, anchorPos, flyWidths, flyWidth]);
   // Kettu: glide one shared fill layer behind the hovered/keyboard-active row in More models
   useLayoutEffect(() => {
     const fill = flyFillRef.current;
@@ -1696,7 +1696,7 @@ export function ModelPicker({
     fill.style.height = `${row.offsetHeight}px`;
     fill.style.opacity = "1";
     flyFillShownRef.current = true;
-  }, [flyOpen, flyPointing, safeFlyActive, query, shownMore.length, flyFit]);
+  }, [flyOpen, flyPointing, safeFlyActive, query, shownMore.length, flyWidth]);
   const onFlyKey = (e: KeyboardEvent) => {
     const n = shownMore.length;
     if (e.key === "Escape") {
@@ -1925,7 +1925,7 @@ export function ModelPicker({
     spoken = idleCaption;
   } else if (!hasStats) {
     const plain = flyRow
-      ? (flyRow.flyCaption ?? flyRow.caption ?? flyRow.description ?? flyRow.name)
+      ? (flyRow.caption ?? flyRow.description ?? flyRow.name)
       : (activeRow?.caption ?? activeRow?.description ?? activeRow?.name ?? "");
     caption = plain;
     captionKey = flyRow ? `fly-${flyRow.id}` : `plain-${activeRow?.id}`;
@@ -2449,11 +2449,10 @@ export function ModelPicker({
             className="ui-mdpc__fly"
             data-overlay-layer=""
             data-side={flySide}
-            data-rated={flyFit?.rated ? "" : undefined}
             style={
               {
                 top: flyTop,
-                width: flyFit?.width,
+                width: flyWidth,
                 translate: flyNudge ? `${flyNudge}px 0` : undefined,
                 ...(flyRoom !== null ? { "--ui-mdpc-fly-room": `${flyRoom}px` } : {}),
               } as CSSProperties
@@ -2479,11 +2478,6 @@ export function ModelPicker({
               }}
               onKeyDown={onFlyKey}
             />
-            {flyFit?.rated && (
-              <div className="ui-mdpc__fly-cols" aria-hidden="true">
-                <StrengthColumns labels={labels} />
-              </div>
-            )}
             <div
               ref={flyListRef}
               id={`${uid}-more`}
@@ -2497,10 +2491,7 @@ export function ModelPicker({
               {shownMore.length === 0 &&
                 (q && moreEmpty ? moreEmpty(query.trim()) : <div className="ui-mdpc__empty">{labels.noMatch}</div>)}
               {shownMore.map((m, i) => {
-                const rowDetail = m.flyCaption ?? m.caption ?? m.description;
-                const rowInfo = rowDetail && rowDetail !== m.name ? rowDetail : m.flyDetail;
-                const rowTitle = rowInfo ? `${m.name} · ${rowInfo}` : m.name;
-                const rowAriaLabel = `${rowInfo ? `${m.name}, ${rowInfo}` : m.name}${strengthsText(m, labels)}`;
+                const told = [m.name, m.group, m.flyDetail].filter(Boolean);
                 return (
                   <Fragment key={m.id}>
                     {m.group && m.group !== shownMore[i - 1]?.group && (
@@ -2517,8 +2508,8 @@ export function ModelPicker({
                       role="option"
                       aria-selected={m.id === chosen?.id}
                       aria-disabled={m.disabled || undefined}
-                      aria-label={rowAriaLabel}
-                      title={rowTitle}
+                      aria-label={told.join(", ")}
+                      title={told.join(" · ")}
                       className="ui-mdpc__fly-row kmp-fly-row"
                       data-fly-index={i}
                       data-disabled={m.disabled ? "true" : undefined}
@@ -2531,20 +2522,17 @@ export function ModelPicker({
                       onClick={() => pickModel(m)}
                       onDoubleClick={onDoublePick ? () => pickModel(m, true) : undefined}
                     >
-                      <span className="ui-mdpc__fly-main">
-                        <Glyph model={m} />
-                        <span className="ui-mdpc__title-name" dir="auto">
-                          {m.name}
-                        </span>
-                        {m.mark && <span className="kmp-new">{m.mark}</span>}
-                        {m.flyDetail && (
-                          <span className="ui-mdpc__fly-detail" data-tone={m.tone} dir="auto">
-                            {m.flyDetail}
-                          </span>
-                        )}
-                        {m.id === chosen?.id && <CheckIcon />}
+                      <Glyph model={m} />
+                      <span className="ui-mdpc__title-name" dir="auto">
+                        {m.name}
                       </span>
-                      {isRated(m) && <StrengthBars model={m} />}
+                      {m.mark && <span className="kmp-new">{m.mark}</span>}
+                      {m.flyDetail && (
+                        <span className="ui-mdpc__fly-detail" data-tone={m.flyTone} dir="auto">
+                          {m.flyDetail}
+                        </span>
+                      )}
+                      {m.id === chosen?.id && <CheckIcon />}
                     </div>
                   </Fragment>
                 );
@@ -2671,7 +2659,7 @@ const css = /* css */ `
 .ui-mdpc__meter { display: grid; grid-template-columns: repeat(5, 1fr); gap: 2px; height: 4px; }
 .ui-mdpc__seg { border-radius: 1px; background: var(--ui-mdpc-bar-off); transition: background-color 180ms ease, transform 260ms var(--ui-mdpc-ease); }
 .ui-mdpc__seg[data-on] { background: var(--ui-mdpc-bar); }
-.ui-mdpc__option[data-lit] .ui-mdpc__seg[data-on], .ui-mdpc__fly-row[data-active] .ui-mdpc__seg[data-on] { background: var(--ui-mdpc-accent); transition-delay: calc(var(--c) * 70ms + var(--s) * 45ms); animation: ui-mdpc-fill 360ms var(--ui-mdpc-ease) both; animation-delay: calc(var(--c) * 70ms + var(--s) * 45ms); }
+.ui-mdpc__option[data-lit] .ui-mdpc__seg[data-on] { background: var(--ui-mdpc-accent); transition-delay: calc(var(--c) * 70ms + var(--s) * 45ms); animation: ui-mdpc-fill 360ms var(--ui-mdpc-ease) both; animation-delay: calc(var(--c) * 70ms + var(--s) * 45ms); }
 .ui-mdpc__varies { flex: none; width: calc(136px * var(--ui-scale)); font-size: calc(12px * var(--ui-scale)); line-height: calc(16px * var(--ui-scale)); color: var(--ui-mdpc-muted); text-align: center; }
 
 /* ----- Switches and effort ----- */
@@ -2819,19 +2807,13 @@ ${MODEL_PICKER_SWAP_REDUCED_MOTION_CSS}
 .ui-mdpc__more-btn[data-open] { background: var(--ui-mdpc-fill); color: var(--ui-mdpc-ink); }
 .ui-mdpc__more-btn[data-side="left"] .ui-mdpc__chevron, .ui-mdpc[data-open] .ui-mdpc__more-btn[data-side="left"] .ui-mdpc__chevron { transform: rotate(90deg); }
 /* More models: a second card beside the menu */
-.ui-mdpc__fly { position: absolute; z-index: 1; left: calc(100% + 6px); min-width: calc(260px * var(--ui-scale)); padding: 4px; border-radius: 10px; background: var(--ui-mdpc-card); box-shadow: var(--ui-mdpc-shadow-pop); animation: ui-mdpc-fly-in 200ms var(--ui-mdpc-ease) both; }
+.ui-mdpc__fly { position: absolute; z-index: 1; left: calc(100% + 6px); min-width: calc(300px * var(--ui-scale)); padding: 4px; border-radius: 10px; background: var(--ui-mdpc-card); box-shadow: var(--ui-mdpc-shadow-pop); animation: ui-mdpc-fly-in 200ms var(--ui-mdpc-ease) both; }
 .ui-mdpc__fly[data-side="left"] { left: auto; right: calc(100% + 6px); animation-name: ui-mdpc-fly-in-left; }
 .ui-mdpc__fly-list { display: grid; max-height: min(240px * var(--ui-scale), var(--ui-mdpc-fly-room, 240px)); margin-top: 4px; overflow-y: auto; overscroll-behavior: contain; }
-/* The bars of a row whose name needs their room wrap below it, out of sight */
-.ui-mdpc__fly-row { display: flex; flex-wrap: wrap; align-items: center; column-gap: 10px; height: calc(32px * var(--ui-scale)); overflow: hidden; padding: 0 8px; border-radius: 6px; font-weight: 500; color: var(--ui-mdpc-strong); cursor: pointer; }
+.ui-mdpc__fly-row { display: flex; align-items: center; gap: 10px; height: calc(32px * var(--ui-scale)); padding: 0 8px; border-radius: 6px; font-weight: 500; color: var(--ui-mdpc-strong); cursor: pointer; }
 .ui-mdpc__fly-row[data-active] { background: var(--ui-mdpc-fill); }
-.ui-mdpc__fly-main { display: flex; flex: 1 1 auto; align-items: center; gap: 10px; min-width: 0; height: 100%; }
-.ui-mdpc__fly:not([data-rated]) .ui-mdpc__bars { display: none; }
-/* One gutter for both, so the headings stay over the bars whether or not the list scrolls */
-.ui-mdpc__fly-cols, .ui-mdpc__fly[data-rated] .ui-mdpc__fly-list { --scrollbar-gutter-size: var(--scrollbar-size-tight); scrollbar-gutter: stable; }
-.ui-mdpc__fly-cols { display: flex; justify-content: flex-end; overflow: hidden; padding: 6px 8px 0; font-size: calc(11px * var(--ui-scale)); line-height: calc(16px * var(--ui-scale)); color: var(--ui-mdpc-muted); }
-.ui-mdpc__fly-row .ui-mdpc__title-name { flex: 1; }
-.ui-mdpc__fly-detail { flex: 0 1 auto; min-width: 0; max-width: 45%; overflow: hidden; font-size: calc(12px * var(--ui-scale)); font-weight: 400; line-height: calc(16px * var(--ui-scale)); color: var(--ui-mdpc-muted); white-space: nowrap; text-overflow: ellipsis; }
+.ui-mdpc__fly-row .ui-mdpc__title-name { flex: 1 1 auto; }
+.ui-mdpc__fly-detail { flex: 0 1 auto; min-width: 0; overflow: hidden; font-size: calc(12px * var(--ui-scale)); font-weight: 400; line-height: calc(16px * var(--ui-scale)); color: var(--ui-mdpc-muted); white-space: nowrap; text-overflow: ellipsis; }
 .ui-mdpc__fly-note { margin: 4px -4px -4px; padding: 6px 12px 8px; border-top: 0.5px solid var(--ui-mdpc-line); font-size: calc(12px * var(--ui-scale)); line-height: calc(16px * var(--ui-scale)); color: var(--ui-mdpc-muted); }
 @keyframes ui-mdpc-fly-in { from { opacity: 0; transform: translateX(-4px) scale(0.98); } }
 @keyframes ui-mdpc-fly-in-left { from { opacity: 0; transform: translateX(4px) scale(0.98); } }

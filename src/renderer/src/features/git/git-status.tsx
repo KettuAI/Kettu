@@ -5,42 +5,68 @@ import type { Popover as PopoverPrimitive } from '@base-ui/react/popover'
 import type { TFunction } from 'i18next'
 import {
   Alert02Icon,
-  CloudUploadIcon,
+  CancelCircleIcon,
+  CheckmarkCircle02Icon,
+  FolderLinksIcon,
   GitBranchIcon,
   GitCommitIcon,
 } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
-import type { GitStatus } from '@shared/git'
+import { pullRequestNumberPrefix, type GitStatus, type PullRequest } from '@shared/git'
+import { resolveCommitListSummary } from '@shared/git-counts'
 import { Popover, PopoverContent, PopoverTrigger } from '@renderer/components/ui/popover'
 import { Spinner } from '@renderer/components/ui/spinner'
 import { Tooltip, TooltipContent, TooltipTrigger } from '@renderer/components/ui/tooltip'
+import { hostOfPath, hostPath } from '@renderer/lib/host-paths'
 import { formatShortcut } from '@renderer/lib/platform'
 import { cn } from '@renderer/lib/utils'
 import { Glyph } from '@renderer/features/shell/glyph'
 import { LinkSessionContext } from '@renderer/features/session/open-link'
 import { emitAppEvent } from '@renderer/app/events'
-import { refreshGitProject, useGitStore } from '@renderer/stores/git'
-import { BranchSwitcher } from './branch-switcher'
+import {
+  gitToolsOf,
+  openGitDialog,
+  refreshGitProject,
+  useGitStore,
+  type GitOperationKind,
+} from '@renderer/stores/git'
+import { findProjectForRepoPath } from '@renderer/stores/project-repos'
+import { useProjectsStore } from '@renderer/stores/projects'
+import { useSessionsStore } from '@renderer/stores/sessions'
+import { BranchSwitcherPopover } from './switcher'
 import { useDialogReturn } from './dialog-focus'
 import { openGitPane, type OpenGitPane } from './pane/open-pane'
-import { branchName, followPointer, popoverKeys } from './popover-keys'
+import { LineCounts } from './parts/counts'
+import { branchName, isLinkedWorktree, popoverKeys } from './popover-keys'
+import { PUSHING } from './sync'
 
 const BranchPopover = lazySoon(() =>
   import('./branch-popover').then((module) => ({ default: module.BranchPopover })),
 )
 
-/** Middle truncation keeps both ends of a branch name, where the meaning usually is. */
-function middleTruncate(text: string, max: number): string {
-  if (text.length <= max) return text
-  const keep = max - 1
-  const head = Math.ceil(keep / 2)
-  return `${text.slice(0, head)}…${text.slice(text.length - (keep - head))}`
-}
-
 /**
  * The project's branch and its state on the composer's tray; it opens the branch's popover (sync,
- * changes, commits and the pull request), and Option-click opens the branch switcher.
+ * changes, commits and the pull request), and Option-click opens the branch switcher. Outside a
+ * repository, it offers initializing Git in the project's folder.
  */
+/** The branch where nothing can be handed to an agent: shown, without the popover. */
+export function BranchTrayTag({ projectPath }: { projectPath: string }) {
+  const { t } = useTranslation('git')
+  const status = useGitStore((s) => s.status[projectPath])
+  const pr = useGitStore((s) => s.currentPr[projectPath] ?? null)
+  if (!status?.repo) return null
+  return (
+    <span
+      className="ui-as-tray-link kettu-branch"
+      data-static=""
+      role="img"
+      aria-label={branchLabel(status, t)}
+    >
+      <BranchSummary status={status} pr={pr} />
+    </span>
+  )
+}
+
 export function BranchTrayLink({
   projectPath,
   sessionId,
@@ -52,21 +78,53 @@ export function BranchTrayLink({
   const { t } = useTranslation('git')
   const status = useGitStore((s) => s.status[projectPath])
   const pr = useGitStore((s) => s.currentPr[projectPath] ?? null)
-  const [open, setOpen] = useState<'branch' | 'switch' | null>(null)
+  const running = useGitStore((s) => s.running[projectPath]?.kind ?? null)
+  const gitFound = useGitStore((s) => gitToolsOf(s, hostOfPath(projectPath))?.git.found ?? true)
+  const scratch = useSessionsStore((s) => s.byId[sessionId]?.scratch ?? false)
+  const hasSubRepos = useProjectsStore((s) => {
+    const project = findProjectForRepoPath(s.projects, projectPath)
+    return !!project?.repositories?.some((repo) => repo.git && !repo.missing)
+  })
+  const [open, setOpen] = useState<'branch' | 'switch' | 'create' | null>(null)
   const popup = useRef<HTMLDivElement>(null)
   const trigger = useRef<HTMLButtonElement>(null)
   useDialogReturn(projectPath, trigger)
-  // A commit's card is a popup outside the popover's own, which the same Escape would close too.
-  const cardEscape = useRef<Event | null>(null)
   // After a hand-off the focus belongs to the composer, not to the chip the popover opened from.
   const handedOff = useRef(false)
-  if (!status?.repo) return null
+
+  if (!status) return null
+
+  if (!status.repo) {
+    if (scratch || status.stale || !gitFound || hasSubRepos) return null
+    const initializing = running === 'init'
+    return (
+      <Tooltip>
+        <TooltipTrigger
+          render={
+            <button
+              ref={trigger}
+              type="button"
+              disabled={initializing}
+              aria-busy={initializing || undefined}
+              className="ui-as-tray-link kettu-branch kettu-branch--init"
+              aria-label={t('status.initGit')}
+              onClick={() => openGitDialog(projectPath, { kind: 'init' })}
+            />
+          }
+        >
+          {initializing ? (
+            <Spinner aria-hidden className="size-3.5 shrink-0" />
+          ) : (
+            <Glyph icon={GitBranchIcon} size={14} className="shrink-0" />
+          )}
+          <span className="kettu-branch__name">{t('status.initGit')}</span>
+        </TooltipTrigger>
+        <TooltipContent>{t('status.initGitHint')}</TooltipContent>
+      </Tooltip>
+    )
+  }
 
   const onOpenChange = (next: boolean, details: PopoverPrimitive.Root.ChangeEventDetails): void => {
-    if (!next && details.reason === 'escape-key' && details.event === cardEscape.current) {
-      details.cancel()
-      return
-    }
     // Option-click switches branches instead.
     if (next && details.event instanceof MouseEvent && details.event.altKey) {
       details.cancel()
@@ -100,6 +158,8 @@ export function BranchTrayLink({
     }
   }
 
+  const linked = isLinkedWorktree(status)
+
   return (
     <>
       <Popover open={open === 'branch'} onOpenChange={onOpenChange}>
@@ -109,16 +169,25 @@ export function BranchTrayLink({
               <PopoverTrigger
                 ref={trigger}
                 className="ui-as-tray-link kettu-branch"
+                data-git-branch-chip={status.projectPath}
                 aria-label={branchLabel(status, t)}
                 aria-keyshortcuts="Alt+Enter"
-                data-switching={open === 'switch' || undefined}
+                data-switching={open === 'switch' || open === 'create' || undefined}
                 onKeyDown={onChipKeys}
               />
             }
           >
-            <BranchSummary status={status} />
+            <BranchSummary status={status} pr={pr} />
           </TooltipTrigger>
-          <TooltipContent>{t('status.chipHint', { alt: formatShortcut('Alt') })}</TooltipContent>
+          <TooltipContent>
+            {linked && status.repo && (
+              <>
+                <span className="font-mono text-code-sm">{hostPath(status.repo.root)}</span>
+                <br />
+              </>
+            )}
+            {t('status.chipHint', { alt: formatShortcut('Alt') })}
+          </TooltipContent>
         </Tooltip>
         <PopoverContent
           ref={popup}
@@ -132,18 +201,8 @@ export function BranchTrayLink({
               ? popup.current
               : (popup.current?.querySelector<HTMLElement>('[data-git-row]') ?? true)
           }
-          onKeyDown={(event) => {
-            // The card closes on Escape from its own row; from another row it is told apart here.
-            if (
-              event.key === 'Escape' &&
-              document.querySelector('[data-slot=hover-card-content][data-open]')
-            ) {
-              cardEscape.current = event.nativeEvent
-            }
-            popoverKeys(event, branchName(status))
-          }}
-          onPointerMove={followPointer}
-          className="kettu-pop kettu-branch-pop max-h-[min(47rem*var(--ui-scale),var(--available-height))] w-99 overflow-hidden"
+          onKeyDown={(event) => popoverKeys(event, branchName(status))}
+          className="kettu-pop kettu-branch-pop max-h-[min(47rem*var(--ui-scale),var(--available-height))] overflow-hidden"
         >
           <LinkSessionContext value={sessionId}>
             <PartBoundary>
@@ -151,7 +210,14 @@ export function BranchTrayLink({
                 status={status}
                 pr={pr}
                 onClose={() => setOpen(null)}
-                onSwitch={() => setOpen('switch')}
+                onSwitch={() => {
+                  handedOff.current = true
+                  setOpen('switch')
+                }}
+                onCreateBranch={() => {
+                  handedOff.current = true
+                  setOpen('create')
+                }}
                 onHandOff={handOff}
                 onOpenPane={openPane}
               />
@@ -159,10 +225,13 @@ export function BranchTrayLink({
           </LinkSessionContext>
         </PopoverContent>
       </Popover>
-      <BranchSwitcher
+      <BranchSwitcherPopover
         status={status}
-        open={open === 'switch'}
+        open={open === 'switch' || open === 'create'}
+        initialMode={open === 'create' ? { kind: 'create' } : undefined}
         anchor={trigger}
+        side="top"
+        sideOffset={8}
         onOpenChange={(next) => setOpen(next ? 'switch' : null)}
       />
     </>
@@ -170,11 +239,9 @@ export function BranchTrayLink({
 }
 
 function branchLabel(status: GitStatus, t: TFunction<'git'>): string {
-  if (status.head.detached) {
-    return t('status.detachedAt', { ref: status.head.oid?.slice(0, 7) ?? 'HEAD' })
-  }
+  if (status.head.detached && !status.operation?.branch) return branchName(status)
   if (!status.head.oid && !status.head.branch) return t('popover.unborn')
-  return t('status.branch', { name: status.head.branch ?? '' })
+  return t('status.branch', { name: branchName(status) })
 }
 
 const RUNNING_KEY = {
@@ -185,94 +252,133 @@ const RUNNING_KEY = {
   publishRepo: 'status.running.publish',
   switch: 'status.running.switch',
   commit: 'status.running.commit',
+  amend: 'status.running.amend',
+  init: 'status.running.init',
   discard: 'status.running.discard',
   stashPush: 'status.running.stashPush',
   stashApply: 'status.running.stashApply',
   stashPop: 'status.running.stashPop',
   stashDrop: 'status.running.stashDrop',
-} as const
+  createTag: 'status.running.createTag',
+  cherryPick: 'status.running.cherryPick',
+  revert: 'status.running.revert',
+  continueOperation: 'status.running.continueOperation',
+  abortOperation: 'status.running.abortOperation',
+} as const satisfies Record<GitOperationKind, string>
 
-/** Each count enters when it changes, so a new commit or a pushed one is noticed. */
-const ENTER =
-  'animate-in animation-duration-(--duration-base) fade-in slide-in-from-bottom-1 motion-reduce:animate-none'
-
-function BranchSummary({ status }: { status: GitStatus }) {
+function BranchSummary({ status, pr }: { status: GitStatus; pr: PullRequest | null }) {
   const { t } = useTranslation('git')
   const running = useGitStore((s) => s.running[status.projectPath]?.kind ?? null)
+  const checkingPush = useGitStore((s) => !!s.checkingPush[status.projectPath])
   const { head, upstream, changes, operation } = status
-  const unborn = !head.oid
+  const detached = head.detached && !operation?.branch
+  const linked = isLinkedWorktree(status)
+  const conflicted = changes.conflicted > 0
+  const name = branchName(status)
+
+  const icon = conflicted
+    ? Alert02Icon
+    : detached
+      ? GitCommitIcon
+      : linked
+        ? FolderLinksIcon
+        : GitBranchIcon
+
+  const { unpushedCount } = resolveCommitListSummary(status)
+  const ahead = upstream ? upstream.ahead : unpushedCount
+  const behind = upstream?.behind ?? 0
+  const busyKind: GitOperationKind | null =
+    running && running !== 'fetch' ? running : checkingPush ? 'push' : null
+  const pushing = busyKind !== null && (PUSHING.has(busyKind) || busyKind === 'pull')
+  const busy = busyKind !== null
+  const arrowParts = [ahead > 0 && `↑${ahead}`, behind > 0 && `↓${behind}`].filter(
+    Boolean,
+  ) as string[]
+  const arrowText = arrowParts.join(' ')
+  const arrowLabel = [
+    ahead > 0 && t('status.ahead', { count: ahead }),
+    behind > 0 && t('status.behind', { count: behind }),
+  ]
+    .filter(Boolean)
+    .join(', ')
+
+  const openPr = pr && (pr.state === 'open' || pr.state === 'draft') ? pr : null
+
   return (
     <>
-      <Glyph icon={head.detached ? GitCommitIcon : GitBranchIcon} size={13} />
-      {unborn && !head.detached && !head.branch ? (
-        <span className="kettu-branch__name" data-unborn="">
-          {t('popover.unborn')}
-        </span>
-      ) : (
-        <>
-          {/* The name truncates first. */}
-          <span className="kettu-branch__name" title={head.branch ?? undefined}>
-            {head.detached
-              ? (head.oid?.slice(0, 7) ?? 'HEAD')
-              : middleTruncate(head.branch ?? 'HEAD', 28)}
-          </span>
-          {unborn && !head.detached && (
-            <span className="kettu-branch__dim">{t('status.noCommits')}</span>
-          )}
-        </>
-      )}
-      {/* A write takes the place of the counts, so the popover can close while it runs. */}
-      {running && running !== 'fetch' ? (
-        <span role="status" aria-label={t(RUNNING_KEY[running])} className="inline-flex shrink-0">
-          <Spinner aria-hidden className="size-3" />
-        </span>
-      ) : (
-        <>
-          {!upstream && !head.detached && !unborn && (
-            <span className="kettu-branch__dim">
-              <Glyph icon={CloudUploadIcon} size={13} />
-              <span className="sr-only">{t('status.notPublished')}</span>
-            </span>
-          )}
-          {upstream && upstream.ahead > 0 && (
-            <span
-              key={`a${upstream.ahead}`}
-              aria-label={t('status.ahead', { count: upstream.ahead })}
-              className={cn('kettu-branch__dim', ENTER)}
-            >
-              ↑{upstream.ahead}
-            </span>
-          )}
-          {upstream && upstream.behind > 0 && (
-            <span
-              key={`b${upstream.behind}`}
-              aria-label={t('status.behind', { count: upstream.behind })}
-              className={cn('kettu-branch__dim', ENTER)}
-            >
-              ↓{upstream.behind}
-            </span>
-          )}
-        </>
-      )}
-      {operation && (
-        <span className="kettu-branch__dim">
-          {t(OPERATION_KEY[operation.kind])}
-          {operation.step && ` ${operation.step[0]}/${operation.step[1]}`}
-        </span>
-      )}
-      {changes.conflicted > 0 && (
+      <Glyph icon={icon} size={14} className={cn('shrink-0', conflicted && 'text-danger')} />
+      <span className={cn('kettu-branch__name', detached && 'font-mono text-code-sm')} title={name}>
+        {name}
+      </span>
+      {conflicted ? (
         <span className="kettu-branch__danger">
-          <Glyph icon={Alert02Icon} size={13} />
-          {changes.conflicted}
+          {t('status.conflicts', { count: changes.conflicted })}
         </span>
+      ) : (
+        <>
+          <LineCounts
+            insertions={changes.insertions}
+            deletions={changes.deletions}
+            className="kettu-branch__lines"
+          />
+          {(arrowText !== '' || busy) && (
+            <span
+              className="kettu-branch__arrows"
+              role={busy ? 'status' : undefined}
+              aria-label={busy ? t(RUNNING_KEY[busyKind]) : arrowLabel || undefined}
+            >
+              {arrowText !== '' && (
+                <span className={cn('col-start-1 row-start-1', busy && 'invisible')}>
+                  {arrowText}
+                </span>
+              )}
+              {busy && (
+                <span className="col-start-1 row-start-1 grid place-items-center">
+                  <Spinner aria-hidden className={cn('size-3', !pushing && 'text-tertiary')} />
+                </span>
+              )}
+            </span>
+          )}
+          {openPr && <ChipPr pr={openPr} />}
+        </>
       )}
     </>
   )
 }
 
-const OPERATION_KEY = {
-  merge: 'status.operation.merge',
-  rebase: 'status.operation.rebase',
-  'cherry-pick': 'status.operation.cherryPick',
-  revert: 'status.operation.revert',
-} as const
+function ChipPr({ pr }: { pr: PullRequest }) {
+  const { t } = useTranslation('git')
+  const prefix = pullRequestNumberPrefix(pr)
+  const checks = pr.checks.state
+  return (
+    <span className="kettu-branch__pr">
+      <span>
+        {prefix}
+        {pr.number}
+      </span>
+      {checks === 'passing' && (
+        <Glyph
+          icon={CheckmarkCircle02Icon}
+          size={13}
+          aria-label={t('pr.checks.passing')}
+          className="shrink-0 text-success"
+        />
+      )}
+      {checks === 'failing' && (
+        <Glyph
+          icon={CancelCircleIcon}
+          size={13}
+          aria-label={t('pr.checks.failing')}
+          className="shrink-0 text-danger"
+        />
+      )}
+      {checks === 'pending' && (
+        <Spinner
+          role="img"
+          aria-label={t('pr.checks.pending')}
+          className="size-3.25 shrink-0 text-warning"
+        />
+      )}
+    </span>
+  )
+}

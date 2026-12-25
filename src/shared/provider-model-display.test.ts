@@ -7,7 +7,7 @@ import {
   modelIdNamespace,
   resolveFloatingTooltipPosition,
   resolveModelDisambiguators,
-  resolveModelSources,
+  resolveModelOrigins,
 } from './provider-model-display'
 
 describe('provider-model-display', () => {
@@ -354,73 +354,82 @@ describe('provider-model-display', () => {
     })
   })
 
-  describe('resolveModelSources', () => {
+  describe('resolveModelOrigins', () => {
     const row = (
       sourceName: string,
       modelId: string,
       displayName: string,
       sourceId = sourceName,
+      sourceHint?: string,
     ) => ({
       key: `${sourceId}:${modelId}`,
       displayName,
       modelId,
       sourceId,
       sourceName,
+      ...(sourceHint ? { sourceHint } : {}),
     })
+    const read = (items: ReturnType<typeof row>[]): string[] =>
+      [...resolveModelOrigins(items).values()].map(({ source, upstream }) =>
+        [source, upstream].filter(Boolean).join(' · '),
+      )
 
-    it('names the upstream of every prefixed model of a gateway with several (#10058)', () => {
+    it('names the source and the upstream of every model of a gateway with several (#11168)', () => {
       const items = [
-        row('Magpie', 'qoder/gmodel_latest', 'GLM-5.4'),
-        row('Magpie', 'codex/gpt-6.3-astra', 'GPT-6.3 Astra'),
-        row('Magpie', 'qoder/minimax-m4', 'MiniMax-M4'),
-        row('Magpie', 'wb/minimax-m4', 'MiniMax-M4'),
+        row('Magpie', 'opencode/deepseek-v4.1-flash', 'DeepSeek V4.1 Flash'),
+        row('Magpie', 'workbuddy/deepseek-v4.1-flash', 'DeepSeek V4.1 Flash'),
+        row('Magpie', 'workbuddy/minimax-m4', 'MiniMax-M4'),
         row('Magpie', 'auto', 'Auto'),
+        row('DeepSeek', 'deepseek-v4.1-flash', 'DeepSeek V4.1 Flash'),
       ]
-      expect([...resolveModelSources(items).values()]).toEqual([
-        'qoder',
-        'codex',
-        'qoder',
-        'wb',
+      expect(read(items)).toEqual([
+        'Magpie · opencode',
+        'Magpie · workbuddy',
+        'Magpie · workbuddy',
         'Magpie',
+        'DeepSeek',
       ])
-      // The other model of the name is turned off.
-      const left = resolveModelSources(items.filter((item) => item.modelId !== 'wb/minimax-m4'))
-      expect(left.get('Magpie:qoder/minimax-m4')).toBe('qoder')
+      // A model reads the same whichever others are listed.
+      expect(read(items.slice(2))).toEqual(['Magpie · workbuddy', 'Magpie', 'DeepSeek'])
     })
 
-    it('keeps the name of a source with one upstream', () => {
-      const sources = resolveModelSources([
-        row('Fireworks', 'accounts/fireworks/models/glm-5', 'GLM-5'),
-        row('Fireworks', 'accounts/fireworks/models/kimi-k3', 'Kimi K3'),
-        row('Official', 'claude-opus-5-5', 'Opus 5.5', ''),
+    it('leaves out the upstream of a source with one', () => {
+      expect(
+        read([
+          row('Fireworks', 'accounts/fireworks/models/glm-5', 'GLM-5'),
+          row('Fireworks', 'accounts/fireworks/models/kimi-k3', 'Kimi K3'),
+          row('Claude Ultra', 'claude-opus-5-6', 'Opus 5.6', ''),
+          row('OpenRouter', 'openrouter/anthropic/claude-opus-5.6', 'Opus 5.6'),
+          row('OpenRouter', 'openrouter/z-ai/glm-5', 'GLM-5'),
+        ]),
+      ).toEqual([
+        'Fireworks',
+        'Fireworks',
+        'Claude Ultra',
+        'OpenRouter · anthropic',
+        'OpenRouter · z-ai',
       ])
-      expect([...sources.values()]).toEqual(['Fireworks', 'Fireworks', 'Official'])
     })
 
-    it('names the gateway too when another has the same upstream', () => {
-      const sources = resolveModelSources([
-        row('Magpie', 'codex/a', 'A'),
-        row('Magpie', 'wb/b', 'B'),
-        row('OpenRouter', 'codex/a', 'A'),
-        row('OpenRouter', 'qoder/c', 'C'),
-      ])
-      expect([...sources.values()]).toEqual(['Magpie · codex', 'wb', 'OpenRouter · codex', 'qoder'])
-    })
-
-    it('still tells apart models of one name and one upstream or source', () => {
-      const sources = resolveModelSources([
-        row('Magpie', 'qoder/m4-fast', 'MiniMax-M4'),
-        row('Magpie', 'qoder/m4-pro', 'MiniMax-M4'),
-        row('Magpie', 'wb/m4', 'MiniMax-M4'),
-        row('Proxy', 'glm-5', 'GLM-5', 'p1'),
-        row('Proxy', 'glm-5', 'GLM-5', 'p2'),
-      ])
-      expect([...sources.values()]).toEqual([
-        'qoder/m4-fast',
-        'qoder/m4-pro',
-        'wb',
-        'Proxy · p1',
-        'Proxy · p2',
+    it('tells apart models of one name and one upstream or source', () => {
+      expect(
+        read([
+          row('Magpie', 'qoder/m4-fast', 'MiniMax-M4'),
+          row('Magpie', 'qoder/m4-pro', 'MiniMax-M4'),
+          row('Magpie', 'wb/m4', 'MiniMax-M4'),
+          row('Proxy', 'glm-5', 'GLM-5', 'p1', 'a.example.com'),
+          row('proxy', 'glm-5', 'GLM-5', 'p2', 'b.example.com'),
+          row('Relay', 'glm-5', 'GLM-5', 'r1', 'c.example.com'),
+          row('Relay', 'glm-5', 'GLM-5', 'r2', 'c.example.com'),
+        ]),
+      ).toEqual([
+        'Magpie · qoder/m4-fast',
+        'Magpie · qoder/m4-pro',
+        'Magpie · wb',
+        'Proxy · a.example.com',
+        'proxy · b.example.com',
+        'Relay · r1',
+        'Relay · r2',
       ])
     })
   })

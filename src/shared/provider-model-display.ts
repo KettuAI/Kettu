@@ -291,60 +291,73 @@ export function resolveModelDisambiguators(
   return result
 }
 
+/** Where a model comes from: what it comes in through, and who serves it behind that. */
+export interface ModelOrigin {
+  /** The account, provider or gateway, with its address where another has the same name. */
+  readonly source: string
+  /** The prefix of the model ID as it is, or an empty string when its source has just one. */
+  readonly upstream: string
+}
+
+/** The upstream a model ID names: its prefix, without the source's own name some agents put first. */
+function upstreamOf({ modelId, sourceName }: ModelDisambiguationItem): string {
+  // As in `openrouter/anthropic/<model>`, an ID of an agent signed in to OpenRouter.
+  const own = `${sourceName.trim()}/`.toLowerCase()
+  const bare = modelId.trim()
+  const rest = own !== '/' && bare.toLowerCase().startsWith(own) ? bare.slice(own.length) : bare
+  return modelIdNamespace(rest) ?? ''
+}
+
+/** Each source's label: its name, and its address too when several sources have that name. */
+function sourceLabels(items: readonly ModelDisambiguationItem[]): Map<string, string> {
+  const sources = new Map(items.map((item) => [item.sourceId, item]))
+  const times = (values: string[], value: string): number =>
+    values.filter((one) => one.toLowerCase() === value.toLowerCase()).length
+  const names = [...sources.values()].map((one) => one.sourceName.trim())
+  return new Map(
+    [...sources.values()].map((one) => {
+      const name = one.sourceName.trim()
+      const hint = one.sourceHint?.trim() ?? ''
+      if (!name || times(names, name) < 2) return [one.sourceId, name || hint]
+      const namesakes = [...sources.values()].filter(
+        (other) => other.sourceName.trim().toLowerCase() === name.toLowerCase(),
+      )
+      const hints = namesakes.map((other) => other.sourceHint?.trim() ?? '')
+      const apart = times(hints, hint) < 2 ? hint : one.sourceId
+      return [one.sourceId, apart ? `${name} · ${apart}` : name]
+    }),
+  )
+}
+
 /**
- * Where each model comes from, for a source column that every row fills:
- * - the upstream its id names (`<upstream>/<model>`), when its source offers several upstreams,
- *   as `<source> · <upstream>` when another source has an upstream or a name like it;
- * - otherwise the source's own name.
- * Rows that would still read the same get the words of `resolveModelDisambiguators`.
+ * The origin of every model of a menu, by one rule however the others read: its source, and its
+ * upstream when the source has several. Models of one source, upstream and name take their full ID
+ * as the upstream.
  */
-export function resolveModelSources(
+export function resolveModelOrigins(
   items: readonly ModelDisambiguationItem[],
-): Map<string, string> {
+): Map<string, ModelOrigin> {
+  const labels = sourceLabels(items)
   const upstreams = new Map<string, Set<string>>()
-  const claims = new Map<string, Set<string>>()
-  const claim = (name: string, sourceId: string): void => {
-    if (name) claims.set(name, (claims.get(name) ?? new Set()).add(sourceId))
-  }
-  // An agent's own ids may start with the source itself, as in `openrouter/anthropic/<model>`.
-  const upstreamOf = ({ modelId, sourceName }: ModelDisambiguationItem): string | null => {
-    const own = `${sourceName.trim()}/`
-    const bare = modelId.trim()
-    return modelIdNamespace(
-      own !== '/' && bare.toLowerCase().startsWith(own.toLowerCase())
-        ? bare.slice(own.length)
-        : bare,
-    )
-  }
   for (const item of items) {
-    claim(item.sourceName.trim().toLowerCase(), item.sourceId)
-    const upstream = upstreamOf(item)?.toLowerCase()
-    if (!upstream) continue
-    claim(upstream, item.sourceId)
-    upstreams.set(item.sourceId, (upstreams.get(item.sourceId) ?? new Set()).add(upstream))
+    const known = upstreams.get(item.sourceId) ?? new Set()
+    upstreams.set(item.sourceId, known.add(upstreamOf(item).toLowerCase()))
   }
-
-  const sources = new Map<string, string>()
-  const readings = new Map<string, string[]>()
-  for (const item of items) {
-    const name = item.sourceName.trim()
-    const upstream = upstreamOf(item)
-    const several = (upstreams.get(item.sourceId)?.size ?? 0) > 1
-    const shared = (claims.get(upstream?.toLowerCase() ?? '')?.size ?? 0) > 1
-    const source =
-      !upstream || !several ? name : shared && name ? `${name} · ${upstream}` : upstream
-    if (source) sources.set(item.key, source)
-    const reading = `${item.displayName.trim()}\0${source}`.toLowerCase()
-    readings.set(reading, [...(readings.get(reading) ?? []), item.key])
-  }
-
-  const disambiguators = resolveModelDisambiguators(items)
-  for (const keys of readings.values()) {
-    if (keys.length < 2) continue
-    for (const key of keys) {
-      const words = disambiguators.get(key)
-      if (words) sources.set(key, words)
-    }
-  }
-  return sources
+  const read = items.map((item) => {
+    const upstream = (upstreams.get(item.sourceId)?.size ?? 0) > 1 ? upstreamOf(item) : ''
+    const reading = [item.sourceId, upstream, item.displayName.trim()].join('\0').toLowerCase()
+    return { item, upstream, reading }
+  })
+  const ids = new Map<string, Set<string>>()
+  for (const { item, reading } of read)
+    ids.set(reading, (ids.get(reading) ?? new Set()).add(item.modelId.trim()))
+  return new Map(
+    read.map(({ item, upstream, reading }) => [
+      item.key,
+      {
+        source: labels.get(item.sourceId) ?? '',
+        upstream: (ids.get(reading)?.size ?? 0) > 1 ? item.modelId.trim() : upstream,
+      },
+    ]),
+  )
 }

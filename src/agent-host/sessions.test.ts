@@ -1342,24 +1342,42 @@ describe('archiving a session without its sub-sessions', () => {
     expect(savedProj?.pinnedAt).toBeUndefined()
     expect(savedProj?.pinScope).toBeUndefined()
 
-    // Scratch sessions normalize project pin requests to global pin.
+    // Scratch (No project) user sessions can be pinned inside No project or globally in sidebar.
     reloaded.pin('scratch', true, 'project')
     expect(reloaded.summary('scratch')).toMatchObject({
       pinnedAt: expect.any(Number),
-      pinScope: 'global',
+      pinScope: 'project',
     })
     await reloaded.flush()
-    expect(
-      (await index())?.sessions.find((item) => item.id === 'scratch')?.pinScope,
-    ).toBeUndefined()
+    expect((await index())?.sessions.find((item) => item.id === 'scratch')?.pinScope).toBe(
+      'project',
+    )
 
-    // Archiving a project-pinned session clears both pinnedAt and pinScope.
-    reloaded.pin('proj', true, 'project')
-    await reloaded.archive('proj')
-    expect(reloaded.summary('proj').pinnedAt).toBeNull()
-    expect(reloaded.sessionInfo('proj')).toMatchObject({ archived: true, pinned: false })
-    expect(reloaded.summary('proj').pinScope).toBeUndefined()
+    reloaded.pin('scratch', true, 'sidebar')
+    expect(reloaded.summary('scratch')).toMatchObject({
+      pinnedAt: expect.any(Number),
+      pinScope: 'sidebar',
+    })
     await reloaded.flush()
+    expect((await index())?.sessions.find((item) => item.id === 'scratch')?.pinScope).toBe(
+      'sidebar',
+    )
+
+    // Reloading preserves sidebar pinScope, and archiving clears both pinnedAt and pinScope.
+    const { sessions: reloaded2 } = manager()
+    await reloaded2.load()
+    expect(reloaded2.summary('scratch')).toMatchObject({
+      pinnedAt: expect.any(Number),
+      pinScope: 'sidebar',
+    })
+
+    // Archiving a project-pinned or sidebar-pinned session clears both pinnedAt and pinScope.
+    reloaded2.pin('proj', true, 'sidebar')
+    await reloaded2.archive('proj')
+    expect(reloaded2.summary('proj').pinnedAt).toBeNull()
+    expect(reloaded2.sessionInfo('proj')).toMatchObject({ archived: true, pinned: false })
+    expect(reloaded2.summary('proj').pinScope).toBeUndefined()
+    await reloaded2.flush()
     const archivedProj = (await index())?.sessions.find((item) => item.id === 'proj')
     expect(archivedProj?.pinnedAt).toBeUndefined()
     expect(archivedProj?.pinScope).toBeUndefined()

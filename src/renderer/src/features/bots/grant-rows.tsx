@@ -23,7 +23,7 @@ import {
   type BotGrantLevel,
   type BotHostTarget,
 } from '@shared/bots'
-import { hostReachable } from '@shared/host-reach'
+import { hostReachable, type HostReach } from '@shared/host-reach'
 import type { Platform } from '@shared/platform'
 import type { ManagedSshServer } from '@shared/ssh-vault'
 import { Dropdown, Icon, Popover } from '@renderer/components/affect/app-shell'
@@ -75,6 +75,12 @@ function hostNameOf(
   fallback: string | undefined,
 ): string {
   return hostOf(targets, hostId)?.name ?? fallback ?? ''
+}
+
+/** Why a computer that cannot be reached is not. */
+function awayKey(host: HostReach): 'grants.paused' | 'grants.unanswered' | 'grants.offline' {
+  if (!host.stale) return 'grants.offline'
+  return host.paused ? 'grants.paused' : 'grants.unanswered'
 }
 
 /** Whether `grant` names the same resource as `other`. */
@@ -531,7 +537,7 @@ export function AddGrantRow({
                       ? t('grants.thisComputer')
                       : hostReachable(host)
                         ? platformName(host.platform)
-                        : t(host.stale ? 'grants.unanswered' : 'grants.offline')
+                        : t(awayKey(host))
                   return (
                     <ComboboxGroup key={host.hostId ?? ''} className="flex flex-col">
                       {index > 0 && <ComboboxSeparator />}
@@ -892,7 +898,7 @@ function FolderPicker({
                     ? host.self && home === null && !isWeb
                       ? t('grants.thisComputer')
                       : platformName(host.platform)
-                    : t(host.stale ? 'grants.unanswered' : 'grants.offline'),
+                    : t(awayKey(host)),
                   checked: host.hostId === targetHostId,
                   disabled: !hostReachable(host),
                   onSelect: () => {

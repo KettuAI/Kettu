@@ -497,4 +497,42 @@ describe('GitService stash operations against real git repositories', () => {
     expect(summary25.hiddenLocalCount).toBe(5)
     expect(summary25.recentLimitReached).toBe(true)
   })
+
+  it('stashes only the selected file paths while leaving other tracked and untracked changes untouched', async () => {
+    const fixture = await createRepoFixture()
+    cleanups.push(() => fixture.cleanup())
+
+    const service = createGitService({ env: ENV, log: () => {} }, { exec: fixture.exec })
+    cleanups.push(() => service.dispose())
+
+    await writeFile(path.join(fixture.repo, 'README.md'), 'stash-me\n')
+    await writeFile(path.join(fixture.repo, 'keep.txt'), 'base-keep\n')
+    gitSync(fixture.repo, 'add', 'keep.txt')
+    gitSync(fixture.repo, 'commit', '-q', '-m', 'Add keep.txt')
+
+    await writeFile(path.join(fixture.repo, 'README.md'), 'stash-me-2\n')
+    await writeFile(path.join(fixture.repo, 'keep.txt'), 'still-dirty\n')
+    await writeFile(path.join(fixture.repo, 'u-stash.txt'), 'untracked-stash\n')
+    await writeFile(path.join(fixture.repo, 'u-keep.txt'), 'untracked-keep\n')
+
+    const pushed = await service.stashPush(fixture.repo, {
+      message: 'selected files',
+      includeUntracked: true,
+      paths: ['README.md', 'u-stash.txt'],
+    })
+    expect(pushed.status.repo).not.toBeNull()
+    expect(await readFile(path.join(fixture.repo, 'README.md'), 'utf8')).toBe('init\n')
+    expect(await readFile(path.join(fixture.repo, 'keep.txt'), 'utf8')).toBe('still-dirty\n')
+    expect(await readFile(path.join(fixture.repo, 'u-keep.txt'), 'utf8')).toBe('untracked-keep\n')
+    await expect(readFile(path.join(fixture.repo, 'u-stash.txt'), 'utf8')).rejects.toThrow()
+
+    const list = await service.stashes(fixture.repo)
+    expect(list).toHaveLength(1)
+    expect(list[0]!.message).toBe('selected files')
+
+    // Path traversal outside the repository is refused before invoking git.
+    await expect(service.stashPush(fixture.repo, { paths: ['../outside.txt'] })).rejects.toThrow(
+      /Not a repository path/i,
+    )
+  })
 })

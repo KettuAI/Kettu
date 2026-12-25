@@ -255,6 +255,9 @@
       "unsupported": "{{agent}} 不能关闭并恢复会话，因此无法重启",
       "subagent": "子代理会随启动它的会话一起重启",
       "stillExiting": "{{agent}} 的旧进程还没有退出，请稍后再试。"
+    },
+    "external": {
+      "keepsAgent": "这段对话是外部账号里的，不能换给别的智能体。"
     }
   },
   "notice": {
@@ -863,6 +866,7 @@
     "ghSignedOut": "GitHub CLI 尚未登录，请在终端中运行 \"gh auth login\"",
     "busy": "此项目正在执行另一个 git 操作，请等它结束后再试",
     "notRepository": "此文件夹不是 git 仓库",
+    "alreadyRepository": "此文件夹已经是 git 仓库",
     "operationInProgress": "请先完成正在进行的合并或变基",
     "conflicts": "请先解决冲突",
     "notAChange": "{{path}} 没有未提交的更改",
@@ -908,6 +912,12 @@
       "running": "这个 PR 正在合并",
       "notUser": "只有你本人能在 Kettu 窗口或已配对的设备上合并 PR"
     },
+    "discussions": {
+      "notUser": "只有你本人能在 Kettu 窗口或已配对的设备上回复或解决讨论",
+      "notFound": "这条讨论不属于当前 PR",
+      "stale": "PR 在你查看之后有变化，请刷新后再试",
+      "failed": "没能更新这条 PR 讨论"
+    },
     "failure": {
       "timeout": "超时",
       "notFound": "找不到命令",
@@ -919,11 +929,15 @@
     },
     "unusableRemote": "远程名 {{remote}} 不能使用",
     "unusableBranch": "分支名 {{branch}} 不能使用",
+    "branchAlreadyExists": "分支 {{branch}} 已存在",
+    "remoteBranchNotFound": "找不到远端分支 {{remote}}/{{branch}}",
+    "createWithRemote": "不能同时新建分支并检出远端分支",
+    "switchStashedThenFailed": "未提交的更改已保存在储藏里（{{stash}}），但切换到 {{branch}} 失败：{{detail}}",
     "unusableTag": "标签名 {{tag}} 不能使用",
-    "unusableStashRef": "暂存引用 {{ref}} 不能使用",
-    "unusableStashMessage": "暂存备注过长或包含非法字符",
-    "stashNothingToSave": "没有可暂存的本地更改",
-    "stashNoCommits": "请先完成首次提交，再使用 Stash 暂存更改",
+    "unusableStashRef": "储藏引用 {{ref}} 不能使用",
+    "unusableStashMessage": "储藏备注过长或包含非法字符",
+    "stashNothingToSave": "没有可储藏的本地更改",
+    "stashNoCommits": "请先完成首次提交，再储藏更改",
     "discardConflicted": "不会丢弃有冲突的文件：{{path}}",
     "commitRenameOldPathOccupied": "无法单独提交 {{path}}：原路径 {{oldPath}} 已被未选中的文件或文件夹占用。请一并选中，或先移走后再重试。",
     "commitRenameAncestorOccupied": "无法单独提交 {{path}}：未选中的 {{blockingPath}} 占用了原路径 {{oldPath}} 的上级路径。请一并选中 {{blockingPath}}，或先移走后再重试。",
@@ -931,6 +945,31 @@
     "discardRenameAncestorOccupied": "无法单独丢弃 {{path}}：恢复 {{oldPath}} 会覆盖未选中的 {{blockingPath}}。请一并选中 {{blockingPath}}，或先移走后再重试。",
     "discardPathOccupied": "无法单独丢弃 {{path}}：恢复 {{path}} 会覆盖或删除未选中的文件或文件夹。请一并选中，或先移走后再重试。",
     "discardAncestorOccupied": "无法单独丢弃 {{path}}：恢复 {{path}} 会覆盖未选中的 {{blockingPath}}。请一并选中 {{blockingPath}}，或先移走后再重试。",
+    "amendNoCommit": "还没有可以并入的提交",
+    "amendHeadChanged": "HEAD 在你查看之后发生了变化，这次没有并入。请核对最新提交后再试",
+    "amendAlreadyPushed": "上一次提交已经推送到远端，不能再并入修改",
+    "amendMergeCommit": "上一次提交是合并提交，不能再并入修改",
+    "revertChange": {
+      "stale": "{{path}} 在查看对比后已变动，未写入；已重新加载对比。",
+      "undoStale": "{{path}} 在还原后又被改动过，无法撤销。",
+      "symlink": "不能还原符号链接或经过符号链接的路径：{{path}}",
+      "invalidPath": "不是可写的仓库内文件路径：{{path}}",
+      "notRegularFile": "{{path}} 不是普通文件",
+      "binary": "二进制文件不能逐处还原：{{path}}",
+      "tooLarge": "{{path}} 太大，不能逐处还原",
+      "encodingMismatch": "上次提交和工作区的编码不同，不能逐处还原：{{path}}"
+    },
+    "partialCommit": {
+      "stale": "{{path}} 在查看对比后已变动，这次没有提交。请重新核对后再试。",
+      "invalidPath": "不是有效的仓库内文件路径：{{path}}",
+      "symlink": "符号链接或经过符号链接的路径不能部分提交：{{path}}",
+      "notRegularFile": "{{path}} 不是普通文件，只能整体提交",
+      "tooLarge": "{{path}} 太大，不能只提交其中一部分",
+      "binary": "二进制文件只能整体提交：{{path}}",
+      "encodingMismatch": "上次提交和工作区的编码不同，不能只提交 {{path}} 的一部分",
+      "noChanges": "请至少勾选 {{path}} 中的一处改动",
+      "duplicatePath": "{{path}} 存在重复的部分提交项"
+    },
     "notRepositoryName": "{{name}} 不是有效的仓库名",
     "noPullRequestUrl": "gh 没有输出新 PR 的链接",
     "notPullRequestUrl": "不是 GitHub PR 的链接：{{url}}",
@@ -938,6 +977,21 @@
     "noIssue": "GitHub 上没有这个地址对应的 issue，或者读不到它",
     "referenceNotFound": "此仓库中未找到 #{{number}}",
     "notStackUrl": "不是 GitHub PR 栈的链接",
+    "unusableCommitId": "提交哈希 {{oid}} 不能使用",
+    "unusableTagMessage": "标签说明过长或包含非法字符",
+    "commitNotFound": "此仓库中找不到提交 {{oid}}",
+    "tagAlreadyExists": "标签 {{tag}} 已存在",
+    "noCommits": "此分支还没有提交",
+    "mergeCommitNoCherryPick": "合并提交不能拣选",
+    "mergeCommitNoRevert": "合并提交不能还原",
+    "commitAlreadyOnBranch": "当前分支已有这个提交",
+    "wouldOverwrite": "以下文件的未提交更改会被覆盖：{{files}}",
+    "emptyCherryPick": "没有可拣选的更改：当前分支已有这些改动",
+    "emptyRevert": "没有可还原的更改：此提交没有需要撤回的改动",
+    "noOperationInProgress": "当前没有进行中的拣选或还原",
+    "unsupportedOperation": "这里不能继续或放弃正在进行的 {{operation}}",
+    "operationChanged": "进行中的 Git 操作已发生变化，请刷新后重试",
+    "operationEmptyContinue": "解决冲突后没有可提交的更改，可选择放弃以回到操作前的状态",
     "unexpected": {
       "pullRequestObject": "gh 的输出不符合预期：不是一个 PR 对象",
       "pullRequestUrl": "PR 的链接不符合预期：{{url}}",
@@ -991,6 +1045,7 @@
       "tooLong": "它超过了 {{max}} 个字符",
       "dash": "它以“-”开头",
       "reserved": "它是保留名",
+      "space": "它含有空格",
       "special": "它含有空格、控制字符或特殊字符",
       "dots": "它含有“..”",
       "atBrace": "它含有“@{”",
@@ -2922,6 +2977,28 @@
     "scriptInvalid": "Kettu 无法保存这个脚本：{{reason}}"
   },
   "bot": {
+    "external": {
+      "noWork": "{{name}} 是另一个服务里的账号，不能在这里跑任务。可以给它发消息，或者把活交给它。",
+      "staysHere": "{{name}} 只能在这台电脑上连着它自己的账号。想用别的账号，再连一个就行。",
+      "noNewChat": "这个账号没有别的对话能从 Kettu 里打开。",
+      "job": {
+        "paused": "{{name}} 已暂停，现在不收消息。",
+        "signedOut": "{{name}} 要重新登录后才能收消息，请在 Kettu 里重新登录。",
+        "unreachable": "现在连不上 {{name}}，过一会儿再试。",
+        "textOnly": "目前只能把文字交给 {{name}}。",
+        "files": "它做好的文件留在账号里：{{names}}",
+        "takenBack": "还没发出去就被撤回了。",
+        "stopped": "用户停止了它。",
+        "wentOn": "用户在那段对话里接着聊了，回复留在那边。",
+        "closed": "还没等到回复，那段对话就关掉了。",
+        "noAnswer": "一直没有等到回复。"
+      },
+      "subtask": {
+        "in_progress": "子任务在做：{{title}}",
+        "completed": "子任务做完了：{{title}}",
+        "failed": "子任务没做成：{{title}}"
+      }
+    },
     "mainChat": "主对话",
     "handoff": {
       "chatClosed": "{{name}} 的对话在消息送达前已关闭，消息没有发出。请重新发送。"

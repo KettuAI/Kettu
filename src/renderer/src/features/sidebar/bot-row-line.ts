@@ -47,6 +47,8 @@ export type BotLine =
   | { kind: 'done'; title: string }
   /** 已暂停：不再接收新活，待当前进行中的收尾。 */
   | { kind: 'paused'; finishing: number }
+  /** An external Bot whose account cannot be talked to now. */
+  | { kind: 'external'; state: 'signed_out' | 'unreachable' }
   | { kind: 'idle' }
 
 /** 空闲态展示的高可读摘要，告别单调的「Idle」。 */
@@ -142,6 +144,8 @@ export function botRowLine(
 
   const working = activeRows.filter((r) => r.status === 'running' || r.status === 'received')
   if (bot.paused) return { kind: 'paused', finishing: working.length }
+  const account = bot.externalState?.state
+  if (account && account !== 'ready') return { kind: 'external', state: account }
   const queued = activeRows.filter((r) => r.status === 'queued')
   if (working.length > 0 || queued.length > 0 || bot.status === 'running' || live?.isLiveWorking) {
     // 仅当全部进行中的任务都跨机落在同一台非所属电脑上时才附带电脑名。

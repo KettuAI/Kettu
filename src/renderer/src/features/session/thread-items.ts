@@ -160,7 +160,8 @@ function charOf(entry: ThreadEntry | undefined): string {
     entry.kind !== 'tool' ||
     entry.question !== undefined ||
     entry.planVersion !== undefined ||
-    entry.elicitation !== undefined
+    entry.elicitation !== undefined ||
+    entry.subtask !== undefined
   ) {
     return 'o'
   }

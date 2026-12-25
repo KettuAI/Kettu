@@ -2,7 +2,7 @@
 // requirement through it, each agent step in a session of its own. Shared by the agent host and
 // its clients.
 
-import type { ContinuePausedInfo } from './agent-host'
+import type { ContinuePausedInfo, SessionPinScope } from './agent-host'
 import type { WorktreeHold, WorktreeInspection, WorktreeSavedCommits } from './git'
 import { HARNESS_IDS, harnessOf, isAgentId } from './agents'
 import { pickLocalized } from './listing-locale'
@@ -53,7 +53,9 @@ export type WorkingStepLimit = (typeof WORKING_STEP_LIMITS)[number]
 export const DEFAULT_WORKING_STEPS: WorkingStepLimit = 6
 
 /** Every harness Kettu supports can run workflow steps. */
-export const WORKFLOW_STEP_HARNESSES: readonly HarnessId[] = HARNESS_IDS
+export const WORKFLOW_STEP_HARNESSES: readonly HarnessId[] = HARNESS_IDS.filter(
+  (id) => id !== 'external',
+)
 
 /** Whether an agent's harness can execute workflow steps. */
 export function canRunWorkflowSteps(agentId: AgentId): boolean {
@@ -852,6 +854,7 @@ export interface TaskSummary {
   worktreePath: string | null
   agents: AgentId[]
   pinnedAt: number | null
+  pinScope?: SessionPinScope
   archivedAt: number | null
   unread: boolean
   /** The user marked it unread, until they open it again; absent otherwise and from older hosts. */

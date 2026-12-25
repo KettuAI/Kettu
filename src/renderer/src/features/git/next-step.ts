@@ -8,6 +8,8 @@ import {
   type GitStatus,
   type GitTools,
   type MergeBlocker,
+  type MergeMethod,
+  type MergeOptions,
   type PullRequest,
 } from '@shared/git'
 import { planSync, pullRequestHead, pushTargetOf, type SyncReason } from './sync'
@@ -175,6 +177,50 @@ export function failingRuns(pr: PullRequest): string[] {
  */
 export function readyToMerge(pr: PullRequest, blocker: MergeBlocker | null): boolean {
   return blocker === null && isPullRequestReadyToMerge(pr)
+}
+
+export interface PullRequestMergeOffer {
+  /** Whether the merge button should be offered right now (popover and PR page share this rule). */
+  offered: boolean
+  methods: readonly MergeMethod[]
+  method: MergeMethod | null
+  headOid: string | null
+  busy: boolean
+}
+
+/**
+ * Single rule deciding whether a pull/merge request offers its Merge action in both the branch
+ * popover and the PR page (narrow and maximized), independent of local working-tree changes.
+ */
+export function resolvePullRequestMergeOffer(
+  pr: PullRequest,
+  merge: {
+    options: MergeOptions | null
+    loading: boolean
+    running: boolean
+    blocker: MergeBlocker | null
+  },
+  preferredMethod: MergeMethod | null = null,
+  savedMethod: MergeMethod | null = null,
+): PullRequestMergeOffer {
+  const methods = merge.options?.methods ?? []
+  const method =
+    [preferredMethod, savedMethod, merge.options?.defaultMethod ?? null].find(
+      (one): one is MergeMethod => one !== null && methods.includes(one),
+    ) ?? null
+  const headOid = merge.options?.headOid ?? null
+  const offered =
+    readyToMerge(pr, merge.blocker) &&
+    (merge.loading ||
+      merge.running ||
+      (merge.options !== null && merge.blocker === null && method !== null))
+  return {
+    offered,
+    methods,
+    method,
+    headOid,
+    busy: merge.loading || merge.running,
+  }
 }
 
 function step(

@@ -108,7 +108,7 @@ afterEach(() => {
   answers = true
 })
 
-/** Whether the progress line, the card under it and the Git pane's card each call it ready. */
+/** Whether the branch popover's PR row and the Git pane's card each call it ready. */
 async function readyIn(shown: GitStatus, pr: PullRequest) {
   seedStores()
   useGitStore.setState({ status: { [APP]: shown }, currentPr: { [APP]: pr }, merges: {} })
@@ -137,26 +137,25 @@ async function readyIn(shown: GitStatus, pr: PullRequest) {
     )
     await settle()
     guard.expectNoCrash('merge state')
-    const title = i18n.t('git:next.merge.title')
-    const steps = popover.container.querySelector('ol')!
+    const number = `${pr.provider === 'gitlab' ? '!' : '#'}${pr.number}`
+    const readyText = i18n.t('git:popover.pr.ready', { number })
+    const mergeLabel = i18n.t('git:merge.method.squash')
     return {
-      line: steps.lastElementChild!.textContent.includes(i18n.t('git:journey.note.ready')),
-      card: steps.nextElementSibling!.textContent.includes(title),
-      pane: pane.container.textContent.includes(title),
+      popover: popover.container.textContent.includes(readyText),
+      pane: pane.container.textContent.includes(mergeLabel),
     }
   } finally {
     guard.restore()
   }
 }
 
-const NOWHERE = { line: false, card: false, pane: false }
+const NOWHERE = { popover: false, pane: false }
 
 describe.each(['github', 'gitlab'] as const)('a merge on %s', (provider) => {
   it('is ready everywhere when nothing blocks it', async () => {
     blocker = null
     expect(await readyIn(status(provider), pullRequest(provider))).toEqual({
-      line: true,
-      card: true,
+      popover: true,
       pane: true,
     })
   })
@@ -200,7 +199,7 @@ describe.each(['github', 'gitlab'] as const)('a merge on %s', (provider) => {
     const { container } = render(pane)
     await settle()
     const says = (answer: 'queue' | 'queued'): boolean =>
-      container.textContent.includes(i18n.t(`git:merge.blocker.${answer}`))
+      container.textContent.includes(i18n.t(`git:pane.pr.blocker.${answer}`))
     expect(says('queue')).toBe(true)
 
     answers = false
