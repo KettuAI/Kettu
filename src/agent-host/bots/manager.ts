@@ -22,6 +22,7 @@ import { BOT_HANDOFF_TEXT_LIMIT } from '@shared/bot-handoff'
 import {} from '@shared/avatar-packs'
 import type { RoutineWaitReason } from '@shared/routine-wait'
 import { settledWithin } from '../agent-manager/timings'
+import { removeOldAvatar } from './avatar-files'
 import { AvatarPackStore } from './avatar-packs'
 import {
   withLocalAgentChoice,
@@ -119,6 +120,7 @@ import {
   type BotMentionTarget,
   type BotMoveBundle,
   type BotMoveFile,
+  type BotMoveInResult,
   type BotPairingCode,
   type BotProposerInfo,
   type BotRemoteAnswer,
@@ -5162,13 +5164,8 @@ export class BotManager {
       BOT_DESCRIPTION_CHARS,
     )
     const rawAvatar = item.avatar as BotAvatar | undefined
-    // 严禁接受跨机传来的本地图片头像，仅接受预设或字母头像
     const normalizedAvatar =
       rawAvatar && rawAvatar.kind !== 'image' ? normalizeBotAvatar(rawAvatar) : null
-    const safeAvatar: Exclude<BotAvatar, { kind: 'image' }> =
-      normalizedAvatar && normalizedAvatar.kind !== 'image'
-        ? normalizedAvatar
-        : { kind: 'preset', preset: 'fox', palette: 'fox' }
 
     const roleMarkdown = (typeof item.roleMarkdown === 'string' ? item.roleMarkdown : '').slice(
       0,
@@ -5206,6 +5203,12 @@ export class BotManager {
       return { status: 'updated' }
     }
 
+    const resolvedSyncedAvatar = await this.avatars.resolveSynced(
+      item.id,
+      normalizedAvatar,
+      current,
+    )
+
     if (current) {
       const syncOutcome: {
         before: Bot
@@ -5223,11 +5226,8 @@ export class BotManager {
           name,
           handle: resolvedHandle,
           description,
-          // Preserve local custom image avatars when incoming payload carries only a fallback preset.
-          avatar:
-            rawAvatar && rawAvatar.kind !== 'image' && normalizedAvatar
-              ? safeAvatar
-              : latest.avatar,
+          // Preserve local custom image avatars when incoming payload carries no usable avatar.
+          avatar: resolvedSyncedAvatar ?? latest.avatar,
           agentId: withLocalAgentChoice(
             item.agentId,
             latest.agentId,
@@ -5355,6 +5355,7 @@ export class BotManager {
       })
       if (!syncOutcome.saved) return { status: 'skipped' }
       const { before: prevBot, saved: next } = syncOutcome
+      await removeOldAvatar(this.storage.botDir(prevBot.id), prevBot.avatar, next.avatar)
       if (next.name !== prevBot.name || next.handle !== prevBot.handle) {
         this.deps.sessions.syncBotIdentity?.(prevBot.id, {
           botName: next.name,
@@ -5391,7 +5392,7 @@ export class BotManager {
       name,
       handle: resolvedHandle,
       description,
-      avatar: safeAvatar,
+      avatar: resolvedSyncedAvatar ?? { kind: 'preset', preset: 'fox', palette: 'fox' },
       agentId: item.agentId,
       model: typeof item.model === 'string' && item.model.length > 0 ? item.model : null,
       effort: typeof item.effort === 'string' && item.effort.length > 0 ? item.effort : null,
@@ -5725,7 +5726,7 @@ export class BotManager {
    * Takes in a Bot another computer moved here. `fromHostId` is that computer's id here: what was
    * its own becomes that computer, and what named this one becomes this computer's own.
    */
-  moveIn(bundle: BotMoveBundle, fromHostId: string): Promise<BotView> {
+  moveIn(bundle: BotMoveBundle, fromHostId: string): Promise<BotMoveInResult> {
     return this.moves.moveIn(bundle, fromHostId)
   }
 

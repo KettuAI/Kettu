@@ -2997,6 +2997,7 @@
     "workspaceNotInPackage": "Its workspace files are not in this package. Import its own folder or .zip to bring them.",
     "workspaceNotRestored": "Its workspace files could not be restored: {{reason}}",
     "workspaceFull": "The workspace files are over the total size limit, so this file and those after it were not imported.",
+    "workspaceTooManyFiles": "Workspace import is limited to {{max}} files, so this file was not imported.",
     "fileTooLarge": "The file is larger than {{mb}} MB.",
     "scheduleUnsupported": "Kettu does not support its schedule: {{schedule}}",
     "scriptProjectMissing": "Its project is not in Kettu: {{path}}",
@@ -3041,6 +3042,11 @@
       "noReply": "(No reply)",
       "tooLarge": "This Bot’s chats, memory and workspace come to more than {{mb}} MB, more than one export can hold.",
       "tooLargeHere": "This Bot’s chats, memory and workspace come to more than {{mb}} MB, more than can be exported from another computer. Export it on its home computer."
+    },
+    "move": {
+      "unverifiedKept": "Could not verify that all files of “{{name}}” arrived intact on {{host}}. The original folder on this computer was kept.",
+      "verifyFailedKept": "Some files of “{{name}}” did not match on {{host}} ({{detail}}). The original folder on this computer was kept.",
+      "unsupportedEntry": "Cannot move unsupported file “{{path}}”. The original folder on this computer was kept."
     },
     "work": {
       "resumeNeedsUpdate": "This work was not resumed. Update Kettu on {{name}} to {{version}} or later, then run it again.",

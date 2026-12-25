@@ -15,6 +15,7 @@ import {
 import { DEFAULT_SETTINGS, type HostSettings } from '@shared/settings'
 import { BotManager } from './manager'
 import type { BotSessionBridge } from './manager-deps'
+import { expectedMoveChecks } from './storage'
 import { signWebhookBody, type WebhookCall } from './webhooks'
 
 const BOT_ID = 'bot-held0001'
@@ -368,12 +369,21 @@ describe('authorizations an update raised', () => {
   async function moveOut(): Promise<BotMoveBundle> {
     let bundle: BotMoveBundle | null = null
     const inner = manager as unknown as {
-      callRemote: (call: { bundle: BotMoveBundle }) => Promise<{ ok: true }>
+      callRemote: (call: { bundle: BotMoveBundle }) => Promise<{ ok: true; data: unknown }>
       targets: { discoverAllTargets: () => Promise<unknown[]> }
     }
     inner.callRemote = async (call) => {
       bundle = JSON.parse(JSON.stringify(call.bundle)) as BotMoveBundle
-      return { ok: true }
+      return {
+        ok: true,
+        data: {
+          moveVerification: {
+            workspace: expectedMoveChecks(bundle.workspace),
+            memory: expectedMoveChecks(bundle.memory),
+            avatars: [],
+          },
+        },
+      }
     }
     inner.targets.discoverAllTargets = async () => [
       { hostId: 'other', name: 'Other', online: true },

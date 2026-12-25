@@ -1441,6 +1441,24 @@ describe('handleBotRemoteCall exhaustive dispatcher', () => {
       op: 'read',
     })
     expect(rpcCalls.find((c) => c.method === 'bots.moveIn')?.payload).toEqual(sampleMoveBundle)
+
+    // move_bot must return bots.moveIn's verification payload rather than discarding it.
+    const moveRes = await handleBotRemoteCall({
+      call: { kind: 'move_bot', hostId: HOST_ID, bundle: sampleMoveBundle },
+      hosts: [makeHost([SESSION_SCOPE_FEATURE])],
+      openHostIds: new Set([HOST_ID]),
+      callHost: async () => ({
+        id: 'bot-move-1',
+        moveVerification: { workspace: [], memory: [], avatars: [] },
+      }),
+    })
+    expect(moveRes).toEqual({
+      ok: true,
+      data: {
+        id: 'bot-move-1',
+        moveVerification: { workspace: [], memory: [], avatars: [] },
+      },
+    })
   })
 
   it('在旧版远端主机缺失新 RPC 时，archive_session / respond_permission 自动回退兼容方法', async () => {

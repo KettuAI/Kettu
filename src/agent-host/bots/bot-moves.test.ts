@@ -2,9 +2,21 @@
 // stay on the computer it leaves, whatever cuts the move short, and are its own again once it is
 // back (#9642).
 
-import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
+import {
+  chmod,
+  lstat,
+  mkdir,
+  mkdtemp,
+  readFile,
+  readlink,
+  rm,
+  stat,
+  symlink,
+  writeFile,
+} from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
+import JSZip from 'jszip'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { AgentStatus } from '@shared/agent-host'
 import {
@@ -25,7 +37,8 @@ import type { SessionEvents } from '../sessions/deps'
 import { returnedFile, sessionsFile, type SessionRecord } from '../storage'
 import { BotManager } from './manager'
 import type { BotSessionBridge } from './manager-deps'
-import { BotStorage } from './storage'
+import { BotStorage, writeMoveFiles } from './storage'
+import { botMoveBundle } from '../validate/bots'
 
 const BOT = 'bot-moving01'
 const KEPT = ['chat-main', 'chat-old', 'chat-topic']
@@ -330,8 +343,11 @@ describe('moving a Bot to another computer', () => {
     deliver = async (bundle) => {
       const to = bundle.toHostId === 'laptop' ? laptop : studio
       try {
-        await to.bots.moveIn(bundle, bundle.toHostId === 'laptop' ? 'studio' : 'laptop')
-        return { ok: true, data: null }
+        const view = await to.bots.moveIn(
+          bundle,
+          bundle.toHostId === 'laptop' ? 'studio' : 'laptop',
+        )
+        return { ok: true, data: view }
       } catch (error) {
         return { ok: false, message: (error as Error).message } as BotRemoteAnswer
       }
@@ -548,8 +564,8 @@ describe('the work sessions of a Bot that moves (#9919)', () => {
   const to = () => async (bundle: BotMoveBundle) => {
     try {
       const from = Object.values(computers).find((item) => item.name !== bundle.toHostId)!
-      await computers[bundle.toHostId]!.bots.moveIn(bundle, `device-${from.name}`)
-      return { ok: true, data: null } as BotRemoteAnswer
+      const view = await computers[bundle.toHostId]!.bots.moveIn(bundle, `device-${from.name}`)
+      return { ok: true, data: view } as BotRemoteAnswer
     } catch (error) {
       return { ok: false, message: (error as Error).message } as BotRemoteAnswer
     }
@@ -616,5 +632,253 @@ describe('the work sessions of a Bot that moves (#9919)', () => {
     expect(homeOf('work-own')).toBe('laptop')
     await computers.laptop!.bots.moveHome(BOT, 'studio')
     await expectHome()
+  })
+})
+
+describe('moving workspace entries, verification and pack avatars', () => {
+  let studio: Computer
+  let laptop: Computer
+
+  beforeEach(async () => {
+    studio = await studioWithBot()
+    laptop = await start('laptop', 'studio')
+    deliver = async (bundle) => {
+      const to = bundle.toHostId === 'laptop' ? laptop : studio
+      try {
+        const view = await to.bots.moveIn(
+          bundle,
+          bundle.toHostId === 'laptop' ? 'studio' : 'laptop',
+        )
+        return { ok: true, data: view }
+      } catch (error) {
+        return { ok: false, message: (error as Error).message } as BotRemoteAnswer
+      }
+    }
+  })
+
+  it('preserves executable bits, empty directories and symlinks (without following outside targets)', async () => {
+    const srcSpace = path.join(studio.dir, 'bots', BOT, 'workspace')
+    const outsideFile = path.join(root, 'outside-secret.txt')
+    await writeFile(outsideFile, 'do not copy outside contents')
+    await writeFile(path.join(srcSpace, 'run.sh'), '#!/bin/sh\necho hi\n')
+    await chmod(path.join(srcSpace, 'run.sh'), 0o755)
+    await writeFile(path.join(srcSpace, 'note.txt'), 'plain text')
+    await chmod(path.join(srcSpace, 'note.txt'), 0o644)
+    await mkdir(path.join(srcSpace, 'empty-dir', 'nested-empty'), { recursive: true })
+    await symlink('./note.txt', path.join(srcSpace, 'inside-link'))
+    await symlink(outsideFile, path.join(srcSpace, 'outside-link'))
+
+    await studio.bots.moveHome(BOT, 'laptop')
+
+    expect(await has(studio)).toBe(false)
+    await expect(stat(path.join(studio.dir, 'bots', BOT))).rejects.toThrow()
+
+    const dstSpace = path.join(laptop.dir, 'bots', BOT, 'workspace')
+    expect(await readFile(path.join(dstSpace, 'run.sh'), 'utf8')).toBe('#!/bin/sh\necho hi\n')
+    expect((await lstat(path.join(dstSpace, 'run.sh'))).mode & 0o111).not.toBe(0)
+    expect((await lstat(path.join(dstSpace, 'note.txt'))).mode & 0o111).toBe(0)
+    expect((await lstat(path.join(dstSpace, 'empty-dir', 'nested-empty'))).isDirectory()).toBe(true)
+    expect((await lstat(path.join(dstSpace, 'inside-link'))).isSymbolicLink()).toBe(true)
+    expect(await readlink(path.join(dstSpace, 'inside-link'))).toBe('./note.txt')
+    expect((await lstat(path.join(dstSpace, 'outside-link'))).isSymbolicLink()).toBe(true)
+    expect(await readlink(path.join(dstSpace, 'outside-link'))).toBe(outsideFile)
+  })
+
+  it('keeps the original directory when the receiving host drops files, permissions or link targets', async () => {
+    const srcSpace = path.join(studio.dir, 'bots', BOT, 'workspace')
+    await writeFile(path.join(srcSpace, 'run.sh'), '#!/bin/sh\necho ok\n')
+    await chmod(path.join(srcSpace, 'run.sh'), 0o755)
+    await symlink('./run.sh', path.join(srcSpace, 'link'))
+
+    // Simulate a target that omits moveVerification (e.g. older host or incomplete transfer).
+    deliver = async () => ({ ok: true, data: null })
+    await expect(studio.bots.moveHome(BOT, 'laptop')).rejects.toThrow(/kept|verify|complete/i)
+    expect(await has(studio)).toBe(true)
+    expect(await readFile(path.join(srcSpace, 'run.sh'), 'utf8')).toBe('#!/bin/sh\necho ok\n')
+    expect(await readlink(path.join(srcSpace, 'link'))).toBe('./run.sh')
+
+    // Even after restarting studio, the original directory must still stay intact.
+    studio = await restart(studio, 'laptop')
+    expect(await has(studio)).toBe(true)
+    expect(await readFile(path.join(srcSpace, 'run.sh'), 'utf8')).toBe('#!/bin/sh\necho ok\n')
+
+    // Simulate target mismatches for count, size, symlink target and executable bit:
+    // every single mismatch must preserve the original folder on studio.
+    const mismatches: Array<[string, Record<string, unknown>]> = [
+      [
+        'count',
+        {
+          workspace: [{ path: 'run.sh', kind: 'file', size: 18, executable: true }],
+          memory: [],
+          avatars: [],
+        },
+      ],
+      [
+        'size',
+        {
+          workspace: [
+            { path: 'link', kind: 'symlink', linkTarget: './run.sh' },
+            { path: 'run.sh', kind: 'file', size: 10, executable: true },
+          ],
+          memory: [],
+          avatars: [],
+        },
+      ],
+      [
+        'symlink target',
+        {
+          workspace: [
+            { path: 'link', kind: 'symlink', linkTarget: './other.sh' },
+            { path: 'run.sh', kind: 'file', size: 18, executable: true },
+          ],
+          memory: [],
+          avatars: [],
+        },
+      ],
+      [
+        'executable',
+        {
+          workspace: [
+            { path: 'link', kind: 'symlink', linkTarget: './run.sh' },
+            { path: 'run.sh', kind: 'file', size: 18, executable: false },
+          ],
+          memory: [],
+          avatars: [],
+        },
+      ],
+    ]
+    for (const [label, moveVerification] of mismatches) {
+      deliver = async () => ({ ok: true, data: { id: BOT, moveVerification } })
+      await expect(studio.bots.moveHome(BOT, 'laptop'), label).rejects.toThrow(
+        /kept|mismatch|missing|verify/i,
+      )
+      expect(await has(studio)).toBe(true)
+      expect(await readFile(path.join(srcSpace, 'run.sh'), 'utf8')).toBe('#!/bin/sh\necho ok\n')
+      expect(await readlink(path.join(srcSpace, 'link'))).toBe('./run.sh')
+    }
+  })
+
+  it('rejects symlink writes unless opted in and blocks symlink-prefix traversal in writeMoveFiles', async () => {
+    const dest = path.join(root, 'write-guard')
+    await expect(
+      writeMoveFiles(dest, [{ path: 'link', kind: 'symlink', data: '', linkTarget: '/etc/hosts' }]),
+    ).rejects.toThrow(/Symlinks are not allowed/i)
+    await expect(
+      writeMoveFiles(
+        dest,
+        [
+          { path: 'escape', kind: 'symlink', data: '', linkTarget: root },
+          { path: 'escape/evil.txt', kind: 'file', data: Buffer.from('x').toString('base64') },
+        ],
+        { allowSymlinks: true },
+      ),
+    ).rejects.toThrow(/collides/i)
+
+    const validated = botMoveBundle({
+      toHostId: 'laptop',
+      bot: { id: BOT },
+      roleMarkdown: '# Role',
+      avatar: { fileName: 'avatar-idle.abc.svg', data: Buffer.from('<svg/>').toString('base64') },
+      avatarFiles: [
+        { fileName: 'avatar-idle.abc.svg', data: Buffer.from('<svg/>').toString('base64') },
+        { fileName: 'avatar-work.def.svg', data: Buffer.from('<svg/>').toString('base64') },
+      ],
+      memory: [],
+      workspace: [
+        { path: 'empty.txt', kind: 'file', data: '', mode: 0o644 },
+        {
+          path: 'run.sh',
+          kind: 'file',
+          data: Buffer.from('#!/bin/sh').toString('base64'),
+          mode: 0o755,
+        },
+        { path: 'link', kind: 'symlink', data: '', linkTarget: '../outside' },
+        { path: 'empty-dir', kind: 'dir', data: '' },
+      ],
+      requests: [],
+    })
+    expect(validated.avatarFiles).toHaveLength(2)
+    expect(validated.workspace).toHaveLength(4)
+    expect(validated.workspace[1]?.mode).toBe(0o755)
+    expect(validated.workspace[2]?.linkTarget).toBe('../outside')
+    expect(validated.workspace[3]?.kind).toBe('dir')
+  })
+
+  it('moves and exports all files of a pack avatar including states, rig and rig assets', async () => {
+    const svgIdle =
+      '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100"><circle cx="50" cy="50" r="36" fill="currentColor"/></svg>'
+    const svgWork =
+      '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100"><rect x="20" y="20" width="60" height="60" fill="currentColor"/></svg>'
+    const enc = (s: string) => new TextEncoder().encode(s)
+    const manifest = {
+      format: 1,
+      id: 'rig-pack',
+      version: '1.0.0',
+      name: 'Rig Pack',
+      description: 'Rigged avatar pack.',
+      avatars: [
+        {
+          id: 'ghost',
+          name: 'Ghost',
+          mode: 'fullBleed',
+          states: {
+            idle: 'assets/ghost-idle.svg',
+            working: 'assets/ghost-work.svg',
+          },
+          rig: {
+            v: 1,
+            box: [0, 0, 128, 128],
+            bg: '#F4F0FF',
+            body: {
+              o: [64, 78],
+              shapes: [{ k: 'sprite', asset: 'assets/ghost-body.svg', x: 0, y: 0, w: 128, h: 128 }],
+            },
+            face: {
+              kind: 'pill-morph',
+              fill: '#FFFFFF',
+              ex: 70,
+              ey: 62,
+              sp: 22,
+              idleTilt: [-13, -11],
+            },
+          },
+        },
+      ],
+    }
+    const installed = await studio.bots.avatarPacks.installFromFiles(
+      [
+        { path: 'avatars.json', bytes: enc(JSON.stringify(manifest)) },
+        { path: 'assets/ghost-idle.svg', bytes: enc(svgIdle) },
+        { path: 'assets/ghost-work.svg', bytes: enc(svgWork) },
+        { path: 'assets/ghost-body.svg', bytes: enc(svgWork) },
+      ],
+      { kind: 'local', path: '/tmp/rig-pack' },
+    )
+    expect(installed.ok).toBe(true)
+    const applied = await studio.bots.avatars.applyPack(BOT, 'rig-pack', 'ghost')
+    expect(applied.avatar.kind).toBe('pack')
+    if (applied.avatar.kind !== 'pack') return
+    const expectedFiles = [
+      applied.avatar.file,
+      applied.avatar.stateFiles!.working!,
+      applied.avatar.rigFile!,
+      ...applied.avatar.rigAssets!,
+    ]
+
+    // Export zip must contain all pack avatar files.
+    const exported = await studio.bots.export(BOT)
+    const zip = await JSZip.loadAsync(exported.bytes)
+    for (const fileName of expectedFiles) {
+      expect(zip.file(fileName)).not.toBeNull()
+    }
+
+    // Moving to laptop must bring all pack avatar files (even when laptop has no pack installed).
+    await studio.bots.moveHome(BOT, 'laptop')
+    const moved = await laptop.bots.get(BOT)
+    expect(moved.avatar).toEqual(applied.avatar)
+    for (const fileName of expectedFiles) {
+      const dataUrl = await laptop.bots.avatars.read(BOT, fileName)
+      expect(dataUrl).not.toBeNull()
+    }
   })
 })

@@ -242,6 +242,52 @@ describe.each(['en', 'zh-CN'] as const)('ImportBotDialog mounts (%s)', (locale) 
       guard.expectNoCrash('ImportBotDialog (Kettu .zip collision)')
       zipView.unmount()
 
+      const overflowPreview: MigrationPlanPreview = {
+        ...ZIP_EXPORT_PREVIEW,
+        plan: {
+          ...ZIP_EXPORT_PREVIEW.plan,
+          bots: [
+            {
+              ...ZIP_EXPORT_PREVIEW.plan.bots[0]!,
+              workspaceFileCount: 205,
+              workspaceMarkdownCount: 205,
+            },
+          ],
+          skipped: [
+            {
+              source: 'orca',
+              category: 'unsupported',
+              label: 'Release Helper/space/file-201.md',
+              reason: 'Workspace import is limited to 200 files, so this file was not imported.',
+              path: 'file-201.md',
+            },
+            {
+              source: 'orca',
+              category: 'unsupported',
+              label: 'Release Helper/space/file-202.md',
+              reason: 'Workspace import is limited to 200 files, so this file was not imported.',
+              path: 'file-202.md',
+            },
+          ],
+        },
+      }
+      const overflowView = render(
+        <ImportBotDialog
+          open
+          hostId={null}
+          initialOffline={{
+            targetPath: '/Users/me/Downloads/release-helper-2026-12.zip',
+            preview: overflowPreview,
+          }}
+          disableAutoScan
+          onClose={() => {}}
+        />,
+        guard.rootOptions,
+      )
+      await settle()
+      guard.expectNoCrash('ImportBotDialog (workspace overflow warning)')
+      overflowView.unmount()
+
       const emptyView = render(
         <ImportBotDialog open hostId={null} disableAutoScan onClose={() => {}} />,
         guard.rootOptions,

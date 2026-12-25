@@ -74,4 +74,51 @@ describe("a Bot's exported chat", () => {
       'See\n\n[attached `a  b.md`], [attached ``x`.md``], [attached ``x`.md``] (2)\n',
     )
   })
+
+  it('preserves file permissions, symlinks, empty dirs and all pack avatar files in exported zips', async () => {
+    const bytes = await botExportZip({
+      bot: { name: 'Helper', handle: 'helper' } as Bot,
+      roleMarkdown: '# Helper\n',
+      avatar: { path: 'avatar-idle.aaa.svg', data: Buffer.from('<svg/>').toString('base64') },
+      avatars: [
+        { path: 'avatar-idle.aaa.svg', data: Buffer.from('<svg/>').toString('base64') },
+        { path: 'avatar-working.bbb.svg', data: Buffer.from('<svg/>').toString('base64') },
+        { path: 'avatar-rig.ccc.json', data: Buffer.from('{}').toString('base64') },
+      ],
+      chats: [],
+      memory: [],
+      space: [
+        {
+          path: 'run.sh',
+          kind: 'file',
+          data: Buffer.from('#!/bin/sh\n').toString('base64'),
+          mode: 0o755,
+        },
+        {
+          path: 'link',
+          kind: 'symlink',
+          data: '',
+          linkTarget: '../outside.txt',
+        },
+        {
+          path: 'empty-sub',
+          kind: 'dir',
+          data: '',
+        },
+      ],
+      agentName: () => 'Codex',
+    })
+    const zip = await JSZip.loadAsync(bytes)
+    expect(zip.file('avatar-idle.aaa.svg')).not.toBeNull()
+    expect(zip.file('avatar-working.bbb.svg')).not.toBeNull()
+    expect(zip.file('avatar-rig.ccc.json')).not.toBeNull()
+    const run = zip.file('space/run.sh')
+    expect(run).not.toBeNull()
+    expect((run!.unixPermissions as number) & 0o777).toBe(0o755)
+    const link = zip.file('space/link')
+    expect(link).not.toBeNull()
+    expect(((link!.unixPermissions as number) & 0o170000) === 0o120000).toBe(true)
+    expect(await link!.async('string')).toBe('../outside.txt')
+    expect(zip.files['space/empty-sub/']?.dir).toBe(true)
+  })
 })

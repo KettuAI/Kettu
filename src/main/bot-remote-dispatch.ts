@@ -1032,8 +1032,8 @@ export async function moveRemoteBot(params: {
   callHost(hostId: string, method: string, payload: unknown): Promise<unknown>
 }): Promise<BotRemoteAnswer> {
   const { call, callHost } = params
-  await callHost(call.hostId, 'bots.moveIn', call.bundle)
-  return { ok: true, data: null }
+  const data = await callHost(call.hostId, 'bots.moveIn', call.bundle)
+  return { ok: true, data: data ?? null }
 }
 
 const opensTurn = (entry: ThreadEntry): boolean => entry.kind === 'user' && !entry.steered
