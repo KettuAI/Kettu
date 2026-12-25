@@ -34,6 +34,8 @@ export interface CommentBatchStoreHost {
   sendActivity(id: string): void
   batchUpdated?(id: string, batch: CommentBatch): void
   cancelSession?(sessionId: string): Promise<void>
+  /** Removes any queued prompt bound to `batchId` from `sessionId` before it can be dispatched. */
+  removeQueuedCommentBatch?(sessionId: string, batchId: string): boolean
   isSessionRunning?(sessionId: string): boolean
   hasQueuedMessages?(sessionId: string): boolean
   /** Exact comment batch ids owned by the session's currently running turn. */
@@ -48,6 +50,8 @@ export interface CommentBatchStoreHost {
 
 /** Grace period for a newly created queued batch whose `sessions.queue` RPC is still in flight. */
 const ORPHAN_GRACE_MS = 5_000
+/** Maximum recently stopped batch ids remembered to ignore late-arriving `sessions.queue` RPCs. */
+const MAX_STOPPED_BATCH_IDS = 128
 
 interface ActiveKey {
   artifactId: string
@@ -127,6 +131,8 @@ export class CommentBatchTracker {
   private readonly seq = new Map<string, number>()
   /** Optional `sessions.queue` requestId associated with each batchId for `mayHaveArrived` reconciliation. */
   private readonly requestIds = new Map<string, string>()
+  /** Recently stopped batch ids so an in-flight `sessions.queue` RPC cannot enqueue after Stop. */
+  private readonly stoppedBatchIds = new Set<string>()
   /** Per-session async serialization queue so turn start/end/drop/stop never race each other. */
   private readonly sessionOps = new Map<string, Promise<void>>()
   private reconciled = false
@@ -139,6 +145,7 @@ export class CommentBatchTracker {
     this.workingThread.clear()
     this.seq.clear()
     this.requestIds.clear()
+    this.stoppedBatchIds.clear()
     this.sessionOps.clear()
     this.reconciled = false
   }
@@ -354,6 +361,21 @@ export class CommentBatchTracker {
     })
   }
 
+  /** Whether `batchId` was explicitly stopped, so late-arriving queue RPCs drop it. */
+  isStopped(batchId: string): boolean {
+    return this.stoppedBatchIds.has(batchId)
+  }
+
+  private rememberStopped(batchId: string): void {
+    this.stoppedBatchIds.delete(batchId)
+    this.stoppedBatchIds.add(batchId)
+    while (this.stoppedBatchIds.size > MAX_STOPPED_BATCH_IDS) {
+      const oldest = this.stoppedBatchIds.values().next().value
+      if (oldest === undefined) break
+      this.stoppedBatchIds.delete(oldest)
+    }
+  }
+
   async stop(artifactId: string, batchId: string): Promise<CommentBatch> {
     await this.reconcile()
     const batches = await this.list(artifactId)
@@ -369,9 +391,20 @@ export class CommentBatchTracker {
       })
       return res.batch
     }
+    if (!isBatchActive(target)) return target
+    let shouldCancel = false
+    let removedFromQueue = false
     // Settle this batch as `stopped` BEFORE cancelling the session so the resulting `onTurnEnded`
     // cannot overwrite its status to `completed` and never touches other queued batches.
     const batch = await this.enqueueSessionOp(target.sessionId, async () => {
+      this.rememberStopped(batchId)
+      // Remove any queued prompt carrying `batchId` synchronously before awaiting SQLite so an
+      // ending turn cannot drain and dispatch it while settlement is in flight.
+      removedFromQueue = this.host.removeQueuedCommentBatch?.(target.sessionId, batchId) ?? false
+      const runningIds = this.host.runningCommentBatchIds?.(target.sessionId)
+      shouldCancel = runningIds
+        ? runningIds.has(batchId)
+        : target.status === 'running' && !removedFromQueue
       const { batch: settled } = await this.host.call('settleCommentBatch', {
         id: artifactId,
         batchId,
@@ -386,8 +419,10 @@ export class CommentBatchTracker {
       this.host.batchUpdated?.(artifactId, settled)
       return settled
     })
-    if (target.status === 'running') {
+    if (shouldCancel) {
       await this.host.cancelSession?.(target.sessionId).catch(() => {})
+      await this.onQueueChanged(target.sessionId)
+    } else if (removedFromQueue) {
       await this.onQueueChanged(target.sessionId)
     }
     return batch

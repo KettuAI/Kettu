@@ -43,7 +43,11 @@ import type { CommentAnchor, CommentThread } from '@shared/artifact-comments'
 import { DOCUMENT_ENTRY } from '@shared/artifact-document-anchors'
 import { isImagePath } from '@shared/artifact-document'
 import { ARTIFACT_ENTRY, artifactFileType } from '@shared/artifact-files'
-import type { ArtifactPlace } from '@shared/artifact-links'
+import {
+  parseArtifactLink,
+  type ArtifactLocation,
+  type ArtifactPlace,
+} from '@shared/artifact-links'
 import {
   DOC_TRACKED,
   type DocAsk,
@@ -230,6 +234,7 @@ export function DocumentSheet({
   skipInitialRestore = false,
   project = null,
   onOpenDiagram,
+  onOpenArtifact,
 }: {
   id: string
   /** Session or panel identifier used to isolate saved scroll positions. */
@@ -281,6 +286,7 @@ export function DocumentSheet({
   project?: string | null
   /** Opens a referenced diagram artifact, optionally landing on a specific page. */
   onOpenDiagram?: (diagramId: string, page?: string) => void
+  onOpenArtifact?: (location: ArtifactLocation) => void
 }) {
   const { t } = useTranslation('artifacts')
   const { tier, leftCard, insets } = useShell()
@@ -802,6 +808,11 @@ export function DocumentSheet({
         case 'open-diagram':
           onOpenDiagram?.(doc.id, doc.page)
           return
+        case 'open-artifact': {
+          const location = parseArtifactLink(doc.href)
+          if (location) onOpenArtifact?.(location)
+          return
+        }
         case 'expand-diagram': {
           const key = diagramRefKey({ id: doc.id, ...(doc.page ? { page: doc.page } : {}) })
           const snap = embeddedDiagrams.snapshots[key]

@@ -2478,6 +2478,18 @@ export class SessionManager {
   commentBatchState(sessionId: string) {
     return commentBatches.commentBatchStateOf(this.live.get(sessionId), this.records.get(sessionId))
   }
+  removeQueuedCommentBatch(sessionId: string, batchId: string): boolean {
+    return commentBatches.removeQueuedCommentBatchFrom(
+      this.live.get(sessionId),
+      this.records.get(sessionId),
+      this.unqueuedUndo,
+      this.unqueuedEdits,
+      (l, id) => this.removeQueuedItem(l, id, false),
+      (id) => this.saveRecord(id),
+      sessionId,
+      batchId,
+    )
+  }
 
   /**
    * The session whose page a browser call drives: its own, or for a subagent the top-level
@@ -28449,29 +28461,15 @@ export class SessionManager {
   }
 
   private armHeldUnqueuedTimer(sessionId: string, held: HeldUnqueuedPrompt, delayMs: number): void {
-    if (held.timer) clearTimeout(held.timer)
-    const timer = setTimeout(
-      () => {
-        if (held.timer === timer) held.timer = null
-        void this.discardHeldUnqueued(sessionId, held.item.id)
-      },
-      Math.max(0, delayMs),
+    commentBatches.armHeldTimer(
+      held,
+      delayMs,
+      () => void this.discardHeldUnqueued(sessionId, held.item.id),
     )
-    timer.unref?.()
-    held.timer = timer
   }
 
   private armHeldEditTimer(sessionId: string, held: HeldUnqueuedPrompt, delayMs: number): void {
-    if (held.timer) clearTimeout(held.timer)
-    const timer = setTimeout(
-      () => {
-        if (held.timer === timer) held.timer = null
-        this.discardHeldEdit(sessionId, held.item.id)
-      },
-      Math.max(0, delayMs),
-    )
-    timer.unref?.()
-    held.timer = timer
+    commentBatches.armHeldTimer(held, delayMs, () => this.discardHeldEdit(sessionId, held.item.id))
   }
 
   private isHeldStillRegistered(
@@ -28479,8 +28477,13 @@ export class SessionManager {
     held: HeldUnqueuedPrompt,
     source: 'undo' | 'edit',
   ): boolean {
-    if (source === 'undo') return this.unqueuedUndo.get(sessionId) === held
-    return this.unqueuedEdits.get(sessionId)?.get(held.item.id) === held
+    return commentBatches.isHeldRegistered(
+      this.unqueuedUndo,
+      this.unqueuedEdits,
+      sessionId,
+      held,
+      source,
+    )
   }
 
   private deleteRegisteredHold(
@@ -28488,14 +28491,7 @@ export class SessionManager {
     held: HeldUnqueuedPrompt,
     source: 'undo' | 'edit',
   ): void {
-    if (source === 'undo') {
-      if (this.unqueuedUndo.get(sessionId) === held) this.unqueuedUndo.delete(sessionId)
-      return
-    }
-    const byItem = this.unqueuedEdits.get(sessionId)
-    if (!byItem || byItem.get(held.item.id) !== held) return
-    byItem.delete(held.item.id)
-    if (byItem.size === 0) this.unqueuedEdits.delete(sessionId)
+    commentBatches.deleteHeldEntry(this.unqueuedUndo, this.unqueuedEdits, sessionId, held, source)
   }
 
   /**
@@ -28601,12 +28597,16 @@ export class SessionManager {
   }
 
   private async discardHeldUnqueued(sessionId: string, onlyItemId?: string): Promise<void> {
-    const held = this.unqueuedUndo.get(sessionId)
-    if (!held || (onlyItemId !== undefined && held.item.id !== onlyItemId)) return
-    this.unqueuedUndo.delete(sessionId)
-    commentBatches.finalizeHeldEntry(sessionId, held, this.deps.commentBatches)
-    const ids = promptAttachmentIds(held.item)
-    if (held.releaseAttachments && ids.length > 0) await this.deps.attachments?.release(ids)
+    await commentBatches.discardHeldUndoFrom(
+      this.unqueuedUndo,
+      sessionId,
+      onlyItemId,
+      this.deps.commentBatches,
+      async (item) => {
+        const ids = promptAttachmentIds(item)
+        if (ids.length > 0) await this.deps.attachments?.release(ids)
+      },
+    )
   }
 
   private discardHeldEdit(sessionId: string, onlyItemId?: string): void {

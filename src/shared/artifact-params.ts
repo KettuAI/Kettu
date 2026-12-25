@@ -125,6 +125,63 @@ export function validParamValue(param: PageParam, value: unknown): boolean {
   }
 }
 
+/**
+ * Parses a number parameter string while the user is typing: returns the numeric value only when
+ * the input is a complete finite number already within `[min, max]`, so intermediate digits (like
+ * `"2"` on the way to `"24"` in `8..96`), empty strings, or a lone `"-"` are never clamped live.
+ */
+export function parseLiveNumberParam(text: string, min: number, max: number): number | null {
+  const trimmed = text.trim()
+  if (trimmed === '') return null
+  const n = Number(trimmed)
+  if (!Number.isFinite(n) || n < min || n > max) return null
+  return n
+}
+
+/**
+ * Commits a number parameter string on blur or Enter: clamps finite numbers into `[min, max]`, and
+ * restores the clamped `fallback` when the input is empty or not a valid number.
+ */
+export function commitNumberParam(
+  text: string,
+  min: number,
+  max: number,
+  fallback: number,
+): number {
+  const trimmed = text.trim()
+  const n = trimmed === '' ? Number.NaN : Number(trimmed)
+  const raw = Number.isFinite(n) ? n : fallback
+  return Math.min(max, Math.max(min, raw))
+}
+
+function stepDecimals(step: number): number {
+  const text = String(step)
+  const exp = /e-(\d+)$/i.exec(text)
+  if (exp) return Math.min(8, Number(exp[1]))
+  const dot = text.indexOf('.')
+  return dot < 0 ? 0 : Math.min(8, text.length - dot - 1)
+}
+
+/**
+ * Steps a number parameter string by `direction * step`, clamping to `[min, max]` and avoiding
+ * binary floating-point drift on fractional steps.
+ */
+export function stepNumberParam(
+  text: string,
+  direction: 1 | -1,
+  step: number,
+  min: number,
+  max: number,
+  fallback: number,
+): number {
+  const trimmed = text.trim()
+  const parsed = trimmed === '' ? Number.NaN : Number(trimmed)
+  const base = Number.isFinite(parsed) ? parsed : fallback
+  const next = Math.min(max, Math.max(min, base + direction * step))
+  const decimals = Math.max(stepDecimals(step), stepDecimals(base))
+  return decimals > 0 ? Number(next.toFixed(decimals)) : next
+}
+
 /** The CSS variable and the attribute value a parameter sets on the page's root. */
 export function paramCss(
   param: Pick<PageParam, 'type'> & { unit?: string },

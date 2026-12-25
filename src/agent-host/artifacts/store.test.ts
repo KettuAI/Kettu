@@ -2,6 +2,7 @@ import { mkdir, mkdtemp, readFile, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
+import { snapshotSentComments } from '@shared/artifact-comments'
 import { paramsRange, parseParams } from '@shared/artifact-params'
 import { createArtifactTweakCoordinator } from '@shared/artifact-tweak-saver'
 import { CONTENT_MISSING } from '@shared/artifacts'
@@ -2387,5 +2388,270 @@ describe('comment batches, active thread tracking, stop, queueing, and reload re
     expect(reconciled?.status).toBe('stopped')
     const threadsAfterReconcile = await store.threads(id)
     expect(threadsAfterReconcile.find((t) => t.id === t1.id)?.sentAt).toBeNull()
+  })
+
+  it('removes a stopped queued comment batch from the session queue without cancelling an unrelated turn (#11430)', async () => {
+    const folder = await mkdtemp(path.join(tmpdir(), 'kettu-comment-stop-queued-'))
+    dirs.push(folder)
+    const runningIds = new Set<string>()
+    const queuedIds = new Set<string>()
+    const removedQueued: Array<{ sessionId: string; batchId: string }> = []
+    const cancelled: string[] = []
+    const threads = threadsAt(folder)
+    const store = new ArtifactStore({
+      threads: threads.store,
+      contentDir: path.join(folder, 'content'),
+      log: () => {},
+      changed: () => {},
+      version: () => {},
+      activity: () => {},
+      cancelSession: async (sid) => {
+        cancelled.push(sid)
+      },
+      removeQueuedCommentBatch: (sid, batchId) => {
+        removedQueued.push({ sessionId: sid, batchId })
+        return queuedIds.delete(batchId)
+      },
+      isSessionRunning: () => true,
+      hasQueuedMessages: () => queuedIds.size > 0,
+      runningCommentBatchIds: () => new Set(runningIds),
+      queuedCommentBatchIds: () => new Set(queuedIds),
+      isQueuePaused: () => false,
+    })
+    closers.push(async () => {
+      store.stop()
+      await threads.close()
+    })
+
+    const { id } = await store.create({
+      project: folder,
+      sessionId: 's1',
+      title: 'Page',
+      files: [{ path: 'index.html', data: Buffer.from('<p>One</p><p>Two</p>') }],
+      pages: 1,
+      note: null,
+    })
+    const t1 = await store.addThread(id, {
+      anchor: anchor('One', 0),
+      author: { person: 'owner', session: null },
+      body: 'Fix one',
+    })
+    const t2 = await store.addThread(id, {
+      anchor: anchor('Two', 10),
+      author: { person: 'owner', session: null },
+      body: 'Fix two',
+    })
+
+    // Unrelated turn is running on s1 (runningIds is empty); queue B1 and B2.
+    const b1 = await store.startCommentBatch({
+      id,
+      threadIds: [t1.id],
+      sessionId: 's1',
+    })
+    queuedIds.add(b1.id)
+    const b2 = await store.startCommentBatch({
+      id,
+      threadIds: [t2.id],
+      sessionId: 's1',
+    })
+    queuedIds.add(b2.id)
+    expect(b1.status).toBe('queued')
+    expect(b2.status).toBe('queued')
+
+    // Stop B1 while queued -> removes ONLY B1 from the session queue, never cancels s1, returns t1 to draft, keeps B2 queued.
+    const stopped = await store.stopCommentBatch(id, b1.id)
+    expect(stopped.status).toBe('stopped')
+    expect(cancelled).toEqual([])
+    expect(removedQueued).toEqual([{ sessionId: 's1', batchId: b1.id }])
+    expect([...queuedIds]).toEqual([b2.id])
+
+    const afterStop = await store.threads(id)
+    expect(afterStop.find((t) => t.id === t1.id)?.sentAt).toBeNull()
+    expect(afterStop.find((t) => t.id === t2.id)?.sentAt).not.toBeNull()
+    const afterBatches = await store.commentBatches(id)
+    expect(afterBatches.find((b) => b.id === b1.id)?.status).toBe('stopped')
+    expect(afterBatches.find((b) => b.id === b2.id)?.status).toBe('queued')
+  })
+
+  it('preserves follow-up queued batch ownership when removing an older or newer batch on the same thread (#11456)', async () => {
+    const folder = await mkdtemp(path.join(tmpdir(), 'kettu-comment-multi-batch-'))
+    dirs.push(folder)
+    let clock = 10
+    const runningIds = new Set<string>()
+    const queuedIds = new Set<string>()
+    const threads = threadsAt(folder)
+    const store = new ArtifactStore({
+      threads: threads.store,
+      contentDir: path.join(folder, 'content'),
+      log: () => {},
+      changed: () => {},
+      version: () => {},
+      activity: () => {},
+      now: () => clock,
+      isSessionRunning: () => true,
+      hasQueuedMessages: () => queuedIds.size > 0,
+      runningCommentBatchIds: () => new Set(runningIds),
+      queuedCommentBatchIds: () => new Set(queuedIds),
+      isQueuePaused: () => false,
+    })
+    closers.push(async () => {
+      store.stop()
+      await threads.close()
+    })
+
+    const { id } = await store.create({
+      project: folder,
+      sessionId: 's1',
+      title: 'Page',
+      files: [{ path: 'index.html', data: Buffer.from('<p>Alpha</p><p>Beta</p><p>Gamma</p>') }],
+      pages: 1,
+      note: null,
+    })
+
+    // Scenario A: B1 (t=10) and B2 (t=20) on same thread; drop B1 -> only comment 0 returns to draft.
+    const tA = await store.addThread(id, {
+      anchor: anchor('Alpha', 0),
+      author: { person: 'owner', session: null },
+      body: 'First request',
+    })
+    clock = 10
+    const bA1 = await store.startCommentBatch({
+      id,
+      threadIds: [tA.id],
+      sessionId: 's1',
+      sentComments: snapshotSentComments([tA]),
+    })
+    queuedIds.add(bA1.id)
+
+    clock = 15
+    const tAWithReply = await store.reply(id, tA.id, {
+      author: { person: 'owner', session: null },
+      body: 'Follow-up detail',
+    })
+    clock = 20
+    const bA2 = await store.startCommentBatch({
+      id,
+      threadIds: [tA.id],
+      sessionId: 's1',
+      sentComments: snapshotSentComments([tAWithReply]),
+    })
+    queuedIds.add(bA2.id)
+
+    clock = 25
+    queuedIds.delete(bA1.id)
+    store.onCommentBatchDropped('s1', bA1.id)
+    await new Promise((r) => setTimeout(r, 40))
+
+    const [threadAAfterDropB1] = (await store.threads(id)).filter((t) => t.id === tA.id)
+    expect(threadAAfterDropB1?.batchId).toBe(bA2.id)
+    expect(threadAAfterDropB1?.comments.map((c) => c.sentAt)).toEqual([null, 20])
+    expect(snapshotSentComments([threadAAfterDropB1!])).toEqual([
+      {
+        threadId: tA.id,
+        comments: [{ n: 0, createdAt: threadAAfterDropB1!.comments[0]!.createdAt }],
+      },
+    ])
+    // Comment 0 (returned to draft) is editable; comment 1 (still queued in B2) is NOT editable.
+    await expect(store.editComment(id, tA.id, 0, 'Edited first')).resolves.toMatchObject({
+      id: tA.id,
+    })
+    await expect(store.editComment(id, tA.id, 1, 'Should fail')).rejects.toMatchObject({
+      code: 'conflict',
+    })
+
+    // When B2 later runs and marks tA changed, B2 completes with outcome 'changed'.
+    clock = 30
+    queuedIds.delete(bA2.id)
+    runningIds.add(bA2.id)
+    store.onCommentBatchTurnStarted('s1', bA2.id)
+    await new Promise((r) => setTimeout(r, 30))
+    await store.markThreadChanged(id, tA.id, 's1')
+    runningIds.delete(bA2.id)
+    store.onCommentBatchTurnEnded('s1', [bA2.id])
+    await new Promise((r) => setTimeout(r, 40))
+    const batchesA = await store.commentBatches(id)
+    expect(batchesA.find((b) => b.id === bA2.id)?.status).toBe('completed')
+    expect(batchesA.find((b) => b.id === bA2.id)?.items).toEqual([
+      expect.objectContaining({ threadId: tA.id, outcome: 'changed' }),
+    ])
+
+    // Scenario B: B1 (t=40) and B2 (t=50) on same thread; drop B2 -> only comment 1 returns to draft and thread.batchId restores to B1.
+    clock = 35
+    const tB = await store.addThread(id, {
+      anchor: anchor('Beta', 12),
+      author: { person: 'owner', session: null },
+      body: 'Beta first',
+    })
+    clock = 40
+    const bB1 = await store.startCommentBatch({
+      id,
+      threadIds: [tB.id],
+      sessionId: 's1',
+      sentComments: snapshotSentComments([tB]),
+    })
+    queuedIds.add(bB1.id)
+
+    clock = 45
+    const tBWithReply = await store.reply(id, tB.id, {
+      author: { person: 'owner', session: null },
+      body: 'Beta follow-up',
+    })
+    clock = 50
+    const bB2 = await store.startCommentBatch({
+      id,
+      threadIds: [tB.id],
+      sessionId: 's1',
+      sentComments: snapshotSentComments([tBWithReply]),
+    })
+    queuedIds.add(bB2.id)
+
+    clock = 55
+    queuedIds.delete(bB2.id)
+    store.onCommentBatchDropped('s1', bB2.id)
+    await new Promise((r) => setTimeout(r, 40))
+
+    const [threadBAfterDropB2] = (await store.threads(id)).filter((t) => t.id === tB.id)
+    expect(threadBAfterDropB2?.batchId).toBe(bB1.id)
+    expect(threadBAfterDropB2?.comments.map((c) => c.sentAt)).toEqual([40, null])
+    await expect(store.editComment(id, tB.id, 0, 'Locked in B1')).rejects.toMatchObject({
+      code: 'conflict',
+    })
+    await expect(store.editComment(id, tB.id, 1, 'Editable draft')).resolves.toMatchObject({
+      id: tB.id,
+    })
+
+    // Scenario C: Same timestamp (t=60) for both B1 and B2; drop B1 still clears ONLY comment 0.
+    clock = 60
+    const tC = await store.addThread(id, {
+      anchor: anchor('Gamma', 24),
+      author: { person: 'owner', session: null },
+      body: 'Gamma first',
+    })
+    const bC1 = await store.startCommentBatch({
+      id,
+      threadIds: [tC.id],
+      sessionId: 's1',
+      sentComments: snapshotSentComments([tC]),
+    })
+    queuedIds.add(bC1.id)
+    const tCWithReply = await store.reply(id, tC.id, {
+      author: { person: 'owner', session: null },
+      body: 'Gamma second',
+    })
+    const bC2 = await store.startCommentBatch({
+      id,
+      threadIds: [tC.id],
+      sessionId: 's1',
+      sentComments: snapshotSentComments([tCWithReply]),
+    })
+    queuedIds.add(bC2.id)
+
+    queuedIds.delete(bC1.id)
+    store.onCommentBatchDropped('s1', bC1.id)
+    await new Promise((r) => setTimeout(r, 40))
+
+    const [threadCAfterDropB1] = (await store.threads(id)).filter((t) => t.id === tC.id)
+    expect(threadCAfterDropB1?.batchId).toBe(bC2.id)
+    expect(threadCAfterDropB1?.comments.map((c) => c.sentAt)).toEqual([null, 60])
   })
 })
