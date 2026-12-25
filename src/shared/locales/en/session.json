@@ -3109,6 +3109,8 @@
       "onlyImages": "Side chat supports image attachments only",
       "unsupported": "{{agent}} does not support image input in side chat",
       "unsupportedHint": "{{agent}} does not support image input. Remove the image to ask.",
+      "notSaved_one": "This draft image wasn't saved and won't survive a reload or restart.",
+      "notSaved_other": "Draft images weren't saved and won't survive a reload or restart.",
       "count_one": "1 image",
       "count_other": "{{count}} images"
     },

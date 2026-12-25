@@ -2,6 +2,7 @@
 // as one line the way the thread names it, and attachments by their names. Tool output, thoughts
 // and Kettu's own records stay out.
 
+import { decodeProviderModelChoice } from '@shared/agent-providers'
 import { emptyReplyPrompt } from '@shared/empty-reply'
 import { splitLeadingThinking } from '@shared/leading-thinking'
 import { codeSpan, joinBlocks, messageMarkdown, numberRepeats } from '@shared/markdown-export'
@@ -10,6 +11,7 @@ import {
   sessionReportFrom,
   type AgentId,
   type Attachment,
+  type ConfigOption,
   type ContentRef,
   type SessionView,
   type SideChatEntry,
@@ -85,6 +87,38 @@ export function modelName(session: Pick<SessionView, 'config'> | undefined): str
   const option = session?.config.find((o) => o.category === 'model' && o.type === 'select')
   if (!option) return null
   return option.choices?.find((choice) => choice.value === option.value)?.name ?? null
+}
+
+/**
+ * Resolves a recorded model identifier from a side-chat entry into its menu label without reading
+ * the session's current selected model. Falls back to the raw (or decoded provider) model id.
+ */
+export function recordedModelName(
+  rawModel: string,
+  configs: readonly (readonly ConfigOption[] | undefined)[],
+): string {
+  const decoded = decodeProviderModelChoice(rawModel)
+  const target = decoded ? decoded.modelId : rawModel
+  for (const config of configs) {
+    const option = config?.find((o) => o.category === 'model' && o.type === 'select')
+    const choices = option?.choices
+    if (!choices || choices.length === 0) continue
+    const byValue = choices.find((choice) => choice.value === rawModel)
+    if (byValue) {
+      if (byValue.shownAs) {
+        const canonical = choices.find((choice) => choice.value === byValue.shownAs)
+        if (canonical) return canonical.name
+      }
+      return byValue.name
+    }
+    const byModelId = choices.filter((choice) => choice.modelId === target)
+    if (byModelId.length === 1) return byModelId[0]!.name
+    if (byModelId.length > 1) {
+      const canonical = byModelId.find((choice) => !choice.shownAs)
+      return canonical ? canonical.name : byModelId[0]!.name
+    }
+  }
+  return target
 }
 
 function oneLine(text: string): string {
