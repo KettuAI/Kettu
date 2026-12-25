@@ -478,6 +478,12 @@ async function scripted(options: Partial<NativePlugin> = {}) {
     say(...messages: unknown[]): void
     exit(code: number): Promise<void>
   }[] = []
+  const attachWaiters: { count: number; resolve(): void }[] = []
+  /** Settles as soon as `attach` has recorded at least `count` runs, without polling. */
+  const waitForRuns = (count: number): Promise<void> => {
+    if (runs.length >= count) return Promise.resolve()
+    return new Promise((resolve) => attachWaiters.push({ count, resolve }))
+  }
   const native = new NativePrograms({
     programs: {
       attach: async (_id, _request, take): Promise<AttachedProgram> => {
@@ -496,6 +502,11 @@ async function scripted(options: Partial<NativePlugin> = {}) {
           },
         }
         runs.push(run)
+        for (let i = attachWaiters.length - 1; i >= 0; i--) {
+          if (runs.length >= attachWaiters[i]!.count) {
+            attachWaiters.splice(i, 1)[0]!.resolve()
+          }
+        }
         await state.starting
         const hold = (held: boolean): void => {
           run.held = held
@@ -536,7 +547,7 @@ async function scripted(options: Partial<NativePlugin> = {}) {
   const missed = (): string[] => logs.filter((line) => line.includes('did not get'))
   /** Longer than the script is looked for again. */
   const settle = () => new Promise((resolve) => realTimeout(resolve, 120))
-  return { native, plugin, state, heard, runs, load, missed, settle }
+  return { native, plugin, state, heard, runs, waitForRuns, load, missed, settle }
 }
 
 const MANY = Array.from({ length: 300 }, (_, n) => n)
@@ -626,17 +637,31 @@ describe('one that ends while its script is not loaded', () => {
 describe('one that is stopped while the system starts it', () => {
   const outcomes = (heard: Heard[]) => heard.map(({ payload }) => payload.outcome)
 
+  /** Starts `p` and settles to the rejection error (or null) so failure paths never leak rejections. */
+  const captureStartError = (native: NativePrograms): Promise<unknown> =>
+    native.start('p').then(
+      () => null,
+      (error: unknown) => error,
+    )
+
   it('is ended, is no crash and does not keep the next from starting', async () => {
-    const { native, state, heard, runs, settle } = await scripted()
+    const { native, state, heard, runs, waitForRuns, settle } = await scripted()
     await runs[0]!.exit(1)
     let go = (): void => {}
     for (const n of [1, 2, 3]) {
       state.starting = new Promise((resolve) => (go = resolve))
-      const start = expect(native.start('p')).rejects.toThrow(/stopped/)
-      await vi.waitFor(() => expect(runs).toHaveLength(n + 1))
-      const stop = native.stop('p')
-      go()
-      await Promise.all([start, stop])
+      const startError = captureStartError(native)
+      try {
+        await waitForRuns(n + 1)
+        const stop = native.stop('p')
+        go()
+        const [error] = await Promise.all([startError, stop])
+        expect(error).toBeInstanceOf(Error)
+        expect((error as Error).message).toMatch(/stopped/)
+      } finally {
+        go()
+        await startError
+      }
       expect(runs[n]!.ended).toBe(true)
       runs[n]!.say('nobody asked')
       expect(native.status('p')?.state).toBe('stopped')
@@ -654,34 +679,49 @@ describe('one that is stopped while the system starts it', () => {
   })
 
   it('leaves alone the next, asked for before the first was gone', async () => {
-    const { native, state, runs } = await scripted()
+    const { native, state, runs, waitForRuns } = await scripted()
     await runs[0]!.exit(1)
     let go = (): void => {}
     state.starting = new Promise((resolve) => (go = resolve))
-    const first = expect(native.start('p')).rejects.toThrow(/stopped/)
-    await vi.waitFor(() => expect(runs).toHaveLength(2))
-    const stop = native.stop('p')
-    await expect(native.send('p', 1)).rejects.toThrow(/does not run/)
-    const second = native.start('p')
-    state.starting = null
-    go()
-    await Promise.all([first, stop, second])
+    const firstError = captureStartError(native)
+    try {
+      await waitForRuns(2)
+      const stop = native.stop('p')
+      await expect(native.send('p', 1)).rejects.toThrow(/does not run/)
+      const second = native.start('p')
+      state.starting = null
+      go()
+      const [error] = await Promise.all([firstError, stop, second])
+      expect(error).toBeInstanceOf(Error)
+      expect((error as Error).message).toMatch(/stopped/)
+    } finally {
+      state.starting = null
+      go()
+      await firstError
+    }
     expect(runs.map(({ ended }) => ended)).toEqual([false, true, false])
     expect(native.status('p')?.state).toBe('running')
   })
 
   it('does not take the end of the one before from the script', async () => {
-    const { native, state, heard, runs, load, settle } = await scripted()
+    const { native, state, heard, runs, waitForRuns, load, settle } = await scripted()
     state.loaded = false
     await runs[0]!.exit(3)
     await settle()
     let go = (): void => {}
     state.starting = new Promise((resolve) => (go = resolve))
-    const start = expect(native.start('p')).rejects.toThrow(/stopped/)
-    await vi.waitFor(() => expect(runs).toHaveLength(2))
-    const stop = native.stop('p')
-    go()
-    await Promise.all([start, stop])
+    const startError = captureStartError(native)
+    try {
+      await waitForRuns(2)
+      const stop = native.stop('p')
+      go()
+      const [error] = await Promise.all([startError, stop])
+      expect(error).toBeInstanceOf(Error)
+      expect((error as Error).message).toMatch(/stopped/)
+    } finally {
+      go()
+      await startError
+    }
     load()
     await settle()
     expect(heard).toMatchObject([{ event: 'native.exited', payload: { exitCode: 3 } }])
