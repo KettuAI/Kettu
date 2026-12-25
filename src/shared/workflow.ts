@@ -684,6 +684,8 @@ export interface RoundView {
   generatedTitle?: string | null
   /** True once the user manually renamed this step session's suffix. */
   titleLocked?: boolean
+  /** Named skills or MCP servers the paired computer lacked when this remote round started. */
+  missingTools?: string[]
   /** Branches still to merge at a join, and the files that conflict. */
   merge: { branches: string[]; conflicts: string[]; error: string | null } | null
 }
@@ -932,6 +934,34 @@ export interface TaskSummary {
   from?: { sessionId: string } | null
 }
 
+/** A remote step session whose stop failed while offline and waits to be retried on reconnect. */
+export interface PendingRemoteStop {
+  hostId: string
+  hostName: string | null
+  sessionId: string
+  roundId: string
+  stepId: string
+  since: number
+}
+
+export function isPendingRemoteStop(value: unknown): value is PendingRemoteStop {
+  if (typeof value !== 'object' || value === null || Array.isArray(value)) return false
+  const o = value as Record<string, unknown>
+  return (
+    typeof o.hostId === 'string' &&
+    o.hostId.length > 0 &&
+    (o.hostName === null || typeof o.hostName === 'string') &&
+    typeof o.sessionId === 'string' &&
+    o.sessionId.length > 0 &&
+    typeof o.roundId === 'string' &&
+    o.roundId.length > 0 &&
+    typeof o.stepId === 'string' &&
+    o.stepId.length > 0 &&
+    typeof o.since === 'number' &&
+    Number.isFinite(o.since)
+  )
+}
+
 export interface TaskView extends TaskSummary {
   text: string
   /** Legacy pace hint kept optional for older records; omitted on new tasks. */
@@ -967,6 +997,8 @@ export interface TaskView extends TaskSummary {
   deliverables?: TaskDeliverable[]
   /** Worktrees of its parallel branches that were not removed; absent when there are none. */
   keptWorktrees?: TaskKeptWorktree[]
+  /** Remote step sessions that could not be stopped while offline and wait to retry on reconnect. */
+  pendingRemoteStops?: PendingRemoteStop[]
 }
 
 /** A parallel branch's worktree that an ended task left on disk, since it holds work. */

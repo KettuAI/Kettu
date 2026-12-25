@@ -526,6 +526,7 @@ export function AgentMenu({
           knownLevels: entries[status.id]?.levels,
           fallbackOption: existingEffort,
           pickedValue: pickedEffort,
+          rememberedEfforts: entries[status.id]?.rememberedEfforts,
         })
         enriched = enriched.filter((o) => o.category !== 'thought_level')
         if (providerEffort) {

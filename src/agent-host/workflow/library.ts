@@ -1502,7 +1502,9 @@ export class WorkflowLibrary {
     if (read.text === null && problems.length === 0) {
       problems.push(fileProblem('', 'workflowFile.fileGone'))
     }
-    if (read.workflow) problems.push(...toolProblems(read.workflow, this.deps.knownTools()))
+    if (read.workflow) {
+      problems.push(...toolProblems(read.workflow, this.deps.knownTools(), this.pins(read.id)))
+    }
     const from = record?.origin
     if (from?.kind === 'plugin' && this.pluginOff(read.id)) {
       problems.push(fileProblem('', 'workflowFile.pluginOff', { plugin: from.plugin }))

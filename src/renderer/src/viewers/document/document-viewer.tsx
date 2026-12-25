@@ -34,6 +34,7 @@ import { useTranslation } from 'react-i18next'
 import { blockTag, blockWords, plainWords } from '@shared/artifact-document-anchors'
 import { imagePathOf, isImagePath } from '@shared/artifact-document'
 import { documentSections } from '@shared/artifact-changes'
+import { parseArtifactLink } from '@shared/artifact-links'
 import {
   applyDocKept,
   DOC_DIAGRAM_CHARS,
@@ -1587,18 +1588,38 @@ export function DocumentViewer({ config, view }: { config: ViewerConfig; view: V
     )
   }
 
-  // An older window still picks blocks to comment on.
+  // Open internal `kettu://artifact/...` links in the host viewer, and pick blocks in Comment mode.
   const onClick = (event: React.MouseEvent): void => {
-    if (!state || mode !== 'comment' || !editor) return
+    if (!state || !editor) return
     const target = event.target as Element
+    const domSelection = window.getSelection()
+    const hasSelection =
+      !!domSelection && !domSelection.isCollapsed && domSelection.toString().trim() !== ''
+    const anchor = target.closest('a[href]')
+    if (anchor) {
+      const href = anchor.getAttribute('href') ?? ''
+      if (parseArtifactLink(href) !== null) {
+        event.preventDefault()
+        if (
+          mode !== 'comment' &&
+          event.button === 0 &&
+          !event.shiftKey &&
+          !event.altKey &&
+          !hasSelection
+        ) {
+          report({ t: 'open-artifact', href })
+          return
+        }
+      }
+    }
+    if (mode !== 'comment') return
     // A code block's copy button and diagram actions handle their own clicks; they do not pick the block.
     if (target.closest('.kd-code-copy, .kd-diagram-btn, .kd-embed-dg__btn, .kd-embed-dg__action')) {
       return
     }
     // A double-click or drag selection opens a quote comment via `select` rather than picking the whole block.
-    const domSelection = window.getSelection()
-    if (domSelection && !domSelection.isCollapsed && domSelection.toString().trim() !== '') return
-    if (target.closest('a')) event.preventDefault()
+    if (hasSelection) return
+    if (anchor) event.preventDefault()
     let index: number
     try {
       index = topIndex(editor, editor.view.posAtDOM(target, 0))

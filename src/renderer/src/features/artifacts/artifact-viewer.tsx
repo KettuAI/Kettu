@@ -144,7 +144,7 @@ import { useEditedDiagram } from './use-edited-diagram'
 import { staticCanvas, useCanvasDoc } from './use-canvas-doc'
 import { clampSize, useDocActions } from './use-doc-actions'
 import { useDocByline } from './use-doc-byline'
-import { useOpenDiagram } from './use-open-diagram'
+import { useOpenArtifactLink, useOpenDiagram } from './use-open-diagram'
 import { noteAuthor } from './use-present-agents'
 import { useAuthor, useVersions } from './use-versions'
 import { pageChipCount } from './page-names'
@@ -1618,6 +1618,7 @@ export default function ArtifactViewer(place: ViewerPlace) {
   }))
 
   const openEmbeddedDiagram = useOpenDiagram(id, besidePanel)
+  const openArtifactLink = useOpenArtifactLink(id, besidePanel)
 
   let body: React.ReactNode
   // A canvas document and a diagram draw their own dots.
@@ -1958,6 +1959,7 @@ export default function ArtifactViewer(place: ViewerPlace) {
             skipInitialRestore={skipInitialScrollRestore}
             project={summary?.project ?? null}
             onOpenDiagram={openEmbeddedDiagram}
+            onOpenArtifact={openArtifactLink}
           />
         ) : typed ? (
           <div className="avs-paper avs-paper--typed">

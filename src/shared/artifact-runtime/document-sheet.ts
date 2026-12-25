@@ -10,6 +10,7 @@ import type { ChangedPassage } from '../artifact-changes'
 import { imagePathOf, isImagePath } from '../artifact-document'
 import { artifactPathProblem } from '../artifact-files'
 import { isKeptLength, KEPT_WHOLE_CHARS } from '../artifact-kept'
+import { parseArtifactLink } from '../artifact-links'
 import { isValidDiagramId, isValidDiagramPageId } from '../diagram-embed'
 
 /**
@@ -192,6 +193,8 @@ export type DocReport =
   | { t: 'pick-diagram' }
   /** The user clicked an embedded diagram artifact to open it in the viewer. */
   | { t: 'open-diagram'; id: string; page?: string }
+  /** The user clicked a `kettu://artifact/...` link inside the document. */
+  | { t: 'open-artifact'; href: string }
   /** The user asked to view an embedded diagram artifact larger in the media viewer. */
   | { t: 'expand-diagram'; id: string; page?: string }
   /** The user clicked Restore on a deleted diagram placeholder. */
@@ -650,6 +653,12 @@ export function parseDocReport(value: unknown): DocReport | null {
         ...(value.page !== undefined ? { page: value.page } : {}),
       }
     }
+    case 'open-artifact':
+      return typeof value.href === 'string' &&
+        value.href.length <= 2048 &&
+        parseArtifactLink(value.href) !== null
+        ? { t: 'open-artifact', href: value.href }
+        : null
     case 'restore-diagram':
     case 'retry-diagram':
       return isValidDiagramId(value.id) ? { t: value.t, id: value.id } : null

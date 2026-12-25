@@ -1490,6 +1490,7 @@ function ComposerInner({
       knownLevels: activeEffortOptions?.levels,
       fallbackOption: rawEffort,
       pickedValue: pendingPicked,
+      rememberedEfforts: activeEffortOptions?.rememberedEfforts,
       sessionConfig: pending ? undefined : config,
     })
   }, [
@@ -1497,6 +1498,7 @@ function ComposerInner({
     activeEffortProvider,
     hostProviders,
     activeEffortOptions?.levels,
+    activeEffortOptions?.rememberedEfforts,
     rawEffort,
     pending,
     config,

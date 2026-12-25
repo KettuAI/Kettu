@@ -19,6 +19,7 @@ import {
   pruneTaskNeedDrafts,
   removeTaskNeedDraftAttachment,
   removeTaskStepDraftAttachment,
+  resolveFocusNeedDocumentId,
   resolveTaskComposerStepId,
   resolveTaskStepSendMode,
   resolveTaskWorkbenchLayout,
@@ -528,5 +529,115 @@ describe('task need card drafts (#11329)', () => {
     // Deleting a task removes all of its need drafts.
     drafts = clearTaskNeedDrafts(drafts, 'task-10')
     expect(getTaskNeedDraft(drafts, 'task-10', 'person:r1')).toBe(EMPTY_TASK_NEED_DRAFT)
+  })
+})
+
+describe('resolveFocusNeedDocumentId', () => {
+  it('picks the latest visible document deliverable for a waiting person input need', () => {
+    const view = {
+      deliverables: [
+        { kind: 'file' as const, title: 'README', path: 'README.md', detail: null },
+        { kind: 'document' as const, artifactId: 'art-draft-1', title: 'Draft 1', version: 1 },
+        { kind: 'document' as const, artifactId: 'art-draft-2', title: 'Draft 2', version: 2 },
+        { kind: 'link' as const, url: 'https://example.com', title: 'Spec', detail: null },
+      ],
+      rounds: [],
+    }
+    expect(
+      resolveFocusNeedDocumentId(view, { kind: 'person', stepId: 'pick', roundId: 'r-pick' }),
+    ).toBe('art-draft-2')
+    // Skips hidden artifacts and falls back to the earlier visible document.
+    expect(
+      resolveFocusNeedDocumentId(
+        view,
+        { kind: 'person', stepId: 'pick', roundId: 'r-pick' },
+        new Set(['art-draft-2']),
+      ),
+    ).toBe('art-draft-1')
+    expect(
+      resolveFocusNeedDocumentId(
+        view,
+        { kind: 'person', stepId: 'pick', roundId: 'r-pick' },
+        new Set(['art-draft-1', 'art-draft-2']),
+      ),
+    ).toBeNull()
+  })
+
+  it('falls back to the latest visible round document when deliverables have no document yet', () => {
+    const view = {
+      deliverables: [],
+      rounds: [
+        { id: 'r1', document: { artifactId: 'art-r1', title: 'First', version: 1 } },
+        { id: 'r2', document: { artifactId: 'art-r2', title: 'Second', version: 1 } },
+      ],
+    }
+    expect(
+      resolveFocusNeedDocumentId(view, { kind: 'person', stepId: 'pick', roundId: 'r3' }),
+    ).toBe('art-r2')
+    expect(
+      resolveFocusNeedDocumentId(
+        view,
+        { kind: 'person', stepId: 'pick', roundId: 'r3' },
+        new Set(['art-r2']),
+      ),
+    ).toBe('art-r1')
+  })
+
+  it('prefers the reviewed round document for a review need before falling back to deliverables', () => {
+    const view = {
+      deliverables: [
+        { kind: 'document' as const, artifactId: 'art-review', title: 'Review', version: 1 },
+        { kind: 'document' as const, artifactId: 'art-other', title: 'Other', version: 1 },
+      ],
+      rounds: [
+        { id: 'r-review', document: { artifactId: 'art-review', title: 'Review', version: 1 } },
+        { id: 'r-other', document: { artifactId: 'art-other', title: 'Other', version: 1 } },
+      ],
+    }
+    expect(
+      resolveFocusNeedDocumentId(view, { kind: 'review', stepId: 'rev', roundId: 'r-review' }),
+    ).toBe('art-review')
+    // When the reviewed round's document is hidden, fall back to latest visible deliverable.
+    expect(
+      resolveFocusNeedDocumentId(
+        view,
+        { kind: 'review', stepId: 'rev', roundId: 'r-review' },
+        new Set(['art-review']),
+      ),
+    ).toBe('art-other')
+  })
+
+  it('returns null when there are no document deliverables or for non-input/review needs', () => {
+    const noDocs = {
+      deliverables: [{ kind: 'file' as const, title: 'a.ts', path: 'a.ts', detail: null }],
+      rounds: [{ id: 'r1', document: null }],
+    }
+    expect(
+      resolveFocusNeedDocumentId(noDocs, { kind: 'person', stepId: 'pick', roundId: 'r1' }),
+    ).toBeNull()
+
+    const withDocs = {
+      deliverables: [{ kind: 'document' as const, artifactId: 'art-1', title: 'Doc', version: 1 }],
+      rounds: [],
+    }
+    expect(
+      resolveFocusNeedDocumentId(withDocs, {
+        kind: 'blocked',
+        stepId: 's1',
+        reason: { kind: 'limit', agentId: 'fake-agent', resetsAt: null },
+      }),
+    ).toBeNull()
+    expect(
+      resolveFocusNeedDocumentId(withDocs, {
+        kind: 'circuit_breaker',
+        stepId: 's1',
+        reason: 'max_rounds',
+        rounds: 5,
+        elapsedMs: 1000,
+        limit: 5,
+        maxRounds: 5,
+        maxDurationMinutes: null,
+      }),
+    ).toBeNull()
   })
 })

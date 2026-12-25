@@ -107,6 +107,8 @@ export interface ArtifactStoreDeps {
   commentBatch?(id: string, batch: CommentBatch): void
   /** Cancels a running session turn when the user clicks Stop on a running comment batch. */
   cancelSession?(sessionId: string): Promise<void>
+  /** Removes any queued prompt bound to `batchId` from `sessionId` when stopping a queued batch. */
+  removeQueuedCommentBatch?(sessionId: string, batchId: string): boolean
   /** Whether a session currently has a running turn (used for restart reconciliation & queueing). */
   isSessionRunning?(sessionId: string): boolean
   /** Whether a session currently has queued messages waiting for a next turn. */
@@ -266,6 +268,7 @@ export class ArtifactStore {
       sendActivity: (id) => this.sendActivity(id),
       batchUpdated: (id, batch) => deps.commentBatch?.(id, batch),
       cancelSession: deps.cancelSession,
+      removeQueuedCommentBatch: deps.removeQueuedCommentBatch,
       isSessionRunning: deps.isSessionRunning,
       hasQueuedMessages: deps.hasQueuedMessages,
       runningCommentBatchIds: deps.runningCommentBatchIds,
@@ -1086,6 +1089,11 @@ export class ArtifactStore {
   /** Stops a running or queued comment batch and returns unreached comments to unsent drafts. */
   stopCommentBatch(id: string, batchId: string): Promise<CommentBatch> {
     return this.commentBatchesTracker.stop(id, batchId)
+  }
+
+  /** Whether `batchId` was already explicitly stopped, so late-arriving queue RPCs drop it. */
+  isCommentBatchStopped(batchId: string): boolean {
+    return this.commentBatchesTracker.isStopped(batchId)
   }
 
   /** Reconciles an ambiguous batch send (`mayHaveArrived`) against live session queue/turn state. */

@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import {
+  resolveSessionSidePanelTarget,
   resolveSidePanelToggleAction,
   type SidePanelToggleInput,
   type SidePanelToggleTarget,
@@ -181,5 +182,79 @@ describe('resolveSidePanelToggleAction (#6440)', () => {
       panel: 'sess-1',
       projectPath: '/work/app',
     })
+  })
+})
+
+describe('resolveSessionSidePanelTarget', () => {
+  it('routes embedded task conversations to the mounted task side panel when a folder exists', () => {
+    expect(
+      resolveSessionSidePanelTarget({
+        mainKind: 'task',
+        mainTaskId: 'task-42',
+        taskHasSidePanel: true,
+        sessionId: 'step-session-1',
+        isBotPanel: false,
+      }),
+    ).toBe('task:task-42')
+  })
+
+  it('falls back to full-page (null) on folderless task pages without a mounted side panel', () => {
+    expect(
+      resolveSessionSidePanelTarget({
+        mainKind: 'task',
+        mainTaskId: 'task-42',
+        taskHasSidePanel: false,
+        sessionId: 'step-session-1',
+        isBotPanel: false,
+      }),
+    ).toBeNull()
+    expect(
+      resolveSessionSidePanelTarget({
+        mainKind: 'task',
+        mainTaskId: null,
+        taskHasSidePanel: true,
+        sessionId: 'step-session-1',
+        isBotPanel: false,
+      }),
+    ).toBeNull()
+  })
+
+  it('targets the session panel on regular session views and returns null for bot or empty sessions', () => {
+    expect(
+      resolveSessionSidePanelTarget({
+        mainKind: 'session',
+        mainTaskId: null,
+        taskHasSidePanel: false,
+        sessionId: 'sess-1',
+        isBotPanel: false,
+      }),
+    ).toBe('sess-1')
+    expect(
+      resolveSessionSidePanelTarget({
+        mainKind: 'bot',
+        mainTaskId: null,
+        taskHasSidePanel: false,
+        sessionId: 'sess-1',
+        isBotPanel: false,
+      }),
+    ).toBeNull()
+    expect(
+      resolveSessionSidePanelTarget({
+        mainKind: 'session',
+        mainTaskId: null,
+        taskHasSidePanel: false,
+        sessionId: 'sess-bot',
+        isBotPanel: true,
+      }),
+    ).toBeNull()
+    expect(
+      resolveSessionSidePanelTarget({
+        mainKind: 'session',
+        mainTaskId: null,
+        taskHasSidePanel: false,
+        sessionId: null,
+        isBotPanel: false,
+      }),
+    ).toBeNull()
   })
 })

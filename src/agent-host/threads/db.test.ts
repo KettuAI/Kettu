@@ -5007,3 +5007,79 @@ describe('migration v17 to v18 (artifact comment batches)', () => {
     check.close()
   })
 })
+
+describe('migration v18 to v19 (per-batch comment ownership, #11456)', () => {
+  it('migrates cleanly and settles legacy v18 batches without clearing later batches on the same thread', () => {
+    const file = tempFile()
+    mkdirSync(path.dirname(file), { recursive: true })
+    const raw = new DatabaseSync(file)
+    raw.exec(`BEGIN; ${schemaAt(18)} PRAGMA user_version = 18; COMMIT;`)
+    raw
+      .prepare(
+        `INSERT INTO artifacts (id, project, title, head, session_id, created_at, updated_at)
+         VALUES ('art_v18', '/p', 'Legacy v18', 1, 's1', 5, 5)`,
+      )
+      .run()
+    raw
+      .prepare(
+        `INSERT INTO artifact_versions (artifact_id, n, created_at, author, note, pages, size)
+         VALUES ('art_v18', 1, 5, 's1', 'v1', 1, 5)`,
+      )
+      .run()
+    const anchor = JSON.stringify({
+      version: 1,
+      path: 'index.html',
+      page: null,
+      offset: 0,
+      tag: 'p',
+      text: 'Hi',
+      missing: false,
+    })
+    raw
+      .prepare(
+        `INSERT INTO artifact_threads (artifact_id, id, anchor, created_at, resolved_at, sent_at, sent_to, batch_id)
+         VALUES ('art_v18', 'thr_v18', ?, 5, NULL, 20, 's1', 'bat_v18_2')`,
+      )
+      .run(anchor)
+    raw
+      .prepare(
+        `INSERT INTO artifact_comments (artifact_id, thread_id, n, person, session_id, body, created_at, sent_at, sent_to)
+         VALUES
+           ('art_v18', 'thr_v18', 0, 'owner', NULL, 'First', 8, 10, 's1'),
+           ('art_v18', 'thr_v18', 1, 'owner', NULL, 'Second', 15, 20, 's1')`,
+      )
+      .run()
+    raw
+      .prepare(
+        `INSERT INTO artifact_comment_batches (artifact_id, id, sent_by, session_id, note, before_version, after_version, status, created_at)
+         VALUES
+           ('art_v18', 'bat_v18_1', 'owner', 's1', NULL, 1, NULL, 'queued', 10),
+           ('art_v18', 'bat_v18_2', 'owner', 's1', NULL, 1, NULL, 'queued', 20)`,
+      )
+      .run()
+    raw
+      .prepare(
+        `INSERT INTO artifact_comment_batch_items (artifact_id, batch_id, seq, thread_id, outcome, changed_version, updated_at)
+         VALUES
+           ('art_v18', 'bat_v18_1', 0, 'thr_v18', 'queued', NULL, 10),
+           ('art_v18', 'bat_v18_2', 0, 'thr_v18', 'queued', NULL, 20)`,
+      )
+      .run()
+    raw.close()
+
+    const db = open(file)
+    expect(db.status).toBe('ok')
+    db.commentBatchCall({
+      name: 'settleCommentBatch',
+      params: { id: 'art_v18', batchId: 'bat_v18_1', status: 'stopped', at: 25 },
+    })
+    const [thread] = db.artifactThreads({ id: 'art_v18', project: null })
+    expect(thread?.batchId).toBe('bat_v18_2')
+    expect(thread?.comments.map((c) => c.sentAt)).toEqual([null, 20])
+    db.close()
+
+    const check = new DatabaseSync(file)
+    expect(check.prepare('PRAGMA user_version').get()!.user_version).toBe(SCHEMA_VERSION)
+    check.close()
+  })
+})

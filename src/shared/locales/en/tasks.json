@@ -311,6 +311,10 @@
     "permissionStepOverride": "Step override · {{mode}}",
     "permissionHint": "Applies to upcoming step rounds",
     "remoteBanner": "Cross-host bridge · {{host}}",
+    "toolsNotCarried_one": "{{host}} doesn’t have {{names}}, so this step ran without it",
+    "toolsNotCarried_other": "{{host}} doesn’t have {{names}}, so this step ran without them",
+    "pendingRemoteStop_one": "Couldn’t stop {{steps}} on {{hosts}} while offline. Kettu will stop it once reconnected.",
+    "pendingRemoteStop_other": "Couldn’t stop {{steps}} on {{hosts}} while offline. Kettu will stop them once reconnected.",
     "reassign": "Reassign",
     "autoPool": {
       "title": "Auto candidate pool",

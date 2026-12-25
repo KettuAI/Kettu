@@ -2,12 +2,17 @@
 
 import { encodeProviderModelChoice } from '@shared/agent-providers'
 import { harnessOf } from '@shared/agents'
-import { reconcileThoughtLevelForModelSwitch, supportedRememberedEffort } from '@shared/effort'
-import { isConfigValue, type AgentId, type ConfigOption } from '@shared/thread'
+import {
+  reconcileThoughtLevelForModelSwitch,
+  rememberedEffortModelKey,
+  supportedRememberedEffort,
+} from '@shared/effort'
+import { isConfigValue, type AgentId, type ConfigOption, type ThreadEntry } from '@shared/thread'
 import { mergeStartValues, type AgentOptionsStore } from '../agent-options'
 import { THOUGHT_LEVEL_ALIASES } from '../agent-options-codec'
 import type { AgentConnection } from '../connection'
 import { agentError } from '../agent-manager/errors'
+import { t } from '../i18n'
 import { mergeConfig } from '../session-updates'
 import type { SessionRecord } from '../storage'
 import type { Live } from './live'
@@ -32,7 +37,7 @@ export function modelKeyForRemember(
   }
   const modelOpt = config.find((o) => o.category === 'model' && o.type === 'select')
   if (!modelOpt || typeof modelOpt.value !== 'string') return null
-  return modelOpt.choices?.find((c) => c.value === modelOpt.value)?.shownAs ?? modelOpt.value
+  return rememberedEffortModelKey(modelOpt.value, modelOpt)
 }
 
 /** Whether `id` names a reasoning effort option in `knownOptions` or via a logical effort alias. */
@@ -337,6 +342,8 @@ export async function reconcileLiveModelSwitch(params: {
   modelAfter: string
   eligible: boolean
   isCurrent: () => boolean
+  onWarn?: (message: string) => void
+  onNotice?: (notice: Omit<Extract<ThreadEntry, { kind: 'notice' }>, 'id'>) => void
 }): Promise<ConfigOption[]> {
   const {
     live,
@@ -347,7 +354,10 @@ export async function reconcileLiveModelSwitch(params: {
     modelAfter,
     eligible,
     isCurrent,
+    onWarn,
+    onNotice,
   } = params
+  const upstreamAfterSwitch = params.mergedNext
   let mergedNext = params.mergedNext
   const trustUpstreamChoices = harnessOf(live.record.agentId) !== 'antigravity'
   const rememberedEffort = rememberedEffortForModelSwitch({
@@ -385,8 +395,45 @@ export async function reconcileLiveModelSwitch(params: {
           { previousConfig, trustUpstreamChoices, pickedEffort: reconciled.effortSync.value },
         ).config
       }
-    } catch {
-      // Keep locally reconciled effort if the agent rejects the follow-up effort update.
+    } catch (error) {
+      const reason = agentError(error).message
+      onWarn?.(
+        `${live.record.agentId} session ${live.id} refused ${reconciled.effortSync.id} = ${reconciled.effortSync.value} after model switch: ${reason}`,
+      )
+      const upstreamThought = upstreamAfterSwitch.find(
+        (o) => o.category === 'thought_level' && o.type === 'select',
+      )
+      if (
+        upstreamThought &&
+        typeof upstreamThought.value === 'string' &&
+        isConfigValue(upstreamThought, upstreamThought.value)
+      ) {
+        // Revert to the agent's active effort instead of displaying an unapplied value.
+        mergedNext = mergedNext.map((o) =>
+          o.id === upstreamThought.id
+            ? isConfigValue(o, upstreamThought.value)
+              ? { ...o, value: upstreamThought.value }
+              : upstreamThought
+            : o,
+        )
+        const activeOpt = mergedNext.find((o) => o.id === upstreamThought.id) ?? upstreamThought
+        const nameOf = (value: string): string =>
+          (activeOpt.type === 'select' &&
+            activeOpt.choices?.find((c) => c.value === value)?.name) ||
+          value
+        onNotice?.({
+          kind: 'notice',
+          severity: 'error',
+          title: t('notice.choiceRefused.title', {
+            option: activeOpt.name,
+            value: nameOf(reconciled.effortSync.value),
+          }),
+          description: t('notice.choiceRefused.description', {
+            reason,
+            current: nameOf(upstreamThought.value),
+          }),
+        })
+      }
     }
   }
   return mergedNext

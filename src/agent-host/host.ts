@@ -1380,6 +1380,7 @@ export class AgentHost {
   private readonly externalQuotas: ExternalQuotaRegistry
   private lastProcesses = '[]'
   private sentFolders: string | null = null
+  private sentFolderSet = new Set<string>()
   private activityTimer: NodeJS.Timeout | null = null
   private readonly activityReport = new LiveActivityReport()
   private liveActivityEnabled: boolean
@@ -2415,6 +2416,8 @@ export class AgentHost {
       commentBatch: (id, batch) =>
         this.hub.broadcast({ type: 'artifacts.commentBatch', id, batch }),
       cancelSession: (sessionId) => this.sessions.cancel(sessionId),
+      removeQueuedCommentBatch: (sessionId, batchId) =>
+        this.sessions.removeQueuedCommentBatch(sessionId, batchId),
       isSessionRunning: (sessionId) => this.sessions.runningTurn(sessionId) !== null,
       hasQueuedMessages: (sessionId) => this.sessions.commentBatchState(sessionId).hasQueued,
       runningCommentBatchIds: (sessionId) => this.sessions.commentBatchState(sessionId).running,
@@ -4155,7 +4158,13 @@ export class AgentHost {
           this.hub.broadcast(event)
           this.reminders.store.sessionsChanged()
           this.emitCliSessionEvent({ hostId: null, sessionId: summary.id, kind: 'update' })
-          if (summary.scratch || summary.worktree) this.sendFolders()
+          if (
+            summary.scratch ||
+            summary.worktree ||
+            (summary.projectPath !== '' && !this.sentFolderSet.has(summary.projectPath))
+          ) {
+            this.sendFolders()
+          }
           this.scheduleActivity()
           void this.bots.onLocalSessionUpdate({
             sessionId: summary.id,
@@ -4641,7 +4650,10 @@ export class AgentHost {
       describeMedia: (real, info) => this.media.describe(real, info, true),
       emit: (event) => {
         this.broadcast(event)
-        if (event.type === 'bot.changed' || event.type === 'bot.removed') this.scheduleActivity()
+        if (event.type === 'bot.changed' || event.type === 'bot.removed') {
+          this.scheduleActivity()
+          this.sendFolders()
+        }
       },
       memoryDir: (botId) => this.memory.botFolder(botId),
       disableRoutines: (botId) => this.routines.disableForBot(botId),
@@ -5594,13 +5606,20 @@ export class AgentHost {
 
   /**
    * The folders terminals may open in, sent when they change: the projects, discovered repository
-   * roots, scratch folders and sessions' worktrees.
+   * roots, local Bot workspaces, scratch folders and sessions' worktrees.
    */
   private sendFolders(): void {
-    const paths = [...this.projects.terminalPaths(), ...this.sessions.sessionFolders()]
+    const paths = [
+      ...new Set([
+        ...this.projects.terminalPaths(),
+        ...(this.bots?.workspacePaths() ?? []),
+        ...this.sessions.sessionFolders(),
+      ]),
+    ]
     const key = paths.join('\n')
     if (key === this.sentFolders) return
     this.sentFolders = key
+    this.sentFolderSet = new Set(paths)
     this.options.send({ type: 'host:projects', paths })
   }
 
@@ -11956,9 +11975,19 @@ export class AgentHost {
               }
             : undefined
         sessions.dropUnreadMark(sessionId)
-        return this.userSends.run(sessionId, () =>
-          sessions.queue(sessionId, content, portId, fromDevice(device), comments, queueOptions),
-        )
+        return this.userSends.run(sessionId, () => {
+          if (commentBatch && artifacts.isCommentBatchStopped(commentBatch.batchId)) {
+            return Promise.resolve({ itemId: null })
+          }
+          return sessions.queue(
+            sessionId,
+            content,
+            portId,
+            fromDevice(device),
+            comments,
+            queueOptions,
+          )
+        })
       },
       'sessions.runCommand': (params, { portId, device }) => {
         sessions.assertUserWritable(params.sessionId)

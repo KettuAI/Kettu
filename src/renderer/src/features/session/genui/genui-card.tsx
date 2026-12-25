@@ -27,7 +27,8 @@ import { copyText } from '@renderer/lib/copy-text'
 import { errorMessage, host } from '@renderer/lib/host'
 import { cn } from '@renderer/lib/utils'
 import { useFindRevealNonce } from '@renderer/stores/find'
-import { hasSessionSidePanel, openArtifact, openArtifactTab } from '@renderer/stores/view'
+import { resolveSessionSidePanel } from '@renderer/features/shell/session-side-panel'
+import { openArtifact, openArtifactTab } from '@renderer/stores/view'
 import { useEntry, useEntryAnimation } from '../use-thread'
 import { revealWaiting } from '../entries/helpers'
 import { GenUiHtmlFrame } from './genui-html-frame'
@@ -80,12 +81,14 @@ export const GenUiEntry = memo(function GenUiEntry({
       onDismiss: () => host('genui.dismiss', { sessionId, entryId }),
       onPromote: async (state) => {
         const result = await host('genui.promote', { sessionId, entryId, state })
-        if (hasSessionSidePanel(sessionId)) openArtifactTab(sessionId, result.artifactId)
+        const panel = resolveSessionSidePanel(sessionId)
+        if (panel) openArtifactTab(panel, result.artifactId)
         else openArtifact(result.artifactId)
         return result
       },
       onOpenArtifact: (artifactId) => {
-        if (hasSessionSidePanel(sessionId)) openArtifactTab(sessionId, artifactId)
+        const panel = resolveSessionSidePanel(sessionId)
+        if (panel) openArtifactTab(panel, artifactId)
         else openArtifact(artifactId)
       },
     }),
