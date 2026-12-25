@@ -1406,10 +1406,7 @@ export type ThreadEntry =
       agentRef?: string
       /** What plugins attached to the message before it went to the agent; the text stays as written. */
       attached?: PluginAttached[]
-      /**
-       * Set for a side chat's message that brought its agent up to the main conversation: the time it
-       * was read up to, and how many turns that had run since the message before; none for the first.
-       */
+      /** For a side chat's message: up to when it read the main chat, and the turns new since. */
       read?: { at: number; turns?: number }
       /** Plugins changed the text before it went to the agent; `content` is what they made of it. */
       rewritten?: PluginRewritten

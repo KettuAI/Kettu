@@ -107,3 +107,77 @@ export interface SideChatAskResult {
   /** The queued item id when `outcome === 'queued'`. */
   itemId?: string
 }
+
+/** What a client asks the host about side chats, and the side questions the phone apps ask. */
+export interface SideContract {
+  // Asks a side question, answered beside the session; the answer arrives in `sideChat` patches.
+  // While an answer is running, `mode: 'steer'` attempts live steering into the active turn (Codex)
+  // and safely falls back to queuing when steering is unavailable or fails; otherwise it queues.
+  // `agentId` picks the answering agent (persisted for `none` sessions; routes cross-agent overrides
+  // to the hidden path). Optional `model`, `effort` and `fast` override the session's active config.
+  'sessions.sideAsk': {
+    params: {
+      sessionId: string
+      question: string
+      quote?: string
+      agentId?: AgentId
+      model?: string
+      effort?: string
+      fast?: boolean
+      mode?: 'queue' | 'steer'
+      images?: SideChatImageInput[]
+      requestId?: string
+    }
+    result: SideChatAskResult
+  }
+  // Removes a pending question from the session's side-chat queue.
+  'sessions.sideUnqueue': {
+    params: { sessionId: string; itemId: string }
+    result: { removed: boolean }
+  }
+  // Steers a queued side question into the running Codex side-chat turn, or keeps it queued.
+  'sessions.sideSteer': {
+    params: { sessionId: string; itemId: string }
+    result: { outcome: 'steered' | 'queued' }
+  }
+  // Stops the side question being answered.
+  'sessions.sideStop': { params: { sessionId: string }; result: void }
+  // Empties the side chat, or with `undo` brings back what the last clear emptied.
+  'sessions.sideClear': { params: { sessionId: string; undo?: boolean }; result: void }
+  // The agents on this host that can answer side questions for a session whose own cannot.
+  'sessions.sideAgents': { params: { sessionId: string }; result: { agents: SideChatAgent[] } }
+  // The session's side chats, each a session of its own, and how a new one would answer.
+  'sessions.sides': { params: { sessionId: string }; result: SideSessions }
+  // A blank side chat of the session, the one it has already or a new one. It forks the session
+  // with its first question, which goes through `sessions.prompt` like any other.
+  'sessions.sideOpen': { params: { sessionId: string }; result: SessionSummary }
+  // What a side chat's agent may do from its next tool on.
+  'sessions.sideAccess': { params: { sessionId: string; access: SideAccess }; result: void }
+  // Notes the passage of the main conversation a side chat is asked about.
+  'sessions.sideMark': { params: { sessionId: string; passage: SidePassage }; result: void }
+  // Turns a side chat into a session of its own, listed like any other.
+  'sessions.sideKeep': { params: { sessionId: string }; result: SessionSummary }
+  // A short summary of a side chat, written by the light model, for the main conversation.
+  'sessions.sideDigest': {
+    params: { sessionId: string; language?: string }
+    result: { text: string }
+  }
+  // A listed session given the conversation as text, for an agent that cannot fork it.
+  'sessions.sideApart': { params: { sessionId: string }; result: SessionSummary }
+}
+
+export const SIDE_METHODS = [
+  'sessions.sideAsk',
+  'sessions.sideUnqueue',
+  'sessions.sideSteer',
+  'sessions.sideStop',
+  'sessions.sideClear',
+  'sessions.sideAgents',
+  'sessions.sides',
+  'sessions.sideOpen',
+  'sessions.sideAccess',
+  'sessions.sideMark',
+  'sessions.sideKeep',
+  'sessions.sideDigest',
+  'sessions.sideApart',
+] as const satisfies readonly (keyof SideContract)[]

@@ -622,7 +622,8 @@ import {
   type LogFn,
 } from './storage'
 import { sendsFile } from './sends'
-import { fromThere, sideOverrides, startTaskOnce } from './host/sent-once'
+import { sideHandlers } from './host/side-handlers'
+import { fromThere, startTaskOnce } from './host/sent-once'
 import { GitHubStar, gitHubStarFile } from './github-star'
 import { ThreadStore } from './threads/store'
 import { UsageManager } from './usage/manager'
@@ -11724,75 +11725,7 @@ export class AgentHost {
         }
         return result
       },
-      'sessions.sideAsk': ({
-        sessionId,
-        question,
-        quote,
-        agentId,
-        model,
-        effort,
-        fast,
-        mode,
-        images,
-        requestId,
-      }) => {
-        sessions.assertUserWritable(sessionId)
-        const overrides = sideOverrides({ model, effort, fast })
-        sessions.dropUnreadMark(sessionId)
-        return sessions.sends.onceSame(sessionId, requestId, () =>
-          sessions.sideAsk(
-            sessionId,
-            question,
-            quote ?? null,
-            agentId ?? null,
-            mode ?? 'queue',
-            images,
-            overrides,
-          ),
-        )
-      },
-      'sessions.sideUnqueue': ({ sessionId, itemId }) => {
-        sessions.assertUserWritable(sessionId)
-        return sessions.sideUnqueue(sessionId, itemId)
-      },
-      'sessions.sideSteer': ({ sessionId, itemId }) => {
-        sessions.assertUserWritable(sessionId)
-        return sessions.sideSteer(sessionId, itemId)
-      },
-      'sessions.sideStop': ({ sessionId }) => {
-        sessions.assertUserWritable(sessionId)
-        return sessions.sideStop(sessionId)
-      },
-      'sessions.sideClear': ({ sessionId, undo }) => {
-        sessions.assertUserWritable(sessionId)
-        return sessions.sideClear(sessionId, undo === true)
-      },
-      'sessions.sideAgents': ({ sessionId }) => ({ agents: sessions.sideAgents(sessionId) }),
-      'sessions.sides': ({ sessionId }) => sessions.sides.list(sessionId),
-      'sessions.sideOpen': ({ sessionId }) => {
-        sessions.assertUserWritable(sessionId)
-        return sessions.sides.open(sessionId)
-      },
-      'sessions.sideAccess': ({ sessionId, access }) => {
-        sessions.assertUserWritable(sessionId)
-        return sessions.sides.setAccess(sessionId, access)
-      },
-      'sessions.sideMark': ({ sessionId, passage }) => {
-        sessions.assertUserWritable(sessionId)
-        return sessions.sides.mark(sessionId, passage)
-      },
-      'sessions.sideKeep': ({ sessionId }) => {
-        sessions.assertUserWritable(sessionId)
-        return sessions.sides.keep(sessionId)
-      },
-      'sessions.sideDigest': async ({ sessionId, language }) => {
-        sessions.assertUserWritable(sessionId)
-        return { text: await sessions.sides.digest(sessionId, language ?? 'English') }
-      },
-      'sessions.sideApart': ({ sessionId }) => {
-        sessions.assertUserWritable(sessionId)
-        return sessions.sides.apart(sessionId)
-      },
+      ...sideHandlers(sessions),
       'sessions.fork': ({ sessionId, entryId, worktree }) => {
         sessions.assertUserWritable(sessionId)
         return sessions.fork(sessionId, entryId, worktree)
