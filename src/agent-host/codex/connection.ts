@@ -5,6 +5,7 @@
 import type { AgentAccount, PlanLimit } from '@shared/agent-host'
 import { providerModelEffortLevels } from '@shared/agent-providers'
 import type { ContextEstimates } from '@shared/context'
+import { LeadingThinkingStream, splitLeadingThinking } from '@shared/leading-thinking'
 import type { Platform } from '@shared/platform'
 import type { ConfigOption, PermissionOption, SideChatStep, TokenTotals } from '@shared/thread'
 import {
@@ -2575,12 +2576,12 @@ export class CodexConnection implements AgentConnection {
     const entries = await this.items(threadId)
     const byId = entries.find((entry) => entry.item.id === point.messageId)
     if (byId) return byId.turnId
-    const same = entries.filter(
-      (entry) =>
-        entry.item.type === 'agentMessage' &&
-        (entry.item.text === point.text ||
-          stripSuggestionMarker(entry.item.text).text === point.text),
-    )
+    const same = entries.filter((entry) => {
+      if (entry.item.type !== 'agentMessage') return false
+      if (entry.item.text === point.text) return true
+      const stripped = stripSuggestionMarker(entry.item.text).text
+      return stripped === point.text || splitLeadingThinking(stripped).body === point.text
+    })
     const byText = same[point.occurrence - 1]
     if (byText) return byText.turnId
     throw new AgentRequestError('agent_error', t('codex.noForkPoint'))
@@ -2865,6 +2866,7 @@ export class CodexConnection implements AgentConnection {
     const threadId = record.id
     const done: string[] = []
     let current = ''
+    let sideThinking = new LeadingThinkingStream()
     const sideStripper = new SuggestionMarkerStripper()
     let activeTurnId: string | null = null
     let closed = false
@@ -2906,14 +2908,16 @@ export class CodexConnection implements AgentConnection {
       const p = params as { item?: ThreadItem; delta?: unknown }
       if (method === 'item/agentMessage/delta' && typeof p.delta === 'string') {
         const clean = sideStripper.push(p.delta)
-        if (clean !== '') {
-          current += clean
+        const body = clean !== '' ? sideThinking.push(clean).bodyDelta : ''
+        if (body !== '') {
+          current += body
           events.text(answer())
         }
       } else if (method === 'item/completed' && p.item?.type === 'agentMessage') {
         sideStripper.reset()
+        sideThinking = new LeadingThinkingStream()
         current = ''
-        const cleaned = stripSuggestionMarker(p.item.text).text
+        const cleaned = splitLeadingThinking(stripSuggestionMarker(p.item.text).text).body
         if (cleaned !== '') done.push(cleaned)
         events.text(answer())
       } else if (method === 'item/started' && p.item) {
@@ -2939,8 +2943,11 @@ export class CodexConnection implements AgentConnection {
         },
       )
       const tail = sideStripper.finish(result.stopReason === 'end_turn' ? 'end' : 'abort')
-      if (tail.text !== '') {
-        current += tail.text
+      const bodyTail =
+        (tail.text !== '' ? sideThinking.push(tail.text).bodyDelta : '') +
+        sideThinking.finish().bodyDelta
+      if (bodyTail !== '') {
+        current += bodyTail
         events.text(answer())
       }
       return {
@@ -3496,6 +3503,10 @@ export class CodexConnection implements AgentConnection {
     state.itemId = null
     if (result.text !== '' && target && itemId !== null) {
       this.emitStrippedAgentDelta(record.id, target, itemId, result.text)
+    }
+    if (target) {
+      const flushed = record.mapper.flushMessages(target.context())
+      if (flushed.patches.length > 0 || flushed.effects.length > 0) target.apply(flushed)
     }
     const pending = state.pendingMarker
     const hadReplyText = state.hadReplyText
@@ -4712,7 +4723,8 @@ export class CodexConnection implements AgentConnection {
     this.collectors.set(sessionId, ({ method, params }) => {
       const item = (params as { item?: ThreadItem }).item
       if (method === 'item/completed' && item?.type === 'agentMessage' && item.text !== '') {
-        messages.push(item.text)
+        const cleaned = splitLeadingThinking(item.text).body
+        if (cleaned !== '') messages.push(cleaned)
       }
       if (
         method === 'item/agentMessage/delta' ||

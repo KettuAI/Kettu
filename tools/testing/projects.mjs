@@ -103,6 +103,7 @@ export const ISOLATED_UNIT_TESTS = [
   'src/agent-host/providers/provider-extension.test.ts',
   'src/agent-host/routines/manager.test.ts',
   'src/agent-host/search/index-without-fts.test.ts',
+  'src/agent-host/sessions/switch-agent-suggest-route.test.ts',
   'src/agent-host/settings-file.test.ts',
   'src/agent-host/sqlite.test.ts',
   'src/agent-host/watch-until-gone.test.ts',

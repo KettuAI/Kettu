@@ -1809,3 +1809,93 @@ describe('subagent titles', () => {
     ])
   })
 })
+
+describe('leading <thinking> extraction in Codex agentMessage (#10978)', () => {
+  const delta = (itemId: string, text: string): [string, unknown] => [
+    'item/agentMessage/delta',
+    { ...at, itemId, delta: text },
+  ]
+  const startMsg = (id: string, text = '') =>
+    started({ type: 'agentMessage', id, text, phase: 'commentary' })
+  const endMsg = (id: string, text: string) =>
+    completed({ type: 'agentMessage', id, text, phase: 'commentary' })
+
+  it('routes a split leading <thinking>...</thinking> into a thought entry without flashing body text', () => {
+    const { entries, patches } = run([
+      startMsg('m1'),
+      delta('m1', '<thin'),
+      delta('m1', 'king>**Checking '),
+      delta('m1', 'files**</thin'),
+      delta('m1', 'king>\n\nNow editing.'),
+      endMsg('m1', '<thinking>**Checking files**</thinking>\n\nNow editing.'),
+    ])
+
+    expect(
+      entries.map((e) => ({ kind: e.kind, markdown: 'markdown' in e ? e.markdown : null })),
+    ).toEqual([
+      { kind: 'thought', markdown: '**Checking files**' },
+      { kind: 'agent', markdown: 'Now editing.' },
+    ])
+    // Ensure no agent patch ever contained a partial or full leading <thinking> tag.
+    for (const patch of patches) {
+      if (patch.op === 'entry.add' && patch.entry.kind === 'agent') {
+        expect(patch.entry.markdown).not.toContain('<thin')
+        expect(patch.entry.markdown).not.toContain('</thin')
+      }
+      if (patch.op === 'entry.appendText' && !patch.id.includes('#thought')) {
+        expect(patch.text).not.toContain('<thin')
+        expect(patch.text).not.toContain('</thin')
+      }
+    }
+  })
+
+  it('drops leading <thinking>[reasoning unavailable]</thinking> without creating thought or agent entries', () => {
+    const { entries } = run([
+      startMsg('m2'),
+      delta('m2', '<thin'),
+      delta('m2', 'king>[reasoning '),
+      delta('m2', 'unavailable]</thinking>'),
+      endMsg('m2', '<thinking>[reasoning unavailable]</thinking>'),
+    ])
+    expect(entries).toEqual([])
+  })
+
+  it('restores false-alarm prefixes verbatim without losing characters', () => {
+    const { entries } = run([
+      startMsg('m3'),
+      delta('m3', '<thin'),
+      delta('m3', 'k>keep every char'),
+      endMsg('m3', '<think>keep every char'),
+    ])
+    expect(entries).toHaveLength(1)
+    expect(entries[0]).toMatchObject({ kind: 'agent', markdown: '<think>keep every char' })
+  })
+
+  it('preserves <thinking> in mid-body text, inline code, and fenced code blocks verbatim', () => {
+    const mid = 'Discuss <thinking>tag</thinking> here.'
+    const inline = '`<thinking>inline</thinking>` is code.'
+    const fencedText = '```xml\n<thinking>code block</thinking>\n```'
+    const { entries } = run([endMsg('m4', mid), endMsg('m5', inline), endMsg('m6', fencedText)])
+    expect(entries.map((e) => (e.kind === 'agent' ? e.markdown : null))).toEqual([
+      mid,
+      inline,
+      fencedText,
+    ])
+  })
+
+  it('splits replayed agentMessage items with the exact same rule', () => {
+    const { entries } = run(
+      [
+        endMsg('r1', '<thinking>**Inspecting**</thinking>'),
+        endMsg('r2', '<thinking>[reasoning unavailable]</thinking>\n\nVisible reply.'),
+      ],
+      { replaying: true },
+    )
+    expect(
+      entries.map((e) => ({ kind: e.kind, markdown: 'markdown' in e ? e.markdown : null })),
+    ).toEqual([
+      { kind: 'thought', markdown: '**Inspecting**' },
+      { kind: 'agent', markdown: 'Visible reply.' },
+    ])
+  })
+})
