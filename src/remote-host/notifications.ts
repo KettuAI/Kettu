@@ -90,6 +90,7 @@ const KINDS: readonly string[] = [
 
 const MAX_TEXT = 4000
 const MAX_FRONT_DEVICES = 1000
+const MAX_FOLLOW_ACTIVITY_ITEMS = 2000
 
 const isId = (value: unknown): value is string =>
   typeof value === 'string' && value.length > 0 && value.length <= 200
@@ -118,6 +119,98 @@ function parseStepStates(value: unknown): FollowStepState[] | undefined {
     }
   }
   return out.length > 0 ? out : undefined
+}
+
+function parseRunningItems(arr: unknown[], limit: number): HostActivityRunning[] {
+  const out: HostActivityRunning[] = []
+  for (const item of arr.slice(0, limit)) {
+    if (typeof item !== 'object' || item === null) continue
+    const r = item as Record<string, unknown>
+    if (
+      !isId(r.sessionId) ||
+      !isId(r.agentId) ||
+      typeof r.title !== 'string' ||
+      typeof r.turnStartedAt !== 'number'
+    ) {
+      continue
+    }
+    const planRaw =
+      typeof r.plan === 'object' && r.plan !== null ? (r.plan as Record<string, unknown>) : null
+    const plan =
+      planRaw &&
+      typeof planRaw.done === 'number' &&
+      typeof planRaw.total === 'number' &&
+      planRaw.total > 0
+        ? {
+            done: planRaw.done,
+            total: planRaw.total,
+            ...(typeof planRaw.current === 'string' && planRaw.current
+              ? { current: cutText(planRaw.current, 200) }
+              : {}),
+            ...(typeof planRaw.lastCompleted === 'string' && planRaw.lastCompleted
+              ? { lastCompleted: cutText(planRaw.lastCompleted, 200) }
+              : {}),
+          }
+        : undefined
+    out.push({
+      sessionId: r.sessionId,
+      agentId: r.agentId,
+      title: cutText(r.title, 200),
+      turnStartedAt: r.turnStartedAt,
+      ...(typeof r.project === 'string' && r.project ? { project: cutText(r.project, 120) } : {}),
+      ...(typeof r.body === 'string' && r.body ? { body: cutText(r.body, 300) } : {}),
+      ...(typeof r.phase === 'string' && r.phase ? { phase: cutText(r.phase, 40) } : {}),
+      ...(typeof r.activityKind === 'string' && r.activityKind
+        ? { activityKind: r.activityKind.slice(0, 40) }
+        : {}),
+      ...(plan ? { plan } : {}),
+      ...(typeof r.parentId === 'string' || r.parentId === null ? { parentId: r.parentId } : {}),
+      ...(r.waitsOnBackground === true ? { waitsOnBackground: true as const } : {}),
+    })
+  }
+  return out
+}
+
+function parseRecentItems(arr: unknown[], limit: number): HostActivityBackground[] {
+  const out: HostActivityBackground[] = []
+  for (const item of arr.slice(0, limit)) {
+    if (typeof item !== 'object' || item === null) continue
+    const r = item as Record<string, unknown>
+    if (
+      !isId(r.sessionId) ||
+      !isId(r.agentId) ||
+      typeof r.title !== 'string' ||
+      typeof r.endedAt !== 'number'
+    ) {
+      continue
+    }
+    out.push({
+      sessionId: r.sessionId,
+      agentId: r.agentId,
+      title: cutText(r.title, 200),
+      endedAt: r.endedAt,
+      ...(typeof r.body === 'string' && r.body ? { body: cutText(r.body, 300) } : {}),
+      ...(typeof r.project === 'string' && r.project ? { project: cutText(r.project, 120) } : {}),
+      ...(typeof r.workedMs === 'number' && Number.isFinite(r.workedMs) && r.workedMs >= 0
+        ? { workedMs: r.workedMs }
+        : {}),
+      ...(typeof r.changedFiles === 'number' &&
+      Number.isInteger(r.changedFiles) &&
+      r.changedFiles > 0
+        ? { changedFiles: r.changedFiles }
+        : {}),
+      ...(typeof r.exitCode === 'number' && Number.isInteger(r.exitCode)
+        ? { exitCode: r.exitCode }
+        : {}),
+      ...(typeof r.backgroundTasks === 'number' &&
+      Number.isInteger(r.backgroundTasks) &&
+      r.backgroundTasks > 0
+        ? { backgroundTasks: r.backgroundTasks }
+        : {}),
+      ...(r.turnOpen === true ? { turnOpen: true as const } : {}),
+    })
+  }
+  return out
 }
 
 function parseFollowData(value: unknown): HostActivityFollowData | undefined {
@@ -254,8 +347,16 @@ function parseFollowData(value: unknown): HostActivityFollowData | undefined {
       count++
     }
   }
+  const running = Array.isArray(raw.running)
+    ? parseRunningItems(raw.running, MAX_FOLLOW_ACTIVITY_ITEMS)
+    : []
+  const background = Array.isArray(raw.background)
+    ? parseRecentItems(raw.background, MAX_FOLLOW_ACTIVITY_ITEMS)
+    : []
   if (
     Object.keys(bySession).length === 0 &&
+    running.length === 0 &&
+    background.length === 0 &&
     sessions === undefined &&
     bots === undefined &&
     projects === undefined &&
@@ -265,6 +366,8 @@ function parseFollowData(value: unknown): HostActivityFollowData | undefined {
   }
   return {
     bySession,
+    ...(running.length > 0 ? { running } : {}),
+    ...(background.length > 0 ? { background } : {}),
     ...(sessions !== undefined ? { sessions } : {}),
     ...(bots !== undefined ? { bots } : {}),
     ...(projects !== undefined ? { projects } : {}),
@@ -432,93 +535,7 @@ export function parseHostActivity(value: unknown): HostActivitySnapshot | null {
   if (!Array.isArray(raw.running) || !Array.isArray(raw.error) || !Array.isArray(raw.ended)) {
     return null
   }
-  const running: HostActivityRunning[] = []
-  for (const item of raw.running.slice(0, 50)) {
-    if (typeof item !== 'object' || item === null) continue
-    const r = item as Record<string, unknown>
-    if (
-      !isId(r.sessionId) ||
-      !isId(r.agentId) ||
-      typeof r.title !== 'string' ||
-      typeof r.turnStartedAt !== 'number'
-    ) {
-      continue
-    }
-    const planRaw =
-      typeof r.plan === 'object' && r.plan !== null ? (r.plan as Record<string, unknown>) : null
-    const plan =
-      planRaw &&
-      typeof planRaw.done === 'number' &&
-      typeof planRaw.total === 'number' &&
-      planRaw.total > 0
-        ? {
-            done: planRaw.done,
-            total: planRaw.total,
-            ...(typeof planRaw.current === 'string' && planRaw.current
-              ? { current: cutText(planRaw.current, 200) }
-              : {}),
-            ...(typeof planRaw.lastCompleted === 'string' && planRaw.lastCompleted
-              ? { lastCompleted: cutText(planRaw.lastCompleted, 200) }
-              : {}),
-          }
-        : undefined
-    running.push({
-      sessionId: r.sessionId,
-      agentId: r.agentId,
-      title: cutText(r.title, 200),
-      turnStartedAt: r.turnStartedAt,
-      ...(typeof r.project === 'string' && r.project ? { project: cutText(r.project, 120) } : {}),
-      ...(typeof r.body === 'string' && r.body ? { body: cutText(r.body, 300) } : {}),
-      ...(typeof r.phase === 'string' && r.phase ? { phase: cutText(r.phase, 40) } : {}),
-      ...(typeof r.activityKind === 'string' && r.activityKind
-        ? { activityKind: r.activityKind.slice(0, 40) }
-        : {}),
-      ...(plan ? { plan } : {}),
-      ...(typeof r.parentId === 'string' || r.parentId === null ? { parentId: r.parentId } : {}),
-      ...(r.waitsOnBackground === true ? { waitsOnBackground: true as const } : {}),
-    })
-  }
-  const parseRecent = (arr: unknown[]): HostActivityBackground[] => {
-    const out: HostActivityBackground[] = []
-    for (const item of arr.slice(0, 10)) {
-      if (typeof item !== 'object' || item === null) continue
-      const r = item as Record<string, unknown>
-      if (
-        !isId(r.sessionId) ||
-        !isId(r.agentId) ||
-        typeof r.title !== 'string' ||
-        typeof r.endedAt !== 'number'
-      ) {
-        continue
-      }
-      out.push({
-        sessionId: r.sessionId,
-        agentId: r.agentId,
-        title: cutText(r.title, 200),
-        endedAt: r.endedAt,
-        ...(typeof r.body === 'string' && r.body ? { body: cutText(r.body, 300) } : {}),
-        ...(typeof r.project === 'string' && r.project ? { project: cutText(r.project, 120) } : {}),
-        ...(typeof r.workedMs === 'number' && Number.isFinite(r.workedMs) && r.workedMs >= 0
-          ? { workedMs: r.workedMs }
-          : {}),
-        ...(typeof r.changedFiles === 'number' &&
-        Number.isInteger(r.changedFiles) &&
-        r.changedFiles > 0
-          ? { changedFiles: r.changedFiles }
-          : {}),
-        ...(typeof r.exitCode === 'number' && Number.isInteger(r.exitCode)
-          ? { exitCode: r.exitCode }
-          : {}),
-        ...(typeof r.backgroundTasks === 'number' &&
-        Number.isInteger(r.backgroundTasks) &&
-        r.backgroundTasks > 0
-          ? { backgroundTasks: r.backgroundTasks }
-          : {}),
-        ...(r.turnOpen === true ? { turnOpen: true as const } : {}),
-      })
-    }
-    return out
-  }
+  const running = parseRunningItems(raw.running, 50)
   let limit: HostActivityLimit | null = null
   if (typeof raw.limit === 'object' && raw.limit !== null) {
     const l = raw.limit as Record<string, unknown>
@@ -560,9 +577,9 @@ export function parseHostActivity(value: unknown): HostActivitySnapshot | null {
   const follow = parseFollowData(raw.follow)
   return {
     running,
-    error: parseRecent(raw.error),
-    ended: parseRecent(raw.ended),
-    ...(Array.isArray(raw.background) ? { background: parseRecent(raw.background) } : {}),
+    error: parseRecentItems(raw.error, 10),
+    ended: parseRecentItems(raw.ended, 10),
+    ...(Array.isArray(raw.background) ? { background: parseRecentItems(raw.background, 10) } : {}),
     limit,
     waitingMeta,
     ...(follow ? { follow } : {}),
