@@ -291,12 +291,27 @@ export function overlayPendingModelSwitch(params: {
   const { live, config, optionsStore, isOwn, preserveBase } = params
   const pending = live.pendingModelSwitch
   if (!pending) return config
+  const pendingOfficial =
+    live.pendingProviderSwitch !== null && live.pendingProviderSwitch.provider === null
+  const cachedOfficialModel = pendingOfficial
+    ? optionsStore
+        ?.get(live.record.agentId)
+        ?.config.find(
+          (option) =>
+            option.id === pending.optionId &&
+            option.category === 'model' &&
+            isConfigValue(option, pending.value),
+        )
+    : undefined
   let matched = false
   let cleared = false
   const next = config.map((option) => {
     if (option.id !== pending.optionId) return option
     matched = true
-    if (String(option.value) === pending.value || !isConfigValue(option, pending.value)) {
+    if (
+      !cachedOfficialModel &&
+      (String(option.value) === pending.value || !isConfigValue(option, pending.value))
+    ) {
       cleared = true
       if (option.pending === undefined) return option
       const rest = { ...option }
@@ -306,7 +321,7 @@ export function overlayPendingModelSwitch(params: {
     if (option.pending?.value === pending.value && option.pending.wait === 'turn') return option
     return { ...option, pending: { value: pending.value, wait: 'turn' as const } }
   })
-  if (cleared || !matched) {
+  if (cleared || (!matched && !cachedOfficialModel)) {
     live.pendingModelSwitch = null
     return next
   }
@@ -318,7 +333,7 @@ export function overlayPendingModelSwitch(params: {
   const baseConfig = restoreBaseThoughtLevel(next, pending.baseThoughtLevel)
   const rememberedEffort = rememberedEffortForModelSwitch({
     optionsStore,
-    record: live.record,
+    record: cachedOfficialModel ? { agentId: live.record.agentId } : live.record,
     targetModel: pending.value,
     config: baseConfig,
     eligible: pending.remember && isOwn,
@@ -331,6 +346,25 @@ export function overlayPendingModelSwitch(params: {
   }).config
 }
 
+/** Restored effort context passed from same-provider in-place model switches. */
+export interface ProviderSwitchEffort {
+  /** Running connection's actual effort value before `applyProviderSwitch` updated local config. */
+  previousLiveValue: string | null
+  /** Target model's resolved effort option from `providerEfforts.switched()`, or null if none. */
+  targetOption: ConfigOption | null
+  /** Whether the target provider model explicitly disables reasoning (`reasoning === false`). */
+  noEffort: boolean
+  /** Remembered effort for `(agentId, encodeProviderModelChoice(providerId, model))`, if eligible. */
+  remembered: string | undefined
+}
+
+function insertThoughtLevel(config: readonly ConfigOption[], option: ConfigOption): ConfigOption[] {
+  const out = [...config]
+  const modelIdx = out.findIndex((o) => o.category === 'model')
+  out.splice(modelIdx >= 0 ? modelIdx + 1 : out.length, 0, option)
+  return out
+}
+
 /** Reconciles effort after a live model switch and syncs the reconciled effort back to the agent. */
 export async function reconcileLiveModelSwitch(params: {
   live: Live
@@ -341,6 +375,7 @@ export async function reconcileLiveModelSwitch(params: {
   modelBefore: string | null
   modelAfter: string
   eligible: boolean
+  providerSwitchEffort?: ProviderSwitchEffort
   isCurrent: () => boolean
   onWarn?: (message: string) => void
   onNotice?: (notice: Omit<Extract<ThreadEntry, { kind: 'notice' }>, 'id'>) => void
@@ -353,6 +388,7 @@ export async function reconcileLiveModelSwitch(params: {
     modelBefore,
     modelAfter,
     eligible,
+    providerSwitchEffort,
     isCurrent,
     onWarn,
     onNotice,
@@ -360,77 +396,156 @@ export async function reconcileLiveModelSwitch(params: {
   const upstreamAfterSwitch = params.mergedNext
   let mergedNext = params.mergedNext
   const trustUpstreamChoices = harnessOf(live.record.agentId) !== 'antigravity'
-  const rememberedEffort = rememberedEffortForModelSwitch({
-    optionsStore,
-    record: live.record,
-    targetModel: modelAfter,
-    config: mergedNext,
-    eligible: modelBefore !== null && modelAfter !== modelBefore && eligible,
-  })
-  const reconciled = reconcileModelConfig(
-    optionsStore,
-    live.record.agentId,
-    mergedNext,
-    modelAfter,
-    {
-      previousConfig,
-      trustUpstreamChoices,
-      rememberedEffort,
-    },
-  )
-  mergedNext = reconciled.config
-  if (reconciled.effortSync !== null && live.connection === connection && !connection.isClosed) {
+
+  let effortSync: { id: string; value: string } | null = null
+  if (providerSwitchEffort) {
+    if (providerSwitchEffort.noEffort) {
+      return mergedNext.filter((o) => o.category !== 'thought_level')
+    }
+    const upstreamThought = mergedNext.find(
+      (o) => o.category === 'thought_level' && o.type === 'select',
+    )
+    const targetOption = providerSwitchEffort.targetOption
+    if (upstreamThought) {
+      const rememberedSupported = supportedRememberedEffort(
+        upstreamThought,
+        providerSwitchEffort.remembered,
+      )
+      const targetVal =
+        targetOption &&
+        typeof targetOption.value === 'string' &&
+        isConfigValue(upstreamThought, targetOption.value)
+          ? targetOption.value
+          : null
+      const desiredValue = rememberedSupported ?? targetVal
+      if (desiredValue !== null && desiredValue !== upstreamThought.value) {
+        mergedNext = mergedNext.map((o) =>
+          o === upstreamThought ? { ...o, value: desiredValue } : o,
+        )
+        effortSync = { id: upstreamThought.id, value: desiredValue }
+      }
+    } else if (
+      targetOption &&
+      targetOption.type === 'select' &&
+      typeof targetOption.value === 'string'
+    ) {
+      mergedNext = insertThoughtLevel(mergedNext, targetOption)
+      if (targetOption.value !== providerSwitchEffort.previousLiveValue) {
+        effortSync = { id: targetOption.id, value: targetOption.value }
+      }
+    }
+  } else {
+    const rememberedEffort = rememberedEffortForModelSwitch({
+      optionsStore,
+      record: live.record,
+      targetModel: modelAfter,
+      config: mergedNext,
+      eligible: modelBefore !== null && modelAfter !== modelBefore && eligible,
+    })
+    const reconciled = reconcileModelConfig(
+      optionsStore,
+      live.record.agentId,
+      mergedNext,
+      modelAfter,
+      {
+        previousConfig,
+        trustUpstreamChoices,
+        rememberedEffort,
+      },
+    )
+    mergedNext = reconciled.config
+    effortSync = reconciled.effortSync
+  }
+
+  if (effortSync !== null && live.connection === connection && !connection.isClosed) {
     try {
       const synced = await connection.setConfigOption(
         live.record.acpSessionId,
-        reconciled.effortSync.id,
-        reconciled.effortSync.value,
+        effortSync.id,
+        effortSync.value,
       )
       if (!live.closing && isCurrent()) {
-        mergedNext = reconcileModelConfig(
-          optionsStore,
-          live.record.agentId,
-          mergeConfig(mergedNext, synced),
-          modelAfter,
-          { previousConfig, trustUpstreamChoices, pickedEffort: reconciled.effortSync.value },
-        ).config
+        const afterSync = mergeConfig(mergedNext, synced)
+        if (providerSwitchEffort) {
+          const hasThought = afterSync.some(
+            (o) => o.category === 'thought_level' && o.type === 'select',
+          )
+          mergedNext =
+            !hasThought && providerSwitchEffort.targetOption
+              ? insertThoughtLevel(afterSync, {
+                  ...providerSwitchEffort.targetOption,
+                  value: effortSync.value,
+                })
+              : afterSync
+        } else {
+          mergedNext = reconcileModelConfig(
+            optionsStore,
+            live.record.agentId,
+            afterSync,
+            modelAfter,
+            { previousConfig, trustUpstreamChoices, pickedEffort: effortSync.value },
+          ).config
+        }
       }
     } catch (error) {
       const reason = agentError(error).message
       onWarn?.(
-        `${live.record.agentId} session ${live.id} refused ${reconciled.effortSync.id} = ${reconciled.effortSync.value} after model switch: ${reason}`,
+        `${live.record.agentId} session ${live.id} refused ${effortSync.id} = ${effortSync.value} after model switch: ${reason}`,
       )
       const upstreamThought = upstreamAfterSwitch.find(
         (o) => o.category === 'thought_level' && o.type === 'select',
       )
-      if (
+      const activeOpt = mergedNext.find((o) => o.id === effortSync!.id) ?? upstreamThought
+      const knownThought = optionsStore?.get(live.record.agentId)?.levels[modelAfter]
+      const prevThought = previousConfig.find(
+        (o) => o.category === 'thought_level' && o.type === 'select',
+      )
+      const fallbackCandidates: (string | null)[] = [
         upstreamThought &&
         typeof upstreamThought.value === 'string' &&
         isConfigValue(upstreamThought, upstreamThought.value)
-      ) {
-        // Revert to the agent's active effort instead of displaying an unapplied value.
+          ? upstreamThought.value
+          : null,
+        providerSwitchEffort?.previousLiveValue ?? null,
+        knownThought && typeof knownThought.value === 'string' ? knownThought.value : null,
+        prevThought && typeof prevThought.value === 'string' ? prevThought.value : null,
+      ]
+      const fallbackValue =
+        upstreamThought &&
+        typeof upstreamThought.value === 'string' &&
+        isConfigValue(upstreamThought, upstreamThought.value)
+          ? upstreamThought.value
+          : (fallbackCandidates.find(
+              (candidate): candidate is string =>
+                candidate !== null &&
+                candidate !== effortSync!.value &&
+                activeOpt !== undefined &&
+                isConfigValue(activeOpt, candidate),
+            ) ?? null)
+      if (activeOpt && fallbackValue !== null) {
+        // Revert to the agent's active/default effort instead of displaying an unapplied value.
         mergedNext = mergedNext.map((o) =>
-          o.id === upstreamThought.id
-            ? isConfigValue(o, upstreamThought.value)
-              ? { ...o, value: upstreamThought.value }
-              : upstreamThought
+          o.id === activeOpt.id
+            ? isConfigValue(o, fallbackValue)
+              ? { ...o, value: fallbackValue }
+              : (upstreamThought ?? o)
             : o,
         )
-        const activeOpt = mergedNext.find((o) => o.id === upstreamThought.id) ?? upstreamThought
+        const revertedOpt = mergedNext.find((o) => o.id === activeOpt.id) ?? activeOpt
         const nameOf = (value: string): string =>
-          (activeOpt.type === 'select' &&
-            activeOpt.choices?.find((c) => c.value === value)?.name) ||
+          (revertedOpt.type === 'select' &&
+            revertedOpt.choices?.find((c) => c.value === value)?.name) ||
           value
         onNotice?.({
           kind: 'notice',
           severity: 'error',
           title: t('notice.choiceRefused.title', {
-            option: activeOpt.name,
-            value: nameOf(reconciled.effortSync.value),
+            option: revertedOpt.name,
+            value: nameOf(effortSync.value),
           }),
           description: t('notice.choiceRefused.description', {
             reason,
-            current: nameOf(upstreamThought.value),
+            current: nameOf(fallbackValue),
           }),
         })
       }

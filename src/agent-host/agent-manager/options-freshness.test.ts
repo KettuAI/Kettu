@@ -281,7 +281,7 @@ async function setupHarness(options: {
       ?.config.find((option) => option.category === 'model')
       ?.choices?.map((choice) => choice.value)
 
-  return { dir, agents, store, vendor, counts, models }
+  return { dir, agents, store, vendor, counts, settings, models }
 }
 
 describe('opencode options freshness paths', () => {
@@ -370,6 +370,46 @@ describe('claude-code options freshness paths', () => {
     expect(h.agents.runtime('claude-code')).toBeNull()
     await h.agents.noteOptionsObserved('claude-code')
     expect(await h.agents.hasStaleConfigOptions('claude-code')).toBe(false)
+  })
+
+  it('returns later from refreshOptions when claudeRefreshPending or claudeRestartPending is active (#11612)', async () => {
+    const h = await setupHarness({ def: CLAUDE_CODE })
+    const claudeDir = path.join(h.dir, '.claude')
+    await mkdir(claudeDir, { recursive: true })
+    await writeFile(path.join(claudeDir, 'settings.json'), '{"model":"m-1"}')
+
+    await h.agents.readFirstOptions('claude-code')
+    expect(h.models()).toEqual(['m-1', 'm-2'])
+
+    // 1. Busy session + settings.json change -> claudeRefreshPending -> refreshOptions reports 'later'.
+    h.counts.liveSessions = 1
+    h.counts.activeSessions = 1
+    h.counts.busySessions = 1
+    await writeFile(path.join(claudeDir, 'settings.json'), '{"model":"m-3","env":{"A":"1"}}')
+    expect(await h.agents.refreshOptions('claude-code')).toBe('later')
+
+    // Once busy turns finish (idle session still open, no configDir change), refreshOptions completes and reports 'read'.
+    h.counts.busySessions = 0
+    h.vendor.models = ['m-1', 'm-2', 'm-3']
+    expect(await h.agents.refreshOptions('claude-code')).toBe('read')
+    expect(h.models()).toEqual(['m-1', 'm-2', 'm-3'])
+
+    // 2. CLAUDE_CONFIG_DIR change while an active session is open -> claudeRestartPending -> refreshOptions reports 'later'.
+    const altClaudeDir = path.join(h.dir, '.claude-alt')
+    await mkdir(altClaudeDir, { recursive: true })
+    await writeFile(path.join(altClaudeDir, 'settings.json'), '{"model":"m-4"}')
+    h.settings.agents['claude-code'] = {
+      enabled: true,
+      configDir: altClaudeDir,
+    }
+    expect(await h.agents.refreshOptions('claude-code')).toBe('later')
+
+    // Once all sessions close, refreshOptions restarts the runtime and reports 'read'.
+    h.counts.liveSessions = 0
+    h.counts.activeSessions = 0
+    h.vendor.models = ['m-1', 'm-2', 'm-3', 'm-4']
+    expect(await h.agents.refreshOptions('claude-code')).toBe('read')
+    expect(h.models()).toEqual(['m-1', 'm-2', 'm-3', 'm-4'])
   })
 })
 

@@ -1,6 +1,6 @@
 import { act, cleanup, fireEvent, render } from '@testing-library/react'
 import { MotionGlobalConfig } from 'motion/react'
-import { afterEach, beforeEach, describe, expect, it } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { PlanLimit, SessionSummary } from '@shared/agent-host'
 import type { GitStatus } from '@shared/git'
 import { SPEED_BASIS, type OutputSpeed } from '@shared/output-speed'
@@ -335,20 +335,26 @@ describe('Bot work session stats', () => {
 
     // Clicking speed, cache, and context meters opens the shared detail popovers.
     fireEvent.click(container.querySelector<HTMLButtonElement>('.kettu-tray-link--speed')!)
-    await settle()
-    expect(document.querySelector('.kettu-speed')).not.toBeNull()
+    await vi.waitFor(() => {
+      expect(document.querySelector('.kettu-speed')).not.toBeNull()
+    })
 
     fireEvent.click(container.querySelector<HTMLButtonElement>('.kettu-tray-link--cache')!)
-    await settle()
-    expect(document.querySelector('.kettu-cache')).not.toBeNull()
+    await vi.waitFor(() => {
+      expect(document.querySelector('.kettu-cache')).not.toBeNull()
+    })
 
     const contextBtn = container.querySelector<HTMLButtonElement>(
       '.kettu-tray-link--meter:not(.kettu-tray-link--speed):not(.kettu-tray-link--cache)',
     )!
     fireEvent.click(contextBtn)
-    await settle()
-    expect(document.querySelector('.kettu-ctx')).not.toBeNull()
-    expect(document.querySelector('.kettu-ctx__model')?.textContent).toContain('Claude Sonnet 4.6')
+    await vi.waitFor(() => {
+      expect(document.querySelector('.kettu-ctx')).not.toBeNull()
+      expect(document.querySelector('.kettu-ctx__model')?.textContent).toContain(
+        'Claude Sonnet 4.6',
+      )
+    })
+    guard.expectNoCrash('BotWorkBar popovers')
 
     // After finishing, the final readings remain visible.
     const finishedSummary = makeSummary(BOT_WORK_ID, 'bot_work', { status: 'ready' })
@@ -445,7 +451,10 @@ describe('Bot work session stats', () => {
     expect(container.querySelector('.kettu-tray-context')).toBeNull()
     expect(container.querySelector('.kettu-tray-quota')).toBeNull()
     expect(container.querySelector('.kettu-tray-hit')).toBeNull()
-    expect(container.querySelector('.kettu-tray__group--end')?.children).toHaveLength(0)
+    const end = container.querySelector('.kettu-tray__group--end')
+    expect([...(end?.children ?? [])].map((one) => one.className)).toEqual([
+      expect.stringContaining('kettu-tray-link--ran'),
+    ])
   })
 
   it('renders no meter buttons or zero placeholders when the agent reports no stats', async () => {
@@ -474,7 +483,9 @@ describe('Bot work session stats', () => {
     expect(container.querySelector('.kettu-tray-context')).toBeNull()
     expect(container.querySelector('.kettu-tray-quota')).toBeNull()
     expect(container.querySelector('.kettu-tray-hit')).toBeNull()
-    expect(container.querySelector('.kettu-tray__group--end')?.textContent ?? '').toBe('')
+    expect(container.querySelector('.kettu-tray__group--end')?.textContent).toBe(
+      'Claude Sonnet 4.6',
+    )
   })
 
   it('honors usage.turnDisplay in Bot work SessionView replies and leaves ordinary sessions unchanged', async () => {

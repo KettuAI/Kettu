@@ -74,6 +74,7 @@ import {
 } from '@shared/worktree-workspace'
 import { limitsForModel } from '@shared/plan-limits'
 import { startNewSession } from '@renderer/app/actions'
+import { MissingProjectNote } from '@renderer/features/session/new-session/missing-project-note'
 import { AgentMark } from '@renderer/components/agents/agent-mark'
 import { ChatComposer } from '@renderer/components/affect/chat-composer'
 import { Button } from '@renderer/components/ui/button'
@@ -2552,9 +2553,7 @@ function DraftComposer({
           </div>
         )}
         {(projectError || folderMissing) && (
-          <p className="kettu-start__error" title={projectError ?? undefined}>
-            {projectError ?? t('newSession.missingLine')}
-          </p>
+          <MissingProjectNote projectError={projectError} projectPath={project?.path ?? null} />
         )}
         {shownError && (
           <p className="kettu-start__error" role="alert">

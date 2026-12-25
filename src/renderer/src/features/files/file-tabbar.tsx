@@ -24,10 +24,9 @@ import { PaneIcon, PanelButton } from '@renderer/features/shell/panel-button'
 import { hostOfPath } from '@renderer/lib/host-paths'
 import { agentName } from '@renderer/stores/agents'
 import {
-  asksBeforeClose,
   autoSaveFile,
-  closeFileTab,
   closeFileTabsBatch,
+  requestCloseFileTab,
   useFilesStore,
   type BatchCloseBlockedTab,
 } from '@renderer/stores/files'
@@ -131,21 +130,7 @@ export function FileTabBar({
   )
 
   const requestClose = useCallback(
-    (tab: FileDocTab) => {
-      const open = useFilesStore.getState().open[projectPath]?.find((f) => f.path === tab.id)
-      if ((open?.dirty || open?.saving) && !open.changedOnDisk && !open.agent) {
-        void autoSaveFile(projectPath, tab.id).then((saved) => {
-          if (saved) closeFileTab(panel, projectPath, tab.id)
-          else if (!asksBeforeClose(panel, projectPath, tab.id)) {
-            closeFileTab(panel, projectPath, tab.id)
-          }
-        })
-        return
-      }
-      if (!asksBeforeClose(panel, projectPath, tab.id)) {
-        closeFileTab(panel, projectPath, tab.id)
-      }
-    },
+    (tab: FileDocTab) => requestCloseFileTab(panel, projectPath, tab.id),
     [panel, projectPath],
   )
 

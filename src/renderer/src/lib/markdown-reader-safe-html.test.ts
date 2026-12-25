@@ -7,6 +7,8 @@ import { previewImagePath, previewImageReadTargets } from '@renderer/features/fi
 import {
   collectReaderImages,
   hasHtmlImages,
+  hydrateRawMarkdownImages,
+  prepareRawMarkdownNodes,
   syncGrantedHtmlImages,
   withGrantedReaderImages,
 } from '@renderer/features/files/markdown-reader-html-images'
@@ -1104,5 +1106,137 @@ describe('DocumentCodec GFM tables with inline math pipes and HTML captions (#64
       '一共花了 $5 和 $10。Shell 变量：$HOME、$PATH、$USER、${KUBECONFIG}，路径 $HOME/$USER 与 $PATH:$GOPATH。'
     const view = codec.readForView(md)
     expect(collectInlineMathLatex(view.content)).toEqual([])
+  })
+})
+
+describe('Markdown preview relative images across all block contexts (#11229)', () => {
+  const readerCodec = new DocumentCodec({ inlineImages: true })
+
+  it('collects and grants relative Markdown images across standalone, inline, multi-image, linked, list, blockquote, table, reference, and mixed HTML blocks', () => {
+    const cases: Array<[string, string, string[]]> = [
+      ['standalone', '![img](pic.png)', ['pic.png']],
+      ['standalone-dot', '![img](./pic.png)', ['./pic.png']],
+      ['inline-prefix', 'Image: ![img](pic.png)', ['pic.png']],
+      ['inline-both', 'See ![img](pic.png) here', ['pic.png']],
+      ['two-lines-text', 'Some text\n![img](pic.png)', ['pic.png']],
+      ['two-images-lines', '![a](a.png)\n![b](b.png)', ['a.png', 'b.png']],
+      ['two-images-inline', '![a](a.png) ![b](b.png)', ['a.png', 'b.png']],
+      ['linked', '[![img](pic.png)](https://example.com)', ['pic.png']],
+      ['list-only', '- ![img](pic.png)', ['pic.png']],
+      ['list-text', '- Item ![img](pic.png)', ['pic.png']],
+      ['quote-only', '> ![img](pic.png)', ['pic.png']],
+      ['quote-nested', '> > ![img](pic.png)', ['pic.png']],
+      ['quote-text', '> Quote ![img](pic.png)', ['pic.png']],
+      ['callout-only', '> [!NOTE]\n> ![img](pic.png)', ['pic.png']],
+      ['task-only', '- [x] ![img](pic.png)', ['pic.png']],
+      ['heading-inline', '## ![icon](pic.png) Title', ['pic.png']],
+      ['table-only', '| col |\n| --- |\n| ![img](pic.png) |', ['pic.png']],
+      ['table-text', '| col |\n| --- |\n| Text ![img](pic.png) |', ['pic.png']],
+      ['ref-standalone', '![img][pic]\n\n[pic]: pic.png', ['pic.png']],
+      ['ref-inline', 'Inline ![img][pic]\n\n[pic]: pic.png', ['pic.png']],
+      ['mixed-html-md', '<img src="html.png" alt="h" /> ![md](pic.png)', ['html.png', 'pic.png']],
+    ]
+
+    for (const [name, md, expected] of cases) {
+      const read = readerCodec.readForView(md, hasHtmlImages)
+      const collected = collectReaderImages(read.content, [], {
+        parseRawNodes: (source) => readerCodec.nodesOf(source, read.definitions),
+      })
+      expect(collected, name).toEqual(expected)
+
+      const granted = new Map<string, MediaGrant>(
+        expected.map((src, i) => [src, makeGrant(`kettu-media://grant/${i}/${src}`)]),
+      )
+      const rewritten = withGrantedReaderImages(read.content, granted)
+      expect(() => readerCodec.schema.nodeFromJSON(rewritten), name).not.toThrow()
+
+      if (name !== 'mixed-html-md') {
+        expect(collectImageNodeSrcs(rewritten), name).toEqual(
+          expected.map((src) => granted.get(src)!.url),
+        )
+      }
+    }
+  })
+
+  it('resolves relative paths from the Markdown folder on local and remote hosts and blocks parent traversal', () => {
+    const remotePreview = {
+      projectPath: 'kettu-host:0123456789abcdef0123456789abcdef:/srv/app',
+      path: 'docs/guide/README.md',
+    }
+    expect(previewImagePath('pic.png', remotePreview)).toBe('docs/guide/pic.png')
+    expect(previewImagePath('./sub/pic.png', remotePreview)).toBe('docs/guide/sub/pic.png')
+    expect(previewImagePath('../shared/pic.png', remotePreview)).toBe('docs/shared/pic.png')
+    expect(previewImagePath('../../pic.png', remotePreview)).toBe('pic.png')
+    expect(previewImagePath('../../../etc/passwd.png', remotePreview)).toBeNull()
+    expect(previewImagePath('/srv/app/assets/logo.png', remotePreview)).toBe('assets/logo.png')
+    expect(previewImagePath('/etc/passwd.png', remotePreview)).toBeNull()
+
+    const targets = previewImageReadTargets(
+      ['pic.png', './pic.png', '../shared/pic.png', '../../../secret.png'],
+      remotePreview,
+    )
+    expect([...targets.entries()]).toEqual([
+      ['docs/guide/pic.png', ['pic.png', './pic.png']],
+      ['docs/shared/pic.png', ['../shared/pic.png']],
+    ])
+  })
+
+  it('strips raw src before rawBlock serialization and hydrates local images through data-local-src', () => {
+    const source =
+      '<img src="html.png" alt="h" /> ![md](pic.png) ![ext](https://evil.example/x.png)'
+    const parsedNodes = readerCodec.nodesOf(source)
+    const prepared = prepareRawMarkdownNodes(parsedNodes)
+
+    // No ungranted src may survive into DOMSerializer input.
+    expect(collectImageNodeSrcs({ type: 'doc', content: prepared.nodes })).toEqual([null, null])
+    expect(prepared.images.map((img) => img.src)).toEqual(['pic.png', 'https://evil.example/x.png'])
+
+    const doc = createMockDocument()
+    const root = doc.createElement('div')
+    const localImg = doc.createElement('img')
+    const remoteImg = doc.createElement('img')
+    root.append(localImg, remoteImg)
+
+    hydrateRawMarkdownImages(
+      root as unknown as HTMLElement,
+      prepared.images,
+      new Map(),
+      'too large',
+      doc,
+    )
+
+    // Before grant resolves, neither image has a raw src attribute that would fetch kettu-app://.
+    expect(localImg.getAttribute('src')).toBeNull()
+    expect(localImg.dataset.localSrc).toBe('pic.png')
+    expect(remoteImg.getAttribute('src')).toBeNull()
+    expect(remoteImg.dataset.localSrc).toBeUndefined()
+
+    // Once kettu-media grant resolves, syncGrantedHtmlImages hydrates the local image.
+    const grant = makeGrant('kettu-media://grant/pic')
+    syncGrantedHtmlImages(root as unknown as ParentNode, new Map([['pic.png', grant]]), 'light')
+    expect(localImg.src).toBe('kettu-media://grant/pic')
+    expect(remoteImg.getAttribute('src')).toBeNull()
+  })
+
+  it('replaces failed or oversized inline data images with inline text nodes inside paragraphs', () => {
+    const broken = 'data:image/png;base64,iVBORw0KGgo='
+    const large = `data:image/png;base64,${'A'.repeat(INLINE_IMAGE_MAX_BYTES * 1.4)}`
+    const md = `Before ![Broken](${broken}) and ![Big](${large}) after`
+    const read = readerCodec.readForView(md, hasHtmlImages)
+    const shown = withGrantedReaderImages(read.content, new Map(), {
+      tooLarge: 'too large',
+      failed: new Set([broken]),
+    })
+    const doc = readerCodec.schema.nodeFromJSON(shown)
+    expect(doc.textContent).toBe('Before Broken and Big · too large after')
+  })
+
+  it('keeps standalone diagram embeds as diagramEmbed blocks when inlineImages is enabled', () => {
+    const read = readerCodec.readForView(
+      '![Flow](kettu://artifact/art_01J9Z3K4V5W6X7Y8Z9A0B1C2D3)',
+      hasHtmlImages,
+    )
+    expect(read.content.content?.map((n) => n.type)).toEqual(['diagramEmbed'])
+    expect(() => readerCodec.schema.nodeFromJSON(read.content)).not.toThrow()
   })
 })

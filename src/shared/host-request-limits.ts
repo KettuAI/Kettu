@@ -179,6 +179,7 @@ export const HOST_REQUEST_LIMITS: Readonly<Record<HostMethod, number | null>> = 
   'market.publishFolder': NONE,
   'market.writeListing': AGENT_MS,
   'projects.list': HOST_MS,
+  'projects.refreshMissing': HOST_MS,
   'projects.add': HOST_MS,
   'projects.update': HOST_MS,
   'projects.rescan': HOST_MS,
@@ -347,7 +348,8 @@ export const HOST_REQUEST_LIMITS: Readonly<Record<HostMethod, number | null>> = 
   'routines.list': HOST_MS,
   'routines.create': HOST_MS,
   'routines.update': HOST_MS,
-  'routines.delete': HOST_MS,
+  // Deletes all historical run sessions of a routine before removing it.
+  'routines.delete': NONE,
   'routines.deliveryTargets': HOST_MS,
   'routines.setDelivery': HOST_MS,
   'routines.runNow': AGENT_MS,

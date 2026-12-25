@@ -4,6 +4,7 @@ import { useInstalledListings, useInstalledText } from './use-item-text'
 import { useMemo, type ReactNode } from 'react'
 import { Alert02Icon } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
+import { displayTitle } from '@shared/marketplace'
 import { nativePluginLocaleText } from '@shared/native-plugins'
 import { pluginState } from '@shared/plugins'
 import { BUILTIN_THEME_ID } from '@shared/themes'
@@ -253,7 +254,21 @@ export function useInstalledSearchMatches(query: string): InstalledSearchMatches
     // Installed skills
     for (const skill of keptSkills) {
       const title = texts.skill(skill).name
-      if (!matchesText([title, skill.name, skill.description, skill.origin], q)) continue
+      if (
+        !matchesText(
+          [
+            title,
+            displayTitle(skill.name),
+            skill.name,
+            skill.displayName,
+            skill.description,
+            skill.origin,
+          ],
+          q,
+        )
+      ) {
+        continue
+      }
       items.push({
         key: `skill:${skill.id}`,
         kind: 'skills',

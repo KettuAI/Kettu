@@ -934,6 +934,18 @@
   color: var(--thread-muted);
 }
 
+.mx-bi-cli-unavailable {
+  flex: 1 0 100%;
+  margin: 2px 0 0;
+  font-size: calc(12px * var(--ui-scale));
+  line-height: calc(17px * var(--ui-scale));
+  color: var(--thread-muted);
+}
+
+.mx-bi-cli-list .mx-bi-cli-unavailable {
+  margin-top: 8px;
+}
+
 /* In a dialog, outside the Marketplace page and its own names for the theme's colors. */
 .mx-bi-cli-list {
   display: grid;

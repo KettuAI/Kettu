@@ -357,3 +357,60 @@ it('disables Export conversation… in the side chat menu when there are no side
   const exportItem = screen.getByRole('menuitem', { name: /Export conversation/i })
   expect(exportItem.getAttribute('aria-disabled')).toBe('true')
 })
+
+it('preserves recorded answeredModel after switching parent model and omits Model for legacy entries without one (#11481)', async () => {
+  const summary = useSessionsStore.getState().byId['pinned']!
+  const choices = [
+    { value: 'model-a', name: 'Model A' },
+    { value: 'model-b', name: 'Model B' },
+  ]
+  const snapshotWithModel = (activeValue: string, entries: SideChatEntry[]): SessionSnapshot => {
+    const base = makeSnapshot('pinned', summary.title ?? 'Session pinned', entries)
+    return {
+      ...base,
+      session: {
+        ...base.session,
+        config: [
+          {
+            id: 'model',
+            name: 'Model',
+            type: 'select',
+            category: 'model',
+            value: activeValue,
+            choices,
+          },
+        ],
+      },
+    }
+  }
+
+  // 1. Entry with recorded answeredModel keeps Model A even after parent switches to Model B.
+  const recordedEntry = makeEntry({ answeredModel: 'model-a' })
+  let currentSnapshot = snapshotWithModel('model-a', [recordedEntry])
+  agentRequests.mockImplementation(async (method) => {
+    if (method === 'sessions.snapshot') return currentSnapshot
+    if (method === 'plugins.list') return { plugins: [] }
+    return { agents: [] }
+  })
+
+  const firstMarkdown = await exportedSideChat(summary).text()
+  expect(firstMarkdown).toContain('- Model: Model A')
+
+  currentSnapshot = snapshotWithModel('model-b', [recordedEntry])
+  const secondMarkdown = await exportedSideChat(summary).text()
+  expect(secondMarkdown).toContain('- Model: Model A')
+  expect(secondMarkdown).not.toContain('- Model: Model B')
+
+  // 2. Legacy entry with neither answeredModel nor explicit override omits the Model line instead of guessing.
+  const legacyEntry = makeEntry()
+  currentSnapshot = snapshotWithModel('model-b', [legacyEntry])
+  const legacyMarkdown = await exportedSideChat(summary).text()
+  expect(legacyMarkdown).not.toContain('- Model:')
+
+  // 3. Explicit override without answeredModel stays unchanged when parent switches.
+  const overrideEntry = makeEntry({ model: 'model-a' })
+  currentSnapshot = snapshotWithModel('model-b', [overrideEntry])
+  const overrideMarkdown = await exportedSideChat(summary).text()
+  expect(overrideMarkdown).toContain('- Model: Model A')
+  expect(overrideMarkdown).not.toContain('- Model: Model B')
+})

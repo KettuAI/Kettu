@@ -9,6 +9,7 @@ import { fullTime } from '@renderer/lib/format'
 import { host } from '@renderer/lib/host'
 import { hostPath } from '@renderer/lib/host-paths'
 import { i18n } from '@renderer/lib/i18n'
+import { optionsOn, useAgentOptionsStore } from '@renderer/stores/agent-options'
 import { agentsOn, useAgentsStore } from '@renderer/stores/agents'
 import { hostOfSession, sessionTitle, useSessionsStore } from '@renderer/stores/sessions'
 import { useThreadsStore } from '@renderer/stores/threads'
@@ -16,6 +17,7 @@ import {
   conversationMarkdown,
   exportItems,
   modelName,
+  recordedModelName,
   sideChatExportItems,
   type ExportContext,
   type ExportItem,
@@ -136,16 +138,21 @@ async function sideChatOf(summary: SessionSummary, title: string): Promise<strin
   }
   const defaultAgent = uniqueAgents[0] ?? agentName(summary)
   const agentLine = uniqueAgents.length > 0 ? uniqueAgents.join(', ') : defaultAgent
-  const sessionModel = modelName(session)
-  const singleOwnAgent = entries.every((entry) => entry.agentId === summary.agentId)
-  const explicitModels = new Set(entries.map((entry) => entry.model ?? null))
+  const allOptions = optionsOn(useAgentOptionsStore.getState(), hostId)
+  // Attribute exported side chats strictly from each entry's recorded model; omit when absent
+  // on legacy entries or when multiple models answered rather than guessing from parent config.
+  const recordedModels = new Set(
+    entries.map((entry) => {
+      const raw = entry.answeredModel ?? entry.model ?? null
+      if (!raw) return null
+      return recordedModelName(raw, [
+        entry.agentId === summary.agentId ? session.config : undefined,
+        allOptions[entry.agentId]?.config,
+      ])
+    }),
+  )
   const model =
-    entries.length === 0 ||
-    (singleOwnAgent && explicitModels.size === 1 && explicitModels.has(null))
-      ? sessionModel
-      : explicitModels.size === 1 && !explicitModels.has(null)
-        ? [...explicitModels][0]!
-        : null
+    recordedModels.size === 1 && !recordedModels.has(null) ? [...recordedModels][0]! : null
   const startedAt = entries[0]?.askedAt ?? summary.createdAt
   const facts = [
     i18n.t('sidebar:export.sideChatFrom', { title: parentTitle }),

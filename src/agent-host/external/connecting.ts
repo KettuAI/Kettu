@@ -68,6 +68,7 @@ export class ExternalConnecting {
     private readonly accounts: ExternalAccounts,
     private readonly bots: ExternalConnectingBots,
     private readonly changed: (state: ExternalConnectState) => void,
+    private readonly log: (message: string) => void,
   ) {}
 
   async options(provider: ExternalProvider): Promise<ExternalConnectOptions> {
@@ -106,8 +107,12 @@ export class ExternalConnecting {
     this.running.set(connectId, { state, abort })
     const tell = (phase: ExternalConnectPhase): void => this.tell(connectId, phase)
     void this.connect(request, abort.signal, tell).catch((error: unknown) => {
-      if (abort.signal.aborted) tell({ phase: 'cancelled' })
-      else tell({ phase: 'failed', ...failureOf(error, request.provider) })
+      if (abort.signal.aborted) return tell({ phase: 'cancelled' })
+      const failure = failureOf(error, request.provider)
+      // The message for another account names that account.
+      const why = failure.reason === 'other_account' ? '' : `: ${failure.message}`
+      this.log(`Could not sign in to ${request.provider} (${failure.reason})${why}`)
+      tell({ phase: 'failed', ...failure })
     })
     return { connectId }
   }
@@ -190,14 +195,14 @@ export class ExternalConnecting {
     if (!accounts.musedAvailable()) {
       throw new ConnectFailure('not_for_computer', 'mused has no program for this computer')
     }
-    const program = await accounts.mused()
+    const [program, browser] = await Promise.all([accounts.mused(), accounts.musedBrowser()])
     signal.throwIfAborted()
     const folder = accounts.folder(agentId)
     await mkdir(folder, { recursive: true, mode: 0o700 })
     return accounts.signingIn(agentId, async (context) => {
       tell({ phase: 'waiting', url: null })
       const { env, spawn } = context
-      await signInToMuse({ program, folder, env, spawn, signal })
+      await signInToMuse({ program, folder, env, browser, spawn, signal })
       tell({ phase: 'checking' })
       const account = {
         agentId,

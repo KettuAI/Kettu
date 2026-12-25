@@ -1847,6 +1847,11 @@ describe('createValidators', () => {
     expect(posix['projects.rescan']({ path: '/a', extra: 1 })).toEqual({ path: '/a' })
     rejects(() => posix['projects.rescan']({ path: 'relative' }))
     rejects(() => windows['projects.rescan']({ path: '/posix' }))
+    expect(posix['projects.refreshMissing'](undefined)).toBeUndefined()
+    expect(posix['projects.refreshMissing']({})).toEqual({})
+    expect(posix['projects.refreshMissing']({ path: '/a', extra: 1 })).toEqual({ path: '/a' })
+    rejects(() => posix['projects.refreshMissing']({ path: 'relative' }))
+    rejects(() => windows['projects.refreshMissing']({ path: '/posix' }))
 
     expect(posix['projects.detectIcons']({ path: '/a', extra: 1 })).toEqual({ path: '/a' })
     rejects(() => posix['projects.detectIcons']({ path: 'relative' }))
@@ -8185,9 +8190,18 @@ describe('static model provider requests', () => {
       }).login,
     ).toEqual({ kind: 'typed', authType: 'ssh_agent', agentProvider: '1password' })
 
+    expect(probe({ ...base, host: '::1' }).host).toBe('::1')
+    expect(probe({ ...base, host: 'fe80::1%en0' }).host).toBe('fe80::1%en0')
+    expect(probe({ ...base, host: 'exa_mple.invalid' }).host).toBe('exa_mple.invalid')
+
     rejects(() => probe({ ...base, host: '-oProxyCommand=x' }))
+    rejects(() => probe({ ...base, host: 'ssh://example.invalid' }))
+    rejects(() => probe({ ...base, host: 'example.invalid:22:33' }))
+    rejects(() => probe({ ...base, host: 'a b' }))
+    rejects(() => probe({ ...base, host: 'fe80::1%en0 -oProxyCommand=x' }))
     rejects(() => probe({ ...base, username: '-x' }))
     rejects(() => probe({ ...base, port: 0 }))
+    rejects(() => probe({ ...base, port: 99999 }))
     rejects(() => probe({ ...base, port: '22' }))
     rejects(() => probe({ ...base, requestId: 'r'.repeat(129) }))
     rejects(() => probe({ ...base, login: { kind: 'other' } }))

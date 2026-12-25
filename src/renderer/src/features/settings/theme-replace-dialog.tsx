@@ -1,5 +1,4 @@
 import { useTranslation } from 'react-i18next'
-import type { ThemeInstallResult } from '@shared/themes'
 import {
   AlertDialog,
   AlertDialogAction,
@@ -10,8 +9,27 @@ import {
   AlertDialogHeader,
   AlertDialogTitle,
 } from '@renderer/components/ui/alert-dialog'
+import { closeThemeReplace, useThemeReplaceStore, type Conflict } from './theme-replace-store'
 
-export type Conflict = Extract<ThemeInstallResult, { status: 'conflict' }>
+export type { Conflict }
+
+/**
+ * Global theme replace confirmation host mounted once in App so Undo toasts can confirm
+ * name-conflict replacements even after the theme page that triggered the removal has unmounted.
+ */
+export function ThemeReplaceHost() {
+  const request = useThemeReplaceStore((s) => s.request)
+  return (
+    <ReplaceDialog
+      conflict={request?.conflict ?? null}
+      open={request?.open ?? false}
+      onOpenChange={(open) => {
+        if (!open) closeThemeReplace()
+      }}
+      onReplace={(token) => request?.onReplace(token)}
+    />
+  )
+}
 
 /** Asks before a theme takes the place of the installed one with its id. */
 export function ReplaceDialog({
