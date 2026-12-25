@@ -201,14 +201,33 @@ function collapseCompletedTurns(
       continue
     }
 
-    let firstFinalAnswer = turnEnd
-    for (let i = lastWork + 1; i < turnEnd; i++) {
-      if (signature[i] === 'a') {
-        firstFinalAnswer = i
-        break
-      }
+    // A steered message ('s') starts a sub-segment within the completed turn so a reply already
+    // finished before it is not folded into the steps of what followed.
+    const subStarts = [turnStart]
+    for (let i = turnStart + 1; i < turnEnd; i++) {
+      if (signature[i] === 's') subStarts.push(i)
     }
-    const hasFinalAnswer = firstFinalAnswer < turnEnd
+    const segments = subStarts.map((segStart, n) => {
+      const segEnd = subStarts[n + 1] ?? turnEnd
+      let segLastWork = -1
+      for (let i = segStart; i < segEnd; i++) {
+        if (isWork(signature[i])) segLastWork = i
+      }
+      let segFirstAnswer = segEnd
+      for (let i = Math.max(segStart, segLastWork + 1); i < segEnd; i++) {
+        if (signature[i] === 'a') {
+          segFirstAnswer = i
+          break
+        }
+      }
+      return {
+        start: segStart,
+        end: segEnd,
+        lastWork: segLastWork,
+        firstAnswer: segFirstAnswer,
+      }
+    })
+    const hasFinalAnswer = segments.some((seg) => seg.firstAnswer < seg.end)
 
     const turnOut: Item[] = []
     let buffer: RangedItem[] = []
@@ -227,16 +246,21 @@ function collapseCompletedTurns(
       buffer = []
     }
 
+    let segIndex = 0
     for (const rangedItem of turnItems) {
       const { item, start } = rangedItem
+      while (segIndex + 1 < segments.length && start >= segments[segIndex + 1]!.start) {
+        segIndex++
+      }
+      const seg = segments[segIndex]!
       const collapsible =
         // An SSH command that did not succeed stays in sight.
         (item.type === 'run' && item.signature !== 'K') ||
         (item.type === 'entry' &&
           (item.char === 'r' ||
             item.char === 'p' ||
-            (item.char === 'i' && start < firstFinalAnswer) ||
-            (item.char === 'a' && hasFinalAnswer && start < lastWork)))
+            (item.char === 'i' && start < seg.firstAnswer) ||
+            (item.char === 'a' && hasFinalAnswer && start < seg.lastWork)))
       if (collapsible) {
         buffer.push(rangedItem)
       } else {
