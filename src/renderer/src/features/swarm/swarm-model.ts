@@ -178,11 +178,13 @@ export interface SwarmModelRead {
 
 /**
  * Reads a Swarm worker's raw model id (e.g. `gemini-4-neon-xhigh`) against the parent
- * Coordinator's model & thought-level config choices.
+ * Coordinator's model & thought-level config choices. `served` tells the ids of the model provider
+ * the Coordinator is on, which its own choices do not list.
  */
 export function readSwarmModel(
   config: readonly ConfigOption[] | undefined,
   rawModelId: string | null | undefined,
+  served: (id: string) => boolean = () => false,
 ): SwarmModelRead | null {
   const id = rawModelId?.trim()
   if (!id) return null
@@ -202,14 +204,16 @@ export function readSwarmModel(
   }
 
   const exact = findModel(id)
-  if (exact) return { id, choice: exact, effort: null }
+  if (exact || served(id)) return { id, choice: exact, effort: null }
 
   const lowerId = id.toLowerCase()
   for (const effort of effortChoices) {
     const suffix = `-${effort.value.toLowerCase()}`
     if (!lowerId.endsWith(suffix) || id.length <= suffix.length) continue
-    const choice = findModel(id.slice(0, -suffix.length))
+    const base = id.slice(0, -suffix.length)
+    const choice = findModel(base)
     if (choice) return { id, choice, effort: effort.name }
+    if (served(base)) return { id: base, choice: null, effort: effort.name }
   }
 
   return { id, choice: null, effort: null }
