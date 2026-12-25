@@ -93,6 +93,7 @@ beforeEach(async () => {
     byId: {
       ...s.byId,
       [SESSION_ID]: {
+        ...s.byId[SESSION_ID],
         id: SESSION_ID,
         agentId: 'claude-code',
         projectPath: '/repo',
@@ -104,7 +105,6 @@ beforeEach(async () => {
         permissionCount: 0,
         archivedAt: null,
         pinnedAt: null,
-        ...s.byId[SESSION_ID],
         status: 'ready',
         stillRunning: {
           commands: 0,
