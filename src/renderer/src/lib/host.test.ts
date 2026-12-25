@@ -23,6 +23,7 @@ import {
   dispatchShowOnHosts,
   errorLogSummary,
   errorMessage,
+  followPairedRemoteHosts,
   followRemoteHosts,
   forgetBotHost,
   forgetHostSessions,
@@ -33,6 +34,7 @@ import {
   fromLocalHostEvent,
   hasBotOnHost,
   hintArtifactHost,
+  host,
   hostOfBotKey,
   isWindowRevokedError,
   learnArtifactHost,
@@ -42,6 +44,7 @@ import {
   learnBotWorkspaceHost,
   learnSessionHosts,
   rawBotId,
+  resolveSessionHost,
   retargetSessionSummary,
   routeOf,
   routineHost,
@@ -4185,5 +4188,68 @@ describe('errorMessage empty Error and structured port errors (#11642)', () => {
       'Host is not valid.',
     )
     expect(errorMessage({})).toBe('Unknown error')
+  })
+})
+
+describe('strict session host resolution and no silent local fallback (#11158)', () => {
+  it('never falls back to local when paired remote hosts exist and session host is unknown', async () => {
+    const localReq = vi.fn(async () => ({ ok: true }))
+    const remoteReq = vi.fn(async () => ({ ok: true }))
+    const prevWindow = (globalThis as { window?: unknown }).window
+    ;(globalThis as { window?: unknown }).window = {
+      kettu: {
+        agents: { request: localReq },
+        hosts: { request: remoteReq },
+      },
+    }
+    try {
+      followPairedRemoteHosts(() => true)
+
+      // Unknown bare session ID must NOT silently resolve to local (null).
+      expect(resolveSessionHost('mystery-bare-session')).toBeUndefined()
+      await expect(
+        host('sessions.rename', { sessionId: 'mystery-bare-session', title: 'oops' }),
+      ).rejects.toMatchObject({ code: 'host_unknown' })
+      expect(localReq).not.toHaveBeenCalled()
+      expect(remoteReq).not.toHaveBeenCalled()
+
+      // Known local session learned via fromLocalHost resolves to null and routes to local.
+      fromLocalHost('sessions.list', [
+        { id: 'known-local-1', agentId: 'claude-code', projectPath: '/local/proj' },
+      ])
+      expect(resolveSessionHost('known-local-1')).toBeNull()
+      await host('sessions.rename', { sessionId: 'known-local-1', title: 'ok' })
+      expect(localReq).toHaveBeenCalledTimes(1)
+
+      // Scoped remote session key always resolves to its embedded host without mutating globals.
+      const scopedA = `kettu-host:${HOST_A}:shared-id`
+      const scopedB = `kettu-host:${HOST_B}:shared-id`
+      expect(resolveSessionHost(scopedA)).toBe(HOST_A)
+      expect(resolveSessionHost(scopedB)).toBe(HOST_B)
+
+      // dispatchShowOnHosts must skip unknown-host bare sessions rather than sending them to local.
+      const shownLocal: string[][] = []
+      const shownRemote: Array<[string, string[]]> = []
+      await dispatchShowOnHosts(['mystery-bare-session', 'known-local-1', scopedA], new Set(), {
+        sendLocal: async (ids) => {
+          shownLocal.push(ids)
+        },
+        sendRemote: async (hostId, ids) => {
+          shownRemote.push([hostId, ids])
+        },
+      })
+      expect(shownLocal).toEqual([['known-local-1']])
+      expect(shownRemote).toEqual([[HOST_A, [scopedA]]])
+    } finally {
+      followPairedRemoteHosts(() => false)
+      forgetSessionHost('known-local-1')
+      if (prevWindow === undefined) delete (globalThis as { window?: unknown }).window
+      else (globalThis as { window?: unknown }).window = prevWindow
+    }
+  })
+
+  it('keeps single-host behavior unchanged when no paired remote hosts exist', async () => {
+    followPairedRemoteHosts(() => false)
+    expect(resolveSessionHost('any-local-archived-session')).toBeNull()
   })
 })

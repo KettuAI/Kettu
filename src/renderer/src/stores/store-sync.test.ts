@@ -37,6 +37,7 @@ const toastMock = vi.fn()
 const attachmentHosts = new Map<string, string>()
 const terminalHosts = new Map<string, string>()
 const sessionHosts = new Map<string, string>()
+let pairedRemoteHostsActive = false
 const taskHosts = new Map<string, string>()
 const ownBots = new Set<string>()
 const remoteBotHosts = new Map<string, Set<string>>()
@@ -104,6 +105,12 @@ vi.mock('@renderer/lib/host', () => ({
   artifactHost: () => null,
   learnArtifactHost: () => {},
   sessionHost: (id: string) => sessionHosts.get(id) ?? null,
+  resolveSessionHost: (id: string) => {
+    if (sessionHosts.has(id)) return sessionHosts.get(id)!
+    return pairedRemoteHostsActive ? undefined : null
+  },
+  sessionHostUnknownError: () =>
+    new Error('Could not determine which computer this session belongs to.'),
   learnSessionHosts: () => {},
   forgetSessionHost: (id: string) => sessionHosts.delete(id),
   routineHost: (id: string) => mockHostOfBotKey(id),
@@ -307,6 +314,7 @@ describe('renderer store async synchronization races', { timeout: 20_000 }, () =
     attachmentHosts.clear()
     terminalHosts.clear()
     sessionHosts.clear()
+    pairedRemoteHostsActive = false
     taskHosts.clear()
     ownBots.clear()
     remoteBotHosts.clear()
@@ -10259,6 +10267,23 @@ describe('renderer store async synchronization races', { timeout: 20_000 }, () =
       ).toEqual({ status: 'found', summary: restored })
       expect(calls).toBe(2)
       expect(sessionsMod.useSessionsStore.getState().byId['gone-1']).toEqual(restored)
+    })
+
+    it('refuses to silently query local when session host is unknown in multi-host mode (#11158)', async () => {
+      const archivedMod = await import('./archived-sessions')
+      pairedRemoteHostsActive = true
+      const calls: Array<{ hostId: string | null; method: string }> = []
+      hostAtMock.mockImplementation((hostId: string | null, method: string) => {
+        calls.push({ hostId, method })
+        return Promise.resolve({ summary: null })
+      })
+
+      const res = await archivedMod.hydrateSessionSummaryResult('unknown-bare-id', undefined, {
+        includeFamily: true,
+      })
+      expect(res.status).toBe('error')
+      if (res.status === 'error') expect(res.code).toBe('host_unknown')
+      expect(calls).toEqual([])
     })
 
     it('distinguishes offline remote hosts from legacy online hosts without archived-sessions-lazy', async () => {

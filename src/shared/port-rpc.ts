@@ -19,6 +19,7 @@ export type PortErrorCode =
   | 'window_revoked' // main revoked this window's IPC access until it reloads
   | 'unavailable' // the host has no such service, as the daemon publishes nothing, or not now
   | 'host_offline' // another host this computer connects to is not connected now
+  | 'host_unknown' // could not determine which computer owns the target session; never falls back to local
   | 'timeout' // the window stopped waiting for an answer; never sent by a host
   | 'internal'
 

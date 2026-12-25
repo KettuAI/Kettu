@@ -15,6 +15,7 @@ import {
   type TrayWidgetItem,
 } from '@shared/tray'
 import { limitBroadcasts, sendCommand } from './events'
+import type { IslandTarget } from './island/bridge'
 import { liveContents } from './live-contents'
 import { createLogger } from './log'
 import { loadRenderer, rendererPage } from './renderer'
@@ -62,7 +63,8 @@ export function panelHeight(value: unknown): number | null {
 }
 
 /** Where main sends the user: the panel's targets, and a session, as the island opens one. */
-export type OpenTarget = TrayTarget | { kind: 'session'; sessionId: string; entryId?: string }
+export type OpenTarget =
+  TrayTarget | { kind: 'session'; sessionId: string; hostId?: string; entryId?: string }
 
 const PAGE_COMMANDS = {
   usage: 'open-usage',
@@ -106,9 +108,39 @@ export function openTrayTarget(target: OpenTarget): void {
       sendCommand({
         kind: 'open-session',
         sessionId: target.sessionId,
+        ...(target.hostId !== undefined ? { hostId: target.hostId } : {}),
         ...(target.entryId !== undefined ? { entryId: target.entryId } : {}),
       })
   }
+}
+
+/** Brings the main window forward for a Dynamic Island click, preserving the target's host scope. */
+export function openIslandTarget(target: IslandTarget | null): void {
+  if (target?.kind === 'task') {
+    sendCommand({ kind: 'open-task', taskId: target.taskId })
+    return
+  }
+  if (target?.kind === 'overview-request') {
+    sendCommand({
+      kind: 'open-overview-request',
+      sessionId: target.sessionId,
+      hostId: target.hostKey === 'local' ? 'self' : target.hostKey,
+      entryId: target.entryId,
+    })
+    return
+  }
+  openTrayTarget(
+    target === null
+      ? { kind: 'app' }
+      : target.kind === 'new-session'
+        ? { kind: 'new-session' }
+        : {
+            kind: 'session',
+            sessionId: target.sessionId,
+            hostId: target.hostKey === 'local' ? 'self' : target.hostKey,
+            ...(target.entryId !== undefined ? { entryId: target.entryId } : {}),
+          },
+  )
 }
 
 export interface TrayPanelDeps {

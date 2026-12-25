@@ -7,6 +7,7 @@ import {
 } from '@shared/front-sessions'
 import { hostDisplayName, type HostStatus } from '@shared/remote/hosts'
 import { consumePageRecoveryHash } from '@shared/page-recovery'
+import { explicitHostOfProjectPath, hostOfSessionKey } from '@shared/session-keys'
 import {
   closeUnlistedPanes,
   followShownSession,
@@ -27,6 +28,7 @@ import { pluginViewChanged } from '@renderer/features/plugin-views/view-changes'
 import {
   botHost,
   errorMessage,
+  followPairedRemoteHosts,
   followRemoteHosts,
   forgetSessionHost,
   fromLocalHostEvent,
@@ -1021,10 +1023,11 @@ export function bootstrap(): Promise<unknown> {
     return ids
   })
   registerOpenSessionHydrator((sessionId, projectPath) => {
-    const targetHost = hostOfPath(projectPath)
-    if (targetHost !== null) learnSessionHosts(targetHost, [sessionId])
+    const embeddedHost = hostOfSessionKey(sessionId)
+    const targetHost = embeddedHost !== null ? embeddedHost : explicitHostOfProjectPath(projectPath)
+    if (targetHost && embeddedHost === null) learnSessionHosts(targetHost, [sessionId])
     if (!useSessionsStore.getState().byId[sessionId]) {
-      void hydrateSessionSummary(sessionId, targetHost, { includeFamily: true })
+      void hydrateSessionSummary(sessionId, targetHost, { includeFamily: true, force: true })
     }
   })
   registerOpenAgainListener((view) => {
@@ -1172,6 +1175,7 @@ export function bootstrap(): Promise<unknown> {
     const knowsRemoteHost = (id: string) =>
       otherHosts(useHostsStore.getState()).some((h) => h.id === id)
     followRemoteHosts(knowsRemoteHost)
+    followPairedRemoteHosts(() => otherHosts(useHostsStore.getState()).length > 0)
     followBotHosts(knowsRemoteHost)
     void loadHosts()
     initHostSessions({

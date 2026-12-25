@@ -19,6 +19,7 @@ import { openOverviewDecision } from '@renderer/features/overview/use-overview'
 import { toggleActiveSidePanel } from '@renderer/features/shell/open-surfaces'
 import { openUpdatesFromCommand } from '@renderer/features/updates/open-updates'
 import { recordAction, watchNavigation } from '@renderer/lib/action-log'
+import { rawSessionId, sessionKey } from '@shared/session-keys'
 import { botHost, sessionHost } from '@renderer/lib/host'
 import { hostOfPath, hostPath, onHost } from '@renderer/lib/host-paths'
 import { i18n } from '@renderer/lib/i18n'
@@ -77,6 +78,8 @@ function deepLinkFailureToastKey(reason: DeepLinkFailureReason) {
   switch (reason) {
     case 'session_not_found':
       return 'common:deepLink.sessionNotFound' as const
+    case 'session_ambiguous':
+      return 'common:deepLink.sessionAmbiguous' as const
     case 'artifact_not_found':
       return 'common:deepLink.artifactNotFound' as const
     case 'request_not_found':
@@ -199,6 +202,7 @@ export function useAppCommands(): void {
       hydrateSession: async (sessionId, hostId) => {
         const result = await hydrateSessionSummaryResult(sessionId, hostId, {
           includeFamily: true,
+          force: true,
         })
         if (result.status === 'found') return { status: 'found', summary: result.summary }
         if (result.status === 'not_found') return { status: 'not_found' }
@@ -294,6 +298,14 @@ export function useAppCommands(): void {
       },
     })
 
+    const commandSessionId = (sessionId: string, hostId?: string): string => {
+      if (!hostId || hostId === 'self' || hostId === 'local') return rawSessionId(sessionId)
+      const selfId = useHostsStore.getState().status?.self.hostId ?? null
+      const effectiveHost = selfId !== null && hostId === selfId ? null : hostId
+      const scoped = sessionKey(effectiveHost, sessionId)
+      return useSessionsStore.getState().byId[scoped] ? scoped : sessionId
+    }
+
     const stopCommands = window.kettu.app.onCommand((command) => {
       recordAction(`command.${command.kind}`)
       switch (command.kind) {
@@ -333,13 +345,14 @@ export function useAppCommands(): void {
         case 'open-session':
           coordinator.submit(command)
           if (command.reminderId) {
-            const { sessionId, reminderId: id } = command
+            const { reminderId: id } = command
+            const sessionId = commandSessionId(command.sessionId, command.hostId)
             void completeReminder({ sessionId, id }, 'opened').catch(() => {})
           }
           break
         case 'snooze-reminder':
           coordinator.cancel()
-          snoozeFromNotification(command.sessionId, command.title)
+          snoozeFromNotification(commandSessionId(command.sessionId, command.hostId), command.title)
           break
         case 'open-project-target':
           coordinator.submit(command)
@@ -352,7 +365,11 @@ export function useAppCommands(): void {
           break
         case 'open-overview-request':
           coordinator.cancel()
-          openOverviewDecision(command.sessionId, command.entryId, Boolean(command.enlarge))
+          openOverviewDecision(
+            commandSessionId(command.sessionId, command.hostId),
+            command.entryId,
+            Boolean(command.enlarge),
+          )
           break
         case 'open-routines':
           coordinator.cancel()

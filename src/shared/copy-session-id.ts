@@ -1,6 +1,8 @@
 // Single canonical session ID resolver for Copy session ID across regular sessions, Bot chats,
 // and remote task steps so the copied value always works directly with session tools.
 
+import { rawSessionId } from './session-keys'
+
 /**
  * Target from which a copyable Kettu session ID can be read:
  * - a raw session ID string,
@@ -20,18 +22,18 @@ export type CopyableSessionIdTarget =
   | undefined
 
 /**
- * Resolves the canonical Kettu session ID to copy for session tools (`get_session`,
+ * Resolves the canonical raw Kettu session ID to copy for session tools (`get_session`,
  * `read_session_history`, `send_message`, etc.), or `null` when no backing session exists yet.
  */
 export function copyableSessionId(target: CopyableSessionIdTarget): string | null {
   if (typeof target === 'string') {
-    const trimmed = target.trim()
+    const trimmed = rawSessionId(target.trim())
     return trimmed.length > 0 ? trimmed : null
   }
   if (!target) return null
   const raw = 'sessionId' in target ? target.sessionId : target.id
   if (typeof raw !== 'string') return null
-  const trimmed = raw.trim()
+  const trimmed = rawSessionId(raw.trim())
   return trimmed.length > 0 ? trimmed : null
 }
 

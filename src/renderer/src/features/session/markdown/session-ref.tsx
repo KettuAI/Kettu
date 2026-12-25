@@ -42,6 +42,7 @@ import { hostPath, onHost } from '@renderer/lib/host-paths'
 import { cn } from '@renderer/lib/utils'
 import { useHostModelProviders } from '@renderer/stores/agent-providers'
 import { agentName } from '@renderer/stores/agents'
+import { rawSessionId } from '@shared/session-keys'
 import { openBotTask } from '@renderer/stores/bot-panel'
 import { useBotsStore } from '@renderer/stores/bots'
 import { useHostsStore, useOtherHost, useResolvedHostLabel } from '@renderer/stores/hosts'
@@ -68,10 +69,6 @@ function useThreadHost(): string | null {
 /** The records `target` names in this window's own lists; never asks a host for them. */
 function useThreadRef(target: ThreadRefTarget, threadHost: string | null): ThreadRefRecord | null {
   const selfHostId = useHostsStore((s) => s.status?.self.hostId ?? null)
-  // Each store is read on its own, so a change in either one updates the reference.
-  const work = useBotsStore((s) => findThreadRef(target, NONE, s.requestsById)?.request ?? null)
-  const requests = work ? { [work.id]: work } : NONE
-  const listed = useSessionsStore((s) => findThreadRef(target, s.byId, requests)?.session ?? null)
   const hosts: ThreadRefHosts | undefined =
     target.hostId === null
       ? undefined
@@ -80,6 +77,14 @@ function useThreadRef(target: ThreadRefTarget, threadHost: string | null): Threa
           ofSession: hostOfSession,
           ofRequest: (request) => [botHost(request.botId), request.targetHostId],
         }
+  // Each store is read on its own, so a change in either one updates the reference.
+  const work = useBotsStore(
+    (s) => findThreadRef(target, NONE, s.requestsById, hosts)?.request ?? null,
+  )
+  const requests = work ? { [work.id]: work } : NONE
+  const listed = useSessionsStore(
+    (s) => findThreadRef(target, s.byId, requests, hosts)?.session ?? null,
+  )
   return findThreadRef(target, listed ? { [listed.id]: listed } : NONE, requests, hosts)
 }
 
@@ -172,7 +177,8 @@ export function SessionRef({
   const remote = hostId !== threadHost
   const mark = refMark(record)
   const linkHost = target.hostId ?? hostId
-  const link = `kettu://${target.kind}/${linkHost === null ? '' : `${linkHost}/`}${target.id}`
+  const copyId = rawSessionId(target.id)
+  const link = `kettu://${target.kind}/${linkHost === null ? '' : `${linkHost}/`}${copyId}`
   const dim = archived || offline
   return (
     <ContextMenu
@@ -227,7 +233,7 @@ export function SessionRef({
         <HoverCardContent side="top" align="start" className="w-72 p-3">
           <RefCard
             record={record}
-            id={target.id}
+            id={copyId}
             title={title}
             mark={mark}
             archived={archived}
@@ -242,7 +248,7 @@ export function SessionRef({
           <HugeiconsIcon icon={LinkSquare02Icon} strokeWidth={1.9} aria-hidden />
           {t('sidebar:row.open')}
         </ContextMenuItem>
-        <ContextMenuItem onClick={() => copyWithToast(target.id, t('threadRef.copied'))}>
+        <ContextMenuItem onClick={() => copyWithToast(copyId, t('threadRef.copied'))}>
           <HugeiconsIcon icon={Copy01Icon} strokeWidth={1.9} aria-hidden />
           {t('threadRef.copyId')}
         </ContextMenuItem>
