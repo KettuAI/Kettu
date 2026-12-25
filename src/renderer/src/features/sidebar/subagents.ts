@@ -2,14 +2,20 @@ import type { SessionSummary } from '@shared/agent-host'
 import { subagentRunning } from '@renderer/features/session/subagent/progress'
 
 /**
- * The sub-agents a session's badge lists: those running, the latest started first, then with
- * `showFinished` the others, the latest finished first.
+ * The sub-agents a session's badge lists: those running, the ones that wait for an answer before
+ * the others and the latest started first, then with `showFinished` the finished ones, the latest
+ * finished first.
  */
 export function listedSubagents(
   subagents: readonly SessionSummary[],
   showFinished: boolean,
 ): SessionSummary[] {
-  const running = subagents.filter(subagentRunning).sort((a, b) => b.createdAt - a.createdAt)
+  const running = subagents
+    .filter(subagentRunning)
+    .sort(
+      (a, b) =>
+        Number(b.permissionCount > 0) - Number(a.permissionCount > 0) || b.createdAt - a.createdAt,
+    )
   if (!showFinished) return running
   const finished = subagents
     .filter((subagent) => !subagentRunning(subagent))
