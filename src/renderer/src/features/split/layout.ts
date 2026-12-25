@@ -8,13 +8,16 @@ export type PaneView =
   | { kind: 'session'; sessionId: string; projectPath: string }
   // A New session screen: its agent, host, project and parent follow it out of focus. `hostId` is
   // the host chosen before a project: another host's id, null for this computer, and unset until
-  // one is chosen, when the project decides. `scratchFolder` is the existing scratch folder a No
-  // project session starts in, in place of a new one.
+  // one is chosen, when the project decides. `projectOwner` is the project whose extra folder
+  // `projectPath` was chosen in, by its own folder, since others may have that folder too.
+  // `scratchFolder` is the existing scratch folder a No project session starts in, in place of a
+  // new one.
   | {
       kind: 'new'
       agentId: AgentId | null
       agentChosen?: boolean
       projectPath: string | null
+      projectOwner?: string
       noProject: boolean
       scratchFolder?: string
       hostId?: string | null
@@ -780,6 +783,9 @@ function readView(view: unknown): PaneView | null {
       kind: 'new',
       agentId: isAgentId(value.agentId) ? value.agentId : null,
       projectPath: typeof value.projectPath === 'string' ? value.projectPath : null,
+      ...(typeof value.projectPath === 'string' && typeof value.projectOwner === 'string'
+        ? { projectOwner: value.projectOwner }
+        : {}),
       noProject: value.noProject === true,
       ...(value.noProject === true && typeof value.scratchFolder === 'string'
         ? { scratchFolder: value.scratchFolder }

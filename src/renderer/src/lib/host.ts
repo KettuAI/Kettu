@@ -620,6 +620,7 @@ export function toHost(method: string, params: unknown, depth: number): unknown 
     if (
       typeof value === 'string' &&
       (key === 'projectPath' ||
+        key === 'projectOwner' ||
         (key === 'overrideCwd' &&
           (method === 'sessions.import' || method === 'sessions.importBatch')) ||
         (key === 'cwd' && method === 'sessions.previewImportable') ||

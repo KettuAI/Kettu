@@ -1137,7 +1137,8 @@ export class AgentHost {
     userDataPath: () => this.options.userDataPath,
     hostName: () => this.localHostName(),
     projects: () => this.projects.list(),
-    addProject: (canonicalPath, options) => this.projects.add(canonicalPath, options),
+    addProject: (canonicalPath, options) =>
+      this.projects.add(canonicalPath, { ...options, own: true }),
     pluginInfo: (pluginId) => this.plugins.infoOf(pluginId, this.settings.locale),
     interactivePorts: () => this.hub.interactivePorts(),
     isInteractivePort: (portId) => this.hub.isInteractivePort(portId),
@@ -1762,10 +1763,7 @@ export class AgentHost {
           ? Promise.resolve()
           : this.agents.readFirstOptions(agentId),
       sessionAgent: (sessionId) => this.callerAgent(sessionId),
-      sessionProject: (sessionId) => {
-        const projectPath = this.sessions.sessionProject(sessionId)
-        return projectPath === null ? null : (this.projects.find(projectPath)?.path ?? null)
-      },
+      sessionProject: (sessionId) => this.sessions.projectOf(sessionId)?.path ?? null,
       sessionBot: (sessionId) => {
         const botId = this.bots.botIdOfChat(sessionId) ?? this.bots.botIdOfMainSession(sessionId)
         if (!botId) return null
@@ -2805,7 +2803,10 @@ export class AgentHost {
       report: { add: (sessionId, draft) => this.sessions.reportDrafted(sessionId, draft) },
       memory: {
         service: this.memory,
-        projectOf: (caller) => this.projects.find(caller.project)?.path ?? null,
+        projectOf: (caller) =>
+          this.sessions.projectOf(caller.sessionId)?.path ??
+          this.projects.find(caller.project)?.path ??
+          null,
         botOf: (caller) =>
           this.bots.botIdOfMainSession(caller.sessionId) ??
           this.bots.botIdOfChat(caller.sessionId) ??
@@ -4381,7 +4382,7 @@ export class AgentHost {
       settings: () => this.settings,
       projects: () => this.projects.list(),
       projectsScanned: () => this.projects.listScanned(),
-      addProject: (folderPath) => this.projects.add(folderPath),
+      addProject: (folderPath) => this.projects.add(folderPath, { own: true }),
       removeProject: async (projectPath) => {
         const record = this.projects.findPrimary(projectPath)
         if (record) await this.dropProject(record)
@@ -4778,7 +4779,7 @@ export class AgentHost {
       env: () => this.env.agentEnv('claude-code'),
       runner: migratorRunner,
       listProjects: () => this.projects.list(),
-      addProject: (folderPath) => this.projects.add(folderPath),
+      addProject: (folderPath) => this.projects.add(folderPath, { own: true }),
       updateProjectScripts: async (projectPath, scripts) => {
         const record = this.projects.find(projectPath)
         if (!record) throw notFound(`Project ${projectPath} not found`)
@@ -11367,7 +11368,8 @@ export class AgentHost {
         return projects.listScanned()
       },
       'projects.refreshMissing': (params) => projects.recheckMissing(params?.path),
-      'projects.add': ({ path, asNew }) => projects.add(path, { asNew }),
+      'projects.add': ({ path, asNew }) =>
+        projects.add(path, { own: true, ...(asNew ? { asNew } : {}) }),
       'projects.update': ({ path, folderLink, ...rest }) =>
         projects.update(projects.matchPrimary(path), {
           ...rest,

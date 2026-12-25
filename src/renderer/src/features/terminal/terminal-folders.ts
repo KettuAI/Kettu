@@ -36,6 +36,8 @@ export interface TerminalFolderOption {
   isCurrent: boolean
   /** `projectPath` argument for `terminals.create`. */
   targetProjectPath: string
+  /** The project it is a folder of. */
+  projectOwner: string
   /** Optional relative `folder` argument for `terminals.create` when inside `currentCwd`. */
   relativeFolder?: string
 }
@@ -56,8 +58,9 @@ function relativeSubpath(root: string, target: string): string | null {
 export function terminalFolderOptions(
   projectPath: string,
   projects: readonly Project[],
+  projectOwner?: string,
 ): TerminalFolderOption[] {
-  const project = findProjectForRepoPath(projects, projectPath)
+  const project = findProjectForRepoPath(projects, projectPath, projectOwner)
   if (!project) return []
 
   // Linked worktree sessions live outside the project's registered folders and discovered repos:
@@ -105,6 +108,7 @@ export function terminalFolderOptions(
       source: item.source,
       isCurrent,
       targetProjectPath: insideCurrent ? projectPath : item.path,
+      projectOwner: project.path,
       ...(insideCurrent ? { relativeFolder: insideCurrent } : {}),
     }
   })
@@ -131,7 +135,7 @@ export function openTerminalForFolder(
   if (!sessionId && option.targetProjectPath !== projectPath) {
     // New session panels are keyed by the selected source folder; switch target when picking an external folder.
     carryActiveNewSessionDraftToProject(option.targetProjectPath)
-    chooseNewSessionProject(option.targetProjectPath)
+    chooseNewSessionProject(option.targetProjectPath, undefined, option.projectOwner)
     const nextPanel = newSessionPanel(option.targetProjectPath)
     toggleTerminal(nextPanel, true)
     return createTerminal(option.targetProjectPath, nextPanel)

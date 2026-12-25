@@ -89,6 +89,7 @@ import {
   type Place,
 } from '@renderer/features/split/layout'
 import {
+  keptProjectOwner,
   newSessionFolder,
   newSessionPaneDraft,
   newSessionProject,
@@ -151,13 +152,15 @@ type PageView =
   | { kind: 'session'; sessionId: string }
   // The New session screen; the session is created on the first send. With `noProject`, in a
   // scratch folder of its own rather than the selected project; with `hostId`, on the host chosen
-  // before a project (null being this computer); with `scratchFolder`, in that existing scratch
+  // before a project (null being this computer); with `projectOwner`, in a folder of that project,
+  // which others may have too; with `scratchFolder`, in that existing scratch
   // folder instead of one of its own; with `parentId`, as a sub-session of that
   // session, in its project.
   | {
       kind: 'new'
       agentId: AgentId | null
       agentChosen?: boolean
+      projectOwner?: string
       noProject: boolean
       scratchFolder?: string
       hostId?: string | null
@@ -1465,6 +1468,7 @@ function mirror(s: ViewStore, layout: Layout): Pick<ViewStore, 'main' | 'project
       kind: 'new',
       agentId: view.agentId,
       ...(view.agentChosen ? { agentChosen: true } : {}),
+      ...(view.projectOwner ? { projectOwner: view.projectOwner } : {}),
       noProject: view.noProject,
       ...(view.scratchFolder ? { scratchFolder: view.scratchFolder } : {}),
       ...(view.hostId !== undefined ? { hostId: view.hostId } : {}),
@@ -3718,7 +3722,7 @@ export function openNewSession(
 
 /** New session for a sub-session of `parent`, in its project, with the agent the menu chose. */
 export function openNewSubSession(
-  parent: { id: string; projectPath: string },
+  parent: { id: string; projectPath: string; projectOwner?: string },
   agentId: AgentId,
 ): void {
   guardViewChange(() => {
@@ -3726,6 +3730,7 @@ export function openNewSubSession(
       kind: 'new',
       agentId,
       projectPath: parent.projectPath,
+      ...(parent.projectOwner ? { projectOwner: parent.projectOwner } : {}),
       noProject: false,
       parentId: parent.id,
     }
@@ -3815,11 +3820,13 @@ function newSessionView(
   const keepTarget = projectPath === null && !noProject && requestedHostId === undefined
   const botId = target.botId ?? (keepTarget ? draft?.botId : undefined)
   const scratchFolder = target.scratchFolder ?? (keepTarget ? draft?.scratchFolder : undefined)
+  const projectOwner = projectPath === null && keptProjectOwner(draft, s.main, nextProjectPath)
   return {
     kind: 'new',
     ...resolvedAgent,
     noProject: kept,
     projectPath: nextProjectPath,
+    ...(projectOwner ? { projectOwner } : {}),
     ...(hostId !== undefined ? { hostId } : {}),
     ...(kept && scratchFolder ? { scratchFolder } : {}),
     ...(botId ? { botId } : {}),
@@ -3830,6 +3837,7 @@ function chooseNewSession(change: {
   hostId: string | null
   noProject: boolean
   projectPath: string | null
+  projectOwner?: string
 }): void {
   useViewStore.setState((s) => {
     const pane = newSessionPane(s.layout)
@@ -3846,6 +3854,7 @@ function chooseNewSession(change: {
       ...(change.hostId !== prevHost ? { agentId: null } : {}),
     }
     if (change.hostId !== prevHost) delete view.agentChosen
+    if (!change.projectOwner) delete view.projectOwner
     delete view.botId
     delete view.scratchFolder
     const focused = pane.id === s.layout.focus
@@ -3859,13 +3868,18 @@ function chooseNewSession(change: {
   })
 }
 
-/** Chooses where New session starts: a project, or null for No project on `hostId` (local by default). */
-export function chooseNewSessionProject(projectPath: string | null, hostId?: string | null): void {
+/** Chooses where New session starts: a project, a folder of `projectOwner`, or null for No project. */
+export function chooseNewSessionProject(
+  projectPath: string | null,
+  hostId?: string | null,
+  projectOwner?: string,
+): void {
   const pane = newSessionPane(useViewStore.getState().layout)
   chooseNewSession({
     hostId: projectPath === null ? (hostId ?? null) : hostOfPath(projectPath),
     noProject: projectPath === null,
     projectPath: projectPath ?? (pane?.view.kind === 'new' ? pane.view.projectPath : null),
+    ...(projectPath !== null && projectOwner ? { projectOwner } : {}),
   })
 }
 

@@ -229,7 +229,8 @@ function matchMentionsInFolder(
 /**
  * The rows for a mention's query, or none while no mention is typed. The project's files are
  * listed again as each mention starts, and while it is open, so files made since show up.
- * Multi-folder projects search across every available folder in parallel.
+ * Multi-folder projects search across every available folder in parallel; `projectOwner` is the
+ * project the session was started from, when others may have its folder too.
  */
 export function useMentionList(
   sessionId: string,
@@ -237,11 +238,12 @@ export function useMentionList(
   query: string | null,
   browseMode = false,
   browseFolder: MentionBrowseFolder | null = null,
+  projectOwner?: string,
 ): MentionList {
   const projects = useProjectsStore((s) => s.projects)
   const roots = useMemo(
-    () => (projectPath ? resolveWorkspaceRoots(projectPath, projects) : []),
-    [projectPath, projects],
+    () => (projectPath ? resolveWorkspaceRoots(projectPath, projects, projectOwner) : []),
+    [projectPath, projects, projectOwner],
   )
   const multiRoot = roots.length > 1
   const rootsKey = roots.map((r) => r.path).join('\0')

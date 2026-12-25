@@ -2440,10 +2440,11 @@ describe('renderer store async synchronization races', { timeout: 20_000 }, () =
           projectPath: `${projectB.path}/`,
           updatedAt: 850,
         }),
-        makeSummary('sess-b-stale-owner', {
+        // Started from A in the folder that is B's own: it stays with A.
+        makeSummary('sess-b-from-a', {
           projectPath: projectB.path,
           projectOwner: projectA.path,
-          updatedAt: 800,
+          updatedAt: 300,
         }),
         makeSummary('sess-c-1', {
           projectPath: projectC.path,
@@ -2458,7 +2459,7 @@ describe('renderer store async synchronization races', { timeout: 20_000 }, () =
 
       const byId = sessionsMod.useSessionsStore.getState().byId
 
-      // Classic sidebar: Project A lists ONLY its primary + non-colliding extra folder sessions.
+      // Classic sidebar: Project A lists its own folders' sessions and the one it started in B's.
       const aSummaries = sessionsMod.projectGroupSummaries(byId, projectA, null, projects)
       const bSummaries = sessionsMod.projectGroupSummaries(byId, projectB, null, projects)
       const remoteASummaries = sessionsMod.projectGroupSummaries(
@@ -2467,26 +2468,26 @@ describe('renderer store async synchronization races', { timeout: 20_000 }, () =
         REMOTE_HOST_A,
         projects,
       )
-      expect(aSummaries.map((s) => s.id).sort()).toEqual(['sess-a-extra', 'sess-a-main'])
-      expect(bSummaries.map((s) => s.id).sort()).toEqual([
-        'sess-b-1',
-        'sess-b-slash',
-        'sess-b-stale-owner',
+      expect(aSummaries.map((s) => s.id).sort()).toEqual([
+        'sess-a-extra',
+        'sess-a-main',
+        'sess-b-from-a',
       ])
+      expect(bSummaries.map((s) => s.id).sort()).toEqual(['sess-b-1', 'sess-b-slash'])
       expect(remoteASummaries.map((s) => s.id)).toEqual(['sess-remote-a-extra'])
 
       expect(
         sessionsMod.projectSessionTree(byId, projectA, projects).map((n) => n.summary.id),
-      ).toEqual(['sess-a-extra', 'sess-a-main'])
+      ).toEqual(['sess-b-from-a', 'sess-a-extra', 'sess-a-main'])
       expect(
         sessionsMod.groupSessionTree(aSummaries, projectA, null, projects).map((n) => n.summary.id),
-      ).toEqual(['sess-a-extra', 'sess-a-main'])
+      ).toEqual(['sess-b-from-a', 'sess-a-extra', 'sess-a-main'])
       expect(
         sessionsMod.projectSessionTree(byId, projectB, projects).map((n) => n.summary.id),
-      ).toEqual(['sess-b-1', 'sess-b-slash', 'sess-b-stale-owner'])
+      ).toEqual(['sess-b-1', 'sess-b-slash'])
       expect(
         sessionsMod.groupSessionTree(bSummaries, projectB, null, projects).map((n) => n.summary.id),
-      ).toEqual(['sess-b-1', 'sess-b-slash', 'sess-b-stale-owner'])
+      ).toEqual(['sess-b-1', 'sess-b-slash'])
       expect(
         sessionsMod.projectSessionTree(byId, remoteProjectA, projects).map((n) => n.summary.id),
       ).toEqual(['sess-remote-a-extra'])
@@ -2569,13 +2570,13 @@ describe('renderer store async synchronization races', { timeout: 20_000 }, () =
       )
       expect(new Set(order).size).toBe(order.length)
       expect(order).toEqual([
+        'sess-b-from-a',
         'sess-a-extra',
         'task-a-extra',
         'sess-a-main',
         'task-b',
         'sess-b-1',
         'sess-b-slash',
-        'sess-b-stale-owner',
         'sess-c-1',
       ])
 

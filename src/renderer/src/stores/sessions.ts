@@ -14,7 +14,6 @@ import {
   getProjectOwnershipIndex,
   normalizeProjectPathKey,
   ownedProjectFolders,
-  sameProjectPath,
   sessionBelongsToProject,
   type ProjectOwnershipIndex,
 } from '@shared/project-ownership'
@@ -875,9 +874,9 @@ export function projectSummaries(
 }
 
 /**
- * Sessions belonging to a project group: across its primary path, any additional source folders
- * not owned by another project under primary-path precedence, and historical sessions owned by it
- * whose secondary folder was later removed (unless another project now directly owns that folder).
+ * Sessions belonging to a project group: those in its folders that no other project with the same
+ * folder has, and those started from it whose folder was later removed (unless another project now
+ * directly owns that folder).
  */
 export function projectGroupSummaries(
   byId: Record<string, SessionSummary>,
@@ -893,9 +892,9 @@ export function projectGroupSummaries(
   const ownership = allProjects ? getProjectOwnershipIndex(allProjects) : null
   if (folders.length === 1 && (!owned || owned.length === 0)) {
     const direct = index.byProject.get(primaryKey) ?? EMPTY_SUMMARIES
-    // A registered primary path owns every non-scratch session in it, so the cached list stands.
+    // The cached list stands while every session in the folder was started from its own project.
     const ownsPrimary = !ownership || ownership.byPrimary.has(primaryKey)
-    if (ownsPrimary && !direct.some((s) => s.scratch)) return direct
+    if (ownsPrimary && !direct.some((s) => s.scratch || s.projectOwner)) return direct
   }
   const seen = new Set<string>()
   const out: SessionSummary[] = []
@@ -2857,8 +2856,10 @@ export function projectSessionTree(
 ): SessionNode[] {
   const index = indexOf(byId)
   const folders = projectFolders(project)
-  const owned = index.byOwner.get(normalizeProjectPathKey(project.path))
-  if (folders.length === 1 && (!owned || owned.length === 0)) {
+  const primaryKey = normalizeProjectPathKey(project.path)
+  const owned = index.byOwner.get(primaryKey)
+  const guests = index.byProject.get(primaryKey)?.some((s) => s.projectOwner)
+  if (folders.length === 1 && (!owned || owned.length === 0) && !guests) {
     return sessionTree(byId, project.path, null, shownBotIds)
   }
   const candidates = projectGroupSummaries(byId, project, null, allProjects)
@@ -2887,10 +2888,7 @@ export function groupSessionTree(
 ): SessionNode[] {
   if (
     project &&
-    (projectFolders(project).length !== 1 ||
-      summaries.some(
-        (s) => s.projectOwner !== undefined && sameProjectPath(s.projectOwner, project.path),
-      ))
+    (projectFolders(project).length !== 1 || summaries.some((s) => s.projectOwner !== undefined))
   ) {
     return projectSessionTree(
       Object.fromEntries(summaries.map((s) => [s.id, s])),
