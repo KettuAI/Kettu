@@ -17,10 +17,83 @@ import {
   mapRefs,
   type PositionedEntry,
   type StoredBlob,
+  type ThreadHead,
 } from '../threads/model'
 
+/** True while a session is mid-handoff waiting for its new agent's first native session. */
+export function hasPendingTakeoverThread(record: SessionRecord): boolean {
+  return record.acpSessionId === '' && record.carry !== undefined
+}
+
 export function hasReadableStoredThread(record: SessionRecord): boolean {
-  return Boolean(record.acpSessionId) || record.importInfo?.tier === 'replica'
+  return (
+    Boolean(record.acpSessionId) ||
+    hasPendingTakeoverThread(record) ||
+    record.importInfo?.tier === 'replica'
+  )
+}
+
+export function canCheckpointStoredThread(record: SessionRecord): boolean {
+  return Boolean(record.acpSessionId) || hasPendingTakeoverThread(record)
+}
+
+/**
+ * Whether a stored thread head belongs to `record`'s current conversation: exact match normally,
+ * and while `record.carry` is pending also an already-parked empty head or one of the session's
+ * `earlier` agents from before the first post-handoff checkpoint.
+ */
+export function isStoredHeadCurrent(record: SessionRecord, head: ThreadHead): boolean {
+  if (head.agentId === record.agentId && head.acpSessionId === record.acpSessionId) return true
+  if (record.carry === undefined) return false
+  if (head.acpSessionId === '') return true
+  return (
+    record.earlier?.some(
+      (item) =>
+        item.agentId === head.agentId &&
+        (item.acpSessionId === head.acpSessionId || item.acpSessionId === ''),
+    ) ?? false
+  )
+}
+
+/** Whether memory holds every entry of the thread, as replacing the stored one needs. */
+export function holdsWholeLiveThread(live: {
+  unloadedStored?: boolean
+  thread: Pick<ThreadState, 'order'>
+  positions: ReadonlyMap<string, number>
+}): boolean {
+  if (live.unloadedStored) return false
+  const { order } = live.thread
+  return live.positions.size === order.length && order.every((id) => live.positions.has(id))
+}
+
+/** The lowest position from which memory holds every entry of the thread. */
+export function heldFromPosition(live: {
+  thread: Pick<ThreadState, 'byId'>
+  positions: ReadonlyMap<string, number>
+}): number {
+  let from = 0
+  for (const [id, pos] of live.positions) {
+    if (!(id in live.thread.byId)) from = Math.max(from, pos + 1)
+  }
+  return from
+}
+
+/** Marks the next checkpoint to drop and rewrite stored entries from `pos` onward. */
+export function markRewriteFrom(
+  live: {
+    thread: Pick<ThreadState, 'byId'>
+    positions: ReadonlyMap<string, number>
+    cutAt: number | null
+    dirty: Set<string>
+  },
+  pos: number,
+): void {
+  const from = Math.max(pos, heldFromPosition(live))
+  const cut = Math.min(live.cutAt ?? from, from)
+  live.cutAt = cut
+  for (const [id, at] of live.positions) {
+    if (at >= cut && id in live.thread.byId) live.dirty.add(id)
+  }
 }
 
 /** Strips legacy `<kettu-bot-context>` preambles from user entries, keeping the input array when unchanged. */

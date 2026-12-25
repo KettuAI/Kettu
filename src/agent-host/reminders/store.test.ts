@@ -243,3 +243,23 @@ it('refuses a new reminder where another was set meanwhile, and not where one ca
   const moved = { sessionId: 's2', at: now + HOUR, expected: { at: now + 2 * HOUR, wall } }
   expect(store.set(moved)).toMatchObject({ at: now + HOUR })
 })
+
+it('reports whether a session has an open (pending or due) reminder', async () => {
+  const { store } = await run()
+  store.start()
+  expect(store.hasOpenFor('s1')).toBe(false)
+
+  const { id } = store.set({ sessionId: 's1', at: START + HOUR })
+  expect(store.hasOpenFor('s1')).toBe(true)
+
+  await later(store, HOUR)
+  expect(store.hasOpenFor('s1')).toBe(true)
+
+  store.complete('s1', id, 'done')
+  expect(store.hasOpenFor('s1')).toBe(false)
+
+  store.set({ sessionId: 's2', at: now + HOUR })
+  expect(store.hasOpenFor('s2')).toBe(true)
+  store.cancel('s2')
+  expect(store.hasOpenFor('s2')).toBe(false)
+})
