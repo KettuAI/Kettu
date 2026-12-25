@@ -187,6 +187,12 @@ export class UnsubmittedInputTracker {
   finishTtyModeProbe(probeKey: number, rawInput: boolean): void {
     if (!this.busyActive || this.busyProgramSeq !== probeKey) return
     this.busyProbeInFlight = false
+    this.recordTtyMode(probeKey, rawInput)
+  }
+
+  /** Records a verified `icanon` reading (e.g. from `checkPassword`) for the active foreground program. */
+  recordTtyMode(probeKey: number, rawInput: boolean): void {
+    if (!this.busyActive || this.busyProgramSeq !== probeKey) return
     this.busyRawMode = rawInput ? 'raw' : 'canonical'
     if (this.busyInputState === 'pending') {
       this.busyInputState = rawInput ? 'consumed' : 'typeahead'
@@ -435,6 +441,32 @@ export function setTerminalBusy(terminal: LineInputHost, busy: boolean): void {
   else terminal.lineInput.noteIdle()
 }
 
+function isSameNonShellForeground<P extends { readonly process: string }>(
+  terminal: Pick<LineInputHost, 'shell' | 'shellProcess'>,
+  pty: P,
+  program: string,
+): boolean {
+  const fg = foregroundName(pty)
+  return Boolean(fg && fg === program && fg !== terminal.shell.name && fg !== terminal.shellProcess)
+}
+
+/**
+ * Reuses a `ttyModes` reading already taken by `checkPassword` so programs like `less -X`
+ * (which emit a prompt line and go quiet before the user presses a single `q`) do not need a
+ * second `stty` call and stay known as non-canonical even when `q` exits immediately.
+ */
+export function recordCheckedTtyMode<P extends { readonly process: string }>(
+  terminal: LineInputHost & { pty: P | null },
+  pty: P,
+  program: string | null,
+  probeKey: number,
+  modes: TtyModes | null,
+): void {
+  if (!modes || !program || terminal.pty !== pty || terminal.info.exitCode !== null) return
+  if (!isSameNonShellForeground(terminal, pty, program)) return
+  terminal.lineInput.recordTtyMode(probeKey, !modes.icanon)
+}
+
 /**
  * Probes `ttyModes` once for the active foreground program to distinguish raw/non-canonical
  * interactive programs (e.g. `less -X`, interactive pickers) from canonical programs (`sleep`),
@@ -459,20 +491,20 @@ export function probeBusyTtyMode<P extends { readonly process: string }>(
   }
   const probeKey = terminal.lineInput.beginTtyModeProbe()
   if (probeKey === null) return Promise.resolve()
-  const isSameNonShell = (): boolean => {
-    const fg = foregroundName(pty)
-    return Boolean(
-      fg && fg === program && fg !== terminal.shell.name && fg !== terminal.shellProcess,
-    )
-  }
-  if (!env.ttyModes || !isSameNonShell()) {
+  if (!env.ttyModes || !isSameNonShellForeground(terminal, pty, program)) {
     terminal.lineInput.finishTtyModeProbe(probeKey, false)
     return Promise.resolve()
   }
   const readModes = env.ttyModes
   const promise = (async () => {
     const modes = await readModes(pty).catch(() => null)
-    if (terminal.pty !== pty || terminal.info.exitCode !== null || !isSameNonShell()) return
+    if (
+      terminal.pty !== pty ||
+      terminal.info.exitCode !== null ||
+      !isSameNonShellForeground(terminal, pty, program)
+    ) {
+      return
+    }
     terminal.lineInput.finishTtyModeProbe(probeKey, modes !== null && !modes.icanon)
   })().finally(() => {
     if (terminal.ttyModeProbe?.promise === promise) terminal.ttyModeProbe = null

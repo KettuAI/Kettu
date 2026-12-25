@@ -239,5 +239,23 @@ describe('UnsubmittedInputTracker', () => {
     switched.finishTtyModeProbe(sleepKey, false)
     switched.noteIdle()
     expect(switched.hasUnsubmitted).toBe(true)
+
+    // 5. External ttyModes cache (`recordTtyMode`) avoids a probe on a subsequent single key.
+    const cachedRaw = new UnsubmittedInputTracker()
+    cachedRaw.noteBusy('less')
+    cachedRaw.recordTtyMode(cachedRaw.currentProbeKey, true)
+    cachedRaw.recordInput('q', { busy: true })
+    expect(cachedRaw.needsTtyModeProbe).toBe(false)
+    cachedRaw.noteIdle()
+    expect(cachedRaw.hasUnsubmitted).toBe(false)
+
+    // Stale external ttyModes reading after exit is ignored.
+    const staleCached = new UnsubmittedInputTracker()
+    staleCached.noteBusy('less')
+    const key = staleCached.currentProbeKey
+    staleCached.noteIdle()
+    staleCached.recordInput('rm -rf ')
+    staleCached.recordTtyMode(key, true)
+    expect(staleCached.hasUnsubmitted).toBe(true)
   })
 })
