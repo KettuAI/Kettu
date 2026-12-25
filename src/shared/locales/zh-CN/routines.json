@@ -211,6 +211,9 @@
     "countedFrom": "起算时间",
     "date": "日期",
     "time": "时间",
+    "pickTime": "选择时间",
+    "hours": "时",
+    "minutes": "分",
     "days": "星期",
     "on": "日期",
     "expression": "Cron 表达式",
@@ -230,6 +233,7 @@
     },
     "problem": {
       "format": "{{field}}：{{detail}}",
+      "timeFormat": "{{field}}：请输入 24 小时制时间，例如 8:00、08:00 或 0800。",
       "range": "{{field}}：{{detail}} 超出 {{min}} 到 {{max}}。",
       "past": "{{field}}：选择一个将来的时间。",
       "never": "{{field}}：未来五年内不会运行。",
