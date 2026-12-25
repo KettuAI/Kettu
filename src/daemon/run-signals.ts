@@ -4,6 +4,9 @@ import type { Logger } from '../main/log'
 
 export const SHUTDOWN_SIGNALS: readonly NodeJS.Signals[] = ['SIGTERM', 'SIGINT', 'SIGHUP']
 
+/** Window after the first shutdown signal during which duplicate signals do not force exit. */
+export const FORCE_EXIT_DEBOUNCE_MS = 1_000
+
 /** Non-zero conventional exit code for a forced signal termination (128 + signal number). */
 export function signalExitCode(signal: NodeJS.Signals): number {
   switch (signal) {
@@ -173,6 +176,10 @@ export interface SignalTarget {
 
 export interface RunWithShutdownSignalsOptions<D extends { stop(): Promise<void> }> {
   signals?: SignalTarget
+  /** Clock function for deterministic debounce tests. */
+  now?: () => number
+  /** Window after the first signal in which duplicate signals are ignored (default 1 s). */
+  forceExitDebounceMs?: number
   /** Starts the daemon; receives an AbortSignal that fires if a shutdown signal arrives early. */
   start(signal: AbortSignal): Promise<D>
   /** Runs once startup finishes cleanly without an early shutdown signal. */
@@ -196,8 +203,11 @@ export async function runWithShutdownSignals<D extends { stop(): Promise<void> }
   options: RunWithShutdownSignalsOptions<D>,
 ): Promise<number> {
   const target = options.signals ?? process
+  const now = options.now ?? Date.now
+  const debounceMs = options.forceExitDebounceMs ?? FORCE_EXIT_DEBOUNCE_MS
   const abortController = new AbortController()
   let firstSignal: NodeJS.Signals | null = null
+  let firstSignalAt = 0
   let forcedCode: number | null = null
   let notifyFirstSignal: ((signal: NodeJS.Signals) => void) | null = null
   let resolveForced: ((code: number) => void) | null = null
@@ -209,6 +219,10 @@ export async function runWithShutdownSignals<D extends { stop(): Promise<void> }
   const handleSignal = (signal: NodeJS.Signals): void => {
     if (firstSignal !== null) {
       if (forcedCode !== null) return
+      // Terminal teardown and wrapper scripts often deliver duplicate SIGHUP/SIGINT bursts;
+      // never force-exit on SIGHUP or on signals arriving within the debounce window.
+      if (signal === 'SIGHUP') return
+      if (now() - firstSignalAt < debounceMs) return
       const code = signalExitCode(signal)
       forcedCode = code
       options.onForceExit(signal, code)
@@ -216,6 +230,7 @@ export async function runWithShutdownSignals<D extends { stop(): Promise<void> }
       return
     }
     firstSignal = signal
+    firstSignalAt = now()
     abortController.abort(new StartupInterruptedError(signal))
     notifyFirstSignal?.(signal)
   }

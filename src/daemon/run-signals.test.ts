@@ -5,6 +5,7 @@ import { EventEmitter } from 'node:events'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import {
   boundShutdownStep,
+  FORCE_EXIT_DEBOUNCE_MS,
   runWithShutdownSignals,
   SHUTDOWN_SIGNALS,
   signalExitCode,
@@ -121,13 +122,15 @@ describe('runWithShutdownSignals', () => {
     expect(stoppedReasons).toEqual(['received SIGINT'])
   })
 
-  it('forces immediate non-zero exit when a second signal arrives during a wedged stop()', async () => {
+  it('forces immediate non-zero exit only when SIGINT/SIGTERM arrives at least 1s after the first signal', async () => {
     const emitter = new EventEmitter()
+    let clock = 10_000
     let stopEntered = false
     const forced: Array<{ signal: NodeJS.Signals; code: number }> = []
 
     const runPromise = runWithShutdownSignals({
       signals: emitter,
+      now: () => clock,
       start: async () => ({
         stop: () => {
           stopEntered = true
@@ -145,6 +148,18 @@ describe('runWithShutdownSignals', () => {
     await vi.waitFor(() => expect(stopEntered).toBe(true))
     expect(forced).toEqual([])
 
+    // Signals within the 1s debounce window must not force-exit.
+    clock += FORCE_EXIT_DEBOUNCE_MS - 1
+    emitter.emit('SIGINT')
+    emitter.emit('SIGTERM')
+    expect(forced).toEqual([])
+
+    // SIGHUP never forces exit even well after the debounce window.
+    clock += 5_000
+    emitter.emit('SIGHUP')
+    expect(forced).toEqual([])
+
+    // A deliberate second SIGINT after 1s forces immediate non-zero exit.
     emitter.emit('SIGINT')
     const code = await runPromise
     expect(code).toBe(130)
@@ -154,12 +169,54 @@ describe('runWithShutdownSignals', () => {
     }
   })
 
-  it('forces immediate non-zero exit when a second signal arrives while startup rollback is stuck', async () => {
+  it('ignores near-simultaneous duplicate signals and repeated SIGHUP so graceful stop finishes', async () => {
     const emitter = new EventEmitter()
+    let clock = 50_000
+    let finishStop!: () => void
+    const forced: Array<{ signal: NodeJS.Signals; code: number }> = []
+    const stoppedReasons: string[] = []
+
+    const runPromise = runWithShutdownSignals({
+      signals: emitter,
+      now: () => clock,
+      start: async () => ({
+        stop: () =>
+          new Promise<void>((resolve) => {
+            finishStop = resolve
+          }),
+      }),
+      onStopped: (reason) => stoppedReasons.push(reason),
+      onStartError: () => 1,
+      onStopError: () => {},
+      onForceExit: (signal, code) => forced.push({ signal, code }),
+    })
+
+    await new Promise((resolve) => setTimeout(resolve, 10))
+    emitter.emit('SIGHUP')
+    await vi.waitFor(() => expect(finishStop).toBeDefined())
+
+    // Duplicate SIGHUP immediately and 10s later, plus SIGINT within 1s, all stay graceful.
+    clock += 50
+    emitter.emit('SIGHUP')
+    emitter.emit('SIGINT')
+    clock += 10_000
+    emitter.emit('SIGHUP')
+    expect(forced).toEqual([])
+
+    finishStop()
+    expect(await runPromise).toBe(0)
+    expect(forced).toEqual([])
+    expect(stoppedReasons).toEqual(['received SIGHUP'])
+  })
+
+  it('forces immediate non-zero exit when a second SIGTERM arrives after 1s while startup rollback is stuck', async () => {
+    const emitter = new EventEmitter()
+    let clock = 20_000
     const forced: Array<{ signal: NodeJS.Signals; code: number }> = []
 
     const runPromise = runWithShutdownSignals({
       signals: emitter,
+      now: () => clock,
       start: () => new Promise<{ stop(): Promise<void> }>(() => {}),
       onStartError: () => 1,
       onStopError: () => {},
@@ -170,6 +227,11 @@ describe('runWithShutdownSignals', () => {
     emitter.emit('SIGTERM')
     expect(forced).toEqual([])
 
+    clock += 500
+    emitter.emit('SIGTERM')
+    expect(forced).toEqual([])
+
+    clock += 500
     emitter.emit('SIGTERM')
     expect(await runPromise).toBe(143)
     expect(forced).toEqual([{ signal: 'SIGTERM', code: 143 }])

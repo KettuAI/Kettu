@@ -1,4 +1,4 @@
-import { mkdir, mkdtemp, readdir, readFile, rm, stat, writeFile } from 'node:fs/promises'
+import { chmod, mkdir, mkdtemp, readdir, readFile, rm, stat, writeFile } from 'node:fs/promises'
 import net from 'node:net'
 import os from 'node:os'
 import path from 'node:path'
@@ -1385,10 +1385,12 @@ Restart=always
 WantedBy=default.target
 `,
     )
+    await chmod(unit, 0o600)
 
     const installed = await installService(deps, COMMAND, path.join(root, 'data'))
     expect(installed.warning).toBeNull()
     expect(installed.backupFile ?? null).toBeNull()
+    expect((await stat(unit)).mode & 0o777).toBe(0o600)
 
     const firstRewrite = await readFile(unit, 'utf8')
     expect(firstRewrite).toContain('KETTU_DAEMON_SERVICE=1')
@@ -1537,10 +1539,12 @@ WantedBy=default.target
         logPath(dataPath),
       ),
     )
+    await chmod(plist, 0o600)
 
     const installed = await installService(deps, COMMAND, dataPath)
     expect(installed.warning).toBeNull()
     expect(installed.backupFile ?? null).toBeNull()
+    expect((await stat(plist)).mode & 0o777).toBe(0o600)
     expect(installed.unforwardedEnv).toEqual(['HTTPS_PROXY', 'KETTU_PUSH_URL'])
     const noticeText = (installed.notices ?? []).join('\n')
     expect(noticeText).toContain('HTTPS_PROXY')
@@ -1604,8 +1608,10 @@ WantedBy=default.target
       '<plist version="1.0"><dict><key>EnvironmentVariables</key><integer>1</integer></dict></plist>'
     await mkdir(failDir, { recursive: true })
     await writeFile(failPlist, badXml)
+    await chmod(failPlist, 0o600)
     await expect(installService(failDeps, COMMAND, dataPath)).rejects.toBeInstanceOf(ServiceError)
     expect(await readFile(failPlist, 'utf8')).toBe(badXml)
+    expect((await stat(failPlist)).mode & 0o777).toBe(0o600)
     expect(await readdir(failDir)).toEqual([`${LAUNCH_AGENT_LABEL}.plist`])
   })
 })

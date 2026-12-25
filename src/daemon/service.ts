@@ -4,7 +4,7 @@
 
 import { execFile } from 'node:child_process'
 import { randomBytes } from 'node:crypto'
-import { lstat, mkdir, readFile, rename, rm, stat, writeFile } from 'node:fs/promises'
+import { chmod, lstat, mkdir, readFile, rename, rm, stat, writeFile } from 'node:fs/promises'
 import path from 'node:path'
 import { ensurePrivateFolder } from '@shared/log/make-folder'
 import { DATA_ENV, logPath } from './paths'
@@ -303,6 +303,15 @@ async function readOptionalBuffer(file: string): Promise<Buffer | null> {
   }
 }
 
+async function readOptionalFileMode(file: string): Promise<number | null> {
+  try {
+    return (await stat(file)).mode & 0o777
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return null
+    throw error
+  }
+}
+
 function stagedTempPath(file: string): string {
   return path.join(
     path.dirname(file),
@@ -310,10 +319,15 @@ function stagedTempPath(file: string): string {
   )
 }
 
-async function writeFileAtomic(file: string, content: string | Buffer): Promise<void> {
+async function writeFileAtomic(
+  file: string,
+  content: string | Buffer,
+  mode = 0o644,
+): Promise<void> {
   const tmp = stagedTempPath(file)
   try {
-    await writeFile(tmp, content, { mode: 0o644 })
+    await writeFile(tmp, content, { mode })
+    await chmod(tmp, mode)
     await rename(tmp, file)
   } catch (error) {
     await rm(tmp, { force: true }).catch(() => {})
@@ -919,6 +933,8 @@ export async function installService(
     await mkdir(path.dirname(file), { recursive: true })
     const target = `${domain}/${LAUNCH_AGENT_LABEL}`
     const previousPlist = await readOptionalBuffer(file)
+    const previousMode = previousPlist !== null ? await readOptionalFileMode(file) : null
+    const targetMode = previousMode ?? 0o644
     const parsedPrevious =
       previousPlist !== null ? parseLaunchAgentPlistEnvironment(previousPlist) : null
     const effectiveCommand = parsedPrevious?.ok
@@ -938,7 +954,8 @@ export async function installService(
     let bootstrapAttempted = false
     try {
       if (!plistUnchanged) {
-        await writeFile(stagedFile, nextPlist, { mode: 0o644 })
+        await writeFile(stagedFile, nextPlist, { mode: targetMode })
+        await chmod(stagedFile, targetMode)
         stagedWritten = true
       }
       const lintTarget = plistUnchanged ? file : stagedFile
@@ -994,7 +1011,7 @@ export async function installService(
           if (previousPlist === null) {
             await rm(file, { force: true })
           } else {
-            await writeFileAtomic(file, previousPlist)
+            await writeFileAtomic(file, previousPlist, targetMode)
           }
         }
         if (backupFile) {

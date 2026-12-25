@@ -2,6 +2,7 @@
 // 负责并发 RPC 复用、connecting 阶段请求暂存排队、主机事件转发、断线清理与优雅关闭。
 
 import type { Server } from 'node:net'
+import { REMOTE_HOST_CALL_TIMEOUT_MS } from '@shared/host-sessions'
 import type { PortChannel } from '@shared/port-channel'
 import type { PortError } from '@shared/port-rpc'
 import { DEVICE_ID } from '@shared/remote/device'
@@ -17,11 +18,8 @@ export const DAEMON_HANDSHAKE_MS = 10_000
 /** Maximum number of concurrent unhandshaked connections accepted by the host pool. */
 export const MAX_PENDING_HANDSHAKES = 64
 
-/**
- * Fallback ceiling for in-flight RPCs to a connected host; exceeds the 2 min dispatch timeout
- * plus 10 min late-adoption window so legitimate slow bridge calls are never cut short.
- */
-export const DAEMON_CALL_TIMEOUT_MS = 15 * 60_000
+/** Fallback ceiling for in-flight RPCs to a connected host (shared with desktop HostSessions). */
+export const DAEMON_CALL_TIMEOUT_MS = REMOTE_HOST_CALL_TIMEOUT_MS
 
 /** 单台远端主机最多暂存的等待中请求数量，超出则直接返回离线错误。 */
 const MAX_HELD = 500
