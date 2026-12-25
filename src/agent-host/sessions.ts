@@ -928,6 +928,7 @@ import {
   holdsWholeLiveThread,
   isStoredHeadCurrent,
   markRewriteFrom,
+  trackTruncate,
   sanitizeEntries,
   sanitizePositioned,
   storedSide,
@@ -4407,14 +4408,13 @@ export class SessionManager {
     ) {
       live.record.hasMessages = true
     }
-    if (
-      live.turn &&
-      !live.replaying &&
-      !live.turn.hadOutput &&
-      isTurnOutputPatch(live.thread, normalized)
-    ) {
-      live.turn.hadOutput = true
-      this.idleReports.noteTurnOutput(live.turn, normalized)
+    if (live.turn && !live.replaying) {
+      if (normalized.op === 'entry.add' && normalized.entry.id === live.turn.entryId) {
+        live.turn.hadOutput = false
+      } else if (!live.turn.hadOutput && isTurnOutputPatch(live.thread, normalized)) {
+        live.turn.hadOutput = true
+        this.idleReports.noteTurnOutput(live.turn, normalized)
+      }
     }
     this.track(live, normalized)
     if (!live.replaying && this.deps.onThreadEntry) {
@@ -9908,17 +9908,9 @@ export class SessionManager {
         live.windowFrom = 0
         live.lateLoads.clear()
         break
-      case 'thread.truncate': {
-        // The cut entries keep their positions in `setAside`; the next ones are numbered after them.
-        // Those the window left in the store before the cut keep theirs.
-        const at = live.positions.get(patch.id) ?? 0
-        for (const [id, pos] of [...live.positions]) {
-          if (pos < at || id in live.thread.byId) continue
-          live.positions.delete(id)
-          live.dirty.delete(id)
-        }
+      case 'thread.truncate':
+        trackTruncate(live, patch.id)
         break
-      }
     }
   }
 
@@ -12959,7 +12951,7 @@ export class SessionManager {
       !live.replaying &&
       live.turn !== null &&
       !live.turn.ended &&
-      (hasTurnStreamActivity(live.thread, patches, output.effects) ||
+      (hasTurnStreamActivity(live.thread, patches, output.effects, live.turn.entryId) ||
         (hadUsagePatch && usageProgressed(usageBefore, live.thread.session.usage)))
     if (hadStreamOrUsageActivity && live.turn) {
       this.noteTurnStreamActivity(live.turn)
@@ -13105,6 +13097,7 @@ export class SessionManager {
               effect.kind !== 'tasks' &&
               effect.kind !== 'interruptibleWait',
           ),
+          live.turn.entryId,
         ) ||
         (hadUsagePatch && usageProgressed(usageBefore, live.thread.session.usage))
       const hasWorkStateEffect = output.effects.some(

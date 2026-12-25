@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import { artifactRef } from './artifacts'
-import { safeName } from './file-name'
+import { isWindowsReservedName, safeName } from './file-name'
 
 const HOST_A = 'a'.repeat(32)
 const HOST_B = 'b'.repeat(32)
@@ -46,6 +46,9 @@ describe('safeName', () => {
     expect(safeName('', '')).toBe('file')
     expect(safeName('CON', 'PRN')).toBe('file')
     expect(safeName('AUX .txt', 'NUL.md')).toBe('file')
+    expect(safeName('COM\u00b9.txt', 'LPT\u00b3')).toBe('file')
+    expect(safeName('CONIN$', 'CONOUT$.html')).toBe('file')
+    expect(safeName('con .html', 'fallback')).toBe('fallback')
     expect(safeName('', `${'x'.repeat(110)}:tail`)).toBe('x'.repeat(100))
   })
 
@@ -54,5 +57,46 @@ describe('safeName', () => {
     expect(safeName('null', 'fallback')).toBe('null')
     expect(safeName('Con artist', 'fallback')).toBe('Con artist')
     expect(safeName('Auxiliaries', 'fallback')).toBe('Auxiliaries')
+  })
+
+  it('matches Windows reserved device names including superscripts, console devices, and trailing spaces', () => {
+    for (const reserved of [
+      'CON',
+      'con.html',
+      'nul.txt',
+      'PRN',
+      'aux .txt',
+      'con .html',
+      'CON ',
+      'COM1',
+      'lpt9',
+      'COM\u00b9',
+      'COM\u00b2.txt',
+      'COM\u00b3 .html',
+      'LPT\u00b9',
+      'LPT\u00b2.dat',
+      'LPT\u00b3 ',
+      'CONIN$',
+      'conin$.txt',
+      'CONOUT$',
+      'CONOUT$ .log',
+      'CONOUT$ ',
+    ]) {
+      expect(isWindowsReservedName(reserved), reserved).toBe(true)
+    }
+    for (const allowed of [
+      'console',
+      'null.txt',
+      'Con artist',
+      'Con artist.txt',
+      'Auxiliaries',
+      'COM0',
+      'COM10',
+      'LPT0',
+      'CONIN',
+      'CONIN$extra',
+    ]) {
+      expect(isWindowsReservedName(allowed), allowed).toBe(false)
+    }
   })
 })
