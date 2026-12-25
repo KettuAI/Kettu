@@ -27,7 +27,7 @@ export function sendFromCard(
       if (shown !== null) rememberCard(key, { sent: shown })
     },
   }).catch((error: unknown) => {
-    if (shown !== null) rememberCard(key, { sent: undefined })
+    rememberCard(key, { saving: undefined, ...(shown !== null ? { sent: undefined } : {}) })
     toast(sendErrorMessage(error), undefined, { tone: 'warning' })
   })
 }

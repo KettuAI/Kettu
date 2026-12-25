@@ -20,6 +20,10 @@ const GenUiShellFrame = lazyPart(() =>
 
 /** A card that draws nothing for this long is shown as its table. */
 const DRAWS_WITHIN_MS = 3_000
+// Why it did not draw, for the agent that wrote it.
+const NOTHING = `It drew nothing within ${DRAWS_WITHIN_MS / 1000} seconds.`
+const STOPPED = 'It hung, went to another address or kept taking the keyboard.'
+const NO_FRAME = 'Its frame could not be opened here.'
 
 const TOKENS = [
   ...THEME_COLOR_TOKENS,
@@ -37,7 +41,7 @@ function readTheme(scale: number): CardTheme {
 }
 
 /** The document's address in the app, whose frames are never written from the window itself. */
-function useAppFrame(html: string, onFail: () => void): string | null {
+function useAppFrame(html: string, onFail: (reason: string) => void): string | null {
   const [opened, setOpened] = useState<{ html: string; url: string } | null>(null)
   const failed = useRef(onFail)
   useEffect(() => {
@@ -56,7 +60,7 @@ function useAppFrame(html: string, onFail: () => void): string | null {
         setOpened({ html, url: address })
       },
       () => {
-        if (!gone) failed.current()
+        if (!gone) failed.current(NO_FRAME)
       },
     )
     return () => {
@@ -76,8 +80,8 @@ export interface CardFrameProps {
   /** The height it had when it was last on screen, so that nothing moves when it comes back. */
   height?: number
   onHeight?: (height: number) => void
-  /** It cannot draw this table; its place is for the table itself. */
-  onFail: () => void
+  /** It cannot draw this table, for a reason its author reads; its place is for the table itself. */
+  onFail: (reason: string) => void
   onSend?: (text: string) => void
   onKeep?: (value: unknown) => void
 }
@@ -127,7 +131,7 @@ export const CardFrame = memo(function CardFrame({
           setHeight(said.height)
           return on.current.onHeight?.(said.height)
         case 'failed':
-          return on.current.onFail()
+          return on.current.onFail(said.message)
         case 'keep':
           return on.current.onKeep?.(said.value)
         case 'send': {
@@ -157,14 +161,14 @@ export const CardFrame = memo(function CardFrame({
   const { done } = data
   useEffect(() => {
     if (drawn || !done) return
-    const timer = setTimeout(() => on.current.onFail(), DRAWS_WITHIN_MS)
+    const timer = setTimeout(() => on.current.onFail(NOTHING), DRAWS_WITHIN_MS)
     return () => clearTimeout(timer)
   }, [drawn, done])
 
   // A server or browser without the sandbox's own document cannot run a card.
   const shell = !inApp && window.kettu?.frameShell === true
   useEffect(() => {
-    if (!inApp && !shell) on.current.onFail()
+    if (!inApp && !shell) on.current.onFail(NO_FRAME)
   }, [inApp, shell])
 
   const tall = height ?? before ?? null
@@ -195,7 +199,7 @@ export const CardFrame = memo(function CardFrame({
           height={tall ?? 120}
           frameRef={frame}
           onLoad={nothing}
-          onStop={onFail}
+          onStop={() => onFail(STOPPED)}
         />
       )}
     </div>

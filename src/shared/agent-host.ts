@@ -6072,6 +6072,7 @@ export type HostEvent =
   | PluginFrameToldEvent
   | PluginViewChangedEvent // a plugin has new data for its views; a window showing one reads it again
   | { type: 'memory.changed' } // Kettu's memory or its switch changed; a page showing it reads again
+  | { type: 'cards.changed' } // The cards for replies changed; a view of them reads them again
   // A server's sign-in changed; `loginId` and `error` close a Connect the window started.
   | {
       type: 'market.connectionChanged'

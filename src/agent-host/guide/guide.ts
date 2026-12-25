@@ -650,7 +650,7 @@ const GUIDE_TOPIC_DESC: ReadonlyArray<readonly [GuideTopic, string]> = [
   ['routines', 'routines (scheduled prompts)'],
   ['mcp', 'mcp (MCP servers)'],
   ['bots', 'bots (long-lived coordinators)'],
-  ['genui', 'genui (inline UI)'],
+  ['genui', 'genui (inline UI, cards of your own)'],
   ['ssh', 'ssh (managed SSH servers)'],
 ]
 

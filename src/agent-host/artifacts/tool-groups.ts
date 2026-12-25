@@ -20,6 +20,7 @@ import { SUGGEST_TOOLS } from '../next-message'
 import { PLAN_TOOLS } from '../plan-tool'
 import { REPORT_TOOLS } from '../report-tool'
 import { ROUTINE_TOOLS } from '../routines/tools'
+import { CARD_TOOLS } from '../reply-cards/tools'
 import { SESSION_TOOLS } from '../session-tools/schema'
 import { SETTINGS_TOOLS } from '../settings/tools'
 import { SSH_TOOLS } from '../ssh/tools'
@@ -38,6 +39,7 @@ const GROUPS: readonly (readonly [readonly Pick<Tool, 'name'>[], McpToolGroup])[
   [TOOLS, 'artifacts'],
   [DATA_TOOLS, 'artifacts'],
   [GENUI_TOOLS, 'genui'],
+  [CARD_TOOLS, 'genui'],
   [DECISION_TOOLS, 'sessions'],
   [INBOX_TOOLS, 'sessions'],
   [FILE_ACCESS_TOOLS, 'sessions'],

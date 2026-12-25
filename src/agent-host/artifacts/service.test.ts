@@ -169,6 +169,7 @@ describe('the servers a session attaches with', () => {
       // Decision cards always wait for the user's explicit choice in Kettu.
       'request_decision',
       // Non-blocking inbox messages never pause the turn or execute side effects.
+      'save_card',
       'post_inbox',
       // File access requests wait for the user's explicit choice in Kettu.
       'request_file_access',

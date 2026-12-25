@@ -326,3 +326,53 @@ today: 12-25
 | Everyone | 01-09 | 01-09 | | |
 \`\`\``,
 }
+
+/** What `/cards save` makes: a page that says nothing itself, for the tool that saves cards. */
+export const OWN_CARD = {
+  id: 'routes',
+  name: 'Route comparison',
+  description: 'Compares ways to do one thing by where on the way it happens',
+  use: 'compares options by where in a flow something happens',
+  columns: ['Option', 'Steps in order', 'Steps where it happens', 'Note'],
+  sample: `title: Where to limit requests
+| Option | Path | Limited at | Note |
+|---|---|---|---|
+| Gateway only | Client, Gateway, App, Database | Gateway | Stops floods early, but knows no plans |
+| App only | Client, Gateway, App, Database | App | Exact, but refusing costs work too |
+| Both (suggested) | Client, Gateway, App, Database | Gateway, App | Covers both, with two places to look |`,
+  page: `<style>
+  #ways { display: grid; grid-auto-flow: column; grid-auto-columns: minmax(0, 1fr); gap: 22px; }
+  #ways.narrow { grid-auto-flow: row; }
+  h5 { margin: 0 0 10px; font-size: 13px; }
+  .step { padding: 7px 10px; border: 1px solid var(--border-default); border-radius: 8px; text-align: center; }
+  .step.here { border-color: var(--text-primary); box-shadow: inset 0 0 0 1px var(--text-primary); font-weight: 600; }
+  .then { height: 14px; margin: 2px auto; border-left: 1px solid var(--border-strong); width: 0; }
+  p { margin: 10px 0 0; color: var(--text-secondary); font-size: 12px; }
+</style>
+<div id="ways"></div>
+<script>
+  const ways = document.getElementById('ways')
+  const el = (tag, className, text = '') => {
+    const node = document.createElement(tag)
+    node.className = className
+    node.textContent = text
+    return node
+  }
+  const parts = (text = '') => text.split(/[,\u3001\uff0c]/).map((one) => one.trim()).filter(Boolean)
+  kettu.card.on('data', (d) => {
+    ways.className = d.narrow ? 'narrow' : ''
+    ways.replaceChildren(...d.rows.map(([name, path, where, note = '']) => {
+      const way = el('section', '')
+      way.append(el('h5', '', name))
+      const here = new Set(parts(where))
+      parts(path).forEach((step, i) => {
+        if (i > 0) way.append(el('div', 'then'))
+        way.append(el('div', here.has(step) ? 'step here' : 'step', step))
+      })
+      way.append(el('p', '', note))
+      return way
+    }))
+  })
+</script>
+`,
+}

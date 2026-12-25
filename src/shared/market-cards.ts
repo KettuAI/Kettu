@@ -71,6 +71,8 @@ export interface InstalledCard extends Omit<CardManifest, 'format'> {
   installedAt: number
   /** Where one of the user's own is kept, to publish or change it. */
   folder?: string
+  /** The session whose agent wrote it, until the user keeps it: only that session draws it. */
+  waiting?: string
 }
 
 /** What a listing says of its card. */
