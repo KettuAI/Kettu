@@ -2000,12 +2000,13 @@ function ComputerSection({
   }
 
   const targetsFailed = targets.length === 0 && targetsQuery.error !== null
-  const homeLine = [
-    t('manage.homeHolds'),
-    ...(target?.online === false ? [t('manage.homeOffline')] : []),
-    ...(targetsFailed ? [t('manage.targetsLoadFailed')] : []),
-    ...(busyWork ? [t('manage.moveHomeBusy')] : []),
-  ].join(t('manage.sentenceSep'))
+  const homeLine = targetsFailed
+    ? t('manage.targetsLoadFailed')
+    : [
+        t('manage.homeHolds'),
+        ...(target?.online === false ? [t('manage.homeOffline')] : []),
+        ...(busyWork ? [t('manage.moveHomeBusy')] : []),
+      ].join(t('manage.sentenceSep'))
   const noMoveTitle =
     targetsQuery.loading && targets.length === 0 ? t('grants.loading') : t('manage.moveHomeNone')
 
