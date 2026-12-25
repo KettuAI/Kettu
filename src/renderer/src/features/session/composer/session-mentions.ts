@@ -643,6 +643,7 @@ export function useRegularMentionableSessions({
     const maps = { hostNames, hostPlatforms, offlineHosts, projects: projects ?? [] }
     const candidates: BotSessionMentionCandidate[] = []
     for (const summary of Object.values(byId)) {
+      if (summary.side) continue
       candidates.push(summaryToCandidate(summary, maps, byId, botsById))
     }
 

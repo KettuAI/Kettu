@@ -1,6 +1,7 @@
 import {
   useCallback,
   useEffect,
+  useMemo,
   useRef,
   useState,
   type CSSProperties,
@@ -18,6 +19,8 @@ import { useBotWorkReadOnly } from '@renderer/stores/bots'
 import { retrySession } from '@renderer/app/actions'
 import { onAppEvent } from '@renderer/app/events'
 import { SurfaceLight } from '@renderer/components/control/surface-light'
+import { lazyPart } from '@renderer/components/lazy-part'
+import { PartBoundary } from '@renderer/components/part-boundary'
 import { PausedTitle } from '@renderer/components/paused-title'
 import { useToastFloor } from '@renderer/components/ui/toast'
 import {
@@ -35,7 +38,9 @@ import { ClosePaneButton } from '@renderer/features/shell/header-tools'
 import { usePhoneWindow } from '@renderer/features/shell/narrow'
 import { SHEET_INSIDE_RADIUS } from '@renderer/features/shell/sheet'
 import { BarGroup, BarRoom, TopBar } from '@renderer/features/shell/top-bar'
-import { usePane } from '@renderer/features/split/pane-context'
+import { useSideChat } from '@renderer/features/side-window/side-context'
+import { useLoadedSides } from '@renderer/features/side-window/use-sides'
+import { PaneContext, usePane } from '@renderer/features/split/pane-context'
 import { StepSentBack } from '@renderer/features/tasks/step-crumb'
 import { ProjectConfigSkippedBanner } from './project-config-banner'
 import { RestartBanner } from './restart-banner'
@@ -55,6 +60,7 @@ import {
 } from '@renderer/stores/projects'
 import { hydrateSessionSummaryResult } from '@renderer/stores/archived-sessions'
 import { hostOfSession, sessionArchived, useSessionsStore } from '@renderer/stores/sessions'
+import { useSidesStore, useSideWindow } from '@renderer/stores/sides'
 import { useHostSshState } from '@renderer/stores/ssh-vault'
 import { prefersReducedMotion } from '@renderer/stores/settings'
 import { focusSession, reloadSession, useThreadsStore } from '@renderer/stores/threads'
@@ -121,6 +127,7 @@ export function SessionView({
   lockedBar,
   composer,
   embedded = false,
+  blank,
 }: {
   sessionId: string
   /** A top bar of the page that holds the session, such as a Bot's, in place of its own. */
@@ -135,6 +142,8 @@ export function SessionView({
   composer?: ReactNode
   /** Compact mode when embedded inside a secondary workbench pane (e.g. TaskInspector). */
   embedded?: boolean
+  /** What stands in for the thread before the first message, in a side chat's window. */
+  blank?: ReactNode
 }) {
   const { t } = useTranslation('session')
   const pane = usePane()
@@ -259,6 +268,7 @@ export function SessionView({
       lockedBar={lockedBar}
       composer={composer}
       embedded={embedded}
+      blank={blank}
     />
   )
 }
@@ -271,6 +281,7 @@ function SessionBody({
   lockedBar,
   composer,
   embedded,
+  blank,
 }: {
   summary: SessionSummary
   header?: ReactNode
@@ -279,6 +290,7 @@ function SessionBody({
   lockedBar?: ReactNode
   composer?: ReactNode
   embedded: boolean
+  blank?: ReactNode
 }) {
   const { t } = useTranslation(['session', 'common', 'control'])
   const sessionId = summary.id
@@ -411,10 +423,17 @@ function SessionBody({
   }
 
   const pane = usePane()
-  const focused = embedded ? false : (pane?.focused ?? true)
+  const inSide = useSideChat() !== null
+  // While the keyboard is in its side chat's window, the keys are for the side chat.
+  const besideIt = useSidesStore((s) => s.active !== null) && !inSide
+  const focused = (embedded && !inSide) || besideIt ? false : (pane?.focused ?? true)
+  const threadPane = useMemo(
+    () => (pane && besideIt ? { ...pane, focused: false } : pane),
+    [pane, besideIt],
+  )
   const sessionRootRef = useRef<HTMLDivElement>(null)
   const composerGutterRef = useRef<HTMLDivElement>(null)
-  useToastFloor('composer', composerGutterRef, focused)
+  useToastFloor('composer', composerGutterRef, focused && !inSide)
   usePermissionKeys(sessionId, focused, sessionRootRef)
   const waitingPause = useWaitingPause(sessionId, sessionRootRef)
   useEffect(
@@ -593,6 +612,8 @@ function SessionBody({
         <SignIn agentId={summary.agentId} hostId={hostId} panel={summary.id} onRetry={retry} />
       </ColumnScroller>
     )
+  } else if (blank && empty && status !== 'failed') {
+    body = blank
   } else if (status === 'starting' && empty) {
     body = (
       <ColumnScroller className="flex flex-col">
@@ -643,6 +664,9 @@ function SessionBody({
   const boardHost = !embedded && summary.origin !== 'subagent' && summary.origin !== 'bot_main'
   const floatingBoardOpen = useViewStore((s) => isFloatingBoardOpen(s, sessionId, phone))
   const showFloatingBoard = boardHost && floatingBoardOpen
+  // A page that holds the session, such as a Bot's, has no side chats yet.
+  const sides =
+    !embedded && header === undefined && !isSubagent && !isBotMain && !isBotWork && !archived
 
   return (
     <LinkSessionContext value={sessionId}>
@@ -660,143 +684,145 @@ function SessionBody({
         ) : embedded ? null : (
           <SessionHeader summary={summary} session={session} />
         )}
-        <FloatingBoardStage
-          panel={sessionId}
-          enabled={boardHost}
-          gutter={gutter}
-          composerGutterRef={composerGutterRef}
-        >
-          <div className="ks-session-stage__main flex min-h-0 min-w-0 flex-1 flex-col">
-            <ProjectPathContext value={folder}>
-              <WorkspaceFoldersContext value={workspaceFolders}>
-                <BotGrantedFoldersContext
-                  value={botGrantedFolders.length > 0 ? botGrantedFolders : null}
-                >
-                  {/* The drop zone covers the thread and leaves the composer in view. */}
-                  <div
-                    className="ks-session-stage__body relative flex min-h-0 flex-1 flex-col"
-                    data-thread-body={sessionId}
+        <PaneContext value={threadPane}>
+          <FloatingBoardStage
+            panel={sessionId}
+            enabled={boardHost}
+            gutter={gutter}
+            composerGutterRef={composerGutterRef}
+          >
+            <div className="ks-session-stage__main flex min-h-0 min-w-0 flex-1 flex-col">
+              <ProjectPathContext value={folder}>
+                <WorkspaceFoldersContext value={workspaceFolders}>
+                  <BotGrantedFoldersContext
+                    value={botGrantedFolders.length > 0 ? botGrantedFolders : null}
                   >
-                    {summary.task && <StepSentBack summary={summary} />}
-                    {!archived && !away && !sessionIsArchived && !archivedProject && (
-                      <ProjectConfigSkippedBanner
-                        sessionId={sessionId}
-                        skipped={session?.projectConfigSkipped}
+                    {/* The drop zone covers the thread and leaves the composer in view. */}
+                    <div
+                      className="ks-session-stage__body relative flex min-h-0 flex-1 flex-col"
+                      data-thread-body={sessionId}
+                    >
+                      {summary.task && <StepSentBack summary={summary} />}
+                      {!archived && !away && !sessionIsArchived && !archivedProject && (
+                        <ProjectConfigSkippedBanner
+                          sessionId={sessionId}
+                          skipped={session?.projectConfigSkipped}
+                        />
+                      )}
+                      {!archived && !away && !sessionIsArchived && !archivedProject && (
+                        <RestartBanner summary={summary} session={session} />
+                      )}
+                      {body}
+                      <DropOverlay
+                        shown={drop.over}
+                        starting={status === 'starting'}
+                        agentName={name}
                       />
-                    )}
-                    {!archived && !away && !sessionIsArchived && !archivedProject && (
-                      <RestartBanner summary={summary} session={session} />
-                    )}
-                    {body}
-                    <DropOverlay
-                      shown={drop.over}
-                      starting={status === 'starting'}
-                      agentName={name}
-                    />
-                  </div>
-                </BotGrantedFoldersContext>
-              </WorkspaceFoldersContext>
-            </ProjectPathContext>
-            {/* Leaves the width the column's scrollbar and floating rail take, so the composer centres on the thread. */}
-            <div
-              ref={composerGutterRef}
-              className="ks-composer-gutter flex max-h-full min-h-0 shrink flex-col"
-              style={{ '--kb-gutter': `${gutter}px` } as CSSProperties}
-            >
+                    </div>
+                  </BotGrantedFoldersContext>
+                </WorkspaceFoldersContext>
+              </ProjectPathContext>
+              {/* Leaves the width the column's scrollbar and floating rail take, so the composer centres on the thread. */}
               <div
-                className={
-                  embedded
-                    ? 'ks-composer-gutter__inner flex min-h-0 flex-col px-3 pb-3'
-                    : 'ks-composer-gutter__inner flex min-h-0 flex-col px-8 pb-6'
-                }
+                ref={composerGutterRef}
+                className="ks-composer-gutter flex max-h-full min-h-0 shrink flex-col"
+                style={{ '--kb-gutter': `${gutter}px` } as CSSProperties}
               >
                 <div
-                  data-thread-column=""
-                  className="ks-composer-column mx-auto flex min-h-0 w-full max-w-(--thread-column) flex-col gap-2"
+                  className={
+                    embedded
+                      ? 'ks-composer-gutter__inner flex min-h-0 flex-col px-3 pb-3'
+                      : 'ks-composer-gutter__inner flex min-h-0 flex-col px-8 pb-6'
+                  }
                 >
-                  {!takesMessages &&
-                    (stateRow || hasSessionSshForwards || hasPendingInterSession) && (
-                      <ComposerTray
-                        key={sessionId}
-                        alone
-                        state={stateRow}
-                        session={hasPendingInterSession ? session : undefined}
-                        sessionId={sessionId}
-                        hostId={hostId}
-                      />
-                    )}
-                  <ExtensionWidgets
-                    sessionId={sessionId}
-                    placement="aboveEditor"
-                    enabled={!!session && !archived && !away}
-                  />
-                  <div className="flex min-h-0 flex-col">
-                    {away ? (
-                      (awayBar ?? (session && <HostAway host={away} inline />))
-                    ) : lockedBar ? (
-                      lockedBar
-                    ) : isSubagent && !swarmDirect ? (
-                      swarmWorkerMode === 'killed' && swarmMember ? (
-                        <SwarmWorkerKilledBar
-                          summary={summary}
-                          session={session}
-                          swarmMember={swarmMember}
+                  <div
+                    data-thread-column=""
+                    className="ks-composer-column mx-auto flex min-h-0 w-full max-w-(--thread-column) flex-col gap-2"
+                  >
+                    {!takesMessages &&
+                      (stateRow || hasSessionSshForwards || hasPendingInterSession) && (
+                        <ComposerTray
+                          key={sessionId}
+                          alone
+                          state={stateRow}
+                          session={hasPendingInterSession ? session : undefined}
+                          sessionId={sessionId}
+                          hostId={hostId}
                         />
-                      ) : (
-                        <SubagentBar summary={summary} session={session} />
-                      )
-                    ) : isBotWork ? (
-                      <BotWorkBar summary={summary} />
-                    ) : sessionIsArchived ? (
-                      archivedBar !== undefined ? (
-                        archivedBar
-                      ) : (
-                        <ArchivedComposer sessionId={sessionId} />
-                      )
-                    ) : archivedProject ? (
-                      <ArchivedProjectComposer project={archivedProject} />
-                    ) : unreadableWorktree ? (
-                      // 工作树元数据损坏不可读时保持只读，避免误落回项目主目录。
-                      <WorktreeGoneComposer />
-                    ) : session ? (
-                      // Its menus and its tray, grown upward, open over the thread above it.
-                      <div className="relative z-10 flex min-h-0 flex-col has-aria-expanded:z-20">
-                        {/* An agent removed or turned off: the session goes on with another one. */}
-                        {hasCustomComposer ? (
-                          composer
-                        ) : (
-                          <Composer
-                            key={sessionId}
-                            sessionId={sessionId}
-                            agentName={name}
-                            mustSwitch={agentRemoved || agentOff}
-                            swarmWorker={swarmDirect && swarmMember ? swarmMember : undefined}
-                            trayState={stateRow}
-                            trayAgentId={summary.agentId}
-                            trayHostId={hostId}
-                            trayShowComputer={computer}
-                            trayShowBackground={!showFloatingBoard && !swarmDirect}
+                      )}
+                    <ExtensionWidgets
+                      sessionId={sessionId}
+                      placement="aboveEditor"
+                      enabled={!!session && !archived && !away}
+                    />
+                    <div className="flex min-h-0 flex-col">
+                      {away ? (
+                        (awayBar ?? (session && <HostAway host={away} inline />))
+                      ) : lockedBar ? (
+                        lockedBar
+                      ) : isSubagent && !swarmDirect ? (
+                        swarmWorkerMode === 'killed' && swarmMember ? (
+                          <SwarmWorkerKilledBar
+                            summary={summary}
+                            session={session}
+                            swarmMember={swarmMember}
                           />
-                        )}
-                      </div>
-                    ) : (
-                      <ComposerPlaceholder agentId={summary.agentId} hostId={hostId} />
-                    )}
+                        ) : (
+                          <SubagentBar summary={summary} session={session} />
+                        )
+                      ) : isBotWork ? (
+                        <BotWorkBar summary={summary} />
+                      ) : sessionIsArchived ? (
+                        archivedBar !== undefined ? (
+                          archivedBar
+                        ) : (
+                          <ArchivedComposer sessionId={sessionId} />
+                        )
+                      ) : archivedProject ? (
+                        <ArchivedProjectComposer project={archivedProject} />
+                      ) : unreadableWorktree ? (
+                        // 工作树元数据损坏不可读时保持只读，避免误落回项目主目录。
+                        <WorktreeGoneComposer />
+                      ) : session ? (
+                        // Its menus and its tray, grown upward, open over the thread above it.
+                        <div className="relative z-10 flex min-h-0 flex-col has-aria-expanded:z-20">
+                          {/* An agent removed or turned off: the session goes on with another one. */}
+                          {hasCustomComposer ? (
+                            composer
+                          ) : (
+                            <Composer
+                              key={sessionId}
+                              sessionId={sessionId}
+                              agentName={name}
+                              mustSwitch={agentRemoved || agentOff}
+                              swarmWorker={swarmDirect && swarmMember ? swarmMember : undefined}
+                              trayState={stateRow}
+                              trayAgentId={summary.agentId}
+                              trayHostId={hostId}
+                              trayShowComputer={computer}
+                              trayShowBackground={!showFloatingBoard && !swarmDirect}
+                            />
+                          )}
+                        </div>
+                      ) : (
+                        <ComposerPlaceholder agentId={summary.agentId} hostId={hostId} />
+                      )}
+                    </div>
+                    <ExtensionWidgets
+                      sessionId={sessionId}
+                      placement="belowEditor"
+                      enabled={!!session && !archived && !away}
+                    />
+                    <ExtensionStatusBar
+                      sessionId={sessionId}
+                      enabled={!!session && !archived && !away}
+                    />
                   </div>
-                  <ExtensionWidgets
-                    sessionId={sessionId}
-                    placement="belowEditor"
-                    enabled={!!session && !archived && !away}
-                  />
-                  <ExtensionStatusBar
-                    sessionId={sessionId}
-                    enabled={!!session && !archived && !away}
-                  />
                 </div>
               </div>
             </div>
-          </div>
-        </FloatingBoardStage>
+          </FloatingBoardStage>
+        </PaneContext>
         <AnimatePresence>
           {lit && (
             <SurfaceLight
@@ -809,8 +835,25 @@ function SessionBody({
         </AnimatePresence>
         <Announcer summary={summary} name={name} />
         <PausedTitle pause={waitingPause.keys} />
+        {sides && <SideChats sessionId={sessionId} connected={!away} />}
       </div>
     </LinkSessionContext>
+  )
+}
+
+const SideWindow = lazyPart(() => import('@renderer/features/side-window/side-window'))
+
+/** The side chats of the session on screen, and their window while it is open. */
+function SideChats({ sessionId, connected }: { sessionId: string; connected: boolean }) {
+  useLoadedSides(sessionId, connected)
+  const open = useSideWindow(sessionId, (window) => window.open)
+  if (!open) return null
+  return (
+    <div className="ks-side-area">
+      <PartBoundary>
+        <SideWindow sessionId={sessionId} />
+      </PartBoundary>
+    </div>
   )
 }
 

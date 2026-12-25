@@ -3031,144 +3031,83 @@
     "reviewNoticePublic": "Public listings go through automated safety checks and background review before appearing in Discover.",
     "reviewNoticePrivate": "Only me listings go live for your own computers right away after basic format, secret and hard-malicious checks; switching to public later triggers review."
   },
-  "sideChat": {
+  "side": {
     "title": "Side chat",
-    "note": {
-      "claude": "Not in the conversation · no tools",
-      "codex": "Not in the conversation · read only, no approvals",
-      "fork": "Not in the conversation · temporary fork, removed after",
-      "hidden": "Not in the conversation · temporary session, removed after",
-      "other": "Answered by {{agent}} · temporary session"
+    "new": "New side chat",
+    "name": "Name",
+    "asked": "You:",
+    "deleted": "Deleted “{{name}}”",
+    "sumUp": "Summarize",
+    "summingUp": "Summing up",
+    "sumUpNote": "Goes into the main chat’s composer, never sent by itself",
+    "more": "More",
+    "rename": "Rename",
+    "keep": "Turn into a session",
+    "delete": "Delete",
+    "hide": "Hide",
+    "waiting": "Needs you",
+    "replying": "Replying",
+    "answered": "Answered: {{name}}",
+    "exportOld": "Export the earlier side chat…",
+    "blank": "It knows everything in the main chat, and asking here does not interrupt it.",
+    "suggest": {
+      "progress": "Where are we now?",
+      "files": "Which files changed?",
+      "missed": "What did we miss?"
     },
-    "empty": {
-      "title": "Ask {{agent}}",
-      "claudeSees": "Sees this session's whole conversation so far, the running turn included; only the reply still being written is missing",
-      "codexSees": "Sees the whole conversation so far, the finished parts of the running turn included",
-      "noInterrupt": "Does not interrupt it, and nothing enters the conversation",
-      "claudeTools": "No tools; to read files or run commands, ask in the main conversation",
-      "codexTools": "Can read files and run read-only commands; changes nothing and asks for no approval",
-      "claudeCost": "Uses this session's plan and its prompt cache; Claude Code does not report side chat usage, so the Usage page leaves it out",
-      "codexCost": "Uses this session's plan and shares its prompt cache",
-      "forkHow": "{{agent}} forks this session to answer, and Kettu removes the fork after",
-      "forkSees": "Sees the whole conversation so far; a tool call still running may be missing",
-      "forkCost": "Shares part of the session's prompt cache; the fork takes a few seconds to open",
-      "hiddenHow": "{{agent}} has no side question or fork of its own: Kettu opens a temporary session to answer and removes it after",
-      "hiddenCarried": "It gets the whole conversation when it fits the model's window, else the first request and the latest turns, and says which",
-      "hiddenCost": "It shares no cache with the session: the first question pays for that conversation in full and takes a few seconds; follow-ups get cheaper"
+    "cost": "{{agent}} cannot read the main chat’s cache. The first question reads about {{tokens}} tokens again; follow-ups do not.",
+    "costUnknown": "{{agent}} cannot read the main chat’s cache. The first question reads the whole chat again; follow-ups do not.",
+    "old": {
+      "title": "Update Kettu on that computer",
+      "body": "The Kettu it runs has no side chats like this one yet."
     },
-    "pick": {
-      "title": "{{agent}} cannot side chat yet",
-      "why": "Its temporary sessions are not removed cleanly and would stay in its own history. Another agent can answer, given this session's conversation.",
-      "before": "Answer with",
-      "after": "",
-      "cost": "Uses {{agent}}'s plan; it carries the whole conversation when it fits, else the first request and the latest turns.",
-      "ask": "Ask with {{agent}}",
-      "none": "No agent on this computer can answer side questions.",
-      "change": "Answer with another agent"
+    "none": {
+      "title": "{{agent}} has no side chat",
+      "body": "Its conversation lives in its own service, so Kettu cannot branch from it."
     },
-    "answering": "Answering…",
-    "stop": "Stop",
-    "stopped": "Stopped",
-    "retry": "Retry",
-    "quote": "Quote in composer",
-    "copy": "Copy",
-    "copied": "Copied",
-    "saw": {
-      "agent": "Saw the whole conversation · {{agent}}'s own side question",
-      "fork": "Saw the whole conversation · a temporary fork",
-      "agentCompacted": "Saw the conversation as the agent holds it · {{agent}}'s own side question",
-      "forkCompacted": "Saw the conversation as the agent holds it · a temporary fork",
-      "compacted_one": "The agent compacted its context: the first turn is only in its summary",
-      "compacted_other": "The agent compacted its context: the first {{count}} turns are only in its summary",
-      "compactedNone": "The agent compacted its context and nothing came after it",
-      "copyAfter_one": "Saw everything since the compaction, 1 turn · about {{tokens}}k tokens · temporary session",
-      "copyAfter_other": "Saw everything since the compaction, {{count}} turns · about {{tokens}}k tokens · temporary session",
-      "none": "The session has no conversation yet",
-      "copyAll_one": "Saw the whole conversation, 1 turn · about {{tokens}}k tokens · temporary session",
-      "copyAll_other": "Saw the whole conversation, {{count}} turns · about {{tokens}}k tokens · temporary session",
-      "copyPart_one": "Saw the first request and the latest turn, of {{total}} · about {{tokens}}k tokens · temporary session",
-      "copyPart_other": "Saw the first request and the latest {{count}} of {{total}} turns · about {{tokens}}k tokens · temporary session",
-      "fellBackAgent": "{{agent}}'s own side question was not available, so a temporary session answered",
-      "fellBackFork": "{{agent}} could not fork the session, so a temporary session answered"
+    "apart": {
+      "title": "{{agent}} cannot branch a side chat",
+      "body": "Ask in a session of its own instead. It gets this chat as text, and the main chat runs on.",
+      "bodyTokens": "Ask in a session of its own instead. It gets this chat as text, about {{tokens}} tokens, and the main chat runs on.",
+      "open": "Open a session"
     },
+    "access": {
+      "title": "Side chat",
+      "read": "Read only",
+      "readNote": "Reads, searches, runs safe commands",
+      "cannotHold": "{{agent}} cannot be held to reading",
+      "follow": "Match main chat",
+      "followNote": "Now: {{mode}}"
+    },
+    "placeholder": {
+      "first": "Ask anything",
+      "more": "Ask a follow-up",
+      "running": "Queue a message · Esc to hide"
+    },
+    "model": {
+      "label": "Model: {{model}}",
+      "same": "It runs the main chat’s model, so it can read its cache.",
+      "keepToChange": "Turn into a session to change it"
+    },
+    "read": "Main chat read up to {{time}}",
+    "readOn_one": "Main chat moved on by {{count}} turn, read up to {{time}}",
+    "readOn_other": "Main chat moved on by {{count}} turns, read up to {{time}}",
+    "bringBack": "Use in main chat",
+    "openMark": "Open the side chat “{{name}}”",
+    "heldBack": "Read only",
+    "held": "This side chat only reads",
+    "allow": "Let it edit",
+    "allowed": "It may edit now. Ask it again."
+  },
+  "sideChat": {
     "step": {
       "read": "Read {{title}}",
       "search": "Searched {{title}}",
       "run": "Ran {{title}}",
       "other": "{{title}}"
     },
-    "placeholder": {
-      "first": "Ask a question…",
-      "more": "Ask a follow-up…",
-      "runningQueue": "Queue a follow-up…",
-      "runningSteer": "Guide this turn…"
-    },
-    "hint": {
-      "keys": "{{send}} asks · Esc back to the conversation",
-      "runningQueue": "{{queue}} queues · Esc back to the conversation",
-      "runningSteer": "{{queue}} queues · {{steer}} guides",
-      "close": "{{keys}} focuses, or hides if focused"
-    },
-    "queue": {
-      "label": "Queued side questions: {{count}}",
-      "header_one": "{{count}} queued",
-      "header_other": "{{count}} queued",
-      "headerNote": "Sent after this reply",
-      "edit": "Edit in side chat",
-      "removedToast": "Removed queued question"
-    },
-    "steerFallbackQueued": "Could not guide this turn; queued to send next",
-    "more": "More",
-    "clear": "Clear",
-    "cleared": "Side chat cleared",
-    "undo": "Undo",
-    "send": "Ask",
-    "quoted": "Quoted passage",
-    "removeQuote": "Remove the quote",
-    "quoteTooLong": "The two quotes together are over {{max}} characters. Remove the one in the draft first.",
-    "images": {
-      "add": "Add image",
-      "list": "Attached images",
-      "remove": "Remove {{name}}",
-      "dropTitle": "Drop images to attach",
-      "dropHint": "Up to {{count}} images",
-      "limit": "At most {{max}} images per side question",
-      "onlyImages": "Side chat supports image attachments only",
-      "unsupported": "{{agent}} does not support image input in side chat",
-      "unsupportedHint": "{{agent}} does not support image input. Remove the image to ask.",
-      "notSaved_one": "This draft image wasn't saved and won't survive a reload or restart.",
-      "notSaved_other": "Draft images weren't saved and won't survive a reload or restart.",
-      "count_one": "1 image",
-      "count_other": "{{count}} images"
-    },
-    "seconds": "{{n}} s",
-    "by": "Answered by {{agent}}",
-    "controls": {
-      "followSession": "Follow current session",
-      "followSessionShort": "Follow session",
-      "followSessionValue": "Follow session ({{value}})",
-      "agentDefault": "Agent default",
-      "model": "Model",
-      "modelAria": "Side chat model: {{value}}",
-      "modelFollowTip": "Model: {{model}} (following current session)",
-      "modelOverrideTip": "Model: {{agent}} · {{model}}",
-      "modelCrossAgentTip": "{{agent}} · {{model}} (temporary session)",
-      "moreModels": "More models",
-      "otherAgents": "Other agents",
-      "otherAgentsNote": "Temporary session",
-      "effort": "Reasoning effort",
-      "effortAria": "Reasoning effort: {{value}}",
-      "effortAuto": "Auto",
-      "effortFollowTip": "Reasoning effort: {{value}} (following current session)",
-      "effortOverrideTip": "Reasoning effort: {{value}}",
-      "fast": "Fast",
-      "fastOffBadge": "Standard",
-      "fastAria": "Fast mode",
-      "fastOnTip": "Fast mode: On",
-      "fastOffTip": "Fast mode: Off",
-      "fastFollowOnTip": "Fast mode: On (following current session)",
-      "fastFollowOffTip": "Fast mode: Off (following current session)"
-    }
+    "answering": "Answering…",
+    "stopped": "Stopped"
   },
   "genui": {
     "waiting": "Awaiting confirmation",

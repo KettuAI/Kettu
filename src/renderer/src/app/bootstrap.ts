@@ -20,7 +20,7 @@ import { hasPendingSessions } from '@renderer/stores/pending-sessions'
 import { emitAppEvent, onAppEvent } from '@renderer/app/events'
 import { launchTarget } from '@renderer/app/restore'
 import { restoreDraftAttachments } from '@renderer/features/session/composer/attachments'
-import { allPanes, focusedPane, readLayout } from '@renderer/features/split/layout'
+import { allPanes, focusedPane, MAX_PANES, readLayout } from '@renderer/features/split/layout'
 import { pluginForgotMemory } from '@renderer/features/marketplace/plugin-forgot-memory'
 import { openCatalogRow } from '@renderer/features/marketplace/plugin-landing'
 import { frameTold } from '@renderer/lib/plugin-frame/told'
@@ -255,6 +255,7 @@ import { receiveProvidersChanged } from '@renderer/stores/providers'
 import { initRemote } from '@renderer/stores/remote'
 import { initRemoteDataServices } from '@renderer/stores/remote-data-services'
 import { initSharing } from '@renderer/stores/sharing'
+import { shownSides, useSidesStore } from '@renderer/stores/sides'
 import { initTerminals } from '@renderer/stores/terminals'
 import {
   followUninstalledPluginThemes,
@@ -349,6 +350,7 @@ export function onHostEvent(event: HostEvent, hostId: string | null = null): voi
     case 'session.patches':
       receiveBatch(event.batch)
       return
+    case 'session.side':
     case 'session.summary': {
       // A prepared session belongs to New session or BotEmptyComposer alone until its first message.
       if (event.summary.prepared) {
@@ -360,7 +362,7 @@ export function onHostEvent(event: HostEvent, hostId: string | null = null): voi
         return
       }
       if (isRemovedPrepared(event.summary.id)) return
-      observeInboxSessionSummary(event.summary)
+      if (event.type === 'session.summary') observeInboxSessionSummary(event.summary)
       enqueueSessionSummary(
         event.summary,
         (summary) => {
@@ -898,9 +900,17 @@ function visibleFrontSessionIds(): string[] {
   const activeBot = activeBotId ? botsState.byId[activeBotId] : undefined
   const botMainSessionId = resolveShownBotChatSession(activeBot, botsState.chatShown)
   const layoutShown = shownLayoutSessions(state)
-  return botMainSessionId && !layoutShown.includes(botMainSessionId)
-    ? [...layoutShown, botMainSessionId]
-    : layoutShown
+  return withSides(
+    botMainSessionId && !layoutShown.includes(botMainSessionId)
+      ? [...layoutShown, botMainSessionId]
+      : layoutShown,
+  )
+}
+
+/** With the side chats whose windows are open over them, as far as `sessions.show` takes them. */
+function withSides(sessionIds: string[]): string[] {
+  const sides = shownSides(sessionIds)
+  return sides.length > 0 ? [...sessionIds, ...sides].slice(0, MAX_PANES) : sessionIds
 }
 
 /** The sessions and the task the user opened since the last call, which ends their unread marks. */
@@ -956,15 +966,17 @@ function showFront(again = false): void {
   const layoutShown = shownLayoutSessions(state)
   const sessionIds = windowHidden
     ? []
-    : botMainSessionId && !layoutShown.includes(botMainSessionId)
-      ? [...layoutShown, botMainSessionId]
-      : layoutShown
+    : withSides(
+        botMainSessionId && !layoutShown.includes(botMainSessionId)
+          ? [...layoutShown, botMainSessionId]
+          : layoutShown,
+      )
   const layoutIds = state.main.kind === 'launch' ? [] : layoutSessions(state.layout)
-  keepWatched(
-    botMainSessionId && !layoutIds.includes(botMainSessionId)
-      ? [...layoutIds, botMainSessionId]
-      : layoutIds,
-  )
+  keepWatched([
+    ...layoutIds,
+    ...(botMainSessionId && !layoutIds.includes(botMainSessionId) ? [botMainSessionId] : []),
+    ...shownSides(layoutIds),
+  ])
   const focused = !windowHidden && !isWindowUnfocused()
   const key =
     sessionIds.length === 0
@@ -1052,6 +1064,7 @@ export function bootstrap(): Promise<unknown> {
     if (state.main.kind === 'launch') return new Set<string>()
     const ids = new Set<string>(layoutSessions(state.layout))
     if (state.main.kind === 'session') ids.add(state.main.sessionId)
+    for (const side of shownSides([...ids])) ids.add(side)
     return ids
   })
   registerOpenSessionHydrator((sessionId, projectPath) => {
@@ -1113,6 +1126,9 @@ export function bootstrap(): Promise<unknown> {
     rewatchFiles(null)
   })
   useViewStore.subscribe(() => showFront())
+  useSidesStore.subscribe((state, prev) => {
+    if (state.bySession !== prev.bySession) showFront()
+  })
   useSessionsStore.subscribe((state, prev) => {
     if (windowHidden) return
     const visibleIds = visibleFrontSessionIds()

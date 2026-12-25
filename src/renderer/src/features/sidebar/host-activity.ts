@@ -85,7 +85,7 @@ function sessionSignature(
   const inTasks = sessionsInTasks(byId, tasks)
   const counts = new Map<string, [number, number]>()
   for (const summary of Object.values(byId)) {
-    if (summary.archivedAt != null || inTasks.has(summary.id)) continue
+    if (summary.archivedAt != null || summary.side || inTasks.has(summary.id)) continue
     const waiting = isWaiting(summary)
     const running = !waiting && isRunning(summary)
     if (!waiting && !running) continue

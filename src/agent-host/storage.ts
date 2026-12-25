@@ -113,6 +113,7 @@ import type { StorageWriteOutcome } from './disk-full'
 import { LAST_TURN_REASONS } from './sessions/last-turn-reasons'
 import { movedChatFields, type MovedBotChat } from './sessions/moved-chat-record'
 import { withoutCommands } from './sessions/prompt-sender'
+import { sideRecordOf, type SideRecord } from './sessions/side-record'
 import { isTurnOrigin, type TurnOrigin } from './turn-origin'
 import { UnreadableEntries, type UnreadableEntry } from './unreadable'
 import { isVersion } from './versions'
@@ -726,6 +727,7 @@ export interface SessionRecord {
   botDelivery?: BotDelivery
   /** When the user last sent that session on, which its home counts as the work starting again. */
   botResumedAt?: number
+  side?: SideRecord // set on a side chat of the session `parentId` names, which is in no list
   description: string | null
   branch: string | null
   queue?: QueuedPrompt[] // prompts that were waiting when it was saved
@@ -2271,6 +2273,7 @@ export function parseSessionsFile(
           ? { pinScope: 'sidebar' as const }
           : {}),
       ...(isTime(item.archivedAt) ? { archivedAt: item.archivedAt } : {}),
+      ...sideRecordOf(item.side),
       ...(origin === 'bot_main' ? movedChatFields(item.movedChat, item.archivedAt) : {}),
       ...(isTime(item.unarchivedAt) ? { unarchivedAt: item.unarchivedAt } : {}),
       ...(Array.isArray(item.draftedOn) && item.draftedOn.length > 0

@@ -9,7 +9,9 @@ export function fallbackTitle(content: readonly UserContent[]): string | null {
   for (const item of content) {
     if (item.type !== 'text') continue
     const text = stripPromptHeaders(stripLegacyBotContext(item.text))
-    const line = text.trim().split('\n')[0]?.trim() ?? ''
+    const lines = text.split('\n').flatMap((line) => line.trim() || [])
+    // What is said of a passage names it better than the passage.
+    const line = lines.find((one) => !one.startsWith('>')) ?? lines[0]?.replace(/^[>\s]+/, '') ?? ''
     if (line === '') continue
     const chars = Array.from(line)
     return chars.length > TITLE_LENGTH ? chars.slice(0, TITLE_LENGTH).join('').trimEnd() : line

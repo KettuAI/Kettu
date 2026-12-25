@@ -516,6 +516,29 @@ describe('createValidators', () => {
     rejects(() => posix['sessions.sideClear']({ sessionId: 's', undo: 'yes' }))
   })
 
+  it('takes what a side chat may do and the passage it was asked about', () => {
+    expect(posix['sessions.sideAccess']({ sessionId: 's', access: 'follow', x: 1 })).toEqual({
+      sessionId: 's',
+      access: 'follow',
+    })
+    rejects(() => posix['sessions.sideAccess']({ sessionId: 's', access: 'all' }))
+    rejects(() => posix['sessions.sideAccess']({ sessionId: 's' }))
+    const passage = { entryId: 'e1', start: 0, end: 4 }
+    expect(posix['sessions.sideMark']({ sessionId: 's', passage: { ...passage, x: 1 } })).toEqual({
+      sessionId: 's',
+      passage,
+    })
+    rejects(() => posix['sessions.sideMark']({ sessionId: 's' }))
+    rejects(() => posix['sessions.sideMark']({ sessionId: 's', passage: { ...passage, end: 0 } }))
+    rejects(() =>
+      posix['sessions.sideMark']({ sessionId: 's', passage: { ...passage, start: -1 } }),
+    )
+    expect(posix['sessions.sideDigest']({ sessionId: 's', language: 'zh-CN' })).toEqual({
+      sessionId: 's',
+      language: 'zh-CN',
+    })
+  })
+
   it('takes an auto-compact change of a whole number or null, for all models or one', () => {
     const change = { model: 'openai/gpt-6', value: 272000 }
     expect(posix['agents.setAutoCompact']({ agentId: 'pi', change, x: 1 })).toEqual({

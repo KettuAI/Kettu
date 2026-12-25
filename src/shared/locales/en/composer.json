@@ -554,9 +554,8 @@
     "theAgent": "The agent",
     "folderOtherHost": "A folder on this computer can't go to a session on another host. Attach the files in it instead.",
     "tooLargeOtherHost": "Over {{limit}}, too large to send to another host.",
-    "sideChat": "Side chat",
-    "btw": "Side chat: ask without interrupting the turn or adding to the conversation",
-    "sideNoAttachments": "A side question takes no attachments"
+    "btw": "Ask in a side chat, without interrupting this one",
+    "sideNoAttachments": "/btw takes text only. Add files in the side chat."
   },
   "areaCapture": {
     "attached": "Screenshot attached to the composer",
@@ -817,7 +816,16 @@
     "sessionOfflineWarning": "{{name}} is offline; the agent can’t read it until it’s back",
     "modelTargetId": "Model ID",
     "modelProvider": "Provider",
-    "modelClickToEdit": "Click to edit"
+    "modelClickToEdit": "Click to edit",
+    "side": {
+      "passage": "Side chat “{{name}}”, a passage",
+      "answer": "Side chat “{{name}}”, an answer",
+      "summary": "Side chat “{{name}}”, summed up",
+      "whole": "Side chat “{{name}}”, all of it",
+      "useSummary": "Use the summary",
+      "useWhole": "Use the whole chat",
+      "open": "Open its side chat"
+    }
   },
   "resize": {
     "label": "Resize the message box"

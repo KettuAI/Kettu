@@ -845,7 +845,7 @@ export function fromHostEvent(hostId: string, event: HostEvent): HostEvent {
     }
     return event
   }
-  if (event.type === 'session.summary') {
+  if (event.type === 'session.summary' || event.type === 'session.side') {
     qualifySession(hostId, event.summary)
     return event
   }
@@ -1140,7 +1140,7 @@ export function fromLocalHost(method: string, result: unknown, sessionId?: strin
 
 /** Normalizes cross-host `session.bot.botId` and `from.bot.id` references on local host events. */
 export function fromLocalHostEvent(event: HostEvent): HostEvent {
-  if (event.type === 'session.summary') {
+  if (event.type === 'session.summary' || event.type === 'session.side') {
     learnLocalSessions([event.summary.id])
     qualifySessionBot(null, event.summary)
   } else if (event.type === 'session.patches') {

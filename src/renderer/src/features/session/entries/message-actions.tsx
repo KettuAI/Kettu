@@ -16,6 +16,9 @@ import { errorMessage } from '@renderer/lib/host'
 import { cn } from '@renderer/lib/utils'
 import { Glyph } from '@renderer/features/shell/glyph'
 import { MessageSlot } from '@renderer/features/slots/message-slot'
+import { bringBack } from '@renderer/features/side-window/side-actions'
+import { useSideChat } from '@renderer/features/side-window/side-context'
+import { BringBack, HeldBack } from '@renderer/features/side-window/side-thread'
 import { useThemeComponent } from '@renderer/features/theme-components/hooks'
 import { agentsOn, useAgentsStore } from '@renderer/stores/agents'
 import { hostOfSession } from '@renderer/stores/sessions'
@@ -73,13 +76,15 @@ export function UserActions({
   const editable = useEditable(sessionId, entryId)
   const showSteeredEdit = useSteeredEditable(sessionId, entryId) && !notice
   const edit = useEditFrom(sessionId, entryId)
+  // Its first question is the fork itself, and a side chat is short: a new one starts over.
+  const inSide = useSideChat() !== null
   const [timeOpen, setTimeOpen] = useState(false)
   const row = useRef<HTMLSpanElement>(null)
   const cancelled = useRef<HTMLButtonElement>(null)
   // Only the last turn's message stands for a cancelled turn still waiting to be written again.
   const lastTurn = useThreadsStore((s) => lastUserEntryId(s.replicas[sessionId]?.state) === entryId)
   const { showCancelledEdit, showHoverEdit, keepHoverRowOpen } = userEditPlacement({
-    editable,
+    editable: editable && !inSide,
     lastTurn,
     stopReason: end?.stopReason,
     popoverOpen: edit.open,
@@ -278,7 +283,8 @@ export const ReplyFooter = memo(
         setForking(false)
       }
     }
-    const showFork = forkAt !== null && session?.origin === 'user'
+    const inSide = useSideChat() !== null
+    const showFork = forkAt !== null && session?.origin === 'user' && !inSide
     const blocked = session?.blocked ?? false
     const forkLabel = forking
       ? t('replyFooter.forking')
@@ -289,15 +295,17 @@ export const ReplyFooter = memo(
           : t('replyFooter.fork')
 
     const completedDuration = completedTurnDuration(end, at)
-    const hasMeta = at !== undefined || completedDuration !== null
-    const turnUsage = end?.usage && end.usage.models.length > 0 ? end.usage : null
+    // A side chat's row is short of room, and its head says when it was asked.
+    const shownAt = inSide && completedDuration ? undefined : at
+    const hasMeta = shownAt !== undefined || completedDuration !== null
+    const turnUsage = end?.usage && end.usage.models.length > 0 && !inSide ? end.usage : null
     const hostId = session ? hostOfSession(session) : null
     const metaNode = hasMeta ? (
       <span className="ks-reply-foot__meta tabular">
-        {at !== undefined && (
-          <MessageTime at={at} format="medium" capitalize onOpenChange={setTimeOpen} />
+        {shownAt !== undefined && (
+          <MessageTime at={shownAt} format="medium" capitalize onOpenChange={setTimeOpen} />
         )}
-        {at !== undefined && completedDuration && (
+        {shownAt !== undefined && completedDuration && (
           <span className="ks-reply-foot__sep" aria-hidden>
             {' · '}
           </span>
@@ -329,13 +337,14 @@ export const ReplyFooter = memo(
           metaNode
         )
       ) : undefined
-    const shown = hovered || forking || costOpen || timeOpen
+    const shown = inSide || hovered || forking || costOpen || timeOpen
     const changes = toolIds.length > 0 && (
       <ChangesCard sessionId={sessionId} projectPath={projectPath} toolIds={toolIds} />
     )
     const slot = <MessageSlot sessionId={sessionId} from="agent" text={replyText} />
     const own = (
       <>
+        {inSide && latest && <HeldBack sessionId={sessionId} replyId={lastId} />}
         {end && end.stopReason !== 'end_turn' && (
           <TurnEndTag
             stopReason={end.stopReason}
@@ -345,6 +354,7 @@ export const ReplyFooter = memo(
         )}
         <div className={cn('ks-reply-foot', animation)} data-shown={shown ? '' : undefined}>
           <div className="ks-reply-foot__actions">
+            {inSide && <BringBack onClick={() => bringBack(sessionId, replyText(), 'answer')} />}
             <MessageActions
               quiet={false}
               onCopy={() => copyOrTell(replyText())}

@@ -14,6 +14,7 @@ import { isSkillCommand, isStackableCommand, type SlashCommand } from '@shared/t
 import { emitAppEvent } from '@renderer/app/events'
 import { HostPopoverTopLayer } from '@renderer/components/ui/top-layer'
 import { foldersOf } from '@renderer/features/session/composer/mentions'
+import { pickSide } from '@renderer/features/side-window/side-actions'
 import { usePane } from '@renderer/features/split/pane-context'
 import { sessionKeyForHost } from '@renderer/lib/host'
 import { onHost } from '@renderer/lib/host-paths'
@@ -55,7 +56,7 @@ import { ChipPreview } from './chip-preview'
 import { removeAttachment } from './attachments'
 import { ChipView } from './chip-view'
 import { isSurfaceMention, mentionResolver, type BotMentionRef, type Chip } from './chips'
-import { draftQuotes, useDraftQuotes } from './draft-quotes'
+import { draftQuotes, switchSideQuote, useDraftQuotes } from './draft-quotes'
 import { useMentionSurfaces } from './mention-surfaces'
 import { draftModelMentions, useDraftModelMentions } from './model-mentions'
 import { useDraftMentions } from './plugin-mentions'
@@ -328,11 +329,16 @@ export function usePromptChips({
       return
     }
     if (chip.kind === 'quote') {
-      if (sessionId && chip.quote.entryId) {
+      const { side } = chip.quote
+      // A side chat's quote opens it again, and a quote in one shows where the main chat says it.
+      const of = chip.quote.sessionId ?? sessionId
+      if (side) {
+        if (sessionId) pickSide(sessionId, side.sessionId)
+      } else if (of && chip.quote.entryId) {
         emitAppEvent({
           kind: 'reveal-passage',
-          sessionId,
-          paneId,
+          sessionId: of,
+          paneId: of === sessionId ? paneId : null,
           entryId: chip.quote.entryId,
           start: chip.quote.start ?? 0,
           end: chip.quote.end ?? 0,
@@ -551,6 +557,10 @@ export function usePromptChips({
                     hostId={hostId}
                     inSession={!!panelBrowserSession(panel) && !isWeb}
                     onOpen={() => open(hover.chip)}
+                    onSwitch={(id) => {
+                      setHover(null)
+                      switchSideQuote(draft, id)
+                    }}
                   />
                 )}
               </Popover.Popup>

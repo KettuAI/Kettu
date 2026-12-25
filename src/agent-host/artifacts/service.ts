@@ -251,6 +251,7 @@ import {
 } from '../marketplace/skill-tools'
 import { isPluginToolName } from '@shared/plugins'
 import type { PluginTools } from '../plugin-runtime/tools'
+import { refusedAside } from './aside'
 import { ExternalHttpListener } from './external-http'
 import { artifactWrite, type ArtifactWrite } from './entries'
 import { buildServiceEntry, SessionBridgePool } from './session-bridge'
@@ -1662,6 +1663,7 @@ export class ArtifactService {
     const info =
       typeof this.deps.sessions?.info === 'function' ? this.deps.sessions.info(sessionId) : null
     if (!info) return { origin: null, isDerived: false }
+    if (info.sideOf) return this.sessionRoleOf(info.sideOf)
     return {
       origin: info.origin ?? 'user',
       isDerived: info.startedBy != null,
@@ -1684,6 +1686,21 @@ export class ArtifactService {
   }
 
   /**
+   * The session whose tools a list shows: the caller's or the token's, and for a side chat the one
+   * it belongs to, so that the start of its prompt is the one that session's cache holds.
+   */
+  private listedFor(grant?: Grant, callerSessionId?: string | null): string | null {
+    const own = grant && 'sessionId' in grant ? grant.sessionId : null
+    const id = callerSessionId === undefined ? own : callerSessionId
+    return id === null ? null : (this.deps.sessions?.info?.(id)?.sideOf ?? id)
+  }
+
+  private refusedAside(sessionId: string, name: string): CallToolResult | null {
+    if (!this.deps.sessions?.looksOnly?.(sessionId)) return null
+    return refusedAside(name, this.allTools(undefined, sessionId))
+  }
+
+  /**
    * 返回当前主机与会话角色在应用用户禁用配置前的全量可用工具；
    * `includeGuide` 为 false 时跳过 `guideTool`（避免 `effectiveDisabledGroups` 计算 `guideFlags` 递归）。
    */
@@ -1692,12 +1709,7 @@ export class ArtifactService {
     callerSessionId?: string | null,
     includeGuide = true,
   ): Tool[] {
-    const sessionId =
-      callerSessionId !== undefined
-        ? callerSessionId
-        : grant && 'sessionId' in grant
-          ? grant.sessionId
-          : null
+    const sessionId = this.listedFor(grant, callerSessionId)
     const folderSessions =
       callerSessionId === undefined && grant && 'sessions' in grant ? grant.sessions : null
     const role = this.sessionRoleOf(sessionId)
@@ -1777,12 +1789,7 @@ export class ArtifactService {
    * 共享目录授权（`FolderGrant`）在 `tools/list` 阶段无调用方会话 ID，则按目录内全部活跃会话汇总工作流工具。
    */
   private allTools(grant?: Grant, callerSessionId?: string | null): Tool[] {
-    const sessionId =
-      callerSessionId !== undefined
-        ? callerSessionId
-        : grant && 'sessionId' in grant
-          ? grant.sessionId
-          : null
+    const sessionId = this.listedFor(grant, callerSessionId)
     const folderSessions =
       callerSessionId === undefined && grant && 'sessions' in grant ? grant.sessions : null
     const flags = this.guideFlagsFor(sessionId)
@@ -1890,7 +1897,8 @@ export class ArtifactService {
         ? `${url}?scope=${isStepSession ? 'step' : 'session'}&session=${encodeURIComponent(grantSessionId)}`
         : url
     const effectivePlan = plan && !this.isToolDisabledForSession(PLAN_TOOL, grantSessionId)
-    const flags = this.guideFlagsFor(grantSessionId)
+    const listedId = this.listedFor(grant)
+    const flags = this.guideFlagsFor(listedId)
     const hasGuideTopics = guideTopics(flags).length > 0
     const hasTieredHeld =
       grant.tiered &&
@@ -1898,7 +1906,7 @@ export class ArtifactService {
     return entry(
       serverUrl,
       grant.token,
-      this.guidePrompt(skills, listing, mode, effectivePlan, grantSessionId ?? undefined),
+      this.guidePrompt(skills, listing, mode, effectivePlan, listedId ?? undefined),
       effectivePlan,
       mode,
       hasTieredHeld,
@@ -2953,7 +2961,7 @@ export class ArtifactService {
   /** A server for a session or a stateless fallback request under `grant`. */
   private mcpServer(sdk: Sdk, grant: Grant): Server {
     const { CallToolRequestSchema, ErrorCode, ListToolsRequestSchema, McpError } = sdk
-    const grantSessionId = 'sessionId' in grant ? grant.sessionId : null
+    const grantSessionId = this.listedFor(grant)
     const flags = this.guideFlagsFor(grantSessionId)
     const effectivePlan = grant.plan && !this.isToolDisabledForSession(PLAN_TOOL, grantSessionId)
     const sessionScopeNote = sessionRoleRestrictionNote(this.sessionRoleOf(grantSessionId))
@@ -3039,7 +3047,12 @@ export class ArtifactService {
     if ('error' in call) {
       return { content: [{ type: 'text', text: call.error }], isError: true }
     }
-    if (call.server !== undefined) return this.callGated(grant, call)
+    if (call.server !== undefined) {
+      return (
+        this.refusedAside(caller.sessionId, `${call.server}/${call.tool}`) ??
+        this.callGated(grant, call)
+      )
+    }
     const all = this.allTools(grant, caller.sessionId)
     // 分层列表的网关仅运行其收起的工具（其余工具保留智能体自带权限弹窗），
     // 同时对活跃工作流步骤会话放行已属自动允许的 `report_step` / `pick_step_agents`，
@@ -3194,6 +3207,8 @@ export class ArtifactService {
   ): Promise<CallToolResult> {
     const { ErrorCode, McpError } = sdk
     if (name === GUIDE_TOOL) return this.guideCall(grant, caller.sessionId, input, flags)
+    const refused = this.refusedAside(caller.sessionId, name)
+    if (refused) return refused
     if (this.isToolDisabledForSession(name, caller.sessionId)) {
       return {
         content: [

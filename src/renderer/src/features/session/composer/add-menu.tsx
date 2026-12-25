@@ -2,7 +2,6 @@ import {
   ArrowMoveDownRightIcon,
   AtIcon,
   Attachment01Icon,
-  BubbleChatQuestionIcon,
   Camera01Icon,
   CommandLineIcon,
   ComputerIcon,
@@ -18,7 +17,6 @@ import {
 import type { SlashCommand } from '@shared/thread'
 import type { ComposerAddSection } from '@renderer/components/affect/chat-composer'
 import { formatShortcut, isWeb } from '@renderer/lib/platform'
-import { useFormattedShortcut } from '@renderer/lib/shortcuts'
 import { useBrowserStore } from '@renderer/stores/browser'
 import { isHostOnline, useOtherHost } from '@renderer/stores/hosts'
 import { shownSidePane, useViewStore } from '@renderer/stores/view'
@@ -42,7 +40,6 @@ export function useAddMenu({
   delegateDisabled,
   onCrossHostDelegate,
   crossHostDelegateDisabled,
-  onSideChat,
 }: {
   box: PromptBoxState
   agentName: string
@@ -56,10 +53,8 @@ export function useAddMenu({
   /** Why cross-host delegation cannot be used right now (e.g. all paired computers offline). */
   crossHostDelegateDisabled?: string
   /** Opens the session's side chat; absent where there is none. */
-  onSideChat?: () => void
 }): { sections: ComposerAddSection[]; onAttach: (id: string) => void; disabled?: string } {
   const { t } = useTranslation('composer')
-  const sideChatShortcut = useFormattedShortcut('sideChat')
   const phone = usePhoneWindow()
   const { disabled, attachmentsDisabled, full, hostId, remote, source, editor, update, sidePanel } =
     box
@@ -224,7 +219,7 @@ export function useAddMenu({
           : []),
       ],
     },
-    ...(onDelegate || onCrossHostDelegate || onSideChat
+    ...(onDelegate || onCrossHostDelegate
       ? [
           {
             rows: [
@@ -247,16 +242,6 @@ export function useAddMenu({
                       icon: <Glyph icon={ComputerIcon} />,
                       description: crossHostDelegateDisabled,
                       disabled: !!crossHostDelegateDisabled,
-                    },
-                  ]
-                : []),
-              ...(onSideChat
-                ? [
-                    {
-                      id: 'side-chat',
-                      label: t('attachments.sideChat'),
-                      icon: <Glyph icon={BubbleChatQuestionIcon} />,
-                      shortcut: sideChatShortcut,
                     },
                   ]
                 : []),
@@ -284,7 +269,6 @@ export function useAddMenu({
     else if (id === 'commands') startWord('/')
     else if (id === 'delegate') onDelegate?.()
     else if (id === 'cross-host-delegate') onCrossHostDelegate?.()
-    else if (id === 'side-chat') onSideChat?.()
     // The menu hands the focus back to its button; the text takes it after that.
     if (id === 'mention' || id === 'commands') requestAnimationFrame(() => box.focus())
   }

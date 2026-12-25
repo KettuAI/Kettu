@@ -173,10 +173,11 @@ function charOf(entry: ThreadEntry | undefined): string {
   if (workflowCardOf(entry)) return 'o'
   // A write to an artifact that succeeded is its card; a failed one stays a step.
   if (entry.status === 'completed' && isArtifactWrite(entry)) return 'x'
-  // An answered request keeps its folded card, so it stands on its own as the request did; a
-  // routine's own answer is the routine's, and folds as work.
+  // An answered request keeps its folded card, so it stands on its own as the request did; one a
+  // routine or a side chat answered by itself was never asked, and folds as work.
   const result = entry.permissionResult
-  if (result && (typeof result !== 'object' || result.by !== 'routine')) return 'r'
+  const by = typeof result === 'object' ? result?.by : undefined
+  if (result && by !== 'routine' && by !== 'side') return 'r'
   if (
     entry.status === 'completed' &&
     (entry.toolKind === 'read' ||

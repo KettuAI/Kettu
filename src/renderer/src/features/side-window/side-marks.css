@@ -1,0 +1,19 @@
+/* The way back to a side chat, at the end of the passage it was asked about. */
+.ks-side-mark {
+  position: absolute;
+  display: grid;
+  place-items: center;
+  width: 16px;
+  height: 16px;
+  border-radius: 999px;
+  background: var(--comment-num);
+  box-shadow: 0 0 0 1.5px var(--bg-app);
+  color: var(--control-on);
+  cursor: pointer;
+  pointer-events: auto;
+  translate: -50% -60%;
+  transition: background-color var(--duration-fast);
+}
+.ks-side-mark:hover {
+  background: var(--comment-num-hover);
+}

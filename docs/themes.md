@@ -481,7 +481,7 @@ Each side-panel pane kind exposes a `data-kettu-pane` attribute on `[data-kettu-
 | `[data-kettu-pane="artifacts"]` | Session and project artifacts list pane                      |
 | `[data-kettu-pane="artifact"]`  | Artifact viewer opened in the side panel                     |
 | `[data-kettu-pane="swarm"]`     | Swarm lanes and board pane (side panel and Bot swarm drawer) |
-| `[data-kettu-pane="side-chat"]` | Side chat rail                                               |
+| `[data-kettu-pane="side-chat"]` | Side chat window                                             |
 | `[data-kettu-pane="requests"]`  | Requests inspector pane                                      |
 | `[data-kettu-pane="devices"]`   | Devices simulator and emulator pane                          |
 | `[data-kettu-pane="computer"]`  | Computer use live window pane                                |
