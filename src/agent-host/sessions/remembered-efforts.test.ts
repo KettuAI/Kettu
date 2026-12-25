@@ -21,7 +21,13 @@ import type { Projects } from '../projects'
 import type { ScratchFolders } from '../scratch'
 import { SessionManager } from '../sessions'
 import { returnedFile, sessionsFile } from '../storage'
-import type { StoredSession, StoredThread, ThreadPage, ThreadWrite } from '../threads/model'
+import type {
+  StoredSession,
+  StoredThread,
+  ThreadHead,
+  ThreadPage,
+  ThreadWrite,
+} from '../threads/model'
 import type { ThreadStore } from '../threads/store'
 import type { SessionEvents } from './deps'
 
@@ -804,7 +810,7 @@ describe('per-(agent, model) remembered reasoning effort (#10227)', () => {
     const stored = new Map<
       string,
       {
-        head: { acpSessionId: string; format: number }
+        head: ThreadHead
         session: StoredSession
         entries: { pos: number; entry: ThreadEntry }[]
       }
