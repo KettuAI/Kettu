@@ -475,6 +475,7 @@ export interface IpcInvokeContract
     args: [id: number, answer: boolean | 'background' | 'when-idle']
     result: void
   }
+  'app:restart': { args: []; result: void }
   'settings:get': { args: []; result: SettingsFile }
   'settings:update': { args: [patch: SettingsPatch]; result: SettingsFile }
   'login-item:status': { args: []; result: LoginItemStatus }
@@ -1330,7 +1331,7 @@ export interface RemotePairingEvent {
 
 /** Messages the renderer sends to main without waiting for an answer. */
 export interface IpcSendContract
-  extends screens.ScreenWindowSends, CrashSends, gitMenu.GitMenuSends {
+  extends screens.ScreenWindowSends, CrashSends, gitMenu.GitMenuSends, tray.TraySends {
   'agent-host:connect': []
   'terminal-host:connect': []
   'device-host:connect': []
@@ -1367,11 +1368,6 @@ export interface IpcSendContract
   'browser:sessions': [sessionIds: string[]]
   /** 渲染进程同步当前聚焦的会话摘要，供桌面浏览器扩展定位共享目标。 */
   'browser:active-session': [active: ExternalActiveSession | null]
-  /** The menu bar panel's calls, which main takes from the panel's own page alone. */
-  'tray:open': [target: tray.TrayTarget]
-  'tray:quit': []
-  'tray:hide': []
-  'tray:resize': [height: number]
 }
 
 /** Payload of `agent-host:reset`, `terminal-host:reset`, and `device-host:reset`. */
@@ -1457,6 +1453,8 @@ export interface KettuApi
     /** That part of this window as it is on screen, as PNG bytes; null where it cannot be read. */
     captureRect(rect: PageRect): Promise<Uint8Array | null>
     respondQuit(id: number, answer: boolean | 'background' | 'when-idle'): Promise<void>
+    /** Restarts this desktop copy of Kettu through the main quit/restart flow. */
+    restart(): Promise<void>
     onConfirmQuit(listener: (request: QuitRequest) => void): () => void
     onConfirmQuitResolved(listener: (id: number) => void): () => void
     setUnsaved(files: UnsavedFile[]): void

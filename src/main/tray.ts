@@ -239,6 +239,8 @@ export interface TrayDeps {
   open(): void
   /** Reloads the main window without restarting background hosts (recovery fallback). */
   reloadWindow?(): void
+  /** Runs the restart flow through QuitFlow. */
+  restart?(): void
   /** Runs the quit flow, as `Cmd+Q` does. */
   quit(): void
   /** Brings the window forward on New session. */
@@ -431,6 +433,15 @@ export class KettuTray {
         ? [{ label: t('tray.debugMode'), click: () => this.deps.openDebugMode() }]
         : []),
       { label: t('tray.checkForUpdates'), click: () => this.deps.checkForUpdates() },
+      ...(this.deps.restart
+        ? [
+            {
+              id: 'tray.restart',
+              label: t('tray.restart', { name: app.name }),
+              click: () => this.deps.restart?.(),
+            },
+          ]
+        : []),
       {
         label: t('tray.quit', { name: app.name }),
         ...key('CmdOrCtrl+Q'),

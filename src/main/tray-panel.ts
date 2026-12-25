@@ -115,6 +115,7 @@ export interface TrayPanelDeps {
   systemLocale: Locale
   /** Brings the main window forward at `target`. */
   open(target: TrayTarget): void
+  restart?(): void
   quit(): void
   /** A switch tile's click: turns it on or off, retries after failure, or cycles modes. */
   toggle(which: TraySwitch, action: TraySwitchAction): void
@@ -201,6 +202,11 @@ export class TrayPanel {
   open(target: TrayTarget): void {
     this.hide()
     this.deps.open(target)
+  }
+
+  restart(): void {
+    this.hide()
+    this.deps.restart?.()
   }
 
   quit(): void {

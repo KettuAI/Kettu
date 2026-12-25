@@ -86,8 +86,195 @@ interface SideChatStore {
   clearSession(sessionId: string): void
 }
 
+const EMPTY: SideDraft = { text: '', quote: null, images: [] }
+const INITIAL_DRAFT_VERSION: SideDraftVersion = { text: 0, quote: 0 }
+const IMAGE_NAME_RE = /\.(png|jpe?g|gif|webp|bmp|avif|heic|heif|tiff?)$/i
+const GENERIC_PASTE_NAME_RE = /^image\.[a-z0-9]+$/i
+const SIDE_DRAFT_PREFIX = 'side-draft:'
+const SIDE_DRAFT_WRITE_DELAY_MS = 300
+const MAX_SIDE_DRAFT_BYTES = 512 * 1024
+
+interface PersistedSideDraftImage {
+  name: string
+  mimeType: string
+  size: number | null
+  thumb: string | null
+  pixels: { width: number; height: number } | null
+  scaled: { width: number; height: number } | null
+  data: string | null
+  blob: string | null
+}
+
+interface PersistedSideDraft {
+  text: string
+  quote: string | null
+  images?: PersistedSideDraftImage[]
+}
+
+/** By session id: draft image slots held for queued questions being taken back for editing. */
+const reservedSideImages = new Map<string, number>()
+const sideEditsInFlight = new Set<string>()
+const sideDraftTimers = new Map<string, ReturnType<typeof setTimeout>>()
+const dirtySideDrafts = new Set<string>()
+
+let nextSideImageKey = 1
+let nextSideDraftVersion = 1
+
+function sideDraftStorage(): Storage | null {
+  try {
+    return typeof localStorage !== 'undefined' ? localStorage : null
+  } catch {
+    return null
+  }
+}
+
+function isDimensions(value: unknown): value is { width: number; height: number } {
+  return (
+    typeof value === 'object' &&
+    value !== null &&
+    typeof (value as { width?: unknown }).width === 'number' &&
+    Number.isFinite((value as { width: number }).width) &&
+    typeof (value as { height?: unknown }).height === 'number' &&
+    Number.isFinite((value as { height: number }).height)
+  )
+}
+
+function parsePersistedSideDraft(raw: string): SideDraft | null {
+  try {
+    const parsed: unknown = JSON.parse(raw)
+    if (typeof parsed !== 'object' || parsed === null || Array.isArray(parsed)) return null
+    const rec = parsed as Record<string, unknown>
+    const text = typeof rec.text === 'string' ? rec.text : ''
+    const quote = typeof rec.quote === 'string' ? rec.quote : null
+    const images: SideDraftImage[] = []
+    if (Array.isArray(rec.images)) {
+      for (const item of rec.images) {
+        if (images.length >= SIDE_IMAGE_LIMIT) break
+        if (typeof item !== 'object' || item === null || Array.isArray(item)) continue
+        const img = item as Record<string, unknown>
+        if (typeof img.name !== 'string' || typeof img.mimeType !== 'string') continue
+        const data = typeof img.data === 'string' ? img.data : null
+        const blob = typeof img.blob === 'string' ? img.blob : null
+        if (data === null && blob === null) continue
+        const rawThumb =
+          typeof img.thumb === 'string' && !img.thumb.startsWith('blob:') ? img.thumb : null
+        const thumb = rawThumb ?? (data !== null ? `data:${img.mimeType};base64,${data}` : null)
+        images.push({
+          key: `si${nextSideImageKey++}`,
+          name: img.name,
+          status: 'ready',
+          mimeType: img.mimeType,
+          size: typeof img.size === 'number' && Number.isFinite(img.size) ? img.size : null,
+          thumb,
+          pixels: isDimensions(img.pixels) ? img.pixels : null,
+          scaled: isDimensions(img.scaled) ? img.scaled : null,
+          data,
+          blob,
+          error: null,
+        })
+      }
+    }
+    if (text === '' && quote === null && images.length === 0) return null
+    return { text, quote, images }
+  } catch {
+    return null
+  }
+}
+
+function loadPersistedSideDrafts(): Record<string, SideDraft> {
+  const storage = sideDraftStorage()
+  if (!storage) return {}
+  const drafts: Record<string, SideDraft> = {}
+  try {
+    for (let i = 0; i < storage.length; i++) {
+      const storageKey = storage.key(i)
+      if (!storageKey || !storageKey.startsWith(SIDE_DRAFT_PREFIX)) continue
+      const sessionId = storageKey.slice(SIDE_DRAFT_PREFIX.length)
+      if (!sessionId) continue
+      const raw = storage.getItem(storageKey)
+      if (!raw) continue
+      const parsed = parsePersistedSideDraft(raw)
+      if (parsed) drafts[sessionId] = parsed
+    }
+  } catch {
+    // Ignore storage read errors and start with empty in-memory side-chat drafts.
+  }
+  return drafts
+}
+
+function serializeSideDraft(draft: SideDraft): string | null {
+  const readyImages: PersistedSideDraftImage[] = draft.images.flatMap((img) => {
+    if (img.status !== 'ready' || !img.mimeType || (img.data === null && img.blob === null)) {
+      return []
+    }
+    const thumb = img.thumb && !img.thumb.startsWith('blob:') ? img.thumb : null
+    return [
+      {
+        name: img.name,
+        mimeType: img.mimeType,
+        size: img.size,
+        thumb,
+        pixels: img.pixels,
+        scaled: img.scaled,
+        data: img.data,
+        blob: img.blob,
+      },
+    ]
+  })
+  if (draft.text === '' && draft.quote === null && readyImages.length === 0) return null
+  const full: PersistedSideDraft = {
+    text: draft.text,
+    quote: draft.quote,
+    ...(readyImages.length > 0 ? { images: readyImages } : {}),
+  }
+  const fullJson = JSON.stringify(full)
+  if (fullJson.length * 2 <= MAX_SIDE_DRAFT_BYTES) return fullJson
+  if (draft.text === '' && draft.quote === null) return null
+  const textOnlyJson = JSON.stringify({ text: draft.text, quote: draft.quote })
+  return textOnlyJson.length * 2 <= MAX_SIDE_DRAFT_BYTES ? textOnlyJson : null
+}
+
+function writePersistedSideDraft(sessionId: string): void {
+  const timer = sideDraftTimers.get(sessionId)
+  if (timer) {
+    clearTimeout(timer)
+    sideDraftTimers.delete(sessionId)
+  }
+  dirtySideDrafts.delete(sessionId)
+  const storage = sideDraftStorage()
+  if (!storage) return
+  const draft = useSideChatStore.getState().drafts[sessionId]
+  const storageKey = `${SIDE_DRAFT_PREFIX}${sessionId}`
+  try {
+    if (!draft) {
+      storage.removeItem(storageKey)
+      return
+    }
+    const serialized = serializeSideDraft(draft)
+    if (serialized === null) storage.removeItem(storageKey)
+    else storage.setItem(storageKey, serialized)
+  } catch {
+    // Keep the draft in memory when storage is full or unavailable.
+  }
+}
+
+function scheduleSideDraftWrite(sessionId: string): void {
+  dirtySideDrafts.add(sessionId)
+  const prev = sideDraftTimers.get(sessionId)
+  if (prev) clearTimeout(prev)
+  sideDraftTimers.set(
+    sessionId,
+    setTimeout(() => writePersistedSideDraft(sessionId), SIDE_DRAFT_WRITE_DELAY_MS),
+  )
+}
+
+/** Flushes all pending debounced side-chat drafts to localStorage immediately. */
+export function flushSideDrafts(): void {
+  for (const sessionId of [...dirtySideDrafts]) writePersistedSideDraft(sessionId)
+}
+
 export const useSideChatStore = create<SideChatStore>(() => ({
-  drafts: {},
+  drafts: loadPersistedSideDrafts(),
   draftVersions: {},
   overrides: {},
   focus: {},
@@ -97,17 +284,28 @@ export const useSideChatStore = create<SideChatStore>(() => ({
   },
 }))
 
-const EMPTY: SideDraft = { text: '', quote: null, images: [] }
-const INITIAL_DRAFT_VERSION: SideDraftVersion = { text: 0, quote: 0 }
-const IMAGE_NAME_RE = /\.(png|jpe?g|gif|webp|bmp|avif|heic|heif|tiff?)$/i
-const GENERIC_PASTE_NAME_RE = /^image\.[a-z0-9]+$/i
+useSideChatStore.subscribe((state, previous) => {
+  if (state.drafts === previous.drafts) return
+  const ids = new Set([...Object.keys(previous.drafts), ...Object.keys(state.drafts)])
+  for (const sessionId of ids) {
+    if (state.drafts[sessionId] === previous.drafts[sessionId]) continue
+    if (!(sessionId in state.drafts)) {
+      writePersistedSideDraft(sessionId)
+    } else {
+      scheduleSideDraftWrite(sessionId)
+    }
+  }
+})
 
-/** By session id: draft image slots held for queued questions being taken back for editing. */
-const reservedSideImages = new Map<string, number>()
-const sideEditsInFlight = new Set<string>()
-
-let nextSideImageKey = 1
-let nextSideDraftVersion = 1
+if (typeof window !== 'undefined' && typeof window.addEventListener === 'function') {
+  window.addEventListener('pagehide', flushSideDrafts)
+  window.addEventListener('beforeunload', flushSideDrafts)
+}
+if (typeof document !== 'undefined' && typeof document.addEventListener === 'function') {
+  document.addEventListener('visibilitychange', () => {
+    if (document.visibilityState === 'hidden') flushSideDrafts()
+  })
+}
 
 function revokeObjectUrlIfBlob(url: string | null | undefined): void {
   if (

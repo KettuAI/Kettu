@@ -23,6 +23,7 @@ import {
 } from '@shared/log/debug-inspector'
 import { broadcast } from './events'
 import { createLogger } from './log'
+import { OPENED_AT_LOGIN_FLAG } from './login-item'
 
 const log = createLogger('debug')
 
@@ -119,21 +120,46 @@ export function hostInspector(name: string, url: string | null): void {
   ports?.setInspector(name, url)
 }
 
+// One-shot flags that belong only to the initial launch (login start, safe theme, installer, macOS PSN).
+const ONE_SHOT_FLAGS = /^(--(?:updated|safe-theme|safe-mode|squirrel-[a-z-]+)(=|$)|-psn_)/i
+
 /**
- * The arguments to start the next run with: this run's, with debugging in or out. A development
- * run has no `--debug`, so it passes the request in the environment, which `app.relaunch` keeps.
+ * The arguments to start the next run with: this run's persistent switches, with debugging in or
+ * out and one-shot launch arguments (opened files, deep links, login-start/recovery/safe-mode
+ * flags) stripped without duplicating existing flags. A development run has no `--debug`, so it
+ * passes the request in the environment, which `app.relaunch` keeps.
  */
 export function prepareRelaunch(
   debug: boolean,
   options?: { pageRecovery?: boolean },
 ): RelaunchOptions {
   // A development run keeps its own debugging port.
-  const switches = app.isPackaged
-    ? /^--(debug|remote-debugging-port|remote-debugging-pipe|updated)(=|$)/
-    : /^--(debug|updated)(=|$)/
-  const baseArgs = stripPageRecoveryFlags(
-    stripKettuDeepLinksFromArgv(process.argv.slice(1)),
-  ).filter((arg) => !switches.test(arg))
+  const debugSwitches = app.isPackaged
+    ? /^--(debug|remote-debugging-port|remote-debugging-pipe)(=|$)/
+    : /^--debug(=|$)/
+  const stripped = stripPageRecoveryFlags(stripKettuDeepLinksFromArgv(process.argv.slice(1)))
+  const baseArgs: string[] = []
+  const seenFlags = new Set<string>()
+  let keptDevEntry = app.isPackaged
+  for (const arg of stripped) {
+    // Anything at or after `--` is positional one-shot input (such as opened file paths).
+    if (arg === '--') break
+    if (!arg.startsWith('-')) {
+      // Unpackaged runs carry the Electron entry script (e.g. `out/main/index.js` or `.`) as the
+      // first positional argument; drop any subsequent one-shot file or folder arguments.
+      if (!keptDevEntry) {
+        baseArgs.push(arg)
+        keptDevEntry = true
+      }
+      continue
+    }
+    if (arg === OPENED_AT_LOGIN_FLAG || ONE_SHOT_FLAGS.test(arg) || debugSwitches.test(arg)) {
+      continue
+    }
+    if (seenFlags.has(arg)) continue
+    seenFlags.add(arg)
+    baseArgs.push(arg)
+  }
   if (app.isPackaged) {
     if (debug) baseArgs.push('--debug')
   } else if (debug) {

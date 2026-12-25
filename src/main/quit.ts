@@ -61,7 +61,7 @@ export interface QuitDeps {
    */
   onExitCommitted?(): void
   /** Runs once shutdown is finished and quitting is irreversible, before handing off to quit/update. */
-  onCleanExit?(): void
+  onCleanExit?(reason: QuitReason): void
   installUpdate(): Promise<void>
   /** Update where updates are not installed: moves the app to /Applications; false when it stays. */
   moveApp(): Promise<boolean>
@@ -89,7 +89,7 @@ export interface QuitDeps {
 }
 
 type Phase = 'idle' | 'asking' | 'stopping' | 'done'
-type QuitReason = Exclude<QuitRequest['reason'], 'close'> | 'move'
+export type QuitReason = Exclude<QuitRequest['reason'], 'close'> | 'move'
 
 /**
  * Stop and go on, stay, close the windows and keep the work running in the background, or restart
@@ -253,8 +253,9 @@ export class QuitFlow {
         this.hideWindowsForExit()
       }
       await this.deps.clearUpdateResume?.().catch(() => {})
+      this.relaunch = null
       this.phase = 'done'
-      this.deps.onCleanExit?.()
+      this.deps.onCleanExit?.(reason)
       app.quit()
     })
     return true
@@ -618,7 +619,10 @@ export class QuitFlow {
         const { answer } = resolution
         if (answer === 'when-idle') {
           log.info('Restart to update turned into restarting once the running work finishes')
-          if (runId === this.runSeq) this.phase = 'idle'
+          if (runId === this.runSeq) {
+            this.relaunch = null
+            this.phase = 'idle'
+          }
           this.deps.restartWhenIdle(
             initiator,
             requestId ?? undefined,
@@ -628,12 +632,18 @@ export class QuitFlow {
         }
         if (answer === 'background') {
           log.info('Quit turned into keeping the work running in the background')
-          if (runId === this.runSeq) this.phase = 'idle'
+          if (runId === this.runSeq) {
+            this.relaunch = null
+            this.phase = 'idle'
+          }
           this.keepRunning()
           return
         }
         if (!answer) {
-          if (runId === this.runSeq) this.phase = 'idle'
+          if (runId === this.runSeq) {
+            this.relaunch = null
+            this.phase = 'idle'
+          }
           if (resolution.silent) return
           log.info(`${reason === 'quit' ? 'Quit' : 'Restart'} cancelled`)
           if (isUpdate) {
@@ -706,7 +716,7 @@ export class QuitFlow {
     if (shutDownResult.status === 'rejected') throw shutDownResult.reason
     log.info(`Hosts stopped and state flushed in ${(performance.now() - started).toFixed(1)} ms`)
     this.phase = 'done'
-    this.deps.onCleanExit?.()
+    this.deps.onCleanExit?.(reason)
     if (reason === 'update') {
       if (prepareResult === 'launched') {
         app.quit()
@@ -726,7 +736,9 @@ export class QuitFlow {
           .finally(() => app.quit())
       }, INSTALL_FALLBACK_MS).unref()
     } else {
-      if (reason === 'restart') app.relaunch(this.relaunch?.())
+      const relaunch = this.relaunch
+      this.relaunch = null
+      if (reason === 'restart') app.relaunch(relaunch?.())
       app.quit()
     }
   }

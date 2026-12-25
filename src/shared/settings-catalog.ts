@@ -3978,6 +3978,16 @@ const ENTRIES = {
     part: 'desktop',
     kind: 'action',
   },
+  'advanced.restart': {
+    section: 'advanced',
+    row: 'restart',
+    group: 'advanced.groups.data',
+    name: 'advanced.restart.name',
+    description: 'advanced.restart.description',
+    keywords: 'advanced.restart.keywords',
+    part: 'desktop',
+    kind: 'action',
+  },
   'advanced.scratch-root': {
     section: 'storage',
     row: 'scratch-root',

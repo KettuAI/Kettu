@@ -1,5 +1,5 @@
 import { act, cleanup, fireEvent, render } from '@testing-library/react'
-import { afterEach, describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import {
   CATALOG,
   presentRows,
@@ -11,6 +11,7 @@ import {
 import { applyLanguage } from '@renderer/lib/i18n'
 import { SettingsContent } from '@renderer/features/settings/settings-page'
 import { useClientParts, useSettingsSections } from '@renderer/features/settings/pages'
+import { useSettingsHostStore } from '@renderer/stores/host-scope'
 import { receiveSshVault } from '@renderer/stores/ssh-vault'
 import {
   openSettings,
@@ -285,6 +286,78 @@ describe('Settings links', () => {
         expect(document.querySelector(`[data-setting-row="${shown}"]`), row).not.toBeNull()
       }
     } finally {
+      guard.restore()
+    }
+  })
+
+  it('shows Restart Kettu in Advanced on this computer, finds it by search, and hides it for another computer', async () => {
+    applyLanguage('en')
+    seedStores()
+    useSettingsHostStore.setState({ hostId: null })
+    const restartSpy = vi.fn(async () => {})
+    const originalApp = window.kettu.app
+    Object.defineProperty(window.kettu, 'app', {
+      value: new Proxy(originalApp, {
+        get(target, key) {
+          if (key === 'restart') return restartSpy
+          return Reflect.get(target, key)
+        },
+      }),
+      configurable: true,
+    })
+    openSettings('advanced')
+
+    const guard = mountGuard()
+    try {
+      const view = render(<SettingsContent />, guard.rootOptions)
+      await settle()
+      const row = view.baseElement.querySelector('[data-setting-row="restart"]')
+      expect(row).not.toBeNull()
+      const button = row!.querySelector('button')
+      expect(button).not.toBeNull()
+      act(() => {
+        fireEvent.click(button!)
+      })
+      await settle()
+      expect(restartSpy).toHaveBeenCalledTimes(1)
+
+      // Searching finds Restart Kettu in both English and Chinese.
+      const search = view.baseElement.querySelector<HTMLInputElement>(
+        '.kettu-settings__search input',
+      )
+      expect(search).not.toBeNull()
+      act(() => {
+        fireEvent.change(search!, { target: { value: 'restart' } })
+      })
+      await settle()
+      expect(view.baseElement.textContent).toContain('Restart Kettu')
+
+      applyLanguage('zh-CN')
+      act(() => {
+        fireEvent.change(search!, { target: { value: '重启' } })
+      })
+      await settle()
+      expect(view.baseElement.textContent).toContain('重启 Kettu')
+
+      // Viewing another computer's settings hides Restart Kettu (in both page and search).
+      act(() => {
+        fireEvent.change(search!, { target: { value: '' } })
+        useSettingsHostStore.setState({ hostId: 'studio' })
+        openSettings('advanced')
+      })
+      await settle()
+      expect(view.baseElement.querySelector('[data-setting-row="restart"]')).toBeNull()
+      act(() => {
+        fireEvent.change(search!, { target: { value: '重启' } })
+      })
+      await settle()
+      expect(view.baseElement.textContent).not.toContain('重启 Kettu')
+    } finally {
+      Object.defineProperty(window.kettu, 'app', {
+        value: originalApp,
+        configurable: true,
+      })
+      useSettingsHostStore.setState({ hostId: null })
       guard.restore()
     }
   })
