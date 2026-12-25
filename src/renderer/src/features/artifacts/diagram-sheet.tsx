@@ -52,7 +52,8 @@ import { setViewerState, type RightCard, type ViewerMode } from '@renderer/store
 import type { EdgePreview } from '@renderer/viewers/diagram/page-drawing'
 import type { AreaDrag } from '@renderer/viewers/diagram/page-stage'
 import { useDiagramCamera, type Insets } from '@renderer/viewers/diagram/use-camera'
-import { useFollowScroll, type AgentFollow } from './agent-follow-model'
+import { useFollowControl, useFollowScroll, type AgentFollow } from './agent-follow-model'
+import { WriterBadge } from './row-marks'
 import type { Camera } from './camera'
 import { slideClear } from './card-room'
 import type { PlaceAsk, SheetWalk } from './change-walk'
@@ -145,6 +146,7 @@ export function DiagramSheet({
   onAsked,
   focusThread,
   writer = null,
+  followThread = null,
   follow = null,
 }: {
   id: string
@@ -168,6 +170,7 @@ export function DiagramSheet({
   onAsked: (seq: number) => void
   focusThread: { thread: string; seq: number } | null
   writer?: Writer | null
+  followThread?: { page: string; ids: readonly string[]; key: string } | null
   follow?: AgentFollow | null
 }) {
   const { t } = useTranslation('artifacts')
@@ -211,12 +214,14 @@ export function DiagramSheet({
 
   const [stage, setStage] = useState<HTMLElement | null>(null)
   const insets: Insets = { top: 0, bottom: DOCK_ROOM, left: cards.left, right: cards.right }
+  const followControl = useFollowControl()
   const followScroll = useFollowScroll(follow)
   const cancelWalkHome = surface.cancelWalkHome
   const onUserMove = useCallback(() => {
     cancelWalkHome()
     followScroll.moved()
-  }, [cancelWalkHome, followScroll])
+    if (followControl.following) followControl.stop()
+  }, [cancelWalkHome, followScroll, followControl])
   const view = useDiagramCamera(stage, page.id, drawing.bounds, insets, onUserMove, shell.open)
   const { camera, size, show } = view
   const setPage = useCallback((next: string) => setViewerState(id, { page: next }), [id])
@@ -404,7 +409,9 @@ export function DiagramSheet({
 
   const writingMarks = useMemo(() => {
     const out = new Map<string, ReactNode>()
-    for (const [key, entry] of heldByNodeKey) out.set(key, entry.mark)
+    for (const [key, entry] of heldByNodeKey) {
+      out.set(key, <WriterBadge agentId={entry.agentId} hostId={entry.hostId} name={entry.name} />)
+    }
     return out.size > 0 ? out : null
   }, [heldByNodeKey])
 
@@ -1170,6 +1177,19 @@ export function DiagramSheet({
     boundsOfIds,
   })
 
+  // Esc stops active follow before clearing diagram selection when no draft/thread/inline editor is open.
+  useEffect(() => {
+    if (!followControl.following || draft || openThread || activeInline || pointMenu) return
+    const onKey = (event: KeyboardEvent) => {
+      if (event.key !== 'Escape' || event.defaultPrevented) return
+      event.preventDefault()
+      event.stopPropagation()
+      followControl.stop()
+    }
+    window.addEventListener('keydown', onKey, true)
+    return () => window.removeEventListener('keydown', onKey, true)
+  }, [followControl, draft, openThread, activeInline, pointMenu])
+
   // ---------- Follow agent writing ----------
 
   const place = follow?.writing.place
@@ -1206,6 +1226,14 @@ export function DiagramSheet({
   useEffect(() => {
     if (revealSeq) revealNow.current()
   }, [revealSeq])
+  const followThreadSeen = useRef('')
+  useEffect(() => {
+    if (!followThread || followThread.key === followThreadSeen.current) return
+    followThreadSeen.current = followThread.key
+    const all = followThread.ids.flatMap((each) => boxOf(followThread.page, each) ?? [])
+    markRevealed()
+    goTo(followThread.page, all.length > 0 ? boundsOf(all) : null, null, false)
+  }, [followThread, boxOf, markRevealed])
 
   // ---------- Contents card metadata & View stream ----------
 

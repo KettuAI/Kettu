@@ -352,7 +352,7 @@
       "writing": "{{agent}} 正在写",
       "writingIn": "{{agent}} 正在写 <b>{{place}}</b>",
       "writingOn": "{{agent}} 正在写 <b>{{place}}</b>",
-      "follow": "跟随",
+      "follow": "跟着看",
       "following": "正在跟随 <b>{{agent}}</b>",
       "stop": "停止",
       "filling": "{{agent}} 正在填写 <b>{{range}}</b>",
@@ -1763,6 +1763,44 @@
         "defaultTitle": "空白图",
         "desc": "从空白画布开始"
       }
+    }
+  },
+  "presence": {
+    "writingWhere": "在写「{{where}}」",
+    "writing": "在写",
+    "workingComments": "在看这几条评论",
+    "readingWhere": "在看「{{where}}」",
+    "reading": "在看",
+    "here": "在这里",
+    "device": {
+      "yours": "你的 {{device}}"
+    },
+    "visitors": {
+      "label": "网页访客"
+    },
+    "tip": {
+      "line": "{{who}}　{{what}}",
+      "follow": "点一下跟着看",
+      "stopFollow": "点一下不再跟着",
+      "visit": "点一下去那里",
+      "share": "点一下看分享设置"
+    },
+    "moreOthers": "另外 {{count}} 个也在",
+    "tabWriting": "{{agent}} 在写",
+    "follow": {
+      "lead": "跟着 {{agent}}",
+      "rest": "　{{doing}}",
+      "stop": "不跟了"
+    },
+    "heldSlideFlag": "{{agent}} · 写完就能改",
+    "held": {
+      "verbEdit": "改",
+      "verbDelete": "删",
+      "writingWhere": "{{agent}} 在写「{{where}}」，写完就能{{verb}}。评论照常。",
+      "wroteWhere": "{{agent}} 这一轮写过「{{where}}」，写完就能{{verb}}。评论照常。",
+      "writingWhole": "{{agent}} 正在写这份产物，写完就能{{verb}}。评论照常。",
+      "wroteWhole": "{{agent}} 这一轮写过这份产物，写完就能{{verb}}。评论照常。",
+      "unknown": "有智能体正在写这里，写完就能{{verb}}。评论照常。"
     }
   }
 }

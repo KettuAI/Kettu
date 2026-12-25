@@ -899,6 +899,13 @@
   font-variant-numeric: tabular-nums;
   color: var(--attention);
 }
+.kp-stab__agent {
+  display: inline-grid;
+  flex: none;
+  place-items: center;
+  width: 16px;
+  height: 16px;
+}
 .kp-stab__dot,
 .kp-stab__badge {
   flex: none;
@@ -994,7 +1001,7 @@
     color var(--duration-xs) ease;
 }
 /* Status dots share the right-side close slot at rest and cross-fade out when close appears. */
-.kp-stab:has(.kp-stab__x) .kp-stab__dot {
+.kp-stab:has(.kp-stab__x) :is(.kp-stab__dot, .kp-stab__agent) {
   position: absolute;
   top: 50%;
   right: 10px;
@@ -1004,8 +1011,11 @@
     opacity var(--stab-out) var(--ease-out-quint),
     transform var(--stab-out) var(--ease-out-quint);
 }
+.kp-stab:has(.kp-stab__x) .kp-stab__agent {
+  right: 6px;
+}
 .kp-stab:has(.kp-stab__x):is(:hover, :has(:focus-visible)):not([data-editing], [data-dragging])
-  .kp-stab__dot {
+  :is(.kp-stab__dot, .kp-stab__agent) {
   opacity: 0;
   transform: translateY(-50%) scale(0.5);
   transition:

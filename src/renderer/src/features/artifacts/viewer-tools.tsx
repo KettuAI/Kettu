@@ -158,12 +158,15 @@ export interface ToolsInput {
   /** The content area, for a popover's place when nothing on it says where. */
   area: React.RefObject<HTMLDivElement | null>
   root: React.RefObject<HTMLDivElement | null>
+  /** Follows an agent session (offered from EditPanel when a picked element is held). */
+  onFollowSession?: (sessionId: string) => void
 }
 
 const emptyBatches: readonly CommentBatch[] = []
 const emptyAgentWork: ArtifactAgentWork = {
   sessions: [],
   activeThreadIds: new Set(),
+  activeThreadAgents: new Map(),
   runningBatch: null,
   pausedQueue: null,
   reviewBatch: null,
@@ -264,6 +267,7 @@ export function useViewerTools(input: ToolsInput) {
     [],
   )
   const activeThreadIds = agentWork.activeThreadIds
+  const activeThreadAgents = agentWork.activeThreadAgents
   const batchPinsVisible = !!agentWork.runningBatch || !!agentWork.reviewBatch
   /** A thread opened from the Comments card (e.g. missing anchor, View mode, or resolved thread). */
   const [cardThread, setCardThread] = useState<{ id: string; at: Box | null } | null>(null)
@@ -1316,6 +1320,7 @@ export function useViewerTools(input: ToolsInput) {
           onAsk={askElement}
           onComment={commentElement}
           onOpenSession={openSession}
+          onFollow={input.onFollowSession}
         />
       ),
       onClose: () => editor.clearPick(),
@@ -1592,6 +1597,7 @@ export function useViewerTools(input: ToolsInput) {
   const commentSurface = useMemo<CommentSurfaceValue>(
     () => ({
       activeThreadIds,
+      activeThreadAgents,
       heldIds,
       showResolved,
       sendOpen,
@@ -1615,6 +1621,7 @@ export function useViewerTools(input: ToolsInput) {
     }),
     [
       activeThreadIds,
+      activeThreadAgents,
       heldIds,
       showResolved,
       sendOpen,
@@ -1795,8 +1802,17 @@ function useHeldBy(input: ToolsInput, editing: EditorState): HeldBy | null {
   const type = input.summary?.type ?? null
   let piece: HeldBy['piece'] = 'page'
   const holder = pick
-    ? sessions.find((s) =>
-        (s.held ?? []).some((held) => {
+    ? sessions.find((s) => {
+        const livePlace = s.writing?.live ? s.writing.place : null
+        if (livePlace?.kind === 'frame' && s.writing?.path === pick.selection.path) {
+          piece = 'frame'
+          return true
+        }
+        if (livePlace?.kind === 'file' && livePlace.path === pick.selection.path) {
+          piece = 'page'
+          return true
+        }
+        return (s.held ?? []).some((held) => {
           if (held.kind === 'whole') return true
           if (held.kind === 'frame' && held.file === pick.selection.path) {
             piece = 'frame'
@@ -1809,8 +1825,8 @@ function useHeldBy(input: ToolsInput, editing: EditorState): HeldBy | null {
             return true
           }
           return false
-        }),
-      )
+        })
+      })
     : undefined
   const session = useSessionsStore((s) => (holder ? (s.byId[holder.sessionId] ?? null) : null))
   if (!holder) return null

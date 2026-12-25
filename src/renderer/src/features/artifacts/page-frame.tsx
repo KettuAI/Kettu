@@ -14,6 +14,7 @@ import { Icon } from '@renderer/components/affect/app-shell'
 import { cn } from '@renderer/lib/utils'
 import { saveArtifactScroll, savedArtifactScroll } from '@renderer/stores/artifact-viewer'
 import { ArtifactIframe } from './artifact-iframe'
+import { useFollowControl, useFrameFollowStop } from './agent-follow-model'
 import { PickLayer } from './canvas-view'
 import { useCommentSurface } from './comment-surface-context'
 import { useEditorFrame, useEditorState, type ArtifactEditor } from './editor'
@@ -68,6 +69,7 @@ export function PageFrame({
 }) {
   const { t } = useTranslation('artifacts')
   const surface = useCommentSurface()
+  const followControl = useFollowControl()
   const frame = useRef<HTMLIFrameElement>(null)
   const driven = useEditorFrame(editor, null)
   const mode = useEditorState(editor).mode
@@ -78,12 +80,14 @@ export function PageFrame({
   const origin = url.slice(0, -1)
   const trackScroll = scrollTarget !== null
   // Earlier versions render without an ArtifactEditor; keep a lightweight FrameLink so scroll
-  // tracking and port transport still work there too.
+  // tracking, follow wheel/drag stop, and port transport still work there too.
+  const needStandalone = (trackScroll || followControl.following) && !editor
   const standaloneLink = useMemo(
-    () => (trackScroll && !editor ? new FrameLink(origin, () => {}) : null),
-    [trackScroll, editor, origin],
+    () => (needStandalone ? new FrameLink(origin, () => {}) : null),
+    [needStandalone, origin],
   )
   const activeLink = driven.frame?.link ?? standaloneLink
+  useFrameFollowStop(activeLink)
   const portReadyRef = useRef(false)
   const scrollTargetRef = useRef<ArtifactScrollTarget | null>(scrollTarget)
   const skipInitialRestoreRef = useRef(skipInitialRestore)
@@ -263,38 +267,61 @@ export function PageFrame({
         const pagePath = scrollTarget?.page
           ? normalizeArtifactScrollPage(scrollTarget.page)
           : ARTIFACT_ENTRY
+        const agentAreas = (surface.threads ?? []).filter(
+          (th) =>
+            surface.activeThreadIds.has(th.id) && th.anchor.path === pagePath && th.anchor.area,
+        )
         const draftArea =
           surface.draftAnchor?.area && surface.draftAnchor.path === pagePath
             ? surface.draftAnchor.area
             : null
         const focusId = surface.activeThreadId ?? surface.hoveredThreadId
-        const focusThread = focusId
-          ? (surface.threads ?? []).find(
-              (th) => th.id === focusId && th.anchor.path === pagePath && th.anchor.area,
-            )
-          : null
+        const focusThread =
+          focusId && !surface.activeThreadIds.has(focusId)
+            ? (surface.threads ?? []).find(
+                (th) => th.id === focusId && th.anchor.path === pagePath && th.anchor.area,
+              )
+            : null
         const area = draftArea ?? focusThread?.anchor.area ?? null
-        if (!area) return null
+        if (!area && agentAreas.length === 0) return null
         return (
           <>
-            <div
-              aria-hidden
-              className={draftArea ? 'k-carea k-carea--live' : 'k-carea'}
-              style={{
-                left: `${area.x * 100}%`,
-                top: `${area.y * 100}%`,
-                width: `${area.w * 100}%`,
-                height: `${area.h * 100}%`,
-              }}
-            />
+            {agentAreas.map((th) => {
+              const a = th.anchor.area!
+              return (
+                <div
+                  key={`ag-${th.id}`}
+                  aria-hidden
+                  className="k-carea k-carea--agent"
+                  style={{
+                    left: `${a.x * 100}%`,
+                    top: `${a.y * 100}%`,
+                    width: `${a.w * 100}%`,
+                    height: `${a.h * 100}%`,
+                  }}
+                />
+              )
+            })}
+            {area && (
+              <div
+                aria-hidden
+                className={draftArea ? 'k-carea k-carea--live' : 'k-carea'}
+                style={{
+                  left: `${area.x * 100}%`,
+                  top: `${area.y * 100}%`,
+                  width: `${area.w * 100}%`,
+                  height: `${area.h * 100}%`,
+                }}
+              />
+            )}
             {draftArea && (
               <span
                 aria-hidden
                 className="k-cpin"
                 data-active=""
                 style={{
-                  left: `calc(${(area.x + area.w) * 100}% - 3px)`,
-                  top: `calc(${area.y * 100}% - 20px)`,
+                  left: `calc(${(draftArea.x + draftArea.w) * 100}% - 3px)`,
+                  top: `calc(${draftArea.y * 100}% - 20px)`,
                 }}
               >
                 {(surface.threads?.length ?? 0) + 1}

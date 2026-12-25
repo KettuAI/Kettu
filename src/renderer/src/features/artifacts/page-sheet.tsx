@@ -1,5 +1,5 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react'
-import { RefreshIcon, Copy01Icon, Tick02Icon } from '@hugeicons/core-free-icons'
+import { RefreshIcon, Copy01Icon, SparklesIcon, Tick02Icon } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
 import { ARTIFACT_ENTRY, isWebPageFile } from '@shared/artifact-files'
 import type { PageErrors } from '@shared/artifact-runtime/page-errors'
@@ -489,7 +489,7 @@ function ErrorChip({
                 <Button
                   size="sm"
                   loading={sending}
-                  icon={<span className="aps-ask__mark">{agent.mark}</span>}
+                  icon={<Icon icon={SparklesIcon} size={14} />}
                   onClick={fix}
                 >
                   {t('sheet.errors.fix', { agent: agent.name })}

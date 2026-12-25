@@ -5,6 +5,7 @@
 import { createContext, useContext } from 'react'
 import type { CommentAnchor, CommentThread } from '@shared/artifact-comments'
 import type { CanvasDoc } from '@shared/canvas-doc'
+import type { ActiveThreadAgent } from './use-agent-work'
 import type { ArtifactEditor } from './editor'
 import {
   canInlineBookThread,
@@ -26,6 +27,8 @@ export interface ViewportBox {
 export interface CommentSurfaceValue {
   /** Thread ids currently being edited by an agent (for spinning orange ring). */
   activeThreadIds: ReadonlySet<string>
+  /** Agent currently working on a thread id (for the orange name flag beside its pin). */
+  activeThreadAgents: ReadonlyMap<string, ActiveThreadAgent>
   /** Draft thread ids currently excluded ("held back") in the send popover. */
   heldIds: ReadonlySet<string>
   /** True when the Comments card is on the Resolved tab (surfaces show resolved pins). */
@@ -68,6 +71,7 @@ export interface CommentSurfaceValue {
 
 const NO_COMMENT_SURFACE: CommentSurfaceValue = {
   activeThreadIds: new Set(),
+  activeThreadAgents: new Map(),
   heldIds: new Set(),
   showResolved: false,
   sendOpen: false,

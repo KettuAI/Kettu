@@ -72,11 +72,21 @@ export interface ReviewCommentBatch {
   version: number | null
 }
 
+/** Agent currently modifying a specific comment thread, for rendering its name flag on the pin. */
+export interface ActiveThreadAgent {
+  sessionId: string
+  agentId: SessionSummary['agentId']
+  hostId: string | null
+  name: string
+}
+
 export interface ArtifactAgentWork {
   /** All active sessions working on this artifact, with inferred active comment/batch context. */
   sessions: readonly AgentWorkSession[]
   /** Thread ids currently being modified by any active session (never guessed). */
   activeThreadIds: ReadonlySet<string>
+  /** Agent metadata keyed by active comment thread id (never guessed). */
+  activeThreadAgents: ReadonlyMap<string, ActiveThreadAgent>
   /** Running (or unpaused queued) comment batch for this artifact, or null when idle or paused. */
   runningBatch: RunningCommentBatch | null
   /** Queued batches waiting in a paused session queue (shown with Resume when nothing is running). */
@@ -199,6 +209,7 @@ export function useArtifactAgentWork(
     const batchById = new Map(batches.map((b) => [b.id, b]))
 
     const activeThreadIds = new Set<string>()
+    const activeThreadAgents = new Map<string, ActiveThreadAgent>()
     const sessions: AgentWorkSession[] = []
 
     for (const s of presenceSessions) {
@@ -210,11 +221,20 @@ export function useArtifactAgentWork(
       }
       if (!summary) continue
       const hostId = hostOfSession(summary)
+      const name = agentName(summary.agentId, hostId)
+      if (activeThreadId && threadById.has(activeThreadId)) {
+        activeThreadAgents.set(activeThreadId, {
+          sessionId: s.sessionId,
+          agentId: summary.agentId,
+          hostId,
+          name,
+        })
+      }
       sessions.push({
         sessionId: s.sessionId,
         agentId: summary.agentId,
         hostId,
-        name: agentName(summary.agentId, hostId),
+        name,
         editing: s.editing,
         held: s.held ?? null,
         writing: s.writing ?? null,
@@ -305,6 +325,7 @@ export function useArtifactAgentWork(
     return {
       sessions,
       activeThreadIds,
+      activeThreadAgents,
       runningBatch,
       pausedQueue,
       reviewBatch,

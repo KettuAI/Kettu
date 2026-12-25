@@ -748,3 +748,15 @@ describe('how a frame may flood the window', () => {
     expect(rate({ scroll: { path: 'index.html', x: 0, y: 1 } })).toBe('anchor')
   })
 })
+
+describe('follow movement and held document reports', () => {
+  it('accepts moved: true alone and rejects false or mixed payloads', () => {
+    expect(parseSelectMessage(keyMessage({ moved: true }))?.moved).toBe(true)
+    expect(parseSelectMessage(keyMessage({ moved: false }))).toBeNull()
+    expect(parseSelectMessage(keyMessage({ moved: true, key: 'Escape' }))).toBeNull()
+  })
+
+  it('accepts document held edit report', () => {
+    expect(parseSelectMessage(keyMessage({ doc: { t: 'held' } }))?.doc).toEqual({ t: 'held' })
+  })
+})

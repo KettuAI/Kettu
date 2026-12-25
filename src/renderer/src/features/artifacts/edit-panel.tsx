@@ -272,6 +272,7 @@ export function EditPanel({
   onAsk,
   onComment,
   onOpenSession,
+  onFollow,
 }: {
   id: string
   /** The version shown, where the element was picked. */
@@ -288,6 +289,7 @@ export function EditPanel({
   onAsk: () => void
   onComment: () => void
   onOpenSession: (sessionId: string) => void
+  onFollow?: (sessionId: string) => void
 }) {
   const { t } = useTranslation('artifacts')
   const { selection } = picked
@@ -645,6 +647,11 @@ export function EditPanel({
             <Button variant="secondary" size="sm" onClick={onAsk}>
               {t('edit.askShort')}
             </Button>
+            {heldBy && onFollow && (
+              <Button variant="secondary" size="sm" onClick={() => onFollow(heldBy.sessionId)}>
+                {t('viewer.follow.follow')}
+              </Button>
+            )}
             {heldBy && (
               <Button variant="ghost" size="sm" onClick={() => onOpenSession(heldBy.sessionId)}>
                 {t('ask.openSession')}
@@ -985,9 +992,11 @@ export function ColorInput({
 export function HeldCard({
   heldBy,
   onOpenSession,
+  onFollow,
 }: {
   heldBy: HeldBy
   onOpenSession: (sessionId: string) => void
+  onFollow?: (sessionId: string) => void
 }) {
   const { t } = useTranslation('artifacts')
   return (
@@ -1010,9 +1019,16 @@ export function HeldCard({
             </>
           }
           actions={
-            <Button variant="ghost" size="sm" onClick={() => onOpenSession(heldBy.sessionId)}>
-              {t('ask.openSession')}
-            </Button>
+            <>
+              {onFollow && (
+                <Button variant="secondary" size="sm" onClick={() => onFollow(heldBy.sessionId)}>
+                  {t('viewer.follow.follow')}
+                </Button>
+              )}
+              <Button variant="ghost" size="sm" onClick={() => onOpenSession(heldBy.sessionId)}>
+                {t('ask.openSession')}
+              </Button>
+            </>
           }
         >
           {t(heldBy.piece === 'page' ? 'edit.heldWhole' : 'edit.held')}

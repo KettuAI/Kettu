@@ -37,8 +37,14 @@ export interface Marks {
   step: number | null
   focus: number | null
   quote: string | null
-  /** The nodes an agent is writing, from and to, its tag, and its cursor when the window knows. */
-  held: { from: number; to: number; tag: string; cursor: AgentCursor | null } | null
+  /** The nodes an agent is writing, from and to, its tag, optional mark drawer, and its cursor when the window knows. */
+  held: {
+    from: number
+    to: number
+    tag: string
+    mark?: ((into: HTMLElement) => () => void) | null
+    cursor: AgentCursor | null
+  } | null
   room: { index: number; height: number } | null
   byline: readonly string[] | null
 }
@@ -143,15 +149,28 @@ function build(doc: PMNode, marks: Marks): DecorationSet {
       )
     }
     if (held && index === marks.held!.from && !marks.held!.cursor) {
+      const heldInfo = marks.held!
       out.push(
         Decoration.widget(
           offset,
           () => {
             const pill = el('div', 'kd-writer')
-            pill.append(el('span', 'kd-writer-dots'), el('span', '', marks.held!.tag))
+            if (heldInfo.mark) {
+              const mark = el('span', 'kd-writer-mark')
+              pill.append(mark, el('span', '', heldInfo.tag))
+              const undraw = heldInfo.mark(mark)
+              ;(pill as HTMLElement & { undraw?: () => void }).undraw = undraw
+            } else {
+              pill.append(el('span', 'kd-writer-dots'), el('span', '', heldInfo.tag))
+            }
             return pill
           },
-          { side: -1, key: `writer-${marks.held!.tag}`, ignoreSelection: true },
+          {
+            side: -1,
+            key: `writer-${heldInfo.tag}-${heldInfo.mark ? 'm' : 'd'}`,
+            ignoreSelection: true,
+            destroy: (node) => (node as HTMLElement & { undraw?: () => void }).undraw?.(),
+          },
         ),
       )
     }
@@ -327,9 +346,14 @@ export function touchesHeld(state: EditorState, from: number, to: number): boole
 /** A transaction that changes the document from the window's side, such as another version. */
 export const REMOTE = 'kdRemote'
 
-export const DocMarks = Extension.create({
+export const DocMarks = Extension.create<{ onHeld?: () => void }>({
   name: 'kdMarks',
+  addOptions() {
+    return { onHeld: undefined }
+  },
   addProseMirrorPlugins() {
+    let lastHeldAt = 0
+    const onHeld = this.options.onHeld
     return [
       new Plugin({
         key: marksKey,
@@ -371,6 +395,13 @@ export const DocMarks = Extension.create({
             step.getMap().forEach((from, to) => {
               if (from <= held.to && to >= held.from) touches = true
             })
+          }
+          if (touches && onHeld) {
+            const now = Date.now()
+            if (now - lastHeldAt >= 400) {
+              lastHeldAt = now
+              onHeld()
+            }
           }
           return !touches
         },

@@ -22,6 +22,7 @@ import {
   PlayIcon,
   ShapesIcon,
   SolidLine01Icon,
+  SparklesIcon,
   RectangularIcon,
   SquareIcon,
   TextFontIcon,
@@ -53,7 +54,15 @@ import { toast } from '@renderer/components/ui/toast'
 import { createShellResizeDeferrer } from '@renderer/features/shell/shell-resize'
 import { ArtifactIframe } from './artifact-iframe'
 import { stepZoom } from './camera'
-import { jsonWords, jsonWordsSoFar, useFollowScroll, type AgentFollow } from './agent-follow-model'
+import {
+  jsonWords,
+  jsonWordsSoFar,
+  useFollowControl,
+  useFollowScroll,
+  useFrameFollowStop,
+  type AgentFollow,
+} from './agent-follow-model'
+import { showHeldLockToast } from './held-lock'
 import {
   setDeckNotes,
   setDeckSlide,
@@ -240,8 +249,16 @@ export function DeckSheet({
   focusThread: { thread: string; seq: number } | null
   /** Before and after, where an agent's version changed the slide shown. */
   compare: CompareSwitch | null
-  /** An agent writing it: the slides it holds, or null for every slide, and its name and mark. */
-  writing?: { slides: readonly number[] | null; name: string; mark: ReactNode } | null
+  /** An agent writing it: the slides it holds, or null for every slide, its name, mark, and follow callback. */
+  writing?: {
+    sessionId: string
+    slides: readonly number[] | null
+    name: string
+    mark: ReactNode
+    badge: ReactNode
+    live: boolean
+    onFollow?: () => void
+  } | null
   /** The agent writing it, for its cursor and Follow. */
   follow?: AgentFollow | null
   /** The deck's project folder (or scratch folder), used to scope embedded diagrams. */
@@ -344,7 +361,9 @@ export function DeckSheet({
   const [src] = useState(() => pageUrl(url, shown.version))
   const frame = useRef<HTMLIFrameElement | null>(null)
   const link = useMemo(() => new FrameLink(origin, () => {}), [origin])
+  const followControl = useFollowControl()
   useModeKeys(link)
+  useFrameFollowStop(link)
   const [loaded, setLoaded] = useState(false)
   const [linked, setLinked] = useState(false)
   const [prevReloads, setPrevReloads] = useState(reloads)
@@ -847,10 +866,17 @@ export function DeckSheet({
     return () => window.removeEventListener('keydown', onKeyDown, true)
   }, [where])
 
+  const followControlRef = useRef(followControl)
+  useLayoutEffect(() => {
+    followControlRef.current = followControl
+  })
   useEffect(() => {
     link.open()
     link.decks((report) => onReport.current(report))
-    link.keys((key) => void keys.current(key, false))
+    link.keys((key) => {
+      if (keys.current(key, false)) return
+      if (key === 'Escape' && followControlRef.current.following) followControlRef.current.stop()
+    })
     return () => link.dispose()
   }, [link])
 
@@ -860,6 +886,29 @@ export function DeckSheet({
   const sendEdit = useCallback(
     (edit: DeckEdit) => link.post({ v: RUNTIME_VERSION, kind: 'select-deck-edit', edit }),
     [link],
+  )
+  const isSlideHeld = useCallback(
+    (slideNum: number) =>
+      !!writing &&
+      latest &&
+      (writing.slides === null || writing.slides.includes(slideNum) || agentSlide === slideNum),
+    [writing, latest, agentSlide],
+  )
+  const warnHeldSlide = useCallback(
+    (slideNum: number, action: 'edit' | 'delete') => {
+      if (!writing) return
+      const targetSlide = deck?.slides[slideNum - 1]
+      showHeldLockToast(t, {
+        agent: writing.name,
+        where: targetSlide
+          ? slideName(targetSlide)
+          : t('viewer.follow.slide', { number: slideNum }),
+        live: writing.live && (agentSlide === null || agentSlide === slideNum),
+        action,
+        onFollow: writing.onFollow ?? null,
+      })
+    },
+    [writing, deck, agentSlide, t],
   )
   const railEditing = useMemo<RailEditing | null>(
     () =>
@@ -875,10 +924,18 @@ export function DeckSheet({
             },
             onRemove: (n) => {
               if (count <= 1) return
+              if (isSlideHeld(n)) {
+                warnHeldSlide(n, 'delete')
+                return
+              }
               sendEdit({ op: 'remove-slide', slide: n })
               if (n < current || (n === current && n === count)) setDeckSlide(id, current - 1)
             },
             onMove: (n, to) => {
+              if (isSlideHeld(n) || isSlideHeld(to)) {
+                warnHeldSlide(isSlideHeld(n) ? n : to, 'edit')
+                return
+              }
               sendEdit({ op: 'move-slide', slide: n, to })
               const at =
                 n === current
@@ -892,15 +949,25 @@ export function DeckSheet({
             },
           }
         : null,
-    [editable, sendEdit, id, count, current],
+    [editable, sendEdit, id, count, current, isSlideHeld, warnHeldSlide],
   )
   const picker = useRef<HTMLInputElement>(null)
   const insert = useCallback(
-    (what: DeckInsert) => sendEdit({ op: 'insert', slide: current, insert: what }),
-    [sendEdit, current],
+    (what: DeckInsert) => {
+      if (writesShown) {
+        warnHeldSlide(current, 'edit')
+        return
+      }
+      sendEdit({ op: 'insert', slide: current, insert: what })
+    },
+    [sendEdit, current, writesShown, warnHeldSlide],
   )
   const onPicture = async (file: File | undefined) => {
     if (!file) return
+    if (writesShown) {
+      warnHeldSlide(current, 'edit')
+      return
+    }
     if (file.size > DECK_PICTURE_BYTES) {
       toast(t('deck.edit.pictureTooLarge'), undefined, { tone: 'warning' })
       return
@@ -979,7 +1046,7 @@ export function DeckSheet({
               : agentSlide === null
                 ? writing.slides
                 : [...writing.slides, agentSlide],
-          mark: writing.mark,
+          mark: writing.badge,
         }
       : null
 
@@ -1013,7 +1080,7 @@ export function DeckSheet({
               <WriterTag
                 className="adk-writer"
                 mark={writing.mark}
-                name={t('viewer.writing.tag', { agent: writing.name })}
+                name={t('presence.heldSlideFlag', { agent: writing.name })}
                 style={{ left: place.x, top: place.y - 28 }}
               />
             )}
@@ -1023,6 +1090,9 @@ export function DeckSheet({
               data-flash={flash !== null || undefined}
               data-writing={(writesShown && !agentBox) || undefined}
               style={{ left: place.x, top: place.y, width: shownW, height: shownH }}
+              onPointerDown={() => {
+                if (modeAsked === 'edit' && writesShown) warnHeldSlide(current, 'edit')
+              }}
             >
               <ArtifactIframe
                 iframeRef={(el) => {
@@ -1037,6 +1107,17 @@ export function DeckSheet({
                 className="adk-frame"
                 dataLoaded={loaded && ready}
               />
+              {modeAsked === 'edit' && writesShown && (
+                <div
+                  className="adk-held-shield"
+                  aria-hidden
+                  onPointerDown={(event) => {
+                    event.preventDefault()
+                    event.stopPropagation()
+                    warnHeldSlide(current, 'edit')
+                  }}
+                />
+              )}
               {agentBox && follow && (
                 <>
                   <span
@@ -1588,9 +1669,7 @@ function DeckGrid({
                       aria-label={t('sheet.ask', { agent: agent.name })}
                       onClick={() => onAsk(slide.number)}
                     >
-                      <span className="aps-ask__mark" aria-hidden>
-                        {agent.mark}
-                      </span>
+                      <HugeiconsIcon icon={SparklesIcon} size={16} strokeWidth={1.9} />
                     </button>
                   )}
                 </div>

@@ -17,6 +17,7 @@ import { isContentWrite } from './content'
 import { DECK_REPORT_EVENT } from './deck-sheet'
 import { BOOK_REPORT_EVENT } from './workbook-sheet'
 import { DOC_REPORT_EVENT } from './document-sheet'
+import { attachFollowTracker } from './follow-track'
 import { findMarqueeElements, unionPageBoxes } from './marquee'
 import {
   RUNTIME_PATH,
@@ -405,6 +406,7 @@ export function start(config: RuntimeConfig): void {
   let scrollChannel = ''
   let scrollListening = false
   let scrollTimer: ReturnType<typeof setTimeout> | null = null
+  let followTrack: { channel: string; stop: () => void } | null = null
   let scrollLastSentAt = 0
   let scrollLastKey: string | null = null
   let scrollDirty = false
@@ -669,6 +671,36 @@ export function start(config: RuntimeConfig): void {
       window.addEventListener('scrollend', onDocumentScrollEnd, { passive: true })
       scrollListening = true
     }
+  }
+
+  function setFollowTracking(on: boolean, nextChannel?: string): void {
+    const ch = nextChannel || channel
+    if (!on || !ch) {
+      followTrack?.stop()
+      followTrack = null
+      return
+    }
+    if (followTrack) {
+      followTrack.channel = ch
+      return
+    }
+    const state = { channel: ch, stop: () => {} }
+    state.stop = attachFollowTracker(
+      () => {
+        const msg: Message = {
+          v: RUNTIME_VERSION,
+          id: nextId(),
+          kind: 'select',
+          channel: state.channel,
+          selection: null,
+          moved: true,
+        }
+        if (config.transport === 'port') viaPort(msg)
+        else void request(msg).catch(() => {})
+      },
+      () => passKeys,
+    )
+    followTrack = state
   }
 
   function cancelPendingScrollRestore(): void {
@@ -1578,6 +1610,12 @@ export function start(config: RuntimeConfig): void {
         const replyChannel =
           typeof message.channel === 'string' && message.channel !== '' ? message.channel : channel
         setScrollTracking(message.on === true, replyChannel)
+        return
+      }
+      case 'select-follow': {
+        const replyChannel =
+          typeof message.channel === 'string' && message.channel !== '' ? message.channel : channel
+        setFollowTracking(message.on === true, replyChannel)
         return
       }
       case 'select-scroll-restore': {

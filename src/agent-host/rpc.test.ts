@@ -589,3 +589,24 @@ describe('the agents plugins added, for clients from before there were any', () 
     expect(heard(older)).toEqual([events[1], { type: 'session.summary', summary: plain, rev: 3 }])
   })
 })
+
+describe('PortHub.viewers deviceKind forwarding', () => {
+  it('forwards optional deviceKind on device viewers while staying compatible with older devices', () => {
+    const { hub: h } = hub()
+    const hostPort = h.add(new FakePort())
+    const phonePort = h.add(new FakePort(), {
+      id: '1'.repeat(32),
+      name: 'iPhone',
+      kind: 'ios',
+    })
+    const legacyPort = h.add(new FakePort(), {
+      id: '2'.repeat(32),
+      name: 'Old Device',
+    })
+    expect(h.viewers([hostPort, phonePort, legacyPort], hostPort)).toEqual([
+      { kind: 'device', id: '1'.repeat(32), name: 'iPhone', deviceKind: 'ios' },
+      { kind: 'device', id: '2'.repeat(32), name: 'Old Device' },
+    ])
+    expect(h.viewers([hostPort, phonePort], phonePort)).toEqual([{ kind: 'host' }])
+  })
+})
