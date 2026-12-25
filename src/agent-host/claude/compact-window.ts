@@ -3,7 +3,7 @@
 // provider metadata) defines the maximum window of any other. `CLAUDE_CODE_AUTO_COMPACT_WINDOW`,
 // `modelSettings[model]`, and top-level `autoCompactWindow` define the auto-compact threshold.
 
-import { canonicalClaudeModel } from '@shared/agents'
+import { AUTO_COMPACT_MIN, canonicalClaudeModel } from '@shared/agents'
 import type { Platform } from '@shared/platform'
 import { getEnv, type Env } from '../find-command'
 
@@ -81,6 +81,24 @@ function effectiveEnvTokens(
 /** Whether a model id carries Claude Code's `[1m]` context window suffix. */
 export function hasOneMillionContextSuffix(model: string): boolean {
   return ONE_M_SUFFIX.test(model.trim())
+}
+
+/**
+ * Returns the `CLAUDE_CODE_AUTO_COMPACT_WINDOW` value needed for a custom provider model, or null
+ * when `CLAUDE_CODE_MAX_CONTEXT_TOKENS` alone suffices (or the window is >= 1M) so native
+ * `/autocompact` stays usable. Per Claude Code's model-config docs, `CLAUDE_CODE_MAX_CONTEXT_TOKENS`
+ * does not cap recognized `claude-*` models or `[1m]`-suffixed models below 1M unless
+ * `DISABLE_COMPACT` is set; gateways with a lower limit must cap them through
+ * `CLAUDE_CODE_AUTO_COMPACT_WINDOW` (minimum accepted value 100,000).
+ */
+export function claudeProviderAutoCompactWindow(
+  model: string,
+  contextWindow: number | null,
+): number | null {
+  if (contextWindow === null || contextWindow >= ONE_M_TOKENS) return null
+  const trimmed = model.trim()
+  if (!/claude-/i.test(trimmed) && !hasOneMillionContextSuffix(trimmed)) return null
+  return Math.max(contextWindow, AUTO_COMPACT_MIN)
 }
 
 const DOTTED_CLAUDE_VERSION = /(claude-(?:[a-z]+-)*\d{1,2})\.(?=\d{1,2}(?!\d))/

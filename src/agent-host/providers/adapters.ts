@@ -38,6 +38,7 @@ import {
   type ProviderProtocol,
 } from '@shared/providers'
 import type { AgentId, HarnessId } from '@shared/thread'
+import { claudeProviderAutoCompactWindow } from '../claude/compact-window'
 import { hasCustomClaudeBaseUrl, mergeClaudeSettings } from '../claude/reports'
 import {
   CODEX_CLI_ORIGINATOR,
@@ -852,6 +853,7 @@ export function buildSessionProviderLaunch(
                 ANTHROPIC_API_KEY: '',
               }
       const encodedHeaders = formatAnthropicCustomHeaders(customHeaders)
+      const autoCompactWindow = claudeProviderAutoCompactWindow(model, contextWindow)
       const claudeEnv: Record<string, string> = {
         ANTHROPIC_BASE_URL: baseUrl,
         ...authEnv,
@@ -864,10 +866,10 @@ export function buildSessionProviderLaunch(
         ANTHROPIC_DEFAULT_SONNET_MODEL: model,
         ANTHROPIC_DEFAULT_OPUS_MODEL: model,
         CLAUDE_CODE_SUBAGENT_MODEL: subagentModel,
-        // Set only the model's max context window here (empty when unknown so a window from
-        // another model's settings cannot leak). Leave CLAUDE_CODE_AUTO_COMPACT_WINDOW unset so
-        // Claude Code's native /autocompact command and autoCompactWindow settings keep working.
         CLAUDE_CODE_MAX_CONTEXT_TOKENS: contextWindow ? String(contextWindow) : '',
+        ...(autoCompactWindow !== null
+          ? { CLAUDE_CODE_AUTO_COMPACT_WINDOW: String(autoCompactWindow) }
+          : {}),
       }
       return {
         env: claudeEnv,
@@ -1503,6 +1505,7 @@ export async function writeTerminalProviderConfig(
           const encodedHeaders = formatAnthropicCustomHeaders(customHeaders)
           const useApiKey = params.provider.authKind === 'x-api-key' && token !== null
           const useAuthToken = params.provider.authKind === 'bearer' && token !== null
+          const autoCompactWindow = claudeProviderAutoCompactWindow(model, contextWindow)
           const changes: { path: string[]; value: unknown }[] = [
             { path: ['env', 'ANTHROPIC_BASE_URL'], value: baseUrl },
             { path: ['env', 'ANTHROPIC_API_KEY'], value: useApiKey ? token : undefined },
@@ -1517,7 +1520,7 @@ export async function writeTerminalProviderConfig(
             },
             {
               path: ['env', 'CLAUDE_CODE_AUTO_COMPACT_WINDOW'],
-              value: undefined,
+              value: autoCompactWindow !== null ? String(autoCompactWindow) : undefined,
             },
           ]
           return applyJsoncChanges(text, changes)
