@@ -732,7 +732,7 @@ export const CompactionEntry = memo(function CompactionEntry({ sessionId, entryI
         {/* One element in every state, so the wording swaps in place when the compaction ends. */}
         <CollapsibleTrigger
           disabled={!expandable}
-          className="group/compaction inline-flex h-7 flex-none items-center gap-1.5 rounded-full px-2.5 outline-none transition-colors duration-(--duration-fast) disabled:cursor-default enabled:pr-2 enabled:hover:bg-hover enabled:hover:text-foreground enabled:focus-visible:bg-hover enabled:focus-visible:text-foreground"
+          className="group/compaction inline-flex h-7 min-w-0 flex-initial items-center gap-1.5 rounded-full px-2.5 outline-none transition-colors duration-(--duration-fast) disabled:cursor-default enabled:pr-2 enabled:hover:bg-hover enabled:hover:text-foreground enabled:focus-visible:bg-hover enabled:focus-visible:text-foreground"
         >
           {label}
           {expandable && (
@@ -740,7 +740,7 @@ export const CompactionEntry = memo(function CompactionEntry({ sessionId, entryI
               icon={ArrowRight01Icon}
               strokeWidth={1.9}
               aria-hidden
-              className="size-3 transition-transform duration-(--duration-fast) group-data-panel-open/compaction:rotate-90"
+              className="size-3 shrink-0 transition-transform duration-(--duration-fast) group-data-panel-open/compaction:rotate-90"
             />
           )}
         </CollapsibleTrigger>

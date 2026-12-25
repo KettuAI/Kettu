@@ -56,6 +56,7 @@ import {
   firstUserMessage,
   isPreambleSummaryTitle,
   mergeConfig,
+  previewContext,
   renamedByMessage,
   repeatsFirstMessage,
   titleWithoutAhead,
@@ -4143,7 +4144,7 @@ export class ClaudeConnection implements AgentConnection {
     }
     const input = toolInputRecord(hookInput.tool_input)
     const id = toolUseId ?? hookInput.tool_use_id
-    const ctx = target.context()
+    const ctx = previewContext(target.context())
     const mcp = mcpCallOf(toolName)
     const answer = await target
       .beforeTool(
@@ -4154,6 +4155,7 @@ export class ClaudeConnection implements AgentConnection {
             ctx,
             { type: 'tool_use', id, name: toolName, input },
             targetId,
+            { preview: true },
           ),
           options: permissionOptions(toolName, {}, session.modes),
           ...(toolName === 'PowerShell' ? { shell: 'powershell' as const } : {}),
@@ -4198,11 +4200,12 @@ export class ClaudeConnection implements AgentConnection {
 
     const effectiveToolUseId = toolUseId ?? hookInput.tool_use_id
     if (target.hasPermissionPlugins?.() && target.checkPermissionPlugin) {
-      const ctx = target.context()
+      const ctx = previewContext(target.context())
       const output = session.mapper.permissionTool(
         ctx,
         { type: 'tool_use', id: effectiveToolUseId, name: toolName, input },
         targetId,
+        { preview: true },
       )
       const entryId = toolEntryId(ctx, effectiveToolUseId)
       const options = permissionOptions(toolName, {}, session.modes)
@@ -4279,43 +4282,46 @@ export class ClaudeConnection implements AgentConnection {
       const needsPluginCheck =
         Boolean(target.hasPermissionPlugins?.() && target.checkPermissionPlugin) &&
         !session.pluginCheckedTools.delete(permission.toolUseID)
-      let output: MapperOutput | null = null
-      if (needsPluginCheck || !rowless) {
-        const ctx = target.context()
-        output = session.mapper.permissionTool(
+      if (needsPluginCheck) {
+        const ctx = previewContext(target.context())
+        const output = session.mapper.permissionTool(
           ctx,
           { type: 'tool_use', id: permission.toolUseID, name: toolName, input },
           targetId,
+          { preview: true },
         )
-        if (needsPluginCheck) {
-          const entryId = toolEntryId(ctx, permission.toolUseID)
-          const options = permissionOptions(toolName, permission, session.modes)
-          let denied: PermissionAnswer | null
-          try {
-            denied = await target.checkPermissionPlugin!(
-              {
-                toolCallId: permission.toolUseID,
-                toolEntryId: entryId,
-                output,
-                options,
-                ...(toolName === 'PowerShell' ? { shell: 'powershell' as const } : {}),
-              },
-              permission.signal,
-            )
-          } catch {
-            return permissionResult(null, input, permission)
-          }
-          if (denied !== null) {
-            const picked = optionAnswer(denied)
-            return permissionResult(
-              picked === 'cancelled' ? null : picked.optionId,
-              input,
-              permission,
-            )
-          }
+        const entryId = toolEntryId(ctx, permission.toolUseID)
+        const options = permissionOptions(toolName, permission, session.modes)
+        let denied: PermissionAnswer | null
+        try {
+          denied = await target.checkPermissionPlugin!(
+            {
+              toolCallId: permission.toolUseID,
+              toolEntryId: entryId,
+              output,
+              options,
+              ...(toolName === 'PowerShell' ? { shell: 'powershell' as const } : {}),
+            },
+            permission.signal,
+          )
+        } catch {
+          return permissionResult(null, input, permission)
+        }
+        if (denied !== null) {
+          const picked = optionAnswer(denied)
+          return permissionResult(
+            picked === 'cancelled' ? null : picked.optionId,
+            input,
+            permission,
+          )
         }
       }
-      if (output && !rowless) {
+      if (!rowless) {
+        const output = session.mapper.permissionTool(
+          target.context(),
+          { type: 'tool_use', id: permission.toolUseID, name: toolName, input },
+          targetId,
+        )
         target.apply(output)
         target.apply(
           session.mapper.toolStatus(target.context(), permission.toolUseID, 'in_progress'),

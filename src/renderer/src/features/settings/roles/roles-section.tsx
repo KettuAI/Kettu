@@ -12,7 +12,10 @@ import {
   UserStar01Icon,
 } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
-import type { EditableKettuRole } from '@shared/agent-host'
+import type { AgentOptions, AgentStatus, EditableKettuRole } from '@shared/agent-host'
+import { decodeProviderModelChoice, type AgentProvidersConfig } from '@shared/agent-providers'
+import type { ModelProvider } from '@shared/providers'
+import type { AgentId } from '@shared/thread'
 import { Dropdown, Icon } from '@renderer/components/affect/app-shell'
 import {
   AlertDialog,
@@ -25,15 +28,21 @@ import {
   AlertDialogTitle,
 } from '@renderer/components/ui/alert-dialog'
 import { toast } from '@renderer/components/ui/toast'
+import { providerModelOrigin } from '@renderer/features/agents/model-origins'
+import { useLevelName } from '@renderer/features/session/composer/level-name'
+import { resolveProviderModelName } from '@renderer/features/session/composer/model-list'
 import { useHostContext } from '@renderer/lib/host-features'
 import { errorMessage } from '@renderer/lib/host'
 import { isWeb } from '@renderer/lib/platform'
+import { optionsOn, useAgentOptionsStore } from '@renderer/stores/agent-options'
+import { useHostModelProviders } from '@renderer/stores/agent-providers'
 import { agentName } from '@renderer/stores/agents'
 import { useHostScope } from '@renderer/stores/host-scope'
 import { loadKettuRoles } from '@renderer/stores/kettu-roles'
 import { openSettingsItem, useViewStore } from '@renderer/stores/view'
 import { ControlError, MiddlePath, Pill, SetButton } from '../controls'
 import type { GroupDef, RowDef, SectionDef } from '../model'
+import { modelName } from '../model-picker-options'
 import { PlaceAction } from '../places'
 import { EmptyRow, ItemLine, Notice, PageHeader, PendingCard, RowLine, Thing } from '../rows'
 import { RoleEditorPage } from './role-editor'
@@ -46,6 +55,41 @@ import {
 } from './role-templates'
 import './roles.css'
 
+function resolveRoleModelLabel(
+  agent: string | undefined,
+  model: string | undefined,
+  context: {
+    options: Partial<Record<AgentId, AgentOptions>>
+    providers: readonly ModelProvider[]
+    configs: Partial<Record<AgentId, AgentProvidersConfig>>
+    agentsById: Partial<Record<AgentId, AgentStatus>>
+    officialLabel: string
+  },
+): string | null {
+  if (!model) return null
+  if (agent) {
+    const agentId = agent as AgentId
+    const named = modelName(context.options[agentId], model, {
+      agentId,
+      providers: context.providers,
+      config: context.configs[agentId],
+      account: context.agentsById[agentId]?.account,
+      officialLabel: context.officialLabel,
+    })
+    if (named) return [named.origin, named.name].filter(Boolean).join(' · ')
+  }
+  const decoded = decodeProviderModelChoice(model)
+  if (decoded) {
+    const entry = context.providers
+      .find((provider) => provider.id === decoded.providerId)
+      ?.models.find((item) => item.id === decoded.modelId)
+    const origin = providerModelOrigin(context.providers, decoded)
+    const name = resolveProviderModelName(decoded.modelId, entry?.name)
+    return [origin, name].filter(Boolean).join(' · ')
+  }
+  return model
+}
+
 function renderRoleMetaPills(
   role: EditableKettuRole,
   hostId: string | null,
@@ -53,11 +97,15 @@ function renderRoleMetaPills(
     followCurrent: string
     needsSkills: (items: string) => string
     needsMcp: (items: string) => string
+    levelName: (value: string) => string
+    modelLabel: (agent: string | undefined, model: string | undefined) => string | null
   },
 ) {
   const { agent, model, effort } = role.suggests
   const agentLabel = agent ? agentName(agent as Parameters<typeof agentName>[0], hostId) : null
-  const configParts = [agentLabel || agent, model, effort].filter(Boolean)
+  const modelLabel = labels.modelLabel(agent, model)
+  const effortLabel = effort ? labels.levelName(effort) : null
+  const configParts = [agentLabel || agent, modelLabel, effortLabel].filter(Boolean)
   return (
     <div className="kro-row__meta">
       <Pill>{configParts.length > 0 ? configParts.join(' · ') : labels.followCurrent}</Pill>
@@ -121,9 +169,13 @@ export function resolveRolesViewState(
 
 export function useRolesSection(): SectionDef {
   const { t } = useTranslation(['settings', 'common'])
+  const levelName = useLevelName()
   const onHost = useHostContext()
   const scope = useHostScope()
   const { hostId, request } = scope
+  const options = useAgentOptionsStore((s) => optionsOn(s, hostId))
+  const { providers, configs } = useHostModelProviders(hostId)
+  const agentsById = scope.useAgentsStore((s) => s.byId)
   const active = useViewStore((s) => s.settings.open && s.settings.section === 'roles')
   const [hostState, setHostState] = useState<RolesHostState | null>(null)
   const [actionError, setActionError] = useState<{
@@ -244,10 +296,20 @@ export function useRolesSection(): SectionDef {
     }
   }
 
+  const officialLabel = t('agents.modelProviders.officialDefault')
   const metaLabels = {
     followCurrent: t('roles.followCurrent'),
     needsSkills: (items: string) => t('roles.needsSkills', { items }),
     needsMcp: (items: string) => t('roles.needsMcp', { items }),
+    levelName,
+    modelLabel: (agent: string | undefined, model: string | undefined) =>
+      resolveRoleModelLabel(agent, model, {
+        options,
+        providers,
+        configs,
+        agentsById,
+        officialLabel,
+      }),
   }
   const userRoles = roles.filter((r) => r.origin.kind === 'user')
   const pluginRoles = roles.filter((r) => r.origin.kind === 'plugin')

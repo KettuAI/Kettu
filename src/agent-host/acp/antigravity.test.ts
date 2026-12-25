@@ -4273,6 +4273,88 @@ describe('agy 托管 Auto 模式、本会话总是允许与插件预检', () => 
     await turn
     connection.close()
   })
+
+  it('preserves open thoughts and scope claims when an auto-allowed permission plugin preflight allows', async () => {
+    const agy = flaggedAgy('1.5.9', '--dangerously-skip-permissions')
+    const { connection } = agy
+    await connection.initialize('1.0.0')
+    const { sessionId } = await connection.newSession('/repo')
+
+    let now = 1_000
+    const base = threadTarget()
+    const pluginChecks: string[] = []
+    const target: SessionTarget = {
+      ...base.target,
+      context: () => ({ ...base.target.context(), now }),
+      hasPermissionPlugins: () => true,
+      checkPermissionPlugin: async (req) => {
+        pluginChecks.push(req.toolCallId)
+        return null
+      },
+    }
+    connection.register(sessionId, target)
+    await connection.setConfigOption(sessionId, 'mode', 'auto')
+
+    let client!: AgentContext
+    agy.send(async (agent) => {
+      client = agent
+    })
+    const release = agy.hold()
+    const turn = connection.prompt(sessionId, [{ type: 'text', text: 'think then auto-allow' }])
+    await vi.waitFor(() => expect(client).toBeDefined())
+
+    // Start a streaming thought.
+    await client.notify(
+      methods.client.session.update,
+      update(sessionId, {
+        sessionUpdate: 'agent_thought_chunk',
+        content: { type: 'text', text: 'Considering safe read' },
+      }),
+    )
+    await vi.waitFor(() => expect(base.target.context().scope.thoughts.size).toBe(1))
+    const [thoughtId] = [...base.target.context().scope.thoughts.keys()]
+    expect(thoughtId).toBeDefined()
+
+    // Auto-allowed tool runs checkPermissionPlugin, which returns null (allow).
+    now = 1_400
+    const autoAnswer = await client.request(methods.client.session.requestPermission, {
+      sessionId,
+      toolCall: {
+        sessionUpdate: 'tool_call',
+        toolCallId: 'tc-auto-read',
+        name: 'view_file',
+        kind: 'read',
+        status: 'pending',
+        title: 'Read README.md',
+        rawInput: { AbsolutePath: '/repo/README.md' },
+      },
+      options: OPTIONS,
+    } as never)
+    expect(autoAnswer).toEqual({ outcome: { outcome: 'selected', optionId: 'allow' } })
+    expect(pluginChecks).toEqual(['tc-auto-read'])
+    // The discarded preview must not have stripped the thought or claimed the tool ID on live scope.
+    expect(base.target.context().scope.thoughts.get(thoughtId!)).toBe(1_000)
+    expect(base.target.context().scope.tools.has('tc-auto-read')).toBe(false)
+    expect(base.target.context().scope.claimed.has('t:tc-auto-read')).toBe(false)
+
+    // The next visible update settles the thought with its real elapsed duration.
+    now = 1_900
+    await client.notify(
+      methods.client.session.update,
+      update(sessionId, {
+        sessionUpdate: 'agent_message_chunk',
+        content: { type: 'text', text: 'Done' },
+      }),
+    )
+    await vi.waitFor(() => {
+      const entry = base.target.context().thread.byId[thoughtId!]
+      expect(entry).toMatchObject({ kind: 'thought', streaming: false, durationMs: 900 })
+    })
+
+    release()
+    await turn
+    connection.close()
+  })
 })
 
 describe("agy's waiting-on-background detection", () => {
