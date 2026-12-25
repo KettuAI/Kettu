@@ -75,6 +75,8 @@ function makeModeConfig(): ConfigOption[] {
 interface HarnessOptions {
   dir?: string
   forkSupported?: boolean
+  forkSessionError?: Error
+  disabledAgents?: ReadonlySet<AgentId>
   worktrees?: WorktreeManager
   seedRecords?: SessionRecord[]
   guideForRecord?: (record: SessionRecord | undefined) => string
@@ -104,6 +106,7 @@ async function createForkWorktreeHarness(options: HarnessOptions = {}) {
     },
     forkSession: async (sessionId, cwd, opts) => {
       forkCalls.push({ sessionId, cwd, options: opts })
+      if (options.forkSessionError) throw options.forkSessionError
       return { sessionId: `acp-fork-${++acpSeq}`, config: makeModeConfig() }
     },
     loadSession: async (sessionId, cwd, opts) => {
@@ -176,13 +179,16 @@ async function createForkWorktreeHarness(options: HarnessOptions = {}) {
     await store.flush()
   }
 
+  const disabledAgents = options.disabledAgents ?? new Set<AgentId>()
   const sessions = new SessionManager({
     platform: 'darwin',
     agents: {
       has: (id: AgentId) => id === 'claude-code',
       name: () => 'Claude Code',
-      isDisabled: () => false,
-      assertEnabled: () => {},
+      isDisabled: (id: AgentId) => disabledAgents.has(id),
+      assertEnabled: (id: AgentId) => {
+        if (disabledAgents.has(id)) throw new HostError('agent_unavailable', `${id} is disabled`)
+      },
       runningConfig: () => null,
       sessionsChanged: () => {},
       restoreConfig: (_agentId: string, config: unknown[]) => config,
@@ -1244,6 +1250,256 @@ describe('pre-takeover reply fork worktree handling (#7214)', () => {
     await expect(forking).rejects.toThrow()
     await vi.waitFor(() => {
       expect(h.removeCalls.some((wt) => wt.path === createdForkWtPath)).toBe(true)
+    })
+  })
+})
+
+describe('copyBotWorkSession worktree failure handling (#11109)', () => {
+  function makeBotWorkSeed(
+    id: string,
+    projectDir: string,
+    worktree: WorktreeRecord,
+  ): SessionRecord {
+    return {
+      id,
+      agentId: 'claude-code',
+      acpSessionId: `acp-${id}`,
+      projectPath: projectDir,
+      title: 'Bot worktree task',
+      createdAt: 1,
+      updatedAt: 100,
+      lastViewedAt: 100,
+      parentId: 'bot-main-1',
+      origin: 'bot_work',
+      bot: {
+        botId: 'bot-1',
+        role: 'work',
+        botName: 'Issue Bot',
+        botHandle: 'issue-bot',
+        sourceKind: 'main',
+      },
+      description: null,
+      branch: worktree.branch,
+      worktree,
+    }
+  }
+
+  it('rejects without creating a session when worktree creation fails in both native and carried paths', async () => {
+    for (const forkSupported of [true, false]) {
+      const dir = await mkdtemp(path.join(os.tmpdir(), 'kettu-copy-bot-wt-fail-'))
+      tempDirs.push(dir)
+
+      const projectDir = path.join(dir, 'repo')
+      const srcWtPath = path.join(dir, 'wt-src')
+      await Promise.all([
+        mkdir(projectDir, { recursive: true }),
+        mkdir(srcWtPath, { recursive: true }),
+      ])
+
+      const createSpy = vi.fn(async () => {
+        throw new HostError('git_error', 'git worktree add failed: no space left on device')
+      })
+      const worktrees = {
+        settings: () => ({ waitForSetup: false }) as never,
+        prepare: vi.fn(async (_p: string, _r: WorktreeRecord, onState: (s: unknown) => void) => {
+          onState({ state: 'ready' })
+          return { state: 'ready' }
+        }),
+        stop: () => {},
+        inspect: vi.fn(async () => ({
+          exists: true,
+          branchExists: true,
+          head: BASE_OID,
+          uncommitted: 0,
+          unpushed: 0,
+          merged: false,
+        })),
+        remove: vi.fn(async () => ({ branchDeleted: true })),
+        create: createSpy,
+      } as unknown as WorktreeManager
+
+      const seed = makeBotWorkSeed('bot-wt-fail', projectDir, {
+        path: srcWtPath,
+        branch: 'kettu/bot-src',
+        base: 'main',
+        baseOid: BASE_OID,
+      })
+      const h = await createForkWorktreeHarness({
+        dir,
+        forkSupported,
+        worktrees,
+        seedRecords: [seed],
+      })
+
+      const countBefore = h.sessions.list().length
+      await expect(h.sessions.copyBotWorkSession('bot-wt-fail')).rejects.toThrow(
+        /no space left on device/,
+      )
+      expect(h.sessions.list()).toHaveLength(countBefore)
+      expect(h.forkCalls).toHaveLength(0)
+      expect(createSpy).toHaveBeenCalledTimes(1)
+    }
+  })
+
+  it('rejects without creating a session when the source worktree branch was already removed', async () => {
+    const dir = await mkdtemp(path.join(os.tmpdir(), 'kettu-copy-bot-wt-gone-'))
+    tempDirs.push(dir)
+
+    const projectDir = path.join(dir, 'repo')
+    const srcWtPath = path.join(dir, 'wt-gone')
+    await mkdir(projectDir, { recursive: true })
+
+    const createSpy = vi.fn(async () => {
+      throw new Error('worktrees.create should not run for a removed branch')
+    })
+    const worktrees = {
+      settings: () => ({ waitForSetup: false }) as never,
+      prepare: vi.fn(),
+      stop: () => {},
+      inspect: vi.fn(),
+      remove: vi.fn(async () => ({ branchDeleted: true })),
+      create: createSpy,
+    } as unknown as WorktreeManager
+
+    const seed = makeBotWorkSeed('bot-wt-gone', projectDir, {
+      path: srcWtPath,
+      branch: 'kettu/bot-gone',
+      base: 'main',
+      baseOid: BASE_OID,
+      removed: 'branch',
+    })
+    const h = await createForkWorktreeHarness({
+      dir,
+      forkSupported: true,
+      worktrees,
+      seedRecords: [seed],
+    })
+
+    const countBefore = h.sessions.list().length
+    await expect(h.sessions.copyBotWorkSession('bot-wt-gone')).rejects.toThrow(HostError)
+    expect(h.sessions.list()).toHaveLength(countBefore)
+    expect(createSpy).not.toHaveBeenCalled()
+  })
+
+  it('reuses the created worktree when native fork fails and falls back to carried copy', async () => {
+    const dir = await mkdtemp(path.join(os.tmpdir(), 'kettu-copy-bot-wt-fallback-'))
+    tempDirs.push(dir)
+
+    const projectDir = path.join(dir, 'repo')
+    const srcWtPath = path.join(dir, 'wt-src')
+    const copyWtPath = path.join(dir, 'wt-copy')
+    await Promise.all([
+      mkdir(projectDir, { recursive: true }),
+      mkdir(srcWtPath, { recursive: true }),
+      mkdir(copyWtPath, { recursive: true }),
+    ])
+
+    const copiedWorktree: WorktreeRecord = {
+      path: copyWtPath,
+      branch: 'kettu/bot-copy',
+      base: 'refs/heads/kettu/bot-src',
+      baseOid: FORK_OID,
+    }
+    const createSpy = vi.fn(async () => copiedWorktree)
+    const removeSpy = vi.fn(async () => ({ branchDeleted: true }))
+    const worktrees = {
+      settings: () => ({ waitForSetup: false }) as never,
+      prepare: vi.fn(async (_p: string, _r: WorktreeRecord, onState: (s: unknown) => void) => {
+        onState({ state: 'ready' })
+        return { state: 'ready' }
+      }),
+      stop: () => {},
+      inspect: vi.fn(async () => ({
+        exists: true,
+        branchExists: true,
+        head: FORK_OID,
+        uncommitted: 0,
+        unpushed: 0,
+        merged: false,
+      })),
+      remove: removeSpy,
+      create: createSpy,
+    } as unknown as WorktreeManager
+
+    const seed = makeBotWorkSeed('bot-wt-fallback', projectDir, {
+      path: srcWtPath,
+      branch: 'kettu/bot-src',
+      base: 'main',
+      baseOid: BASE_OID,
+    })
+    const h = await createForkWorktreeHarness({
+      dir,
+      forkSupported: true,
+      forkSessionError: new Error('upstream native fork rejected'),
+      worktrees,
+      seedRecords: [seed],
+    })
+
+    const copied = await h.sessions.copyBotWorkSession('bot-wt-fallback')
+    await h.sessions.flush()
+
+    expect(createSpy).toHaveBeenCalledTimes(1)
+    expect(removeSpy).not.toHaveBeenCalled()
+    expect(copied.worktree?.path).toBe(copyWtPath)
+    expect(h.sessions.sessionFolder(copied.id)).toBe(copyWtPath)
+    expect(h.sessions.sessionFolder(copied.id)).not.toBe(projectDir)
+  })
+
+  it('discards the created worktree when copying fails after worktree creation', async () => {
+    const dir = await mkdtemp(path.join(os.tmpdir(), 'kettu-copy-bot-wt-discard-'))
+    tempDirs.push(dir)
+
+    const projectDir = path.join(dir, 'repo')
+    const srcWtPath = path.join(dir, 'wt-src')
+    const copyWtPath = path.join(dir, 'wt-discard')
+    await Promise.all([
+      mkdir(projectDir, { recursive: true }),
+      mkdir(srcWtPath, { recursive: true }),
+      mkdir(copyWtPath, { recursive: true }),
+    ])
+
+    const copiedWorktree: WorktreeRecord = {
+      path: copyWtPath,
+      branch: 'kettu/bot-discard',
+      base: 'refs/heads/kettu/bot-src',
+      baseOid: FORK_OID,
+    }
+    const removeSpy = vi.fn(async () => ({ branchDeleted: true }))
+    const worktrees = {
+      settings: () => ({ waitForSetup: false }) as never,
+      prepare: vi.fn(),
+      stop: () => {},
+      inspect: vi.fn(async () => ({
+        exists: true,
+        branchExists: true,
+        head: FORK_OID,
+        uncommitted: 0,
+        unpushed: 0,
+        merged: false,
+      })),
+      remove: removeSpy,
+      create: vi.fn(async () => copiedWorktree),
+    } as unknown as WorktreeManager
+
+    const seed = makeBotWorkSeed('bot-wt-discard', projectDir, {
+      path: srcWtPath,
+      branch: 'kettu/bot-src',
+      base: 'main',
+      baseOid: BASE_OID,
+    })
+    const h = await createForkWorktreeHarness({
+      dir,
+      forkSupported: false,
+      disabledAgents: new Set<AgentId>(['claude-code']),
+      worktrees,
+      seedRecords: [seed],
+    })
+
+    const countBefore = h.sessions.list().length
+    await expect(h.sessions.copyBotWorkSession('bot-wt-discard')).rejects.toThrow(/disabled/)
+    expect(h.sessions.list()).toHaveLength(countBefore)
+    await vi.waitFor(() => {
+      expect(removeSpy).toHaveBeenCalledTimes(1)
     })
   })
 })
