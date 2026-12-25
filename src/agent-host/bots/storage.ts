@@ -2,8 +2,9 @@
 // empty isolated workspace); its chats, requests and webhook calls live in the Bots' database.
 
 import { createHash } from 'node:crypto'
-import type { Stats } from 'node:fs'
+import { constants as fsConstants, type Stats } from 'node:fs'
 import {
+  type FileHandle,
   lstat,
   mkdir,
   open,
@@ -1009,6 +1010,37 @@ function spaceEntry(name: string, size: number, mtimeMs: number): BotWorkspaceEn
     kind: 'file',
     size,
     updatedAt: Math.round(mtimeMs),
+  }
+}
+
+const SPACE_COMPARE_CHUNK_BYTES = 64 * 1024
+
+/** Streams `filePath` in fixed chunks to compare exact bytes against `bytes` without copying it whole. */
+async function fileEqualsBytes(filePath: string, bytes: Uint8Array): Promise<boolean> {
+  const flags = fsConstants.O_RDONLY | (fsConstants.O_NOFOLLOW ?? 0)
+  let handle: FileHandle | undefined
+  try {
+    handle = await open(filePath, flags)
+    const info = await handle.stat()
+    if (!info.isFile() || info.size !== bytes.byteLength) return false
+    const chunk = Buffer.allocUnsafe(
+      Math.min(SPACE_COMPARE_CHUNK_BYTES, Math.max(1, bytes.byteLength)),
+    )
+    let offset = 0
+    while (offset < bytes.byteLength) {
+      const toRead = Math.min(chunk.byteLength, bytes.byteLength - offset)
+      const { bytesRead } = await handle.read(chunk, 0, toRead, offset)
+      if (bytesRead === 0) return false
+      const expected = Buffer.from(bytes.buffer, bytes.byteOffset + offset, bytesRead)
+      if (!chunk.subarray(0, bytesRead).equals(expected)) return false
+      offset += bytesRead
+    }
+    const { bytesRead: trailing } = await handle.read(chunk, 0, 1, offset)
+    return trailing === 0
+  } catch {
+    return false
+  } finally {
+    await handle?.close().catch(() => {})
   }
 }
 
@@ -2045,7 +2077,7 @@ export class BotStorage {
 
   /**
    * Saves a file the user handed the Bot into its inbox, under a name of its own when one is
-   * taken; the same name with the same size is the same file and is not saved twice.
+   * taken; the same name with the same content is the same file and is not saved twice.
    */
   async addToSpace(
     botId: string,
@@ -2070,7 +2102,11 @@ export class BotStorage {
       const target = path.join(inboxReal, candidate)
       const existing = await lstat(target).catch(() => null)
       if (existing) {
-        if (existing.isFile() && existing.size === bytes.byteLength) {
+        if (
+          existing.isFile() &&
+          existing.size === bytes.byteLength &&
+          (await fileEqualsBytes(target, bytes))
+        ) {
           return spaceEntry(candidate, existing.size, existing.mtimeMs)
         }
         continue

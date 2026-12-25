@@ -4581,6 +4581,8 @@ export class AgentHost {
         botWorkChange: (sessionId) => this.sessions.botWorkChange(sessionId),
         worktreeState: (sessionId) => this.sessions.worktreeState(sessionId),
         isBotWorktreeMerged: (sessionId) => this.sessions.isBotWorktreeMerged(sessionId),
+        recheckExternallyRemovedBotWorktree: (sessionId, options) =>
+          this.sessions.recheckExternallyRemovedBotWorktree(sessionId, options),
         removeBotWorktree: (sessionId, why, options) =>
           this.sessions.removeBotWorktree(sessionId, why, options),
         addHandoffEntry: (sessionId, params) => this.sessions.addBotHandoffEntry(sessionId, params),

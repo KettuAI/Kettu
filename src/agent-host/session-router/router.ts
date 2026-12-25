@@ -8,15 +8,30 @@
 // With `--session-flag=<flag>`, a session the host asks for starts with `<flag>` added, once the
 // program's `--help` lists it, as agy's own full access does. A load or resume that names a parent
 // session goes to the parent's process, where the program runs its sub-agents. It imports
-// nothing but Node's built-ins and `windows-batch.ts`, so its bundle is one file.
+// nothing but Node's built-ins and local router helpers, so its bundle is one file.
 
 import { execFile, spawn, type ChildProcess } from 'node:child_process'
 import { realpathSync, statSync } from 'node:fs'
 import path from 'node:path'
-import type { Readable } from 'node:stream'
-import { StringDecoder } from 'node:string_decoder'
 import { fileURLToPath } from 'node:url'
 import { spawnWords, type SpawnWords } from '../windows-batch.ts'
+import {
+  listsFlag,
+  ROUTER_CAPABILITIES_NOTIFICATION,
+  SESSION_ARGS_META,
+  SESSION_FLAG_META,
+  SESSION_PROCESS_META,
+  sessionIdOf,
+  takeFlag,
+  takeParent,
+  takeReuseChild,
+  takeSessionArgs,
+  takeWaitExit,
+  withClose,
+  withFlag,
+} from './meta.ts'
+import { parseJson, readLines, serializeJsonLine, type LineReader } from './ndjson.ts'
+import { raceAbort, SessionLifecycleQueue } from './session-lifecycle.ts'
 
 type JsonRpcId = string | number
 interface RpcError {
@@ -130,29 +145,6 @@ const CONTROL_IDLE_FLAG = '--control-idle-ms='
 const HELP_TIMEOUT_FLAG = '--help-timeout-ms='
 /** Optional router flag setting the base retry delay (in ms) after a transient `--help` timeout. */
 const HELP_RETRY_FLAG = '--help-retry-ms='
-// Where `initialize`'s answer names the session flag the program lists, and where `session/new`,
-// `session/load` and `session/resume` ask for it, as `SESSION_FLAG_META` in the host's connection.
-const SESSION_FLAG_META = 'sh.kettu/session-flag'
-// Set in `initialize`'s answer when `--help` failed transiently so the host does not permanently
-// lock flag-gated capabilities off while background and on-demand retries remain possible.
-const SESSION_FLAG_PENDING_META = 'sh.kettu/session-flag-pending'
-// Where `initialize`'s answer lists supported value flags, and where `session/new`, `session/load`,
-// `session/resume`, `session/fork`, or control requests like `session/list` pass per-request flag
-// values (e.g. `{ '--app-data-dir': 'antigravity' }`).
-const SESSION_ARGS_META = 'sh.kettu/session-args'
-// Set in `initialize`'s answer when `--help` failed transiently for configured value flags.
-const SESSION_ARGS_PENDING_META = 'sh.kettu/session-args-pending'
-// Router-to-host JSON-RPC notification emitted once a deferred `--help` probe finishes cleanly.
-const ROUTER_CAPABILITIES_NOTIFICATION = '_kettu/router_capabilities'
-// Where `session/load` and `session/resume` name the session whose process runs the one they open,
-// as `PARENT_SESSION_META` in the host's agy sub-agents.
-const PARENT_SESSION_META = 'sh.kettu/parent-session'
-// 供 `session/close` 要求路由器等待子进程彻底退出后再返回结果，确保随后外部清理不会命中活跃会话锁。
-const WAIT_EXIT_META = 'sh.kettu/wait-exit'
-// 在 `session/new`、`session/load`、`session/resume`、`session/fork` 响应的 `_meta` 中回传当前会话所属子进程的 `{ pid, startedAt }`。
-const SESSION_PROCESS_META = 'sh.kettu/session-process'
-// 供 `session/new` 要求复用已存在的活跃会话子进程来创建临时 guest 会话（绝不拉起新进程）。
-const REUSE_CHILD_META = 'sh.kettu/reuse-child'
 // Safe single-segment value for per-session value flags (no path traversal or shell metacharacters).
 const SAFE_SESSION_ARG_VALUE = /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/
 
@@ -170,106 +162,6 @@ function isBrokenPipeError(error: unknown): boolean {
   return typeof code === 'string' && BROKEN_PIPE_CODES.has(code)
 }
 
-interface LineReader {
-  close(): void
-}
-
-/**
- * Splits a UTF-8 readable stream strictly on `\n` (stripping a preceding `\r`),
- * preserving Unicode line/paragraph separators (`U+2028` / `U+2029`) intact for NDJSON.
- */
-function readLines(
-  stream: Readable,
-  onLine: (line: string) => void,
-  onClose?: () => void,
-): LineReader {
-  const decoder = new StringDecoder('utf8')
-  let buffer = ''
-  let closed = false
-
-  const emitLine = (raw: string): void => {
-    const line = raw.endsWith('\r') ? raw.slice(0, -1) : raw
-    onLine(line)
-  }
-
-  const drain = (text: string): void => {
-    if (text === '' || closed) return
-    buffer += text
-    let start = 0
-    for (;;) {
-      if (closed) return
-      const nl = buffer.indexOf('\n', start)
-      if (nl === -1) break
-      emitLine(buffer.slice(start, nl))
-      start = nl + 1
-    }
-    if (start > 0) buffer = buffer.slice(start)
-  }
-
-  const cleanup = (): void => {
-    stream.off('data', onData)
-    stream.off('end', onEnd)
-    stream.off('close', onStreamClose)
-  }
-
-  const finish = (): void => {
-    if (closed) return
-    closed = true
-    const tail = decoder.end()
-    if (tail) {
-      buffer += tail
-      let start = 0
-      for (;;) {
-        const nl = buffer.indexOf('\n', start)
-        if (nl === -1) break
-        emitLine(buffer.slice(start, nl))
-        start = nl + 1
-      }
-      if (start > 0) buffer = buffer.slice(start)
-    }
-    if (buffer.length > 0) {
-      const remaining = buffer
-      buffer = ''
-      emitLine(remaining)
-    }
-    cleanup()
-    onClose?.()
-  }
-
-  const onData = (chunk: Buffer | string): void => {
-    if (closed) return
-    drain(typeof chunk === 'string' ? chunk : decoder.write(chunk))
-  }
-
-  const onEnd = (): void => {
-    finish()
-  }
-
-  const onStreamClose = (): void => {
-    finish()
-  }
-
-  stream.on('data', onData)
-  stream.on('end', onEnd)
-  stream.on('close', onStreamClose)
-
-  return {
-    close(): void {
-      if (closed) return
-      closed = true
-      cleanup()
-      stream.pause()
-    },
-  }
-}
-
-/** Escapes U+2028/U+2029 when writing NDJSON so downstream adapters using readline stay intact. */
-function serializeJsonLine(message: RpcMessage): string {
-  return `${JSON.stringify(message)
-    .replace(/\u2028/g, '\\u2028')
-    .replace(/\u2029/g, '\\u2029')}\n`
-}
-
 /** 安全向标准错误输出写入诊断信息，避免宿主 stderr 管道已断开时二次抛出 EPIPE。 */
 function writeProcessStderr(text: string): void {
   if (process.stderr.destroyed || process.stderr.writableEnded || !process.stderr.writable) return
@@ -278,88 +170,6 @@ function writeProcessStderr(text: string): void {
   } catch {
     // 宿主 stderr 管道已关闭时忽略写入失败。
   }
-}
-
-/** Takes the ask for the session flag out of a request: the request to pass on, and the ask. */
-function takeFlag(params: unknown): { params: unknown; flagged: boolean } {
-  if (typeof params !== 'object' || params === null) return { params, flagged: false }
-  const meta = (params as { _meta?: unknown })._meta
-  if (typeof meta !== 'object' || meta === null || !(SESSION_FLAG_META in meta)) {
-    return { params, flagged: false }
-  }
-  const { [SESSION_FLAG_META]: asked, ...rest } = meta as Record<string, unknown>
-  const forward: Record<string, unknown> = { ...(params as Record<string, unknown>) }
-  if (Object.keys(rest).length > 0) forward._meta = rest
-  else delete forward._meta
-  return { params: forward, flagged: asked === true }
-}
-
-/** Takes per-session value flags out of a request so internal metadata never reaches the adapter. */
-function takeSessionArgs(params: unknown): {
-  params: unknown
-  args: Record<string, unknown> | null
-  invalid: boolean
-} {
-  if (typeof params !== 'object' || params === null) return { params, args: null, invalid: false }
-  const meta = (params as { _meta?: unknown })._meta
-  if (typeof meta !== 'object' || meta === null || !(SESSION_ARGS_META in meta)) {
-    return { params, args: null, invalid: false }
-  }
-  const { [SESSION_ARGS_META]: asked, ...rest } = meta as Record<string, unknown>
-  const forward: Record<string, unknown> = { ...(params as Record<string, unknown>) }
-  if (Object.keys(rest).length > 0) forward._meta = rest
-  else delete forward._meta
-  if (typeof asked !== 'object' || asked === null || Array.isArray(asked)) {
-    return { params: forward, args: null, invalid: true }
-  }
-  return { params: forward, args: asked as Record<string, unknown>, invalid: false }
-}
-
-/** Takes the parent session out of a request: the request to pass on, and the parent, or null. */
-function takeParent(params: unknown): { params: unknown; parent: string | null } {
-  if (typeof params !== 'object' || params === null) return { params, parent: null }
-  const meta = (params as { _meta?: unknown })._meta
-  if (typeof meta !== 'object' || meta === null || !(PARENT_SESSION_META in meta)) {
-    return { params, parent: null }
-  }
-  const { [PARENT_SESSION_META]: parent, ...rest } = meta as Record<string, unknown>
-  const forward: Record<string, unknown> = { ...(params as Record<string, unknown>) }
-  if (Object.keys(rest).length > 0) forward._meta = rest
-  else delete forward._meta
-  return { params: forward, parent: typeof parent === 'string' && parent !== '' ? parent : null }
-}
-
-/** 从请求中剥离 `sh.kettu/wait-exit` 内部元信息，避免透传给底层适配器。 */
-function takeWaitExit(params: unknown): { params: unknown; waitExit: boolean } {
-  if (typeof params !== 'object' || params === null) return { params, waitExit: false }
-  const meta = (params as { _meta?: unknown })._meta
-  if (typeof meta !== 'object' || meta === null || !(WAIT_EXIT_META in meta)) {
-    return { params, waitExit: false }
-  }
-  const { [WAIT_EXIT_META]: asked, ...rest } = meta as Record<string, unknown>
-  const forward: Record<string, unknown> = { ...(params as Record<string, unknown>) }
-  if (Object.keys(rest).length > 0) forward._meta = rest
-  else delete forward._meta
-  return { params: forward, waitExit: asked === true }
-}
-
-/** 从请求中剥离 `sh.kettu/reuse-child` 内部元信息，避免透传给底层适配器。 */
-function takeReuseChild(params: unknown): { params: unknown; reuseChild: boolean } {
-  if (typeof params !== 'object' || params === null) return { params, reuseChild: false }
-  const meta = (params as { _meta?: unknown })._meta
-  if (typeof meta !== 'object' || meta === null || !(REUSE_CHILD_META in meta)) {
-    return { params, reuseChild: false }
-  }
-  const { [REUSE_CHILD_META]: asked, ...rest } = meta as Record<string, unknown>
-  const forward: Record<string, unknown> = { ...(params as Record<string, unknown>) }
-  if (Object.keys(rest).length > 0) forward._meta = rest
-  else delete forward._meta
-  return { params: forward, reuseChild: asked === true }
-}
-
-/** Whether a program's help lists `flag` as a word of its own. */
-function listsFlag(help: string, flag: string): boolean {
-  return help.split(/[\s,=]+/).includes(flag)
 }
 
 /** The absolute folder a `session/new`, `session/load` or `session/resume` names, or null. */
@@ -375,66 +185,6 @@ function isFolder(file: string): boolean {
   } catch {
     return false
   }
-}
-
-/** The `sessionId` a message names, or null. */
-function sessionIdOf(params: unknown): string | null {
-  if (typeof params !== 'object' || params === null) return null
-  const id = (params as { sessionId?: unknown }).sessionId
-  return typeof id === 'string' ? id : null
-}
-
-/** Adds `sessionCapabilities.close` on ACP v1; in v2 `session/close` is baseline under `capabilities.session`. */
-function withClose(result: unknown): unknown {
-  if (typeof result !== 'object' || result === null) return result
-  const response = result as Record<string, unknown>
-  if (typeof response.protocolVersion === 'number' && response.protocolVersion >= 2) {
-    return response
-  }
-  const capabilities =
-    typeof response.agentCapabilities === 'object' && response.agentCapabilities !== null
-      ? (response.agentCapabilities as Record<string, unknown>)
-      : {}
-  const sessions =
-    typeof capabilities.sessionCapabilities === 'object' &&
-    capabilities.sessionCapabilities !== null
-      ? (capabilities.sessionCapabilities as Record<string, unknown>)
-      : {}
-  capabilities.sessionCapabilities = { ...sessions, close: sessions.close ?? {} }
-  response.agentCapabilities = capabilities
-  return response
-}
-
-/** Names supported (or transiently unverified) session flags and value flags in `initialize`'s answer. */
-function withFlag(
-  result: unknown,
-  flag: string | null,
-  sessionArgs: readonly string[],
-  pending: { flag: string | null; sessionArgs: readonly string[] } | null = null,
-): unknown {
-  const hasPending = pending !== null && (pending.flag !== null || pending.sessionArgs.length > 0)
-  if (
-    (flag === null && sessionArgs.length === 0 && !hasPending) ||
-    typeof result !== 'object' ||
-    result === null
-  ) {
-    return result
-  }
-  const response = result as Record<string, unknown>
-  const meta =
-    typeof response._meta === 'object' && response._meta !== null
-      ? (response._meta as Record<string, unknown>)
-      : {}
-  response._meta = {
-    ...meta,
-    ...(flag !== null ? { [SESSION_FLAG_META]: flag } : {}),
-    ...(sessionArgs.length > 0 ? { [SESSION_ARGS_META]: [...sessionArgs] } : {}),
-    ...(pending?.flag ? { [SESSION_FLAG_PENDING_META]: pending.flag } : {}),
-    ...(pending && pending.sessionArgs.length > 0
-      ? { [SESSION_ARGS_PENDING_META]: [...pending.sessionArgs] }
-      : {}),
-  }
-  return response
 }
 
 /** 在会话打开/恢复/分支响应的 `_meta` 中附带该会话所属子进程身份，便于宿主限定后台任务停止子树。 */
@@ -503,6 +253,8 @@ export class SessionRouter {
   private readonly guests = new Map<string, Child>()
   /** Guest sessions created via `sh.kettu/reuse-child` that forward `session/close` to their host. */
   private readonly closeableGuests = new Set<string>()
+  /** Per-session lifecycle queue and in-flight load cancellation registry. */
+  private readonly lifecycle = new SessionLifecycleQueue<Child>()
   /** The requests the router made to the host for its children, by the id it gave them. */
   private readonly hostRequests = new Map<JsonRpcId, { child: Child; deferred: Deferred }>()
   private control: Child | null = null
@@ -971,6 +723,16 @@ export class SessionRouter {
     }
   }
 
+  /** Registers `child` as the owner of `sessionId`, retiring any previous owner first. */
+  private registerSessionChild(sessionId: string, child: Child): void {
+    const previous = this.sessions.get(sessionId)
+    if (previous && previous !== child) {
+      this.dropGuests(previous)
+      this.retireChild(previous)
+    }
+    this.sessions.set(sessionId, child)
+  }
+
   private async newSession(id: JsonRpcId, params: unknown): Promise<void> {
     const reuse = takeReuseChild(params)
     if (reuse.reuseChild) {
@@ -996,7 +758,16 @@ export class SessionRouter {
           message: 'session/new answered with no session id',
         })
       }
-      this.sessions.set(sessionId, child)
+      if (this.stopping || this.stopped || child.ending || child.gone) {
+        if (!child.gone) this.retireChild(child)
+        return this.sendError(id, {
+          code: INTERNAL_ERROR,
+          message:
+            this.stopping || this.stopped ? 'The router is stopping' : 'The agent process exited',
+        })
+      }
+      this.guests.delete(sessionId)
+      this.registerSessionChild(sessionId, child)
       this.sendResult(id, withSessionProcess(answer.result, child))
     } catch (error) {
       if (child) this.retireChild(child)
@@ -1032,14 +803,16 @@ export class SessionRouter {
           message: 'session/fork answered with no session id',
         })
       }
-      if (child.gone) {
+      if (this.stopping || this.stopped || child.ending || child.gone) {
+        if (!child.gone) this.retireChild(child)
         return this.sendError(id, {
           code: INTERNAL_ERROR,
-          message: 'The agent process exited',
+          message:
+            this.stopping || this.stopped ? 'The router is stopping' : 'The agent process exited',
         })
       }
       this.guests.delete(forkedId)
-      this.sessions.set(forkedId, child)
+      this.registerSessionChild(forkedId, child)
       this.sendResult(id, withSessionProcess(answer.result, child))
     } catch (error) {
       if (child) this.retireChild(child)
@@ -1064,32 +837,61 @@ export class SessionRouter {
       const clean = takeSessionArgs(takeFlag(parented.params).params).params
       return this.loadGuest(id, method, sessionId, parented.parent, clean)
     }
-    let child: Child | null = null
-    try {
-      const flag = takeFlag(params)
-      const sessionArgs = takeSessionArgs(flag.params)
-      // 在终止原会话子进程前完成参数与目录校验，避免无效请求误杀仍在运行的原进程。
-      const extra = [...(await this.flagFor(flag.flagged)), ...(await this.argsFor(sessionArgs))]
-      const cwd = this.sessionFolder(params)
-      this.guests.delete(sessionId)
-      const existing = this.sessions.get(sessionId)
-      if (existing) {
-        this.sessions.delete(sessionId)
-        this.dropGuests(existing)
-        await this.endChildAndWait(existing, REPLACE_KILL_MS)
+    await this.lifecycle.enqueueLoad(sessionId, async (load) => {
+      let child: Child | null = null
+      try {
+        load.throwIfCancelled()
+        const flag = takeFlag(params)
+        const sessionArgs = takeSessionArgs(flag.params)
+        // Validate flags, args and folder before terminating an existing session child.
+        const extra = [
+          ...(await raceAbort(this.flagFor(flag.flagged), load.aborted)),
+          ...(await raceAbort(this.argsFor(sessionArgs), load.aborted)),
+        ]
+        load.throwIfCancelled()
+        const cwd = this.sessionFolder(params)
+        this.guests.delete(sessionId)
+        this.closeableGuests.delete(sessionId)
+        const existing = this.sessions.get(sessionId)
+        if (existing) {
+          load.trackChild(existing)
+          this.sessions.delete(sessionId)
+          this.dropGuests(existing)
+          await raceAbort(this.endChildAndWait(existing, REPLACE_KILL_MS), load.aborted)
+        }
+        load.throwIfCancelled()
+        child = await this.startSessionChild(
+          params,
+          extra,
+          cwd,
+          (spawned) => load.trackChild(spawned),
+          load.aborted,
+        )
+        load.throwIfCancelled()
+        const answer = await raceAbort(
+          this.request(child, method, sessionArgs.params),
+          load.aborted,
+        )
+        load.throwIfCancelled()
+        if (answer.error) {
+          this.retireChild(child)
+          return this.sendError(id, answer.error)
+        }
+        if (this.stopping || this.stopped || child.ending || child.gone) {
+          if (!child.gone) this.retireChild(child)
+          return this.sendError(id, {
+            code: INTERNAL_ERROR,
+            message:
+              this.stopping || this.stopped ? 'The router is stopping' : 'The agent process exited',
+          })
+        }
+        this.registerSessionChild(sessionId, child)
+        this.sendResult(id, withSessionProcess(answer.result, child))
+      } catch (error) {
+        if (child) this.retireChild(child)
+        this.sendError(id, failureOf(error))
       }
-      child = await this.startSessionChild(params, extra, cwd)
-      const answer = await this.request(child, method, sessionArgs.params)
-      if (answer.error) {
-        this.retireChild(child)
-        return this.sendError(id, answer.error)
-      }
-      this.sessions.set(sessionId, child)
-      this.sendResult(id, withSessionProcess(answer.result, child))
-    } catch (error) {
-      if (child) this.retireChild(child)
-      this.sendError(id, failureOf(error))
-    }
+    })
   }
 
   /**
@@ -1138,111 +940,156 @@ export class SessionRouter {
    * Opens a session in the child of `parent`, which runs it, such as a sub-agent the parent's
    * program started: no process starts or ends for it, and its messages go through that child.
    */
-  private async loadGuest(
+  private loadGuest(
     id: JsonRpcId,
     method: 'session/load' | 'session/resume',
     sessionId: string,
     parent: string,
     params: unknown,
   ): Promise<void> {
-    const host = this.childOf(parent)
-    if (!host || this.sessions.has(sessionId)) {
-      return this.sendError(id, {
-        code: INVALID_PARAMS,
-        message: host ? `${sessionId} has a process of its own` : `Unknown session ${parent}`,
-      })
-    }
-    try {
-      const answer = await this.request(host, method, params)
-      if (answer.error) return this.sendError(id, answer.error)
-      if (!host.ending && !host.gone) this.guests.set(sessionId, host)
-      this.sendResult(id, withSessionProcess(answer.result, host))
-    } catch (error) {
-      this.sendError(id, failureOf(error))
-    }
+    return this.lifecycle.enqueueLoad(sessionId, async (load) => {
+      try {
+        load.throwIfCancelled()
+        const host = this.childOf(parent)
+        if (!host || this.sessions.has(sessionId)) {
+          return this.sendError(id, {
+            code: INVALID_PARAMS,
+            message: host ? `${sessionId} has a process of its own` : `Unknown session ${parent}`,
+          })
+        }
+        const answer = await raceAbort(this.request(host, method, params), load.aborted)
+        load.throwIfCancelled()
+        if (answer.error) return this.sendError(id, answer.error)
+        if (this.stopping || this.stopped || host.ending || host.gone) {
+          return this.sendError(id, {
+            code: INTERNAL_ERROR,
+            message:
+              this.stopping || this.stopped ? 'The router is stopping' : 'The agent process exited',
+          })
+        }
+        this.guests.set(sessionId, host)
+        this.sendResult(id, withSessionProcess(answer.result, host))
+      } catch (error) {
+        this.sendError(id, failureOf(error))
+      }
+    })
   }
 
   private async closeSession(id: JsonRpcId, params: unknown): Promise<void> {
     const { params: cleanParams, waitExit } = takeWaitExit(params)
     const sessionId = sessionIdOf(cleanParams)
-    // A session in another's process is only forgotten: ending the process would end its host.
-    if (sessionId !== null && this.guests.has(sessionId)) {
-      const host = this.guests.get(sessionId)
-      this.guests.delete(sessionId)
-      const shouldForwardClose = this.closeableGuests.delete(sessionId)
-      if (shouldForwardClose && host && !host.ending && !host.gone) {
-        let timer: ReturnType<typeof setTimeout> | null = null
-        try {
-          await Promise.race([
-            this.request(host, 'session/close', cleanParams).catch(() => {}),
-            new Promise<void>((resolve) => {
-              timer = setTimeout(resolve, Math.min(CLOSE_KILL_MS, 2_000))
-              timer.unref?.()
-            }),
-          ])
-        } finally {
-          if (timer) clearTimeout(timer)
-        }
-      }
-      return this.sendResult(id, {})
+    if (sessionId === null) return this.sendResult(id, {})
+    const abortedChildren = this.lifecycle.cancelLoads(sessionId, 'Session closed')
+    for (const child of abortedChildren) {
+      if (waitExit) this.endChild(child)
+      else this.retireChild(child)
     }
-    const child = sessionId === null ? undefined : this.sessions.get(sessionId)
-    if (sessionId !== null && child) {
-      this.sessions.delete(sessionId)
-      this.dropGuests(child)
-      // Mark before sending v2 session/close so an adapter exiting on close is not treated as a crash.
-      child.ending = true
-      if (this.protocolVersion >= 2 && !child.gone) {
-        // In v2, let the child emit final updates and idle `cancelled` state before shutting down.
-        let timer: ReturnType<typeof setTimeout> | null = null
-        try {
-          await Promise.race([
-            this.request(child, 'session/close', cleanParams).catch(() => {}),
-            new Promise<void>((resolve) => {
-              timer = setTimeout(resolve, CLOSE_KILL_MS)
-              timer.unref?.()
-            }),
-          ])
-        } finally {
-          if (timer) clearTimeout(timer)
+    await this.lifecycle.enqueue(sessionId, async () => {
+      let closedChild: Child | undefined
+      // A session in another's process is only forgotten: ending the process would end its host.
+      if (this.guests.has(sessionId)) {
+        const host = this.guests.get(sessionId)
+        this.guests.delete(sessionId)
+        const shouldForwardClose = this.closeableGuests.delete(sessionId)
+        if (shouldForwardClose && host && !host.ending && !host.gone) {
+          let timer: ReturnType<typeof setTimeout> | null = null
+          try {
+            await Promise.race([
+              this.request(host, 'session/close', cleanParams).catch(() => {}),
+              new Promise<void>((resolve) => {
+                timer = setTimeout(resolve, Math.min(CLOSE_KILL_MS, 2_000))
+                timer.unref?.()
+              }),
+            ])
+          } finally {
+            if (timer) clearTimeout(timer)
+          }
+        }
+      } else {
+        closedChild = this.sessions.get(sessionId)
+        if (closedChild) {
+          this.sessions.delete(sessionId)
+          this.dropGuests(closedChild)
+          // Mark before sending v2 session/close so an adapter exiting on close is not treated as a crash.
+          closedChild.ending = true
+          if (this.protocolVersion >= 2 && !closedChild.gone) {
+            // In v2, let the child emit final updates and idle `cancelled` state before shutting down.
+            let timer: ReturnType<typeof setTimeout> | null = null
+            try {
+              await Promise.race([
+                this.request(closedChild, 'session/close', cleanParams).catch(() => {}),
+                new Promise<void>((resolve) => {
+                  timer = setTimeout(resolve, CLOSE_KILL_MS)
+                  timer.unref?.()
+                }),
+              ])
+            } finally {
+              if (timer) clearTimeout(timer)
+            }
+          }
+          if (waitExit) {
+            await this.endChildAndWait(closedChild, REPLACE_KILL_MS)
+            if (!closedChild.exited) {
+              return this.sendError(
+                id,
+                failureOf(new RouterError('The agent did not exit', { reason: 'still_running' })),
+              )
+            }
+          } else {
+            // Its stdin closes, so the child exits; a child that does not is killed after the limit.
+            this.retireChild(closedChild)
+          }
         }
       }
       if (waitExit) {
-        // 等待子进程彻底退出，避免后续外部清理撞上活跃会话锁或未落盘状态。
-        await this.endChildAndWait(child, REPLACE_KILL_MS)
-        if (!child.exited) {
-          return this.sendError(
-            id,
-            failureOf(new RouterError('The agent did not exit', { reason: 'still_running' })),
-          )
+        for (const aborted of abortedChildren) {
+          if (aborted === closedChild || aborted.exited) continue
+          await this.endChildAndWait(aborted, REPLACE_KILL_MS)
+          if (!aborted.exited) {
+            return this.sendError(
+              id,
+              failureOf(new RouterError('The agent did not exit', { reason: 'still_running' })),
+            )
+          }
         }
-      } else {
-        // Its stdin closes, so the child exits; a child that does not is killed after the limit.
-        this.retireChild(child)
       }
-    }
-    this.sendResult(id, {})
+      this.sendResult(id, {})
+    })
   }
 
   private async deleteSession(id: JsonRpcId, params: unknown): Promise<void> {
     const sessionId = sessionIdOf(params)
-    const child = sessionId === null ? undefined : this.sessions.get(sessionId)
-    if (sessionId !== null) {
+    if (sessionId === null) {
+      try {
+        const answer = await this.requestControl('session/delete', params)
+        return answer.error ? this.sendError(id, answer.error) : this.sendResult(id, answer.result)
+      } catch (error) {
+        return this.sendError(id, failureOf(error))
+      }
+    }
+    const abortedChildren = this.lifecycle.cancelLoads(sessionId, 'Session deleted')
+    for (const child of abortedChildren) this.endChild(child)
+    await this.lifecycle.enqueue(sessionId, async () => {
+      const child = this.sessions.get(sessionId)
       this.guests.delete(sessionId)
       this.closeableGuests.delete(sessionId)
-    }
-    try {
-      if (sessionId !== null && child) {
-        this.sessions.delete(sessionId)
-        this.dropGuests(child)
-        // Wait for it to exit, so nothing writes the session again before the delete.
-        await this.endChildAndWait(child, REPLACE_KILL_MS)
+      try {
+        if (child) {
+          this.sessions.delete(sessionId)
+          this.dropGuests(child)
+          // Wait for it to exit, so nothing writes the session again before the delete.
+          await this.endChildAndWait(child, REPLACE_KILL_MS)
+        }
+        for (const aborted of abortedChildren) {
+          if (aborted === child || aborted.exited) continue
+          await this.endChildAndWait(aborted, REPLACE_KILL_MS)
+        }
+        const answer = await this.requestControl('session/delete', params)
+        return answer.error ? this.sendError(id, answer.error) : this.sendResult(id, answer.result)
+      } catch (error) {
+        this.sendError(id, failureOf(error))
       }
-      const answer = await this.requestControl('session/delete', params)
-      return answer.error ? this.sendError(id, answer.error) : this.sendResult(id, answer.result)
-    } catch (error) {
-      this.sendError(id, failureOf(error))
-    }
+    })
   }
 
   /** The session flag, as the words a child that asked for it adds; it throws when not listed. */
@@ -1474,16 +1321,25 @@ export class SessionRouter {
     params: unknown,
     extra: string[] = [],
     resolvedFolder?: string,
+    onSpawn?: (child: Child) => void,
+    aborted?: Promise<never>,
   ): Promise<Child> {
     if (this.initializeParams === null) throw new Error('The router is not initialized')
     const cwd = resolvedFolder ?? this.sessionFolder(params)
     const child = this.spawnChild(cwd, extra)
-    const answer = await this.request(child, 'initialize', this.initializeParams)
-    if (answer.error) {
+    onSpawn?.(child)
+    try {
+      const init = this.request(child, 'initialize', this.initializeParams)
+      const answer = aborted ? await raceAbort(init, aborted) : await init
+      if (answer.error) {
+        this.retireChild(child)
+        throw new Error(answer.error.message)
+      }
+      return child
+    } catch (error) {
       this.retireChild(child)
-      throw new Error(answer.error.message)
+      throw error
     }
-    return child
   }
 
   // Child processes.
@@ -1732,9 +1588,17 @@ export class SessionRouter {
       deferred.reject(new Error('The agent process exited'))
     }
     child.outgoing.clear()
-    if (child === this.control) {
+    const isControl = child === this.control
+    if (isControl) {
       this.control = null
       this.clearControlIdle()
+    }
+    let isSessionChild = false
+    for (const [sid, owned] of this.sessions) {
+      if (owned === child) {
+        this.sessions.delete(sid)
+        isSessionChild = true
+      }
     }
     if (child.scopedControlKey !== null) {
       const slot = this.scopedControls.get(child.scopedControlKey)
@@ -1747,7 +1611,8 @@ export class SessionRouter {
       if (this.stopping && this.children.size === 0) this.finish(0)
       return
     }
-    if (child.ending) {
+    // Only unexpected exits of the control child or an active session owner crash the router.
+    if (child.ending || (!isControl && !isSessionChild)) {
       if (this.stopping && this.children.size === 0) this.finish(0)
       return
     }
@@ -1773,6 +1638,7 @@ export class SessionRouter {
   private stop(): void {
     if (this.stopping) return
     this.stopping = true
+    this.lifecycle.cancelAll('The router is stopping')
     this.hostInput?.close()
     this.clearControlIdle()
     this.clearHelpRetry()
@@ -1873,14 +1739,6 @@ export async function killPosixTree(
     } catch {
       // Already exited or not permitted.
     }
-  }
-}
-
-function parseJson(line: string): { ok: true; value: unknown } | { ok: false; error: string } {
-  try {
-    return { ok: true, value: JSON.parse(line) as unknown }
-  } catch (error) {
-    return { ok: false, error: error instanceof Error ? error.message : String(error) }
   }
 }
 

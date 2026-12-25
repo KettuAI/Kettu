@@ -308,6 +308,8 @@ export function ToolCallCard({
 
   const announce = L.announce(name, status, error);
   const glint = shine && status === "running";
+  // A card led by its chevron reads as one line, as a group's does, so one light crosses all of it.
+  const sweep = glint && chevron === "before";
   // 只要调用方传入了 headerActions（即便当前为 null），就保持三段同构 DOM，避免展开/收起时重建时间与箭头动画
   const splitEnd = headerActions !== undefined && chevron === "after";
   const hasActionsSlot = headerActions !== undefined;
@@ -373,6 +375,7 @@ export function ToolCallCard({
       <div
         ref={headerRef}
         className="ui-tcc__top"
+        data-chevron={chevron}
         data-has-actions={hasActionsSlot || undefined}
         data-actions-visible={(headerActions != null && headerActions !== false) || undefined}
         data-stuck={stuck || undefined}
@@ -394,13 +397,19 @@ export function ToolCallCard({
         <span className="ui-tcc__main">
           <code className="ui-tcc__name" data-search-body="" title={name}>
             {name}
-            {glint && <Glint>{name}</Glint>}
+            {glint && !sweep && <Glint>{name}</Glint>}
           </code>
           {summary != null && (
             <span className="ui-tcc__summary" dir="auto" title={typeof summary === "string" ? summary : undefined}>
               {summary}
-              {glint && <Glint>{summary}</Glint>}
+              {glint && !sweep && <Glint>{summary}</Glint>}
             </span>
+          )}
+          {sweep && (
+            <Glint>
+              <span className="ui-tcc__name">{name}</span>
+              {summary != null && <span className="ui-tcc__summary">{summary}</span>}
+            </Glint>
           )}
         </span>
         {!splitEnd && statusNode}
