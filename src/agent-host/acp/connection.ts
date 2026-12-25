@@ -150,7 +150,11 @@ import {
   type AgySessionCleaner,
 } from './agy-clean'
 import { compactsAgy, sentCompact } from './agy-compact'
-import { AgySystemMessageStripper, stripAgySystemMessage } from './agy-system-message'
+import {
+  AgySystemMessageStripper,
+  reportAgyStrippedTurn,
+  stripAgySystemMessage,
+} from './agy-system-message'
 import {
   agyInlineMediaBudgetErrorText,
   formatAgyInlineMediaBudgetError,
@@ -242,6 +246,8 @@ import {
   HELD_MODE,
   ROUTER_CAPABILITIES_NOTIFICATION,
   SESSION_FLAG_META,
+  reportAgyPendingSwitchCancelled,
+  reportAgySwitchFailed,
   mergePreservedConfig,
   needsRestore,
   offersFullAccess,
@@ -2447,6 +2453,9 @@ export class AcpConnection implements AgentConnection {
     messageId: string | null,
   ): void {
     if (text === '') return
+    if (!target.context().replaying) {
+      this.agySuggestions.get(sessionId)?.systemMessageStripper.noteVisibleText(text)
+    }
     const chunk: SessionUpdate = {
       sessionUpdate: 'agent_message_chunk',
       content: { type: 'text', text },
@@ -2494,10 +2503,6 @@ export class AcpConnection implements AgentConnection {
     if (!state) return undefined
     const messageId = state.messageId
     const sysFlushed = state.systemMessageStripper.finish(mode)
-    const removed = state.systemMessageStripper.takeRemovedTurns()
-    if (removed > 0) {
-      this.hooks.log('info', 'agy made-up user turns removed', { sessionId, count: removed })
-    }
     const pushed = sysFlushed !== '' ? state.stripper.push(sysFlushed) : ''
     const result = state.stripper.finish(mode)
     const finalText = pushed + result.text
@@ -2507,6 +2512,7 @@ export class AcpConnection implements AgentConnection {
     } else if (target) {
       this.reconcileAgySwarmDeadHint(target, messageId)
     }
+    reportAgyStrippedTurn(state.systemMessageStripper, mode, sessionId, target, this.hooks.log)
     const pending = state.pendingMarker
     const hadReplyText = state.hadReplyText
     const isCompact = state.isCompact
@@ -2639,7 +2645,10 @@ export class AcpConnection implements AgentConnection {
       const withoutSystem = state.systemMessageStripper.push(update.content.text)
       const clean = withoutSystem === '' ? '' : state.stripper.push(withoutSystem)
       if (clean === '') return
-      if (!replaying && clean.trim() !== '') state.pendingMarker = null
+      if (!replaying && clean.trim() !== '') {
+        state.pendingMarker = null
+        state.systemMessageStripper.noteVisibleText(clean)
+      }
       const filtered: SessionUpdate = {
         ...update,
         content: { ...update.content, text: clean },
@@ -2657,6 +2666,9 @@ export class AcpConnection implements AgentConnection {
     }
     if (AGENT_MESSAGE_BOUNDARIES.has(update.sessionUpdate)) {
       this.flushAgySuggestionBoundary(sessionId, target, !target.context().replaying)
+    }
+    if (update.sessionUpdate === 'agent_message_chunk' && !target.context().replaying) {
+      this.agySuggestionOf(sessionId).systemMessageStripper.noteVisibleOutput()
     }
     const replaying = target.context().replaying
     let effectiveUpdate: SessionUpdate = update
@@ -4778,7 +4790,7 @@ export class AcpConnection implements AgentConnection {
     if (this.agy) {
       this.agyTurnNotice.delete(sessionId)
       const state = this.agySuggestionOf(sessionId)
-      state.systemMessageStripper.reset()
+      state.systemMessageStripper.beginTurn()
       state.stripper.reset()
       state.messageId = null
       state.pendingMarker = null
@@ -7628,10 +7640,13 @@ export class AcpConnection implements AgentConnection {
         if (options.aborted && !this.prompting.has(sessionId)) {
           access.pending = null
           access.config = this.formatAgyConfig(this.knownAgyConfig(sessionId, access), access)
-          this.targets.get(sessionId)?.apply({
-            patches: [{ op: 'session.update', changes: { config: access.config } }],
-            effects: [],
-          })
+          reportAgyPendingSwitchCancelled(
+            this.targets.get(sessionId),
+            access.config,
+            sessionId,
+            mode,
+            this.hooks.log,
+          )
           return
         }
         const next = this.pendingState(sessionId, access)
@@ -7655,26 +7670,15 @@ export class AcpConnection implements AgentConnection {
           effects: [],
         })
       } catch (error) {
-        const message = (error as Error).message
-        this.hooks.log('warn', `Could not switch agy session ${sessionId} to ${mode}: ${message}`)
-        const target = this.targets.get(sessionId)
-        if (!target) return
-        const ctx = target.context()
-        const out: MapperOutput = {
-          patches: [{ op: 'session.update', changes: { config: access.config } }],
-          effects: [],
-        }
-        addEntry(ctx, out, {
-          kind: 'notice',
-          id: ctx.nextId(),
-          severity: 'error',
-          title: t(
-            full ? 'antigravity.fullAccess.enterFailed' : 'antigravity.fullAccess.leaveFailed',
-          ),
-          description: message,
-          after: agentEntryBefore(ctx.thread),
-        })
-        target.apply(out)
+        reportAgySwitchFailed(
+          this.targets.get(sessionId),
+          access.config,
+          sessionId,
+          mode,
+          full,
+          error,
+          this.hooks.log,
+        )
       }
     })
   }

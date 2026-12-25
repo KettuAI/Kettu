@@ -132,6 +132,7 @@ export class SessionReminders {
     const open = this.openOf(sessionId)
     if (params.id !== undefined && open?.id !== params.id) throw handled()
     const { expected } = params
+    if (!open && expected !== undefined && expected !== null) throw handled()
     if (open && expected !== undefined && !(expected && isExpectedReminder(open, expected))) {
       throw changed(open)
     }

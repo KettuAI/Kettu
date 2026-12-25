@@ -296,7 +296,12 @@ export function ProjectMenuItems({
         )
       case 'settings':
         return (
-          <DropdownMenuItem key={item} disabled={disabled} onClick={onSettings}>
+          <DropdownMenuItem
+            key={item}
+            data-project-settings-item=""
+            disabled={disabled}
+            onClick={onSettings}
+          >
             <MenuGlyph icon={Settings02Icon} />
             {t('project.menu.settings')}
           </DropdownMenuItem>

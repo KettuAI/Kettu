@@ -8,8 +8,6 @@ import {
   useRef,
   useState,
 } from 'react'
-import { PartBoundary } from '@renderer/components/part-boundary'
-import { lazyPart } from '@renderer/components/lazy-part'
 import {
   Add01Icon,
   ArrowRight01Icon,
@@ -82,6 +80,7 @@ import { Button } from '@renderer/components/ui/button'
 import { Skeleton } from '@renderer/components/ui/skeleton'
 import { toast } from '@renderer/components/ui/toast'
 import { HostSwitchBar } from '@renderer/features/account/host-switch'
+import { openProjectSettings } from '@renderer/features/project-settings/project-settings-model'
 import { Glyph, MenuGlyph } from '@renderer/features/shell/glyph'
 import { NO_PROJECT_ICON } from '@renderer/features/shell/no-project-icon'
 import { ProjectMark } from '@renderer/features/shell/project-icon'
@@ -241,9 +240,6 @@ import { RowHostName } from './row-host-name'
 import { UnreadHosts } from './unread-hosts'
 
 // Not among the code that every start reads.
-const EditProjectDialog = lazyPart(() =>
-  import('./edit-project').then((m) => ({ default: m.EditProjectDialog })),
-)
 
 const EMPTY_DRAFTED_IDS: ReadonlySet<string> = new Set()
 const EMPTY_PROJECT_GROUPS: readonly ProjectGroupModel[] = []
@@ -441,7 +437,6 @@ export function SidebarList() {
     hasAnyMultiHostPinnedRowMatch ||
     hasAnyMultiHostPinnedTaskMatch
   // One dialog each serves every project; they mount the first time a project asks for them.
-  const [editing, setEditing] = useState<{ path: string; open: boolean } | null>(null)
   const [archiving, setArchiving] = useState<{
     project: Project
     initialWork?: ProjectArchiveWorkState
@@ -462,10 +457,6 @@ export function SidebarList() {
       }),
     [],
   )
-  const editProject = useCallback(
-    (project: Project) => setEditing({ path: project.path, open: true }),
-    [],
-  )
   const archiveProject = useCallback((project: Project) => {
     void archiveProjectWithCheck(project, (target, initialWork) =>
       setArchiving({ project: target, initialWork, open: true }),
@@ -483,9 +474,6 @@ export function SidebarList() {
     },
     [hosts],
   )
-  const editingProject = editing
-    ? (projects.find((item) => item.path === editing.path) ?? null)
-    : null
   const renderPinnedProject = useCallback(
     (
       project: Project | null,
@@ -497,7 +485,6 @@ export function SidebarList() {
         project={project}
         hint={project ? nameHints.get(project.path) : undefined}
         shownBotIds={shownBotIds}
-        onEdit={editProject}
         onImport={importSessions}
         onArchive={archiveProject}
         onRemove={removeProject}
@@ -508,15 +495,7 @@ export function SidebarList() {
         handleRef={handleRef}
       />
     ),
-    [
-      nameHints,
-      shownBotIds,
-      editProject,
-      importSessions,
-      archiveProject,
-      removeProject,
-      createGroup,
-    ],
+    [nameHints, shownBotIds, importSessions, archiveProject, removeProject, createGroup],
   )
 
   return (
@@ -586,7 +565,6 @@ export function SidebarList() {
               shownBotIds={shownBotIds}
               statusMatches={statusMatches}
               hasMatches={hasMultiHostStatusMatch}
-              onEdit={editProject}
               onImport={importSessions}
               onArchive={archiveProject}
               onRemove={removeProject}
@@ -623,7 +601,6 @@ export function SidebarList() {
                   nameHints={nameHints}
                   shownBotIds={shownBotIds}
                   statusMatches={statusMatches}
-                  onEdit={editProject}
                   onImport={importSessions}
                   onArchive={archiveProject}
                   onRemove={removeProject}
@@ -656,7 +633,6 @@ export function SidebarList() {
               nameHints={nameHints}
               shownBotIds={shownBotIds}
               statusMatches={statusMatches}
-              onEdit={editProject}
               onImport={importSessions}
               onArchive={archiveProject}
               onRemove={removeProject}
@@ -665,16 +641,6 @@ export function SidebarList() {
           </HostHover>
         )}
       </div>
-      {editing && editingProject && (
-        <PartBoundary>
-          <EditProjectDialog
-            project={editingProject}
-            open={editing.open}
-            onOpenChange={(open) => setEditing(open ? editing : { ...editing, open: false })}
-            onRequestRemove={removeProject}
-          />
-        </PartBoundary>
-      )}
       {archiving && (
         <ArchiveProjectDialog
           project={archiving.project}
@@ -802,7 +768,6 @@ const ActivityHostProjectList = memo(function ActivityHostProjectList({
   nameHints,
   shownBotIds,
   statusMatches,
-  onEdit,
   onImport,
   onArchive,
   onRemove,
@@ -816,7 +781,6 @@ const ActivityHostProjectList = memo(function ActivityHostProjectList({
   nameHints: ReadonlyMap<string, string>
   shownBotIds: ReadonlySet<string> | undefined
   statusMatches?: SidebarStatusMatches | null
-  onEdit: (project: Project) => void
   onImport: (project: Project) => void
   onArchive: (project: Project) => void
   onRemove: (project: Project) => void
@@ -882,7 +846,6 @@ const ActivityHostProjectList = memo(function ActivityHostProjectList({
         project={project}
         hint={nameHints.get(project.path)}
         shownBotIds={shownBotIds}
-        onEdit={onEdit}
         onImport={onImport}
         onArchive={onArchive}
         onRemove={onRemove}
@@ -891,7 +854,7 @@ const ActivityHostProjectList = memo(function ActivityHostProjectList({
         away={away}
       />
     ),
-    [nameHints, shownBotIds, onEdit, onImport, onArchive, onRemove, onCreateGroup, hostId, away],
+    [nameHints, shownBotIds, onImport, onArchive, onRemove, onCreateGroup, hostId, away],
   )
   const renderNoProject = useCallback(
     () => (
@@ -899,7 +862,6 @@ const ActivityHostProjectList = memo(function ActivityHostProjectList({
         project={null}
         hint={undefined}
         shownBotIds={shownBotIds}
-        onEdit={onEdit}
         onImport={onImport}
         onArchive={onArchive}
         onRemove={onRemove}
@@ -908,7 +870,7 @@ const ActivityHostProjectList = memo(function ActivityHostProjectList({
         away={away}
       />
     ),
-    [shownBotIds, onEdit, onImport, onArchive, onRemove, onCreateGroup, hostId, away],
+    [shownBotIds, onImport, onArchive, onRemove, onCreateGroup, hostId, away],
   )
   if (groups.length > 0) {
     return (
@@ -953,7 +915,6 @@ export const ProjectList = memo(function ProjectList({
   nameHints,
   shownBotIds,
   statusMatches,
-  onEdit,
   onImport,
   onArchive,
   onRemove,
@@ -967,7 +928,6 @@ export const ProjectList = memo(function ProjectList({
   nameHints: ReadonlyMap<string, string>
   shownBotIds: ReadonlySet<string> | undefined
   statusMatches?: SidebarStatusMatches | null
-  onEdit: (project: Project) => void
   onImport: (project: Project) => void
   onArchive: (project: Project) => void
   onRemove: (project: Project) => void
@@ -1005,7 +965,6 @@ export const ProjectList = memo(function ProjectList({
         project={project}
         hint={nameHints.get(project.path)}
         shownBotIds={shownBotIds}
-        onEdit={onEdit}
         onImport={onImport}
         onArchive={onArchive}
         onRemove={onRemove}
@@ -1015,7 +974,7 @@ export const ProjectList = memo(function ProjectList({
         handleRef={handleRef}
       />
     ),
-    [nameHints, shownBotIds, onEdit, onImport, onArchive, onRemove, onCreateGroup, hostId, away],
+    [nameHints, shownBotIds, onImport, onArchive, onRemove, onCreateGroup, hostId, away],
   )
   const move = useCallback(
     (from: number, to: number) => {
@@ -1042,7 +1001,6 @@ export const ProjectList = memo(function ProjectList({
         nameHints={nameHints}
         shownBotIds={shownBotIds}
         statusMatches={statusMatches}
-        onEdit={onEdit}
         onImport={onImport}
         onArchive={onArchive}
         onRemove={onRemove}
@@ -1058,7 +1016,6 @@ export const ProjectList = memo(function ProjectList({
         project={null}
         hint={undefined}
         shownBotIds={shownBotIds}
-        onEdit={onEdit}
         onImport={onImport}
         onArchive={onArchive}
         onRemove={onRemove}
@@ -1104,7 +1061,6 @@ export const ProjectList = memo(function ProjectList({
                 project={project}
                 hint={nameHints.get(project.path)}
                 shownBotIds={shownBotIds}
-                onEdit={onEdit}
                 onImport={onImport}
                 onArchive={onArchive}
                 onRemove={onRemove}
@@ -1131,7 +1087,6 @@ export const FlatHostProjects = memo(function FlatHostProjects({
   nameHints,
   shownBotIds,
   statusMatches,
-  onEdit,
   onImport,
   onArchive,
   onRemove,
@@ -1142,7 +1097,6 @@ export const FlatHostProjects = memo(function FlatHostProjects({
   nameHints: ReadonlyMap<string, string>
   shownBotIds: ReadonlySet<string> | undefined
   statusMatches?: SidebarStatusMatches | null
-  onEdit: (project: Project) => void
   onImport: (project: Project) => void
   onArchive: (project: Project) => void
   onRemove: (project: Project) => void
@@ -1168,7 +1122,6 @@ export const FlatHostProjects = memo(function FlatHostProjects({
         nameHints={nameHints}
         shownBotIds={shownBotIds}
         statusMatches={statusMatches}
-        onEdit={onEdit}
         onImport={onImport}
         onArchive={onArchive}
         onRemove={onRemove}
@@ -1196,7 +1149,6 @@ const SingleHostProjects = memo(function SingleHostProjects({
   shownBotIds,
   statusMatches,
   hasMatches = true,
-  onEdit,
   onImport,
   onArchive,
   onRemove,
@@ -1212,7 +1164,6 @@ const SingleHostProjects = memo(function SingleHostProjects({
   statusMatches?: SidebarStatusMatches | null
   /** Flat only: whether anything across the shown computers matches the status filters. */
   hasMatches?: boolean
-  onEdit: (project: Project) => void
   onImport: (project: Project) => void
   onArchive: (project: Project) => void
   onRemove: (project: Project) => void
@@ -1360,7 +1311,6 @@ const SingleHostProjects = memo(function SingleHostProjects({
               nameHints={nameHints}
               shownBotIds={shownBotIds}
               statusMatches={statusMatches}
-              onEdit={onEdit}
               onImport={onImport}
               onArchive={onArchive}
               onRemove={onRemove}
@@ -1390,7 +1340,6 @@ const SingleHostProjects = memo(function SingleHostProjects({
               nameHints={nameHints}
               shownBotIds={shownBotIds}
               statusMatches={statusMatches}
-              onEdit={onEdit}
               onImport={onImport}
               onArchive={onArchive}
               onRemove={onRemove}
@@ -1417,7 +1366,6 @@ export const HostSection = memo(function HostSection({
   nameHints,
   shownBotIds,
   statusMatches,
-  onEdit,
   onImport,
   onArchive,
   onRemove,
@@ -1430,7 +1378,6 @@ export const HostSection = memo(function HostSection({
   nameHints: ReadonlyMap<string, string>
   shownBotIds: ReadonlySet<string> | undefined
   statusMatches?: SidebarStatusMatches | null
-  onEdit: (project: Project) => void
   onImport: (project: Project) => void
   onArchive: (project: Project) => void
   onRemove: (project: Project) => void
@@ -1687,7 +1634,6 @@ export const HostSection = memo(function HostSection({
                       project={project}
                       hint={project ? nameHints.get(project.path) : undefined}
                       shownBotIds={shownBotIds}
-                      onEdit={onEdit}
                       onImport={onImport}
                       onArchive={onArchive}
                       onRemove={onRemove}
@@ -1707,7 +1653,6 @@ export const HostSection = memo(function HostSection({
                       nameHints={nameHints}
                       shownBotIds={shownBotIds}
                       statusMatches={statusMatches}
-                      onEdit={onEdit}
                       onImport={onImport}
                       onArchive={onArchive}
                       onRemove={onRemove}
@@ -1776,7 +1721,6 @@ export const ProjectGroup = memo(function ProjectGroup({
   project,
   hint,
   shownBotIds,
-  onEdit,
   onImport,
   onArchive,
   onRemove,
@@ -1790,7 +1734,6 @@ export const ProjectGroup = memo(function ProjectGroup({
   project: Project | null
   hint: string | undefined
   shownBotIds: ReadonlySet<string> | undefined
-  onEdit: (project: Project) => void
   onImport: (project: Project) => void
   onArchive: (project: Project) => void
   onRemove: (project: Project) => void
@@ -2255,7 +2198,7 @@ export const ProjectGroup = memo(function ProjectGroup({
           project={project}
           away={away}
           finishedCount={finishedIds.length}
-          onSettings={() => onEdit(project)}
+          onSettings={() => openProjectSettings(project)}
           onAssignGroup={assignGroup}
           onNewGroupForProject={() => onCreateGroup(hostId, project)}
           onImport={() => onImport(project)}

@@ -1963,6 +1963,7 @@ function flaggedAgy(
   flag: string | null,
   refusesFlag = false,
   defaults: { model?: string; thought_level?: string; mode?: string } = {},
+  extraHooks: Partial<AcpHooks> = {},
 ) {
   const logs: { level: string; message: string; data?: Record<string, unknown> }[] = []
   let cancelHandler: ((sessionId: string) => void) | null = null
@@ -2078,6 +2079,7 @@ function flaggedAgy(
     log: (level, message, data) => logs.push({ level, message, ...(data ? { data } : {}) }),
     agentId: 'antigravity',
     name: 'Google Antigravity',
+    ...extraHooks,
   })
   const hold = () => {
     let release!: () => void
@@ -3568,12 +3570,12 @@ describe("agy's commands that outlive their turn", () => {
     connection.close()
   })
 
-  it('clears a pending full-access switch when a cancelled turn still leaves a daemon running', async () => {
+  it('clears a pending full-access switch when a cancelled turn still leaves a daemon running, warning in thread and logs (#11706)', async () => {
     const agy = flaggedAgy('1.5.9', '--dangerously-skip-permissions')
-    const { connection } = agy
+    const { connection, logs } = agy
     await connection.initialize('1.0.0')
     const { sessionId } = await connection.newSession('/repo')
-    const { target } = threadTarget()
+    const { target, entries } = threadTarget()
     let config = await connection.setConfigOption(sessionId, 'mode', 'auto')
     target.apply({ patches: [{ op: 'session.update', changes: { config } }], effects: [] })
     connection.register(sessionId, target)
@@ -3596,11 +3598,198 @@ describe("agy's commands that outlive their turn", () => {
 
     release()
     await turn
-    const mode = target.context().thread.session.config.find((option) => option.id === 'mode')!
-    expect(mode.value).toBe('auto')
-    expect(mode.pending).toBeUndefined()
+    await vi.waitFor(() => {
+      const mode = target.context().thread.session.config.find((option) => option.id === 'mode')!
+      expect(mode.value).toBe('auto')
+      expect(mode.pending).toBeUndefined()
+    })
     expect(agy.methods()).not.toContain('resume')
+
+    const notices = entries().filter(
+      (entry): entry is Extract<ThreadEntry, { kind: 'notice' }> => entry.kind === 'notice',
+    )
+    expect(notices).toHaveLength(1)
+    expect(notices[0]).toMatchObject({
+      kind: 'notice',
+      severity: 'warning',
+    })
+    expect(notices[0]!.title).toContain('Full access')
+    expect(notices[0]!.description).toContain('Auto')
+    expect(notices[0]!.description).toMatch(/switch again/i)
+    expect(
+      logs.some(
+        (entry) =>
+          entry.level === 'warn' &&
+          entry.message.includes(sessionId) &&
+          entry.message.includes(FULL),
+      ),
+    ).toBe(true)
     connection.close()
+  })
+
+  it('warns in thread and logs when a cancelled turn clears pending Full access while a subagent is still running (#11706)', async () => {
+    const agy = flaggedAgy(
+      '1.5.18',
+      '--dangerously-skip-permissions',
+      false,
+      {},
+      {
+        agyStore: async (parents) =>
+          parents.includes('s-1')
+            ? [
+                {
+                  id: 'child-1',
+                  parentId: 's-1',
+                  status: 'CASCADE_RUN_STATUS_RUNNING',
+                  killed: false,
+                  agent: 'worker',
+                  title: 'Swarm worker',
+                },
+              ]
+            : [],
+      },
+    )
+    const { connection, logs } = agy
+    await connection.initialize('1.0.0')
+    const { sessionId } = await connection.newSession('/repo')
+    const { target, entries, effects } = recording()
+    let config = await connection.setConfigOption(sessionId, 'mode', 'auto')
+    target.apply({ patches: [{ op: 'session.update', changes: { config } }], effects: [] })
+    connection.register(sessionId, target)
+    agy.setStopReason('cancelled')
+    let client!: AgentContext
+    agy.send(async (agent, id) => {
+      client = agent
+      await agent.notify(
+        methods.client.session.update,
+        update(id, {
+          sessionUpdate: 'tool_call',
+          toolCallId: 'sub-run-1',
+          name: 'invoke_subagent',
+          kind: 'other',
+          status: 'completed',
+          title: 'Invoke subagent',
+          rawInput: { role: 'Worker', prompt: 'Keep running' },
+        }),
+      )
+    })
+
+    const release = agy.hold()
+    const turn = connection.prompt(sessionId, text('spawn worker'))
+    await vi.waitFor(() => expect(client).toBeDefined())
+    await vi.waitFor(() =>
+      expect(
+        effects.some(
+          (effect) =>
+            effect.kind === 'subagent' &&
+            effect.sessionId === 'child-1' &&
+            effect.state?.kind === 'running',
+        ),
+      ).toBe(true),
+    )
+
+    config = await connection.setConfigOption(sessionId, 'mode', FULL)
+    expect(config.find((option) => option.id === 'mode')?.pending).toEqual({
+      value: FULL,
+      wait: 'turn',
+    })
+
+    release()
+    await turn
+    await vi.waitFor(() => {
+      const mode = target.context().thread.session.config.find((option) => option.id === 'mode')!
+      expect(mode.value).toBe('auto')
+      expect(mode.pending).toBeUndefined()
+    })
+    const notices = entries().filter(
+      (entry): entry is Extract<ThreadEntry, { kind: 'notice' }> => entry.kind === 'notice',
+    )
+    expect(notices).toHaveLength(1)
+    expect(notices[0]).toMatchObject({ kind: 'notice', severity: 'warning' })
+    expect(notices[0]!.title).toContain('Full access')
+    expect(notices[0]!.description).toContain('Auto')
+    expect(
+      logs.some(
+        (entry) =>
+          entry.level === 'warn' &&
+          entry.message.includes(sessionId) &&
+          entry.message.includes(FULL),
+      ),
+    ).toBe(true)
+    connection.close()
+  })
+
+  it('localizes the cancelled pending-switch notice in zh-CN and stays silent on user cancel or successful switch (#11706)', async () => {
+    setLocale('zh-CN')
+    const agy = flaggedAgy('1.5.9', '--dangerously-skip-permissions')
+    const { connection, logs } = agy
+    try {
+      await connection.initialize('1.0.0')
+      const { sessionId } = await connection.newSession('/repo')
+      const { target, entries } = threadTarget()
+      let config = await connection.setConfigOption(sessionId, 'mode', 'auto')
+      target.apply({ patches: [{ op: 'session.update', changes: { config } }], effects: [] })
+      connection.register(sessionId, target)
+      agy.sent.length = 0
+
+      // 1. User cancels pending switch themselves -> no notice, no warning log.
+      let release = agy.hold()
+      let turn = connection.prompt(sessionId, text('work 1'))
+      await vi.waitFor(() => expect(agy.methods()).toEqual(['prompt']))
+      await connection.setConfigOption(sessionId, 'mode', FULL)
+      await connection.setConfigOption(sessionId, 'mode', 'auto')
+      release()
+      await turn
+      expect(entries().filter((e) => e.kind === 'notice')).toEqual([])
+      expect(logs.filter((l) => l.level === 'warn')).toEqual([])
+
+      // 2. Pending switch succeeds at turn end -> no notice, no warning log.
+      release = agy.hold()
+      turn = connection.prompt(sessionId, text('work 2'))
+      await vi.waitFor(() => expect(agy.methods()).toEqual(['prompt', 'prompt']))
+      await connection.setConfigOption(sessionId, 'mode', FULL)
+      release()
+      await turn
+      await vi.waitFor(() => {
+        expect(valueOf(target.context().thread.session.config, 'mode')).toBe(FULL)
+      })
+      expect(entries().filter((e) => e.kind === 'notice')).toEqual([])
+      expect(logs.filter((l) => l.level === 'warn')).toEqual([])
+
+      // 3. Leaving Full access while a daemon runs and turn is cancelled -> zh-CN notice & warn log.
+      agy.setStopReason('cancelled')
+      let client!: AgentContext
+      agy.send(async (agent, id) => {
+        client = agent
+        await agent.notify(methods.client.session.update, update(id, daemon('in_progress')))
+      })
+      release = agy.hold()
+      turn = connection.prompt(sessionId, text('serve it'))
+      await vi.waitFor(() => expect(client).toBeDefined())
+      config = await connection.setConfigOption(sessionId, 'mode', 'auto')
+      expect(config.find((option) => option.id === 'mode')?.pending).toEqual({
+        value: 'auto',
+        wait: 'turn',
+      })
+      release()
+      await turn
+
+      await vi.waitFor(() => {
+        const notices = entries().filter(
+          (entry): entry is Extract<ThreadEntry, { kind: 'notice' }> => entry.kind === 'notice',
+        )
+        expect(notices).toHaveLength(1)
+        expect(notices[0]!.severity).toBe('warning')
+        expect(notices[0]!.title).toContain('自动')
+        expect(notices[0]!.description).toContain('完全访问')
+      })
+      expect(logs.some((entry) => entry.level === 'warn' && entry.message.includes('auto'))).toBe(
+        true,
+      )
+    } finally {
+      setLocale('en')
+      connection.close()
+    }
   })
 
   it('clears prompting and pending switch on unregister so a reopened session is unaffected by a late old prompt exit', async () => {
@@ -5570,6 +5759,93 @@ describe('hidden reply-tail next-message marker stripping (#3185)', () => {
       expect(agentMarkdowns(replay)).toEqual([expected])
       run.connection.close()
     }
+  })
+
+  it('stays quiet for small stripped turns, emits one warning notice when empty or > 4 KB, and skips notices on replay (#11690)', async () => {
+    const settingsBlock = [
+      '<USER_SETTINGS_CHANGE>',
+      'The user changed setting `Model Selection` from None to Gemini.',
+      '</USER_SETTINGS_CHANGE>',
+    ].join('\n')
+    const bigFlood = `${settingsBlock}\n`.repeat(60)
+    expect(Buffer.byteLength(bigFlood, 'utf8')).toBeGreaterThan(4096)
+
+    const run = markerAgy({
+      onLoad: async (sessionId, client) => {
+        await client.notify(methods.client.session.update, {
+          sessionId,
+          update: {
+            sessionUpdate: 'agent_message_chunk',
+            content: { type: 'text', text: `History reply.\n${bigFlood}` },
+          },
+        })
+      },
+    })
+    await run.connection.initialize('1.0.0')
+    const { sessionId } = await run.connection.newSession('/repo')
+    const live = threadTarget()
+    run.connection.register(sessionId, live.target)
+
+    const warningNotices = (t: ReturnType<typeof threadTarget>) =>
+      t
+        .entries()
+        .filter(
+          (entry): entry is Extract<ThreadEntry, { kind: 'notice' }> =>
+            entry.kind === 'notice' && entry.severity === 'warning',
+        )
+
+    // 1. Small strip alongside real reply stays quiet.
+    let turn = run.connection.prompt(sessionId, text('turn 1'))
+    await vi.waitFor(() => expect(run.prompts).toHaveLength(1))
+    await run.notify({
+      sessionUpdate: 'agent_message_chunk',
+      messageId: 'm-1',
+      content: { type: 'text', text: `Normal reply.\n${settingsBlock}\n` },
+    })
+    run.end()
+    await turn
+    expect(agentMarkdowns(live)).toEqual(['Normal reply.'])
+    expect(warningNotices(live)).toHaveLength(0)
+
+    // 2. Turn where stripping leaves nothing emits one warning notice suggesting /compact or new session.
+    turn = run.connection.prompt(sessionId, text('turn 2'))
+    await vi.waitFor(() => expect(run.prompts).toHaveLength(2))
+    await run.notify({
+      sessionUpdate: 'agent_message_chunk',
+      messageId: 'm-2',
+      content: { type: 'text', text: `${settingsBlock}\n` },
+    })
+    run.end()
+    await turn
+    expect(agentMarkdowns(live)).toEqual(['Normal reply.'])
+    expect(warningNotices(live)).toHaveLength(1)
+    expect(warningNotices(live)[0]!.description).toContain('/compact')
+
+    // 3. Large (> 4 KB) flood alongside real reply emits one notice, even when cancelled mid-flood.
+    turn = run.connection.prompt(sessionId, text('turn 3'))
+    await vi.waitFor(() => expect(run.prompts).toHaveLength(3))
+    await run.notify({
+      sessionUpdate: 'agent_message_chunk',
+      messageId: 'm-3',
+      content: { type: 'text', text: `Partial reply.\n${bigFlood}` },
+    })
+    await run.connection.cancel(sessionId)
+    await turn
+    expect(agentMarkdowns(live)).toEqual(['Normal reply.', 'Partial reply.'])
+    expect(warningNotices(live)).toHaveLength(2)
+    expect(warningNotices(live)[1]!.description).toContain('/compact')
+
+    // 4. Replay strips <USER_SETTINGS_CHANGE> without synthesizing a new notice.
+    const replay = threadTarget()
+    run.connection.register('s-replay-settings', {
+      ...replay.target,
+      context: () => ({ ...replay.target.context(), replaying: true }),
+    })
+    await run.connection.loadSession('s-replay-settings', '/repo')
+    expect(agentMarkdowns(replay)).toEqual(['History reply.'])
+    expect(warningNotices(replay)).toHaveLength(0)
+
+    run.connection.close()
   })
 })
 

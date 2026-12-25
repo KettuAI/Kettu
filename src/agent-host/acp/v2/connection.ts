@@ -133,7 +133,11 @@ import {
 } from '../agy-media-budget'
 import { agyStore, agyStoreFile, agyStoreFileInGeminiDir } from '../agy-subagents'
 import { AgyStreamRetryWatcher, type ModelRetryEffect } from '../agy-stream-retry'
-import { AgySystemMessageStripper, stripAgySystemMessage } from '../agy-system-message'
+import {
+  AgySystemMessageStripper,
+  reportAgyStrippedTurn,
+  stripAgySystemMessage,
+} from '../agy-system-message'
 import {
   fromAgy,
   mcpServerNames,
@@ -1375,6 +1379,9 @@ export class AcpV2Connection implements AgentConnection {
     if (text === '') return
     const run = this.runOf(sessionId)
     const baseContext = target.context()
+    if (!baseContext.replaying) {
+      this.agySystemStrippers.get(sessionId)?.stripper.noteVisibleText(text)
+    }
     const context =
       baseContext.platform !== undefined || this.hooks.platform === undefined
         ? baseContext
@@ -1398,6 +1405,7 @@ export class AcpV2Connection implements AgentConnection {
     if (!state) return
     const messageId = state.messageId
     const text = state.stripper.flushBoundary()
+    state.stripper.commitMessageStats()
     state.messageId = null
     if (text !== '' && target) this.emitStrippedAgyText(sessionId, target, text, messageId)
   }
@@ -1412,12 +1420,11 @@ export class AcpV2Connection implements AgentConnection {
     if (!state) return
     const messageId = state.messageId
     const text = state.stripper.finish(mode)
-    const removed = state.stripper.takeRemovedTurns()
-    if (removed > 0) {
-      this.hooks.log('info', 'agy made-up user turns removed', { sessionId, count: removed })
-    }
     state.messageId = null
     if (text !== '' && target) this.emitStrippedAgyText(sessionId, target, text, messageId)
+    reportAgyStrippedTurn(state.stripper, mode, sessionId, target, this.hooks.log, {
+      afterAgent: false,
+    })
   }
 
   private deliverToTarget(
@@ -1442,10 +1449,16 @@ export class AcpV2Connection implements AgentConnection {
             run.agyTurnNotice = null
           }
           if (clean === '') return
+          if (!target.context().replaying) state.stripper.noteVisibleText(clean)
           effectiveUpdate = {
             ...update,
             content: { ...update.content, text: clean },
           }
+        }
+      } else if (SessionUpdate.isAgentMessageChunk(update)) {
+        this.flushAgySystemBoundary(sessionId, target)
+        if (!target.context().replaying) {
+          this.agySystemStripperOf(sessionId).stripper.noteVisibleOutput()
         }
       } else if (SessionUpdate.isAgentMessage(update)) {
         const existingState = this.agySystemStrippers.get(sessionId)
@@ -1454,6 +1467,7 @@ export class AcpV2Connection implements AgentConnection {
             this.flushAgySystemBoundary(sessionId, target)
           } else if (update.content !== undefined) {
             existingState.stripper.reset()
+            existingState.stripper.discardMessageStats()
             existingState.messageId = null
           } else {
             this.flushAgySystemBoundary(sessionId, target)
@@ -1473,13 +1487,18 @@ export class AcpV2Connection implements AgentConnection {
               const clean = state.stripper.push(block.text)
               if (clean !== '') {
                 emittedAnyText = true
+                if (!target.context().replaying) state.stripper.noteVisibleText(clean)
                 blocks.push({ ...block, text: clean })
               }
             } else {
               hasNonText = true
+              if (!target.context().replaying) state.stripper.noteVisibleOutput()
               // Held text belongs before this block, not at the end of the message.
               const held = state.stripper.flushBoundary()
-              if (held !== '') blocks.push({ type: 'text', text: held })
+              if (held !== '') {
+                if (!target.context().replaying) state.stripper.noteVisibleText(held)
+                blocks.push({ type: 'text', text: held })
+              }
               blocks.push(block)
             }
           }
@@ -1730,6 +1749,13 @@ export class AcpV2Connection implements AgentConnection {
       } else if (!run.agentTurnActive && !this.collectors.has(sessionId)) {
         run.agentTurnActive = true
         run.agentTurnStartedAt = Date.now()
+        if (this.agy) {
+          const state = this.agySystemStrippers.get(sessionId)
+          if (state) {
+            state.stripper.beginTurn()
+            state.messageId = null
+          }
+        }
         this.targets.get(sessionId)?.apply({
           patches: [],
           effects: [{ kind: 'agentTurn', phase: 'started' }],
@@ -3491,7 +3517,7 @@ export class AcpV2Connection implements AgentConnection {
     } else if (this.agy) {
       const state = this.agySystemStrippers.get(sessionId)
       if (state) {
-        state.stripper.reset()
+        state.stripper.beginTurn()
         state.messageId = null
       }
     }
