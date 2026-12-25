@@ -51,8 +51,9 @@ function show(name: string, source: string, done: boolean, plain = false) {
 describe.each(['en', 'zh-CN'] as const)('reply cards in %s', (language) => {
   beforeEach(() => applyLanguage(language))
 
-  it('has a sample of every kind', () => {
-    expect(new Set(samples.map(({ name }) => name))).toEqual(new Set(REPLY_CARD_KINDS))
+  it('has a sample of every kind, and of a card that is not installed', () => {
+    const kinds = [...REPLY_CARD_KINDS, 'kettu-labs/gantt']
+    expect(new Set(samples.map(({ name }) => name))).toEqual(new Set(kinds))
   })
 
   it.each(samples)('draws $name while it is written, whole and plain', async ({ name, source }) => {
@@ -65,7 +66,8 @@ describe.each(['en', 'zh-CN'] as const)('reply cards in %s', (language) => {
     rerender(show(name, source, true))
     await settle()
     guard.expectNoCrash(name)
-    expect(container.querySelector(`[data-card="${name}"]`)).not.toBeNull()
+    const kind = name.includes('/') ? 'market' : name
+    expect(container.querySelector(`[data-card="${kind}"]`)).not.toBeNull()
     rerender(show(name, source, true, true))
     await settle()
     guard.expectNoCrash(`${name}, plain`)

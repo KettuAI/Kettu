@@ -16,7 +16,9 @@ import {
 } from '@hugeicons/core-free-icons'
 import { HugeiconsIcon } from '@hugeicons/react'
 import { useTranslation } from 'react-i18next'
+import { cardName, findCard } from '@shared/market-cards'
 import {
+  isReplyCardKind,
   parseReplyCard,
   replyCardMarkdown,
   toNumber,
@@ -49,6 +51,8 @@ import { Files, FilesTotal } from './files'
 import { Form } from './form'
 import { Gallery } from './gallery'
 import { Links } from './links'
+import { MarketCard } from './market'
+import { openCard, useInstalledCard, useReplyCards } from './market-hooks'
 import { useCardSize, useMeasure } from './measure'
 import { CardText, Icon, StateIcon, Wait } from './parts'
 import { Points } from './points'
@@ -72,6 +76,8 @@ export interface ReplyCardProps {
   sessionId: string | null
   /** Shown as its title over a table, as while the user has cards off. */
   plain?: boolean
+  /** The page that draws it, to show a card that is not installed. */
+  page?: string
 }
 
 const NO_MEMORY: CardMemory = {}
@@ -95,8 +101,13 @@ export default function ReplyCardView({
   done,
   sessionId,
   plain = false,
+  page,
 }: ReplyCardProps) {
-  const card = useMemo(() => parseReplyCard(name, source, done), [name, source, done])
+  const cards = useReplyCards(sessionId, !plain && !isReplyCardKind(name))
+  const card = useMemo(
+    () => parseReplyCard(name, source, done, (said) => findCard(cards ?? [], said)?.ref ?? null),
+    [name, source, done, cards],
+  )
   const entryId = useContext(EntryIdContext)
   const ownId = useId()
   // Rows and marks move in only on a card seen being written, not each time it scrolls into view.
@@ -117,6 +128,7 @@ export default function ReplyCardView({
         entryId={entryId}
         live={live}
         plain={plain}
+        page={page}
       />
     </ErrorBoundary>
   )
@@ -136,6 +148,7 @@ function usePlace(
   entryId: string | null,
   box: RefObject<HTMLElement | null>,
   large: boolean,
+  page: string | null,
 ): CardPlace {
   const { width, scale, family } = useCardSize(box)
   const measure = useMeasure(family)
@@ -145,7 +158,7 @@ function usePlace(
     [memoryKey],
   )
   const send = useCallback(
-    (text: string, shown: string) => {
+    (text: string, shown: string | null) => {
       if (sessionId !== null) sendFromCard(sessionId, memoryKey, text, shown)
     },
     [sessionId, memoryKey],
@@ -162,8 +175,9 @@ function usePlace(
       memory,
       remember,
       send,
+      page,
     }),
-    [sessionId, entryId, width, large, scale, measure, memory, remember, send],
+    [sessionId, entryId, width, large, scale, measure, memory, remember, send, page],
   )
 }
 
@@ -175,6 +189,7 @@ function CardSection({
   live,
   plain,
   large = false,
+  page = null,
 }: {
   card: ReplyCard
   memoryKey: string
@@ -182,12 +197,13 @@ function CardSection({
   entryId: string | null
   live: boolean
   plain: boolean
+  page?: string | null
   /** In the dialog, where it has the room of the window and no tools of its own. */
   large?: boolean
 }) {
   const { t } = useTranslation('session')
   const box = useRef<HTMLElement>(null)
-  const place = usePlace(memoryKey, sessionId, entryId, box, large)
+  const place = usePlace(memoryKey, sessionId, entryId, box, large, page)
   const { memory, remember } = place
   const said = useSaidAfter(WAITS.has(card.type) ? sessionId : null, entryId)
   const answer = memory.sent ?? answerOf(card, said, t)
@@ -269,6 +285,7 @@ function CardSection({
               entryId={entryId}
               live={false}
               plain={plain}
+              page={page}
               large
             />
           </DialogContent>
@@ -380,14 +397,17 @@ function Head({
   onFold: (() => void) | undefined
   onEnlarge: () => void
 }) {
-  const { t } = useTranslation('session')
-  const { memory, remember } = useCard()
+  const { t, i18n } = useTranslation('session')
+  const { memory, remember, sessionId, page } = useCard()
+  const from = useInstalledCard(sessionId, plain ? '' : card.type)
+  const drawn = from?.enabled === true || page !== null
   const title = titleOf(card, t)
   const tools = card.done && !NO_TOOLS.has(card.type)
   const asChart = !plain && card.type === 'table' ? chartOf(card) : null
   const views =
-    !plain && ((['chart', 'stats'].includes(card.type) && card.head !== null) || asChart)
+    drawn || (!plain && ((['chart', 'stats'].includes(card.type) && card.head !== null) || asChart))
   const shows = memory.view ?? (card.type === 'table' ? 'table' : 'chart')
+  const other = drawn ? t('cards.market.show') : t('cards.showChart')
   const aside = plain ? null : <Aside card={card} />
   return (
     <header className="rc-head" data-bare={(!title && card.done) || undefined}>
@@ -401,9 +421,14 @@ function Head({
       )}
       {tools && (
         <div className="rc-tools">
+          {from && sessionId !== null && (
+            <button type="button" className="rc-from" onClick={() => openCard(from, sessionId)}>
+              {cardName(from, i18n.language)}
+            </button>
+          )}
           {views && (
             <BlockAction
-              label={shows === 'chart' ? t('cards.showTable') : t('cards.showChart')}
+              label={shows === 'chart' ? t('cards.showTable') : other}
               onClick={() => remember({ view: shows === 'chart' ? 'table' : 'chart' })}
             >
               <HugeiconsIcon
@@ -437,6 +462,9 @@ function Head({
 function Body({ card, plain }: { card: ReplyCard; plain: boolean }) {
   const { memory } = useCard()
   if (plain) return <DataTable card={card} plain />
+  if (card.type.includes('/')) {
+    return memory.view === 'table' ? <DataTable card={card} plain /> : <MarketCard card={card} />
+  }
   switch (card.type) {
     case 'chart':
       if (card.rows.length > 0 && !hasNumbers(card)) return <DataTable card={card} plain />

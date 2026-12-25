@@ -76,6 +76,7 @@ export function useInstalledSearchMatches(query: string): InstalledSearchMatches
       skills: 0,
       mcp: 0,
       workflow: 0,
+      cards: 0,
       themes: 0,
     }
     if (!q) return { items: [], counts: emptyCounts, total: 0 }

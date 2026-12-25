@@ -321,7 +321,7 @@ export const PAGES_COMPONENTS = {
       place: text(
         '`row` in the lists of Discover, `card` in a grid and among search hits, `featured` at the top of a page',
       ),
-      kind: text('`plugin`, `skill`, `mcp`, `workflow`, `theme` or `avatarPack`'),
+      kind: text('`plugin`, `skill`, `mcp`, `workflow`, `theme`, `avatarPack` or `card`'),
       kindName: optional(text('The same in the language of the interface, in a mixed list')),
       name: text('Its name'),
       publisher: optional(text('Who publishes it')),
@@ -456,7 +456,7 @@ export const PAGES_COMPONENTS = {
       'Something installed: a row of the Installed lists, and the top of its own page. Plugins, skills, MCP servers and workflows share it. A press on a row opens its page.',
     fields: {
       place: text('`list` or `page`'),
-      kind: text('`plugin`, `skill`, `mcp`, `workflow`, `theme` or `avatarPack`'),
+      kind: text('`plugin`, `skill`, `mcp`, `workflow`, `theme`, `avatarPack` or `card`'),
       kindName: text('The same in the language of the interface'),
       name: text('Its name'),
       publisher: optional(text('Who publishes it')),
