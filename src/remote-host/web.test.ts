@@ -12,7 +12,12 @@ import { MAX_EMBEDDED_DIAGRAMS_BYTES } from '@shared/diagram-embed'
 import type { Transport } from '@shared/remote/transport'
 import { resolveFrameEmbeddedDiagrams, type FrameEmbeddedDiagramsResult } from './frames'
 import { HandshakeLimits } from './limits'
-import { MAX_HTTP_CONNECTIONS, MAX_HTTP_CONNECTIONS_PER_SOURCE, WebServer } from './web'
+import {
+  EtagCache,
+  MAX_HTTP_CONNECTIONS,
+  MAX_HTTP_CONNECTIONS_PER_SOURCE,
+  WebServer,
+} from './web'
 import { GzipCache } from './web-gzip'
 
 const TOKEN = 'A'.repeat(43)
@@ -257,15 +262,17 @@ describe('the direct port web client SPA routes with cache-busting query params'
     const pdfBase = `http://127.0.0.1:${typeof addr === 'object' && addr ? addr.port : 0}`
 
     try {
-      // Hashed Vite assets remain immutable.
+      // Hashed Vite assets remain immutable and do not compute content ETags.
       const hashed = await fetch(`${pdfBase}/assets/index-DVoHNO1c.js`)
       expect(hashed.status).toBe(200)
       expect(hashed.headers.get('cache-control')).toBe('public, max-age=31536000, immutable')
+      expect(hashed.headers.get('etag')).toBeNull()
 
       const worker = await fetch(`${pdfBase}/assets/media-worker-B3x_K9aZ.js`)
       expect(worker.status).toBe(200)
       expect(worker.headers.get('cache-control')).toBe('public, max-age=31536000, immutable')
       expect(worker.headers.get('service-worker-allowed')).toBe('/')
+      expect(worker.headers.get('etag')).toBeNull()
 
       // Unhashed assets and the entire /assets/pdfjs/ subtree must use no-cache with validators.
       for (const pathname of [
@@ -302,10 +309,12 @@ describe('the direct port web client SPA routes with cache-busting query params'
       })
       expect(notModHead.status).toBe(304)
 
-      const notModDate = await fetch(`${pdfBase}/assets/pdfjs/cmaps/Adobe-GB1-UCS2.bcmap`, {
+      // If-Modified-Since alone must not trigger 304 because packaged files can share fixed mtimes.
+      const imsOnly = await fetch(`${pdfBase}/assets/pdfjs/cmaps/Adobe-GB1-UCS2.bcmap`, {
         headers: { 'If-Modified-Since': cmapLastMod },
       })
-      expect(notModDate.status).toBe(304)
+      expect(imsOnly.status).toBe(200)
+      expect(await imsOnly.text()).toBe('cmap-v1')
 
       // If-None-Match takes precedence over If-Modified-Since per RFC 9110.
       const mismatchEtag = await fetch(`${pdfBase}/assets/pdfjs/cmaps/Adobe-GB1-UCS2.bcmap`, {
@@ -341,6 +350,199 @@ describe('the direct port web client SPA routes with cache-busting query params'
     } finally {
       pdfWeb.endAll()
       await new Promise((resolve) => pdfListener.close(resolve))
+      rmSync(webRoot, { recursive: true, force: true })
+    }
+  })
+
+  it('revalidates no-cache files by content SHA-256 even when size and mtime stay identical across versions', async () => {
+    const fixedTime = new Date('2026-01-01T00:00:00.000Z')
+    const startVersion = async (indexHtml: string, bigAsset: string) => {
+      const rootDir = mkdtempSync(path.join(os.tmpdir(), 'kettu-web-etag-'))
+      mkdirSync(path.join(rootDir, 'assets', 'pdfjs'), { recursive: true })
+      const indexFile = path.join(rootDir, 'index.html')
+      const bigFile = path.join(rootDir, 'assets', 'pdfjs', 'big.bin')
+      writeFileSync(indexFile, indexHtml)
+      writeFileSync(bigFile, bigAsset)
+      utimesSync(indexFile, fixedTime, fixedTime)
+      utimesSync(bigFile, fixedTime, fixedTime)
+
+      const srvWeb = new WebServer({
+        root: rootDir,
+        server: {
+          accept: () => {},
+          refusedOne: () => {},
+          frameFile: async () => null,
+        },
+        limits: new HandshakeLimits(),
+        log: () => {},
+      })
+      const srv = createServer((socket) => srvWeb.take(socket))
+      await new Promise<void>((resolve) => srv.listen(0, '127.0.0.1', resolve))
+      const addr = srv.address()
+      const url = `http://127.0.0.1:${typeof addr === 'object' && addr ? addr.port : 0}`
+      return {
+        url,
+        stop: async () => {
+          srvWeb.endAll()
+          await new Promise((resolve) => srv.close(resolve))
+          rmSync(rootDir, { recursive: true, force: true })
+        },
+      }
+    }
+
+    const htmlV1 = '<!doctype html><script src="/assets/index-AAAAAAAA.js"></script>'
+    const htmlV2 = '<!doctype html><script src="/assets/index-BBBBBBBB.js"></script>'
+    expect(Buffer.byteLength(htmlV1)).toBe(Buffer.byteLength(htmlV2))
+
+    // >256 KiB payload exercises the streaming SHA-256 path.
+    const bigV1 = 'A'.repeat(300_000)
+    const bigV2 = `${'A'.repeat(299_999)}B`
+    expect(Buffer.byteLength(bigV1)).toBe(Buffer.byteLength(bigV2))
+
+    const v1 = await startVersion(htmlV1, bigV1)
+    let etagHtmlV1: string
+    let lastModV1: string
+    let etagBigV1: string
+    try {
+      const resHtml = await fetch(`${v1.url}/`)
+      expect(resHtml.status).toBe(200)
+      etagHtmlV1 = resHtml.headers.get('etag')!
+      lastModV1 = resHtml.headers.get('last-modified')!
+      expect(await resHtml.text()).toBe(htmlV1)
+
+      const resBig = await fetch(`${v1.url}/assets/pdfjs/big.bin`)
+      expect(resBig.status).toBe(200)
+      etagBigV1 = resBig.headers.get('etag')!
+
+      // Repeat request hits cached content ETag and returns 304.
+      const resBig304 = await fetch(`${v1.url}/assets/pdfjs/big.bin`, {
+        headers: { 'If-None-Match': etagBigV1 },
+      })
+      expect(resBig304.status).toBe(304)
+    } finally {
+      await v1.stop()
+    }
+
+    const v2 = await startVersion(htmlV2, bigV2)
+    try {
+      // Same size, same fixed mtime, different content: must return 200 with fresh HTML.
+      const resHtml = await fetch(`${v2.url}/`, {
+        headers: {
+          'If-None-Match': etagHtmlV1,
+          'If-Modified-Since': lastModV1,
+        },
+      })
+      expect(resHtml.status).toBe(200)
+      const etagHtmlV2 = resHtml.headers.get('etag')!
+      expect(etagHtmlV2).not.toBe(etagHtmlV1)
+      expect(await resHtml.text()).toBe(htmlV2)
+
+      // Sending only If-Modified-Since with the same fixed timestamp also returns fresh HTML.
+      const resImsOnly = await fetch(`${v2.url}/`, {
+        headers: { 'If-Modified-Since': lastModV1 },
+      })
+      expect(resImsOnly.status).toBe(200)
+      expect(await resImsOnly.text()).toBe(htmlV2)
+
+      // Matching the v2 ETag returns 304.
+      const resHtml304 = await fetch(`${v2.url}/`, {
+        headers: { 'If-None-Match': etagHtmlV2 },
+      })
+      expect(resHtml304.status).toBe(304)
+
+      // Large streamed file with same size and mtime also produces a new ETag and 200.
+      const resBig = await fetch(`${v2.url}/assets/pdfjs/big.bin`, {
+        headers: { 'If-None-Match': etagBigV1 },
+      })
+      expect(resBig.status).toBe(200)
+      expect(resBig.headers.get('etag')).not.toBe(etagBigV1)
+      expect(await resBig.text()).toBe(bigV2)
+    } finally {
+      await v2.stop()
+    }
+
+    // EtagCache reuses entries while metadata matches and bounds its cache size.
+    const cacheDir = mkdtempSync(path.join(os.tmpdir(), 'kettu-web-etag-cap-'))
+    try {
+      const cache = new EtagCache(2)
+      const files = ['a.txt', 'b.txt', 'c.txt'].map((name) => {
+        const file = path.join(cacheDir, name)
+        writeFileSync(file, name)
+        return file
+      })
+      const p1 = cache.get(files[0]!, statSync(files[0]!))
+      const p2 = cache.get(files[0]!, statSync(files[0]!))
+      expect(p2).toBe(p1)
+      await p1
+      await cache.get(files[1]!, statSync(files[1]!))
+      await cache.get(files[2]!, statSync(files[2]!))
+      expect(cache.size).toBe(2)
+    } finally {
+      rmSync(cacheDir, { recursive: true, force: true })
+    }
+  })
+
+  it('negotiates Accept-Language using q-values, skipping q=0, handling wildcards and invalid weights (#11462)', async () => {
+    const webRoot = mkdtempSync(path.join(os.tmpdir(), 'kettu-web-locale-'))
+    writeFileSync(path.join(webRoot, 'index.html'), '<!doctype html><html></html>')
+    const localeWeb = new WebServer({
+      root: webRoot,
+      server: {
+        accept: () => {},
+        refusedOne: () => {},
+        frameFile: async () => null,
+      },
+      limits: new HandshakeLimits(),
+      log: () => {},
+    })
+    const srv = createServer((socket) => localeWeb.take(socket))
+    await new Promise<void>((resolve) => srv.listen(0, '127.0.0.1', resolve))
+    const addr = srv.address()
+    const url = `http://127.0.0.1:${typeof addr === 'object' && addr ? addr.port : 0}`
+
+    const askNotFound = async (acceptLanguage: string): Promise<string> => {
+      const res = await fetch(`${url}/assets/missing.js`, {
+        headers: { 'Accept-Language': acceptLanguage },
+      })
+      expect(res.status).toBe(404)
+      return (await res.text()).trim()
+    }
+
+    try {
+      const enText = await askNotFound('en')
+      const zhText = await askNotFound('zh-CN')
+      expect(enText).not.toBe(zhText)
+
+      // q=0 excludes a language.
+      expect(await askNotFound('en;q=0, zh-CN;q=0.9')).toBe(zhText)
+      expect(await askNotFound('en;q=0.000, zh-CN;q=0.5')).toBe(zhText)
+      expect(await askNotFound('zh-CN;q=0, en')).toBe(enText)
+
+      // Higher q wins regardless of order.
+      expect(await askNotFound('zh-CN;q=0.5, en;q=0.9')).toBe(enText)
+      expect(await askNotFound('en;q=0.5, zh-CN;q=0.9')).toBe(zhText)
+
+      // Equal weights preserve declaration order.
+      expect(await askNotFound('zh-CN;q=0.8, en;q=0.8')).toBe(zhText)
+      expect(await askNotFound('en;q=0.8, zh-CN;q=0.8')).toBe(enText)
+
+      // Invalid q values are treated as omitted (q=1).
+      expect(await askNotFound('zh-CN;q=abc, en;q=0.9')).toBe(zhText)
+      expect(await askNotFound('en;q=1.5, zh-CN;q=0.9')).toBe(enText)
+      expect(await askNotFound('zh-CN;q=-0.2, en;q=0.9')).toBe(zhText)
+
+      // Wildcard * selects the default language (en), unless excluded by q=0.
+      expect(await askNotFound('*, zh-CN;q=0.5')).toBe(enText)
+      expect(await askNotFound('fr;q=0.9, *;q=0.5, zh-CN;q=0.1')).toBe(enText)
+      expect(await askNotFound('zh-CN;q=0.9, *;q=0.5')).toBe(zhText)
+      expect(await askNotFound('*;q=0, zh-CN;q=0.5')).toBe(zhText)
+
+      // Oversized header is bounded and does not scan past the limit.
+      const huge = `${'fr;q=0.1,'.repeat(500)}zh-CN`
+      expect(await askNotFound(huge)).toBe(enText)
+    } finally {
+      localeWeb.endAll()
+      await new Promise((resolve) => srv.close(resolve))
       rmSync(webRoot, { recursive: true, force: true })
     }
   })
