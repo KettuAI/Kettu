@@ -31,15 +31,15 @@ export const SKILL_SCENARIO_ORDER: readonly SkillScenario[] = [
   'security',
 ]
 
-export type CatalogSort = 'popular' | 'recent' | 'az'
+export type CatalogSort = 'popular' | 'tips' | 'recent' | 'az'
 
-export const CATALOG_SORT_ORDER: readonly CatalogSort[] = ['popular', 'recent', 'az']
+export const CATALOG_SORT_ORDER: readonly CatalogSort[] = ['popular', 'tips', 'recent', 'az']
 
 export type SkillSort = CatalogSort
 
 /** Validates a stored category sort value, falling back to `'popular'`. */
 export function parseCatalogSort(value: unknown): CatalogSort {
-  return value === 'popular' || value === 'recent' || value === 'az' ? value : 'popular'
+  return CATALOG_SORT_ORDER.find((sort) => sort === value) ?? 'popular'
 }
 
 /** Normalizes a persisted per-category sort map, keeping each category independent. */
@@ -57,7 +57,7 @@ export function parseCategorySortPrefs(raw: unknown): Record<SortableMarketCateg
 
 /** Maps a UI sort selection to the Marketplace directory server sort query param. */
 export function communitySortFor(sort: CatalogSort): MarketDirectorySort | undefined {
-  return sort === 'recent' ? 'recent' : undefined
+  return sort === 'recent' || sort === 'tips' ? sort : undefined
 }
 
 /** Parses an ISO date string or positive epoch milliseconds timestamp, or returns null when absent/invalid. */
@@ -128,6 +128,58 @@ export const MCP_CATEGORY_ORDER: readonly McpCategory[] = [
   'design',
   'bots',
 ]
+
+/** What a workflow is for. */
+export type WorkflowUse = 'build' | 'fix' | 'review' | 'care' | 'plan'
+
+/** Where a plugin shows itself. */
+export type PluginUse = 'channels' | 'notices' | 'panels' | 'desktop'
+
+interface ListedWords {
+  name: string
+  description?: string | null
+  category?: string | null
+  tags?: readonly string[] | null
+}
+
+const named = (input: ListedWords): string =>
+  `${input.name} ${(input.tags ?? []).join(' ')}`.toLowerCase()
+
+const WORKFLOW_WORDS: readonly (readonly [WorkflowUse, RegExp])[] = [
+  ['fix', /\b(bugs?|fix(es)?|hotfix|incidents?|debug|regression)\b/],
+  ['review', /\b(reviews?|audits?|verify)\b/],
+  ['care', /\b(refactor\w*|migrat\w*|upgrades?|cleanup|performance|coverage|debt|dependency)\b/],
+  ['build', /\b(build|features?|ship|launch|implement\w*|prototype|frontend|backend)\b/],
+  ['plan', /\b(research|plan\w*|writ\w*|docs?|documentation|reports?|compare|briefs?|design)\b/],
+]
+
+/** Sorts a workflow by what its name and tags say, or its description when they say nothing. */
+export function inferWorkflowUse(input: ListedWords): WorkflowUse {
+  for (const text of [named(input), (input.description ?? '').toLowerCase()]) {
+    for (const [use, words] of WORKFLOW_WORDS) if (words.test(text)) return use
+  }
+  return 'build'
+}
+
+/** Sorts a plugin by where it shows itself, from its name, category and tags. */
+export function inferPluginUse(input: ListedWords): PluginUse {
+  const text = `${named(input)} ${(input.description ?? '').toLowerCase()}`
+  const category = (input.category ?? '').toLowerCase()
+  if (
+    category === 'bots' ||
+    /\b(bot|bots|channel|telegram|discord|slack|feishu|lark|wecom|dingtalk)\b/.test(named(input))
+  ) {
+    return 'channels'
+  }
+  if (
+    category === 'notifications' ||
+    /\b(notif\w*|alerts?|push|webhook|pushover|ntfy)\b/.test(text)
+  ) {
+    return 'notices'
+  }
+  if (/\b(menu bar|island|tray|desktop|widget|screen)\b/.test(text)) return 'desktop'
+  return 'panels'
+}
 
 export type ThemeModeFilter = 'all' | 'both' | 'light' | 'dark'
 

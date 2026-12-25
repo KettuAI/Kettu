@@ -1,33 +1,23 @@
+// What a scan or a review found in a version: the rule, the file and line it is in, and the line
+// itself with anything secret taken out.
+
 import { useTranslation } from 'react-i18next'
 import type { VersionFinding } from '@shared/market-publish'
 
-/** 展示风控命中规则、具体文件与行号及脱敏片段。 */
-export function FindingsList({
-  findings,
-  compact = false,
-}: {
-  findings: readonly VersionFinding[]
-  compact?: boolean
-}) {
+export function FindingsList({ findings }: { findings: readonly VersionFinding[] }) {
   const { t } = useTranslation('marketplace')
   if (findings.length === 0) return null
   return (
-    <ul className="mx-findings" data-compact={compact ? '' : undefined} data-selectable="">
+    <ul className="mkt-problems" data-selectable="">
       {findings.map((finding, index) => (
-        <li key={index} className="mx-finding">
-          <div className="mx-finding__meta">
-            <span className="mx-finding__rule">
-              {finding.rule ?? t(`published.review.ruleSource.${finding.source}`)}
-            </span>
-            {finding.path && (
-              <span className="mx-mono mx-finding__path">
-                {finding.path}
-                {finding.line !== undefined ? `:${finding.line}` : ''}
-              </span>
-            )}
-          </div>
-          <span className="mx-finding__reason">{finding.reason}</span>
-          {finding.excerpt && <code className="mx-finding__excerpt">{finding.excerpt}</code>}
+        <li key={index}>
+          <code>
+            {finding.path
+              ? `${finding.path}${finding.line !== undefined ? `:${finding.line}` : ''}`
+              : (finding.rule ?? t(`published.review.ruleSource.${finding.source}`))}
+          </code>
+          <span>{finding.reason}</span>
+          {finding.excerpt && <pre className="mkt-code">{finding.excerpt}</pre>}
         </li>
       ))}
     </ul>

@@ -2416,13 +2416,13 @@ To start from:
 
 ### `market.card`
 
-Something to add, in the Marketplace: a plugin, a skill, an MCP server, a workflow, a theme or an avatar pack. A press on it opens its page, where it has one.
+Something to add, in the Marketplace: a plugin, a skill, an MCP server, a workflow, a theme, an avatar pack or a card for replies. A press on it opens its page, where it has one.
 
 | Field | Type | What it is |
 | --- | --- | --- |
-| `place` | text | `row` in the lists of Discover, `card` in a grid and among search hits, `featured` at the top of a page |
+| `place` | text | `card`; Kettu before 0.1.109 also has `row` in lists and `featured` over a page |
 | `kind` | text | `plugin`, `skill`, `mcp`, `workflow`, `theme`, `avatarPack` or `card` |
-| `kindName` | text | The same in the language of the interface, in a mixed list (may be missing) |
+| `kindName` | text | The same in the language of the interface, in a mixed list, or what is new about it (may be missing) |
 | `name` | text | Its name |
 | `publisher` | text | Who publishes it (may be missing) |
 | `verified` | flag | Whether Kettu verified the publisher |
@@ -2430,13 +2430,13 @@ Something to add, in the Marketplace: a plugin, a skill, an MCP server, a workfl
 | `fact` | text | One more fact, such as how often it was installed (may be missing) |
 | `used` | flag | Whether it is the theme in use |
 | `also` | text | On how many of the computers it already is, in words (may be missing) |
-| `why` | text | What is good about it, for a featured one (may be missing) |
+| `why` | text | What is good about it, for a `featured` one (may be missing) |
 
 | Part | What Kettu draws |
 | --- | --- |
 | `icon` | Its picture |
 | `verified` | The mark of a verified publisher |
-| `picture` | How a theme looks, or the cover of a featured one |
+| `picture` | How a theme, an avatar pack, a workflow or a card for replies looks |
 | `action` | Install, Update, Use or that it is installed, with what each asks |
 
 To start from:
@@ -2444,20 +2444,21 @@ To start from:
 ```html
 <div class="{place}" data-used="{used}">
   <k-part class="picture" name="picture" />
-  <k-part class="icon" name="icon" />
-  <div class="text">
-    <b title="{name}">{name}</b>
-    <p k-if="description" title="{description}">{description}</p>
-    <span class="by">
-      <span k-if="publisher">{publisher}</span>
-      <k-part name="verified" />
+  <div class="head">
+    <k-part class="icon" name="icon" />
+    <div class="text">
+      <b title="{name}">{name}</b>
       <span k-if="kindName">{kindName}</span>
-      <span k-if="fact">{fact}</span>
       <span class="also" k-if="also">{also}</span>
-    </span>
-    <span class="why" k-if="why">{why}</span>
+    </div>
+    <k-part class="action" name="action" />
   </div>
-  <k-part class="action" name="action" />
+  <p k-if="description" title="{description}">{description}</p>
+  <div class="foot">
+    <span class="by" k-if="publisher">{publisher}</span>
+    <k-part name="verified" />
+    <span class="fact" k-if="fact">{fact}</span>
+  </div>
 </div>
 ```
 

@@ -443,6 +443,7 @@ import type {
   SourceDraft,
   SourceFollow,
 } from './market-publish'
+import type { MarketPeopleAnswer, MarketPeopleCall } from './market-people'
 import type { PluginReportEntry } from './plugin-activity'
 import type { UnreadableNotice } from './unreadable'
 import type { ConvertFrom, PluginConverted } from './plugin-convert'
@@ -1523,6 +1524,10 @@ export interface PublishPlan {
   listing?: PublishListingFacts
   /** Whether a first publish takes screenshots; hosts before 0.1.105 leave it out. */
   takesScreenshots?: boolean
+  /** The files name no version, so the publisher picks the number of a new one. */
+  picksVersion?: boolean
+  /** A skill's `SKILL.md` as it reads, unless it is too long to show. */
+  skillFile?: string
   problems: MarketProblem[]
   /** The folder is a plugin of this harness, which converts into a Kettu plugin. */
   convertible?: ConvertFrom
@@ -2701,6 +2706,8 @@ export interface HostContract
       decision: 'confirm' | 'later'
       visibility?: PublishVisibility
       notes?: string
+      /** The feedback this version settles, in place of what the agent named. */
+      fixes?: string[]
       handle?: string
       listing?: PublishListingText
     }
@@ -2744,6 +2751,11 @@ export interface HostContract
     result: CommunityDirectory
   }
   'market.communityListing': { params: { id: string }; result: CommunityListing }
+  /**
+   * The people side of the Marketplace: publishers, feedback, counts and tips. A failure is an
+   * answer, so a client tells a service without a part from one that could not be reached.
+   */
+  'market.people': { params: { call: MarketPeopleCall }; result: MarketPeopleAnswer }
   /** The listing a `kettu://marketplace/...` link names; nothing is installed or counted. */
   'market.sharedListing': { params: { address: string }; result: MarketSharedListing }
   /** Whether the host's Kettu is too old to install a listing's current version. */
@@ -2870,6 +2882,10 @@ export interface HostContract
       draftId?: string
       visibility?: PublishVisibility
       notes?: string
+      /** Ids of the listing's open feedback this version settles. */
+      fixes?: string[]
+      /** The number to give it, where `PublishPlan.picksVersion` says that one can be picked. */
+      version?: string
       handle?: string
       // A first publish's name, one line and about, as the review page's form changed them.
       listing?: PublishListingText
@@ -5360,6 +5376,7 @@ export const HOST_METHODS = [
   'market.saveDraftEdits',
   'market.community',
   'market.communityListing',
+  'market.people',
   'market.sharedListing',
   'market.communityNeeds',
   'market.communityFeatured',

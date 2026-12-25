@@ -13,6 +13,7 @@ import {
   PATH_CHARS,
   flag,
 } from '../fields'
+import { marketPeopleCallOf } from '@shared/market-people'
 import { marketplaceAddress } from '@shared/marketplace-links'
 import { PLUGIN_FRAME_LIMITS } from '@shared/plugin-frame/policy'
 import {
@@ -24,6 +25,7 @@ import {
   libraryServerId,
   mcpCallQuery,
   skillSource,
+  publishFixes,
   publishListingText,
   screenshotUpload,
   listingId,
@@ -430,6 +432,7 @@ export function marketValidators(
         decision: o.decision,
         ...(o.visibility !== undefined ? { visibility: o.visibility as PublishVisibility } : {}),
         ...(o.notes !== undefined ? { notes: o.notes as string } : {}),
+        ...publishFixes(o),
         ...(handle !== undefined ? { handle } : {}),
         ...(listing !== undefined ? { listing } : {}),
       }
@@ -474,8 +477,14 @@ export function marketValidators(
         throw invalidParams('publisher must be a valid publisher handle')
       }
       const sort = o.sort
-      if (sort !== undefined && sort !== 'popular' && sort !== 'recent' && sort !== 'official') {
-        throw invalidParams('sort must be popular, recent or official')
+      if (
+        sort !== undefined &&
+        sort !== 'popular' &&
+        sort !== 'recent' &&
+        sort !== 'official' &&
+        sort !== 'tips'
+      ) {
+        throw invalidParams('sort must be popular, recent, official or tips')
       }
       const runtimeTier = o.runtimeTier
       if (
@@ -499,6 +508,11 @@ export function marketValidators(
       }
     },
     'market.communityListing': (params) => ({ id: listingId(fields(params)) }),
+    'market.people': (params) => {
+      const call = marketPeopleCallOf(fields(params).call)
+      if (call === null) throw invalidParams('call must be one the Marketplace knows')
+      return { call }
+    },
     'market.sharedListing': (params) => {
       const address = marketplaceAddress(fields(params).address)
       if (address === null) throw invalidParams('address must name a Marketplace listing')
@@ -760,6 +774,8 @@ export function marketValidators(
         ...(draftId !== undefined ? { draftId } : {}),
         ...(o.visibility !== undefined ? { visibility: o.visibility as PublishVisibility } : {}),
         ...(o.notes !== undefined ? { notes: o.notes as string } : {}),
+        ...publishFixes(o),
+        ...(o.version !== undefined ? { version: listingVersion(o) } : {}),
         ...(handle !== undefined ? { handle } : {}),
         ...(listing !== undefined ? { listing } : {}),
       }

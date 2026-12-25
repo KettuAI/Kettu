@@ -5,13 +5,16 @@
 // identifying headers.
 
 import { AccountNetworkError, type AccountFetch } from './account-api'
-import { LISTING_ID, VERSION } from './market-publish'
+import { HANDLE, LISTING_ID, VERSION } from './market-publish'
 import { marketplaceAddress } from './marketplace-links'
 
 const KETTU_DOMAINS = ['kettu.sh', 'kettu.page']
 const PUBLIC_MARKET_HOSTS = new Set(['kettu.sh', 'www.kettu.sh'])
 const MARKET_API_PREFIX = '/api/v1/marketplace'
 const PLAIN_ICON_SEGMENT = /^[A-Za-z0-9._~-]+$/
+const PICTURE_VERSION = /^(?:\?v=[A-Za-z0-9._-]{1,128})?$/
+const ISSUE_ID = /^[A-Za-z0-9_-]{1,64}$/
+const LISTING_PARTS = new Set(['history', 'issues', 'tips'])
 const ALLOWED_PUBLIC_HEADERS = new Set([
   'accept',
   'accept-language',
@@ -109,8 +112,8 @@ function hasOnlyAnonymousHeaders(headers: RequestInit['headers']): boolean {
 
 /**
  * Whether `url` + `init` is one of the anonymous, public, read-only Marketplace catalog calls
- * (`directory`, `listing`, `share`, `standings`, `version`, `file`, `icon`/`preview`,
- * `plugin-recalls`)
+ * (`directory`, `listing` with its `history`, `issues` and `tips`, `share`, `standings`, `version`,
+ * `file`, `icon`/`preview`, `authors`, `issues`, `counts`, `plugin-recalls`)
  * with no credentials and no identifying headers.
  */
 export function isPublicMarketplaceRequest(
@@ -133,6 +136,9 @@ export function isPublicMarketplaceRequest(
   if (rest === '/directory') {
     return readOnly
   }
+  // A publisher's picture, whose address may name its version.
+  const picture = /^\/authors\/([^/]+)\/avatar$/.exec(rest)
+  if (picture && PICTURE_VERSION.test(parsed.search)) return readOnly && HANDLE.test(picture[1]!)
   if (parsed.search !== '') return false
   if (rest === '/listings/standings') {
     return method === 'POST'
@@ -140,6 +146,8 @@ export function isPublicMarketplaceRequest(
   if (!readOnly) return false
   // The recalls of malicious plugins: one list for everyone, matched on this computer.
   if (rest === '/plugin-recalls') return true
+  // How often servers and skills were connected or installed, for all of them at once.
+  if (rest === '/counts') return true
 
   // The listing a shared address names.
   if (rest.startsWith('/share/')) return marketplaceAddress(rest.slice('/share/'.length)) !== null
@@ -148,10 +156,14 @@ export function isPublicMarketplaceRequest(
   if (segments[0] === 'icons') {
     return safeIconSegments(segments.slice(1))
   }
+  if (segments[0] === 'authors') return segments.length === 2 && HANDLE.test(segments[1]!)
+  if (segments[0] === 'issues') return segments.length === 2 && ISSUE_ID.test(segments[1]!)
   if (segments[0] !== 'listings') return false
   const id = segments[1]
   if (!id || !LISTING_ID.test(id)) return false
   if (segments.length === 2) return true
+  // What others said about it, what each version changed, and who gave a tip.
+  if (segments.length === 3 && LISTING_PARTS.has(segments[2]!)) return true
   if (segments[2] !== 'versions') return false
   const version = segments[3]
   if (!version || !VERSION.test(version)) return false

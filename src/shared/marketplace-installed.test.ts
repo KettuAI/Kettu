@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import {
-  BUILTIN_GROUPS_INITIAL_VISIBLE,
+  BUILTIN_GROUPS_FIRST,
   BUILTIN_GROUP_DISPLAY_ORDER,
   countInstalledOnComputer,
   excludeLiftedItems,
@@ -260,17 +260,15 @@ describe('summarizeBuiltinContext', () => {
     expect(tiny.whenUsedPercent).toBe(96)
   })
 
-  it('exposes the everyday groups within the initial visible slice', () => {
-    expect(BUILTIN_GROUP_DISPLAY_ORDER.slice(0, BUILTIN_GROUPS_INITIAL_VISIBLE)).toEqual([
-      'sessions',
+  it('leads with the parts people use every day', () => {
+    expect(BUILTIN_GROUP_DISPLAY_ORDER.slice(0, BUILTIN_GROUPS_FIRST)).toEqual([
       'artifacts',
+      'sessions',
       'browser',
       'terminal',
-      'routines',
-      'bots',
       'devices',
-      'marketplace',
-      'memory',
+      'computer',
+      'routines',
     ])
   })
 })

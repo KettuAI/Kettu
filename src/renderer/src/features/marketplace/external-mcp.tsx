@@ -1,7 +1,14 @@
-// 内置 Kettu MCP 详情页中的「开放给外部智能体」配置区块：
-// 提供总开关、stdio 桥接配置复制，以及可选固定/自动端口的本地 Streamable HTTP 端点与令牌轮换。
+// How other apps on this computer reach Kettu's own tools: the bridge command to copy, and a local
+// HTTP endpoint with its port and its token, which is off until the user turns it on.
 
 import { useState } from 'react'
+import {
+  CommandLineIcon,
+  InternetIcon,
+  Key01Icon,
+  Link04Icon,
+  Share01Icon,
+} from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
 import {
   EXTERNAL_MCP_PORT_MAX,
@@ -14,6 +21,14 @@ import { SettingSwitch } from '@renderer/features/settings/controls'
 import { copyOrTell } from '@renderer/lib/clipboard'
 import { errorMessage } from '@renderer/lib/host'
 import { useHostScope } from '@renderer/stores/host-scope'
+import {
+  DialogPart,
+  GlyphTile,
+  MarketDialog,
+  MarketDialogBody,
+  MarketDialogHead,
+} from './market-dialog'
+import { MarketButton, Tray, TrayLine } from './market-ui'
 
 function shellQuote(arg: string): string {
   return /[\s"'\\]/.test(arg) ? JSON.stringify(arg) : arg
@@ -57,13 +72,37 @@ function maskToken(token: string): string {
   return `${token.slice(0, 12)}••••••••••••${token.slice(-4)}`
 }
 
-export function ExternalMcpSection({
+export function ExternalMcpDialog({
   status,
-  embedded = false,
+  open,
+  onOpenChange,
 }: {
   status?: ExternalMcpStatus
-  embedded?: boolean
+  open: boolean
+  onOpenChange: (open: boolean) => void
 }) {
+  const { t } = useTranslation('marketplace')
+  return (
+    <MarketDialog open={open} onOpenChange={onOpenChange} width="wide" surface="secret-entry">
+      <MarketDialogHead
+        tile={<GlyphTile icon={Share01Icon} />}
+        title={t('builtinPage.connectionDetailsTitle')}
+        line={
+          status &&
+          `${t('builtin.external.exposedTools', { count: status.toolCount })} · ${t(
+            'builtin.external.activeConnections',
+            { count: status.activeConnections },
+          )}`
+        }
+      />
+      <MarketDialogBody>
+        <ExternalMcpWays status={status} />
+      </MarketDialogBody>
+    </MarketDialog>
+  )
+}
+
+function ExternalMcpWays({ status }: { status?: ExternalMcpStatus }) {
   const { t } = useTranslation('marketplace')
   const { useSettingsStore, useMcpStore } = useHostScope()
   const externalSetting = useSettingsStore((s) => s.settings.mcp.kettu.external)
@@ -78,15 +117,9 @@ export function ExternalMcpSection({
   const [showToken, setShowToken] = useState(false)
   const [copied, setCopied] = useState<string | null>(null)
 
-  const savedPortText = config.port === 0 ? '' : String(config.port)
-  const portInput = portDraft ?? savedPortText
-
-  const copyText = (key: string, value: string): void => {
-    void copyOrTell(value, () => {
-      setCopied(key)
-      window.setTimeout(() => setCopied((prev) => (prev === key ? null : prev)), 1800)
-    })
-  }
+  const savedPort = config.port === 0 ? '' : String(config.port)
+  const port = portDraft ?? savedPort
+  const portChanged = port.trim() !== savedPort
 
   const applyPatch = async (patch: Partial<ExternalMcpSettings>): Promise<void> => {
     setBusy(true)
@@ -94,23 +127,22 @@ export function ExternalMcpSection({
     try {
       await useSettingsStore.getState().update({ mcp: { kettu: { external: patch } } })
       await load()
-      // 兜底刷新一次，确保主进程异步转发设置到 agent-host 并完成端口重绑后界面立刻同步。
+      // The host binds the port a moment after the setting is saved.
       window.setTimeout(() => void load(), 250)
-    } catch (err) {
-      setError(errorMessage(err))
+    } catch (failure) {
+      setError(errorMessage(failure))
     } finally {
       setBusy(false)
     }
   }
 
   const savePort = async (): Promise<void> => {
-    const trimmed = portInput.trim()
-    if (trimmed === '' || trimmed === '0') {
-      await applyPatch({ port: 0 })
-      setPortDraft(null)
-      return
-    }
-    if (!/^\d+$/.test(trimmed)) {
+    const typed = port.trim()
+    const next = typed === '' ? 0 : Number(typed)
+    const fits =
+      next === 0 ||
+      (/^\d+$/.test(typed) && next >= EXTERNAL_MCP_PORT_MIN && next <= EXTERNAL_MCP_PORT_MAX)
+    if (!fits) {
       setError(
         t('builtin.external.portInvalid', {
           min: EXTERNAL_MCP_PORT_MIN,
@@ -119,247 +151,133 @@ export function ExternalMcpSection({
       )
       return
     }
-    const parsed = Number(trimmed)
-    if (
-      !Number.isSafeInteger(parsed) ||
-      parsed < EXTERNAL_MCP_PORT_MIN ||
-      parsed > EXTERNAL_MCP_PORT_MAX
-    ) {
-      setError(
-        t('builtin.external.portInvalid', {
-          min: EXTERNAL_MCP_PORT_MIN,
-          max: EXTERNAL_MCP_PORT_MAX,
-        }),
-      )
-      return
-    }
-    await applyPatch({ port: parsed })
+    await applyPatch({ port: next })
     setPortDraft(null)
   }
 
-  const handleRotate = async (): Promise<void> => {
+  const rotate = async (): Promise<void> => {
     setRotating(true)
     setError(null)
     try {
       await rotateExternalToken()
-    } catch (err) {
-      setError(errorMessage(err))
+    } catch (failure) {
+      setError(errorMessage(failure))
     } finally {
       setRotating(false)
     }
   }
 
-  const enabled = config.enabled
-  const httpEnabled = config.httpEnabled
-  const bridgeCommand = status?.bridgeCommand ?? 'kettu'
-  const bridgeArgs = status?.bridgeArgs ?? ['mcp', 'connect', 'kettu']
-  const bridgeLine = [shellQuote(bridgeCommand), ...bridgeArgs.map(shellQuote)].join(' ')
-  const stdioJson = buildStdioConfigJson(bridgeCommand, bridgeArgs)
-  const httpUrl = status?.httpUrl ?? null
-  const httpToken = status?.httpToken ?? null
-  const httpJson = httpUrl && httpToken ? buildHttpConfigJson(httpUrl, httpToken) : null
-  const portDirty = portInput.trim() !== savedPortText
+  const copy = (key: string, text: string, label: string) => (
+    <MarketButton
+      onClick={() =>
+        void copyOrTell(text, () => {
+          setCopied(key)
+          window.setTimeout(() => setCopied((last) => (last === key ? null : last)), 1800)
+        })
+      }
+    >
+      {copied === key ? t('builtin.external.copied') : label}
+    </MarketButton>
+  )
 
-  const body = (
-    <div className={embedded ? 'k-ext-mcp__card k-ext-mcp__card--embedded' : 'k-ext-mcp__card'}>
-      {!embedded && (
-        <div className="k-ext-mcp__head">
-          <div className="k-ext-mcp__head-text">
-            <b>{t('builtin.external.enableTitle')}</b>
-            <small>{t('builtin.external.enableDesc')}</small>
-          </div>
-          <SettingSwitch
-            label={t('builtin.external.enableTitle')}
-            checked={enabled}
-            disabled={busy}
-            onChange={(next) => void applyPatch({ enabled: next })}
-          />
-        </div>
-      )}
+  const command = status?.bridgeCommand ?? 'kettu'
+  const args = status?.bridgeArgs ?? ['mcp', 'connect', 'kettu']
+  const line = [command, ...args].map(shellQuote).join(' ')
+  const url = status?.httpUrl ?? null
+  const token = status?.httpToken ?? null
 
+  return (
+    <>
+      <DialogPart label={t('builtin.external.stdioTitle')}>
+        <Tray>
+          <TrayLine
+            icon={CommandLineIcon}
+            title={<code data-selectable="">{line}</code>}
+            line={t('builtin.external.stdioDesc')}
+          >
+            {copy('command', line, t('builtin.external.copyCommand'))}
+            {copy('json', buildStdioConfigJson(command, args), t('builtin.external.copyJson'))}
+          </TrayLine>
+        </Tray>
+      </DialogPart>
+      <DialogPart label={t('builtin.external.httpTitle')}>
+        <Tray>
+          <TrayLine
+            icon={InternetIcon}
+            title={t('builtin.external.httpTitle')}
+            line={status?.httpError ?? t('builtin.external.httpDesc')}
+          >
+            <SettingSwitch
+              label={t('builtin.external.httpTitle')}
+              checked={config.httpEnabled}
+              disabled={busy}
+              onChange={(next) => void applyPatch({ httpEnabled: next })}
+            />
+          </TrayLine>
+          {config.httpEnabled && (
+            <TrayLine icon={Link04Icon} title={t('builtin.external.portLabel')}>
+              <span className="mkt-in mkt-in--port">
+                <input
+                  type="text"
+                  inputMode="numeric"
+                  value={port}
+                  aria-label={t('builtin.external.portLabel')}
+                  placeholder={t('builtin.external.portAuto')}
+                  disabled={busy}
+                  onChange={(event) => setPortDraft(event.target.value)}
+                  onKeyDown={(event) => {
+                    if (event.key === 'Enter' && portChanged) void savePort()
+                  }}
+                />
+              </span>
+              <MarketButton disabled={busy || !portChanged} onClick={() => void savePort()}>
+                {t('builtin.external.savePort')}
+              </MarketButton>
+            </TrayLine>
+          )}
+          {config.httpEnabled && url && (
+            <TrayLine
+              icon={InternetIcon}
+              title={t('builtin.external.endpointLabel')}
+              line={<code data-selectable="">{url}</code>}
+            >
+              {token &&
+                copy(
+                  'http-json',
+                  buildHttpConfigJson(url, token),
+                  t('builtin.external.copyHttpJson'),
+                )}
+              {copy('url', url, t('builtin.external.copy'))}
+            </TrayLine>
+          )}
+          {config.httpEnabled && token && (
+            <TrayLine
+              icon={Key01Icon}
+              title={t('builtin.external.tokenLabel')}
+              line={<code data-selectable="">{showToken ? token : maskToken(token)}</code>}
+            >
+              <MarketButton
+                look="quiet"
+                busy={rotating}
+                disabled={busy}
+                onClick={() => void rotate()}
+              >
+                {t('builtin.external.rotateToken')}
+              </MarketButton>
+              <MarketButton look="quiet" onClick={() => setShowToken(!showToken)}>
+                {t(showToken ? 'builtin.external.hideToken' : 'builtin.external.showToken')}
+              </MarketButton>
+              {copy('token', token, t('builtin.external.copy'))}
+            </TrayLine>
+          )}
+        </Tray>
+      </DialogPart>
       {error && (
-        <p role="alert" className="k-mkt-error k-ext-mcp__error">
+        <p className="mkt-note mkt-note--bad" role="alert">
           {error}
         </p>
       )}
-
-      {enabled && (
-        <div className="k-ext-mcp__body">
-          {status && (
-            <div className="k-ext-mcp__meta">
-              <span>{t('builtin.external.exposedTools', { count: status.toolCount })}</span>
-              <span>·</span>
-              <span>
-                {t('builtin.external.activeConnections', { count: status.activeConnections })}
-              </span>
-            </div>
-          )}
-
-          <div className="k-ext-mcp__block">
-            <div className="k-ext-mcp__block-head">
-              <div>
-                <b>{t('builtin.external.stdioTitle')}</b>
-                <small>{t('builtin.external.stdioDesc')}</small>
-              </div>
-              <div className="k-ext-mcp__actions">
-                <button
-                  type="button"
-                  className="k-ext-mcp__btn"
-                  onClick={() => copyText('stdio-cmd', bridgeLine)}
-                >
-                  {copied === 'stdio-cmd'
-                    ? t('builtin.external.copied')
-                    : t('builtin.external.copyCommand')}
-                </button>
-                <button
-                  type="button"
-                  className="k-ext-mcp__btn"
-                  onClick={() => copyText('stdio-json', stdioJson)}
-                >
-                  {copied === 'stdio-json'
-                    ? t('builtin.external.copied')
-                    : t('builtin.external.copyJson')}
-                </button>
-              </div>
-            </div>
-            <code className="k-ext-mcp__code k-mkt-mono" data-selectable="">
-              {bridgeLine}
-            </code>
-          </div>
-
-          <div className="k-ext-mcp__block">
-            <div className="k-ext-mcp__block-head">
-              <div>
-                <b>{t('builtin.external.httpTitle')}</b>
-                <small>{t('builtin.external.httpDesc')}</small>
-              </div>
-              <SettingSwitch
-                label={t('builtin.external.httpTitle')}
-                checked={httpEnabled}
-                disabled={busy}
-                onChange={(next) => void applyPatch({ httpEnabled: next })}
-              />
-            </div>
-
-            {httpEnabled && (
-              <div className="k-ext-mcp__http">
-                <div className="k-ext-mcp__port-row">
-                  <label htmlFor="k-ext-mcp-port">{t('builtin.external.portLabel')}</label>
-                  <input
-                    id="k-ext-mcp-port"
-                    type="text"
-                    inputMode="numeric"
-                    className="k-ext-mcp__input k-mkt-mono"
-                    value={portInput}
-                    placeholder={t('builtin.external.portAuto')}
-                    disabled={busy}
-                    onChange={(e) => setPortDraft(e.target.value)}
-                    onKeyDown={(e) => {
-                      if (e.key === 'Enter' && portDirty) void savePort()
-                    }}
-                  />
-                  <button
-                    type="button"
-                    className="k-ext-mcp__btn"
-                    disabled={busy || !portDirty}
-                    onClick={() => void savePort()}
-                  >
-                    {t('builtin.external.savePort')}
-                  </button>
-                </div>
-
-                {status?.httpError && (
-                  <p role="alert" className="k-mkt-error k-ext-mcp__error">
-                    {status.httpError}
-                  </p>
-                )}
-
-                {httpUrl && (
-                  <div className="k-ext-mcp__kv">
-                    <span>{t('builtin.external.endpointLabel')}</span>
-                    <code className="k-mkt-mono" data-selectable="">
-                      {httpUrl}
-                    </code>
-                    <button
-                      type="button"
-                      className="k-ext-mcp__btn"
-                      onClick={() => copyText('http-url', httpUrl)}
-                    >
-                      {copied === 'http-url'
-                        ? t('builtin.external.copied')
-                        : t('builtin.external.copy')}
-                    </button>
-                  </div>
-                )}
-
-                {httpToken && (
-                  <div className="k-ext-mcp__kv">
-                    <span>{t('builtin.external.tokenLabel')}</span>
-                    <code className="k-mkt-mono" data-selectable="">
-                      {showToken ? httpToken : maskToken(httpToken)}
-                    </code>
-                    <div className="k-ext-mcp__actions">
-                      <button
-                        type="button"
-                        className="k-ext-mcp__btn"
-                        onClick={() => setShowToken((prev) => !prev)}
-                      >
-                        {showToken
-                          ? t('builtin.external.hideToken')
-                          : t('builtin.external.showToken')}
-                      </button>
-                      <button
-                        type="button"
-                        className="k-ext-mcp__btn"
-                        onClick={() => copyText('http-token', httpToken)}
-                      >
-                        {copied === 'http-token'
-                          ? t('builtin.external.copied')
-                          : t('builtin.external.copy')}
-                      </button>
-                      <button
-                        type="button"
-                        className="k-ext-mcp__btn"
-                        disabled={rotating || busy}
-                        onClick={() => void handleRotate()}
-                      >
-                        {rotating
-                          ? t('builtin.external.rotating')
-                          : t('builtin.external.rotateToken')}
-                      </button>
-                    </div>
-                  </div>
-                )}
-
-                {httpJson && (
-                  <div className="k-ext-mcp__http-footer">
-                    <button
-                      type="button"
-                      className="k-ext-mcp__btn"
-                      onClick={() => copyText('http-json', httpJson)}
-                    >
-                      {copied === 'http-json'
-                        ? t('builtin.external.copied')
-                        : t('builtin.external.copyHttpJson')}
-                    </button>
-                  </div>
-                )}
-              </div>
-            )}
-          </div>
-
-          <p className="k-ext-mcp__note">{t('builtin.external.boundaryNote')}</p>
-        </div>
-      )}
-    </div>
-  )
-
-  if (embedded) return body
-
-  return (
-    <section className="k-ext-mcp">
-      <h3>{t('builtin.external.title')}</h3>
-      {body}
-    </section>
+      <p className="mkt-note">{t('builtin.external.boundaryNote')}</p>
+    </>
   )
 }

@@ -12,25 +12,21 @@ import { readyToast } from './ready'
 const t = i18n.getFixedT(null, 'marketplace')
 
 /** The ready toast of a native plugin, with Undo. */
-export function nativeReady(plugin: NativePluginRecord, host: string): void {
+export function nativeReady(plugin: NativePluginRecord): void {
   const name = nativePluginLocaleText(plugin.manifest, currentLocale()).title
   readyToast(
-    t('get.ready.installed', { name }),
-    `${t('get.ready.pluginWhere', { host })} · ${t('get.ready.whenNow')}`,
+    t('market.get.installed', { name }),
+    undefined,
     undefined,
     () => void window.kettu.nativePlugins.uninstall(plugin.id).catch(() => {}),
   )
 }
 
 /** Installs a native plugin once confirmed, ending with its ready toast. */
-async function installNative(
-  plugin: NativePluginRecord,
-  host: string,
-  acceptRecall?: string,
-): Promise<void> {
+async function installNative(plugin: NativePluginRecord, acceptRecall?: string): Promise<void> {
   try {
     await window.kettu.nativePlugins.install(plugin.id, acceptRecall)
-    nativeReady(plugin, host)
+    nativeReady(plugin)
   } catch (err) {
     toast(t('nativePlugins.toast.failed', { error: errorMessage(err) }), undefined, {
       tone: 'warning',
@@ -52,7 +48,7 @@ export function useNativeInstall(
     setOpen(false)
     setBusy(true)
     try {
-      await installNative(plugin, host, acceptRecall)
+      await installNative(plugin, acceptRecall)
     } finally {
       setBusy(false)
     }

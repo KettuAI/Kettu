@@ -484,6 +484,8 @@ const api: KettuApi = {
     chooseAgentFolder: () => invoke('dialog:choose-agent-folder'),
     chooseMcpbFile: () => invoke('dialog:choose-mcpb-file'),
     chooseExtensionFile: () => invoke('dialog:choose-extension-file'),
+    // Only a drop yields a File with a path, so a page names none itself.
+    droppedPath: (file) => filePaths([file], pathOf)[0] || null,
     choosePublishZip: () => invoke('dialog:choose-publish-zip'),
     choosePath: (kind, current = null) => invoke('dialog:choose-path', kind, current),
     chooseMigrationFolder: (defaultPath = null) =>

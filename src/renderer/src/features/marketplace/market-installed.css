@@ -1,0 +1,291 @@
+/* Marketplace › Installed, its panel, what is found elsewhere, and the computers compared. */
+
+/* rows */
+.mkt-row__state {
+  display: flex;
+  min-width: 0;
+}
+.mkt-row__state > .mkt-status {
+  min-width: 0;
+}
+.mkt-row__tag {
+  margin-left: 7px;
+  padding: 1px 6px;
+  border-radius: 5px;
+  background: var(--bg-subtle);
+  font-size: calc(11px * var(--ui-scale));
+  font-weight: 400;
+  line-height: calc(15px * var(--ui-scale));
+  color: var(--text-secondary);
+}
+.mkt-row__a > small {
+  font-size: calc(12.5px * var(--ui-scale));
+}
+.mkt-row.mkt-bones--row {
+  grid-template-columns: calc(40px * var(--ui-scale)) minmax(0, 1fr);
+}
+.mkt-row.mkt-bones--row > i {
+  width: calc(40px * var(--ui-scale));
+  height: calc(40px * var(--ui-scale));
+  margin: 0;
+  border-radius: 10px;
+}
+.mkt-row.mkt-bones--row > div {
+  display: grid;
+  justify-self: stretch;
+  gap: 8px;
+}
+.mkt-under {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-height: calc(32px * var(--ui-scale));
+  margin: 0 0 10px;
+  font-size: calc(13px * var(--ui-scale));
+  line-height: calc(19px * var(--ui-scale));
+  color: var(--text-secondary);
+}
+.mkt-under__sp {
+  flex: 1;
+}
+
+/* the panel of what waits */
+.mkt-pop {
+  width: min(420px, calc(100vw - 24px));
+  height: auto;
+  padding: 0;
+  border-radius: 14px;
+  background: none;
+  box-shadow: none;
+}
+.mkt-pop .mkt-inbox {
+  width: 100%;
+  max-height: min(504px, var(--available-height, 504px));
+  margin: 0;
+}
+/* It holds the focus until the user moves it to a row. */
+.mkt-inbox:focus {
+  outline: none;
+}
+/* Its lists scroll, which would cut off a ring drawn around a row. */
+.mkt-inbox .mkt-need:focus-visible {
+  outline-offset: -2px;
+}
+.mkt-inbox__none {
+  padding: 34px 16px 28px;
+  font-size: calc(13px * var(--ui-scale));
+  text-align: center;
+  color: var(--text-secondary);
+}
+
+/* Kettu's own parts */
+.mkt-built-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 16px;
+}
+.mkt-built-head .mkt-note {
+  flex: 1;
+}
+.mkt-built {
+  cursor: pointer;
+}
+.mkt-built b > svg {
+  display: inline;
+  margin-left: 5px;
+  color: var(--text-disabled);
+  opacity: 0;
+  transition:
+    opacity 120ms ease,
+    rotate 160ms ease;
+  vertical-align: -2px;
+}
+.mkt-built:is(:hover, :focus-visible) b > svg,
+.mkt-part[data-open] b > svg {
+  opacity: 1;
+}
+.mkt-part[data-open] b > svg {
+  rotate: 180deg;
+}
+.mkt-built[data-lit] {
+  border-radius: 10px;
+  background: var(--bg-hover);
+}
+.mkt-part__in {
+  padding: 2px 12px 12px calc(52px * var(--ui-scale) + 12px);
+}
+.mkt-part__in > p {
+  margin-bottom: 6px;
+  font-size: calc(12.5px * var(--ui-scale));
+  line-height: calc(18px * var(--ui-scale));
+  color: var(--text-tertiary);
+}
+.mkt-part__in > p > button {
+  margin-left: 6px;
+  padding: 0;
+  border: 0;
+  background: none;
+  font: inherit;
+  color: var(--text-secondary);
+  text-decoration: underline;
+  text-underline-offset: 3px;
+  cursor: pointer;
+}
+.mkt-tool {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto auto;
+  align-items: center;
+  column-gap: 14px;
+  min-height: calc(44px * var(--ui-scale));
+}
+.mkt-tool + .mkt-tool {
+  box-shadow: inset 0 1px 0 var(--border-subtle);
+}
+.mkt-tool code {
+  display: block;
+  font-family: var(--font-mono);
+  font-size: calc(12.5px * var(--ui-scale));
+  line-height: calc(17px * var(--ui-scale));
+  color: var(--ink);
+}
+.mkt-tool small {
+  display: block;
+  overflow: hidden;
+  font-size: calc(12px * var(--ui-scale));
+  line-height: calc(16px * var(--ui-scale));
+  color: var(--text-tertiary);
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+.mkt-tool > span {
+  font-size: calc(12px * var(--ui-scale));
+  color: var(--text-tertiary);
+  font-variant-numeric: tabular-nums;
+}
+.mkt-tool[data-off] > :is(div, span) {
+  opacity: 0.5;
+}
+.mkt .mkt-note--bad,
+.mkt-note--bad {
+  color: var(--warning);
+}
+.mkt-in--port {
+  flex: none;
+  width: calc(88px * var(--ui-scale));
+}
+.mkt-cmdline {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 8px;
+}
+
+/* looks */
+.mkt-use {
+  cursor: pointer;
+}
+.mkt-use > .mkt-pic__v {
+  overflow: hidden;
+}
+.mkt-recovery {
+  margin-bottom: 18px;
+}
+.mkt-cast {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(calc(84px * var(--ui-scale)), 1fr));
+  gap: 14px 8px;
+  max-height: 320px;
+  overflow-y: auto;
+  margin-top: 4px;
+}
+.mkt-cast figure {
+  display: grid;
+  justify-items: center;
+  gap: 7px;
+  margin: 0;
+}
+.mkt-cast figcaption {
+  overflow: hidden;
+  max-width: 100%;
+  font-size: calc(12.5px * var(--ui-scale));
+  line-height: calc(17px * var(--ui-scale));
+  color: var(--text-secondary);
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+.mkt-line--drawn {
+  flex-wrap: wrap;
+  row-gap: 10px;
+  padding-block: 12px;
+}
+.mkt-line--drawn > .kc-preview {
+  flex: 1 0 100%;
+}
+
+/* the computers compared: one column for each */
+.mkt-compare :is(.mkt-cmp, .mkt-cmp-head) {
+  grid-template-columns: 32px minmax(0, 1fr) repeat(var(--cols, 3), 132px);
+}
+.mkt-compare .mkt-cmp-head {
+  margin-bottom: 18px;
+}
+.mkt-cmp__ok[data-off] {
+  color: var(--text-disabled);
+}
+.mkt-cmp-head b {
+  overflow: hidden;
+  max-width: 100%;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+.mkt .mkt-cmp-head .mkt-pick-b {
+  height: calc(20px * var(--ui-scale));
+  max-width: 100%;
+  font-weight: 500;
+}
+@container ui-as-main (max-width: 760px) {
+  .mkt-compare :is(.mkt-cmp, .mkt-cmp-head) {
+    grid-template-columns: 32px minmax(0, 1fr) repeat(var(--cols, 3), 84px);
+    column-gap: 8px;
+  }
+  .mkt-row--found {
+    grid-template-columns: calc(40px * var(--ui-scale)) minmax(0, 1fr) auto;
+  }
+  .mkt-row--found > .mkt-who {
+    display: none;
+  }
+}
+
+/* the Add dialog, and what the agents have to import */
+.mkt-look {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: end;
+  gap: 8px;
+}
+.mkt-look > .mkt-b {
+  height: calc(32px * var(--ui-scale));
+}
+.mkt-drop[data-over] {
+  border-color: var(--control-on);
+  background: color-mix(in srgb, var(--control-on) 6%, transparent);
+}
+.mkt-drop > span {
+  max-width: 100%;
+  overflow-wrap: anywhere;
+}
+.mkt-drop > div {
+  display: flex;
+  gap: 8px;
+}
+.mkt-box__label:has(> button) {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 12px;
+}
+.mkt-found-list {
+  overflow-y: auto;
+  max-height: min(320px, 42vh);
+}

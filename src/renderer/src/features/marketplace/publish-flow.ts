@@ -12,7 +12,6 @@ import {
   closePublishFlowRecord,
   createPublishFlow,
   markPublishFlowPublished,
-  patchPublishFlow,
   patchPublishFlowEdits,
   pickPublishFlowCandidate,
   reconcilePublishFlowUnmount,
@@ -131,15 +130,57 @@ export function openPublishReview(init: PublishFlowInit, hostId?: string | null)
       return open.id
     }
   }
-  sequence += 1
-  const id = `${Date.now().toString(36)}${sequence}`
-  useFlows.setState((state) => ({ flows: createPublishFlow(state.flows, id, init).flows }))
+  const id = startPublishReview(init)
   openMarketplace({
     item: publishItem(id),
     tab: 'published',
     ...(hostId !== undefined ? { hostId } : {}),
   })
   return id
+}
+
+// The pages that open as others see them, by their item, until each was shown once.
+const previews = new Set<string>()
+
+/** Has the page of `item`, a draft or a listing of the user's own, open as others will see it. */
+export function previewFirst(item: string): void {
+  previews.add(item)
+}
+
+export function opensInPreview(item: string): boolean {
+  return previews.has(item)
+}
+
+export function previewShown(item: string): void {
+  previews.delete(item)
+}
+
+/** Starts a publish under review without its page, for the dialog of a new version. */
+export function startPublishReview(init: PublishFlowInit): string {
+  sequence += 1
+  const id = `${Date.now().toString(36)}${sequence}`
+  useFlows.setState((state) => ({ flows: createPublishFlow(state.flows, id, init).flows }))
+  return id
+}
+
+export interface VersionRequest {
+  /** The listing that gets a new version; null while no dialog asks for one. */
+  listing: string | null
+  /** The feedback it was asked for to settle; null leaves that to what was confirmed. */
+  fixes: string[] | null
+  /** Counts the times it was asked for, so each asking starts over. */
+  asked: number
+}
+
+export const useVersionRequest = create<VersionRequest>(() => ({
+  listing: null,
+  fixes: null,
+  asked: 0,
+}))
+
+/** Opens the dialog of a listing's new version; `fixes` are the pieces of feedback it settles. */
+export function openNewVersion(listing: string, fixes: string[] | null = null): void {
+  useVersionRequest.setState((now) => ({ listing, fixes, asked: now.asked + 1 }))
 }
 
 /**
@@ -165,14 +206,6 @@ export function getPublishFlow(id: string): PublishFlow | null {
 /** Whether a publish review flow is still open for history Back/Forward navigation. */
 export function hasPublishFlow(id: string): boolean {
   return canShowPublishFlow(useFlows.getState().flows, id)
-}
-
-/** Changes what a publish under review works on, such as a staged copy after a conversion. */
-export function updatePublishFlow(id: string, change: Partial<Omit<PublishFlow, 'id'>>): void {
-  useFlows.setState((state) => {
-    const flows = patchPublishFlow(state.flows, id, change)
-    return flows === state.flows ? state : { flows }
-  })
 }
 
 /** Records a `market.checkFolder` result on an active flow, adopting any new staging root. */

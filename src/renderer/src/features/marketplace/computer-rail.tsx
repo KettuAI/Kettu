@@ -2,12 +2,7 @@
 // how it is doing there and what can be done about it from here.
 
 import { useState, type ReactNode } from 'react'
-import {
-  Delete02Icon,
-  MoreHorizontalIcon,
-  RefreshIcon,
-  SlidersHorizontalIcon,
-} from '@hugeicons/core-free-icons'
+import { Delete02Icon, RefreshIcon, SlidersHorizontalIcon } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
 import {
   isAttention,
@@ -18,8 +13,6 @@ import {
   type ItemFacts,
   type RailRow,
 } from '@shared/marketplace-computers'
-import { Dropdown, Icon } from '@renderer/components/affect/app-shell'
-import { Button } from '@renderer/components/affect/button'
 import { toast } from '@renderer/components/ui/toast'
 import { formatMemoryLayerNames } from '@renderer/features/settings/memory-providers'
 import { mediumAgo } from '@renderer/lib/format'
@@ -33,6 +26,8 @@ import { useWhyText } from './computer-text'
 import { HostTile } from './host-tile'
 import { ConfirmDialog } from './dialogs'
 import { useComputerUpdates } from './installed-updates'
+import { MoreMenu } from './market-item'
+import { MarketIconButton, MarketButton, Shelf, Tray, TrayLine } from './market-ui'
 import { oauthFlow } from './model'
 import { useComputerFacts } from './multi-host'
 import { uninstallPlugin } from './plugin-actions'
@@ -48,6 +43,8 @@ interface ComputerRailProps {
   isBusy: (hostId: string | null) => boolean
   /** Computers that cannot take it, with the words for why. */
   conflicts?: ReadonlyMap<string | null, string>
+  /** It runs elsewhere, so a computer connects to it and installs nothing. */
+  remote?: boolean
   onInstall: (hostId: string | null) => void
   onManage: (hostId: string | null) => void
 }
@@ -211,6 +208,7 @@ export function ComputerRail({
   installedKey,
   isBusy,
   conflicts,
+  remote = false,
   onInstall,
   onManage,
 }: ComputerRailProps) {
@@ -258,41 +256,24 @@ export function ComputerRail({
   }
 
   const computerMenu = (computer: ComputerFacts, read: ThingRead | null): ReactNode => (
-    <Dropdown
-      align="end"
-      items={[
+    <MoreMenu
+      name={computer.name}
+      actions={[
         {
           label: t('marketplace:computers.rail.manageOn', { computer: computer.name }),
           icon: SlidersHorizontalIcon,
           onSelect: () => onManage(computer.id),
         },
-        ...(canRemoveFromRail(read)
-          ? [
-              {
-                label: t(`marketplace:computers.rail.${removeMenuKey(read.source)}`, {
-                  computer: computer.name,
-                }),
-                icon: Delete02Icon,
-                danger: true,
-                divider: true,
-                onSelect: () => setRemoving({ computer, read }),
-              },
-            ]
-          : []),
+        canRemoveFromRail(read) && {
+          label: t(`marketplace:computers.rail.${removeMenuKey(read.source)}`, {
+            computer: computer.name,
+          }),
+          icon: Delete02Icon,
+          danger: true,
+          divider: true,
+          onSelect: () => setRemoving({ computer, read }),
+        },
       ]}
-      trigger={({ open, toggle }) => (
-        <button
-          type="button"
-          className="mx-iconbtn"
-          data-quiet=""
-          aria-label={t('marketplace:computers.rail.more', { computer: computer.name })}
-          aria-haspopup="menu"
-          aria-expanded={open}
-          onClick={toggle}
-        >
-          <Icon icon={MoreHorizontalIcon} size={16} />
-        </button>
-      )}
     />
   )
 
@@ -311,7 +292,7 @@ export function ComputerRail({
         return {
           text: row.account ? (
             <>
-              <span className="mx-good">
+              <span data-tone="good">
                 {t('marketplace:computers.rail.signedInAs', { account: row.account })}
               </span>
               {version(row.version)}
@@ -332,10 +313,9 @@ export function ComputerRail({
             .join(' · '),
           end: (
             <>
-              <Button
-                size="sm"
-                variant="primary"
-                loading={updating === `${computer.id ?? ''}`}
+              <MarketButton
+                deed="new"
+                busy={updating === `${computer.id ?? ''}`}
                 onClick={async () => {
                   setUpdating(`${computer.id ?? ''}`)
                   try {
@@ -346,7 +326,7 @@ export function ComputerRail({
                 }}
               >
                 {t('marketplace:computers.matrix.update')}
-              </Button>
+              </MarketButton>
               {computerMenu(computer, read)}
             </>
           ),
@@ -363,7 +343,7 @@ export function ComputerRail({
         return {
           text: (
             <>
-              <span className="mx-bad">{attention.marker}</span> · {attention.note}
+              <span data-tone="bad">{attention.marker}</span> · {attention.note}
             </>
           ),
           end: (
@@ -380,20 +360,16 @@ export function ComputerRail({
         return {
           text: (
             <>
-              <span className="mx-bad">{t('marketplace:computers.needs.couldntInstall')}</span> ·{' '}
+              <span data-tone="bad">{t('marketplace:computers.needs.couldntInstall')}</span> ·{' '}
               {row.reason ?? t('marketplace:computers.needs.noReason')}
             </>
           ),
           end: failure && (
-            <button
-              type="button"
-              className="mx-iconbtn"
-              aria-label={t('marketplace:computers.rail.retry', { computer: computer.name })}
-              title={t('marketplace:computers.rail.retry', { computer: computer.name })}
+            <MarketIconButton
+              icon={RefreshIcon}
+              label={t('marketplace:computers.rail.retry', { computer: computer.name })}
               onClick={() => void retryInstallFailure(failure)}
-            >
-              <Icon icon={RefreshIcon} size={15} />
-            </button>
+            />
           ),
           dim: false,
         }
@@ -406,7 +382,9 @@ export function ComputerRail({
           text: `${when} · ${
             row.installed
               ? (row.version ?? t('marketplace:computers.rail.installedShort'))
-              : t('marketplace:computers.rail.notInstalledShort')
+              : t(
+                  `marketplace:computers.rail.${remote ? 'notConnectedShort' : 'notInstalledShort'}`,
+                )
           }`,
           end: null,
           dim: true,
@@ -416,11 +394,11 @@ export function ComputerRail({
         return { text: whyText([row.why]), end: null, dim: true }
       case 'missing':
         return {
-          text: t('marketplace:computers.rail.notInstalled'),
+          text: t(`marketplace:computers.rail.${remote ? 'notConnected' : 'notInstalled'}`),
           end: (
-            <Button size="sm" variant="secondary" onClick={() => onInstall(computer.id)}>
-              {t('marketplace:row.install')}
-            </Button>
+            <MarketButton deed={remote ? 'link' : 'get'} onClick={() => onInstall(computer.id)}>
+              {t(`marketplace:market.do.${remote ? 'connect' : 'install'}`)}
+            </MarketButton>
           ),
           dim: false,
         }
@@ -429,37 +407,32 @@ export function ComputerRail({
 
   return (
     <>
-      <section className="mx-side-group" aria-label={t('marketplace:computers.rail.heading')}>
-        <h3>
-          {t('marketplace:computers.rail.heading')}
-          <span className="mx-side-count">
-            {t('marketplace:computers.ofTotal', {
-              installed: presence.installed,
-              total: presence.total,
-            })}
-          </span>
-        </h3>
-        <div className="mx-onlist">
+      <Shelf
+        title={t('marketplace:computers.rail.heading')}
+        note={t('marketplace:computers.ofTotal', {
+          installed: presence.installed,
+          total: presence.total,
+        })}
+      >
+        <Tray>
           {computers.map((computer) => {
             const { row, read } = rowFor(computer)
             const { text, end, dim } = sub(computer, row, read)
             return (
-              <div
+              <TrayLine
                 key={computer.id ?? 'local'}
-                className="mx-onrow"
-                data-dis={dim ? '' : undefined}
+                className="mkt-pc"
+                data-dim={dim || undefined}
+                icon={<HostTile facts={computer} size="xs" />}
+                title={computer.name}
+                line={text}
               >
-                <HostTile facts={computer} size="sm" />
-                <span className="mx-pcard__text">
-                  <span className="mx-pcard__n">{computer.name}</span>
-                  <span className="mx-pcard__s">{text}</span>
-                </span>
-                <span className="mx-onrow__end">{end}</span>
-              </div>
+                {end}
+              </TrayLine>
             )
           })}
-        </div>
-      </section>
+        </Tray>
+      </Shelf>
       {removing && <RailRemoveDialog target={removing} onClose={() => setRemoving(null)} />}
     </>
   )

@@ -147,6 +147,13 @@ describe('the fetch guard', () => {
         { method: 'GET', headers: { accept: 'application/json' } },
       ],
       ['https://www.kettu.sh/api/v1/marketplace/share/s/8hQ2mK7xLpRt', { method: 'GET' }],
+      ['https://www.kettu.sh/api/v1/marketplace/listings/abcdefgh23/history', { method: 'GET' }],
+      ['https://www.kettu.sh/api/v1/marketplace/listings/abcdefgh23/issues', { method: 'GET' }],
+      ['https://www.kettu.sh/api/v1/marketplace/listings/abcdefgh23/tips', { method: 'GET' }],
+      ['https://www.kettu.sh/api/v1/marketplace/issues/i_4f', { method: 'GET' }],
+      ['https://www.kettu.sh/api/v1/marketplace/authors/miyuu', { method: 'GET' }],
+      ['https://www.kettu.sh/api/v1/marketplace/authors/miyuu/avatar?v=3', { method: 'GET' }],
+      ['https://www.kettu.sh/api/v1/marketplace/counts', { method: 'GET' }],
     ]
 
     // With catalog off in Local mode, even public Marketplace calls are blocked.
@@ -155,7 +162,7 @@ describe('the fetch guard', () => {
     }
     expect(fetch).not.toHaveBeenCalled()
 
-    // With catalog on in Local mode, all 6 public read-only calls pass with credentials omitted.
+    // With catalog on in Local mode, all public read-only calls pass with credentials omitted.
     catalogOn = true
     for (const [url, init] of publicRequests) {
       await guarded(url, init)
@@ -194,6 +201,19 @@ describe('the fetch guard', () => {
       ['https://www.kettu.sh/api/v1/marketplace/share/s/short', { method: 'GET' }],
       ['https://www.kettu.sh/api/v1/marketplace/share/@alex/report/files', { method: 'GET' }],
       ['https://www.kettu.sh/api/v1/marketplace/share/@alex%2Freport', { method: 'GET' }],
+      ['https://www.kettu.sh/api/v1/marketplace/listings/abcdefgh23/issues', { method: 'POST' }],
+      ['https://www.kettu.sh/api/v1/marketplace/listings/abcdefgh23/tips', { method: 'POST' }],
+      ['https://www.kettu.sh/api/v1/marketplace/listings/abcdefgh23/tips?all=1', { method: 'GET' }],
+      ['https://www.kettu.sh/api/v1/marketplace/issues/i_4f', { method: 'PATCH' }],
+      ['https://www.kettu.sh/api/v1/marketplace/issues/i_4f/log', { method: 'GET' }],
+      ['https://www.kettu.sh/api/v1/marketplace/issues/i_4f/replies', { method: 'POST' }],
+      ['https://www.kettu.sh/api/v1/marketplace/authors/miyuu/reports', { method: 'POST' }],
+      ['https://www.kettu.sh/api/v1/marketplace/authors/miyuu/avatar?v=3&by=me', { method: 'GET' }],
+      ['https://www.kettu.sh/api/v1/marketplace/counts', { method: 'POST' }],
+      ['https://www.kettu.sh/api/v1/marketplace/points', { method: 'GET' }],
+      ['https://www.kettu.sh/api/v1/marketplace/heard', { method: 'GET' }],
+      ['https://www.kettu.sh/api/v1/marketplace/tips/received', { method: 'GET' }],
+      ['https://www.kettu.sh/api/v1/marketplace/publisher/issues', { method: 'GET' }],
       ['https://www.kettu.sh/api/v1/me', { method: 'GET' }],
       ['https://www.kettu.sh/api/oauth/token', { method: 'POST' }],
       ['https://www.kettu.sh/api/v1/shares', { method: 'POST' }],

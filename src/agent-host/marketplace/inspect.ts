@@ -16,12 +16,13 @@ import {
 } from '@shared/avatar-packs'
 import { CARD_LIMITS, CARD_MANIFEST } from '@shared/market-cards'
 import type { HostThemeInstallFile } from '@shared/host-control'
-import type {
-  MarketInspectGithubResult,
-  MarketInspectItem,
-  MarketInspectLocalResult,
-  MarketInspectSummary,
-  PublishCandidate,
+import {
+  isProgramFile,
+  type MarketInspectGithubResult,
+  type MarketInspectItem,
+  type MarketInspectLocalResult,
+  type MarketInspectSummary,
+  type PublishCandidate,
 } from '@shared/market-inspect'
 import { isReadmeFile, LISTING_FILE } from '@shared/listing-manifest'
 import { PUBLISH_LIMITS, toHandle, type PublishableKind } from '@shared/market-publish'
@@ -44,7 +45,7 @@ import { MANIFEST_FILE, readPackage, safePackagePath, type PackageFile } from '.
 import { parseWorkflow, problemText } from '../workflow/format'
 import { frontmatter } from './frontmatter'
 import { parseServerJson, SERVER_JSON_MAX_BYTES } from './server-json'
-import { SKILL_FILE, SKILL_MD_BYTES, importedSkillFields } from './skill-catalog'
+import { allowedTools, SKILL_FILE, SKILL_MD_BYTES, importedSkillFields } from './skill-catalog'
 import { commitAt, filesAt, treeAt } from './github-tree'
 import type { KeepArchive, UnpackedFile } from './skill-copies'
 import { isIgnoredSkillEntry } from './ignored-entries'
@@ -522,6 +523,7 @@ function inspectSkillFiles(
   const text = skillFile.data.subarray(0, SKILL_MD_BYTES).toString('utf8')
   try {
     const fields = importedSkillFields(text, fallbackName)
+    const script = files.some((file) => isProgramFile(file.path))
     return {
       key: itemKey('skill', subpath),
       kind: 'skill',
@@ -531,7 +533,7 @@ function inspectSkillFiles(
       version: null,
       description: fields.description,
       subpath,
-      summary: { fileCount: files.length, bytes },
+      summary: { fileCount: files.length, bytes, allowedTools: allowedTools(text), script },
       valid: true,
     }
   } catch (error) {
@@ -1153,9 +1155,12 @@ async function treeSkillItems(
     const link = tree.links.find((file) => within(dir, file)) ?? null
     const unsafe = tree.unsafe.find((file) => within(dir, file))
     const text = { path: SKILL_FILE, data: read.get(main(dir).sha)! }
+    const item = named(inspectSkillFiles([text], dir, dir.split('/').pop() || source.repo, link))
     return {
-      ...named(inspectSkillFiles([text], dir, dir.split('/').pop() || source.repo, link)),
+      ...item,
       summary: {
+        ...item.summary,
+        script: files.some((file) => isProgramFile(file.path)),
         fileCount: files.length,
         bytes: files.reduce((sum, file) => sum + file.size, 0),
       },

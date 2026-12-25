@@ -1,0 +1,525 @@
+/* Publishing: the draft written where it stands, the page of a listing of one's own, and what the
+   dialogs of publishing add to the Marketplace's own parts. */
+
+/* A row with no menu ends with its button. */
+.mkt-pubrow:has(> .mkt-b:last-child) {
+  grid-template-columns: calc(40px * var(--ui-scale)) minmax(0, 1fr) auto;
+}
+/* In a narrow row the numbers give way, not the way to the feedback. */
+.mkt .mkt-pubrow small:has(> button) {
+  display: flex;
+  white-space: pre;
+}
+.mkt-pubrow small > span {
+  overflow: hidden;
+  min-width: 0;
+  text-overflow: ellipsis;
+}
+.mkt .mkt-pubrow small > button {
+  flex: none;
+}
+/* A text written where it stands: a field of the same letters in the same place. */
+.mkt-inplace {
+  position: relative;
+  display: block;
+}
+.mkt-inplace > textarea {
+  display: block;
+  width: 100%;
+  padding: 0;
+  border: 0;
+  background: none;
+  font: inherit;
+  letter-spacing: inherit;
+  color: inherit;
+  text-wrap: inherit;
+  resize: none;
+  field-sizing: content;
+}
+.mkt-inplace > textarea[aria-invalid] {
+  outline-color: var(--danger) !important;
+}
+/* Under the field, over what comes next, so writing moves nothing. */
+.mkt-inplace > small {
+  position: absolute;
+  z-index: 2;
+  top: calc(100% + 9px);
+  right: -5px;
+  display: flex;
+  gap: 10px;
+  max-width: 100%;
+  padding: 1px 7px;
+  border-radius: 6px;
+  background: var(--bg-surface);
+  box-shadow: 0 0 0 1px var(--border-subtle);
+  font-size: calc(12px * var(--ui-scale));
+  font-weight: 400;
+  line-height: calc(20px * var(--ui-scale));
+  letter-spacing: 0;
+  color: var(--text-tertiary);
+}
+.mkt-inplace > small[data-invalid] {
+  color: var(--danger);
+}
+.mkt-inplace > small > span:first-child:not(:last-child) {
+  overflow: hidden;
+  min-width: 0;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.mkt-inplace--long > textarea {
+  min-height: calc(66px * var(--ui-scale));
+  font-size: calc(13.5px * var(--ui-scale));
+  line-height: calc(22px * var(--ui-scale));
+}
+.mkt-inplace__foot {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  margin-top: 14px;
+  font-size: calc(12.5px * var(--ui-scale));
+  line-height: calc(18px * var(--ui-scale));
+  color: var(--text-tertiary);
+}
+.mkt-inplace__foot > span:first-child {
+  flex: 1;
+}
+.mkt-unsaid {
+  color: var(--text-tertiary);
+}
+/* Where a text came from, in small letters after it. */
+.mkt-from {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  margin-left: 10px;
+  font-size: calc(12px * var(--ui-scale));
+  font-weight: 400;
+  line-height: calc(18px * var(--ui-scale));
+  letter-spacing: 0;
+  vertical-align: middle;
+  color: var(--text-tertiary);
+}
+.mkt .mkt-from button,
+.mkt .mkt-link,
+.mkt-over .mkt-link,
+.mkt .mkt-pubrow small button {
+  padding: 0;
+  border: 0;
+  background: none;
+  font: inherit;
+  color: inherit;
+  text-decoration: underline;
+  text-underline-offset: 3px;
+  text-decoration-color: color-mix(in srgb, currentColor 35%, transparent);
+  cursor: pointer;
+}
+.mkt .mkt-from button:hover,
+.mkt .mkt-link:hover,
+.mkt-over .mkt-link:hover,
+.mkt .mkt-pubrow small button:hover {
+  color: var(--ink);
+}
+.mkt-h > .mkt-shelf__end {
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: 8px;
+  opacity: 0;
+  transition: opacity 120ms ease;
+}
+.mkt-shelf:is(:hover, :focus-within) .mkt-h > .mkt-shelf__end,
+.mkt-h > .mkt-shelf__end:has(.mkt-from) {
+  opacity: 1;
+}
+.mkt-shelf__end .mkt-from {
+  margin: 0;
+}
+/* The bar over a draft. */
+.mkt .mkt-draftbar > .mkt-pick-b.mkt-left,
+.mkt .mkt-draftbar > .mkt-pick-b.mkt-left:hover {
+  background: color-mix(in srgb, var(--warning) 12%, transparent);
+  color: var(--warning);
+}
+.mkt-left svg {
+  color: inherit;
+}
+.mkt-tag[data-tone='green'] {
+  background: color-mix(in srgb, var(--success) 12%, transparent);
+  color: var(--success);
+}
+.mkt-tag[data-tone='gray'] {
+  background: var(--bg-subtle);
+  color: var(--text-secondary);
+}
+.mkt-menu-note {
+  max-width: calc(260px * var(--ui-scale));
+  margin: 5px 0 0;
+  padding: 8px 9px 5px;
+  border-top: 1px solid var(--border-subtle);
+  font-size: calc(12px * var(--ui-scale));
+  line-height: calc(17px * var(--ui-scale));
+  color: var(--text-tertiary);
+}
+/* The facts one writes. One that is picked already looks like the others. */
+.mkt .mkt-facts .mkt-fact-pick {
+  background: none;
+  font-weight: 400;
+  color: var(--ink);
+}
+.mkt .mkt-facts .mkt-fact-pick:hover {
+  background: var(--bg-hover);
+}
+.mkt-facts .mkt-fact-pick svg {
+  color: var(--text-tertiary);
+}
+.mkt-facts dd:has(.mkt-pick-b) {
+  display: flex;
+  justify-content: flex-end;
+}
+.mkt-facts .mkt-pick-b {
+  overflow: hidden;
+  flex: 0 1 auto;
+  /* It stands out of the column by its own padding. */
+  max-width: calc(100% + 6px);
+  text-overflow: ellipsis;
+}
+.mkt-facts > div:has(.mkt-fact-in) dd {
+  overflow: visible;
+}
+.mkt-fact-in {
+  position: relative;
+  display: block;
+}
+.mkt-fact-in > input {
+  width: 100%;
+  padding: 0;
+  border: 0;
+  border-bottom: 1px solid var(--control-on);
+  outline: 0;
+  background: none;
+  font: inherit;
+  text-align: right;
+  color: var(--ink);
+}
+.mkt-fact-in > input::placeholder {
+  color: var(--text-tertiary);
+}
+.mkt-fact-in[data-invalid] > input {
+  border-color: var(--danger);
+}
+.mkt-fact-in > small {
+  position: absolute;
+  z-index: 2;
+  top: calc(100% + 4px);
+  right: 0;
+  padding: 1px 7px;
+  border-radius: 6px;
+  background: var(--bg-surface);
+  box-shadow: 0 0 0 1px var(--border-subtle);
+  font-size: calc(12px * var(--ui-scale));
+  color: var(--danger);
+}
+.mkt-pinned {
+  display: grid;
+  gap: 6px;
+  margin-top: 12px;
+  padding: 0 2px;
+  font-size: calc(12px * var(--ui-scale));
+}
+.mkt-pinned > div {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0 8px;
+}
+.mkt-pinned b {
+  font-weight: 500;
+}
+.mkt-pinned .mkt-from {
+  margin: 0;
+}
+/* The parts of a draft. */
+.mkt-main > .mkt-notice {
+  margin-top: 18px;
+}
+.mkt-main > .mkt-problems {
+  margin-top: 10px;
+}
+.mkt .mkt-refused {
+  margin-top: 8px;
+  font-size: calc(12.5px * var(--ui-scale));
+  line-height: calc(18px * var(--ui-scale));
+  color: var(--danger);
+}
+.mkt-written {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-bottom: 14px;
+  padding: 8px 8px 8px 14px;
+  border-radius: 10px;
+  background: color-mix(in srgb, var(--bg-subtle) 80%, transparent);
+  font-size: calc(12.5px * var(--ui-scale));
+  color: var(--text-secondary);
+}
+.mkt-written > span {
+  flex: 1;
+}
+.mkt-shelf > .mkt-code {
+  margin-bottom: 14px;
+}
+.mkt-code mark {
+  margin-left: -4px;
+  padding: 1px 4px;
+  border-radius: 4px;
+  background: color-mix(in srgb, var(--danger) 12%, transparent);
+  color: var(--danger);
+}
+.mkt-more {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px;
+  margin-top: 34px;
+  padding-top: 12px;
+  border-top: 1px solid var(--border-subtle);
+  font-size: calc(13px * var(--ui-scale));
+  color: var(--text-tertiary);
+}
+.mkt-more > span {
+  margin-right: 4px;
+}
+.mkt-chart,
+.mkt-adds {
+  padding: 14px 16px;
+  border-radius: 12px;
+  background: color-mix(in srgb, var(--bg-subtle) 60%, transparent);
+}
+.mkt-card-alone {
+  max-width: calc(320px * var(--ui-scale));
+}
+.mkt-problems {
+  display: grid;
+  gap: 8px;
+  margin: 0;
+  padding: 10px 14px;
+  border-radius: 10px;
+  background: color-mix(in srgb, var(--danger) 5%, transparent);
+  list-style: none;
+  font-size: calc(12.5px * var(--ui-scale));
+  line-height: calc(18px * var(--ui-scale));
+  color: var(--text-secondary);
+}
+.mkt-problems code {
+  display: block;
+  font-family: var(--font-mono);
+  font-size: calc(12px * var(--ui-scale));
+  overflow-wrap: anywhere;
+  color: var(--ink);
+}
+.mkt-problems pre {
+  margin: 5px 0 0;
+}
+.mkt-okc[data-state='bad'] {
+  color: var(--danger);
+}
+.mkt-okc[data-state='info'],
+.mkt-okc[data-state='wait'] {
+  color: var(--text-tertiary);
+}
+.mkt-files {
+  overflow: auto;
+  max-height: min(420px, 50vh);
+  margin: 0;
+  padding: 6px 14px;
+  border-radius: 10px;
+  background: color-mix(in srgb, var(--bg-subtle) 80%, transparent);
+  list-style: none;
+}
+.mkt-files li {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 14px;
+  padding: 5px 0;
+}
+.mkt-files code {
+  font-family: var(--font-mono);
+  font-size: calc(12px * var(--ui-scale));
+  overflow-wrap: anywhere;
+}
+.mkt-files small {
+  flex: none;
+  font-size: calc(12px * var(--ui-scale));
+  color: var(--text-tertiary);
+}
+.mkt-files-wait {
+  height: 96px;
+}
+/* Pictures of a draft, dragged into order. */
+.mkt-shotrow {
+  display: flex;
+  gap: 10px;
+  overflow-x: auto;
+  padding: 1px;
+}
+.mkt-shotrow__one {
+  position: relative;
+  flex: none;
+  overflow: hidden;
+  height: calc(168px * var(--ui-scale));
+  min-width: calc(120px * var(--ui-scale));
+  margin: 0;
+  border-radius: 12px;
+  background: var(--bg-subtle);
+  box-shadow: 0 0 0 1px var(--border-subtle);
+}
+.mkt-shotrow__one[data-sorts] {
+  cursor: grab;
+}
+.mkt-shotrow__one[data-dragging] {
+  z-index: 2;
+  cursor: grabbing;
+  opacity: 0.86;
+}
+.mkt-shotrow__one > img {
+  width: auto;
+  height: 100%;
+}
+.mkt-shotrow__one > span {
+  display: grid;
+  place-items: center;
+  height: 100%;
+  padding: 0 14px;
+  font-family: var(--font-mono);
+  font-size: calc(12px * var(--ui-scale));
+  color: var(--text-secondary);
+}
+.mkt .mkt-shotrow__x {
+  position: absolute;
+  top: 7px;
+  right: 7px;
+  display: grid;
+  place-items: center;
+  width: 22px;
+  height: 22px;
+  border: 0;
+  border-radius: 50%;
+  background: var(--bg-surface);
+  box-shadow: 0 0 0 1px var(--border-subtle);
+  color: var(--text-secondary);
+  cursor: pointer;
+  opacity: 0;
+  transition: opacity 120ms ease;
+}
+.mkt-shotrow__one:hover .mkt-shotrow__x,
+.mkt .mkt-shotrow__x:focus-visible {
+  opacity: 1;
+}
+/* The works. */
+.mkt-pub--pick {
+  margin-top: 18px;
+}
+.mkt-works-bones .mkt-bones__tile {
+  width: calc(40px * var(--ui-scale));
+  height: calc(40px * var(--ui-scale));
+  border-radius: 10px;
+}
+/* The page of a listing of one's own. */
+.mkt-line--top {
+  align-items: start;
+}
+.mkt-line > .mkt-line__end {
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: 6px;
+}
+.mkt-vers {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+}
+.mkt-line .mkt-problems {
+  margin-top: 8px;
+}
+.mkt-bars {
+  display: flex;
+  height: calc(84px * var(--ui-scale));
+}
+.mkt-bars > span {
+  position: relative;
+  display: flex;
+  flex: 1;
+  align-items: flex-end;
+  padding: 0 1.5px;
+}
+.mkt-bars i {
+  width: 100%;
+  border-radius: 3px 3px 1px 1px;
+  background: color-mix(in srgb, var(--control-on) 34%, transparent);
+  transition: background 120ms ease;
+}
+.mkt-bars > span:hover i {
+  background: var(--control-on);
+}
+.mkt-bars > span[data-release]::after {
+  content: '';
+  position: absolute;
+  bottom: -8px;
+  left: calc(50% - 2px);
+  width: 4px;
+  height: 4px;
+  border-radius: 50%;
+  background: var(--control-on);
+}
+.mkt-bars__axis {
+  display: flex;
+  justify-content: space-between;
+  margin-top: 12px;
+  font-size: calc(12px * var(--ui-scale));
+  color: var(--text-tertiary);
+}
+/* The dialogs. */
+.mkt-help {
+  margin-top: 6px !important;
+}
+.mkt-help[data-invalid] {
+  color: var(--danger) !important;
+}
+.mkt-in[data-invalid] {
+  box-shadow: inset 0 0 0 1px var(--danger);
+}
+.mkt-in > span[aria-hidden] {
+  flex: none;
+  color: var(--text-tertiary);
+}
+.mkt-label-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+}
+.mkt-label-row > button {
+  font-weight: 400;
+}
+.mkt-foot-pick {
+  margin-left: -10px;
+}
+.mkt-opt:disabled {
+  cursor: default;
+  opacity: 0.5;
+}
+.mkt-over .mkt-line code {
+  font-family: var(--font-mono);
+  font-size: calc(12px * var(--ui-scale));
+}
+.mkt-failure {
+  display: grid;
+  gap: 10px;
+}
+
+/* The draft's bar stands where an item's way back does, and its controls make it higher. */
+.mkt-page:has(> .mkt-draftbar) {
+  padding-top: 4px;
+}

@@ -948,6 +948,7 @@ export function webApi(link: HostLink, settings: WebSettings, context: WebHostCo
       chooseAgentFolder: () => askPath('agentFolder', null),
       chooseMcpbFile: () => Promise.resolve(null),
       chooseExtensionFile: () => Promise.resolve(null),
+      droppedPath: () => null,
       choosePublishZip: () => Promise.resolve(null),
       choosePath: (kind, current = null) => askPath(kind, current),
       chooseMigrationFolder: (defaultPath = null) => askPath('folder', defaultPath ?? null),

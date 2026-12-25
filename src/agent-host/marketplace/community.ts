@@ -41,6 +41,12 @@ import {
   type PublishableKind,
   type VersionFile,
 } from '@shared/market-publish'
+import type {
+  MarketAuthor,
+  MarketCountKind,
+  MarketPeopleAnswer,
+  MarketPeopleCall,
+} from '@shared/market-people'
 import type { CatalogServer } from '@shared/marketplace'
 import {
   WORKFLOW_FILE_BYTES,
@@ -275,6 +281,8 @@ function itemOf(listing: MarketListing): CommunityItem {
     version: listing.version,
     installs: listing.visibility === 'private' ? null : listing.installs,
     updatedAt: listing.updatedAt,
+    ...(listing.publisher ? { publisher: listing.publisher } : {}),
+    ...(listing.tips ? { tips: listing.tips } : {}),
     ...(listing.kind === 'workflow' ? flowOf(listing) : {}),
     ...(listing.kind === 'agent-plugin' && listing.adds ? { adds: listing.adds } : {}),
     ...(listing.kind === 'agent-plugin' && listing.native ? { native: listing.native } : {}),
@@ -545,6 +553,7 @@ export class MarketCommunityService {
       next: page.status === 'fulfilled' ? page.value.next : null,
       ...(total !== null ? { total } : {}),
       yours,
+      ...(page.status === 'fulfilled' && page.value.authors ? { authors: page.value.authors } : {}),
       error: reason ? (reason as Error).message : null,
     }
     if (!reason) {
@@ -1124,6 +1133,44 @@ export class MarketCommunityService {
         `Could not count an ${reason} of ${id} ${version}: ${(error as Error).message}`,
       )
     }
+  }
+
+  /**
+   * Publishers, feedback, counts and tips. A failure is an answer: a client leaves out a part the
+   * service has not, and says why another could not be read.
+   */
+  async people(call: MarketPeopleCall): Promise<MarketPeopleAnswer> {
+    if (!this.isCatalogEnabled()) {
+      return {
+        error: { code: 'catalog_off', status: null, message: t('marketCommunity.signedOut') },
+      }
+    }
+    try {
+      const result = await this.deps.call({ kind: 'people', call })
+      if (call.do !== 'author') return { result } as MarketPeopleAnswer
+      const { author, listings } = result as { author: MarketAuthor; listings: MarketListing[] }
+      const shown = listings.filter(
+        (listing) => listing.visibility === 'public' && listing.kind !== 'plugin',
+      )
+      return {
+        result: {
+          author,
+          listings: await this.withIcons(
+            shown.map((listing) => [itemOf(listing), listing.icon, listing.theme?.image] as const),
+          ),
+        },
+      }
+    } catch (error) {
+      if (error instanceof MarketCallError) return { error: error.failure }
+      return { error: { code: 'failed', status: null, message: (error as Error).message } }
+    }
+  }
+
+  /** Counts a connected server of the Registry or a skill of GitHub, once a day per account. */
+  async countNamed(kind: MarketCountKind, name: string, how: 'connect' | 'install'): Promise<void> {
+    if (!this.isCatalogEnabled() || !this.deps.account()) return
+    // A service without counts answers 404, which is nothing to tell anyone.
+    await this.people({ do: 'count', kind, name, how })
   }
 
   /** Sends a report of a listing, or of a plugin that has none, as the signed-in account. */

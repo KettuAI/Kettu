@@ -39,31 +39,20 @@ import {
   SmartPhone01Icon,
   SparklesIcon,
   TestTube01Icon,
-  WorkflowSquare03Icon,
   Wrench01Icon,
   Xls01Icon,
 } from '@hugeicons/core-free-icons'
 import type { IconSvgElement } from '@hugeicons/react'
 import type { McpSpec, PluginHarness } from '@shared/marketplace'
-import {
-  formatCatalogPublisher,
-  inferSkillScenario,
-  type SkillScenario,
-} from '@shared/marketplace-discover'
+import { inferSkillScenario, type SkillScenario } from '@shared/marketplace-discover'
 import type { WireWorkflowEntry } from '@shared/workflow'
 import { kettuId, type CommunityItem } from '@shared/market-community'
 import klingUrl from '@lobehub/icons-static-svg/icons/kling-color.svg'
-import { organizationAuthor, publisherAuthor, type TileAuthor } from './author-tile-model'
 import { brandMark, type Mark } from './brand-marks'
 import { pluginName } from './model'
 
-/**
- * What a tile stands for. `name` is a skill's or a server's name as its source gives it. `author`
- * stands in, by its avatar, for a listing that has no icon of its own.
- */
-export type TileSubject = TileSubjectOf & { author?: TileAuthor | null }
-
-type TileSubjectOf =
+/** What a tile stands for. `name` is a skill's or a server's name as its source gives it. */
+export type TileSubject =
   | {
       kind: 'mcp'
       id: string
@@ -105,7 +94,6 @@ export const serverSubject = (server: {
   brand: string | null
   spec?: McpSpec
   official?: boolean
-  publisher?: string | null
 }): TileSubject => ({
   kind: 'mcp',
   id: server.id,
@@ -113,9 +101,6 @@ export const serverSubject = (server: {
   brand: server.brand,
   site: server.spec?.type === 'http' ? server.spec.url : null,
   ...(server.official !== undefined ? { official: server.official } : {}),
-  ...(server.official !== false && server.publisher
-    ? { author: organizationAuthor(formatCatalogPublisher(server.publisher)) }
-    : {}),
 })
 
 export const pluginSubject = (plugin: {
@@ -172,22 +157,11 @@ export function communitySubject(
     description?: string
     category?: string | null
     tags?: readonly string[]
-    handle?: string
   },
 ): TileSubject {
   // A card has a picture of what it draws, not of who made it.
   if (item.kind === 'card') return cardSubject(item.slug)
   const official = item.official === true
-  return {
-    ...communitySubjectOf(item, official),
-    author: publisherAuthor(item.handle, { official }),
-  }
-}
-
-function communitySubjectOf(
-  item: Parameters<typeof communitySubject>[0],
-  official: boolean,
-): TileSubject {
   if (item.kind === 'skill') {
     return skillSubject(
       item.slug,
@@ -316,8 +290,6 @@ type Art =
       icon: IconSvgElement
       color: string
       neutral?: boolean
-      /** The kind's default glyph, drawn only when the item has no icon of its own. */
-      fallback?: boolean
     }
 
 const SKILL_SCENARIO_GLYPHS: Record<SkillScenario, { icon: IconSvgElement; color: string }> = {
@@ -438,80 +410,12 @@ function inferBrandFromSite(site: string | null | undefined): Mark | null {
   return null
 }
 
-export type FeaturedCoverArt =
-  | { color: string; type: 'mark'; mark: Mark }
-  | { color: string; type: 'glyph'; icon: IconSvgElement }
-
-const DARK_MONOCHROME_TILES = new Set([
-  'var(--brand-github)',
-  'var(--brand-vercel)',
-  'var(--brand-supabase-tile)',
-  'var(--brand-clickhouse-tile)',
-])
-
-function markCoverColor(mark: Mark): string {
-  if (mark.tile && !DARK_MONOCHROME_TILES.has(mark.tile)) return mark.tile
-  if (mark.ink && mark.ink !== 'currentColor' && mark.ink !== 'var(--brand-tile-ink)') {
-    return mark.ink
-  }
-  const pathFill = mark.paths.find((p) => p.fill && p.fill !== 'var(--brand-chrome-ring)')?.fill
-  if (pathFill) return pathFill
-  return 'var(--fill-ink)'
-}
-
-/** Accent color and faint background watermark glyph for a Discover Featured card cover. */
-export function featuredCoverArt(subject: TileSubject): FeaturedCoverArt {
-  const art = tileArt(subject)
-  if (art.type === 'mark') {
-    return { color: markCoverColor(art.mark), type: 'mark', mark: art.mark }
-  }
-  if (art.type === 'glyph') {
-    const icon = subject.kind === 'workflow' ? WorkflowSquare03Icon : art.icon
-    const color = art.neutral ? 'var(--tile-slate)' : art.color
-    return { color, type: 'glyph', icon }
-  }
-  if (subject.kind === 'kettu-plugin') {
-    if (subject.marks) {
-      const mark = brandMark(subject.name) ?? inferBrandToken(subject.name)
-      if (mark) return { color: markCoverColor(mark), type: 'mark', mark }
-    }
-    const lower = subject.name.toLowerCase()
-    if (/telegram|feishu|lark|discord|slack|wechat|wecom|qq|channel|bot/.test(lower)) {
-      return { color: 'var(--tile-sky)', type: 'glyph', icon: Message01Icon }
-    }
-    if (/pulse|usage|island|monitor|metric/.test(lower)) {
-      return { color: 'var(--tile-cyan)', type: 'glyph', icon: Analytics01Icon }
-    }
-  }
-  const fallbackName =
-    subject.kind === 'kettu-plugin'
-      ? subject.name
-      : subject.kind === 'mcp'
-        ? subject.id
-        : subject.kind === 'theme' || subject.kind === 'card'
-          ? subject.name
-          : 'item'
-  const fallbackIcon =
-    subject.kind === 'kettu-plugin' || subject.kind === 'plugin'
-      ? PuzzleIcon
-      : subject.kind === 'mcp'
-        ? PlugSocketIcon
-        : subject.kind === 'workflow'
-          ? WorkflowSquare03Icon
-          : subject.kind === 'theme'
-            ? PaintBoardIcon
-            : subject.kind === 'card'
-              ? ChartColumnIcon
-              : SparklesIcon
-  return { color: nameColor(fallbackName), type: 'glyph', icon: fallbackIcon }
-}
-
 export function tileArt(subject: TileSubject): Art {
   if (subject.kind === 'kettu-plugin') {
     if (subject.icon) return { type: 'image', src: subject.icon }
     const mark = subject.marks ? brandMark(subject.name) : null
     if (mark) return { type: 'mark', mark }
-    return { type: 'glyph', icon: PuzzleIcon, color: nameColor(subject.name), fallback: true }
+    return { type: 'glyph', icon: PuzzleIcon, color: nameColor(subject.name) }
   }
   if (subject.kind === 'mcp') {
     if (subject.official === false) {
@@ -520,7 +424,6 @@ export function tileArt(subject: TileSubject): Art {
         icon: PlugSocketIcon,
         color: 'var(--tile-slate)',
         neutral: true,
-        fallback: true,
       }
     }
     const mark =
@@ -538,22 +441,21 @@ export function tileArt(subject: TileSubject): Art {
     const glyph = SERVERS[subject.id]
     return glyph
       ? { type: 'glyph', icon: glyph.icon, color: glyph.color ?? 'var(--tile-slate)' }
-      : { type: 'glyph', icon: PlugSocketIcon, color: 'var(--tile-slate)', fallback: true }
+      : { type: 'glyph', icon: PlugSocketIcon, color: 'var(--tile-slate)' }
   }
   if (subject.kind === 'workflow') {
     return {
       type: 'glyph',
       icon: Flowchart01Icon,
       color: WORKFLOW_COLOR[subject.source],
-      fallback: true,
     }
   }
   if (subject.kind === 'theme') {
-    return { type: 'glyph', icon: PaintBoardIcon, color: nameColor(subject.name), fallback: true }
+    return { type: 'glyph', icon: PaintBoardIcon, color: nameColor(subject.name) }
   }
   if (subject.kind === 'card') {
     const icon = CARD_GLYPHS.find(([word]) => word.test(subject.name))?.[1] ?? ChartColumnIcon
-    return { type: 'glyph', icon, color: nameColor(subject.name), fallback: true }
+    return { type: 'glyph', icon, color: nameColor(subject.name) }
   }
   if (subject.kind === 'skill') {
     const glyph = SKILLS[subject.name]
@@ -561,7 +463,7 @@ export function tileArt(subject: TileSubject): Art {
       return { type: 'glyph', icon: glyph.icon, color: glyph.color ?? 'var(--tile-violet)' }
     const fallback =
       SKILL_SCENARIO_GLYPHS[subject.scenario ?? inferSkillScenario({ name: subject.name })]
-    return { type: 'glyph', icon: fallback.icon, color: fallback.color, fallback: true }
+    return { type: 'glyph', icon: fallback.icon, color: fallback.color }
   }
   const name = pluginName(subject.id)
   const marks = subject.marks !== false
@@ -572,6 +474,5 @@ export function tileArt(subject: TileSubject): Art {
     type: 'glyph',
     icon: glyph?.icon ?? categoryGlyph(subject.category),
     color: glyph?.color ?? HARNESS_COLOR[subject.harness],
-    fallback: !glyph,
   }
 }

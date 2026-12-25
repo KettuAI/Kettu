@@ -31,6 +31,7 @@ import {
 } from '@shared/marketplace'
 import { rememberCatalogServer } from '@shared/marketplace-discover'
 import type { CommunityInstalled, CommunityItem, CommunityListing } from '@shared/market-community'
+import type { MarketAuthor } from '@shared/market-people'
 import type {
   MarketDirectorySort,
   MarketRuntimeTier,
@@ -69,6 +70,8 @@ export interface CommunityPages {
   items: CommunityItem[]
   /** The account's own Only me listings, from the first page. */
   yours: CommunityItem[]
+  /** Publishers a search found by their names. */
+  authors?: MarketAuthor[]
   /** The cursor of the next page; null on the last. */
   next: string | null
   /** Total public listings matching this scope; null when not provided by the host/service. */
@@ -857,6 +860,7 @@ export function createMarketplaceStore(
           signedIn: page.signedIn,
           items: page.items,
           yours: page.yours,
+          ...(page.authors ? { authors: page.authors } : {}),
           next: page.next,
           total,
           loading: false,

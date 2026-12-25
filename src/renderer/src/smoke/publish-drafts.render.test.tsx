@@ -154,8 +154,9 @@ async function click(role: string, name: string | RegExp): Promise<void> {
 }
 
 async function pickLanguage(name: RegExp): Promise<void> {
-  await click('button', 'Language')
-  await click('option', name)
+  // The picker is named by the language the page shows.
+  await click('button', /^(English|简体中文)$/)
+  await click('menuitemradio', name)
 }
 
 async function typeReadme(value: string): Promise<void> {
@@ -207,7 +208,7 @@ describe('a README draft an agent wrote', () => {
     listing.about = ''
     try {
       await openPage()
-      await click('button', 'Let an agent write it')
+      await click('button', 'Let an agent write the description')
       expect(sent('market.writeListing')).toMatchObject([{ task: 'readme', language: 'en' }])
 
       await pickLanguage(/简体中文/)
@@ -245,8 +246,9 @@ describe('the draft of a listing whose edits save at once', () => {
     await openPage()
     await typeReadme('A better README')
     await click('button', 'Confirm')
+    await click('button', 'Publish 1.1.0')
     await act(async () => {
-      fireEvent.change(screen.getByRole('textbox', { name: 'What changed in this version' }), {
+      fireEvent.change(screen.getByRole('textbox', { name: 'What changed' }), {
         target: { value: 'Faster' },
       })
     })
@@ -366,7 +368,7 @@ describe('the README of a first publish', () => {
     await openPage(undefined, { ...first, about: '' })
     await settle()
     await pickLanguage(/简体中文/)
-    await click('button', 'Let an agent write it')
+    await click('button', 'Let an agent write the description')
     expect(sent('market.writeListing').at(-1)).toMatchObject({ task: 'readme', language: 'en' })
   })
 })

@@ -34,8 +34,9 @@ it('shows PowerShell and Command Prompt copy buttons when all arguments are repr
       cli={{ command: 'C:\\Program Files\\Kettu\\kettu.exe', args: ['agents'] }}
     />,
   )
-  expect(screen.getByRole('button', { name: 'Copy for PowerShell' })).toBeTruthy()
-  expect(screen.getByRole('button', { name: 'Copy for Command Prompt' })).toBeTruthy()
+  fireEvent.click(screen.getByRole('button', { name: 'More commands' }))
+  expect(screen.getAllByRole('button', { name: 'Copy for PowerShell' })).toHaveLength(3)
+  expect(screen.getAllByRole('button', { name: 'Copy for Command Prompt' })).toHaveLength(3)
 })
 
 it('omits Command Prompt copy and explains why when an argument has quotes or control characters', () => {
@@ -44,13 +45,10 @@ it('omits Command Prompt copy and explains why when an argument has quotes or co
   })
   render(<CommandLineAccess cli={{ command: 'C:\\Kettu\\kettu.exe', args: ['agents'] }} />)
 
-  expect(screen.getByRole('button', { name: 'Copy for PowerShell' })).toBeTruthy()
-  expect(screen.queryByRole('button', { name: 'Copy for Command Prompt' })).toBeNull()
-  expect(document.body.textContent).toContain('Command Prompt is unavailable')
-
   fireEvent.click(screen.getByRole('button', { name: 'More commands' }))
   const dialog = screen.getByRole('dialog')
   expect(dialog.textContent).toContain('Command Prompt is unavailable')
+  expect(screen.getAllByRole('button', { name: 'Copy for PowerShell' })).toHaveLength(3)
   // Only the two unaffected examples (list, help) should offer a Command Prompt copy button.
   expect(screen.getAllByRole('button', { name: 'Copy for Command Prompt' })).toHaveLength(2)
 })
