@@ -217,6 +217,20 @@ export class SkillTerminalService {
     })
   }
 
+  /** Kettu's links to the skills of these names in every folder that is synced, by their paths. */
+  async linked(names: readonly string[]): Promise<string[]> {
+    const wanted = new Set(names)
+    const { agents } = await this.ledger()
+    const links = Object.values(agents).flatMap((entry) =>
+      entry.on
+        ? Object.keys(entry.links)
+            .filter((name) => wanted.has(name))
+            .map((name) => path.join(entry.dir, name))
+        : [],
+    )
+    return [...new Set(links)]
+  }
+
   /** 判断某个扫描到的外部目录路径是否是 Kettu 创建的受管软链（避免被 Found elsewhere 重复发现）。 */
   async isManagedPath(folderPath: string): Promise<boolean> {
     return isOwnedSymlink(folderPath, undefined, this.deps.storeRoot)

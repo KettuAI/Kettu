@@ -341,6 +341,10 @@ export interface SessionMcp {
   memoryTools?(sessionId: string): MemoryToolAccess | null
 }
 
+/** What decides the skills and servers of a session; one still being made has no folder here. */
+export type CommandSession = Pick<SessionRecord, 'bot' | 'startedBy' | 'parentId'> &
+  Partial<Pick<SessionRecord, 'projectPath' | 'projectOwner'>>
+
 /** Kettu's own slash commands, as sessions use them. */
 export interface SessionCommands {
   /**
@@ -349,11 +353,7 @@ export interface SessionCommands {
    */
   expand(text: string, agentOwn: ReadonlySet<string>): Promise<CommandExpansion | null>
   /** What of `needs` the session `of` is not handed anyway, which it must be given. */
-  extra(
-    agentId: AgentId,
-    needs: CommandNeeds,
-    of?: Pick<SessionRecord, 'bot' | 'startedBy' | 'parentId'> | null,
-  ): CommandNeeds
+  extra(agentId: AgentId, needs: CommandNeeds, of?: CommandSession | null): CommandNeeds
 }
 
 /** Kettu's own events as plugins hear of them, and the hooks that may act. */
@@ -656,7 +656,7 @@ export interface SessionManagerDeps {
   skills?: (
     record: SessionRecord,
     kettu: boolean,
-  ) => Promise<Pick<SessionOptions, 'skillRoots' | 'localPlugins'>>
+  ) => Promise<Pick<SessionOptions, 'skillRoots' | 'localPlugins' | 'skillsOff'>>
   /**
    * Skills delivered through Kettu's `read_skill` MCP tool for agents that do not load skill
    * folders themselves; null for folder-based agents.

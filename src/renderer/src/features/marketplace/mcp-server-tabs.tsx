@@ -17,7 +17,6 @@ import type {
   McpCallRecord,
   McpCallResult,
   McpInstanceInfo,
-  McpProjects,
   McpServerInsight,
   McpServerLog,
   McpToolInfo,
@@ -33,7 +32,6 @@ import { Icon } from '@renderer/components/affect/app-shell'
 import { Button } from '@renderer/components/affect/button'
 import { SegmentedControl } from '@renderer/components/affect/segmented-control'
 import { AgentMark } from '@renderer/components/agents/agent-mark'
-import { Checkbox } from '@renderer/components/ui/checkbox'
 import {
   Select,
   SelectContent,
@@ -48,9 +46,7 @@ import { SettingSwitch } from '@renderer/features/settings/controls'
 import { useTokenUnit } from '@renderer/hooks/use-token-unit'
 import { bytes, clockTime, exactCount, mediumAgo, monthDayTime, tokens } from '@renderer/lib/format'
 import { errorMessage } from '@renderer/lib/host'
-import { hostOfPath, hostPath } from '@renderer/lib/host-paths'
 import { useHostScope } from '@renderer/stores/host-scope'
-import { useProjectsStore } from '@renderer/stores/projects'
 import { useSessionsStore } from '@renderer/stores/sessions'
 import { openSession } from '@renderer/stores/view'
 import { changeServer, goesTo, setServerAgents } from './actions'
@@ -58,6 +54,7 @@ import { McpToolChangesBanner, McpToolChangesDialog } from './mcp-tool-changes'
 import { startVisiblePoll, useAgentName, useMcpToolChanges } from './hooks'
 import { McpSignIn } from './mcp-sign-in'
 import { homeShort } from './model'
+import { McpProjectsChoice } from './projects-choice'
 
 const REFRESH_MS = 5_000
 
@@ -206,70 +203,6 @@ export function McpWhoGets({
         })}
       </ul>
     </section>
-  )
-}
-
-type ProjectsMode = 'all' | McpProjects['mode']
-
-export function McpProjectsChoice({ server }: { server: MarketServer }) {
-  const { t } = useTranslation('marketplace')
-  const scope = useHostScope()
-  const all = useProjectsStore((s) => s.projects)
-  const projects = useMemo(
-    () => all.filter((project) => hostOfPath(project.path) === scope.hostId),
-    [all, scope.hostId],
-  )
-  const mode: ProjectsMode = server.projects?.mode ?? 'all'
-  const paths = server.projects?.paths ?? []
-  const save = (next: McpProjects | null) =>
-    void changeServer(scope, server.id, (current) => {
-      const rest = { ...current }
-      delete rest.projects
-      return next ? { ...rest, projects: next } : rest
-    })
-  return (
-    <div className="k-mcp-projects">
-      <SegmentedControl<ProjectsMode>
-        size="sm"
-        variant="tray"
-        aria-label={t('mcp.page.projects')}
-        value={mode}
-        onChange={(next) => save(next === 'all' ? null : { mode: next, paths })}
-        options={[
-          { value: 'all', label: t('mcp.page.projectsAll') },
-          { value: 'only', label: t('mcp.page.projectsOnly') },
-          { value: 'except', label: t('mcp.page.projectsExcept') },
-        ]}
-      />
-      {mode !== 'all' && (
-        <ul className="k-mcp-project-list">
-          {projects.length === 0 && <li className="k-mcp-muted">{t('mcp.page.noProjects')}</li>}
-          {projects.map((project) => {
-            const path = hostPath(project.path)
-            return (
-              <li key={project.path}>
-                <label>
-                  <Checkbox
-                    checked={paths.includes(path)}
-                    onCheckedChange={(checked) =>
-                      save({
-                        mode,
-                        paths:
-                          checked === true
-                            ? [...paths, path]
-                            : paths.filter((item) => item !== path),
-                      })
-                    }
-                  />
-                  <span>{project.name}</span>
-                  <code className="k-mkt-mono">{homeShort(path)}</code>
-                </label>
-              </li>
-            )
-          })}
-        </ul>
-      )}
-    </div>
   )
 }
 

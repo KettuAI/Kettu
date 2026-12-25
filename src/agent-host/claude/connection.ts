@@ -117,7 +117,7 @@ import {
   QUESTIONS_SKIPPED,
   REJECTED,
 } from './permissions'
-import { ownItemsOff } from './own-items'
+import { linkedSkillsOff, ownItemsOff } from './own-items'
 import { mcpPreToolUseMatcher, writeOptionHook } from './pre-tool-use'
 import { leaveNote, noteHook } from './quiet-notes'
 import { clearTurnTimers, resumedBeforeSteer, resumeTurnActivity } from './round-resume'
@@ -1790,6 +1790,8 @@ export class ClaudeConnection implements AgentConnection {
       const read = (from: SettingSource[]) => this.settings(cwd, from)
       const skillNames = readSkillNamesFromDir
       Object.assign(flags, await ownItemsOff({ cwd, home, configDir, read, skillNames }))
+    } else if (!bare && options.skillsOff && options.skillsOff.length > 0) {
+      Object.assign(flags, await linkedSkillsOff(cwd, options.skillsOff, readSkillNamesFromDir))
     }
     const baseSettingsEnv =
       typeof settings.values.env === 'object' &&
