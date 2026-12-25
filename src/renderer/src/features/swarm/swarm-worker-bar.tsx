@@ -35,6 +35,7 @@ import { ContextButton } from '@renderer/features/session/composer/usage'
 import { AgentWorktreeLine } from '@renderer/features/session/worktree/worktree-tag'
 import { Glyph } from '@renderer/features/shell/glyph'
 import { openBotSwarm } from '@renderer/stores/bot-panel'
+import { cn } from '@renderer/lib/utils'
 import { hostOfSession, useSessionsStore } from '@renderer/stores/sessions'
 import { toggleSidePane, useViewStore } from '@renderer/stores/view'
 import { SwarmMemberAvatar } from './swarm-avatar'
@@ -262,7 +263,7 @@ export function SwarmWorkerKilledBar({
               <span className="ui-as-tray-link" data-static="" title={model.label}>
                 <AgentMark agent={summary.agentId} size={13} hostId={hostId} />
                 <ModelWords
-                  className="kettu-tray-link__text"
+                  className={cn('kettu-tray-link__text', model.origin && 'text-secondary')}
                   origin={model.origin}
                   name={[model.name, model.effort].filter(Boolean).join(' · ')}
                 />
