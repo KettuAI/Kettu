@@ -168,19 +168,22 @@ export function swarmMemberInitial(name: string): string {
   return (char ?? '?').toUpperCase()
 }
 
-export interface ResolvedSwarmModelLabel {
-  name: string
-  detail: string | null
+/** The model and effort a Swarm worker's raw id stands for in its Coordinator's menus. */
+export interface SwarmModelRead {
+  id: string
+  choice: NonNullable<ConfigOption['choices']>[number] | null
+  /** The effort the id ends with, when it does. */
+  effort: string | null
 }
 
 /**
- * Resolves a Swarm worker's raw model id (e.g. `gemini-4-neon-xhigh`) against the parent
- * Coordinator's model & thought-level config choices into a friendly trigger label.
+ * Reads a Swarm worker's raw model id (e.g. `gemini-4-neon-xhigh`) against the parent
+ * Coordinator's model & thought-level config choices.
  */
-export function resolveSwarmModelLabel(
+export function readSwarmModel(
   config: readonly ConfigOption[] | undefined,
   rawModelId: string | null | undefined,
-): ResolvedSwarmModelLabel | null {
+): SwarmModelRead | null {
   const id = rawModelId?.trim()
   if (!id) return null
   const modelChoices = config?.find((o) => o.category === 'model')?.choices ?? []
@@ -195,20 +198,19 @@ export function resolveSwarmModelLabel(
         (choice.modelId && choice.modelId.toLowerCase() === lower) ||
         (choice.modelId && canonicalClaudeModel(choice.modelId) === canonical),
     )
-    if (!matched) return null
-    return shownChoice(modelChoices, matched.value)?.name ?? matched.name
+    return matched ? (shownChoice(modelChoices, matched.value) ?? matched) : null
   }
 
   const exact = findModel(id)
-  if (exact) return { name: exact, detail: null }
+  if (exact) return { id, choice: exact, effort: null }
 
   const lowerId = id.toLowerCase()
   for (const effort of effortChoices) {
     const suffix = `-${effort.value.toLowerCase()}`
     if (!lowerId.endsWith(suffix) || id.length <= suffix.length) continue
-    const baseName = findModel(id.slice(0, -suffix.length))
-    if (baseName) return { name: baseName, detail: effort.name }
+    const choice = findModel(id.slice(0, -suffix.length))
+    if (choice) return { id, choice, effort: effort.name }
   }
 
-  return { name: id, detail: null }
+  return { id, choice: null, effort: null }
 }

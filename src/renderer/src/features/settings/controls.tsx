@@ -30,6 +30,7 @@ import { ThemedLabelButton } from '@renderer/components/ui/themed-button'
 import { SheetInput } from '@renderer/components/ui/themed-field'
 import { Tooltip, TooltipContent, TooltipTrigger } from '@renderer/components/ui/tooltip'
 import { useUiPart } from '@renderer/components/ui/ui-part'
+import { OriginWords } from '@renderer/features/agents/model-words'
 import { copyOrTell } from '@renderer/lib/clipboard'
 import { errorMessage, reloadAppWindow } from '@renderer/lib/host'
 import { usePersistentStyles, type PersistentStyleSheet } from '@renderer/lib/persistent-styles'
@@ -572,11 +573,7 @@ export function SelectFace({
     <>
       <SecurityStyles />
       {mark && <span className="k-select__lead">{mark}</span>}
-      {lead && (
-        <span className="kmp-prov" title={title}>
-          {lead}
-        </span>
-      )}
+      {lead && <OriginWords origin={lead} title={title} />}
       <span
         title={title}
         className={cn(

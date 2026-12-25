@@ -124,7 +124,8 @@ import { setPaneSelection, useArtifactsStore } from '@renderer/stores/artifacts'
 import { useSettingsStore } from '@renderer/stores/settings'
 import { showSending, suppressSuggestion, useThreadsStore } from '@renderer/stores/threads'
 import { artifactShown, isBotBoardPanel, openBotManage, useViewStore } from '@renderer/stores/view'
-import { isSwarmBoardCommand, resolveSwarmModelLabel } from '@renderer/features/swarm/swarm-model'
+import { isSwarmBoardCommand } from '@renderer/features/swarm/swarm-model'
+import { useSwarmModel, type SwarmModelLabel } from '@renderer/features/swarm/use-swarm-model'
 import { SwarmWorkerModelControl } from '@renderer/features/swarm/swarm-worker-bar'
 import { useSwarmContext } from '@renderer/features/swarm/use-swarm'
 import { Glyph } from '@renderer/features/shell/glyph'
@@ -240,7 +241,6 @@ import { botByHandle, useBotsStore } from '@renderer/stores/bots'
 import { useAgentNewestLimits, useComposerProviderLimits } from './use-agent-plan-limits'
 import { useStableCallback } from './use-stable-callback'
 import type { InputHistoryPosition } from './use-input-history'
-import { useLevelName } from './level-name'
 
 const CrossHostDelegateDialog = lazySoon(() =>
   import('./cross-host-delegate-dialog').then((module) => ({
@@ -431,7 +431,7 @@ const SwarmWorkerModelSlot = memo(function SwarmWorkerModelSlot({
   sessionId: string
   swarmWorker: SwarmMemberInfo
   hostId: string | null
-  model: ReturnType<typeof resolveSwarmModelLabel>
+  model: SwarmModelLabel | null
 }) {
   const session = useSessionView(sessionId)
   if (!session) return null
@@ -990,22 +990,11 @@ function ComposerInner({
   const sessionId = session.id
   const isBotMain = session.origin === 'bot_main'
   const isSwarmWorker = Boolean(swarmWorker)
-  const coordinatorConfig = useThreadsStore((s) =>
-    swarmWorker ? s.replicas[swarmWorker.coordinatorSessionId]?.state?.session.config : undefined,
+  const workerModel = useSwarmModel(
+    swarmWorker?.coordinatorSessionId,
+    swarmWorker && (swarmWorker.model ?? session.subagentModel),
   )
-  const workerModel = useMemo(
-    () =>
-      swarmWorker
-        ? resolveSwarmModelLabel(coordinatorConfig, swarmWorker.model ?? session.subagentModel)
-        : null,
-    [swarmWorker, coordinatorConfig, session.subagentModel],
-  )
-  const levelName = useLevelName()
-  const workerModelLabel = workerModel
-    ? workerModel.detail
-      ? `${workerModel.name} · ${levelName(workerModel.detail)}`
-      : workerModel.name
-    : null
+  const workerModelLabel = workerModel?.label ?? null
   const agentWorktree = useSessionsStore((s) =>
     isSwarmWorker ? (s.byId[sessionId]?.agentWorktree ?? null) : null,
   )

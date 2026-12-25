@@ -1,6 +1,20 @@
 import { cn } from '@renderer/lib/utils'
 
-/** A model in one line: where it comes from, muted and cut first, then its name. */
+/**
+ * Where a model comes from, muted before its name and cut before the name is. Its last part, the
+ * upstream or the address that tells sources of one name apart, is cut after the source.
+ */
+export function OriginWords({ origin, title }: { origin: string; title?: string | undefined }) {
+  const at = origin.lastIndexOf(' · ')
+  return (
+    <span className="kmp-prov" title={title}>
+      {at > 0 && <span className="kmp-prov__source">{origin.slice(0, at + 2)}</span>}{' '}
+      <span className="kmp-prov__last">{at > 0 ? origin.slice(at + 3) : origin}</span>
+    </span>
+  )
+}
+
+/** A model in one line: where it comes from, then its name. */
 export function ModelWords({
   origin,
   name,
@@ -15,7 +29,7 @@ export function ModelWords({
       className={cn('flex min-w-0', className)}
       title={origin ? `${origin} · ${name}` : undefined}
     >
-      {origin && <span className="kmp-prov">{origin}</span>}
+      {origin && <OriginWords origin={origin} />}
       <span className="min-w-0 truncate">{name}</span>
     </span>
   )
