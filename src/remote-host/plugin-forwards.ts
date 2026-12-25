@@ -547,6 +547,14 @@ export class PluginForwardsManager {
     return out
   }
 
+  /** Returns whether any open tunnel currently targets `hostId`. */
+  hasActiveForHost(hostId: string): boolean {
+    for (const tunnel of this.tunnels.values()) {
+      if (!tunnel.closed && tunnel.hostId === hostId) return true
+    }
+    return false
+  }
+
   /** Returns client-facing tunnel records (including `remoteHost` & `via`) for built-in UI. */
   listClientTunnels(pluginId: string, hostId?: string): ClientForwardTunnel[] {
     const out: ClientForwardTunnel[] = []

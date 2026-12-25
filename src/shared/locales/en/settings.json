@@ -3660,9 +3660,15 @@
           "manual": "Manual",
           "hint": {
             "on_launch": "Automatically connects over SSH when Kettu starts and retries if the connection drops.",
-            "on_demand": "Stays in standby at launch without waking the remote host; connects when you switch to it or click Connect, and returns to standby if disconnected.",
-            "manual": "Never connects or retries automatically; stays in standby until you explicitly click Connect."
+            "on_demand": "Stays in standby at launch without waking the remote host; connects automatically when you interact with it or dispatch work, and returns to standby when idle.",
+            "manual": "Never connects automatically; stays in standby until you explicitly click Connect, and only reconnects mid-task if a turn is running."
           }
+        },
+        "idleTimeout": {
+          "name": "Idle auto-disconnect",
+          "description": "Closes the SSH tunnel and returns to standby after this long with no active agent turns, running terminal commands, or port forwards.",
+          "off": "Off",
+          "minutes": "{{count}} min"
         },
         "change": "Change…",
         "targetPort": "{{target}} · port {{port}}",
@@ -3689,6 +3695,7 @@
           "reconnect": "Could not reach {{name}}.",
           "disconnect": "Could not disconnect {{name}}.",
           "startup": "Could not save connection mode for {{name}}.",
+          "idleTimeout": "Could not save idle auto-disconnect for {{name}}.",
           "uninstall": "Could not uninstall Kettu from {{name}}."
         }
       },

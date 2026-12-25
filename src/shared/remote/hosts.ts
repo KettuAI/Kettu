@@ -124,12 +124,37 @@ export interface SshAddress {
   identityFile?: string
 }
 
+/** Minimum and maximum configurable SSH idle auto-disconnect timeout in minutes (`0` = off). */
+export const SSH_IDLE_TIMEOUT_MIN = 0
+export const SSH_IDLE_TIMEOUT_MAX = 1440
+
+/** Default SSH idle auto-disconnect timeout (minutes) when `startup` is `'on_demand'`. */
+export const DEFAULT_SSH_ON_DEMAND_IDLE_MINUTES = 10
+
+/** Preset idle auto-disconnect choices (minutes; `0` disables auto-disconnect). */
+export const SSH_IDLE_TIMEOUT_PRESETS = [0, 5, 10, 15, 30, 60] as const
+
+/** Whether `value` is a valid SSH idle timeout in minutes (`0` for off, or `1..1440`). */
+export function isSshIdleTimeoutMinutes(value: unknown): value is number {
+  return (
+    typeof value === 'number' &&
+    Number.isInteger(value) &&
+    value >= SSH_IDLE_TIMEOUT_MIN &&
+    value <= SSH_IDLE_TIMEOUT_MAX
+  )
+}
+
 /** How a host added over SSH is reached, and the port its daemon takes channels on there. */
 export interface SshRoute extends SshAddress {
   /** On that machine's loopback alone. */
   port: number
   /** When Kettu automatically connects this SSH host; omitted means `'on_launch'`. */
   startup?: HostStartupMode
+  /**
+   * Minutes of inactivity before closing `ssh -W` into standby (`0` = off).
+   * Ignored for `'on_launch'`; omitted defaults to `10` for `'on_demand'` and `0` for `'manual'`.
+   */
+  idleTimeoutMinutes?: number
 }
 
 /** Effective startup policy of an SSH host (defaults to `'on_launch'` when omitted). */
@@ -137,6 +162,42 @@ export function sshStartupMode(
   route: Pick<SshRoute, 'startup'> | null | undefined,
 ): HostStartupMode {
   return route?.startup ?? 'on_launch'
+}
+
+/**
+ * Effective idle auto-disconnect timeout in minutes (`0` means disabled).
+ * Always `0` for `'on_launch'`; defaults to `10` for `'on_demand'` and `0` for `'manual'` when omitted.
+ */
+export function sshIdleTimeoutMinutes(
+  route: Pick<SshRoute, 'startup' | 'idleTimeoutMinutes'> | null | undefined,
+): number {
+  if (!route) return 0
+  const mode = sshStartupMode(route)
+  if (mode === 'on_launch') return 0
+  if (route.idleTimeoutMinutes !== undefined) return route.idleTimeoutMinutes
+  return mode === 'on_demand' ? DEFAULT_SSH_ON_DEMAND_IDLE_MINUTES : 0
+}
+
+/**
+ * Whether a host is configured for `'on_demand'` startup and currently standing by (`idle`)
+ * so user interaction or targeted cross-host dispatch may transparently wake it.
+ * Manually disconnected (`disconnected: true`) and `'manual'` hosts return `false`.
+ */
+export function isHostOnDemandStandby(
+  host: Pick<HostStatus, 'ssh' | 'wsl' | 'connection'> | null | undefined,
+): boolean {
+  if (!host || host.connection.state !== 'offline' || host.connection.disconnected) return false
+  if (
+    host.ssh &&
+    sshStartupMode(host.ssh) === 'on_demand' &&
+    host.connection.sshPaused === 'idle'
+  ) {
+    return true
+  }
+  if (host.wsl?.startup === 'on_demand' && host.connection.wslPaused === 'idle') {
+    return true
+  }
+  return false
 }
 
 /** The most machines Add host lists from the user's SSH config. */
@@ -555,6 +616,8 @@ export type SshManageAction =
   | { kind: 'reconnect' }
   /** Changes when Kettu automatically connects this SSH host. */
   | { kind: 'startup'; startup: HostStartupMode }
+  /** Changes the idle auto-disconnect timeout in minutes (`0` disables auto-disconnect). */
+  | { kind: 'idle_timeout'; minutes: number }
 
 /** Why an action on a host added over SSH did not happen. */
 export type SshManageFailure =
@@ -612,10 +675,13 @@ export function parseSshManageResult(value: unknown): SshManageResult | null {
 /** An action as it crosses a process, its address checked, or null when it is not one. */
 export function parseSshManageAction(value: unknown): SshManageAction | null {
   if (typeof value !== 'object' || value === null) return null
-  const { kind, address, data, startup } = value as Record<string, unknown>
+  const { kind, address, data, startup, minutes } = value as Record<string, unknown>
   if (kind === 'update' || kind === 'reconnect') return { kind }
   if (kind === 'uninstall') return typeof data === 'boolean' ? { kind, data } : null
   if (kind === 'startup') return isHostStartupMode(startup) ? { kind, startup } : null
+  if (kind === 'idle_timeout') {
+    return isSshIdleTimeoutMinutes(minutes) ? { kind, minutes } : null
+  }
   if (kind !== 'address') return null
   const parsed = parseSshAddress(address)
   return parsed ? { kind, address: parsed } : null
@@ -1025,11 +1091,17 @@ function keptSshAddress(value: object): SshAddress | null {
 
 function parseSshRoute(value: unknown): SshRoute | null {
   if (typeof value !== 'object' || value === null) return null
-  const { target, port, startup } = value as Record<string, unknown>
+  const { target, port, startup, idleTimeoutMinutes } = value as Record<string, unknown>
   const address = keptSshAddress(value)
   if (address === null || address.target !== target || !isPort(port)) return null
   if (startup !== undefined && !isHostStartupMode(startup)) return null
-  return { ...address, port, ...(startup !== undefined ? { startup } : {}) }
+  if (idleTimeoutMinutes !== undefined && !isSshIdleTimeoutMinutes(idleTimeoutMinutes)) return null
+  return {
+    ...address,
+    port,
+    ...(startup !== undefined ? { startup } : {}),
+    ...(idleTimeoutMinutes !== undefined ? { idleTimeoutMinutes } : {}),
+  }
 }
 
 /** A WSL distribution name as selected or persisted: non-empty, no leading `-`, no control chars. */

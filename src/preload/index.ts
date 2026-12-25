@@ -357,6 +357,7 @@ const api: KettuApi = {
     changeSsh: (id, address) => invoke('hosts:change-ssh', id, address),
     reconnect: (id) => invoke('hosts:reconnect', id),
     setSshStartup: (id, startup) => invoke('hosts:set-ssh-startup', id, startup),
+    setSshIdleTimeout: (id, minutes) => invoke('hosts:set-ssh-idle-timeout', id, minutes),
     uninstall: (id, data) => invoke('hosts:uninstall', id, data),
     wslDistros: () => invoke('hosts:wsl-distros'),
     addWsl: (distro, startup) => invoke('hosts:add-wsl', distro, startup ?? 'on_launch'),

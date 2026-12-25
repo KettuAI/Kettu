@@ -1651,6 +1651,9 @@ export function startRemoteHost(
       openMainPort: deps.openMainPort,
       dispatchToMain: (hostId, message, toMain) => windowEvents.dispatch(hostId, message, toMain),
       hostPortClosed: (hostId) => windowEvents.hostClosed(hostId),
+      hasActiveHostTunnels: (hostId) =>
+        clientForwards.hasActiveForHost(hostId) ||
+        (pluginRemote?.hasActiveTunnelsForHost(hostId) ?? false),
       relayPreference,
       ...(relayUrl
         ? {

@@ -136,6 +136,11 @@ export class ClientForwards {
 
   constructor(private readonly options: ClientForwardsOptions) {}
 
+  /** Whether any browser/preview forward listener or active socket exists for this host. */
+  hasActive(): boolean {
+    return this.listeners.size > 0 || this.locals.size > 0
+  }
+
   /**
    * The port on 127.0.0.1 that reaches `forward` for the session's page; null when none could.
    * Prefers `forward.port` when it is non-privileged, not reserved, and free on local loopback,

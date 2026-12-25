@@ -60,6 +60,7 @@ import {
   KettuUpdateFailure,
   RemoveSshHost,
   SshConnectionActions,
+  SshIdleTimeoutRow,
   SshStartupRow,
 } from './host-ssh-manage'
 import {
@@ -231,6 +232,7 @@ function HostPageBody({ host, onAddAgain }: { host: HostStatus; onAddAgain: () =
                   <ChangeSshAddress host={sshHost} />
                 </RowFrame>
                 <SshStartupRow host={sshHost} />
+                <SshIdleTimeoutRow host={sshHost} />
                 {version && <KettuRow host={sshHost} version={version} />}
               </>
             ) : wslHost ? (

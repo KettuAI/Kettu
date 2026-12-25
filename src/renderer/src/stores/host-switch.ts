@@ -1,7 +1,13 @@
 import { create } from 'zustand'
 import { isWorkspaceFilter } from '@shared/host-workspaces'
 import { leaveSessionOffHost } from '@renderer/app/actions'
-import { activeWorkspaceNewSessionScope, otherHosts, shownHosts, useHostsStore } from './hosts'
+import {
+  activeWorkspaceNewSessionScope,
+  otherHosts,
+  shownHosts,
+  useHostsStore,
+  wakeOnDemandHost,
+} from './hosts'
 import { activeProjects, useProjectsStore } from './projects'
 import { hostOfPath } from '@renderer/lib/host-paths'
 import {
@@ -35,22 +41,7 @@ export function switchHost(choice: string | null, connecting: boolean): void {
   const isWorkspace = isWorkspaceFilter(choice)
   let effectiveConnecting = connecting
   if (choice !== null && choice !== THIS_COMPUTER && choice !== ONLINE_HOSTS && !isWorkspace) {
-    const target = otherHosts(useHostsStore.getState()).find((h) => h.id === choice)
-    if (
-      target?.wsl?.startup === 'on_demand' &&
-      target.connection.state === 'offline' &&
-      target.connection.wslPaused === 'idle'
-    ) {
-      effectiveConnecting = true
-      void window.kettu.hosts.wakeWsl(choice)
-    } else if (
-      target?.ssh?.startup === 'on_demand' &&
-      target.connection.state === 'offline' &&
-      target.connection.sshPaused === 'idle'
-    ) {
-      effectiveConnecting = true
-      void window.kettu.hosts.reconnect(choice)
-    }
+    if (wakeOnDemandHost(choice)) effectiveConnecting = true
   }
   if (
     effectiveConnecting &&
