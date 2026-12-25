@@ -1,0 +1,504 @@
+// Permission mode preservation and fail-closed clamping across session handoffs and takeovers.
+
+import { harnessOf, isFullAccessMode } from '@shared/agents'
+import {
+  botModeAllowedByCeiling,
+  CODEX_COLLABORATION_OPTION_ID,
+  FULL_ACCESS_RANK,
+  modeOptionIdFor,
+  type ModeRank,
+} from '@shared/permission-modes'
+import { piPermissionModesEnabled, type HostSettings } from '@shared/settings'
+import type { AgentId, ConfigOption } from '@shared/thread'
+import { isValueOf, type AgentOptionsStore } from '../agent-options'
+import { agentError } from '../agent-manager/errors'
+import type { AgentConnection } from '../connection'
+import { mergeConfig, SYNTHETIC_MODE_ID } from '../session-updates'
+import {
+  isRanked,
+  isSafeUnrankedMode,
+  modeLabel,
+  modeRank,
+  normalizeModeAlias,
+  safeUnrankedModeFrom,
+  startedMode,
+  unrankedModeAllowed,
+} from '../started-mode'
+import type { Live } from './live'
+
+export interface HandoffModeDeps {
+  options: AgentOptionsStore | undefined
+  settings: () => HostSettings
+  botChatCeiling?: (botId: string, sessionId: string) => 'read' | 'write' | 'commands' | 'full'
+  isRankedTarget: (harness: ReturnType<typeof harnessOf>) => boolean
+  allowsAgentFullAccess: (agentId: AgentId) => boolean
+  modeOptionIdsOf: (agentId: AgentId, config?: readonly ConfigOption[]) => Set<string>
+  knownOptionsOf: (agentId: AgentId) => ConfigOption[]
+  onWarn: (message: string) => void
+}
+
+/**
+ * Extracts compatible `mode` and `thought_level` values from the previous session when switching
+ * between accounts of the same harness, used only as lowest-precedence fallbacks when the incoming
+ * account has no remembered value, startMode, or explicit choice for that slot.
+ */
+export function sameHarnessTakeoverFallback(
+  deps: Pick<
+    HandoffModeDeps,
+    'settings' | 'botChatCeiling' | 'allowsAgentFullAccess' | 'modeOptionIdsOf' | 'knownOptionsOf'
+  >,
+  live: Live,
+  from: AgentId,
+  agentId: AgentId,
+  prevConfig: readonly ConfigOption[],
+  prevRecordConfig: Readonly<Record<string, string | boolean>> | undefined,
+): Record<string, string | boolean> {
+  if (from === agentId || harnessOf(from) !== harnessOf(agentId)) return {}
+  const fallback: Record<string, string | boolean> = {}
+
+  const prevThoughtOpt = prevConfig.find(
+    (option) => option.category === 'thought_level' && typeof option.value === 'string',
+  )
+  if (prevThoughtOpt && typeof prevThoughtOpt.value === 'string') {
+    fallback[prevThoughtOpt.id] = prevThoughtOpt.value
+  } else if (prevRecordConfig) {
+    const thoughtIds = new Set<string>(['thought_level', 'effort', 'reasoning_effort'])
+    for (const option of deps.knownOptionsOf(from)) {
+      if (option.category === 'thought_level') thoughtIds.add(option.id)
+    }
+    for (const id of thoughtIds) {
+      const raw = prevRecordConfig[id]
+      if (typeof raw === 'string') {
+        fallback[id] = raw
+        break
+      }
+    }
+  }
+
+  const piModeAllowed =
+    harnessOf(agentId) !== 'pi' ||
+    live.record.origin === 'routine' ||
+    live.record.origin === 'task' ||
+    live.record.origin === 'bot_work' ||
+    piPermissionModesEnabled(deps.settings())
+  if (live.routineScope === null && live.routineMode === null && piModeAllowed) {
+    const prevModeOpt = prevConfig.find(
+      (option) => option.category === 'mode' && typeof option.value === 'string',
+    )
+    let prevModeId: string | undefined = prevModeOpt?.id
+    let prevModeVal: string | undefined =
+      typeof prevModeOpt?.value === 'string' ? prevModeOpt.value : undefined
+    if (prevModeVal === undefined && prevRecordConfig) {
+      for (const id of deps.modeOptionIdsOf(from)) {
+        const raw = prevRecordConfig[id]
+        if (typeof raw === 'string') {
+          prevModeId = id
+          prevModeVal = raw
+          break
+        }
+      }
+    }
+    if (prevModeVal !== undefined) {
+      const allowFull = !isFullAccessMode(prevModeVal) || deps.allowsAgentFullAccess(agentId)
+      const allowChannel =
+        live.record.origin !== 'bot_main' ||
+        live.record.bot?.sourceKind !== 'channel' ||
+        botModeAllowedByCeiling(
+          agentId,
+          prevModeVal,
+          deps.botChatCeiling?.(live.record.bot.botId, live.id) ?? 'read',
+        )
+      if (allowFull && allowChannel) {
+        fallback[prevModeId ?? modeOptionIdFor(agentId) ?? 'mode'] = prevModeVal
+      }
+    }
+  }
+
+  return fallback
+}
+
+/**
+ * Extracts the current session's permission mode (and Codex collaboration plan mode) when handing
+ * off the same agent across providers so the displayed mode is never silently dropped.
+ */
+export function sameAgentProviderHandoffModeValues(
+  deps: Pick<HandoffModeDeps, 'settings' | 'botChatCeiling' | 'modeOptionIdsOf'>,
+  live: Live,
+  agentId: AgentId,
+  prevConfig: readonly ConfigOption[],
+  prevRecordConfig: Readonly<Record<string, string | boolean>> | undefined,
+): Record<string, string | boolean> {
+  const preserved: Record<string, string | boolean> = {}
+  const harness = harnessOf(agentId)
+  const piModeAllowed =
+    harness !== 'pi' ||
+    live.record.origin === 'routine' ||
+    live.record.origin === 'task' ||
+    live.record.origin === 'bot_work' ||
+    piPermissionModesEnabled(deps.settings())
+  if (live.routineScope === null && live.routineMode === null && piModeAllowed) {
+    const prevModeOpt = prevConfig.find(
+      (option) => option.category === 'mode' && typeof option.value === 'string',
+    )
+    let prevModeId: string | undefined = prevModeOpt?.id
+    let prevModeVal: string | undefined =
+      prevModeOpt && typeof prevModeOpt.value === 'string'
+        ? prevModeOpt.pending && typeof prevModeOpt.pending.value === 'string'
+          ? prevModeOpt.pending.value
+          : prevModeOpt.value
+        : undefined
+    if (prevModeVal === undefined && prevRecordConfig) {
+      for (const id of deps.modeOptionIdsOf(agentId)) {
+        const raw = prevRecordConfig[id]
+        if (typeof raw === 'string') {
+          prevModeId = id
+          prevModeVal = raw
+          break
+        }
+      }
+    }
+    if (prevModeVal !== undefined) {
+      const allowChannel =
+        live.record.origin !== 'bot_main' ||
+        live.record.bot?.sourceKind !== 'channel' ||
+        botModeAllowedByCeiling(
+          agentId,
+          prevModeVal,
+          deps.botChatCeiling?.(live.record.bot.botId, live.id) ?? 'read',
+        )
+      if (allowChannel) {
+        preserved[prevModeId ?? modeOptionIdFor(agentId) ?? 'mode'] = prevModeVal
+      }
+    }
+  }
+  if (harness === 'codex') {
+    const prevCollabOpt = prevConfig.find(
+      (option) => option.id === CODEX_COLLABORATION_OPTION_ID && typeof option.value === 'string',
+    )
+    const prevCollabVal =
+      prevCollabOpt && typeof prevCollabOpt.value === 'string'
+        ? prevCollabOpt.pending && typeof prevCollabOpt.pending.value === 'string'
+          ? prevCollabOpt.pending.value
+          : prevCollabOpt.value
+        : typeof prevRecordConfig?.[CODEX_COLLABORATION_OPTION_ID] === 'string'
+          ? (prevRecordConfig[CODEX_COLLABORATION_OPTION_ID] as string)
+          : undefined
+    if (prevCollabVal !== undefined) {
+      preserved[CODEX_COLLABORATION_OPTION_ID] = prevCollabVal
+    }
+  }
+  return preserved
+}
+
+/**
+ * Picks the widest offered mode in `modeOption` that is no wider than `wantedMode` (and within
+ * `maxRank` / full-access capability). Fails closed to rank 1 / safe asking modes on unknown ids.
+ */
+export function clampModeNoWider(
+  deps: Pick<HandoffModeDeps, 'isRankedTarget' | 'allowsAgentFullAccess'>,
+  agentId: AgentId,
+  wantedMode: string,
+  modeOption: ConfigOption,
+  options?: { maxRank?: ModeRank; exclude?: ReadonlySet<string> },
+): string | null {
+  const choices = modeOption.choices?.map((choice) => choice.value) ?? []
+  const allowedChoices = options?.exclude
+    ? choices.filter((value) => !options.exclude!.has(value))
+    : choices
+  if (allowedChoices.length === 0) return null
+  const harness = harnessOf(agentId)
+  if (deps.isRankedTarget(harness) && isRanked(harness)) {
+    const wantedRank: ModeRank =
+      wantedMode === 'plan' ? 1 : (modeRank(harness, normalizeModeAlias(harness, wantedMode)) ?? 1)
+    const limit = Math.min(options?.maxRank ?? FULL_ACCESS_RANK, wantedRank) as ModeRank
+    const allowFull = deps.allowsAgentFullAccess(agentId) && limit >= FULL_ACCESS_RANK
+    let best: { value: string; rank: ModeRank } | null = null
+    for (const candidate of allowedChoices) {
+      if (candidate === 'plan') continue
+      const rank = modeRank(harness, candidate)
+      if (rank === null || rank > limit) continue
+      if (!allowFull && rank === FULL_ACCESS_RANK) continue
+      if (best === null || rank >= best.rank) best = { value: candidate, rank }
+    }
+    if (best === null && allowedChoices.includes('plan')) return 'plan'
+    return best?.value ?? null
+  }
+  return safeUnrankedModeFrom(allowedChoices)
+}
+
+/** Whether `actualMode` grants wider permissions than `wantedMode` on `agentId` (fail-closed). */
+export function modeIsWiderThan(
+  deps: Pick<HandoffModeDeps, 'isRankedTarget'>,
+  agentId: AgentId,
+  actualMode: string,
+  wantedMode: string,
+): boolean {
+  if (actualMode === wantedMode) return false
+  const harness = harnessOf(agentId)
+  if (deps.isRankedTarget(harness) && isRanked(harness)) {
+    const wantedRank: ModeRank =
+      wantedMode === 'plan' ? 1 : (modeRank(harness, normalizeModeAlias(harness, wantedMode)) ?? 1)
+    const actualRank = actualMode === 'plan' ? 1 : modeRank(harness, actualMode)
+    return actualRank === null || actualRank > wantedRank
+  }
+  return !isSafeUnrankedMode(actualMode)
+}
+
+/** Builds a `ConfigOption` snapshot for an unsatisfied wanted mode so `lostValues` names it cleanly. */
+function wantedModeOptionForNotice(
+  optionsStore: AgentOptionsStore | undefined,
+  agentId: AgentId,
+  targetOption: ConfigOption | undefined,
+  wantedMode: string,
+  own: readonly ConfigOption[],
+): ConfigOption {
+  const known = optionsStore?.get(agentId)?.config ?? []
+  const existingChoice =
+    targetOption?.choices?.find((choice) => choice.value === wantedMode) ??
+    own
+      .find((option) => option.category === 'mode')
+      ?.choices?.find((choice) => choice.value === wantedMode) ??
+    known
+      .find((option) => option.category === 'mode')
+      ?.choices?.find((choice) => choice.value === wantedMode)
+  const harness = harnessOf(agentId)
+  const fallbackName =
+    existingChoice?.name ??
+    (wantedMode === 'plan'
+      ? 'Plan'
+      : isRanked(harness)
+        ? modeLabel(harness, wantedMode).name
+        : wantedMode)
+  if (targetOption) {
+    const choices = targetOption.choices ?? []
+    const hasChoice = choices.some((choice) => choice.value === wantedMode)
+    return {
+      ...targetOption,
+      value: wantedMode,
+      choices: hasChoice ? choices : [...choices, { value: wantedMode, name: fallbackName }],
+    }
+  }
+  return {
+    id: modeOptionIdFor(agentId) ?? 'mode',
+    name: 'Mode',
+    category: 'mode',
+    type: 'select',
+    value: wantedMode,
+    choices: [{ value: wantedMode, name: fallbackName }],
+  }
+}
+
+export interface TakeoverModeGuardState {
+  wantedMode: string | undefined
+  wantedCodexPlan: boolean
+  unsatisfied: ConfigOption[]
+}
+
+/**
+ * Clamps any unsupported permission mode (or Codex collaboration plan) in `values` fail-closed to
+ * a no-wider offered mode before `applyStartOptions` runs, recording the unsatisfied mode for notice.
+ */
+export function prepareTakeoverModeGuard(params: {
+  deps: Pick<
+    HandoffModeDeps,
+    'options' | 'isRankedTarget' | 'allowsAgentFullAccess' | 'modeOptionIdsOf'
+  >
+  agentId: AgentId
+  config: readonly ConfigOption[]
+  own: readonly ConfigOption[]
+  values: Record<string, string | boolean>
+  skipRemember: Set<string>
+  maxRank: ModeRank | undefined
+}): TakeoverModeGuardState {
+  const { deps, agentId, config, own, values, skipRemember, maxRank } = params
+  const harness = harnessOf(agentId)
+  const modeIds = deps.modeOptionIdsOf(agentId, config)
+  if (maxRank !== undefined) {
+    const ranked = deps.isRankedTarget(harness) && isRanked(harness)
+    const allowFull = maxRank >= FULL_ACCESS_RANK && deps.allowsAgentFullAccess(agentId)
+    for (const option of config) {
+      if (option.category !== 'mode' || option.type !== 'select') continue
+      let raw: string | undefined
+      for (const [k, v] of Object.entries(values)) {
+        if (
+          typeof v === 'string' &&
+          (k === option.id || k === 'mode' || k === SYNTHETIC_MODE_ID || modeIds.has(k))
+        ) {
+          raw = v
+        }
+      }
+      const current = raw ?? String(option.value)
+      let clamped: string | null = null
+      if (ranked) {
+        const candidate = startedMode(harness, current, maxRank, { allowFullAccess: allowFull })
+        if (isValueOf(option, candidate)) clamped = candidate
+      } else if (maxRank < FULL_ACCESS_RANK && !unrankedModeAllowed(current, maxRank)) {
+        const safe = safeUnrankedModeFrom(option.choices?.map((choice) => choice.value) ?? [])
+        if (safe !== null && isValueOf(option, safe)) clamped = safe
+      }
+      if (clamped !== null) {
+        for (const k of Object.keys(values)) {
+          if (k === 'mode' || k === SYNTHETIC_MODE_ID || modeIds.has(k)) delete values[k]
+        }
+        values[option.id] = clamped
+      }
+    }
+  }
+  const modeOpt = config.find((o) => o.category === 'mode' && o.type === 'select')
+  const unsatisfied: ConfigOption[] = []
+  let wantedMode: string | undefined
+  for (const [k, v] of Object.entries(values)) {
+    if (
+      typeof v === 'string' &&
+      (k === modeOpt?.id || k === 'mode' || k === SYNTHETIC_MODE_ID || modeIds.has(k))
+    ) {
+      wantedMode = v
+    }
+  }
+  if (wantedMode !== undefined) {
+    const fullBlocked = isFullAccessMode(wantedMode) && !deps.allowsAgentFullAccess(agentId)
+    const supported = modeOpt !== undefined && isValueOf(modeOpt, wantedMode) && !fullBlocked
+    if (!supported) {
+      unsatisfied.push(wantedModeOptionForNotice(deps.options, agentId, modeOpt, wantedMode, own))
+      for (const k of Object.keys(values)) {
+        if (k === modeOpt?.id || k === 'mode' || k === SYNTHETIC_MODE_ID || modeIds.has(k)) {
+          delete values[k]
+        }
+      }
+      if (modeOpt) {
+        const clamped = clampModeNoWider(deps, agentId, wantedMode, modeOpt, { maxRank })
+        if (clamped !== null) {
+          values[modeOpt.id] = clamped
+          skipRemember.add(modeOpt.id)
+        }
+      }
+    }
+  }
+  let wantedCodexPlan = false
+  if (harness === 'codex' && values[CODEX_COLLABORATION_OPTION_ID] === 'plan') {
+    wantedCodexPlan = true
+    const collabOpt = config.find(
+      (o) => o.id === CODEX_COLLABORATION_OPTION_ID && o.type === 'select',
+    )
+    if (!collabOpt || !isValueOf(collabOpt, 'plan')) {
+      unsatisfied.push({
+        ...(collabOpt ?? {
+          id: CODEX_COLLABORATION_OPTION_ID,
+          name: 'Collaboration',
+          category: 'other' as const,
+          type: 'select' as const,
+          choices: [{ value: 'plan', name: 'Plan' }],
+        }),
+        value: 'plan',
+      })
+      delete values[CODEX_COLLABORATION_OPTION_ID]
+      if (modeOpt) {
+        const clamped = clampModeNoWider(deps, agentId, 'read-only', modeOpt, { maxRank })
+        if (clamped !== null) {
+          for (const k of Object.keys(values)) {
+            if (k === modeOpt.id || k === 'mode' || k === SYNTHETIC_MODE_ID || modeIds.has(k)) {
+              delete values[k]
+            }
+          }
+          values[modeOpt.id] = clamped
+          skipRemember.add(modeOpt.id)
+        }
+      }
+    }
+  }
+  return { wantedMode, wantedCodexPlan, unsatisfied }
+}
+
+/**
+ * Verifies that `applyStartOptions` did not leave the target connection on a wider mode after
+ * refusing a wanted permission mode (or Codex collaboration plan); narrows the live connection
+ * fail-closed when needed.
+ */
+export async function enforceTakeoverModeAfterApply(params: {
+  deps: Pick<HandoffModeDeps, 'options' | 'isRankedTarget' | 'allowsAgentFullAccess' | 'onWarn'>
+  live: Live
+  connection: AgentConnection
+  config: ConfigOption[]
+  own: readonly ConfigOption[]
+  guard: TakeoverModeGuardState
+  maxRank: ModeRank | undefined
+  gone: () => boolean
+}): Promise<ConfigOption[]> {
+  const { deps, live, connection, own, guard, maxRank, gone } = params
+  let config = params.config
+  if (gone() || connection.isClosed) return config
+  const { agentId, acpSessionId } = live.record
+
+  const applyFallbackMode = async (modeOpt: ConfigOption, fallbackValue: string): Promise<void> => {
+    try {
+      if (modeOpt.id === SYNTHETIC_MODE_ID) {
+        await connection.setMode(acpSessionId, fallbackValue)
+        config = config.map((o): ConfigOption =>
+          o.id === modeOpt.id ? { ...o, value: fallbackValue } : o,
+        )
+      } else {
+        const updated = await connection.setConfigOption(acpSessionId, modeOpt.id, fallbackValue)
+        config = mergeConfig(config, updated)
+      }
+    } catch (error) {
+      deps.onWarn(
+        `${agentId} session ${live.id} refused fallback mode ${fallbackValue}: ${agentError(error).message}`,
+      )
+    }
+  }
+
+  if (guard.wantedMode !== undefined) {
+    const currentModeOpt = config.find((o) => o.category === 'mode' && o.type === 'select')
+    if (!currentModeOpt || currentModeOpt.value !== guard.wantedMode) {
+      if (!guard.unsatisfied.some((o) => o.category === 'mode')) {
+        guard.unsatisfied.push(
+          wantedModeOptionForNotice(deps.options, agentId, currentModeOpt, guard.wantedMode, own),
+        )
+      }
+      if (
+        currentModeOpt &&
+        typeof currentModeOpt.value === 'string' &&
+        modeIsWiderThan(deps, agentId, currentModeOpt.value, guard.wantedMode)
+      ) {
+        const clamped = clampModeNoWider(deps, agentId, guard.wantedMode, currentModeOpt, {
+          maxRank,
+          exclude: new Set([guard.wantedMode]),
+        })
+        if (clamped !== null && clamped !== currentModeOpt.value) {
+          await applyFallbackMode(currentModeOpt, clamped)
+        }
+      }
+    }
+  }
+
+  if (guard.wantedCodexPlan && !gone() && !connection.isClosed) {
+    const currentCollab = config.find((o) => o.id === CODEX_COLLABORATION_OPTION_ID)
+    if (currentCollab?.value !== 'plan') {
+      if (!guard.unsatisfied.some((o) => o.id === CODEX_COLLABORATION_OPTION_ID)) {
+        guard.unsatisfied.push({
+          ...(currentCollab ?? {
+            id: CODEX_COLLABORATION_OPTION_ID,
+            name: 'Collaboration',
+            category: 'other' as const,
+            type: 'select' as const,
+            choices: [{ value: 'plan', name: 'Plan' }],
+          }),
+          value: 'plan',
+        })
+      }
+      const currentModeOpt = config.find((o) => o.category === 'mode' && o.type === 'select')
+      if (
+        currentModeOpt &&
+        typeof currentModeOpt.value === 'string' &&
+        modeIsWiderThan(deps, agentId, currentModeOpt.value, 'read-only')
+      ) {
+        const clamped = clampModeNoWider(deps, agentId, 'read-only', currentModeOpt, { maxRank })
+        if (clamped !== null && clamped !== currentModeOpt.value) {
+          await applyFallbackMode(currentModeOpt, clamped)
+        }
+      }
+    }
+  }
+
+  return config
+}
