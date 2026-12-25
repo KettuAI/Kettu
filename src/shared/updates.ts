@@ -355,6 +355,8 @@ export interface UpdateStatus {
   skipped?: string | null
   /** Skipped too late: macOS has prepared the update and installs it at the next quit. */
   skippedInstallsOnQuit?: true
+  /** Discarded too late: macOS already prepared this version and installs it at the next quit. */
+  discardedInstallsOnQuit?: string
   /** Set while the restart into the update waits for working sessions or running terminal commands to finish. */
   restartWhenIdle: { sessions: number; terminals?: number } | null
   /**

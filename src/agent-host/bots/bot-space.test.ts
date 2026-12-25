@@ -340,4 +340,46 @@ describe('BotStorage space', () => {
     const afterClean = await cachedStorage.listSpace(BOT, 'darwin')
     expect(afterClean.totalBytes).toBe(0)
   })
+
+  it('treats a space part removed between realpath and readdir as empty while preserving other errors and listWorkspace errors', async () => {
+    await writeFile(path.join(root, 'notes', 'plan.md'), '# Plan')
+    const inboxPath = path.join(root, 'inbox')
+
+    // 1. Remove inbox right as readdir begins, after realpath succeeded.
+    const racingStorage = new BotStorage(tmpDir, () => {}, {
+      readDir: (async (
+        target: Parameters<typeof readdir>[0],
+        options?: Parameters<typeof readdir>[1],
+      ) => {
+        if (String(target).endsWith(`${path.sep}inbox`)) {
+          await rm(inboxPath, { recursive: true, force: true })
+        }
+        return readdir(target, options as never)
+      }) as typeof readdir,
+    })
+    const space = await racingStorage.listSpace(BOT, 'darwin')
+    expect(space.inbox).toEqual([])
+    expect(space.notes.map((e) => e.name)).toEqual(['plan.md'])
+
+    // 2. Non-ENOENT errors (such as EACCES) are still reported.
+    await mkdir(inboxPath, { recursive: true })
+    const deniedStorage = new BotStorage(tmpDir, () => {}, {
+      readDir: (async (
+        target: Parameters<typeof readdir>[0],
+        options?: Parameters<typeof readdir>[1],
+      ) => {
+        if (String(target).endsWith(`${path.sep}inbox`)) {
+          const error = Object.assign(new Error('permission denied'), { code: 'EACCES' })
+          throw error
+        }
+        return readdir(target, options as never)
+      }) as typeof readdir,
+    })
+    await expect(deniedStorage.listSpace(BOT, 'darwin')).rejects.toMatchObject({ code: 'EACCES' })
+
+    // 3. Explicit listWorkspace on a missing folder still reports an error.
+    await expect(racingStorage.listWorkspace(BOT, 'inbox', 'darwin')).rejects.toMatchObject({
+      code: 'ENOENT',
+    })
+  })
 })

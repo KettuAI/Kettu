@@ -2802,7 +2802,8 @@
       "stopSkipping": "Stop skipping",
       "skippedNote": "Skipped · you’ll hear about the next version",
       "skippedVersion": "{{version}} is skipped",
-      "skippedInstalls": "Skipped, but already prepared: it installs when Kettu quits"
+      "skippedInstalls": "Skipped, but already prepared: it installs when Kettu quits",
+      "discardedInstalls": "{{version}} was already prepared by macOS and will install when Kettu quits"
     },
     "channel": {
       "name": "Update mode",
