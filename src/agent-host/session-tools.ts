@@ -141,6 +141,7 @@ import {
   WORKING,
   startLimit,
   botReach,
+  isBotOwnedWorkflowStep,
   toolAgentStatus,
   toolStatus,
   isAncestorOf,
@@ -792,6 +793,25 @@ export class SessionTools {
     }
   }
 
+  /** Whether `session` is a step session of a workflow task initiated by `botId`. */
+  private isOwnWorkflowStep(
+    botId: string,
+    session: ToolSession,
+    remoteHost: HostBridgeRef | null,
+  ): boolean {
+    if (!this.deps.workflowStepInitiator) return false
+    const remoteHostId = remoteHost?.hostId ?? null
+    const initiatorSessionId = this.deps.workflowStepInitiator(session.id, remoteHostId)
+    return isBotOwnedWorkflowStep(
+      session,
+      botId,
+      remoteHostId,
+      initiatorSessionId,
+      (id) => this.deps.botIdOfSession?.(id) ?? null,
+      (id) => this.deps.info(id),
+    )
+  }
+
   /** Whether a Bot's list shows the session: its own, or the user's in a granted project. */
   private listedForBot(
     caller: Caller,
@@ -802,6 +822,7 @@ export class SessionTools {
     const ownerDirect = this.isOwnerDirectBot(caller)
     const reach = botReach(session, botId, remoteHost ? undefined : (id) => this.deps.info(id), {
       allowArchivedUser: ownerDirect,
+      isOwnWorkflowStep: this.isOwnWorkflowStep(botId, session, remoteHost),
     })
     if (reach !== 'user') return reach === 'own'
     const level = this.botLevelFor(caller, session, remoteHost)
@@ -840,6 +861,7 @@ export class SessionTools {
     const ownerDirect = this.isOwnerDirectBot(caller)
     const reach = botReach(session, botId, remoteHost ? undefined : (id) => this.deps.info(id), {
       allowArchivedUser: ownerDirect,
+      isOwnWorkflowStep: this.isOwnWorkflowStep(botId, session, remoteHost),
     })
     if (reach === 'own') return null
     if (reach === 'none') {
@@ -5218,7 +5240,9 @@ export class SessionTools {
   ): Promise<string | null> {
     const host = await this.deps.dispatcher!.resolveHost(item.hostId)
     const { session } = await this.inspectForBot(host, item.id, caller)
-    const reach = botReach(session, botId)
+    const reach = botReach(session, botId, undefined, {
+      isOwnWorkflowStep: this.isOwnWorkflowStep(botId, session, host),
+    })
     if (reach === 'own') return null
     const level =
       reach === 'user' && this.isOwnerDirectBot(caller)

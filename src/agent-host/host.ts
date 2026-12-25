@@ -2727,6 +2727,7 @@ export class AgentHost {
         tasks: {
           list: () => this.tasks.list(),
           get: (taskId) => this.tasks.get(taskId),
+          syncBreakers: () => this.tasks.syncCircuitBreakers(),
           canAccess: (caller, task) => {
             if (caller.external) return false
             const callerBotId =
@@ -3112,6 +3113,8 @@ export class AgentHost {
         canHandOff: (sessionId) =>
           this.settings.bots?.allowAgentHandoff !== false &&
           this.artifactService.offersTool(sessionId, HANDOFF_TO_BOT),
+        workflowStepInitiator: (sessionId, hostId) =>
+          this.tasks.stepInitiatorSessionId(sessionId, hostId),
         botTargets: (botId, sessionId) => this.bots.listTargets(botId, sessionId),
         botDispatch: async (params) => {
           const started = await this.bots.dispatchAsking(
@@ -8758,6 +8761,7 @@ export class AgentHost {
   power(state: 'suspend' | 'resume'): void {
     // While runs are held the schedule stays stopped, and goes on once they are released.
     if (state === 'suspend' || !this.folderChange.held) this.routines.power(state)
+    this.tasks.power(state)
     if (state === 'resume') {
       this.reminders.store.woke()
       void this.projects.recheckMissing()
@@ -12455,10 +12459,12 @@ export class AgentHost {
       },
       'tasks.list': async () => {
         await this.tasksReady
+        await this.tasks.syncCircuitBreakers()
         return this.tasks.list()
       },
       'tasks.get': async ({ taskId }) => {
         await this.tasksReady
+        await this.tasks.syncCircuitBreakers()
         return this.tasks.get(taskId)
       },
       'tasks.sessions': ({ taskId }) => {

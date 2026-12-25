@@ -10,8 +10,6 @@ import type { ContinuePausedInfo, SessionPinScope } from '@shared/agent-host'
 import {
   MAX_CHECKED_STEP_PATHS,
   MAX_OUTSIDE_LISTED,
-  DEFAULT_EXTEND_DURATION_MINUTES,
-  DEFAULT_EXTEND_ROUNDS,
   DEFAULT_WORKING_STEPS,
   DEFAULT_WORKFLOW_STEP_AGENT,
   DELIVERABLE_PATH_CHARS,
@@ -113,7 +111,16 @@ import {
 } from './ask-user'
 import { formatBlockedWaitReason } from './blocked-reason'
 import { BranchWorktrees, type TaskWorktreeRemoval } from './branch-worktrees'
-import { reopenEndedTask, settleTrippedBreakerPause } from './breaker'
+import {
+  activeElapsedMs as taskActiveElapsedMs,
+  extendTrippedBreakerCaps,
+  hasOverdueDurationBreaker,
+  MAX_BREAKER_TIMER_STEP_MS,
+  nextBreakerTimerDelay,
+  recordTrippedBreaker,
+  reopenEndedTask,
+  settleTrippedBreakerPause,
+} from './breaker'
 import {
   canResumeStuckEndMerge,
   endMergeRefusal,
@@ -470,6 +477,8 @@ export interface TaskEngineDeps {
   log: LogFn
   now?(): number
   random?(): string
+  /** Optional upper bound (ms) between wall-clock duration breaker checks; defaults to 60s. */
+  breakerTimerMaxStepMs?: number
 }
 
 /** 工作流步骤上报的默认服务端执行期限（毫秒），远低于客户端 3 分钟超时。 */
@@ -1093,6 +1102,8 @@ export class TaskEngine implements TaskSessionHooks {
           if (changed) this.save(task)
           continue
         }
+        // Check elapsed duration limits before resuming or reconciling in-flight rounds on boot.
+        if (this.checkDurationBreaker(task)) changed = true
         if (
           recoverStrandedEnding(
             task,
@@ -1181,7 +1192,6 @@ export class TaskEngine implements TaskSessionHooks {
         }
         if (changed) this.save(task)
       }
-      this.checkCircuitBreakersUnlocked()
       this.syncRemoteEvents()
       this.pump()
       this.armBreakerTimer()
@@ -1447,6 +1457,14 @@ export class TaskEngine implements TaskSessionHooks {
       ...new Set(task.rounds.flatMap((r) => (r.sessionId && !r.hostId ? [r.sessionId] : []))),
     ]
     return viewOf(task, this.deps.pullRequests?.(sessions) ?? [])
+  }
+
+  /** Originating session ID of the workflow task owning `sessionId` (local or remote), or null. */
+  stepInitiatorSessionId(sessionId: string, hostId?: string | null): string | null {
+    const ref = hostId
+      ? this.byRemoteSession.get(remoteSessionKey(hostId, sessionId))
+      : this.bySession.get(sessionId)
+    return ref ? (this.tasks.get(ref.taskId)?.from?.sessionId ?? null) : null
   }
 
   /** The step a session works for, as its summary names it. */
@@ -8232,26 +8250,7 @@ export class TaskEngine implements TaskSessionHooks {
       const tripped = cb.tripped
       settleTrippedBreakerPause(task, now)
       const text = options.note?.trim() || null
-
-      if (options.unlimited === true) {
-        if (tripped.kind === 'max_rounds') cb.maxRounds = null
-        else cb.maxDurationMinutes = null
-      } else {
-        const shouldExtendRounds = options.addRounds !== undefined || tripped.kind === 'max_rounds'
-        const shouldExtendDuration =
-          options.addDurationMinutes !== undefined || tripped.kind === 'max_duration'
-        if (shouldExtendRounds) {
-          const delta = options.addRounds ?? DEFAULT_EXTEND_ROUNDS
-          const base = Math.max(cb.maxRounds ?? 0, countCircuitBreakerRounds(task.rounds).counted)
-          cb.maxRounds = base + delta
-        }
-        if (shouldExtendDuration) {
-          const delta = options.addDurationMinutes ?? DEFAULT_EXTEND_DURATION_MINUTES
-          const elapsedMin = Math.ceil(this.activeElapsedMs(task, now) / 60_000)
-          const base = Math.max(cb.maxDurationMinutes ?? 0, elapsedMin)
-          cb.maxDurationMinutes = base + delta
-        }
-      }
+      extendTrippedBreakerCaps(task, tripped.kind, options, now)
 
       // Resume rounds that were gracefully paused in-flight when the circuit breaker tripped.
       for (const round of task.rounds) {
@@ -8799,19 +8798,25 @@ export class TaskEngine implements TaskSessionHooks {
     this.timer.unref?.()
   }
 
-  /** Active wall-clock milliseconds elapsed for `task`, excluding time spent paused by the breaker. */
-  private activeElapsedMs(task: TaskRecord, now = this.now()): number {
-    const cb = task.circuitBreaker
-    const paused = cb?.pausedMs ?? 0
-    const end = cb?.tripped ? cb.tripped.at : (task.endedAt ?? now)
-    return Math.max(0, end - task.createdAt - paused)
+  /** The computer slept or woke: stop stale monotonic timers on suspend and re-evaluate on resume. */
+  power(state: 'suspend' | 'resume'): void {
+    if (this.closed) return
+    if (state === 'suspend') {
+      if (this.timer) clearTimeout(this.timer)
+      this.timer = null
+      if (this.breakerTimer) clearTimeout(this.breakerTimer)
+      this.breakerTimer = null
+      return
+    }
+    void this.checkCircuitBreakers()
+    this.recheck()
   }
 
   /** Checks and trips the global duration breaker if elapsed active time reached the configured cap. */
   private checkDurationBreaker(task: TaskRecord, now = this.now()): boolean {
     const cb = task.circuitBreaker
     if (!cb || cb.tripped || cb.maxDurationMinutes === null) return false
-    const elapsedMs = this.activeElapsedMs(task, now)
+    const elapsedMs = taskActiveElapsedMs(task, now)
     if (elapsedMs < cb.maxDurationMinutes * 60_000) return false
     this.tripCircuitBreaker(task, 'max_duration', now, elapsedMs, cb.maxDurationMinutes)
     return true
@@ -8823,16 +8828,11 @@ export class TaskEngine implements TaskSessionHooks {
     if (!cb || cb.tripped || cb.maxRounds === null) return false
     const counts = countCircuitBreakerRounds(task.rounds)
     if (counts.counted < cb.maxRounds) return false
-    const elapsedMs = this.activeElapsedMs(task, now)
-    this.tripCircuitBreaker(task, 'max_rounds', now, elapsedMs, cb.maxRounds)
+    this.tripCircuitBreaker(task, 'max_rounds', now, taskActiveElapsedMs(task, now), cb.maxRounds)
     return true
   }
 
-  /**
-   * Safely converges a running task into a circuit-breaker pause (`needs_you`):
-   * cancels active turns so no further quota is consumed, marks in-flight rounds as paused rather
-   * than stuck, keeps waiting steps intact, and frees host working slots for other tasks.
-   */
+  /** Converges a running task into circuit-breaker pause (`needs_you`) and stops active step turns. */
   private tripCircuitBreaker(
     task: TaskRecord,
     kind: CircuitBreakerKind,
@@ -8840,18 +8840,8 @@ export class TaskEngine implements TaskSessionHooks {
     elapsedMs: number,
     limit: number,
   ): void {
-    const cb = task.circuitBreaker
-    if (!cb || cb.tripped) return
-    const counts = countCircuitBreakerRounds(task.rounds)
-    cb.tripped = {
-      kind,
-      at: now,
-      rounds: counts.counted,
-      effectiveRounds: counts.effective,
-      stoppedRounds: counts.stopped,
-      elapsedMs,
-      limit,
-    }
+    const counts = recordTrippedBreaker(task, kind, now, elapsedMs, limit)
+    if (!counts) return
     for (const round of task.rounds) {
       if (round.state === 'starting' || round.state === 'working' || round.state === 'picking') {
         round.pausedByCircuitBreaker = true
@@ -8883,9 +8873,9 @@ export class TaskEngine implements TaskSessionHooks {
   }
 
   /** Timer callback checking whether any running task crossed its global duration limit. */
-  checkCircuitBreakers(): void {
-    if (this.closed) return
-    void this.locked(() => {
+  checkCircuitBreakers(): Promise<void> {
+    if (this.closed) return Promise.resolve()
+    return this.locked(() => {
       if (this.closed) return
       const tripped = this.checkCircuitBreakersUnlocked()
       this.armBreakerTimer()
@@ -8896,21 +8886,28 @@ export class TaskEngine implements TaskSessionHooks {
     })
   }
 
-  /** Arms a single timer for the soonest active global duration deadline across running tasks. */
-  private armBreakerTimer(): void {
-    let soonest: number | null = null
-    for (const task of this.tasks.values()) {
-      if (task.status !== 'running') continue
-      const cb = task.circuitBreaker
-      if (!cb || cb.tripped || cb.maxDurationMinutes === null) continue
-      const deadline = task.createdAt + cb.pausedMs + cb.maxDurationMinutes * 60_000
-      soonest = soonest === null ? deadline : Math.min(soonest, deadline)
+  /** Settles any overdue duration breakers before returning task snapshots to callers. */
+  syncCircuitBreakers(): Promise<void> {
+    if (this.closed || !hasOverdueDurationBreaker(this.tasks.values(), this.now())) {
+      return Promise.resolve()
     }
+    return this.checkCircuitBreakers()
+  }
+
+  /** Arms a bounded timer for the soonest active global duration deadline across running tasks. */
+  private armBreakerTimer(): void {
     if (this.breakerTimer) clearTimeout(this.breakerTimer)
     this.breakerTimer = null
-    if (soonest === null || this.closed) return
-    const delay = Math.min(Math.max(soonest - this.now(), 0), 2 ** 31 - 1)
-    this.breakerTimer = setTimeout(() => this.checkCircuitBreakers(), delay)
+    if (this.closed) return
+    const delay = nextBreakerTimerDelay(
+      this.tasks.values(),
+      this.now(),
+      this.deps.breakerTimerMaxStepMs ?? MAX_BREAKER_TIMER_STEP_MS,
+    )
+    if (delay === null) return
+    this.breakerTimer = setTimeout(() => {
+      void this.checkCircuitBreakers()
+    }, delay)
     this.breakerTimer.unref?.()
   }
 
