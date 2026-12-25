@@ -10,10 +10,12 @@ import {
 } from '../memory'
 import {
   isMigrationSourceId,
-  validateMigrationPlanV1,
-  type MigrationBotImportOverride,
   MIGRATION_MAX_BOTS,
+  MIGRATION_MAX_BOT_HANDLE_CHARS,
+  MIGRATION_MAX_BOT_ID_CHARS,
+  validateMigrationPlanV1,
   type MigrationApplyOptions,
+  type MigrationBotImportOverride,
 } from '@shared/migration-contract'
 import { BOT_NAME_CHARS, normalizeBotAvatar } from '@shared/bots'
 import { botGrants } from '../bots'
@@ -141,9 +143,12 @@ export function libraryValidators(
         }
         botOverrides = rawOpts.botOverrides.map((entry) => {
           const item = fields(entry)
-          const botId = string(item, 'botId', 256)
+          const botId = string(item, 'botId', MIGRATION_MAX_BOT_ID_CHARS)
           const name = item.name === undefined ? undefined : string(item, 'name', BOT_NAME_CHARS)
-          const handle = item.handle === undefined ? undefined : string(item, 'handle', 128)
+          const handle =
+            item.handle === undefined
+              ? undefined
+              : string(item, 'handle', MIGRATION_MAX_BOT_HANDLE_CHARS)
           let avatar = undefined
           if (item.avatar !== undefined) {
             const normalized = normalizeBotAvatar(item.avatar)

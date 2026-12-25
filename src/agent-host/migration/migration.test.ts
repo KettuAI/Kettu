@@ -1913,3 +1913,110 @@ describe('workspace file count limit reporting', () => {
     }
   })
 })
+
+describe('offline Bot preview contract limits (#11969)', () => {
+  it('rejects a Bot folder with more than 500 memories in preview with item and limit', async () => {
+    const dir = await makeTempDir()
+    const folder = path.join(dir, 'many-memories-bot')
+    await mkdir(path.join(folder, 'memory'), { recursive: true })
+    await writeFile(path.join(folder, 'ROLE.md'), '# Many Memories\n')
+    for (let i = 1; i <= 501; i++) {
+      await writeFile(
+        path.join(folder, 'memory', `m-${String(i).padStart(3, '0')}.md`),
+        `note ${i}\n`,
+      )
+    }
+
+    await expect(inspectOfflineMigrationTarget(folder)).rejects.toThrow(/memor.*500|500.*记忆/i)
+  })
+
+  it('rejects Bot packages with more than 200 routines or skills in preview', async () => {
+    const dir = await makeTempDir()
+    const routinesFolder = path.join(dir, 'many-routines-bot')
+    await mkdir(routinesFolder, { recursive: true })
+    const manyRoutines = Array.from({ length: 201 }, (_, i) => ({
+      name: `Routine ${i + 1}`,
+      schedule: '0 9 * * *',
+    }))
+    await writeFile(
+      path.join(routinesFolder, 'bot.json'),
+      JSON.stringify({ name: 'Routines Bot', routines: manyRoutines }),
+    )
+    const routinesZip = path.join(dir, 'many-routines-bot.zip')
+    const rZip = new JSZip()
+    rZip.file('bot.json', JSON.stringify({ name: 'Routines Bot', routines: manyRoutines }))
+    await writeFile(routinesZip, await rZip.generateAsync({ type: 'nodebuffer' }))
+
+    for (const target of [routinesFolder, routinesZip]) {
+      await expect(inspectOfflineMigrationTarget(target)).rejects.toThrow(/routine.*200|200.*定时/i)
+    }
+
+    const skillsFolder = path.join(dir, 'many-skills-bot')
+    await mkdir(skillsFolder, { recursive: true })
+    const manySkills = Array.from({ length: 201 }, (_, i) => `skill-${i + 1}`)
+    await writeFile(
+      path.join(skillsFolder, 'bot.json'),
+      JSON.stringify({ name: 'Skills Bot', skillRefs: manySkills }),
+    )
+    const skillsZip = path.join(dir, 'many-skills-bot.zip')
+    const sZip = new JSZip()
+    sZip.file('bot.json', JSON.stringify({ name: 'Skills Bot', skillRefs: manySkills }))
+    await writeFile(skillsZip, await sZip.generateAsync({ type: 'nodebuffer' }))
+
+    for (const target of [skillsFolder, skillsZip]) {
+      await expect(inspectOfflineMigrationTarget(target)).rejects.toThrow(/skill.*200|200.*技能/i)
+    }
+
+    const diskSkillsFolder = path.join(dir, 'many-disk-skills-bot')
+    await mkdir(path.join(diskSkillsFolder, '.agents', 'skills'), { recursive: true })
+    await writeFile(path.join(diskSkillsFolder, 'ROLE.md'), '# Many Disk Skills\n')
+    for (let i = 1; i <= 201; i++) {
+      await mkdir(
+        path.join(diskSkillsFolder, '.agents', 'skills', `s-${String(i).padStart(3, '0')}`),
+      )
+    }
+    await expect(inspectOfflineMigrationTarget(diskSkillsFolder)).rejects.toThrow(
+      /skill.*200|200.*技能/i,
+    )
+  })
+
+  it('keeps over-long Bot handles consistent between preview and apply', async () => {
+    const dir = await makeTempDir()
+    const longHandle = 'a'.repeat(300)
+    const folder = path.join(dir, 'long-handle-bot')
+    await mkdir(path.join(folder, 'space'), { recursive: true })
+    await writeFile(path.join(folder, 'ROLE.md'), '# Long Handle\n')
+    await writeFile(path.join(folder, 'space', 'note.md'), 'workspace file\n')
+    await writeFile(
+      path.join(folder, 'bot.json'),
+      JSON.stringify({ name: 'Long Handle Bot', handle: longHandle }),
+    )
+
+    const zipPath = path.join(dir, 'long-handle-bot.zip')
+    const zip = new JSZip()
+    zip.file('ROLE.md', '# Long Handle\n')
+    zip.file('space/note.md', 'workspace file\n')
+    zip.file('bot.json', JSON.stringify({ name: 'Long Handle Bot', handle: longHandle }))
+    await writeFile(zipPath, await zip.generateAsync({ type: 'nodebuffer' }))
+
+    for (const target of [folder, zipPath]) {
+      const { service, written } = testService(dir)
+      const preview = await service.inspectOffline({ scanId: 's-long', targetPath: target })
+      const bot = preview.plan.bots[0]!
+      expect(bot.id.length).toBeLessThanOrEqual(256)
+      expect(bot.handle.length).toBeLessThanOrEqual(128)
+      expect(preview.offlineHandle).toBeTruthy()
+
+      const receipt = await service.apply({
+        plan: preview.plan,
+        offlineHandle: preview.offlineHandle,
+        options: {
+          ...BOTS_ONLY,
+          botOverrides: [{ botId: bot.id, name: 'Imported Long Bot' }],
+        },
+      })
+      expect(receipt.botsCreated).toBe(1)
+      expect(written).toHaveLength(1)
+    }
+  })
+})

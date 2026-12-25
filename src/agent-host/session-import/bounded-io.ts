@@ -1,8 +1,39 @@
 // Strictly read-only bounded file I/O helpers for lightweight session metadata scanning
 // and on-demand preview extraction. Large transcripts are never loaded in full during listing.
 
-import { open, readFile, stat } from 'node:fs/promises'
+import { constants, type Stats } from 'node:fs'
+import { open, type FileHandle } from 'node:fs/promises'
 import { cutText } from '@shared/whole-text'
+
+const READ_NONBLOCK_FLAGS = constants.O_RDONLY | (constants.O_NONBLOCK ?? 0)
+/** Upper bound for plausible session timestamps (year 2200), keeping ISO output 4-digit and safe. */
+const MAX_TIMESTAMP_MS = Date.UTC(2200, 0, 1)
+const MAX_TIMESTAMP_MS_BIGINT = BigInt(MAX_TIMESTAMP_MS)
+
+export interface RegularFileHandle {
+  handle: FileHandle
+  stat: Stats
+}
+
+/**
+ * Opens a path read-only without blocking on FIFOs or device nodes, returning the handle and its
+ * `fstat` only when the opened descriptor refers to a regular file.
+ */
+export async function openRegularFileReadOnly(file: string): Promise<RegularFileHandle | null> {
+  let handle: FileHandle | undefined
+  try {
+    handle = await open(file, READ_NONBLOCK_FLAGS)
+    const info = await handle.stat()
+    if (!info.isFile()) {
+      await handle.close().catch(() => {})
+      return null
+    }
+    return { handle, stat: info }
+  } catch {
+    await handle?.close().catch(() => {})
+    return null
+  }
+}
 
 /** Default bounded head read size (64 KiB) for lightweight session listing. */
 export const DEFAULT_HEAD_BYTES = 64 * 1024
@@ -37,11 +68,10 @@ export async function readBoundedHeadTail(
   headBytes = DEFAULT_HEAD_BYTES,
   tailBytes = DEFAULT_TAIL_BYTES,
 ): Promise<HeadTailSlice | null> {
-  let handle
+  const opened = await openRegularFileReadOnly(file)
+  if (!opened) return null
+  const { handle, stat: info } = opened
   try {
-    handle = await open(file, 'r')
-    const info = await handle.stat()
-    if (!info.isFile()) return null
     const size = info.size
     const mtimeMs = info.mtimeMs
     const birthtimeMs = info.birthtimeMs > 0 ? info.birthtimeMs : mtimeMs
@@ -64,7 +94,7 @@ export async function readBoundedHeadTail(
   } catch {
     return null
   } finally {
-    await handle?.close().catch(() => {})
+    await handle.close().catch(() => {})
   }
 }
 
@@ -89,10 +119,19 @@ export async function readJsonBounded(
   file: string,
   maxBytes = MAX_INDEX_JSON_BYTES,
 ): Promise<{ data: unknown; mtimeMs: number; birthtimeMs: number } | null> {
+  const opened = await openRegularFileReadOnly(file)
+  if (!opened) return null
+  const { handle, stat: info } = opened
   try {
-    const info = await stat(file)
-    if (!info.isFile() || info.size === 0 || info.size > maxBytes) return null
-    const raw = await readFile(file, 'utf8')
+    if (info.size === 0 || info.size > maxBytes) return null
+    const buf = Buffer.allocUnsafe(info.size)
+    let offset = 0
+    while (offset < info.size) {
+      const { bytesRead } = await handle.read(buf, offset, info.size - offset, offset)
+      if (bytesRead === 0) break
+      offset += bytesRead
+    }
+    const raw = buf.subarray(0, offset).toString('utf8')
     const data = JSON.parse(raw.replace(/^\uFEFF/, '')) as unknown
     return {
       data,
@@ -101,6 +140,8 @@ export async function readJsonBounded(
     }
   } catch {
     return null
+  } finally {
+    await handle.close().catch(() => {})
   }
 }
 
@@ -141,34 +182,58 @@ export function sanitizePreviewText(
   return cleaned.length > maxChars ? `${cutText(cleaned, maxChars - 1)}…` : cleaned
 }
 
-/** Parses an epoch ms/s number, numeric string, or ISO date string into epoch milliseconds. */
+function clampEpochMs(ms: number): number | null {
+  if (!Number.isFinite(ms) || ms <= 0 || ms > MAX_TIMESTAMP_MS) return null
+  return Math.trunc(ms)
+}
+
+function normalizeEpochNumber(n: number): number | null {
+  if (!Number.isFinite(n) || n <= 0) return null
+  if (n < 1e12) return clampEpochMs(n * 1_000)
+  if (n < 1e14) return clampEpochMs(n)
+  if (n < 1e17) return clampEpochMs(n / 1_000)
+  if (n < 1e20) return clampEpochMs(n / 1_000_000)
+  return null
+}
+
+function normalizeEpochBigInt(n: bigint): number | null {
+  if (n <= 0n) return null
+  let ms: bigint
+  if (n < 1_000_000_000_000n) ms = n * 1_000n
+  else if (n < 100_000_000_000_000n) ms = n
+  else if (n < 100_000_000_000_000_000n) ms = n / 1_000n
+  else if (n < 100_000_000_000_000_000_000n) ms = n / 1_000_000n
+  else return null
+  if (ms <= 0n || ms > MAX_TIMESTAMP_MS_BIGINT) return null
+  return Number(ms)
+}
+
+/** Parses an epoch s/ms/us/ns number, numeric string, or ISO date string into epoch milliseconds. */
 export function parseTimestampMs(value: unknown): number | null {
-  if (typeof value === 'number' && Number.isFinite(value) && value > 0) {
-    return value < 1e12 ? Math.trunc(value * 1000) : Math.trunc(value)
-  }
-  if (typeof value === 'bigint' && value > 0n) {
-    const n = Number(value)
-    return n < 1e12 ? Math.trunc(n * 1000) : Math.trunc(n)
-  }
+  if (typeof value === 'number') return normalizeEpochNumber(value)
+  if (typeof value === 'bigint') return normalizeEpochBigInt(value)
   if (typeof value === 'string') {
     const trimmed = value.trim()
     if (!trimmed) return null
-    if (/^\d+(?:\.\d+)?$/.test(trimmed)) {
-      const n = Number(trimmed)
-      if (Number.isFinite(n) && n > 0) {
-        return n < 1e12 ? Math.trunc(n * 1000) : Math.trunc(n)
-      }
+    if (/^\d+$/.test(trimmed)) {
+      if (trimmed.length > 20) return null
+      return normalizeEpochBigInt(BigInt(trimmed))
     }
-    const parsed = Date.parse(trimmed)
-    return Number.isFinite(parsed) && parsed > 0 ? parsed : null
+    if (/^\d+(?:\.\d+)?$/.test(trimmed)) {
+      return normalizeEpochNumber(Number(trimmed))
+    }
+    return clampEpochMs(Date.parse(trimmed))
   }
   return null
 }
 
 /** Formats epoch milliseconds into an ISO-8601 timestamp string, or null when invalid. */
 export function toIsoTimestamp(ms: number | null | undefined): string | null {
-  if (typeof ms !== 'number' || !Number.isFinite(ms) || ms <= 0) return null
-  return new Date(ms).toISOString()
+  if (typeof ms !== 'number') return null
+  const clamped = clampEpochMs(ms)
+  if (clamped === null) return null
+  const date = new Date(clamped)
+  return Number.isNaN(date.getTime()) ? null : date.toISOString()
 }
 
 export function isRecord(value: unknown): value is Record<string, unknown> {

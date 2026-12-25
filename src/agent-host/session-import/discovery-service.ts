@@ -10,6 +10,7 @@
 import { stat } from 'node:fs/promises'
 import path from 'node:path'
 import { harnessOf, type AgentId, type HarnessId } from '@shared/agents'
+import { writeLog } from '@shared/log/process-log'
 import type { Platform } from '@shared/platform'
 import {
   DEFAULT_DISCOVER_LIMIT,
@@ -515,8 +516,14 @@ export class SessionImportDiscoveryService {
       }
       const agentInfo = target.agentId ? (agentById.get(target.agentId) ?? null) : null
       for (const raw of result.sessions) {
-        const built = await this.buildDiscoveredSession(raw, target, agentInfo, attribute)
-        this.mergeIntoMap(byKey, built)
+        try {
+          const built = await this.buildDiscoveredSession(raw, target, agentInfo, attribute)
+          this.mergeIntoMap(byKey, built)
+        } catch {
+          writeLog('warn', 'session-import', 'Skipped unreadable session during discovery', {
+            harnessId: target.harnessId,
+          })
+        }
       }
     })
 
@@ -565,16 +572,25 @@ export class SessionImportDiscoveryService {
         try {
           const protoSessions = await this.collectProtocolSessions(runtime, listCwd)
           for (const proto of protoSessions) {
-            const built = await this.buildFromProtocolSession(
-              proto,
-              agent.id,
-              agent.harnessId,
-              configDir,
-              canonicalConfigDir,
-              agent,
-              attribute,
-            )
-            this.mergeIntoMap(byKey, built)
+            try {
+              const built = await this.buildFromProtocolSession(
+                proto,
+                agent.id,
+                agent.harnessId,
+                configDir,
+                canonicalConfigDir,
+                agent,
+                attribute,
+              )
+              this.mergeIntoMap(byKey, built)
+            } catch {
+              writeLog(
+                'warn',
+                'session-import',
+                'Skipped unreadable protocol session during discovery',
+                { harnessId: agent.harnessId },
+              )
+            }
           }
         } catch (error) {
           warnings.push({
@@ -970,12 +986,20 @@ export class SessionImportDiscoveryService {
     const attribute = createWorktreeAttributor(this.deps.platform)
     let matched: CachedDiscoveryEntry | null = null
     for (const raw of result.sessions) {
-      const built = await this.buildDiscoveredSession(
-        raw,
-        target,
-        target.agentId ? (allAgents.find((a) => a.id === target.agentId) ?? null) : null,
-        attribute,
-      )
+      let built: CachedDiscoveryEntry
+      try {
+        built = await this.buildDiscoveredSession(
+          raw,
+          target,
+          target.agentId ? (allAgents.find((a) => a.id === target.agentId) ?? null) : null,
+          attribute,
+        )
+      } catch {
+        writeLog('warn', 'session-import', 'Skipped unreadable session during candidate lookup', {
+          harnessId: target.harnessId,
+        })
+        continue
+      }
       this.rememberEntry(built)
       if (
         built.session.acpSessionId === input.nativeSessionId ||
