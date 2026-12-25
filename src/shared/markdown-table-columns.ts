@@ -1,6 +1,8 @@
 // Whole-table weighted column allocation, long-note sub-row selection, and HAST extraction
 // for chat Markdown tables.
 
+import { remoteImageLabel } from './markdown-image-label'
+
 export type ColumnKind = 'numeric' | 'short' | 'prose'
 
 export type TableLayoutMode =
@@ -86,7 +88,7 @@ const TEXT_PICTOGRAPH =
 // VS15 asks for the text form of the character before it and draws nothing itself.
 const TEXT_SELECTOR = '\ufe0e'
 
-const INLINE_ATOM_TAGS = new Set(['code', 'a'])
+const INLINE_ATOM_TAGS = new Set(['code', 'a', 'img'])
 const BOLD_TAGS = new Set(['strong', 'b'])
 
 // Pixel padding reserved between adjacent columns; the last visible column drops right padding.
@@ -94,12 +96,37 @@ const COLUMN_GAP_PX = 18
 const NUMERIC_LEFT_PAD_PX = 16
 const INLINE_CHIP_OVERHEAD_PX = 10
 const LINK_ICON_OVERHEAD_PX = 24
+// The room a picture asks for, whose own size is not known yet: two of them fit side by side next
+// to a short label in the reply column. A `width` attribute asks for its own, up to the widest a
+// reply shows a picture.
+const PICTURE_PX = 260
+const PICTURE_MAX_PX = 600
+
+function remoteLabelOf(node: HastNode): string | null {
+  return remoteImageLabel(node.properties?.src, node.properties?.alt)
+}
 
 function textOf(node: HastNode | undefined): string {
   if (!node) return ''
   if (node.type === 'text') return node.value ?? ''
   if (node.tagName === 'br') return '\n'
+  if (node.tagName === 'img') {
+    const alt = node.properties?.alt
+    return remoteLabelOf(node) ?? (typeof alt === 'string' ? alt : '')
+  }
   return (node.children ?? []).map(textOf).join('')
+}
+
+/** Whether a node holds an image drawn as a picture; a remote one is a link, which is text. */
+export function hasPicture(node: HastNode | undefined): boolean {
+  if (!node) return false
+  if (node.tagName === 'img') return remoteLabelOf(node) === null
+  return (node.children ?? []).some(hasPicture)
+}
+
+function pictureWidthPx(node: HastNode): number {
+  const given = /^(\d+(?:\.\d+)?)(?:px)?$/i.exec(String(node.properties?.width ?? '').trim())
+  return given ? Math.min(Number(given[1]), PICTURE_MAX_PX) : PICTURE_PX
 }
 
 function elements(node: HastNode | undefined, tag: string): HastNode[] {
@@ -307,11 +334,21 @@ function walkCellMeasure(
     return
   }
 
-  if (node.tagName && INLINE_ATOM_TAGS.has(node.tagName)) {
+  if (node.tagName === 'img' && remoteLabelOf(node) === null) {
+    const px = pictureWidthPx(node)
+    state.atomCount++
+    state.currentLinePx += px
+    state.totalPx += px
+    if (px > state.longestUnbrokenPx) state.longestUnbrokenPx = px
+    return
+  }
+
+  // A remote image is the link it is drawn as; a link around a picture is as wide as the picture.
+  if (node.tagName && INLINE_ATOM_TAGS.has(node.tagName) && !hasPicture(node)) {
     const text = textOf(node).trim()
     if (!text) return
     const mono = node.tagName === 'code'
-    const overhead = node.tagName === 'a' ? LINK_ICON_OVERHEAD_PX : INLINE_CHIP_OVERHEAD_PX
+    const overhead = mono ? INLINE_CHIP_OVERHEAD_PX : LINK_ICON_OVERHEAD_PX
     state.atomCount++
     const { px, hasBreak } = measureRunPx(text, fontSize, mono, bold)
     const atomPx = px + overhead
