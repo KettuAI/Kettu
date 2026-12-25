@@ -731,7 +731,8 @@ export class WorkflowLibrary {
 
   /**
    * Creates or overwrites a user-authored workflow YAML from the editor and optionally approves
-   * the saved revision when it parses cleanly. Plugin-owned workflows remain read-only.
+   * the saved revision. Invalid YAML is refused before modifying or creating any file on disk.
+   * Plugin-owned workflows remain read-only.
    */
   saveUserWorkflow(params: WorkflowSaveParams): Promise<WorkflowSaveResult> {
     return this.queued(() => this.saveUserFile(params))
@@ -741,6 +742,15 @@ export class WorkflowLibrary {
     const { text, approve } = params
     if (Buffer.byteLength(text, 'utf8') > WORKFLOW_FILE_BYTES) {
       throw invalidParams(t('workflow.tooLarge'))
+    }
+    const parsed = parseWorkflow(text, this.deps.log)
+    if (!parsed.workflow) {
+      const problem = parsed.problems[0]
+      throw invalidParams(
+        problem
+          ? `${problem.at ? `${problem.at}: ` : ''}${problemText(problem)}`
+          : t('workflow.invalid'),
+      )
     }
     let id = params.workflowId
     const now = this.now()
@@ -763,10 +773,7 @@ export class WorkflowLibrary {
       this.markReplaced(nextRecord, text)
       this.data.entries[id] = nextRecord
     } else {
-      id = await this.publishNew(
-        parseWorkflow(text, this.deps.log).workflow?.name ?? 'workflow',
-        text,
-      )
+      id = await this.publishNew(parsed.workflow.name, text)
       this.data.entries[id] = { source: 'user', origin: null, addedAt: now, approved: null }
     }
 

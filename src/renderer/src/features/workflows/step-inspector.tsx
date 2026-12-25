@@ -94,6 +94,7 @@ export interface StepInspectorProps {
   otherHosts: readonly HostChoice[]
   localHostLabel: string
   disabled?: boolean
+  saveDisabled?: boolean
   onPatchStep: (patch: Partial<WorkflowAstStep>) => void
   onPatchMeta: (patch: WorkflowAstMetaPatch) => void
   onUpgradeToV2?: () => void
@@ -194,6 +195,7 @@ export function StepInspector({
   otherHosts,
   localHostLabel,
   disabled = false,
+  saveDisabled = false,
   onPatchStep,
   onPatchMeta,
   onUpgradeToV2,
@@ -1432,7 +1434,7 @@ export function StepInspector({
                     size="sm"
                     variant="outline"
                     className="flex-1"
-                    disabled={saving}
+                    disabled={saving || saveDisabled}
                     onClick={onSaveAsCopy}
                   >
                     <Glyph icon={Copy01Icon} size={12} />
