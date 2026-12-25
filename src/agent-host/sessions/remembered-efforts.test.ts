@@ -842,6 +842,7 @@ describe('per-(agent, model) remembered reasoning effort (#10227)', () => {
           entries: structuredClone(rec.entries.map((item) => item.entry)),
           from: 0,
           older: null,
+          plan: null,
         }
       },
       window: async (id: string) => {
