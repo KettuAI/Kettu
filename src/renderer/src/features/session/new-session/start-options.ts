@@ -591,6 +591,37 @@ export function startValues(
   return values
 }
 
+/**
+ * Builds `sessions.create` options for a custom provider model: removes any `thought_level` values
+ * leaked from the agent's official/prepared config and keeps the provider effort option only when
+ * explicitly picked on New session so the host can restore the target model's own remembered effort.
+ */
+export function providerStartOptions(params: {
+  agentId: AgentId
+  baseOptions: OptionValues | null
+  picks: OptionValues | undefined
+  entry: AgentOptions | undefined
+  preparedConfig?: readonly ConfigOption[]
+}): OptionValues | null {
+  const { agentId, baseOptions, picks, entry, preparedConfig } = params
+  const providerEffortId = providerEffortOptionId(harnessOf(agentId))
+  const providerEffortPick = providerEffortId ? picks?.[providerEffortId] : undefined
+  const next: OptionValues = baseOptions ? { ...baseOptions } : {}
+  const thoughtIds = new Set<string>(providerEffortId ? [providerEffortId] : [])
+  for (const option of [
+    ...(preparedConfig ?? []),
+    ...(entry?.config ?? []),
+    ...Object.values(entry?.levels ?? {}),
+  ]) {
+    if (option.category === 'thought_level') thoughtIds.add(option.id)
+  }
+  for (const id of thoughtIds) delete next[id]
+  if (providerEffortId && typeof providerEffortPick === 'string') {
+    next[providerEffortId] = providerEffortPick
+  }
+  return Object.keys(next).length > 0 ? next : null
+}
+
 // An item of the agent menu's list: an agent's model, or the agent with its default model when
 // its models are unknown. NUL cannot occur in an agent id or a model value.
 const SEPARATOR = '\0'

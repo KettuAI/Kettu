@@ -3,7 +3,7 @@
 
 import { canonicalClaudeModel, harnessOf } from './agents'
 import { documentedClaudeEfforts } from './claude-efforts'
-import { carriedEffort, modelHasNoLevels } from './effort'
+import { applyRememberedEffort, carriedEffort, modelHasNoLevels } from './effort'
 import {
   hasOwnLevels,
   listedByOpenCode,
@@ -1100,7 +1100,7 @@ const CODEX_EFFORT_LEVELS: readonly string[] = [
 ]
 const CODEX_DEFAULT_EFFORT_LEVELS: readonly string[] = ['low', 'medium', 'high', 'xhigh']
 const CLAUDE_EFFORT_LEVELS: readonly string[] = ['low', 'medium', 'high', 'xhigh', 'max']
-const CLAUDE_DEFAULT_EFFORT_LEVELS: readonly string[] = ['low', 'medium', 'high', 'max']
+const CLAUDE_DEFAULT_EFFORT_LEVELS: readonly string[] = ['low', 'medium', 'high', 'xhigh', 'max']
 const PI_EFFORT_LEVELS: readonly string[] = [
   'off',
   'minimal',
@@ -1510,6 +1510,7 @@ export interface ResolveProviderEffortParams {
   knownLevels: Readonly<Record<string, ConfigOption>> | undefined
   fallbackOption: SelectConfigOption | undefined
   pickedValue: string | undefined
+  rememberedEfforts?: Readonly<Record<string, string>>
   /**
    * The options an open session reported, when the levels are for that session as it runs. It takes
    * no other levels, so its own show whatever the provider or another session lists for the model.
@@ -1566,6 +1567,7 @@ export function resolveProviderEffortOption({
   knownLevels,
   fallbackOption,
   pickedValue,
+  rememberedEfforts,
   sessionConfig,
 }: ResolveProviderEffortParams): SelectConfigOption | undefined {
   if (!harnessId || !providerView) return fallbackOption
@@ -1581,9 +1583,9 @@ export function resolveProviderEffortOption({
     hasUsableEffortChoices(fallbackOption) && fallbackOption.value !== undefined
       ? String(fallbackOption.value)
       : undefined
-  const effectivePicked = pickedValue ?? fallbackValue
-  // These take the levels Kettu starts them with, so what they listed for an official model of the
-  // same name never applies.
+  const effectivePicked = pickedValue ?? (rememberedEfforts ? undefined : fallbackValue)
+  let resolved: SelectConfigOption | undefined
+  // These take the levels Kettu starts them with, not what they listed for an official model.
   if (
     harnessId !== 'claude-code' &&
     harnessId !== 'deepseek' &&
@@ -1596,26 +1598,31 @@ export function resolveProviderEffortOption({
         ? listedByOpenCode(providerView, knownLevels)
         : findKnownProviderLevels(knownLevels, harnessId, providerView.model)
     if (hasUsableEffortChoices(known)) {
-      const levels = known.choices.map((c) => c.value)
-      const carried = effectivePicked ? carriedEffort(levels, effectivePicked) : null
-      return {
-        ...known,
-        value: carried ?? String(known.value),
-      }
+      const carried = effectivePicked
+        ? carriedEffort(
+            known.choices.map((c) => c.value),
+            effectivePicked,
+          )
+        : null
+      resolved = { ...known, value: carried ?? String(known.value) }
     }
   }
-  const effectiveModelMeta = modelMeta ?? { id: providerView.model }
-  const built = buildProviderEffortOption(
-    harnessId,
-    effectiveModelMeta,
-    effectivePicked,
-    harnessId === 'pi'
-      ? providerStartLevels(harnessId, providerView, providerRecord, undefined)
-      : undefined,
-  )
-  return built && built.type === 'select' && built.choices
-    ? (built as SelectConfigOption)
-    : undefined
+  if (!resolved) {
+    const startLevels =
+      harnessId === 'pi'
+        ? providerStartLevels(harnessId, providerView, providerRecord, undefined)
+        : undefined
+    const built = buildProviderEffortOption(
+      harnessId,
+      modelMeta ?? { id: providerView.model },
+      effectivePicked,
+      startLevels,
+    )
+    resolved = built?.type === 'select' && built.choices ? (built as SelectConfigOption) : undefined
+  }
+  if (pickedValue !== undefined) return resolved
+  const key = encodeProviderModelChoice(providerView.providerId, providerView.model)
+  return applyRememberedEffort(resolved, rememberedEfforts, key)
 }
 
 export interface ResolvePickerEffortParams extends ResolveProviderEffortParams {
@@ -1623,11 +1630,7 @@ export interface ResolvePickerEffortParams extends ResolveProviderEffortParams {
   officialDisabled?: boolean
 }
 
-/**
- * Resolves the `thought_level` option shown by `AgentModelPicker` in both Bot mode (`isBotMode:
- * true`) and standard session/new-session mode so both share custom provider effort synthesis
- * without leaking stale official defaults into Bot mode or hiding official/non-reasoning rules.
- */
+/** Resolves `thought_level` for `AgentModelPicker` in both Bot and session/new-session modes. */
 export function resolvePickerEffortOption({
   isBotMode,
   harnessId,
@@ -1636,6 +1639,7 @@ export function resolvePickerEffortOption({
   knownLevels,
   fallbackOption,
   pickedValue,
+  rememberedEfforts,
   sessionConfig,
   officialDisabled = false,
 }: ResolvePickerEffortParams): SelectConfigOption | undefined {
@@ -1648,6 +1652,7 @@ export function resolvePickerEffortOption({
     knownLevels,
     fallbackOption: effectiveFallback,
     pickedValue,
+    rememberedEfforts: isBotMode ? undefined : rememberedEfforts,
     sessionConfig,
   })
 }

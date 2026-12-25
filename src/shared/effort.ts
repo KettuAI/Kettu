@@ -85,8 +85,39 @@ export function clampConfigThoughtLevel(config: readonly ConfigOption[]): {
 }
 
 /**
+ * Canonical key for `rememberedEfforts`: resolves mutable model aliases (such as Claude Code's
+ * `opus` or `default`) to the concrete model id they currently point to whenever unambiguous, so
+ * retargeting an alias to a newer version never transfers an older model's preference.
+ */
+export function rememberedEffortModelKey(
+  modelValue: string,
+  modelOption?: Pick<ConfigOption, 'choices'> | null,
+): string {
+  const choices = modelOption?.choices
+  if (!choices || choices.length === 0) return modelValue
+  const choice = choices.find((item) => item.value === modelValue)
+  const rowValue = choice?.shownAs ?? modelValue
+  const rowChoice = choices.find((item) => item.value === rowValue)
+  const candidateModelId = choice?.modelId ?? rowChoice?.modelId
+  if (typeof candidateModelId === 'string' && candidateModelId.length > 0) {
+    const ambiguous = choices.some(
+      (item) => item.modelId === candidateModelId && (item.shownAs ?? item.value) !== rowValue,
+    )
+    if (!ambiguous) return candidateModelId
+  }
+  const siblings = choices.filter(
+    (item) => item.shownAs === rowValue && item.value.toLowerCase() !== DEFAULT_EFFORT_VALUE,
+  )
+  if (siblings.length === 1) {
+    const concrete = siblings[0]!
+    return concrete.modelId && concrete.modelId.length > 0 ? concrete.modelId : concrete.value
+  }
+  return rowValue
+}
+
+/**
  * Looks up the user's last manually chosen effort for `modelValue` from `rememberedEfforts`,
- * resolving `shownAs` aliases (e.g. Claude Code's `default` -> `opus`) when `modelOption` is given.
+ * resolving aliases to their concrete model key when `modelOption` is given.
  */
 export function rememberedEffortForModel(
   rememberedEfforts: Readonly<Record<string, string>> | undefined,
@@ -96,19 +127,19 @@ export function rememberedEffortForModel(
   if (!rememberedEfforts || typeof modelValue !== 'string' || modelValue.length === 0) {
     return undefined
   }
+  const key = rememberedEffortModelKey(modelValue, modelOption)
+  const byKey = rememberedEfforts[key]
+  if (typeof byKey === 'string' && byKey.length > 0) return byKey
   const direct = rememberedEfforts[modelValue]
   if (typeof direct === 'string' && direct.length > 0) return direct
   const choices = modelOption?.choices
   if (!choices) return undefined
-  const choice = choices.find((item) => item.value === modelValue)
-  if (choice?.shownAs) {
-    const byShownAs = rememberedEfforts[choice.shownAs]
-    if (typeof byShownAs === 'string' && byShownAs.length > 0) return byShownAs
-  }
-  const alias = choices.find((item) => item.shownAs === modelValue)
-  if (alias) {
-    const byAlias = rememberedEfforts[alias.value]
-    if (typeof byAlias === 'string' && byAlias.length > 0) return byAlias
+  const defaultAlias = choices.find(
+    (item) => item.shownAs === modelValue && item.value.toLowerCase() === DEFAULT_EFFORT_VALUE,
+  )
+  if (defaultAlias) {
+    const byDefault = rememberedEfforts[defaultAlias.value]
+    if (typeof byDefault === 'string' && byDefault.length > 0) return byDefault
   }
   return undefined
 }
@@ -464,4 +495,17 @@ export function resolveSessionEffectiveEffortLabel(input: {
     return formatEffortLabel(effectiveEffortOf(input.config!), option)
   }
   return formatEffortLabel(input.summaryEffort)
+}
+
+/** Applies a supported per-model remembered effort to `option` without clamping down. */
+export function applyRememberedEffort<T extends ConfigOption>(
+  option: T | undefined,
+  remembered: Readonly<Record<string, string>> | undefined,
+  modelKey: string,
+  modelOption?: ConfigOption,
+): T | undefined {
+  if (!option || !remembered) return option
+  const saved = rememberedEffortForModel(remembered, modelKey, modelOption)
+  const restored = supportedRememberedEffort(option, saved)
+  return restored !== null && restored !== option.value ? { ...option, value: restored } : option
 }

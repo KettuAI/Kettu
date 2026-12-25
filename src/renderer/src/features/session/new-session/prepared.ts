@@ -3,6 +3,8 @@
 // the session model.
 
 import type { SessionSummary } from '@shared/agent-host'
+import { providerEffortOptionId } from '@shared/agent-providers'
+import { harnessOf } from '@shared/agents'
 import { CODEX_COLLABORATION_OPTION_ID } from '@shared/permission-modes'
 import { peerSpeedOptionIds } from '@shared/speed-option'
 import { isConfigValue, type AgentId, type ConfigOption } from '@shared/thread'
@@ -515,6 +517,35 @@ export function dropPick(hostId: string | null, agentId: AgentId, optionId: stri
   nonRememberedOptions.delete(setKey(hostId, agentId, optionId))
   cancelQueuedOption(hostId, agentId, optionId)
   settlePick(hostId, agentId, optionId, value)
+}
+
+/**
+ * Drops stale draft `thought_level` picks for `(hostId, agentId)` when switching to another model
+ * or provider so an earlier model's effort does not override the next model's preference or default.
+ */
+export function dropEffortPicks(
+  hostId: string | null,
+  agentId: AgentId,
+  keepIds?: ReadonlySet<string>,
+): void {
+  const state = useAgentOptionsStore.getState()
+  const entry = optionsOn(state, hostId)[agentId]
+  const preparedConfigList = preparedFor(state, hostId, agentId)?.summary?.prepared?.config
+  const ids = new Set<string>()
+  const providerEffortId = providerEffortOptionId(harnessOf(agentId))
+  if (providerEffortId) ids.add(providerEffortId)
+  for (const option of [
+    ...(preparedConfigList ?? []),
+    ...(entry?.config ?? []),
+    ...Object.values(entry?.levels ?? {}),
+  ]) {
+    if (option.category === 'thought_level') ids.add(option.id)
+  }
+  for (const id of ids) {
+    if (keepIds?.has(id)) continue
+    dropPick(hostId, agentId, id)
+    clearOptionRefused(hostId, agentId, id)
+  }
 }
 
 /**

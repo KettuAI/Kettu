@@ -363,6 +363,7 @@ async function createEffortHarness(opts: HarnessOptions = {}) {
     modelSpecs,
     optionsStore,
     sessions,
+    runtimes,
     promptSnapshots,
     effortIdOf: (agentId: AgentId) => (agentId === AGENT_A ? 'effort' : 'reasoning_effort'),
   }
@@ -722,5 +723,49 @@ describe('per-(agent, model) remembered reasoning effort (#10227)', () => {
       'model-a': 'xhigh',
       'model-b': 'low',
     })
+  })
+
+  it('keeps the agent actual effort and notifies when restoring remembered effort is rejected on model switch', async () => {
+    const h = await createEffortHarness()
+    const effortId = h.effortIdOf(AGENT_A)
+
+    const s1 = await h.sessions.create({
+      agentId: AGENT_A,
+      projectPath: h.repoDir,
+      prompt: [{ type: 'text', text: 'start' }],
+    })
+    await vi.waitFor(() => expect(h.sessions.summary(s1.id).status).toBe('ready'))
+
+    // Save xhigh for model-a, then switch to model-b.
+    await h.sessions.setConfigOption(s1.id, effortId, 'xhigh')
+    await h.sessions.setConfigOption(s1.id, 'model', 'model-b')
+
+    // Reject restoring effort on the switch back to model-a while the agent reports medium.
+    const runtime = h.runtimes.get(AGENT_A)!
+    const origSetConfig = runtime.connection.setConfigOption!
+    runtime.connection.setConfigOption = async (acpId, id, value) => {
+      if (id === effortId && value === 'xhigh') {
+        throw new Error('effort temporarily refused')
+      }
+      return origSetConfig(acpId, id, value)
+    }
+
+    await h.sessions.setConfigOption(s1.id, 'model', 'model-a')
+
+    const opened = await h.sessions.open(s1.id)
+    expect(optionValue(opened.session.config, effortId)).toBe('medium')
+    expect(
+      opened.entries.some(
+        (entry) =>
+          entry.kind === 'notice' &&
+          /effort|xhigh/i.test(`${entry.title} ${entry.description ?? ''}`),
+      ),
+    ).toBe(true)
+    // Remembered preference for model-a stays intact for later retries.
+    expect(h.optionsStore.get(AGENT_A)?.rememberedEfforts?.['model-a']).toBe('xhigh')
+
+    await h.sessions.prompt(s1.id, [{ type: 'text', text: 'next turn' }])
+    await vi.waitFor(() => expect(h.sessions.summary(s1.id).status).toBe('ready'))
+    expect(optionValue(h.promptSnapshots.at(-1)!.config, effortId)).toBe('medium')
   })
 })

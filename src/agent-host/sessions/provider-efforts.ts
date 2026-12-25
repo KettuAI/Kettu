@@ -14,7 +14,8 @@ import { hasOwnLevels } from '@shared/provider-start-levels'
 import { harnessOf, type AgentId, type HarnessId } from '@shared/agents'
 import { supportedRememberedEffort } from '@shared/effort'
 import type { ProviderModel } from '@shared/providers'
-import type { ConfigOption, SessionProviderView, SessionView } from '@shared/thread'
+import type { ConfigOption, SessionProviderView, SessionView, ThreadEntry } from '@shared/thread'
+import { t } from '../i18n'
 import { managedProviderKey } from '../providers/backup'
 import type { SessionRecord } from '../storage'
 import { PROVIDER_LEVELS_CHANGED_REASON } from './constants'
@@ -28,6 +29,8 @@ export interface ProviderEffortsHost {
   isOwnRecord(record: SessionRecord): boolean
   update(live: Live, changes: Partial<SessionView>): void
   persist(live: Live): void
+  save?(live: Live): void
+  notice?(live: Live, notice: Omit<Extract<ThreadEntry, { kind: 'notice' }>, 'id'>): void
   canReopen(live: Live): boolean
   holdReason(live: Live): string | null
   release(live: Live, why: string): void
@@ -97,8 +100,17 @@ export class ProviderEfforts {
     return started === undefined || started === this.listed(live.record.agentId, provider)
   }
 
+  /** Clears pending provider effort recovery once the user explicitly chooses effort or model. */
+  clearWanted(live: Live, category?: ConfigOption['category']): void {
+    if (live.record.providerWantedEffort === undefined) return
+    if (category !== undefined && category !== 'thought_level' && category !== 'model') return
+    delete live.record.providerWantedEffort
+    if (live.saved) this.host.save?.(live)
+  }
+
   /** The options of a session that goes to `provider`, or undefined when they stay as they are. */
   async switched(live: Live, provider: SessionProviderView): Promise<ConfigOption[] | undefined> {
+    delete live.record.providerWantedEffort
     const { agentId } = live.record
     const harnessId = harnessOf(agentId)
     const record = await this.host.deps.agentProviders?.getProvider(provider.providerId)
@@ -131,37 +143,106 @@ export class ProviderEfforts {
    * those the user set for the model, and for Claude Code also the ones its name stands for.
    */
   kept(record: SessionRecord, config: ConfigOption[]): ConfigOption[] {
-    if (!record.provider || record.origin === 'subagent' || config.length === 0) return config
+    return this.reconcileKept(record, config).config
+  }
+
+  private reconcileKept(
+    record: SessionRecord,
+    config: ConfigOption[],
+  ): {
+    config: ConfigOption[]
+    recordChanged: boolean
+    loweredNotice: Omit<Extract<ThreadEntry, { kind: 'notice' }>, 'id'> | null
+  } {
+    if (!record.provider || record.origin === 'subagent' || config.length === 0) {
+      return { config, recordChanged: false, loweredNotice: null }
+    }
     const harnessId = harnessOf(record.agentId)
     const model = this.modelOf(harnessId, record.provider)
-    if (!model) return config
+    if (!model) return { config, recordChanged: false, loweredNotice: null }
     const set = model.reasoning === false || Boolean(model.reasoningLevels?.length)
-    if (!set && harnessId !== 'claude-code') return config
+    if (!set && harnessId !== 'claude-code') {
+      return { config, recordChanged: false, loweredNotice: null }
+    }
     const current = effortOf(config)
     const levels = providerModelEffortLevels(harnessId, model)
     const own = (current?.choices ?? []).filter((choice) => choice.value !== 'default')
-    if (own.length === levels.length && own.every(({ value }) => levels.includes(value))) {
-      return config
+    const sameChoices =
+      own.length === levels.length && own.every(({ value }) => levels.includes(value))
+    const currentValue = typeof current?.value === 'string' ? current.value : null
+    const savedWanted = record.providerWantedEffort
+    if (sameChoices) {
+      if (savedWanted === undefined) {
+        return { config, recordChanged: false, loweredNotice: null }
+      }
+      if (savedWanted === currentValue) {
+        delete record.providerWantedEffort
+        return { config, recordChanged: true, loweredNotice: null }
+      }
+      if (!levels.includes(savedWanted)) {
+        return { config, recordChanged: false, loweredNotice: null }
+      }
     }
-    const value = typeof current?.value === 'string' ? current.value : null
-    const effort = buildProviderEffortOption(harnessId, model, value)
+    const wanted = savedWanted ?? currentValue
+    const effort = buildProviderEffortOption(harnessId, model, wanted)
     // An agent with a level of its own for "not set" keeps it.
     const unset = current?.choices?.find((choice) => choice.value === 'default')
-    if (!effort || !unset) return withEffort(config, effort)
-    return withEffort(config, {
-      ...effort,
-      value: value === unset.value ? value : effort.value,
-      choices: [unset, ...(effort.choices ?? []).filter((c) => c.value !== unset.value)],
-    })
+    const nextEffort =
+      !effort || !unset
+        ? effort
+        : {
+            ...effort,
+            value: wanted === unset.value ? wanted : effort.value,
+            choices: [unset, ...(effort.choices ?? []).filter((c) => c.value !== unset.value)],
+          }
+    const nextValue = typeof nextEffort?.value === 'string' ? nextEffort.value : null
+    const hasExplicitWanted = wanted !== null && wanted !== 'default'
+    let recordChanged = false
+    let loweredNotice: Omit<Extract<ThreadEntry, { kind: 'notice' }>, 'id'> | null = null
+    if (hasExplicitWanted && nextValue !== wanted) {
+      if (record.providerWantedEffort !== wanted) {
+        record.providerWantedEffort = wanted
+        recordChanged = true
+      }
+      if (currentValue !== null && currentValue !== 'default' && nextValue !== currentValue) {
+        const nameOf = (v: string): string =>
+          current?.choices?.find((c) => c.value === v)?.name ??
+          nextEffort?.choices?.find((c) => c.value === v)?.name ??
+          v
+        loweredNotice = {
+          kind: 'notice',
+          severity: 'warning',
+          title:
+            nextValue !== null
+              ? t('notice.effortLowered.title', {
+                  from: nameOf(currentValue),
+                  to: nameOf(nextValue),
+                })
+              : t('notice.effortLowered.titleCleared', { from: nameOf(currentValue) }),
+          description: t('notice.effortLowered.description', { from: nameOf(wanted) }),
+        }
+      }
+    } else if (record.providerWantedEffort !== undefined) {
+      delete record.providerWantedEffort
+      recordChanged = true
+    }
+    return { config: withEffort(config, nextEffort), recordChanged, loweredNotice }
   }
 
   /** Updates the options of a session whose agent is not running, or is about to go. */
   keep(live: Live): void {
     if (live.prepared) return
-    const config = this.kept(live.record, live.thread.session.config)
-    if (config === live.thread.session.config) return
-    this.host.update(live, { config })
-    if (live.saved) this.host.persist(live)
+    const { config, recordChanged, loweredNotice } = this.reconcileKept(
+      live.record,
+      live.thread.session.config,
+    )
+    if (config === live.thread.session.config && !recordChanged) return
+    if (config !== live.thread.session.config) this.host.update(live, { config })
+    if (loweredNotice) this.host.notice?.(live, loweredNotice)
+    if (live.saved) {
+      if (recordChanged) this.host.save?.(live)
+      this.host.persist(live)
+    }
   }
 
   /** The providers changed: each session takes the levels its model has now, once it is idle. */

@@ -18,7 +18,12 @@ import {
   moveProviderRefs,
 } from '@shared/agent-providers'
 import { harnessOf, isStartMode } from '@shared/agents'
-import { carriedLevel, modelHasNoLevels, rememberedEffortForModel } from '@shared/effort'
+import {
+  carriedLevel,
+  modelHasNoLevels,
+  rememberedEffortForModel,
+  rememberedEffortModelKey,
+} from '@shared/effort'
 import { modeOptionIdFor } from '@shared/permission-modes'
 import { piPermissionModesEnabled, type HostSettings } from '@shared/settings'
 import {
@@ -1161,7 +1166,7 @@ export class AgentOptionsStore {
         rememberedEfforts,
         before,
         config,
-        activeModel: modelInUse(config),
+        activeModel: effortModelKeyInConfig(config),
       })
       if (dropped && !replaced.some((r) => r.option.id === dropped.option.id)) {
         replaced.push(dropped)
@@ -1350,14 +1355,24 @@ export class AgentOptionsStore {
       }
       if (option.category === 'thought_level' && typeof value === 'string' && value.length > 0) {
         const used = modelInUse(config)
+        const concrete = effortModelKeyInConfig(config)
         const modelKey =
           meta?.modelKey !== undefined
             ? meta.modelKey
-            : used && !isSyntheticModelInConfig(modelOption, used)
-              ? used
+            : concrete && !isSyntheticModelInConfig(modelOption, used ?? concrete)
+              ? concrete
               : null
         if (modelKey) {
-          rememberedEfforts = recordRememberedEffort(current.rememberedEfforts, modelKey, value)
+          const base =
+            used &&
+            used !== modelKey &&
+            current.rememberedEfforts &&
+            used in current.rememberedEfforts
+              ? Object.fromEntries(
+                  Object.entries(current.rememberedEfforts).filter(([key]) => key !== used),
+                )
+              : current.rememberedEfforts
+          rememberedEfforts = recordRememberedEffort(base, modelKey, value)
         }
       }
     }
@@ -1612,6 +1627,13 @@ export function modelInUse(config: readonly ConfigOption[]): string | null {
   const option = config.find((o) => o.category === 'model' && o.type === 'select')
   if (!option || typeof option.value !== 'string') return null
   return option.choices?.find((c) => c.value === option.value)?.shownAs ?? option.value
+}
+
+/** Concrete model key for `rememberedEfforts`, keeping preferences tied to the underlying model id. */
+export function effortModelKeyInConfig(config: readonly ConfigOption[]): string | null {
+  const option = config.find((o) => o.category === 'model' && o.type === 'select')
+  if (!option || typeof option.value !== 'string') return null
+  return rememberedEffortModelKey(option.value, option)
 }
 
 /** The entry with `model` first among its recent models. */

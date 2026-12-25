@@ -160,4 +160,32 @@ describe('ProviderEfforts', () => {
     expect(efforts.covers(live, { providerId: 'p', model: 'same' })).toBe(true)
     expect(efforts.covers(live, { providerId: 'p', model: 'other' })).toBe(false)
   })
+
+  it('notifies and restores original effort after a temporary provider refresh drops it', () => {
+    const { live, host, efforts, set } = setup('claude-code', 'custom/gemini-4-neon')
+    const notices: unknown[] = []
+    ;(host as Record<string, unknown>).notice = (_target: Live, entry: unknown) =>
+      notices.push(entry)
+    live.connection = null
+    live.thread.session.config = [effort('xhigh', ['high', 'xhigh', 'max'])]
+    set(['high', 'max'])
+
+    expect(live.thread.session.config).toMatchObject([{ value: 'high' }])
+    expect(notices).toHaveLength(1)
+    expect(notices[0]).toMatchObject({
+      kind: 'notice',
+      severity: 'warning',
+    })
+    expect((notices[0] as { title: string }).title).toContain('xhigh')
+    expect((notices[0] as { title: string }).title).toContain('high')
+    expect((notices[0] as { description?: string }).description).toContain('xhigh')
+    expect((notices[0] as { description?: string }).description).not.toContain('{{')
+
+    // Once the provider restores xhigh, the session recovers xhigh automatically.
+    set(['high', 'xhigh', 'max'])
+    expect(live.thread.session.config).toMatchObject([{ value: 'xhigh' }])
+    expect(efforts.kept(live.record, live.thread.session.config)).toMatchObject([
+      { value: 'xhigh' },
+    ])
+  })
 })

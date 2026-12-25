@@ -1342,4 +1342,61 @@ describe('AgentOptionsStore per-(agent, model) rememberedEfforts (#10227)', () =
       expect(parsed.agents['claude-code']?.remembered).toEqual({ model: 'model-a', effort: 'high' })
     }
   })
+
+  it('keeps remembered effort attached to the concrete model when a Claude alias moves to a newer version', async () => {
+    const root = await tempFolder('kettu-alias-effort-')
+    const store = new AgentOptionsStore({
+      file: agentOptionsFile(root, () => {}),
+      changed: () => {},
+    })
+    const modelsV1: ConfigOption = {
+      id: 'model',
+      name: 'Model',
+      category: 'model',
+      type: 'select',
+      value: 'opus',
+      choices: [
+        { value: 'default', name: 'Default', modelId: 'claude-opus-4-6', shownAs: 'opus' },
+        { value: 'opus', name: 'Opus 4.6', modelId: 'claude-opus-4-6' },
+        { value: 'claude-opus-4-6', name: 'Opus 4.6', modelId: 'claude-opus-4-6', shownAs: 'opus' },
+      ],
+    }
+    store.started('claude-code', [MODE_OPTION, modelsV1, EFFORT_A], '/repo', {
+      opus: EFFORT_A,
+      'claude-opus-4-6': EFFORT_A,
+    })
+
+    // User manually picks High on opus (which currently resolves to claude-opus-4-6).
+    store.chose('claude-code', EFFORT_A, 'high', [
+      MODE_OPTION,
+      modelsV1,
+      { ...EFFORT_A, value: 'high' },
+    ])
+    expect(store.rememberedEffortOf('claude-code', 'claude-opus-4-6', modelsV1)).toBe('high')
+    expect(store.rememberedEffortOf('claude-code', 'opus', modelsV1)).toBe('high')
+
+    // Later catalog update points opus to claude-opus-4-7 while keeping claude-opus-4-6 selectable.
+    const modelsV2: ConfigOption = {
+      id: 'model',
+      name: 'Model',
+      category: 'model',
+      type: 'select',
+      value: 'opus',
+      choices: [
+        { value: 'default', name: 'Default', modelId: 'claude-opus-4-7', shownAs: 'opus' },
+        { value: 'opus', name: 'Opus 4.7', modelId: 'claude-opus-4-7' },
+        { value: 'claude-opus-4-7', name: 'Opus 4.7', modelId: 'claude-opus-4-7', shownAs: 'opus' },
+        { value: 'claude-opus-4-6', name: 'Opus 4.6', modelId: 'claude-opus-4-6' },
+      ],
+    }
+    store.started('claude-code', [MODE_OPTION, modelsV2, EFFORT_A], '/repo', {
+      opus: EFFORT_A,
+      'claude-opus-4-7': EFFORT_A,
+      'claude-opus-4-6': EFFORT_A,
+    })
+
+    expect(store.rememberedEffortOf('claude-code', 'claude-opus-4-6', modelsV2)).toBe('high')
+    expect(store.rememberedEffortOf('claude-code', 'claude-opus-4-7', modelsV2)).toBeUndefined()
+    expect(store.rememberedEffortOf('claude-code', 'opus', modelsV2)).toBeUndefined()
+  })
 })
