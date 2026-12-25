@@ -1,6 +1,7 @@
 {
   "numberField": {
     "typeRange": "Type {{min}}–{{max}}",
+    "outOfRange": "Enter {{range}}",
     "defaultBadge": "Default",
     "noLimit": "No limit",
     "openOptions": "Choose {{label}}"

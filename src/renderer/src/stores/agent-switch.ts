@@ -1,6 +1,6 @@
 import { create } from 'zustand'
 import type { PendingProviderSwitch } from '@shared/agent-providers'
-import type { AgentId, SessionProviderView } from '@shared/thread'
+import type { AgentId, SessionProviderView, SessionView } from '@shared/thread'
 import type { OptionValues } from '@renderer/stores/agent-options'
 
 /** Target role selected for the next turn during a session switch. */
@@ -61,4 +61,50 @@ export function dropStagedSwitch(sessionId: string): void {
 export function updatePendingSwitch(sessionId: string, changes: Partial<PendingSwitch>): void {
   const current = useAgentSwitchStore.getState().pending[sessionId]
   if (current) setPendingSwitch(sessionId, { ...current, ...changes })
+}
+
+function sameProviderView(
+  a: SessionProviderView | null | undefined,
+  b: SessionProviderView | null | undefined,
+): boolean {
+  if (!a && !b) return true
+  if (!a || !b) return false
+  return a.providerId === b.providerId && a.model === b.model && a.protocol === b.protocol
+}
+
+/**
+ * Whether the live session already reflects the target agent, role, and model provider staged in
+ * `pending` (for example after another window or mobile device executed the handoff).
+ */
+export function isPendingSwitchSatisfied(
+  pending: PendingSwitch,
+  session: Pick<SessionView, 'agentId' | 'provider' | 'role'>,
+  mustSwitch = false,
+): boolean {
+  if (mustSwitch) return false
+  if (pending.agentId !== session.agentId) return false
+  if (pending.role !== undefined) {
+    const wantRole = pending.role?.ref ?? null
+    const haveRole = session.role?.name ?? null
+    if (wantRole !== haveRole) return false
+  }
+  if (pending.provider !== undefined && !sameProviderView(pending.provider, session.provider)) {
+    return false
+  }
+  return true
+}
+
+/**
+ * Clears a staged pending switch when the live session already matches its target agent, role,
+ * and provider.
+ */
+export function reconcilePendingSwitch(
+  sessionId: string,
+  session: Pick<SessionView, 'agentId' | 'provider' | 'role'>,
+  mustSwitch = false,
+): void {
+  const current = useAgentSwitchStore.getState().pending[sessionId]
+  if (current && isPendingSwitchSatisfied(current, session, mustSwitch)) {
+    setPendingSwitch(sessionId, null)
+  }
 }
