@@ -2709,6 +2709,7 @@ export class AgentHost {
     })
     this.artifactService = new ArtifactService({
       platform,
+      replyCards: () => this.settings.replyCards ?? 'auto',
       workflow: {
         library: this.workflowLibrary,
         marketplace: this.marketCommunity,
