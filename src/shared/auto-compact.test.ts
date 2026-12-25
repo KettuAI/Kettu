@@ -1,5 +1,14 @@
 import { describe, expect, it } from 'vitest'
-import { compactLabel, compactSpec, compactSteps, parseCompactValue } from './auto-compact'
+import {
+  AGY_AUTO_COMPACT_DEFAULT_PERCENT,
+  compactLabel,
+  compactSpec,
+  compactSteps,
+  isAgyAutoCompactThreshold,
+  parseCompactValue,
+  takesAutoCompact,
+  takesKettuAutoCompact,
+} from './auto-compact'
 
 describe('compactLabel', () => {
   it('writes in full a value its short form would round (#9509)', () => {
@@ -24,5 +33,23 @@ describe('compactLabel', () => {
     expect(
       compactSteps(compactSpec('codex')!).map((step) => compactLabel('trigger', step)),
     ).toEqual(['100K', '128K', '200K', '256K', '272K', '300K', '400K', '500K', '750K', '1M'])
+  })
+
+  it('validates Kettu-triggered Antigravity idle auto-compact thresholds separately from harness specs', () => {
+    expect(AGY_AUTO_COMPACT_DEFAULT_PERCENT).toBe(85)
+    expect(takesAutoCompact('antigravity')).toBe(false)
+    expect(takesKettuAutoCompact('antigravity')).toBe(true)
+    expect(takesKettuAutoCompact('antigravity~work')).toBe(true)
+    expect(takesKettuAutoCompact('codex')).toBe(false)
+
+    expect(isAgyAutoCompactThreshold(false)).toBe(true)
+    expect(isAgyAutoCompactThreshold(10)).toBe(true)
+    expect(isAgyAutoCompactThreshold(85)).toBe(true)
+    expect(isAgyAutoCompactThreshold(100)).toBe(true)
+    expect(isAgyAutoCompactThreshold(9)).toBe(false)
+    expect(isAgyAutoCompactThreshold(101)).toBe(false)
+    expect(isAgyAutoCompactThreshold(85.5)).toBe(false)
+    expect(isAgyAutoCompactThreshold(true)).toBe(false)
+    expect(isAgyAutoCompactThreshold(null)).toBe(false)
   })
 })
