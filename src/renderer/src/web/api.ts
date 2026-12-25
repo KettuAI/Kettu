@@ -516,14 +516,17 @@ export function webApi(link: HostLink, settings: WebSettings, context: WebHostCo
       pushed: () => isPushed,
     }
     if (attentionBackgroundTasks(attention) > 0 && !inFront()) {
-      void import('@renderer/lib/i18n').then(({ i18n }) =>
-        notifyAttention(attention, {
-          ...deps,
-          stillRunning: (count, body) => i18n.t('web:notifications.stillRunning', { count, body }),
-        }),
-      )
+      void import('@renderer/lib/i18n')
+        .then(({ i18n }) =>
+          notifyAttention(attention, {
+            ...deps,
+            stillRunning: (count, body) =>
+              i18n.t('web:notifications.stillRunning', { count, body }),
+          }),
+        )
+        .catch(() => {})
     } else {
-      notifyAttention(attention, deps)
+      void notifyAttention(attention, deps)
     }
     if (!isPushed && currentSettings.notifications[attentionSetting(attention)]) {
       const scenario = attentionSoundScenario(attention)

@@ -1,6 +1,6 @@
 "NSAppleEventsUsageDescription" = "智能体或终端运行的命令需要使用 AppleScript。";
-"NSCameraUsageDescription" = "智能体或终端运行的命令需要使用摄像头。";
-"NSMicrophoneUsageDescription" = "智能体或终端运行的命令需要使用麦克风。";
+"NSCameraUsageDescription" = "Kettu 需要使用摄像头以显示连接的 iPhone 或 iPad 画面，或供智能体和终端运行的命令使用。";
+"NSMicrophoneUsageDescription" = "Kettu 需要使用麦克风以显示连接的 iPhone 或 iPad 画面，或供智能体和终端运行的命令使用。";
 "NSDesktopFolderUsageDescription" = "智能体或终端运行的命令需要访问“桌面”文件夹中的文件。";
 "NSDocumentsFolderUsageDescription" = "智能体或终端运行的命令需要访问“文稿”文件夹中的文件。";
 "NSDownloadsFolderUsageDescription" = "智能体或终端运行的命令需要访问“下载”文件夹中的文件。";

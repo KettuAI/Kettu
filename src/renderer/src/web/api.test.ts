@@ -1133,4 +1133,90 @@ describe('webApi avatars and resync recovery', () => {
     expect(legacyFake.request).toHaveBeenCalledWith('host.info', undefined)
     expect(legacyFake.request).not.toHaveBeenCalledWith('updates.restart', undefined)
   })
+
+  it('still plays sound when browser Notification constructor throws on attention events', async () => {
+    const playWebNotificationSound = vi.fn(async () => true)
+    vi.doMock('@renderer/lib/notification-sound', () => ({
+      playWebAudioBytes: vi.fn(async () => false),
+      playWebNotificationSound,
+    }))
+    stubBrowserGlobals()
+    vi.stubGlobal('document', {
+      visibilityState: 'visible',
+      title: 'Kettu',
+      hasFocus: () => false,
+      addEventListener: vi.fn(),
+      removeEventListener: vi.fn(),
+    })
+    const ThrowingNotification = function () {
+      throw new TypeError('Notification constructor cannot be used in this context')
+    }
+    Object.defineProperty(ThrowingNotification, 'permission', { value: 'granted' })
+    vi.stubGlobal('Notification', ThrowingNotification)
+    vi.stubGlobal('window', {
+      isSecureContext: true,
+      Notification: ThrowingNotification,
+      addEventListener: vi.fn(),
+      removeEventListener: vi.fn(),
+      focus: vi.fn(),
+      location: { href: 'https://app.kettu.sh/', protocol: 'https:' },
+    })
+
+    const { webApi } = await import('./api')
+    const adminListeners = new Set<(event: unknown) => void>()
+    const link = {
+      state: { kind: 'connecting' } as LinkState,
+      request: vi.fn(async () => null),
+      send: vi.fn(),
+      wake: vi.fn(),
+      onState: () => () => {},
+      onMessage: () => () => {},
+      onAdminEvent: (listener: (event: unknown) => void) => {
+        adminListeners.add(listener)
+        return () => adminListeners.delete(listener)
+      },
+      onHostEvent: () => () => {},
+      onTerminalEvent: () => () => {},
+      onDeviceEvent: () => () => {},
+      onRemoteDesktopEvent: () => () => {},
+    } as unknown as HostLink
+
+    const soundSettings = {
+      ...fakeSettings,
+      current: vi.fn(() => ({
+        ...DEFAULT_SETTINGS,
+        notifications: {
+          ...DEFAULT_SETTINGS.notifications,
+          sound: true,
+          soundTiming: 'unfocused' as const,
+        },
+      })),
+    } as unknown as WebSettings
+
+    webApi(link, soundSettings, {
+      id: 'host-1',
+      address: null,
+      known: { name: 'Mac', deviceName: 'iPad' },
+      forget: async () => {},
+      storage: null,
+    })
+
+    expect(() => {
+      for (const listener of adminListeners) {
+        listener({
+          type: 'attention',
+          attention: {
+            kind: 'permission',
+            sessionId: 'sess-ios',
+            title: 'Needs approval',
+            body: 'Allow command',
+          },
+        })
+      }
+    }).not.toThrow()
+
+    await vi.waitFor(() => {
+      expect(playWebNotificationSound).toHaveBeenCalledTimes(1)
+    })
+  })
 })
