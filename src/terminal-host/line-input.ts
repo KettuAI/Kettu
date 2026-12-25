@@ -8,9 +8,16 @@
 // (alternate screen active or non-canonical tty mode `icanon === false`), keys typed while it runs
 // count as consumed by that program and the line state restores to what it was before it started.
 
+import { ControlWait } from '@shared/control'
 import type { Platform } from '@shared/platform'
+import type {
+  TerminalCall,
+  TerminalCallAnswer,
+  TerminalCallErrorCode,
+} from '@shared/terminal-agent'
 import { stripTerminalReports } from '@shared/terminal-input'
 import type { TtyModes } from './password'
+import { hasRunningChildProcess, type WindowsProcess } from './windows-busy'
 
 const PASTE_START = '\x1b[200~'
 const PASTE_END = '\x1b[201~'
@@ -531,10 +538,23 @@ export function unsubmittedInputMessage(terminalId: string): string {
 }
 
 export interface ExistingRunTarget {
-  info: { owner: unknown; exitCode: number | null; title: string }
-  pty: unknown
+  info: {
+    owner: unknown
+    exitCode: number | null
+    title: string
+    busy: boolean
+    waiting: 'password' | null
+  }
+  pty: { readonly pid: number } | null
   command: unknown
   lineInput: UnsubmittedInputTracker
+  windowsBackground: ReadonlySet<number>
+}
+
+export interface ExistingRunCheckEnv {
+  platform: Platform
+  windowsProcesses?: () =>
+    Promise<readonly WindowsProcess[] | null> | readonly WindowsProcess[] | null
 }
 
 /** Returns why an explicit `terminalId` cannot accept a new `terminal_run` command, or null. */
@@ -562,7 +582,7 @@ export function existingTerminalRunProblem(
       message: `Terminal ${terminalId} is still starting its previous command. Wait for it or omit terminalId to open another terminal.`,
     }
   }
-  if (busy) {
+  if (busy || target.info.waiting !== null) {
     return {
       code: 'failed',
       message: `Terminal ${terminalId} is still running "${target.info.title}". Stop it first, pass another terminalId, or omit terminalId to open a new terminal.`,
@@ -572,4 +592,175 @@ export function existingTerminalRunProblem(
     return { code: 'failed', message: unsubmittedInputMessage(terminalId) }
   }
   return null
+}
+
+/** Samples the Windows process table when needed to judge whether `target` is busy. */
+export async function sampleExistingRunProcesses(
+  target: ExistingRunTarget,
+  env: ExistingRunCheckEnv,
+): Promise<readonly WindowsProcess[] | null | undefined> {
+  if (
+    env.platform !== 'win32' ||
+    !env.windowsProcesses ||
+    !target.pty ||
+    target.info.exitCode !== null ||
+    target.command !== null
+  ) {
+    return undefined
+  }
+  return await Promise.resolve(env.windowsProcesses()).catch(() => null)
+}
+
+/**
+ * Synchronously checks whether `target` can accept a `terminal_run` command using an already
+ * sampled Windows process snapshot (if any), so no await happens between the check and writing.
+ */
+export function recheckExistingTerminalRun(
+  terminalId: string,
+  target: ExistingRunTarget,
+  readOnly: boolean | undefined,
+  platform: Platform,
+  refreshInfo: () => void,
+  windowsProcesses?: readonly WindowsProcess[] | null,
+): { code: 'not_allowed' | 'failed'; message: string } | null {
+  let busy = false
+  if (target.pty && target.info.exitCode === null && target.command === null) {
+    if (platform !== 'win32') {
+      refreshInfo()
+      busy = target.info.busy
+    } else if (windowsProcesses) {
+      busy = hasRunningChildProcess(target.pty.pid, windowsProcesses, target.windowsBackground)
+      if (!busy && target.info.busy) target.lineInput.noteIdle()
+    } else {
+      busy = target.info.busy
+    }
+  }
+  return existingTerminalRunProblem(terminalId, target, readOnly, busy)
+}
+
+export type VerifiedExistingRun<TResult> =
+  | { kind: 'ok'; result: TResult }
+  | { kind: 'held'; processes?: readonly WindowsProcess[] | null }
+  | { kind: 'gone'; processes?: readonly WindowsProcess[] | null }
+  | {
+      kind: 'problem'
+      problem: { code: 'not_allowed' | 'failed'; message: string }
+      processes?: readonly WindowsProcess[] | null
+    }
+
+/**
+ * Re-checks terminal eligibility after control is acquired and runs `run` synchronously with no
+ * await between the final check and writing to the pty.
+ */
+export async function verifyAndRunExisting<TTarget extends ExistingRunTarget, TResult>(
+  terminalId: string,
+  getTarget: () => TTarget | null,
+  readOnly: boolean | undefined,
+  env: ExistingRunCheckEnv & {
+    refreshInfo: (target: TTarget) => void
+    hasControl: () => boolean
+  },
+  run: (target: TTarget) => TResult,
+): Promise<VerifiedExistingRun<TResult>> {
+  const initial = getTarget()
+  const processes =
+    initial && env.platform === 'win32' ? await sampleExistingRunProcesses(initial, env) : undefined
+  if (!env.hasControl()) return { kind: 'held', processes }
+  const target = getTarget()
+  if (!target) return { kind: 'gone', processes }
+  const problem = recheckExistingTerminalRun(
+    terminalId,
+    target,
+    readOnly,
+    env.platform,
+    () => env.refreshInfo(target),
+    processes,
+  )
+  if (problem) return { kind: 'problem', problem, processes }
+  return { kind: 'ok', result: run(target) }
+}
+
+/** Pre-checks, waits for terminal control, re-verifies idleness, and runs in an explicit terminal. */
+export async function runAgentInExisting<TTarget extends ExistingRunTarget>(
+  call: Extract<TerminalCall, { kind: 'run' }>,
+  terminalId: string,
+  env: ExistingRunCheckEnv & {
+    owned: () => TTarget
+    refreshInfo: (target: TTarget) => void
+    hasControl: () => boolean
+    exitedMessage: () => string
+    fail: (message: string) => Error
+    failure: (code: TerminalCallErrorCode, message: string) => TerminalCallAnswer
+    agentAct: (
+      act: () => Promise<Extract<TerminalCallAnswer, { result: unknown }>['result']>,
+    ) => Promise<TerminalCallAnswer>
+    execute: (target: TTarget) => Extract<TerminalCallAnswer, { result: unknown }>['result']
+  },
+): Promise<TerminalCallAnswer> {
+  const target = env.owned()
+  const pre = await sampleExistingRunProcesses(target, env)
+  const problem = recheckExistingTerminalRun(
+    terminalId,
+    target,
+    call.readOnly,
+    env.platform,
+    () => env.refreshInfo(target),
+    pre,
+  )
+  if (problem) return env.failure(problem.code, problem.message)
+  return await env.agentAct(async () => {
+    const outcome = await verifyAndRunExisting(
+      terminalId,
+      env.owned,
+      call.readOnly,
+      env,
+      env.execute,
+    )
+    if (outcome.kind === 'ok') return outcome.result
+    if (outcome.kind === 'held') {
+      const waiting = env.owned().info.waiting === 'password'
+      return { kind: 'held', ...(waiting ? { waiting: 'password' as const } : {}) }
+    }
+    throw env.fail(outcome.kind === 'problem' ? outcome.problem.message : env.exitedMessage())
+  })
+}
+
+/** Acquires turn control for a reuse candidate, re-verifies it is still idle, and runs `execute`. */
+export async function runReusedTerminal<TTarget extends ExistingRunTarget>(
+  terminalId: string,
+  env: ExistingRunCheckEnv & {
+    begin: () => Promise<() => void>
+    getTarget: () => TTarget | null
+    refreshInfo: (target: TTarget) => void
+    hasControl: () => boolean
+    failure: (code: TerminalCallErrorCode, message: string) => TerminalCallAnswer
+    execute: (target: TTarget) => Extract<TerminalCallAnswer, { result: unknown }>['result']
+  },
+): Promise<{ answer: TerminalCallAnswer | null; processes?: readonly WindowsProcess[] | null }> {
+  let end: () => void
+  try {
+    end = await env.begin()
+  } catch (error) {
+    if (!(error instanceof ControlWait)) throw error
+    return {
+      answer:
+        error.reason === 'stopped'
+          ? env.failure('stopped', 'The turn ended before the user handed the terminal back')
+          : null,
+    }
+  }
+  try {
+    const outcome = await verifyAndRunExisting(
+      terminalId,
+      env.getTarget,
+      undefined,
+      env,
+      env.execute,
+    )
+    return outcome.kind === 'ok'
+      ? { answer: { result: outcome.result } }
+      : { answer: null, processes: outcome.processes }
+  } finally {
+    end()
+  }
 }

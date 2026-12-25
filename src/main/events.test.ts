@@ -3,14 +3,24 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 
 const state = vi.hoisted(() => ({
   windows: [] as Electron.BrowserWindow[],
+  logWarnings: [] as Array<{ message: string; data?: Record<string, unknown> }>,
 }))
 
 class FakeWebContents extends EventEmitter {
   readonly sent: Array<{ channel: string; payload: unknown }> = []
   destroyed = false
+  loadingMainFrame = false
 
   isDestroyed(): boolean {
     return this.destroyed
+  }
+
+  isLoadingMainFrame(): boolean {
+    return this.loadingMainFrame
+  }
+
+  isCrashed(): boolean {
+    return false
   }
 
   send(channel: string, payload: unknown): void {
@@ -38,9 +48,20 @@ class FakeBrowserWindow extends EventEmitter {
     return this.destroyed
   }
 
+  isMinimized(): boolean {
+    return false
+  }
+
+  restore(): void {}
+
+  show(): void {}
+
+  focus(): void {}
+
   destroy(): void {
     this.destroyed = true
     this._contents.destroyed = true
+    this._contents.emit('destroyed')
   }
 
   static getAllWindows(): Electron.BrowserWindow[] {
@@ -71,7 +92,18 @@ vi.mock('electron', () => ({
 
 vi.mock('@electron-toolkit/utils', () => ({ is: { dev: false } }))
 
-const { broadcast, limitBroadcasts } = await import('./events')
+vi.mock('./log', () => ({
+  createLogger: () => ({
+    debug: vi.fn(),
+    info: vi.fn(),
+    warn: (message: string, data?: Record<string, unknown>) => {
+      state.logWarnings.push({ message, data })
+    },
+    error: vi.fn(),
+  }),
+}))
+
+const { broadcast, limitBroadcasts, sendCommand } = await import('./events')
 const { createDevToolsWindow, createHiddenBrowserHostWindow, createOverlayWindow, markPanel } =
   await import('./window')
 
@@ -137,5 +169,145 @@ describe('broadcast() destroyed window and filtering guards (#8316)', () => {
     broadcast('window:focus', true)
     expect(mainWindow._contents.sent).toHaveLength(2)
     expect(trayPanel._contents.sent).toEqual([{ channel: 'window:focus', payload: true }])
+  })
+})
+
+describe('sendCommand() load lifecycle guards (#11933)', () => {
+  const watchedEvents = [
+    'did-finish-load',
+    'did-fail-load',
+    'did-fail-provisional-load',
+    'render-process-gone',
+    'destroyed',
+  ] as const
+
+  const listenerTotal = (contents: FakeWebContents): number =>
+    watchedEvents.reduce((sum, name) => sum + contents.listenerCount(name), 0)
+
+  afterEach(() => {
+    state.windows.length = 0
+    state.logWarnings.length = 0
+  })
+
+  it('delivers multiple commands queued during one load in order once and cleans up listeners', () => {
+    const win = new FakeBrowserWindow()
+    win._contents.loadingMainFrame = true
+    state.windows.push(win as unknown as Electron.BrowserWindow)
+
+    sendCommand({ kind: 'new-session' })
+    sendCommand({ kind: 'open-settings', section: 'updates' })
+    expect(win._contents.sent).toEqual([])
+
+    win._contents.loadingMainFrame = false
+    win._contents.emit('did-finish-load')
+
+    expect(win._contents.sent).toEqual([
+      { channel: 'app:command', payload: { kind: 'new-session' } },
+      { channel: 'app:command', payload: { kind: 'open-settings', section: 'updates' } },
+    ])
+    expect(listenerTotal(win._contents)).toBe(0)
+
+    // A later reload must not replay delivered commands.
+    win._contents.emit('did-finish-load')
+    expect(win._contents.sent).toHaveLength(2)
+  })
+
+  it('drops queued commands on main-frame load failure without logging command payload and ignores later reloads', () => {
+    const win = new FakeBrowserWindow()
+    win._contents.loadingMainFrame = true
+    state.windows.push(win as unknown as Electron.BrowserWindow)
+
+    const secretToken = 'fake-secret-value-never-log'
+    sendCommand({
+      kind: 'import-provider',
+      draft: {
+        id: 'acme',
+        name: 'Acme',
+        apiKey: secretToken,
+      },
+    } as unknown as Parameters<typeof sendCommand>[0])
+    sendCommand({ kind: 'open-settings' })
+
+    win._contents.emit('did-fail-load', {}, -105, 'ERR_NAME_NOT_RESOLVED', 'app://index.html', true)
+    expect(listenerTotal(win._contents)).toBe(0)
+    expect(state.logWarnings).toHaveLength(1)
+    expect(JSON.stringify(state.logWarnings)).not.toContain(secretToken)
+    expect(JSON.stringify(state.logWarnings)).not.toContain('import-provider')
+
+    // Unrelated future reload must not deliver dropped commands.
+    win._contents.loadingMainFrame = false
+    win._contents.emit('did-finish-load')
+    expect(win._contents.sent).toEqual([])
+  })
+
+  it('ignores subframe load failures and still delivers once the main frame finishes', () => {
+    const win = new FakeBrowserWindow()
+    win._contents.loadingMainFrame = true
+    state.windows.push(win as unknown as Electron.BrowserWindow)
+
+    sendCommand({ kind: 'new-session' })
+    win._contents.emit('did-fail-load', {}, -2, 'ERR_FAILED', 'https://frame.example', false)
+    win._contents.emit(
+      'did-fail-provisional-load',
+      {},
+      -3,
+      'ERR_ABORTED',
+      'https://frame.example',
+      false,
+    )
+    expect(state.logWarnings).toEqual([])
+
+    win._contents.loadingMainFrame = false
+    win._contents.emit('did-finish-load')
+    expect(win._contents.sent).toEqual([
+      { channel: 'app:command', payload: { kind: 'new-session' } },
+    ])
+    expect(listenerTotal(win._contents)).toBe(0)
+  })
+
+  it('drops queued commands on main-frame ERR_ABORTED and provisional load failure without stacking listeners across retries', () => {
+    const win = new FakeBrowserWindow()
+    win._contents.loadingMainFrame = true
+    state.windows.push(win as unknown as Electron.BrowserWindow)
+
+    sendCommand({ kind: 'new-session' })
+    win._contents.emit('did-fail-provisional-load', {}, -3, 'ERR_ABORTED', 'app://index.html', true)
+    expect(listenerTotal(win._contents)).toBe(0)
+    expect(state.logWarnings).toHaveLength(1)
+
+    // A second load starts, queues a fresh command, and succeeds cleanly.
+    sendCommand({ kind: 'open-settings' })
+    win._contents.loadingMainFrame = false
+    win._contents.emit('did-finish-load')
+    expect(win._contents.sent).toEqual([
+      { channel: 'app:command', payload: { kind: 'open-settings' } },
+    ])
+    expect(listenerTotal(win._contents)).toBe(0)
+  })
+
+  it('drops queued commands and cleans up listeners on render-process-gone and window destroy', () => {
+    const crashedWin = new FakeBrowserWindow()
+    crashedWin._contents.loadingMainFrame = true
+    state.windows.push(crashedWin as unknown as Electron.BrowserWindow)
+
+    sendCommand({ kind: 'new-session' })
+    crashedWin._contents.emit('render-process-gone', {}, { reason: 'crashed', exitCode: 1 })
+    expect(listenerTotal(crashedWin._contents)).toBe(0)
+    crashedWin._contents.emit('did-finish-load')
+    expect(crashedWin._contents.sent).toEqual([])
+    expect(state.logWarnings).toHaveLength(1)
+
+    state.windows.length = 0
+    state.logWarnings.length = 0
+
+    const closedWin = new FakeBrowserWindow()
+    closedWin._contents.loadingMainFrame = true
+    state.windows.push(closedWin as unknown as Electron.BrowserWindow)
+
+    sendCommand({ kind: 'open-settings' })
+    closedWin.destroy()
+    expect(listenerTotal(closedWin._contents)).toBe(0)
+    expect(closedWin._contents.sent).toEqual([])
+    expect(state.logWarnings).toHaveLength(1)
   })
 })
