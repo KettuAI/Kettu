@@ -3,7 +3,7 @@ import os from 'node:os'
 import path from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
 import { EXTERNAL_ABILITIES } from '@shared/external-bots'
-import { threadEntries, type AgentId, type ThreadEntry } from '@shared/thread'
+import { threadEntries, type AgentId, type ThreadState } from '@shared/thread'
 import type { AgentManager } from '../agents'
 import { Diagnostics } from '../diagnostics'
 import { ExternalChats } from '../external/chats'
@@ -63,13 +63,7 @@ describe('SessionManager with ExternalConnection first-read history ordering', (
         }
       },
       load: async (sessionId: string) => db.load(sessionId),
-      page: async (sessionId: string, before: number | null, limit: number, from?: number) =>
-        db.page(sessionId, before, limit, from),
-      entries: async (sessionId: string, ids: readonly string[]) => db.entries(sessionId, ids),
       blob: async (sessionId: string, hash: string) => db.blob(sessionId, hash),
-      delete: async (sessionId: string) => {
-        db.delete(sessionId)
-      },
       close: async () => {},
     } as unknown as ThreadStore
 
@@ -167,7 +161,7 @@ describe('SessionManager with ExternalConnection first-read history ordering', (
     connections.push(connection)
     const init = await connection.initialize()
 
-    const diagnostics = new Diagnostics(path.join(dir, 'diag.log'))
+    const diagnostics = new Diagnostics()
     const runtime = { init, connection }
     const agents = {
       has: (id: AgentId) => id === agentId,
@@ -231,7 +225,7 @@ describe('SessionManager with ExternalConnection first-read history ordering', (
       live: Map<
         string,
         {
-          thread: { order: string[]; byId: Record<string, ThreadEntry> }
+          thread: ThreadState
           turn: { entryId: string | null; hadOutput: boolean } | null
           unread: boolean
         }
