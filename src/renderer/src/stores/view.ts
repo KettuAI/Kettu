@@ -6,7 +6,6 @@ import {
   normalizeArchivedProjectFilter,
   type ArchivedFilterNavigation,
 } from '@shared/archived-filter'
-import { DRAFT_BROWSER_PREFIX } from '@shared/browser'
 import {
   canPanelFloatBoard,
   handoffDraftBoardState,
@@ -120,6 +119,36 @@ import { dropFormDrafts, newBotDraftKey } from '@renderer/stores/form-drafts'
 import { resetArtifactsListState, useArtifactsStore } from '@renderer/stores/artifacts'
 import { detachPendingPane, reconcilePendingPanes } from '@renderer/stores/pending-sessions'
 import { useSettingsStore } from '@renderer/stores/settings-store'
+import {
+  botOfPanel,
+  botPanel,
+  hasPanelProject,
+  isNewSessionNoProjectPanel,
+  isNewSessionPanel,
+  isTaskPanel,
+  newSessionNoProjectPanel,
+  newSessionPanel,
+  newSessionPanelHost,
+  newSessionPanelPath,
+  panelBrowserSession,
+  panelSession,
+  TASK_PANEL,
+} from './view-panel-keys'
+
+export {
+  botOfPanel,
+  botPanel,
+  hasPanelProject,
+  isNewSessionNoProjectPanel,
+  isNewSessionPanel,
+  isTaskPanel,
+  newSessionNoProjectPanel,
+  newSessionPanel,
+  newSessionPanelHost,
+  newSessionPanelPath,
+  panelBrowserSession,
+  panelSession,
+}
 import { guardNavigation, guardSettingsNavigation } from '@renderer/stores/unsaved-guard'
 import {
   defaultRowOfPart,
@@ -480,13 +509,6 @@ const SURFACE_PANES: readonly SidePane[] = ['terminal', 'browser', 'devices', 's
 function isSidePane(pane: SidePane): boolean {
   return isDocKind(pane) || isSingleTab(pane) || SURFACE_PANES.includes(pane)
 }
-
-// No session id takes these forms, so New session's and task pages' panels have keys of their own.
-const NEW_SESSION_PANEL = DRAFT_BROWSER_PREFIX
-const NEW_SESSION_NO_PROJECT_PANEL = `${NEW_SESSION_PANEL}no-project:`
-const LOCAL_PANEL_HOST = 'local'
-const TASK_PANEL = 'task:'
-const BOT_PANEL = 'bot:'
 
 /** How many sessions' open panes a restart brings back; the most recently used win. */
 const REMEMBERED_PANELS = 200
@@ -1500,80 +1522,6 @@ function withLayout(s: ViewStore, layout: Layout, show = false): Partial<ViewSto
     changes.sidePaneMaximized = false
   }
   return changes
-}
-
-/** The key of New session's side panel in a project, which passes to the session it creates. */
-export function newSessionPanel(projectPath: string): string {
-  return `${NEW_SESSION_PANEL}${projectPath}`
-}
-
-/** The key of New session's side panel when no project is chosen on `hostId` (local by default). */
-export function newSessionNoProjectPanel(hostId?: string | null): string {
-  return `${NEW_SESSION_NO_PROJECT_PANEL}${hostId || LOCAL_PANEL_HOST}`
-}
-
-/** Whether `panel` belongs to a New session draft screen rather than an existing session. */
-export function isNewSessionPanel(panel: string): boolean {
-  return panel.startsWith(NEW_SESSION_PANEL)
-}
-
-/** Whether `panel` belongs to a New session draft screen without a selected project folder. */
-export function isNewSessionNoProjectPanel(panel: string): boolean {
-  return panel.startsWith(NEW_SESSION_NO_PROJECT_PANEL)
-}
-
-/** The project path encoded in a New session side panel key, or null for project-less or other panels. */
-export function newSessionPanelPath(panel: string): string | null {
-  if (!panel.startsWith(NEW_SESSION_PANEL) || isNewSessionNoProjectPanel(panel)) return null
-  return panel.slice(NEW_SESSION_PANEL.length)
-}
-
-/** The host id encoded in a New session panel key (null for this computer), or null for other panels. */
-export function newSessionPanelHost(panel: string): string | null {
-  if (isNewSessionNoProjectPanel(panel)) {
-    const host = panel.slice(NEW_SESSION_NO_PROJECT_PANEL.length)
-    return !host || host === LOCAL_PANEL_HOST ? null : host
-  }
-  const path = newSessionPanelPath(panel)
-  return path ? hostOfPath(path) : null
-}
-
-/** Whether `panel` is backed by a project folder (false for project-less New session drafts). */
-export function hasPanelProject(panel: string | null | undefined): boolean {
-  return !!panel && !isNewSessionNoProjectPanel(panel)
-}
-
-/** Whether `panel` belongs to a task page rather than a session or New session screen. */
-export function isTaskPanel(panel: string): boolean {
-  return panel.startsWith(TASK_PANEL)
-}
-
-/** The session a panel belongs to; null for New session's, task pages' and Bot pages' own. */
-export function panelSession(panel: string): string | null {
-  return panel.startsWith(NEW_SESSION_PANEL) ||
-    panel.startsWith(TASK_PANEL) ||
-    panel.startsWith(BOT_PANEL)
-    ? null
-    : panel
-}
-
-/**
- * The browser context key owned by `panel`: a session id for persisted sessions, the draft panel
- * key itself for a New session draft screen, or null for task/Bot pre-session panels.
- */
-export function panelBrowserSession(panel: string | null): string | null {
-  if (!panel) return null
-  return panelSession(panel) ?? (isNewSessionPanel(panel) ? panel : null)
-}
-
-/** The side panel of a Bot's page before its main chat exists; after that it is the chat's own. */
-export function botPanel(botId: string): string {
-  return `${BOT_PANEL}${botId}`
-}
-
-/** The Bot a `botPanel` key belongs to, or null for any other panel. */
-export function botOfPanel(panel: string): string | null {
-  return panel.startsWith(BOT_PANEL) ? panel.slice(BOT_PANEL.length) : null
 }
 
 /**
