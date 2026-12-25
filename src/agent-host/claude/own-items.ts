@@ -35,6 +35,25 @@ async function synced(dir: string): Promise<string[]> {
   return (await Promise.all(accounts.map((name) => folders(path.join(dir, name))))).flat()
 }
 
+/**
+ * The skills Kettu linked into the user's folders that a session's project is not to get. An
+ * override goes by name alone, so a name the project has too stays on, as the project's.
+ */
+export async function linkedSkillsOff(
+  cwd: string,
+  folders: readonly string[],
+  skillNames: (dir: string) => Promise<Iterable<string>>,
+): Promise<Pick<OwnItemsOff, 'skillOverrides'>> {
+  const project = await Promise.all([
+    skillNames(path.join(cwd, '.claude', 'skills')),
+    skillNames(path.join(cwd, '.agents', 'skills')),
+  ])
+  const kept = new Set(project.flatMap((names) => [...names]))
+  const off = folders.map((folder) => path.basename(folder)).filter((name) => !kept.has(name))
+  if (off.length === 0) return {}
+  return { skillOverrides: Object.fromEntries(off.map((name) => [name, 'off' as const])) }
+}
+
 export async function ownItemsOff(options: {
   cwd: string
   home: string

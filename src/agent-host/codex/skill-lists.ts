@@ -36,7 +36,13 @@ function within(file: string, root: string): boolean {
   return relative !== '' && !relative.startsWith('..') && !path.isAbsolute(relative)
 }
 
-/** The `SKILL.md` files of a folder, under the folder's own path and its real one. */
+/** The `SKILL.md` of a skill's folder, under the folder's own path and its real one. */
+async function skillFile(folder: string): Promise<string[]> {
+  const real = await realpath(folder).catch(() => folder)
+  return [...new Set([folder, real])].map((base) => path.join(base, 'SKILL.md'))
+}
+
+/** The `SKILL.md` files of a folder of skills, under the folder's own path and its real one. */
 async function skillFiles(root: string): Promise<string[]> {
   try {
     const [entries, real] = await Promise.all([
@@ -73,11 +79,12 @@ export class SkillLists {
     if (roots === null) return { roots, seen, off: [] }
     const own = new Set(roots)
     const others = [...seen].filter((root) => !own.has(root))
-    const [foreign, installed] = await Promise.all([
+    const [foreign, linked, installed] = await Promise.all([
       Promise.all(others.map(skillFiles)),
+      Promise.all((options.skillsOff ?? []).map(skillFile)),
       options.leaveOwnOut ? this.installed(cwd, seen) : [],
     ])
-    return { roots, seen, off: [...new Set([...foreign.flat(), ...installed])] }
+    return { roots, seen, off: [...new Set([...foreign.flat(), ...linked.flat(), ...installed])] }
   }
 
   opened(
