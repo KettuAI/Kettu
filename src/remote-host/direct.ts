@@ -6,6 +6,7 @@
 
 import { connect, createServer, isIPv4, isIPv6, type Server, type Socket } from 'node:net'
 import { networkInterfaces } from 'node:os'
+import { PORT_IN_USE_RETRY_DELAYS_MS } from '@shared/port-retry'
 import type { DirectStatus, DirectUnavailable } from '@shared/host-control'
 import { listenText, readListen, type DirectListen } from '@shared/remote/listen'
 import type { DirectAddress } from '@shared/remote/protocol'
@@ -34,11 +35,7 @@ export const CHECK_PICKED_MS = 5_000
 /** Stands for every address among the listeners, when the owner picked none. */
 const EVERYWHERE = '*'
 
-/**
- * Short bounded retry delays when binding the direct port hits `EADDRINUSE` during an update
- * restart while the previous process finishes closing its listening socket.
- */
-export const PORT_IN_USE_RETRY_DELAYS_MS: readonly number[] = [500, 1000, 2000, 4000, 8000]
+export { PORT_IN_USE_RETRY_DELAYS_MS }
 
 /** TCP keepalive, so the session of a device that left the network without a word ends. */
 const KEEPALIVE_MS = 30_000
