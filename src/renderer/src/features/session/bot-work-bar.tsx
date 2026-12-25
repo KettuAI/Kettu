@@ -10,6 +10,7 @@ import { useTranslation } from 'react-i18next'
 import { useShallow } from 'zustand/react/shallow'
 import { Trans } from '@renderer/components/trans'
 import type { SessionSummary } from '@shared/agent-host'
+import { resolveBotSessionTargetId } from '@shared/bot-nav'
 import {
   botRequestChatSession,
   isWorkingSessionStatus,
@@ -39,13 +40,14 @@ import { revealBotRequest } from '@renderer/features/bots/reveal-request'
 import { Glyph } from '@renderer/features/shell/glyph'
 import { botWorkExecutionLevel, findBotWorkRequest } from '@renderer/lib/bot-ui-state'
 import { basename } from '@renderer/lib/format'
-import { errorMessage, host } from '@renderer/lib/host'
+import { botRequestHost, errorMessage, host } from '@renderer/lib/host'
 import { sessionFolder } from '@renderer/lib/session-folder'
 import { onThemeStyleChange } from '@renderer/lib/theme-style'
 import { useHostModelProviders } from '@renderer/stores/agent-providers'
 import { agentName, agentsOn, isAgentRemoved, useAgentsStore } from '@renderer/stores/agents'
 import { useBotChatOfSession, useBotWorkRequest } from '@renderer/stores/bot-pages'
 import { useBotsStore } from '@renderer/stores/bots'
+import { otherHosts, useHostsStore } from '@renderer/stores/hosts'
 import { findProjectForSession, useProjectsStore } from '@renderer/stores/projects'
 import { hostOfSession, sessionTitle } from '@renderer/stores/sessions'
 import {
@@ -72,15 +74,26 @@ const NO_CONFIG: ConfigOption[] = []
 export function BotWorkBar({ summary }: { summary: SessionSummary }) {
   const { t, i18n } = useTranslation('bots')
   const botRef = summary.bot
-  const knownBot = useBotsStore((s) => (botRef ? s.byId[botRef.botId] : undefined))
+  const hostId = hostOfSession(summary)
   const request = useBotWorkRequest(summary)
+  const hosts = useHostsStore((s) => s.status?.hosts)
+  const targetBotId = botRef
+    ? resolveBotSessionTargetId({
+        bot: botRef,
+        sessionHostId: hostId,
+        requestBotId: request?.botId,
+        requestHostId: botRef.requestId ? botRequestHost(botRef.requestId) : null,
+        isKnownRemoteHost: (id) =>
+          hosts ? otherHosts(useHostsStore.getState()).some((h) => h.id === id) : false,
+      })
+    : null
+  const knownBot = useBotsStore((s) => (targetBotId ? s.byId[targetBotId] : undefined))
   // Here before a button needs to know whether that chat is still open.
   useBotChatOfSession(knownBot, request?.source.sessionId)
   const canShowInProject = useProjectsStore((s) =>
     Boolean(!summary.scratch && findProjectForSession(s.projects, summary)),
   )
   const session = useSessionView(summary.id)
-  const hostId = hostOfSession(summary)
   const folder = sessionFolder(summary)
   const agentLabel = agentName(summary.agentId, hostId)
   const agentInfo = useAgentsStore(
@@ -136,7 +149,7 @@ export function BotWorkBar({ summary }: { summary: SessionSummary }) {
   const barRef = useRef<HTMLDivElement>(null)
   const probeRef = useRef<HTMLDivElement>(null)
 
-  const botId = knownBot?.id ?? botRef?.botId ?? null
+  const botId = knownBot?.id ?? targetBotId ?? null
   const botName = knownBot?.name ?? botRef?.botName ?? t('work.botFallback')
   const avatar: BotAvatarSpec = knownBot?.avatar ?? {
     kind: 'monogram',

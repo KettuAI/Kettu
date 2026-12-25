@@ -1343,6 +1343,17 @@
     "takeoverLedgerReconnect": "要重连",
     "takeoverLedgerReconnectItem": "外部渠道，按需在本机重新连接"
   },
+  "unavailable": {
+    "title": "暂时找不到这个 Bot",
+    "body": "当前无法打开这个 Bot，可能仍在加载、所在电脑离线，或该 Bot 已不存在。",
+    "loadingTitle": "正在加载 Bot…",
+    "loadingBody": "正在读取本机的 Bot 列表。",
+    "loadingHostBody": "正在读取 {{host}} 上的 Bot 列表。",
+    "offlineTitle": "{{host}} 离线",
+    "offlineBody": "这个 Bot 住在 {{host}} 上，那台电脑重新上线后就能继续打开。",
+    "retry": "重试",
+    "goBack": "返回"
+  },
   "syncMode": {
     "title": "跨设备同步模式",
     "singleHost": "单实例（绑定主电脑）",

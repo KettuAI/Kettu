@@ -2885,3 +2885,188 @@ describe('list_bot_channel_targets and send_bot_channel_message (#7500)', () => 
     expect(nextTurn.isError).toBeUndefined()
   })
 })
+
+describe('update_bot partial updates, get_bot grant round-trip, and unified grant schema', () => {
+  it('separates place and ssh grant schemas so local project grants never require or declare serverId', () => {
+    const updateTool = BOT_TOOLS.find((t) => t.name === UPDATE_BOT)!
+    const createTool = BOT_TOOLS.find((t) => t.name === CREATE_BOT)!
+
+    for (const tool of [createTool, updateTool]) {
+      const grantsProp = (tool.inputSchema.properties as Record<string, Record<string, unknown>>)
+        .grants
+      const items = grantsProp.items as {
+        anyOf?: Array<{ properties?: Record<string, unknown>; required?: string[] }>
+      }
+      expect(Array.isArray(items.anyOf)).toBe(true)
+      const byKind = new Map(
+        (items.anyOf ?? []).map((variant) => [
+          ((variant.properties?.kind as { enum?: string[] })?.enum ?? [])[0],
+          variant,
+        ]),
+      )
+      expect([...byKind.keys()].sort()).toEqual(['computer', 'folder', 'project', 'ssh'])
+
+      for (const kind of ['project', 'folder', 'computer']) {
+        const variant = byKind.get(kind)!
+        expect(Object.keys(variant.properties ?? {})).not.toContain('serverId')
+        expect(variant.required ?? []).not.toContain('serverId')
+      }
+      expect(byKind.get('project')?.required).toEqual(['kind', 'hostId', 'path', 'level'])
+      expect(byKind.get('folder')?.required).toEqual(['kind', 'hostId', 'path', 'level'])
+      expect(byKind.get('computer')?.required).toEqual(['kind', 'hostId', 'level'])
+      expect(byKind.get('ssh')?.required).toEqual(['kind', 'serverId', 'level'])
+      expect(Object.keys(byKind.get('ssh')?.properties ?? {})).not.toContain('hostId')
+      expect(Object.keys(byKind.get('ssh')?.properties ?? {})).not.toContain('path')
+    }
+  })
+
+  it('supports partial roleMarkdown updates, get_bot grant round-trips (including empty cross-variant placeholders), and preserves confirmation for grant elevations', async () => {
+    const h = createHarness()
+    const seed = h.tools.call(h.caller, UPDATE_BOT, {
+      bot: '@dev',
+      grants: [
+        { kind: 'project', hostId: null, path: '/Users/dev/app', name: 'app', level: 'full' },
+        { kind: 'ssh', serverId: 'prod-1', name: 'Prod', level: 'exec' },
+      ],
+    })
+    // Wait for confirmation card on the initial grant setup.
+    await new Promise((r) => setTimeout(r, 0))
+    expect(h.asks).toHaveLength(1)
+    h.resolveCard({ decision: 'confirm' })
+    const seeded = await seed
+    expect(seeded.isError).toBeUndefined()
+    // Also attach a user-approved mcp_tool grant directly on the bot state to test get_bot round-trip.
+    h.getBot().grants = [
+      ...h.getBot().grants,
+      { kind: 'mcp_tool', server: 'github', tool: 'list_issues' },
+    ]
+
+    // 1. Partial update with only bot + roleMarkdown keeps existing grants untouched.
+    const partialPromise = h.tools.call(h.caller, UPDATE_BOT, {
+      bot: '@dev',
+      roleMarkdown: '# Dev Bot\nUpdated role only.',
+    })
+    await new Promise((r) => setTimeout(r, 0))
+    expect(h.asks).toHaveLength(2)
+    expect(h.asks[1]?.action).toBe('role_edit')
+    h.resolveCard({ decision: 'confirm' })
+    const partialRes = await partialPromise
+    expect(partialRes.isError).toBeUndefined()
+    expect(h.updateSpy.mock.calls.at(-1)?.[1]).toEqual({
+      roleMarkdown: '# Dev Bot\nUpdated role only.',
+    })
+    expect(h.getBot().grants).toEqual([
+      { kind: 'project', hostId: null, path: '/Users/dev/app', name: 'app', level: 'full' },
+      { kind: 'ssh', serverId: 'prod-1', name: 'Prod', level: 'exec' },
+      { kind: 'mcp_tool', server: 'github', tool: 'list_issues' },
+    ])
+
+    // 2. Round-tripping grants returned by get_bot verbatim passes validation with no grant diff.
+    const inspected = await h.tools.call(h.caller, GET_BOT, { bot: '@dev' })
+    expect(inspected.isError).toBeUndefined()
+    const inspectedGrants = (
+      inspected.structuredContent as { bot: { grants: Record<string, unknown>[] } }
+    ).bot.grants
+
+    const roundTripPromise = h.tools.call(h.caller, UPDATE_BOT, {
+      bot: '@dev',
+      roleMarkdown: '# Dev Bot\nRole updated alongside get_bot grants.',
+      grants: inspectedGrants,
+    })
+    await new Promise((r) => setTimeout(r, 0))
+    expect(h.asks).toHaveLength(3)
+    expect(h.asks[2]?.action).toBe('role_edit')
+    h.resolveCard({ decision: 'confirm' })
+    const roundTripRes = await roundTripPromise
+    expect(roundTripRes.isError).toBeUndefined()
+    expect(h.updateSpy.mock.calls.at(-1)?.[1]).toEqual({
+      roleMarkdown: '# Dev Bot\nRole updated alongside get_bot grants.',
+    })
+
+    // 3. Strict/flattened clients that send empty serverId/display fields on local project grants still succeed.
+    const flatRoundTripPromise = h.tools.call(h.caller, UPDATE_BOT, {
+      bot: '@dev',
+      roleMarkdown: '# Dev Bot\nRole updated with strict-schema empty placeholders.',
+      grants: [
+        {
+          kind: 'project',
+          hostId: null,
+          hostName: '',
+          path: '/Users/dev/app',
+          name: 'app',
+          serverId: '',
+          level: 'full',
+        },
+        {
+          kind: 'ssh',
+          hostId: null,
+          hostName: '',
+          path: '',
+          serverId: 'prod-1',
+          name: 'Prod',
+          level: 'exec',
+        },
+      ],
+    })
+    await new Promise((r) => setTimeout(r, 0))
+    expect(h.asks).toHaveLength(4)
+    expect(h.asks[3]?.action).toBe('role_edit')
+    h.resolveCard({ decision: 'confirm' })
+    const flatRoundTripRes = await flatRoundTripPromise
+    expect(flatRoundTripRes.isError).toBeUndefined()
+
+    // 4. Non-empty cross-variant serverId on a local project grant and newly proposed mcp_tool grants are still refused.
+    const badCrossVariant = await h.tools.call(h.caller, UPDATE_BOT, {
+      bot: '@dev',
+      grants: [
+        {
+          kind: 'project',
+          hostId: null,
+          path: '/Users/dev/app',
+          serverId: 'prod-1',
+          level: 'full',
+        },
+      ],
+    })
+    expect(badCrossVariant.isError).toBe(true)
+
+    const badNewMcp = await h.tools.call(h.caller, UPDATE_BOT, {
+      bot: '@dev',
+      grants: [
+        ...inspectedGrants,
+        { kind: 'mcp_tool', server: 'github', tool: 'delete_repo' },
+      ],
+    })
+    expect(badNewMcp.isError).toBe(true)
+
+    // 5. Adding or elevating a grant still requires confirmation (never auto-applied via self-update).
+    const botSelfTools = new BotTools({
+      ...h.deps,
+      botIdOfSession: () => h.getBot().id,
+      canAutoApplySelfUpdate: () => true,
+    })
+    const selfRole = await botSelfTools.call(h.caller, UPDATE_BOT, {
+      bot: '@dev',
+      roleMarkdown: '# Dev Bot\nDirect non-privilege self role edit.',
+    })
+    expect(selfRole.isError).toBeUndefined()
+    expect((selfRole.structuredContent as { appliedDirectly?: boolean }).appliedDirectly).toBe(true)
+    expect(h.getBot().grants).toHaveLength(3)
+
+    const selfElevatePromise = botSelfTools.call(h.caller, UPDATE_BOT, {
+      bot: '@dev',
+      roleMarkdown: '# Dev Bot\nRole edit with new project grant.',
+      grants: [
+        ...inspectedGrants,
+        { kind: 'project', hostId: null, path: '/Users/dev/other', level: 'full' },
+      ],
+    })
+    await new Promise((r) => setTimeout(r, 0))
+    expect(h.asks).toHaveLength(5)
+    expect(h.asks[4]?.action).toBe('update')
+    h.resolveCard({ decision: 'decline' })
+    const selfElevateRes = await selfElevatePromise
+    expect((selfElevateRes.structuredContent as { outcome?: string }).outcome).toBe('decline')
+    expect(h.getBot().grants).toHaveLength(3)
+  })
+})

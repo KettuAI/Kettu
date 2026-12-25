@@ -99,7 +99,7 @@ import {
   ItemRow,
   RowGroup,
 } from '@renderer/features/settings/rows'
-import { errorMessage, routineHost } from '@renderer/lib/host'
+import { botKey, errorMessage, hostOfBotKey, learnSessionHosts, routineHost } from '@renderer/lib/host'
 import { platform } from '@renderer/lib/platform'
 import { useNow } from '@renderer/lib/use-now'
 import { optionsOn, useAgentOptionsStore } from '@renderer/stores/agent-options'
@@ -1335,9 +1335,19 @@ function BotRoutineRunRow({
           name={summary}
           onOpen={() => {
             const projectPath = botRoutineRunSessionPath(home, session.projectPath)
-            useSessionsStore
-              .getState()
-              .upsert(projectPath === session.projectPath ? session : { ...session, projectPath })
+            if (home !== null) learnSessionHosts(home, [session.id])
+            const qualifiedBot =
+              home !== null &&
+              session.bot &&
+              session.bot.homeHostId == null &&
+              hostOfBotKey(session.bot.botId) === null
+                ? { ...session.bot, botId: botKey(home, session.bot.botId) }
+                : session.bot
+            const nextSession =
+              projectPath === session.projectPath && qualifiedBot === session.bot
+                ? session
+                : { ...session, projectPath, ...(qualifiedBot ? { bot: qualifiedBot } : {}) }
+            useSessionsStore.getState().upsert(nextSession)
             openSession(session.id, projectPath)
           }}
         >

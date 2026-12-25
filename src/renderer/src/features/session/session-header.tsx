@@ -2,6 +2,7 @@ import { memo, useMemo, useRef, useState, type MouseEvent } from 'react'
 import { ArrowLeft01Icon, ArrowRight01Icon, BubbleChatIcon } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
 import type { SessionSummary } from '@shared/agent-host'
+import { resolveBotSessionTargetId } from '@shared/bot-nav'
 import { countSwarmActivity } from '@shared/swarm'
 import type { SessionView } from '@shared/thread'
 import { useBotWorkReadOnly } from '@renderer/stores/bots'
@@ -54,7 +55,7 @@ import { SessionTitleField } from '@renderer/features/sidebar/session-menu'
 import { useRenaming } from '@renderer/features/sidebar/use-renaming'
 import { agentName } from '@renderer/stores/agents'
 import { useGitStore } from '@renderer/stores/git'
-import { isAway, useLocalHostLabel, useOtherHost } from '@renderer/stores/hosts'
+import { isAway, otherHosts, useHostsStore, useLocalHostLabel, useOtherHost } from '@renderer/stores/hosts'
 import { isSessionInArchivedProject, useProjectsStore } from '@renderer/stores/projects'
 import { useRoutinesStore } from '@renderer/stores/routines'
 import { taskFrom, useTasksStore } from '@renderer/stores/tasks'
@@ -69,6 +70,7 @@ import { openBot, openRoutine } from '@renderer/stores/view'
 import { useActiveHostWorkspace, useWindowHosts } from '@renderer/stores/window-host'
 import { BotAvatar } from '@renderer/features/bots/bot-avatar'
 import { backToSession } from '@renderer/features/bots/open-bot-chat'
+import { botRequestHost } from '@renderer/lib/host'
 import { platform } from '@renderer/lib/platform'
 import { sessionFolder } from '@renderer/lib/session-folder'
 import { cn } from '@renderer/lib/utils'
@@ -118,7 +120,20 @@ export function ParentLink({ parent }: { parent: SessionSummary }) {
 function BotCrumb({ summary }: { summary: SessionSummary }) {
   const { t } = useTranslation('bots')
   const ref = summary.bot!
-  const bot = useBotsStore((s) => s.byId[ref.botId])
+  const sessionHostId = hostOfSession(summary)
+  const requestBotId = useBotsStore((s) =>
+    ref.requestId ? s.requestsById[ref.requestId]?.botId : undefined,
+  )
+  const hosts = useHostsStore((s) => s.status?.hosts)
+  const targetBotId = resolveBotSessionTargetId({
+    bot: ref,
+    sessionHostId,
+    requestBotId,
+    requestHostId: ref.requestId ? botRequestHost(ref.requestId) : null,
+    isKnownRemoteHost: (id) =>
+      hosts ? otherHosts(useHostsStore.getState()).some((h) => h.id === id) : false,
+  })
+  const bot = useBotsStore((s) => s.byId[targetBotId])
   const name = bot?.name ?? ref.botName ?? ''
   return (
     <>
@@ -128,7 +143,7 @@ function BotCrumb({ summary }: { summary: SessionSummary }) {
         className="ks-crumb min-w-16 shrink-1000 justify-start gap-1.5 px-1.5"
         aria-label={t('page.back', { name })}
         title={t('page.back', { name })}
-        onClick={() => openBot(ref.botId)}
+        onClick={() => openBot(targetBotId)}
       >
         {bot && (
           <BotAvatar
