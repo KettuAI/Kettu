@@ -324,4 +324,79 @@ describe('AgyCommands background lifecycle convergence', () => {
     )
     expect(resynced).toBe(true)
   })
+
+  it('ignores non-empty manage_task(list) arrays whose rows cannot be parsed instead of marking running work completed', () => {
+    const now = Date.UTC(2026, 11, 25, 11, 0, 0)
+    const commands = new AgyCommands({ now: () => now })
+
+    // Running shell command + running scheduled cron.
+    commands.follow(
+      {
+        toolCallId: 'cmd-1',
+        name: 'run_command',
+        title: 'Run dev server',
+        kind: 'execute',
+        status: 'in_progress',
+        rawInput: { CommandLine: 'pnpm dev', IsDaemon: true },
+        content: [
+          {
+            type: 'content',
+            content: {
+              type: 'text',
+              text: 'Running as a background task with task id: conv/task-1',
+            },
+          },
+        ],
+      },
+      true,
+      now,
+    )
+    commands.follow(
+      {
+        toolCallId: 'sched-unparseable-1',
+        name: 'schedule',
+        title: 'Run schedule',
+        kind: 'other',
+        status: 'completed',
+        rawInput: { CronExpression: '0 * * * *', IsDaemon: true, Prompt: 'Hourly check' },
+        content: [
+          {
+            type: 'content',
+            content: { type: 'text', text: 'Cron is running as a background task.' },
+          },
+        ],
+      },
+      true,
+      now + 500,
+    )
+    commands.turnEnded(false, now + 1_000)
+    expect(commands.tasks().filter((t) => t.status === 'running')).toHaveLength(2)
+
+    // Non-empty array with unrecognized schema (no `taskId` fields) must be treated as unparseable,
+    // leaving both the running shell command and scheduled cron untouched.
+    const changed = commands.follow(
+      {
+        toolCallId: 'list-unparseable',
+        name: 'manage_task',
+        title: 'Run manage_task',
+        kind: 'other',
+        status: 'completed',
+        rawInput: { Action: 'list' },
+        content: [
+          {
+            type: 'content',
+            content: {
+              type: 'text',
+              text: JSON.stringify([{ status: 'running', summary: 'unrecognized row shape' }]),
+            },
+          },
+        ],
+      },
+      true,
+      now + 2_000,
+    )
+    expect(changed).toBe(false)
+    expect(commands.scheduledCount).toBe(1)
+    expect(commands.tasks().filter((t) => t.status === 'running')).toHaveLength(2)
+  })
 })

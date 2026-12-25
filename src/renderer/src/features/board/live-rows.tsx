@@ -24,7 +24,7 @@ import { useThreadsStore } from '@renderer/stores/threads'
 import { openSession } from '@renderer/stores/view'
 import { askedStep, currentStep, lastLine, subagentWaiting } from './board-model'
 import { Clock, Countdown, Fold } from './row-parts'
-import { useTaskStopAction } from './scheduled-task-control'
+import { translateTaskGuidance, useTaskStopAction } from './scheduled-task-control'
 import { StatusRow } from './status-row'
 import { TaskDetail } from './task-detail'
 import { taskIcon } from './task-icon'
@@ -182,7 +182,14 @@ export const TaskLive = memo(function TaskLive({
   }
   const now = useNow()
   const stopAction = useTaskStopAction(sessionId, task)
-  const { mode: stopMode, capability, quotaLimited, restarting, onRestart } = stopAction
+  const {
+    mode: stopMode,
+    capability,
+    guidanceShort,
+    guidanceFull,
+    restarting,
+    onRestart,
+  } = stopAction
   const outputReadable = backgroundTaskOutputReadable(task)
   const output = useTaskOutput(sessionId, task.id, {
     enabled: outputReadable,
@@ -291,17 +298,8 @@ export const TaskLive = memo(function TaskLive({
     }
     if (stopMode === 'guidance') {
       return (
-        <span
-          className="kb-stop-hint"
-          title={t(
-            quotaLimited ? 'actions.stopScheduleQuotaGuidance' : 'actions.stopScheduleGuidance',
-          )}
-        >
-          {t(
-            quotaLimited
-              ? 'actions.stopScheduleQuotaGuidanceShort'
-              : 'actions.stopScheduleGuidanceShort',
-          )}
+        <span className="kb-stop-hint" title={translateTaskGuidance(t, guidanceFull)}>
+          {translateTaskGuidance(t, guidanceShort)}
         </span>
       )
     }

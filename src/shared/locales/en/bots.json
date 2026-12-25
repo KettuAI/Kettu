@@ -1728,6 +1728,7 @@
     "scheduledWaiting": "Waiting for trigger",
     "scheduledNext": "Next {{time}}",
     "scheduledInChat": "In {{chat}}",
+    "openScheduledChat": "Open chat",
     "scheduledCount_one": "{{count}} scheduled task",
     "scheduledCount_other": "{{count}} scheduled tasks"
   },

@@ -1,7 +1,32 @@
 // Shared classification and next-trigger helpers for in-session scheduled tasks (timers and crons).
 
 import { nextRuns } from './schedule'
-import type { BackgroundTaskSchedule, BackgroundTaskView } from './thread'
+import type { BackgroundTaskView } from './thread'
+
+/** Optional schedule or monitor metadata for timers, recurring crons, and timeout-watched commands. */
+export interface BackgroundTaskSchedule {
+  /** One-shot countdown timer, recurring cron job, or timeout-monitored command. */
+  mode: 'timer' | 'cron' | 'timeout'
+  /** When a one-shot timer or next timeout check is due, in ms since epoch. */
+  fireAt?: number
+  /** Configured duration or notification timeout in seconds. */
+  durationSeconds?: number
+  /** Standard 5-field cron expression for recurring jobs. */
+  cron?: string
+  /** Early-cancel condition for one-shot timers (`never`, `any`, or sender id). */
+  condition?: string
+  /** Whether the task is a daemon that outlives its turn. */
+  daemon?: boolean
+  /** Maximum triggers for bounded recurring jobs; `recurring: false` marks one-shot cron jobs. */
+  maxIterations?: number
+  recurring?: boolean
+  /**
+   * True when the agent restores this scheduled task across a session restart/resume (for example
+   * Claude Code `CronCreate` jobs restored by `--resume`), so restarting the session will not stop
+   * it.
+   */
+  survivesRestart?: boolean
+}
 
 /** Whether a background task is a waiting scheduled job (timer or cron) rather than executing work. */
 export function isScheduledTask(task: Pick<BackgroundTaskView, 'schedule'>): boolean {

@@ -305,6 +305,7 @@ function parseListedTasks(text: string): ListedAgyTask[] | null {
   try {
     const parsed = JSON.parse(text.slice(start, end + 1)) as unknown
     if (!Array.isArray(parsed)) return null
+    if (parsed.length === 0) return []
     const items: ListedAgyTask[] = []
     for (const raw of parsed) {
       const obj = record(raw)
@@ -317,7 +318,7 @@ function parseListedTasks(text: string): ListedAgyTask[] | null {
         description: nonEmptyString(obj?.description) ?? undefined,
       })
     }
-    return items
+    return items.length > 0 ? items : null
   } catch {
     return null
   }

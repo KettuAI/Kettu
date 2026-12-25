@@ -374,7 +374,7 @@ describe('SessionManager scheduled tasks lifecycle and stop controls (#11660, #1
     const opened = await h.sessions.open(created.id)
     const target = h.targets.get(opened.session.acpSessionId!)!
 
-    const askTask: BackgroundTaskView = {
+    const askPersistedTask: BackgroundTaskView = {
       id: 'cron-ask-1',
       kind: 'monitor',
       title: 'Hourly ping',
@@ -385,7 +385,26 @@ describe('SessionManager scheduled tasks lifecycle and stop controls (#11660, #1
       summary: null,
       stopCapability: 'ask_agent',
       outputReadable: false,
-      schedule: { mode: 'cron', cron: '0 * * * *', fireAt: now + 3_600_000, recurring: true },
+      schedule: {
+        mode: 'cron',
+        cron: '0 * * * *',
+        fireAt: now + 3_600_000,
+        recurring: true,
+        survivesRestart: true,
+      },
+    }
+    const askEphemeralTask: BackgroundTaskView = {
+      id: 'timer-ask-2',
+      kind: 'monitor',
+      title: 'Ephemeral timer',
+      command: 'Timer: 30m',
+      status: 'running',
+      startedAt: now,
+      endedAt: null,
+      summary: null,
+      stopCapability: 'ask_agent',
+      outputReadable: false,
+      schedule: { mode: 'timer', durationSeconds: 1800, fireAt: now + 1_800_000, recurring: false },
     }
     const nativeTask: BackgroundTaskView = {
       id: 'cron-native-1',
@@ -417,8 +436,8 @@ describe('SessionManager scheduled tasks lifecycle and stop controls (#11660, #1
     target.apply({
       patches: [],
       effects: [
-        { kind: 'tasks', tasks: [askTask, nativeTask, unsupportedTask] },
-        { kind: 'scheduled', jobs: 3, recurring: 3 },
+        { kind: 'tasks', tasks: [askPersistedTask, askEphemeralTask, nativeTask, unsupportedTask] },
+        { kind: 'scheduled', jobs: 4, recurring: 3 },
       ],
     })
 
@@ -454,9 +473,13 @@ describe('SessionManager scheduled tasks lifecycle and stop controls (#11660, #1
       { sessionId: opened.session.acpSessionId!, taskId: 'cron-native-1' },
     ])
 
-    // ask_agent refuses cleanly while quota is exhausted and does NOT send another prompt.
+    // ask_agent on a task that survives restart (Claude) refuses without claiming restart clears it.
     h.sentPrompts.length = 0
-    await expect(h.sessions.stopTask(created.id, 'cron-ask-1')).rejects.toThrow(/limit|restart/i)
+    await expect(h.sessions.stopTask(created.id, 'cron-ask-1')).rejects.toThrow(/usage resets/i)
+    await expect(h.sessions.stopTask(created.id, 'cron-ask-1')).rejects.not.toThrow(/restart/i)
+
+    // ask_agent on an ephemeral in-process timer (Antigravity) still mentions restarting the session.
+    await expect(h.sessions.stopTask(created.id, 'timer-ask-2')).rejects.toThrow(/restart/i)
     expect(h.sentPrompts).toEqual([])
   })
 })

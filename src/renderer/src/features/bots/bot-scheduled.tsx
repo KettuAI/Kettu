@@ -3,7 +3,10 @@ import { useTranslation } from 'react-i18next'
 import type { BotView } from '@shared/bots'
 import { resolveScheduledFireAt } from '@shared/scheduled-tasks'
 import { Button } from '@renderer/components/ui/button'
-import { useTaskStopAction } from '@renderer/features/board/scheduled-task-control'
+import {
+  translateTaskGuidance,
+  useTaskStopAction,
+} from '@renderer/features/board/scheduled-task-control'
 import { useStopTask } from '@renderer/features/board/use-stop-task'
 import { TurnDots } from '@renderer/features/session/turn-dots'
 import { Glyph } from '@renderer/features/shell/glyph'
@@ -29,7 +32,7 @@ function ScheduledTaskRow({
   const { task, sessionId, chatId, chatTitle } = entry
   const { stop, stopping, requested, error } = useStopTask(sessionId, task.id)
   const stopAction = useTaskStopAction(sessionId, task)
-  const { mode, quotaLimited, restarting, onRestart } = stopAction
+  const { mode, guidanceFull, restarting, onRestart } = stopAction
   const fireAt = resolveScheduledFireAt(task.schedule, now)
   const nextLabel =
     fireAt !== null
@@ -132,11 +135,7 @@ function ScheduledTaskRow({
             )}
             {mode === 'guidance' && (
               <span className="text-hint text-tertiary">
-                {tBoard(
-                  quotaLimited
-                    ? 'actions.stopScheduleQuotaGuidance'
-                    : 'actions.stopScheduleGuidance',
-                )}
+                {translateTaskGuidance(tBoard, guidanceFull)}
               </span>
             )}
           </div>
@@ -155,17 +154,13 @@ function ScheduledSummaryRow({
   bot,
   entry,
   now,
-  offline,
 }: {
   bot: BotView
   entry: Extract<BotScheduledEntry, { kind: 'summary' }>
   now: number
-  offline: string | null
 }) {
   const { t } = useTranslation('bots')
-  const { t: tBoard } = useTranslation('board')
   const showChat = useBotsStore((s) => s.showChat)
-  const stopAction = useTaskStopAction(entry.sessionId, null, 'none', true)
   const title = t('tasks.scheduledCount', { count: entry.count })
   const nextLabel =
     entry.nextAt !== null
@@ -209,31 +204,12 @@ function ScheduledSummaryRow({
             {t('tasks.scheduledInChat', { chat: entry.chatTitle })}
           </span>
         )}
-        {!offline && (
+        {entry.chatId && (
           <div className="kbp-ask__acts">
-            {stopAction.mode === 'restart' ? (
-              <Button
-                type="button"
-                variant="outline"
-                size="xs"
-                disabled={stopAction.restarting}
-                title={tBoard('actions.restartToStopHint')}
-                onClick={stopAction.onRestart}
-              >
-                {stopAction.restarting ? (
-                  <TurnDots phase="working" className="size-2.5" />
-                ) : (
-                  <Glyph icon={RefreshIcon} size={12} data-icon="inline-start" />
-                )}
-                <span>
-                  {tBoard(stopAction.restarting ? 'actions.restarting' : 'actions.restartToStop')}
-                </span>
-              </Button>
-            ) : (
-              <span className="text-hint text-tertiary">
-                {tBoard('actions.stopScheduleGuidance')}
-              </span>
-            )}
+            <Button type="button" variant="outline" size="xs" onClick={openChat}>
+              <Glyph icon={Message01Icon} size={12} data-icon="inline-start" />
+              <span>{t('tasks.openScheduledChat')}</span>
+            </Button>
           </div>
         )}
       </span>
@@ -265,13 +241,7 @@ export function BotScheduledGroup({
         entry.kind === 'task' ? (
           <ScheduledTaskRow key={entry.key} bot={bot} entry={entry} now={now} offline={offline} />
         ) : (
-          <ScheduledSummaryRow
-            key={entry.key}
-            bot={bot}
-            entry={entry}
-            now={now}
-            offline={offline}
-          />
+          <ScheduledSummaryRow key={entry.key} bot={bot} entry={entry} now={now} />
         ),
       )}
     </div>

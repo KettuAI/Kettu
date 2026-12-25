@@ -1658,6 +1658,7 @@
     "scheduledWaiting": "等待到点触发",
     "scheduledNext": "下次 {{time}}",
     "scheduledInChat": "在「{{chat}}」中",
+    "openScheduledChat": "打开对话",
     "scheduledCount_other": "{{count}} 个定时任务"
   },
   "space": {

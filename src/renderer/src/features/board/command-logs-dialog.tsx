@@ -53,7 +53,7 @@ import {
   type SessionCommandRun,
 } from './command-runs-model'
 import { Clock } from './row-parts'
-import { useTaskStopAction } from './scheduled-task-control'
+import { translateTaskGuidance, useTaskStopAction } from './scheduled-task-control'
 import { useFullRun } from './use-full-run'
 import { useStopTask } from './use-stop-task'
 import { useCommandLog } from './use-task-log'
@@ -320,6 +320,7 @@ export function CommandLogsDialog({
     null,
     selectedRun?.stopCapability ?? 'none',
     selectedRun?.isSchedule ?? false,
+    selectedRun?.schedule?.survivesRestart === true,
   )
   const selectedFireAt =
     selectedRun?.isSchedule && selectedRun.status === 'running'
@@ -995,11 +996,7 @@ export function CommandLogsDialog({
                         </dl>
                         {selectedRun.status === 'running' && stopAction.mode === 'guidance' && (
                           <p className="kl-empty-desc">
-                            {t(
-                              stopAction.quotaLimited
-                                ? 'actions.stopScheduleQuotaGuidance'
-                                : 'detail.stopScheduleGuidance',
-                            )}
+                            {translateTaskGuidance(t, stopAction.guidanceFull)}
                           </p>
                         )}
                         <div className="kl-empty-acts">

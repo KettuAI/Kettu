@@ -319,6 +319,7 @@ export class ClaudeMapper {
   private readonly tasks = new Map<string, Task>()
   private readonly taskInputs = new Map<string, Record<string, unknown>>()
   readonly scheduled = new ClaudeScheduledTracker()
+  /** The commands and monitors the agent left running and those that ended since, oldest first. */
   private readonly background = new Map<string, BackgroundTaskView>()
   /**
    * Tasks whose `completed` status was inferred only because they disappeared from
@@ -2238,6 +2239,7 @@ export class ClaudeMapper {
     ]
   }
 
+  /** The query that ran the tasks ended, and its Claude Code process with them. */
   endBackground(): Delivery[] {
     this.foreground.clear()
     this.working.clear()

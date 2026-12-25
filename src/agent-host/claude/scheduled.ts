@@ -4,6 +4,7 @@
 import { nextRuns } from '@shared/schedule'
 import type { BackgroundTaskView } from '@shared/thread'
 import type { MapperEffect } from '../session-updates'
+import type { SessionCronSummary } from './sdk'
 
 const TITLE_LIMIT = 80
 const ENDED_KEPT = 12
@@ -17,7 +18,7 @@ interface ParsedCronJob {
   id: string
   cron?: string
   prompt?: string
-  recurring: boolean
+  recurring?: boolean
   fireAt?: number
 }
 
@@ -96,7 +97,7 @@ function extractId(structured: Record<string, unknown> | null, text: string): st
   return nonEmptyString(match?.[1] ?? match?.[2])
 }
 
-function parseJobRecord(raw: unknown, now: number, fallbackId?: string): ParsedCronJob | null {
+function parseJobRecord(raw: unknown, fallbackId?: string): ParsedCronJob | null {
   const obj = record(raw)
   if (!obj) return null
   const id =
@@ -106,20 +107,25 @@ function parseJobRecord(raw: unknown, now: number, fallbackId?: string): ParsedC
     nonEmptyString(obj.task_id) ??
     fallbackId
   if (!id) return null
-  const cron = nonEmptyString(obj.cron) ?? nonEmptyString(obj.expression) ?? undefined
+  // `Stop` hook `SessionCronSummary` uses `schedule`, while `CronList` / `CronCreate` use `cron`.
+  const cron =
+    nonEmptyString(obj.schedule) ??
+    nonEmptyString(obj.cron) ??
+    nonEmptyString(obj.expression) ??
+    undefined
   const prompt = nonEmptyString(obj.prompt) ?? nonEmptyString(obj.description) ?? undefined
-  const recurring = obj.recurring === false ? false : true
-  const fireAt = computeFireAt(explicitFireAt(obj), cron, now)
+  const recurring = typeof obj.recurring === 'boolean' ? obj.recurring : undefined
+  const fireAt = explicitFireAt(obj)
   return {
     id,
     ...(cron ? { cron } : {}),
     ...(prompt ? { prompt } : {}),
-    recurring,
+    ...(recurring !== undefined ? { recurring } : {}),
     ...(fireAt !== undefined ? { fireAt } : {}),
   }
 }
 
-function parseListedJobs(structured: unknown, text: string, now: number): ParsedCronJob[] | null {
+function parseListedJobs(structured: unknown, text: string): ParsedCronJob[] | null {
   let rawArray: unknown[] | null = null
   if (Array.isArray(structured)) {
     rawArray = structured
@@ -149,12 +155,13 @@ function parseListedJobs(structured: unknown, text: string, now: number): Parsed
     }
   }
   if (rawArray === null) return null
+  if (rawArray.length === 0) return []
   const out: ParsedCronJob[] = []
   for (const item of rawArray) {
-    const parsed = parseJobRecord(item, now)
+    const parsed = parseJobRecord(item)
     if (parsed) out.push(parsed)
   }
-  return out
+  return out.length > 0 ? out : null
 }
 
 function makeTaskView(
@@ -163,13 +170,25 @@ function makeTaskView(
   existing?: BackgroundTaskView,
   entryId?: string,
 ): BackgroundTaskView {
+  const cron = job.cron ?? existing?.schedule?.cron
+  const recurring = job.recurring ?? existing?.schedule?.recurring ?? false
+  const existingFireAt = existing?.schedule?.fireAt
+  const cronChanged =
+    job.cron !== undefined &&
+    existing?.schedule?.cron !== undefined &&
+    job.cron !== existing.schedule.cron
+  const fireAt =
+    job.fireAt ??
+    (!cronChanged && existingFireAt !== undefined && (!recurring || existingFireAt > now)
+      ? existingFireAt
+      : computeFireAt(undefined, cron, now))
   const title = job.prompt
     ? oneLine(job.prompt, TITLE_LIMIT)
-    : existing?.title || (job.cron ? `Cron (${job.cron})` : 'Scheduled task')
-  const command = job.cron
-    ? job.recurring
-      ? `Cron: ${job.cron}`
-      : `Once: ${job.cron}`
+    : existing?.title || (cron ? `Cron (${cron})` : 'Scheduled task')
+  const command = cron
+    ? recurring
+      ? `Cron: ${cron}`
+      : `Once: ${cron}`
     : (existing?.command ?? title)
   return {
     id: job.id,
@@ -185,9 +204,10 @@ function makeTaskView(
     outputReadable: false,
     schedule: {
       mode: 'cron',
-      ...(job.cron ? { cron: job.cron } : {}),
-      ...(job.fireAt !== undefined ? { fireAt: job.fireAt } : {}),
-      recurring: job.recurring,
+      ...(cron ? { cron } : {}),
+      ...(fireAt !== undefined ? { fireAt } : {}),
+      recurring,
+      survivesRestart: true,
     },
   }
 }
@@ -305,7 +325,12 @@ export class ClaudeScheduledTracker {
 
     if (name === 'CronCreate') {
       const id = extractId(struct, text) ?? entryId ?? `cron-${now}`
-      const cron = nonEmptyString(struct?.cron) ?? nonEmptyString(args?.cron) ?? undefined
+      const cron =
+        nonEmptyString(struct?.schedule) ??
+        nonEmptyString(struct?.cron) ??
+        nonEmptyString(args?.schedule) ??
+        nonEmptyString(args?.cron) ??
+        undefined
       const prompt = nonEmptyString(struct?.prompt) ?? nonEmptyString(args?.prompt) ?? undefined
       const recurring = struct?.recurring === false || args?.recurring === false ? false : true
       const fireAt = computeFireAt(explicitFireAt(struct) ?? explicitFireAt(args), cron, now)
@@ -346,7 +371,7 @@ export class ClaudeScheduledTracker {
     }
 
     if (name === 'CronList') {
-      const listed = parseListedJobs(structured, text, now)
+      const listed = parseListedJobs(structured, text)
       if (listed === null) return { changed: false, forceSync: false }
       const changed = this.reconcile(listed, now)
       return { changed: changed || listed.length === 0, forceSync: listed.length === 0 || changed }
@@ -357,7 +382,7 @@ export class ClaudeScheduledTracker {
 
   /** Reconciles against the authoritative `Stop` hook `session_crons` snapshot. */
   syncSessionCrons(
-    crons: readonly unknown[],
+    crons: readonly SessionCronSummary[],
     now = Date.now(),
   ): {
     changed: boolean
@@ -366,7 +391,7 @@ export class ClaudeScheduledTracker {
   } {
     const parsed: ParsedCronJob[] = []
     for (let i = 0; i < crons.length; i++) {
-      const job = parseJobRecord(crons[i], now, `cron-${i + 1}`)
+      const job = parseJobRecord(crons[i], `cron-${i + 1}`)
       if (job) parsed.push(job)
     }
     const changed = this.reconcile(parsed, now)

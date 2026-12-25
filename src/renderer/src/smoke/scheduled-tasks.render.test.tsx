@@ -193,21 +193,70 @@ describe('scheduled tasks distinction and controls (#11660, #11666)', () => {
     expect(card.querySelector('.kettu-dots')).toBeNull()
   })
 
-  it('shows working Restart session when quota-limited and plain guidance (no disabled button) when unsupported', async () => {
-    const askTask = makeScheduledTask({ id: 'sched-quota', stopCapability: 'ask_agent' })
+  it('withholds Restart session for quota-limited Claude tasks (survivesRestart), offers it for Antigravity timers, and shows Open chat on summary-only Bot rows', async () => {
+    const resetsAt = Date.now() + 3_600_000
     useSessionsStore.setState((s) => ({
       byId: {
         ...s.byId,
         [SESSION_ID]: {
           ...s.byId[SESSION_ID]!,
-          lastTurn: { reason: 'limit', limit: { resetsAt: Date.now() + 3_600_000 } },
+          lastTurn: { reason: 'limit', limit: { resetsAt } },
         } as SessionSummary,
       },
     }))
-    const quotaBoard = await mount(<TaskLive sessionId={SESSION_ID} task={askTask} />)
-    expect(quotaBoard.textContent).toContain('Scheduled')
-    expect(quotaBoard.textContent).toContain('Restart session')
-    expect(quotaBoard.querySelector('button[disabled]')).toBeNull()
+
+    // Claude scheduled jobs survive `--resume`, so a quota-limited Claude session must NOT offer
+    // "Restart session" (which would hide the task without cancelling it); it renders reset guidance.
+    const claudeTask = makeScheduledTask({
+      id: 'sched-claude-quota',
+      stopCapability: 'ask_agent',
+      schedule: {
+        mode: 'cron',
+        cron: '0 18 * * *',
+        fireAt: NEXT_FIRE_AT,
+        recurring: false,
+        survivesRestart: true,
+      },
+    })
+    const claudeBoard = await mount(<TaskLive sessionId={SESSION_ID} task={claudeTask} />)
+    expect(claudeBoard.textContent).toContain('Scheduled')
+    expect(claudeBoard.textContent).not.toContain('Restart session')
+    expect(claudeBoard.textContent).toContain('Cancel after')
+    expect(claudeBoard.querySelector('button[disabled]')).toBeNull()
+
+    // Antigravity runs per-session worker processes whose timers stop on server restart, so
+    // non-persisted scheduled tasks offer a working "Restart session" control when quota-limited.
+    const agyTask = makeScheduledTask({
+      id: 'sched-agy-quota',
+      stopCapability: 'ask_agent',
+      schedule: {
+        mode: 'timer',
+        durationSeconds: 3600,
+        fireAt: NEXT_FIRE_AT,
+        recurring: false,
+      },
+    })
+    const agyBoard = await mount(<TaskLive sessionId={SESSION_ID} task={agyTask} />)
+    expect(agyBoard.textContent).toContain('Scheduled')
+    expect(agyBoard.textContent).toContain('Restart session')
+    expect(agyBoard.querySelector('button[disabled]')).toBeNull()
+
+    // Bot panel summary-only row (thread replica not loaded yet): offers "Open chat", never "Restart session".
+    useThreadsStore.setState({ replicas: {} })
+    const bot = useBotsStore.getState().byId[BOT_ID]!
+    const summaryPanel = await mount(
+      <BotProfileColumn
+        bot={bot}
+        hostName="This Mac"
+        offlineHost={null}
+        floating={false}
+        iconsOnly={false}
+        onClose={() => {}}
+      />,
+    )
+    expect(summaryPanel.textContent).toContain('1 scheduled task')
+    expect(summaryPanel.textContent).toContain('Open chat')
+    expect(summaryPanel.textContent).not.toContain('Restart session')
 
     // Subagent sessions cannot restart: unsupported scheduled tasks render guidance, not a disabled button.
     const subId = 'sub-no-restart'

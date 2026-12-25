@@ -18,7 +18,7 @@ import { useNow } from '@renderer/lib/use-now'
 import { Printed } from '@renderer/features/session/entries/shell-block'
 import { TurnDots } from '@renderer/features/session/turn-dots'
 import { PaneIcon } from '@renderer/features/shell/panel-button'
-import { useTaskStopAction } from './scheduled-task-control'
+import { translateTaskGuidance, useTaskStopAction } from './scheduled-task-control'
 import type { TaskOutput } from './use-task-output'
 
 /** 超过该长度或多行的命令默认折叠为 2 行，将可视区重心留给实时输出预览。 */
@@ -65,7 +65,7 @@ export function TaskDetail({
   const isScheduled = isScheduledTask(task)
   const nextFireAt = live && isScheduled ? resolveScheduledFireAt(task.schedule, now) : null
   const stopAction = useTaskStopAction(sessionId, task)
-  const { mode: stopMode, capability, quotaLimited, restarting, onRestart } = stopAction
+  const { mode: stopMode, capability, guidanceFull, restarting, onRestart } = stopAction
   const pre = useRef<HTMLPreElement>(null)
   // 用户未向上滚离底部时保持自动跟随最新输出。
   const atEnd = useRef(true)
@@ -106,7 +106,7 @@ export function TaskDetail({
       ? stopMode === 'restart'
         ? t('detail.stopViaRestart')
         : stopMode === 'guidance'
-          ? t(quotaLimited ? 'actions.stopScheduleQuotaGuidance' : 'detail.stopScheduleGuidance')
+          ? translateTaskGuidance(t, guidanceFull)
           : capability === 'process_tree'
             ? t('detail.stopViaProcessTree')
             : capability === 'ask_agent'

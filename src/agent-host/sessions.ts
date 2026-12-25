@@ -36857,7 +36857,14 @@ export class SessionManager {
     }
     if (capability === 'ask_agent') {
       if (isQuotaLimitedTurn(live.record.lastTurn, this.now())) {
-        throw new HostError('restricted', t('session.backgroundTaskCancelQuotaReached'))
+        throw new HostError(
+          'restricted',
+          t(
+            task.schedule?.survivesRestart
+              ? 'session.backgroundTaskCancelQuotaReachedPersisted'
+              : 'session.backgroundTaskCancelQuotaReached',
+          ),
+        )
       }
       const promptText =
         connection.cancelTaskPrompt?.(live.record.acpSessionId, taskId) ??

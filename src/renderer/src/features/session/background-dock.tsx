@@ -18,7 +18,10 @@ import {
 } from '@shared/scheduled-tasks'
 import type { BackgroundTaskView } from '@shared/thread'
 import { AgentMark } from '@renderer/components/agents/agent-mark'
-import { useTaskStopAction } from '@renderer/features/board/scheduled-task-control'
+import {
+  translateTaskGuidance,
+  useTaskStopAction,
+} from '@renderer/features/board/scheduled-task-control'
 import { taskIcon } from '@renderer/features/board/task-icon'
 import { useStopAgent, useStopTask } from '@renderer/features/board/use-stop-task'
 import { clock, countdown, fullTime, scheduledTime } from '@renderer/lib/format'
@@ -215,7 +218,8 @@ function TaskItem({ task, ...props }: ItemProps & { task: BackgroundTaskView }) 
   const { t: tBoard } = useTranslation('board')
   const { stop, stopping, requested, error } = useStopTask(props.sessionId, task.id)
   const stopAction = useTaskStopAction(props.sessionId, task)
-  const { mode, capability, isScheduled, quotaLimited, restarting, onRestart } = stopAction
+  const { mode, capability, isScheduled, guidanceShort, guidanceFull, restarting, onRestart } =
+    stopAction
   const scheduleMode = task.schedule?.mode
   const kind =
     scheduleMode === 'timer' || scheduleMode === 'cron'
@@ -282,17 +286,8 @@ function TaskItem({ task, ...props }: ItemProps & { task: BackgroundTaskView }) 
     )
   } else if (mode === 'guidance') {
     stopControl = (
-      <span
-        className="ks-task-note"
-        title={tBoard(
-          quotaLimited ? 'actions.stopScheduleQuotaGuidance' : 'actions.stopScheduleGuidance',
-        )}
-      >
-        {tBoard(
-          quotaLimited
-            ? 'actions.stopScheduleQuotaGuidanceShort'
-            : 'actions.stopScheduleGuidanceShort',
-        )}
+      <span className="ks-task-note" title={translateTaskGuidance(tBoard, guidanceFull)}>
+        {translateTaskGuidance(tBoard, guidanceShort)}
       </span>
     )
   } else {
