@@ -2,7 +2,7 @@ import type { ChildProcess } from 'node:child_process'
 import { EventEmitter } from 'node:events'
 import { describe, expect, it, vi } from 'vitest'
 import { DriverError, type DriverEvents } from './driver'
-import { encodeJsonFrame, FRAME_TAG } from './framing'
+import { encodeJsonFrame, FRAME_TAG, FrameReader, frameJson } from './framing'
 import { IosDeviceDriver, type IosDeviceDriverDeps } from './ios-device'
 
 type FakeProcess = ChildProcess & {
@@ -413,5 +413,188 @@ describe('IosDeviceDriver lifecycle', () => {
     } finally {
       vi.useRealTimers()
     }
+  })
+})
+
+function decodeWrittenFrames(stdin: FakeProcess['stdin']): Array<{ tag: number; body: unknown }> {
+  const reader = new FrameReader()
+  const out: Array<{ tag: number; body: unknown }> = []
+  for (const call of stdin.write.mock.calls) {
+    const chunk = call[0] as Uint8Array
+    for (const frame of reader.push(new Uint8Array(chunk))) {
+      out.push({ tag: frame.tag, body: frameJson(frame.payload) })
+    }
+  }
+  return out
+}
+
+describe('IosDeviceDriver text input (#11200)', () => {
+  async function startHidDriver(
+    deps: Pick<IosDeviceDriverDeps, 'spawnPasteboard' | 'pasteboardTimeoutMs'>,
+    logs: string[] = [],
+  ): Promise<{ driver: IosDeviceDriver; helper: FakeProcess }> {
+    const helper = createFakeProcess({ exitOnStdinEnd: true })
+    const driver = new IosDeviceDriver(
+      '00008130-HID',
+      '27.0',
+      null,
+      {},
+      (message) => logs.push(message),
+      {
+        mountDdi: vi.fn(async () => undefined),
+        helperPath: vi.fn(async () => '/helpers/kettu-ios-device'),
+        spawn: vi.fn(() => {
+          queueMicrotask(() => {
+            helper.stdout.emit('data', statusFrame({ type: 'ready' }))
+            helper.stdout.emit('data', statusFrame({ type: 'input', available: true }))
+          })
+          return helper
+        }),
+        ...deps,
+      },
+    )
+    await driver.start(createDriverEvents())
+    return { driver, helper }
+  }
+
+  it('skips Command+V and reports failure without logging typed text when pasteboard copy exits non-zero or fails to spawn', async () => {
+    const logs: string[] = []
+    const sampleText = '你好-unique-input-marker'
+    const exitProc = createFakeProcess()
+    const errorProc = createFakeProcess()
+    const procs = [exitProc, errorProc]
+    const spawnPasteboard = vi.fn(() => {
+      const next = procs.shift()!
+      queueMicrotask(() => {
+        if (next === exitProc) next.emit('exit', 1, null)
+        else next.emit('error', Object.assign(new Error('spawn ENOENT'), { code: 'ENOENT' }))
+      })
+      return next
+    })
+    const { driver, helper } = await startHidDriver({ spawnPasteboard }, logs)
+
+    const firstError = await Promise.resolve(driver.send({ type: 'text', text: sampleText })).then(
+      () => null,
+      (error: unknown) => error,
+    )
+    expect(firstError).toBeInstanceOf(DriverError)
+    expect((firstError as DriverError).code).toBe('text_input_failed')
+    expect((firstError as DriverError).message).not.toContain(sampleText)
+    expect(decodeWrittenFrames(helper.stdin)).toEqual([])
+
+    const secondError = await Promise.resolve(driver.send({ type: 'text', text: sampleText })).then(
+      () => null,
+      (error: unknown) => error,
+    )
+    expect(secondError).toBeInstanceOf(DriverError)
+    expect((secondError as DriverError).code).toBe('text_input_failed')
+    expect((secondError as DriverError).message).not.toContain(sampleText)
+    expect(decodeWrittenFrames(helper.stdin)).toEqual([])
+    expect(logs.join('\n')).not.toContain(sampleText)
+
+    await driver.stop()
+  })
+
+  it('kills the pasteboard child and skips Command+V on timeout or stop', async () => {
+    vi.useFakeTimers()
+    try {
+      const logs: string[] = []
+      const timedOutProc = createFakeProcess()
+      const stoppedProc = createFakeProcess()
+      const procs = [timedOutProc, stoppedProc]
+      const { driver, helper } = await startHidDriver(
+        {
+          spawnPasteboard: vi.fn(() => procs.shift()!),
+          pasteboardTimeoutMs: 50,
+        },
+        logs,
+      )
+
+      const first = Promise.resolve(driver.send({ type: 'text', text: '超时测试文本' }))
+      const firstExpectation = expect(first).rejects.toSatisfy(
+        (error: unknown) =>
+          error instanceof DriverError &&
+          error.code === 'text_input_failed' &&
+          !error.message.includes('超时测试文本'),
+      )
+      await vi.advanceTimersByTimeAsync(60)
+      await firstExpectation
+      expect(timedOutProc.kill).toHaveBeenCalledWith('SIGTERM')
+      expect(decodeWrittenFrames(helper.stdin)).toEqual([])
+      expect(logs.join('\n')).not.toContain('超时测试文本')
+
+      const second = Promise.resolve(driver.send({ type: 'text', text: '停止测试文本' }))
+      const secondExpectation = expect(second).rejects.toMatchObject({ code: 'stopped' })
+      await vi.advanceTimersByTimeAsync(0)
+      await driver.stop()
+      await secondExpectation
+      expect(stoppedProc.kill).toHaveBeenCalledWith('SIGTERM')
+      expect(decodeWrittenFrames(helper.stdin)).toEqual([])
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('serializes consecutive text and key inputs in order and continues after a failed copy', async () => {
+    const firstProc = createFakeProcess()
+    const failedProc = createFakeProcess()
+    const thirdProc = createFakeProcess()
+    const procs = [firstProc, failedProc, thirdProc]
+    const spawned: FakeProcess[] = []
+    const spawnPasteboard = vi.fn(() => {
+      const next = procs.shift()!
+      spawned.push(next)
+      return next
+    })
+    const { driver, helper } = await startHidDriver({ spawnPasteboard })
+
+    const p1 = Promise.resolve(driver.send({ type: 'text', text: '第一段' }))
+    const p2 = Promise.resolve(driver.send({ type: 'text', text: 'a' }))
+    const p3 = Promise.resolve(driver.send({ type: 'text', text: '失败段' }))
+    const p4 = Promise.resolve(driver.send({ type: 'text', text: '第二段' }))
+    const p5 = Promise.resolve(driver.send({ type: 'key', phase: 'down', code: 'Enter' }))
+
+    await vi.waitFor(() => expect(spawned).toHaveLength(1))
+    // Neither ASCII 'a' nor the later pasteboard copies nor Enter may jump ahead of p1.
+    expect(decodeWrittenFrames(helper.stdin)).toEqual([])
+    expect(firstProc.stdin.end).toHaveBeenCalledWith('第一段')
+
+    firstProc.emit('exit', 0, null)
+    await p1
+    await p2
+    await vi.waitFor(() => expect(spawned).toHaveLength(2))
+
+    // After p1 (Cmd+V) and p2 ('a'), p3 fails without sending Cmd+V.
+    const framesBeforeP3 = decodeWrittenFrames(helper.stdin)
+    expect(framesBeforeP3).toEqual([
+      { tag: FRAME_TAG.key, body: { type: 'down', usage: 0xe3 } },
+      { tag: FRAME_TAG.key, body: { type: 'down', usage: 0x19 } },
+      { tag: FRAME_TAG.key, body: { type: 'up', usage: 0x19 } },
+      { tag: FRAME_TAG.key, body: { type: 'up', usage: 0xe3 } },
+      { tag: FRAME_TAG.key, body: { type: 'down', usage: 0x04 } },
+      { tag: FRAME_TAG.key, body: { type: 'up', usage: 0x04 } },
+    ])
+
+    failedProc.emit('exit', 1, null)
+    await expect(p3).rejects.toMatchObject({ code: 'text_input_failed' })
+    expect(decodeWrittenFrames(helper.stdin)).toHaveLength(framesBeforeP3.length)
+
+    // The queue continues cleanly with p4 and then p5.
+    await vi.waitFor(() => expect(spawned).toHaveLength(3))
+    expect(thirdProc.stdin.end).toHaveBeenCalledWith('第二段')
+    thirdProc.emit('exit', 0, null)
+    await p4
+    await p5
+
+    const finalFrames = decodeWrittenFrames(helper.stdin)
+    expect(finalFrames.slice(framesBeforeP3.length)).toEqual([
+      { tag: FRAME_TAG.key, body: { type: 'down', usage: 0xe3 } },
+      { tag: FRAME_TAG.key, body: { type: 'down', usage: 0x19 } },
+      { tag: FRAME_TAG.key, body: { type: 'up', usage: 0x19 } },
+      { tag: FRAME_TAG.key, body: { type: 'up', usage: 0xe3 } },
+      { tag: FRAME_TAG.key, body: { type: 'down', usage: 0x28 } },
+    ])
+
+    await driver.stop()
   })
 })

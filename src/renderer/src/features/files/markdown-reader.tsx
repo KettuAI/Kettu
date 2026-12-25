@@ -63,6 +63,7 @@ import {
   handleSessionLinkAuxClick,
   handleSessionLinkClick,
 } from '@renderer/features/session/open-link'
+import { subscribeProjectMediaInvalidation } from '@renderer/features/session/media/grants'
 import { host } from '@renderer/lib/host'
 import { onThemeStyleChange } from '@renderer/lib/theme-style'
 import { resetTocWidth, setTocWidth, useTocWidth } from '@renderer/stores/toc-width'
@@ -86,7 +87,9 @@ import { spanLines, type FilePassage } from './file-quote'
 import {
   collectReaderImages,
   hasHtmlImages,
+  hydrateRawMarkdownImages,
   isStandaloneHtmlImages,
+  prepareRawMarkdownNodes,
   replaceInlineHtmlImages,
   syncGrantedHtmlImages,
   withGrantedReaderImages,
@@ -95,12 +98,10 @@ import { buildSafeHtmlBlock, resolveMarkdownAnchor } from './markdown-reader-saf
 import { MarkdownFindBar } from './markdown-find-bar'
 import { PassageActions, type PassageAgent, type PassageAt } from './passage-actions'
 
-const codec = new DocumentCodec()
+const codec = new DocumentCodec({ inlineImages: true })
 
 // Copy drawn `[data-latex]` formulas as raw `$...$` / `$$...$$` even before any reply loads math.tsx.
 document.addEventListener('copy', copyFormulas)
-
-const NO_GRANTS: ReadonlyMap<string, MediaGrant> = new Map()
 
 /** Blocks kept as written that are never drawn as what they say. */
 const RAW_HIDDEN = new Set(['CommentBlock', 'ProcessingInstructionBlock', 'LinkReference'])
@@ -176,20 +177,37 @@ const diagramTheme = (): string => `${theme()}:${readerThemeStyleVersion}`
 
 /** The images of the file `preview` names, read from its project as the pane reads its files. */
 function useGrantedImages(sources: readonly string[], preview: PreviewFile | null) {
-  const [granted, setGranted] = useState<ReadonlyMap<string, MediaGrant>>(() => new Map())
+  const previewKey = preview
+    ? `${preview.projectPath}\0${preview.path}\0${preview.sessionId ?? ''}`
+    : ''
+  const [state, setState] = useState<{ key: string; map: ReadonlyMap<string, MediaGrant> }>(() => ({
+    key: previewKey,
+    map: new Map(),
+  }))
+  const [revision, setRevision] = useState(0)
   const key = sources.join('\0')
+  const projectPath = preview?.projectPath ?? null
+  useEffect(() => {
+    if (!projectPath) return
+    return subscribeProjectMediaInvalidation(projectPath, () => setRevision((n) => n + 1))
+  }, [projectPath])
   useEffect(() => {
     if (!preview || !key) return
     let current = true
     for (const [path, writtenList] of previewImageReadTargets(key.split('\0'), preview)) {
-      host('files.read', { projectPath: preview.projectPath, path }).then(
+      host('files.read', {
+        projectPath: preview.projectPath,
+        path,
+        ...(preview.sessionId && { sessionId: preview.sessionId }),
+      }).then(
         (content) => {
           if (!current || content.kind !== 'media' || content.grant.kind !== 'image') return
           const grant = content.grant
-          setGranted((was) => {
-            const next = new Map(was)
+          setState((was) => {
+            const base = was.key === previewKey ? was.map : new Map<string, MediaGrant>()
+            const next = new Map(base)
             for (const written of writtenList) next.set(written, grant)
-            return next
+            return { key: previewKey, map: next }
           })
         },
         () => {},
@@ -198,9 +216,11 @@ function useGrantedImages(sources: readonly string[], preview: PreviewFile | nul
     return () => {
       current = false
     }
-  }, [key, preview])
-  return granted
+  }, [key, preview, previewKey, revision])
+  return state.key === previewKey ? state.map : EMPTY_GRANTS
 }
+
+const EMPTY_GRANTS: ReadonlyMap<string, MediaGrant> = new Map()
 
 /** Where each top-level block of `text` starts and ends, as the codec reads them. */
 function blockSpans(text: string) {
@@ -317,7 +337,13 @@ export default function MarkdownReader({
     return map
   }, [spans])
   const granted = useGrantedImages(
-    useMemo(() => collectReaderImages(read.content), [read]),
+    useMemo(
+      () =>
+        collectReaderImages(read.content, [], {
+          parseRawNodes: (source) => codec.nodesOf(source, read.definitions),
+        }),
+      [read],
+    ),
     preview,
   )
   const tooLarge = t('session:media.tooLargeShort')
@@ -344,6 +370,7 @@ export default function MarkdownReader({
   const extensions = useMemo(
     () => [
       ...documentExtensions({
+        inlineImages: true,
         rawSelectable: false,
         heads: Object.fromEntries(
           CALLOUT_KINDS.map((kind) => [
@@ -354,19 +381,21 @@ export default function MarkdownReader({
         drawRaw: (source, kind) => {
           // HTMLBlock 通过严格白名单净化渲染安全展示元素，本地图片继续走宿主 grant 链路。
           if (kind === 'HTMLBlock') {
-            return buildSafeHtmlBlock(source, NO_GRANTS, { theme: theme(), tooLarge })
+            return buildSafeHtmlBlock(source, EMPTY_GRANTS, { theme: theme(), tooLarge })
           }
           if (RAW_HIDDEN.has(kind)) return null
           if (isStandaloneHtmlImages(source)) {
-            return buildSafeHtmlBlock(source, NO_GRANTS, { theme: theme(), tooLarge })
+            return buildSafeHtmlBlock(source, EMPTY_GRANTS, { theme: theme(), tooLarge })
           }
           try {
             const schema = codec.schema
-            const doc = schema.nodeFromJSON({ type: 'doc', content: codec.nodesOf(source) })
+            const prepared = prepareRawMarkdownNodes(codec.nodesOf(source, read.definitions))
+            const doc = schema.nodeFromJSON({ type: 'doc', content: prepared.nodes })
             const dom = document.createElement('div')
             dom.append(DOMSerializer.fromSchema(schema).serializeFragment(doc.content))
+            hydrateRawMarkdownImages(dom, prepared.images, EMPTY_GRANTS, tooLarge)
             hydrateRawMath(dom)
-            replaceInlineHtmlImages(dom, NO_GRANTS, tooLarge)
+            replaceInlineHtmlImages(dom, EMPTY_GRANTS, tooLarge)
             return dom
           } catch {
             return null
@@ -383,7 +412,7 @@ export default function MarkdownReader({
       }),
       pictures(drawDiagram, diagramTheme),
     ],
-    [t, tooLarge],
+    [t, tooLarge, read.definitions],
   )
   const editor = useEditor(
     {

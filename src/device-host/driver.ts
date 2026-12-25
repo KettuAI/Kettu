@@ -20,7 +20,7 @@ export interface DriverEvents {
 export interface DeviceDriver {
   start(events: DriverEvents): Promise<void>
   stop(): Promise<void>
-  send(input: DeviceInput): void
+  send(input: DeviceInput): void | Promise<void>
   /** Asks the encoder for a keyframe, for a client that joined or fell behind. */
   requestKeyframe(): void
   screenshot(): Promise<Uint8Array>

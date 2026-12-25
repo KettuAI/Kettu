@@ -103,6 +103,8 @@ export class AutoFixService {
   private readonly platform: Platform
   private readonly now: () => number
   private disposed = false
+  private loaded = false
+  private loadPromise: Promise<void> | null = null
 
   constructor(private readonly deps: AutoFixServiceDeps) {
     this.maxConcurrent = deps.maxConcurrent ?? DEFAULT_AUTOFIX_MAX_CONCURRENT
@@ -110,9 +112,20 @@ export class AutoFixService {
     this.now = deps.now ?? Date.now
   }
 
-  async load(): Promise<void> {
-    if (!this.deps.threads || this.disposed) return
+  load(): Promise<void> {
+    if (this.loaded || !this.deps.threads || this.disposed) return Promise.resolve()
+    if (this.loadPromise) return this.loadPromise
+    const running = this.loadInternal().finally(() => {
+      if (this.loadPromise === running) this.loadPromise = null
+    })
+    this.loadPromise = running
+    return running
+  }
+
+  private async loadInternal(): Promise<void> {
+    if (this.loaded || !this.deps.threads || this.disposed) return
     const loaded = await this.deps.threads.autofix('all', undefined)
+    if (this.disposed) return
     const now = this.now()
     for (const row of loaded) {
       if (row.phase === 'idle' && now - row.updatedAt > IDLE_RETENTION_MS) {
@@ -134,6 +147,7 @@ export class AutoFixService {
         await this.persist(normalized)
       }
     }
+    this.loaded = true
     this.syncGitWatches()
   }
 

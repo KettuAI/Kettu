@@ -713,6 +713,24 @@ describe('crashes', () => {
     expect(await code(wake('old', HELPERS))).toBe('disabled')
     expect(state(manager, 'old')).toMatchObject({ state: 'disabled', reason: 'memory' })
   })
+
+  it('keeps crashes on deactivate, and drops entry and disabled flag when forgotten', async () => {
+    const { manager, wake } = setup()
+    for (let crash = 0; crash < 3; crash++) {
+      await wake('flaky', HELPERS)
+      expect(await code(manager.call('flaky', 'loop', [], 'call'))).toBe('crashed')
+    }
+    expect(state(manager, 'flaky')).toMatchObject({ state: 'disabled', crashes: 3 })
+
+    manager.deactivate('flaky')
+    expect(state(manager, 'flaky')).toMatchObject({ state: 'disabled', crashes: 3 })
+    expect(await code(wake('flaky', HELPERS))).toBe('disabled')
+
+    manager.deactivate('flaky', true)
+    expect(state(manager, 'flaky')).toBeUndefined()
+    await wake('flaky', HELPERS)
+    expect(await manager.call('flaky', 'ping', [7], 'call')).toEqual({ pong: 7 })
+  })
 })
 
 describe('botChannel.send QuickJS hook contract (#7500)', () => {

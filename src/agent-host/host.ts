@@ -207,14 +207,13 @@ import {
   offeredServiceTierMeta,
   unrankedModesOf,
 } from './started-options'
-import { clearFlagSettings, flagSettingsFolder } from './claude/flag-settings'
+import { flagSettingsFolder } from './claude/flag-settings'
 import { listedModels } from './claude/user-settings'
 import { STOP_TIMINGS } from './agent-process'
 import { AgentTrees } from './agent-trees'
 import type { DiagramExportPictures } from '@shared/diagram-embed'
 import { readDocumentFile, readImport, readSheetFile, readSlidesFile } from './artifacts/import'
 import { createDiagramArtifact, resolveEmbeddedDiagrams } from './artifacts/embedded-diagrams'
-import { readLegacyKettuOwners } from './artifacts/legacy-owners'
 import { PluginTemplates } from './artifacts/plugin-templates'
 import { ArtifactConsents } from './artifacts/runtime/consent'
 import type { DeclaredArtifact } from './artifacts/runtime/calls'
@@ -250,7 +249,7 @@ import {
 } from '@shared/file-access'
 import { removeSessionAttachmentCopies } from './file-access/copy'
 import { probeFullDiskAccess } from './file-access/probe'
-import { consumeFileAccessReopen, saveFileAccessReopen } from './file-access/reopen'
+import { saveFileAccessReopen } from './file-access/reopen'
 import { FileAccessTools } from './file-access/service'
 import { SshTools } from './ssh/tools'
 import { SshSignIns } from './ssh/sign-in'
@@ -488,9 +487,8 @@ import {
 } from './project-settings'
 import { ProjectMcpAnswers } from './project-mcp'
 import { shownOptions } from './host/shown-options'
-import { beginFolderChange, HostFolderChange } from './host/folder-change'
+import { HostFolderChange } from './host/folder-change'
 import { TerminalRuns } from './host/terminal-runs'
-import { sweepLeftoverWritesLater } from './host/leftover-writes'
 import { stopForPairedHost } from './host/tool-stop'
 import { stopSessionTree } from './sessions/remote-cascade'
 import { Projects } from './projects'
@@ -596,8 +594,7 @@ import { migrateLegacyAgentApiKeys, type LegacyApiKeyAgent } from './providers/m
 import { ProviderModelWatch } from './providers/model-watch'
 import { createHostProviderLibraryPort } from './providers/port'
 import { ProviderReferences } from './providers/references'
-import { stopLeftoverGateways } from './providers/hermes-gateway'
-import { privateRunsFolder, sweepPrivateRuns } from './providers/private-run'
+import { privateRunsFolder } from './providers/private-run'
 import { hasDeviceTools } from '../device-host/discovery'
 import {
   agentProcessesFile,
@@ -630,7 +627,6 @@ import { UsageManager } from './usage/manager'
 import { recordHidden } from './usage/record'
 import type { SessionStart } from './turn-origin'
 import { unreadableNotices } from './unreadable'
-import { consumeUpdateResume } from './update-resume'
 import { LimitNotices, limitNoticeText, type LimitNotice } from './limit-notices'
 import { LOG_READERS } from './usage/readers'
 import { AGY_EXTRA_HOMES_ENV } from './usage/readers/antigravity'
@@ -689,7 +685,16 @@ import { BridgeCalls } from './host/bridge-calls'
 import { mainPausedCheck } from './host/main-paused'
 import { McpProblems } from './host/mcp-problems'
 import { sessionOwnMcp } from './host/session-own-mcp'
-import { type HostOptions, harnessesFolder, moveHarnessInstalls } from './host/options'
+import { type HostOptions, harnessesFolder } from './host/options'
+import {
+  createProviderRunsGate,
+  loadStartupStores,
+  readPendingFileAccessReopen,
+  runPreHostStartup,
+  startPostReadyAgents,
+  startPostReadyBackfills,
+  StartupRunner,
+} from './host/startup'
 import {
   LIMIT_MERGE_MS,
   LIMIT_FAILED_WITHIN_MS,
@@ -1387,6 +1392,9 @@ export class AgentHost {
   private liveActivityEnabled: boolean
   /** True while startup stores (projects, sessions, bots, tasks) are still loading. */
   private startupLoading = true
+  /** Settles once initial workflow task loading has completed (immediately unless bounded past ready). */
+  private tasksReady: Promise<void> = Promise.resolve()
+  private waitForProviderRuns: () => Promise<void> = () => Promise.resolve()
   private stopping: Promise<void> | null = null
   private readonly stopStorageWatch: () => void
   private readonly catalog: readonly AgentDefinition[]
@@ -3028,6 +3036,8 @@ export class AgentHost {
         beginStop: (params) => this.bots.beginSessionStop(params),
         finishStop: (params) => this.bots.finishSessionStop(params),
         cancelStop: (stopId) => this.bots.cancelSessionStop(stopId),
+        reconcileMissingRemoteWork: (hostId, sessionId, options) =>
+          this.bots.reconcileMissingRemoteWork(hostId, sessionId, options),
         dropPendingReports: (sessionId, stoppedSessionIds, hostId) =>
           this.sessions.dropPendingReports(sessionId, new Set(stoppedSessionIds), hostId ?? null),
         started: (callerId) => this.sessions.startedBy(callerId),
@@ -3238,6 +3248,7 @@ export class AgentHost {
       clineHostPath: options.clineHostPath ?? null,
       claudeSettingsDir: flagSettingsFolder(options.userDataPath),
       providerRunsDir: privateRunsFolder(options.userDataPath),
+      waitForProviderRunsReady: () => this.waitForProviderRuns(),
       ...(options.homeDir !== undefined ? { homeDir: options.homeDir } : {}),
       ...(options.detect ? { detect: options.detect } : {}),
       ...(options.protocols ? { protocols: options.protocols } : {}),
@@ -5215,225 +5226,204 @@ export class AgentHost {
 
   /** Loads the state, answers `host:ready`, and resolves the environment in the background. */
   static async start(given: HostOptions): Promise<AgentHost> {
-    const { options, moves, last } = await beginFolderChange(given)
-    await moveHarnessInstalls(
-      path.join(options.userDataPath, 'agents'),
-      harnessesFolder(options),
-      (message) => writeLog('warn', 'host', message),
+    const startupLog = (level: 'info' | 'warn' | 'error', message: string): void => {
+      writeLog(level, 'host', message)
+      given.startup?.log?.(level, message)
+    }
+    const startup = new StartupRunner({
+      send: (message) => given.send(message),
+      log: startupLog,
+      timings: given.startup?.timings,
+    })
+    const pre = await runPreHostStartup(given, startup, (level, message) =>
+      writeLog(level, 'host', message),
     )
-    // Before any agent starts: what a run before this one left is no process's any more.
-    await clearFlagSettings(flagSettingsFolder(options.userDataPath)).catch((error: unknown) =>
-      writeLog('warn', 'host', `Could not clear Claude Code's settings files: ${String(error)}`),
-    )
-    // Likewise the files of a session on a model provider, which hold its endpoint and headers.
-    // A daemon such a session left running reads its folder, so it is stopped first.
-    const runsFolder = privateRunsFolder(options.userDataPath)
-    await stopLeftoverGateways(runsFolder, {
-      platform: options.platform,
-      log: (level, message) => writeLog(level, 'host', message),
-    }).catch((error: unknown) =>
-      writeLog(
-        'warn',
-        'host',
-        `Could not stop the daemons of sessions on model providers: ${String(error)}`,
-      ),
-    )
-    await sweepPrivateRuns(runsFolder).catch((error: unknown) =>
-      writeLog(
-        'warn',
-        'host',
-        `Could not clear the files of sessions on model providers: ${String(error)}`,
-      ),
-    )
-    sweepLeftoverWritesLater(options.userDataPath, (message) => writeLog('info', 'host', message))
+    const { options, moves, last } = pre
     const host = new AgentHost(options, moves, last)
     options.onCreated?.(host)
-    const [
-      ,
-      ,
-      ,
-      remembered,
-      updates,
-      listing,
-      manifest,
-      ,
-      ,
-      ,
-      ,
-      ,
-      ,
-      ,
-      ,
-      ,
-      ,
-      ,
-      ,
-      ,
-      pendingUpdateResume,
-      ,
-      loadedAgentProviders,
-    ] = await Promise.all([
-      host.scratch.ready(),
-      host.projects.load(),
-      host.sessions.load(),
-      host.remembered.load(),
-      host.updates.load(),
-      host.registryListing.load(),
-      host.harnessManifest.load(),
-      host.trees.load(),
-      host.agentOptions.load(),
-      host.preparedRecords.load(),
-      host.mcpAnswers.load(),
-      host.mcpToolChanges.load(),
-      host.findBridge(options.mcpBridgePath ?? null),
-      host.attachments.load(),
-      host.artifactService.start(),
-      host.routines.load(),
-      host.memory.load(),
-      host.workflowLibrary.load(),
-      host.plugins.load(),
-      host.workflowSuggestions.load(),
-      // Atomically consume update-resume.json before host:ready so a crash or restart can never
-      // trigger post-update recovery more than once.
-      consumeUpdateResume(options.userDataPath, {
+    const { remembered, updates, listing, manifest, pendingUpdateResume, loadedAgentProviders } =
+      await loadStartupStores(startup, {
+        scratchReady: () => host.scratch.ready(),
+        projects: () => host.projects.load(),
+        sessions: () => host.sessions.load({ deferPromptPrefixSweep: true }),
+        remembered: () => host.remembered.load(),
+        updates: () => host.updates.load(),
+        registryListing: () => host.registryListing.load(),
+        harnessManifest: () => host.harnessManifest.load(),
+        trees: () => host.trees.load(),
+        agentOptions: () => host.agentOptions.load(),
+        preparedRecords: () => host.preparedRecords.load(),
+        mcpAnswers: () => host.mcpAnswers.load(),
+        mcpToolChanges: () => host.mcpToolChanges.load(),
+        findBridge: () => host.findBridge(options.mcpBridgePath ?? null),
+        attachments: () => host.attachments.load(),
+        artifactService: () => host.artifactService.start(),
+        routines: () => host.routines.load({ deferActiveReconcile: true }),
+        memory: () => host.memory.load(),
+        workflowLibrary: () => host.workflowLibrary.load(),
+        plugins: () => host.plugins.load(),
+        workflowSuggestions: () => host.workflowSuggestions.load(),
+        userDataPath: options.userDataPath,
         log: (level, message) => writeLog(level, 'host', message),
-      }),
-      host.providerLibrary.load(),
-      host.agentProvidersStore.load(),
-      host.agentInbox.load(),
-    ])
+        providerLibrary: () => host.providerLibrary.load(),
+        agentProviders: () => host.agentProvidersStore.load(),
+        agentInbox: () => host.agentInbox.load(),
+      })
     host.sessionsLoaded = true
     const { userDataPath, platform } = options
-    await dropAddedWorkspaces(host.projects, host.sessions, userDataPath, platform)
+    await startup.run(
+      'bot-workspaces',
+      () => dropAddedWorkspaces(host.projects, host.sessions, userDataPath, platform),
+      { quick: true },
+    )
     host.agentProvidersData = loadedAgentProviders
     // Before anything starts a session, so the agents plugins added are there.
     const startedUp = Promise.withResolvers<void>()
-    await host.pluginDomains.start(startedUp.promise)
-    // Push initial archived bot_work exclusions before the deferred search indexer starts.
+    await startup.run('plugin-domains', () => host.pluginDomains.start(startedUp.promise))
     void host.sessions.syncSearchIndexExclusions().catch((error: unknown) => {
       writeLog('warn', 'host', `Could not sync initial search index exclusions: ${String(error)}`)
     })
-    // Strip any stale cached Pi permission mode from agent-options.json when the opt-in toggle is off.
-    if (!piPermissionModesEnabled(host.settings)) {
-      host.agentOptions.dropModeOption('pi')
-    }
-    // Mark sessions interrupted by the preceding update, restart, or crash before `host:ready`
-    // so every client sees them immediately; update-interrupted sessions auto-resume below when
-    // enabled once worktree and agent detection finish.
-    const interruptedIds = await host.sessions
-      .reconcileInterruptedOnStartup(pendingUpdateResume)
-      .catch((error: unknown) => {
-        writeLog('warn', 'host', `Could not reconcile interrupted sessions: ${String(error)}`)
-        return [] as string[]
-      })
+    if (!piPermissionModesEnabled(host.settings)) host.agentOptions.dropModeOption('pi')
+    const { value: interruptedIds } = await startup.bounded(
+      'interrupted-sessions',
+      () => host.sessions.reconcileInterruptedOnStartup(pendingUpdateResume),
+      {
+        fallback: [] as string[],
+        onError: (error) =>
+          writeLog('warn', 'host', `Could not reconcile interrupted sessions: ${String(error)}`),
+      },
+    )
     if (interruptedIds.length > 0) {
       writeLog('info', 'host', `Flagged ${interruptedIds.length} interrupted session(s) on startup`)
     }
-    const pendingFileAccessReopen = await consumeFileAccessReopen(options.userDataPath, {
-      log: (level, message) => writeLog(level, 'host', message),
-    }).catch(() => null)
-    const fileAccessReopenGranted =
-      pendingFileAccessReopen && options.platform === 'darwin'
-        ? (await host.probeFileAccess().catch(() => 'unknown' as const)) === 'granted'
-        : false
-    // After sessions and plugins have loaded, so persisted handoff recovery can write back to
-    // source threads and Bot channel plugins are already registered.
-    await host.externalBots.accounts.load()
-    await host.bots.load()
-    host.externalBots.accounts.listen()
-    // After sessions have loaded, so persisted cross-host dispatch tracking can reconcile and report back.
-    await host.dispatcher.load()
-    // After the sessions, whose step sessions it messages when it resumes. Defer remote IPC until
-    // after `host:ready` so slow or unreachable paired hosts can never block host startup.
-    await host.tasks.load({ deferRemote: true })
-    // Before `host:ready`, so no item whose session, task or failure is settled stays stuck open.
-    reconcileOpenAgentInbox(host.agentInbox, {
-      hasSession: (sessionId) => host.sessions.has(sessionId),
-      isUnreadable: (sessionId) => host.sessions.isUnreadable(sessionId),
-      sessionSummary: (sessionId) => host.sessions.summary(sessionId),
-      tasksById: host.threads ? new Map(host.tasks.list().map((task) => [task.id, task])) : null,
+    const pendingFileAccessReopen = await readPendingFileAccessReopen(
+      startup,
+      options.userDataPath,
+      (level, message) => writeLog(level, 'host', message),
+    )
+    await startup.measure('external-bots', () => host.externalBots.accounts.load())
+    const botsStep = await startup.run('bots', () => host.bots.load({ deferChannelSync: true }), {
+      onLateSuccess: () => {
+        host.sendFolders()
+        void host.bots.syncChannels()
+      },
     })
-    await host.reminders.store.load()
-    await host.autofix.load()
-    // After the tasks, whose drafts keep their texts.
-    await host.workflowSuggestions.sweep()
+    await startup.measure('dispatcher', () => host.dispatcher.load())
+    const reconcileInbox = (): void =>
+      reconcileOpenAgentInbox(host.agentInbox, {
+        hasSession: (sessionId) => host.sessions.has(sessionId),
+        isUnreadable: (sessionId) => host.sessions.isUnreadable(sessionId),
+        sessionSummary: (sessionId) => host.sessions.summary(sessionId),
+        tasksById: host.threads ? new Map(host.tasks.list().map((task) => [task.id, task])) : null,
+      })
+    const tasksStep = await startup.run('tasks', () => host.tasks.load({ deferRemote: true }), {
+      onLateSuccess: () => {
+        reconcileInbox()
+        host.tasks.startRemote()
+        void host.workflowSuggestions.sweep().catch(() => {})
+      },
+    })
+    host.tasksReady = tasksStep.settled
+    if (!tasksStep.timedOut) reconcileInbox()
+    await startup.measure('reminders', () => host.reminders.store.load())
     host.agents.restore(remembered)
     host.agents.restoreRegistry(listing)
     host.agents.restoreManifest(manifest)
     host.agents.restoreUpdates(updates)
-    // 在发送 host:ready 前完成一次性旧版 API Key 迁移与 OpenCode 注入缓存预热，杜绝与首个 sessions.prepare 竞态。
-    await host.migrateLegacyApiKeys(remembered).catch((error: unknown) => {
-      writeLog('warn', 'providers', `旧版 API Key 迁移失败: ${(error as Error).message}`)
-    })
-    await host.providerReferences.start()
+    await startup
+      .measure('provider-migration', () => host.migrateLegacyApiKeys(remembered))
+      .catch((error: unknown) => {
+        writeLog(
+          'warn',
+          'providers',
+          `Legacy API key migration failed: ${(error as Error).message}`,
+        )
+      })
+    await startup.run('provider-references', () => host.providerReferences.start(), { quick: true })
     host.agents.refreshProviderStates()
     const notReady = (what: string) => (error: unknown) =>
       writeLog('warn', 'providers', `${what}: ${(error as Error).message}`)
-    await host.agentProviders
-      .refreshOpenCodeCache(false)
-      .catch(notReady('初始化 OpenCode 服务商注入缓存失败'))
-    // Not waited for, as it looks for Codex; a session on such an agent waits for its own.
+    await startup.run('opencode-cache', () => host.agentProviders.refreshOpenCodeCache(false), {
+      onError: notReady('OpenCode provider injection cache'),
+    })
     void host.agentProviders.refreshAddedCodexConfigs().catch(notReady('Codex configurations'))
-    host.routines.start()
     void host.marketSkills.sync()
     void host.skillUsage.syncInstalled(host.settings.marketplace.skills)
-    // Read before the first script or program of a plugin starts, so that what it names stays off.
-    await host.pluginRecalls.read()
-    await host.plugins.holdRecalled().catch((error: unknown) => {
-      writeLog('error', 'plugins', `Could not hold back plugins: ${(error as Error).message}`)
-    })
-    host.plugins.start()
-    host.applyRecalls()
-    host.pluginRecalls.start()
-    host.lastPluginTools = JSON.stringify(host.plugins.tools())
-    await host.pluginScripts.sync(host.plugins.scripts())
-    host.enabledPluginIds = new Set(
-      Object.keys(host.plugins.pluginPermissionSnapshot().permissions),
+    const finishPlugins = async (): Promise<void> => {
+      host.plugins.start()
+      host.applyRecalls()
+      host.pluginRecalls.start()
+      host.lastPluginTools = JSON.stringify(host.plugins.tools())
+      await host.pluginScripts.sync(host.plugins.scripts())
+      host.enabledPluginIds = new Set(
+        Object.keys(host.plugins.pluginPermissionSnapshot().permissions),
+      )
+      host.pushPluginState()
+      void host.pluginThemes.sync()
+    }
+    // Read recalls before registering scripts; if bounded out, scripts stay off until recalls finish.
+    const recallsStep = await startup.run(
+      'plugin-recalls',
+      async () => {
+        await host.pluginRecalls.read()
+        await host.plugins.holdRecalled().catch((error: unknown) => {
+          writeLog('error', 'plugins', `Could not hold back plugins: ${(error as Error).message}`)
+        })
+      },
+      { onLateSuccess: () => finishPlugins() },
     )
-    host.pushPluginState()
-    void host.pluginThemes.sync()
+    if (!recallsStep.timedOut) await startup.run('plugin-scripts', finishPlugins, { quick: true })
     host.sendFolders()
     const worktreesChecked = host.sessions.checkWorktrees()
     host.usage.start()
     host.externalQuotas.start()
-    if (pendingFileAccessReopen && fileAccessReopenGranted) {
-      setTimeout(() => {
-        void host.sessions
-          .reconcileFileAccessReopenOnStartup(pendingFileAccessReopen, true)
-          .catch((error: unknown) => {
-            writeLog(
-              'warn',
-              'host',
-              `Could not resume reopened file access session: ${String(error)}`,
-            )
-          })
-      }, 150).unref?.()
-    }
-    const legacyOwners = await readLegacyKettuOwners(options.userDataPath)
-    if (legacyOwners.length > 0) {
-      await host.artifacts.claimOwners(legacyOwners).catch((error: unknown) => {
-        writeLog(
-          'warn',
-          'host',
-          `Could not backfill legacy artifact ownership: ${(error as Error).message}`,
-        )
-      })
-    }
     host.artifacts.start()
     host.idleRelease.start()
     host.syncCliAgents()
-    await host.syncExternalMcp()
+    await startup.run('external-mcp', () => host.syncExternalMcp(), { quick: true })
     host.sendServicePorts()
-    await host.writeConnect()
-    host.startupLoading = false
+    const catalogsReady = !botsStep.timedOut && !tasksStep.timedOut
+    if (catalogsReady) host.startupLoading = false
+    const providerRunsGate = createProviderRunsGate(
+      pre.leftoverRuns.length > 0,
+      startup.timings.providerRunsWaitMs,
+      startupLog,
+    )
+    host.waitForProviderRuns = () => providerRunsGate.wait()
+    startup.logSummary()
     options.send({ type: 'host:ready' })
+    void host.writeConnect()
     host.reminders.start()
-    // Re-sync Bot channel plugins now that pluginScripts.sync() has registered every script.
-    void host.bots.syncChannels()
-    host.tasks.startRemote()
-    // 启动加载恢复历史活跃会话与工作流后立即调度一次快照上报，确保重启恢复的工作流及时保活。
-    host.scheduleActivity()
-    // Rewrites the bridge's path in agents' files when the app moved, and catches up on changes.
+    host.externalBots.accounts.listen()
+    if (!botsStep.timedOut) void host.bots.syncChannels()
+    if (!tasksStep.timedOut) {
+      host.tasks.startRemote()
+      void host.workflowSuggestions.sweep().catch(() => {})
+    }
+    if (catalogsReady) host.scheduleActivity()
+    else
+      void Promise.allSettled([botsStep.settled, tasksStep.settled]).then(() => {
+        host.startupLoading = false
+        host.scheduleActivity()
+      })
+    startPostReadyBackfills({
+      platform,
+      userDataPath,
+      pre,
+      providerRunsGate,
+      pendingFileAccessReopen,
+      hooks: options.startup,
+      log: startupLog,
+      reconcileRoutines: () => host.routines.reconcileActiveRuns(),
+      startRoutines: () => {
+        if (!host.stopping) host.routines.start()
+      },
+      loadAutofix: () => host.autofix.load(),
+      claimArtifactOwners: (owners) => host.artifacts.claimOwners(owners),
+      probeFileAccess: () => host.probeFileAccess(),
+      reconcileFileAccessReopen: (pending) =>
+        host.sessions.reconcileFileAccessReopenOnStartup(pending, true),
+    })
     void host.mcpTerminal.sync()
     void host.skillTerminal.sync()
     void host.trees.stopLeftovers()
@@ -5441,25 +5431,30 @@ export class AgentHost {
     host.agents.startLimitReads()
     void host.agents.removeAntigravityUsageServer()
     const agentsDetected = host.agents.detectAll()
-    void host.env
-      .ready()
-      .then(() => host.proxyHealth.checkActiveProxies())
-      .catch(() => {})
-    void agentsDetected.then(() => {
-      host.agents.scheduleUpdateChecks()
-      host.agents.scheduleRegistryReads()
-      host.providerLibrary.scheduleManifestRefresh()
-      host.providerLibrary.modelFacts.start()
-      host.providerModelWatch.start()
-      host.agents.startOpenCodeConfigWatch()
-      host.firstStart()
-      startedUp.resolve()
-      void host.sessions.importTitles.fill()
+    startPostReadyAgents({
+      agentsDetected,
+      worktreesChecked,
+      envReady: () => host.env.ready(),
+      checkActiveProxies: () => host.proxyHealth.checkActiveProxies(),
+      onAgentsDetected: () => {
+        host.agents.scheduleUpdateChecks()
+        host.agents.scheduleRegistryReads()
+        host.providerLibrary.scheduleManifestRefresh()
+        host.providerLibrary.modelFacts.start()
+        host.providerModelWatch.start()
+        host.agents.startOpenCodeConfigWatch()
+        host.firstStart()
+        startedUp.resolve()
+        void host.sessions.importTitles.fill()
+      },
+      onWorktreesChecked: () => host.idleArchiver.start(),
+      ...(pendingUpdateResume && interruptedIds.length > 0
+        ? {
+            scheduleUpdateAutoResume: () =>
+              host.scheduleUpdateAutoResume(interruptedIds, worktreesChecked, agentsDetected),
+          }
+        : {}),
     })
-    if (pendingUpdateResume && interruptedIds.length > 0) {
-      host.scheduleUpdateAutoResume(interruptedIds, worktreesChecked, agentsDetected)
-    }
-    void worktreesChecked.catch(() => {}).then(() => host.idleArchiver.start())
     return host
   }
 
@@ -12458,8 +12453,14 @@ export class AgentHost {
         this.tasks.recheck()
         return this.workflowSettings()
       },
-      'tasks.list': () => this.tasks.list(),
-      'tasks.get': ({ taskId }) => this.tasks.get(taskId),
+      'tasks.list': async () => {
+        await this.tasksReady
+        return this.tasks.list()
+      },
+      'tasks.get': async ({ taskId }) => {
+        await this.tasksReady
+        return this.tasks.get(taskId)
+      },
       'tasks.sessions': ({ taskId }) => {
         const ids = new Set(
           this.tasks
@@ -12558,7 +12559,7 @@ export class AgentHost {
         pullRequestDraft: (projectPath, base) => this.pullRequestDraft(projectPath, base),
       }),
       'autofix.toggle': async ({ projectPath, pr, enabled }) => {
-        await this.env.ready()
+        await Promise.all([this.env.ready(), this.autofix.load()])
         const existing = this.autofix.get(pr.url)
         const wantEnable = enabled ?? !this.autofix.hasActiveWatch(pr.url)
         const canonical = wantEnable
@@ -12595,7 +12596,7 @@ export class AgentHost {
         return this.autofix.toggle({ projectPath: canonical, pr, enabled: wantEnable })
       },
       'autofix.retry': async ({ prUrl }) => {
-        await this.env.ready()
+        await Promise.all([this.env.ready(), this.autofix.load()])
         const existing = this.autofix.get(prUrl)
         if (existing) {
           await this.assertOpenFolder(existing.projectPath)
@@ -12618,6 +12619,7 @@ export class AgentHost {
         return this.autofix.retry({ prUrl })
       },
       'autofix.snapshot': async (params) => {
+        await this.autofix.load()
         if (!params?.projectPath) return this.autofix.snapshot()
         const canonical = await this.gitProject(params.projectPath)
         return this.autofix.snapshot(canonical)

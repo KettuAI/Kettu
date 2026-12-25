@@ -2,7 +2,7 @@
 // agent; a second tab holds a GitHub repository. Kettu checks it, and the publish page opens with
 // the result.
 
-import { useEffect, useRef, useState, type FormEvent } from 'react'
+import { useEffect, useState, type FormEvent } from 'react'
 import {
   ArrowUpRight01Icon,
   Cancel01Icon,
@@ -21,7 +21,10 @@ import {
   type MineListing,
   type SourceFollow,
 } from '@shared/market-publish'
-import { classifySheetPlan, startReviewFailureMessage } from '@shared/market-publish-flow'
+import {
+  createPublishSheetRequestGuard,
+  startReviewFailureMessage,
+} from '@shared/market-publish-flow'
 import { THEME_PACKAGE_MAX_BYTES } from '@shared/themes'
 import { Icon } from '@renderer/components/affect/app-shell'
 import { Button } from '@renderer/components/affect/button'
@@ -98,34 +101,39 @@ export function PublishSheet({ github, onClose }: { github: string | null; onClo
   const [release, setRelease] = useState<string | null>(null)
   const [zipBusy, setZipBusy] = useState(false)
   const [zipError, setZipError] = useState<string | null>(null)
-  const open = useRef(true)
+  const [guard] = useState(createPublishSheetRequestGuard)
+
+  const closeSheet = () => {
+    guard.close()
+    onClose()
+  }
 
   useEffect(() => {
-    open.current = true
+    guard.reopen()
     // The cards say which of these are listed already, which the host's answer holds.
     if (!store.getState().published && !store.getState().loading) void store.getState().load()
     return () => {
-      open.current = false
+      guard.close()
     }
-  }, [store])
+  }, [guard, store])
 
   const discardFolder = (path: string) =>
     void scope.request('market.discardPublishStaging', { path }).catch(() => {})
-  /** A staged copy that arrives after the sheet closed is of no use to anyone. */
+  /** A staged copy that arrives after the sheet closed or a newer check started is discarded. */
   const discard = (plan: PublishPlan) => {
     if (plan.stagedPath) discardFolder(plan.stagedPath)
   }
 
   /** Goes on to the review page with a staged copy, or says what was found. */
-  const adopt = (plan: PublishPlan, address = ''): GithubState | null => {
-    if (!open.current) {
-      discard(plan)
+  const adopt = (seq: number, plan: PublishPlan, address = ''): GithubState | null => {
+    const action = guard.settle(seq, plan)
+    if (action.kind === 'stale') {
+      if (action.discardFolder) discardFolder(action.discardFolder)
       return null
     }
-    const action = classifySheetPlan(plan)
     if (action.kind === 'review') {
       openPublishReview(action.init)
-      onClose()
+      closeSheet()
       return null
     }
     if (action.kind === 'github-candidates') {
@@ -157,6 +165,7 @@ export function PublishSheet({ github, onClose }: { github: string | null; onClo
 
   const fetchRepo = async (address = url.trim(), follow?: SourceFollow) => {
     if (!address) return
+    const seq = guard.begin()
     setRepo({ kind: 'working' })
     setPicked(new Set())
     if (!follow) setRelease(null)
@@ -165,15 +174,19 @@ export function PublishSheet({ github, onClose }: { github: string | null; onClo
         url: address,
         ...(follow ? { follow } : {}),
       })
+      if (!guard.isCurrent(seq)) {
+        discard(plan)
+        return
+      }
       // An address that names a ref already says what to publish.
       const chosen = /\/(?:tree|blob|releases)\//.test(address)
-      if (open.current && !follow && plan.github?.follow === 'release' && !chosen) {
+      if (!follow && plan.github?.follow === 'release' && !chosen) {
         setRelease(plan.github.tag ?? null)
       }
-      const next = adopt(plan, address)
-      if (open.current) setRepo(next ?? { kind: 'idle' })
+      const next = adopt(seq, plan, address)
+      if (guard.isCurrent(seq)) setRepo(next ?? { kind: 'idle' })
     } catch (error) {
-      if (open.current) setRepo(failed(error))
+      if (guard.isCurrent(seq)) setRepo(failed(error))
     }
   }
 
@@ -181,6 +194,7 @@ export function PublishSheet({ github, onClose }: { github: string | null; onClo
   const reviewPicked = async () => {
     // A pick is of the repository that was listed, whatever the field says by now.
     if (repo.kind !== 'found' || staging) return
+    const seq = guard.begin()
     const items = repo.items.filter((item) => picked.has(item.subpath))
     const inits: PublishFlowInit[] = []
     const { github } = repo
@@ -197,11 +211,15 @@ export function PublishSheet({ github, onClose }: { github: string | null; onClo
           ...(github?.commit ? { commit: github.commit } : {}),
           ...(github?.follow ? { follow: github.follow } : {}),
         })
-        const action = classifySheetPlan(plan)
+        const action = guard.settle(seq, plan)
+        if (action.kind === 'stale') {
+          if (action.discardFolder) discardFolder(action.discardFolder)
+          for (const init of inits) discardFolder(init.folder)
+          return
+        }
         if (action.kind === 'review') inits.push(action.init)
-        else discard(plan)
-        if (!open.current) break
-        if (action.kind !== 'review') {
+        else {
+          discard(plan)
           for (const init of inits) discardFolder(init.folder)
           setRepo({
             kind: 'failed',
@@ -213,16 +231,16 @@ export function PublishSheet({ github, onClose }: { github: string | null; onClo
         }
       }
       const [first, ...next] = inits
-      if (!open.current) for (const init of inits) discardFolder(init.folder)
+      if (!guard.isCurrent(seq)) for (const init of inits) discardFolder(init.folder)
       else if (first) {
         openPublishReview({ ...first, next })
-        onClose()
+        closeSheet()
       }
     } catch (error) {
       for (const init of inits) discardFolder(init.folder)
-      if (open.current) setRepo(failed(error))
+      if (guard.isCurrent(seq)) setRepo(failed(error))
     } finally {
-      if (open.current) setStaging(false)
+      if (guard.isOpen()) setStaging(false)
     }
   }
 
@@ -240,22 +258,22 @@ export function PublishSheet({ github, onClose }: { github: string | null; onClo
 
   const pickLocalFolder = () =>
     void pickFolder().then((path) => {
-      if (!path || !open.current) return
+      if (!path || !guard.isOpen()) return
       openPublishReview({ folder: path, label: homeShort(path) })
-      onClose()
+      closeSheet()
     })
 
   const pickDesktopZip = () =>
     void scope.api.dialogs.choosePublishZip().then((path) => {
-      if (!path || !open.current) return
+      if (!path || !guard.isOpen()) return
       openPublishReview({ folder: path, label: homeShort(path) })
-      onClose()
+      closeSheet()
     })
 
   const pickWebZip = async () => {
     setZipError(null)
     const file = await pickWebZipFile()
-    if (!file) return
+    if (!file || !guard.isOpen()) return
     if (file.size > THEME_PACKAGE_MAX_BYTES) {
       setZipError(
         t('marketplace:redesign.publish.zipTooLarge', {
@@ -264,21 +282,23 @@ export function PublishSheet({ github, onClose }: { github: string | null; onClo
       )
       return
     }
+    const seq = guard.begin()
     setZipBusy(true)
     try {
       const bytes = new Uint8Array(await file.arrayBuffer())
+      if (!guard.isCurrent(seq)) return
       const plan = await scope.request('market.checkZipPublish', {
         fileName: file.name,
         dataBase64: bytesToBase64(bytes),
       })
-      const next = adopt(plan)
-      if (next?.kind === 'failed' && open.current) {
+      const next = adopt(seq, plan)
+      if (next?.kind === 'failed' && guard.isCurrent(seq)) {
         setZipError(startReviewFailureMessage(plan, next.message))
       }
     } catch (error) {
-      if (open.current) setZipError(errorMessage(error))
+      if (guard.isCurrent(seq)) setZipError(errorMessage(error))
     } finally {
-      if (open.current) setZipBusy(false)
+      if (guard.isOpen()) setZipBusy(false)
     }
   }
 
@@ -289,7 +309,7 @@ export function PublishSheet({ github, onClose }: { github: string | null; onClo
 
   const reviewLocal = (item: LocalPublishable) => {
     openPublishReview({ folder: item.path, label: homeShort(item.path) })
-    onClose()
+    closeSheet()
   }
 
   const stateText = (listing: MineListing): string =>
@@ -316,7 +336,7 @@ export function PublishSheet({ github, onClose }: { github: string | null; onClo
       : t('marketplace:publishFlow.sheet.source.folderRemoteLine')
 
   return (
-    <Dialog protected surface="publish" open onOpenChange={(next) => !next && onClose()}>
+    <Dialog protected surface="publish" open onOpenChange={(next) => !next && closeSheet()}>
       <SettingsDialogContent className="mx-sheet-dialog pf-sheet">
         <header className="mx-sheet-head">
           <span className="pf-sheet__mark" aria-hidden="true">
@@ -330,7 +350,7 @@ export function PublishSheet({ github, onClose }: { github: string | null; onClo
             type="button"
             className="mx-sheet-head__close"
             aria-label={t('common:actions.close')}
-            onClick={onClose}
+            onClick={closeSheet}
           >
             <Icon icon={Cancel01Icon} size={16} />
           </button>
@@ -343,6 +363,10 @@ export function PublishSheet({ github, onClose }: { github: string | null; onClo
             size="sm"
             value={tab}
             onChange={(next) => {
+              if (next !== tab) {
+                guard.invalidate()
+                if (repo.kind === 'working') setRepo({ kind: 'idle' })
+              }
               setTab(next)
               setZipError(null)
               setSource(next === 'github' ? 'github' : null)
@@ -399,7 +423,7 @@ export function PublishSheet({ github, onClose }: { github: string | null; onClo
                   name={t('marketplace:publishFlow.sheet.source.agent')}
                   line={t('marketplace:publishFlow.sheet.source.agentLine')}
                   onClick={() => {
-                    onClose()
+                    closeSheet()
                     askAgent(t('marketplace:published.askPrompt'), null)
                   }}
                 />
@@ -528,7 +552,7 @@ export function PublishSheet({ github, onClose }: { github: string | null; onClo
                     <div className="pf-access" data-tone={need ? 'warn' : undefined} role="status">
                       <Icon icon={need ? InformationCircleIcon : Tick02Icon} size={15} />
                       <span>{t(`marketplace:githubSource.access.${access.state}`)}</span>
-                      {need && <GithubNeedAction need={need} onLeave={onClose} />}
+                      {need && <GithubNeedAction need={need} onLeave={closeSheet} />}
                     </div>
                   )}
                 </>
@@ -565,7 +589,7 @@ export function PublishSheet({ github, onClose }: { github: string | null; onClo
               : t('marketplace:publishFlow.sheet.noUpload')}
           </span>
           <div className="mx-sheet-foot__acts">
-            <Button size="md" variant="secondary" onClick={onClose}>
+            <Button size="md" variant="secondary" onClick={closeSheet}>
               {t('common:actions.cancel')}
             </Button>
             {tab === 'github' && repo.kind === 'found' && (

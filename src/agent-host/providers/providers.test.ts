@@ -5830,4 +5830,202 @@ describe('bundled 49-provider catalog, single-address detection, and protocol er
       output: 4,
     })
   })
+
+  it('leaves in-memory provider state unchanged when disk persistence fails during test(), refreshBalance(), syncModels(), and refreshModels()', async () => {
+    const dir = await makeTempDir()
+    let nowMs = 2_000_000
+    const fakeFetch: typeof fetch = async (url) => {
+      const target = String(url)
+      if (target.endsWith('/user/balance')) {
+        return new Response(
+          JSON.stringify({
+            is_available: true,
+            balance_infos: [{ currency: 'USD', total_balance: '42.00' }],
+          }),
+          { status: 200, headers: { 'content-type': 'application/json' } },
+        )
+      }
+      if (target.endsWith('/models')) {
+        return new Response(JSON.stringify({ data: [{ id: 'fresh-model' }] }), {
+          status: 200,
+          headers: { 'content-type': 'application/json' },
+        })
+      }
+      return new Response(
+        JSON.stringify({
+          id: 'chatcmpl-1',
+          choices: [{ message: { role: 'assistant', content: 'ok' } }],
+        }),
+        { status: 200, headers: { 'content-type': 'application/json' } },
+      )
+    }
+
+    const library = new ProviderLibrary({
+      userDataPath: dir,
+      now: () => nowMs,
+      fetch: fakeFetch,
+      saveSecretKey: async () => {},
+    })
+    await library.load()
+
+    const created = await library.create({
+      name: 'Atomic Provider',
+      endpoints: { chat: 'https://api.example.com/v1' },
+      apiKey: 'sk-atomic-test-key-0001',
+      balanceSpec: { reader: 'deepseek', url: 'https://api.example.com/user/balance' },
+      models: [
+        {
+          id: 'stale-model',
+          contextWindow: 128000,
+          price: null,
+          enabled: true,
+          source: 'synced',
+        },
+      ],
+    })
+
+    const providersFile = path.join(dir, 'state', 'providers.json')
+    const diskBefore = await readFile(providersFile, 'utf8')
+    const snapshotBefore = structuredClone(library.get(created.id)!)
+
+    let changeEvents = 0
+    library.onChange(() => {
+      changeEvents++
+    })
+
+    // Force writeAtomicJson to fail by replacing providers.json with a directory.
+    await rm(providersFile)
+    await mkdir(providersFile)
+    try {
+      nowMs += 5_000
+      await expect(library.test({ providerId: created.id })).rejects.toThrow()
+      expect(library.get(created.id)).toEqual(snapshotBefore)
+      expect(changeEvents).toBe(0)
+
+      nowMs += 5_000
+      await expect(library.refreshBalance(created.id)).rejects.toThrow()
+      expect(library.get(created.id)).toEqual(snapshotBefore)
+      expect(changeEvents).toBe(0)
+
+      nowMs += 5_000
+      await expect(library.syncModels(created.id)).rejects.toThrow()
+      expect(library.get(created.id)).toEqual(snapshotBefore)
+      expect(changeEvents).toBe(0)
+
+      nowMs += 5_000
+      const refreshed = await library.refreshModels({ providerIds: [created.id], force: true })
+      expect(refreshed.updatedIds).toEqual([])
+      expect(refreshed.failedIds).toEqual([created.id])
+      expect(library.get(created.id)).toEqual(snapshotBefore)
+      expect(changeEvents).toBe(0)
+    } finally {
+      await rm(providersFile, { recursive: true, force: true })
+      await writeFile(providersFile, diskBefore, 'utf8')
+    }
+
+    // Once disk writes recover, memory still matches disk and subsequent writes succeed cleanly.
+    const reloaded = new ProviderLibrary({
+      userDataPath: dir,
+      saveSecretKey: async () => {},
+    })
+    await reloaded.load()
+    expect(reloaded.get(created.id)?.status).toEqual(snapshotBefore.status)
+    expect(reloaded.get(created.id)?.balance).toEqual(snapshotBefore.balance)
+    expect(reloaded.get(created.id)?.models).toEqual(snapshotBefore.models)
+  })
+
+  it('rejects test(), refreshBalance(), and syncModels() at entry when ProviderLibrary is read-only', async () => {
+    const dir = await makeTempDir()
+    const stateDir = path.join(dir, 'state')
+    const file = path.join(stateDir, 'providers.json')
+    await mkdir(stateDir, { recursive: true })
+    // One valid provider + one corrupt entry in a read-only directory puts the library in read-only
+    // mode while still keeping the valid provider loaded in memory.
+    const originalContent = JSON.stringify({
+      version: 1,
+      providers: [
+        {
+          id: 'ro-provider',
+          name: 'ReadOnly Provider',
+          icon: 'custom',
+          kind: 'custom',
+          presetId: null,
+          followPresetUpdates: false,
+          endpoints: { chat: 'https://ro.example.com/v1' },
+          authKind: 'bearer',
+          headers: {},
+          currency: 'USD',
+          balanceSpec: { reader: 'deepseek', url: 'https://ro.example.com/user/balance' },
+          balance: null,
+          budget: null,
+          status: { state: 'unknown', checkedAt: null, latencyMs: null, error: null },
+          models: [
+            {
+              id: 'existing-model',
+              contextWindow: 128000,
+              price: null,
+              enabled: true,
+              source: 'synced',
+            },
+          ],
+          createdAt: 1,
+          updatedAt: 1,
+        },
+        { invalid: true },
+      ],
+    })
+    await writeFile(file, originalContent)
+
+    let fetchCalls = 0
+    const countingFetch: typeof fetch = async () => {
+      fetchCalls++
+      return new Response(JSON.stringify({ data: [] }), { status: 200 })
+    }
+
+    try {
+      await chmod(stateDir, 0o500)
+      const library = new ProviderLibrary({
+        userDataPath: dir,
+        fetch: countingFetch,
+        saveSecretKey: async () => {},
+        canUseDownloadService: () => false,
+        readRetryMs: [],
+      })
+      await library.load()
+      expect(library.isUnread).toBe(true)
+      const before = structuredClone(library.get('ro-provider')!)
+      expect(before).toBeDefined()
+
+      await expect(library.test({ providerId: 'ro-provider' })).rejects.toThrow()
+      await expect(library.refreshBalance('ro-provider')).rejects.toThrow()
+      await expect(library.syncModels('ro-provider')).rejects.toThrow()
+      expect(fetchCalls).toBe(0)
+      expect(library.get('ro-provider')).toEqual(before)
+      expect(await readFile(file, 'utf8')).toBe(originalContent)
+    } finally {
+      await chmod(stateDir, 0o700).catch(() => {})
+    }
+
+    // Newer-version read-only store also rejects at entry with the read-only error rather than not_found.
+    const newerDir = await makeTempDir()
+    const newerState = path.join(newerDir, 'state')
+    await mkdir(newerState, { recursive: true })
+    await writeFile(
+      path.join(newerState, 'providers.json'),
+      JSON.stringify({ version: 99, providers: [] }),
+    )
+    const newerLib = new ProviderLibrary({
+      userDataPath: newerDir,
+      fetch: countingFetch,
+      saveSecretKey: async () => {},
+      canUseDownloadService: () => false,
+      readRetryMs: [],
+    })
+    await newerLib.load()
+    expect(newerLib.isUnread).toBe(true)
+    await expect(newerLib.test({ providerId: 'any' })).rejects.toThrow(/newer/i)
+    await expect(newerLib.refreshBalance('any')).rejects.toThrow(/newer/i)
+    await expect(newerLib.syncModels('any')).rejects.toThrow(/newer/i)
+    expect(fetchCalls).toBe(0)
+  })
 })

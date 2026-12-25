@@ -56,6 +56,13 @@ export type Exec = (
   options: ExecOptions,
 ) => Promise<ExecResult>
 
+const execEnvs = new WeakMap<Exec, () => NodeJS.ProcessEnv>()
+
+/** Returns the base environment supplier for an `Exec` built by `createExec`, if known. */
+export function execBaseEnv(exec: Exec): NodeJS.ProcessEnv | undefined {
+  return execEnvs.get(exec)?.()
+}
+
 export interface ExecRunner {
   exec: Exec
   /** Terminates every running child tree and makes later results report `killed`. */
@@ -536,6 +543,8 @@ export function createExec(
       slot.release()
     }
   }
+
+  execEnvs.set(exec, getEnv)
 
   return {
     exec,

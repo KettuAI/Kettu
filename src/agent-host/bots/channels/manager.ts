@@ -601,7 +601,7 @@ export class BotChannelManager {
     this.places = new ChannelPlaces(deps.lists ?? NO_CHANNEL_LISTS, parseGroup, parseDmPeer)
   }
 
-  async load(): Promise<void> {
+  async load(options?: { deferSync?: boolean }): Promise<void> {
     try {
       const text = await readFile(this.metaFile, 'utf8')
       // Version 2 predates per-Bot connections: it held the shared configs alone.
@@ -673,7 +673,7 @@ export class BotChannelManager {
     await this.places.restore(this.connections, this.ownerDmChats)
     await this.places.save(this.connections, this.ownerDmChats)
     this.loaded = true
-    await this.syncAll()
+    if (!options?.deferSync) await this.syncAll()
   }
 
   async dispose(): Promise<void> {

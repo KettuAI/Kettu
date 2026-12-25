@@ -110,7 +110,6 @@ import { answerThemeCall } from '../main/theme-call'
 import {
   assertSafeScratchSettingsOnDisk,
   mergeSettings,
-  SettingsError,
   validateSettingsPatch,
 } from '../main/settings-schema'
 import { createDaemonAccountAttacher } from './account'
@@ -151,7 +150,13 @@ import {
   proxiedFetch,
   validateDaemonCustomProxy,
 } from './proxy'
-import { buildLiveProxyReport } from './proxy-cli'
+import { buildLiveProxyReport, daemonProxyStatusField } from './proxy-cli'
+import {
+  daemonSettingsStatusField,
+  flushDaemonSettings,
+  requireWritableDaemonSettings,
+  saveDaemonSettings,
+} from './settings-guard'
 import { applyDaemonEnvSettings, withRuntimeDirectListen } from './env-settings'
 import { createDaemonNativePlugins, type DaemonNativePlugins } from './native-plugins'
 import { keyPath, logFolderPath } from './paths'
@@ -499,8 +504,9 @@ export async function startDaemon(options: DaemonOptions): Promise<RunningDaemon
     'direct.port': async ({ port }) => {
       const running = starting()
       const before = running.directStatus()
+      requireWritableDaemonSettings(settings)
       if (port !== settings.get().remote.direct.port) {
-        changeSettings({ remote: { direct: { port } } })
+        await saveSettingsChange({ remote: { direct: { port } } })
       } else if (before?.state === 'listening') {
         return directReport()
       } else {
@@ -518,7 +524,7 @@ export async function startDaemon(options: DaemonOptions): Promise<RunningDaemon
       if (own.length >= MAX_OWN_ADDRESSES) {
         throw new ControlError('invalid_params', `You can add up to ${MAX_OWN_ADDRESSES} addresses`)
       }
-      changeSettings({ remote: { direct: { addresses: [...own, address] } } })
+      await saveSettingsChange({ remote: { direct: { addresses: [...own, address] } } })
       return directReport()
     },
     'direct.remove': async (address) => {
@@ -528,7 +534,7 @@ export async function startDaemon(options: DaemonOptions): Promise<RunningDaemon
       if (kept.length === own.length) {
         throw new ControlError('not_found', 'This address is not in the list')
       }
-      changeSettings({ remote: { direct: { addresses: kept } } })
+      await saveSettingsChange({ remote: { direct: { addresses: kept } } })
       return directReport()
     },
     'direct.listen': async ({ listen }) => {
@@ -536,25 +542,14 @@ export async function startDaemon(options: DaemonOptions): Promise<RunningDaemon
       const before = running.directStatus()
       const now = settings.get().remote.direct.listen ?? null
       const wasBlocked = directListenBlockedByInvalidEnv
+      requireWritableDaemonSettings(settings)
       if (JSON.stringify(listen) !== JSON.stringify(now)) {
-        const blocked = settings.cannotSaveReason
-        if (blocked) throw new ControlError('unavailable', blocked)
         validateSettingsPatch({ remote: { direct: { listen } } })
         directListenBlockedByInvalidEnv = false
-        changeSettings({ remote: { direct: { listen } } })
-        try {
-          await settings.flush()
-        } catch (error) {
-          throw new ControlError(
-            'unavailable',
-            `Could not save settings.json: ${error instanceof Error ? error.message : String(error)}`,
-          )
-        }
+        await saveSettingsChange({ remote: { direct: { listen } } })
         running.directChanged()
         await running.directSettled(before)
       } else if (wasBlocked) {
-        const blocked = settings.cannotSaveReason
-        if (blocked) throw new ControlError('unavailable', blocked)
         directListenBlockedByInvalidEnv = false
         running.directChanged()
         await running.directSettled(before)
@@ -563,7 +558,7 @@ export async function startDaemon(options: DaemonOptions): Promise<RunningDaemon
     },
     'direct.web': async ({ enabled }) => {
       starting()
-      changeSettings({ remote: { direct: { web: enabled } } })
+      await saveSettingsChange({ remote: { direct: { web: enabled } } })
       return directReport()
     },
     'web-admin.get': async () => {
@@ -572,7 +567,7 @@ export async function startDaemon(options: DaemonOptions): Promise<RunningDaemon
     },
     'web-admin.set': async ({ enabled }) => {
       starting()
-      changeSettings({ remote: { webRemoteAdmin: enabled } })
+      await saveSettingsChange({ remote: { webRemoteAdmin: enabled } })
       return webAdminReport()
     },
     'terminal.get': async () => {
@@ -582,32 +577,40 @@ export async function startDaemon(options: DaemonOptions): Promise<RunningDaemon
     'terminal.set': async () => {
       starting()
       // 已配对设备默认始终允许使用终端，保留旧控制命令兼容但不再写入禁用态
-      changeSettings({ remote: { terminal: true } })
+      await saveSettingsChange({ remote: { terminal: true } })
       return terminalReport()
     },
     'relay.get': async () => starting().relayReport(),
     'relay.use': async ({ link }) => {
       starting()
+      requireWritableDaemonSettings(settings)
       const parsed = parseRelayLink(link)
       if (!parsed) return { ok: false, problem: 'address' }
-      return useOwn({ url: parsed.url, key: parsed.key, pin: parsed.pin })
+      const result = await useOwn({ url: parsed.url, key: parsed.key, pin: parsed.pin })
+      if (result.ok) await flushDaemonSettings(settings)
+      return result
     },
     'relay.add': async ({ link, name }) => {
       starting()
+      requireWritableDaemonSettings(settings)
       const parsed = parseRelayLink(link)
       if (!parsed) return { ok: false, problem: 'address' }
-      return addOwn({
+      const result = await addOwn({
         url: parsed.url,
         key: parsed.key,
         pin: parsed.pin,
         ...(name !== undefined ? { name } : {}),
       })
+      if (result.ok) await flushDaemonSettings(settings)
+      return result
     },
     'relay.remove': async ({ target }) => {
       const running = starting()
+      requireWritableDaemonSettings(settings)
       const entry = findOwnRelayTarget(target)
       if (!entry) throw new ControlError('not_found', `No self-hosted relay matches "${target}"`)
       await removeOwn(entry.id)
+      await flushDaemonSettings(settings)
       syncProcessProxy()
       return running.relayReport()
     },
@@ -615,18 +618,19 @@ export async function startDaemon(options: DaemonOptions): Promise<RunningDaemon
       const running = starting()
       const normalized = target.trim().toLowerCase()
       if (normalized === 'official') {
-        changeSettings({ remote: { officialRelay: enabled } })
+        await saveSettingsChange({ remote: { officialRelay: enabled } })
         return running.relayReport()
       }
       if (normalized === 'community' || normalized === 'kettu') {
-        changeSettings({ remote: { communityRelay: enabled } })
+        await saveSettingsChange({ remote: { communityRelay: enabled } })
         return running.relayReport()
       }
       if (normalized === 'own') {
-        changeSettings({ remote: { ownRelayEnabled: enabled } })
+        await saveSettingsChange({ remote: { ownRelayEnabled: enabled } })
         syncProcessProxy()
         return running.relayReport()
       }
+      requireWritableDaemonSettings(settings)
       const entry = findOwnRelayTarget(target)
       if (!entry) throw new ControlError('not_found', `No relay matches "${target}"`)
       const result = await updateOwn({ id: entry.id, enabled })
@@ -636,6 +640,7 @@ export async function startDaemon(options: DaemonOptions): Promise<RunningDaemon
           `Could not update relay "${entry.id}": ${result.problem}`,
         )
       }
+      await flushDaemonSettings(settings)
       syncProcessProxy()
       return running.relayReport()
     },
@@ -658,14 +663,7 @@ export async function startDaemon(options: DaemonOptions): Promise<RunningDaemon
       if (slots.length === 0) {
         throw new ControlError('invalid_params', 'At least one relay target is required')
       }
-      const blocked = settings.cannotSaveReason
-      if (blocked) throw new ControlError('unavailable', blocked)
-      try {
-        settings.reorderRelays(slots)
-      } catch (error) {
-        if (error instanceof SettingsError) throw new ControlError('invalid_params', error.message)
-        throw error
-      }
+      await saveDaemonSettings(settings, () => settings.reorderRelays(slots))
       running.relayChanged()
       return running.relayReport()
     },
@@ -674,14 +672,7 @@ export async function startDaemon(options: DaemonOptions): Promise<RunningDaemon
       if (!isRelayRoutingMode(mode)) {
         throw new ControlError('invalid_params', 'Relay mode must be "priority" or "auto"')
       }
-      const blocked = settings.cannotSaveReason
-      if (blocked) throw new ControlError('unavailable', blocked)
-      try {
-        settings.setRelayMode(mode)
-      } catch (error) {
-        if (error instanceof SettingsError) throw new ControlError('invalid_params', error.message)
-        throw error
-      }
+      await saveDaemonSettings(settings, () => settings.setRelayMode(mode))
       running.relayChanged()
       return running.relayReport()
     },
@@ -708,7 +699,7 @@ export async function startDaemon(options: DaemonOptions): Promise<RunningDaemon
         }
       }
       if (own !== undefined) remotePatch.ownRelayEnabled = own
-      changeSettings({ remote: remotePatch })
+      await saveSettingsChange({ remote: remotePatch })
       syncProcessProxy()
       return running.relayReport()
     },
@@ -720,16 +711,8 @@ export async function startDaemon(options: DaemonOptions): Promise<RunningDaemon
       starting()
       const problem = validateDaemonCustomProxy(proxy)
       if (problem) throw new ControlError('invalid_params', problem)
-      changeSettings({ proxy })
+      await saveSettingsChange({ proxy })
       syncProcessProxy()
-      try {
-        await settings.flush()
-      } catch (error) {
-        throw new ControlError(
-          'unavailable',
-          `Could not save settings.json: ${error instanceof Error ? error.message : String(error)}`,
-        )
-      }
       return proxyReport()
     },
     'report.build': async ({ request }) =>
@@ -740,7 +723,9 @@ export async function startDaemon(options: DaemonOptions): Promise<RunningDaemon
       ),
     'verbose.set': async ({ on }) => {
       starting()
-      changeSettings({ diagnostics: { verboseUntil: on ? Date.now() + VERBOSE_MS : null } })
+      await saveSettingsChange({
+        diagnostics: { verboseUntil: on ? Date.now() + VERBOSE_MS : null },
+      })
       return { until: settings.get().diagnostics.verboseUntil }
     },
     'account.reload': async () => {
@@ -776,8 +761,11 @@ export async function startDaemon(options: DaemonOptions): Promise<RunningDaemon
     },
     'mcp.external.set': async (patch) => {
       const running = starting()
+      requireWritableDaemonSettings(settings)
       const prev = settings.get().mcp.kettu.external
-      if (Object.keys(patch).length > 0) changeSettings({ mcp: { kettu: { external: patch } } })
+      if (Object.keys(patch).length > 0) {
+        await saveSettingsChange({ mcp: { kettu: { external: patch } } })
+      }
       const retry = shouldRetryExternalMcpBind(prev, settings.get().mcp.kettu.external, patch)
       const status = await running.externalMcpStatus(false, 10_000, retry)
       if (!status) throw new ControlError('unavailable', 'Agent host is not ready yet')
@@ -794,15 +782,7 @@ export async function startDaemon(options: DaemonOptions): Promise<RunningDaemon
     },
     'agents.cli.set': async ({ enabled }) => {
       starting()
-      changeSettings({ cli: { agents: { enabled } } })
-      try {
-        await settings.flush()
-      } catch (error) {
-        throw new ControlError(
-          'unavailable',
-          `Could not save settings.json: ${error instanceof Error ? error.message : String(error)}`,
-        )
-      }
+      await saveSettingsChange({ cli: { agents: { enabled } } })
       return resolveCliAgentsSettings(settings.get().cli?.agents)
     },
     'sync.status': () => runSyncAction((service) => service.getState()),
@@ -2030,6 +2010,8 @@ export async function startDaemon(options: DaemonOptions): Promise<RunningDaemon
       connectedDevices: hosts?.connectedDevices() ?? null,
       direct: hosts?.directStatus() ?? null,
       debug: debugPorts ? { inspectors: debugPorts.status().inspectors, file: debugFile() } : null,
+      ...daemonProxyStatusField(settingsToFlush?.get().proxy),
+      ...daemonSettingsStatusField(settingsToFlush),
       ...(hosts
         ? {
             relay: hosts.relayReport(),
@@ -2069,16 +2051,11 @@ export async function startDaemon(options: DaemonOptions): Promise<RunningDaemon
     return buildLiveProxyReport(settings, options.env)
   }
 
-  /** Applies a change to the settings, refused with the store's reason when it is not valid. */
-  function changeSettings(patch: unknown): void {
-    const blocked = settings.cannotSaveReason
-    if (blocked) throw new ControlError('unavailable', blocked)
-    try {
+  /** Applies a change to settings.json and flushes it, rejecting when settings cannot be saved. */
+  function saveSettingsChange(patch: unknown): Promise<void> {
+    return saveDaemonSettings(settings, () => {
       settings.update(patch)
-    } catch (error) {
-      if (error instanceof SettingsError) throw new ControlError('invalid_params', error.message)
-      throw error
-    }
+    })
   }
 }
 

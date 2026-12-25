@@ -2,7 +2,8 @@
 /* global window, document */
 // Counts how often the window is drawn while a scripted session runs and nothing new comes in. All
 // that moves or counts then keeps to one beat (src/renderer/src/lib/beat.ts), so a loop or a clock
-// that goes by itself shows up here as extra frames, wherever it was added.
+// that goes by itself shows up here as extra frames, wherever it was added. It also starts many
+// animations at once, as the words of a long paragraph do, and times how long the window freezes.
 import { mkdirSync } from 'node:fs'
 
 /**
@@ -15,6 +16,13 @@ const MOST_FRAMES = 20
 /** Fewer than this and the window was not drawing, so the count would prove nothing. */
 const LEAST_FRAMES = 4
 const COUNT_MS = 4_000
+
+/**
+ * Animations started at once beside each other. Asking the browser for the animations of each one
+ * froze the window for 5 s on a fast Mac, and for 47 s with twice as many; it takes 0.1 s without.
+ */
+const MANY = 1_000
+const LONGEST_FREEZE_MS = 1_500
 
 /**
  * Frames a second the app draws over the next seconds.
@@ -39,6 +47,41 @@ async function countFrames(browser) {
   await complete
   browser.off('Tracing.dataCollected', collect)
   return frames / seconds
+}
+
+/**
+ * The longest the page stood still, in ms, as many animations started in one frame.
+ * @param {import('playwright-core').Page} page
+ */
+function freezeOfMany(page) {
+  return page.evaluate(async (many) => {
+    const style = document.createElement('style')
+    style.textContent = `@keyframes many { from { opacity: 0 } }
+      .many i { animation: many 200ms both } .many :nth-child(9n) { animation-iteration-count: infinite }`
+    const box = document.createElement('div')
+    box.className = 'many'
+    box.style.cssText = 'position: fixed; inset: auto 0 0 auto; height: 9px; overflow: hidden'
+    box.innerHTML = '<i>word </i>'.repeat(many)
+    let started = 0
+    box.addEventListener('animationstart', () => (started += 1))
+    /** @returns {Promise<number>} */
+    const frame = () =>
+      new Promise((done) => window.requestAnimationFrame(() => done(performance.now())))
+    let last = await frame()
+    const from = last
+    document.body.append(style, box)
+    let longest = 0
+    let after = 0
+    while (after < 5 && last - from < 30_000) {
+      const now = await frame()
+      longest = Math.max(longest, now - last)
+      last = now
+      if (started >= many) after += 1
+    }
+    style.remove()
+    box.remove()
+    return longest
+  }, MANY)
 }
 
 /**
@@ -91,6 +134,13 @@ export async function checkBeat(app, page, folder) {
     if (frames > MOST_FRAMES || frames < LEAST_FRAMES) {
       throw new Error(
         `the window is drawn ${frames.toFixed(1)} times a second while a session runs, not ${LEAST_FRAMES} to ${MOST_FRAMES}: ${frames > MOST_FRAMES ? 'something moves or counts off the beat (src/renderer/src/lib/beat.ts)' : 'its marks stand still'}`,
+      )
+    }
+    const freeze = await freezeOfMany(page)
+    console.log(`     ${Math.round(freeze)} ms still as ${MANY} animations start at once`)
+    if (freeze > LONGEST_FREEZE_MS) {
+      throw new Error(
+        `the window froze for ${Math.round(freeze)} ms as ${MANY} animations started at once: something does work for each of them that grows with their number (src/renderer/src/lib/loop-beat.ts)`,
       )
     }
   } finally {
