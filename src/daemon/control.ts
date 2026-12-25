@@ -122,6 +122,8 @@ export interface DirectReport {
   own: DirectAddress[]
   /** What the owner picked to listen on, or null for every address; absent from older daemons. */
   listen?: DirectListen
+  /** True when an invalid `KETTU_DIRECT_LISTEN` keeps direct connections closed for this run. */
+  listenEnvInvalid?: boolean
   /** As the remote host runs them, or null while remote access is not running. */
   status: DirectStatus | null
 }
