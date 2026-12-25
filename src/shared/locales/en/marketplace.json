@@ -5807,6 +5807,9 @@
     "waitsForDialog": "The Marketplace listing opens once you close this dialog"
   },
   "cards": {
+    "own": "Make your own",
+    "ownText": "Say what it should show, and an agent makes the card for you.",
+    "ownPrompt": "Make a card for replies that shows ",
     "empty": "No cards here yet",
     "emptyText": "Cards that others publish show up here.",
     "failed": "This card cannot be shown here",

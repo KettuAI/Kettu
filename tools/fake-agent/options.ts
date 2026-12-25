@@ -176,8 +176,9 @@ export const SCENARIO_DESCRIPTIONS: Record<ScenarioName, { description: string; 
     description: 'Five tables: long, wide, long paths and a URL, many columns, and Chinese',
   },
   cards: {
-    description: 'Every card an agent can draw in its reply, or only the ones named',
-    hint: 'chart choice ...',
+    description:
+      'Every card an agent can draw in its reply, only the ones named, or one it makes with save',
+    hint: 'chart choice ... | save',
   },
   content: {
     description:

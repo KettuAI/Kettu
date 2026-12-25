@@ -1073,7 +1073,8 @@ export const SKILL_SPECS: readonly SkillSpec[] = [
     topic: 'genui',
     description: () =>
       'Render an interactive UI card inline in the conversation (configurator, live calculator, ' +
-      'filterable table, chart, multi-field form) using render_ui.',
+      'filterable table, chart, multi-field form) using render_ui, or make a card replies can ' +
+      'draw again with save_card.',
     body: (flags) => {
       const artifactsOn = groupOn(flags, 'artifacts')
       const canArtifact = toolOn(flags, 'artifacts', 'create_artifact')
@@ -1178,7 +1179,10 @@ export const SKILL_SPECS: readonly SkillSpec[] = [
         '- Bridge API `window.kettuGenUi`: `state`, `theme`, `readOnly`, `getState()`, `setState(patch)` ' +
         '(persists state locally), `submit(action, { label?, summary?, state?, payload? })`, `dismiss()`, ' +
         '`resize(heightPx)`, `onStateChange(fn)`, `onThemeChange(fn)`.\n' +
-        '- Pass `height` (160..680 px, default 360) for initial height; auto-resizes via `ResizeObserver`.'
+        '- Pass `height` (160..680 px, default 360) for initial height; auto-resizes via `ResizeObserver`.\n\n' +
+        '## Cards for replies (`save_card`)\n\n' +
+        'When the user asks to save a `ui app` as a card, or to make or change a card of their own, ' +
+        'call `save_card` without arguments: it answers how a card is written.'
       )
     },
   },

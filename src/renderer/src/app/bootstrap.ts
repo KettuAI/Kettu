@@ -143,6 +143,7 @@ import {
   useMarketplaceStore,
   marketPluginsChanged,
 } from '@renderer/stores/marketplace'
+import { cardsChanged } from '@renderer/stores/market-cards'
 import { marketPublishedChanged } from '@renderer/stores/market-published'
 import { loadKettuCommands } from '@renderer/stores/kettu-commands'
 import { receivePluginUiEvent } from '@renderer/features/slots/ui-events'
@@ -580,6 +581,7 @@ export function onHostEvent(event: HostEvent, hostId: string | null = null): voi
     saveBackSyncStopped(event.path, event.reason ?? 'changed')
   }
   if (event.type === 'memory.changed') memoryChanged(hostId)
+  if (event.type === 'cards.changed') cardsChanged(hostId)
   if (event.type === 'memory.forgotten') pluginForgotMemory(event, hostId)
   if (event.type === 'plugins.changed') {
     refreshHostPlugins(hostId)

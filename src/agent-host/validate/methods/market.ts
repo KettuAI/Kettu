@@ -89,7 +89,7 @@ import { bundleToken } from '../../marketplace/bundles'
 import { acceptedRecall, reportActivityOf, reportCategory, reportText } from '../plugin-safety'
 import { sentBytes } from '@shared/attachments'
 import { THEME_PACKAGE_MAX_BYTES } from '@shared/themes'
-import { isCardRef } from '@shared/market-cards'
+import { CARD_LIMITS, isCardRef } from '@shared/market-cards'
 import {
   isValidAvatarPackId,
   isValidAvatarPackAvatarId,
@@ -768,7 +768,24 @@ export function marketValidators(
       if (params !== undefined && params !== null) fields(params)
       return undefined
     },
-    'cards.page': (params) => ({ ref: cardRef(fields(params)) }),
+    'cards.page': (params) => {
+      const o = fields(params)
+      if (o.waiting !== undefined && typeof o.waiting !== 'boolean') {
+        throw invalidParams('waiting must be true or false')
+      }
+      return { ref: cardRef(o), ...(o.waiting === true ? { waiting: true } : {}) }
+    },
+    'cards.keep': (params) => {
+      const o = fields(params)
+      const word = (key: 'name' | 'description', most: number) =>
+        o[key] === undefined ? {} : { [key]: string(o, key, most) }
+      return {
+        ref: cardRef(o),
+        ...word('name', CARD_LIMITS.nameChars),
+        ...word('description', CARD_LIMITS.descriptionChars),
+      }
+    },
+    'cards.drop': (params) => ({ ref: cardRef(fields(params)) }),
     'cards.preview': (params) => ({ id: string(fields(params), 'id', 64) }),
     'cards.installFolder': (params) => ({ path: absolutePath(fields(params), 'path', platform) }),
     'cards.installMarketplace': (params) => ({ id: string(fields(params), 'id', 64) }),

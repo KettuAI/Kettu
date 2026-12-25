@@ -225,6 +225,8 @@ export const HOST_METHODS_OPEN = {
     'cards.installMarketplace',
     'cards.setEnabled',
     'cards.remove',
+    'cards.keep',
+    'cards.drop',
     'roles.save',
     'roles.delete',
   ],

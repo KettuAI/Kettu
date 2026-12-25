@@ -2,11 +2,12 @@
 // by the card itself, and the way to have one made.
 
 import { useEffect, useMemo } from 'react'
+import { AiMagicIcon } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
 import type { InstalledCard } from '@shared/market-cards'
 import type { CommunityItem } from '@shared/market-community'
 import { communitySortFor, type SmartAddKind, type SmartAddTab } from '@shared/marketplace-discover'
-import { EmptyState } from '@renderer/components/affect/app-shell'
+import { EmptyState, Icon } from '@renderer/components/affect/app-shell'
 import { Button } from '@renderer/components/affect/button'
 import { useMarketplaceCatalogOffHere } from '@renderer/features/settings/use-cloud-off-here'
 import { useHostScope } from '@renderer/stores/host-scope'
@@ -24,6 +25,7 @@ import { PublisherField } from './market-card'
 import { MarketHeaderAddButton, MarketPageHead } from './market-rail'
 import { useCategorySort } from './market-sort-prefs'
 import { itemKey } from './model'
+import { askAgent } from './published-model'
 import { QuietNote } from './rows'
 import { useListingText } from './use-item-text'
 import './avatar-packs.css'
@@ -74,7 +76,7 @@ export function CardsKindPage({
       {catalogOff && <LocalCatalogOffCard />}
       {pages?.error && <QuietNote>{pages.error}</QuietNote>}
       <section className="mx-dsec mx-cc-page">
-        {(pending || items.length > 0) && (
+        {(pending || items.length > 0 || !offline) && (
           <div className="mx-ap-grid">
             {pending
               ? Array.from({ length: 3 }, (_, i) => (
@@ -90,6 +92,7 @@ export function CardsKindPage({
                     offline={offline}
                   />
                 ))}
+            {!pending && !offline && <OwnCard />}
           </div>
         )}
         {!pending && !catalogOff && !pages?.error && items.length === 0 && (
@@ -181,5 +184,21 @@ function CardListingCard({
         </div>
       </article>
     </MarketCardPart>
+  )
+}
+
+/** The last tile: an agent makes one from what the user says it should show. */
+function OwnCard() {
+  const { t } = useTranslation('marketplace')
+  return (
+    <button
+      type="button"
+      className="mx-cc-own"
+      onClick={() => askAgent(t('cards.ownPrompt'), null)}
+    >
+      <Icon icon={AiMagicIcon} size={20} />
+      <b>{t('cards.own')}</b>
+      <span>{t('cards.ownText')}</span>
+    </button>
   )
 }
