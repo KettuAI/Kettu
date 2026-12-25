@@ -16,14 +16,49 @@ import {
 import { LineTransport, StatelessTransport } from './transports'
 
 describe('LineTransport', () => {
-  it('ends the stream once the client has ended its side', async () => {
-    // Upgraded HTTP sockets are half-open: the client's end alone closes nothing.
+  const cleanups: Array<() => Promise<void> | void> = []
+  afterEach(async () => {
+    await Promise.all(cleanups.splice(0).map((fn) => fn()))
+  })
+
+  async function halfOpenPair() {
     const server = net.createServer({ allowHalfOpen: true })
     const accepted = new Promise<net.Socket>((resolve) => server.once('connection', resolve))
     await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve))
     const { port } = server.address() as net.AddressInfo
     const client = net.connect({ port, host: '127.0.0.1', allowHalfOpen: true })
-    const transport = new LineTransport(await accepted)
+    const serverSocket = await accepted
+    cleanups.push(async () => {
+      client.destroy()
+      serverSocket.destroy()
+      await new Promise<void>((resolve) => server.close(() => resolve()))
+    })
+    return { client, serverSocket }
+  }
+
+  function collectLines(socket: net.Socket): Promise<Record<string, unknown>[]> {
+    return new Promise((resolve, reject) => {
+      let data = ''
+      socket.setEncoding('utf8')
+      socket.on('data', (chunk: string) => {
+        data += chunk
+      })
+      socket.on('error', reject)
+      socket.on('end', () => {
+        const lines = data
+          .split('\n')
+          .map((line) => line.trim())
+          .filter((line) => line !== '')
+          .map((line) => JSON.parse(line) as Record<string, unknown>)
+        resolve(lines)
+      })
+    })
+  }
+
+  it('ends the stream once the client has ended its side', async () => {
+    // Upgraded HTTP sockets are half-open: the client's end alone closes nothing.
+    const { client, serverSocket } = await halfOpenPair()
+    const transport = new LineTransport(serverSocket)
     let closed = false
     transport.onclose = () => (closed = true)
     await transport.start()
@@ -35,8 +70,500 @@ describe('LineTransport', () => {
     client.end()
     expect(await ended).toBe(true)
     expect(closed).toBe(true)
-    client.destroy()
-    server.close()
+  })
+
+  it('flushes a trailing unterminated line on half-open EOF and waits for in-flight responses before closing (#11745)', async () => {
+    const { client, serverSocket } = await halfOpenPair()
+    const transport = new LineTransport(serverSocket)
+    const upstreamSeen: Message[] = []
+    let upstreamTransport: Transport | null = null
+
+    const instance = new Instance({
+      serverId: 'srv',
+      serverName: 'fake',
+      spec: 'b'.repeat(32),
+      sharing: 'link',
+      lazy: false,
+      idleMs: null,
+      startMs: 2_000,
+      open: async () => {
+        const up: Transport = {
+          async start() {},
+          async close() {},
+          async send(raw) {
+            const msg = raw as Message
+            upstreamSeen.push(msg)
+            if ('id' in msg && 'method' in msg) {
+              if (msg.method === 'initialize') {
+                setTimeout(() => {
+                  up.onmessage?.({
+                    jsonrpc: '2.0',
+                    id: msg.id,
+                    result: {
+                      protocolVersion: '2025-11-25',
+                      capabilities: { tools: {} },
+                      serverInfo: { name: 'fake', version: '1' },
+                    },
+                  } as JSONRPCMessage)
+                }, 15)
+              } else if (msg.method === 'tools/list') {
+                setTimeout(() => {
+                  up.onmessage?.({
+                    jsonrpc: '2.0',
+                    id: msg.id,
+                    result: { tools: [{ name: 'echo', inputSchema: { type: 'object' } }] },
+                  } as JSONRPCMessage)
+                }, 30)
+              }
+            }
+          },
+        }
+        upstreamTransport = up
+        return { transport: up }
+      },
+      answers: new Answers(null),
+      client: { name: 'kettu', version: '0.0.0' },
+      log: () => {},
+      ended: () => {},
+    })
+    cleanups.push(() => instance.stop('removed'))
+
+    let linkClosed = false
+    const link = new Link(instance, transport, () => {
+      linkClosed = true
+    })
+    cleanups.push(() => link.close())
+    await transport.start()
+
+    const repliesPromise = collectLines(client)
+    // Send initialize + trailing tools/list WITHOUT a final newline, then immediately half-close.
+    client.end(
+      `${JSON.stringify({
+        jsonrpc: '2.0',
+        id: 1,
+        method: 'initialize',
+        params: {
+          protocolVersion: '2025-11-25',
+          capabilities: {},
+          clientInfo: { name: 'cli', version: '1' },
+        },
+      })}\n${JSON.stringify({
+        jsonrpc: '2.0',
+        id: 2,
+        method: 'tools/list',
+      })}`,
+    )
+
+    const replies = await repliesPromise
+    expect(replies).toHaveLength(2)
+    expect(replies.find((r) => r.id === 1)).toMatchObject({
+      id: 1,
+      result: { serverInfo: { name: 'fake', version: '1' } },
+    })
+    expect(replies.find((r) => r.id === 2)).toMatchObject({
+      id: 2,
+      result: { tools: [{ name: 'echo' }] },
+    })
+    expect(linkClosed).toBe(true)
+    expect(upstreamSeen.some((m) => 'method' in m && m.method === 'notifications/cancelled')).toBe(
+      false,
+    )
+    expect(upstreamTransport).not.toBeNull()
+  })
+
+  it('fails server-to-client requests immediately as disconnected after half-open EOF so tool calls do not stall (#11745)', async () => {
+    const { client, serverSocket } = await halfOpenPair()
+    const transport = new LineTransport(serverSocket)
+    const serverAskReplies: Message[] = []
+    let upstreamTransport: Transport | null = null
+
+    const instance = new Instance({
+      serverId: 'srv',
+      serverName: 'fake',
+      spec: 'c'.repeat(32),
+      sharing: 'link',
+      lazy: false,
+      idleMs: null,
+      startMs: 2_000,
+      open: async () => {
+        const up: Transport = {
+          async start() {},
+          async close() {},
+          async send(raw) {
+            const msg = raw as Message
+            if (!('method' in msg)) {
+              serverAskReplies.push(msg)
+              if (msg.id === 'srv-ask-after-eof') {
+                // Once the server receives the disconnect error for sampling, finish the tool call.
+                const toolReqId = pendingToolId
+                if (toolReqId !== null) {
+                  queueMicrotask(() => {
+                    up.onmessage?.({
+                      jsonrpc: '2.0',
+                      id: toolReqId,
+                      result: { content: [{ type: 'text', text: 'fallback-after-ask-error' }] },
+                    } as JSONRPCMessage)
+                  })
+                }
+              }
+              return
+            }
+            if ('id' in msg && msg.method === 'initialize') {
+              queueMicrotask(() => {
+                up.onmessage?.({
+                  jsonrpc: '2.0',
+                  id: msg.id,
+                  result: {
+                    protocolVersion: '2025-11-25',
+                    capabilities: { tools: {} },
+                    serverInfo: { name: 'fake', version: '1' },
+                  },
+                } as JSONRPCMessage)
+              })
+            } else if ('id' in msg && msg.method === 'tools/call') {
+              pendingToolId = msg.id
+              // First ask the client before EOF (in-flight ask) and another after EOF.
+              setTimeout(() => {
+                up.onmessage?.({
+                  jsonrpc: '2.0',
+                  id: 'srv-ask-after-eof',
+                  method: 'sampling/createMessage',
+                  params: { messages: [] },
+                } as JSONRPCMessage)
+              }, 20)
+            }
+          },
+        }
+        upstreamTransport = up
+        return { transport: up }
+      },
+      answers: new Answers(null),
+      client: { name: 'kettu', version: '0.0.0' },
+      log: () => {},
+      ended: () => {},
+    })
+    let pendingToolId: string | number | null = null
+    cleanups.push(() => instance.stop('removed'))
+
+    const link = new Link(instance, transport, () => {})
+    cleanups.push(() => link.close())
+    await transport.start()
+
+    const repliesPromise = collectLines(client)
+    client.end(
+      `${JSON.stringify({
+        jsonrpc: '2.0',
+        id: 1,
+        method: 'tools/call',
+        params: { name: 'ask_tool', arguments: {} },
+      })}\n`,
+    )
+
+    const replies = await repliesPromise
+    expect(replies).toEqual([
+      {
+        jsonrpc: '2.0',
+        id: 1,
+        result: { content: [{ type: 'text', text: 'fallback-after-ask-error' }] },
+      },
+    ])
+    expect(serverAskReplies).toEqual([
+      {
+        jsonrpc: '2.0',
+        id: 'srv-ask-after-eof',
+        error: { code: -32603, message: 'The client disconnected' },
+      },
+    ])
+    expect(upstreamTransport).not.toBeNull()
+  })
+
+  it('fails already in-flight server-to-client asks as soon as half-open EOF arrives (#11745)', async () => {
+    const { client, serverSocket } = await halfOpenPair()
+    const transport = new LineTransport(serverSocket)
+    const serverAskReplies: Message[] = []
+    let pendingToolId: string | number | null = null
+    let askSentResolve: (() => void) | null = null
+    const askSent = new Promise<void>((resolve) => {
+      askSentResolve = resolve
+    })
+
+    const instance = new Instance({
+      serverId: 'srv',
+      serverName: 'fake',
+      spec: 'd'.repeat(32),
+      sharing: 'link',
+      lazy: false,
+      idleMs: null,
+      startMs: 2_000,
+      open: async () => {
+        const up: Transport = {
+          async start() {},
+          async close() {},
+          async send(raw) {
+            const msg = raw as Message
+            if (!('method' in msg)) {
+              serverAskReplies.push(msg)
+              if (msg.id === 'srv-ask-before-eof' && pendingToolId !== null) {
+                queueMicrotask(() => {
+                  up.onmessage?.({
+                    jsonrpc: '2.0',
+                    id: pendingToolId!,
+                    result: {
+                      content: [{ type: 'text', text: 'finished-after-inflight-ask-fail' }],
+                    },
+                  } as JSONRPCMessage)
+                })
+              }
+              return
+            }
+            if ('id' in msg && msg.method === 'initialize') {
+              queueMicrotask(() => {
+                up.onmessage?.({
+                  jsonrpc: '2.0',
+                  id: msg.id,
+                  result: {
+                    protocolVersion: '2025-11-25',
+                    capabilities: { tools: {} },
+                    serverInfo: { name: 'fake', version: '1' },
+                  },
+                } as JSONRPCMessage)
+              })
+            } else if ('id' in msg && msg.method === 'tools/call') {
+              pendingToolId = msg.id
+              queueMicrotask(() => {
+                up.onmessage?.({
+                  jsonrpc: '2.0',
+                  id: 'srv-ask-before-eof',
+                  method: 'elicitation/create',
+                  params: { message: 'confirm?' },
+                } as JSONRPCMessage)
+                askSentResolve?.()
+              })
+            }
+          },
+        }
+        return { transport: up }
+      },
+      answers: new Answers(null),
+      client: { name: 'kettu', version: '0.0.0' },
+      log: () => {},
+      ended: () => {},
+    })
+    cleanups.push(() => instance.stop('removed'))
+
+    const link = new Link(instance, transport, () => {})
+    cleanups.push(() => link.close())
+    await transport.start()
+
+    const repliesPromise = collectLines(client)
+    client.write(
+      `${JSON.stringify({
+        jsonrpc: '2.0',
+        id: 1,
+        method: 'tools/call',
+        params: { name: 'ask_tool', arguments: {} },
+      })}\n`,
+    )
+    await askSent
+    // Half-close while the elicitation request is already in flight waiting for the client.
+    client.end()
+
+    const replies = await repliesPromise
+    expect(replies).toContainEqual({
+      jsonrpc: '2.0',
+      id: 1,
+      result: { content: [{ type: 'text', text: 'finished-after-inflight-ask-fail' }] },
+    })
+    expect(serverAskReplies).toEqual([
+      {
+        jsonrpc: '2.0',
+        id: 'srv-ask-before-eof',
+        error: { code: -32603, message: 'The client disconnected' },
+      },
+    ])
+  })
+
+  it('cancels in-flight requests as disconnected when drain timeout expires (#11745)', async () => {
+    const { client, serverSocket } = await halfOpenPair()
+    const transport = new LineTransport(serverSocket, { drainTimeoutMs: 40 })
+    const upstreamSeen: Message[] = []
+
+    const instance = new Instance({
+      serverId: 'srv',
+      serverName: 'fake',
+      spec: 'e'.repeat(32),
+      sharing: 'link',
+      lazy: false,
+      idleMs: null,
+      startMs: 2_000,
+      open: async () => {
+        const up: Transport = {
+          async start() {},
+          async close() {},
+          async send(raw) {
+            const msg = raw as Message
+            upstreamSeen.push(msg)
+            if ('id' in msg && msg.method === 'initialize') {
+              queueMicrotask(() => {
+                up.onmessage?.({
+                  jsonrpc: '2.0',
+                  id: msg.id,
+                  result: {
+                    protocolVersion: '2025-11-25',
+                    capabilities: { tools: {} },
+                    serverInfo: { name: 'fake', version: '1' },
+                  },
+                } as JSONRPCMessage)
+              })
+            }
+            // Deliberately never answer tools/call.
+          },
+        }
+        return { transport: up }
+      },
+      answers: new Answers(null),
+      client: { name: 'kettu', version: '0.0.0' },
+      log: () => {},
+      ended: () => {},
+    })
+    cleanups.push(() => instance.stop('removed'))
+
+    let linkClosed = false
+    const link = new Link(instance, transport, () => {
+      linkClosed = true
+    })
+    cleanups.push(() => link.close())
+    await transport.start()
+
+    const ended = new Promise<void>((resolve) => client.once('end', resolve))
+    client.resume()
+    client.end(
+      `${JSON.stringify({
+        jsonrpc: '2.0',
+        id: 1,
+        method: 'tools/call',
+        params: { name: 'hang_tool', arguments: {} },
+      })}\n`,
+    )
+
+    await ended
+    expect(linkClosed).toBe(true)
+    expect(
+      upstreamSeen.some(
+        (m) =>
+          'method' in m &&
+          m.method === 'notifications/cancelled' &&
+          m.params?.reason === 'The client disconnected',
+      ),
+    ).toBe(true)
+  })
+
+  it('cancels immediately on hard socket close or error while draining (#11745)', async () => {
+    const { client, serverSocket } = await halfOpenPair()
+    const transport = new LineTransport(serverSocket, { drainTimeoutMs: 60_000 })
+    const upstreamSeen: Message[] = []
+    let toolSeenResolve: (() => void) | null = null
+    const toolSeen = new Promise<void>((resolve) => {
+      toolSeenResolve = resolve
+    })
+
+    const instance = new Instance({
+      serverId: 'srv',
+      serverName: 'fake',
+      spec: 'f'.repeat(32),
+      sharing: 'link',
+      lazy: false,
+      idleMs: null,
+      startMs: 2_000,
+      open: async () => {
+        const up: Transport = {
+          async start() {},
+          async close() {},
+          async send(raw) {
+            const msg = raw as Message
+            upstreamSeen.push(msg)
+            if ('id' in msg && msg.method === 'initialize') {
+              queueMicrotask(() => {
+                up.onmessage?.({
+                  jsonrpc: '2.0',
+                  id: msg.id,
+                  result: {
+                    protocolVersion: '2025-11-25',
+                    capabilities: { tools: {} },
+                    serverInfo: { name: 'fake', version: '1' },
+                  },
+                } as JSONRPCMessage)
+              })
+            } else if ('id' in msg && msg.method === 'tools/call') {
+              toolSeenResolve?.()
+            }
+          },
+        }
+        return { transport: up }
+      },
+      answers: new Answers(null),
+      client: { name: 'kettu', version: '0.0.0' },
+      log: () => {},
+      ended: () => {},
+    })
+    cleanups.push(() => instance.stop('removed'))
+
+    let closedResolve: (() => void) | null = null
+    const linkClosed = new Promise<void>((resolve) => {
+      closedResolve = resolve
+    })
+    const link = new Link(instance, transport, () => closedResolve?.())
+    cleanups.push(() => link.close())
+    await transport.start()
+
+    client.end(
+      `${JSON.stringify({
+        jsonrpc: '2.0',
+        id: 1,
+        method: 'tools/call',
+        params: { name: 'slow_tool', arguments: {} },
+      })}\n`,
+    )
+    await toolSeen
+    // Forcefully tear down the connection while draining (much sooner than 60s timeout).
+    serverSocket.emit('error', new Error('ECONNRESET'))
+    await linkClosed
+    expect(
+      upstreamSeen.some(
+        (m) =>
+          'method' in m &&
+          m.method === 'notifications/cancelled' &&
+          m.params?.reason === 'The client disconnected',
+      ),
+    ).toBe(true)
+  })
+
+  it('closes immediately on half-open EOF when only notifications or cancelled requests were sent (#11745)', async () => {
+    const { client, serverSocket } = await halfOpenPair()
+    const transport = new LineTransport(serverSocket, { drainTimeoutMs: 60_000 })
+    const received: Message[] = []
+    let closed = false
+    transport.onmessage = (msg) => received.push(msg as Message)
+    transport.onclose = () => {
+      closed = true
+    }
+    await transport.start()
+
+    const ended = new Promise<void>((resolve) => client.once('end', resolve))
+    client.resume()
+    client.end(
+      `${JSON.stringify({ jsonrpc: '2.0', id: 7, method: 'tools/call', params: { name: 'x' } })}\n${JSON.stringify(
+        {
+          jsonrpc: '2.0',
+          method: 'notifications/cancelled',
+          params: { requestId: 7 },
+        },
+      )}\n${JSON.stringify({ jsonrpc: '2.0', method: 'notifications/initialized' })}`,
+    )
+
+    await ended
+    expect(closed).toBe(true)
+    expect(received).toHaveLength(3)
   })
 })
 
