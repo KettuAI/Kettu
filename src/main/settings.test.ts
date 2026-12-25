@@ -13,6 +13,7 @@ import {
   withHostSettings,
 } from '@shared/remote/host-admin'
 import {
+  antigravityAutoCompactThreshold,
   appliesCustomProxyToBrowser,
   APP_ICONS,
   checkCustomProxyUrl,
@@ -5993,6 +5994,88 @@ describe('agents.pi.permissionModes setting', () => {
     const loaded = await SettingsStore.load(dir)
     expect(loaded.get().agents.pi?.permissionModes).toBe(true)
     expect(loaded.get().agents.codex?.permissionModes).toBeUndefined()
+  })
+})
+
+describe('agents.antigravity.autoCompactThreshold setting', () => {
+  it('defaults to 85% for omitted/old files, validates thresholds and off only for Antigravity, persists, and syncs to hosts', async () => {
+    const store = await SettingsStore.load(dir)
+    expect(store.get().agents.antigravity?.autoCompactThreshold).toBeUndefined()
+    expect(antigravityAutoCompactThreshold(store.get())).toBe(85)
+
+    // Old settings file without the field keeps the default 85% threshold.
+    await save({ version: 1, agents: { antigravity: { enabled: true } } })
+    const legacy = await SettingsStore.load(dir)
+    expect(legacy.get().agents.antigravity?.autoCompactThreshold).toBeUndefined()
+    expect(antigravityAutoCompactThreshold(legacy.get())).toBe(85)
+
+    expect(
+      validateSettingsPatch({ agents: { antigravity: { autoCompactThreshold: 70 } } }),
+    ).toEqual({
+      agents: { antigravity: { autoCompactThreshold: 70 } },
+    })
+    expect(
+      validateSettingsPatch({ agents: { antigravity: { autoCompactThreshold: false } } }),
+    ).toEqual({
+      agents: { antigravity: { autoCompactThreshold: false } },
+    })
+    expect(
+      validateSettingsPatch({ agents: { antigravity: { autoCompactThreshold: null } } }),
+    ).toEqual({
+      agents: { antigravity: { autoCompactThreshold: null } },
+    })
+    expect(() =>
+      validateSettingsPatch({ agents: { antigravity: { autoCompactThreshold: 9 } } }),
+    ).toThrow()
+    expect(() =>
+      validateSettingsPatch({ agents: { antigravity: { autoCompactThreshold: 101 } } }),
+    ).toThrow()
+    expect(() =>
+      validateSettingsPatch({ agents: { antigravity: { autoCompactThreshold: 72.5 } } }),
+    ).toThrow()
+    expect(() =>
+      validateSettingsPatch({ agents: { antigravity: { autoCompactThreshold: true } } }),
+    ).toThrow()
+    expect(() =>
+      validateSettingsPatch({ agents: { codex: { autoCompactThreshold: 70 } } }),
+    ).toThrow()
+
+    // Custom threshold persists and syncs to hostSettings / hostSettingsPart.
+    store.update({ agents: { antigravity: { autoCompactThreshold: 70 } } })
+    await store.flush()
+    expect(store.get().agents.antigravity?.autoCompactThreshold).toBe(70)
+    expect(antigravityAutoCompactThreshold(store.get())).toBe(70)
+    expect((await SettingsStore.load(dir)).get().agents.antigravity?.autoCompactThreshold).toBe(70)
+    expect(antigravityAutoCompactThreshold(hostSettings(store.get(), 'en'))).toBe(70)
+    expect(hostSettingsPart(store.get()).agents.antigravity?.autoCompactThreshold).toBe(70)
+
+    // Turning off stores false and resolves to null.
+    store.update({ agents: { antigravity: { autoCompactThreshold: false } } })
+    await store.flush()
+    expect(store.get().agents.antigravity?.autoCompactThreshold).toBe(false)
+    expect(antigravityAutoCompactThreshold(store.get())).toBeNull()
+    expect((await SettingsStore.load(dir)).get().agents.antigravity?.autoCompactThreshold).toBe(
+      false,
+    )
+    expect(antigravityAutoCompactThreshold(hostSettings(store.get(), 'en'))).toBeNull()
+
+    // Resetting to 85% (default) or null omits the stored key cleanly.
+    store.update({ agents: { antigravity: { autoCompactThreshold: 85 } } })
+    await store.flush()
+    expect(store.get().agents.antigravity).toBeUndefined()
+    expect(antigravityAutoCompactThreshold(store.get())).toBe(85)
+
+    // On-disk invalid harness key is ignored while valid Antigravity values load.
+    await save({
+      version: 1,
+      agents: {
+        antigravity: { autoCompactThreshold: 75 },
+        codex: { autoCompactThreshold: 75 },
+      },
+    })
+    const loaded = await SettingsStore.load(dir)
+    expect(loaded.get().agents.antigravity?.autoCompactThreshold).toBe(75)
+    expect(loaded.get().agents.codex?.autoCompactThreshold).toBeUndefined()
   })
 })
 

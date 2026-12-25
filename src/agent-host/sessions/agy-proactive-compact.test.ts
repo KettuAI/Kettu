@@ -53,6 +53,7 @@ interface FakeAgentOptions {
   promptSuggestions?: boolean
   allowsKettuTools?: boolean
   mode?: string
+  agents?: Record<string, unknown>
   readContext?: (sessionId: string) => Promise<ContextBreakdown | null>
   onPrompt: (ctx: PromptContext) => Promise<PromptResult>
   onCancel?: (sessionId: string) => Promise<void> | void
@@ -380,6 +381,7 @@ function setupHarness(options: FakeAgentOptions) {
     },
     settings: () =>
       ({
+        ...(options.agents ? { agents: options.agents } : {}),
         startModes: {},
         sessionTitles: false,
         promptSuggestions: options.promptSuggestions === true,
@@ -1579,5 +1581,92 @@ describe('a session whose agent has no breakdown yet (#10819)', () => {
     await new Promise((resolve) => setTimeout(resolve, 80))
     await h.sessions.context(id)
     expect(readContext).toHaveBeenCalledTimes(2)
+  })
+})
+
+describe('Antigravity configurable idle auto-compact threshold (#10199)', () => {
+  it('triggers at a lowered custom threshold (70%) and ignores usage below it', async () => {
+    let usage = 699_999
+    const h = setupHarness({
+      version: '1.5.16',
+      commands: [{ name: 'compact', description: 'Compact' }],
+      agents: { antigravity: { autoCompactThreshold: 70 } },
+      onPrompt: async ({ text, target }) => {
+        if (text === '/compact') {
+          emitCompactionCompleted(target, 1_000_000)
+          return { stopReason: 'end_turn', tokens: null, models: [] }
+        }
+        emitReply(target)
+        emitUsage(target, usage, 1_000_000)
+        return { stopReason: 'end_turn', tokens: null, models: [] }
+      },
+    })
+
+    await h.sessions.load()
+    const created = await h.sessions.create({ agentId: 'antigravity', projectPath: repo })
+
+    await h.sessions.prompt(created.id, [{ type: 'text', text: 'below-70' }])
+    await vi.waitFor(() => expect(h.sessions.summary(created.id).status).toBe('ready'))
+    await new Promise((resolve) => setTimeout(resolve, 40))
+    expect(h.sentPrompts).toEqual(['below-70'])
+
+    usage = 700_000
+    await h.sessions.prompt(created.id, [{ type: 'text', text: 'at-70' }])
+    await vi.waitFor(() => {
+      expect(h.sentPrompts).toEqual(['below-70', 'at-70', '/compact'])
+    })
+  })
+
+  it('triggers at a raised custom threshold (95%) and does not trigger at the default 85%', async () => {
+    let usage = 900_000
+    const h = setupHarness({
+      version: '1.5.16',
+      commands: [{ name: 'compact', description: 'Compact' }],
+      agents: { antigravity: { autoCompactThreshold: 95 } },
+      onPrompt: async ({ text, target }) => {
+        if (text === '/compact') {
+          emitCompactionCompleted(target, 1_000_000)
+          return { stopReason: 'end_turn', tokens: null, models: [] }
+        }
+        emitReply(target)
+        emitUsage(target, usage, 1_000_000)
+        return { stopReason: 'end_turn', tokens: null, models: [] }
+      },
+    })
+
+    await h.sessions.load()
+    const created = await h.sessions.create({ agentId: 'antigravity', projectPath: repo })
+
+    await h.sessions.prompt(created.id, [{ type: 'text', text: 'at-90' }])
+    await vi.waitFor(() => expect(h.sessions.summary(created.id).status).toBe('ready'))
+    await new Promise((resolve) => setTimeout(resolve, 40))
+    expect(h.sentPrompts).toEqual(['at-90'])
+
+    usage = 950_000
+    await h.sessions.prompt(created.id, [{ type: 'text', text: 'at-95' }])
+    await vi.waitFor(() => {
+      expect(h.sentPrompts).toEqual(['at-90', 'at-95', '/compact'])
+    })
+  })
+
+  it('does not trigger proactive /compact when turned off (false), even at 99% usage', async () => {
+    const h = setupHarness({
+      version: '1.5.16',
+      commands: [{ name: 'compact', description: 'Compact' }],
+      agents: { antigravity: { autoCompactThreshold: false } },
+      onPrompt: async ({ target }) => {
+        emitReply(target)
+        emitUsage(target, 990_000, 1_000_000)
+        return { stopReason: 'end_turn', tokens: null, models: [] }
+      },
+    })
+
+    await h.sessions.load()
+    const created = await h.sessions.create({ agentId: 'antigravity', projectPath: repo })
+
+    await h.sessions.prompt(created.id, [{ type: 'text', text: 'at-99-off' }])
+    await vi.waitFor(() => expect(h.sessions.summary(created.id).status).toBe('ready'))
+    await new Promise((resolve) => setTimeout(resolve, 50))
+    expect(h.sentPrompts).toEqual(['at-99-off'])
   })
 })

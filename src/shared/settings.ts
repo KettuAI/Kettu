@@ -9,6 +9,11 @@ import {
 import { DEFAULT_CLI_SETTINGS, type CliAgentsSettings, type CliSettings } from './cli-agents'
 import { DEFAULT_EXTERNAL_MCP_SETTINGS, type ExternalMcpSettings } from './external-mcp'
 import { AUTOFIX_MAX_FAILURES } from './autofix'
+import {
+  AGY_AUTO_COMPACT_DEFAULT_PERCENT,
+  AGY_AUTO_COMPACT_SPEC,
+  inCompactRange,
+} from './auto-compact'
 import { DEFAULT_BOT_GLOBAL_SETTINGS, type BotGlobalSettings } from './bots'
 import type { IdleArchiveDays } from './idle-archive'
 import type { IdleSessionsSettings } from './idle-release'
@@ -429,6 +434,7 @@ export interface SettingsFile {
   // configDir: 历史遗留的默认 Agent 自定义配置目录。
   // autoUpdate: 设为 false 时不再自动跟随 Registry 更新内置安装。
   // permissionModes: when true, inject Kettu-managed permission modes into interactive Pi sessions (off by default).
+  // autoCompactThreshold: Antigravity only — context share (%) at which Kettu sends `/compact` while idle, or false to disable (defaults to 85 when omitted).
   agents: Partial<
     Record<
       HarnessId,
@@ -441,6 +447,7 @@ export interface SettingsFile {
         uninstalled?: true
         autoUpdate?: false
         permissionModes?: true
+        autoCompactThreshold?: number | false
       }
     >
   >
@@ -1604,6 +1611,7 @@ export interface SettingsPatch {
         uninstalled?: boolean
         autoUpdate?: boolean
         permissionModes?: boolean
+        autoCompactThreshold?: number | false | null
       }
     >
   >
@@ -1833,6 +1841,20 @@ export function piPermissionModesEnabled(
   settings: Partial<Pick<SettingsFile, 'agents'>> | Partial<Pick<HostSettings, 'agents'>>,
 ): boolean {
   return settings.agents?.pi?.permissionModes === true
+}
+
+/**
+ * Context-window share (%) at which Kettu proactively sends `/compact` on idle Antigravity turns.
+ * Returns `null` when explicitly disabled (`false`), or the default `85` when omitted.
+ */
+export function antigravityAutoCompactThreshold(
+  settings:
+    Partial<Pick<SettingsFile, 'agents'>> | Partial<Pick<HostSettings, 'agents'>> | undefined,
+): number | null {
+  const raw = settings?.agents?.antigravity?.autoCompactThreshold
+  if (raw === false) return null
+  if (typeof raw === 'number' && inCompactRange(AGY_AUTO_COMPACT_SPEC, raw)) return raw
+  return AGY_AUTO_COMPACT_DEFAULT_PERCENT
 }
 
 /** The part of the settings the terminal host receives. */
