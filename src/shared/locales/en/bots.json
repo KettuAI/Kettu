@@ -37,7 +37,8 @@
     "ledeActiveWebhook_one": "Deleted permanently and can’t be recovered; its {{count}} active job stops first, and {{webhooks}} URLs stop working immediately.",
     "ledeActiveWebhook_other": "Deleted permanently and can’t be recovered; its {{count}} active jobs stop first, and {{webhooks}} URLs stop working immediately.",
     "tools_one": "<b>{{count}} skill or MCP server</b> only it uses, uninstalled with it",
-    "tools_other": "<b>{{count}} skills and MCP servers</b> only it uses, uninstalled with it"
+    "tools_other": "<b>{{count}} skills and MCP servers</b> only it uses, uninstalled with it",
+    "replicaSynced": "<b>Copies on other synced computers</b>, including their chats, memory and workspace"
   },
   "paused": "Paused",
   "pause": "Pause",
@@ -1290,6 +1291,12 @@
     "webhookRotateOnce": "The new secret is shown only once.",
     "moveLedgerMove": "Moved",
     "moveLedgerMoveItem": "Role, memory, workspace, grants, and work records",
+    "moveLedgerStops": "Stops",
+    "moveLedgerWebhooks_one": "<b>{{names}}</b> is deleted and its URL stops working immediately; recreate it on {{host}}",
+    "moveLedgerWebhooks_other": "<b>{{names}}</b> are deleted and their URLs stop working immediately; recreate them on {{host}}",
+    "moveLedgerRoutine": "<b>Routine “{{name}}”</b> is turned off on {{host}} and is not moved",
+    "moveLedgerRoutines_one": "<b>{{count}} Routine</b> is turned off on {{host}} and is not moved",
+    "moveLedgerRoutines_other": "<b>{{count}} Routines</b> are turned off on {{host}} and are not moved",
     "moveLedgerChatsItem": "Earlier chats, which stay on {{host}} and can be read there",
     "moveLedgerStaysItem": "Work sessions, still under “{{name}}”",
     "pages": {

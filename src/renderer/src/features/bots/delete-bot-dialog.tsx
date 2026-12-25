@@ -5,7 +5,7 @@ import { useTranslation } from 'react-i18next'
 import { useShallow } from 'zustand/react/shallow'
 import { Trans } from '@renderer/components/trans'
 import type { BotKeptWork } from '@shared/bot-paging'
-import { botChannelConnection, channelModeOf, type BotView } from '@shared/bots'
+import { botChannelConnection, botSyncMode, channelModeOf, type BotView } from '@shared/bots'
 import { pluginText } from '@shared/plugins'
 import {
   AlertDialog,
@@ -32,6 +32,7 @@ import {
 } from '@renderer/stores/archived-sessions'
 import { readBotKeptWork } from '@renderer/stores/bot-pages'
 import { useBotsStore } from '@renderer/stores/bots'
+import { useConfigSyncStore } from '@renderer/stores/config-sync'
 import { useRoutinesStore } from '@renderer/stores/routines'
 import { sessionArchived, useSessionsStore } from '@renderer/stores/sessions'
 import { useBotChannels } from './bot-page-model'
@@ -59,6 +60,12 @@ function DeleteOwnBotDialog({ bot, open, onOpenChange, onDeleted }: DeleteBotPro
   const exportBot = useBotsStore((s) => s.exportBot)
   const listWorkspace = useBotsStore((s) => s.listWorkspace)
   const botHome = useBotsStore((s) => s.homes[bot.id] ?? null)
+  const syncLoaded = useConfigSyncStore((s) => s.loaded)
+  const botPersonaSynced = useConfigSyncStore(
+    ({ state }) => !!state?.enabled && state.keyInitialized && state.optionalDomains.botPersonas,
+  )
+  const warnsReplicaDelete =
+    botSyncMode(bot) === 'replica' && (botHome !== null || !syncLoaded || botPersonaSynced)
   const archivedStats = useArchivedStatsStore((s) =>
     open ? (s.byHost[archivedHostKey(botHome)] ?? null) : null,
   )
@@ -240,6 +247,9 @@ function DeleteOwnBotDialog({ bot, open, onOpenChange, onDeleted }: DeleteBotPro
           : []),
         ...(toolCount > 0
           ? [<Trans key="tools" t={t} i18nKey="delete.tools" count={toolCount} components={bold} />]
+          : []),
+        ...(warnsReplicaDelete
+          ? [<Trans key="replica" t={t} i18nKey="delete.replicaSynced" components={bold} />]
           : []),
       ],
     },

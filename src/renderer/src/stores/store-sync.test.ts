@@ -35008,4 +35008,207 @@ describe('renderer store async synchronization races', { timeout: 20_000 }, () =
       }
     })
   })
+
+  describe('custom provider effort draft isolation on New session (#11473 #11479)', () => {
+    it('drops stale provider draft effort picks on model switch and never leaks official effort into provider start options', async () => {
+      const optionsMod = await import('./agent-options')
+      const preparedMod = await import('@renderer/features/session/new-session/prepared')
+      const startOptsMod = await import('@renderer/features/session/new-session/start-options')
+      const { encodeProviderModelChoice, resolvePickerEffortOption } =
+        await import('@shared/agent-providers')
+
+      const codexEntry = {
+        agentId: 'codex' as AgentId,
+        config: [
+          {
+            id: 'model',
+            name: 'Model',
+            category: 'model' as const,
+            type: 'select' as const,
+            value: 'gpt-5.4',
+            choices: [{ value: 'gpt-5.4', name: 'GPT-5.4' }],
+          },
+          {
+            id: 'reasoning_effort',
+            name: 'Reasoning effort',
+            category: 'thought_level' as const,
+            type: 'select' as const,
+            value: 'medium',
+            choices: [
+              { value: 'low', name: 'Low' },
+              { value: 'medium', name: 'Medium' },
+              { value: 'high', name: 'High' },
+              { value: 'xhigh', name: 'Xhigh' },
+            ],
+          },
+        ],
+        levels: {},
+        remembered: { reasoning_effort: 'high' },
+        rememberedEfforts: {
+          'gpt-5.4': 'high',
+          [encodeProviderModelChoice('p-a', 'model-a')]: 'high',
+          [encodeProviderModelChoice('p-b', 'model-b')]: 'low',
+        },
+        startMode: 'default',
+        provisional: false,
+        observedAt: 1,
+      }
+      optionsMod.useAgentOptionsStore.setState({
+        byId: { codex: codexEntry },
+        picks: {},
+        prepared: null,
+      })
+
+      // User picks `high` on custom provider model A (recorded as draft-only pick).
+      preparedMod.setOption(null, 'codex', 'reasoning_effort', 'high', { sendToPrepared: false })
+      expect(optionsMod.picksOf(optionsMod.useAgentOptionsStore.getState(), null, 'codex')).toEqual(
+        {
+          reasoning_effort: 'high',
+        },
+      )
+
+      // Switching to custom provider model B drops stale effort picks not in pendingOptions.
+      preparedMod.dropEffortPicks(null, 'codex', new Set())
+      const picksAfterSwitch = optionsMod.picksOf(
+        optionsMod.useAgentOptionsStore.getState(),
+        null,
+        'codex',
+      )
+      expect(picksAfterSwitch?.reasoning_effort).toBeUndefined()
+
+      // UI for model B now shows model B's remembered `low` rather than stale `high`.
+      const providerB = {
+        models: [
+          {
+            id: 'model-b',
+            reasoning: true,
+            contextWindow: 128_000,
+            price: { input: 0, output: 0, currency: 'USD' as const },
+            enabled: true,
+            source: 'custom' as const,
+          },
+        ],
+      }
+      const resolvedB = resolvePickerEffortOption({
+        isBotMode: false,
+        harnessId: 'codex',
+        providerView: { providerId: 'p-b', protocol: 'responses', model: 'model-b' },
+        providerRecord: providerB,
+        knownLevels: undefined,
+        fallbackOption: codexEntry.config[1] as Extract<ConfigOption, { type: 'select' }>,
+        pickedValue:
+          typeof picksAfterSwitch?.reasoning_effort === 'string'
+            ? picksAfterSwitch.reasoning_effort
+            : undefined,
+        rememberedEfforts: codexEntry.rememberedEfforts,
+      })
+      expect(resolvedB?.value).toBe('low')
+
+      // Sending on model B strips any official/prepared reasoning_effort so host restores `low`.
+      const startOpts = startOptsMod.providerStartOptions({
+        agentId: 'codex',
+        baseOptions: { mode: 'full-access', reasoning_effort: 'high' },
+        picks: picksAfterSwitch,
+        entry: codexEntry,
+      })
+      expect(startOpts).toEqual({ mode: 'full-access' })
+
+      // Explicitly picking `xhigh` on model B forwards `reasoning_effort: 'xhigh'`.
+      preparedMod.setOption(null, 'codex', 'reasoning_effort', 'xhigh', { sendToPrepared: false })
+      const explicitOpts = startOptsMod.providerStartOptions({
+        agentId: 'codex',
+        baseOptions: { mode: 'full-access' },
+        picks: optionsMod.picksOf(optionsMod.useAgentOptionsStore.getState(), null, 'codex'),
+        entry: codexEntry,
+      })
+      expect(explicitOpts).toEqual({ mode: 'full-access', reasoning_effort: 'xhigh' })
+    })
+
+    it('preserves carryEffortPicks when switching to an official model on a legacy host without rememberedEfforts, while still clearing across provider models', async () => {
+      const optionsMod = await import('./agent-options')
+      const preparedMod = await import('@renderer/features/session/new-session/prepared')
+
+      const legacyEntry = {
+        agentId: 'codex' as AgentId,
+        config: [
+          {
+            id: 'model',
+            name: 'Model',
+            category: 'model' as const,
+            type: 'select' as const,
+            value: 'gpt-5.4',
+            choices: [
+              { value: 'gpt-5.4', name: 'GPT-5.4' },
+              { value: 'gpt-5.4-mini', name: 'GPT-5.4 Mini' },
+            ],
+          },
+          {
+            id: 'reasoning_effort',
+            name: 'Reasoning effort',
+            category: 'thought_level' as const,
+            type: 'select' as const,
+            value: 'medium',
+            choices: [
+              { value: 'low', name: 'Low' },
+              { value: 'medium', name: 'Medium' },
+              { value: 'high', name: 'High' },
+            ],
+          },
+        ],
+        levels: {
+          'gpt-5.4-mini': {
+            id: 'reasoning_effort',
+            name: 'Reasoning effort',
+            category: 'thought_level' as const,
+            type: 'select' as const,
+            value: 'low',
+            choices: [
+              { value: 'low', name: 'Low' },
+              { value: 'medium', name: 'Medium' },
+            ],
+          },
+        },
+        remembered: {},
+        startMode: 'default',
+        provisional: false,
+        observedAt: 1,
+      }
+      optionsMod.useAgentOptionsStore.setState({
+        byId: { codex: legacyEntry },
+        picks: {},
+        prepared: null,
+      })
+
+      // Pick `high` on a custom provider model, then switch to an official model on a legacy host.
+      preparedMod.setOption(null, 'codex', 'reasoning_effort', 'high', { sendToPrepared: false })
+      preparedMod.dropEffortPicksForSelection({
+        hostId: null,
+        agentId: 'codex',
+        selectingProvider: false,
+        sameProviderModel: false,
+        keepIds: new Set(),
+      })
+      // Not dropped early, so setOption carries `high` down to `medium` for gpt-5.4-mini.
+      preparedMod.setOption(null, 'codex', 'model', 'gpt-5.4-mini')
+      expect(optionsMod.picksOf(optionsMod.useAgentOptionsStore.getState(), null, 'codex')).toEqual(
+        {
+          model: 'gpt-5.4-mini',
+          reasoning_effort: 'medium',
+        },
+      )
+
+      // Switching to another custom provider model still clears stale effort picks even on a legacy host.
+      preparedMod.dropEffortPicksForSelection({
+        hostId: null,
+        agentId: 'codex',
+        selectingProvider: true,
+        sameProviderModel: false,
+        keepIds: new Set(),
+      })
+      expect(
+        optionsMod.picksOf(optionsMod.useAgentOptionsStore.getState(), null, 'codex')
+          ?.reasoning_effort,
+      ).toBeUndefined()
+    })
+  })
 })

@@ -353,6 +353,11 @@
       "description": "{{reason}} The session goes on with {{current}}.",
       "notOffered": "The agent does not offer it."
     },
+    "effortLowered": {
+      "title": "Effort lowered from {{from}} to {{to}}",
+      "titleCleared": "Effort {{from}} is no longer available",
+      "description": "This model currently does not list {{from}}. Kettu will restore {{from}} automatically if the model offers it again."
+    },
     "pendingModelSwitchFailed": {
       "title": "Could not switch to the queued model",
       "description": "{{detail}}. Queued messages have been paused so they do not run on the previous model."

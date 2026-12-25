@@ -865,6 +865,8 @@ export interface SessionRecord {
   unsureFrom?: FromSession
   /** The last message of a shared app the session took, by the ID its channel gave it. */
   channelMessage?: string
+  /** Original effort kept while a provider model refresh temporarily drops that level. */
+  providerWantedEffort?: string
 }
 
 /** 用户主动取消自动继续时对应的限额窗口签名（窗口标识 + 重置时间）。 */
@@ -2318,6 +2320,9 @@ export function parseSessionsFile(
       ...(isMessageContent(item.unsureMessage) ? { unsureMessage: item.unsureMessage } : {}),
       ...unsureFromOf(item.unsureFrom),
       ...(isString(item.channelMessage) ? { channelMessage: item.channelMessage } : {}),
+      ...(isString(item.providerWantedEffort) && item.providerWantedEffort !== ''
+        ? { providerWantedEffort: item.providerWantedEffort }
+        : {}),
     })
   }
   return {

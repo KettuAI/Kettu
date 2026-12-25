@@ -1,6 +1,12 @@
 import { useEffect, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
-import type { PageParam, ParamValue } from '@shared/artifact-params'
+import {
+  commitNumberParam,
+  parseLiveNumberParam,
+  stepNumberParam,
+  type PageParam,
+  type ParamValue,
+} from '@shared/artifact-params'
 import { createArtifactTweakCoordinator, TWEAK_PARAMS_SAVE_MS } from '@shared/artifact-tweak-saver'
 import { PAGE_MAX, PAGE_MIN, type CanvasPage } from '@shared/canvas-doc'
 import { Button } from '@renderer/components/affect/button'
@@ -616,23 +622,7 @@ function Control({
         </select>
       )
     case 'number':
-      return (
-        <span className="k-vt-num">
-          <input
-            type="number"
-            aria-label={param.label}
-            min={param.min}
-            max={param.max}
-            step={param.step}
-            value={Number(value)}
-            onChange={(event) => {
-              const n = Number(event.target.value)
-              if (Number.isFinite(n)) onChange(Math.min(param.max, Math.max(param.min, n)))
-            }}
-          />
-          {param.unit && <span className="k-vt-num__unit">{param.unit}</span>}
-        </span>
-      )
+      return <ParamNumber param={param} value={Number(value)} onChange={onChange} />
     case 'text':
       return (
         <input
@@ -643,6 +633,74 @@ function Control({
         />
       )
   }
+}
+
+/** A number setting: what is typed stays while editing, applies live in range, and clamps on commit. */
+function ParamNumber({
+  param,
+  value,
+  onChange,
+}: {
+  param: Extract<PageParam, { type: 'number' }>
+  value: number
+  onChange: (value: number) => void
+}) {
+  const [typed, setTyped] = useState(String(value))
+  const [shown, setShown] = useState(value)
+  if (shown !== value) {
+    setShown(value)
+    const trimmed = typed.trim()
+    if (trimmed === '' || Number(trimmed) !== value) {
+      setTyped(String(value))
+    }
+  }
+  const commit = () => {
+    const next = commitNumberParam(typed, param.min, param.max, value)
+    setTyped(String(next))
+    if (next !== value) onChange(next)
+  }
+  return (
+    <span className="k-vt-num">
+      <input
+        type="text"
+        inputMode="decimal"
+        role="spinbutton"
+        aria-label={param.label}
+        aria-valuemin={param.min}
+        aria-valuemax={param.max}
+        aria-valuenow={value}
+        value={typed}
+        onChange={(event) => {
+          const next = event.target.value
+          setTyped(next)
+          const live = parseLiveNumberParam(next, param.min, param.max)
+          if (live !== null && live !== value) onChange(live)
+        }}
+        onBlur={commit}
+        onKeyDown={(event) => {
+          if (event.key === 'Enter') {
+            commit()
+            event.currentTarget.blur()
+            return
+          }
+          if (event.key === 'ArrowUp' || event.key === 'ArrowDown') {
+            event.preventDefault()
+            const next = stepNumberParam(
+              typed,
+              event.key === 'ArrowUp' ? 1 : -1,
+              param.step,
+              param.min,
+              param.max,
+              value,
+            )
+            setTyped(String(next))
+            if (next !== value) onChange(next)
+          }
+        }}
+      />
+      {param.unit && <span className="k-vt-num__unit">{param.unit}</span>}
+    </span>
+  )
 }
 
 /** A color setting: what is typed stays until it is a color, which is then set. */

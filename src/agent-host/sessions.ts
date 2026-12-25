@@ -1709,6 +1709,8 @@ export class SessionManager {
       isOwnRecord: (record) => this.isOwnRecord(record),
       update: (live, changes) => this.update(live, changes),
       persist: (live) => this.persist(live),
+      save: (live) => this.save(live),
+      notice: (live, entry) => this.emitNotice(live, entry),
       canReopen: (live) => this.canReopen(live),
       holdReason: (live) => this.holdReason(live),
       release: (live, why) => this.release(live, why),
@@ -2519,6 +2521,18 @@ export class SessionManager {
 
   commentBatchState(sessionId: string) {
     return commentBatches.commentBatchStateOf(this.live.get(sessionId), this.records.get(sessionId))
+  }
+  removeQueuedCommentBatch(sessionId: string, batchId: string): boolean {
+    return commentBatches.removeQueuedCommentBatchFrom(
+      this.live.get(sessionId),
+      this.records.get(sessionId),
+      this.unqueuedUndo,
+      this.unqueuedEdits,
+      (l, id) => this.removeQueuedItem(l, id, false),
+      (id) => this.saveRecord(id),
+      sessionId,
+      batchId,
+    )
   }
 
   /**
@@ -8248,70 +8262,45 @@ export class SessionManager {
       .filter((entry) => entry.kind !== 'subagent')
       .map((entry) => settled(entry))
 
-    // Try native agent fork first when the source has a live ACP session id and the agent supports it.
-    if (source.record.acpSessionId) {
-      const runtime = await this.deps.agents.ensureReady(source.record.agentId).catch(() => null)
-      if (runtime?.init.capabilities.forkSession) {
-        try {
-          await this.attachClosed(source)
-          if (source.thread.session.status === 'ready') {
-            return await this.copyBotWorkNative(source, runtime, entries, sourceTitle)
+    const own = await this.worktrees.forkWorktree(source.record, 'new')
+    let adopted = false
+    try {
+      // Try native agent fork first when the source has a live ACP session id and the agent supports it.
+      if (source.record.acpSessionId) {
+        const runtime = await this.deps.agents.ensureReady(source.record.agentId).catch(() => null)
+        if (runtime?.init.capabilities.forkSession) {
+          try {
+            await this.attachClosed(source)
+            if (source.thread.session.status === 'ready') {
+              return await this.copyBotWorkNative(
+                source,
+                runtime,
+                entries,
+                sourceTitle,
+                own,
+                () => {
+                  adopted = true
+                },
+              )
+            }
+          } catch (error) {
+            if (adopted) throw error
+            this.deps.diagnostics.log(
+              'warn',
+              `Native fork failed while copying Bot work session ${sessionId}, falling back to carried copy: ${agentError(error).message}`,
+            )
           }
-        } catch (error) {
-          this.deps.diagnostics.log(
-            'warn',
-            `Native fork failed while copying Bot work session ${sessionId}, falling back to carried copy: ${agentError(error).message}`,
-          )
         }
       }
-    }
 
-    return this.copyBotWorkCarried(source, entries, sourceTitle)
-  }
-
-  private async copyBotWorkNative(
-    source: Live,
-    runtime: AgentRuntime,
-    entries: ThreadEntry[],
-    sourceTitle: string | null,
-  ): Promise<SessionSummary> {
-    const reading = Promise.all(
-      [...storedBlobs(entries)].map((hash) => this.storedBlob(source.id, hash).catch(() => null)),
-    )
-    const copyId = randomUUID()
-    const own = await this.worktrees.forkWorktree(source.record, 'new')
-    let forkAttach: SessionOptions | undefined
-    let setup
-    try {
-      await this.abortProactiveCompact(source)
-      const forkCwd = own ? (own.cwd ?? own.path) : workDir(source.record)
-      forkAttach = await this.forkAttachOptions(copyId, source, runtime, { own })
-      setup = await runtime.connection.forkSession(source.record.acpSessionId, forkCwd, forkAttach)
+      return await this.copyBotWorkCarried(source, entries, sourceTitle, own)
     } catch (error) {
-      forkAttach?.providerLaunch?.bridgeLease?.release()
-      this.deps.mcp?.detached(copyId)
-      if (own) void this.worktrees.discardWorktree(source.record.projectPath, own)
+      if (own && !adopted) void this.worktrees.discardWorktree(source.record.projectPath, own)
       throw error
     }
-    const blobs = (await reading).filter((blob) => blob !== null)
-    const now = this.now()
-    const record: SessionRecord = {
-      ...source.record,
-      ...(source.record.folders ? { folders: [...source.record.folders] } : {}),
-      origin: 'user',
-      parentId: null,
-      id: copyId,
-      acpSessionId: setup.sessionId,
-      title: sourceTitle,
-      createdAt: now,
-      updatedAt: now,
-      lastViewedAt: now,
-      branch: own?.branch ?? null,
-      ...(own ? { worktree: own } : {}),
-    }
-    this.keepStart(record, source.id)
-    if (own) delete record.folders
-    else delete record.worktree
+  }
+
+  private clearCopiedBotWorkKeys(record: SessionRecord, carried: boolean): void {
     for (const key of [
       'bot',
       'botDelivery',
@@ -8349,6 +8338,64 @@ export class SessionManager {
     ] as const) {
       delete record[key]
     }
+    if (!carried) return
+    for (const key of [
+      'configDir',
+      'cache',
+      'model',
+      'config',
+      'suggestRoute',
+      'memorySentTo',
+      'systemPromptSentTo',
+    ] as const) {
+      delete record[key]
+    }
+  }
+
+  private async copyBotWorkNative(
+    source: Live,
+    runtime: AgentRuntime,
+    entries: ThreadEntry[],
+    sourceTitle: string | null,
+    own: WorktreeRecord | null,
+    onAdopted: () => void,
+  ): Promise<SessionSummary> {
+    const reading = Promise.all(
+      [...storedBlobs(entries)].map((hash) => this.storedBlob(source.id, hash).catch(() => null)),
+    )
+    const copyId = randomUUID()
+    let forkAttach: SessionOptions | undefined
+    let setup
+    try {
+      await this.abortProactiveCompact(source)
+      const forkCwd = own ? (own.cwd ?? own.path) : workDir(source.record)
+      forkAttach = await this.forkAttachOptions(copyId, source, runtime, { own })
+      setup = await runtime.connection.forkSession(source.record.acpSessionId, forkCwd, forkAttach)
+    } catch (error) {
+      forkAttach?.providerLaunch?.bridgeLease?.release()
+      this.deps.mcp?.detached(copyId)
+      throw error
+    }
+    const blobs = (await reading).filter((blob) => blob !== null)
+    const now = this.now()
+    const record: SessionRecord = {
+      ...source.record,
+      ...(source.record.folders ? { folders: [...source.record.folders] } : {}),
+      origin: 'user',
+      parentId: null,
+      id: copyId,
+      acpSessionId: setup.sessionId,
+      title: sourceTitle,
+      createdAt: now,
+      updatedAt: now,
+      lastViewedAt: now,
+      branch: own?.branch ?? null,
+      ...(own ? { worktree: own } : {}),
+    }
+    this.keepStart(record, source.id)
+    if (own) delete record.folders
+    else delete record.worktree
+    this.clearCopiedBotWorkKeys(record, false)
     if (record.earlier) {
       record.earlier = record.earlier.map((item) => ({ ...item, acpSessionId: '' }))
     }
@@ -8387,6 +8434,7 @@ export class SessionManager {
       config: source.thread.session.config,
       usage: source.thread.session.usage,
     })
+    onAdopted()
     this.save(live)
     this.touch(live.id)
     if (own) this.worktrees.prepareWorktree(record.projectPath, own)
@@ -8414,6 +8462,7 @@ export class SessionManager {
     source: Live,
     entries: ThreadEntry[],
     sourceTitle: string | null,
+    own: WorktreeRecord | null,
   ): Promise<SessionSummary> {
     const agentId = source.record.agentId
     this.deps.agents.assertEnabled(agentId)
@@ -8422,7 +8471,6 @@ export class SessionManager {
         [...storedBlobs(entries)].map((hash) => this.storedBlob(source.id, hash).catch(() => null)),
       )
     ).filter((blob) => blob !== null)
-    const own = await this.worktrees.forkWorktree(source.record, 'new').catch(() => undefined)
     const now = this.now()
     const ids = new Set(entries.map((entry) => entry.id))
     const record: SessionRecord = {
@@ -8443,50 +8491,7 @@ export class SessionManager {
     this.keepStart(record, source.id)
     if (own) delete record.folders
     else delete record.worktree
-    for (const key of [
-      'bot',
-      'botDelivery',
-      'botResumedAt',
-      'startedBy',
-      'remoteStartedBy',
-      'turnOrigin',
-      'turnLevel',
-      'turnRole',
-      'botTurnRestore',
-      'continued',
-      'queue',
-      'rewound',
-      'noRewind',
-      'noForkRewind',
-      'carried',
-      'pinnedAt',
-      'pinScope',
-      'archivedAt',
-      'unarchivedAt',
-      'draftedOn',
-      'leftSubSessions',
-      'routine',
-      'task',
-      'stepAllowedPaths',
-      'stepPathBase',
-      'configDir',
-      'cache',
-      'model',
-      'config',
-      'suggestRoute',
-      'interrupted',
-      'sessionAlwaysAllow',
-      'botOutsideOnly',
-      'botDroppedCalls',
-      'waitingDecisions',
-      'memorySentAt',
-      'memorySentTo',
-      'systemPromptSentTo',
-      'promptPrefixRef',
-      'promptPrefixSnapshot',
-    ] as const) {
-      delete record[key]
-    }
+    this.clearCopiedBotWorkKeys(record, true)
     if (sourceTitle === null) delete record.customTitle
     else record.customTitle = sourceTitle
     const earlier = (source.record.earlier ?? [])
@@ -9710,19 +9715,12 @@ export class SessionManager {
   computerStopped(sessionId: string): void {
     const live = this.live.get(sessionId)
     if (!live) return
-    this.emit(live, [
-      {
-        op: 'entry.add',
-        entry: {
-          kind: 'notice',
-          id: this.nextId(live),
-          severity: 'info',
-          title: t('notice.computerStopped.title'),
-          description: t('notice.computerStopped.description'),
-          after: agentEntryBefore(live.thread),
-        },
-      },
-    ])
+    this.emitNotice(live, {
+      kind: 'notice',
+      severity: 'info',
+      title: t('notice.computerStopped.title'),
+      description: t('notice.computerStopped.description'),
+    })
   }
 
   /** Notes what a patch changed for the next checkpoint. */
@@ -23118,14 +23116,14 @@ export class SessionManager {
     } = stored.session
     const isSubagent = live.record.origin === 'subagent'
     const staleSubagent = !isSubagent && subagent != null
+    const restoredConfig = this.deps.agents.restoreConfig(live.record.agentId, config, live.record)
     live.thread = {
       session: {
         ...live.thread.session,
         config: withKeptValues(
-          this.mergeDetachedCatalogModels(
-            live.record,
-            this.deps.agents.restoreConfig(live.record.agentId, config, live.record),
-          ),
+          live.record.provider
+            ? restoredConfig
+            : this.mergeDetachedCatalogModels(live.record, restoredConfig),
           live.record,
           this.deps.options?.get(live.record.agentId)?.config ?? [],
         ),
@@ -23159,8 +23157,9 @@ export class SessionManager {
     if (staleSubagent) live.sessionDirty = true
     live.planProgressDirty = true
     live.lastCompletedRequest = lastRequest
+    const providerKeptChanged = live.record.provider ? this.providerEfforts.keep(live) : false
     // Flush settled bot_target_access cards or cleared stale subagent metadata immediately.
-    if (settledBotTarget || staleSubagent) this.checkpoint(live)
+    if (settledBotTarget || staleSubagent || providerKeptChanged) this.checkpoint(live)
     else this.scheduleCheckpoint(live)
   }
 
@@ -24560,8 +24559,7 @@ export class SessionManager {
     }
     if (record.keptChoices && !gone() && !connection.isClosed) {
       for (const notice of refusedChoices(record, values, config, refused)) {
-        const entry = { ...notice, id: this.nextId(live), after: agentEntryBefore(live.thread) }
-        this.emit(live, [{ op: 'entry.add', entry }])
+        this.emitNotice(live, notice)
       }
     }
     if (!record.provider && harnessOf(record.agentId) === 'antigravity') {
@@ -26385,21 +26383,14 @@ export class SessionManager {
           }
           this.syncPendingModelView(live, pendingModel?.baseThoughtLevel)
           this.pauseQueue(live)
-          this.emit(live, [
-            {
-              op: 'entry.add',
-              entry: {
-                kind: 'notice',
-                id: this.nextId(live),
-                severity: 'error',
-                title: t('notice.pendingModelSwitchFailed.title'),
-                description: t('notice.pendingModelSwitchFailed.description', {
-                  detail: failureDetail,
-                }),
-                after: agentEntryBefore(live.thread),
-              },
-            },
-          ])
+          this.emitNotice(live, {
+            kind: 'notice',
+            severity: 'error',
+            title: t('notice.pendingModelSwitchFailed.title'),
+            description: t('notice.pendingModelSwitchFailed.description', {
+              detail: failureDetail,
+            }),
+          })
           this.persist(live)
           this.touch(live.id)
         }
@@ -28429,29 +28420,15 @@ export class SessionManager {
   }
 
   private armHeldUnqueuedTimer(sessionId: string, held: HeldUnqueuedPrompt, delayMs: number): void {
-    if (held.timer) clearTimeout(held.timer)
-    const timer = setTimeout(
-      () => {
-        if (held.timer === timer) held.timer = null
-        void this.discardHeldUnqueued(sessionId, held.item.id)
-      },
-      Math.max(0, delayMs),
+    commentBatches.armHeldTimer(
+      held,
+      delayMs,
+      () => void this.discardHeldUnqueued(sessionId, held.item.id),
     )
-    timer.unref?.()
-    held.timer = timer
   }
 
   private armHeldEditTimer(sessionId: string, held: HeldUnqueuedPrompt, delayMs: number): void {
-    if (held.timer) clearTimeout(held.timer)
-    const timer = setTimeout(
-      () => {
-        if (held.timer === timer) held.timer = null
-        this.discardHeldEdit(sessionId, held.item.id)
-      },
-      Math.max(0, delayMs),
-    )
-    timer.unref?.()
-    held.timer = timer
+    commentBatches.armHeldTimer(held, delayMs, () => this.discardHeldEdit(sessionId, held.item.id))
   }
 
   private isHeldStillRegistered(
@@ -28459,8 +28436,13 @@ export class SessionManager {
     held: HeldUnqueuedPrompt,
     source: 'undo' | 'edit',
   ): boolean {
-    if (source === 'undo') return this.unqueuedUndo.get(sessionId) === held
-    return this.unqueuedEdits.get(sessionId)?.get(held.item.id) === held
+    return commentBatches.isHeldRegistered(
+      this.unqueuedUndo,
+      this.unqueuedEdits,
+      sessionId,
+      held,
+      source,
+    )
   }
 
   private deleteRegisteredHold(
@@ -28468,14 +28450,7 @@ export class SessionManager {
     held: HeldUnqueuedPrompt,
     source: 'undo' | 'edit',
   ): void {
-    if (source === 'undo') {
-      if (this.unqueuedUndo.get(sessionId) === held) this.unqueuedUndo.delete(sessionId)
-      return
-    }
-    const byItem = this.unqueuedEdits.get(sessionId)
-    if (!byItem || byItem.get(held.item.id) !== held) return
-    byItem.delete(held.item.id)
-    if (byItem.size === 0) this.unqueuedEdits.delete(sessionId)
+    commentBatches.deleteHeldEntry(this.unqueuedUndo, this.unqueuedEdits, sessionId, held, source)
   }
 
   /**
@@ -28581,12 +28556,16 @@ export class SessionManager {
   }
 
   private async discardHeldUnqueued(sessionId: string, onlyItemId?: string): Promise<void> {
-    const held = this.unqueuedUndo.get(sessionId)
-    if (!held || (onlyItemId !== undefined && held.item.id !== onlyItemId)) return
-    this.unqueuedUndo.delete(sessionId)
-    commentBatches.finalizeHeldEntry(sessionId, held, this.deps.commentBatches)
-    const ids = promptAttachmentIds(held.item)
-    if (held.releaseAttachments && ids.length > 0) await this.deps.attachments?.release(ids)
+    await commentBatches.discardHeldUndoFrom(
+      this.unqueuedUndo,
+      sessionId,
+      onlyItemId,
+      this.deps.commentBatches,
+      async (item) => {
+        const ids = promptAttachmentIds(item)
+        if (ids.length > 0) await this.deps.attachments?.release(ids)
+      },
+    )
   }
 
   private discardHeldEdit(sessionId: string, onlyItemId?: string): void {
@@ -39724,6 +39703,8 @@ export class SessionManager {
               modelAfter: modelAfterRaw,
               eligible: opts.remember && this.shouldRememberOption(live, option),
               isCurrent: () => this.live.get(sessionId) === live,
+              onWarn: (msg) => this.deps.diagnostics.log('warn', msg),
+              onNotice: (entry) => this.emitNotice(live, entry),
             })
           }
           if (live.closing || this.live.get(sessionId) !== live) return
@@ -39762,6 +39743,7 @@ export class SessionManager {
             if (live.saved) this.save(live)
           }
           if (opts.remember) this.rememberOption(live, appliedOption, rememberedValue, next)
+          this.providerEfforts.clearWanted(live, appliedOption.category)
         }
         // Keep persisted permissionPolicy synchronized when the user switches mode directly on a
         // workflow step or an enforced Pi delegated user sub-session.
@@ -39900,6 +39882,15 @@ export class SessionManager {
     if (live.saved) this.persist(live)
     this.touch(live.id)
     if (remember) this.rememberOption(live, option, value, next)
+    this.providerEfforts.clearWanted(live, option.category)
+  }
+
+  private emitNotice(
+    live: Live,
+    notice: Omit<Extract<ThreadEntry, { kind: 'notice' }>, 'id'>,
+  ): void {
+    const entry = { ...notice, id: this.nextId(live), after: agentEntryBefore(live.thread) }
+    this.emit(live, [{ op: 'entry.add', entry }])
   }
 
   /** Syncs `taskPermission` and `permissionPolicy` after a user manually changes a step's mode. */

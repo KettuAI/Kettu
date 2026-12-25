@@ -50,6 +50,11 @@ export const ARTIFACT_COMMENT_BATCHES_MIGRATION = `
   ) STRICT, WITHOUT ROWID;
 `
 
+/** Migration v19: track exact batch ownership per sent user comment so dropping one batch never clears another. */
+export const ARTIFACT_COMMENT_SENT_BATCH_MIGRATION = `
+  ALTER TABLE artifact_comments ADD COLUMN sent_batch_id TEXT;
+`
+
 type Row = Record<string, SQLOutputValue>
 
 function optionalText(value: SQLOutputValue | undefined): string | null {
@@ -139,10 +144,56 @@ export function prepareCommentBatches(db: DatabaseSync) {
       UPDATE artifact_comment_batch_items
       SET outcome = 'asked', updated_at = ?
       WHERE artifact_id = ? AND batch_id = ? AND thread_id = ? AND outcome = 'queued'`),
+    markBatchCommentsSent: sql(`
+      UPDATE artifact_comments
+      SET sent_at = ?, sent_to = ?, sent_batch_id = ?
+      WHERE artifact_id = ? AND thread_id = ? AND session_id IS NULL AND sent_at IS NULL`),
+    markBatchCommentSent: sql(`
+      UPDATE artifact_comments
+      SET sent_at = ?, sent_to = ?, sent_batch_id = ?
+      WHERE artifact_id = ? AND thread_id = ? AND n = ? AND session_id IS NULL AND sent_at IS NULL`),
+    markBatchCommentSentAt: sql(`
+      UPDATE artifact_comments
+      SET sent_at = ?, sent_to = ?, sent_batch_id = ?
+      WHERE artifact_id = ? AND thread_id = ? AND n = ? AND created_at = ? AND session_id IS NULL AND sent_at IS NULL`),
+    hasUnsentComment: sql(`
+      SELECT 1 AS has_unsent FROM artifact_comments
+      WHERE artifact_id = ? AND thread_id = ? AND session_id IS NULL AND sent_at IS NULL
+      LIMIT 1`),
+    otherActiveBatchForThread: sql(`
+      SELECT b.id, b.session_id, b.created_at
+      FROM artifact_comment_batches b
+      JOIN artifact_comment_batch_items i
+        ON i.artifact_id = b.artifact_id AND i.batch_id = b.id
+      WHERE b.artifact_id = ? AND i.thread_id = ?
+        AND b.id != ?
+        AND b.status IN ('running', 'queued')
+        AND i.outcome = 'queued'
+      ORDER BY b.created_at DESC, b.id DESC
+      LIMIT 1`),
+    runningBatchForThread: sql(`
+      SELECT b.id
+      FROM artifact_comment_batches b
+      JOIN artifact_comment_batch_items i
+        ON i.artifact_id = b.artifact_id AND i.batch_id = b.id
+      WHERE b.artifact_id = ? AND i.thread_id = ?
+        AND b.session_id = ?
+        AND b.status = 'running'
+        AND i.outcome IN ('queued', 'asked')
+      ORDER BY b.created_at DESC, b.id DESC
+      LIMIT 1`),
     setThreadBatchSent: sql(`
       UPDATE artifact_threads
       SET sent_at = ?, sent_to = ?, batch_id = ?, changed_at = NULL, changed_by = NULL
       WHERE artifact_id = ? AND id = ?`),
+    setThreadBatchWithDraft: sql(`
+      UPDATE artifact_threads
+      SET sent_at = NULL, sent_to = NULL, batch_id = ?, changed_at = NULL, changed_by = NULL
+      WHERE artifact_id = ? AND id = ? AND resolved_at IS NULL`),
+    setThreadActiveBatch: sql(`
+      UPDATE artifact_threads
+      SET sent_at = COALESCE(sent_at, ?), sent_to = COALESCE(sent_to, ?), batch_id = ?
+      WHERE artifact_id = ? AND id = ? AND resolved_at IS NULL`),
     setThreadChanged: sql(`
       UPDATE artifact_threads
       SET changed_at = ?, changed_by = ?, before_version = COALESCE(?, before_version), after_version = ?
@@ -157,11 +208,27 @@ export function prepareCommentBatches(db: DatabaseSync) {
       WHERE artifact_id = ? AND id = ? AND resolved_at IS NULL`),
     clearCommentSentForBatch: sql(`
       UPDATE artifact_comments
-      SET sent_at = NULL, sent_to = NULL
-      WHERE artifact_id = ? AND thread_id = ? AND session_id IS NULL AND sent_at >= ?`),
+      SET sent_at = NULL, sent_to = NULL, sent_batch_id = NULL
+      WHERE artifact_id = ? AND thread_id = ? AND session_id IS NULL
+        AND (sent_batch_id = ? OR (sent_batch_id IS NULL AND sent_at = ?))`),
     clearThreadChanged: sql(`
       UPDATE artifact_threads
-      SET changed_at = NULL, changed_by = NULL, batch_id = NULL
+      SET changed_at = NULL,
+          changed_by = NULL,
+          batch_id = CASE
+            WHEN EXISTS (
+              SELECT 1
+              FROM artifact_comment_batches b
+              JOIN artifact_comment_batch_items i
+                ON i.artifact_id = b.artifact_id AND i.batch_id = b.id
+              WHERE b.artifact_id = artifact_threads.artifact_id
+                AND b.id = artifact_threads.batch_id
+                AND i.thread_id = artifact_threads.id
+                AND b.status IN ('running', 'queued')
+                AND i.outcome = 'queued'
+            ) THEN batch_id
+            ELSE NULL
+          END
       WHERE artifact_id = ? AND id = ?`),
     editCommentBody: sql(`
       UPDATE artifact_comments
@@ -307,16 +374,24 @@ export function insertCommentBatch(
     if (scope !== undefined) {
       for (const ref of scope.comments) {
         if (ref.createdAt !== undefined) {
-          threadSql.markCommentSentAt(
+          batchSql.markBatchCommentSentAt.run(
             params.at,
             params.sessionId,
+            params.batchId,
             params.id,
             threadId,
             ref.n,
             ref.createdAt,
           )
         } else {
-          threadSql.markCommentSent(params.at, params.sessionId, params.id, threadId, ref.n)
+          batchSql.markBatchCommentSent.run(
+            params.at,
+            params.sessionId,
+            params.batchId,
+            params.id,
+            threadId,
+            ref.n,
+          )
         }
       }
       if (!threadSql.hasUnsentComment(params.id, threadId)) {
@@ -329,7 +404,13 @@ export function insertCommentBatch(
         )
       }
     } else {
-      threadSql.markCommentsSent(params.at, params.sessionId, params.id, threadId)
+      batchSql.markBatchCommentsSent.run(
+        params.at,
+        params.sessionId,
+        params.batchId,
+        params.id,
+        threadId,
+      )
       batchSql.setThreadBatchSent.run(
         params.at,
         params.sessionId,
@@ -379,9 +460,35 @@ export function settleBatchInDb(
         params.batchId,
         item.threadId,
       )
-      batchSql.returnThreadToDraft.run(params.id, item.threadId)
-      // Also restore unsent status on user messages sent as part of this batch so they stay editable and included in the next send.
-      batchSql.clearCommentSentForBatch.run(params.id, item.threadId, batch.createdAt)
+      // Restore unsent status ONLY on user messages owned by this batch so other queued/sent
+      // batches on the same thread keep their sent markers intact.
+      batchSql.clearCommentSentForBatch.run(
+        params.id,
+        item.threadId,
+        params.batchId,
+        batch.createdAt,
+      )
+      const otherActive = batchSql.otherActiveBatchForThread.get(
+        params.id,
+        item.threadId,
+        params.batchId,
+      )
+      if (otherActive) {
+        const hasUnsent = batchSql.hasUnsentComment.get(params.id, item.threadId) !== undefined
+        if (hasUnsent) {
+          batchSql.setThreadBatchWithDraft.run(String(otherActive.id), params.id, item.threadId)
+        } else {
+          batchSql.setThreadActiveBatch.run(
+            Number(otherActive.created_at),
+            String(otherActive.session_id),
+            String(otherActive.id),
+            params.id,
+            item.threadId,
+          )
+        }
+      } else {
+        batchSql.returnThreadToDraft.run(params.id, item.threadId)
+      }
       returnedThreadIds.push(item.threadId)
     } else if (item.outcome === 'changed' && afterVersion !== null) {
       batchSql.setThreadBatchVersions.run(
@@ -636,11 +743,13 @@ export function runCommentBatchCall(
         )
         const row = host.threadRow(id, threadId)
         if (row.resolved_at === null) {
+          const sessionId = String(p.sessionId)
+          const running = bSql.runningBatchForThread.get(id, threadId, sessionId)
           markThreadChangedInDb(bSql, {
             id,
             threadId,
-            sessionId: String(p.sessionId),
-            batchId: optionalText(row.batch_id),
+            sessionId,
+            batchId: running ? String(running.id) : optionalText(row.batch_id),
             head: artifact.head,
             at: Number(p.at),
           })

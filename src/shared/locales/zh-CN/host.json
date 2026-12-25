@@ -352,6 +352,11 @@
       "description": "{{reason}} 会话继续使用 {{current}}。",
       "notOffered": "智能体不提供这个选项。"
     },
+    "effortLowered": {
+      "title": "思考强度已从 {{from}} 降至 {{to}}",
+      "titleCleared": "思考强度 {{from}} 当前不可用",
+      "description": "该模型当前不再提供 {{from}} 档位。如果后续恢复提供，Kettu 会自动还原为 {{from}}。"
+    },
     "pendingModelSwitchFailed": {
       "title": "未能切换到预约的模型",
       "description": "{{detail}}。为避免按旧模型继续发送，排队消息已暂停。"
