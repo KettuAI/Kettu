@@ -1,6 +1,7 @@
 import { useTranslation } from 'react-i18next'
 import type { HostConnection } from '@shared/remote/hosts'
 import { Button } from '@renderer/components/ui/button'
+import { Spinner } from '@renderer/components/ui/spinner'
 import { isWeb } from '@renderer/lib/platform'
 import { signIn, useAccountStore } from '@renderer/stores/account'
 import { useSettingsStore } from '@renderer/stores/settings'
@@ -66,19 +67,21 @@ export function HostAwayAction({
           {t('hosts.away.wakeWsl')}
         </Button>
       )
-    case 'reconnect':
+    case 'reconnect': {
+      const retrying = connection.state === 'offline' && connection.retrying === true
       return (
         <Button
           {...props}
+          disabled={retrying}
           onClick={() =>
-            // Only asking for this host ends the user's own disconnect.
-            void (hostId && connection.state === 'offline' && connection.disconnected
-              ? window.kettu.hosts.reconnect(hostId)
-              : window.kettu.hosts.retry())
+            // Target this host when known so only it ends its own disconnect and gets a fresh try.
+            void (hostId ? window.kettu.hosts.reconnect(hostId) : window.kettu.hosts.retry())
           }
         >
-          {t('hosts.away.reconnect')}
+          {retrying && <Spinner data-icon="inline-start" className="size-3.5" />}
+          {t(retrying ? 'hosts.state.connecting' : 'hosts.away.reconnect')}
         </Button>
       )
+    }
   }
 }
