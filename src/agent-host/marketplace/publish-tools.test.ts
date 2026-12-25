@@ -65,6 +65,8 @@ function makeListing(overrides: Partial<MineListing> = {}): MineListing {
   }
 }
 
+const UNREAD: MarketFailure = { code: 'network', status: null, message: 'Offline' }
+
 function createHarness(options: {
   mine: MarketMine
   publishResult?: MarketResults['publish']
@@ -103,6 +105,8 @@ function createHarness(options: {
           since: '2026-12-21',
         } as MarketResults[K]
       }
+      // The current version's files, which a card compares with; one without them compares nothing.
+      if (call.kind === 'version') throw new MarketCallError(UNREAD)
       throw new Error(`Unexpected call ${call.kind}`)
     },
     ask: (_sessionId, ask) => {
@@ -605,6 +609,29 @@ describe('a first publish’s listing text', () => {
     expect(manifest).toMatchObject({ version: '1.0.1', name: 'Sample skill' })
     expect(manifest?.description).not.toBe('New line.')
     expect(manifest?.about).toBe(LONG)
+  })
+
+  it('tells which feedback a new version settles, never a first publish', async () => {
+    const dir = await skill()
+    const existing = makeListing({ slug: 'sample-skill' })
+    const listed = { mine: { ...MINE, listings: [existing] }, publishResult: existing }
+
+    const page = createHarness(listed)
+    await page.tools.publishFolder(dir, { ...answer, version: '1.1.0', fixes: ['fb1', 'fb2'] })
+    expect(published(page.calls)).toMatchObject({ version: '1.1.0', fixes: ['fb1', 'fb2'] })
+
+    // What the agent named is on the card; what the user ticked there is what is sent.
+    const card = createHarness({
+      ...listed,
+      answer: { decision: 'confirm', visibility: null, notes: null, fixes: ['fb2'] },
+    })
+    await card.tools.call(CALLER, MARKET_PUBLISH, { path: dir, fixes: ['fb1', 'fb2'] })
+    expect(card.asks[0]).toMatchObject({ fixes: ['fb1', 'fb2'] })
+    expect(published(card.calls)?.fixes).toEqual(['fb2'])
+
+    const first = createHarness({ mine: MINE, publishResult: existing })
+    await first.tools.publishFolder(dir, { ...answer, fixes: ['fb1'] })
+    expect(published(first.calls)).not.toHaveProperty('fixes')
   })
 })
 

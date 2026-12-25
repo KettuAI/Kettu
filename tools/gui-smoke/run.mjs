@@ -260,16 +260,23 @@ async function walkMarketplace() {
   const tabs = await page
     .locator('[data-market-tab]')
     .evaluateAll((nodes) => nodes.map((node) => node.getAttribute('data-market-tab') ?? ''))
+  const cards = page.locator('[data-kettu-slot="marketplace-card"]')
   for (const id of tabs) {
     await step(`marketplace: ${id}`, () => page.locator(`[data-market-tab="${id}"]`).click())
-  }
-  await step('marketplace: installed', () => page.locator('[data-market-tab="installed"]').click())
-  const kinds = await page.locator('[role="tab"][data-installed-tab]').count()
-  for (let index = 0; index < kinds; index += 1) {
-    await step(`marketplace: installed tab ${index + 1}`, () =>
-      page.locator('[role="tab"][data-installed-tab]').nth(index).click(),
+    if (id === 'all' || id === 'installed' || id === 'published') continue
+    // The catalog needs the network, so a kind may show nothing to open.
+    if ((await cards.count()) === 0) continue
+    await step(`marketplace: ${id}, first item`, () =>
+      cards.first().click({ position: { x: 24, y: 24 } }),
     )
   }
+  await step('marketplace: installed', () => page.locator('[data-market-tab="installed"]').click())
+  const filters = page.locator('.mkt-filters .mkt-chips > button')
+  for (let index = 0; index < (await filters.count()); index += 1) {
+    await step(`marketplace: installed filter ${index + 1}`, () => filters.nth(index).click())
+  }
+  await step('marketplace: add', () => page.locator('.mkt-add').click())
+  await step('marketplace: add closed', () => page.keyboard.press('Escape'))
 }
 
 /** A Bot's skills and MCP page and its add dialog, which only a Bot has. */

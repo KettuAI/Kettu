@@ -1194,3 +1194,13 @@ function finish(
   }
   return check
 }
+
+/** The most of a `SKILL.md` the publish page is given to show. */
+const SKILL_FILE_CHARS = 60_000
+
+/** A skill's own file as it reads, which the publish page shows as others will see it. */
+export function skillFileOf({ kind, files }: FolderCheck): { skillFile?: string } {
+  const file = kind === 'skill' ? files.find((each) => each.path === SKILL_FILE) : undefined
+  const text = file?.text ? file.data.toString('utf8').trim() : ''
+  return text && text.length <= SKILL_FILE_CHARS ? { skillFile: text } : {}
+}

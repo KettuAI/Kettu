@@ -1,6 +1,6 @@
-// Unified Theme Home page for built-in Kettu, Marketplace, file-installed, and plugin themes:
-// compact live preview, declarative theme options, minimal personal overrides (background, reading
-// font, code colors, conditional theme icons), Agent customization, export, and collapsible CSS.
+// The page where a theme that is here is customized, whatever brought it, Kettu's own included: a live
+// preview, the options the theme declares, the user's own background, reading font and code colors,
+// its export and a style sheet of their own.
 
 import { useInstalledText } from './use-item-text'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
@@ -8,18 +8,18 @@ import {
   Alert02Icon,
   ArrowReloadHorizontalIcon,
   ArrowRight01Icon,
+  ArrowUp02Icon,
   Copy01Icon,
   CursorCircleSelection01Icon,
   Delete02Icon,
+  File02Icon,
   FileExportIcon,
+  Flag01Icon,
   FolderOpenIcon,
   InformationCircleIcon,
   LockIcon,
-  MoreHorizontalIcon,
-  PaintBoardIcon,
-  PuzzleIcon,
-  SparklesIcon,
   Tick02Icon,
+  Undo02Icon,
   Upload01Icon,
 } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
@@ -69,19 +69,8 @@ import {
   type ThemeOptionSwatch,
   type ThemeOptionValue,
 } from '@shared/themes'
-import { Dropdown, Icon, type MenuItem } from '@renderer/components/affect/app-shell'
-import { Button } from '@renderer/components/affect/button'
+import { Icon } from '@renderer/components/affect/app-shell'
 import { SegmentedControl } from '@renderer/components/affect/segmented-control'
-import {
-  AlertDialog,
-  AlertDialogAction,
-  AlertDialogCancel,
-  AlertDialogContent,
-  AlertDialogDescription,
-  AlertDialogFooter,
-  AlertDialogHeader,
-  AlertDialogTitle,
-} from '@renderer/components/ui/alert-dialog'
 import { Textarea } from '@renderer/components/ui/textarea'
 import { toast } from '@renderer/components/ui/toast'
 import { isCodeTheme } from '@renderer/features/session/markdown/code-themes'
@@ -91,7 +80,6 @@ import {
   themeColors,
   themeContrast,
 } from '@renderer/features/settings/theme-colors'
-import { ThemePreview } from '@renderer/features/settings/theme-preview'
 import { useReason } from '@renderer/features/settings/theme-reason'
 import {
   useCloudOffHere,
@@ -112,21 +100,36 @@ import {
   useThemesStore,
 } from '@renderer/stores/themes'
 import { openMarketplace, type MarketplaceTab } from '@renderer/stores/view'
-import { formatPublisherLabel } from './discover-model'
-import { backLabelForTab } from './item-page-model'
 import { checkCommunityListingUpdate } from './detail-update-check'
+import { ItemBones, ItemFrame, ItemGone, ItemNotice, type ItemBack } from './item-frame'
+import { listingLinks } from './item-page-facts'
+import { ItemReport } from './item-report'
+import { LeaveDialog } from './leave-dialog'
+import { listingAbout, useShareAction } from './use-listed-item'
+import { ItemButton, ItemPage, MoreMenu, type ItemAction } from './market-item'
+import {
+  installsFact,
+  licenseFact,
+  linkFact,
+  sourceFact,
+  updatedFact,
+  versionFact,
+} from './market-facts'
+import { KETTU_HANDLE, KETTU_MAKER, listingMaker, type Maker } from './makers'
+import { SwatchTile } from './market-tiles'
+import { MarketButton, MarketStatus, Shelf, Tray, type MarketFact } from './market-ui'
 import { itemKey, updateFor } from './model'
-import { ListingFrame, Missing } from './parts'
 import { checkPluginUpdate } from './plugin-actions'
 import { openPluginPage } from './plugin-landing'
 import { openPublishSource, type PublishSource } from './publish-flow'
 import { askAgent } from './published-model'
 import { SaveThemeDialog } from './save-theme-dialog'
-import { SourceCopyLink } from './share-link'
+import { useSourceListing } from './share-hooks'
 import { setInspecting } from '@renderer/features/theme-components/sync'
 import { ThemeComponentsSection } from './theme-components'
-import { uninstallMarketplaceTheme } from './theme-hooks'
+import { themeUsedToast, uninstallMarketplaceTheme } from './theme-hooks'
 import { ThemeTweakPreview } from './theme-tweak-preview'
+import { useBackLabel } from './use-item-back'
 
 function cloneTweak(tweak: ThemeTweak): ThemeTweak {
   return JSON.parse(JSON.stringify(tweak)) as ThemeTweak
@@ -196,7 +199,6 @@ export function ThemeHome({
     }
   }, [id])
 
-  const texts = useInstalledText()
   const isBuiltIn = id === BUILTIN_THEME_ID
   const baseInstalled: InstalledTheme | null = useMemo(
     () => (isBuiltIn ? null : (themesState.installed.find((item) => item.id === id) ?? null)),
@@ -204,29 +206,30 @@ export function ThemeHome({
   )
   const loadedOnce =
     (themesLoaded && (isBuiltIn || baseInstalled !== null)) || checkedMissingId === id
-  const backLabel = backLabelForTab(tab, t)
-  const themeName = isBuiltIn ? 'Kettu' : baseInstalled ? texts.theme(baseInstalled).name : null
+  const way: ItemBack = { label: useBackLabel(tab), onBack: back }
 
   if (!isBuiltIn && !baseInstalled) {
     return (
-      <ListingFrame back={back} label={backLabel}>
-        {loadedOnce ? <Missing back={back} /> : null}
-      </ListingFrame>
+      <ItemFrame back={way}>
+        {loadedOnce ? (
+          <ItemGone title={t('market.item.goneTitle')} line={t('market.item.goneLine')} />
+        ) : (
+          <ItemBones />
+        )}
+      </ItemFrame>
     )
   }
 
   return (
-    <ListingFrame back={back} label={backLabel} crumb={themeName} rise>
-      <ThemeHomeInner
-        key={id}
-        id={id}
-        isBuiltIn={isBuiltIn}
-        baseInstalled={baseInstalled}
-        revision={revision}
-        appDark={appDark}
-        back={back}
-      />
-    </ListingFrame>
+    <ThemeHomeInner
+      key={id}
+      id={id}
+      isBuiltIn={isBuiltIn}
+      baseInstalled={baseInstalled}
+      revision={revision}
+      appDark={appDark}
+      back={way}
+    />
   )
 }
 
@@ -250,7 +253,7 @@ function ThemeHomeInner({
   baseInstalled: InstalledTheme | null
   revision: number
   appDark: boolean
-  back: () => void
+  back: ItemBack
 }) {
   const { t, i18n } = useTranslation(['marketplace', 'settings', 'common', 'files', 'components'])
   const locale = i18n.language
@@ -567,8 +570,10 @@ function ThemeHomeInner({
   )
 
   const applyTheme = async () => {
+    const { colorTheme, themeComponents } = useSettingsStore.getState().settings.appearance
     try {
       await chooseTheme(id)
+      themeUsedToast(themeName, id, { colorTheme, themeComponents })
     } catch (error) {
       toast(errorMessage(error), undefined, { tone: 'warning' })
     }
@@ -856,33 +861,38 @@ function ThemeHomeInner({
     ? () => openPluginPage(baseInstalled.plugin!.id)
     : undefined
 
-  const sourceLine = useMemo(() => {
-    if (isBuiltIn) {
-      return `${t('settings:appearance.theme.builtIn')} · ${t('marketplace:themes.modesBoth')}`
-    }
-    if (baseInstalled?.plugin) {
-      return t('settings:appearance.theme.plugin', { plugin: baseInstalled.plugin.title })
-    }
-    if (baseInstalled?.marketplace) {
-      const base = baseInstalled.marketplace.handle
-        ? t('marketplace:themes.fromMarketplaceBy', {
-            publisher: formatPublisherLabel(
-              baseInstalled.marketplace.handle,
-              baseInstalled.marketplace.official === true,
-            ),
-          })
-        : t('marketplace:themes.fromMarketplace')
-      return `${base} · v${baseInstalled.marketplace.version}`
-    }
-    if (baseInstalled?.github) {
-      return baseTheme?.version
-        ? `GitHub · ${baseInstalled.github.repo} · v${baseTheme.version}`
-        : `GitHub · ${baseInstalled.github.repo}`
-    }
-    return baseTheme?.version
-      ? `${t('settings:appearance.theme.file')} · v${baseTheme.version}`
-      : t('settings:appearance.theme.file')
-  }, [baseInstalled, baseTheme, isBuiltIn, t])
+  const listingId = baseInstalled?.marketplace?.listingId ?? null
+  const listing = useSourceListing(listingId)
+  const version = baseInstalled?.marketplace?.version ?? baseTheme?.version ?? null
+  const maker: Maker | null = isBuiltIn
+    ? KETTU_MAKER
+    : baseInstalled?.marketplace?.handle
+      ? listingMaker({
+          handle: baseInstalled.marketplace.handle,
+          official:
+            baseInstalled.marketplace.official === true ||
+            baseInstalled.marketplace.handle === KETTU_HANDLE,
+        })
+      : baseTheme?.author
+        ? { name: baseTheme.author, page: null, shape: 'person' }
+        : null
+  const source: MarketFact | null = isBuiltIn
+    ? { label: t('market.facts.source'), value: t('settings:appearance.theme.builtIn') }
+    : baseInstalled?.plugin
+      ? {
+          label: t('market.facts.partOf'),
+          value: baseInstalled.plugin.title,
+          onClick: openPlugin,
+        }
+      : baseInstalled?.marketplace
+        ? (listing && linkFact(t, listingLinks(listing))) || {
+            label: t('market.facts.source'),
+            value: t('themes.fromMarketplace'),
+            onClick: openListing,
+          }
+        : baseInstalled?.github
+          ? sourceFact(t, `https://github.com/${baseInstalled.github.repo}`)!
+          : { label: t('market.facts.source'), value: t('settings:appearance.theme.file') }
 
   const isLocalTheme = !isBuiltIn && !baseInstalled?.plugin && !baseInstalled?.marketplace
 
@@ -910,10 +920,6 @@ function ThemeHomeInner({
       setResolvingPublish(false)
     }
   }
-
-  const descriptionLine = isBuiltIn
-    ? t('marketplace:themes.builtInDescription')
-    : ownText?.description
 
   const handleCheckUpdates = async () => {
     if (checkingUpdates) return
@@ -953,70 +959,74 @@ function ThemeHomeInner({
     toast(t('marketplace:updates.notFromMarketplace'))
   }
 
-  const overflowItems: MenuItem[] = []
-  if (!isBuiltIn) {
-    overflowItems.push({
-      label: checkingUpdates ? t('marketplace:updates.checking') : t('marketplace:updates.check'),
+  const removable = !isBuiltIn && !baseInstalled?.plugin
+  const share = useShareAction(listing?.shareUrl)
+  const [reporting, setReporting] = useState(false)
+  const actions: (ItemAction | null | false)[] = [
+    share.action,
+    !isBuiltIn && {
+      label: t(checkingUpdates ? 'updates.checking' : 'updates.check'),
       icon: ArrowReloadHorizontalIcon,
       disabled: checkingUpdates,
       onSelect: () => void handleCheckUpdates(),
-    })
-  }
-  if (openListing) {
-    overflowItems.push({
-      label: t('marketplace:themes.viewListing'),
-      icon: PaintBoardIcon,
-      onSelect: openListing,
-    })
-  }
-  if (openPlugin) {
-    overflowItems.push({
-      label: t('marketplace:themes.openPlugin'),
-      icon: PuzzleIcon,
-      onSelect: openPlugin,
-    })
-  }
-  overflowItems.push({
-    label: t('components:inspect.start'),
-    icon: CursorCircleSelection01Icon,
-    onSelect: () => setInspecting(true),
-  })
-  overflowItems.push({
-    label: t('marketplace:themes.home.export.savePackage'),
-    icon: FileExportIcon,
-    onSelect: () => setSaveDialogOpen(true),
-  })
-  if (!isBuiltIn && !baseInstalled?.plugin) {
-    overflowItems.push({
+    },
+    {
+      label: t('components:inspect.start'),
+      icon: CursorCircleSelection01Icon,
+      onSelect: () => setInspecting(true),
+    },
+    {
+      label: t('themes.home.export.savePackage'),
+      icon: FileExportIcon,
+      onSelect: () => setSaveDialogOpen(true),
+    },
+    removable && {
       label: isWeb
         ? t('files:preview.copyPath')
         : t('settings:agents.showIn', { name: fileManagerName() }),
       icon: isWeb ? Copy01Icon : FolderOpenIcon,
       onSelect: revealInFiles,
-    })
-    const marketplaceListingId = baseInstalled?.marketplace?.listingId
-    overflowItems.push({
-      label: marketplaceListingId
-        ? t('settings:appearance.theme.removeImmediate')
-        : t('settings:appearance.theme.remove'),
+    },
+    !cloudOff && {
+      label: t(
+        isLocalTheme && !isTweaked ? 'themes.home.publishToMarket' : 'themes.home.exportAndPublish',
+      ),
+      icon: Upload01Icon,
+      disabled: resolvingPublish,
+      onSelect: () => void handleHeaderPublish(),
+    },
+    listing !== null &&
+      !listing.mine && {
+        label: t('market.do.report'),
+        icon: Flag01Icon,
+        onSelect: () => setReporting(true),
+      },
+    isTweaked && {
+      label: t('market.theme.reset'),
+      icon: Undo02Icon,
+      disabled: clearing || safeModeActive,
+      onSelect: () => void handleResetAll(),
+    },
+    removable && {
+      label: t(listingId ? 'market.do.uninstall' : 'settings:appearance.theme.remove'),
       icon: Delete02Icon,
       danger: true,
       divider: true,
       onSelect: () => {
-        if (marketplaceListingId) {
+        if (listingId) {
           void uninstallMarketplaceTheme({
             id,
             name: themeName,
-            listingId: marketplaceListingId,
+            listingId,
             formatReason: reason,
-            onRemoved: back,
+            onRemoved: back.onBack,
           })
           return
         }
         setRemoveOpen(true)
       },
-    })
-  }
+    },
+  ]
 
   const modeSwitcher = pinnedMode ? (
     <span
@@ -1045,175 +1055,212 @@ function ThemeHomeInner({
 
   const declaredOptions = baseTheme?.options ?? []
 
+  const looks = {
+    light: effectiveTheme ? themeVariant(effectiveTheme, 'light')?.colors : undefined,
+    dark: effectiveTheme ? themeVariant(effectiveTheme, 'dark')?.colors : undefined,
+  }
+  const talk = {
+    name: themeName,
+    kind: 'theme' as const,
+    tile: <SwatchTile light={looks.light} dark={looks.dark} />,
+    installed: true,
+    version,
+  }
+  // One thing at a time, the most pressing first.
+  const notice = safeModeActive ? (
+    <ItemNotice icon={InformationCircleIcon} warn title={t('themes.tweaks.safeModePaused')} />
+  ) : updateVer ? (
+    <ItemNotice icon={ArrowUp02Icon} title={t('market.is.updateReady', { version: updateVer })}>
+      <MarketButton deed="new" busy={updating} onClick={updateMarketplaceTheme}>
+        {t(updating ? 'market.is.updating' : 'market.do.update')}
+      </MarketButton>
+    </ItemNotice>
+  ) : legacyCount > 0 ? (
+    <ItemNotice
+      icon={InformationCircleIcon}
+      title={t('themes.home.legacyNotice', { count: legacyCount })}
+    >
+      <MarketButton onClick={handleClearLegacy}>{t('themes.home.clearLegacy')}</MarketButton>
+    </ItemNotice>
+  ) : null
+
   return (
-    <div className="mx-theme-home">
-      <header className="mx-theme-home__hero">
-        <div className="mx-theme-home__hero-left">
-          <ThemePreview
-            light={effectiveTheme ? themeVariant(effectiveTheme, 'light')?.colors : undefined}
-            dark={effectiveTheme ? themeVariant(effectiveTheme, 'dark')?.colors : undefined}
-            mode={editMode}
-            className="mx-theme-home__swatch"
+    <>
+      <ItemPage
+        item={itemKey({ kind: 'theme', id })}
+        back={back}
+        tile={<SwatchTile light={looks.light} dark={looks.dark} size="big" />}
+        name={themeName}
+        kindLabel={t('market.one.theme')}
+        line={isBuiltIn ? t('themes.builtInDescription') : ownText?.description}
+        about={
+          listing
+            ? listingAbout(listing, talk)
+            : { listing: null, maker, mine: isLocalTheme, repository: null, ...talk }
+        }
+        action={
+          !isActive && (
+            <ItemButton deed="own" onClick={() => void applyTheme()}>
+              {t('market.do.use')}
+            </ItemButton>
+          )
+        }
+        menu={<MoreMenu name={themeName} actions={actions} />}
+        state={
+          <MarketStatus tone={isActive ? 'ok' : 'off'}>
+            {saving
+              ? t('themes.tweaks.saving')
+              : isActive
+                ? t(isTweaked ? 'market.is.tweaked' : 'market.is.inUse')
+                : t(isTweaked ? 'market.is.adjusted' : 'market.is.installed')}
+          </MarketStatus>
+        }
+        facts={[
+          installsFact(t, listing?.visibility === 'private' ? null : listing?.installs),
+          {
+            label: t('market.facts.modes'),
+            value: pinnedMode ? t(`themes.modeOnly.${pinnedMode}`) : t('market.facts.bothModes'),
+          },
+          versionFact(t, version),
+          updatedFact(t, listing?.updatedAt),
+          licenseFact(t, baseTheme?.license ?? listing?.license),
+          source,
+        ]}
+        notice={notice}
+      >
+        {saveError && (
+          <div className="mx-tweak-error" role="alert">
+            <span>{saveError}</span>
+            <button
+              type="button"
+              className="mx-tweak-error__close"
+              onClick={() => setSaveError(null)}
+            >
+              {t('common:actions.dismiss')}
+            </button>
+          </div>
+        )}
+
+        {!isPack && (
+          <ThemeTweakPreview
+            themeId={id}
+            effectiveTheme={effectiveTheme}
+            editMode={editMode}
+            revision={revision}
+            contrastIssues={modeContrastIssues}
+            otherMode={otherMode}
+            otherModeIssueCount={otherModeContrastCount}
+            darkenFixes={darkenFixes}
+            onDarkenOverlay={() => applyDarkenOverlay()}
+            headerExtra={modeSwitcher}
+            quietOk
+            className="mx-theme-home__preview"
           />
-          <div className="mx-theme-home__hero-text">
-            <h1 className="mx-theme-home__title">
-              <span>{themeName}</span>
-              {isTweaked && (
-                <span className="mx-tweak-badge">{t('marketplace:themes.configuredBadge')}</span>
-              )}
-              {saving && (
-                <span className="mx-tweak-saving">{t('marketplace:themes.tweaks.saving')}</span>
-              )}
-            </h1>
-            <p className="mx-theme-home__sub">
-              <span>{sourceLine}</span>
-              {descriptionLine ? ` · ${descriptionLine}` : ''}
-            </p>
-          </div>
-        </div>
+        )}
 
-        <div className="mx-theme-home__hero-acts">
-          {updateVer && (
-            <Button
-              size="lg"
-              variant="primary"
-              className="mx-hero-cta"
-              loading={updating}
-              onClick={updateMarketplaceTheme}
-            >
-              {t('marketplace:themes.update')}
-            </Button>
-          )}
-          {isActive ? (
-            <span className="mx-done mx-done--hero">
-              <Icon icon={Tick02Icon} size={14} />
-              {t('marketplace:themes.inUse')}
-            </span>
-          ) : (
-            <Button
-              size={updateVer ? 'md' : 'lg'}
-              variant={updateVer ? 'secondary' : 'primary'}
-              className={updateVer ? undefined : 'mx-hero-cta'}
-              onClick={() => void applyTheme()}
-            >
-              {t('marketplace:themes.home.useTheme')}
-            </Button>
-          )}
-          {isTweaked && (
-            <Button
-              size="sm"
-              variant="ghost"
-              disabled={clearing || safeModeActive}
-              loading={clearing}
-              onClick={() => void handleResetAll()}
-            >
-              {t('marketplace:themes.home.resetDefaults')}
-            </Button>
-          )}
-          {!cloudOff && (
-            <Button
-              size="sm"
-              variant="secondary"
-              loading={resolvingPublish}
-              icon={<Icon icon={Upload01Icon} size={14} />}
-              onClick={() => void handleHeaderPublish()}
-            >
-              {isLocalTheme && !isTweaked
-                ? t('marketplace:themes.home.publishToMarket')
-                : t('marketplace:themes.home.exportAndPublish')}
-            </Button>
-          )}
-          <SourceCopyLink listingId={baseInstalled?.marketplace?.listingId ?? null} size="sm" />
-          {overflowItems.length > 0 && (
-            <Dropdown
-              align="end"
-              items={overflowItems}
-              trigger={({ open, toggle }) => (
-                <Button
-                  size="sm"
-                  variant="ghost"
-                  icon={<Icon icon={MoreHorizontalIcon} size={15} />}
-                  aria-label={t('settings:appearance.theme.more', { name: themeName })}
-                  aria-haspopup="menu"
-                  aria-expanded={open}
-                  onClick={toggle}
-                />
-              )}
-            />
-          )}
-        </div>
-      </header>
+        {declaredOptions.length > 0 && (
+          <Shelf title={t('marketplace:themes.home.optionsTitle')} note={declaredOptions.length}>
+            <Tray className="mkt-tweaks">
+              {declaredOptions.map((option) => {
+                const value = resolvedOptionValues[option.id] ?? option.default
+                const label = resolveThemeLocalizedText(option.label, locale)
+                const description = resolveThemeLocalizedText(option.description, locale)
 
-      {safeModeActive && (
-        <div className="mx-note" role="status">
-          <Icon icon={InformationCircleIcon} size={15} />
-          <span className="mx-note__text">{t('marketplace:themes.tweaks.safeModePaused')}</span>
-        </div>
-      )}
+                if (option.type === 'toggle') {
+                  const checked = value === true
+                  return (
+                    <div key={option.id} className="mx-theme-set-row">
+                      <div className="mx-theme-set-row__text">
+                        <b>{label}</b>
+                        {description && <small>{description}</small>}
+                      </div>
+                      <div className="mx-theme-set-row__ctrl">
+                        <SettingSwitch
+                          label={label}
+                          checked={checked}
+                          disabled={safeModeActive}
+                          onChange={(nextChecked) => setOptionValue(option, nextChecked, true)}
+                        />
+                      </div>
+                    </div>
+                  )
+                }
 
-      {legacyCount > 0 && (
-        <div className="mx-theme-home__banner" role="status">
-          <span className="mx-theme-home__banner-text">
-            <Icon icon={InformationCircleIcon} size={15} />
-            <span>{t('marketplace:themes.home.legacyNotice', { count: legacyCount })}</span>
-          </span>
-          <Button
-            size="sm"
-            variant="secondary"
-            disabled={safeModeActive}
-            onClick={handleClearLegacy}
-          >
-            {t('marketplace:themes.home.clearLegacy')}
-          </Button>
-        </div>
-      )}
+                if (option.type === 'range') {
+                  const numValue = typeof value === 'number' ? value : option.default
+                  const step = rangeStep(option.min, option.max, option.step)
+                  return (
+                    <div key={option.id} className="mx-theme-set-row">
+                      <div className="mx-theme-set-row__text">
+                        <b>{label}</b>
+                        {description && <small>{description}</small>}
+                      </div>
+                      <div className="mx-theme-set-row__ctrl mx-theme-range-wrap">
+                        <input
+                          type="range"
+                          aria-label={label}
+                          className="mx-theme-range"
+                          min={option.min}
+                          max={option.max}
+                          step={step}
+                          value={numValue}
+                          disabled={safeModeActive}
+                          onChange={(event) =>
+                            setOptionValue(option, Number(event.target.value), false)
+                          }
+                        />
+                        <span className="mx-theme-range-val">
+                          {formatRangeValue(numValue, option.max, option.unit)}
+                        </span>
+                      </div>
+                    </div>
+                  )
+                }
 
-      {saveError && (
-        <div className="mx-tweak-error" role="alert">
-          <span>{saveError}</span>
-          <button
-            type="button"
-            className="mx-tweak-error__close"
-            onClick={() => setSaveError(null)}
-          >
-            {t('common:actions.dismiss')}
-          </button>
-        </div>
-      )}
+                // choice
+                const currentChoice = typeof value === 'string' ? value : option.default
+                const usePills =
+                  option.choices.some((c) => c.swatch !== undefined) || option.choices.length <= 4
+                if (usePills) {
+                  return (
+                    <div key={option.id} className="mx-theme-set-row mx-theme-set-row--col">
+                      <div className="mx-theme-set-row__text">
+                        <b>{label}</b>
+                        {description && <small>{description}</small>}
+                      </div>
+                      <div className="mx-theme-choice-pills" role="radiogroup" aria-label={label}>
+                        {option.choices.map((choice) => {
+                          const cLabel = resolveThemeLocalizedText(choice.label, locale)
+                          const selected = currentChoice === choice.value
+                          return (
+                            <button
+                              key={choice.value}
+                              type="button"
+                              role="radio"
+                              aria-checked={selected}
+                              disabled={safeModeActive}
+                              className="mx-theme-choice-pill"
+                              data-active={selected || undefined}
+                              onClick={() => setOptionValue(option, choice.value, true)}
+                            >
+                              {choice.swatch && (
+                                <span
+                                  className="mx-theme-swatch-dot"
+                                  style={{
+                                    backgroundColor: resolveSwatchColor(choice.swatch, editMode),
+                                  }}
+                                  aria-hidden
+                                />
+                              )}
+                              <span>{cLabel}</span>
+                            </button>
+                          )
+                        })}
+                      </div>
+                    </div>
+                  )
+                }
 
-      {!isPack && (
-        <ThemeTweakPreview
-          themeId={id}
-          effectiveTheme={effectiveTheme}
-          editMode={editMode}
-          revision={revision}
-          contrastIssues={modeContrastIssues}
-          otherMode={otherMode}
-          otherModeIssueCount={otherModeContrastCount}
-          darkenFixes={darkenFixes}
-          onDarkenOverlay={() => applyDarkenOverlay()}
-          headerExtra={modeSwitcher}
-          quietOk
-          className="mx-theme-home__preview"
-        />
-      )}
-
-      {declaredOptions.length > 0 && (
-        <section className="mx-group">
-          <div className="mx-themes-head">
-            <h3>
-              {t('marketplace:themes.home.optionsTitle')}
-              <small>{declaredOptions.length}</small>
-            </h3>
-          </div>
-          <div className="mx-list">
-            {declaredOptions.map((option) => {
-              const value = resolvedOptionValues[option.id] ?? option.default
-              const label = resolveThemeLocalizedText(option.label, locale)
-              const description = resolveThemeLocalizedText(option.description, locale)
-
-              if (option.type === 'toggle') {
-                const checked = value === true
                 return (
                   <div key={option.id} className="mx-theme-set-row">
                     <div className="mx-theme-set-row__text">
@@ -1221,627 +1268,534 @@ function ThemeHomeInner({
                       {description && <small>{description}</small>}
                     </div>
                     <div className="mx-theme-set-row__ctrl">
-                      <SettingSwitch
-                        label={label}
-                        checked={checked}
-                        disabled={safeModeActive}
-                        onChange={(nextChecked) => setOptionValue(option, nextChecked, true)}
-                      />
-                    </div>
-                  </div>
-                )
-              }
-
-              if (option.type === 'range') {
-                const numValue = typeof value === 'number' ? value : option.default
-                const step = rangeStep(option.min, option.max, option.step)
-                return (
-                  <div key={option.id} className="mx-theme-set-row">
-                    <div className="mx-theme-set-row__text">
-                      <b>{label}</b>
-                      {description && <small>{description}</small>}
-                    </div>
-                    <div className="mx-theme-set-row__ctrl mx-theme-range-wrap">
-                      <input
-                        type="range"
-                        aria-label={label}
-                        className="mx-theme-range"
-                        min={option.min}
-                        max={option.max}
-                        step={step}
-                        value={numValue}
-                        disabled={safeModeActive}
-                        onChange={(event) =>
-                          setOptionValue(option, Number(event.target.value), false)
-                        }
-                      />
-                      <span className="mx-theme-range-val">
-                        {formatRangeValue(numValue, option.max, option.unit)}
-                      </span>
-                    </div>
-                  </div>
-                )
-              }
-
-              // choice
-              const currentChoice = typeof value === 'string' ? value : option.default
-              const usePills =
-                option.choices.some((c) => c.swatch !== undefined) || option.choices.length <= 4
-              if (usePills) {
-                return (
-                  <div key={option.id} className="mx-theme-set-row mx-theme-set-row--col">
-                    <div className="mx-theme-set-row__text">
-                      <b>{label}</b>
-                      {description && <small>{description}</small>}
-                    </div>
-                    <div className="mx-theme-choice-pills" role="radiogroup" aria-label={label}>
-                      {option.choices.map((choice) => {
-                        const cLabel = resolveThemeLocalizedText(choice.label, locale)
-                        const selected = currentChoice === choice.value
-                        return (
-                          <button
-                            key={choice.value}
-                            type="button"
-                            role="radio"
-                            aria-checked={selected}
-                            disabled={safeModeActive}
-                            className="mx-theme-choice-pill"
-                            data-active={selected || undefined}
-                            onClick={() => setOptionValue(option, choice.value, true)}
-                          >
-                            {choice.swatch && (
-                              <span
-                                className="mx-theme-swatch-dot"
-                                style={{
-                                  backgroundColor: resolveSwatchColor(choice.swatch, editMode),
-                                }}
-                                aria-hidden
-                              />
-                            )}
-                            <span>{cLabel}</span>
-                          </button>
-                        )
-                      })}
-                    </div>
-                  </div>
-                )
-              }
-
-              return (
-                <div key={option.id} className="mx-theme-set-row">
-                  <div className="mx-theme-set-row__text">
-                    <b>{label}</b>
-                    {description && <small>{description}</small>}
-                  </div>
-                  <div className="mx-theme-set-row__ctrl">
-                    <SettingSelect
-                      label={label}
-                      value={currentChoice}
-                      options={option.choices.map((choice) => ({
-                        value: choice.value,
-                        label: resolveThemeLocalizedText(choice.label, locale),
-                      }))}
-                      onChange={(nextVal) => setOptionValue(option, nextVal, true)}
-                    />
-                  </div>
-                </div>
-              )
-            })}
-          </div>
-        </section>
-      )}
-
-      {baseInstalled && <ThemeComponentsSection item={baseInstalled} />}
-
-      <section className="mx-group" hidden={isPack}>
-        <div className="mx-themes-head">
-          <h3>{t('marketplace:themes.home.overridesTitle')}</h3>
-        </div>
-        <div className="mx-list">
-          {/* 1. Background image */}
-          <div
-            className={
-              userHasBgOverride ? 'mx-theme-set-row mx-theme-set-row--col' : 'mx-theme-set-row'
-            }
-          >
-            <div className="mx-theme-set-row__head">
-              <div className="mx-theme-set-row__text">
-                <b>{t('marketplace:themes.home.background.title')}</b>
-                <small>
-                  {userHasBgOverride
-                    ? t('marketplace:themes.home.background.activeDesc')
-                    : t('marketplace:themes.home.background.emptyDesc')}
-                </small>
-              </div>
-              <div className="mx-theme-set-row__ctrl">
-                {userHasBgOverride && activeRegionBg?.src && (
-                  <span className="mx-theme-bg-name">{assetShortName(activeRegionBg.src)}</span>
-                )}
-                <Button
-                  size="sm"
-                  variant="secondary"
-                  disabled={safeModeActive}
-                  icon={<Icon icon={Upload01Icon} size={14} />}
-                  onClick={() =>
-                    void pickAsset('background').then((asset) => {
-                      if (!asset) return
-                      updateRegionBg(
-                        {
-                          src: asset,
-                          fit: activeRegionBg?.fit ?? 'cover',
-                          position: activeRegionBg?.position ?? 'center',
-                          overlay:
-                            activeRegionBg?.overlay ??
-                            effectiveModeColors['bg-app'] ??
-                            BUILTIN_COLORS[editMode]['bg-app'],
-                          overlayOpacity: activeRegionBg?.overlayOpacity ?? 0.72,
-                        },
-                        true,
-                      )
-                    })
-                  }
-                >
-                  {userHasBgOverride
-                    ? t('marketplace:themes.home.background.replace')
-                    : t('marketplace:themes.home.background.choose')}
-                </Button>
-                {userHasBgOverride && (
-                  <Button
-                    size="sm"
-                    variant="ghost"
-                    disabled={safeModeActive}
-                    onClick={removeUserBg}
-                  >
-                    {t('marketplace:themes.tweaks.remove')}
-                  </Button>
-                )}
-              </div>
-            </div>
-
-            {userHasBgOverride && (
-              <div className="mx-theme-bg-sub">
-                <div className="mx-theme-bg-sub__item">
-                  <span>{t('marketplace:themes.home.background.region')}</span>
-                  <SettingSelect
-                    label={t('marketplace:themes.home.background.region')}
-                    value={bgRegion}
-                    options={THEME_BACKGROUND_REGIONS.map((region) => ({
-                      value: region,
-                      label: t(`marketplace:themes.tweaks.background.regions.${region}`),
-                    }))}
-                    onChange={(val) => setBgRegion(val as ThemeBackgroundRegion)}
-                  />
-                </div>
-
-                {activeRegionBg && (
-                  <>
-                    <div className="mx-theme-bg-sub__item">
-                      <span>{t('marketplace:themes.tweaks.background.fit')}</span>
                       <SettingSelect
-                        label={t('marketplace:themes.tweaks.background.fit')}
-                        value={activeRegionBg.fit ?? 'cover'}
-                        options={THEME_BACKGROUND_FITS.map((fit) => ({
-                          value: fit,
-                          label: t(`marketplace:themes.tweaks.background.fits.${fit}`),
+                        label={label}
+                        value={currentChoice}
+                        options={option.choices.map((choice) => ({
+                          value: choice.value,
+                          label: resolveThemeLocalizedText(choice.label, locale),
                         }))}
-                        onChange={(val) => updateRegionBg({ fit: val as ThemeBackgroundFit }, true)}
+                        onChange={(nextVal) => setOptionValue(option, nextVal, true)}
                       />
                     </div>
-
-                    <div className="mx-theme-bg-sub__item">
-                      <span>{t('marketplace:themes.home.background.blur')}</span>
-                      <div className="mx-theme-range-wrap">
-                        <input
-                          type="range"
-                          aria-label={t('marketplace:themes.home.background.blur')}
-                          className="mx-theme-range mx-theme-range--sm"
-                          min={0}
-                          max={64}
-                          step={1}
-                          value={activeRegionBg.blur ?? 0}
-                          onChange={(event) => updateRegionBg({ blur: Number(event.target.value) })}
-                        />
-                        <span className="mx-theme-range-val">
-                          {Math.round(activeRegionBg.blur ?? 0)}px
-                        </span>
-                      </div>
-                    </div>
-
-                    <div className="mx-theme-bg-sub__item">
-                      <span>{t('marketplace:themes.home.background.overlayOpacity')}</span>
-                      <div className="mx-theme-range-wrap">
-                        <input
-                          type="range"
-                          aria-label={t('marketplace:themes.home.background.overlayOpacity')}
-                          className="mx-theme-range mx-theme-range--sm"
-                          min={0}
-                          max={1}
-                          step={0.02}
-                          value={
-                            activeRegionBg.overlay ? (activeRegionBg.overlayOpacity ?? 0.5) : 0
-                          }
-                          onChange={(event) => {
-                            const val = Number(event.target.value)
-                            const fallbackOverlay =
-                              activeRegionBg.overlay && parseColor(activeRegionBg.overlay)
-                                ? activeRegionBg.overlay
-                                : (effectiveModeColors['bg-app'] ??
-                                  BUILTIN_COLORS[editMode]['bg-app'])
-                            updateRegionBg({ overlay: fallbackOverlay, overlayOpacity: val })
-                          }}
-                        />
-                        <span className="mx-theme-range-val">
-                          {Math.round(
-                            (activeRegionBg.overlay ? (activeRegionBg.overlayOpacity ?? 0.5) : 0) *
-                              100,
-                          )}
-                          %
-                        </span>
-                      </div>
-                    </div>
-                  </>
-                )}
-
-                {regionDarkenFixes.length > 0 && (
-                  <div className="mx-tweak-inline-warn mx-theme-bg-sub__full" role="status">
-                    <span className="mx-tweak-inline-warn__text">
-                      <Icon icon={Alert02Icon} size={14} />
-                      <span>{t('marketplace:themes.tweaks.background.contrastShortfall')}</span>
-                    </span>
-                    <Button
-                      size="sm"
-                      variant="secondary"
-                      onClick={() => applyDarkenOverlay(bgRegion)}
-                    >
-                      {t('marketplace:themes.tweaks.darkenOverlay')}
-                    </Button>
                   </div>
-                )}
-              </div>
-            )}
-          </div>
-
-          {/* 2. Reading font */}
-          <div className="mx-theme-set-row">
-            <div className="mx-theme-set-row__text">
-              <b>{t('marketplace:themes.home.readingFont.title')}</b>
-              <small>{t('marketplace:themes.home.readingFont.desc')}</small>
-            </div>
-            <div className="mx-theme-set-row__ctrl">
-              <SettingSelect
-                label={t('marketplace:themes.home.readingFont.title')}
-                value={currentProseFont}
-                options={proseFontOptions}
-                onChange={(val) =>
-                  commitTweak((next) => {
-                    if (val === '__inherit__') {
-                      if (next.fonts) delete next.fonts.prose
-                    } else {
-                      next.fonts ??= {}
-                      next.fonts.prose = val
-                    }
-                  }, true)
-                }
-              />
-            </div>
-          </div>
-
-          {/* 3. Code theme */}
-          <div className="mx-theme-set-row">
-            <div className="mx-theme-set-row__text">
-              <b>{t('marketplace:themes.home.codeTheme.title')}</b>
-              <small>
-                {t('marketplace:themes.home.codeTheme.desc', {
-                  mode: t(`settings:appearance.colorMode.${editMode}`),
-                })}
-              </small>
-            </div>
-            <div className="mx-theme-set-row__ctrl">
-              <SettingSelect
-                label={t('marketplace:themes.home.codeTheme.title')}
-                value={currentCodeOverride}
-                options={shikiOptions}
-                onChange={(val) =>
-                  commitTweak((next) => {
-                    if (val === '__inherit__') {
-                      if (next[editMode]) delete next[editMode]!.code
-                    } else {
-                      const variant = ensureVariant(next, editMode)
-                      variant.code = val
-                    }
-                  }, true)
-                }
-              />
-            </div>
-          </div>
-
-          {/* 4. Inline code colors (--code-inline / --bg-code-inline) */}
-          <div className="mx-theme-set-row mx-theme-set-row--col">
-            <div className="mx-theme-set-row__head">
-              <div className="mx-theme-set-row__text">
-                <b>
-                  <span>{t('marketplace:themes.home.inlineCode.title')}</span>
-                  <span className="mx-theme-ic-tag">--code-inline</span>
-                </b>
-                <small>{t('marketplace:themes.home.inlineCode.desc')}</small>
-              </div>
-              <div className="mx-theme-set-row__ctrl">
-                <span className="mx-theme-ic-note">
-                  {t('marketplace:themes.home.inlineCode.perMode')}
-                </span>
-                {inlineCodePreset !== 'theme' && (
-                  <Button
-                    size="sm"
-                    variant="ghost"
-                    disabled={safeModeActive}
-                    onClick={() => selectInlineCodePreset('theme')}
-                  >
-                    {t('marketplace:themes.home.inlineCode.reset')}
-                  </Button>
-                )}
-              </div>
-            </div>
-
-            <div
-              className="mx-theme-choice-pills"
-              role="radiogroup"
-              aria-label={t('marketplace:themes.home.inlineCode.title')}
-            >
-              <button
-                type="button"
-                role="radio"
-                aria-checked={activeInlineChip === 'theme'}
-                disabled={safeModeActive}
-                className="mx-theme-choice-pill"
-                data-active={activeInlineChip === 'theme' || undefined}
-                onClick={() => selectInlineCodePreset('theme')}
-              >
-                <span>{t('marketplace:themes.home.inlineCode.followTheme')}</span>
-              </button>
-              {INLINE_CODE_PRESETS.map((preset) => {
-                const selected = activeInlineChip === preset.id
-                return (
-                  <button
-                    key={preset.id}
-                    type="button"
-                    role="radio"
-                    aria-checked={selected}
-                    disabled={safeModeActive}
-                    className="mx-theme-choice-pill"
-                    data-active={selected || undefined}
-                    onClick={() => selectInlineCodePreset(preset.id)}
-                  >
-                    <span
-                      className="mx-theme-swatch-dot"
-                      style={{ backgroundColor: preset[editMode].fg }}
-                      aria-hidden
-                    />
-                    <span>{t(`marketplace:themes.home.inlineCode.presets.${preset.id}`)}</span>
-                  </button>
                 )
               })}
-              <button
-                type="button"
-                role="radio"
-                aria-checked={activeInlineChip === 'custom'}
-                disabled={safeModeActive}
-                className="mx-theme-choice-pill"
-                data-active={activeInlineChip === 'custom' || undefined}
-                onClick={() => selectInlineCodePreset('custom')}
-              >
-                <span>{t('marketplace:themes.home.inlineCode.custom')}</span>
-              </button>
-            </div>
+            </Tray>
+          </Shelf>
+        )}
 
-            {customInlineOpen && (
-              <div className="mx-theme-ic-custom">
-                <label className="mx-theme-ic-field">
-                  <span>{t('marketplace:themes.home.inlineCode.textColor')}</span>
-                  <span className="mx-theme-ic-pill" data-invalid={!inlineFgValid || undefined}>
-                    <input
-                      type="color"
-                      className="mx-theme-ic-picker"
-                      disabled={safeModeActive}
-                      aria-label={t('marketplace:themes.home.inlineCode.textColor')}
-                      value={inlineFgPickerHex}
-                      onChange={(event) => updateInlineCodeInput('fg', event.target.value, true)}
-                    />
-                    <input
-                      type="text"
-                      className="mx-theme-ic-input mx-theme-ic-input--short"
-                      spellCheck={false}
-                      disabled={safeModeActive}
-                      aria-label={t('marketplace:themes.home.inlineCode.textColorValue')}
-                      aria-invalid={!inlineFgValid || undefined}
-                      value={shownInlineFg}
-                      onChange={(event) => updateInlineCodeInput('fg', event.target.value, false)}
-                    />
-                  </span>
-                </label>
+        {baseInstalled && <ThemeComponentsSection item={baseInstalled} />}
 
-                <label className="mx-theme-ic-field">
-                  <span>{t('marketplace:themes.home.inlineCode.bgColor')}</span>
-                  <span className="mx-theme-ic-pill" data-invalid={!inlineBgValid || undefined}>
-                    <input
-                      type="color"
-                      className="mx-theme-ic-picker"
-                      disabled={safeModeActive}
-                      aria-label={t('marketplace:themes.home.inlineCode.bgColor')}
-                      value={inlineBgPickerHex}
-                      onChange={(event) => updateInlineCodeInput('bg', event.target.value, true)}
-                    />
-                    <input
-                      type="text"
-                      className="mx-theme-ic-input"
-                      spellCheck={false}
-                      disabled={safeModeActive}
-                      aria-label={t('marketplace:themes.home.inlineCode.bgColorValue')}
-                      aria-invalid={!inlineBgValid || undefined}
-                      value={shownInlineBg}
-                      onChange={(event) => updateInlineCodeInput('bg', event.target.value, false)}
-                    />
-                  </span>
-                </label>
-
-                {inlineFgValid && inlineBgValid && inlineContrast ? (
-                  <span
-                    className="mx-theme-ic-ratio"
-                    data-tone={inlineContrast.meetsAA ? 'ok' : 'warn'}
-                    role="status"
-                  >
-                    {inlineContrast.meetsAA
-                      ? t('marketplace:themes.home.inlineCode.contrastOk', {
-                          ratio: inlineContrast.ratio.toFixed(1),
-                        })
-                      : t('marketplace:themes.home.inlineCode.contrastWarn', {
-                          ratio: inlineContrast.ratio.toFixed(1),
-                        })}
-                  </span>
-                ) : (
-                  <span className="mx-theme-ic-invalid" role="alert">
-                    {t('marketplace:themes.home.inlineCode.invalidColor')}
-                  </span>
-                )}
-              </div>
-            )}
-          </div>
-
-          {/* 5. Conditional theme icons opt-in (only if theme bundles app/tray icons) */}
-          {themeHasDesktopIcons && (
-            <div className="mx-theme-set-row">
-              <div className="mx-theme-set-row__text">
-                <b>{t('marketplace:themes.home.themeIcons.title')}</b>
-                <small>{t('marketplace:themes.home.themeIcons.desc')}</small>
-              </div>
-              <div className="mx-theme-set-row__ctrl">
-                <SettingSwitch
-                  label={t('marketplace:themes.home.themeIcons.title')}
-                  checked={themeIconsAllowed}
-                  onChange={toggleThemeIcons}
-                />
-              </div>
-            </div>
-          )}
-        </div>
-      </section>
-
-      <section className="mx-group" hidden={isPack}>
-        <div className="mx-themes-head">
-          <h3>{t('marketplace:themes.home.customizeTitle')}</h3>
-        </div>
-        <div className="mx-list">
-          <div className="mx-theme-set-row">
-            <div className="mx-theme-set-row__text">
-              <b>{t('marketplace:themes.home.agent.title')}</b>
-              <small>{t('marketplace:themes.home.agent.desc')}</small>
-            </div>
-            <div className="mx-theme-set-row__ctrl">
-              <Button
-                size="sm"
-                variant="primary"
-                icon={<Icon icon={SparklesIcon} size={14} />}
-                onClick={() =>
-                  askAgent(t('marketplace:themes.home.agent.prompt', { name: themeName, id }), null)
+        {!isPack && (
+          <Shelf title={t('marketplace:themes.home.overridesTitle')}>
+            <Tray className="mkt-tweaks">
+              {/* 1. Background image */}
+              <div
+                className={
+                  userHasBgOverride ? 'mx-theme-set-row mx-theme-set-row--col' : 'mx-theme-set-row'
                 }
               >
-                {t('marketplace:themes.home.agent.action')}
-              </Button>
-            </div>
-          </div>
+                <div className="mx-theme-set-row__head">
+                  <div className="mx-theme-set-row__text">
+                    <b>{t('marketplace:themes.home.background.title')}</b>
+                    <small>
+                      {userHasBgOverride
+                        ? t('marketplace:themes.home.background.activeDesc')
+                        : t('marketplace:themes.home.background.emptyDesc')}
+                    </small>
+                  </div>
+                  <div className="mx-theme-set-row__ctrl">
+                    {userHasBgOverride && activeRegionBg?.src && (
+                      <span className="mx-theme-bg-name">{assetShortName(activeRegionBg.src)}</span>
+                    )}
+                    <MarketButton
+                      disabled={safeModeActive}
+                      onClick={() =>
+                        void pickAsset('background').then((asset) => {
+                          if (!asset) return
+                          updateRegionBg(
+                            {
+                              src: asset,
+                              fit: activeRegionBg?.fit ?? 'cover',
+                              position: activeRegionBg?.position ?? 'center',
+                              overlay:
+                                activeRegionBg?.overlay ??
+                                effectiveModeColors['bg-app'] ??
+                                BUILTIN_COLORS[editMode]['bg-app'],
+                              overlayOpacity: activeRegionBg?.overlayOpacity ?? 0.72,
+                            },
+                            true,
+                          )
+                        })
+                      }
+                    >
+                      {userHasBgOverride
+                        ? t('marketplace:themes.home.background.replace')
+                        : t('marketplace:themes.home.background.choose')}
+                    </MarketButton>
+                    {userHasBgOverride && (
+                      <MarketButton look="quiet" disabled={safeModeActive} onClick={removeUserBg}>
+                        {t('marketplace:themes.tweaks.remove')}
+                      </MarketButton>
+                    )}
+                  </div>
+                </div>
 
-          <div className="mx-theme-set-row">
-            <div className="mx-theme-set-row__text">
-              <b>{t('marketplace:themes.home.export.title')}</b>
-              <small>{t('marketplace:themes.home.export.desc')}</small>
-            </div>
-            <div className="mx-theme-set-row__ctrl">
-              {!isBuiltIn && !baseInstalled?.plugin && (
-                <Button size="sm" variant="ghost" onClick={revealInFiles}>
-                  {isWeb
-                    ? t('files:preview.copyPath')
-                    : t('settings:agents.showIn', { name: fileManagerName() })}
-                </Button>
-              )}
-              <Button
-                size="sm"
-                variant="secondary"
-                icon={<Icon icon={FileExportIcon} size={14} />}
-                onClick={() => setSaveDialogOpen(true)}
-              >
-                {t('marketplace:themes.home.export.savePackage')}
-              </Button>
-            </div>
-          </div>
+                {userHasBgOverride && (
+                  <div className="mx-theme-bg-sub">
+                    <div className="mx-theme-bg-sub__item">
+                      <span>{t('marketplace:themes.home.background.region')}</span>
+                      <SettingSelect
+                        label={t('marketplace:themes.home.background.region')}
+                        value={bgRegion}
+                        options={THEME_BACKGROUND_REGIONS.map((region) => ({
+                          value: region,
+                          label: t(`marketplace:themes.tweaks.background.regions.${region}`),
+                        }))}
+                        onChange={(val) => setBgRegion(val as ThemeBackgroundRegion)}
+                      />
+                    </div>
 
-          {/* Collapsible Custom CSS disclosure */}
-          <div className="mx-theme-css-disclosure">
-            <button
-              type="button"
-              className="mx-theme-css-disclosure__trigger"
-              aria-expanded={cssExpanded}
-              onClick={() => setCssExpanded((open) => !open)}
-            >
-              <div className="mx-theme-set-row__text">
-                <b>
-                  {t('marketplace:themes.home.css.title')}
-                  <span className="mx-theme-css-tag">
-                    {draftCss.trim().length > 0
-                      ? t('marketplace:themes.home.css.filled')
-                      : t('marketplace:themes.home.css.optional')}
-                  </span>
-                </b>
-                <small>{t('marketplace:themes.home.css.desc')}</small>
-              </div>
-              <span className="mx-theme-css-chev" data-open={cssExpanded || undefined}>
-                <Icon icon={ArrowRight01Icon} size={15} />
-              </span>
-            </button>
+                    {activeRegionBg && (
+                      <>
+                        <div className="mx-theme-bg-sub__item">
+                          <span>{t('marketplace:themes.tweaks.background.fit')}</span>
+                          <SettingSelect
+                            label={t('marketplace:themes.tweaks.background.fit')}
+                            value={activeRegionBg.fit ?? 'cover'}
+                            options={THEME_BACKGROUND_FITS.map((fit) => ({
+                              value: fit,
+                              label: t(`marketplace:themes.tweaks.background.fits.${fit}`),
+                            }))}
+                            onChange={(val) =>
+                              updateRegionBg({ fit: val as ThemeBackgroundFit }, true)
+                            }
+                          />
+                        </div>
 
-            {cssExpanded && (
-              <div className="mx-theme-css-disclosure__body">
-                <Textarea
-                  className="mx-tweak-css-editor"
-                  rows={8}
-                  spellCheck={false}
-                  disabled={safeModeActive}
-                  placeholder={t('marketplace:themes.tweaks.css.placeholder')}
-                  value={cssLoaded ? draftCss : ''}
-                  aria-invalid={!cssValidation.ok || undefined}
-                  onChange={(event) => commitCss(event.target.value)}
-                />
-                <div className="mx-tweak-css-status">
-                  {cssValidation.ok ? (
-                    <span className="mx-theme-css-hint">
-                      {draftCss.trim().length > 0 ? (
-                        <span className="mx-tweak-css-ok">
-                          <Icon icon={Tick02Icon} size={14} />
-                          <span>{t('marketplace:themes.tweaks.css.valid')}</span>
+                        <div className="mx-theme-bg-sub__item">
+                          <span>{t('marketplace:themes.home.background.blur')}</span>
+                          <div className="mx-theme-range-wrap">
+                            <input
+                              type="range"
+                              aria-label={t('marketplace:themes.home.background.blur')}
+                              className="mx-theme-range mx-theme-range--sm"
+                              min={0}
+                              max={64}
+                              step={1}
+                              value={activeRegionBg.blur ?? 0}
+                              onChange={(event) =>
+                                updateRegionBg({ blur: Number(event.target.value) })
+                              }
+                            />
+                            <span className="mx-theme-range-val">
+                              {Math.round(activeRegionBg.blur ?? 0)}px
+                            </span>
+                          </div>
+                        </div>
+
+                        <div className="mx-theme-bg-sub__item">
+                          <span>{t('marketplace:themes.home.background.overlayOpacity')}</span>
+                          <div className="mx-theme-range-wrap">
+                            <input
+                              type="range"
+                              aria-label={t('marketplace:themes.home.background.overlayOpacity')}
+                              className="mx-theme-range mx-theme-range--sm"
+                              min={0}
+                              max={1}
+                              step={0.02}
+                              value={
+                                activeRegionBg.overlay ? (activeRegionBg.overlayOpacity ?? 0.5) : 0
+                              }
+                              onChange={(event) => {
+                                const val = Number(event.target.value)
+                                const fallbackOverlay =
+                                  activeRegionBg.overlay && parseColor(activeRegionBg.overlay)
+                                    ? activeRegionBg.overlay
+                                    : (effectiveModeColors['bg-app'] ??
+                                      BUILTIN_COLORS[editMode]['bg-app'])
+                                updateRegionBg({ overlay: fallbackOverlay, overlayOpacity: val })
+                              }}
+                            />
+                            <span className="mx-theme-range-val">
+                              {Math.round(
+                                (activeRegionBg.overlay
+                                  ? (activeRegionBg.overlayOpacity ?? 0.5)
+                                  : 0) * 100,
+                              )}
+                              %
+                            </span>
+                          </div>
+                        </div>
+                      </>
+                    )}
+
+                    {regionDarkenFixes.length > 0 && (
+                      <div className="mx-tweak-inline-warn mx-theme-bg-sub__full" role="status">
+                        <span className="mx-tweak-inline-warn__text">
+                          <Icon icon={Alert02Icon} size={14} />
+                          <span>{t('marketplace:themes.tweaks.background.contrastShortfall')}</span>
                         </span>
-                      ) : (
-                        t('marketplace:themes.home.css.hint')
-                      )}
-                    </span>
-                  ) : (
-                    <span className="mx-tweak-css-err" role="alert">
-                      <Icon icon={Alert02Icon} size={14} />
-                      <span>{reason(cssValidation.error)}</span>
-                    </span>
-                  )}
-                  <Button
-                    size="sm"
-                    variant="secondary"
-                    disabled={!cssValidation.ok || safeModeActive}
-                    onClick={() => commitCss(draftCss, true)}
-                  >
-                    {t('marketplace:themes.tweaks.css.apply')}
-                  </Button>
+                        <MarketButton onClick={() => applyDarkenOverlay(bgRegion)}>
+                          {t('marketplace:themes.tweaks.darkenOverlay')}
+                        </MarketButton>
+                      </div>
+                    )}
+                  </div>
+                )}
+              </div>
+
+              {/* 2. Reading font */}
+              <div className="mx-theme-set-row">
+                <div className="mx-theme-set-row__text">
+                  <b>{t('marketplace:themes.home.readingFont.title')}</b>
+                  <small>{t('marketplace:themes.home.readingFont.desc')}</small>
+                </div>
+                <div className="mx-theme-set-row__ctrl">
+                  <SettingSelect
+                    label={t('marketplace:themes.home.readingFont.title')}
+                    value={currentProseFont}
+                    options={proseFontOptions}
+                    onChange={(val) =>
+                      commitTweak((next) => {
+                        if (val === '__inherit__') {
+                          if (next.fonts) delete next.fonts.prose
+                        } else {
+                          next.fonts ??= {}
+                          next.fonts.prose = val
+                        }
+                      }, true)
+                    }
+                  />
                 </div>
               </div>
-            )}
-          </div>
-        </div>
-      </section>
 
+              {/* 3. Code theme */}
+              <div className="mx-theme-set-row">
+                <div className="mx-theme-set-row__text">
+                  <b>{t('marketplace:themes.home.codeTheme.title')}</b>
+                  <small>
+                    {t('marketplace:themes.home.codeTheme.desc', {
+                      mode: t(`settings:appearance.colorMode.${editMode}`),
+                    })}
+                  </small>
+                </div>
+                <div className="mx-theme-set-row__ctrl">
+                  <SettingSelect
+                    label={t('marketplace:themes.home.codeTheme.title')}
+                    value={currentCodeOverride}
+                    options={shikiOptions}
+                    onChange={(val) =>
+                      commitTweak((next) => {
+                        if (val === '__inherit__') {
+                          if (next[editMode]) delete next[editMode]!.code
+                        } else {
+                          const variant = ensureVariant(next, editMode)
+                          variant.code = val
+                        }
+                      }, true)
+                    }
+                  />
+                </div>
+              </div>
+
+              {/* 4. Inline code colors (--code-inline / --bg-code-inline) */}
+              <div className="mx-theme-set-row mx-theme-set-row--col">
+                <div className="mx-theme-set-row__head">
+                  <div className="mx-theme-set-row__text">
+                    <b>
+                      <span>{t('marketplace:themes.home.inlineCode.title')}</span>
+                      <span className="mx-theme-ic-tag">--code-inline</span>
+                    </b>
+                    <small>{t('marketplace:themes.home.inlineCode.desc')}</small>
+                  </div>
+                  <div className="mx-theme-set-row__ctrl">
+                    <span className="mx-theme-ic-note">
+                      {t('marketplace:themes.home.inlineCode.perMode')}
+                    </span>
+                    {inlineCodePreset !== 'theme' && (
+                      <MarketButton
+                        look="quiet"
+                        disabled={safeModeActive}
+                        onClick={() => selectInlineCodePreset('theme')}
+                      >
+                        {t('marketplace:themes.home.inlineCode.reset')}
+                      </MarketButton>
+                    )}
+                  </div>
+                </div>
+
+                <div
+                  className="mx-theme-choice-pills"
+                  role="radiogroup"
+                  aria-label={t('marketplace:themes.home.inlineCode.title')}
+                >
+                  <button
+                    type="button"
+                    role="radio"
+                    aria-checked={activeInlineChip === 'theme'}
+                    disabled={safeModeActive}
+                    className="mx-theme-choice-pill"
+                    data-active={activeInlineChip === 'theme' || undefined}
+                    onClick={() => selectInlineCodePreset('theme')}
+                  >
+                    <span>{t('marketplace:themes.home.inlineCode.followTheme')}</span>
+                  </button>
+                  {INLINE_CODE_PRESETS.map((preset) => {
+                    const selected = activeInlineChip === preset.id
+                    return (
+                      <button
+                        key={preset.id}
+                        type="button"
+                        role="radio"
+                        aria-checked={selected}
+                        disabled={safeModeActive}
+                        className="mx-theme-choice-pill"
+                        data-active={selected || undefined}
+                        onClick={() => selectInlineCodePreset(preset.id)}
+                      >
+                        <span
+                          className="mx-theme-swatch-dot"
+                          style={{ backgroundColor: preset[editMode].fg }}
+                          aria-hidden
+                        />
+                        <span>{t(`marketplace:themes.home.inlineCode.presets.${preset.id}`)}</span>
+                      </button>
+                    )
+                  })}
+                  <button
+                    type="button"
+                    role="radio"
+                    aria-checked={activeInlineChip === 'custom'}
+                    disabled={safeModeActive}
+                    className="mx-theme-choice-pill"
+                    data-active={activeInlineChip === 'custom' || undefined}
+                    onClick={() => selectInlineCodePreset('custom')}
+                  >
+                    <span>{t('marketplace:themes.home.inlineCode.custom')}</span>
+                  </button>
+                </div>
+
+                {customInlineOpen && (
+                  <div className="mx-theme-ic-custom">
+                    <label className="mx-theme-ic-field">
+                      <span>{t('marketplace:themes.home.inlineCode.textColor')}</span>
+                      <span className="mx-theme-ic-pill" data-invalid={!inlineFgValid || undefined}>
+                        <input
+                          type="color"
+                          className="mx-theme-ic-picker"
+                          disabled={safeModeActive}
+                          aria-label={t('marketplace:themes.home.inlineCode.textColor')}
+                          value={inlineFgPickerHex}
+                          onChange={(event) =>
+                            updateInlineCodeInput('fg', event.target.value, true)
+                          }
+                        />
+                        <input
+                          type="text"
+                          className="mx-theme-ic-input mx-theme-ic-input--short"
+                          spellCheck={false}
+                          disabled={safeModeActive}
+                          aria-label={t('marketplace:themes.home.inlineCode.textColorValue')}
+                          aria-invalid={!inlineFgValid || undefined}
+                          value={shownInlineFg}
+                          onChange={(event) =>
+                            updateInlineCodeInput('fg', event.target.value, false)
+                          }
+                        />
+                      </span>
+                    </label>
+
+                    <label className="mx-theme-ic-field">
+                      <span>{t('marketplace:themes.home.inlineCode.bgColor')}</span>
+                      <span className="mx-theme-ic-pill" data-invalid={!inlineBgValid || undefined}>
+                        <input
+                          type="color"
+                          className="mx-theme-ic-picker"
+                          disabled={safeModeActive}
+                          aria-label={t('marketplace:themes.home.inlineCode.bgColor')}
+                          value={inlineBgPickerHex}
+                          onChange={(event) =>
+                            updateInlineCodeInput('bg', event.target.value, true)
+                          }
+                        />
+                        <input
+                          type="text"
+                          className="mx-theme-ic-input"
+                          spellCheck={false}
+                          disabled={safeModeActive}
+                          aria-label={t('marketplace:themes.home.inlineCode.bgColorValue')}
+                          aria-invalid={!inlineBgValid || undefined}
+                          value={shownInlineBg}
+                          onChange={(event) =>
+                            updateInlineCodeInput('bg', event.target.value, false)
+                          }
+                        />
+                      </span>
+                    </label>
+
+                    {inlineFgValid && inlineBgValid && inlineContrast ? (
+                      <span
+                        className="mx-theme-ic-ratio"
+                        data-tone={inlineContrast.meetsAA ? 'ok' : 'warn'}
+                        role="status"
+                      >
+                        {inlineContrast.meetsAA
+                          ? t('marketplace:themes.home.inlineCode.contrastOk', {
+                              ratio: inlineContrast.ratio.toFixed(1),
+                            })
+                          : t('marketplace:themes.home.inlineCode.contrastWarn', {
+                              ratio: inlineContrast.ratio.toFixed(1),
+                            })}
+                      </span>
+                    ) : (
+                      <span className="mx-theme-ic-invalid" role="alert">
+                        {t('marketplace:themes.home.inlineCode.invalidColor')}
+                      </span>
+                    )}
+                  </div>
+                )}
+              </div>
+
+              {/* 5. Conditional theme icons opt-in (only if theme bundles app/tray icons) */}
+              {themeHasDesktopIcons && (
+                <div className="mx-theme-set-row">
+                  <div className="mx-theme-set-row__text">
+                    <b>{t('marketplace:themes.home.themeIcons.title')}</b>
+                    <small>{t('marketplace:themes.home.themeIcons.desc')}</small>
+                  </div>
+                  <div className="mx-theme-set-row__ctrl">
+                    <SettingSwitch
+                      label={t('marketplace:themes.home.themeIcons.title')}
+                      checked={themeIconsAllowed}
+                      onChange={toggleThemeIcons}
+                    />
+                  </div>
+                </div>
+              )}
+            </Tray>
+          </Shelf>
+        )}
+
+        {!isPack && (
+          <Shelf title={t('marketplace:themes.home.customizeTitle')}>
+            <Tray className="mkt-tweaks">
+              <div className="mx-theme-set-row">
+                <div className="mx-theme-set-row__text">
+                  <b>{t('marketplace:themes.home.agent.title')}</b>
+                  <small>{t('marketplace:themes.home.agent.desc')}</small>
+                </div>
+                <div className="mx-theme-set-row__ctrl">
+                  <MarketButton
+                    onClick={() =>
+                      askAgent(
+                        t('marketplace:themes.home.agent.prompt', { name: themeName, id }),
+                        null,
+                      )
+                    }
+                  >
+                    {t('marketplace:themes.home.agent.action')}
+                  </MarketButton>
+                </div>
+              </div>
+
+              <div className="mx-theme-set-row">
+                <div className="mx-theme-set-row__text">
+                  <b>{t('marketplace:themes.home.export.title')}</b>
+                  <small>{t('marketplace:themes.home.export.desc')}</small>
+                </div>
+                <div className="mx-theme-set-row__ctrl">
+                  {!isBuiltIn && !baseInstalled?.plugin && (
+                    <MarketButton look="quiet" onClick={revealInFiles}>
+                      {isWeb
+                        ? t('files:preview.copyPath')
+                        : t('settings:agents.showIn', { name: fileManagerName() })}
+                    </MarketButton>
+                  )}
+                  <MarketButton onClick={() => setSaveDialogOpen(true)}>
+                    {t('marketplace:themes.home.export.savePackage')}
+                  </MarketButton>
+                </div>
+              </div>
+
+              {/* Collapsible Custom CSS disclosure */}
+              <div className="mx-theme-css-disclosure">
+                <button
+                  type="button"
+                  className="mx-theme-css-disclosure__trigger"
+                  aria-expanded={cssExpanded}
+                  onClick={() => setCssExpanded((open) => !open)}
+                >
+                  <div className="mx-theme-set-row__text">
+                    <b>
+                      {t('marketplace:themes.home.css.title')}
+                      <span className="mx-theme-css-tag">
+                        {draftCss.trim().length > 0
+                          ? t('marketplace:themes.home.css.filled')
+                          : t('marketplace:themes.home.css.optional')}
+                      </span>
+                    </b>
+                    <small>{t('marketplace:themes.home.css.desc')}</small>
+                  </div>
+                  <span className="mx-theme-css-chev" data-open={cssExpanded || undefined}>
+                    <Icon icon={ArrowRight01Icon} size={15} />
+                  </span>
+                </button>
+
+                {cssExpanded && (
+                  <div className="mx-theme-css-disclosure__body">
+                    <Textarea
+                      className="mx-tweak-css-editor"
+                      rows={8}
+                      spellCheck={false}
+                      disabled={safeModeActive}
+                      placeholder={t('marketplace:themes.tweaks.css.placeholder')}
+                      value={cssLoaded ? draftCss : ''}
+                      aria-invalid={!cssValidation.ok || undefined}
+                      onChange={(event) => commitCss(event.target.value)}
+                    />
+                    <div className="mx-tweak-css-status">
+                      {cssValidation.ok ? (
+                        <span className="mx-theme-css-hint">
+                          {draftCss.trim().length > 0 ? (
+                            <span className="mx-tweak-css-ok">
+                              <Icon icon={Tick02Icon} size={14} />
+                              <span>{t('marketplace:themes.tweaks.css.valid')}</span>
+                            </span>
+                          ) : (
+                            t('marketplace:themes.home.css.hint')
+                          )}
+                        </span>
+                      ) : (
+                        <span className="mx-tweak-css-err" role="alert">
+                          <Icon icon={Alert02Icon} size={14} />
+                          <span>{reason(cssValidation.error)}</span>
+                        </span>
+                      )}
+                      <MarketButton
+                        disabled={!cssValidation.ok || safeModeActive}
+                        onClick={() => commitCss(draftCss, true)}
+                      >
+                        {t('marketplace:themes.tweaks.css.apply')}
+                      </MarketButton>
+                    </div>
+                  </div>
+                )}
+              </div>
+            </Tray>
+          </Shelf>
+        )}
+      </ItemPage>
+      {share.dialog}
+      {listing && (
+        <ItemReport
+          about={listingAbout(listing, talk)}
+          listing={{ id: listing.id, name: themeName }}
+          open={reporting}
+          onOpenChange={setReporting}
+        />
+      )}
       <SaveThemeDialog
         open={saveDialogOpen}
         onOpenChange={setSaveDialogOpen}
@@ -1851,42 +1805,26 @@ function ThemeHomeInner({
         onPublishExported={launchPublishSource}
       />
 
-      {!isBuiltIn && !baseInstalled?.plugin && (
-        <AlertDialog protected surface="confirm" open={removeOpen} onOpenChange={setRemoveOpen}>
-          <AlertDialogContent>
-            <AlertDialogHeader>
-              <AlertDialogTitle>
-                {t('settings:appearance.theme.removeTitle', { name: themeName })}
-              </AlertDialogTitle>
-              <AlertDialogDescription>
-                {t('settings:appearance.theme.removeDescription')}
-              </AlertDialogDescription>
-            </AlertDialogHeader>
-            <AlertDialogFooter>
-              <AlertDialogCancel>{t('common:actions.cancel')}</AlertDialogCancel>
-              <AlertDialogAction
-                variant="destructive"
-                onClick={() => {
-                  setRemoveOpen(false)
-                  const pushVersion = localThemesPushVersion()
-                  void window.kettu.themes
-                    .remove(id)
-                    .then(async () => {
-                      await syncLocalThemesAfterMutation(pushVersion)
-                      toast(t('settings:appearance.theme.removed', { name: themeName }))
-                      back()
-                    })
-                    .catch((error: unknown) =>
-                      toast(errorMessage(error), undefined, { tone: 'warning' }),
-                    )
-                }}
-              >
-                {t('settings:appearance.theme.removeConfirm')}
-              </AlertDialogAction>
-            </AlertDialogFooter>
-          </AlertDialogContent>
-        </AlertDialog>
+      {removable && (
+        <LeaveDialog
+          open={removeOpen}
+          onOpenChange={setRemoveOpen}
+          tile={<SwatchTile light={looks.light} dark={looks.dark} />}
+          name={themeName}
+          kindLabel={t('market.one.theme')}
+          title={t('settings:appearance.theme.removeTitle', { name: themeName })}
+          rows={[{ key: 'files', icon: File02Icon, title: t('market.leave.themeFiles') }]}
+          note={t('settings:appearance.theme.removeDescription')}
+          confirm={t('settings:appearance.theme.removeConfirm')}
+          action={async () => {
+            const pushVersion = localThemesPushVersion()
+            await window.kettu.themes.remove(id)
+            await syncLocalThemesAfterMutation(pushVersion)
+            toast(t('market.get.gone', { name: themeName }), undefined, { tone: 'success' })
+            back.onBack()
+          }}
+        />
       )}
-    </div>
+    </>
   )
 }

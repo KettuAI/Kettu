@@ -1935,6 +1935,8 @@ export interface KettuApi
     chooseMcpbFile(): Promise<string | null>
     /** Picks a local extension file (.zip, .json, .yaml, .yml, .mcpb) for smart auto-detection. */
     chooseExtensionFile(): Promise<string | null>
+    /** Where a dropped file or folder is; null for one with nothing on this computer behind it. */
+    droppedPath(file: File): string | null
     /** Picks a local .zip archive for publishing to the Marketplace. */
     choosePublishZip(): Promise<string | null>
     /** Picks a folder or file for a setting, starting at the one it holds now. */

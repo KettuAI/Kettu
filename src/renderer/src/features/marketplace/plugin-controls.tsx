@@ -17,6 +17,7 @@ import { NumberField } from '@renderer/features/settings/number-field'
 import { RowFrame, RowText } from '@renderer/features/settings/rows'
 import { errorMessage } from '@renderer/lib/host'
 import { useHostScope } from '@renderer/stores/host-scope'
+import { Shelf } from './market-ui'
 import { APPROVES_ROW } from './plugin-model'
 
 const LIMIT_FIELDS = {
@@ -43,8 +44,7 @@ export function PluginControlsSection({ plugin }: { plugin: InstalledKettuPlugin
   // A host older than the controls gives none.
   if (!controls || !Object.values(offered).some(Boolean)) return null
   return (
-    <section className="k-plug-sec">
-      <h3>{t('plugin.controls.heading')}</h3>
+    <Shelf title={t('plugin.controls.heading')}>
       <div className="ui-sg-card">
         {offered.limits && (
           <>
@@ -55,7 +55,7 @@ export function PluginControlsSection({ plugin }: { plugin: InstalledKettuPlugin
         {offered.widestMode && <WidestModeRow plugin={plugin} value={controls.widestMode} />}
         {offered.approves && <ApprovesRow plugin={plugin} value={controls.approves} />}
       </div>
-    </section>
+    </Shelf>
   )
 }
 

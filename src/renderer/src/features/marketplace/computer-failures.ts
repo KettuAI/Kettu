@@ -72,13 +72,3 @@ export const useInstallFailures = create<FailureStore>()((set) => ({
       }
     }),
 }))
-
-/** The failure recorded for one computer and thing, if any. */
-export function useInstallFailure(
-  hostId: string | null,
-  key: string | null,
-): InstallFailure | null {
-  return useInstallFailures((state) =>
-    key ? (state.failures[failureId(hostId, key)] ?? null) : null,
-  )
-}

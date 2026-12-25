@@ -29407,7 +29407,7 @@ describe('renderer store async synchronization races', { timeout: 20_000 }, () =
 
     it('paginates server sort=recent and keeps untimed catalog entries behind readyCount until pages finish (#10155)', async () => {
       const marketMod = await import('@renderer/stores/marketplace')
-      const discoverMod = await import('@renderer/features/marketplace/discover-model')
+      const kindMod = await import('@renderer/features/marketplace/kind-model')
       type CommunityItem = import('@shared/market-community').CommunityItem
       type CatalogSkill = import('@shared/marketplace').CatalogSkill
 
@@ -29490,9 +29490,11 @@ describe('renderer store async synchronization races', { timeout: 20_000 }, () =
         communityPages: store.getState().communityPages,
       })
 
-      const page1Model = discoverMod.buildSkillsPageModel(
+      const page1Model = kindMod.buildKindModel(
+        'skills',
         makeSources(),
-        { scenario: 'all', publisher: 'all', sort: 'recent' },
+        { filter: null, maker: null, sort: 'recent' },
+        null,
         'en',
       )
       expect(page1Model.entries.map((e) => e.title)).toEqual([
@@ -29505,9 +29507,11 @@ describe('renderer store async synchronization races', { timeout: 20_000 }, () =
       expect(page1Model.hasMorePages).toBe(true)
 
       await store.getState().loadMoreCommunity({ kind: 'skill', sort: 'recent' })
-      const page2Model = discoverMod.buildSkillsPageModel(
+      const page2Model = kindMod.buildKindModel(
+        'skills',
         makeSources(),
-        { scenario: 'all', publisher: 'all', sort: 'recent' },
+        { filter: null, maker: null, sort: 'recent' },
+        null,
         'en',
       )
       expect(page2Model.entries.map((e) => e.title)).toEqual([

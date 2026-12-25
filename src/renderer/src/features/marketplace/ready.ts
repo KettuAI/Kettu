@@ -3,7 +3,10 @@
 
 import { missingSettings, settingTitle, type InstalledKettuPlugin } from '@shared/plugins'
 import { pausedBotStaysVisible } from '@shared/sidebar-bots'
+import { currentNewSessionDraft } from '@renderer/app/actions'
+import { emitAppEvent } from '@renderer/app/events'
 import { toast } from '@renderer/components/ui/toast'
+import { flushDraft, readDraft, writeDraft } from '@renderer/features/session/composer/drafts'
 import { currentLocale, i18n } from '@renderer/lib/i18n'
 import { agentName } from '@renderer/stores/agents'
 import { resolveHostLabel } from '@renderer/stores/hosts'
@@ -23,21 +26,31 @@ export interface ReadyAction {
   onClick: () => void
 }
 
-/** Where an item went and who can use it: "Every agent on This Mac", or the agents' names. */
+/** Who has it from the next session on, and on which computer when that is not this one. */
 export function readyWho(hostId: string | null, agents: AgentChoice): string {
-  const host = resolveHostLabel(hostId)
-  if (agents === 'all') return t('get.ready.forAll', { host })
+  const host = hostId === null ? null : resolveHostLabel(hostId)
   // Only chosen Bots have it, which their settings show.
-  if (agents.length === 0) return host
-  const names = new Intl.ListFormat(currentLocale(), { type: 'conjunction' }).format(
-    agents.map((id) => agentName(id, hostId)),
-  )
-  return t('get.ready.forAgents', { host, agents: names })
+  if (agents !== 'all' && agents.length === 0) return host ?? ''
+  const who =
+    agents === 'all'
+      ? t('market.get.newSessions')
+      : t('market.get.someAgents', {
+          agents: new Intl.ListFormat(currentLocale(), { type: 'conjunction' }).format(
+            agents.map((id) => agentName(id, hostId)),
+          ),
+        })
+  return [host, who].filter(Boolean).join(' · ')
 }
 
-/** Opens New session on the host the item went to. */
-export function tryInNewSession(hostId: string | null): void {
+/** Opens New session on the host the item went to, with `text` written in its field. */
+export function tryInNewSession(hostId: string | null, text?: string): void {
   openNewSession(null, null, false, hostId)
+  if (!text) return
+  const draftKey = currentNewSessionDraft()
+  const draft = readDraft(draftKey)
+  writeDraft(draftKey, draft.trim() ? `${draft}\n\n${text}` : text)
+  flushDraft(draftKey)
+  emitAppEvent({ kind: 'draft-written', draft: draftKey })
 }
 
 /** Opens New session with the workflow chosen, in the project selected now. */
@@ -48,20 +61,20 @@ export function startRequestWith(workflowId: string): void {
 }
 
 export const tryAction = (hostId: string | null): ReadyAction => ({
-  label: t('get.ready.tryNewSession'),
+  label: t('market.get.tryIt'),
   onClick: () => tryInNewSession(hostId),
 })
 
-/** The ready toast: the title, a line of where, who and when, the primary action and Undo. */
+/** The ready toast: the title, a line where there is more to know, the primary action and Undo. */
 export function readyToast(
   title: string,
-  detail: string,
+  detail: string | undefined,
   primary?: ReadyAction,
   undo?: () => void,
 ): void {
   toast(title, primary, {
     tone: 'success',
-    description: detail,
+    ...(detail ? { description: detail } : {}),
     ...(undo ? { secondaryAction: { label: t('get.ready.undo'), onClick: undo } } : {}),
   })
 }
@@ -72,53 +85,38 @@ export function agentItemReady(
   name: string,
   agents: AgentChoice,
   undo?: () => void,
+  connected = false,
 ): void {
   readyToast(
-    t('get.ready.installed', { name }),
-    `${readyWho(scope.hostId, agents)} · ${t('get.ready.whenNewSession')}`,
+    t(connected ? 'market.get.connected' : 'market.get.installed', { name }),
+    readyWho(scope.hostId, agents),
     tryAction(scope.hostId),
     undo,
   )
 }
 
-/**
- * A plugin: where it went and whether it runs in the sandbox, or the setting it still needs, with
- * Get started (or Go to settings while a required setting is empty) when its page is not open.
- */
+/** A plugin: ready, or the setting it still needs, with the way to it when its page is not open. */
 export function pluginReady(
-  scope: HostScope,
   plugin: InstalledKettuPlugin,
   open: (() => void) | undefined,
   undo?: () => void,
 ): void {
   const locale = currentLocale()
-  const name = pluginTitle(plugin.contents, locale)
-  const host = resolveHostLabel(scope.hostId)
   const missing = missingSettings(plugin)
-  const detail =
+  readyToast(
+    t('market.get.installed', { name: pluginTitle(plugin.contents, locale) }),
     missing.length > 0
       ? t('get.ready.pluginNeeds', {
           setting: new Intl.ListFormat(locale, { type: 'conjunction' }).format(
             missing.map((setting) => settingTitle(setting, locale)),
           ),
         })
-      : plugin.contents.script
-        ? t('get.ready.pluginSandbox', { host })
-        : t('get.ready.pluginWhere', { host })
-  readyToast(
-    t('get.ready.installed', { name }),
-    detail,
-    open
-      ? {
-          label: missing.length > 0 ? t('get.ready.goToSettings') : t('get.ready.getStarted'),
-          onClick: open,
-        }
       : undefined,
+    open && missing.length > 0 ? { label: t('market.do.setUp'), onClick: open } : undefined,
     undo,
   )
 }
 
-/** An avatar pack: where it went, and Bot settings, where a Bot puts it on. */
 /** Whether the dialog that asks which Bot gets a new avatar is open. */
 export const useBotAvatarChooser = create<{ open: boolean }>(() => ({ open: false }))
 
@@ -132,22 +130,23 @@ export function chooseBotAvatar(): void {
   else if (bots.length > 1) useBotAvatarChooser.setState({ open: true })
 }
 
-export function avatarPackReady(scope: HostScope, name: string, undo?: () => void): void {
+/** An avatar pack: a Bot can wear it now. */
+export function avatarPackReady(name: string, undo?: () => void): void {
   const hasBots = Object.keys(useBotsStore.getState().byId).length > 0
   readyToast(
-    t('get.ready.installed', { name }),
-    t('get.ready.avatarWhere', { host: resolveHostLabel(scope.hostId) }),
-    hasBots ? { label: t('get.ready.goToBotSettings'), onClick: chooseBotAvatar } : undefined,
+    t('market.get.installed', { name }),
+    undefined,
+    hasBots ? { label: t('market.do.giveToBot'), onClick: chooseBotAvatar } : undefined,
     undo,
   )
 }
 
-/** A workflow, installed and approved: ready for new requests, started with it right away. */
+/** A workflow, installed and approved: started with it right away. */
 export function workflowReady(name: string, workflowId: string, undo?: () => void): void {
   readyToast(
-    t('get.ready.approved', { name }),
-    t('get.ready.whenNewRequest'),
-    { label: t('get.ready.startRequest'), onClick: () => startRequestWith(workflowId) },
+    t('market.get.approved', { name }),
+    undefined,
+    { label: t('market.do.startRequest'), onClick: () => startRequestWith(workflowId) },
     undo,
   )
 }

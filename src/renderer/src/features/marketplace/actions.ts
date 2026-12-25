@@ -156,7 +156,6 @@ export async function installServer(
   agents: AgentChoice,
   values: Record<string, string>,
   options?: {
-    changeAgents?: () => void
     silentToast?: boolean
     silentError?: boolean
     /** Says why the install failed, whether or not a toast does. */
@@ -208,6 +207,8 @@ export async function installServer(
         server.title,
         agents,
         () => void uninstallServer(scope, server.id, { quiet: true }).catch(() => {}),
+        // Nothing of a remote one was installed here.
+        server.spec.type === 'http',
       )
     }
     void scope.request('market.checkMcp', { serverId: server.id }).catch(() => {})
@@ -283,14 +284,17 @@ export async function uninstallServer(
   const giveBack = await takeFromBots(scope, 'mcp', server)
   if (options?.quiet) return
   toast(
-    t('get.uninstall.done', { name: server.title }),
+    // Nothing of a remote one was ever installed.
+    t(server.spec.type === 'http' ? 'market.get.removed' : 'market.get.gone', {
+      name: server.title,
+    }),
     {
       label: t('get.ready.undo'),
       onClick: () =>
         void editServers(scope, { put: [server] })
           .then(giveBack)
           .then(() =>
-            toast(t('get.uninstall.restored', { name: server.title }), undefined, {
+            toast(t('market.get.back', { name: server.title }), undefined, {
               tone: 'success',
             }),
           )
@@ -328,7 +332,6 @@ export async function installSkill(
   agents: AgentChoice,
   busyId: string,
   options?: {
-    changeAgents?: (installedId: string) => void
     silentToast?: boolean
     silentError?: boolean
     /** Says why the install failed, whether or not a toast does. */
@@ -569,7 +572,7 @@ export async function removeSkill(
   if (options?.quiet) return
   const name = skillTitle(skill)
   toast(
-    t('get.uninstall.done', { name }),
+    t('market.get.gone', { name }),
     { label: t('get.ready.undo'), onClick: () => void restoreSkill(scope, skill, giveBack) },
     { tone: 'success', description: t('get.uninstall.doneNoteHeld') },
   )
@@ -584,7 +587,7 @@ async function restoreSkill(
   try {
     await bringBackSkill(scope, skill)
     await giveBack()
-    toast(t('get.uninstall.restored', { name }), undefined, { tone: 'success' })
+    toast(t('market.get.back', { name }), undefined, { tone: 'success' })
   } catch (e) {
     warn(t('get.uninstall.restoreFailed', { name, error: errorMessage(e) }))
   }
@@ -910,7 +913,8 @@ export async function connectServer(
   scope: HostScope,
   server: CatalogServer | MarketServer,
   agents: AgentChoice,
-  options: { silentToast?: boolean } = {},
+  /** `silentToast` may be asked at the end, for a dialog that shows the end itself while it is open. */
+  options: { silentToast?: boolean | (() => boolean) } = {},
 ): Promise<boolean> {
   const serverId = server.id
   const current = flowOf(scope, serverId)
@@ -1013,10 +1017,12 @@ export async function connectServer(
     })
   }
   setConnectFlow(scope.useMarketplaceStore, serverId, null)
-  if (!scope.forBot && !options.silentToast) {
+  const silent =
+    typeof options.silentToast === 'function' ? options.silentToast() : options.silentToast
+  if (!scope.forBot && !silent) {
     readyToast(
-      t('get.ready.connected', { name: server.title }),
-      `${readyWho(scope.hostId, agents)} · ${t('get.ready.whenNewSession')}`,
+      t('market.get.connected', { name: server.title }),
+      readyWho(scope.hostId, agents),
       tryAction(scope.hostId),
     )
   }

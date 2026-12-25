@@ -284,23 +284,24 @@ export type MarketplaceTab =
 /** Routes of earlier versions that links may still name; each opens its new home. */
 export type MarketplaceTabLink = MarketplaceTab | 'updates' | 'builtin'
 
-/** The kind tabs of Installed, in the order they show. */
+/** What Installed can show: everything, or one kind of its filter row, in the order they stand. */
 export const MARKETPLACE_INSTALLED_TABS = [
-  'plugins',
+  'all',
   'mcp',
   'skills',
   'workflows',
-  'cards',
+  'plugins',
   'themes',
-  'avatars',
+  'cards',
   'builtin',
 ] as const
 
-/** One kind tab of Installed. */
+/** Everything that is installed, or one kind of it. */
 export type MarketplaceInstalledTab = (typeof MARKETPLACE_INSTALLED_TABS)[number]
 
 /** Installed tabs of earlier versions that links may still name. */
-export type MarketplaceInstalledTabLink = MarketplaceInstalledTab | 'overview' | 'commands'
+export type MarketplaceInstalledTabLink =
+  MarketplaceInstalledTab | 'overview' | 'commands' | 'avatars'
 
 /** The `item` of the page Kettu's own tools had in earlier versions. */
 const MARKETPLACE_KETTU_TOOLS_ITEM = 'builtin:kettu'
@@ -309,9 +310,19 @@ function isInstalledTab(value: unknown): value is MarketplaceInstalledTab {
   return (MARKETPLACE_INSTALLED_TABS as readonly unknown[]).includes(value)
 }
 
-/** Reads a stored Installed tab, falling back to the first one. */
+/** Reads a stored Installed tab, falling back to everything. */
 export function readMarketplaceInstalledTab(value: unknown): MarketplaceInstalledTab {
-  return isInstalledTab(value) ? value : 'plugins'
+  return isInstalledTab(value) ? value : 'all'
+}
+
+/** The tab of Installed a link names now; null for one that no longer exists. */
+function installedTabOf(
+  link: MarketplaceInstalledTabLink | undefined,
+): MarketplaceInstalledTab | null {
+  // Avatar packs stand with the themes, and the overview is Installed with no filter lit.
+  if (link === 'avatars') return 'themes'
+  if (link === 'overview') return 'all'
+  return isInstalledTab(link) ? link : null
 }
 
 /**
@@ -329,7 +340,7 @@ export function resolveMarketplaceRoute(
   }
   const next: MarketplaceTab | undefined = tab === 'updates' ? 'installed' : tab
   if (next !== 'installed') return { tab: next }
-  return { tab: next, subtab: isInstalledTab(subtab) ? subtab : lastInstalledTab }
+  return { tab: next, subtab: installedTabOf(subtab) ?? lastInstalledTab }
 }
 
 // An artifact in the viewer, which Back leaves for what the main area showed before; `history`
@@ -762,7 +773,8 @@ interface Persisted {
   layout?: unknown
   /** Under a new name since the page went flat: every run saved the old grouping as it was. */
   artifactsDisplay?: { arrange?: string; group?: string; sort?: string }
-  marketplaceInstalledTab?: MarketplaceInstalledTab
+  /** Under a new name since every kind shows together: earlier runs always saved one kind. */
+  marketplaceInstalledShows?: MarketplaceInstalledTab
 }
 
 const KEY = 'view:v1'
@@ -787,7 +799,7 @@ export function updateMigratedLastSessionId(from: string, to: string): void {
 export const useViewStore = create<ViewStore>()(() => ({
   newSessionDraft: null,
   lastMarketplaceView: null,
-  marketplaceInstalledTab: readMarketplaceInstalledTab(saved.marketplaceInstalledTab),
+  marketplaceInstalledTab: readMarketplaceInstalledTab(saved.marketplaceInstalledShows),
   lastArtifactsView: null,
   lastRoutinesView: null,
   sidebarResetSeq: { overview: 0, usage: 0, routines: 0, artifacts: 0 },
@@ -1267,7 +1279,7 @@ function serializePersistedView(state: ViewStore): string {
     floatingBoardOpen: ofKept(state.floatingBoardOpen),
     layout: saveLayout(state.layout),
     artifactsDisplay: state.artifactsView,
-    marketplaceInstalledTab: state.marketplaceInstalledTab,
+    marketplaceInstalledShows: state.marketplaceInstalledTab,
   }
   return JSON.stringify(persisted)
 }

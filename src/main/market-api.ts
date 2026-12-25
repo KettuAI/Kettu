@@ -73,8 +73,17 @@ import {
   type VersionHoldReason,
   type VersionStatus,
 } from '@shared/market-publish'
+import {
+  askPeople,
+  PUBLIC_PEOPLE_CALLS,
+  readAuthors,
+  readIssueSum,
+  readPublisherCard,
+  readTipSum,
+} from './market-people-api'
 import { marketplaceAddress, marketplaceShareUrl } from '@shared/marketplace-links'
 import { reportEntriesOf, type PluginReportEntry } from '@shared/plugin-activity'
+import { marketPeopleCallOf, type MarketPeopleCall } from '@shared/market-people'
 import {
   FINGERPRINT,
   isPluginReportCategory,
@@ -86,6 +95,7 @@ import {
   isThemeBackgroundToken,
   parseColor,
   parseGradient,
+  LISTING_PREVIEW_TOKENS,
   PREVIEW_TOKENS,
   THEME_MODES,
   THEME_PACKAGE_MAX_BYTES,
@@ -702,7 +712,7 @@ function parseThemeSummary(value: unknown): { theme?: MarketThemeSummary } {
       const rawColors = record(rawPreview[mode])
       if (!rawColors) continue
       const colors: Record<string, string> = {}
-      for (const token of PREVIEW_TOKENS) {
+      for (const token of [...PREVIEW_TOKENS, ...LISTING_PREVIEW_TOKENS]) {
         const rawColor = rawColors[token]
         if (typeof rawColor !== 'string') continue
         const validColor = rawColor.length <= MAX_PREVIEW_COLOR && parseColor(rawColor) !== null
@@ -865,6 +875,9 @@ function parseListing(value: unknown): MarketListing {
     mine: fields.mine === true,
     shareUrl: marketplaceShareUrl(fields.shareUrl),
     ...parseMinKettuVersion(fields.minKettuVersion),
+    ...readPublisherCard(fields.publisher),
+    ...readTipSum(fields.tips),
+    ...readIssueSum(fields.issues),
   }
 }
 
@@ -1310,11 +1323,39 @@ export class MarketApi {
     const body = await this.json(`/directory${search ? `?${search}` : ''}`, { method: 'GET' })
     if (!Array.isArray(body?.items)) throw unexpected('directory')
     const total = isCount(body.total) ? body.total : undefined
+    const authors = readAuthors(body.authors)
     return {
       items: body.items.map(parseListing),
       next: text(body.next),
       ...(total !== undefined ? { total } : {}),
+      ...(authors.length > 0 ? { authors } : {}),
     }
+  }
+
+  /** Publishers, feedback, counts and tips. */
+  people(call: MarketPeopleCall): Promise<unknown> {
+    return askPeople(
+      {
+        json: (path, init) => this.json(path, init),
+        bytes: async (path, accept, maxBytes) => {
+          const response = await this.send(path, { method: 'GET', headers: { accept } })
+          if (!response.ok) await this.refused(response)
+          const bytes = await readBody(response, maxBytes)
+          if (bytes === null) throw unexpected('request')
+          const type = response.headers.get('content-type')?.split(';')[0]?.trim() ?? ''
+          return { bytes, type }
+        },
+        listing: (item) => {
+          try {
+            return parseListing(item)
+          } catch {
+            return null
+          }
+        },
+        unexpected: () => unexpected('request'),
+      },
+      call,
+    )
   }
 
   async listing(id: string): Promise<MarketListing> {
@@ -1621,7 +1662,7 @@ const PUBLIC_MARKET_CALLS = new Set<MarketCall['kind']>([
   'icon',
 ])
 
-const SORTS: readonly MarketDirectorySort[] = ['popular', 'recent', 'official']
+const SORTS: readonly MarketDirectorySort[] = ['popular', 'recent', 'official', 'tips']
 
 const isText = (value: unknown, max: number): value is string =>
   typeof value === 'string' && value.length > 0 && value.length <= max
@@ -1773,6 +1814,8 @@ export function marketCallOf(value: unknown): MarketCall | null {
       return isPluginReport(call.report) ? (call as MarketCall) : null
     case 'recalls':
       return call.etag === null || isText(call.etag, 256) ? (call as MarketCall) : null
+    case 'people':
+      return marketPeopleCallOf(call.call) ? (call as MarketCall) : null
     default:
       return null
   }
@@ -1802,7 +1845,7 @@ export async function runMarketCall(
     if (error instanceof MarketApiError) return { error: error.failure }
     if (deps.signedOut(error)) {
       // Fall back to anonymous access for public read-only endpoints when signed out.
-      if (PUBLIC_MARKET_CALLS.has(call.kind) && (deps.allowAnonymous?.() ?? true)) {
+      if (isPublicCall(call) && (deps.allowAnonymous?.() ?? true)) {
         try {
           const result = await perform(
             new MarketApi({
@@ -1840,6 +1883,11 @@ export async function runMarketCall(
     return { error: { code: 'failed', status: null, message: (error as Error).message } }
   }
 }
+
+const isPublicCall = (call: MarketCall): boolean =>
+  call.kind === 'people'
+    ? PUBLIC_PEOPLE_CALLS.has(call.call.do)
+    : PUBLIC_MARKET_CALLS.has(call.kind)
 
 /** What is the same for everyone is asked for without the account, always. */
 async function readPublic(
@@ -1941,6 +1989,8 @@ async function perform(api: MarketApi, call: MarketCall): Promise<unknown> {
     case 'plugin-report':
       await api.reportPlugin(call.report)
       return null
+    case 'people':
+      return api.people(call.call)
     default:
       throw new MarketApiError({ code: 'invalid', status: null, message: 'Unknown call.' })
   }

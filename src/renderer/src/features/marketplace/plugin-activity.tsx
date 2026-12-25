@@ -29,7 +29,6 @@ import {
 } from '@shared/plugin-activity'
 import type { InstalledKettuPlugin } from '@shared/plugins'
 import { Icon } from '@renderer/components/affect/app-shell'
-import { Button } from '@renderer/components/affect/button'
 import {
   exactCount,
   fullTime,
@@ -41,6 +40,7 @@ import {
 import { currentLocale } from '@renderer/lib/i18n'
 import { pageGlide } from '@renderer/lib/row-glide'
 import { ConfirmDialog } from './dialogs'
+import { MarketButton, Shelf } from './market-ui'
 import { ACTIVITY_SECTION, usePluginActivity } from './plugin-activity-read'
 import { pluginTitle } from './plugin-model'
 import './plugin-activity.css'
@@ -141,19 +141,21 @@ export function PluginActivitySection({ plugin }: { plugin: InstalledKettuPlugin
   // A plugin without a script does nothing of its own, unless an earlier version had one.
   if (entries === null || (!plugin.contents.script && entries.length === 0)) return null
   return (
-    <section className="k-plug-sec" id={ACTIVITY_SECTION}>
-      <div className="k-plug-sec__head">
-        <h3>{t('activity.heading')}</h3>
-        {entries.length > 0 && (
-          <Button size="sm" variant="ghost" onClick={() => setClearing(true)}>
+    <Shelf
+      id={ACTIVITY_SECTION}
+      title={t('activity.heading')}
+      end={
+        entries.length > 0 && (
+          <MarketButton look="quiet" onClick={() => setClearing(true)}>
             {t('activity.clear')}
-          </Button>
-        )}
-      </div>
+          </MarketButton>
+        )
+      }
+    >
       {groups.length === 0 ? (
         <p className="k-act__empty">{t('activity.empty')}</p>
       ) : (
-        <div ref={glideRows} className="mx-list k-act">
+        <div ref={glideRows} className="mkt-lines k-act">
           {groups.map((group) => (
             <GroupRow
               key={group.kind}
@@ -164,7 +166,7 @@ export function PluginActivitySection({ plugin }: { plugin: InstalledKettuPlugin
           ))}
         </div>
       )}
-      <p className="k-plug-sec__hint">{t('activity.note')}</p>
+      <p className="mkt-under">{t('activity.note')}</p>
       <ConfirmDialog
         open={clearing}
         onOpenChange={setClearing}
@@ -173,7 +175,7 @@ export function PluginActivitySection({ plugin }: { plugin: InstalledKettuPlugin
         confirm={t('activity.clear')}
         action={clear}
       />
-    </section>
+    </Shelf>
   )
 }
 

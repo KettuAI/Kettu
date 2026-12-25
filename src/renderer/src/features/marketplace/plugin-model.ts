@@ -63,48 +63,7 @@ export const ITEM_ICON: Record<PluginItemKind, IconSvgElement> = {
   template: Layout01Icon,
 }
 
-/** A small tag under a plugin's line: how many it holds of a kind, or its one server's name. */
-export type PluginTag =
-  | { kind: Exclude<PluginItemKind, 'server'>; count: number }
-  | { kind: 'server'; count: number; name: string | null }
-  | { kind: 'script' }
-
 export const SCRIPT_ICON = CodeIcon
-
-function tagsOf(
-  counts: Record<PluginItemKind, number>,
-  server: string | null,
-  script: boolean,
-): PluginTag[] {
-  const tags: PluginTag[] = []
-  for (const kind of ITEM_KINDS) {
-    if (counts[kind] === 0) continue
-    tags.push(
-      kind === 'server'
-        ? { kind, count: counts.server, name: counts.server === 1 ? server : null }
-        : { kind, count: counts[kind] },
-    )
-  }
-  if (script) tags.push({ kind: 'script' })
-  return tags
-}
-
-/** The tags of what an installed or inspected package holds. */
-export function contentsTags(contents: PluginContents): PluginTag[] {
-  return tagsOf(
-    {
-      skill: contents.skills.length,
-      server: contents.servers.length,
-      command: contents.commands.length,
-      role: contents.roles.length,
-      workflow: contents.workflows.length,
-      theme: contents.themes.length,
-      template: contents.templates.length,
-    },
-    contents.servers[0]?.name ?? null,
-    contents.script !== null,
-  )
-}
 
 const ADDS_KIND: Record<string, PluginItemKind> = {
   skills: 'skill',
@@ -116,46 +75,8 @@ const ADDS_KIND: Record<string, PluginItemKind> = {
   templates: 'template',
 }
 
-/** The tags of what a listing's publisher check says its version holds. */
-export function addsTags(adds: PublishAdds[] | undefined): PluginTag[] {
-  const counts = Object.fromEntries(ITEM_KINDS.map((kind) => [kind, 0])) as Record<
-    PluginItemKind,
-    number
-  >
-  let server: string | null = null
-  let script = false
-  for (const group of adds ?? []) {
-    if (group.label === 'script') {
-      script = true
-      continue
-    }
-    const kind = ADDS_KIND[group.label]
-    if (!kind) continue
-    counts[kind] += group.items.length
-    if (kind === 'server') server = group.items[0] ?? null
-  }
-  return tagsOf(counts, server, script)
-}
-
-/** How many items a package holds. */
-export function itemCount(contents: PluginContents): number {
-  return (
-    contents.skills.length +
-    contents.servers.length +
-    contents.commands.length +
-    contents.roles.length +
-    contents.workflows.length +
-    contents.themes.length +
-    contents.templates.length
-  )
-}
-
 export function pluginTitle(contents: PluginContents, locale: string): string {
   return pluginText(contents.titles, contents.title, locale)
-}
-
-export function pluginDescription(contents: PluginContents, locale: string): string {
-  return pluginText(contents.descriptions, contents.description, locale)
 }
 
 /** One line of a plugin's page: what an item is, and a sentence about it. */
@@ -385,6 +306,7 @@ export function permissionRows(permissions: readonly string[]): PermissionRow[] 
     )
 }
 
+/** The secrets of its plugin a server names that are not filled in, which it does not run without. */
 /** The plugin an item of the skills or MCP servers kept came with, by its kept id. */
 export function pluginOfItem(
   plugins: readonly InstalledKettuPlugin[] | null,
@@ -395,7 +317,6 @@ export function pluginOfItem(
   return plugins?.find((plugin) => plugin.id === item.pluginId) ?? null
 }
 
-/** The secrets of its plugin a server names that are not filled in, which it does not run without. */
 export function waitingSecrets(
   server: MarketServer,
   plugins: readonly InstalledKettuPlugin[] | null,
@@ -416,12 +337,6 @@ export function isPluginItem(id: string): boolean {
 /** The host name and path of a GitHub address, without the scheme. */
 export function githubShort(url: string): string {
   return url.replace(/^https?:\/\//, '').replace(/\/$/, '')
-}
-
-/** Whether text is a github.com address the host can read a plugin from. */
-export function isGithubAddress(text: string): boolean {
-  const url = URL.parse(text)
-  return url?.protocol === 'https:' && url.hostname === 'github.com' && url.pathname.length > 1
 }
 
 /** The row id a search result or an agent's open_settings names a plugin's setting by. */
@@ -459,7 +374,7 @@ export function channelText(channel: Channel): { title: string; description: str
 }
 
 /** A setting's title inside a sentence: lowercased in English, unless it starts with an acronym. */
-function inSentence(title: string, locale: string): string {
+export function inSentence(title: string, locale: string): string {
   if (!locale.startsWith('en')) return title
   const [first = '', second = ''] = title
   return second !== '' && second === second.toLowerCase()

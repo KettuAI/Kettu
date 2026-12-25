@@ -1,74 +1,25 @@
-// First section on Marketplace search results: matching installed items rendered as compact
-// grouped rows that open the item; switching and using happen on Installed and the item page.
+// What a search finds of the things that are here already, as the rows they have on Installed.
 
-import { useMemo } from 'react'
-import { ArrowRight01Icon } from '@hugeicons/core-free-icons'
-import { useTranslation } from 'react-i18next'
-import { Icon } from '@renderer/components/affect/app-shell'
-import { pageGlide } from '@renderer/lib/row-glide'
-import type { DiscoverKind } from './discover-model'
-import { HighlightedText } from './discover-views'
-import { cardKeyDown } from './installed-common'
-import { useChosenComputerFacts, useMarketplaceScopeInfo } from './multi-host'
-import type { InstalledSearchMatches } from './search-installed-hooks'
+import { HereRow, RowList } from './installed-rows'
+import type { HereThing } from './installed-things'
+import { useInstalledWork } from './installed-work'
 
-const glideRows = pageGlide('.mk4-r')
-
-export function SearchInstalledSection({
+export function SearchInstalledRows({
+  items,
   query,
-  kind,
-  matches,
 }: {
+  items: readonly HereThing[]
   query: string
-  kind: DiscoverKind
-  matches: InstalledSearchMatches
 }) {
-  const { t } = useTranslation('marketplace')
-  const { hasMultipleComputers } = useMarketplaceScopeInfo()
-  const chosen = useChosenComputerFacts()
-  const visible = useMemo(
-    () => (kind === 'all' ? matches.items : matches.items.filter((item) => item.kind === kind)),
-    [kind, matches.items],
-  )
-  if (visible.length === 0) return null
-
+  const work = useInstalledWork(items)
   return (
-    <section className="mx-dsec" style={{ marginTop: 22 }}>
-      <div className="mk4-gh">
-        <h2>
-          {hasMultipleComputers
-            ? t('computers.search.installedOn', { name: chosen.name })
-            : t('search.installedHeading')}
-        </h2>
-        <span className="mk4-gh__n">{visible.length}</span>
-        {hasMultipleComputers && (
-          <span className="mk4-gh__sub">{t('computers.search.installedSub')}</span>
-        )}
-      </div>
-      <div ref={glideRows} className="mk4-card">
-        {visible.map((item) => (
-          <div
-            key={item.key}
-            className="mk4-r"
-            data-off={item.off || undefined}
-            role="link"
-            tabIndex={0}
-            onClick={item.onOpen}
-            onKeyDown={cardKeyDown(item.onOpen)}
-          >
-            {item.tile}
-            <div className="mk4-r__body">
-              <div className="mk4-r__n">
-                <HighlightedText text={item.name} query={query} />
-              </div>
-              <div className="mk4-r__s">{item.status}</div>
-            </div>
-            <span className="mk4-r__chev" aria-hidden="true">
-              <Icon icon={ArrowRight01Icon} size={16} />
-            </span>
-          </div>
+    <>
+      <RowList>
+        {items.map((thing) => (
+          <HereRow key={thing.key} thing={thing} work={work} query={query} />
         ))}
-      </div>
-    </section>
+      </RowList>
+      {work.dialogs}
+    </>
   )
 }

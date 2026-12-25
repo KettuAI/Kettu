@@ -273,19 +273,19 @@ describe('deriveMarketplaceUpdateSummary & deriveSidebarMarketplaceSignal', () =
       },
     })
 
-    // A new workflow version waits for approval, so it is never a routine update.
-    expect(summary.attentionCount).toBe(1)
+    // A new workflow version is read before it runs, and the approved one works until then.
+    expect(summary.attentionCount).toBe(0)
     expect(summary.deferredUpdateCount).toBe(1)
-    expect(summary.updateCount).toBe(5)
+    expect(summary.updateCount).toBe(6)
     expect(summary.workflowsHeld).toBe(1)
     expect(summary.byKind).toEqual({
       plugins: { attention: 0, updates: 2 },
       skills: { attention: 0, updates: 1 },
       mcp: { attention: 0, updates: 1 },
-      workflows: { attention: 1, updates: 0 },
+      workflows: { attention: 0, updates: 1 },
       themes: { attention: 0, updates: 1 },
     })
-    expect(deriveSidebarMarketplaceSignal(summary)).toEqual({ kind: 'attention', count: 1 })
+    expect(deriveSidebarMarketplaceSignal(summary)).toEqual({ kind: 'updates', count: 6 })
   })
 
   it('prioritizes fox-orange attention count over routine updates when blocking items exist', () => {
@@ -317,14 +317,14 @@ describe('deriveMarketplaceUpdateSummary & deriveSidebarMarketplaceSignal', () =
       },
     })
 
-    expect(summary.attentionCount).toBe(4)
-    expect(summary.updateCount).toBe(1)
+    expect(summary.attentionCount).toBe(3)
+    expect(summary.updateCount).toBe(2)
     expect(summary.pluginsHeld).toBe(1)
     expect(summary.workflowsHeld).toBe(1)
     expect(summary.readyUpdateCount).toBe(3)
     expect(summary.byKind.plugins).toEqual({ attention: 2, updates: 1 })
-    expect(summary.byKind.workflows).toEqual({ attention: 2, updates: 0 })
-    expect(deriveSidebarMarketplaceSignal(summary)).toEqual({ kind: 'attention', count: 4 })
+    expect(summary.byKind.workflows).toEqual({ attention: 1, updates: 1 })
+    expect(deriveSidebarMarketplaceSignal(summary)).toEqual({ kind: 'attention', count: 3 })
   })
 })
 

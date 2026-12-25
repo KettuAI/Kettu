@@ -9,18 +9,15 @@ import {
   specInputs,
   type CatalogServer,
   type CatalogSkill,
-  type AgentOwnPlugin,
   type MarketCatalog,
   type MarketServer,
   type MarketSkill,
   type McpSpec,
 } from '@shared/marketplace'
-import type { TFunction } from 'i18next'
 import { communityName, listingIdOf, type CommunityStanding } from '@shared/market-community'
 import { resolveCatalogServerEntry } from '@shared/marketplace-discover'
 import { compareVersions } from '@shared/market-publish'
 import { BUILTIN_THEME_ID } from '@shared/themes'
-import { basename } from '@renderer/lib/format'
 import { currentLocale } from '@renderer/lib/i18n'
 import type { HostScope } from '@renderer/stores/host-scope'
 import { useThemesStore } from '@renderer/stores/themes'
@@ -240,10 +237,6 @@ export function skillMatches(skill: CatalogSkill | MarketSkill, query: string): 
   )
 }
 
-export function skillFromAnthropic(skill: CatalogSkill): boolean {
-  return /anthropic/i.test(skill.publisher) || skill.id.startsWith('anthropics/skills')
-}
-
 /** Whether a listing matches what the search field holds, by its name, maker, aliases and line. */
 export function matchesQuery(listing: Listing, query: string): boolean {
   return matchesText(
@@ -281,27 +274,3 @@ export function oauthFlow(spec: McpSpec): 'browser' | 'device' | null {
 }
 
 export { splitCommand } from '@shared/mcp-command'
-
-/** Other servers of the catalog to show under a listing: its publisher's, else its sections'. */
-export function relatedServers(id: string, catalog: MarketCatalog | null, limit = 4) {
-  const all = catalogServers(catalog).filter((item) => item.id !== id)
-  const self = catalogServers(catalog).find((item) => item.id === id)
-  const sections = (catalog?.sections ?? []).filter((s) => s.items.some((item) => item.id === id))
-  const categorySections = sections.filter((s) => s.id !== 'featured')
-  const sectionId = categorySections[0]?.id ?? null
-  const same = self ? all.filter((item) => item.publisher === self.publisher) : []
-  if (same.length >= 2) return { byPublisher: true, sectionId, items: same.slice(0, limit) }
-  const preferred = categorySections.length > 0 ? categorySections : sections
-  const near = preferred.flatMap((s) => s.items).filter((item) => item.id !== id)
-  const items = [...new Map((near.length ? near : all).map((item) => [item.id, item])).values()]
-  return { byPublisher: false, sectionId, items: items.slice(0, limit) }
-}
-
-/** Where a plugin is installed: every project, or the one project. */
-export function scopeLine(plugin: AgentOwnPlugin, t: TFunction<'marketplace'>): string {
-  return plugin.scope === 'user'
-    ? t('plugin.scopeUser')
-    : t(plugin.scope === 'local' ? 'plugin.scopeLocalIn' : 'plugin.scopeProjectIn', {
-        project: basename(plugin.projectPath ?? ''),
-      })
-}

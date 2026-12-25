@@ -1,22 +1,18 @@
-// The publish page's screenshots block: images are added, removed and dragged into order.
+// The pictures of a draft: added from the computer, removed, and dragged into order.
 
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useState, type ReactNode } from 'react'
 import { DragDropProvider, type DragEndEvent } from '@dnd-kit/react'
 import { isSortable, useSortable } from '@dnd-kit/react/sortable'
-import { Cancel01Icon, ImageUploadIcon } from '@hugeicons/core-free-icons'
+import { Cancel01Icon } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
-import {
-  LISTING_SCREENSHOTS,
-  MARKET_ICON_TYPES,
-  type ListingScreenshot,
-  type MarketIconType,
-} from '@shared/market-publish'
+import { LISTING_SCREENSHOTS, type ListingScreenshot } from '@shared/market-publish'
 import { Icon } from '@renderer/components/affect/app-shell'
-import { Button } from '@renderer/components/affect/button'
 import { tabSensors } from '@renderer/components/tab-sensors'
 import { useHostScope } from '@renderer/stores/host-scope'
+import { MarketButton, Shelf } from './market-ui'
 import type { PublishMode } from './publish-page'
-import { shotKey, type PageShot } from './publish-shots'
+import { shotKey, type PageShot, type PublishShots } from './publish-shots'
+import type { ShotPicker } from './publish-shot-picker'
 
 /** A listing's screenshot, once the host fetched and checked it. */
 function ListedImage({ shot: { url: at, sha256, type } }: { shot: ListingScreenshot }) {
@@ -34,7 +30,7 @@ function ListedImage({ shot: { url: at, sha256, type } }: { shot: ListingScreens
       live = false
     }
   }, [request, at, sha256, type])
-  return url ? <img src={url} alt="" draggable={false} /> : <span className="pp-shot__wait" />
+  return url ? <img src={url} alt="" draggable={false} /> : <span className="mkt-shotrow__wait" />
 }
 
 function Shot({
@@ -62,7 +58,7 @@ function Shot({
   return (
     <figure
       ref={ref}
-      className="pp-shot"
+      className="mkt-shotrow__one"
       data-file={'path' in shot ? '' : undefined}
       data-sorts={sorts || undefined}
       data-dragging={isDragging || undefined}
@@ -79,7 +75,7 @@ function Shot({
       {onRemove && (
         <button
           type="button"
-          className="pp-shot__x"
+          className="mkt-shotrow__x"
           data-kc-action=""
           disabled={held}
           aria-label={t('publishPage.shots.remove')}
@@ -93,99 +89,68 @@ function Shot({
   )
 }
 
-export function ScreenshotsBlock({
+/** The pictures of a draft, in the order the page shows them; none leaves the shelf out. */
+export function ScreenshotsShelf({
   mode,
-  shots,
-  busy,
-  undone,
-  onAdd,
-  onArrange,
+  shots: { shown, busy, undone, arrange },
+  changes,
+  picker,
+  tag,
 }: {
   mode: PublishMode
-  shots: PageShot[]
-  busy: boolean
-  undone: number
-  /** Null where the page cannot change them. */
-  onAdd: ((type: MarketIconType, data: string) => void) | null
-  onArrange: ((shots: PageShot[]) => void) | null
+  shots: PublishShots
+  /** Whether the page can change them. */
+  changes: boolean
+  picker: ShotPicker
+  tag?: ReactNode
 }) {
   const { t } = useTranslation('marketplace')
-  const input = useRef<HTMLInputElement>(null)
-  const [refused, setRefused] = useState(false)
   // A drag that changed nothing puts them back as they were.
   const [drawn, setDrawn] = useState(0)
-  const edits = mode === 'edit' && onArrange !== null
-  const pick = (file: File) => {
-    const type = MARKET_ICON_TYPES.find((each) => each === file.type)
-    if (!type || file.size > LISTING_SCREENSHOTS.bytes) {
-      setRefused(true)
-      return
-    }
-    setRefused(false)
-    const reader = new FileReader()
-    reader.onload = () => {
-      const text = typeof reader.result === 'string' ? reader.result : ''
-      const data = text.slice(text.indexOf(',') + 1)
-      if (data) onAdd?.(type, data)
-    }
-    reader.readAsDataURL(file)
-  }
+  const edits = mode === 'edit' && changes
+  if (shown.length === 0 && !picker.refused) return null
   const dragEnded = (event: DragEndEvent) => {
     const source = event.operation.source ?? null
     if (event.canceled || !isSortable(source)) return
     const { initialIndex, index } = source
-    const moved = shots[initialIndex]
+    const moved = shown[initialIndex]
     if (initialIndex === index || !moved || busy) {
       setDrawn((n) => n + 1)
       return
     }
-    onArrange?.(shots.toSpliced(initialIndex, 1).toSpliced(index, 0, moved))
-  }
-  if (shots.length === 0 && mode === 'preview') {
-    return <p className="pp-quiet">{t('publishPage.shots.none')}</p>
+    arrange(shown.toSpliced(initialIndex, 1).toSpliced(index, 0, moved))
   }
   return (
-    <div className="pp-shots">
-      <DragDropProvider key={`${drawn}-${undone}`} sensors={tabSensors} onDragEnd={dragEnded}>
-        {shots.map((shot, index) => (
-          <Shot
-            key={shotKey(shot)}
-            shot={shot}
-            index={index}
-            count={shots.length}
-            held={busy}
-            onRemove={edits ? () => onArrange(shots.filter((each) => each !== shot)) : null}
-          />
-        ))}
-      </DragDropProvider>
-      {mode === 'edit' && onAdd && shots.length < LISTING_SCREENSHOTS.max && (
-        <>
-          <Button
-            size="sm"
-            variant="secondary"
-            loading={busy}
-            icon={<Icon icon={ImageUploadIcon} size={14} />}
-            onClick={() => input.current?.click()}
-          >
-            {t('publishPage.shots.add')}
-          </Button>
-          <input
-            ref={input}
-            type="file"
-            hidden
-            accept={MARKET_ICON_TYPES.join(',')}
-            onChange={(event) => {
-              const file = event.target.files?.[0]
-              event.target.value = ''
-              if (file) pick(file)
-            }}
-          />
-        </>
-      )}
-      {mode === 'edit' && !onAdd && shots.length === 0 && (
-        <p className="pp-ph">{t('publishPage.shots.fromFolder')}</p>
-      )}
-      {refused && <p className="pp-link__bad">{t('publishPage.shots.bad')}</p>}
-    </div>
+    <Shelf
+      title={t('publishPage.block.screenshots')}
+      end={
+        mode === 'edit' && (
+          <span className="mkt-shelf__end">
+            {tag}
+            {edits && shown.length < LISTING_SCREENSHOTS.max && (
+              <MarketButton look="quiet" busy={busy} onClick={picker.pick}>
+                {t('publishPage.shots.add')}
+              </MarketButton>
+            )}
+          </span>
+        )
+      }
+    >
+      <div className="mkt-shotrow">
+        <DragDropProvider key={`${drawn}-${undone}`} sensors={tabSensors} onDragEnd={dragEnded}>
+          {shown.map((shot, index) => (
+            <Shot
+              key={shotKey(shot)}
+              shot={shot}
+              index={index}
+              count={shown.length}
+              held={busy}
+              onRemove={edits ? () => arrange(shown.filter((each) => each !== shot)) : null}
+            />
+          ))}
+        </DragDropProvider>
+      </div>
+      {picker.refused && <p className="mkt-refused">{t('publishPage.shots.bad')}</p>}
+    </Shelf>
   )
 }

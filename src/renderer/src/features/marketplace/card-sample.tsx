@@ -13,18 +13,17 @@ import type { CardData } from '@shared/market-card-page'
 import { parseReplyCard } from '@shared/reply-cards'
 import { lazyPart } from '@renderer/components/lazy-part'
 import { PartBoundary } from '@renderer/components/part-boundary'
-import {
-  Dialog,
-  DialogContent,
-  DialogDescription,
-  DialogHeader,
-  DialogTitle,
-} from '@renderer/components/ui/dialog'
 import { Skeleton } from '@renderer/components/ui/skeleton'
 import { cardPage, cardPreview } from '@renderer/stores/market-cards'
 import { useHostScope } from '@renderer/stores/host-scope'
 import { CardFrame } from '../session/reply-cards/market-frame'
-import './cards.css'
+import { MarketDialog, MarketDialogBody, MarketDialogFoot, MarketDialogHead } from './market-dialog'
+import { MarketButton } from './market-ui'
+import { useRemoveCard } from './card-get'
+import { openPublishFolder } from './publish-flow'
+import { cardSubject } from './tile-art'
+import { ItemTile } from './tiles'
+import './market-reply-cards.css'
 
 const ReplyCardView = lazyPart(() => import('../session/reply-cards/reply-card'))
 
@@ -83,15 +82,15 @@ export function CardCover({ of }: { of: SampleOf }) {
   const read = usePreview(of, seen)
   const [failed, setFailed] = useState(false)
   return (
-    <div ref={ref} className="mx-cc-cover" aria-hidden="true">
+    <div ref={ref} className="mkt-pic__v mkt-cover" aria-hidden="true">
       {read && (read.preview === null || failed) ? (
-        <span className="mx-cc-cover__none">{t('cards.failed')}</span>
+        <span className="mkt-cover__none">{t('cards.failed')}</span>
       ) : read?.preview ? (
-        <div className="mx-cc-cover__card" style={{ '--mx-cc-scale': COVER_SCALE } as object}>
+        <div className="mkt-cover__card" style={{ '--cover-scale': COVER_SCALE } as object}>
           <Small preview={read.preview} onFail={() => setFailed(true)} />
         </div>
       ) : (
-        <Skeleton className="mx-cc-cover__wait" />
+        <Skeleton className="mkt-cover__wait" />
       )}
     </div>
   )
@@ -133,9 +132,9 @@ function Sample({
   name: string
   preview: Pick<CardPreview, 'page' | 'sample'> | null
 }) {
-  const wait = <Skeleton className="mx-cc-sample__wait" />
+  const wait = <Skeleton className="mkt-sample__wait" />
   return (
-    <section className="mx-cc-sample">
+    <section className="mkt-sample">
       <PartBoundary fallback={wait}>
         {preview ? (
           <ReplyCardView
@@ -153,11 +152,34 @@ function Sample({
   )
 }
 
-/** One of the user's own cards, which has no page in the Marketplace: what it draws. */
-export function OwnCardDialog({ card, onClose }: { card: InstalledCard; onClose: () => void }) {
-  const { t, i18n } = useTranslation('marketplace')
+/** One of the user's own cards, which no listing has a page for: what it draws. */
+export function OwnCardDialog({
+  card,
+  onClose,
+}: {
+  card: InstalledCard | null
+  onClose: () => void
+}) {
+  // What it showed last stays while it closes.
+  const [last, setLast] = useState(card)
+  if (card && card !== last) setLast(card)
+  const shown = card ?? last
+  return (
+    <MarketDialog open={card !== null} onOpenChange={(open) => !open && onClose()} width="wide">
+      {shown && <OwnCard card={shown} onClose={onClose} />}
+    </MarketDialog>
+  )
+}
+
+function OwnCard({ card, onClose }: { card: InstalledCard; onClose: () => void }) {
+  const { t, i18n } = useTranslation(['marketplace', 'common'])
   const { hostId } = useHostScope()
+  const remove = useRemoveCard()
   const [page, setPage] = useState<string | null>()
+  // Its files are nowhere else, so uninstalling it is asked once more.
+  const [asking, setAsking] = useState(false)
+  const [busy, setBusy] = useState(false)
+  const { folder } = card
   useEffect(() => {
     let live = true
     cardPage(hostId, card).then(
@@ -168,19 +190,58 @@ export function OwnCardDialog({ card, onClose }: { card: InstalledCard; onClose:
       live = false
     }
   }, [hostId, card])
+  const uninstall = async () => {
+    setBusy(true)
+    if (await remove(card)) onClose()
+    setBusy(false)
+  }
   return (
-    <Dialog open onOpenChange={(open) => !open && onClose()}>
-      <DialogContent className="mx-cc-dialog sm:max-w-[min(760px,calc(100vw-64px))]">
-        <DialogHeader>
-          <DialogTitle>{cardName(card, i18n.language)}</DialogTitle>
-          <DialogDescription>{cardDescription(card, i18n.language)}</DialogDescription>
-        </DialogHeader>
+    <>
+      <MarketDialogHead
+        tile={<ItemTile subject={cardSubject(card.id)} />}
+        title={cardName(card, i18n.language)}
+        line={cardDescription(card, i18n.language)}
+      />
+      <MarketDialogBody>
         {page === null ? (
           <p>{t('cards.failed')}</p>
         ) : (
           <Sample name={card.ref} preview={page ? { page, sample: card.sample } : null} />
         )}
-      </DialogContent>
-    </Dialog>
+        {asking && <p role="alert">{t('cards.removeOwnText')}</p>}
+      </MarketDialogBody>
+      <MarketDialogFoot
+        start={
+          !asking && (
+            <MarketButton look="quiet" onClick={() => setAsking(true)}>
+              {t('market.do.uninstall')}
+            </MarketButton>
+          )
+        }
+      >
+        {asking ? (
+          <>
+            <MarketButton onClick={() => setAsking(false)}>
+              {t('common:actions.cancel')}
+            </MarketButton>
+            <MarketButton look="danger" busy={busy} onClick={() => void uninstall()}>
+              {t('market.do.uninstall')}
+            </MarketButton>
+          </>
+        ) : (
+          folder && (
+            <MarketButton
+              look="main"
+              onClick={() => {
+                onClose()
+                openPublishFolder({ path: folder, draftId: null })
+              }}
+            >
+              {t('cards.publish')}
+            </MarketButton>
+          )
+        )}
+      </MarketDialogFoot>
+    </>
   )
 }

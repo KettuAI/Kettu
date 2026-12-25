@@ -17,12 +17,18 @@ import { otherHosts, resolveHostLabel, useHostsStore } from '@renderer/stores/ho
 import { busyKey, setBusy } from '@renderer/stores/marketplace'
 import { useHostWorkflows, useWorkflowsStore } from '@renderer/stores/workflows'
 import { openMarketplace, type MarketplaceTab } from '@renderer/stores/view'
+import { create } from 'zustand'
 import { itemKey, updateFor } from './model'
 import { choosesVersion, listingOrigin, WORKFLOW_FILE_KB } from './workflow-model'
 import { workflowReady } from './ready'
 
 // Bound to the namespace only: each call reads the language shown at the time.
 const tm = i18n.getFixedT(null, 'marketplace')
+
+/** The workflow whose page opens with its approval, for a button elsewhere that means it. */
+export const useAskedReview = create<{ id: string | null }>(() => ({ id: null }))
+
+const askReview = (id: string): void => useAskedReview.setState({ id })
 
 /** The workflows of the host the page shows, as last read. */
 export function useWorkflows() {
@@ -99,6 +105,7 @@ export async function reviewWorkflowVersion(
     if (outcome !== 'updated') return outcome
   }
   if (!how.stay) {
+    askReview(entry.id)
     openMarketplace({
       item: itemKey({ kind: 'workflow', id: entry.id }),
       tab: how.tab ?? 'installed',

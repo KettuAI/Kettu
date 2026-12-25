@@ -99,6 +99,18 @@ describe('publishLeft', () => {
     ])
   })
 
+  it('blocks a missing license only where others get the thing', () => {
+    const en: ListingText = {
+      original: 'en',
+      texts: { en: { name: 'x', description: 'y', origin: 'original' } },
+    }
+    const ids = (more: Partial<LeftInput>) =>
+      publishLeft(input(en, more)).blocking.map((item) => item.id)
+    expect(ids({ licenseRequired: true, license: null })).toEqual(['license'])
+    expect(ids({ licenseRequired: true, license: 'MIT' })).toEqual([])
+    expect(ids({ license: null })).toEqual([])
+  })
+
   it('only suggests the README, and leaves other languages to the Marketplace', () => {
     const en: ListingText = {
       original: 'en',

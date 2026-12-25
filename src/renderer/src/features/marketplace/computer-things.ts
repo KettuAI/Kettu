@@ -10,7 +10,6 @@ import {
   thingKey,
   type ComputerFacts,
   type ComputerThing,
-  type MatrixKind,
   type ThingState,
 } from '@shared/marketplace-computers'
 import type { MarketplaceTargetHost } from '@shared/marketplace-multi-host'
@@ -449,9 +448,4 @@ export function sourceRead(
 export function openThing(read: ThingRead): void {
   const { item, hostId } = read.page
   openMarketplace({ item, tab: 'installed', ...(hostId !== undefined ? { hostId } : {}) })
-}
-
-/** The matrix kinds a thing falls in, for a label. */
-export function kindLabel(kind: MatrixKind): string {
-  return tm(`computers.matrix.kind.${kind}`)
 }

@@ -25,18 +25,7 @@ import { updateFor } from './model'
 import { usePublishedStore } from './published-hooks'
 import { skillSubject, type TileSubject } from './tile-art'
 
-export type SkillGroupBy = 'use' | 'publisher' | 'none'
 export type InstalledSkillUseGroup = SkillScenario | 'other'
-
-export const SKILL_USE_DOT_VAR: Record<InstalledSkillUseGroup, string> = {
-  docs: 'var(--tile-sky)',
-  frontend: 'var(--tile-pink)',
-  backend: 'var(--tile-teal)',
-  mobile: 'var(--tile-cyan)',
-  dev: 'var(--tile-violet)',
-  security: 'var(--tile-amber)',
-  other: 'var(--thread-faint)',
-}
 
 const COMMUNITY_CATEGORY_TO_SCENARIO: Record<string, SkillScenario> = {
   documents: 'docs',

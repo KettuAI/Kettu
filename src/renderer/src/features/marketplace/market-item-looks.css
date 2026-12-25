@@ -1,0 +1,416 @@
+/* The parts of an item's page and of its dialogs that only some kinds of thing have. */
+
+/* pictures the publisher gave */
+.mkt-shots {
+  display: grid;
+  grid-auto-flow: column;
+  grid-auto-columns: 82%;
+  gap: 12px;
+  margin-top: 22px;
+  overflow-x: auto;
+  scroll-snap-type: x mandatory;
+  scrollbar-width: none;
+}
+.mkt-shots[data-one] {
+  grid-auto-columns: 100%;
+}
+.mkt-shots img {
+  display: block;
+  width: 100%;
+  border-radius: 16px;
+  box-shadow: inset 0 0 0 1px var(--border-subtle);
+  scroll-snap-align: start;
+}
+.mkt-main > .mkt-tabs + .mkt-list > :is(.mkt-stage, .mkt-shot, .mkt-shots):first-child {
+  margin-top: 18px;
+}
+/* what the publisher wrote */
+.mkt-md .markdown {
+  font-size: inherit;
+  line-height: inherit;
+  color: inherit;
+}
+.mkt-md .markdown :is(h1, h2, h3, h4, h5, h6) {
+  margin: 16px 0 0;
+  padding: 0;
+  border: 0;
+  font-size: calc(13.5px * var(--ui-scale));
+  font-weight: 600;
+  line-height: calc(20px * var(--ui-scale));
+  letter-spacing: 0;
+  color: var(--ink);
+}
+.mkt-md .markdown > :first-child,
+.mkt-md .markdown > :first-child > :first-child {
+  margin-top: 0;
+}
+.mkt-md .markdown p {
+  margin: 5px 0 0;
+}
+.mkt-md .markdown :is(ul, ol) {
+  display: grid;
+  gap: 4px;
+  margin: 7px 0 0;
+  /* Each item leaves room for its own mark. */
+  padding-left: 0;
+}
+.mkt-md .markdown li {
+  margin: 0;
+  padding: 0;
+}
+.mkt-md .markdown li > p {
+  margin: 0;
+}
+.mkt-readme-foot {
+  margin-top: 14px;
+  font-size: calc(12.5px * var(--ui-scale));
+  color: var(--text-tertiary);
+}
+.mkt-readme-bad {
+  margin-bottom: 10px;
+  font-size: calc(12.5px * var(--ui-scale));
+  line-height: calc(17px * var(--ui-scale));
+  color: var(--warning);
+}
+.mkt-readme-bad button {
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
+.mkt .mkt-lang {
+  height: calc(26px * var(--ui-scale));
+  margin: -4px 0;
+}
+/* a chat with a Bot */
+.mkt-shot {
+  display: grid;
+  place-items: center;
+  margin-top: 22px;
+  padding: 26px;
+  border-radius: 16px;
+  background: color-mix(in srgb, var(--brand-chat) 9%, var(--bg-app));
+}
+.mkt-chat {
+  overflow: hidden;
+  width: min(380px, 100%);
+  border-radius: 14px;
+  background: var(--brand-chat-room);
+  box-shadow: 0 8px 28px -10px rgb(from var(--viewer-scrim) r g b / 22%);
+  font-size: 13px;
+  color: var(--brand-chat-ink);
+}
+.mkt-chat header {
+  padding: 11px 16px;
+  background: var(--brand-chat-says);
+  font-weight: 600;
+}
+.mkt .mkt-chat p {
+  width: fit-content;
+  max-width: 78%;
+  margin: 7px 12px 0;
+  padding: 7px 11px;
+  border-radius: 12px;
+  background: var(--brand-chat-says);
+  line-height: 18px;
+}
+.mkt .mkt-chat p[data-me] {
+  margin-left: auto;
+  background: var(--brand-chat-me);
+}
+.mkt .mkt-chat p:last-child {
+  margin-bottom: 14px;
+}
+/* a pack's characters, each with its own face */
+.mkt-stage .mkt-cast {
+  display: grid;
+  grid-template-columns: repeat(6, minmax(0, 1fr));
+  align-content: center;
+  justify-items: center;
+  gap: 12px 8px;
+  height: auto;
+  min-height: 168px;
+  max-height: none;
+  padding: 20px;
+  background: var(--pack-stage, var(--bg-subtle));
+  box-shadow: none;
+}
+.mkt-stage .mkt-cast .mx-ap-tile {
+  border: 0;
+}
+.mkt-stage .mkt-cast .mx-ap-tile[data-mode='fullBleed'] {
+  background: none !important;
+}
+/* a line that asks for much says so */
+.mkt-line b > :is(.mkt-risk, .mkt-tag) {
+  display: inline-block;
+  margin-left: 7px;
+  padding: 0 6px;
+  border-radius: 6px;
+  background: var(--bg-subtle);
+  font-style: normal;
+  font-size: calc(11.5px * var(--ui-scale));
+  font-weight: 500;
+  line-height: calc(17px * var(--ui-scale));
+  color: var(--text-secondary);
+  vertical-align: 1px;
+}
+.mkt-line b > .mkt-risk {
+  background: color-mix(in srgb, var(--attention) 12%, transparent);
+  color: var(--warning);
+}
+.mkt-line b > .mkt-risk[data-risk='high'] {
+  background: color-mix(in srgb, var(--danger) 10%, transparent);
+  color: var(--danger);
+}
+.mkt-line[data-risk='caution'] .mkt-line__i {
+  color: var(--attention);
+}
+.mkt-line[data-risk='high'] .mkt-line__i {
+  color: var(--danger);
+}
+.mkt-line b > .mkt-status {
+  display: inline-flex;
+  margin-left: 8px;
+}
+.mkt-line > span:not(.mkt-line__i) {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+}
+/* words under a part of a page */
+.mkt .mkt-under {
+  margin: 10px 2px 0;
+  font-size: calc(12.5px * var(--ui-scale));
+  line-height: calc(18px * var(--ui-scale));
+  color: var(--text-tertiary);
+  overflow-wrap: anywhere;
+}
+.mkt-under code + * {
+  margin-left: 6px;
+  vertical-align: middle;
+}
+/* in a dialog: another package it installs, a warning, what a version changed, what is folded */
+.mkt-also {
+  display: grid;
+  gap: 14px;
+  padding-top: 16px;
+  border-top: 1px solid var(--border-subtle);
+}
+.mkt-also > header {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 0;
+}
+.mkt-also > header b {
+  display: block;
+  font-size: calc(13.5px * var(--ui-scale));
+  font-weight: 600;
+  line-height: calc(19px * var(--ui-scale));
+  color: var(--ink);
+}
+.mkt-also > header small {
+  font-size: calc(12.5px * var(--ui-scale));
+  color: var(--text-secondary);
+}
+.mkt-over .mkt-warned {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  color: var(--warning);
+}
+.mkt-warned > svg {
+  flex: none;
+  margin-top: 2px;
+}
+.mkt-over .mkt-words {
+  white-space: pre-line;
+  overflow-wrap: anywhere;
+}
+.mkt-fold {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 0;
+  border: 0;
+  background: none;
+  font-size: calc(12.5px * var(--ui-scale));
+  line-height: calc(18px * var(--ui-scale));
+  color: var(--text-secondary);
+  cursor: pointer;
+}
+.mkt-fold:hover {
+  color: var(--text-primary);
+}
+.mkt-fold i {
+  font-style: normal;
+  color: var(--text-tertiary);
+}
+.mkt-fold > svg {
+  transition: rotate 160ms ease;
+}
+.mkt-fold[aria-expanded='true'] > svg {
+  rotate: 180deg;
+}
+.mkt-fold + .mkt-lines {
+  margin-top: 8px;
+}
+/* a value asked for right where it is missing */
+.mkt-notice--f .mkt-in {
+  width: 280px;
+}
+/* a workflow looked at before it may run */
+.mkt-review__what {
+  display: grid;
+  gap: 14px;
+  min-width: 0;
+}
+.mkt-review .mkt-box__label .k-mkt-link {
+  margin-left: auto;
+  font-weight: 400;
+}
+/* with no main button, the menu stands over the state */
+.mkt-side__go:has(> .mkt-side__none):has(+ .mkt-state-row) {
+  translate: 0 -3px;
+}
+/* a face straight on the ground of its pack */
+.mkt-face-tile > .mx-ap-tile[data-mode='fullBleed'] {
+  --ap-sz: 100% !important;
+  border: 0;
+  background: none !important;
+}
+/* three short values side by side */
+.mkt-over .mkt-three {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 10px;
+}
+/* a file beside its button, in the rows of facts */
+.mkt-fact-file {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  max-width: 100%;
+}
+.mkt-fact-file > span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.mkt-go-off {
+  display: flex;
+  flex: 1;
+}
+/* the settings of a plugin, in the page's trays */
+.mkt-set :is(.ui-sg-card, .k-plug-view) {
+  margin-top: 0;
+  border-radius: 14px;
+  background: color-mix(in srgb, var(--bg-subtle) 62%, var(--bg-app));
+  box-shadow: none;
+}
+.mkt-set .ui-sg-card[data-attention] {
+  box-shadow: 0 0 0 1px var(--tone-amber-edge);
+}
+.mkt-set .ui-sg-card + .ui-sg-card {
+  margin-top: 10px;
+}
+@container ui-as-main (max-width: 760px) {
+  .mkt-notice--f .mkt-f,
+  .mkt-notice--f .mkt-in {
+    width: 100%;
+  }
+  .mkt-stage .mkt-cast {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+  }
+}
+
+/* A theme's own settings: rows without an icon, so their lines start at the edge. */
+.mkt-tweaks > .mx-theme-set-row {
+  gap: 14px;
+  min-height: calc(48px * var(--ui-scale));
+  padding: 9px 14px;
+}
+.mkt-tweaks > :is(.mx-theme-set-row, .mx-theme-css-disclosure) + *::before {
+  inset: 0 14px auto;
+  height: 1px;
+  background: var(--border-subtle);
+}
+.mkt-tweaks .mx-theme-set-row__text {
+  gap: 0;
+}
+.mkt-tweaks .mx-theme-set-row__text b {
+  font-size: calc(13px * var(--ui-scale));
+  font-weight: 500;
+  line-height: calc(18px * var(--ui-scale));
+  color: var(--text-primary);
+}
+.mkt-tweaks .mx-theme-set-row__text small {
+  font-size: calc(12.5px * var(--ui-scale));
+  line-height: calc(17px * var(--ui-scale));
+  color: var(--text-secondary);
+}
+.mkt-tweaks .mx-theme-bg-sub {
+  background: var(--bg-app);
+}
+.mkt-tweaks .mx-theme-css-disclosure__trigger {
+  padding: 9px 14px;
+}
+.mkt-tweaks .mx-theme-css-disclosure:last-child > [aria-expanded='false'] {
+  border-radius: 0 0 14px 14px;
+}
+.mkt-tweaks .mx-theme-css-disclosure__body {
+  padding: 0 14px 12px;
+}
+.mkt-tweaks .mkt-b > svg {
+  flex: none;
+}
+.mkt-main .mx-tweak-preview {
+  position: static;
+}
+.mkt-main > .mkt-tabs + .mkt-list > .mx-tweak-preview:first-child {
+  margin-top: 18px;
+}
+.mkt-main .mx-tweak-preview__title {
+  font-size: calc(16px * var(--ui-scale));
+  line-height: calc(22px * var(--ui-scale));
+  color: var(--ink);
+}
+.mkt-main .mx-tweak-stage {
+  border-radius: 14px;
+  box-shadow: none;
+}
+
+/* Colors of a theme that are hard to read, said once and quietly. */
+.mkt-faint {
+  display: flex;
+  gap: 8px;
+  margin: 12px 2px 0;
+  font-size: calc(12.5px * var(--ui-scale));
+  line-height: calc(18px * var(--ui-scale));
+  color: var(--text-secondary);
+}
+.mkt-faint > svg {
+  flex: none;
+  margin-top: 1.5px;
+  color: var(--text-tertiary);
+}
+.mkt-faint .mkt-fold {
+  display: inline-flex;
+  margin: 0 0 0 8px;
+  vertical-align: top;
+}
+.mkt-faint small {
+  display: block;
+  font-size: inherit;
+}
+
+/* Commands in what a publisher wrote read as text here, not as marks of the conversation. */
+.mkt-md .markdown :not(pre) > code {
+  padding: 0;
+  border: 0;
+  background: none;
+  font-size: calc(12px * var(--ui-scale));
+  color: inherit;
+}
+/* While it installs, its dialog says so at full strength. */
+.mkt-over footer:has(> [aria-busy]) > .mkt-b {
+  opacity: 1;
+}

@@ -1,32 +1,4 @@
-/* A report: the reasons as tiles, the switch that attaches what a plugin did, and what is sent. */
-.k-report__signin > .k-mkt-stale {
-  margin: 0;
-}
-.kettu-sd .k-report__reasons {
-  grid-template-columns: repeat(2, minmax(0, 1fr));
-}
-.k-report__attach {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: var(--space-4);
-}
-.k-report__attach > span {
-  display: grid;
-  gap: calc(2px * var(--spacing-scale));
-  min-width: 0;
-}
-.k-report__attach b {
-  font-size: var(--ui-size);
-  font-weight: var(--weight-medium);
-  line-height: calc(18px * var(--ui-scale));
-  color: var(--ink);
-}
-.k-report__attach small {
-  font-size: var(--text-small);
-  line-height: calc(16px * var(--ui-scale));
-  color: var(--muted);
-}
+/* What a report of a plugin sends beside the words. */
 .k-report__sent {
   /* Cuts through a line, so it shows that it goes on */
   max-height: calc(214px * var(--ui-scale));

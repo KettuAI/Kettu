@@ -1,19 +1,20 @@
-// Built into Kettu, the last tab of Installed: plain-language overview of Kettu's own tools, grouped with per-group
-// switches, expandable individual tool controls, Preset menu, agent toggles, up-front vs on-demand
-// context readout, and external MCP client access.
+// What agents can do with Kettu itself: one row for each part, with its switch, that opens to its
+// tools. Under Installed's own filter it also says which agents have them, how much context they
+// take, and which other apps may use them.
 
-import { useEffect, useMemo, useState, type KeyboardEvent } from 'react'
+import { useEffect, useMemo, useState, type ReactNode } from 'react'
 import {
   ArrowDown01Icon,
-  ArrowRight01Icon,
+  ArtificialIntelligence04Icon,
   Brain01Icon,
   BrowserIcon,
+  Clock01Icon,
   CommandLineIcon,
-  ComputerIcon,
   ComputerTerminal01Icon,
+  Cursor01Icon,
+  File02Icon,
   Flag01Icon,
   Flowchart01Icon,
-  InformationCircleIcon,
   Message01Icon,
   Note01Icon,
   PlugSocketIcon,
@@ -22,15 +23,11 @@ import {
   Share01Icon,
   SmartPhone01Icon,
   SparklesIcon,
-  StackStarIcon,
   Store01Icon,
-  TimeScheduleIcon,
-  UserMultipleIcon,
 } from '@hugeicons/core-free-icons'
 import type { IconSvgElement } from '@hugeicons/react'
 import { useTranslation } from 'react-i18next'
 import type { McpToolGroup, McpToolSummary } from '@shared/agent-host'
-import type { CliAgentsCommand } from '@shared/cli-agents'
 import { resolveExternalMcpSettings, type ExternalMcpStatus } from '@shared/external-mcp'
 import {
   BUILTIN_GROUP_SKILL,
@@ -40,31 +37,21 @@ import {
   type KettuBuiltinGroup,
 } from '@shared/kettu-builtin'
 import {
-  BUILTIN_GROUPS_INITIAL_VISIBLE,
   BUILTIN_GROUP_DISPLAY_ORDER,
+  BUILTIN_GROUPS_FIRST,
   summarizeBuiltinContext,
 } from '@shared/marketplace-installed'
 import { tokensOf } from '@shared/mcp-insight'
 import { Icon } from '@renderer/components/affect/app-shell'
-import { Button } from '@renderer/components/affect/button'
 import { AgentMark } from '@renderer/components/agents/agent-mark'
-import {
-  Dialog,
-  DialogContent,
-  DialogDescription,
-  DialogHeader,
-  DialogTitle,
-} from '@renderer/components/ui/dialog'
-import { Popover, PopoverContent, PopoverTrigger } from '@renderer/components/ui/popover'
-import { copyOrTell } from '@renderer/lib/clipboard'
 import { SettingSwitch } from '@renderer/features/settings/controls'
 import { useTokenUnit } from '@renderer/hooks/use-token-unit'
+import { copyOrTell } from '@renderer/lib/clipboard'
 import { tokens } from '@renderer/lib/format'
 import { errorMessage } from '@renderer/lib/host'
 import { isWeb } from '@renderer/lib/platform'
-import { pageGlide } from '@renderer/lib/row-glide'
 import { useHostScope } from '@renderer/stores/host-scope'
-import { openMarketplace } from '@renderer/stores/view'
+import { openMarketplace, setMarketplaceSubtab } from '@renderer/stores/view'
 import {
   applyBuiltinMcpPreset,
   setBuiltinMcpGroupOn,
@@ -72,21 +59,31 @@ import {
   useBuiltinFocus,
 } from './actions'
 import { CommandLineAccess } from './command-line'
-import { ExternalMcpSection } from './external-mcp'
+import { ExternalMcpDialog } from './external-mcp'
 import { useKettuSwitches } from './hooks'
+import { RowBones } from './installed-bones'
+import { RowList } from './installed-rows'
+import { GlyphTile } from './market-dialog'
+import {
+  MarketButton,
+  MarketChoice,
+  MarketPick,
+  MarketStatus,
+  Shelf,
+  Tray,
+  TrayLine,
+} from './market-ui'
+import { sentenceGap } from './market-numbers'
+import { opens } from './market-rows'
 import { builtinSkillItemKey } from './model'
-import { SkeletonRows } from './rows'
-
-const glideGroups = pageGlide('.mx-bi-row', '[data-focused] > *')
-const glideMenu = pageGlide('.mx-mi', '[data-selected], :focus-visible')
 
 const GROUP_ICONS: Record<McpToolGroup, IconSvgElement> = {
   sessions: Message01Icon,
-  artifacts: StackStarIcon,
+  artifacts: File02Icon,
   browser: BrowserIcon,
   terminal: ComputerTerminal01Icon,
-  routines: TimeScheduleIcon,
-  bots: UserMultipleIcon,
+  routines: Clock01Icon,
+  bots: ArtificialIntelligence04Icon,
   devices: SmartPhone01Icon,
   marketplace: Store01Icon,
   memory: Brain01Icon,
@@ -95,7 +92,7 @@ const GROUP_ICONS: Record<McpToolGroup, IconSvgElement> = {
   plan: Note01Icon,
   mcp: PlugSocketIcon,
   settings: Settings02Icon,
-  computer: ComputerIcon,
+  computer: Cursor01Icon,
   ssh: CommandLineIcon,
   reports: Flag01Icon,
   plugins: PuzzleIcon,
@@ -104,10 +101,15 @@ const GROUP_ICONS: Record<McpToolGroup, IconSvgElement> = {
 const EMPTY_GROUPS: readonly KettuBuiltinGroup[] = []
 const EMPTY_STRINGS: readonly string[] = []
 
-interface BuiltinToolRowState {
+interface ToolState {
   tool: McpToolSummary
   off: boolean
   bytes: number
+}
+
+interface Part {
+  id: McpToolGroup
+  tools: ToolState[]
 }
 
 function toolBytes(tool: McpToolSummary): number {
@@ -115,588 +117,425 @@ function toolBytes(tool: McpToolSummary): number {
   return new TextEncoder().encode(`${tool.name} ${tool.description}`).length + 480
 }
 
-export function BuiltinToolsTab() {
-  const { t } = useTranslation('marketplace')
-  const scope = useHostScope()
-  const { useMcpStore, useSettingsStore } = scope
+/** Kettu's own tools by what they are about, as they are switched; null until the host answered. */
+function useParts() {
+  const { useMcpStore, useSettingsStore } = useHostScope()
   const status = useMcpStore((s) => s.status)
   const disabledGroups = useSettingsStore(
     (s) => s.settings.mcp.kettu.disabledGroups ?? EMPTY_GROUPS,
   )
   const disabledTools = useSettingsStore((s) => s.settings.mcp.kettu.disabledTools ?? EMPTY_STRINGS)
   const server = status?.servers.find((s) => s.builtIn) ?? null
-  // The group a link names, which may arrive while this tab already shows.
-  const focus = useBuiltinFocus((s) => s.request)
-  const [handledFocus, setHandledFocus] = useState<typeof focus>(null)
-  const [expanded, setExpanded] = useState<ReadonlySet<McpToolGroup>>(new Set())
-  const [showAll, setShowAll] = useState(false)
-  if (focus !== handledFocus) {
-    setHandledFocus(focus)
-    if (focus) {
-      setExpanded(new Set(expanded).add(focus.group))
-      if (BUILTIN_GROUP_DISPLAY_ORDER.indexOf(focus.group) >= BUILTIN_GROUPS_INITIAL_VISIBLE) {
-        setShowAll(true)
-      }
-    }
-  }
-  const [presetOpen, setPresetOpen] = useState(false)
-  const [extDialogOpen, setExtDialogOpen] = useState(false)
-
-  const { agents, off: offAgents, error: agentsError, set: setAgentOn } = useKettuSwitches()
-
-  const hasTools = (server?.tools.length ?? 0) > 0
-  useEffect(() => {
-    if (!focus || !hasTools) return
-    const timer = setTimeout(() => {
-      document.getElementById(`k-builtin-group-${focus.group}`)?.scrollIntoView({
-        behavior: 'smooth',
-        block: 'center',
-      })
-    }, 80)
-    const clear = setTimeout(() => useBuiltinFocus.setState({ request: null }), 1600)
-    return () => {
-      clearTimeout(timer)
-      clearTimeout(clear)
-    }
-  }, [focus, hasTools])
-
-  const filterConfig = useMemo(
-    () => ({ disabledGroups, disabledTools }),
-    [disabledGroups, disabledTools],
-  )
-
-  const { manageableTools, groupBuckets, availableBuiltinGroups } = useMemo(() => {
-    const all = server?.tools ?? []
-    const manageable: BuiltinToolRowState[] = []
-    const buckets = new Map<McpToolGroup, BuiltinToolRowState[]>()
-    const available = new Set<KettuBuiltinGroup>()
-
-    for (const tool of all) {
+  const listed = server?.tools
+  const parts = useMemo(() => {
+    const filter = { disabledGroups, disabledTools }
+    const byId = new Map<McpToolGroup, ToolState[]>()
+    for (const tool of listed ?? []) {
       if (tool.locked) continue
-      const off =
-        tool.group !== 'plugins' && isBuiltinToolDisabled(filterConfig, tool.group, tool.name)
-      const row: BuiltinToolRowState = { tool, off, bytes: toolBytes(tool) }
-      manageable.push(row)
-      if (tool.group !== 'plugins') available.add(tool.group)
-      const list = buckets.get(tool.group) ?? []
-      list.push(row)
-      buckets.set(tool.group, list)
+      const off = tool.group !== 'plugins' && isBuiltinToolDisabled(filter, tool.group, tool.name)
+      const own = byId.get(tool.group) ?? []
+      own.push({ tool, off, bytes: toolBytes(tool) })
+      byId.set(tool.group, own)
     }
-    return {
-      manageableTools: manageable,
-      groupBuckets: buckets,
-      availableBuiltinGroups: available,
-    }
-  }, [server?.tools, filterConfig])
-
-  const contextSummary = useMemo(() => {
-    let onBytes = 0
-    let eagerOnBytes = 0
-    let coreOnBytes = 0
-
-    for (const row of manageableTools) {
-      if (row.tool.group === 'plugins' || row.off) continue
-      onBytes += row.bytes
-      if (row.tool.alwaysLoad) eagerOnBytes += row.bytes
-      if (row.tool.core) coreOnBytes += row.bytes
-    }
-
-    let groupsOn = 0
-    for (const group of availableBuiltinGroups) {
-      const rows = groupBuckets.get(group) ?? []
-      if (rows.some((row) => !row.off)) groupsOn++
-    }
-
-    const onTokens = tokensOf(onBytes)
-    const upfrontRaw = Math.max(tokensOf(eagerOnBytes), tokensOf(coreOnBytes))
-    const upfrontTokens =
-      upfrontRaw > 0 ? Math.min(onTokens, upfrontRaw) : Math.round(onTokens * 0.24)
-
-    return summarizeBuiltinContext({
-      groupsOn,
-      groupsTotal: availableBuiltinGroups.size,
-      onTokens,
-      upfrontTokens,
+    return BUILTIN_GROUP_DISPLAY_ORDER.flatMap((id): Part[] => {
+      const tools = byId.get(id)
+      return tools ? [{ id, tools }] : []
     })
-  }, [manageableTools, availableBuiltinGroups, groupBuckets])
-
-  const activePreset = useMemo(
-    () => matchBuiltinPreset(filterConfig, availableBuiltinGroups),
-    [filterConfig, availableBuiltinGroups],
-  )
-
-  if (!server) return <SkeletonRows rows={6} />
-
-  const orderedGroups = BUILTIN_GROUP_DISPLAY_ORDER.filter((id) => {
-    const rows = groupBuckets.get(id)
-    return Boolean(rows && rows.length > 0)
-  })
-  const visibleGroups = showAll
-    ? orderedGroups
-    : orderedGroups.slice(0, BUILTIN_GROUPS_INITIAL_VISIBLE)
-  const hiddenCount = Math.max(0, orderedGroups.length - visibleGroups.length)
-
-  const toggleExpand = (id: McpToolGroup) => {
-    setExpanded((prev) => {
-      const next = new Set(prev)
-      if (next.has(id)) next.delete(id)
-      else next.add(id)
-      return next
-    })
+  }, [listed, disabledGroups, disabledTools])
+  return {
+    parts: server ? parts : null,
+    running: server?.running !== false,
+    preset: matchBuiltinPreset(
+      { disabledGroups, disabledTools },
+      new Set(parts.flatMap(({ id }) => (id === 'plugins' ? [] : [id]))),
+    ),
+    external: status?.external,
+    cli: status?.cli,
   }
+}
 
+/** The first parts of Kettu, at the end of everything that is installed. */
+export function BuiltInShelf() {
+  const { t } = useTranslation('marketplace')
+  const { parts } = useParts()
+  if (parts?.length === 0) return null
   return (
-    <div className="k-mkt-listing">
-      {!server.running && (
-        <p role="status" className="k-mkt-error">
-          {t('kettu.notRunning')}
-        </p>
-      )}
-      <div className="mx-cols">
-        <div className="mx-main">
-          <section>
-            <div className="mx-sec-head">
-              <h2>{t('builtinPage.whatAgentsCanDo')}</h2>
-              <span className="mx-sec-head__end">
-                <Popover open={presetOpen} onOpenChange={setPresetOpen}>
-                  <PopoverTrigger
-                    render={
-                      <button type="button" className="mx-bi-drop" aria-expanded={presetOpen} />
-                    }
-                  >
-                    <span>{t('builtinPage.presetLabel')}</span>
-                    <b>{t(`builtinPage.presets.${activePreset ?? 'custom'}`)}</b>
-                    <Icon icon={ArrowDown01Icon} size={13} />
-                  </PopoverTrigger>
-                  <PopoverContent align="end" sideOffset={6} className="mx-menu">
-                    <div ref={glideMenu} role="menu" aria-label={t('builtinPage.presetLabel')}>
-                      {(['full', 'coding', 'minimal'] as BuiltinMcpPresetId[]).map((presetId) => (
-                        <button
-                          key={presetId}
-                          type="button"
-                          role="menuitemradio"
-                          aria-checked={activePreset === presetId}
-                          className="mx-mi"
-                          data-selected={activePreset === presetId || undefined}
-                          onClick={() => {
-                            setPresetOpen(false)
-                            void applyBuiltinMcpPreset(scope, presetId, availableBuiltinGroups)
-                          }}
-                        >
-                          <span>{t(`builtinPage.presets.${presetId}`)}</span>
-                        </button>
-                      ))}
-                    </div>
-                  </PopoverContent>
-                </Popover>
-              </span>
-            </div>
-
-            <div ref={glideGroups} className="mx-bi-card">
-              {visibleGroups.map((id) => {
-                const rows = groupBuckets.get(id) ?? []
-                return (
-                  <BuiltinGroupRow
-                    key={id}
-                    id={id}
-                    icon={GROUP_ICONS[id]}
-                    rows={rows}
-                    open={expanded.has(id)}
-                    focused={focus?.group === id}
-                    onToggleOpen={() => toggleExpand(id)}
-                  />
-                )
-              })}
-            </div>
-
-            {orderedGroups.length > BUILTIN_GROUPS_INITIAL_VISIBLE && (
-              <div className="mx-bi-loadmore">
-                <Button size="md" variant="secondary" onClick={() => setShowAll((v) => !v)}>
-                  {showAll
-                    ? t('builtinPage.showFewer')
-                    : t('builtinPage.showMore', { count: hiddenCount })}
-                </Button>
-              </div>
-            )}
-
-            <p className="mx-bi-help">
-              <Icon icon={InformationCircleIcon} size={14} />
-              <span>{t('builtinPage.guideNote')}</span>
-            </p>
-          </section>
-        </div>
-
-        <aside className="mx-side">
-          <WhoCanUseRail
-            agents={agents}
-            offAgents={offAgents}
-            error={agentsError}
-            onToggle={setAgentOn}
-          />
-          <ContextRail summary={contextSummary} />
-          <OtherAppsRail
-            status={status?.external}
-            cli={status?.cli}
-            dialogOpen={extDialogOpen}
-            onDialogOpenChange={setExtDialogOpen}
-          />
-        </aside>
-      </div>
-    </div>
+    <Shelf
+      title={t('market.kinds.builtin')}
+      end={
+        parts &&
+        parts.length > BUILTIN_GROUPS_FIRST && (
+          <MarketButton onClick={() => setMarketplaceSubtab('builtin')}>
+            {t('market.installed.allBuiltIn', { count: parts.length, value: parts.length })}
+          </MarketButton>
+        )
+      }
+    >
+      {parts ? <Parts parts={parts.slice(0, BUILTIN_GROUPS_FIRST)} /> : <RowBones rows={3} />}
+    </Shelf>
   )
 }
 
-function BuiltinGroupRow({
-  id,
-  icon,
-  rows,
+/** Everything Kettu itself gives agents, with who has it and who else may use it. */
+export function BuiltInPage() {
+  const { t } = useTranslation('marketplace')
+  const scope = useHostScope()
+  const { parts, running, preset, external, cli } = useParts()
+  if (!parts) return <RowBones rows={BUILTIN_GROUPS_FIRST} />
+  const groups = new Set<KettuBuiltinGroup>(
+    parts.flatMap(({ id }) => (id === 'plugins' ? [] : [id])),
+  )
+  return (
+    <>
+      <div className="mkt-built-head">
+        <p className="mkt-note">
+          {t('market.installed.builtInLine')}
+          {sentenceGap()}
+          <ContextWords parts={parts} />
+        </p>
+        <MarketPick
+          label={t(`builtinPage.presets.${preset ?? 'custom'}`)}
+          menuLabel={t('builtinPage.presetLabel')}
+        >
+          {(close) =>
+            (['full', 'coding', 'minimal'] as BuiltinMcpPresetId[]).map((id) => (
+              <MarketChoice
+                key={id}
+                on={preset === id}
+                label={t(`builtinPage.presets.${id}`)}
+                line={t(`builtinPage.presetLines.${id}`)}
+                onSelect={() => {
+                  close()
+                  void applyBuiltinMcpPreset(scope, id, groups)
+                }}
+              />
+            ))
+          }
+        </MarketPick>
+      </div>
+      {!running && (
+        <p className="mkt-note" role="status">
+          <MarketStatus tone="warn">{t('kettu.notRunning')}</MarketStatus>
+        </p>
+      )}
+      <Parts parts={parts} />
+      <AgentsShelf />
+      <OtherAppsShelf external={external} cli={cli} />
+    </>
+  )
+}
+
+/** How much every session carries of it from the start. */
+function ContextWords({ parts }: { parts: readonly Part[] }) {
+  const { t } = useTranslation('marketplace')
+  const unit = useTokenUnit()
+  const summary = useMemo(() => {
+    let on = 0
+    let eager = 0
+    let core = 0
+    let groupsOn = 0
+    const own = parts.filter(({ id }) => id !== 'plugins')
+    for (const { tools } of own) {
+      const live = tools.filter((tool) => !tool.off)
+      if (live.length > 0) groupsOn++
+      for (const { tool, bytes } of live) {
+        on += bytes
+        if (tool.alwaysLoad) eager += bytes
+        if (tool.core) core += bytes
+      }
+    }
+    const onTokens = tokensOf(on)
+    const upfront = Math.max(tokensOf(eager), tokensOf(core))
+    return summarizeBuiltinContext({
+      groupsOn,
+      groupsTotal: own.length,
+      onTokens,
+      upfrontTokens: upfront > 0 ? Math.min(onTokens, upfront) : Math.round(onTokens * 0.24),
+    })
+  }, [parts])
+  return (
+    <span title={t('builtinPage.contextHelp')}>
+      {t('market.installed.context', {
+        first: tokens(summary.upfrontTokens, unit),
+        later: tokens(summary.whenUsedTokens, unit),
+      })}
+    </span>
+  )
+}
+
+function Parts({ parts }: { parts: readonly Part[] }) {
+  // The part a link names, which may arrive while this shows already.
+  const focus = useBuiltinFocus((s) => s.request)
+  const [taken, setTaken] = useState<typeof focus>(null)
+  const [open, setOpen] = useState<readonly McpToolGroup[]>([])
+  if (focus !== taken) {
+    setTaken(focus)
+    if (focus && !open.includes(focus.group)) setOpen([...open, focus.group])
+  }
+  const there = parts.length > 0
+  useEffect(() => {
+    if (!focus || !there) return
+    const scroll = setTimeout(() => {
+      document
+        .getElementById(`k-builtin-group-${focus.group}`)
+        ?.scrollIntoView({ behavior: 'smooth', block: 'center' })
+    }, 80)
+    const clear = setTimeout(() => useBuiltinFocus.setState({ request: null }), 1600)
+    return () => {
+      clearTimeout(scroll)
+      clearTimeout(clear)
+    }
+  }, [focus, there])
+  return (
+    <RowList>
+      {parts.map((part) => (
+        <PartRow
+          key={part.id}
+          part={part}
+          open={open.includes(part.id)}
+          focused={focus?.group === part.id}
+          onToggle={() =>
+            setOpen(
+              open.includes(part.id) ? open.filter((id) => id !== part.id) : [...open, part.id],
+            )
+          }
+        />
+      ))}
+    </RowList>
+  )
+}
+
+function PartRow({
+  part: { id, tools },
   open,
   focused,
-  onToggleOpen,
+  onToggle,
 }: {
-  id: McpToolGroup
-  icon: IconSvgElement
-  rows: readonly BuiltinToolRowState[]
+  part: Part
   open: boolean
   focused: boolean
-  onToggleOpen: () => void
+  onToggle: () => void
 }) {
   const { t } = useTranslation('marketplace')
-  const tokenUnit = useTokenUnit()
   const scope = useHostScope()
-  const isPlugins = id === 'plugins'
-  const toolNames = useMemo(() => rows.map((row) => row.tool.name), [rows])
-  const onCount = rows.filter((row) => !row.off).length
-  const totalCount = rows.length
-  const totalBytes = rows.reduce((sum, row) => sum + row.bytes, 0)
-  const onBytes = rows.reduce((sum, row) => sum + (row.off ? 0 : row.bytes), 0)
-  const linkedSkill = isPlugins ? undefined : BUILTIN_GROUP_SKILL[id]
-
+  const unit = useTokenUnit()
+  const names = useMemo(() => tools.map(({ tool }) => tool.name), [tools])
+  const own = id !== 'plugins'
+  const on = tools.filter((tool) => !tool.off).length
+  const size = (list: readonly ToolState[]) =>
+    tokens(tokensOf(list.reduce((sum, tool) => sum + tool.bytes, 0)), unit)
   const title = t(`builtinPage.groupNames.${id}`)
-  const plainDesc = t(`builtinPage.groupDescriptions.${id}`)
-  const subtitle =
-    onCount === 0
-      ? t('builtinPage.groupOffSaves', { tokens: tokens(tokensOf(totalBytes), tokenUnit) })
-      : onCount < totalCount
-        ? `${plainDesc} · ${t('builtinPage.groupPartial', { on: onCount, total: totalCount })}`
-        : plainDesc
-
-  const runtimeNote =
+  const line = t(`builtinPage.groupDescriptions.${id}`)
+  const guide = own ? BUILTIN_GROUP_SKILL[id] : undefined
+  const note =
     id === 'workflows'
       ? t('builtin.runtimeNote.workflows')
       : id === 'bots' || id === 'sessions'
         ? t('builtin.runtimeNote.bots')
         : id === 'plugins'
           ? t('builtin.runtimeNote.plugins')
-          : null
-
-  const onKeyDown = (event: KeyboardEvent<HTMLElement>) => {
-    if (event.target !== event.currentTarget) return
-    if (event.key === 'Enter' || event.key === ' ') {
-      event.preventDefault()
-      onToggleOpen()
-    }
-  }
-
+          : t('builtin.groupDrawerHint')
   return (
-    <div
-      id={`k-builtin-group-${id}`}
-      className="mx-bi-group"
-      data-focused={focused ? '' : undefined}
-    >
+    <div id={`k-builtin-group-${id}`} className="mkt-part" data-open={open || undefined}>
       <div
-        className="mx-bi-row"
-        role="button"
-        tabIndex={0}
+        className="mkt-built"
+        data-lit={focused || undefined}
+        {...opens(onToggle)}
         aria-expanded={open}
-        onClick={onToggleOpen}
-        onKeyDown={onKeyDown}
       >
-        <span className="mx-bi-gic" aria-hidden="true">
-          <Icon icon={icon} size={15} />
-        </span>
-        <div className="mx-bi-row__text">
-          <div className="mx-bi-row__name">{title}</div>
-          <div className="mx-bi-row__sub">{subtitle}</div>
+        <GlyphTile icon={GROUP_ICONS[id]} />
+        <div>
+          <b>
+            {title}
+            <Icon icon={ArrowDown01Icon} size={13} />
+          </b>
+          <small>
+            {on === 0
+              ? t('builtinPage.groupOffSaves', { tokens: size(tools) })
+              : on < tools.length
+                ? `${line} · ${t('builtinPage.groupPartial', { on, total: tools.length })}`
+                : line}
+          </small>
         </div>
-        <div
-          className="mx-bi-row__end"
-          onClick={(event) => event.stopPropagation()}
-          onKeyDown={(event) => event.stopPropagation()}
-        >
-          <span className="mx-bi-cost">
-            {onCount > 0 ? `~${tokens(tokensOf(onBytes), tokenUnit)}` : ''}
-          </span>
-          {!isPlugins && (
-            <SettingSwitch
-              label={t('builtin.groupSwitch', { name: title })}
-              checked={onCount > 0}
-              onChange={(checked) => void setBuiltinMcpGroupOn(scope, id, toolNames, checked)}
-            />
-          )}
-          <span className="mx-bi-chev" data-open={open ? '' : undefined} aria-hidden="true">
-            <Icon icon={ArrowRight01Icon} size={14} />
-          </span>
-        </div>
+        {own && (
+          <SettingSwitch
+            alone
+            label={t('builtin.groupSwitch', { name: title })}
+            checked={on > 0}
+            onChange={(next) => void setBuiltinMcpGroupOn(scope, id, names, next)}
+          />
+        )}
       </div>
-
       {open && (
-        <div className="mx-bi-drawer">
-          {(runtimeNote || linkedSkill) && (
-            <div className="mx-bi-drawer__meta">
-              <span>{runtimeNote ?? t('builtin.groupDrawerHint')}</span>
-              {linkedSkill && (
-                <Button
-                  size="sm"
-                  variant="ghost"
-                  onClick={() =>
-                    openMarketplace({
-                      item: builtinSkillItemKey(linkedSkill),
-                      tab: 'installed',
-                      subtab: 'skills',
-                    })
-                  }
-                >
-                  {t('builtinPage.openGuide')}
-                </Button>
+        <div className="mkt-part__in">
+          <p>
+            {note}
+            {on > 0 &&
+              sentenceGap() +
+                t('market.installed.partTokens', { tokens: size(tools.filter((x) => !x.off)) })}
+            {guide && (
+              <button
+                type="button"
+                onClick={() =>
+                  openMarketplace({ item: builtinSkillItemKey(guide), tab: 'installed' })
+                }
+              >
+                {t('builtinPage.openGuide')}
+              </button>
+            )}
+          </p>
+          {tools.map(({ tool, off, bytes }) => (
+            <div key={tool.name} className="mkt-tool" data-off={off ? '' : undefined}>
+              <div>
+                <code>{tool.name}</code>
+                <small>
+                  {id === 'marketplace'
+                    ? t(`builtin.marketTools.${tool.name}`, { defaultValue: tool.description })
+                    : tool.description}
+                </small>
+              </div>
+              <span>{tokens(tokensOf(bytes), unit)}</span>
+              {own && (
+                <SettingSwitch
+                  label={t('mcp.page.toolSwitch', { name: tool.name })}
+                  checked={!off}
+                  onChange={(next) => void setBuiltinMcpToolOn(scope, id, names, tool.name, next)}
+                />
               )}
             </div>
-          )}
-          <div className="mx-bi-tools">
-            {rows.map(({ tool, off, bytes: size }) => {
-              const desc =
-                id === 'marketplace'
-                  ? t(`builtin.marketTools.${tool.name}`, { defaultValue: tool.description })
-                  : tool.description
-              return (
-                <div key={tool.name} className="mx-bi-tool" data-off={off ? '' : undefined}>
-                  {!isPlugins ? (
-                    <SettingSwitch
-                      label={t('mcp.page.toolSwitch', { name: tool.name })}
-                      checked={!off}
-                      onChange={(checked) =>
-                        void setBuiltinMcpToolOn(scope, id, toolNames, tool.name, checked)
-                      }
-                    />
-                  ) : (
-                    <span aria-hidden="true" />
-                  )}
-                  <div className="mx-bi-tool__main">
-                    <span className="mx-bi-tool__name">{tool.name}</span>
-                    {desc && <span className="mx-bi-tool__desc">{desc}</span>}
-                  </div>
-                  <span className="mx-bi-tool__cost">~{tokens(tokensOf(size), tokenUnit)}</span>
-                </div>
-              )
-            })}
-          </div>
+          ))}
         </div>
       )}
     </div>
   )
 }
 
-function WhoCanUseRail({
-  agents,
-  offAgents,
-  error,
-  onToggle,
-}: {
-  agents: ReturnType<typeof useKettuSwitches>['agents']
-  offAgents: ReturnType<typeof useKettuSwitches>['off']
-  error: string | null
-  onToggle: ReturnType<typeof useKettuSwitches>['set']
-}) {
+/** Which agents have them. */
+function AgentsShelf() {
   const { t } = useTranslation('marketplace')
   const { useAgentsStore } = useHostScope()
   const byId = useAgentsStore((s) => s.byId)
-
+  const { agents, off, error, set } = useKettuSwitches()
+  if (agents.length === 0) return null
   return (
-    <section className="mx-side-group">
-      <h3>{t('builtinPage.whoCanUse')}</h3>
-      {error && (
-        <p role="alert" className="k-mkt-error">
-          {error}
-        </p>
-      )}
-      <div className="mx-cardlist">
-        {agents.map((agent) => {
-          const status = byId[agent.id]
-          const name = status?.name ?? agent.id
-          const off = offAgents.includes(agent.id)
+    <Shelf title={t('market.item.whoCanUse')} note={t('builtinPage.whoCanUseHelp')}>
+      <Tray>
+        {agents.map(({ id }) => {
+          const status = byId[id]
+          const name = status?.name ?? id
+          const on = !off.includes(id)
           const active = status?.kettuServer.active ?? null
-          const runs = status?.kettuServer.runs ?? !off
+          const runs = status?.kettuServer.runs ?? on
           const takesNone = status?.capabilities.mcpHttp === false
-          const note = takesNone
-            ? t('kettu.agent.takesNone', { name })
-            : active !== null && active !== runs
-              ? t('kettu.agent.nextStart', { name })
-              : null
           return (
-            <div key={agent.id} className="mx-cardli mx-cardli--center">
-              <span className="mx-cardli__ic" aria-hidden="true">
-                <AgentMark agent={agent.id} size={16} dot={null} />
-              </span>
-              <div className="mx-cardli__body">
-                <div className="mx-cardli__title">{name}</div>
-                {note && <div className="mx-cardli__sub">{note}</div>}
-              </div>
+            <TrayLine
+              key={id}
+              icon={<AgentMark agent={id} size={16} dot={null} />}
+              title={name}
+              line={
+                takesNone
+                  ? t('kettu.agent.takesNone', { name })
+                  : active !== null && active !== runs
+                    ? t('kettu.agent.nextStart', { name })
+                    : null
+              }
+            >
               {!takesNone && (
-                <div className="mx-cardli__end">
-                  <SettingSwitch
-                    label={t('kettu.agent.switch', { name })}
-                    checked={!off}
-                    onChange={(checked) => onToggle(agent.id, checked)}
-                  />
-                </div>
+                <SettingSwitch
+                  label={t('kettu.agent.switch', { name })}
+                  checked={on}
+                  onChange={(next) => set(id, next)}
+                />
               )}
-            </div>
+            </TrayLine>
           )
         })}
-      </div>
-      <p className="mx-side-caption">{t('builtinPage.whoCanUseHelp')}</p>
-    </section>
+      </Tray>
+      <Failed>{error}</Failed>
+    </Shelf>
   )
 }
 
-function ContextRail({ summary }: { summary: ReturnType<typeof summarizeBuiltinContext> }) {
-  const { t } = useTranslation('marketplace')
-  const tokenUnit = useTokenUnit()
-  const upfrontShort = tokens(summary.upfrontTokens, tokenUnit)
-  const whenUsedShort = tokens(summary.whenUsedTokens, tokenUnit)
-
+/** Something that went wrong in a shelf, under it. */
+function Failed({ children }: { children: ReactNode }) {
+  if (!children) return null
   return (
-    <section className="mx-side-group">
-      <h3>{t('builtinPage.contextHeading')}</h3>
-      <div className="mx-ctx">
-        <div className="mx-ctx__big">
-          <b>~{upfrontShort}</b>
-          <span>{t('builtinPage.tokensPerSession')}</span>
-        </div>
-        <div className="mx-ctxbar" aria-hidden="true">
-          {summary.upfrontPercent > 0 && (
-            <i className="mx-ctxbar__upfront" style={{ width: `${summary.upfrontPercent}%` }} />
-          )}
-          {summary.whenUsedPercent > 0 && (
-            <i className="mx-ctxbar__lazy" style={{ width: `${summary.whenUsedPercent}%` }} />
-          )}
-        </div>
-        <div className="mx-ctx__key">
-          <span>
-            <i className="mx-ctx__swatch" aria-hidden="true" />
-            {t('builtinPage.upFrontKey', { tokens: upfrontShort })}
-          </span>
-          <span>
-            <i className="mx-ctx__swatch" data-lazy="" aria-hidden="true" />
-            {t('builtinPage.whenUsedKey', { tokens: whenUsedShort })}
-          </span>
-        </div>
-        <p className="mx-ctx__note">{t('builtinPage.contextHelp')}</p>
-      </div>
-    </section>
+    <p className="mkt-note mkt-note--bad" role="alert">
+      {children}
+    </p>
   )
 }
 
-function OtherAppsRail({
-  status,
+function OtherAppsShelf({
+  external,
   cli,
-  dialogOpen,
-  onDialogOpenChange,
 }: {
-  status?: ExternalMcpStatus
-  cli: CliAgentsCommand | null | undefined
-  dialogOpen: boolean
-  onDialogOpenChange: (open: boolean) => void
+  external?: ExternalMcpStatus
+  cli: Parameters<typeof CommandLineAccess>[0]['cli']
 }) {
-  const { t } = useTranslation(['marketplace', 'common'])
+  const { t } = useTranslation('marketplace')
   const { hostId, useSettingsStore, useMcpStore } = useHostScope()
-  const externalSetting = useSettingsStore((s) => s.settings.mcp.kettu.external)
-  const config = resolveExternalMcpSettings(externalSetting)
+  const setting = useSettingsStore((s) => s.settings.mcp.kettu.external)
+  const on = resolveExternalMcpSettings(setting).enabled
   const load = useMcpStore((s) => s.load)
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string | null>(null)
   const [copied, setCopied] = useState(false)
-
-  const toggleExternal = async (next: boolean) => {
+  const [details, setDetails] = useState(false)
+  const toggle = async (next: boolean) => {
     setBusy(true)
     setError(null)
     try {
       await useSettingsStore.getState().update({ mcp: { kettu: { external: { enabled: next } } } })
       await load()
+      // Its listener answers a moment after the setting is saved.
       window.setTimeout(() => void load(), 250)
-    } catch (err) {
-      setError(errorMessage(err))
+    } catch (failure) {
+      setError(errorMessage(failure))
     } finally {
       setBusy(false)
     }
   }
-
-  const bridgeCommand = status?.bridgeCommand ?? 'kettu'
-  const bridgeArgs = status?.bridgeArgs ?? ['mcp', 'connect', 'kettu']
-  const stdioJson = JSON.stringify(
-    { mcpServers: { kettu: { command: bridgeCommand, args: bridgeArgs } } },
-    null,
-    2,
-  )
-
-  const copyJson = () => {
-    void copyOrTell(stdioJson, () => {
+  const copy = () => {
+    const kettu = {
+      command: external?.bridgeCommand ?? 'kettu',
+      args: external?.bridgeArgs ?? ['mcp', 'connect', 'kettu'],
+    }
+    void copyOrTell(JSON.stringify({ mcpServers: { kettu } }, null, 2), () => {
       setCopied(true)
       window.setTimeout(() => setCopied(false), 1800)
     })
   }
-
   return (
-    <section className="mx-side-group">
-      <h3>{t('marketplace:builtinPage.otherAppsHeading')}</h3>
-      <div className="mx-cardlist">
-        <div className="mx-cardli">
-          <span className="mx-cardli__ic" aria-hidden="true">
-            <Icon icon={Share01Icon} size={15} />
-          </span>
-          <div className="mx-cardli__body">
-            <div className="mx-cardli__title">{t('marketplace:builtinPage.letOtherApps')}</div>
-            <div className="mx-cardli__sub">{t('marketplace:builtinPage.letOtherAppsDesc')}</div>
-          </div>
-          <div className="mx-cardli__end">
-            <SettingSwitch
-              label={t('marketplace:builtinPage.letOtherApps')}
-              checked={config.enabled}
-              disabled={busy}
-              onChange={(next) => void toggleExternal(next)}
-            />
-          </div>
-        </div>
-        {config.enabled && (
-          <div className="mx-bi-ext-foot">
-            <Button size="sm" variant="secondary" onClick={copyJson}>
-              {copied
-                ? t('marketplace:builtin.external.copied')
-                : t('marketplace:builtin.external.copyJson')}
-            </Button>
-            <Button size="sm" variant="ghost" onClick={() => onDialogOpenChange(true)}>
-              {t('marketplace:builtinPage.connectionDetails')}
-            </Button>
-          </div>
-        )}
+    <Shelf title={t('builtinPage.otherAppsHeading')}>
+      <Tray>
+        <TrayLine
+          icon={Share01Icon}
+          title={t('builtinPage.letOtherApps')}
+          line={t('builtinPage.letOtherAppsDesc')}
+        >
+          {on && (
+            <>
+              <MarketButton look="quiet" onClick={() => setDetails(true)}>
+                {t('builtinPage.connectionDetails')}
+              </MarketButton>
+              <MarketButton onClick={copy}>
+                {t(copied ? 'builtin.external.copied' : 'builtin.external.copyJson')}
+              </MarketButton>
+            </>
+          )}
+          <SettingSwitch
+            label={t('builtinPage.letOtherApps')}
+            checked={on}
+            disabled={busy}
+            onChange={(next) => void toggle(next)}
+          />
+        </TrayLine>
         {/* Only the computer itself may turn its command line on, never a paired device. */}
         {hostId === null && !isWeb && <CommandLineAccess cli={cli} />}
-      </div>
-      {error && (
-        <p role="alert" className="k-mkt-error">
-          {error}
-        </p>
-      )}
-
-      <Dialog open={dialogOpen} onOpenChange={onDialogOpenChange}>
-        <DialogContent showCloseButton>
-          <DialogHeader>
-            <DialogTitle>{t('marketplace:builtinPage.connectionDetailsTitle')}</DialogTitle>
-            <DialogDescription>{t('marketplace:builtinPage.letOtherAppsDesc')}</DialogDescription>
-          </DialogHeader>
-          <ExternalMcpSection status={status} embedded />
-        </DialogContent>
-      </Dialog>
-    </section>
+      </Tray>
+      <Failed>{error}</Failed>
+      <ExternalMcpDialog status={external} open={details} onOpenChange={setDetails} />
+    </Shelf>
   )
 }
