@@ -132,6 +132,9 @@ export interface OutsideTurn {
   held?: true
 }
 
+/** Outcome of a single attempt to steer a queued prompt into the active turn. */
+export type SteerOutcome = 'steered' | 'promptRequired' | 'deferred' | 'blocked' | 'cancelled'
+
 export interface Turn {
   /** Stable host-generated identifier for this turn (used to deduplicate auto inbox reports). */
   turnId: string
@@ -169,6 +172,8 @@ export interface Turn {
   cancelRequested: boolean
   /** Whether `connection.prompt(...)` has been dispatched for the current attempt (or an agent turn). */
   promptDispatched?: boolean
+  /** Queued item ids that asked to steer before `promptDispatched` became true. */
+  deferredSteers?: Set<string>
   /** What must finish before the agent gets the prompt; the turn fails when it does. */
   ready?: Promise<void>
   /** Whether its message goes to the agent (`giving`) or got there (`given`); unset before. */
@@ -626,7 +631,7 @@ export interface Live {
       item: QueuedPrompt
       phase: 'preparing' | 'sending'
       cancelled: boolean
-      promise: Promise<'steered' | 'promptRequired' | 'cancelled'>
+      promise: Promise<SteerOutcome>
     }
   >
   /** Active interruptible waits (such as clock.sleep or Claude's Sleep) in the running turn. */

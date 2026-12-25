@@ -211,4 +211,217 @@ describe('the state of a command in a Windows terminal', () => {
     expect(await read(host, id)).toBe(false)
     expect(host.snapshot).not.toHaveBeenCalled()
   })
+
+  it('broadcasts completion for a short Windows reply command that finishes before the first check', async () => {
+    const host = windowsHost()
+    const pending = host.manager.agentCall({
+      kind: 'reply',
+      sessionId: 's1',
+      agentId: 'codex',
+      folder: FOLDER,
+      command: "Write-Output 'done'",
+      fromDevice: false,
+    })
+    await vi.advanceTimersByTimeAsync(0)
+    host.emit(PROMPT)
+    await vi.advanceTimersByTimeAsync(200)
+    const answer = await pending
+    if (!('result' in answer) || answer.result.kind !== 'terminal') throw new Error('not reply')
+    const { id } = answer.result.terminal
+    expect(host.written.at(-1)).toBe("Write-Output 'done'\r")
+
+    // Command finishes immediately before the first process snapshot; busy was never true.
+    host.emit(`Write-Output 'done'\r\ndone\r\n${PROMPT}`)
+    await vi.advanceTimersByTimeAsync(500)
+    const latest = host.infos.filter((info) => info.id === id).at(-1)
+    expect(latest).toMatchObject({ busy: false, commandCompleted: true })
+    expect(latest?.commandPending).toBeUndefined()
+  })
+
+  it('updates a long Windows reply command by actual process state after Ctrl+C', async () => {
+    const host = windowsHost()
+    const pending = host.manager.agentCall({
+      kind: 'reply',
+      sessionId: 's1',
+      agentId: 'codex',
+      folder: FOLDER,
+      command: 'node slow.js',
+      fromDevice: false,
+    })
+    await vi.advanceTimersByTimeAsync(0)
+    host.emit(PROMPT)
+    await vi.advanceTimersByTimeAsync(200)
+    const answer = await pending
+    if (!('result' in answer) || answer.result.kind !== 'terminal') throw new Error('not reply')
+    const { id } = answer.result.terminal
+    host.table.children = [[5000, SHELL_PID, 'node.exe']]
+    host.emit('node slow.js\r\nrunning\r\n')
+    await vi.advanceTimersByTimeAsync(1_500)
+    expect(host.infos.at(-1)).toMatchObject({ id, busy: true })
+    expect(host.infos.at(-1)?.commandCompleted).toBeUndefined()
+
+    // Let the watcher enter its quiet slow-poll interval, then send Ctrl+C while the child stays alive.
+    await vi.advanceTimersByTimeAsync(15_000)
+    host.manager.input(id, '\x03')
+    await vi.advanceTimersByTimeAsync(1_500)
+    expect(host.infos.at(-1)).toMatchObject({ id, busy: true })
+    expect(host.infos.at(-1)?.commandCompleted).toBeUndefined()
+
+    // Once Ctrl+C actually terminates the child, completion is reported promptly even without a matching prompt.
+    host.table.children = []
+    host.manager.input(id, '\x03')
+    await vi.advanceTimersByTimeAsync(2_000)
+    expect(host.infos.at(-1)).toMatchObject({ id, busy: false, commandCompleted: true })
+    expect(host.infos.at(-1)?.commandPending).toBeUndefined()
+
+    // Ctrl+C sent before the first check also follows actual process state (stays running if ignored, ends once exited).
+    const earlyStopHost = windowsHost()
+    const earlyPending = earlyStopHost.manager.agentCall({
+      kind: 'reply',
+      sessionId: 's1',
+      agentId: 'codex',
+      folder: FOLDER,
+      command: 'node trap-sigint.js',
+      fromDevice: false,
+    })
+    await vi.advanceTimersByTimeAsync(0)
+    earlyStopHost.emit(PROMPT)
+    await vi.advanceTimersByTimeAsync(200)
+    const earlyAnswer = await earlyPending
+    if (!('result' in earlyAnswer) || earlyAnswer.result.kind !== 'terminal') {
+      throw new Error('not reply')
+    }
+    const earlyId = earlyAnswer.result.terminal.id
+    earlyStopHost.table.children = [[5100, SHELL_PID, 'node.exe']]
+    earlyStopHost.emit('node trap-sigint.js\r\n')
+    await vi.advanceTimersByTimeAsync(200)
+    earlyStopHost.manager.input(earlyId, '\x03')
+    await vi.advanceTimersByTimeAsync(400)
+    expect(earlyStopHost.infos.at(-1)).toMatchObject({ id: earlyId, busy: true })
+    expect(earlyStopHost.infos.at(-1)?.commandCompleted).toBeUndefined()
+
+    earlyStopHost.table.children = []
+    earlyStopHost.manager.input(earlyId, '\x03')
+    earlyStopHost.emit(`^C\r\n${PROMPT}`)
+    await vi.advanceTimersByTimeAsync(1_200)
+    expect(earlyStopHost.infos.at(-1)).toMatchObject({
+      id: earlyId,
+      busy: false,
+      commandCompleted: true,
+    })
+  })
+
+  it('clears commandPending while a Windows script is held on a startup prompt and resumes once typed', async () => {
+    const host = windowsHost()
+    const pending = host.manager.agentCall({
+      kind: 'script',
+      sessionId: 's1',
+      folder: FOLDER,
+      name: 'Held',
+      command: 'echo ok',
+      fromDevice: false,
+    })
+    await vi.advanceTimersByTimeAsync(0)
+    host.emit('Update profile? [y/n]: ')
+    await vi.advanceTimersByTimeAsync(3_100)
+    const answer = await pending
+    if (!('result' in answer) || answer.result.kind !== 'terminal') throw new Error('not held')
+    const { id } = answer.result.terminal
+    expect((await host.manager.list())[0]).toMatchObject({ id, commandHeld: true })
+    expect((await host.manager.list())[0]?.commandPending).toBeUndefined()
+
+    // Answering the startup prompt must not start a premature watch before the script is typed.
+    host.manager.input(id, 'n\r')
+    host.emit(`\r\n${PROMPT}`)
+    await vi.advanceTimersByTimeAsync(200)
+    expect(host.written.at(-1)).toBe('echo ok\r')
+    expect((await host.manager.list())[0]?.commandPending).toBe(true)
+
+    host.emit(`echo ok\r\nok\r\n${PROMPT}`)
+    await vi.advanceTimersByTimeAsync(500)
+    expect((await host.manager.list())[0]).toMatchObject({
+      id,
+      busy: false,
+      commandCompleted: true,
+    })
+    expect((await host.manager.list())[0]?.commandPending).toBeUndefined()
+  })
+
+  it('marks a Windows project script as pending until confirmed finished, while idle shells are not', async () => {
+    const cmdPrompt = `${FOLDER}>`
+    const host = windowsHost('C:\\Windows\\System32\\cmd.exe')
+    const idle = await host.manager.create('win', {
+      projectPath: FOLDER,
+      sessionId: 's1',
+      cols: 80,
+      rows: 24,
+    })
+    expect(idle.busy).toBe(false)
+    expect(idle.commandPending).toBeUndefined()
+
+    const scriptHost = windowsHost('C:\\Windows\\System32\\cmd.exe')
+    const pending = scriptHost.manager.agentCall({
+      kind: 'script',
+      sessionId: 's1',
+      folder: FOLDER,
+      name: 'Marker QUIT',
+      command: 'node marker.cjs',
+      fromDevice: false,
+    })
+    await vi.advanceTimersByTimeAsync(0)
+    scriptHost.emit(`Microsoft Windows\r\n${cmdPrompt}`)
+    await vi.advanceTimersByTimeAsync(200)
+    const answer = await pending
+    if (!('result' in answer) || answer.result.kind !== 'terminal') throw new Error('not script')
+    const { id } = answer.result.terminal
+
+    // 700 ms after START, before the first process snapshot completes, busy is still false but pending is true.
+    scriptHost.table.children = [[5000, SHELL_PID, 'node.exe']]
+    scriptHost.emit('node marker.cjs\r\nSTART 5000 1\r\n')
+    await vi.advanceTimersByTimeAsync(700)
+    const early = (await scriptHost.manager.list()).find((info) => info.id === id)
+    expect(early).toMatchObject({ busy: false, commandPending: true })
+    expect(early?.commandCompleted).toBeUndefined()
+
+    // First process snapshot confirms busy=true and drops commandPending.
+    await vi.advanceTimersByTimeAsync(500)
+    const confirmed = (await scriptHost.manager.list()).find((info) => info.id === id)
+    expect(confirmed).toMatchObject({ busy: true })
+    expect(confirmed?.commandPending).toBeUndefined()
+
+    // Once the child exits and the prompt returns, both busy and commandPending clear.
+    scriptHost.table.children = []
+    scriptHost.emit(`END 5000 2\r\n${cmdPrompt}`)
+    await vi.advanceTimersByTimeAsync(2_000)
+    const finished = (await scriptHost.manager.list()).find((info) => info.id === id)
+    expect(finished).toMatchObject({ busy: false, commandCompleted: true })
+    expect(finished?.commandPending).toBeUndefined()
+
+    // A short project script that ends before the first snapshot also clears commandPending once confirmed.
+    const shortHost = windowsHost('C:\\Windows\\System32\\cmd.exe')
+    const shortPending = shortHost.manager.agentCall({
+      kind: 'script',
+      sessionId: 's1',
+      folder: FOLDER,
+      name: 'Quick',
+      command: 'echo done',
+      fromDevice: false,
+    })
+    await vi.advanceTimersByTimeAsync(0)
+    shortHost.emit(`Microsoft Windows\r\n${cmdPrompt}`)
+    await vi.advanceTimersByTimeAsync(200)
+    const shortAnswer = await shortPending
+    if (!('result' in shortAnswer) || shortAnswer.result.kind !== 'terminal') {
+      throw new Error('not short script')
+    }
+    const shortId = shortAnswer.result.terminal.id
+    expect(
+      (await shortHost.manager.list()).find((info) => info.id === shortId)?.commandPending,
+    ).toBe(true)
+    shortHost.emit(`echo done\r\ndone\r\n${cmdPrompt}`)
+    await vi.advanceTimersByTimeAsync(500)
+    const shortDone = (await shortHost.manager.list()).find((info) => info.id === shortId)
+    expect(shortDone).toMatchObject({ busy: false, commandCompleted: true })
+    expect(shortDone?.commandPending).toBeUndefined()
+  })
 })

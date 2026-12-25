@@ -1499,7 +1499,11 @@ export class Hosts {
   }
 
   /** 向 agent-host 请求对外开放 Kettu MCP 的最新实时状态（可选同步轮换本地 HTTP 令牌）。 */
-  externalMcpStatus(rotateToken = false, timeoutMs = 10_000): Promise<ExternalMcpStatus | null> {
+  externalMcpStatus(
+    rotateToken = false,
+    timeoutMs = 10_000,
+    retry = false,
+  ): Promise<ExternalMcpStatus | null> {
     if (this.agent.state !== 'ready') return Promise.resolve(null)
     const requestId = this.nextExternalMcp++
     return new Promise((resolve) => {
@@ -1515,6 +1519,7 @@ export class Hosts {
           type: 'host:external-mcp-status-request',
           requestId,
           ...(rotateToken ? { rotateToken: true } : {}),
+          ...(retry ? { retry: true } : {}),
         })
       ) {
         done(null)

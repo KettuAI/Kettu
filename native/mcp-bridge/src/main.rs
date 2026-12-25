@@ -104,6 +104,18 @@ fn default_data() -> Option<PathBuf> {
 /// Names the daemon's data folder in place of the default.
 const DAEMON_DATA_ENV: &str = "KETTU_DAEMON_DATA";
 
+/// Trims UTF-8 values and treats empty or whitespace-only overrides as unset.
+fn non_empty_env(value: Option<OsString>) -> Option<PathBuf> {
+    let value = value?;
+    match value.to_str() {
+        Some(text) => {
+            let trimmed = text.trim();
+            (!trimmed.is_empty()).then(|| PathBuf::from(trimmed))
+        }
+        None => (!value.is_empty()).then(|| PathBuf::from(value)),
+    }
+}
+
 /// Where the daemon keeps its data, by the rules of `dataPath` in src/daemon/paths.ts; it does not
 /// run on Windows.
 fn daemon_data(
@@ -114,8 +126,8 @@ fn daemon_data(
     if cfg!(windows) {
         return None;
     }
-    if let Some(named) = named.filter(|dir| !dir.is_empty()) {
-        return Some(PathBuf::from(named));
+    if let Some(named) = non_empty_env(named) {
+        return Some(named);
     }
     if cfg!(target_os = "macos") {
         return home.map(|home| {
@@ -131,18 +143,44 @@ fn daemon_data(
     Some(share.join("kettu"))
 }
 
-/// The folders to look in, in order: the one the user named alone, else the desktop app's and then
-/// the daemon's, as `kettu agents` does.
-fn data_folders(named: Option<&Path>) -> Vec<PathBuf> {
+/// The folders to look in, in order: `--data` alone, else `KETTU_DAEMON_DATA` on Unix, else the
+/// desktop app's default and then the daemon's, matching `kettu agents`.
+fn data_folders_from(
+    named: Option<&Path>,
+    default: Option<PathBuf>,
+    home: Option<PathBuf>,
+    xdg: Option<OsString>,
+    daemon_env: Option<OsString>,
+    cwd: Option<&Path>,
+) -> Vec<PathBuf> {
     if let Some(named) = named {
         return vec![named.to_path_buf()];
     }
-    let daemon = daemon_data(
+    if !cfg!(windows) {
+        if let Some(dir) = non_empty_env(daemon_env) {
+            let resolved = if dir.is_relative() {
+                cwd.map_or_else(|| dir.clone(), |base| base.join(&dir))
+            } else {
+                dir
+            };
+            return vec![resolved];
+        }
+    }
+    default
+        .into_iter()
+        .chain(daemon_data(home, xdg, None))
+        .collect()
+}
+
+fn data_folders(named: Option<&Path>) -> Vec<PathBuf> {
+    data_folders_from(
+        named,
+        default_data(),
         env::var_os("HOME").map(PathBuf::from),
         env::var_os("XDG_DATA_HOME"),
         env::var_os(DAEMON_DATA_ENV),
-    );
-    default_data().into_iter().chain(daemon).collect()
+        env::current_dir().ok().as_deref(),
+    )
 }
 
 fn not_running(folders: &[PathBuf]) -> String {
@@ -799,5 +837,94 @@ mod tests {
         assert_eq!(encode("my server/../x"), "my%20server%2F..%2Fx");
         assert_eq!(encode("/Users/a b"), "%2FUsers%2Fa%20b");
         assert!(!header_safe("a\r\nX-Evil: 1"));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn honors_daemon_data_env_with_data_flag_taking_precedence() {
+        let desktop = Some(PathBuf::from(
+            "/Users/lin/Library/Application Support/Kettu",
+        ));
+        let home = Some(PathBuf::from("/Users/lin"));
+        let cwd = Path::new("/tmp/work");
+
+        // Explicit --data always wins over KETTU_DAEMON_DATA.
+        assert_eq!(
+            data_folders_from(
+                Some(Path::new("/tmp/from flag")),
+                desktop.clone(),
+                home.clone(),
+                None,
+                Some(OsString::from("/tmp/from env")),
+                Some(cwd),
+            ),
+            vec![PathBuf::from("/tmp/from flag")],
+        );
+
+        // Explicit KETTU_DAEMON_DATA targets only that folder (does not fall through to desktop).
+        let from_env = data_folders_from(
+            None,
+            desktop.clone(),
+            home.clone(),
+            None,
+            Some(OsString::from("/tmp/k0840/data dir")),
+            Some(cwd),
+        );
+        assert_eq!(from_env, vec![PathBuf::from("/tmp/k0840/data dir")]);
+        let msg = not_running(&from_env);
+        assert!(msg.contains("/tmp/k0840/data dir"), "{msg}");
+        assert!(!msg.contains("Application Support/Kettu"), "{msg}");
+
+        // Relative KETTU_DAEMON_DATA resolves against cwd.
+        assert_eq!(
+            data_folders_from(
+                None,
+                desktop.clone(),
+                home.clone(),
+                None,
+                Some(OsString::from("relative dir")),
+                Some(cwd),
+            ),
+            vec![PathBuf::from("/tmp/work/relative dir")],
+        );
+
+        // Whitespace-only KETTU_DAEMON_DATA is ignored, falling back to desktop + default daemon.
+        let fallback = data_folders_from(
+            None,
+            desktop.clone(),
+            home.clone(),
+            None,
+            Some(OsString::from("   ")),
+            Some(cwd),
+        );
+        assert_eq!(fallback.len(), 2);
+        assert_eq!(fallback[0], desktop.unwrap());
+
+        // Real loopback dial with spaces in KETTU_DAEMON_DATA ignores a running desktop app.
+        let desktop_dir = folder("env-desktop");
+        let daemon_dir = folder("env daemon dir");
+        let desktop_srv = TcpListener::bind("127.0.0.1:0").unwrap();
+        let daemon_srv = TcpListener::bind("127.0.0.1:0").unwrap();
+        write_connect(
+            &desktop_dir,
+            desktop_srv.local_addr().unwrap().port(),
+            "desktop-key",
+        );
+        write_connect(
+            &daemon_dir,
+            daemon_srv.local_addr().unwrap().port(),
+            "daemon-key",
+        );
+        let folders = data_folders_from(
+            None,
+            Some(desktop_dir.clone()),
+            home,
+            None,
+            Some(daemon_dir.as_os_str().to_os_string()),
+            Some(cwd),
+        );
+        assert_eq!(dial_folders(&folders).unwrap().token, "daemon-key");
+        fs::remove_dir_all(desktop_dir).unwrap();
+        fs::remove_dir_all(daemon_dir).unwrap();
     }
 }

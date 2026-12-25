@@ -18,6 +18,7 @@ import {
 import { DEFAULT_SETTINGS, type HostSettings } from '@shared/settings'
 import type { AgentId, FromSession } from '@shared/thread'
 import { BotManager } from './manager'
+import { HostError } from '../errors'
 import type { BotSessionBridge } from './manager-deps'
 import { signWebhookBody, type WebhookCall } from './webhooks'
 
@@ -481,6 +482,82 @@ describe('Bot webhook entries', () => {
       status: 'accepted',
     })
     expect(sessions.created).toHaveLength(1)
+  })
+
+  it('waits for an in-flight signed call before answering a duplicate delivery', async () => {
+    const { bot, webhookId, secret } = await botWithEntry()
+    let releaseCreate: (() => void) | undefined
+
+    // 1. First call fails with busy/conflict while duplicate is waiting -> duplicate receives the
+    // same rate_limited answer, and a later retry can route fresh.
+    const first = signedCall(webhookId, secret, { run: 101 })
+    const dispatchSpy = vi.spyOn(manager, 'dispatch').mockImplementationOnce(async () => {
+      await new Promise<void>((r) => {
+        releaseCreate = r
+      })
+      throw new HostError('conflict', 'busy')
+    })
+    try {
+      const pBusy1 = manager.handleWebhookCall(first)
+      await vi.waitFor(() => expect(releaseCreate).toBeTypeOf('function'))
+      const pBusy2 = manager.handleWebhookCall({ ...first, deliveryId: 'wh_dup_busy' })
+      releaseCreate!()
+      const [b1, b2] = await Promise.all([pBusy1, pBusy2])
+      expect(b1).toEqual({ status: 'rate_limited' })
+      expect(b2).toEqual({ status: 'rate_limited' })
+      expect(sessions.created).toHaveLength(0)
+    } finally {
+      dispatchSpy.mockRestore()
+    }
+
+    // 2. First call fails with rejected while duplicate is waiting -> duplicate receives rejected.
+    let failCreate = true
+    sessions.bridge.createWorkSession = vi.fn(
+      async ({ prompt, level, projectPath, agentId, model }) => {
+        await new Promise<void>((r) => {
+          releaseCreate = r
+        })
+        if (failCreate) throw new Error('simulated start failure')
+        const sessionId = `work-ok-${sessions.created.length + 1}`
+        sessions.created.push({ sessionId, prompt, level, projectPath, agentId, model })
+        return { sessionId, branch: null }
+      },
+    )
+    releaseCreate = undefined
+    const p1 = manager.handleWebhookCall({ ...first, deliveryId: 'wh_fail_1' })
+    await vi.waitFor(() => expect(releaseCreate).toBeTypeOf('function'))
+    const p2 = manager.handleWebhookCall({ ...first, deliveryId: 'wh_dup_fail' })
+    releaseCreate!()
+    const [a1, a2] = await Promise.all([p1, p2])
+    expect(a1.status).toBe('rejected')
+    expect(a2).toEqual(a1)
+    expect(sessions.created).toHaveLength(0)
+
+    // 3. Retry with the same signature after failures routes once and succeeds; concurrent duplicate
+    // waits and gets accepted (recorded as repeat).
+    failCreate = false
+    releaseCreate = undefined
+    const p3 = manager.handleWebhookCall({ ...first, deliveryId: 'wh_retry_ok' })
+    await vi.waitFor(() => expect(releaseCreate).toBeTypeOf('function'))
+    const p4 = manager.handleWebhookCall({ ...first, deliveryId: 'wh_dup_ok' })
+    releaseCreate!()
+    const [a3, a4] = await Promise.all([p3, p4])
+    expect(a3).toEqual({ status: 'accepted' })
+    expect(a4).toEqual({ status: 'accepted' })
+    expect(sessions.created).toHaveLength(1)
+    await vi.waitFor(async () => {
+      const view = (await manager.list()).bots.find((b) => b.id === bot.id)!
+      expect(view.webhookDeliveries?.find((d) => d.id === 'wh_dup_ok')).toMatchObject({
+        status: 'accepted',
+        outcome: 'repeat',
+      })
+      expect(view.webhookDeliveries?.find((d) => d.id === 'wh_dup_busy')).toMatchObject({
+        status: 'rate_limited',
+      })
+      expect(view.webhookDeliveries?.find((d) => d.id === 'wh_dup_fail')).toMatchObject({
+        status: 'rejected',
+      })
+    })
   })
 
   it('posts the final reply, signed, to the callback address when the work ends', async () => {

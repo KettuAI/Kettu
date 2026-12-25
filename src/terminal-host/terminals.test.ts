@@ -975,6 +975,54 @@ describe('用户一键运行的项目自定义脚本终端', () => {
     await vi.advanceTimersByTimeAsync(500)
     expect(ptys[0]!.written).toEqual(['pnpm dev'])
   })
+
+  it.each(['darwin', 'linux'] as const)(
+    'never sets commandPending on %s and tracks busy and commandCompleted from the foreground process',
+    async (platform) => {
+      const ptys: FakePty[] = []
+      const infos: TerminalInfo[] = []
+      const projects = new ProjectRegistry(platform, async (path) => path)
+      projects.set(['/work/app'])
+      const manager = new TerminalManager({
+        platform,
+        appVersion: '0.0.0',
+        env: { SHELL: '/bin/zsh' },
+        projects,
+        findOnPath: async () => '/bin/zsh',
+        loadPty: async () => () => {
+          ptys.push(new FakePty())
+          return ptys.at(-1)!
+        },
+        sink: {
+          data: () => undefined,
+          replay: () => undefined,
+          info: (info) => infos.push(info),
+          removed: () => undefined,
+        },
+      })
+
+      const id = terminalOf(
+        await scriptRun(manager, ptys, { name: 'Serve', command: 'node app.js' }),
+      )
+      expect((await manager.list())[0]?.commandPending).toBeUndefined()
+      expect((await manager.list())[0]?.commandCompleted).toBeUndefined()
+
+      ptys[0]!.process = 'node'
+      ptys[0]!.emit('started\r\n')
+      await vi.advanceTimersByTimeAsync(150)
+      expect((await manager.list())[0]).toMatchObject({ id, busy: true })
+      expect((await manager.list())[0]?.commandPending).toBeUndefined()
+      expect((await manager.list())[0]?.commandCompleted).toBeUndefined()
+
+      ptys[0]!.process = 'zsh'
+      ptys[0]!.emit('% ')
+      await vi.advanceTimersByTimeAsync(150)
+      expect((await manager.list())[0]).toMatchObject({ id, busy: false, commandCompleted: true })
+      expect((await manager.list())[0]?.commandPending).toBeUndefined()
+
+      await manager.dispose()
+    },
+  )
 })
 
 describe('a terminal waiting for a password', () => {

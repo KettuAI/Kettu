@@ -577,6 +577,7 @@
     "skippedNote": "已跳过，有更新的版本时再提醒",
     "skippedVersion": "已跳过 {{version}}",
     "skippedInstalls": "已跳过，但系统已准备好这个更新，退出 Kettu 时仍会安装",
+    "discardedInstalls": "系统已准备好 {{version}}，无法撤销，退出 Kettu 时仍会安装",
     "skippedToast": "已跳过 Kettu {{version}}",
     "skippedToastDesc": "有更新的版本时再提醒。仍可在「设置 › 更新」里更新到它。",
     "skipFailed": "无法更改跳过的版本"

@@ -35684,4 +35684,217 @@ describe('renderer store async synchronization races', { timeout: 20_000 }, () =
       expect(head + tail).toBe('aaaaa😀bbbb.log')
     })
   })
+
+  describe('Windows reply run completion and project script close guard (#11395 #11408)', () => {
+    const makeInfo = (
+      id: string,
+      overrides: Partial<import('@shared/terminal-host').TerminalInfo> = {},
+    ): import('@shared/terminal-host').TerminalInfo => ({
+      id,
+      projectPath: 'C:\\work\\app',
+      sessionId: 's-win',
+      shell: 'pwsh',
+      title: 'pwsh',
+      name: null,
+      namedBy: null,
+      createdAt: 1,
+      busy: false,
+      exitCode: null,
+      owner: null,
+      agentAllowed: false,
+      control: { kind: 'idle' },
+      waiting: null,
+      waitingSource: null,
+      localUrl: null,
+      ...overrides,
+    })
+
+    it('marks short Windows reply runs as ended when commandCompleted arrives without busy, and keeps long runs open (#11408)', async () => {
+      vi.useFakeTimers()
+      try {
+        const termsMod = await import('./terminals')
+        const replyMod = await import('./reply-runs')
+        termsMod.useTerminalsStore.setState({
+          byId: {},
+          active: {},
+          order: {},
+          split: {},
+          controls: {},
+        })
+        replyMod.useReplyRunsStore.setState({ byKey: {}, starting: {}, problems: {} })
+
+        // 1. Short Windows reply command completes before busy is ever observed (after replyRunStarted).
+        const shortId = 't-win-short'
+        const shortKey = replyMod.replyRunKey('s-win', "Write-Output 'done'")
+        const replyOwner = {
+          agentId: 'codex' as const,
+          sessionId: 's-win',
+          fromReply: true as const,
+        }
+        termsMod.takeTerminalEvent({
+          type: 'terminal.info',
+          info: makeInfo(shortId, { owner: replyOwner, commandPending: true }),
+        })
+        replyMod.replyRunStarted(shortKey, shortId, false, false)
+        expect(replyMod.useReplyRunsStore.getState().byKey[shortKey]?.endedAt).toBeNull()
+
+        termsMod.takeTerminalEvent({
+          type: 'terminal.info',
+          info: makeInfo(shortId, { owner: replyOwner, busy: false, commandCompleted: true }),
+        })
+        expect(replyMod.useReplyRunsStore.getState().byKey[shortKey]?.endedAt).not.toBeNull()
+
+        // 2. Completion arriving before replyRunStarted (delayed RPC answer) still marks the run ended.
+        const earlyId = 't-win-early'
+        const earlyKey = replyMod.replyRunKey('s-win', "Write-Output 'early'")
+        termsMod.takeTerminalEvent({
+          type: 'terminal.info',
+          info: makeInfo(earlyId, { owner: replyOwner, commandPending: true }),
+        })
+        termsMod.takeTerminalEvent({
+          type: 'terminal.info',
+          info: makeInfo(earlyId, { owner: replyOwner, busy: false, commandCompleted: true }),
+        })
+        replyMod.replyRunStarted(earlyKey, earlyId, false, false)
+        expect(replyMod.useReplyRunsStore.getState().byKey[earlyKey]?.endedAt).not.toBeNull()
+
+        // 3. Long Windows reply command stays running past 1500 ms when neither busy nor commandCompleted has settled.
+        const longId = 't-win-long'
+        const longKey = replyMod.replyRunKey('s-win', 'node slow.js')
+        termsMod.takeTerminalEvent({
+          type: 'terminal.info',
+          info: makeInfo(longId, { owner: replyOwner, commandPending: true }),
+        })
+        replyMod.replyRunStarted(longKey, longId, false, false)
+        await vi.advanceTimersByTimeAsync(3_000)
+        expect(replyMod.useReplyRunsStore.getState().byKey[longKey]?.endedAt).toBeNull()
+
+        // Once busy=true arrives, it still stays running until busy=false / commandCompleted=true.
+        termsMod.takeTerminalEvent({
+          type: 'terminal.info',
+          info: makeInfo(longId, { owner: replyOwner, busy: true }),
+        })
+        expect(replyMod.useReplyRunsStore.getState().byKey[longKey]?.endedAt).toBeNull()
+        termsMod.takeTerminalEvent({
+          type: 'terminal.info',
+          info: makeInfo(longId, { owner: replyOwner, busy: false, commandCompleted: true }),
+        })
+        expect(replyMod.useReplyRunsStore.getState().byKey[longKey]?.endedAt).not.toBeNull()
+      } finally {
+        vi.useRealTimers()
+      }
+    })
+
+    it('treats pending Windows project script terminals as running before busy arrives, while idle shells stay closeable (#11395)', async () => {
+      const termsMod = await import('./terminals')
+      termsMod.useTerminalsStore.setState({
+        byId: {},
+        active: {},
+        order: {},
+        split: {},
+        controls: {},
+      })
+
+      // Idle normal terminal closes directly without confirmation.
+      termsMod.takeTerminalEvent({
+        type: 'terminal.info',
+        info: makeInfo('t-idle', { shell: 'cmd', title: 'cmd' }),
+      })
+      expect(
+        termsMod.isRunningTerminal(termsMod.useTerminalsStore.getState().byId['t-idle']!),
+      ).toBe(false)
+
+      // Newly started Windows project script has busy=false, commandPending=true -> asks before closing.
+      termsMod.takeTerminalEvent({
+        type: 'terminal.info',
+        info: makeInfo('t-script', {
+          shell: 'cmd',
+          title: 'node marker.cjs',
+          name: 'Marker QUIT',
+          namedBy: 'user',
+          busy: false,
+          commandPending: true,
+        }),
+      })
+      expect(
+        termsMod.isRunningTerminal(termsMod.useTerminalsStore.getState().byId['t-script']!),
+      ).toBe(true)
+
+      // Confirmed busy=true keeps asking.
+      termsMod.takeTerminalEvent({
+        type: 'terminal.info',
+        info: makeInfo('t-script', {
+          shell: 'cmd',
+          title: 'node marker.cjs',
+          name: 'Marker QUIT',
+          namedBy: 'user',
+          busy: true,
+        }),
+      })
+      expect(
+        termsMod.isRunningTerminal(termsMod.useTerminalsStore.getState().byId['t-script']!),
+      ).toBe(true)
+
+      // Confirmed finished clears both busy and commandPending -> closes directly without asking.
+      termsMod.takeTerminalEvent({
+        type: 'terminal.info',
+        info: makeInfo('t-script', {
+          shell: 'cmd',
+          title: 'cmd',
+          name: 'Marker QUIT',
+          namedBy: 'user',
+          busy: false,
+          commandCompleted: true,
+        }),
+      })
+      expect(
+        termsMod.isRunningTerminal(termsMod.useTerminalsStore.getState().byId['t-script']!),
+      ).toBe(false)
+    })
+
+    it('keeps macOS and Linux reply-run quick-end and idle-close behavior unchanged', async () => {
+      vi.useFakeTimers()
+      try {
+        const termsMod = await import('./terminals')
+        const replyMod = await import('./reply-runs')
+        termsMod.useTerminalsStore.setState({
+          byId: {},
+          active: {},
+          order: {},
+          split: {},
+          controls: {},
+        })
+        replyMod.useReplyRunsStore.setState({ byKey: {}, starting: {}, problems: {} })
+
+        const unixOwner = {
+          agentId: 'codex' as const,
+          sessionId: 's-unix',
+          fromReply: true as const,
+        }
+        const unixId = 't-unix-short'
+        const unixKey = replyMod.replyRunKey('s-unix', 'echo hi')
+        termsMod.takeTerminalEvent({
+          type: 'terminal.info',
+          info: makeInfo(unixId, {
+            projectPath: '/work/app',
+            sessionId: 's-unix',
+            shell: 'zsh',
+            title: 'echo hi',
+            owner: unixOwner,
+          }),
+        })
+        replyMod.replyRunStarted(unixKey, unixId, false, true)
+        expect(
+          termsMod.isRunningTerminal(termsMod.useTerminalsStore.getState().byId[unixId]!),
+        ).toBe(false)
+        expect(replyMod.useReplyRunsStore.getState().byKey[unixKey]?.endedAt).toBeNull()
+
+        // Short command on macOS/Linux still falls back to QUICK_END_MS when busy was never seen.
+        await vi.advanceTimersByTimeAsync(1_600)
+        expect(replyMod.useReplyRunsStore.getState().byKey[unixKey]?.endedAt).not.toBeNull()
+      } finally {
+        vi.useRealTimers()
+      }
+    })
+  })
 })

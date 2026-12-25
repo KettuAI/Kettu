@@ -233,7 +233,12 @@ export type MainToHost =
   | { type: 'mcp-backup-key-result'; callId: number; error: string | null }
   | { type: 'host:busy-request'; requestId: number }
   // Daemon CLI 查询对外开放 Kettu MCP 的实时状态，或轮换本地 HTTP 令牌。
-  | { type: 'host:external-mcp-status-request'; requestId: number; rotateToken?: boolean }
+  | {
+      type: 'host:external-mcp-status-request'
+      requestId: number
+      rotateToken?: boolean
+      retry?: boolean
+    }
   // User sessions currently interrupted by an immediate update restart; answered by host:update-resume.
   | { type: 'host:update-resume-request'; requestId: number }
   // A problem report's bundle, answered by host:report. The parent adds its own part; the host

@@ -59,6 +59,16 @@ export interface TerminalInfo {
    * in once the shell waits for a command.
    */
   commandHeld?: true
+  /**
+   * A command was started in a Windows shell and has not yet been confirmed finished. Optional on
+   * the wire so older hosts remain compatible.
+   */
+  commandPending?: true
+  /**
+   * The terminal's last command was confirmed finished and the shell returned to its prompt.
+   * Optional on the wire so older hosts remain compatible.
+   */
+  commandCompleted?: true
   /** Last localhost address with a port seen in output, scanned by the terminal host. */
   localUrl?: string | null
   /** Started by `terminals.signIn`: `projectPath` is the home folder, and it is in no panel. */
