@@ -120,6 +120,32 @@ export function createDeepLinkDispatcher(options: DeepLinkDispatcherOptions): De
           })
           return true
         }
+        if (navigation.target.kind === 'artifact') {
+          options.log.info('Received artifact navigation deep link', {
+            url: safeUrl,
+            hasPlace: navigation.target.place !== null,
+          })
+          dispatch({
+            kind: 'open-artifact',
+            artifactId: navigation.target.artifactId,
+            ...(navigation.target.place ? { place: navigation.target.place } : {}),
+            fromDeepLink: true,
+          })
+          return true
+        }
+        if (navigation.target.kind === 'request') {
+          options.log.info('Received request navigation deep link', {
+            url: safeUrl,
+            hasHost: Boolean(navigation.target.hostId),
+          })
+          dispatch({
+            kind: 'open-request',
+            requestId: navigation.target.requestId,
+            ...(navigation.target.hostId ? { hostId: navigation.target.hostId } : {}),
+            fromDeepLink: true,
+          })
+          return true
+        }
         options.log.info('Received project navigation deep link', {
           url: safeUrl,
           by: navigation.target.path ? 'path' : 'id',

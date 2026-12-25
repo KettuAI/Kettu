@@ -71,18 +71,17 @@ export async function collectPaginatedItems<T>(options: PaginateOptions<T>): Pro
       if (key !== null) {
         if (seenKeys.has(key)) continue
         seenKeys.add(key)
-        added = true
       }
       if (items.length >= maxItems) {
         truncated = true
         break
       }
       items.push(item)
+      added = true
     }
 
     let hadProgress = added
     if (page.progressKeys !== undefined) {
-      hadProgress = false
       for (const key of page.progressKeys) {
         if (!seenProgress.has(key)) {
           seenProgress.add(key)
