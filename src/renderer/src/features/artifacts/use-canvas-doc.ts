@@ -1,12 +1,12 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import type { CanvasState } from '@shared/artifact-canvas'
+import { applyCanvasOps, type CanvasDoc, type CanvasOp } from '@shared/canvas-doc'
 import {
-  applyCanvasOps,
-  type CanvasDoc,
-  type CanvasObject,
-  type CanvasOp,
-} from '@shared/canvas-doc'
-import { CanvasHistory, CanvasSaveTracker, type CanvasSaveTransition } from '@shared/canvas-history'
+  CanvasHistory,
+  CanvasSaveTracker,
+  inverseOps,
+  type CanvasSaveTransition,
+} from '@shared/canvas-history'
 import { randomId } from '@shared/random-id'
 import { toast } from '@renderer/components/ui/toast'
 import { artifactHost, errorCode, errorMessage, host } from '@renderer/lib/host'
@@ -42,59 +42,7 @@ function applyLoose(doc: CanvasDoc, ops: readonly CanvasOp[]): CanvasDoc {
   }
 }
 
-function objectOf(doc: CanvasDoc, id: string): CanvasObject | null {
-  const canvas = doc.canvases.find((c) => c.id === id)
-  if (canvas) return { type: 'canvas', ...canvas }
-  const page = doc.pages.find((p) => p.id === id)
-  if (page) return { type: 'page', ...page }
-  const note = doc.notes.find((n) => n.id === id)
-  return note ? ({ type: 'note', ...note } as CanvasObject) : null
-}
-
-/** What undoes `ops` on `doc`, in the order to apply it. */
-export function inverseOps(doc: CanvasDoc, ops: readonly CanvasOp[]): CanvasOp[] {
-  const out: CanvasOp[] = []
-  let at = doc
-  for (const op of ops) {
-    switch (op.op) {
-      case 'add':
-        out.unshift({ op: 'remove', id: (op.object as { id: string }).id })
-        break
-      case 'set': {
-        const found = objectOf(at, op.id) as Record<string, unknown> | null
-        if (found) out.unshift({ op: 'set', id: op.id, key: op.key, value: found[op.key] ?? null })
-        break
-      }
-      case 'remove': {
-        const found = objectOf(at, op.id)
-        if (!found) break
-        const back: CanvasOp[] = [{ op: 'add', object: found }]
-        const list = found.type === 'page' ? at.pages : found.type === 'note' ? at.notes : null
-        const index = list?.findIndex((o) => o.id === op.id) ?? -1
-        if (index >= 0) back.push({ op: 'order', id: op.id, index })
-        // A page takes the arrows joined to it along.
-        if (found.type === 'page') {
-          for (const n of at.notes) {
-            if ('from' in n && (n.from === op.id || n.to === op.id)) {
-              if (n.from === op.id) back.push({ op: 'set', id: n.id, key: 'from', value: op.id })
-              if (n.to === op.id) back.push({ op: 'set', id: n.id, key: 'to', value: op.id })
-            }
-          }
-        }
-        out.unshift(...back)
-        break
-      }
-      case 'order': {
-        const list = at.pages.some((p) => p.id === op.id) ? at.pages : at.notes
-        const index = list.findIndex((o) => o.id === op.id)
-        if (index >= 0) out.unshift({ op: 'order', id: op.id, index })
-        break
-      }
-    }
-    at = applyLoose(at, [op])
-  }
-  return out
-}
+export { inverseOps }
 
 function isHeldConflict(reason: unknown): boolean {
   if (errorCode(reason) !== 'conflict') return false
@@ -175,7 +123,9 @@ export function useCanvasDoc(id: string, enabled: boolean) {
 
   const recompute = useCallback(() => {
     const base = confirmed.current
+    if (base) historyRef.current.syncDoc(base)
     const next = base ? sent.current.reduce((doc, s) => applyLoose(doc, s.ops), base) : null
+    if (next && sent.current.length > 0) historyRef.current.syncDoc(next)
     viewRef.current = next
     setView(next)
   }, [])
@@ -264,7 +214,7 @@ export function useCanvasDoc(id: string, enabled: boolean) {
     (ops: CanvasOp[]): number | null => {
       const doc = viewRef.current
       if (!doc || ops.length === 0) return null
-      const step = historyRef.current.push(inverseOps(doc, ops), ops)
+      const step = historyRef.current.push(inverseOps(doc, ops), ops, doc)
       setHistory(historyRef.current.counts())
       send(ops, 'edit', () => {
         historyRef.current.revertPush(step)
@@ -279,7 +229,7 @@ export function useCanvasDoc(id: string, enabled: boolean) {
   const [preview, setPreview] = useState<CanvasOp[] | null>(null)
 
   const undo = useCallback((): number | null => {
-    const step = historyRef.current.undo()
+    const step = historyRef.current.undo(viewRef.current ?? undefined)
     if (!step) return null
     setHistory(historyRef.current.counts())
     notifyUndone(step.id)
@@ -293,7 +243,7 @@ export function useCanvasDoc(id: string, enabled: boolean) {
   /** Undoes one specific earlier step by id (e.g. a delete toast clicked after later moves). */
   const undoStep = useCallback(
     (stepId: number): boolean => {
-      const entry = historyRef.current.undoStep(stepId)
+      const entry = historyRef.current.undoStep(stepId, viewRef.current ?? undefined)
       if (!entry) return false
       setHistory(historyRef.current.counts())
       notifyUndone(entry.step.id)
@@ -307,7 +257,7 @@ export function useCanvasDoc(id: string, enabled: boolean) {
   )
 
   const redo = useCallback(() => {
-    const step = historyRef.current.redo()
+    const step = historyRef.current.redo(viewRef.current ?? undefined)
     if (!step) return
     setHistory(historyRef.current.counts())
     send(step.redo, 'edit', () => {
