@@ -25,6 +25,7 @@ export function ProfilePart({
   face,
   working,
   waiting,
+  today,
   role,
   hostId,
   hostName,
@@ -38,6 +39,7 @@ export function ProfilePart({
   face: BotStatus
   working: number
   waiting: number
+  today?: number
   role: string | null | undefined
   hostId: string | null
   hostName: string
@@ -60,7 +62,7 @@ export function ProfilePart({
           host: hostName,
           running: working,
           waiting,
-          today: bot.todayCount,
+          today: today ?? bot.todayCount,
         },
         actions: { settings: onSettings },
         parts: {
