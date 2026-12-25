@@ -855,6 +855,7 @@ function renderSafeNode(
   activeTheme: HtmlTheme,
   doc: Document,
   tooLarge: string | undefined,
+  inTable = false,
 ): Node | null {
   if (node.kind === 'text') {
     return doc.createTextNode(node.text)
@@ -897,7 +898,7 @@ function renderSafeNode(
     if (!hasLocalMedia) {
       const frag = doc.createDocumentFragment()
       for (const child of node.children) {
-        const rendered = renderSafeNode(child, granted, activeTheme, doc, tooLarge)
+        const rendered = renderSafeNode(child, granted, activeTheme, doc, tooLarge, inTable)
         if (rendered) frag.append(rendered)
       }
       return frag.childNodes.length > 0 ? frag : null
@@ -945,13 +946,21 @@ function renderSafeNode(
     el.setAttribute('value', String(attrs.value))
   }
 
+  const childInTable = inTable || node.tag === 'table'
   for (const child of node.children) {
-    const rendered = renderSafeNode(child, granted, activeTheme, doc, tooLarge)
+    const rendered = renderSafeNode(child, granted, activeTheme, doc, tooLarge, childInTable)
     if (rendered) el.append(rendered)
   }
 
   if (node.tag === 'picture') {
     syncGrantedPicture(el, granted, activeTheme)
+  }
+
+  if (node.tag === 'table' && !inTable) {
+    const wrapper = doc.createElement('div')
+    wrapper.setAttribute('class', 'tableWrapper')
+    wrapper.append(el)
+    return wrapper
   }
 
   return el

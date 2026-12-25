@@ -841,7 +841,6 @@ export function createMainWindow(start: StartMode = 'window'): BrowserWindow {
   window.webContents.on('did-navigate', () => liveContents(window)?.setZoomFactor(zoom))
   const state = options.state
   let { bounds, maximized, fullScreen } = placement
-  const restoreFullScreen = start !== 'hidden'
   let restoreFullScreenTimer: ReturnType<typeof setTimeout> | null = null
   const finishRestoreAfterFullScreen = (): void => {
     // Entering native full screen on macOS is asynchronous: hold restoring until the transition
@@ -888,20 +887,24 @@ export function createMainWindow(start: StartMode = 'window'): BrowserWindow {
     const plan = openingSteps(process.platform, {
       ...look,
       maximized,
-      fullScreen: restoreFullScreen && fullScreen,
+      fullScreen,
     })
+    // Arm the restore guard before running steps so synchronous and asynchronous transitions both
+    // finish cleanly without letting intermediate events overwrite the saved full-screen state.
+    const enteringFullScreen = plan.includes('fullScreen')
+    if (enteringFullScreen) finishRestoreAfterFullScreen()
     for (const step of plan) steps[step]()
-    if (plan.includes('fullScreen')) finishRestoreAfterFullScreen()
-    else state.finishRestore(window)
+    if (!enteringFullScreen) state.finishRestore(window)
   })
   openings.set(window, opening)
   // Shown some other way, such as from the taskbar, it still takes its place.
   window.once('show', () => {
     if (window.isDestroyed() || !opening.shown()) return
+    refreshPlacement()
     place()
-    if (restoreFullScreen && fullScreen && !window.isFullScreen()) {
-      window.setFullScreen(true)
+    if (fullScreen && !window.isFullScreen()) {
       finishRestoreAfterFullScreen()
+      window.setFullScreen(true)
     } else {
       if (maximized && !window.isMaximized()) window.maximize()
       state.finishRestore(window)
