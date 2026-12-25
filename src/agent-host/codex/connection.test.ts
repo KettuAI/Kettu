@@ -7215,7 +7215,8 @@ describe('speed tiers (Fast and Ultrafast)', () => {
     await connection.closeSession(direct.sessionId)
     expect(threadsMap.has(direct.sessionId)).toBe(false)
 
-    // 6. collectWithUsage keeps the record until removeHidden so model reporting and delete/close work.
+    // 6. collectWithUsage drops the thread record on finish while preserving model reporting and
+    // letting removeHidden unsubscribe it.
     const hidden = await connection.newSession('/project', { hidden: 'titles' })
     const collectRun = connection.collectWithUsage(hidden.sessionId, 'Summarize')
     await until(() => server.sent('turn/start').length === 1)
@@ -7230,10 +7231,84 @@ describe('speed tiers (Fast and Ultrafast)', () => {
     })
     const collected = await collectRun
     expect(collected.model).toBe('gpt-6.1-sol')
-    expect(threadsMap.has(hidden.sessionId)).toBe(true)
-    await connection.removeHidden(hidden.sessionId, () => {})
     expect(threadsMap.has(hidden.sessionId)).toBe(false)
+    await connection.removeHidden(hidden.sessionId, () => {})
     expect(server.sent('thread/unsubscribe')).toContainEqual({ threadId: hidden.sessionId })
+    expect(server.sent('thread/delete')).not.toContainEqual({ threadId: hidden.sessionId })
+  })
+
+  it('unsubscribes unprompted and deletes prompted sessions when removeHidden follows unregister, while ignoring prior-run threads', async () => {
+    const { server, connection } = await connect()
+    let seq = 0
+    server.on('thread/start', () => threadResponse(`thread-prep-${++seq}`))
+
+    const internal = connection as unknown as {
+      threads: Map<string, unknown>
+      pending: Map<string, unknown>
+      suggestions: Map<string, unknown>
+    }
+
+    // 1. Unprompted prepared session: unregister clears threads/pending/suggestions, and
+    // removeHidden still sends thread/unsubscribe (and not thread/delete).
+    const unprompted = await connection.newSession('/project')
+    server.notify('item/started', {
+      threadId: unprompted.sessionId,
+      turnId: 't-early',
+      item: { type: 'agentMessage', id: 'm-early', text: 'buffered', phase: null },
+    })
+    await until(() => internal.pending.has(unprompted.sessionId))
+    internal.suggestions.set(unprompted.sessionId, {})
+
+    connection.unregister(unprompted.sessionId)
+    expect(internal.threads.has(unprompted.sessionId)).toBe(false)
+    expect(internal.pending.has(unprompted.sessionId)).toBe(false)
+    expect(internal.suggestions.has(unprompted.sessionId)).toBe(false)
+
+    await connection.removeHidden(unprompted.sessionId, () => {})
+    expect(server.sent('thread/unsubscribe')).toEqual([{ threadId: unprompted.sessionId }])
+    expect(server.sent('thread/delete')).toEqual([])
+
+    // 2. Prompted non-hidden session: unregister clears state, and removeHidden still sends thread/delete.
+    const prompted = await connection.newSession('/project')
+    const promptedTarget = threadTarget()
+    connection.register(prompted.sessionId, promptedTarget.target)
+    const run = connection.prompt(prompted.sessionId, [{ type: 'text', text: 'hello' }])
+    await until(() => server.sent('turn/start').length === 1)
+    server.notify('item/completed', {
+      threadId: prompted.sessionId,
+      turnId: 'turn-1',
+      item: { type: 'agentMessage', id: 'm-1', text: 'done', phase: null },
+    })
+    server.notify('turn/completed', {
+      threadId: prompted.sessionId,
+      turn: turn('turn-1', 'completed'),
+    })
+    await run
+    internal.suggestions.set(prompted.sessionId, {})
+
+    connection.unregister(prompted.sessionId, promptedTarget.target)
+    expect(internal.threads.has(prompted.sessionId)).toBe(false)
+    expect(internal.pending.has(prompted.sessionId)).toBe(false)
+    expect(internal.suggestions.has(prompted.sessionId)).toBe(false)
+
+    await connection.removeHidden(prompted.sessionId, () => {})
+    expect(server.sent('thread/delete')).toEqual([{ threadId: prompted.sessionId }])
+    expect(server.sent('thread/unsubscribe')).toEqual([{ threadId: unprompted.sessionId }])
+
+    // 3. Thread from a previous run (never opened in this connection) is left untouched.
+    connection.unregister('thread-from-earlier-run')
+    await connection.removeHidden('thread-from-earlier-run', () => {})
+    expect(server.sent('thread/unsubscribe')).toEqual([{ threadId: unprompted.sessionId }])
+    expect(server.sent('thread/delete')).toEqual([{ threadId: prompted.sessionId }])
+
+    // 4. unregister followed by closeSession still unsubscribes on app-server.
+    const directClose = await connection.newSession('/project')
+    const directTarget = threadTarget()
+    connection.register(directClose.sessionId, directTarget.target)
+    connection.unregister(directClose.sessionId, directTarget.target)
+    expect(internal.threads.has(directClose.sessionId)).toBe(false)
+    await connection.closeSession(directClose.sessionId)
+    expect(server.sent('thread/unsubscribe')).toContainEqual({ threadId: directClose.sessionId })
   })
 })
 
