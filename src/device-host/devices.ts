@@ -187,6 +187,8 @@ export class DeviceManager {
   private readonly turns = new Map<DeviceId, DeviceTurn>()
   private readonly live = new Map<DeviceId, Live>()
   private readonly ensuring = new Map<DeviceId, Promise<Live>>()
+  /** Monotonic per-device stream generation bumped on `stopLive()` to invalidate superseded starts. */
+  private readonly liveGenerations = new Map<DeviceId, number>()
   /** The devices each port watches. */
   private readonly watching = new Map<string, Set<DeviceId>>()
   private listing: Promise<DeviceInfo[]> | null = null
@@ -853,11 +855,15 @@ export class DeviceManager {
     let set = this.watching.get(port)
     if (!set) this.watching.set(port, (set = new Set()))
     set.add(id)
+    const startLiveGen = this.liveGeneration(id)
     let live: Live
     try {
       live = await this.ensureLive(found)
     } catch (error) {
-      this.watching.get(port)?.delete(id)
+      if (this.liveGeneration(id) === startLiveGen || this.leases.get(id) !== sessionId) {
+        this.watching.get(port)?.delete(id)
+      }
+      this.checkHolder(id, sessionId)
       throw error
     }
     // The session may have let go of the device while its stream started.
@@ -1510,11 +1516,22 @@ export class DeviceManager {
     return new AndroidDriver(found.target, tools.adb, this.deps.resourcesPath, env, log)
   }
 
+  private liveGeneration(id: DeviceId): number {
+    return this.liveGenerations.get(id) ?? 0
+  }
+
+  private bumpLiveGeneration(id: DeviceId): number {
+    const next = this.liveGeneration(id) + 1
+    this.liveGenerations.set(id, next)
+    return next
+  }
+
   /** The device's stream, started once however many ask for it at the same time. */
   private ensureLive(found: FoundDevice): Promise<Live> {
     let pending = this.ensuring.get(found.id)
     if (!pending) {
-      pending = this.startLive(found).finally(() => {
+      const liveGen = this.liveGeneration(found.id)
+      pending = this.startLive(found, liveGen).finally(() => {
         if (this.ensuring.get(found.id) === pending) this.ensuring.delete(found.id)
       })
       this.ensuring.set(found.id, pending)
@@ -1522,7 +1539,7 @@ export class DeviceManager {
     return pending
   }
 
-  private async startLive(found: FoundDevice): Promise<Live> {
+  private async startLive(found: FoundDevice, expectedLiveGen: number): Promise<Live> {
     const existing = this.live.get(found.id)
     if (existing) {
       await existing.starting
@@ -1533,8 +1550,16 @@ export class DeviceManager {
     }
     const tools = await this.loadTools()
     const env = await this.deps.env()
+    if (this.liveGeneration(found.id) !== expectedLiveGen) {
+      throw new DeviceError('unavailable', t('devices.notStreaming'))
+    }
     if (!this.leases.has(found.id)) {
       throw new DeviceError('forbidden', t('devices.notOpenHere'))
+    }
+    const already = this.live.get(found.id)
+    if (already) {
+      await already.starting
+      return already
     }
     const driver = this.createDriver(found, tools, env)
     const id = found.id
@@ -1652,6 +1677,7 @@ export class DeviceManager {
   }
 
   private async stopLive(id: DeviceId): Promise<void> {
+    this.bumpLiveGeneration(id)
     this.ensuring.delete(id)
     const live = this.live.get(id)
     if (!live) return

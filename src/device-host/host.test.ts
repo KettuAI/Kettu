@@ -873,6 +873,58 @@ describe('device streams', () => {
     expect(devices.isWatched(EMULATOR.id)).toBe(false)
     expect(fake.drivers[0]!.stopped).toBe(true)
   })
+
+  it('does not leak a second driver when closed and reopened while startLive() awaits env() (#11618)', async () => {
+    const envGates: Array<() => void> = []
+    let holdEnv = false
+    const devices = new DeviceManager({
+      platform: 'darwin',
+      dataDir,
+      env: async () => {
+        if (holdEnv) {
+          await new Promise<void>((resolve) => {
+            envGates.push(resolve)
+          })
+        }
+        return {}
+      },
+      resourcesPath: null,
+      emit: (port, event) => events.push({ port, event }),
+      log: () => undefined,
+    })
+    managers.push(devices)
+
+    // 1. S1 opens and starts watch(); startLive #1 pauses at env().
+    await devices.open(EMULATOR.id, 's1')
+    holdEnv = true
+    const firstWatch = devices.watch('p1', EMULATOR.id, 's1')
+    await vi.waitFor(() => expect(envGates).toHaveLength(1))
+
+    // 2. S1 closes the device before this.live is populated; stopLive clears ensuring.
+    holdEnv = false
+    await devices.close(EMULATOR.id, 's1', false)
+
+    // 3. S2 immediately reopens and watches; startLive #2 pauses at env() too.
+    await devices.open(EMULATOR.id, 's2')
+    holdEnv = true
+    const secondWatch = devices.watch('p2', EMULATOR.id, 's2')
+    await vi.waitFor(() => expect(envGates).toHaveLength(2))
+    holdEnv = false
+
+    // 4. Resume startLive #1 first, then startLive #2.
+    envGates[0]!()
+    await expect(firstWatch).rejects.toMatchObject({ code: 'forbidden' })
+    envGates[1]!()
+    await secondWatch
+
+    // Exactly one active driver may remain running; any earlier driver must not exist or be stopped.
+    const activeDrivers = fake.drivers.filter((driver) => !driver.stopped)
+    expect(activeDrivers).toHaveLength(1)
+    expect(devices.isWatched(EMULATOR.id)).toBe(true)
+
+    await devices.close(EMULATOR.id, 's2', false)
+    expect(fake.drivers.every((driver) => driver.stopped)).toBe(true)
+  })
 })
 
 describe('simulators the host booted', () => {
