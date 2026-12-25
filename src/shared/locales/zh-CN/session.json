@@ -2326,7 +2326,8 @@
     },
     "exitCode": "退出码 {{code}}",
     "earlierLines_other": "前面 {{count}} 行",
-    "noOutput": "没有输出"
+    "noOutput": "没有输出",
+    "waitingForOutput": "等待输出…"
   },
   "access": {
     "action": {

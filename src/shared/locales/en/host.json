@@ -1227,7 +1227,14 @@
       "leaveFailed": "Could not leave Full access",
       "waitingPrompt": "Answer the open prompt before switching Full access",
       "backgroundRunning": "Stop running background tasks, schedules, or subagents before switching Full access",
-      "cancelling": "Wait for the turn to finish stopping before switching Full access"
+      "cancelling": "Wait for the turn to finish stopping before switching Full access",
+      "switchCancelledTitle": "Pending switch to {{target}} was cancelled",
+      "switchCancelledDescription": "The turn was stopped while background commands or subagents were still running, so this session is still in {{current}}. Switch again after they finish."
+    },
+    "strippedOutput": {
+      "title": "Stripped leaked internal output from this turn",
+      "emptyDescription": "Nothing remained after removing the leaked output. Context may be near its limit — try running /compact or starting a new session.",
+      "largeDescription": "Removed a large amount of leaked internal output from this turn. Context may be near its limit — try running /compact or starting a new session."
     },
     "mcpBlocked": {
       "title": "{{agent}} did not load MCP tools",

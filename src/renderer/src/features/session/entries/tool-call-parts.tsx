@@ -130,22 +130,34 @@ export const ToolBody = memo(function ToolBody({
     !Object.values(failureDetails ?? {}).some(Boolean)
   const diffs = visibleContent.filter(isDiffPart)
   const grouped = new Set(diffs.map((part) => part.item.path)).size > 1
+  const running = toolCallStatus(entry.status) === 'running'
+  // Nothing to show but what the call itself is, so the card says that nothing was printed.
+  const bare =
+    !fromHook &&
+    visibleContent.length === 0 &&
+    media.length === 0 &&
+    !Object.values(failureDetails ?? {}).some(Boolean)
+  const shell = command && (
+    <ShellBlock
+      sessionId={sessionId}
+      projectPath={projectPath}
+      command={command}
+      output={output}
+      status={entry.status}
+      bare={bare}
+      full={full}
+      fullKey={fullKey}
+      forceOpenNonce={revealNonce}
+    />
+  )
+  // Until its input is there, a call goes by its tool's name, which is no command to run or copy.
+  const unwritten = running && entry.rawInput === undefined
   return (
     <>
-      {command && (
+      {command && unwritten && shell}
+      {command && !unwritten && (
         <ContextMenu>
-          <ContextMenuTrigger render={<div className="min-w-0" />}>
-            <ShellBlock
-              sessionId={sessionId}
-              projectPath={projectPath}
-              command={command}
-              output={output}
-              status={entry.status}
-              full={full}
-              fullKey={fullKey}
-              forceOpenNonce={revealNonce}
-            />
-          </ContextMenuTrigger>
+          <ContextMenuTrigger render={<div className="min-w-0" />}>{shell}</ContextMenuTrigger>
           <ContextMenuContent>
             <ContextMenuItem
               onClick={() => emitAppEvent({ kind: 'run-in-terminal', panel: sessionId, command })}
@@ -157,6 +169,11 @@ export const ToolBody = memo(function ToolBody({
             </ContextMenuItem>
           </ContextMenuContent>
         </ContextMenu>
+      )}
+      {!command && bare && (
+        <p className="ks-shell-none">
+          {t(running ? 'toolCall.waitingForOutput' : 'toolCall.noOutput')}
+        </p>
       )}
       {fromHook && <p className="ks-hook-origin">{t('tool.hookOrigin')}</p>}
       {failureDetails?.command && (

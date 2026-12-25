@@ -199,7 +199,8 @@ function useFileAccessRowResult(
  * `note` follows a tool call's target; a call allowed within a Routine's or a Bot's scope says so
  * by default. Its content renders once the card first opens; until then the body is null, since
  * false would leave the card without one. A step on its own leads with its chevron, as the runs
- * around it do; on a run's `rail` the chevron closes the row.
+ * around it do, so a call always opens, if only to say it printed nothing yet; on a run's `rail`
+ * the chevron closes the row and shows only when there are details.
  */
 export function StepCard({
   sessionId,
@@ -356,7 +357,7 @@ export function StepCard({
             ) : undefined
           }
         >
-          {card || hasBody ? (
+          {card || hasBody || !rail ? (
             opened ? (
               card ? (
                 <ToolCard

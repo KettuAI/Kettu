@@ -38,6 +38,27 @@ export function worktreeUnsettled(
   return state.merged ? null : 'unpushed'
 }
 
+/**
+ * Whether `state` proves that a worktree folder is already gone from disk (never because the
+ * repository or parent directory is unmounted/unreachable) AND that none of its work would be
+ * lost: no uncommitted files, no unsaved detached commits, and every repository's branch is
+ * either deleted or already merged into its target branch.
+ */
+export function isWorktreeExternallyGone(state: WorktreeInspection): boolean {
+  if (state.exists || state.unreachable || state.unlisted || state.unsavedHead) return false
+  if (state.uncommitted > 0) return false
+  const parts: Checked[] = state.repositories?.length ? state.repositories : [state]
+  return parts.every(
+    (part) =>
+      !part.exists &&
+      !part.unreachable &&
+      !part.unlisted &&
+      !part.unsavedHead &&
+      part.uncommitted === 0 &&
+      (!part.branchExists || part.merged),
+  )
+}
+
 /** Which repositories keep a worktree on disk, and why. */
 export function worktreeHolds(
   projectPath: string,

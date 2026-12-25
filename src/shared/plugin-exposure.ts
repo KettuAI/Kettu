@@ -72,6 +72,7 @@ export const HOST_METHODS_OPEN = {
     'projects.noProject',
     'projects.worktreeSettings',
     'projects.mcp',
+    'projects.skills',
     'routines.list',
     'routines.runs',
     'routines.countRemoved',

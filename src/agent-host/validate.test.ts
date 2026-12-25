@@ -3565,6 +3565,10 @@ describe('computer use requests', () => {
     rejects(() => posix['projects.mcp']({ path: 'relative/path' }))
     rejects(() => posix['projects.mcp']({ path: '/bad\0path' }))
     rejects(() => windows['projects.mcp']({ path: '/posix' }))
+    expect(posix['projects.skills']({ path: '/repo/web-app' })).toEqual({ path: '/repo/web-app' })
+    rejects(() => posix['projects.skills']({}))
+    rejects(() => posix['projects.skills']({ path: 'relative/path' }))
+    rejects(() => posix['projects.skills']({ path: '/bad\0path' }))
     for (const method of ['projectConfig.allow', 'projectConfig.reset'] as const) {
       rejects(() => posix[method]({}))
       rejects(() => posix[method]({ folder: '' }))

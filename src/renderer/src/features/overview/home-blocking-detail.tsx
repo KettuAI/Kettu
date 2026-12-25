@@ -52,7 +52,7 @@ import { WorkflowSuggestionCard } from '@renderer/features/session/entries/sugge
 import { ContentBlock } from '@renderer/features/session/entries/tool-parts'
 import { Markdown } from '@renderer/features/session/markdown'
 import { basename, shortDuration } from '@renderer/lib/format'
-import { errorMessage } from '@renderer/lib/host'
+import { errorMessage, resolveRecordTargetHost, sessionKeyForHost } from '@renderer/lib/host'
 import { sendErrorMessage } from '@renderer/lib/send-once'
 import { sendNote } from './send-note'
 import { hostPath } from '@renderer/lib/host-paths'
@@ -194,9 +194,16 @@ export function HomeBlockingEntryBody({
   const { t } = useTranslation('overview')
   const { t: ts } = useTranslation('session')
   const hostName = useHostName()
+  const workSessionId =
+    item.entry.kind === 'bot_work_request'
+      ? sessionKeyForHost(
+          item.entry.workSessionId,
+          resolveRecordTargetHost(item.hostId, item.entry.workHostId),
+        )
+      : null
   const replica = useThreadsStore((s) => s.replicas[item.sessionId])
   const workReplica = useThreadsStore((s) =>
-    item.entry.kind === 'bot_work_request' ? s.replicas[item.entry.workSessionId] : undefined,
+    workSessionId ? s.replicas[workSessionId] : undefined,
   )
   const liveEntry = replica?.state?.byId[item.entryId] ?? item.entry
   const [noteText, setNoteText] = useState('')
@@ -204,7 +211,6 @@ export function HomeBlockingEntryBody({
   const [actionError, setActionError] = useState<string | null>(null)
   const [cardIme] = useState(createImeCompositionGuard)
 
-  const workSessionId = item.entry.kind === 'bot_work_request' ? item.entry.workSessionId : null
   useEffect(() => {
     void focusSession(item.sessionId)
     const stops = [registerLiveViewer(item.sessionId)]

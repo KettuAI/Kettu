@@ -1511,4 +1511,124 @@ describe('moving workspace entries, verification and pack avatars', () => {
     ).rejects.toThrow(/Avatar\.svg.*avatar\.svg/)
     await expect(stat(path.join(winHost.dir, 'bots', movedBotId))).rejects.toThrow()
   })
+
+  it('rejects extended Windows reserved names, oversized segments, and full case-fold collisions whole-batch', async () => {
+    const b64 = (text: string) => Buffer.from(text).toString('base64')
+
+    // Additional Windows reserved names (CONIN$, CONOUT$, CLOCK$, superscript COM/LPT).
+    for (const badWin of [
+      'CONIN$',
+      'conin$.txt',
+      'dir/CONOUT$.log',
+      'CLOCK$',
+      'clock$ .md',
+      'COM\u00b9',
+      'COM\u00b2.txt',
+      'LPT\u00b3.log',
+    ]) {
+      expect(isSafeMovePath(badWin, 'win32'), badWin).toBe(false)
+      expect(isSafeMovePath(badWin, 'linux'), badWin).toBe(true)
+    }
+
+    // Per-segment limits: 255 UTF-8 bytes on linux; 255 UTF-16 code units on win32/darwin.
+    const cjk85 = '\u4e2d'.repeat(85) // 85 UTF-16 units, 255 UTF-8 bytes
+    const cjk86 = '\u4e2d'.repeat(86) // 86 UTF-16 units, 258 UTF-8 bytes
+    const emoji127 = '\u{1f600}'.repeat(127) // 254 UTF-16 units, 508 UTF-8 bytes
+    const emoji128 = '\u{1f600}'.repeat(128) // 256 UTF-16 units, 512 UTF-8 bytes
+    expect(isSafeMovePath('a'.repeat(255), 'linux')).toBe(true)
+    expect(isSafeMovePath('a'.repeat(256), 'linux')).toBe(false)
+    expect(isSafeMovePath(cjk85, 'linux')).toBe(true)
+    expect(isSafeMovePath(cjk86, 'linux')).toBe(false)
+    for (const platform of ['win32', 'darwin'] as const) {
+      expect(isSafeMovePath('a'.repeat(255), platform), platform).toBe(true)
+      expect(isSafeMovePath('a'.repeat(256), platform), platform).toBe(false)
+      expect(isSafeMovePath(cjk86, platform), platform).toBe(true)
+      expect(isSafeMovePath(emoji127, platform), platform).toBe(true)
+      expect(isSafeMovePath(emoji128, platform), platform).toBe(false)
+    }
+
+    // Full Unicode case-folding collisions on case-insensitive targets; legal on linux.
+    const foldPairs: readonly [string, string][] = [
+      ['\u017f.txt', 'S.txt'], // long s vs S
+      ['\u03c2.txt', '\u03c3.txt'], // final sigma vs sigma
+      ['\u03b1\u03c2', '\u03b1\u03c3'], // word-final sigma vs medial sigma
+      ['\u00df.txt', 'ss.txt'], // sharp s vs ss
+      ['\u00df.txt', '\u1e9e.txt'], // sharp s vs capital sharp s
+      ['\u00b5.txt', '\u03bc.txt'], // micro sign vs Greek mu
+    ]
+    for (const [first, second] of foldPairs) {
+      expect(() =>
+        validateMoveFiles(
+          [
+            { path: first, kind: 'file', data: '' },
+            { path: second, kind: 'file', data: '' },
+          ],
+          { platform: 'linux' },
+        ),
+      ).not.toThrow()
+
+      for (const platform of ['win32', 'darwin'] as const) {
+        const dest = path.join(root, `fold-${platform}-${Buffer.from(first).toString('hex')}`)
+        await expect(
+          writeMoveFiles(
+            dest,
+            [
+              { path: 'ok.txt', kind: 'file', data: b64('ok') },
+              { path: first, kind: 'file', data: b64('1') },
+              { path: second, kind: 'file', data: b64('2') },
+            ],
+            { platform },
+          ),
+        ).rejects.toThrow(
+          new RegExp(
+            `${first.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}.*${second.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}`,
+          ),
+        )
+        await expect(stat(dest)).rejects.toThrow()
+      }
+    }
+
+    // Whole-batch rejection before writing any earlier file for CONIN$ and oversized segments.
+    const winDest = path.join(root, 'whole-batch-conin')
+    await expect(
+      writeMoveFiles(
+        winDest,
+        [
+          { path: 'first.txt', kind: 'file', data: b64('ok') },
+          { path: 'sub/CONIN$.txt', kind: 'file', data: b64('bad') },
+        ],
+        { platform: 'win32' },
+      ),
+    ).rejects.toThrow(/sub\/CONIN\$\.txt/)
+    await expect(stat(winDest)).rejects.toThrow()
+
+    const longPath = `nested/${'x'.repeat(256)}.txt`
+    const longDest = path.join(root, 'whole-batch-long')
+    await expect(
+      writeMoveFiles(
+        longDest,
+        [
+          { path: 'first.txt', kind: 'file', data: b64('ok') },
+          { path: longPath, kind: 'file', data: b64('bad') },
+        ],
+        { platform: 'darwin' },
+      ),
+    ).rejects.toThrow(new RegExp(longPath.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')))
+    await expect(stat(longDest)).rejects.toThrow()
+
+    // Folder-level case-fold collision (ſ/a.txt vs S/b.txt) writes nothing on win32/darwin.
+    const folderFoldDest = path.join(root, 'whole-batch-folder-fold')
+    await expect(
+      writeMoveFiles(
+        folderFoldDest,
+        [
+          { path: 'ok.txt', kind: 'file', data: b64('ok') },
+          { path: '\u017f/one.txt', kind: 'file', data: b64('1') },
+          { path: 'S/two.txt', kind: 'file', data: b64('2') },
+        ],
+        { platform: 'win32' },
+      ),
+    ).rejects.toThrow(/\u017f\/one\.txt.*S\/two\.txt/)
+    await expect(stat(folderFoldDest)).rejects.toThrow()
+  })
 })
