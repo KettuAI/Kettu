@@ -481,6 +481,11 @@ function parseVersion(value: unknown): MineVersion {
   }
 }
 
+function parseMinKettuVersion(value: unknown): { minKettuVersion?: string } {
+  const wanted = text(value)
+  return wanted !== null && VERSION.test(wanted) ? { minKettuVersion: wanted } : {}
+}
+
 export function parseMineListing(value: unknown): MineListing {
   const { fields, base } = listingBase(value, 'listing')
   const installs = record(fields.installs)
@@ -494,6 +499,7 @@ export function parseMineListing(value: unknown): MineListing {
     ...parseLocales(fields.locales),
     ...parseMineListingText(fields),
     ...parseListingRefusal(fields.refusal),
+    ...parseMinKettuVersion(fields.minKettuVersion),
     ...(base.kind === 'theme' ? parseThemeSummary(fields.theme) : {}),
     ...(base.kind === 'avatar-pack' ? parseAvatarPackSummary(fields.avatarPack) : {}),
     versions: Array.isArray(fields.versions) ? fields.versions.map(parseVersion) : [],
@@ -839,6 +845,7 @@ function parseListing(value: unknown): MarketListing {
     updatedAt: text(fields.updatedAt) ?? '',
     mine: fields.mine === true,
     shareUrl: marketplaceShareUrl(fields.shareUrl),
+    ...parseMinKettuVersion(fields.minKettuVersion),
   }
 }
 

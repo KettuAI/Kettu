@@ -12,6 +12,7 @@ import {
 import type { BotView } from '@shared/bots'
 import type { SyncedRemoteBotBackup } from '@shared/config-sync'
 import type { HostConnection } from '@shared/remote/hosts'
+import { filterVisibleBots, type PausedBotVisibilityContext } from '@shared/sidebar-bots'
 
 // Sentinel combobox item values that no project path or Bot ID can take.
 export const NO_PROJECT = '\0no-project'
@@ -146,6 +147,23 @@ export function collectNewSessionBotTargets(
       away: isBotHostAway(homeHostId, hosts),
     }
   })
+}
+
+/**
+ * Applies the sidebar's "Hide paused Bots" choice to New session Bot targets while browsing,
+ * keeping paused Bots that are waiting on the user or finishing work and always letting search
+ * match every paused Bot.
+ */
+export function filterNewSessionBotTargets(
+  targets: readonly NewSessionBotTarget[],
+  options: {
+    hidePaused: boolean
+    searching: boolean
+    contextOf?: (entry: NewSessionBotTarget) => PausedBotVisibilityContext | undefined
+  },
+): NewSessionBotTarget[] {
+  if (!options.hidePaused || options.searching) return [...targets]
+  return filterVisibleBots(targets, { hidePaused: true, contextOf: options.contextOf }).visible
 }
 
 /**

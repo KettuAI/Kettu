@@ -21,6 +21,7 @@ import {
   isEffortStyle,
   isTerminalFontSize,
   isTokenUnit,
+  isTurnUsageDisplay,
   migrateCodeSize,
   normalizeAppIcon,
   normalizeTextSize,
@@ -340,6 +341,9 @@ function merge(settings: SettingsFile, patch: SettingsPatch): SettingsFile {
     tokenUnit: isTokenUnit(next.usage.tokenUnit)
       ? next.usage.tokenUnit
       : DEFAULT_SETTINGS.usage.tokenUnit,
+    turnDisplay: isTurnUsageDisplay(next.usage.turnDisplay)
+      ? next.usage.turnDisplay
+      : DEFAULT_SETTINGS.usage.turnDisplay,
     indicators: readUsageIndicators(next.usage.indicators),
   }
   const givenSounds =

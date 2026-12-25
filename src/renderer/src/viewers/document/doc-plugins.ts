@@ -112,6 +112,127 @@ function heldRange(doc: PMNode, marks: Marks): Held | null {
   return from < 0 || to < 0 ? null : { from, to }
 }
 
+interface QuoteSegment {
+  text: string
+  docFrom: number
+  docTo: number
+  atomic: boolean
+}
+
+/** Collects text and leaf-text spans inside `node` paired with their document positions. */
+function quoteSegments(node: PMNode, offset: number, includeLeafText: boolean): QuoteSegment[] {
+  const segments: QuoteSegment[] = []
+  node.descendants((child, pos) => {
+    const docFrom = offset + 1 + pos
+    if (child.isText && child.text) {
+      segments.push({
+        text: child.text,
+        docFrom,
+        docTo: docFrom + child.text.length,
+        atomic: false,
+      })
+      return false
+    }
+    if (includeLeafText && child.isLeaf) {
+      const leaf = child.type.spec.leafText?.(child)
+      if (leaf) {
+        segments.push({ text: leaf, docFrom, docTo: docFrom + child.nodeSize, atomic: true })
+      }
+      return false
+    }
+    return true
+  })
+  return segments
+}
+
+function matchExact(
+  segments: readonly QuoteSegment[],
+  quote: string,
+): { from: number; to: number } | null {
+  if (!quote) return null
+  const full = segments.map((s) => s.text).join('')
+  const at = full.indexOf(quote)
+  if (at < 0) return null
+  const last = at + quote.length
+  let seen = 0
+  let from = -1
+  let to = -1
+  for (const seg of segments) {
+    const start = seen
+    const end = seen + seg.text.length
+    if (from < 0 && at >= start && at < end) {
+      from = seg.atomic ? seg.docFrom : seg.docFrom + (at - start)
+    }
+    if (to < 0 && last > start && last <= end) {
+      to = seg.atomic ? seg.docTo : seg.docFrom + (last - start)
+    }
+    seen = end
+  }
+  return from >= 0 && to > from ? { from, to } : null
+}
+
+function matchCollapsed(
+  segments: readonly QuoteSegment[],
+  quote: string,
+): { from: number; to: number } | null {
+  const needle = quote.replace(/\s+/g, ' ').trim()
+  if (!needle) return null
+  let collapsed = ''
+  const starts: number[] = []
+  const ends: number[] = []
+  let inSpace = false
+  for (const seg of segments) {
+    for (let i = 0; i < seg.text.length; i++) {
+      const ch = seg.text[i]!
+      const from = seg.atomic ? seg.docFrom : seg.docFrom + i
+      const to = seg.atomic ? seg.docTo : seg.docFrom + i + 1
+      if (/\s/.test(ch)) {
+        if (!collapsed) continue
+        if (inSpace) {
+          ends[ends.length - 1] = to
+        } else {
+          collapsed += ' '
+          starts.push(from)
+          ends.push(to)
+          inSpace = true
+        }
+      } else {
+        collapsed += ch
+        starts.push(from)
+        ends.push(to)
+        inSpace = false
+      }
+    }
+  }
+  if (inSpace) {
+    collapsed = collapsed.slice(0, -1)
+    starts.pop()
+    ends.pop()
+  }
+  const at = collapsed.indexOf(needle)
+  if (at < 0) return null
+  const from = starts[at]!
+  const to = ends[at + needle.length - 1]!
+  return to > from ? { from, to } : null
+}
+
+/**
+ * Finds `quote` inside `node` and maps it to ProseMirror document positions, counting leaf nodes
+ * with `leafText` (expanding partial hits on an atomic leaf to wrap the whole leaf) and falling
+ * back to prose without leafText so legacy pre-leafText quotes spanning formulas still highlight.
+ */
+function findQuoteRange(
+  node: PMNode,
+  offset: number,
+  quote: string,
+): { from: number; to: number } | null {
+  const withLeaves = quoteSegments(node, offset, true)
+  const hit = matchExact(withLeaves, quote) ?? matchCollapsed(withLeaves, quote)
+  if (hit || !withLeaves.some((s) => s.atomic)) return hit
+  const textOnly = quoteSegments(node, offset, false)
+  return matchExact(textOnly, quote) ?? matchCollapsed(textOnly, quote)
+}
+
 function build(doc: PMNode, marks: Marks): DecorationSet {
   const out: Decoration[] = []
   const count = doc.childCount
@@ -175,23 +296,8 @@ function build(doc: PMNode, marks: Marks): DecorationSet {
       )
     }
     if (marks.focus === index && marks.quote) {
-      const at = node.textContent.indexOf(marks.quote)
-      if (at >= 0) {
-        // The quote's characters, found again in the node's text positions.
-        let seen = 0
-        let from = -1
-        let to = -1
-        node.descendants((child, pos) => {
-          if (!child.isText || !child.text) return
-          const start = seen
-          const end = seen + child.text.length
-          if (from < 0 && at >= start && at < end) from = offset + 1 + pos + (at - start)
-          const last = at + marks.quote!.length
-          if (to < 0 && last > start && last <= end) to = offset + 1 + pos + (last - start)
-          seen = end
-        })
-        if (from >= 0 && to > from) out.push(Decoration.inline(from, to, { class: 'kd-cmark' }))
-      }
+      const range = findQuoteRange(node, offset, marks.quote)
+      if (range) out.push(Decoration.inline(range.from, range.to, { class: 'kd-cmark' }))
     }
     if (marks.room?.index === index) {
       const height = marks.room.height

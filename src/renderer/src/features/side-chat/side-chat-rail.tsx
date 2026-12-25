@@ -81,6 +81,7 @@ import {
   sideChatPlace,
 } from '@renderer/features/session/reading-position'
 import { TurnDots } from '@renderer/features/session/turn-dots'
+import { MessageTime } from '@renderer/features/session/entries/message-time'
 import { PaneBody, PaneContext, PaneIcon, PanelButton } from '@renderer/features/shell/panel-button'
 import { bytes } from '@renderer/lib/format'
 import { errorMessage, host } from '@renderer/lib/host'
@@ -1225,18 +1226,23 @@ const SideEntry = memo(function SideEntry({
 
   return (
     <section data-message-id={entry.id} className="kc-entry">
-      <div className="kc-q" data-selectable="">
-        {entry.quote && <blockquote className="kc-q__quote">{entry.quote}</blockquote>}
-        {entry.images && entry.images.length > 0 && (
-          <SideSentImages
-            sessionId={sessionId}
-            projectPath={projectPath}
-            entryId={entry.id}
-            images={entry.images}
-            onAdd={onAddPicture}
-          />
-        )}
-        {entry.question !== '' && <p className="kc-q__text">{entry.question}</p>}
+      <div className="kc-q-wrap">
+        <div className="kc-q" data-selectable="">
+          {entry.quote && <blockquote className="kc-q__quote">{entry.quote}</blockquote>}
+          {entry.images && entry.images.length > 0 && (
+            <SideSentImages
+              sessionId={sessionId}
+              projectPath={projectPath}
+              entryId={entry.id}
+              images={entry.images}
+              onAdd={onAddPicture}
+            />
+          )}
+          {entry.question !== '' && <p className="kc-q__text">{entry.question}</p>}
+        </div>
+        <span className="kc-q__meta">
+          <MessageTime at={entry.askedAt} format="long" />
+        </span>
       </div>
       {(entry.agentId !== ownAgent || overrideLine !== '') && (
         <p className="kc-meta">
@@ -1308,6 +1314,10 @@ const SideEntry = memo(function SideEntry({
                   className="size-3 -scale-x-100"
                 />
                 {t('userActions.steered')}
+                <span className="whitespace-pre" aria-hidden>
+                  {' · '}
+                </span>
+                <MessageTime at={steer.at} format="long" />
               </span>
             </div>
           ))}
@@ -1354,7 +1364,17 @@ const SideEntry = memo(function SideEntry({
       )}
       {entry.status === 'stopped' && (
         <div className="kc-acts">
-          <span className="kc-acts__time">{t('sideChat.stopped')}</span>
+          <span className="kc-acts__time">
+            {t('sideChat.stopped')}
+            {entry.answeredAt !== null && (
+              <>
+                <span className="whitespace-pre" aria-hidden>
+                  {' · '}
+                </span>
+                <MessageTime at={entry.answeredAt} format="medium" capitalize />
+              </>
+            )}
+          </span>
           <button
             type="button"
             className="kc-link"
@@ -1375,11 +1395,20 @@ const SideEntry = memo(function SideEntry({
             <PaneIcon icon={Copy01Icon} size={13} />
             {copied ? t('sideChat.copied') : t('sideChat.copy')}
           </button>
-          {seconds !== null && (
+          {(entry.answeredAt !== null || seconds !== null) && (
             <span className="kc-acts__time">
-              {t('sideChat.seconds', {
-                n: seconds < 10 ? seconds.toFixed(1) : Math.round(seconds),
-              })}
+              {entry.answeredAt !== null && (
+                <MessageTime at={entry.answeredAt} format="medium" capitalize />
+              )}
+              {entry.answeredAt !== null && seconds !== null && (
+                <span className="whitespace-pre" aria-hidden>
+                  {' · '}
+                </span>
+              )}
+              {seconds !== null &&
+                t('sideChat.seconds', {
+                  n: seconds < 10 ? seconds.toFixed(1) : Math.round(seconds),
+                })}
             </span>
           )}
         </div>

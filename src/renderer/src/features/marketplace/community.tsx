@@ -41,6 +41,9 @@ import { displayTitle, type CatalogServer } from '@shared/marketplace'
 import { thingKey } from '@shared/marketplace-computers'
 import { platformName } from '@shared/platform'
 import { listedSystems } from '@shared/plugin-native'
+import { hostIsSince } from '@shared/project-menu'
+import { workflowParallelMinKettuVersion } from '@shared/workflow'
+import { useProjectHostVersion } from '@renderer/features/sidebar/project-menu-model'
 import { AvatarPackAction } from './avatar-pack-listing'
 import { ComputerRail } from './computer-rail'
 import { pluginListingKey, workflowListingKey } from './computer-things'
@@ -574,6 +577,7 @@ function ListedOther({
     state.settings.marketplace.skills.find((s) => s.id === id),
   )
   const needsKettu = useNeededKettu(listing, !preview)
+  const hostVersion = useProjectHostVersion(scope.hostId)
   const [mcpDialogTarget, setMcpDialogTarget] = useState<{
     open: boolean
     hostIds: (string | null)[]
@@ -638,6 +642,15 @@ function ListedOther({
   const pluginScriptPerms = ofAdds('script')
 
   const wf = workflowPreview.flow?.workflow ?? null
+  const workflowMinKettu =
+    listing.kind === 'workflow'
+      ? (listing.minKettuVersion ?? workflowParallelMinKettuVersion(wf))
+      : null
+  const effectiveNeedsKettu =
+    needsKettu ??
+    (!preview && workflowMinKettu && hostVersion && !hostIsSince(hostVersion, workflowMinKettu)
+      ? { kettu: workflowMinKettu, current: hostVersion }
+      : null)
   const { name: localizedName, description: localizedDescription, listing: localizedListing } = text
   const readme = listingReadme(localizedListing)
   const examples = listingExamples(listing, locale)
@@ -798,6 +811,13 @@ function ListedOther({
           icon: PlugSocketIcon,
           title: t('workflow.needs.tools'),
           detail: wfTools.join(', '),
+        })
+      }
+      if (workflowMinKettu) {
+        list.push({
+          icon: InformationCircleIcon,
+          title: t('publishFlow.review.check.minKettu', { version: workflowMinKettu }),
+          detail: t('share.workflowMinKettuInline', { version: workflowMinKettu }),
         })
       }
       return list
@@ -976,8 +996,11 @@ function ListedOther({
         kindLabel={t(`kind.${kindKey}`)}
         description={localizedDescription}
         note={
-          needsKettu
-            ? t('share.needsKettu', { needed: needsKettu.kettu, current: needsKettu.current })
+          effectiveNeedsKettu
+            ? t('share.needsKettu', {
+                needed: effectiveNeedsKettu.kettu,
+                current: effectiveNeedsKettu.current,
+              })
             : preview || !keptSkill
               ? null
               : installedLine(
@@ -995,12 +1018,12 @@ function ListedOther({
           <>
             {preview ? (
               <PreviewInstall listing={listing} />
-            ) : needsKettu ? (
+            ) : effectiveNeedsKettu ? (
               <UpdateKettuButton />
             ) : (
               <Actions listing={listing} server={server} bundle={bundle} tab={tab} back={back} />
             )}
-            <CopyLinkButton url={listing.shareUrl} />
+            <CopyLinkButton url={listing.shareUrl} minKettuVersion={workflowMinKettu} />
             {overflowItems.length > 0 && (
               <Dropdown
                 align="end"

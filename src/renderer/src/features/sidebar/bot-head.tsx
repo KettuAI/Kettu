@@ -11,12 +11,18 @@ import {
   type MouseEvent,
   type ReactNode,
 } from 'react'
-import { InboxDownloadIcon, MoreHorizontalIcon, RoboticIcon } from '@hugeicons/core-free-icons'
+import {
+  InboxDownloadIcon,
+  MoreHorizontalIcon,
+  RoboticIcon,
+  ViewOffSlashIcon,
+} from '@hugeicons/core-free-icons'
 import { motion, type Variants } from 'motion/react'
 import { useTranslation } from 'react-i18next'
 import type { BotView } from '@shared/bots'
 import {
   DropdownMenu,
+  DropdownMenuCheckboxItem,
   DropdownMenuContent,
   DropdownMenuGroup,
   DropdownMenuItem,
@@ -24,13 +30,14 @@ import {
   DropdownMenuTrigger,
 } from '@renderer/components/ui/dropdown-menu'
 import { BotAvatar, type BotAvatarSize } from '@renderer/features/bots/bot-avatar'
+import { useFilteredBotEntries } from '@renderer/features/bots/use-paused-bot-filter'
 import { TurnDots } from '@renderer/features/session/turn-dots'
 import { Glyph, MenuGlyph } from '@renderer/features/shell/glyph'
 import { useBotGroupsStore } from '@renderer/stores/bot-groups'
 import { openImportBotDialog } from '@renderer/stores/import-bot'
 import { hostGroup } from '@renderer/stores/sessions'
 import { uiScale } from '@renderer/lib/ui-scale'
-import { openBot, useViewStore } from '@renderer/stores/view'
+import { openBot, setHidePausedBots, useViewStore } from '@renderer/stores/view'
 import {
   BOT_FOLD_ORDER,
   foldStateRank,
@@ -98,6 +105,7 @@ export function BotHeadMenuItems({
 }) {
   const { t } = useTranslation('bots')
   const groupHost = useNewBotGroupHost(hosts)
+  const hidePausedBots = useViewStore((s) => s.hidePausedBots)
   return (
     <DropdownMenuGroup>
       {groupHost !== undefined && (
@@ -111,6 +119,14 @@ export function BotHeadMenuItems({
           <DropdownMenuSeparator />
         </>
       )}
+      <DropdownMenuCheckboxItem
+        checked={hidePausedBots}
+        onCheckedChange={(checked) => setHidePausedBots(Boolean(checked))}
+      >
+        <MenuGlyph icon={ViewOffSlashIcon} />
+        {t('sidebar.menu.hidePaused')}
+      </DropdownMenuCheckboxItem>
+      <DropdownMenuSeparator />
       {importHost !== undefined && (
         <DropdownMenuItem onClick={() => openImportBotDialog(importHost)}>
           <MenuGlyph icon={InboxDownloadIcon} />
@@ -351,7 +367,8 @@ function useHostFoldEntries(hostId: string | null, away: boolean): readonly Fold
         .map((bot) => ({ bot, away, hostId })),
     [bots, botGroupsByHost, away, hostId],
   )
-  return useInGroupOrder(entries, hosts, false)
+  const ordered = useInGroupOrder(entries, hosts, false)
+  return useFilteredBotEntries(ordered).visible
 }
 
 /** A folded computer heading's Bots: small avatars that open their Bot, in the room its name leaves. */

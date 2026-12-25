@@ -2,6 +2,7 @@
 // action that starts using it, and Undo.
 
 import { missingSettings, settingTitle, type InstalledKettuPlugin } from '@shared/plugins'
+import { pausedBotStaysVisible } from '@shared/sidebar-bots'
 import { toast } from '@renderer/components/ui/toast'
 import { currentLocale, i18n } from '@renderer/lib/i18n'
 import { agentName } from '@renderer/stores/agents'
@@ -123,8 +124,11 @@ export const useBotAvatarChooser = create<{ open: boolean }>(() => ({ open: fals
 
 /** With one Bot, opens its avatar picker; with more, asks which Bot first. */
 export function chooseBotAvatar(): void {
-  const bots = Object.keys(useBotsStore.getState().byId)
-  if (bots.length === 1) openBotAvatarPicker(bots[0]!)
+  const all = Object.values(useBotsStore.getState().byId)
+  const hidePaused = useViewStore.getState().hidePausedBots
+  const filtered = hidePaused ? all.filter((bot) => pausedBotStaysVisible(bot)) : all
+  const bots = filtered.length > 0 ? filtered : all
+  if (bots.length === 1) openBotAvatarPicker(bots[0]!.id)
   else if (bots.length > 1) useBotAvatarChooser.setState({ open: true })
 }
 

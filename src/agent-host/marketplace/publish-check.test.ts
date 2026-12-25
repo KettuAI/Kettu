@@ -535,6 +535,26 @@ steps:
       const plainCheck = await checkFolder(plainDir, APP)
       expect(plainCheck.problems).toEqual([])
       expect(plainCheck.locales).toBeNull()
+      expect(plainCheck.minKettuVersion).toBeNull()
+    })
+
+    it('sets minKettuVersion to 0.1.109 when workflow.yaml configures limits.parallel', async () => {
+      const parallelWorkflow = `format: 2
+name: Parallel Check
+description: Runs five branches concurrently.
+limits:
+  parallel: 5
+steps:
+  - id: run
+    name: Run
+    prompt: Work in parallel.
+    next: done
+`
+      const dir = await put({ 'workflow.yaml': parallelWorkflow }, path.join(root, 'parallel-wf'))
+      const check = await checkFolder(dir, APP)
+      expect(check.problems).toEqual([])
+      expect(check.kind).toBe('workflow')
+      expect(check.minKettuVersion).toBe('0.1.109')
     })
   })
 

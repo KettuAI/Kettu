@@ -113,8 +113,6 @@ export const BotSubChatRow = memo(function BotSubChatRow({
     away,
   })
 
-  // The main conversation of an account can be neither put away nor renamed.
-  const fixed = external === 'main' && chat.sessionId !== null
   const menuItems =
     menuMounted || moreMounted ? (
       <BotSubChatMenuItems
@@ -184,51 +182,45 @@ export const BotSubChatRow = memo(function BotSubChatRow({
       data-has-badges={subagents.length > 0 ? '' : undefined}
     >
       <TreeLine last={last} left={treeLeft} />
-      {fixed ? (
-        rowButton
-      ) : (
-        <ContextMenu
+      <ContextMenu
+        onOpenChange={(next) => {
+          setMenuOpen(next)
+          if (next) setMenuMounted(true)
+        }}
+        onOpenChangeComplete={(next) => {
+          if (!next) setMenuMounted(false)
+        }}
+      >
+        <ContextMenuTrigger render={rowButton} />
+        {menuMounted && <ContextMenuContent>{menuItems}</ContextMenuContent>}
+      </ContextMenu>
+      <span className="kettu-bot-subchat__tools">
+        <DropdownMenu
+          open={moreOpen}
           onOpenChange={(next) => {
-            setMenuOpen(next)
-            if (next) setMenuMounted(true)
+            setMoreOpen(next)
+            if (next) setMoreMounted(true)
           }}
           onOpenChangeComplete={(next) => {
-            if (!next) setMenuMounted(false)
+            if (!next) setMoreMounted(false)
           }}
         >
-          <ContextMenuTrigger render={rowButton} />
-          {menuMounted && <ContextMenuContent>{menuItems}</ContextMenuContent>}
-        </ContextMenu>
-      )}
-      {!fixed && (
-        <span className="kettu-bot-subchat__tools">
-          <DropdownMenu
-            open={moreOpen}
-            onOpenChange={(next) => {
-              setMoreOpen(next)
-              if (next) setMoreMounted(true)
-            }}
-            onOpenChangeComplete={(next) => {
-              if (!next) setMoreMounted(false)
-            }}
+          <DropdownMenuTrigger
+            render={
+              <button
+                type="button"
+                tabIndex={-1}
+                aria-label={t('row.moreFor', { title })}
+                title={t('row.more')}
+                className="ui-as-chat-row__tool"
+              />
+            }
           >
-            <DropdownMenuTrigger
-              render={
-                <button
-                  type="button"
-                  tabIndex={-1}
-                  aria-label={t('row.moreFor', { title })}
-                  title={t('row.more')}
-                  className="ui-as-chat-row__tool"
-                />
-              }
-            >
-              <Glyph icon={MoreHorizontalIcon} size={14} />
-            </DropdownMenuTrigger>
-            {moreMounted && <DropdownMenuContent align="start">{menuItems}</DropdownMenuContent>}
-          </DropdownMenu>
-        </span>
-      )}
+            <Glyph icon={MoreHorizontalIcon} size={14} />
+          </DropdownMenuTrigger>
+          {moreMounted && <DropdownMenuContent align="start">{menuItems}</DropdownMenuContent>}
+        </DropdownMenu>
+      </span>
     </div>
   )
 })

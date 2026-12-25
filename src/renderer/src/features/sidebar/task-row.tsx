@@ -47,8 +47,7 @@ import {
   DropdownMenuTrigger,
 } from '@renderer/components/ui/dropdown-menu'
 import { HoverCard, HoverCardContent, HoverCardTrigger } from '@renderer/components/ui/hover-card'
-import { toast } from '@renderer/components/ui/toast'
-import { copyOrTell } from '@renderer/lib/clipboard'
+import { copySessionId } from '@renderer/lib/clipboard'
 import { Glyph, MenuGlyph } from '@renderer/features/shell/glyph'
 import {
   latestRound,
@@ -1301,11 +1300,7 @@ function RemoteStepMenuItems({ sessionId, onOpen }: { sessionId: string; onOpen:
         <MenuGlyph icon={LinkSquare02Icon} />
         {t('row.open')}
       </DropdownMenuItem>
-      <DropdownMenuItem
-        onClick={() => {
-          void copyOrTell(sessionId, () => toast(t('row.copiedSessionId')))
-        }}
-      >
+      <DropdownMenuItem onClick={() => copySessionId(sessionId)}>
         <MenuGlyph icon={Copy01Icon} />
         {t('row.copySessionId')}
       </DropdownMenuItem>

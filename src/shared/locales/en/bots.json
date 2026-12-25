@@ -96,8 +96,12 @@
       "delete": "Delete Bot…",
       "importBot": "Import Bot…",
       "openBotPage": "Open Bot page",
-      "sortChatsByActivity": "Sort chats by activity"
+      "sortChatsByActivity": "Sort chats by activity",
+      "hidePaused": "Hide paused Bots"
     },
+    "hiddenPaused_one": "{{count}} paused Bot hidden",
+    "hiddenPaused_other": "{{count}} paused Bots hidden",
+    "showPaused": "Show paused Bots",
     "chatCount_one": "{{count}} chat",
     "chatCount_other": "{{count}} chats",
     "workCount_one": "{{count}} task",

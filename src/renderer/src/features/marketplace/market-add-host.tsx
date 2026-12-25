@@ -16,6 +16,7 @@ import type { Conflict } from '@renderer/features/settings/theme-replace-dialog'
 import { useReason } from '@renderer/features/settings/theme-reason'
 import { basename } from '@renderer/lib/format'
 import { errorMessage } from '@renderer/lib/host'
+import { prepareWorkflowForHostSave } from '@renderer/lib/workflow-host-save'
 import { useAvatarPacksStore } from '@renderer/stores/avatar-packs'
 import { useHostScope } from '@renderer/stores/host-scope'
 import { loadLocalThemes } from '@renderer/stores/themes'
@@ -174,14 +175,16 @@ export function useMarketAddController(): MarketAddController {
             }
           } else if (item.kind === 'workflow' && item.workflowText) {
             try {
+              const prepared = prepareWorkflowForHostSave(item.workflowText, scope.hostId)
               const entry = await scope.request('workflows.add', {
                 kind: 'file',
                 name: basename(target) || `${item.slug ?? 'workflow'}.yaml`,
-                text: item.workflowText,
+                text: prepared.text,
               })
               await retryWorkflows(scope)
               toast(t('redesign.smartAdd.workflowAdded', { name: item.name }), undefined, {
                 tone: 'success',
+                ...(prepared.notice ? { description: prepared.notice } : {}),
               })
               if (single) {
                 openMarketplace({
