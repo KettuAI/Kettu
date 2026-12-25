@@ -853,8 +853,35 @@ function sshTargetText(value: unknown): string | null {
 }
 
 /**
- * What is wrong with an SSH address as typed: the port of an `ssh://` one, or anything else, such
- * as an empty user or host; null when ssh can take it.
+ * Splits a non-URI bracketed IPv6 SSH target (`[host]` or `user@[host]`, with optional `:port`)
+ * into the bare target OpenSSH accepts and its optional numeric port.
+ */
+function parseBracketedSshTarget(
+  target: string,
+):
+  | { kind: 'plain' }
+  | { kind: 'ok'; target: string; sshPort?: number }
+  | { kind: 'error'; problem: 'port' | 'target' } {
+  const at = target.lastIndexOf('@')
+  const userPrefix = at === -1 ? '' : target.slice(0, at + 1)
+  const host = target.slice(at + 1)
+  if (!host.includes('[') && !host.includes(']')) return { kind: 'plain' }
+  const parts = /^\[([^[\]]+)\](?::([^:]*))?$/.exec(host)
+  if (!parts) return { kind: 'error', problem: 'target' }
+  const inner = parts[1]!
+  // Brackets outside `ssh://` are only for IPv6 literals (which always contain `:`).
+  if (!inner.includes(':') || /[/?#]/.test(inner)) return { kind: 'error', problem: 'target' }
+  const portText = parts[2]
+  if (portText === undefined) return { kind: 'ok', target: `${userPrefix}${inner}` }
+  if (!/^\d+$/.test(portText) || !isPort(Number(portText))) {
+    return { kind: 'error', problem: 'port' }
+  }
+  return { kind: 'ok', target: `${userPrefix}${inner}`, sshPort: Number(portText) }
+}
+
+/**
+ * What is wrong with an SSH address as typed: the port of an `ssh://` or bracketed IPv6 target,
+ * or anything else, such as an empty user or host; null when ssh can take it.
  */
 export function sshTargetProblem(value: unknown): 'port' | 'target' | null {
   const target = sshTargetText(value)
@@ -866,7 +893,12 @@ export function sshTargetProblem(value: unknown): 'port' | 'target' | null {
   const host = address.slice(at + 1)
   if (at === 0) return 'target'
   // `:22` is a port without a host, while `::1` is an IPv6 address.
-  if (!uri) return /^(?:$|\/|\[\]|:(?!:))/.test(host) ? 'target' : null
+  if (!uri) {
+    const bracketed = parseBracketedSshTarget(target)
+    if (bracketed.kind === 'error') return bracketed.problem
+    if (bracketed.kind === 'ok') return null
+    return /^(?:$|\/|\[\]|:(?!:))/.test(host) ? 'target' : null
+  }
   if (/[/?#]/.test(address) || address.slice(0, Math.max(at, 0)).includes(':')) return 'target'
   // In a URI an IPv6 address stands in brackets, so any other colon starts the port.
   const parts = /^(?:\[[^[\]]+\]|[^:[\]]+)(?::([^:]*))?$/.exec(host)
@@ -877,11 +909,35 @@ export function sshTargetProblem(value: unknown): 'port' | 'target' | null {
 }
 
 /**
+ * Normalizes a typed SSH target into the form OpenSSH accepts (`user@::1` + `sshPort` instead of
+ * non-URI bracketed `user@[::1]:2222`, which OpenSSH passes literally and fails to resolve).
+ */
+export function normalizeSshAddressTarget(
+  value: unknown,
+): { target: string; sshPort?: number } | null {
+  if (sshTargetProblem(value) !== null) return null
+  const target = sshTargetText(value)
+  if (target === null) return null
+  if (/^ssh:\/\//i.test(target)) return { target }
+  const bracketed = parseBracketedSshTarget(target)
+  if (bracketed.kind === 'ok') {
+    return {
+      target: bracketed.target,
+      ...(bracketed.sshPort !== undefined ? { sshPort: bracketed.sshPort } : {}),
+    }
+  }
+  return { target }
+}
+
+/**
  * An SSH address as typed, trimmed: `user@host`, a host, an alias of the user's SSH config or an
- * `ssh://` address; null when something is wrong with it.
+ * `ssh://` address; null when something is wrong with it or when a non-URI bracketed target
+ * carries a port that requires `normalizeSshAddressTarget` / `parseSshAddress`.
  */
 export function parseSshTarget(value: unknown): string | null {
-  return sshTargetProblem(value) === null ? sshTargetText(value) : null
+  const normalized = normalizeSshAddressTarget(value)
+  if (normalized === null || normalized.sshPort !== undefined) return null
+  return normalized.target
 }
 
 /** An SSH server's port as typed or kept, 1 to 65535; null otherwise. */
@@ -905,13 +961,24 @@ export function parseIdentityFile(value: unknown): string | null {
 }
 
 /**
- * An SSH address with its options, as it crosses a process: the target as typed, trimmed, and
- * each option absent or valid; null when any part is not.
+ * An SSH address with its options, as it crosses a process: the target normalized for OpenSSH,
+ * and each option absent or valid; null when any part is not or when a port is given twice.
  */
 export function parseSshAddress(value: unknown): SshAddress | null {
   if (typeof value !== 'object' || value === null) return null
-  const { target } = value as Record<string, unknown>
-  return parseSshTarget(target) === null ? null : keptSshAddress(value)
+  const { target, sshPort, identityFile } = value as Record<string, unknown>
+  const normalized = normalizeSshAddressTarget(target)
+  if (normalized === null) return null
+  const explicitPort = sshPort === undefined ? undefined : parseSshPort(sshPort)
+  const file = identityFile === undefined ? undefined : parseIdentityFile(identityFile)
+  if (explicitPort === null || file === null) return null
+  if (normalized.sshPort !== undefined && explicitPort !== undefined) return null
+  const port = explicitPort ?? normalized.sshPort
+  return {
+    target: normalized.target,
+    ...(port === undefined ? {} : { sshPort: port }),
+    ...(file === undefined ? {} : { identityFile: file }),
+  }
 }
 
 /** An address kept earlier, which stays even when it would not be taken as a new one. */

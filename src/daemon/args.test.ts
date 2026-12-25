@@ -22,6 +22,9 @@ describe('kettu hosts ssh', () => {
       'user@host:0',
       'user@host:99999',
       'user@[::1]:x',
+      'user@[::1]:0',
+      'user@[::1]:99999',
+      'user@[::1]:',
     ]) {
       expect(ssh(target), target).toEqual({
         kind: 'usage',
@@ -52,8 +55,6 @@ describe('kettu hosts ssh', () => {
       'user@host',
       '::1',
       'user@fe80::1',
-      'user@[::1]',
-      'user@[::1]:22',
       'ssh://host',
       'ssh://user@host:2222',
       'ssh://user@host/',
@@ -61,9 +62,48 @@ describe('kettu hosts ssh', () => {
     ]) {
       expect(ssh(target), target).toEqual({ kind: 'hosts-ssh', address: { target } })
     }
+    expect(ssh('user@[::1]')).toEqual({
+      kind: 'hosts-ssh',
+      address: { target: 'user@::1' },
+    })
+    expect(ssh('user@[::1]:22')).toEqual({
+      kind: 'hosts-ssh',
+      address: { target: 'user@::1', sshPort: 22 },
+    })
+    expect(ssh('[::1]:2222')).toEqual({
+      kind: 'hosts-ssh',
+      address: { target: '::1', sshPort: 2222 },
+    })
+    expect(parseCommand(['hosts', 'ssh', 'user@[::1]', '--port', '2222'])).toEqual({
+      kind: 'hosts-ssh',
+      address: { target: 'user@::1', sshPort: 2222 },
+    })
+    expect(parseCommand(['hosts', 'ssh', 'user@[::1]:2222', '--port', '22'])).toEqual({
+      kind: 'usage',
+      message: 'Specify the SSH port once, either in target:port or --port',
+    })
+    for (const bad of ['user@[::1]junk', 'user@[::1', 'user@[host]:22']) {
+      expect(ssh(bad), bad).toEqual({
+        kind: 'usage',
+        message: 'That is not a valid SSH target',
+      })
+    }
     expect(ssh('user@host:2222')).toEqual({
       kind: 'hosts-ssh',
       address: { target: 'user@host', sshPort: 2222 },
+    })
+  })
+})
+
+describe('kettu direct listen', () => {
+  it('refuses comma-joined interface names', () => {
+    for (const arg of ['lo,eth0', 'eth0,,lo', ',', 'lo,']) {
+      const parsed = parseCommand(['direct', 'listen', arg])
+      expect(parsed.kind, arg).toBe('usage')
+    }
+    expect(parseCommand(['direct', 'listen', 'lo', 'eth0'])).toEqual({
+      kind: 'direct-listen',
+      listen: [{ interface: 'lo' }, { interface: 'eth0' }],
     })
   })
 })
