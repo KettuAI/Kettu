@@ -1376,4 +1376,114 @@ describe('buildHostActivitySnapshot follow metadata and entity catalog (#9844)',
     expect(snap.follow?.projects).toEqual({ '/work/kettu': { name: 'Kettu' } })
     expect(parseHostActivity(snap)).toEqual(snap)
   })
+
+  it('truncates follow bySession lastLine and task line to 300 UTF-16 units without splitting surrogate pairs', () => {
+    const longWithEmoji = `${'a'.repeat(299)}🚀${'b'.repeat(120)}`
+    const longTaskNote = 'x'.repeat(450)
+    const longErrorText = 'e'.repeat(450)
+    const longRunningDetail = 'r'.repeat(450)
+
+    const doneSession = makeSession({
+      id: 'sess-long-done',
+      status: 'ready',
+      lastTurn: {
+        reason: 'end_turn',
+        endedAt: BASE_NOW - 10_000,
+        summary: `${longWithEmoji}\nsecond line ignored`,
+      },
+    })
+    const errSession = makeSession({
+      id: 'sess-long-err',
+      status: 'ready',
+      attention: 'error',
+      lastTurn: {
+        reason: 'failed',
+        endedAt: BASE_NOW - 5_000,
+        error: longErrorText,
+      },
+    })
+    const runningTask = makeTask({
+      id: 'task-long-run',
+      projectPath: '/work/kettu',
+      rounds: [
+        makeRound({
+          id: 'r-run',
+          stepId: 'design',
+          state: 'working',
+          sessionId: 'step-long-run',
+          queuedAt: BASE_NOW - 5_000,
+          startedAt: BASE_NOW - 4_000,
+        }),
+      ],
+    })
+    const doneTask = makeTask({
+      id: 'task-long-done',
+      status: 'done',
+      endedAt: BASE_NOW - 10_000,
+      rounds: [
+        makeRound({
+          id: 'r-done',
+          stepId: 'design',
+          state: 'done',
+          sessionId: 'step-done',
+          note: longTaskNote,
+          queuedAt: BASE_NOW - 20_000,
+          startedAt: BASE_NOW - 19_000,
+          endedAt: BASE_NOW - 10_000,
+        }),
+      ],
+    })
+    const errTask = makeTask({
+      id: 'task-long-err',
+      status: 'running',
+      rounds: [
+        makeRound({
+          id: 'r-stuck',
+          stepId: 'design',
+          state: 'stuck',
+          sessionId: 'step-stuck',
+          queuedAt: BASE_NOW - 20_000,
+          startedAt: BASE_NOW - 19_000,
+          endedAt: BASE_NOW - 5_000,
+        }),
+      ],
+      needs: [
+        {
+          kind: 'stuck',
+          stepId: 'design',
+          roundId: 'r-stuck',
+          reason: 'no_report',
+          detail: longErrorText,
+        },
+      ],
+    })
+
+    const snap = buildHostActivitySnapshot({
+      now: BASE_NOW,
+      sessions: [doneSession, errSession],
+      tasks: [runningTask, doneTask, errTask],
+      stepSessionSummary: (sid) =>
+        sid === 'step-long-run'
+          ? makeSession({
+              id: 'step-long-run',
+              status: 'running',
+              activity: {
+                entryId: 'act-1',
+                toolKind: 'execute',
+                title: 'Run',
+                detail: longRunningDetail,
+                startedAt: BASE_NOW - 3_000,
+              },
+            })
+          : null,
+    })
+
+    const doneLine = snap.follow?.bySession['sess-long-done']?.lastLine
+    expect(doneLine).toBe('a'.repeat(299))
+    expect(doneLine?.length).toBeLessThanOrEqual(300)
+    expect(snap.follow?.bySession['sess-long-err']?.lastLine).toBe('e'.repeat(300))
+    expect(snap.follow?.tasks?.['task-long-run']?.line).toBe('r'.repeat(300))
+    expect(snap.follow?.tasks?.['task-long-done']?.line).toBe('x'.repeat(300))
+    expect(snap.follow?.tasks?.['task-long-err']?.line).toBe('e'.repeat(300))
+  })
 })

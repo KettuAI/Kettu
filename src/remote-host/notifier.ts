@@ -21,6 +21,7 @@ import {
   type NotificationChoices,
   type PushActions,
   type PushEvent,
+  type PushFollowTarget,
   type StoredFollowEnd,
 } from '@shared/remote/push'
 import {
@@ -181,6 +182,8 @@ export interface NotifierOptions {
   send(job: PushJob): void
   /** Cancels a queued or retrying push for the same device and key. */
   cancel?(deviceId: string, key: string): void
+  /** Persists that a followed card was observed working so restart after stop updates and ends it. */
+  setFollowActive?(deviceId: string, entry: PushFollowTarget): void
   /** Persists a followed card's post-completion end deadline with the device for restart survival. */
   setFollowEnd?(deviceId: string, entry: StoredFollowEnd): void
   /** Clears a persisted post-completion end deadline when work resumes or the card ends. */
@@ -435,6 +438,9 @@ export class Notifier {
       ...(this.options.foreground ? { foreground: (id) => this.options.foreground!(id) } : {}),
       send: (job) => this.options.send(job),
       ...(this.options.cancel ? { cancel: (id, key) => this.options.cancel!(id, key) } : {}),
+      ...(this.options.setFollowActive
+        ? { setFollowActive: (id, entry) => this.options.setFollowActive!(id, entry) }
+        : {}),
       ...(this.options.setFollowEnd
         ? { setFollowEnd: (id, entry) => this.options.setFollowEnd!(id, entry) }
         : {}),
