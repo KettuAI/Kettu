@@ -456,7 +456,9 @@ describe.each([{ fts: true }, { fts: false }])('the search index (fts: $fts)', (
     expect(reopened.findIn('legacy', queryWords('ΣΣΣΣΣΣ'), 10).matches).toEqual([
       { pos: 1, entryId: 'el1', role: 'agent', occurrences: 1 },
     ])
-    const [legacySnippet] = reopened.snippets(queryWords('ΤΕΛΟΣ'), [{ sessionId: 'legacy', pos: 0 }])
+    const [legacySnippet] = reopened.snippets(queryWords('ΤΕΛΟΣ'), [
+      { sessionId: 'legacy', pos: 0 },
+    ])
     expect(legacySnippet?.snippet).toContain('το τέλος του δρόμου')
     reopened.close()
   })

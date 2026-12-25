@@ -1554,3 +1554,36 @@ export function maxDiffLineDisplayWidth(
   scan(newLines)
   return { width, line, longestCharLine }
 }
+
+export const SPLIT_FIND_HORIZONTAL_MARGIN_PX = 32
+
+/**
+ * Computes the horizontal scroll offset needed to bring a match span `[hitStartX, hitEndX]`
+ * (in content coordinates from the pane's left edge) into view inside a pane of `paneWidth`.
+ * Leaves `currentScrollX` untouched when the match is already fully visible or when horizontal
+ * scrolling is disabled (`maxScrollX <= 0`, such as short or wrapped lines).
+ */
+export function scrollLeftForHorizontalSpan(
+  currentScrollX: number,
+  maxScrollX: number,
+  paneWidth: number,
+  hitStartX: number,
+  hitEndX: number,
+  margin = SPLIT_FIND_HORIZONTAL_MARGIN_PX,
+): number {
+  if (maxScrollX <= 0 || paneWidth <= 0 || hitEndX <= hitStartX) return currentScrollX
+  const clampedCurrent = Math.max(0, Math.min(maxScrollX, currentScrollX))
+  const visibleLeft = clampedCurrent
+  const visibleRight = clampedCurrent + paneWidth
+  const hitWidth = hitEndX - hitStartX
+  if (hitWidth <= paneWidth) {
+    if (hitStartX >= visibleLeft && hitEndX <= visibleRight) return clampedCurrent
+    const pad = Math.min(margin, Math.max(0, Math.floor((paneWidth - hitWidth) / 2)))
+    const target =
+      hitStartX < visibleLeft ? Math.floor(hitStartX - pad) : Math.ceil(hitEndX + pad - paneWidth)
+    return Math.max(0, Math.min(maxScrollX, target))
+  }
+  if (hitStartX >= visibleLeft && hitStartX < visibleRight) return clampedCurrent
+  const pad = Math.min(margin, Math.max(0, Math.floor(paneWidth / 6)))
+  return Math.max(0, Math.min(maxScrollX, Math.floor(hitStartX - pad)))
+}

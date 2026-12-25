@@ -522,9 +522,7 @@ export class SearchIndex {
         const variants = sigmaFtsVariants(word)
         if (variants !== null) {
           ftsClauses.push(
-            variants.length === 1
-              ? phrase(variants[0]!)
-              : `(${variants.map(phrase).join(' OR ')})`,
+            variants.length === 1 ? phrase(variants[0]!) : `(${variants.map(phrase).join(' OR ')})`,
           )
           continue
         }
