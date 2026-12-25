@@ -223,57 +223,195 @@ describe('IosDeviceDriver lifecycle', () => {
   })
 
   it('emits ended once when a status error frame arrives after start() settled', async () => {
-    const child = createFakeProcess()
-    const deps: IosDeviceDriverDeps = {
-      mountDdi: vi.fn(async () => undefined),
-      helperPath: vi.fn(async () => '/helpers/kettu-ios-device'),
-      spawn: vi.fn(() => {
-        queueMicrotask(() => {
-          child.stdout.emit('data', statusFrame({ type: 'ready' }))
-        })
-        return child
-      }),
-      stopGraceMs: 25,
+    vi.useFakeTimers()
+    try {
+      // 1. A helper that ignores stdin EOF receives SIGKILL after stopGraceMs and is not killed twice.
+      const stuckChild = createFakeProcess()
+      const stuckDriver = new IosDeviceDriver(
+        '00008130-STUCK-ERR',
+        '27.0',
+        null,
+        {},
+        () => undefined,
+        {
+          mountDdi: vi.fn(async () => undefined),
+          helperPath: vi.fn(async () => '/helpers/kettu-ios-device'),
+          spawn: vi.fn(() => {
+            queueMicrotask(() => {
+              stuckChild.stdout.emit('data', statusFrame({ type: 'ready' }))
+            })
+            return stuckChild
+          }),
+          stopGraceMs: 25,
+        },
+      )
+      const stuckEvents = createDriverEvents()
+
+      await stuckDriver.start(stuckEvents)
+      expect(stuckEvents.ended).not.toHaveBeenCalled()
+
+      stuckChild.stdout.emit(
+        'data',
+        statusFrame({ type: 'error', code: 'camera-in-use', message: 'busy' }),
+      )
+      expect(stuckEvents.ended).toHaveBeenCalledTimes(1)
+      expect(stuckChild.stdin.end).toHaveBeenCalledTimes(1)
+      expect(stuckChild.kill).not.toHaveBeenCalled()
+
+      await vi.advanceTimersByTimeAsync(25)
+      expect(stuckChild.kill).toHaveBeenCalledTimes(1)
+      expect(stuckChild.kill).toHaveBeenCalledWith('SIGKILL')
+
+      // Subsequent exit and stop() must not emit ended again or signal the cleared child again.
+      stuckChild.emit('exit', null, 'SIGKILL')
+      await stuckDriver.stop()
+      expect(stuckEvents.ended).toHaveBeenCalledTimes(1)
+      expect(stuckChild.kill).toHaveBeenCalledTimes(1)
+
+      // 2. A helper that exits cleanly on stdin EOF is not sent SIGKILL.
+      const cleanChild = createFakeProcess({ exitOnStdinEnd: true })
+      const cleanDriver = new IosDeviceDriver(
+        '00008130-CLEAN-ERR',
+        '27.0',
+        null,
+        {},
+        () => undefined,
+        {
+          mountDdi: vi.fn(async () => undefined),
+          helperPath: vi.fn(async () => '/helpers/kettu-ios-device'),
+          spawn: vi.fn(() => {
+            queueMicrotask(() => {
+              cleanChild.stdout.emit('data', statusFrame({ type: 'ready' }))
+            })
+            return cleanChild
+          }),
+          stopGraceMs: 25,
+        },
+      )
+      const cleanEvents = createDriverEvents()
+
+      await cleanDriver.start(cleanEvents)
+      cleanChild.stdout.emit(
+        'data',
+        statusFrame({ type: 'error', code: 'camera-in-use', message: 'busy' }),
+      )
+      expect(cleanEvents.ended).toHaveBeenCalledTimes(1)
+      expect(cleanChild.stdin.end).toHaveBeenCalledTimes(1)
+
+      await vi.advanceTimersByTimeAsync(50)
+      expect(cleanChild.kill).not.toHaveBeenCalled()
+      expect(cleanEvents.ended).toHaveBeenCalledTimes(1)
+      await cleanDriver.stop()
+    } finally {
+      vi.useRealTimers()
     }
-    const driver = new IosDeviceDriver('00008130-TEST', '27.0', null, {}, () => undefined, deps)
-    const events = createDriverEvents()
-
-    await driver.start(events)
-    expect(events.ended).not.toHaveBeenCalled()
-
-    child.stdout.emit(
-      'data',
-      statusFrame({ type: 'error', code: 'camera-in-use', message: 'busy' }),
-    )
-    expect(events.ended).toHaveBeenCalledTimes(1)
-    expect(child.stdin.end).toHaveBeenCalledTimes(1)
-
-    // Subsequent exit from the closing helper must not emit a second ended event.
-    child.emit('exit', 0, null)
-    expect(events.ended).toHaveBeenCalledTimes(1)
   })
 
-  it('emits ended once when a runtime child error occurs after start() settled', async () => {
-    const child = createFakeProcess()
-    const deps: IosDeviceDriverDeps = {
-      mountDdi: vi.fn(async () => undefined),
-      helperPath: vi.fn(async () => '/helpers/kettu-ios-device'),
-      spawn: vi.fn(() => {
-        queueMicrotask(() => {
-          child.stdout.emit('data', statusFrame({ type: 'ready' }))
-        })
-        return child
-      }),
-      stopGraceMs: 25,
+  it('stops the helper with grace and SIGKILL when a runtime child error occurs after start() settled', async () => {
+    vi.useFakeTimers()
+    try {
+      // 1. Helper ignoring EOF after runtime error gets stdin EOF then SIGKILL after grace.
+      const stuckChild = createFakeProcess()
+      const stuckDriver = new IosDeviceDriver(
+        '00008130-RUNTIME-ERR-STUCK',
+        '27.0',
+        null,
+        {},
+        () => undefined,
+        {
+          mountDdi: vi.fn(async () => undefined),
+          helperPath: vi.fn(async () => '/helpers/kettu-ios-device'),
+          spawn: vi.fn(() => {
+            queueMicrotask(() => {
+              stuckChild.stdout.emit('data', statusFrame({ type: 'ready' }))
+            })
+            return stuckChild
+          }),
+          stopGraceMs: 25,
+        },
+      )
+      const stuckEvents = createDriverEvents()
+
+      await stuckDriver.start(stuckEvents)
+      stuckChild.emit('error', new Error('broken pipe'))
+
+      expect(stuckEvents.ended).toHaveBeenCalledTimes(1)
+      expect(stuckEvents.ended).toHaveBeenCalledWith('broken pipe')
+      expect(stuckChild.stdin.end).toHaveBeenCalledTimes(1)
+      expect(stuckChild.kill).not.toHaveBeenCalled()
+
+      await vi.advanceTimersByTimeAsync(25)
+      expect(stuckChild.kill).toHaveBeenCalledTimes(1)
+      expect(stuckChild.kill).toHaveBeenCalledWith('SIGKILL')
+
+      stuckChild.emit('exit', null, 'SIGKILL')
+      await stuckDriver.stop()
+      expect(stuckEvents.ended).toHaveBeenCalledTimes(1)
+      expect(stuckChild.kill).toHaveBeenCalledTimes(1)
+
+      // 2. Helper that exits on EOF after runtime error is not sent SIGKILL.
+      const cleanChild = createFakeProcess({ exitOnStdinEnd: true })
+      const cleanDriver = new IosDeviceDriver(
+        '00008130-RUNTIME-ERR-CLEAN',
+        '27.0',
+        null,
+        {},
+        () => undefined,
+        {
+          mountDdi: vi.fn(async () => undefined),
+          helperPath: vi.fn(async () => '/helpers/kettu-ios-device'),
+          spawn: vi.fn(() => {
+            queueMicrotask(() => {
+              cleanChild.stdout.emit('data', statusFrame({ type: 'ready' }))
+            })
+            return cleanChild
+          }),
+          stopGraceMs: 25,
+        },
+      )
+      const cleanEvents = createDriverEvents()
+
+      await cleanDriver.start(cleanEvents)
+      cleanChild.emit('error', new Error('broken pipe'))
+
+      expect(cleanEvents.ended).toHaveBeenCalledTimes(1)
+      expect(cleanChild.stdin.end).toHaveBeenCalledTimes(1)
+      await vi.advanceTimersByTimeAsync(50)
+      expect(cleanChild.kill).not.toHaveBeenCalled()
+      expect(cleanEvents.ended).toHaveBeenCalledTimes(1)
+      await cleanDriver.stop()
+    } finally {
+      vi.useRealTimers()
     }
-    const driver = new IosDeviceDriver('00008130-TEST', '27.0', null, {}, () => undefined, deps)
-    const events = createDriverEvents()
+  })
 
-    await driver.start(events)
-    child.emit('error', new Error('broken pipe'))
+  it('settles stop() cleanly even if SIGKILL throws ESRCH', async () => {
+    vi.useFakeTimers()
+    try {
+      const child = createFakeProcess()
+      child.kill = vi.fn(() => {
+        throw Object.assign(new Error('kill ESRCH'), { code: 'ESRCH' })
+      })
+      const driver = new IosDeviceDriver('00008130-ESRCH', '27.0', null, {}, () => undefined, {
+        mountDdi: vi.fn(async () => undefined),
+        helperPath: vi.fn(async () => '/helpers/kettu-ios-device'),
+        spawn: vi.fn(() => {
+          queueMicrotask(() => {
+            child.stdout.emit('data', statusFrame({ type: 'ready' }))
+          })
+          return child
+        }),
+        stopGraceMs: 25,
+      })
+      await driver.start(createDriverEvents())
 
-    expect(events.ended).toHaveBeenCalledTimes(1)
-    expect(events.ended).toHaveBeenCalledWith('broken pipe')
+      const stopping = driver.stop()
+      await vi.advanceTimersByTimeAsync(25)
+      await expect(stopping).resolves.toBeUndefined()
+      expect(child.kill).toHaveBeenCalledWith('SIGKILL')
+    } finally {
+      vi.useRealTimers()
+    }
   })
 
   it('skips devicectl DDI probe on pre-iOS 27 and unknown osVersion paths (#11120)', async () => {

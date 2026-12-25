@@ -186,6 +186,8 @@ export class DeviceManager {
   private readonly controls: SurfaceControls
   private readonly turns = new Map<DeviceId, DeviceTurn>()
   private readonly live = new Map<DeviceId, Live>()
+  /** In-flight driver stops so a reopen, close or dispose waits for the old helper to exit. */
+  private readonly stoppingLive = new Map<DeviceId, Promise<void>>()
   private readonly ensuring = new Map<DeviceId, Promise<Live>>()
   /** Monotonic per-device stream generation bumped on `stopLive()` to invalidate superseded starts. */
   private readonly liveGenerations = new Map<DeviceId, number>()
@@ -1165,6 +1167,7 @@ export class DeviceManager {
     for (const id of [...this.runnerProbes.keys()]) this.abortRunnerProbe(id)
     await Promise.all([
       ...[...this.live.keys()].map((id) => this.stopLive(id)),
+      ...[...this.stoppingLive.values()],
       this.deps.disposeAgent?.().catch((error: unknown) => {
         this.deps.log(`Cannot dispose agent-device: ${String(error)}`)
       }),
@@ -1550,6 +1553,15 @@ export class DeviceManager {
     }
     const tools = await this.loadTools()
     const env = await this.deps.env()
+    while (this.stoppingLive.has(found.id)) {
+      await this.stoppingLive.get(found.id)
+      if (this.liveGeneration(found.id) !== expectedLiveGen) {
+        throw new DeviceError('unavailable', t('devices.notStreaming'))
+      }
+      if (!this.leases.has(found.id)) {
+        throw new DeviceError('forbidden', t('devices.notOpenHere'))
+      }
+    }
     if (this.liveGeneration(found.id) !== expectedLiveGen) {
       throw new DeviceError('unavailable', t('devices.notStreaming'))
     }
@@ -1602,6 +1614,10 @@ export class DeviceManager {
           this.broadcastList()
         },
         ended: (error) => {
+          if (this.live.get(id) === live) {
+            this.live.delete(id)
+            void this.trackStopLive(id, live)
+          }
           for (const port of this.portsOf(id)) {
             this.deps.emit(port, {
               type: 'device.stream',
@@ -1610,24 +1626,11 @@ export class DeviceManager {
               ...(error ? { error } : {}),
             })
           }
-          if (this.live.get(id) === live) this.live.delete(id)
         },
       })
       .catch(async (error: unknown) => {
         if (this.live.get(id) === live) this.live.delete(id)
-        if (live.idle) {
-          clearTimeout(live.idle)
-          live.idle = null
-        }
-        if (live.wanted) {
-          clearTimeout(live.wanted)
-          live.wanted = null
-        }
-        await driver
-          .stop()
-          .catch((stopError: unknown) =>
-            this.deps.log(`Cannot stop a failed stream: ${String(stopError)}`),
-          )
+        await this.trackStopLive(id, live)
         const message = error instanceof Error ? error.message : String(error)
         for (const port of this.portsOf(id)) {
           this.deps.emit(port, {
@@ -1676,17 +1679,38 @@ export class DeviceManager {
     return [...this.watching].filter(([, ids]) => ids.has(id)).map(([port]) => port)
   }
 
+  private trackStopLive(id: DeviceId, live: Live): Promise<void> {
+    if (live.idle) {
+      clearTimeout(live.idle)
+      live.idle = null
+    }
+    if (live.wanted) {
+      clearTimeout(live.wanted)
+      live.wanted = null
+    }
+    const previous = this.stoppingLive.get(id)
+    const stopCurrent = live.driver
+      .stop()
+      .catch((error: unknown) => this.deps.log(`Cannot stop a stream: ${String(error)}`))
+    const pending = (
+      previous ? Promise.all([previous, stopCurrent]).then(() => undefined) : stopCurrent
+    ).finally(() => {
+      if (this.stoppingLive.get(id) === pending) this.stoppingLive.delete(id)
+    })
+    this.stoppingLive.set(id, pending)
+    return pending
+  }
+
   private async stopLive(id: DeviceId): Promise<void> {
     this.bumpLiveGeneration(id)
     this.ensuring.delete(id)
     const live = this.live.get(id)
-    if (!live) return
+    if (!live) {
+      await this.stoppingLive.get(id)
+      return
+    }
     this.live.delete(id)
-    if (live.idle) clearTimeout(live.idle)
-    if (live.wanted) clearTimeout(live.wanted)
-    await live.driver
-      .stop()
-      .catch((error: unknown) => this.deps.log(`Cannot stop a stream: ${String(error)}`))
+    await this.trackStopLive(id, live)
     if (this.live.has(id)) return
     for (const port of this.portsOf(id)) {
       this.deps.emit(port, { type: 'device.stream', deviceId: id, state: 'stopped' })
