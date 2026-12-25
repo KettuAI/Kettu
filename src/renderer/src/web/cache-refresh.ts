@@ -9,6 +9,9 @@ export const REFRESH_QUERY_PARAM = '_refresh'
 /** sessionStorage key guarding stale-chunk auto-reloads against infinite reload loops. */
 export const STALE_CHUNK_RELOAD_KEY = 'kettu.reloaded'
 
+/** Minimum time between automatic stale-chunk reloads in the same browser tab. */
+export const STALE_CHUNK_RELOAD_COOLDOWN_MS = 10 * 60 * 1000
+
 /** Upper bound for the best-effort root document revalidation fetch before navigating. */
 const DEFAULT_FETCH_TIMEOUT_MS = 3_000
 
@@ -34,6 +37,7 @@ export interface StaleChunkReloadDeps {
   target?: Pick<Window, 'addEventListener' | 'removeEventListener'>
   storage?: Pick<Storage, 'getItem' | 'setItem'> | null
   refresh?: () => Promise<void> | void
+  now?: () => number
 }
 
 /**
@@ -188,11 +192,28 @@ function defaultSessionStorage(): Storage | null {
   }
 }
 
-function claimReloadSlot(storage: Pick<Storage, 'getItem' | 'setItem'> | null): boolean {
+function parseReloadTimestamp(raw: string | null): number | null {
+  if (!raw || raw === '1') return null
+  const parsed = Number(raw)
+  return Number.isFinite(parsed) && parsed > 0 ? parsed : null
+}
+
+function claimReloadSlot(
+  storage: Pick<Storage, 'getItem' | 'setItem'> | null,
+  now: () => number,
+): boolean {
   if (!storage) return false
   try {
-    if (storage.getItem(STALE_CHUNK_RELOAD_KEY)) return false
-    storage.setItem(STALE_CHUNK_RELOAD_KEY, '1')
+    const current = now()
+    const previous = parseReloadTimestamp(storage.getItem(STALE_CHUNK_RELOAD_KEY))
+    if (
+      previous !== null &&
+      current >= previous &&
+      current - previous < STALE_CHUNK_RELOAD_COOLDOWN_MS
+    ) {
+      return false
+    }
+    storage.setItem(STALE_CHUNK_RELOAD_KEY, String(current))
     return true
   } catch {
     return false
@@ -201,16 +222,17 @@ function claimReloadSlot(storage: Pick<Storage, 'getItem' | 'setItem'> | null): 
 
 /**
  * Registers stale-chunk listeners (`vite:preloadError` and dynamic-import chunk rejections) that
- * trigger a single cache-busted refresh per tab session to recover after a server deploy.
+ * trigger at most one cache-busted refresh per cooldown window to recover after a server deploy.
  */
 export function reloadOnStaleChunks(deps: StaleChunkReloadDeps = {}): () => void {
   const target = deps.target ?? (typeof window !== 'undefined' ? window : undefined)
   if (!target) return () => {}
   const storage = deps.storage !== undefined ? deps.storage : defaultSessionStorage()
   const refresh = deps.refresh ?? (() => refreshWebCache())
+  const now = deps.now ?? Date.now
 
   const handleReload = (event: Event): void => {
-    if (!claimReloadSlot(storage)) return
+    if (!claimReloadSlot(storage, now)) return
     event.preventDefault()
     void refresh()
   }

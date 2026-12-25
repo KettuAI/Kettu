@@ -1001,3 +1001,136 @@ describe('HostLink route move/promote non-resumed session notification (#11843)'
     harness.link.stop()
   })
 })
+
+describe('HostLink onMessage listener isolation (#11916)', () => {
+  async function connectRealChannel() {
+    const hostKey = await generateKeyPair()
+    const key = await generateKeyPair()
+    let responderChannel: Channel | null = null
+    let toDevice: ((frame: Uint8Array) => void) | null = null
+    let deviceOnClose: (() => void) | null = null
+    let transportClosed = 0
+
+    const dial = async (): Promise<Transport> => {
+      const handshake = await Handshake.create({
+        role: 'responder',
+        pattern: 'IK',
+        staticKey: hostKey,
+        accept: () => true,
+      })
+      return {
+        send(frame) {
+          if (responderChannel) return void responderChannel.receive(frame)
+          void (async () => {
+            await handshake.readMessage(frame)
+            const reply = await handshake.writeMessage()
+            responderChannel = new Channel(await handshake.split(), {
+              write: (out) => toDevice?.(out),
+              message: (msg) => {
+                if (msg.kind !== 'json') return
+                const value = msg.value as { type?: string; id?: number; method?: string }
+                if (value.type === 'hello') {
+                  void responderChannel?.send({ kind: 'json', value: makeWelcome() })
+                } else if (value.type === 'request' && typeof value.id === 'number') {
+                  void responderChannel?.send({
+                    kind: 'json',
+                    value: { type: 'response', id: value.id, result: { ok: value.method } },
+                  })
+                }
+              },
+              end: () => {},
+            })
+            toDevice?.(reply)
+          })()
+        },
+        onMessage: (listener) => {
+          toDevice = listener
+        },
+        onClose: (listener) => {
+          deviceOnClose = listener
+        },
+        close: () => {
+          transportClosed++
+          deviceOnClose?.()
+        },
+        buffered: () => 0,
+        drained: async () => {},
+        pause: () => {},
+        resume: () => {},
+      }
+    }
+
+    const link = new HostLink({
+      dial,
+      hostKey: hostKey.publicKey,
+      key,
+      hello: hello({ kind: 'web', version: '1.0.0-test', platform: 'linux' }),
+      retryDelay: () => 60_000,
+    })
+    link.start()
+    await expect.poll(() => link.state.kind).toBe('connected')
+
+    return {
+      link,
+      sendFromHost: (value: unknown) => responderChannel!.send({ kind: 'json', value }),
+      injectRawFrame: (frame: Uint8Array) => toDevice?.(frame),
+      transportClosed: () => transportClosed,
+    }
+  }
+
+  it('catches throwing onMessage listeners without closing the channel or logging message payloads', async () => {
+    const errorSpy = vi.spyOn(console, 'error').mockImplementation(() => {})
+    const { link, sendFromHost, transportClosed } = await connectRealChannel()
+    try {
+      const boom = new Error('storage quota exceeded')
+      const receivedBySecond: Record<string, unknown>[] = []
+
+      link.onMessage(() => {
+        throw boom
+      })
+      link.onMessage((message) => {
+        receivedBySecond.push(message)
+      })
+
+      await sendFromHost({ type: 'renamed', name: 'Private-Payload-Marker' })
+      await sendFromHost({ type: 'renamed', name: 'Second-Message' })
+
+      await expect.poll(() => receivedBySecond.length).toBe(2)
+      expect(receivedBySecond).toEqual([
+        { type: 'renamed', name: 'Private-Payload-Marker' },
+        { type: 'renamed', name: 'Second-Message' },
+      ])
+      expect(link.state.kind).toBe('connected')
+      expect(transportClosed()).toBe(0)
+
+      // Subsequent RPC requests over the same channel still succeed.
+      await expect(link.request('sessions.list', {})).resolves.toEqual({ ok: 'sessions.list' })
+
+      expect(errorSpy).toHaveBeenCalledTimes(2)
+      for (const args of errorSpy.mock.calls) {
+        expect(args).toContain(boom)
+        const serialized = args
+          .map((arg) => (arg instanceof Error ? arg.message : String(arg)))
+          .join(' ')
+        expect(serialized).not.toContain('Private-Payload-Marker')
+        expect(serialized).not.toContain('Second-Message')
+      }
+    } finally {
+      link.stop()
+      errorSpy.mockRestore()
+    }
+  })
+
+  it('still closes the channel on protocol errors', async () => {
+    const { link, injectRawFrame, transportClosed } = await connectRealChannel()
+    try {
+      // Send a corrupted Noise transport frame that fails AEAD decryption.
+      injectRawFrame(new Uint8Array(64).fill(0xaa))
+
+      await expect.poll(() => link.state.kind).toBe('reconnecting')
+      expect(transportClosed()).toBeGreaterThanOrEqual(1)
+    } finally {
+      link.stop()
+    }
+  })
+})
