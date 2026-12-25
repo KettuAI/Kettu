@@ -25,7 +25,7 @@ import type {
 } from '@shared/git'
 import type { Platform } from '@shared/platform'
 import { HostError, invalidParams, notFound } from '../errors'
-import { failureText, GIT_TIMEOUT_MS, type Exec, type ExecResult } from '../git/exec'
+import { execBaseEnv, failureText, GIT_TIMEOUT_MS, type Exec, type ExecResult } from '../git/exec'
 import { t } from '../i18n'
 import { mapLimit } from '../map-limit'
 import { canonicalizePath, folderName, isAbsolutePath, isInside, pathKey, samePath } from '../paths'
@@ -43,6 +43,7 @@ import {
   type WorktreeRequest,
 } from './api'
 import { copyLocalFiles } from './copy'
+import { createWorktreeLister } from './list'
 import { dropEntries, gitError, ok, type ListedWorktree } from './stale-entries'
 import { sameWorktreeState, worktreeHeld, worktreeUnsettled } from './held-work'
 import {
@@ -122,6 +123,8 @@ export interface WorktreeGitDeps {
   realpath?: (value: string) => Promise<string>
   /** 可选读取目录 `.git` 指针文件的实现，默认读取磁盘文件；测试可注入。 */
   readDotGitPointer?: (dir: string) => Promise<string | null>
+  /** Optional environment supplier used to resolve the active `git` binary; defaults to `exec`'s env. */
+  env?: () => NodeJS.ProcessEnv
   log?: (level: 'info' | 'warn' | 'error', message: string) => void
 }
 
@@ -569,43 +572,13 @@ export function createWorktreeGit(deps: WorktreeGitDeps): WorktreeGit {
     return false
   }
 
-  async function listWorktrees(projectPath: string): Promise<ListedWorktree[]> {
-    const result = await git(projectPath, ['worktree', 'list', '--porcelain', '-z'])
-    if (!ok(result)) throw gitError('git worktree list', result)
-    const listed: ListedWorktree[] = []
-    let current: ListedWorktree | null = null
-    for (const field of result.stdout.split('\0')) {
-      if (field.startsWith('worktree ')) {
-        current = {
-          path: field.slice('worktree '.length),
-          head: null,
-          branch: null,
-          bare: false,
-          detached: false,
-          prunable: false,
-        }
-        listed.push(current)
-      } else if (current && field.startsWith('HEAD ')) {
-        const oid = field.slice('HEAD '.length).trim()
-        // All zeros is a branch without a commit.
-        current.head = COMMIT_OID_RE.test(oid) && !/^0+$/.test(oid) ? oid : null
-      } else if (current && field.startsWith('branch refs/heads/')) {
-        current.branch = field.slice('branch refs/heads/'.length)
-      } else if (current && field === 'bare') {
-        current.bare = true
-      } else if (current && field === 'detached') {
-        current.detached = true
-      } else if (current && (field === 'prunable' || field.startsWith('prunable '))) {
-        current.prunable = true
-      }
-    }
-    return Promise.all(
-      listed.map(async (entry) => ({
-        ...entry,
-        path: await canonical(entry.path).catch(() => entry.path),
-      })),
-    )
-  }
+  const listWorktrees = createWorktreeLister({
+    git: (cwd, args) => git(cwd, args),
+    canonical,
+    platform,
+    env: deps.env ?? (() => execBaseEnv(exec) ?? process.env),
+    now,
+  })
 
   /** Git's entry of the worktree recorded at `target`, which may lead there through a link. */
   async function entryOf(repo: string, target: string): Promise<ListedWorktree | undefined> {

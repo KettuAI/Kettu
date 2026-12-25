@@ -3034,6 +3034,8 @@ export class AgentHost {
         beginStop: (params) => this.bots.beginSessionStop(params),
         finishStop: (params) => this.bots.finishSessionStop(params),
         cancelStop: (stopId) => this.bots.cancelSessionStop(stopId),
+        reconcileMissingRemoteWork: (hostId, sessionId, options) =>
+          this.bots.reconcileMissingRemoteWork(hostId, sessionId, options),
         dropPendingReports: (sessionId, stoppedSessionIds, hostId) =>
           this.sessions.dropPendingReports(sessionId, new Set(stoppedSessionIds), hostId ?? null),
         started: (callerId) => this.sessions.startedBy(callerId),
