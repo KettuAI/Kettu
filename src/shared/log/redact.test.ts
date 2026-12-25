@@ -139,4 +139,153 @@ describe('createRedactor', () => {
       'file:///~/code and ~%5Ccode',
     )
   })
+
+  it('masks Cookie and Set-Cookie headers across multi-value strings, arrays, and mixed case', () => {
+    expect(redact('Cookie: sid=abc123; csrf=xyz789')).toBe(`Cookie: ${REDACTED}`)
+    expect(redact('cookie: a=1; b=2\nHost: example.com')).toBe(
+      `cookie: ${REDACTED}\nHost: example.com`,
+    )
+    expect(redact('Set-Cookie: sid=abc123; Path=/; HttpOnly, tok=def456; Secure')).toBe(
+      `Set-Cookie: ${REDACTED}`,
+    )
+    expect(redact('SET-COOKIE: a=1; Path=/\nset-cookie: b=2; HttpOnly')).toBe(
+      `SET-COOKIE: ${REDACTED}\nset-cookie: ${REDACTED}`,
+    )
+    expect(redact('https://example.com/?cookie=abc123&page=2')).toBe(
+      `https://example.com/?cookie=${REDACTED}&page=2`,
+    )
+    expect(redact(`curl --header Cookie: ${REDACTED} https://example.com`)).toBe(
+      `curl --header Cookie: ${REDACTED} https://example.com`,
+    )
+
+    const jsonHeaders = JSON.stringify({
+      Cookie: 'sid=abc123; theme=dark',
+      'sEt-CoOkIe': ['sid=abc123; Path=/; HttpOnly', 'csrf=xyz789; Secure'],
+      other: 'visible',
+    })
+    const redactedHeaders = redact(jsonHeaders)
+    expect(JSON.parse(redactedHeaders)).toEqual({
+      Cookie: REDACTED,
+      'sEt-CoOkIe': [REDACTED, REDACTED],
+      other: 'visible',
+    })
+
+    const nested = JSON.stringify({
+      level: 'warn',
+      message: JSON.stringify({
+        'Set-Cookie': ['a=1; Path=/', 'b=2; HttpOnly'],
+        'set-cookie': 'c=3; Secure',
+      }),
+    })
+    const parsedNested = JSON.parse(redact(nested)) as { level: string; message: string }
+    expect(JSON.parse(parsedNested.message)).toEqual({
+      'Set-Cookie': [REDACTED, REDACTED],
+      'set-cookie': REDACTED,
+    })
+
+    const inlineHeaderInJson = JSON.stringify({
+      message: 'Upstream sent Set-Cookie: sid=abc; Path=/; HttpOnly',
+      level: 'error',
+    })
+    expect(JSON.parse(redact(inlineHeaderInJson))).toEqual({
+      message: `Upstream sent Set-Cookie: ${REDACTED}`,
+      level: 'error',
+    })
+  })
+
+  it('masks auth, session, bearer, and spaced secret key names without matching unrelated words or session ids', () => {
+    expect(redact('{"auth":"secret-auth-val","X-Auth":"hdr-val","basic_auth":"basic-val"}')).toBe(
+      `{"auth":"${REDACTED}","X-Auth":"${REDACTED}","basic_auth":"${REDACTED}"}`,
+    )
+    expect(redact('auth=secret-auth-val other=ok')).toBe(`auth=${REDACTED} other=ok`)
+    expect(redact('X-Auth: Bearer abc12345xyz')).toBe(`X-Auth: Bearer ${REDACTED}`)
+    expect(redact('{"session":"sess-secret-val","X-Session":"xsess-val"}')).toBe(
+      `{"session":"${REDACTED}","X-Session":"${REDACTED}"}`,
+    )
+    expect(redact('session=sess-secret-val other=ok')).toBe(`session=${REDACTED} other=ok`)
+    expect(
+      redact(
+        'Host: example.com\nSession: sess-header-val\r\nX-Session: xsess-header-val\nX-Auth: xauth-header-val\nAuth: auth-header-val',
+      ),
+    ).toBe(
+      `Host: example.com\nSession: ${REDACTED}\r\nX-Session: ${REDACTED}\nX-Auth: ${REDACTED}\nAuth: ${REDACTED}`,
+    )
+    expect(redact('Session:\nHost: example.com')).toBe('Session:\nHost: example.com')
+
+    const nestedAuthSession = JSON.stringify({
+      level: 'info',
+      message: JSON.stringify({
+        auth: 'nested-auth-val',
+        session: 'nested-sess-val',
+        'X-Auth': 'nested-xauth-val',
+        'X-Session': 'nested-xsess-val',
+      }),
+    })
+    expect(
+      JSON.parse((JSON.parse(redact(nestedAuthSession)) as { message: string }).message),
+    ).toEqual({
+      auth: REDACTED,
+      session: REDACTED,
+      'X-Auth': REDACTED,
+      'X-Session': REDACTED,
+    })
+
+    expect(redact('{"bearer":"tok-value-123"}')).toBe(`{"bearer":"${REDACTED}"}`)
+    expect(redact('bearer=tok-value-123 other=ok')).toBe(`bearer=${REDACTED} other=ok`)
+    expect(
+      redact(
+        '{"api key":"my-api-key","private key":"my-priv-key","access key":"my-acc-key","auth key":"my-auth-key","session key":"my-sess-key"}',
+      ),
+    ).toBe(
+      `{"api key":"${REDACTED}","private key":"${REDACTED}","access key":"${REDACTED}","auth key":"${REDACTED}","session key":"${REDACTED}"}`,
+    )
+    expect(redact('api key: my-api-key\nprivate key=my-priv-key')).toBe(
+      `api key: ${REDACTED}\nprivate key=${REDACTED}`,
+    )
+
+    // Non-secret lookalikes and Kettu's own session identifiers stay intact.
+    const preserved = JSON.stringify({
+      author: 'Alice',
+      authors: 'Alice, Bob',
+      authMode: 'oauth',
+      auth_mode: 'apikey',
+      authMethod: 'oauth',
+      sessionCount: 5,
+      session_count: '5',
+      sessionId: 'sess-kettu-123',
+      session_id: 'sess-claude-456',
+      sessionIds: ['sess-1', 'sess-2'],
+      acpSessionId: 'acp-789',
+      parentSessionId: 'parent-001',
+      'sh.kettu/parent-session': 'parent-001',
+      'opencode/child-session': 'child-002',
+      'terminal-auth': 'enabled',
+    })
+    expect(redact(preserved)).toBe(preserved)
+
+    // Trailing unquoted auth:/session: inside JSON strings keep JSON valid.
+    for (const record of [
+      '{"message":"missing auth:","level":"warn"}',
+      '{"message":"missing session:","level":"warn"}',
+      '{"message":"Cookie: ","level":"warn"}',
+    ]) {
+      expect(redact(record)).toBe(record)
+      expect(() => JSON.parse(redact(record))).not.toThrow()
+    }
+  })
+
+  it('keeps prose error messages with "... session:" and "... auth:" intact', () => {
+    const proseMessages = [
+      'Could not prepare a codex session: ENOENT: no such file or directory',
+      'Could not refresh the Codex token during account/read, falling back to cached auth: EACCES: permission denied',
+      "Could not delete a step's session: EBUSY",
+      'Could not prepare a user session: ENOENT',
+      'Could not read cached api auth: ETIMEDOUT',
+    ]
+    for (const message of proseMessages) {
+      expect(redact(message)).toBe(message)
+      const record = JSON.stringify({ level: 'warn', message })
+      expect(redact(record)).toBe(record)
+    }
+  })
 })

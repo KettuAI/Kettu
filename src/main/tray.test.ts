@@ -1,5 +1,7 @@
 import { EventEmitter } from 'node:events'
+import type { MenuItemConstructorOptions } from 'electron'
 import { afterEach, describe, expect, it, vi } from 'vitest'
+import type { CustomShortcutOverrides } from '@shared/shortcuts'
 
 type ExecFileCallback = (
   error: NodeJS.ErrnoException | null,
@@ -9,6 +11,7 @@ type ExecFileCallback = (
 
 const execFileMock = vi.fn()
 const warnMock = vi.fn()
+const buildFromTemplateMock = vi.fn((template: MenuItemConstructorOptions[]) => ({ template }))
 
 class FakeNativeTheme extends EventEmitter {
   shouldUseDarkColors = false
@@ -58,7 +61,7 @@ vi.mock('electron', () => ({
     getAppPath: () => '/app',
   },
   Menu: {
-    buildFromTemplate: vi.fn(() => ({})),
+    buildFromTemplate: buildFromTemplateMock,
   },
   nativeImage: {
     createFromPath: vi.fn((filePath: string) => ({
@@ -127,6 +130,7 @@ afterEach(() => {
   setImageError = null
   execFileMock.mockReset()
   warnMock.mockReset()
+  buildFromTemplateMock.mockClear()
   vi.unstubAllEnvs()
 })
 
@@ -305,6 +309,63 @@ describe('KettuTray startup and theme refresh resilience', () => {
     } finally {
       tray.stop()
       process.off('unhandledRejection', onUnhandled)
+    }
+  })
+})
+
+describe('KettuTray macOS menu accelerators', () => {
+  it('resolves customized shortcuts for New session and never labels Open Kettu with Cmd+O', () => {
+    let overrides: CustomShortcutOverrides = {}
+    let toggleWindow = ''
+    const tray = new KettuTray({
+      ...makeDeps('darwin'),
+      shortcuts: () => ({ overrides, toggleWindow }),
+    })
+
+    try {
+      tray.start()
+      const popUp = () => {
+        ;(tray as unknown as { popUpMenu(): void }).popUpMenu()
+        return buildFromTemplateMock.mock.lastCall?.[0] ?? []
+      }
+
+      const initial = popUp()
+      const openInitial = initial.find((item) => item.label === 'Open Kettu')
+      const newSessionInitial = initial.find((item) => item.label === 'New session')
+      const quitInitial = initial.find((item) => item.label === 'Quit Kettu')
+      expect(openInitial?.accelerator).toBeUndefined()
+      expect(newSessionInitial).toMatchObject({
+        accelerator: 'Cmd+N',
+        registerAccelerator: false,
+      })
+      expect(quitInitial).toMatchObject({
+        accelerator: 'CmdOrCtrl+Q',
+        registerAccelerator: false,
+      })
+
+      // Updating shortcut overrides and toggleWindow updates the tray menu labels.
+      overrides = { newSession: 'Mod+Shift+T', openProject: 'Mod+P' }
+      toggleWindow = 'Alt+Space'
+      tray.updateMenu()
+
+      const updated = popUp()
+      const openUpdated = updated.find((item) => item.label === 'Open Kettu')
+      const newSessionUpdated = updated.find((item) => item.label === 'New session')
+      expect(openUpdated).toMatchObject({
+        accelerator: 'Alt+Space',
+        registerAccelerator: false,
+      })
+      expect(newSessionUpdated).toMatchObject({
+        accelerator: 'Shift+Cmd+T',
+        registerAccelerator: false,
+      })
+
+      // Clearing toggleWindow removes the Open Kettu accelerator again.
+      toggleWindow = ''
+      tray.updateMenu()
+      expect(popUp().find((item) => item.label === 'Open Kettu')?.accelerator).toBeUndefined()
+    } finally {
+      tray.stop()
     }
   })
 })

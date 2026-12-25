@@ -5,7 +5,7 @@
 import { AsyncLocalStorage } from 'node:async_hooks'
 import os from 'node:os'
 import { createRedactor, type Redactor } from './redact'
-import { pruneLogFolder, RotatingFile } from './rotating-file'
+import { pruneLogFolder, RotatingFile, tightenLogFolder } from './rotating-file'
 
 export type LogLevel = 'debug' | 'info' | 'warn' | 'error'
 
@@ -108,6 +108,7 @@ let pruneExclude: ReadonlySet<string> | null = null
 let onPrune: (() => Promise<void> | void) | null = null
 let pruneTimer: NodeJS.Timeout | null = null
 let pruning: Promise<void> | null = null
+let startupTighten: Promise<void> | null = null
 let redact: Redactor = createRedactor({ home: os.homedir(), secrets: () => secrets })
 
 export function openProcessLog(options: ProcessLogOptions): void {
@@ -134,6 +135,9 @@ export function openProcessLog(options: ProcessLogOptions): void {
   })
   for (const { record, urgent } of beforeOpen.splice(0)) {
     file.write(serialize({ ...record, process: processName }), urgent)
+  }
+  if (prunes) {
+    startupTighten = tightenLogFolder(options.dir).catch(() => undefined)
   }
   prune()
   if (prunes && options.pruneIntervalMs && options.pruneIntervalMs > 0) {
@@ -175,6 +179,7 @@ export function resetProcessLogForTests(): void {
   pruneExclude = null
   onPrune = null
   pruning = null
+  startupTighten = null
   redact = createRedactor({ home: os.homedir(), secrets: () => secrets })
 }
 
@@ -441,7 +446,11 @@ export function flushLogSync(): void {
 }
 
 export async function flushLog(): Promise<void> {
-  await Promise.all([file?.flush(), ...[...sideFiles.values()].map((side) => side.flush())])
+  await Promise.all([
+    startupTighten,
+    file?.flush(),
+    ...[...sideFiles.values()].map((side) => side.flush()),
+  ])
 }
 
 function prune(): void {

@@ -221,15 +221,17 @@ export function pluginName(id: string): string {
 
 /** Whether text matches what the search field holds. */
 export function matchesText(parts: (string | null | undefined)[], query: string): boolean {
-  const needle = query.trim().toLocaleLowerCase()
-  if (!needle) return true
-  return parts.filter(Boolean).join(' ').toLocaleLowerCase().includes(needle)
+  const tokens = query.trim().toLocaleLowerCase().split(/\s+/).filter(Boolean)
+  if (tokens.length === 0) return true
+  const haystack = parts.filter(Boolean).join(' ').toLocaleLowerCase()
+  return tokens.every((token) => haystack.includes(token))
 }
 
 export function skillMatches(skill: CatalogSkill | MarketSkill, query: string): boolean {
   return matchesText(
     [
       skill.name,
+      displayTitle(skill.name),
       'displayName' in skill ? skill.displayName : null,
       'publisher' in skill ? skill.publisher : null,
       skill.description,
@@ -244,19 +246,16 @@ export function skillFromAnthropic(skill: CatalogSkill): boolean {
 
 /** Whether a listing matches what the search field holds, by its name, maker, aliases and line. */
 export function matchesQuery(listing: Listing, query: string): boolean {
-  const needle = query.trim().toLocaleLowerCase()
-  if (!needle) return true
-  return [
-    listing.title,
-    listing.publisher,
-    listing.description,
-    listing.id,
-    ...(listing.keywords ?? []),
-  ]
-    .filter(Boolean)
-    .join(' ')
-    .toLocaleLowerCase()
-    .includes(needle)
+  return matchesText(
+    [
+      listing.title,
+      listing.publisher,
+      listing.description,
+      listing.id,
+      ...(listing.keywords ?? []),
+    ],
+    query,
+  )
 }
 
 /** Whether a name a user typed can be a server's name among the ones Kettu keeps. */

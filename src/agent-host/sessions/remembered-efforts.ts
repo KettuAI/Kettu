@@ -291,12 +291,27 @@ export function overlayPendingModelSwitch(params: {
   const { live, config, optionsStore, isOwn, preserveBase } = params
   const pending = live.pendingModelSwitch
   if (!pending) return config
+  const pendingOfficial =
+    live.pendingProviderSwitch !== null && live.pendingProviderSwitch.provider === null
+  const cachedOfficialModel = pendingOfficial
+    ? optionsStore
+        ?.get(live.record.agentId)
+        ?.config.find(
+          (option) =>
+            option.id === pending.optionId &&
+            option.category === 'model' &&
+            isConfigValue(option, pending.value),
+        )
+    : undefined
   let matched = false
   let cleared = false
   const next = config.map((option) => {
     if (option.id !== pending.optionId) return option
     matched = true
-    if (String(option.value) === pending.value || !isConfigValue(option, pending.value)) {
+    if (
+      !cachedOfficialModel &&
+      (String(option.value) === pending.value || !isConfigValue(option, pending.value))
+    ) {
       cleared = true
       if (option.pending === undefined) return option
       const rest = { ...option }
@@ -306,7 +321,7 @@ export function overlayPendingModelSwitch(params: {
     if (option.pending?.value === pending.value && option.pending.wait === 'turn') return option
     return { ...option, pending: { value: pending.value, wait: 'turn' as const } }
   })
-  if (cleared || !matched) {
+  if (cleared || (!matched && !cachedOfficialModel)) {
     live.pendingModelSwitch = null
     return next
   }
@@ -318,7 +333,7 @@ export function overlayPendingModelSwitch(params: {
   const baseConfig = restoreBaseThoughtLevel(next, pending.baseThoughtLevel)
   const rememberedEffort = rememberedEffortForModelSwitch({
     optionsStore,
-    record: live.record,
+    record: cachedOfficialModel ? { agentId: live.record.agentId } : live.record,
     targetModel: pending.value,
     config: baseConfig,
     eligible: pending.remember && isOwn,

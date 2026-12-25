@@ -1,0 +1,9 @@
+"NSAppleEventsUsageDescription" = "智能体或终端运行的命令需要使用 AppleScript。";
+"NSCameraUsageDescription" = "智能体或终端运行的命令需要使用摄像头。";
+"NSMicrophoneUsageDescription" = "智能体或终端运行的命令需要使用麦克风。";
+"NSDesktopFolderUsageDescription" = "智能体或终端运行的命令需要访问“桌面”文件夹中的文件。";
+"NSDocumentsFolderUsageDescription" = "智能体或终端运行的命令需要访问“文稿”文件夹中的文件。";
+"NSDownloadsFolderUsageDescription" = "智能体或终端运行的命令需要访问“下载”文件夹中的文件。";
+"NSRemovableVolumesUsageDescription" = "智能体或终端运行的命令需要访问可移动宗卷上的文件。";
+"NSNetworkVolumesUsageDescription" = "智能体或终端运行的命令需要访问网络宗卷上的文件。";
+"NSLocalNetworkUsageDescription" = "Kettu 及智能体或终端运行的命令需要连接本地网络中的设备或服务。";
