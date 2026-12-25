@@ -9,6 +9,7 @@ import {
   type BotDelivery,
   type BotDeliveryStuck,
 } from '@shared/bot-delivery'
+import { isBotRequestCompletedToday, localStartOfDay } from '@shared/bot-today-tasks'
 import {
   matchesBotWorkRecordQuery,
   resolveBotRequestSource as resolveSharedBotRequestSource,
@@ -132,12 +133,12 @@ function ended(request: BotRequest): boolean {
 }
 
 /**
- * Whether a request can be dismissed from the live Tasks panel without affecting running work or
- * delivered changes waiting on the user's decision.
+ * Whether a request can be dismissed from the live Tasks panel without affecting running work,
+ * delivered tasks listed under Today, or delivered changes waiting on the user's decision.
  */
 export function canArchiveBotRequest(request: BotRequest): boolean {
   if (request.archivedAt !== null) return false
-  if (request.status === 'delivered' && botDeliveryWaits(request.delivery)) return false
+  if (request.status === 'delivered') return false
   return ended(request)
 }
 
@@ -196,11 +197,12 @@ export function botErrorOneLine(error: string | null | undefined): string | null
 
 /**
  * Sorts a Bot's requests into the Tasks view's groups. Only each task's latest attempt counts;
- * archived requests stay out of the live groups.
+ * archived requests stay out of active and not-done groups while completed tasks of today stay in
+ * `today`.
  */
 export function botTaskLists(requests: readonly BotRequest[], now: number): BotTaskLists {
   const { rows } = groupBotAttempts(requests)
-  const today = startOfDay(now)
+  const today = localStartOfDay(now)
   const weekStart = now - BOT_DONE_DAYS * DAY_MS
   const lists: BotTaskLists = {
     you: [],
@@ -213,6 +215,10 @@ export function botTaskLists(requests: readonly BotRequest[], now: number): BotT
   }
   for (const request of rows) {
     if (ended(request) && endedAt(request) >= weekStart) lists.weekCount++
+    if (isBotRequestCompletedToday(request, today)) {
+      lists.today.push(request)
+      continue
+    }
     if (request.archivedAt !== null) continue
     if (request.status === 'delivered' && botDeliveryWaits(request.delivery)) {
       lists.you.push(request)
@@ -240,8 +246,6 @@ export function botTaskLists(requests: readonly BotRequest[], now: number): BotT
         if (endedAt(request) >= today) lists.notDone.push(request)
         break
       case 'delivered':
-        if (endedAt(request) >= today) lists.today.push(request)
-        break
       case 'cancelled':
         break
     }

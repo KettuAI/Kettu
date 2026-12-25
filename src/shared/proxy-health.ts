@@ -5,6 +5,7 @@ import {
   DEFAULT_SETTINGS,
   resolveEffectiveAgentProxy,
   type AgentProxySettings,
+  type CustomProxyUrlIssue,
   type ProxySettings,
 } from './settings'
 import type { AgentId } from './thread'
@@ -65,7 +66,7 @@ export type ProxyTestResult =
     }
   | {
       status: 'invalid'
-      issue: 'invalid' | 'socks-credentials'
+      issue: CustomProxyUrlIssue
       proxyUrl: null
     }
 
