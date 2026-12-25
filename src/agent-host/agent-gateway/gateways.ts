@@ -30,7 +30,7 @@ import type { Fetch } from '../proxy-fetch'
 import { isObject } from '../settings-file'
 import { JsonFile, type LogFn } from '../storage'
 import type { ConfiguredGateway } from './config'
-import type { GatewayModelList } from './listing'
+import { servedIds, type GatewayModelList } from './listing'
 
 /** A list read more recently than this is not asked for again, unless the user does. */
 const FRESH_MS = 30_000
@@ -45,6 +45,8 @@ interface StoredGateway {
   models: ProviderModel[]
   /** The user ticked or unticked a model. */
   picked?: boolean
+  /** Those the agent's configuration names that the user took out of the menu. */
+  unticked?: string[]
   newModels?: ProviderNewModels
   checkedAt: number
 }
@@ -99,6 +101,9 @@ function parseStored(value: unknown): StoredGateway | null {
     address: value.address,
     models,
     ...(value.picked === true ? { picked: true } : {}),
+    ...(Array.isArray(value.unticked)
+      ? { unticked: value.unticked.filter((id: unknown) => typeof id === 'string') }
+      : {}),
     ...(policy ? { newModels: policy } : {}),
     checkedAt: typeof value.checkedAt === 'number' ? value.checkedAt : 0,
   }
@@ -121,6 +126,37 @@ export function agentGatewaysFile(userDataPath: string, log: LogFn): JsonFile<Ag
     empty: () => ({ version: 1, agents: {} }),
     log,
   })
+}
+
+/** The gateway's ids of the models `ids` stand for. */
+function servedOf(ids: Iterable<string>, models: readonly ProviderModel[]): Set<string> {
+  const served = servedIds(models.map((model) => model.id))
+  return new Set([...ids].flatMap((id) => served(id) ?? []))
+}
+
+/** What the gateway listed; what the configuration names is in the menu until the user unticks it. */
+function modelsIn({ named }: ConfiguredGateway, kept: StoredGateway): ProviderModel[] {
+  const configured = servedOf(named, kept.models)
+  for (const id of kept.unticked ?? []) configured.delete(id)
+  return kept.models.map((model) =>
+    configured.has(model.id) && !model.enabled ? { ...model, enabled: true } : model,
+  )
+}
+
+/** A menu the configuration spells out is the one to start from, instead of Kettu's own choice. */
+function startingMenu(
+  { menu, named }: ConfiguredGateway,
+  models: readonly ProviderModel[],
+): ProviderModel[] {
+  if (servedOf(menu, models).size === 0) return [...models]
+  const configured = servedOf(named, models)
+  return models.map((model) => ({ ...model, enabled: configured.has(model.id) }))
+}
+
+/** What the menu shows of the gateway, to tell whether it changed. */
+function menuOf({ configured }: Live, kept: StoredGateway | null): string {
+  const shown = kept ? modelsIn(configured, kept).filter((model) => !model.missingUpstream) : []
+  return JSON.stringify(shown.map((model) => [model.id, model.enabled, model.isNew === true]))
 }
 
 export class AgentGateways {
@@ -154,7 +190,7 @@ export class AgentGateways {
   models(agentId: AgentId): AgentGatewayModels {
     const live = this.live.get(agentId)
     const kept = live && this.keptFor(agentId, live)
-    const models = kept?.models ?? []
+    const models = live && kept ? modelsIn(live.configured, kept) : []
     return { models, newModels: providerNewModels({ models, newModels: kept?.newModels }) }
   }
 
@@ -174,10 +210,10 @@ export class AgentGateways {
       ]).finally(() => clearTimeout(timer))
     }
     const kept = this.keptFor(agentId, live)
-    live.menu = this.menuOf(kept)
+    live.menu = menuOf(live, kept)
     if (!kept || kept.models.length === 0) return null
     const offered = offeredProviderModels({
-      models: kept.models,
+      models: modelsIn(live.configured, kept),
       modelsPicked: kept.picked === true,
       disabled: false,
     })
@@ -189,6 +225,7 @@ export class AgentGateways {
       ],
       known: new Set(kept.models.map((model) => model.id)),
       named: live.configured.named,
+      menu: live.configured.menu,
     }
   }
 
@@ -226,12 +263,18 @@ export class AgentGateways {
     const live = this.live.get(agentId)
     const kept = live && this.keptFor(agentId, live)
     if (!live || !kept) return this.models(agentId)
+    const others = (kept.unticked ?? []).filter((id) => !ticks?.ids.includes(id))
     this.keep(agentId, live, {
       ...kept,
       ...(ticks
         ? {
-            models: applyProviderModelsBatchSet(kept.models, ticks.ids, ticks.enabled),
+            models: applyProviderModelsBatchSet(
+              modelsIn(live.configured, kept),
+              ticks.ids,
+              ticks.enabled,
+            ),
             picked: true,
+            unticked: ticks.enabled ? others : [...others, ...ticks.ids],
           }
         : {}),
       ...(newModels ? { newModels } : {}),
@@ -283,7 +326,7 @@ export class AgentGateways {
       menu: '',
     }
     // The options kept from the last run hold the models kept with them.
-    live.menu = this.menuOf(this.keptFor(agentId, live))
+    live.menu = menuOf(live, this.keptFor(agentId, live))
     clearTimeout(before?.telling)
     this.live.set(agentId, live)
     this.deps.changed(agentId)
@@ -328,13 +371,11 @@ export class AgentGateways {
     }
     live.trouble = null
     const now = this.now()
-    const { models } = mergeUpstreamModels(kept?.models ?? [], answer.models, {
+    const before = kept ? modelsIn(live.configured, kept) : []
+    const { models } = mergeUpstreamModels(before, answer.models, {
       isLocal: isLoopbackUrl(baseUrl),
       complete: answer.modelsComplete !== false,
-      cleared: providerModelsCleared({
-        models: kept?.models ?? [],
-        modelsPicked: kept?.picked === true,
-      }),
+      cleared: providerModelsCleared({ models: before, modelsPicked: kept?.picked === true }),
       picked: kept?.picked === true,
       newModels: kept?.newModels ?? null,
       reconnected: live.readWith !== undefined && live.readWith !== key,
@@ -345,21 +386,17 @@ export class AgentGateways {
       this.keep(agentId, live, {
         address: live.address,
         ...(kept?.picked ? { picked: true } : {}),
+        ...(kept?.unticked ? { unticked: kept.unticked } : {}),
         ...(kept?.newModels ? { newModels: kept.newModels } : {}),
-        models: knownModels(models),
+        models: knownModels(kept ? models : startingMenu(live.configured, models)),
         checkedAt: now,
       })
     }
     this.deps.changed(agentId)
   }
 
-  private menuOf(kept: StoredGateway | null): string {
-    const shown = (kept?.models ?? []).filter((model) => !model.missingUpstream)
-    return JSON.stringify(shown.map((model) => [model.id, model.enabled, model.isNew === true]))
-  }
-
   private tellMenu(agentId: AgentId, live: Live): void {
-    const menu = this.menuOf(this.keptFor(agentId, live))
+    const menu = menuOf(live, this.keptFor(agentId, live))
     if (menu === live.menu) return
     live.menu = menu
     clearTimeout(live.telling)

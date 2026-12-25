@@ -2,7 +2,7 @@
 // settings files, or the active model provider in Codex's config.toml. The key it finds goes to the
 // address beside it and nowhere else.
 
-import { readFile } from 'node:fs/promises'
+import { readFile, stat } from 'node:fs/promises'
 import path from 'node:path'
 import type { Platform } from '@shared/platform'
 import type { ProviderAuthKind, ProviderProtocol } from '@shared/providers'
@@ -12,6 +12,7 @@ import {
   hasCustomClaudeBaseUrl,
 } from '../claude/reports'
 import { configuredCodexAccount } from '../codex/account'
+import { isKettuCatalog } from '../codex/model-catalog'
 import { isOfficialOpenAIEndpoint, readCodexConfig } from '../codex/originator'
 import { getEnv, type Env } from '../find-command'
 import { hostLabelOf, parseAnthropicCustomHeaders } from '../providers/backup'
@@ -27,6 +28,11 @@ export interface ConfiguredGateway {
   file: string | null
   /** The model ids the user wrote into the configuration, which stay in the menu. */
   named: ReadonlySet<string>
+  /**
+   * Those it spells out as the agent's menu, in its order and with names of their own: Claude
+   * Code's `modelPicker`, or the catalog of Codex's `model_catalog_json`.
+   */
+  menu: readonly string[]
 }
 
 const CLAUDE_MODEL_VARIABLES = [
@@ -82,6 +88,7 @@ export function configuredClaudeGateway(
   const token = value('ANTHROPIC_AUTH_TOKEN')
   const apiKey = value('ANTHROPIC_API_KEY')
   const inFile = effectiveClaudeEnv({}, settings, 'ANTHROPIC_BASE_URL', platform) !== null
+  const menu = pickerModels(settings)
   return {
     baseUrl,
     protocol: 'anthropic',
@@ -92,8 +99,9 @@ export function configuredClaudeGateway(
     named: new Set([
       ...CLAUDE_MODEL_VARIABLES.flatMap((name) => value(name) ?? []),
       ...(text(settings.model) ? [text(settings.model)!] : []),
-      ...pickerModels(settings),
+      ...menu,
     ]),
+    menu,
   }
 }
 
@@ -152,6 +160,7 @@ export function configuredCodexGateway(
     headers: codexHeaders(entry, env, platform),
     file,
     named: new Set([text(profile.model) ?? text(config.model)].filter((id) => id !== null)),
+    menu: [],
   }
 }
 
@@ -169,6 +178,36 @@ export function codexSignInKey(authJson: string): string | null {
   }
 }
 
+/** The models a Codex catalog shows, in its order. */
+export function catalogModels(catalogJson: string): string[] {
+  try {
+    const catalog: unknown = JSON.parse(catalogJson)
+    if (!isObject(catalog) || !Array.isArray(catalog.models)) return []
+    return catalog.models.flatMap((model: unknown) =>
+      isObject(model) && model.visibility === 'list' ? (text(model.slug) ?? []) : [],
+    )
+  } catch {
+    return []
+  }
+}
+
+const catalogs = new Map<string, { version: string; models: string[] }>()
+
+/** Reads the catalog at `file`, which can take megabytes, once for each time it is written. */
+async function readCatalog(file: string): Promise<string[]> {
+  try {
+    const { mtimeMs, size } = await stat(file)
+    const version = `${mtimeMs}:${size}`
+    const kept = catalogs.get(file)
+    if (kept?.version === version) return kept.models
+    const models = catalogModels(await readFile(file, 'utf8'))
+    catalogs.set(file, { version, models })
+    return models
+  } catch {
+    return []
+  }
+}
+
 /** The gateway Codex uses with the configuration folder `home`. */
 export async function readCodexGateway(
   home: string,
@@ -178,13 +217,12 @@ export async function readCodexGateway(
   const p = platform === 'win32' ? path.win32 : path.posix
   const file = p.join(home, 'config.toml')
   const auth = await readFile(p.join(home, 'auth.json'), 'utf8').catch(() => '')
-  return configuredCodexGateway(
-    await readCodexConfig(file),
-    env,
-    platform,
-    file,
-    codexSignInKey(auth),
-  )
+  const config = await readCodexConfig(file)
+  const gateway = configuredCodexGateway(config, env, platform, file, codexSignInKey(auth))
+  const catalog = text(config.model_catalog_json)
+  if (!gateway || !catalog || isKettuCatalog(catalog)) return gateway
+  const menu = await readCatalog(p.resolve(home, catalog))
+  return { ...gateway, menu, named: new Set([...gateway.named, ...menu]) }
 }
 
 /** Whether a Claude Code session with `settings` goes to the gateway at `address`. */

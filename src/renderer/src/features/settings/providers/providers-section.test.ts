@@ -466,6 +466,11 @@ vi.mock('../agent-protocol-bridge-status', () => ({
   ProtocolBridgeRowStatus: () => null,
 }))
 
+vi.mock('../agent-gateway-row', () => ({
+  AgentGatewayRow: () => null,
+  GatewayFootnote: () => null,
+}))
+
 vi.mock('../agent-provider-row', () => ({
   AgentProviderRow: () => null,
 }))

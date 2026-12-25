@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import {
+  catalogModels,
   claudeGoesTo,
   codexSignInKey,
   configuredClaudeGateway,
@@ -30,7 +31,18 @@ describe('configuredClaudeGateway', () => {
       headers: { 'X-Team': 'a' },
       file: FILE,
       named: new Set(['glm-5.2', 'opus']),
+      menu: [],
     })
+  })
+
+  it('takes the models of the menu the settings spell out, in their order', () => {
+    const options = [{ model: 'auto/kimi-k3[1m]', label: 'Kimi K3' }, { model: 'glm-5.2' }, {}]
+    const gateway = claude({
+      env: { ANTHROPIC_BASE_URL: 'http://127.0.0.1:8080', ANTHROPIC_AUTH_TOKEN: 'secret' },
+      modelPicker: { options },
+    })
+    expect(gateway?.menu).toEqual(['auto/kimi-k3[1m]', 'glm-5.2'])
+    expect([...gateway!.named]).toEqual(['auto/kimi-k3[1m]', 'glm-5.2'])
   })
 
   it('takes an API key, and names no file for an address of the environment', () => {
@@ -100,6 +112,15 @@ describe('configuredCodexGateway', () => {
     expect(codex({ ...token, base_url: 'https://api.openai.com/v1' })).toBeNull()
     expect(codex({ ...token, base_url }, { id: 'kettu_x' })).toBeNull()
     expect(configuredCodexGateway({}, {}, 'linux', '', null)).toBeNull()
+  })
+
+  it('takes the models a catalog shows', () => {
+    const models = [
+      { slug: 'kimi-k3', visibility: 'list' },
+      { slug: 'inner', visibility: 'hide' },
+    ]
+    expect(catalogModels(JSON.stringify({ models }))).toEqual(['kimi-k3'])
+    expect(catalogModels('{')).toEqual([])
   })
 
   it('takes no ChatGPT sign-in for a key', () => {
