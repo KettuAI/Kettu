@@ -524,7 +524,7 @@ export class ExternalBrowserManager {
   /** Measures round-trip ping latency to a connected browser extension profile. */
   async pingExtensionInstance(instanceId: string): Promise<ExternalExtensionPingResult> {
     const conn = this.extensionServer.getConnection(instanceId)
-    if (!conn || conn.instanceId !== instanceId) {
+    if (!conn) {
       return { ok: false, error: 'Extension profile is not connected' }
     }
     try {
@@ -1128,7 +1128,7 @@ export class ExternalBrowserManager {
       throw new Error('Isolated Bot sessions must use Kettu built-in browser')
     }
     const conn = this.extensionServer.getConnection(instanceId)
-    if (!conn || !conn.alive || conn.instanceId !== instanceId) {
+    if (!conn || !conn.alive) {
       throw new Error('Selected browser extension profile is not connected')
     }
     const session = this.ensureSession(sessionId)
@@ -2729,10 +2729,7 @@ export class ExternalBrowserManager {
     preferredInstanceId: string | null,
   ): Promise<ExtensionConnection | null> {
     const immediate = this.extensionServer.getConnection(preferredInstanceId)
-    if (
-      immediate?.alive &&
-      (!preferredInstanceId || immediate.instanceId === preferredInstanceId)
-    ) {
+    if (immediate?.alive) {
       return Promise.resolve(immediate)
     }
     const waitMs = this.deps.extensionReconnectWaitMs ?? EXTENSION_RECONNECT_WAIT_MS
@@ -4736,7 +4733,7 @@ export class ExternalBrowserManager {
 
   private resolvedExtensionInstanceId(session: ExternalSession): string | null {
     if (session.extensionInstanceId) return session.extensionInstanceId
-    return this.extensionServer.getConnection(null)?.instanceId ?? null
+    return this.extensionServer.getDefaultConnection()?.instanceId ?? null
   }
 
   private sessionReferencesTab(session: ExternalSession, targetId: string): boolean {
@@ -5880,7 +5877,7 @@ export class ExternalBrowserManager {
           }
         }
       }
-      const preferred = this.extensionServer.getConnection(null)
+      const preferred = this.extensionServer.getDefaultConnection()
       if (preferred && preferred.alive) {
         return { kind: 'extension', conn: preferred }
       }

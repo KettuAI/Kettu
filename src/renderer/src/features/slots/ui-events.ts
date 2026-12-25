@@ -9,7 +9,7 @@ import type { PluginViewTone } from '@shared/plugin-views'
 import { dismissToast, showToast, type ToastTone } from '@renderer/components/ui/toast'
 import { openBotChat } from '@renderer/features/bots/open-bot-chat'
 import { surfaceTitle } from '@renderer/features/plugin-views/plugin-text'
-import { learnArtifactHost } from '@renderer/lib/host'
+import { learnArtifactHost, sessionKeyForHost } from '@renderer/lib/host'
 import { i18n } from '@renderer/lib/i18n'
 import { hydrateSessionSummaryResult } from '@renderer/stores/archived-sessions'
 import { receivePluginBadges } from '@renderer/stores/plugin-badges'
@@ -37,8 +37,9 @@ function notice(key: string, ...content: Parameters<typeof showToast>): void {
 }
 
 async function showSession(sessionId: string, hostId: string | null): Promise<void> {
-  const known = useSessionsStore.getState().byId[sessionId]
-  const read = known ? null : await hydrateSessionSummaryResult(sessionId, hostId)
+  const scopedId = sessionKeyForHost(sessionId, hostId) ?? sessionId
+  const known = useSessionsStore.getState().byId[scopedId]
+  const read = known ? null : await hydrateSessionSummaryResult(scopedId, hostId)
   const summary = known ?? (read?.status === 'found' ? read.summary : null)
   if (!summary) return
   if (summary.origin === 'bot_main' && !summary.archivedAt && summary.bot) {

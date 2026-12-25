@@ -612,6 +612,16 @@ describe('session mentions across hosts and equal titles', () => {
       'sess_2',
     ])
   })
+
+  it('strips kettu-host session scope when serializing mentioned sessions for wire prompts (#11158)', () => {
+    const hostA = 'a'.repeat(32)
+    const ref = asRef('s1', `kettu-host:${hostA}:raw-uuid-1`, hostA, hostA, 'Remote Bug')
+    const sent = serializeSessionMentionsPrompt('Check [[session:s1]]', [ref])
+    expect(sent).not.toContain(`kettu-host:${hostA}:`)
+    expect(sent).toContain('(kettu://session/raw-uuid-1)')
+    expect(sent).toContain('`sessionId`: `raw-uuid-1`')
+    expect(sent).toContain(`\`host\`: \`${hostA}\``)
+  })
 })
 
 describe('filterMentionableSessions (regular chats)', () => {

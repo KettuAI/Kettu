@@ -11,6 +11,9 @@ export type BotGrantLevel = (typeof BOT_GRANT_LEVELS)[number]
 export const BOT_SSH_GRANT_LEVELS = ['read', 'exec'] as const
 export type BotSshGrantLevel = (typeof BOT_SSH_GRANT_LEVELS)[number]
 
+/** SSH grant levels accepted by tool inputs; granted SSH servers always provide full command access. */
+export const BOT_SSH_INPUT_GRANT_LEVELS = ['exec'] as const
+
 export type BotInputGrantKind = 'project' | 'folder' | 'computer' | 'ssh'
 
 type GrantFieldName = 'kind' | 'hostId' | 'hostName' | 'path' | 'name' | 'serverId' | 'level'
@@ -75,10 +78,11 @@ export const BOT_GRANT_VARIANT_SPECS: readonly BotGrantVariantSpec[] = [
   },
   {
     kind: 'ssh',
-    description: 'Access to one Kettu-managed SSH server.',
+    description:
+      'Full access to one Kettu-managed SSH server (runs commands; read-only SSH grants are not supported).',
     required: ['kind', 'serverId', 'level'],
     optional: ['name'],
-    levels: BOT_SSH_GRANT_LEVELS,
+    levels: BOT_SSH_INPUT_GRANT_LEVELS,
   },
 ] as const
 
@@ -131,7 +135,7 @@ function fieldSchemaFor(spec: BotGrantVariantSpec, field: GrantFieldName): Recor
         enum: [...spec.levels],
         description:
           spec.kind === 'ssh'
-            ? 'read or exec.'
+            ? 'exec (full access on the granted SSH server; read-only SSH grants are not supported).'
             : 'read, write (read-write files), commands (read-write + commands) or full (full access).',
       }
   }
@@ -166,6 +170,13 @@ export function isBotGrantLevel(value: unknown): value is BotGrantLevel {
 
 export function isBotSshGrantLevel(value: unknown): value is BotSshGrantLevel {
   return (BOT_SSH_GRANT_LEVELS as readonly unknown[]).includes(value)
+}
+
+/** Whether a raw tool grant input attempts to request an unsupported read-only SSH grant. */
+export function isSshReadGrantInput(value: unknown): boolean {
+  if (typeof value !== 'object' || value === null || Array.isArray(value)) return false
+  const raw = value as Record<string, unknown>
+  return raw.kind === 'ssh' && raw.level === 'read'
 }
 
 /** Valid concrete MCP server or tool identifier: non-empty, no whitespace, wildcards, or control characters. */
@@ -283,5 +294,12 @@ export function parseBotGrantInput(
       return { ok: false }
     }
   }
-  return isBotGrant(cleaned) ? { ok: true, grant: cleaned } : { ok: false }
+  if (!isBotGrant(cleaned)) return { ok: false }
+  if (
+    cleaned.kind === 'ssh' &&
+    !(VARIANT_SPEC_BY_KIND.ssh.levels as readonly string[]).includes(cleaned.level)
+  ) {
+    return { ok: false }
+  }
+  return { ok: true, grant: cleaned }
 }

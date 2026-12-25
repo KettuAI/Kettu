@@ -14,6 +14,7 @@ import type { FileContent } from '@shared/files'
 import type { FileDiff, ProjectWorktreeSettings } from '@shared/git'
 import type { RoutineView } from '@shared/routines'
 import { resolveRoutineBot } from '@shared/routine-bot'
+import { rawSessionId, sessionKey } from '@shared/session-keys'
 import { ATTACHMENT_LIMIT } from '@shared/attachments'
 import type {
   AgentId,
@@ -10433,7 +10434,7 @@ describe('renderer store async synchronization races', { timeout: 20_000 }, () =
       })
       const archived: Record<string, SessionSummary> = {
         'arch-local': makeHydratedSummary('arch-local'),
-        'arch-remote': makeHydratedSummary('arch-remote', {
+        'arch-remote': makeHydratedSummary(sessionKey('host-lazy', 'arch-remote'), {
           projectPath: 'kettu-host:host-lazy:/proj',
         }),
       }
@@ -10444,7 +10445,7 @@ describe('renderer store async synchronization races', { timeout: 20_000 }, () =
       hostAtMock.mockImplementation(
         (hostId: string | null, method: string, params?: { sessionId: string }) => {
           if (method !== 'sessions.summary') return Promise.resolve(undefined)
-          const id = params!.sessionId
+          const id = rawSessionId(params!.sessionId)
           return Promise.resolve({ summary: homes[id] === hostId ? archived[id] : null })
         },
       )
@@ -19609,179 +19610,59 @@ describe('renderer store async synchronization races', { timeout: 20_000 }, () =
     })
   })
 
-  describe('worktree settings dialog save close guard (#7168)', () => {
-    it('keeps newly opened project B settings open while updating project A cache when A finishes saving late', async () => {
-      const [{ useProjectsStore }, worktreeChoice, worktreeSettings] = await Promise.all([
+  describe('project settings apply one after another (#11785)', () => {
+    it('starts each folder change from what the one before it left', async () => {
+      const [{ useProjectsStore }, { changeProjectFolders }] = await Promise.all([
         import('./projects'),
-        import('./worktree-choice'),
-        import('@renderer/features/worktrees/worktree-settings-model'),
+        import('@renderer/features/project-settings/project-changes'),
       ])
-
-      const projectA = {
-        path: '/repo/project-a',
-        name: 'Project A',
-        folders: ['/repo/project-a/sub'],
-      }
-      const projectB = { path: '/repo/project-b', name: 'Project B' }
-      useProjectsStore.setState({
-        projects: [
-          { path: projectA.path, name: projectA.name, folders: projectA.folders } as Project,
-          { path: projectB.path, name: projectB.name } as Project,
-        ],
-      })
-      worktreeChoice.useWorktreeChoice.setState({
-        remembered: {},
-        manual: { [projectA.path]: 'worktree', [projectB.path]: 'worktree' },
-        base: {},
-        slug: null,
-        template: {},
-        templateError: {},
-        settings: {},
-        repositories: {},
-        defaultRepositories: {},
-      })
-      worktreeSettings.useWorktreeSettings.setState({ shown: null })
-
-      const saveADeferred = deferred<ProjectWorktreeSettings>()
-      const saveBDeferred = deferred<ProjectWorktreeSettings>()
-      hostMock.mockImplementation((method: string, params?: { path?: string }) => {
-        if (method === 'projects.updateWorktreeSettings') {
-          if (params?.path === projectA.path) return saveADeferred.promise
-          if (params?.path === projectB.path) return saveBDeferred.promise
-        }
-        return Promise.resolve(undefined)
+      const path = '/repo/settings'
+      const project = { path, name: 'Settings', folders: [path, '/repo/a'] } as Project
+      useProjectsStore.setState({ projects: [project] })
+      const sent: (string[] | undefined)[] = []
+      const first = deferred<void>()
+      hostMock.mockImplementation(async (method: string, params?: { folders?: string[] }) => {
+        if (method !== 'projects.update') return undefined
+        sent.push(params?.folders)
+        if (sent.length === 1) await first.promise
+        return { ...project, folders: params?.folders }
       })
 
-      // 1. Open Project A settings and start saving.
-      const dialogA = worktreeSettings.openWorktreeSettings(projectA)
-      const settingsA = {
-        branchTemplate: 'first/{slug}',
-        copy: ['.env'],
-        setup: 'pnpm install',
-        waitForSetup: true,
-        defaultWorkspace: 'worktree' as const,
-      }
-      const saveAPromise = worktreeSettings.saveWorktreeSettings(
-        dialogA.id,
-        projectA.path,
-        settingsA,
+      const adding = changeProjectFolders(path, (folders) => [...folders, '/repo/b'])
+      const dropping = changeProjectFolders(path, (folders) =>
+        folders.filter((folder) => folder !== '/repo/a'),
       )
-
-      // 2. Cancel Project A before its save finishes, then open Project B.
-      expect(worktreeSettings.closeWorktreeSettings(dialogA.id)).toBe(true)
-      expect(worktreeSettings.useWorktreeSettings.getState().shown).toBeNull()
-
-      const dialogB = worktreeSettings.openWorktreeSettings(projectB)
-      expect(dialogB.id).not.toBe(dialogA.id)
-      expect(worktreeSettings.useWorktreeSettings.getState().shown).toEqual(dialogB)
-
-      // 3. Project A's slow save succeeds: A's caches update, but Project B's dialog stays open.
-      saveADeferred.resolve(settingsA)
-      await expect(saveAPromise).resolves.toEqual({ closed: false })
-
-      expect(worktreeSettings.useWorktreeSettings.getState().shown).toEqual(dialogB)
-      const choiceState = worktreeChoice.useWorktreeChoice.getState()
-      expect(choiceState.settings[projectA.path]).toEqual(settingsA)
-      expect(choiceState.template[projectA.path]).toBe('first/{slug}')
-      expect(choiceState.template['/repo/project-a/sub']).toBe('first/{slug}')
-      expect(choiceState.manual[projectA.path]).toBeUndefined()
-      expect(choiceState.manual[projectB.path]).toBe('worktree')
-
-      // 4. Stale close with dialogA.id is ignored; saving dialogB while active closes normally.
-      expect(worktreeSettings.closeWorktreeSettings(dialogA.id)).toBe(false)
-      expect(worktreeSettings.useWorktreeSettings.getState().shown).toEqual(dialogB)
-
-      const settingsB = {
-        branchTemplate: 'second/{slug}',
-        copy: [],
-        setup: null,
-        waitForSetup: true,
-      }
-      const saveBPromise = worktreeSettings.saveWorktreeSettings(
-        dialogB.id,
-        projectB.path,
-        settingsB,
-      )
-      saveBDeferred.resolve(settingsB)
-      await expect(saveBPromise).resolves.toEqual({ closed: true })
-      expect(worktreeSettings.useWorktreeSettings.getState().shown).toBeNull()
-      expect(worktreeChoice.useWorktreeChoice.getState().settings[projectB.path]).toEqual(settingsB)
-      expect(worktreeChoice.useWorktreeChoice.getState().template[projectB.path]).toBe(
-        'second/{slug}',
-      )
-      expect(worktreeChoice.useWorktreeChoice.getState().manual[projectB.path]).toBeUndefined()
+      await flushMicrotasks()
+      expect(sent).toHaveLength(1)
+      first.resolve()
+      await Promise.all([adding, dropping])
+      expect(sent).toEqual([
+        [path, '/repo/a', '/repo/b'],
+        [path, '/repo/b'],
+      ])
     })
 
-    it('does not close a reopened dialog for the same project or affect project B when a late save fails', async () => {
-      const [worktreeChoice, worktreeSettings] = await Promise.all([
-        import('./worktree-choice'),
-        import('@renderer/features/worktrees/worktree-settings-model'),
+    it('goes on after a change the host refused', async () => {
+      const [{ useProjectsStore }, { changeIgnoredRepositories, renameProject }] =
+        await Promise.all([
+          import('./projects'),
+          import('@renderer/features/project-settings/project-changes'),
+        ])
+      const path = '/repo/refused'
+      const project = { path, name: 'Refused' } as Project
+      useProjectsStore.setState({ projects: [project] })
+      hostMock.mockImplementation(async (method: string, params?: Record<string, unknown>) => {
+        if (method !== 'projects.update') return undefined
+        if ('name' in params!) throw new Error('refused')
+        return { ...project, ...params }
+      })
+      const renaming = renameProject(path, 'New')
+      const ignoring = changeIgnoredRepositories(path, () => ['old'])
+      await expect(renaming).rejects.toThrow('refused')
+      await ignoring
+      expect(useProjectsStore.getState().projects).toEqual([
+        expect.objectContaining({ name: 'Refused', ignoreRepositories: ['old'] }),
       ])
-
-      const projectA = { path: '/repo/same-project', name: 'Same Project' }
-      const projectB = { path: '/repo/other-project', name: 'Other Project' }
-      worktreeChoice.useWorktreeChoice.setState({
-        remembered: {},
-        manual: {},
-        base: {},
-        slug: null,
-        template: {},
-        templateError: {},
-        settings: {},
-        repositories: {},
-        defaultRepositories: {},
-      })
-      worktreeSettings.useWorktreeSettings.setState({ shown: null })
-
-      const firstSave = deferred<ProjectWorktreeSettings>()
-      const failingSave = deferred<ProjectWorktreeSettings>()
-      let calls = 0
-      hostMock.mockImplementation((method: string) => {
-        if (method === 'projects.updateWorktreeSettings') {
-          calls += 1
-          return calls === 1 ? firstSave.promise : failingSave.promise
-        }
-        return Promise.resolve(undefined)
-      })
-
-      // Reopening the same project gets a fresh id so the earlier save cannot close it.
-      const firstOpen = worktreeSettings.openWorktreeSettings(projectA)
-      const firstSettings = {
-        branchTemplate: 'reopen/{slug}',
-        copy: [],
-        setup: null,
-        waitForSetup: false,
-      }
-      const firstPromise = worktreeSettings.saveWorktreeSettings(
-        firstOpen.id,
-        projectA.path,
-        firstSettings,
-      )
-      expect(worktreeSettings.closeWorktreeSettings(firstOpen.id)).toBe(true)
-      const reopened = worktreeSettings.openWorktreeSettings(projectA)
-      expect(reopened.id).not.toBe(firstOpen.id)
-
-      firstSave.resolve(firstSettings)
-      await expect(firstPromise).resolves.toEqual({ closed: false })
-      expect(worktreeSettings.useWorktreeSettings.getState().shown).toEqual(reopened)
-      expect(worktreeChoice.useWorktreeChoice.getState().settings[projectA.path]).toEqual(
-        firstSettings,
-      )
-
-      // A failing save from a cancelled dialog leaves the newly opened Project B dialog intact.
-      const failingPromise = worktreeSettings.saveWorktreeSettings(reopened.id, projectA.path, {
-        ...firstSettings,
-        branchTemplate: 'bad/{slug}',
-      })
-      expect(worktreeSettings.closeWorktreeSettings(reopened.id)).toBe(true)
-      const openB = worktreeSettings.openWorktreeSettings(projectB)
-
-      failingSave.reject(new Error('save failed'))
-      await expect(failingPromise).rejects.toThrow('save failed')
-      expect(worktreeSettings.useWorktreeSettings.getState().shown).toEqual(openB)
-      expect(worktreeChoice.useWorktreeChoice.getState().settings[projectA.path]).toEqual(
-        firstSettings,
-      )
     })
   })
 
@@ -19968,22 +19849,6 @@ describe('renderer store async synchronization races', { timeout: 20_000 }, () =
       }
       delete expected.botsOnCurrentBranch
       expect(saved).toEqual([{ path: projectPath, settings: expected }])
-    })
-
-    it('sends only the settings and project fields that were changed in their dialogs', async () => {
-      const [{ changedWorktreeSettings }, { buildProjectUpdatePatch }] = await Promise.all([
-        import('@renderer/features/worktrees/worktree-settings-model'),
-        import('@renderer/features/sidebar/edit-project-model'),
-      ])
-      expect(changedWorktreeSettings(stored, { ...stored, copy: [], setup: 'make' })).toEqual({
-        copy: [],
-        setup: 'make',
-      })
-      expect(changedWorktreeSettings(stored, { ...stored })).toEqual({})
-      const opened = { path: projectPath, name: 'Prefix' } as Project
-      const draft = { name: 'Prefix', folders: [projectPath], icon: null, ignoreRepositories: [] }
-      expect(buildProjectUpdatePatch(opened, draft)).toEqual({})
-      expect(buildProjectUpdatePatch(opened, { ...draft, name: ' New ' })).toEqual({ name: 'New' })
     })
   })
 
@@ -33312,7 +33177,7 @@ describe('renderer store async synchronization races', { timeout: 20_000 }, () =
         // Open a session on homeOnlineId (outside Company).
         const homeProjectPath = onHost(homeOnlineId, '/srv/home-app')
         const remoteSession: SessionSummary = {
-          id: 'sess-home',
+          id: sessionKey(homeOnlineId, 'sess-home'),
           agentId: 'claude-code',
           projectPath: homeProjectPath,
           scratch: false,

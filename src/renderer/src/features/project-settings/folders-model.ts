@@ -2,7 +2,7 @@ import type { Project, ProjectRepository, SuggestedFolder } from '@shared/agent-
 import { sameProjectPath } from '@shared/project-ownership'
 import { hostOfPath, hostPath, onHost } from '@renderer/lib/host-paths'
 import { isPathWithinRepo, sameRepoPath } from '@renderer/stores/project-repos'
-import { projectFolders, projectOwnsPath, type ProjectUpdatePatch } from '@renderer/stores/projects'
+import { projectOwnsPath } from '@renderer/stores/projects'
 
 export type FolderValidationError =
   { kind: 'empty' } | { kind: 'notAbsolute' } | { kind: 'duplicate' }
@@ -71,7 +71,7 @@ export function ignoreRepositoryPath(
   return [...ignored, normalized]
 }
 
-/** Removes `relativePath` from `ignored` so the repository is rediscovered on save. */
+/** Removes `relativePath` from `ignored` so the repository is found again. */
 export function restoreRepositoryPath(
   ignored: readonly string[],
   relativePath: string,
@@ -89,8 +89,8 @@ export interface DiscoveredRepoItem {
 }
 
 /**
- * Discovered child repositories that are not currently queued for exclusion in `ignored`.
- * Keeps the dialog responsive immediately when the user clicks Ignore or Restore before saving.
+ * Discovered child repositories that are not in `ignored`, which may be ahead of the project while a
+ * change is being saved.
  */
 export function visibleDiscoveredRepositories(
   project: Pick<Project, 'path' | 'repositories'>,
@@ -126,7 +126,7 @@ export function availableSuggestedFolders(
 }
 
 /**
- * Validates a candidate source folder being added to `project` in the Edit project dialog.
+ * Validates a candidate source folder being added to `project`.
  * Returns the window-qualified folder path when valid, or a typed validation error.
  */
 export function validateAdditionalFolder(
@@ -171,30 +171,4 @@ export function removeSecondaryFolder(
 ): string[] {
   if (folders.length <= 1 || target === primaryPath) return [...folders]
   return folders.filter((folder) => folder !== target)
-}
-
-/**
- * Builds the `projects.update` patch from the Edit project dialog draft state: only what differs
- * from the project it was opened with, so what another window saved meanwhile stays.
- */
-export function buildProjectUpdatePatch(
-  opened: Project,
-  draft: {
-    name: string
-    folders: readonly string[]
-    icon: Project['icon'] | null
-    ignoreRepositories: readonly string[]
-  },
-): ProjectUpdatePatch {
-  const name = draft.name.trim()
-  const icon = draft.icon ?? null
-  const differs = (now: unknown, before: unknown) => JSON.stringify(now) !== JSON.stringify(before)
-  return {
-    ...(name !== opened.name ? { name: name === '' ? null : name } : {}),
-    ...(differs(draft.folders, projectFolders(opened)) ? { folders: [...draft.folders] } : {}),
-    ...(differs(icon, opened.icon ?? null) ? { icon } : {}),
-    ...(differs(draft.ignoreRepositories, opened.ignoreRepositories ?? [])
-      ? { ignoreRepositories: [...draft.ignoreRepositories] }
-      : {}),
-  }
 }

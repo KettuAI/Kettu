@@ -84,8 +84,3 @@ export function subscribeRigClock(listener: RigTickListener): () => void {
 export function isRigMotionPaused(): boolean {
   return isPausedGlobally()
 }
-
-/** Current shared simulation timestamp in seconds (matches `nowSec` passed to listeners). */
-export function getRigClockSec(): number {
-  return simSec
-}

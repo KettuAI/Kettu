@@ -63,6 +63,8 @@ export interface DirectListenerOptions {
   /** The folder of the web client's built files, for browsers; null in a build without one. */
   webRoot?: string | null
   firstBytesTimeoutMs?: number
+  /** How often all-interface checks and recoverable bind retries run; defaults to `CHECK_ADDRESSES_MS`. */
+  checkAddressesMs?: number
   /** How often picked interfaces and addresses are looked for; defaults to `CHECK_PICKED_MS`. */
   checkPickedMs?: number
   /** Backoff delays (ms) for retrying transient `EADDRINUSE` binds; defaults to `PORT_IN_USE_RETRY_DELAYS_MS`. */
@@ -124,14 +126,10 @@ export class DirectListener {
   /** Reads the interfaces again and tells devices when the addresses changed; retries failed binds. */
   checkAddresses(): void {
     if (this.stopped) return
-    if (
-      this.listen === null &&
-      this.listeners.size === 0 &&
-      this.lastSettings?.enabled === true &&
-      this.failure !== null &&
-      this.failure.reason !== 'not_permitted'
-    ) {
-      void this.apply(this.lastSettings)
+    if (this.listen === null && this.listeners.size === 0) {
+      if (this.canRecover()) {
+        this.changes = this.changes.then(() => this.bind(this.retryGeneration))
+      }
       return
     }
     if (this.listen !== null && this.port !== null) {
@@ -269,13 +267,35 @@ export class DirectListener {
     else if (!this.retryTimer) this.schedulePortRetry(generation)
   }
 
+  private canRecover(): boolean {
+    return (
+      !this.stopped &&
+      this.port !== null &&
+      this.lastSettings?.enabled === true &&
+      this.failure !== null &&
+      this.failure.reason !== 'not_permitted'
+    )
+  }
+
   /** Reads the interfaces again from time to time, sooner while the owner picked where to listen. */
   private watch(): void {
-    if (this.timer || (this.listen === null && this.listeners.size === 0)) return
+    if (this.stopped) return
+    const shouldWatch = this.listen !== null || this.listeners.size > 0 || this.canRecover()
+    if (!shouldWatch) {
+      if (this.timer) {
+        clearInterval(this.timer)
+        this.timer = null
+      }
+      return
+    }
+    if (this.timer) return
     this.timer = setInterval(
       () => this.checkAddresses(),
-      this.listen === null ? CHECK_ADDRESSES_MS : (this.options.checkPickedMs ?? CHECK_PICKED_MS),
+      this.listen === null
+        ? (this.options.checkAddressesMs ?? CHECK_ADDRESSES_MS)
+        : (this.options.checkPickedMs ?? CHECK_PICKED_MS),
     )
+    this.timer.unref?.()
   }
 
   private open(port: number, host: string | undefined): Promise<Server> {

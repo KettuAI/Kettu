@@ -42,6 +42,7 @@ import {
   orderSidebarRowsActiveFirst,
   type SidebarStatusFilter,
 } from '@shared/sidebar-view'
+import { hostOfSessionKey } from '@shared/session-keys'
 import { hasMultiHostHeadings, pinsUnderHostHeadings } from '@shared/sidebar-pins'
 import type { TaskSummary } from '@shared/workflow'
 import { buildWorkflowStepRows } from '@shared/workflow-step-rows'
@@ -2027,7 +2028,7 @@ export const useSessionsStore = create<SessionsStore>()((set, get) => {
           if (entry.clearHydrated) continue
           for (const id of openIds) {
             const existing = state.byId[id]
-            if (!existing || hostOfPath(existing.projectPath) !== hostId) continue
+            if (!existing || hostOfSession(existing) !== hostId) continue
             if (!sessionArchived(state.byId, id)) continue
             keepOpenIds ??= new Set<string>()
             let cursor: SessionSummary | undefined = existing
@@ -2052,7 +2053,7 @@ export const useSessionsStore = create<SessionsStore>()((set, get) => {
       for (const key in state.byId) {
         if (!Object.hasOwn(state.byId, key)) continue
         const summary = state.byId[key]!
-        const summaryHost = hostOfPath(summary.projectPath)
+        const summaryHost = hostOfSession(summary)
         const keepExisting =
           !replacedHosts.has(summaryHost) ||
           (summaryHost === null && (summary.origin === 'routine' || summary.origin === 'task')) ||
@@ -2162,7 +2163,7 @@ export const useSessionsStore = create<SessionsStore>()((set, get) => {
     error: null,
     setAll(summaries, hostId = null, options) {
       // Cancel pending batched summaries for this host so stale events do not overwrite the refresh.
-      cancelPendingSummariesWhere((summary) => hostOfPath(summary.projectPath) === hostId)
+      cancelPendingSummariesWhere((summary) => hostOfSession(summary) === hostId)
       const prevEntry = pendingSetAll.get(hostId)
       pendingSetAll.set(hostId, {
         summaries,
@@ -2782,8 +2783,10 @@ export interface SessionNode {
 const byLatest = (a: SessionNode, b: SessionNode): number => b.latestAt - a.latestAt
 
 /** The host a session is on, null being this computer. */
-export function hostOfSession(summary: Pick<SessionSummary, 'projectPath'>): string | null {
-  return hostOfPath(summary.projectPath)
+export function hostOfSession(
+  summary: Pick<SessionSummary, 'projectPath'> & { id?: string },
+): string | null {
+  return (summary.id ? hostOfSessionKey(summary.id) : null) ?? hostOfPath(summary.projectPath)
 }
 
 /**

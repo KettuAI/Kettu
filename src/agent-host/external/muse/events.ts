@@ -14,7 +14,7 @@ import {
   type Json,
 } from '../types'
 
-const ENDED: ReadonlySet<string> = new Set([
+export const ENDED: ReadonlySet<string> = new Set([
   'completed',
   'complete',
   'done',
@@ -154,10 +154,20 @@ function isUnasked(payload: Json): boolean {
   return replied !== null && replied === text(metadata.root_message_execution_id)
 }
 
+function dedupeFiles(files: readonly ExternalFile[], seen: Set<string>): ExternalFile[] {
+  return files.filter((file) => {
+    if (file.source === null) return true
+    if (seen.has(file.source)) return false
+    seen.add(file.source)
+    return true
+  })
+}
+
 /** The messages in `events`, the oldest first, and whether the last one is still answered. */
 export function readEvents(events: readonly Json[]): ExternalRead {
   const ordered = [...events].sort((a, b) => seqOf(a) - seqOf(b))
   const messages: ExternalMessage[] = []
+  const seenSources = new Set<string>()
   // Null until the user's last message is in sight: an older one may lie before these events.
   let working: boolean | null = null
   for (const event of ordered) {
@@ -167,6 +177,7 @@ export function readEvents(events: readonly Json[]): ExternalRead {
       .map(time)
       .reduce((first, value) => first ?? value)
     if (name === 'message.user') {
+      seenSources.clear()
       const words = eventText(event).replace(UPLOADED, '')
       const ref = text(payload.request_id) ?? text(payload.client_message_id)
       const own = eventFiles(event)
@@ -177,8 +188,9 @@ export function readEvents(events: readonly Json[]): ExternalRead {
       continue
     }
     if (name === 'delta.presentation') {
+      if (isAside(payload)) continue
       // It comes before or after the words it belongs to, so it is a message of its own.
-      const files = eventFiles(event)
+      const files = dedupeFiles(eventFiles(event), seenSources)
       if (files.length === 0) continue
       const shown = { text: '', files, streaming: false, proactive: isUnasked(payload) }
       messages.push({ id: eventId(event), at, kind: 'agent', ...shown })
@@ -193,9 +205,11 @@ export function readEvents(events: readonly Json[]): ExternalRead {
     }
     const streaming = isStreaming(event, payload)
     const proactive = isUnasked(payload)
-    const own = eventFiles(event)
+    const rawFiles = eventFiles(event)
+    const own = dedupeFiles(rawFiles, seenSources)
     if (!words.trim() && own.length === 0) {
       if (streaming) working = true
+      else if (rawFiles.length > 0 && !proactive) working = false
       continue
     }
     if (!proactive) working = streaming

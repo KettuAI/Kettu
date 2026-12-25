@@ -685,6 +685,11 @@
       "description": "超过 20 行的代码块默认完整展开，不再自动折叠。单个代码块仍可手动收起。",
       "keywords": "代码块 展开 折叠 收起 长代码 显示更多 code block expand collapse fold"
     },
+    "powerSaving": {
+      "name": "节能模式",
+      "description": "停掉所有动效，回复改为一段一段地显示，减少处理器和显卡的占用。只对这台电脑生效。",
+      "keywords": "节能 省电 低功耗 性能 卡顿 电池 处理器 显卡 动画 动效 power saving battery saver low power performance cpu gpu"
+    },
     "reduceMotion": {
       "name": "减弱动态效果",
       "description": "“跟随系统”遵循 macOS 的设置；“始终”会去掉所有动态效果。",

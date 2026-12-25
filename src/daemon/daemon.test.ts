@@ -406,6 +406,65 @@ describeUnix('startDaemon startup failure rollback', () => {
     expect(combinedStderr).not.toContain(fixture.dataPath)
   })
 
+  it('starts directly and reports invalid environment proxy in status and proxy.get without leaking credentials (#11718)', async () => {
+    const fixture = await createDaemonFixture()
+    const logDir = path.join(fixture.dataPath, 'logs')
+    await mkdir(fixture.dataPath, { recursive: true, mode: 0o700 })
+
+    const stderrLines: string[] = []
+    openProcessLog({
+      dir: logDir,
+      name: 'daemon',
+      echo: false,
+      stderrLevel: 'warn',
+      writeStderr: (text) => stderrLines.push(text),
+    })
+
+    let statusReport: Awaited<ReturnType<typeof callControl<'status'>>> | null = null
+    let proxyStatus: Awaited<ReturnType<typeof callControl<'proxy.get'>>> | null = null
+    vi.spyOn(AgentFolders.prototype, 'moveCreatedAgents').mockImplementationOnce(async () => {
+      statusReport = await callControl(fixture.controlSocket, 'status', undefined, 5000)
+      proxyStatus = await callControl(fixture.controlSocket, 'proxy.get', undefined, 5000)
+      throw new Error('seen enough')
+    })
+
+    await expect(
+      startDaemon({
+        dataPath: fixture.dataPath,
+        controlSocket: fixture.controlSocket,
+        logDir,
+        version: '0.1.0-test',
+        bundleDir: fixture.dataPath,
+        env: {
+          XDG_RUNTIME_DIR: fixture.xdgRun,
+          HTTPS_PROXY: 'http://alice:s3cr3t@not a url',
+          NO_PROXY: '.corp.local',
+        },
+        debug: false,
+      }),
+    ).rejects.toThrow('seen enough')
+    await flushLog()
+
+    const combinedStderr = stderrLines.join('')
+    expect(combinedStderr).toContain('HTTPS_PROXY')
+    expect(combinedStderr).not.toContain('alice')
+    expect(combinedStderr).not.toContain('s3cr3t')
+
+    expect(statusReport).not.toBeNull()
+    expect(statusReport!.proxyWarning).toMatch(/direct.*environment proxy is not active/i)
+    expect(statusReport!.proxyWarning).toContain('HTTPS_PROXY')
+    expect(statusReport!.proxyWarning).not.toContain('alice')
+    expect(statusReport!.proxyWarning).not.toContain('s3cr3t')
+
+    expect(proxyStatus).not.toBeNull()
+    expect(proxyStatus!.effectiveUrl).toBeNull()
+    expect(proxyStatus!.effectiveNoProxy).toBe('.corp.local')
+    expect(proxyStatus!.inactiveDirect).toBe(true)
+    expect(proxyStatus!.warning).toContain('HTTPS_PROXY')
+    expect(proxyStatus!.warning).not.toContain('alice')
+    expect(proxyStatus!.warning).not.toContain('s3cr3t')
+  })
+
   it('keeps a saved direct listen list when KETTU_DIRECT_LISTEN is invalid without touching disk', async () => {
     const fixture = await createDaemonFixture()
     const logDir = path.join(fixture.dataPath, 'logs')

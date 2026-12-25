@@ -347,7 +347,7 @@ button.ks-tool-file:hover .ks-tool-file__name {
 .ks-thread .ui-tcc[data-status='running'] .ui-tcc__summary * {
   color: inherit;
 }
-.ks-thread .ui-tcc[data-status='running'] .ui-tcc__main .ui-tcc__glint {
+.ks-thread .ui-tcc[data-status='running'] .ui-tcc__head[data-chevron='after'] .ui-tcc__glint {
   contain: paint;
   mask: linear-gradient(90deg, transparent 40%, black 50%, transparent 60%) center / 250% 100%
     no-repeat;
@@ -355,7 +355,11 @@ button.ks-tool-file:hover .ks-tool-file__name {
   animation-duration: calc(1.4s * var(--motion-scale));
   animation-timing-function: linear;
 }
-.ks-thread .ui-tcc[data-status='running'] .ui-tcc__main .ui-tcc__glint > span {
+.ks-thread
+  .ui-tcc[data-status='running']
+  .ui-tcc__head[data-chevron='after']
+  .ui-tcc__glint
+  > span {
   color: color-mix(in srgb, var(--bg-app) 68%, transparent);
   animation-name: ks-step-glint-back;
   animation-duration: calc(1.4s * var(--motion-scale));
@@ -381,20 +385,82 @@ button.ks-tool-file:hover .ks-tool-file__name {
   opacity: 1;
 }
 
-/* A step on its own leads with its chevron, as the runs around it do: the chevron shows
-   without hover, and keeps its place while the step has nothing to open. Its tile starts under a
-   run's tiles and its time follows its words. */
-.ks-thread .ui-tcc__head[data-chevron='before'] {
+/* A step on its own reads as the folded runs around it do: its chevron, tile, words and time are in
+   their columns and in their look, and its hover well hugs the row. The chevron shows without
+   hover. A row that never opens has a dot of the rail in its place, so no gap is left there. */
+.ks-thread .ui-tcc > .ui-tcc__top > .ui-tcc__head[data-chevron='before'] {
+  min-height: calc(32px * var(--ui-scale));
+  color: var(--thread-quiet);
+  font-size: var(--ui-size);
+  transition:
+    background-color var(--duration-md) ease,
+    color var(--duration-md) ease;
+  &:hover:not([data-bodyless]) {
+    color: var(--ui-tcc-ink);
+  }
   & .ui-tcc__chevron {
-    margin-right: 2px;
     opacity: 1;
   }
-  & :is(.ui-tcc__main, .ui-tcc__summary) {
+  & .ui-tcc__chevron[data-reserved] {
+    visibility: visible;
+    background: radial-gradient(circle closest-side, var(--thread-rail) 92%, transparent) center /
+      6px 6px no-repeat;
+    & path {
+      display: none;
+    }
+  }
+  & .ui-tcc__icon {
+    width: 22px;
+    height: 22px;
+    margin: 0.5px;
+    border-radius: var(--radius);
+  }
+  & .ui-tcc__icon > svg {
+    stroke-width: 1.5;
+  }
+  & .ui-tcc__main {
     flex: 0 1 auto;
+    gap: 0.3em;
   }
   & .ui-tcc__name {
     flex-shrink: 0;
     max-width: 100%;
+    color: inherit;
+    font-weight: var(--font-weight-medium);
+  }
+  & .ui-tcc__summary {
+    flex: 0 1 auto;
+    color: inherit;
+    font-weight: var(--font-weight-medium);
+  }
+  & .ks-tool-target {
+    font: inherit;
+  }
+  & .ui-tcc__status {
+    gap: 0;
+    margin-left: calc(-1 * var(--space-2));
+    font-size: inherit;
+    line-height: inherit;
+  }
+  & .ui-tcc__time:not(:empty) {
+    margin-left: calc(6px * var(--spacing-scale));
+  }
+}
+/* Running, one light crosses the row's words, over a copy of them laid out the same. */
+.ks-thread .ui-tcc[data-status='running'] .ui-tcc__head[data-chevron='before'] .ui-tcc__main {
+  position: relative;
+  contain: paint style;
+  isolation: isolate;
+  color: var(--ui-tcc-muted);
+  & > .ui-tcc__glint > span {
+    display: flex;
+    gap: 0.3em;
+    align-items: baseline;
+  }
+  & :is(.ui-tcc__name, .ui-tcc__summary) {
+    position: static;
+    contain: none;
+    color: inherit;
   }
 }
 .ks-thread
@@ -405,6 +471,25 @@ button.ks-tool-file:hover .ks-tool-file__name {
   color: var(--ui-tcc-faint);
   &:not(:empty)::before {
     content: '· ';
+  }
+}
+/* Folded, the well starts where a run's does; the words stay put as the row opens into its card. */
+.ks-thread .ui-tcc:not([data-open]) > .ui-tcc__top > .ui-tcc__head[data-chevron='before'] {
+  flex: 0 1 auto;
+  width: auto;
+  margin-left: 4px;
+  padding-left: 6px;
+  border-radius: calc(var(--radius) * 4 / 3);
+}
+.ks-thread .ui-tcc:not([data-open]) > .ui-tcc__top[data-chevron='before'][data-has-actions] {
+  &:hover {
+    background: none;
+  }
+  & > .ui-tcc__head {
+    padding-right: 10px;
+  }
+  & > .ui-tcc__head:hover:not([data-bodyless]) {
+    background: var(--ui-tcc-wash);
   }
 }
 

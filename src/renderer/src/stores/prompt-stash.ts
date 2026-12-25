@@ -40,6 +40,7 @@ import {
   type StashedPromptInput,
 } from '@shared/prompt-stash'
 import { randomId } from '@shared/random-id'
+import { ensureSessionStorageMigrated } from '@renderer/lib/session-storage-migration'
 import { readJson, removeKey, writeRaw } from '@renderer/lib/storage'
 
 export {
@@ -90,7 +91,13 @@ function nextStashId(used: ReadonlySet<string>): string {
 }
 
 function loadFromStorage(): StashedPrompt[] {
+  ensureSessionStorageMigrated()
   return parseStashedPrompts(readJson<unknown>(PROMPT_STASH_STORAGE_KEY, null))
+}
+
+/** Reloads in-memory prompt stash after Phase 2 storage migration cleans obsolete bare scopes. */
+export function reloadPromptStashFromStorage(): void {
+  usePromptStashStore.setState({ items: loadFromStorage() })
 }
 
 function persistItems(
