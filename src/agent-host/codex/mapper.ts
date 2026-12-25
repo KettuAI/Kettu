@@ -514,6 +514,8 @@ export class ThreadMapper {
   private firstOutputAt: number | null = null
   /** Whether that request's reasoning reached Kettu, so its tokens came after its first output. */
   private reasoned = false
+  /** Whether the last completed agent message was a final answer rather than commentary. */
+  private answered = false
 
   constructor(
     configContext: CodexConfigWarningContext = {},
@@ -659,6 +661,7 @@ export class ThreadMapper {
 
   /** Flushes any buffered leading-`<thinking>` stream state at turn end or abort. */
   flushMessages(ctx: MapperContext): MapperOutput {
+    this.answered = false
     const out = output()
     if (this.messageThinking.size === 0) return out
     for (const [itemId, state] of this.messageThinking) {
@@ -700,14 +703,21 @@ export class ThreadMapper {
     done: boolean,
     threadId?: string,
   ): void {
+    if (item.type !== 'userMessage') this.answered = false
     switch (item.type) {
       case 'userMessage':
+        // A steered user message delivered after a final answer opens a new round of its own.
+        if (!ctx.replaying && done && this.answered) {
+          this.answered = false
+          out.effects.push({ kind: 'roundResumed', background: false })
+        }
         // In a live turn the host already added the user entry, steered ones too.
         if (ctx.replaying && done) this.userMessage(ctx, out, item)
         break
       case 'agentMessage':
         if (isAsyncQuestion(item)) this.askedQuestion(ctx, out, item)
         else {
+          if (done) this.answered = item.phase === 'final_answer'
           const text = ctx.replaying ? stripSuggestionMarker(item.text).text : item.text
           this.message(ctx, out, item.id, text, done)
         }

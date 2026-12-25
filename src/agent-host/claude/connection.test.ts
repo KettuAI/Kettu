@@ -10301,5 +10301,165 @@ describe('the connection', () => {
         s.connection.close()
       }
     })
+
+    it('emits roundResumed when a background task finishes mid-reply and the next round starts without idle', async () => {
+      const s = await setup({}, {}, {}, { postResultIdleMs: 5_000 })
+      const target = new Target()
+      const { sessionId } = await s.connection.newSession('/repo')
+      s.connection.register(sessionId, target)
+      const system = (query: FakeQuery, fields: Record<string, unknown>) =>
+        ({ type: 'system', session_id: query.sessionId, ...fields }) as SdkMessage
+      try {
+        let query!: FakeQuery
+        s.sdk.script = (q) => {
+          query = q
+          q.running()
+        }
+        const turn = s.connection.prompt(sessionId, [
+          { type: 'text', text: 'Run check and report' },
+        ])
+        await settle()
+
+        // Background shell finishes before the report and result arrive, so holdsIdleBack() is false
+        // when the first result lands and the turn enters resultSettling.
+        query.emit(
+          system(query, {
+            subtype: 'task_started',
+            task_id: 'sh-1',
+            description: 'Check',
+            task_type: 'local_bash',
+            is_backgrounded: true,
+          }),
+          system(query, {
+            subtype: 'background_tasks_changed',
+            tasks: [{ task_id: 'sh-1', task_type: 'local_bash', description: 'Check' }],
+          }),
+          system(query, {
+            subtype: 'task_notification',
+            task_id: 'sh-1',
+            status: 'completed',
+            summary: 'checked',
+            output_file: '',
+          }),
+          system(query, { subtype: 'background_tasks_changed', tasks: [] }),
+          assistant(query, 'msg_report', [{ type: 'text', text: 'Full report for the user.' }]),
+          {
+            type: 'result',
+            subtype: 'success',
+            is_error: false,
+            result: 'Full report for the user.',
+            stop_reason: 'end_turn',
+            terminal_reason: 'completed',
+            total_cost_usd: 0.01,
+            usage: { input_tokens: 10, output_tokens: 20 },
+            modelUsage: {},
+            session_id: query.sessionId,
+          } as SdkMessage,
+        )
+        await settle()
+
+        // Claude Code immediately starts the follow-up round with system/init and no idle in between.
+        query.emit(
+          system(query, { subtype: 'init', claude_code_version: '2.1.358' }),
+          assistant(query, 'msg_followup', [
+            { type: 'thinking', thinking: 'Checking background result' },
+            { type: 'text', text: 'Background check also finished.' },
+          ]),
+        )
+        query.finish({ result: 'Background check also finished.' })
+        await expect(turn).resolves.toMatchObject({ stopReason: 'end_turn' })
+
+        const resumed = target.effects.filter((effect) => effect.kind === 'roundResumed')
+        expect(resumed).toEqual([{ kind: 'roundResumed' }])
+      } finally {
+        s.connection.close()
+      }
+    })
+
+    it('emits roundResumed on a completed pre-steer result, but not on an aborted one', async () => {
+      const s = await setup({}, {}, {}, { steerIdleGraceMs: 5_000, postResultIdleMs: 5_000 })
+      const target = new Target()
+      const { sessionId } = await s.connection.newSession('/repo')
+      s.connection.register(sessionId, target)
+      try {
+        let query!: FakeQuery
+        s.sdk.script = (q) => {
+          query = q
+          if (q.inputs.length === 1) q.running()
+        }
+        const turn1 = s.connection.prompt(sessionId, [{ type: 'text', text: 'Question 1' }])
+        await settle()
+        const promptUuid = query.inputs[0]!.uuid
+
+        expect(
+          await s.connection.steer(sessionId, [{ type: 'text', text: 'Child finished' }], {
+            betweenSteps: true,
+          }),
+        ).toBe('injected')
+        await settle()
+        const steerUuid = query.inputs[1]!.uuid
+
+        // Round 1 finishes its reply cleanly before Claude Code consumes the queued steer.
+        query.emit(assistant(query, 'msg_r1', [{ type: 'text', text: 'Complete answer 1.' }]))
+        query.finish({
+          result: 'Complete answer 1.',
+          user_message_uuid: promptUuid,
+          user_message_uuids: [promptUuid],
+        })
+        await settle()
+        expect(target.effects.filter((effect) => effect.kind === 'roundResumed')).toEqual([
+          { kind: 'roundResumed', background: false },
+        ])
+
+        query.running()
+        query.emit(
+          {
+            type: 'user',
+            message: { role: 'user', content: [{ type: 'text', text: 'Child finished' }] },
+            parent_tool_use_id: null,
+            isReplay: true,
+            uuid: steerUuid,
+            session_id: query.sessionId,
+          } as SdkMessage,
+          assistant(query, 'msg_r2', [{ type: 'text', text: 'Handled child.' }]),
+        )
+        query.finish({
+          result: 'Handled child.',
+          user_message_uuid: steerUuid,
+          user_message_uuids: [steerUuid],
+        })
+        await expect(turn1).resolves.toMatchObject({ stopReason: 'end_turn' })
+
+        // An aborted pre-steer segment must not emit roundResumed.
+        target.effects.length = 0
+        s.sdk.script = (q) => {
+          if (q.inputs.length === 3) q.running()
+        }
+        const turn2 = s.connection.prompt(sessionId, [{ type: 'text', text: 'Question 2' }])
+        await settle()
+        expect(await s.connection.steer(sessionId, [{ type: 'text', text: 'Interrupt' }])).toBe(
+          'injected',
+        )
+        await settle()
+        query.emit({
+          type: 'result',
+          subtype: 'success',
+          is_error: false,
+          stop_reason: null,
+          terminal_reason: 'aborted_streaming',
+          total_cost_usd: 0,
+          usage: {},
+          modelUsage: {},
+          session_id: query.sessionId,
+        } as SdkMessage)
+        await settle()
+        expect(target.effects.filter((effect) => effect.kind === 'roundResumed')).toEqual([])
+        query.emit(assistant(query, 'msg_r3', [{ type: 'text', text: 'Redirected.' }]))
+        query.finish()
+        await expect(turn2).resolves.toMatchObject({ stopReason: 'end_turn' })
+      } finally {
+        s.connection.close()
+      }
+    })
   })
 })

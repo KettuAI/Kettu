@@ -147,6 +147,8 @@ interface Turn {
   own: boolean
   /** How the turn's last request ended, where that names why the turn stopped. */
   finish: string | null
+  /** Whether the last completed step finished with `stop` rather than a tool call. */
+  answered?: boolean
   since: number
 }
 
@@ -2488,9 +2490,16 @@ export class OpenCodeConnection implements AgentConnection {
         const { inboxID } = data<'session.inbox.delivered'>()
         if (typeof inboxID === 'string') session.midTurnInbox.delete(inboxID)
         if (session.reports.delete(inboxID)) {
+          if (session.turn) session.turn.answered = false
           this.deliver(session.id, {
             patches: [],
             effects: [{ kind: 'roundResumed', background: true }],
+          })
+        } else if (session.turn?.answered) {
+          session.turn.answered = false
+          this.deliver(session.id, {
+            patches: [],
+            effects: [{ kind: 'roundResumed', background: false }],
           })
         }
         return
@@ -2512,6 +2521,7 @@ export class OpenCodeConnection implements AgentConnection {
         this.ended(session, 'failed', data<'session.execution.failed'>().error)
         break
       case 'session.step.started': {
+        if (session.turn) session.turn.answered = false
         const model = data<'session.step.started'>().model
         session.stepModel = model ? modelValue(model) : null
         // The context is the running model's, also for a subagent and after a switch.
@@ -2527,7 +2537,10 @@ export class OpenCodeConnection implements AgentConnection {
       case 'session.step.ended': {
         const step = data<'session.step.ended'>()
         this.count(session, step.assistantMessageID, null, step.tokens)
-        if (session.turn && step.finish) session.turn.finish = step.finish
+        if (session.turn && step.finish) {
+          session.turn.finish = step.finish
+          session.turn.answered = step.finish === 'stop'
+        }
         break
       }
       case 'session.step.failed': {

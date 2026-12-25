@@ -60,12 +60,27 @@ import {
   pairHostDiscovered,
   pairHostLink,
 } from './host-cli'
-import { DataFolderError, NO_SYSTEM_ENCRYPTION, prepareDataFolder, privateFolder } from './key'
-import { followLogs, noRecordsText, parseTime, readLogs, type LogFilter } from './logs'
+import {
+  checkDataFolder,
+  checkLogFolder,
+  DataFolderError,
+  NO_SYSTEM_ENCRYPTION,
+  prepareDataFolder,
+  privateFolder,
+} from './key'
+import { noRecordsText, parseTime, readLogs, startLogFollow, type LogFilter } from './logs'
 import { forwardHost, pairDevice, sshTarget } from './pair'
 import { downloadVerifiedPackage, RESUME_CACHE_DIR_NAME } from './package-download'
-import { daemonPart, logsOnlyReport, reportsFolder, submitCliBundle } from './problem-report'
+import {
+  daemonPart,
+  inspectReportSettings,
+  logsOnlyReport,
+  reportsFolder,
+  submitCliBundle,
+  type InspectedReportSettings,
+} from './problem-report'
 import { ReportOutputError, checkReportOutput, isDiskRefusal, saveReport } from './report-output'
+import { escapeControlChars } from './terminal-text'
 import { runRequestCommand, watchRequests } from './requests'
 import { DaemonSignIn } from './sign-in'
 import { ownRelayBypassUrls, proxiedFetch, type OwnRelayBypassInput } from './proxy'
@@ -138,6 +153,19 @@ async function statusOf(socket: string): Promise<DaemonStatus | null> {
     return await callControl(socket, 'status', undefined)
   } catch (error) {
     if (error instanceof NotRunning) return null
+    throw error
+  }
+}
+
+const UNUSABLE_SOCKET_CODES = new Set(['ENOTDIR', 'EACCES', 'EPERM', 'ELOOP', 'ENAMETOOLONG'])
+
+/** Probes a candidate socket during Linux auto-discovery, deferring path errors to checkDataFolder. */
+async function probeStatusOf(socket: string): Promise<DaemonStatus | null> {
+  try {
+    return await statusOf(socket)
+  } catch (error) {
+    const code = (error as NodeJS.ErrnoException).code
+    if (code && UNUSABLE_SOCKET_CODES.has(code)) return null
     throw error
   }
 }
@@ -792,6 +820,7 @@ async function report(
       throw new Failure((error as Error).message, 2)
     }
     let from: string
+    let inspectedSettings: InspectedReportSettings | null = null
     try {
       // A bundle with recent messages or crash dumps takes a while to pack.
       built = await callControl(socket, 'report.build', { request }, 180_000)
@@ -802,12 +831,16 @@ async function report(
       process.stderr.write(
         'kettu: the daemon is not running, so the report holds the logs and settings alone\n',
       )
+      inspectedSettings = await inspectReportSettings(data)
+      if (inspectedSettings.warning) {
+        process.stderr.write(`kettu: warning: ${inspectedSettings.warning}\n`)
+      }
       scratch = await mkdtemp(path.join(os.tmpdir(), 'kettu-report-'))
       from = scratch
       built = await logsOnlyReport(
         request,
-        daemonPart(version, null),
-        await readSettings(data),
+        daemonPart(version, null, inspectedSettings.status),
+        inspectedSettings.settings,
         logs,
         scratch,
       )
@@ -833,7 +866,15 @@ async function report(
         'Look through it before you share it: anyone can download a file attached to a public issue.\n',
     )
 
-    const reportSettings = await readSettings(data)
+    const liveInspected = inspectedSettings ?? (await inspectReportSettings(data))
+    if (
+      inspectedSettings === null &&
+      liveInspected.status?.status === 'unreadable' &&
+      liveInspected.warning
+    ) {
+      process.stderr.write(`kettu: warning: ${liveInspected.warning}\n`)
+    }
+    const reportSettings = liveInspected.settings
     const signIn = daemonSignIn(data, reportSettings.proxy, ownRelayBypassUrls(reportSettings))
     let submit = command.submit
     if (!submit && questions) {
@@ -916,23 +957,31 @@ async function logs(dir: string, command: Extract<Command, { kind: 'logs' }>): P
     since: time(command.since, '--since'),
     until: time(command.until, '--until'),
   }
-  const records = await readLogs(dir, filter)
-  // Each part is waited for: written all at once, long logs would pile up behind a slow reader.
-  for (let at = 0; at < records.length; at += LOG_LINES) {
-    const part = records.slice(at, at + LOG_LINES).join('')
-    await new Promise<void>((resolve) => process.stdout.write(part, () => resolve()))
+  await checkLogFolder(dir)
+  const writeRecords = async (records: readonly string[]): Promise<void> => {
+    // Each part is waited for: written all at once, long logs would pile up behind a slow reader.
+    for (let at = 0; at < records.length; at += LOG_LINES) {
+      const part = records.slice(at, at + LOG_LINES).join('')
+      await new Promise<void>((resolve) => process.stdout.write(part, () => resolve()))
+    }
+    const none = records.length === 0 ? noRecordsText(filter) : null
+    // Not on stdout, which holds records alone.
+    if (none) process.stderr.write(`kettu: ${none}\n`)
   }
-  const none = records.length === 0 ? noRecordsText(filter) : null
-  // Not on stdout, which holds records alone.
-  if (none) process.stderr.write(`kettu: ${none}\n`)
-  if (!command.follow) return 0
+  if (!command.follow) {
+    await writeRecords(await readLogs(dir, filter))
+    return 0
+  }
+  const session = await startLogFollow(dir, filter)
   const stop = new AbortController()
   const abort = (): void => stop.abort()
   process.once('SIGINT', abort)
   try {
-    await followLogs(dir, filter, out, stop.signal)
+    await writeRecords(session.records)
+    await session.follow(out, stop.signal)
   } finally {
     process.off('SIGINT', abort)
+    await session.close()
   }
   return 0
 }
@@ -1081,6 +1130,7 @@ async function run(
         `The data folder's path is too long for a socket; set a shorter ${DATA_ENV}`,
       )
     }
+    await checkDataFolder(data)
     const logDir = logFolderPath({ platform: process.platform, home, env: process.env, cwd })
     const serviceOutputLog = process.platform === 'darwin' ? logPath(data) : null
     const started = guardStart()
@@ -1179,6 +1229,7 @@ async function run(
         `The data folder's path is too long for a socket; set a shorter ${DATA_ENV}`,
       )
     }
+    await checkDataFolder(installData)
     const running = await statusOf(installSocket)
     if (running && !running.service) {
       throw new Failure(
@@ -1236,7 +1287,7 @@ async function run(
     env: process.env,
     cwd,
     uid,
-    probeControl: statusOf,
+    probeControl: probeStatusOf,
     inspectService: () => inspectSystemdService(service),
   })
   const data = target.dataPath
@@ -1244,6 +1295,7 @@ async function run(
   if (!socket) {
     throw new Failure(`The data folder's path is too long for a socket; set a shorter ${DATA_ENV}`)
   }
+  await checkDataFolder(data)
   const logDir = target.logDir
 
   switch (command.kind) {
@@ -1548,7 +1600,9 @@ async function main(argv: string[]): Promise<number> {
     return 0
   }
   if (command.kind === 'usage') {
-    process.stderr.write(`kettu: ${command.message}. Run kettu --help for usage.\n`)
+    process.stderr.write(
+      `kettu: ${escapeControlChars(command.message)}. Run kettu --help for usage.\n`,
+    )
     return 2
   }
   if (command.kind === 'mcp') return mcpBridge(command.args)
@@ -1572,13 +1626,14 @@ async function main(argv: string[]): Promise<number> {
                   env: process.env,
                   cwd,
                   uid,
-                  probeControl: statusOf,
+                  probeControl: probeStatusOf,
                 })
                 if (!daemonTarget.controlSocket) {
                   throw new Failure(
                     `The data folder's path is too long for a socket; set a shorter ${DATA_ENV}`,
                   )
                 }
+                await checkDataFolder(daemonTarget.dataPath)
                 try {
                   return await callControl(daemonTarget.controlSocket, 'agents.cli.set', {
                     enabled,
@@ -1613,7 +1668,8 @@ async function main(argv: string[]): Promise<number> {
       error instanceof ServiceError ||
       error instanceof UpdateError ||
       isDiskRefusal(error)
-    const line = `kettu: ${known ? (error as Error).message : ((error as Error)?.stack ?? String(error))}\n`
+    const rawDetail = known ? (error as Error).message : ((error as Error)?.stack ?? String(error))
+    const line = `kettu: ${escapeControlChars(rawDetail, { keepNewlines: true })}\n`
     if (recordRunOutputError) {
       writeOutputSafely(process.stderr, line, (writeErr) =>
         recordRunOutputError('stderr', writeErr),
