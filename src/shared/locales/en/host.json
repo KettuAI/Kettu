@@ -2093,7 +2093,11 @@
     "liveMergeFailed": "Branch merge conflict",
     "notWritten": "Only a task that ended done on a workflow its agent wrote for it can keep or publish that workflow",
     "noOrigin": "The conversation this task started from is gone",
-    "noCommit": "The branch to work from has no commit"
+    "noCommit": "The branch to work from has no commit",
+    "crossReviewSwitched": "Cross-review switched to {{agent}} to avoid reviewing with the same model",
+    "crossReviewSwitchedModel": "Cross-review switched to {{agent}} ({{model}}) to avoid reviewing with the same model",
+    "crossReviewNoOtherInPool": "No other usable model is available in the Auto candidate pool; reviewing with the same model",
+    "crossReviewNoOtherInAuto": "No other usable model is available in the allowed Auto agents; reviewing with the same model"
   },
   "marketPublish": {
     "writeNoAgent": "No agent is available to write the listing text. Enable an agent or check Settings › General › Model for lightweight tasks.",

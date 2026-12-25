@@ -137,6 +137,8 @@ import {
   evaluateAutoModelPool,
   factsFor,
   historyOf,
+  pickCrossReviewAlternative,
+  pickFirstAutoAgent,
   poolUnavailableReason,
   resolveConcretePick,
   resolveStepPick,
@@ -1732,18 +1734,31 @@ export class TaskEngine implements TaskSessionHooks {
           (defaultStepAgent.mode !== 'auto' || stepModel?.mode === 'auto') &&
           currentUnusable)
       ) {
-        const pool = agents.filter(
-          (a) =>
-            !a.disabled &&
-            !a.missing &&
-            STEP_HARNESSES.has(a.harness) &&
-            this.deps.library.autoPick(a.id, a.apiKey).allowed &&
-            blockedFor(a, { agentId: a.id, model: null, effort: null }, first, now, {
-              ignorePlanLimits,
-            }) === null,
-        )
-        const preferred = pool.find((a) => !a.apiKey) ?? pool[0]
-        if (preferred) effectiveAgentId = preferred.id
+        if (effectivePool !== null) {
+          const selected = this.selectCandidateFromPool(
+            effectivePool,
+            first,
+            agents,
+            now,
+            ignorePlanLimits,
+            null,
+          )
+          if (selected) {
+            effectiveAgentId = selected.agentId
+            firstPoolPick = selected
+          } else {
+            firstPoolBlocked = true
+          }
+        } else {
+          const preferred = pickFirstAutoAgent(
+            first,
+            agents,
+            (a) => this.deps.library.autoPick(a.id, a.apiKey).allowed,
+            now,
+            ignorePlanLimits,
+          )
+          if (preferred) effectiveAgentId = preferred.id
+        }
       }
     }
 
@@ -2075,8 +2090,8 @@ export class TaskEngine implements TaskSessionHooks {
   }
 
   /**
-   * 交叉审查第 3 顺位保护：当该步配置了 `reviewOf` 且默认策略选出的模型与被审步骤同 Agent + 同模型时，
-   * 优先从当前可用池挑出另一不同 Agent 或不同模型；若本机仅存在一种可用模型则例外放行并注明原因。
+   * Switches a review step to another model strictly within Auto's allowed scope when the default
+   * pick matches a reviewed step; falls back to the same model with a localized reason if none fits.
    */
   private applyCrossReviewAvoidance(
     task: TaskRecord,
@@ -2084,59 +2099,29 @@ export class TaskEngine implements TaskSessionHooks {
     base: HeldPick,
     agents: readonly WorkflowAgent[],
   ): HeldPick {
-    if (step.reviewOf.length === 0) return base
-    const reviewedDone = reviewed(task, step)
-    const same = reviewedDone.some(
-      (done) => done.agentId === base.by.agentId && done.model === base.by.model,
-    )
-    if (!same) return base
-    const now = this.now()
-    const ignorePlanLimits = task.ignorePlanLimits === true
-    const inherited = this.inheritedPick(task)
-    const candidates = agents.filter(
-      (agent) => !agent.disabled && !agent.missing && STEP_HARNESSES.has(agent.harness),
-    )
-    // 优先寻找不同的 Agent（默认模型），其次寻找同一 Agent 下的不同模型。
-    for (const candidate of candidates) {
-      if (candidate.id === base.by.agentId) continue
-      const pick = resolveStepPick(
-        { agentId: candidate.id, model: null, effort: null },
-        inherited,
-        candidate,
-      )
-      const collides = reviewedDone.some(
-        (done) => done.agentId === pick.agentId && done.model === pick.model,
-      )
-      if (!collides && blockedFor(candidate, pick, step, now, { ignorePlanLimits }) === null) {
-        return {
-          by: pick,
-          pickedBy: base.pickedBy,
-          reason: `Cross-review switched to ${candidate.name} to avoid reviewing with the same model`,
-        }
-      }
+    const result = pickCrossReviewAlternative({
+      task,
+      step,
+      basePick: base.by,
+      inherited: this.inheritedPick(task),
+      agents,
+      allowed: (agent) => this.deps.library.autoPick(agent.id, agent.apiKey).allowed,
+      now: this.now(),
+      pool: effectiveAutoPool(task),
+    })
+    if (result.kind === 'keep') return base
+    if (result.kind === 'same_model') {
+      const key =
+        result.scope === 'pool'
+          ? 'tasks.crossReviewNoOtherInPool'
+          : 'tasks.crossReviewNoOtherInAuto'
+      return { ...base, reason: t(key) }
     }
-    for (const candidate of candidates) {
-      const models = candidate.models ?? []
-      for (const m of models) {
-        if (m.byDefault) continue
-        const pick: StepPick = { agentId: candidate.id, model: m.value, effort: null }
-        const collides = reviewedDone.some(
-          (done) => done.agentId === pick.agentId && done.model === pick.model,
-        )
-        if (!collides && blockedFor(candidate, pick, step, now, { ignorePlanLimits }) === null) {
-          return {
-            by: pick,
-            pickedBy: base.pickedBy,
-            reason: `Cross-review switched to ${candidate.name} (${m.value}) to avoid reviewing with the same model`,
-          }
-        }
-      }
-    }
-    return {
-      ...base,
-      reason:
-        'Only one usable model is available on this host; allowing cross-review with same model',
-    }
+    const reason =
+      result.kind === 'switched_agent'
+        ? t('tasks.crossReviewSwitched', { agent: result.agentName })
+        : t('tasks.crossReviewSwitchedModel', { agent: result.agentName, model: result.model })
+    return { by: result.pick, pickedBy: base.pickedBy, reason }
   }
 
   /**
@@ -2613,7 +2598,10 @@ export class TaskEngine implements TaskSessionHooks {
       })
       return { blocked: firstBlocked ?? { kind: 'no_agent' } }
     }
-    return { by: chosen.pick, pickedBy, reason: null }
+    const base: HeldPick = { by: chosen.pick, pickedBy, reason: null }
+    return !distinct && step.reviewOf.length > 0
+      ? this.applyCrossReviewAvoidance(task, step, base, agents)
+      : base
   }
 
   /** 判断某步骤当前是否指向远端主机（而非本机）。 */
@@ -8434,17 +8422,16 @@ export class TaskEngine implements TaskSessionHooks {
     })
   }
 
-  /** Whether an automatic plan-limit account handoff to `(agentId, model)` stays inside the step's Auto pool. */
+  /** Whether an automatic plan-limit account handoff to `(agentId, model)` stays inside the step's Auto scope. */
   allowsAutoFallback(sessionId: string, agentId: AgentId, model: string): boolean {
     const found = this.roundOfSession(sessionId)
     if (!found) return true
     const { task, round } = found
     const step = stepOf(task.workflow, round.stepId)
     if (!step) return true
-    const pool = effectiveAutoPool(task)
-    if (pool === null) return true
     if (!this.isAutoModeTask(task) && step.role === undefined) return true
-    if (!isInAutoModelPool(pool, agentId, model)) return false
+    const pool = effectiveAutoPool(task)
+    if (pool !== null && !isInAutoModelPool(pool, agentId, model)) return false
     const agent = this.deps.agents().find((a) => a.id === agentId)
     if (!agent || agent.disabled || agent.missing || !STEP_HARNESSES.has(agent.harness)) {
       return false
