@@ -23121,14 +23121,14 @@ export class SessionManager {
     } = stored.session
     const isSubagent = live.record.origin === 'subagent'
     const staleSubagent = !isSubagent && subagent != null
+    const restoredConfig = this.deps.agents.restoreConfig(live.record.agentId, config, live.record)
     live.thread = {
       session: {
         ...live.thread.session,
         config: withKeptValues(
-          this.mergeDetachedCatalogModels(
-            live.record,
-            this.deps.agents.restoreConfig(live.record.agentId, config, live.record),
-          ),
+          live.record.provider
+            ? restoredConfig
+            : this.mergeDetachedCatalogModels(live.record, restoredConfig),
           live.record,
           this.deps.options?.get(live.record.agentId)?.config ?? [],
         ),
@@ -23162,8 +23162,9 @@ export class SessionManager {
     if (staleSubagent) live.sessionDirty = true
     live.planProgressDirty = true
     live.lastCompletedRequest = lastRequest
+    const providerKeptChanged = live.record.provider ? this.providerEfforts.keep(live) : false
     // Flush settled bot_target_access cards or cleared stale subagent metadata immediately.
-    if (settledBotTarget || staleSubagent) this.checkpoint(live)
+    if (settledBotTarget || staleSubagent || providerKeptChanged) this.checkpoint(live)
     else this.scheduleCheckpoint(live)
   }
 

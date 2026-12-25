@@ -1,6 +1,8 @@
 // Core storage invariants for AgentOptionsStore: preserving cached model catalogs against
 // degraded Antigravity mode-only configs emitted during transient network failures.
 
+import { mkdir, writeFile } from 'node:fs/promises'
+import path from 'node:path'
 import { describe, expect, it } from 'vitest'
 import { encodeProviderModelChoice } from '@shared/agent-providers'
 import type { ConfigOption } from '@shared/thread'
@@ -1398,5 +1400,119 @@ describe('AgentOptionsStore per-(agent, model) rememberedEfforts (#10227)', () =
     expect(store.rememberedEffortOf('claude-code', 'claude-opus-4-6', modelsV2)).toBe('high')
     expect(store.rememberedEffortOf('claude-code', 'claude-opus-4-7', modelsV2)).toBeUndefined()
     expect(store.rememberedEffortOf('claude-code', 'opus', modelsV2)).toBeUndefined()
+  })
+
+  it('migrates legacy alias keys in rememberedEfforts before refreshing the model list', async () => {
+    const modelsV1: ConfigOption = {
+      id: 'model',
+      name: 'Model',
+      category: 'model',
+      type: 'select',
+      value: 'opus',
+      choices: [
+        { value: 'default', name: 'Default', modelId: 'claude-opus-4-6', shownAs: 'opus' },
+        { value: 'opus', name: 'Opus 4.6', modelId: 'claude-opus-4-6' },
+        { value: 'claude-opus-4-6', name: 'Opus 4.6', modelId: 'claude-opus-4-6', shownAs: 'opus' },
+      ],
+    }
+    const modelsV2: ConfigOption = {
+      id: 'model',
+      name: 'Model',
+      category: 'model',
+      type: 'select',
+      value: 'opus',
+      choices: [
+        { value: 'default', name: 'Default', modelId: 'claude-opus-4-7', shownAs: 'opus' },
+        { value: 'opus', name: 'Opus 4.7', modelId: 'claude-opus-4-7' },
+        { value: 'claude-opus-4-7', name: 'Opus 4.7', modelId: 'claude-opus-4-7', shownAs: 'opus' },
+        { value: 'claude-opus-4-6', name: 'Opus 4.6', modelId: 'claude-opus-4-6' },
+      ],
+    }
+
+    // Legacy user upgraded with `{ opus: 'high' }` saved on disk under v1 catalog.
+    const root1 = await tempFolder('kettu-alias-migrate-started-')
+    const file1 = agentOptionsFile(root1, () => {})
+    await mkdir(path.dirname(file1.file), { recursive: true })
+    await writeFile(
+      file1.file,
+      JSON.stringify({
+        version: 1,
+        agents: {
+          'claude-code': {
+            config: [MODE_OPTION, modelsV1, EFFORT_A],
+            levels: { opus: EFFORT_A, 'claude-opus-4-6': EFFORT_A },
+            remembered: { model: 'opus' },
+            rememberedEfforts: { opus: 'high' },
+            observedAt: 100,
+          },
+        },
+      }),
+    )
+    const store1 = new AgentOptionsStore({ file: file1, changed: () => {} })
+    await store1.load()
+
+    // Refreshing via started() (including keepChoices refresh) migrates `opus` -> `claude-opus-4-6` first.
+    store1.started(
+      'claude-code',
+      [MODE_OPTION, modelsV2, EFFORT_A],
+      '/repo',
+      undefined,
+      undefined,
+      {
+        keepChoices: true,
+      },
+    )
+    expect(store1.get('claude-code')?.rememberedEfforts).toEqual({ 'claude-opus-4-6': 'high' })
+    expect(store1.rememberedEffortOf('claude-code', 'claude-opus-4-6', modelsV2)).toBe('high')
+    expect(store1.rememberedEffortOf('claude-code', 'claude-opus-4-7', modelsV2)).toBeUndefined()
+    expect(store1.rememberedEffortOf('claude-code', 'opus', modelsV2)).toBeUndefined()
+
+    // Refreshing via opened() also migrates legacy alias keys, keeps existing concrete values, and leaves ambiguous aliases untouched.
+    const modelsAmbiguous: ConfigOption = {
+      id: 'model',
+      name: 'Model',
+      category: 'model',
+      type: 'select',
+      value: 'opus',
+      choices: [
+        { value: 'opus', name: 'Opus 4.6', modelId: 'claude-opus-4-6' },
+        { value: 'sonnet', name: 'Sonnet 4.6', modelId: 'claude-sonnet-4-6' },
+        { value: 'ambig-a', name: 'Ambig A', modelId: 'shared-id' },
+        { value: 'ambig-b', name: 'Ambig B', modelId: 'shared-id' },
+      ],
+    }
+    const root2 = await tempFolder('kettu-alias-migrate-opened-')
+    const file2 = agentOptionsFile(root2, () => {})
+    await mkdir(path.dirname(file2.file), { recursive: true })
+    await writeFile(
+      file2.file,
+      JSON.stringify({
+        version: 1,
+        agents: {
+          'claude-code': {
+            config: [MODE_OPTION, modelsAmbiguous, EFFORT_A],
+            levels: {},
+            remembered: {},
+            rememberedEfforts: {
+              opus: 'high',
+              sonnet: 'low',
+              'claude-sonnet-4-6': 'medium',
+              'ambig-a': 'high',
+            },
+            observedAt: 100,
+          },
+        },
+      }),
+    )
+    const store2 = new AgentOptionsStore({ file: file2, changed: () => {} })
+    await store2.load()
+    store2.opened('claude-code', [MODE_OPTION, modelsV2, EFFORT_A])
+
+    expect(store2.get('claude-code')?.rememberedEfforts).toEqual({
+      'claude-opus-4-6': 'high',
+      sonnet: 'low',
+      'claude-sonnet-4-6': 'medium',
+      'ambig-a': 'high',
+    })
   })
 })

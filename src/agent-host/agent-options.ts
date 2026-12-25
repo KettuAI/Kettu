@@ -20,6 +20,7 @@ import {
 import { harnessOf, isStartMode } from '@shared/agents'
 import {
   carriedLevel,
+  migrateRememberedEffortAliases,
   modelHasNoLevels,
   rememberedEffortForModel,
   rememberedEffortModelKey,
@@ -1121,9 +1122,10 @@ export class AgentOptionsStore {
       return []
     }
     const remembered = { ...current?.remembered }
-    const rememberedEfforts = current?.rememberedEfforts
-      ? { ...current.rememberedEfforts }
-      : undefined
+    const rememberedEfforts = migrateRememberedEffortAliases(
+      current?.rememberedEfforts,
+      current?.config,
+    )
     const replaced: ReplacedValue[] = []
     const before = folderKey === undefined ? undefined : current?.defaults?.[folderKey]
     const checkExternalSpeed = before !== undefined || options?.externalConfigChanged === true
@@ -1275,6 +1277,10 @@ export class AgentOptionsStore {
       }
       // The models it lists are what the agent offers now; the values stay its own.
       const hadSpeed = Boolean(findSpeedOption(current.config))
+      const migratedEfforts = migrateRememberedEffortAliases(
+        current.rememberedEfforts,
+        current.config,
+      )
       this.put(
         withModelSpeeds(
           withModelLevels(
@@ -1282,6 +1288,7 @@ export class AgentOptionsStore {
               ...withoutNewModels(current),
               ...passedModelsAfter(current, config),
               config: withModels(current.config, config),
+              ...(migratedEfforts ? { rememberedEfforts: migratedEfforts } : {}),
               observedAt: this.now(),
             },
             config,

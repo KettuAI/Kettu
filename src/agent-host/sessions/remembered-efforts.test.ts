@@ -3,14 +3,15 @@
 // model's default while preserving the saved value, Bot/Routine/Role/ongoing-session isolation,
 // per-host persistence, and legacy-host compatibility.
 
-import { mkdir, mkdtemp, rm } from 'node:fs/promises'
+import { mkdir, mkdtemp, readFile, rm } from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { AgentStatus, KettuRole } from '@shared/agent-host'
 import { DEFAULT_BOT_LIMITS, type Bot } from '@shared/bots'
+import type { ModelReasoningLevel, ProviderModel } from '@shared/providers'
 import { DEFAULT_SETTINGS, type HostSettings } from '@shared/settings'
-import type { AgentId, ConfigOption, StopReason } from '@shared/thread'
+import type { AgentId, ConfigOption, StopReason, ThreadEntry } from '@shared/thread'
 import { agentOptionsFile, AgentOptionsStore } from '../agent-options'
 import type { AgentManager } from '../agents'
 import type { AgentConnection, PromptResult, SessionTarget } from '../connection'
@@ -20,6 +21,8 @@ import type { Projects } from '../projects'
 import type { ScratchFolders } from '../scratch'
 import { SessionManager } from '../sessions'
 import { returnedFile, sessionsFile } from '../storage'
+import type { StoredSession, StoredThread, ThreadPage, ThreadWrite } from '../threads/model'
+import type { ThreadStore } from '../threads/store'
 import type { SessionEvents } from './deps'
 
 const tempDirs: string[] = []
@@ -123,6 +126,8 @@ interface HarnessOptions {
   /** When true, switching model keeps previous effort value on upstream (simulating agents that do not reset effort). */
   preserveEffortOnModelSwitch?: boolean
   roles?: KettuRole[]
+  threads?: Partial<ThreadStore> | null
+  providerModels?: Partial<ProviderModel>[]
 }
 
 async function createEffortHarness(opts: HarnessOptions = {}) {
@@ -337,7 +342,33 @@ async function createEffortHarness(opts: HarnessOptions = {}) {
     events,
     file: sessionsFile(dir, () => {}),
     returned: returnedFile(dir, () => {}),
-    threads: null,
+    threads: (opts.threads ?? null) as ThreadStore | null,
+    agentProviders: opts.providerModels
+      ? ({
+          library: {
+            getProviderSync: (id: string) =>
+              id === 'p-test'
+                ? { id: 'p-test', name: 'Test Provider', models: opts.providerModels }
+                : null,
+          },
+          getConfig: () => ({ bindings: [] }),
+          getProvider: async (id: string) =>
+            id === 'p-test'
+              ? { id: 'p-test', name: 'Test Provider', models: opts.providerModels }
+              : null,
+          isProviderClearedSync: () => false,
+          pickUsableBindingSync: () => null,
+          canPassThroughBareModelSync: () => false,
+          resolveBoundProviderForModelSync: () => null,
+          prepareSessionLaunch: async (params: { providerId: string; model: string }) => ({
+            providerId: params.providerId,
+            protocol: 'anthropic',
+            model: params.model,
+            converted: false,
+            launch: { protocol: 'anthropic', model: params.model, env: {} },
+          }),
+        } as never)
+      : undefined,
     reportsDir: path.join(dir, 'reports'),
     git: () => null,
     platform: 'darwin',
@@ -767,5 +798,175 @@ describe('per-(agent, model) remembered reasoning effort (#10227)', () => {
     await h.sessions.prompt(s1.id, [{ type: 'text', text: 'next turn' }])
     await vi.waitFor(() => expect(h.sessions.summary(s1.id).status).toBe('ready'))
     expect(optionValue(h.promptSnapshots.at(-1)!.config, effortId)).toBe('medium')
+  })
+
+  it('notifies once and saves providerWantedEffort when reopening an unloaded session downgraded by provider refresh, without writing on read-only open (#11406)', async () => {
+    const stored = new Map<
+      string,
+      {
+        head: { acpSessionId: string; format: number }
+        session: StoredSession
+        entries: { pos: number; entry: ThreadEntry }[]
+      }
+    >()
+    const writeCalls: string[] = []
+    const threads: Partial<ThreadStore> = {
+      write: async (id: string, change: ThreadWrite) => {
+        writeCalls.push(id)
+        const prev = stored.get(id)
+        const entries = new Map<number, ThreadEntry>(
+          (prev?.entries ?? []).map((item) => [item.pos, item.entry]),
+        )
+        if (change.replace) entries.clear()
+        for (const item of change.entries ?? []) entries.set(item.pos, item.entry)
+        stored.set(id, {
+          head: change.head,
+          session: change.session ?? prev!.session,
+          entries: [...entries.entries()]
+            .sort((a, b) => a[0] - b[0])
+            .map(([pos, entry]) => ({ pos, entry })),
+        })
+      },
+      page: async (id: string): Promise<ThreadPage | null> => {
+        const rec = stored.get(id)
+        if (!rec) return null
+        return {
+          head: rec.head,
+          session: structuredClone(rec.session),
+          entries: structuredClone(rec.entries.map((item) => item.entry)),
+          from: 0,
+          older: null,
+        }
+      },
+      window: async (id: string) => {
+        const rec = stored.get(id)
+        if (!rec) return null
+        return {
+          head: rec.head,
+          session: structuredClone(rec.session),
+          entries: structuredClone(rec.entries),
+          setAside: [],
+          left: [],
+          from: 0,
+        }
+      },
+      load: async (id: string): Promise<StoredThread | null> => {
+        const rec = stored.get(id)
+        if (!rec) return null
+        return {
+          head: rec.head,
+          session: structuredClone(rec.session),
+          entries: structuredClone(rec.entries),
+          setAside: [],
+        }
+      },
+      origins: async () => [],
+    }
+
+    const providerModels: Partial<ProviderModel>[] = [
+      { id: 'custom-neon', reasoningLevels: ['high', 'xhigh', 'max'] as ModelReasoningLevel[] },
+    ]
+    const specs: Record<string, ModelSpec> = {
+      'custom-neon': { defaultEffort: 'xhigh', choices: ['high', 'xhigh', 'max'] },
+    }
+    const h1 = await createEffortHarness({
+      modelSpecs: specs,
+      defaultModel: 'custom-neon',
+      threads,
+      providerModels,
+    })
+    const effortId = h1.effortIdOf(AGENT_A)
+    const s1 = await h1.sessions.create({
+      agentId: AGENT_A,
+      projectPath: h1.repoDir,
+      provider: { providerId: 'p-test', protocol: 'anthropic', model: 'custom-neon' },
+      prompt: [{ type: 'text', text: 'first turn' }],
+    })
+    await vi.waitFor(() => expect(h1.sessions.summary(s1.id).status).toBe('ready'))
+    await h1.sessions.setConfigOption(s1.id, effortId, 'xhigh')
+    h1.sessions.shutdown()
+    await h1.sessions.flush()
+
+    // While the session is unloaded on disk, the provider refreshes and drops xhigh.
+    providerModels[0]!.reasoningLevels = ['high', 'max'] as ModelReasoningLevel[]
+    specs['custom-neon'] = { defaultEffort: 'high', choices: ['high', 'max'] }
+
+    const h2 = await createEffortHarness({
+      dir: h1.dir,
+      repoDir: h1.repoDir,
+      modelSpecs: specs,
+      defaultModel: 'custom-neon',
+      threads,
+      providerModels,
+    })
+    const sessionsPath = sessionsFile(h1.dir, () => {}).file
+    const rawBeforeRead = await readFile(sessionsPath, 'utf8')
+    writeCalls.length = 0
+
+    // Read-only open() displays lowered `high` without writing to disk or adding a notice.
+    const viewed1 = await h2.sessions.open(s1.id)
+    const viewed2 = await h2.sessions.open(s1.id)
+    expect(optionValue(viewed1.session.config, effortId)).toBe('high')
+    expect(optionValue(viewed2.session.config, effortId)).toBe('high')
+    expect(viewed1.entries.filter((e) => e.kind === 'notice')).toHaveLength(0)
+    expect(writeCalls).toHaveLength(0)
+    await h2.sessions.flush()
+    expect(await readFile(sessionsPath, 'utf8')).toBe(rawBeforeRead)
+
+    // Reopening to actually use the session emits one warning notice and persists providerWantedEffort.
+    await h2.sessions.prompt(s1.id, [{ type: 'text', text: 'second turn' }])
+    await vi.waitFor(() => expect(h2.sessions.summary(s1.id).status).toBe('ready'))
+    const reopened = await h2.sessions.open(s1.id)
+    expect(optionValue(reopened.session.config, effortId)).toBe('high')
+    const noticesAfterReopen = reopened.entries.filter((e) => e.kind === 'notice')
+    expect(noticesAfterReopen).toHaveLength(1)
+    h2.sessions.shutdown()
+    await h2.sessions.flush()
+    const savedIndex = JSON.parse(await readFile(sessionsPath, 'utf8')) as {
+      sessions: { id: string; providerWantedEffort?: string }[]
+    }
+    expect(savedIndex.sessions.find((item) => item.id === s1.id)?.providerWantedEffort).toBe(
+      'xhigh',
+    )
+
+    // Reopening again while xhigh is still absent must not duplicate the notice.
+    const h3 = await createEffortHarness({
+      dir: h1.dir,
+      repoDir: h1.repoDir,
+      modelSpecs: specs,
+      defaultModel: 'custom-neon',
+      threads,
+      providerModels,
+    })
+    await h3.sessions.prompt(s1.id, [{ type: 'text', text: 'third turn' }])
+    await vi.waitFor(() => expect(h3.sessions.summary(s1.id).status).toBe('ready'))
+    expect((await h3.sessions.open(s1.id)).entries.filter((e) => e.kind === 'notice')).toHaveLength(
+      1,
+    )
+    h3.sessions.shutdown()
+    await h3.sessions.flush()
+
+    // Once the provider restores xhigh, reopening recovers xhigh and clears providerWantedEffort.
+    providerModels[0]!.reasoningLevels = ['high', 'xhigh', 'max'] as ModelReasoningLevel[]
+    specs['custom-neon'] = { defaultEffort: 'high', choices: ['high', 'xhigh', 'max'] }
+    const h4 = await createEffortHarness({
+      dir: h1.dir,
+      repoDir: h1.repoDir,
+      modelSpecs: specs,
+      defaultModel: 'custom-neon',
+      threads,
+      providerModels,
+    })
+    await h4.sessions.prompt(s1.id, [{ type: 'text', text: 'fourth turn' }])
+    await vi.waitFor(() => expect(h4.sessions.summary(s1.id).status).toBe('ready'))
+    expect(optionValue((await h4.sessions.open(s1.id)).session.config, effortId)).toBe('xhigh')
+    h4.sessions.shutdown()
+    await h4.sessions.flush()
+    const restoredIndex = JSON.parse(await readFile(sessionsPath, 'utf8')) as {
+      sessions: { id: string; providerWantedEffort?: string }[]
+    }
+    expect(
+      restoredIndex.sessions.find((item) => item.id === s1.id)?.providerWantedEffort,
+    ).toBeUndefined()
   })
 })

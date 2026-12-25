@@ -141,14 +141,16 @@ export class ProviderEfforts {
   /**
    * The options kept for a session whose agent is not running, with the levels it would start with:
    * those the user set for the model, and for Claude Code also the ones its name stands for.
+   * Pure read-only calculation: never mutates `record` or writes to disk.
    */
   kept(record: SessionRecord, config: ConfigOption[]): ConfigOption[] {
-    return this.reconcileKept(record, config).config
+    return this.reconcileKept(record, config, false).config
   }
 
   private reconcileKept(
     record: SessionRecord,
     config: ConfigOption[],
+    mutate: boolean,
   ): {
     config: ConfigOption[]
     recordChanged: boolean
@@ -176,8 +178,8 @@ export class ProviderEfforts {
         return { config, recordChanged: false, loweredNotice: null }
       }
       if (savedWanted === currentValue) {
-        delete record.providerWantedEffort
-        return { config, recordChanged: true, loweredNotice: null }
+        if (mutate) delete record.providerWantedEffort
+        return { config, recordChanged: mutate, loweredNotice: null }
       }
       if (!levels.includes(savedWanted)) {
         return { config, recordChanged: false, loweredNotice: null }
@@ -201,10 +203,15 @@ export class ProviderEfforts {
     let loweredNotice: Omit<Extract<ThreadEntry, { kind: 'notice' }>, 'id'> | null = null
     if (hasExplicitWanted && nextValue !== wanted) {
       if (record.providerWantedEffort !== wanted) {
-        record.providerWantedEffort = wanted
-        recordChanged = true
+        if (mutate) record.providerWantedEffort = wanted
+        recordChanged = mutate
       }
-      if (currentValue !== null && currentValue !== 'default' && nextValue !== currentValue) {
+      if (
+        mutate &&
+        currentValue !== null &&
+        currentValue !== 'default' &&
+        nextValue !== currentValue
+      ) {
         const nameOf = (v: string): string =>
           current?.choices?.find((c) => c.value === v)?.name ??
           nextEffort?.choices?.find((c) => c.value === v)?.name ??
@@ -223,26 +230,28 @@ export class ProviderEfforts {
         }
       }
     } else if (record.providerWantedEffort !== undefined) {
-      delete record.providerWantedEffort
-      recordChanged = true
+      if (mutate) delete record.providerWantedEffort
+      recordChanged = mutate
     }
     return { config: withEffort(config, nextEffort), recordChanged, loweredNotice }
   }
 
   /** Updates the options of a session whose agent is not running, or is about to go. */
-  keep(live: Live): void {
-    if (live.prepared) return
+  keep(live: Live): boolean {
+    if (live.prepared) return false
     const { config, recordChanged, loweredNotice } = this.reconcileKept(
       live.record,
       live.thread.session.config,
+      true,
     )
-    if (config === live.thread.session.config && !recordChanged) return
+    if (config === live.thread.session.config && !recordChanged) return false
     if (config !== live.thread.session.config) this.host.update(live, { config })
     if (loweredNotice) this.host.notice?.(live, loweredNotice)
     if (live.saved) {
       if (recordChanged) this.host.save?.(live)
       this.host.persist(live)
     }
+    return true
   }
 
   /** The providers changed: each session takes the levels its model has now, once it is idle. */

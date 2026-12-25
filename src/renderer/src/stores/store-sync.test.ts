@@ -35123,5 +35123,92 @@ describe('renderer store async synchronization races', { timeout: 20_000 }, () =
       })
       expect(explicitOpts).toEqual({ mode: 'full-access', reasoning_effort: 'xhigh' })
     })
+
+    it('preserves carryEffortPicks when switching to an official model on a legacy host without rememberedEfforts, while still clearing across provider models', async () => {
+      const optionsMod = await import('./agent-options')
+      const preparedMod = await import('@renderer/features/session/new-session/prepared')
+
+      const legacyEntry = {
+        agentId: 'codex' as AgentId,
+        config: [
+          {
+            id: 'model',
+            name: 'Model',
+            category: 'model' as const,
+            type: 'select' as const,
+            value: 'gpt-5.4',
+            choices: [
+              { value: 'gpt-5.4', name: 'GPT-5.4' },
+              { value: 'gpt-5.4-mini', name: 'GPT-5.4 Mini' },
+            ],
+          },
+          {
+            id: 'reasoning_effort',
+            name: 'Reasoning effort',
+            category: 'thought_level' as const,
+            type: 'select' as const,
+            value: 'medium',
+            choices: [
+              { value: 'low', name: 'Low' },
+              { value: 'medium', name: 'Medium' },
+              { value: 'high', name: 'High' },
+            ],
+          },
+        ],
+        levels: {
+          'gpt-5.4-mini': {
+            id: 'reasoning_effort',
+            name: 'Reasoning effort',
+            category: 'thought_level' as const,
+            type: 'select' as const,
+            value: 'low',
+            choices: [
+              { value: 'low', name: 'Low' },
+              { value: 'medium', name: 'Medium' },
+            ],
+          },
+        },
+        remembered: {},
+        startMode: 'default',
+        provisional: false,
+        observedAt: 1,
+      }
+      optionsMod.useAgentOptionsStore.setState({
+        byId: { codex: legacyEntry },
+        picks: {},
+        prepared: null,
+      })
+
+      // Pick `high` on a custom provider model, then switch to an official model on a legacy host.
+      preparedMod.setOption(null, 'codex', 'reasoning_effort', 'high', { sendToPrepared: false })
+      preparedMod.dropEffortPicksForSelection({
+        hostId: null,
+        agentId: 'codex',
+        selectingProvider: false,
+        sameProviderModel: false,
+        keepIds: new Set(),
+      })
+      // Not dropped early, so setOption carries `high` down to `medium` for gpt-5.4-mini.
+      preparedMod.setOption(null, 'codex', 'model', 'gpt-5.4-mini')
+      expect(optionsMod.picksOf(optionsMod.useAgentOptionsStore.getState(), null, 'codex')).toEqual(
+        {
+          model: 'gpt-5.4-mini',
+          reasoning_effort: 'medium',
+        },
+      )
+
+      // Switching to another custom provider model still clears stale effort picks even on a legacy host.
+      preparedMod.dropEffortPicksForSelection({
+        hostId: null,
+        agentId: 'codex',
+        selectingProvider: true,
+        sameProviderModel: false,
+        keepIds: new Set(),
+      })
+      expect(
+        optionsMod.picksOf(optionsMod.useAgentOptionsStore.getState(), null, 'codex')
+          ?.reasoning_effort,
+      ).toBeUndefined()
+    })
   })
 })

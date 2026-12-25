@@ -549,6 +549,31 @@ export function dropEffortPicks(
 }
 
 /**
+ * Drops stale effort picks on provider/model selection:
+ * - Switching to another custom provider model always clears prior effort picks.
+ * - Switching to an official model clears them when the host tracks per-model `rememberedEfforts`,
+ *   but preserves them for legacy hosts (`rememberedEfforts === undefined`) so `setOption` carries
+ *   the picked effort across via `carryEffortPicks`.
+ */
+export function dropEffortPicksForSelection(params: {
+  hostId: string | null
+  agentId: AgentId
+  selectingProvider: boolean
+  sameProviderModel: boolean
+  keepIds?: ReadonlySet<string>
+}): void {
+  const { hostId, agentId, selectingProvider, sameProviderModel, keepIds } = params
+  if (selectingProvider) {
+    if (sameProviderModel) return
+    dropEffortPicks(hostId, agentId, keepIds)
+    return
+  }
+  const entry = optionsOn(useAgentOptionsStore.getState(), hostId)[agentId]
+  if (entry?.rememberedEfforts === undefined) return
+  dropEffortPicks(hostId, agentId, keepIds)
+}
+
+/**
  * Sets an option on the prepared session, showing it at once; it stays a pick until it opens. A
  * model's pick carries the effort picked before to a level the model offers, or drops it, so the
  * first message never waits for a level the model lacks.

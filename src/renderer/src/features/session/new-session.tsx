@@ -252,7 +252,7 @@ import { startNewSessionBotChat } from './new-session/send-bot-chat'
 import { SourceFolderMenu } from './new-session/source-folder-menu'
 import {
   clearOptionRefused,
-  dropEffortPicks,
+  dropEffortPicksForSelection,
   dropPick,
   enterNewSession,
   leaveNewSession,
@@ -2134,9 +2134,13 @@ function DraftComposer({
       currentProvider !== null &&
       currentProvider.providerId === selection.provider!.id &&
       currentProvider.model === selection.modelId
-    if (!sameProviderModel) {
-      dropEffortPicks(hostId, targetAgentId, new Set(Object.keys(pendingOptions)))
-    }
+    dropEffortPicksForSelection({
+      hostId,
+      agentId: targetAgentId,
+      selectingProvider,
+      sameProviderModel,
+      keepIds: new Set(Object.keys(pendingOptions)),
+    })
     if (selectingProvider) {
       const effortId = providerEffortOptionId(harnessOf(targetAgentId))
       if (effortId) clearOptionRefused(hostId, targetAgentId, effortId)

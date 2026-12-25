@@ -116,6 +116,31 @@ export function rememberedEffortModelKey(
 }
 
 /**
+ * Migrates legacy alias keys (such as `opus` or `default`) in `rememberedEfforts` to the concrete
+ * model id they pointed to under `oldConfig` before `oldConfig` is replaced by a refreshed list.
+ * Only migrates unambiguous keys when the concrete key has no saved value yet, removing the old
+ * alias key once migrated and leaving ambiguous keys unchanged.
+ */
+export function migrateRememberedEffortAliases(
+  rememberedEfforts: Readonly<Record<string, string>> | undefined,
+  oldConfig: readonly ConfigOption[] | undefined,
+): Record<string, string> | undefined {
+  if (!rememberedEfforts) return undefined
+  const modelOption = oldConfig?.find((o) => o.category === 'model' && o.type === 'select')
+  const choices = modelOption?.choices
+  if (!choices || choices.length === 0) return { ...rememberedEfforts }
+  const out: Record<string, string> = { ...rememberedEfforts }
+  for (const [key, value] of Object.entries(rememberedEfforts)) {
+    if (!choices.some((item) => item.value === key)) continue
+    const concrete = rememberedEffortModelKey(key, modelOption)
+    if (concrete === key || concrete in out) continue
+    out[concrete] = value
+    delete out[key]
+  }
+  return out
+}
+
+/**
  * Looks up the user's last manually chosen effort for `modelValue` from `rememberedEfforts`,
  * resolving aliases to their concrete model key when `modelOption` is given.
  */
