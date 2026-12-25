@@ -38,7 +38,7 @@ export interface MuseClientOptions {
   folder: string
   env: Env
   spawn: HostedSpawn
-  program(): Promise<string>
+  program(signal?: AbortSignal): Promise<string>
 }
 
 /** The error of an answer that says it failed; null for one that worked. */
@@ -62,6 +62,7 @@ export class MuseClient implements ExternalClient {
   readonly turnPollMs = 1200
   readonly idlePollMs = 45_000
   private rpc: Promise<LineRpc> | null = null
+  private rpcStop: (() => void) | null = null
   private queue: Promise<unknown> = Promise.resolve()
   private stopping = false
   /** The id the main conversation goes by in the events and approvals, once one named it. */
@@ -179,8 +180,10 @@ export class MuseClient implements ExternalClient {
 
   close(): void {
     this.stopping = true
-    void this.rpc?.then((rpc) => rpc.close()).catch(() => {})
+    const stop = this.rpcStop
     this.rpc = null
+    this.rpcStop = null
+    stop?.()
   }
 
   /** The approvals of a conversation; the main one also gets those no other one is known to have. */
@@ -244,18 +247,38 @@ export class MuseClient implements ExternalClient {
 
   private start(): Promise<LineRpc> {
     if (this.stopping) return Promise.reject(new ExternalError('unreachable', 'Stopping'))
-    this.rpc ??= (async () => {
+    if (this.rpc) return this.rpc
+    const abort = new AbortController()
+    let liveRpc: LineRpc | null = null
+    const stop = (): void => {
+      liveRpc?.close()
+      abort.abort()
+    }
+    const starting = (async () => {
       const { folder, env, spawn } = this.options
-      const command = await this.options.program()
+      const command = await this.options.program(abort.signal)
+      if (this.stopping || abort.signal.aborted) {
+        throw new ExternalError('unreachable', 'Stopping')
+      }
       await mkdir(path.join(folder, 'files'), { recursive: true, mode: 0o700 })
+      if (this.stopping || abort.signal.aborted) {
+        throw new ExternalError('unreachable', 'Stopping')
+      }
       const child = spawn({
         command,
         args: ['mcp', '--enable-raw'],
         cwd: path.join(folder, 'files'),
         env: musedEnv(env, folder),
+        signal: abort.signal,
       })
       const rpc = new LineRpc(child)
-      void rpc.closed.then(() => (this.rpc = null))
+      liveRpc = rpc
+      void rpc.closed.then(() => {
+        if (this.rpc === starting) {
+          this.rpc = null
+          this.rpcStop = null
+        }
+      })
       await rpc.request(
         'initialize',
         {
@@ -265,12 +288,21 @@ export class MuseClient implements ExternalClient {
         },
         CALL_MS,
       )
+      if (this.stopping || abort.signal.aborted) {
+        throw new ExternalError('unreachable', 'Stopping')
+      }
       rpc.notify('notifications/initialized')
       return rpc
     })().catch((error: unknown) => {
-      this.rpc = null
+      stop()
+      if (this.rpc === starting) {
+        this.rpc = null
+        this.rpcStop = null
+      }
       throw error
     })
-    return this.rpc
+    this.rpc = starting
+    this.rpcStop = stop
+    return starting
   }
 }
