@@ -7,16 +7,20 @@ import { isWeb } from '@renderer/lib/platform'
 import { resolveHostLabel } from '@renderer/stores/hosts'
 
 function show(hostId: string | null, notice: UnreadableNotice): void {
-  const { kind, entries, copy } = notice
+  const { kind, entries, copy, untouched } = notice
   const title =
     entries === null
       ? i18n.t(`unreadable.${kind}.whole`, { ns: 'shell' })
       : i18n.t(`unreadable.${kind}.entries`, { ns: 'shell', count: entries })
   const local = hostId === null && !isWeb
   // The toast cuts a long path before the file's name, which its button makes up for.
-  const kept = local
-    ? i18n.t('unreadable.copyName', { ns: 'shell', name: basename(copy) })
-    : i18n.t('unreadable.copy', { ns: 'shell', path: copy })
+  const kept = untouched
+    ? local
+      ? i18n.t('unreadable.untouchedName', { ns: 'shell', name: basename(copy) })
+      : i18n.t('unreadable.untouched', { ns: 'shell', path: copy })
+    : local
+      ? i18n.t('unreadable.copyName', { ns: 'shell', name: basename(copy) })
+      : i18n.t('unreadable.copy', { ns: 'shell', path: copy })
   toast(
     hostId === null ? title : `${resolveHostLabel(hostId)}: ${title}`,
     local
