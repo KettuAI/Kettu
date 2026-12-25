@@ -1079,4 +1079,771 @@ describe('Notifier followed Live Activity cards (#9844)', () => {
       vi.useRealTimers()
     }
   })
+
+  it('ranks active background work and newer succeeded turns above 15-minute historical failures across all four follow kinds', () => {
+    vi.useFakeTimers()
+    try {
+      const now = 1_762_560_000_000
+      vi.setSystemTime(now)
+      const tokSession = FOLLOW_TOKEN_1
+      const tokBot = FOLLOW_TOKEN_2
+      const tokProject = FOLLOW_TOKEN_3
+      const tokTask = '44'.repeat(32)
+      const device = makeDevice([
+        { token: tokSession, subject: { kind: 'session', sessionId: 's-main' } },
+        { token: tokBot, subject: { kind: 'bot', botId: 'bot-dev' } },
+        { token: tokProject, subject: { kind: 'project', path: '/work/kettu' } },
+        { token: tokTask, subject: { kind: 'task', taskId: 'task-1' } },
+      ])
+      const jobs: PushJob[] = []
+      const notifier = new Notifier({
+        devices: () => [device],
+        showing: () => false,
+        foreground: () => false,
+        send: (job) => jobs.push(job),
+        mergeMs: 10,
+      })
+
+      // Step 1: Observe active work on all four cards so seenActive is true.
+      notifier.setActivity({
+        running: [
+          {
+            sessionId: 's-main',
+            agentId: 'claude-code',
+            title: 'Main work',
+            turnStartedAt: now,
+            parentId: null,
+          },
+          {
+            sessionId: 'bot-w1',
+            agentId: 'codex',
+            title: 'Bot job 1',
+            turnStartedAt: now,
+            parentId: null,
+          },
+          {
+            sessionId: 'proj-s1',
+            agentId: 'codex',
+            title: 'Project job 1',
+            turnStartedAt: now,
+            parentId: null,
+          },
+          {
+            sessionId: 'task-step-1',
+            agentId: 'claude-code',
+            title: 'Ship release',
+            turnStartedAt: now,
+            parentId: null,
+          },
+        ],
+        error: [],
+        ended: [],
+        limit: null,
+        waitingMeta: {},
+        follow: {
+          bySession: {
+            's-main': {},
+            'bot-w1': { botId: 'bot-dev', botName: 'Dev' },
+            'proj-s1': { projectPath: '/work/kettu' },
+            'task-step-1': { taskId: 'task-1' },
+          },
+          sessions: ['s-main', 's-child', 'bot-w1', 'bot-w2', 'proj-s1', 'proj-s2', 'task-step-1'],
+          bots: { 'bot-dev': { name: 'Dev' } },
+          projects: { '/work/kettu': { name: 'Kettu' } },
+          tasks: {
+            'task-1': {
+              title: 'Ship release',
+              status: 'running',
+              sessionIds: ['task-step-1', 'task-1'],
+            },
+          },
+        },
+      })
+      vi.advanceTimersByTime(20)
+
+      // Step 2: Historical failure within 15 minutes + active background task -> MUST stay `background`
+      // and NEVER enter `failed` or dismiss after 10 minutes.
+      const errAt = now + 60_000
+      vi.setSystemTime(errAt + 10_000)
+      notifier.setActivity({
+        running: [],
+        error: [
+          {
+            sessionId: 's-child',
+            agentId: 'claude-code',
+            title: 'Subagent failed',
+            body: 'Old child failure',
+            endedAt: errAt,
+          },
+          {
+            sessionId: 'bot-w1',
+            agentId: 'codex',
+            title: 'Bot job 1',
+            body: 'Old bot failure',
+            endedAt: errAt,
+          },
+          {
+            sessionId: 'proj-s1',
+            agentId: 'codex',
+            title: 'Project job 1',
+            body: 'Old project failure',
+            endedAt: errAt,
+          },
+          {
+            sessionId: 'task-step-1',
+            agentId: 'claude-code',
+            title: 'Ship release',
+            body: 'Old step failure',
+            endedAt: errAt,
+          },
+        ],
+        ended: [],
+        background: [
+          {
+            sessionId: 's-main',
+            agentId: 'claude-code',
+            title: 'Main work',
+            body: 'Running integration suite',
+            endedAt: errAt + 5_000,
+            backgroundTasks: 1,
+          },
+          {
+            sessionId: 'bot-w2',
+            agentId: 'codex',
+            title: 'Bot job 2',
+            body: 'Waiting on CI',
+            endedAt: errAt + 5_000,
+            backgroundTasks: 2,
+          },
+          {
+            sessionId: 'proj-s2',
+            agentId: 'codex',
+            title: 'Project job 2',
+            body: 'Watching build',
+            endedAt: errAt + 5_000,
+            backgroundTasks: 1,
+          },
+          {
+            sessionId: 'task-step-2',
+            agentId: 'claude-code',
+            title: 'Ship release',
+            body: 'Waiting on check',
+            endedAt: errAt + 5_000,
+            backgroundTasks: 1,
+          },
+        ],
+        limit: null,
+        waitingMeta: {},
+        follow: {
+          bySession: {
+            's-main': {},
+            's-child': { parentId: 's-main', failed: true, endedAt: errAt, lastLine: 'Old fail' },
+            'bot-w1': { botId: 'bot-dev', failed: true, endedAt: errAt, lastLine: 'Old bot fail' },
+            'bot-w2': { botId: 'bot-dev' },
+            'proj-s1': {
+              projectPath: '/work/kettu',
+              failed: true,
+              endedAt: errAt,
+              lastLine: 'Old proj fail',
+            },
+            'proj-s2': { projectPath: '/work/kettu' },
+            'task-step-1': { taskId: 'task-1', failed: true, endedAt: errAt },
+            'task-step-2': { taskId: 'task-1' },
+          },
+          sessions: [
+            's-main',
+            's-child',
+            'bot-w1',
+            'bot-w2',
+            'proj-s1',
+            'proj-s2',
+            'task-step-1',
+            'task-step-2',
+          ],
+          bots: { 'bot-dev': { name: 'Dev' } },
+          projects: { '/work/kettu': { name: 'Kettu' } },
+          tasks: {
+            'task-1': {
+              title: 'Ship release',
+              status: 'done',
+              sessionIds: ['task-step-1', 'task-step-2', 'task-1'],
+            },
+          },
+        },
+      })
+      vi.advanceTimersByTime(20)
+
+      expect(followJobsOf(jobs, tokSession).at(-1)).toMatchObject({
+        action: 'update',
+        payload: { phase: 'background', count: 1, line: 'Running integration suite' },
+      })
+      expect(followJobsOf(jobs, tokBot).at(-1)).toMatchObject({
+        action: 'update',
+        payload: { phase: 'background', count: 2, line: 'Waiting on CI' },
+      })
+      expect(followJobsOf(jobs, tokProject).at(-1)).toMatchObject({
+        action: 'update',
+        payload: { phase: 'background', count: 1, line: 'Watching build' },
+      })
+      expect(followJobsOf(jobs, tokTask).at(-1)).toMatchObject({
+        action: 'update',
+        payload: { phase: 'background', count: 1, line: 'Waiting on check' },
+      })
+
+      // Advancing past 10 minutes while background tasks remain active must NOT dismiss any card.
+      vi.advanceTimersByTime(FOLLOW_DONE_END_MS + 1_000)
+      expect(followJobsOf(jobs).some((j) => j.action === 'end')).toBe(false)
+
+      // Step 3: Newer succeeded turns finish AFTER errAt while errAt is still inside the 15-minute
+      // error window (note bot-w2 is a read/bot_work completion only in bySession, not snap.ended).
+      const okAt = errAt + 2 * 60_000
+      vi.setSystemTime(okAt + 5_000)
+      notifier.setActivity({
+        running: [],
+        error: [
+          {
+            sessionId: 's-child',
+            agentId: 'claude-code',
+            title: 'Subagent failed',
+            body: 'Old child failure',
+            endedAt: errAt,
+          },
+          {
+            sessionId: 'bot-w1',
+            agentId: 'codex',
+            title: 'Bot job 1',
+            body: 'Old bot failure',
+            endedAt: errAt,
+          },
+          {
+            sessionId: 'proj-s1',
+            agentId: 'codex',
+            title: 'Project job 1',
+            body: 'Old project failure',
+            endedAt: errAt,
+          },
+          {
+            sessionId: 'task-step-1',
+            agentId: 'claude-code',
+            title: 'Ship release',
+            body: 'Old step failure',
+            endedAt: errAt,
+          },
+        ],
+        ended: [
+          {
+            sessionId: 's-main',
+            agentId: 'claude-code',
+            title: 'Main work',
+            body: 'Recovered and passed',
+            endedAt: okAt,
+          },
+          {
+            sessionId: 'proj-s2',
+            agentId: 'codex',
+            title: 'Project job 2',
+            body: 'Project build green',
+            endedAt: okAt,
+          },
+        ],
+        background: [],
+        limit: null,
+        waitingMeta: {},
+        follow: {
+          bySession: {
+            's-main': { lastLine: 'Recovered and passed', endedAt: okAt },
+            's-child': { parentId: 's-main', failed: true, endedAt: errAt, lastLine: 'Old fail' },
+            'bot-w1': { botId: 'bot-dev', failed: true, endedAt: errAt, lastLine: 'Old bot fail' },
+            'bot-w2': {
+              botId: 'bot-dev',
+              lastLine: 'PR merged cleanly',
+              files: 3,
+              endedAt: okAt,
+            },
+            'proj-s1': {
+              projectPath: '/work/kettu',
+              failed: true,
+              endedAt: errAt,
+              lastLine: 'Old proj fail',
+            },
+            'proj-s2': {
+              projectPath: '/work/kettu',
+              lastLine: 'Project build green',
+              endedAt: okAt,
+            },
+            'task-step-1': { taskId: 'task-1', failed: true, endedAt: errAt },
+            'task-step-2': { taskId: 'task-1', lastLine: 'Release published', endedAt: okAt },
+          },
+          sessions: [
+            's-main',
+            's-child',
+            'bot-w1',
+            'bot-w2',
+            'proj-s1',
+            'proj-s2',
+            'task-step-1',
+            'task-step-2',
+          ],
+          bots: { 'bot-dev': { name: 'Dev' } },
+          projects: { '/work/kettu': { name: 'Kettu' } },
+          tasks: {
+            'task-1': {
+              title: 'Ship release',
+              status: 'done',
+              line: 'Release published',
+              endedAt: okAt,
+              sessionIds: ['task-step-1', 'task-step-2', 'task-1'],
+            },
+          },
+        },
+      })
+      vi.advanceTimersByTime(20)
+
+      expect(followJobsOf(jobs, tokSession).at(-1)).toMatchObject({
+        action: 'update',
+        payload: { phase: 'done', line: 'Recovered and passed' },
+      })
+      expect(followJobsOf(jobs, tokBot).at(-1)).toMatchObject({
+        action: 'update',
+        payload: { phase: 'done', line: 'PR merged cleanly', files: 3 },
+      })
+      expect(followJobsOf(jobs, tokProject).at(-1)).toMatchObject({
+        action: 'update',
+        payload: { phase: 'done' },
+      })
+      expect(followJobsOf(jobs, tokTask).at(-1)).toMatchObject({
+        action: 'update',
+        payload: { phase: 'done', line: 'Release published' },
+      })
+
+      // Step 4: When a genuinely NEWER failure arrives later, it still reports `failed`.
+      const newErrAt = okAt + 60_000
+      vi.setSystemTime(newErrAt + 5_000)
+      notifier.setActivity({
+        running: [],
+        error: [
+          {
+            sessionId: 's-main',
+            agentId: 'claude-code',
+            title: 'Main work',
+            body: 'Final crash',
+            endedAt: newErrAt,
+          },
+        ],
+        ended: [],
+        background: [],
+        limit: null,
+        waitingMeta: {},
+        follow: {
+          bySession: {
+            's-main': { failed: true, endedAt: newErrAt, lastLine: 'Final crash' },
+            'bot-w2': { botId: 'bot-dev', lastLine: 'PR merged cleanly', endedAt: okAt },
+            'bot-w1': {
+              botId: 'bot-dev',
+              failed: true,
+              endedAt: newErrAt,
+              lastLine: 'Bot read failure',
+            },
+            'proj-s2': {
+              projectPath: '/work/kettu',
+              lastLine: 'Project build green',
+              endedAt: okAt,
+            },
+            'proj-s1': {
+              projectPath: '/work/kettu',
+              failed: true,
+              endedAt: newErrAt,
+              lastLine: 'Project read failure',
+            },
+            'task-step-2': { taskId: 'task-1', lastLine: 'Release published', endedAt: okAt },
+          },
+          sessions: ['s-main', 'bot-w1', 'bot-w2', 'proj-s1', 'proj-s2', 'task-step-2'],
+          bots: { 'bot-dev': { name: 'Dev' } },
+          projects: { '/work/kettu': { name: 'Kettu' } },
+          tasks: {
+            'task-1': {
+              title: 'Ship release',
+              status: 'running',
+              error: true,
+              line: 'Merge conflict',
+              endedAt: newErrAt,
+              sessionIds: ['task-step-2', 'task-1'],
+            },
+          },
+        },
+      })
+      vi.advanceTimersByTime(20)
+
+      expect(followJobsOf(jobs, tokSession).at(-1)).toMatchObject({
+        action: 'update',
+        payload: { phase: 'failed', line: 'Final crash' },
+      })
+      expect(followJobsOf(jobs, tokBot).at(-1)).toMatchObject({
+        action: 'update',
+        payload: { phase: 'failed', line: 'Bot read failure' },
+      })
+      expect(followJobsOf(jobs, tokProject).at(-1)).toMatchObject({
+        action: 'update',
+        payload: { phase: 'failed', line: 'Project read failure' },
+      })
+      expect(followJobsOf(jobs, tokTask).at(-1)).toMatchObject({
+        action: 'update',
+        payload: { phase: 'failed', line: 'Merge conflict' },
+      })
+
+      notifier.stop()
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('includes project workflow task running and read error states on followed project cards without leaking ordinary scratch/botMain sessions', () => {
+    vi.useFakeTimers()
+    try {
+      const now = 1_762_560_000_000
+      vi.setSystemTime(now)
+      const device = makeDevice([
+        { token: FOLLOW_TOKEN_1, subject: { kind: 'project', path: '/work/kettu' } },
+      ])
+      const jobs: PushJob[] = []
+      const notifier = new Notifier({
+        devices: () => [device],
+        showing: () => false,
+        foreground: () => false,
+        send: (job) => jobs.push(job),
+        mergeMs: 10,
+      })
+
+      // 1. A workflow task in /work/kettu is running, even when its running entry fell back to
+      // a scratch/botMain initiator (not covered by ordinary project session rules).
+      notifier.setActivity({
+        running: [
+          {
+            sessionId: 's-scratch-origin',
+            agentId: 'codex',
+            title: 'Deploy workflow',
+            turnStartedAt: now - 5_000,
+            parentId: null,
+          },
+        ],
+        error: [],
+        ended: [],
+        limit: null,
+        waitingMeta: {},
+        follow: {
+          bySession: {
+            's-scratch-origin': { scratch: true },
+          },
+          projects: { '/work/kettu': { name: 'Kettu' } },
+          tasks: {
+            'task-deploy': {
+              title: 'Deploy workflow',
+              projectPath: '/work/kettu',
+              status: 'running',
+              steps: ['done', 'running', 'not_reached'],
+              done: 1,
+              total: 3,
+              line: 'Running checks',
+              since: now - 5_000,
+              sessionIds: ['task-deploy'],
+            },
+          },
+        },
+      })
+      vi.advanceTimersByTime(20)
+      expect(followJobsOf(jobs, FOLLOW_TOKEN_1).at(-1)).toMatchObject({
+        action: 'update',
+        payload: {
+          phase: 'working',
+          count: 1,
+          line: 'Deploy workflow',
+          since: now - 5_000,
+          lines: [
+            {
+              id: 'task-deploy',
+              title: 'Deploy workflow',
+              steps: ['done', 'running', 'not_reached'],
+              done: 1,
+              total: 3,
+              waits: false,
+            },
+          ],
+        },
+      })
+
+      // 2. The workflow task fails (merge conflict / stuck) and is read on desktop, so snap.error
+      // is empty and only follow.tasks records `error: true`. The project card MUST report `failed`
+      // (NOT `done`) and dismiss with `endPhase: 'failed'` after 10 minutes.
+      const failAt = now + 30_000
+      vi.setSystemTime(failAt)
+      notifier.setActivity({
+        running: [],
+        error: [],
+        ended: [],
+        limit: null,
+        waitingMeta: {},
+        follow: {
+          bySession: {},
+          projects: { '/work/kettu': { name: 'Kettu' } },
+          tasks: {
+            'task-deploy': {
+              title: 'Deploy workflow',
+              projectPath: '/work/kettu',
+              status: 'running',
+              error: true,
+              steps: ['done', 'error', 'not_reached'],
+              done: 1,
+              total: 3,
+              line: 'Merge conflict in app.ts',
+              since: now - 5_000,
+              endedAt: failAt,
+              sessionIds: ['task-deploy'],
+            },
+          },
+        },
+      })
+      vi.advanceTimersByTime(20)
+      expect(followJobsOf(jobs, FOLLOW_TOKEN_1).at(-1)).toMatchObject({
+        action: 'update',
+        payload: {
+          phase: 'failed',
+          count: 0,
+          line: 'Merge conflict in app.ts',
+        },
+      })
+
+      vi.advanceTimersByTime(FOLLOW_DONE_END_MS + 100)
+      expect(followJobsOf(jobs, FOLLOW_TOKEN_1).at(-1)).toMatchObject({
+        action: 'end',
+        endPhase: 'failed',
+      })
+
+      notifier.stop()
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('deduplicates covered project task sessions, ignores >15m project task errors, and lets newer successes or running tasks supersede old failures', () => {
+    vi.useFakeTimers()
+    try {
+      const now = 1_762_560_000_000
+      vi.setSystemTime(now)
+      const tokProject = FOLLOW_TOKEN_1
+      const tokTask = FOLLOW_TOKEN_2
+      const device = makeDevice([
+        { token: tokProject, subject: { kind: 'project', path: '/work/kettu' } },
+        { token: tokTask, subject: { kind: 'task', taskId: 'task-1' } },
+      ])
+      const jobs: PushJob[] = []
+      const notifier = new Notifier({
+        devices: () => [device],
+        showing: () => false,
+        foreground: () => false,
+        send: (job) => jobs.push(job),
+        mergeMs: 10,
+      })
+
+      // 1. Step session linked only via `follow.tasks[id].sessionIds` (no `projectPath` on `bySession`)
+      // is covered once (count 1, not double-counted), while ordinary scratch/botMain sessions are excluded.
+      // Also on `task-1`, an actively running remote/queued task beats a historical <15m error.
+      notifier.setActivity({
+        running: [
+          {
+            sessionId: 'step-a',
+            agentId: 'claude-code',
+            title: 'Build step',
+            turnStartedAt: now - 3_000,
+            parentId: null,
+          },
+          {
+            sessionId: 'ordinary-scratch',
+            agentId: 'codex',
+            title: 'Unrelated scratch',
+            turnStartedAt: now - 2_000,
+            parentId: null,
+          },
+          {
+            sessionId: 'ordinary-bot-main',
+            agentId: 'codex',
+            title: 'Unrelated bot main',
+            turnStartedAt: now - 1_000,
+            parentId: null,
+          },
+        ],
+        error: [
+          {
+            sessionId: 'task-1-old-step',
+            agentId: 'claude-code',
+            title: 'Old step fail',
+            body: 'Flaky retry',
+            endedAt: now - 60_000,
+          },
+        ],
+        ended: [],
+        limit: null,
+        waitingMeta: {},
+        follow: {
+          bySession: {
+            'ordinary-scratch': { scratch: true, projectPath: '/work/kettu' },
+            'ordinary-bot-main': { botMain: true, projectPath: '/work/kettu' },
+            'task-1-old-step': { taskId: 'task-1' },
+          },
+          projects: { '/work/kettu': { name: 'Kettu' } },
+          tasks: {
+            'task-proj': {
+              title: 'Project workflow',
+              projectPath: '/work/kettu',
+              status: 'running',
+              since: now - 3_000,
+              sessionIds: ['step-a', 'task-proj'],
+            },
+            'task-1': {
+              title: 'Remote workflow',
+              status: 'running',
+              line: 'Running remote step',
+              since: now - 10_000,
+              sessionIds: ['task-1-old-step', 'task-1'],
+            },
+          },
+        },
+      })
+      vi.advanceTimersByTime(20)
+      expect(followJobsOf(jobs, tokProject).at(-1)).toMatchObject({
+        action: 'update',
+        payload: { phase: 'working', count: 1, line: 'Build step' },
+      })
+      expect(followJobsOf(jobs, tokTask).at(-1)).toMatchObject({
+        action: 'update',
+        payload: { phase: 'working', count: 1, line: 'Running remote step' },
+      })
+
+      // 2. Project enters `failed` from a read workflow task failure, then a newer completed task
+      // succeeds without an intermediate working snapshot -> MUST flip from `failed` to `done`!
+      const failAt = now + 30_000
+      vi.setSystemTime(failAt)
+      notifier.setActivity({
+        running: [],
+        error: [],
+        ended: [],
+        limit: null,
+        waitingMeta: {},
+        follow: {
+          bySession: {},
+          projects: { '/work/kettu': { name: 'Kettu' } },
+          tasks: {
+            'task-proj': {
+              title: 'Project workflow',
+              projectPath: '/work/kettu',
+              status: 'running',
+              error: true,
+              line: 'Stuck step',
+              endedAt: failAt,
+              sessionIds: ['step-a', 'task-proj'],
+            },
+            'task-1': {
+              title: 'Remote workflow',
+              status: 'done',
+              line: 'Remote done',
+              endedAt: failAt,
+              sessionIds: ['task-1-old-step', 'task-1'],
+            },
+          },
+        },
+      })
+      vi.advanceTimersByTime(20)
+      expect(followJobsOf(jobs, tokProject).at(-1)).toMatchObject({
+        action: 'update',
+        payload: { phase: 'failed', line: 'Stuck step' },
+      })
+
+      const newerOkAt = failAt + 30_000
+      vi.setSystemTime(newerOkAt)
+      notifier.setActivity({
+        running: [],
+        error: [],
+        ended: [],
+        limit: null,
+        waitingMeta: {},
+        follow: {
+          bySession: {},
+          projects: { '/work/kettu': { name: 'Kettu' } },
+          tasks: {
+            'task-proj': {
+              title: 'Project workflow',
+              projectPath: '/work/kettu',
+              status: 'running',
+              error: true,
+              line: 'Stuck step',
+              endedAt: failAt,
+              sessionIds: ['step-a', 'task-proj'],
+            },
+            'task-newer': {
+              title: 'Follow-up release',
+              projectPath: '/work/kettu',
+              status: 'done',
+              line: 'Release merged',
+              endedAt: newerOkAt,
+              sessionIds: ['task-newer'],
+            },
+            'task-1': {
+              title: 'Remote workflow',
+              status: 'done',
+              line: 'Remote done',
+              endedAt: failAt,
+              sessionIds: ['task-1-old-step', 'task-1'],
+            },
+          },
+        },
+      })
+      vi.advanceTimersByTime(20)
+      expect(followJobsOf(jobs, tokProject).at(-1)).toMatchObject({
+        action: 'update',
+        payload: { phase: 'done', line: 'Release merged' },
+      })
+
+      // 3. A newly followed idle project with only an old (>15m) failed task stays resting (no push).
+      const tokIdleProj = FOLLOW_TOKEN_3
+      const idleDevice = makeDevice([
+        { token: tokIdleProj, subject: { kind: 'project', path: '/work/old' } },
+      ])
+      const idleJobs: PushJob[] = []
+      const idleNotifier = new Notifier({
+        devices: () => [idleDevice],
+        showing: () => false,
+        foreground: () => false,
+        send: (job) => idleJobs.push(job),
+        mergeMs: 10,
+      })
+      idleNotifier.setActivity({
+        running: [],
+        error: [],
+        ended: [],
+        limit: null,
+        waitingMeta: {},
+        follow: {
+          bySession: {},
+          projects: { '/work/old': { name: 'Old' } },
+          tasks: {
+            'task-ancient': {
+              title: 'Ancient failure',
+              projectPath: '/work/old',
+              status: 'running',
+              error: true,
+              line: 'Failed an hour ago',
+              endedAt: newerOkAt - 60 * 60_000,
+              sessionIds: ['task-ancient'],
+            },
+          },
+        },
+      })
+      vi.advanceTimersByTime(20)
+      expect(followJobsOf(idleJobs, tokIdleProj)).toEqual([])
+
+      notifier.stop()
+      idleNotifier.stop()
+    } finally {
+      vi.useRealTimers()
+    }
+  })
 })

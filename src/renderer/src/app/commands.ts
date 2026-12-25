@@ -1,13 +1,17 @@
 import { snoozeFromNotification } from '@renderer/features/reminders/notices'
 import { completeReminder } from '@renderer/stores/reminders'
 import { useEffect } from 'react'
+import type { ArtifactSummary } from '@shared/artifacts'
 import {
   createDeepLinkNavigationCoordinator,
   type DeepLinkFailureReason,
 } from '@shared/deep-link-navigation'
 import { emitAppEvent } from '@renderer/app/events'
 import { toast } from '@renderer/components/ui/toast'
-import { openBotChat } from '@renderer/features/bots/open-bot-chat'
+import { landingPlace } from '@renderer/features/artifacts/change-walk'
+import { readPlaceOutline } from '@renderer/features/artifacts/place-outline'
+import { hasUsableBotSession } from '@renderer/features/bots/bot-tasks'
+import { openBotChat, openSessionHome } from '@renderer/features/bots/open-bot-chat'
 import { runGitMenuAction } from '@renderer/features/git/git-menu'
 import { askRemoveDevice } from '@renderer/features/settings/device-remove'
 import { openMarketplaceLink } from '@renderer/features/marketplace/open-link'
@@ -15,14 +19,18 @@ import { openOverviewDecision } from '@renderer/features/overview/use-overview'
 import { toggleActiveSidePanel } from '@renderer/features/shell/open-surfaces'
 import { openUpdatesFromCommand } from '@renderer/features/updates/open-updates'
 import { recordAction, watchNavigation } from '@renderer/lib/action-log'
-import { sessionHost } from '@renderer/lib/host'
-import { hostOfPath, hostPath } from '@renderer/lib/host-paths'
+import { botHost, sessionHost } from '@renderer/lib/host'
+import { hostOfPath, hostPath, onHost } from '@renderer/lib/host-paths'
 import { i18n } from '@renderer/lib/i18n'
 import { multiHost } from '@renderer/lib/platform'
 import {
   hostSupportsArchivedLazy,
   hydrateSessionSummaryResult,
 } from '@renderer/stores/archived-sessions'
+import { landArtifact } from '@renderer/stores/artifact-walk'
+import { refreshAllArtifacts, useArtifactsStore } from '@renderer/stores/artifacts'
+import { openBotTask } from '@renderer/stores/bot-panel'
+import { useBotsStore } from '@renderer/stores/bots'
 import { useConnectionStore } from '@renderer/stores/connection'
 import { openPlacedLine } from '@renderer/features/slots/placed-line'
 import { confirmDebugRestart } from '@renderer/stores/debug'
@@ -38,7 +46,10 @@ import { useTasksStore } from '@renderer/stores/tasks'
 import { checkForUpdates } from '@renderer/stores/updates'
 import { showZoomHint } from '@renderer/stores/zoom-hint'
 import {
+  MAIN_ARTIFACT_PANEL,
+  openArtifact,
   openArtifacts,
+  openBot,
   openMarketplace,
   openNewSession,
   openProviderSettings,
@@ -66,6 +77,10 @@ function deepLinkFailureToastKey(reason: DeepLinkFailureReason) {
   switch (reason) {
     case 'session_not_found':
       return 'common:deepLink.sessionNotFound' as const
+    case 'artifact_not_found':
+      return 'common:deepLink.artifactNotFound' as const
+    case 'request_not_found':
+      return 'common:deepLink.requestNotFound' as const
     case 'project_not_found':
       return 'common:deepLink.projectNotFound' as const
     case 'project_archived':
@@ -111,6 +126,8 @@ export function useAppCommands(): void {
       const unsubscribers = [
         useSessionsStore.subscribe(onHydrationUpdate),
         useProjectsStore.subscribe(onHydrationUpdate),
+        useArtifactsStore.subscribe(onHydrationUpdate),
+        useBotsStore.subscribe(onHydrationUpdate),
         useHostsStore.subscribe(onHydrationUpdate),
         useTasksStore.subscribe(onHydrationUpdate),
         useConnectionStore.subscribe(onHydrationUpdate),
@@ -132,9 +149,16 @@ export function useAppCommands(): void {
       getSnapshot() {
         const sessions = useSessionsStore.getState()
         const projects = useProjectsStore.getState()
+        const artifacts = useArtifactsStore.getState()
+        const bots = useBotsStore.getState()
         const tasks = useTasksStore.getState()
         const hosts = useHostsStore.getState()
         const connection = useConnectionStore.getState().agentHost
+        const artifactsById: Record<string, ArtifactSummary> = {}
+        for (const item of artifacts.list ?? []) artifactsById[item.id] = item
+        for (const item of artifacts.deleted ?? []) {
+          if (!(item.id in artifactsById)) artifactsById[item.id] = item
+        }
         return {
           sessionsById: sessions.byId,
           sessionsLoaded: sessions.loaded,
@@ -142,6 +166,13 @@ export function useAppCommands(): void {
           projects: projects.projects,
           projectsLoaded: projects.loaded,
           projectsError: projects.error,
+          artifactsById,
+          hiddenArtifactIds: artifacts.hidden,
+          artifactsLoaded: artifacts.list !== null && artifacts.deleted !== null,
+          artifactsError: artifacts.error,
+          requestsById: bots.requestsById,
+          botsLoaded: bots.loaded,
+          botsError: bots.error,
           taskIds: tasks.summaries,
           tasksLoaded: tasks.loaded,
           tasksError: tasks.error,
@@ -152,6 +183,10 @@ export function useAppCommands(): void {
           remoteHostsKeyFailed: hosts.status?.keyFailed === true,
           isRemoteHostListed: hostListed,
           isRemoteHostListsFailed: hostListsFailed,
+          isRemoteHostArtifactsRead: (hostId) => artifacts.hostsRead.includes(hostId),
+          isRemoteHostArtifactsFailed: (hostId) => artifacts.hostsFailed.includes(hostId),
+          isRemoteHostBotsLoaded: (hostId) => hostId in bots.loadedHosts,
+          isRemoteHostBotsFailed: (hostId) => hostId in bots.remoteErrors,
           isRemoteHostTasksSettled: (hostId) => Boolean(tasks.remoteSettled[hostId]),
           isRemoteHostTasksFailed: (hostId) => hostId in tasks.remoteErrors,
           canHydrateSession: hostSupportsArchivedLazy,
@@ -160,6 +195,7 @@ export function useAppCommands(): void {
       projectPathHelpers: { hostOfPath, rawPath: hostPath },
       sessionHostOf: (item) => sessionHost(item.id) ?? hostOfPath(item.projectPath),
       knownSessionHost: sessionHost,
+      requestHostsOf: (request) => [botHost(request.botId), request.targetHostId],
       hydrateSession: async (sessionId, hostId) => {
         const result = await hydrateSessionSummaryResult(sessionId, hostId, {
           includeFamily: true,
@@ -167,6 +203,18 @@ export function useAppCommands(): void {
         if (result.status === 'found') return { status: 'found', summary: result.summary }
         if (result.status === 'not_found') return { status: 'not_found' }
         return { status: 'error' }
+      },
+      hydrateArtifact: async (artifactId) => {
+        await refreshAllArtifacts()
+        const artifacts = useArtifactsStore.getState()
+        if (artifacts.hidden.has(artifactId)) return { status: 'not_found' }
+        const found =
+          artifacts.list?.find((a) => a.id === artifactId) ??
+          artifacts.deleted?.find((a) => a.id === artifactId) ??
+          null
+        if (found) return { status: 'found', artifact: found }
+        if (artifacts.error !== null || artifacts.hostsFailed.length > 0) return { status: 'error' }
+        return { status: 'not_found' }
       },
       onPendingChange(pending) {
         if (pending) attachWatchers()
@@ -201,6 +249,37 @@ export function useAppCommands(): void {
               )
             }
             return
+          case 'open-artifact': {
+            const { artifact, place } = resolution
+            openArtifact(artifact.id)
+            if (place) {
+              if (place.kind === 'slide' && place.slug !== null) {
+                void readPlaceOutline(artifact.id, artifact.version, 'slides').then((read) =>
+                  landArtifact(MAIN_ARTIFACT_PANEL, artifact.id, 'link', {
+                    place: landingPlace(place, read),
+                  }),
+                )
+              } else {
+                landArtifact(MAIN_ARTIFACT_PANEL, artifact.id, 'link', { place })
+              }
+            }
+            return
+          }
+          case 'open-request': {
+            const { request, session } = resolution
+            if (session) {
+              openSessionHome(session)
+            } else if (request.sessionId && hasUsableBotSession(request)) {
+              openSession(
+                request.sessionId,
+                onHost(request.targetHostId, hostPath(request.projectPath)),
+              )
+            } else {
+              openBot(request.botId)
+              openBotTask(request.botId, 'request', request.id, { highlight: true })
+            }
+            return
+          }
           case 'open-task':
             openTask(resolution.taskId)
             return
@@ -263,6 +342,12 @@ export function useAppCommands(): void {
           snoozeFromNotification(command.sessionId, command.title)
           break
         case 'open-project-target':
+          coordinator.submit(command)
+          break
+        case 'open-artifact':
+          coordinator.submit(command)
+          break
+        case 'open-request':
           coordinator.submit(command)
           break
         case 'open-overview-request':

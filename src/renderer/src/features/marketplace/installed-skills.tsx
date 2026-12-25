@@ -14,7 +14,7 @@ import {
 } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
 import { SKILL_SCENARIO_ORDER } from '@shared/marketplace-discover'
-import type { MarketSkill } from '@shared/marketplace'
+import { displayTitle, type MarketSkill } from '@shared/marketplace'
 import { Dropdown, EmptyState, Icon } from '@renderer/components/affect/app-shell'
 import { Button } from '@renderer/components/affect/button'
 import { SettingSwitch } from '@renderer/features/settings/controls'
@@ -379,7 +379,16 @@ export function InstalledSkillsTab({
       if (
         q &&
         !matchesText(
-          [item.title, item.skill.name, item.summary, item.publisherName, item.skill.origin],
+          [
+            item.title,
+            displayTitle(item.skill.name),
+            item.skill.name,
+            item.skill.displayName,
+            item.summary,
+            item.skill.description,
+            item.publisherName,
+            item.skill.origin,
+          ],
           q,
         )
       ) {

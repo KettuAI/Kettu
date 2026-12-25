@@ -6,6 +6,7 @@ import {
   parseClosing,
   parseHello,
   parseWelcome,
+  PATCH_IMAGE_REFS_FEATURE,
   PLUGIN_AGENTS_FEATURE,
   STRUCTURED_DIFF_FEATURE,
 } from './protocol'
@@ -106,6 +107,30 @@ describe('structured-diff feature negotiation', () => {
       structuredDiff: true,
     })
     expect(parsePortDevice({ id, name: 'Legacy', structuredDiff: 'yes' })).toEqual({
+      id,
+      name: 'Legacy',
+    })
+  })
+})
+
+describe('patch-image-refs feature negotiation', () => {
+  it('preserves patch-image-refs in hello, welcome, web link hello, and PortDevice parsing', () => {
+    const parsedHello = parseHello({ ...HELLO, features: [PATCH_IMAGE_REFS_FEATURE] })
+    expect(parsedHello?.features).toEqual([PATCH_IMAGE_REFS_FEATURE])
+
+    const parsedWelcome = parseWelcome({ ...WELCOME, features: [PATCH_IMAGE_REFS_FEATURE] })
+    expect(parsedWelcome?.features).toEqual([PATCH_IMAGE_REFS_FEATURE])
+
+    const webHello = hello({ kind: 'web', version: '1.0.0', platform: 'macOS' })
+    expect(webHello.features).toContain(PATCH_IMAGE_REFS_FEATURE)
+
+    const id = '0123456789abcdef0123456789abcdef'
+    expect(parsePortDevice({ id, name: 'Web', patchImageRefs: true })).toEqual({
+      id,
+      name: 'Web',
+      patchImageRefs: true,
+    })
+    expect(parsePortDevice({ id, name: 'Legacy', patchImageRefs: 'yes' })).toEqual({
       id,
       name: 'Legacy',
     })

@@ -275,7 +275,13 @@ function upsert(info: TerminalInfo, announceArrival = true): void {
   if (info.owner && info.commandHeld && before && !before.commandHeld) {
     agentTerminalArrived(panel, info.id, info.owner)
   }
-  replyRunInfo(info.id, info.busy, info.exitCode, info.commandHeld === true)
+  replyRunInfo(
+    info.id,
+    info.busy,
+    info.exitCode,
+    info.commandHeld === true,
+    info.commandCompleted === true,
+  )
   const signIn = signIns.get(info.id)
   if (signIn) {
     if (info.busy) {
@@ -707,9 +713,11 @@ export async function assignTerminals(projectPath: string, sessionId: string): P
   }
 }
 
-/** Whether closing `t` would stop a command that is still running. */
-export function isRunningTerminal(t: Pick<TerminalState, 'busy' | 'exitCode' | 'stale'>): boolean {
-  return !t.stale && t.busy && t.exitCode === null
+/** Whether closing `t` would stop a command that is still running or not yet confirmed idle. */
+export function isRunningTerminal(
+  t: Pick<TerminalState, 'busy' | 'commandPending' | 'exitCode' | 'stale'>,
+): boolean {
+  return !t.stale && (t.busy || t.commandPending === true) && t.exitCode === null
 }
 
 /** The terminals of these sessions with a command running, as their store last heard. */
@@ -931,6 +939,7 @@ function markStale(test: (id: string) => boolean): void {
           ...t,
           stale: true,
           busy: false,
+          commandPending: undefined,
           waiting: null,
           waitingSource: null,
           control: IDLE_CONTROL,

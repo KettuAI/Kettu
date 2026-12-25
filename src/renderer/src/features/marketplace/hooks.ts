@@ -34,6 +34,7 @@ import {
   fromCatalog,
   fromKept,
   matchesQuery,
+  matchesText,
   oauthFlow,
   updateFor,
   type Listing,
@@ -356,7 +357,6 @@ export function useKeptServers(query: string): { server: MarketServer; listing: 
   // The catalog gives a kept server its mark, badge and line once it has answered.
   useMarketplaceStore((s) => s.catalog)
   const texts = useInstalledText()
-  const needle = query.trim().toLocaleLowerCase()
   const named = useMemo(
     () =>
       kept.map((server) => {
@@ -367,7 +367,9 @@ export function useKeptServers(query: string): { server: MarketServer; listing: 
   )
   return named
     .map((server) => ({ server, listing: listingOf(scope, server) }))
-    .filter(({ listing, server }) => matchesQuery(listing, query) || server.name.includes(needle))
+    .filter(
+      ({ listing, server }) => matchesQuery(listing, query) || matchesText([server.name], query),
+    )
 }
 
 function listingOf(scope: HostScope, server: MarketServer): Listing {

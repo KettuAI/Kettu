@@ -963,6 +963,7 @@ async function start(): Promise<void> {
       }
     },
     dialogOpened: (tabId, type, accepted) => browserTools?.dialogOpened(tabId, type, accepted),
+    navigationNotice: (tabId, message) => browserTools?.navigationNotice(tabId, message),
     control: (sessionId) => browserTools?.control(sessionId) ?? IDLE_CONTROL,
     isInjecting: (tabId) => browserTools?.isInjecting(tabId) ?? false,
     overlayRequest: (sessionId, request) => {

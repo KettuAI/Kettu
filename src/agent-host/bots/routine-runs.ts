@@ -546,7 +546,11 @@ export class BotRoutineRuns {
       }
       await this.host.emitBotChanged(this.host.bots.get(bot.id) ?? bot)
       if (holdsBotSlot({ status: prevStatus }) && !holdsBotSlot(req)) {
-        this.host.scheduleDrainForBots([bot.id])
+        const drainIds = new Set([bot.id])
+        for (const other of this.host.requests.values()) {
+          if (other.status === 'queued') drainIds.add(other.botId)
+        }
+        this.host.scheduleDrainForBots(drainIds)
       }
     }
 
