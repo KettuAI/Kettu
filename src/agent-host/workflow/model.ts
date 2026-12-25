@@ -11,6 +11,7 @@ import {
   DELIVERABLE_URL_CHARS,
   LEGACY_OFFICIAL,
   MAX_STEP_DELIVERABLES,
+  MAX_WORKFLOW_PARALLEL,
   WORKFLOW_SOURCES,
   isAutoModelPool,
   isPace,
@@ -528,6 +529,11 @@ function isLockedWorkflow(value: unknown): value is Workflow {
     isString(value.name) &&
     (value.shortName === undefined || isString(value.shortName)) &&
     Number.isSafeInteger(value.sendBackLimit) &&
+    (value.parallel === undefined ||
+      (typeof value.parallel === 'number' &&
+        Number.isSafeInteger(value.parallel) &&
+        value.parallel >= 1 &&
+        value.parallel <= MAX_WORKFLOW_PARALLEL)) &&
     (value.maxRounds === undefined ||
       (typeof value.maxRounds === 'number' &&
         Number.isSafeInteger(value.maxRounds) &&

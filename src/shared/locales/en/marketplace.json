@@ -1596,7 +1596,10 @@
       "stepsWait_other": "{{steps}} · {{count}} wait for you",
       "sendBack": "Sends back",
       "sendBackLimit_one": "Up to {{count}} time each",
-      "sendBackLimit_other": "Up to {{count}} times each"
+      "sendBackLimit_other": "Up to {{count}} times each",
+      "parallel": "Parallel",
+      "parallelLimit_one": "Up to {{count}} step at once",
+      "parallelLimit_other": "Up to {{count}} steps at once"
     },
     "flow": {
       "title": "Flow",
@@ -4893,6 +4896,8 @@
         "limits": "Within the limits",
         "limitsOk_one": "1 file, {{size}}",
         "limitsOk_other": "{{count}} files, {{size}}",
+        "minKettu": "Needs Kettu {{version}} or later",
+        "minKettuWorkflowParallel": "This workflow sets limits.parallel. Older versions cannot read it, and the Marketplace item will require Kettu {{version}} or later.",
         "other": "Other checks",
         "scan": "Safety scan",
         "scanWait": "Runs when you publish"
@@ -5777,6 +5782,10 @@
     "needsKettu": "Needs Kettu {{needed}} or later. This is {{current}}.",
     "needsNewer": "This kind of item needs a newer Kettu.",
     "updateKettu": "Update Kettu",
+    "workflowMinKettuTitle": "Needs Kettu {{version}} or later",
+    "workflowMinKettuBody": "This workflow sets limits.parallel and needs Kettu {{version}} or later. Older versions of Kettu cannot read or run it.",
+    "workflowMinKettuConfirm": "Copy link",
+    "workflowMinKettuInline": "Needs Kettu {{version}} or later (uses limits.parallel).",
     "askTitle": "To see this listing, turn on the Marketplace",
     "askText": "You turned the Marketplace off in Settings. Once it’s on, Kettu connects to kettu.sh.",
     "openInBrowser": "View in browser",

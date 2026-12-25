@@ -90,6 +90,7 @@ import { BarGroup, BarRoom, TopBar } from '@renderer/features/shell/top-bar'
 import { BAR_TITLE } from '@renderer/features/shell/top-bar-layout'
 import { useRenaming } from '@renderer/features/sidebar/use-renaming'
 import { errorMessage, host, hostAt, sessionHost, taskHost } from '@renderer/lib/host'
+import { prepareWorkflowForHostSave } from '@renderer/lib/workflow-host-save'
 import { sendErrorMessage, sendOnce } from '@renderer/lib/send-once'
 import { hostOfPath } from '@renderer/lib/host-paths'
 import { layoutStorage } from '@renderer/lib/storage'
@@ -744,11 +745,13 @@ function TopDeliverablesCard({ view }: { view: TaskView }) {
     setSavingWorkflow(true)
     try {
       const yamlText = serializeWorkflowToYamlV2(view.workflow)
-      const saved = await hostAt(hostId, 'workflows.save', { text: yamlText, approve: true })
+      const prepared = prepareWorkflowForHostSave(yamlText, hostId)
+      const saved = await hostAt(hostId, 'workflows.save', { text: prepared.text, approve: true })
       await useWorkflowsStore.getState().load(hostId)
       setSavedToLibrary(true)
       toast(t('workbench.savedWorkflowToast', { name: saved.entry.name }), undefined, {
         tone: 'success',
+        ...(prepared.notice ? { description: prepared.notice } : {}),
       })
     } catch (reason) {
       toast(errorMessage(reason), undefined, { tone: 'warning' })

@@ -561,9 +561,11 @@ export function settleWorkflowEditorSave(
     readonly entry: WireWorkflowEntry
     readonly problems: readonly WorkflowProblem[]
     readonly navigateOnIdChange?: boolean
+    /** Actual text written when host-compatibility stripping adjusted the saved YAML. */
+    readonly savedText?: string
   },
 ): SettleWorkflowEditorSaveResult {
-  const { loadState, snapshot, workflowId, entry, problems } = params
+  const { loadState, snapshot, workflowId, entry, problems, savedText } = params
   const remainingInFlight = state.inFlightSaves.filter((s) => s.requestId !== snapshot.requestId)
   const isStale =
     snapshot.epoch !== state.epoch ||
@@ -601,10 +603,16 @@ export function settleWorkflowEditorSave(
     }
   }
 
+  const persistedYaml = savedText ?? snapshot.yaml
+  const persistedCanonical =
+    savedText !== undefined ? canonicalizeWorkflowYaml(savedText) : snapshot.canonicalYaml
   const nextState: WorkflowEditorDraftState = {
     ...state,
-    savedYaml: snapshot.yaml,
-    savedCanonicalYaml: snapshot.canonicalYaml,
+    ...(savedText !== undefined && matchesCurrentDraft
+      ? { yaml: persistedYaml, canonicalYaml: persistedCanonical }
+      : {}),
+    savedYaml: persistedYaml,
+    savedCanonicalYaml: persistedCanonical,
     savedRevision: snapshot.revision,
     lastAppliedSaveId: snapshot.requestId,
     inFlightSaves: remainingInFlight.length > 0 ? remainingInFlight : EMPTY_IN_FLIGHT_SAVES,

@@ -64,6 +64,7 @@ import { HARNESS_MANIFESTS } from '../plugins/convert'
 import { checkIcon, ICON_FILES } from '../plugins/icon'
 import { MANIFEST_FILE, readPackage, type PackageFile } from '../plugins/package'
 import { parseWorkflow, problemText } from '../workflow/format'
+import { workflowParallelMinKettuVersion } from '@shared/workflow'
 import { frontmatter } from './frontmatter'
 import { discoverLocalPublishCandidates, inflateZipEntry } from './inspect'
 import { problem, problemOf, problemWith } from './localized-error'
@@ -93,6 +94,8 @@ export interface FolderCheck {
   about: string | null
   /** The version its manifest names; a skill and a workflow name none. */
   version: string | null
+  /** Minimum Kettu version required to read/run this version (e.g. `0.1.109`), or null. */
+  minKettuVersion: string | null
   /** An MCP server's `server.json`. */
   server: Record<string, unknown> | null
   adds: PublishAdds[]
@@ -457,6 +460,7 @@ function readWorkflow(check: FolderCheck, file: CheckedFile): void {
   check.locales = Object.keys(locales).length > 0 ? locales : null
   check.category = workflow.category ?? null
   check.tags = workflow.tags ?? []
+  check.minKettuVersion = workflowParallelMinKettuVersion(workflow)
   const readme = check.files.find((item) => item.path === README)
   const about = readme?.text ? readme.data.toString('utf8').trim() : ''
   if (about.length > LISTING_ABOUT_CHARS) {
@@ -836,6 +840,7 @@ export async function checkFolder(target: string, appVersion: string): Promise<F
     description: null,
     about: null,
     version: null,
+    minKettuVersion: null,
     server: null,
     adds: [],
     runs: [],

@@ -16,7 +16,7 @@ import {
   DEFAULT_WORKFLOW_STEP_AGENT,
   DELIVERABLE_PATH_CHARS,
   MAX_TASK_NOTES,
-  MAX_TASK_STEPS,
+  effectiveTaskParallelLimit,
   isBackArrow,
   isInAutoModelPool,
   normalizeAutoModelPool,
@@ -1473,7 +1473,7 @@ export class TaskEngine implements TaskSessionHooks {
       )
     }
     // Text that does not read has no steps to check; saving it says what is wrong with it.
-    const { workflow } = parseWorkflow(params.text)
+    const { workflow } = parseWorkflow(params.text, this.deps.log)
     if (!workflow) return { missing: [], unchecked: [] }
     return this.rolesMissing(withStepRoles(workflow, params.stepRoles), pins, {})
   }
@@ -2932,7 +2932,7 @@ export class TaskEngine implements TaskSessionHooks {
     for (const { task, round } of queued) {
       if (working >= limit) break
       const own = byTask.get(task.id) ?? 0
-      if (own >= MAX_TASK_STEPS) continue
+      if (own >= effectiveTaskParallelLimit(task.workflow, limit)) continue
       working++
       byTask.set(task.id, own + 1)
       round.state = 'starting'

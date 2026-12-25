@@ -1104,6 +1104,11 @@ export class MarketTools {
           ),
       )
       if (check.kind === 'workflow') lines.push(...workflowLines(check.adds))
+      if (check.minKettuVersion) {
+        lines.push(
+          `Needs Kettu ${check.minKettuVersion} or later (sets limits.parallel); older versions cannot read this workflow.`,
+        )
+      }
       if (check.plugin) lines.push(...pluginLines(check.plugin))
       if (check.icon) lines.push(iconLine(check.icon))
       if (check.theme?.hints) {
@@ -1149,6 +1154,7 @@ export class MarketTools {
         slug: check.slug,
         description: check.description,
         version: plan.version,
+        ...(check.minKettuVersion ? { minKettuVersion: check.minKettuVersion } : {}),
         listing: listing ? listingName(listing) : null,
         current: listing?.current ?? null,
         files: check.files.length,
@@ -1401,6 +1407,7 @@ export class MarketTools {
     const account = this.deps.account()
     return {
       ...(check.kind === 'workflow' ? await this.workflowOf(check, from) : {}),
+      ...(check.minKettuVersion ? { minKettuVersion: check.minKettuVersion } : {}),
       ...(check.plugin ? this.pluginOf(plan) : {}),
       ...(check.theme ? { theme: check.theme } : {}),
       action: 'publish',
@@ -1499,6 +1506,7 @@ export class MarketTools {
       ...(listing ? {} : { visibility: visibility ?? DEFAULT_PUBLISH_VISIBILITY }),
       ...(check.server ? { server: check.server } : {}),
       ...(check.adds.length > 0 ? { adds: check.adds } : {}),
+      ...(check.minKettuVersion ? { minKettuVersion: check.minKettuVersion } : {}),
       ...(listing ? {} : firstListingText(check)),
       // What the publisher wrote on the publish page wins over what the folder gave.
       ...(text ? this.listingText(plan, text) : {}),

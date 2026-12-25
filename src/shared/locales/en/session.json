@@ -2883,6 +2883,8 @@
     },
     "stepsBy": "Steps run by",
     "worksWith": "Works with",
+    "minKettu": "Requires",
+    "minKettuWorkflowParallel": "Kettu {{version}} or later (sets limits.parallel; older versions cannot read it)",
     "runs": "Runs",
     "changes": "Changes",
     "change": {
