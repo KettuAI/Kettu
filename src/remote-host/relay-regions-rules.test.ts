@@ -2,7 +2,7 @@
 // list, where each token may go, the regions a host signs in to with its devices' preferences, and
 // the daily report.
 
-import { createPrivateKey, sign } from 'node:crypto'
+import { createPrivateKey, generateKeyPairSync, sign } from 'node:crypto'
 import { mkdtempSync, rmSync } from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
@@ -903,5 +903,120 @@ describe('the remote host’s relay regions', () => {
     // Cooling-down gz-1 sorts after healthy regions in activeRegions().
     const activeIds = t.regions.activeRegions().map((r) => r.id)
     expect(activeIds.indexOf('jp-1')).toBeLessThan(activeIds.indexOf('gz-1'))
+  })
+
+  it('logs stale device region lists at info without emitting a verification warning or replacing preference', async () => {
+    const fakeMain = 'https://relay.example.test'
+    const { publicKey, privateKey } = generateKeyPairSync('ed25519')
+    const rawPub = publicKey.export({ format: 'der', type: 'spki' }).subarray(-32)
+    const keys = { k1: rawPub.toString('base64url') }
+    const makeSigned = (
+      serial: number,
+      listRegions: { id: string; name: string; country?: string; url: string; state: 'active' }[],
+    ) => {
+      const payload = Buffer.from(
+        JSON.stringify({
+          v: 1,
+          serial,
+          issuedAt: 1_770_000_000 + serial,
+          place: { country: 'US', asn: 64512 },
+          regions: listRegions,
+        }),
+      ).toString('base64url')
+      const signature = sign(null, Buffer.from(`kettu-regions/1\n${payload}`), privateKey).toString(
+        'base64url',
+      )
+      return { key: 'k1', payload, signature }
+    }
+
+    const baseRegions = [
+      { id: 'main', name: 'Main', country: 'US', url: fakeMain, state: 'active' as const },
+      {
+        id: 'us-1',
+        name: 'US West',
+        country: 'US',
+        url: 'https://us-1.relay.example.test',
+        state: 'active' as const,
+      },
+      {
+        id: 'us-2',
+        name: 'US East',
+        country: 'US',
+        url: 'https://us-2.relay.example.test',
+        state: 'active' as const,
+      },
+      {
+        id: 'sg-1',
+        name: 'Singapore',
+        country: 'SG',
+        url: 'https://sg-1.relay.example.test',
+        state: 'active' as const,
+      },
+      {
+        id: 'hk-1',
+        name: 'Hong Kong',
+        country: 'HK',
+        url: 'https://hk-1.relay.example.test',
+        state: 'active' as const,
+      },
+    ]
+    const list18 = makeSigned(18, baseRegions)
+    const list20 = makeSigned(20, baseRegions)
+    const badSig = { ...list20, signature: 'A'.repeat(86) }
+
+    answers.features = ['regions', 'relay-tokens']
+    answers.signedList = list20
+    const dir = mkdtempSync(path.join(os.tmpdir(), 'kettu-region-stale-'))
+    cleanups.push(() => rmSync(dir, { recursive: true, force: true }))
+    const plans: (RelayRegion[] | null)[] = []
+    const logs: { level: string; message: string }[] = []
+    const now = Date.now()
+    const loaded = await RemoteRegions.load({
+      userDataPath: dir,
+      main: fakeMain,
+      app: 'desktop',
+      keys,
+      device: false,
+      accessToken: () => 'access-token',
+      relayToken: () => 'relay-token',
+      relayOn: () => true,
+      plan: (plan) => plans.push(plan),
+      hostChanged: () => {},
+      timesChanged: () => {},
+      log: (level, message) => logs.push({ level, message }),
+      now: () => now,
+    })
+    cleanups.push(() => loaded.stop())
+    loaded.update()
+    await expect.poll(() => loaded.source.list?.serial).toBe(20)
+
+    // Adopt a fresh preference first so we can verify a stale list leaves it untouched.
+    await loaded.preferred(DEVICE, { type: 'relay.prefer', regions: ['hk-1'], list: list20 })
+    expect(plans.at(-1)?.map((r) => r.id)).toContain('hk-1')
+
+    logs.length = 0
+    await loaded.preferred(DEVICE, { type: 'relay.prefer', regions: ['sg-1'], list: list18 })
+    expect(plans.at(-1)?.map((r) => r.id)).toContain('hk-1')
+    expect(logs.some((entry) => entry.level === 'warn')).toBe(false)
+    expect(
+      logs.some(
+        (entry) =>
+          entry.level === 'info' &&
+          entry.message.includes('stale') &&
+          entry.message.includes('18') &&
+          entry.message.includes('20'),
+      ),
+    ).toBe(true)
+
+    // A genuinely bad signature still warns as before.
+    logs.length = 0
+    await loaded.preferred(OTHER, { type: 'relay.prefer', regions: ['hk-1'], list: badSig })
+    expect(
+      logs.some(
+        (entry) =>
+          entry.level === 'warn' &&
+          entry.message === `Device ${OTHER} sent a region list that does not verify`,
+      ),
+    ).toBe(true)
   })
 })
