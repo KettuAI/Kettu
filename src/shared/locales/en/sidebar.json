@@ -301,7 +301,8 @@
       "errorEmptyPath": "Enter a folder path.",
       "errorNotAbsolute": "Enter an absolute folder path.",
       "errorDuplicate": "This folder is already added to the project.",
-      "errorOtherProject": "This folder already belongs to {{name}}.",
+      "isProject": "Also its own project",
+      "alsoIn": "Also in {{name}}",
       "iconButton": "Change project icon",
       "mcp": {
         "label": "MCP for this project",

@@ -23,6 +23,8 @@ export interface SubmittedNewSessionDraft {
   draft: string
   /** 提交时的纯文本内容（已包含产出品前缀，供失败回填比对）。 */
   text: string
+  /** The project its folder was chosen in, when that is an extra folder of the project. */
+  projectOwner?: string
   /** The existing scratch folder a No project session starts in, in place of a new one. */
   scratchFolder?: string
 }

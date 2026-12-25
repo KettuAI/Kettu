@@ -1714,6 +1714,7 @@ function SurfaceMenu({
         projectPath ? (
           <TerminalFolderSubmenu
             projectPath={projectPath}
+            panel={panel}
             onPick={(option) =>
               onTerminalFolder
                 ? onTerminalFolder(option)

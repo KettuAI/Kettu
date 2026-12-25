@@ -2926,7 +2926,6 @@
     "atLeastOneFolder": "项目至少需要保留一个源文件夹",
     "primaryFolderRequired": "主源文件夹无法移除",
     "duplicateFolder": "{{path}} 已在该项目中",
-    "folderInOtherProject": "{{path}} 已属于项目 {{name}}",
     "folderChanging": "正在更换一个项目的文件夹。完成或取消后才能开始新的运行。",
     "folderRefused": "这个项目不能使用该文件夹。",
     "folderInterrupted": "更换中断了，所有内容都已退回原样。可以再试一次。",

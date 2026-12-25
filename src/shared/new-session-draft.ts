@@ -9,6 +9,8 @@ export interface NewSessionDraftLike {
   /** True when the user explicitly chose the agent in the New session screen rather than receiving a default. */
   agentChosen?: boolean
   projectPath: string | null
+  /** The project `projectPath` was chosen in, when it is an extra folder of it. */
+  projectOwner?: string
   noProject: boolean
   hostId?: string | null
   parentId?: string

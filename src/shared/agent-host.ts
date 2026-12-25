@@ -2888,8 +2888,9 @@ export interface HostContract
   'projects.refreshMissing': { params: { path?: string } | void; result: Project[] }
   // Whether to ask the user first, as the folder is an extra one of a project that lost its own.
   'projects.checkOpen': { params: { path: string }; result: ProjectOpenCheck }
-  // A folder some project has opens that project, also one that lost its own folder, since not
-  // every client can ask. `asNew` makes it a project of its own in that last case.
+  // Opens the project whose own folder it is, or makes it one, also when other projects have it as
+  // an extra folder. When those all lost their own folder one of them opens instead, since not every
+  // client can ask; `asNew` makes it a project of its own then too.
   'projects.add': { params: { path: string; asNew?: boolean }; result: Project }
   'projects.update': {
     params: {
@@ -3049,6 +3050,9 @@ export interface HostContract
     params: {
       agentId: AgentId
       projectPath: string | null
+      // The own folder of the project it is started from, since several may have `projectPath`;
+      // left out or not one that has it, the host picks the project.
+      projectOwner?: string
       parentId?: string
       options?: Record<string, string | boolean>
       /** 显式指定本次会话使用的模型服务商；传 null 表示显式切回官方账号；省略时沿用默认配置且不强制隔离。 */
@@ -3740,6 +3744,7 @@ export interface HostContract
     params: {
       agentId: AgentId
       projectPath: string | null
+      projectOwner?: string // as in sessions.create
       parentId?: string
       options?: Record<string, string | boolean>
       /** 显式指定预建会话使用的模型服务商；传 null 表示显式切回官方账号；省略时沿用默认配置。 */

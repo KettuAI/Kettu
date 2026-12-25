@@ -150,10 +150,10 @@ describe('primary-path precedence & deduplicated ownership (#8361)', () => {
     ['A before B', [projectA, projectB]],
     ['B before A', [projectB, projectA]],
   ] as const) {
-    it(`assigns sessions and paths under Project B primary path exclusively to B (${label})`, () => {
+    it(`gives sessions and paths under Project B's primary path to B, but for those started from A (${label})`, () => {
       const sessionInB = { projectPath: '/data/dev/code/20230919hdsp/hdsp-ops' }
       const sessionInBWithTrailingSlash = { projectPath: '/data/dev/code/20230919hdsp/hdsp-ops/' }
-      const sessionInBWithStaleOwner = {
+      const sessionInBStartedFromA = {
         projectPath: '/data/dev/code/20230919hdsp/hdsp-ops',
         projectOwner: projectA.path,
       }
@@ -169,11 +169,16 @@ describe('primary-path precedence & deduplicated ownership (#8361)', () => {
         'hdsp-metadata',
       )
 
-      for (const session of [sessionInB, sessionInBWithTrailingSlash, sessionInBWithStaleOwner]) {
+      for (const session of [sessionInB, sessionInBWithTrailingSlash]) {
         expect(findProjectForSession(projects, session)?.name).toBe('hdsp-ops')
         expect(sessionBelongsToProject(session, projectB, projects)).toBe(true)
         expect(sessionBelongsToProject(session, projectA, projects)).toBe(false)
       }
+
+      expect(findProjectForSession(projects, sessionInBStartedFromA)?.name).toBe('hdsp-metadata')
+      expect(sessionBelongsToProject(sessionInBStartedFromA, projectA, projects)).toBe(true)
+      expect(sessionBelongsToProject(sessionInBStartedFromA, projectB, projects)).toBe(false)
+      expect(findProjectForPath(projects, projectB.path, projectA.path)?.name).toBe('hdsp-metadata')
 
       // Project A still owns its primary folder and its non-colliding extra folder.
       expect(findProjectForSession(projects, sessionInA)?.name).toBe('hdsp-metadata')
