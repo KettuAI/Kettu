@@ -56,6 +56,7 @@ import { toast } from '@renderer/components/ui/toast'
 import { chatTitleText } from '@renderer/features/bots/chat-titles'
 import { BotAvatar } from '@renderer/features/bots/bot-avatar'
 import { useBotChannels } from '@renderer/features/bots/bot-page-model'
+import { useFilteredBotEntries } from '@renderer/features/bots/use-paused-bot-filter'
 import { useOpenWork } from '@renderer/features/bots/use-bot-open-work'
 import { useDraftedSelector } from '@renderer/features/session/composer/drafts'
 import { HostIcon } from '@renderer/features/settings/remote-parts'
@@ -103,6 +104,7 @@ import {
   isBotInTopPinned,
   useBotImportHost,
   useGlobalBots,
+  useHiddenPausedHoldsCurrent,
   useHostBots,
   useInGroupOrder,
 } from './bot-group-hooks'
@@ -266,9 +268,22 @@ export const BotsGroup = memo(function BotsGroup({
   const loaded = useBotsStore((s) => s.loaded)
   const botGroupsByHost = useBotGroupsStore((s) => s.byHost)
   const allBots = useHostBots(hostId, away)
+  const allEntries = useMemo(
+    () => allBots.map((bot) => ({ bot, hostId, away })),
+    [allBots, hostId, away],
+  )
+  const filteredAll = useFilteredBotEntries(allEntries)
+  const hiddenIds = useMemo(
+    () => new Set(filteredAll.hidden.map((entry) => entry.bot.id)),
+    [filteredAll.hidden],
+  )
   const bots = useMemo(
-    () => allBots.filter((bot) => !isBotInTopPinned(botGroupsByHost, hostId, bot.id, false)),
-    [allBots, botGroupsByHost, hostId],
+    () =>
+      allBots.filter(
+        (bot) =>
+          !hiddenIds.has(bot.id) && !isBotInTopPinned(botGroupsByHost, hostId, bot.id, false),
+      ),
+    [allBots, hiddenIds, botGroupsByHost, hostId],
   )
   const hasUnpinnedGroup = useMemo(
     () => botGroupsByHost[hostId ?? '']?.groups.some((g) => g.pinnedAt == null) ?? false,
@@ -278,7 +293,9 @@ export const BotsGroup = memo(function BotsGroup({
   const listed = useMemo(() => bots.map((bot) => ({ bot, hostId, away })), [bots, hostId, away])
   const entries = useInGroupOrder(listed, hosts, false)
   const open = useViewStore((s) => isBotsGroupOpen(s.collapsedProjects, hostId))
-  if (!loaded || (entries.length === 0 && !hasUnpinnedGroup)) return null
+  if (!loaded || (entries.length === 0 && filteredAll.hiddenCount === 0 && !hasUnpinnedGroup)) {
+    return null
+  }
   const label = t('sidebar.section')
 
   return (
@@ -328,12 +345,19 @@ export const GlobalBotsGroup = memo(function GlobalBotsGroup({
   const loaded = useBotsStore((s) => s.loaded)
   const botGroupsByHost = useBotGroupsStore((s) => s.byHost)
   const allEntries = useGlobalBots(hosts, away)
+  const filteredAll = useFilteredBotEntries(allEntries)
+  const hiddenIds = useMemo(
+    () => new Set(filteredAll.hidden.map((entry) => entry.bot.id)),
+    [filteredAll.hidden],
+  )
   const remaining = useMemo(
     () =>
       allEntries.filter(
-        (entry) => !isBotInTopPinned(botGroupsByHost, entry.hostId, entry.bot.id, false),
+        (entry) =>
+          !hiddenIds.has(entry.bot.id) &&
+          !isBotInTopPinned(botGroupsByHost, entry.hostId, entry.bot.id, false),
       ),
-    [allEntries, botGroupsByHost],
+    [allEntries, hiddenIds, botGroupsByHost],
   )
   const entries = useInGroupOrder(remaining, hosts, true)
   const hasUnpinnedGroup = useMemo(
@@ -346,7 +370,9 @@ export const GlobalBotsGroup = memo(function GlobalBotsGroup({
   const open = useViewStore((s) => isGlobalBotsGroupOpen(s.collapsedProjects))
   const importHost = useBotImportHost(hosts)
   const [addOpen, setAddOpen] = useState(false)
-  if (!loaded || (entries.length === 0 && !hasUnpinnedGroup)) return null
+  if (!loaded || (entries.length === 0 && filteredAll.hiddenCount === 0 && !hasUnpinnedGroup)) {
+    return null
+  }
   const label = t('sidebar.section')
 
   return (
@@ -386,14 +412,36 @@ export function GlobalBotList({
 }) {
   const botGroupsByHost = useBotGroupsStore((s) => s.byHost)
   const allEntries = useGlobalBots(hosts, away)
-  const entries = useMemo(
+  const filteredAll = useFilteredBotEntries(allEntries)
+  const hiddenIds = useMemo(
+    () => new Set(filteredAll.hidden.map((entry) => entry.bot.id)),
+    [filteredAll.hidden],
+  )
+  const hiddenHoldsCurrent = useHiddenPausedHoldsCurrent(filteredAll.hidden)
+  const unpinned = useMemo(
     () =>
       allEntries.filter(
         (entry) => !isBotInTopPinned(botGroupsByHost, entry.hostId, entry.bot.id, false),
       ),
     [allEntries, botGroupsByHost],
   )
-  return <SidebarBotList entries={entries} hosts={hosts} away={away} merged renderRow={botRow} />
+  const allOrderIds = useMemo(() => unpinned.map((entry) => entry.bot.id), [unpinned])
+  const entries = useMemo(
+    () => unpinned.filter((entry) => !hiddenIds.has(entry.bot.id)),
+    [unpinned, hiddenIds],
+  )
+  return (
+    <SidebarBotList
+      entries={entries}
+      allOrderIds={allOrderIds}
+      hiddenPausedCount={filteredAll.hiddenCount}
+      hiddenPausedHoldsCurrent={hiddenHoldsCurrent}
+      hosts={hosts}
+      away={away}
+      merged
+      renderRow={botRow}
+    />
+  )
 }
 
 /** A host's Bots under its heading in the all-hosts view, with no heading of their own. */
@@ -409,6 +457,16 @@ export const HostBots = memo(function HostBots({
   const noProjects = useProjectsStore((s) => s.noProjects)
   const botOrder = pinnedBotOrder(noProjects)
   const allBots = useHostBots(hostId, away)
+  const allEntries = useMemo(
+    () => allBots.map((bot) => ({ bot, hostId, away })),
+    [allBots, hostId, away],
+  )
+  const filteredAll = useFilteredBotEntries(allEntries)
+  const hiddenIds = useMemo(
+    () => new Set(filteredAll.hidden.map((entry) => entry.bot.id)),
+    [filteredAll.hidden],
+  )
+  const hiddenHoldsCurrent = useHiddenPausedHoldsCurrent(filteredAll.hidden)
   const grouped = useMemo(
     () => botGroupsByHost[hostId ?? '']?.groups.some((g) => g.pinnedAt == null) ?? false,
     [botGroupsByHost, hostId],
@@ -434,18 +492,30 @@ export const HostBots = memo(function HostBots({
   const hosts = useMemo(() => [hostId], [hostId])
   const awayIds = useMemo(() => (away && hostId !== null ? [hostId] : []), [away, hostId])
   const hostPinnedEntries = useMemo(
-    () => hostPinned.map((bot) => ({ bot, hostId, away })),
-    [hostPinned, hostId, away],
+    () => hostPinned.filter((bot) => !hiddenIds.has(bot.id)).map((bot) => ({ bot, hostId, away })),
+    [hostPinned, hiddenIds, hostId, away],
   )
+  const allOrderIds = useMemo(() => regular.map((bot) => bot.id), [regular])
   const entries = useMemo(
-    () => regular.map((bot) => ({ bot, hostId, away })),
-    [regular, hostId, away],
+    () => regular.filter((bot) => !hiddenIds.has(bot.id)).map((bot) => ({ bot, hostId, away })),
+    [regular, hiddenIds, hostId, away],
   )
-  if (!loaded || (hostPinned.length === 0 && regular.length === 0 && !grouped)) return null
+  if (
+    !loaded ||
+    (hostPinnedEntries.length === 0 &&
+      entries.length === 0 &&
+      filteredAll.hiddenCount === 0 &&
+      !grouped)
+  ) {
+    return null
+  }
   return (
     <SidebarBotList
       entries={entries}
       hostPinnedEntries={hostPinnedEntries}
+      allOrderIds={allOrderIds}
+      hiddenPausedCount={filteredAll.hiddenCount}
+      hiddenPausedHoldsCurrent={hiddenHoldsCurrent}
       hosts={hosts}
       away={awayIds}
       renderRow={botRow}
@@ -457,14 +527,38 @@ export const HostBots = memo(function HostBots({
 export function BotList({ hostId, away }: { hostId: string | null; away: boolean }) {
   const botGroupsByHost = useBotGroupsStore((s) => s.byHost)
   const allBots = useHostBots(hostId, away)
-  const bots = useMemo(
+  const allEntries = useMemo(
+    () => allBots.map((bot) => ({ bot, hostId, away })),
+    [allBots, hostId, away],
+  )
+  const filteredAll = useFilteredBotEntries(allEntries)
+  const hiddenIds = useMemo(
+    () => new Set(filteredAll.hidden.map((entry) => entry.bot.id)),
+    [filteredAll.hidden],
+  )
+  const hiddenHoldsCurrent = useHiddenPausedHoldsCurrent(filteredAll.hidden)
+  const unpinned = useMemo(
     () => allBots.filter((bot) => !isBotInTopPinned(botGroupsByHost, hostId, bot.id, false)),
     [allBots, botGroupsByHost, hostId],
   )
+  const allOrderIds = useMemo(() => unpinned.map((bot) => bot.id), [unpinned])
   const hosts = useMemo(() => [hostId], [hostId])
   const awayIds = useMemo(() => (away && hostId !== null ? [hostId] : []), [away, hostId])
-  const entries = useMemo(() => bots.map((bot) => ({ bot, hostId, away })), [bots, hostId, away])
-  return <SidebarBotList entries={entries} hosts={hosts} away={awayIds} renderRow={botRow} />
+  const entries = useMemo(
+    () => unpinned.filter((bot) => !hiddenIds.has(bot.id)).map((bot) => ({ bot, hostId, away })),
+    [unpinned, hiddenIds, hostId, away],
+  )
+  return (
+    <SidebarBotList
+      entries={entries}
+      allOrderIds={allOrderIds}
+      hiddenPausedCount={filteredAll.hiddenCount}
+      hiddenPausedHoldsCurrent={hiddenHoldsCurrent}
+      hosts={hosts}
+      away={awayIds}
+      renderRow={botRow}
+    />
+  )
 }
 
 const botRow: RenderBotRow = ({ bot, hostId, away }, handleRef) => (

@@ -83,8 +83,11 @@
       "delete": "删除 Bot…",
       "importBot": "导入 Bot…",
       "openBotPage": "打开 Bot 页",
-      "sortChatsByActivity": "对话按活动时间排列"
+      "sortChatsByActivity": "对话按活动时间排列",
+      "hidePaused": "隐藏已暂停的 Bot"
     },
+    "hiddenPaused_other": "已隐藏 {{count}} 个已暂停的 Bot",
+    "showPaused": "显示已暂停的 Bot",
     "chatCount_other": "{{count}} 个对话",
     "workCount_other": "{{count}} 件工作",
     "toggleWork_other": "展开或收起 {{name}} 的 {{count}} 件工作",

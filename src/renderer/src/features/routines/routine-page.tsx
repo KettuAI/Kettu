@@ -4,6 +4,7 @@
 import {
   useEffect,
   useLayoutEffect,
+  useMemo,
   useRef,
   useState,
   useSyncExternalStore,
@@ -62,6 +63,7 @@ import { toast } from '@renderer/components/ui/toast'
 import { Tooltip, TooltipContent, TooltipTrigger } from '@renderer/components/ui/tooltip'
 import { isEditable } from '@renderer/features/artifacts/keys'
 import { AgentMenu } from '@renderer/features/session/new-session/agent-menu'
+import { useFilteredBotEntries } from '@renderer/features/bots/use-paused-bot-filter'
 import { ProjectMenu } from '@renderer/features/session/new-session/project-menu'
 import { useProjectHostVersion } from '@renderer/features/sidebar/project-menu-model'
 import { TopBar } from '@renderer/features/shell/top-bar'
@@ -1293,7 +1295,14 @@ function RoutineFields({
     if (hostKey in state.loadedHosts || hostKey in state.loadingHosts) return
     void state.load(hostId)
   }, [hostId, hostOffline])
-  const hostBots = sortBotsByPriority(botsOn(botsById, botHomes, hostId))
+  const allHostBots = useMemo(
+    () =>
+      sortBotsByPriority(botsOn(botsById, botHomes, hostId)).map((bot) => ({
+        bot,
+        away: hostOffline,
+      })),
+    [botsById, botHomes, hostId, hostOffline],
+  )
   const resolvedBot = resolveRoutineBot({
     hostId,
     botId,
@@ -1304,6 +1313,9 @@ function RoutineFields({
     botsError,
     hostOffline,
   })
+  const hostBots = useFilteredBotEntries(allHostBots, {
+    alwaysKeepId: resolvedBot.bot?.id ?? null,
+  }).visible.map((entry) => entry.bot)
   const botGrantLevel =
     resolvedBot.bot !== null
       ? botRoutineGrantLevel(resolvedBot.bot, projects, hostId, projectPath, hostPlatform)
