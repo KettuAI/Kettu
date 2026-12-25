@@ -4,7 +4,7 @@
 
 import type { CallToolResult, Tool } from '@modelcontextprotocol/sdk/types.js'
 import { harnessOf } from '@shared/agents'
-import type { AgentId, ConfigOption } from '@shared/thread'
+import type { AgentId, ConfigOption, SessionView } from '@shared/thread'
 import { removesHiddenSessions } from './acp/hidden-sessions'
 import type { Caller } from './artifacts/tools'
 import { SERVICE_NAME } from './service-name'
@@ -84,6 +84,102 @@ export function suggestionRoute(
   }
   if (removesHiddenSessions(harness) && capabilities?.forkSession) return 'fork'
   return allowsKettuTools ? 'tool' : null
+}
+
+/**
+ * Resolves Antigravity's suggestion mode for a session record: uses a pinned route, falls back to
+ * `'tool'` for legacy sessions that already received instructions before route persistence, and
+ * reads `KETTU_AGY_SUGGEST` for fresh sessions.
+ */
+export function resolvedAgySuggestMode(
+  record: {
+    acpSessionId: string
+    suggestRoute?: string
+    systemPromptSentTo?: string
+    memorySentTo?: string
+  },
+  freshPrefix = false,
+): AgySuggestMode {
+  if (
+    record.suggestRoute === 'marker' ||
+    record.suggestRoute === 'tool' ||
+    record.suggestRoute === 'off'
+  ) {
+    return record.suggestRoute
+  }
+  if (
+    !freshPrefix &&
+    record.acpSessionId !== '' &&
+    (record.systemPromptSentTo === record.acpSessionId ||
+      record.memorySentTo === record.acpSessionId)
+  ) {
+    return 'tool'
+  }
+  return agySuggestMode()
+}
+
+/**
+ * Resolves Codex's suggestion mode for a session record: uses a pinned route, falls back to
+ * `'fork'` for legacy sessions that started before route persistence so resuming keeps
+ * `developerInstructions` stable for prompt caching, and reads `KETTU_CODEX_SUGGEST` for fresh
+ * sessions.
+ */
+export function resolvedCodexSuggestMode(
+  record: { acpSessionId: string; suggestRoute?: string },
+  freshPrefix = false,
+): CodexSuggestMode {
+  if (
+    record.suggestRoute === 'marker' ||
+    record.suggestRoute === 'fork' ||
+    record.suggestRoute === 'off'
+  ) {
+    return record.suggestRoute
+  }
+  if (!freshPrefix && record.acpSessionId !== '') return 'fork'
+  return codexSuggestMode()
+}
+
+/**
+ * Resolves the persisted `suggestRoute` after switching a session to `agentId`:
+ * - when resuming an earlier native thread (`resumingEarlier`), pins the new agent's current
+ *   default route (or `'off'` when suggestions are ineligible/disabled) so resume never falls back
+ *   to legacy `'fork'`/`'tool'` heuristics;
+ * - when starting a fresh native thread, clears any previous agent's route so `attachOptions`
+ *   resolves and pins the new agent's current default on Turn 1.
+ */
+export function switchedSuggestRoute(
+  agentId: AgentId,
+  origin: SessionView['origin'] | undefined,
+  wantsSuggestions: boolean,
+  resumingEarlier: boolean,
+  agyMode: AgySuggestMode = agySuggestMode(),
+  codexMode: CodexSuggestMode = codexSuggestMode(),
+): AgySuggestMode | CodexSuggestMode | undefined {
+  if (origin === 'subagent' || !resumingEarlier) return undefined
+  const harness = harnessOf(agentId)
+  if (harness === 'codex') return wantsSuggestions ? codexMode : 'off'
+  if (harness === 'antigravity') return wantsSuggestions ? agyMode : 'off'
+  return undefined
+}
+
+/** Applies `switchedSuggestRoute` to `record` in place after switching agents. */
+export function applySwitchedSuggestRoute(
+  record: {
+    agentId: AgentId
+    origin?: SessionView['origin']
+    acpSessionId: string
+    suggestRoute?: AgySuggestMode | CodexSuggestMode
+  },
+  wantsSuggestions: boolean,
+): void {
+  const next = switchedSuggestRoute(
+    record.agentId,
+    record.origin,
+    wantsSuggestions,
+    record.acpSessionId !== '',
+  )
+  if (next !== undefined) record.suggestRoute = next
+  else delete record.suggestRoute
 }
 
 /** Whether the session is in plan mode, where no suggestion is given, as Claude Code gives none. */

@@ -3,6 +3,7 @@ import { ArrowTurnDownIcon, Copy01Icon, Tick02Icon, Undo03Icon } from '@hugeicon
 import { HugeiconsIcon } from '@hugeicons/react'
 import { useTranslation } from 'react-i18next'
 import { useShallow } from 'zustand/react/shallow'
+import { splitLeadingThinking } from '@shared/leading-thinking'
 import { userEditPlacement } from '@shared/rewind'
 import type { FromDevice, StopReason, UserContent } from '@shared/thread'
 import { forkSession } from '@renderer/app/actions'
@@ -267,7 +268,7 @@ export const ReplyFooter = memo(
       return agentIds
         .map((id) => {
           const entry = byId?.[id]
-          return entry?.kind === 'agent' ? entry.markdown.trim() : ''
+          return entry?.kind === 'agent' ? splitLeadingThinking(entry.markdown).body.trim() : ''
         })
         .filter(Boolean)
         .join('\n\n')

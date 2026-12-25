@@ -10084,3 +10084,99 @@ describe('the workspace of a ChatGPT sign-in', () => {
     expect((await read(await folder('workspace-one', 'old@example.com'))).id).toBeUndefined()
   })
 })
+
+describe('leading <thinking> streaming with Codex marker stripping and turn abort (#10978)', () => {
+  it('splits split-chunk leading <thinking> into thought while preserving trailing kettu-next markers and flushing on abort', async () => {
+    const { server, connection } = await connect()
+    server.on('thread/start', (params) =>
+      threadResponse('thr-think', { cwd: params.cwd as string }),
+    )
+    let turnSeq = 0
+    server.on('turn/start', () => ({ turn: turn(`t${++turnSeq}`, 'inProgress') }))
+    await connection.newSession('/project')
+    const t = threadTarget()
+    connection.register('thr-think', t.target)
+
+    // 1. Streaming leading <thinking> + visible reply + trailing suggestion marker.
+    const turn1 = connection.prompt('thr-think', [{ type: 'text', text: 'check it' }])
+    await until(() => server.sent('turn/start').length === 1)
+    server.notify('turn/started', { threadId: 'thr-think', turn: turn('t1', 'inProgress') })
+    server.notify('item/started', {
+      threadId: 'thr-think',
+      turnId: 't1',
+      item: { type: 'agentMessage', id: 'm1', text: '', phase: 'final_answer' },
+    })
+    for (const delta of [
+      '<thin',
+      'king>**Checking ',
+      'repo**</thin',
+      'king>\n\nAll good.',
+      '\n<!--ket',
+      'tu-next: Run tests-->',
+    ]) {
+      server.notify('item/agentMessage/delta', {
+        threadId: 'thr-think',
+        turnId: 't1',
+        itemId: 'm1',
+        delta,
+      })
+      await tick()
+      const agents = t.entries().filter((e) => e.kind === 'agent')
+      for (const a of agents) {
+        expect(a.markdown).not.toContain('<thin')
+        expect(a.markdown).not.toContain('</thin')
+        expect(a.markdown).not.toContain('kettu-next')
+      }
+    }
+    server.notify('item/completed', {
+      threadId: 'thr-think',
+      turnId: 't1',
+      item: {
+        type: 'agentMessage',
+        id: 'm1',
+        text: '<thinking>**Checking repo**</thinking>\n\nAll good.\n<!--kettu-next: Run tests-->',
+        phase: 'final_answer',
+      },
+    })
+    server.notify('turn/completed', { threadId: 'thr-think', turn: turn('t1', 'completed') })
+    const res1 = await turn1
+    expect(res1.markerSuggestion).toEqual({ text: 'Run tests', status: 'hit' })
+    expect(
+      t.entries().map((e) => ({
+        kind: e.kind,
+        markdown: 'markdown' in e ? e.markdown : null,
+        streaming: 'streaming' in e ? e.streaming : null,
+      })),
+    ).toEqual([
+      { kind: 'thought', markdown: '**Checking repo**', streaming: false },
+      { kind: 'agent', markdown: 'All good.', streaming: false },
+    ])
+
+    // 2. Turn interrupted before item/completed flushes buffered leading <thinking> without losing content.
+    const turn2 = connection.prompt('thr-think', [{ type: 'text', text: 'aborted turn' }])
+    await until(() => server.sent('turn/start').length === 2)
+    server.notify('turn/started', { threadId: 'thr-think', turn: turn('t2', 'inProgress') })
+    server.notify('item/started', {
+      threadId: 'thr-think',
+      turnId: 't2',
+      item: { type: 'agentMessage', id: 'm2', text: '', phase: 'commentary' },
+    })
+    server.notify('item/agentMessage/delta', {
+      threadId: 'thr-think',
+      turnId: 't2',
+      itemId: 'm2',
+      delta: '<thinking>Halfway through</thin',
+    })
+    await tick()
+    server.notify('turn/completed', { threadId: 'thr-think', turn: turn('t2', 'interrupted') })
+    await turn2
+    const last = t.entries().at(-1)
+    expect(last).toMatchObject({
+      kind: 'thought',
+      markdown: 'Halfway through</thin',
+      streaming: false,
+    })
+
+    connection.close()
+  })
+})

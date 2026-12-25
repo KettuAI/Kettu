@@ -3,6 +3,7 @@
 // and Kettu's own records stay out.
 
 import { emptyReplyPrompt } from '@shared/empty-reply'
+import { splitLeadingThinking } from '@shared/leading-thinking'
 import { codeSpan, joinBlocks, messageMarkdown, numberRepeats } from '@shared/markdown-export'
 import {
   kettuEventFrom,
@@ -165,7 +166,7 @@ export function exportItems(entries: readonly ThreadEntry[], context: ExportCont
         break
       }
       case 'agent': {
-        const text = body([entry.markdown], entry.attachments, words)
+        const text = body([splitLeadingThinking(entry.markdown).body], entry.attachments, words)
         if (text) items.push({ kind: 'reply', text })
         break
       }
