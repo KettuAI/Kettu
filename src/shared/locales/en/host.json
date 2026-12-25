@@ -1163,6 +1163,36 @@
   "codebuddy": {
     "model": {
       "syncFailed": "Could not sync the selected model ({{model}}) with {{agent}} before sending ({{error}}). Try sending again."
+    },
+    "mode": {
+      "default": {
+        "name": "Always Ask",
+        "description": "Prompts for permission on first use of each tool"
+      },
+      "acceptEdits": {
+        "name": "Accept Edits",
+        "description": "Automatically accepts file edits; still asks before commands"
+      },
+      "plan": {
+        "name": "Plan",
+        "description": "Reads and plans without modifying files or running commands"
+      },
+      "auto": {
+        "name": "Auto",
+        "description": "Automatically reviews and approves safe actions"
+      },
+      "dontAsk": {
+        "name": "Don't Ask",
+        "description": "Never prompts; denies actions that are not pre-approved"
+      },
+      "bypassPermissions": {
+        "name": "Bypass Permissions",
+        "description": "Skips permission prompts. Use in a sandbox or worktree"
+      },
+      "fullAccess": {
+        "name": "Full Access",
+        "description": "Skips all permission checks. Use in a sandbox or worktree"
+      }
     }
   },
   "antigravity": {
