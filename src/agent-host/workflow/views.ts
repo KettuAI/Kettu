@@ -294,6 +294,7 @@ function roundView(task: TaskRecord, round: RoundRecord): RoundView {
     ...(round.userInput ? { userInput: structuredClone(round.userInput) } : {}),
     ...(round.generatedTitle !== undefined ? { generatedTitle: round.generatedTitle } : {}),
     ...(round.titleLocked ? { titleLocked: true } : {}),
+    ...(round.missingTools?.length ? { missingTools: [...round.missingTools] } : {}),
     merge: round.merge
       ? {
           branches: round.merge.lanes.map((id) => laneOf(task, id)?.worktree?.branch ?? id),
@@ -422,6 +423,9 @@ export function viewOf(task: TaskRecord, pullRequests: readonly string[] = []): 
       : {}),
     deliverables: deliverablesOf(task, pullRequests),
     ...(kept.length > 0 ? { keptWorktrees: kept } : {}),
+    ...(task.pendingRemoteStops?.length
+      ? { pendingRemoteStops: task.pendingRemoteStops.map((s) => ({ ...s })) }
+      : {}),
   }
 }
 

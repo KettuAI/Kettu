@@ -507,12 +507,34 @@ export async function handleHostBridgeCall(params: {
           const created = (await callHost(call.hostId, 'sessions.create', params)) as SessionSummary
           return { ok: true, data: created }
         } catch (error) {
+          let cause: unknown = error
+          // Older hosts that reject `remoteStartedBy.tools` still run the step without it,
+          // keeping `allowedPaths`, `permissionMode`, and `remoteStartedBy` intact.
+          if (
+            isPortError(cause) &&
+            cause.code === 'invalid_params' &&
+            params.remoteStartedBy?.tools !== undefined
+          ) {
+            const starterWithoutTools = { ...params.remoteStartedBy }
+            delete starterWithoutTools.tools
+            const withoutToolsParams = { ...params, remoteStartedBy: starterWithoutTools }
+            try {
+              const created = (await callHost(
+                call.hostId,
+                'sessions.create',
+                withoutToolsParams,
+              )) as SessionSummary
+              return { ok: true, data: created }
+            } catch (retryError) {
+              cause = retryError
+            }
+          }
           // Retry without newer fields on older hosts that reject them, but never strip
           // `allowedPaths` or `permissionMode`, nor `from` where it says whose text it is or how
           // far it may go.
           if (
-            isPortError(error) &&
-            error.code === 'invalid_params' &&
+            isPortError(cause) &&
+            cause.code === 'invalid_params' &&
             call.params.allowedPaths === undefined &&
             call.params.authorizedRoots === undefined &&
             !call.params.from?.outside &&
@@ -529,7 +551,7 @@ export async function handleHostBridgeCall(params: {
             )) as SessionSummary
             return { ok: true, data: created }
           }
-          throw error
+          throw cause
         }
       }
       case 'send_session': {

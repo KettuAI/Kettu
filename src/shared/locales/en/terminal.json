@@ -48,6 +48,7 @@
     "askAgent": "Ask {{agent}}",
     "askGeneric": "Ask the agent",
     "paste": "Paste",
+    "pasteFailed": "Could not paste into the terminal",
     "find": "Find",
     "selectAll": "Select all",
     "clear": "Clear",

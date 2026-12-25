@@ -34,6 +34,7 @@ import {
   EMPTY_TASK_STEP_DRAFT,
   getTaskStepDraft,
   getTaskStepDraftVersion,
+  resolveFocusNeedDocumentId,
   resolveTaskComposerStepId,
   resolveTaskStepSendMode,
   resolveTaskWorkbenchLayout,
@@ -95,17 +96,24 @@ import { sendErrorMessage, sendOnce } from '@renderer/lib/send-once'
 import { hostOfPath } from '@renderer/lib/host-paths'
 import { layoutStorage } from '@renderer/lib/storage'
 import { cn } from '@renderer/lib/utils'
+import { useArtifactsStore } from '@renderer/stores/artifacts'
 import { loadReference } from '@renderer/stores/git'
 import { isAway, useOtherHost } from '@renderer/stores/hosts'
 import { useSessionsStore } from '@renderer/stores/sessions'
 import { retryTaskLists, useTaskAbsence } from '@renderer/stores/task-absence'
 import { useTasksStore } from '@renderer/stores/tasks'
-import { openNewSession, setTaskFlow, taskPanel } from '@renderer/stores/view'
+import {
+  openArtifact,
+  openArtifactTab,
+  openNewSession,
+  setTaskFlow,
+  taskPanel,
+} from '@renderer/stores/view'
 import { useWorkflowsStore, workflowsKey } from '@renderer/stores/workflows'
 import { DeliverableRows } from './deliverables'
 import { KeptWorktreesCard } from './kept-worktrees'
 import { Flowchart } from './flowchart'
-import { latestRound, progressText, workflowTitle } from './model'
+import { latestRound, needKey, progressText, workflowTitle } from './model'
 import {
   ensureStepAttachmentsUploaded,
   readStepAttachments,
@@ -175,6 +183,7 @@ export default function TaskPage({ taskId, flow }: { taskId: string; flow: boole
   const [inspectorPref, setInspectorPref] = useState<boolean | null>(null)
   const [selectedStepId, setSelectedStepId] = useState<string | null>(null)
   const [userTab, setUserTab] = useState<TaskInspectorTab | null>(null)
+  const [focusNeed, setFocusNeed] = useState<{ key: string; nonce: number } | null>(null)
 
   const hasNeeds = !!view && view.status === 'running' && view.needs.length > 0
   const inspectorOpen = inspectorPref ?? (hasNeeds ? true : readInspectorOpen())
@@ -220,6 +229,7 @@ export default function TaskPage({ taskId, flow }: { taskId: string; flow: boole
   const handleFocusNeed = () => {
     if (!view || view.needs.length === 0) return
     const firstNeed = view.needs[0]!
+    setFocusNeed((prev) => ({ key: needKey(firstNeed), nonce: (prev?.nonce ?? 0) + 1 }))
     if (firstNeed.kind === 'circuit_breaker') {
       if (!inspectorOpen) {
         setInspectorPref(true)
@@ -234,6 +244,15 @@ export default function TaskPage({ taskId, flow }: { taskId: string; flow: boole
       writeInspectorOpen(true)
     }
     setUserTab('step')
+    const docId = resolveFocusNeedDocumentId(view, firstNeed, useArtifactsStore.getState().hidden)
+    if (docId) {
+      const hasSidePanel = Boolean(task && (task.worktreePath ?? task.projectPath))
+      if (hasSidePanel) {
+        openArtifactTab(taskPanel(view.id), docId, { preview: true })
+      } else {
+        openArtifact(docId)
+      }
+    }
   }
 
   // The timeline opens at its end, as a thread does, where what waits for you is.
@@ -294,6 +313,9 @@ export default function TaskPage({ taskId, flow }: { taskId: string; flow: boole
       />
       {/* Single pinned top guidance bar whenever any step needs attention (zero duplicate NeedCards) */}
       {view && hasNeeds && <PinnedNeedsBar view={view} onFocusNeed={handleFocusNeed} />}
+      {view?.pendingRemoteStops && view.pendingRemoteStops.length > 0 && (
+        <PendingRemoteStopsBar view={view} />
+      )}
       {/* Top Deliverables Card visible across both Flowchart & Timeline once the task ends */}
       {view && view.status !== 'running' && <TopDeliverablesCard view={view} />}
       {view && <KeptWorktreesCard view={view} />}
@@ -339,6 +361,7 @@ export default function TaskPage({ taskId, flow }: { taskId: string; flow: boole
           selectedStepId={effectiveStepId}
           tab={inspectorTab}
           onTabChange={setUserTab}
+          focusNeed={focusNeed}
           onClose={() => {
             setInspectorPref(false)
             writeInspectorOpen(false)
@@ -709,6 +732,31 @@ function PinnedNeedsBar({ view, onFocusNeed }: { view: TaskView; onFocusNeed: ()
           <span>{t('workbench.needsBannerGo')}</span>
           <Glyph icon={ArrowRight01Icon} size={12} />
         </Button>
+      </div>
+    </div>
+  )
+}
+
+/** Notice shown while one or more remote step sessions still wait for their host to reconnect and stop. */
+function PendingRemoteStopsBar({ view }: { view: TaskView }) {
+  const { t, i18n } = useTranslation('tasks')
+  const pending = view.pendingRemoteStops
+  if (!pending || pending.length === 0) return null
+  const fmt = new Intl.ListFormat(i18n.language, { type: 'conjunction' })
+  const hosts = fmt.format([...new Set(pending.map((item) => item.hostName ?? item.hostId))])
+  const steps = fmt.format([
+    ...new Set(pending.map((item) => stepPrefixOf(view.workflow, item.stepId, i18n.language))),
+  ])
+  return (
+    <div className="shrink-0 border-b border-(--border-subtle) px-5 py-2">
+      <div
+        data-thread-column=""
+        className="mx-auto flex w-full max-w-(--thread-column) items-center gap-2 rounded-xl bg-[color-mix(in_srgb,var(--attention)_11%,transparent)] px-3 py-2 text-small text-(--attention)"
+      >
+        <Glyph icon={Alert02Icon} size={14} className="shrink-0" />
+        <span className="min-w-0 font-medium">
+          {t('inspector.pendingRemoteStop', { hosts, steps, count: pending.length })}
+        </span>
       </div>
     </div>
   )

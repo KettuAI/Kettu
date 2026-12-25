@@ -3,7 +3,7 @@
 // from unmounting the composer, and keying drafts by (taskId, stepId) isolates unsent state per
 // step across switches, remounts, and in-flight submissions.
 
-import type { RoundView, TaskNeed, TaskSummary, TaskView } from './workflow'
+import type { RoundView, TaskDeliverable, TaskNeed, TaskSummary, TaskView } from './workflow'
 
 export const TASK_MAIN_PANEL_ID = 'task-main'
 export const TASK_INSPECTOR_PANEL_ID = 'task-inspector'
@@ -689,4 +689,56 @@ export function clearTaskNeedDrafts<TAttachment extends TaskStepDraftAttachmentL
     next[key] = value
   }
   return changed ? next : drafts
+}
+
+export interface FocusNeedDocumentSource {
+  readonly deliverables?: readonly TaskDeliverable[]
+  readonly rounds: readonly {
+    readonly id: string
+    readonly document?: { readonly artifactId: string } | null
+  }[]
+}
+
+/**
+ * Resolves the latest visible document artifact to preview beside the task workbench when
+ * focusing a waiting `person` or `review` need from the pinned banner.
+ *
+ * - For `review`, prefers the specific waiting round's document before falling back to the latest
+ *   visible document deliverable.
+ * - For `person`, picks the latest visible document deliverable produced by upstream steps
+ *   (falling back to the latest round document if `deliverables` has not listed it yet).
+ * - Other need kinds return `null`.
+ */
+export function resolveFocusNeedDocumentId(
+  view: FocusNeedDocumentSource,
+  need: TaskNeed,
+  hiddenArtifactIds?: ReadonlySet<string>,
+): string | null {
+  if (need.kind !== 'person' && need.kind !== 'review') return null
+  const isVisible = (artifactId: string | undefined | null): artifactId is string =>
+    Boolean(artifactId) && !hiddenArtifactIds?.has(artifactId!)
+
+  if (need.kind === 'review') {
+    const round = view.rounds.find((item) => item.id === need.roundId)
+    if (isVisible(round?.document?.artifactId)) {
+      return round!.document!.artifactId
+    }
+  }
+
+  const deliverables = view.deliverables ?? []
+  for (let i = deliverables.length - 1; i >= 0; i--) {
+    const item = deliverables[i]!
+    if (item.kind === 'document' && isVisible(item.artifactId)) {
+      return item.artifactId
+    }
+  }
+
+  for (let i = view.rounds.length - 1; i >= 0; i--) {
+    const doc = view.rounds[i]?.document
+    if (isVisible(doc?.artifactId)) {
+      return doc!.artifactId
+    }
+  }
+
+  return null
 }
