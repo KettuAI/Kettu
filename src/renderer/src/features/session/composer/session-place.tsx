@@ -31,6 +31,7 @@ import { isProjectRepository } from '@renderer/stores/project-repos'
 import { Glyph } from '@renderer/features/shell/glyph'
 import { NO_PROJECT_ICON } from '@renderer/features/shell/no-project-icon'
 import { ProjectMark } from '@renderer/features/shell/project-icon'
+import { useCachedBotTargets } from '@renderer/features/bots/bot-page-model'
 import { useBotChatOfSession } from '@renderer/stores/bot-pages'
 import { useBotsStore } from '@renderer/stores/bots'
 import { useResolveHostLabel } from '@renderer/stores/hosts'
@@ -151,9 +152,7 @@ export function BotChatLevelMenu({
   const botHome = useBotsStore((s) => s.homes[botId] ?? null) ?? botHost(botId)
   const resolveHostName = useResolveHostLabel(botHome)
   // Targets name the Bot's computers only when they were read from its home computer.
-  const targets = useBotsStore(
-    useShallow((s) => (s.targetsHome === (s.homes[botId] ?? null) ? s.targets : [])),
-  )
+  const targets = useCachedBotTargets(botHome)
   const granted = grantLevels(grants, targets, resolveHostName, t)
   const access = botAccessOfLevel(level)
   const pick = (next: BotAccess) => {

@@ -17,6 +17,7 @@ import type { ConfigSyncState } from '@shared/config-sync'
 import { TooltipProvider } from '@renderer/components/ui/tooltip'
 import BotSettings from '@renderer/features/bots/bot-settings'
 import { applyLanguage } from '@renderer/lib/i18n'
+import { INITIAL_BOT_TARGETS_STATE } from '@renderer/stores/bot-targets'
 import { useBotsStore } from '@renderer/stores/bots'
 import { useConfigSyncStore } from '@renderer/stores/config-sync'
 import { useRoutinesStore } from '@renderer/stores/routines'
@@ -138,7 +139,13 @@ beforeEach(() => {
 
 afterEach(() => {
   cleanup()
-  useBotsStore.setState({ channels: [], targets: [], targetsHome: null, homes: {} })
+  useBotsStore.setState({
+    channels: [],
+    targets: [],
+    targetsHome: null,
+    targetsState: INITIAL_BOT_TARGETS_STATE,
+    homes: {},
+  })
   useConfigSyncStore.setState({ state: null, loaded: false })
 })
 
@@ -462,5 +469,123 @@ describe('delete Bot confirmation dialog for replica Bots (#11108)', () => {
         /Copies on other synced computers.*chats, memory and workspace/,
       )
     })
+  })
+})
+
+describe('remote Bot targets isolation and error retry (#11749)', () => {
+  const LOCAL_WITH_PROJECT: BotHostTarget[] = [
+    {
+      hostId: null,
+      name: 'This Mac',
+      platform: 'darwin',
+      online: true,
+      self: true,
+      projects: [{ path: '/local/secret-app', name: 'Local Secret App' }],
+      agents: [],
+      load: null,
+    },
+    {
+      hostId: 'studio',
+      name: 'Studio',
+      platform: 'darwin',
+      online: true,
+      self: false,
+      projects: [],
+      agents: [],
+      load: null,
+    },
+  ]
+
+  const REMOTE_TARGETS: BotHostTarget[] = [
+    {
+      hostId: null,
+      name: 'Studio',
+      platform: 'darwin',
+      online: true,
+      self: true,
+      projects: [{ path: '/srv/studio-repo', name: 'Studio Repo' }],
+      agents: [],
+      load: null,
+    },
+  ]
+
+  const patchRemoteTargets = (
+    handler: (hostId: string, method: string) => Promise<unknown> | undefined,
+  ) => {
+    const originalKettu = window.kettu
+    const patch = <T extends object>(target: T, own: Record<string, unknown>): T =>
+      new Proxy(target, {
+        get: (from, key) => (key in own ? own[key as string] : Reflect.get(from, key)),
+      })
+    const remote = (hostId: string, method: string, params: unknown) => {
+      const handled = handler(hostId, method)
+      return handled ?? originalKettu.hosts.request(hostId, method as never, params as never)
+    }
+    Object.defineProperty(window, 'kettu', {
+      configurable: true,
+      value: patch(originalKettu, { hosts: patch(originalKettu.hosts, { request: remote }) }),
+    })
+    return () => {
+      Object.defineProperty(window, 'kettu', { configurable: true, value: originalKettu })
+    }
+  }
+
+  it('hides stale local targets on a remote Bot when fetch fails and recovers on Retry', async () => {
+    let failRemote = true
+    const restore = patchRemoteTargets((hostId, method) => {
+      if (hostId === 'studio' && method === 'bots.listTargets') {
+        return failRemote
+          ? Promise.reject(new Error('Studio offline'))
+          : Promise.resolve({ targets: REMOTE_TARGETS })
+      }
+      return undefined
+    })
+
+    try {
+      useBotsStore.setState({
+        homes: { [BOT_ID]: 'studio' },
+        targets: LOCAL_WITH_PROJECT,
+        targetsHome: null,
+        targetsState: { home: null, status: 'loaded', error: null },
+      })
+
+      await check('remote-projects-error-and-retry', 'projects', async () => {
+        fireEvent.click(screen.getByText('Add a project, folder or whole computer'))
+        await settle()
+        expect(screen.queryByText('Local Secret App')).toBeNull()
+        expect(screen.getByText(/Couldn’t read computers and projects/)).toBeTruthy()
+        failRemote = false
+        await press('Retry')
+        expect(screen.getByText('Studio Repo')).toBeTruthy()
+      })
+    } finally {
+      restore()
+    }
+  })
+
+  it('shows failure hint and Retry on Home computer page instead of stale move destinations', async () => {
+    const restore = patchRemoteTargets((hostId, method) => {
+      if (hostId === 'studio' && method === 'bots.listTargets') {
+        return Promise.reject(new Error('Studio offline'))
+      }
+      return undefined
+    })
+
+    try {
+      useBotsStore.setState({
+        homes: { [BOT_ID]: 'studio' },
+        targets: LOCAL_WITH_PROJECT,
+        targetsHome: null,
+        targetsState: { home: null, status: 'loaded', error: null },
+      })
+
+      await check('remote-computer-error', 'computer', async () => {
+        expect(screen.getByText(/Couldn’t load computers for moving/)).toBeTruthy()
+        expect(screen.getByRole('button', { name: 'Retry' })).toBeTruthy()
+        expect(screen.queryByRole('button', { name: 'Move…' })).toBeNull()
+      })
+    } finally {
+      restore()
+    }
   })
 })

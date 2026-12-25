@@ -130,7 +130,7 @@ import { BotAvatar } from './bot-avatar'
 import { useBotAvatarStatus } from './bot-avatar-status'
 import { HandoffTaskRow, NotDoneHandoffRow, NotDoneSingleHandoff } from './bot-handoff-task-row'
 import { useBotLastSync } from './bot-last-sync'
-import { useBotChannels } from './bot-page-model'
+import { useBotChannels, useCachedBotTargets } from './bot-page-model'
 import {
   BotMemoryFooter,
   BotMemorySection,
@@ -887,8 +887,8 @@ function useTaskActions(bot: BotView, setCopy: (request: BotRequest) => void): T
   const archiveRequests = useBotsStore((s) => s.archiveRequests)
   const unarchiveRequests = useBotsStore((s) => s.unarchiveRequests)
   const showChat = useBotsStore((s) => s.showChat)
-  const targets = useBotsStore((s) => s.targets)
   const botHome = useBotsStore((s) => s.homes[bot.id] ?? null) ?? botHost(bot.id)
+  const targets = useCachedBotTargets(botHome)
   const resolveTargetName = useResolveHostLabel(botHome)
   const [busy, setBusy] = useState<string | null>(null)
   const act = (id: string, run: () => Promise<unknown>) => {
@@ -1765,11 +1765,10 @@ function TaskRow({
   const botHome = useBotsStore((s) => s.homes[bot.id] ?? null) ?? botHost(bot.id)
   const targetHostName = useResolvedHostLabel(request.targetHostId, request.targetHostName, botHome)
   const targetHostInfo = useHostInfo(request.targetHostId ?? botHome)
-  const fallbackTargetPlatform = useBotsStore((s) =>
-    request.targetPlatform || (s.targetsHome ?? null) !== botHome
-      ? ''
-      : (s.targets.find((target) => target.hostId === request.targetHostId)?.platform ?? ''),
-  )
+  const targets = useCachedBotTargets(botHome)
+  const fallbackTargetPlatform = request.targetPlatform
+    ? ''
+    : (targets.find((target) => target.hostId === request.targetHostId)?.platform ?? '')
   const targetPlatform = request.targetPlatform || fallbackTargetPlatform || targetHostInfo.platform
   const status = request.status
   const busy = actions.busy === request.id
