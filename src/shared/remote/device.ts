@@ -103,6 +103,8 @@ export interface PortDevice {
   browser?: true
   /** The device reads stored images by their hash (`IMAGE_REFS_FEATURE`). */
   imageRefs?: true
+  /** The device reads stored image refs inside live `session.patches` (`PATCH_IMAGE_REFS_FEATURE`). */
+  patchImageRefs?: true
   /** The device's pages hold long tool outputs and inputs as digests (`TOOL_DIGESTS_FEATURE`). */
   toolDigests?: true
   /** 设备支持增量命令输出补丁（`TOOL_OUTPUT_APPEND_FEATURE`）。 */
@@ -163,6 +165,7 @@ export function parsePortDevice(value: unknown): PortDevice | null {
     kind,
     browser,
     imageRefs,
+    patchImageRefs,
     toolDigests,
     toolOutputAppend,
     structuredDiff,
@@ -178,6 +181,7 @@ export function parsePortDevice(value: unknown): PortDevice | null {
     ...(isDeviceField(kind) ? { kind } : {}),
     ...(browser === true ? { browser } : {}),
     ...(imageRefs === true ? { imageRefs } : {}),
+    ...(patchImageRefs === true ? { patchImageRefs } : {}),
     ...(toolDigests === true ? { toolDigests } : {}),
     ...(toolOutputAppend === true ? { toolOutputAppend } : {}),
     ...(structuredDiff === true ? { structuredDiff } : {}),

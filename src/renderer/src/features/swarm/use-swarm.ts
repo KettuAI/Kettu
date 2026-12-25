@@ -16,7 +16,7 @@ import { readDraft, writeDraft } from '@renderer/features/session/composer/draft
 import { appendComposerText } from '@renderer/features/session/composer/use-prompt-box'
 import { closeBotSwarm, openBotSwarm } from '@renderer/stores/bot-panel'
 import { useSessionsStore } from '@renderer/stores/sessions'
-import { focusSession, registerLiveViewer, useThreadsStore } from '@renderer/stores/threads'
+import { observeSession, registerLiveViewer, useThreadsStore } from '@renderer/stores/threads'
 import { openSession, toggleSidePane, useViewStore } from '@renderer/stores/view'
 import {
   buildCoordinatorActionDraft,
@@ -119,7 +119,7 @@ export function useSwarmContext(sessionId: string | null | undefined): SwarmCont
   useEffect(() => {
     if (!watchedCoordinatorId) return
     const replica = useThreadsStore.getState().replicas[watchedCoordinatorId]
-    if (replica?.status !== 'ready') void focusSession(watchedCoordinatorId)
+    if (replica?.status !== 'ready') void observeSession(watchedCoordinatorId)
     return registerLiveViewer(watchedCoordinatorId)
   }, [watchedCoordinatorId])
 
