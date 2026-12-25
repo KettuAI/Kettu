@@ -9,6 +9,9 @@
       "failed": "failed",
       "closed": "closed"
     },
+    "drawing": {
+      "download": "The picture could not be downloaded"
+    },
     "busy": "The session is {{status}}",
     "closing": "The session is being closed",
     "startedModeFailed": "{{agent}} would not take a mode within the permissions of the session that started it",

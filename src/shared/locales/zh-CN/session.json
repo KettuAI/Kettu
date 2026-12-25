@@ -41,6 +41,17 @@
     "done": "已完成 {{done}} 项",
     "failed": "{{failed}} 项失败"
   },
+  "drawing": {
+    "make": "生成图片",
+    "making": "正在生成图片",
+    "made_other": "生成了 {{count}} 张图片",
+    "makingMany_other": "正在生成 {{count}} 张图片",
+    "ready_other": "已画好 {{count}} 张",
+    "failedCount_other": "{{count}} 张没画出来",
+    "failed": "这张没画出来",
+    "own": "{{agent}} 自带",
+    "size": "{{width}} × {{height}}"
+  },
   "turnCollapse": {
     "messages_other": "{{count}} 条消息"
   },

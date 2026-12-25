@@ -127,11 +127,14 @@ export function isolateCopiedEntries(
     const nextEntryId = idMap.get(entry.id)
     const after =
       'after' in entry && typeof entry.after === 'string' ? idMap.get(entry.after) : undefined
+    const drawingOf =
+      entry.kind === 'tool' && entry.drawingOf ? idMap.get(entry.drawingOf) : undefined
     const dropAgentRef = entry.kind === 'user' && entry.agentRef !== undefined
-    if (nextEntryId === undefined && after === undefined && !dropAgentRef) return entry
+    if (nextEntryId === undefined && !after && !drawingOf && !dropAgentRef) return entry
     const copy: Record<string, unknown> = { ...entry }
     if (nextEntryId !== undefined) copy.id = nextEntryId
     if (after !== undefined) copy.after = after
+    if (drawingOf !== undefined) copy.drawingOf = drawingOf
     if (dropAgentRef) delete copy.agentRef
     return copy as unknown as ThreadEntry
   })

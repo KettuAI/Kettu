@@ -1,5 +1,6 @@
 import { ALREADY_ANSWERED } from '@shared/agent-host'
 import { singleLineCommandPreview } from '@shared/command-preview'
+import type { ToolDrawing } from '@shared/drawing'
 import { hookFailureSummary, parseHookFailureEntry } from '@shared/hook-failure'
 import { isMcpToolDisplay, mcpToolSummaryOf, parseJsonToolInput } from '@shared/mcp-call'
 import {
@@ -24,6 +25,7 @@ import { useTerminalsStore } from '@renderer/stores/terminals'
 import { nameHints } from '../project-names'
 import { agyLabel, type AgentSessionName } from './agy-tools'
 import { mcpLabel, type CallNames } from './mcp-tools'
+import { drawingOfEntry, drawnCount } from './row-pictures'
 import { commandOutput, extractCommandContent } from './shell'
 import { stopReasonText } from './turn-end'
 
@@ -104,10 +106,18 @@ function editedPaths(entry: Pick<ToolEntry, 'locations'> & Partial<Pick<ToolEntr
  */
 export function toolLabel(
   entry: Pick<ToolEntry, 'toolKind' | 'title' | 'locations' | 'rawInput'> &
-    Partial<Pick<ToolEntry, 'status' | 'content'>>,
+    Partial<Pick<ToolEntry, 'status' | 'content' | 'description' | 'drawing'>>,
   projectPath: string,
   done = false,
 ): ToolLabel {
+  const drawing = drawingOfEntry(entry)
+  if (drawing) {
+    return {
+      verb: i18n.t(drawing.state === 'drawing' ? 'session:drawing.making' : 'session:drawing.make'),
+      target: drawing.prompt ?? null,
+      kind: 'tool',
+    }
+  }
   const mcp = mcpLabel(entry, projectPath, CALL_NAMES) ?? agyLabel(entry, AGY_SESSION_NAME)
   if (mcp) return mcp
   const hookFailure = parseHookFailureEntry(entry)
@@ -259,13 +269,27 @@ export type RunStep =
       description?: string
       /** The agent's own name for the work this call is part of. */
       label?: string
+      /** How many pictures a call that draws made. */
+      drawn?: number
     }
 
+const DRAWING_STATUS: Partial<Record<ToolDrawing['state'], ToolEntry['status']>> = {
+  drawing: 'in_progress',
+  failed: 'failed',
+}
+
 /** A tool call as a step of a folded run. */
-export function toolStep(entry: ToolEntry): RunStep {
+export function toolStep(entry: ToolEntry): Extract<RunStep, { kind: 'tool' }> {
   const toolKind: ToolKind =
     entry.toolKind === 'execute' && isMcpToolDisplay(entry) ? 'other' : entry.toolKind
-  const base = { kind: 'tool' as const, toolKind, status: entry.status }
+  const drawing = drawingOfEntry(entry)
+  const base = {
+    kind: 'tool' as const,
+    toolKind,
+    // A call can end before its picture is there, or bring none.
+    status: drawing ? (DRAWING_STATUS[drawing.state] ?? entry.status) : entry.status,
+    ...(drawing ? { drawn: drawnCount(entry) } : {}),
+  }
   const description = {
     ...(entry.description !== undefined ? { description: entry.description } : {}),
     ...(entry.label !== undefined ? { label: entry.label } : {}),
@@ -290,7 +314,8 @@ export interface SummaryPart {
 
 type FilePart = 'read' | 'create' | 'edit' | 'delete' | 'move'
 
-type RunPart = FilePart | 'thought' | 'plan' | 'memory' | 'execute' | 'search' | 'fetch' | 'other'
+type RunPart =
+  FilePart | 'thought' | 'plan' | 'memory' | 'execute' | 'search' | 'fetch' | 'drawing' | 'other'
 
 /** What a step adds to a part: an edit adds one unit per file it touched. */
 interface Unit {
@@ -302,6 +327,7 @@ interface Unit {
 
 function unitsOf(step: RunStep, created: Set<string>): Unit[] {
   if (step.kind !== 'tool') return [{ part: step.kind, step }]
+  if (step.drawn !== undefined) return [{ part: 'drawing', step }]
   switch (step.toolKind) {
     case 'edit':
       if (step.paths.length === 0) return [{ part: 'edit', step, diffs: step.diffs }]
@@ -379,6 +405,17 @@ function partsOf(part: RunPart, units: Unit[]): Omit<SummaryPart, 'kind'>[] {
       return [{ text: i18n.t('session:summary.search', { count: n }) }]
     case 'fetch':
       return [{ text: i18n.t('session:summary.fetch', { count: n }) }]
+    case 'drawing': {
+      const made = units.reduce((sum, u) => sum + (u.step.kind === 'tool' ? u.step.drawn! : 0), 0)
+      return [
+        {
+          text:
+            made > 0
+              ? i18n.t('session:drawing.made', { count: made })
+              : i18n.t('session:drawing.make'),
+        },
+      ]
+    }
     case 'other':
       return [{ text: i18n.t('session:summary.tool', { count: n }) }]
     default: {

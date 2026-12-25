@@ -1,5 +1,6 @@
 // The pictures a tool call carries or names, which its folded row shows as thumbnails.
 
+import { drawingCall, type ToolDrawing } from '@shared/drawing'
 import { mediaKindOfName } from '@shared/media'
 import type { ThreadEntry, ToolEntry } from '@shared/thread'
 import type { CarriedImageRef } from '../media/carried-image'
@@ -125,17 +126,72 @@ export function entryPictures(entry: ToolEntry, workspaceRoot?: string | null): 
   return result
 }
 
-const IMAGE_GENERATION_TITLES = new Set(['generate image', '生成图片'])
-const IMAGE_GENERATION_RE =
-  /(?:^|[\s:·/_-])(image[_-]?generation|generate[_-]?image)(?:$|[\s:·/_-])/i
+/** The picture a call makes: as the host follows it, or in a thread from before it did, by its name. */
+export function drawingOfEntry(entry: DrawingFields): ToolDrawing | null {
+  if (entry.drawing) return entry.drawing
+  const cached = namedDrawings.get(entry)
+  if (cached !== undefined) return cached
+  const call = entry.status === 'completed' ? drawingCall(entry) : null
+  const drawing: ToolDrawing | null = call?.certain ? { state: 'done', ...call.facts } : null
+  namedDrawings.set(entry, drawing)
+  return drawing
+}
 
-/** Whether an entry is a completed image-generation tool call whose outputs should surface inline. */
-export function isCompletedImageGenerationTool(entry: ThreadEntry | undefined): entry is ToolEntry {
-  if (!entry || entry.kind !== 'tool' || entry.status !== 'completed') return false
-  if (entry.toolKind !== 'other') return false
-  const title = entry.title.trim()
-  if (!title) return false
-  return IMAGE_GENERATION_TITLES.has(title.toLowerCase()) || IMAGE_GENERATION_RE.test(title)
+type DrawingFields = Pick<ToolEntry, 'title' | 'toolKind'> &
+  Partial<Pick<ToolEntry, 'rawInput' | 'description' | 'status' | 'drawing'>>
+
+const namedDrawings = new WeakMap<DrawingFields, ToolDrawing | null>()
+
+/** Whether a call's pictures show below its row instead of as thumbnails at its end. */
+export function showsDrawn(entry: ThreadEntry | undefined): entry is ToolEntry {
+  if (entry?.kind !== 'tool' || entry.permission) return false
+  const state = drawingOfEntry(entry)?.state
+  return state !== undefined && state !== 'left'
+}
+
+/** How many pictures a call made. */
+export function drawnCount(entry: ToolEntry): number {
+  return drawingOfEntry(entry)?.state === 'done' ? entryPictures(entry).length : 0
+}
+
+/** A place below a run's steps: the picture that is being made, was made or failed. */
+export interface DrawnTile {
+  /** Its call and its place in it, which stay when the picture comes. */
+  key: string
+  entryId: string
+  state: 'drawing' | 'done' | 'failed'
+  picture: RowPicture | null
+  prompt?: string
+  reason?: string
+  ratio?: number
+  server: string | null
+}
+
+/** The places of a run's pictures, in the order their calls were made. */
+export function drawnTiles(
+  entries: readonly (ThreadEntry | undefined)[],
+  workspaceRoot?: string | null,
+): DrawnTile[] {
+  return entries.flatMap((entry): DrawnTile[] => {
+    if (!showsDrawn(entry)) return []
+    const { state, prompt, reason, ratio, server, count = 1 } = drawingOfEntry(entry)!
+    if (state === 'left') return []
+    const tile = (at: number, now: DrawnTile['state'], picture: RowPicture | null): DrawnTile => ({
+      key: `${entry.id}:${at}`,
+      entryId: entry.id,
+      state: now,
+      picture,
+      server: server ?? null,
+      ...(prompt !== undefined ? { prompt } : {}),
+      ...(ratio !== undefined ? { ratio } : {}),
+      ...(now === 'failed' && reason !== undefined ? { reason } : {}),
+    })
+    if (state === 'failed') return [tile(0, 'failed', null)]
+    const made = entryPictures(entry, workspaceRoot).map((one, at) => tile(at, 'done', one))
+    if (state === 'done') return made
+    const open = Math.max(0, count - made.length)
+    return [...made, ...Array.from({ length: open }, (_, n) => tile(made.length + n, state, null))]
+  })
 }
 
 /** The pictures of a row's steps in thread order; a thought has none. */
@@ -149,39 +205,22 @@ export function stepPictures(
 }
 
 /**
- * Splits a run's pictures into ordinary trailing thumbnails and completed `imageGeneration`
- * outputs, preserving thread order in each list. Scans backwards and stops extracting ordinary
- * tool media once `MAX_THUMB_CANDIDATES` trailing ordinary pictures are found while still
- * surfacing every completed image-generation tool output.
+ * The thumbnails at the end of a run's line: the trailing pictures of its steps, without those its
+ * tools made, which show below it. Stops once `MAX_THUMB_CANDIDATES` are found.
  */
-export function splitStepPictures(
+export function trailingPictures(
   entries: readonly (ThreadEntry | undefined)[],
   workspaceRoot?: string | null,
-): { pictures: RowPicture[]; generated: RowPicture[] } {
-  const ordinaryReversed: RowPicture[][] = []
-  let ordinaryCount = 0
-  const generatedReversed: RowPicture[][] = []
-  for (let i = entries.length - 1; i >= 0; i--) {
+): RowPicture[] {
+  const reversed: RowPicture[][] = []
+  let count = 0
+  for (let i = entries.length - 1; i >= 0 && count < MAX_THUMB_CANDIDATES; i--) {
     const entry = entries[i]
-    if (entry?.kind !== 'tool') continue
-    if (isCompletedImageGenerationTool(entry)) {
-      const found = entryPictures(entry, workspaceRoot)
-      if (found.length > 0) generatedReversed.push(found)
-      continue
-    }
-    if (ordinaryCount >= MAX_THUMB_CANDIDATES) continue
+    if (entry?.kind !== 'tool' || showsDrawn(entry)) continue
     const found = entryPictures(entry, workspaceRoot)
     if (found.length === 0) continue
-    ordinaryReversed.push(found)
-    ordinaryCount += found.length
+    reversed.push(found)
+    count += found.length
   }
-  const pictures: RowPicture[] = []
-  for (let i = ordinaryReversed.length - 1; i >= 0; i--) {
-    pictures.push(...ordinaryReversed[i]!)
-  }
-  const generated: RowPicture[] = []
-  for (let i = generatedReversed.length - 1; i >= 0; i--) {
-    generated.push(...generatedReversed[i]!)
-  }
-  return { pictures, generated }
+  return reversed.reverse().flat()
 }

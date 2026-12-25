@@ -51,6 +51,21 @@
     "done": "{{done}} done",
     "failed": "{{failed}} failed"
   },
+  "drawing": {
+    "make": "Generate image",
+    "making": "Generating image",
+    "made_one": "Generated {{count}} image",
+    "made_other": "Generated {{count}} images",
+    "makingMany_one": "Generating {{count}} image",
+    "makingMany_other": "Generating {{count}} images",
+    "ready_one": "{{count}} ready",
+    "ready_other": "{{count}} ready",
+    "failedCount_one": "{{count}} not made",
+    "failedCount_other": "{{count}} not made",
+    "failed": "This image was not made",
+    "own": "built into {{agent}}",
+    "size": "{{width}} × {{height}}"
+  },
   "turnCollapse": {
     "messages_one": "{{count}} message",
     "messages_other": "{{count}} messages"
