@@ -121,6 +121,7 @@ import type {
   AgentProcess,
   AttentionFront,
   ArtifactContentResult,
+  ArtifactEmbeddedDiagramsResult,
   ArtifactExportResult,
   ArtifactListResult,
   ComputerControlAction,
@@ -209,7 +210,9 @@ import { clearFlagSettings, flagSettingsFolder } from './claude/flag-settings'
 import { listedModels } from './claude/user-settings'
 import { STOP_TIMINGS } from './agent-process'
 import { AgentTrees } from './agent-trees'
+import type { DiagramExportPictures } from '@shared/diagram-embed'
 import { readDocumentFile, readImport, readSheetFile, readSlidesFile } from './artifacts/import'
+import { createDiagramArtifact, resolveEmbeddedDiagrams } from './artifacts/embedded-diagrams'
 import { readLegacyKettuOwners } from './artifacts/legacy-owners'
 import { PluginTemplates } from './artifacts/plugin-templates'
 import { ArtifactConsents } from './artifacts/runtime/consent'
@@ -2407,6 +2410,15 @@ export class AgentHost {
         }
       },
       comments: (portIds, id) => this.hub.send(portIds, { type: 'artifacts.comments', id }),
+      commentBatch: (id, batch) =>
+        this.hub.broadcast({ type: 'artifacts.commentBatch', id, batch }),
+      cancelSession: (sessionId) => this.sessions.cancel(sessionId),
+      isSessionRunning: (sessionId) => this.sessions.runningTurn(sessionId) !== null,
+      hasQueuedMessages: (sessionId) => this.sessions.commentBatchState(sessionId).hasQueued,
+      runningCommentBatchIds: (sessionId) => this.sessions.commentBatchState(sessionId).running,
+      queuedCommentBatchIds: (sessionId) => this.sessions.commentBatchState(sessionId).queued,
+      isQueuePaused: (sessionId) => this.sessions.commentBatchState(sessionId).paused,
+      wasRequestDelivered: (sessionId, requestId) => this.sessions.sends.ran(sessionId, requestId),
       seen: (id, version) => this.hub.broadcast({ type: 'artifacts.seen', id, version }),
       writing: (id, writing) => this.hub.broadcast({ type: 'artifacts.writing', id, writing }),
       canvas: (portIds, event) => this.hub.send(portIds, { type: 'artifacts.canvas', ...event }),
@@ -3465,6 +3477,14 @@ export class AgentHost {
       },
       artifactWrite: (sessionId, write) =>
         this.artifactWriters.streamed(sessionId, write.call, write.tool, write.json, write.phase),
+      commentBatches: {
+        turnStarted: (sessionId, batchId) =>
+          this.artifacts.onCommentBatchTurnStarted(sessionId, batchId),
+        turnEnded: (sessionId, batchIds) =>
+          this.artifacts.onCommentBatchTurnEnded(sessionId, batchIds),
+        dropped: (sessionId, batchId) => this.artifacts.onCommentBatchDropped(sessionId, batchId),
+        queueChanged: (sessionId) => this.artifacts.onCommentBatchQueueChanged(sessionId),
+      },
       file: sessionsFile(options.userDataPath, log),
       runningSessions: runningSessionsFile(options.userDataPath, log),
       returned: returnedFile(options.userDataPath, log),
@@ -5941,6 +5961,9 @@ export class AgentHost {
     if ((previous.marketplaceCatalog !== false) !== (next.marketplaceCatalog !== false)) {
       this.marketCommunity.clearCache()
       void this.pluginRecalls.refresh()
+    }
+    if (!previous.downloadService && next.downloadService) {
+      void this.providerLibrary.refreshManifest()
     }
     // A skill or server of a recalled plugin that was turned on by itself goes off again.
     if (this.plugins.anyRecalled()) this.applyRecalls()
@@ -9616,11 +9639,12 @@ export class AgentHost {
     format: ArtifactExportFormat,
     sheet?: number,
     results?: unknown,
+    diagrams?: DiagramExportPictures,
   ): Promise<void> {
     let result: ArtifactExportResult
     try {
       const found = await this.artifacts.get(id, { version })
-      const files = await exportVersion(this.artifacts, found, format, sheet, results)
+      const files = await exportVersion(this.artifacts, found, format, sheet, results, diagrams)
       result = { kind: 'exported', title: found.artifact.title, files }
     } catch (error) {
       if (error instanceof ArtifactError && error.reason === 'not_found') {
@@ -9632,6 +9656,28 @@ export class AgentHost {
       }
     }
     this.options.send({ type: 'host:artifact-export', requestId, result })
+  }
+
+  /** `host:artifact-embedded-diagrams-request`: resolved embedded diagrams for main. */
+  async artifactEmbeddedDiagrams(
+    requestId: number,
+    id: string,
+    version: number | null,
+  ): Promise<void> {
+    let result: ArtifactEmbeddedDiagramsResult
+    try {
+      const found = await this.artifacts.get(id, version === null ? {} : { version })
+      result = { kind: 'resolved', resolved: await resolveEmbeddedDiagrams(this.artifacts, found) }
+    } catch (error) {
+      if (error instanceof ArtifactError && error.reason === 'not_found') {
+        result = { kind: 'not_found' }
+      } else {
+        const message = (error as Error).message
+        this.diagnostics.log('warn', `Could not resolve embedded diagrams for ${id}: ${message}`)
+        result = { kind: 'failed', message }
+      }
+    }
+    this.options.send({ type: 'host:artifact-embedded-diagrams', requestId, result })
   }
 
   /**
@@ -11883,16 +11929,17 @@ export class AgentHost {
       'sessions.context': ({ sessionId }) => sessions.context(sessionId),
       'sessions.contextEstimates': ({ sessionId }) => sessions.contextEstimates(sessionId),
       'sessions.queue': (
-        { sessionId, content, comments, language, requestId },
+        { sessionId, content, comments, commentBatch, language, requestId },
         { portId, device },
       ) => {
         sessions.assertUserWritable(sessionId)
         this.shareSurfaces(sessionId, content)
         const queueOptions =
-          language !== undefined || requestId !== undefined
+          language !== undefined || requestId !== undefined || commentBatch !== undefined
             ? {
                 ...(language !== undefined ? { language } : {}),
                 ...(requestId !== undefined ? { requestId } : {}),
+                ...(commentBatch !== undefined ? { commentBatch } : {}),
               }
             : undefined
         sessions.dropUnreadMark(sessionId)
@@ -12776,10 +12823,10 @@ export class AgentHost {
           this.diagnostics.log(level, message),
         ).catch(() => {})
       },
-      'artifacts.export': async ({ id, version, format, sheet, results }) => {
+      'artifacts.export': async ({ id, version, format, sheet, results, diagrams }) => {
         const found = await artifacts.read(id, { version })
         try {
-          const files = await exportVersion(artifacts, found, format, sheet, results)
+          const files = await exportVersion(artifacts, found, format, sheet, results, diagrams)
           return {
             title: found.artifact.title,
             files: files.map((file) => ({ path: file.path, bytes: toArrayBuffer(file.bytes) })),
@@ -12789,6 +12836,12 @@ export class AgentHost {
           throw error
         }
       },
+      'artifacts.embeddedDiagrams': async ({ id, version }) => {
+        const found = await artifacts.get(id, version === undefined ? {} : { version })
+        return resolveEmbeddedDiagrams(artifacts, found)
+      },
+      'artifacts.createDiagram': ({ fromId, title, starter, locale }) =>
+        createDiagramArtifact(artifacts, fromId, title, starter, locale),
       'artifacts.unwatch': ({ id }, { portId }) => artifacts.unwatch(id, portId),
       'artifacts.comments': ({ id }) => artifacts.threads(id),
       'artifacts.comment': ({ id, anchor, body }) =>
@@ -12803,6 +12856,15 @@ export class AgentHost {
       'artifacts.repin': ({ id, threadId, anchor }) => artifacts.repin(id, threadId, anchor),
       'artifacts.markSent': ({ id, threadIds, sessionId, sentComments }) =>
         artifacts.markSent(id, threadIds, sessionId, sentComments),
+      'artifacts.commentBatches': ({ id }) => artifacts.commentBatches(id),
+      'artifacts.startCommentBatch': (params) => artifacts.startCommentBatch(params),
+      'artifacts.stopCommentBatch': ({ id, batchId }) => artifacts.stopCommentBatch(id, batchId),
+      'artifacts.reconcileCommentBatch': ({ id, batchId, requestId }) =>
+        artifacts.reconcileCommentBatch(id, batchId, requestId),
+      'artifacts.dismissCommentBatch': ({ id, batchId }) =>
+        artifacts.dismissCommentBatch(id, batchId),
+      'artifacts.editCommentMessage': ({ id, threadId, commentN, body }) =>
+        artifacts.editComment(id, threadId, commentN, body),
       'artifacts.editElement': ({ style, text, ...edit }) =>
         artifacts.editElement({ ...edit, change: { style, text } }),
       'artifacts.view': ({ id, page }, { portId }) => artifacts.view(id, portId, page),

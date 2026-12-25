@@ -18,6 +18,7 @@ export type ElementSeed =
   | { type: 'shape'; shape: ShapeKind }
   | { type: 'table' }
   | { type: 'image'; image: string; width: number; height: number }
+  | { type: 'diagram'; diagram: string; page?: string; alt?: string }
 
 const TEXT_BOX = { w: 480, h: 80 }
 const SHAPE_BOX = { w: 240, h: 160 }
@@ -65,6 +66,14 @@ export function newElement(deck: Deck, seed: ElementSeed): SlideElement {
         ...centred(Math.max(1, seed.width * fit), Math.max(1, seed.height * fit)),
       }
     }
+    case 'diagram':
+      return {
+        type: 'diagram',
+        diagram: seed.diagram,
+        ...(seed.page ? { page: seed.page } : {}),
+        ...(seed.alt ? { alt: seed.alt } : {}),
+        ...centred(Math.round(size.width * 0.64), Math.round(size.height * 0.56)),
+      }
   }
 }
 

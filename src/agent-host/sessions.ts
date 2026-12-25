@@ -377,7 +377,9 @@ import {
   type UserContent,
   type ApprovedWorkflowNotice,
 } from '@shared/thread'
+import type { CommentBatchMessage } from '@shared/artifact-comments'
 import { ProtocolConversionError } from './bridge'
+import * as commentBatches from './sessions/comment-batches'
 import { parseCodexResumeProviderError } from './codex/connection'
 import type { SessionProviderLaunchSpec } from './providers/adapters'
 import { managedProviderKey } from './providers/backup'
@@ -2449,6 +2451,10 @@ export class SessionManager {
   runningTurn(sessionId: string): object | null {
     const turn = this.live.get(sessionId)?.turn
     return turn && !turn.ended ? turn : null
+  }
+
+  commentBatchState(sessionId: string) {
+    return commentBatches.commentBatchStateOf(this.live.get(sessionId), this.records.get(sessionId))
   }
 
   /**
@@ -25737,6 +25743,7 @@ export class SessionManager {
     language?: string,
     channel?: FromChannel,
     recoverGoneWorktree?: boolean,
+    commentBatch?: CommentBatchMessage,
   ): void {
     // Preserve intentional handoff-owned sends (e.g. `switchAgent()`), while blocking all other
     // active history, branch, rewind, undo, or teardown transitions.
@@ -25774,10 +25781,11 @@ export class SessionManager {
       kettu,
       language,
       channel,
-      { deferTouch: true },
+      { deferTouch: true, commentBatch },
     )
     if (live.userTurn) this.decisions.settleWaitingDecisionsForPrompt(live, true, { notify: false })
     this.startTurn(live, content, now, entryId, portId, interSession ?? false, recoverGoneWorktree)
+    commentBatches.bindTurnCommentBatch(live, commentBatch, this.deps.commentBatches)
     // 用户在空闲态亲自发送文字消息回复时，同步结案此前遗留的非阻塞异步提问卡，避免持续阻塞工作流 report_step（#4270）。
     if (live.userTurn) this.skipQuestions(live, true)
   }
@@ -25799,7 +25807,7 @@ export class SessionManager {
   }
 
   private sendQueued(live: Live, item: QueuedPrompt, portId?: string, language?: string): void {
-    const { content, from, device, approval, kettu, interSessionKind, channel } = item
+    const { content, from, device, approval, kettu, interSessionKind, channel, commentBatch } = item
     this.sendPrompt(
       live,
       content,
@@ -25811,6 +25819,8 @@ export class SessionManager {
       interSessionKind,
       language,
       channel,
+      undefined,
+      commentBatch,
     )
     if (live.turn) live.turn.took = [item.id]
     this.syncRunningSnapshot()
@@ -27502,7 +27512,7 @@ export class SessionManager {
     kettu?: true,
     language?: string,
     channel?: FromChannel,
-    options?: { deferTouch?: boolean },
+    options?: { deferTouch?: boolean; commentBatch?: CommentBatchMessage },
   ): string {
     const isRealUserPrompt =
       kettu !== true && from === undefined && approval !== true && channel === undefined
@@ -27536,6 +27546,7 @@ export class SessionManager {
       ...(approval ? { approval } : {}),
       ...(kettu ? { kettu } : {}),
       ...(channel ? { channel } : {}),
+      ...(options?.commentBatch ? { commentBatch: options.commentBatch } : {}),
     }
     this.emit(live, [{ op: 'entry.add', entry }], options)
     if (from?.channelMessage) live.record.channelMessage = from.channelMessage
@@ -27860,6 +27871,7 @@ export class SessionManager {
       language?: string
       channel?: FromChannel
       requestId?: string
+      commentBatch?: CommentBatchMessage
     },
   ): Promise<{ itemId: string | null }> {
     this.assertRegisteredOrPreSendRescuable(sessionId)
@@ -27885,6 +27897,7 @@ export class SessionManager {
       language?: string
       channel?: FromChannel
       requestId?: string
+      commentBatch?: CommentBatchMessage
     },
   ): Promise<{ itemId: string | null }> {
     this.refuseIfCannotSend(sessionId, {
@@ -28005,6 +28018,8 @@ export class SessionManager {
           isAutoReport ? 'notification' : undefined,
           language,
           channel,
+          undefined,
+          options?.commentBatch,
         )
         return { itemId: null }
       }
@@ -28023,6 +28038,7 @@ export class SessionManager {
         ...(from ? { from } : {}),
         ...(device ? { device } : {}),
         ...(comments ? { comments } : {}),
+        ...(options?.commentBatch ? { commentBatch: options.commentBatch } : {}),
         ...(kettu ? { kettu } : {}),
         ...(channel ? { channel } : {}),
         ...(isAutoReport ? { interSessionKind: 'notification' as const } : {}),
@@ -28390,6 +28406,7 @@ export class SessionManager {
       return
     }
     meta?.onDropped?.()
+    commentBatches.notifyDroppedCommentBatch(live.id, item, this.deps.commentBatches)
   }
 
   private armHeldUnqueuedTimer(sessionId: string, held: HeldUnqueuedPrompt, delayMs: number): void {
@@ -28546,44 +28563,20 @@ export class SessionManager {
 
   private async discardHeldUnqueued(sessionId: string, onlyItemId?: string): Promise<void> {
     const held = this.unqueuedUndo.get(sessionId)
-    if (!held) return
-    if (onlyItemId !== undefined && held.item.id !== onlyItemId) return
-    if (held.timer) {
-      clearTimeout(held.timer)
-      held.timer = null
-    }
-    held.discarded = true
+    if (!held || (onlyItemId !== undefined && held.item.id !== onlyItemId)) return
     this.unqueuedUndo.delete(sessionId)
+    commentBatches.finalizeHeldEntry(sessionId, held, this.deps.commentBatches)
     const ids = promptAttachmentIds(held.item)
-    held.kettuMeta?.onDropped?.()
     if (held.releaseAttachments && ids.length > 0) await this.deps.attachments?.release(ids)
   }
 
   private discardHeldEdit(sessionId: string, onlyItemId?: string): void {
-    const byItem = this.unqueuedEdits.get(sessionId)
-    if (!byItem) return
-    if (onlyItemId !== undefined) {
-      const held = byItem.get(onlyItemId)
-      if (!held) return
-      if (held.timer) {
-        clearTimeout(held.timer)
-        held.timer = null
-      }
-      held.discarded = true
-      byItem.delete(onlyItemId)
-      if (byItem.size === 0) this.unqueuedEdits.delete(sessionId)
-      held.kettuMeta?.onDropped?.()
-      return
-    }
-    this.unqueuedEdits.delete(sessionId)
-    for (const held of byItem.values()) {
-      if (held.timer) {
-        clearTimeout(held.timer)
-        held.timer = null
-      }
-      held.discarded = true
-      held.kettuMeta?.onDropped?.()
-    }
+    commentBatches.discardHeldEditsFrom(
+      this.unqueuedEdits,
+      sessionId,
+      onlyItemId,
+      this.deps.commentBatches,
+    )
   }
 
   /**
@@ -28763,11 +28756,13 @@ export class SessionManager {
           ...(item.approval ? { approval: item.approval } : {}),
           ...(item.kettu ? { kettu: item.kettu } : {}),
           ...(item.channel ? { channel: item.channel } : {}),
+          ...(item.commentBatch ? { commentBatch: item.commentBatch } : {}),
           ...(offered?.rewritten ? { rewritten: offered.rewritten } : {}),
           ...(added ? { attached: added.attached } : {}),
         }
         this.emit(live, [{ op: 'entry.add', entry: steered }])
         this.keepOrigin(live, steered)
+        commentBatches.bindTurnCommentBatch(live, item.commentBatch, this.deps.commentBatches)
         this.commitAttachments(live, resolved)
         if (resolved.ids.length > 0) void this.deps.attachments?.release(resolved.ids)
         live.queuedBy.delete(itemId)
@@ -28953,6 +28948,7 @@ export class SessionManager {
     }
     if (live.record.botTurnRestore) await this.restoreBotMode(live)
     this.update(live, { queuePaused: false })
+    this.deps.commentBatches?.queueChanged(live.id)
     this.drainNextAfterTurn(live)
     if (
       live.pendingInterSession.length > 0 &&
@@ -29075,7 +29071,10 @@ export class SessionManager {
   }
 
   private pauseQueue(live: Live): void {
-    if (live.thread.session.queue.length > 0) this.update(live, { queuePaused: true })
+    if (live.thread.session.queue.length > 0) {
+      this.update(live, { queuePaused: true })
+      this.deps.commentBatches?.queueChanged(live.id)
+    }
   }
 
   private startTurn(
@@ -32124,7 +32123,8 @@ export class SessionManager {
   /** Removes a single queued item and notifies its drop hook when requested. */
   private removeQueuedItem(live: Live, itemId: string, notifyDrop: boolean): void {
     const { queue } = live.thread.session
-    if (!queue.some((item) => item.id === itemId)) return
+    const removed = queue.find((item) => item.id === itemId)
+    if (!removed) return
     this.cancelPreparingSteer(live, itemId)
     live.queuedBy.delete(itemId)
     live.queuedLanguages.delete(itemId)
@@ -32134,7 +32134,10 @@ export class SessionManager {
     this.update(live, { queue: rest, ...(rest.length === 0 ? { queuePaused: false } : {}) })
     this.persist(live)
     this.touch(live.id)
-    if (notifyDrop) meta?.onDropped?.()
+    if (notifyDrop) {
+      meta?.onDropped?.()
+      commentBatches.notifyDroppedCommentBatch(live.id, removed, this.deps.commentBatches)
+    }
   }
 
   /**
@@ -32556,6 +32559,7 @@ export class SessionManager {
     turn.attachments = []
     if (first && live.record.provider) this.deps.providerUsed?.(live.record.provider.providerId)
     this.deps.mcp?.turnEnded(live.id)
+    this.deps.commentBatches?.turnEnded(live.id, [...(turn.commentBatchIds ?? [])])
     this.deps.diagnostics.turnEnded(live.record.agentId, [live.id, live.record.acpSessionId])
     this.reportTurn(live, turn, stopReason, failure)
     // A turn ended by an error has no stop reason; its failure sets the ending.

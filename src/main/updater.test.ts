@@ -118,6 +118,7 @@ const { offSystemVolume } = await import('./update-state')
 function makeSettings(): SettingsFile {
   return {
     ...DEFAULT_SETTINGS,
+    onboarding: { done: true, step: 'welcome' },
     updates: {
       ...DEFAULT_SETTINGS.updates,
       automatic: 'notify',

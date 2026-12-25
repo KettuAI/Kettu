@@ -64,6 +64,8 @@ export type AppEvent =
     }
   // Scrolls the thread to a specific entry (e.g. an escalated Bot work request card).
   | { kind: 'reveal-entry'; sessionId: string; entryId: string }
+  // Opens and focuses a specific comment thread inside an artifact viewer.
+  | { kind: 'focus-artifact-thread'; artifactId: string; threadId: string }
   // Written from outside its composer, which reloads it, and with `focus` takes the focus.
   | { kind: 'draft-written'; draft: string; focus?: true }
   // The draft's message had arrived after all, though no answer to it came in time.

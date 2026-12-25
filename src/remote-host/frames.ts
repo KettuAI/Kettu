@@ -2,7 +2,10 @@
 // under a random token, which its URL carries, since a sandboxed frame sends no credentials of the
 // page's. A token names one artifact and lasts until the frame closes or the session ends.
 
+import type { HostResult } from '@shared/agent-host'
+import { MAX_EMBEDDED_DIAGRAMS_BYTES } from '@shared/diagram-embed'
 import { addLogSecret } from '@shared/log/process-log'
+import { isPortError } from '@shared/port-rpc'
 import { randomBytes } from 'node:crypto'
 
 /** The path every frame's files lie under, as `/frame/<token>/`. */
@@ -54,4 +57,28 @@ export class ArtifactFrames<S> {
   find(token: string): Frame<S> | undefined {
     return FRAME_TOKEN.test(token) ? this.frames.get(token) : undefined
   }
+}
+
+export type FrameEmbeddedDiagramsResult =
+  { kind: 'ready'; body: Buffer } | { kind: 'unsupported' } | { kind: 'too_large' } | null
+
+/** Resolves and size-checks embedded diagram snapshots for a document or slide frame. */
+export async function resolveFrameEmbeddedDiagrams(
+  content: HostResult<'artifacts.content'> | null,
+  fetchDiagrams: (version: number) => Promise<HostResult<'artifacts.embeddedDiagrams'>>,
+): Promise<FrameEmbeddedDiagramsResult> {
+  if (content?.type?.name !== 'document' && content?.type?.name !== 'slides') return null
+  let resolved: HostResult<'artifacts.embeddedDiagrams'>
+  try {
+    resolved = await fetchDiagrams(content.version)
+  } catch (error) {
+    if (isPortError(error) && error.code === 'not_found') return null
+    if (isPortError(error) && (error.code === 'unknown_method' || error.code === 'unsupported')) {
+      return { kind: 'unsupported' }
+    }
+    throw error
+  }
+  const body = Buffer.from(JSON.stringify(resolved.snapshots), 'utf8')
+  if (body.length > MAX_EMBEDDED_DIAGRAMS_BYTES) return { kind: 'too_large' }
+  return { kind: 'ready', body }
 }

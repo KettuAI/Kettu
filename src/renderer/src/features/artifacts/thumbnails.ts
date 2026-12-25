@@ -200,9 +200,12 @@ export function usePartThumbnail(
   version: number,
   part: ThumbnailPart,
   inView: boolean,
+  revision = '',
 ): Thumbnail {
   const ref = artifactRefOf(id)
-  const key = `${ref}:${version}:${JSON.stringify(part)}`
+  const key = revision
+    ? `${ref}:${version}:${JSON.stringify(part)}:${revision}`
+    : `${ref}:${version}:${JSON.stringify(part)}`
   const thumbnail = useSyncExternalStore(
     (listener) => subscribeKey(key, listener),
     () => made.get(key)?.thumbnail ?? LOADING,

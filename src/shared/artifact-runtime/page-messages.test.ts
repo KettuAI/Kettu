@@ -393,6 +393,39 @@ describe('cells a sheet viewer reports as copied', () => {
   })
 })
 
+describe('comment pin hover, repin, and sheet cell hit reports', () => {
+  it('parses hoverPin and repinned select messages and rejects malformed shapes', () => {
+    expect(
+      parseSelectMessage(
+        keyMessage({ hoverPin: { n: 2, box: { x: 10, y: 20, width: 22, height: 22 } } }),
+      )?.hoverPin,
+    ).toEqual({ n: 2, box: { x: 10, y: 20, width: 22, height: 22 } })
+    expect(parseSelectMessage(keyMessage({ hoverPin: null }))?.hoverPin).toBeNull()
+    expect(
+      parseSelectMessage(
+        keyMessage({ hoverPin: { n: 0, box: { x: 0, y: 0, width: 1, height: 1 } } }),
+      ),
+    ).toBeNull()
+
+    expect(
+      parseSelectMessage(keyMessage({ repinned: { n: 3, selection: null } }))?.repinned,
+    ).toEqual({ n: 3, selection: null })
+    expect(parseSelectMessage(keyMessage({ repinned: { n: -1, selection: null } }))).toBeNull()
+  })
+
+  it('parses workbook cell hit reports for drag-to-repin and rejects ranges or invalid cells', () => {
+    expect(
+      parseSelectMessage(keyMessage({ book: { t: 'hit', seq: 1, sheet: 0, cell: 'B4' } }))?.book,
+    ).toEqual({ t: 'hit', seq: 1, sheet: 0, cell: 'B4' })
+    expect(
+      parseSelectMessage(keyMessage({ book: { t: 'hit', seq: 2, sheet: 1, cell: null } }))?.book,
+    ).toEqual({ t: 'hit', seq: 2, sheet: 1, cell: null })
+    expect(
+      parseSelectMessage(keyMessage({ book: { t: 'hit', seq: 3, sheet: 0, cell: 'A1:B2' } })),
+    ).toBeNull()
+  })
+})
+
 describe('sheet viewer save reports with kept spans', () => {
   const validKept = {
     version: 3,

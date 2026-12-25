@@ -194,6 +194,15 @@ export class SettingsStore {
     if (!(read.kind === 'ok' && isRecord(read.value) && 'onboarding' in read.value)) {
       loaded.settings.onboarding = { done: true, step: 'welcome' }
     }
+    // Quitting before finishing onboarding leaves no mode chosen on the next launch, so any
+    // step past the mode choice resets back to `choose`.
+    const resetUnfinishedOnboarding =
+      !loaded.settings.onboarding.done &&
+      (loaded.settings.onboarding.step === 'sign-in' ||
+        loaded.settings.onboarding.step === 'agents')
+    if (resetUnfinishedOnboarding) {
+      loaded.settings.onboarding = { done: false, step: 'choose' }
+    }
     // Direct connections now come on with remote access, so the same network is not routed through
     // the relay. Off was the old default, so a file from before turns them on once, whether remote
     // access is on now or later; the owner may turn them off again.
@@ -334,7 +343,8 @@ export class SettingsStore {
       needsStartedSessionsMigration ||
       migratedFigmaMcp ||
       clearedRetiredDefault ||
-      migratedSizes
+      migratedSizes ||
+      resetUnfinishedOnboarding
     ) {
       store.save()
     }

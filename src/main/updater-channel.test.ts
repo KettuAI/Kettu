@@ -179,6 +179,7 @@ describe('switching the update channel (#10805)', () => {
   function start(channel: Channel, automatic: SettingsFile['updates']['automatic'] = 'download') {
     let settings: SettingsFile = {
       ...DEFAULT_SETTINGS,
+      onboarding: { done: true, step: 'welcome' },
       updates: { ...DEFAULT_SETTINGS.updates, channel, automatic },
     }
     const state = {

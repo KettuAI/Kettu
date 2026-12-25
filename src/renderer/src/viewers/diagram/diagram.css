@@ -1,4 +1,5 @@
 @import '../common/viewer.css';
+@import './page-drawing.css';
 
 .kdv {
   position: relative;

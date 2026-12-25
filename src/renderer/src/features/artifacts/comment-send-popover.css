@@ -1,0 +1,244 @@
+/* Bottom dock send control and upward batch-review popover. Uses global Kettu design tokens so
+   every surface renders crisply in both light and dark themes regardless of portal container. */
+
+.k-csend-btn {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  gap: 7px;
+  height: var(--avs-tool, 32px);
+  padding: 0 10px;
+  border-radius: var(--radius-lg);
+  font-size: var(--ui-size);
+  font-weight: var(--weight-medium);
+  white-space: nowrap;
+  transition:
+    background-color var(--duration-fast) ease,
+    color var(--duration-fast) ease;
+}
+
+.k-csend-btn[data-solid] {
+  padding: 0 7px 0 12px;
+  background: color-mix(in srgb, var(--control-on) 11%, transparent);
+  color: var(--control-on);
+}
+.k-csend-btn[data-solid]:hover:not(:disabled),
+.k-csend-btn[data-solid][aria-expanded='true'] {
+  background: color-mix(in srgb, var(--control-on) 17%, transparent);
+  color: var(--control-on);
+}
+.k-csend-btn[data-solid] .k-csend-btn__count {
+  display: inline-grid;
+  place-items: center;
+  min-width: 19px;
+  height: 19px;
+  padding: 0 5px;
+  border-radius: 10px;
+  background: var(--control-on);
+  color: var(--on-fill);
+  font-size: var(--text-caption);
+  font-weight: var(--weight-semibold);
+  font-variant-numeric: tabular-nums;
+}
+
+.k-csend-btn[data-subtle] {
+  color: var(--text-secondary);
+}
+.k-csend-btn[data-subtle]:hover:not(:disabled),
+.k-csend-btn[data-subtle][aria-expanded='true'] {
+  background: var(--bg-hover);
+  color: var(--text-primary);
+}
+.k-csend-btn:focus-visible {
+  outline: calc(var(--border-width-focus) + 0.5px) solid var(--focus-ring-color);
+  outline-offset: 1px;
+}
+
+/* Batch send popover above the bottom dock (anchored inside .avs-body when available) */
+.k-csend-pop {
+  position: fixed;
+  z-index: 45;
+  display: flex;
+  flex-direction: column;
+  border-radius: var(--radius-card);
+  background: var(--bg-surface);
+  box-shadow:
+    0 0 0 0.5px var(--border-strong),
+    var(--elevation-popover);
+  overflow: hidden;
+}
+.k-csend-pop[data-in-shell] {
+  position: absolute;
+}
+
+.k-csend-pop__head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  height: round(40px * var(--ui-scale), 2px);
+  padding: 0 12px;
+  box-shadow: inset 0 -0.5px 0 var(--border-subtle);
+}
+.k-csend-pop__head b {
+  font-size: var(--ui-size);
+  font-weight: var(--weight-medium);
+  color: var(--text-primary);
+  white-space: nowrap;
+}
+.k-csend-pop__cnt {
+  font-size: var(--text-small);
+  color: var(--text-tertiary);
+  font-variant-numeric: tabular-nums;
+}
+.k-csend-pop__toggle {
+  margin-left: auto;
+  height: round(24px * var(--ui-scale), 2px);
+  padding: 0 8px;
+  border-radius: var(--radius);
+  font-size: var(--text-small);
+  font-weight: var(--weight-medium);
+  color: var(--text-secondary);
+}
+.k-csend-pop__toggle:hover {
+  background: var(--bg-hover);
+  color: var(--text-primary);
+}
+
+.k-csend-pop__list {
+  position: relative;
+  isolation: isolate;
+  --glide-fill-bg: var(--bg-hover);
+  display: flex;
+  flex-direction: column;
+  max-height: 240px;
+  overflow-y: auto;
+  padding: 4px 6px;
+}
+
+.k-csend-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  height: round(34px * var(--ui-scale), 2px);
+  padding: 0 8px;
+  border-radius: var(--radius-lg);
+  text-align: left;
+  font-size: var(--ui-size);
+  color: var(--text-primary);
+  transition: opacity var(--duration-fast) ease;
+}
+.k-csend-row[aria-checked='false'] {
+  opacity: 0.52;
+}
+.k-csend-row__ck {
+  display: inline-grid;
+  flex: none;
+  place-items: center;
+  width: 16px;
+  height: 16px;
+  border-radius: 5px;
+  border: 1.5px solid var(--border-strong);
+  color: transparent;
+  transition:
+    background-color var(--duration-fast) ease,
+    border-color var(--duration-fast) ease;
+}
+.k-csend-row[aria-checked='true'] .k-csend-row__ck {
+  background: var(--control-on);
+  border-color: var(--control-on);
+  color: var(--on-fill);
+}
+.k-csend-row__no {
+  flex: none;
+  min-width: 18px;
+  font-size: var(--text-caption);
+  font-weight: var(--weight-semibold);
+  color: var(--text-tertiary);
+  font-variant-numeric: tabular-nums;
+  text-align: right;
+}
+.k-csend-row__text {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.k-csend-row__where {
+  flex: 0 1 112px;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: var(--text-caption);
+  color: var(--text-tertiary);
+  text-align: right;
+}
+
+.k-csend-pop__note {
+  padding: 8px 10px;
+  box-shadow: inset 0 0.5px 0 var(--border-subtle);
+}
+.k-csend-pop__note textarea {
+  display: block;
+  width: 100%;
+  min-height: round(30px * var(--ui-scale), 2px);
+  max-height: 110px;
+  padding: 5px 8px;
+  border: 0;
+  border-radius: var(--radius);
+  background: var(--bg-subtle);
+  font: inherit;
+  font-size: var(--text-small);
+  line-height: round(20px * var(--ui-scale), 2px);
+  color: var(--text-primary);
+  resize: none;
+  outline: none;
+  field-sizing: content;
+}
+.k-csend-pop__note textarea::placeholder {
+  color: var(--text-tertiary);
+}
+
+.k-csend-pop__err {
+  margin: 0 12px 6px;
+  font-size: var(--text-small);
+  color: var(--danger);
+}
+
+.k-csend-pop__foot {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  height: round(44px * var(--ui-scale), 2px);
+  padding: 0 10px;
+  box-shadow: inset 0 0.5px 0 var(--border-subtle);
+}
+
+.k-csend-pop__go {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  justify-content: center;
+  height: round(28px * var(--ui-scale), 2px);
+  padding: 0 12px;
+  border-radius: var(--radius);
+  background: color-mix(in srgb, var(--control-on) 11%, transparent);
+  color: var(--control-on);
+  font-size: var(--text-small);
+  font-weight: var(--weight-medium);
+  white-space: nowrap;
+  transition: background-color var(--duration-fast) ease;
+}
+.k-csend-pop__go:hover:not(:disabled) {
+  background: color-mix(in srgb, var(--control-on) 17%, transparent);
+}
+.k-csend-pop__go:disabled {
+  opacity: 0.4;
+  cursor: default;
+}
+.k-csend-pop__go:focus-visible {
+  outline: calc(var(--border-width-focus) + 0.5px) solid var(--focus-ring-color);
+  outline-offset: 1px;
+}

@@ -23,7 +23,11 @@ import {
   type ArtifactImportResult,
   parseArtifactRef,
 } from '@shared/artifacts'
-import type { ArtifactContentFile, ArtifactContentResult } from '@shared/host-control'
+import type {
+  ArtifactContentFile,
+  ArtifactContentResult,
+  ArtifactEmbeddedDiagramsResult,
+} from '@shared/host-control'
 import { safeName } from '@shared/file-name'
 import { PortRequestError } from '@shared/port-rpc'
 import { copyExportFileAtomic, writeExportFileAtomic } from '../export-write'
@@ -164,6 +168,8 @@ export interface ArtifactFilesDeps {
   importFile(path: string, project: string | null): Promise<NonNullable<ArtifactImportResult>>
   /** Where the copies for the browser go. */
   tempDir?: string
+  /** Checks whether a Markdown export also includes rendered embedded diagrams. */
+  embeddedDiagrams?(id: string, version: number | null): Promise<ArtifactEmbeddedDiagramsResult>
 }
 
 interface FoundVersion {
@@ -303,7 +309,14 @@ export class ArtifactFiles {
     }
     const type = resolved.type ?? null
     const name = safeName(resolved.title, wanted.id)
-    const folder = checkedFormat === 'md' && resolved.files.some((file) => isImagePath(file.path))
+    let hasDiagrams = false
+    if (checkedFormat === 'md' && type?.name === 'document' && this.deps.embeddedDiagrams) {
+      const embedded = await this.deps.embeddedDiagrams(wanted.id, wanted.version).catch(() => null)
+      hasDiagrams = embedded?.kind === 'resolved' && embedded.resolved.svgs.length > 0
+    }
+    const folder =
+      checkedFormat === 'md' &&
+      (resolved.files.some((file) => isImagePath(file.path)) || hasDiagrams)
     const extension = EXPORT_EXTENSIONS[checkedFormat]
     const options: Electron.SaveDialogOptions = folder
       ? {

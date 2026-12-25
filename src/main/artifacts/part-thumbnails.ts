@@ -74,6 +74,7 @@ export async function partPlan(
   part: ThumbnailPart,
   appVersion: string,
   ready?: (paths: readonly string[]) => Promise<void>,
+  embeddedDigest = '',
 ): Promise<PartPlan | null> {
   const byPath = new Map(found.files.map((file) => [file.path, file]))
   const ensureFiles = async (files: readonly ArtifactContentFile[]): Promise<void> => {
@@ -169,6 +170,7 @@ export async function partPlan(
         part.section,
         markdown.slice(section.from),
         ...(await sharedKeys(shared)),
+        ...(embeddedDigest ? [embeddedDigest] : []),
         type.format,
         part.theme,
         appVersion,
@@ -180,7 +182,14 @@ export async function partPlan(
     return {
       kind: 'viewer',
       viewer: { theme: part.theme },
-      name: digest(['document', found.key, type.format, part.theme, appVersion]),
+      name: digest([
+        'document',
+        found.key,
+        ...(embeddedDigest ? [embeddedDigest] : []),
+        type.format,
+        part.theme,
+        appVersion,
+      ]),
     }
   }
   if ('sheet' in part) {
@@ -237,6 +246,7 @@ export async function partPlan(
       deck.theme ?? '',
       deck.aspect ?? '',
       ...pictures,
+      ...(embeddedDigest ? [embeddedDigest] : []),
       type.format,
       appVersion,
     ]),

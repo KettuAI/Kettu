@@ -10,6 +10,7 @@ import type { RuntimeAnswer } from './artifact-capabilities'
 import type { ArtifactImportResult } from './artifacts'
 import type { ArtifactExportFormat, ArtifactTypeInfo, ExportedFile } from './artifact-types'
 import type { SheetResults } from './artifact-sheet'
+import type { DiagramExportPictures, ResolvedEmbeddedDiagrams } from './diagram-embed'
 import type { AttachmentGrant } from './attachments'
 import type { BotRemoteAnswer, BotRemoteCall, BotRemoteEvent } from './bots'
 import type { HostBridgeAnswer, HostBridgeCall, HostBridgeEvent } from './host-dispatch'
@@ -275,6 +276,15 @@ export type MainToHost =
       sheet?: number
       /** For a workbook, its formula cells' results as a viewer worked them out. */
       results?: SheetResults
+      /** For a document or slide deck, rendered pictures of its embedded diagrams. */
+      diagrams?: DiagramExportPictures
+    }
+  // `artifact.embeddedDiagrams`: resolved embedded diagrams for print, thumbnails, export and publishing.
+  | {
+      type: 'host:artifact-embedded-diagrams-request'
+      requestId: number
+      id: string
+      version: number | null
     }
   | { type: 'host:power'; state: 'suspend' | 'resume' }
   // The window's color mode, right after host:init at every start and whenever it changes.
@@ -529,6 +539,13 @@ export type ArtifactExportResult =
   | { kind: 'not_found' }
   | { kind: 'failed'; message: string }
 
+/** The host's answer to `host:artifact-embedded-diagrams-request`. */
+export type ArtifactEmbeddedDiagramsResult =
+  | { kind: 'resolved'; resolved: ResolvedEmbeddedDiagrams }
+  | { kind: 'unsupported' }
+  | { kind: 'not_found' }
+  | { kind: 'failed'; message: string }
+
 /** What main needs to know of an artifact to publish it: its latest version and when it was made. */
 export interface ArtifactBrief {
   id: string
@@ -759,6 +776,11 @@ export type HostToMain =
   | { type: 'host:artifact-import'; requestId: number; result: NonNullable<ArtifactImportResult> }
   | { type: 'host:artifact-runtime-answer'; requestId: number; answer: RuntimeAnswer }
   | { type: 'host:artifact-export'; requestId: number; result: ArtifactExportResult }
+  | {
+      type: 'host:artifact-embedded-diagrams'
+      requestId: number
+      result: ArtifactEmbeddedDiagramsResult
+    }
   | { type: 'host:media-grant'; grant: MediaGrantRecord }
   | { type: 'host:media-revoke'; sessionId: string | null } // null drops them all
   // A window's or device's answer to the new origin main's page asked for, from the session's card.

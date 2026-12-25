@@ -4,6 +4,12 @@
 // it, and by the viewer.
 
 import { isImagePath } from './artifact-document'
+import {
+  diagramRefKey,
+  isValidDiagramId,
+  isValidDiagramPageId,
+  type DiagramRef,
+} from './diagram-embed'
 
 export const SLIDE_LAYOUTS = [
   'title',
@@ -11,6 +17,7 @@ export const SLIDE_LAYOUTS = [
   'bullets',
   'two-column',
   'image',
+  'diagram',
   'quote',
   'stats',
   'table',
@@ -76,6 +83,7 @@ export type SlideElement = SlideBox &
         role?: 'title'
       })
     | { type: 'image'; image: string; alt?: string }
+    | { type: 'diagram'; diagram: string; page?: string; alt?: string }
     | (TextStyle & {
         type: 'shape'
         shape: ShapeKind
@@ -92,9 +100,10 @@ export type SlideElementType = SlideElement['type']
 export const LAYOUT_PARTS: Readonly<Record<SlideLayout, readonly string[]>> = {
   title: ['title', 'subtitle'],
   section: ['title', 'subtitle'],
-  bullets: ['title', 'bullets', 'image'],
+  bullets: ['title', 'bullets', 'image', 'diagram'],
   'two-column': ['title', 'left', 'right'],
   image: ['title', 'image', 'caption'],
+  diagram: ['title', 'diagram', 'caption'],
   quote: ['quote', 'attribution'],
   stats: ['title', 'stats'],
   table: ['title', 'table'],
@@ -116,9 +125,25 @@ export type Slide = SlideBase &
   (
     | { layout: 'title'; title: string; subtitle?: string }
     | { layout: 'section'; title: string; subtitle?: string }
-    | { layout: 'bullets'; title: string; bullets: Bullet[]; image?: string; alt?: string }
+    | {
+        layout: 'bullets'
+        title: string
+        bullets: Bullet[]
+        image?: string
+        diagram?: string
+        page?: string
+        alt?: string
+      }
     | { layout: 'two-column'; title?: string; left: Column; right: Column }
     | { layout: 'image'; title?: string; image: string; alt: string; caption?: string }
+    | {
+        layout: 'diagram'
+        title?: string
+        diagram: string
+        page?: string
+        alt?: string
+        caption?: string
+      }
     | { layout: 'quote'; quote: string; attribution?: string }
     | { layout: 'stats'; title?: string; stats: Stat[] }
     | { layout: 'table'; title?: string; columns: string[]; rows: string[][] }
@@ -160,9 +185,10 @@ export const LAYOUT_FIELDS: Readonly<
 > = {
   title: { required: ['title'], optional: ['subtitle'] },
   section: { required: ['title'], optional: ['subtitle'] },
-  bullets: { required: ['title', 'bullets'], optional: ['image', 'alt'] },
+  bullets: { required: ['title', 'bullets'], optional: ['image', 'diagram', 'page', 'alt'] },
   'two-column': { required: ['left', 'right'], optional: ['title'] },
   image: { required: ['image', 'alt'], optional: ['title', 'caption'] },
+  diagram: { required: ['diagram'], optional: ['title', 'page', 'alt', 'caption'] },
   quote: { required: ['quote'], optional: ['attribution'] },
   stats: { required: ['stats'], optional: ['title'] },
   table: { required: ['columns', 'rows'], optional: ['title'] },
@@ -270,6 +296,19 @@ class Check {
     }
   }
 
+  diagram(value: unknown, at: string): void {
+    if (!isValidDiagramId(value)) {
+      this.add(`${at} must be a diagram artifact id such as art_01J9Z3K4V5W6X7Y8Z9A0B1C2D3.`)
+    }
+  }
+
+  diagramPage(value: unknown, at: string): void {
+    if (value === undefined) return
+    if (!isValidDiagramPageId(value)) {
+      this.add(`${at} must be a diagram page id (1 to 64 letters, digits, _ or -).`)
+    }
+  }
+
   bullets(value: unknown, at: string, max: number, nested: boolean): void {
     if (!Array.isArray(value) || value.length === 0) {
       return void this.add(`${at} must be a list of 1 to ${max} points.`)
@@ -360,9 +399,20 @@ function checkSlide(
     case 'bullets':
       text('title')
       check.bullets(slide.bullets, `${at}.bullets`, LIMITS.bullets, true)
+      if (slide.image !== undefined && slide.diagram !== undefined) {
+        check.add(`${at} cannot hold both image and diagram; choose one.`)
+      }
       if (slide.image !== undefined) check.image(slide.image, `${at}.image`, images)
-      if (slide.alt !== undefined && slide.image === undefined) {
-        check.add(`${at}.alt describes an image; give image too, or leave alt out.`)
+      if (slide.diagram !== undefined) check.diagram(slide.diagram, `${at}.diagram`)
+      if (slide.page !== undefined) {
+        if (slide.diagram === undefined) {
+          check.add(`${at}.page names a diagram page; give diagram too, or leave page out.`)
+        } else {
+          check.diagramPage(slide.page, `${at}.page`)
+        }
+      }
+      if (slide.alt !== undefined && slide.image === undefined && slide.diagram === undefined) {
+        check.add(`${at}.alt describes an image or diagram; give one too, or leave alt out.`)
       }
       text('alt', LIMITS.text)
       break
@@ -374,6 +424,13 @@ function checkSlide(
     case 'image':
       text('title')
       check.image(slide.image, `${at}.image`, images)
+      text('alt', LIMITS.text)
+      text('caption', LIMITS.text)
+      break
+    case 'diagram':
+      text('title')
+      check.diagram(slide.diagram, `${at}.diagram`)
+      check.diagramPage(slide.page, `${at}.page`)
       text('alt', LIMITS.text)
       text('caption', LIMITS.text)
       break
@@ -480,6 +537,7 @@ const STYLE_FIELDS = ['size', 'bold', 'italic', 'color', 'align', 'valign', 'bul
 const ELEMENT_FIELDS: Readonly<Record<SlideElementType, readonly string[]>> = {
   text: [...BOX_FIELDS, 'type', 'text', 'role', ...STYLE_FIELDS],
   image: [...BOX_FIELDS, 'type', 'image', 'alt'],
+  diagram: [...BOX_FIELDS, 'type', 'diagram', 'page', 'alt'],
   shape: [...BOX_FIELDS, 'type', 'shape', 'fill', 'line', 'text', ...STYLE_FIELDS],
   table: [...BOX_FIELDS, 'type', 'rows', 'size'],
 }
@@ -548,6 +606,11 @@ function checkElements(
         check.image(element.image, `${where}.image`, images)
         check.text(element.alt, `${where}.alt`, LIMITS.text, false)
         break
+      case 'diagram':
+        check.diagram(element.diagram, `${where}.diagram`)
+        check.diagramPage(element.page, `${where}.page`)
+        check.text(element.alt, `${where}.alt`, LIMITS.text, false)
+        break
       case 'shape':
         if (!(SHAPES as readonly unknown[]).includes(element.shape)) {
           check.add(`${where}.shape must be one of ${SHAPES.join(', ')}.`)
@@ -593,6 +656,40 @@ export function deckImages(deck: Deck): string[] {
       element.type === 'image' ? [element.image] : [],
     ),
   ])
+}
+
+/** Every diagram artifact reference a slide holds, with its location label. */
+export function slideDiagramRefs(slide: Slide, atPrefix = ''): { ref: DiagramRef; at: string }[] {
+  const out: { ref: DiagramRef; at: string }[] = []
+  if ((slide.layout === 'diagram' || slide.layout === 'bullets') && slide.diagram) {
+    out.push({
+      ref: { id: slide.diagram, ...(slide.page !== undefined ? { page: slide.page } : {}) },
+      at: atPrefix ? `${atPrefix}.diagram` : 'diagram',
+    })
+  }
+  slide.elements?.forEach((element, i) => {
+    if (element.type !== 'diagram') return
+    out.push({
+      ref: { id: element.diagram, ...(element.page !== undefined ? { page: element.page } : {}) },
+      at: atPrefix ? `${atPrefix}.elements[${i}].diagram` : `elements[${i}].diagram`,
+    })
+  })
+  return out
+}
+
+/** Every unique diagram reference a deck holds, in first-seen order. */
+export function deckDiagramRefs(deck: Deck): DiagramRef[] {
+  const seen = new Set<string>()
+  const refs: DiagramRef[] = []
+  deck.slides.forEach((slide, i) => {
+    for (const { ref } of slideDiagramRefs(slide, `slides[${i}]`)) {
+      const key = diagramRefKey(ref)
+      if (seen.has(key)) continue
+      seen.add(key)
+      refs.push(ref)
+    }
+  })
+  return refs
 }
 
 /** The text of a slide's title: its layout's title, or the element marked as its title. */

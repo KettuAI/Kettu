@@ -2,6 +2,7 @@ import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } fr
 import { Cancel01Icon } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
 import { Trans } from '@renderer/components/trans'
+import { ARTIFACT_ENTRY } from '@shared/artifact-files'
 import { parseServed } from '@shared/artifact-page'
 import { RUNTIME_VERSION, type DriveMessage } from '@shared/artifact-runtime/page-messages'
 import {
@@ -14,6 +15,7 @@ import { cn } from '@renderer/lib/utils'
 import { saveArtifactScroll, savedArtifactScroll } from '@renderer/stores/artifact-viewer'
 import { ArtifactIframe } from './artifact-iframe'
 import { PickLayer } from './canvas-view'
+import { useCommentSurface } from './comment-surface-context'
 import { useEditorFrame, useEditorState, type ArtifactEditor } from './editor'
 import { FrameLink } from './frame-link'
 import { OpeningCover } from './viewer-states'
@@ -65,6 +67,7 @@ export function PageFrame({
   skipInitialRestore?: boolean
 }) {
   const { t } = useTranslation('artifacts')
+  const surface = useCommentSurface()
   const frame = useRef<HTMLIFrameElement>(null)
   const driven = useEditorFrame(editor, null)
   const mode = useEditorState(editor).mode
@@ -256,7 +259,75 @@ export function PageFrame({
           loaded && 'opacity-100',
         )}
       />
-      {mode && driven.frame && <PickLayer frame={driven.frame} scale={scale} mode={mode} />}
+      {(() => {
+        const pagePath = scrollTarget?.page
+          ? normalizeArtifactScrollPage(scrollTarget.page)
+          : ARTIFACT_ENTRY
+        const draftArea =
+          surface.draftAnchor?.area && surface.draftAnchor.path === pagePath
+            ? surface.draftAnchor.area
+            : null
+        const focusId = surface.activeThreadId ?? surface.hoveredThreadId
+        const focusThread = focusId
+          ? (surface.threads ?? []).find(
+              (th) => th.id === focusId && th.anchor.path === pagePath && th.anchor.area,
+            )
+          : null
+        const area = draftArea ?? focusThread?.anchor.area ?? null
+        if (!area) return null
+        return (
+          <>
+            <div
+              aria-hidden
+              className={draftArea ? 'k-carea k-carea--live' : 'k-carea'}
+              style={{
+                left: `${area.x * 100}%`,
+                top: `${area.y * 100}%`,
+                width: `${area.w * 100}%`,
+                height: `${area.h * 100}%`,
+              }}
+            />
+            {draftArea && (
+              <span
+                aria-hidden
+                className="k-cpin"
+                data-active=""
+                style={{
+                  left: `calc(${(area.x + area.w) * 100}% - 3px)`,
+                  top: `calc(${area.y * 100}% - 20px)`,
+                }}
+              >
+                {(surface.threads?.length ?? 0) + 1}
+              </span>
+            )}
+          </>
+        )
+      })()}
+      {mode && driven.frame && (
+        <PickLayer
+          frame={driven.frame}
+          scale={scale}
+          mode={mode}
+          editor={editor}
+          onCommentArea={(area, box) =>
+            surface.openDraft(
+              {
+                version: scrollTarget?.version ?? 1,
+                path: scrollTarget?.page
+                  ? normalizeArtifactScrollPage(scrollTarget.page)
+                  : ARTIFACT_ENTRY,
+                page: null,
+                offset: null,
+                tag: null,
+                text: '',
+                missing: false,
+                area,
+              },
+              box,
+            )
+          }
+        />
+      )}
       {!loaded && cover !== false && <Waiting since={since} id={cover ?? null} />}
       {blocked && blockedHost && (
         <div role="status" className="k-av-blocked">

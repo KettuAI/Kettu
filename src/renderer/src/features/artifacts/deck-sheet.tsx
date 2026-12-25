@@ -14,6 +14,7 @@ import {
   ArrowLeft01Icon,
   ArrowRight01Icon,
   CircleIcon,
+  FlowchartIcon,
   GridViewIcon,
   Image01Icon,
   LayoutTable01Icon,
@@ -45,6 +46,7 @@ import {
   type DeckTrack,
 } from '@shared/artifact-runtime/deck-sheet'
 import { RUNTIME_VERSION } from '@shared/artifact-runtime/page-messages'
+import type { DiagramRef } from '@shared/diagram-embed'
 import type { MenuItem } from '@renderer/components/affect/app-shell'
 import { Kbd } from '@renderer/components/ui/kbd'
 import { toast } from '@renderer/components/ui/toast'
@@ -68,20 +70,23 @@ import {
 } from '@renderer/stores/artifact-unsaved'
 import { type ViewerMode } from '@renderer/stores/artifact-viewer'
 import { prefersReducedMotion } from '@renderer/stores/settings'
-import { matchingOpenThread, threadNumbers } from './comment-threads'
+import { CommentPin } from './comment-pin'
+import { useCommentSurface } from './comment-surface-context'
+import { commentPinState, matchingOpenThread, threadNumbers } from './comment-threads'
 import { compareTool, type CompareSwitch } from './compare-dock'
 import type { PlaceAsk, SheetWalk } from './change-walk'
 import { sheetSave } from './sheet-save'
 import { useSheetUnsaved } from './unsaved'
 import { CLIENT } from './viewer-edits'
 import { RowMarks } from './row-marks'
-import { SaveChip } from './tool-parts'
 import { FrameLink } from './frame-link'
 import { useModeKeys } from './mode-keys'
 import { isEditable } from './keys'
 import { Waiting } from './page-frame'
 import type { SheetAgent } from './page-sheet'
 import { SlidesCard, SlideThumb, type RailEditing } from './slides-card'
+import { DiagramPicker } from './diagram-picker'
+import { useEmbeddedDiagrams } from './use-embedded-diagrams'
 import { pageUrl, type ShownVersion } from './use-artifact'
 import { slideAnchor, slideName, type DeckOutline } from './use-deck'
 import {
@@ -93,7 +98,7 @@ import {
   type DockTool,
 } from './viewer-dock'
 import { ViewerSlot } from './viewer-shell'
-import { useShell } from './viewer-shell-context'
+import { useBarSave, useShell } from './viewer-shell-context'
 import { useCardGlide } from './card-room'
 import { WriterTag } from './viewer-states'
 import './document-sheet.css'
@@ -113,10 +118,11 @@ const NOTES_H = 102
 /** How long a slide landed on flashes: two pulses. */
 const FLASH_MS = 1000
 const NOTES_GAP = 12
-const PIN = 26
+const PIN = 22
 /** The key the agent's element is tracked by, and how much of its words find it. */
 const AGENT_KEY = 'agent'
 const AGENT_WORDS = 60
+const EMPTY_DIAGRAM_REFS: readonly DiagramRef[] = []
 
 /** What the deck does with comments, which the viewer's comment tools take over from here. */
 export interface DeckComments {
@@ -139,6 +145,8 @@ interface Draft {
   tag: string
   text: string
   box: DeckBox
+  point?: { x: number; y: number }
+  area?: { x: number; y: number; w: number; h: number }
 }
 
 type Save = Extract<DeckReport, { t: 'save' }>
@@ -203,6 +211,8 @@ export function DeckSheet({
   compare,
   writing = null,
   follow = null,
+  project = null,
+  onOpenDiagram,
 }: {
   id: string
   url: string
@@ -234,9 +244,14 @@ export function DeckSheet({
   writing?: { slides: readonly number[] | null; name: string; mark: ReactNode } | null
   /** The agent writing it, for its cursor and Follow. */
   follow?: AgentFollow | null
+  /** The deck's project folder (or scratch folder), used to scope embedded diagrams. */
+  project?: string | null
+  /** Opens a referenced diagram artifact, optionally landing on a specific page. */
+  onOpenDiagram?: (diagramId: string, page?: string) => void
 }) {
   const { t } = useTranslation('artifacts')
   const { tier, insets: shellInsets, leftCard } = useShell()
+  const surface = useCommentSurface()
   const narrow = tier === 'narrow'
   const root = useRef<HTMLDivElement>(null)
   const [room, setRoom] = useState({ width: 0, height: 0 })
@@ -278,6 +293,8 @@ export function DeckSheet({
   const version = shown.version
   const [grid, setGrid] = useState(false)
   const [picked, setPicked] = useState<number | null>(null)
+  const [diagramPickerOpen, setDiagramPickerOpen] = useState(false)
+  const embedded = useEmbeddedDiagrams(id, project, deck?.diagrams ?? EMPTY_DIAGRAM_REFS)
 
   useLayoutEffect(() => {
     const el = root.current
@@ -336,7 +353,7 @@ export function DeckSheet({
     setLoaded(false)
   }
 
-  // Pins: the open threads on the slide shown, numbered as their cards are.
+  // Pins: open threads count on the slides list; shown pins follow the active tab (open/resolved).
   const numbered = useMemo(() => {
     const all = comments.threads ?? []
     const numbers = threadNumbers(all)
@@ -344,6 +361,15 @@ export function DeckSheet({
       .filter((thread) => thread.resolvedAt === null)
       .map((thread) => ({ thread, n: numbers.get(thread.id) ?? 0 }))
   }, [comments.threads])
+  const visibleNumbered = useMemo(() => {
+    const all = comments.threads ?? []
+    const numbers = threadNumbers(all)
+    return all
+      .filter((thread) =>
+        surface.showResolved ? thread.resolvedAt !== null : thread.resolvedAt === null,
+      )
+      .map((thread) => ({ thread, n: numbers.get(thread.id) ?? 0 }))
+  }, [comments.threads, surface.showResolved])
   const bySlide = useMemo(() => {
     const out = new Map<number, number>()
     for (const { thread } of numbered) {
@@ -355,12 +381,12 @@ export function DeckSheet({
   const pins = useMemo(
     () =>
       comments.shown && latest && !grid
-        ? numbered.filter(
+        ? visibleNumbered.filter(
             ({ thread: { anchor } }) =>
               anchor.path === ARTIFACT_ENTRY && anchor.page?.number === current,
           )
         : [],
-    [comments.shown, latest, grid, numbered, current],
+    [comments.shown, latest, grid, visibleNumbered, current],
   )
   const [draft, setDraft] = useState<Draft | null>(null)
   const [openThread, setOpenThread] = useState<string | null>(null)
@@ -371,7 +397,7 @@ export function DeckSheet({
     pins.forEach(({ thread: { anchor } }, i) => {
       if (anchor.tag) out.push({ key: `p${i}`, tag: anchor.tag, text: anchor.text })
     })
-    if (draft && draft.slide === current)
+    if (draft && draft.slide === current && draft.tag)
       out.push({ key: 'draft', tag: draft.tag, text: draft.text })
     if (agentWords && agentSlide === current) {
       out.push({ key: AGENT_KEY, tag: '*', text: agentWords.slice(0, AGENT_WORDS) })
@@ -422,6 +448,10 @@ export function DeckSheet({
     link.post({ v: RUNTIME_VERSION, kind: 'select-deck', channel: link.channel, state })
   }, [link, deck, current, latest, mode, version, track, focusKey, keptTexts, agentWriting])
 
+  useEffect(() => {
+    link.post({ v: RUNTIME_VERSION, kind: 'select-diagrams', diagrams: embedded.snapshots })
+  }, [link, embedded.snapshots])
+
   // Keep any in-progress slide or speaker-notes edits as an unmount/reload safety net in case
   // the iframe's flush cannot complete before teardown.
   useEffect(() => {
@@ -458,6 +488,37 @@ export function DeckSheet({
           setLayout(report)
           return
         case 'pick': {
+          if (report.tag === '' && deck && deck.width > 0 && deck.height > 0) {
+            const clamp01 = (v: number) => Math.max(0, Math.min(1, v))
+            const round3 = (v: number) => Math.round(clamp01(v) * 1000) / 1000
+            setOpenThread(null)
+            if (report.box.width > 0 && report.box.height > 0) {
+              setDraft({
+                slide: report.slide,
+                tag: '',
+                text: '',
+                box: report.box,
+                area: {
+                  x: round3(report.box.x / deck.width),
+                  y: round3(report.box.y / deck.height),
+                  w: Math.max(0.01, round3(report.box.width / deck.width)),
+                  h: Math.max(0.01, round3(report.box.height / deck.height)),
+                },
+              })
+            } else {
+              setDraft({
+                slide: report.slide,
+                tag: '',
+                text: '',
+                box: report.box,
+                point: {
+                  x: round3(report.box.x / deck.width),
+                  y: round3(report.box.y / deck.height),
+                },
+              })
+            }
+            return
+          }
           const anchor = slideAnchor(
             version,
             report.slide,
@@ -517,6 +578,16 @@ export function DeckSheet({
             }
           }
           reportSaveState(report.state, Boolean(report.kept && report.kept.length > 0), report.held)
+          return
+        case 'open-diagram':
+          onOpenDiagram?.(report.id, report.page)
+          return
+        case 'restore-diagram':
+          void embedded.restore(report.id)
+          return
+        case 'retry-diagram':
+          embedded.retry(report.id)
+          return
       }
     }
   })
@@ -552,11 +623,31 @@ export function DeckSheet({
   // Turning: the slide slides in from its side, as presenting does.
   const slideBox = useRef<HTMLDivElement>(null)
   const notesBox = useRef<HTMLDivElement>(null)
+  const currentRef = useRef({ current, grid })
+  useLayoutEffect(() => {
+    currentRef.current = { current, grid }
+  })
+  const registerWalkHome = surface.registerWalkHome
+  const cancelWalkHome = surface.cancelWalkHome
+  useEffect(() => {
+    registerWalkHome({
+      capture: () => ({ ...currentRef.current }),
+      restore: (snap) => {
+        const saved = snap as { current: number; grid: boolean } | null
+        if (!saved) return
+        setGrid(saved.grid)
+        setDeckSlide(id, saved.current)
+      },
+    })
+    return () => registerWalkHome(null)
+  }, [registerWalkHome, id])
+
   const go = useCallback(
     (next: number) => {
       if (!deck) return
       const to = Math.min(Math.max(1, next), deck.slides.length)
       if (to === current) return
+      cancelWalkHome()
       setDeckSlide(id, to)
       setDraft(null)
       setOpenThread(null)
@@ -572,7 +663,7 @@ export function DeckSheet({
         )
       }
     },
-    [deck, current, id, grid],
+    [deck, current, id, grid, cancelWalkHome],
   )
   // Each place the viewer asks to follow turns to the agent's slide.
   const followReveal = follow?.reveal ?? ''
@@ -657,6 +748,14 @@ export function DeckSheet({
   const carded = shellInsets.left > 0 || shellInsets.right > 0
   const cols = narrow ? 2 : tier === 'middle' || carded ? 3 : 4
   const keys = useRef<(key: string, shift: boolean) => boolean>(() => false)
+  const undoKey = useRef<() => boolean>(() => false)
+  useEffect(() => {
+    undoKey.current = () => {
+      if (mode !== 'edit' || !latest || grid || !deck || !save?.undo) return false
+      link.post({ v: RUNTIME_VERSION, kind: 'select-deck-do', do: 'undo' })
+      return true
+    }
+  })
   useEffect(() => {
     keys.current = (key, shift) => {
       if (!deck) return false
@@ -706,7 +805,7 @@ export function DeckSheet({
   })
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
-      if (event.defaultPrevented || event.metaKey || event.ctrlKey || event.altKey) return
+      if (event.defaultPrevented) return
       if (isEditable(event.target)) return
       const target = event.target as Element | null
       if (
@@ -719,6 +818,20 @@ export function DeckSheet({
         !!shell &&
         (shell.contains(active) || (where === 'main' && (!active || active === document.body)))
       if (!mine) return
+      if (
+        (event.metaKey || event.ctrlKey) &&
+        !event.shiftKey &&
+        !event.altKey &&
+        !event.isComposing &&
+        event.key.toLowerCase() === 'z'
+      ) {
+        if (undoKey.current()) {
+          event.preventDefault()
+          event.stopPropagation()
+        }
+        return
+      }
+      if (event.metaKey || event.ctrlKey || event.altKey) return
       // Buttons and rows take Enter and Space themselves.
       if (
         (event.key === 'Enter' || event.key === ' ') &&
@@ -953,66 +1066,164 @@ export function DeckSheet({
                   {t('compare.before', { version: compare.from })}
                 </span>
               )}
-              {pins.map(({ thread, n }, i) => {
-                // An element not found on the slide, or a comment on the whole slide, pins to its
-                // top right corner, one under another.
-                const found = placeOf(i)
-                const lost = pins.slice(0, i).filter((_, j) => !placeOf(j)).length
-                const left = found
-                  ? Math.min(shownW - PIN / 2, (found.box.x + found.box.width) * place.z) - PIN / 2
-                  : shownW - PIN - 8
-                const topAt = found
-                  ? Math.max(-PIN / 2, found.box.y * place.z - PIN / 2)
-                  : 8 + lost * (PIN + 4)
-                const active = openThread === thread.id
+              {(() => {
+                const draftArea = draft?.slide === current ? (draft.area ?? null) : null
+                const focusId = openThread ?? surface.hoveredThreadId
+                const focusArea = focusId
+                  ? (pins.find((p) => p.thread.id === focusId)?.thread.anchor.area ?? null)
+                  : null
+                const area = draftArea ?? focusArea
+                if (!area) return null
                 return (
-                  <button
+                  <div
+                    aria-hidden
+                    className={draftArea ? 'k-carea k-carea--live' : 'k-carea'}
+                    style={{
+                      left: area.x * shownW,
+                      top: area.y * shownH,
+                      width: area.w * shownW,
+                      height: area.h * shownH,
+                    }}
+                  />
+                )
+              })()}
+              {draft && draft.slide === current && (draft.point || draft.area) && (
+                <span
+                  aria-hidden
+                  className="k-cpin"
+                  data-active=""
+                  style={{
+                    left:
+                      (draft.area
+                        ? (draft.area.x + draft.area.w) * shownW
+                        : draft.point!.x * shownW) - 3,
+                    top: (draft.area ? draft.area.y * shownH : draft.point!.y * shownH) - PIN + 2,
+                  }}
+                >
+                  {(comments.threads?.length ?? 0) + 1}
+                </span>
+              )}
+              {pins.map(({ thread, n }, i) => {
+                // Normalized area/point takes precedence, else matched element box, else top-right corner.
+                const area = thread.anchor.area
+                const pt = area ? { x: area.x + area.w, y: area.y } : thread.anchor.point
+                const found = pt ? null : placeOf(i)
+                const lost = pins
+                  .slice(0, i)
+                  .filter(
+                    (p, j) => !p.thread.anchor.point && !p.thread.anchor.area && !placeOf(j),
+                  ).length
+                const left = pt
+                  ? Math.max(0, Math.min(shownW - PIN, pt.x * shownW - 3))
+                  : found
+                    ? Math.max(
+                        0,
+                        Math.min(shownW - PIN, (found.box.x + found.box.width) * place.z - 3),
+                      )
+                    : shownW - PIN - 8
+                const topAt = pt
+                  ? Math.max(0, Math.min(shownH - PIN, pt.y * shownH - PIN + 2))
+                  : found
+                    ? Math.max(0, Math.min(shownH - PIN, found.box.y * place.z - PIN + 2))
+                    : 8 + lost * (PIN + 4)
+                const active = openThread === thread.id
+                const baseState = commentPinState(thread, surface.activeThreadIds)
+                const pinState =
+                  !pt && !found && !!thread.anchor.tag && baseState === 'draft' ? 'gone' : baseState
+                return (
+                  <CommentPin
                     key={thread.id}
-                    type="button"
-                    className="ads-pin"
-                    data-active={active || undefined}
-                    data-lost={(!found && !!thread.anchor.tag) || undefined}
+                    thread={thread}
+                    n={n}
+                    state={pinState}
+                    held={surface.heldIds.has(thread.id)}
+                    active={active}
+                    hovered={surface.hoveredThreadId === thread.id}
+                    draggable={surface.canRepin && latest}
                     style={{ left, top: topAt }}
-                    aria-label={t('doc.pin', { number: n })}
-                    aria-expanded={active}
-                    onClick={() => {
+                    onOpen={() => {
                       setDraft(null)
                       setOpenThread(active ? null : thread.id)
                     }}
-                  >
-                    {n}
-                  </button>
+                    onHover={(on) => surface.onHoverThread(on ? thread.id : null)}
+                    onDragDrop={async (cx, cy) => {
+                      const rect = slideBox.current?.getBoundingClientRect()
+                      if (
+                        !rect ||
+                        cx < rect.left ||
+                        cx > rect.right ||
+                        cy < rect.top ||
+                        cy > rect.bottom
+                      ) {
+                        surface.warnNowhereToPin()
+                        return false
+                      }
+                      const point = {
+                        x: Math.round(((cx - rect.left) / rect.width) * 1000) / 1000,
+                        y: Math.round(((cy - rect.top) / rect.height) * 1000) / 1000,
+                      }
+                      return surface.repin(thread.id, { ...anchorOf(current, null), point })
+                    }}
+                  />
                 )
               })}
-              {open &&
-                (() => {
-                  const found = placeOf(pins.indexOf(open))
-                  const y = found ? (found.box.y + found.box.height) * place.z + 8 : 40
-                  const x = found ? found.box.x * place.z : shownW - 348
-                  return (
-                    <div
-                      className="ads-pop"
-                      style={{ top: y, left: Math.max(8, Math.min(x, shownW - 328)) }}
-                    >
-                      {comments.thread(
-                        open.thread,
-                        open.n,
-                        () => setOpenThread(null),
-                        () => {
-                          const targetSlide = open.thread.anchor.page?.number ?? current
-                          setOpenThread(null)
-                          setDraft({
-                            slide: targetSlide,
-                            tag: open.thread.anchor.tag ?? 'div',
-                            text: open.thread.anchor.text,
-                            box: found?.box ?? { x: 0, y: 0, width: 0, height: 0 },
-                          })
-                        },
-                      )}
-                    </div>
-                  )
-                })()}
             </div>
+            {open &&
+              (() => {
+                const idx = pins.indexOf(open)
+                const area = open.thread.anchor.area
+                const pt = area ? { x: area.x + area.w, y: area.y } : open.thread.anchor.point
+                const found = pt ? null : placeOf(idx)
+                const lost = pins
+                  .slice(0, Math.max(0, idx))
+                  .filter(
+                    (p, j) => !p.thread.anchor.point && !p.thread.anchor.area && !placeOf(j),
+                  ).length
+                const pinLeft = pt
+                  ? Math.max(0, Math.min(shownW - PIN, pt.x * shownW - 3))
+                  : found
+                    ? Math.max(
+                        0,
+                        Math.min(shownW - PIN, (found.box.x + found.box.width) * place.z - 3),
+                      )
+                    : shownW - PIN - 8
+                const pinTop = pt
+                  ? Math.max(0, Math.min(shownH - PIN, pt.y * shownH - PIN + 2))
+                  : found
+                    ? Math.max(0, Math.min(shownH - PIN, found.box.y * place.z - PIN + 2))
+                    : 8 + lost * (PIN + 4)
+                const popW = Math.min(312, Math.max(220, contentW - insets.right - 24))
+                const minL = Math.max(8, insets.left + 8)
+                const maxL = Math.max(minL, contentW - insets.right - popW - 8)
+                const rightSide = place.x + pinLeft + PIN + 10
+                const leftSide = place.x + pinLeft - popW - 10
+                const x =
+                  rightSide <= maxL
+                    ? rightSide
+                    : leftSide >= minL
+                      ? leftSide
+                      : Math.max(minL, Math.min(place.x + pinLeft, maxL))
+                const y = Math.max(8, Math.min(place.y + pinTop, contentH - 220))
+                return (
+                  <div className="ads-pop" style={{ top: Math.round(y), left: Math.round(x) }}>
+                    {comments.thread(
+                      open.thread,
+                      open.n,
+                      () => setOpenThread(null),
+                      () => {
+                        const targetSlide = open.thread.anchor.page?.number ?? current
+                        setOpenThread(null)
+                        setDraft({
+                          slide: targetSlide,
+                          tag: open.thread.anchor.tag ?? 'div',
+                          text: open.thread.anchor.text,
+                          box: found?.box ?? { x: 0, y: 0, width: 0, height: 0 },
+                        })
+                      },
+                    )}
+                  </div>
+                )
+              })()}
             {ready && notesOn && (
               <Notes
                 box={notesBox}
@@ -1041,18 +1252,50 @@ export function DeckSheet({
                 }}
               />
             )}
-            {draft && draft.slide === current && (
-              <div
-                key={`${draft.slide}:${draft.tag}:${draft.text}`}
-                className="ads-pop"
-                style={{
-                  left: Math.max(8, place.x + draft.box.x * place.z),
-                  top: place.y + (draft.box.y + draft.box.height) * place.z + 8,
-                }}
-              >
-                {comments.draft(anchorOf(draft.slide, draft), () => setDraft(null))}
-              </div>
-            )}
+            {draft &&
+              draft.slide === current &&
+              (() => {
+                const pinLeft = draft.area
+                  ? (draft.area.x + draft.area.w) * shownW - 3
+                  : draft.point
+                    ? draft.point.x * shownW - 3
+                    : (draft.box.x + draft.box.width) * place.z - 3
+                const pinTop = draft.area
+                  ? draft.area.y * shownH - PIN + 2
+                  : draft.point
+                    ? draft.point.y * shownH - PIN + 2
+                    : draft.box.y * place.z - PIN + 2
+                const popW = Math.min(312, Math.max(220, contentW - insets.right - 24))
+                const minL = Math.max(8, insets.left + 8)
+                const maxL = Math.max(minL, contentW - insets.right - popW - 8)
+                const rightSide = place.x + pinLeft + PIN + 10
+                const leftSide = draft.area
+                  ? place.x + draft.area.x * shownW - popW - 10
+                  : place.x + pinLeft - popW - 10
+                const x =
+                  rightSide <= maxL
+                    ? rightSide
+                    : leftSide >= minL
+                      ? leftSide
+                      : Math.max(minL, Math.min(place.x + pinLeft, maxL))
+                const y = Math.max(8, Math.min(place.y + Math.max(0, pinTop), contentH - 180))
+                return (
+                  <div
+                    key={`${draft.slide}:${draft.tag}:${draft.text}:${draft.point?.x ?? ''}:${draft.area?.x ?? ''}`}
+                    className="ads-pop"
+                    style={{ left: Math.round(x), top: Math.round(y) }}
+                  >
+                    {comments.draft(
+                      draft.area
+                        ? { ...anchorOf(draft.slide, null), area: draft.area }
+                        : draft.point
+                          ? { ...anchorOf(draft.slide, null), point: draft.point }
+                          : anchorOf(draft.slide, draft),
+                      () => setDraft(null),
+                    )}
+                  </div>
+                )
+              })()}
           </div>
         </div>
         {grid && deck && (
@@ -1068,6 +1311,7 @@ export function DeckSheet({
             marks={marks}
             comments={bySlide}
             agent={agent}
+            diagramKey={embedded.versionKey}
             onPick={setPicked}
             onOpen={openSlide}
             onPresent={onPresent}
@@ -1104,6 +1348,7 @@ export function DeckSheet({
                 }}
                 writing={railWriting}
                 editing={railEditing}
+                diagramKey={embedded.versionKey}
               />
             </div>
             {leftCard?.popped && (
@@ -1133,7 +1378,13 @@ export function DeckSheet({
           onNotes={() => setDeckNotes(id, !notesOn)}
           onGrid={toggleGrid}
           inserting={
-            editable ? { onInsert: insert, onPicture: () => picker.current?.click() } : null
+            editable
+              ? {
+                  onInsert: insert,
+                  onPicture: () => picker.current?.click(),
+                  onDiagram: () => setDiagramPickerOpen(true),
+                }
+              : null
           }
           ask={ask && (onAsk ? { ...ask, onAsk: () => onAsk(anchorOf(current, null)) } : ask)}
           onRetry={() => link.post({ v: RUNTIME_VERSION, kind: 'select-deck-do', do: 'retry' })}
@@ -1164,6 +1415,21 @@ export function DeckSheet({
           ]}
         />
       )}
+      <DiagramPicker
+        open={diagramPickerOpen}
+        hostArtifactId={id}
+        project={project}
+        onOpenChange={setDiagramPickerOpen}
+        onPick={(chosen) =>
+          sendEdit({
+            op: 'diagram',
+            slide: current,
+            diagram: chosen.id,
+            ...(chosen.page ? { page: chosen.page } : {}),
+            alt: chosen.title,
+          })
+        }
+      />
     </>
   )
 }
@@ -1232,6 +1498,7 @@ function DeckGrid({
   marks,
   comments,
   agent,
+  diagramKey,
   onPick,
   onOpen,
   onPresent,
@@ -1249,6 +1516,7 @@ function DeckGrid({
   marks: ReadonlyMap<string, number> | undefined
   comments: ReadonlyMap<number, number>
   agent: SheetAgent | null
+  diagramKey: string
   onPick: (slide: number) => void
   onOpen: (slide: number) => void
   onPresent: (slide: number) => void
@@ -1355,7 +1623,12 @@ function DeckGrid({
                   />
                 </span>
                 <span className="adk-grid__tile">
-                  <SlideThumb artifactId={artifactId} deck={deck} slide={slide} />
+                  <SlideThumb
+                    artifactId={artifactId}
+                    deck={deck}
+                    slide={slide}
+                    diagramKey={diagramKey}
+                  />
                 </span>
               </button>
             </div>
@@ -1393,14 +1666,18 @@ function DeckTools({
   onNotes: () => void
   onGrid: () => void
   /** In Edit, what puts a new element on the slide. */
-  inserting: { onInsert: (what: DeckInsert) => void; onPicture: () => void } | null
+  inserting: {
+    onInsert: (what: DeckInsert) => void
+    onPicture: () => void
+    onDiagram: () => void
+  } | null
   ask: DockAsk | null
   onRetry: () => void
   onUndo: () => void
   compare: CompareSwitch | null
 }) {
   const { t } = useTranslation('artifacts')
-  const { tier } = useShell()
+  useBarSave(save ? sheetSave(save, t) : null, onRetry)
   const undoOff = !save?.undo || save.state === 'saving' || !linked
   const undoNow = { label: t('doc.undo'), icon: Undo02Icon, disabled: undoOff }
   const shapes: MenuItem[] = (
@@ -1440,23 +1717,19 @@ function DeckTools({
           node: <DockButton {...undoNow} onClick={onUndo} />,
           more: [{ ...undoNow, onSelect: onUndo }],
         },
-        save && {
-          id: 'save',
-          group: 'save',
-          node: (
-            <SaveChip
-              save={sheetSave(save, t)}
-              compact={tier !== 'wide' && save.state !== 'failed'}
-              onRetry={onRetry}
-            />
-          ),
-        },
         ...(inserting
           ? [
               plain('text', 'insert', t('deck.edit.text'), TextFontIcon, () =>
                 inserting.onInsert('text'),
               ),
               plain('picture', 'insert', t('deck.edit.picture'), Image01Icon, inserting.onPicture),
+              plain(
+                'diagram',
+                'insert',
+                t('deck.edit.diagram'),
+                FlowchartIcon,
+                inserting.onDiagram,
+              ),
               {
                 id: 'shape',
                 group: 'insert',

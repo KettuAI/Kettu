@@ -3,13 +3,16 @@
 
 import type { CSSProperties } from 'react'
 import { DECK_PALETTES, type Deck } from '@shared/artifact-slides'
+import { DARK_PALETTE, LIGHT_PALETTE } from '@shared/diagram/palette'
 
 /** Where a text lies in the deck, as the keys and indexes that lead to it. */
 export type TextPath = (string | number)[]
 
 /** The deck's colors as the slide's custom properties, from the format's own palette. */
 export function deckStyle(deck: Deck): CSSProperties {
-  const palette = DECK_PALETTES[deck.theme ?? 'light']
+  const theme = deck.theme ?? 'light'
+  const palette = DECK_PALETTES[theme]
+  const dg = theme === 'dark' ? DARK_PALETTE : LIGHT_PALETTE
   return {
     '--slide-background': palette.background,
     '--slide-text': palette.text,
@@ -17,6 +20,26 @@ export function deckStyle(deck: Deck): CSSProperties {
     '--slide-accent': palette.accent,
     '--slide-surface': palette.surface,
     '--slide-line': palette.line,
+    '--slide-dg-ground': palette.background,
+    '--slide-dg-text': dg.text,
+    '--slide-dg-muted': dg.muted,
+    '--slide-dg-fill': dg.fill,
+    '--slide-dg-line': dg.line,
+    '--slide-dg-edge': dg.edge,
+    '--slide-dg-lane': dg.lane,
+    '--slide-dg-lane-line': dg.laneLine,
+    '--slide-dg-gray-fill': dg.colors.gray.fill,
+    '--slide-dg-gray-line': dg.colors.gray.line,
+    '--slide-dg-blue-fill': dg.colors.blue.fill,
+    '--slide-dg-blue-line': dg.colors.blue.line,
+    '--slide-dg-green-fill': dg.colors.green.fill,
+    '--slide-dg-green-line': dg.colors.green.line,
+    '--slide-dg-amber-fill': dg.colors.amber.fill,
+    '--slide-dg-amber-line': dg.colors.amber.line,
+    '--slide-dg-red-fill': dg.colors.red.fill,
+    '--slide-dg-red-line': dg.colors.red.line,
+    '--slide-dg-violet-fill': dg.colors.violet.fill,
+    '--slide-dg-violet-line': dg.colors.violet.line,
   } as CSSProperties
 }
 

@@ -284,4 +284,74 @@ describe("another host's artifacts in main", () => {
       { v: 1, id: 's1', done: true },
     ])
   })
+
+  it('resolves remote embedded diagrams, falls back to unsupported on older hosts, and rejects oversized responses', async () => {
+    // Older host without artifacts.embeddedDiagrams throws unknown_method -> unsupported.
+    expect(await remote.embeddedDiagrams(HOST_A, ID, 2)).toEqual({ kind: 'unsupported' })
+
+    // Valid remote host response succeeds.
+    answer = ({ method }) => {
+      if (method === 'artifacts.embeddedDiagrams') {
+        return {
+          snapshots: { [ID]: { key: ID, id: ID, status: 'not_found' } },
+          svgs: [
+            {
+              key: ID,
+              id: ID,
+              title: 'Flow',
+              pageName: 'Main',
+              svg: '<svg width="100" height="50"></svg>',
+              width: 100,
+              height: 50,
+            },
+          ],
+          digest: 'abc',
+        }
+      }
+      throw { code: 'unknown_method', message: method }
+    }
+    const ok = await remote.embeddedDiagrams(HOST_A, ID, 2)
+    expect(ok.kind).toBe('resolved')
+
+    // Rejects >40 snapshots from a misbehaving host.
+    answer = () => ({
+      snapshots: Object.fromEntries(
+        Array.from({ length: 41 }, (_, i) => [
+          `k${i}`,
+          { key: `k${i}`, id: ID, status: 'not_found' },
+        ]),
+      ),
+      svgs: [],
+      digest: 'big',
+    })
+    expect((await remote.embeddedDiagrams(HOST_A, ID, 2)).kind).toBe('failed')
+
+    // Rejects invalid SVG dimensions.
+    answer = () => ({
+      snapshots: {},
+      svgs: [
+        {
+          key: ID,
+          id: ID,
+          title: 'Flow',
+          pageName: 'Main',
+          svg: '<svg/>',
+          width: 99999,
+          height: 10,
+        },
+      ],
+      digest: 'bad',
+    })
+    expect((await remote.embeddedDiagrams(HOST_A, ID, 2)).kind).toBe('failed')
+
+    // Rejects payloads over 16 MiB.
+    answer = () => ({
+      snapshots: {
+        [ID]: { key: ID, id: ID, status: 'not_found', title: 'x'.repeat(17 * 1024 * 1024) },
+      },
+      svgs: [],
+      digest: 'huge',
+    })
+    expect((await remote.embeddedDiagrams(HOST_A, ID, 2)).kind).toBe('failed')
+  })
 })
