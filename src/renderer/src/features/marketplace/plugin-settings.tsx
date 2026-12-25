@@ -158,8 +158,10 @@ export function PluginSettingRow({
           <TextField
             label={title}
             value={typeof stored === 'string' ? stored : ''}
+            invalid={error !== null}
             focus={focus}
-            onCommit={set}
+            onCommit={commit}
+            onCancel={() => setError(null)}
           />
         </RowFrame>
       )
@@ -283,36 +285,61 @@ export function PluginSettingCards({
 function TextField({
   label,
   value,
+  invalid,
   focus,
   onCommit,
+  onCancel,
 }: {
   label: string
   value: string
+  invalid?: boolean
   focus: boolean
-  onCommit: (value: string) => void
+  onCommit: (value: string) => Promise<string | null>
+  onCancel?: () => void
 }) {
   const [draft, setDraft] = useState<string | null>(null)
-  const commit = (): void => {
-    if (draft !== null && draft !== value) onCommit(draft)
-    setDraft(null)
+  const draftRef = useRef<string | null>(null)
+  const cancelling = useRef(false)
+  const updateDraft = (next: string | null): void => {
+    draftRef.current = next
+    setDraft(next)
+  }
+  const commit = async (): Promise<void> => {
+    if (cancelling.current) {
+      cancelling.current = false
+      return
+    }
+    const submitted = draftRef.current
+    if (submitted === null) return
+    if (submitted === value) {
+      updateDraft(null)
+      onCancel?.()
+      return
+    }
+    // Keep what the user typed when the host rejects it so it can be edited without re-entering.
+    if ((await onCommit(submitted)) === null && draftRef.current === submitted) {
+      updateDraft(null)
+    }
   }
   return (
     <SetInput
       aria-label={label}
+      aria-invalid={invalid || undefined}
       value={draft ?? value}
       spellCheck={false}
       autoComplete="off"
       autoFocus={focus}
       className="k-input--wide"
-      onFocus={() => setDraft(value)}
-      onChange={(event) => setDraft(event.target.value)}
-      onBlur={commit}
+      onChange={(event) => updateDraft(event.target.value)}
+      onBlur={() => void commit()}
       onKeyDown={(event) => {
         if (isComposing(event)) return
         if (event.key === 'Enter') event.currentTarget.blur()
         else if (event.key === 'Escape') {
           event.stopPropagation()
-          setDraft(null)
+          cancelling.current = true
+          updateDraft(null)
+          onCancel?.()
           event.currentTarget.blur()
         }
       }}

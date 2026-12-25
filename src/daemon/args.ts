@@ -862,7 +862,7 @@ function proxySetCommand(rawUrl: string | null, given: Given): Command {
     }
   }
   const problem = validateDaemonCustomProxy({ mode: 'custom', url, noProxy: '' })
-  if (problem) {
+  if (problem !== null) {
     return {
       kind: 'usage',
       message: problem,

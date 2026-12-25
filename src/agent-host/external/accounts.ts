@@ -5,6 +5,7 @@
 
 import { randomBytes } from 'node:crypto'
 import { mkdir, readFile, rename, rm } from 'node:fs/promises'
+import { homedir } from 'node:os'
 import path from 'node:path'
 import {
   EXTERNAL_NAMES,
@@ -27,6 +28,7 @@ import { CueClient } from './cue/client'
 import { DotsClient } from './dots/client'
 import type { LiveSocket } from './dots/live'
 import { CodexSignIn } from './dots/sign-in'
+import { defaultChromium } from './muse/browser'
 import { MuseClient } from './muse/client'
 import { ensureMused, MUSED_VERSION, musedInstalled, musedRunsOn } from './muse/program'
 import {
@@ -243,6 +245,12 @@ export class ExternalAccounts {
     return ensureMused({ ...this.musedOptions, ...(signal ? { signal } : {}) })
   }
 
+  /** The user's default browser when mused can open its sign-in there. */
+  musedBrowser(): Promise<string | null> {
+    const { platform, env } = this.deps
+    return defaultChromium({ platform, env: env(), home: homedir() })
+  }
+
   async hasCodex(): Promise<boolean> {
     return this.deps.fake?.codex !== undefined || (await this.deps.codex()) !== null
   }
@@ -283,7 +291,7 @@ export class ExternalAccounts {
       folder: this.folder(account.agentId),
       env: context.env,
       spawn: context.spawn,
-      program: () => this.mused(),
+      program: (signal) => this.mused(signal),
     })
   }
 

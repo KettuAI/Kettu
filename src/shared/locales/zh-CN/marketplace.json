@@ -4276,6 +4276,7 @@
         "powershell": "复制 PowerShell 命令",
         "cmd": "复制命令提示符命令"
       },
+      "cmdUnavailable": "参数包含双引号、换行或控制字符，无法生成命令提示符命令，请改用 PowerShell。",
       "dialogDesc": "Kettu 运行时，把命令粘贴到终端，或在你自己的工具里调用。",
       "examples": {
         "run": {

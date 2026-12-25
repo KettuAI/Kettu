@@ -5591,6 +5591,7 @@
       "addressPlaceholder": "IP or domain",
       "addressHint": "You can also paste root@1.2.3.4:2222 and it is split for you.",
       "split": "Took the user and port from {{source}}.",
+      "schemeAddress": "Leave out the scheme (such as ssh://). Enter an IP, domain, or user@host:port.",
       "invalidAddress": "That isn't an IP address or a domain.",
       "port": "Port",
       "portError": "The port is between 1 and 65535.",

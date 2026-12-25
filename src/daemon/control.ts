@@ -811,7 +811,7 @@ const validators: { [M in ControlMethod]: (raw: unknown) => Params<M> } = {
       )
     }
     const problem = validateDaemonCustomProxy({ mode: 'custom', url: value.url, noProxy: '' })
-    if (problem) {
+    if (problem !== null) {
       throw new ControlError('invalid_params', problem)
     }
     if (typeof value.noProxy !== 'string' || value.noProxy.length > 4096) {

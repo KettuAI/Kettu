@@ -34,5 +34,23 @@ describe('command lines to paste', () => {
       '"C:\\Users\\\u5f20 \u4e09\\k.exe" agents "a & b"',
     )
     expect(cmdCommandLine(['%PATH%'])).toBe('""^%"PATH"^%""')
+    expect(cmdCommandLine(['C:\\dir\\'])).toBe('C:\\dir\\')
+    expect(cmdCommandLine(['C:\\my dir\\'])).toBe('"C:\\my dir\\\\"')
+    expect(cmdCommandLine(['C:\\my dir\\\\'])).toBe('"C:\\my dir\\\\\\\\"')
+    expect(cmdCommandLine(['a\\%b'])).toBe('"a\\\\"^%"b"')
+  })
+
+  it('returns null for Command Prompt arguments with double quotes or control characters', () => {
+    for (const arg of [
+      'a"b',
+      'line1\nline2',
+      'line1\rline2',
+      'a\tb',
+      'a\x00b',
+      'a\x1bb',
+      'a\x7fb',
+    ]) {
+      expect(cmdCommandLine(['kettu', arg])).toBeNull()
+    }
   })
 })

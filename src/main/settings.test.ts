@@ -3570,6 +3570,48 @@ describe('host computerUse setting exposure to paired devices', () => {
     }
   })
 
+  it('normalizes new allowComputerApp ids while matching existing mixed-case allowedApps and blockedApps', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'kettu-settings-allowed-case-'))
+    try {
+      await writeFile(
+        join(dir, 'settings.json'),
+        JSON.stringify({
+          version: 1,
+          computerUse: {
+            enabled: true,
+            allowedApps: [{ id: 'Code.exe', name: 'VS Code' }],
+            blockedApps: [{ id: 'Com.Example.Vault', name: 'Vault' }],
+            pauseOnUse: true,
+            stopShortcut: '',
+          },
+        }),
+      )
+      const store = await SettingsStore.load(dir)
+      // Existing stored mixed-case allowedApps entry is kept without forced migration.
+      expect(store.get().computerUse.allowedApps).toEqual([{ id: 'Code.exe', name: 'VS Code' }])
+
+      // Re-allowing the same app in different case deduplicates without adding a second row.
+      store.allowComputerApp({ id: 'code.exe', name: 'VS Code' })
+      expect(store.get().computerUse.allowedApps).toEqual([{ id: 'Code.exe', name: 'VS Code' }])
+
+      // Newly allowed apps are stored with normalized lowercase id.
+      store.allowComputerApp({ id: ' Com.Apple.Preview ', name: ' Preview ' })
+      expect(store.get().computerUse.allowedApps).toEqual([
+        { id: 'Code.exe', name: 'VS Code' },
+        { id: 'com.apple.preview', name: 'Preview' },
+      ])
+
+      // Blocked apps cannot be added to allowedApps regardless of casing.
+      store.allowComputerApp({ id: 'com.example.vault', name: 'Vault' })
+      expect(store.get().computerUse.allowedApps).toEqual([
+        { id: 'Code.exe', name: 'VS Code' },
+        { id: 'com.apple.preview', name: 'Preview' },
+      ])
+    } finally {
+      await rm(dir, { recursive: true, force: true })
+    }
+  })
+
   it('migrates legacy remote.terminal=false to true on load and always allows devices in terminalSettings', async () => {
     const dir = await mkdtemp(join(tmpdir(), 'kettu-settings-terminal-'))
     try {

@@ -870,6 +870,8 @@ export function DiagramSheet({
         })
       }
 
+      if (action === 'escape') return
+
       const stepBefore = editor.getLatest()
       const stepBeforePage = stepBefore.pages[pageIndexOf(stepBefore, targetPageId)]
       if (!stepBeforePage) return

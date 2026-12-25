@@ -190,14 +190,24 @@ describe('kettu proxy CLI argument parsing (#5159)', () => {
     }
     for (const bad of [
       'http://127.0.0.1:18080/some/path',
+      'http://alice:s3cr3t@127.0.0.1:18080/some/path',
       'http://127.0.0.1:18080//',
       'http://127.0.0.1:18080?a=1',
+      'http://alice:s3cr3t@127.0.0.1:18080?a=1',
       'http://127.0.0.1:18080#frag',
+      'http://alice:s3cr3t@127.0.0.1:18080#frag',
     ]) {
       const parsed = parseCommand(['proxy', 'set', bad])
-      expect(parsed.kind).toBe('usage')
-      if (parsed.kind === 'usage') expect(parsed.message).toMatch(/path|query|fragment/i)
+      expect(parsed.kind, bad).toBe('usage')
+      if (parsed.kind === 'usage') {
+        expect(parsed.message, bad).toMatch(/path|query|fragment/i)
+        expect(parsed.message, bad).not.toContain('alice')
+        expect(parsed.message, bad).not.toContain('s3cr3t')
+      }
     }
+    const socks4 = parseCommand(['proxy', 'set', 'socks4://127.0.0.1:1080'])
+    expect(socks4.kind).toBe('usage')
+    if (socks4.kind === 'usage') expect(socks4.message).toMatch(/not supported/i)
     expect(parseCommand(['proxy', 'set', '--mode', 'bogus']).kind).toBe('usage')
     expect(parseCommand(['proxy', 'set', 'http://127.0.0.1:7897', '--mode', 'off']).kind).toBe(
       'usage',
@@ -655,6 +665,37 @@ describe('kettu proxy live control and offline settings.json execution (#5159)',
     expect(invalidRes.warning).toMatch(/proxy\.mode/i)
     expect(invalidRes.warning).toMatch(/fallback/i)
     expect(await readFile(invalidFile, 'utf8')).toBe(invalidContent)
+
+    const badUrlDir = await makeTempDir('kettu-proxy-status-bad-url-')
+    const badUrlFile = path.join(badUrlDir, 'settings.json')
+    const badUrlContent = JSON.stringify({
+      version: 1,
+      proxy: {
+        mode: 'custom',
+        url: 'http://alice:s3cr3t@127.0.0.1:3128/path',
+        noProxy: '',
+      },
+    })
+    await writeFile(badUrlFile, badUrlContent, 'utf8')
+
+    const badUrlRes = await runProxyCommand({
+      socketPath: path.join(badUrlDir, 'missing.sock'),
+      dataPath: badUrlDir,
+      command: { kind: 'proxy-status' },
+      env: {},
+      platform: 'linux',
+    })
+    expect(badUrlRes.report.mode).toBe('custom')
+    expect(badUrlRes.report.url).toBe('http://•••@127.0.0.1:3128/path')
+    expect(badUrlRes.report.effectiveUrl).toBeNull()
+    expect(badUrlRes.warning).toMatch(/proxy\.url|path, query, or fragment/i)
+    expect(badUrlRes.warning).toMatch(/kettu proxy clear/i)
+    expect(badUrlRes.warning).not.toContain('alice')
+    expect(badUrlRes.warning).not.toContain('s3cr3t')
+    expect(badUrlRes.text).toMatch(/direct/i)
+    expect(badUrlRes.text).not.toContain('alice')
+    expect(badUrlRes.text).not.toContain('s3cr3t')
+    expect(await readFile(badUrlFile, 'utf8')).toBe(badUrlContent)
   })
 
   it('handles concurrent multi-process offline writes without ENOENT or lost updates (#11162)', async () => {

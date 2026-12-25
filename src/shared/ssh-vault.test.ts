@@ -21,10 +21,12 @@ import {
   sshServersCalled,
   classifySshProbeError,
   formatSshDialogError,
+  hasSshAddressScheme,
   isLikelySecretFile,
   isSshCredentialErrorCode,
   isValidSshAgentProvider,
   isValidSshAlias,
+  isValidSshHost,
   isValidSshUsername,
   MAX_SSH_ALIAS_CHARS,
   MIN_SSH_LOCAL_FORWARD_PORT,
@@ -420,7 +422,7 @@ describe('ssh-vault shared helpers', () => {
     ).toMatchObject({ ok: false, error: { field: 'jump', code: 'invalidJump' } })
   })
 
-  it('strips Electron IPC wrapper prefixes when formatting SSH dialog errors', () => {
+  it('strips Electron IPC wrapper prefixes and formats plain PortRejection objects without [object Object]', () => {
     expect(
       formatSshDialogError(
         new Error("Error invoking remote method 'ssh-vault:upsert-server': Error: Invalid port"),
@@ -432,6 +434,18 @@ describe('ssh-vault shared helpers', () => {
       ),
     ).toBe('Private key is empty')
     expect(formatSshDialogError(new Error('Host already exists'))).toBe('Host already exists')
+    expect(
+      formatSshDialogError({
+        name: 'PortRequestError',
+        code: 'invalid_params',
+        message: 'host is not a valid SSH host',
+      }),
+    ).toBe('host is not a valid SSH host')
+    expect(formatSshDialogError({ code: 'timeout', message: '' })).toBe('timeout')
+    expect(formatSshDialogError({ reason: 'Connection dropped' })).toBe('Connection dropped')
+    expect(formatSshDialogError({})).not.toContain('[object Object]')
+    expect(formatSshDialogError(null)).toBe('')
+    expect(formatSshDialogError(undefined)).toBe('')
   })
 
   it('classifies SSH probe errors across key format, key files, passphrases, auth, host keys, and network failures', () => {
@@ -617,15 +631,11 @@ describe('adding servers by address and sharing logins', () => {
     credentialId: 'c1',
   })
 
-  it('splits pasted addresses into host, user and port', () => {
+  it('splits pasted addresses into host, user and port while rejecting schemes and malformed hosts', () => {
     expect(parseSshAddressInput('root@198.51.100.24:2222')).toEqual({
       host: '198.51.100.24',
       username: 'root',
       port: 2222,
-    })
-    expect(parseSshAddressInput('  ssh://deploy@example.com ')).toEqual({
-      host: 'example.com',
-      username: 'deploy',
     })
     expect(parseSshAddressInput('ssh root@10.0.0.1 -p 2200')).toEqual({
       host: '10.0.0.1',
@@ -633,12 +643,76 @@ describe('adding servers by address and sharing logins', () => {
       port: 2200,
     })
     expect(parseSshAddressInput('[2001:db8::1]:22')).toEqual({ host: '2001:db8::1', port: 22 })
+    expect(parseSshAddressInput('[::1]:22')).toEqual({ host: '::1', port: 22 })
+    expect(parseSshAddressInput('::1')).toEqual({ host: '::1' })
     expect(parseSshAddressInput('2001:db8::1')).toEqual({ host: '2001:db8::1' })
+    expect(parseSshAddressInput('fe80::1%en0')).toEqual({ host: 'fe80::1%en0' })
+    expect(parseSshAddressInput('[fe80::1%en0]:22')).toEqual({ host: 'fe80::1%en0', port: 22 })
+    expect(parseSshAddressInput('root@[fe80::1%en0]:2222')).toEqual({
+      host: 'fe80::1%en0',
+      username: 'root',
+      port: 2222,
+    })
     expect(parseSshAddressInput('example.com')).toEqual({ host: 'example.com' })
+    expect(parseSshAddressInput('exa_mple.invalid')).toEqual({ host: 'exa_mple.invalid' })
+
+    // Schemes and malformed multi-colon non-IPv6 addresses must be rejected.
+    expect(parseSshAddressInput('ssh://example.invalid')).toBeNull()
+    expect(parseSshAddressInput('  ssh://deploy@example.com ')).toBeNull()
+    expect(parseSshAddressInput('https://example.invalid')).toBeNull()
+    expect(parseSshAddressInput('ssh ssh://deploy@example.com')).toBeNull()
+    expect(parseSshAddressInput('example.invalid:22:33')).toBeNull()
+    expect(parseSshAddressInput('host:22:33')).toBeNull()
+    expect(parseSshAddressInput('root@host:22:33')).toBeNull()
+    expect(parseSshAddressInput('[example.invalid]:22')).toBeNull()
+
+    // Existing command-injection, whitespace, and port guards stay enforced.
     expect(parseSshAddressInput('root@host:99999')).toBeNull()
+    expect(parseSshAddressInput('root@host:0')).toBeNull()
+    expect(parseSshAddressInput('[::1]:99999')).toBeNull()
     expect(parseSshAddressInput('root@')).toBeNull()
     expect(parseSshAddressInput('-oProxyCommand=x')).toBeNull()
     expect(parseSshAddressInput('a b')).toBeNull()
+  })
+
+  it('validates SSH hosts including IPv6 zones and underscore aliases while rejecting schemes and multi-colon non-IPv6', () => {
+    for (const valid of [
+      'example.invalid',
+      'exa_mple.invalid',
+      'my_ssh_alias',
+      '198.51.100.24',
+      '::1',
+      '2001:db8::1',
+      'fe80::1%en0',
+      'fe80::1%eth0.10',
+      'fe80::1%12',
+    ]) {
+      expect(isValidSshHost(valid), valid).toBe(true)
+    }
+    for (const invalid of [
+      '',
+      'ssh://example.invalid',
+      'https://example.invalid',
+      'example.invalid:22:33',
+      'host:22:33',
+      '1.2.3.4:22',
+      ':::',
+      'fe80::1%',
+      'fe80::1%en0 -oProxyCommand=x',
+      'fe80::1%en0/bad',
+      '-oProxyCommand=evil',
+      'a b',
+      '[::1]',
+    ]) {
+      expect(isValidSshHost(invalid), invalid).toBe(false)
+    }
+    expect(hasSshAddressScheme('ssh://example.invalid')).toBe(true)
+    expect(hasSshAddressScheme('  SSH://user@host:22 ')).toBe(true)
+    expect(hasSshAddressScheme('https://example.invalid')).toBe(true)
+    expect(hasSshAddressScheme('example.invalid')).toBe(false)
+    expect(hasSshAddressScheme('::1')).toBe(false)
+    expect(hasSshAddressScheme('[::1]:22')).toBe(false)
+    expect(hasSshAddressScheme('fe80::1%en0')).toBe(false)
   })
 
   it('finds a server already added at the same host, port and user', () => {

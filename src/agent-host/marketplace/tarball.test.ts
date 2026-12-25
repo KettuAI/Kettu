@@ -44,6 +44,10 @@ describe('githubSource', () => {
       'https://github.com/a/b/issues/1',
       'https://github.com/a/b/tree/main/x%5C..%5Csecrets',
       'https://github.com/a/../b',
+      'https://github.com/%E0%A4%A/repo',
+      'https://github.com/owner/repo/tree/main/%zz',
+      'https://github.com/owner/%',
+      'https://github.com/owner/repo/blob/main/%E0%A4%A/SKILL.md',
       'not a url',
     ]) {
       expect(githubSource(url), url).toBeNull()

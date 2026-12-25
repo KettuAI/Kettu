@@ -12,6 +12,7 @@ import {
   checkCustomProxyUrl,
   hasInvalidCustomProxyPort,
   hasProxyUrlPathQueryOrFragment,
+  isUnusableSavedCustomProxyUrl,
   normalizeCustomProxyUrl,
   orderedEnabledOwnRelays,
   type ProxySettings,
@@ -153,7 +154,7 @@ export function validateDaemonCustomProxy(proxy: ProxySettings): string | null {
   if (issue === 'socks-credentials') {
     return 'proxy.url cannot include SOCKS credentials; use an HTTP/HTTPS proxy or an unauthenticated local SOCKS bridge'
   }
-  if (issue === 'path-query-fragment') {
+  if (issue === 'path-query-fragment' || hasProxyUrlPathQueryOrFragment(proxy.url)) {
     return 'proxy.url cannot include a path, query, or fragment; use only scheme://host:port'
   }
   if (issue === 'invalid') {
@@ -167,6 +168,20 @@ export function validateDaemonCustomProxy(proxy: ProxySettings): string | null {
     return 'proxy.url protocol is not supported by the daemon; use an http, https, socks, or socks5 URL'
   }
   return null
+}
+
+/**
+ * Returns a credential-redacted warning when a saved custom proxy setting is invalid or
+ * unsupported by the daemon and will be ignored in favor of direct connections, or `null`
+ * when usable.
+ */
+export function savedDaemonProxyWarning(proxy: ProxySettings): string | null {
+  if (proxy.mode !== 'custom') return null
+  const problem = validateDaemonCustomProxy(proxy)
+  if (problem === null) return null
+  const redacted = redactProxyCredentials(proxy.url)
+  const kind = isUnusableSavedCustomProxyUrl(proxy.url) ? 'invalid' : 'unsupported'
+  return `Ignoring ${kind} saved proxy.url (${redacted}): ${problem}. Connecting directly; run "kettu proxy clear" to remove it.`
 }
 
 /**
@@ -184,10 +199,8 @@ function sanitizeEnvironmentProxyVars(variables: Env): { sanitized: Env; warning
     }
     const trimmed = raw.trim()
     const candidate = /^[a-z][a-z0-9+.-]*:\/\//i.test(trimmed) ? trimmed : `http://${trimmed}`
-    const normalized = normalizeProxyUrl(trimmed)
-    const hasExtraParts =
-      normalized !== null &&
-      (hasProxyUrlPathQueryOrFragment(candidate) || hasProxyUrlPathQueryOrFragment(normalized))
+    const hasExtraParts = hasProxyUrlPathQueryOrFragment(candidate)
+    const normalized = hasExtraParts ? null : normalizeProxyUrl(trimmed)
     if (normalized === null || hasExtraParts) {
       delete sanitized[key]
       const redacted = redactProxyCredentials(trimmed)
@@ -230,10 +243,8 @@ export function applyDaemonProcessProxy(
         applied = chosen
         appliedFallbackDirect = true
         appliedFallbackReason = customProblem
-        const redacted = redactProxyCredentials(proxy.url)
-        warn(
-          `Ignoring unsupported or invalid saved proxy.url (${redacted}): ${customProblem}. Connecting directly; run "kettu proxy clear" to remove it.`,
-        )
+        const savedWarning = savedDaemonProxyWarning(proxy)
+        if (savedWarning !== null) warn(savedWarning)
       }
       return stripProxyEnv(env)
     }

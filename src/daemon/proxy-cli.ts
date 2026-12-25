@@ -12,6 +12,7 @@ import { prepareDataFolder } from './key'
 import {
   daemonProcessProxyFallback,
   ownRelayBypassUrls,
+  savedDaemonProxyWarning,
   validateDaemonCustomProxy,
   type OwnRelayBypassInput,
 } from './proxy'
@@ -50,6 +51,7 @@ export function buildProxyReport(
   ]
   const customProblem = validateDaemonCustomProxy(proxy)
   if (proxy.mode === 'custom' && customProblem !== null) {
+    const savedWarning = savedDaemonProxyWarning(proxy)
     return {
       mode: proxy.mode,
       url: redactProxyCredentials(proxy.url),
@@ -61,9 +63,11 @@ export function buildProxyReport(
       live,
       inactiveDirect: true,
       inactiveReason: customProblem,
-      warning: live
-        ? `Configured proxy is not active (${customProblem}); daemon is connecting directly.`
-        : `Configured proxy is not supported by the daemon (${customProblem}); daemon will connect directly on start.`,
+      warning:
+        savedWarning ??
+        (live
+          ? `Configured proxy is not active (${customProblem}); daemon is connecting directly; run "kettu proxy clear" to remove it.`
+          : `Configured proxy is not supported by the daemon (${customProblem}); daemon will connect directly on start; run "kettu proxy clear" to remove it.`),
     }
   }
 
@@ -148,6 +152,13 @@ export function buildLiveProxyReport(
       warning: 'settings.json comes from a newer version of Kettu; changes are not saved.',
     }
   }
+  const proxyWarning = savedDaemonProxyWarning(current.proxy)
+  if (proxyWarning && !report.warning) {
+    return {
+      ...report,
+      warning: proxyWarning,
+    }
+  }
   return report
 }
 
@@ -179,6 +190,8 @@ export function formatProxyReport(
           ? `Effective proxy: direct (configured proxy is not active${reason}; run "kettu proxy clear" or set a supported URL)`
           : `Effective proxy: direct (configured proxy will not be applied on start${reason}; run "kettu proxy clear" or set a supported URL)`,
       )
+    } else if (report.effectiveUrl === null) {
+      lines.push('Effective proxy: direct (saved proxy URL is invalid and ignored)')
     }
   } else if (report.mode === 'off') {
     lines.push('Effective proxy: direct (proxy disabled)')

@@ -57,6 +57,49 @@ describe('readEvents', () => {
     ])
   })
 
+  it('keeps what the assistant wrote by itself, dated as Muse dates it', () => {
+    const run = (id: string) => ({ metadata: { root_message_execution_id: id } })
+    const at = 1_790_000_000_000
+    const { messages, working } = readEvents([
+      { ...user(1, 'u1', 'Hello', run('run-1')), created_at: undefined, occurred_at_ms: at },
+      // A reply to the run that wrote it, as a scheduled task's is, answers no message.
+      {
+        ...agent(2, 'p1', 'Your parcel is here', { ...run('run-2'), reply_to_message_id: 'run-2' }),
+        created_at: undefined,
+        occurred_at_ms: at + 5,
+      },
+    ])
+    expect(working).toBe(true)
+    expect(messages).toMatchObject([
+      { id: 'u1', at },
+      { id: 'p1', at: at + 5, kind: 'agent', proactive: true },
+    ])
+  })
+
+  it('keeps the files that come after the answer, a video among them', () => {
+    const shown = (seq: number, kind: string, data: object) => ({
+      seq,
+      event_name: 'delta.presentation',
+      message_id: `f${seq}`,
+      payload: { message_id: `f${seq}`, kind, data },
+    })
+    const { messages, working } = readEvents([
+      user(1, 'u1', 'Make them'),
+      agent(2, 'a1', 'Here they are', { status: 'completed' }),
+      shown(3, 'file', { file: { path: 'sandbox://workspace/a.txt', mime: 'text/plain' } }),
+      shown(4, 'video', { videos: [{ path: 'sandbox://workspace/b.mp4', mime: 'video/mp4' }] }),
+      shown(5, 'browser_task', { current_site: 'example.com' }),
+      shown(6, 'file', { file: { path: 'sandbox://workspace/../../etc/passwd' } }),
+    ])
+    expect(working).toBe(false)
+    const files = messages.slice(2).map((one) => (one.kind === 'agent' ? [one.id, one.files] : []))
+    expect(files).toEqual([
+      ['f3', [{ name: 'a.txt', mimeType: 'text/plain', source: 'workspace/a.txt' }]],
+      ['f4', [{ name: 'b.mp4', mimeType: 'video/mp4', source: 'workspace/b.mp4' }]],
+      ['f6', [{ name: 'file', mimeType: 'application/octet-stream', source: null }]],
+    ])
+  })
+
   it('never names a file outside the folder of the assistant', () => {
     const resources = [
       '../../etc/passwd',

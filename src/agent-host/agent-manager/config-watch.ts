@@ -342,7 +342,13 @@ export class ConfigWatch {
     }
     const before = meta()?.observedAt ?? 0
     await this.host.readFirstOptions(agentId, true)
-    if (slot.agyOptionsRefreshPending || slot.codexRestartPending || slot.openCodeRestartPending) {
+    if (
+      slot.agyOptionsRefreshPending ||
+      slot.codexRestartPending ||
+      slot.openCodeRestartPending ||
+      slot.claudeRestartPending ||
+      slot.claudeRefreshPending
+    ) {
       return 'later'
     }
     if ((meta()?.observedAt ?? 0) > before) return 'read'
@@ -1022,7 +1028,11 @@ export class ConfigWatch {
     check: ClaudeConfigCheck | null,
   ): void {
     if (slot.def.id !== 'claude-code') return
-    if (check && slot.claudeRestartPending) {
+    if (
+      check &&
+      (slot.claudeRestartPending ||
+        (slot.claudeRefreshPending && busySessionCount(slot, this.host.hooks()) > 0))
+    ) {
       slot.claudeProbedFingerprint = check.probeKey
       return
     }

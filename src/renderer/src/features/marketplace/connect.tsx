@@ -77,7 +77,7 @@ function ConnectPanel({
   const scope = useHostScope()
   const hostName = useHostName()
   const flow = useConnectFlow(server.id)
-  const [agents, setAgents] = useState<AgentChoice>(kept?.agents ?? 'all')
+  const [agents, setAgents] = useState<AgentChoice>(() => kept?.agents ?? flow?.agents ?? 'all')
   const [reopening, setReopening] = useState(false)
   // Whether this popover has seen a Connect, so that its end closes it.
   const [seen, setSeen] = useState(flow !== null)
@@ -91,7 +91,9 @@ function ConnectPanel({
   const remoteBrowser = opensBrowserOnHost(scope, server.spec)
   const start = () => {
     setSeen(true)
-    void connectServer(scope, server, kept?.agents ?? agents)
+    const targetAgents =
+      kept?.agents ?? (flow?.phase === 'failed' ? (flow.agents ?? agents) : agents)
+    void connectServer(scope, server, targetAgents)
   }
   const submit = (event: FormEvent) => {
     event.preventDefault()
@@ -305,6 +307,10 @@ export function ConnectButton({
     })
   }, [kept, scope, server])
   if (!kept) {
+    const close = () => {
+      setOpen(false)
+      dismissConnect(scope, server.id)
+    }
     return (
       <>
         <Button
@@ -316,11 +322,11 @@ export function ConnectButton({
         </Button>
         <McpConfirmation
           open={open}
-          onOpenChange={setOpen}
+          onOpenChange={(next) => (next ? setOpen(true) : close())}
           title={t('connect.title', { name: server.title })}
         >
           <div className="kettu-sd__body">
-            <ConnectPanel server={server} kept={null} onClose={() => setOpen(false)} />
+            <ConnectPanel server={server} kept={null} onClose={close} />
           </div>
         </McpConfirmation>
       </>

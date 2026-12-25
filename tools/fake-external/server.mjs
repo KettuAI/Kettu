@@ -133,6 +133,7 @@ function replyTo(text) {
 /** Answers a message the way its words ask for. */
 function answer(place, text, service) {
   place.working = true
+  place.stopped = false
   place.ask = null
   changed(service)
   const steps = /slow/i.test(text) ? 4 : 1
@@ -220,8 +221,9 @@ function mused({ tool, args, account: key }) {
     const threads = who.talks.map((one, index) => ({
       session_id: one.id,
       title: one.title,
-      updated_at: new Date(one.updatedAt).toISOString(),
-      is_main: index === 0,
+      updated_at_ms: one.updatedAt,
+      is_primary: index === 0,
+      status: one.stopped ? 'interrupted' : one.working ? 'running' : 'completed',
     }))
     return { ok: true, threads }
   }
@@ -253,7 +255,7 @@ function mused({ tool, args, account: key }) {
 }
 
 function museEvent(place, one, seq) {
-  const base = { id: one.id, seq, created_at: new Date(one.at).toISOString() }
+  const base = { message_id: one.id, seq, occurred_at_ms: one.at }
   const payload = { message_id: one.id, session_id: place.id, content: one.text }
   if (one.from === 'user') return { ...base, event_name: 'message.user', payload }
   if (one.from === 'thought' || one.from === 'step') {
@@ -292,7 +294,7 @@ function museRaw(who, { method, path_params: path, body }) {
   }
   if (method === 'chat.cancel') {
     const place = body.session_id ? findTalk(who, body.session_id) : who.talks[0]
-    if (place) place.working = false
+    if (place) Object.assign(place, { working: false, stopped: true })
     return { ok: true, result: {} }
   }
   return { ok: false, code: 'invalid_arguments', error: `No method ${method}` }

@@ -131,6 +131,12 @@ interface HarnessOptions {
   defaultModel?: string
   /** When true, switching model keeps previous effort value on upstream (simulating agents that do not reset effort). */
   preserveEffortOnModelSwitch?: boolean
+  /** When true, upstream `setConfigOption('model', ...)` omits `thought_level` from its response. */
+  omitThoughtLevelOnModelSwitch?: boolean
+  /** Optional custom refusal hook for `setConfigOption`. */
+  refuseSetConfig?: (id: string, value: string | boolean) => Error | null
+  /** When set, the first `setConfigOption('model', target)` throws so `attachAgain` swaps to a fresh connection. */
+  failFirstModelSwitchForAttachAgain?: string
   roles?: KettuRole[]
   threads?: Partial<ThreadStore> | null
   providerModels?: Partial<ProviderModel>[]
@@ -152,11 +158,24 @@ async function createEffortHarness(opts: HarnessOptions = {}) {
   const targets = new Map<string, SessionTarget>()
   const sessionConfigs = new Map<string, ConfigOption[]>()
   const promptSnapshots: { agentId: AgentId; acpId: string; config: ConfigOption[] }[] = []
+  const setConfigCalls: {
+    connId: number
+    agentId: AgentId
+    acpId: string
+    id: string
+    value: string | boolean
+  }[] = []
+  let connSeq = 0
+  let failedOnceForAttachAgain = false
 
-  const runtimeFor = (agentId: AgentId) => {
+  const makeConnection = (agentId: AgentId) => {
+    const connId = ++connSeq
     const effortId = agentId === AGENT_A ? 'effort' : 'reasoning_effort'
+    let closed = false
     const connection: Partial<AgentConnection> = {
-      isClosed: false,
+      get isClosed() {
+        return closed
+      },
       newSession: async () => {
         const acpId = `acp-${agentId}-${++acpSeq}`
         const spec = modelSpecs[defaultModel]!
@@ -181,6 +200,21 @@ async function createEffortHarness(opts: HarnessOptions = {}) {
         return { sessionId: acpId, config: structuredClone(existing) }
       },
       setConfigOption: async (acpId, id, value) => {
+        setConfigCalls.push({ connId, agentId, acpId, id, value })
+        const refused = opts.refuseSetConfig?.(id, value)
+        if (refused) throw refused
+        if (
+          id === 'model' &&
+          opts.failFirstModelSwitchForAttachAgain &&
+          value === opts.failFirstModelSwitchForAttachAgain &&
+          !failedOnceForAttachAgain
+        ) {
+          failedOnceForAttachAgain = true
+          // Simulate agent process restart with a fresh connection on attachAgain.
+          closed = true
+          runtimes.set(agentId, runtimeFor(agentId))
+          throw new Error(`Unknown model ${String(value)}`)
+        }
         const prev = sessionConfigs.get(acpId) ?? []
         let next = prev.map((opt) => (opt.id === id ? { ...opt, value } : opt))
         if (id === 'model' && typeof value === 'string') {
@@ -204,6 +238,9 @@ async function createEffortHarness(opts: HarnessOptions = {}) {
           )
         }
         sessionConfigs.set(acpId, structuredClone(next))
+        if (id === 'model' && opts.omitThoughtLevelOnModelSwitch) {
+          return structuredClone(next.filter((opt) => opt.category !== 'thought_level'))
+        }
         return structuredClone(next)
       },
       prompt: async (acpId): Promise<PromptResult> => {
@@ -236,11 +273,13 @@ async function createEffortHarness(opts: HarnessOptions = {}) {
       reopen: () => {},
       closeSession: async () => {},
     }
-    return {
-      init: { capabilities: { resumeSession: true, closeSession: true } },
-      connection,
-    }
+    return connection
   }
+
+  const runtimeFor = (agentId: AgentId) => ({
+    init: { capabilities: { resumeSession: true, closeSession: true } },
+    connection: makeConnection(agentId),
+  })
 
   const runtimes = new Map<AgentId, ReturnType<typeof runtimeFor>>([
     [AGENT_A, runtimeFor(AGENT_A)],
@@ -402,6 +441,7 @@ async function createEffortHarness(opts: HarnessOptions = {}) {
     sessions,
     runtimes,
     promptSnapshots,
+    setConfigCalls,
     effortIdOf: (agentId: AgentId) => (agentId === AGENT_A ? 'effort' : 'reasoning_effort'),
   }
 }
@@ -975,5 +1015,280 @@ describe('per-(agent, model) remembered reasoning effort (#10227)', () => {
     expect(
       restoredIndex.sessions.find((item) => item.id === s1.id)?.providerWantedEffort,
     ).toBeUndefined()
+  })
+
+  it('syncs remembered effort to the running agent when model switch response omits thought_level (#11606)', async () => {
+    const h = await createEffortHarness({
+      omitThoughtLevelOnModelSwitch: true,
+    })
+    const effortId = h.effortIdOf(AGENT_A)
+
+    const s1 = await h.sessions.create({
+      agentId: AGENT_A,
+      projectPath: h.repoDir,
+      prompt: [{ type: 'text', text: 'turn 1' }],
+    })
+    await vi.waitFor(() => expect(h.sessions.summary(s1.id).status).toBe('ready'))
+
+    // Switch to model-b and remember 'low', then switch back to model-a and remember 'high'.
+    await h.sessions.setConfigOption(s1.id, 'model', 'model-b')
+    await h.sessions.setConfigOption(s1.id, effortId, 'low')
+    await h.sessions.setConfigOption(s1.id, 'model', 'model-a')
+    await h.sessions.setConfigOption(s1.id, effortId, 'high')
+
+    h.setConfigCalls.length = 0
+    // Switch model-a ('high') -> model-b (remembered 'low') while upstream omits thought_level.
+    await h.sessions.setConfigOption(s1.id, 'model', 'model-b')
+
+    const snap = await h.sessions.open(s1.id)
+    expect(optionValue(snap.session.config, 'model')).toBe('model-b')
+    expect(optionValue(snap.session.config, effortId)).toBe('low')
+    // Must actively push effort='low' to the running connection!
+    expect(h.setConfigCalls.some((call) => call.id === effortId && call.value === 'low')).toBe(true)
+
+    await h.sessions.prompt(s1.id, [{ type: 'text', text: 'turn 2 on model-b' }])
+    await vi.waitFor(() => expect(h.sessions.summary(s1.id).status).toBe('ready'))
+    expect(optionValue(h.promptSnapshots.at(-1)!.config, effortId)).toBe('low')
+  })
+
+  it('syncs remembered effort on the fresh connection when a model switch triggers attachAgain (#11606)', async () => {
+    const h = await createEffortHarness({
+      failFirstModelSwitchForAttachAgain: 'model-b',
+      preserveEffortOnModelSwitch: true,
+    })
+    const effortId = h.effortIdOf(AGENT_A)
+
+    const s1 = await h.sessions.create({
+      agentId: AGENT_A,
+      projectPath: h.repoDir,
+      prompt: [{ type: 'text', text: 'turn 1' }],
+    })
+    await vi.waitFor(() => expect(h.sessions.summary(s1.id).status).toBe('ready'))
+
+    // Seed remembered effort 'xhigh' for model-b and mark model-b as newly listed after attach.
+    const modelBOpt = makeConfig('model-b', 'medium', h.modelSpecs, effortId)
+    h.optionsStore.seen(AGENT_A, modelBOpt)
+    h.optionsStore.chose(
+      AGENT_A,
+      modelBOpt.find((o) => o.id === effortId)!,
+      'xhigh',
+      modelBOpt,
+    )
+    const liveMap = (
+      h.sessions as unknown as { live: Map<string, { refreshedModels: Set<string> }> }
+    ).live
+    liveMap.get(s1.id)!.refreshedModels.add('model-b')
+
+    // Session starts on model-a at 'medium'. Switch to model-b -> first attempt fails and triggers attachAgain.
+    h.setConfigCalls.length = 0
+    await h.sessions.setConfigOption(s1.id, 'model', 'model-b')
+
+    const modelCalls = h.setConfigCalls.filter((c) => c.id === 'model' && c.value === 'model-b')
+    expect(modelCalls).toHaveLength(2)
+    const freshConnId = modelCalls[1]!.connId
+    expect(freshConnId).not.toBe(modelCalls[0]!.connId)
+
+    // Effort sync must be sent on the fresh post-attachAgain connection, not skipped on the closed old one.
+    expect(
+      h.setConfigCalls.some(
+        (c) => c.connId === freshConnId && c.id === effortId && c.value === 'xhigh',
+      ),
+    ).toBe(true)
+
+    await h.sessions.prompt(s1.id, [{ type: 'text', text: 'turn 2 after attachAgain' }])
+    await vi.waitFor(() => expect(h.sessions.summary(s1.id).status).toBe('ready'))
+    expect(optionValue(h.promptSnapshots.at(-1)!.config, effortId)).toBe('xhigh')
+  })
+
+  it('reverts displayed effort and emits a notice when omitted-thought_level effortSync is refused (#11606)', async () => {
+    let refuseLow = false
+    const h = await createEffortHarness({
+      omitThoughtLevelOnModelSwitch: true,
+      refuseSetConfig: (id, value) =>
+        refuseLow && id === 'effort' && value === 'low' ? new Error('effort low rejected') : null,
+    })
+    const effortId = h.effortIdOf(AGENT_A)
+
+    const s1 = await h.sessions.create({
+      agentId: AGENT_A,
+      projectPath: h.repoDir,
+      prompt: [{ type: 'text', text: 'turn 1' }],
+    })
+    await vi.waitFor(() => expect(h.sessions.summary(s1.id).status).toBe('ready'))
+
+    await h.sessions.setConfigOption(s1.id, 'model', 'model-b')
+    await h.sessions.setConfigOption(s1.id, effortId, 'low')
+    await h.sessions.setConfigOption(s1.id, 'model', 'model-a')
+
+    refuseLow = true
+    await h.sessions.setConfigOption(s1.id, 'model', 'model-b')
+
+    const snap = await h.sessions.open(s1.id)
+    expect(optionValue(snap.session.config, effortId)).toBe('medium')
+    expect(snap.entries.some((e) => e.kind === 'notice' && e.severity === 'error')).toBe(true)
+  })
+
+  it('preserves and syncs remembered effort during same-provider in-place model switches (#11607)', async () => {
+    const providerModels: Partial<ProviderModel>[] = [
+      { id: 'prov-a', reasoningLevels: ['low', 'medium', 'high'] as ModelReasoningLevel[] },
+      { id: 'prov-b', reasoningLevels: ['low', 'medium', 'high'] as ModelReasoningLevel[] },
+      { id: 'prov-c', reasoningLevels: ['low', 'medium', 'high'] as ModelReasoningLevel[] },
+    ]
+    const specs: Record<string, ModelSpec> = {
+      'prov-a': { defaultEffort: 'high', choices: ['low', 'medium', 'high'] },
+      'prov-b': { defaultEffort: 'medium', choices: ['low', 'medium', 'high'] },
+      'prov-c': { defaultEffort: 'medium', choices: ['low', 'medium', 'high'] },
+    }
+    // Upstream keeps previous model's effort on model switch (does not reset to prov-b's remembered effort).
+    const h = await createEffortHarness({
+      modelSpecs: specs,
+      defaultModel: 'prov-a',
+      preserveEffortOnModelSwitch: true,
+      providerModels,
+    })
+    const effortId = h.effortIdOf(AGENT_A)
+    const s1 = await h.sessions.create({
+      agentId: AGENT_A,
+      projectPath: h.repoDir,
+      provider: { providerId: 'p-test', protocol: 'anthropic', model: 'prov-a' },
+      prompt: [{ type: 'text', text: 'turn 1 on prov-a' }],
+    })
+    await vi.waitFor(() => expect(h.sessions.summary(s1.id).status).toBe('ready'))
+
+    // Remember 'low' for prov-b and 'high' for prov-a, and 'low' for prov-c.
+    await h.sessions.setProvider(s1.id, {
+      providerId: 'p-test',
+      protocol: 'anthropic',
+      model: 'prov-b',
+    })
+    await h.sessions.setConfigOption(s1.id, effortId, 'low')
+    await h.sessions.setProvider(s1.id, {
+      providerId: 'p-test',
+      protocol: 'anthropic',
+      model: 'prov-c',
+    })
+    await h.sessions.setConfigOption(s1.id, effortId, 'low')
+    await h.sessions.setProvider(s1.id, {
+      providerId: 'p-test',
+      protocol: 'anthropic',
+      model: 'prov-a',
+    })
+    await h.sessions.setConfigOption(s1.id, effortId, 'high')
+
+    // 1. In-place switch prov-a ('high') -> prov-b (remembered 'low'): must keep 'low' in config AND sync to connection.
+    h.setConfigCalls.length = 0
+    const res1 = await h.sessions.setProvider(s1.id, {
+      providerId: 'p-test',
+      protocol: 'anthropic',
+      model: 'prov-b',
+    })
+    expect(res1.applied).toBe('in-place')
+    const snap1 = await h.sessions.open(s1.id)
+    expect(optionValue(snap1.session.config, 'model')).toBe('prov-b')
+    expect(optionValue(snap1.session.config, effortId)).toBe('low')
+    expect(h.setConfigCalls.some((call) => call.id === effortId && call.value === 'low')).toBe(true)
+
+    await h.sessions.prompt(s1.id, [{ type: 'text', text: 'turn 2 on prov-b' }])
+    await vi.waitFor(() => expect(h.sessions.summary(s1.id).status).toBe('ready'))
+    expect(optionValue(h.promptSnapshots.at(-1)!.config, effortId)).toBe('low')
+
+    // 2. In-place switch prov-b ('low') -> prov-c (also remembered 'low'): effort already matches -> no redundant setConfigOption(effort).
+    h.setConfigCalls.length = 0
+    await h.sessions.setProvider(s1.id, {
+      providerId: 'p-test',
+      protocol: 'anthropic',
+      model: 'prov-c',
+    })
+    expect(h.setConfigCalls.some((call) => call.id === effortId)).toBe(false)
+    const snap2 = await h.sessions.open(s1.id)
+    expect(optionValue(snap2.session.config, effortId)).toBe('low')
+  })
+
+  it('syncs remembered effort during same-provider in-place switch even when upstream omits thought_level (#11607)', async () => {
+    const providerModels: Partial<ProviderModel>[] = [
+      { id: 'prov-a', reasoningLevels: ['low', 'medium', 'high'] as ModelReasoningLevel[] },
+      { id: 'prov-b', reasoningLevels: ['low', 'medium', 'high'] as ModelReasoningLevel[] },
+    ]
+    const specs: Record<string, ModelSpec> = {
+      'prov-a': { defaultEffort: 'high', choices: ['low', 'medium', 'high'] },
+      'prov-b': { defaultEffort: 'medium', choices: ['low', 'medium', 'high'] },
+    }
+    const h = await createEffortHarness({
+      modelSpecs: specs,
+      defaultModel: 'prov-a',
+      preserveEffortOnModelSwitch: true,
+      omitThoughtLevelOnModelSwitch: true,
+      providerModels,
+    })
+    const effortId = h.effortIdOf(AGENT_A)
+    const s1 = await h.sessions.create({
+      agentId: AGENT_A,
+      projectPath: h.repoDir,
+      provider: { providerId: 'p-test', protocol: 'anthropic', model: 'prov-a' },
+      prompt: [{ type: 'text', text: 'turn 1 on prov-a' }],
+    })
+    await vi.waitFor(() => expect(h.sessions.summary(s1.id).status).toBe('ready'))
+
+    await h.sessions.setProvider(s1.id, {
+      providerId: 'p-test',
+      protocol: 'anthropic',
+      model: 'prov-b',
+    })
+    await h.sessions.setConfigOption(s1.id, effortId, 'low')
+    await h.sessions.setProvider(s1.id, {
+      providerId: 'p-test',
+      protocol: 'anthropic',
+      model: 'prov-a',
+    })
+    await h.sessions.setConfigOption(s1.id, effortId, 'high')
+
+    h.setConfigCalls.length = 0
+    await h.sessions.setProvider(s1.id, {
+      providerId: 'p-test',
+      protocol: 'anthropic',
+      model: 'prov-b',
+    })
+    expect(h.setConfigCalls.some((call) => call.id === effortId && call.value === 'low')).toBe(true)
+
+    await h.sessions.prompt(s1.id, [{ type: 'text', text: 'turn 2 on prov-b' }])
+    await vi.waitFor(() => expect(h.sessions.summary(s1.id).status).toBe('ready'))
+    expect(optionValue(h.promptSnapshots.at(-1)!.config, effortId)).toBe('low')
+  })
+
+  it('does not send effort when switching in-place on a custom provider to a model with reasoning disabled (#11607)', async () => {
+    const providerModels: Partial<ProviderModel>[] = [
+      { id: 'prov-a', reasoningLevels: ['low', 'medium', 'high'] as ModelReasoningLevel[] },
+      { id: 'prov-no-reason', reasoning: false },
+    ]
+    const specs: Record<string, ModelSpec> = {
+      'prov-a': { defaultEffort: 'high', choices: ['low', 'medium', 'high'] },
+      'prov-no-reason': { defaultEffort: 'medium', choices: ['low', 'medium', 'high'] },
+    }
+    const h = await createEffortHarness({
+      modelSpecs: specs,
+      defaultModel: 'prov-a',
+      preserveEffortOnModelSwitch: true,
+      providerModels,
+    })
+    const effortId = h.effortIdOf(AGENT_A)
+    const s1 = await h.sessions.create({
+      agentId: AGENT_A,
+      projectPath: h.repoDir,
+      provider: { providerId: 'p-test', protocol: 'anthropic', model: 'prov-a' },
+      prompt: [{ type: 'text', text: 'turn 1 on prov-a' }],
+    })
+    await vi.waitFor(() => expect(h.sessions.summary(s1.id).status).toBe('ready'))
+
+    // Even if optionsStore has a stale remembered effort for prov-no-reason, switching to it must
+    // strip effort and never send setConfigOption(effort).
+    h.setConfigCalls.length = 0
+    await h.sessions.setProvider(s1.id, {
+      providerId: 'p-test',
+      protocol: 'anthropic',
+      model: 'prov-no-reason',
+    })
+    expect(h.setConfigCalls.some((call) => call.id === effortId)).toBe(false)
+    const snap = await h.sessions.open(s1.id)
+    expect(snap.session.config.find((o) => o.category === 'thought_level')).toBeUndefined()
   })
 })

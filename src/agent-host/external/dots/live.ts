@@ -110,6 +110,7 @@ export class DotLive {
       })
       if (!response.ok) throw new Error(`Status ${response.status}`)
       const ticket = record(await response.json())
+      if (!current()) return
       const socket = await this.options.socket(
         liveAddress(ticket.websocket_url, !!this.options.origin),
       )
