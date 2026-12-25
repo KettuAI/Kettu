@@ -288,6 +288,7 @@ export const ANTIGRAVITY_FULL_ACCESS = 'dangerously-skip-permissions'
 /** The permission modes that never ask. */
 export const FULL_ACCESS_MODES: readonly string[] = [
   'bypassPermissions',
+  'fullAccess',
   'agent-full-access',
   'danger-full-access',
   ANTIGRAVITY_FULL_ACCESS,

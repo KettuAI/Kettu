@@ -119,7 +119,8 @@
       "developer-mode-off": "请在设备上打开开发者模式",
       "ddi-not-mounted": "开发者磁盘映像还没有挂载",
       "not-paired": "请在设备上信任这台电脑",
-      "camera-in-use": "设备上有 App 正在使用摄像头或麦克风"
+      "camera-in-use": "设备上有 App 正在使用摄像头或麦克风",
+      "permission": "请在「系统设置 › 隐私与安全性」中允许摄像头和麦克风"
     }
   },
   "remoteDesktop": {

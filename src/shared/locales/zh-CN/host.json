@@ -1147,6 +1147,36 @@
   "codebuddy": {
     "model": {
       "syncFailed": "发送前未能将所选模型（{{model}}）同步到 {{agent}}（{{error}}）。请重试发送。"
+    },
+    "mode": {
+      "default": {
+        "name": "始终询问",
+        "description": "首次使用工具前询问权限"
+      },
+      "acceptEdits": {
+        "name": "接受编辑",
+        "description": "自动允许文件编辑；运行命令前仍询问"
+      },
+      "plan": {
+        "name": "计划",
+        "description": "只读取和做计划，不修改文件也不运行命令"
+      },
+      "auto": {
+        "name": "自动",
+        "description": "自动审查并放行安全操作"
+      },
+      "dontAsk": {
+        "name": "不询问",
+        "description": "不弹出询问，未预先允许的操作直接拒绝"
+      },
+      "bypassPermissions": {
+        "name": "跳过权限",
+        "description": "跳过权限询问，请在沙箱或工作树里使用"
+      },
+      "fullAccess": {
+        "name": "完全访问",
+        "description": "跳过全部权限检查，请在沙箱或工作树里使用"
+      }
     }
   },
   "antigravity": {
