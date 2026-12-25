@@ -5,6 +5,8 @@ import {
   DEFAULT_CHOICES,
   LIVE_ACTIVITY_V2,
   LIVE_ACTIVITY_V3,
+  LIVE_ACTIVITY_V4,
+  MAX_SEALED,
   decodeSealed,
   encodeSealed,
   openPush,
@@ -47,6 +49,7 @@ async function setup(answers: (number | Error)[], push: Partial<DevicePush> = {}
   }
   const requests: { url: string; headers: Record<string, string>; body: string }[] = []
   const logs: string[] = []
+  const unregistered: { deviceId: string; token: string; value?: string }[] = []
   let done: () => void = () => {}
   const finished = new Promise<void>((resolve) => (done = resolve))
   const sender = new PushSender({
@@ -59,7 +62,7 @@ async function setup(answers: (number | Error)[], push: Partial<DevicePush> = {}
       id === 'phone'
         ? { publicKey: Buffer.from(device.publicKey).toString('base64'), push: devicePush }
         : null,
-    unregistered: () => {},
+    unregistered: (deviceId, token, value) => unregistered.push({ deviceId, token, value }),
     log: (level, message) => logs.push(`${level}: ${message}`),
     retry: { firstMs: 1, maxMs: 5, attempts: 3 },
     fetch: async (input, init) => {
@@ -75,7 +78,7 @@ async function setup(answers: (number | Error)[], push: Partial<DevicePush> = {}
       return Response.json(answer === 200 ? { ok: true } : { error }, { status: answer })
     },
   })
-  return { sender, key, hostId, device, requests, logs, finished }
+  return { sender, key, hostId, device, requests, logs, unregistered, finished }
 }
 
 const job: PushJob = {
@@ -1446,5 +1449,299 @@ describe('sending a push', () => {
     const cut = await sent(long)
     expect(cut).toMatchObject({ body: `Wants to run ${long}` })
     expect(cut).not.toHaveProperty('parts')
+  })
+
+  it('redacts followed cards when details are off so titles, lines, project names, Bot names, and paths never appear', async () => {
+    const followToken = 'f1'.repeat(32)
+    const t = await setup([200], {
+      target: {
+        apns: { token: DEVICE_TOKEN, environment: 'sandbox' },
+        activity: {
+          version: LIVE_ACTIVITY_V4,
+          follows: [{ token: followToken, subject: { kind: 'project', path: '/secret/acme-app' } }],
+        },
+      },
+      choices: { ...DEFAULT_CHOICES, details: false },
+    })
+    t.sender.send({
+      deviceId: 'phone',
+      subject: 'follow:project:/secret/acme-app',
+      type: 'follow',
+      action: 'update',
+      token: followToken,
+      follow: { kind: 'project', path: '/secret/acme-app' },
+      payload: {
+        phase: 'working',
+        count: 2,
+        line: 'Secret title for AcmeBot',
+        since: 1_762_560_000_000,
+        lines: [
+          {
+            id: 's-1',
+            title: 'Deploy Acme Secret',
+            detail: 'acme-app',
+            agentId: 'claude-code',
+            botId: 'bot-acme',
+            done: 1,
+            total: 3,
+            waits: false,
+          },
+        ],
+        done: 1,
+        total: 3,
+        files: 4,
+        pullRequest: 99,
+      },
+    })
+    await t.finished
+    t.sender.stop()
+
+    const req = parsePushRequest(t.requests[0]!.body)!
+    expect(req.token).toBe(followToken)
+    expect(req.push).toMatchObject({
+      type: 'liveactivity',
+      event: 'update',
+      staleAfter: ACTIVE_ACTIVITY_STALE_S,
+    })
+    const openedBytes = (await openPush(decodeSealed(req.push.sealed)!, t.device))!.body
+    const rawJson = new TextDecoder().decode(openedBytes)
+    expect(rawJson).not.toContain('Secret')
+    expect(rawJson).not.toContain('acme-app')
+    expect(rawJson).not.toContain('AcmeBot')
+    expect(rawJson).not.toContain('/secret/')
+    expect(JSON.parse(rawJson)).toMatchObject({
+      kind: 'follow',
+      phase: 'working',
+      count: 2,
+      redacted: true,
+    })
+    const content = JSON.parse(rawJson) as Record<string, unknown>
+    expect(content).not.toHaveProperty('line')
+    expect(content).not.toHaveProperty('lines')
+    expect(content).not.toHaveProperty('pullRequest')
+  })
+
+  it('compresses followed cards under MAX_SEALED by dropping lines first, then trimming text, always keeping phase and count', async () => {
+    const followToken = 'f2'.repeat(32)
+    const subject = { kind: 'bot' as const, botId: 'bot-dev' }
+    const sendFollow = async (
+      hostName: string,
+      payload: NonNullable<Extract<PushJob, { type: 'follow' }>['payload']>,
+    ) => {
+      const key = await importRelayKey(await newRelaySeed())
+      const hostId = await relayHostId(key.publicKey)
+      const device = await currentPrimitives().generateKeyPair(false)
+      const requests: string[] = []
+      let done!: () => void
+      const finished = new Promise<void>((resolve) => {
+        done = resolve
+      })
+      const sender = new PushSender({
+        url: URL,
+        key,
+        hostId,
+        hostName: () => hostName,
+        token: () => ACCESS_TOKEN,
+        device: () => ({
+          publicKey: Buffer.from(device.publicKey).toString('base64'),
+          push: {
+            target: {
+              apns: { token: DEVICE_TOKEN, environment: 'sandbox' },
+              activity: {
+                version: LIVE_ACTIVITY_V4,
+                follows: [{ token: followToken, subject }],
+              },
+            },
+            choices: DEFAULT_CHOICES,
+          },
+        }),
+        unregistered: () => {},
+        log: () => {},
+        fetch: (async (_url, init) => {
+          requests.push(String(init?.body ?? ''))
+          done()
+          return new Response(null, { status: 200 })
+        }) as typeof fetch,
+      })
+      sender.send({
+        deviceId: 'phone',
+        subject: 'follow:bot:bot-dev',
+        type: 'follow',
+        action: 'update',
+        token: followToken,
+        follow: subject,
+        payload,
+      })
+      await finished
+      sender.stop()
+      const req = parsePushRequest(requests[0]!)!
+      expect(req.push.sealed.length).toBeLessThanOrEqual(MAX_SEALED)
+      const dec = (await openPush(decodeSealed(req.push.sealed)!, device))!
+      return JSON.parse(new TextDecoder().decode(dec.body)) as PushContent
+    }
+
+    // Tier 1: huge CJK rows push tier 0 over MAX_SEALED -> drops `lines` first, keeps full `line`.
+    const cjk = '\u4e2d'.repeat(80)
+    const droppedLines = await sendFollow('H'.repeat(1100), {
+      phase: 'working',
+      count: 3,
+      line: 'Keep this summary line intact',
+      lines: [
+        { id: 's-1', title: cjk, detail: cjk, agentId: 'claude-code', waits: false },
+        { id: 's-2', title: cjk, detail: cjk, agentId: 'codex', waits: true },
+        { id: 's-3', title: cjk, detail: cjk, agentId: 'codex', waits: false },
+      ],
+    })
+    expect(droppedLines).toMatchObject({
+      kind: 'follow',
+      phase: 'working',
+      count: 3,
+      line: 'Keep this summary line intact',
+    })
+    expect(droppedLines).not.toHaveProperty('lines')
+
+    // Tier 2/3/4: huge hostName + long CJK line -> trims or drops `line`, always preserves phase & count.
+    const trimmed = await sendFollow('H'.repeat(1850), {
+      phase: 'needsYou',
+      count: 2,
+      line: '\u4e2d'.repeat(160),
+    })
+    expect(trimmed).toMatchObject({ kind: 'follow', phase: 'needsYou', count: 2 })
+  })
+
+  it('sends grouped running rows only to v4 devices with details on, drops rows before text under MAX_SEALED, and keeps v3 unchanged', async () => {
+    const sendRunning = async (
+      version: number,
+      details: boolean,
+      body = 'Running checks',
+      rows = [
+        { kind: 'bot' as const, id: 'bot-dev', name: 'Dev', count: 2, agentId: 'claude-code' },
+        { kind: 'project' as const, id: '/work/kettu', name: 'Kettu', count: 1, agentId: 'codex' },
+      ],
+    ) => {
+      const t = await setup([200], {
+        target: {
+          apns: { token: DEVICE_TOKEN, environment: 'sandbox' },
+          activity: { update: 'c3'.repeat(32), version },
+        },
+        choices: { ...DEFAULT_CHOICES, details },
+      })
+      t.sender.send({
+        deviceId: 'phone',
+        subject: 'activity',
+        type: 'activity',
+        action: 'update',
+        count: 0,
+        sessionId: 's-1',
+        title: 'Build app',
+        payload: {
+          kind: 'running',
+          sessionId: 's-1',
+          title: 'Build app',
+          body,
+          agentId: 'claude-code',
+          turnStartedAt: 1_762_560_000_000,
+          runningCount: 3,
+          project: 'Kettu',
+          rows,
+          rowCount: rows.length,
+        },
+      })
+      await t.finished
+      t.sender.stop()
+      return opened(t, t.requests[0]!.body)
+    }
+
+    const v4Shown = await sendRunning(LIVE_ACTIVITY_V4, true)
+    expect(v4Shown).toMatchObject({
+      kind: 'running',
+      runningCount: 3,
+      rowCount: 2,
+      rows: [
+        { kind: 'bot', id: 'bot-dev', name: 'Dev', count: 2, agentId: 'claude-code' },
+        { kind: 'project', id: '/work/kettu', name: 'Kettu', count: 1, agentId: 'codex' },
+      ],
+    })
+
+    const v4Hidden = await sendRunning(LIVE_ACTIVITY_V4, false)
+    expect(v4Hidden).not.toHaveProperty('rows')
+    expect(v4Hidden).not.toHaveProperty('rowCount')
+
+    // v3 must not receive rows or rowCount even if present on the job.
+    const v3Shown = await sendRunning(LIVE_ACTIVITY_V3, true)
+    expect(v3Shown).not.toHaveProperty('rows')
+    expect(v3Shown).not.toHaveProperty('rowCount')
+    expect(v3Shown).toMatchObject({ kind: 'running', runningCount: 3, project: 'Kettu' })
+
+    // When oversized with CJK body + large rows, v4 drops rows first before trimming body text.
+    const longCjk = '\u4e2d'.repeat(390)
+    const bigPath = `/work/${'a'.repeat(400)}`
+    const bigRows = [
+      {
+        kind: 'project' as const,
+        id: `${bigPath}/1`,
+        name: '\u4e2d'.repeat(60),
+        count: 2,
+        agentId: 'claude-code',
+      },
+      {
+        kind: 'project' as const,
+        id: `${bigPath}/2`,
+        name: '\u4e2d'.repeat(60),
+        count: 1,
+        agentId: 'codex',
+      },
+      {
+        kind: 'project' as const,
+        id: `${bigPath}/3`,
+        name: '\u4e2d'.repeat(60),
+        count: 1,
+        agentId: 'codex',
+      },
+    ]
+    const v4Tight = await sendRunning(LIVE_ACTIVITY_V4, true, longCjk, bigRows)
+    expect(v4Tight).toMatchObject({ kind: 'running', body: longCjk, runningCount: 3 })
+    expect(v4Tight).not.toHaveProperty('rows')
+  })
+
+  it('seals followed pushes to dedicated activity.key and never logs tokens, titles, or paths', async () => {
+    const dedicated = await currentPrimitives().generateKeyPair(false)
+    const followToken = 'f9'.repeat(32)
+    const t = await setup([410], {
+      target: {
+        apns: { token: DEVICE_TOKEN, environment: 'sandbox' },
+        activity: {
+          version: LIVE_ACTIVITY_V4,
+          key: encodeSealed(dedicated.publicKey),
+          follows: [{ token: followToken, subject: { kind: 'project', path: '/private/vault' } }],
+        },
+      },
+    })
+    t.sender.send({
+      deviceId: 'phone',
+      subject: 'follow:project:/private/vault',
+      type: 'follow',
+      action: 'update',
+      token: followToken,
+      follow: { kind: 'project', path: '/private/vault' },
+      payload: { phase: 'working', count: 1, line: 'Top Secret Title' },
+    })
+    await t.finished
+    await expect
+      .poll(() => t.unregistered)
+      .toEqual([{ deviceId: 'phone', token: 'activity-follow', value: followToken }])
+    t.sender.stop()
+    const req = parsePushRequest(t.requests[0]!.body)!
+    expect(await openPush(decodeSealed(req.push.sealed)!, t.device)).toBeNull()
+    const dec = (await openPush(decodeSealed(req.push.sealed)!, dedicated))!
+    expect(JSON.parse(new TextDecoder().decode(dec.body))).toMatchObject({
+      kind: 'follow',
+      phase: 'working',
+      count: 1,
+    })
+    const logged = t.logs.join('\n')
+    expect(logged).not.toContain(followToken)
+    expect(logged).not.toContain('/private/vault')
+    expect(logged).not.toContain('Top Secret Title')
   })
 })

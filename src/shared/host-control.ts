@@ -92,7 +92,7 @@ import type {
   TerminalSettings,
 } from './settings'
 import type { ThemeGithubSource, ThemeInstallResult, ThemeMarketplaceInstallResult } from './themes'
-import type { LiveQuickOptions } from './remote/push'
+import type { FollowStepState, LiveQuickOptions } from './remote/push'
 import type { AgentId, HarnessId } from './thread'
 import type { UpdateResumeSession } from './update-resume'
 
@@ -648,6 +648,74 @@ export interface HostActivityWaitingMeta {
   project?: string
 }
 
+/**
+ * Ownership and outcome metadata for one session or task entry in `HostActivitySnapshot`, kept
+ * under `HostActivitySnapshot.follow` so older consumers and existing snapshot shapes stay intact.
+ */
+export interface HostActivitySessionMeta {
+  /** Owning local Bot id (omitted for sessions whose Bot lives on another host). */
+  botId?: string
+  /** Owning local Bot display name when known. */
+  botName?: string
+  /** True for a Bot's main chat (`origin === 'bot_main'`), excluded from project coverage. */
+  botMain?: true
+  /** Primary project folder path (omitted for scratch sessions and Bot main chats). */
+  projectPath?: string
+  /** True for a scratch ("No project") session, excluded from project coverage. */
+  scratch?: true
+  /** Parent session id for subagents, used to include children under a followed session. */
+  parentId?: string
+  /** Owning workflow task id for task entries or local step sessions. */
+  taskId?: string
+  /** Ordered workflow step states for a workflow task entry. */
+  steps?: FollowStepState[]
+  /** Open pull request number when known. */
+  pullRequest?: number
+  /** Changed files count on the latest turn when known. */
+  files?: number
+  /** Latest turn summary or error line for a followed subject. */
+  lastLine?: string
+  /** True when the session's latest turn ended in failure (even if already read on desktop). */
+  failed?: true
+  /** Timestamp (ms) when the session's latest turn ended. */
+  endedAt?: number
+}
+
+/** Workflow task summary carried in `HostActivitySnapshot.follow.tasks`. */
+export interface HostActivityFollowTask {
+  title: string
+  projectPath?: string
+  status: 'running' | 'done'
+  /** True when the task awaits user review, decision, reply, circuit breaker, or blocked step. */
+  needsYou?: true
+  /** True when the task is stuck or merge-failed with no active parallel work. */
+  error?: true
+  steps?: FollowStepState[]
+  done?: number
+  total?: number
+  line?: string
+  since?: number
+  endedAt?: number
+  /** Local session ids (step sessions + task id) associated with this task. */
+  sessionIds?: string[]
+}
+
+/**
+ * Ownership metadata and entity existence catalog for followed Live Activities and v4 grouped
+ * `running` rows. Never forwarded verbatim to older phones.
+ */
+export interface HostActivityFollowData {
+  bySession: Record<string, HostActivitySessionMeta>
+  /** Unarchived, non-prepared public session ids currently on this host. */
+  sessions?: string[]
+  /** Local Bots currently on this host (excluding relocated Bots), keyed by `botId`. */
+  bots?: Record<string, { name: string; mainSessionId?: string | null; paused?: true }>
+  /** Unarchived projects currently registered on this host, keyed by primary `path`. */
+  projects?: Record<string, { name: string }>
+  /** Non-archived, non-cancelled, non-dropped workflow tasks on this host, keyed by `taskId`. */
+  tasks?: Record<string, HostActivityFollowTask>
+}
+
 export interface HostActivitySnapshot {
   running: HostActivityRunning[]
   error: HostActivityRecent[]
@@ -655,6 +723,8 @@ export interface HostActivitySnapshot {
   background?: HostActivityBackground[]
   limit: HostActivityLimit | null
   waitingMeta: Record<string, HostActivityWaitingMeta>
+  /** Ownership metadata and entity catalog for followed cards and v4 grouped `running` rows. */
+  follow?: HostActivityFollowData
 }
 
 /** Who had the session in front when it happened: any window or device, whether a local window, and which devices. */

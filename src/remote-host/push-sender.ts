@@ -7,21 +7,26 @@
 import {
   LIVE_ACTIVITY_V1,
   LIVE_ACTIVITY_V2,
+  MAX_FOLLOW_LINES,
   MAX_PUSH_BODY_TEXT,
   MAX_PUSH_TITLE,
+  MAX_RUNNING_ROWS,
   MAX_SEALED,
   MIN_ACTIVITY_STALE_S,
   PUSH_PATH,
   decodeActivityKey,
   encodeSealed,
+  followSubjectKey,
   pushRequestHeaders,
   pushTag,
   sealPush,
   supportsBackgroundActivity,
   supportsRichLiveActivity,
+  supportsRunningRowsActivity,
   type ApnsEnvironment,
-  type GatewayPush,
   type DevicePush,
+  type FollowPhase,
+  type GatewayPush,
   type LiveQuickOptions,
   type PushActions,
   type PushContent,
@@ -37,6 +42,7 @@ import type { LogFn } from '../agent-host/storage'
 import { publicKeyBytes } from './devices'
 import {
   ACTIVITY_SUBJECT,
+  followUpdateKey,
   isReminderSubject,
   type LiveActivityPayload,
   type PushJob,
@@ -118,8 +124,22 @@ export function activityStaleSeconds(
   }
 }
 
+/** Chooses the APNs `stale-date` offset for a followed card; absent for terminal/resting phases. */
+export function followStaleSeconds(phase: FollowPhase): number | undefined {
+  switch (phase) {
+    case 'working':
+    case 'needsYou':
+    case 'background':
+      return ACTIVE_ACTIVITY_STALE_S
+    case 'done':
+    case 'failed':
+    case 'resting':
+      return undefined
+  }
+}
+
 /** Which of a device's tokens a push went to, which Apple may say is gone. */
-export type PushTokenKind = 'device' | 'activity-start' | 'activity-update'
+export type PushTokenKind = 'device' | 'activity-start' | 'activity-update' | 'activity-follow'
 
 export interface PushSenderOptions {
   /** The gateway's origin. */
@@ -167,6 +187,7 @@ interface Entry {
 }
 
 const activityEndKey = (token: string): string => `activity-end:${token}`
+const followEndKey = (token: string): string => `follow-end:${token}`
 
 function isUnsupportedRichActivity(job: PushJob, push: DevicePush): boolean {
   if (job.type !== 'activity' || job.action === 'end' || !job.payload) return false
@@ -275,6 +296,16 @@ export class PushSender {
         key = ACTIVITY_SUBJECT
         this.cancel(job.deviceId, ACTIVITY_SUBJECT)
       }
+    } else if (job.type === 'follow') {
+      const updateKey = followUpdateKey(token.token)
+      if (job.action === 'end') {
+        this.cancel(job.deviceId, updateKey)
+        key = followEndKey(token.token)
+        if (this.hasPendingKey(job.deviceId, key)) return
+      } else {
+        key = updateKey
+        this.cancel(job.deviceId, updateKey)
+      }
     } else {
       key = `tag:${job.subject}`
       this.cancel(job.deviceId, key)
@@ -364,12 +395,13 @@ export class PushSender {
       for (let attempt = 1; ; attempt++) {
         if (entry.cancelled || this.stopped) return
         const ageMs = Math.max(0, this.now() - entry.queuedAt)
-        // 瞬时灵动岛推送（start/update）若在重试期已明显过时，直接放弃以免回弹旧卡片。
-        if (
-          entry.job.type === 'activity' &&
-          entry.job.action !== 'end' &&
-          ageMs > MAX_TRANSIENT_ACTIVITY_AGE_MS
-        ) {
+        // Drop stale transient progress updates so delayed retries never overwrite newer cards.
+        const isTransientActivity =
+          (entry.job.type === 'activity' && entry.job.action !== 'end') ||
+          (entry.job.type === 'follow' &&
+            entry.job.action === 'update' &&
+            entry.job.payload?.phase === 'working')
+        if (isTransientActivity && ageMs > MAX_TRANSIENT_ACTIVITY_AGE_MS) {
           return
         }
         if (this.options.shouldSend && !this.options.shouldSend(entry.job, ageMs)) return
@@ -471,7 +503,7 @@ export class PushSender {
       const acceptedAt = this.now()
       const timing = {
         device: deviceId,
-        kind: entry.job.type,
+        kind: entry.job.type === 'follow' ? ('activity' as const) : entry.job.type,
         ms: Math.max(0, Math.round(acceptedAt - entry.queuedAt)),
         gatewayMs: Math.max(0, Math.round(acceptedAt - sentAt)),
         attempts: attemptNumber,
@@ -510,10 +542,10 @@ export class PushSender {
   ): Promise<GatewayPush | null> {
     const { hostId, key } = this.options
     const details = push.choices.details
-    // Seal Live Activity envelopes to the device's dedicated Live Activity X25519 key when
-    // advertised, falling back to the primary device key for older iOS builds.
+    // Seal Live Activity envelopes (automatic and followed) to the device's dedicated Live
+    // Activity X25519 key when advertised, falling back to the primary device key for older builds.
     const recipientKey =
-      job.type === 'activity'
+      job.type === 'activity' || job.type === 'follow'
         ? (decodeActivityKey(push.target?.activity?.key) ?? devicePublicKey)
         : devicePublicKey
     const tag = await pushTag(recipientKey, hostId, job.subject)
@@ -566,7 +598,11 @@ export class PushSender {
         // secondary metadata, 3 = drop body while preserving a question's options, 4 = drop quick
         // options while keeping requestId, 5 = minimal fallback). The answers that allow a request
         // go only with its whole body, which says what they allow.
-        const buildState = (tier: 0 | 1 | 2 | 3 | 4 | 5, parts = false): PushContent => {
+        const buildState = (
+          tier: 0 | 1 | 2 | 3 | 4 | 5,
+          parts = false,
+          includeRows = false,
+        ): PushContent => {
           const p = job.payload
           if (!p) {
             return {
@@ -620,6 +656,12 @@ export class PushSender {
             }
             case 'running': {
               const planTextLimit = tier === 0 ? 120 : 64
+              const canSendRows =
+                details &&
+                includeRows &&
+                tier === 0 &&
+                supportsRunningRowsActivity(push) &&
+                Boolean(p.rows?.length)
               return {
                 ...base,
                 kind: 'running',
@@ -649,6 +691,18 @@ export class PushSender {
                     }
                   : {}),
                 ...(details && tier <= 1 && p.project ? { project: clip(p.project, 80) } : {}),
+                ...(canSendRows && p.rows
+                  ? {
+                      rows: p.rows.slice(0, MAX_RUNNING_ROWS).map((row) => ({
+                        kind: row.kind,
+                        id: row.id,
+                        name: clip(row.name, 60),
+                        count: row.count,
+                        ...(row.agentId ? { agentId: row.agentId } : {}),
+                      })),
+                      ...(p.rowCount !== undefined ? { rowCount: p.rowCount } : {}),
+                    }
+                  : {}),
               }
             }
             case 'error':
@@ -691,11 +745,11 @@ export class PushSender {
               }
           }
         }
-        // What the text is made of repeats it, so it goes before any of the text does.
-        let sealed = await seal(buildState(0, true))
+        // Drop parts and v4 grouped rows first before trimming text.
+        let sealed = await seal(buildState(0, true, true))
         for (const tier of [0, 1, 2, 3, 4, 5] as const) {
           if (sealed) break
-          sealed = await seal(buildState(tier))
+          sealed = await seal(buildState(tier, false, false))
         }
         if (!sealed) return null
         const staleAfter = activityStaleSeconds(job.payload, at, job.action)
@@ -706,6 +760,90 @@ export class PushSender {
         return attributes
           ? { type: 'liveactivity', event: 'start', sealed, attributes, staleAfter }
           : null
+      }
+      case 'follow': {
+        if (job.action === 'end') {
+          const sealed = await seal({
+            ...base,
+            kind: 'follow',
+            phase: job.endPhase ?? 'resting',
+            count: 0,
+          })
+          return sealed ? { type: 'liveactivity', event: 'end', sealed } : null
+        }
+        const p = job.payload
+        if (!p) return null
+        const staleAfter = followStaleSeconds(p.phase)
+        if (!details) {
+          // Privacy mode: emit only phase and count (never titles, lines, project names, or Bot names).
+          const sealed = await seal({
+            ...base,
+            kind: 'follow',
+            phase: p.phase,
+            count: p.count,
+            redacted: true,
+          })
+          if (!sealed) return null
+          return staleAfter === undefined
+            ? { type: 'liveactivity', event: 'update', sealed }
+            : { type: 'liveactivity', event: 'update', sealed, staleAfter }
+        }
+        // Graduated compression tiers:
+        // 0: full payload including up to 3 lines
+        // 1: drop lines first, keep full summary line and metadata
+        // 2: shorten line text (80) and drop secondary fields
+        // 3: shorten line text (40)
+        // 4: minimal fallback keeping phase and count
+        const buildFollowState = (tier: 0 | 1 | 2 | 3 | 4): PushContent => {
+          const lineLimit = tier <= 1 ? 160 : tier === 2 ? 80 : 40
+          const includeLines = tier === 0 && Boolean(p.lines?.length)
+          const includeLine = tier <= 3 && Boolean(p.line)
+          const includeSecondary = tier <= 1
+          const includeProgress = tier <= 3
+          return {
+            ...base,
+            kind: 'follow',
+            phase: p.phase,
+            count: p.count,
+            ...(includeLine && p.line ? { line: clip(p.line, lineLimit) } : {}),
+            ...(tier <= 3 && p.since !== undefined ? { since: p.since } : {}),
+            ...(includeLines && p.lines
+              ? {
+                  lines: p.lines.slice(0, MAX_FOLLOW_LINES).map((row) => ({
+                    id: row.id,
+                    title: clip(row.title, 80),
+                    ...(row.detail ? { detail: clip(row.detail, 60) } : {}),
+                    ...(row.agentId ? { agentId: row.agentId } : {}),
+                    ...(row.botId ? { botId: row.botId } : {}),
+                    ...(row.steps?.length ? { steps: row.steps } : {}),
+                    ...(row.done !== undefined && row.total !== undefined
+                      ? { done: row.done, total: row.total }
+                      : {}),
+                    ...(row.waits !== undefined ? { waits: row.waits } : {}),
+                  })),
+                }
+              : {}),
+            ...(includeProgress && p.done !== undefined && p.total !== undefined
+              ? { done: p.done, total: p.total }
+              : {}),
+            ...(includeSecondary && p.steps?.length ? { steps: p.steps } : {}),
+            ...(tier <= 2 && p.files !== undefined && p.files > 0 ? { files: p.files } : {}),
+            ...(includeSecondary && p.added !== undefined ? { added: p.added } : {}),
+            ...(includeSecondary && p.removed !== undefined ? { removed: p.removed } : {}),
+            ...(includeSecondary && p.pullRequest !== undefined
+              ? { pullRequest: p.pullRequest }
+              : {}),
+          }
+        }
+        let sealed: string | null = null
+        for (const tier of [0, 1, 2, 3, 4] as const) {
+          sealed = await seal(buildFollowState(tier))
+          if (sealed) break
+        }
+        if (!sealed) return null
+        return staleAfter === undefined
+          ? { type: 'liveactivity', event: 'update', sealed }
+          : { type: 'liveactivity', event: 'update', sealed, staleAfter }
       }
     }
   }
@@ -765,6 +903,14 @@ function tokenOf(push: DevicePush, job: PushJob): Entry['token'] | null {
   const target = push.target
   if (!target) return null
   const { environment } = target.apns
+  if (job.type === 'follow') {
+    const key = followSubjectKey(job.follow)
+    const matched = target.activity?.follows?.find(
+      (item) => item.token === job.token && followSubjectKey(item.subject) === key,
+    )
+    if (!matched) return null
+    return { kind: 'activity-follow', token: matched.token, environment }
+  }
   if (job.type !== 'activity') return { kind: 'device', token: target.apns.token, environment }
   const token = job.action === 'start' ? target.activity?.start : target.activity?.update
   if (!token) return null

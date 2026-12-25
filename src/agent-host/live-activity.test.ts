@@ -1279,3 +1279,101 @@ describe('buildHostActivitySnapshot 工作流实时活动聚合', () => {
     expect(parseHostActivity(snap)).toEqual(snap)
   })
 })
+
+describe('buildHostActivitySnapshot follow metadata and entity catalog (#9844)', () => {
+  it('captures local Bot, project, parent, task, and liveness metadata while excluding scratch and bot_main from projectPath', () => {
+    const localBotMain = makeSession({
+      id: 'bot-main-1',
+      origin: 'bot_main',
+      projectPath: '/work/kettu',
+      status: 'running',
+      turnStartedAt: BASE_NOW - 5_000,
+      bot: { botId: 'bot-dev', role: 'main', homeHostId: null, botName: 'Dev' },
+    })
+    const localBotWork = makeSession({
+      id: 'bot-work-1',
+      origin: 'bot_work',
+      projectPath: '/work/kettu',
+      status: 'running',
+      turnStartedAt: BASE_NOW - 4_000,
+      bot: { botId: 'bot-dev', role: 'work', homeHostId: null, botName: 'Dev' },
+    })
+    const remoteBotWork = makeSession({
+      id: 'remote-bot-work-1',
+      origin: 'bot_work',
+      projectPath: '/work/kettu',
+      status: 'running',
+      turnStartedAt: BASE_NOW - 3_000,
+      bot: { botId: 'bot-dev', role: 'work', homeHostId: 'other-host', botName: 'Dev' },
+    })
+    const scratchSession = makeSession({
+      id: 'scratch-1',
+      projectPath: '/tmp/scratch-1',
+      scratch: true,
+      status: 'running',
+      turnStartedAt: BASE_NOW - 2_000,
+    })
+    const subagent = makeSession({
+      id: 'sub-1',
+      origin: 'subagent',
+      parentId: 'parent-1',
+      projectPath: '/work/kettu',
+      status: 'running',
+      turnStartedAt: BASE_NOW - 1_000,
+    })
+    const snap = buildHostActivitySnapshot({
+      now: BASE_NOW,
+      sessions: [localBotMain, localBotWork, remoteBotWork, scratchSession, subagent],
+      tasks: [makeTask({ projectPath: '/work/kettu' })],
+      bots: [{ id: 'bot-dev', name: 'Dev', mainSessionId: 'bot-main-1', paused: false }],
+      projects: [{ path: '/work/kettu', name: 'Kettu' }],
+      activeSessionIds: [
+        'bot-main-1',
+        'bot-work-1',
+        'remote-bot-work-1',
+        'scratch-1',
+        'sub-1',
+        'idle-old',
+      ],
+      activeTaskIds: ['t-111111111111', 't-older-done'],
+    })
+
+    expect(snap.follow?.bySession['bot-main-1']).toMatchObject({
+      botId: 'bot-dev',
+      botName: 'Dev',
+      botMain: true,
+    })
+    expect(snap.follow?.bySession['bot-main-1']?.projectPath).toBeUndefined()
+
+    expect(snap.follow?.bySession['bot-work-1']).toMatchObject({
+      botId: 'bot-dev',
+      botName: 'Dev',
+      projectPath: '/work/kettu',
+    })
+    // A remote Bot's work on this host does not claim local Bot ownership.
+    expect(snap.follow?.bySession['remote-bot-work-1']?.botId).toBeUndefined()
+    expect(snap.follow?.bySession['remote-bot-work-1']?.projectPath).toBe('/work/kettu')
+
+    expect(snap.follow?.bySession['scratch-1']).toMatchObject({ scratch: true })
+    expect(snap.follow?.bySession['scratch-1']?.projectPath).toBeUndefined()
+
+    expect(snap.follow?.bySession['sub-1']).toMatchObject({
+      parentId: 'parent-1',
+      projectPath: '/work/kettu',
+    })
+    expect(snap.follow?.tasks?.['t-111111111111']).toMatchObject({
+      status: 'running',
+      projectPath: '/work/kettu',
+      steps: ['running', 'not_reached', 'not_reached'],
+      done: 0,
+      total: 3,
+    })
+    expect(snap.follow?.tasks?.['t-older-done']).toEqual({ title: '', status: 'done' })
+    expect(snap.follow?.sessions).toContain('idle-old')
+    expect(snap.follow?.bots).toEqual({
+      'bot-dev': { name: 'Dev', mainSessionId: 'bot-main-1' },
+    })
+    expect(snap.follow?.projects).toEqual({ '/work/kettu': { name: 'Kettu' } })
+    expect(parseHostActivity(snap)).toEqual(snap)
+  })
+})

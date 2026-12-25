@@ -4,6 +4,8 @@ import {
   DEFAULT_CHOICES,
   LIVE_ACTIVITY_V1,
   LIVE_ACTIVITY_V2,
+  LIVE_ACTIVITY_V3,
+  LIVE_ACTIVITY_V4,
   encodeSealed,
   openPush,
   parseChoices,
@@ -17,6 +19,7 @@ import {
   pushUrlFrom,
   sealPush,
   supportsRichLiveActivity,
+  supportsRunningRowsActivity,
   type PushContent,
 } from './push'
 import vectors from './push-vectors.json'
@@ -305,5 +308,134 @@ describe("a device's notifications", () => {
     for (const bad of ['', 'not-32-bytes', `${key}=`, 123, null]) {
       expect(parsePushTarget({ apns, activity: { key: bad } })).toBeNull()
     }
+  })
+
+  it('leniently parses activity.follows with cap, deduplication, and length bounds without rejecting target', () => {
+    const apns = { token: 'a1'.repeat(32), environment: 'production' as const }
+    const t1 = '11'.repeat(32)
+    const t2 = '22'.repeat(32)
+    const t3 = '33'.repeat(32)
+    const t4 = '44'.repeat(32)
+    const parsed = parsePushTarget({
+      apns,
+      activity: {
+        version: 4,
+        follows: [
+          { token: 'not-hex', subject: { kind: 'session', sessionId: 's-bad' } },
+          { token: t1, subject: { kind: 'bot', botId: 'bot-1' } },
+          // Duplicate token is dropped.
+          { token: t1, subject: { kind: 'session', sessionId: 's-dup-token' } },
+          // Duplicate subject is dropped.
+          { token: t2, subject: { kind: 'bot', botId: 'bot-1' } },
+          // Over-length path is dropped without rejecting the whole target.
+          { token: t2, subject: { kind: 'project', path: `/${'a'.repeat(1025)}` } },
+          // Over-length id is dropped.
+          { token: t2, subject: { kind: 'task', taskId: 't'.repeat(201) } },
+          // Unknown subject kind is dropped.
+          { token: t2, subject: { kind: 'future', id: 'x' } },
+          { token: t2, subject: { kind: 'project', path: '/Users/dev/kettu' } },
+          { token: t3, subject: { kind: 'session', sessionId: 's-1' } },
+          // Fourth valid entry exceeds MAX_FOLLOWS (3) and is dropped.
+          { token: t4, subject: { kind: 'task', taskId: 'task-1' } },
+        ],
+      },
+    })
+    expect(parsed).toEqual({
+      apns,
+      activity: {
+        version: 4,
+        follows: [
+          { token: t1, subject: { kind: 'bot', botId: 'bot-1' } },
+          { token: t2, subject: { kind: 'project', path: '/Users/dev/kettu' } },
+          { token: t3, subject: { kind: 'session', sessionId: 's-1' } },
+        ],
+      },
+    })
+    // Non-array or all-invalid follows never rejects an otherwise valid target.
+    expect(parsePushTarget({ apns, activity: { version: 4, follows: 'bad' } })).toEqual({
+      apns,
+      activity: { version: 4 },
+    })
+    expect(parsePushTarget({ apns, activity: { follows: [{ bad: true }] } })).toEqual({ apns })
+  })
+
+  it('keeps old/new phone and host compatibility in both directions for v4 and follows', () => {
+    const apns = { token: 'a1'.repeat(32), environment: 'production' as const }
+    const start = 'b2'.repeat(32)
+    const update = 'c3'.repeat(32)
+    const followToken = '11'.repeat(32)
+
+    // Old phone (v1/v2/v3, no follows) -> new host: target valid, running rows disabled.
+    for (const version of [undefined, LIVE_ACTIVITY_V1, LIVE_ACTIVITY_V2, LIVE_ACTIVITY_V3]) {
+      const target = parsePushTarget({
+        apns,
+        activity: { start, update, ...(version === undefined ? {} : { version }) },
+      })
+      expect(target).toEqual({
+        apns,
+        activity: { start, update, ...(version === undefined ? {} : { version }) },
+      })
+      expect(supportsRunningRowsActivity({ target, choices: DEFAULT_CHOICES })).toBe(false)
+    }
+
+    // New phone (v4 + follows) -> new host: running rows enabled (unless opted out).
+    const v4Wire = {
+      apns,
+      activity: {
+        start,
+        update,
+        version: LIVE_ACTIVITY_V4,
+        follows: [{ token: followToken, subject: { kind: 'session' as const, sessionId: 's-1' } }],
+      },
+    }
+    const parsedV4 = parsePushTarget(v4Wire)!
+    expect(parsedV4.activity?.follows).toHaveLength(1)
+    expect(supportsRunningRowsActivity({ target: parsedV4, choices: DEFAULT_CHOICES })).toBe(true)
+    expect(
+      supportsRunningRowsActivity({
+        target: parsedV4,
+        choices: { ...DEFAULT_CHOICES, liveActivityProgress: false },
+      }),
+    ).toBe(false)
+
+    // New phone -> old host (simulated v3 parser ignoring unknown `follows` field):
+    // target remains valid with `apns`, `start`, `update`, and `version: 4` (<= MAX_ACTIVITY_VERSION).
+    const oldHostView = {
+      apns: v4Wire.apns,
+      activity: {
+        start: v4Wire.activity.start,
+        update: v4Wire.activity.update,
+        version: v4Wire.activity.version,
+      },
+    }
+    expect(parsePushTarget(oldHostView)).toEqual(oldHostView)
+
+    // Persisted followEnds only keep entries matching current follows, and drop bad entries leniently.
+    const stored = parseDevicePush({
+      target: parsedV4,
+      choices: {},
+      followEnds: [
+        {
+          token: followToken,
+          subject: { kind: 'session', sessionId: 's-1' },
+          endAt: 123456,
+          phase: 'done',
+        },
+        {
+          token: '99'.repeat(32),
+          subject: { kind: 'session', sessionId: 'orphan' },
+          endAt: 123456,
+        },
+        { token: followToken, subject: { kind: 'session', sessionId: 's-1' }, endAt: -1 },
+      ],
+    })
+    expect(stored?.followEnds).toEqual([
+      {
+        token: followToken,
+        subject: { kind: 'session', sessionId: 's-1' },
+        endAt: 123456,
+        phase: 'done',
+      },
+    ])
   })
 })

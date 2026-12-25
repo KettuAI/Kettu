@@ -7,6 +7,7 @@ import type { HostActivitySnapshot } from '@shared/host-control'
 import { currentPrimitives } from '@shared/remote/primitives'
 import {
   LIVE_ACTIVITY_V2,
+  LIVE_ACTIVITY_V4,
   decodeSealed,
   openPush,
   parsePushRequest,
@@ -15,6 +16,7 @@ import {
 import { importRelayKey, newRelaySeed, relayHostId } from '@shared/remote/relay'
 import { DeviceStore } from './devices'
 import { DeviceNotifications } from './notifications'
+import { FOLLOW_DONE_END_MS } from './notifier'
 
 const APNS_TOKEN = 'a1'.repeat(32)
 const START_TOKEN = 'b2'.repeat(32)
@@ -292,5 +294,363 @@ describe('DeviceNotifications Live Activity compatibility and lifecycle races', 
       version: LIVE_ACTIVITY_V2,
     })
     env.notifications.stop()
+  })
+
+  it('reports activityFollows count, replaces follows wholesale, and drops only an unregistered follow token', async () => {
+    const follow1 = '11'.repeat(32)
+    const follow2 = '22'.repeat(32)
+    const seen: { token: string; event: string; content: PushContent }[] = []
+    let env: Awaited<ReturnType<typeof setup>> | null = null
+    env = await setup(async (_input, init) => {
+      const { parsed, content } = await decodeActivity(init!.body as string, env!.deviceKey)
+      const event = parsed.push.type === 'liveactivity' ? parsed.push.event : parsed.push.type
+      seen.push({ token: parsed.token, event, content })
+      if (parsed.token === follow1) {
+        return Response.json({ error: 'unregistered' }, { status: 410 })
+      }
+      return Response.json({ ok: true }, { status: 200 })
+    })
+
+    const s1 = await env.notifications.update(env.paired.id, {
+      target: {
+        apns: { token: APNS_TOKEN, environment: 'production' },
+        activity: {
+          start: START_TOKEN,
+          update: OLD_UPDATE_TOKEN,
+          version: LIVE_ACTIVITY_V4,
+          follows: [
+            { token: follow1, subject: { kind: 'session', sessionId: 's-1' } },
+            { token: follow2, subject: { kind: 'session', sessionId: 's-2' } },
+          ],
+        },
+      },
+      choices: { onlyAway: false },
+    })
+    expect(s1).toMatchObject({ target: { activityFollows: 2 } })
+
+    env.notifications.setActivity({
+      ...EMPTY_ACTIVITY,
+      running: [
+        {
+          sessionId: 's-1',
+          agentId: 'claude-code',
+          title: 'One',
+          turnStartedAt: Date.now(),
+          parentId: null,
+        },
+        {
+          sessionId: 's-2',
+          agentId: 'codex',
+          title: 'Two',
+          turnStartedAt: Date.now(),
+          parentId: null,
+        },
+      ],
+      follow: { bySession: {}, sessions: ['s-1', 's-2'] },
+    })
+    await expect.poll(() => seen.some((entry) => entry.token === follow2)).toBe(true)
+    await expect
+      .poll(() => env!.devices.push(env!.paired.id)?.target?.activity?.follows?.length)
+      .toBe(1)
+
+    // 410 on follow1 dropped ONLY follow1; apns, start, update, and follow2 remain untouched.
+    expect(env.devices.push(env.paired.id)?.target).toEqual({
+      apns: { token: APNS_TOKEN, environment: 'production' },
+      activity: {
+        start: START_TOKEN,
+        update: OLD_UPDATE_TOKEN,
+        version: LIVE_ACTIVITY_V4,
+        follows: [{ token: follow2, subject: { kind: 'session', sessionId: 's-2' } }],
+      },
+    })
+    expect(env.notifications.state(env.paired.id).target.activityFollows).toBe(1)
+
+    // Sending a target without `follows` replaces the list with empty (0 follows).
+    const cleared = await env.notifications.update(env.paired.id, {
+      target: {
+        apns: { token: APNS_TOKEN, environment: 'production' },
+        activity: { start: START_TOKEN, update: OLD_UPDATE_TOKEN, version: LIVE_ACTIVITY_V4 },
+      },
+    })
+    expect(cleared).toMatchObject({ target: { activityFollows: 0 } })
+    env.notifications.stop()
+  })
+
+  it('persists follow post-completion end deadlines across host/daemon restart and still sends end', async () => {
+    const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'kettu-notif-restart-'))
+    dirs.push(dir)
+    const hostKey = await importRelayKey(await newRelaySeed())
+    const hostId = await relayHostId(hostKey.publicKey)
+    const deviceKey = await currentPrimitives().generateKeyPair(false)
+    const storeKey = crypto.randomBytes(32)
+    const followToken = '55'.repeat(32)
+
+    let currentNow = 1_762_560_000_000
+    const delivered: { token: string; event: string; content: PushContent }[] = []
+    const fetchImpl: typeof fetch = async (_input, init) => {
+      const { parsed, content } = await decodeActivity(init!.body as string, deviceKey)
+      const event = parsed.push.type === 'liveactivity' ? parsed.push.event : parsed.push.type
+      delivered.push({ token: parsed.token, event, content })
+      return Response.json({ ok: true }, { status: 200 })
+    }
+
+    // Instance 1: device follows s-restart, session works, then finishes (`done`).
+    const devices1 = await DeviceStore.load(
+      dir,
+      () => {},
+      () => currentNow,
+    )
+    const paired = (await devices1.add({
+      publicKey: Buffer.from(deviceKey.publicKey).toString('base64'),
+      name: 'iPhone',
+      kind: 'ios',
+      platform: 'ios',
+      model: 'iPhone 17 Pro',
+    }))!
+    const notifications1 = new DeviceNotifications({
+      devices: devices1,
+      key: hostKey,
+      hostId,
+      url: 'https://push.example.test',
+      hostName: () => 'Studio',
+      token: () => 'access-token',
+      showing: () => false,
+      foreground: () => false,
+      tell: () => {},
+      storeKey,
+      log: () => {},
+      fetch: fetchImpl,
+      now: () => currentNow,
+      mergeMs: 5,
+      retry: { firstMs: 5, maxMs: 10, attempts: 2 },
+    })
+
+    await notifications1.update(paired.id, {
+      target: {
+        apns: { token: APNS_TOKEN, environment: 'production' },
+        activity: {
+          version: LIVE_ACTIVITY_V4,
+          follows: [{ token: followToken, subject: { kind: 'session', sessionId: 's-restart' } }],
+        },
+      },
+      choices: { onlyAway: false },
+    })
+
+    notifications1.setActivity({
+      ...EMPTY_ACTIVITY,
+      running: [
+        {
+          sessionId: 's-restart',
+          agentId: 'claude-code',
+          title: 'Migrate',
+          turnStartedAt: currentNow,
+          parentId: null,
+        },
+      ],
+      follow: { bySession: {}, sessions: ['s-restart'] },
+    })
+    await expect.poll(() => delivered.length).toBe(1)
+    expect(delivered[0]).toMatchObject({
+      token: followToken,
+      event: 'update',
+      content: { kind: 'follow', phase: 'working', count: 1 },
+    })
+
+    // Session completes -> host sends `done` and persists `followEnds` to devices.json.
+    currentNow += 30_000
+    notifications1.setActivity({
+      ...EMPTY_ACTIVITY,
+      ended: [
+        {
+          sessionId: 's-restart',
+          agentId: 'claude-code',
+          title: 'Migrate',
+          body: 'Complete',
+          endedAt: currentNow,
+        },
+      ],
+      follow: { bySession: {}, sessions: ['s-restart'] },
+    })
+    await expect.poll(() => delivered.length).toBe(2)
+    expect(delivered[1]).toMatchObject({
+      token: followToken,
+      event: 'update',
+      content: { kind: 'follow', phase: 'done', count: 0, line: 'Complete' },
+    })
+    await devices1.flush()
+    expect(devices1.push(paired.id)?.followEnds).toHaveLength(1)
+
+    // Simulate host/daemon restart after the 10-minute grace window has elapsed!
+    notifications1.stop()
+    currentNow += FOLLOW_DONE_END_MS + 1_000
+
+    const devices2 = await DeviceStore.load(
+      dir,
+      () => {},
+      () => currentNow,
+    )
+    expect(devices2.push(paired.id)?.followEnds).toHaveLength(1)
+    const notifications2 = new DeviceNotifications({
+      devices: devices2,
+      key: hostKey,
+      hostId,
+      url: 'https://push.example.test',
+      hostName: () => 'Studio',
+      token: () => 'access-token',
+      showing: () => false,
+      foreground: () => false,
+      tell: () => {},
+      storeKey,
+      log: () => {},
+      fetch: fetchImpl,
+      now: () => currentNow,
+      mergeMs: 5,
+      retry: { firstMs: 5, maxMs: 10, attempts: 2 },
+    })
+
+    // Even with no new snapshot arriving, Instance 2 fires APNs `end` and cleans up storage.
+    await expect.poll(() => delivered.length).toBe(3)
+    expect(delivered[2]).toMatchObject({
+      token: followToken,
+      event: 'end',
+      content: { kind: 'follow', phase: 'done', count: 0 },
+    })
+    await expect.poll(() => devices2.push(paired.id)?.target?.activity?.follows ?? []).toEqual([])
+    expect(devices2.push(paired.id)?.followEnds).toBeUndefined()
+    notifications2.stop()
+  })
+
+  it('cancels a persisted post-completion end if work resumes after host restart before the 10-minute window expires', async () => {
+    const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'kettu-notif-resume-'))
+    dirs.push(dir)
+    const hostKey = await importRelayKey(await newRelaySeed())
+    const hostId = await relayHostId(hostKey.publicKey)
+    const deviceKey = await currentPrimitives().generateKeyPair(false)
+    const storeKey = crypto.randomBytes(32)
+    const followToken = '66'.repeat(32)
+
+    let currentNow = 1_762_560_000_000
+    const delivered: { token: string; event: string; content: PushContent }[] = []
+    const fetchImpl: typeof fetch = async (_input, init) => {
+      const { parsed, content } = await decodeActivity(init!.body as string, deviceKey)
+      const event = parsed.push.type === 'liveactivity' ? parsed.push.event : parsed.push.type
+      delivered.push({ token: parsed.token, event, content })
+      return Response.json({ ok: true }, { status: 200 })
+    }
+
+    const devices1 = await DeviceStore.load(
+      dir,
+      () => {},
+      () => currentNow,
+    )
+    const paired = (await devices1.add({
+      publicKey: Buffer.from(deviceKey.publicKey).toString('base64'),
+      name: 'iPhone',
+      kind: 'ios',
+      platform: 'ios',
+      model: 'iPhone 17 Pro',
+    }))!
+    const notifications1 = new DeviceNotifications({
+      devices: devices1,
+      key: hostKey,
+      hostId,
+      url: 'https://push.example.test',
+      hostName: () => 'Studio',
+      token: () => 'access-token',
+      showing: () => false,
+      foreground: () => false,
+      tell: () => {},
+      storeKey,
+      log: () => {},
+      fetch: fetchImpl,
+      now: () => currentNow,
+      mergeMs: 5,
+      retry: { firstMs: 5, maxMs: 10, attempts: 2 },
+    })
+
+    await notifications1.update(paired.id, {
+      target: {
+        apns: { token: APNS_TOKEN, environment: 'production' },
+        activity: {
+          version: LIVE_ACTIVITY_V4,
+          follows: [{ token: followToken, subject: { kind: 'session', sessionId: 's-resume' } }],
+        },
+      },
+      choices: { onlyAway: false },
+    })
+
+    notifications1.setActivity({
+      ...EMPTY_ACTIVITY,
+      running: [
+        {
+          sessionId: 's-resume',
+          agentId: 'claude-code',
+          title: 'Job',
+          turnStartedAt: currentNow,
+          parentId: null,
+        },
+      ],
+      follow: { bySession: {}, sessions: ['s-resume'] },
+    })
+    await expect.poll(() => delivered.length).toBe(1)
+
+    currentNow += 10_000
+    notifications1.setActivity({
+      ...EMPTY_ACTIVITY,
+      follow: { bySession: {}, sessions: ['s-resume'] },
+    })
+    await expect.poll(() => delivered.length).toBe(2)
+    expect(delivered[1]?.content).toMatchObject({ kind: 'follow', phase: 'done' })
+    await devices1.flush()
+    notifications1.stop()
+
+    // Restart 4 minutes later (still inside the 10-minute grace window) and resume work.
+    currentNow += 4 * 60_000
+    const devices2 = await DeviceStore.load(
+      dir,
+      () => {},
+      () => currentNow,
+    )
+    expect(devices2.push(paired.id)?.followEnds).toHaveLength(1)
+    const notifications2 = new DeviceNotifications({
+      devices: devices2,
+      key: hostKey,
+      hostId,
+      url: 'https://push.example.test',
+      hostName: () => 'Studio',
+      token: () => 'access-token',
+      showing: () => false,
+      foreground: () => false,
+      tell: () => {},
+      storeKey,
+      log: () => {},
+      fetch: fetchImpl,
+      now: () => currentNow,
+      mergeMs: 5,
+      retry: { firstMs: 5, maxMs: 10, attempts: 2 },
+    })
+    notifications2.setActivity({
+      ...EMPTY_ACTIVITY,
+      running: [
+        {
+          sessionId: 's-resume',
+          agentId: 'claude-code',
+          title: 'Job',
+          turnStartedAt: currentNow,
+          body: 'Resumed',
+          parentId: null,
+        },
+      ],
+      follow: { bySession: {}, sessions: ['s-resume'] },
+    })
+    await expect.poll(() => delivered.length).toBe(3)
+    expect(delivered[2]).toMatchObject({
+      token: followToken,
+      event: 'update',
+      content: { kind: 'follow', phase: 'working', count: 1, line: 'Resumed' },
+    })
+    await expect.poll(() => devices2.push(paired.id)?.followEnds).toBeUndefined()
+    expect(devices2.push(paired.id)?.target?.activity?.follows).toHaveLength(1)
+    notifications2.stop()
   })
 })
