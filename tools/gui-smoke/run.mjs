@@ -25,7 +25,7 @@ import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { parseArgs } from 'node:util'
 import { chromium } from 'playwright-core'
-import { checkBeat } from './beat.mjs'
+import { checkBeat, checkRest } from './beat.mjs'
 import { checkTitleBars } from './title-bar.mjs'
 
 const { values } = parseArgs({
@@ -184,6 +184,7 @@ try {
   await walkComposerMenus()
   await walkSettings()
   await step('frames of a running session', () => checkBeat(browser, page, join(root, 'project')))
+  await step('frames of a Bot at rest', () => checkRest(browser, page))
   await walkTitleBars()
 } catch (error) {
   steps.push({ name: 'walk', ok: false, error: describe(error), ms: 0 })
