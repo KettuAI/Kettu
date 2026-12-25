@@ -283,6 +283,50 @@ describe('ClaudeConnection 单会话服务商隔离（不变量 #1 / #4）', () 
       'CLAUDE_CODE_AUTO_COMPACT_WINDOW' in
         ((fromUserExplicit.flagSettings?.env as Record<string, unknown>) ?? {}),
     ).toBe(false)
+
+    // 4) When providerLaunch itself sets CLAUDE_CODE_AUTO_COMPACT_WINDOW (e.g. claude-* < 1M),
+    // clearing a foreign gateway must not wipe out the provider's cap.
+    const cappedDir = await makeTempDir('kettu-claude-compact-cap-')
+    const cappedEntry = path.join(cappedDir, 'sdk.mjs')
+    await writeFile(path.join(cappedDir, 'package.json'), JSON.stringify({ version: '0.3.314' }))
+    const cappedClaudeDir = path.join(cappedDir, '.claude')
+    await mkdir(cappedClaudeDir, { recursive: true })
+    const cappedSdk = new FakeClaudeSdk()
+    cappedSdk.settings = {
+      env: {
+        ANTHROPIC_BASE_URL: 'http://127.0.0.1:3425',
+        CLAUDE_CODE_AUTO_COMPACT_WINDOW: '128000',
+      },
+    }
+    const cappedConnection = claudeSdkDriver(async () => cappedSdk).connect({
+      def: CLAUDE_CODE,
+      hooks: { traffic: () => {}, account: () => {}, ignored: () => {}, log: () => {} },
+      spec: {
+        command: cappedEntry,
+        args: [],
+        env: { CLAUDE_CODE_EXECUTABLE: '/opt/claude/bin/claude' },
+        shell: false,
+        display: { command: cappedEntry, args: [], env: {} },
+      },
+      env: { PATH: '/usr/bin', HOME: cappedDir, CLAUDE_CONFIG_DIR: cappedClaudeDir },
+      claudeSettingsDir: path.join(cappedDir, 'claude-settings'),
+      spawn: () => new FakeChild() as never,
+    })
+    await cappedConnection.initialize('1.0.0')
+    const cappedEnv = {
+      ...providerEnv,
+      ANTHROPIC_MODEL: 'claude-opus-4-8',
+      CLAUDE_CODE_MAX_CONTEXT_TOKENS: '200000',
+      CLAUDE_CODE_AUTO_COMPACT_WINDOW: '200000',
+    }
+    await cappedConnection.newSession(cappedDir, {
+      providerLaunch: { env: cappedEnv, claudeFlagEnv: cappedEnv },
+    })
+    expect(cappedSdk.queries[0].options.env?.CLAUDE_CODE_AUTO_COMPACT_WINDOW).toBe('200000')
+    expect(
+      (cappedSdk.queries[0].flagSettings?.env as Record<string, unknown>)
+        ?.CLAUDE_CODE_AUTO_COMPACT_WINDOW,
+    ).toBe('200000')
   })
 })
 

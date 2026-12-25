@@ -380,6 +380,73 @@ describe('静态模型服务商 adapters（直连、本机反代、终端直写�
     ).toEqual({})
   })
 
+  it('caps recognized claude-* and [1m] models below 1M via CLAUDE_CODE_AUTO_COMPACT_WINDOW in both session launch and terminal config (#11240)', async () => {
+    const cases: Array<{
+      model: string
+      contextWindow: number
+      expectedCompact: string | undefined
+    }> = [
+      { model: 'claude-opus-4-8', contextWindow: 200_000, expectedCompact: '200000' },
+      { model: 'anthropic/claude-opus-4-8', contextWindow: 200_000, expectedCompact: '200000' },
+      { model: 'claude-opus-4-8', contextWindow: 1_000_000, expectedCompact: undefined },
+      { model: 'deepseek-chat', contextWindow: 128_000, expectedCompact: undefined },
+      { model: 'x[1m]', contextWindow: 400_000, expectedCompact: '400000' },
+      // Below Claude Code's 100K minimum: clamped to 100000 to avoid warning while still capping.
+      { model: 'claude-opus-4-8', contextWindow: 64_000, expectedCompact: '100000' },
+    ]
+
+    for (const { model, contextWindow: cap, expectedCompact } of cases) {
+      const provider = makeProvider({
+        models: [{ id: model, contextWindow: cap, price: null, enabled: true, source: 'custom' }],
+      })
+      const binding = { providerId: provider.id, mainModel: model, contextWindow: cap }
+
+      const spec = buildSessionProviderLaunch({
+        harnessId: 'claude-code',
+        provider,
+        binding,
+        protocol: 'anthropic',
+        model,
+        baseUrl: 'https://api.example.com/anthropic',
+        apiKey: 'sk-test-token',
+      })
+      expect(spec.claudeFlagEnv?.CLAUDE_CODE_MAX_CONTEXT_TOKENS).toBe(String(cap))
+      if (expectedCompact === undefined) {
+        expect('CLAUDE_CODE_AUTO_COMPACT_WINDOW' in (spec.claudeFlagEnv ?? {})).toBe(false)
+        expect('CLAUDE_CODE_AUTO_COMPACT_WINDOW' in spec.env).toBe(false)
+      } else {
+        expect(spec.claudeFlagEnv?.CLAUDE_CODE_AUTO_COMPACT_WINDOW).toBe(expectedCompact)
+        expect(spec.env.CLAUDE_CODE_AUTO_COMPACT_WINDOW).toBe(expectedCompact)
+      }
+
+      const root = await makeTempDir()
+      const claudeDir = path.join(root, '.claude')
+      await mkdir(claudeDir, { recursive: true })
+      const settingsPath = path.join(claudeDir, 'settings.json')
+      await writeFile(
+        settingsPath,
+        JSON.stringify({ env: { CLAUDE_CODE_AUTO_COMPACT_WINDOW: '999999' } }),
+        'utf8',
+      )
+      await writeTerminalProviderConfig({
+        agentId: 'claude-code',
+        harnessId: 'claude-code',
+        env: {},
+        platform: 'darwin',
+        home: root,
+        provider,
+        binding,
+        protocol: 'anthropic',
+        baseUrl: 'https://api.example.com/anthropic',
+        token: 'sk-test-token',
+        backups: makeBackups(root),
+      })
+      const written = JSON.parse(await readFile(settingsPath, 'utf8'))
+      expect(written.env.CLAUDE_CODE_MAX_CONTEXT_TOKENS).toBe(String(cap))
+      expect(written.env.CLAUDE_CODE_AUTO_COMPACT_WINDOW).toBe(expectedCompact)
+    }
+  })
+
   it('Codex 正确生成 bearer / x-api-key 与 http_headers 线程配置', () => {
     const bearerSpec = buildSessionProviderLaunch({
       harnessId: 'codex',
@@ -856,8 +923,8 @@ describe('静态模型服务商 adapters（直连、本机反代、终端直写�
       ANTHROPIC_CUSTOM_HEADERS: 'X-Client: kettu',
       ANTHROPIC_MODEL: 'claude-sonnet-4-5',
       CLAUDE_CODE_MAX_CONTEXT_TOKENS: '128000',
+      CLAUDE_CODE_AUTO_COMPACT_WINDOW: '128000',
     })
-    expect(written.env.CLAUDE_CODE_AUTO_COMPACT_WINDOW).toBeUndefined()
     expect(written.env.ANTHROPIC_API_KEY).toBeUndefined()
 
     const cleared = await clearTerminalProviderConfig({
