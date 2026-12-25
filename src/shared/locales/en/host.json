@@ -39,7 +39,12 @@
       "noAnswer": "{{agent}} gave no answer to this question",
       "noImages": "{{agent}} does not support image attachments in side chat",
       "imageGone": "An attached image is no longer available",
-      "invalidImage": "Unsupported or invalid image attachment"
+      "invalidImage": "Unsupported or invalid image attachment",
+      "cannotHold": "Kettu cannot keep {{agent}} from changing things, so its side chats follow the main chat's permissions",
+      "nothingYet": "Nothing has been said in this side chat yet",
+      "noDigest": "The side chat could not be summarized",
+      "notOne": "This is not a side chat",
+      "unsupported": "{{agent}} has no side chats here"
     },
     "delegate": {
       "notUserSession": "Only a user session can delegate tasks to another agent",
@@ -419,6 +424,10 @@
     "forkCarried": {
       "title": "Forked from an earlier reply (carried context)",
       "description": "This Antigravity CLI version natively forks only from the end of a session. This branch keeps the thread up to here and carries that conversation into a new session on your next message."
+    },
+    "sideApart": {
+      "title": "Side chat in a session of its own",
+      "description": "This agent cannot branch off a running conversation, so the side chat is a separate session. It gets the conversation so far as text with your next message, which the agent reads in full."
     },
     "lostValues": {
       "fork": {

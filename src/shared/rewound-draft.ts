@@ -7,6 +7,7 @@ import { isModelMentionRef, referencedModelMentions, type ModelMentionRef } from
 import {
   isDelegateTarget,
   isDraftQuote,
+  quoteSource,
   referencedDraftQuotes,
   referencedDraftSessionMentions,
   type DelegateTarget,
@@ -45,14 +46,7 @@ function normalizeLineBreaks(text: string): string {
 }
 
 function cloneDraftQuote(quote: DraftQuote): DraftQuote {
-  return {
-    id: quote.id,
-    text: normalizeLineBreaks(quote.text),
-    ...(quote.entryId !== undefined ? { entryId: quote.entryId } : {}),
-    ...(quote.start !== undefined ? { start: quote.start } : {}),
-    ...(quote.end !== undefined ? { end: quote.end } : {}),
-    ...(quote.turnNumber !== undefined ? { turnNumber: quote.turnNumber } : {}),
-  }
+  return { id: quote.id, text: normalizeLineBreaks(quote.text), ...quoteSource(quote) }
 }
 
 function cloneModelMentionRef(ref: ModelMentionRef): ModelMentionRef {

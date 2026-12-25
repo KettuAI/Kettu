@@ -39,7 +39,12 @@
       "noAnswer": "{{agent}} 没有答上这个问题",
       "noImages": "{{agent}} 暂不支持在侧聊中接收图片附件",
       "imageGone": "附带的图片已不可用，请重新添加",
-      "invalidImage": "不支持或已损坏的图片附件"
+      "invalidImage": "不支持或已损坏的图片附件",
+      "cannotHold": "Kettu 没法让 {{agent}} 只看不改，它的侧聊按主对话的权限来",
+      "nothingYet": "这个侧聊里还没有内容",
+      "noDigest": "没能汇总这个侧聊",
+      "notOne": "这不是侧聊",
+      "unsupported": "{{agent}} 在这里不支持侧聊"
     },
     "delegate": {
       "notUserSession": "只有普通用户会话才能把任务委派给其他智能体",
@@ -417,6 +422,10 @@
     "forkCarried": {
       "title": "已从历史消息点另开会话（上下文延续）",
       "description": "当前 Antigravity CLI 仅原生支持从会话末尾分叉。此分支保留了截至该回复的对话，并在你发送下一条消息时携上述上下文开启新会话。"
+    },
+    "sideApart": {
+      "title": "侧聊已单开会话",
+      "description": "这个智能体不能从正在进行的对话里分出侧聊，所以单开了一个会话。你发下一条消息时，它会把目前的对话当作文字完整读一遍。"
     },
     "lostValues": {
       "fork": {

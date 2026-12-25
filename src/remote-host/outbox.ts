@@ -755,7 +755,7 @@ function classifyPriority(
   if (type === 'event' && typeof event === 'object' && event !== null) {
     const ev = event as Record<string, unknown>
     if (ev.type === 'workflows.suggestion' || ev.type === 'session.removed') return 'high'
-    if (ev.type === 'session.summary' && typeof ev.summary === 'object' && ev.summary !== null) {
+    if (isSummaryEvent(ev) && typeof ev.summary === 'object' && ev.summary !== null) {
       const summary = ev.summary as { permissionCount?: unknown; attention?: unknown }
       if (
         (typeof summary.permissionCount === 'number' && summary.permissionCount > 0) ||
@@ -768,6 +768,10 @@ function classifyPriority(
   return size > BULK_MESSAGE_BYTES ? 'bulk' : 'normal'
 }
 
+/** Whether an event carries a session's whole state, listed or in a side chat. */
+const isSummaryEvent = (event: Record<string, unknown>): boolean =>
+  event.type === 'session.summary' || event.type === 'session.side'
+
 /** 提取事件体中绑定的会话 ID（供未显式传入 trace 时兜底保持同会话顺序）。 */
 function eventSessionId(value: unknown): string | null {
   if (typeof value !== 'object' || value === null) return null
@@ -776,7 +780,7 @@ function eventSessionId(value: unknown): string | null {
   const ev = event as Record<string, unknown>
   if (typeof ev.sessionId === 'string') return ev.sessionId
   if (
-    ev.type === 'session.summary' &&
+    isSummaryEvent(ev) &&
     typeof ev.summary === 'object' &&
     ev.summary !== null &&
     typeof (ev.summary as { id?: unknown }).id === 'string'
@@ -894,6 +898,7 @@ export function stateKey(value: unknown): string | null {
   const kind = fields.type
   switch (kind) {
     case 'session.summary':
+    case 'session.side':
       return idKey('session', of('summary').id)
     case 'session.removed':
       return idKey('session', fields.sessionId)

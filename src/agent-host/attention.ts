@@ -502,13 +502,16 @@ export function endStaysQuiet(
   sessionId: string,
   settings: Pick<HostSettings, 'botWorkNotifications' | 'subSessionNotifications'>,
 ): boolean {
+  // The side chat's icon in its session shows that it has answered.
+  const info = sessions.sessionInfo(sessionId)
+  if (kind === 'turn-ended' && info?.sideOf) return true
   const isBotWork = sessions.isBotWork(sessionId) || sessions.botRefOf(sessionId)?.role === 'work'
   return (
     shouldSuppressBotWorkAttention(kind, isBotWork, settings.botWorkNotifications === true) ||
     shouldSuppressSubSessionAttention(
       kind,
       sessions.sessionOrigin(sessionId),
-      sessions.sessionInfo(sessionId)?.startedBy ?? null,
+      info?.startedBy ?? null,
       settings.subSessionNotifications === true,
     )
   )

@@ -2994,6 +2994,7 @@ export class AgentHost {
       },
       sessions: {
         info: (sessionId) => this.sessions.sessionInfo(sessionId),
+        looksOnly: (sessionId) => this.sessions.sides.ofId(sessionId)?.access === 'read',
         list: (projectPath) => this.sessions.toolSessions(projectPath),
         listAll: () => this.sessions.allToolSessions(),
         lastReply: (sessionId) => this.sessions.lastReply(sessionId),
@@ -4145,6 +4146,12 @@ export class AgentHost {
           sendSessionPatches(this.hub, this.epoch, counted, portIds, legacy, withImageRefs)
         },
         summary: (summary, portIds, rev) => {
+          if (summary.side) {
+            const aside: HostEvent = { type: 'session.side', summary }
+            if (portIds) this.hub.send(portIds, aside)
+            else this.hub.broadcast(aside)
+            return
+          }
           const event: HostEvent =
             rev !== undefined
               ? { type: 'session.summary', summary, rev }
@@ -4232,7 +4239,9 @@ export class AgentHost {
           const agentId = this.sessions.has(sessionId)
             ? this.sessions.summary(sessionId).agentId
             : undefined
-          if (kind !== 'turn-ended' && this.pluginHooks.wants('session.needsUser')) {
+          // A side chat is shown beside its session, so that is where its request is answered.
+          const main = this.sessions.sessionInfo(sessionId)?.sideOf
+          if (kind !== 'turn-ended' && !main && this.pluginHooks.wants('session.needsUser')) {
             this.pluginHooks.emit('session.needsUser', this.sessions.summary(sessionId), {
               reason: kind,
             })
@@ -4253,7 +4262,7 @@ export class AgentHost {
           this.attend(
             {
               type: 'host:attention',
-              sessionId,
+              sessionId: main ?? sessionId,
               kind,
               ...(agentId ? { agentId } : {}),
               ...(meta?.changedFiles ? { changedFiles: meta.changedFiles } : {}),
@@ -4262,11 +4271,11 @@ export class AgentHost {
               ...(meta?.parts ? { parts: meta.parts } : {}),
               title,
               body,
-              ...(request?.allow
+              ...(request?.allow && !main
                 ? { allowOnce: { requestId: request.id, optionId: request.allow.optionId } }
                 : {}),
-              ...(request ? { request } : {}),
-              front: this.front(sessionId),
+              ...(request && !main ? { request } : {}),
+              front: this.front(main ?? sessionId),
             },
             facts,
           )
@@ -11759,6 +11768,31 @@ export class AgentHost {
         return sessions.sideClear(sessionId, undo === true)
       },
       'sessions.sideAgents': ({ sessionId }) => ({ agents: sessions.sideAgents(sessionId) }),
+      'sessions.sides': ({ sessionId }) => sessions.sides.list(sessionId),
+      'sessions.sideOpen': ({ sessionId }) => {
+        sessions.assertUserWritable(sessionId)
+        return sessions.sides.open(sessionId)
+      },
+      'sessions.sideAccess': ({ sessionId, access }) => {
+        sessions.assertUserWritable(sessionId)
+        return sessions.sides.setAccess(sessionId, access)
+      },
+      'sessions.sideMark': ({ sessionId, passage }) => {
+        sessions.assertUserWritable(sessionId)
+        return sessions.sides.mark(sessionId, passage)
+      },
+      'sessions.sideKeep': ({ sessionId }) => {
+        sessions.assertUserWritable(sessionId)
+        return sessions.sides.keep(sessionId)
+      },
+      'sessions.sideDigest': async ({ sessionId, language }) => {
+        sessions.assertUserWritable(sessionId)
+        return { text: await sessions.sides.digest(sessionId, language ?? 'English') }
+      },
+      'sessions.sideApart': ({ sessionId }) => {
+        sessions.assertUserWritable(sessionId)
+        return sessions.sides.apart(sessionId)
+      },
       'sessions.fork': ({ sessionId, entryId, worktree }) => {
         sessions.assertUserWritable(sessionId)
         return sessions.fork(sessionId, entryId, worktree)

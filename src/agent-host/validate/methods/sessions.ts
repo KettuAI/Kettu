@@ -943,6 +943,34 @@ export function sessionsValidators(
       return { sessionId: sessionId(o), ...(o.undo === true ? { undo: true } : {}) }
     },
     'sessions.sideAgents': session,
+    'sessions.sides': session,
+    'sessions.sideOpen': session,
+    'sessions.sideAccess': (params) => {
+      const o = fields(params)
+      const { access } = o
+      if (access !== 'read' && access !== 'follow') {
+        throw invalidParams('access must be "read" or "follow"')
+      }
+      return { sessionId: sessionId(o), access }
+    },
+    'sessions.sideMark': (params) => {
+      const o = fields(params)
+      const passage = fields(o.passage)
+      const start = nonNegInt(passage, 'start')
+      const end = nonNegInt(passage, 'end')
+      if (end <= start) throw invalidParams('end must come after start')
+      return {
+        sessionId: sessionId(o),
+        passage: { entryId: string(passage, 'entryId', ACP_ID_CHARS), start, end },
+      }
+    },
+    'sessions.sideKeep': session,
+    'sessions.sideDigest': (params) => {
+      const o = fields(params)
+      const language = optionalLanguageTag(o)
+      return { sessionId: sessionId(o), ...(language === undefined ? {} : { language }) }
+    },
+    'sessions.sideApart': session,
     'sessions.fork': (params) => {
       const o = fields(params)
       const entryId = optionalString(o, 'entryId', ACP_ID_CHARS)

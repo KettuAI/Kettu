@@ -72,6 +72,8 @@ export interface ToolSession {
   updatedAt: number
   createdAt: number
   parentId: string | null
+  /** The session it is a side chat of, whose tools it lists; a side chat is in no list itself. */
+  sideOf?: string
   startedBy: string | null
   /** Off the sidebar, its own archive or a parent's. */
   archived: boolean
@@ -124,6 +126,8 @@ export interface BotDispatchBridgeResult {
 export interface SessionToolsDeps {
   /** The session, or null for one Kettu does not list: a subagent, prepared or unknown. */
   info(sessionId: string): ToolSession | null
+  /** Whether it may change nothing: a side chat that only looks, or a subagent of one. */
+  looksOnly?(sessionId: string): boolean
   /** The project's top-level sessions and their sub-sessions, newest first. */
   list(projectPath: string): ToolSession[]
   /** Ordinary sessions of every local project, for list_sessions across projects. */

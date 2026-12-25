@@ -757,6 +757,11 @@ export class PiConnection implements AgentConnection {
 
   // Sessions.
 
+  /** Whether its tools go past the host before they run. */
+  private watchesTools(session: Session): boolean {
+    return session.options.watchTools === true || this.context.toolPlugins?.() === true
+  }
+
   /** Maps `SessionOptions.enforcePermissions` / `enforcedPermissionMode` to Pi's policy tier. */
   private enforcedModeOf(options: SessionOptions): PiMode | null {
     if (!options.enforcePermissions) return null
@@ -1840,7 +1845,7 @@ export class PiConnection implements AgentConnection {
         extra[PERMISSION_ENFORCED_VARIABLE] = '1'
         if (session.mode !== null) extra[PERMISSION_MODES_VARIABLE] = '1'
         extra[PERMISSION_NONCE_VARIABLE] = nonce
-        if (this.context.toolPlugins?.()) extra[TOOL_CHECK_VARIABLE] = '1'
+        if (this.watchesTools(session)) extra[TOOL_CHECK_VARIABLE] = '1'
         extra[PERMISSION_AUTO_ALLOW_VARIABLE] = JSON.stringify(
           piAutoAllowTools(session.options.mcpServers ?? []),
         )
@@ -1878,11 +1883,7 @@ export class PiConnection implements AgentConnection {
               piAutoAllowTools(session.options.mcpServers ?? []),
             )
           }
-          if (
-            !session.hidden &&
-            this.since(EXTENSION_SINCE) &&
-            this.context.toolPlugins?.() === true
-          ) {
+          if (!session.hidden && this.since(EXTENSION_SINCE) && this.watchesTools(session)) {
             permissionNonce ??= randomBytes(32).toString('hex')
             extra[PERMISSION_NONCE_VARIABLE] = permissionNonce
             extra[TOOL_CHECK_VARIABLE] = '1'

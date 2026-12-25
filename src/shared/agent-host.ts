@@ -561,6 +561,15 @@ export type {
 import type { ProjectSkillOverview } from './project-skill-view'
 export type { ProjectOwnSkill, ProjectSkillOverview } from './project-skill-view'
 import type { TurnPhase } from './turn-phase'
+import type {
+  SideAccess,
+  SideChatAgent,
+  SideChatAskResult,
+  SideChatImageInput,
+  SidePassage,
+  SideSession,
+  SideSessions,
+} from './side-sessions'
 import type { TurnUndoFileDigest, TurnUndoPreview, TurnUndoResult } from './turn-undo'
 import type {
   ApprovedWorkflow,
@@ -1801,6 +1810,8 @@ export interface SessionSummary {
   botOutsideTurns?: true
   /** Webhook calls the session took but never ran, by delivery id, the latest last. */
   botDroppedCalls?: string[]
+  /** Set on a side chat and its subagents, sent in `session.side` and in no list of sessions. */
+  side?: SideSession | null
   description: string | null // a subagent's purpose, as its parent described it
   missing: boolean // a subagent the parent's replay did not mention
   branch: string | null // the branch checked out when its last turn ended
@@ -2078,35 +2089,7 @@ export interface SessionUsageItem {
   usage: SessionUsage | null
 }
 
-/** An agent that can answer side questions for a session whose own agent cannot. */
-export interface SideChatAgent {
-  agentId: AgentId
-  name: string
-}
-
-/** An image attached to `sessions.sideAsk`: base64 bytes, or a session blob hash for retry/undo. */
-export type SideChatImageInput =
-  | {
-      mimeType: string
-      /** Base64-encoded image bytes without a data URL prefix. */
-      data: string
-      name?: string
-      thumb?: string | null
-    }
-  | {
-      /** SHA-256 hex hash of an image already kept in this session's thread blob store. */
-      blob: string
-      mimeType: string
-      name?: string
-      thumb?: string | null
-    }
-
-/** How `sessions.sideAsk` handled a side question. */
-export interface SideChatAskResult {
-  outcome: 'started' | 'queued' | 'steered'
-  /** The queued item id when `outcome === 'queued'`. */
-  itemId?: string
-}
+export type { SideChatAgent, SideChatAskResult, SideChatImageInput } from './side-sessions'
 
 /** An agent the lightweight tasks' model may be pinned to: one that can ask in a hidden session. */
 export interface LightAgent {
@@ -4010,6 +3993,24 @@ export interface HostContract
   'sessions.sideClear': { params: { sessionId: string; undo?: boolean }; result: void }
   // The agents on this host that can answer side questions for a session whose own cannot.
   'sessions.sideAgents': { params: { sessionId: string }; result: { agents: SideChatAgent[] } }
+  // The session's side chats, each a session of its own, and how a new one would answer.
+  'sessions.sides': { params: { sessionId: string }; result: SideSessions }
+  // A blank side chat of the session, the one it has already or a new one. It forks the session
+  // with its first question, which goes through `sessions.prompt` like any other.
+  'sessions.sideOpen': { params: { sessionId: string }; result: SessionSummary }
+  // What a side chat's agent may do from its next tool on.
+  'sessions.sideAccess': { params: { sessionId: string; access: SideAccess }; result: void }
+  // Notes the passage of the main conversation a side chat is asked about.
+  'sessions.sideMark': { params: { sessionId: string; passage: SidePassage }; result: void }
+  // Turns a side chat into a session of its own, listed like any other.
+  'sessions.sideKeep': { params: { sessionId: string }; result: SessionSummary }
+  // A short summary of a side chat, written by the light model, for the main conversation.
+  'sessions.sideDigest': {
+    params: { sessionId: string; language?: string }
+    result: { text: string }
+  }
+  // A listed session given the conversation as text, for an agent that cannot fork it.
+  'sessions.sideApart': { params: { sessionId: string }; result: SessionSummary }
   // Takes the session back to before `entryId`, one of the user's messages: the turns from it on
   // are set aside until the next send, and its content comes back for the composer. `draft` is
   // what the composer held, which Put back gives back.
@@ -5580,6 +5581,13 @@ export const HOST_METHODS = [
   'sessions.sideStop',
   'sessions.sideClear',
   'sessions.sideAgents',
+  'sessions.sides',
+  'sessions.sideOpen',
+  'sessions.sideAccess',
+  'sessions.sideMark',
+  'sessions.sideKeep',
+  'sessions.sideDigest',
+  'sessions.sideApart',
   'sessions.retry',
   'sessions.cancelContinue',
   'sessions.resumeInterrupted',
@@ -6107,6 +6115,8 @@ export type SessionViewer =
 export type HostEvent =
   | { type: 'session.patches'; batch: PatchBatch }
   | { type: 'session.summary'; summary: SessionSummary; rev?: number }
+  // A side chat or a subagent in one changed: a client that shows none takes no notice of it.
+  | { type: 'session.side'; summary: SessionSummary }
   // prepared: discarded before its first message, so nothing that still comes for it lists it.
   | { type: 'session.removed'; sessionId: string; rev?: number; prepared?: true }
   | { type: 'session.returned'; sessionId: string | null }

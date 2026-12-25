@@ -30,6 +30,7 @@ const MAIN_ONLY_EVENTS = new Set([
 /** Lightweight metadata events main also consumes (delivered to both main and windows). */
 const MAIN_METADATA_EVENTS = new Set([
   'session.summary',
+  'session.side',
   'session.removed',
   'reminder.changed',
   'agent.status',

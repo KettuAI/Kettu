@@ -123,7 +123,7 @@ export function sameWorktreeFolder(a: string, b: string): boolean {
 export function runningSessionsInWorktree(
   sessions: readonly Pick<
     SessionSummary,
-    'id' | 'parentId' | 'origin' | 'status' | 'archivedAt' | 'prepared' | 'worktree'
+    'id' | 'parentId' | 'origin' | 'status' | 'archivedAt' | 'prepared' | 'worktree' | 'side'
   >[],
   worktreePath: string,
   excludeSessionId?: string | null,
@@ -132,7 +132,7 @@ export function runningSessionsInWorktree(
   const roots = new Set<string>()
   for (const session of sessions) {
     if (session.archivedAt !== null || session.prepared || !session.worktree?.path) continue
-    if (excludeSessionId && session.id === excludeSessionId) continue
+    if (session.side || (excludeSessionId && session.id === excludeSessionId)) continue
     if (
       excludeSessionId &&
       session.origin === 'subagent' &&
