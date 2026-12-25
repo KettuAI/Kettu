@@ -102,6 +102,10 @@ async function createSshServer(
   hostDir: string,
   hostKey: Awaited<ReturnType<typeof generateKeyPair>>,
   devicePub: string,
+  options?: {
+    getSessions?: () => unknown[]
+    onAgentPort?: (hostEnd: ReturnType<typeof memoryPorts>[1]) => void
+  },
 ) {
   const devices = await DeviceStore.load(hostDir, log)
   await devices.add({
@@ -124,7 +128,17 @@ async function createSshServer(
     discovery: new DiscoveryRequests({ send: () => {} }),
     host: { name: 'cloud-sandbox', platform: 'linux', version: '0.1.90' },
     uploads: path.join(hostDir, 'uploads'),
-    openAgentPort: async () => memoryPorts()[0],
+    openAgentPort: async () => {
+      const [remoteEnd, hostEnd] = memoryPorts()
+      hostEnd.onMessage((msg) => {
+        const req = msg as { type?: string; id?: number; method?: string }
+        if (req?.type === 'request' && req.method === 'sessions.list') {
+          hostEnd.send({ type: 'response', id: req.id, result: options?.getSessions?.() ?? [] })
+        }
+      })
+      options?.onAgentPort?.(hostEnd)
+      return remoteEnd
+    },
     relay: () => null,
     changed: () => {},
     log,
@@ -326,5 +340,183 @@ describe('HostClient SSH startup mode and disconnect lifecycle', () => {
     const callsAfterSwitch = readLog(logPath).length
     await new Promise((resolve) => setTimeout(resolve, 180))
     expect(readLog(logPath).length).toBe(callsAfterSwitch)
+  })
+
+  it('auto-disconnects an idle on_demand SSH host only after active remote sessions finish', async () => {
+    const hostDir = tempDir('kettu-ssh-idle-host-')
+    const clientDir = tempDir('kettu-ssh-idle-client-')
+    const logPath = path.join(clientDir, 'ssh-calls.log')
+    const hostKey = await generateKeyPair()
+    const deviceKey = await generateKeyPair()
+    const hostPub = Buffer.from(hostKey.publicKey).toString('base64')
+    const devicePub = Buffer.from(deviceKey.publicKey).toString('base64')
+
+    let remoteSessions: unknown[] = [{ id: 'sess-1', status: 'running' }]
+    const agentEnds: ReturnType<typeof memoryPorts>[1][] = []
+    const { server, loopback, port } = await createSshServer(hostDir, hostKey, devicePub, {
+      getSessions: () => remoteSessions,
+      onAgentPort: (end) => {
+        agentEnds.push(end)
+      },
+    })
+    cleanups.push(() => loopback.stop())
+    cleanups.push(() => server.stop('stopping'))
+
+    const ssh = makeFakeSshProgram(
+      clientDir,
+      { publicKey: hostPub, port, version: '0.1.90' },
+      logPath,
+    )
+    const hosts = await HostStore.load(clientDir, log)
+    const added = (await hosts.add({
+      publicKey: hostPub,
+      name: 'cloud-sandbox',
+      platform: 'linux',
+      version: '0.1.90',
+      deviceName: 'MacBook',
+      addresses: [],
+      ssh: { target: 'dev@sandbox', port, startup: 'on_demand', idleTimeoutMinutes: 5 },
+    }))!
+
+    const client = new HostClient({
+      key: deviceKey,
+      hosts,
+      ssh,
+      client: { kind: 'desktop', version: '0.1.90', platform: 'darwin' },
+      name: () => 'MacBook',
+      account: () => null,
+      openMainPort: async () => memoryPorts()[0],
+      changed: () => {},
+      pairing: () => {},
+      log,
+      retryDelay: () => 20,
+      sshIdleTimeoutMs: (route) => (route.idleTimeoutMinutes === 0 ? 0 : 120),
+      sshIdleProbeTimeoutMs: 500,
+      networkCheckMs: null,
+      autoHealMs: null,
+    })
+    cleanups.push(() => client.stop())
+
+    client.start()
+    expect(client.statusOf(added.id)?.connection).toEqual({
+      state: 'offline',
+      sshPaused: 'idle',
+    })
+
+    // Wake on demand: connects cleanly.
+    expect(await client.wakeOnDemand(added.id)).toBe(true)
+    expect(client.statusOf(added.id)?.connection.state).toBe('online')
+
+    // Pre-disconnect probe sees the running remote session, so the host stays online past 120ms.
+    await new Promise((resolve) => setTimeout(resolve, 260))
+    expect(client.statusOf(added.id)?.connection.state).toBe('online')
+
+    // Once the session completes, the idle timer closes ssh -W and enters standby without retrying.
+    remoteSessions = [{ id: 'sess-1', status: 'ready' }]
+    agentEnds.at(-1)?.send({
+      type: 'event',
+      event: { type: 'session.summary', summary: { id: 'sess-1', status: 'ready' } },
+    })
+    await vi.waitFor(() => {
+      expect(client.statusOf(added.id)?.connection).toEqual({
+        state: 'offline',
+        sshPaused: 'idle',
+      })
+    })
+    const callsAfterIdle = readLog(logPath).length
+    await new Promise((resolve) => setTimeout(resolve, 160))
+    expect(readLog(logPath).length).toBe(callsAfterIdle)
+
+    // Setting idleTimeoutMinutes to 0 disables idle auto-disconnect.
+    expect(await client.manageSsh(added.id, { kind: 'idle_timeout', minutes: 0 })).toEqual({
+      ok: true,
+    })
+    expect(hosts.get(added.id)?.ssh?.idleTimeoutMinutes).toBe(0)
+    expect(await client.wakeOnDemand(added.id)).toBe(true)
+    await new Promise((resolve) => setTimeout(resolve, 240))
+    expect(client.statusOf(added.id)?.connection.state).toBe('online')
+  })
+
+  it('retries an unexpected drop within resumeMs when active work is running, then settles to standby', async () => {
+    const hostDir = tempDir('kettu-ssh-active-drop-host-')
+    const clientDir = tempDir('kettu-ssh-active-drop-client-')
+    const logPath = path.join(clientDir, 'ssh-calls.log')
+    const hostKey = await generateKeyPair()
+    const deviceKey = await generateKeyPair()
+    const hostPub = Buffer.from(hostKey.publicKey).toString('base64')
+    const devicePub = Buffer.from(deviceKey.publicKey).toString('base64')
+
+    const agentEnds: ReturnType<typeof memoryPorts>[1][] = []
+    const { server, loopback, port } = await createSshServer(hostDir, hostKey, devicePub, {
+      getSessions: () => [{ id: 'sess-active', status: 'running' }],
+      onAgentPort: (end) => {
+        agentEnds.push(end)
+      },
+    })
+    cleanups.push(() => loopback.stop())
+    cleanups.push(() => server.stop('stopping'))
+
+    const ssh = makeFakeSshProgram(
+      clientDir,
+      { publicKey: hostPub, port, version: '0.1.90' },
+      logPath,
+    )
+    const hosts = await HostStore.load(clientDir, log)
+    const added = (await hosts.add({
+      publicKey: hostPub,
+      name: 'cloud-sandbox',
+      platform: 'linux',
+      version: '0.1.90',
+      deviceName: 'MacBook',
+      addresses: [],
+      ssh: { target: 'dev@sandbox', port, startup: 'on_demand', idleTimeoutMinutes: 0 },
+    }))!
+
+    const client = new HostClient({
+      key: deviceKey,
+      hosts,
+      ssh,
+      client: { kind: 'desktop', version: '0.1.90', platform: 'darwin' },
+      name: () => 'MacBook',
+      account: () => null,
+      openMainPort: async () => memoryPorts()[0],
+      changed: () => {},
+      pairing: () => {},
+      log,
+      retryDelay: () => 25,
+      resumeMs: 180,
+      networkCheckMs: null,
+      autoHealMs: null,
+    })
+    cleanups.push(() => client.stop())
+
+    client.start()
+    expect(await client.wakeOnDemand(added.id)).toBe(true)
+    // Mark a running remote session so the link knows active work is in flight.
+    agentEnds.at(-1)?.send({
+      type: 'event',
+      event: { type: 'session.summary', summary: { id: 'sess-active', status: 'running' } },
+    })
+    await new Promise((resolve) => setTimeout(resolve, 30))
+
+    const callsBeforeDrop = readLog(logPath).length
+    // Drop the remote server completely (simulating hard cloud sandbox kill mid-turn).
+    await server.stop('stopping')
+    await loopback.stop()
+
+    // Bounded reconnect must try at least once while active work was running, then settle cleanly
+    // into standby once resumeMs elapses without looping forever.
+    await vi.waitFor(() => {
+      expect(readLog(logPath).length).toBeGreaterThan(callsBeforeDrop)
+    })
+    await vi.waitFor(() => {
+      expect(client.statusOf(added.id)?.connection).toEqual({
+        state: 'offline',
+        sshPaused: 'idle',
+      })
+    })
+    const callsAfterSettle = readLog(logPath).length
+    await new Promise((resolve) => setTimeout(resolve, 140))
+    expect(readLog(logPath).length).toBe(callsAfterSettle)
   })
 })

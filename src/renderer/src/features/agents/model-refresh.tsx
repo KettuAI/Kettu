@@ -4,6 +4,7 @@
 import { useTranslation } from 'react-i18next'
 import type { AgentStatus } from '@shared/agent-host'
 import { RefreshIcon } from '@renderer/components/refresh-icon'
+import { gatewayRefreshPhase } from '@renderer/features/agents/menu-gateway'
 import { openHarnessPage } from '@renderer/features/agents/problem-fix'
 import { openAgentSession } from '@renderer/features/agents/open-agent-session'
 import { useModelRefresh } from '@renderer/features/agents/use-model-refresh'
@@ -34,7 +35,7 @@ export function ModelRefreshButton({
       aria-busy={models.phase === 'turning'}
       onClick={models.refresh}
     >
-      <RefreshIcon phase={models.phase} className="size-3.5" />
+      <RefreshIcon phase={gatewayRefreshPhase(models.phase, status.gateway)} className="size-3.5" />
     </button>
   )
 }

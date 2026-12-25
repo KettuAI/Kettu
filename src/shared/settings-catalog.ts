@@ -27,6 +27,7 @@ import type { Platform } from './platform'
 import type { PluginSetting } from './plugin-settings'
 import { pluginSettingEntries } from './settings-catalog-plugins'
 import { remoteDesktopEntries } from './settings-catalog-remote-desktop'
+import { replyCardEntries } from './settings-catalog-reply-cards'
 import {
   hasCredentials,
   normalizeBrowserProxyCatalogValue,
@@ -817,6 +818,7 @@ const ENTRIES = {
     access: 'change',
     ...flag('thread', 'webLinkPreviews', (file) => file.thread.webLinkPreviews),
   },
+  ...replyCardEntries,
   'general.open-at-login': {
     section: 'general',
     row: 'open-at-login',

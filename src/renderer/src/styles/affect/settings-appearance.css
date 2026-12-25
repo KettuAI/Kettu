@@ -668,6 +668,7 @@
 :is(.kettu-settings, .kettu-sd) .k-tray-hex-wrap {
   display: inline-flex;
   align-items: center;
+  flex-wrap: wrap;
   gap: calc(6px * var(--spacing-scale));
 }
 :is(.kettu-settings, .kettu-sd) .k-tray-color-wheel {
@@ -694,6 +695,14 @@
 }
 :is(.kettu-settings, .kettu-sd) .k-tray-hex-input:focus {
   border-color: var(--control-on);
+}
+:is(.kettu-settings, .kettu-sd) .k-tray-hex-input[aria-invalid='true'] {
+  border-color: var(--danger);
+}
+:is(.kettu-settings, .kettu-sd) .k-tray-hex-error {
+  font-size: var(--text-caption);
+  line-height: calc(16px * var(--ui-scale));
+  color: var(--danger);
 }
 :is(.kettu-settings, .kettu-sd) .k-tray-hidden-card {
   display: flex;

@@ -1,5 +1,6 @@
 import { fenceBareMathIncremental, type BareMathState } from '@shared/markdown-bare-tex'
 import { maskTableMathPipesIncremental, type TableMathState } from '@shared/markdown-table-math'
+import { joinCodeNotes, mayHoldReplyCards } from '@shared/reply-cards'
 import { fenceInlineSvgIncremental, type InlineSvgState } from './inline-svg'
 import { fenceBracketMathIncremental, type BracketMathState } from './maths'
 
@@ -37,8 +38,11 @@ export function preprocessMarkdown(
   ) {
     return previous
   }
-  const svg = fenceInlineSvgIncremental(markdown, live, previous?.svg, trustedAppend)
-  const svgAppended = trustedAppend && !svg.active && !previous?.svg.active
+  // The notes of a code card come as a table after its block, and belong into it.
+  const joined = mayHoldReplyCards(markdown) ? joinCodeNotes(markdown) : markdown
+  const appended = trustedAppend && joined === markdown
+  const svg = fenceInlineSvgIncremental(joined, live, previous?.svg, appended)
+  const svgAppended = appended && !svg.active && !previous?.svg.active
   const math = fenceBracketMathIncremental(svg.output, live, previous?.math, svgAppended)
   const mathAppended = svgAppended && !math.active && !previous?.math.active
   const bareMath = fenceBareMathIncremental(

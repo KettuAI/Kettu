@@ -153,7 +153,7 @@ import { AreaCapture } from './area-capture'
 import { GlobalShortcut, toggleMainWindow } from './global-shortcut'
 import { HostAdmin } from './host-admin'
 import { HostMedia } from './host-media'
-import { HostSessions } from './host-sessions'
+import { createOnDemandHostWaker, HostSessions } from './host-sessions'
 import type { BotRemoteAnswer, BotRemoteCall } from '@shared/bots'
 import type { HostBridgeAnswer, HostBridgeCall } from '@shared/host-dispatch'
 import { MAX_PINNED_MODELS, type HostEvent } from '@shared/agent-host'
@@ -2232,6 +2232,13 @@ async function start(): Promise<void> {
     },
     media: hostMedia,
     directWindowEvents: true,
+    wakeOnDemand: (hostId) => onDemandWaker.trigger(hostId),
+  })
+  const onDemandWaker = createOnDemandHostWaker({
+    hosts: () => remoteHost.hosts,
+    sessions: hostSessions,
+    wakeSsh: (hostId) => remoteHost.manageSshHost(hostId, { kind: 'reconnect' }),
+    wakeWsl: (hostId) => remoteHost.manageWslHost(hostId, { kind: 'wake' }),
   })
   hostSessionsRef.current = hostSessions
   if (trayPanel) {
@@ -2288,6 +2295,7 @@ async function start(): Promise<void> {
         }
       },
       callHost: (hostId, method, payload) => hostSessions.call(hostId, method, payload),
+      ensureHostOnline: (hostId) => onDemandWaker.ensureOnline(hostId),
     })
   }
   hostBridgeHandler = async (call: HostBridgeCall): Promise<HostBridgeAnswer> => {
@@ -2296,6 +2304,7 @@ async function start(): Promise<void> {
       hosts: remoteHost.hosts ?? [],
       openHostIds: new Set(hostSessions.openHosts()),
       callHost: (hostId, method, payload) => hostSessions.call(hostId, method, payload),
+      ensureHostOnline: (hostId) => onDemandWaker.ensureOnline(hostId),
       remoteDesktopAgentCall: (agentCall) =>
         remoteDesktop.handleAgentCall(
           agentCall.deviceId,

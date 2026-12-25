@@ -2141,4 +2141,64 @@ describe('a bridge that does not answer', () => {
     })
     expect(second.reports[0]!.pendingWork).toBeUndefined()
   })
+
+  it('wakes an onDemand standby host during resolveTarget so start_session resolves live projects', async () => {
+    const woke: string[] = []
+    const env = await createDispatcher({
+      bridge: async (call) => {
+        if (call.kind === 'list_targets') {
+          return {
+            ok: true,
+            data: [
+              {
+                hostId: 'sandbox-1',
+                name: 'CloudSandbox',
+                platform: 'linux',
+                online: false,
+                onDemand: true,
+                self: false,
+                projects: [],
+                agents: [],
+                load: null,
+              },
+            ],
+          }
+        }
+        if (call.kind === 'wake_host') {
+          woke.push(call.hostId)
+          return {
+            ok: true,
+            data: {
+              hostId: 'sandbox-1',
+              name: 'CloudSandbox',
+              platform: 'linux',
+              online: true,
+              self: false,
+              projects: [{ path: '/srv/sandbox', name: 'sandbox' }],
+              agents: [],
+              load: { cpuPct: null, memPct: null, workingSessions: 0 },
+            },
+          }
+        }
+        throw new Error(`Unexpected bridge call ${call.kind}`)
+      },
+    })
+
+    // listTargets keeps the standby host asleep and reports onDemand: true.
+    const targets = await env.dispatcher.listTargets()
+    expect(woke).toEqual([])
+    expect(targets.find((t) => t.hostId === 'sandbox-1')).toMatchObject({
+      online: false,
+      onDemand: true,
+    })
+
+    // resolveTarget targeting that host wakes it transparently and returns its live projects.
+    const resolved = await env.dispatcher.resolveTarget('CloudSandbox')
+    expect(woke).toEqual(['sandbox-1'])
+    expect(resolved).toMatchObject({
+      hostId: 'sandbox-1',
+      online: true,
+      projects: [{ path: '/srv/sandbox', name: 'sandbox' }],
+    })
+  })
 })

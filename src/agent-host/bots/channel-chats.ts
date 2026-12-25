@@ -12,6 +12,7 @@ import { endedEmpty } from '@shared/empty-reply'
 import { BOT_OWNER_ROLE, type BotAskedIn, type BotTurnAccess } from '@shared/bot-channel-roles'
 import type { BotChannelBinding } from '@shared/bots'
 import type { BotChannelReplyLength, BotChannelReplySend } from '@shared/plugin-bot-channels'
+import { withoutReplyCards } from '@shared/reply-cards'
 import { latestTurnReply } from '../carried-context'
 
 /**
@@ -138,7 +139,8 @@ export function channelReplyText(
   length: BotChannelReplyLength,
   more: string,
 ): string {
-  const clean = text.trim()
+  // A chat app draws no cards, so there each is its title over its table.
+  const clean = withoutReplyCards(text).trim()
   const limit = CHANNEL_REPLY_LIMITS[length]
   if (clean.length <= limit) return clean
   const room = Math.max(0, limit - more.length - 3)

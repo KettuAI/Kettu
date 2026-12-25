@@ -75,6 +75,7 @@ import type { IdleRelease } from '../idle-release'
 import type { RoutineSessionHooksRef } from '../routines/hooks'
 import type { SessionStart } from '../turn-origin'
 import type { SendsFile } from '../sends'
+import type { DrawingsNet } from './drawings'
 import type { TurnSender as LiveTurnSender } from './live'
 import type { TurnSender } from './outside-turns'
 import type { TaskSessionHooksRef } from '../workflow/engine'
@@ -650,6 +651,8 @@ export interface SessionManagerDeps {
     removeSessionCopies: (sessionId: string) => Promise<void>
     stopped?: (sessionId: string) => void
   }
+  /** Reads and downloads the pictures tools make; without it a web address brings none. */
+  drawings?: { homeDir: string; net: DrawingsNet }
   /** The artifacts service; without it every attach passes no MCP servers. */
   mcp?: SessionMcp
   /**

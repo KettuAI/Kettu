@@ -16,9 +16,13 @@ const bySession = new Map<string, { state: ThreadState; tools: Map<string, Seen>
 // Statuses change near the thread's end, so a patch is read no further back.
 const LOOKBACK = 64
 
-// A call waiting for the user's permission has not started yet.
+// A call waiting for the user's permission has not started yet, and one whose picture is still
+// being made goes on past its own end.
 const isRunning = (entry: ToolEntry) =>
-  (entry.status === 'pending' || entry.status === 'in_progress') && !entry.permission
+  (entry.status === 'pending' ||
+    entry.status === 'in_progress' ||
+    entry.drawing?.state === 'drawing') &&
+  !entry.permission
 
 function observe(sessionId: string, state: ThreadState): void {
   const known = bySession.get(sessionId)
@@ -42,7 +46,7 @@ function observe(sessionId: string, state: ThreadState): void {
     }
     if (seen.running === running) continue
     if (running && seen.start === undefined) seen.start = now
-    if (!running && seen.start !== undefined) seen.end = now
+    seen.end = !running && seen.start !== undefined ? now : undefined
     seen.running = running
   }
   bySession.set(sessionId, { state, tools })
@@ -57,6 +61,18 @@ useThreadsStore.subscribe((s) => {
     if (!s.replicas[sessionId]?.state) bySession.delete(sessionId)
   }
 })
+
+/** The time that calls took which may have run side by side, each moment counted once. */
+export function coveredMs(spans: readonly { startedAt: number; durationMs: number }[]): number {
+  let total = 0
+  let until = -Infinity
+  for (const { startedAt, durationMs } of spans.toSorted((a, b) => a.startedAt - b.startedAt)) {
+    const end = startedAt + durationMs
+    total += Math.max(0, end - Math.max(startedAt, until))
+    until = Math.max(until, end)
+  }
+  return total
+}
 
 /** When a tool call started and how long it took, as far as this window saw it. */
 export function toolTime(

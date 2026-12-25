@@ -129,6 +129,7 @@ export const HOST_SETTING_KEYS = {
     'agentPasswords',
     'strictPermissions',
     'documentProjectFiles',
+    'replyCards',
     'lightModel',
     'localizeUpstreamTitles',
     'sessionTitleConstraints',
@@ -246,6 +247,8 @@ export interface HostSettingsPart {
     /** Days without activity after which sessions are archived; absent from older hosts, which never do. */
     archiveInactiveDays?: SettingsFile['general']['archiveInactiveDays']
     archiveInactiveConfirmedDays?: SettingsFile['general']['archiveInactiveConfirmedDays']
+    /** Whether agents draw cards in their replies; absent from older hosts, which know none. */
+    replyCards?: SettingsFile['general']['replyCards']
   }
   agents: SettingsFile['agents']
   addedAgents: SettingsFile['addedAgents']

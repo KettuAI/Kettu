@@ -6,6 +6,7 @@ import { useShallow } from 'zustand/react/shallow'
 import { splitLeadingThinking } from '@shared/leading-thinking'
 import { userEditPlacement } from '@shared/rewind'
 import type { FromDevice, StopReason, UserContent } from '@shared/thread'
+import { withoutReplyCards } from '@shared/reply-cards'
 import { forkSession } from '@renderer/app/actions'
 import { MessageActions } from '@renderer/components/affect/message-actions'
 import { ForkIcon } from '@renderer/components/fork-icon'
@@ -259,7 +260,9 @@ export const ReplyFooter = memo(
       return agentIds
         .map((id) => {
           const entry = byId?.[id]
-          return entry?.kind === 'agent' ? splitLeadingThinking(entry.markdown).body.trim() : ''
+          return entry?.kind === 'agent'
+            ? withoutReplyCards(splitLeadingThinking(entry.markdown).body).trim()
+            : ''
         })
         .filter(Boolean)
         .join('\n\n')

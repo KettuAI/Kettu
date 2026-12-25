@@ -972,6 +972,7 @@ import {
   sessionGoneNotice,
   RESUMES_AT_PROMPT,
 } from './sessions/notices'
+import { Drawings } from './sessions/drawings'
 import { mcpNote, mcpNotices } from './sessions/mcp-notices'
 import { McpBridgeFallback } from './sessions/mcp-bridge-fallback'
 import { retryWaitState } from './sessions/model-retry'
@@ -979,7 +980,6 @@ import { contextAfterSwitch, providerWindow } from './sessions/model-window'
 import {
   isTakeoverCarry,
   idNumber,
-  isolateCopiedEntries,
   RECOVERED_CARRY_ID,
   turnsBefore,
   forkCarryNoticeId,
@@ -1578,6 +1578,14 @@ export class SessionManager {
   private readonly roundBreaks = new RoundBreaks({
     now: () => this.now(),
     nextId: (live) => this.nextId(live),
+  })
+  private readonly drawings = new Drawings({
+    deps: () => this.deps,
+    now: () => this.now(),
+    folder: ({ record }) => workDir(record),
+    current: (live) => this.live.get(live.id) === live,
+    emit: (live, patches) => void this.emit(live, patches),
+    log: (level, message) => this.deps.diagnostics.log(level, message),
   })
   private readonly toolReminders = new ToolReminders({
     given: (sessionId) => this.deps.mcp?.given?.(sessionId) ?? null,
@@ -8662,7 +8670,7 @@ export class SessionManager {
     live.used = true
     live.blobs = new Map(blobs.map((blob) => [blob.hash, blob]))
     for (const entry of entries) live.counter = Math.max(live.counter, idNumber(entry.id))
-    const isolated = isolateCopiedEntries(entries, () => this.nextId(live))
+    const isolated = this.drawings.carried(live.id, entries, () => this.nextId(live))
     const entryId = this.nextId(live)
     record.carry = { entryId, fromTurn: 1 }
     this.emit(
@@ -13090,6 +13098,7 @@ export class SessionManager {
         this.scheduleInterSessionDelivery(live, true)
       }
     }
+    this.drawings.follow(live, patches)
     for (const effect of output.effects) this.applyEffect(live, effect)
     if (!live.replaying && live.record.origin === 'bot_work' && live.turn && !live.turn.ended) {
       const hasNonWaitActivity =
@@ -30257,7 +30266,7 @@ export class SessionManager {
     live.used = true
     live.blobs = new Map(blobs.map((blob) => [blob.hash, blob]))
     for (const entry of kept) live.counter = Math.max(live.counter, idNumber(entry.id))
-    const isolated = isolateCopiedEntries(kept, () => this.nextId(live))
+    const isolated = this.drawings.carried(live.id, kept, () => this.nextId(live))
     this.emit(
       live,
       isolated.map((entry): Patch => ({ op: 'entry.add', entry })),
@@ -30401,7 +30410,7 @@ export class SessionManager {
       live.used = true
       live.blobs = new Map(blobs.map((blob) => [blob.hash, blob]))
       for (const entry of kept) live.counter = Math.max(live.counter, idNumber(entry.id))
-      const isolated = isolateCopiedEntries(kept, () => this.nextId(live))
+      const isolated = this.drawings.carried(live.id, kept, () => this.nextId(live))
       const entryId = this.nextId(live)
       record.carry = { entryId, fromTurn: 1 }
       this.emit(
@@ -32627,6 +32636,7 @@ export class SessionManager {
     live.scope.thoughts.clear()
     live.scope.thoughtStarts.clear()
     if (patches.length > 0) this.emit(live, patches)
+    this.drawings.turnEnded(live)
   }
 
   /** Settles the turn; returns its `turn_end` entry's id when one is appended. */
@@ -46059,6 +46069,7 @@ export class SessionManager {
 
   private removeThreads(sessionIds: string[]): void {
     if (sessionIds.length === 0) return
+    this.drawings.removed(sessionIds)
     for (const sessionId of sessionIds) this.deps.onThreadHistoryChanged?.(sessionId)
     this.deps.threads
       ?.remove(sessionIds)

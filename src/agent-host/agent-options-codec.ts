@@ -228,6 +228,8 @@ function optionOf(value: unknown): ConfigOption | null {
           ...(c.featured === true ? { featured: true as const } : {}),
           ...(typeof c.shownAs === 'string' ? { shownAs: c.shownAs } : {}),
           ...(typeof c.modelId === 'string' ? { modelId: c.modelId } : {}),
+          ...(typeof c.contextWindow === 'number' ? { contextWindow: c.contextWindow } : {}),
+          ...(c.isNew === true ? { isNew: true as const } : {}),
         },
       ]
     })

@@ -804,6 +804,8 @@ export interface HostBridgeCreateSessionParams {
 export type HostBridgeCall =
   /** `hostsOnly` names the paired hosts at once, without asking each for what runs there. */
   | { kind: 'list_targets'; hostsOnly?: true }
+  /** Wakes an on-demand standby host and returns its refreshed target snapshot. */
+  | { kind: 'wake_host'; hostId: string }
   | { kind: 'list_agents'; hostId: string; agentId?: AgentId; limits?: true }
   /** Answers with its `KettuRole[]`, or null from a host too old to list them. */
   | { kind: 'list_roles'; hostId: string }

@@ -45,7 +45,7 @@ import { resolveRemoteHostTargetProjects, resolveToolAgentStatus } from '@shared
 import type { Platform } from '@shared/platform'
 import { formatPortErrorMessage, isPortError } from '@shared/port-rpc'
 import type { PathCompletion } from '@shared/remote/host-admin'
-import { hostDisplayName, type HostStatus } from '@shared/remote/hosts'
+import { hostDisplayName, isHostOnDemandStandby, type HostStatus } from '@shared/remote/hosts'
 import {
   ARCHIVED_SESSIONS_LAZY_FEATURE,
   SESSION_AUTHORIZED_ROOT_FEATURE,
@@ -154,6 +154,7 @@ export async function listRemoteBotTargets(params: {
           platform: h.platform,
           ...(h.version ? { version: h.version } : {}),
           online: false,
+          ...(isHostOnDemandStandby(h) ? { onDemand: true as const } : {}),
           self: false,
           projects: [],
           agents: [],
@@ -185,6 +186,7 @@ export async function listRemoteBotTargets(params: {
           platform: h.platform,
           ...(h.version ? { version: h.version } : {}),
           online: false,
+          ...(isHostOnDemandStandby(h) ? { onDemand: true as const } : {}),
           self: false,
           projects: [],
           agents: [],
@@ -1145,8 +1147,18 @@ export async function handleBotRemoteCall(params: {
   callHost(hostId: string, method: string, payload: unknown): Promise<unknown>
   /** Optional per-host discovery timeout override (ms) forwarded to `listRemoteBotTargets`. */
   perHostTimeoutMs?: number
+  /** Transparently wakes a standby `on_demand` host and waits until its session port is open. */
+  ensureHostOnline?: (hostId: string) => Promise<boolean>
 }): Promise<BotRemoteAnswer> {
-  const { call, hosts, openHostIds, getAccountContext, callHost, perHostTimeoutMs } = params
+  const {
+    call,
+    hosts,
+    openHostIds,
+    getAccountContext,
+    callHost,
+    perHostTimeoutMs,
+    ensureHostOnline,
+  } = params
   try {
     if (call.kind === 'account_context') {
       return { ok: true, data: await getAccountContext() }
@@ -1156,11 +1168,24 @@ export async function handleBotRemoteCall(params: {
       return { ok: true, data: targets }
     }
     if (!openHostIds.has(call.hostId)) {
-      return {
-        ok: false,
-        code: 'offline',
-        message: `Host ${call.hostId} is offline.`,
-        ...(call.kind === 'send_session' ? { unsent: true as const } : {}),
+      const known = hosts.find((host) => host.id === call.hostId)
+      const mayWake = call.kind !== 'session_state' && call.kind !== 'find_request_session'
+      let woke = false
+      if (
+        mayWake &&
+        known &&
+        ensureHostOnline &&
+        (isHostOnDemandStandby(known) || known.connection.state === 'connecting')
+      ) {
+        woke = await ensureHostOnline(call.hostId)
+      }
+      if (!woke) {
+        return {
+          ok: false,
+          code: 'offline',
+          message: `Host ${call.hostId} is offline.`,
+          ...(call.kind === 'send_session' ? { unsent: true as const } : {}),
+        }
       }
     }
     switch (call.kind) {

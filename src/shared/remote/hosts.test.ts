@@ -4,6 +4,7 @@ import {
   foldedHost,
   hostDisplayName,
   hostOriginalName,
+  isHostOnDemandStandby,
   MAX_HOST_ALIASES,
   mergeHostAliases,
   nextRemoteHostName,
@@ -14,6 +15,7 @@ import {
   parseKnownHost,
   parseSshAddress,
   parseSshManageAction,
+  sshIdleTimeoutMinutes,
   sshStartupMode,
   sshTargetProblem,
   parseSshManageResult,
@@ -678,5 +680,75 @@ describe('SSH startup mode parsing', () => {
     })
     expect(parseSshManageAction({ kind: 'startup', startup: 'invalid' })).toBeNull()
     expect(parseSshManageAction({ kind: 'startup' })).toBeNull()
+  })
+
+  it('parses idleTimeoutMinutes, applies per-mode defaults, and validates idle_timeout actions', () => {
+    expect(sshIdleTimeoutMinutes(undefined)).toBe(0)
+    expect(sshIdleTimeoutMinutes({ startup: 'on_launch', idleTimeoutMinutes: 10 })).toBe(0)
+    expect(sshIdleTimeoutMinutes({ startup: 'on_demand' })).toBe(10)
+    expect(sshIdleTimeoutMinutes({ startup: 'on_demand', idleTimeoutMinutes: 0 })).toBe(0)
+    expect(sshIdleTimeoutMinutes({ startup: 'on_demand', idleTimeoutMinutes: 15 })).toBe(15)
+    expect(sshIdleTimeoutMinutes({ startup: 'manual' })).toBe(0)
+    expect(sshIdleTimeoutMinutes({ startup: 'manual', idleTimeoutMinutes: 30 })).toBe(30)
+
+    const ssh = {
+      target: 'dev@sandbox',
+      port: 47821,
+      startup: 'on_demand' as const,
+      idleTimeoutMinutes: 15,
+    }
+    expect(parseKnownHost({ ...baseHost, ssh })?.ssh).toEqual(ssh)
+    for (const bad of [-1, 1.5, 1441, '10', null]) {
+      expect(
+        parseKnownHost({
+          ...baseHost,
+          ssh: { target: 'dev@sandbox', port: 47821, idleTimeoutMinutes: bad },
+        }),
+      ).toBeNull()
+    }
+
+    expect(parseSshManageAction({ kind: 'idle_timeout', minutes: 0 })).toEqual({
+      kind: 'idle_timeout',
+      minutes: 0,
+    })
+    expect(parseSshManageAction({ kind: 'idle_timeout', minutes: 15 })).toEqual({
+      kind: 'idle_timeout',
+      minutes: 15,
+    })
+    expect(parseSshManageAction({ kind: 'idle_timeout', minutes: -5 })).toBeNull()
+    expect(parseSshManageAction({ kind: 'idle_timeout', minutes: 2000 })).toBeNull()
+  })
+
+  it('identifies standby on_demand hosts while excluding manual and manually disconnected hosts', () => {
+    expect(
+      isHostOnDemandStandby({
+        ssh: { target: 'dev@box', port: 47821, startup: 'on_demand' },
+        connection: { state: 'offline', sshPaused: 'idle' },
+      }),
+    ).toBe(true)
+    expect(
+      isHostOnDemandStandby({
+        ssh: { target: 'dev@box', port: 47821, startup: 'on_demand' },
+        connection: { state: 'offline', disconnected: true },
+      }),
+    ).toBe(false)
+    expect(
+      isHostOnDemandStandby({
+        ssh: { target: 'dev@box', port: 47821, startup: 'manual' },
+        connection: { state: 'offline', sshPaused: 'idle' },
+      }),
+    ).toBe(false)
+    expect(
+      isHostOnDemandStandby({
+        wsl: { distro: 'Ubuntu', port: 47821, startup: 'on_demand' },
+        connection: { state: 'offline', wslPaused: 'idle' },
+      }),
+    ).toBe(true)
+    expect(
+      isHostOnDemandStandby({
+        wsl: { distro: 'Ubuntu', port: 47821, startup: 'on_demand' },
+        connection: { state: 'offline', wslPaused: 'disconnected' },
+      }),
+    ).toBe(false)
   })
 })
