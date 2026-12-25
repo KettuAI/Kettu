@@ -28,19 +28,18 @@ import {
   DropdownMenuSeparator,
   DropdownMenuTrigger,
 } from '@renderer/components/ui/dropdown-menu'
+import { ModelWords, OriginWords } from '@renderer/features/agents/model-words'
 import { backToSession, botOfChatSession } from '@renderer/features/bots/open-bot-chat'
 import { TrayStyles } from '@renderer/features/session/composer/affect-styles'
 import { ContextButton } from '@renderer/features/session/composer/usage'
-import { useSessionView } from '@renderer/features/session/use-thread'
 import { AgentWorktreeLine } from '@renderer/features/session/worktree/worktree-tag'
 import { Glyph } from '@renderer/features/shell/glyph'
 import { openBotSwarm } from '@renderer/stores/bot-panel'
 import { hostOfSession, useSessionsStore } from '@renderer/stores/sessions'
 import { toggleSidePane, useViewStore } from '@renderer/stores/view'
-import { useLevelName } from '@renderer/features/session/composer/level-name'
 import { SwarmMemberAvatar } from './swarm-avatar'
-import { resolveSwarmModelLabel, type ResolvedSwarmModelLabel } from './swarm-model'
 import { useSwarmContext } from './use-swarm'
+import { useSwarmModel, type SwarmModelLabel } from './use-swarm-model'
 import './swarm.css'
 
 /** Navigates back to the Swarm's Coordinator session while preserving an open Swarm side pane. */
@@ -136,16 +135,14 @@ export function SwarmWorkerModelControl({
   session: SessionView
   swarmMember: SwarmMemberInfo
   hostId: string | null
-  model: ResolvedSwarmModelLabel | null
+  model: SwarmModelLabel | null
 }) {
-  const levelName = useLevelName()
   const { t } = useTranslation('session')
   const ctx = useSwarmContext(session.id)
   const agentDot = useAgentDot(session.agentId, hostId)
   const rawModel = swarmMember.model ?? session.subagent?.model ?? null
   const displayName = model?.name ?? rawModel ?? t('swarm.workerBar.defaultModel')
-  const displayDetail = model?.detail ? levelName(model.detail) : null
-  const fullLabel = displayDetail ? `${displayName} · ${displayDetail}` : displayName
+  const fullLabel = model?.label ?? displayName
 
   return (
     <div data-composer-own className="contents">
@@ -159,7 +156,7 @@ export function SwarmWorkerModelControl({
                 name: swarmMember.name,
                 model: fullLabel,
               })}
-              title={rawModel ?? fullLabel}
+              title={fullLabel}
             />
           }
         >
@@ -169,10 +166,11 @@ export function SwarmWorkerModelControl({
                 <AgentMark agent={session.agentId} size={14} hostId={hostId} />
               </AgentDotWrap>
             </span>
+            {model?.origin && <OriginWords origin={model.origin} />}
             <span className="ui-ccc__model-name" dir="auto">
               {displayName}
             </span>
-            {displayDetail && <span className="ui-ccc__model-detail">{displayDetail}</span>}
+            {model?.effort && <span className="ui-ccc__model-detail">{model.effort}</span>}
           </span>
           <span className="ui-ccc__chevron" aria-hidden="true">
             <Glyph icon={ArrowDown01Icon} size={14} />
@@ -216,21 +214,16 @@ export function SwarmWorkerKilledBar({
   session: SessionView | undefined
   swarmMember: SwarmMemberInfo
 }) {
-  const levelName = useLevelName()
   const { t } = useTranslation('session')
   const { coordinator, goCoordinator } = useGoCoordinator(
     summary.id,
     swarmMember.coordinatorSessionId,
   )
   const colorKey = useSwarmMemberColorKey(summary.id, swarmMember.name)
-  const parentConfig = useSessionView(swarmMember.coordinatorSessionId)?.config
-  const ownModel = swarmMember.model ?? session?.subagent?.model ?? null
-  const resolved = resolveSwarmModelLabel(parentConfig, ownModel)
-  const modelLabel = resolved
-    ? resolved.detail
-      ? `${resolved.name} · ${levelName(resolved.detail)}`
-      : resolved.name
-    : null
+  const model = useSwarmModel(
+    swarmMember.coordinatorSessionId,
+    swarmMember.model ?? session?.subagent?.model,
+  )
   const usage = session?.usage && session.usage.size > 0 ? session.usage : null
   const hostId = hostOfSession(summary)
 
@@ -262,13 +255,17 @@ export function SwarmWorkerKilledBar({
         <div className="flex min-w-0 flex-1 flex-col">
           {summary.agentWorktree && <AgentWorktreeLine worktree={summary.agentWorktree} />}
         </div>
-        {(usage || modelLabel) && (
+        {(usage || model) && (
           <span className="kettu-tray__group kettu-tray__group--end pt-1">
             <TrayStyles />
-            {modelLabel && (
-              <span className="ui-as-tray-link" data-static="" title={ownModel ?? modelLabel}>
+            {model && (
+              <span className="ui-as-tray-link" data-static="" title={model.label}>
                 <AgentMark agent={summary.agentId} size={13} hostId={hostId} />
-                <span className="kettu-tray-link__text">{modelLabel}</span>
+                <ModelWords
+                  className="kettu-tray-link__text"
+                  origin={model.origin}
+                  name={[model.name, model.effort].filter(Boolean).join(' · ')}
+                />
               </span>
             )}
             {usage && (
@@ -285,7 +282,7 @@ export function SwarmWorkerKilledBar({
                   limits={[]}
                   holding={[]}
                   account={null}
-                  model={modelLabel}
+                  model={model?.label ?? null}
                   subagent
                 />
               </AgentMarkHost.Provider>

@@ -8,7 +8,13 @@ import {
 } from '@shared/provider-model-display'
 import { offeredProviderModels, type ModelProvider } from '@shared/providers'
 import type { AgentAccount } from '@shared/agent-host'
-import { encodeProviderModelChoice, type PendingProviderSwitch } from '@shared/agent-providers'
+import {
+  decodeProviderModelChoice,
+  encodeProviderModelChoice,
+  isKettuManagedModelChoice,
+  type PendingProviderSwitch,
+} from '@shared/agent-providers'
+import { canonicalClaudeModel } from '@shared/agents'
 import type { ConfigOption, SessionProviderView } from '@shared/thread'
 import type { PickerModel } from '@renderer/components/affect/model-picker'
 import {
@@ -239,6 +245,39 @@ export function ownModelName(
     origin: origins.get(lists.chosen.value)?.lead ?? '',
     name: nameParts(lists.chosen).name,
   }
+}
+
+/**
+ * A model that ran for a session, by what that session offers: `choice` is the one of its menu the
+ * reported `id` stands for. `providers` are those the session's agent has in its menu.
+ */
+export function ranModelName(
+  id: string,
+  choice: NonNullable<ConfigOption['choices']>[number] | null,
+  session: {
+    choices: readonly NonNullable<ConfigOption['choices']>[number][]
+    provider: SessionProviderView | null
+    providers: readonly ModelProvider[]
+    account: AgentAccount | null | undefined
+  },
+): NamedModel {
+  const { providers, account } = session
+  const own = session.choices.filter((one) => !isKettuManagedModelChoice(one))
+  const encoded = choice && decodeProviderModelChoice(choice.value)
+  const providerId = encoded?.providerId ?? session.provider?.providerId
+  const provider = providers.find((one) => one.id === providerId)
+  const ids = [encoded?.modelId, choice?.modelId, choice?.value, id].map((one) =>
+    one ? canonicalClaudeModel(one) : null,
+  )
+  const served = provider?.models.find((one) => ids.includes(canonicalClaudeModel(one.id)))
+  if (provider && served)
+    return {
+      origin: providerModelOrigin(providers, { providerId: provider.id, modelId: served.id }),
+      name: resolveProviderModelName(served.id, served.name, modelLists(own, undefined).all),
+    }
+  return (
+    (choice && ownModelName(own, choice.value, account)) ?? { origin: '', name: choice?.name || id }
+  )
 }
 
 export const namedModelText = (model: NamedModel): string => words([model.origin, model.name])

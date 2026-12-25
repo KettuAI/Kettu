@@ -104,6 +104,7 @@ import {
   withOrigins,
   type RowFacts,
 } from '@renderer/features/agents/model-origins'
+import { OriginWords } from '@renderer/features/agents/model-words'
 import { NoModelFound } from '@renderer/features/agents/provider-menu'
 import {
   LEADING_NEW_MODELS,
@@ -2574,7 +2575,7 @@ export const AgentModelPicker = memo(function AgentModelPicker({
                     </span>
                   </>
                 )}
-                {activeSource && <span className="kmp-prov">{activeSource}</span>}
+                {activeSource && <OriginWords origin={activeSource} />}
                 <span className="ui-mdpc__name" data-accent={outOfCredit ? undefined : ''}>
                   <Swap id={`${activeAgentId}:${triggerModelName}`}>{triggerModelName}</Swap>
                 </span>
