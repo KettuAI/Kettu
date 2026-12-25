@@ -1211,7 +1211,14 @@
       "leaveFailed": "没能退出完全访问",
       "waitingPrompt": "请先处理当前的确认或提问卡片，再切换完全访问",
       "backgroundRunning": "请先停止正在运行的后台任务、定时任务或子智能体，再切换完全访问",
-      "cancelling": "请等待当前回合停止后再切换完全访问"
+      "cancelling": "请等待当前回合停止后再切换完全访问",
+      "switchCancelledTitle": "挂起的「{{target}}」切换已取消",
+      "switchCancelledDescription": "回合已停止，但仍有后台命令或子智能体在运行，当前仍为「{{current}}」模式。请在后台任务结束后重新切换。"
+    },
+    "strippedOutput": {
+      "title": "已清理本轮回复中异常的内部标签输出",
+      "emptyDescription": "清理后本轮没有剩余有效回复。上下文可能接近上限，建议运行 /compact 压缩上下文或新开会话。",
+      "largeDescription": "已从本轮回复中清理大量异常的内部标签输出。上下文可能接近上限，建议运行 /compact 压缩上下文或新开会话。"
     },
     "mcpBlocked": {
       "title": "{{agent}} 未加载任何 MCP 工具",

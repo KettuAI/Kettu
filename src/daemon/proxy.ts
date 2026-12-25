@@ -145,29 +145,70 @@ export function ownRelayBypassUrl(
 }
 
 /**
+ * Validates one daemon proxy URL with the same syntax, port, path/query/fragment, and protocol
+ * rules for both saved `proxy.url` settings and environment proxy variables.
+ */
+function validateDaemonProxyUrl(
+  raw: string,
+  label: string,
+  options: { allowBareHostPort?: boolean; allowSocksCredentials?: boolean } = {},
+): { normalized: string; problem: null } | { normalized: null; problem: string } {
+  const trimmed = raw.trim()
+  if (!trimmed || /\s/.test(trimmed)) {
+    return {
+      normalized: null,
+      problem: `${label} must use http, https, socks, or socks5 (such as http://proxy.example.com:8080)`,
+    }
+  }
+  const hasScheme = /^[a-z][a-z0-9+.-]*:\/\//i.test(trimmed)
+  const candidate = hasScheme
+    ? options.allowBareHostPort && /^socks5h:\/\//i.test(trimmed)
+      ? `socks5://${trimmed.slice('socks5h://'.length)}`
+      : trimmed
+    : options.allowBareHostPort
+      ? `http://${trimmed}`
+      : trimmed
+  const issue = checkCustomProxyUrl(candidate)
+  if (issue === 'socks-credentials' && !options.allowSocksCredentials) {
+    return {
+      normalized: null,
+      problem: `${label} cannot include SOCKS credentials; use an HTTP/HTTPS proxy or an unauthenticated local SOCKS bridge`,
+    }
+  }
+  if (issue === 'path-query-fragment' || hasProxyUrlPathQueryOrFragment(candidate)) {
+    return {
+      normalized: null,
+      problem: `${label} cannot include a path, query, or fragment; use only scheme://host:port`,
+    }
+  }
+  if (issue === 'invalid') {
+    return {
+      normalized: null,
+      problem: hasInvalidCustomProxyPort(candidate)
+        ? `${label} port must be a number from 1 to 65535`
+        : `${label} must use http, https, socks, or socks5 (such as http://proxy.example.com:8080)`,
+    }
+  }
+  const normalized = options.allowBareHostPort
+    ? normalizeProxyUrl(trimmed)
+    : normalizeCustomProxyUrl(trimmed)
+  const parsed = normalized ? URL.parse(normalized) : null
+  if (!normalized || !parsed || !DAEMON_PROCESS_PROXY_PROTOCOLS.has(parsed.protocol)) {
+    return {
+      normalized: null,
+      problem: `${label} protocol is not supported by the daemon; use an http, https, socks, or socks5 URL`,
+    }
+  }
+  return { normalized, problem: null }
+}
+
+/**
  * Validates a custom proxy setting before the running daemon persists or applies it. Returns a
  * human-readable reason (without credentials) when rejected, or `null` when valid.
  */
 export function validateDaemonCustomProxy(proxy: ProxySettings): string | null {
   if (proxy.mode !== 'custom') return null
-  const issue = checkCustomProxyUrl(proxy.url)
-  if (issue === 'socks-credentials') {
-    return 'proxy.url cannot include SOCKS credentials; use an HTTP/HTTPS proxy or an unauthenticated local SOCKS bridge'
-  }
-  if (issue === 'path-query-fragment' || hasProxyUrlPathQueryOrFragment(proxy.url)) {
-    return 'proxy.url cannot include a path, query, or fragment; use only scheme://host:port'
-  }
-  if (issue === 'invalid') {
-    return hasInvalidCustomProxyPort(proxy.url)
-      ? 'proxy.url port must be a number from 1 to 65535'
-      : 'proxy.url must use http, https, socks, or socks5 (such as http://proxy.example.com:8080)'
-  }
-  const normalized = normalizeCustomProxyUrl(proxy.url)
-  const parsed = URL.parse(normalized)
-  if (!parsed || !DAEMON_PROCESS_PROXY_PROTOCOLS.has(parsed.protocol)) {
-    return 'proxy.url protocol is not supported by the daemon; use an http, https, socks, or socks5 URL'
-  }
-  return null
+  return validateDaemonProxyUrl(proxy.url, 'proxy.url').problem
 }
 
 /**
@@ -184,13 +225,39 @@ export function savedDaemonProxyWarning(proxy: ProxySettings): string | null {
   return `Ignoring ${kind} saved proxy.url (${redacted}): ${problem}. Connecting directly; run "kettu proxy clear" to remove it.`
 }
 
+export interface InvalidEnvProxyEntry {
+  key: string
+  /** Credential-redacted raw environment value. */
+  redactedValue: string
+  /** Credential-redacted reason why the variable is unusable. */
+  reason: string
+  /** Credential-redacted warning line for logs and stderr. */
+  warning: string
+}
+
+export interface SanitizedEnvironmentProxy {
+  /** Copy of input variables with valid proxy URLs normalized and invalid ones removed. */
+  sanitized: Env
+  /** Invalid or unsupported environment proxy variables that were dropped. */
+  invalid: InvalidEnvProxyEntry[]
+  /** Whether at least one valid proxy URL remains after sanitization. */
+  hasValidProxy: boolean
+}
+
+/** Formats a credential-safe summary of one or more invalid environment proxy variables. */
+export function formatInvalidEnvProxyReason(invalid: readonly InvalidEnvProxyEntry[]): string {
+  return invalid.map((entry) => entry.reason).join('; ')
+}
+
 /**
- * Normalizes environment proxy URLs (defaulting bare `host:port` values to `http://` via
- * `normalizeProxyUrl`) and drops any invalid or path/query/fragment entries with redacted warnings.
+ * Validates and normalizes environment proxy URLs using the daemon's proxy validation rules.
+ * Bare `host:port` values default to `http://` and `socks5h://` normalizes to `socks5://`;
+ * invalid or unsupported entries are dropped with credential-redacted warnings.
  */
-function sanitizeEnvironmentProxyVars(variables: Env): { sanitized: Env; warnings: string[] } {
+export function inspectEnvironmentProxyVars(variables: Env): SanitizedEnvironmentProxy {
   const sanitized: Env = { ...variables }
-  const warnings: string[] = []
+  const invalid: InvalidEnvProxyEntry[] = []
+  let hasValidProxy = false
   for (const [key, raw] of Object.entries(variables)) {
     if (!PROXY_URL_UPPER.has(key.toUpperCase())) continue
     if (typeof raw !== 'string' || raw.trim() === '') {
@@ -198,21 +265,25 @@ function sanitizeEnvironmentProxyVars(variables: Env): { sanitized: Env; warning
       continue
     }
     const trimmed = raw.trim()
-    const candidate = /^[a-z][a-z0-9+.-]*:\/\//i.test(trimmed) ? trimmed : `http://${trimmed}`
-    const hasExtraParts = hasProxyUrlPathQueryOrFragment(candidate)
-    const normalized = hasExtraParts ? null : normalizeProxyUrl(trimmed)
-    if (normalized === null || hasExtraParts) {
+    const checked = validateDaemonProxyUrl(trimmed, key, {
+      allowBareHostPort: true,
+      allowSocksCredentials: true,
+    })
+    if (checked.problem !== null) {
       delete sanitized[key]
-      const redacted = redactProxyCredentials(trimmed)
-      const reason = hasExtraParts
-        ? 'proxy URLs cannot include a path, query, or fragment'
-        : 'not a valid http, https, or socks5 proxy URL'
-      warnings.push(`Ignoring invalid environment variable ${key} (${redacted}): ${reason}`)
+      const redactedValue = redactProxyCredentials(trimmed)
+      invalid.push({
+        key,
+        redactedValue,
+        reason: checked.problem,
+        warning: `Ignoring invalid environment variable ${key} (${redactedValue}): ${checked.problem}`,
+      })
       continue
     }
-    sanitized[key] = normalized
+    sanitized[key] = checked.normalized
+    hasValidProxy = true
   }
-  return { sanitized, warnings }
+  return { sanitized, invalid, hasValidProxy }
 }
 
 /**
@@ -284,22 +355,31 @@ export function applyDaemonProcessProxy(
     return variables
   }
 
-  const rawVariables = applyProxy(env, proxy, resolvedPlatform, bypassOptions)
-  const { sanitized, warnings } =
+  const envCheck =
     proxy.mode === 'environment'
-      ? sanitizeEnvironmentProxyVars(rawVariables)
-      : { sanitized: rawVariables, warnings: [] }
+      ? inspectEnvironmentProxyVars(env)
+      : { sanitized: env, invalid: [], hasValidProxy: false }
+  const variables = applyProxy(envCheck.sanitized, proxy, resolvedPlatform, bypassOptions)
   const chosen = JSON.stringify([
     proxy.mode,
-    ...PROXY_VARIABLES.map((name) => rawVariables[name] ?? null),
+    ...PROXY_VARIABLES.map((name) => env[name] ?? null),
+    ...PROXY_VARIABLES.map((name) => variables[name] ?? null),
   ])
   if (chosen !== applied) {
-    for (const message of warnings) warn(message)
+    for (const entry of envCheck.invalid) {
+      warn(envCheck.hasValidProxy ? `${entry.warning}.` : `${entry.warning}. Connecting directly.`)
+    }
     // Setting variables that name no proxy changes nothing, so a change starts from no proxy.
     restore?.()
     restore = null
+    if (proxy.mode === 'environment' && envCheck.invalid.length > 0 && !envCheck.hasValidProxy) {
+      applied = chosen
+      appliedFallbackDirect = true
+      appliedFallbackReason = formatInvalidEnvProxyReason(envCheck.invalid)
+      return variables
+    }
     try {
-      restore = applyGlobalProxyFromSanitizedEnv(sanitized)
+      restore = applyGlobalProxyFromSanitizedEnv(variables)
       applied = chosen
       appliedFallbackDirect = false
       appliedFallbackReason = null
@@ -310,12 +390,14 @@ export function applyDaemonProcessProxy(
       const detail = redactProxyErrorText(errorText(error))
       appliedFallbackReason = detail
       warn(`Ignoring invalid environment proxy configuration: ${detail}. Connecting directly.`)
-      return stripProxyEnv(sanitized)
+      return stripProxyEnv(variables)
     }
   } else if (appliedFallbackDirect) {
-    return stripProxyEnv(sanitized)
+    return envCheck.invalid.length > 0 && !envCheck.hasValidProxy
+      ? variables
+      : stripProxyEnv(variables)
   }
-  return sanitized
+  return variables
 }
 
 /** Resets cached process-global proxy state in unit tests. */

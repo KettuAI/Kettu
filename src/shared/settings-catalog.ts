@@ -1435,10 +1435,21 @@ const ENTRIES = {
     part: 'desktop',
     kind: 'list',
   },
+  'appearance.power-saving': {
+    section: 'appearance',
+    row: 'power-saving',
+    group: 'appearance.groups.motion',
+    name: 'appearance.powerSaving.name',
+    description: 'appearance.powerSaving.description',
+    keywords: 'appearance.powerSaving.keywords',
+    part: 'desktop',
+    access: 'change',
+    ...flag('appearance', 'powerSaving', (file) => file.appearance.powerSaving),
+  },
   'appearance.reduce-motion': {
     section: 'appearance',
     row: 'reduce-motion',
-    group: 'appearance.groups.theme',
+    group: 'appearance.groups.motion',
     name: 'appearance.reduceMotion.name',
     description: {
       mac: 'appearance.reduceMotion.description',
@@ -1457,7 +1468,7 @@ const ENTRIES = {
   'appearance.background-motion': {
     section: 'appearance',
     row: 'background-motion',
-    group: 'appearance.groups.theme',
+    group: 'appearance.groups.motion',
     name: 'appearance.backgroundMotion.name',
     description: 'appearance.backgroundMotion.description',
     keywords: 'appearance.backgroundMotion.keywords',

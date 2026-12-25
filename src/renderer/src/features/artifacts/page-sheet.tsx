@@ -4,6 +4,7 @@ import { useTranslation } from 'react-i18next'
 import { ARTIFACT_ENTRY, isWebPageFile } from '@shared/artifact-files'
 import type { PageErrors } from '@shared/artifact-runtime/page-errors'
 import type { ArtifactScrollTarget } from '@shared/artifact-scroll'
+import { createPageSheetLoadState, stepPageSheetLoad } from '@shared/page-sheet-load'
 import { Icon, Popover } from '@renderer/components/affect/app-shell'
 import { Button } from '@renderer/components/affect/button'
 import { toast } from '@renderer/components/ui/toast'
@@ -152,17 +153,14 @@ export function PageSheet({
   // link in the page led to, which the frame already shows until then. Each ask loads, even the
   // file the frame was given last, since a link may have led it elsewhere since.
   const safeFile = normalizeWebPageFile(file)
-  const [reached, setReached] = useState<string | null | undefined>(undefined)
-  const [load, setLoad] = useState({ file: safeFile, seq: 0 })
-  const [was, setWas] = useState({ file: safeFile, version: shown.version, reloads })
-  if (was.file !== safeFile || was.version !== shown.version || was.reloads !== reloads) {
-    setWas({ file: safeFile, version: shown.version, reloads })
-    if (was.file !== safeFile && safeFile !== reached) {
-      setLoad((l) => ({ file: safeFile, seq: l.seq + 1 }))
-    } else if (was.version !== shown.version || was.reloads !== reloads) {
-      setLoad((l) => ({ file: safeFile, seq: l.seq }))
-    }
-  }
+  const [nav, setNav] = useState(() => createPageSheetLoadState(safeFile, shown.version, reloads))
+  const currentNav = stepPageSheetLoad(nav, {
+    file: safeFile,
+    version: shown.version,
+    reloads,
+  })
+  if (currentNav !== nav) setNav(currentNav)
+  const load = currentNav.load
   const resolved = resolveWebPageFile(load.file, shown.paths)
   const loads = resolved === ARTIFACT_ENTRY ? null : resolved
   const src = framePageUrl(url, shown, loads ? { group: 0, index: 0, file: loads } : undefined)
@@ -173,8 +171,10 @@ export function PageSheet({
   const navigated = (path: string): void => {
     if (!isWebPageFile(path) || !shown.paths.has(path)) return
     const next = normalizeWebPageFile(path)
-    setReached(next)
-    if (next !== safeFile) onFile(next)
+    if (next !== safeFile) {
+      setNav((prev) => ({ ...prev, reached: next }))
+      onFile(next)
+    }
   }
   // What the page reported belongs to the load it came from: another load starts with none.
   useEffect(() => clearPageErrors(origin), [origin, src, reloads, load.seq, stopped])
@@ -286,7 +286,10 @@ export function PageSheet({
           label={t('sheet.files')}
           rows={rows}
           current={onScreen}
-          onPick={(path) => onFile(normalizeWebPageFile(path))}
+          onPick={(path) => {
+            setNav((prev) => (prev.reached === undefined ? prev : { ...prev, reached: undefined }))
+            onFile(normalizeWebPageFile(path))
+          }}
         />
       )}
       <ViewerDock

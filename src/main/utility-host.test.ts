@@ -1,4 +1,5 @@
 import { EventEmitter } from 'node:events'
+import { PassThrough } from 'node:stream'
 import type { MessagePortMain, UtilityProcess, WebContents } from 'electron'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import {
@@ -13,8 +14,8 @@ type FromChild =
 
 class FakeChild extends EventEmitter {
   pid = 1234
-  stdout = null
-  stderr = null
+  stdout: PassThrough | null = null
+  stderr: PassThrough | null = null
   readonly posted: Array<{ message: unknown; transfer?: unknown[] }> = []
   killed = false
 
@@ -69,7 +70,7 @@ class FakeWebContents extends EventEmitter {
   }
 }
 
-function createFakeRuntime(): {
+function createFakeRuntime(options?: { pipeStreams?: boolean }): {
   runtime: UtilityHostRuntime
   children: FakeChild[]
   forkOptions: Array<Record<string, unknown> | undefined>
@@ -77,9 +78,13 @@ function createFakeRuntime(): {
   const children: FakeChild[] = []
   const forkOptions: Array<Record<string, unknown> | undefined> = []
   const runtime: UtilityHostRuntime = {
-    fork: ((_modulePath: string, _args?: string[], options?: Record<string, unknown>) => {
-      forkOptions.push(options)
+    fork: ((_modulePath: string, _args?: string[], forkOpts?: Record<string, unknown>) => {
+      forkOptions.push(forkOpts)
       const child = new FakeChild()
+      if (options?.pipeStreams) {
+        child.stdout = new PassThrough()
+        child.stderr = new PassThrough()
+      }
       child.pid = 2000 + children.length
       children.push(child)
       return child as unknown as UtilityProcess
@@ -607,5 +612,54 @@ describe('UtilityHost confirms what it took', () => {
     expect(answers()).toEqual([64, 128, 192].map((count) => ({ type: 'flow:ack', count })))
     expect(onMessage).not.toHaveBeenCalled()
     child.emitCleanExit()
+  })
+})
+
+describe('UtilityHost bounded output forwarding (#11798)', () => {
+  it('truncates lines over 64 KiB, drops the remainder until newline, and records final CR progress', async () => {
+    const { runtime, children } = createFakeRuntime({ pipeStreams: true })
+    const logged: string[] = []
+    const logSpy = vi.spyOn(console, 'log').mockImplementation((...args: unknown[]) => {
+      logged.push(args.map(String).join(' '))
+    })
+    try {
+      const host = new UtilityHostCore<ToChild, FromChild>(
+        {
+          label: 'test-host',
+          modulePath: '/fake/host.js',
+          serviceName: 'Test Host',
+          initMessage: () => ({ type: 'init' }),
+          shutdownMessage: { type: 'shutdown' },
+          readyType: 'ready',
+          stoppedType: 'stopped',
+          onMessage: () => {},
+        },
+        runtime,
+      )
+      host.start()
+      const stdout = children[0]!.stdout!
+      stdout.write('a'.repeat(70 * 1024))
+      // Truncated prefix must be emitted immediately when the 64 KiB cap is exceeded.
+      expect(logged).toHaveLength(1)
+      expect(logged[0]).toContain('truncated')
+      expect(Buffer.byteLength(logged[0]!, 'utf8')).toBeLessThan(65 * 1024)
+
+      stdout.write('b'.repeat(20 * 1024) + '\nafter-long\n')
+      expect(logged).toHaveLength(3)
+      expect(logged[1]).toContain('discarded')
+      expect(logged[1]).toContain(String(26 * 1024))
+      expect(logged[2]).toBe('after-long')
+
+      // Pure CR progress stream keeps memory bounded and logs the final frame on stream end.
+      const ended = new Promise<void>((resolve) => stdout.once('end', resolve))
+      for (let i = 1; i <= 50; i++) stdout.write(`progress ${i}%\r`)
+      stdout.write('progress 100%')
+      stdout.end()
+      await ended
+      expect(logged.at(-1)).toBe('progress 100%')
+      children[0]!.emitCleanExit()
+    } finally {
+      logSpy.mockRestore()
+    }
   })
 })

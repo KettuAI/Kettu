@@ -24,6 +24,7 @@ import {
   type BrowserExtensionDownloadTarget,
   type BrowserExtensionReleaseNoteTag,
 } from '@shared/browser-extension-updates'
+import { shownReduceMotion } from '@shared/settings'
 import { Button, buttonVariants } from '@renderer/components/ui/button'
 import {
   Dialog,
@@ -98,7 +99,7 @@ export function BrowserExtensionUpdateDialog() {
 
   const cloudEnabled = useSettingsStore((s) => s.settings.cloud.enabled)
   const updateSource = useSettingsStore((s) => s.settings.updates.source)
-  const reduceMotionSetting = useSettingsStore((s) => s.settings.appearance.reduceMotion)
+  const reduceMotionSetting = useSettingsStore((s) => shownReduceMotion(s.settings.appearance))
 
   const [copiedUrl, setCopiedUrl] = useState(false)
 

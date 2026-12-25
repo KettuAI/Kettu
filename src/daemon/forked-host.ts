@@ -7,6 +7,7 @@ import { fork, type ChildProcess } from 'node:child_process'
 import { rm } from 'node:fs/promises'
 import { STOP_TIMEOUT_MS } from '@shared/host-stop'
 import { isInspectorMessage } from '@shared/log/debug-inspector'
+import { forwardOutputLines } from '@shared/log/forward-output'
 import { privateSocketPath, type SocketPath } from '@shared/socket-port'
 import type { Logger } from '../main/log'
 import {
@@ -508,26 +509,12 @@ export class ForkedHost<ToChild, FromChild extends { type: string }> {
   }
 
   private forwardOutput(child: ChildProcess): void {
-    const forward = (stream: NodeJS.ReadableStream | null, write: (line: string) => void): void => {
-      if (!stream) return
-      let partial = ''
-      stream.setEncoding('utf8')
-      stream.on('data', (chunk: string) => {
-        const lines = (partial + chunk).split(/\r?\n/)
-        partial = lines.pop() ?? ''
-        for (const line of lines) if (line.length > 0) write(line)
-      })
-      stream.on('end', () => {
-        if (partial.length > 0) write(partial)
-        partial = ''
-      })
-    }
     // A host writes its own log; its stdout only echoes that to a terminal. Its stderr holds what
     // it could not log, such as a crash before its log opened.
-    forward(child.stdout, (line) => {
+    forwardOutputLines(child.stdout, (line) => {
       if (process.stdout.isTTY) process.stdout.write(`${line}\n`)
     })
-    forward(child.stderr, (line) => this.config.log.warn(line))
+    forwardOutputLines(child.stderr, (line) => this.config.log.warn(line))
   }
 }
 
