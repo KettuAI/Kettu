@@ -1,6 +1,7 @@
 import { shouldAutoArchiveFinishedBotWork } from '@shared/session-auto-archive'
 import {
   BOT_TERMINAL_STATUSES,
+  isBotRequestWaitingLimit,
   type Bot,
   type BotRemoteAnswer,
   type BotRemoteCall,
@@ -36,6 +37,7 @@ import {
   DELIVERY_CLEANUP_MAX_RETRIES,
   DELIVERY_CLEANUP_MAX_BACKOFF_MS,
 } from './delivery-cleanup'
+import { plannedLimitContinueAt } from './work-state'
 
 /** What it needs of the Bot manager. */
 export interface DeliveryActionsHost {
@@ -325,14 +327,15 @@ export class DeliveryActions {
 
   /** 检查本地工作会话是否仍被后台任务、定时唤醒或活跃运行持有，持有期间禁止自动清理工作树。 */
   private workSessionCleanupHold(request: BotRequest): string | null {
+    if (isBotRequestWaitingLimit(request)) return 'limit-continue'
     if (!request.sessionId || request.targetHostId !== null) return null
     const held = this.host.deps.sessions.sessionHoldReason?.(request.sessionId) ?? null
     if (held !== null) return held
     if (this.host.deps.sessions.isSessionRunning(request.sessionId)) return 'running'
     if (this.host.deps.sessions.isSessionWaiting?.(request.sessionId)) return 'waiting'
-    if (this.host.deps.sessions.workState?.(request.sessionId)?.workPending === true) {
-      return 'workPending'
-    }
+    const state = this.host.deps.sessions.workState?.(request.sessionId)
+    if (state?.workPending === true) return 'workPending'
+    if (plannedLimitContinueAt(state) !== null) return 'limit-continue'
     return null
   }
 
@@ -580,6 +583,7 @@ export class DeliveryActions {
     if (this.host.findLatestRequestForSession(request.targetHostId, sessionId)?.id !== request.id) {
       return true
     }
+    if (isBotRequestWaitingLimit(request)) return true
     if (request.targetHostId !== null) return false
     if (this.host.deps.sessions.botRefOf) {
       const ref = this.host.deps.sessions.botRefOf(sessionId)
@@ -600,6 +604,7 @@ export class DeliveryActions {
         state.permissionCount > 0 ||
         state.workPending === true ||
         state.interrupted != null ||
+        plannedLimitContinueAt(state) !== null ||
         state.status === 'starting' ||
         state.status === 'running' ||
         state.status === 'awaiting_permission'

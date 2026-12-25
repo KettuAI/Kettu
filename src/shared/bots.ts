@@ -2086,12 +2086,27 @@ export function countsTowardBotDailyLimit(
   return request.startedAt !== null || !BOT_TERMINAL_STATUSES.has(request.status)
 }
 
+/** Whether work is paused after a plan usage limit with automatic continuation scheduled. */
+export function isBotRequestWaitingLimit(
+  request: Pick<BotRequest, 'status' | 'continuesAt'>,
+): boolean {
+  return (
+    request.status === 'running' &&
+    typeof request.continuesAt === 'number' &&
+    Number.isFinite(request.continuesAt)
+  )
+}
+
 /**
  * Whether work holds one of its Bot's concurrent slots: it runs, or waits for the user's answer
  * without having given its slot up yet (work that did is `approval_timeout` or queued again).
+ * Work paused waiting for a plan usage limit to reset gives up its slot until it continues.
  */
-export function holdsBotSlot(request: Pick<BotRequest, 'status'>): boolean {
-  return request.status === 'running' || request.status === 'waiting_user'
+export function holdsBotSlot(request: Pick<BotRequest, 'status' | 'continuesAt'>): boolean {
+  return (
+    (request.status === 'running' && !isBotRequestWaitingLimit(request)) ||
+    request.status === 'waiting_user'
+  )
 }
 
 /** All possible request origins for Bot dispatches and isolated external threads. */
@@ -2291,6 +2306,8 @@ export interface BotRequest {
   releasedAt?: number
   /** When its computer went away while it worked, until that is settled on reconnect. */
   cutAt?: number
+  /** When its work session plans to continue after a plan usage limit resets; set while waiting. */
+  continuesAt?: number
   /** When its computer came back after `cutAt`; a failure soon after still counts as the cut. */
   reconnectedAt?: number
   /** How many times in a row its computer cut it off before it got any further. */
@@ -3014,6 +3031,8 @@ export type BotRemoteEvent =
       lastTurnEndedAt?: number | null
       /** Terminal reason of the last turn, distinguishing stopped/cancelled turns from completed ones. */
       lastTurnReason?: StopReason | 'failed' | 'limit' | null
+      /** Planned automatic continuation time (ms) when `lastTurnReason === 'limit'`. */
+      lastTurnContinuesAt?: number | null
       /** Persisted host-restart interruption marker on the session, when unresolved. */
       interrupted?: SessionInterrupted | null
       /** When the work session last reported its change ready to deliver. */
@@ -3044,6 +3063,7 @@ export interface BotWorkSessionState extends BotWorker {
   error: string | null
   lastTurnEndedAt: number | null
   lastTurnReason?: StopReason | 'failed' | 'limit' | null
+  lastTurnContinuesAt?: number | null
   workPending: boolean
   archivedAt?: number | null
   pinnedAt?: number | null

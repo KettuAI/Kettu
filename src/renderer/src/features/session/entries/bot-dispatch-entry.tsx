@@ -53,6 +53,7 @@ export const BotDispatchEntry = memo(function BotDispatchEntry({
   const retryPending = useBotsStore((s) => s.retryPending)
   const cancelRequest = useBotsStore((s) => s.cancelRequest)
   const bot = useBotsStore((s) => (entry ? s.byId[entry.botId] : undefined))
+  const liveRequest = useBotsStore((s) => (entry ? s.requestsById[entry.requestId] : undefined))
   const botHome =
     useBotsStore((s) => (entry ? (s.homes[entry.botId] ?? null) : null)) ??
     (entry ? botHost(entry.botId) : null)
@@ -167,7 +168,7 @@ export const BotDispatchEntry = memo(function BotDispatchEntry({
           </span>
         </div>
         <span className="ks-botrow__end">
-          <RequestStatusBadge status={entry.status} />
+          <RequestStatusBadge status={entry.status} continuesAt={liveRequest?.continuesAt} />
         </span>
       </div>
 

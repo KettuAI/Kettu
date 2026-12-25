@@ -40,6 +40,7 @@ import {
   canDeleteBotRequest,
   countsTowardBotDailyLimit,
   holdsBotSlot,
+  isBotRequestWaitingLimit,
   BOT_APPROVAL_EXPIRE_MS,
   BOT_APPROVAL_RELEASE_MS,
   BOT_QUEUE_EXPIRE_MS,
@@ -401,8 +402,10 @@ import {
   botAuthorizesRemoteHost,
   describeGrants,
 } from './grants'
+import { markRequestWaitingLimit, plannedLimitContinueAt } from './work-state'
 import { assertNotReplaced, assertReplaceable, couldStillStart, isInLine } from './replaced-work'
 import {
+  evaluateCutProbe,
   isReleased,
   resumeFrom,
   resumeFromOutside,
@@ -1406,6 +1409,7 @@ export class BotManager {
       }
       if (
         request.status !== 'running' ||
+        isBotRequestWaitingLimit(request) ||
         request.archivedAt !== null ||
         request.cutAt !== undefined ||
         !request.sessionId ||
@@ -3175,7 +3179,10 @@ export class BotManager {
       ) {
         continue
       }
-      if (req.status === 'received' || req.status === 'running' || req.status === 'waiting_user') {
+      if (
+        (req.status === 'received' || req.status === 'running' || req.status === 'waiting_user') &&
+        !isBotRequestWaitingLimit(req)
+      ) {
         return true
       }
     }
@@ -4487,6 +4494,7 @@ export class BotManager {
     const working =
       !this.disposed &&
       request.status === 'running' &&
+      !isBotRequestWaitingLimit(request) &&
       request.cutAt === undefined &&
       request.archivedAt === null &&
       this.requests.get(request.id) === request &&
@@ -4567,6 +4575,7 @@ export class BotManager {
       request.targetHostId !== null ||
       request.sessionId !== sessionId ||
       request.status !== 'running' ||
+      isBotRequestWaitingLimit(request) ||
       request.archivedAt !== null ||
       request.cutAt !== undefined
     ) {
@@ -8876,7 +8885,7 @@ export class BotManager {
     })
     const workLines = activeWork.map(
       (r) =>
-        `- [${r.id}] ${r.title} (${r.targetHostName} / ${r.projectName}, status=${r.status}${r.waitsFor ? `, after ${r.waitsFor}` : ''})`,
+        `- [${r.id}] ${r.title} (${r.targetHostName} / ${r.projectName}, status=${r.status}${isBotRequestWaitingLimit(r) ? ', waiting for limit reset' : ''}${r.waitsFor ? `, after ${r.waitsFor}` : ''})`,
     )
     return [
       '<kettu-bot-context>',
@@ -10930,7 +10939,8 @@ export class BotManager {
         !req ||
         req.targetHostId !== null ||
         req.archivedAt !== null ||
-        req.status !== 'running'
+        req.status !== 'running' ||
+        isBotRequestWaitingLimit(req)
       ) {
         this.startupAutoResuming.delete(id)
       }
@@ -11225,6 +11235,7 @@ export class BotManager {
     delete request.delivery
     delete request.worktreeBase
     delete request.cutAt
+    delete request.continuesAt
     delete request.reconnectedAt
     delete request.releasedAt
     delete request.waitingUserSince
@@ -12163,6 +12174,7 @@ export class BotManager {
     const hadChildOutcomes = this.requestChildHandoffs.delete(request.id)
     const releasedStartupSlot = this.releaseStartupAutoResumeSlot(request.id)
     delete request.cutAt
+    delete request.continuesAt
     delete request.reconnectedAt
     delete request.queuedSince
     delete request.queueAt
@@ -12181,6 +12193,9 @@ export class BotManager {
         if (this.deps.sessions.stopSession) {
           await this.deps.sessions.stopSession(request.sessionId).catch(() => {})
         } else {
+          await Promise.resolve(this.deps.sessions.cancelContinue?.(request.sessionId)).catch(
+            () => {},
+          )
           await this.deps.sessions.archiveSession(request.sessionId).catch(() => {})
         }
       } else {
@@ -12565,7 +12580,10 @@ export class BotManager {
     this.cleanedUndeliveredWorktrees.delete(request.id)
     this.releaseStartupAutoResumeSlot(request.id)
 
-    const wasRunningUnarchived = request.status === 'running' && request.archivedAt === null
+    const wasRunningUnarchived =
+      request.status === 'running' &&
+      request.archivedAt === null &&
+      !isBotRequestWaitingLimit(request)
     const knownTurnEndedAt = this.lastWorkTurnEndedAt.get(request.id) ?? null
     const localTurnEndedAt =
       request.targetHostId === null && request.sessionId
@@ -12589,6 +12607,7 @@ export class BotManager {
       updatedAt: request.updatedAt,
       delivery: request.delivery,
       cutAt: request.cutAt,
+      continuesAt: request.continuesAt,
       reconnectedAt: request.reconnectedAt,
       releasedAt: request.releasedAt,
       waitingUserSince: request.waitingUserSince,
@@ -12614,6 +12633,7 @@ export class BotManager {
     request.error = null
     if (options.clearArchived) request.archivedAt = null
     delete request.cutAt
+    delete request.continuesAt
     delete request.reconnectedAt
     delete request.releasedAt
     delete request.waitingUserSince
@@ -12686,6 +12706,8 @@ export class BotManager {
     else request.delivery = snapshot.delivery
     if (snapshot.cutAt === undefined) delete request.cutAt
     else request.cutAt = snapshot.cutAt
+    if (snapshot.continuesAt === undefined) delete request.continuesAt
+    else request.continuesAt = snapshot.continuesAt
     if (snapshot.reconnectedAt === undefined) delete request.reconnectedAt
     else request.reconnectedAt = snapshot.reconnectedAt
     if (snapshot.releasedAt === undefined) delete request.releasedAt
@@ -13019,6 +13041,7 @@ export class BotManager {
     const hadChildOutcomes = this.requestChildHandoffs.delete(req.id)
     this.dropPendingReport(req.botId, req.id)
     delete req.cutAt
+    delete req.continuesAt
     delete req.reconnectedAt
     req.archivedAt = this.now()
     req.updatedAt = this.now()
@@ -14901,6 +14924,7 @@ export class BotManager {
     workPending?: boolean
     lastTurnEndedAt?: number | null
     lastTurnReason?: StopReason | 'failed' | 'limit' | null
+    lastTurnContinuesAt?: number | null
     interrupted?: SessionInterrupted | null
     droppedCalls?: string[]
     outsideTurns?: true
@@ -15173,6 +15197,9 @@ export class BotManager {
         error: event.error ?? null,
         lastTurnEndedAt: event.lastTurnEndedAt ?? null,
         ...(event.lastTurnReason !== undefined ? { lastTurnReason: event.lastTurnReason } : {}),
+        ...(event.lastTurnContinuesAt !== undefined
+          ? { lastTurnContinuesAt: event.lastTurnContinuesAt }
+          : {}),
         workPending: event.workPending === true,
         ...(event.archivedAt !== undefined ? { archivedAt: event.archivedAt } : {}),
         ...(event.interrupted !== undefined ? { interrupted: event.interrupted } : {}),
@@ -15290,7 +15317,12 @@ export class BotManager {
     const cut: BotRequest[] = []
     for (const request of this.requests.values()) {
       if (request.targetHostId !== hostId || request.cutAt !== undefined) continue
-      if (request.status !== 'running' || request.archivedAt !== null || !request.sessionId) {
+      if (
+        request.status !== 'running' ||
+        isBotRequestWaitingLimit(request) ||
+        request.archivedAt !== null ||
+        !request.sessionId
+      ) {
         continue
       }
       request.cutAt = now
@@ -15572,6 +15604,7 @@ export class BotManager {
       workPending?: boolean
       lastTurnEndedAt?: number | null
       lastTurnReason?: StopReason | 'failed' | 'limit' | null
+      lastTurnContinuesAt?: number | null
       interrupted?: SessionInterrupted | null
     },
   ):
@@ -15597,25 +15630,10 @@ export class BotManager {
     resumeArrived(request, update)
     const cutAt = request.cutAt
     if (cutAt === undefined) return { kind: 'settle' }
-    const failed = updateTurnFailureError(update) !== null
-    const working =
-      update.status === 'running' ||
-      update.status === 'starting' ||
-      update.status === 'awaiting_permission' ||
-      (!failed && update.workPending === true)
+    if (evaluateCutProbe(request, update, this.hasOpenChildWork(request)) !== 'cut_off') {
+      return { kind: 'settle' }
+    }
     const sessionInterrupted = update.interrupted ?? null
-    if (working || update.lastTurnReason === 'cancelled') return { kind: 'settle' }
-    if (!failed && this.hasOpenChildWork(request)) return { kind: 'settle' }
-    const ended = update.lastTurnEndedAt
-    // An unknown end (an older computer) counts as cut only when the turn failed.
-    const cutOff =
-      failed ||
-      sessionInterrupted !== null ||
-      ended === null ||
-      (ended !== undefined &&
-        ended < cutAt &&
-        (request.status === 'running' || isQueuedResume(request)))
-    if (!cutOff) return { kind: 'settle' }
 
     const bot = this.bots.get(request.botId)
     const requireUser = continuesOnlyByUser(sessionInterrupted)
@@ -15855,6 +15873,7 @@ export class BotManager {
     this.pendingRework.delete(request.id)
     this.wakeBoundaries.delete(request.id)
     delete request.cutAt
+    delete request.continuesAt
     delete request.reconnectedAt
     delete request.releasedAt
     delete request.queuedSince
@@ -15891,64 +15910,23 @@ export class BotManager {
       workPending?: boolean
       lastTurnEndedAt?: number | null
       lastTurnReason?: StopReason | 'failed' | 'limit' | null
+      lastTurnContinuesAt?: number | null
       interrupted?: SessionInterrupted | null
     },
   ): Promise<boolean> {
-    const failed = updateTurnFailureError(update) !== null
-    const working =
-      update.status === 'running' ||
-      update.status === 'starting' ||
-      update.status === 'awaiting_permission' ||
-      (!failed && update.workPending === true)
     const sessionInterrupted = update.interrupted ?? null
     if (request.cutAt !== undefined) {
-      const cutAt = request.cutAt
       const queuedResume = isQueuedResume(request)
-      if (working) {
+      const probe = evaluateCutProbe(request, update, this.hasOpenChildWork(request))
+      if (probe !== 'cut_off') {
         delete request.cutAt
         if (queuedResume) {
           delete request.queuedSince
           delete request.queueAt
           this.queuedResumeOptions.delete(request.id)
+          if (probe === 'settle') request.status = 'running'
         }
-        request.reconnectedAt = this.now()
-        return false
-      }
-      if (update.lastTurnReason === 'cancelled') {
-        delete request.cutAt
-        if (queuedResume) {
-          delete request.queuedSince
-          delete request.queueAt
-          this.queuedResumeOptions.delete(request.id)
-          request.status = 'running'
-        }
-        return false
-      }
-      if (!failed && this.hasOpenChildWork(request)) {
-        delete request.cutAt
-        if (queuedResume) {
-          delete request.queuedSince
-          delete request.queueAt
-          this.queuedResumeOptions.delete(request.id)
-          request.status = 'running'
-        }
-        return false
-      }
-      const ended = update.lastTurnEndedAt
-      // An unknown end (an older computer) counts as cut only when the turn failed.
-      const cutOff =
-        failed ||
-        sessionInterrupted !== null ||
-        ended === null ||
-        (ended !== undefined && ended < cutAt && (request.status === 'running' || queuedResume))
-      if (!cutOff) {
-        delete request.cutAt
-        if (queuedResume) {
-          delete request.queuedSince
-          delete request.queueAt
-          this.queuedResumeOptions.delete(request.id)
-          request.status = 'running'
-        }
+        if (probe === 'working') request.reconnectedAt = this.now()
         return false
       }
       // 仅在仍判定为中断时抑制并发重入，绝不吞掉已恢复运行、已取消或已完成的状态更新。
@@ -15980,6 +15958,8 @@ export class BotManager {
         delete request.reconnectedAt
         return false
       }
+      const failed =
+        plannedLimitContinueAt(update) === null && updateTurnFailureError(update) !== null
       if (!failed) return false
       await this.interrupt(request)
       return true
@@ -16846,6 +16826,7 @@ export class BotManager {
       workPending?: boolean
       lastTurnEndedAt?: number | null
       lastTurnReason?: StopReason | 'failed' | 'limit' | null
+      lastTurnContinuesAt?: number | null
       interrupted?: SessionInterrupted | null
     },
   ): Promise<void> {
@@ -16855,6 +16836,8 @@ export class BotManager {
       return
     }
     const cutBefore = request.cutAt
+    const prevContinuesAt = request.continuesAt
+    const plannedContinueAt = plannedLimitContinueAt(update)
     resumeArrived(request, update)
     const prevBranch = request.branch
     const prevArchivedAt = request.archivedAt
@@ -16916,6 +16899,7 @@ export class BotManager {
         request.archivedAt === null &&
         request.worktree &&
         !request.delivery &&
+        plannedContinueAt === null &&
         (update.status === 'ready' || update.status === 'closed' || update.status === 'failed') &&
         update.workPending !== true
       ) {
@@ -16934,7 +16918,7 @@ export class BotManager {
     ) {
       return
     }
-    const turnFailure = updateTurnFailureError(update)
+    const turnFailure = plannedContinueAt !== null ? null : updateTurnFailureError(update)
     if (!wasTerminalOrArchived && isReleased(request)) {
       // Work that gave its slot up stays put while its session still waits on the card.
       const stillWaiting =
@@ -17044,6 +17028,7 @@ export class BotManager {
           update.lastTurnEndedAt === null)
       if (!interruptedIdle) {
         if (update.status === 'awaiting_permission' || update.permissionCount > 0) {
+          delete request.continuesAt
           if (
             (update.directPermissionCount ?? 0) > 0 ||
             this.hasEscalatedWorkPermission(request.sessionId)
@@ -17125,19 +17110,29 @@ export class BotManager {
             }
           }
           if (!keepWaitingForInFlightAnswer) {
+            delete request.continuesAt
             request.status = 'running'
             if (prevStatus === 'waiting_user') request.error = null
           }
         } else if (update.status === 'failed') {
-          if (request.sessionId) {
+          if (request.sessionId)
             this.clearTrackedWorkPermissionsSync(request.sessionId, 'cancelled')
-          }
-          request.status = 'failed'
           request.waitingTitle = null
           request.escalatedEntryId = null
           request.escalatedSessionId = null
-          request.error = update.error ?? 'Session failed.'
-          request.endedAt = this.now()
+          if (plannedContinueAt !== null) {
+            markRequestWaitingLimit(
+              request,
+              plannedContinueAt,
+              update.lastTurnEndedAt,
+              this.lastWorkTurnEndedAt,
+            )
+          } else {
+            delete request.continuesAt
+            request.status = 'failed'
+            request.error = update.error ?? 'Session failed.'
+            request.endedAt = this.now()
+          }
         } else if (
           (update.status === 'ready' || update.status === 'closed') &&
           (prevStatus === 'running' ||
@@ -17151,80 +17146,84 @@ export class BotManager {
             request.escalatedEntryId = null
             request.escalatedSessionId = null
           }
-          if (turnFailure !== null) {
-            request.status = 'failed'
-            request.error = turnFailure
-            request.summary = null
-            request.endedAt = this.now()
-          } else if (update.workPending || this.hasOpenChildWork(request)) {
-            // Its turn ended but what it started still runs: the work is not done yet.
-            if (update.lastTurnEndedAt != null) {
-              this.lastWorkTurnEndedAt.set(request.id, update.lastTurnEndedAt)
-            }
-            request.status = 'running'
-          } else if (update.interrupted != null) {
-            // Unresolved restart interruption while idle: wait for explicit user recovery.
-            request.status = 'waiting_user'
-          } else if (update.lastTurnReason === 'cancelled') {
-            request.status = 'cancelled'
-            request.error = null
-            request.summary = null
-            request.endedAt = this.now()
-            this.dropPendingReport(bot.id, request.id)
-          } else if (update.status === 'closed' && update.lastTurnEndedAt === null) {
-            // 会话在未完成任何一轮的情况下异常关闭，不能误判为已完成交付。
-            request.status = 'failed'
-            request.error = 'Work session closed before finishing.'
-            request.summary = null
-            request.endedAt = this.now()
-          } else if (update.status === 'ready' && update.lastTurnEndedAt === null) {
-            // Session became ready before completing any turn (for example during initial setup
-            // before the first prompt runs); keep running until a turn finishes.
-            request.status = 'running'
-          } else if (this.didChildHandoffsAllFail(request)) {
-            request.status = 'failed'
-            request.summary = null
-            request.endedAt = this.now()
-            this.readingWorkReply.add(request.id)
-            let reply: string | null
-            try {
-              reply = await this.readWorkReply(request)
-            } finally {
-              this.readingWorkReply.delete(request.id)
-            }
-            if (
-              request.sessionId !== null &&
-              this.isStoppingSession(request.targetHostId, request.sessionId)
-            ) {
-              this.suppressedDeliveries.add(request.id)
-              return
-            }
-            if (this.disposed || request.status !== 'failed') return
-            const childOutcome = this.synthesizeChildHandoffOutcome(request)
-            request.error =
-              cleanText(reply) ?? childOutcome?.summary ?? 'Delegated Bot handoff failed.'
-            await this.markDeliveryStopped(bot, request)
+          if (plannedContinueAt !== null) {
+            markRequestWaitingLimit(
+              request,
+              plannedContinueAt,
+              update.lastTurnEndedAt,
+              this.lastWorkTurnEndedAt,
+            )
           } else {
-            request.status = 'delivered'
-            request.error = null
-            request.endedAt = this.now()
-            this.readingWorkReply.add(request.id)
-            let summary: string | null
-            try {
-              summary = await this.readWorkReply(request)
-            } finally {
-              this.readingWorkReply.delete(request.id)
+            delete request.continuesAt
+            if (turnFailure !== null) {
+              request.status = 'failed'
+              request.error = turnFailure
+              request.summary = null
+              request.endedAt = this.now()
+            } else if (update.workPending || this.hasOpenChildWork(request)) {
+              if (update.lastTurnEndedAt != null)
+                this.lastWorkTurnEndedAt.set(request.id, update.lastTurnEndedAt)
+              request.status = 'running'
+            } else if (update.interrupted != null) {
+              request.status = 'waiting_user'
+            } else if (update.lastTurnReason === 'cancelled') {
+              request.status = 'cancelled'
+              request.error = null
+              request.summary = null
+              request.endedAt = this.now()
+              this.dropPendingReport(bot.id, request.id)
+            } else if (update.status === 'closed' && update.lastTurnEndedAt === null) {
+              request.status = 'failed'
+              request.error = 'Work session closed before finishing.'
+              request.summary = null
+              request.endedAt = this.now()
+            } else if (update.status === 'ready' && update.lastTurnEndedAt === null) {
+              request.status = 'running'
+            } else if (this.didChildHandoffsAllFail(request)) {
+              request.status = 'failed'
+              request.summary = null
+              request.endedAt = this.now()
+              this.readingWorkReply.add(request.id)
+              let reply: string | null
+              try {
+                reply = await this.readWorkReply(request)
+              } finally {
+                this.readingWorkReply.delete(request.id)
+              }
+              if (
+                request.sessionId !== null &&
+                this.isStoppingSession(request.targetHostId, request.sessionId)
+              ) {
+                this.suppressedDeliveries.add(request.id)
+                return
+              }
+              if (this.disposed || request.status !== 'failed') return
+              const childOutcome = this.synthesizeChildHandoffOutcome(request)
+              request.error =
+                cleanText(reply) ?? childOutcome?.summary ?? 'Delegated Bot handoff failed.'
+              await this.markDeliveryStopped(bot, request)
+            } else {
+              request.status = 'delivered'
+              request.error = null
+              request.endedAt = this.now()
+              this.readingWorkReply.add(request.id)
+              let summary: string | null
+              try {
+                summary = await this.readWorkReply(request)
+              } finally {
+                this.readingWorkReply.delete(request.id)
+              }
+              if (
+                request.sessionId !== null &&
+                this.isStoppingSession(request.targetHostId, request.sessionId)
+              ) {
+                this.suppressedDeliveries.add(request.id)
+                return
+              }
+              if (this.disposed || request.status !== 'delivered') return
+              request.summary = summary
+              await this.markDeliveryStopped(bot, request)
             }
-            if (
-              request.sessionId !== null &&
-              this.isStoppingSession(request.targetHostId, request.sessionId)
-            ) {
-              this.suppressedDeliveries.add(request.id)
-              return
-            }
-            if (this.disposed || request.status !== 'delivered') return
-            request.summary = summary
-            await this.markDeliveryStopped(bot, request)
           }
         }
       }
@@ -17234,7 +17233,8 @@ export class BotManager {
       request.status === prevStatus &&
       request.branch === prevBranch &&
       request.archivedAt === prevArchivedAt &&
-      request.cutAt === cutBefore
+      request.cutAt === cutBefore &&
+      request.continuesAt === prevContinuesAt
     ) {
       return
     }
@@ -17271,8 +17271,9 @@ export class BotManager {
       this.drainAfter(request)
       return
     }
+    const enteredLimitWait = prevContinuesAt === undefined && isBotRequestWaitingLimit(request)
     const releasedStartupSlot =
-      (request.status !== 'running' || newlyArchived) &&
+      (request.status !== 'running' || isBotRequestWaitingLimit(request) || newlyArchived) &&
       this.releaseStartupAutoResumeSlot(request.id)
     const hadArchivedChildOutcomes = newlyArchived && this.requestChildHandoffs.delete(request.id)
     await this.persistRequests()
@@ -17283,8 +17284,8 @@ export class BotManager {
     if (request.status === 'waiting_user' && prevStatus !== 'waiting_user') {
       void this.channels.notifyWaitingApproval(request)
     }
-    if (newlyArchived) {
-      await this.reconcileHandoffsForRequest(request, { allowSettle: true })
+    if (newlyArchived || enteredLimitWait) {
+      if (newlyArchived) await this.reconcileHandoffsForRequest(request, { allowSettle: true })
       this.refreshReleaseForRequest(this.bots.get(request.botId) ?? bot, request)
       this.drainAfter(request)
     } else if (request.status !== prevStatus) {
@@ -17310,6 +17311,7 @@ export class BotManager {
     let scheduled: boolean
     this.finishingRequests.add(request.id)
     try {
+      delete request.continuesAt
       this.pendingRework.delete(request.id)
       this.wakeBoundaries.delete(request.id)
       this.lastWaitingProbeFailure.delete(request.id)

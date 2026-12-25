@@ -28,6 +28,7 @@ import {
   BOT_TERMINAL_STATUSES,
   compareBotQueue,
   groupBotAttempts,
+  isBotRequestWaitingLimit,
   type BotChat,
   type BotRequest,
 } from '@shared/bots'
@@ -529,4 +530,26 @@ export function botWorkRecord(
       requests: list.sort((a, b) => b.createdAt - a.createdAt),
       minutes: Math.round(list.reduce((sum, request) => sum + botWorkedMs(request), 0) / 60_000),
     }))
+}
+
+/** Part state shown for a non-attention Bot task row. */
+export function botTaskRowPartState(
+  request: Pick<BotRequest, 'status' | 'continuesAt'>,
+  done: boolean,
+): 'running' | 'queued' | 'done' | 'ended' {
+  if (isBotRequestWaitingLimit(request) || request.status === 'queued') return 'queued'
+  if (request.status === 'running' || request.status === 'received') return 'running'
+  return done ? 'done' : 'ended'
+}
+
+/** Primary timestamp shown beside a Bot task's detail state pill. */
+export function botTaskDetailTimestamp(request: BotRequest): number {
+  const { status } = request
+  if (status === 'delivered' || BOT_TERMINAL_STATUSES.has(status)) {
+    return request.endedAt ?? request.updatedAt
+  }
+  if (isBotRequestWaitingLimit(request)) return request.continuesAt!
+  if (status === 'approval_timeout') return request.releasedAt ?? request.updatedAt
+  if (status === 'running' || status === 'received') return request.startedAt ?? request.createdAt
+  return request.updatedAt
 }

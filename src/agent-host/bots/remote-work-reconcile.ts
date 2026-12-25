@@ -2,6 +2,7 @@
 
 import {
   BOT_TERMINAL_STATUSES,
+  isBotRequestWaitingLimit,
   type BotRemoteAnswer,
   type BotRemoteCall,
   type BotRequest,
@@ -11,6 +12,7 @@ import { isPortError } from '@shared/port-rpc'
 import { HostError } from '../errors'
 import { SessionToolError } from '../session-tools/errors'
 import { isLeftToUser, isQueuedResume, isReleased, updateTurnFailureError } from './resume-order'
+import { plannedLimitContinueAt } from './work-state'
 
 /** Grace period after remote work launch before a missing probe may mark the request failed. */
 export const REMOTE_MISSING_GRACE_MS = 15_000
@@ -332,7 +334,8 @@ export class RemoteWorkReconciler {
         await this.host.applySessionState(request, state)
         return
       }
-      const stateFailed = updateTurnFailureError(state) !== null
+      const plannedContinueAt = plannedLimitContinueAt(state)
+      const stateFailed = plannedContinueAt === null && updateTurnFailureError(state) !== null
       const activeInState =
         state.status === 'running' ||
         state.status === 'starting' ||
@@ -386,7 +389,13 @@ export class RemoteWorkReconciler {
           }
           return
         }
-        if (this.host.isLocalRunning(request.sessionId)) return
+        if (this.host.isLocalRunning(request.sessionId)) {
+          if (isBotRequestWaitingLimit(request)) {
+            await this.host.applySessionState(request, state)
+          }
+          return
+        }
+        const limitContinueChanged = plannedContinueAt !== (request.continuesAt ?? null)
         const settledIdle =
           (state.status === 'ready' || state.status === 'closed') &&
           state.permissionCount === 0 &&
@@ -395,7 +404,7 @@ export class RemoteWorkReconciler {
           (state.lastTurnReason === 'cancelled' ||
             state.lastTurnEndedAt !== null ||
             state.status === 'closed')
-        if (stateFailed || settledIdle) {
+        if (stateFailed || settledIdle || limitContinueChanged) {
           await this.host.applySessionState(request, state)
         }
       }
