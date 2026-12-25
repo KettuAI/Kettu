@@ -2,7 +2,9 @@ import { useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { useShallow } from 'zustand/react/shallow'
 import {
+  isTurnUsageDisplay,
   TOKEN_UNITS,
+  TURN_USAGE_DISPLAYS,
   USAGE_INDICATORS,
   type SettingsFile,
   type UsageIndicator,
@@ -369,6 +371,30 @@ export function TokenUnitChoice() {
           label: t(`settings.tokenUnit.${unit}`),
         }))}
         onChange={(tokenUnit) => apply({ usage: { tokenUnit } })}
+      />
+    </>
+  )
+}
+
+export function TurnUsageDisplayChoice() {
+  const { useSettingsStore } = useHostScope()
+  const { t } = useTranslation('usage')
+  const value = useSettingsStore((s) => {
+    const raw = s.settings.usage.turnDisplay
+    return isTurnUsageDisplay(raw) ? raw : 'cost'
+  })
+  const [apply, error] = useApply()
+  return (
+    <>
+      <ControlError error={error} />
+      <Segmented
+        label={t('settings.turnDisplay.name')}
+        value={value}
+        options={TURN_USAGE_DISPLAYS.map((mode) => ({
+          value: mode,
+          label: t(`settings.turnDisplay.${mode}`),
+        }))}
+        onChange={(turnDisplay) => apply({ usage: { turnDisplay } })}
       />
     </>
   )

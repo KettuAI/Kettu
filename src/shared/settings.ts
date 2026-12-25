@@ -17,6 +17,13 @@ import type { LanguageSetting, Locale } from './locale'
 import type { MarketServer, MarketSkill } from './marketplace'
 import type { ProjectSortMode } from './project-sort'
 import {
+  DEFAULT_IN_APP_TOAST_DURATION,
+  IN_APP_TOAST_DURATIONS,
+  inAppToastDurationMs,
+  isInAppToastDuration,
+  type InAppToastDuration,
+} from './attention-toast'
+import {
   DEFAULT_NOTIFICATION_SOUND_TIMING,
   DEFAULT_NOTIFICATION_SOUNDS,
   type NotificationSoundMap,
@@ -115,6 +122,13 @@ export {
   resolveTrayIconStyle,
   TRAY_ICON_STYLES,
   type TrayIconStyle,
+}
+export {
+  DEFAULT_IN_APP_TOAST_DURATION,
+  IN_APP_TOAST_DURATIONS,
+  inAppToastDurationMs,
+  isInAppToastDuration,
+  type InAppToastDuration,
 }
 export {
   DEFAULT_REMOTE_DESKTOP_SETTINGS,
@@ -417,6 +431,7 @@ export interface SettingsFile {
     sound: boolean
     soundTiming: NotificationSoundTiming // play only in background or always
     sounds: NotificationSoundMap // per-scenario preset; merged by scenario on update
+    toastDuration: InAppToastDuration // how long in-window attention notices stay before auto-dismissing
     badge: boolean // the Dock icon on macOS, the taskbar button on Windows
     // macOS: the notch island shows what needs the user, in place of the notifications of the
     // kinds it shows, while it runs
@@ -520,6 +535,7 @@ export interface SettingsFile {
     sidebar: 'today' | 'cost' | 'limit' | 'off' // what the sidebar's Usage row shows at its end
     limits: 'used' | 'left' // plan limits as the share used or the share left
     tokenUnit: TokenUnit // how compact token and usage counts are abbreviated
+    turnDisplay: TurnUsageDisplay // what the per-turn usage button under a reply shows
     indicators: UsageIndicator[] // live usage indicators shown on the session composer bar; replaced whole
   }
   remote: {
@@ -1045,6 +1061,14 @@ export function isTokenUnit(value: unknown): value is TokenUnit {
   return (TOKEN_UNITS as readonly unknown[]).includes(value)
 }
 
+/** What the per-turn usage button under an assistant reply displays when a price is known. */
+export const TURN_USAGE_DISPLAYS = ['cost', 'tokens', 'both'] as const
+export type TurnUsageDisplay = (typeof TURN_USAGE_DISPLAYS)[number]
+
+export function isTurnUsageDisplay(value: unknown): value is TurnUsageDisplay {
+  return (TURN_USAGE_DISPLAYS as readonly unknown[]).includes(value)
+}
+
 /** Live usage indicators that can appear on the session composer bar. */
 export const USAGE_INDICATORS = ['context', 'quota', 'reset', 'cacheHit'] as const
 export type UsageIndicator = (typeof USAGE_INDICATORS)[number]
@@ -1448,6 +1472,7 @@ export const DEFAULT_SETTINGS: SettingsFile = {
     sound: false,
     soundTiming: DEFAULT_NOTIFICATION_SOUND_TIMING,
     sounds: { ...DEFAULT_NOTIFICATION_SOUNDS },
+    toastDuration: DEFAULT_IN_APP_TOAST_DURATION,
     badge: true,
     island: true,
     islandStyle: 'auto',
@@ -1493,6 +1518,7 @@ export const DEFAULT_SETTINGS: SettingsFile = {
     sidebar: 'today',
     limits: 'used',
     tokenUnit: 'locale',
+    turnDisplay: 'cost',
     indicators: [...DEFAULT_USAGE_INDICATORS],
   },
   remote: {

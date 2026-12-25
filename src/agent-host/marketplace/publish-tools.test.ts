@@ -912,4 +912,88 @@ describe('Marketplace gates by access tier', () => {
     await harness.tools.call(CALLER, MARKET_UNLIST, { listing: '@ada/public-one' })
     expect(harness.asks).toHaveLength(1)
   })
+
+  it('carries minKettuVersion 0.1.109 in check, ask, and published manifest when workflow sets limits.parallel', async () => {
+    const parallelDir = await mkdtemp(path.join(os.tmpdir(), 'kettu-publish-parallel-'))
+    const defaultDir = await mkdtemp(path.join(os.tmpdir(), 'kettu-publish-default-'))
+    try {
+      await writeFile(
+        path.join(parallelDir, 'workflow.yaml'),
+        `format: 2
+name: Parallel Pipeline
+description: Runs five steps concurrently.
+limits:
+  parallel: 5
+steps:
+  - id: run
+    name: Run
+    prompt: Execute work.
+    next: done
+`,
+      )
+      await writeFile(
+        path.join(defaultDir, 'workflow.yaml'),
+        `format: 2
+name: Default Pipeline
+description: Runs with default concurrency.
+steps:
+  - id: run
+    name: Run
+    prompt: Execute work.
+    next: done
+`,
+      )
+
+      const workflowListing = makeListing({
+        slug: 'parallel-pipeline',
+        name: 'Parallel Pipeline',
+        kind: 'workflow',
+        minKettuVersion: '0.1.109',
+      })
+      const harness = createHarness({
+        mine: MINE,
+        publishResult: workflowListing,
+        answer: { decision: 'confirm', visibility: 'public', notes: null },
+      })
+
+      const checked = await harness.tools.call(CALLER, MARKET_CHECK, { path: parallelDir })
+      expect(checked.structuredContent).toMatchObject({
+        ready: true,
+        minKettuVersion: '0.1.109',
+      })
+      expect((checked.content[0] as { text: string }).text).toContain('0.1.109')
+
+      await harness.tools.call(CALLER, MARKET_PUBLISH, { path: parallelDir })
+      expect(harness.asks[0]).toMatchObject({ minKettuVersion: '0.1.109' })
+      const publishCall = harness.calls.find((c) => c.kind === 'publish')
+      expect(publishCall).toBeDefined()
+      expect(
+        (publishCall as Extract<MarketCall, { kind: 'publish' }>).manifest.minKettuVersion,
+      ).toBe('0.1.109')
+
+      // A workflow without limits.parallel omits minKettuVersion from check, ask, and manifest.
+      const defaultHarness = createHarness({
+        mine: MINE,
+        publishResult: makeListing({
+          slug: 'default-pipeline',
+          name: 'Default Pipeline',
+          kind: 'workflow',
+        }),
+        answer: { decision: 'confirm', visibility: 'public', notes: null },
+      })
+      const defaultChecked = await defaultHarness.tools.call(CALLER, MARKET_CHECK, {
+        path: defaultDir,
+      })
+      expect(defaultChecked.structuredContent).not.toHaveProperty('minKettuVersion')
+      await defaultHarness.tools.call(CALLER, MARKET_PUBLISH, { path: defaultDir })
+      expect(defaultHarness.asks[0]?.minKettuVersion).toBeUndefined()
+      const defaultPublishCall = defaultHarness.calls.find((c) => c.kind === 'publish')
+      expect(
+        (defaultPublishCall as Extract<MarketCall, { kind: 'publish' }>).manifest.minKettuVersion,
+      ).toBeUndefined()
+    } finally {
+      await rm(parallelDir, { recursive: true, force: true })
+      await rm(defaultDir, { recursive: true, force: true })
+    }
+  })
 })

@@ -1022,6 +1022,15 @@
       "sound": "Sound",
       "sameSound": "Same as a finished turn"
     },
+    "toastDuration": {
+      "name": "In-app notice duration",
+      "description": "How long in-window notices for finished turns and requests stay on screen while Kettu is in front. Action feedback toasts are unchanged.",
+      "keywords": "in-app notice toast duration timeout stay dismiss manual",
+      "6s": "6 seconds (default)",
+      "15s": "15 seconds",
+      "30s": "30 seconds",
+      "manual": "Until closed"
+    },
     "sound": {
       "name": "Play a sound",
       "description": "Configure subtle per-scenario sounds for approvals, finished turns, Bots, subtasks, and errors, with inline preview.",

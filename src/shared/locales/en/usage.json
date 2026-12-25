@@ -609,6 +609,14 @@
       "locale": "Follow language",
       "kmb": "K / M / B"
     },
+    "turnDisplay": {
+      "name": "Reply usage button",
+      "description": "What the per-turn usage button under a reply shows. Models without a known price always show tokens.",
+      "keywords": "turn usage reply button cost tokens both dollars price per turn",
+      "cost": "Cost",
+      "tokens": "Tokens",
+      "both": "Both"
+    },
     "clear": {
       "name": "Clear Kettu’s record",
       "description": "Deletes only what Kettu counted; agents’ own logs are not affected.",

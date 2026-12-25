@@ -4,6 +4,7 @@
 
 import { defaultAgentChoice, defaultAgentPatch } from './agent-availability'
 import { isFullAccessMode, isUnrestrictedSandboxMode, takesOptionalPermissionModes } from './agents'
+import { IN_APP_TOAST_DURATIONS } from './attention-toast'
 import { AUTOFIX_FAILURES_MAX, AUTOFIX_FAILURES_MIN } from './autofix'
 import { takesAutoCompact } from './auto-compact'
 import {
@@ -66,6 +67,7 @@ import {
   THOUGHT_EXPAND_MODES,
   TOKEN_UNITS,
   TRAY_ICON_STYLES,
+  TURN_USAGE_DISPLAYS,
   ZOOM_PERCENT_MAX,
   ZOOM_PERCENT_MIN,
   type AgentProxySettings,
@@ -1595,6 +1597,25 @@ const ENTRIES = {
     access: 'change',
     on: (ctx) => ctx.desktop,
     ...flag('notifications', 'plugins', (file) => file.notifications.plugins),
+  },
+  'notifications.toast-duration': {
+    section: 'notifications',
+    row: 'toast-duration',
+    group: 'notifications.groups.how',
+    name: 'notifications.toastDuration.name',
+    description: 'notifications.toastDuration.description',
+    keywords: 'notifications.toastDuration.keywords',
+    part: 'desktop',
+    access: 'change',
+    ...pick(
+      'notifications',
+      'toastDuration',
+      (file) => file.notifications.toastDuration,
+      IN_APP_TOAST_DURATIONS.map((value) => ({
+        value,
+        label: { key: `notifications.toastDuration.${value}` },
+      })),
+    ),
   },
   'notifications.sound': {
     section: 'notifications',
@@ -3223,6 +3244,22 @@ const ENTRIES = {
       'tokenUnit',
       (file) => file.usage.tokenUnit,
       choices(TOKEN_UNITS, (unit) => `usage:settings.tokenUnit.${unit}`),
+    ),
+  },
+  'usage.turn-display': {
+    section: 'storage',
+    row: 'turn-display',
+    group: 'storage.groups.usage',
+    name: 'usage:settings.turnDisplay.name',
+    description: 'usage:settings.turnDisplay.description',
+    keywords: 'usage:settings.turnDisplay.keywords',
+    part: 'desktop',
+    access: 'change',
+    ...pick(
+      'usage',
+      'turnDisplay',
+      (file) => file.usage.turnDisplay,
+      choices(TURN_USAGE_DISPLAYS, (mode) => `usage:settings.turnDisplay.${mode}`),
     ),
   },
   'usage.clear-record': {

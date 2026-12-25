@@ -659,7 +659,7 @@ export class WorkflowSuggestions {
       }
       const text = await this.text(draft.hash)
       if (text === null) throw new SuggestionRefused('not_found', `${workflowId} is gone.`)
-      const name = parseWorkflow(text).workflow?.name ?? workflowId
+      const name = parseWorkflow(text, this.deps.log).workflow?.name ?? workflowId
       return { source: { kind: 'draft', draftId: workflowId }, text, name, libraryId: null }
     }
     const library = await this.deps.library.list()
@@ -731,7 +731,7 @@ export class WorkflowSuggestions {
   ): Promise<
     { workflow: Workflow; hash: string; tools: SuggestedTool[] } | { problems: WorkflowProblem[] }
   > {
-    const read = parseWorkflow(text)
+    const read = parseWorkflow(text, this.deps.log)
     if (!read.workflow) return { problems: read.problems }
     const kept = this.deps.tools.kept()
     const known = {
@@ -892,7 +892,7 @@ export class WorkflowSuggestions {
 
   private async workflowOf(record: SuggestionRecord): Promise<Workflow> {
     const text = await this.text(record.hash)
-    const workflow = text === null ? null : parseWorkflow(text).workflow
+    const workflow = text === null ? null : parseWorkflow(text, this.deps.log).workflow
     if (!workflow) throw notFound(t('workflow.cardNotFound'))
     return workflow
   }
@@ -1328,7 +1328,7 @@ export class WorkflowSuggestions {
     if (!options?.allowAnySession && draft.sessionId !== sessionId) return null
     const text = await this.text(draft.hash)
     if (text === null) return null
-    const parsed = parseWorkflow(text)
+    const parsed = parseWorkflow(text, this.deps.log)
     if (!parsed.workflow) return null
     return {
       id: draftId,

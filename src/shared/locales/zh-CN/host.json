@@ -2223,6 +2223,7 @@
     "tooLarge": "这个版本超过了一个版本的大小上限，所以什么都没装。",
     "otherKind": "这一项是另一种东西。",
     "noWorkflow": "这一项没有 UTF-8 文本的 workflow.yaml，所以什么都没装。",
+    "needsKettu": "这个工作流需要 Kettu {{needed}} 或更新版本，当前是 Kettu {{current}}。请先更新 Kettu 再安装。",
     "notListing": "这不是 Kettu 市场里的条目"
   },
   "plugins": {

@@ -298,6 +298,48 @@
 .ks-user__meta:focus-within {
   opacity: 1;
 }
+@media (hover: none), (pointer: coarse) {
+  .ks-user__meta {
+    opacity: 1;
+  }
+}
+/* Message timestamp trigger: keeps concise relative time quiet while supporting hover, focus,
+   and tap-to-open tooltips without shifting the surrounding metadata row. */
+.ks-msg-time {
+  display: inline-flex;
+  align-items: center;
+  padding: 1px 4px;
+  border: 0;
+  border-radius: calc(var(--radius) * 5 / 6);
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  line-height: inherit;
+  white-space: nowrap;
+  cursor: default;
+  transition: color var(--duration-sm) ease;
+}
+.ks-msg-time:hover,
+.ks-msg-time[data-open] {
+  color: var(--thread-muted);
+}
+.ks-msg-time:focus-visible {
+  outline: none;
+  box-shadow: inset 0 0 0 calc(var(--border-width-focus) + 0.5px) var(--focus-ring-color);
+}
+@media (hover: none), (pointer: coarse) {
+  .ks-msg-time {
+    cursor: pointer;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .ks-msg-time {
+    transition: none;
+  }
+}
+:root[data-reduce-motion='always'] .ks-msg-time {
+  transition: none;
+}
 /* A message whose turn ended with no reply: the ending stands flush with the bubble's edge, the
    time and Copy left of it. */
 .ks-user__foot {

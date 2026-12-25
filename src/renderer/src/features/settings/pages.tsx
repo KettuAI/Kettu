@@ -812,7 +812,10 @@ export function useSettingsSections(client: ClientParts): SectionDef[][] {
         ...pageRows('storage', archived),
         ...under(sessionsGroup, take(advanced, ['scratch-root', 'scratch-session-subdirs'])),
         ...under(importGroup, without(migration, ['migration-cache'])),
-        ...under(usageGroup, take(usage, ['from-computer', 'token-unit', 'sidebar'])),
+        ...under(
+          usageGroup,
+          take(usage, ['from-computer', 'token-unit', 'turn-display', 'sidebar']),
+        ),
         ...usage.rows.filter((r) => r.id.startsWith('logs-')),
         // The space Kettu takes heads itself; the data folder and migrator cache sit under it.
         ...take(advanced, ['storage']),

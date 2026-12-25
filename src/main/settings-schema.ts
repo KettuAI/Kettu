@@ -30,6 +30,7 @@ import {
   resolveExternalMcpSettings,
   type ExternalMcpSettings,
 } from '@shared/external-mcp'
+import { IN_APP_TOAST_DURATIONS } from '@shared/attention-toast'
 import { AUTOFIX_FAILURES_MAX, AUTOFIX_FAILURES_MIN } from '@shared/autofix'
 import { BROWSER_ENGINE_MODES, BROWSER_IDLE_DETACH_MODES } from '@shared/browser'
 import { PROJECT_SORT_MODES } from '@shared/project-sort'
@@ -105,6 +106,7 @@ import {
   THIS_COMPUTER_NAMES,
   THOUGHT_EXPAND_MODES,
   TOKEN_UNITS,
+  TURN_USAGE_DISPLAYS,
   USAGE_INDICATORS,
   type AddedAgent,
   type AgentProxySettings,
@@ -1033,6 +1035,7 @@ const SECTION_FIELDS = {
     sound: isBoolean,
     soundTiming: oneOf(...NOTIFICATION_SOUND_TIMINGS),
     sounds: isNotificationSoundMap,
+    toastDuration: oneOf(...IN_APP_TOAST_DURATIONS),
     badge: isBoolean,
     island: isBoolean,
     islandStyle: oneOf(...ISLAND_STYLES),
@@ -1059,6 +1062,7 @@ const SECTION_FIELDS = {
     sidebar: oneOf('today', 'cost', 'limit', 'off'),
     limits: oneOf('used', 'left'),
     tokenUnit: oneOf(...TOKEN_UNITS),
+    turnDisplay: oneOf(...TURN_USAGE_DISPLAYS),
     indicators: isUsageIndicators,
   },
   idleSessions: {

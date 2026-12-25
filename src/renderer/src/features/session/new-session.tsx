@@ -29,11 +29,13 @@ import type { GitStatus, RepositorySummary } from '@shared/git'
 import { harnessOf } from '@shared/agents'
 import { resolveBotHomeHost } from '@shared/new-session-targets'
 import {
+  encodeProviderModelChoice,
   providerEffortOptionId,
   resolveAgentDefaultProviderView,
   resolveProviderEffortOption,
   supportsModelProviders,
 } from '@shared/agent-providers'
+import { rememberedEffortForModel, supportedRememberedEffort } from '@shared/effort'
 import {
   captureTaskPermissionFromConfig,
   CODEX_COLLABORATION_OPTION_ID,
@@ -116,6 +118,7 @@ import { useScrollbarGutter } from '@renderer/hooks/use-scrollbar-gutter'
 import { useCloudOff } from '@renderer/lib/cloud'
 import { basename, limitPhrase, longAgo, resetTime } from '@renderer/lib/format'
 import { errorMessage, host, hostAt } from '@renderer/lib/host'
+import { prepareWorkflowForHostSave } from '@renderer/lib/workflow-host-save'
 import { hostOfPath } from '@renderer/lib/host-paths'
 import { isMod } from '@renderer/lib/platform'
 import { useClock, useNow } from '@renderer/lib/use-now'
@@ -1184,7 +1187,7 @@ function DraftComposer({
       effortOptId && typeof activePicks?.[effortOptId] === 'string'
         ? (activePicks[effortOptId] as string)
         : undefined
-    return resolveProviderEffortOption({
+    const resolved = resolveProviderEffortOption({
       harnessId,
       providerView: displayProvider,
       providerRecord,
@@ -1192,7 +1195,26 @@ function DraftComposer({
       fallbackOption: rawEffort,
       pickedValue: picked,
     })
-  }, [agentId, displayProvider, rawEffort, hostProviders, activePicks, cachedEntry?.levels])
+    if (resolved && displayProvider && picked === undefined) {
+      const saved = rememberedEffortForModel(
+        cachedEntry?.rememberedEfforts,
+        encodeProviderModelChoice(displayProvider.providerId, displayProvider.model),
+      )
+      const restored = supportedRememberedEffort(resolved, saved)
+      if (restored !== null && restored !== resolved.value) {
+        return { ...resolved, value: restored }
+      }
+    }
+    return resolved
+  }, [
+    agentId,
+    displayProvider,
+    rawEffort,
+    hostProviders,
+    activePicks,
+    cachedEntry?.levels,
+    cachedEntry?.rememberedEfforts,
+  ])
   // 供 Workflow 执行蓝图实时展示当前所选 Agent、Model 与思考力度（所见即所得）。
   const sessionPick = useMemo<StepPick | null>(() => {
     if (!agentId) return null
@@ -1553,10 +1575,12 @@ function DraftComposer({
         let targetEntry: WireWorkflowEntry | undefined = workflow
         if (aiDraftReady && aiDraft) {
           try {
+            const prepared = prepareWorkflowForHostSave(aiDraft.yaml, hostId)
             const saved = await hostAt(hostId, 'workflows.save', {
-              text: aiDraft.yaml,
+              text: prepared.text,
               approve: true,
             })
+            prepared.notifyIfStripped()
             targetEntry = saved.entry
             await useWorkflowsStore.getState().load(hostId)
           } catch (error) {
@@ -2086,11 +2110,11 @@ function DraftComposer({
     modelOptionId,
     pendingOptions,
   }: UnifiedModelPick): void => {
-    for (const [optId, optVal] of Object.entries(pendingOptions)) {
-      setOption(hostId, nextAgentId, optId, optVal)
-    }
     if (modelOptionId && modelValue !== null) {
       setOption(hostId, nextAgentId, modelOptionId, modelValue)
+    }
+    for (const [optId, optVal] of Object.entries(pendingOptions)) {
+      setOption(hostId, nextAgentId, optId, optVal)
     }
     if (nextAgentId !== agentId) {
       choose(nextAgentId)

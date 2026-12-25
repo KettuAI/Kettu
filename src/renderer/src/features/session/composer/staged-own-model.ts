@@ -88,6 +88,7 @@ export function buildStagedOwnConfig(params: {
       ownOptions?.noLevels,
       ownOptions?.speeds,
       ownOptions?.noSpeeds,
+      ownOptions?.rememberedEfforts,
     )
   }
   return null
