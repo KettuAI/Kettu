@@ -73,15 +73,14 @@ function ScheduledTaskRow({
             {subtitle}
           </span>
         )}
-        <span className="kbp-it__m">
-          <span title={fireAt !== null ? fullTime(fireAt) : undefined}>{nextLabel}</span>
-          {chatTitle && (
-            <>
-              <span className="kbp-sep-dot">·</span>
-              <span className="truncate">{t('tasks.scheduledInChat', { chat: chatTitle })}</span>
-            </>
-          )}
+        <span className="kbp-it__m" title={fireAt !== null ? fullTime(fireAt) : undefined}>
+          {nextLabel}
         </span>
+        {chatTitle && (
+          <span className="kbp-it__m truncate" title={chatTitle}>
+            {t('tasks.scheduledInChat', { chat: chatTitle })}
+          </span>
+        )}
         {!offline && (
           <div className="kbp-ask__acts">
             {mode === 'stop' && (
@@ -199,19 +198,17 @@ function ScheduledSummaryRow({
       </span>
       <span className="kbp-it__main">
         <span className="kbp-it__t">{title}</span>
-        <span className="kbp-it__m">
-          <span title={entry.nextAt !== null ? fullTime(entry.nextAt) : undefined}>
-            {nextLabel}
-          </span>
-          {entry.chatTitle && (
-            <>
-              <span className="kbp-sep-dot">·</span>
-              <span className="truncate">
-                {t('tasks.scheduledInChat', { chat: entry.chatTitle })}
-              </span>
-            </>
-          )}
+        <span
+          className="kbp-it__m"
+          title={entry.nextAt !== null ? fullTime(entry.nextAt) : undefined}
+        >
+          {nextLabel}
         </span>
+        {entry.chatTitle && (
+          <span className="kbp-it__m truncate" title={entry.chatTitle}>
+            {t('tasks.scheduledInChat', { chat: entry.chatTitle })}
+          </span>
+        )}
         {!offline && (
           <div className="kbp-ask__acts">
             {stopAction.mode === 'restart' ? (

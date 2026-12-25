@@ -79,7 +79,6 @@ import { mkdir } from 'node:fs/promises'
 import { homedir } from 'node:os'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { earliestScheduledFireAt } from '@shared/scheduled-tasks'
 import {
   ALREADY_ANSWERED,
   REMOVED_WHILE_STARTING,
@@ -1085,6 +1084,7 @@ import { RoutineOwnerTurns } from './sessions/routine-owner-turns'
 import { WorktreeWentOnError, BotReportStallError } from './sessions/turn-errors'
 import {
   canSend,
+  computeStillRunning,
   reportsTasks,
   callsRunningOn,
   defaultCancelTaskPrompt,
@@ -22073,61 +22073,15 @@ export class SessionManager {
    * when the session is inactive or nothing runs in the background.
    */
   private stillRunning(live: Live): StillRunning | null {
-    const { status, waitingBackground } = live.thread.session
-    if (live.record.origin === 'subagent') return null
-    const idleWaiting = status === 'running' && waitingBackground === true
-    if (status !== 'ready' && status !== 'running' && status !== 'awaiting_permission') {
-      return null
-    }
-    const hasSwarm = Boolean(live.thread.session.swarm)
-    const subagents = this.workingSubagents(live).length
-    const workingSwarmMembers =
-      live.thread.session.swarm?.members.filter(
-        (member) => member.role !== 'coordinator' && member.state === 'working',
-      ).length ?? 0
-    const activeSubagents = Math.max(subagents, workingSwarmMembers)
-
-    let commands = 0
-    let monitors = 0
-    let workflows = 0
-    let scheduled = 0
-    let passiveDaemons = 0
-    for (const task of live.thread.session.background ?? []) {
-      if (task.status !== 'running') continue
-      if (task.schedule?.mode === 'timer' || task.schedule?.mode === 'cron') scheduled++
-      else if (task.kind === 'monitor') monitors++
-      else if (
-        (task.daemon === true && !task.schedule) ||
-        (hasSwarm && activeSubagents === 0 && task.kind === 'shell' && !task.schedule)
-      ) {
-        passiveDaemons++
-      } else if (task.kind === 'workflow') {
-        workflows++
-      } else {
-        commands++
-      }
-    }
-    const totalScheduled = Math.max(scheduled, live.scheduled)
-    const nextScheduledAt =
-      totalScheduled > 0
-        ? earliestScheduledFireAt(live.thread.session.background, this.now())
-        : null
-    if (commands + monitors + workflows + totalScheduled + activeSubagents === 0) {
-      if (!idleWaiting) return null
-      if (passiveDaemons > 0 || hasSwarm || live.turn?.notifiedByWait === true) {
-        return null
-      }
-      return { commands: 0, subagents: 0, reportsBack: true, unnamed: true }
-    }
-    return {
-      commands,
-      subagents: activeSubagents,
-      ...(monitors > 0 ? { monitors } : {}),
-      ...(workflows > 0 ? { workflows } : {}),
-      ...(totalScheduled > 0 ? { scheduled: totalScheduled } : {}),
-      ...(totalScheduled > 0 && nextScheduledAt !== null ? { nextScheduledAt } : {}),
-      reportsBack: idleWaiting || live.connection?.reportsBack === true,
-    }
+    return computeStillRunning({
+      origin: live.record.origin,
+      session: live.thread.session,
+      workingSubagents: this.workingSubagents(live).length,
+      scheduledCount: live.scheduled,
+      notifiedByWait: live.turn?.notifiedByWait === true,
+      reportsBack: live.connection?.reportsBack === true,
+      now: this.now(),
+    })
   }
 
   /** Sends the session's summary again once its running background work changed. */
