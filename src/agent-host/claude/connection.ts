@@ -11,7 +11,7 @@ import os from 'node:os'
 import path from 'node:path'
 import { setTimeout as sleep } from 'node:timers/promises'
 import type { AgentAccount, ContextBreakdown, PlanLimit } from '@shared/agent-host'
-import { carriedEffort, carriedLevel } from '@shared/effort'
+import { carriedEffort } from '@shared/effort'
 import { mcpCallOf } from '@shared/mcp-call'
 import type { Platform } from '@shared/platform'
 import type { ConfigOption, PendingElicitation, TokenTotals, ToolEntry } from '@shared/thread'
@@ -68,7 +68,8 @@ import {
 import { isClaudeRowlessCall } from '../plan-tool'
 import { SERVICE_NAME } from '../service-name'
 import { GATEWAY_TOOL } from '../tool-gateway'
-import { nativeSidePrompt, sideOverridesDiffer } from '../side-chat'
+import { activeConfigModel, nativeSidePrompt, sideOverridesDiffer } from '../side-chat'
+import { applyClaudeAnswerOverrides, resolvedClaudeAnswerModel } from './side-answer'
 import { versionAtLeast } from '../versions'
 import {
   autoCompactWindow,
@@ -130,6 +131,7 @@ import { isOutsideStepAllowedPaths } from '../routines/scope'
 import { readSettings } from '../settings-file'
 import { applyEntrypoint, usesCustomClaudeEndpoint } from './entrypoint'
 import { removeFlagSettings, writeFlagSettings, writeMcpConfig } from './flag-settings'
+import { applyHiddenUserSettings } from './hidden-settings'
 import { buildOfficialClaudeIsolationEnv } from '../providers/adapters'
 import { namedAsLaunched } from './model-rows'
 import { RESOURCE_NOT_FOUND, startsAsNew } from './no-history'
@@ -241,27 +243,6 @@ const USER_SOURCES: SettingSource[] = ['user', 'project', 'local']
 /** Minimal system prompt for hidden lightweight utility sessions (`titles`, summaries, drafts). */
 const TITLES_SYSTEM_PROMPT =
   'You are a concise assistant. Follow the prompt strictly and answer directly without tools.'
-
-/** The settings by which Claude Code signs in: an endpoint and key, or a helper that gives one. */
-const SIGN_IN_SETTINGS = ['env', 'apiKeyHelper', 'awsAuthRefresh', 'awsCredentialExport'] as const
-/** The user settings that define which models Claude Code offers and how it calls them. */
-const MODEL_CATALOG_SETTINGS = [
-  'modelPicker',
-  'modelSettings',
-  'availableModels',
-  'modelOverrides',
-  'model',
-] as const
-/** User settings forwarded to isolated hidden sessions (`titles`, `limits`, `sample`). */
-const HIDDEN_USER_SETTINGS = [...SIGN_IN_SETTINGS, ...MODEL_CATALOG_SETTINGS] as const
-
-function hiddenUserSettings(settings: Record<string, unknown>): Record<string, unknown> {
-  const picked: Record<string, unknown> = {}
-  for (const key of HIDDEN_USER_SETTINGS) {
-    if (settings[key] !== undefined) picked[key] = settings[key]
-  }
-  return picked
-}
 
 const CLAUDE_MODEL_ALIASES: ReadonlySet<string> = new Set([
   'default',
@@ -1770,6 +1751,19 @@ export class ClaudeConnection implements AgentConnection {
         )
       }
     }
+    // Forward user sign-in and model catalog settings to isolated hidden sessions before
+    // `providerFlagEnv` so a selected Kettu model provider always overrides agent settings.json.
+    let forwardedUserSettings: Record<string, unknown> | null = null
+    if (bare || hidden === 'limits') {
+      const forwarded = applyHiddenUserSettings(flags, (await this.settings(cwd, ['user'])).values)
+      forwardedUserSettings = forwarded
+      if (forwarded.modelSettings !== undefined) {
+        session.inheritedEffort = {
+          ...session.inheritedEffort,
+          modelSettings: forwarded.modelSettings,
+        }
+      }
+    }
     if (providerFlagEnv && Object.keys(providerFlagEnv).length > 0) {
       const existingFlagEnv =
         typeof flags.env === 'object' && flags.env !== null
@@ -1800,24 +1794,6 @@ export class ClaudeConnection implements AgentConnection {
       const read = (from: SettingSource[]) => this.settings(cwd, from)
       const skillNames = readSkillNamesFromDir
       Object.assign(flags, await ownItemsOff({ cwd, home, configDir, read, skillNames }))
-    }
-    // A page's question, a limits read, and hidden title/translation sessions take none of the
-    // user's settings except how they sign in and which models they offer: without sign-in a
-    // gateway's token goes unseen, limits read as a plan's, and titles or translations fail to
-    // sign in; without model catalog settings (`modelPicker`, `modelSettings`, `availableModels`,
-    // `modelOverrides`, `model`) custom gateway models are missing from `init.models` and pinned
-    // or fallback lightweight model picks fail.
-    let forwardedUserSettings: Record<string, unknown> | null = null
-    if (bare || hidden === 'limits') {
-      const forwarded = hiddenUserSettings((await this.settings(cwd, ['user'])).values)
-      forwardedUserSettings = forwarded
-      Object.assign(flags, forwarded)
-      if (forwarded.modelSettings !== undefined) {
-        session.inheritedEffort = {
-          ...session.inheritedEffort,
-          modelSettings: forwarded.modelSettings,
-        }
-      }
     }
     const baseSettingsEnv =
       typeof settings.values.env === 'object' &&
@@ -3525,21 +3501,32 @@ export class ClaudeConnection implements AgentConnection {
     signal: AbortSignal,
     options?: SideQuestionOverrides,
   ): Promise<string> {
+    return (await this.answerQuestionWithUsage(dir, prompt, onText, signal, options)).text
+  }
+
+  async answerQuestionWithUsage(
+    dir: string,
+    prompt: readonly PromptBlock[],
+    onText: (text: string) => void,
+    signal: AbortSignal,
+    options?: SideQuestionOverrides,
+  ): Promise<{ text: string; model: string | null }> {
     const sessionId = randomUUID()
-    const session = await this.open(
-      sessionId,
-      dir,
-      {
-        hidden: 'sample',
-        ...(options?.providerLaunch ? { providerLaunch: options.providerLaunch } : {}),
-      },
-      { resume: false },
-    )
+    const openOpts = options?.providerLaunch
+      ? { hidden: 'sample' as const, providerLaunch: options.providerLaunch }
+      : { hidden: 'sample' as const }
+    const session = await this.open(sessionId, dir, openOpts, { resume: false })
     const cancel = (): void => void this.cancel(sessionId).catch(() => {})
     try {
       signal.throwIfAborted()
       if (options) {
-        await this.applyAnswerOverrides(session, options, signal)
+        await applyClaudeAnswerOverrides(
+          session,
+          options,
+          signal,
+          (optionId, value) => this.applyOption(session, optionId, value),
+          (message) => this.context.hooks.log('warn', message),
+        )
       }
       signal.throwIfAborted()
       const texts: string[] = []
@@ -3549,74 +3536,11 @@ export class ClaudeConnection implements AgentConnection {
       this.send(session, prompt)
       const result = await turn
       if (result.stopReason === 'cancelled') throw new Error(t('agentRun.questionCancelled'))
-      return texts.join('\n\n')
+      const model = resolvedClaudeAnswerModel(result.models, session.config, options)
+      return { text: texts.join('\n\n'), model }
     } finally {
       signal.removeEventListener('abort', cancel)
       await this.removeHidden(sessionId)
-    }
-  }
-
-  private async applyAnswerOverrides(
-    session: Session,
-    options: SideQuestionOverrides,
-    signal: AbortSignal,
-  ): Promise<void> {
-    const wantedModel =
-      typeof options.model === 'string' && options.model.trim() !== '' ? options.model : null
-    if (wantedModel !== null) {
-      const modelOption = session.config.find((o) => o.category === 'model' && o.type === 'select')
-      const resolvedModel = modelOption?.choices?.some((choice) => choice.value === wantedModel)
-        ? wantedModel
-        : (resolveListedModel(session.models, wantedModel, { allowDefault: true })?.value ?? null)
-      if (
-        modelOption &&
-        resolvedModel !== null &&
-        resolvedModel !== modelOption.value &&
-        modelOption.choices?.some((choice) => choice.value === resolvedModel)
-      ) {
-        await this.applyOption(session, OPTION_IDS.model, resolvedModel)
-      }
-    }
-    signal.throwIfAborted()
-    const wantedEffort =
-      typeof options.effort === 'string' && options.effort.trim() !== '' ? options.effort : null
-    if (wantedEffort !== null) {
-      const effortOption = session.config.find(
-        (o) => o.category === 'thought_level' && o.type === 'select',
-      )
-      if (effortOption) {
-        const target = effortOption.choices?.some((choice) => choice.value === wantedEffort)
-          ? wantedEffort
-          : carriedLevel(effortOption, wantedEffort)
-        if (target !== null && target !== effortOption.value) {
-          try {
-            await this.applyOption(session, OPTION_IDS.effort, target)
-          } catch (error) {
-            if (signal.aborted) throw error
-            this.context.hooks.log(
-              'warn',
-              `Could not set thinking effort on hidden Claude question ${session.id} to ${target}: ${errorText(error)}`,
-            )
-          }
-        }
-      }
-    }
-    signal.throwIfAborted()
-    if (typeof options.fast === 'boolean') {
-      const fastOption = session.config.find(
-        (o) => o.id === OPTION_IDS.fast && o.type === 'boolean',
-      )
-      if (fastOption && fastOption.value !== options.fast) {
-        try {
-          await this.applyOption(session, OPTION_IDS.fast, options.fast)
-        } catch (error) {
-          if (signal.aborted) throw error
-          this.context.hooks.log(
-            'warn',
-            `Could not set fast mode on hidden Claude question ${session.id} to ${String(options.fast)}: ${errorText(error)}`,
-          )
-        }
-      }
     }
   }
 
@@ -3817,7 +3741,7 @@ export class ClaudeConnection implements AgentConnection {
     if (!answer || typeof answer.response !== 'string') return { text: '', synthetic: true }
     if (answer.synthetic) return { text: answer.response, synthetic: true }
     events.text(answer.response)
-    return { text: answer.response, synthetic: false }
+    return { text: answer.response, synthetic: false, model: activeConfigModel(session.config) }
   }
 
   // Options.

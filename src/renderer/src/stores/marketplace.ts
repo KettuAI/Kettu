@@ -21,6 +21,7 @@ import {
   type MarketKeyState,
   type MarketKeysPatch,
   type MarketSearch,
+  type MarketServer,
   type LocalSkillSource,
   type MarketSkillRepository,
   type MarketSkills,
@@ -119,6 +120,8 @@ export interface ConnectFlow {
   serverId: string
   /** Added to the settings by this Connect, so removed again if it does not finish. */
   fresh: boolean
+  /** Agents chosen when starting this Connect so Retry keeps the same selection. */
+  agents?: MarketServer['agents']
   phase: 'starting' | 'waiting' | 'failed'
   start: ConnectStart | null
   error: string | null

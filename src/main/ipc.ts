@@ -160,7 +160,7 @@ import { registerCaretIpc } from './caret-ipc'
 import { registerUnreadFilesIpc } from './unread-files-ipc'
 import { notifyTest, previewNotificationSound } from './notifications'
 import { locateOutsideItem, openLocalFile, showLocalItem } from './open-file'
-import type { QuitFlow } from './quit'
+import { registerQuitConfirmationIpc, type QuitFlow } from './quit'
 import type { HostMedia } from './host-media'
 import type { HostSessions } from './host-sessions'
 import {
@@ -2616,9 +2616,7 @@ export function registerIpcHandlers({
     remoteHost.connectWindowEvents(event.sender)
   })
 
-  on('app:confirm-quit-unhandled', (event, id) => {
-    if (Number.isSafeInteger(id)) quit.unhandled(id as number, event.sender)
-  })
+  registerQuitConfirmationIpc(on, quit)
 
   on('app:set-unsaved', (event, files) => {
     const valid = unsavedFiles(files)

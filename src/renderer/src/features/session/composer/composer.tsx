@@ -37,7 +37,7 @@ import {
   parseLeadingBotMention,
 } from '@shared/bots'
 import { stripLeadingBotMention } from '@shared/mention-menu'
-import { botModeAllowedByCeiling } from '@shared/permission-modes'
+import { botModeAllowedByCeiling, CODEX_COLLABORATION_OPTION_ID } from '@shared/permission-modes'
 import { isGeminiUntrustedFolderError } from '@shared/project-config-consent'
 import { continueResends } from '@shared/continue-turn'
 import { cacheExpiry, knownExpiry, shouldShowCacheDropNotice } from '@shared/prompt-cache'
@@ -1542,7 +1542,7 @@ function ComposerInner({
       updatePendingSwitch(sessionId, { values: { ...pending.values, [optionId]: value } })
       return Promise.resolve(true)
     }
-    if (stagedOwnHandoff && optionId !== mode?.id) {
+    if (stagedOwnHandoff && optionId !== mode?.id && optionId !== CODEX_COLLABORATION_OPTION_ID) {
       setProviderSwitch(withStagedOwnOption(providerSwitch!, optionId, value))
       return Promise.resolve(true)
     }
@@ -2007,6 +2007,7 @@ function ComposerInner({
         sessionConfig: session.config,
         ownOptions: ownAgentOptions,
       }),
+      sessionConfig: config,
     })
 
   const providerHandoffNow = (carriesOn = false) => {

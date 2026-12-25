@@ -603,6 +603,7 @@ export const HOST_METHODS_CLOSED = {
     'market.sharedListing',
     'market.communityNeeds',
     'projects.rescan',
+    'projects.refreshMissing',
     'projects.detectIcons',
     'projects.deepScan',
     'projects.cancelDeepScan',

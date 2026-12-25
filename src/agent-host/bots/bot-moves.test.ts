@@ -22,6 +22,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { AgentStatus } from '@shared/agent-host'
 import {
   botChats,
+  DEFAULT_BOT_LIMITS,
   type BotChat,
   type BotMoveBundle,
   type BotRemoteAnswer,
@@ -39,7 +40,7 @@ import type { SessionEvents } from '../sessions/deps'
 import { returnedFile, sessionsFile, type SessionRecord } from '../storage'
 import { BotManager } from './manager'
 import type { BotSessionBridge } from './manager-deps'
-import { BOT_ID_RE, BotStorage, writeMoveFiles } from './storage'
+import { BOT_ID_RE, BotStorage, isSafeMovePath, validateMoveFiles, writeMoveFiles } from './storage'
 import { isValidBotMemoryId } from '../memory/builtin-driver'
 import { botMoveBundle } from '../validate/bots'
 
@@ -1283,5 +1284,231 @@ describe('moving workspace entries, verification and pack avatars', () => {
         (entry) => entry.level === 'warn' && entry.message.includes('kept backup in place'),
       ),
     ).toBe(true)
+  })
+
+  it('rejects Windows reserved names, trailing dots/spaces, and case-folded/NFC collisions before writing (#11628)', async () => {
+    // Platform-aware safe path checks.
+    for (const badWin of [
+      'CON',
+      'con.txt',
+      'dir/AUX.log',
+      'AUX .txt',
+      'NUL',
+      'PRN.md',
+      'COM1',
+      'lpt9.tar.gz',
+      'COM\u00b9',
+      'a./x',
+      'foo.',
+      'foo ',
+      'dir /bar.txt',
+      'bad:name.txt',
+      'bad?name.txt',
+    ]) {
+      expect(isSafeMovePath(badWin, 'win32'), badWin).toBe(false)
+    }
+    for (const okWin of [
+      'console.txt',
+      'auxiliary.md',
+      '.hidden/file.txt',
+      'a.b/c.txt',
+      'COM10.txt',
+    ]) {
+      expect(isSafeMovePath(okWin, 'win32'), okWin).toBe(true)
+    }
+    expect(isSafeMovePath('CON', 'linux')).toBe(true)
+    expect(isSafeMovePath('a./x', 'linux')).toBe(true)
+    expect(() =>
+      validateMoveFiles(
+        [
+          { path: 'A.txt', kind: 'file', data: '' },
+          { path: 'a.txt', kind: 'file', data: '' },
+          { path: 'CON', kind: 'file', data: '' },
+          { path: 'a./x', kind: 'file', data: '' },
+        ],
+        { platform: 'linux' },
+      ),
+    ).not.toThrow()
+
+    const b64 = (text: string) => Buffer.from(text).toString('base64')
+
+    // Case-folded duplicate files on win32 and darwin: reject naming both paths and write nothing.
+    for (const platform of ['win32', 'darwin'] as const) {
+      const dest = path.join(root, `case-dup-${platform}`)
+      await expect(
+        writeMoveFiles(
+          dest,
+          [
+            { path: 'ok.txt', kind: 'file', data: b64('ok') },
+            { path: 'A.txt', kind: 'file', data: b64('upper') },
+            { path: 'a.txt', kind: 'file', data: b64('lower') },
+          ],
+          { platform },
+        ),
+      ).rejects.toThrow(/A\.txt.*a\.txt/)
+      await expect(stat(dest)).rejects.toThrow()
+
+      // Unicode NFC vs NFD equivalence (including mixed case).
+      const unicodeDest = path.join(root, `unicode-dup-${platform}`)
+      const nfc = 'caf\u00e9.txt'
+      const nfd = 'Cafe\u0301.txt'
+      await expect(
+        writeMoveFiles(
+          unicodeDest,
+          [
+            { path: 'ok.txt', kind: 'file', data: b64('ok') },
+            { path: nfc, kind: 'file', data: b64('nfc') },
+            { path: nfd, kind: 'file', data: b64('nfd') },
+          ],
+          { platform },
+        ),
+      ).rejects.toThrow(new RegExp(`${nfc}.*${nfd}`))
+      await expect(stat(unicodeDest)).rejects.toThrow()
+
+      // Conflicting directory casing and case-folded entry/prefix collisions.
+      const dirDest = path.join(root, `dir-dup-${platform}`)
+      await expect(
+        writeMoveFiles(
+          dirDest,
+          [
+            { path: 'ok.txt', kind: 'file', data: b64('ok') },
+            { path: 'Dir/one.txt', kind: 'file', data: b64('1') },
+            { path: 'dir/two.txt', kind: 'file', data: b64('2') },
+          ],
+          { platform },
+        ),
+      ).rejects.toThrow(/Dir\/one\.txt.*dir\/two\.txt/)
+      await expect(stat(dirDest)).rejects.toThrow()
+
+      const prefixDest = path.join(root, `prefix-dup-${platform}`)
+      await expect(
+        writeMoveFiles(
+          prefixDest,
+          [
+            { path: 'Dir', kind: 'file', data: b64('file') },
+            { path: 'dir/child.txt', kind: 'file', data: b64('child') },
+          ],
+          { platform },
+        ),
+      ).rejects.toThrow(/dir\/child\.txt.*Dir/)
+      await expect(stat(prefixDest)).rejects.toThrow()
+    }
+
+    // Windows reserved names and trailing dot/space reject whole batch without writing earlier files.
+    for (const [label, badPath] of [
+      ['reserved', 'dir/CON.txt'],
+      ['trailing-dot', 'a./x'],
+      ['trailing-space', 'dir /file.txt'],
+    ] as const) {
+      const dest = path.join(root, `win-bad-${label}`)
+      await expect(
+        writeMoveFiles(
+          dest,
+          [
+            { path: 'ok.txt', kind: 'file', data: b64('ok') },
+            { path: badPath, kind: 'file', data: b64('bad') },
+          ],
+          { platform: 'win32' },
+        ),
+      ).rejects.toThrow(new RegExp(badPath.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')))
+      await expect(stat(dest)).rejects.toThrow()
+    }
+  })
+
+  it('validates importWorkspaceFiles and moveIn whole-batch before writing on win32 and darwin (#11628)', async () => {
+    const b64 = (text: string) => Buffer.from(text).toString('base64')
+    const winHost = await start('win-import', 'studio', { platform: 'win32' })
+    const macHost = await start('mac-import', 'studio', { platform: 'darwin' })
+
+    const winBot = await winHost.bots.create({
+      name: 'WinBot',
+      handle: 'winbot',
+      agentId: 'claude-code',
+    })
+    const winSpace = path.join(winHost.dir, 'bots', winBot.id, 'workspace')
+    await expect(
+      winHost.bots.importWorkspaceFiles(winBot.id, [
+        { path: 'first.txt', kind: 'file', data: b64('first') },
+        { path: 'Report.md', kind: 'file', data: b64('upper') },
+        { path: 'report.md', kind: 'file', data: b64('lower') },
+      ]),
+    ).rejects.toThrow(/Report\.md.*report\.md/)
+    expect(await readdir(winSpace).catch(() => [])).toEqual([])
+
+    await expect(
+      winHost.bots.importWorkspaceFiles(winBot.id, [
+        { path: 'first.txt', kind: 'file', data: b64('first') },
+        { path: 'CON', kind: 'file', data: b64('reserved') },
+      ]),
+    ).rejects.toThrow(/CON/)
+    expect(await readdir(winSpace).catch(() => [])).toEqual([])
+
+    const macBot = await macHost.bots.create({
+      name: 'MacBot',
+      handle: 'macbot',
+      agentId: 'claude-code',
+    })
+    const macSpace = path.join(macHost.dir, 'bots', macBot.id, 'workspace')
+    const nfc = 're\u0301sume\u0301.md'.normalize('NFC')
+    const nfd = 're\u0301sume\u0301.md'.normalize('NFD')
+    await expect(
+      macHost.bots.importWorkspaceFiles(macBot.id, [
+        { path: 'first.txt', kind: 'file', data: b64('first') },
+        { path: nfc, kind: 'file', data: b64('nfc') },
+        { path: nfd, kind: 'file', data: b64('nfd') },
+      ]),
+    ).rejects.toThrow(new RegExp(`${nfc}.*${nfd}`))
+    expect(await readdir(macSpace).catch(() => [])).toEqual([])
+
+    // moveIn checks both workspace and memory before writing bot config or workspace files.
+    const movedBotId = 'bot-move11628'
+    const baseBundle: BotMoveBundle = {
+      toHostId: 'win-import',
+      bot: {
+        id: movedBotId,
+        name: 'Moved',
+        handle: 'moved11628',
+        description: '',
+        avatar: { kind: 'preset', preset: 'fox', palette: 'fox' },
+        agentId: 'claude-code',
+        model: null,
+        effort: null,
+        limits: { ...DEFAULT_BOT_LIMITS },
+        grants: [],
+        paused: false,
+        mainSessionId: null,
+        chats: [],
+        unread: false,
+        createdAt: 1,
+        updatedAt: 1,
+      },
+      roleMarkdown: '# Role',
+      avatar: null,
+      avatarFiles: [],
+      workspace: [{ path: 'clean.txt', kind: 'file', data: b64('clean') }],
+      memory: [
+        { path: 'Note.md', kind: 'file', data: b64('one') },
+        { path: 'note.md', kind: 'file', data: b64('two') },
+      ],
+      requests: [],
+    }
+    await expect(winHost.bots.moveIn(baseBundle, 'studio')).rejects.toThrow(/Note\.md.*note\.md/)
+    await expect(stat(path.join(winHost.dir, 'bots', movedBotId))).rejects.toThrow()
+    await expect(stat(path.join(winHost.dir, 'memory', 'bots', movedBotId))).rejects.toThrow()
+
+    await expect(
+      winHost.bots.moveIn(
+        {
+          ...baseBundle,
+          memory: [],
+          avatarFiles: [
+            { fileName: 'Avatar.svg', data: b64('<svg/>') },
+            { fileName: 'avatar.svg', data: b64('<svg/>') },
+          ],
+        },
+        'studio',
+      ),
+    ).rejects.toThrow(/Avatar\.svg.*avatar\.svg/)
+    await expect(stat(path.join(winHost.dir, 'bots', movedBotId))).rejects.toThrow()
   })
 })

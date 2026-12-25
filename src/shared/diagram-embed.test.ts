@@ -90,6 +90,75 @@ describe('diagram reference parsing and formatting', () => {
     expect(rewritten).toContain(`\`![Also ignored](kettu://artifact/${ID_B})\``)
   })
 
+  it('finds end-of-document reference-style links and mixed-case Kettu:// schemes and rewrites cleanly', () => {
+    const md = [
+      '# Architecture',
+      '',
+      '![Payment flow][pay]',
+      '',
+      '![Collapsed][]',
+      '',
+      '![Shortcut]',
+      '',
+      `![Mixed case](Kettu://artifact/${ID_B})`,
+      '',
+      'See [kept link][shared] and ![Shared diagram][shared].',
+      '',
+      `[pay]: kettu://artifact/${ID_A}/page/flow`,
+      `[collapsed]: kettu://artifact/${ID_A}`,
+      `[shortcut]: Kettu://artifact/${ID_B}`,
+      `[shared]: kettu://artifact/${ID_A}`,
+    ].join('\n')
+
+    const found = markdownDiagramRefs(md)
+    expect(found).toHaveLength(5)
+    expect(found[0]).toMatchObject({
+      alt: 'Payment flow',
+      target: `kettu://artifact/${ID_A}/page/flow`,
+      ref: { id: ID_A, page: 'flow' },
+      standalone: true,
+    })
+    expect(found[1]).toMatchObject({
+      alt: 'Collapsed',
+      target: `kettu://artifact/${ID_A}`,
+      ref: { id: ID_A },
+      standalone: true,
+    })
+    expect(found[2]).toMatchObject({
+      alt: 'Shortcut',
+      target: `Kettu://artifact/${ID_B}`,
+      ref: null,
+      standalone: true,
+    })
+    expect(found[3]).toMatchObject({
+      alt: 'Mixed case',
+      target: `Kettu://artifact/${ID_B}`,
+      ref: null,
+      standalone: true,
+    })
+    expect(found[4]).toMatchObject({
+      alt: 'Shared diagram',
+      target: `kettu://artifact/${ID_A}`,
+      ref: { id: ID_A },
+      standalone: false,
+    })
+    expect(uniqueMarkdownDiagramRefs(md)).toEqual([{ id: ID_A, page: 'flow' }, { id: ID_A }])
+
+    const rewritten = rewriteMarkdownDiagramRefs(md, (entry) =>
+      entry.ref ? `![${entry.alt}](images/baked.png)` : `*(${entry.alt})*`,
+    )
+    expect(rewritten).toContain('![Payment flow](images/baked.png)')
+    expect(rewritten).toContain('![Collapsed](images/baked.png)')
+    expect(rewritten).toContain('*(Shortcut)*')
+    expect(rewritten).toContain('*(Mixed case)*')
+    expect(rewritten).not.toContain('[pay]:')
+    expect(rewritten).not.toContain('[collapsed]:')
+    expect(rewritten).not.toContain('[shortcut]:')
+    expect(rewritten).not.toContain('Kettu://')
+    // A definition still referenced by a non-image Markdown link stays intact.
+    expect(rewritten).toContain(`[shared]: kettu://artifact/${ID_A}`)
+  })
+
   it('matches standalone diagram lines and escapes alt text on format', () => {
     const line = formatDiagramMarkdown({ id: ID_A, page: 'p1' }, 'Flow [v2]\nnext')
     expect(line).toBe(`![Flow v2 next](kettu://artifact/${ID_A}/page/p1)`)

@@ -290,10 +290,12 @@ describe('SessionManager.queue requestId deduplication', () => {
 type Harness = Awaited<ReturnType<typeof createQueueDedupeHarness>>
 
 /** The app's window on one computer and a host on another, over a link the test drops and resumes. */
-function pairedLink(first: Harness, limitMs: number) {
+function pairedLink(first: Harness) {
   let host = first
   /** The last request the host read, and the answers a dropped link lost. */
   let read = 0
+  let nextLimitMs: number | null = null
+  let dropOnNextSend: (() => void) | null = null
   const wires = new Set<RequestWire>()
   let toPage: (data: unknown) => void = () => {}
   let openPort = (): void => {}
@@ -312,7 +314,7 @@ function pairedLink(first: Harness, limitMs: number) {
         listener(port as never)
       }
     },
-    limitMs: () => limitMs,
+    limitMs: () => nextLimitMs,
   })
   const link = new LinkRequests({
     toMain: (message) => toPage({ kind: 'message', hostId: 'other', message }),
@@ -334,6 +336,10 @@ function pairedLink(first: Harness, limitMs: number) {
       { requestId: params.requestId as string },
     )
   }
+  const drop = () => {
+    wires.clear()
+    link.detach()
+  }
   const newWire = (): RequestWire => {
     const wire: RequestWire = {
       send: (value) => {
@@ -343,7 +349,14 @@ function pairedLink(first: Harness, limitMs: number) {
           params: Record<string, unknown>
         }
         read = Math.max(read, id)
-        void answer(method, params).then((result) => {
+        const pending = answer(method, params)
+        if (dropOnNextSend) {
+          const notify = dropOnNextSend
+          dropOnNextSend = null
+          drop()
+          notify()
+        }
+        void pending.then((result) => {
           if (wires.has(wire)) link.received({ type: 'response', id, result })
         })
       },
@@ -355,11 +368,20 @@ function pairedLink(first: Harness, limitMs: number) {
     return wire
   }
   return {
-    request: (method: string, params: unknown) => client.request('other', method, params),
-    drop: () => {
-      wires.clear()
-      link.detach()
+    request: (method: string, params: unknown, limitMs: number | null = null) => {
+      nextLimitMs = limitMs
+      try {
+        return client.request('other', method, params)
+      } finally {
+        nextLimitMs = null
+      }
     },
+    drop,
+    /** Drops the wire synchronously as soon as the next request is handed to the host, losing only its answer. */
+    dropNextAnswer: () =>
+      new Promise<void>((resolve) => {
+        dropOnNextSend = resolve
+      }),
     /** Resumes the session; `anew` is a host that restarted and read nothing yet. */
     resume: (anew?: Harness) => {
       if (anew) {
@@ -379,13 +401,17 @@ describe('a message to a session on another computer whose answer was lost', () 
   async function start() {
     const h = await createQueueDedupeHarness()
     const { id } = await h.sessions.create({ agentId: 'pi', projectPath: h.repoDir }, 'win-1')
-    const link = pairedLink(h, 60)
-    const send = (requestId: string, text = 'Run it once') =>
-      link.request('sessions.queue', {
-        sessionId: id,
-        content: [{ type: 'text', text }],
-        requestId,
-      })
+    const link = pairedLink(h)
+    const send = (requestId: string, text = 'Run it once', limitMs: number | null = null) =>
+      link.request(
+        'sessions.queue',
+        {
+          sessionId: id,
+          content: [{ type: 'text', text }],
+          requestId,
+        },
+        limitMs,
+      )
     const confirm = (requestId: string) =>
       confirmSend({
         ask: () =>
@@ -401,7 +427,7 @@ describe('a message to a session on another computer whose answer was lost', () 
   it('runs once when it times out on a dropped link and is sent again before the link resumes', async () => {
     const { h, id, link, send, confirm } = await start()
 
-    const first = await send('send-1').catch((error: unknown) => error)
+    const first = await send('send-1', 'Run it once', 10).catch((error: unknown) => error)
     expect(first).toMatchObject({ code: 'timeout' })
     expect(mayHaveArrived(first)).toBe(true)
 
@@ -420,14 +446,17 @@ describe('a message to a session on another computer whose answer was lost', () 
     h.prompts[0]!.done.resolve({ stopReason: 'end_turn', tokens: null, models: [] })
     await vi.waitFor(() => expect(texts(h)).toEqual(['Run it once', 'Run it once']))
     h.prompts[1]!.done.resolve({ stopReason: 'end_turn', tokens: null, models: [] })
+    await vi.waitFor(async () =>
+      expect((await h.sessions.open(id)).session.status).not.toBe('running'),
+    )
   })
 
   it('runs once when only the answer was lost and the host restarted before the retry', async () => {
     const { h, id, link, send, confirm } = await start()
     link.resume()
-    const first = send('send-1').catch((error: unknown) => error)
-    await Promise.resolve()
-    link.drop()
+    const delivered = link.dropNextAnswer()
+    const first = send('send-1', 'Run it once', 10).catch((error: unknown) => error)
+    await delivered
     await expect(first).resolves.toMatchObject({ code: 'timeout' })
     await vi.waitFor(() => expect(h.prompts).toHaveLength(1))
     h.prompts[0]!.done.resolve({ stopReason: 'end_turn', tokens: null, models: [] })
@@ -446,5 +475,8 @@ describe('a message to a session on another computer whose answer was lost', () 
     await send('send-2', 'Then this')
     await vi.waitFor(() => expect(texts(restarted)).toEqual(['Then this']))
     restarted.prompts[0]!.done.resolve({ stopReason: 'end_turn', tokens: null, models: [] })
+    await vi.waitFor(async () =>
+      expect((await restarted.sessions.open(id)).session.status).not.toBe('running'),
+    )
   })
 })

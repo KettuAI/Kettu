@@ -283,7 +283,7 @@ export class ExternalAccounts {
       folder: this.folder(account.agentId),
       env: context.env,
       spawn: context.spawn,
-      program: () => this.mused(),
+      program: (signal) => this.mused(signal),
     })
   }
 
