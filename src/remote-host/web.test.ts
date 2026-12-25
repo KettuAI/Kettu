@@ -12,12 +12,7 @@ import { MAX_EMBEDDED_DIAGRAMS_BYTES } from '@shared/diagram-embed'
 import type { Transport } from '@shared/remote/transport'
 import { resolveFrameEmbeddedDiagrams, type FrameEmbeddedDiagramsResult } from './frames'
 import { HandshakeLimits } from './limits'
-import {
-  EtagCache,
-  MAX_HTTP_CONNECTIONS,
-  MAX_HTTP_CONNECTIONS_PER_SOURCE,
-  WebServer,
-} from './web'
+import { EtagCache, MAX_HTTP_CONNECTIONS, MAX_HTTP_CONNECTIONS_PER_SOURCE, WebServer } from './web'
 import { GzipCache } from './web-gzip'
 
 const TOKEN = 'A'.repeat(43)

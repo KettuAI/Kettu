@@ -607,10 +607,7 @@ export class EtagCache {
 
   constructor(private readonly maxEntries = MAX_ETAG_CACHE_ENTRIES) {}
 
-  get(
-    file: string,
-    info: Pick<Stats, 'size' | 'mtimeMs' | 'ctimeMs' | 'ino'>,
-  ): Promise<string> {
+  get(file: string, info: Pick<Stats, 'size' | 'mtimeMs' | 'ctimeMs' | 'ino'>): Promise<string> {
     const known = this.kept.get(file)
     if (
       known &&

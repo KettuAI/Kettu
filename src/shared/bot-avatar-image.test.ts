@@ -1,5 +1,9 @@
 import { describe, expect, it } from 'vitest'
-import { encodeSquareAvatar, sniffBotAvatarMime, type AvatarEncodeSurface } from './bot-avatar-image'
+import {
+  encodeSquareAvatar,
+  sniffBotAvatarMime,
+  type AvatarEncodeSurface,
+} from './bot-avatar-image'
 
 const SMALL_BASE64 = 'AQIDBA==' // 4 bytes
 const OVERSIZED_BASE64 = 'A'.repeat(100_000) // ~75 KB

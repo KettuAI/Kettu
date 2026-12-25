@@ -119,9 +119,8 @@ describe('web notification sound interruption handling', () => {
     ctx.state = 'interrupted'
     ctx.resumeImpl = () => new Promise<void>(() => {})
 
-    const { playWebAudioBytes, playWebNotificationSound } = await import(
-      '@renderer/lib/notification-sound'
-    )
+    const { playWebAudioBytes, playWebNotificationSound } =
+      await import('@renderer/lib/notification-sound')
 
     const fallbackChain = (async () => {
       const custom = await playWebAudioBytes(new Uint8Array([1, 2, 3]))
@@ -139,9 +138,8 @@ describe('web notification sound interruption handling', () => {
     ctx.decodeImpl = async () => {
       throw new Error('decode failed')
     }
-    const { playWebAudioBytes, playWebNotificationSound } = await import(
-      '@renderer/lib/notification-sound'
-    )
+    const { playWebAudioBytes, playWebNotificationSound } =
+      await import('@renderer/lib/notification-sound')
 
     const playedCustom = await playWebAudioBytes(new Uint8Array([1, 2, 3]))
     expect(playedCustom).toBe(false)
@@ -196,9 +194,8 @@ describe('web notification sound interruption handling', () => {
   })
 
   it('cleans up timers and listeners when superseded by a newer sound or explicit stop', async () => {
-    const { playWebNotificationSound, stopWebNotificationSound } = await import(
-      '@renderer/lib/notification-sound'
-    )
+    const { playWebNotificationSound, stopWebNotificationSound } =
+      await import('@renderer/lib/notification-sound')
 
     const first = playWebNotificationSound('glass')
     await vi.advanceTimersByTimeAsync(0)

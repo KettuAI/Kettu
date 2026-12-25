@@ -11,11 +11,7 @@ import {
   type InstalledAvatarPack,
 } from '@shared/avatar-packs'
 import { collectAvatarRigAssets } from '@shared/avatar-rig'
-import {
-  BOT_AVATAR_EXT,
-  BOT_AVATAR_TARGET_PX,
-  encodeSquareAvatar,
-} from '@shared/bot-avatar-image'
+import { BOT_AVATAR_EXT, BOT_AVATAR_TARGET_PX, encodeSquareAvatar } from '@shared/bot-avatar-image'
 import {
   BOT_AVATAR_PALETTES,
   BOT_AVATAR_PRESETS,

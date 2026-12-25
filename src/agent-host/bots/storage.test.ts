@@ -450,9 +450,9 @@ describe('BotStorage.saveAvatar MIME sniffing', () => {
     ]
 
     for (const payload of badPayloads) {
-      await expect(
-        store.saveAvatar(BOT, 'image/png', payload.toString('base64')),
-      ).rejects.toThrow(/Unsupported avatar image format/)
+      await expect(store.saveAvatar(BOT, 'image/png', payload.toString('base64'))).rejects.toThrow(
+        /Unsupported avatar image format/,
+      )
     }
   })
 

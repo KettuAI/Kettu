@@ -55,13 +55,17 @@ function getAudioBuffer(
   return buffer
 }
 
+function isContextRunning(context: AudioContext): boolean {
+  return context.state === 'running'
+}
+
 /**
  * Attempts to bring a non-running AudioContext (including WebKit's `interrupted` state) back to
  * `running` within a short window. Returns false when still not running so the caller skips this
  * chime rather than hanging or playing a stale sound once the interruption ends.
  */
 async function ensureContextRunning(context: AudioContext): Promise<boolean> {
-  if (context.state === 'running') return true
+  if (isContextRunning(context)) return true
   if (context.state === 'closed') return false
   let resumePromise: Promise<void>
   try {
@@ -80,7 +84,7 @@ async function ensureContextRunning(context: AudioContext): Promise<boolean> {
   } finally {
     if (timer !== undefined) clearTimeout(timer)
   }
-  return context.state === 'running'
+  return isContextRunning(context)
 }
 
 function playbackTimeoutMs(buffer: AudioBuffer): number {
