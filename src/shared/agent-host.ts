@@ -6,12 +6,9 @@ import type {
 } from './installed-program'
 import type { AgentGateway, AgentGatewayModels, AgentGatewayUpdate } from './agent-gateway'
 import type { BotToolSet } from './bot-tools'
-import type {
-  AvatarPackProblem,
-  InstalledAvatarPack,
-  MarketAvatarPackAsset,
-  PackAvatarBundle,
-} from './avatar-packs'
+import { AVATAR_PACK_METHODS, type AvatarPackContract } from './avatar-pack-calls'
+import type { PackAvatarBundle } from './avatar-packs'
+import { CARD_METHODS, type CardContract } from './market-card-calls'
 import type {
   GitAmendCommitParams,
   GitCommitChangesParams,
@@ -2404,7 +2401,9 @@ export interface HostContract
     GitCommitActionContract,
     GitGraphContract,
     ExternalBotContract,
-    SideContract {
+    SideContract,
+    AvatarPackContract,
+    CardContract {
   'agents.list': { params: void; result: AgentStatus[] }
   'agents.check': { params: { agentId?: AgentId }; result: AgentStatus[] }
   'agents.reloadEnvironment': { params: void; result: AgentStatus[] }
@@ -3326,34 +3325,6 @@ export interface HostContract
   }
   'bots.readAvatar': {
     params: { botId: string; file?: string }
-    result: { dataUrl: string } | null
-  }
-  'avatarPacks.list': {
-    params: undefined
-    result: { packs: InstalledAvatarPack[] }
-  }
-  'avatarPacks.installFolder': {
-    params: { path: string }
-    result: { ok: true; pack: InstalledAvatarPack } | { ok: false; problems: AvatarPackProblem[] }
-  }
-  'avatarPacks.installMarketplace': {
-    params: { id: string }
-    result: { pack: InstalledAvatarPack }
-  }
-  'avatarPacks.remove': {
-    params: { id: string }
-    result: void
-  }
-  'avatarPacks.asset': {
-    params: { packId: string; path: string }
-    result: { dataUrl: string } | null
-  }
-  'avatarPacks.readAvatar': {
-    params: { packId: string; avatarId: string }
-    result: { bundle: PackAvatarBundle } | null
-  }
-  'avatarPacks.previewAsset': {
-    params: { asset: MarketAvatarPackAsset }
     result: { dataUrl: string } | null
   }
   'bots.listTargets': {
@@ -5658,13 +5629,8 @@ export const HOST_METHODS = [
   'bots.uploadAvatar',
   'bots.applyPackAvatar',
   'bots.readAvatar',
-  'avatarPacks.list',
-  'avatarPacks.installFolder',
-  'avatarPacks.installMarketplace',
-  'avatarPacks.remove',
-  'avatarPacks.asset',
-  'avatarPacks.readAvatar',
-  'avatarPacks.previewAsset',
+  ...AVATAR_PACK_METHODS,
+  ...CARD_METHODS,
   'bots.listTargets',
   'bots.checkFolder',
   'bots.handoff',

@@ -2421,7 +2421,7 @@ Something to add, in the Marketplace: a plugin, a skill, an MCP server, a workfl
 | Field | Type | What it is |
 | --- | --- | --- |
 | `place` | text | `row` in the lists of Discover, `card` in a grid and among search hits, `featured` at the top of a page |
-| `kind` | text | `plugin`, `skill`, `mcp`, `workflow`, `theme` or `avatarPack` |
+| `kind` | text | `plugin`, `skill`, `mcp`, `workflow`, `theme`, `avatarPack` or `card` |
 | `kindName` | text | The same in the language of the interface, in a mixed list (may be missing) |
 | `name` | text | Its name |
 | `publisher` | text | Who publishes it (may be missing) |
@@ -2715,7 +2715,7 @@ Something installed: a row of the Installed lists, and the top of its own page. 
 | Field | Type | What it is |
 | --- | --- | --- |
 | `place` | text | `list` or `page` |
-| `kind` | text | `plugin`, `skill`, `mcp`, `workflow`, `theme` or `avatarPack` |
+| `kind` | text | `plugin`, `skill`, `mcp`, `workflow`, `theme`, `avatarPack` or `card` |
 | `kindName` | text | The same in the language of the interface |
 | `name` | text | Its name |
 | `publisher` | text | Who publishes it (may be missing) |

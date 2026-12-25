@@ -4,6 +4,7 @@
 // listing and version.
 
 import type { AvatarPackState, MarketAvatarPackSummary } from './avatar-packs'
+import type { MarketCardSummary } from './market-cards'
 import { listingField, localeField, pickLocalized, textInLanguage } from './listing-locale'
 import type { CatalogServer } from './marketplace'
 import type { ListedNative } from './plugin-native'
@@ -347,6 +348,8 @@ export interface CommunityItem {
   avatarPack?: MarketAvatarPackSummary
   /** Checked preview data URLs for `avatarPack.sample` avatars, keyed by avatar id then state. */
   avatarPackPreviews?: Record<string, Partial<Record<AvatarPackState, string>>>
+  /** When an agent uses a card, and what its columns hold. */
+  card?: MarketCardSummary
 }
 
 export interface CommunityDirectory {
@@ -410,7 +413,7 @@ export type CommunityStanding =
 export interface CommunityInstalled {
   /** Always empty: clients from before Kettu stopped installing harness plugins require the field. */
   plugins: never[]
-  /** By listing id, for every skill, workflow and MCP server installed from the Kettu Marketplace. */
+  /** By listing id, for every skill, workflow, MCP server and card installed from the Marketplace. */
   standings: Record<string, CommunityStanding>
 }
 

@@ -6,7 +6,8 @@ import { opensOnPress } from '@renderer/features/theme-components/opens-on-press
 import { ThemePart } from '@renderer/features/theme-components/theme-part'
 import { VerifiedBadge } from './verified-badge'
 
-export type MarketCardKind = 'plugin' | 'skill' | 'mcp' | 'workflow' | 'theme' | 'avatarPack'
+export type MarketCardKind =
+  'plugin' | 'skill' | 'mcp' | 'workflow' | 'theme' | 'avatarPack' | 'card'
 
 /** A card of something to add; `children` is Kettu's own drawing of it. */
 export function MarketCardPart({

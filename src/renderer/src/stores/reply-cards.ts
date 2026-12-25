@@ -23,6 +23,10 @@ export interface CardMemory {
   sent?: string
   /** A folded card the user opened again. */
   open?: boolean
+  /** What a card from the Marketplace asked to have kept. */
+  kept?: unknown
+  /** How tall such a card was drawn, in pixels. */
+  height?: number
 }
 
 interface ReplyCardsStore {

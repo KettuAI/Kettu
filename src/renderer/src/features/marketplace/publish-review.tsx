@@ -589,7 +589,7 @@ function ReviewBody({ flow, back }: { flow: PublishFlow; back: () => void }) {
   const homepage = extra('homepage')
   const license = extra('license')
   const categoryRequired =
-    fresh && ask !== null && ask.item.kind !== 'theme' && ask.item.kind !== 'avatar-pack'
+    fresh && ask !== null && !['theme', 'avatar-pack', 'card'].includes(ask.item.kind)
   const languages = text ? publishLanguages(text.original) : []
   const mine = currentLocale()
   const shownLanguage =

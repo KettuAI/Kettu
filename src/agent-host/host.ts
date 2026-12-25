@@ -443,6 +443,9 @@ import { PluginActivityStore } from './plugin-runtime/activity'
 import { botSshDeps, givenTools } from './host/bot-ssh'
 import { pluginCatalog } from './host/plugin-catalog'
 import { avatarHandlers } from './host/avatar-handlers'
+import { botGroupHandlers } from './host/bot-group-handlers'
+import { cardHandlers } from './host/card-handlers'
+import { ReplyCardStore } from './reply-cards/store'
 import { HostExternalBots } from './host/external-bots'
 import { pluginChoiceHandlers } from './host/plugin-choices'
 import { createPluginControl } from './host/plugin-control'
@@ -874,6 +877,7 @@ export class AgentHost {
   /** Where each of the owner's devices last left each artifact. */
   private readonly artifactPositions: ArtifactPositionStore
   private readonly fileEncodings: FileEncodingStore
+  private readonly replyCards: ReplyCardStore
   private readonly artifactProjectFiles: ArtifactProjectFiles
   /** Browser calls sent to the desktop apps that sent their turns. */
   private readonly deviceBrowser: DeviceBrowserCalls
@@ -1563,6 +1567,7 @@ export class AgentHost {
     this.deviceAccess = new DeviceAccessStore(options.userDataPath, log)
     this.artifactPositions = new ArtifactPositionStore(options.userDataPath, log)
     this.fileEncodings = new FileEncodingStore(options.userDataPath, log)
+    this.replyCards = ReplyCardStore.open(options.userDataPath, log)
     this.publishDrafts = new PublishDrafts(options.userDataPath, log)
     this.publishStaging = new PublishStaging()
     this.githubPublish = new GithubPublish({
@@ -2308,6 +2313,7 @@ export class AgentHost {
           (item) => listingIdOf(item.id) ?? [],
         ),
         ...this.workflowLibrary.listingIds(),
+        ...this.replyCards.listingIds(),
       ],
       installWorkflow: (text, origin) => this.workflowLibrary.installListing(text, origin),
       approveWorkflow: (id, hash) => this.workflowLibrary.approve(id, hash),
@@ -2714,7 +2720,7 @@ export class AgentHost {
     })
     this.artifactService = new ArtifactService({
       platform,
-      replyCards: () => this.settings.replyCards ?? 'auto',
+      replyCards: () => this.replyCards.told(this.settings.replyCards),
       workflow: {
         library: this.workflowLibrary,
         marketplace: this.marketCommunity,
@@ -12201,15 +12207,9 @@ export class AgentHost {
           createdBotId,
         ),
       'bots.dismissIdle': ({ botIds }) => this.bots.dismissIdle(botIds),
-      'bots.groups': () => this.bots.groups.list(),
-      'bots.createGroup': ({ name, botIds }) => this.bots.groups.create(name, botIds),
-      'bots.renameGroup': ({ id, name }) => this.bots.groups.rename(id, name),
-      'bots.deleteGroup': ({ id }) => this.bots.groups.delete(id),
-      'bots.reorderGroups': ({ ids }) => this.bots.groups.reorder(ids),
-      'bots.setGroup': ({ botId, groupId }) => this.bots.groups.assign(botId, groupId),
-      'bots.pin': ({ botId, pinned, scope }) => this.bots.groups.pinBot(botId, pinned, scope),
-      'bots.pinGroup': ({ id, pinned }) => this.bots.groups.pinGroup(id, pinned),
+      ...botGroupHandlers(this.bots.groups),
       ...avatarHandlers(this.bots, this.marketCommunity, this.marketIcons),
+      ...cardHandlers(this.replyCards, this.marketCommunity),
       ...this.externalBots.handlers(this.bots.external),
       'bots.listTargets': async (params) => ({
         targets: await this.bots.listTargets(params?.botId, undefined, {

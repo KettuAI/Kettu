@@ -279,7 +279,7 @@ export type RoutinesSectionView = Extract<PageView, { kind: 'routines' | 'routin
 
 /** The Marketplace section rail routes. */
 export type MarketplaceTab =
-  'all' | 'plugins' | 'skills' | 'mcp' | 'workflow' | 'themes' | 'installed' | 'published'
+  'all' | 'plugins' | 'skills' | 'mcp' | 'workflow' | 'cards' | 'themes' | 'installed' | 'published'
 
 /** Routes of earlier versions that links may still name; each opens its new home. */
 export type MarketplaceTabLink = MarketplaceTab | 'updates' | 'builtin'
@@ -290,6 +290,7 @@ export const MARKETPLACE_INSTALLED_TABS = [
   'mcp',
   'skills',
   'workflows',
+  'cards',
   'themes',
   'avatars',
   'builtin',

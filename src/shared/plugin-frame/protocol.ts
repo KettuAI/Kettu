@@ -18,6 +18,8 @@ export interface PluginFrameConfig {
   theme: FrameTheme
   /** The page says how high it is, for a place that is as high as its content. */
   fit: boolean
+  /** A card of a reply, which has an API of its own and no plugin to talk to. */
+  card?: true
 }
 
 /** The page's first word to the window, which answers with the port. */

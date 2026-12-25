@@ -16,6 +16,7 @@ import {
   missingAvatarStates,
   validateAvatarPackFiles,
 } from '@shared/avatar-packs'
+import { CARD_LIMITS, CARD_MANIFEST, validateCardFiles } from '@shared/market-cards'
 import {
   HANDLE,
   LISTING_ABOUT_CHARS,
@@ -283,6 +284,7 @@ export function publishLimitsFor(kind: PublishableKind | null): PublishLimits {
   if (kind === 'avatar-pack') {
     return { files: AVATAR_PACK_MAX_FILES, bytes: AVATAR_PACK_MAX_BYTES }
   }
+  if (kind === 'card') return { files: CARD_LIMITS.files, bytes: CARD_LIMITS.bytes }
   return PUBLISH_LIMITS
 }
 
@@ -909,10 +911,16 @@ export async function checkFolder(target: string, appVersion: string): Promise<F
     return check
   }
   const at = (file: string) => path.join(target, ...file.split('/'))
-  const [kettuPlugin, skill, server, workflow, theme, avatarPack] = await Promise.all(
-    [MANIFEST_FILE, SKILL_FILE, SERVER_FILE, WORKFLOW_FILE, THEME_FILE, AVATAR_PACK_MANIFEST].map(
-      (file) => exists(at(file)),
-    ),
+  const [kettuPlugin, skill, server, workflow, theme, avatarPack, card] = await Promise.all(
+    [
+      MANIFEST_FILE,
+      SKILL_FILE,
+      SERVER_FILE,
+      WORKFLOW_FILE,
+      THEME_FILE,
+      AVATAR_PACK_MANIFEST,
+      CARD_MANIFEST,
+    ].map((file) => exists(at(file))),
   )
   if (kettuPlugin) {
     check.files = await walk(target, check.problems)
@@ -1033,6 +1041,15 @@ export async function checkFolder(target: string, appVersion: string): Promise<F
     }
     return finish(check)
   }
+  if (card) {
+    check.files = await walk(target, check.problems, publishLimitsFor('card'))
+    check.bytes = check.files.reduce((sum, file) => sum + file.size, 0)
+    check.kind = 'card'
+    check.manifest = CARD_MANIFEST
+    // Past the limits the walk stopped before reaching it; that problem is said already.
+    if (check.files.some((item) => item.path === CARD_MANIFEST)) readCard(check)
+    return finish(check)
+  }
   const candidates = await discoverLocalPublishCandidates(target, appVersion)
   if (candidates.length > 0) {
     check.candidates = candidates
@@ -1040,6 +1057,24 @@ export async function checkFolder(target: string, appVersion: string): Promise<F
   }
   check.problems.push(problem(undefined, 'marketPublish.check.unknownFolder'))
   return check
+}
+
+/** What a card says of itself, its columns with when an agent uses it. */
+function readCard(check: FolderCheck): void {
+  const read = validateCardFiles(
+    check.files.map((item) => ({ path: item.path, bytes: new Uint8Array(item.data) })),
+  )
+  if (!read.ok) {
+    check.problems.push(...read.problems)
+    return
+  }
+  const { manifest } = read
+  check.name = manifest.name
+  check.slug = manifest.id
+  Object.assign(check, describe(manifest.description))
+  if (manifest.locales) check.locales = manifest.locales
+  check.version = manifest.version
+  check.adds = [{ label: 'columns', items: manifest.columns }]
 }
 
 async function readSmall(

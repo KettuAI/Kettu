@@ -38,6 +38,7 @@ import {
 } from '@renderer/stores/view'
 import { useHostAway } from '@renderer/stores/window-host'
 import { AppearanceDiscoverView, type AppearanceFilter } from './avatar-packs-ui'
+import { CardsKindPage } from './cards-page'
 import { LocalCatalogOffCard } from './catalog-off-card'
 import {
   buildDiscoverAllSections,
@@ -85,9 +86,11 @@ const tabToPublishKind = (tab: MarketplaceTab): PublishableKind | null =>
         ? 'mcp-server'
         : tab === 'workflow'
           ? 'workflow'
-          : tab === 'themes'
-            ? 'theme'
-            : null
+          : tab === 'cards'
+            ? 'card'
+            : tab === 'themes'
+              ? 'theme'
+              : null
 
 function communityScopeFor(
   tab: MarketplaceTab,
@@ -136,10 +139,7 @@ export function Directory({
   const q = query.trim()
   const isSearching = forceSearch || q.length > 0
   const isInstalledView = !isSearching && tab === 'installed'
-  const discoverKind: DiscoverKind =
-    tab === 'plugins' || tab === 'skills' || tab === 'mcp' || tab === 'workflow' || tab === 'themes'
-      ? tab
-      : 'all'
+  const discoverKind: DiscoverKind = tab === 'installed' || tab === 'published' ? 'all' : tab
 
   // Prefetch secondary rail pages while idle to avoid skeleton flashes on first switch.
   useEffect(() => {
@@ -504,6 +504,8 @@ function DiscoverBody({
         <PluginsKindPage src={src} onOpenAdd={onOpenAdd} />
       ) : kind === 'workflow' ? (
         <WorkflowsKindPage src={src} onOpenAdd={onOpenAdd} />
+      ) : kind === 'cards' ? (
+        <CardsKindPage src={src} onOpenAdd={onOpenAdd} />
       ) : kind === 'themes' ? (
         <AppearanceKindPage
           src={src}

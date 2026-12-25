@@ -171,6 +171,7 @@ const KIND_NAMES = {
   'mcp-server': 'kind.mcp',
   theme: 'kind.theme',
   'avatar-pack': 'kind.avatarPack',
+  card: 'kind.card',
   'agent-plugin': 'kind.plugin',
   plugin: 'kind.plugin',
 } as const satisfies Record<PublishKind, string>

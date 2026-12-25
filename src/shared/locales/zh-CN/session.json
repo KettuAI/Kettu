@@ -2755,7 +2755,8 @@
       "agent-plugin": "插件",
       "workflow": "工作流",
       "theme": "主题",
-      "avatar-pack": "Bot 头像包"
+      "avatar-pack": "Bot 头像包",
+      "card": "卡片"
     },
     "visibility": {
       "link": "有链接的人",
@@ -3695,6 +3696,14 @@
       "name": "小程序",
       "drawing": "正在画…",
       "failed": "这个小程序没法显示"
+    },
+    "market": {
+      "said": "来自卡片 {{card}}：{{text}}",
+      "missing": "这段要用「{{card}}」来画，这台电脑没装。",
+      "install": "安装",
+      "installing": "正在安装…",
+      "gone": "市场里没有「{{card}}」这张卡片",
+      "show": "看卡片"
     }
   }
 }
