@@ -16,6 +16,7 @@ import {
 } from '@shared/bots'
 import {
   MIGRATION_MAX_TEXT_CHARS,
+  MIGRATION_MAX_WORKSPACE_FILES,
   MIGRATION_SCHEMA_VERSION,
   validateMigrationPlanV1,
   type MigratedBot,
@@ -38,10 +39,16 @@ import { BOT_ZIP_LIMITS, openZip, ZipLimitError } from './zip-reader'
 const MAX_MANIFEST_BYTES = 16 * 1024 * 1024
 const MAX_BOT_FILE_BYTES = 512 * 1024
 const MAX_SPACE_FILE_BYTES = BOT_ZIP_LIMITS.entryBytes
-const MAX_SPACE_FILES = 200
+const MAX_SPACE_FILES = MIGRATION_MAX_WORKSPACE_FILES
+const MAX_PREVIEW_SPACE_FILES = 10_000
+const MAX_SKIPPED_SPACE_ITEMS = 1_000
 const MAX_SPACE_TOTAL_BYTES = 8 * 1024 * 1024
 const UNIX_FILE_TYPE_MASK = 0o170000
 const UNIX_SYMLINK_MODE = 0o120000
+
+function compareDirentNames(a: Dirent, b: Dirent): number {
+  return a.name < b.name ? -1 : a.name > b.name ? 1 : 0
+}
 
 /** The folder or `.zip` a Bot was read from, which its `space/` files are restored from later. */
 export interface OfflineBotSource {
@@ -265,13 +272,19 @@ async function countFolderSpaceFiles(
     return { total: 0, markdown: 0, rejected: 0 }
   }
   let total = 0
+  let eligible = 0
   let markdown = 0
   let rejected = 0
+  let skippedSpace = 0
+  const fileTooLarge = (): string =>
+    t('migration.fileTooLarge', { mb: MAX_SPACE_FILE_BYTES / 1024 / 1024 })
+  const tooManyFiles = (): string => t('migration.workspaceTooManyFiles', { max: MAX_SPACE_FILES })
   const walk = async (dir: string, prefix: string): Promise<void> => {
-    if (total >= MAX_SPACE_FILES) return
+    if (total >= MAX_PREVIEW_SPACE_FILES) return
     const entries = await readdir(dir, { withFileTypes: true }).catch(() => [])
+    entries.sort(compareDirentNames)
     for (const entry of entries) {
-      if (total >= MAX_SPACE_FILES) break
+      if (total >= MAX_PREVIEW_SPACE_FILES) break
       const rel = prefix ? `${prefix}/${entry.name}` : entry.name
       const full = path.join(dir, entry.name)
       if (isMacosExtra(entry.name, entry.isDirectory())) continue
@@ -300,9 +313,34 @@ async function countFolderSpaceFiles(
       if (!info) continue
       if (info.isDirectory()) {
         await walk(full, rel)
-      } else if (info.isFile() && info.size <= MAX_SPACE_FILE_BYTES) {
+      } else if (info.isFile()) {
+        if (info.size > MAX_SPACE_FILE_BYTES) {
+          if (skippedSpace < MAX_SKIPPED_SPACE_ITEMS) {
+            skippedSpace += 1
+            skipped.push({
+              source: 'orca',
+              category: 'unsupported',
+              label: `${botName}/space/${rel}`,
+              reason: fileTooLarge(),
+              path: rel,
+            })
+          }
+          continue
+        }
         total += 1
         if (entry.name.toLowerCase().endsWith('.md')) markdown += 1
+        if (eligible < MAX_SPACE_FILES) {
+          eligible += 1
+        } else if (skippedSpace < MAX_SKIPPED_SPACE_ITEMS) {
+          skippedSpace += 1
+          skipped.push({
+            source: 'orca',
+            category: 'unsupported',
+            label: `${botName}/space/${rel}`,
+            reason: tooManyFiles(),
+            path: rel,
+          })
+        }
       }
     }
   }
@@ -531,11 +569,23 @@ async function inspectZipArchive(zipPath: string): Promise<OfflineImportInspectR
   }
   let workspaceFileCount = 0
   let workspaceMarkdownCount = 0
+  let skippedSpace = 0
+  const tooManyFiles = (): string => t('migration.workspaceTooManyFiles', { max: MAX_SPACE_FILES })
   for (const file of readable) {
     const spaceRel = spacePath(file, files.spaceFolder)
-    if (spaceRel !== null && workspaceFileCount < MAX_SPACE_FILES) {
+    if (spaceRel !== null) {
       workspaceFileCount += 1
       if (spaceRel.toLowerCase().endsWith('.md')) workspaceMarkdownCount += 1
+      if (workspaceFileCount > MAX_SPACE_FILES && skippedSpace < MAX_SKIPPED_SPACE_ITEMS) {
+        skippedSpace += 1
+        skipped.push({
+          source: 'orca',
+          category: 'unsupported',
+          label: `${name}/space/${spaceRel}`,
+          reason: tooManyFiles(),
+          path: spaceRel,
+        })
+      }
     }
     const inMemory = files.memoryFolder ? pathInside(file.parts, files.memoryFolder) : null
     const base = inMemory?.length === 1 ? inMemory[0]! : null
@@ -604,7 +654,10 @@ export async function extractBotWorkspaceFilesFromTarget(
   const skipped: SkippedItem[] = []
   // Counts every file read, those the secret scan drops included, so it bounds the scan as well.
   let totalBytes = 0
+  let skippedSpace = 0
   const skipOversized = (rel: string, reason: string): void => {
+    if (skippedSpace >= MAX_SKIPPED_SPACE_ITEMS) return
+    skippedSpace += 1
     skipped.push({
       source: 'orca',
       category: 'unsupported',
@@ -615,6 +668,7 @@ export async function extractBotWorkspaceFilesFromTarget(
   }
   const fileTooLarge = (): string =>
     t('migration.fileTooLarge', { mb: MAX_SPACE_FILE_BYTES / 1024 / 1024 })
+  const tooManyFiles = (): string => t('migration.workspaceTooManyFiles', { max: MAX_SPACE_FILES })
   const add = (rel: string, data: Buffer): void => {
     const secret = scanMigrationFileForSecrets(data)
     if (secret) {
@@ -636,7 +690,6 @@ export async function extractBotWorkspaceFilesFromTarget(
     append(skipped, checked.rejected)
     const { spaceFolder } = await readBotPackage(zipPackageSource(checked.files, folders, read))
     for (const file of checked.files) {
-      if (files.length >= MAX_SPACE_FILES) break
       const rel = spacePath(file, spaceFolder)
       if (rel === null) continue
       if (isMigrationCredentialPath(rel)) {
@@ -646,6 +699,10 @@ export async function extractBotWorkspaceFilesFromTarget(
           label: `${botName}/space/${rel}`,
           reason: 'Credential file excluded from workspace import',
         })
+        continue
+      }
+      if (files.length >= MAX_SPACE_FILES) {
+        skipOversized(rel, tooManyFiles())
         continue
       }
       let data: Buffer
@@ -676,11 +733,13 @@ export async function extractBotWorkspaceFilesFromTarget(
     const spaceDir = path.join(resolved, spaceFolder)
     if (!(await isSafeContainedPath(resolved, spaceDir))) return { files: [], skipped: [] }
     let spaceFull = false
+    let visitedFiles = 0
     const walk = async (dir: string, prefix: string): Promise<void> => {
-      if (spaceFull || files.length >= MAX_SPACE_FILES) return
+      if (spaceFull || visitedFiles >= MAX_PREVIEW_SPACE_FILES) return
       const entries = await readdir(dir, { withFileTypes: true }).catch(() => [])
+      entries.sort(compareDirentNames)
       for (const entry of entries) {
-        if (spaceFull || files.length >= MAX_SPACE_FILES) break
+        if (spaceFull || visitedFiles >= MAX_PREVIEW_SPACE_FILES) break
         const rel = prefix ? `${prefix}/${entry.name}` : entry.name
         const full = path.join(dir, entry.name)
         if (isMacosExtra(entry.name, entry.isDirectory())) continue
@@ -709,8 +768,13 @@ export async function extractBotWorkspaceFilesFromTarget(
         if (entryStat.isDirectory()) {
           await walk(full, rel)
         } else if (entryStat.isFile()) {
+          visitedFiles += 1
           if (entryStat.size > MAX_SPACE_FILE_BYTES) {
             skipOversized(rel, fileTooLarge())
+            continue
+          }
+          if (files.length >= MAX_SPACE_FILES) {
+            skipOversized(rel, tooManyFiles())
             continue
           }
           if (totalBytes + entryStat.size > MAX_SPACE_TOTAL_BYTES) {

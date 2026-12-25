@@ -1167,6 +1167,28 @@ steps:
     expect(forNewHost.notice).toBeNull()
     expect(forNewHost.text).toBe(setToFive)
 
+    // Invalid limits.parallel values must NOT be stripped for older hosts so validation reports them.
+    for (const invalidVal of ['typo', '0', '13', '1.5', 'true', '[1]']) {
+      const invalidYaml = `format: 2
+name: Bad parallel
+limits:
+  parallel: ${invalidVal}
+steps:
+  - id: run
+    name: Run
+    prompt: Work.
+    next: done
+`
+      const preparedInvalid = prepareWorkflowYamlForHost(invalidYaml, '0.1.108')
+      expect(preparedInvalid.strippedParallel).toBe(false)
+      expect(preparedInvalid.invalidParallel).toBe(true)
+      expect(preparedInvalid.notice).toBeNull()
+      expect(preparedInvalid.text).toBe(invalidYaml)
+      expect(
+        parseWorkflow(preparedInvalid.text).problems.some((p) => p.at === 'limits.parallel'),
+      ).toBe(true)
+    }
+
     // Pre-share version notices trigger when limits.parallel or listing minKettuVersion is present.
     expect(workflowShareNotice(setToFive)).toEqual({ minKettuVersion: '0.1.109' })
     expect(workflowShareNotice(baseYaml)).toBeNull()

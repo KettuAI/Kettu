@@ -179,3 +179,124 @@ describe('a draft whose send timed out', () => {
     expect(asked).toEqual([])
   })
 })
+
+describe('session card drafts (#11326)', () => {
+  it('persists non-secret question, plan, and form drafts across remounts and isolates by session and request', async () => {
+    const app = await openApp()
+    app.writeCardDraft(
+      's1',
+      'req-q1',
+      {
+        kind: 'question',
+        step: 1,
+        review: false,
+        drafts: [
+          { choices: [0], text: '' },
+          { choices: [], text: 'Use PostgreSQL' },
+        ],
+      },
+      new Set(),
+    )
+    app.writeCardDraft('s1', 'req-plan', {
+      kind: 'plan',
+      chosen: 'exit-plan-auto',
+      note: 'Add migration rollback',
+    })
+    app.writeCardDraft('s2', 'req-q1', {
+      kind: 'question',
+      step: 0,
+      review: false,
+      drafts: [{ choices: [2], text: 'Other session' }],
+    })
+    app.flushDraft('s1')
+    app.flushDraft('s2')
+
+    // Card drafts do not turn on the composer's drafted-session badge.
+    expect(app.draftedIds().has('s1')).toBe(false)
+    expect(app.draftedSessions()).toEqual([])
+
+    // Reloading from localStorage restores each session and request independently.
+    const reloaded = await openApp()
+    expect(reloaded.readCardDraft('s1', 'req-q1')).toEqual({
+      kind: 'question',
+      step: 1,
+      review: false,
+      drafts: [
+        { choices: [0], text: '' },
+        { choices: [], text: 'Use PostgreSQL' },
+      ],
+    })
+    expect(reloaded.readCardDraft('s1', 'req-plan')).toEqual({
+      kind: 'plan',
+      chosen: 'exit-plan-auto',
+      note: 'Add migration rollback',
+    })
+    expect(reloaded.readCardDraft('s2', 'req-q1')).toEqual({
+      kind: 'question',
+      step: 0,
+      review: false,
+      drafts: [{ choices: [2], text: 'Other session' }],
+    })
+    expect(reloaded.readCardDraft('s1', 'req-other')).toBeNull()
+  })
+
+  it('keeps secret question answers in memory only and never writes them to localStorage', async () => {
+    const app = await openApp()
+    app.writeCardDraft(
+      's1',
+      'req-secret',
+      {
+        kind: 'question',
+        step: 0,
+        review: false,
+        drafts: [
+          { choices: [1], text: 'public-choice' },
+          { choices: [], text: 'my-secret-token' },
+        ],
+      },
+      new Set([1]),
+    )
+    app.flushDraft('s1')
+
+    expect(stored.get('draft:s1') ?? '').not.toContain('my-secret-token')
+    expect(app.readCardDraft('s1', 'req-secret', new Set([1]))).toEqual({
+      kind: 'question',
+      step: 0,
+      review: false,
+      drafts: [
+        { choices: [1], text: 'public-choice' },
+        { choices: [], text: 'my-secret-token' },
+      ],
+    })
+
+    // Clearing the request clears both stored and in-memory secret text.
+    app.clearCardDraft('s1', 'req-secret')
+    expect(app.readCardDraft('s1', 'req-secret', new Set([1]))).toBeNull()
+  })
+
+  it('preserves card drafts when sending a composer message and cleans them on answer, withdraw, or session delete', async () => {
+    const app = await openApp()
+    app.writeDraft('s1', 'composer text')
+    app.writeCardDraft('s1', 'req-1', { kind: 'option', winner: 'allow_once' })
+    app.writeCardDraft('s1', 'req-2', {
+      kind: 'form',
+      values: { env: 'staging' },
+    })
+
+    // Sending a composer message clears composer text without wiping pending card drafts.
+    app.clearDraft('s1')
+    expect(app.readDraft('s1')).toBe('')
+    expect(app.readCardDraft('s1', 'req-1')).toEqual({ kind: 'option', winner: 'allow_once' })
+    expect(app.readCardDraft('s1', 'req-2')).toEqual({ kind: 'form', values: { env: 'staging' } })
+
+    // Pruning drops withdrawn/answered requests while keeping still-pending ones.
+    app.pruneCardDrafts('s1', new Set(['req-2']))
+    expect(app.readCardDraft('s1', 'req-1')).toBeNull()
+    expect(app.readCardDraft('s1', 'req-2')).toEqual({ kind: 'form', values: { env: 'staging' } })
+
+    // Deleting the session clears both composer and card drafts and removes the storage entry.
+    app.clearSessionDrafts('s1')
+    expect(app.readCardDraft('s1', 'req-2')).toBeNull()
+    expect(stored.has('draft:s1')).toBe(false)
+  })
+})

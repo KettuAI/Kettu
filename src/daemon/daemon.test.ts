@@ -399,7 +399,7 @@ describeUnix('startDaemon startup failure rollback', () => {
     expect(combinedStderr).not.toContain(fixture.dataPath)
   })
 
-  it('ignores an invalid KETTU_DIRECT_LISTEN without clearing saved direct listen config', async () => {
+  it('keeps a saved direct listen list when KETTU_DIRECT_LISTEN is invalid without touching disk', async () => {
     const fixture = await createDaemonFixture()
     const logDir = path.join(fixture.dataPath, 'logs')
     await mkdir(fixture.dataPath, { recursive: true, mode: 0o700 })
@@ -416,10 +416,9 @@ describeUnix('startDaemon startup failure rollback', () => {
       writeStderr: (text) => stderrLines.push(text),
     })
 
-    let directListen: unknown = null
+    let report: Awaited<ReturnType<typeof callControl<'direct.get'>>> | null = null
     vi.spyOn(AgentFolders.prototype, 'moveCreatedAgents').mockImplementationOnce(async () => {
-      directListen = (await callControl(fixture.controlSocket, 'direct.get', undefined, 5000))
-        .listen
+      report = await callControl(fixture.controlSocket, 'direct.get', undefined, 5000)
       throw new Error('seen enough')
     })
 
@@ -439,8 +438,245 @@ describeUnix('startDaemon startup failure rollback', () => {
     ).rejects.toThrow('seen enough')
     await flushLog()
 
-    expect(stderrLines.join('')).toMatch(/KETTU_DIRECT_LISTEN.*ignored/i)
-    expect(directListen).toEqual([{ interface: 'lo' }])
+    const combined = stderrLines.join('')
+    expect(combined).toContain('KETTU_DIRECT_LISTEN')
+    expect(combined).toMatch(/saved.*list/i)
+    expect(report).toMatchObject({ listen: [{ interface: 'lo' }] })
+    expect(report).not.toHaveProperty('listenEnvInvalid')
+    const savedSettings = JSON.parse(
+      await readFile(path.join(fixture.dataPath, 'settings.json'), 'utf8'),
+    )
+    expect(savedSettings.remote.direct.listen).toEqual([{ interface: 'lo' }])
+    const savedListenCopy = JSON.parse(
+      await readFile(path.join(fixture.dataPath, 'direct-listen.json'), 'utf8'),
+    )
+    expect(savedListenCopy.listen).toEqual([{ interface: 'lo' }])
+  })
+
+  it('blocks direct listening in memory only when KETTU_DIRECT_LISTEN is invalid and saved listen is null, and recovers on restart or runtime direct.listen', async () => {
+    const fixture = await createDaemonFixture()
+    const logDir = path.join(fixture.dataPath, 'logs')
+    await mkdir(fixture.dataPath, { recursive: true, mode: 0o700 })
+    const initial = await SettingsStore.load(fixture.dataPath)
+    initial.update({ remote: { direct: { listen: null } } })
+    await initial.flush()
+    // Seed direct-listen.json with `null` (as after `kettu direct listen all`) to ensure it stays untouched.
+    await writeFile(
+      path.join(fixture.dataPath, 'direct-listen.json'),
+      `${JSON.stringify({ version: 1, listen: null }, null, 2)}\n`,
+      'utf8',
+    )
+
+    const stderrLines: string[] = []
+    openProcessLog({
+      dir: logDir,
+      name: 'daemon',
+      echo: false,
+      stderrLevel: 'warn',
+      writeStderr: (text) => stderrLines.push(text),
+    })
+
+    let reportBeforeOtherSave: Awaited<ReturnType<typeof callControl<'direct.get'>>> | null = null
+    let reportAfterOtherSave: Awaited<ReturnType<typeof callControl<'direct.get'>>> | null = null
+    let hostsDirectBefore: unknown = null
+    const directChangedSpy = vi.spyOn(Hosts.prototype, 'directChanged')
+
+    vi.spyOn(AgentFolders.prototype, 'moveCreatedAgents').mockImplementationOnce(async () => {
+      reportBeforeOtherSave = await callControl(
+        fixture.controlSocket,
+        'direct.get',
+        undefined,
+        5000,
+      )
+      // Trigger another setting change and flush to disk: temporary empty listen must NEVER leak to disk.
+      await callControl(fixture.controlSocket, 'proxy.set', { proxy: { mode: 'off' } }, 5000)
+      reportAfterOtherSave = await callControl(fixture.controlSocket, 'direct.get', undefined, 5000)
+      throw new Error('seen enough')
+    })
+
+    const hostsProto = Hosts.prototype as unknown as {
+      direct(): { listen?: unknown }
+    }
+    const origDirect = hostsProto.direct
+    vi.spyOn(hostsProto, 'direct').mockImplementation(function (this: Hosts) {
+      const value = origDirect.call(this)
+      hostsDirectBefore = value.listen
+      return value
+    })
+
+    await expect(
+      startDaemon({
+        dataPath: fixture.dataPath,
+        controlSocket: fixture.controlSocket,
+        logDir,
+        version: '0.1.0-test',
+        bundleDir: fixture.dataPath,
+        env: {
+          XDG_RUNTIME_DIR: fixture.xdgRun,
+          KETTU_DIRECT_LISTEN: '0.0.0.0',
+        },
+        debug: false,
+      }),
+    ).rejects.toThrow('seen enough')
+    await flushLog()
+
+    const combined = stderrLines.join('')
+    expect(combined).toContain('KETTU_DIRECT_LISTEN')
+    expect(combined).toMatch(/not listen/i)
+    expect(reportBeforeOtherSave).toMatchObject({ listen: [], listenEnvInvalid: true })
+    expect(reportAfterOtherSave).toMatchObject({ listen: [], listenEnvInvalid: true })
+
+    // Verify neither settings.json nor direct-listen.json recorded the temporary empty list.
+    const savedAfterProxy = JSON.parse(
+      await readFile(path.join(fixture.dataPath, 'settings.json'), 'utf8'),
+    )
+    expect(savedAfterProxy.proxy).toEqual({ mode: 'off' })
+    expect(savedAfterProxy.remote.direct.listen).toBeNull()
+    const listenCopyAfterProxy = JSON.parse(
+      await readFile(path.join(fixture.dataPath, 'direct-listen.json'), 'utf8'),
+    )
+    expect(listenCopyAfterProxy.listen).toBeNull()
+
+    // Restart without KETTU_DIRECT_LISTEN: restores original saved `null` (all addresses).
+    let reportAfterRestart: Awaited<ReturnType<typeof callControl<'direct.get'>>> | null = null
+    vi.spyOn(AgentFolders.prototype, 'moveCreatedAgents').mockImplementationOnce(async () => {
+      reportAfterRestart = await callControl(fixture.controlSocket, 'direct.get', undefined, 5000)
+      throw new Error('seen enough')
+    })
+    await expect(
+      startDaemon({
+        dataPath: fixture.dataPath,
+        controlSocket: fixture.controlSocket,
+        logDir,
+        version: '0.1.0-test',
+        bundleDir: fixture.dataPath,
+        env: { XDG_RUNTIME_DIR: fixture.xdgRun },
+        debug: false,
+      }),
+    ).rejects.toThrow('seen enough')
+    expect(reportAfterRestart).toMatchObject({ listen: null })
+    expect(reportAfterRestart).not.toHaveProperty('listenEnvInvalid')
+
+    // Runtime `kettu direct listen all` (null) clears the invalid-env block immediately.
+    let reportAfterAll: Awaited<ReturnType<typeof callControl<'direct.get'>>> | null = null
+    let reportAfterPick: Awaited<ReturnType<typeof callControl<'direct.get'>>> | null = null
+    directChangedSpy.mockClear()
+    vi.spyOn(AgentFolders.prototype, 'moveCreatedAgents').mockImplementationOnce(async () => {
+      // Trigger directChanged once while blocked to capture Hosts's effective listen value.
+      const before = await callControl(fixture.controlSocket, 'direct.get', undefined, 5000)
+      expect(before).toMatchObject({ listen: [], listenEnvInvalid: true })
+      reportAfterAll = await callControl(
+        fixture.controlSocket,
+        'direct.listen',
+        { listen: null },
+        5000,
+      )
+      expect(hostsDirectBefore).toBeNull()
+      reportAfterPick = await callControl(
+        fixture.controlSocket,
+        'direct.listen',
+        { listen: [{ interface: 'lo' }] },
+        5000,
+      )
+      expect(hostsDirectBefore).toEqual([{ interface: 'lo' }])
+      throw new Error('seen enough')
+    })
+    await expect(
+      startDaemon({
+        dataPath: fixture.dataPath,
+        controlSocket: fixture.controlSocket,
+        logDir,
+        version: '0.1.0-test',
+        bundleDir: fixture.dataPath,
+        env: {
+          XDG_RUNTIME_DIR: fixture.xdgRun,
+          KETTU_DIRECT_LISTEN: '0.0.0.0',
+        },
+        debug: false,
+      }),
+    ).rejects.toThrow('seen enough')
+
+    expect(directChangedSpy).toHaveBeenCalledTimes(2)
+    expect(reportAfterAll).toMatchObject({ listen: null })
+    expect(reportAfterAll).not.toHaveProperty('listenEnvInvalid')
+    expect(reportAfterPick).toMatchObject({ listen: [{ interface: 'lo' }] })
+    expect(reportAfterPick).not.toHaveProperty('listenEnvInvalid')
+
+    const finalSettings = JSON.parse(
+      await readFile(path.join(fixture.dataPath, 'settings.json'), 'utf8'),
+    )
+    expect(finalSettings.remote.direct.listen).toEqual([{ interface: 'lo' }])
+    const finalListenCopy = JSON.parse(
+      await readFile(path.join(fixture.dataPath, 'direct-listen.json'), 'utf8'),
+    )
+    expect(finalListenCopy.listen).toEqual([{ interface: 'lo' }])
+  })
+
+  it('fails closed in memory on a fresh data folder with invalid KETTU_DIRECT_LISTEN without creating direct-listen.json', async () => {
+    const fixture = await createDaemonFixture()
+    const logDir = path.join(fixture.dataPath, 'logs')
+
+    let reportWhileBlocked: Awaited<ReturnType<typeof callControl<'direct.get'>>> | null = null
+    let reportAfterPick: Awaited<ReturnType<typeof callControl<'direct.get'>>> | null = null
+    const observedHostsListen: unknown[] = []
+
+    const hostsProto = Hosts.prototype as unknown as {
+      direct(): { listen?: unknown }
+    }
+    const origDirect = hostsProto.direct
+    vi.spyOn(hostsProto, 'direct').mockImplementation(function (this: Hosts) {
+      const value = origDirect.call(this)
+      observedHostsListen.push(value.listen)
+      return value
+    })
+
+    vi.spyOn(AgentFolders.prototype, 'moveCreatedAgents').mockImplementationOnce(async () => {
+      reportWhileBlocked = await callControl(fixture.controlSocket, 'direct.get', undefined, 5000)
+      // Retrying the same port calls Hosts.retryDirect() -> Hosts.direct(), proving remote-host gets [].
+      await callControl(
+        fixture.controlSocket,
+        'direct.port',
+        { port: reportWhileBlocked.port! },
+        5000,
+      )
+      // Triggering an unrelated setting flush must never persist the temporary empty listen list.
+      await callControl(fixture.controlSocket, 'proxy.set', { proxy: { mode: 'off' } }, 5000)
+      const beforeOverrideSettings = JSON.parse(
+        await readFile(path.join(fixture.dataPath, 'settings.json'), 'utf8'),
+      )
+      expect(beforeOverrideSettings.remote.direct.listen).toBeNull()
+      expect(await exists(path.join(fixture.dataPath, 'direct-listen.json'))).toBe(false)
+
+      // Now pick a listen list at runtime: must clear the block immediately and save to disk.
+      reportAfterPick = await callControl(
+        fixture.controlSocket,
+        'direct.listen',
+        { listen: [{ interface: 'lo' }] },
+        5000,
+      )
+      throw new Error('seen enough')
+    })
+
+    await expect(
+      startDaemon({
+        dataPath: fixture.dataPath,
+        controlSocket: fixture.controlSocket,
+        logDir,
+        version: '0.1.0-test',
+        bundleDir: fixture.dataPath,
+        env: {
+          XDG_RUNTIME_DIR: fixture.xdgRun,
+          KETTU_DIRECT_LISTEN: '0.0.0.0',
+        },
+        debug: false,
+      }),
+    ).rejects.toThrow('seen enough')
+
+    expect(reportWhileBlocked).toMatchObject({ listen: [], listenEnvInvalid: true })
+    expect(reportAfterPick).toMatchObject({ listen: [{ interface: 'lo' }] })
+    expect(reportAfterPick).not.toHaveProperty('listenEnvInvalid')
+    expect(observedHostsListen).toEqual([[], [{ interface: 'lo' }]])
+
     const savedSettings = JSON.parse(
       await readFile(path.join(fixture.dataPath, 'settings.json'), 'utf8'),
     )

@@ -89,4 +89,18 @@ describe('kettu direct', () => {
     expect(stuck.waited).toBeLessThanOrEqual(11_000)
     await expect(run([{ direct: 'starting' }])).rejects.toThrow('The daemon is starting')
   })
+
+  it('explains when KETTU_DIRECT_LISTEN is invalid and prevents listening for this run', () => {
+    const text = directReport({
+      port: 4567,
+      own: [],
+      listen: [],
+      listenEnvInvalid: true,
+      status: { state: 'failed', port: 4567, reason: 'address_missing' },
+    })
+    expect(text).toContain('KETTU_DIRECT_LISTEN')
+    expect(text).toMatch(/invalid/i)
+    expect(text).toMatch(/do not listen/i)
+    expect(text).toContain('kettu direct listen')
+  })
 })
