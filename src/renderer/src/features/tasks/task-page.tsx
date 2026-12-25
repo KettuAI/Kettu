@@ -34,6 +34,7 @@ import {
   EMPTY_TASK_STEP_DRAFT,
   getTaskStepDraft,
   getTaskStepDraftVersion,
+  resolveFocusNeedDocumentId,
   resolveTaskComposerStepId,
   resolveTaskStepSendMode,
   resolveTaskWorkbenchLayout,
@@ -95,17 +96,24 @@ import { sendErrorMessage, sendOnce } from '@renderer/lib/send-once'
 import { hostOfPath } from '@renderer/lib/host-paths'
 import { layoutStorage } from '@renderer/lib/storage'
 import { cn } from '@renderer/lib/utils'
+import { useArtifactsStore } from '@renderer/stores/artifacts'
 import { loadReference } from '@renderer/stores/git'
 import { isAway, useOtherHost } from '@renderer/stores/hosts'
 import { useSessionsStore } from '@renderer/stores/sessions'
 import { retryTaskLists, useTaskAbsence } from '@renderer/stores/task-absence'
 import { useTasksStore } from '@renderer/stores/tasks'
-import { openNewSession, setTaskFlow, taskPanel } from '@renderer/stores/view'
+import {
+  openArtifact,
+  openArtifactTab,
+  openNewSession,
+  setTaskFlow,
+  taskPanel,
+} from '@renderer/stores/view'
 import { useWorkflowsStore, workflowsKey } from '@renderer/stores/workflows'
 import { DeliverableRows } from './deliverables'
 import { KeptWorktreesCard } from './kept-worktrees'
 import { Flowchart } from './flowchart'
-import { latestRound, progressText, workflowTitle } from './model'
+import { latestRound, needKey, progressText, workflowTitle } from './model'
 import {
   ensureStepAttachmentsUploaded,
   readStepAttachments,
@@ -175,6 +183,7 @@ export default function TaskPage({ taskId, flow }: { taskId: string; flow: boole
   const [inspectorPref, setInspectorPref] = useState<boolean | null>(null)
   const [selectedStepId, setSelectedStepId] = useState<string | null>(null)
   const [userTab, setUserTab] = useState<TaskInspectorTab | null>(null)
+  const [focusNeed, setFocusNeed] = useState<{ key: string; nonce: number } | null>(null)
 
   const hasNeeds = !!view && view.status === 'running' && view.needs.length > 0
   const inspectorOpen = inspectorPref ?? (hasNeeds ? true : readInspectorOpen())
@@ -220,6 +229,7 @@ export default function TaskPage({ taskId, flow }: { taskId: string; flow: boole
   const handleFocusNeed = () => {
     if (!view || view.needs.length === 0) return
     const firstNeed = view.needs[0]!
+    setFocusNeed((prev) => ({ key: needKey(firstNeed), nonce: (prev?.nonce ?? 0) + 1 }))
     if (firstNeed.kind === 'circuit_breaker') {
       if (!inspectorOpen) {
         setInspectorPref(true)
@@ -234,6 +244,15 @@ export default function TaskPage({ taskId, flow }: { taskId: string; flow: boole
       writeInspectorOpen(true)
     }
     setUserTab('step')
+    const docId = resolveFocusNeedDocumentId(view, firstNeed, useArtifactsStore.getState().hidden)
+    if (docId) {
+      const hasSidePanel = Boolean(task && (task.worktreePath ?? task.projectPath))
+      if (hasSidePanel) {
+        openArtifactTab(taskPanel(view.id), docId, { preview: true })
+      } else {
+        openArtifact(docId)
+      }
+    }
   }
 
   // The timeline opens at its end, as a thread does, where what waits for you is.
@@ -342,6 +361,7 @@ export default function TaskPage({ taskId, flow }: { taskId: string; flow: boole
           selectedStepId={effectiveStepId}
           tab={inspectorTab}
           onTabChange={setUserTab}
+          focusNeed={focusNeed}
           onClose={() => {
             setInspectorPref(false)
             writeInspectorOpen(false)
