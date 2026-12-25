@@ -532,6 +532,8 @@ export interface RemoteSessionInspect {
   held: boolean
   /** Whether someone else's text set off the session's last turn; absent before 0.1.97. */
   outside?: boolean
+  /** Remote coordinator that created this session, when present; absent on older hosts. */
+  remoteStartedBy?: RemoteStarterRef | null
   /** Live pending user requests and active background work for this session and its descendants. */
   runningWork?: RunningWork[]
 }

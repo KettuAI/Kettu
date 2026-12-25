@@ -20,6 +20,8 @@ export interface BotToolItem {
   source: MarketServer['source'] | MarketSkill['source']
   /** computer: it was installed there already; self: the Bot wrote it. Absent for one got for it. */
   via?: 'computer' | 'self'
+  /** Workflow step tools name items without knowing the target computer's source; match any enabled source by name. */
+  byName?: true
 }
 
 export type BotToolRef = Pick<BotToolItem, 'kind' | 'id'>
@@ -76,6 +78,7 @@ function parseItem(value: unknown): BotToolItem | null {
     ...(isText(o.title, MAX_NAME) && o.title !== o.name ? { title: o.title } : {}),
     source: o.source as BotToolItem['source'],
     ...(o.via === 'computer' || o.via === 'self' ? { via: o.via } : {}),
+    ...(o.byName === true ? { byName: true as const } : {}),
   }
 }
 
@@ -184,10 +187,19 @@ export function isPlainToolSet(set: BotToolSet): boolean {
   return set.installed && set.items.length === 0
 }
 
-type Kept = Pick<MarketServer | MarketSkill, 'id' | 'name' | 'source'>
+type Kept = Pick<MarketServer | MarketSkill, 'id' | 'name' | 'source'> & { on?: boolean }
 
 /** The library's item a Bot's list means: the one of its id, else of its source and name. */
 export function findBotTool<T extends Kept>(item: BotToolItem, library: readonly T[]): T | null {
+  if (item.byName) {
+    return (
+      library.find((kept) => kept.id === item.id && kept.on !== false) ??
+      library.find((kept) => kept.name === item.name && kept.on !== false) ??
+      library.find((kept) => kept.id === item.id) ??
+      library.find((kept) => kept.name === item.name) ??
+      null
+    )
+  }
   return (
     library.find((kept) => kept.id === item.id) ??
     library.find((kept) => kept.name === item.name && kept.source === item.source) ??
@@ -216,7 +228,7 @@ export function resolveBotTools(set: BotToolSet, library: BotToolLibrary): BotCa
   for (const item of set.items) {
     const kept =
       item.kind === 'skill' ? findBotTool(item, library.skills) : findBotTool(item, library.mcp)
-    if (!kept) missing.push(item)
+    if (!kept || (item.byName && !kept.on)) missing.push(item)
     else (item.kind === 'skill' ? skills : mcp).add(kept.id)
   }
   return { skills, mcp, installed: set.installed, missing }

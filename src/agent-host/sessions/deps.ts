@@ -492,8 +492,8 @@ export interface BotWorkPermissionSnapshot {
 }
 
 export interface SessionManagerDeps {
-  /** The skills and servers Bots have of their own. */
-  botTools?: Pick<SessionToolSets, 'arrived' | 'leavesOwnOut'>
+  /** The skills and servers Bots and remote workflow steps carry of their own. */
+  botTools?: Pick<SessionToolSets, 'arrived' | 'arrivedFromCreate' | 'leavesOwnOut'>
   platform: Platform
   /** Why no run may start now, as while a project's folder is changed; null when they may. */
   runsHeld?(): string | null
