@@ -5,7 +5,6 @@ import { UserStar01Icon } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
 import { useShallow } from 'zustand/react/shallow'
 import type { EditableKettuRole } from '@shared/agent-host'
-import { resolveModelDisambiguators } from '@shared/provider-model-display'
 import {
   ROLE_DESCRIPTION_CHARS,
   ROLE_FILE_BYTES,
@@ -43,7 +42,8 @@ import {
 import { toast } from '@renderer/components/ui/toast'
 import { SheetTextarea } from '@renderer/components/ui/themed-field'
 import { UnsavedDot } from '@renderer/components/unsaved-prompt'
-import { rawChoiceModelId } from '@renderer/features/session/composer/model-list'
+import { listedOrigins } from '@renderer/features/agents/model-origins'
+import { modelLists, nameParts } from '@renderer/features/session/composer/model-list'
 import { isSelect } from '@renderer/features/session/composer/options'
 import { menuAgents } from '@renderer/features/session/new-session/start-options'
 import { errorMessage } from '@renderer/lib/host'
@@ -267,19 +267,21 @@ export function RoleEditorPage({
     return (opt?.choices ?? []).filter((c) => !c.shownAs || c.value === model)
   }, [selectedAgentOptions, model])
 
-  const modelDisambiguators = useMemo(
-    () =>
-      resolveModelDisambiguators(
-        modelChoices.map((choice) => ({
-          key: choice.value,
-          displayName: choice.name,
-          modelId: rawChoiceModelId(choice),
-          sourceId: choice.group ?? '',
-          sourceName: choice.group ?? '',
-        })),
-      ),
-    [modelChoices],
-  )
+  const account = agents.find((status) => status.id === agent)?.account
+  const modelItems = useMemo(() => {
+    const lists = modelLists(modelChoices, undefined)
+    const origins = listedOrigins({ lists, account, ownName: '' })
+    return modelChoices.map((choice) => {
+      const read = lists.all.find(({ value }) => value === choice.value)
+      const origin = origins.get(choice.value)
+      return {
+        value: choice.value,
+        label: read ? nameParts(read).name : choice.name,
+        ...(origin?.lead ? { lead: origin.lead } : {}),
+        ...(origin?.line ? { hint: origin.line } : {}),
+      }
+    })
+  }, [modelChoices, account])
 
   const effortChoices = useMemo<readonly { value: string; name: string }[]>(() => {
     const byModel = model ? selectedAgentOptions?.levels?.[model] : undefined
@@ -657,14 +659,7 @@ export function RoleEditorPage({
                   fullWidth
                   options={[
                     { value: '', label: t('roles.editor.followAgentDefault') },
-                    ...modelChoices.map((choice) => {
-                      const detail = modelDisambiguators.get(choice.value)
-                      return {
-                        value: choice.value,
-                        label: choice.name,
-                        ...(detail ? { meta: detail, hint: detail } : {}),
-                      }
-                    }),
+                    ...modelItems,
                     ...(model && !modelChoices.some((c) => c.value === model)
                       ? [{ value: model, label: model }]
                       : []),

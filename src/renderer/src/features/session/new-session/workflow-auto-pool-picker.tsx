@@ -7,6 +7,7 @@ import {
   Tick02Icon,
 } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
+import { decodeProviderModelChoice } from '@shared/agent-providers'
 import type { AgentId } from '@shared/thread'
 import {
   isInAutoModelPool,
@@ -17,6 +18,7 @@ import {
 } from '@shared/workflow'
 import { AgentMark } from '@renderer/components/agents/agent-mark'
 import { ChooseModelsRows } from '@renderer/components/providers/choose-models'
+import { ModelWords, UpstreamWord } from '@renderer/features/agents/model-words'
 import { Glyph } from '@renderer/features/shell/glyph'
 import { cn } from '@renderer/lib/utils'
 import { agentName } from '@renderer/stores/agents'
@@ -199,6 +201,7 @@ export function AutoModelPoolPicker({
               {currentList.map((candidate) => {
                 const status = statusOf(candidate)
                 const isIssue = status !== 'ok'
+                const named = modelLabel(candidate.agentId, candidate.model)
                 return (
                   <span
                     key={`${candidate.agentId}:${candidate.model}`}
@@ -211,13 +214,13 @@ export function AutoModelPoolPicker({
                     title={
                       isIssue
                         ? issueLabel(status)
-                        : `${agentName(candidate.agentId, hostId)} · ${candidate.model}`
+                        : [agentName(candidate.agentId, hostId), named.origin, named.name]
+                            .filter(Boolean)
+                            .join(' · ')
                     }
                   >
                     <AgentMark agent={candidate.agentId} size={11} hostId={hostId} />
-                    <span className="max-w-32 truncate font-medium">
-                      {modelLabel(candidate.agentId, candidate.model)}
-                    </span>
+                    <ModelWords {...named} className="max-w-56 font-medium" />
                     {isIssue && (
                       <span className="shrink-0 text-[calc(10.5px*var(--ui-scale))] opacity-90">
                         ({issueLabel(status)})
@@ -228,7 +231,7 @@ export function AutoModelPoolPicker({
                       disabled={disabled}
                       aria-label={t('workflow.autoPool.removeCandidate', {
                         agent: agentName(candidate.agentId, hostId),
-                        model: candidate.model,
+                        model: [named.origin, named.name].filter(Boolean).join(' · '),
                       })}
                       onClick={() => removeCandidate(candidate.agentId, candidate.model)}
                       className="ml-0.5 inline-flex size-3.5 shrink-0 items-center justify-center rounded-full hover:bg-hover disabled:opacity-50"
@@ -317,6 +320,7 @@ export function AutoModelPoolPicker({
                               role="checkbox"
                               aria-checked={checked}
                               disabled={itemDisabled}
+                              title={decodeProviderModelChoice(model.value)?.modelId ?? model.value}
                               onClick={() => toggleCandidate(agent.agentId, model.value)}
                               className={cn(
                                 'flex min-h-7 w-full items-center gap-2 rounded-lg px-2 py-1 text-left text-small transition-colors',
@@ -340,12 +344,8 @@ export function AutoModelPoolPicker({
                                 <span className={cn(model.custom && 'font-mono text-code')}>
                                   {model.name}
                                 </span>
-                                {model.name !== model.value && (
-                                  <span className="ml-1.5 font-mono text-[calc(11px*var(--ui-scale))] text-tertiary">
-                                    {model.value}
-                                  </span>
-                                )}
                               </span>
+                              <UpstreamWord upstream={model.origin?.line} />
                               {model.custom && (
                                 <span className="shrink-0 rounded bg-subtle px-1 py-0.5 text-[calc(10px*var(--ui-scale))] text-tertiary">
                                   {t('workflow.autoPool.customBadge')}

@@ -9,6 +9,18 @@
   white-space: nowrap;
   text-overflow: ellipsis;
 }
+/* A model with where it comes from: the field takes more room, and the name is cut last. */
+.ui-ss-select.k-select:not(.k-select--full):has(> .kmp-prov) {
+  width: max-content;
+  min-width: calc(210px * var(--ui-scale));
+  max-width: min(100%, calc(360px * var(--ui-scale)));
+}
+.ui-ss-select.k-select > .kmp-prov {
+  margin-right: 0;
+}
+.ui-ss-select.k-select > .kmp-prov + .k-select__value {
+  flex: 1 1 auto;
+}
 .ui-ss-select.k-select > .k-select__lead {
   display: grid;
   flex: none;

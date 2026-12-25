@@ -18,6 +18,7 @@ import {
 } from '@shared/speed-option'
 import { isConfigValue, type AgentId, type ConfigOption, type HarnessId } from '@shared/thread'
 import { harnessReason, programHere, sharedReason } from '@renderer/features/agents/harness-problem'
+import { providerModelOrigin, type ListedOrigin } from '@renderer/features/agents/model-origins'
 import { cliOutdated, listedInstalled, readiness } from '@renderer/features/agents/readiness'
 import {
   modelLists,
@@ -578,6 +579,8 @@ export function resolveProviderChoiceLabel(
   providerName: string | null
   modelId: string
   modelName: string
+  /** Its source and upstream, as every one-line name puts them before the model. */
+  origin: string
   fullName: string
 } | null {
   if (!value) return null
@@ -586,12 +589,14 @@ export function resolveProviderChoiceLabel(
   const provider = providers.find((p) => p.id === decoded.providerId)
   const entry = provider?.models.find((m) => m.id === decoded.modelId)
   const modelName = resolveProviderModelName(decoded.modelId, entry?.name, officialReads)
+  const origin = providerModelOrigin(providers, decoded)
   return {
     providerId: decoded.providerId,
     providerName: provider?.name ?? null,
     modelId: decoded.modelId,
     modelName,
-    fullName: provider ? `${provider.name} · ${modelName}` : modelName,
+    origin,
+    fullName: [origin, modelName].filter(Boolean).join(' · '),
   }
 }
 
@@ -660,6 +665,8 @@ export interface MenuAgent {
   model: ConfigOption | null
   /** The models the user pinned for it and used last. */
   kept?: KeptModels
+  /** Where each of its models comes from. */
+  origins?: ReadonlyMap<string, ListedOrigin>
   /** Whether it can be chosen: see `canStart`. */
   choosable: boolean
 }

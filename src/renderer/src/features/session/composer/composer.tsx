@@ -108,6 +108,7 @@ import {
   type ProviderModelSelection,
   type UnifiedModelPick,
 } from '@renderer/features/agents/agent-model-picker'
+import { switchTargetLabel } from '@renderer/features/agents/model-origins'
 import { readFirstOptions } from '@renderer/features/session/new-session/prepared'
 import { suggestedRoleValues } from '@renderer/features/session/new-session/role-choice'
 import {
@@ -607,6 +608,7 @@ const ComposerNotices = memo(function ComposerNotices({
   onSwitchModelFromProviderDown,
   onDismissProviderDown,
   shownProviderSwitch,
+  providerSwitchLabel,
   currentProviderLabel,
   onUndoProviderSwitch,
   onDismissProviderSwitch,
@@ -627,6 +629,7 @@ const ComposerNotices = memo(function ComposerNotices({
   onSwitchModelFromProviderDown: (down: ProviderDownNoticeState) => void
   onDismissProviderDown: (down: ProviderDownNoticeState) => void
   shownProviderSwitch: PendingProviderSwitch | null
+  providerSwitchLabel: string
   currentProviderLabel: string
   onUndoProviderSwitch: () => void
   onDismissProviderSwitch: () => void
@@ -658,6 +661,7 @@ const ComposerNotices = memo(function ComposerNotices({
         <ProviderSwitchNotice
           key="provider-switch-notice"
           pending={shownProviderSwitch}
+          targetLabel={providerSwitchLabel}
           currentProviderName={currentProviderLabel}
           onUndo={onUndoProviderSwitch}
           onDismiss={onDismissProviderSwitch}
@@ -1795,6 +1799,11 @@ function ComposerInner({
       duration: 6000,
     })
   }
+  const showStagedHandoffBlocked = (staged: PendingProviderSwitch): void =>
+    showBlockedHandoffToast(
+      staged.reason ?? 'official-boundary',
+      switchTargetLabel(hostProviders, staged),
+    )
 
   // The comments stay in the composer until the message is sent, and with it when it fails.
   const takeContent = (carriesOn = false) => {
@@ -2142,9 +2151,7 @@ function ComposerInner({
         ? agentInfo.account.label
         : t('providers.officialGroup')
     const targetProviderName = selection.provider ? selection.provider.name : officialLabel
-    const targetLabel = selection.modelName
-      ? `${targetProviderName} · ${selection.modelName}`
-      : targetProviderName
+    const targetModel = nextView ? nextView.model : selection.modelName
 
     const decision = decideProviderSelection({
       turnBusy,
@@ -2154,7 +2161,10 @@ function ComposerInner({
     })
 
     if (decision.action === 'block-handoff') {
-      showBlockedHandoffToast(decision.reason, targetLabel)
+      showBlockedHandoffToast(
+        decision.reason,
+        switchTargetLabel(hostProviders, { target, targetProviderName, targetModel }),
+      )
       return
     }
 
@@ -2215,7 +2225,7 @@ function ComposerInner({
       const nextNotice: PendingProviderSwitch = {
         target,
         targetProviderName,
-        targetModel: nextView ? nextView.model : selection.modelName,
+        targetModel,
         mode: 'same-protocol',
         previousTarget,
         previousModelValue,
@@ -2247,7 +2257,7 @@ function ComposerInner({
     setProviderSwitch({
       target,
       targetProviderName,
-      targetModel: nextView ? nextView.model : selection.modelName,
+      targetModel,
       mode: 'handoff',
       reason: decision.reason,
       previousTarget,
@@ -2689,10 +2699,7 @@ function ComposerInner({
         providerHandoffNow()
       } else {
         // 空闲态暂存的交接若在发送瞬间遇到会话进入运行中，明确提示拦截而非静默排进旧会话。
-        const targetLabel = providerSwitch.targetModel
-          ? `${providerSwitch.targetProviderName} · ${providerSwitch.targetModel}`
-          : providerSwitch.targetProviderName
-        showBlockedHandoffToast(providerSwitch.reason ?? 'official-boundary', targetLabel)
+        showStagedHandoffBlocked(providerSwitch)
       }
     } else if (now.canSend || now.canQueue) {
       queue(
@@ -2912,10 +2919,7 @@ function ComposerInner({
     if (activeRunning && steering && secondary) {
       event.preventDefault()
       if (providerSwitch?.mode === 'handoff') {
-        const targetLabel = providerSwitch.targetModel
-          ? `${providerSwitch.targetProviderName} · ${providerSwitch.targetModel}`
-          : providerSwitch.targetProviderName
-        showBlockedHandoffToast(providerSwitch.reason ?? 'official-boundary', targetLabel)
+        showStagedHandoffBlocked(providerSwitch)
         return
       }
       if (now.canQueue) queue(!effectiveSteerDefault && !hasPendingModelSwitch)
@@ -3017,20 +3021,14 @@ function ComposerInner({
         steerKey={steerKey}
         onQueue={() => {
           if (providerSwitch?.mode === 'handoff') {
-            const targetLabel = providerSwitch.targetModel
-              ? `${providerSwitch.targetProviderName} · ${providerSwitch.targetModel}`
-              : providerSwitch.targetProviderName
-            showBlockedHandoffToast(providerSwitch.reason ?? 'official-boundary', targetLabel)
+            showStagedHandoffBlocked(providerSwitch)
             return
           }
           if (!openSwarmBoardLocally()) queue(false)
         }}
         onSteer={() => {
           if (providerSwitch?.mode === 'handoff') {
-            const targetLabel = providerSwitch.targetModel
-              ? `${providerSwitch.targetProviderName} · ${providerSwitch.targetModel}`
-              : providerSwitch.targetProviderName
-            showBlockedHandoffToast(providerSwitch.reason ?? 'official-boundary', targetLabel)
+            showStagedHandoffBlocked(providerSwitch)
             return
           }
           if (!openSwarmBoardLocally()) queue(!hasPendingModelSwitch)
@@ -3469,6 +3467,9 @@ function ComposerInner({
         onSwitchModelFromProviderDown={stableSwitchModelFromProviderDown}
         onDismissProviderDown={stableDismissProviderDown}
         shownProviderSwitch={shownProviderSwitch}
+        providerSwitchLabel={
+          shownProviderSwitch ? switchTargetLabel(hostProviders, shownProviderSwitch) : ''
+        }
         currentProviderLabel={currentProviderLabel}
         onUndoProviderSwitch={stableUndoProviderSwitch}
         onDismissProviderSwitch={stableDismissProviderSwitch}

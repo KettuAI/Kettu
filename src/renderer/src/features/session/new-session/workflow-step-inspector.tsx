@@ -16,6 +16,7 @@ import {
 import type { AgentId } from '@shared/thread'
 import { isLocalHostAlias, type StepPick, type WorkflowStep } from '@shared/workflow'
 import { AgentMark } from '@renderer/components/agents/agent-mark'
+import { ModelWords } from '@renderer/features/agents/model-words'
 import { pinOf, pinValues } from '@renderer/features/marketplace/workflow-model'
 import { Glyph } from '@renderer/features/shell/glyph'
 import { cn } from '@renderer/lib/utils'
@@ -252,7 +253,11 @@ export function WorkflowStepInspector({
                 {sessionNames?.model && (
                   <>
                     <span className="text-tertiary">·</span>
-                    <span className="truncate text-secondary">{sessionNames.model}</span>
+                    <ModelWords
+                      origin={sessionNames.origin}
+                      name={sessionNames.model}
+                      className="text-secondary"
+                    />
                   </>
                 )}
                 {sessionNames?.effort && (

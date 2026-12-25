@@ -2,7 +2,13 @@ import type { TFunction } from 'i18next'
 import type { AgentAccount } from '@shared/agent-host'
 import type { AgentId } from '@shared/thread'
 import type { PickerModel } from '@renderer/components/affect/model-picker'
-import { VIA_GATEWAY, gatewayName, type RowFacts } from '@renderer/features/agents/model-origins'
+import {
+  VIA_GATEWAY,
+  ownModelEnds,
+  ownModelItem,
+  ownSourceName,
+  type RowFacts,
+} from '@renderer/features/agents/model-origins'
 import {
   MAIN_MODELS,
   defaultUses,
@@ -41,21 +47,16 @@ export function pickerModels(
   facts: Map<string, RowFacts>
 } {
   const viaGateway = account?.kind === 'gateway'
-  const ownName =
-    (viaGateway && gatewayName(lists.all)) ||
-    (account && account.kind !== 'none' && account.label) ||
-    t('providers.officialGroup')
+  const ownName = ownSourceName(lists, account, t('providers.officialGroup'))
   const usesOf = (read: ModelRead) => (read.isDefault ? defaultUses(read, lists.all) : null)
   const factsOf = (read: ModelRead): RowFacts => {
-    const modelId = rawChoiceModelId(read.choice)
+    const { modelId, sourceId, sourceName } = ownModelItem(read, lists, account, ownName)
     const uses = usesOf(read)
-    const ownProvider = lists.several && !viaGateway ? read.provider : ''
-    const size = viaGateway ? /\[(\d+[km])\]$/i.exec(modelId)?.[1]?.toUpperCase() : undefined
     return {
       modelId,
-      sourceId: ownProvider && `native:${ownProvider}`,
-      sourceName: ownProvider || ownName,
-      ends: [nameParts(read).qualifier, size].filter(Boolean).join(' · '),
+      sourceId,
+      sourceName,
+      ends: ownModelEnds(read, account),
       ...(uses ? { line: t('controls.defaultUses', { model: uses }) } : {}),
     }
   }
