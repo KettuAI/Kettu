@@ -20990,7 +20990,7 @@ export class SessionManager {
       { op: 'thread.truncate', id: noticeId },
       ...tailEntries.map((item) => ({ op: 'entry.add' as const, entry: item })),
     ])
-    if (cutPos !== undefined) this.rewriteFrom(live, cutPos)
+    if (cutPos !== undefined) markRewriteFrom(live, cutPos)
     if (!hadOutputBefore) turn.hadOutput = false
   }
 
@@ -24016,7 +24016,7 @@ export class SessionManager {
         ...missingEntries.map((entry) => ({ op: 'entry.add' as const, entry })),
         ...tailEntries.map((entry) => ({ op: 'entry.add' as const, entry })),
       ])
-      if (cutPos !== undefined) this.rewriteFrom(live, cutPos)
+      if (cutPos !== undefined) markRewriteFrom(live, cutPos)
     }
     if (live.turn && !hadOutputBefore) {
       live.turn.hadOutput = false
@@ -31453,7 +31453,7 @@ export class SessionManager {
   private cutThread(live: Live, entryId: string): void {
     const cutPos = live.positions.get(entryId)
     this.emit(live, [{ op: 'thread.truncate', id: entryId }])
-    if (cutPos !== undefined) this.rewriteFrom(live, cutPos)
+    if (cutPos !== undefined) markRewriteFrom(live, cutPos)
   }
 
   private noteHeld(live: Live, held: HeldMessage['held']): void {
