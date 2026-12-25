@@ -10,7 +10,7 @@ use std::net::{Shutdown, SocketAddr, TcpStream};
 use std::path::{Path, PathBuf};
 use std::process::{Command, ExitCode};
 use std::thread;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 const URL_ENV: &str = "KETTU_MCP_URL";
 const TOKEN_ENV: &str = "KETTU_MCP_TOKEN";
@@ -25,6 +25,7 @@ const NOT_RUNNING: &str = "Kettu is not running. Open Kettu, then reconnect this
 const UPGRADE: &str = "kettu-mcp";
 const NOTE_HEADER: &str = "kettu-note";
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(5);
+const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(5);
 const HEAD_LIMIT: usize = 16 * 1024;
 const BODY_LIMIT: usize = 4 * 1024;
 
@@ -318,8 +319,57 @@ fn header_safe(text: &str) -> bool {
         .any(|byte| byte == b'\r' || byte == b'\n' || byte == 0)
 }
 
+fn is_timeout(error: &io::Error) -> bool {
+    matches!(
+        error.kind(),
+        io::ErrorKind::TimedOut | io::ErrorKind::WouldBlock
+    )
+}
+
+fn remaining(deadline: Instant) -> io::Result<Duration> {
+    deadline
+        .checked_duration_since(Instant::now())
+        .filter(|left| !left.is_zero())
+        .ok_or_else(|| io::Error::new(io::ErrorKind::TimedOut, "timed out during handshake"))
+}
+
+/// Clamps non-zero remaining time to 1 ms so SO_RCVTIMEO/SO_SNDTIMEO never rounds down to 0
+/// (infinite timeout).
+fn socket_timeout(left: Duration) -> Duration {
+    left.max(Duration::from_millis(1))
+}
+
+fn write_all_deadline(
+    stream: &mut TcpStream,
+    mut data: &[u8],
+    deadline: Instant,
+) -> io::Result<()> {
+    while !data.is_empty() {
+        let left = remaining(deadline)?;
+        stream.set_write_timeout(Some(socket_timeout(left)))?;
+        match stream.write(data) {
+            Ok(0) => {
+                return Err(io::Error::new(
+                    io::ErrorKind::WriteZero,
+                    "Kettu closed the connection",
+                ));
+            }
+            Ok(written) => data = &data[written..],
+            Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
+            Err(error) if is_timeout(&error) => {
+                return Err(io::Error::new(
+                    io::ErrorKind::TimedOut,
+                    "timed out during handshake",
+                ));
+            }
+            Err(error) => return Err(error),
+        }
+    }
+    Ok(())
+}
+
 /// Reads the answer's head a byte at a time, so nothing after it is taken from the stream.
-fn read_head(stream: &mut TcpStream) -> io::Result<String> {
+fn read_head(stream: &mut TcpStream, deadline: Instant) -> io::Result<String> {
     let mut head = Vec::with_capacity(256);
     let mut byte = [0u8; 1];
     while !head.ends_with(b"\r\n\r\n") {
@@ -329,13 +379,25 @@ fn read_head(stream: &mut TcpStream) -> io::Result<String> {
                 "the answer's head is too long",
             ));
         }
-        if stream.read(&mut byte)? == 0 {
-            return Err(io::Error::new(
-                io::ErrorKind::UnexpectedEof,
-                "Kettu closed the connection",
-            ));
+        let left = remaining(deadline)?;
+        stream.set_read_timeout(Some(socket_timeout(left)))?;
+        match stream.read(&mut byte) {
+            Ok(0) => {
+                return Err(io::Error::new(
+                    io::ErrorKind::UnexpectedEof,
+                    "Kettu closed the connection",
+                ));
+            }
+            Ok(_) => head.push(byte[0]),
+            Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
+            Err(error) if is_timeout(&error) => {
+                return Err(io::Error::new(
+                    io::ErrorKind::TimedOut,
+                    "timed out during handshake",
+                ));
+            }
+            Err(error) => return Err(error),
         }
-        head.push(byte[0]);
     }
     Ok(String::from_utf8_lossy(&head).into_owned())
 }
@@ -350,13 +412,28 @@ fn header_of<'a>(head: &'a str, wanted: &str) -> Option<&'a str> {
 }
 
 /// The refusal's text, which Kettu keeps to one short line.
-fn read_reason(stream: &mut TcpStream, head: &str) -> String {
+fn read_reason(stream: &mut TcpStream, head: &str, deadline: Instant) -> String {
     let length = header_of(head, "content-length")
         .and_then(|value| value.parse().ok())
         .unwrap_or(0usize)
         .min(BODY_LIMIT);
-    let mut body = vec![0u8; length];
-    let _ = stream.read_exact(&mut body);
+    let mut body = Vec::with_capacity(length);
+    let mut chunk = [0u8; 512];
+    while body.len() < length {
+        let Ok(left) = remaining(deadline) else {
+            break;
+        };
+        if stream.set_read_timeout(Some(socket_timeout(left))).is_err() {
+            break;
+        }
+        let want = (length - body.len()).min(chunk.len());
+        match stream.read(&mut chunk[..want]) {
+            Ok(0) => break,
+            Ok(read) => body.extend_from_slice(&chunk[..read]),
+            Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
+            Err(_) => break,
+        }
+    }
     String::from_utf8_lossy(&body).trim().to_string()
 }
 
@@ -391,43 +468,28 @@ fn dial(Target { url, key: token }: Target) -> Result<Option<Dialed>, String> {
     }
 }
 
-/// Connects to the first folder's Kettu that runs. A file that cannot be used does not hide a Kettu
-/// that runs from another folder, and is what the user hears of when there is none.
-fn dial_folders(folders: &[PathBuf]) -> Result<Dialed, String> {
-    if folders.is_empty() {
-        return Err("cannot tell where Kettu keeps its data; pass --data".into());
-    }
-    let mut problem = None;
-    for folder in folders {
-        let dialed = read_connect(folder).and_then(|target| target.map_or(Ok(None), dial));
-        match dialed {
-            Ok(Some(dialed)) => return Ok(dialed),
-            Ok(None) => {}
-            Err(error) => problem = problem.or(Some(error)),
-        }
-    }
-    Err(problem.unwrap_or_else(|| not_running(folders)))
+enum HandshakeError {
+    /// Transport failure (timeout, closed connection, invalid head): a folder search can fall back
+    /// to the next candidate.
+    Transport(String),
+    /// The peer answered with a non-101 HTTP status.
+    Refused(String),
 }
 
-/// Connects with a session's environment, else through the data folders; true for the latter.
-fn reach(args: &Args) -> Result<(Dialed, bool), String> {
-    match (env::var(URL_ENV), env::var(TOKEN_ENV)) {
-        (Ok(url), Ok(key)) => {
-            let dialed = dial(Target { url, key })?.ok_or(NOT_RUNNING)?;
-            Ok((dialed, false))
+impl HandshakeError {
+    fn into_message(self) -> String {
+        match self {
+            Self::Transport(message) | Self::Refused(message) => message,
         }
-        (Ok(_), Err(_)) => Err(format!(
-            "{TOKEN_ENV} is not set; Kettu starts this command with it"
-        )),
-        (Err(_), Ok(_)) => Err(format!(
-            "{URL_ENV} is not set; Kettu starts this command with it"
-        )),
-        (Err(_), Err(_)) => Ok((dial_folders(&data_folders(args.data.as_deref()))?, true)),
     }
 }
 
-fn connect(args: &Args) -> Result<TcpStream, String> {
-    let (dialed, terminal) = reach(args)?;
+fn handshake(
+    dialed: Dialed,
+    args: &Args,
+    terminal: bool,
+    timeout: Duration,
+) -> Result<TcpStream, HandshakeError> {
     let Dialed {
         mut stream,
         port,
@@ -450,12 +512,19 @@ fn connect(args: &Args) -> Result<TcpStream, String> {
         request.push_str("Kettu-Session: 1\r\n");
     }
     request.push_str("\r\n");
-    stream
-        .write_all(request.as_bytes())
-        .map_err(|error| format!("cannot reach Kettu: {error}"))?;
-    let head = read_head(&mut stream).map_err(|error| format!("cannot reach Kettu: {error}"))?;
+    let deadline = Instant::now() + timeout;
+    write_all_deadline(&mut stream, request.as_bytes(), deadline)
+        .map_err(|error| HandshakeError::Transport(format!("cannot reach Kettu: {error}")))?;
+    let head = read_head(&mut stream, deadline)
+        .map_err(|error| HandshakeError::Transport(format!("cannot reach Kettu: {error}")))?;
     match status_of(&head) {
         Some(101) => {
+            stream
+                .set_read_timeout(None)
+                .and_then(|()| stream.set_write_timeout(None))
+                .map_err(|error| {
+                    HandshakeError::Transport(format!("cannot reach Kettu: {error}"))
+                })?;
             // Connected, to a server without tools: Kettu says why.
             if let Some(note) = header_of(&head, NOTE_HEADER) {
                 eprintln!("kettu-mcp-bridge: {}", decode(note));
@@ -463,7 +532,7 @@ fn connect(args: &Args) -> Result<TcpStream, String> {
             Ok(stream)
         }
         status => {
-            let reason = read_reason(&mut stream, &head);
+            let reason = read_reason(&mut stream, &head, deadline);
             let reason = if reason.is_empty() {
                 format!(
                     "status {}",
@@ -472,12 +541,65 @@ fn connect(args: &Args) -> Result<TcpStream, String> {
             } else {
                 reason
             };
-            Err(format!(
+            Err(HandshakeError::Refused(format!(
                 "Kettu refused the connection to {:?}: {reason}",
                 args.server
-            ))
+            )))
         }
     }
+}
+
+/// Connects to the first folder's Kettu that completes the upgrade handshake. A file that cannot
+/// be used, or a peer that stops answering during the handshake, does not hide a Kettu that runs
+/// from another folder, and is what the user hears of when there is none.
+fn dial_folders(folders: &[PathBuf], args: &Args, timeout: Duration) -> Result<TcpStream, String> {
+    if folders.is_empty() {
+        return Err("cannot tell where Kettu keeps its data; pass --data".into());
+    }
+    let mut problem = None;
+    for folder in folders {
+        let dialed = match read_connect(folder).and_then(|target| target.map_or(Ok(None), dial)) {
+            Ok(Some(dialed)) => dialed,
+            Ok(None) => continue,
+            Err(error) => {
+                problem = problem.or(Some(error));
+                continue;
+            }
+        };
+        match handshake(dialed, args, true, timeout) {
+            Ok(stream) => return Ok(stream),
+            Err(HandshakeError::Transport(error)) => problem = problem.or(Some(error)),
+            Err(HandshakeError::Refused(error)) => return Err(error),
+        }
+    }
+    Err(problem.unwrap_or_else(|| not_running(folders)))
+}
+
+fn connect_target(
+    url: String,
+    key: String,
+    args: &Args,
+    timeout: Duration,
+) -> Result<TcpStream, String> {
+    let dialed = dial(Target { url, key })?.ok_or(NOT_RUNNING)?;
+    handshake(dialed, args, false, timeout).map_err(HandshakeError::into_message)
+}
+
+fn connect_with_timeout(args: &Args, timeout: Duration) -> Result<TcpStream, String> {
+    match (env::var(URL_ENV), env::var(TOKEN_ENV)) {
+        (Ok(url), Ok(key)) => connect_target(url, key, args, timeout),
+        (Ok(_), Err(_)) => Err(format!(
+            "{TOKEN_ENV} is not set; Kettu starts this command with it"
+        )),
+        (Err(_), Ok(_)) => Err(format!(
+            "{URL_ENV} is not set; Kettu starts this command with it"
+        )),
+        (Err(_), Err(_)) => dial_folders(&data_folders(args.data.as_deref()), args, timeout),
+    }
+}
+
+fn connect(args: &Args) -> Result<TcpStream, String> {
+    connect_with_timeout(args, HANDSHAKE_TIMEOUT)
 }
 
 /// Copies from `from` to `to`, flushing each read so a line is never held back.
@@ -708,14 +830,63 @@ mod tests {
         }
     }
 
+    fn sample_args(server: &str) -> Args {
+        Args {
+            server: server.into(),
+            agent: None,
+            data: None,
+        }
+    }
+
+    fn read_request_head(stream: &mut TcpStream) -> String {
+        let mut buf = Vec::with_capacity(512);
+        let mut byte = [0u8; 1];
+        while !buf.ends_with(b"\r\n\r\n") {
+            if stream.read(&mut byte).unwrap_or(0) == 0 {
+                break;
+            }
+            buf.push(byte[0]);
+        }
+        String::from_utf8_lossy(&buf).into_owned()
+    }
+
+    fn spawn_upgrade_server(
+        count: usize,
+    ) -> (
+        u16,
+        std::sync::mpsc::Receiver<String>,
+        thread::JoinHandle<()>,
+    ) {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let (tx, rx) = std::sync::mpsc::channel();
+        let handle = thread::spawn(move || {
+            for _ in 0..count {
+                let (mut stream, _) = listener.accept().unwrap();
+                let req = read_request_head(&mut stream);
+                let _ = tx.send(req);
+                let _ = stream.write_all(
+                    b"HTTP/1.1 101 Switching Protocols\r\nUpgrade: kettu-mcp\r\nConnection: Upgrade\r\n\r\n",
+                );
+            }
+        });
+        (port, rx, handle)
+    }
+
+    fn bearer_of(req: &str) -> Option<String> {
+        header_of(req, "authorization")
+            .and_then(|value| value.strip_prefix("Bearer "))
+            .map(ToString::to_string)
+    }
+
     #[test]
     fn finds_the_kettu_that_runs() {
         let (app, daemon) = (folder("app-data"), folder("daemon-data"));
         let both = [app.clone(), daemon.clone()];
-        let token = |folders: &[PathBuf]| dial_folders(folders).map(|dialed| dialed.token);
+        let args = sample_args("github");
 
         // Neither runs: the error names both folders.
-        let error = token(&both).unwrap_err();
+        let error = dial_folders(&both, &args, HANDSHAKE_TIMEOUT).unwrap_err();
         for part in [
             app.to_str().unwrap(),
             daemon.to_str().unwrap(),
@@ -725,25 +896,34 @@ mod tests {
         }
 
         // The daemon alone, without the app's file and with one of an app that has quit.
-        let running = TcpListener::bind("127.0.0.1:0").unwrap();
-        let port = running.local_addr().unwrap().port();
+        let (port, seen, server) = spawn_upgrade_server(4);
         write_connect(&daemon, port, "daemon");
-        assert_eq!(token(&both).unwrap(), "daemon");
+        let _ = dial_folders(&both, &args, HANDSHAKE_TIMEOUT).unwrap();
+        assert_eq!(bearer_of(&seen.recv().unwrap()).as_deref(), Some("daemon"));
         let quit = TcpListener::bind("127.0.0.1:0").unwrap();
         write_connect(&app, quit.local_addr().unwrap().port(), "app");
         drop(quit);
-        assert_eq!(token(&both).unwrap(), "daemon");
+        let _ = dial_folders(&both, &args, HANDSHAKE_TIMEOUT).unwrap();
+        assert_eq!(bearer_of(&seen.recv().unwrap()).as_deref(), Some("daemon"));
 
         // Both run: the app wins. A folder the user names is the only one looked in.
         write_connect(&app, port, "app");
-        assert_eq!(token(&both).unwrap(), "app");
+        let _ = dial_folders(&both, &args, HANDSHAKE_TIMEOUT).unwrap();
+        assert_eq!(bearer_of(&seen.recv().unwrap()).as_deref(), Some("app"));
         assert_eq!(data_folders(Some(&daemon)), vec![daemon.clone()]);
 
         // A file that cannot be used is passed over, and told when nothing else runs.
         fs::write(app.join(CONNECT_FILE), "x").unwrap();
-        assert_eq!(token(&both).unwrap(), "daemon");
+        let _ = dial_folders(&both, &args, HANDSHAKE_TIMEOUT).unwrap();
+        assert_eq!(bearer_of(&seen.recv().unwrap()).as_deref(), Some("daemon"));
+        server.join().unwrap();
+
         fs::remove_file(daemon.join(CONNECT_FILE)).unwrap();
-        assert!(token(&both).unwrap_err().contains("is not Kettu's file"));
+        assert!(
+            dial_folders(&both, &args, HANDSHAKE_TIMEOUT)
+                .unwrap_err()
+                .contains("is not Kettu's file")
+        );
         fs::remove_dir_all(app).unwrap();
         fs::remove_dir_all(daemon).unwrap();
     }
@@ -904,17 +1084,13 @@ mod tests {
         let desktop_dir = folder("env-desktop");
         let daemon_dir = folder("env daemon dir");
         let desktop_srv = TcpListener::bind("127.0.0.1:0").unwrap();
-        let daemon_srv = TcpListener::bind("127.0.0.1:0").unwrap();
+        let (daemon_port, seen, daemon_srv) = spawn_upgrade_server(1);
         write_connect(
             &desktop_dir,
             desktop_srv.local_addr().unwrap().port(),
             "desktop-key",
         );
-        write_connect(
-            &daemon_dir,
-            daemon_srv.local_addr().unwrap().port(),
-            "daemon-key",
-        );
+        write_connect(&daemon_dir, daemon_port, "daemon-key");
         let folders = data_folders_from(
             None,
             Some(desktop_dir.clone()),
@@ -923,8 +1099,213 @@ mod tests {
             Some(daemon_dir.as_os_str().to_os_string()),
             Some(cwd),
         );
-        assert_eq!(dial_folders(&folders).unwrap().token, "daemon-key");
+        let _ = dial_folders(&folders, &sample_args("github"), HANDSHAKE_TIMEOUT).unwrap();
+        assert_eq!(
+            bearer_of(&seen.recv().unwrap()).as_deref(),
+            Some("daemon-key")
+        );
+        daemon_srv.join().unwrap();
         fs::remove_dir_all(desktop_dir).unwrap();
         fs::remove_dir_all(daemon_dir).unwrap();
+    }
+
+    #[test]
+    fn handshake_timeout_defaults_to_five_seconds() {
+        assert_eq!(HANDSHAKE_TIMEOUT, Duration::from_secs(5));
+    }
+
+    #[test]
+    fn times_out_when_peer_accepts_and_stays_silent() {
+        use std::sync::mpsc;
+
+        let silent = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = silent.local_addr().unwrap().port();
+        let dir = folder("silent-peer");
+        write_connect(&dir, port, "silent-key");
+
+        let (hold_tx, hold_rx) = mpsc::channel();
+        let accept_thread = thread::spawn(move || {
+            let mut held = Vec::new();
+            for _ in 0..2 {
+                let (conn, _) = silent.accept().unwrap();
+                held.push(conn);
+            }
+            let _ = hold_rx.recv();
+            drop(held);
+        });
+
+        let args = sample_args("kettu");
+        let started = Instant::now();
+        let folder_err =
+            dial_folders(&[dir.clone()], &args, Duration::from_millis(150)).unwrap_err();
+        let folder_elapsed = started.elapsed();
+
+        let env_started = Instant::now();
+        let env_err = connect_target(
+            format!("http://127.0.0.1:{port}"),
+            "session-key".into(),
+            &args,
+            Duration::from_millis(150),
+        )
+        .unwrap_err();
+        let env_elapsed = env_started.elapsed();
+
+        let _ = hold_tx.send(());
+        accept_thread.join().unwrap();
+        fs::remove_dir_all(dir).unwrap();
+
+        for (err, elapsed) in [(folder_err, folder_elapsed), (env_err, env_elapsed)] {
+            assert!(err.contains("timed out"), "{err}");
+            assert!(elapsed >= Duration::from_millis(120), "{elapsed:?}");
+            assert!(elapsed < Duration::from_secs(2), "{elapsed:?}");
+        }
+    }
+
+    #[test]
+    fn cuts_off_slowly_trickled_response_headers_at_total_deadline() {
+        use std::sync::mpsc;
+
+        let trickle = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = trickle.local_addr().unwrap().port();
+        let (stop_tx, stop_rx) = mpsc::channel();
+        let server = thread::spawn(move || {
+            let (mut conn, _) = trickle.accept().unwrap();
+            let _ = read_request_head(&mut conn);
+            // Send 1 byte every 25ms (well below the 150ms total deadline per read) without
+            // finishing \r\n\r\n, so only a total deadline cuts it off.
+            for byte in b"HTTP/1.1 101 Switching Protocols\r\nX-Slow: aaaaaaaaaaaaaaaaaa" {
+                if stop_rx.try_recv().is_ok() || conn.write_all(&[*byte]).is_err() {
+                    break;
+                }
+                thread::sleep(Duration::from_millis(25));
+            }
+        });
+
+        let started = Instant::now();
+        let err = connect_target(
+            format!("http://127.0.0.1:{port}"),
+            "session-tok".into(),
+            &sample_args("kettu"),
+            Duration::from_millis(150),
+        )
+        .unwrap_err();
+        let elapsed = started.elapsed();
+
+        let _ = stop_tx.send(());
+        server.join().unwrap();
+
+        assert!(err.contains("timed out"), "{err}");
+        assert!(elapsed >= Duration::from_millis(120), "{elapsed:?}");
+        assert!(elapsed < Duration::from_secs(2), "{elapsed:?}");
+    }
+
+    #[test]
+    fn bounds_non_101_reason_body_by_same_handshake_deadline() {
+        use std::sync::mpsc;
+
+        let slow_refusal = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = slow_refusal.local_addr().unwrap().port();
+        let (hold_tx, hold_rx) = mpsc::channel();
+        let server = thread::spawn(move || {
+            let (mut conn, _) = slow_refusal.accept().unwrap();
+            let _ = read_request_head(&mut conn);
+            // Claims 100-byte reason body, sends only a partial prefix and stalls.
+            let _ = conn.write_all(b"HTTP/1.1 403 Forbidden\r\nContent-Length: 100\r\n\r\n");
+            let _ = conn.write_all(b"partial");
+            let _ = hold_rx.recv();
+        });
+
+        let started = Instant::now();
+        let err = connect_target(
+            format!("http://127.0.0.1:{port}"),
+            "session-tok".into(),
+            &sample_args("kettu"),
+            Duration::from_millis(150),
+        )
+        .unwrap_err();
+        let elapsed = started.elapsed();
+
+        let _ = hold_tx.send(());
+        server.join().unwrap();
+
+        assert!(err.contains("Kettu refused"), "{err}");
+        assert!(err.contains("partial"), "{err}");
+        assert!(elapsed >= Duration::from_millis(120), "{elapsed:?}");
+        assert!(elapsed < Duration::from_secs(2), "{elapsed:?}");
+    }
+
+    #[test]
+    fn falls_back_to_daemon_folder_after_desktop_handshake_timeout() {
+        use std::sync::mpsc;
+
+        let app = folder("fallback-app");
+        let daemon = folder("fallback-daemon");
+
+        let silent = TcpListener::bind("127.0.0.1:0").unwrap();
+        let silent_port = silent.local_addr().unwrap().port();
+        let (hold_tx, hold_rx) = mpsc::channel();
+        let silent_thread = thread::spawn(move || {
+            let (conn, _) = silent.accept().unwrap();
+            let _ = hold_rx.recv();
+            drop(conn);
+        });
+
+        let (daemon_port, seen, daemon_thread) = spawn_upgrade_server(1);
+        write_connect(&app, silent_port, "app-key");
+        write_connect(&daemon, daemon_port, "daemon-key");
+
+        let _stream = dial_folders(
+            &[app.clone(), daemon.clone()],
+            &sample_args("github"),
+            Duration::from_millis(150),
+        )
+        .unwrap();
+        assert_eq!(
+            bearer_of(&seen.recv().unwrap()).as_deref(),
+            Some("daemon-key")
+        );
+
+        let _ = hold_tx.send(());
+        silent_thread.join().unwrap();
+        daemon_thread.join().unwrap();
+        fs::remove_dir_all(app).unwrap();
+        fs::remove_dir_all(daemon).unwrap();
+    }
+
+    #[test]
+    fn clears_timeouts_after_101_for_long_lived_session_bridge_stream() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let server = thread::spawn(move || {
+            let (mut conn, _) = listener.accept().unwrap();
+            let req = read_request_head(&mut conn);
+            assert!(req.starts_with("GET /bridge/kettu HTTP/1.1\r\n"), "{req}");
+            assert_eq!(bearer_of(&req).as_deref(), Some("session-grant"));
+            assert!(header_of(&req, "kettu-agent").is_none(), "{req}");
+            assert!(header_of(&req, "kettu-session").is_none(), "{req}");
+            conn.write_all(
+                b"HTTP/1.1 101 Switching Protocols\r\nUpgrade: kettu-mcp\r\nConnection: Upgrade\r\n\r\n",
+            )
+            .unwrap();
+            // Wait longer than the 100ms handshake timeout before replying on the upgraded stream.
+            thread::sleep(Duration::from_millis(220));
+            conn.write_all(b"{\"jsonrpc\":\"2.0\",\"id\":1,\"result\":{}}\n")
+                .unwrap();
+        });
+
+        let mut stream = connect_target(
+            format!("http://127.0.0.1:{port}"),
+            "session-grant".into(),
+            &sample_args("kettu"),
+            Duration::from_millis(100),
+        )
+        .unwrap();
+        assert!(stream.read_timeout().unwrap().is_none());
+        assert!(stream.write_timeout().unwrap().is_none());
+
+        let mut reply = String::new();
+        stream.read_to_string(&mut reply).unwrap();
+        server.join().unwrap();
+        assert_eq!(reply, "{\"jsonrpc\":\"2.0\",\"id\":1,\"result\":{}}\n");
     }
 }
