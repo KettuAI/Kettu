@@ -1,7 +1,8 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { Channel } from './channel'
+import type { DeviceChannel } from './device-channel'
 import { generateKeyPair, Handshake } from './noise'
-import { hello, HostLink, type LinkState, type Opened } from './link'
+import { hello, HostLink, type LinkRoute, type LinkState, type Opened } from './link'
 import type { Welcome } from './protocol'
 import type { Transport } from './transport'
 
@@ -368,5 +369,635 @@ describe('HostLink typing in a terminal while the host is away', () => {
     await expect(unread).rejects.toMatchObject({ code: 'unavailable' })
     await expect(waiting).rejects.toMatchObject({ code: 'unavailable' })
     link.stop()
+  })
+})
+
+function makeFakeOpened(options?: {
+  onSend?: (value: unknown, controls: { close: () => void }) => Promise<void> | void
+  buffered?: () => number
+  drained?: () => Promise<void>
+}): {
+  opened: Opened
+  sent: unknown[]
+  sentBytes: { stream: number; data: Uint8Array }[]
+  deliver: (value: unknown) => void
+  deliverBytes: (stream: number, data: Uint8Array) => void
+  close: () => void
+  closedCount: () => number
+} {
+  const sent: unknown[] = []
+  const sentBytes: { stream: number; data: Uint8Array }[] = []
+  let onMessage: ((value: unknown) => void) | null = null
+  let onBytes: ((stream: number, data: Uint8Array) => void) | null = null
+  let resolveClosed!: () => void
+  const closed = new Promise<void>((resolve) => {
+    resolveClosed = resolve
+  })
+  let closes = 0
+  const close = (): void => {
+    closes++
+    resolveClosed()
+  }
+  const channel: DeviceChannel = {
+    handshakeHash: new Uint8Array(32),
+    handshakeMs: 1,
+    onMessage: (listener) => {
+      onMessage = listener
+    },
+    onBytes: (listener) => {
+      onBytes = listener
+    },
+    closed,
+    send: async (value) => {
+      sent.push(value)
+      await options?.onSend?.(value, { close })
+    },
+    sendBytes: async (stream, data) => {
+      sentBytes.push({ stream, data: data.slice() })
+    },
+    buffered: () => options?.buffered?.() ?? 0,
+    drained: () => options?.drained?.() ?? Promise.resolve(),
+    close,
+  }
+  const transport: Transport = {
+    send: () => {},
+    onMessage: () => {},
+    onClose: () => {},
+    close,
+    buffered: () => options?.buffered?.() ?? 0,
+    drained: () => options?.drained?.() ?? Promise.resolve(),
+    pause: () => {},
+    resume: () => {},
+  }
+  return {
+    opened: { channel, transport },
+    sent,
+    sentBytes,
+    deliver: (value) => onMessage?.(value),
+    deliverBytes: (stream, data) => onBytes?.(stream, data),
+    close,
+    closedCount: () => closes,
+  }
+}
+
+describe('HostLink stop settles pending work and cleans up (#11852)', () => {
+  it('immediately rejects in-flight requests, downloads, uploads, and post-stop requests', async () => {
+    const hostKey = await generateKeyPair()
+    const key = await generateKeyPair()
+    let uploadStarted!: () => void
+    const gotUpload = new Promise<void>((resolve) => {
+      uploadStarted = resolve
+    })
+    let drainBlocked = true
+    const fake = makeFakeOpened({
+      buffered: () => (drainBlocked ? 512 * 1024 : 0),
+      drained: () => {
+        uploadStarted()
+        // Never resolves on its own, proving stop() does not hang on a blocked upload drain.
+        return new Promise<void>(() => {})
+      },
+    })
+
+    const link = new HostLink({
+      dial: async () => {
+        throw new Error('Should not dial')
+      },
+      hostKey: hostKey.publicKey,
+      key,
+      hello: hello({ kind: 'web', version: '1.0.0-test', platform: 'linux' }),
+      adopt: { opened: fake.opened, welcome: makeWelcome(), later: [] },
+    })
+
+    const states: LinkState[] = []
+    const events: unknown[] = []
+    link.onState((state) => states.push(state))
+    link.onHostEvent((event) => events.push(event))
+    link.start()
+    expect(link.state.kind).toBe('connected')
+
+    const acInFlight = new AbortController()
+    const removeInFlightSpy = vi.spyOn(acInFlight.signal, 'removeEventListener')
+    const inFlight = link.request('agents.install', { agentId: 'codex' }, acInFlight.signal)
+
+    const acDownload = new AbortController()
+    const removeDownloadSpy = vi.spyOn(acDownload.signal, 'removeEventListener')
+    const download = link.request('files.read', { path: 'a.bin' }, acDownload.signal)
+
+    const acUpload = new AbortController()
+    const removeUploadSpy = vi.spyOn(acUpload.signal, 'removeEventListener')
+    const upload = link.request(
+      'files.write',
+      { bytes: new Uint8Array(128).fill(7) },
+      acUpload.signal,
+    )
+
+    // Let non-binary requests send and start the upload past HIGH_WATER.
+    await expect.poll(() => fake.sent.length).toBeGreaterThanOrEqual(3)
+    await gotUpload
+
+    // Deliver the response header for `download` with a pending byte stream (never finished).
+    const downloadReq = fake.sent.find(
+      (msg) => (msg as { method?: string }).method === 'files.read',
+    ) as { id: number }
+    fake.deliver({
+      type: 'response',
+      id: downloadReq.id,
+      result: { bytes: { $stream: 2, size: 100 } },
+    })
+    fake.deliverBytes(2, new Uint8Array([1, 2, 3]))
+
+    drainBlocked = false
+    link.stop()
+    // Repeated stop() is idempotent.
+    link.stop()
+
+    await expect(inFlight).rejects.toMatchObject({
+      name: 'PortRequestError',
+      code: 'host_restarted',
+    })
+    await expect(download).rejects.toMatchObject({
+      name: 'PortRequestError',
+      code: 'host_restarted',
+    })
+    await expect(upload).rejects.toMatchObject({ name: 'PortRequestError', code: 'host_restarted' })
+
+    // Requests after stop() fail immediately.
+    await expect(link.request('sessions.list', {})).rejects.toMatchObject({
+      name: 'PortRequestError',
+      code: 'host_restarted',
+    })
+
+    // AbortSignal listeners were detached on stop().
+    expect(removeInFlightSpy).toHaveBeenCalledWith('abort', expect.any(Function))
+    expect(removeDownloadSpy).toHaveBeenCalledWith('abort', expect.any(Function))
+    expect(removeUploadSpy).toHaveBeenCalledWith('abort', expect.any(Function))
+
+    // Listeners were cleared and stop() does not emit a host-mandated `stopped` state.
+    expect(states.map((s) => s.kind)).toEqual(['connecting', 'connected'])
+    fake.deliver({ type: 'event', event: { type: 'session.updated' } })
+    expect(events).toEqual([])
+  })
+
+  it('rejects queued requests and held terminal input on stop() while connecting', async () => {
+    const hostKey = await generateKeyPair()
+    const key = await generateKeyPair()
+    const link = new HostLink({
+      dial: () => new Promise<Transport>(() => {}),
+      hostKey: hostKey.publicKey,
+      key,
+      hello: hello({ kind: 'web', version: '1.0.0-test', platform: 'linux' }),
+    })
+    link.start()
+    expect(link.state.kind).toBe('connecting')
+
+    const acQueued = new AbortController()
+    const removeQueuedSpy = vi.spyOn(acQueued.signal, 'removeEventListener')
+    const queued = link.request('sessions.list', {}, acQueued.signal)
+    const heldInput = link.request('terminals.input', { id: 't1', data: 'ls\r' })
+
+    link.stop()
+
+    await expect(queued).rejects.toMatchObject({ name: 'PortRequestError', code: 'host_restarted' })
+    await expect(heldInput).rejects.toMatchObject({
+      name: 'PortRequestError',
+      code: 'host_restarted',
+    })
+    expect(removeQueuedSpy).toHaveBeenCalledWith('abort', expect.any(Function))
+  })
+})
+
+describe('HostLink welcomed() backlog replay ordering and deduplication (#11851)', () => {
+  it('sends backlogged requests FIFO before connected listener requests and never duplicates them', async () => {
+    const hostKey = await generateKeyPair()
+    const key = await generateKeyPair()
+    const fake = makeFakeOpened()
+    const link = new HostLink({
+      dial: async () => {
+        throw new Error('Should not dial')
+      },
+      hostKey: hostKey.publicKey,
+      key,
+      hello: hello({ kind: 'web', version: '1.0.0-test', platform: 'linux' }),
+      adopt: { opened: fake.opened, welcome: makeWelcome(), later: [] },
+    })
+
+    // Queue a request with nested params before the link connects.
+    const queued = link.request('sessions.rename', { sessionId: 's1', title: 'Renamed' })
+
+    // Synchronous request from an onState('connected') listener (like webApi hostInfo / bootstrap).
+    let fromListener: Promise<unknown> | null = null
+    link.onState((state) => {
+      if (state.kind === 'connected') {
+        fromListener = link.request('sessions.list', undefined)
+      }
+    })
+
+    link.start()
+    await tick()
+
+    const requests = fake.sent.filter(
+      (msg): msg is { type: 'request'; id: number; method: string } =>
+        (msg as { type?: string }).type === 'request',
+    )
+    expect(requests.map((r) => [r.id, r.method])).toEqual([
+      [1, 'sessions.rename'],
+      [2, 'sessions.list'],
+    ])
+
+    fake.deliver({ type: 'response', id: 1, result: { ok: true } })
+    fake.deliver({ type: 'response', id: 2, result: ['s1'] })
+    await expect(queued).resolves.toEqual({ ok: true })
+    await expect(fromListener!).resolves.toEqual(['s1'])
+    link.stop()
+  })
+
+  it('keeps already-read requests intact on resume and replays only unread + queued before listener calls', async () => {
+    const hostKey = await generateKeyPair()
+    const key = await generateKeyPair()
+    let readCount = 0
+    let drop = (): void => {}
+    let gate: Promise<void> = Promise.resolve()
+    let wireRequests: { id: number; method: string }[] = []
+    let activeChannel: Channel | null = null
+
+    const dial = async (): Promise<Transport> => {
+      await gate
+      const handshake = await Handshake.create({
+        role: 'responder',
+        pattern: 'IK',
+        staticKey: hostKey,
+        accept: () => true,
+      })
+      let toDevice: (data: Uint8Array) => void = () => {}
+      let closed: () => void = () => {}
+      let channel: Channel | null = null
+      drop = () => closed()
+      return {
+        send(frame) {
+          if (channel) return void channel.receive(frame)
+          void (async () => {
+            await handshake.readMessage(frame)
+            const reply = await handshake.writeMessage()
+            channel = new Channel(await handshake.split(), {
+              write: (out) => toDevice(out),
+              message: (msg) => {
+                if (msg.kind !== 'json') return
+                const value = msg.value as {
+                  type?: string
+                  id?: number
+                  method?: string
+                  resume?: unknown
+                }
+                if (value.type === 'hello') {
+                  activeChannel = channel
+                  const resumed = value.resume ? { resumed: { request: readCount } } : {}
+                  void channel?.send({
+                    kind: 'json',
+                    value: { ...makeWelcome(), resume: 'tok-1', ...resumed },
+                  })
+                  return
+                }
+                if (value.type === 'request' && typeof value.id === 'number' && value.method) {
+                  wireRequests.push({ id: value.id, method: value.method })
+                }
+              },
+              end: () => {},
+            })
+            toDevice(reply)
+          })()
+        },
+        onMessage: (listener) => void (toDevice = listener),
+        onClose: (listener) => void (closed = listener),
+        close: () => {},
+        buffered: () => 0,
+        drained: async () => {},
+        pause: () => {},
+        resume: () => {},
+      }
+    }
+
+    const link = new HostLink({
+      dial,
+      hostKey: hostKey.publicKey,
+      key,
+      hello: hello({ kind: 'web', version: '1.0.0-test', platform: 'linux' }),
+      retryDelay: () => 0,
+    })
+    link.start()
+    await expect.poll(() => link.state.kind).toBe('connected')
+
+    const r1 = link.request('first.read', { n: 1 })
+    const r2 = link.request('second.unread', { n: 2 })
+    await expect.poll(() => wireRequests.length).toBe(2)
+
+    // Drop after the host read id=1 only.
+    readCount = 1
+    wireRequests = []
+    let releaseReconnect!: () => void
+    gate = new Promise<void>((resolve) => {
+      releaseReconnect = resolve
+    })
+    drop()
+    await expect.poll(() => link.state.kind).toBe('reconnecting')
+
+    const r3 = link.request('third.queued', { n: 3 })
+    let fromConnected: Promise<unknown> | null = null
+    link.onState((state) => {
+      if (state.kind === 'connected') {
+        fromConnected = link.request('fourth.listener', undefined)
+      }
+    })
+
+    releaseReconnect()
+    await expect.poll(() => link.state.kind).toBe('connected')
+    await expect.poll(() => wireRequests.length).toBe(3)
+
+    // id=1 was already read (not resent); unread r2 and queued r3 go before listener r4, once each.
+    expect(wireRequests).toEqual([
+      { id: 3, method: 'second.unread' },
+      { id: 4, method: 'third.queued' },
+      { id: 5, method: 'fourth.listener' },
+    ])
+
+    await activeChannel!.send({ kind: 'json', value: { type: 'response', id: 1, result: 'r1' } })
+    await activeChannel!.send({ kind: 'json', value: { type: 'response', id: 3, result: 'r2' } })
+    await activeChannel!.send({ kind: 'json', value: { type: 'response', id: 4, result: 'r3' } })
+    await activeChannel!.send({ kind: 'json', value: { type: 'response', id: 5, result: 'r4' } })
+
+    await expect(r1).resolves.toBe('r1')
+    await expect(r2).resolves.toBe('r2')
+    await expect(r3).resolves.toBe('r3')
+    await expect(fromConnected!).resolves.toBe('r4')
+    link.stop()
+  })
+
+  it('preserves unsent backlogged requests for the next connection if the link drops mid-replay', async () => {
+    const hostKey = await generateKeyPair()
+    const key = await generateKeyPair()
+    let uploadDrainGate!: () => void
+    const dropSession1 = { fn: (): void => {} }
+    let attempt = 0
+    const session2Requests: { id: number; method: string }[] = []
+    let session2Channel: Channel | null = null
+
+    const dial = async (): Promise<Transport> => {
+      const currentAttempt = ++attempt
+      const handshake = await Handshake.create({
+        role: 'responder',
+        pattern: 'IK',
+        staticKey: hostKey,
+        accept: () => true,
+      })
+      let toDevice: (data: Uint8Array) => void = () => {}
+      let closed: () => void = () => {}
+      let channel: Channel | null = null
+      if (currentAttempt === 1) dropSession1.fn = () => closed()
+      return {
+        send(frame) {
+          if (channel) return void channel.receive(frame)
+          void (async () => {
+            await handshake.readMessage(frame)
+            const reply = await handshake.writeMessage()
+            channel = new Channel(await handshake.split(), {
+              write: (out) => toDevice(out),
+              message: (msg) => {
+                if (msg.kind !== 'json') return
+                const value = msg.value as { type?: string; id?: number; method?: string }
+                if (value.type === 'hello') {
+                  if (currentAttempt === 2) session2Channel = channel
+                  void channel?.send({
+                    kind: 'json',
+                    value: { ...makeWelcome(), resume: `tok-${currentAttempt}` },
+                  })
+                  return
+                }
+                if (value.type === 'request' && typeof value.id === 'number' && value.method) {
+                  if (currentAttempt === 2) {
+                    session2Requests.push({ id: value.id, method: value.method })
+                  }
+                }
+              },
+              end: () => {},
+            })
+            toDevice(reply)
+          })()
+        },
+        onMessage: (listener) => void (toDevice = listener),
+        onClose: (listener) => void (closed = listener),
+        close: () => {},
+        buffered: () => (currentAttempt === 1 ? 512 * 1024 : 0),
+        drained: () =>
+          currentAttempt === 1
+            ? new Promise<void>((resolve) => {
+                uploadDrainGate = resolve
+                // Drop session 1 while the first backlogged upload is still in progress.
+                queueMicrotask(() => dropSession1.fn())
+              })
+            : Promise.resolve(),
+        pause: () => {},
+        resume: () => {},
+      }
+    }
+
+    const link = new HostLink({
+      dial,
+      hostKey: hostKey.publicKey,
+      key,
+      hello: hello({ kind: 'web', version: '1.0.0-test', platform: 'linux' }),
+      retryDelay: () => 0,
+    })
+
+    // Queue an upload-bearing request before connecting: on session 1 it drops before getting an id.
+    const uploadReq = link.request('files.write', { bytes: new Uint8Array(64).fill(9) })
+    link.start()
+
+    await expect.poll(() => attempt).toBe(2)
+    await expect.poll(() => session2Requests.length).toBe(1)
+    expect(session2Requests).toEqual([{ id: 1, method: 'files.write' }])
+
+    await session2Channel!.send({
+      kind: 'json',
+      value: { type: 'response', id: 1, result: { written: true } },
+    })
+    await expect(uploadReq).resolves.toEqual({ written: true })
+    uploadDrainGate?.()
+    link.stop()
+  })
+})
+
+describe('HostLink route move/promote non-resumed session notification (#11843)', () => {
+  beforeEach(() => void vi.useFakeTimers({ toFake: ['Date'] }))
+  afterEach(() => void vi.useRealTimers())
+
+  async function setupMoveHarness(options: {
+    fastUpInitially?: boolean
+    fastMode: 'no-resume' | 'resumed' | 'drop-before-welcome'
+    promoteMode?: 'no-resume' | 'resumed'
+  }) {
+    const hostKey = await generateKeyPair()
+    const key = await generateKeyPair()
+    let fastUp = options.fastUpInitially ?? false
+    const fastRequests: { id: number; method: string }[] = []
+    let fastChannel: Channel | null = null
+    let slowChannel: Channel | null = null
+
+    const makeRoute = (kind: 'slow' | 'fast'): LinkRoute => ({
+      key: `relay ${kind}`,
+      relay: true,
+      dial: async () => {
+        if (kind === 'fast' && !fastUp) throw new Error('Route unavailable')
+        const handshake = await Handshake.create({
+          role: 'responder',
+          pattern: 'IK',
+          staticKey: hostKey,
+          accept: () => true,
+        })
+        let toDevice: (data: Uint8Array) => void = () => {}
+        let closed: () => void = () => {}
+        let channel: Channel | null = null
+        return {
+          send(frame) {
+            if (channel) return void channel.receive(frame)
+            void (async () => {
+              await handshake.readMessage(frame)
+              const reply = await handshake.writeMessage()
+              channel = new Channel(await handshake.split(), {
+                write: (out) => toDevice(out),
+                message: (msg) => {
+                  if (msg.kind !== 'json') return
+                  const value = msg.value as {
+                    type?: string
+                    id?: number
+                    method?: string
+                    resume?: unknown
+                  }
+                  if (kind === 'slow') {
+                    slowChannel = channel
+                    if (value.type === 'hello') {
+                      void channel?.send({
+                        kind: 'json',
+                        value: { ...makeWelcome(), resume: 'tok-slow' },
+                      })
+                    } else if (value.type === 'standby.promote') {
+                      const resumed =
+                        options.promoteMode === 'resumed' ? { resumed: { request: 0 } } : {}
+                      void channel?.send({
+                        kind: 'json',
+                        value: { ...makeWelcome(), resume: 'tok-promoted', ...resumed },
+                      })
+                    }
+                    return
+                  }
+                  fastChannel = channel
+                  if (value.type === 'hello') {
+                    if (options.fastMode === 'drop-before-welcome') {
+                      closed()
+                      return
+                    }
+                    const resumed =
+                      options.fastMode === 'resumed' && value.resume
+                        ? { resumed: { request: 0 } }
+                        : {}
+                    void channel?.send({
+                      kind: 'json',
+                      value: { ...makeWelcome(), resume: 'tok-fast', ...resumed },
+                    })
+                    return
+                  }
+                  if (value.type === 'request' && typeof value.id === 'number' && value.method) {
+                    fastRequests.push({ id: value.id, method: value.method })
+                  }
+                },
+                end: () => {},
+              })
+              // Advance fake Date so slow route has 250ms handshake and fast route has 10ms.
+              vi.advanceTimersByTime(kind === 'slow' ? 250 : 10)
+              toDevice(reply)
+            })()
+          },
+          onMessage: (listener) => void (toDevice = listener),
+          onClose: (listener) => void (closed = listener),
+          close: () => {},
+          buffered: () => 0,
+          drained: async () => {},
+          pause: () => {},
+          resume: () => {},
+        }
+      },
+    })
+
+    const states: LinkState[] = []
+    const routes: (string | null)[] = []
+    const link = new HostLink({
+      dial: makeRoute('slow').dial,
+      routes: () => [makeRoute('slow'), makeRoute('fast')],
+      hostKey: hostKey.publicKey,
+      key,
+      hello: hello({ kind: 'web', version: '1.0.0-test', platform: 'linux' }),
+      onRoute: (route) => routes.push(route?.key ?? null),
+      retryDelay: () => 0,
+    })
+    link.onState((state) => states.push(state))
+    link.start()
+    await expect.poll(() => link.state.kind).toBe('connected')
+    expect(link.currentRoute?.key).toBe('relay slow')
+
+    return {
+      link,
+      states,
+      routes,
+      fastRequests,
+      enableFast: () => {
+        fastUp = true
+      },
+      fastChannel: () => fastChannel,
+      slowChannel: () => slowChannel,
+    }
+  }
+
+  it('reports reconnecting(kept=false) before connected when move() receives a fresh non-resumed session', async () => {
+    const harness = await setupMoveHarness({ fastMode: 'no-resume' })
+    const oldInFlight = harness.link.request('sessions.list', {})
+    oldInFlight.catch(() => {})
+    await tick()
+
+    harness.states.length = 0
+    harness.enableFast()
+    harness.link.wake()
+
+    await expect.poll(() => harness.link.currentRoute?.key).toBe('relay fast')
+    await expect(oldInFlight).rejects.toMatchObject({ code: 'host_restarted' })
+    expect(
+      harness.states.map((s) => (s.kind === 'reconnecting' ? `reconnecting:${s.kept}` : s.kind)),
+    ).toEqual(['reconnecting:false', 'connected'])
+    harness.link.stop()
+  })
+
+  it('does not emit reconnecting(kept=false) when move() successfully resumes the session', async () => {
+    const harness = await setupMoveHarness({ fastMode: 'resumed' })
+    harness.states.length = 0
+    harness.enableFast()
+    harness.link.wake()
+
+    await expect.poll(() => harness.link.currentRoute?.key).toBe('relay fast')
+    expect(harness.states.map((s) => s.kind)).toEqual(['connected'])
+    harness.link.stop()
+  })
+
+  it('reports reconnecting(kept=false) before connected when fallback promote() receives a non-resumed session', async () => {
+    const harness = await setupMoveHarness({
+      fastMode: 'drop-before-welcome',
+      promoteMode: 'no-resume',
+    })
+    harness.states.length = 0
+    harness.enableFast()
+    harness.link.wake()
+
+    await expect.poll(() => harness.states.length).toBeGreaterThanOrEqual(2)
+    expect(harness.link.currentRoute?.key).toBe('relay slow')
+    expect(
+      harness.states.map((s) => (s.kind === 'reconnecting' ? `reconnecting:${s.kept}` : s.kind)),
+    ).toEqual(['reconnecting:false', 'connected'])
+    harness.link.stop()
   })
 })
