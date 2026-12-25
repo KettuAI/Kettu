@@ -12,7 +12,7 @@ import { Dialog, DialogContent, DialogHeader, DialogTitle } from '@renderer/comp
 import { Skeleton } from '@renderer/components/ui/skeleton'
 import { Glyph } from '@renderer/features/shell/glyph'
 import { askRemoveWorktree } from '@renderer/features/worktrees/remove-worktree-model'
-import { openWorktreeSettings } from '@renderer/features/worktrees/worktree-settings-model'
+import { openProjectSettings } from '@renderer/features/project-settings/project-settings-model'
 import { errorMessage, host } from '@renderer/lib/host'
 import { findProjectForSession, useProjectsStore } from '@renderer/stores/projects'
 import { useSessionsStore } from '@renderer/stores/sessions'
@@ -215,7 +215,7 @@ function SetupFailedRow({
                   id: 'limit',
                   label: t('worktree.changeLimit'),
                   variant: 'ghost' as const,
-                  onPress: () => openWorktreeSettings(project),
+                  onPress: () => openProjectSettings(project, 'worktrees'),
                 },
               ]
             : []),

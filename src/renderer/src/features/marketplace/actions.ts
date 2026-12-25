@@ -500,6 +500,32 @@ export function setSkillInProject(
   return changeSkill(scope, id, (skill) => toggleSkillForProject(skill, projectPath, enabled))
 }
 
+/** The same for several skills in one save, as "Turn all off" does. */
+export async function setSkillsInProject(
+  scope: HostScope,
+  ids: readonly string[],
+  projectPath: string,
+  enabled: boolean,
+): Promise<boolean> {
+  const chosen = new Set(ids)
+  const changed = keptSkills(scope)
+    .filter((skill) => chosen.has(skill.id))
+    .map((skill) => toggleSkillForProject(skill, projectPath, enabled))
+  if (changed.length === 0) return true
+  try {
+    await editSkills(scope, { put: changed })
+    return true
+  } catch (e) {
+    warn(
+      t('toast.changeFailed', {
+        name: t('installedView.tabs.skills'),
+        error: errorMessage(e),
+      }),
+    )
+    return false
+  }
+}
+
 /** Removes the unpacked copies of .zip archives whose skills are not being installed. */
 export function releaseLocalItems(scope: HostScope, items: readonly MarketInspectItem[]): void {
   // One request removes the whole copy; one that fails leaves it to the host's own time limit.
