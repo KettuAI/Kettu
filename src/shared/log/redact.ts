@@ -21,10 +21,15 @@ const URL_PASSWORD = /\b([a-z][a-z0-9+.-]{0,31}:\/\/[^\s:/@"']+:)[^\s@/"']+@/gi
 // Secret-like keywords inside key names, scanned linearly with suffix and `:`/`=` checks so long
 // hyphenated or repeated tokens cannot trigger quadratic backtracking.
 const NAMED_SECRET_WORD =
-  /(?:api[_ -]?key|secret|token|passw(?:or)?d|pwd|credential|private[_ -]?key|access[_ -]?key|cookie|bearer|auth[_ -]?(?:key|header)|session[_ -]?key)/gi
-// Longest first word before a space in NAMED_SECRET_WORD (`private` / `session`), so advancing
-// past a non-key identifier run never skips a spaced keyword at its tail.
-const MAX_SPACED_KEYWORD_PREFIX = 7
+  /(?:api[_ -]?key|secret|token|passw(?:or)?d|pwd|pass[_ -]?(?:phrase|code)|credential|(?:private|access|session|signing|(?:en|de)cryption|master|ssh)[_ -]?key|cookie|bearer|auth[_ -]?(?:key|header))/gi
+// Longest first word before a space in NAMED_SECRET_WORD (`encryption` / `decryption`), so
+// advancing past a non-key identifier run never skips a spaced keyword at its tail.
+const MAX_SPACED_KEYWORD_PREFIX = 10
+// Non-secret path, file, or fingerprint suffixes on a key name (e.g. sshKeyPath, ssh_key_file,
+// signingKeyFingerprint), left intact so paths are handled by the home-folder redactor instead.
+const NON_SECRET_KEY_SUFFIX =
+  /^(?:[_.-]?(?:(?:file[_.-]?)?paths?|files?|file[_.-]?names?|dirs?|directory|folders?|locations?|fingerprints?))$/i
+const MAX_NON_SECRET_SUFFIX_LEN = 20
 // Whole-name or prefix-qualified `auth` / `session` keys and bare `pass`; excludes lookalikes such
 // as `author`, `authMode`, `sessionCount`, `passCount`, `bypass`, Kettu's own `sessionId` /
 // `session_id` / `parent-session` ids, and prose error messages like "... codex session: ENOENT"
@@ -47,6 +52,8 @@ const BOUNDED_SESSION_KEY = boundedKeyPattern(SESSION_KEY_PREFIX, 'session')
 const BOUNDED_PASS_KEY = boundedKeyPattern(null, 'pass')
 // Values that a secret-like name may carry without being a secret: counts such as inputTokens.
 const PLAIN_VALUE = /^(?:\d+(?:\.\d+)?|true|false|null|undefined|none|\*+|<redacted>)$/i
+const PLAIN_VALUE_NON_NUMERIC = /^(?:true|false|null|undefined|none|\*+|<redacted>)$/i
+const NUMERIC_VALUE = /^-?\d+(?:\.\d+)?$/
 const BEARER_PREFIX = /^(Bearer|Basic)(\s+)([\s\S]+)$/i
 const CLOSING_DELIM = /\s*(?:[,}\]]|$)/y
 const UNQUOTED_SECRET_VALUE = /[^\s"'&,;{}[\]]+/y
@@ -178,19 +185,24 @@ interface ArrayRedaction {
   closed: boolean
 }
 
-function formatRedactedValue(scanned: ScannedValue, preserveBearerScheme: boolean): string | null {
+function formatRedactedValue(
+  scanned: ScannedValue,
+  preserveBearerScheme: boolean,
+  maskNumbers = false,
+): string | null {
   if (scanned.inner === '') return null
+  const plain = maskNumbers ? PLAIN_VALUE_NON_NUMERIC : PLAIN_VALUE
   if (preserveBearerScheme) {
     if (scanned.open === '') {
-      return !/^(?:Bearer|Basic)\b/i.test(scanned.inner) && !PLAIN_VALUE.test(scanned.inner)
+      return !/^(?:Bearer|Basic)\b/i.test(scanned.inner) && !plain.test(scanned.inner)
         ? REDACTED
         : null
     }
     const bearer = BEARER_PREFIX.exec(scanned.inner)
     if (bearer) return `${bearer[1]}${bearer[2]}${REDACTED}`
-    return PLAIN_VALUE.test(scanned.inner) ? null : REDACTED
+    return plain.test(scanned.inner) ? null : REDACTED
   }
-  return PLAIN_VALUE.test(scanned.inner) ? null : REDACTED
+  return plain.test(scanned.inner) ? null : REDACTED
 }
 
 function redactArray(
@@ -199,6 +211,7 @@ function redactArray(
   escaped: boolean,
   preserveBearerScheme: boolean,
   depth: number,
+  maskNumbers = false,
 ): ArrayRedaction | null {
   if (text[start] !== '[' || depth >= MAX_ARRAY_DEPTH) return null
   let i = start + 1
@@ -232,7 +245,7 @@ function redactArray(
 
   while (i < text.length) {
     if (text[i] === '[') {
-      const nested = redactArray(text, i, escaped, preserveBearerScheme, depth + 1)
+      const nested = redactArray(text, i, escaped, preserveBearerScheme, depth + 1, maskNumbers)
       if (!nested) {
         return { replacement: changed ? parts.join('') : '', end: i, changed, closed: false }
       }
@@ -251,7 +264,7 @@ function redactArray(
       if (!scanned) {
         return { replacement: changed ? parts.join('') : '', end: i, changed, closed: false }
       }
-      const masked = formatRedactedValue(scanned, preserveBearerScheme)
+      const masked = formatRedactedValue(scanned, preserveBearerScheme, maskNumbers)
       if (masked !== null && masked !== scanned.inner) {
         parts.push(scanned.open + masked + scanned.close)
         changed = true
@@ -268,7 +281,13 @@ function redactArray(
       if (!primitive) {
         return { replacement: changed ? parts.join('') : '', end: i, changed, closed: false }
       }
-      parts.push(primitive[0])
+      if (maskNumbers && NUMERIC_VALUE.test(primitive[0])) {
+        const quote = escaped ? '\\"' : '"'
+        parts.push(quote + REDACTED + quote)
+        changed = true
+      } else {
+        parts.push(primitive[0])
+      }
       i += primitive[0].length
     }
 
@@ -298,9 +317,17 @@ function applyKeyRedaction(
   closingQuote: string | undefined,
   unquotedPattern: RegExp,
   preserveBearerScheme: boolean,
+  maskNumbers = false,
 ): { replacement: string | null; end: number } | null {
   if (text[keyEnd] === '[') {
-    const arrayResult = redactArray(text, keyEnd, closingQuote === '\\"', preserveBearerScheme, 0)
+    const arrayResult = redactArray(
+      text,
+      keyEnd,
+      closingQuote === '\\"',
+      preserveBearerScheme,
+      0,
+      maskNumbers,
+    )
     if (!arrayResult) return { replacement: null, end: keyEnd + 1 }
     return {
       replacement: arrayResult.changed ? arrayResult.replacement : null,
@@ -309,9 +336,13 @@ function applyKeyRedaction(
   }
   const scanned = scanValue(text, keyEnd, closingQuote !== undefined, unquotedPattern)
   if (!scanned) return null
-  const masked = formatRedactedValue(scanned, preserveBearerScheme)
+  const masked = formatRedactedValue(scanned, preserveBearerScheme, maskNumbers)
   if (masked === null || masked === scanned.inner) {
     return { replacement: null, end: scanned.end }
+  }
+  // Keep JSON parseable when masking an unquoted numeric value (e.g. {"passcode":482910}).
+  if (maskNumbers && scanned.open === '' && closingQuote !== undefined) {
+    return { replacement: closingQuote + masked + closingQuote, end: scanned.end }
   }
   return { replacement: scanned.open + masked + scanned.close, end: scanned.end }
 }
@@ -372,12 +403,31 @@ function isWhitespace(code: number): boolean {
   return code === 32 || code === 9 || code === 10 || code === 13 || code === 12 || code === 11
 }
 
+function isWordOrCamelBoundary(text: string, index: number): boolean {
+  if (index === 0) return true
+  const prev = text.charCodeAt(index - 1)
+  const prevLower = prev >= 97 && prev <= 122
+  const prevUpper = prev >= 65 && prev <= 90
+  if (!prevLower && !prevUpper) return true
+  const first = text.charCodeAt(index)
+  const firstUpper = first >= 65 && first <= 90
+  if (prevLower && firstUpper) return true
+  if (prevUpper && firstUpper) {
+    const second = index + 1 < text.length ? text.charCodeAt(index + 1) : 0
+    return second >= 97 && second <= 122
+  }
+  return false
+}
+
 function redactNamedSecretValues(text: string): string {
   NAMED_SECRET_WORD.lastIndex = 0
   const chunks: string[] = []
   let cursor = 0
   let match: RegExpExecArray | null
   while ((match = NAMED_SECRET_WORD.exec(text)) !== null) {
+    if (/^signing/i.test(match[0]) && !isWordOrCamelBoundary(text, match.index)) {
+      continue
+    }
     const matchEnd = match.index + match[0].length
     let i = matchEnd
     while (i < text.length && isKeyChar(text.charCodeAt(i))) i++
@@ -401,7 +451,25 @@ function redactNamedSecretValues(text: string): string {
     while (i < text.length && isWhitespace(text.charCodeAt(i))) i++
     const keyEnd = i
 
-    const result = applyKeyRedaction(text, keyEnd, closingQuote, UNQUOTED_SECRET_VALUE, false)
+    const suffixLen = identEnd - matchEnd
+    if (
+      suffixLen > 0 &&
+      suffixLen <= MAX_NON_SECRET_SUFFIX_LEN &&
+      NON_SECRET_KEY_SUFFIX.test(text.slice(matchEnd, identEnd))
+    ) {
+      NAMED_SECRET_WORD.lastIndex = keyEnd
+      continue
+    }
+
+    const maskNumbers = suffixLen === 0 && /^pass[_ -]?(?:phrase|code)$/i.test(match[0])
+    const result = applyKeyRedaction(
+      text,
+      keyEnd,
+      closingQuote,
+      UNQUOTED_SECRET_VALUE,
+      false,
+      maskNumbers,
+    )
     if (!result) {
       NAMED_SECRET_WORD.lastIndex = keyEnd
       continue

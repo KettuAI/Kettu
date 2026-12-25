@@ -103,8 +103,50 @@ function resolveOps(deps: WriteArtifactFolderDeps = {}): FolderOps {
   }
 }
 
-/** Creates `dir` and any missing ancestors, recording only directories created by this call. */
-async function ensureDirTracked(dir: string, createdDirs: string[], ops: FolderOps): Promise<void> {
+function symlinkDirError(relDir: string): Error {
+  return new Error(`Cannot export into "${relDir}": destination subfolder is a symbolic link`)
+}
+
+/**
+ * Checks every already-existing directory segment strictly below `folder` with `lstat`,
+ * rejecting symlinks (including Windows directory junctions) before touching disk. `folder`
+ * itself may be a symlink chosen by the user.
+ */
+async function verifyParentDirsNoSymlinks(
+  folder: string,
+  planned: readonly { parentSegments: readonly string[] }[],
+  ops: FolderOps,
+): Promise<void> {
+  const checkedDirs = new Set<string>()
+  for (const { parentSegments } of planned) {
+    let current = folder
+    let relDir = ''
+    for (const segment of parentSegments) {
+      current = path.join(current, segment)
+      relDir = relDir ? `${relDir}/${segment}` : segment
+      if (checkedDirs.has(relDir)) continue
+      try {
+        const info = await ops.lstat(current)
+        if (info.isSymbolicLink()) throw symlinkDirError(relDir)
+        if (!info.isDirectory()) break
+        checkedDirs.add(relDir)
+      } catch (error) {
+        if (errorCode(error) === 'ENOENT') break
+        throw error
+      }
+    }
+  }
+}
+
+/**
+ * Creates the chosen export root `dir` (and missing ancestors above it), recording only
+ * directories created by this call. An existing symlink to a directory is allowed for the root.
+ */
+async function ensureRootDirTracked(
+  dir: string,
+  createdDirs: string[],
+  ops: FolderOps,
+): Promise<void> {
   try {
     await ops.mkdir(dir)
     createdDirs.push(dir)
@@ -119,7 +161,7 @@ async function ensureDirTracked(dir: string, createdDirs: string[], ops: FolderO
     if (code === 'ENOENT') {
       const parent = path.dirname(dir)
       if (parent === dir) throw error
-      await ensureDirTracked(parent, createdDirs, ops)
+      await ensureRootDirTracked(parent, createdDirs, ops)
       try {
         await ops.mkdir(dir)
         createdDirs.push(dir)
@@ -133,6 +175,37 @@ async function ensureDirTracked(dir: string, createdDirs: string[], ops: FolderO
       }
     }
     throw error
+  }
+}
+
+/**
+ * Creates each subdirectory segment strictly below `folder`, recording only directories created
+ * by this call. Any pre-existing segment is verified with `lstat` so a symlink swapped in
+ * mid-export is rejected rather than followed.
+ */
+async function ensureSubdirsTracked(
+  folder: string,
+  parentSegments: readonly string[],
+  createdDirs: string[],
+  ops: FolderOps,
+): Promise<void> {
+  let current = folder
+  let relDir = ''
+  for (const segment of parentSegments) {
+    current = path.join(current, segment)
+    relDir = relDir ? `${relDir}/${segment}` : segment
+    try {
+      await ops.mkdir(current)
+      createdDirs.push(current)
+    } catch (error) {
+      if (errorCode(error) === 'EEXIST') {
+        const info = await ops.lstat(current)
+        if (info.isSymbolicLink()) throw symlinkDirError(relDir)
+        if (!info.isDirectory()) throw error
+        continue
+      }
+      throw error
+    }
   }
 }
 
@@ -275,7 +348,8 @@ export async function writeExportFolder(
 ): Promise<void> {
   const ops = resolveOps(deps)
   const planned = entries.map((entry) => {
-    const target = path.join(folder, ...entry.path.split('/'))
+    const segments = entry.path.split('/')
+    const target = path.join(folder, ...segments)
     if (!isInside(folder, target)) {
       throw new Error(`Refused a path outside the folder: ${entry.path}`)
     }
@@ -283,8 +357,10 @@ export async function writeExportFolder(
     if (problem) {
       throw new Error(`Cannot export "${entry.path}": it ${problem}`)
     }
-    return { entry, target }
+    return { entry, target, parentSegments: segments.slice(0, -1) }
   })
+
+  await verifyParentDirsNoSymlinks(folder, planned, ops)
 
   const createdDirs: string[] = []
   const staged: { target: string; tempPath: string }[] = []
@@ -293,8 +369,11 @@ export async function writeExportFolder(
   )[] = []
 
   try {
-    for (const { entry, target } of planned) {
-      await ensureDirTracked(path.dirname(target), createdDirs, ops)
+    if (planned.length > 0) {
+      await ensureRootDirTracked(folder, createdDirs, ops)
+    }
+    for (const { entry, target, parentSegments } of planned) {
+      await ensureSubdirsTracked(folder, parentSegments, createdDirs, ops)
       const tempPath = await stageEntry(entry, target, ops)
       staged.push({ target, tempPath })
     }
