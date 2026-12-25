@@ -356,13 +356,13 @@ describe('ActivityBar Sessions button', () => {
     useSettingsStore.setState((s) => ({
       settings: {
         ...s.settings,
-        shortcuts: { overrides: { newSession: 'F1' } },
+        shortcuts: { ...s.settings.shortcuts, overrides: { newSession: 'F1' } },
       },
     }))
 
     function ClassicNavEndProbe() {
       const { nav } = useSidebarNav()
-      const item = nav.find((entry) => entry.id === 'newSession')
+      const item = nav?.find((entry) => entry.id === 'newSession')
       return <div data-testid="classic-new-session-end">{item?.end}</div>
     }
 
@@ -383,7 +383,7 @@ describe('ActivityBar Sessions button', () => {
     } finally {
       classic.unmount()
       useSettingsStore.setState((s) => ({
-        settings: { ...s.settings, shortcuts: { overrides: {} } },
+        settings: { ...s.settings, shortcuts: { ...s.settings.shortcuts, overrides: {} } },
       }))
       guard.restore()
     }
