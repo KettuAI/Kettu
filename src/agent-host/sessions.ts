@@ -79,6 +79,7 @@ import { mkdir } from 'node:fs/promises'
 import { homedir } from 'node:os'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
+import { earliestScheduledFireAt } from '@shared/scheduled-tasks'
 import {
   ALREADY_ANSWERED,
   REMOVED_WHILE_STARTING,
@@ -1087,6 +1088,7 @@ import {
   reportsTasks,
   callsRunningOn,
   defaultCancelTaskPrompt,
+  isQuotaLimitedTurn,
 } from './sessions/agent-tasks'
 import { removedWhileStarting, routineStartCancelled } from './sessions/start-cancelled'
 import { isExternalBotSource, botMemoryOnFinish } from './sessions/bot-sessions'
@@ -13135,8 +13137,10 @@ export class SessionManager {
       case 'scheduled':
         live.scheduled = effect.jobs
         live.scheduledRecurring = effect.recurring ?? 0
+        this.showStillRunning(live)
         this.refreshRelease(live)
         this.syncRunningSnapshot()
+        if (this.underBot(live.id)) this.touch(live.id)
         break
       case 'waitingBackground':
         this.setWaitingBackground(live, effect.waiting)
@@ -22104,6 +22108,10 @@ export class SessionManager {
       }
     }
     const totalScheduled = Math.max(scheduled, live.scheduled)
+    const nextScheduledAt =
+      totalScheduled > 0
+        ? earliestScheduledFireAt(live.thread.session.background, this.now())
+        : null
     if (commands + monitors + workflows + totalScheduled + activeSubagents === 0) {
       if (!idleWaiting) return null
       if (passiveDaemons > 0 || hasSwarm || live.turn?.notifiedByWait === true) {
@@ -22117,6 +22125,7 @@ export class SessionManager {
       ...(monitors > 0 ? { monitors } : {}),
       ...(workflows > 0 ? { workflows } : {}),
       ...(totalScheduled > 0 ? { scheduled: totalScheduled } : {}),
+      ...(totalScheduled > 0 && nextScheduledAt !== null ? { nextScheduledAt } : {}),
       reportsBack: idleWaiting || live.connection?.reportsBack === true,
     }
   }
@@ -36815,6 +36824,9 @@ export class SessionManager {
       throw new HostError('restricted', t('session.backgroundTaskNotStoppable', { agent }))
     }
     if (capability === 'ask_agent') {
+      if (isQuotaLimitedTurn(live.record.lastTurn, this.now())) {
+        throw new HostError('restricted', t('session.backgroundTaskCancelQuotaReached'))
+      }
       const promptText =
         connection.cancelTaskPrompt?.(live.record.acpSessionId, taskId) ??
         defaultCancelTaskPrompt(task)

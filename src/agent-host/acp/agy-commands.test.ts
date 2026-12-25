@@ -192,4 +192,136 @@ describe('AgyCommands background lifecycle convergence', () => {
     ])
     expect(commands.running).toBe(false)
   })
+
+  it('surfaces armed schedule tasks immediately, clears non-daemon schedules on turnEnded, and reconciles empty vs failed manage_task list', () => {
+    const now = Date.UTC(2026, 11, 25, 10, 0, 0)
+    const commands = new AgyCommands({ now: () => now })
+
+    // Arm a non-daemon one-shot timer during a turn (before waitingBackground is ever entered).
+    const armed = commands.follow(
+      {
+        toolCallId: 'sched-1',
+        name: 'schedule',
+        title: 'Run schedule',
+        kind: 'other',
+        status: 'completed',
+        rawInput: {
+          DurationSeconds: 600,
+          Prompt: 'Remind me about the deploy',
+        },
+        content: [
+          {
+            type: 'content',
+            content: { type: 'text', text: 'Scheduled timer (running as a background task).' },
+          },
+        ],
+      },
+      true,
+      now,
+    )
+    expect(armed).toBe(true)
+    expect(commands.scheduledCount).toBe(1)
+    // Board task list must surface the armed schedule immediately instead of hiding it until waitingBackground.
+    expect(commands.tasks()).toMatchObject([
+      {
+        id: 'sched-1',
+        status: 'running',
+        title: 'Remind me about the deploy',
+        schedule: { mode: 'timer', fireAt: now + 600_000 },
+      },
+    ])
+
+    // If the turn ends without ever entering waitingBackground (e.g. usage_limit error),
+    // deleting the non-daemon schedule must report changed=true so scheduledCount resets to 0.
+    expect(commands.turnEnded(true, now + 1_000)).toBe(true)
+    expect(commands.scheduledCount).toBe(0)
+    expect(commands.tasks().filter((t) => t.status === 'running')).toEqual([])
+
+    // Arm a daemon cron without an observed taskId and verify fireAt is computed.
+    commands.follow(
+      {
+        toolCallId: 'cron-1',
+        name: 'schedule',
+        title: 'Run schedule',
+        kind: 'other',
+        status: 'completed',
+        rawInput: {
+          CronExpression: '30 14 * * *',
+          IsDaemon: true,
+          Prompt: 'Check afternoon build',
+        },
+        content: [
+          {
+            type: 'content',
+            content: { type: 'text', text: 'Cron is running as a background task.' },
+          },
+        ],
+      },
+      true,
+      now + 2_000,
+    )
+    expect(commands.scheduledCount).toBe(1)
+    const cronTask = commands.tasks().find((t) => t.id === 'cron-1')
+    expect(cronTask?.schedule?.fireAt).toBeTypeOf('number')
+    expect(cronTask!.schedule!.fireAt!).toBeGreaterThan(now + 2_000)
+
+    // Temporary lookup failure / timeout on manage_task(list) must NOT clear the active schedule.
+    commands.follow(
+      {
+        toolCallId: 'list-timeout',
+        name: 'manage_task',
+        title: 'Run manage_task',
+        kind: 'other',
+        status: 'completed',
+        rawInput: { action: 'list' },
+        content: [
+          {
+            type: 'content',
+            content: { type: 'text', text: 'Error: timed out waiting for background task list' },
+          },
+        ],
+      },
+      true,
+      now + 3_000,
+    )
+    expect(commands.scheduledCount).toBe(1)
+
+    // Explicit empty JSON list from manage_task(action: 'list') clears even tasks with taskId === null.
+    const cleared = commands.follow(
+      {
+        toolCallId: 'list-empty',
+        name: 'manage_task',
+        title: 'Run manage_task',
+        kind: 'other',
+        status: 'completed',
+        rawInput: { action: 'list' },
+        content: [{ type: 'content', content: { type: 'text', text: '[]' } }],
+      },
+      true,
+      now + 4_000,
+    )
+    expect(cleared).toBe(true)
+    expect(commands.scheduledCount).toBe(0)
+
+    // Authoritative "No background tasks are currently running." still signals sync even when local map is empty.
+    const resynced = commands.follow(
+      {
+        toolCallId: 'list-none-again',
+        name: 'manage_task',
+        title: 'Run manage_task',
+        kind: 'other',
+        status: 'completed',
+        rawInput: { Action: 'list' },
+        content: [
+          {
+            type: 'content',
+            content: { type: 'text', text: 'No background tasks are currently running.' },
+          },
+        ],
+      },
+      true,
+      now + 5_000,
+    )
+    expect(resynced).toBe(true)
+  })
 })

@@ -1314,4 +1314,87 @@ describe('missing or null message IDs from third-party models (#8539)', () => {
       { kind: 'agent', id: 'e:1', markdown: 'Replayed without ids' },
     ])
   })
+
+  it('does not resurrect dead scheduled tasks when replaying historical CronCreate tool calls', () => {
+    let thread: ThreadState = threadFromSnapshot({
+      session: {
+        id: 's',
+        agentId: 'claude-code',
+        projectPath: os.tmpdir(),
+        acpSessionId: 'claude-1',
+        status: 'ready',
+        title: null,
+        config: [],
+        commands: [],
+        usage: null,
+        error: null,
+        turnStartedAt: null,
+        turnStartUsed: null,
+        createdAt: 0,
+        updatedAt: 0,
+        parentId: null,
+        origin: 'user',
+        subagent: null,
+        routine: null,
+        queue: [],
+        queuePaused: false,
+      },
+      entries: [],
+      seq: 0,
+    })
+    const mapper = new ClaudeMapper('claude-1', os.tmpdir())
+    const scope = newTurnScope()
+    let n = 0
+    const effects: MapperEffect[] = []
+    const stored: StoredMessage[] = [
+      {
+        type: 'assistant',
+        uuid: 'u-a1',
+        session_id: 'claude-1',
+        parent_tool_use_id: null,
+        message: {
+          id: 'm-1',
+          content: [
+            {
+              type: 'tool_use',
+              id: 'tu-old-cron',
+              name: 'CronCreate',
+              input: { cron: '0 18 * * *', prompt: 'Old reminder', recurring: false },
+            },
+          ],
+        },
+      },
+      {
+        type: 'user',
+        uuid: 'u-u1',
+        session_id: 'claude-1',
+        parent_tool_use_id: null,
+        message: {
+          content: [
+            {
+              type: 'tool_result',
+              tool_use_id: 'tu-old-cron',
+              content: 'Scheduled job old-1',
+            },
+          ],
+        },
+      },
+    ]
+    for (const delivery of mapper.replay(stored)) {
+      const ctx: MapperContext = {
+        thread,
+        replaying: true,
+        cancelling: false,
+        scope,
+        now: 1_000,
+        nextId: () => `e:${++n}`,
+        sessionIdFor: () => null,
+      }
+      const out = delivery.map(ctx)
+      thread = applyPatches(thread, out.patches)
+      effects.push(...out.effects)
+    }
+    expect(mapper.scheduled.count).toBe(0)
+    expect(effects.filter((e) => e.kind === 'scheduled' || e.kind === 'tasks')).toEqual([])
+  })
 })

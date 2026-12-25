@@ -4100,6 +4100,9 @@ describe("agy's waiting-on-background detection", () => {
       settleMs?: number
       fallbackMs?: number
       retryDelaysMs?: readonly number[]
+      process?: Parameters<typeof AcpConnection.connect>[1]['process']
+      agyCommandReconcileMs?: number
+      processControl?: Parameters<typeof AcpConnection.connect>[1]['processControl']
     } = {},
   ) {
     const prompts: string[] = []
@@ -4140,6 +4143,11 @@ describe("agy's waiting-on-background detection", () => {
       agyWaitSettleMs: waitOptions.settleMs ?? 15,
       agyWaitFallbackMs: waitOptions.fallbackMs ?? 2_000,
       agyWaitRetryDelaysMs: waitOptions.retryDelaysMs,
+      ...(waitOptions.process ? { process: waitOptions.process } : {}),
+      ...(waitOptions.agyCommandReconcileMs !== undefined
+        ? { agyCommandReconcileMs: waitOptions.agyCommandReconcileMs }
+        : {}),
+      ...(waitOptions.processControl ? { processControl: waitOptions.processControl } : {}),
     })
 
     return {
@@ -4692,6 +4700,163 @@ describe("agy's waiting-on-background detection", () => {
 
     agy.end()
     await turn
+    agy.connection.close()
+  })
+
+  it('clears non-daemon schedules on turn end, reconciles empty vs timed-out manage_task list, and clears schedules when session process exits', async () => {
+    let listShouldFail = false
+    let rootAlive = true
+    const rootProc = { pid: 42420, startedAt: 1_700_000_000_000 }
+    const agy = waitingAgy('1.5.18', {
+      settleMs: 25,
+      process: rootProc,
+      agyCommandReconcileMs: 25,
+      processControl: {
+        platform: 'darwin',
+        list: async () => [],
+        listWithCommand: async () => {
+          if (listShouldFail) throw new Error('ps timed out')
+          return rootAlive
+            ? [
+                {
+                  pid: rootProc.pid,
+                  ppid: 1,
+                  startedAt: rootProc.startedAt,
+                  command: 'agy --acp',
+                },
+              ]
+            : [{ pid: 99999, ppid: 1, startedAt: 1_700_000_000_000, command: 'other' }]
+        },
+        signal: () => {},
+        signalGroup: () => {},
+      },
+    })
+    await agy.connection.initialize('1.0.0')
+    const { sessionId } = await agy.connection.newSession('/repo')
+    const base = threadTarget()
+    const scheduledCounts: number[] = []
+    let latestTasks: BackgroundTaskView[] = []
+    agy.connection.register(sessionId, {
+      ...base.target,
+      apply: (output) => {
+        base.target.apply(output)
+        for (const effect of output.effects) {
+          if (effect.kind === 'scheduled') scheduledCounts.push(effect.jobs)
+          if (effect.kind === 'tasks') latestTasks = effect.tasks
+        }
+      },
+    })
+
+    // 1. Arm a non-daemon timer and end the turn before waitingBackground: must clear to 0.
+    const turn1 = agy.connection.prompt(sessionId, text('arm one-shot'))
+    await vi.waitFor(() => expect(agy.prompts).toEqual(['arm one-shot']))
+    await agy.notify({
+      sessionUpdate: 'tool_call',
+      toolCallId: 'timer-1',
+      name: 'schedule',
+      kind: 'other',
+      status: 'completed',
+      title: 'Run schedule',
+      rawInput: { DurationSeconds: 600, Prompt: 'Check build in 10m' },
+      content: [
+        {
+          type: 'content',
+          content: { type: 'text', text: 'Scheduled timer (running as a background task).' },
+        },
+      ],
+    })
+    await vi.waitFor(() => expect(scheduledCounts.at(-1)).toBe(1))
+    expect(latestTasks).toMatchObject([{ id: 'timer-1', status: 'running' }])
+    agy.end()
+    await turn1
+    expect(scheduledCounts.at(-1)).toBe(0)
+    expect(latestTasks.filter((t) => t.status === 'running')).toEqual([])
+
+    // 2. Arm a daemon cron, keep it across a timed-out manage_task(list), then clear on empty list.
+    const turn2 = agy.connection.prompt(sessionId, text('arm daemon cron'))
+    await vi.waitFor(() => expect(agy.prompts).toHaveLength(2))
+    await agy.notify({
+      sessionUpdate: 'tool_call',
+      toolCallId: 'cron-d1',
+      name: 'schedule',
+      kind: 'other',
+      status: 'completed',
+      title: 'Run schedule',
+      rawInput: { CronExpression: '*/10 * * * *', IsDaemon: true, Prompt: 'Poll status' },
+      content: [
+        {
+          type: 'content',
+          content: { type: 'text', text: 'Cron is running as a background task.' },
+        },
+      ],
+    })
+    await vi.waitFor(() => expect(scheduledCounts.at(-1)).toBe(1))
+    // Transient process-list timeout must NOT clear the active cron.
+    listShouldFail = true
+    await new Promise((resolve) => setTimeout(resolve, 60))
+    expect(scheduledCounts.at(-1)).toBe(1)
+    listShouldFail = false
+
+    // Failed/timed-out manage_task(list) must NOT clear the active cron.
+    await agy.notify({
+      sessionUpdate: 'tool_call',
+      toolCallId: 'list-err',
+      name: 'manage_task',
+      kind: 'other',
+      status: 'failed',
+      title: 'Run manage_task',
+      rawInput: { Action: 'list' },
+      content: [{ type: 'content', content: { type: 'text', text: 'Timed out' } }],
+    })
+    expect(scheduledCounts.at(-1)).toBe(1)
+
+    // Authoritative empty manage_task(list) clears it.
+    await agy.notify({
+      sessionUpdate: 'tool_call',
+      toolCallId: 'list-ok',
+      name: 'manage_task',
+      kind: 'other',
+      status: 'completed',
+      title: 'Run manage_task',
+      rawInput: { Action: 'list' },
+      content: [
+        {
+          type: 'content',
+          content: { type: 'text', text: 'No background tasks are currently running.' },
+        },
+      ],
+    })
+    await vi.waitFor(() => expect(scheduledCounts.at(-1)).toBe(0))
+    agy.end()
+    await turn2
+
+    // 3. Arm a daemon cron and simulate per-session process exit -> reconciler clears it.
+    const turn3 = agy.connection.prompt(sessionId, text('arm daemon cron 2'))
+    await vi.waitFor(() => expect(agy.prompts).toHaveLength(3))
+    await agy.notify({
+      sessionUpdate: 'tool_call',
+      toolCallId: 'cron-d2',
+      name: 'schedule',
+      kind: 'other',
+      status: 'completed',
+      title: 'Run schedule',
+      rawInput: { CronExpression: '0 * * * *', IsDaemon: true, Prompt: 'Hourly check' },
+      content: [
+        {
+          type: 'content',
+          content: { type: 'text', text: 'Cron is running as a background task.' },
+        },
+      ],
+    })
+    await vi.waitFor(() => expect(scheduledCounts.at(-1)).toBe(1))
+    agy.end()
+    await turn3
+    expect(scheduledCounts.at(-1)).toBe(1)
+
+    rootAlive = false
+    await vi.waitFor(() => expect(scheduledCounts.at(-1)).toBe(0))
+    expect(latestTasks.filter((t) => t.status === 'running')).toEqual([])
+
     agy.connection.close()
   })
 })

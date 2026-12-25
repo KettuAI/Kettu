@@ -1,10 +1,21 @@
 // What an agent's connection can do with its running tasks.
 
+import type { LastTurn } from '@shared/agent-host'
 import type { BackgroundTaskView, SessionStatus, SessionView } from '@shared/thread'
 import type { AgentConnection } from '../connection'
 
 export function canSend(status: SessionStatus): boolean {
   return status === 'ready' || status === 'closed'
+}
+
+/** Whether the session's latest turn hit a usage/plan limit that has not yet reset. */
+export function isQuotaLimitedTurn(
+  lastTurn: Pick<LastTurn, 'reason' | 'limit'> | null | undefined,
+  now: number,
+): boolean {
+  if (lastTurn?.reason !== 'limit') return false
+  const resetsAt = lastTurn.limit?.resetsAt
+  return !(typeof resetsAt === 'number' && Number.isFinite(resetsAt) && now >= resetsAt)
 }
 
 /** The entries of the tool calls whose commands the session lists as running on past their turn. */

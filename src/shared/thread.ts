@@ -561,8 +561,9 @@ export interface BackgroundTaskSchedule {
   condition?: string
   /** Whether the task is a daemon that outlives its turn. */
   daemon?: boolean
-  /** Maximum number of triggers for a bounded recurring job. */
+  /** Maximum triggers for bounded recurring jobs; `recurring: false` marks one-shot cron jobs. */
   maxIterations?: number
+  recurring?: boolean
 }
 
 /** 后台任务在看板上的停止能力分级。 */

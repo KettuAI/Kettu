@@ -19,6 +19,12 @@ import type {
 import type { GitSwitchContract } from './git-switch'
 import { GIT_GRAPH_METHODS, type GitGraphContract } from './git-graph-filter'
 import type { IdleArchiveDays } from './idle-archive'
+import {
+  backgroundWorkState,
+  isScheduledOnlyBackground,
+  type BackgroundWorkState,
+} from './scheduled-tasks'
+export { backgroundWorkState, isScheduledOnlyBackground, type BackgroundWorkState }
 import type { CommentBatchMessage } from './artifact-comments'
 import type { KettuBuiltinGroup } from './kettu-builtin'
 import type { McpCheck, McpDiscovery, McpDiscoveryRow, McpImportChoice } from './mcp-discovery'
@@ -1880,8 +1886,10 @@ export interface StillRunning {
   monitors?: number
   /** Running workflows, counted under `commands` by older hosts. */
   workflows?: number
-  /** Running scheduled timers or recurring crons. Optional for older hosts. */
+  /** Waiting scheduled timers or recurring crons. Optional for older hosts. */
   scheduled?: number
+  /** Earliest next trigger time (epoch ms) across waiting scheduled jobs, when known. */
+  nextScheduledAt?: number
   /** The agent starts a turn of its own to report once that work ends. */
   reportsBack: boolean
   /** Background work without a listed command or sub-agent (e.g. a timer or internal task). */
@@ -1915,27 +1923,26 @@ export function repliedWithBackgroundWork(
 }
 
 /**
- * Whether a session currently has active background work expected to finish or report back
- * (non-daemon commands, sub-agents, monitors, workflows, schedules, or an unnamed wait). When the host
- * explicitly reports `stillRunning: null`, passive waits (such as idle Swarm workers or daemon
- * preview servers) do not count as active background work even while the prompt stays open.
+ * Unified classification of a session's post-turn background state: actively executing work
+ * (`'running'`), waiting-for-time scheduled jobs only (`'scheduled'`), or idle (`'none'`).
+ */
+export function sessionBackgroundWorkState(
+  summary: Pick<SessionSummary, 'status' | 'phase' | 'stillRunning'>,
+): BackgroundWorkState {
+  if (summary.stillRunning != null) return backgroundWorkState(summary.stillRunning)
+  if (summary.stillRunning === null) return 'none'
+  return isWaitingBackground(summary) ? 'running' : 'none'
+}
+
+/**
+ * Whether a session currently has actively executing background work (non-daemon commands,
+ * sub-agents, monitors, workflows, or an unnamed wait). Waiting scheduled timers/crons alone
+ * return false here; use `sessionBackgroundWorkState` to distinguish `'scheduled'` from `'none'`.
  */
 export function hasActiveBackgroundWork(
   summary: Pick<SessionSummary, 'status' | 'phase' | 'stillRunning'>,
 ): boolean {
-  const still = summary.stillRunning
-  if (still != null) {
-    return (
-      still.commands > 0 ||
-      still.subagents > 0 ||
-      (still.monitors ?? 0) > 0 ||
-      (still.workflows ?? 0) > 0 ||
-      (still.scheduled ?? 0) > 0 ||
-      still.unnamed === true
-    )
-  }
-  if (still === null) return false
-  return isWaitingBackground(summary)
+  return sessionBackgroundWorkState(summary) === 'running'
 }
 
 /**

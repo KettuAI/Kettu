@@ -684,6 +684,10 @@ export interface HostActivitySessionMeta {
   failed?: true
   /** Timestamp (ms) when the session's latest turn ended. */
   endedAt?: number
+  /** Count of waiting scheduled jobs (timers/crons) on this session, when any. */
+  scheduled?: number
+  /** Earliest next trigger time (epoch ms) among waiting scheduled jobs, when known. */
+  nextScheduledAt?: number
 }
 
 /** Workflow task summary carried in `HostActivitySnapshot.follow.tasks`. */

@@ -8549,6 +8549,20 @@ describe('background tasks', () => {
     await settle()
     expect(jobs()).toEqual([1])
     expect(target.effects).toContainEqual({ kind: 'scheduled', jobs: 1, recurring: 1 })
+    const latestTasks = () =>
+      [...target.effects].reverse().find((effect) => effect.kind === 'tasks')?.tasks ?? []
+    expect(latestTasks()).toMatchObject([
+      {
+        id: 'c1',
+        status: 'running',
+        title: 'check',
+        stopCapability: 'ask_agent',
+        outputReadable: false,
+        schedule: { mode: 'cron', cron: '*/5 * * * *', recurring: true },
+      },
+    ])
+    expect(latestTasks()[0]?.schedule?.fireAt).toBeTypeOf('number')
+    expect(s.connection.cancelTaskPrompt?.(sessionId, 'c1')).toContain('CronDelete')
     // A Claude Code that does not say keeps what was known.
     await fire(undefined)
     await settle()
@@ -8556,6 +8570,186 @@ describe('background tasks', () => {
     await fire([])
     await settle()
     expect(jobs()).toEqual([1, 0])
+    expect(latestTasks().filter((task) => task.status === 'running')).toEqual([])
+    query.finish()
+    await turn
+  })
+
+  it('tracks CronCreate, CronDelete, and CronList (clearing on empty, preserving on timeout/error, and ignoring background_tasks_changed)', async () => {
+    const { target, sessionId, query, turn } = await open()
+    const latestTasks = () =>
+      [...target.effects].reverse().find((effect) => effect.kind === 'tasks')?.tasks ?? []
+    const latestScheduled = () =>
+      [...target.effects].reverse().find((effect) => effect.kind === 'scheduled')?.jobs ?? 0
+
+    // One-shot CronCreate (recurring: false)
+    query.emit({
+      type: 'assistant',
+      session_id: sessionId,
+      message: {
+        id: 'm-cron-1',
+        role: 'assistant',
+        content: [
+          {
+            type: 'tool_use',
+            id: 'tu-cron-1',
+            name: 'CronCreate',
+            input: { cron: '30 18 * * *', prompt: 'Send evening summary', recurring: false },
+          },
+        ],
+      },
+    })
+    query.emit({
+      type: 'user',
+      session_id: sessionId,
+      tool_use_result: { id: 'job-once-1', cron: '30 18 * * *', recurring: false },
+      message: {
+        role: 'user',
+        content: [
+          {
+            type: 'tool_result',
+            tool_use_id: 'tu-cron-1',
+            content: 'Scheduled one-shot job job-once-1',
+          },
+        ],
+      },
+    })
+    await settle()
+    expect(latestScheduled()).toBe(1)
+    expect(latestTasks()).toMatchObject([
+      {
+        id: 'job-once-1',
+        title: 'Send evening summary',
+        status: 'running',
+        stopCapability: 'ask_agent',
+        schedule: { mode: 'cron', cron: '30 18 * * *', recurring: false },
+      },
+    ])
+    expect(latestTasks()[0]?.schedule?.fireAt).toBeTypeOf('number')
+
+    // Empty background_tasks_changed must NOT wipe out scheduled cron jobs.
+    query.emit({
+      type: 'system',
+      subtype: 'background_tasks_changed',
+      session_id: sessionId,
+      tasks: [],
+    })
+    await settle()
+    expect(latestScheduled()).toBe(1)
+    expect(latestTasks().filter((task) => task.status === 'running')).toHaveLength(1)
+
+    // Temporary CronList timeout/error must NOT clear active scheduled jobs.
+    query.emit({
+      type: 'assistant',
+      session_id: sessionId,
+      message: {
+        id: 'm-list-err',
+        role: 'assistant',
+        content: [{ type: 'tool_use', id: 'tu-list-err', name: 'CronList', input: {} }],
+      },
+    })
+    query.emit({
+      type: 'user',
+      session_id: sessionId,
+      message: {
+        role: 'user',
+        content: [
+          {
+            type: 'tool_result',
+            tool_use_id: 'tu-list-err',
+            is_error: true,
+            content: 'Request timed out',
+          },
+        ],
+      },
+    })
+    await settle()
+    expect(latestScheduled()).toBe(1)
+    expect(latestTasks().filter((task) => task.status === 'running')).toHaveLength(1)
+
+    // CronList returning empty list clears active scheduled jobs.
+    query.emit({
+      type: 'assistant',
+      session_id: sessionId,
+      message: {
+        id: 'm-list-empty',
+        role: 'assistant',
+        content: [{ type: 'tool_use', id: 'tu-list-empty', name: 'CronList', input: {} }],
+      },
+    })
+    query.emit({
+      type: 'user',
+      session_id: sessionId,
+      tool_use_result: [],
+      message: {
+        role: 'user',
+        content: [
+          {
+            type: 'tool_result',
+            tool_use_id: 'tu-list-empty',
+            content: 'No scheduled jobs.',
+          },
+        ],
+      },
+    })
+    await settle()
+    expect(latestScheduled()).toBe(0)
+    expect(latestTasks().filter((task) => task.status === 'running')).toEqual([])
+
+    // Create another and cancel via CronDelete.
+    query.emit({
+      type: 'assistant',
+      session_id: sessionId,
+      message: {
+        id: 'm-cron-2',
+        role: 'assistant',
+        content: [
+          {
+            type: 'tool_use',
+            id: 'tu-cron-2',
+            name: 'CronCreate',
+            input: { cron: '0 9 * * *', prompt: 'Morning check', recurring: true },
+          },
+        ],
+      },
+    })
+    query.emit({
+      type: 'user',
+      session_id: sessionId,
+      tool_use_result: { id: 'job-rec-2', cron: '0 9 * * *', recurring: true },
+      message: {
+        role: 'user',
+        content: [
+          { type: 'tool_result', tool_use_id: 'tu-cron-2', content: 'Created job job-rec-2' },
+        ],
+      },
+    })
+    await settle()
+    expect(latestScheduled()).toBe(1)
+
+    query.emit({
+      type: 'assistant',
+      session_id: sessionId,
+      message: {
+        id: 'm-del-2',
+        role: 'assistant',
+        content: [
+          { type: 'tool_use', id: 'tu-del-2', name: 'CronDelete', input: { id: 'job-rec-2' } },
+        ],
+      },
+    })
+    query.emit({
+      type: 'user',
+      session_id: sessionId,
+      message: {
+        role: 'user',
+        content: [{ type: 'tool_result', tool_use_id: 'tu-del-2', content: 'Deleted job-rec-2' }],
+      },
+    })
+    await settle()
+    expect(latestScheduled()).toBe(0)
+    expect(latestTasks().filter((task) => task.status === 'running')).toEqual([])
+
     query.finish()
     await turn
   })
