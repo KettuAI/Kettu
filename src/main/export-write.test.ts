@@ -442,6 +442,13 @@ describe('export-write atomic file replacement', () => {
       ).rejects.toMatchObject({ code: 'EIO' })
       expect(await readFile(target, 'utf8')).toBe('updated-on-9p')
       expect(await readdir(dir)).toEqual(['private.md'])
+
+      // Explicit mode overrides default and existing permissions for private exports.
+      const reportOut = path.join(dir, 'report.zip')
+      await writeFile(reportOut, 'old', { encoding: 'utf8', mode: 0o644 })
+      await chmod(reportOut, 0o644)
+      await copyExportFileAtomic(target, reportOut, { mode: 0o600 })
+      expect((await stat(reportOut)).mode & 0o777).toBe(0o600)
     },
   )
 

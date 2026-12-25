@@ -3,10 +3,16 @@
 // the recording of steps to reproduce.
 
 import { randomUUID } from 'node:crypto'
-import { mkdir, readdir, readFile, rm, writeFile } from 'node:fs/promises'
+import { readdir, readFile, rm, writeFile } from 'node:fs/promises'
 import path from 'node:path'
 import { app, type BrowserWindow, dialog, type NativeImage } from 'electron'
 import JSZip from 'jszip'
+import {
+  ensurePrivateFolder,
+  PRIVATE_FILE_MODE,
+  tightenDir,
+  tightenFile,
+} from '@shared/log/make-folder'
 import { flushLog } from '@shared/log/process-log'
 import { bundleForDevice, ReportShelf } from '@shared/log/report-bundle'
 import {
@@ -96,6 +102,7 @@ export class Reports {
 
   /** Bundles a run before left behind, which nobody can save any more. */
   async clearFolder(): Promise<void> {
+    await tightenDir(this.folder)
     const names = await readdir(this.folder).catch(() => [] as string[])
     await Promise.all(
       names.map((name) => rm(path.join(this.folder, name), { force: true }).catch(() => {})),
@@ -155,9 +162,10 @@ export class Reports {
       const content = await entry.async('uint8array')
       files.push({ path: entry.name, size: content.byteLength, kind: reportFileKind(entry.name) })
     }
-    await mkdir(this.folder, { recursive: true })
+    await ensurePrivateFolder(this.folder)
     const file = path.join(this.folder, `${randomUUID()}.zip`)
-    await writeFile(file, bytes, { mode: 0o600 })
+    await writeFile(file, bytes, { mode: PRIVATE_FILE_MODE })
+    await tightenFile(file)
     const prepared = this.keep(file, files, bytes.byteLength, null)
     this.zips.set(prepared.id, parsed)
     return prepared
@@ -201,7 +209,7 @@ export class Reports {
       ? await dialog.showSaveDialog(window, options)
       : await dialog.showSaveDialog(options)
     if (result.canceled || !result.filePath) return null
-    await copyExportFileAtomic(kept.file, result.filePath)
+    await copyExportFileAtomic(kept.file, result.filePath, { mode: PRIVATE_FILE_MODE })
     log.info('Saved a problem report', { files: kept.files.length, size: kept.size })
     return result.filePath
   }

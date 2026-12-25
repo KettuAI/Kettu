@@ -7,6 +7,7 @@ import { useTranslation } from 'react-i18next'
 import { EmptyState, Icon } from '@renderer/components/affect/app-shell'
 import { Button } from '@renderer/components/affect/button'
 import { useHostScope } from '@renderer/stores/host-scope'
+import { communityScopeKey } from '@renderer/stores/marketplace'
 import type { SearchBuckets } from './discover-model'
 
 function useClearSearch(): () => void {
@@ -43,11 +44,21 @@ export function SearchFailed({ query, buckets }: { query: string; buckets: Searc
     const store = useMarketplaceStore.getState()
     setBusy(true)
     try {
+      const failedScopes = [buckets.scopedCommunityScope, buckets.communityScope].filter(
+        (scope): scope is NonNullable<typeof scope> =>
+          scope !== null && Boolean(store.communityPages[communityScopeKey(scope)]?.error),
+      )
+      const communityRetries =
+        failedScopes.length > 0
+          ? failedScopes
+          : buckets.communityError !== null
+            ? [buckets.scopedCommunityScope ?? buckets.communityScope].filter(
+                (scope): scope is NonNullable<typeof scope> => scope !== null,
+              )
+            : []
       await Promise.all([
         buckets.registry === 'failed' && search ? store.find(search.query) : null,
-        buckets.communityError !== null && buckets.communityScope
-          ? store.loadCommunity(buckets.communityScope, true)
-          : null,
+        ...communityRetries.map((scope) => store.loadCommunity(scope, true)),
       ])
     } finally {
       setBusy(false)

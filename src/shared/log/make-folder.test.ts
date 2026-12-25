@@ -2,7 +2,13 @@ import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
-import { makeFolder, makeFolderSync, type FolderCallsSync } from './make-folder'
+import {
+  ensurePrivateFolder,
+  makeFolder,
+  makeFolderSync,
+  tightenPrivateTree,
+  type FolderCallsSync,
+} from './make-folder'
 
 let dir = ''
 
@@ -70,5 +76,38 @@ describe.each(ways)('%s', (_name, make) => {
     fs.writeFileSync(file, '')
     await expect(make(file)).rejects.toMatchObject({ code: 'EEXIST' })
     await expect(make(path.join(file, 'sub'))).rejects.toThrow()
+  })
+})
+
+describe.skipIf(process.platform === 'win32')('ensurePrivateFolder and tightenPrivateTree', () => {
+  it('tightens an owned tree such as crash dumps to 0700/0600 without touching parents or symlinks', async () => {
+    const parent = path.join(dir, 'shared')
+    const root = path.join(parent, 'crash-dumps')
+    const nested = path.join(root, 'completed')
+    const outside = path.join(dir, 'outside')
+    fs.mkdirSync(nested, { recursive: true, mode: 0o755 })
+    fs.mkdirSync(outside, { mode: 0o755 })
+    for (const folder of [parent, root, nested, outside]) fs.chmodSync(folder, 0o755)
+
+    const dump = path.join(nested, 'crash.dmp')
+    const outsideFile = path.join(outside, 'target.dmp')
+    fs.writeFileSync(dump, 'MDMP', { mode: 0o644 })
+    fs.writeFileSync(outsideFile, 'MDMP', { mode: 0o644 })
+    fs.chmodSync(dump, 0o644)
+    fs.chmodSync(outsideFile, 0o644)
+    fs.symlinkSync(outsideFile, path.join(nested, 'link.dmp'))
+    fs.symlinkSync(outside, path.join(root, 'link-dir'))
+
+    await ensurePrivateFolder(path.join(parent, 'new-private'))
+    expect(fs.statSync(parent).mode & 0o777).toBe(0o755)
+    expect(fs.statSync(path.join(parent, 'new-private')).mode & 0o777).toBe(0o700)
+
+    await tightenPrivateTree(root)
+    expect(fs.statSync(parent).mode & 0o777).toBe(0o755)
+    expect(fs.statSync(root).mode & 0o777).toBe(0o700)
+    expect(fs.statSync(nested).mode & 0o777).toBe(0o700)
+    expect(fs.statSync(dump).mode & 0o777).toBe(0o600)
+    expect(fs.statSync(outside).mode & 0o777).toBe(0o755)
+    expect(fs.statSync(outsideFile).mode & 0o777).toBe(0o644)
   })
 })
