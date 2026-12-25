@@ -9,6 +9,7 @@ import {
   isComputerApp,
   isStopShortcut,
   normalizeComputerAppId,
+  sameComputerAppId,
   type ComputerApp,
   type ComputerUseStatus,
 } from '../computer-use'
@@ -533,15 +534,24 @@ function cloudOf(part: HostSettingsPart['cloud'] | undefined): SettingsFile['clo
     : structuredClone(DEFAULT_SETTINGS.cloud)
 }
 
+function sanitizeAllowedApps(raw: unknown): ComputerApp[] {
+  if (!Array.isArray(raw)) return []
+  const out: ComputerApp[] = []
+  for (const app of raw) {
+    if (!isComputerApp(app)) continue
+    if (out.some((known) => sameComputerAppId(known.id, app.id))) continue
+    out.push({ id: app.id, name: app.name })
+  }
+  return out
+}
+
 function sanitizeBlockedApps(raw: unknown): ComputerApp[] {
   if (!Array.isArray(raw)) return []
   const out: ComputerApp[] = []
-  const seen = new Set<string>()
   for (const app of raw) {
     if (!isComputerApp(app)) continue
     const id = normalizeComputerAppId(app.id)
-    if (!id || seen.has(id)) continue
-    seen.add(id)
+    if (!id || out.some((known) => sameComputerAppId(known.id, id))) continue
     out.push({ id, name: app.name.trim() || id })
   }
   return out
@@ -560,9 +570,7 @@ function computerUseOf(
       typeof part.allowRemoteAgentAutomation === 'boolean'
         ? part.allowRemoteAgentAutomation
         : DEFAULT_SETTINGS.computerUse.allowRemoteAgentAutomation,
-    allowedApps: Array.isArray(part.allowedApps)
-      ? part.allowedApps.filter(isComputerApp).map((app) => ({ id: app.id, name: app.name }))
-      : [],
+    allowedApps: sanitizeAllowedApps(part.allowedApps),
     blockedApps: sanitizeBlockedApps(part.blockedApps),
     pauseOnUse:
       typeof part.pauseOnUse === 'boolean'

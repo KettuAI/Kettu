@@ -833,6 +833,19 @@ describe('cross-host computer use (#5903)', () => {
     expect(unapproved.isError).toBe(true)
     expect(unapproved.structuredContent?.code).toBe('not_allowed')
 
+    // Stored mixed-case allowedApps matches case-insensitively in strict mode, while mixed-case blockedApps still wins.
+    h.settings.allowedApps = [{ id: 'Com.Apple.Notes', name: 'Notes' }]
+    const approvedMixedCase = await h.service.callRemote('dev-1', CALLER, 'computer_list_windows', {
+      pid: 12,
+    })
+    expect(approvedMixedCase.isError).toBeUndefined()
+    h.settings.blockedApps = [{ id: 'COM.APPLE.NOTES', name: 'Notes' }]
+    const blockedMixedCase = await h.service.callRemote('dev-1', CALLER, 'computer_list_windows', {
+      pid: 12,
+    })
+    expect(code(blockedMixedCase)).toBe('blocked')
+    h.settings.blockedApps = []
+
     // Turning allowRemoteAgentAutomation off immediately tears down the active remote hold.
     h.settings.allowRemoteAgentAutomation = false
     h.service.settingsChanged()
@@ -2403,5 +2416,21 @@ describe('user-blocked apps (#10200)', () => {
     const res = await service.call('a', 'computer_list_windows', { pid: 10 })
     expect(code(res)).toBe('blocked')
     expect(driver.acted()).toEqual([])
+  })
+
+  it('matches stored mixed-case allowedApps and blockedApps case-insensitively in local calls', async () => {
+    // Local call with existing mixed-case allowedApps entry succeeds without prompting.
+    const local = harness()
+    local.settings.allowedApps = [{ id: 'Com.Apple.TextEdit', name: 'TextEdit' }]
+    const localResult = await local.service.call('s1', 'computer_list_windows', { pid: 10 })
+    expect(local.asked).toHaveLength(0)
+    expect(localResult.isError).toBeUndefined()
+
+    // Mixed-case blockedApps entry still blocks even when allowedApps also lists it.
+    local.settings.allowedApps = [{ id: 'Com.Apple.Notes', name: 'Notes' }]
+    local.settings.blockedApps = [{ id: 'COM.APPLE.NOTES', name: 'Notes' }]
+    expect(code(await local.service.call('s1', 'computer_list_windows', { pid: 12 }))).toBe(
+      'blocked',
+    )
   })
 })

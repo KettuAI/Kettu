@@ -28,10 +28,10 @@ function baseName(path: string): string {
  */
 export function appIdentity(app: DriverApp, platform: Platform): ComputerApp | null {
   const name = app.name.trim()
-  const bundle = app.bundleId?.trim().toLowerCase()
-  const file = app.launchPath ? baseName(app.launchPath).toLowerCase() : ''
+  const bundle = app.bundleId ? normalizeComputerAppId(app.bundleId) : ''
+  const file = app.launchPath ? normalizeComputerAppId(baseName(app.launchPath)) : ''
   const id = platform === 'darwin' ? bundle || file : file || bundle
-  const identity = id || name.toLowerCase()
+  const identity = id || normalizeComputerAppId(name)
   if (!identity) return null
   return { id: identity, name: name || identity }
 }
@@ -226,14 +226,14 @@ export function blockedApp(
   userBlocked: readonly ComputerApp[] = [],
 ): BlockReason | null {
   const id = normalizeComputerAppId(app.id)
-  if (self.pids.includes(pid) || self.ids.some((own) => normalizeComputerAppId(own) === id)) {
+  if (self.pids.includes(pid) || self.ids.some((own) => sameComputerAppId(own, app.id))) {
     return 'kettu'
   }
   const name = app.name.trim().toLowerCase()
   for (const kind of KINDS) {
     if (IDS[kind].includes(id) || NAMES[kind].includes(name)) return kind
   }
-  if (userBlocked.some((entry) => sameComputerAppId(entry.id, id))) {
+  if (userBlocked.some((entry) => sameComputerAppId(entry.id, app.id))) {
     return 'user'
   }
   return null
