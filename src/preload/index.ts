@@ -571,6 +571,7 @@ const api: KettuApi = {
     status: () => invoke('computer:status'),
     requestPermission: (kind) => invoke('computer:request-permission', kind),
     appIcon: (path) => invoke('computer:app-icon', path),
+    pickApp: () => invoke('computer:pick-app'),
   },
   fileAccess: {
     status: () => invoke('file-access:status'),

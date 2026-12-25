@@ -6,7 +6,7 @@ import { defaultAgentChoice, defaultAgentPatch } from './agent-availability'
 import { isFullAccessMode, isUnrestrictedSandboxMode, takesOptionalPermissionModes } from './agents'
 import { IN_APP_TOAST_DURATIONS } from './attention-toast'
 import { AUTOFIX_FAILURES_MAX, AUTOFIX_FAILURES_MIN } from './autofix'
-import { takesAutoCompact } from './auto-compact'
+import { takesAutoCompact, takesKettuAutoCompact } from './auto-compact'
 import {
   CLOSE_BEHAVIORS,
   chooseCloseBehavior,
@@ -2534,6 +2534,17 @@ const ENTRIES = {
     kind: 'list',
     get: (file) => file.computerUse.allowedApps.length,
   },
+  'computer-use.blocked-apps': {
+    section: 'permissions',
+    row: 'blocked-apps',
+    group: 'computer.groups.blockedApps',
+    name: 'computer.groups.blockedApps',
+    description: 'computer.blockedApps.description',
+    keywords: 'computer.blockedApps.keywords',
+    part: 'desktop',
+    kind: 'list',
+    get: (file) => file.computerUse.blockedApps.length,
+  },
 
   // ---- Project config
   'project-config.permissions': {
@@ -2771,6 +2782,16 @@ const ENTRIES = {
     kind: 'info',
     item: 'agent',
     on: (ctx, item) => ctx.agents.some((a) => a.id === item && takesAutoCompact(a.id)),
+  },
+  'agents.antigravity-auto-compact': {
+    section: 'agents',
+    row: 'auto-compact',
+    name: 'agents.autoCompact.name',
+    description: 'agents.autoCompact.description.kettuIdle',
+    part: 'host',
+    kind: 'info',
+    item: 'agent',
+    on: (ctx, item) => ctx.agents.some((a) => a.id === item && takesKettuAutoCompact(a.id)),
   },
   'agents.prompt-cache': {
     section: 'agents',

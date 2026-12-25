@@ -256,7 +256,11 @@ import {
   workflowPermissionOfGrantLevel,
 } from '@shared/bot-grants'
 import type { PermissionScope, RoutineHold } from '@shared/routines'
-import { DEFAULT_SETTINGS, piPermissionModesEnabled } from '@shared/settings'
+import {
+  antigravityAutoCompactThreshold,
+  DEFAULT_SETTINGS,
+  piPermissionModesEnabled,
+} from '@shared/settings'
 import {
   MEMORY_PROPOSALS_WAITING,
   type MemoryDecision,
@@ -25531,8 +25535,9 @@ export class SessionManager {
     }
     this.update(live, changes)
     if (harnessOf(live.record.agentId) === 'antigravity' && live.proactiveCompact === null) {
-      observeAgyAutoCompactUsage(live.agyAutoCompact, breakdown)
-      if (live.agyAutoCompact.eligibleTurn !== null) {
+      const thresholdPercent = this.agyAutoCompactThreshold()
+      observeAgyAutoCompactUsage(live.agyAutoCompact, breakdown, thresholdPercent)
+      if (thresholdPercent !== null && live.agyAutoCompact.eligibleTurn !== null) {
         this.maybeStartProactiveAgyAutoCompact(live)
       }
     }
@@ -31637,15 +31642,24 @@ export class SessionManager {
     return this.agentSupportsCompact(live)
   }
 
+  /** Configured Kettu idle `/compact` threshold (%) for Antigravity, or null when turned off. */
+  private agyAutoCompactThreshold(): number | null {
+    return antigravityAutoCompactThreshold(this.deps.settings())
+  }
+
   /** Triggers an idle-boundary proactive `/compact` for Antigravity if all gates and guards pass. */
   private maybeStartProactiveAgyAutoCompact(live: Live): boolean {
     if (harnessOf(live.record.agentId) !== 'antigravity') return false
+    const thresholdPercent = this.agyAutoCompactThreshold()
+    if (thresholdPercent === null) return false
     if (!this.canStartIdleCompact(live)) return false
     const usage = effectiveAgyContextUsage(
       live.thread.session.usage,
       live.thread.session.context?.breakdown,
     )
-    if (!shouldTriggerAgyAutoCompact(live.agyAutoCompact, usage) || !usage) return false
+    if (!shouldTriggerAgyAutoCompact(live.agyAutoCompact, usage, { thresholdPercent }) || !usage) {
+      return false
+    }
     const state = live.agyAutoCompact
     const turnCount = state.cleanTurnCount
     state.eligibleTurn = null
@@ -34412,11 +34426,12 @@ export class SessionManager {
     this.followAgentTurn(live)
     let startedProactiveCompact = false
     if (harnessOf(live.record.agentId) === 'antigravity') {
+      const thresholdPercent = this.agyAutoCompactThreshold()
       const observedUsage = effectiveAgyContextUsage(
         effectiveUsage,
         live.thread.session.context?.breakdown,
       )
-      observeAgyAutoCompactUsage(live.agyAutoCompact, observedUsage)
+      observeAgyAutoCompactUsage(live.agyAutoCompact, observedUsage, thresholdPercent)
       const isCleanNonCompactTurn =
         !autoCompact && stopReason === 'end_turn' && !isCompactCommand(turn.content)
       if (isCleanNonCompactTurn) {
@@ -34430,7 +34445,8 @@ export class SessionManager {
         if (
           (autoCompact || (stopReason === 'end_turn' && isCompactCommand(turn.content))) &&
           observedUsage &&
-          (autoCompactFailed || isAgyContextAboveAutoCompactThreshold(observedUsage))
+          (autoCompactFailed ||
+            isAgyContextAboveAutoCompactThreshold(observedUsage, thresholdPercent))
         ) {
           live.agyAutoCompact.lastAttempt = {
             turnCount: live.agyAutoCompact.cleanTurnCount,

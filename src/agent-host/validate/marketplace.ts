@@ -359,7 +359,14 @@ function slotSubject(value: unknown, platform: Platform): PluginSlotSubject {
       if (typeof text !== 'string' || text.length > PLUGIN_SLOT_LIMITS.text) {
         throw invalidParams(`text must be text of at most ${PLUGIN_SLOT_LIMITS.text} characters`)
       }
-      return { kind: 'draft', text, ...(o.cut === true ? { cut: true } : {}) }
+      const projectPath =
+        o.projectPath === undefined ? undefined : absolutePath(o, 'projectPath', platform)
+      return {
+        kind: 'draft',
+        text,
+        ...(o.cut === true ? { cut: true } : {}),
+        ...(projectPath === undefined ? {} : { projectPath }),
+      }
     }
     case 'artifact':
     case 'session':

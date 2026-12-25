@@ -886,6 +886,7 @@ describe('createValidators', () => {
     for (const subject of [
       { kind: 'draft', text: '' },
       { kind: 'draft', text: 'a', cut: true },
+      { kind: 'draft', text: 'a', projectPath: '/home/me/notes' },
       { kind: 'session', id: 's1' },
       { kind: 'project', path: '/home/me/notes' },
       { kind: 'item' },
@@ -896,6 +897,7 @@ describe('createValidators', () => {
       expect(run({ ...subject, junk: 1 })).toEqual(subject)
     }
     rejects(() => run({ kind: 'draft', text: 'x'.repeat(150_001) }))
+    rejects(() => run({ kind: 'draft', text: 'a', projectPath: 'notes' }))
     rejects(() => run({ kind: 'draft' }))
     rejects(() => run({ kind: 'session' }))
     rejects(() => run({ kind: 'project', path: 'notes' }))

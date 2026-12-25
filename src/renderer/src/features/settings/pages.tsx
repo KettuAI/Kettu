@@ -6,6 +6,7 @@ import {
   Globe02Icon,
   HardDriveIcon,
   LayoutLeftIcon,
+  Shield01Icon,
   SquareLock02Icon,
   WorkflowSquare03Icon,
 } from '@hugeicons/core-free-icons'
@@ -549,6 +550,18 @@ export function useSettingsSections(client: ClientParts): SectionDef[][] {
       rows: allowedAppsRows,
     }
 
+    const blockedAppsRows = computerUse.rows.filter((row) => row.group?.id === 'blocked-apps')
+    const blockedAppsCount = blockedAppsRows.filter((row) =>
+      row.id.startsWith('blocked-app-'),
+    ).length
+    const blockedAppsPage: SectionDef = {
+      id: 'blocked-apps' as SectionDef['id'],
+      title: t('computer.groups.blockedApps'),
+      description: t('computer.blockedApps.pageDescription'),
+      icon: Shield01Icon,
+      rows: blockedAppsRows,
+    }
+
     const browserAllowedSiteRows = browser.rows.filter(
       (row) => row.id === 'allowed-sites' || row.id.startsWith('site-'),
     )
@@ -643,11 +656,50 @@ export function useSettingsSections(client: ClientParts): SectionDef[][] {
       ),
     })
 
-    const computerUseMainRows = computerUse.rows.filter(
+    const computerUseBaseRows = computerUse.rows.filter(
       (row) =>
         row.group?.id !== 'allowed-apps' &&
+        row.group?.id !== 'blocked-apps' &&
         !(systemPermissions && (row.id === 'accessibility' || row.id === 'screen-recording')),
     )
+    const computerUseGroup = computerUseBaseRows.find(
+      (row) => row.group?.id === 'computer-use',
+    )?.group
+    const blockedAppsNavRow: RowDef[] =
+      blockedAppsRows.length > 0 && computerUseGroup
+        ? [
+            {
+              id: 'blocked-apps',
+              setting: 'computer-use.blocked-apps',
+              group: computerUseGroup,
+              layout: 'custom',
+              item: {
+                name: blockedAppsPage.title,
+                description: blockedAppsPage.description,
+              },
+              open: () => openSettingsItem('permissions', blockedAppsPage.id),
+              render: () => (
+                <ItemRow
+                  item="blocked-apps"
+                  label={blockedAppsPage.title}
+                  tile={<Icon icon={blockedAppsPage.icon} size={18} />}
+                  name={blockedAppsPage.title}
+                  right={
+                    <span className="k-always-allow-count k-num">
+                      {blockedAppsCount > 0 ? blockedAppsCount : t('permissions.alwaysAllow.none')}
+                    </span>
+                  }
+                  onOpen={() => openSettingsItem('permissions', blockedAppsPage.id)}
+                >
+                  {blockedAppsPage.description && (
+                    <ItemLine wrap>{blockedAppsPage.description}</ItemLine>
+                  )}
+                </ItemRow>
+              ),
+            },
+          ]
+        : []
+    const computerUseMainRows = [...computerUseBaseRows, ...blockedAppsNavRow]
 
     const permissionsPage = joined(
       {
@@ -715,6 +767,7 @@ export function useSettingsSections(client: ClientParts): SectionDef[][] {
         ...here(pageRows('permissions', allowedSitesPage)),
         ...here(pageRows('permissions', allowedDevicesPage)),
         ...pageRows('permissions', allowedAppsPage),
+        ...pageRows('permissions', blockedAppsPage),
         ...pageRows('permissions', artifactConsentsPage),
         ...pageRows('permissions', projectConfigPage),
       ],
@@ -723,6 +776,7 @@ export function useSettingsSections(client: ClientParts): SectionDef[][] {
         allowedSitesPage,
         allowedDevicesPage,
         allowedAppsPage,
+        blockedAppsPage,
         artifactConsentsPage,
         projectConfigPage,
       ],

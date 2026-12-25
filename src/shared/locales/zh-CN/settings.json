@@ -1384,7 +1384,8 @@
       "permissions": "这台电脑",
       "permissions_web": "{{host}}",
       "permissionsRemote": "主机",
-      "allowedApps": "始终允许"
+      "allowedApps": "始终允许",
+      "blockedApps": "禁止操作的应用"
     },
     "state": {
       "on": "已开启",
@@ -1548,6 +1549,25 @@
       "description": "你在会话卡片上选了“始终允许”的应用会显示在这里。",
       "keywords": "始终允许 应用 computer use",
       "remove": "移除"
+    },
+    "blockedApps": {
+      "none": "还没有禁止操作的应用",
+      "description": "智能体永远不能读取或操作的桌面应用。",
+      "pageDescription": "智能体永远不能读取或操作的桌面应用。在内置名单之后、始终允许名单之前生效。",
+      "emptyHint": "选择应用或输入应用标识，阻止智能体读取或操作它。",
+      "keywords": "禁止 禁用 黑名单 应用 computer use blocked deny",
+      "choose": "选择应用…",
+      "add": "添加",
+      "idLabel": "应用标识",
+      "nameLabel": "显示名称",
+      "idPlaceholderMac": "Bundle ID（如 com.example.bank）",
+      "idPlaceholderWin": "可执行文件名（如 bank.exe）",
+      "idPlaceholderLinux": "可执行文件名（如 bank）",
+      "namePlaceholder": "显示名称（可选）",
+      "alreadyBlocked": "该应用已在禁止操作的应用名单中。",
+      "builtinNote": "内置禁止名单（密码管理器、终端、系统设置、浏览器和 Kettu 自己）始终生效且无法移除。将应用加入此处会同时从“始终允许”中移除，并立即停止正在操作它的动作。",
+      "older": "更新 {{host}} 上的 Kettu 后，才能管理禁止操作的应用。",
+      "olderGeneric": "更新这台主机上的 Kettu 后，才能管理禁止操作的应用。"
     }
   },
   "advanced": {
@@ -1917,8 +1937,10 @@
         "window": "{{harness}} 按多大的上下文（token）工作，快到时压缩对话。Auto 由 {{harness}} 自己决定。项目自己的设置在该项目里优先，改动从下一个会话起生效。",
         "trigger": "对话累积到多少 token 时，{{harness}} 开始压缩它。Auto 由 {{harness}} 自己决定。项目自己的设置在该项目里优先，改动从下一个会话起生效。",
         "percent": "上下文窗口用到多少时，{{harness}} 开始压缩对话。Auto 由 {{harness}} 自己决定。项目自己的设置在该项目里优先，改动从下一个会话起生效。",
-        "reserve": "{{harness}} 在上下文窗口里留出多少 token 不用，剩下的不够时就压缩对话。Auto 由 {{harness}} 自己决定。项目自己的设置在该项目里优先，改动从下一个会话起生效。"
+        "reserve": "{{harness}} 在上下文窗口里留出多少 token 不用，剩下的不够时就压缩对话。Auto 由 {{harness}} 自己决定。项目自己的设置在该项目里优先，改动从下一个会话起生效。",
+        "kettuIdle": "会话空闲时，上下文窗口用到多少由 Kettu 主动发送 /compact（默认 85%）；选关闭则不再自动触发。这是由 Kettu 发起的压缩，与 agy 自己的压缩无关。"
       },
+      "off": "关闭",
       "perModel": "可以给所有模型设一个，也可以给某个模型另设。",
       "range": "范围是 {{min}} 到 {{max}}",
       "use": "使用 {{value}}",
