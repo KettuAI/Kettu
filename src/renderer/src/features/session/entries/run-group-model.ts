@@ -7,11 +7,12 @@ import {
 } from '@shared/thread'
 import { onMediaCacheInvalidate } from '../media/grants'
 import { thoughtTitle, toolStep, type RunStep } from './helpers'
-import { splitStepPictures, type RowPicture } from './row-pictures'
+import { drawnTiles, trailingPictures, type DrawnTile, type RowPicture } from './row-pictures'
 import { stepFacts, type StepFacts } from './tool-call-model'
 
 const EMPTY_DIFFS: readonly AnyToolContent[] = []
 const EMPTY_PICTURES: readonly RowPicture[] = []
+const EMPTY_TILES: readonly DrawnTile[] = []
 const MAX_RUN_SNAPSHOT_CACHE = 400
 
 /** Minimal projection of one entry needed by `RunGroup`'s header and child fact props. */
@@ -31,7 +32,8 @@ export interface RunSnapshot {
   items: readonly RunItemSnapshot[]
   diffs: readonly AnyToolContent[]
   pictures: readonly RowPicture[]
-  generatedPictures: readonly RowPicture[]
+  /** The places of the pictures its tools make, below its steps. */
+  drawn: readonly DrawnTile[]
   lastThoughtTitle: string | null
 }
 
@@ -58,6 +60,28 @@ export function samePictures(a: readonly RowPicture[], b: readonly RowPicture[])
     }
   }
   return true
+}
+
+export function sameTiles(a: readonly DrawnTile[], b: readonly DrawnTile[]): boolean {
+  if (a === b) return true
+  return (
+    a.length === b.length &&
+    a.every((tile, i) => {
+      const other = b[i]!
+      return (
+        tile.key === other.key &&
+        tile.state === other.state &&
+        tile.prompt === other.prompt &&
+        tile.reason === other.reason &&
+        tile.ratio === other.ratio &&
+        tile.server === other.server &&
+        samePictures(
+          tile.picture ? [tile.picture] : EMPTY_PICTURES,
+          other.picture ? [other.picture] : EMPTY_PICTURES,
+        )
+      )
+    })
+  )
 }
 
 function sameStepFacts(a: StepFacts | null, b: StepFacts | null): boolean {
@@ -94,6 +118,7 @@ function sameRunStep(a: RunStep | null, b: RunStep | null): boolean {
       a.status === b.status &&
       a.description === b.description &&
       a.label === b.label &&
+      a.drawn === b.drawn &&
       sameStrings(a.paths, b.paths) &&
       sameDiffs(a.diffs ?? EMPTY_DIFFS, b.diffs ?? EMPTY_DIFFS)
     )
@@ -108,7 +133,7 @@ export function sameRunSnapshot(a: RunSnapshot, b: RunSnapshot): boolean {
     a.items.length !== b.items.length ||
     !sameDiffs(a.diffs, b.diffs) ||
     !samePictures(a.pictures, b.pictures) ||
-    !samePictures(a.generatedPictures, b.generatedPictures)
+    !sameTiles(a.drawn, b.drawn)
   ) {
     return false
   }
@@ -147,22 +172,23 @@ export function buildRunSnapshot(
       if (entry.streaming) running = true
     } else if (entry.kind === 'tool') {
       step = toolStep(entry)
-      if (entry.status === 'pending' || entry.status === 'in_progress') running = true
+      if (step.status === 'pending' || step.status === 'in_progress') running = true
     } else if (entry.kind === 'memory' && isMemoryStep(entry)) {
       step = { kind: 'memory' }
     }
     items.push({ id: entry.id, kind: entry.kind, facts, step })
   }
 
-  const { pictures, generated } = splitStepPictures(shown, projectPath)
-  const generatedPictures = generated.length > 0 ? generated : EMPTY_PICTURES
+  const pictures = trailingPictures(shown, projectPath)
+  const tiles = drawnTiles(shown, projectPath)
+  const drawn = tiles.length > 0 ? tiles : EMPTY_TILES
 
   if (shown.length <= 1) {
     return {
       items,
       diffs: EMPTY_DIFFS,
       pictures: pictures.length > 0 ? pictures : EMPTY_PICTURES,
-      generatedPictures,
+      drawn,
       lastThoughtTitle: null,
     }
   }
@@ -187,7 +213,7 @@ export function buildRunSnapshot(
     items,
     diffs: diffs.length > 0 ? diffs : EMPTY_DIFFS,
     pictures: pictures.length > 0 ? pictures : EMPTY_PICTURES,
-    generatedPictures,
+    drawn,
     lastThoughtTitle,
   }
 }
@@ -367,9 +393,9 @@ export function selectCachedRunSnapshot(params: {
         pictures: samePictures(prevSnapshot.pictures, candidate.pictures)
           ? prevSnapshot.pictures
           : candidate.pictures,
-        generatedPictures: samePictures(prevSnapshot.generatedPictures, candidate.generatedPictures)
-          ? prevSnapshot.generatedPictures
-          : candidate.generatedPictures,
+        drawn: sameTiles(prevSnapshot.drawn, candidate.drawn)
+          ? prevSnapshot.drawn
+          : candidate.drawn,
         lastThoughtTitle: candidate.lastThoughtTitle,
       }
     : candidate

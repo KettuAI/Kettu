@@ -307,6 +307,9 @@ function mcpContent(item: Item<'mcpToolCall'>): ToolContent[] {
         type: 'ref',
         ref: { kind: 'image', mimeType: value.mimeType, data: value.data },
       })
+    } else if (value.type === 'resource_link' && typeof value.uri === 'string') {
+      const name = typeof value.name === 'string' ? value.name : value.uri
+      content.push({ type: 'ref', ref: { kind: 'link', uri: value.uri, name } })
     }
   }
   return content

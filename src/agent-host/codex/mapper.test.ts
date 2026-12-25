@@ -529,6 +529,16 @@ describe('the plan tool', () => {
     expect(entries.map((entry) => entry.id)).toEqual(['t:b'])
   })
 
+  it('keeps the file a result links to', () => {
+    const link = { type: 'resource_link', uri: 'file:///out/fox.png', name: 'fox.png' }
+    const { entries } = run([
+      completed({ ...call('a', 'pics', 'generate_image'), result: { content: [link] } }),
+    ])
+    expect(entries[0]).toMatchObject({
+      content: [{ type: 'ref', ref: { kind: 'link', uri: link.uri, name: link.name } }],
+    })
+  })
+
   it('shows no row for a memory write, unless it failed and so wrote nothing', () => {
     const refused = { message: 'This looks like a secret' }
     const { entries } = run([
