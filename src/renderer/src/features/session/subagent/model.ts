@@ -9,8 +9,8 @@ import {
 import { useAgentProviderConfig } from '@renderer/stores/agent-providers'
 import { agentsOn, useAgentsStore } from '@renderer/stores/agents'
 import { hostOfSession, useSessionsStore } from '@renderer/stores/sessions'
-import { useThreadsStore } from '@renderer/stores/threads'
 import { useLevelName } from '../composer/level-name'
+import { useSessionMenus } from './session-menus'
 
 export { subagentRan, type SubagentRan }
 
@@ -32,9 +32,10 @@ type ModelChoice = NonNullable<ConfigOption['choices']>[number]
 export function useRanModelName(
   sessionId: string,
 ): (id: string, choice: ModelChoice | null) => NamedModel {
-  const agentId = useThreadsStore((s) => s.replicas[sessionId]?.state?.session.agentId ?? null)
-  const provider = useThreadsStore((s) => s.replicas[sessionId]?.state?.session.provider ?? null)
-  const config = useThreadsStore((s) => s.replicas[sessionId]?.state?.session.config)
+  const menus = useSessionMenus(sessionId)
+  const agentId = menus?.agentId ?? null
+  const provider = menus?.provider ?? null
+  const config = menus?.config
   const hostId = useSessionsStore((s) => {
     const summary = s.byId[sessionId]
     return summary ? hostOfSession(summary) : null
@@ -59,18 +60,26 @@ export function useRanModelName(
   )
 }
 
-/** What a sub-agent ran on, by the names its parent's menus give the model and the effort. */
+/**
+ * What a sub-agent ran on, by the names its parent's menus give the model and the effort; nothing
+ * until those are read.
+ */
 export function useSubagentNames(
   parentId: string | null | undefined,
   ran: SubagentRan | null | undefined,
 ): SubagentNames {
-  const config = useThreadsStore((s) => s.replicas[parentId ?? '']?.state?.session.config)
-  const nameModel = useRanModelName(parentId ?? '')
-  const levelName = useLevelName()
   const modelId = ran?.model ?? null
   const effortId = ran?.effort ?? null
+  // Nothing is read for one that told no model.
+  const above = (modelId && parentId) || ''
+  const menus = useSessionMenus(above)
+  const config = menus?.config
+  const waits = !!above && !menus
+  const nameModel = useRanModelName(above)
+  const levelName = useLevelName()
   return useMemo(() => {
-    const named = modelId ? nameModel(modelId, subagentModelChoice(config, modelId)) : null
+    const named =
+      modelId && !waits ? nameModel(modelId, subagentModelChoice(config, modelId)) : null
     const model = named?.name ?? null
     const levels = config?.find((option) => option.category === 'thought_level')?.choices
     const effort =
@@ -83,5 +92,5 @@ export function useSubagentNames(
       effort,
       label: named && [namedModelText(named), effort].filter(Boolean).join(' '),
     }
-  }, [config, nameModel, modelId, effortId, levelName])
+  }, [config, waits, nameModel, modelId, effortId, levelName])
 }

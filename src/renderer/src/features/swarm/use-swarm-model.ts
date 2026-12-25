@@ -2,7 +2,7 @@ import { useCallback, useMemo } from 'react'
 import { namedModelText } from '@renderer/features/agents/model-origins'
 import { useLevelName } from '@renderer/features/session/composer/level-name'
 import { useRanModelName } from '@renderer/features/session/subagent/model'
-import { useThreadsStore } from '@renderer/stores/threads'
+import { useSessionMenus } from '@renderer/features/session/subagent/session-menus'
 import { readSwarmModel } from './swarm-model'
 
 /** A Swarm worker's model as its Coordinator's menus name it. */
@@ -15,17 +15,18 @@ export interface SwarmModelLabel {
   label: string
 }
 
-/** Names Swarm workers' raw model ids as their Coordinator's menus do. */
+/** Names Swarm workers' raw model ids as their Coordinator's menus do; null until those are read. */
 export function useSwarmModelNames(
   coordinatorSessionId: string | null | undefined,
 ): (rawModelId: string | null | undefined) => SwarmModelLabel | null {
-  const config = useThreadsStore(
-    (s) => s.replicas[coordinatorSessionId ?? '']?.state?.session.config,
-  )
+  const menus = useSessionMenus(coordinatorSessionId ?? '')
+  const config = menus?.config
+  const waits = !!coordinatorSessionId && !menus
   const nameModel = useRanModelName(coordinatorSessionId ?? '')
   const levelName = useLevelName()
   return useCallback(
     (rawModelId) => {
+      if (waits) return null
       const read = readSwarmModel(config, rawModelId, (id) => nameModel(id, null).origin !== '')
       if (!read) return null
       const named = nameModel(read.id, read.choice)
@@ -36,7 +37,7 @@ export function useSwarmModelNames(
         label: [namedModelText(named), effort].filter(Boolean).join(' · '),
       }
     },
-    [config, nameModel, levelName],
+    [config, waits, nameModel, levelName],
   )
 }
 
