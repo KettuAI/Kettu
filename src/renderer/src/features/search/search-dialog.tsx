@@ -46,6 +46,7 @@ import {
 import type { IconSvgElement } from '@hugeicons/react'
 import { useTranslation } from 'react-i18next'
 import { newSession, openProjectDialog } from '@renderer/app/actions'
+import { restoreAndOpenProject } from '@renderer/features/sidebar/archive-project-actions'
 import { starFromPalette } from '@renderer/features/github-star/palette'
 import { Icon } from '@renderer/components/affect/app-shell'
 import {
@@ -127,6 +128,7 @@ import {
 import { useConversationHits } from './use-conversation-hits'
 import { usePluginResults } from './use-plugin-results'
 import {
+  useArchivedProjectMatchCount,
   useArchivedSessionMatchCount,
   useConversationEntries,
   useLazyArchivedSessions,
@@ -282,7 +284,8 @@ function openEntry(entry: SearchEntry): void {
       openRoutine(entry.routineId)
       break
     case 'project':
-      newSession(entry.path)
+      if (entry.archived) void restoreAndOpenProject(entry.path, entry.title)
+      else newSession(entry.path)
       break
     case 'section':
       if ('pluginSetting' in entry) {
@@ -441,7 +444,18 @@ function SearchPalette() {
 
   const archivedSessionMatches = useArchivedSessionMatchCount(
     query,
-    !includeArchived && showArchivedToggle && trimmed !== '' && feedback.emptyMode === 'no-results',
+    !includeArchived &&
+      showArchivedToggle &&
+      scope !== 'projects' &&
+      trimmed !== '' &&
+      feedback.emptyMode === 'no-results',
+  )
+  const archivedProjectMatches = useArchivedProjectMatchCount(
+    query,
+    !includeArchived &&
+      (scope === 'all' || scope === 'projects') &&
+      trimmed !== '' &&
+      feedback.emptyMode === 'no-results',
   )
 
   const stale = useMemo<SearchStaleness>(
@@ -630,12 +644,21 @@ function SearchPalette() {
           showArchivedToggle &&
           trimmed &&
           (archivedSessionMatches > 0 ||
+            archivedProjectMatches > 0 ||
             scope === 'conversations' ||
             (scope === 'all' && !conversations.short)) && (
             <div className="kettu-search-empty__archived">
-              {archivedSessionMatches > 0 && (
+              {archivedSessionMatches > 0 && archivedProjectMatches > 0 ? (
+                <span>
+                  {t('search.archivedAllMatches', {
+                    count: archivedSessionMatches + archivedProjectMatches,
+                  })}
+                </span>
+              ) : archivedProjectMatches > 0 ? (
+                <span>{t('search.archivedProjectMatches', { count: archivedProjectMatches })}</span>
+              ) : archivedSessionMatches > 0 ? (
                 <span>{t('search.archivedMatches', { count: archivedSessionMatches })}</span>
-              )}
+              ) : null}
               <Button
                 size="xs"
                 variant="outline"
@@ -643,7 +666,12 @@ function SearchPalette() {
                 onMouseDown={(e) => e.preventDefault()}
                 onClick={() => setIncludeArchived(true)}
               >
-                {t('search.tryIncludeArchived')}
+                {scope === 'projects' ||
+                (archivedProjectMatches > 0 && archivedSessionMatches === 0)
+                  ? t('search.tryIncludeArchivedProjects')
+                  : archivedSessionMatches > 0 && archivedProjectMatches > 0
+                    ? t('search.includeArchived')
+                    : t('search.tryIncludeArchived')}
               </Button>
             </div>
           )}

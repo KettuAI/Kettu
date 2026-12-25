@@ -11427,7 +11427,7 @@ export class AgentHost {
         path === null
           ? projects.pinNoProject(pinned, scope)
           : projects.pin(projects.matchPrimary(path), pinned, scope),
-      'projects.pinGroup': ({ id, pinned }) => projects.pinGroup(id, pinned),
+      'projects.pinGroup': ({ id, pinned, pinnedAt }) => projects.pinGroup(id, pinned, pinnedAt),
       'projects.move': ({ path, before, groupId }) =>
         projects.move(
           projects.matchPrimary(path),

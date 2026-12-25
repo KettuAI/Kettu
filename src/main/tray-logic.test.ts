@@ -1,11 +1,13 @@
 import { describe, expect, it } from 'vitest'
 import {
+  commitHexColorInput,
   contrastRatio,
   DEFAULT_TRAY_ICON_COLOR,
   defaultTrayIconStyle,
   evaluateTrayContrast,
   normalizeTrayIconColor,
   normalizeTrayIconStyle,
+  parseLiveHexColor,
   resolveTrayIconStyle,
 } from '@shared/tray-icon'
 import {
@@ -170,6 +172,24 @@ describe('shared tray icon defaults, normalization & WCAG contrast', () => {
     expect(normalizeTrayIconColor('#12345')).toBeNull()
     expect(normalizeTrayIconColor(null)).toBeNull()
     expect(DEFAULT_TRAY_ICON_COLOR).toBe('#FA5615')
+  })
+
+  it('previews only full 6-digit hex while typing and normalizes shorthand or missing # on commit', () => {
+    expect(parseLiveHexColor('#123')).toBeNull()
+    expect(parseLiveHexColor('123')).toBeNull()
+    expect(parseLiveHexColor('#12345')).toBeNull()
+    expect(parseLiveHexColor('#123456')).toBe('#123456')
+    expect(parseLiveHexColor('#3c85e9')).toBe('#3C85E9')
+    expect(parseLiveHexColor('00ff00')).toBe('#00FF00')
+    expect(parseLiveHexColor('zzzzzz')).toBeNull()
+
+    expect(commitHexColorInput('#f50')).toBe('#FF5500')
+    expect(commitHexColorInput('f50')).toBe('#FF5500')
+    expect(commitHexColorInput('00ff00')).toBe('#00FF00')
+    expect(commitHexColorInput(' #3c85e9 ')).toBe('#3C85E9')
+    expect(commitHexColorInput('zzzzzz')).toBeNull()
+    expect(commitHexColorInput('#12345')).toBeNull()
+    expect(commitHexColorInput('')).toBeNull()
   })
 
   it('evaluates WCAG contrast ratios accurately for low-contrast warnings', () => {

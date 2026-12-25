@@ -1,5 +1,20 @@
+import http from 'node:http'
+import type { AddressInfo } from 'node:net'
 import { describe, expect, it } from 'vitest'
-import { Cloudflare, type Fetch, workerName } from './cloudflare'
+import {
+  accountSubdomain,
+  assetHash,
+  CLOUDFLARE_API,
+  CLOUDFLARE_TIMEOUT_MS,
+  CLOUDFLARE_UPLOAD_MAX_TIMEOUT_MS,
+  CLOUDFLARE_UPLOAD_TIMEOUT_MS,
+  Cloudflare,
+  cloudflareUploadTimeoutMs,
+  findAccounts,
+  listAccounts,
+  type Fetch,
+  workerName,
+} from './cloudflare'
 import { PublishRollbackError, SharingError } from './provider'
 import { parseSharingFile } from './store'
 
@@ -275,5 +290,285 @@ describe('parseSharingFile pendingCleanups validation', () => {
       ],
     })
     expect(invalid).toBeNull()
+  })
+})
+
+async function withFakeServer(
+  handler: http.RequestListener,
+  run: (baseUrl: string) => Promise<void>,
+): Promise<void> {
+  const server = http.createServer(handler)
+  await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', () => resolve()))
+  const { port } = server.address() as AddressInfo
+  try {
+    await run(`http://127.0.0.1:${port}`)
+  } finally {
+    server.closeAllConnections()
+    await new Promise<void>((resolve) => server.close(() => resolve()))
+  }
+}
+
+function redirectFetch(baseUrl: string): Fetch {
+  return (url, init) => {
+    const rewritten = url.startsWith(CLOUDFLARE_API)
+      ? `${baseUrl}${url.slice(CLOUDFLARE_API.length)}`
+      : url
+    return globalThis.fetch(rewritten, init)
+  }
+}
+
+function withWatchdog<T>(promise: Promise<T>, ms: number): Promise<T> {
+  return Promise.race([
+    promise,
+    new Promise<never>((_, reject) =>
+      setTimeout(() => reject(new Error(`WATCHDOG_TIMEOUT after ${ms}ms`)), ms),
+    ),
+  ])
+}
+
+describe('Cloudflare request timeouts and cancellation (#11839)', () => {
+  it('scales upload timeouts with payload size and enforces sensible bounds', () => {
+    expect(CLOUDFLARE_TIMEOUT_MS).toBe(30_000)
+    expect(CLOUDFLARE_UPLOAD_TIMEOUT_MS).toBe(120_000)
+    expect(cloudflareUploadTimeoutMs(0)).toBe(CLOUDFLARE_UPLOAD_TIMEOUT_MS)
+    expect(cloudflareUploadTimeoutMs(512 * 1024)).toBe(CLOUDFLARE_UPLOAD_TIMEOUT_MS)
+    expect(cloudflareUploadTimeoutMs(5 * 1024 * 1024)).toBeGreaterThan(CLOUDFLARE_UPLOAD_TIMEOUT_MS)
+    expect(cloudflareUploadTimeoutMs(100 * 1024 * 1024)).toBe(CLOUDFLARE_UPLOAD_MAX_TIMEOUT_MS)
+  })
+
+  it('aborts hanging regular API requests against a stalled server with a network SharingError', async () => {
+    await withFakeServer(
+      () => {
+        // Accept connection and intentionally never reply.
+      },
+      async (baseUrl) => {
+        const fetch = redirectFetch(baseUrl)
+        const opts = { timeoutMs: 80 }
+
+        await expect(withWatchdog(listAccounts(fetch, 'tok', opts), 400)).rejects.toSatisfy(
+          (err: unknown) => err instanceof SharingError && err.failure === 'network',
+        )
+
+        await expect(
+          withWatchdog(accountSubdomain(fetch, 'tok', ACCOUNT_ID, opts), 400),
+        ).rejects.toSatisfy(
+          (err: unknown) => err instanceof SharingError && err.failure === 'network',
+        )
+
+        const cf = new Cloudflare({
+          accountId: ACCOUNT_ID,
+          subdomain: SUBDOMAIN,
+          token: 'tok',
+          fetch,
+          timeoutMs: 80,
+        })
+        await expect(withWatchdog(cf.existing(['ob-aaaaaaaaaaaaaaaa']), 400)).rejects.toSatisfy(
+          (err: unknown) => err instanceof SharingError && err.failure === 'network',
+        )
+        await expect(withWatchdog(cf.unpublish('ob-aaaaaaaaaaaaaaaa'), 400)).rejects.toSatisfy(
+          (err: unknown) => err instanceof SharingError && err.failure === 'network',
+        )
+      },
+    )
+  })
+
+  it('aborts responses that send 200 OK headers and then stall mid-body as network errors', async () => {
+    await withFakeServer(
+      (_req, res) => {
+        res.writeHead(200, { 'Content-Type': 'application/json' })
+        res.write('{"success":true,"result":')
+        // Never end the body.
+      },
+      async (baseUrl) => {
+        const fetch = redirectFetch(baseUrl)
+        await expect(
+          withWatchdog(listAccounts(fetch, 'tok', { timeoutMs: 80 }), 400),
+        ).rejects.toSatisfy(
+          (err: unknown) =>
+            err instanceof SharingError &&
+            err.failure === 'network' &&
+            /timed out/i.test(err.message),
+        )
+      },
+    )
+  })
+
+  it('allows slow requests that finish before the timeout to succeed', async () => {
+    await withFakeServer(
+      (req, res) => {
+        setTimeout(() => {
+          res.writeHead(200, { 'Content-Type': 'application/json' })
+          if (req.url?.startsWith('/accounts?')) {
+            res.end(
+              JSON.stringify({
+                success: true,
+                result: [{ id: ACCOUNT_ID, name: 'Demo' }],
+                result_info: { total_count: 1 },
+              }),
+            )
+            return
+          }
+          res.end(JSON.stringify({ success: true, result: { subdomain: SUBDOMAIN } }))
+        }, 50)
+      },
+      async (baseUrl) => {
+        const fetch = redirectFetch(baseUrl)
+        const accounts = await findAccounts(fetch, 'tok', { timeoutMs: 500 })
+        expect(accounts).toEqual([{ id: ACCOUNT_ID, name: 'Demo', subdomain: SUBDOMAIN }])
+      },
+    )
+  })
+
+  it('honors external AbortSignal cancellation immediately and skips fetch when already aborted', async () => {
+    await withFakeServer(
+      () => {
+        // Stall indefinitely.
+      },
+      async (baseUrl) => {
+        const fetch = redirectFetch(baseUrl)
+        const controller = new AbortController()
+        setTimeout(() => controller.abort(new Error('user cancelled')), 40)
+
+        await expect(
+          withWatchdog(
+            accountSubdomain(fetch, 'tok', ACCOUNT_ID, {
+              timeoutMs: 10_000,
+              signal: controller.signal,
+            }),
+            400,
+          ),
+        ).rejects.toSatisfy(
+          (err: unknown) => err instanceof SharingError && err.failure === 'network',
+        )
+      },
+    )
+
+    let fetchCalled = false
+    const controller = new AbortController()
+    controller.abort(new Error('already cancelled'))
+    await expect(
+      listAccounts(
+        async () => {
+          fetchCalled = true
+          return new Response('{}')
+        },
+        'tok',
+        { timeoutMs: 10_000, signal: controller.signal },
+      ),
+    ).rejects.toSatisfy((err: unknown) => err instanceof SharingError && err.failure === 'network')
+    expect(fetchCalled).toBe(false)
+  })
+
+  it('uses the upload timeout for asset bucket uploads and confirms absent when pre-PUT upload times out', async () => {
+    const hash = assetHash(Buffer.from('<h1>Hi</h1>', 'utf8').toString('base64'), 'html')
+    const methods: string[] = []
+    await withFakeServer(
+      (req, res) => {
+        methods.push(req.method ?? 'GET')
+        if (req.url?.endsWith('/assets-upload-session')) {
+          res.writeHead(200, { 'Content-Type': 'application/json' })
+          res.end(
+            JSON.stringify({
+              success: true,
+              result: { jwt: 'upload-jwt', buckets: [[hash]] },
+            }),
+          )
+          return
+        }
+        // Bucket upload stalls longer than regular timeoutMs (60ms) and uploadTimeoutMs (140ms).
+      },
+      async (baseUrl) => {
+        const worker = workerName(fixedRandom(4))
+        const beforeWrite: string[] = []
+        const confirmedAbsent: string[] = []
+        const cf = new Cloudflare({
+          accountId: ACCOUNT_ID,
+          subdomain: SUBDOMAIN,
+          token: 'tok',
+          fetch: redirectFetch(baseUrl),
+          random: fixedRandom(4),
+          timeoutMs: 60,
+          uploadTimeoutMs: 140,
+        })
+
+        const started = Date.now()
+        await expect(
+          withWatchdog(
+            cf.publishWorker(FILES, HEADERS, {
+              onBeforeScriptWrite: (ref) => {
+                beforeWrite.push(ref)
+              },
+              onConfirmedAbsent: (ref) => {
+                confirmedAbsent.push(ref)
+              },
+            }),
+            600,
+          ),
+        ).rejects.toSatisfy(
+          (err: unknown) =>
+            err instanceof SharingError &&
+            !(err instanceof PublishRollbackError) &&
+            err.failure === 'network',
+        )
+        // Must have waited for uploadTimeoutMs (~140ms), not the shorter regular timeoutMs (60ms).
+        expect(Date.now() - started).toBeGreaterThanOrEqual(110)
+        expect(beforeWrite).toEqual([])
+        expect(confirmedAbsent).toEqual([worker])
+        expect(methods).toEqual(['POST', 'POST'])
+      },
+    )
+  })
+
+  it('times out stalled script PUT during publish and triggers bounded rollback leaving PublishRollbackError', async () => {
+    const methods: string[] = []
+    await withFakeServer(
+      (req, res) => {
+        methods.push(req.method ?? 'GET')
+        if (req.url?.endsWith('/assets-upload-session')) {
+          res.writeHead(200, { 'Content-Type': 'application/json' })
+          res.end(JSON.stringify({ success: true, result: { jwt: 'completion-jwt', buckets: [] } }))
+          return
+        }
+        // Both script PUT and rollback DELETE stall.
+      },
+      async (baseUrl) => {
+        const worker = workerName(fixedRandom(3))
+        const beforeWrite: string[] = []
+        const confirmedAbsent: string[] = []
+        const cf = new Cloudflare({
+          accountId: ACCOUNT_ID,
+          subdomain: SUBDOMAIN,
+          token: 'tok',
+          fetch: redirectFetch(baseUrl),
+          random: fixedRandom(3),
+          timeoutMs: 80,
+          uploadTimeoutMs: 80,
+        })
+
+        let caught: unknown = null
+        try {
+          await withWatchdog(
+            cf.publishWorker(FILES, HEADERS, {
+              onBeforeScriptWrite: (ref) => {
+                beforeWrite.push(ref)
+              },
+              onConfirmedAbsent: (ref) => {
+                confirmedAbsent.push(ref)
+              },
+            }),
+            500,
+          )
+        } catch (error) {
+          caught = error
+        }
+
+        expect(caught).toBeInstanceOf(PublishRollbackError)
+        expect((caught as PublishRollbackError).ref).toBe(worker)
+        expect((caught as PublishRollbackError).failure).toBe('network')
+        expect(beforeWrite).toEqual([worker])
+        expect(confirmedAbsent).toEqual([])
+        expect(methods).toEqual(['POST', 'PUT', 'DELETE'])
+      },
+    )
   })
 })

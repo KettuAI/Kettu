@@ -1,6 +1,6 @@
 import { Archive03Icon } from '@hugeicons/core-free-icons'
 import type { Project } from '@shared/agent-host'
-import { archiveProject, unarchiveProject } from '@renderer/app/actions'
+import { archiveProject, newSession, unarchiveProject } from '@renderer/app/actions'
 import { toast } from '@renderer/components/ui/toast'
 import { errorMessage } from '@renderer/lib/host'
 import { hostOfPath } from '@renderer/lib/host-paths'
@@ -30,6 +30,28 @@ export async function archiveProjectNow(project: Project): Promise<void> {
     )
   } catch (error) {
     toast(errorMessage(error))
+  }
+}
+
+/** Restores an archived project via the sidebar path, opens it, and offers an undo toast. */
+export async function restoreAndOpenProject(path: string, fallbackName?: string): Promise<void> {
+  const existing = useProjectsStore.getState().projects.find((project) => project.path === path)
+  const label = existing?.name ?? fallbackName ?? path
+  try {
+    await unarchiveProject(path)
+    newSession(path)
+    toast(
+      i18n.t('sidebar:project.archive.restored', { name: label }),
+      {
+        label: i18n.t('sidebar:row.undo'),
+        onClick: () => {
+          void archiveProject(path).catch((error: unknown) => toast(errorMessage(error)))
+        },
+      },
+      { icon: Archive03Icon },
+    )
+  } catch (error) {
+    toast(errorMessage(error), undefined, { tone: 'warning' })
   }
 }
 

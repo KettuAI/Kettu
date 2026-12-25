@@ -2,7 +2,14 @@ import type { ChildProcess } from 'node:child_process'
 import { EventEmitter } from 'node:events'
 import { describe, expect, it, vi } from 'vitest'
 import { DriverError, type DriverEvents } from './driver'
-import { encodeJsonFrame, FRAME_TAG, FrameReader, frameJson } from './framing'
+import {
+  encodeFrame,
+  encodeJsonFrame,
+  FRAME_TAG,
+  FrameReader,
+  frameJson,
+  MAX_FRAME_BYTES,
+} from './framing'
 import { IosDeviceDriver, type IosDeviceDriverDeps } from './ios-device'
 
 type FakeProcess = ChildProcess & {
@@ -730,5 +737,107 @@ describe('IosDeviceDriver text input (#11200)', () => {
     ])
 
     await driver.stop()
+  })
+})
+
+function oversizedFrameHeader(size = MAX_FRAME_BYTES + 1): Buffer {
+  const buf = Buffer.alloc(4)
+  buf.writeUInt32BE(size, 0)
+  return buf
+}
+
+describe('IosDeviceDriver framing error isolation (#11847)', () => {
+  it('catches oversized frame during startup, stops helper, and rejects start() with protocol error', async () => {
+    const child = createFakeProcess()
+    const logs: string[] = []
+    const driver = new IosDeviceDriver(
+      '00008130-CORRUPT-START',
+      '27.0',
+      null,
+      {},
+      (msg) => logs.push(msg),
+      {
+        mountDdi: vi.fn(async () => undefined),
+        helperPath: vi.fn(async () => '/helpers/kettu-ios-device'),
+        spawn: vi.fn(() => {
+          queueMicrotask(() => {
+            expect(() => child.stdout.emit('data', oversizedFrameHeader())).not.toThrow()
+          })
+          return child
+        }),
+        stopGraceMs: 15,
+      },
+    )
+    const events = createDriverEvents()
+
+    await expect(driver.start(events)).rejects.toSatisfy(
+      (error: unknown) =>
+        error instanceof DriverError &&
+        error.code === 'protocol' &&
+        error.message.includes(String(MAX_FRAME_BYTES + 1)),
+    )
+    expect(child.stdin.end).toHaveBeenCalledTimes(1)
+    expect(child.kill).toHaveBeenCalledWith('SIGKILL')
+    expect(events.ended).not.toHaveBeenCalled()
+    expect(logs.some((msg) => msg.includes(String(MAX_FRAME_BYTES + 1)))).toBe(true)
+  })
+
+  it('catches runtime oversized frame without crashing, terminates helper, and keeps sibling device alive', async () => {
+    const child1 = createFakeProcess()
+    const child2 = createFakeProcess({ exitOnStdinEnd: true })
+    const logs1: string[] = []
+    const driver1 = new IosDeviceDriver(
+      '00008130-DEV1',
+      '27.0',
+      null,
+      {},
+      (msg) => logs1.push(msg),
+      {
+        mountDdi: vi.fn(async () => undefined),
+        helperPath: vi.fn(async () => '/helpers/kettu-ios-device'),
+        spawn: vi.fn(() => {
+          queueMicrotask(() => child1.stdout.emit('data', statusFrame({ type: 'ready' })))
+          return child1
+        }),
+        stopGraceMs: 15,
+      },
+    )
+    const driver2 = new IosDeviceDriver('00008130-DEV2', '27.0', null, {}, () => undefined, {
+      mountDdi: vi.fn(async () => undefined),
+      helperPath: vi.fn(async () => '/helpers/kettu-ios-device'),
+      spawn: vi.fn(() => {
+        queueMicrotask(() => child2.stdout.emit('data', statusFrame({ type: 'ready' })))
+        return child2
+      }),
+      stopGraceMs: 15,
+    })
+    const events1 = createDriverEvents()
+    const events2 = createDriverEvents()
+
+    await driver1.start(events1)
+    await driver2.start(events2)
+
+    expect(() => child1.stdout.emit('data', oversizedFrameHeader())).not.toThrow()
+    expect(events1.ended).toHaveBeenCalledTimes(1)
+    expect(events1.ended.mock.calls[0]?.[0]).toContain(String(MAX_FRAME_BYTES + 1))
+    expect(child1.stdin.end).toHaveBeenCalledTimes(1)
+    expect(logs1.some((msg) => msg.includes(String(MAX_FRAME_BYTES + 1)))).toBe(true)
+
+    // Subsequent corrupt data and exit must not throw or emit ended again.
+    expect(() => child1.stdout.emit('data', oversizedFrameHeader())).not.toThrow()
+    expect(events1.ended).toHaveBeenCalledTimes(1)
+
+    // A helper that ignores stdin EOF is forcibly killed after stopGraceMs.
+    await vi.waitFor(() => expect(child1.kill).toHaveBeenCalledWith('SIGKILL'))
+    child1.emit('exit', null, 'SIGKILL')
+    expect(events1.ended).toHaveBeenCalledTimes(1)
+
+    // Sibling iOS device keeps receiving video frames uninterrupted.
+    const payload = new Uint8Array([1, 2, 3, 4])
+    child2.stdout.emit('data', Buffer.from(encodeFrame(FRAME_TAG.keyframe, payload)))
+    expect(events2.ended).not.toHaveBeenCalled()
+    expect(events2.frame).toHaveBeenCalledWith('key', payload)
+
+    await driver2.stop()
   })
 })

@@ -18,6 +18,7 @@ import {
   reorderProjectGroupIds,
   resolveProjectDropPlan,
   resolveProjectGroupEmptyState,
+  restoreOrderByNeighbors,
   sanitizeProjectGroupId,
   validateProjectGroupName,
   type ProjectGroup,
@@ -184,6 +185,54 @@ describe('project-groups reordering & drag/drop planning', () => {
     expect(reorderProjectGroupIds(['g1', 'g2', 'g3'], 'g2', 'g1', 'after')).toBeNull()
     expect(reorderProjectGroupIds(['g1', 'g2', 'g3'], 'g1', 'g1', 'before')).toBeNull()
     expect(reorderProjectGroupIds(['g1', 'g2', 'g3'], 'missing', 'g1', 'before')).toBeNull()
+  })
+
+  it('restores a dissolved group near its previous neighbors without disturbing other edits', () => {
+    // Unchanged list: restores exact slot for first, middle, and last group.
+    expect(
+      restoreOrderByNeighbors(['g2', 'g3', 'g1-new'], 'g1-new', ['g1', 'g2', 'g3'], 'g1'),
+    ).toEqual(['g1-new', 'g2', 'g3'])
+    expect(
+      restoreOrderByNeighbors(['g1', 'g3', 'g2-new'], 'g2-new', ['g1', 'g2', 'g3'], 'g2'),
+    ).toEqual(['g1', 'g2-new', 'g3'])
+    expect(
+      restoreOrderByNeighbors(['g1', 'g2', 'g3-new'], 'g3-new', ['g1', 'g2', 'g3'], 'g3'),
+    ).toEqual(['g1', 'g2', 'g3-new'])
+
+    // Other groups reordered before undo: places next to surviving preceding neighbor, preserving user order.
+    expect(
+      restoreOrderByNeighbors(
+        ['g1', 'g4', 'g3', 'g2-new'],
+        'g2-new',
+        ['g1', 'g2', 'g3', 'g4'],
+        'g2',
+      ),
+    ).toEqual(['g1', 'g2-new', 'g4', 'g3'])
+
+    // Preceding neighbor deleted before undo: falls back to closest surviving following neighbor.
+    expect(
+      restoreOrderByNeighbors(['g3', 'g4', 'g2-new'], 'g2-new', ['g1', 'g2', 'g3', 'g4'], 'g2'),
+    ).toEqual(['g2-new', 'g3', 'g4'])
+
+    // New group added before undo: restores next to neighbor without disturbing the new group.
+    expect(
+      restoreOrderByNeighbors(['g1', 'g3', 'g5', 'g2-new'], 'g2-new', ['g1', 'g2', 'g3'], 'g2'),
+    ).toEqual(['g1', 'g2-new', 'g3', 'g5'])
+
+    // Works when restoredId is not yet in currentIds (e.g. restoring into pinnedProjectOrder).
+    expect(
+      restoreOrderByNeighbors(['p-a', 'p-b'], 'pg-new', ['p-a', 'pg-old', 'p-b'], 'pg-old'),
+    ).toEqual(['p-a', 'pg-new', 'p-b'])
+
+    // All prior neighbors removed: first item returns to start; last item stays at end.
+    expect(restoreOrderByNeighbors(['g5', 'g1-new'], 'g1-new', ['g1', 'g2'], 'g1')).toEqual([
+      'g1-new',
+      'g5',
+    ])
+    expect(restoreOrderByNeighbors(['g5', 'g2-new'], 'g2-new', ['g1', 'g2'], 'g2')).toEqual([
+      'g5',
+      'g2-new',
+    ])
   })
 
   it('resolves project drag/drop plans into groups, across groups, out to ungrouped, and within sections', () => {

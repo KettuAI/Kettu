@@ -300,6 +300,40 @@ export function reorderProjectGroupIds(
   return without
 }
 
+/**
+ * Places `restoredId` back near its former neighbors from `previousOrder` (where it appeared as
+ * `oldId`) without disturbing the current relative order of any other item in `currentIds`.
+ */
+export function restoreOrderByNeighbors(
+  currentIds: readonly string[],
+  restoredId: string,
+  previousOrder: readonly string[],
+  oldId: string,
+): string[] {
+  const others = currentIds.filter((id) => id !== restoredId)
+  const oldIndex = previousOrder.indexOf(oldId)
+  if (oldIndex < 0) return [...others, restoredId]
+
+  for (let i = oldIndex - 1; i >= 0; i--) {
+    const at = others.indexOf(previousOrder[i]!)
+    if (at >= 0) {
+      const next = [...others]
+      next.splice(at + 1, 0, restoredId)
+      return next
+    }
+  }
+  for (let i = oldIndex + 1; i < previousOrder.length; i++) {
+    const at = others.indexOf(previousOrder[i]!)
+    if (at >= 0) {
+      const next = [...others]
+      next.splice(at, 0, restoredId)
+      return next
+    }
+  }
+  if (oldIndex === 0) return [restoredId, ...others]
+  return [...others, restoredId]
+}
+
 export type ProjectDropTarget =
   | { kind: 'into-group'; groupId: string }
   | { kind: 'to-ungrouped' }
