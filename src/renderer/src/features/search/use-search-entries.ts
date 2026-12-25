@@ -157,7 +157,7 @@ function useSessionRule(): (
   const shows = useShowsHost()
   return useCallback(
     (summary, includeArchived, knownArchived = false) => {
-      if (!shows(hostOfSession(summary))) return null
+      if (summary.side || !shows(hostOfSession(summary))) return null
       const archived =
         knownArchived ||
         sessionArchived(byId, summary.id) ||

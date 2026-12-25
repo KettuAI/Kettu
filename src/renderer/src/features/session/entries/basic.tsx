@@ -45,6 +45,7 @@ import { press } from '@renderer/features/theme-components/press'
 import { Themed } from '@renderer/features/theme-components/themed'
 import { PANEL } from './helpers'
 import { cn } from '@renderer/lib/utils'
+import { SideRead } from '@renderer/features/side-window/side-thread'
 import { useBotWorkReadOnly } from '@renderer/stores/bots'
 import { useFindRevealNonce } from '@renderer/stores/find'
 import { useRoutinesStore } from '@renderer/stores/routines'
@@ -250,6 +251,7 @@ export const UserEntry = memo(function UserEntry({
   )
   const own = (
     <div data-kettu-slot="message-user" className={cn('ks-user', animation)}>
+      {entry.read && <SideRead read={entry.read} />}
       {channel}
       {sent && <div className="flex w-full justify-end pb-1">{sent}</div>}
       {/* A message of attachments alone has no bubble. */}

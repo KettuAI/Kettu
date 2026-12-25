@@ -60,6 +60,8 @@ import { resetTurnStepsExpanded } from './entries/turn-steps-model'
 import { FindInSession } from './find/find-in-session'
 import { JumpToLatest } from './jump-to-latest'
 import { LimitReachedNotice } from './limit-reached-part'
+import { useSideChat } from '@renderer/features/side-window/side-context'
+import { SideMarks } from '@renderer/features/side-window/side-marks'
 import { MessageOutline } from './outline/message-outline'
 import { RevealTarget } from './outline/reveal-target'
 import { hoverReply } from './reply-hover'
@@ -841,6 +843,7 @@ export const Thread = memo(function Thread({
   locked?: boolean
 }) {
   const { t } = useTranslation(['session', 'common'])
+  const inSide = useSideChat() !== null
   const autoCollapseAfterTurn = useSettingsStore(
     (s) => s.settings.thread.autoCollapseAfterTurn ?? DEFAULT_SETTINGS.thread.autoCollapseAfterTurn,
   )
@@ -2340,6 +2343,7 @@ export const Thread = memo(function Thread({
                 content={content}
                 jumps={jumps}
               />
+              {!inSide && <SideMarks sessionId={sessionId} />}
             </MessageScrollerContent>
           </div>
         </MessageScrollerViewport>
@@ -2353,13 +2357,15 @@ export const Thread = memo(function Thread({
         />
         <JumpToLatest sessionId={sessionId} working={working} onJump={jumpToEnd} />
         <OlderLoading sessionId={sessionId} />
-        <MessageOutline
-          sessionId={sessionId}
-          working={working}
-          viewport={viewport}
-          content={content}
-          jumps={jumps}
-        />
+        {!inSide && (
+          <MessageOutline
+            sessionId={sessionId}
+            working={working}
+            viewport={viewport}
+            content={content}
+            jumps={jumps}
+          />
+        )}
         <RevealTarget sessionId={sessionId} viewport={viewport} content={content} jumps={jumps} />
         <FindInSession
           key={`find-${sessionId}`}

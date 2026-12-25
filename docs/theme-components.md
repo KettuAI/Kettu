@@ -1528,7 +1528,7 @@ One row of the side panel's list of what it can show: the kinds of tab, the sess
 
 | Layout | Values |
 | --- | --- |
-| `order`, `hide`, `hover` | `terminal`, `browser`, `devices`, `files`, `git`, `board`, `swarm`, `artifacts`, `sideChat`, `requests`, `computer`, and what plugins and the user add |
+| `order`, `hide`, `hover` | `terminal`, `browser`, `devices`, `files`, `git`, `board`, `swarm`, `artifacts`, `requests`, `computer`, and what plugins and the user add |
 
 To start from:
 

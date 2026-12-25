@@ -114,7 +114,6 @@ const ComputerPane = lazyPart(() => import('@renderer/features/computer/computer
 const RequestsPane = lazyPart(() => import('@renderer/features/requests/requests-pane'))
 const BoardPane = lazyPart(() => import('@renderer/features/board/board-pane'))
 const SwarmPane = lazyPart(() => import('@renderer/features/swarm/swarm-pane'))
-const SideChatPane = lazyPart(() => import('@renderer/features/side-chat/side-chat-rail'))
 const GitPane = lazyPart(() => import('@renderer/features/git/pane/git-pane'))
 const ArtifactsListPane = lazyPart(() => import('@renderer/features/artifacts/side-list'))
 const PluginPane = lazyPart(() => import('@renderer/features/plugin-views/plugin-pane'))
@@ -140,7 +139,6 @@ const SIDE_PANE_ATTR: Record<SidePane, string> = {
   artifact: 'artifact',
   plugin: 'plugin',
   board: 'board',
-  sideChat: 'side-chat',
   swarm: 'swarm',
 }
 
@@ -1000,12 +998,6 @@ export function SidePanelArea({
                             />
                           ) : (
                             <UnavailablePane kind="swarm" reason="firstMessage" />
-                          )
-                        ) : held === 'sideChat' ? (
-                          panelSession(renderPanel) ? (
-                            <SideChatPane key={renderPanel} sessionId={renderPanel} />
-                          ) : (
-                            <UnavailablePane kind="sideChat" reason="firstMessage" />
                           )
                         ) : held === 'artifacts' ? (
                           <ArtifactsListPane panel={renderPanel} projectPath={renderProjectPath} />

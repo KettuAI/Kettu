@@ -11,7 +11,6 @@ import type { BrowserElementAnnotation } from '@shared/browser'
 import { formatBotHandoffResources, type HandoffWorkspaceResource } from '@shared/mention-menu'
 import { serializeModelMentionsPrompt, type ModelMentionRef } from '@shared/model-mentions'
 import type { AttachedArtifact, DraftQuote } from '@shared/prompt-stash'
-import { sideQuestionOf } from '@renderer/stores/side-chat'
 import { formatAttachedArtifactsPrompt } from './artifact-attachments'
 import { formatBrowserAnnotationsPrompt } from './browser-annotations'
 import { draftQuotes, serializeComposerQuotes } from './draft-quotes'
@@ -105,6 +104,12 @@ export function expandBotHandoffDraft(
       includeModelMode: false,
     }),
   }
+}
+
+/** The question of a `/btw` draft, empty for the command alone; null for any other text. */
+export function sideQuestionOf(text: string): string | null {
+  const match = /^\/btw(?:\s+([\s\S]*))?$/.exec(text.trim())
+  return match ? (match[1] ?? '').trim() : null
 }
 
 /** Parses a `/btw ...` side-chat draft and expands its question via `expandComposerPrompt`. */

@@ -333,7 +333,9 @@ export function StepCard({
         )}
       </>
     )
-    if (note === undefined && deniedOnItsOwn) {
+    if (note === undefined && scopedBy === 'side') {
+      note = t('side.heldBack')
+    } else if (note === undefined && deniedOnItsOwn) {
       note = t('permission.answer.deniedOutsideScope')
     } else if (note === undefined && scopedBy === 'bot') {
       note = scopeBot?.name

@@ -127,6 +127,9 @@ import { useSwarmModel, type SwarmModelLabel } from '@renderer/features/swarm/us
 import { SwarmWorkerModelControl } from '@renderer/features/swarm/swarm-worker-bar'
 import { useSwarmContext } from '@renderer/features/swarm/use-swarm'
 import { Glyph } from '@renderer/features/shell/glyph'
+import { openSide } from '@renderer/features/side-window/side-actions'
+import { SideError, SideModelSlot } from '@renderer/features/side-window/side-composer'
+import { useSideComposer } from '@renderer/features/side-window/use-side-composer'
 import { ComposerTray, type ComposerTrayStashProps } from '../composer-tray'
 import { QueueStack } from '../queue-stack'
 import { settleQueuedRequest } from '../queue-request'
@@ -137,7 +140,6 @@ import {
   type QueueError,
 } from '../queue-stack-state'
 import { useSessionView } from '../use-thread'
-import { askSide, openSideChat, sideOverride, sideQuestionOf } from '@renderer/stores/side-chat'
 import {
   commentsOf,
   keepComments,
@@ -178,6 +180,7 @@ import {
   expandComposerPrompt,
   expandCrossHostTask,
   expandSideChatQuestion,
+  sideQuestionOf,
 } from './expand-prompt'
 import { mentionSurfacesOf } from './mention-surfaces'
 import { FoldedOptions, OptionMenus } from './control-row'
@@ -303,7 +306,6 @@ interface ComposerSessionSlice {
   waitingBackground: SessionView['waitingBackground']
   parentId: SessionView['parentId']
   title: SessionView['title']
-  hasSideChat: boolean
   commands: SessionView['commands']
   config: SessionView['config']
   bot: SessionView['bot']
@@ -881,7 +883,6 @@ export const Composer = memo(function Composer(props: ComposerProps) {
         waitingBackground: sess.waitingBackground,
         parentId: sess.parentId,
         title: sess.title,
-        hasSideChat: sess.sideChat !== undefined,
         commands: sess.commands,
         config: sess.config,
         bot: sess.bot,
@@ -919,6 +920,7 @@ function ComposerInner({
   const sessionId = session.id
   const isBotMain = session.origin === 'bot_main'
   const isSwarmWorker = Boolean(swarmWorker)
+  const side = useSideComposer()
   const workerModel = useSwarmModel(
     swarmWorker?.coordinatorSessionId,
     swarmWorker && (swarmWorker.model ?? session.subagentModel),
@@ -1255,7 +1257,7 @@ function ComposerInner({
   const blockedBy = useBoxText(box, (text) => attachmentsBlock(attachments, text)?.message ?? null)
   const blocked = blockedBy === null ? null : attachmentsBlock(attachments, box.source.text)
   const leadingBotHandle = useBoxText(box, (text) =>
-    isBotMain || isSwarmWorker ? null : (parseLeadingBotMention(text)?.handle ?? null),
+    isBotMain || isSwarmWorker || side ? null : (parseLeadingBotMention(text)?.handle ?? null),
   )
   const mentionedBot = useBotsStore((s) =>
     !activeDelegate && leadingBotHandle
@@ -1265,6 +1267,8 @@ function ComposerInner({
   const attaches =
     status === 'closed' &&
     !isSwarmWorker &&
+    // A side chat forks its session with the first question, as that stands by then.
+    !side &&
     !heldOutside &&
     !pending &&
     !mustSwitch &&
@@ -1294,7 +1298,7 @@ function ComposerInner({
     (s) => !isBotMain && s.main.kind !== 'bot' && !isBotBoardPanel(s, sessionId),
   )
   const swarmPaneAvailable = sidePanelAvailable || isBotMain
-  const sideOn = sidePanelAvailable && session.hasSideChat
+  const sideOn = sidePanelAvailable && !side && !isSwarmWorker && session.origin !== 'subagent'
   const swarm = useSwarmContext(sessionId)
   const isSwarmBoardDraft = useBoxText(box, isSwarmBoardCommand)
   const builtin = useMemo(
@@ -1325,29 +1329,11 @@ function ComposerInner({
       return true
     }
     const taken = box.take()
-    const question = expandSideChatQuestion(taken.prompt, {
-      ...taken,
-      includeModelMode: !isBotMain,
+    openSide(sessionId, {
+      question:
+        expandSideChatQuestion(taken.prompt, { ...taken, includeModelMode: !isBotMain }) ??
+        undefined,
     })
-    openSideChat(sessionId)
-    if (question) {
-      const override = sideOverride(sessionId)
-      const askOverrides = {
-        ...(override.model ? { model: override.model } : {}),
-        ...(override.effort ? { effort: override.effort } : {}),
-        ...(override.fast !== null ? { fast: override.fast } : {}),
-      }
-      askSide(
-        sessionId,
-        question,
-        null,
-        override.agentId ?? undefined,
-        undefined,
-        undefined,
-        Object.keys(askOverrides).length > 0 ? askOverrides : undefined,
-        () => clearArrived(sessionId, taken),
-      ).catch(box.restore(taken))
-    }
     return true
   }
   const stash = usePromptStash({
@@ -1368,7 +1354,6 @@ function ComposerInner({
             : undefined,
         }
       : {}),
-    ...(sideOn ? { onSideChat: () => openSideChat(sessionId) } : {}),
   })
 
   const ownAgentOptions = useAgentOptionsStore((s) => optionsOn(s, hostId)[session.agentId])
@@ -1604,16 +1589,17 @@ function ComposerInner({
     pending?.agentId ?? (mustSwitch ? null : session.agentId),
     pending !== null,
   ])
-  const modeControl = useModeControl(mode, set, {
+  const ownModeControl = useModeControl(mode, set, {
     ...(botModeOptions ?? {}),
     scopeKey: optionScopeKey,
   })
+  const modeControl = side?.mode ?? ownModeControl
 
   // A session shown, started or done with its turn focuses its composer, in the pane in focus
   // only, when the focus is nowhere in use, as after New session's composer gave way to it.
   const focused = usePane()?.focused ?? true
   const ready = status === 'ready'
-  const takesFocus = useArrivalFocus(sessionId)
+  const takesFocus = useArrivalFocus()
   useEffect(() => {
     // A phone raises its keyboard only when the box is tapped.
     if (!focused || starting || phone) return
@@ -1647,7 +1633,7 @@ function ComposerInner({
   // carrying workspace file/folder references, images, pasted long text, browser annotations, and
   // artifacts attached to the same message.
   const handoffToBot = (): boolean => {
-    if (isBotMain || isSwarmWorker) return false
+    if (isBotMain || isSwarmWorker || side) return false
     const raw = box.editor.current?.text() ?? box.source.text
     const parsed = expandBotHandoffDraft(raw, draftInlineRefs(sessionId, false))
     if (!parsed) return false
@@ -2862,15 +2848,17 @@ function ComposerInner({
   }
 
   // The idle line, which the agent's guess at the next message takes the place of.
-  const idleLine = swarmWorker
-    ? tSession('swarm.workerBar.placeholder', { name: swarmWorker.name })
-    : !isBotMain
-      ? t('prompt.placeholder.ask')
-      : ownBot && botChat && !isBotDefaultChat(ownBot, botChat)
-        ? tBots(botChat.kind === 'channel' ? 'chats.placeholderChannel' : 'chats.placeholderIn', {
-            title: botChat.title || sessionTitle(session),
-          })
-        : tBots('page.placeholder', { name: botName })
+  const idleLine = side
+    ? side.idleLine
+    : swarmWorker
+      ? tSession('swarm.workerBar.placeholder', { name: swarmWorker.name })
+      : !isBotMain
+        ? t('prompt.placeholder.ask')
+        : ownBot && botChat && !isBotDefaultChat(ownBot, botChat)
+          ? tBots(botChat.kind === 'channel' ? 'chats.placeholderChannel' : 'chats.placeholderIn', {
+              title: botChat.title || sessionTitle(session),
+            })
+          : tBots('page.placeholder', { name: botName })
   const placeholder = starting
     ? t('prompt.placeholder.starting', { agent: agentName })
     : activeDelegate && delegateName
@@ -2893,24 +2881,26 @@ function ComposerInner({
               )
             : !activeRunning && editingSuggestion
               ? t('prompt.placeholder.editWorkflow', { agent: agentName })
-              : !activeRunning && rejected
+              : !activeRunning && rejected && !side
                 ? t('prompt.placeholder.denied')
                 : activeRunning
-                  ? t(
-                      steerDefault
-                        ? phone || !effectiveEscapeCancels
-                          ? 'prompt.placeholder.runningSteerTouch'
-                          : 'prompt.placeholder.runningSteer'
-                        : phone || !effectiveEscapeCancels
-                          ? 'prompt.placeholder.runningTouch'
-                          : 'prompt.placeholder.runningQueue',
-                    )
+                  ? side
+                    ? side.runningLine
+                    : t(
+                        steerDefault
+                          ? phone || !effectiveEscapeCancels
+                            ? 'prompt.placeholder.runningSteerTouch'
+                            : 'prompt.placeholder.runningSteer'
+                          : phone || !effectiveEscapeCancels
+                            ? 'prompt.placeholder.runningTouch'
+                            : 'prompt.placeholder.runningQueue',
+                      )
                   : taskRunning
                     ? t('prompt.placeholder.taskRunning')
                     : idleLine
   // A phone has no Tab to take it with.
   const suggestion =
-    !isSwarmWorker && placeholder === idleLine && idle && !phone
+    !isSwarmWorker && !side && placeholder === idleLine && idle && !phone
       ? (session.suggestion ?? null)
       : null
 
@@ -3257,10 +3247,11 @@ function ComposerInner({
       otherNoticeShown,
     ],
   )
+  const inSide = side !== null
   const topTray = useMemo(
     () => (
       <>
-        {otherWorktreeRunningCount > 0 && (
+        {otherWorktreeRunningCount > 0 && !inSide && (
           <Notice
             kind="folder-in-use"
             place="tray"
@@ -3283,13 +3274,13 @@ function ComposerInner({
         <ComposerTopTray
           sessionId={sessionId}
           state={trayState}
-          notice={cacheRow}
+          notice={inSide ? null : cacheRow}
           agentId={trayAgentId}
           hostId={trayHostId}
           showComputer={trayShowComputer}
           showBackground={trayShowBackground}
           swarmWorker={swarmWorker}
-          stash={trayStash}
+          stash={inSide ? undefined : trayStash}
           onBeforeOpen={closeQueueFan}
           closeRef={closeTrayRef}
         />
@@ -3308,6 +3299,7 @@ function ComposerInner({
       swarmWorker,
       trayStash,
       closeQueueFan,
+      inSide,
     ],
   )
   const footTray = useMemo(
@@ -3445,7 +3437,7 @@ function ComposerInner({
             canAssignModel={
               (canDelegate || isBotMain) && !isSwarmWorker && !mustSwitch && !session.heldOutside
             }
-            showBotDirectHint={!isBotMain && !isSwarmWorker}
+            showBotDirectHint={!isBotMain && !isSwarmWorker && !side}
             onDelegateSelect={stableDelegateSelect}
             onKeyDown={stableKeyDown}
             top={promptBoxTop}
@@ -3458,7 +3450,8 @@ function ComposerInner({
         addRequest={box.addRequest}
         {...modeControl}
         start={
-          !starting && (
+          !starting &&
+          !side && (
             <>
               <OptionMenus
                 options={leftOthers}
@@ -3474,70 +3467,76 @@ function ComposerInner({
           )
         }
         extra={
-          <>
-            <ComposerSlot box={box} />
-            <PromptStashTrigger
-              draft={stash.draft}
-              disabled={stash.disabled}
-              onStash={stash.stashCurrent}
-            />
-            {!starting && (
-              <OptionMenus
-                options={rightOthers}
-                onSelect={stableChangeOption}
-                scopeKey={optionScopeKey}
-                align="end"
+          !side && (
+            <>
+              <ComposerSlot box={box} />
+              <PromptStashTrigger
+                draft={stash.draft}
+                disabled={stash.disabled}
+                onStash={stash.stashCurrent}
               />
-            )}
-          </>
+              {!starting && (
+                <OptionMenus
+                  options={rightOthers}
+                  onSelect={stableChangeOption}
+                  scopeKey={optionScopeKey}
+                  align="end"
+                />
+              )}
+            </>
+          )
         }
         modelSlot={
-          !starting &&
-          (swarmWorker ? (
-            <SwarmWorkerModelSlot
-              sessionId={sessionId}
-              swarmWorker={swarmWorker}
-              hostId={hostId}
-              model={workerModel}
-            />
+          side ? (
+            <SideModelSlot model={model} effort={effort} scopeKey={optionScopeKey} onSelect={set} />
           ) : (
-            <AgentModelPicker
-              surface="session"
-              sessionId={sessionId}
-              hostId={hostId}
-              agentId={pending?.agentId ?? (mustSwitch ? null : session.agentId)}
-              agents={railAgents}
-              config={config}
-              originalAgentId={
-                pending && pending.agentId !== session.agentId && !mustSwitch
-                  ? session.agentId
-                  : null
-              }
-              originalConfig={
-                pending && pending.agentId !== session.agentId && !mustSwitch
-                  ? session.config
-                  : null
-              }
-              running={activeRunning}
-              switchLocked={!canSwitchAgent && !mustSwitch}
-              lockedAgentId={pending?.agentId ?? session.agentId}
-              pendingSwitch={pending !== null}
-              open={modelMenuOpen}
-              onOpenChange={setModelMenuOpen}
-              outOfCredit={!!outOfCredit}
-              roles={rolesEnabled ? roles : undefined}
-              activeRoleRef={effectiveRoleRef}
-              activeRoleFallback={effectiveRoleFallback}
-              onChooseRole={rolesEnabled ? stableChooseRole : undefined}
-              onClearRole={rolesEnabled ? stableClearRole : undefined}
-              activeProvider={pending ? pendingActiveProvider : effectiveProvider}
-              sessionProvider={pending ? pendingActiveProvider : (session.provider ?? null)}
-              hasTurns={hasTurns}
-              onPickModel={stablePickModel}
-              onChangeOption={stableChangeOption}
-              onPickProvider={stablePickProvider}
-            />
-          ))
+            !starting &&
+            (swarmWorker ? (
+              <SwarmWorkerModelSlot
+                sessionId={sessionId}
+                swarmWorker={swarmWorker}
+                hostId={hostId}
+                model={workerModel}
+              />
+            ) : (
+              <AgentModelPicker
+                surface="session"
+                sessionId={sessionId}
+                hostId={hostId}
+                agentId={pending?.agentId ?? (mustSwitch ? null : session.agentId)}
+                agents={railAgents}
+                config={config}
+                originalAgentId={
+                  pending && pending.agentId !== session.agentId && !mustSwitch
+                    ? session.agentId
+                    : null
+                }
+                originalConfig={
+                  pending && pending.agentId !== session.agentId && !mustSwitch
+                    ? session.config
+                    : null
+                }
+                running={activeRunning}
+                switchLocked={!canSwitchAgent && !mustSwitch}
+                lockedAgentId={pending?.agentId ?? session.agentId}
+                pendingSwitch={pending !== null}
+                open={modelMenuOpen}
+                onOpenChange={setModelMenuOpen}
+                outOfCredit={!!outOfCredit}
+                roles={rolesEnabled ? roles : undefined}
+                activeRoleRef={effectiveRoleRef}
+                activeRoleFallback={effectiveRoleFallback}
+                onChooseRole={rolesEnabled ? stableChooseRole : undefined}
+                onClearRole={rolesEnabled ? stableClearRole : undefined}
+                activeProvider={pending ? pendingActiveProvider : effectiveProvider}
+                sessionProvider={pending ? pendingActiveProvider : (session.provider ?? null)}
+                hasTurns={hasTurns}
+                onPickModel={stablePickModel}
+                onChangeOption={stableChangeOption}
+                onPickProvider={stablePickProvider}
+              />
+            ))
+          )
         }
         models={[]}
         voice={false}
@@ -3561,7 +3560,7 @@ function ComposerInner({
           useRecording: t('controls.useRecording'),
         }}
         top={topTray}
-        foot={footTray}
+        foot={!side ? footTray : shownError ? <SideError text={shownError} /> : null}
       />
       <SwitchConfirm
         work={switchWork}

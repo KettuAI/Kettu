@@ -302,12 +302,9 @@ export function probeLocalSessionWith<S extends { id?: unknown }>(
  */
 export function learnLocalResultSessions(method: string, result: unknown): void {
   if (typeof result !== 'object' || result === null) return
-  if (method === 'sessions.list' || method === 'tasks.sessions') {
-    const list = Array.isArray(result)
-      ? result
-      : Array.isArray((result as { sessions?: unknown }).sessions)
-        ? ((result as { sessions: unknown[] }).sessions as unknown[])
-        : null
+  if (method === 'sessions.list' || method === 'tasks.sessions' || method === 'sessions.sides') {
+    const { sessions, sides } = result as { sessions?: unknown; sides?: unknown }
+    const list = [result, sessions, sides].find((value) => Array.isArray(value))
     if (!list) return
     const ids: string[] = []
     for (const item of list) {
@@ -321,6 +318,8 @@ export function learnLocalResultSessions(method: string, result: unknown): void 
     method === 'sessions.create' ||
     method === 'sessions.prepare' ||
     method === 'sessions.fork' ||
+    method === 'sessions.sideOpen' ||
+    method === 'sessions.sideApart' ||
     method === 'sessions.import' ||
     method === 'sessions.delegate' ||
     method === 'worktrees.remove'

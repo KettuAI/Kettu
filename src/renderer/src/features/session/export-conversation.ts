@@ -100,7 +100,12 @@ async function conversationOf(summary: SessionSummary, title: string): Promise<s
   }
   const agent = agentName(summary)
   const model = modelName(snapshot.session)
+  const main =
+    summary.side && summary.parentId
+      ? useSessionsStore.getState().byId[summary.parentId]
+      : undefined
   const facts = [
+    ...(main ? [i18n.t('sidebar:export.sideChatFrom', { title: sessionTitle(main) })] : []),
     i18n.t('sidebar:export.agent', { name: agent }),
     ...(model ? [i18n.t('sidebar:export.model', { name: model })] : []),
     ...(summary.scratch
@@ -189,12 +194,6 @@ export function exportConversation(summary: SessionSummary): void {
       failed: (error) => i18n.t('sidebar:export.failed', { title, error }),
     },
   )
-}
-
-/** The session's side chat for a plugin's conversation export format. */
-export function exportedSideChat(summary: SessionSummary): Exported {
-  const title = sideChatTitle(summary)
-  return { of: 'conversation', title, text: () => sideChatOf(summary, title) }
 }
 
 /** Saves the session's side chat as a Markdown file using the same export pipeline as conversations. */

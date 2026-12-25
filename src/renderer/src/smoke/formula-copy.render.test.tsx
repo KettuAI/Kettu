@@ -8,7 +8,6 @@ import { findPassage, passageOffsets } from '@renderer/features/session/passage-
 import { ReplyToSelection } from '@renderer/features/session/reply-selection'
 import { applyLanguage } from '@renderer/lib/i18n'
 import { useSettingsStore } from '@renderer/stores/settings-store'
-import { useSideChatStore } from '@renderer/stores/side-chat'
 import { useThreadsStore } from '@renderer/stores/threads'
 import { mountGuard, seedStores, settle } from './fixtures'
 
@@ -277,7 +276,7 @@ async function press(root: HTMLElement, range: Range, name: string) {
   message.dataset.agentMessage = ''
   message.dataset.entryId = 'e1'
   useThreadsStore.setState({
-    replicas: { [SESSION]: { state: { order: [], byId: {}, session: { sideChat: {} } } } },
+    replicas: { [SESSION]: { state: { order: [], byId: {}, session: {} } } },
   } as never)
   const heard: AppEvent[] = []
   const stop = onAppEvent((event) => heard.push(event))
@@ -299,7 +298,7 @@ async function press(root: HTMLElement, range: Range, name: string) {
   fireEvent.click(await screen.findByRole('button', { name }))
   stop()
   const quote = heard.find((event) => event.kind === 'quote-into-composer')?.quote
-  return { message, quote, aside: useSideChatStore.getState().drafts[SESSION]?.quote }
+  return { message, quote }
 }
 
 describe('quoting a reply with formulas', () => {
@@ -321,12 +320,6 @@ describe('quoting a reply with formulas', () => {
     })
     expect(found?.intersectsNode(second)).toBe(true)
     expect(found?.intersectsNode(root.querySelector('[data-tex]')!)).toBe(false)
-  })
-
-  it('takes the same text to the side chat', async () => {
-    const root = await reply('Given $Y_1$:\n\n$$\nE = mc^2\n$$', 2)
-    const { aside } = await press(root, all(root.querySelector('.markdown')!), 'Side chat')
-    expect(aside?.replace(/\s+/g, '')).toBe('Given$Y_1$:$$E=mc^2$$')
   })
 
   it('quotes a passage without formulas as the browser has it', async () => {
