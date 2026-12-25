@@ -942,6 +942,7 @@ function prepareAll(db: DatabaseSync) {
     // a preamble longer than `OUTLINE_TEXT` before slicing the actual user message.
     userMessages: sql(`
       SELECT e.pos, e.entry_id, t.title, json_extract(e.json, '$.at') AS at,
+        json_extract(e.json, '$.steered') AS steered,
         CASE WHEN instr(e.json, '<kettu-bot-context>') > 0
           THEN (SELECT group_concat(json_extract(part.value, '$.text'), char(10))
             FROM json_each(e.json, '$.content') AS part
@@ -1935,12 +1936,14 @@ export class ThreadDb {
         const rawTitle = optionalText(row.title)
         const title = rawTitle === null ? null : titleWithoutAhead(rawTitle).trim() || null
         const at = typeof row.at === 'number' && Number.isFinite(row.at) ? row.at : undefined
+        const steered = row.steered === 1
         return {
           pos: Number(row.pos),
           entryId: String(row.entry_id),
           text: text || (optionalText(row.names) ?? ''),
           title,
           ...(at !== undefined && { at }),
+          ...(steered && { steered: true }),
         }
       })
       const { session, ...rest } = head

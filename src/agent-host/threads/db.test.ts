@@ -714,7 +714,7 @@ describe('the thread database', () => {
     db.setOutlineTitles('s1', [{ pos: 3, title: 'Restart browser' }])
     const expected = [
       { pos: 0, entryId: 'u0', text: 'u0', title: null },
-      { pos: 4, entryId: 'steer', text: 'steer', title: null },
+      { pos: 4, entryId: 'steer', text: 'steer', title: null, steered: true },
       { pos: 5, entryId: 'remote', text: 'Check the result', title: null },
     ]
     expect(db.outline('s1')!.entries).toEqual(expected)

@@ -132,15 +132,15 @@ export function OutlineCard({
           <InputGroupAddon>
             <Glyph icon={Search01Icon} size={14} />
           </InputGroupAddon>
-          {totalTurns !== null && (
+          {(matches !== null || totalTurns !== null) && (
             <InputGroupAddon align="inline-end">
               <span className="ks-outline__count" role="status">
-                {matches
+                {matches !== null
                   ? t('thread.outline.filterCount', {
                       matched: matches.length,
-                      total: totalTurns,
+                      total: rows.length,
                     })
-                  : t('thread.outline.totalTurns', { count: totalTurns })}
+                  : t('thread.outline.totalTurns', { count: totalTurns! })}
               </span>
             </InputGroupAddon>
           )}

@@ -32,9 +32,11 @@ export function firstLine(text: string): string {
 
 export interface OutlineTotalTurnsInput {
   /** Full outline entries returned by `sessions.outline`, or null while unavailable/unloaded. */
-  listed: readonly { entryId: string; pos: number }[] | null
+  listed: readonly { entryId: string; pos: number; steered?: boolean }[] | null
   /** User message entry IDs currently loaded in the thread replica. */
   loadedUserIds: readonly string[]
+  /** Loaded user message entry IDs steered into a running turn (do not open a new turn). */
+  loadedSteeredIds?: ReadonlySet<string> | readonly string[]
   /** Whether the thread replica state (`order`) has hydrated. */
   hasState: boolean
   /** Earliest loaded position boundary when older history remains unloaded, or null if at start. */
@@ -45,19 +47,26 @@ export interface OutlineTotalTurnsInput {
 
 /**
  * Resolves the total turn count across the whole session, including unloaded earlier pages and
- * middle history gaps. Returns null instead of a too-small loaded-only count when unloaded history
- * exists and the host's full outline is not available yet.
+ * middle history gaps, excluding mid-turn steered messages that do not open a new turn. Returns
+ * null instead of a too-small loaded-only count when unloaded history exists and the host's full
+ * outline is not available yet.
  */
 export function resolveOutlineTotalTurns({
   listed,
   loadedUserIds,
+  loadedSteeredIds,
   hasState,
   older,
   gap,
 }: OutlineTotalTurnsInput): number | null {
+  const steeredSet = loadedSteeredIds instanceof Set ? loadedSteeredIds : new Set(loadedSteeredIds)
   if (listed === null) {
     if (!hasState || older !== null || gap !== null) return null
-    return loadedUserIds.length
+    let count = 0
+    for (const id of loadedUserIds) {
+      if (!steeredSet.has(id)) count++
+    }
+    return count
   }
   const loadedSet = new Set(loadedUserIds)
   const listedIds = new Set<string>()
@@ -69,10 +78,11 @@ export function resolveOutlineTotalTurns({
       (older === null || entry.pos >= older) &&
       !(gap !== null && entry.pos >= gap.from && entry.pos < gap.before)
     if (inLoadedRange && !loadedSet.has(entry.entryId)) continue
+    if (entry.steered === true || steeredSet.has(entry.entryId)) continue
     count++
   }
   for (const id of loadedUserIds) {
-    if (!listedIds.has(id)) count++
+    if (!listedIds.has(id) && !steeredSet.has(id)) count++
   }
   return count
 }
