@@ -461,6 +461,92 @@ describe('notification focus detection against auxiliary panel windows (#7516)',
     notify({ requestId: 1, request: { state: 'closed', reason: 'stopped' } })
     notify(discoveryConfirmEvent(1))
     expect(mockNotificationShow).toHaveBeenCalledTimes(2)
+    notify({ requestId: 1, request: { state: 'closed', reason: 'stopped' } })
+  })
+
+  it('deduplicates pairing request confirmations after the request was seen while focused or without OS notification support', () => {
+    const mainWindow = new FakeBrowserWindow()
+    mockPlay.mockResolvedValue(true)
+    const alwaysSound = settingsWith({ sound: true, soundTiming: 'always' })
+    const confirmEvent = (requestId: number, deviceConfirmed: boolean): DiscoveryRequestEvent => {
+      const base = discoveryConfirmEvent(requestId)
+      if (base.request.state !== 'confirm') return base
+      return { ...base, request: { ...base.request, deviceConfirmed } }
+    }
+
+    // Scenario A: seen while focused -> device confirms while still focused -> sound plays once.
+    FakeBrowserWindow.focused = mainWindow
+    notifyDiscovery(confirmEvent(201, false), alwaysSound, vi.fn())
+    expect(mockNotificationShow).not.toHaveBeenCalled()
+    expect(mockPlay).toHaveBeenCalledTimes(1)
+    notifyDiscovery(confirmEvent(201, true), alwaysSound, vi.fn())
+    expect(mockNotificationShow).not.toHaveBeenCalled()
+    expect(mockPlay).toHaveBeenCalledTimes(1)
+    notifyDiscovery(
+      { requestId: 201, request: { state: 'closed', reason: 'added' } },
+      alwaysSound,
+      vi.fn(),
+    )
+
+    mockNotificationShow.mockClear()
+    mockPlay.mockClear()
+
+    // Scenario B: seen while focused -> user blurs window -> device confirms -> no OS notification or extra sound.
+    FakeBrowserWindow.focused = mainWindow
+    notifyDiscovery(confirmEvent(202, false), alwaysSound, vi.fn())
+    expect(mockPlay).toHaveBeenCalledTimes(1)
+    FakeBrowserWindow.focused = null
+    notifyDiscovery(confirmEvent(202, true), alwaysSound, vi.fn())
+    expect(mockNotificationShow).not.toHaveBeenCalled()
+    expect(mockPlay).toHaveBeenCalledTimes(1)
+    notifyDiscovery(
+      { requestId: 202, request: { state: 'closed', reason: 'added' } },
+      alwaysSound,
+      vi.fn(),
+    )
+
+    mockNotificationShow.mockClear()
+    mockPlay.mockClear()
+
+    // Scenario C: unfocused without OS notification support -> sound plays once across ask and confirm.
+    const originalSupported = FakeNotification.isSupported
+    FakeNotification.isSupported = () => false
+    try {
+      FakeBrowserWindow.focused = null
+      notifyDiscovery(confirmEvent(203, false), alwaysSound, vi.fn())
+      notifyDiscovery(confirmEvent(203, true), alwaysSound, vi.fn())
+      expect(mockNotificationShow).not.toHaveBeenCalled()
+      expect(mockPlay).toHaveBeenCalledTimes(1)
+    } finally {
+      FakeNotification.isSupported = originalSupported
+      notifyDiscovery(
+        { requestId: 203, request: { state: 'closed', reason: 'cancelled' } },
+        alwaysSound,
+        vi.fn(),
+      )
+    }
+
+    mockNotificationShow.mockClear()
+    mockPlay.mockClear()
+
+    // Ending a request that was first seen while focused still clears tracking for reused ids after restart.
+    FakeBrowserWindow.focused = mainWindow
+    notifyDiscovery(confirmEvent(204, false), alwaysSound, vi.fn())
+    expect(mockPlay).toHaveBeenCalledTimes(1)
+    notifyDiscovery(
+      { requestId: 204, request: { state: 'closed', reason: 'stopped' } },
+      alwaysSound,
+      vi.fn(),
+    )
+    FakeBrowserWindow.focused = null
+    notifyDiscovery(confirmEvent(204, false), alwaysSound, vi.fn())
+    expect(mockNotificationShow).toHaveBeenCalledTimes(1)
+    expect(mockPlay).toHaveBeenCalledTimes(2)
+    notifyDiscovery(
+      { requestId: 204, request: { state: 'closed', reason: 'stopped' } },
+      alwaysSound,
+      vi.fn(),
+    )
   })
 
   it('applies main-window-only focus checks in notifyNotice', () => {

@@ -543,6 +543,12 @@ import {
   type SideTurnSteerHandle,
 } from './connection'
 import { isDiskFullError } from './disk-full'
+import {
+  canDrainQueueOnOpen,
+  computeReleasePlan,
+  ReleasedQueues,
+  shouldReviveReleasedQueue,
+} from './sessions/released-queue'
 import type { AgentExitDetail } from './exit-reason'
 import { answeredFields, checkedValues } from './elicitation'
 import { holdsNothing, mayBeEmpty } from './empty-sessions'
@@ -881,7 +887,6 @@ import {
   RESTART_CHECK_MS,
   ACCOUNT_CHANGED_REASON,
   PER_SESSION_IDLE_HARNESSES,
-  MINUTE,
   BRIDGE_ORIGIN_CHANGED_REASON,
   PROVIDER_LEVELS_CHANGED_REASON,
   PROMPT_PREFIX_SWEEP_DELAY_MS,
@@ -1051,7 +1056,6 @@ import {
   storedMetrics,
   modelOf,
   usageModelOf,
-  explicitCacheExpiresAt,
   cacheExpiresAt,
   sameContextBreakdown,
   sumModelTokens,
@@ -1490,6 +1494,8 @@ export class SessionManager {
   private readonly idleReleased = new Set<string>()
   /** Sessions cleanly released while idle (`holdReason === null`), consumed on next attach/resume. */
   private readonly cleanIdleReleased = new Set<string>()
+  /** Queue pause states preserved across Kettu-initiated releases, cleared on close/restart. */
+  private readonly releasedQueues = new ReleasedQueues()
   /** The sessions to compact before their prompt cache expires, while the setting is on. */
   private readonly idleCompacts = new IdleCompacts({
     enabled: () => this.idleCompactOn(),
@@ -2674,7 +2680,11 @@ export class SessionManager {
   }
 
   commentBatchState(sessionId: string) {
-    return commentBatches.commentBatchStateOf(this.live.get(sessionId), this.records.get(sessionId))
+    return commentBatches.commentBatchStateOf(
+      this.live.get(sessionId),
+      this.records.get(sessionId),
+      this.releasedQueues,
+    )
   }
   removeQueuedCommentBatch(sessionId: string, batchId: string): boolean {
     return commentBatches.removeQueuedCommentBatchFrom(
@@ -11011,8 +11021,8 @@ export class SessionManager {
           : null,
       queue: record.queue ?? [],
       // A queue from before a close or a restart waits until the user resumes it, unless it holds
-      // only jobs handed to an external Bot, which someone still waits for.
-      queuePaused: record.queue?.some((one) => !one.from?.job) ?? false,
+      // only jobs handed to an external Bot, or Kettu itself released the session.
+      queuePaused: this.releasedQueues.pausedFor(record.id, record.queue),
       ...(pendingInterSession.length > 0 ? { pendingInterSession } : {}),
       ...(record.rewound ? { rewound: { turns: record.rewound.turns } } : {}),
       ...(record.noRewind ? { noRewind: true } : {}),
@@ -11032,6 +11042,7 @@ export class SessionManager {
 
   private makeLive(record: SessionRecord, saved: boolean, status: SessionStatus): Live {
     const view: SessionView = { ...this.closedView(record), status }
+    this.releasedQueues.forget(record.id)
     const seq = this.seqs.get(record.id) ?? 0
     const target: SessionTarget = {
       context: () => ({
@@ -14258,6 +14269,7 @@ export class SessionManager {
         // Its Claude Code holds a copy of the conversation the other program is about to change.
         await this.closeAll([...this.descendants(live.id, 'subagent'), live.record], true, {
           preserveOutsideTail: true,
+          keepQueueState: true,
         })
         await this.revive(sessionId)
       } else if (live) {
@@ -18800,6 +18812,7 @@ export class SessionManager {
       if (live.saved)
         this.deps.events.attention(live.id, 'error', this.titleOf(live), mapped.message)
     }
+    this.pauseQueue(live)
     this.touch(live.id)
     return mapped
   }
@@ -18865,6 +18878,12 @@ export class SessionManager {
         if (this.live.get(sessionId) === existing)
           this.projectGate.setProjectConfigSkipped(existing, skipped)
       }
+      if (
+        this.live.get(sessionId) === existing &&
+        canDrainQueueOnOpen(existing, this.isArchived(existing.record))
+      ) {
+        this.drainNextAfterTurn(existing)
+      }
       return this.threadPages.snapshot(sessionId, undefined, images, digest)
     }
     const record = this.recordOf(sessionId)
@@ -18876,7 +18895,13 @@ export class SessionManager {
     if (page) {
       if (!isEmptyStoredThread(record, page.entries, page.from, page.older)) {
         // Through its revive when a program outside Kettu has it, or entries are to be taken back.
-        const kept = !this.runningTurns.takesBack(record)
+        const kept =
+          !this.runningTurns.takesBack(record) &&
+          !shouldReviveReleasedQueue(record, this.releasedQueues, {
+            archived: this.isArchived(record),
+            hasAgent: (agentId) => this.deps.agents.has(agentId),
+            isDisabled: this.deps.agents.isDisabled?.bind(this.deps.agents),
+          })
         if (kept && (await this.outsideState(record)) === 'current') {
           const hydrated = await this.hydratePage(sessionId, page)
           await this.botTargets.persistStaleBotTargetCards(record, hydrated?.entries)
@@ -18895,6 +18920,13 @@ export class SessionManager {
           const skipped = await this.projectGate.computeProjectConfigSkipped(record, revived)
           if (this.live.get(sessionId) === revived)
             this.projectGate.setProjectConfigSkipped(revived, skipped)
+        }
+        if (
+          revived &&
+          this.live.get(sessionId) === revived &&
+          canDrainQueueOnOpen(revived, this.isArchived(revived.record))
+        ) {
+          this.drainNextAfterTurn(revived)
         }
         return this.threadPages.snapshot(sessionId, undefined, images, digest)
       }
@@ -19086,7 +19118,11 @@ export class SessionManager {
 
   private runOpening(live: Live): Promise<void> {
     if (live.opening) return live.opening
+    let opened = false
     const run = this.reconnect(live)
+      .then(() => {
+        opened = true
+      })
       .catch((error: unknown) => {
         // reconnect() normally moves the session to failed or auth_required; guard any unhandled throw.
         if (live.thread.session.status === 'starting' && this.live.get(live.id) === live) {
@@ -19094,7 +19130,14 @@ export class SessionManager {
         }
       })
       .finally(() => {
-        live.opening = null
+        if (live.opening === run) live.opening = null
+        if (
+          opened &&
+          this.live.get(live.id) === live &&
+          canDrainQueueOnOpen(live, this.isArchived(live.record))
+        ) {
+          this.drainNextAfterTurn(live)
+        }
         this.refreshRelease(live)
       })
     live.opening = run
@@ -22730,13 +22773,15 @@ export class SessionManager {
     live.idleSince ??= now
     const plan = this.releaseAt(live, now)
     if (plan) {
-      const { due, why } = plan
+      const { due } = plan
       live.releaseTimer = setTimeout(
         () => {
           live.releaseTimer = null
           if (this.live.get(live.id) !== live) return
-          if (this.now() >= due && !live.closing && !this.holdsAgent(live)) this.release(live, why)
-          else this.refreshRelease(live)
+          const current = this.releaseAt(live, this.now())
+          if (current && this.now() >= current.due && !live.closing && !this.holdsAgent(live)) {
+            this.release(live, current.why)
+          } else this.refreshRelease(live)
         },
         Math.max(0, due - now),
       )
@@ -22754,77 +22799,12 @@ export class SessionManager {
    * Without `IdleRelease`, all harnesses fall back to `timings`.
    */
   private releaseAt(live: Live, now: number): { due: number; why: string } | null {
-    if (live.releaseAfterIdle !== null) {
-      return { due: now, why: live.releaseAfterIdle }
-    }
-    const idleSince = live.idleSince ?? now
-    const { releaseHiddenMs, releaseShownMs, releaseUnusedMs } = this.timings
-    if (!live.used) return { due: idleSince + releaseUnusedMs, why: 'unused' }
-    const front = this.inFront(live.id)
-    const hiddenFrom = Math.max(idleSince, live.hiddenSince ?? now)
-    const idle = this.deps.idleRelease
-    const harness = harnessOf(live.record.agentId)
-    if (!idle) {
-      const expiry = explicitCacheExpiresAt(live)
-      let due = front ? idleSince + releaseShownMs : hiddenFrom + releaseHiddenMs
-      let why = front ? 'idle in view' : 'out of view'
-      if (expiry !== null && expiry > now && expiry > due) {
-        due = expiry
-        why = 'cache expired'
-      }
-      if (
-        harness === 'antigravity' &&
-        live.agyCompletedSubagentIds.size >= this.timings.agyRecycleSubagents
-      ) {
-        const recycleDue = idleSince + this.timings.releaseAgySubagentMs
-        if (recycleDue < due) {
-          due = recycleDue
-          why = 'subagent recycle'
-        }
-      }
-      return { due, why }
-    }
-    const rule = idle.rule()
-    if (!rule) return null
-    if (rule.now) return { due: now, why: 'memory critical' }
-    if (harness === 'claude-code') {
-      const expiry = cacheExpiresAt(live)
-      // Never sooner than the shortest wait, as when an attach sent nothing to renew the cache.
-      const floor = idleSince + releaseUnusedMs
-      // On a version whose resumes lost the cache, a released session would write it all again.
-      if (expiry !== null && this.cacheGuarded(live)) {
-        return { due: Math.max(expiry, floor), why: 'cache expired' }
-      }
-      let due = front ? idleSince + rule.inView * MINUTE : hiddenFrom + rule.outOfView * MINUTE
-      let why = front ? 'idle in view' : 'out of view'
-      // Past it the next turn writes the whole context again anyway, and the process saves little.
-      if (expiry !== null && expiry < due) {
-        due = expiry
-        why = 'cache expired'
-      }
-      return { due: Math.max(due, floor), why }
-    }
-    const expiry = explicitCacheExpiresAt(live)
-    let due = front ? idleSince + rule.inView * MINUTE : hiddenFrom + rule.outOfView * MINUTE
-    let why = front ? 'idle in view' : 'out of view'
-    // 非 critical 内存压力下，对携带有效显式 TTL 的会话延后至缓存过期后再释放，避免切页提前击穿缓存。
-    if (expiry !== null && expiry > now && expiry > due) {
-      due = expiry
-      why = 'cache expired'
-    }
-    // Recycle a long-lived agy process once it has completed enough subagents and sits idle;
-    // the session stays open in the UI and resumes in a clean process on the next prompt.
-    if (
-      harness === 'antigravity' &&
-      live.agyCompletedSubagentIds.size >= this.timings.agyRecycleSubagents
-    ) {
-      const recycleDue = idleSince + this.timings.releaseAgySubagentMs
-      if (recycleDue < due) {
-        due = recycleDue
-        why = 'subagent recycle'
-      }
-    }
-    return { due, why }
+    return computeReleasePlan(live, now, {
+      front: this.inFront(live.id),
+      idle: this.deps.idleRelease,
+      timings: this.timings,
+      cacheGuarded: this.cacheGuarded(live),
+    })
   }
 
   /** Its version lost the cache on resumes, so it keeps its agent until the cache expires. */
@@ -22997,7 +22977,9 @@ export class SessionManager {
     const reason = why === 'unused' && live.typed ? 'typed, nothing sent' : why
     this.deps.diagnostics.event(live.record.agentId, 'session released', `${live.id}: ${reason}`)
     this.providerEfforts.keep(live)
-    const run = this.closeAll([...this.descendants(live.id, 'subagent'), live.record], true)
+    const run = this.closeAll([...this.descendants(live.id, 'subagent'), live.record], true, {
+      keepQueueState: true,
+    })
       .catch((error: unknown) => {
         this.deps.diagnostics.log(
           'warn',
@@ -23273,6 +23255,7 @@ export class SessionManager {
     }
     await this.closeAll([...this.descendants(current.id, 'subagent'), current.record], true, {
       preserveOutsideTail: true,
+      keepQueueState: true,
     })
     if (this.stopped || !this.has(sessionId)) return null
     return this.revive(sessionId)
@@ -28269,6 +28252,12 @@ export class SessionManager {
       this.persist(live)
       if (clearedInterrupted) this.writeIndexNow()
       this.touch(live.id)
+      if (canSend(live.thread.session.status) && !live.thread.session.queuePaused) {
+        this.drainNextAfterTurn(live)
+        if (!live.thread.session.queue.some((queued) => queued.id === item.id)) {
+          return { itemId: null }
+        }
+      }
       return { itemId: item.id }
     } finally {
       releaseSubmitHold()
@@ -29248,9 +29237,10 @@ export class SessionManager {
   }
 
   private pauseQueue(live: Live): void {
-    if (live.thread.session.queue.length > 0) {
+    if (live.thread.session.queue.length > 0 && !live.thread.session.queuePaused) {
       this.update(live, { queuePaused: true })
       this.deps.commentBatches?.queueChanged(live.id)
+      this.refreshRelease(live)
     }
   }
 
@@ -45506,8 +45496,9 @@ export class SessionManager {
   private async closeAll(
     records: readonly SessionRecord[],
     kept: boolean,
-    options?: { preserveOutsideTail?: boolean },
+    options?: { preserveOutsideTail?: boolean; keepQueueState?: boolean },
   ): Promise<void> {
+    if (!options?.keepQueueState) this.releasedQueues.forgetAll(records)
     this.sideQuestions.endSide(
       records.map((record) => record.id),
       false,
@@ -45550,7 +45541,7 @@ export class SessionManager {
   private async closeOne(
     sessionId: string,
     kept: boolean,
-    options?: { preserveOutsideTail?: boolean },
+    options?: { preserveOutsideTail?: boolean; keepQueueState?: boolean },
   ): Promise<void> {
     const live = this.live.get(sessionId)
     if (!live) return
@@ -45615,6 +45606,7 @@ export class SessionManager {
       }
       this.libraryChanges.clearHint(live)
       if (live.saved) this.persist(live)
+      if (options?.keepQueueState) this.releasedQueues.note(live)
       if (live.unloadedRecoveryPromise) await live.unloadedRecoveryPromise.catch(() => {})
       if (live.unloadedStoredRetry && live.saved && !this.stopped) {
         await recoverStoredThread(this.storedRecovery, live, {
@@ -46083,6 +46075,7 @@ export class SessionManager {
     this.seqs.delete(sessionId)
     this.idleReleased.delete(sessionId)
     this.cleanIdleReleased.delete(sessionId)
+    this.releasedQueues.forget(sessionId)
     this.idleCompacts.disarm(sessionId)
     this.configQueues.delete(sessionId)
     this.pullRequestsTold.delete(sessionId)
@@ -47359,6 +47352,7 @@ export class SessionManager {
     this.commandProbeCache.clear()
     this.commandProbes.clear()
     this.stopped = true
+    this.releasedQueues.clear()
     this.idleReports.shutdown()
     for (const live of this.live.values()) {
       // 应用退出落盘前先结算未决的 bot_target_access 卡片并清理定时器，避免重启后残留 outcome=null。
