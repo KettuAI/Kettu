@@ -19,7 +19,7 @@ const packageName = (version: string): string => `Kettu-${version}-x64-setup.exe
 
 interface Feed {
   channel: Channel
-  answer(version: string): void
+  answer(version: string | null): void
   fail(error: Error): void
 }
 
@@ -38,6 +38,7 @@ class FakeAutoUpdater extends EventEmitter {
   netSession = { setProxy: vi.fn(async () => {}) }
   setFeedURL = vi.fn()
   quitAndInstall = vi.fn()
+  closeServerIfExists = vi.fn()
   downloadedUpdateHelper: { file: string | null } | null = null
   checkForUpdatesPromise: Promise<unknown> | null = null
   updateInfoAndProvider: { info: { version: string } } | null = null
@@ -48,6 +49,8 @@ class FakeAutoUpdater extends EventEmitter {
   /** Leaves a started download running until it is cancelled. */
   holdDownloads = false
   ignoreCancel = false
+  /** When true, mimics MacUpdater: nativeUpdater errors are re-emitted on autoUpdater. */
+  forwardSquirrelErrors = false
 
   checkForUpdates(): Promise<unknown> {
     if (this.checkForUpdatesPromise) return this.checkForUpdatesPromise
@@ -70,9 +73,14 @@ class FakeAutoUpdater extends EventEmitter {
 
   private async doCheck(): Promise<unknown> {
     this.emit('checking-for-update')
-    const version = await new Promise<string>((resolve, reject) => {
+    const version = await new Promise<string | null>((resolve, reject) => {
       this.feeds.push({ channel: mockState.feedChannel!(), answer: resolve, fail: reject })
     })
+    if (version === null) {
+      const info = { version: '0.1.81', files: [], releaseNotes: null }
+      this.emit('update-not-available', info)
+      return { isUpdateAvailable: false, updateInfo: info }
+    }
     const info = {
       version,
       files: [{ url: packageName(version), sha512: `sha-${version}`, size: 1000 }],
@@ -106,11 +114,13 @@ class FakeAutoUpdater extends EventEmitter {
 
 const mockState = vi.hoisted(() => ({
   autoUpdater: null as FakeAutoUpdater | null,
+  squirrel: null as EventEmitter | null,
   feedChannel: null as (() => 'stable' | 'beta') | null,
 }))
 
 vi.mock('electron', async () => {
   const { EventEmitter: Emitter } = await import('node:events')
+  const squirrel = (mockState.squirrel ??= new Emitter())
   return {
     app: Object.assign(new Emitter(), {
       name: 'Kettu',
@@ -119,7 +129,7 @@ vi.mock('electron', async () => {
       getPath: () => '/tmp/kettu-updater-channel-test',
       commandLine: { hasSwitch: () => false, getSwitchValue: () => '' },
     }),
-    autoUpdater: new Emitter(),
+    autoUpdater: squirrel,
     BrowserWindow: { getAllWindows: () => [], getFocusedWindow: () => null },
     dialog: { showMessageBox: vi.fn(async () => ({ response: 1 })) },
     shell: { openPath: vi.fn(async () => '') },
@@ -163,6 +173,7 @@ describe('switching the update channel (#10805)', () => {
 
   beforeEach(async () => {
     vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'setInterval', 'clearInterval'] })
+    mockState.squirrel?.removeAllListeners()
     cacheDir = await mkdtemp(join(tmpdir(), 'kettu-channel-cache-'))
     userDataDir = await mkdtemp(join(tmpdir(), 'kettu-channel-data-'))
     pendingDir = join(cacheDir, 'pending')
@@ -176,7 +187,11 @@ describe('switching the update channel (#10805)', () => {
     await rm(userDataDir, { recursive: true, force: true })
   })
 
-  function start(channel: Channel, automatic: SettingsFile['updates']['automatic'] = 'download') {
+  function start(
+    channel: Channel,
+    automatic: SettingsFile['updates']['automatic'] = 'download',
+    platform: 'win32' | 'darwin' | 'linux' = 'win32',
+  ) {
     let settings: SettingsFile = {
       ...DEFAULT_SETTINGS,
       onboarding: { done: true, step: 'welcome' },
@@ -197,7 +212,9 @@ describe('switching the update channel (#10805)', () => {
         update: (changes: Partial<AppState>) => Object.assign(state, changes),
       } as unknown as AppStateStore,
       settings: () => settings,
-      platform: 'win32',
+      platform,
+      checkBundleWritable: async () => {},
+      deviceOf: async () => 1,
       userDataDir,
       cacheDir,
       requestRestart: () => true,
@@ -403,5 +420,97 @@ describe('switching the update channel (#10805)', () => {
     auto.feeds[1]!.answer(BETA)
     await settle()
     expect(updater.getStatus().state).toMatchObject({ kind: 'ready', version: BETA })
+  })
+
+  it('on macOS, keeps reporting a prepared beta that Squirrel.Mac will still install on quit (#11128)', async () => {
+    const { updater, switchTo } = start('beta', 'download', 'darwin')
+    await check(updater)
+    auto.feeds[0]!.answer(BETA)
+    await settle()
+    expect(updater.getStatus().state).toMatchObject({ kind: 'ready', version: BETA })
+    // Squirrel.Mac finished preparing the beta: switching back to Stable cannot revoke it.
+    mockState.squirrel!.emit('update-downloaded')
+
+    switchTo('stable')
+    await settle()
+    expect(updater.getStatus()).toMatchObject({
+      channel: 'stable',
+      discardedInstallsOnQuit: BETA,
+    })
+
+    // Stable has no newer version: status stays idle, yet still tells the user BETA installs on quit.
+    auto.feeds[1]!.answer(null)
+    await settle()
+    expect(updater.getStatus()).toMatchObject({
+      channel: 'stable',
+      state: { kind: 'idle' },
+      discardedInstallsOnQuit: BETA,
+    })
+  })
+
+  it('on macOS, clears the quit-install warning if Squirrel.Mac fails before preparing the discarded beta (#11128)', async () => {
+    const { updater, switchTo } = start('beta', 'download', 'darwin')
+    // Mimic MacUpdater forwarding nativeUpdater errors to autoUpdater.
+    mockState.squirrel!.on('error', (err: Error) => auto.emit('error', err))
+    await check(updater)
+    auto.feeds[0]!.answer(BETA)
+    await settle()
+
+    // Switch back to Stable while Squirrel.Mac is still preparing.
+    switchTo('stable')
+    await settle()
+    expect(updater.getStatus().discardedInstallsOnQuit).toBe(BETA)
+
+    // Closing the proxy server makes Squirrel.Mac fail before staging: warning clears and Stable check succeeds.
+    mockState.squirrel!.emit('error', new Error('Could not read from closed proxy server'))
+    await settle()
+    expect(updater.getStatus().discardedInstallsOnQuit).toBeUndefined()
+    expect(updater.getStatus().state.kind).not.toBe('error')
+
+    auto.feeds[1]!.answer(null)
+    await settle()
+    expect(updater.getStatus()).toMatchObject({
+      channel: 'stable',
+      state: { kind: 'idle' },
+    })
+    expect(updater.getStatus().discardedInstallsOnQuit).toBeUndefined()
+  })
+
+  it('on macOS, does not report quit-install when a beta is cancelled before finishing download (#11128)', async () => {
+    const { updater, switchTo } = start('beta', 'download', 'darwin')
+    auto.holdDownloads = true
+    await check(updater)
+    auto.feeds[0]!.answer(BETA)
+    await settle()
+    expect(updater.getStatus().state).toMatchObject({ kind: 'downloading', version: BETA })
+
+    switchTo('stable')
+    await settle()
+    expect(updater.getStatus().discardedInstallsOnQuit).toBeUndefined()
+    auto.feeds[1]!.answer(null)
+    await settle()
+    expect(updater.getStatus().discardedInstallsOnQuit).toBeUndefined()
+  })
+
+  it('on macOS, clears discardedInstallsOnQuit when a replacement Stable update is handed to Squirrel.Mac (#11128)', async () => {
+    const { updater, switchTo } = start('beta', 'download', 'darwin')
+    await check(updater)
+    auto.feeds[0]!.answer(BETA)
+    await settle()
+    mockState.squirrel!.emit('update-downloaded')
+
+    switchTo('stable')
+    await settle()
+    expect(updater.getStatus().discardedInstallsOnQuit).toBe(BETA)
+
+    auto.feeds[1]!.answer(STABLE)
+    await settle()
+    expect(updater.getStatus().state).toMatchObject({ kind: 'ready', version: STABLE })
+    expect(updater.getStatus().discardedInstallsOnQuit).toBeUndefined()
+
+    // If Squirrel.Mac fails to prepare the replacement Stable package, it still holds BETA.
+    mockState.squirrel!.emit('error', new Error('Signature verification failed'))
+    await settle()
+    expect(updater.getStatus().discardedInstallsOnQuit).toBe(BETA)
   })
 })
