@@ -1,5 +1,16 @@
 import { EventEmitter } from 'node:events'
-import { mkdtemp, readFile, rm, utimes, writeFile } from 'node:fs/promises'
+import {
+  chmod,
+  lstat,
+  mkdir,
+  mkdtemp,
+  readFile,
+  rm,
+  stat,
+  symlink,
+  utimes,
+  writeFile,
+} from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
@@ -17,6 +28,7 @@ import {
   removeLogSecret,
   resetProcessLogForTests,
   setLogRedactorForTests,
+  sideLog,
   writeLog,
 } from './process-log'
 import { createRedactor } from './redact'
@@ -284,4 +296,52 @@ describe('process log stderr forwarding and redaction (#10958)', () => {
     expect(await readFile(protectedLog, 'utf8')).toBe('service output\n')
     await expect(readFile(staleLog, 'utf8')).rejects.toMatchObject({ code: 'ENOENT' })
   })
+
+  it.skipIf(process.platform === 'win32')(
+    'tightens existing log folder and regular log/verbose files on startup without modifying parent folders or symlinks',
+    async () => {
+      const root = await mkdtemp(path.join(tmpdir(), 'kettu-process-log-perm-'))
+      dirs.push(root)
+      const sharedParent = path.join(root, 'shared-parent')
+      const logDir = path.join(sharedParent, 'logs')
+      const outsideDir = path.join(root, 'outside')
+      await mkdir(logDir, { recursive: true, mode: 0o755 })
+      await mkdir(outsideDir, { mode: 0o755 })
+      await chmod(sharedParent, 0o755)
+      await chmod(logDir, 0o755)
+      await chmod(outsideDir, 0o755)
+
+      const existingMain = path.join(logDir, 'daemon.log')
+      const existingRotated = path.join(logDir, 'daemon.1.log')
+      const existingVerbose = path.join(logDir, 'verbose-agent-claude.log')
+      const outsideFile = path.join(outsideDir, 'keep-mode.log')
+      const linkedLog = path.join(logDir, 'linked.log')
+      for (const file of [existingMain, existingRotated, existingVerbose, outsideFile]) {
+        await writeFile(file, 'old\n', 'utf8')
+        await chmod(file, 0o644)
+      }
+      await symlink(outsideFile, linkedLog)
+
+      openProcessLog({
+        dir: logDir,
+        name: 'daemon',
+        verbose: true,
+        echo: false,
+        prune: true,
+      })
+      writeLog('info', 'daemon', 'started')
+      sideLog('verbose', 'agent-new').write('traffic', 'prompt detail')
+      await flushLog()
+
+      expect((await stat(sharedParent)).mode & 0o777).toBe(0o755)
+      expect((await stat(logDir)).mode & 0o777).toBe(0o700)
+      expect((await stat(existingMain)).mode & 0o777).toBe(0o600)
+      expect((await stat(existingRotated)).mode & 0o777).toBe(0o600)
+      expect((await stat(existingVerbose)).mode & 0o777).toBe(0o600)
+      expect((await stat(path.join(logDir, 'verbose-agent-new.log'))).mode & 0o777).toBe(0o600)
+      // Symlink target outside the log directory must not be modified.
+      expect((await lstat(linkedLog)).isSymbolicLink()).toBe(true)
+      expect((await stat(outsideFile)).mode & 0o777).toBe(0o644)
+    },
+  )
 })

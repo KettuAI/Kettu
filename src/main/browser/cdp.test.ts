@@ -9,6 +9,9 @@ class FakeCdpTarget implements CdpTarget {
   readonly sent: Array<{ method: string; params: Record<string, unknown> }> = []
   private readonly listeners = new Set<CdpMessageListener>()
   dpr = 1
+  scrollX = 0
+  scrollY = 0
+  useLayoutViewportOnly = false
   viewportWidth = 1280
   viewportHeight = 800
   contentWidth = 1280
@@ -45,16 +48,33 @@ class FakeCdpTarget implements CdpTarget {
         }
         return { result: { value: undefined } } as T
       case 'Page.getLayoutMetrics':
-        return {
-          cssVisualViewport: {
-            clientWidth: this.viewportWidth,
-            clientHeight: this.viewportHeight,
-          },
-          cssContentSize: {
-            width: this.contentWidth,
-            height: this.contentHeight,
-          },
-        } as T
+        return (
+          this.useLayoutViewportOnly
+            ? {
+                cssLayoutViewport: {
+                  pageX: this.scrollX,
+                  pageY: this.scrollY,
+                  clientWidth: this.viewportWidth,
+                  clientHeight: this.viewportHeight,
+                },
+                cssContentSize: {
+                  width: this.contentWidth,
+                  height: this.contentHeight,
+                },
+              }
+            : {
+                cssVisualViewport: {
+                  pageX: this.scrollX,
+                  pageY: this.scrollY,
+                  clientWidth: this.viewportWidth,
+                  clientHeight: this.viewportHeight,
+                },
+                cssContentSize: {
+                  width: this.contentWidth,
+                  height: this.contentHeight,
+                },
+              }
+        ) as T
       case 'Page.captureScreenshot':
         return { data: this.screenshotData } as T
       default:
@@ -156,5 +176,102 @@ describe('BrowserCdp browser_take_screenshot', () => {
     })
     expect(result.image).toBe(FAKE_JPEG_BASE64)
     expect(result.imageMimeType).toBe('image/jpeg')
+  })
+
+  it('starts high-DPR viewport screenshot clips at the current viewport scroll offset (#11257)', async () => {
+    const target = new FakeCdpTarget()
+    target.dpr = 2
+    target.scrollX = 120
+    target.scrollY = 640
+    target.viewportWidth = 1280
+    target.viewportHeight = 800
+    const cdp = makeCdp(target)
+
+    await cdp.call('s1', 'browser_take_screenshot', {}, wait())
+
+    const captureCall = target.sent.find((entry) => entry.method === 'Page.captureScreenshot')
+    expect(captureCall?.params).toEqual({
+      format: 'jpeg',
+      quality: 85,
+      fromSurface: true,
+      clip: {
+        x: 120,
+        y: 640,
+        width: 1280,
+        height: 800,
+        scale: MAX_SHOT_SIDE / (1280 * 2),
+      },
+      captureBeyondViewport: false,
+    })
+
+    // Falls back to cssLayoutViewport scroll offset and clamps negative rubber-band overscroll.
+    target.sent.length = 0
+    target.useLayoutViewportOnly = true
+    target.scrollX = -15
+    target.scrollY = 480
+    await cdp.call('s1', 'browser_take_screenshot', {}, wait())
+    const fallbackCall = target.sent.find((entry) => entry.method === 'Page.captureScreenshot')
+    expect(fallbackCall?.params.clip).toEqual({
+      x: 0,
+      y: 480,
+      width: 1280,
+      height: 800,
+      scale: MAX_SHOT_SIDE / (1280 * 2),
+    })
+
+    // full_page captures remain anchored at (0, 0) even when scrolled.
+    target.sent.length = 0
+    target.scrollX = 120
+    target.scrollY = 640
+    await cdp.call('s1', 'browser_take_screenshot', { full_page: true }, wait())
+    const fullCall = target.sent.find((entry) => entry.method === 'Page.captureScreenshot')
+    expect(fullCall?.params).toMatchObject({
+      clip: { x: 0, y: 0 },
+      captureBeyondViewport: true,
+    })
+  })
+
+  it('waits during origin prompts and includes navigation notices in action results (#11208)', async () => {
+    const target = new FakeCdpTarget()
+    const origSend = target.sendCommand.bind(target)
+    target.sendCommand = async <T = unknown>(
+      method: string,
+      params: Record<string, unknown> = {},
+    ): Promise<T> => {
+      if (method === 'Page.getFrameTree') {
+        return { frameTree: { frame: { id: 'f1' } } } as T
+      }
+      if (method === 'Accessibility.getFullAXTree') {
+        return {
+          nodes: [{ nodeId: '1', role: { value: 'RootWebArea' }, name: { value: 'Checkout' } }],
+        } as T
+      }
+      return origSend(method, params)
+    }
+    const cdp = makeCdp(target)
+
+    let waiting = true
+    const listeners = new Set<(on: boolean) => void>()
+    const pending = cdp.call('s1', 'browser_press_key', { key: 'Enter' }, wait(), {
+      isWaiting: () => waiting,
+      onWaitChange: (listener) => {
+        listeners.add(listener)
+        return () => listeners.delete(listener)
+      },
+    })
+
+    // Resolve the simulated origin wait shortly after the keypress starts settling.
+    setTimeout(() => {
+      cdp.navigationNotice(
+        'tab-1',
+        'Allowed https://pay.example, but the blocked request was a form submission. Submit the form again.',
+      )
+      waiting = false
+      for (const listener of listeners) listener(false)
+    }, 60)
+
+    const result = await pending
+    expect(result.text).toContain('Pressed Enter.')
+    expect(result.text).toContain('Submit the form again.')
   })
 })

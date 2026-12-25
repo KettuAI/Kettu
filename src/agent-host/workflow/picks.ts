@@ -526,16 +526,63 @@ export function sameModelTarget(
   a: { agentId: AgentId; model: string | null },
   b: { agentId: AgentId; model: string | null },
   agents: readonly WorkflowAgent[],
+  options?: { conservativeOnUnknownDefault?: boolean },
 ): boolean {
   if (a.agentId !== b.agentId) return false
-  if (a.model === b.model) return true
+  const norm = (value: string | null): string | null => value?.trim() || null
+  const rawA = norm(a.model)
+  const rawB = norm(b.model)
+  if (rawA === rawB) return true
   const agent = agents.find((entry) => entry.id === a.agentId)
   const defaultModel =
     agent?.defaultModel?.trim() ||
-    (agent?.models && agent.models.length === 1 ? agent.models[0]!.value : null)
-  const modelA = a.model ?? defaultModel
-  const modelB = b.model ?? defaultModel
-  return modelA !== null && modelA === modelB
+    (agent?.models && agent.models.length === 1 ? agent.models[0]!.value.trim() || null : null)
+  const modelA = rawA ?? defaultModel
+  const modelB = rawB ?? defaultModel
+  if (modelA === null || modelB === null) {
+    return options?.conservativeOnUnknownDefault === true
+  }
+  return modelA === modelB
+}
+
+/**
+ * Whether an automatic plan-limit account handoff to `(agentId, model)` stays inside `task`'s
+ * policy: blocks `locked` tasks, enforces `autoPick` / pool / cross-review for `auto` and `follow`.
+ */
+export function allowsAutoFallbackTarget(params: {
+  task: TaskRecord
+  step: WorkflowStep
+  autoModeTask: boolean
+  agentId: AgentId
+  model: string
+  agents: readonly WorkflowAgent[]
+  allowed: (agent: WorkflowAgent) => boolean
+}): boolean {
+  const { task, step, autoModeTask, agentId, model, agents, allowed } = params
+  if (task.stepModel?.mode === 'locked') return false
+
+  const crossReview = enforcesCrossReview(task, step)
+  const enforcePool = autoModeTask || step.role !== undefined || crossReview
+  const pool = effectiveAutoPool(task)
+  if (enforcePool && pool !== null && !isInAutoModelPool(pool, agentId, model)) return false
+
+  const agent = agents.find((a) => a.id === agentId)
+  if (!agent || agent.disabled || agent.missing || !STEP_HARNESSES.has(agent.harness)) {
+    return false
+  }
+  if (!allowed(agent)) return false
+
+  if (
+    crossReview &&
+    reviewed(task, step).some((done) =>
+      sameModelTarget(done, { agentId, model }, agents, {
+        conservativeOnUnknownDefault: true,
+      }),
+    )
+  ) {
+    return false
+  }
+  return true
 }
 
 /**

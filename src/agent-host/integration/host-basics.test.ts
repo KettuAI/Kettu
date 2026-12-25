@@ -17,10 +17,11 @@ import type { Diagnostics } from '../diagnostics'
 import type { HostedDriver } from '../driver'
 import type { ConfigOption, Patch, ThreadEntry, ToolEntry } from '@shared/thread'
 import { withFreshModels } from '../agent-options'
-import { randomBytes } from 'node:crypto'
+import { createHash, randomBytes } from 'node:crypto'
 import type { PortDevice } from '@shared/remote/device'
 import { PortHub, type Handlers, type Validators } from '../rpc'
 import { FakeAppServer, threadResponse, turn } from '../testing/fake-app-server'
+import { INLINE_MEDIA_LIMIT } from '../threads/model'
 
 vi.setConfig({ testTimeout: 60_000 })
 
@@ -473,6 +474,191 @@ describe('device-images', () => {
         content: [{ type: 'ref', ref: { kind: 'unsupported', label: 'image/png' } }],
       },
     ])
+  })
+
+  it('replaces large images in live session.patches with blob refs only for peers advertising patchImageRefs', async () => {
+    dir = await tempFolder('kettu-patch-images-')
+    const pngHead = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a])
+    const largeBytes = Buffer.concat([pngHead, Buffer.alloc(INLINE_MEDIA_LIMIT + 4_096, 0x42)])
+    const largeBase64 = largeBytes.toString('base64')
+    const largeHash = createHash('sha256').update(largeBytes).digest('hex')
+    const smallBytes = Buffer.concat([pngHead, Buffer.alloc(256, 0x24)])
+    const smallBase64 = smallBytes.toString('base64')
+
+    const toolItem = {
+      type: 'mcpToolCall',
+      id: 'shot-1',
+      server: 'browser',
+      tool: 'screenshot',
+      status: 'completed',
+      arguments: {},
+      result: {
+        content: [
+          { type: 'image', mimeType: 'image/png', data: largeBase64 },
+          { type: 'image', mimeType: 'image/png', data: smallBase64 },
+        ],
+      },
+      error: null,
+      durationMs: 1,
+    }
+
+    const server = new FakeAppServer()
+    const started: { threadId?: string; turnId?: string } = {}
+    let resumed = false
+    server.on('turn/start', (params, self) => {
+      const turnId = self.nextTurnId()
+      const input = params.input as { text?: string }[]
+      if (input[0]?.text === 'take shot') {
+        Object.assign(started, { threadId: params.threadId, turnId })
+      }
+      return { turn: turn(turnId) }
+    })
+    server.on('thread/resume', (params) => {
+      resumed = true
+      const threadId = String(params.threadId)
+      const base = threadResponse(threadId)
+      return {
+        ...base,
+        thread: {
+          ...base.thread,
+          turns: [
+            {
+              id: 'turn-replay',
+              status: 'completed' as const,
+              error: null,
+              items: [
+                {
+                  type: 'userMessage' as const,
+                  id: 'u-1',
+                  content: [{ type: 'text' as const, text: 'take shot' }],
+                },
+                toolItem,
+              ],
+            },
+          ],
+        },
+      }
+    })
+
+    const host = await startTestHost({
+      userDataPath: dir,
+      fakeAppServer: server,
+      sessionTimings: { flushMs: 0, checkpointMs: 60_000 },
+    })
+    hosts.push(host)
+
+    const window = host.connect()
+    const modern = host.connect({
+      id: `${'1'.repeat(31)}a`,
+      name: 'New Desktop',
+      imageRefs: true,
+      patchImageRefs: true,
+    })
+    const legacyWithRefs = host.connect({
+      id: `${'2'.repeat(31)}b`,
+      name: 'Older Desktop',
+      imageRefs: true,
+    })
+    const legacyNoRefs = host.connect({
+      id: `${'3'.repeat(31)}c`,
+      name: 'Oldest Phone',
+    })
+
+    const { id } = await window.request('sessions.create', {
+      agentId: 'codex',
+      projectPath: host.project,
+    })
+    await Promise.all([
+      window.open(id),
+      modern.open(id),
+      legacyWithRefs.open(id),
+      legacyNoRefs.open(id),
+    ])
+    await window.untilStatus(id, 'ready')
+
+    void window.request('sessions.prompt', {
+      sessionId: id,
+      content: [{ type: 'text', text: 'take shot' }],
+    })
+    await vi.waitFor(() => expect(started.turnId).toBeDefined())
+
+    server.notify('item/started', {
+      ...started,
+      item: { ...toolItem, status: 'inProgress', result: null },
+    })
+    server.notify('item/completed', { ...started, item: toolItem })
+    server.notify('turn/completed', { ...started, turn: turn(started.turnId!, 'completed') })
+
+    const hasToolDone = (entry: ThreadEntry) =>
+      entry.kind === 'tool' && entry.id === 't:shot-1' && entry.status === 'completed'
+    await Promise.all([
+      window.untilEntry(id, hasToolDone),
+      modern.untilEntry(id, hasToolDone),
+      legacyWithRefs.untilEntry(id, hasToolDone),
+      legacyNoRefs.untilEntry(id, hasToolDone),
+    ])
+
+    // Modern ports receive the large image as a blob ref and the small image inline.
+    for (const port of [window, modern]) {
+      const patchImages = imagesIn(patchesOf(port, id))
+      expect(patchImages).toContainEqual({ kind: 'image', mimeType: 'image/png', blob: largeHash })
+      expect(patchImages).toContainEqual({
+        kind: 'image',
+        mimeType: 'image/png',
+        data: smallBase64,
+      })
+      expect(patchImages.some((img) => img.data === largeBase64)).toBe(false)
+    }
+
+    // Legacy peers without patchImageRefs (with or without imageRefs) MUST keep receiving full inline bytes.
+    for (const port of [legacyWithRefs, legacyNoRefs]) {
+      const patchImages = imagesIn(patchesOf(port, id))
+      expect(patchImages).toContainEqual({
+        kind: 'image',
+        mimeType: 'image/png',
+        data: largeBase64,
+      })
+      expect(patchImages).toContainEqual({
+        kind: 'image',
+        mimeType: 'image/png',
+        data: smallBase64,
+      })
+      expect(patchImages.some((img) => 'blob' in img)).toBe(false)
+      expect(JSON.stringify(patchesOf(port, id))).not.toContain('"unsupported"')
+    }
+
+    // Stored before emitting: sessions.blob succeeds immediately even before checkpoint runs.
+    const liveBlob = await modern.request('sessions.blob', { sessionId: id, hash: largeHash })
+    expect(liveBlob.mimeType).toBe('image/png')
+    expect(Buffer.from(liveBlob.bytes).equals(largeBytes)).toBe(true)
+
+    // Survives session close/unload and a reconnected peer reading the blob.
+    await window.request('sessions.close', { sessionId: id })
+    await window.untilStatus(id, 'closed')
+    const reconnected = host.connect({
+      id: `${'4'.repeat(31)}d`,
+      name: 'Reconnected',
+      imageRefs: true,
+      patchImageRefs: true,
+    })
+    await reconnected.open(id)
+    const afterCloseBlob = await reconnected.request('sessions.blob', {
+      sessionId: id,
+      hash: largeHash,
+    })
+    expect(Buffer.from(afterCloseBlob.bytes).equals(largeBytes)).toBe(true)
+
+    // Survives a reconnect + thread/resume replay that re-emits the large image.
+    await reconnected.request('sessions.prompt', {
+      sessionId: id,
+      content: [{ type: 'text', text: 'after replay' }],
+    })
+    await vi.waitFor(() => expect(resumed).toBe(true))
+    const afterReplayBlob = await reconnected.request('sessions.blob', {
+      sessionId: id,
+      hash: largeHash,
+    })
+    expect(Buffer.from(afterReplayBlob.bytes).equals(largeBytes)).toBe(true)
   })
 })
 

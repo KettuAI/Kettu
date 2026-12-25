@@ -1575,6 +1575,105 @@ describe('renderer store async synchronization races', { timeout: 20_000 }, () =
       vi.advanceTimersByTime(threadsMod.BACKGROUND_FLUSH_MS)
       expect(threadsMod.useThreadsStore.getState().replicas['live']?.seq).toBe(3)
     })
+
+    it('keeps 5 conversations hot across 16 switches while 7 running subagents are observed', async () => {
+      const threadsMod = await import('./threads')
+
+      const fullReads: string[] = []
+      const unwatched: string[] = []
+      hostMock.mockImplementation((method: string, params?: { sessionId?: string }) => {
+        const id = params?.sessionId ?? ''
+        if (method === 'sessions.open' || method === 'sessions.snapshot') {
+          fullReads.push(id)
+          const snap = makeSnapshot(id, 1)
+          if (id.startsWith('sub-')) {
+            snap.session = {
+              ...snap.session,
+              status: 'running',
+              parentId: 'conv-1',
+              origin: 'subagent',
+            }
+          }
+          return Promise.resolve(snap)
+        }
+        if (method === 'sessions.unwatch') {
+          unwatched.push(id)
+          return Promise.resolve(undefined)
+        }
+        return Promise.resolve(undefined)
+      })
+
+      const conversations = ['conv-1', 'conv-2', 'conv-3', 'conv-4', 'conv-5']
+      const subagents = Array.from({ length: 7 }, (_, i) => `sub-${i + 1}`)
+
+      // Open all 5 conversations once, with 7 running subagent cards observed on conv-1.
+      let releaseCards: (() => void)[] = []
+      const mountSubagentCards = async () => {
+        releaseCards = []
+        for (const subId of subagents) {
+          await threadsMod.observeSession(subId)
+          releaseCards.push(threadsMod.registerLiveViewer(subId))
+        }
+      }
+      const unmountSubagentCards = () => {
+        for (const release of releaseCards) release()
+        releaseCards = []
+      }
+
+      for (const convId of conversations) {
+        unmountSubagentCards()
+        threadsMod.keepWatched([convId])
+        await threadsMod.focusSession(convId)
+        if (convId === 'conv-1') await mountSubagentCards()
+      }
+      await flushMicrotasks()
+
+      // Clear initial-load counts, then switch 16 times across all 5 conversations.
+      fullReads.length = 0
+      unwatched.length = 0
+      for (let step = 0; step < 16; step++) {
+        const nextId = conversations[step % conversations.length]!
+        unmountSubagentCards()
+        threadsMod.keepWatched([nextId])
+        await threadsMod.focusSession(nextId)
+        if (nextId === 'conv-1') await mountSubagentCards()
+      }
+      await flushMicrotasks()
+
+      expect(fullReads).toEqual([])
+      expect(unwatched).toEqual([])
+      for (const convId of conversations) {
+        expect(threadsMod.useThreadsStore.getState().replicas[convId]?.status).toBe('ready')
+      }
+
+      // Opening a subagent directly promotes it into the normal user watch pool.
+      unmountSubagentCards()
+      threadsMod.keepWatched(['sub-1'])
+      await threadsMod.focusSession('sub-1')
+      expect(fullReads).toEqual([])
+
+      // Observing many additional subagents caps only the observer pool and never evicts user conversations or the promoted subagent.
+      for (let i = 8; i <= 30; i++) {
+        await threadsMod.observeSession(`sub-${i}`)
+      }
+      await flushMicrotasks()
+      for (const convId of conversations) {
+        expect(threadsMod.useThreadsStore.getState().replicas[convId]?.status).toBe('ready')
+      }
+      expect(threadsMod.useThreadsStore.getState().replicas['sub-1']?.status).toBe('ready')
+      expect(unwatched.some((id) => id.startsWith('conv-'))).toBe(false)
+      expect(unwatched).not.toContain('sub-1')
+      expect(unwatched.length).toBeGreaterThan(0)
+
+      // Rewatch refreshes observed subagents alongside user conversations, and forgetSession drops them.
+      fullReads.length = 0
+      threadsMod.rewatchAll((id) => id === 'sub-30')
+      await flushMicrotasks()
+      expect(fullReads).toContain('sub-30')
+
+      threadsMod.forgetSession('sub-30')
+      expect(threadsMod.useThreadsStore.getState().replicas['sub-30']).toBeUndefined()
+    })
   })
 
   describe('SessionIndex incremental parity and cache isolation', () => {
