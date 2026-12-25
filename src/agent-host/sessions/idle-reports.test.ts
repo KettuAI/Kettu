@@ -737,11 +737,11 @@ describe('sub-session completion reports while stuck in waitingBackground (#1183
       expect((await fx.sessions.open(parentId)).session.status).toBe('ready'),
     )
 
-    // Parent sends a round-2 follow-up with report: true (steered into the open prompt).
+    // Parent sends a round-2 follow-up (default report enabled, steered into the open prompt).
     await fx.sessions.sendFromTool(
       childId,
       'Do step 2',
-      { sessionId: parentId, title: 'Coordinator', report: true },
+      { sessionId: parentId, title: 'Coordinator' },
       false,
     )
     await vi.advanceTimersByTimeAsync(100)
@@ -881,8 +881,7 @@ describe('sub-session completion reports while stuck in waitingBackground (#1183
       from: {
         sessionId: botMainId,
         title: 'Bot Main',
-        report: true,
-        bot: { id: 'bot-1', name: 'Ops', handle: 'ops', role: 'main' },
+        bot: { id: 'bot-1', name: 'Ops', level: 'full' },
       },
     })
     workSessionId = work.sessionId
