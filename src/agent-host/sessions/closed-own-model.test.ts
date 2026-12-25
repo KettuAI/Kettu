@@ -140,11 +140,17 @@ async function launch(storedConfig: ConfigOption[], savedRecordConfig?: Record<s
   })
   const sessionId = 'closed-opencode'
   await threads.write(sessionId, {
-    head: { agentId: OPENCODE, acpSessionId: 'acp-1', projectPath: workDir },
+    head: { agentId: OPENCODE, acpSessionId: 'acp-1' },
     session: {
+      title: 'Closed OpenCode',
       config: storedConfig,
       commands: [],
       usage: null,
+      subagent: null,
+      context: null,
+      sideChat: null,
+      speed: null,
+      lastRequest: null,
     },
     entries: [
       {
@@ -207,7 +213,7 @@ async function launch(storedConfig: ConfigOption[], savedRecordConfig?: Record<s
     agentProviders: {
       getConfig: () => ({ bindings: [] }),
       isProviderClearedSync: () => false,
-      library: { getProviderSync: (id: string) => ({ id, name: id.toUpperCase() }) },
+      library: { getProviderSync: (id: string) => ({ id, name: id.toUpperCase(), models: [] }) },
       getProvider: async (id: string) => ({ id, name: id.toUpperCase(), models: [] }),
       resolveBoundProviderForModelSync: () => null,
       canPassThroughBareModelSync: () => false,

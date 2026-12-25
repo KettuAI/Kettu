@@ -242,7 +242,7 @@ describe('handoff from a closed session (#11332)', () => {
     })
   }
 
-  it('sends the chosen own model option from a closed session with empty config, with or without a pending role, and guards setProvider follow-ups', async () => {
+  it('sends the chosen own model option from a closed session with empty config, with or without a pending role', async () => {
     seedClosedOptions()
     setSession({ status: 'closed', provider: DEEPSEEK, config: [] }, ['u1'])
 
