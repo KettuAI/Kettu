@@ -2,6 +2,7 @@
 // that method's credentials are gone, though agy still holds a Google sign-in. Kettu then checks
 // for that sign-in in a scratch agy and signs the running agy in with it, never opening a browser.
 
+import { existsSync } from 'node:fs'
 import { access, chmod, mkdir, writeFile } from 'node:fs/promises'
 import path from 'node:path'
 import { agent, methods, RequestError } from '@agentclientprotocol/sdk/unstable'
@@ -11,7 +12,7 @@ import type { SessionSummary } from '@shared/agent-host'
 import { AcpConnection, inProcessTransport } from './acp/connection'
 import { AgentManager } from './agents'
 import { ANTIGRAVITY } from './agents/antigravity'
-import { removeAgyLocalSignIn, writeAgyTokenFile } from './antigravity-token'
+import { AGY_TOKEN_FILENAME, removeAgyLocalSignIn, writeAgyTokenFile } from './antigravity-token'
 import type { LaunchSpec } from './catalog'
 import { AgentRequestError, type AgentConnection, type AgentInit } from './connection'
 import { Diagnostics } from './diagnostics'
@@ -603,5 +604,339 @@ describe('the API key of a Google Antigravity that has not run yet (#9870)', () 
     expect(await envMethods(agents)).toEqual([])
     await agents.stopAll()
     expect(await envMethods(agents)).toEqual([])
+  })
+})
+
+describe('Antigravity logout process cleanup', () => {
+  async function createLogoutHarness(options: { isolated: boolean }) {
+    const root = await tempFolder('kettu-agy-logout-')
+    const ownHome = options.isolated ? path.join(root, 'isolated-account') : null
+    const tokenFile = ownHome
+      ? path.join(ownHome, '.gemini', 'antigravity-cli', AGY_TOKEN_FILENAME)
+      : null
+    if (ownHome) {
+      await writeAgyTokenFile(
+        ownHome,
+        JSON.stringify({
+          token: {
+            access_token: 'ya29.fake-access',
+            refresh_token: '1//fake-refresh',
+            expiry: '2099-01-01T00:00:00Z',
+          },
+          auth_method: 'oauth-personal',
+          id_token_email: 'work@example.com',
+        }),
+      )
+    }
+
+    const program = path.join(root, process.platform === 'win32' ? 'agy.cmd' : 'agy')
+    await writeFile(program, '')
+    await chmod(program, 0o755)
+    const platform = process.platform === 'win32' ? 'win32' : process.platform
+    const nodeRuntime = { command: process.execPath, env: {} }
+    const agentId = options.isolated ? ('antigravity~work' as const) : ('antigravity' as const)
+
+    let seq = 0
+    let holdPrompt = false
+    let releasePrompt: (() => void) | null = null
+    let promptStartedResolve: (() => void) | null = null
+    const promptStarted = new Promise<void>((resolve) => {
+      promptStartedResolve = resolve
+    })
+    let logoutCalls = 0
+    const closedSessions: string[] = []
+
+    const fakeApp = agent({ name: 'agy-logout-test' })
+      .onRequest(methods.agent.initialize, () => ({
+        protocolVersion: 1,
+        agentCapabilities: {
+          loadSession: true,
+          sessionCapabilities: { resume: {}, close: {} },
+          auth: { logout: {} },
+        },
+        agentInfo: { name: 'antigravity', version: '1.5.31' },
+        authMethods: [{ id: 'oauth-personal', name: 'Sign in with Google', description: null }],
+      }))
+      .onRequest(methods.agent.logout, () => {
+        logoutCalls++
+        return {}
+      })
+      .onRequest(methods.agent.session.new, () => ({
+        sessionId: `agy-logout-${++seq}`,
+        configOptions: [
+          {
+            id: 'model',
+            name: 'Model',
+            category: 'model' as const,
+            type: 'select' as const,
+            currentValue: 'gemini-3-flash',
+            options: [
+              { value: 'gemini-3-flash', name: 'Gemini 3 Flash' },
+              { value: 'gemini-3-pro', name: 'Gemini 3 Pro' },
+            ],
+          },
+        ],
+      }))
+      .onRequest(methods.agent.session.close, (ctx) => {
+        closedSessions.push(ctx.params.sessionId)
+        return {}
+      })
+      .onRequest(methods.agent.session.prompt, async () => {
+        promptStartedResolve?.()
+        if (holdPrompt) {
+          await new Promise<void>((resolve) => {
+            releasePrompt = resolve
+          })
+        }
+        return { stopReason: 'end_turn' as const }
+      })
+
+    const activeConns: AcpConnection[] = []
+    const driver: ProcessDriver = {
+      kind: 'process',
+      connect: (_transport, context) => {
+        const conn = AcpConnection.connect(inProcessTransport(fakeApp), {
+          ...context.hooks,
+          agentId: context.def.id,
+          name: context.def.name,
+          ...(context.env ? { env: context.env } : {}),
+          ...(context.home ? { home: context.home } : {}),
+          ...(context.platform ? { platform: context.platform } : {}),
+        })
+        activeConns.push(conn)
+        return conn
+      },
+    }
+
+    const hostSettings: HostSettings = {
+      ...settings(program),
+      addedAgents: ownHome
+        ? [
+            {
+              id: 'antigravity~work',
+              name: 'Work Antigravity',
+              configDir: ownHome,
+              created: true,
+            },
+          ]
+        : [],
+    }
+
+    let stopCount = 0
+    let tokenExistedAtStop: boolean | null = null
+    const agents = new AgentManager({
+      catalog: [ANTIGRAVITY],
+      platform,
+      nodeRuntime,
+      appVersion: '0.0.0-test',
+      env: new EnvironmentService({
+        platform,
+        nodeRuntime,
+        baseEnv: { PATH: '', HOME: root },
+        resolve: async ({ baseEnv }) => ({
+          env: baseEnv,
+          source: 'inherited',
+          shell: null,
+          durationMs: 0,
+          warning: null,
+        }),
+        probe: async () => ({ nodeVersion: null, npmPath: null, nodePath: null }),
+      }),
+      diagnostics: new Diagnostics(),
+      launcher: {
+        launch: () => {
+          let exitedNow = false
+          let exit!: () => void
+          const exited = new Promise<{ code: number; signal: null }>((resolve) => {
+            exit = () => {
+              exitedNow = true
+              resolve({ code: 0, signal: null })
+            }
+          })
+          return {
+            pid: null,
+            startedAt: Date.now(),
+            exited,
+            get hasExited() {
+              return exitedNow
+            },
+            stop: async () => {
+              stopCount++
+              tokenExistedAtStop = tokenFile ? existsSync(tokenFile) : null
+              exit()
+              return { code: 0, signal: null }
+            },
+            kill: async () => exit(),
+            transport: {} as never,
+          }
+        },
+      },
+      settings: () => hostSettings,
+      reportsDir: path.join(root, 'reports'),
+      adaptersDir: root,
+      drivers: { 'acp-providers': driver },
+      probeCli: async () => ({ version: '1.5.31' }),
+      status: () => {},
+      processes: () => {},
+      authCommands: () => {},
+    })
+
+    const sessions = new SessionManager({
+      platform,
+      agents,
+      projects: {
+        list: () => [],
+        find: () => null,
+        resolveDirectory: async (folder: string) => folder,
+        add: async () => {},
+      } as unknown as Projects,
+      scratch: { contains: () => false } as unknown as ScratchFolders,
+      file: sessionsFile(root, () => {}),
+      returned: returnedFile(root, () => {}),
+      portOpen: () => true,
+      threads: null,
+      reportsDir: path.join(root, 'reports'),
+      diagnostics: new Diagnostics(),
+      git: () => null,
+      events: new Proxy({} as SessionEvents, { get: () => () => {} }),
+      settings: () => hostSettings,
+    })
+    await sessions.load()
+
+    return {
+      root,
+      agentId,
+      tokenFile,
+      agents,
+      sessions,
+      closedSessions,
+      promptStarted,
+      setHoldPrompt: (value: boolean) => {
+        holdPrompt = value
+      },
+      releasePrompt: () => releasePrompt?.(),
+      logoutCalls: () => logoutCalls,
+      stopCount: () => stopCount,
+      tokenExistedAtStop: () => tokenExistedAtStop,
+      cleanup: async () => {
+        releasePrompt?.()
+        for (const conn of activeConns) conn.close()
+        await sessions.shutdown()
+        await agents.stopAll()
+      },
+    }
+  }
+
+  it('releases idle sessions and stops the ownHome agy process before removing local credentials', async () => {
+    const h = await createLogoutHarness({ isolated: true })
+    try {
+      const created = await h.sessions.create({ agentId: h.agentId, projectPath: h.root })
+      expect(h.agents.runtime(h.agentId)).not.toBeNull()
+      expect(existsSync(h.tokenFile!)).toBe(true)
+
+      await h.agents.logout(h.agentId)
+
+      expect(h.logoutCalls()).toBe(1)
+      expect(h.closedSessions).toEqual([created.acpSessionId])
+      expect(h.stopCount()).toBe(1)
+      expect(h.tokenExistedAtStop()).toBe(true)
+      expect(h.agents.runtime(h.agentId)).toBeNull()
+      expect(existsSync(h.tokenFile!)).toBe(false)
+    } finally {
+      await h.cleanup()
+    }
+  })
+
+  it('drops prepared sessions and stops the ownHome agy process on logout', async () => {
+    const h = await createLogoutHarness({ isolated: true })
+    try {
+      await h.sessions.prepare({ agentId: h.agentId, projectPath: h.root }, 'window')
+      expect(h.agents.runtime(h.agentId)).not.toBeNull()
+
+      await h.agents.logout(h.agentId)
+
+      expect(h.stopCount()).toBe(1)
+      expect(h.tokenExistedAtStop()).toBe(true)
+      expect(h.agents.runtime(h.agentId)).toBeNull()
+      expect(existsSync(h.tokenFile!)).toBe(false)
+    } finally {
+      await h.cleanup()
+    }
+  })
+
+  it('keeps the ownHome agy process running while a busy turn is in flight on logout', async () => {
+    const h = await createLogoutHarness({ isolated: true })
+    try {
+      const created = await h.sessions.create({ agentId: h.agentId, projectPath: h.root })
+      h.setHoldPrompt(true)
+      const turn = h.sessions.prompt(created.id, [{ type: 'text', text: 'still working' }])
+      await h.promptStarted
+
+      await h.agents.logout(h.agentId)
+
+      expect(h.stopCount()).toBe(0)
+      expect(h.agents.runtime(h.agentId)).not.toBeNull()
+
+      h.releasePrompt()
+      await turn
+    } finally {
+      await h.cleanup()
+    }
+  })
+
+  it('stops the default Antigravity process after releasing idle sessions on logout, but not while busy', async () => {
+    const h = await createLogoutHarness({ isolated: false })
+    try {
+      const idle = await h.sessions.create({ agentId: h.agentId, projectPath: h.root })
+      expect(h.agents.runtime(h.agentId)).not.toBeNull()
+
+      await h.agents.logout(h.agentId)
+
+      expect(h.closedSessions).toEqual([idle.acpSessionId])
+      expect(h.stopCount()).toBe(1)
+      expect(h.agents.runtime(h.agentId)).toBeNull()
+
+      const busy = await h.sessions.create({ agentId: h.agentId, projectPath: h.root })
+      h.setHoldPrompt(true)
+      const turn = h.sessions.prompt(busy.id, [{ type: 'text', text: 'working' }])
+      await h.promptStarted
+
+      await h.agents.logout(h.agentId)
+
+      expect(h.stopCount()).toBe(1)
+      expect(h.agents.runtime(h.agentId)).not.toBeNull()
+
+      h.releasePrompt()
+      await turn
+    } finally {
+      await h.cleanup()
+    }
+  })
+
+  it('re-checks liveSessions after post-removal accountChanged and stops an ownHome agy process that became idle mid-logout', async () => {
+    const h = await createLogoutHarness({ isolated: true })
+    try {
+      await h.agents.ensureReady(h.agentId)
+      let liveCount = 1
+      let accountChangedCalls = 0
+      h.agents.hooks = {
+        ...h.agents.hooks,
+        liveSessions: () => liveCount,
+        accountChanged: async () => {
+          accountChangedCalls++
+          // Simulate a busy session still active on the first pass, then becoming idle by the
+          // post-removal accountChanged pass.
+          if (accountChangedCalls >= 2) liveCount = 0
+        },
+      }
+
+      await h.agents.logout(h.agentId)
+
+      expect(accountChangedCalls).toBe(2)
+      expect(h.stopCount()).toBe(1)
+      expect(h.agents.runtime(h.agentId)).toBeNull()
+    } finally {
+      await h.cleanup()
+    }
   })
 })

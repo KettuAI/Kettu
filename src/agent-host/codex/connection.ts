@@ -3065,9 +3065,14 @@ export class CodexConnection implements AgentConnection {
   }
 
   async closeSession(sessionId: string): Promise<void> {
-    await this.call('thread/unsubscribe', { threadId: sessionId })
-    this.windows.closed(sessionId)
-    this.skillLists.closed(sessionId)
+    const before = this.threads.get(sessionId)
+    try {
+      await this.call('thread/unsubscribe', { threadId: sessionId })
+    } finally {
+      if (before && this.threads.get(sessionId) === before) this.releaseThread(sessionId, true)
+      this.windows.closed(sessionId)
+      this.skillLists.closed(sessionId)
+    }
   }
 
   archiveSession(sessionId: string): Promise<UpstreamSync> {
@@ -3104,7 +3109,7 @@ export class CodexConnection implements AgentConnection {
 
   async deleteSession(sessionId: string): Promise<UpstreamSync> {
     const outcome = await this.lifecycle.delete(sessionId)
-    this.threads.delete(sessionId)
+    this.releaseThread(sessionId, true)
     this.syncedThreadNames.delete(sessionId)
     return outcome
   }
@@ -3168,17 +3173,31 @@ export class CodexConnection implements AgentConnection {
     if (target && this.targets.get(sessionId) !== target) return
     this.targets.delete(sessionId)
     if (options?.unload) return
-    this.pending.delete(sessionId)
-    this.suggestions.delete(sessionId)
-    const record = this.threads.get(sessionId)
-    if (record) {
-      this.clearPlanProposeTimer(record)
-      record.commands = null
-      record.agentTurnId = null
-    }
+    this.releaseThread(sessionId, true)
+    this.markUnregistered(sessionId)
+  }
+
+  private markUnregistered(sessionId: string): void {
     this.unregistered.add(sessionId)
     if (this.unregistered.size > CLOSED_THREADS) {
       this.unregistered.delete(this.unregistered.values().next().value!)
+    }
+  }
+
+  private releaseThread(sessionId: string, remove: boolean): void {
+    for (const id of remove ? [sessionId, ...this.descendantsOf(sessionId)] : [sessionId]) {
+      const record = this.threads.get(id)
+      if (id !== sessionId && (!record || this.targets.has(id) || this.hasActiveTurn(record))) {
+        continue
+      }
+      if (record) {
+        this.clearPlanProposeTimer(record)
+        record.commands = null
+        record.agentTurnId = null
+        if (remove) this.threads.delete(id)
+      }
+      this.pending.delete(id)
+      this.suggestions.delete(id)
     }
   }
 
@@ -3833,9 +3852,14 @@ export class CodexConnection implements AgentConnection {
         }
         break
       }
-      case 'thread/closed':
+      case 'thread/closed': {
         for (const done of [...(this.closedWaiters.get(threadId) ?? [])]) done()
+        const rec = this.threads.get(threadId)
+        if (rec && !this.targets.has(threadId) && !this.hasActiveTurn(rec)) {
+          this.releaseThread(threadId, true)
+        }
         break
+      }
       case 'thread/name/updated': {
         if (p.threadName === undefined) return
         if (typeof p.threadName === 'string') {
@@ -4748,7 +4772,9 @@ export class CodexConnection implements AgentConnection {
       )
     } finally {
       this.collectors.delete(sessionId)
-      this.unregister(sessionId)
+      this.targets.delete(sessionId)
+      this.releaseThread(sessionId, false)
+      this.markUnregistered(sessionId)
     }
     const durationMs = Math.max(0, Math.round(performance.now() - startedAt))
     const model = result.models[0]?.model ?? this.threads.get(sessionId)?.settings.model ?? null
@@ -5388,9 +5414,8 @@ export class CodexConnection implements AgentConnection {
   }
 
   async removeHidden(sessionId: string, log: (message: string) => void): Promise<void> {
-    this.unregister(sessionId)
     const record = this.threads.get(sessionId)
-    this.threads.delete(sessionId)
+    this.unregister(sessionId)
     const failed = (error: unknown): void => {
       if (!this.isClosed) log((error as Error).message)
     }

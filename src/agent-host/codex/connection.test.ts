@@ -7111,6 +7111,130 @@ describe('speed tiers (Fast and Ultrafast)', () => {
     })
     await officialTurn
   })
+
+  it('removes closed and unregistered threads while preserving unloaded ones so live rateLimits attribution stays accurate', async () => {
+    const { server, connection, accounts, balances, codexCredits } = await connect()
+    server.on('account/read', () => ({
+      account: { type: 'chatgpt', email: 'user@example.com', planType: 'plus' },
+      requiresOpenaiAuth: true,
+    }))
+    await connection.readAuthStatus()
+
+    let seq = 0
+    server.on('thread/start', (params) => {
+      const id = `thread-11566-${++seq}`
+      const modelProvider = (params.modelProvider as string | undefined) ?? 'openai'
+      return {
+        ...threadResponse(id),
+        modelProvider,
+        thread: { ...threadResponse(id).thread, modelProvider },
+      }
+    })
+    const threadsMap = (connection as unknown as { threads: Map<string, unknown> }).threads
+
+    // 1. Open and close an official session; its thread record must be dropped.
+    const official = await connection.newSession('/project')
+    const officialTarget = threadTarget()
+    connection.register(official.sessionId, officialTarget.target)
+    expect(threadsMap.has(official.sessionId)).toBe(true)
+    connection.unregister(official.sessionId, officialTarget.target)
+    await connection.closeSession(official.sessionId)
+    expect(threadsMap.has(official.sessionId)).toBe(false)
+
+    // 2. Open a custom-provider session and unload it: record stays for recovery and keeps
+    // threadless third-party rateLimits pushes ignored while targets is empty.
+    const custom = await connection.newSession('/project', {
+      providerLaunch: {
+        env: {},
+        codexThreadConfig: {
+          modelProvider: 'kettu_relay',
+          model: 'gpt-5-relay',
+          config: { model_provider: 'kettu_relay' },
+        },
+      },
+    })
+    const customTarget = threadTarget()
+    connection.register(custom.sessionId, customTarget.target)
+    connection.unregister(custom.sessionId, customTarget.target, { unload: true })
+    expect(threadsMap.has(custom.sessionId)).toBe(true)
+
+    server.notify('account/rateLimits/updated', {
+      rateLimits: {
+        limitId: 'codex',
+        limitName: null,
+        planType: 'enterprise',
+        primary: { usedPercent: 92, windowDurationMins: 300, resetsAt: 1_798_761_600 },
+        secondary: null,
+        credits: { hasCredits: true, unlimited: false, balance: '88.00' },
+      },
+    })
+    await tick()
+    expect(accounts.at(-1)?.label).toBe('ChatGPT Plus')
+    expect(balances).toEqual([])
+    expect(codexCredits).toEqual([])
+
+    // 3. Server-side thread/closed drops an unloaded idle thread record.
+    server.notify('thread/closed', { threadId: custom.sessionId })
+    await until(() => !threadsMap.has(custom.sessionId))
+
+    // 4. Open another custom-provider session and unregister it without unload (no closeSession).
+    const custom2 = await connection.newSession('/project', {
+      providerLaunch: {
+        env: {},
+        codexThreadConfig: {
+          modelProvider: 'kettu_relay',
+          model: 'gpt-5-relay',
+          config: { model_provider: 'kettu_relay' },
+        },
+      },
+    })
+    const custom2Target = threadTarget()
+    connection.register(custom2.sessionId, custom2Target.target)
+    expect(threadsMap.has(custom2.sessionId)).toBe(true)
+    connection.unregister(custom2.sessionId, custom2Target.target)
+    expect(threadsMap.has(custom2.sessionId)).toBe(false)
+
+    // With no custom-provider threads left, threadless official rateLimits updates apply again.
+    server.notify('account/rateLimits/updated', {
+      rateLimits: {
+        limitId: 'codex',
+        limitName: null,
+        planType: 'plus',
+        primary: { usedPercent: 18, windowDurationMins: 300, resetsAt: 1_798_761_600 },
+        secondary: null,
+        credits: { hasCredits: true, unlimited: false, balance: '15.00' },
+      },
+    })
+    await until(() => codexCredits.length === 1)
+    expect(balances).toEqual([[{ label: 'Balance', amount: 15, currency: 'credits' }]])
+    expect(codexCredits).toEqual(['available'])
+
+    // 5. Direct closeSession (without prior unregister) also removes the thread record.
+    const direct = await connection.newSession('/project')
+    expect(threadsMap.has(direct.sessionId)).toBe(true)
+    await connection.closeSession(direct.sessionId)
+    expect(threadsMap.has(direct.sessionId)).toBe(false)
+
+    // 6. collectWithUsage keeps the record until removeHidden so model reporting and delete/close work.
+    const hidden = await connection.newSession('/project', { hidden: 'titles' })
+    const collectRun = connection.collectWithUsage(hidden.sessionId, 'Summarize')
+    await until(() => server.sent('turn/start').length === 1)
+    server.notify('item/completed', {
+      threadId: hidden.sessionId,
+      turnId: 'turn-1',
+      item: { type: 'agentMessage', id: 'm-collect', text: 'Summary', phase: null },
+    })
+    server.notify('turn/completed', {
+      threadId: hidden.sessionId,
+      turn: turn('turn-1', 'completed'),
+    })
+    const collected = await collectRun
+    expect(collected.model).toBe('gpt-6.1-sol')
+    expect(threadsMap.has(hidden.sessionId)).toBe(true)
+    await connection.removeHidden(hidden.sessionId, () => {})
+    expect(threadsMap.has(hidden.sessionId)).toBe(false)
+    expect(server.sent('thread/unsubscribe')).toContainEqual({ threadId: hidden.sessionId })
+  })
 })
 
 describe('inter-session notifications', () => {
