@@ -3167,6 +3167,7 @@
       "openRemote": "前往远程控制"
     },
     "away": {
+      "connect": "连接",
       "reconnect": "重新连接",
       "switchAccount": "切换账号",
       "wakeWsl": "唤醒并连接"
@@ -3310,6 +3311,9 @@
         "idle": "待唤醒",
         "disconnected": "已手动断开",
         "stopped_externally": "已在外部停止"
+      },
+      "ssh": {
+        "idle": "待机"
       }
     },
     "note": "要从手机或其他电脑连接这台电脑，请前往<link>远程控制</link>。「添加电脑…」仅用于粘贴配对链接或 SSH 添加。",
@@ -3609,7 +3613,20 @@
         "confirmTerminate": "更新"
       },
       "ssh": {
+        "connect": "连接",
+        "disconnect": "断开",
         "reconnect": "立即重连",
+        "startup": {
+          "name": "连接方式",
+          "on_launch": "随 Kettu 启动",
+          "on_demand": "连接时唤醒",
+          "manual": "仅手动",
+          "hint": {
+            "on_launch": "打开 Kettu 时自动建立 SSH 连接，断线后自动重试重连。",
+            "on_demand": "启动时不主动连接，避免唤醒自动休眠的主机；切换到该电脑或点击连接时拉起，断线后回到待机且不自动重连。",
+            "manual": "不自动连接也不后台重连；始终保持待机，直到手动点击「连接」。"
+          }
+        },
         "change": "修改…",
         "targetPort": "{{target}} · 端口 {{port}}",
         "changeTitle": "{{name}} 的 SSH 地址",
@@ -3633,6 +3650,8 @@
           "update": "没能更新 {{name}} 上的 Kettu。",
           "address": "没能登录 {{target}}，地址没有改。",
           "reconnect": "连不上 {{name}}。",
+          "disconnect": "没能断开 {{name}}。",
+          "startup": "没能保存 {{name}} 的连接方式。",
           "uninstall": "没能从 {{name}} 卸载 Kettu。"
         }
       },

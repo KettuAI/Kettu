@@ -211,7 +211,8 @@ function NewBotForm({
   const applyPackAvatar = useBotsStore((s) => s.applyPackAvatar)
   const botsById = useBotsStore((s) => s.byId)
   const botHomes = useBotsStore((s) => s.homes)
-  const targets = useBotTargets(home)
+  const targetsQuery = useBotTargets(home)
+  const { targets } = targetsQuery
   const servers = useSshServers(home)
   const agents = useBotAgentChoices(home)
   const pairedHosts = useOtherHosts()
@@ -777,6 +778,7 @@ function NewBotForm({
                 home={home}
                 grants={grants}
                 targets={targets}
+                targetsQuery={targetsQuery}
                 servers={servers}
                 kind="projects"
                 level={newLevel}

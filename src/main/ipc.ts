@@ -26,7 +26,7 @@ import {
 } from '@shared/remote/discovery'
 import {
   isHostRelayRoute,
-  isWslStartupMode,
+  isHostStartupMode,
   MAX_HOST_ADDRESSES,
   normalizeHostDisplayName,
   parseIdentityFile,
@@ -2244,6 +2244,10 @@ export function registerIpcHandlers({
     return manageSsh(id, { kind: 'address', address })
   })
   handle('hosts:reconnect', 1, (_, id) => manageSsh(id, { kind: 'reconnect' }))
+  handle('hosts:set-ssh-startup', 2, (_, id, startup) => {
+    if (!isHostStartupMode(startup)) throw new Error('"hosts:set-ssh-startup" takes a startup mode')
+    return manageSsh(id, { kind: 'startup', startup })
+  })
   handle('hosts:uninstall', 2, (_, id, data) => {
     if (typeof data !== 'boolean') throw new Error('"hosts:uninstall" takes whether to delete data')
     return manageSsh(id, { kind: 'uninstall', data })
@@ -2255,7 +2259,7 @@ export function registerIpcHandlers({
     async ({ event }, distroValue, startupValue): Promise<HostPairStart> => {
       const distro = parseWslDistroName(distroValue)
       if (!distro) return { kind: 'invalid' }
-      const startup = isWslStartupMode(startupValue) ? startupValue : 'on_launch'
+      const startup = isHostStartupMode(startupValue) ? startupValue : 'on_launch'
       const model = await computerModel()
       return pairFor(event.sender, (listener) =>
         remoteHost.addWslHost(distro, startup, model, listener),
@@ -2268,9 +2272,7 @@ export function registerIpcHandlers({
   handle('hosts:wake-wsl', 1, (_, id) => manageWsl(id, { kind: 'wake' }))
   handle('hosts:disconnect-wsl', 1, (_, id) => manageWsl(id, { kind: 'disconnect' }))
   handle('hosts:set-wsl-startup', 2, (_, id, startup) => {
-    if (!isWslStartupMode(startup)) {
-      throw new Error('"hosts:set-wsl-startup" takes a WSL startup mode')
-    }
+    if (!isHostStartupMode(startup)) throw new Error('"hosts:set-wsl-startup" takes a startup mode')
     return manageWsl(id, { kind: 'startup', startup })
   })
   handle('hosts:uninstall-wsl', 2, (_, id, data) => {

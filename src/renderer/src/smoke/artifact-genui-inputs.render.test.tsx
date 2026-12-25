@@ -241,8 +241,11 @@ describe('GenUiCardView number_input editing', () => {
 
     fireEvent.change(input, { target: { value: '50' } })
     expect(input.value).toBe('50')
+    fireEvent.blur(input)
+    expect(input.value).toBe('50')
 
-    // Blurring an empty input restores the previous committed value.
+    // Blurring an empty input restores the value from the start of this edit (50).
+    fireEvent.focus(input)
     fireEvent.change(input, { target: { value: '' } })
     expect(input.value).toBe('')
     fireEvent.blur(input)
@@ -353,6 +356,145 @@ describe('GenUiCardView number_input editing', () => {
         state: { count: -15.5 },
       }),
     )
+  })
+
+  it('restores the value from edit start after backspacing character-by-character to empty (without min and with min)', () => {
+    // Without min: 120 -> 12 -> 1 -> '' -> blur must restore 120 (not 1) and sync card state.
+    const unboundedEntry = makeNumberCardEntry('genui-num-bs-unbounded', 120)
+    const view1 = render(
+      <GenUiCardView entry={unboundedEntry} stateKey="s1:genui-num-bs-unbounded" />,
+    )
+    const input1 = view1.getByLabelText('Replicas') as HTMLInputElement
+
+    fireEvent.focus(input1)
+    fireEvent.change(input1, { target: { value: '12' } })
+    expect(view1.getByText('Count: 12')).toBeTruthy()
+    fireEvent.change(input1, { target: { value: '1' } })
+    expect(view1.getByText('Count: 1')).toBeTruthy()
+    fireEvent.change(input1, { target: { value: '' } })
+    expect(input1.value).toBe('')
+    fireEvent.blur(input1)
+    expect(input1.value).toBe('120')
+    expect(view1.getByText('Count: 120')).toBeTruthy()
+    view1.unmount()
+
+    // With min: 10: 120 -> 12 -> 1 -> '' -> blur must restore 120 (not 12) and sync card state.
+    const boundedEntry = makeNumberCardEntry('genui-num-bs-min', 120, { min: 10, max: 500 })
+    const view2 = render(<GenUiCardView entry={boundedEntry} stateKey="s1:genui-num-bs-min" />)
+    const input2 = view2.getByLabelText('Replicas') as HTMLInputElement
+
+    fireEvent.focus(input2)
+    fireEvent.change(input2, { target: { value: '12' } })
+    expect(view2.getByText('Count: 12')).toBeTruthy()
+    fireEvent.change(input2, { target: { value: '1' } })
+    expect(input2.value).toBe('1')
+    fireEvent.change(input2, { target: { value: '' } })
+    expect(input2.value).toBe('')
+    fireEvent.blur(input2)
+    expect(input2.value).toBe('120')
+    expect(view2.getByText('Count: 120')).toBeTruthy()
+  })
+
+  it('submits the value from edit start when clicking Submit after backspacing to empty', async () => {
+    const onSubmit = vi.fn()
+    const entry = makeNumberCardEntry('genui-num-bs-submit', 120, { min: 10, max: 500 })
+    const view = render(
+      <GenUiCardView entry={entry} stateKey="s1:genui-num-bs-submit" callbacks={{ onSubmit }} />,
+    )
+    const input = view.getByLabelText('Replicas') as HTMLInputElement
+    const submitBtn = view.getByRole('button', { name: 'Apply' })
+
+    fireEvent.focus(input)
+    fireEvent.change(input, { target: { value: '12' } })
+    fireEvent.change(input, { target: { value: '1' } })
+    fireEvent.change(input, { target: { value: '' } })
+    fireEvent.click(submitBtn)
+
+    await waitFor(() => {
+      expect(onSubmit).toHaveBeenCalledTimes(1)
+    })
+    expect(onSubmit).toHaveBeenCalledWith(
+      expect.objectContaining({
+        action: 'apply',
+        summary: 'Count: 120',
+        state: { count: 120 },
+      }),
+    )
+  })
+
+  it('restores the value from edit start when replaced with "-" or non-numeric text and blurred', () => {
+    const entry = makeNumberCardEntry('genui-num-invalid-restore', 120)
+    const view = render(<GenUiCardView entry={entry} stateKey="s1:genui-num-invalid-restore" />)
+    const input = view.getByLabelText('Replicas') as HTMLInputElement
+
+    fireEvent.focus(input)
+    fireEvent.change(input, { target: { value: '12' } })
+    fireEvent.change(input, { target: { value: '-' } })
+    fireEvent.blur(input)
+    expect(input.value).toBe('120')
+    expect(view.getByText('Count: 120')).toBeTruthy()
+
+    fireEvent.focus(input)
+    fireEvent.change(input, { target: { value: '12' } })
+    fireEvent.change(input, { target: { value: 'abc' } })
+    fireEvent.blur(input)
+    expect(input.value).toBe('120')
+    expect(view.getByText('Count: 120')).toBeTruthy()
+  })
+
+  it('steps from the edit-start value when clicking + after clearing, and resets edit start after stepping or external updates', () => {
+    const entry = makeNumberCardEntry('genui-num-clear-step', 120, { min: 10, max: 500 })
+    const view = render(<GenUiCardView entry={entry} stateKey="s1:genui-num-clear-step" />)
+    const input = view.getByLabelText('Replicas') as HTMLInputElement
+    const incBtn = view.getByRole('button', { name: 'Increase Replicas' })
+
+    // Backspace 120 -> 12 -> 1 -> '', then click + -> must step from 120 to 121 (not 13).
+    fireEvent.focus(input)
+    fireEvent.change(input, { target: { value: '12' } })
+    fireEvent.change(input, { target: { value: '1' } })
+    fireEvent.change(input, { target: { value: '' } })
+    fireEvent.click(incBtn)
+    expect(input.value).toBe('121')
+    expect(view.getByText('Count: 121')).toBeTruthy()
+
+    // Subsequent edit cleared and blurred restores 121 (not the earlier 120).
+    fireEvent.focus(input)
+    fireEvent.change(input, { target: { value: '12' } })
+    fireEvent.change(input, { target: { value: '' } })
+    fireEvent.blur(input)
+    expect(input.value).toBe('121')
+
+    // ArrowUp updates the baseline to 122 so clearing later restores 122.
+    fireEvent.focus(input)
+    fireEvent.keyDown(input, { key: 'ArrowUp' })
+    expect(input.value).toBe('122')
+    fireEvent.change(input, { target: { value: '12' } })
+    fireEvent.change(input, { target: { value: '' } })
+    fireEvent.blur(input)
+    expect(input.value).toBe('122')
+
+    // External update when not editing updates the baseline to 200.
+    view.rerender(
+      <GenUiCardView
+        entry={{ ...entry, state: { count: 200 } }}
+        stateKey="s1:genui-num-clear-step"
+      />,
+    )
+    expect(input.value).toBe('200')
+    fireEvent.focus(input)
+    fireEvent.change(input, { target: { value: '20' } })
+    fireEvent.change(input, { target: { value: '' } })
+    fireEvent.blur(input)
+    expect(input.value).toBe('200')
+
+    // Resetting the card clears the baseline so clearing a subsequent edit restores initialState (120).
+    fireEvent.click(view.getByRole('button', { name: 'Reset to defaults' }))
+    expect(input.value).toBe('120')
+    fireEvent.focus(input)
+    fireEvent.change(input, { target: { value: '12' } })
+    fireEvent.change(input, { target: { value: '' } })
+    fireEvent.blur(input)
+    expect(input.value).toBe('120')
   })
 })
 

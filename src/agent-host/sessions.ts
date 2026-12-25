@@ -847,6 +847,7 @@ import {
   type SilentStallState,
   type ProactiveCompactRun,
   elapsedCancelMs,
+  resetWaitSegment,
   type TurnCancelTrace,
   type PendingRequest,
   type SteerOutcome,
@@ -2110,6 +2111,10 @@ export class SessionManager {
             })
           : null
       },
+      hasActiveBackgroundWorkForWait: (live) => this.hasActiveBackgroundWorkForWait(live),
+      hasImmediateFollowUp: (live) => this.hasImmediateFollowUp(live),
+      blockingWaitingCount: (live) => this.blockingWaitingCount(live),
+      hasOwedReports: (sessionId) => (this.reportsOwed.get(sessionId) ?? 0) > 0,
       oweReport: (starterId) => this.oweReport(starterId),
       deliverReport: (starterId, text, from, isStillValid) =>
         this.deliverReport(starterId, text, from, isStillValid),
@@ -4409,6 +4414,7 @@ export class SessionManager {
       isTurnOutputPatch(live.thread, normalized)
     ) {
       live.turn.hadOutput = true
+      this.idleReports.noteTurnOutput(live.turn, normalized)
     }
     this.track(live, normalized)
     if (!live.replaying && this.deps.onThreadEntry) {
@@ -9946,13 +9952,7 @@ export class SessionManager {
       !('waitingBackground' in changes)
     ) {
       const now = this.now()
-      if (live.turn && !live.turn.ended) {
-        live.turn.segmentStartedAt = now
-        live.turn.settledByWait = false
-        live.turn.notifiedByWait = false
-        live.turn.waitingTurnEndId = null
-        live.turn.hadOutput = false
-      }
+      if (live.turn && !live.turn.ended) resetWaitSegment(live.turn, now, { spontaneous: true })
       next = {
         ...changes,
         waitingBackground: false,
@@ -10006,6 +10006,12 @@ export class SessionManager {
       this.noteModelActivity(live, live.turn)
     }
     if ('status' in next || 'background' in next || 'waitingBackground' in next) {
+      if (
+        next.waitingBackground === false ||
+        (next.status !== undefined && next.status !== 'running')
+      ) {
+        this.idleReports.cancelWaitingReport(live.id)
+      }
       this.refreshRelease(live)
       this.handleUpdateAutoResumeStatusChange(live)
     }
@@ -12618,6 +12624,7 @@ export class SessionManager {
     if (live.listedTitleTimer) clearTimeout(live.listedTitleTimer)
     if (live.interSessionTimer) clearTimeout(live.interSessionTimer)
     live.interSessionTimer = null
+    this.idleReports.cancelWaitingReport(live.id)
     if (live.proactiveCompact) this.cancelProactiveCompact(live)
     if (live.turn?.fallback) clearTimeout(live.turn.fallback)
     if (live.turn) {
@@ -28323,11 +28330,7 @@ export class SessionManager {
         this.recordTurnReportEntry(live, live.turn, entry.id)
         live.turn.content = resolved.shown
         live.turn.written = resolved.written
-        live.turn.segmentStartedAt = now
-        live.turn.settledByWait = false
-        live.turn.notifiedByWait = false
-        live.turn.waitingTurnEndId = null
-        live.turn.hadOutput = false
+        resetWaitSegment(live.turn, now)
         live.turn.markReadOnEnd = false
         if (this.isBotWakeupTurn(live, live.turn)) {
           this.armSilentStall(live, live.turn, undefined, { resetRetries: true })
@@ -28882,11 +28885,7 @@ export class SessionManager {
           live.turn.written = offered?.rewritten
             ? asWritten(resolved.written, offered.rewritten)
             : resolved.written
-          live.turn.segmentStartedAt = now
-          live.turn.settledByWait = false
-          live.turn.notifiedByWait = false
-          live.turn.waitingTurnEndId = null
-          live.turn.hadOutput = false
+          resetWaitSegment(live.turn, now)
           live.userTurn = !item.approval && !item.kettu && !item.from
           live.channelTurn = item.channel !== undefined
           this.noteTurnOrigin(live, [{ ...item, own: live.userTurn }])
@@ -29247,6 +29246,7 @@ export class SessionManager {
       segmentStartedAt: now,
       settledByWait: false,
       notifiedByWait: false,
+      reportedByWait: false,
       waitingTurnEndId: null,
       content,
       written: content,
@@ -32104,11 +32104,7 @@ export class SessionManager {
     live.contextOverflowCompactTried = true
     const now = this.now()
     if (live.turn && !live.turn.ended) {
-      live.turn.segmentStartedAt = now
-      live.turn.settledByWait = false
-      live.turn.notifiedByWait = false
-      live.turn.waitingTurnEndId = null
-      live.turn.hadOutput = false
+      resetWaitSegment(live.turn, now)
       live.turn.autoCompact = {}
     }
     live.interruptibleWaits.clear()
@@ -32371,6 +32367,16 @@ export class SessionManager {
     )
   }
 
+  /** Whether a queued user or inter-session follow-up is about to steer out of `waitingBackground`. */
+  private hasImmediateFollowUp(live: Live): boolean {
+    return (
+      live.pendingInterSession.length > 0 ||
+      (!live.thread.session.queuePaused &&
+        live.thread.session.queue.length > 0 &&
+        this.canAutoSteer(live))
+    )
+  }
+
   /** Updates whether this running turn is idle waiting on background tasks, sub-agents, or timers. */
   private setWaitingBackground(live: Live, waiting: boolean): void {
     if (waiting) {
@@ -32402,11 +32408,12 @@ export class SessionManager {
         turnStartUsed: null,
         updatedAt: now,
       })
-      const hasImmediateFollowUp =
-        live.pendingInterSession.length > 0 ||
-        (!live.thread.session.queuePaused &&
-          live.thread.session.queue.length > 0 &&
-          this.canAutoSteer(live))
+      const hasImmediateFollowUp = this.hasImmediateFollowUp(live)
+      this.idleReports.scheduleWaitingReport(live, turn, {
+        hadSegmentOutput,
+        hadAutoCompact,
+        hasImmediateFollowUp,
+      })
       const reply =
         turn !== null &&
         !turn.notifiedByWait &&
@@ -32462,13 +32469,7 @@ export class SessionManager {
     // never see a running frame before the user message arrives.
     if (live.autoSteering || live.deliveringInterSession) return
     const activeTurn = live.turn !== null && !live.turn.ended
-    if (activeTurn && live.turn) {
-      live.turn.segmentStartedAt = now
-      live.turn.settledByWait = false
-      live.turn.notifiedByWait = false
-      live.turn.waitingTurnEndId = null
-      live.turn.hadOutput = false
-    }
+    if (activeTurn && live.turn) resetWaitSegment(live.turn, now, { spontaneous: true })
     this.update(live, {
       waitingBackground: false,
       modelWait: null,
@@ -36744,6 +36745,7 @@ export class SessionManager {
       return
     }
     turn.cancelRequested = true
+    this.idleReports.cancelWaitingReport(live.id)
     this.deps.turnStopped?.(live.id)
     const cancelTrace: TurnCancelTrace = {
       requestedAt: performance.now(),
@@ -42934,6 +42936,7 @@ export class SessionManager {
     live.pendingInterSession = front
       ? [item, ...live.pendingInterSession]
       : [...live.pendingInterSession, item]
+    this.idleReports.cancelWaitingReport(live.id)
     this.syncPendingInterSessionView(live)
     this.persist(live)
     this.touch(live.id)
@@ -43183,11 +43186,7 @@ export class SessionManager {
       live.turn.entryId = lastEntryId
       live.turn.content = wireContent
       live.turn.written = resolved.written
-      live.turn.segmentStartedAt = now
-      live.turn.settledByWait = false
-      live.turn.notifiedByWait = false
-      live.turn.waitingTurnEndId = null
-      live.turn.hadOutput = false
+      resetWaitSegment(live.turn, now)
       live.userTurn = false
       live.channelTurn = false
       if (this.isBotWakeupTurn(live, live.turn)) {
@@ -47376,6 +47375,7 @@ export class SessionManager {
     this.commandProbeCache.clear()
     this.commandProbes.clear()
     this.stopped = true
+    this.idleReports.shutdown()
     for (const live of this.live.values()) {
       // 应用退出落盘前先结算未决的 bot_target_access 卡片并清理定时器，避免重启后残留 outcome=null。
       this.botTargets.reconcileBotTargetAccess(live, {
