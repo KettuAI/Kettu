@@ -490,7 +490,18 @@ export function projectsValidators(
       if (!isValidProjectGroupId(o.id)) {
         throw invalidParams('id must be a valid project group id')
       }
-      return { id: o.id, pinned: flag(o, 'pinned') }
+      let pinnedAt: number | undefined
+      if (o.pinnedAt !== undefined) {
+        if (typeof o.pinnedAt !== 'number' || !Number.isFinite(o.pinnedAt) || o.pinnedAt < 0) {
+          throw invalidParams('pinnedAt must be a non-negative finite number')
+        }
+        pinnedAt = o.pinnedAt
+      }
+      return {
+        id: o.id,
+        pinned: flag(o, 'pinned'),
+        ...(pinnedAt !== undefined ? { pinnedAt } : {}),
+      }
     },
     'projects.move': (params) => {
       const o = fields(params)

@@ -159,9 +159,13 @@
     "searchedScope": "只搜了{{scope}}，按 Tab 搜更多。",
     "includeArchived": "包含已归档",
     "archivedTag": "已归档",
+    "restoreAndOpenProject": "恢复并打开",
     "subSessionOf": "“{{title}}”的子会话",
     "tryIncludeArchived": "搜索已归档会话",
+    "tryIncludeArchivedProjects": "搜索已归档项目",
     "archivedMatches_other": "已归档会话中有 {{count}} 条匹配",
+    "archivedProjectMatches_other": "已归档项目中有 {{count}} 条匹配",
+    "archivedAllMatches_other": "已归档内容中有 {{count}} 条匹配",
     "none": {
       "all": "这里还没有内容。",
       "sessions": "还没有会话。",

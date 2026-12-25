@@ -11,6 +11,7 @@ import {
   buildSessionSearchText,
   buildTaskSearchHaystack,
   HostSearchController,
+  isProjectSearchable,
   isSessionSearchable,
   isTaskSearchable,
   matchesSearchWords,
@@ -190,7 +191,7 @@ export function useSearchEntries(options?: {
   const workflows = useWorkflowEntries()
   const artifacts = useArtifactEntries()
   const routines = useRoutineEntries()
-  const projects = useProjectEntries()
+  const projects = useProjectEntries(includeArchived)
   const actions = useActionEntries()
   const pluginActions = usePluginActionEntries()
   const sections = useSectionEntries()
@@ -855,14 +856,16 @@ function useRoutineEntries(): SearchEntry[] {
   )
 }
 
-function useProjectEntries(): SearchEntry[] {
+function useProjectEntries(includeArchived: boolean): SearchEntry[] {
   const { t } = useTranslation('sidebar')
   const projects = useProjectsStore(useShallow((s) => s.projects))
   const byId = useSessionsStore((s) => s.byId)
-  const others = useOtherHosts()
-  const unknown = t('hosts.unknown')
+  const hostName = useHostName()
+  const namesHosts = useNamesHosts()
+  const only = useOnlyHost()
   const shows = useShowsHost()
   const ruleOf = useSessionRule()
+  const named = namesHosts && only === undefined
 
   return useMemo(() => {
     const counts = new Map<string, number>()
@@ -872,31 +875,67 @@ function useProjectEntries(): SearchEntry[] {
         counts.set(owner, (counts.get(owner) ?? 0) + 1)
       }
     }
+    const archivedTag = t('search.archivedTag')
+    const restoreLabel = t('search.restoreAndOpenProject')
     return projects
-      .filter(
-        (project) =>
-          !project.missing && !isProjectArchived(project) && shows(hostOfPath(project.path)),
-      )
+      .filter((project) => {
+        const archived = isProjectArchived(project)
+        return (
+          isProjectSearchable({ missing: project.missing, archived, includeArchived }) &&
+          shows(hostOfPath(project.path))
+        )
+      })
       .map((project): SearchEntry => {
         const hostId = hostOfPath(project.path)
         const folder = dirname(hostPath(project.path))
-        const host = hostId === null ? null : (others.find((h) => h.id === hostId)?.name ?? unknown)
+        const host = named ? hostName(hostId) : null
+        const archived = isProjectArchived(project)
         const count = counts.get(project.path) ?? 0
         const allPaths = projectFolders(project).map(hostPath).join(' ')
         return {
           kind: 'project',
           key: `project:${project.path}`,
           title: project.name,
-          meta: host ? `${host} · ${folder}` : folder,
-          trailing: count > 0 ? t('search.sessionCount', { count }) : null,
+          meta: archived
+            ? [restoreLabel, host, folder].filter(Boolean).join(' · ')
+            : [host, folder].filter(Boolean).join(' · '),
+          trailing: archived ? archivedTag : count > 0 ? t('search.sessionCount', { count }) : null,
           haystack: haystackOf(project.name, host, allPaths),
+          primary: haystackOf(project.name),
           at: project.lastOpenedAt,
           path: project.path,
+          ...(archived ? { archived: true } : {}),
           ...(project.icon ? { icon: project.icon } : {}),
           ...(isProjectRepository(project) ? { repo: true } : {}),
         }
       })
-  }, [projects, byId, others, unknown, t, shows, ruleOf])
+  }, [projects, byId, includeArchived, named, hostName, t, shows, ruleOf])
+}
+
+/** Counts archived projects matching `query` while the archived filter is off. */
+export function useArchivedProjectMatchCount(query: string, enabled: boolean): number {
+  const projects = useProjectsStore(useShallow((s) => s.projects))
+  const hostName = useHostName()
+  const namesHosts = useNamesHosts()
+  const only = useOnlyHost()
+  const shows = useShowsHost()
+  const named = namesHosts && only === undefined
+
+  return useMemo(() => {
+    if (!enabled) return 0
+    const words = queryWords(query)
+    if (words.length === 0) return 0
+    let matches = 0
+    for (const project of projects) {
+      if (project.missing || !isProjectArchived(project)) continue
+      const hostId = hostOfPath(project.path)
+      if (!shows(hostId)) continue
+      const host = named ? hostName(hostId) : null
+      const allPaths = projectFolders(project).map(hostPath).join(' ')
+      if (matchesSearchWords(haystackOf(project.name, host, allPaths), words)) matches += 1
+    }
+    return matches
+  }, [enabled, query, projects, shows, named, hostName])
 }
 
 /** The one host the window is narrowed to, null being this computer; undefined for every host. */

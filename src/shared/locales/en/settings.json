@@ -597,7 +597,8 @@
         "amber": "Amber",
         "rose": "Rose",
         "wheel": "Color picker",
-        "hex": "Hex color"
+        "hex": "Hex color",
+        "hexInvalid": "Enter a 3- or 6-digit hex color (e.g. #FA5615)."
       },
       "contrast": {
         "low": "Low contrast",

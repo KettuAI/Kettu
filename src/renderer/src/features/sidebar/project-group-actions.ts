@@ -1,32 +1,117 @@
 import { create } from 'zustand'
 import type { ProjectGroup } from '@shared/agent-host'
-import { projectGroupCollapseKey } from '@shared/project-groups'
+import { projectGroupCollapseKey, restoreOrderByNeighbors } from '@shared/project-groups'
 import { addProjectFromDialog, newSession } from '@renderer/app/actions'
 import { toast } from '@renderer/components/ui/toast'
-import { errorMessage } from '@renderer/lib/host'
+import { errorCode, errorMessage } from '@renderer/lib/host'
 import { hostOfPath } from '@renderer/lib/host-paths'
 import { i18n } from '@renderer/lib/i18n'
-import { hostProjectGroups, isProjectArchived, useProjectsStore } from '@renderer/stores/projects'
+import {
+  hostProjectGroups,
+  isProjectArchived,
+  pinnedProjectOrder,
+  useProjectsStore,
+} from '@renderer/stores/projects'
 import { useViewStore } from '@renderer/stores/view'
+
+interface DissolvedProjectGroup {
+  name: string
+  oldId: string
+  oldCollapseKey: string
+  memberPaths: readonly string[]
+  wasCollapsed: boolean
+  previousOrder: readonly string[]
+  pinnedAt: number | null
+  previousPinnedOrder: readonly string[] | null
+}
+
+async function restoreGroupPin(
+  hostId: string | null,
+  id: string,
+  pinnedAt: number,
+): Promise<boolean> {
+  try {
+    await useProjectsStore.getState().pinGroup(hostId, id, true, pinnedAt)
+    return true
+  } catch (error) {
+    const code = errorCode(error)
+    if (code === 'invalid_params') {
+      // Older hosts that reject the extra `pinnedAt` field still accept a plain pin.
+      try {
+        await useProjectsStore.getState().pinGroup(hostId, id, true)
+        return true
+      } catch (fallbackError) {
+        if (errorCode(fallbackError) === 'unknown_method') return false
+        throw fallbackError
+      }
+    }
+    if (code === 'unknown_method') return false
+    throw error
+  }
+}
 
 async function undoDissolveGroup(
   hostId: string | null,
-  name: string,
-  memberPaths: readonly string[],
-  wasCollapsed: boolean,
+  snapshot: DissolvedProjectGroup,
 ): Promise<void> {
   try {
     const store = useProjectsStore.getState()
-    const restored = await store.createGroup(hostId, name)
-    for (const path of memberPaths) {
-      if (!useProjectsStore.getState().projects.some((project) => project.path === path)) continue
+    const restored = await store.createGroup(hostId, snapshot.name)
+    for (const path of snapshot.memberPaths) {
+      const existing = useProjectsStore.getState().projects.find((project) => project.path === path)
+      // Leave alone projects that were removed or already filed into another group meanwhile.
+      if (!existing || existing.groupId != null) continue
       await useProjectsStore.getState().move(path, null, restored.id)
     }
-    if (wasCollapsed) {
+    if (snapshot.wasCollapsed) {
       const nextKey = projectGroupCollapseKey(hostId, restored.id)
       useViewStore.setState((state) => ({
         collapsedProjects: { ...state.collapsedProjects, [nextKey]: true },
       }))
+    }
+    const currentIds = hostProjectGroups(useProjectsStore.getState().projectGroups, hostId).map(
+      (item) => item.id,
+    )
+    const nextOrder = restoreOrderByNeighbors(
+      currentIds,
+      restored.id,
+      snapshot.previousOrder,
+      snapshot.oldId,
+    )
+    if (
+      nextOrder.length === currentIds.length &&
+      nextOrder.some((id, index) => id !== currentIds[index])
+    ) {
+      try {
+        await useProjectsStore.getState().reorderGroups(hostId, nextOrder)
+      } catch (error) {
+        if (errorCode(error) !== 'unknown_method') throw error
+      }
+    }
+    if (snapshot.pinnedAt != null) {
+      const pinRestored = await restoreGroupPin(hostId, restored.id, snapshot.pinnedAt)
+      if (pinRestored && snapshot.previousPinnedOrder) {
+        const currentPinned = pinnedProjectOrder(useProjectsStore.getState().noProjects)
+        if (currentPinned) {
+          const nextPinnedKey = projectGroupCollapseKey(hostId, restored.id)
+          const nextPinned = restoreOrderByNeighbors(
+            currentPinned,
+            nextPinnedKey,
+            snapshot.previousPinnedOrder,
+            snapshot.oldCollapseKey,
+          )
+          if (
+            nextPinned.length !== currentPinned.length ||
+            nextPinned.some((key, index) => key !== currentPinned[index])
+          ) {
+            try {
+              await useProjectsStore.getState().setPinnedProjectOrder(nextPinned)
+            } catch (error) {
+              if (errorCode(error) !== 'unknown_method') throw error
+            }
+          }
+        }
+      }
     }
   } catch (error) {
     toast(errorMessage(error), undefined, { tone: 'warning' })
@@ -35,20 +120,30 @@ async function undoDissolveGroup(
 
 /**
  * Dissolves a group on `hostId`, cleans up its persisted collapsed state entry, and offers an Undo
- * toast that recreates the group and returns its projects to it.
+ * toast that recreates the group, restores its pin and position, and returns its projects to it.
  */
 export async function dissolveGroupAndCleanup(
   hostId: string | null,
   group: ProjectGroup,
 ): Promise<void> {
-  const memberPaths = useProjectsStore
-    .getState()
-    .projects.filter(
-      (project) => hostOfPath(project.path) === hostId && project.groupId === group.id,
-    )
+  const state = useProjectsStore.getState()
+  const memberPaths = state.projects
+    .filter((project) => hostOfPath(project.path) === hostId && project.groupId === group.id)
     .map((project) => project.path)
   const collapseKey = projectGroupCollapseKey(hostId, group.id)
   const wasCollapsed = Boolean(useViewStore.getState().collapsedProjects[collapseKey])
+  const previousOrder = hostProjectGroups(state.projectGroups, hostId).map((item) => item.id)
+  const previousPinnedOrder = pinnedProjectOrder(state.noProjects)
+  const snapshot: DissolvedProjectGroup = {
+    name: group.name,
+    oldId: group.id,
+    oldCollapseKey: collapseKey,
+    memberPaths,
+    wasCollapsed,
+    previousOrder,
+    pinnedAt: group.pinnedAt ?? null,
+    previousPinnedOrder: previousPinnedOrder ? [...previousPinnedOrder] : null,
+  }
   try {
     await useProjectsStore.getState().deleteGroup(hostId, group.id)
     if (wasCollapsed) {
@@ -60,7 +155,7 @@ export async function dissolveGroupAndCleanup(
     }
     toast(i18n.t('sidebar:projectGroup.dissolved', { name: group.name }), {
       label: i18n.t('sidebar:row.undo'),
-      onClick: () => void undoDissolveGroup(hostId, group.name, memberPaths, wasCollapsed),
+      onClick: () => void undoDissolveGroup(hostId, snapshot),
     })
   } catch (error) {
     toast(errorMessage(error), undefined, { tone: 'warning' })
