@@ -59,7 +59,3 @@ export function accountValues(
     points,
   }
 }
-
-export function isPaidPlan(plan: AccountPlan): boolean {
-  return plan.id !== 'free'
-}

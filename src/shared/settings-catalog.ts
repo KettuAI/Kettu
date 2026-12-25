@@ -1677,16 +1677,6 @@ const ENTRIES = {
     kind: 'info',
     on: (ctx) => ctx.desktop && ctx.cloud,
   },
-  'account.plan': {
-    section: 'account',
-    row: 'plan',
-    name: 'account.plan.name',
-    description: 'account.plan.description',
-    keywords: 'account.plan.keywords',
-    part: 'desktop',
-    kind: 'info',
-    on: (ctx) => ctx.desktop && ctx.cloud,
-  },
   'account.devices': {
     section: 'account',
     row: 'devices',
