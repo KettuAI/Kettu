@@ -190,10 +190,12 @@ export function WorkflowUpdateButton({
   const listingId = listingOrigin(entry)?.listingId ?? ''
   const busy = useBusy(busyKey('community', listingId))
   const label = t('workflow.version.approveNew')
+  const isDetailHero = !size
   return (
     <Button
-      size={size}
+      size={size ?? 'lg'}
       variant={size ? 'secondary' : 'primary'}
+      className={isDetailHero ? 'mx-hero-cta' : undefined}
       disabled={offline}
       loading={busy}
       aria-label={t('row.action', { action: label, name })}

@@ -57,7 +57,7 @@ export function BlockCode({ node, className, children }: ComponentProps<'code'> 
   const language = /language-(\S+)/.exec(className ?? '')?.[1] ?? ''
   const meta = node?.properties?.metastring
   const code = codeOf(children)
-  if (language === 'math') {
+  if (language === 'math' && code.trim() !== '') {
     return (
       <PartBoundary fallback={<MathSource tex={code} />}>
         <MathBlock tex={code} isIncomplete={isIncomplete} />
@@ -151,7 +151,8 @@ export function CodeFrame({
     foldedOverride,
     isIncomplete,
   })
-  const compact = !isIncomplete && !name && !file && !foldable && lineCount <= 3
+  const compact =
+    !isIncomplete && !name && !file && !foldable && lineCount <= 3 && code.trim() !== ''
   const themed = useThemeComponent('thread.code')
   const header = (
     <>

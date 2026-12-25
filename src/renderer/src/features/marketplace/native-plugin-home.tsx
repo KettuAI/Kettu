@@ -622,8 +622,9 @@ export function NativePluginHome({
         </>
       ) : (
         <Button
-          size="md"
+          size="lg"
           variant="primary"
+          className="mx-hero-cta"
           disabled={busy !== null || installing}
           icon={
             installing ? (

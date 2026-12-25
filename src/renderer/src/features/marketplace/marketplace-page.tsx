@@ -5,6 +5,11 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { lazyPart } from '@renderer/components/lazy-part'
 import { PartBoundary } from '@renderer/components/part-boundary'
+import {
+  nextSearchKindOnQueryChange,
+  tabToSearchKind,
+  type DiscoverSearchKind,
+} from '@shared/marketplace-discover'
 import { isPublishedReadyForAccount, reviewVersions } from '@shared/market-publish'
 import { css as integrationsCss } from '@renderer/components/affect/integrations'
 import { useTranslation } from 'react-i18next'
@@ -277,12 +282,24 @@ function MarketplaceShell({
   const query = useMarketplaceStore((s) => s.query)
   const searching = query.trim().length > 0
   const reading = useMarketplaceStore((s) => s.catalogLoading || s.skillsLoading)
+  const [searchScopeState, setSearchScopeState] = useState<{
+    hostId: string | null
+    kind: DiscoverSearchKind
+  } | null>(null)
+  const scopedSearchKind =
+    searching && searchScopeState && searchScopeState.hostId === scope.hostId
+      ? searchScopeState.kind
+      : null
+  const activeSearchScope: DiscoverSearchKind = searching
+    ? (scopedSearchKind ?? tabToSearchKind(tab))
+    : tabToSearchKind(tab)
 
   const handleSelectTab = useCallback(
     (nextTab: MarketplaceTab) => {
       if (useMarketplaceStore.getState().query) {
         useMarketplaceStore.setState({ query: '' })
       }
+      setSearchScopeState(null)
       setMarketplaceTab(nextTab)
     },
     [useMarketplaceStore],
@@ -290,13 +307,30 @@ function MarketplaceShell({
 
   const handleSearchChange = useCallback(
     (next: string) => {
+      const prev = useMarketplaceStore.getState().query
+      setSearchScopeState((current) => {
+        const currentKind = current && current.hostId === scope.hostId ? current.kind : null
+        const resolved = nextSearchKindOnQueryChange(prev, next, currentKind, tab)
+        return resolved ? { hostId: scope.hostId, kind: resolved } : null
+      })
       useMarketplaceStore.setState({ query: next })
       if (item !== null && next.trim().length > 0) {
         setMarketplaceTab(tab)
       }
     },
-    [item, tab, useMarketplaceStore],
+    [item, scope.hostId, tab, useMarketplaceStore],
   )
+
+  const handleSearchKindChange = useCallback(
+    (nextKind: DiscoverSearchKind) => {
+      setSearchScopeState({ hostId: scope.hostId, kind: nextKind })
+    },
+    [scope.hostId],
+  )
+
+  const handleClearSearchScope = useCallback(() => {
+    setSearchScopeState({ hostId: scope.hostId, kind: 'all' })
+  }, [scope.hostId])
 
   useEffect(() => {
     if (cloudOff && tab === 'published' && item === null) {
@@ -320,7 +354,7 @@ function MarketplaceShell({
       pluginSort,
     } = useMarketplaceStore.getState()
     // An item opened from the results comes back under its own kind's tab; the results are the same.
-    const place = currentQuery.trim() ? 'search' : `${tab}|${subtab ?? ''}`
+    const place = currentQuery.trim() ? `search:${activeSearchScope}` : `${tab}|${subtab ?? ''}`
     return `${scope.hostId ?? ''}|dir|${place}|${currentQuery}|${skillPublisher}|${pluginRuntime}|${pluginSort}`
   }
 
@@ -438,14 +472,16 @@ function MarketplaceShell({
     activeTab: tab,
     searching,
     searchQuery: query,
+    searchScope: activeSearchScope,
     onSearchChange: handleSearchChange,
+    onClearSearchScope: handleClearSearchScope,
     onSelectTab: handleSelectTab,
     showPublishing: !cloudOff,
     disabled: chosenOffline,
     installedNeeds,
     installedNeedsBlocking,
     listingsNeeds: signedIn ? listingsNeeds : 0,
-    onAdd: addController.openAdd,
+    onAdd: () => addController.openAdd(),
     onPrefetchInstalled: prefetchInstalled,
     onPrefetchListings: prefetchListings,
   }
@@ -454,7 +490,7 @@ function MarketplaceShell({
     <MarketRailContext.Provider value={railContextValue}>
       <div data-kettu-region="marketplace" className="flex h-full flex-col">
         <PageHead page="marketplace" title={t('page.title')}>
-          <RailAddButton disabled={chosenOffline} onAdd={addController.openAdd} />
+          <RailAddButton disabled={chosenOffline} onAdd={() => addController.openAdd()} />
         </PageHead>
         <div className={cn('k-mkt-shell', SHEET_BODY)} data-rail-mode={railMode}>
           <MarketRail {...railProps} />
@@ -498,6 +534,9 @@ function MarketplaceShell({
                   tab={tab}
                   subtab={subtab ?? lastInstalledTab}
                   forceSearch
+                  searchKind={activeSearchScope}
+                  onSearchKindChange={handleSearchKindChange}
+                  onOpenAdd={addController.openAdd}
                   onOpenAddGithub={addController.openAddGithub}
                 />
               ) : tab === 'published' && !cloudOff ? (
@@ -509,6 +548,9 @@ function MarketplaceShell({
                   key={scope.hostId ?? 'local'}
                   tab={tab}
                   subtab={subtab ?? lastInstalledTab}
+                  searchKind={activeSearchScope}
+                  onSearchKindChange={handleSearchKindChange}
+                  onOpenAdd={addController.openAdd}
                   onOpenAddGithub={addController.openAddGithub}
                   onOpenImport={addController.openImportAgents}
                 />

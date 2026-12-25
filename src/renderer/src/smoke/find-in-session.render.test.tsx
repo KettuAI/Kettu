@@ -8,7 +8,12 @@ import { emitAppEvent } from '@renderer/app/events'
 import { MessageScrollerProvider } from '@renderer/components/ui/message-scroller'
 import { TooltipProvider } from '@renderer/components/ui/tooltip'
 import { MarkdownFindBar } from '@renderer/features/files/markdown-find-bar'
-import { clearFileFindMarks, setFileFindMarks } from '@renderer/features/files/markdown-find-marks'
+import {
+  buildDomMarkdownFindIndex,
+  buildDomMarkdownFindMatches,
+  clearFileFindMarks,
+  setFileFindMarks,
+} from '@renderer/features/files/markdown-find-marks'
 import { FindInSession } from '@renderer/features/session/find/find-in-session'
 import { clearMarks, entryMatchesOf, setMarks } from '@renderer/features/session/find/find-marks'
 import type { ThreadJumps } from '@renderer/features/session/thread'
@@ -153,6 +158,47 @@ describe('matches between blocks', () => {
       'two',
       'one',
     ])
+  })
+
+  it('skips hidden katex-mathml and highlights visible katex-html once', () => {
+    const katexMarkup =
+      '<p>递推 <span data-math-inline="" data-tex="T(n) = 4T(n) + 1">' +
+      '<span class="katex">' +
+      '<span class="katex-mathml"><math><semantics>' +
+      '<mrow><mi>T</mi><mo>(</mo><mi>n</mi><mo>)</mo><mo>=</mo><mn>4</mn><mi>T</mi><mo>(</mo><mi>n</mi><mo>)</mo><mo>+</mo><mn>1</mn></mrow>' +
+      '<annotation encoding="application/x-tex">T(n) = 4T(n) + 1</annotation>' +
+      '</semantics></math></span>' +
+      '<span class="katex-html" aria-hidden="true">' +
+      '<span class="base"><span class="mord">T</span><span class="mopen">(</span><span class="mord">n</span><span class="mclose">)</span><span class="mrel">=</span><span class="mord">4</span><span class="mord">T</span><span class="mopen">(</span><span class="mord">n</span><span class="mclose">)</span><span class="mbin">+</span><span class="mord">1</span></span>' +
+      '</span>' +
+      '</span></span></p>'
+    const root = element(`<div data-agent-message="">${katexMarkup}</div>`)
+    try {
+      const sessionMatches = entryMatchesOf(root, ['t(n)'])
+      expect(sessionMatches).toHaveLength(2)
+      for (const [range] of sessionMatches) {
+        const container =
+          range!.startContainer instanceof Element
+            ? range!.startContainer
+            : range!.startContainer.parentElement
+        expect(container?.closest('.katex-mathml')).toBeNull()
+        expect(container?.closest('.katex-html')).not.toBeNull()
+      }
+
+      const fileIndex = buildDomMarkdownFindIndex(root)
+      const fileMatches = buildDomMarkdownFindMatches(fileIndex, 'T(n)')
+      expect(fileMatches.ranges).toHaveLength(2)
+      for (const range of fileMatches.ranges) {
+        const container =
+          range.startContainer instanceof Element
+            ? range.startContainer
+            : range.startContainer.parentElement
+        expect(container?.closest('.katex-mathml')).toBeNull()
+        expect(container?.closest('.katex-html')).not.toBeNull()
+      }
+    } finally {
+      root.remove()
+    }
   })
 })
 

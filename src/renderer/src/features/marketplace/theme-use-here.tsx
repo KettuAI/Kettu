@@ -53,6 +53,17 @@ export function RemoteThemeActions({
   const host = action.hostName ?? ''
   return (
     <>
+      {action.updateVersion && (
+        <Button
+          size="lg"
+          variant="primary"
+          className="mx-hero-cta"
+          loading={action.busy === 'update'}
+          onClick={() => void action.install({ update: true })}
+        >
+          {t('community.update', { version: action.updateVersion })}
+        </Button>
+      )}
       {action.inUse ? (
         <span className="mx-done mx-done--hero">
           <Icon icon={Tick02Icon} size={14} />
@@ -60,23 +71,14 @@ export function RemoteThemeActions({
         </span>
       ) : (
         <Button
-          size="md"
-          variant="primary"
+          size={action.updateVersion ? 'md' : 'lg'}
+          variant={action.updateVersion ? 'secondary' : 'primary'}
+          className={action.updateVersion ? undefined : 'mx-hero-cta'}
           disabled={!action.canUseHere}
           loading={action.busy === 'use'}
           onClick={() => void action.useTheme()}
         >
           {t('themes.useHere')}
-        </Button>
-      )}
-      {action.updateVersion && (
-        <Button
-          size="md"
-          variant="secondary"
-          loading={action.busy === 'update'}
-          onClick={() => void action.install({ update: true })}
-        >
-          {t('community.update', { version: action.updateVersion })}
         </Button>
       )}
       {action.installed ? (

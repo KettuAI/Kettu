@@ -437,6 +437,9 @@ export function BundleInstallButton({ listing }: { listing: MarketListing }) {
   return (
     <span className="ui-as-anchor">
       <Button
+        size="lg"
+        variant="primary"
+        className="mx-hero-cta"
         disabled={offline}
         loading={busy}
         aria-expanded={plan !== null}
@@ -519,6 +522,9 @@ export function BundleUpdateButton({ kept, version }: { kept: MarketServer; vers
   return (
     <span className="ui-as-anchor">
       <Button
+        size="lg"
+        variant="primary"
+        className="mx-hero-cta"
         disabled={offline}
         loading={busy}
         onClick={() => !busy && plan === null && void start()}

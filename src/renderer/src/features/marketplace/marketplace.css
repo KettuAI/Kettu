@@ -627,6 +627,7 @@
 .k-mkt-head__act {
   display: flex;
   flex: none;
+  flex-wrap: wrap;
   align-items: center;
   gap: calc(10px * var(--spacing-scale));
 }
