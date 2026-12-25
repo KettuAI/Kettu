@@ -208,6 +208,8 @@ export class Slot {
   preferredFailed: string | null = null
   /** The configuration folder the running launch got, for an agent whose folder can be chosen. */
   launchConfig: RunningConfig | null = null
+  /** Timestamp (epoch ms) when the current runtime finished initializing; 0 while stopped. */
+  startedAt = 0
   /** Cancels in-flight transient spawn retry backoff when the agent or host stops. */
   launchAbort: AbortController | null = null
   intentionalStop = false

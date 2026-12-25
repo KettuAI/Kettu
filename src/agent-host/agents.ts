@@ -32,6 +32,7 @@ import type {
   VersionMoveReason,
 } from '@shared/agent-host'
 import { GROK_CACHED_SIGN_IN } from './vendor-usage/grok'
+import { inspectKiroTokenState, type KiroTokenState } from './vendor-usage/kiro'
 import { cursorPoolOf } from './vendor-usage/cursor'
 import { codexFatalRuntimeStderr } from './codex/fatal-stderr'
 import {
@@ -61,6 +62,11 @@ import {
   isSuspiciousAgyModelShrink,
   validAgyModelChoices,
 } from './acp/agy-model'
+import {
+  isKiroCollapsedModelList,
+  kiroModelChoices,
+  waitForKiroModelRefresh,
+} from './acp/kiro-models'
 import { savedGoogleSignIn } from './antigravity-sign-in'
 import { AntigravityLoginManager } from './antigravity-login'
 import {
@@ -1354,7 +1360,10 @@ export class AgentManager {
   private clearClosed(slot: Slot): Promise<void> {
     slot.clearing ??= this.stopProcess(slot)
       .then(() => {
-        if (slot.runtime?.connection.isClosed) slot.runtime = null
+        if (slot.runtime?.connection.isClosed) {
+          slot.runtime = null
+          slot.startedAt = 0
+        }
       })
       .finally(() => (slot.clearing = null))
     return slot.clearing
@@ -1824,6 +1833,7 @@ export class AgentManager {
             ? { version: rememberedVersion, capabilities: remembered }
             : null
           slot.runtime = runtime
+          slot.startedAt = Date.now()
           slot.runtimeProgram = program
           slot.proxyRestartPending = false
           slot.unhealthyRestartPending = false
@@ -1904,7 +1914,10 @@ export class AgentManager {
           if (slot.launched === launched) slot.launched = null
           const exit = exitedInfo ?? info
           if (started) {
-            if (slot.runtime === started) slot.runtime = null
+            if (slot.runtime === started) {
+              slot.runtime = null
+              slot.startedAt = 0
+            }
             this.configWatch.clearOpenCodeRuntimeState(slot)
             this.configWatch.clearCodexRuntimeState(slot)
             this.configWatch.clearClaudeRuntimeState(slot)
@@ -2367,6 +2380,7 @@ export class AgentManager {
     if (slot.launched !== launched) return
     slot.launched = null
     slot.runtime = null
+    slot.startedAt = 0
     slot.terminatingLaunched = null
     slot.livenessCheck = null
     const unresponsiveReason = slot.unresponsiveReason
@@ -5159,6 +5173,7 @@ export class AgentManager {
     slot.runtime?.connection.close()
     slot.launched = null
     slot.runtime = null
+    slot.startedAt = 0
     slot.terminatingLaunched = null
     slot.livenessCheck = null
     const unresponsiveReason = slot.unresponsiveReason
@@ -6535,6 +6550,15 @@ export class AgentManager {
     }
   }
 
+  private inspectKiroToken(slot: Slot): Promise<KiroTokenState> {
+    return inspectKiroTokenState({
+      env: this.deps.env.agentEnv(slot.id),
+      home: this.deps.homeDir ?? os.homedir(),
+      platform: this.deps.platform,
+      now: Date.now(),
+    })
+  }
+
   /**
    * `session/new` in the folder, bounded by `optionsMs`, then the session's removal. The options
    * it answered with, or null when no answer came in time.
@@ -6554,6 +6578,7 @@ export class AgentManager {
   ): Promise<ConfigOption[] | null> {
     const agentId = slot.id
     const isAgy = slot.def.id === 'antigravity'
+    const isKiro = slot.def.id === 'kiro'
     const remove = (sessionId: string): Promise<void> =>
       runtime.connection.removeHidden(sessionId, (message) =>
         log(`could not remove the session its options were read in: ${message}`),
@@ -6563,7 +6588,10 @@ export class AgentManager {
 
     const limitsBefore = options?.limitsSnapshot ?? [...slot.limits.values()]
     const limitsAuthoritative = options?.limitsAuthoritative === true
-    const cachedConfig = isAgy ? (this.hooks.optionsMeta?.(agentId)?.config ?? []) : []
+    const cachedConfig = isAgy || isKiro ? (this.hooks.optionsMeta?.(agentId)?.config ?? []) : []
+    const kiroTokenBefore = isKiro ? await this.inspectKiroToken(slot) : null
+    const kiroHasMultiCache = isKiro && kiroModelChoices(cachedConfig).length >= 2
+    const kiroCouldCollapse = isKiro && (kiroHasMultiCache || kiroTokenBefore === 'renewal_due')
     const beforePlan =
       isAgy && slot.account?.kind === 'account'
         ? { label: slot.account.label, tier: slot.account.tier ?? null }
@@ -6574,7 +6602,10 @@ export class AgentManager {
         : slot.agyEmail
     const epochBefore = slot.agyStateEpoch
     const maxAttempts =
-      isAgy && options?.retryDegradedAgy === true && runtime.init.capabilities.closeSession ? 2 : 1
+      (isAgy && options?.retryDegradedAgy === true && runtime.init.capabilities.closeSession) ||
+      kiroCouldCollapse
+        ? 2
+        : 1
 
     const releaseHidden = runtime.beginHiddenSession?.()
     if (isAgy) slot.agyProbingOptions = true
@@ -6599,6 +6630,12 @@ export class AgentManager {
           )
           return null
         }
+
+        let effectiveConfig = setup.config
+        let kiroWillRetry = false
+        let kiroCollapsedKeepCache = false
+        let allowKiroShrink = false
+        let kiroTokenAfter: KiroTokenState | null = null
 
         const emptyAgyConfig =
           isAgy &&
@@ -6640,7 +6677,7 @@ export class AgentManager {
           !emptyAgyConfig &&
           !allowShrink &&
           isSuspiciousAgyModelShrink(cachedConfig, setup.config)
-        const willRetry =
+        let willRetry =
           (emptyAgyConfig || contradictsLimits || suspiciousShrink) &&
           attempt + 1 < maxAttempts &&
           !this.stopped &&
@@ -6648,13 +6685,61 @@ export class AgentManager {
           !this.usageLimits.antigravityBusy(slot)
 
         const emptyDevinModels = slot.def.id === 'devin' && !hasModelOption(setup.config)
-        // Signed out or offline, an agent nobody checked may list no models: what is kept stays.
-        const lostModels =
-          !checkedHidden(slot.def.id) &&
-          !hasModelOption(setup.config) &&
-          this.hooks.optionsMeta?.(agentId)?.hasModelOption === true
 
         try {
+          if (
+            isKiro &&
+            (isKiroCollapsedModelList(cachedConfig, effectiveConfig) ||
+              (kiroTokenBefore === 'renewal_due' && kiroModelChoices(effectiveConfig).length <= 1))
+          ) {
+            if (attempt + 1 < maxAttempts && !this.stopped && !runtime.connection.isClosed) {
+              const justStarted =
+                slot.startedAt > 0 && Date.now() - slot.startedAt < this.timings.kiroStartupWindowMs
+              const rawWaitMs =
+                kiroTokenBefore === 'renewal_due' || justStarted
+                  ? this.timings.kiroRefreshWaitMs
+                  : Math.min(this.timings.kiroRefreshWaitMs, 500)
+              const waited = await waitForKiroModelRefresh({
+                agentId,
+                sessionId: setup.sessionId,
+                projectPath: dir,
+                platform: this.deps.platform,
+                initialConfig: effectiveConfig,
+                connection: runtime.connection,
+                tokenBefore: kiroTokenBefore,
+                inspectToken: () => this.inspectKiroToken(slot),
+                timeoutMs: Math.min(rawWaitMs, this.timings.optionsMs),
+                pollMs: this.timings.kiroTokenPollMs,
+                isStopped: () => this.stopped,
+              })
+              if (waited.kind === 'updated') {
+                effectiveConfig = waited.config
+              } else {
+                kiroTokenAfter = waited.tokenState
+                kiroWillRetry = !this.stopped && !runtime.connection.isClosed
+              }
+            } else {
+              kiroTokenAfter = await this.inspectKiroToken(slot)
+              const modelCount = kiroModelChoices(effectiveConfig).length
+              if (
+                modelCount === 0 ||
+                kiroTokenAfter === 'renewal_due' ||
+                kiroTokenAfter === 'expired'
+              ) {
+                kiroCollapsedKeepCache = true
+              } else {
+                allowKiroShrink = true
+              }
+            }
+          }
+          if (kiroWillRetry) willRetry = true
+
+          // Signed out or offline, an agent nobody checked may list no models: what is kept stays.
+          const lostModels =
+            !checkedHidden(slot.def.id) &&
+            !hasModelOption(effectiveConfig) &&
+            this.hooks.optionsMeta?.(agentId)?.hasModelOption === true
+
           if (willRetry) {
             log(
               emptyAgyConfig
@@ -6663,7 +6748,7 @@ export class AgentManager {
             )
           } else if (emptyAgyConfig) {
             log('hidden session returned an empty or missing model table; keeping cached options')
-          } else if (suspiciousShrink) {
+          } else if (suspiciousShrink || kiroCollapsedKeepCache) {
             log('hidden session returned a degraded single-model subset; keeping cached options')
           } else if (emptyDevinModels || lostModels) {
             log('hidden session returned no selectable models; keeping cached options')
@@ -6673,18 +6758,19 @@ export class AgentManager {
             if (isAgy && !contradictsLimits) {
               slot.agyStaleCatalogProbedSignature = null
             }
-            if (setup.config.length > 0) {
+            if (effectiveConfig.length > 0) {
               // In Kettu's own folder a new default is the vendor's, not a change of the user's.
               const keepChoices =
                 !folder && optionsFreshnessOf(slot.def).keepDefaultFolderChoices === true
               const seenOptions = {
                 ...(allowShrink ? { allowAgyShrink: true } : {}),
+                ...(allowKiroShrink ? { allowKiroShrink: true } : {}),
                 ...(options?.externalConfigChanged ? { externalConfigChanged: true } : {}),
                 ...(keepChoices ? { keepChoices } : {}),
               }
               this.hooks.optionsSeen(
                 agentId,
-                setup.config,
+                effectiveConfig,
                 dir,
                 setup.modelLevels,
                 setup.modelSpeeds,
@@ -6692,7 +6778,7 @@ export class AgentManager {
               )
             }
           }
-          if (!willRetry && !emptyDevinModels) this.signedIn(agentId)
+          if (!willRetry && !emptyDevinModels && !kiroCollapsedKeepCache) this.signedIn(agentId)
         } finally {
           const removing = remove(setup.sessionId)
           slot.optionsRemoval = removing
@@ -6704,6 +6790,14 @@ export class AgentManager {
         }
 
         if (willRetry) continue
+
+        if (isKiro && slot.limitsAwaitRun && !kiroCollapsedKeepCache && !this.stopped) {
+          const tokenNow = kiroTokenAfter ?? (await this.inspectKiroToken(slot))
+          if (tokenNow === 'live') {
+            slot.limitsReadAt = 0
+            void this.usageLimits.refreshLimits(slot.id).catch(() => {})
+          }
+        }
 
         if (isAgy && slot.agyStateEpoch !== epochBefore && slot.signIn !== 'required') {
           await this.usageLimits.syncAntigravityIdentity(slot)
@@ -6734,7 +6828,8 @@ export class AgentManager {
           slot.agyOptionsRefreshPending = false
           return []
         }
-        return setup.config
+        if (kiroCollapsedKeepCache) return []
+        return effectiveConfig
       }
       return null
     } finally {
