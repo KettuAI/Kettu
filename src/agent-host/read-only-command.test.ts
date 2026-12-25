@@ -38,6 +38,28 @@ describe('readOnlyCommand', () => {
     'timeout 10 ls',
     'ls\n\npwd',
     'date +%s',
+    'cat src/*.ts',
+    'grep -rn needle src/*.ts',
+    'head -20 src/*.ts',
+    'tail -20 src/*.ts',
+    'stat src/*.ts',
+    "git log -- 'src/*.ts'",
+    'git diff -- "src/*.ts"',
+    "find . -name '*.ts'",
+    "fd '*.ts' src",
+    "sed -n '1,10p' 'src/a.ts'",
+    'sort -n input.txt',
+    'uniq -c input.txt',
+    'tree -L 2 src',
+    'timeout 10 ls src/*.ts',
+    "timeout 10 find . -name '*.ts'",
+    "timeout 10 git log --oneline -5 -- 'src/*.ts'",
+    'find . -type f | xargs -0 -n 10 grep -l needle',
+    'find . -type f | xargs -I{} grep -l needle {}',
+    'ls ~/src',
+    'cat ~/.gitignore',
+    'git -C ~/repo status',
+    'git log @{u}',
   ])('takes %s as reading', (command) => {
     expect(readOnlyCommand(command)).toBe(true)
   })
@@ -132,12 +154,35 @@ describe('readOnlyCommand', () => {
     '! ls',
     "ls 'unterminated",
     '*',
+    'find . -exec* echo {} +',
+    'rg pattern --pre*',
+    'sort --output* input',
+    'git log --output*',
+    'fd --exec* echo',
+    'find . -name foo*',
+    'uniq *.txt',
+    'git log -- src/*.ts',
+    'rg needle src/*.ts',
+    'file --comp* a',
+    'tree -o* src',
+    'command -v node*',
+    'timeout 10 find . -exec* echo {} +',
+    'timeout 10 rg pattern --pre*',
+    'timeout 10 sort --output* input',
+    'find . -type f | xargs -I* grep -l needle',
+    'find . -type f | xargs -n * grep -l needle',
+    'find . {-exec}',
+    'ls ~[foo]',
   ])('takes %s as not only reading', (command) => {
     expect(readOnlyCommand(command)).toBe(false)
   })
 
   it('reads PowerShell by its own names', () => {
     expect(readOnlyCommand('Get-ChildItem src | Select-String needle', 'powershell')).toBe(true)
+    expect(readOnlyCommand('Get-ChildItem src | Select-String "hello @world"', 'powershell')).toBe(
+      true,
+    )
+    expect(readOnlyCommand('Select-String user@example.com a.txt', 'powershell')).toBe(true)
     expect(readOnlyCommand('git status', 'powershell')).toBe(true)
     expect(readOnlyCommand('Remove-Item a', 'powershell')).toBe(false)
     expect(readOnlyCommand('Get-Content a > b', 'powershell')).toBe(false)
@@ -145,5 +190,9 @@ describe('readOnlyCommand', () => {
     expect(readOnlyCommand('gc (Remove-Item a)', 'powershell')).toBe(false)
     expect(readOnlyCommand('gci | sort {Remove-Item a}', 'powershell')).toBe(false)
     expect(readOnlyCommand('gci | select @{n=1;e={Remove-Item a}}', 'powershell')).toBe(false)
+    expect(readOnlyCommand('git status @opts', 'powershell')).toBe(false)
+    expect(readOnlyCommand('rg pattern @opts', 'powershell')).toBe(false)
+    expect(readOnlyCommand('Get-Content @params', 'powershell')).toBe(false)
+    expect(readOnlyCommand('git status --% --output=a', 'powershell')).toBe(false)
   })
 })
