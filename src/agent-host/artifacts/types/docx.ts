@@ -32,6 +32,93 @@ import { currentLocale } from '../../i18n'
 import { imageInfo } from '@shared/image-info'
 
 const markdown = parser.configure(GFM)
+const inlineMarkdown = parser.configure([
+  GFM,
+  {
+    remove: [
+      'IndentedCode',
+      'FencedCode',
+      'Blockquote',
+      'HorizontalRule',
+      'BulletList',
+      'OrderedList',
+      'ATXHeading',
+      'HTMLBlock',
+      'LinkReference',
+      'SetextHeading',
+      'Table',
+      'TaskList',
+    ],
+  },
+])
+
+/**
+ * Splits a Markdown table row into its column texts from the source line, preserving empty cells
+ * while ignoring escaped pipes and pipes inside matching inline code spans.
+ */
+function splitTableRow(text: string, from: number, to: number): string[] {
+  let start = from
+  let end = to
+  while (start < end && (text[start] === ' ' || text[start] === '\t')) start++
+  while (end > start && (text[end - 1] === ' ' || text[end - 1] === '\t')) end--
+  if (start === end) return []
+
+  const pipes: number[] = []
+  for (let i = start; i < end;) {
+    const ch = text[i]
+    if (ch === '\\' && i + 1 < end) {
+      i += 2
+      continue
+    }
+    if (ch === '`') {
+      let ticks = 1
+      while (i + ticks < end && text[i + ticks] === '`') ticks++
+      let close = -1
+      for (let j = i + ticks; j < end;) {
+        if (text[j] !== '`') {
+          j++
+          continue
+        }
+        let run = 1
+        while (j + run < end && text[j + run] === '`') run++
+        if (run === ticks) {
+          close = j
+          break
+        }
+        j += run
+      }
+      i = close >= 0 ? close + ticks : i + ticks
+      continue
+    }
+    if (ch === '|') pipes.push(i)
+    i++
+  }
+
+  if (pipes.length === 1 && start === end - 1 && pipes[0] === start) return []
+
+  let contentStart = start
+  let contentEnd = end
+  let first = 0
+  let last = pipes.length - 1
+  if (first <= last && pipes[first] === start) {
+    contentStart = start + 1
+    first++
+  }
+  if (first <= last && pipes[last] === end - 1) {
+    contentEnd = end - 1
+    last--
+  }
+
+  const cells: string[] = []
+  let cellStart = contentStart
+  for (let p = first; p <= last; p++) {
+    const pipeAt = pipes[p]!
+    cells.push(text.slice(cellStart, pipeAt).trim())
+    cellStart = pipeAt + 1
+  }
+  cells.push(text.slice(cellStart, contentEnd).trim())
+  return cells
+}
 
 type SyntaxNode = ReturnType<typeof markdown.parse>['topNode']
 
@@ -93,6 +180,7 @@ class Converter {
     private readonly text: string,
     private readonly images: ReadonlyMap<string, Uint8Array>,
     private readonly diagrams?: DiagramExportPictures,
+    private readonly inTableCell = false,
   ) {}
 
   private slice(node: { from: number; to: number }): string {
@@ -142,7 +230,9 @@ class Converter {
         const marks = node.getChildren('CodeMark')
         const start = marks[0]?.to ?? node.from
         const end = marks.length > 1 ? marks.at(-1)!.from : node.to
-        return [this.run(this.text.slice(start, end), { ...style, code: true })]
+        let code = this.text.slice(start, end)
+        if (this.inTableCell) code = code.replace(/\\\|/g, '|')
+        return [this.run(code, { ...style, code: true })]
       }
       case 'Link': {
         const url = node.getChild('URL')
@@ -357,25 +447,35 @@ class Converter {
     )
   }
 
+  private cellInlines(cellText: string, style: Style): ParagraphChild[] {
+    const sub = new Converter(cellText, this.images, this.diagrams, true)
+    const para = inlineMarkdown.parse(cellText).topNode.firstChild
+    return para ? sub.inlines(para, style) : []
+  }
+
   private table(node: SyntaxNode): Table {
-    const rows = [...node.getChildren('TableHeader'), ...node.getChildren('TableRow')]
-    const columns = Math.max(1, ...rows.map((row) => row.getChildren('TableCell').length))
+    const rows = [...node.getChildren('TableHeader'), ...node.getChildren('TableRow')].map(
+      (row) => ({
+        header: row.name === 'TableHeader',
+        cells: splitTableRow(this.text, row.from, row.to),
+      }),
+    )
+    const columns = Math.max(1, ...rows.map((row) => row.cells.length))
     return new Table({
       width: { size: 100, type: WidthType.PERCENTAGE },
       columnWidths: Array.from({ length: columns }, () => Math.floor(TEXT_WIDTH_TWIPS / columns)),
-      rows: rows.map((row) => {
-        const header = row.name === 'TableHeader'
-        const cells = row.getChildren('TableCell')
+      rows: rows.map(({ header, cells }) => {
+        const style: Style = header ? { bold: true } : {}
         return new TableRow({
           tableHeader: header,
           // A row with fewer cells than the header is filled out, as a Markdown table shows it.
           children: Array.from({ length: columns }, (_, i) => {
-            const cell = cells[i]
+            const raw = cells[i] ?? ''
             return new TableCell({
               ...(header ? { shading: { type: ShadingType.CLEAR, fill: CODE_FILL } } : {}),
               children: [
                 new Paragraph({
-                  children: cell ? this.inlines(cell, header ? { bold: true } : {}) : [],
+                  children: raw ? this.cellInlines(raw, style) : [],
                 }),
               ],
             })

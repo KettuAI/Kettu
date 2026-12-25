@@ -33,6 +33,7 @@ import type { HostedContext, HostedSpawnOptions } from '../driver'
 import { libraryServers, parseMarketKeys, type OwnServer } from '../marketplace/servers'
 import { askSmallModelWithModel } from '../outline-titles'
 import { planMarkdown } from '../plan-revision'
+import { limitsResponseAt } from '../session-updates'
 import {
   newTurnScope,
   type MapperContext,
@@ -9292,6 +9293,93 @@ describe('the connection', () => {
     expect(provider.calls.map((call) => call.method)).not.toContain('usage')
   })
 
+  it('selects the open session with the most recent API response when reading plan limits', async () => {
+    const s = await setup()
+    const resetIso = '2026-12-26T00:00:00.000Z'
+    const first = await s.connection.newSession('/repo')
+    const firstQuery = s.sdk.queries.at(-1)!
+    firstQuery.usage_EXPERIMENTAL_MAY_CHANGE_DO_NOT_RELY_ON_THIS_API_YET = async () => ({
+      rate_limits_available: true,
+      rate_limits: {
+        five_hour: { utilization: 50, resets_at: resetIso },
+      },
+    })
+
+    // First session receives an earlier turn reply and then stays idle.
+    s.sdk.script = (query) => {
+      query.running()
+      query.emit(assistant(query, 'msg_first', [{ type: 'text', text: 'early' }]))
+      query.finish({ result: 'early' })
+    }
+    await s.connection.prompt(first.sessionId, [{ type: 'text', text: 'first turn' }])
+
+    // Second session is opened later and has a more recent reply (plus a fresh rate_limit_event).
+    const second = await s.connection.newSession('/repo')
+    const secondQuery = s.sdk.queries.at(-1)!
+    secondQuery.usage_EXPERIMENTAL_MAY_CHANGE_DO_NOT_RELY_ON_THIS_API_YET = async () => ({
+      rate_limits_available: true,
+      rate_limits: {
+        five_hour: { utilization: 90, resets_at: resetIso },
+      },
+    })
+
+    // Third session is opened even later but never receives an API response (cache is empty).
+    await s.connection.newSession('/repo')
+    const idleThirdQuery = s.sdk.queries.at(-1)!
+    idleThirdQuery.usage_EXPERIMENTAL_MAY_CHANGE_DO_NOT_RELY_ON_THIS_API_YET = async () => ({
+      rate_limits_available: true,
+      rate_limits: null,
+    })
+
+    // Before second replies, first is the most recently active session (50%).
+    const firstRead = await s.connection.readLimits?.()
+    expect(firstRead).toMatchObject([{ window: 'five_hour', usedPercent: 50 }])
+    const firstAt = limitsResponseAt(firstRead!)
+    expect(typeof firstAt).toBe('number')
+
+    // Once second receives a reply, readLimits must query second (90%), not idle first or third.
+    s.sdk.script = (query) => {
+      query.running()
+      query.emit(assistant(query, 'msg_second', [{ type: 'text', text: 'recent' }]))
+      query.finish({ result: 'recent' })
+    }
+    await s.connection.prompt(second.sessionId, [{ type: 'text', text: 'second turn' }])
+
+    const secondRead = await s.connection.readLimits?.()
+    expect(secondRead).toMatchObject([{ window: 'five_hour', usedPercent: 90 }])
+    expect(limitsResponseAt(secondRead!)).toBeGreaterThanOrEqual(firstAt!)
+
+    // If first later receives a live rate_limit_event, first becomes the freshest session.
+    firstQuery.usage_EXPERIMENTAL_MAY_CHANGE_DO_NOT_RELY_ON_THIS_API_YET = async () => ({
+      rate_limits_available: true,
+      rate_limits: {
+        five_hour: { utilization: 94, resets_at: resetIso },
+      },
+    })
+    firstQuery.emit({
+      type: 'rate_limit_event',
+      rate_limit_info: {
+        status: 'allowed_warning',
+        rateLimitType: 'five_hour',
+        utilization: 0.94,
+        resetsAt: Date.parse(resetIso) / 1000,
+      },
+      session_id: first.sessionId,
+    } as SdkMessage)
+    await settle()
+
+    expect(await s.connection.readLimits?.()).toMatchObject([
+      { window: 'five_hour', usedPercent: 94 },
+    ])
+
+    // Without any open sessions, a temporary session's reading is tagged with a fresh timestamp.
+    const fresh = await setup()
+    const beforeTemp = Date.now()
+    const tempRead = await fresh.connection.readLimits?.()
+    expect(tempRead?.length).toBeGreaterThan(0)
+    expect(limitsResponseAt(tempRead!)).toBeGreaterThanOrEqual(beforeTemp)
+  })
+
   it('classifies auth status fallback as gateway when user settings.json configures ANTHROPIC_AUTH_TOKEN', async () => {
     const configDir = await mkdtemp(path.join(os.tmpdir(), 'kettu-claude-cfg-'))
     dirs.push(configDir)
@@ -10218,6 +10306,166 @@ describe('the connection', () => {
           user_message_uuids: [joinedUuid],
         })
         await expect(joined).resolves.toMatchObject({ stopReason: 'end_turn' })
+      } finally {
+        s.connection.close()
+      }
+    })
+
+    it('emits roundResumed when a background task finishes mid-reply and the next round starts without idle', async () => {
+      const s = await setup({}, {}, {}, { postResultIdleMs: 5_000 })
+      const target = new Target()
+      const { sessionId } = await s.connection.newSession('/repo')
+      s.connection.register(sessionId, target)
+      const system = (query: FakeQuery, fields: Record<string, unknown>) =>
+        ({ type: 'system', session_id: query.sessionId, ...fields }) as SdkMessage
+      try {
+        let query!: FakeQuery
+        s.sdk.script = (q) => {
+          query = q
+          q.running()
+        }
+        const turn = s.connection.prompt(sessionId, [
+          { type: 'text', text: 'Run check and report' },
+        ])
+        await settle()
+
+        // Background shell finishes before the report and result arrive, so holdsIdleBack() is false
+        // when the first result lands and the turn enters resultSettling.
+        query.emit(
+          system(query, {
+            subtype: 'task_started',
+            task_id: 'sh-1',
+            description: 'Check',
+            task_type: 'local_bash',
+            is_backgrounded: true,
+          }),
+          system(query, {
+            subtype: 'background_tasks_changed',
+            tasks: [{ task_id: 'sh-1', task_type: 'local_bash', description: 'Check' }],
+          }),
+          system(query, {
+            subtype: 'task_notification',
+            task_id: 'sh-1',
+            status: 'completed',
+            summary: 'checked',
+            output_file: '',
+          }),
+          system(query, { subtype: 'background_tasks_changed', tasks: [] }),
+          assistant(query, 'msg_report', [{ type: 'text', text: 'Full report for the user.' }]),
+          {
+            type: 'result',
+            subtype: 'success',
+            is_error: false,
+            result: 'Full report for the user.',
+            stop_reason: 'end_turn',
+            terminal_reason: 'completed',
+            total_cost_usd: 0.01,
+            usage: { input_tokens: 10, output_tokens: 20 },
+            modelUsage: {},
+            session_id: query.sessionId,
+          } as SdkMessage,
+        )
+        await settle()
+
+        // Claude Code immediately starts the follow-up round with system/init and no idle in between.
+        query.emit(
+          system(query, { subtype: 'init', claude_code_version: '2.1.358' }),
+          assistant(query, 'msg_followup', [
+            { type: 'thinking', thinking: 'Checking background result' },
+            { type: 'text', text: 'Background check also finished.' },
+          ]),
+        )
+        query.finish({ result: 'Background check also finished.' })
+        await expect(turn).resolves.toMatchObject({ stopReason: 'end_turn' })
+
+        const resumed = target.effects.filter((effect) => effect.kind === 'roundResumed')
+        expect(resumed).toEqual([{ kind: 'roundResumed' }])
+      } finally {
+        s.connection.close()
+      }
+    })
+
+    it('emits roundResumed on a completed pre-steer result, but not on an aborted one', async () => {
+      const s = await setup({}, {}, {}, { steerIdleGraceMs: 5_000, postResultIdleMs: 5_000 })
+      const target = new Target()
+      const { sessionId } = await s.connection.newSession('/repo')
+      s.connection.register(sessionId, target)
+      try {
+        let query!: FakeQuery
+        s.sdk.script = (q) => {
+          query = q
+          if (q.inputs.length === 1) q.running()
+        }
+        const turn1 = s.connection.prompt(sessionId, [{ type: 'text', text: 'Question 1' }])
+        await settle()
+        const promptUuid = query.inputs[0]!.uuid
+
+        expect(
+          await s.connection.steer(sessionId, [{ type: 'text', text: 'Child finished' }], {
+            betweenSteps: true,
+          }),
+        ).toBe('injected')
+        await settle()
+        const steerUuid = query.inputs[1]!.uuid
+
+        // Round 1 finishes its reply cleanly before Claude Code consumes the queued steer.
+        query.emit(assistant(query, 'msg_r1', [{ type: 'text', text: 'Complete answer 1.' }]))
+        query.finish({
+          result: 'Complete answer 1.',
+          user_message_uuid: promptUuid,
+          user_message_uuids: [promptUuid],
+        })
+        await settle()
+        expect(target.effects.filter((effect) => effect.kind === 'roundResumed')).toEqual([
+          { kind: 'roundResumed', background: false },
+        ])
+
+        query.running()
+        query.emit(
+          {
+            type: 'user',
+            message: { role: 'user', content: [{ type: 'text', text: 'Child finished' }] },
+            parent_tool_use_id: null,
+            isReplay: true,
+            uuid: steerUuid,
+            session_id: query.sessionId,
+          } as SdkMessage,
+          assistant(query, 'msg_r2', [{ type: 'text', text: 'Handled child.' }]),
+        )
+        query.finish({
+          result: 'Handled child.',
+          user_message_uuid: steerUuid,
+          user_message_uuids: [steerUuid],
+        })
+        await expect(turn1).resolves.toMatchObject({ stopReason: 'end_turn' })
+
+        // An aborted pre-steer segment must not emit roundResumed.
+        target.effects.length = 0
+        s.sdk.script = (q) => {
+          if (q.inputs.length === 3) q.running()
+        }
+        const turn2 = s.connection.prompt(sessionId, [{ type: 'text', text: 'Question 2' }])
+        await settle()
+        expect(await s.connection.steer(sessionId, [{ type: 'text', text: 'Interrupt' }])).toBe(
+          'injected',
+        )
+        await settle()
+        query.emit({
+          type: 'result',
+          subtype: 'success',
+          is_error: false,
+          stop_reason: null,
+          terminal_reason: 'aborted_streaming',
+          total_cost_usd: 0,
+          usage: {},
+          modelUsage: {},
+          session_id: query.sessionId,
+        } as SdkMessage)
+        await settle()
+        expect(target.effects.filter((effect) => effect.kind === 'roundResumed')).toEqual([])
+        query.emit(assistant(query, 'msg_r3', [{ type: 'text', text: 'Redirected.' }]))
+        query.finish()
+        await expect(turn2).resolves.toMatchObject({ stopReason: 'end_turn' })
       } finally {
         s.connection.close()
       }

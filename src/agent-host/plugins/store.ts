@@ -116,6 +116,8 @@ export interface PluginRecord {
   /** The folder under the plugin's own that holds the package in place. */
   dir: string
   contents: PluginContents
+  /** The Kettu version that last parsed `contents` from the unpacked package; absent in older files. */
+  parsedAppVersion?: string
   /** The program of the version in place that runs on this computer; absent when it has none. */
   program?: KeptProgram
   /** Persisted canonical digests of the installed package's MCP servers and native declarations. */
@@ -774,6 +776,7 @@ function heldOf(value: unknown): PluginHeldUpdate | null {
   return {
     version: nullableText(value.version),
     revision: value.revision,
+    ...(value.local === true ? { local: true as const } : {}),
     script: value.script === true,
     permissions: Array.isArray(value.permissions)
       ? value.permissions.filter(
@@ -873,6 +876,9 @@ export function parsePluginsFile(data: Record<string, unknown>): PluginsFile | s
       origin: nullableText(raw.origin),
       dir: raw.dir,
       contents,
+      ...(text(raw.parsedAppVersion, 100) && raw.parsedAppVersion !== ''
+        ? { parsedAppVersion: raw.parsedAppVersion }
+        : {}),
       ...(program ? { program } : {}),
       ...(accessDigestsOf(raw.accessDigests)
         ? { accessDigests: accessDigestsOf(raw.accessDigests) }

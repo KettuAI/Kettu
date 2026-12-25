@@ -35,6 +35,7 @@ import {
 import type { UpdateChannel } from '@shared/updates'
 import { ADDRESS_PROBLEM, LISTEN_PROBLEM, PORT_PROBLEM } from './control'
 import { LOG_LEVELS, LOG_PROCESSES } from './logs'
+import { quoteCliValue as quote } from './terminal-text'
 
 export type Command =
   | { kind: 'help' }
@@ -386,8 +387,6 @@ const OPTION_COMMAND: Partial<Record<OptionName, Command['kind']>> = {
 
 const RANGES: Record<string, ReportRangeName> = { hour: 'hour', today: 'today', '2d': 'twoDays' }
 const CLI_EXTRAS: readonly ReportExtra[] = ['titles', 'messages', 'verbose', 'dumps']
-
-const quote = (value: string): string => `'${value}'`
 
 type Given = Map<OptionName, { raw: string; value: string | undefined }>
 

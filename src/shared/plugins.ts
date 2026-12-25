@@ -511,6 +511,8 @@ export interface PluginHeldUpdate {
   version: string | null
   /** The commit or listing version that names it. */
   revision: string
+  /** True when held from re-parsing the installed local package after a Kettu version change. */
+  local?: true
   script: boolean
   /** The permissions it asks for that the installed version does not have. */
   permissions: string[]

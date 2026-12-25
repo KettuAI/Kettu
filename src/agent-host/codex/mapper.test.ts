@@ -1899,3 +1899,30 @@ describe('leading <thinking> extraction in Codex agentMessage (#10978)', () => {
     ])
   })
 })
+
+describe('round boundary for live steered userMessage', () => {
+  const userMsg = (id: string, text: string) =>
+    completed({ type: 'userMessage', id, content: [{ type: 'text', text, text_elements: [] }] })
+
+  it('emits roundResumed after a completed final_answer, but not after commentary', () => {
+    const afterFinal = run([
+      completed({
+        type: 'agentMessage',
+        id: 'm1',
+        text: 'Finished answer.',
+        phase: 'final_answer',
+      }),
+      started({ type: 'userMessage', id: 'u2', content: [] }),
+      userMsg('u2', 'Steered report'),
+    ])
+    expect(afterFinal.effects.filter((effect) => effect.kind === 'roundResumed')).toEqual([
+      { kind: 'roundResumed', background: false },
+    ])
+
+    const afterCommentary = run([
+      completed({ type: 'agentMessage', id: 'm2', text: 'Checking files...', phase: 'commentary' }),
+      userMsg('u3', 'Steered note'),
+    ])
+    expect(afterCommentary.effects.filter((effect) => effect.kind === 'roundResumed')).toEqual([])
+  })
+})

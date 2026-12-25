@@ -35210,6 +35210,162 @@ describe('renderer store async synchronization races', { timeout: 20_000 }, () =
           ?.reasoning_effort,
       ).toBeUndefined()
     })
+
+    it('deletes empty pick maps in settlePick and receiveAgentOptions and keeps subsequent new sessions routable (#11443)', async () => {
+      const optionsMod = await import('./agent-options')
+      const actionsMod = await import('@renderer/app/actions')
+      const viewMod = await import('./view')
+      const layoutMod = await import('@renderer/features/split/layout')
+
+      const baseEntry = {
+        agentId: 'codex' as AgentId,
+        config: [
+          {
+            id: 'mode',
+            name: 'Mode',
+            category: 'mode' as const,
+            type: 'select' as const,
+            value: 'default',
+            choices: [
+              { value: 'default', name: 'Default' },
+              { value: 'plan', name: 'Plan' },
+            ],
+          },
+          {
+            id: 'thought_level',
+            name: 'Thinking',
+            category: 'thought_level' as const,
+            type: 'select' as const,
+            value: 'high',
+            choices: [
+              { value: 'high', name: 'High' },
+              { value: 'xhigh', name: 'Extra High' },
+            ],
+          },
+        ],
+        levels: {},
+        remembered: {},
+        startMode: 'default',
+        provisional: false,
+        observedAt: 1,
+      }
+      const key = optionsMod.agentKey(null, 'codex')
+      optionsMod.useAgentOptionsStore.setState({
+        loaded: true,
+        byId: { codex: baseEntry },
+        picks: {},
+        prepared: null,
+      })
+
+      // 1. settlePick removes the agent key when the last pick settles.
+      optionsMod.pickOption(null, 'codex', 'thought_level', 'xhigh')
+      optionsMod.settlePick(null, 'codex', 'thought_level', 'xhigh')
+      expect(
+        optionsMod.picksOf(optionsMod.useAgentOptionsStore.getState(), null, 'codex'),
+      ).toBeUndefined()
+      expect(key in optionsMod.useAgentOptionsStore.getState().picks).toBe(false)
+
+      // 2. receiveAgentOptions removes the agent key when dropping a stale mode pick empties it.
+      optionsMod.pickOption(null, 'codex', 'mode', 'plan')
+      optionsMod.receiveAgentOptions({ ...baseEntry, startMode: 'full-access' }, null)
+      expect(
+        optionsMod.picksOf(optionsMod.useAgentOptionsStore.getState(), null, 'codex'),
+      ).toBeUndefined()
+      expect(key in optionsMod.useAgentOptionsStore.getState().picks).toBe(false)
+
+      // 3. Modifying an option for one new session settles cleanly so the next new session still sends routable: true.
+      const createdSummary = (id: string, projectPath: string): SessionSummary => ({
+        id,
+        agentId: 'codex',
+        projectPath,
+        scratch: false,
+        acpSessionId: null,
+        status: 'ready',
+        title: `Session ${id}`,
+        createdAt: 100,
+        updatedAt: 200,
+        parentId: null,
+        origin: 'user',
+        attention: 'none',
+        permissionCount: 0,
+        archivedAt: null,
+        pinnedAt: null,
+        routine: null,
+        description: null,
+        missing: false,
+        branch: null,
+        pr: null,
+        cache: null,
+        model: null,
+      })
+      const createdSnapshot = (id: string, projectPath: string): SessionSnapshot => {
+        const snap = makeSnapshot(id, 1)
+        return { ...snap, session: { ...snap.session, id, agentId: 'codex', projectPath } }
+      }
+      const createCalls: HostParams<'sessions.create'>[] = []
+      let createdIndex = 0
+      hostMock.mockImplementation((method: string, params?: unknown) => {
+        if (method === 'sessions.create') {
+          createCalls.push(params as HostParams<'sessions.create'>)
+          const id = `sess-route-${++createdIndex}`
+          return Promise.resolve(createdSummary(id, '/project'))
+        }
+        if (method === 'sessions.snapshot') {
+          const id = (params as { sessionId?: string } | undefined)?.sessionId ?? 'sess-route-1'
+          return Promise.resolve(createdSnapshot(id, '/project'))
+        }
+        return Promise.resolve(undefined)
+      })
+
+      const resetNewPane = () => {
+        viewMod.openNewSession('/project', 'codex')
+        return layoutMod.focusedPane(viewMod.useViewStore.getState().layout).id
+      }
+
+      const pane1 = resetNewPane()
+      optionsMod.pickOption(null, 'codex', 'thought_level', 'xhigh')
+      await actionsMod.createSession(
+        'codex',
+        '/project',
+        null,
+        [{ type: 'text', text: 'First prompt with custom effort' }],
+        { thought_level: 'xhigh' },
+        null,
+        pane1,
+      )
+      expect(createCalls[0]?.routable).toBeUndefined()
+      expect(
+        optionsMod.picksOf(optionsMod.useAgentOptionsStore.getState(), null, 'codex'),
+      ).toBeUndefined()
+
+      const pane2 = resetNewPane()
+      await actionsMod.createSession(
+        'codex',
+        '/project',
+        null,
+        [{ type: 'text', text: 'Next prompt without option overrides' }],
+        null,
+        null,
+        pane2,
+      )
+      expect(createCalls[1]?.routable).toBe(true)
+
+      // 4. Even if an empty picks object were somehow present, routable still treats it as no overrides.
+      const pane3 = resetNewPane()
+      optionsMod.useAgentOptionsStore.setState((s) => ({
+        picks: { ...s.picks, [key]: {} },
+      }))
+      await actionsMod.createSession(
+        'codex',
+        '/project',
+        null,
+        [{ type: 'text', text: 'Defensive empty picks check' }],
+        null,
+        null,
+        pane3,
+      )
+      expect(createCalls[2]?.routable).toBe(true)
+    })
   })
 
   describe('composer prompt expansion and draft persistence (#11118 #11327 #11342 #11528)', () => {

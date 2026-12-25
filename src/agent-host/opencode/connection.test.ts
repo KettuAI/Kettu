@@ -3217,4 +3217,37 @@ describe('forgetting an active turn', () => {
     ).toEqual(['started', 'failed'])
     expect(setup.connection.has(id)).toBe(false)
   })
+
+  it('emits roundResumed when a steered inbox item delivers after a stop step, not after tool-calls', async () => {
+    const setup = await connect()
+    const { id, thread } = await session(setup)
+    const prompt = setup.connection.prompt(id, text('Check status'))
+    await settle()
+
+    setup.server.push(
+      { type: 'session.execution.started', data: { sessionID: id } },
+      { type: 'session.step.started', data: { sessionID: id } },
+      {
+        type: 'session.step.ended',
+        data: { sessionID: id, assistantMessageID: 'm1', finish: 'tool-calls' },
+      },
+      { type: 'session.inbox.delivered', data: { sessionID: id, inboxID: 'steer_mid_tool' } },
+      { type: 'session.step.started', data: { sessionID: id } },
+      {
+        type: 'session.text.ended',
+        data: { sessionID: id, assistantMessageID: 'm2', ordinal: 0, text: 'Complete reply.' },
+      },
+      {
+        type: 'session.step.ended',
+        data: { sessionID: id, assistantMessageID: 'm2', finish: 'stop' },
+      },
+      { type: 'session.inbox.delivered', data: { sessionID: id, inboxID: 'steer_after_reply' } },
+      { type: 'session.execution.succeeded', data: { sessionID: id } },
+    )
+    await prompt
+
+    expect(thread.effects.filter((effect) => effect.kind === 'roundResumed')).toEqual([
+      { kind: 'roundResumed', background: false },
+    ])
+  })
 })
