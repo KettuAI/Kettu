@@ -27,7 +27,7 @@ import {
 } from '../types'
 import { approvalDecision, pendingApprovals } from './approvals'
 import { eventSession, readEvents } from './events'
-import { musedEnv } from './program'
+import { musedEnv, musedSignIn } from './program'
 
 const CALL_MS = 60_000
 /** Waking the assistant's computer and uploading images take longer than a read. */
@@ -56,6 +56,12 @@ export function museError(answer: Json): ExternalError | null {
   return new ExternalError('unreachable', message)
 }
 
+/** An id that says who it is, which one that mused blanked out does not. */
+function stableId(value: unknown): string | null {
+  const id = text(value)
+  return id && !/redacted|\*{3}/i.test(id) ? id : null
+}
+
 export class MuseClient implements ExternalClient {
   readonly provider = 'muse' as const
   readonly abilities = EXTERNAL_ABILITIES.muse
@@ -72,27 +78,40 @@ export class MuseClient implements ExternalClient {
   constructor(private readonly options: MuseClientOptions) {}
 
   async account(): Promise<ExternalAccountInfo> {
-    // Asks without waking the assistant's computer, which answers who it is only while it runs.
     const status = await this.call('muse_status', { check_vm: true }, CALL_MS, false)
     if (status.authenticated !== true) {
       throw new ExternalError('signed_out', text(status.auth_error) ?? 'Not signed in to Muse')
     }
     const identity = record(status.identity)
     const person = { ...identity, ...record(identity.user) }
-    const vm = text(status.vm_id)
-    const id = [person.user_id, person.id, person.email].map(text).find(Boolean)
-    // A value mused blanked out says nothing about who it is.
-    const stable = [vm, id].find((value) => value && !/redacted|\*{3}/i.test(value))
-    if (!stable) throw new ExternalError('unreachable', 'Muse did not say whose account this is')
-    return { id: stable, name: text(person.name), email: text(person.email) }
+    // The status names the assistant's computer only while that runs. It sleeps when nobody talks to
+    // the assistant, so its id is then taken from the sign-in, or else from waking it.
+    const id =
+      stableId(status.vm_id) ??
+      (await this.signedInComputer()) ??
+      [person.user_id, person.id, person.email].map(stableId).find(Boolean) ??
+      stableId((await this.call('muse_wake', { wait_ready: false }, SLOW_MS)).vm_id)
+    if (!id) throw new ExternalError('unreachable', 'Muse did not say whose account this is')
+    return { id, name: text(person.name), email: text(person.email) }
+  }
+
+  /** The id of the assistant's computer as `mused login` kept it with the sign-in. */
+  private async signedInComputer(): Promise<string | null> {
+    try {
+      const saved = await readFile(musedSignIn(this.options.folder), 'utf8')
+      return stableId(record(JSON.parse(saved)).vm_id)
+    } catch {
+      return null
+    }
   }
 
   async conversations(): Promise<ExternalConversation[]> {
-    const answer = await this.call('muse_threads', { include_archived: false, limit: 200 })
+    const answer = await this.threads()
     const found = list(answer.threads).flatMap((item): ExternalConversation[] => {
       const id = text(item.session_id) ?? text(item.id) ?? text(item.chat_id)
-      if (!id || id === this.mainId || item.is_main === true) return []
-      const at = time(item.updated_at) ?? time(item.last_message_at) ?? time(item.updatedAt)
+      if (id && item.is_primary === true) this.mainId = id
+      if (!id || id === this.mainId) return []
+      const at = time(item.updated_at_ms) ?? time(item.created_at_ms)
       return [{ id, title: text(item.title) ?? text(item.name) ?? '', updatedAt: at }]
     })
     this.known = new Set(found.map((item) => item.id))
@@ -106,8 +125,27 @@ export class MuseClient implements ExternalClient {
       this.mainId ??= events.map(eventSession).find((id) => id !== null) ?? null
     }
     const read = readEvents(events)
+    if (!read.working) return read
+    const last = read.messages.at(-1)
+    const growing = last?.kind === 'agent' && last.streaming
+    if (!growing && (await this.stopped(conversation))) return { ...read, working: false }
     // Something to approve holds the answer up, so it is asked for only while one is awaited.
-    return read.working ? { ...read, asks: await this.asks(conversation) } : read
+    return { ...read, asks: await this.asks(conversation) }
+  }
+
+  /** Whether the answer was stopped, which the history does not say of one without a word yet. */
+  private async stopped(conversation: string): Promise<boolean> {
+    const threads = list((await this.threads()).threads)
+    const thread = threads.find((item) =>
+      conversation === MAIN_CONVERSATION
+        ? item.is_primary === true
+        : item.session_id === conversation,
+    )
+    return thread?.status === 'interrupted'
+  }
+
+  private threads(): Promise<Json> {
+    return this.call('muse_threads', { include_archived: false, limit: 200 })
   }
 
   async send(conversation: string | null, message: ExternalSend): Promise<ExternalSent> {

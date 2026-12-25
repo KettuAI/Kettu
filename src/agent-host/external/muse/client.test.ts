@@ -1,6 +1,6 @@
 import type { ChildProcess } from 'node:child_process'
 import { EventEmitter } from 'node:events'
-import { mkdtemp, rm } from 'node:fs/promises'
+import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { PassThrough } from 'node:stream'
@@ -218,5 +218,92 @@ describe('MuseClient process lifecycle', () => {
     expect(spawned[0]!.signal).toBeDefined()
     expect(spawned[0]!.signal?.aborted).toBe(true)
     expect(spawned[0]!.stdin.writableEnded).toBe(true)
+  })
+})
+
+function clientOf(answers: Record<string, object>) {
+  const called: string[] = []
+  const spawn: HostedSpawn = (options) =>
+    createFakeChild(options.signal, (req, self) => {
+      if (req.id === undefined) return
+      const { name } = (req.params ?? {}) as { name?: string }
+      if (req.method === 'tools/call') called.push(name!)
+      const result = req.method === 'tools/call' ? { structuredContent: answers[name!] } : {}
+      self.send({ jsonrpc: '2.0', id: req.id, result })
+    }).child
+  const program = async () => '/fake/mused'
+  return { client: new MuseClient({ folder, env: {}, spawn, program }), called }
+}
+
+describe('MuseClient conversations', () => {
+  it('lists the threads by their last change, and not the main conversation', async () => {
+    const at = 1_790_000_000_000
+    const { client } = clientOf({
+      muse_threads: {
+        ok: true,
+        threads: [
+          { session_id: 's-old', title: 'Old', is_primary: false, updated_at_ms: at },
+          { session_id: 's-main', title: 'Main', is_primary: true, updated_at_ms: at + 9 },
+          { session_id: 's-new', title: 'New', is_primary: false, updated_at_ms: at + 5 },
+        ],
+      },
+    })
+    expect(await client.conversations()).toEqual([
+      { id: 's-new', title: 'New', updatedAt: at + 5 },
+      { id: 's-old', title: 'Old', updatedAt: at },
+    ])
+    client.close()
+  })
+})
+
+describe('MuseClient reading', () => {
+  const asked = [
+    { seq: 1, event_name: 'message.user', payload: { message_id: 'u1', content: 'Hi' } },
+  ]
+  const answers = (status: string) => ({
+    muse_history: { ok: true, events: asked },
+    muse_threads: { ok: true, threads: [{ session_id: 's1', status }] },
+    muse_raw: { ok: true, result: { approvals: [] } },
+  })
+
+  it('knows that an answer stopped before its first word is over', async () => {
+    const stopped = clientOf(answers('interrupted')).client
+    expect((await stopped.read('s1', 10)).working).toBe(false)
+    stopped.close()
+    const running = clientOf(answers('running')).client
+    expect((await running.read('s1', 10)).working).toBe(true)
+    running.close()
+  })
+})
+
+describe('MuseClient account', () => {
+  /** What mused 0.2.2 answers while the assistant's computer sleeps. */
+  const ASLEEP = {
+    ok: false,
+    authenticated: true,
+    auth_error: null,
+    vm_id: null,
+    vm_status: 'sleeping',
+    identity: null,
+  }
+
+  it('is known from the sign-in while the computer of the assistant sleeps', async () => {
+    const config = path.join(folder, 'config/accounts/default')
+    await mkdir(config, { recursive: true })
+    await writeFile(path.join(config, 'auth.json'), JSON.stringify({ vm_id: 'vm-1', cookies: [] }))
+    const { client, called } = clientOf({ muse_status: ASLEEP })
+    expect(await client.account()).toEqual({ id: 'vm-1', name: null, email: null })
+    expect(called).toEqual(['muse_status'])
+    client.close()
+  })
+
+  it('wakes the computer when the sign-in does not name it either', async () => {
+    const { client, called } = clientOf({
+      muse_status: ASLEEP,
+      muse_wake: { ok: true, vm_id: 'vm-1', ready: false },
+    })
+    expect(await client.account()).toEqual({ id: 'vm-1', name: null, email: null })
+    expect(called).toEqual(['muse_status', 'muse_wake'])
+    client.close()
   })
 })
