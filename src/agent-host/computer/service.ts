@@ -602,7 +602,7 @@ export class ComputerUse {
       }
       for (const [requestId, waiting] of [...this.waiting]) {
         if (this.blockReason(waiting.app, 0, blockedApps) !== null) {
-          this.settle(requestId, 'deny')
+          this.settle(requestId, 'deny', false)
         }
       }
       let stopDriver = false
@@ -1452,22 +1452,21 @@ export class ComputerUse {
     })
   }
 
-  private settle(requestId: number, answer: ComputerAppAnswer): void {
+  private settle(requestId: number, answer: ComputerAppAnswer, recordDenial = true): void {
     const waiting = this.waiting.get(requestId)
     if (!waiting) return
     this.waiting.delete(requestId)
     clearTimeout(waiting.timer)
     const { sessionId, app } = waiting
-    const effectiveAnswer: ComputerAppAnswer =
+    const blockedOverride =
       (answer === 'session' || answer === 'always') && this.blockReason(app, 0) !== null
-        ? 'deny'
-        : answer
+    const effectiveAnswer: ComputerAppAnswer = blockedOverride ? 'deny' : answer
     if (effectiveAnswer === 'session' || effectiveAnswer === 'always') {
       const apps = this.granted.get(sessionId) ?? new Set<string>()
       apps.add(app.id)
       this.granted.set(sessionId, apps)
       if (effectiveAnswer === 'always') this.deps.allowAlways(app)
-    } else if (effectiveAnswer === 'deny') {
+    } else if (effectiveAnswer === 'deny' && recordDenial && !blockedOverride) {
       const apps = this.denied.get(sessionId) ?? new Set<string>()
       apps.add(app.id)
       this.denied.set(sessionId, apps)

@@ -445,5 +445,8 @@
   "fileAccess": {
     "openTitle": "允许 Kettu 读取这个文件",
     "openButton": "允许"
+  },
+  "computer": {
+    "cannotIdentifyApp": "无法读取“{{name}}”的应用标识，没有加入禁止名单。请改用手动输入标识。"
   }
 }

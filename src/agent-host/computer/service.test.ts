@@ -2332,6 +2332,28 @@ describe('user-blocked apps (#10200)', () => {
     expect(h.settled).toEqual([[1, 'deny']])
     expect(h.always).toEqual([])
 
+    // Removing the app from blockedApps in the SAME session asks again instead of treating the block as a user denial.
+    h.settings.blockedApps = []
+    h.service.settingsChanged()
+    const reAsk = h.service.call('a', 'computer_list_windows', { pid: 10 })
+    await vi.waitFor(() => expect(h.asked).toHaveLength(2))
+    h.service.answer(2, 'session')
+    expect((await reAsk).isError).toBeUndefined()
+
+    // Stale approval answered with 'always' after the app is already blocked is overridden to 'blocked' without recording a session denial.
+    const staleAsk = h.service.call('a', 'computer_list_windows', { pid: 12 })
+    await vi.waitFor(() => expect(h.asked).toHaveLength(3))
+    h.settings.blockedApps = [{ id: 'com.apple.notes', name: 'Notes' }]
+    h.service.answer(3, 'always')
+    expect(code(await staleAsk)).toBe('blocked')
+    expect(h.always).toEqual([])
+    h.settings.blockedApps = []
+    h.service.settingsChanged()
+    const notesReAsk = h.service.call('a', 'computer_list_windows', { pid: 12 })
+    await vi.waitFor(() => expect(h.asked).toHaveLength(4))
+    h.service.answer(4, 'session')
+    expect((await notesReAsk).isError).toBeUndefined()
+
     // 2. Call waiting on Take over stops immediately with 'blocked' when its app is blocked.
     h.settings.blockedApps = []
     h.settings.allowedApps = NOTES

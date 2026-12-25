@@ -3531,6 +3531,43 @@ describe('host computerUse setting exposure to paired devices', () => {
     }
   })
 
+  it('keeps valid computerUse.blockedApps entries and merges case-only duplicates when settings.json contains corrupt entries', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'kettu-settings-blocked-lenient-'))
+    try {
+      await writeFile(
+        join(dir, 'settings.json'),
+        JSON.stringify({
+          version: 1,
+          computerUse: {
+            enabled: true,
+            allowedApps: [
+              { id: 'Com.Example.Bank', name: 'Acme Bank' },
+              { id: 'com.example.notes', name: 'Mock Notes' },
+            ],
+            blockedApps: [
+              { id: 123, name: 'Corrupt Entry' },
+              { id: 'Com.Example.Bank', name: 'Acme Bank', extraField: 'ignored' },
+              { id: 'com.example.bank', name: 'Acme Bank Duplicate' },
+              { id: 'com.example.vault', name: 'Acme Vault' },
+            ],
+            pauseOnUse: true,
+            stopShortcut: '',
+          },
+        }),
+      )
+      const store = await SettingsStore.load(dir)
+      expect(store.get().computerUse.blockedApps).toEqual([
+        { id: 'com.example.bank', name: 'Acme Bank' },
+        { id: 'com.example.vault', name: 'Acme Vault' },
+      ])
+      expect(store.get().computerUse.allowedApps).toEqual([
+        { id: 'com.example.notes', name: 'Mock Notes' },
+      ])
+    } finally {
+      await rm(dir, { recursive: true, force: true })
+    }
+  })
+
   it('migrates legacy remote.terminal=false to true on load and always allows devices in terminalSettings', async () => {
     const dir = await mkdtemp(join(tmpdir(), 'kettu-settings-terminal-'))
     try {

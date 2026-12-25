@@ -454,7 +454,147 @@ function pathBaseName(filePath: string): string {
   return parts[parts.length - 1] ?? ''
 }
 
-function parseDesktopEntry(text: string): { id: string; name: string } | null {
+const ENV_ASSIGNMENT = /^[A-Za-z_][A-Za-z0-9_]*=/
+const ENV_FLAGS_NO_ARG = new Set(['-i', '--ignore-environment', '-0', '--null', '-v', '--debug'])
+const ENV_FLAGS_WITH_ARG = new Set(['-u', '--unset', '-C', '--chdir', '-P', '-a', '--argv0'])
+const LINUX_WRAPPER_EXECUTABLES = new Set([
+  'sh',
+  'bash',
+  'dash',
+  'zsh',
+  'fish',
+  'ash',
+  'ksh',
+  'csh',
+  'tcsh',
+  'flatpak',
+  'flatpak-spawn',
+  'snap',
+  'firejail',
+  'bwrap',
+  'bubblewrap',
+  'gamemoderun',
+  'primusrun',
+  'optirun',
+  'mangohud',
+  'xdg-open',
+  'gio',
+  'kioclient',
+  'kioclient5',
+  'kde-open',
+  'kde-open5',
+  'dbus-launch',
+  'gtk-launch',
+  'nohup',
+  'setsid',
+  'sudo',
+  'pkexec',
+  'gksu',
+  'kdesudo',
+  'su',
+  'nice',
+  'ionice',
+  'taskset',
+  'timeout',
+  'chrt',
+  'env',
+])
+
+function tokenizeDesktopExec(execLine: string): string[] | null {
+  const tokens: string[] = []
+  let current = ''
+  let inToken = false
+  let quote: '"' | "'" | null = null
+  for (let i = 0; i < execLine.length; i++) {
+    const ch = execLine[i]!
+    if (quote === "'") {
+      if (ch === "'") quote = null
+      else current += ch
+      continue
+    }
+    if (quote === '"') {
+      if (ch === '"') {
+        quote = null
+      } else if (ch === '\\' && i + 1 < execLine.length) {
+        current += execLine[++i]!
+      } else {
+        current += ch
+      }
+      continue
+    }
+    if (/\s/.test(ch)) {
+      if (inToken) {
+        tokens.push(current)
+        current = ''
+        inToken = false
+      }
+      continue
+    }
+    inToken = true
+    if (ch === '"' || ch === "'") {
+      quote = ch
+    } else if (ch === '\\' && i + 1 < execLine.length) {
+      current += execLine[++i]!
+    } else {
+      current += ch
+    }
+  }
+  if (quote !== null) return null
+  if (inToken) tokens.push(current)
+  return tokens
+}
+
+function resolveDesktopExecCommand(execLine: string): string | null {
+  const tokens = tokenizeDesktopExec(execLine)
+  if (!tokens || tokens.length === 0) return null
+  let i = 0
+  while (i < tokens.length) {
+    const token = tokens[i]!
+    if (ENV_ASSIGNMENT.test(token)) {
+      i++
+      continue
+    }
+    if (normalizeComputerAppId(pathBaseName(token)) === 'env') {
+      i++
+      while (i < tokens.length) {
+        const arg = tokens[i]!
+        if (arg === '--') {
+          i++
+          break
+        }
+        if (ENV_ASSIGNMENT.test(arg) || ENV_FLAGS_NO_ARG.has(arg)) {
+          i++
+          continue
+        }
+        if (ENV_FLAGS_WITH_ARG.has(arg)) {
+          if (i + 1 >= tokens.length) return null
+          i += 2
+          continue
+        }
+        if (
+          arg.startsWith('--unset=') ||
+          arg.startsWith('--chdir=') ||
+          arg.startsWith('--argv0=')
+        ) {
+          i++
+          continue
+        }
+        if (arg.startsWith('-')) return null
+        break
+      }
+      continue
+    }
+    break
+  }
+  const cmd = tokens[i]
+  if (!cmd || cmd.startsWith('-') || cmd.startsWith('%')) return null
+  const base = pathBaseName(cmd)
+  const id = normalizeComputerAppId(base)
+  if (!id || LINUX_WRAPPER_EXECUTABLES.has(id)) return null
+  return base
+}
+
+function parseDesktopEntry(text: string): { app: ComputerApp | null; name: string } {
   let inDesktopEntry = false
   let name = ''
   let execLine = ''
@@ -469,19 +609,22 @@ function parseDesktopEntry(text: string): { id: string; name: string } | null {
     if (!name && line.startsWith('Name=')) name = line.slice(5).trim()
     else if (!execLine && line.startsWith('Exec=')) execLine = line.slice(5).trim()
   }
-  if (!execLine) return null
-  const execToken =
-    execLine.startsWith('"') && execLine.indexOf('"', 1) > 1
-      ? execLine.slice(1, execLine.indexOf('"', 1))
-      : (execLine.split(/\s+/)[0] ?? '')
-  const id = normalizeComputerAppId(pathBaseName(execToken))
-  if (!id) return null
-  return { id, name: name || pathBaseName(execToken) || id }
+  if (!execLine) return { app: null, name }
+  const cmdBase = resolveDesktopExecCommand(execLine)
+  if (!cmdBase) return { app: null, name }
+  const id = normalizeComputerAppId(cmdBase)
+  const appInfo: ComputerApp = { id, name: name || cmdBase || id }
+  return { app: isComputerApp(appInfo) ? appInfo : null, name }
+}
+
+function cannotIdentifyAppError(name: string): Error {
+  return new Error(t('computer.cannotIdentifyApp', { name }))
 }
 
 /**
  * Resolves a picked desktop application path into the same `{ id, name }` identity Computer use
  * policy matches on that platform: bundle id (lowercased) on macOS, executable filename elsewhere.
+ * Throws a user-facing error when the app's real identifier cannot be determined reliably.
  */
 export async function resolveComputerAppFromPath(
   filePath: string,
@@ -500,29 +643,38 @@ export async function resolveComputerAppFromPath(
     if (/\.app$/i.test(bundlePath)) {
       const exec = deps.execFile ?? runOsascript
       const timeout = deps.timeoutMs ?? ICON_TIMEOUT_MS
+      let parsed: unknown
       try {
         const { stdout } = await exec(
           '/usr/bin/plutil',
           ['-convert', 'json', '-o', '-', join(bundlePath, 'Contents', 'Info.plist')],
           { timeout, maxBuffer: JXA_MAX_BUFFER, killSignal: 'SIGKILL' },
         )
-        const parsed = JSON.parse(stdout) as Record<string, unknown>
-        if (typeof parsed.CFBundleIdentifier === 'string') {
-          bundleId = normalizeComputerAppId(parsed.CFBundleIdentifier)
-        }
-        if (typeof parsed.CFBundleDisplayName === 'string' && parsed.CFBundleDisplayName.trim()) {
-          plistName = parsed.CFBundleDisplayName.trim()
-        } else if (typeof parsed.CFBundleName === 'string' && parsed.CFBundleName.trim()) {
-          plistName = parsed.CFBundleName.trim()
-        }
+        parsed = JSON.parse(stdout)
       } catch {
-        // Fall back to the bundle filename when Info.plist is unavailable or unreadable.
+        throw cannotIdentifyAppError(fallbackName || file)
+      }
+      if (typeof parsed !== 'object' || parsed === null || Array.isArray(parsed)) {
+        throw cannotIdentifyAppError(fallbackName || file)
+      }
+      const plist = parsed as Record<string, unknown>
+      if (typeof plist.CFBundleIdentifier === 'string') {
+        bundleId = normalizeComputerAppId(plist.CFBundleIdentifier)
+      }
+      if (typeof plist.CFBundleDisplayName === 'string' && plist.CFBundleDisplayName.trim()) {
+        plistName = plist.CFBundleDisplayName.trim()
+      } else if (typeof plist.CFBundleName === 'string' && plist.CFBundleName.trim()) {
+        plistName = plist.CFBundleName.trim()
       }
     }
+    // Only fall back to the `.app` bundle filename when Info.plist was read cleanly and genuinely
+    // has no CFBundleIdentifier, matching `cua-driver`'s `launch_path` (the `.app` bundle path)
+    // and `appIdentity`'s `bundle || baseName(launchPath).toLowerCase()`.
     const id = bundleId || normalizeComputerAppId(file)
     const name = plistName || fallbackName || id
     const appInfo: ComputerApp = { id, name }
-    return isComputerApp(appInfo) ? appInfo : null
+    if (!isComputerApp(appInfo)) throw cannotIdentifyAppError(fallbackName || file)
+    return appInfo
   }
 
   if (platform === 'win32') {
@@ -530,22 +682,29 @@ export async function resolveComputerAppFromPath(
     const id = normalizeComputerAppId(file)
     const name = file.replace(/\.exe$/i, '').trim() || id
     const appInfo: ComputerApp = { id, name }
-    return isComputerApp(appInfo) ? appInfo : null
+    if (!isComputerApp(appInfo)) throw cannotIdentifyAppError(name || file)
+    return appInfo
   }
 
   if (trimmed.toLowerCase().endsWith('.desktop')) {
+    const file = pathBaseName(trimmed)
+    const fallbackName = file.replace(/\.desktop$/i, '').trim() || file
     const read = deps.readFile ?? ((p: string) => readFile(p, 'utf8'))
+    let text: string
     try {
-      const parsed = parseDesktopEntry(await read(trimmed))
-      if (parsed && isComputerApp(parsed)) return parsed
+      text = await read(trimmed)
     } catch {
-      // Fall back to the file's basename if reading the .desktop entry fails.
+      throw cannotIdentifyAppError(fallbackName)
     }
+    const { app: parsed, name } = parseDesktopEntry(text)
+    if (!parsed) throw cannotIdentifyAppError(name || fallbackName)
+    return parsed
   }
   const file = pathBaseName(trimmed)
   const id = normalizeComputerAppId(file)
   const appInfo: ComputerApp = { id, name: file || id }
-  return isComputerApp(appInfo) ? appInfo : null
+  if (!isComputerApp(appInfo)) throw cannotIdentifyAppError(file)
+  return appInfo
 }
 
 /** Opens the OS file dialog to pick an app on this computer and resolves its Computer use identity. */

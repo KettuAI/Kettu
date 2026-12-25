@@ -1,4 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { appIdentity } from '../agent-host/computer/policy'
 
 const electronMock = vi.hoisted(() => ({
   app: {
@@ -165,17 +166,65 @@ describe('resolveComputerAppFromPath and pickComputerApp', () => {
     )
   })
 
-  it('falls back to bundle filename on macOS when plutil fails', async () => {
-    const app = await resolveComputerAppFromPath('/Applications/CustomTool.app', {
-      platform: 'darwin',
-      execFile: async () => {
-        throw new Error('plutil unavailable')
-      },
-    })
-    expect(app).toEqual({ id: 'customtool.app', name: 'CustomTool' })
+  it('rejects macOS .app bundles when Info.plist cannot be read instead of falling back to filename', async () => {
+    await expect(
+      resolveComputerAppFromPath('/Applications/CustomTool.app', {
+        platform: 'darwin',
+        execFile: async () => {
+          throw new Error('plutil unavailable')
+        },
+      }),
+    ).rejects.toThrow(/identifier/i)
+
+    await expect(
+      resolveComputerAppFromPath('/Applications/CustomTool.app', {
+        platform: 'darwin',
+        execFile: async () => ({ stdout: '{not-json' }),
+      }),
+    ).rejects.toThrow(/identifier/i)
+
+    await expect(
+      resolveComputerAppFromPath('/Applications/CustomTool.app', {
+        platform: 'darwin',
+        execFile: async () => ({ stdout: 'null' }),
+      }),
+    ).rejects.toThrow(/identifier/i)
+
+    await expect(
+      pickComputerApp(null, {
+        platform: 'darwin',
+        showOpenDialog: async () => ({
+          canceled: false,
+          filePaths: ['/Applications/CustomTool.app'],
+        }),
+        execFile: async () => {
+          throw new Error('timed out')
+        },
+      }),
+    ).rejects.toThrow(/identifier/i)
   })
 
-  it('resolves Windows executables and Linux binaries / .desktop entries', async () => {
+  it('falls back to .app filename on macOS only when Info.plist parses cleanly without CFBundleIdentifier, matching appIdentity', async () => {
+    const resolved = await resolveComputerAppFromPath('/Applications/CustomTool.app', {
+      platform: 'darwin',
+      execFile: async () => ({
+        stdout: JSON.stringify({ CFBundleName: 'CustomTool' }),
+      }),
+    })
+    const fromDriver = appIdentity(
+      {
+        pid: 42,
+        name: 'CustomTool',
+        bundleId: null,
+        launchPath: '/Applications/CustomTool.app',
+      },
+      'darwin',
+    )
+    expect(resolved).toEqual({ id: 'customtool.app', name: 'CustomTool' })
+    expect(resolved?.id).toBe(fromDriver?.id)
+  })
+
+  it('resolves Windows executables and Linux binaries / .desktop entries with env prefixes', async () => {
     expect(
       await resolveComputerAppFromPath('C:\\Program Files\\Bank\\MyBank.exe', {
         platform: 'win32',
@@ -194,6 +243,52 @@ describe('resolveComputerAppFromPath and pickComputerApp', () => {
         readFile: async () => '[Desktop Entry]\nName=My Bank\nExec="/opt/mybank/MyBank" %U\n',
       }),
     ).toEqual({ id: 'mybank', name: 'My Bank' })
+
+    expect(
+      await resolveComputerAppFromPath('/usr/share/applications/env-bank.desktop', {
+        platform: 'linux',
+        readFile: async () =>
+          '[Desktop Entry]\nName=My Bank\nExec=env FOO=1 /opt/mybank/MyBank %U\n',
+      }),
+    ).toEqual({ id: 'mybank', name: 'My Bank' })
+
+    expect(
+      await resolveComputerAppFromPath('/usr/share/applications/signal.desktop', {
+        platform: 'linux',
+        readFile: async () =>
+          '[Desktop Entry]\nName=Signal\nExec=/usr/bin/env -u DISPLAY BAR="a b" /usr/bin/signal-desktop --no-sandbox %U\n',
+      }),
+    ).toEqual({ id: 'signal-desktop', name: 'Signal' })
+  })
+
+  it('rejects Linux .desktop wrappers and unreadable entries instead of recording env/flatpak/sh/snap', async () => {
+    const wrappers = [
+      'Exec=flatpak run com.example.Bank',
+      'Exec=sh -c "/opt/mybank/MyBank"',
+      'Exec=/bin/bash -c "exec mybank"',
+      'Exec=snap run mybank',
+      'Exec=env FOO=1 flatpak run com.example.Bank',
+      'Exec=env FOO=1',
+      'Name=No Exec',
+    ]
+    for (const line of wrappers) {
+      await expect(
+        resolveComputerAppFromPath('/usr/share/applications/wrapped.desktop', {
+          platform: 'linux',
+          readFile: async () => `[Desktop Entry]\nName=Wrapped Bank\n${line}\n`,
+        }),
+        line,
+      ).rejects.toThrow(/identifier/i)
+    }
+
+    await expect(
+      resolveComputerAppFromPath('/usr/share/applications/broken.desktop', {
+        platform: 'linux',
+        readFile: async () => {
+          throw new Error('EACCES')
+        },
+      }),
+    ).rejects.toThrow(/identifier/i)
   })
 
   it('returns null when the picker dialog is canceled and resolves when a path is picked', async () => {

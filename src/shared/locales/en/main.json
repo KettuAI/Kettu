@@ -455,5 +455,8 @@
   "fileAccess": {
     "openTitle": "Allow Kettu to read this file",
     "openButton": "Allow"
+  },
+  "computer": {
+    "cannotIdentifyApp": "Could not read the app identifier for “{{name}}”, so it was not added. Enter its identifier manually instead."
   }
 }

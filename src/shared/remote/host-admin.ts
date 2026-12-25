@@ -5,7 +5,13 @@
 import type { ThemeComponentSource } from '../theme-components/files'
 import type { ThumbnailPage, ThumbnailPart } from '../artifacts'
 import { DEFAULT_CLI_SETTINGS, resolveCliSettings, type CliSettings } from '../cli-agents'
-import { isComputerApp, isStopShortcut, type ComputerUseStatus } from '../computer-use'
+import {
+  isComputerApp,
+  isStopShortcut,
+  normalizeComputerAppId,
+  type ComputerApp,
+  type ComputerUseStatus,
+} from '../computer-use'
 import { PortRequestError } from '../port-rpc'
 import { DEFAULT_REMOTE_DESKTOP_SETTINGS, isRemoteDesktopQuality } from '../remote-desktop'
 import type { DebugStatus } from '../debug'
@@ -527,6 +533,20 @@ function cloudOf(part: HostSettingsPart['cloud'] | undefined): SettingsFile['clo
     : structuredClone(DEFAULT_SETTINGS.cloud)
 }
 
+function sanitizeBlockedApps(raw: unknown): ComputerApp[] {
+  if (!Array.isArray(raw)) return []
+  const out: ComputerApp[] = []
+  const seen = new Set<string>()
+  for (const app of raw) {
+    if (!isComputerApp(app)) continue
+    const id = normalizeComputerAppId(app.id)
+    if (!id || seen.has(id)) continue
+    seen.add(id)
+    out.push({ id, name: app.name.trim() || id })
+  }
+  return out
+}
+
 /** The host's computer use section as a client keeps it, from a host of any version. */
 function computerUseOf(
   part: HostSettingsPart['computerUse'] | undefined,
@@ -543,9 +563,7 @@ function computerUseOf(
     allowedApps: Array.isArray(part.allowedApps)
       ? part.allowedApps.filter(isComputerApp).map((app) => ({ id: app.id, name: app.name }))
       : [],
-    blockedApps: Array.isArray(part.blockedApps)
-      ? part.blockedApps.filter(isComputerApp).map((app) => ({ id: app.id, name: app.name }))
-      : [],
+    blockedApps: sanitizeBlockedApps(part.blockedApps),
     pauseOnUse:
       typeof part.pauseOnUse === 'boolean'
         ? part.pauseOnUse

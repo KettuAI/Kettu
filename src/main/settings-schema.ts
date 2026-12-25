@@ -150,6 +150,7 @@ import {
   isStopShortcut,
   normalizeComputerAppId,
   sameComputerAppId,
+  type ComputerApp,
 } from '@shared/computer-use'
 import { REMOTE_DESKTOP_QUALITIES } from '@shared/remote-desktop'
 import { sanitizeHostWorkspaces, validateHostWorkspaces } from '@shared/host-workspaces'
@@ -561,6 +562,22 @@ const isComputerApps: Check = (value, path) => {
   return null
 }
 
+/** Reads stored Computer use app entries leniently: drops malformed rows and merges case-only duplicates. */
+function readComputerApps(value: unknown): ComputerApp[] {
+  if (!Array.isArray(value)) return []
+  const out: ComputerApp[] = []
+  const seen = new Set<string>()
+  for (const entry of value) {
+    if (!isComputerApp(entry)) continue
+    const id = normalizeComputerAppId(entry.id)
+    if (!id || seen.has(id)) continue
+    seen.add(id)
+    out.push({ id, name: entry.name.trim() || id })
+    if (out.length >= MAX_ALLOWED_APPS) break
+  }
+  return out
+}
+
 const isLinkSites: Check = (value, path) => {
   if (typeof value !== 'object' || value === null || Array.isArray(value)) {
     return `"${path}" must be an object`
@@ -759,6 +776,9 @@ const LENIENT_FIELDS: Partial<Record<FieldSection, Record<string, (value: unknow
     indicators: readUsageIndicators,
     disabledLogAgents: readDisabledLogAgents,
     customLogPaths: readCustomLogPaths,
+  },
+  computerUse: {
+    blockedApps: readComputerApps,
   },
 }
 
@@ -3400,6 +3420,14 @@ export function parseSettingsFile(raw: unknown): LoadedSettings {
   const normalizedZoom = normalizeZoom(settings.appearance.zoom)
   if (normalizedZoom !== null) settings.appearance.zoom = normalizedZoom
   settings.notifications.sounds = normalizeNotificationSounds(settings.notifications.sounds)
+  if (settings.computerUse.blockedApps.length > 0 && settings.computerUse.allowedApps.length > 0) {
+    const blockedIds = new Set(
+      settings.computerUse.blockedApps.map((app) => normalizeComputerAppId(app.id)),
+    )
+    settings.computerUse.allowedApps = settings.computerUse.allowedApps.filter(
+      (app) => !blockedIds.has(normalizeComputerAppId(app.id)),
+    )
+  }
   if (raw.agents !== undefined) {
     if (!isRecord(raw.agents)) problems.push('"agents" must be an object')
     else {
