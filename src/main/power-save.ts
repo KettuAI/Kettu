@@ -15,6 +15,10 @@ export interface PowerSaveBackend {
   start(type: 'prevent-app-suspension'): number
   stop(id: number): void
   isStarted?(id: number): boolean
+  /** Subscribes to unexpected loss of an active blocker id. Returns an unsubscribe function. */
+  onLost?(listener: (id: number) => void): () => void
+  /** Whether the backend permanently lacks a usable inhibitor binary and should not be retried. */
+  isUnavailable?(): boolean
 }
 
 export type SleepInhibitorSpawn = (
@@ -61,6 +65,8 @@ export interface IdleSleepBlockerOptions {
   remoteEnabled?: boolean
   remotePreventSleep?: RemotePreventSleep
   onBattery?: boolean
+  /** Retry delays (ms) after an unexpected loss; the last entry repeats until a stable hold. */
+  retryBackoffMs?: readonly number[]
 }
 
 export const LINUX_SLEEP_INHIBITOR_COMMANDS = [
@@ -73,6 +79,8 @@ export const LINUX_SLEEP_INHIBITOR_COMMANDS = [
 const DEFAULT_INHIBITOR_WHO = 'Kettu'
 const DEFAULT_INHIBITOR_WHY = 'Prevent system sleep while Kettu tasks or remote access are active'
 const MAX_STDERR_BYTES = 512
+const DEFAULT_RETRY_BACKOFF_MS = [5_000, 30_000, 300_000] as const
+const STABLE_INHIBITOR_MS = 60_000
 
 /**
  * Whether the Electron process is running under Linux native Ozone Wayland rather than X11 or
@@ -150,6 +158,7 @@ export class LinuxSleepInhibitorBackend implements PowerSaveBackend {
   private readonly why: string
   private readonly log?: Pick<Logger, 'warn'>
   private readonly active = new Map<number, ActiveInhibitor>()
+  private readonly lostListeners = new Set<(id: number) => void>()
   private nextId = 1
   private resolvedCommandIndex: number | null = null
   private binariesUnavailable = false
@@ -198,6 +207,23 @@ export class LinuxSleepInhibitorBackend implements PowerSaveBackend {
     return entry !== undefined && !entry.stopped
   }
 
+  onLost(listener: (id: number) => void): () => void {
+    this.lostListeners.add(listener)
+    return () => {
+      this.lostListeners.delete(listener)
+    }
+  }
+
+  isUnavailable(): boolean {
+    return this.binariesUnavailable || this.commands.length === 0
+  }
+
+  private notifyLost(id: number): void {
+    for (const listener of [...this.lostListeners]) {
+      listener(id)
+    }
+  }
+
   private buildArgs(): readonly string[] {
     return ['--what=sleep', `--who=${this.who}`, `--why=${this.why}`, '--mode=block', 'cat']
   }
@@ -224,6 +250,7 @@ export class LinuxSleepInhibitorBackend implements PowerSaveBackend {
           'Linux sleep inhibitor unavailable (systemd-inhibit/elogind-inhibit not found); skipping Electron powerSaveBlocker on Wayland to avoid screen idle inhibition',
         )
       }
+      this.notifyLost(entry.id)
       return
     }
 
@@ -244,6 +271,7 @@ export class LinuxSleepInhibitorBackend implements PowerSaveBackend {
       }
       this.active.delete(entry.id)
       this.warnFailureOnce(`Failed to spawn ${command}`, error)
+      this.notifyLost(entry.id)
       return
     }
 
@@ -291,6 +319,7 @@ export class LinuxSleepInhibitorBackend implements PowerSaveBackend {
 
       this.active.delete(entry.id)
       this.warnFailureOnce(`Failed to start ${command}`, error)
+      this.notifyLost(entry.id)
     })
 
     child.once('exit', (code, signal) => {
@@ -303,6 +332,7 @@ export class LinuxSleepInhibitorBackend implements PowerSaveBackend {
           `${command} exited unexpectedly (code=${String(code)}, signal=${String(signal)})${detail ? `: ${detail}` : ''}`,
         )
       }
+      this.notifyLost(entry.id)
     })
   }
 }
@@ -344,7 +374,12 @@ export function createPowerSaveBackend(options: CreatePowerSaveBackendOptions): 
  */
 export class IdleSleepBlocker {
   private readonly backend: PowerSaveBackend
+  private readonly retryBackoffMs: readonly number[]
+  private readonly unsubscribeLost: (() => void) | null
   private blocker: number | null = null
+  private blockerStartedAt: number | null = null
+  private retryTimer: ReturnType<typeof setTimeout> | null = null
+  private consecutiveFailures = 0
   private routinesWorking: boolean
   private botWorkWorking: boolean
   private remoteEnabled: boolean
@@ -354,11 +389,16 @@ export class IdleSleepBlocker {
 
   constructor(options: IdleSleepBlockerOptions) {
     this.backend = options.backend
+    this.retryBackoffMs =
+      options.retryBackoffMs && options.retryBackoffMs.length > 0
+        ? options.retryBackoffMs
+        : DEFAULT_RETRY_BACKOFF_MS
     this.routinesWorking = options.routinesWorking ?? false
     this.botWorkWorking = options.botWorkWorking ?? false
     this.remoteEnabled = options.remoteEnabled ?? false
     this.remotePreventSleep = options.remotePreventSleep ?? 'off'
     this.onBattery = options.onBattery ?? false
+    this.unsubscribeLost = this.backend.onLost?.((id) => this.handleBackendLost(id)) ?? null
     this.reconcile()
   }
 
@@ -369,33 +409,38 @@ export class IdleSleepBlocker {
   }
 
   setRoutinesWorking(working: boolean): void {
-    if (this.routinesWorking === working) return
+    const unchanged = this.routinesWorking === working
     this.routinesWorking = working
+    if (unchanged && this.isBlocking()) return
     this.reconcile()
   }
 
   setBotWorkWorking(working: boolean): void {
-    if (this.botWorkWorking === working) return
+    const unchanged = this.botWorkWorking === working
     this.botWorkWorking = working
+    if (unchanged && this.isBlocking()) return
     this.reconcile()
   }
 
   setRemote(enabled: boolean, mode: RemotePreventSleep): void {
-    if (this.remoteEnabled === enabled && this.remotePreventSleep === mode) return
+    const unchanged = this.remoteEnabled === enabled && this.remotePreventSleep === mode
     this.remoteEnabled = enabled
     this.remotePreventSleep = mode
+    if (unchanged && this.isBlocking()) return
     this.reconcile()
   }
 
   setOnBattery(onBattery: boolean): void {
-    if (this.onBattery === onBattery) return
+    const unchanged = this.onBattery === onBattery
     this.onBattery = onBattery
+    if (unchanged && this.isBlocking()) return
     this.reconcile()
   }
 
   /** Releases any held assertion and prevents future updates from reacquiring it during quit. */
   dispose(): void {
     this.disposed = true
+    this.unsubscribeLost?.()
     this.release()
   }
 
@@ -406,26 +451,93 @@ export class IdleSleepBlocker {
     return false
   }
 
-  private reconcile(): void {
-    const shouldBlock =
+  private shouldBlock(): boolean {
+    return (
       !this.disposed && (this.routinesWorking || this.botWorkWorking || this.remoteNeedsAwake())
-    if (shouldBlock) {
-      if (this.blocker === null) {
-        try {
-          this.blocker = this.backend.start('prevent-app-suspension')
-        } catch {
-          this.blocker = null
-        }
-      }
-    } else {
+    )
+  }
+
+  private reconcile(): void {
+    if (!this.shouldBlock()) {
       this.release()
+      return
     }
+    if (this.blocker !== null && this.backend.isStarted && !this.backend.isStarted(this.blocker)) {
+      this.blocker = null
+      this.blockerStartedAt = null
+    }
+    if (this.blocker !== null || this.retryTimer !== null || this.backend.isUnavailable?.()) {
+      return
+    }
+    this.acquire()
+  }
+
+  private acquire(): void {
+    this.clearRetryTimer()
+    let id: number
+    try {
+      id = this.backend.start('prevent-app-suspension')
+    } catch {
+      this.blocker = null
+      this.blockerStartedAt = null
+      if (!this.backend.isUnavailable?.()) {
+        this.scheduleRetry()
+      }
+      return
+    }
+    if (this.backend.isStarted && !this.backend.isStarted(id)) {
+      this.blocker = null
+      this.blockerStartedAt = null
+      if (!this.backend.isUnavailable?.()) {
+        this.scheduleRetry()
+      }
+      return
+    }
+    this.blocker = id
+    this.blockerStartedAt = Date.now()
+  }
+
+  private handleBackendLost(id: number): void {
+    if (this.disposed || this.blocker !== id) return
+    const startedAt = this.blockerStartedAt
+    this.blocker = null
+    this.blockerStartedAt = null
+    if (this.backend.isUnavailable?.() || !this.shouldBlock()) {
+      this.clearRetryTimer()
+      return
+    }
+    if (startedAt !== null && Date.now() - startedAt >= STABLE_INHIBITOR_MS) {
+      this.consecutiveFailures = 0
+    }
+    this.scheduleRetry()
+  }
+
+  private scheduleRetry(): void {
+    if (this.disposed || this.retryTimer !== null || this.backend.isUnavailable?.()) return
+    const index = Math.min(this.consecutiveFailures, this.retryBackoffMs.length - 1)
+    const delayMs = this.retryBackoffMs[index]!
+    this.consecutiveFailures += 1
+    this.retryTimer = setTimeout(() => {
+      this.retryTimer = null
+      if (!this.shouldBlock() || this.blocker !== null || this.backend.isUnavailable?.()) return
+      this.acquire()
+    }, delayMs)
+    this.retryTimer.unref?.()
+  }
+
+  private clearRetryTimer(): void {
+    if (this.retryTimer === null) return
+    clearTimeout(this.retryTimer)
+    this.retryTimer = null
   }
 
   private release(): void {
+    this.clearRetryTimer()
+    this.consecutiveFailures = 0
     if (this.blocker === null) return
     const id = this.blocker
     this.blocker = null
+    this.blockerStartedAt = null
     try {
       if (!this.backend.isStarted || this.backend.isStarted(id)) {
         this.backend.stop(id)

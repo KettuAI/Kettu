@@ -25,6 +25,8 @@ const fake = vi.hoisted(() => {
     }>,
     /** While set, a stream does not finish starting. */
     starting: null as Promise<void> | null,
+    /** While set, a driver's stop() waits before finishing. */
+    stopping: null as Promise<void> | null,
     /** Counts how many times an in-flight agent snapshot action received an abort signal. */
     abortedActions: 0,
     /** While set, an aborted snapshot action waits on this gate before settling (child exit). */
@@ -256,9 +258,9 @@ vi.mock('./android', () => ({
       this.events = events
       await fake.starting
     }
-    stop(): Promise<void> {
+    async stop(): Promise<void> {
       this.stopped = true
-      return Promise.resolve()
+      if (fake.stopping) await fake.stopping
     }
     send(input: DeviceInput): void | Promise<void> {
       this.sent.push(input)
@@ -285,9 +287,9 @@ vi.mock('./ios-device', () => ({
       this.events = events
       await fake.starting
     }
-    stop(): Promise<void> {
+    async stop(): Promise<void> {
       this.stopped = true
-      return Promise.resolve()
+      if (fake.stopping) await fake.stopping
     }
     send(input: DeviceInput): void | Promise<void> {
       this.sent.push(input)
@@ -456,6 +458,7 @@ beforeEach(async () => {
   fake.avds = new Map([[EMULATOR.target, 'Pixel_9']])
   fake.drivers = []
   fake.starting = null
+  fake.stopping = null
   fake.abortedActions = 0
   fake.abortGate = null
   fake.sendError = null
@@ -2925,5 +2928,105 @@ describe('async device text input error propagation (#11200)', () => {
       message: 'Could not send text to the device',
       data: { reason: 'text_input_failed' },
     })
+  })
+})
+
+describe('DeviceManager ended stream cleanup and reopen serialization (#11918)', () => {
+  const PHYSICAL_IPHONE: FoundDevice = {
+    id: 'ios:00008130-REOPEN',
+    platform: 'ios',
+    kind: 'physical',
+    name: 'Test iPhone',
+    osVersion: '27.0',
+    model: 'iPhone',
+    state: 'connected',
+    connection: 'usb',
+    problems: [],
+    target: '00008130-REOPEN',
+  }
+
+  it('waits for an ended helper stop() to finish before starting a new stream for the same device', async () => {
+    fake.devices = [{ ...PHYSICAL_IPHONE }]
+    const devices = manager()
+    await devices.open(PHYSICAL_IPHONE.id, 's1')
+    await devices.watch('p1', PHYSICAL_IPHONE.id, 's1')
+    expect(fake.drivers).toHaveLength(1)
+    const firstDriver = fake.drivers[0]!
+
+    let finishStop!: () => void
+    fake.stopping = new Promise<void>((resolve) => {
+      finishStop = resolve
+    })
+
+    // Helper reports runtime error while its graceful stop/SIGKILL is still in progress.
+    firstDriver.events!.ended('camera in use')
+    expect(firstDriver.stopped).toBe(true)
+
+    // Rewatching the same device must wait until the previous helper has finished stopping.
+    let rewatched = false
+    const rewatching = devices.watch('p1', PHYSICAL_IPHONE.id, 's1').then((res) => {
+      rewatched = true
+      return res
+    })
+    await new Promise((resolve) => setTimeout(resolve, 20))
+    expect(rewatched).toBe(false)
+    expect(fake.drivers).toHaveLength(1)
+
+    // Once the old helper finishes stopping, the new driver starts cleanly.
+    fake.stopping = null
+    finishStop()
+    await rewatching
+    expect(rewatched).toBe(true)
+    expect(fake.drivers).toHaveLength(2)
+  })
+
+  it('waits for an ended helper stop() during close() and dispose()', async () => {
+    fake.devices = [{ ...PHYSICAL_IPHONE }]
+    const devices = manager()
+    await devices.open(PHYSICAL_IPHONE.id, 's1')
+    await devices.watch('p1', PHYSICAL_IPHONE.id, 's1')
+    const firstDriver = fake.drivers[0]!
+
+    let finishStop!: () => void
+    fake.stopping = new Promise<void>((resolve) => {
+      finishStop = resolve
+    })
+
+    firstDriver.events!.ended('helper failed')
+    expect(firstDriver.stopped).toBe(true)
+
+    let closed = false
+    const closing = devices.close(PHYSICAL_IPHONE.id, 's1', false).then(() => {
+      closed = true
+    })
+    await new Promise((resolve) => setTimeout(resolve, 20))
+    expect(closed).toBe(false)
+
+    fake.stopping = null
+    finishStop()
+    await closing
+    expect(closed).toBe(true)
+
+    // dispose() also waits for an ended helper whose stop() is still in flight.
+    await devices.open(PHYSICAL_IPHONE.id, 's1')
+    await devices.watch('p1', PHYSICAL_IPHONE.id, 's1')
+    const secondDriver = fake.drivers[1]!
+    let finishSecondStop!: () => void
+    fake.stopping = new Promise<void>((resolve) => {
+      finishSecondStop = resolve
+    })
+    secondDriver.events!.ended('helper failed again')
+
+    let disposed = false
+    const disposing = devices.dispose().then(() => {
+      disposed = true
+    })
+    await new Promise((resolve) => setTimeout(resolve, 20))
+    expect(disposed).toBe(false)
+
+    fake.stopping = null
+    finishSecondStop()
+    await disposing
+    expect(disposed).toBe(true)
   })
 })

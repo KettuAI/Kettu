@@ -678,4 +678,255 @@ describe('IdleSleepBlocker', () => {
     blocker.setRoutinesWorking(true)
     expect(blocker.isBlocking()).toBe(false)
   })
+
+  it('reacquires Linux sleep inhibitor with backoff after unexpected exits without spamming warnings (#11897)', () => {
+    vi.useFakeTimers()
+    try {
+      const children: FakeInhibitorChild[] = []
+      const warn = vi.fn()
+      const spawn: SleepInhibitorSpawn = () => {
+        const child = makeFakeChild()
+        children.push(child)
+        return child as unknown as ChildProcess
+      }
+
+      const blocker = new IdleSleepBlocker({
+        backend: new LinuxSleepInhibitorBackend({ spawn, log: { warn } }),
+        remoteEnabled: true,
+        remotePreventSleep: 'always',
+        onBattery: false,
+      })
+
+      expect(children).toHaveLength(1)
+      children[0]!.emit('spawn')
+      expect(blocker.isBlocking()).toBe(true)
+
+      // 1st unexpected exit -> retries after 5s.
+      children[0]!.exitCode = 1
+      children[0]!.emit('exit', 1, null)
+      expect(blocker.isBlocking()).toBe(false)
+      expect(warn).toHaveBeenCalledTimes(1)
+
+      vi.advanceTimersByTime(4_999)
+      expect(children).toHaveLength(1)
+      vi.advanceTimersByTime(1)
+      expect(children).toHaveLength(2)
+      expect(blocker.isBlocking()).toBe(true)
+
+      // 2nd quick exit -> backs off to 30s without repeating warnings.
+      children[1]!.emit('spawn')
+      children[1]!.exitCode = 1
+      children[1]!.emit('exit', 1, null)
+      expect(blocker.isBlocking()).toBe(false)
+      expect(warn).toHaveBeenCalledTimes(1)
+
+      vi.advanceTimersByTime(29_999)
+      expect(children).toHaveLength(2)
+      vi.advanceTimersByTime(1)
+      expect(children).toHaveLength(3)
+
+      // 3rd quick exit -> backs off to 5 minutes.
+      children[2]!.emit('spawn')
+      children[2]!.exitCode = 1
+      children[2]!.emit('exit', 1, null)
+      vi.advanceTimersByTime(299_999)
+      expect(children).toHaveLength(3)
+      vi.advanceTimersByTime(1)
+      expect(children).toHaveLength(4)
+
+      // 4th quick exit -> stays capped at 5 minutes.
+      children[3]!.emit('spawn')
+      children[3]!.exitCode = 1
+      children[3]!.emit('exit', 1, null)
+      vi.advanceTimersByTime(299_999)
+      expect(children).toHaveLength(4)
+      vi.advanceTimersByTime(1)
+      expect(children).toHaveLength(5)
+      expect(warn).toHaveBeenCalledTimes(1)
+
+      // After staying alive stably, backoff resets to 5s on the next unexpected exit.
+      children[4]!.emit('spawn')
+      vi.advanceTimersByTime(60_000)
+      children[4]!.exitCode = 0
+      children[4]!.emit('exit', 0, null)
+      expect(blocker.isBlocking()).toBe(false)
+
+      vi.advanceTimersByTime(4_999)
+      expect(children).toHaveLength(5)
+      vi.advanceTimersByTime(1)
+      expect(children).toHaveLength(6)
+      expect(blocker.isBlocking()).toBe(true)
+      expect(warn).toHaveBeenCalledTimes(1)
+
+      blocker.dispose()
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('cancels pending Linux sleep inhibitor retries when all reasons turn off or on dispose() (#11897)', () => {
+    vi.useFakeTimers()
+    try {
+      const children: FakeInhibitorChild[] = []
+      const spawn: SleepInhibitorSpawn = () => {
+        const child = makeFakeChild()
+        children.push(child)
+        return child as unknown as ChildProcess
+      }
+
+      const blocker = new IdleSleepBlocker({
+        backend: new LinuxSleepInhibitorBackend({ spawn }),
+        remoteEnabled: true,
+        remotePreventSleep: 'always',
+        onBattery: false,
+      })
+      children[0]!.emit('spawn')
+      children[0]!.exitCode = 1
+      children[0]!.emit('exit', 1, null)
+      expect(vi.getTimerCount()).toBe(1)
+
+      // Unrelated state updates while waiting for retry do not bypass backoff.
+      blocker.setOnBattery(true)
+      blocker.setBotWorkWorking(true)
+      blocker.setRoutinesWorking(true)
+      expect(children).toHaveLength(1)
+
+      // Turning off all reasons cancels the pending retry timer.
+      blocker.setRemote(false, 'always')
+      blocker.setBotWorkWorking(false)
+      blocker.setRoutinesWorking(false)
+      expect(vi.getTimerCount()).toBe(0)
+      vi.advanceTimersByTime(600_000)
+      expect(children).toHaveLength(1)
+      expect(blocker.isBlocking()).toBe(false)
+
+      // Turning a reason back on acquires immediately, and dispose() cancels any queued retry.
+      blocker.setRoutinesWorking(true)
+      expect(children).toHaveLength(2)
+      children[1]!.emit('spawn')
+      children[1]!.exitCode = 1
+      children[1]!.emit('exit', 1, null)
+      expect(vi.getTimerCount()).toBe(1)
+
+      blocker.dispose()
+      expect(vi.getTimerCount()).toBe(0)
+      vi.advanceTimersByTime(600_000)
+      expect(children).toHaveLength(2)
+      expect(blocker.isBlocking()).toBe(false)
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('does not retry when Linux sleep inhibitor binaries are unavailable, but retries transient spawn errors (#11897)', () => {
+    vi.useFakeTimers()
+    try {
+      // 1. All candidates missing (async ENOENT): warn once, never retry.
+      const missingChildren: FakeInhibitorChild[] = []
+      const missingWarn = vi.fn()
+      const missingBlocker = new IdleSleepBlocker({
+        backend: new LinuxSleepInhibitorBackend({
+          spawn: () => {
+            const child = makeFakeChild()
+            missingChildren.push(child)
+            return child as unknown as ChildProcess
+          },
+          log: { warn: missingWarn },
+        }),
+        remoteEnabled: true,
+        remotePreventSleep: 'always',
+      })
+      for (let i = 0; i < LINUX_SLEEP_INHIBITOR_COMMANDS.length; i++) {
+        missingChildren[i]!.emit('error', enoent(LINUX_SLEEP_INHIBITOR_COMMANDS[i]!))
+      }
+      expect(missingBlocker.isBlocking()).toBe(false)
+      expect(missingWarn).toHaveBeenCalledTimes(1)
+      vi.advanceTimersByTime(600_000)
+      expect(missingChildren).toHaveLength(LINUX_SLEEP_INHIBITOR_COMMANDS.length)
+      expect(missingWarn).toHaveBeenCalledTimes(1)
+      missingBlocker.dispose()
+
+      // 2. All candidates missing (sync ENOENT): warn once, never retry.
+      const syncMissingSpawn = vi.fn<SleepInhibitorSpawn>((command) => {
+        throw enoent(command)
+      })
+      const syncMissingWarn = vi.fn()
+      const syncMissingBlocker = new IdleSleepBlocker({
+        backend: new LinuxSleepInhibitorBackend({
+          spawn: syncMissingSpawn,
+          log: { warn: syncMissingWarn },
+        }),
+        remoteEnabled: true,
+        remotePreventSleep: 'always',
+      })
+      expect(syncMissingBlocker.isBlocking()).toBe(false)
+      expect(syncMissingSpawn).toHaveBeenCalledTimes(LINUX_SLEEP_INHIBITOR_COMMANDS.length)
+      expect(syncMissingWarn).toHaveBeenCalledTimes(1)
+      vi.advanceTimersByTime(600_000)
+      expect(syncMissingSpawn).toHaveBeenCalledTimes(LINUX_SLEEP_INHIBITOR_COMMANDS.length)
+      syncMissingBlocker.dispose()
+
+      // 3. Transient sync/async non-ENOENT error retries after backoff.
+      let attempt = 0
+      const transientChildren: FakeInhibitorChild[] = []
+      const transientWarn = vi.fn()
+      const transientBlocker = new IdleSleepBlocker({
+        backend: new LinuxSleepInhibitorBackend({
+          spawn: () => {
+            attempt += 1
+            if (attempt === 1) {
+              const err = new Error('spawn EAGAIN') as NodeJS.ErrnoException
+              err.code = 'EAGAIN'
+              throw err
+            }
+            const child = makeFakeChild()
+            transientChildren.push(child)
+            return child as unknown as ChildProcess
+          },
+          log: { warn: transientWarn },
+        }),
+        remoteEnabled: true,
+        remotePreventSleep: 'always',
+      })
+      expect(transientBlocker.isBlocking()).toBe(false)
+      expect(transientWarn).toHaveBeenCalledTimes(1)
+
+      vi.advanceTimersByTime(5_000)
+      expect(attempt).toBe(2)
+      expect(transientChildren).toHaveLength(1)
+      // Async non-ENOENT error triggers next backoff step (30s).
+      const eperm = Object.assign(new Error('spawn EPERM'), { code: 'EPERM' })
+      transientChildren[0]!.emit('error', eperm)
+      expect(transientBlocker.isBlocking()).toBe(false)
+      expect(transientWarn).toHaveBeenCalledTimes(1)
+
+      vi.advanceTimersByTime(30_000)
+      expect(attempt).toBe(3)
+      expect(transientChildren).toHaveLength(2)
+      transientChildren[1]!.emit('spawn')
+      expect(transientBlocker.isBlocking()).toBe(true)
+      transientBlocker.dispose()
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('reacquires on state change when a backend without onLost reports isStarted() as false (#11897)', () => {
+    const backend = makeElectronBackend()
+    const blocker = new IdleSleepBlocker({
+      backend,
+      remoteEnabled: true,
+      remotePreventSleep: 'always',
+    })
+    expect(blocker.isBlocking()).toBe(true)
+    expect(backend.start).toHaveBeenCalledTimes(1)
+
+    backend.active.clear()
+    expect(blocker.isBlocking()).toBe(false)
+
+    blocker.setBotWorkWorking(true)
+    expect(backend.start).toHaveBeenCalledTimes(2)
+    expect(blocker.isBlocking()).toBe(true)
+    blocker.dispose()
+  })
 })

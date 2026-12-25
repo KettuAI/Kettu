@@ -320,9 +320,14 @@ export class IosDeviceDriver implements DeviceDriver {
       }
     })
     child.on('error', (error) => {
-      if (this.child === child) this.child = null
-      if (failStart(new DriverError('helper_spawn', error.message))) return
-      if (phase === 'ready' && !this.stopped) this.end(error.message)
+      if (failStart(new DriverError('helper_spawn', error.message))) {
+        if (this.child === child) this.child = null
+        return
+      }
+      if (phase === 'ready' && !this.stopped) {
+        phase = 'failed'
+        this.end(error.message)
+      }
     })
     child.once('exit', (code) => {
       if (this.child === child) this.child = null
@@ -369,14 +374,24 @@ export class IosDeviceDriver implements DeviceDriver {
         resolve()
       }
       const timer = setTimeout(() => {
-        child.kill('SIGKILL')
+        if (typeof child.exitCode !== 'number' && typeof child.signalCode !== 'string') {
+          try {
+            child.kill('SIGKILL')
+          } catch {
+            // Child already exited.
+          }
+        }
         finish()
       }, this.deps.stopGraceMs ?? 3_000)
       timer.unref?.()
       child.once('exit', finish)
       child.once('error', finish)
       // Closing stdin asks the helper to stop its stream and exit.
-      child.stdin?.end()
+      try {
+        child.stdin?.end()
+      } catch {
+        // Ignore stream close errors while shutting down the helper.
+      }
     }).finally(() => {
       if (this.stopping === stopChild) this.stopping = null
     })
