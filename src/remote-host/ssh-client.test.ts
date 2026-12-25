@@ -519,4 +519,197 @@ describe('HostClient SSH startup mode and disconnect lifecycle', () => {
     await new Promise((resolve) => setTimeout(resolve, 140))
     expect(readLog(logPath).length).toBe(callsAfterSettle)
   })
+
+  it('skips uninstall setup probe only when the active session uses the same SSH address', async () => {
+    const hostDir = tempDir('kettu-ssh-uninst-host-')
+    const clientDir = tempDir('kettu-ssh-uninst-client-')
+    const logPath = path.join(clientDir, 'ssh-calls.log')
+    const statePath = path.join(clientDir, 'ssh-state.json')
+    const hostKey = await generateKeyPair()
+    const deviceKey = await generateKeyPair()
+    const hostPub = Buffer.from(hostKey.publicKey).toString('base64')
+    const devicePub = Buffer.from(deviceKey.publicKey).toString('base64')
+
+    const { server, loopback, port } = await createSshServer(hostDir, hostKey, devicePub)
+    cleanups.push(() => loopback.stop())
+    cleanups.push(() => server.stop('stopping'))
+
+    writeFileSync(
+      statePath,
+      JSON.stringify({ mode: 'not_running', publicKey: hostPub, port, version: '0.1.90' }),
+      'utf8',
+    )
+    const scriptPath = path.join(clientDir, 'fake-ssh-uninst.cjs')
+    writeFileSync(
+      scriptPath,
+      `
+const fs = require('node:fs');
+const net = require('node:net');
+const args = process.argv.slice(2);
+const logPath = ${JSON.stringify(logPath)};
+const statePath = ${JSON.stringify(statePath)};
+const state = JSON.parse(fs.readFileSync(statePath, 'utf8'));
+const wIdx = args.indexOf('-W');
+if (wIdx !== -1) {
+  const target = args[wIdx + 1] || '';
+  fs.appendFileSync(logPath, 'forward:' + target + '\\n');
+  const p = Number(target.split(':').pop());
+  const sock = net.createConnection({ host: '127.0.0.1', port: p });
+  sock.on('connect', () => {
+    process.stdin.pipe(sock);
+    sock.pipe(process.stdout);
+  });
+  sock.on('close', () => process.exit(0));
+  sock.on('error', () => process.exit(255));
+  process.stdin.on('end', () => sock.end());
+  return;
+}
+const targetHost = args[args.length - 2] || '';
+let stdin = '';
+process.stdin.setEncoding('utf8');
+process.stdin.on('data', (chunk) => { stdin += chunk; });
+process.stdin.on('end', () => {
+  if (stdin.includes('kettu-ssh system')) {
+    fs.appendFileSync(logPath, 'setup:' + targetHost + '\\n');
+    process.stdout.write('kettu-ssh system Linux x86_64\\n');
+    if (state.mode === 'ok') {
+      process.stdout.write('kettu-ssh version ' + state.version + '\\n');
+      process.stdout.write('kettu-ssh host ' + JSON.stringify({
+        publicKey: state.publicKey,
+        name: 'cloud-sandbox',
+        platform: 'linux',
+        version: state.version,
+        port: state.port,
+        service: true,
+      }) + '\\n');
+    } else if (state.mode === 'not_running') {
+      process.stdout.write('kettu-ssh version ' + state.version + '\\n');
+      process.stdout.write('kettu-ssh exit 3\\n');
+    }
+    process.exit(0);
+    return;
+  }
+  fs.appendFileSync(logPath, 'uninstall:' + targetHost + '\\n');
+  process.stdout.write('kettu-uninstall done\\n');
+  process.exit(0);
+});
+`,
+      'utf8',
+    )
+    const ssh: SshProgram = { command: process.execPath, args: [scriptPath] }
+
+    const hosts = await HostStore.load(clientDir, log)
+    // 1. Connect over direct TCP (not SSH), then attach an SSH route: uninstall must still verify.
+    const directHost = (await hosts.add({
+      publicKey: hostPub,
+      name: 'cloud-sandbox',
+      platform: 'linux',
+      version: '0.1.90',
+      deviceName: 'MacBook',
+      addresses: [{ host: '127.0.0.1', port }],
+    }))!
+
+    const client = new HostClient({
+      key: deviceKey,
+      hosts,
+      ssh,
+      client: { kind: 'desktop', version: '0.1.90', platform: 'darwin' },
+      name: () => 'MacBook',
+      account: () => null,
+      openMainPort: async () => memoryPorts()[0],
+      changed: () => {},
+      pairing: () => {},
+      log,
+      retryDelay: () => 20,
+      networkCheckMs: null,
+      autoHealMs: null,
+    })
+    cleanups.push(() => client.stop())
+
+    client.start()
+    await vi.waitFor(() => {
+      expect(client.statusOf(directHost.id)?.connection.state).toBe('online')
+    })
+    hosts.update(directHost.id, { ssh: { target: 'dev@other-box', port } })
+
+    const directUninstall = await client.manageSsh(directHost.id, {
+      kind: 'uninstall',
+      data: true,
+    })
+    expect(directUninstall).toEqual({ ok: false, reason: 'ssh_not_running' })
+    expect(readLog(logPath)).toEqual(['setup:dev@other-box'])
+
+    // 2. Start a client with the host added over SSH route A, connect over SSH route A, then move
+    // to route B (keeping session on A): uninstall must verify route B rather than skipping.
+    await client.remove(directHost.id)
+    await client.stop()
+    const sshHost = (await hosts.add({
+      publicKey: hostPub,
+      name: 'cloud-sandbox',
+      platform: 'linux',
+      version: '0.1.90',
+      deviceName: 'MacBook',
+      addresses: [],
+      ssh: { target: 'dev@box-a', port },
+    }))!
+    const sshClient = new HostClient({
+      key: deviceKey,
+      hosts,
+      ssh,
+      client: { kind: 'desktop', version: '0.1.90', platform: 'darwin' },
+      name: () => 'MacBook',
+      account: () => null,
+      openMainPort: async () => memoryPorts()[0],
+      changed: () => {},
+      pairing: () => {},
+      log,
+      retryDelay: () => 20,
+      networkCheckMs: null,
+      autoHealMs: null,
+    })
+    cleanups.push(() => sshClient.stop())
+    sshClient.start()
+    await vi.waitFor(() => {
+      expect(sshClient.statusOf(sshHost.id)?.connection.state).toBe('online')
+    })
+
+    // Move to dev@box-b while box-b reports the matching host key.
+    writeFileSync(
+      statePath,
+      JSON.stringify({ mode: 'ok', publicKey: hostPub, port, version: '0.1.90' }),
+      'utf8',
+    )
+    expect(
+      await sshClient.manageSsh(sshHost.id, {
+        kind: 'address',
+        address: { target: 'dev@box-b' },
+      }),
+    ).toEqual({ ok: true })
+    expect(sshClient.statusOf(sshHost.id)?.connection.state).toBe('online')
+
+    // Now dev@box-b no longer reports the daemon key: uninstall must probe box-b and refuse.
+    writeFileSync(
+      statePath,
+      JSON.stringify({ mode: 'not_running', publicKey: hostPub, port, version: '0.1.90' }),
+      'utf8',
+    )
+    const beforeMovedUninstall = readLog(logPath).length
+    const movedUninstall = await sshClient.manageSsh(sshHost.id, { kind: 'uninstall', data: true })
+    expect(movedUninstall).toEqual({ ok: false, reason: 'ssh_not_running' })
+    expect(readLog(logPath).slice(beforeMovedUninstall)).toEqual(['setup:dev@box-b'])
+
+    // 3. Reconnect so the active session uses dev@box-b: uninstall skips setup and runs directly.
+    sshClient.disconnect(sshHost.id)
+    expect(await sshClient.manageSsh(sshHost.id, { kind: 'reconnect' })).toEqual({ ok: true })
+    await vi.waitFor(() => {
+      expect(sshClient.statusOf(sshHost.id)?.connection.state).toBe('online')
+    })
+    const beforeSameRouteUninstall = readLog(logPath).length
+    const sameRouteUninstall = await sshClient.manageSsh(sshHost.id, {
+      kind: 'uninstall',
+      data: false,
+    })
+    expect(sameRouteUninstall).toEqual({ ok: true })
+    expect(readLog(logPath).slice(beforeSameRouteUninstall)).toEqual(['uninstall:dev@box-b'])
+  })
 })

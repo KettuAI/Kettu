@@ -399,6 +399,139 @@ describe('createRedactor', () => {
     }
   })
 
+  it('masks passphrase, passcode, and secret key fields across styles while preserving safe lookalikes and paths', () => {
+    const jsonSecrets = JSON.stringify({
+      passphrase: 'my secret passphrase',
+      pass_phrase: 'snake-pass-phrase',
+      'pass-phrase': 'kebab-pass-phrase',
+      'pass phrase': 'spaced-pass-phrase',
+      passcode: '482910',
+      numericPasscode: 482910,
+      pass_code: '654321',
+      'pass-code': '112233',
+      'pass code': '998877',
+      signingKey: 'sign-secret-val',
+      signing_key: 'sign-snake-val',
+      'signing-key': 'sign-kebab-val',
+      'signing key': 'sign-spaced-val',
+      jwtSigningKey: 'jwt-sign-secret',
+      encryptionKey: 'enc-secret-val',
+      encryption_key: 'enc-snake-val',
+      'encryption-key': 'enc-kebab-val',
+      'encryption key': 'enc-spaced-val',
+      decryptionKey: 'dec-secret-val',
+      masterKey: 'master-secret-val',
+      masterKeyBase64: 'YWJjZGVmZ2hpamtsbW5vcA==',
+      master_key: 'master-snake-val',
+      'master-key': 'master-kebab-val',
+      'master key': 'master-spaced-val',
+      sshKey: 'ssh-secret-material',
+      ssh_key: 'ssh-snake-material',
+      'ssh-key': 'ssh-kebab-material',
+      'ssh key': 'ssh-spaced-material',
+      sshKeys: ['ssh-arr-1', 'ssh-arr-2'],
+    })
+    const redactedJson = redact(jsonSecrets)
+    expect(JSON.parse(redactedJson)).toEqual({
+      passphrase: REDACTED,
+      pass_phrase: REDACTED,
+      'pass-phrase': REDACTED,
+      'pass phrase': REDACTED,
+      passcode: REDACTED,
+      numericPasscode: REDACTED,
+      pass_code: REDACTED,
+      'pass-code': REDACTED,
+      'pass code': REDACTED,
+      signingKey: REDACTED,
+      signing_key: REDACTED,
+      'signing-key': REDACTED,
+      'signing key': REDACTED,
+      jwtSigningKey: REDACTED,
+      encryptionKey: REDACTED,
+      encryption_key: REDACTED,
+      'encryption-key': REDACTED,
+      'encryption key': REDACTED,
+      decryptionKey: REDACTED,
+      masterKey: REDACTED,
+      masterKeyBase64: REDACTED,
+      master_key: REDACTED,
+      'master-key': REDACTED,
+      'master key': REDACTED,
+      sshKey: REDACTED,
+      ssh_key: REDACTED,
+      'ssh-key': REDACTED,
+      'ssh key': REDACTED,
+      sshKeys: [REDACTED, REDACTED],
+    })
+
+    // Escaped nested JSON keeps outer and inner JSON valid while masking all forms.
+    const nested = JSON.stringify({
+      level: 'info',
+      message: JSON.stringify({
+        passphrase: 'nested phrase',
+        passcode: 482910,
+        signingKey: 'nested-sign',
+        encryption_key: 'nested-enc',
+        master_key: 'nested-master',
+        'ssh-key': 'nested-ssh',
+      }),
+    })
+    const outer = JSON.parse(redact(nested)) as { level: string; message: string }
+    expect(outer.level).toBe('info')
+    expect(JSON.parse(outer.message)).toEqual({
+      passphrase: REDACTED,
+      passcode: REDACTED,
+      signingKey: REDACTED,
+      encryption_key: REDACTED,
+      master_key: REDACTED,
+      'ssh-key': REDACTED,
+    })
+
+    // key=value and key: value forms.
+    expect(redact('passphrase=alpha-beta passcode=482910 other=ok')).toBe(
+      `passphrase=${REDACTED} passcode=${REDACTED} other=ok`,
+    )
+    expect(redact('signingKey=s1 encryption_key=e1 master-key=m1 ssh_key=k1 other=ok')).toBe(
+      `signingKey=${REDACTED} encryption_key=${REDACTED} master-key=${REDACTED} ssh_key=${REDACTED} other=ok`,
+    )
+    expect(redact('signing key: s1\nencryption key=e1\nmaster key: m1\nssh key=k1')).toBe(
+      `signing key: ${REDACTED}\nencryption key=${REDACTED}\nmaster key: ${REDACTED}\nssh key=${REDACTED}`,
+    )
+
+    // Non-secret lookalikes, public/host keys, and key path fields stay intact.
+    const preserved = JSON.stringify({
+      monkey: 'banana',
+      keyboard: 'qwerty',
+      keyCount: '4',
+      publicKey: 'ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAA',
+      public_key: 'pk-value',
+      hostKey: 'SHA256:abcdef1234567890',
+      host_key: 'SHA256:fedcba0987654321',
+      sshHostKey: 'SHA256:1122334455667788',
+      sshKeyPath: '/etc/ssh/id_ed25519',
+      ssh_key_path: '/etc/ssh/id_ed25519',
+      'ssh-key-path': '/etc/ssh/id_ed25519',
+      'ssh key path': '/etc/ssh/id_ed25519',
+      sshKeyFile: '/etc/ssh/id_ed25519',
+      sshKeyFilePath: '/etc/ssh/id_ed25519',
+      signingKeyPath: '/etc/keys/sign.pem',
+      encryptionKeyPath: '/etc/keys/enc.key',
+      masterKeyPath: '/etc/keys/master.key',
+      sshKeyFingerprint: 'SHA256:fingerprint123',
+      designingKey: 'layout-v1',
+      assigningKey: 'slot-1',
+      passcodeRetries: 3,
+      passcode: null,
+    })
+    expect(redact(preserved)).toBe(preserved)
+    expect(
+      redact('monkey=banana keyboard=qwerty keyCount=4 publicKey=pk1 hostKey=SHA256:abc'),
+    ).toBe('monkey=banana keyboard=qwerty keyCount=4 publicKey=pk1 hostKey=SHA256:abc')
+    expect(redact('{"sshKeyPath":"/Users/ann/.ssh/id_ed25519"}')).toBe(
+      '{"sshKeyPath":"~/.ssh/id_ed25519"}',
+    )
+  })
+
   it('redacts 1 MB lines in linear time without catastrophic backtracking', () => {
     const oneMb = 1024 * 1024
     const oneMbInputs = [
@@ -406,6 +539,9 @@ describe('createRedactor', () => {
       `${'a-'.repeat(oneMb / 2)} curl -xhttp://user:pw12345@proxy:8080`,
       'token-'.repeat(Math.ceil(oneMb / 6)),
       'cookie-'.repeat(Math.ceil(oneMb / 7)),
+      'passphrase-'.repeat(Math.ceil(oneMb / 11)),
+      'encryption-'.repeat(Math.ceil(oneMb / 11)),
+      'sshKeyPath-'.repeat(Math.ceil(oneMb / 11)),
       'eyJaaaaaaaaaa-'.repeat(Math.ceil(oneMb / 14)),
       'http://a:'.repeat(Math.ceil(oneMb / 9)),
       `{"tokens":${'['.repeat(oneMb)}`,

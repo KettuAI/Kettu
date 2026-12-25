@@ -1,4 +1,15 @@
-import { access, mkdir, mkdtemp, readdir, readFile, rename, rm, writeFile } from 'node:fs/promises'
+import {
+  access,
+  lstat,
+  mkdir,
+  mkdtemp,
+  readdir,
+  readFile,
+  rename,
+  rm,
+  symlink,
+  writeFile,
+} from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
@@ -249,4 +260,193 @@ describe('writeArtifactFolder precheck and rollback', () => {
     await expect(access(path.join(existingDir, 'sub'))).rejects.toThrow()
     expect((await readdir(existingDir)).sort()).toEqual(['index.html', 'keep.txt'])
   })
+
+  it.skipIf(process.platform === 'win32')(
+    'rejects existing symlinked subdirectories (direct, nested, dangling) before writing any file',
+    async () => {
+      await mkdir(path.join(dir, 'stored'), { recursive: true })
+      const outside = path.join(dir, 'outside-target')
+      await mkdir(outside, { recursive: true })
+      await writeFile(path.join(outside, 'report.html'), 'original-outside', 'utf8')
+
+      const files: ArtifactContentFile[] = [
+        await storedFile('index.html', '<h1>new</h1>'),
+        await storedFile('assets/report.html', '<h1>overwritten</h1>'),
+      ]
+
+      // 1. Direct symlinked subdirectory inside destination folder.
+      const dest1 = path.join(dir, 'export-symlink-sub')
+      await mkdir(dest1, { recursive: true })
+      await writeFile(path.join(dest1, 'index.html'), 'original-index', 'utf8')
+      await symlink(outside, path.join(dest1, 'assets'))
+
+      const err1 = await writeArtifactFolder(dest1, files, null).catch((e: Error) => e)
+      expect(err1).toBeInstanceOf(Error)
+      expect((err1 as Error).message).toContain('assets')
+      expect((err1 as Error).message).not.toContain(dest1)
+      expect(await readFile(path.join(dest1, 'index.html'), 'utf8')).toBe('original-index')
+      expect(await readFile(path.join(outside, 'report.html'), 'utf8')).toBe('original-outside')
+      expect(await readdir(outside)).toEqual(['report.html'])
+
+      // 2. Nested symlinked subdirectory (a/b -> outside) for entry a/b/c/file.txt.
+      const dest2 = path.join(dir, 'export-nested-symlink')
+      await mkdir(path.join(dest2, 'a'), { recursive: true })
+      await symlink(outside, path.join(dest2, 'a', 'b'))
+      const nestedFiles: ArtifactContentFile[] = [
+        await storedFile('index.html', '<h1>new</h1>'),
+        await storedFile('a/b/c/file.txt', 'nested-data'),
+      ]
+      const err2 = await writeArtifactFolder(dest2, nestedFiles, null).catch((e: Error) => e)
+      expect(err2).toBeInstanceOf(Error)
+      expect((err2 as Error).message).toContain('a/b')
+      expect((err2 as Error).message).not.toContain(dest2)
+      await expect(access(path.join(dest2, 'index.html'))).rejects.toThrow()
+      await expect(access(path.join(outside, 'c'))).rejects.toThrow()
+
+      // 3. Dangling symlink subdirectory.
+      const dest3 = path.join(dir, 'export-dangling-symlink')
+      await mkdir(dest3, { recursive: true })
+      await symlink(path.join(dir, 'does-not-exist'), path.join(dest3, 'assets'))
+      const err3 = await writeArtifactFolder(dest3, files, null).catch((e: Error) => e)
+      expect(err3).toBeInstanceOf(Error)
+      expect((err3 as Error).message).toContain('assets')
+      expect((err3 as Error).message).not.toContain(dest3)
+      await expect(access(path.join(dest3, 'index.html'))).rejects.toThrow()
+    },
+  )
+
+  it.skipIf(process.platform === 'win32')(
+    'allows a symlinked export root while still rejecting symlinked subdirectories inside it',
+    async () => {
+      await mkdir(path.join(dir, 'stored'), { recursive: true })
+      const realRoot = path.join(dir, 'real-export-root')
+      const linkRoot = path.join(dir, 'link-export-root')
+      await mkdir(realRoot, { recursive: true })
+      await symlink(realRoot, linkRoot)
+
+      const files: ArtifactContentFile[] = [
+        await storedFile('index.html', '<h1>ok</h1>'),
+        await storedFile('assets/app.js', 'console.log(1)'),
+      ]
+      await writeArtifactFolder(linkRoot, files, null)
+      expect(await readFile(path.join(realRoot, 'index.html'), 'utf8')).toBe('<h1>ok</h1>')
+      expect(await readFile(path.join(realRoot, 'assets', 'app.js'), 'utf8')).toBe('console.log(1)')
+
+      // Now add a symlinked subdirectory inside the symlinked export root: must be rejected.
+      const outside = path.join(dir, 'outside-from-link-root')
+      await mkdir(outside, { recursive: true })
+      await symlink(outside, path.join(realRoot, 'nested'))
+      const badFiles: ArtifactContentFile[] = [
+        await storedFile('index.html', '<h1>changed</h1>'),
+        await storedFile('nested/out.txt', 'nope'),
+      ]
+      const err = await writeArtifactFolder(linkRoot, badFiles, null).catch((e: Error) => e)
+      expect(err).toBeInstanceOf(Error)
+      expect((err as Error).message).toContain('nested')
+      expect((err as Error).message).not.toContain(linkRoot)
+      expect(await readFile(path.join(realRoot, 'index.html'), 'utf8')).toBe('<h1>ok</h1>')
+      expect(await readdir(outside)).toEqual([])
+    },
+  )
+
+  it('rejects a Windows junction subdirectory before writing any file', async () => {
+    await mkdir(path.join(dir, 'stored'), { recursive: true })
+    const dest = path.join(dir, 'win-junction-dest')
+    const files: ArtifactContentFile[] = [
+      await storedFile('index.html', '<h1>ok</h1>'),
+      await storedFile('assets/report.html', '<p>hi</p>'),
+    ]
+    const junctionPath = path.join(dest, 'assets')
+    const err = await writeArtifactFolder(dest, files, null, {
+      platform: 'win32',
+      lstat: async (targetPath) => {
+        if (targetPath === junctionPath) {
+          return {
+            isDirectory: () => false,
+            isFile: () => false,
+            isSymbolicLink: () => true,
+            mode: 0o120777,
+          }
+        }
+        return lstat(targetPath)
+      },
+    }).catch((e: Error) => e)
+    expect(err).toBeInstanceOf(Error)
+    expect((err as Error).message).toContain('assets')
+    expect((err as Error).message).not.toContain(dest)
+    await expect(access(dest)).rejects.toThrow()
+  })
+
+  it('rejects a subdirectory replaced by a symlink mid-export and rolls back staged files', async () => {
+    await mkdir(path.join(dir, 'stored'), { recursive: true })
+    const dest = path.join(dir, 'race-dest')
+    await mkdir(dest, { recursive: true })
+    await writeFile(path.join(dest, 'index.html'), 'original-index', 'utf8')
+    const files: ArtifactContentFile[] = [
+      await storedFile('index.html', 'updated-index'),
+      await storedFile('sub/file.txt', 'hello'),
+    ]
+    const subPath = path.join(dest, 'sub')
+    let swapped = false
+
+    const err = await writeArtifactFolder(dest, files, null, {
+      mkdir: async (dirPath) => {
+        if (dirPath === subPath) {
+          swapped = true
+          const e = new Error('EEXIST') as NodeJS.ErrnoException
+          e.code = 'EEXIST'
+          throw e
+        }
+        await mkdir(dirPath)
+      },
+      stat: async (targetPath) => {
+        if (swapped && targetPath === subPath) {
+          return {
+            isDirectory: () => true,
+            isFile: () => false,
+            mode: 0o40755,
+          }
+        }
+        return lstat(targetPath)
+      },
+      lstat: async (targetPath) => {
+        if (swapped && targetPath === subPath) {
+          return {
+            isDirectory: () => false,
+            isFile: () => false,
+            isSymbolicLink: () => true,
+            mode: 0o120777,
+          }
+        }
+        return lstat(targetPath)
+      },
+    }).catch((e: Error) => e)
+
+    expect(err).toBeInstanceOf(Error)
+    expect((err as Error).message).toContain('sub')
+    expect((err as Error).message).not.toContain(dest)
+    expect(await readFile(path.join(dest, 'index.html'), 'utf8')).toBe('original-index')
+    expect(await readdir(dest)).toEqual(['index.html'])
+  })
+
+  it.skipIf(process.platform === 'win32')(
+    'replaces a symlinked target file in place without modifying its target',
+    async () => {
+      await mkdir(path.join(dir, 'stored'), { recursive: true })
+      const outsideFile = path.join(dir, 'outside-secret.txt')
+      await writeFile(outsideFile, 'keep-outside', 'utf8')
+
+      const dest = path.join(dir, 'dest-symlink-file')
+      await mkdir(dest, { recursive: true })
+      const targetLink = path.join(dest, 'index.html')
+      await symlink(outsideFile, targetLink)
+
+      const files: ArtifactContentFile[] = [await storedFile('index.html', '<h1>replaced</h1>')]
+      await writeArtifactFolder(dest, files, null)
+
+      expect((await lstat(targetLink)).isSymbolicLink()).toBe(false)
+      expect(await readFile(targetLink, 'utf8')).toBe('<h1>replaced</h1>')
+      expect(await readFile(outsideFile, 'utf8')).toBe('keep-outside')
+    },
+  )
 })
