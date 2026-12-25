@@ -17,7 +17,8 @@ export interface PushRecord {
 /** A click on a notification, for the page connected to its host. */
 export interface PushClick {
   type: 'kettu-notification-click'
-  host: string
+  /** The host's relay id for Web Push; omitted for notifications shown by the page itself. */
+  host?: string
   command: AppCommand
 }
 
