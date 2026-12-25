@@ -2415,6 +2415,18 @@ export class SessionManager {
           Math.max(at + CONTINUE_AFTER_RESET_MS, this.now() + CONTINUE_AFTER_START_MS),
         )
       }
+    } else {
+      let dropped = false
+      for (const record of this.records.values()) {
+        if (
+          record.lastTurn?.reason === 'limit' &&
+          typeof record.lastTurn.continuesAt === 'number'
+        ) {
+          record.lastTurn = { ...record.lastTurn, continuesAt: null }
+          dropped = true
+        }
+      }
+      if (dropped) this.saveIndex()
     }
   }
 
@@ -7371,11 +7383,24 @@ export class SessionManager {
     return outcome === 'merged_kept' ? { result: 'kept', merged: true } : { result: outcome }
   }
 
+  private hasPlannedContinue(record: SessionRecord | undefined): boolean {
+    return (
+      record?.lastTurn?.reason === 'limit' &&
+      typeof record.lastTurn.continuesAt === 'number' &&
+      Number.isFinite(record.lastTurn.continuesAt)
+    )
+  }
+
   /** 返回会话当前阻止空闲释放或自动清理的持有原因（如 background/scheduled/turn）；无持有时返回 null。 */
   sessionHoldReason(sessionId: string): string | null {
     const live = this.live.get(sessionId)
-    if (!live) return null
-    return this.activeSessionHoldReason(live)
+    if (live) {
+      const reason = this.activeSessionHoldReason(live)
+      if (reason !== null) return reason
+    }
+    return this.hasPlannedContinue(live?.record ?? this.records.get(sessionId))
+      ? 'limit-continue'
+      : null
   }
 
   /** 检查目标工作树下的会话是否仍被后台任务、定时唤醒或活跃运行持有，持有期间禁止自动清理。 */
@@ -7386,11 +7411,16 @@ export class SessionManager {
     const seen = new Set<string>()
     const candidates: Live[] = []
     const primary = this.live.get(primarySessionId)
+    const primaryRecord = primary?.record ?? this.records.get(primarySessionId)
+    if (primaryRecord && this.hasPlannedContinue(primaryRecord)) {
+      return { sessionId: primaryRecord.id, reason: 'limit-continue' }
+    }
     if (primary && !primary.prepared) {
       seen.add(primary.id)
       candidates.push(primary)
     }
     for (const user of this.worktrees.worktreeUsers(worktreePath)) {
+      if (this.hasPlannedContinue(user)) return { sessionId: user.id, reason: 'limit-continue' }
       if (seen.has(user.id)) continue
       const live = this.live.get(user.id)
       if (!live || live.prepared) continue
@@ -8281,7 +8311,11 @@ export class SessionManager {
     if (record.parentId !== null) {
       throw new HostError('restricted', t('session.botWork.readOnly'))
     }
-    if (this.isWorkSessionActive(sessionId) || this.deps.botWorkHasActiveRequest?.(sessionId)) {
+    if (
+      this.isWorkSessionActive(sessionId) ||
+      this.deps.botWorkHasActiveRequest?.(sessionId) ||
+      this.hasPlannedContinue(record)
+    ) {
       throw new HostError('restricted', t('session.botWork.archiveRunning'))
     }
   }

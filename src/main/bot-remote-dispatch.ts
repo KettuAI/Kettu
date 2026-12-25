@@ -809,18 +809,29 @@ export async function stopRemoteBotSession(params: {
     await callHost(call.hostId, 'sessions.toolStop', { sessionId: call.sessionId, cascade: true })
   } catch (error) {
     if (!isUnknownRemoteMethod(error)) throw error
+    await callHost(call.hostId, 'sessions.cancelContinue', { sessionId: call.sessionId }).catch(
+      () => {},
+    )
     await callHost(call.hostId, 'sessions.cancel', { sessionId: call.sessionId })
   }
   return { ok: true, data: null }
 }
 
+function summaryContinuesAt(summary: SessionSummary): number | null {
+  if (summary.lastTurn?.reason !== 'limit') return null
+  const at = summary.lastTurn.continuesAt
+  return typeof at === 'number' && Number.isFinite(at) ? at : null
+}
+
 function remoteSessionState(summary: SessionSummary): BotWorkSessionState {
+  const continuesAt = summaryContinuesAt(summary)
   return {
     status: summary.status,
     permissionCount: summary.permissionCount,
     error: lastTurnError(summary.lastTurn) ?? summary.error ?? null,
     lastTurnEndedAt: summary.lastTurn?.endedAt ?? null,
     lastTurnReason: summary.lastTurn?.reason ?? null,
+    ...(continuesAt !== null ? { lastTurnContinuesAt: continuesAt } : {}),
     workPending: summary.workPending === true,
     ...workerOfSummary(summary),
     ...(summary.botOutsideOnly ? { outsideOnly: true as const } : {}),
@@ -1086,6 +1097,7 @@ export function botRemoteSessionUpdateEvent(
   const worktree =
     wt !== undefined ? wt.path !== '' && wt.state !== 'gone' && wt.state !== 'removed' : undefined
   const baseBranch = wt ? normalizeWorktreeBaseBranch(wt.base) : undefined
+  const continuesAt = summaryContinuesAt(summary)
   return {
     kind: 'session_update',
     hostId,
@@ -1099,6 +1111,7 @@ export function botRemoteSessionUpdateEvent(
     workPending: summary.workPending === true,
     lastTurnEndedAt: summary.lastTurn?.endedAt ?? null,
     lastTurnReason: summary.lastTurn?.reason ?? null,
+    ...(continuesAt !== null ? { lastTurnContinuesAt: continuesAt } : {}),
     ...workerOfSummary(summary),
     ...(summary.interrupted ? { interrupted: summary.interrupted } : {}),
     ...(summary.botDeliveryAt !== undefined ? { deliveryAt: summary.botDeliveryAt } : {}),

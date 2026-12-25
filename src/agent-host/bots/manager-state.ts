@@ -118,6 +118,7 @@ export interface BotRequestReworkSnapshot {
   updatedAt: BotRequest['updatedAt']
   delivery: BotRequest['delivery']
   cutAt: BotRequest['cutAt']
+  continuesAt: BotRequest['continuesAt']
   reconnectedAt: BotRequest['reconnectedAt']
   releasedAt: BotRequest['releasedAt']
   waitingUserSince: BotRequest['waitingUserSince']
