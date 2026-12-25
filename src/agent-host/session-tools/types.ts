@@ -389,6 +389,12 @@ export interface SessionToolsDeps {
   ): void
   /** Whether the session's agent has `handoff_to_bot` now. */
   canHandOff?(sessionId: string): boolean
+  /**
+   * Originating session ID of the workflow task that owns `sessionId` as a step session (on
+   * `hostId` when remote, or locally when null/omitted); null when not a workflow step or the task
+   * was not started from a session.
+   */
+  workflowStepInitiator?(sessionId: string, hostId?: string | null): string | null
   /** Lists authorized computers, projects, and extra folders for a Bot main session. */
   botTargets?(botId: string, sessionId: string): Promise<BotHostTarget[]>
   /** Routes `start_session` from a Bot main conversation through Bot quotas, queue, and ledger. */
