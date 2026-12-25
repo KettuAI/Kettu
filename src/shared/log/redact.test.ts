@@ -288,4 +288,131 @@ describe('createRedactor', () => {
       expect(redact(record)).toBe(record)
     }
   })
+
+  it('masks string arrays under secret-like names while preserving primitives and JSON structure', () => {
+    const compact = JSON.stringify({
+      tokens: ['abc123456789', 'def123456789'],
+      'x-api-key': ['key-value-1', 42, true, false, null, 'key-value-2'],
+      session: ['sess-value-1'],
+      auth: ['auth-value-1', 'Bearer tok123456789'],
+      Authorization: ['Basic dXNlcjpwYXNz', 'Custom scheme-secret', 7],
+      counts: [1, 2, 3],
+      tokenCounts: [100, 200, true, false, null],
+    })
+    const redactedCompact = redact(compact)
+    expect(JSON.parse(redactedCompact)).toEqual({
+      tokens: [REDACTED, REDACTED],
+      'x-api-key': [REDACTED, 42, true, false, null, REDACTED],
+      session: [REDACTED],
+      auth: [REDACTED, `Bearer ${REDACTED}`],
+      Authorization: [`Basic ${REDACTED}`, REDACTED, 7],
+      counts: [1, 2, 3],
+      tokenCounts: [100, 200, true, false, null],
+    })
+
+    // Nested arrays and pretty-printed multiline arrays preserve structure and primitives.
+    const nestedPretty = JSON.stringify(
+      {
+        tokens: [
+          ['abc123456789', 10, true],
+          [false, null, ['deep-secret-val']],
+        ],
+        auth: { token: 'nested-obj-secret', mode: 'oauth' },
+        Authorization: ['raw-auth-secret', ['Bearer tok987654321']],
+        credentials: [{ api_key: 'obj-in-arr-secret', label: 'visible' }],
+      },
+      null,
+      2,
+    )
+    expect(JSON.parse(redact(nestedPretty))).toEqual({
+      tokens: [
+        [REDACTED, 10, true],
+        [false, null, [REDACTED]],
+      ],
+      auth: { token: REDACTED, mode: 'oauth' },
+      Authorization: [REDACTED, [`Bearer ${REDACTED}`]],
+      credentials: [{ api_key: REDACTED, label: 'visible' }],
+    })
+
+    // Escaped JSON (both compact and pretty-printed) masks array strings without breaking JSON.
+    for (const space of [undefined, 2]) {
+      const escaped = JSON.stringify({
+        level: 'info',
+        message: JSON.stringify(
+          {
+            tokens: ['esc-tok-1', 5, true, ['esc-tok-2']],
+            'x-api-key': ['esc-key-1'],
+            session: ['esc-sess-1'],
+            auth: ['esc-auth-1', 'Bearer esc-bearer-1234'],
+            Authorization: ['esc-header-1'],
+          },
+          null,
+          space,
+        ),
+      })
+      const outer = JSON.parse(redact(escaped)) as { level: string; message: string }
+      expect(outer.level).toBe('info')
+      expect(JSON.parse(outer.message)).toEqual({
+        tokens: [REDACTED, 5, true, [REDACTED]],
+        'x-api-key': [REDACTED],
+        session: [REDACTED],
+        auth: [REDACTED, `Bearer ${REDACTED}`],
+        Authorization: [REDACTED],
+      })
+    }
+  })
+
+  it('masks bare pass only as a whole key name with string values', () => {
+    expect(redact('{"pass":"hunter2hunter2"}')).toBe(`{"pass":"${REDACTED}"}`)
+    expect(redact('{"pass":["hunter2a","hunter2b",12,true]}')).toBe(
+      `{"pass":["${REDACTED}","${REDACTED}",12,true]}`,
+    )
+    expect(redact('pass=hunter2hunter2 other=ok')).toBe(`pass=${REDACTED} other=ok`)
+    expect(redact('pass: hunter2hunter2\nother: ok')).toBe(`pass: ${REDACTED}\nother: ok`)
+
+    const escapedPass = JSON.stringify({
+      message: JSON.stringify({ pass: 'hunter2hunter2', passCount: '12', bypass: 'yes' }),
+    })
+    expect(JSON.parse((JSON.parse(redact(escapedPass)) as { message: string }).message)).toEqual({
+      pass: REDACTED,
+      passCount: '12',
+      bypass: 'yes',
+    })
+
+    // Non-string values and lookalike key names stay intact.
+    const preserved = [
+      '{"pass":12,"passCount":"5","pass_count":"5","bypass":"enabled","compass":"north"}',
+      'pass: 12',
+      'pass=12',
+      'pass: true',
+      'passCount=secretlike bypass=secretlike',
+      'all tests pass: ok',
+      '{"message":"missing pass:","level":"warn"}',
+    ]
+    for (const sample of preserved) {
+      expect(redact(sample)).toBe(sample)
+    }
+  })
+
+  it('redacts 1 MB lines in linear time without catastrophic backtracking', () => {
+    const oneMb = 1024 * 1024
+    const oneMbInputs = [
+      'a-'.repeat(oneMb / 2),
+      'token-'.repeat(Math.ceil(oneMb / 6)),
+      'cookie-'.repeat(Math.ceil(oneMb / 7)),
+      'eyJaaaaaaaaaa-'.repeat(Math.ceil(oneMb / 14)),
+      'http://a:'.repeat(Math.ceil(oneMb / 9)),
+      `{"tokens":${'['.repeat(oneMb)}`,
+      `{"tokens":[${'"abc123456789",'.repeat(70_000)}"end"]}`,
+    ]
+    const started = performance.now()
+    for (const line of oneMbInputs) {
+      expect(line.length).toBeGreaterThanOrEqual(oneMb)
+      const out = redact(line)
+      if (line.includes('"abc123456789"')) {
+        expect(out).not.toContain('abc123456789')
+      }
+    }
+    expect(performance.now() - started).toBeLessThan(1500)
+  })
 })

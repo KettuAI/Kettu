@@ -12,41 +12,51 @@ const BEARER = /\b(Bearer|Basic)\s+[A-Za-z0-9._~+/=-]{8,}/g
 const AUTH_HEADER_KEY = /\b(?:proxy[_ -]?)?authorization\b(\\"|["'])?\s*[:=]\s*/gi
 // Cookie and Set-Cookie headers or fields, matched separately so unquoted multi-value header lines
 // and JSON string arrays are masked in full.
-const COOKIE_HEADER_KEY = /\b[A-Za-z0-9_.-]*(?:set[_ -]?cookie|cookies?)\b(\\"|["'])?\s*([:=])\s*/gi
+const COOKIE_HEADER_KEY = /(?:set[_ -]?cookie|cookies?)\b(\\"|["'])?\s*([:=])\s*/gi
 const API_KEY = /\bsk-[A-Za-z0-9_-]{16,}/g
 const GITHUB_TOKEN = /\b(?:gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,})/g
 const AWS_KEY = /\b(?:AKIA|ASIA)[0-9A-Z]{16}\b/g
-const JWT = /\beyJ[A-Za-z0-9_-]{8,}\.eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}/g
-const URL_PASSWORD = /\b([a-z][a-z0-9+.-]*:\/\/[^\s:/@"']+:)[^\s@/"']+@/gi
-// A name like api_key, token, password, cookie, bearer, or spaced key names, then `=` or `:`.
-// A quoted name is matched with its closing quote, as in JSON, including JSON-escaped quotes.
-const NAMED_SECRET_KEY =
-  /\b[A-Za-z0-9_.-]*(?:api[_ -]?key|secret|token|passw(?:or)?d|pwd|credential|private[_ -]?key|access[_ -]?key|cookie|bearer|auth[_ -]?(?:key|header)|session[_ -]?key)[A-Za-z0-9_.-]*(\\"|["'])?\s*[:=]\s*/gi
-// Whole-name or prefix-qualified `auth` / `session` keys; excludes lookalikes such as `author`,
-// `authMode`, `sessionCount`, Kettu's own `sessionId` / `session_id` / `parent-session` ids, and
-// prose error messages like "... codex session: ENOENT" or "... cached auth: EACCES". Matches
-// quoted fields (JSON and escaped JSON), `key=value` assignments, and line-start HTTP headers.
+const JWT = /(?<![A-Za-z0-9_-])eyJ[A-Za-z0-9_-]{8,}\.eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}/g
+const URL_PASSWORD = /(?<![A-Za-z0-9+.-])([a-z][a-z0-9+.-]{0,31}:\/\/[^\s:/@"']+:)[^\s@/"']+@/gi
+// Secret-like keywords inside key names, scanned linearly with suffix and `:`/`=` checks so long
+// hyphenated or repeated tokens cannot trigger quadratic backtracking.
+const NAMED_SECRET_WORD =
+  /(?:api[_ -]?key|secret|token|passw(?:or)?d|pwd|credential|private[_ -]?key|access[_ -]?key|cookie|bearer|auth[_ -]?(?:key|header)|session[_ -]?key)/gi
+// Longest first word before a space in NAMED_SECRET_WORD (`private` / `session`), so advancing
+// past a non-key identifier run never skips a spaced keyword at its tail.
+const MAX_SPACED_KEYWORD_PREFIX = 7
+// Whole-name or prefix-qualified `auth` / `session` keys and bare `pass`; excludes lookalikes such
+// as `author`, `authMode`, `sessionCount`, `passCount`, `bypass`, Kettu's own `sessionId` /
+// `session_id` / `parent-session` ids, and prose error messages like "... codex session: ENOENT"
+// or "... cached auth: EACCES". Matches quoted fields (JSON and escaped JSON), `key=value`
+// assignments, and line-start HTTP headers.
 const AUTH_KEY_PREFIX = '(?:x(?:-[A-Za-z0-9_]+)*|proxy|basic|http|api|client|user|custom)'
 const SESSION_KEY_PREFIX = '(?:x(?:-[A-Za-z0-9_]+)*|user|auth|web|app|http)'
 
-function boundedKeyPattern(prefix: string, word: string): RegExp {
-  const quoted = `(\\\\"|["'])(?:${prefix}[_ -])?${word}\\1\\s*[:=]\\s*`
-  const assigned = `(?<![A-Za-z0-9_./-])(?:${prefix}[_-])?${word}\\b(?![_.-])[ \\t]*=[ \\t]*`
-  const headerLine = `^[ \\t]*(?:${prefix}[_-])?${word}\\b(?![_.-])[ \\t]*:[ \\t]*`
+function boundedKeyPattern(prefix: string | null, word: string): RegExp {
+  const quotedPrefix = prefix ? `(?:${prefix}[_ -])?` : ''
+  const plainPrefix = prefix ? `(?:${prefix}[_-])?` : ''
+  const quoted = `(\\\\"|["'])${quotedPrefix}${word}\\1\\s*[:=]\\s*`
+  const assigned = `(?<![A-Za-z0-9_./-])${plainPrefix}${word}\\b(?![_.-])[ \\t]*=[ \\t]*`
+  const headerLine = `^[ \\t]*${plainPrefix}${word}\\b(?![_.-])[ \\t]*:[ \\t]*`
   return new RegExp(`(?:${quoted}|${assigned}|${headerLine})`, 'gim')
 }
 
 const BOUNDED_AUTH_KEY = boundedKeyPattern(AUTH_KEY_PREFIX, 'auth')
 const BOUNDED_SESSION_KEY = boundedKeyPattern(SESSION_KEY_PREFIX, 'session')
+const BOUNDED_PASS_KEY = boundedKeyPattern(null, 'pass')
 // Values that a secret-like name may carry without being a secret: counts such as inputTokens.
 const PLAIN_VALUE = /^(?:\d+(?:\.\d+)?|true|false|null|undefined|none|\*+|<redacted>)$/i
 const BEARER_PREFIX = /^(Bearer|Basic)(\s+)([\s\S]+)$/i
 const CLOSING_DELIM = /\s*(?:[,}\]]|$)/y
 const UNQUOTED_SECRET_VALUE = /[^\s"'&,;{}[\]]+/y
-const UNQUOTED_AUTH_VALUE = /[^\s"',;]+/y
+const UNQUOTED_AUTH_VALUE = /[^\s"',;{}[\]]+/y
 // Unquoted HTTP Cookie / Set-Cookie header values span spaces, semicolons, and commas until EOL or
 // an enclosing quote/brace delimiter.
 const UNQUOTED_COOKIE_HEADER_VALUE = /(?:\\(?![\\"'])|[^\r\n"'\\{}[\]])+/y
+const JSON_PRIMITIVE =
+  /(?:true|false|null|undefined|-?\d+(?:\.\d+)?(?:[eE][+-]?\d+)?)(?=$|[\s,\]]|\\[nrt])/y
+const MAX_ARRAY_DEPTH = 16
 
 interface ScannedValue {
   open: string
@@ -161,63 +171,165 @@ function scanValue(
   return { open: '', inner: match[0], close: '', end: start + match[0].length }
 }
 
-function redactStringArray(
+interface ArrayRedaction {
+  replacement: string
+  end: number
+  changed: boolean
+  closed: boolean
+}
+
+function formatRedactedValue(scanned: ScannedValue, preserveBearerScheme: boolean): string | null {
+  if (scanned.inner === '') return null
+  if (preserveBearerScheme) {
+    if (scanned.open === '') {
+      return !/^(?:Bearer|Basic)\b/i.test(scanned.inner) && !PLAIN_VALUE.test(scanned.inner)
+        ? REDACTED
+        : null
+    }
+    const bearer = BEARER_PREFIX.exec(scanned.inner)
+    if (bearer) return `${bearer[1]}${bearer[2]}${REDACTED}`
+    return PLAIN_VALUE.test(scanned.inner) ? null : REDACTED
+  }
+  return PLAIN_VALUE.test(scanned.inner) ? null : REDACTED
+}
+
+function redactArray(
   text: string,
   start: number,
-): { replacement: string; end: number } | null {
-  if (text[start] !== '[') return null
+  escaped: boolean,
+  preserveBearerScheme: boolean,
+  depth: number,
+): ArrayRedaction | null {
+  if (text[start] !== '[' || depth >= MAX_ARRAY_DEPTH) return null
   let i = start + 1
-  let out = '['
+  const parts: string[] = ['[']
   let changed = false
+
   const skipWs = (): void => {
     const wsStart = i
-    while (i < text.length && /\s/.test(text[i]!)) i++
-    out += text.slice(wsStart, i)
+    while (i < text.length) {
+      const ch = text[i]!
+      if (ch === ' ' || ch === '\t' || ch === '\r' || ch === '\n') {
+        i++
+        continue
+      }
+      if (escaped && ch === '\\') {
+        const next = text[i + 1]
+        if (next === 'n' || next === 'r' || next === 't') {
+          i += 2
+          continue
+        }
+      }
+      break
+    }
+    if (i > wsStart) parts.push(text.slice(wsStart, i))
   }
+
   skipWs()
-  if (text[i] === ']') return { replacement: `${out}]`, end: i + 1 }
+  if (text[i] === ']') {
+    return { replacement: '', end: i + 1, changed: false, closed: true }
+  }
+
   while (i < text.length) {
-    if (!text.startsWith('\\"', i) && text[i] !== '"' && text[i] !== "'") return null
-    const scanned = scanValue(text, i, true, UNQUOTED_SECRET_VALUE)
-    if (!scanned) return null
-    if (scanned.inner !== '' && !PLAIN_VALUE.test(scanned.inner)) {
-      out += scanned.open + REDACTED + scanned.close
-      changed = true
+    if (text[i] === '[') {
+      const nested = redactArray(text, i, escaped, preserveBearerScheme, depth + 1)
+      if (!nested) {
+        return { replacement: changed ? parts.join('') : '', end: i, changed, closed: false }
+      }
+      if (nested.changed) {
+        parts.push(nested.replacement)
+        changed = true
+      } else {
+        parts.push(text.slice(i, nested.end))
+      }
+      i = nested.end
+      if (!nested.closed) {
+        return { replacement: changed ? parts.join('') : '', end: i, changed, closed: false }
+      }
+    } else if (text.startsWith('\\"', i) || text[i] === '"' || text[i] === "'") {
+      const scanned = scanValue(text, i, true, UNQUOTED_SECRET_VALUE)
+      if (!scanned) {
+        return { replacement: changed ? parts.join('') : '', end: i, changed, closed: false }
+      }
+      const masked = formatRedactedValue(scanned, preserveBearerScheme)
+      if (masked !== null && masked !== scanned.inner) {
+        parts.push(scanned.open + masked + scanned.close)
+        changed = true
+      } else {
+        parts.push(text.slice(i, scanned.end))
+      }
+      i = scanned.end
+      if (scanned.close === '') {
+        return { replacement: changed ? parts.join('') : '', end: i, changed, closed: false }
+      }
     } else {
-      out += text.slice(i, scanned.end)
+      JSON_PRIMITIVE.lastIndex = i
+      const primitive = JSON_PRIMITIVE.exec(text)
+      if (!primitive) {
+        return { replacement: changed ? parts.join('') : '', end: i, changed, closed: false }
+      }
+      parts.push(primitive[0])
+      i += primitive[0].length
     }
-    i = scanned.end
-    if (scanned.close === '') {
-      return changed ? { replacement: out, end: i } : null
-    }
+
     skipWs()
     if (text[i] === ',') {
-      out += ','
+      parts.push(',')
       i++
       skipWs()
+      if (text[i] === ']') {
+        parts.push(']')
+        return { replacement: changed ? parts.join('') : '', end: i + 1, changed, closed: true }
+      }
       continue
     }
     if (text[i] === ']') {
-      out += ']'
-      return changed ? { replacement: out, end: i + 1 } : null
+      parts.push(']')
+      return { replacement: changed ? parts.join('') : '', end: i + 1, changed, closed: true }
     }
-    return null
+    return { replacement: changed ? parts.join('') : '', end: i, changed, closed: false }
   }
-  return changed ? { replacement: out, end: i } : null
+  return { replacement: changed ? parts.join('') : '', end: i, changed, closed: false }
+}
+
+function applyKeyRedaction(
+  text: string,
+  keyEnd: number,
+  closingQuote: string | undefined,
+  unquotedPattern: RegExp,
+  preserveBearerScheme: boolean,
+): { replacement: string | null; end: number } | null {
+  if (text[keyEnd] === '[') {
+    const arrayResult = redactArray(text, keyEnd, closingQuote === '\\"', preserveBearerScheme, 0)
+    if (!arrayResult) return { replacement: null, end: keyEnd + 1 }
+    return {
+      replacement: arrayResult.changed ? arrayResult.replacement : null,
+      end: arrayResult.end,
+    }
+  }
+  const scanned = scanValue(text, keyEnd, closingQuote !== undefined, unquotedPattern)
+  if (!scanned) return null
+  const masked = formatRedactedValue(scanned, preserveBearerScheme)
+  if (masked === null || masked === scanned.inner) {
+    return { replacement: null, end: scanned.end }
+  }
+  return { replacement: scanned.open + masked + scanned.close, end: scanned.end }
 }
 
 function redactCookieValues(text: string): string {
   COOKIE_HEADER_KEY.lastIndex = 0
-  let out = ''
+  const chunks: string[] = []
   let cursor = 0
   let match: RegExpExecArray | null
   while ((match = COOKIE_HEADER_KEY.exec(text)) !== null) {
     const keyEnd = match.index + match[0].length
     if (text[keyEnd] === '[') {
-      const arrayRedacted = redactStringArray(text, keyEnd)
+      const arrayRedacted = redactArray(text, keyEnd, match[1] === '\\"', false, 0)
       if (arrayRedacted) {
-        out += text.slice(cursor, keyEnd) + arrayRedacted.replacement
-        cursor = arrayRedacted.end
+        if (arrayRedacted.changed) {
+          chunks.push(text.slice(cursor, keyEnd), arrayRedacted.replacement)
+          cursor = arrayRedacted.end
+        }
         COOKIE_HEADER_KEY.lastIndex = arrayRedacted.end
       }
       continue
@@ -235,12 +347,74 @@ function redactCookieValues(text: string): string {
     const scanned = scanValue(text, keyEnd, match[1] !== undefined, unquotedPattern)
     if (!scanned) continue
     if (scanned.inner !== '' && !PLAIN_VALUE.test(scanned.inner)) {
-      out += text.slice(cursor, keyEnd) + scanned.open + REDACTED + scanned.close
+      chunks.push(text.slice(cursor, keyEnd), scanned.open + REDACTED + scanned.close)
       cursor = scanned.end
     }
     COOKIE_HEADER_KEY.lastIndex = scanned.end
   }
-  return cursor === 0 ? text : out + text.slice(cursor)
+  if (cursor === 0) return text
+  chunks.push(text.slice(cursor))
+  return chunks.join('')
+}
+
+function isKeyChar(code: number): boolean {
+  return (
+    (code >= 48 && code <= 57) || // 0-9
+    (code >= 65 && code <= 90) || // A-Z
+    (code >= 97 && code <= 122) || // a-z
+    code === 95 || // _
+    code === 45 || // -
+    code === 46 // .
+  )
+}
+
+function isWhitespace(code: number): boolean {
+  return code === 32 || code === 9 || code === 10 || code === 13 || code === 12 || code === 11
+}
+
+function redactNamedSecretValues(text: string): string {
+  NAMED_SECRET_WORD.lastIndex = 0
+  const chunks: string[] = []
+  let cursor = 0
+  let match: RegExpExecArray | null
+  while ((match = NAMED_SECRET_WORD.exec(text)) !== null) {
+    const matchEnd = match.index + match[0].length
+    let i = matchEnd
+    while (i < text.length && isKeyChar(text.charCodeAt(i))) i++
+    const identEnd = i
+
+    let closingQuote: string | undefined
+    if (text.startsWith('\\"', i)) {
+      closingQuote = '\\"'
+      i += 2
+    } else if (text[i] === '"' || text[i] === "'") {
+      closingQuote = text[i]
+      i++
+    }
+    while (i < text.length && isWhitespace(text.charCodeAt(i))) i++
+    if (text[i] !== ':' && text[i] !== '=') {
+      NAMED_SECRET_WORD.lastIndex =
+        i - identEnd > 1 ? i : Math.max(matchEnd, identEnd - MAX_SPACED_KEYWORD_PREFIX)
+      continue
+    }
+    i++
+    while (i < text.length && isWhitespace(text.charCodeAt(i))) i++
+    const keyEnd = i
+
+    const result = applyKeyRedaction(text, keyEnd, closingQuote, UNQUOTED_SECRET_VALUE, false)
+    if (!result) {
+      NAMED_SECRET_WORD.lastIndex = keyEnd
+      continue
+    }
+    if (result.replacement !== null) {
+      chunks.push(text.slice(cursor, keyEnd), result.replacement)
+      cursor = result.end
+    }
+    NAMED_SECRET_WORD.lastIndex = result.end
+  }
+  if (cursor === 0) return text
+  chunks.push(text.slice(cursor))
+  return chunks.join('')
 }
 
 function redactKeyValues(
@@ -250,43 +424,22 @@ function redactKeyValues(
   preserveBearerScheme: boolean,
 ): string {
   keyPattern.lastIndex = 0
-  let out = ''
+  const chunks: string[] = []
   let cursor = 0
   let match: RegExpExecArray | null
   while ((match = keyPattern.exec(text)) !== null) {
     const keyEnd = match.index + match[0].length
-    const scanned = scanValue(text, keyEnd, match[1] !== undefined, unquotedPattern)
-    if (!scanned) continue
-    if (scanned.inner === '') {
-      keyPattern.lastIndex = scanned.end
-      continue
+    const result = applyKeyRedaction(text, keyEnd, match[1], unquotedPattern, preserveBearerScheme)
+    if (!result) continue
+    if (result.replacement !== null) {
+      chunks.push(text.slice(cursor, keyEnd), result.replacement)
+      cursor = result.end
     }
-
-    let replacement: string | null = null
-    if (preserveBearerScheme) {
-      if (scanned.open === '') {
-        if (!/^(?:Bearer|Basic)\b/i.test(scanned.inner) && !PLAIN_VALUE.test(scanned.inner)) {
-          replacement = REDACTED
-        }
-      } else {
-        const bearer = BEARER_PREFIX.exec(scanned.inner)
-        if (bearer) {
-          replacement = `${bearer[1]}${bearer[2]}${REDACTED}`
-        } else if (!PLAIN_VALUE.test(scanned.inner)) {
-          replacement = REDACTED
-        }
-      }
-    } else if (!PLAIN_VALUE.test(scanned.inner)) {
-      replacement = REDACTED
-    }
-
-    if (replacement !== null) {
-      out += text.slice(cursor, keyEnd) + scanned.open + replacement + scanned.close
-      cursor = scanned.end
-    }
-    keyPattern.lastIndex = scanned.end
+    keyPattern.lastIndex = result.end
   }
-  return cursor === 0 ? text : out + text.slice(cursor)
+  if (cursor === 0) return text
+  chunks.push(text.slice(cursor))
+  return chunks.join('')
 }
 
 function escapeRegExp(text: string): string {
@@ -326,9 +479,10 @@ export function createRedactor(options: RedactorOptions = {}): Redactor {
       .replace(AWS_KEY, REDACTED)
       .replace(JWT, REDACTED)
       .replace(URL_PASSWORD, (_, prefix: string) => `${prefix}${REDACTED}@`)
-    out = redactKeyValues(out, NAMED_SECRET_KEY, UNQUOTED_SECRET_VALUE, false)
+    out = redactNamedSecretValues(out)
     out = redactKeyValues(out, BOUNDED_AUTH_KEY, UNQUOTED_AUTH_VALUE, true)
     out = redactKeyValues(out, BOUNDED_SESSION_KEY, UNQUOTED_SECRET_VALUE, false)
+    out = redactKeyValues(out, BOUNDED_PASS_KEY, UNQUOTED_SECRET_VALUE, false)
     for (const home of homes) out = out.replace(home, '~')
     return out
   }
