@@ -188,6 +188,8 @@ interface Outgoing {
   /** When it was made. */
   at: number
   id: number | null
+  /** Session currently posting or uploading this request, preventing duplicate sends. */
+  posting: Session | null
   /** Its caller gave it up: what its answer brings is cancelled, not read. */
   aborted: boolean
   /** The byte streams its answer brings, while they come. */
@@ -388,6 +390,8 @@ export class HostLink {
   private generation = 0
   private readonly stopController = new AbortController()
   private readonly pendingClose = new Set<() => void>()
+  private readonly abortCleanups = new Set<() => void>()
+  private replaying = false
   private failures = 0
   private drops = 0
   private timer: ReturnType<typeof setTimeout> | null = null
@@ -627,12 +631,12 @@ export class HostLink {
   }
 
   stop(): void {
+    if (this.stopped) return
     this.stopped = true
     this.generation++
     if (!this.stopController.signal.aborted) {
       this.stopController.abort()
     }
-    this.closeP2pOffers()
     if (this.timer) {
       clearTimeout(this.timer)
       this.timer = null
@@ -646,12 +650,33 @@ export class HostLink {
     this.closePendingAttempts()
     this.session?.keepalive?.stop()
     this.session?.channel.close()
-    if (this.session) {
-      this.session = null
-      this.options.onRoute?.(null)
-    }
+    const hadSession = this.session !== null
+    this.session = null
     this.aside?.close()
     this.aside = null
+    this.resumeToken = null
+    const closed = linkError('host_restarted', 'The connection to the host was closed')
+    this.lose(closed)
+    this.held.clear()
+    for (const outgoing of [...this.outgoing]) this.settle(outgoing).reject(closed)
+    this.clearAbortCleanups()
+    this.clearListeners()
+    if (hadSession) this.options.onRoute?.(null)
+  }
+
+  private clearAbortCleanups(): void {
+    for (const cleanup of [...this.abortCleanups]) cleanup()
+    this.abortCleanups.clear()
+  }
+
+  private clearListeners(): void {
+    this.hostListeners.clear()
+    this.terminalListeners.clear()
+    this.deviceListeners.clear()
+    this.remoteDesktopListeners.clear()
+    this.adminListeners.clear()
+    this.stateListeners.clear()
+    this.messageListeners.clear()
   }
 
   /** How often the host may send patches, in milliseconds; 0 as they come. */
@@ -663,7 +688,7 @@ export class HostLink {
   }
 
   onState(listener: (state: LinkState) => void): () => void {
-    this.stateListeners.add(listener)
+    if (!this.stopped) this.stateListeners.add(listener)
     listener(this.current)
     return () => {
       this.stateListeners.delete(listener)
@@ -672,6 +697,7 @@ export class HostLink {
 
   /** The agent host's events. */
   onHostEvent(listener: (event: unknown) => void): () => void {
+    if (this.stopped) return () => {}
     this.hostListeners.add(listener)
     return () => {
       this.hostListeners.delete(listener)
@@ -680,6 +706,7 @@ export class HostLink {
 
   /** The host's own events for its owner, such as its settings changing; kept from the others. */
   onAdminEvent(listener: (event: HostAdminEvent) => void): () => void {
+    if (this.stopped) return () => {}
     this.adminListeners.add(listener)
     return () => {
       this.adminListeners.delete(listener)
@@ -689,6 +716,7 @@ export class HostLink {
   /** The terminal host's events, which share the channel. */
   /** The device host's events, frames with their data in base64 as the host sends them. */
   onDeviceEvent(listener: (event: unknown) => void): () => void {
+    if (this.stopped) return () => {}
     this.deviceListeners.add(listener)
     return () => {
       this.deviceListeners.delete(listener)
@@ -697,6 +725,7 @@ export class HostLink {
 
   /** Remote desktop events pushed from the host, with frame bytes base64-encoded on JSON links. */
   onRemoteDesktopEvent(listener: (event: unknown) => void): () => void {
+    if (this.stopped) return () => {}
     this.remoteDesktopListeners.add(listener)
     return () => {
       this.remoteDesktopListeners.delete(listener)
@@ -704,6 +733,7 @@ export class HostLink {
   }
 
   onTerminalEvent(listener: (event: unknown) => void): () => void {
+    if (this.stopped) return () => {}
     this.terminalListeners.add(listener)
     return () => {
       this.terminalListeners.delete(listener)
@@ -712,6 +742,7 @@ export class HostLink {
 
   /** The channel's own messages around the host protocol, such as `renamed` and `terminal`. */
   onMessage(listener: (message: Record<string, unknown>) => void): () => void {
+    if (this.stopped) return () => {}
     this.messageListeners.add(listener)
     return () => {
       this.messageListeners.delete(listener)
@@ -735,20 +766,46 @@ export class HostLink {
     }
     if (signal?.aborted) return Promise.reject(aborted())
     return new Promise((resolve, reject) => {
+      let cleanup: (() => void) | null = null
+      const detach = (): void => {
+        if (!cleanup) return
+        const fn = cleanup
+        cleanup = null
+        fn()
+      }
       const outgoing: Outgoing = {
         method,
         params,
-        pending: { resolve, reject },
+        pending: {
+          resolve: (value) => {
+            detach()
+            resolve(value)
+          },
+          reject: (error) => {
+            detach()
+            reject(error)
+          },
+        },
         at: this.current.kind === 'connecting' ? BEFORE_FIRST_CONNECTION : Date.now(),
         id: null,
+        posting: null,
         aborted: false,
         streams: [],
       }
+      if (signal) {
+        const onAbort = (): void => this.abort(outgoing)
+        const fn = (): void => {
+          signal.removeEventListener('abort', onAbort)
+          this.abortCleanups.delete(fn)
+        }
+        cleanup = fn
+        this.abortCleanups.add(fn)
+        signal.addEventListener('abort', onAbort, { once: true })
+      }
       this.outgoing.add(outgoing)
       this.syncKeepaliveWaiting()
-      if (this.session) void this.post(this.session, outgoing)
+      if (this.session && !this.replaying) void this.post(this.session, outgoing)
       else this.hold(outgoing)
-      signal?.addEventListener('abort', () => this.abort(outgoing), { once: true })
     })
   }
 
@@ -763,7 +820,7 @@ export class HostLink {
   }
 
   private abort(outgoing: Outgoing): void {
-    if (outgoing.aborted) return
+    if (outgoing.aborted || this.stopped) return
     outgoing.aborted = true
     const { reject } = outgoing.pending
     outgoing.pending = { resolve: () => {}, reject: () => {} }
@@ -912,8 +969,11 @@ export class HostLink {
     this.resumeToken = null
     const ended = linkError('host_restarted', 'This browser no longer connects to the host')
     this.lose(ended)
+    this.held.clear()
     for (const outgoing of [...this.outgoing]) this.settle(outgoing).reject(ended)
+    this.clearAbortCleanups()
     this.setState({ kind: 'stopped', reason })
+    this.clearListeners()
   }
 
   /** `askedResume`: the hello named the last session, which the host may have kept. */
@@ -969,38 +1029,76 @@ export class HostLink {
       this.nextId = 1
       if (this.current.kind === 'reconnecting' && this.current.kept) {
         this.setState({ ...this.current, kept: false })
+      } else if (this.current.kind === 'connected') {
+        // A route move or standby promotion received a fresh session instead of resuming:
+        // notify upper layers that the prior session was not kept so lists and watches re-sync.
+        this.setState({ kind: 'reconnecting', reason: null, kept: false })
+      }
+      if (this.stopped) {
+        opened.channel.close()
+        opened.transport.close()
+        return
       }
     }
     this.resumeToken = welcome.resume ?? null
     this.session = session
     this.failures = 0
     this.syncKeepaliveWaiting(session)
-    this.options.onRoute?.(route)
-    for (const message of later.splice(0)) {
-      if (message.kind === 'json') this.receive(session, message.value)
-      else this.receiveBytes(session, message.stream, message.data)
+    this.replaying = true
+    try {
+      for (const message of later.splice(0)) {
+        if (this.session !== session || this.stopped) return
+        if (message.kind === 'json') this.receive(session, message.value)
+        else this.receiveBytes(session, message.stream, message.data)
+      }
+    } finally {
+      this.replaying = false
     }
+    if (this.session !== session || this.stopped) return
     opened.channel.onMessage((value) => this.receive(session, value))
     opened.channel.onBytes((stream, data) => this.receiveBytes(session, stream, data))
     void opened.channel.closed.then(() => this.ended(session))
     if (resumable(session) && this.paceMs !== 0) {
       this.send({ type: 'pace', ms: this.paceMs } satisfies Pace)
     }
+    // Replay backlogged requests in FIFO order before broadcasting connected so listener
+    // requests go after the backlog and are never sent twice.
+    this.replayOutgoing(session, resumed ? welcome.resumed!.request : 0)
+    if (this.session !== session || this.stopped) return
+    this.options.onRoute?.(route)
+    if (this.session !== session || this.stopped) return
     this.setState({ kind: 'connected', welcome })
-    // The host read the requests up to the one it names; the rest go again, as new ones.
-    const read = resumed ? welcome.resumed!.request : 0
+  }
+
+  private replayOutgoing(session: Session, read: number): void {
     // What went and was not read is as old as what never went.
     for (const outgoing of [...this.outgoing]) {
       if (outgoing.id !== null && outgoing.id > read) this.hold(outgoing)
     }
     this.held.release()
-    for (const outgoing of [...this.outgoing]) {
+    const pending = [...this.outgoing]
+    for (let i = 0; i < pending.length; i++) {
+      const outgoing = pending[i]!
+      if (!this.outgoing.has(outgoing)) continue
       // Given up while the host was away: its answer is not wanted.
       if (outgoing.aborted) {
         this.settle(outgoing)
         continue
       }
       if (outgoing.id !== null && outgoing.id <= read) continue
+      if (this.session !== session || this.stopped) {
+        for (let j = i; j < pending.length; j++) {
+          const left = pending[j]!
+          if (!this.outgoing.has(left) || left.aborted) continue
+          if (left.id !== null && left.id <= read) continue
+          if (left.id !== null) {
+            this.inFlight.delete(left.id)
+            left.id = null
+          }
+          if (!this.stopped) this.hold(left)
+        }
+        break
+      }
       if (outgoing.id !== null) this.inFlight.delete(outgoing.id)
       outgoing.id = null
       void this.post(session, outgoing)
@@ -1387,8 +1485,13 @@ export class HostLink {
   }
 
   private async post(session: Session, outgoing: Outgoing): Promise<void> {
+    if (this.session !== session || !this.outgoing.has(outgoing)) return
+    if (outgoing.posting === session) return
+    outgoing.posting = session
     try {
-      const params = await this.withUploads(session, outgoing.params, 0)
+      const params = hasBinary(outgoing.params, 0)
+        ? await this.withUploads(session, outgoing, outgoing.params, 0)
+        : outgoing.params
       // The connection went while uploading: the request goes again on the next one.
       if (this.session !== session || !this.outgoing.has(outgoing)) return
       const id = this.nextId++
@@ -1402,37 +1505,69 @@ export class HostLink {
           ? (error as LinkError)
           : linkError('internal', (error as Error).message),
       )
+    } finally {
+      if (outgoing.posting === session) outgoing.posting = null
     }
   }
 
   /** A copy of `value` with each binary value sent ahead as an upload and named in its place. */
-  private async withUploads(session: Session, value: unknown, depth: number): Promise<unknown> {
-    if (isBinary(value)) return { $stream: await this.upload(session, bytesOf(value)) }
+  private async withUploads(
+    session: Session,
+    outgoing: Outgoing,
+    value: unknown,
+    depth: number,
+  ): Promise<unknown> {
+    if (isBinary(value)) return { $stream: await this.upload(session, outgoing, bytesOf(value)) }
     if (typeof value !== 'object' || value === null || depth >= MAX_DEPTH) return value
     if (Array.isArray(value)) {
       const copy: unknown[] = []
-      for (const item of value) copy.push(await this.withUploads(session, item, depth + 1))
+      for (const item of value) {
+        copy.push(await this.withUploads(session, outgoing, item, depth + 1))
+      }
       return copy
     }
     const copy: Record<string, unknown> = {}
     for (const [key, item] of Object.entries(value)) {
-      copy[key] = await this.withUploads(session, item, depth + 1)
+      copy[key] = await this.withUploads(session, outgoing, item, depth + 1)
     }
     return copy
   }
 
-  private async upload(session: Session, bytes: Uint8Array): Promise<number> {
+  private async upload(session: Session, outgoing: Outgoing, bytes: Uint8Array): Promise<number> {
+    const stillActive = (): boolean =>
+      !this.stopped && this.session === session && this.outgoing.has(outgoing) && !outgoing.aborted
+    if (!stillActive()) throw linkError('host_restarted', 'The connection ended')
     const stream = this.nextUpload
     this.nextUpload += 2
     const { channel, transport } = session
     await channel.send({ type: 'stream.open', stream, size: bytes.length })
     for (let offset = 0; offset < bytes.length; offset += BYTES_PER_FRAME) {
+      if (!stillActive()) throw linkError('host_restarted', 'The connection ended')
       await channel.sendBytes(stream, bytes.subarray(offset, offset + BYTES_PER_FRAME))
-      if (transport.buffered() > HIGH_WATER) await transport.drained()
-      if (this.session !== session) throw linkError('host_restarted', 'The connection ended')
+      if (transport.buffered() > HIGH_WATER) await this.waitDrained(transport)
+      if (!stillActive()) throw linkError('host_restarted', 'The connection ended')
     }
     await channel.send({ type: 'stream.end', stream })
     return stream
+  }
+
+  private waitDrained(transport: Transport): Promise<void> {
+    const signal = this.stopController.signal
+    if (signal.aborted) return Promise.resolve()
+    return new Promise((resolve, reject) => {
+      const onStop = (): void => resolve()
+      signal.addEventListener('abort', onStop, { once: true })
+      transport.drained().then(
+        () => {
+          signal.removeEventListener('abort', onStop)
+          resolve()
+        },
+        (error) => {
+          signal.removeEventListener('abort', onStop)
+          reject(error)
+        },
+      )
+    })
   }
 
   private receive(session: Session, value: unknown): void {
@@ -1579,6 +1714,17 @@ export class HostLink {
 /** Whether the host keeps this session through a drop and hears acknowledgements. */
 function resumable(session: Session): boolean {
   return session.welcome.protocol >= RESUME_VERSION
+}
+
+function hasBinary(value: unknown, depth: number): boolean {
+  if (isBinary(value)) return true
+  if (typeof value !== 'object' || value === null || depth >= MAX_DEPTH) return false
+  if (Array.isArray(value)) {
+    for (const item of value) if (hasBinary(item, depth + 1)) return true
+    return false
+  }
+  for (const item of Object.values(value)) if (hasBinary(item, depth + 1)) return true
+  return false
 }
 
 function emit<T>(listeners: ReadonlySet<(event: T) => void>, event: T): void {

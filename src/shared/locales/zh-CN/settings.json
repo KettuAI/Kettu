@@ -378,6 +378,14 @@
       "description": "提示词缓存过期后开始输入时，在输入框上方的托盘里显示一行提醒和重新读取的代价。关闭后不再显示，底栏的缓存状态仍可查看。",
       "keywords": "提示词 缓存 过期 提醒 托盘 输入框 关闭 静默 不再提示 prompt cache expired reminder notice"
     },
+    "replyCards": {
+      "name": "对话中的卡片",
+      "description": "智能体在回复里画图表、表格、清单、选项这些卡片。“自动”由它判断什么时候画，“要求时”只在你说要时画，“关闭”就只写文字，已有的卡片显示为表格。",
+      "keywords": "卡片 图表 表格 可视化 生成式 界面 回复 cards charts genui",
+      "auto": "自动",
+      "ask": "要求时",
+      "off": "关闭"
+    },
     "autoSwitchAccountOnLimit": {
       "name": "遇限额自动切换同模型备用账号",
       "description": "默认关闭。发送前或触发套餐限额时，若当前账号已知额度耗尽、已停用或凭据失效，仅限同 Harness 且支持相同模型 ID 的就绪备用账号自动接力，并在对话中写入系统提示。",
@@ -587,7 +595,8 @@
         "amber": "琥珀金",
         "rose": "玫红",
         "wheel": "自定义色轮",
-        "hex": "十六进制颜色"
+        "hex": "十六进制颜色",
+        "hexInvalid": "请输入 3 位或 6 位十六进制颜色（如 #FA5615）。"
       },
       "contrast": {
         "low": "对比度偏低",
@@ -2531,6 +2540,13 @@
       "title": "退出 {{name}} 的登录？",
       "body": "它和 Antigravity 应用、CLI 共用一份登录，三处会一起退出。",
       "confirm": "退出登录"
+    },
+    "gateway": {
+      "title": "自定义模型网关",
+      "unlisted": "还没读到网关的模型列表，菜单里先用 {{agent}} 自带的模型。",
+      "fromFile": "地址和 key 读自 {{file}}。",
+      "fromFileUntouched": "地址和 key 读自 {{file}}，Kettu 不改这个文件。",
+      "fromEnvironment": "地址和 key 来自环境变量。"
     },
     "modelProviders": {
       "models_other": "{{count}} 个模型",

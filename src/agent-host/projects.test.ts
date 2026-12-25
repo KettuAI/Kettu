@@ -356,6 +356,11 @@ describe('one project for one folder', () => {
       ])
       projects.deleteGroup(group.id)
       expect(projects.noProject().pinnedProjectOrder).toEqual(['/repo/b'])
+
+      // Restoring a dissolved pinned group preserves its original pinnedAt timestamp.
+      const restoredGroup = projects.createGroup('Work')
+      const restoredPin = projects.pinGroup(restoredGroup.id, true, pinnedGroup.pinnedAt)
+      expect(restoredPin.pinnedAt).toBe(pinnedGroup.pinnedAt)
     })
   })
 })

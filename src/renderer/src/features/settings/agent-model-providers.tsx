@@ -1,13 +1,7 @@
 // The model providers on an agent's page: every one that is on, with this agent's switch for it.
 
 import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from 'react'
-import {
-  ArrowDown01Icon,
-  ArrowRight01Icon,
-  CheckmarkCircle02Icon,
-  Exchange01Icon,
-  File01Icon,
-} from '@hugeicons/core-free-icons'
+import { CheckmarkCircle02Icon, Exchange01Icon, File01Icon } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
 import type { AgentStatus } from '@shared/agent-host'
 import {
@@ -52,9 +46,12 @@ import {
   useHostProviders,
   useProvidersActions,
 } from '@renderer/stores/providers'
+import { AgentGatewayRow, GatewayFootnote } from './agent-gateway-row'
 import { VENDORS } from './agent-helpers'
 import { AgentProviderRow } from './agent-provider-row'
+import { AgentSourceRow } from './agent-source-row'
 import { ControlError, Pill, SetButton, SettingSwitch, Skel } from './controls'
+import { compactHomePath } from './home-path'
 import { openHostSettingsItem } from './host-sections'
 import { AddProviderDialog, type AddProviderStart } from './providers/add-provider-dialog'
 import { enabledModelsCount, formatNameList, protocolShortName } from './providers/helpers'
@@ -103,8 +100,15 @@ export function AgentModelProvidersSection({ status }: { status: AgentStatus }) 
   const libraryState = useHostProviders(hostId)
   const providerActions = useProvidersActions()
 
-  const [discovered, setDiscovered] = useState<DiscoveredConfigProvider[]>([])
-  const [expandedId, setExpandedId] = useState<string | null>(null)
+  const { gateway } = status
+  const [found, setDiscovered] = useState<DiscoveredConfigProvider[]>([])
+  // The gateway has a row of its own here, so there is nothing to import.
+  const discovered = gateway
+    ? found.filter(({ hostLabel }) => hostLabel !== gateway.address)
+    : found
+  const [expandedId, setExpandedId] = useState<string | null>(
+    gateway ? AGENT_OFFICIAL_ROW_ID : null,
+  )
   const [addState, setAddState] = useState<{ open: boolean; start: AddProviderStart }>({
     open: false,
     start: { kind: 'pick' },
@@ -335,41 +339,34 @@ export function AgentModelProvidersSection({ status }: { status: AgentStatus }) 
     )
   }
 
-  const officialRow = (
-    <div
+  const openRow = (rowId: string) => (open: boolean) => setExpandedId(open ? rowId : null)
+  const officialRow = gateway ? (
+    <AgentGatewayRow
       key={AGENT_OFFICIAL_ROW_ID}
-      className="kmp-arow"
-      data-open={isOfficialOpen ? '' : undefined}
-      data-off={officialDisabled ? '' : undefined}
-    >
-      <div
-        className="kmp-arow__main"
-        role="button"
-        tabIndex={0}
-        aria-expanded={isOfficialOpen}
-        onClick={() =>
-          setExpandedId((cur) => (cur === AGENT_OFFICIAL_ROW_ID ? null : AGENT_OFFICIAL_ROW_ID))
-        }
-        onKeyDown={(e) => {
-          if (e.target !== e.currentTarget) return
-          if (e.key === 'Enter' || e.key === ' ') {
-            e.preventDefault()
-            setExpandedId((cur) => (cur === AGENT_OFFICIAL_ROW_ID ? null : AGENT_OFFICIAL_ROW_ID))
-          }
-        }}
-      >
-        <span className="kmp-arow__chev" aria-hidden="true">
-          <Icon icon={isOfficialOpen ? ArrowDown01Icon : ArrowRight01Icon} size={13} />
-        </span>
+      status={status}
+      gateway={gateway}
+      open={isOfficialOpen}
+      on={!officialDisabled}
+      busy={isRowBusy(AGENT_OFFICIAL_ROW_ID)}
+      onOpenChange={openRow(AGENT_OFFICIAL_ROW_ID)}
+      onToggle={(on) => void toggleOfficial(on)}
+      onError={setError}
+    />
+  ) : (
+    <AgentSourceRow
+      key={AGENT_OFFICIAL_ROW_ID}
+      open={isOfficialOpen}
+      off={officialDisabled}
+      mark={
         <span className="kmp-arow__mark" aria-hidden="true">
           <AgentMark agent={status.id} size={20} hostId={hostId} />
         </span>
-        <b>{officialTitle}</b>
-        <span className="kmp-tag">{officialBadge}</span>
-        <span className="kmp-arow__models" title={officialSummary}>
-          {officialSummary}
-        </span>
-        <span className="kmp-arow__end" onClick={(e) => e.stopPropagation()}>
+      }
+      name={officialTitle}
+      about={<span className="kmp-tag">{officialBadge}</span>}
+      summary={officialSummary}
+      end={
+        <>
           {!officialDisabled && officialNeedsSignIn && (
             <Pill tone="attention">{t('agents.modelProviders.officialRow.notSignedInPill')}</Pill>
           )}
@@ -379,8 +376,10 @@ export function AgentModelProvidersSection({ status }: { status: AgentStatus }) 
             disabled={isRowBusy(AGENT_OFFICIAL_ROW_ID)}
             onChange={(next) => void toggleOfficial(next)}
           />
-        </span>
-      </div>
+        </>
+      }
+      onOpenChange={openRow(AGENT_OFFICIAL_ROW_ID)}
+    >
       {isOfficialOpen && (
         <div className="kmp-adv kmp-official-adv">
           <p>
@@ -392,7 +391,7 @@ export function AgentModelProvidersSection({ status }: { status: AgentStatus }) 
           </p>
         </div>
       )}
-    </div>
+    </AgentSourceRow>
   )
 
   return (
@@ -442,13 +441,19 @@ export function AgentModelProvidersSection({ status }: { status: AgentStatus }) 
               hostId={hostId}
               open={expandedId === provider.id}
               busy={isRowBusy(provider.id)}
-              onOpenChange={(open) => setExpandedId(open ? provider.id : null)}
+              onOpenChange={openRow(provider.id)}
               onToggle={(on) => void toggleProvider(provider, on)}
               onPatch={(patch) => void patchBinding(provider, patch)}
             />
           ))}
         </div>
 
+        {gateway && (
+          <GatewayFootnote
+            file={gateway.file}
+            writes={config.bindings.some(({ terminal }) => terminal?.enabled === true)}
+          />
+        )}
         {providers.length === 0 && (
           <p className="kmp-agent-foot">
             <span>
@@ -536,14 +541,6 @@ export function AgentModelProvidersSection({ status }: { status: AgentStatus }) 
       )}
     </>
   )
-}
-
-function compactHomePath(filePath: string, fallback: string): string {
-  const match = /^(?:\/Users\/[^/]+|\/home\/[^/]+|[A-Za-z]:\\Users\\[^\\]+)([\\/].+)$/.exec(
-    filePath,
-  )
-  if (match) return `~${match[1].replace(/\\/g, '/')}`
-  return fallback
 }
 
 export function ImportConfigProviderDialog({

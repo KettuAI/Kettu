@@ -1666,13 +1666,14 @@ export class Projects {
   }
 
   /** Pins or unpins a project group globally in the top Pinned section. */
-  pinGroup(id: string, pinned: boolean): ProjectGroup {
+  pinGroup(id: string, pinned: boolean, pinnedAt?: number): ProjectGroup {
     const target = this.groups.find((group) => group.id === id)
     if (!target) throw notFound(t('project.noGroup'))
     const key = projectGroupCollapseKey(null, id)
     if (pinned) {
-      if (target.pinnedAt === undefined) {
-        target.pinnedAt = this.now()
+      const next = pinnedAt ?? this.now()
+      if (target.pinnedAt === undefined || (pinnedAt !== undefined && target.pinnedAt !== next)) {
+        target.pinnedAt = next
         this.appendPinnedProjectOrderEntry(key)
         this.changed()
       }

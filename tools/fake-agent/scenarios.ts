@@ -43,6 +43,7 @@ import {
 } from './content.ts'
 import { artifacts } from './artifacts.ts'
 import { browser, deviceTool, openSite } from './browser.ts'
+import { cards } from './cards.ts'
 import { computer } from './computer.ts'
 import type { ScenarioName } from './options.ts'
 import type { Scenario, Turn } from './turn.ts'
@@ -1773,6 +1774,7 @@ export const SCENARIO_RUNNERS: Record<ScenarioName, Scenario> = {
   artifacts,
   report,
   tables,
+  cards,
   'open-site': openSite,
   browser,
   device: deviceTool,

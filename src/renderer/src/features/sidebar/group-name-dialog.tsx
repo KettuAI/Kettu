@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type FormEvent } from 'react'
+import { useEffect, useRef, useState, type FormEvent, type KeyboardEvent } from 'react'
 import { useTranslation } from 'react-i18next'
 import { MAX_PROJECT_GROUP_NAME, validateProjectGroupName } from '@shared/project-groups'
 import { Button } from '@renderer/components/ui/button'
@@ -12,6 +12,9 @@ import {
 } from '@renderer/components/ui/dialog'
 import { Input } from '@renderer/components/ui/input'
 import { errorMessage } from '@renderer/lib/host'
+
+const isComposing = (event: KeyboardEvent<HTMLInputElement>): boolean =>
+  event.nativeEvent.isComposing || event.keyCode === 229
 
 /** The dialog that names a new sidebar group, of projects or of Bots. */
 export function GroupNameDialog({
@@ -64,8 +67,14 @@ export function GroupNameDialog({
     [sessionKey],
   )
 
-  const submit = async (event: FormEvent) => {
-    event.preventDefault()
+  const trimmed = name.trim()
+  const tooLong = trimmed.length > MAX_PROJECT_GROUP_NAME
+  const valid = trimmed.length > 0 && !tooLong
+  const shownError = tooLong
+    ? t('projectGroup.errorTooLong', { max: MAX_PROJECT_GROUP_NAME })
+    : error
+
+  const runSubmit = async () => {
     if (saving) return
     const checked = validateProjectGroupName(name)
     if (!checked.ok) {
@@ -91,6 +100,11 @@ export function GroupNameDialog({
     }
   }
 
+  const submit = (event: FormEvent) => {
+    event.preventDefault()
+    void runSubmit()
+  }
+
   const close = (next: boolean) => {
     if (next || !saving) onOpenChange(next)
   }
@@ -98,7 +112,7 @@ export function GroupNameDialog({
   return (
     <Dialog open={open} onOpenChange={close}>
       <DialogContent showCloseButton={false}>
-        <form onSubmit={(event) => void submit(event)} className="contents">
+        <form onSubmit={submit} className="contents">
           <DialogHeader>
             <DialogTitle>{title}</DialogTitle>
             {hint && <DialogDescription>{hint}</DialogDescription>}
@@ -114,15 +128,20 @@ export function GroupNameDialog({
               id="project-group-name-input"
               ref={inputRef}
               value={name}
-              maxLength={MAX_PROJECT_GROUP_NAME}
-              aria-invalid={error !== null || undefined}
+              aria-invalid={shownError !== null || undefined}
               placeholder={placeholder}
               onChange={(event) => {
                 setName(event.target.value)
                 if (error) setError(null)
               }}
+              onKeyDown={(event) => {
+                if (event.key !== 'Enter') return
+                event.preventDefault()
+                if (isComposing(event) || !valid || saving) return
+                void runSubmit()
+              }}
             />
-            {error && <p className="text-small text-danger">{error}</p>}
+            {shownError && <p className="text-small text-danger">{shownError}</p>}
           </div>
           <DialogFooter>
             <Button
@@ -134,7 +153,7 @@ export function GroupNameDialog({
             >
               {t('common:actions.cancel')}
             </Button>
-            <Button type="submit" size="md" disabled={saving || name.trim().length === 0}>
+            <Button type="submit" size="md" disabled={saving || !valid}>
               {t('projectGroup.createConfirm')}
             </Button>
           </DialogFooter>

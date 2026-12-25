@@ -218,6 +218,7 @@ import {
 } from '../workflow/tools'
 import { pathKey } from '../paths'
 import type { Platform } from '@shared/platform'
+import { replyCardsPrompt, type ReplyCardMode } from '@shared/reply-cards'
 import {
   isReportToolName,
   REPORT_TOOL,
@@ -527,6 +528,8 @@ export interface ArtifactServiceDeps extends ArtifactToolsDeps {
   bots?: BotTools
   /** In-session Generative Interactive UI (`render_ui`) tool group. */
   genui?: GenUiTools
+  /** Whether agents draw cards in their replies; without it they are told of none. */
+  replyCards?: () => ReplyCardMode
   /** Visual decision (`request_decision`) tool group. */
   decision?: DecisionTools
   /** Non-blocking Agent inbox (`post_inbox`) tool group. */
@@ -1547,6 +1550,7 @@ export class ArtifactService {
       hasTools,
       hasGatewayTools,
       hasSkillsTool,
+      replyCards: replyCardsPrompt(this.deps.replyCards?.() ?? 'off'),
     })
     if (!hasTools) return text
     // set_plan 的描述不再携带规则，所以凡是列出它的会话都在这里收到完整的 plan 规则（plan 组或 set_plan 关闭时同步省略）。

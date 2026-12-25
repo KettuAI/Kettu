@@ -4,6 +4,7 @@ import type {
   HarnessReason,
   UnusedProgramReason,
 } from './installed-program'
+import type { AgentGateway, AgentGatewayModels, AgentGatewayUpdate } from './agent-gateway'
 import type { BotToolSet } from './bot-tools'
 import type {
   AvatarPackProblem,
@@ -1135,6 +1136,7 @@ export interface AgentStatus {
   authMethods: AgentAuthMethod[]
   canLogout: boolean
   account: AgentAccount | null // what the agent reports through `_auth/status_update`
+  gateway?: AgentGateway // the one its own configuration names; absent on older hosts
   providers?: AgentProvider[]
   providersError?: string | null
   /**
@@ -2535,6 +2537,11 @@ export interface HostContract
     params: { agentId: AgentId; projectPath: string; cursor?: string; allFolders?: boolean }
     result: { sessions: ImportableSession[]; nextCursor: string | null }
   }
+  // The models of the gateway the agent's configuration names, and which of them its menu lists.
+  // `refreshGateway` asks the gateway first: at once with `force`, else unless it just did.
+  'agents.gatewayModels': { params: { agentId: AgentId }; result: AgentGatewayModels }
+  'agents.refreshGateway': { params: { agentId: AgentId; force?: boolean }; result: void }
+  'agents.updateGateway': { params: AgentGatewayUpdate; result: AgentGatewayModels }
   'agents.options': { params: void; result: AgentOptions[] }
   // Pins a model to the top of the agent's model menu, or unpins it; one more than the host's
   // `maxPinnedModels` is refused.
@@ -2957,7 +2964,10 @@ export interface HostContract
     result: void
   }
   // Pins or unpins a sidebar project group globally in the top Pinned section.
-  'projects.pinGroup': { params: { id: string; pinned: boolean }; result: ProjectGroup }
+  'projects.pinGroup': {
+    params: { id: string; pinned: boolean; pinnedAt?: number }
+    result: ProjectGroup
+  }
   // Puts a project just before another of the same host, or last with a null `before`,
   // optionally assigning or clearing its sidebar project group atomically.
   'projects.move': {
@@ -5352,6 +5362,9 @@ export const HOST_METHODS = [
   'agents.readOptions',
   'agents.readFirstOptions',
   'agents.refreshOptions',
+  'agents.gatewayModels',
+  'agents.refreshGateway',
+  'agents.updateGateway',
   'agents.refreshLimits',
   'agents.spendReset',
   'agents.details',
