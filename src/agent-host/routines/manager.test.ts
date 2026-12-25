@@ -39,6 +39,7 @@ import type { RoutineCallName, RoutineCalls, RoutineRunStats } from './calls'
 import type { RoutineSessionHooksRef, RoutineSessions, RunTurnResult } from './hooks'
 import { runViewed } from '../host/routine-sessions'
 import { RoutinesManager, type RoutineBotBridge } from './manager'
+import { runWithBotStartLock } from './time-limit'
 
 const ID = 'r-0123456789ab'
 const NOW = Date.UTC(2026, 10, 25, 12)
@@ -3452,5 +3453,131 @@ describe('starting run time limits', () => {
     expect(hUpdate.store.runs.get(run2.id)?.status).toBe('timed_out')
     g2.release()
     await settle()
+  })
+
+  it('keeps Bot start serialization intact when a queued waiter releases early and empties the lock map afterward', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    try {
+      // 1) Direct lock test: A holds lock, B queues and releases early, C must wait for A; map empties.
+      const locks = new Map<string, Promise<void>>()
+      const gateA = deferred()
+      const entered: string[] = []
+      let releaseB: (() => void) | undefined
+
+      const pA = runWithBotStartLock(
+        locks,
+        'bot-1',
+        () => {},
+        async () => {
+          entered.push('A')
+          await gateA.promise
+        },
+      )
+      const pB = runWithBotStartLock(
+        locks,
+        'bot-1',
+        (release) => {
+          releaseB = release
+        },
+        async () => {
+          entered.push('B')
+        },
+      )
+      await settle()
+      expect(entered).toEqual(['A'])
+
+      releaseB?.()
+      await settle()
+
+      const pC = runWithBotStartLock(
+        locks,
+        'bot-1',
+        () => {},
+        async () => {
+          entered.push('C')
+        },
+      )
+      await settle()
+      expect(entered).toEqual(['A'])
+
+      gateA.resolve()
+      await Promise.all([pA, pB, pC])
+      await settle()
+      expect(entered).toEqual(['A', 'C'])
+      expect(locks.size).toBe(0)
+
+      // 2) End-to-end through RoutinesManager: A hangs in prepareRun, B queues behind A then
+      // times out/frees its slot, C starts and must wait until A finishes before entering prepareRun.
+      const botA: Routine = {
+        ...ROUTINE,
+        id: 'r-119580000031',
+        botId: 'bot-1',
+        timeLimitMinutes: 30,
+      }
+      const botB: Routine = {
+        ...ROUTINE,
+        id: 'r-119580000032',
+        botId: 'bot-1',
+        timeLimitMinutes: 15,
+      }
+      const botC: Routine = {
+        ...ROUTINE,
+        id: 'r-119580000033',
+        botId: 'bot-1',
+        timeLimitMinutes: 30,
+      }
+      const prepareA = deferred()
+      const prepared: string[] = []
+      const h = setup({
+        initialRoutines: [botA, botB, botC],
+        timings: { minuteMs: 2 },
+        bots: {
+          prepareRun: async (_botId, routine) => {
+            prepared.push(routine.id)
+            if (routine.id === botA.id) await prepareA.promise
+            return {
+              ok: true,
+              scope: routine.scope,
+              prompt: routine.prompt,
+              worktree: false,
+              bot: {
+                botId: 'bot-1',
+                role: 'work',
+                requestId: `req-${routine.id}`,
+                homeHostId: null,
+              },
+            }
+          },
+          recordRun: async () => {},
+          notifyRunEnded: async () => {},
+        },
+      })
+      await h.manager.load()
+      const runA = await h.manager.runNow(botA.id)
+      const runB = await h.manager.runNow(botB.id)
+      await settle()
+      expect(prepared).toEqual([botA.id])
+
+      // B times out while queued behind A on the Bot lock, freeing its concurrency slot.
+      await vi.advanceTimersByTimeAsync(15 * 2)
+      await settle()
+      expect(h.store.runs.get(runB.id)?.status).toBe('timed_out')
+
+      // C starts while A is still in prepareRun: C must wait for A before entering prepareRun.
+      const runC = await h.manager.runNow(botC.id)
+      await settle()
+      expect(prepared).toEqual([botA.id])
+      expect(h.store.runs.get(runC.id)?.status).toBe('starting')
+
+      // Once A finishes (or times out), C proceeds into prepareRun and runs.
+      prepareA.resolve()
+      await settle()
+      expect(prepared).toEqual([botA.id, botC.id])
+      expect(h.store.runs.get(runA.id)?.status).toBe('running')
+      expect(h.store.runs.get(runC.id)?.status).toBe('running')
+    } finally {
+      vi.clearAllTimers()
+      vi.useRealTimers()
+    }
   })
 })

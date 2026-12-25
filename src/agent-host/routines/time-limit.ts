@@ -80,11 +80,15 @@ export async function runWithBotStartLock<T>(
   })
   const tail = prev.then(() => next)
   locks.set(botId, tail)
+  // Keep the lock entry until both `prev` and this holder finish so an early release by a queued
+  // waiter cannot let a later run bypass the active holder ahead of it.
+  void tail.then(() => {
+    if (locks.get(botId) === tail) locks.delete(botId)
+  })
   const release = (): void => {
     if (released) return
     released = true
     resolveNext()
-    if (locks.get(botId) === tail) locks.delete(botId)
   }
   setRelease(release)
   try {
