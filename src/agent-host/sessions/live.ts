@@ -547,6 +547,26 @@ export interface Live {
   cutNoticeId: string | null
   /** A replay failed partway, so the thread is not stored until one completes. */
   partial: boolean
+  /** Started empty because no stored thread was readable; never overwrite non-empty stored rows. */
+  unloadedStored?: boolean
+  /** A read error or write conflict happened while unloaded; retry reading and merging before writing. */
+  unloadedStoredRetry?: boolean
+  /** A recovery retry was deferred while the session was busy and should run as soon as it is idle. */
+  unloadedRecoveryDeferred?: boolean
+  /** An async recovery read of the stored thread is currently in flight. */
+  unloadedRecovering?: boolean
+  /** In-flight recovery retry promise so closeOne can wait before its final recovery check. */
+  unloadedRecoveryPromise?: Promise<void> | null
+  /** The first write carrying `expectEmpty` is currently in flight; later writes wait for its result. */
+  expectEmptyInFlight?: boolean
+  /** A deferred checkpoint waiting on an in-flight write was requested as final. */
+  checkpointPendingFinal?: boolean
+  /** A deferred checkpoint waiting on an in-flight write was requested after shutdown. */
+  checkpointPendingAfterShutdown?: boolean
+  /** Whether the session already surfaced the thread-not-saved error notice. */
+  saveBlockedNoticed?: boolean
+  /** Entry id of the transient thread-not-saved notice, omitted once saving recovers. */
+  saveBlockedNoticeId?: string | null
   /** A replay resolved with zero entries, so an empty snapshot is not cached until entries arrive. */
   emptyReplay: boolean
   /** Bytes of sent attachments for the next checkpoint, by hash. */

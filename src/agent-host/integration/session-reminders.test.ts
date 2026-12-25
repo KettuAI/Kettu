@@ -115,3 +115,66 @@ it('leaves a due reminder to a client that says it shows them, whatever it has r
   await phone.request('sessions.show', { sessionIds: [sessionId] })
   expect(await status()).toBe('done')
 }, 20_000)
+
+it('holds an inactive session from auto-archive while it has an open reminder', async () => {
+  const userDataPath = await tempFolder('kettu-reminders-idle-data-')
+  const projectDir = await tempFolder('kettu-reminders-idle-project-')
+  const first = await startTestHost({ userDataPath, projectDir })
+  hosts.push(first)
+  const window = first.connect()
+  const { id: sessionId } = await window.request('sessions.create', {
+    agentId: 'fake-agent',
+    projectPath: first.project,
+  })
+  await window.open(sessionId)
+  await window.untilStatus(sessionId, 'ready')
+  await window.request('sessions.prompt', { sessionId, content: [{ type: 'text', text: 'hello' }] })
+  await window.untilStatus(sessionId, 'ready')
+
+  const at = Date.now() + 30 * 24 * 60 * 60_000
+  const { reminder } = await window.request('reminders.set', {
+    sessionId,
+    at,
+    note: 'Check next month',
+  })
+  await first.stop()
+  hosts.splice(0)
+
+  const second = await startTestHost({
+    userDataPath,
+    projectDir,
+    onTerminalCall: () => ({ result: { kind: 'list', terminals: [] } }),
+  })
+  hosts.push(second)
+  const weekMs = 7 * 24 * 60 * 60_000
+  const oldTime = Date.now() - 10 * 24 * 60 * 60_000
+  const sessions2 = second.host.sessions as unknown as {
+    records: Map<string, { updatedAt: number; lastViewedAt?: number }>
+    countInactive(idleMs: number): Promise<number>
+    archiveInactive(sessionId: string, idleMs: number): Promise<string | null>
+  }
+  const rec2 = sessions2.records.get(sessionId)!
+  rec2.updatedAt = oldTime
+  rec2.lastViewedAt = oldTime
+
+  // Open pending reminder prevents auto-archive and keeps the reminder listed.
+  expect(await sessions2.countInactive(weekMs)).toBe(0)
+  expect(await sessions2.archiveInactive(sessionId, weekMs)).toBe('in-use')
+  const port = second.connect()
+  expect(await port.request('reminders.list', {})).toEqual({ reminders: [reminder] })
+
+  // When the reminder fires on the unarchived session, it becomes due and continues holding it.
+  const { reminder: dueReminder } = await port.request('reminders.set', {
+    sessionId,
+    at: Date.now() + 200,
+    note: 'Due now',
+  })
+  await port.until(() => changes(port).some((event) => event.reminder?.status === 'due'))
+  expect(await sessions2.countInactive(weekMs)).toBe(0)
+  expect(await sessions2.archiveInactive(sessionId, weekMs)).toBe('in-use')
+
+  // Once the due reminder is completed, the inactive session can be auto-archived normally.
+  await port.request('reminders.complete', { sessionId, id: dueReminder.id, how: 'done' })
+  expect(await sessions2.countInactive(weekMs)).toBe(1)
+  expect(await sessions2.archiveInactive(sessionId, weekMs)).toBeNull()
+}, 20_000)
