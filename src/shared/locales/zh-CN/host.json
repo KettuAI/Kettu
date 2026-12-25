@@ -9,6 +9,9 @@
       "failed": "失败",
       "closed": "已关闭"
     },
+    "drawing": {
+      "download": "图片没能下载下来"
+    },
     "busy": "会话当前状态：{{status}}",
     "closing": "会话正在关闭",
     "startedModeFailed": "{{agent}} 没能切到不超过开它的会话的权限模式",

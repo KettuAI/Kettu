@@ -516,9 +516,11 @@ export function settled(entry: ThreadEntry, now?: number, waits?: string): Threa
         : entry
     case 'tool': {
       const open = entry.status === 'pending' || entry.status === 'in_progress'
-      if (!open && entry.permission === null) return entry
+      const drawing = entry.drawing?.state === 'drawing' ? entry.drawing : null
+      if (!open && entry.permission === null && !drawing) return entry
       return {
         ...entry,
+        ...(drawing ? { drawing: { ...drawing, state: 'left' as const } } : {}),
         ...(open ? { status: 'cancelled' as const } : {}),
         ...(entry.permission ? { permission: null, permissionResult: 'withdrawn' as const } : {}),
         ...(entry.permission && (entry.permission.questions || entry.question !== undefined)

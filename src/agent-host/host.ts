@@ -3498,6 +3498,10 @@ export class AgentHost {
       platform,
       appVersion: options.appVersion,
       userDataPath: options.userDataPath,
+      drawings: {
+        homeDir: options.homeDir ?? os.homedir(),
+        net: { public: this.pluginNet.binary, local: this.pluginNet.customBinary },
+      },
       agents: this.agents,
       sessionStart: (sessionId) => this.sessionStart(sessionId),
       importDiscovery: this.importDiscovery,
