@@ -1,7 +1,7 @@
 // Recent project folders, kept in state/projects.json.
 
 import { randomUUID } from 'node:crypto'
-import { realpath as fsRealpath, stat } from 'node:fs/promises'
+import { realpath as fsRealpath } from 'node:fs/promises'
 import path from 'node:path'
 import {
   MAX_PINNED_BOT_ORDER,
@@ -49,7 +49,16 @@ import type { LinkFolderAdd } from '@shared/files'
 import { invalidParams, notFound } from './errors'
 import type { Exec } from './git/exec'
 import { t } from './i18n'
-import { canonicalizePath, folderName, isAbsolutePath, isInside, pathKey, samePath } from './paths'
+import {
+  canonicalizePath,
+  folderName,
+  isAbsolutePath,
+  isDirectory,
+  isInside,
+  mappedDrivePath,
+  pathKey,
+  samePath,
+} from './paths'
 import {
   DEEP_DISCOVERY_MAX_DEPTH,
   DEEP_DISCOVERY_MAX_DIRS,
@@ -117,14 +126,6 @@ export interface ProjectActivitySnapshot {
 
 /** How long a list waits for the projects' first scans before it goes without them. */
 const SCAN_WAIT_MS = 500
-
-async function isDirectory(value: string): Promise<boolean> {
-  try {
-    return (await stat(value)).isDirectory()
-  } catch {
-    return false
-  }
-}
 
 type OpenOptions = { name?: string; own?: boolean; asNew?: boolean; within?: string }
 
@@ -1113,7 +1114,7 @@ export class Projects {
    * open instead, unless `asNew`, since the folder may be where theirs went. `within` names the
    * project to open when several have the folder, by its own.
    */
-  async add(value: string, options?: OpenOptions): Promise<Project> {
+  async add(value: string, options?: OpenOptions & { drivePath?: string }): Promise<Project> {
     let trimmedName: string | undefined
     if (options?.name !== undefined) {
       trimmedName = options.name.trim()
@@ -1123,9 +1124,12 @@ export class Projects {
     }
     const canonical = await this.resolveDirectory(value)
     // One at a time for a folder, so the next finds the project this one makes.
-    const record = await this.adding.run(this.key(canonical), () =>
-      this.openOrCreate(canonical, trimmedName, options),
-    )
+    const record = await this.adding.run(this.key(canonical), async () => {
+      const project = await this.openOrCreate(canonical, trimmedName, options)
+      const drive = mappedDrivePath(options?.drivePath ?? value, canonical, this.deps.platform)
+      if (drive && this.key(project.path) === this.key(canonical)) project.drivePath = drive
+      return project
+    })
     this.missing.set(this.key(canonical), false)
     await this.scan([record])
     this.changed()
@@ -1192,22 +1196,17 @@ export class Projects {
 
   /** The stored project for a primary path that may no longer exist, matched without realpath. */
   matchPrimary(value: string): ProjectRecord {
-    if (!isAbsolutePath(value, this.deps.platform)) {
-      throw invalidParams('path must be an absolute path')
-    }
-    const api = this.deps.platform === 'win32' ? path.win32 : path.posix
-    const record = this.findPrimary(api.resolve(value))
-    if (!record) throw notFound(t('project.noProject', { path: value }))
-    return record
+    return this.match(value, true)
   }
 
   /** The stored project for a path (primary or additional) that may no longer exist. */
-  match(value: string): ProjectRecord {
+  match(value: string, primaryOnly = false): ProjectRecord {
     if (!isAbsolutePath(value, this.deps.platform)) {
       throw invalidParams('path must be an absolute path')
     }
     const api = this.deps.platform === 'win32' ? path.win32 : path.posix
-    const record = this.find(api.resolve(value))
+    const resolved = api.resolve(value)
+    const record = primaryOnly ? this.findPrimary(resolved) : this.find(resolved)
     if (!record) throw notFound(t('project.noProject', { path: value }))
     return record
   }
