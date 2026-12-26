@@ -82,14 +82,16 @@ function makeHost(
   onDiscard: (token: string) => void = () => {},
   hostId: string | null = null,
 ) {
-  const request = vi.fn(async (method: string, params: Record<string, unknown>) => {
-    if (method === 'plugins.inspect') return onInspect(params.source as PluginSource)
-    if (method === 'plugins.discard') {
-      onDiscard(params.token as string)
+  const request = vi.fn(
+    async (method: string, params: Record<string, unknown>): Promise<unknown> => {
+      if (method === 'plugins.inspect') return onInspect(params.source as PluginSource)
+      if (method === 'plugins.discard') {
+        onDiscard(params.token as string)
+        return undefined
+      }
       return undefined
-    }
-    return undefined
-  })
+    },
+  )
   const useMarketplace: MarketplaceStoreHook = createMarketplaceStore(
     request as never,
     vi.fn().mockResolvedValue(undefined) as never,
