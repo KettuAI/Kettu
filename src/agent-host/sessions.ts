@@ -29003,6 +29003,8 @@ export class SessionManager {
             live.turn.userAttended = isDirectKettuUserPrompt(item)
             // Disarm silent-stall detection when a user steers into an active turn.
             this.disarmSilentStall(live.turn)
+          } else if (item.approval && live.userTurn && !live.channelTurn) {
+            live.turn.userAttended = true
           }
         }
         const rest = queue.filter((i) => i.id !== itemId)

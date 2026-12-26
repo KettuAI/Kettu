@@ -4506,9 +4506,6 @@ export class CodexConnection implements AgentConnection {
       })
       target.apply(out)
     }
-    if (answer !== 'cancelled' && 'unsupported' in answer) {
-      throw new RpcError(INVALID_PARAMS, answer.unsupported)
-    }
     if (answer !== 'cancelled' && 'answers' in answer && approval.answerQuestions) {
       return approval.answerQuestions(answer.answers)
     }

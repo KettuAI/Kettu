@@ -2914,25 +2914,6 @@ describe('a question Codex asks without waiting', () => {
     expect(server.sent('turn/steer')).toHaveLength(1)
     expect(t.sent).toEqual([])
   })
-
-  it('rejects synchronous requestUserInput with invalid params and cancels the step when unsupported', async () => {
-    const { server, connection } = await connect()
-    await connection.newSession('/project')
-    const reason = 'Interactive question cards are unavailable during unattended Bot turns.'
-    const t = threadTarget(() => ({ unsupported: reason }))
-    connection.register('thread-1', t.target)
-
-    const asked = server.request('item/tool/requestUserInput', {
-      ...at,
-      itemId: 'sync_unsupported_1',
-      questions: [question],
-    })
-    expect(await asked.answer).toEqual({ error: { code: -32602, message: reason } })
-    expect(t.entry('t:sync_unsupported_1')).toMatchObject({
-      kind: 'tool',
-      status: 'cancelled',
-    })
-  })
 })
 
 describe('a plan', () => {

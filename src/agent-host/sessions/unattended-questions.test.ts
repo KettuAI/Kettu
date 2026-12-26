@@ -205,7 +205,7 @@ async function createCodexBotHarness(options: { servingHandoff?: () => boolean }
 }
 
 describe('Interactive question cards after mid-turn user steer (#12283)', () => {
-  it('reproduces report -> answer card -> mid-turn user steer -> ask again on Codex bot_main and notifies caller when a card is rejected', async () => {
+  it('allows the next card after report -> answer card in a user turn, and keeps cards working after mid-turn user steer', async () => {
     const h = await createCodexBotHarness()
     const bot = makeBot()
     const { sessionId } = await h.sessions.createBotMainSession({
@@ -246,8 +246,9 @@ describe('Interactive question cards after mid-turn user steer (#12283)', () => 
     )
 
     // 3. User answers card #1 -> Codex sends `<send_user_message_question_reply>` via
-    //    `target.send(reply, { approval: true, now: true })`, which steers an `approval: true` item
-    //    and lowers `live.userTurn` to `false`.
+    //    `target.send(reply, { approval: true, now: true })`. Even though `approval: true` still
+    //    clears `live.userTurn`, the turn was attended before the approval steer so `userAttended`
+    //    stays true.
     const card1 = await h.findTool(sessionId, 'q-1')
     await h.sessions.respond(sessionId, card1!.permission!.requestId, {
       answers: [{ question: 0, choices: [0] }],
@@ -258,19 +259,14 @@ describe('Interactive question cards after mid-turn user steer (#12283)', () => 
       ),
     )
 
-    // 4. Bot asks card #2 before the user speaks again: rejected by unattendedQuestionReason,
-    //    AND Codex receives an undelivered notice steered into the running turn.
-    const steersBeforeCard2 = h.steered.length
+    // 4. Bot asks card #2 right after the user answered card #1 (without waiting for another user
+    //    message): MUST appear normally, not withdrawn.
     h.emitAsyncQuestion(threadId, turnId, 'q-2', 'Should I proceed with step 2?')
     await vi.waitFor(async () => {
       const card2 = await h.findTool(sessionId, 'q-2')
-      expect(card2?.permission).toBeNull()
-      expect(card2?.permissionResult).toBe('withdrawn')
+      expect(card2?.permission?.requestId).toBeTruthy()
+      expect(card2?.permissionResult).toBeNull()
     })
-    await vi.waitFor(() => expect(h.steered.length).toBeGreaterThan(steersBeforeCard2))
-    const rejectionSteer = h.steered.slice(steersBeforeCard2).at(-1)!
-    expect(rejectionSteer.text).toContain('"delivered":false')
-    expect(rejectionSteer.text).toContain('not delivered')
 
     // 5. User directly sends a plain-text message mid-turn (desktop composer & #12188 path:
     //    `sessions.queue` + `sessions.steer`).
@@ -285,7 +281,7 @@ describe('Interactive question cards after mid-turn user steer (#12283)', () => 
       ),
     )
 
-    // 6. Bot asks card #3 for the user's new request: MUST be accepted (not withdrawn).
+    // 6. Bot asks card #3 for the user's new request: accepted (not withdrawn).
     h.emitAsyncQuestion(threadId, turnId, 'q-3', 'Which scope do you want?', ['Narrow', 'Full'])
     await vi.waitFor(async () => {
       const card3 = await h.findTool(sessionId, 'q-3')
@@ -315,7 +311,7 @@ describe('Interactive question cards after mid-turn user steer (#12283)', () => 
     h.completeTurn(threadId, turnId)
   })
 
-  it('keeps unattended Bot turns rejected when another session, automatic report, Kettu prompt, or external channel steers in', async () => {
+  it('keeps unattended Bot turns rejected when peer, report, Kettu, approval, or channel steers in, and notifies Codex of undelivered cards', async () => {
     const h = await createCodexBotHarness()
     const bot = makeBot()
     const { sessionId } = await h.sessions.createBotMainSession({
@@ -325,7 +321,23 @@ describe('Interactive question cards after mid-turn user steer (#12283)', () => 
       title: bot.name,
     })
 
-    // Start an unattended turn via an automatic Bot work report.
+    // First open a user turn that leaves an unanswered non-blocking async card open when it ends,
+    // so we can steer a real `approval: true` reply into a subsequent unattended turn.
+    await h.sessions.queue(sessionId, [{ type: 'text', text: 'Initial interactive turn' }])
+    await vi.waitFor(() => expect(h.startedTurns).toHaveLength(1))
+    const initialTurn = h.startedTurns[0]!
+    h.emitAsyncQuestion(initialTurn.threadId, initialTurn.turnId, 'q-leftover', 'Old card?')
+    await vi.waitFor(async () => {
+      const card = await h.findTool(sessionId, 'q-leftover')
+      expect(card?.permission?.requestId).toBeTruthy()
+    })
+    const leftoverRequestId = (await h.findTool(sessionId, 'q-leftover'))!.permission!.requestId
+    h.completeTurn(initialTurn.threadId, initialTurn.turnId)
+    await vi.waitFor(async () =>
+      expect((await h.sessions.snapshot(sessionId)).session.status).toBe('ready'),
+    )
+
+    // Start a fresh unattended turn via an automatic Bot work report.
     await h.sessions.queue(
       sessionId,
       [{ type: 'text', text: '[Bot work report — 1 item finished]' }],
@@ -341,10 +353,11 @@ describe('Interactive question cards after mid-turn user steer (#12283)', () => 
         },
       },
     )
-    await vi.waitFor(() => expect(h.startedTurns).toHaveLength(1))
-    const { threadId, turnId } = h.startedTurns[0]!
+    await vi.waitFor(() => expect(h.startedTurns).toHaveLength(2))
+    const { threadId, turnId } = h.startedTurns[1]!
 
-    // a. Another session sends a steered message (`from`).
+    // a. Another session sends a steered message (`from`). Card is rejected AND Codex receives an
+    //    undelivered notice steered into the running turn.
     const peerResult = await h.sessions.sendFromTool(
       sessionId,
       'Peer session follow-up',
@@ -352,12 +365,18 @@ describe('Interactive question cards after mid-turn user steer (#12283)', () => 
       false,
     )
     expect(peerResult.delivered).toBe('steered')
+    const steersBeforePeerReject = h.steered.length
     h.emitAsyncQuestion(threadId, turnId, 'q-peer', 'Ask after peer message?')
     await vi.waitFor(async () => {
       const card = await h.findTool(sessionId, 'q-peer')
       expect(card?.permission).toBeNull()
       expect(card?.permissionResult).toBe('withdrawn')
     })
+    await vi.waitFor(() => expect(h.steered.length).toBeGreaterThan(steersBeforePeerReject))
+    const rejectionSteer = h.steered.slice(steersBeforePeerReject).at(-1)!
+    expect(rejectionSteer.text).toContain('<kettu_question_card_undelivered>')
+    expect(rejectionSteer.text).toContain('"delivered":false')
+    expect(rejectionSteer.text).toContain('not delivered')
 
     // b. Another automatic work report is steered in.
     await h.sessions.deliverBotReport(sessionId, '[Bot work report — 2nd item finished]', {
@@ -396,7 +415,22 @@ describe('Interactive question cards after mid-turn user steer (#12283)', () => 
       expect(card?.permissionResult).toBe('withdrawn')
     })
 
-    // d. An external channel message (direct DM or group) is steered in.
+    // d. Steering an `approval: true` reply into an already-unattended turn must NOT turn it into
+    //    an attended turn.
+    await h.sessions.respond(sessionId, leftoverRequestId, {
+      answers: [{ question: 0, choices: [0] }],
+    })
+    await vi.waitFor(() =>
+      expect(h.steered.some((s) => s.text.includes('"question":"Old card?"'))).toBe(true),
+    )
+    h.emitAsyncQuestion(threadId, turnId, 'q-approval-unattended', 'Ask after approval steer?')
+    await vi.waitFor(async () => {
+      const card = await h.findTool(sessionId, 'q-approval-unattended')
+      expect(card?.permission).toBeNull()
+      expect(card?.permissionResult).toBe('withdrawn')
+    })
+
+    // e. An external channel message (direct DM or group) is steered in.
     const chanQueued = await h.sessions.queue(
       sessionId,
       [{ type: 'text', text: 'Message from Telegram' }],
