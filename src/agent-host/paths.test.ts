@@ -7,9 +7,11 @@ import {
   folderName,
   isAbsolutePath,
   isInside,
+  mappedDrivePath,
   normalizeLocalPath,
   pathKey,
   samePath,
+  verifiedDriveCwd,
 } from './paths'
 
 describe('canonicalizePath', () => {
@@ -74,6 +76,42 @@ describe('canonicalizePath', () => {
       )
       await expect(canonicalizePath(path.join(root, 'missing'), platform, real)).rejects.toThrow()
     })
+  })
+})
+
+describe('Windows mapped drive working directories', () => {
+  const unc = '\\\\server\\share\\repo'
+
+  it('only keeps absolute Windows drive paths resolved to UNC', () => {
+    expect(mappedDrivePath('Z:/a/../repo/', unc, 'win32')).toBe('Z:\\repo')
+    expect(mappedDrivePath('\\\\?\\Z:\\repo', unc, 'win32')).toBe('Z:\\repo')
+    expect(mappedDrivePath('Z:repo', unc, 'win32')).toBeUndefined()
+    expect(mappedDrivePath(unc, unc, 'win32')).toBeUndefined()
+    expect(mappedDrivePath('D:\\link', 'C:\\repo', 'win32')).toBeUndefined()
+    expect(mappedDrivePath('Z:\\repo', unc, 'linux')).toBeUndefined()
+  })
+
+  it('checks the drive root and the full folder before each launch', async () => {
+    const drive = 'Z:\\repo'
+    const root = '\\\\Server\\Share\\'
+    expect(await verifiedDriveCwd('Z:\\', root, async () => root)).toBe('Z:\\')
+    const folders = new Map([
+      ['Z:\\', root],
+      [drive, unc],
+    ])
+    const resolve = async (folder: string) => {
+      const target = folders.get(folder)
+      if (!target) throw new Error('offline')
+      return target
+    }
+    expect(await verifiedDriveCwd(drive, unc, resolve)).toBe(drive)
+    folders.set(drive, '\\\\server\\share\\other')
+    expect(await verifiedDriveCwd(drive, unc, resolve)).toBe(unc)
+    folders.set(drive, unc)
+    folders.set('Z:\\', 'Z:\\')
+    expect(await verifiedDriveCwd(drive, unc, resolve)).toBe(unc)
+    folders.clear()
+    expect(await verifiedDriveCwd(drive, unc, resolve)).toBe(unc)
   })
 })
 

@@ -741,6 +741,7 @@ export type HiddenPurpose =
 
 /** How a session is opened, loaded, resumed or forked. */
 export interface SessionOptions {
+  resolveClaudeCwd?(canonical: string): Promise<string>
   mcpServers?: readonly McpServer[]
   /** Folders whose subfolders are skills Kettu adds, for an agent that takes extra skill roots. */
   skillRoots?: readonly string[]

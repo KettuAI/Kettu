@@ -571,7 +571,7 @@ import {
 import type { TurnUndoFileDigest, TurnUndoPreview, TurnUndoResult } from '@shared/turn-undo'
 import { applyTurnUndo, previewTurnUndo } from './turn-undo'
 import type { GitEventDraft } from './git/api'
-import { isInside, pathKey, samePath } from './paths'
+import { isInside, mappedDrivePath, pathKey, samePath } from './paths'
 import type {
   AllowProjectConfigResult,
   ProjectConfigConsentRow,
@@ -950,6 +950,8 @@ import {
 import { RunRetention } from './sessions/run-retention'
 import {
   workDir,
+  claudeDriveCwd,
+  sessionDrive,
   cloneWorktreeRecord,
   WORKTREE_COMMIT_OID_RE,
   isWorktreeFolderAllowed,
@@ -3696,10 +3698,15 @@ export class SessionManager {
   }
 
   /** Marks the project a session is started from as opened now, or makes its folder one. */
-  private async openProjectFor(projectPath: string, projectOwner?: string): Promise<void> {
+  private async openProjectFor(
+    projectPath: string,
+    within?: string,
+    requested?: string | null,
+  ): Promise<void> {
+    const drivePath = mappedDrivePath(requested, projectPath, this.deps.platform)
     await this.deps.projects.add(
       projectPath,
-      ...(projectOwner === undefined ? [] : [{ within: projectOwner }]),
+      ...(within || drivePath ? [{ within, drivePath }] : []),
     )
   }
 
@@ -11529,6 +11536,7 @@ export class SessionManager {
           : undefined
     return {
       mcpServers: [...own, ...library],
+      ...claudeDriveCwd(this.deps, record),
       ...skills,
       ...(project.trusted ? { projectTrusted: true } : {}),
       ...(project.declared.length > 0 ? { projectServers: project.declared } : {}),
@@ -14398,6 +14406,7 @@ export class SessionManager {
     params: {
       agentId: AgentId
       projectPath: string | null
+      requestedProjectPath?: string
       /** The project it is started from, when others may have the folder too. */
       projectOwner?: string
       parentId?: string
@@ -14702,8 +14711,11 @@ export class SessionManager {
     const staysOut =
       params.inStarterFolder === true && (await isInBotWorkspace(projectPath, this.deps))
     const startedFrom = params.projectOwner ?? this.starterProject(params.startedBy, projectPath)
+    const requestedPath = existingWorktree
+      ? null
+      : (params.requestedProjectPath ?? params.projectPath)
     if (!isScratch && params.registerProject !== false && !staysOut) {
-      await this.openProjectFor(projectPath, startedFrom)
+      await this.openProjectFor(projectPath, startedFrom, requestedPath)
     }
     const projectOwner =
       params.registerProject === false
@@ -14785,12 +14797,10 @@ export class SessionManager {
     }
     const now = this.now()
     const givenTitle = params.title?.trim() ? params.title : null
+    const parentRecord = params.parentId !== undefined ? this.recordOf(params.parentId) : undefined
     const folders = worktree
       ? undefined
-      : params.parentId !== undefined
-        ? (this.recordOf(params.parentId).folders ??
-          (await this.sessionFoldersOf(projectPath, projectOwner)))
-        : await this.sessionFoldersOf(projectPath, projectOwner)
+      : (parentRecord?.folders ?? (await this.sessionFoldersOf(projectPath, projectOwner)))
     const resolvedProvider = this.resolveInitialProvider(
       params.agentId,
       params.provider,
@@ -14801,6 +14811,7 @@ export class SessionManager {
       agentId: params.agentId,
       acpSessionId: '',
       projectPath,
+      ...(worktree ? {} : sessionDrive(this.deps, projectPath, requestedPath, parentRecord)),
       ...(isScratch ? { scratch: true as const } : {}),
       ...(projectOwner ? { projectOwner } : {}),
       ...(folders && folders.length > 1 ? { folders: [...folders] } : {}),
@@ -16436,12 +16447,10 @@ export class SessionManager {
       params.parentId !== undefined
         ? (this.recordOf(params.parentId).projectOwner ?? this.projectOwnerOf(projectPath))
         : this.projectOwnerOf(projectPath, params.projectOwner)
+    const parentRecord = params.parentId !== undefined ? this.recordOf(params.parentId) : undefined
     const folders = worktree
       ? undefined
-      : params.parentId !== undefined
-        ? (this.recordOf(params.parentId).folders ??
-          (await this.sessionFoldersOf(projectPath, projectOwner)))
-        : await this.sessionFoldersOf(projectPath, projectOwner)
+      : (parentRecord?.folders ?? (await this.sessionFoldersOf(projectPath, projectOwner)))
     const resolvedProvider = this.resolveInitialProvider(
       params.agentId,
       params.provider,
@@ -16452,6 +16461,7 @@ export class SessionManager {
       agentId: params.agentId,
       acpSessionId: '',
       projectPath,
+      ...(worktree ? {} : sessionDrive(this.deps, projectPath, params.projectPath, parentRecord)),
       ...(isScratch ? { scratch: true as const } : {}),
       ...(projectOwner ? { projectOwner } : {}),
       ...(folders && folders.length > 1 ? { folders: [...folders] } : {}),
@@ -17237,7 +17247,11 @@ export class SessionManager {
     }
     const { projectPath } = live.record
     if (!this.isScratchRecord(live.record)) {
-      await this.openProjectFor(projectPath, live.record.projectOwner)
+      await this.openProjectFor(
+        projectPath,
+        live.record.projectOwner,
+        preparedRef.params.projectPath,
+      )
     }
     const projectOwner =
       live.record.parentId !== null && this.has(live.record.parentId)
@@ -42376,6 +42390,7 @@ export class SessionManager {
       const summary = await this.create({
         agentId: params.agentId,
         projectPath: resolvedTarget,
+        requestedProjectPath: params.projectPath ?? undefined,
         ...(existingWorktree ? { existingWorktree } : {}),
         options,
         prompt: [{ type: 'text', text: params.prompt }],
@@ -42435,6 +42450,7 @@ export class SessionManager {
     const summary = await this.create({
       agentId,
       projectPath: resolvedTarget,
+      requestedProjectPath: params.projectPath ?? undefined,
       ...(!detached && sameProject && sameHost ? { parentId: callerId } : {}),
       inStarterFolder: params.projectPath === undefined,
       ...(existingWorktree ? { existingWorktree } : {}),

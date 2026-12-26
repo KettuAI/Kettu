@@ -95,6 +95,7 @@ export interface SideSessionsHost extends Pick<SessionTitlesHost, 'runLightTask'
 const TAKEN = [
   'agentId',
   'projectPath',
+  'drivePath',
   'scratch',
   'projectOwner',
   'folders',

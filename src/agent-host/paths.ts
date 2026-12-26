@@ -1,6 +1,6 @@
 // Project paths: canonicalization and comparison by the platform's rules.
 
-import { realpath } from 'node:fs/promises'
+import { realpath, stat } from 'node:fs/promises'
 import path from 'node:path'
 import type { Platform } from '@shared/platform'
 import { isWindowsUrlPathname, normalizeWindowsUrlPathname } from '@shared/windows-path'
@@ -94,6 +94,48 @@ export async function canonicalizePath(
   const resolved = api(platform).resolve(value)
   const real = await realpath(resolved)
   return trimTrailingSeparators(platform === 'win32' ? stripWindowsPrefix(real) : real, platform)
+}
+
+export async function isDirectory(value: string): Promise<boolean> {
+  try {
+    return (await stat(value)).isDirectory()
+  } catch {
+    return false
+  }
+}
+
+/** A drive spelling worth keeping for launch when Windows returned a UNC path. */
+export function mappedDrivePath(
+  value: unknown,
+  canonical: string,
+  platform: Platform,
+): string | undefined {
+  if (platform !== 'win32' || !canonical.startsWith('\\\\') || typeof value !== 'string') {
+    return undefined
+  }
+  const drive = stripWindowsPrefix(value)
+  return /^[a-z]:[\\/]/i.test(drive) ? path.win32.resolve(drive) : undefined
+}
+
+/** Recheck both the mapping and the folder. A local link to a share is not a mapped drive. */
+export async function verifiedDriveCwd(
+  drivePath: string,
+  canonical: string,
+  resolveDirectory: (value: string) => Promise<string>,
+): Promise<string> {
+  const root = path.win32.parse(drivePath).root
+  try {
+    const share = await resolveDirectory(root)
+    if (!samePath(path.win32.join(share, drivePath.slice(root.length)), canonical, 'win32')) {
+      return canonical
+    }
+    if (root === drivePath || samePath(await resolveDirectory(drivePath), canonical, 'win32')) {
+      return drivePath
+    }
+  } catch {
+    // The drive may have been disconnected since the project was opened.
+  }
+  return canonical
 }
 
 /** The real path; for a folder that is gone, that of the nearest one still there and the rest. */
