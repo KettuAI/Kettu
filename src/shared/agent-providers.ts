@@ -978,16 +978,39 @@ export function decodeProviderModelChoice(
   }
 }
 
+/** A provider that got another id, or whose models did: their new ids by the old ones. */
+export interface ProviderMoved {
+  fromId: string
+  /** `fromId` where only models moved. */
+  toId: string
+  models?: Readonly<Record<string, string>>
+}
+
+/** The fields that name a model of the provider whose `providerId` stands beside them. */
+const PROVIDER_MODEL_FIELDS: ReadonlySet<string> = new Set([
+  'model',
+  'mainModel',
+  'fastModel',
+  'subagentModel',
+])
+
 /**
  * Points every reference to a model provider in stored data at its new id: `providerId` fields and
- * encoded model choices, also those that are keys. Returns `value` itself when it holds none.
+ * encoded model choices, also those that are keys. `models` has the new ids of its models by the
+ * old ones, for when those change. Returns `value` itself when nothing in it does.
  */
-export function moveProviderRefs<T>(value: T, fromId: string, toId: string): T {
+export function moveProviderRefs<T>(
+  value: T,
+  fromId: string,
+  toId: string,
+  models: Readonly<Record<string, string>> = {},
+): T {
   const fromPrefix = encodeProviderModelChoice(fromId, '')
+  const modelNow = (id: string): string => (Object.hasOwn(models, id) ? models[id]! : id)
   const visit = (node: unknown): unknown => {
     if (typeof node === 'string') {
       return node.startsWith(fromPrefix)
-        ? encodeProviderModelChoice(toId, node.slice(fromPrefix.length))
+        ? encodeProviderModelChoice(toId, modelNow(node.slice(fromPrefix.length)))
         : node
     }
     if (Array.isArray(node)) {
@@ -997,9 +1020,18 @@ export function moveProviderRefs<T>(value: T, fromId: string, toId: string): T {
     if (typeof node !== 'object' || node === null) return node
     let changed = false
     const next: Record<string, unknown> = {}
+    const ofProvider = 'providerId' in node && node.providerId === fromId
     for (const [key, item] of Object.entries(node)) {
       const at = visit(key) as string
-      next[at] = key === 'providerId' && item === fromId ? toId : visit(item)
+      // What is kept under the new id already stands.
+      if (at !== key && Object.hasOwn(node, at)) {
+        changed = true
+        continue
+      }
+      if (ofProvider && key === 'providerId') next[at] = toId
+      else if (ofProvider && PROVIDER_MODEL_FIELDS.has(key) && typeof item === 'string') {
+        next[at] = modelNow(visit(item) as string)
+      } else next[at] = visit(item)
       if (at !== key || next[at] !== item) changed = true
     }
     return changed ? next : node

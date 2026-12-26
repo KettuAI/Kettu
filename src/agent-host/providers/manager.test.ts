@@ -1723,7 +1723,7 @@ describe('AgentProviderManager 纯静态直连与 OpenCode 进程注入', () => 
       }),
     })
 
-    await manager.handleProviderMoved('old', 'new')
+    await manager.handleProviderMoved({ fromId: 'old', toId: 'new' })
     expect(persisted['claude-code']).toEqual({
       bindings: [
         { providerId: 'new', ...own },
@@ -1732,10 +1732,22 @@ describe('AgentProviderManager 纯静态直连与 OpenCode 进程注入', () => 
       defaultSelection: { kind: 'provider', providerId: 'new', model: 'model-a' },
     })
 
+    const models = { 'model-a': 'model-c' }
+    await manager.handleProviderMoved({ fromId: 'new', toId: 'new', models })
+    expect(persisted['claude-code']).toEqual({
+      bindings: [
+        { providerId: 'new', ...own, mainModel: 'model-c' },
+        { providerId: 'same-name', auto: true },
+      ],
+      defaultSelection: { kind: 'provider', providerId: 'new', model: 'model-c' },
+    })
+
     // With the list unread, changing one provider does not take the others away.
     listed.delete('new')
     await manager.disconnectProvider('claude-code', 'same-name')
-    expect(persisted['claude-code']?.bindings).toEqual([{ providerId: 'new', ...own }])
+    expect(persisted['claude-code']?.bindings).toEqual([
+      { providerId: 'new', ...own, mainModel: 'model-c' },
+    ])
   })
 
   it('prepareLightTaskLaunch never falls back to official when officialDisabled is true', async () => {

@@ -194,6 +194,7 @@ import type {
   AgentProviderSelectionInput,
   AgentProvidersConfig,
   DiscoveredConfigProvider,
+  ProviderMoved,
   SessionProviderSwitchResult,
 } from './agent-providers'
 import type {
@@ -6181,7 +6182,7 @@ export type HostEvent =
   // To ports watching or showing a session: the session's reported browser tabs changed.
   | { type: 'browser.tabs'; sessionId: string; tabs: SessionBrowserTab[] }
   /** `moved` when a provider got another id, for what a client keeps by id itself. */
-  | { type: 'providers.changed'; moved?: { fromId: string; toId: string } }
+  | { type: 'providers.changed'; moved?: ProviderMoved }
   | { type: 'agentProviders.changed'; agentId: AgentId }
   // The protocol converter's download started, moved on, finished or failed.
   | { type: 'protocolBridge.changed'; status: ProtocolBridgeStatus }

@@ -27,6 +27,7 @@ import { createRedactor } from '@shared/log/redact'
 import { hostFetch } from '../network'
 import type { Fetch } from '../proxy-fetch'
 import { readLimited } from '../registry'
+import { listedModelId, realModelId } from './disguised-ids'
 import { readModelPages } from './model-list-pages'
 
 const PROBE_TIMEOUT_MS = 15_000
@@ -1066,9 +1067,22 @@ async function probeModelsRoute(
   isLocal: boolean,
 ): Promise<SingleProbeOutcome> {
   const signal = AbortSignal.timeout(options.timeoutMs ?? PROBE_TIMEOUT_MS)
-  return readModelPages(modelsEndpointUrl(baseUrl, protocol), protocol, (url) =>
-    probeModelsPage(protocol, baseUrl, url, options, isLocal, signal),
-  )
+  const listUrl = modelsEndpointUrl(baseUrl, protocol)
+  const readAs = (asked: ProviderProtocol) =>
+    readModelPages(listUrl, asked, (url) =>
+      probeModelsPage(asked, baseUrl, url, options, isLocal, signal),
+    )
+  const list = await readAs(protocol)
+  if (protocol !== 'anthropic' || !list.models.some((model) => realModelId(model.id) !== null)) {
+    return list
+  }
+  // The gateway says itself which ids it made up: it lists the real ones to other clients.
+  const plain = new Set((await readAs('chat')).models.map((model) => model.id))
+  const models = list.models.map((model) => ({
+    ...model,
+    id: listedModelId(model.id, (id) => plain.has(id)),
+  }))
+  return { ...list, models }
 }
 
 async function probeModelsPage(

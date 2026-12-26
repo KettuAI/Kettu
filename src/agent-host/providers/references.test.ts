@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest'
+import type { ProviderMoved } from '@shared/agent-providers'
 import type { ModelProvider } from '@shared/providers'
 import type { AgentId } from '@shared/thread'
 import { ProviderReferences } from './references'
@@ -7,6 +8,7 @@ function setup(options: {
   providers: string[]
   bound: Partial<Record<AgentId, string[]>>
   listComplete?: boolean
+  updates?: ((moved: ProviderMoved) => Promise<void> | void)[]
 }) {
   const state = {
     providers: options.providers,
@@ -26,19 +28,18 @@ function setup(options: {
     },
     allBound: () => Object.values(state.bound).flatMap((ids) => ids ?? []),
     unbind: async (providerId) => rebind((ids) => ids.filter((id) => id !== providerId)),
+    updates: [
+      ...(options.updates ?? []),
+      ({ fromId, toId }) => rebind((ids) => ids.map((id) => (id === fromId ? toId : id))),
+    ],
     log: (message) => {
       state.logged.push(message)
     },
   })
-  const move = (from: string, to: string, updates: (() => Promise<void> | void)[] = []) =>
-    references.moved(
-      from,
-      to,
-      async () => {
-        state.providers = state.providers.map((id) => (id === from ? to : id))
-      },
-      [...updates, () => rebind((ids) => ids.map((id) => (id === from ? to : id)))],
-    )
+  const move = (fromId: string, toId: string) =>
+    references.moved({ fromId, toId }, async () => {
+      state.providers = state.providers.map((id) => (id === fromId ? toId : id))
+    })
   return { state, references, move }
 }
 
@@ -57,13 +58,16 @@ describe('ProviderReferences', () => {
     const { state, references, move } = setup({
       providers: ['old'],
       bound: { 'claude-code': ['old'], codex: [] },
+      updates: [() => Promise.reject(new Error('disk full'))],
     })
     await references.start()
-    await move('old', 'new', [() => Promise.reject(new Error('disk full'))])
+    await move('old', 'new')
     expect(state.bound).toEqual({ 'claude-code': ['new'], codex: [] })
     expect(state.logged).toEqual(['Could not update what uses provider old, now new: disk full'])
 
-    const refused = references.moved('new', 'x', () => Promise.reject(new Error('taken')), [])
+    const refused = references.moved({ fromId: 'new', toId: 'x' }, () =>
+      Promise.reject(new Error('taken')),
+    )
     await expect(refused).rejects.toThrow('taken')
     await references.removed('new')
     expect(state.bound).toEqual({ 'claude-code': [], codex: [] })

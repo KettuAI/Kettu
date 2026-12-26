@@ -661,7 +661,7 @@ describe('the task engine', () => {
     const updatedAt = record.updatedAt
 
     const moved = await harness({ workflows: { parallel: PARALLEL }, stored: [record] })
-    await moved.engine.moveProvider('openai', 'openai-moved')
+    await moved.engine.moveProvider({ fromId: 'openai', toId: 'openai-moved' })
     await settle()
     const stored = moved.store.get(id)!
     expect(stored.first.options.model).toBe(to)
