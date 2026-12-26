@@ -65,6 +65,7 @@ import {
   createMarketplaceStore,
   marketConnectionChanged,
   marketKeysChanged,
+  pluginProgressed,
   skillProgressed,
   marketPluginsChanged,
   useMarketplaceStore,
@@ -584,6 +585,9 @@ export function hostScopeEvent(hostId: string, event: HostEvent | HostAdminEvent
       break
     case 'market.skillProgress':
       skillProgressed(event, other.scope.useMarketplaceStore)
+      break
+    case 'market.pluginProgress':
+      pluginProgressed(event, other.scope.useMarketplaceStore)
       break
     case 'market.skillTerminalChanged':
       if (other.scope.useMarketplaceStore.getState().skillTerminal)

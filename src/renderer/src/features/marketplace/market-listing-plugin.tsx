@@ -18,7 +18,12 @@ import { installsFact, linkFact, updatedFact, versionFact } from './market-facts
 import { useChosenComputerFacts, useMarketplaceScopeInfo } from './multi-host'
 import { listingCan } from './plugin-can'
 import { PluginHome } from './plugin-home'
-import { usePluginInstall, usePluginOfListing, useSourceReading } from './plugin-hooks'
+import {
+  usePluginInstall,
+  usePluginOfListing,
+  useSourceProgress,
+  useSourceReading,
+} from './plugin-hooks'
 import { CanLines, LinesShelf, ProgramLine } from './plugin-lines'
 import { bringsProgram, needsDesktopApp } from './plugin-model'
 import { listedProgram, programRows } from './plugin-program-rows'
@@ -101,6 +106,8 @@ function ListedPlugin({ listing, icon, tab, back, preview = false }: ListedPageP
   const install = usePluginInstall()
   const source = { kind: 'kettu', id: listing.id } as const
   const reading = useSourceReading(source)
+  const progress = useSourceProgress(source)
+  const hasProgress = reading && progress !== null && progress.total > 0
   const computers = usePluginComputers(listing, tab, !preview)
   const subject = communitySubject({ ...listing, icon })
   const permissions = listing.adds?.find((group) => group.label === 'script')?.items ?? null
@@ -140,13 +147,14 @@ function ListedPlugin({ listing, icon, tab, back, preview = false }: ListedPageP
               deed="get"
               busy={reading}
               disabled={offline}
+              ariaLabel={hasProgress ? t('plugin.download.filesRead', progress) : undefined}
               onClick={() =>
                 void install.start(source, {
                   meta: { publisher: listing.handle, official: listing.official },
                 })
               }
             >
-              {t('market.do.install')}
+              {hasProgress ? t('plugin.download.compact', progress) : t('market.do.install')}
             </ItemButton>
           )
         }
