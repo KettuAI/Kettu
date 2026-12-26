@@ -1754,6 +1754,10 @@
     "modelNotSelected": "ZCode 尚未选择默认模型。请重新登录 ZCode，或在 ZCode 中选择默认模型后重试。"
   },
   "opencode": {
+    "background": {
+      "timedOut": "超过时间上限，已停止",
+      "exited": "退出码 {{code}}"
+    },
     "option": {
       "model": "模型",
       "effort": "推理强度",
