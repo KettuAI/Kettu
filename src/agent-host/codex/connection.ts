@@ -78,7 +78,7 @@ import {
 } from './account'
 import { codexModelsOn } from '../agent-gateway/listing'
 import { ActiveThreads } from './active-threads'
-import { isAsyncQuestion, type AsyncQuestionItem } from './async-questions'
+import { handleAsyncQuestion, isAsyncQuestion, type AsyncQuestionItem } from './async-questions'
 import {
   asyncQuestionApproval,
   commandApproval,
@@ -3998,16 +3998,13 @@ export class CodexConnection implements AgentConnection {
     if (!target || this.isClosed || record.asked.has(item.id)) return
     record.asked.add(item.id)
     const approval = asyncQuestionApproval(item, record.mapper, target.context())
-    let answer: PermissionAnswer
-    try {
-      // Nothing of Codex's waits on the answer; the host settles the request when it must.
-      const request = this.activeThreads.mark(threadId, record.running, approval.request)
-      answer = await target.requestPermission(request, new AbortController().signal)
-    } catch {
-      return
-    }
-    const reply = approval.reply(answer)
-    if (reply !== null) target.send(reply, { approval: true, now: true })
+    await handleAsyncQuestion({
+      item,
+      request: this.activeThreads.mark(threadId, record.running, approval.request),
+      reply: approval.reply,
+      target,
+      steerNotice: (text) => this.steer(threadId, [{ type: 'text', text }]),
+    })
   }
 
   private threadStarted(thread: Thread | undefined): void {
@@ -4508,6 +4505,9 @@ export class CodexConnection implements AgentConnection {
         status: approval.settled(answer),
       })
       target.apply(out)
+    }
+    if (answer !== 'cancelled' && 'unsupported' in answer) {
+      throw new RpcError(INVALID_PARAMS, answer.unsupported)
     }
     if (answer !== 'cancelled' && 'answers' in answer && approval.answerQuestions) {
       return approval.answerQuestions(answer.answers)

@@ -1118,6 +1118,10 @@ import { toolChange } from './sessions/tool-names'
 import { settingsKey, valuesToKeep, withKeptValues } from './sessions/kept-settings'
 import { endsCall, StepMessages, steerOptions } from './sessions/step-messages'
 import { levelLeft, mayShareTurn, OutsideTurns, type LevelPrompt } from './sessions/outside-turns'
+import {
+  isDirectKettuUserPrompt,
+  unattendedQuestionReason as evaluateUnattendedQuestionReason,
+} from './sessions/unattended-questions'
 import { sessionSentRefs } from './sessions/sent-refs'
 import { Sends } from './sends'
 import { SESSION_CREATE_SCOPE } from '@shared/pending-send'
@@ -28996,6 +29000,7 @@ export class SessionManager {
           this.noteTurnOrigin(live, [{ ...item, own }], { joins: true })
           if (own) {
             if (item.channel !== undefined) live.channelTurn = true
+            live.turn.userAttended = isDirectKettuUserPrompt(item)
             // Disarm silent-stall detection when a user steers into an active turn.
             this.disarmSilentStall(live.turn)
           }
@@ -29028,6 +29033,7 @@ export class SessionManager {
         if (item.approval || item.kettu) {
           live.userTurn = false
           live.channelTurn = false
+          if (item.kettu && live.turn) live.turn.userAttended = false
           if (live.record.origin === 'task') {
             this.deps.task?.current?.turnStarted(live.id, { byUser: false })
           }
@@ -37938,34 +37944,12 @@ export class SessionManager {
     })
   }
 
-  /**
-   * Returns a plain-text fallback reason when `live` is currently running a non-interactive or
-   * unattended turn where no human user is present to answer an interactive question card.
-   *
-   * Interactive owner sessions (`user`, personal `bot_main` main and sibling chats, and
-   * owner-typed turns in a channel chat), standalone user `routine` sessions, `bot_work` sessions
-   * (which route questions through BotManager for Bot answering or escalation), and workflow
-   * `task` sessions return `null`.
-   */
   private unattendedQuestionReason(live: Live): string | null {
-    if (this.autoFixSessions.has(live.id)) {
-      return 'Interactive question cards are unavailable in headless AutoFix sessions; proceed autonomously or explain what is needed in plain text.'
-    }
-    if (live.channelTurn) {
-      return 'Interactive question cards are unavailable for external channel messages; ask your clarifying questions directly in plain text in your reply.'
-    }
-    if (this.routineRunActive(live) && live.record.bot !== undefined && !live.userTurn) {
-      return 'Interactive question cards are unavailable during unattended Bot routine runs; proceed autonomously or include any questions in your plain-text report.'
-    }
-    if (live.record.origin === 'bot_main') {
-      if (this.deps.botMainServingHandoff?.(live.id) === true) {
-        return 'Interactive question cards are unavailable while answering a hand-off; include any questions in plain text in your reply.'
-      }
-      if (live.turn !== null && !live.userTurn) {
-        return 'Interactive question cards are unavailable during unattended Bot turns; include any questions in plain text in your reply or escalate work requests via escalate_work_request.'
-      }
-    }
-    return null
+    return evaluateUnattendedQuestionReason(live, {
+      autoFix: this.autoFixSessions.has(live.id),
+      routineRunActive: this.routineRunActive(live),
+      servingHandoff: this.deps.botMainServingHandoff?.(live.id) === true,
+    })
   }
 
   private askPermission(

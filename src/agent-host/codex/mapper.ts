@@ -58,6 +58,7 @@ import {
 import {
   isAsyncQuestion,
   parseReply,
+  parseUndeliveredQuestion,
   questionsMarkdown,
   type AsyncQuestionItem,
   type QuestionReply,
@@ -966,15 +967,22 @@ export class ThreadMapper {
 
   private userMessage(ctx: MapperContext, out: MapperOutput, item: Item<'userMessage'>): void {
     ctx.scope.planId = null
-    const replies = parseReply(
-      item.content
-        .flatMap((input) =>
-          input.type === 'text' ? [withoutAhead(unwrapSubagentNotification(input.text))] : [],
-        )
-        .join(''),
-    )
+    const text = item.content
+      .flatMap((input) =>
+        input.type === 'text' ? [withoutAhead(unwrapSubagentNotification(input.text))] : [],
+      )
+      .join('')
+    const replies = parseReply(text)
     if (replies) {
       this.answeredQuestions(ctx, out, replies)
+      return
+    }
+    const undeliveredId = parseUndeliveredQuestion(text)
+    if (undeliveredId) {
+      const id = findToolEntryId(ctx, undeliveredId)
+      if (id && ctx.thread.byId[id]?.kind === 'tool') {
+        out.patches.push({ op: 'entry.update', id, changes: { permissionResult: 'withdrawn' } })
+      }
       return
     }
     const id = messageEntryId(ctx, 'user', item.id) ?? ctx.nextId()

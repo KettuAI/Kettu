@@ -659,6 +659,35 @@ describe('a question asked without waiting', () => {
       'user',
     ])
   })
+
+  it('marks the question withdrawn on replay for an undelivered notice and draws no user bubble', () => {
+    const notice = {
+      type: 'userMessage',
+      id: 'u3',
+      content: [
+        {
+          type: 'text',
+          text:
+            '<kettu_question_card_undelivered>\n' +
+            JSON.stringify({
+              questionItemId: JSON.stringify(['request_user_input_async', 'call_1']),
+              delivered: false,
+              questions: ['Keep the vault?'],
+              reason: 'Interactive question cards are unavailable during unattended Bot turns.',
+            }) +
+            '\n</kettu_question_card_undelivered>\n' +
+            'The interactive question card was not delivered to the user.',
+          text_elements: [],
+        },
+      ],
+    }
+    const { entries } = run([completed(asked), completed(notice)], { replaying: true })
+    expect(entries.map((entry) => entry.kind)).toEqual(['tool'])
+    expect(entries[0]).toMatchObject({
+      id: 't:call_1',
+      permissionResult: 'withdrawn',
+    })
+  })
 })
 
 describe('other items', () => {
