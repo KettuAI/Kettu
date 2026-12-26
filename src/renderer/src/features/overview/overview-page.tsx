@@ -76,7 +76,6 @@ import { SegmentedControl } from '@renderer/components/segmented-control'
 import { Button } from '@renderer/components/ui/button'
 import { Skeleton } from '@renderer/components/ui/skeleton'
 import { toast } from '@renderer/components/ui/toast'
-import { deliveryBaseName } from '@renderer/features/bots/bot-tasks'
 import { openBotChat } from '@renderer/features/bots/open-bot-chat'
 import { DecisionFullCard } from '@renderer/features/session/decision/decision-card'
 import { PausedTitle } from '@renderer/components/paused-title'
@@ -119,6 +118,13 @@ import { refreshOpenCodeLimits } from '@renderer/stores/usage'
 import { openSession, openTask, THIS_COMPUTER, useViewStore } from '@renderer/stores/view'
 import { useHostName, useNamesHosts } from '@renderer/stores/window-host'
 import { useSuggestionsStore } from '@renderer/stores/workflow-suggestions'
+import {
+  botDeliveryAnswerLabel,
+  botDeliveryKey,
+  buildBlockingDoneItem,
+  buildBotDeliveryDoneItem,
+  messageKey,
+} from './blocking-done'
 import { ContextDrawer, ReviewContextChips } from './context-drawer'
 import { HomeAgentMessageBody, HomeEnlargedPick, HomeSentView } from './home-agent-message'
 import {
@@ -129,7 +135,7 @@ import {
   NativeBotDeliveryDetail,
   type AnsweredHold,
 } from './home-blocking-detail'
-import { blockingFactsOf, initialDraftForMessage, type MessageDraft } from './home-helpers'
+import { initialDraftForMessage, type MessageDraft } from './home-helpers'
 import {
   isBatchEligible,
   liveActivityOf,
@@ -233,14 +239,6 @@ function hasBlockingPopup(): boolean {
     document.querySelector(BLOCKING_POPUP_SELECTOR) !== null ||
     queryProtectedOverlayLayers(BLOCKING_POPUP_SELECTOR).length > 0
   )
-}
-
-function messageKey(id: string): string {
-  return `msg:${id}`
-}
-
-function botDeliveryKey(id: string): string {
-  return `bot-delivery:${id}`
 }
 
 function categoryOfBlocking(item: InboxRequestItem): ReviewCategory {
@@ -826,46 +824,17 @@ export default function OverviewPage() {
       deviceName: null,
     }
 
-    const answerLabel =
-      decisionAnswerText ??
-      (resolved.kind === 'denied'
-        ? t('inbox.answered.denied')
-        : resolved.kind === 'allowed'
-          ? t('inbox.answered.allowed')
-          : t('inbox.answered.answered'))
-
-    const tag = blockingTagOf(acted.item)
-    const remoteHost = acted.item.hostId !== null ? hostName(acted.item.hostId) : null
-    const facts =
-      acted.item.source === 'entry' && acted.item.requestKind === 'permission'
-        ? blockingFactsOf(acted.item, remoteHost, {
-            command: t('home.facts.command'),
-            directory: t('home.facts.directory'),
-            target: t('home.facts.target'),
-            host: t('home.facts.host'),
-          })
-        : undefined
-    const botId = acted.item.summary.bot?.botId ?? null
-    recordDoneBlocking({
-      key: `done-blocking:${acted.item.key}:${Date.now()}`,
-      sessionId: acted.item.sessionId,
-      taskId: acted.item.summary.task?.taskId ?? null,
-      projectPath: acted.item.projectPath,
-      hostId: acted.item.hostId,
-      agentId: acted.item.agentId,
-      agentHostId: acted.item.agentHostId,
-      botId,
-      title: acted.item.title,
-      taskTitle: acted.item.subtitleSession,
-      note: acted.note,
-      tagLabel: tag.label,
-      tagTone: tag.tone,
-      askedAt: acted.item.askedAt,
-      answeredAt: Date.now(),
-      answerLabel,
-      declined: resolved.kind === 'denied',
-      facts: facts && facts.length > 0 ? facts : undefined,
-    })
+    recordDoneBlocking(
+      buildBlockingDoneItem({
+        item: acted.item,
+        resolved,
+        decisionAnswerText,
+        note: acted.note,
+        tag: blockingTagOf(acted.item),
+        remoteHost: acted.item.hostId !== null ? hostName(acted.item.hostId) : null,
+        t,
+      }),
+    )
 
     const nextBlocking = orderedLiveBlocking[acted.index]?.key ?? orderedLiveBlocking[0]?.key
     const nextBot = pendingBotDeliveries[0]?.key ?? null
@@ -1079,38 +1048,8 @@ export default function OverviewPage() {
     (req: BotRequest, action: BotDeliveryAction, note?: string) => {
       const key = botDeliveryKey(req.id)
       const nextKey = nextReviewKeyAfter(key)
-      const answerLabel =
-        action === 'merge'
-          ? req.delivery?.base
-            ? t('workbench.stage.botDeliveryMerge', { base: deliveryBaseName(req.delivery.base) })
-            : t('workbench.stage.botDeliveryMergeAny')
-          : action === 'push_pr'
-            ? t('workbench.stage.botDeliveryPushPr')
-            : action === 'discard'
-              ? t('workbench.stage.botDeliveryDiscard')
-              : action === 'continue'
-                ? t('workbench.stage.botDeliveryContinue')
-                : t('workbench.stage.botDeliveryDone')
-      recordDoneBlocking({
-        key: `done-bot-delivery:${req.id}:${Date.now()}`,
-        sessionId: req.sessionId,
-        taskId: null,
-        projectPath: req.projectPath,
-        hostId: req.targetHostId ?? null,
-        agentId: req.agentId,
-        agentHostId: req.targetHostId ?? null,
-        botId: req.botId,
-        title: req.delivery?.summary || req.title,
-        taskTitle: req.projectName,
-        note,
-        tagLabel: t('workbench.stage.botDeliveryTag'),
-        tagTone: 'info',
-        askedAt: req.delivery?.reportedAt ?? req.endedAt ?? req.updatedAt,
-        answeredAt: Date.now(),
-        answerLabel,
-        declined: action === 'discard',
-      })
-      toast(answerLabel)
+      recordDoneBlocking(buildBotDeliveryDoneItem({ request: req, action, note, t }))
+      toast(botDeliveryAnswerLabel(req, action, t))
       if (nextKey) setPicked('review', nextKey)
     },
     [nextReviewKeyAfter, recordDoneBlocking, setPicked, t],
