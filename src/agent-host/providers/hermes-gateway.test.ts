@@ -382,10 +382,14 @@ describe('Windows CIM inspection, taskkill, and .cmd stop command', () => {
     expect(calls).toHaveLength(1)
     expect(calls[0]!.file).toBe('C:\\Windows\\System32\\WindowsPowerShell\\v1.0\\powershell.exe')
     expect(calls[0]!.timeoutMs).toBe(8_000)
-    expect(calls[0]!.args.slice(0, 3)).toEqual(['-NoProfile', '-NonInteractive', '-EncodedCommand'])
-    const decoded = Buffer.from(calls[0]!.args[3]!, 'base64').toString('utf16le')
-    expect(decoded).toBe(buildWindowsInspectScript(4242))
-    expect(decoded).toContain('ProcessId = 4242')
+    expect(calls[0]!.args).toEqual([
+      '-NoLogo',
+      '-NoProfile',
+      '-NonInteractive',
+      '-Command',
+      buildWindowsInspectScript(4242),
+    ])
+    expect(calls[0]!.args.at(-1)).toContain('ProcessId = 4242')
 
     const fallbackCalls: string[] = []
     await inspectWindowsProcess(4242, {

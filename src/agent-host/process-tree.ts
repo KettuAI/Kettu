@@ -6,6 +6,7 @@
 import { execFile } from 'node:child_process'
 import path from 'node:path'
 import type { Platform } from '@shared/platform'
+import { powerShellScriptArgs } from '@shared/windows-shell'
 import { t } from './i18n'
 
 export interface ProcessRow {
@@ -372,12 +373,7 @@ async function listWith(
   const powershell = root
     ? path.win32.join(root, 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe')
     : 'powershell.exe'
-  const encoded = Buffer.from(CIM_SCRIPT, 'utf16le').toString('base64')
-  const text = await run(
-    powershell,
-    ['-NoProfile', '-NonInteractive', '-EncodedCommand', encoded],
-    limitMs,
-  )
+  const text = await run(powershell, powerShellScriptArgs(CIM_SCRIPT), limitMs)
   return parseCim(text)
 }
 
@@ -398,12 +394,7 @@ async function listWithCommandWith(
   const powershell = root
     ? path.win32.join(root, 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe')
     : 'powershell.exe'
-  const encoded = Buffer.from(CIM_COMMAND_SCRIPT, 'utf16le').toString('base64')
-  const text = await run(
-    powershell,
-    ['-NoProfile', '-NonInteractive', '-EncodedCommand', encoded],
-    limitMs,
-  )
+  const text = await run(powershell, powerShellScriptArgs(CIM_COMMAND_SCRIPT), limitMs)
   return parseCimWithCommand(text)
 }
 

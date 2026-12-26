@@ -5,6 +5,7 @@
 import { execFile as nodeExecFile, type ExecFileOptions } from 'node:child_process'
 import { readdir, stat } from 'node:fs/promises'
 import { extname, join, win32 } from 'node:path'
+import { powerShellScriptArgs } from '@shared/windows-shell'
 
 export interface WindowsFileLock {
   /** Path of the locked file inside the installation directory. */
@@ -657,13 +658,12 @@ export async function detectWindowsLockedFiles(
   ]
   const env = options.env ?? process.env
   const powershell = resolveWindowsPowerShellPath(env)
-  const encoded = Buffer.from(RESTART_MANAGER_PS_SCRIPT, 'utf16le').toString('base64')
   const execFileFn = options.execFile ?? defaultExecFile
 
   try {
     const { stdout } = await execFileFn(
       powershell,
-      ['-NoLogo', '-NoProfile', '-NonInteractive', '-EncodedCommand', encoded],
+      powerShellScriptArgs(RESTART_MANAGER_PS_SCRIPT),
       {
         timeout: options.timeoutMs ?? DEFAULT_TIMEOUT_MS,
         windowsHide: true,
