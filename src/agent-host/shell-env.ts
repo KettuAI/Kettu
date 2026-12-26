@@ -17,6 +17,7 @@ import {
   type ProxySettings,
 } from '@shared/settings'
 import { harnessOf, type AgentId } from '@shared/agents'
+import { powerShellScriptArgs } from '@shared/windows-shell'
 import {
   deleteEnv,
   findCommand,
@@ -580,9 +581,9 @@ async function readRegistryEnvironment(env: Env, timeoutMs: number): Promise<Reg
   const powershell = root
     ? path.win32.join(root, 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe')
     : 'powershell.exe'
-  const encoded = Buffer.from(REGISTRY_SCRIPT, 'utf16le').toString('base64')
-  const args = ['-NoProfile', '-NonInteractive', '-EncodedCommand', encoded]
-  return parseRegistryEnvironment(await runTool(powershell, args, timeoutMs))
+  return parseRegistryEnvironment(
+    await runTool(powershell, powerShellScriptArgs(REGISTRY_SCRIPT), timeoutMs),
+  )
 }
 
 function runProbe(shell: string, options: ResolveOptions, timeoutMs: number): Promise<Env> {
