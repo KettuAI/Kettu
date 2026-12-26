@@ -1004,12 +1004,30 @@ export class MarketCommunityService {
     let done = 0
     let failed = false
     let reportedAt = 0
+    let reportedDone = -1
+    let progressTimer: ReturnType<typeof setTimeout> | null = null
+    const clearProgressTimer = (): void => {
+      if (progressTimer !== null) {
+        clearTimeout(progressTimer)
+        progressTimer = null
+      }
+    }
+    const flushProgress = (): void => {
+      clearProgressTimer()
+      if (!onProgress || failed || total === 0 || done === reportedDone) return
+      reportedAt = this.now()
+      reportedDone = done
+      onProgress(done, total)
+    }
     const report = (force = false): void => {
       if (!onProgress || failed || total === 0) return
       const now = this.now()
-      if (!force && reportedAt > 0 && now - reportedAt < PROGRESS_MS) return
-      reportedAt = now
-      onProgress(done, total)
+      const elapsed = reportedAt > 0 ? now - reportedAt : PROGRESS_MS
+      if (force || elapsed >= PROGRESS_MS) {
+        flushProgress()
+      } else if (progressTimer === null) {
+        progressTimer = setTimeout(flushProgress, PROGRESS_MS - elapsed)
+      }
     }
     report(true)
     const worker = async (): Promise<void> => {
@@ -1046,11 +1064,16 @@ export class MarketCommunityService {
           report(done === total)
         } catch (error) {
           failed = true
+          clearProgressTimer()
           throw error
         }
       }
     }
-    await Promise.all(Array.from({ length: Math.min(DOWNLOAD_PARALLEL, total) }, worker))
+    try {
+      await Promise.all(Array.from({ length: Math.min(DOWNLOAD_PARALLEL, total) }, worker))
+    } finally {
+      clearProgressTimer()
+    }
     return { listing, files }
   }
 
