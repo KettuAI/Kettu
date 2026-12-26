@@ -192,11 +192,11 @@ describe('InboxTools (post_inbox)', () => {
     expect(posted.map((p) => p.renderKind)).toEqual(['report', 'approval', 'decision'])
   })
 
-  it('documents Overview review terminology and forbids routine turn-end recaps (#5555)', () => {
+  it('documents Inbox terminology and forbids routine turn-end recaps', () => {
     const tool = INBOX_TOOLS.find((entry) => entry.name === POST_INBOX_TOOL)
     expect(tool).toBeDefined()
-    expect(tool?.title).toContain('Overview')
-    expect(tool?.description).toContain('Overview')
+    expect(tool?.title).toContain('Inbox')
+    expect(tool?.description).toContain('Inbox')
     expect(tool?.description).toContain('File Inbox')
     expect(tool?.description).toContain('NEVER')
   })

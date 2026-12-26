@@ -983,4 +983,53 @@ describe('Outbox hard byte ceiling for non-patch messages', () => {
     expect(overflowed).toBe(0)
     expect(dropped.reduce((sum, count) => sum + count, 0)).toBeGreaterThan(0)
   })
+
+  it('coalesces agentInbox.changed muted snapshots separately from item events', async () => {
+    const conn = fakeConnection(0)
+    const outbox = new Outbox({
+      acks: true,
+      limits: { inFlight: 1 },
+      dropped: () => {},
+      overflowed: () => {},
+    })
+    outbox.attach(conn.connection, 0)
+
+    // Hold inFlight slot with a first response.
+    await outbox.push({ kind: 'json', value: { type: 'response', id: 1, result: { ok: true } } })
+    await outbox.push({
+      kind: 'json',
+      value: {
+        type: 'event',
+        event: { type: 'agentInbox.changed', muted: [{ kind: 'session', id: 's1' }] },
+      },
+    })
+    await outbox.push({
+      kind: 'json',
+      value: {
+        type: 'event',
+        event: { type: 'agentInbox.changed', item: { id: 'ibx-1' } },
+      },
+    })
+    await outbox.push({
+      kind: 'json',
+      value: {
+        type: 'event',
+        event: { type: 'agentInbox.changed', muted: [] },
+      },
+    })
+
+    outbox.ack(1)
+    outbox.ack(2)
+    outbox.ack(3)
+
+    const sentEvents = conn.sent
+      .slice(1)
+      .map((s) =>
+        s.message.kind === 'json' ? (s.message.value as { event?: unknown }).event : null,
+      )
+    expect(sentEvents).toEqual([
+      { type: 'agentInbox.changed', item: { id: 'ibx-1' } },
+      { type: 'agentInbox.changed', muted: [] },
+    ])
+  })
 })

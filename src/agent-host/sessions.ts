@@ -1650,7 +1650,7 @@ export class SessionManager {
   readonly emptyRetry: EmptyRetry
   private readonly botLevels: BotLevels
   private readonly imports: SessionImports
-  private readonly decisions: DecisionCards
+  readonly decisions: DecisionCards
   private readonly titles: SessionTitles
   private readonly projectGate: ProjectGate
   private readonly providerEfforts: ProviderEfforts
@@ -3026,8 +3026,16 @@ export class SessionManager {
   }
 
   private isUnread(record: SessionRecord, live: Live | undefined): boolean {
-    if (!this.showsUnread(record)) return false
+    if (!this.showsUnread(record) || this.deps.isSessionMuted?.(record)) return false
     return this.markedUnread(record) || (live ? live.unread : this.persistedUnread(record))
+  }
+
+  private skipTurnEndUnread(live: Live, suppress: boolean): boolean {
+    return (
+      suppress ||
+      this.inFrontForUnread(live.id, live.sender) ||
+      Boolean(this.deps.isSessionMuted?.(live.record))
+    )
   }
 
   /**
@@ -28240,15 +28248,9 @@ export class SessionManager {
       }
       if (!kettu && !from) {
         this.deps.onUserPrompt?.(sessionId)
-        const activeTurnId = live.turn && !live.turn.ended ? live.turn.turnId : undefined
-        this.deps.agentInbox?.resolveOpenForSessions?.([sessionId], {
-          kinds: ['report', 'failed'],
-          ...(activeTurnId !== undefined ? { excludeTurnId: activeTurnId } : {}),
-          label: 'Handled in session',
-          outcome: 'Continued in session',
-        })
-        this.decisions.resolveBotWorkAutoInboxForContinuation(sessionId, {
-          label: 'Handled in session',
+        const excludeTurnId = live.turn && !live.turn.ended ? live.turn.turnId : undefined
+        this.decisions.resolveInboxOnContinuation(sessionId, {
+          ...(excludeTurnId !== undefined ? { excludeTurnId } : {}),
           outcome: 'Continued in session',
         })
       }
@@ -29287,18 +29289,11 @@ export class SessionManager {
     )
     this.pluginRouting.turnStarted(live.id)
     this.noticeMcp(live, null)
-    this.deps.agentInbox?.resolveOpenForSessions?.([live.id], {
-      kinds: ['report', 'failed'],
+    this.decisions.resolveInboxOnContinuation(live.id, {
       excludeTurnId: turn.turnId,
-      label: 'Handled in session',
       outcome: 'Continued in session',
+      includeBotWork: !interSession && live.userTurn,
     })
-    if (!interSession && live.userTurn) {
-      this.decisions.resolveBotWorkAutoInboxForContinuation(live.id, {
-        label: 'Handled in session',
-        outcome: 'Continued in session',
-      })
-    }
     if (live.record.origin === 'routine' && !live.routineTurnStarted) {
       live.routineTurnStarted = true
       this.deps.routine?.current?.turnStarted(live.id)
@@ -32419,7 +32414,7 @@ export class SessionManager {
           !nowWaiting &&
           !live.thread.session.error &&
           live.thread.session.status !== 'failed'
-        if (this.inFrontForUnread(live.id, live.sender) || suppressTurnEndUnread) {
+        if (this.skipTurnEndUnread(live, suppressTurnEndUnread)) {
           live.record.lastViewedAt = Math.max(
             now,
             live.thread.session.updatedAt,
@@ -34316,7 +34311,7 @@ export class SessionManager {
       !nowWaiting &&
       !live.thread.session.error &&
       live.thread.session.status !== 'failed'
-    if (this.inFrontForUnread(live.id, live.sender) || suppressTurnEndUnread) {
+    if (this.skipTurnEndUnread(live, suppressTurnEndUnread)) {
       live.record.lastViewedAt = Math.max(now, live.thread.session.updatedAt, live.record.updatedAt)
       live.unread = false
     } else if (alreadyNotifiedByWait) {
@@ -35846,15 +35841,7 @@ export class SessionManager {
       live.lastBreakdown = null
       live.contextRevision++
       this.stopSuggesting(live.id)
-      this.deps.agentInbox?.resolveOpenForSessions?.([live.id], {
-        kinds: ['report', 'failed'],
-        label: 'Handled in session',
-        outcome: 'Rewound in session',
-      })
-      this.decisions.resolveBotWorkAutoInboxForContinuation(live.id, {
-        label: 'Handled in session',
-        outcome: 'Rewound in session',
-      })
+      this.decisions.resolveInboxOnContinuation(live.id, { outcome: 'Rewound in session' })
       this.update(live, {
         ...(live.thread.session.status === 'failed' ? { status: 'closed' } : {}),
         rewound: { turns: live.record.rewound.turns },

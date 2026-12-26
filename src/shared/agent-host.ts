@@ -223,6 +223,7 @@ import type {
   AgentInboxArchiveReportsResult,
   AgentInboxItem,
   AgentInboxListStatus,
+  AgentInboxSender,
 } from './agent-inbox'
 import type { SessionReminder, SessionReminderHow, SetReminderParams } from './session-reminders'
 import type { ArtifactChanges } from './artifact-changes'
@@ -4788,8 +4789,26 @@ export interface HostContract
   // With `page` it answers that many items and the cursor of the next page; hosts before 0.1.98
   // take no notice of it and answer everything, as every host does for a client that omits it.
   'agentInbox.list': {
-    params: { status?: AgentInboxListStatus; limit?: number; page?: number; cursor?: string }
-    result: { items: AgentInboxItem[]; nextCursor?: string }
+    params: {
+      status?: AgentInboxListStatus
+      limit?: number
+      page?: number
+      cursor?: string
+      finished?: true
+    }
+    result: { items: AgentInboxItem[]; nextCursor?: string; muted?: AgentInboxSender[] }
+  }
+  'agentInbox.mute': {
+    params: { sender: AgentInboxSender; muted: boolean }
+    result: { muted: AgentInboxSender[] }
+  }
+  'agentInbox.removeSender': {
+    params: { sender: AgentInboxSender }
+    result: { removedIds: string[]; undoUntil: number }
+  }
+  'agentInbox.restoreSender': {
+    params: { sender: AgentInboxSender }
+    result: { items: AgentInboxItem[] }
   }
   'agentInbox.answer': {
     params: { id: string; answer: AgentInboxAnswer; label?: string }
@@ -5903,6 +5922,9 @@ export const HOST_METHODS = [
   'agentInbox.reopen',
   'agentInbox.archive',
   'agentInbox.archiveReports',
+  'agentInbox.mute',
+  'agentInbox.removeSender',
+  'agentInbox.restoreSender',
   'reminders.list',
   'reminders.set',
   'reminders.cancel',
@@ -6195,6 +6217,7 @@ export type HostEvent =
       item?: AgentInboxItem
       removedId?: string
       allRead?: boolean
+      muted?: AgentInboxSender[]
     }
   | { type: 'reminder.changed'; reminder?: SessionReminder; removedId?: string }
 
