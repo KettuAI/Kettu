@@ -5861,6 +5861,8 @@
       "authInvalidDetail": "Returned 401 Unauthorized. Check that the full key was pasted and has not been revoked in {{console}}.",
       "authForbiddenTitle": "No permission",
       "authForbiddenDetail": "Returned 403 Forbidden. The key may be limited to specific models, or API access may not be enabled in {{console}}.",
+      "regionBlockedTitle": "Not available in your region",
+      "regionBlockedDetail": "Returned HTTP {{status}} because {{name}} does not accept the region your connection comes from. The API key is not the problem. Switch your proxy to another location, or exclude this address in the proxy settings.",
       "insufficientBalanceTitle": "Insufficient balance",
       "insufficientBalanceDetail": "The key is valid, but your balance is empty so requests are rejected. You can still add this provider now and top up before using it.",
       "rateLimitedTitle": "Rate limited",
@@ -6308,6 +6310,7 @@
     "problem": {
       "keyUnconfirmed": "Confirm key",
       "keyInvalid": "Invalid key",
+      "regionBlocked": "Region blocked",
       "outOfBalance": "Out of balance",
       "rateLimited": "Rate limited",
       "notRunning": "Not running",
