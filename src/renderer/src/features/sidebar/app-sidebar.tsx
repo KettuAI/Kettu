@@ -150,13 +150,18 @@ import { shownProjectBotIdsKey, parseShownProjectBotIds, useBotsStore } from '@r
 import { useConfigSyncStore } from '@renderer/stores/config-sync'
 import {
   openAgentSettings,
+  openBot,
   openBotEditor,
+  openNewSession,
+  openSession,
   openSettings,
   PINNED_GROUP,
   showAllRows,
   THIS_COMPUTER,
   useViewStore,
 } from '@renderer/stores/view'
+import { resolveLastViewedSessionTarget } from '@shared/sidebar-activity-signals'
+import { InboxSenderList } from '@renderer/features/inbox/inbox-sidebar-list'
 import { dismissSignIn } from '@renderer/stores/sign-in-notice'
 import { StarCard } from '@renderer/features/github-star/star-prompts'
 import { IdleBotsCard } from '@renderer/features/bots/idle-bots-card'
@@ -499,6 +504,29 @@ export function SidebarList() {
     ),
     [nameHints, shownBotIds, importSessions, archiveProject, removeProject, createGroup],
   )
+
+  const isInboxOpen = useViewStore((s) => s.main.kind === 'overview')
+  const backToSessions = useCallback(() => {
+    const view = useViewStore.getState()
+    const resolved = resolveLastViewedSessionTarget({
+      target: view.lastViewedSession,
+      sessionsById: useSessionsStore.getState().byId,
+      botsById: useBotsStore.getState().byId,
+      isSessionProjectArchived: (session) =>
+        isSessionInArchivedProject(session, useProjectsStore.getState().projects),
+      sessionTitleOf: (s) => s.title?.trim() || s.task?.taskTitle?.trim() || '',
+    })
+    if (resolved) {
+      if (resolved.target.kind === 'bot') openBot(resolved.target.botId)
+      else openSession(resolved.target.sessionId, resolved.target.projectPath)
+    } else {
+      openNewSession(null, null)
+    }
+  }, [])
+
+  if (isInboxOpen) {
+    return <InboxSenderList variant="classic" onBackToSessions={backToSessions} />
+  }
 
   return (
     <div ref={listRef} className="kettu-side-list" role="presentation" onKeyDown={moveRowFocus}>

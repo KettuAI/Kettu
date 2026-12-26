@@ -1,4 +1,4 @@
-// Multi-host fetcher and live store for pending requests shown in the Overview Inbox.
+// Multi-host fetcher and live store for pending blocking requests shown in the Request Bar.
 
 import { useEffect, useMemo, useState } from 'react'
 import { create } from 'zustand'
@@ -14,8 +14,9 @@ import { hostOfPath } from '@renderer/lib/host-paths'
 import { isAway, useHostsStore } from '@renderer/stores/hosts'
 import { revealMessage } from '@renderer/stores/reveal'
 import { useSessionsStore, waitingSessionSummaries } from '@renderer/stores/sessions'
+import { useTasksStore } from '@renderer/stores/tasks'
 import { useThreadsStore } from '@renderer/stores/threads'
-import { openSession } from '@renderer/stores/view'
+import { openSession, openTask } from '@renderer/stores/view'
 import { useSuggestionsStore } from '@renderer/stores/workflow-suggestions'
 import {
   entryToInboxItem,
@@ -24,8 +25,7 @@ import {
   sortInboxItems,
   suggestionToInboxItem,
   type InboxRequestItem,
-} from './inbox-model'
-import type { OverviewRow } from './model'
+} from './requests-model'
 
 interface SessionRequestsBucket {
   signature: string
@@ -38,10 +38,6 @@ interface SessionRequestsBucket {
 
 interface InboxRequestsStore {
   bySession: Record<string, SessionRequestsBucket>
-  /**
-   * 每个会话的单调失效版本号：在 permissionCount 经历 1->0->1、新回合启动、
-   * 工作流建议卡片新建/状态变化或主机重连时递增，确保不会命中旧缓存签名。
-   */
   versions: Record<string, number>
   setBucket(sessionId: string, bucket: SessionRequestsBucket): void
   removeSessions(keep: ReadonlySet<string>): void
@@ -124,7 +120,6 @@ export const useInboxRequestsStore = create<InboxRequestsStore>()((set) => ({
       if (waiting) {
         const idx = bucket?.suggestions.findIndex((item) => item.id === suggestion.id) ?? -1
         if (bucket && idx >= 0 && bucket.suggestions[idx]!.answer.kind === 'waiting') {
-          // 缓存已包含同一等待卡片，仅原位刷新内容，不触发重复 RPC。
           const suggestions = [...bucket.suggestions]
           suggestions[idx] = suggestion
           return {
@@ -208,10 +203,7 @@ function fetchSessionRequests(sessionId: string, signature: string): void {
   )
 }
 
-/**
- * 在全局事件入口观察每条 `session.summary`（早于帧合批折叠）：
- * 即使总览页未挂载，也能捕获待处理计数的 `1 -> 0 -> 1` 与新回合启动，及时失效旧缓存。
- */
+/** Observes every `session.summary` event before frame batching so 1->0->1 transitions never hit stale cache. */
 export function observeInboxSessionSummary(summary: SessionSummary): void {
   const archived = summary.archivedAt !== null
   const turnStartedAt = summary.turnStartedAt ?? null
@@ -221,8 +213,6 @@ export function observeInboxSessionSummary(summary: SessionSummary): void {
 
   const store = useInboxRequestsStore.getState()
   if (archived || permissionCount <= 0) {
-    // 只清空旧 bucket 与在途请求而不提前递增 version：避免在帧合批尚未把 permissionCount 刷成 0
-    // 之前触发多余 RPC；后续若再回到 1，空 bucket 本身即可保证必定重新拉取。
     if (summary.id in store.bySession || inFlight.has(summary.id)) {
       store.invalidateSession(summary.id, { clearBucket: true, bumpVersion: false })
     }
@@ -237,23 +227,19 @@ export function observeInboxSessionSummary(summary: SessionSummary): void {
   } else if (becameWaiting) {
     store.invalidateSession(summary.id, { clearBucket: true, bumpVersion: false })
   } else if (prev.permissionCount !== permissionCount) {
-    // 计数变化本身会改变 fetchPlan 签名，此处仅丢弃旧在途请求即可。
     inFlight.delete(summary.id)
   }
 }
 
-/** 实时同步 `workflows.suggestion` 推送到总览缓存并触发权威刷新，避免旧卡滞留或新卡不可见。 */
 export function receiveInboxSuggestion(suggestion: WorkflowSuggestion): void {
   useInboxRequestsStore.getState().receiveSuggestion(suggestion)
 }
 
-/** 会话被删除时清理对应的总览请求缓存与观测记录。 */
 export function forgetInboxSession(sessionId: string): void {
   lastObserved.delete(sessionId)
   useInboxRequestsStore.getState().forgetSession(sessionId)
 }
 
-/** 主机连接恢复后失效该主机所有待处理会话的请求缓存，防止断线期间遗漏 1->0->1 变更。 */
 export function inboxHostOpened(hostId: string | null): void {
   const sessions = useSessionsStore.getState().byId
   const cachedIds = Object.keys(useInboxRequestsStore.getState().bySession)
@@ -270,7 +256,6 @@ export function inboxHostOpened(hostId: string | null): void {
   }
 }
 
-/** 测试辅助：重置模块级请求缓存与观测状态。 */
 export function resetInboxRequestsStore(): void {
   inFlight.clear()
   lastObserved.clear()
@@ -278,9 +263,12 @@ export function resetInboxRequestsStore(): void {
   useInboxRequestsStore.setState({ bySession: {}, versions: {} })
 }
 
-/** 打开请求所属的会话：Bot 对话切到对应话题并定位卡片，普通/工作会话打开后定位条目。 */
+/** Opens the session or task behind a blocking request and scrolls to its entry. */
 export function openRequestSession(item: InboxRequestItem): void {
-  if (item.source === 'task') return
+  if (item.source === 'task') {
+    openTask(item.task.id)
+    return
+  }
   const entryId = item.source === 'entry' ? item.entryId : null
   if (item.summary.origin === 'bot_main' && !item.summary.archivedAt && item.summary.bot?.botId) {
     openBotChat(item.summary.bot.botId, item.sessionId, entryId)
@@ -299,7 +287,6 @@ export function openRequestSession(item: InboxRequestItem): void {
   }
 }
 
-/** Forces a fresh `sessions.requests` read for a session (e.g. after an answer settles). */
 export function refreshSessionRequests(sessionId: string): void {
   const summary = useSessionsStore.getState().byId[sessionId]
   if (!summary || summary.archivedAt !== null) return
@@ -333,31 +320,28 @@ function waitingEntriesOfReplica(state: ThreadState): readonly ThreadEntry[] {
 
 /**
  * Fetches and reconciles every waiting request across all connected hosts, combining RPC snapshots
- * with live thread replicas and workflow suggestion updates.
+ * with live thread replicas, workflow suggestion updates, and tasks waiting directly on the user.
  */
-export function useInboxRequests(
-  rows: readonly OverviewRow[],
-  language: string,
-): InboxRequestItem[] {
+export function useInboxRequests(language: string): InboxRequestItem[] {
   const [mountId] = useState(() => ++mountSeq)
 
   const waitingSessions = useSessionsStore(useShallow((s) => waitingSessionSummaries(s.byId)))
+  const tasks = useTasksStore((s) => s.summaries)
   const hostsStatus = useHostsStore((s) => s.status)
   const buckets = useInboxRequestsStore((s) => s.bySession)
   const versions = useInboxRequestsStore((s) => s.versions)
   const suggestionsById = useSuggestionsStore((s) => s.byId)
 
-  // 仅订阅存在待处理请求的会话 replica，避免无关后台会话流式输出触发 Inbox 重渲染。
   const waitingReplicaStates = useThreadsStore(
     useShallow((s) => waitingSessions.map((summary) => s.replicas[summary.id]?.state)),
   )
 
   const referencedSessionIds = useMemo(() => {
     const ids = new Set<string>()
-    for (const row of rows) {
-      if (row.kind !== 'task' || row.state !== 'you') continue
-      if (row.task.needKinds && row.task.needKinds.length > 0) continue
-      for (const step of row.task.steps) {
+    for (const task of Object.values(tasks)) {
+      if (task.archivedAt !== null || task.status !== 'running' || !task.needsYou) continue
+      if (task.needKinds && task.needKinds.length > 0) continue
+      for (const step of task.steps) {
         if (step.sessionId) ids.add(step.sessionId)
       }
     }
@@ -391,7 +375,7 @@ export function useInboxRequests(
       }
     }
     return [...ids]
-  }, [rows, waitingSessions, buckets, waitingReplicaStates])
+  }, [tasks, waitingSessions, buckets, waitingReplicaStates])
 
   const referencedSessions = useSessionsStore(
     useShallow((s) => {
@@ -404,8 +388,6 @@ export function useInboxRequests(
     }),
   )
 
-  // Key every waiting session by its permission count, host reachability, invalidation version,
-  // and mount generation so streaming text stays quiet while 1->0->1 / re-suggested cards always refresh.
   const fetchPlan = useMemo(
     () =>
       waitingSessions.map((summary) => {
@@ -445,9 +427,7 @@ export function useInboxRequests(
 
       if (bucket) {
         for (const rawEntry of bucket.entries) {
-          // Prefer the live replica entry when available so external/local answers settle instantly.
           const liveEntry = replicaState?.byId[rawEntry.id] ?? rawEntry
-          // bot_work 的工具权限由 Bot 接管或上报到 bot_main 呈现，此处仅保留非工具直审项（站点/应用/设备/控制等）。
           if (summary.origin === 'bot_work' && liveEntry.kind === 'tool') continue
           if (!isEntryWaiting(liveEntry)) continue
           const workId =
@@ -480,7 +460,6 @@ export function useInboxRequests(
         }
       }
 
-      // Also include waiting entries present in an already-open live replica if the RPC lags behind.
       if (replicaState) {
         for (const entry of waitingEntriesOfReplica(replicaState)) {
           const key = `${summary.id}:${entry.id}`
@@ -502,7 +481,6 @@ export function useInboxRequests(
         }
       }
 
-      // Keep a brief placeholder row while a waiting session's first RPC read is still in flight.
       if (addedForSession === 0 && !bucket?.loaded) {
         const hostId = hostOfPath(summary.projectPath)
         items.push({
@@ -515,10 +493,7 @@ export function useInboxRequests(
           agentHostId: hostId,
           projectPath: summary.projectPath,
           requestKind: 'permission',
-          filterKind: 'permission',
           risk: null,
-          batchEligible: false,
-          batchOptions: null,
           monoTitle: false,
           title: summary.title?.trim() || summary.id,
           subtitleSession: summary.title?.trim() || summary.id,
@@ -527,28 +502,23 @@ export function useInboxRequests(
       }
     }
 
-    // Tasks that wait directly on the user (person step, review, blocked) without a step session wait.
-    for (const row of rows) {
-      if (row.kind !== 'task' || row.state !== 'you') continue
-      if (!hasOwnTaskNeed(row.task, referencedSessions)) continue
-      const key = row.key
+    for (const task of Object.values(tasks)) {
+      if (!hasOwnTaskNeed(task, referencedSessions)) continue
+      const key = `task:${task.id}`
       if (seenKeys.has(key)) continue
       seenKeys.add(key)
       items.push({
         source: 'task',
         key,
-        task: row.task,
-        row,
-        hostId: row.hostId,
+        task,
+        hostId: hostOfPath(task.projectPath),
+        projectPath: task.projectPath,
         requestKind: 'task',
-        filterKind: 'task',
         risk: null,
-        batchEligible: false,
-        batchOptions: null,
         monoTitle: false,
-        title: row.task.title,
-        subtitleSession: row.task.workflowName,
-        askedAt: row.updatedAt,
+        title: task.title,
+        subtitleSession: task.workflowName,
+        askedAt: task.updatedAt,
       })
     }
 
@@ -559,7 +529,7 @@ export function useInboxRequests(
     waitingReplicaStates,
     suggestionsById,
     referencedSessions,
-    rows,
+    tasks,
     language,
   ])
 }

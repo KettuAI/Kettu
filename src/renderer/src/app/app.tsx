@@ -56,6 +56,9 @@ import { HostFootBar } from '@renderer/features/account/host-foot-bar'
 import { HostSwitcher } from '@renderer/features/account/host-switcher'
 import { CompletedSelectionBar } from '@renderer/features/sidebar/completed-pick'
 import { ActivitySidebarBody } from '@renderer/features/sidebar/activity-sidebar'
+import { DecisionEnlargeOverlay } from '@renderer/features/inbox/decision-enlarge-overlay'
+import { InboxToastHost } from '@renderer/features/inbox/inbox-toast'
+import { RequestBar } from '@renderer/features/inbox/request-bar'
 import { SidebarList, SidebarNotices } from '@renderer/features/sidebar/app-sidebar'
 import { GroupFolderDialog } from '@renderer/features/sidebar/group-folder-dialog'
 import { SidebarHeadActions } from '@renderer/features/sidebar/sidebar-head-actions'
@@ -660,6 +663,7 @@ export function App() {
           </div>
         )}
         <Toaster />
+        <DecisionEnlargeOverlay />
         <QuitHint />
         <ZoomHint />
         {/* Mounted after Workbench and LaunchCover so Electron's document-order drag regions
@@ -684,6 +688,7 @@ const SIDEBAR_LIST = (
 )
 const SIDEBAR_NOTICES = (
   <>
+    <RequestBar variant="classic" />
     <CompletedSelectionBar />
     <SidebarNotices />
     <HostFootBar />
@@ -1001,6 +1006,7 @@ function MainFrame() {
       <div ref={content} className="isolate h-full w-full min-w-0 shrink-0">
         {MAIN_AREA}
       </div>
+      <InboxToastHost />
       <span ref={wing} aria-hidden className="kettu-slide__wing" />
     </div>
   )

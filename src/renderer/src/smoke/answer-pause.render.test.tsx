@@ -6,8 +6,6 @@ import { MotionGlobalConfig } from 'motion/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { PermissionOption, ThreadEntry } from '@shared/thread'
 import { TooltipProvider } from '@renderer/components/ui/tooltip'
-import OverviewPage from '@renderer/features/overview/overview-page'
-import { useOverviewUiStore } from '@renderer/features/overview/use-overview'
 import { SessionView } from '@renderer/features/session/session-view'
 import { applyLanguage } from '@renderer/lib/i18n'
 import { useSessionsStore } from '@renderer/stores/sessions'
@@ -129,114 +127,6 @@ afterEach(() => {
   vi.restoreAllMocks()
   useThreadsStore.setState({ replicas: {} })
   Object.defineProperty(window, 'kettu', { value: kettu, configurable: true })
-})
-
-describe('Overview', () => {
-  const stage = () => document.querySelector<HTMLElement>('.k-ov-stage')!
-  const title = () => stage().querySelector('.k-ov-detail-title')!.textContent
-  const allow = () => stage().querySelector<HTMLElement>('[data-ov-primary]')!
-  const deny = () => stage().querySelector<HTMLElement>('[data-ov-secondary]')!
-  const spoken = () => stage().querySelector('[aria-live]')!.textContent
-
-  async function open(key = 'a') {
-    useViewStore.setState((s) => ({ main: { ...s.main, kind: 'overview' } as never }))
-    act(() => {
-      useOverviewUiStore.getState().resetSessionView()
-      useOverviewUiStore.getState().setTab('review', true)
-      useOverviewUiStore.getState().setPicked('review', `${SESSION}:${key}`)
-    })
-    render(
-      <TooltipProvider>
-        <OverviewPage />
-      </TooltipProvider>,
-    )
-    await settle()
-    expect(title()).toContain(`run ${key}`)
-  }
-
-  it('drops clicks and keys right after the next request came by itself', async () => {
-    await open()
-    elsewhere('b', 'c')
-    expect(title()).not.toContain('run a')
-    expect(spoken()).toBe(title())
-    expect(stage().hasAttribute('data-answer-pause')).toBe(true)
-
-    click(allow())
-    click(deny())
-    press('Enter')
-    press('Enter', { metaKey: true })
-    press('Escape')
-    later(400)
-    click(allow())
-    await settle()
-    expect(asked()).toEqual([])
-
-    later(250)
-    await settle()
-    expect(asked()).toEqual([])
-    const shown = title()!.includes('run b') ? 'ask-b' : 'ask-c'
-    click(allow())
-    await settle()
-    expect(asked()).toEqual([shown])
-  })
-
-  it('drops a press and a held key that go on past the pause', async () => {
-    await open()
-    elsewhere('b', 'c')
-    fireEvent.pointerDown(allow())
-    press('Enter')
-    later(700)
-    fireEvent.click(allow(), { detail: 1 })
-    press('Enter', { repeat: true })
-    await settle()
-    expect(asked()).toEqual([])
-    press('Enter')
-    await settle()
-    expect(asked()).toHaveLength(1)
-  })
-
-  it('takes an answer at once after the user chose another request', async () => {
-    await open()
-    press('j')
-    const [first] = title()!.match(/run \w/)!
-    press('Enter')
-    await settle()
-    expect(asked()).toEqual([`ask-${first.at(-1)}`])
-  })
-
-  it('ends the pause when the user chooses another request', async () => {
-    await open()
-    elsewhere('b', 'c')
-    const row = [...document.querySelectorAll<HTMLElement>('[data-home-row-key]')].at(-1)!
-    fireEvent.click(row.querySelector('button') ?? row)
-    click(allow())
-    await settle()
-    expect(asked()).toHaveLength(1)
-  })
-
-  it('never slows down answering one request after another', async () => {
-    await open()
-    for (const left of [['b', 'c'], ['c'], []]) {
-      click(allow())
-      await settle()
-      elsewhere(...left)
-      expect(stage().hasAttribute('data-answer-pause')).toBe(false)
-      // The way past the short stay on what was answered.
-      const next = stage().querySelector<HTMLElement>('.k-ov-next')
-      if (next) fireEvent.click(next)
-    }
-    expect(asked().sort()).toEqual(['ask-a', 'ask-b', 'ask-c'])
-  })
-
-  it('pauses the same with less motion', async () => {
-    document.documentElement.dataset.reduceMotion = 'always'
-    await open()
-    elsewhere('b', 'c')
-    click(allow())
-    await settle()
-    expect(asked()).toEqual([])
-    delete document.documentElement.dataset.reduceMotion
-  })
 })
 
 describe('The session', () => {
