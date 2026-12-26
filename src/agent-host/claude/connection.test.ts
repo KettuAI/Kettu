@@ -7086,6 +7086,145 @@ describe('sessions', () => {
     ])
     expect(s.sdk.queries).toHaveLength(0)
   })
+
+  it('streams transcripts line-by-line during rewindSession and forkSession past an injected line/string ceiling (#11314)', async () => {
+    const config = await mkdtemp(path.join(os.tmpdir(), 'kettu-claude-stream-'))
+    dirs.push(config)
+    const maxLineBytes = 512
+    const seenLineBytes: number[] = []
+    const s = await setup({ CLAUDE_CONFIG_DIR: config }, undefined, undefined, {
+      transcriptOptions: {
+        highWaterMark: 48,
+        maxLineBytes,
+        onDecodedLine: (bytes) => seenLineBytes.push(bytes),
+      },
+    })
+    const folder = path.join(config, 'projects', '-repo')
+    await mkdir(folder, { recursive: true })
+    const records: unknown[] = [
+      {
+        type: 'user',
+        uuid: 'u1',
+        parentUuid: null,
+        message: { role: 'user', content: [{ type: 'text', text: 'Turn 1 中文🚀' }] },
+      },
+      {
+        type: 'assistant',
+        uuid: 'a1',
+        parentUuid: 'u1',
+        message: { id: 'msg_mid_target', content: [{ type: 'text', text: 'Middle reply' }] },
+      },
+    ]
+    let prev = 'a1'
+    for (let i = 0; i < 30; i++) {
+      const uid = `t_${i}`
+      records.push({
+        type: 'user',
+        uuid: uid,
+        parentUuid: prev,
+        message: {
+          role: 'user',
+          content: [{ type: 'tool_result', tool_use_id: `call_${i}`, content: 'x'.repeat(200) }],
+        },
+      })
+      prev = uid
+    }
+    records.push(
+      {
+        type: 'system',
+        subtype: 'compact_boundary',
+        uuid: 'cb1',
+        parentUuid: null,
+        logicalParentUuid: prev,
+      },
+      {
+        type: 'user',
+        uuid: 'cs1',
+        parentUuid: 'cb1',
+        isCompactSummary: true,
+        message: {
+          role: 'user',
+          content: 'This session is being continued from a previous conversation.',
+        },
+      },
+      {
+        type: 'user',
+        uuid: 'u2',
+        parentUuid: 'cs1',
+        message: { role: 'user', content: [{ type: 'text', text: 'Turn 2 edit target' }] },
+      },
+      {
+        type: 'assistant',
+        uuid: 'a2',
+        parentUuid: 'u2',
+        message: { id: 'msg_last', content: [{ type: 'text', text: 'Final reply' }] },
+      },
+    )
+    const serialized = records.map((r) => JSON.stringify(r)).join('\n')
+    // Whole file is many times larger than maxLineBytes, proving no whole-file string is allocated.
+    expect(Buffer.byteLength(serialized, 'utf8')).toBeGreaterThan(maxLineBytes * 10)
+    await writeFile(path.join(folder, 'big.jsonl'), serialized)
+    await writeFile(
+      path.join(folder, 'fork-of-big.jsonl'),
+      [
+        {
+          type: 'user',
+          uuid: 'f1',
+          parentUuid: null,
+          forkedFrom: { sessionId: 'big', messageUuid: 'u1' },
+          message: { role: 'user', content: [{ type: 'text', text: 'Turn 1 中文🚀' }] },
+        },
+        {
+          type: 'assistant',
+          uuid: 'f2',
+          parentUuid: 'f1',
+          forkedFrom: { sessionId: 'big', messageUuid: 'a1' },
+          message: { id: 'msg_mid_target', content: [{ type: 'text', text: 'Middle reply' }] },
+        },
+      ]
+        .map((r) => JSON.stringify(r))
+        .join('\n'),
+    )
+    // SDK history omits pre-compaction turns so forkSession must find msg_mid_target via streaming transcript().
+    s.sdk.history.set('big', [
+      {
+        type: 'assistant',
+        uuid: 'a2',
+        session_id: 'big',
+        parent_tool_use_id: null,
+        message: { id: 'msg_last', content: [{ type: 'text', text: 'Final reply' }] },
+      },
+    ])
+
+    const forked = await s.connection.forkSession(
+      'big',
+      '/repo',
+      {},
+      { messageId: 'msg_mid_target', text: 'Middle reply', occurrence: 1 },
+    )
+    expect(forked.sessionId).toBe('fork-of-big')
+    expect(s.sdk.calls.filter((call) => call.method === 'forkSession').at(-1)?.args).toEqual([
+      'big',
+      { dir: '/repo', upToMessageId: 'a1' },
+    ])
+
+    const rewound = await s.connection.rewindSession!(
+      'big',
+      '/repo',
+      { ref: 'u2', text: 'Turn 2 edit target', occurrence: 1 },
+      'Edited',
+    )
+    expect(rewound).toEqual({
+      sessionId: 'fork-of-big',
+      refs: { u1: 'f1', a1: 'f2' },
+    })
+    expect(s.sdk.calls.filter((call) => call.method === 'forkSession').at(-1)?.args).toEqual([
+      'big',
+      { dir: '/repo', upToMessageId: 'cs1', title: 'Edited' },
+    ])
+    expect(seenLineBytes.length).toBeGreaterThan(30)
+    expect(Math.max(...seenLineBytes)).toBeLessThanOrEqual(maxLineBytes)
+  })
 })
 
 describe('subagents', () => {
