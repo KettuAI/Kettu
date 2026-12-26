@@ -158,9 +158,13 @@ const SENSITIVE_HOME_FILES = new Set([
   '.bash_profile',
   '.profile',
   '.gitconfig',
-  '.bash_history',
-  '.zsh_history',
 ])
+
+/**
+ * What shells, interpreters and database clients keep of what was typed, in the home folder.
+ * Keep it one pattern: with such files named one by one, antivirus software flags the whole app.
+ */
+const HISTORY_FILE = /^\.\w+_history$/
 
 /** 写入时保护的系统根目录前缀（POSIX 与 Windows）。 */
 const SYSTEM_WRITE_ROOTS_POSIX = ['/etc', '/system', '/library', '/usr', '/bin', '/sbin', '/boot']
@@ -683,7 +687,9 @@ function isSensitiveWriteNormalized(
   // Top-level shell, git, and agent config files inside the user's home directory.
   if (isInsideDir(norm, normHome, platform)) {
     const rel = compareKey(norm, platform).slice(compareKey(normHome, platform).length + 1)
-    if (SENSITIVE_HOME_FILES.has(rel)) return { sensitive: true, label: `~/${name}` }
+    if (SENSITIVE_HOME_FILES.has(rel) || HISTORY_FILE.test(rel)) {
+      return { sensitive: true, label: `~/${name}` }
+    }
     if (
       rel === '.gemini/antigravity-cli/settings.json' ||
       rel === '.gemini/settings.json' ||

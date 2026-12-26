@@ -276,7 +276,7 @@ describe('watchSubframes with isolated GenUI frames', () => {
     expect(revokedB).toHaveBeenCalledTimes(1)
   })
 
-  it('revokes if a GenUI frame does not commit with an opaque origin or creates a nested frame', () => {
+  it('revokes if a GenUI frame does not commit with an opaque origin, but not for a frame inside one', () => {
     const frames = new GenUiFrames()
     const winNonOpaque = new FakeContents(1)
     attachGuard(winNonOpaque, frames)
@@ -291,9 +291,8 @@ describe('watchSubframes with isolated GenUI frames', () => {
     winNested.commitFrame(genuiFrame, url2, 'null')
     expect(isRevoked(asContents(winNested))).toBe(false)
 
-    // Nested subframes inside a GenUI frame are never permitted.
-    winNested.addChildFrame(genuiFrame)
-    expect(isRevoked(asContents(winNested))).toBe(true)
+    winNested.commitFrame(winNested.addChildFrame(genuiFrame), 'about:srcdoc', 'null')
+    expect(isRevoked(asContents(winNested))).toBe(false)
   })
 
   it('revokes if a previously closed or post-reload GenUI URL is framed again', () => {
@@ -482,6 +481,10 @@ describe('GenUI navigation, network, window-open, and permission guards', () => 
     expect(check({ url: 'data:text/plain,ok', frame: asFrame(freshChild) })).toBe(false)
     expect(check({ url: 'blob:null/1234', frame: asFrame(freshChild) })).toBe(false)
 
+    // A frame the card makes is held to the same.
+    const inner = winA.addChildFrame(freshChild)
+    inner.url = 'about:srcdoc'
+
     for (const blocked of [
       'https://example.com/leak',
       'https://cdn.jsdelivr.net/npm/chart.js',
@@ -493,6 +496,7 @@ describe('GenUI navigation, network, window-open, and permission guards', () => 
       urlA,
     ]) {
       expect(check({ url: blocked, frame: asFrame(freshChild) })).toBe(true)
+      expect(check({ url: blocked, frame: asFrame(inner) })).toBe(true)
     }
 
     // Already-committed GenUI frame cannot load another GenUI URL either.

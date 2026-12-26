@@ -1,4 +1,5 @@
 import { create } from 'zustand'
+import { isOutOfReach } from '@renderer/lib/covered'
 import type { SidebarTabStop } from '@renderer/stores/sessions'
 
 interface SidebarTabStopState {
@@ -43,7 +44,7 @@ function keyOf(row: HTMLElement): string {
 export function resolveSidebarTabStop(list: HTMLElement): void {
   let first: string | null = null
   for (const row of list.querySelectorAll<HTMLElement>('[data-row-stop], [data-sidebar-group]')) {
-    if (row.closest('[inert]')) continue
+    if (isOutOfReach(row)) continue
     const key = keyOf(row)
     if (key === wanted) return commit(key)
     first ??= key

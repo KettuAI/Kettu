@@ -85,6 +85,16 @@ function decisionEventText(event: FromKettuEvent | undefined, t: Translate): str
   if (event.kind === 'work_stall') {
     return t('kettuEvent.workStall', { count: event.minutes })
   }
+  if (event.kind === 'work_asks') {
+    if (event.ask === 'plan') return t('kettuEvent.workAsks.plan')
+    return event.label
+      ? t(`kettuEvent.workAsks.${event.ask}`, { label: event.label })
+      : t(`kettuEvent.workAsks.${event.ask}Bare`)
+  }
+  if (event.kind === 'file_access_allowed') {
+    return t('kettuEvent.fileAccessAllowed', { label: event.label })
+  }
+  if (event.kind === 'file_access_reopened') return t('kettuEvent.fileAccessReopened')
   if (event.kind === 'inbox_answer') {
     if (event.label) {
       return event.note
@@ -470,15 +480,18 @@ export function QueueStack({
           const sendKeys =
             canHintShortcut && firstSendable?.id === item.id ? 'Mod+Enter' : undefined
           const sender = item.from && (item.from.job ?? item.from.bot)?.name
+          const fromTitle = sender || item.from?.title
           const from = [
             item.device && t('queue.from', { device: item.device.name }),
-            item.from &&
-              !report &&
+            // Kettu's notice about a session names that session alone, as the thread does.
+            !report &&
               !decisionEvent &&
-              (sender || item.from.title) &&
-              t('queue.fromSession', { title: sender ?? item.from.title }),
-            item.kettu && !report && !decisionEvent && t('queue.fromKettu'),
-          ].filter((one): one is string => !!one)
+              (fromTitle
+                ? t('queue.fromSession', { title: fromTitle })
+                : item.kettu && t('queue.fromKettu')),
+          ]
+            .filter(Boolean)
+            .join(' · ')
           const card = (
             <div
               key={item.id}
@@ -519,11 +532,11 @@ export function QueueStack({
                   )}
                 </span>
               )}
-              {from.map((one) => (
-                <span key={one} className="kettu-queue__from">
-                  {one}
+              {from && (
+                <span className="kettu-queue__from" title={from}>
+                  {from}
                 </span>
-              ))}
+              )}
               {i === 0 && queuePaused && (
                 <span className="kettu-queue__paused">
                   {t('queue.paused')}
@@ -532,29 +545,31 @@ export function QueueStack({
                   </button>
                 </span>
               )}
-              <span className="kettu-queue__count">
-                {t('queue.count', { count: n })}
-                <Glyph icon={ArrowUp01Icon} size={12} />
-              </span>
-              <span className="kettu-queue__actions">
-                {canSend && (
-                  <QueueAction
-                    label={t('queue.sendNow')}
-                    tip={sendTip}
-                    shortcut={sendKeys}
-                    onClick={() => sendNow(item)}
-                  >
-                    <ReturnGlyph />
+              <span className="kettu-queue__end">
+                <span className="kettu-queue__count">
+                  {t('queue.count', { count: n })}
+                  <Glyph icon={ArrowUp01Icon} size={12} />
+                </span>
+                <span className="kettu-queue__actions">
+                  {canSend && (
+                    <QueueAction
+                      label={t('queue.sendNow')}
+                      tip={sendTip}
+                      shortcut={sendKeys}
+                      onClick={() => sendNow(item)}
+                    >
+                      <ReturnGlyph />
+                    </QueueAction>
+                  )}
+                  {canEdit && (
+                    <QueueAction label={t('queue.edit')} onClick={() => edit(item)}>
+                      <Glyph icon={Undo03Icon} size={14} />
+                    </QueueAction>
+                  )}
+                  <QueueAction label={t('queue.remove')} onClick={() => remove(item)}>
+                    <Glyph icon={Cancel01Icon} size={14} />
                   </QueueAction>
-                )}
-                {canEdit && (
-                  <QueueAction label={t('queue.edit')} onClick={() => edit(item)}>
-                    <Glyph icon={Undo03Icon} size={14} />
-                  </QueueAction>
-                )}
-                <QueueAction label={t('queue.remove')} onClick={() => remove(item)}>
-                  <Glyph icon={Cancel01Icon} size={14} />
-                </QueueAction>
+                </span>
               </span>
             </div>
           )
@@ -569,7 +584,7 @@ export function QueueStack({
                 number: i + 1,
                 count: n,
                 text: text || (attachments === 0 && !report ? t('queue.attachment') : ''),
-                ...(from.length > 0 ? { from: from.join(' · ') } : {}),
+                ...(from ? { from } : {}),
                 paused,
                 front: p.front > 0.5,
                 shown: p.content,

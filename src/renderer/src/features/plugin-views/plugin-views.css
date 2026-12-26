@@ -38,7 +38,7 @@
   overflow: hidden;
   text-overflow: ellipsis;
 }
-.kpv-scope > span + span::before {
+.kpv-scope > span:where(:not(:first-child))::before {
   margin: 0 8px;
   content: '·';
 }

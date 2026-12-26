@@ -154,8 +154,6 @@ const asContents = (contents: FakeContents) => contents as unknown as WebContent
 function setup(opts?: {
   openedArtifacts?: Set<string>
   openedGenUi?: Set<string>
-  /** The isolated frame that may hold frames. */
-  holder?: string
   commitTimeoutMs?: number
 }) {
   const contents = new FakeContents()
@@ -167,7 +165,6 @@ function setup(opts?: {
   watchSubframes(asContents(contents), {
     isOpenedArtifact: (origin) => openedArtifacts.has(origin),
     isOpenedIsolatedFrame: (url) => openedGenUi.has(url),
-    mayHoldFrames: (url) => opts?.holder === url,
     onRevoked,
     onRestored,
     onSubframeIsolated: (event) => isolated.push(event),
@@ -250,10 +247,10 @@ describe('watchSubframes slow trusted subframes and early teardown (#5629)', () 
     expect(isRevoked(asContents(contents))).toBe(false)
     expect(isSubframeIsolated(asContents(contents), frame.frameTreeNodeId)).toBe(false)
 
-    // Nested frames inside a GenUI frame remain strictly revoked.
+    // From here on it may hold frames like any other.
     contents.addChildFrame(frame)
-    expect(isRevoked(asContents(contents))).toBe(true)
-    expect(onRevoked).toHaveBeenCalledTimes(1)
+    expect(isRevoked(asContents(contents))).toBe(false)
+    expect(onRevoked).not.toHaveBeenCalled()
   })
 
   it('isolates a trusted subframe that fails to load or commits an opaque Chromium error page without revoking the window', async () => {
@@ -455,21 +452,20 @@ describe('watchSubframes strict security boundary enforcement', () => {
     expect(b.onRevoked).toHaveBeenCalledTimes(1)
   })
 
-  it('lets a plugin’s page hold empty frames without costing the window its access', () => {
-    const { contents, onRevoked } = setup({
-      openedGenUi: new Set([GENUI_URL, OTHER_GENUI_URL]),
-      holder: GENUI_URL,
-    })
-    const page = contents.addChildFrame()
-    contents.startNavigation(page, GENUI_URL)
-    contents.commitFrame(page, GENUI_URL, 'null')
-    contents.commitFrame(contents.addChildFrame(page), 'about:blank', 'null')
+  it('lets an opened isolated frame hold frames without costing the window its access', () => {
+    const { contents, onRevoked } = setup()
+    const card = contents.addChildFrame()
+    contents.startNavigation(card, GENUI_URL)
+    contents.commitFrame(card, GENUI_URL, 'null')
+    contents.commitFrame(contents.addChildFrame(card), 'about:blank', 'null')
+    contents.commitFrame(contents.addChildFrame(card), 'about:srcdoc', 'null')
+    // What an address its policy refuses leaves behind.
+    contents.commitFrame(contents.addChildFrame(card), 'chrome-error://chromewebdata/', 'null')
+    expect(isRevoked(asContents(contents))).toBe(false)
     expect(onRevoked).not.toHaveBeenCalled()
 
-    const card = contents.addChildFrame()
-    contents.startNavigation(card, OTHER_GENUI_URL)
-    contents.commitFrame(card, OTHER_GENUI_URL, 'null')
-    contents.addChildFrame(card)
+    // The page's own frames are held to the same rules as before.
+    contents.commitFrame(contents.addChildFrame(), 'about:blank', 'null')
     expect(onRevoked).toHaveBeenCalledTimes(1)
   })
 

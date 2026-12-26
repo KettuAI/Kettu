@@ -23,6 +23,7 @@ import {
   type ProviderModel,
   type ProviderNewModels,
 } from '@shared/providers'
+import { realModelId, withRealIds } from './disguised-ids'
 import { agentModelsOf, isAgentModel, withPublicContext } from './model-facts'
 
 /** How long a tick, or its absence, is remembered for a model the provider stopped listing. */
@@ -111,12 +112,13 @@ function refreshed(model: ProviderModel, match: ProviderDiscoveredModel): Provid
  *   them when nothing about them is worth keeping; a partial one leaves them as they are.
  * - Data on the models it has is refreshed, except for the fields the user edited.
  * - Models it has for the first time are added, ticked as the provider's choice for new ones says.
+ * - Disguised ids give way to the real ones once those are listed; `renamed` has the new by the old.
  */
 export function mergeUpstreamModels(
-  currentModels: readonly ProviderModel[],
+  storedModels: readonly ProviderModel[],
   listed: readonly ProviderDiscoveredModel[],
   options: MergeUpstreamOptions,
-): { changed: boolean; models: ProviderModel[] } {
+): { changed: boolean; models: ProviderModel[]; renamed: Readonly<Record<string, string>> } {
   const complete = options.complete !== false
   const missing = (model: ProviderModel): ProviderModel =>
     model.missingUpstream && model.missingSince !== undefined
@@ -124,11 +126,14 @@ export function mergeUpstreamModels(
       : { ...model, missingUpstream: true, missingSince: options.now }
 
   if (listed.length === 0) {
-    if (!complete || !options.isLocal) return { changed: false, models: [...currentModels] }
-    const changed = currentModels.some((model) => !model.missingUpstream)
+    if (!complete || !options.isLocal) {
+      return { changed: false, models: [...storedModels], renamed: {} }
+    }
+    const changed = storedModels.some((model) => !model.missingUpstream)
     return {
       changed,
-      models: currentModels.map((model) => (model.missingUpstream ? model : missing(model))),
+      models: storedModels.map((model) => (model.missingUpstream ? model : missing(model))),
+      renamed: {},
     }
   }
 
@@ -136,10 +141,19 @@ export function mergeUpstreamModels(
   for (const item of agentModelsOf(listed)) {
     if (!upstreamById.has(item.id)) upstreamById.set(item.id, item)
   }
+  for (const id of upstreamById.keys()) {
+    const real = realModelId(id)
+    if (real !== null && upstreamById.has(real)) upstreamById.delete(id)
+  }
   const policy = newModelsPolicy(options.newModels, {
-    size: complete ? upstreamById.size : Math.max(upstreamById.size, currentModels.length),
-    allTicked: currentModels.length > 0 && currentModels.every((model) => model.enabled),
+    size: complete ? upstreamById.size : Math.max(upstreamById.size, storedModels.length),
+    allTicked: storedModels.length > 0 && storedModels.every((model) => model.enabled),
   })
+  const { models: currentModels, renamed } = withRealIds(
+    storedModels,
+    (id) => upstreamById.has(id),
+    policy === 'all',
+  )
   const inMenu = currentModels.filter((model) => model.enabled).map((model) => model.id)
   // Nobody chose yet, so the menu gets its first models here.
   const untouched = options.cleared !== true && options.picked !== true && inMenu.length === 0
@@ -196,6 +210,6 @@ export function mergeUpstreamModels(
     )
   }
 
-  const changed = JSON.stringify(nextModels) !== JSON.stringify(currentModels)
-  return { changed, models: changed ? nextModels : [...currentModels] }
+  const changed = JSON.stringify(nextModels) !== JSON.stringify(storedModels)
+  return { changed, models: changed ? nextModels : [...storedModels], renamed }
 }

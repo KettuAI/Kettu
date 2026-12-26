@@ -204,6 +204,11 @@
     "needSession": {
       "text": "打开一个 {{agent}} 会话后会出现新模型",
       "open": "打开会话"
+    },
+    "withheld": {
+      "text": "没有 Claude、GPT 等模型",
+      "hint": "{{agent}} 会按联网所在的地区决定是否列出 Claude、GPT 和 Gemini。请检查它使用的代理，再打开一个新会话重新读取模型。",
+      "open": "检查代理"
     }
   },
   "heldOutside": {
@@ -534,6 +539,7 @@
     "notOnDisk": "它不是磁盘上的文件，无法添加。",
     "theAgent": "智能体",
     "folderOtherHost": "这台电脑上的文件夹不能发到另一台电脑上的会话，请改为添加里面的文件。",
+    "folderWeb": "网页端不支持拖入文件夹，请改为添加里面的文件。",
     "tooLargeOtherHost": "超过 {{limit}}，太大，无法发到另一台电脑。",
     "btw": "在侧聊里问一句，不打断这边",
     "sideNoAttachments": "/btw 只带文字，附件请到侧聊里加"

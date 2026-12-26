@@ -1611,9 +1611,10 @@ const css = /* css */ `
 }
 
 /* 折叠工具组及非活跃（inert）区域内的运行态扫光与旋转动画立即暂停，防止离屏隐藏态空转 */
-.ui-tcc-group:not([data-open]) > .ui-tcc__body :is(.ui-tcc__glint, .ui-tcc__glint > span, .ui-tcc__spinner),
-.ui-tcc__body[inert] :is(.ui-tcc__glint, .ui-tcc__glint > span, .ui-tcc__spinner),
-.ui-tcc[inert] :is(.ui-tcc__glint, .ui-tcc__glint > span, .ui-tcc__spinner) {
+.ui-tcc-group:not([data-open]) > .ui-tcc__body :is(.ui-tcc__glint, .ui-tcc__spinner),
+.ui-tcc__body[inert] :is(.ui-tcc__glint, .ui-tcc__spinner),
+.ui-tcc[inert] :is(.ui-tcc__glint, .ui-tcc__spinner) {
+  --loop-play: paused;
   animation-play-state: paused;
 }
 

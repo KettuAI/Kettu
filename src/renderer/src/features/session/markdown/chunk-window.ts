@@ -15,8 +15,10 @@ import { EntryIdContext, SessionIdContext } from '../media/grants'
 import { drewContents } from '../scroll-steady'
 
 // A long reply draws only the chunks near the view. The others leave a space of their height, so
-// a reply of 200 KB costs the page no more than the window it shows. Whatever needs the reply as a
-// whole, such as a find, a comment on a passage or the printer, has it drawn whole meanwhile.
+// a reply of 200 KB costs the page no more than the window it shows. The chunks seen last rest
+// drawn out of view, where `content-visibility` skips them, so reading back and forth draws none
+// of them again. Whatever needs the reply as a whole, such as a find, a comment on a passage or
+// the printer, has it drawn whole meanwhile.
 
 /** A reply of more chunks than this, some 200 blocks, draws only those near the view. */
 export const WINDOWED_CHUNKS = 8
@@ -26,6 +28,24 @@ export const AWAY_ATTR = 'data-chunk-away'
 
 // Chunks at the end that are always drawn, since a reply being written changes them.
 const TAIL_CHUNKS = 2
+
+/** How many chunks rest out of view, some 50 windows of text, in all the replies together. */
+const MAX_RESTING = 16
+
+// A chunk near the view for less than this was only flown past, and does not rest.
+const SEEN_MS = 250
+
+/** The chunks that rest, the longest unseen first, each with what takes it away. */
+const resting = new Map<Element, () => void>()
+
+function rest(chunk: Element, takeAway: () => void): void {
+  resting.delete(chunk)
+  resting.set(chunk, takeAway)
+  if (resting.size <= MAX_RESTING) return
+  const [oldest, take] = resting.entries().next().value!
+  resting.delete(oldest)
+  take()
+}
 
 // A guess at a chunk's height until one is drawn to measure by.
 const PX_PER_CHARACTER = 0.35
@@ -182,15 +202,27 @@ export function useChunkWindow(
   // Chunks out of view that stay drawn for what the reader has in them, or for being the last.
   const staying = useRef(new Set<Element>())
   const used = useRef(new WeakSet<Element>())
+  // The heights of the chunks that rest.
+  const rested = useRef(new Map<number, number>())
 
   // Before the effect that watches, whose new watches its cleanup must not end.
   useLayoutEffect(() => {
     const watched = watching.current
     const stayed = staying.current
+    const heights = rested.current
     return () => {
-      for (const stop of watched.values()) stop()
+      for (const [chunk, stop] of watched) {
+        stop()
+        resting.delete(chunk)
+      }
       watched.clear()
       stayed.clear()
+      if (heights.size === 0) return
+      // The reply closes, or its session is kept behind another: it comes back with what is near.
+      const kept = new Map([...latest.current.kept, ...heights])
+      heights.clear()
+      latest.current = { ...latest.current, kept }
+      setState((state) => ({ ...state, away: kept }))
     }
   }, [enabled])
 
@@ -205,6 +237,7 @@ export function useChunkWindow(
       stop()
       watching.current.delete(chunk)
       staying.current.delete(chunk)
+      resting.delete(chunk)
     }
     const draw = (index: number): void =>
       setState((state) => {
@@ -213,22 +246,35 @@ export function useChunkWindow(
       })
     const watch = (chunk: Element, index: number): void => {
       const isAway = chunk.hasAttribute(AWAY_ATTR)
+      let since = performance.now()
+      const takeAway = (): void => {
+        const height = rested.current.get(index)
+        rested.current.delete(index)
+        if (height === undefined) return
+        if (staysDrawn(chunk)) staying.current.add(chunk)
+        else setState((state) => ({ ...state, away: new Map(state.away).set(index, height) }))
+      }
       const stopNear = watchNear(chunk, scroller, (near) => {
         if (near) {
+          since = performance.now()
           staying.current.delete(chunk)
+          resting.delete(chunk)
+          rested.current.delete(index)
           draw(index)
           return
         }
         if (isAway || used.current.has(chunk)) return
-        const { chunks: now, kept: before } = latest.current
+        const { chunks: now } = latest.current
         if (index >= now.length - TAIL_CHUNKS || staysDrawn(chunk)) {
           staying.current.add(chunk)
           return
         }
         if (SHARED.test(now[index]?.text ?? '')) return
         const { height } = chunk.getBoundingClientRect()
-        if (height <= 0 || before.get(index) === height) return
-        setState((state) => ({ ...state, away: new Map(state.away).set(index, height) }))
+        if (height <= 0) return
+        rested.current.set(index, height)
+        if (performance.now() - since < SEEN_MS) takeAway()
+        else rest(chunk, takeAway)
       })
       const stopReader = isAway ? watchReader(chunk, () => draw(index)) : null
       watching.current.set(chunk, () => {

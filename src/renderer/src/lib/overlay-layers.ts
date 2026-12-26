@@ -1,3 +1,4 @@
+import { isOutOfReach } from '@renderer/lib/covered'
 import { queryProtectedOverlayLayers } from '@renderer/lib/protected-surface'
 
 /**
@@ -13,7 +14,7 @@ export function hasVisibleOverlay(selector: string): boolean {
   return candidates.some(
     (el) =>
       !el.matches('.ui-prc__card') &&
-      !el.closest('[inert]') &&
+      !isOutOfReach(el) &&
       el.checkVisibility({ visibilityProperty: true }),
   )
 }

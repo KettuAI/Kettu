@@ -24,3 +24,6 @@ export function usePane(): PaneContextValue | null {
 export function usePaneFocused(): boolean {
   return useContext(PaneContext)?.focused ?? true
 }
+
+/** Which visit to its pane the session around a component is on, or null while it is kept behind another. */
+export const VisitContext = createContext<number | null>(0)

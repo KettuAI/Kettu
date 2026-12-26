@@ -16,6 +16,8 @@ const effort = (value: string, levels: readonly string[]): ConfigOption => ({
   choices: levels.map((level) => ({ value: level, name: level })),
 })
 
+const CODEX_LEVELS = ['low', 'medium', 'high', 'xhigh', 'max', 'ultra', 'persistent']
+
 const levelsOf = (config: readonly ConfigOption[]) =>
   config.find((o) => o.category === 'thought_level')?.choices?.map((c) => c.value)
 
@@ -31,7 +33,11 @@ function setup(agentId: AgentId = 'claude-code', model = 'relay-model') {
     thread: { session: { config: [effort('high', ['low', 'medium', 'high', 'max'])] } },
   } as unknown as Live
   let hold: string | null = null
-  const options = { providerLevelsSeen: vi.fn(), dropProviderLevels: vi.fn() }
+  const options = {
+    providerLevelsSeen: vi.fn(),
+    dropProviderLevels: vi.fn(),
+    get: () => ({ levels: { 'gpt-6.3-astra': effort('medium', CODEX_LEVELS) } }),
+  }
   const host = {
     deps: {
       options,
@@ -115,6 +121,18 @@ describe('ProviderEfforts', () => {
     expect(efforts.kept(live.record, [effort('high', ['default', 'high'])])).toMatchObject([
       { value: 'low' },
     ])
+  })
+
+  it("keeps Codex's own modes beside the levels the provider lists (#11973)", () => {
+    const { live, efforts, set } = setup('codex', 'gpt-6.3-astra')
+    set(['low', 'medium', 'high', 'xhigh', 'max'])
+    const stored = [effort('persistent', CODEX_LEVELS)]
+    expect(efforts.kept(live.record, stored)).toBe(stored)
+    expect(levelsOf(efforts.kept(live.record, [effort('max', ['low', 'max'])]))).toEqual(
+      CODEX_LEVELS,
+    )
+    set(['low', 'high'])
+    expect(efforts.kept(live.record, stored)).toMatchObject([{ value: 'high' }])
   })
 
   it("keeps the levels OpenCode worked out for a provider's model, without the choice made", () => {

@@ -6,6 +6,7 @@ import { execFile } from 'node:child_process'
 import { stat } from 'node:fs/promises'
 import path from 'node:path'
 import type { Platform } from '@shared/platform'
+import { powerShellScriptArgs } from '@shared/windows-shell'
 import { deleteEnv, type Env } from './find-command'
 import { resolveWindowsPowerShellPath } from './load/windows-network'
 
@@ -121,11 +122,10 @@ export function installedPackages(name: string, env: Env): Promise<InstalledPack
   const queryEnv: Env = { ...env, KETTU_PACKAGE_NAME: name }
   // Another PowerShell's module path would keep Windows PowerShell from loading its own modules.
   deleteEnv(queryEnv, 'PSModulePath', 'win32')
-  const encoded = Buffer.from(PACKAGE_SCRIPT, 'utf16le').toString('base64')
   return new Promise((resolve, reject) => {
     execFile(
       resolveWindowsPowerShellPath(env),
-      ['-NoLogo', '-NoProfile', '-NonInteractive', '-EncodedCommand', encoded],
+      powerShellScriptArgs(PACKAGE_SCRIPT),
       { env: queryEnv as NodeJS.ProcessEnv, timeout: PACKAGE_QUERY_MS, windowsHide: true },
       (error, stdout) => {
         if (error) return reject(error)

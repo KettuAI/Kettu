@@ -178,8 +178,11 @@ function readPresetModel(value: unknown): ProviderPresetModel | null {
     model.maxOutputTokens = value.maxOutputTokens
   }
   if (typeof value.reasoning === 'boolean') model.reasoning = value.reasoning
-  if (Array.isArray(value.reasoningLevels) && value.reasoningLevels.every(isModelReasoningLevel)) {
-    model.reasoningLevels = [...new Set(value.reasoningLevels)]
+  if (Array.isArray(value.reasoningLevels)) {
+    const known = value.reasoningLevels.filter(isModelReasoningLevel)
+    if (known.length > 0 || value.reasoningLevels.length === 0) {
+      model.reasoningLevels = [...new Set(known)]
+    }
   }
   if (
     Array.isArray(value.protocols) &&

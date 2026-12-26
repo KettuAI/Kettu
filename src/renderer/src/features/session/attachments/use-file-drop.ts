@@ -1,5 +1,6 @@
 import { useRef, useState, type DragEvent } from 'react'
 import { emitAppEvent } from '@renderer/app/events'
+import { droppedFiles } from '@renderer/features/files/upload'
 import { addPictureTo, draggedPicture } from '../media/picture-source'
 
 /** Whether the pointer is over a composer: its box, or the cards and notices on top of it. */
@@ -109,7 +110,14 @@ export function useFileDrop(
         event.preventDefault()
         leave()
         if (starting) return
-        emitAppEvent({ kind: 'drop-attachments', draft, files: [...event.dataTransfer.files] })
+        // Read FileSystemEntry flags synchronously inside drop before the DataTransfer expires.
+        const items = droppedFiles(event.dataTransfer)
+        emitAppEvent({
+          kind: 'drop-attachments',
+          draft,
+          files: items.map((item) => item.file),
+          items,
+        })
       },
     },
   }

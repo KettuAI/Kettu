@@ -91,6 +91,61 @@ describe('mergeUpstreamModels', () => {
     expect(back.get('glm-4')?.enabled).toBe(false)
   })
 
+  it('gives the disguised models of a gateway their real ids once it lists those', () => {
+    const current = [
+      stored('claude-opus-5-6'),
+      stored('gpt-4o', { enabled: false, missingUpstream: true, missingSince: NOW - DAY }),
+      stored('claude-fable-5-dd-o4-tpg'),
+      stored('claude-fable-5-dd-5-mlg', { enabled: false }),
+    ]
+    const real = listed('claude-opus-5-6', 'gpt-4o', 'glm-5')
+
+    // The user ticks models by hand, so the tick is a choice of the model it stands for.
+    const byHand = merge(current, real, { picked: true, newModels: 'none' })
+    expect([...byHand.keys()]).toEqual(['claude-opus-5-6', 'gpt-4o', 'glm-5'])
+    expect(byHand.get('gpt-4o')).toEqual(stored('gpt-4o'))
+    expect(byHand.get('glm-5')?.enabled).toBe(false)
+
+    // New models are ticked by themselves, so what the user took out stays out.
+    const byItself = merge(current, real, { picked: true })
+    expect([...byItself.keys()]).toEqual(['claude-opus-5-6', 'gpt-4o', 'glm-5'])
+    expect(byItself.get('gpt-4o')).toEqual(stored('gpt-4o', { enabled: false }))
+  })
+
+  it('keeps the place, tick, name and edits of a model that gets its real id', () => {
+    const edited = stored('claude-fable-5-dd-5-mlg', {
+      contextWindow: 5000,
+      edits: { contextWindow: true },
+    })
+    const current = [
+      stored('claude-fable-5-dd-o4-tpg', { enabled: false, name: 'GPT-4o' }),
+      stored('claude-opus-5-6'),
+      edited,
+      stored('glm-5', { enabled: false }),
+    ]
+    const { models, renamed } = mergeUpstreamModels(
+      current,
+      listed('claude-opus-5-6', 'glm-5', 'gpt-4o'),
+      { isLocal: true, now: NOW },
+    )
+    expect(models.map((model) => model.id)).toEqual(['gpt-4o', 'claude-opus-5-6', 'glm-5'])
+    expect(models[0]).toEqual(stored('gpt-4o', { enabled: false, name: 'GPT-4o' }))
+    expect(models[2]).toMatchObject({ contextWindow: 5000, enabled: false })
+    expect(renamed).toEqual({
+      'claude-fable-5-dd-o4-tpg': 'gpt-4o',
+      'claude-fable-5-dd-5-mlg': 'glm-5',
+    })
+  })
+
+  it('keeps disguised ids where the gateway lists nothing else', () => {
+    const ids = ['claude-opus-5-6', 'claude-fable-5-dd-o4-tpg']
+    const models = merge(
+      ids.map((id) => stored(id)),
+      listed(...ids),
+    )
+    expect([...models.values()]).toEqual(ids.map((id) => stored(id)))
+  })
+
   it('drops the old catalog after another key or address was entered', () => {
     const models = merge([stored('model-a')], listed('model-b'), { reconnected: true })
     expect([...models.keys()]).toEqual(['model-b'])

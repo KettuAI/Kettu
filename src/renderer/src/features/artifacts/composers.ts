@@ -1,3 +1,5 @@
+import { isOutOfReach } from '@renderer/lib/covered'
+
 // The composers on the page that take what is picked in an artifact beside them. A session's side
 // panel may show an artifact while its composer does not: the panel covers it, or the session is
 // archived. What is asked then needs a place of its own.
@@ -18,6 +20,6 @@ export function noteComposer(sessionId: string, element: () => Element | null): 
 export function composerInSight(sessionId: string): boolean {
   return [...(composers.get(sessionId) ?? [])].some((element) => {
     const at = element()
-    return !!at?.isConnected && !at.closest('[inert]')
+    return !!at?.isConnected && !isOutOfReach(at)
   })
 }

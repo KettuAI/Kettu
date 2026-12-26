@@ -62,7 +62,15 @@
     "ready_other": "{{count}} ready",
     "failedCount_one": "{{count}} not made",
     "failedCount_other": "{{count}} not made",
-    "failed": "This image was not made",
+    "failed": "Not made",
+    "allFailed": "None were made",
+    "reason": {
+      "connection": "The connection dropped",
+      "timeout": "No answer in time",
+      "refused": "The prompt did not pass the content check"
+    },
+    "showMore_one": "Show {{count}} more",
+    "showMore_other": "Show {{count}} more",
     "own": "built into {{agent}}",
     "size": "{{width}} × {{height}}"
   },

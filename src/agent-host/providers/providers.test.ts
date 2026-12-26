@@ -2110,6 +2110,106 @@ describe('bundled 49-provider catalog, single-address detection, and protocol er
     expect(res.httpStatus).toBe(403)
   })
 
+  it('reports a refused region as region_blocked, not as a key problem', async () => {
+    const dir = await makeTempDir()
+    const testAgainst = async (
+      status: number,
+      body: unknown,
+      input: Parameters<ProviderLibrary['test']>[0],
+    ) => {
+      const library = new ProviderLibrary({
+        userDataPath: dir,
+        saveSecretKey: async () => {},
+        fetch: async () => new Response(JSON.stringify(body), { status }),
+      })
+      await library.load()
+      return library.test(input)
+    }
+    const key = { apiKey: 'sk-region-test-key', authKind: 'bearer' } as const
+    const relay = 'https://relay.example.com/v1'
+    const relayBody = {
+      error: {
+        code: 'region_unavailable',
+        message: 'Our services are currently unavailable in your region.',
+      },
+    }
+
+    const detected = await testAgainst(403, relayBody, { ...key, baseUrl: relay })
+    expect(detected.outcome).toBe('error')
+    expect(detected.errorKind).toBe('region_blocked')
+    expect(detected.httpStatus).toBe(403)
+    expect(detected.message).toContain('unavailable in your region')
+    expect(detected.protocols?.responses?.errorKind).toBe('region_blocked')
+    expect(detected.detectedEndpoints).toEqual({})
+
+    for (const endpoints of [{ responses: relay }, { chat: relay, responses: relay }]) {
+      const configured = await testAgainst(403, relayBody, { ...key, endpoints })
+      expect(configured.outcome).toBe('error')
+      expect(configured.errorKind).toBe('region_blocked')
+    }
+
+    const refusals: [number, string][] = [
+      [403, 'Country, region, or territory not supported (unsupported_country_region_territory)'],
+      [403, 'Access is not allowed from unsupported countries, regions, or territories.'],
+      [403, '您所在的地区暂不支持使用本服务'],
+      [451, 'This service is not available in your country.'],
+    ]
+    for (const [status, message] of refusals) {
+      const res = await testAgainst(status, { error: { message } }, { ...key, baseUrl: relay })
+      expect(res.errorKind, message).toBe('region_blocked')
+    }
+
+    // Google refuses a region with 400, which otherwise says the route exists.
+    const gemini = await testAgainst(
+      400,
+      { error: { message: 'User location is not supported for the API use.' } },
+      { ...key, endpoints: { gemini: 'https://generativelanguage.googleapis.com/v1beta' } },
+    )
+    expect(gemini.outcome).toBe('error')
+    expect(gemini.errorKind).toBe('region_blocked')
+
+    // A 403 about a cloud region or a key's permission stays what it was.
+    for (const message of [
+      'Model is not available in region us-central1',
+      'This key is not allowed to use the API',
+    ]) {
+      const res = await testAgainst(403, { error: { message } }, { ...key, baseUrl: relay })
+      expect(res.errorKind, message).toBe('auth_forbidden')
+    }
+  })
+
+  it('keeps a saved key valid when a model refresh is refused for its region', async () => {
+    const dir = await makeTempDir()
+    let blocked = false
+    const library = new ProviderLibrary({
+      userDataPath: dir,
+      saveSecretKey: async () => {},
+      fetch: async () =>
+        blocked
+          ? new Response(JSON.stringify({ error: { code: 'region_unavailable' } }), { status: 403 })
+          : new Response(JSON.stringify({ data: [{ id: 'gpt-5.4' }] }), {
+              status: 200,
+              headers: { 'content-type': 'application/json' },
+            }),
+    })
+    await library.load()
+    library.setSecretKeys({})
+    const { id } = await library.create({
+      name: 'Region Relay',
+      icon: 'custom',
+      endpoints: { chat: 'https://relay.example.com/v1' },
+      authKind: 'bearer',
+      apiKey: 'sk-region-refresh-key',
+    })
+    const refresh = () => library.refreshModels({ providerIds: [id], force: true })
+    await refresh()
+    expect(library.get(id)?.models.map((model) => model.id)).toEqual(['gpt-5.4'])
+    const before = library.get(id)?.status.state
+    blocked = true
+    expect((await refresh()).failedIds).toEqual([id])
+    expect(library.get(id)?.status.state).toBe(before)
+  })
+
   it('heals legacy yuyuapi.com endpoints on load, preserves chosen preset routes on manifest refresh, and respects downloadService opt-out', async () => {
     const dir = await makeTempDir()
     const stateDir = path.join(dir, 'state')
@@ -3382,7 +3482,7 @@ describe('bundled 49-provider catalog, single-address detection, and protocol er
     let sharedRequests = 0
     const sharedFetch: typeof fetch = async (input) => {
       sharedRequests++
-      expect(String(input)).toBe('https://shared.example.com/v1/models?limit=1000')
+      expect(String(input)).toBe('https://shared.example.com/v1/models')
       return new Response(JSON.stringify({ data: [{ id: 'kept-model' }] }), {
         status: 200,
         headers: { 'content-type': 'application/json' },
@@ -3402,7 +3502,7 @@ describe('bundled 49-provider catalog, single-address detection, and protocol er
     expect(sharedProbe.modelsComplete).toBe(true)
     expect(sharedRequests).toBe(1)
 
-    // Case 2: Same URL rejected when anthropic-version is sent, then succeeds on chat -> complete.
+    // Case 2: Same URL refuses anthropic-version, which a shared list is not asked with first.
     const sameUrlRetryProbe = await fetchProviderModels({
       endpoints: {
         anthropic: 'https://header-strict.example.com',

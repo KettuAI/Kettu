@@ -197,15 +197,32 @@ export type MessageInfo =
     }
   | { type: 'model-switched' | 'agent-switched' | 'location-switched'; id: string }
 
+/** A command OpenCode runs, as its `shell.*` events and `GET /api/shell` tell of it. */
+export interface ShellInfo {
+  id: string
+  status: 'running' | 'exited' | 'timeout' | 'killed'
+  command: string
+  exit?: number
+  /** The session whose call started it, and whether the call asked for the background (2.6). */
+  metadata?: { sessionID?: string; background?: boolean; persistent?: boolean }
+  time: { started: number; completed?: number }
+}
+
 /** Whether an inbox item or a message is OpenCode's own report of background work that ended. */
 export function reportsBackground(
   type: string | undefined,
   metadata: Record<string, unknown> | undefined,
 ): boolean {
-  return (
-    type === 'synthetic' &&
-    (typeof metadata?.childID === 'string' || metadata?.source === 'subagent')
-  )
+  if (type !== 'synthetic') return false
+  // A command the user ran themselves is told to the session too, without a job.
+  const command = metadata?.source === 'shell' && typeof metadata.jobID === 'string'
+  return command || typeof metadata?.childID === 'string' || metadata?.source === 'subagent'
+}
+
+/** The subagent or the command whose end an inbox item reports. */
+export function reportedWork(metadata: Record<string, unknown> | undefined): string | null {
+  const id = metadata?.childID ?? metadata?.shellID
+  return typeof id === 'string' && id !== '' ? id : null
 }
 
 interface OfSession {
@@ -276,6 +293,9 @@ export interface EventData {
   'session.compaction.delta': OfSession & { text: string }
   'session.compaction.ended': OfSession & { text?: string }
   'session.compaction.failed': OfSession & { error?: StructuredError }
+  'shell.created': { info: ShellInfo }
+  'shell.exited': { id: string; exit?: number; status: ShellInfo['status'] }
+  'shell.deleted': { id: string }
   'permission.asked': PermissionRequestInfo
   'permission.replied': OfSession & { requestID: string; reply: string }
   'form.created': { form: FormInfo }

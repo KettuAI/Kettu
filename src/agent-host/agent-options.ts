@@ -16,6 +16,7 @@ import {
   isKettuManagedModelChoice,
   isKettuManagedModelValue,
   moveProviderRefs,
+  type ProviderMoved,
 } from '@shared/agent-providers'
 import { harnessOf, isStartMode } from '@shared/agents'
 import {
@@ -1001,10 +1002,10 @@ export class AgentOptionsStore {
     }
   }
 
-  /** Points remembered model choices at a provider's new id. */
-  moveProvider(fromId: string, toId: string): void {
+  /** Points remembered model choices at the new ids of a provider and its models. */
+  moveProvider({ fromId, toId, models }: ProviderMoved): void {
     for (const entry of [...this.byAgent.values()]) {
-      const next = moveProviderRefs(entry, fromId, toId)
+      const next = moveProviderRefs(entry, fromId, toId, models)
       if (next !== entry) this.put(next)
     }
   }

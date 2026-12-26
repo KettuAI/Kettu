@@ -358,11 +358,12 @@ describe('detectWindowsLockedFiles', () => {
 
     expect(calls).toHaveLength(1)
     expect(calls[0]!.file).toBe('C:\\Windows\\System32\\WindowsPowerShell\\v1.0\\powershell.exe')
-    expect(calls[0]!.args.slice(0, 4)).toEqual([
+    expect(calls[0]!.args).toEqual([
       '-NoLogo',
       '-NoProfile',
       '-NonInteractive',
-      '-EncodedCommand',
+      '-Command',
+      buildRestartManagerScript(),
     ])
     expect(calls[0]!.env?.KETTU_RM_INSTALL_DIR).toBe('C:\\Program Files\\Kettu')
     expect(calls[0]!.env?.KETTU_RM_EXCLUDE_PIDS).toBe('4242,4243')

@@ -12,13 +12,8 @@ import {
 } from './codebuddy'
 import { readClineUsage } from './cline'
 import { codebuddyCredentialFile, codebuddyLogoutMarkerFile } from '../codebuddy/credentials'
-import {
-  decodePowerShellSecretResponse,
-  parseCursorAbout,
-  parseDpapiEnvelope,
-  readCursorUsage,
-  type CursorPlace,
-} from './cursor'
+import { parseCursorAbout, parseDpapiEnvelope, readCursorUsage, type CursorPlace } from './cursor'
+import { decodePowerShellSecretResponse } from './cursor-windows'
 import { parseKiroUsage, readKiroUsage } from './kiro'
 import { storedSignInReader } from './readers'
 import {

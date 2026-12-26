@@ -39,7 +39,6 @@ import {
   classifyProviderSwitch,
   decodeProviderModelChoice,
   encodeProviderModelChoice,
-  formatContextTokens,
   formatProviderBalance,
   hasUsableBoundProvider,
   hasUsableEffortChoices,
@@ -97,6 +96,7 @@ import { UnifiedHead, type RowSource } from '@renderer/features/agents/agent-pic
 import {
   chosenOrigin,
   originText,
+  providerModelEnds,
   withOrigins,
   type RowFacts,
 } from '@renderer/features/agents/model-origins'
@@ -1491,7 +1491,7 @@ export const AgentModelPicker = memo(function AgentModelPicker({
         const isRouterAuto = provider.isLocal && entry.id.toLowerCase() === 'auto'
         const displayName = resolveProviderModelName(entry.id, entry.name, shownLists.all)
         const rating = isRouterAuto ? null : modelRating({ value: entry.id, name: displayName })
-        const ctx = entry.contextWindow ? formatContextTokens(entry.contextWindow) : null
+        const ctx = providerModelEnds(entry, shownHarnessId) || null
         const gone = !trouble && entry.missingUpstream === true
         const reason = trouble?.label ?? (gone ? tSettings('providers.models.gone') : null)
         const caption = isDown
@@ -1593,14 +1593,13 @@ export const AgentModelPicker = memo(function AgentModelPicker({
         hideUnratedLabel: true,
         caption: shownActiveProvider.model,
       })
+      const ends = activeEntry && providerModelEnds(activeEntry, shownHarnessId)
       facts.set(activeId, {
         modelId: shownActiveProvider.model,
         sourceId: shownActiveProvider.providerId,
         sourceName: activeName,
         sourceHint: hostOfEndpoints(shownActiveProviderRecord?.endpoints ?? {}),
-        ...(activeEntry?.contextWindow
-          ? { ends: formatContextTokens(activeEntry.contextWindow) }
-          : {}),
+        ...(ends ? { ends } : {}),
       })
     }
 

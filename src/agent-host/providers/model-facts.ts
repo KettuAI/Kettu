@@ -101,6 +101,7 @@ export function withPublicContext<
 export function storedModel(model: ProviderModel): ProviderModel {
   const kept = { ...model }
   delete kept.makerFacts
+  delete kept.codexKeepsWindow
   return withPublicContext(kept)
 }
 

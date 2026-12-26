@@ -134,13 +134,20 @@ function servedOf(ids: Iterable<string>, models: readonly ProviderModel[]): Set<
   return new Set([...ids].flatMap((id) => served(id) ?? []))
 }
 
+/** A context length from public data goes: the agent's configuration or the agent decides it. */
+function asListed({ contextFilled, ...model }: ProviderModel): ProviderModel {
+  return contextFilled ? { ...model, contextWindow: null } : model
+}
+
 /** What the gateway listed; what the configuration names is in the menu until the user unticks it. */
 function modelsIn({ named }: ConfiguredGateway, kept: StoredGateway): ProviderModel[] {
   const configured = servedOf(named, kept.models)
   for (const id of kept.unticked ?? []) configured.delete(id)
-  return kept.models.map((model) =>
-    configured.has(model.id) && !model.enabled ? { ...model, enabled: true } : model,
-  )
+  return kept.models
+    .map(asListed)
+    .map((model) =>
+      configured.has(model.id) && !model.enabled ? { ...model, enabled: true } : model,
+    )
 }
 
 /** A menu the configuration spells out is the one to start from, instead of Kettu's own choice. */

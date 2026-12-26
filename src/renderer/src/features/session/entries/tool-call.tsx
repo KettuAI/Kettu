@@ -1,4 +1,4 @@
-import { useMemo, useState, type ReactNode } from 'react'
+import { useEffect, useMemo, useRef, useState, type ReactNode, type RefObject } from 'react'
 import { useTranslation } from 'react-i18next'
 import { lazyPart } from '@renderer/components/lazy-part'
 import { PartBoundary } from '@renderer/components/part-boundary'
@@ -22,6 +22,7 @@ import { cn } from '@renderer/lib/utils'
 import { useBotsStore } from '@renderer/stores/bots'
 import { useFindRevealNonce } from '@renderer/stores/find'
 import { useSessionsStore } from '@renderer/stores/sessions'
+import { prefersReducedMotion } from '@renderer/stores/settings'
 import {
   thoughtTranslationOf,
   useThoughtTranslationsStore,
@@ -193,6 +194,23 @@ function useFileAccessRowResult(
   return null
 }
 
+// A step is as high as it gets by then, so what scrolls to it lands where it stays.
+const OPENED_MS = 400
+
+/** Brings what it is put on into view each time `asked` counts up, once its step has opened. */
+function useShownWhenAsked(asked: number): RefObject<HTMLDivElement | null> {
+  const ref = useRef<HTMLDivElement>(null)
+  useEffect(() => {
+    if (asked === 0) return
+    const timer = window.setTimeout(() => {
+      const behavior = prefersReducedMotion() ? 'auto' : 'smooth'
+      ref.current?.scrollIntoView({ block: 'nearest', behavior })
+    }, OPENED_MS)
+    return () => window.clearTimeout(timer)
+  }, [asked])
+  return ref
+}
+
 /**
  * A step of the thread's work on affectUI's Tool Call Card: a tool call, a thought or a project
  * memory write. Its facts come as props of their own (tool-call-model.ts), which a group reads.
@@ -216,6 +234,7 @@ export function StepCard({
   icon,
   late = false,
   leads = false,
+  asked = 0,
 }: Omit<StepFacts, 'glyph'> & {
   sessionId: string
   entry: ThreadEntry
@@ -228,6 +247,8 @@ export function StepCard({
   late?: boolean
   /** A step just arrived after it, which its rail draws down to. */
   leads?: boolean
+  /** Counts the times it was asked to open from elsewhere, as from its picture's place. */
+  asked?: number
 }) {
   const { t } = useTranslation('session')
   const ssh = useThreadsStore((s) => sshExecOfCall(s.replicas[sessionId]?.state, entry.id))
@@ -243,8 +264,10 @@ export function StepCard({
   const { open, opened, onOpenChange, opening } = useAutoExpand(
     autoOpen,
     expandPrefsKey(prefs),
-    revealNonce,
+    revealNonce + asked,
   )
+  const [askedHere, setAskedHere] = useState(0)
+  const error = useShownWhenAsked(asked + askedHere)
   const openOnError = prefs.autoExpandTools !== 'none' && prefs.autoExpandDepth !== 'groups'
   const result = entry.kind === 'tool' ? entry.permissionResult : null
   const answeredBy = typeof result === 'object' && result !== null ? result.by : undefined
@@ -318,8 +341,15 @@ export function StepCard({
     const draws = showsDrawn(entry)
     // On its own, a step has its pictures right below it, open or not.
     const tiles = draws && !rail ? drawnTiles([entry], projectPath) : null
+    const output = <ToolBody sessionId={sessionId} entryId={entry.id} projectPath={projectPath} />
+    const failed = drawingOfEntry(entry)?.state === 'failed'
     const body = (
       <>
+        {draws && failed && (
+          <div ref={error} className="ks-drawing__error">
+            {output}
+          </div>
+        )}
         {draws && (
           <DrawingDetails
             sessionId={sessionId}
@@ -328,9 +358,7 @@ export function StepCard({
             pictures={rail}
           />
         )}
-        {(!draws || drawingOfEntry(entry)?.state === 'failed') && (
-          <ToolBody sessionId={sessionId} entryId={entry.id} projectPath={projectPath} />
-        )}
+        {!draws && output}
       </>
     )
     if (note === undefined && scopedBy === 'side') {
@@ -396,7 +424,16 @@ export function StepCard({
             false
           )}
         </ToolStep>
-        {tiles && <DrawnGallery sessionId={sessionId} tiles={tiles} />}
+        {tiles && (
+          <DrawnGallery
+            sessionId={sessionId}
+            tiles={tiles}
+            onShowError={() => {
+              if (!open) setAskedHere((times) => times + 1)
+              onOpenChange(!open)
+            }}
+          />
+        )}
       </>
     )
   }

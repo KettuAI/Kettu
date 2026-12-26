@@ -25,6 +25,14 @@ const PROVIDER = {
   models: [
     { id: 'glm-5.4', contextWindow: 1_000_000, price: null, enabled: true, source: 'custom' },
     { id: 'gpt-5.5', contextWindow: 100_000, price: null, enabled: true, source: 'custom' },
+    {
+      id: 'gpt-6-sol',
+      contextWindow: 1_050_000,
+      contextFilled: true,
+      price: null,
+      enabled: true,
+      source: 'synced',
+    },
   ],
 } as unknown as ModelProvider
 
@@ -128,6 +136,19 @@ describe('the model catalog of Codex in a terminal (#9916)', () => {
     await t.refresh()
     await t.clear()
     expect(await t.config()).toEqual({ model_catalog_json: '/home/me/models.json' })
+  })
+
+  it("leaves a model Codex knows at Codex's own window over one from public data (#12504)", async () => {
+    const t = await setup('model_context_window = 200000\n')
+    await t.write('gpt-6-sol')
+    expect(await t.config()).toMatchObject({ model: 'gpt-6-sol', model_context_window: 200_000 })
+
+    // What Kettu wrote for the model before goes with it.
+    await t.write('glm-5.4')
+    expect(await t.config()).toMatchObject({ model_context_window: 1_000_000 })
+    await t.write('gpt-6-sol')
+    expect(await t.config()).toMatchObject({ model: 'gpt-6-sol' })
+    expect(await t.config()).not.toHaveProperty('model_context_window')
   })
 
   it('writes what it did before for a Codex that knows no catalogs', async () => {

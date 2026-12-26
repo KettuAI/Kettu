@@ -213,7 +213,7 @@
 .rc-text {
   color: var(--text-primary);
 }
-.rc-text > p + p {
+.rc-text > p:where(:not(:first-child)) {
   margin-top: calc(6 * var(--rc-px));
 }
 .rc[data-folded] {
@@ -1179,7 +1179,7 @@
   gap: calc(12 * var(--rc-px));
   padding-block: calc(10 * var(--rc-px));
 }
-.rc-points > li + li {
+.rc-points > li:where(:not(:first-child)) {
   border-top: var(--hairline) solid var(--border-subtle);
 }
 .rc-points > li[data-wait] {

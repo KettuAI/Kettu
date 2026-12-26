@@ -462,12 +462,13 @@
   color: var(--ink);
 }
 .mkt-kind b svg {
-  color: var(--text-tertiary);
+  translate: var(--kind-shift, none);
+  color: var(--kind-ink, var(--text-tertiary));
   transition: translate 140ms ease;
 }
-.mkt-kind:hover:not(:has(.mkt-art-item:hover)) b svg {
-  translate: 2px 0;
-  color: var(--ink);
+.mkt-kind:hover:not(:has(.mkt-art-item:hover)) b {
+  --kind-shift: 2px 0;
+  --kind-ink: var(--ink);
 }
 .mkt-kind small {
   display: block;

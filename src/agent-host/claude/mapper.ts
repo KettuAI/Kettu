@@ -84,7 +84,7 @@ import { workflowToolStructured } from '../workflow/tools'
 import { backgroundKind, readsOutput } from './background-kind'
 import type { ResolvedContextWindow } from './compact-window'
 import { claudeModelName } from './model-rows'
-import { refusalDetails, refusalReasons } from './refusal'
+import { refusalDetails, refusalReasons, RepliesByUuid } from './refusal'
 import { ThinkingTokens } from './thinking-tokens'
 import { PLAN_TOOLS, resultContent, startsBackgroundWork, SUBAGENT_TOOLS, toolView } from './tools'
 
@@ -285,6 +285,7 @@ export class ClaudeMapper {
   private readonly lanes = new Map<string, StreamLane>()
   /** `<message id>:<kind>` of each text or thought that came as stream deltas, until it ends. */
   private readonly streamed = new Set<string>()
+  private readonly replies = new RepliesByUuid()
   private readonly tools = new Map<string, Tool>()
   /** The task id of the subagent each Agent call started, by the call's id. */
   private readonly subagents = new Map<string, string>()
@@ -728,6 +729,7 @@ export class ClaudeMapper {
     const laneState = !replaying && rawMessageId === null ? this.lanes.get(lane) : undefined
     const anonymousState = laneState?.messageId === null ? laneState : undefined
     const messageId = rawMessageId ?? nonEmptyString(message.uuid)
+    if (!replaying && sessionId === this.sessionId) this.replies.note(message.uuid, messageId)
     const deliveries: Delivery[] = []
     let consumedText = false
     let consumedThought = false
@@ -1614,7 +1616,11 @@ export class ClaudeMapper {
         ? t('claude.refusal.switchedOnce', names)
         : t('claude.refusal.switched', names)
     const details = refusalDetails(refusalReasons(message), nonEmptyString(message.content))
-    return [this.notice(this.sessionId, 'info', title, details)]
+    const uuids = message.retracted_message_uuids
+    return [
+      { sessionId: this.sessionId, map: (ctx) => this.replies.retract(ctx, uuids) },
+      this.notice(this.sessionId, 'info', title, details),
+    ]
   }
 
   private refusalNotice(
