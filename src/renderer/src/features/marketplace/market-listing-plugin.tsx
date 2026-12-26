@@ -1,14 +1,13 @@
 // A plugin's page before it is installed: what it looks like, what it can do and what it may reach.
 // Once installed, the same place shows its own page.
 
-import { Download04Icon } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
 import type { MarketListing } from '@shared/market-publish'
 import { platformName } from '@shared/platform'
 import { useHostScope } from '@renderer/stores/host-scope'
 import { useHostAway } from '@renderer/stores/window-host'
 import { itemKey } from './model'
-import { ItemAlert, ItemNotice } from './item-frame'
+import { ItemAlert } from './item-frame'
 import { listingLinks, listingReadme } from './item-page-facts'
 import { NeedsKettuNotice, PreviewButton, UpdateKettu } from './listed-parts'
 import { listingAbout, useListedItem } from './use-listed-item'
@@ -108,10 +107,7 @@ function ListedPlugin({ listing, icon, tab, back, preview = false }: ListedPageP
   const source = { kind: 'kettu', id: listing.id } as const
   const reading = useSourceReading(source)
   const progress = useSourceProgress(source)
-  const progressNotice =
-    reading && progress && progress.total > 0 ? (
-      <ItemNotice icon={Download04Icon} title={t('plugin.download.filesRead', progress)} />
-    ) : null
+  const hasProgress = reading && progress !== null && progress.total > 0
   const computers = usePluginComputers(listing, tab, !preview)
   const subject = communitySubject({ ...listing, icon })
   const permissions = listing.adds?.find((group) => group.label === 'script')?.items ?? null
@@ -151,15 +147,14 @@ function ListedPlugin({ listing, icon, tab, back, preview = false }: ListedPageP
               deed="get"
               busy={reading}
               disabled={offline}
+              ariaLabel={hasProgress ? t('plugin.download.filesRead', progress) : undefined}
               onClick={() =>
                 void install.start(source, {
                   meta: { publisher: listing.handle, official: listing.official },
                 })
               }
             >
-              {reading && progress && progress.total > 0
-                ? t('plugin.download.compact', progress)
-                : t(reading ? 'market.is.installing' : 'market.do.install')}
+              {hasProgress ? t('plugin.download.compact', progress) : t('market.do.install')}
             </ItemButton>
           )
         }
@@ -172,14 +167,13 @@ function ListedPlugin({ listing, icon, tab, back, preview = false }: ListedPageP
           linkFact(t, links),
         ]}
         notice={
-          progressNotice ??
-          (item.needs ? (
+          item.needs ? (
             <NeedsKettuNotice needs={item.needs} />
           ) : cannot && hasMultipleComputers ? (
             <ItemAlert
               title={t('computers.notOnPlatform', { system: platformName(computer.platform) })}
             />
-          ) : null)
+          ) : null
         }
       >
         <PluginPicture listing={listing} />

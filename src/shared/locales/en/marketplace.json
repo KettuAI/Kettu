@@ -844,7 +844,7 @@
     },
     "download": {
       "compact": "{{done}} / {{total}}",
-      "filesRead": "{{done}} of {{total}} files"
+      "filesRead": "Downloaded {{done}} of {{total}} files"
     },
     "toast": {
       "inspectFailed": "Couldn’t read the plugin: {{error}}",
