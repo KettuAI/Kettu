@@ -2876,6 +2876,44 @@ describe('a question Codex asks without waiting', () => {
       markdown: 'Which one?',
     })
   })
+
+  it('steers an undelivered notice into an active turn when an asynchronous question is unsupported, and stays silent when idle', async () => {
+    const { server, connection } = await connect()
+    await connection.newSession('/project')
+    const reason = 'Interactive question cards are unavailable during unattended Bot turns.'
+    const t = threadTarget(() => ({ unsupported: reason }))
+    connection.register('thread-1', t.target)
+
+    // While a turn is running, rejecting the card steers an undelivered notice into that turn.
+    server.notify('turn/started', { threadId: 'thread-1', turn: turn('turn-1') })
+    server.notify('item/completed', {
+      ...at,
+      item: asyncMessage('call_unsupported_active', [{ title: 'Continue?', options: ['Yes'] }]),
+    })
+    await until(() => server.sent('turn/steer').length === 1)
+    expect(t.sent).toEqual([])
+    const steerParams = server.sent('turn/steer')[0] as {
+      threadId: string
+      expectedTurnId: string
+      input: Array<{ type: string; text: string }>
+    }
+    expect(steerParams.threadId).toBe('thread-1')
+    expect(steerParams.expectedTurnId).toBe('turn-1')
+    expect(steerParams.input[0]?.text).toContain('<kettu_question_card_undelivered>')
+    expect(steerParams.input[0]?.text).toContain('"delivered":false')
+    expect(steerParams.input[0]?.text).toContain(reason)
+
+    // Once no turn is running, rejecting an async question does not start a turn or steer.
+    server.notify('turn/completed', { threadId: 'thread-1', turn: turn('turn-1', 'completed') })
+    server.notify('item/completed', {
+      ...at,
+      item: asyncMessage('call_unsupported_idle', [{ title: 'Late question?', options: ['Ok'] }]),
+    })
+    await until(() => t.requests.length === 2)
+    await tick()
+    expect(server.sent('turn/steer')).toHaveLength(1)
+    expect(t.sent).toEqual([])
+  })
 })
 
 describe('a plan', () => {

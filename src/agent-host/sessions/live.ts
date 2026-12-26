@@ -128,6 +128,7 @@ export function resetWaitSegment(
   turn.reportedByWait = false
   turn.waitingTurnEndId = null
   turn.hadOutput = false
+  if (options?.spontaneous !== true) turn.userAttended = false
   turn.waitSpontaneousWake =
     options?.spontaneous === true && (turn.waitReported?.size ?? 0) > 0 ? true : undefined
 }
@@ -247,6 +248,8 @@ export interface Turn {
   retryNoticeId: string | null
   /** Whether the turn added visible output, work, or steered input to the thread. */
   hadOutput: boolean
+  /** True once the human user directly steered a message in Kettu during this turn. */
+  userAttended?: boolean
   /** Told once it has ended, as an edit from a message waits for the turn it stops. */
   ends: (() => void)[]
   /** The next message the agent's tool suggested in the turn, shown once it ends normally. */
